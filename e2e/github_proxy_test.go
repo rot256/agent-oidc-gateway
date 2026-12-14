@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -24,6 +25,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/ghproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
 	"github.com/rot256/agent-oidc-gateway/internal/github"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -63,7 +65,7 @@ func TestNativeGitHubProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const slug = "Acme/widgets"
+	const slug, other = "Acme/widgets", "Acme/other"
 	seed := filepath.Join(work, "seed")
 	runGit := func(dir string, args ...string) {
 		t.Helper()
@@ -74,9 +76,19 @@ func TestNativeGitHubProxy(t *testing.T) {
 	runGit(work, "init", "--initial-branch=main", seed)
 	runGit(seed, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "seed")
 	runGit(work, "clone", "--bare", seed, filepath.Join(gitRoot, slug+".git"))
+	runGit(work, "clone", "--bare", seed, filepath.Join(gitRoot, other+".git"))
 
 	stopped := make(chan struct{})
 	var prs, merges, storage, uploads, calls atomic.Int32
+	var widgetsRequests, otherRequests atomic.Int32
+	recordRepo := func(name string) {
+		switch name {
+		case slug:
+			widgetsRequests.Add(1)
+		case other:
+			otherRequests.Add(1)
+		}
+	}
 	repoCGI := &cgi.Handler{Path: git, Args: []string{"http-backend"}, Env: []string{
 		"GIT_PROJECT_ROOT=" + gitRoot, "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=fixture", "GIT_CONFIG_NOSYSTEM=1",
 	}}
@@ -91,6 +103,8 @@ func TestNativeGitHubProxy(t *testing.T) {
 			return
 		}
 		if strings.Contains(r.URL.Path, ".git/") {
+			repo, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), ".git/")
+			recordRepo(repo)
 			name, password, ok := r.BasicAuth()
 			if !ok || name != "x-access-token" || password != proxyFixtureToken {
 				t.Error("Git did not receive the gateway credential")
@@ -111,9 +125,13 @@ func TestNativeGitHubProxy(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/repos/" + slug:
+			recordRepo(slug)
 			jsonReply(map[string]any{"full_name": slug, "id": 123, "default_branch": "main"})
-		case "/repos/Acme/other":
-			jsonReply(map[string]any{"full_name": "Acme/other", "id": 124, "default_branch": "main"})
+		case "/repos/" + other:
+			recordRepo(other)
+			jsonReply(map[string]any{"full_name": other, "id": 124, "default_branch": "main"})
+		case "/repos/Acme/other.git":
+			w.WriteHeader(http.StatusNotFound)
 		case "/repos/" + slug + "/releases/tags/v1":
 			jsonReply(map[string]any{"tag_name": "v1", "assets": []map[string]any{
 				{"id": 7, "name": "sample.txt", "url": "https://api.github.com/repos/" + slug + "/releases/assets/7"},
@@ -138,12 +156,21 @@ func TestNativeGitHubProxy(t *testing.T) {
 			_ = http.NewResponseController(w).Flush()
 			<-r.Context().Done()
 		case "/graphql":
-			var in struct{ Query string }
+			var in struct {
+				Query     string
+				Variables map[string]any
+			}
 			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 				t.Error("invalid fake GraphQL request")
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
+			owner, _ := in.Variables["owner"].(string)
+			name, _ := in.Variables["repo"].(string)
+			if name == "" {
+				name, _ = in.Variables["name"].(string)
+			}
+			recordRepo(owner + "/" + name)
 			url := "https://github.com/" + slug + "/pull/42"
 			pr := map[string]any{"id": "PR42", "number": 42, "title": "Fixture", "state": "OPEN", "url": url,
 				"baseRefName": "main", "headRefName": "topic", "mergeStateStatus": "CLEAN", "isCrossRepository": false}
@@ -189,7 +216,8 @@ func TestNativeGitHubProxy(t *testing.T) {
 	t.Cleanup(fake.Close)
 
 	fixture := newProxyGateway(t, fake, false)
-	env := append(runTestEnv(home, fixture.gateway), "PATH="+native+":/usr/bin:/bin", "TMPDIR="+root, "HTTPS_PROXY=http://127.0.0.1:1")
+	env := append(runTestEnv(home, fixture.gateway), "PATH="+native+":/usr/bin:/bin", "TMPDIR="+root,
+		"HTTPS_PROXY=http://127.0.0.1:1", "GIT_CONFIG_NOSYSTEM=1", "GIT_SSH_COMMAND=false", "GIT_TERMINAL_PROMPT=0")
 	run := func(dir string, args ...string) commandResult {
 		t.Helper()
 		got := runCommand(t, dir, env, gw, args...)
@@ -218,20 +246,30 @@ func TestNativeGitHubProxy(t *testing.T) {
 	if got := run(collision, "run", "git", "ls-remote", "-b", "local"); got.code != 0 || !strings.Contains(got.out, "refs/heads/main") {
 		t.Errorf("local ls-remote -b with an HTTPS default: %+v", got)
 	}
-	for _, command := range [][]string{{"--version"}, {"help", "pr"}, {"pr", "view", "--help"}, {"pr", "view", "-R", slug, "--help"}, {"pr", "view", "--json", "number", "--help"}, {"pr", "view", "--comments", "--help"}} {
+	if got := run(work, "run", "git", "ls-remote", "https://github.com/"+slug+".git"); got.code == 0 || !strings.Contains(got.err, "gw add github:token") || calls.Load() != 0 {
+		t.Fatalf("Git HTTPS request without a grant: %+v", got)
+	}
+	for _, command := range [][]string{
+		{"--version"}, {"help", "pr"}, {"extension", "list"}, {"pr", "view", "--help"},
+		{"pr", "view", "-R", slug, "--help"}, {"pr", "view", "--json", "number", "--help"}, {"pr", "view", "--comments", "--help"},
+		{"pr", "view", "42", "--json", "number", "--template", "--", "--help"},
+		{"pr", "view", "42", "-cR=" + slug, "--help=true"}, {"pr", "view", "42", "--json", "--help"},
+	} {
 		got := run(work, append([]string{"run", "gh"}, command...)...)
-		want := runCommand(t, work, env, gh, command...)
+		want := runCommand(t, work, append(env, "GH_TOKEN=offline-fixture"), gh, command...)
 		if got != want {
 			t.Errorf("local gh %v: got %+v, want %+v", command, got, want)
 		}
 	}
-	for _, command := range [][]string{{"pr", "view", "--json", "--help"}, {"pr", "view", "--", "--help"}} {
-		if got := run(work, append([]string{"run", "gh"}, command...)...); got.code != 4 {
-			t.Errorf("help token used as a value or positional argument ran locally: %+v", got)
-		}
+	extensionDir := filepath.Join(home, ".local", "share", "gh", "extensions", "gh-fixture")
+	if err := os.MkdirAll(extensionDir, 0700); err != nil {
+		t.Fatal(err)
 	}
-	if got := run(work, "run", "gh", "extension", "list"); got.code != 2 || !strings.Contains(got.err, "supported") {
-		t.Errorf("unsupported gh command: %+v", got)
+	if err := os.WriteFile(filepath.Join(extensionDir, "gh-fixture"), []byte("#!/bin/sh\necho fixture-extension\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(work, "run", "gh", "fixture"); got.code == 0 || strings.Contains(got.out, "fixture-extension") {
+		t.Errorf("an installed extension inherited the wrapper environment: %+v", got)
 	}
 	const warning = "Gives full access to everything the gateway’s GitHub token can reach, as that account."
 	caps := run(work, "caps")
@@ -280,10 +318,6 @@ func TestNativeGitHubProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = p.Close() })
-	nativeEnv, err := gwclient.GitHubProxyEnvironment(p, env)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, probe := range []struct {
 		args []string
 		repo string
@@ -320,68 +354,215 @@ func TestNativeGitHubProxy(t *testing.T) {
 	if got := run(collision, "run", "git", "clone", "origin", "local-with-grant"); got.code != 0 {
 		t.Errorf("local clone named like an HTTPS remote, with a grant: %s", got.err)
 	}
-	runGit(checkout, "remote", "add", "local", seed)
-	for _, args := range [][]string{
-		{"-C", checkout, "ls-remote", "-h", "origin", "refs/heads/main"},
-		{"-c", "color.ui=false", "ls-remote", "-b", "https://github.com/" + slug + ".git", "refs/heads/main"},
-		{"-C", checkout, "-c", "remote.local.url=" + seed, "ls-remote", "-b", "local", "refs/heads/main"},
-	} {
-		got := run(work, append([]string{"run", "git"}, args...)...)
-		if got.code != 0 || !strings.Contains(got.out, "\t") {
-			t.Errorf("git %v: %+v", args, got)
+	t.Run("native routing parity", func(t *testing.T) {
+		counts := func() [3]int32 { return [3]int32{widgetsRequests.Load(), otherRequests.Load(), calls.Load()} }
+		compare := func(dir, program string, extra []string, args ...string) ([3]int32, commandResult) {
+			t.Helper()
+			base, err := gwclient.GitHubProxyEnvironment(p, program, append(append([]string(nil), env...), extra...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := git
+			if program == "gh" {
+				path = gh
+			}
+			before := counts()
+			want := runCommand(t, dir, base, path, args...)
+			middle := counts()
+			got := runCommand(t, dir, append(append([]string(nil), env...), extra...), gw, append([]string{"run", program}, args...)...)
+			after := counts()
+			if strings.Contains(got.out+got.err+want.out+want.err, proxyFixtureToken) {
+				t.Fatal("proxy credential reached the child output")
+			}
+			var direct, via [3]int32
+			for i := range direct {
+				direct[i], via[i] = middle[i]-before[i], after[i]-middle[i]
+			}
+			if got != want || via != direct {
+				t.Errorf("%s %q: native %+v, requests %v; wrapped %+v, requests %v", program, args, want, direct, got, via)
+			}
+			return via, got
 		}
-	}
-	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[url \"https://github.com/\"]\n\tinsteadOf = gh:\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if got := run(work, "run", "git", "ls-remote", "gh:"+slug+".git", "HEAD"); got.code != 0 || !strings.Contains(got.out, "\tHEAD") {
-		t.Errorf("GitHub insteadOf without ambient config in the child: %+v", got)
-	}
-	runGit(checkout, "remote", "set-url", "origin", "gh:"+slug+".git")
-	// Git expands a URL only once. The caller's alias resolves to GitHub;
-	// the isolated Git must not apply a different local rewrite to it.
-	localRewrite := "url.file://" + seed + ".insteadOf"
-	runGit(checkout, "config", localRewrite, "https://github.com/"+slug+".git")
-	if got := run(checkout, "run", "git", "fetch", "origin"); got.code != 0 {
-		t.Errorf("fetch named remote using insteadOf: %+v", got)
-	}
-	runGit(checkout, "config", "--unset-all", localRewrite)
-	runGit(checkout, "remote", "set-url", "origin", "https://github.com/"+slug+".git")
-	for _, args := range [][]string{{"fetch", "--all"}, {"fetch", "--multiple", "origin", "local"}, {"fetch", "-m", "local", "origin"}} {
-		before := calls.Load()
-		got := run(checkout, append([]string{"run", "git"}, args...)...)
-		localRef := runCommand(t, checkout, env, git, "for-each-ref", "refs/remotes/local")
-		if got.code != 2 || !strings.Contains(got.err, "mixed") || calls.Load() != before || localRef.out != "" {
-			t.Errorf("mixed fetch %v started a leg: %+v, local refs %q", args, got, localRef.out)
+
+		for _, repo := range []string{
+			other, "github.com/" + other, "https://github.com/" + other,
+			"https://www.github.com/" + other + ".git/", "ssh://git@github.com/" + other + ".git",
+			"git@github.com:" + other + ".git", "https://github.com:8443/" + other,
+			"https://github.com/" + other + "?tab=readme", "https://github.com/" + other + "#readme",
+			"www.github.com/" + other, other + ".git", "github.com/" + other + ".git",
+			other + "/", "https://github.com/" + other + "/extra", "git+https://github.com/" + other + ".git",
+			"https://example.invalid/" + other,
+		} {
+			delta, got := compare(checkout, "gh", []string{"GH_REPO=" + repo}, "api", "repos/{owner}/{repo}", "--jq", ".full_name")
+			if repo == other && (delta[0] != 0 || delta[1] != 1 || got.code != 0 || strings.TrimSpace(got.out) != other) {
+				t.Errorf("GH_REPO did not select the other repository: %+v, requests %v", got, delta)
+			}
 		}
-		runGit(checkout, "update-ref", "-d", "refs/remotes/local/main")
-	}
-	for _, repo := range []string{"Acme/other", "github.com/Acme/other", "https://github.com/Acme/other", "https://www.github.com/Acme/other.git/", "ssh://git@github.com/Acme/other.git", "git@github.com:Acme/other.git"} {
-		got := runCommand(t, checkout, append(env, "GH_REPO="+repo), gw, "run", "gh", "api", "repos/{owner}/{repo}", "--jq", ".full_name")
-		want := runCommand(t, checkout, append(nativeEnv, "GH_REPO="+repo), gh, "api", "repos/{owner}/{repo}", "--jq", ".full_name")
-		if got != want || got.code != 0 || strings.TrimSpace(got.out) != "Acme/other" {
-			t.Errorf("in checkout %s, GH_REPO=%q: wrapped %+v, native %+v", slug, repo, got, want)
+		if delta, _ := compare(checkout, "gh", []string{"GH_HOST=example.invalid"}, "api", "repos/"+slug); delta[2] != 0 {
+			t.Errorf("a non-GitHub GH_HOST was redirected to GitHub: %v", delta)
 		}
-	}
-	for _, args := range [][]string{{"-R=" + slug, "pr", "view", "42", "--json", "number"}, {"-R", "https://github.com/" + slug, "pr", "view", "42", "--json", "number"}, {"pr", "view", "42", "--repo=https://github.com/" + slug + ".git", "--json", "number"}} {
-		got := run(checkout, append([]string{"run", "gh"}, args...)...)
-		if got.code != 0 || strings.TrimSpace(got.out) != `{"number":42}` {
-			t.Errorf("gh %v: %+v", args, got)
+		for _, opts := range [][]string{
+			{"-R", other}, {"-R=" + other}, {"--repo=" + other}, {"-R", "github.com/" + other},
+			{"-R", "https://github.com/" + other}, {"--repo=https://github.com/" + other + ".git"},
+			{"-cR=https://github.com/" + other}, {"-R", ""}, {"--repo="}, {"--repo", "example.invalid/" + other},
+			{"--repo", "https://github.com/" + other + "/extra"},
+			{"--template", "--", "--repo="}, {"--template", "--", "-R", ""},
+			{"--template", "--", "--repo", other}, {"--template", "--", "--repo", "https://github.com/" + other + "/extra"},
+			{"--template", "--", "--repo", "https://example.invalid/" + other},
+		} {
+			compare(checkout, "gh", nil, append([]string{"pr", "view", "42", "--json", "number"}, opts...)...)
 		}
-	}
-	clustered := []string{"pr", "view", "42", "-cR=https://github.com/" + slug}
-	gotClustered := run(checkout, append([]string{"run", "gh"}, clustered...)...)
-	wantClustered := runCommand(t, checkout, nativeEnv, gh, clustered...)
-	if gotClustered != wantClustered || gotClustered.code != 0 {
-		t.Errorf("clustered repository option: wrapped %+v, native %+v", gotClustered, wantClustered)
-	}
-	before := calls.Load()
-	if got := runCommand(t, checkout, append(env, "GH_REPO=https://example.invalid/Acme/other"), gw, "run", "gh", "api", "repos/{owner}/{repo}"); got.code != 2 || !strings.Contains(got.err, "GH_REPO") || calls.Load() != before {
-		t.Errorf("unsupported GH_REPO fell back to the checkout: %+v", got)
-	}
-	if got := run(checkout, "run", "gh", "pr", "view", "42", "-cR=https://example.invalid/Acme/other", "--json", "number"); got.code != 2 || !strings.Contains(got.err, "--repo") || calls.Load() != before {
-		t.Errorf("unsupported short repository selection reached gh: %+v", got)
-	}
+		compare(checkout, "gh", nil, "-R", other, "pr", "view", "42", "--json", "number")
+		compare(checkout, "gh", nil, "-R="+other, "pr", "view", "42", "--json", "number")
+
+		dest := filepath.Join(work, "dest")
+		runGit(work, "clone", seed, dest)
+		widgetsURL, otherURL := "https://github.com/"+slug+".git", "https://github.com/"+other+".git"
+		runGit(dest, "remote", "set-url", "origin", widgetsURL)
+		runGit(dest, "remote", "add", "other", otherURL)
+		runGit(dest, "remote", "add", "local", seed)
+		gitCompare := func(dir string, args ...string) [3]int32 {
+			t.Helper()
+			delta, _ := compare(dir, "git", nil, args...)
+			return delta
+		}
+		for _, args := range [][]string{
+			{"-C", "dest", "ls-remote", "origin", "HEAD"},
+			{"-C", dest, "ls-remote", "origin", "HEAD"},
+			{"-C", "dest", "-C", "../dest", "ls-remote", "-b", "other"},
+			{"-C", "dest", "ls-remote", "--sor", "refname", "other"},
+			{"-C", "dest", "ls-remote", "other", "--get-url"},
+			{"-C", "dest", "ls-remote", "other", "--help"},
+			{"-C", "dest", "ls-remote", "-h", "other"},
+			{"-C", "dest", "ls-remote", "--heads", "other"},
+			{"-C", "dest", "ls-remote", "--branches", "other"},
+			{"-c", "color.ui=false", "ls-remote", widgetsURL, "HEAD"},
+			{"-c", "url.https://github.com/.insteadOf=gh:", "ls-remote", "gh:" + other + ".git", "HEAD"},
+		} {
+			gitCompare(work, args...)
+		}
+		gitCompare(dest, "-c", "remote.more.url="+otherURL, "ls-remote", "more", "HEAD")
+		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[url \"https://github.com/\"]\n\tinsteadOf = gh:\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		gitCompare(work, "ls-remote", "gh:"+other+".git", "HEAD")
+		runGit(dest, "remote", "set-url", "origin", "gh:"+slug+".git")
+		runGit(dest, "config", "url.file://"+seed+".insteadOf", widgetsURL)
+		gitCompare(dest, "fetch", "--dry-run", "origin")
+		runGit(dest, "config", "--unset-all", "url.file://"+seed+".insteadOf")
+		runGit(dest, "remote", "set-url", "origin", widgetsURL)
+
+		runGit(dest, "config", "remotes.origin", "other")
+		if delta := gitCompare(dest, "fetch", "--dry-run", "origin"); delta[0] == 0 || delta[1] != 0 {
+			t.Errorf("plain fetch did not select the remote named origin: %v", delta)
+		}
+		if delta := gitCompare(dest, "fetch", "--multiple", "--dry-run", "origin"); delta[0] != 0 || delta[1] == 0 {
+			t.Errorf("multiple fetch did not select the group named origin: %v", delta)
+		}
+		runGit(dest, "config", "--unset", "remotes.origin")
+		runGit(dest, "config", "remotes.team", "origin other")
+		gitCompare(dest, "fetch", "--dry-run", "team")
+		gitCompare(dest, "fetch", "--multiple", "--dry-run", "team")
+		for _, args := range [][]string{
+			{"fetch", "--all", "--dry-run"}, {"fetch", "--multiple", "--dry-run", "origin", "local"},
+			{"fetch", "-m", "--dry-run", "local", "origin"}, {"fetch", "--mult", "--dry-run", "origin", "local"},
+			{"fetch", "--mult", "--dry-run", "local", "origin"},
+			{"-c", "remote.origin.skipFetchAll=true", "-c", "remote.local.skipFetchAll=true", "fetch", "--all", "--dry-run"},
+		} {
+			gitCompare(dest, args...)
+		}
+		for _, order := range [][]string{{"origin", "local"}, {"local", "origin"}} {
+			runGit(dest, "update-ref", "-d", "refs/remotes/local/main")
+			if got := run(dest, "run", "git", "fetch", "--mult", order[0], order[1]); got.code != 0 {
+				t.Errorf("mixed fetch failed: %+v", got)
+			}
+			runGit(dest, "show-ref", "--verify", "refs/remotes/local/main")
+		}
+
+		runGit(dest, "config", "branch.main.remote", "other")
+		runGit(dest, "config", "branch.main.pushRemote", "other")
+		runGit(dest, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "routing check")
+		for _, ambig := range []bool{false, true} {
+			if ambig {
+				runGit(dest, "tag", "main")
+			}
+			gitCompare(dest, "ls-remote")
+			gitCompare(dest, "fetch", "--dry-run")
+			if delta := gitCompare(dest, "push", "--dry-run"); delta[0] != 0 || delta[1] == 0 {
+				t.Errorf("default push chose the wrong remote, tag present=%v: %v", ambig, delta)
+			}
+		}
+		refspec := "HEAD:refs/heads/routing-check"
+		pushRewrite := "url." + otherURL + ".pushInsteadOf"
+		assertOtherPush := func(args ...string) {
+			t.Helper()
+			if delta := gitCompare(dest, args...); delta[0] != 0 || delta[1] == 0 {
+				t.Errorf("push did not select Acme/other: %v, requests %v", args, delta)
+			}
+		}
+		for _, configFile := range []string{"--local", "--global"} {
+			runGit(dest, "config", configFile, pushRewrite, widgetsURL)
+			assertOtherPush("push", "--dry-run", widgetsURL, refspec)
+			runGit(dest, "config", configFile, "--unset-all", pushRewrite)
+		}
+		assertOtherPush("-c", pushRewrite+"="+widgetsURL, "push", "--dry-run", widgetsURL, refspec)
+		assertOtherPush("-c", "remote.cli.url="+widgetsURL, "-c", "remote.cli.pushurl="+otherURL, "push", "--dry-run", "cli", refspec)
+		runGit(dest, "remote", "set-url", "--push", "origin", otherURL)
+		assertOtherPush("push", "--dry-run", "origin", refspec)
+
+		if err := os.MkdirAll(filepath.Join(work, "gh:"+other+".git"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		for i, args := range [][]string{
+			{"clone", "gh:" + slug + ".git"}, {"clone", "gh:" + other + ".git"},
+			{"clone", "-c", "url.https://github.com/.insteadOf=repo:", "repo:" + other + ".git"},
+			{"-c", "url.https://github.com/.insteadOf=repo:", "clone", "repo:" + other + ".git"},
+		} {
+			target := filepath.Join(work, fmt.Sprintf("clone-parity-%d", i))
+			base, err := gwclient.GitHubProxyEnvironment(p, "git", env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args = append(args, target)
+			before := counts()
+			want := runCommand(t, work, base, git, args...)
+			middle := counts()
+			if err := os.RemoveAll(target); err != nil {
+				t.Fatal(err)
+			}
+			got := run(work, append([]string{"run", "git"}, args...)...)
+			after := counts()
+			for i := range before {
+				if after[i]-middle[i] != middle[i]-before[i] {
+					t.Errorf("clone selected a different repository: %v", args)
+				}
+			}
+			if got != want || got.code != 0 {
+				t.Errorf("clone %v: native %+v, wrapped %+v", args, want, got)
+			}
+		}
+
+		t.Run("more specific proxy", func(t *testing.T) {
+			var bypassed atomic.Int32
+			separate, err := ghproxy.Start(t.Context(), time.Now().Add(time.Minute), func(_ context.Context, host string, req *http.Request) (*http.Response, error) {
+				if host != wire.GitHost || req.Header.Get("Authorization") != "" || req.Header.Get("Proxy-Authorization") != "" {
+					t.Error("non-gateway upstream received authentication")
+				}
+				bypassed.Add(1)
+				return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader("no GitHub credentials"))}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = separate.Close() })
+			key := "http." + widgetsURL
+			before := counts()
+			got := run(dest, "run", "git", "-c", key+".proxy="+separate.URL, "-c", key+".sslCAInfo="+separate.CAPath, "ls-remote", widgetsURL)
+			if got.code == 0 || !strings.Contains(got.err, "403") || bypassed.Load() == 0 || before != counts() {
+				t.Errorf("more specific proxy did not fail without the gateway credential: %+v", got)
+			}
+		})
+	})
 	must(checkout, "run", "git", "fetch", "origin")
 	must(checkout, "run", "git", "fetch")
 	runGit(checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "topic")
@@ -391,6 +572,16 @@ func TestNativeGitHubProxy(t *testing.T) {
 	gotTip := runCommand(t, bare, env, git, "rev-parse", "refs/heads/topic")
 	if gotTip.code != 0 || wantTip.code != 0 || gotTip.out != wantTip.out {
 		t.Fatalf("fake origin did not store the pushed commit: %s", gotTip.err)
+	}
+	for _, repo := range []string{slug, other} {
+		ref := runCommand(t, filepath.Join(gitRoot, repo+".git"), env, git, "rev-parse", "refs/heads/main")
+		seedTip := runCommand(t, seed, env, git, "rev-parse", "HEAD")
+		if ref.code != 0 || ref.out != seedTip.out {
+			t.Fatalf("unexpected change to %s main: %+v", repo, ref)
+		}
+	}
+	if got := runCommand(t, filepath.Join(gitRoot, other+".git"), env, git, "for-each-ref", "--format=%(refname)", "refs/heads"); got.code != 0 || got.out != "refs/heads/main\n" {
+		t.Fatalf("push or dry run changed the other repository: %+v", got)
 	}
 	must(checkout, "run", "gh", "pr", "create", "-R", slug, "--base", "main", "--head", "topic", "--title", "Fixture", "--body", "Fixture")
 	must(checkout, "run", "gh", "pr", "merge", "42", "-R", slug, "--merge")

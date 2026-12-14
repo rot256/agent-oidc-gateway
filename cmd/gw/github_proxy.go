@@ -13,22 +13,13 @@ import (
 
 // gw run opts into native GitHub proxying. gw gh and gw git retain their
 // existing scoped API and SSH workflows.
-func runGitHubNative(ctx context.Context, argv []string, opts cliOptions, config ...gwclient.GitConfigEntry) int {
+func runGitHubNative(ctx context.Context, argv []string, opts cliOptions) int {
 	paths, status := findNativeExecutablePaths(argv[0], opts.getenv)
 	if len(paths) == 0 {
 		return runExecFailure(opts.stderr, status)
 	}
-	session, err := gwclient.OpenGatewaySession(ctx, opts.sessionOptions())
+	proxy, err := gwclient.StartNativeGitHubProxy(ctx, opts.sessionOptions())
 	if err != nil {
-		return launchFailure(opts.stderr, "gw run", err)
-	}
-	defer session.Close()
-	proxy, err := session.StartGitHubProxy(ctx)
-	if err != nil {
-		if errors.Is(err, gwclient.ErrGitHubProxyGrant) {
-			fmt.Fprintln(opts.stderr, "gw run:", err)
-			return 4
-		}
 		return launchFailure(opts.stderr, "gw run", err)
 	}
 	defer proxy.Close()
@@ -43,15 +34,9 @@ func runGitHubNative(ctx context.Context, argv []string, opts cliOptions, config
 			parent = append(parent, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		}
 	}
-	env, err := gwclient.GitHubProxyEnvironment(proxy, parent)
+	env, err := gwclient.GitHubProxyEnvironment(proxy, argv[0], parent)
 	if err != nil {
 		return launchFailure(opts.stderr, "gw run", err)
-	}
-	if len(config) != 0 {
-		env, err = gwclient.AppendGitConfigEnv(env, config)
-		if err != nil {
-			return launchFailure(opts.stderr, "gw run", err)
-		}
 	}
 	for _, path := range paths {
 		cmd := exec.CommandContext(ctx, path, argv[1:]...)
@@ -63,6 +48,11 @@ func runGitHubNative(ctx context.Context, argv []string, opts cliOptions, config
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
+			// gh displays the gateway's JSON advice. Git reports the HTTP
+			// status alone, so attach the advice to its native failure.
+			if argv[0] == "git" && proxy.GrantMissing() {
+				fmt.Fprintln(opts.stderr, "gw run: Missing GitHub token grant. Run gw add github:token.")
+			}
 			if exit.ExitCode() < 0 {
 				return exitError
 			}

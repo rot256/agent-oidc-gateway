@@ -39,18 +39,20 @@ func TestInvocationConnectBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	proxyPassword, _ := u.User.Password()
 	for _, tc := range []struct {
 		name, connect, sni, authority, version string
-		auth                                   bool
+		password                               string
 		code                                   int
 	}{
-		{"unauthenticated", "api.github.com:443", "", "", "1.1", false, 407},
-		{"foreign host", "example.org:443", "", "", "1.1", true, 403},
-		{"wrong port", "api.github.com:444", "", "", "1.1", true, 403},
-		{"wrong SNI", "api.github.com:443", "github.com", "", "1.1", true, 0},
-		{"wrong authority", "api.github.com:443", "api.github.com", "github.com", "1.1", true, 403},
-		{"HTTP 1.0", "api.github.com:443", "api.github.com", "api.github.com", "1.0", true, 505},
-		{"success", "api.github.com:443", "api.github.com", "api.github.com", "1.1", true, 200},
+		{"unauthenticated", "api.github.com:443", "", "", "1.1", "", 407},
+		{"API stand-in", "api.github.com:443", "", "", "1.1", p.Token, 407},
+		{"foreign host", "example.org:443", "", "", "1.1", proxyPassword, 403},
+		{"wrong port", "api.github.com:444", "", "", "1.1", proxyPassword, 403},
+		{"wrong SNI", "api.github.com:443", "github.com", "", "1.1", proxyPassword, 0},
+		{"wrong authority", "api.github.com:443", "api.github.com", "github.com", "1.1", proxyPassword, 403},
+		{"HTTP 1.0", "api.github.com:443", "api.github.com", "api.github.com", "1.0", proxyPassword, 505},
+		{"success", "api.github.com:443", "api.github.com", "api.github.com", "1.1", proxyPassword, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn, err := net.DialTimeout("tcp", u.Host, 3*time.Second)
@@ -60,8 +62,8 @@ func TestInvocationConnectBoundaries(t *testing.T) {
 			defer conn.Close()
 			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 			req := &http.Request{Method: http.MethodConnect, URL: &url.URL{Host: tc.connect}, Host: tc.connect, Header: make(http.Header)}
-			if tc.auth {
-				req.SetBasicAuth("gw", p.Token)
+			if tc.password != "" {
+				req.SetBasicAuth("gw", tc.password)
 				req.Header.Set("Proxy-Authorization", req.Header.Get("Authorization"))
 				req.Header.Del("Authorization")
 			}
