@@ -1009,8 +1009,8 @@ func runRealGitHubCollabRepo(
 		t.Fatalf("step collab-verify-signature: %v", err)
 	}
 
-	mustGW(t, "collab-delete", collabDir, nil, "git", "push", "origin", "--delete", branch)
-	eventually(t, "collab-delete", "collaborator throwaway branch still exists after push --delete", func() bool {
+	mustGW(t, "collab-delete", collabDir, nil, "git", "push", "--force-with-lease=refs/heads/"+branch+":"+pushedOID, "origin", ":refs/heads/"+branch)
+	eventually(t, "collab-delete", "collaborator throwaway branch still exists after conditional delete", func() bool {
 		exists, err := cleaner.refExists(t.Context(), "heads/"+branch)
 		return err == nil && !exists
 	})

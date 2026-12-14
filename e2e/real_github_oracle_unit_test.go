@@ -26,8 +26,9 @@ import (
 // TestGHCompareModesAndCounterexamples verifies that output comparison is raw
 // byte-for-byte on JSON, stderr, diffs, logs, views, checks, and completed
 // durations, and only allows forward adjacent ghFuzzyAgo bucket transitions in
-// the exact time positions of ghCompareRunViewText (line index 1) and
-// ghCompareTTYListTable (trailing dim age cell) (review findings 8 and F).
+// the exact time positions of ghCompareRunViewText (line index 2, after the
+// leading newline and title header) and ghCompareTTYListTable (trailing dim
+// age cell) (review findings 8, F, and r3 #5).
 func TestGHCompareModesAndCounterexamples(t *testing.T) {
 	ok := func(out string) commandResult { return commandResult{code: 0, out: out} }
 
@@ -37,8 +38,8 @@ func TestGHCompareModesAndCounterexamples(t *testing.T) {
 	}
 
 	// Counterexample 2: completed job durations in run view must stay exact.
-	rvA := "✓ probe main · 123\nTriggered via push about 2 minutes ago\n\nJOBS\n✓ probe in 2s (ID 456)\n"
-	rvB := "✓ probe main · 123\nTriggered via push about 2 minutes ago\n\nJOBS\n✓ probe in 10h0m0s (ID 456)\n"
+	rvA := "\n✓ main probe · 123\nTriggered via push about 2 minutes ago\n\nJOBS\n✓ probe in 2s (ID 456)\n"
+	rvB := "\n✓ main probe · 123\nTriggered via push about 2 minutes ago\n\nJOBS\n✓ probe in 10h0m0s (ID 456)\n"
 	if ghResultsMatch(ok(rvA), ok(rvB), ghCompareRunViewText) {
 		t.Fatal("counterexample 2 collapsed differing completed job durations")
 	}
@@ -51,8 +52,10 @@ func TestGHCompareModesAndCounterexamples(t *testing.T) {
 	}
 
 	// Forward progression ONLY: want = native gh (ran second), got = gw gh (ran first).
-	rvMin0 := "✓ probe main · 123\nTriggered via push less than a minute ago\n\nJOBS\n✓ probe in 2s (ID 456)\n"
-	rvMin1 := "✓ probe main · 123\nTriggered via push about 1 minute ago\n\nJOBS\n✓ probe in 2s (ID 456)\n"
+	// Matches renderRunViewSummary (cmd/gw/gh_render_extra.go): leading newline (index 0),
+	// title header (index 1), trigger line (index 2), blank separator (index 3).
+	rvMin0 := "\n✓ main probe · 123\nTriggered via push less than a minute ago\n\nJOBS\n✓ probe in 2s (ID 456)\n"
+	rvMin1 := "\n✓ main probe · 123\nTriggered via push about 1 minute ago\n\nJOBS\n✓ probe in 2s (ID 456)\n"
 	if !ghResultsMatch(ok(rvMin1), ok(rvMin0), ghCompareRunViewText) {
 		t.Fatal("run view rejected valid forward adjacent transition (gw=less than a minute, native=about 1 minute)")
 	}
@@ -61,11 +64,17 @@ func TestGHCompareModesAndCounterexamples(t *testing.T) {
 		t.Fatal("run view accepted backward relative-time progression (gw=about 1 minute, native=less than a minute)")
 	}
 
-	// Line position check: Triggered via ... on line index 3 (body/job text) MUST fail!
-	rvBodyA := "✓ probe main · 123\nTriggered via push about 2 minutes ago\n\nTriggered via push less than a minute ago\n"
-	rvBodyB := "✓ probe main · 123\nTriggered via push about 2 minutes ago\n\nTriggered via push about 1 minute ago\n"
+	// Line position check: Triggered via ... on line index 1 (missing leading newline)
+	// or line index 4 (body/job text) MUST fail!
+	rvIdx1A := "✓ main probe · 123\nTriggered via push less than a minute ago\n\nJOBS\n✓ probe in 2s (ID 456)\n"
+	rvIdx1B := "✓ main probe · 123\nTriggered via push about 1 minute ago\n\nJOBS\n✓ probe in 2s (ID 456)\n"
+	if ghResultsMatch(ok(rvIdx1B), ok(rvIdx1A), ghCompareRunViewText) {
+		t.Fatal("run view allowed relative-time transition on unanchored line index 1")
+	}
+	rvBodyA := "\n✓ main probe · 123\nTriggered via push about 2 minutes ago\n\nTriggered via push less than a minute ago\n"
+	rvBodyB := "\n✓ main probe · 123\nTriggered via push about 2 minutes ago\n\nTriggered via push about 1 minute ago\n"
 	if ghResultsMatch(ok(rvBodyB), ok(rvBodyA), ghCompareRunViewText) {
-		t.Fatal("run view allowed relative-time transition outside line index 1")
+		t.Fatal("run view allowed relative-time transition outside line index 2")
 	}
 
 	// Relative time in stderr must never be normalized.
@@ -409,14 +418,14 @@ case "$MODE:$sub:$*" in
     printf '[{"number":42,"statusCheckRollup":[{"name":"probe"}]}]\n' ;;
 
   classic-noproject:pr:view*--json*reviewRequests*)
-    printf "GraphQL: Your token has not been granted the required scopes to execute this query. The 'name' field requires one of the following scopes: ['read:org']\n" >&2
+    printf "GraphQL: Your token has not been granted the required scopes to execute this query. The 'slug' field requires one of the following scopes: ['read:org', 'read:discussion'], but your token has only been granted the: ['repo', 'workflow'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens., Your token has not been granted the required scopes to execute this query. The 'name' field requires one of the following scopes: ['read:org', 'read:discussion'], but your token has only been granted the: ['repo', 'workflow'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens.\n" >&2
     exit 1 ;;
   classic-noproject:pr:view*--json*statusCheckRollup*)
     printf '{"statusCheckRollup":[{"name":"probe","conclusion":"SUCCESS"}]}\n' ;;
   classic-noproject:pr:view*--json*)
     printf '{"number":42,"title":"probe title","projectItems":[]}\n' ;;
   classic-noproject:pr:view*)
-    printf "GraphQL: Your token has not been granted the required scopes to execute this query. The 'name' field requires one of the following scopes: ['read:org']\n" >&2
+    printf "GraphQL: Your token has not been granted the required scopes to execute this query. The 'name' field requires one of the following scopes: ['read:org', 'read:discussion'], but your token has only been granted the: ['repo', 'workflow'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens.\n" >&2
     exit 1 ;;
   classic-noproject:pr:checks*)
     printf 'probe\tpass\t2s\thttps://github.com/o/r/runs/1\t\n' ;;
@@ -424,18 +433,18 @@ case "$MODE:$sub:$*" in
     printf '[{"number":42,"statusCheckRollup":[{"name":"probe"}]}]\n' ;;
 
   fine-grained:pr:view*--json*statusCheckRollup*)
-    printf 'GraphQL: Resource not accessible by personal access token (repository.pullRequest.commits.nodes.0.commit.statusCheckRollup)\n' >&2
+    printf 'GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n' >&2
     exit 1 ;;
   fine-grained:pr:view*--json*)
     printf '{"number":42,"title":"probe title","projectItems":[]}\n' ;;
   fine-grained:pr:view*)
-    printf 'GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup)\n' >&2
+    printf 'GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n' >&2
     exit 1 ;;
   fine-grained:pr:checks*)
-    printf 'GraphQL: Resource not accessible by personal access token (repository.pullRequest.commits.nodes.0.commit.statusCheckRollup)\n' >&2
+    printf 'GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n' >&2
     exit 1 ;;
   fine-grained:pr:list*statusCheckRollup*)
-    printf 'GraphQL: Resource not accessible by personal access token (repository.pullRequests.nodes.0.commits.nodes.0.commit.statusCheckRollup)\n' >&2
+    printf 'GraphQL: Resource not accessible by personal access token (repository.pullRequests.nodes.0.statusCheckRollup.nodes.0.commit.statusCheckRollup), Resource not accessible by personal access token (repository.pullRequests.nodes.1.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n' >&2
     exit 1 ;;
   *)
     printf 'unexpected gh invocation: %s %s %s\n' "$MODE" "$sub" "$*" >&2
@@ -452,38 +461,48 @@ esac
 		})
 	}
 
-	// Finding G & prview-r2 #5 negative tests for checkNativeChecksDenied:
+	// Finding G, prview-r2 #5, and r3 #7 negative tests for checkNativeChecksDenied:
 	for _, tc := range []struct {
-		name string
-		res  commandResult
+		name      string
+		res       commandResult
+		allowREST bool
 	}{
-		{"unknown-field-statusCheckRollup", commandResult{code: 1, err: "Unknown JSON field: \"statusCheckRollup\"\n"}},
-		{"pat-denial-wrong-field", commandResult{code: 1, err: "GraphQL: Resource not accessible by personal access token (repository.issues)\n"}},
-		{"extra-unrelated-warning-line", commandResult{code: 1, err: "warning: unrelated failure\nGraphQL: Resource not accessible by personal access token (statusCheckRollup)\n"}},
-		{"non-empty-stdout", commandResult{code: 1, out: "{}\n", err: "GraphQL: Resource not accessible by personal access token (statusCheckRollup)\n"}},
-		{"network-error", commandResult{code: 1, err: "dial tcp: lookup api.github.com: no such host\n"}},
-		{"exit-0", commandResult{code: 0}},
+		{"unknown-field-statusCheckRollup", commandResult{code: 1, err: "Unknown JSON field: \"statusCheckRollup\"\n"}, false},
+		{"pat-denial-wrong-field", commandResult{code: 1, err: "GraphQL: Resource not accessible by personal access token (repository.issues)\n"}, false},
+		{"r3-counterexample-warning-403-checkSuites", commandResult{code: 1, err: "warning: 403 FORBIDDEN checkSuites\n"}, true},
+		{"r3-counterexample-other-statusCheckRollup", commandResult{code: 1, err: "GraphQL: Resource not accessible by personal access token (other.statusCheckRollup)\n"}, true},
+		{"wrong-command-list-path-in-pr-view", commandResult{code: 1, err: "GraphQL: Resource not accessible by personal access token (repository.pullRequests.nodes.0.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n"}, false},
+		{"rest-check-runs-disallowed-for-pr-view", commandResult{code: 1, err: "HTTP 403: Resource not accessible by personal access token (https://api.github.com/repos/o/r/commits/0123456789abcdef0123456789abcdef01234567/check-runs)\n"}, false},
+		{"extra-unrelated-warning-line", commandResult{code: 1, err: "warning: unrelated failure\nGraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n"}, false},
+		{"non-empty-stdout", commandResult{code: 1, out: "{}\n", err: "GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n"}, false},
+		{"network-error", commandResult{code: 1, err: "dial tcp: lookup api.github.com: no such host\n"}, false},
+		{"exit-0", commandResult{code: 0}, false},
 	} {
-		if err := checkNativeChecksDenied(tc.res); err == nil {
+		if err := checkNativeChecksDenied(tc.res, reNativePRViewChecksPath, tc.allowREST); err == nil {
 			t.Errorf("checkNativeChecksDenied(%s) unexpectedly accepted", tc.name)
 		}
 	}
+	if err := checkNativeChecksDenied(commandResult{code: 1, err: "HTTP 403: Resource not accessible by personal access token (https://api.github.com/repos/o/r/commits/0123456789abcdef0123456789abcdef01234567/check-runs)\n"}, reNativePRViewChecksPath, true); err != nil {
+		t.Errorf("checkNativeChecksDenied rejected valid REST check-runs 403 when allowREST=true: %v", err)
+	}
 
-	// Finding G & prview-r2 #5 negative tests for checkNativeOrgDenied:
+	// Finding G, prview-r2 #5, and r3 #7 negative tests for checkNativeOrgDenied:
 	for _, tc := range []struct {
 		name string
 		res  commandResult
 	}{
 		{"mentions-read-org-without-scope-error", commandResult{code: 1, err: "usage: pass read:org to gh auth refresh\n"}},
-		{"insufficient-scopes-wrong-scope", commandResult{code: 1, err: "GraphQL: Your token has not been granted the required scopes to execute this query. The 'id' field requires one of the following scopes: ['read:project']\n"}},
-		{"extra-warning-line", commandResult{code: 1, err: "warning: extra\nGraphQL: Your token has not been granted the required scopes to execute this query. ['read:org']\n"}},
-		{"non-empty-stdout", commandResult{code: 1, out: "x\n", err: "GraphQL: Your token has not been granted the required scopes to execute this query. ['read:org']\n"}},
+		{"r3-counterexample-wrong-field", commandResult{code: 1, err: "INSUFFICIENT_SCOPES 'read:org' wrong field\n"}},
+		{"graphql-wrong-field-with-read-org", commandResult{code: 1, err: "GraphQL: Your token has not been granted the required scopes to execute this query. The 'organization' field requires one of the following scopes: ['read:org'], but your token has only been granted the: ['repo', 'workflow'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens.\n"}},
+		{"insufficient-scopes-wrong-scope", commandResult{code: 1, err: "GraphQL: Your token has not been granted the required scopes to execute this query. The 'id' field requires one of the following scopes: ['read:project'], but your token has only been granted the: ['repo', 'workflow'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens.\n"}},
+		{"extra-warning-line", commandResult{code: 1, err: "warning: extra\nGraphQL: Your token has not been granted the required scopes to execute this query. The 'slug' field requires one of the following scopes: ['read:org', 'read:discussion'], but your token has only been granted the: ['repo', 'workflow'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens.\n"}},
+		{"non-empty-stdout", commandResult{code: 1, out: "x\n", err: "GraphQL: Your token has not been granted the required scopes to execute this query. The 'slug' field requires one of the following scopes: ['read:org', 'read:discussion'], but your token has only been granted the: ['repo', 'workflow'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens.\n"}},
 	} {
 		if err := checkNativeOrgDenied(tc.res); err == nil {
 			t.Errorf("checkNativeOrgDenied(%s) unexpectedly accepted", tc.name)
 		}
 	}
-	if err := checkNativeOrgDenied(commandResult{code: 1, err: "GraphQL: Your token has not been granted the required scopes to execute this query. The 'slug' field requires one of the following scopes: ['read:org', 'read:discussion']\n"}); err != nil {
+	if err := checkNativeOrgDenied(commandResult{code: 1, err: "GraphQL: Your token has not been granted the required scopes to execute this query. The 'slug' field requires one of the following scopes: ['read:org', 'read:discussion'], but your token has only been granted the: ['repo', 'workflow'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens.\n"}); err != nil {
 		t.Errorf("checkNativeOrgDenied rejected genuine read:org error: %v", err)
 	}
 }
@@ -723,15 +742,30 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 		shaBad = "9999999999999999999999999999999999999999"
 	)
 
-	// Subtest 1: Manifest refuses to clobber a different run_id.
+	// Subtest 1 (r3 #9): Manifest reserves a new path exclusively via O_CREATE|O_EXCL.
+	// Reopening the same path — even for the same run_id or before any fixture
+	// registration — MUST fail without discarding existing entries.
 	mPath := filepath.Join(t.TempDir(), "cleanup.json")
 	m1, err := newCanaryCleanupManifest(mPath, "run-100a1", "https://api.github.com")
 	if err != nil {
 		t.Fatal(err)
 	}
-	m1.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: "heads/x", AbsentBeforeCreate: true, ExpectedSHAs: []string{sha1}})
 	if _, err := newCanaryCleanupManifest(mPath, "run-200a1", "https://api.github.com"); err == nil {
-		t.Fatal("newCanaryCleanupManifest clobbered existing manifest belonging to a different run_id")
+		t.Fatal("newCanaryCleanupManifest allowed reopening path before first registration with different run_id")
+	}
+	if _, err := newCanaryCleanupManifest(mPath, "run-100a1", "https://api.github.com"); err == nil {
+		t.Fatal("newCanaryCleanupManifest allowed reopening path before first registration with same run_id")
+	}
+	m1.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: "heads/x", AbsentBeforeCreate: true, ExpectedSHAs: []string{sha1}})
+	if _, err := newCanaryCleanupManifest(mPath, "run-100a1", "https://api.github.com"); err == nil {
+		t.Fatal("newCanaryCleanupManifest allowed reopening existing manifest with same run_id")
+	}
+	if _, err := newCanaryCleanupManifest(mPath, "run-200a1", "https://api.github.com"); err == nil {
+		t.Fatal("newCanaryCleanupManifest allowed reopening existing manifest with different run_id")
+	}
+	rawM1, err := os.ReadFile(mPath)
+	if err != nil || !strings.Contains(string(rawM1), `"heads/x"`) {
+		t.Fatalf("existing manifest entry was lost after rejected reopens: err=%v raw=%s", err, rawM1)
 	}
 
 	// Subtest 2: Coordinated Go & Python test for PR-503 holding linked refs,
@@ -984,177 +1018,251 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 	if deleted, err := c422.cleanupRefEntry(t.Context(), refEntry, nil); err != nil || deleted {
 		t.Fatalf("cleanupRefEntry after absence = (%v, %v), want (false, nil)", deleted, err)
 	}
-}
 
-// TestManualOrphanRecoveryScript exercises scripts/recover-orphaned-real-github-e2e.py
-// end to end against a local fake GitHub API modeling Actions run statuses,
-// full identity matching, allowed roles, 101-issue stable pagination, dry-run,
-// and incomplete pagination error reporting (findings A and E).
-func TestManualOrphanRecoveryScript(t *testing.T) {
-	const (
-		token        = "ghp_orphan_recovery_token"
-		canaryRepo   = "gw-test-user/GW-Canary"
-		workflowRepo = "rot256/agent-oidc-gateway"
-		author       = "gw-test-user"
-		nowStr       = "2026-12-14T12:00:00Z"
-		oldDone      = "2026-12-14T09:00:00Z" // 3h ago -> eligible
-		recentDone   = "2026-12-14T11:30:00Z" // 30m ago -> skip
-	)
+	// Subtest 5 (r3 #2): Recorded PR returning HTTP 404 AND unrecorded PR with
+	// an ambiguous open PR on exact head (changed title) MUST keep BOTH linked
+	// head and base refs pending with zero DELETEs in BOTH Go and Python!
+	runPRBlockCase := func(t *testing.T, usePython bool, mode string) {
+		t.Helper()
+		const (
+			headBr = "agent/canary/write-run-702a1-fine-grained-0123456789abcdef-head"
+			baseBr = "agent/canary/write-run-702a1-fine-grained-0123456789abcdef-base"
+		)
+		var (
+			mu          sync.Mutex
+			deletedRefs []string
+			patchedPRs  []int
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case mode == "recorded-404" && r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/pulls/71":
+				http.NotFound(w, r)
+			case mode == "ambiguous-title" && r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/pulls":
+				_ = json.NewEncoder(w).Encode([]map[string]any{{
+					"number": 88,
+					"state":  "open",
+					"title":  "renamed title that no longer matches prefix",
+					"head":   map[string]any{"ref": headBr},
+					"user":   map[string]any{"login": author},
+				}})
+			case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/repos/"+repo+"/pulls/"):
+				patchedPRs = append(patchedPRs, 1)
+				w.WriteHeader(http.StatusOK)
+			case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/"+repo+"/git/ref/"):
+				ref := strings.TrimPrefix(r.URL.Path, "/repos/"+repo+"/git/ref/")
+				_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/" + ref, "object": map[string]any{"sha": sha1}})
+			case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/repos/"+repo+"/git/refs/"):
+				deletedRefs = append(deletedRefs, strings.TrimPrefix(r.URL.Path, "/repos/"+repo+"/git/refs/"))
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusTeapot)
+			}
+		}))
+		defer srv.Close()
 
-	staleBranch := "agent/canary/write-run-400a1-fine-grained-0123456789abcdef-head"
-	staleTag := "canary-probe/run-400a1-fine-grained-0123456789abcdef"
-	activeBranch := "agent/canary/write-run-501a1-fine-grained-1111111111111111-head"
-	unknownBranch := "agent/canary/write-run-999a1-fine-grained-2222222222222222-head"
-	recentBranch := "agent/canary/write-run-499a1-fine-grained-3333333333333333-head"
-	badRoleBranch := "agent/canary/write-run-400a1-fine-grained-0123456789abcdef-customrole"
-	localBranch := "agent/canary/write-run-local123456-fine-grained-4444444444444444-head"
-	stalePrefix := "gw-canary write probe [run:400a1 token:fine-grained id:0123456789abcdef]"
-	staleMarker := "gw-canary-owner: run=400a1 token=fine-grained id=0123456789abcdef"
-
-	var (
-		mu           sync.Mutex
-		closedPRs    []int
-		deletedRefs  []string
-		closedIssues []int
-		pr71Closed   bool
-		openIssues   = make([]map[string]any, 0, 102)
-	)
-	// #1 and #101 are both stale orphans (testing 101-issue shifting-page recovery!);
-	// #2 is active run 501a1; #3 is lookalike documentation; #4 is wrong marker.
-	openIssues = append(openIssues, map[string]any{"number": 1, "state": "open", "title": stalePrefix, "body": staleMarker, "user": map[string]any{"login": author}})
-	openIssues = append(openIssues, map[string]any{"number": 2, "state": "open", "title": "gw-canary write probe [run:501a1 token:fine-grained id:1111111111111111]", "body": "gw-canary-owner: run=501a1 token=fine-grained id=1111111111111111", "user": map[string]any{"login": author}})
-	openIssues = append(openIssues, map[string]any{"number": 3, "state": "open", "title": "gw-canary write probe documentation", "body": staleMarker, "user": map[string]any{"login": author}})
-	openIssues = append(openIssues, map[string]any{"number": 4, "state": "open", "title": stalePrefix, "body": "gw-canary-owner: run=400a1 token=fine-grained id=ffffffffffffffff", "user": map[string]any{"login": author}})
-	for i := 5; i <= 100; i++ {
-		openIssues = append(openIssues, map[string]any{"number": i, "state": "open", "title": "unrelated", "body": "noise", "user": map[string]any{"login": author}})
-	}
-	openIssues = append(openIssues, map[string]any{"number": 101, "state": "open", "title": stalePrefix, "body": staleMarker, "user": map[string]any{"login": author}})
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		p := r.URL.Path
-		switch {
-		case r.Method == http.MethodGet && p == "/repos/"+workflowRepo+"/actions/runs/400/attempts/1":
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "completed", "updated_at": oldDone})
-		case r.Method == http.MethodGet && p == "/repos/"+workflowRepo+"/actions/runs/501/attempts/1":
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "in_progress", "updated_at": oldDone})
-		case r.Method == http.MethodGet && p == "/repos/"+workflowRepo+"/actions/runs/499/attempts/1":
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "completed", "updated_at": recentDone})
-		case r.Method == http.MethodGet && p == "/repos/"+workflowRepo+"/actions/runs/999/attempts/1":
-			http.NotFound(w, r)
-		case r.Method == http.MethodGet && strings.HasPrefix(p, "/repos/"+canaryRepo+"/git/matching-refs/heads/"):
-			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"ref": "refs/heads/agent/canary/write-manual"},
-				{"ref": "refs/heads/" + activeBranch},
-				{"ref": "refs/heads/" + unknownBranch},
-				{"ref": "refs/heads/" + recentBranch},
-				{"ref": "refs/heads/" + badRoleBranch},
-				{"ref": "refs/heads/" + localBranch},
-				{"ref": "refs/heads/" + staleBranch},
-			})
-		case r.Method == http.MethodGet && strings.HasPrefix(p, "/repos/"+canaryRepo+"/git/matching-refs/tags/"):
-			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"ref": "refs/tags/canary-probe/manual"},
-				{"ref": "refs/tags/" + staleTag},
-			})
-		case r.Method == http.MethodGet && p == "/repos/"+canaryRepo+"/pulls":
-			state := "open"
-			if pr71Closed {
-				state = "closed"
-			}
-			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"number": 71, "state": state, "title": stalePrefix, "head": map[string]any{"ref": staleBranch}, "user": map[string]any{"login": author}},
-				{"number": 72, "state": "open", "title": "gw-canary write probe [run:400a1 token:fine-grained id:ffffffffffffffff]", "head": map[string]any{"ref": staleBranch}, "user": map[string]any{"login": author}},
-			})
-		case r.Method == http.MethodPatch && p == "/repos/"+canaryRepo+"/pulls/71":
-			pr71Closed = true
-			closedPRs = append(closedPRs, 71)
-			_ = json.NewEncoder(w).Encode(map[string]any{"number": 71, "state": "closed"})
-		case r.Method == http.MethodGet && p == "/repos/"+canaryRepo+"/pulls/71":
-			state := "open"
-			if pr71Closed {
-				state = "closed"
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"number": 71, "state": state})
-		case r.Method == http.MethodDelete && strings.HasPrefix(p, "/repos/"+canaryRepo+"/git/refs/"):
-			deletedRefs = append(deletedRefs, strings.TrimPrefix(p, "/repos/"+canaryRepo+"/git/refs/"))
-			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodGet && p == "/repos/"+canaryRepo+"/issues":
-			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-			var live []map[string]any
-			for _, is := range openIssues {
-				if is["state"] == "open" {
-					live = append(live, is)
-				}
-			}
-			start := (page - 1) * 100
-			if start >= len(live) {
-				_ = json.NewEncoder(w).Encode([]map[string]any{})
-				return
-			}
-			_ = json.NewEncoder(w).Encode(live[start:min(start+100, len(live))])
-		case r.Method == http.MethodGet && strings.HasPrefix(p, "/repos/"+canaryRepo+"/issues/"):
-			num, _ := strconv.Atoi(strings.TrimPrefix(p, "/repos/"+canaryRepo+"/issues/"))
-			for _, is := range openIssues {
-				if is["number"].(int) == num {
-					_ = json.NewEncoder(w).Encode(is)
-					return
-				}
-			}
-			http.NotFound(w, r)
-		case r.Method == http.MethodPatch && strings.HasPrefix(p, "/repos/"+canaryRepo+"/issues/"):
-			num, _ := strconv.Atoi(strings.TrimPrefix(p, "/repos/"+canaryRepo+"/issues/"))
-			for _, is := range openIssues {
-				if is["number"].(int) == num {
-					is["state"] = "closed"
-					closedIssues = append(closedIssues, num)
-					_ = json.NewEncoder(w).Encode(is)
-					return
-				}
-			}
-			http.NotFound(w, r)
-		default:
-			http.Error(w, "unexpected "+r.Method+" "+p, http.StatusTeapot)
+		mp := filepath.Join(t.TempDir(), "pr-block.json")
+		m, err := newCanaryCleanupManifest(mp, "702a1", srv.URL)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}))
-	defer srv.Close()
+		prEntry := manifestPREntry{
+			ID: "pr-blk", Repo: repo, TokenKind: tokenKindFineGrained,
+			HeadBranch: headBr, BaseBranch: baseBr,
+			HeadRef: "heads/" + headBr, BaseRef: "heads/" + baseBr,
+			TitlePrefix: "gw-canary write probe [run:702a1 token:fine-grained id:0123456789abcdef]",
+			Author:      author,
+		}
+		if mode == "recorded-404" {
+			prEntry.Number = 71
+		}
+		m.recordPR(t, prEntry)
+		m.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: "heads/" + headBr, PRID: "pr-blk", AbsentBeforeCreate: true, ExpectedSHAs: []string{sha1}})
+		m.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: "heads/" + baseBr, PRID: "pr-blk", AbsentBeforeCreate: true, ExpectedSHAs: []string{sha1}})
 
-	script := filepath.Join("..", "scripts", "recover-orphaned-real-github-e2e.py")
-	baseArgs := []string{script, "--canary-repo", canaryRepo, "--workflow-repo", workflowRepo, "--api-base", srv.URL, "--now", nowStr}
+		if usePython {
+			cmd := exec.Command("python3", filepath.Join("..", "scripts", "cleanup-real-github-e2e.py"), "--manifest", mp)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GW_E2E_GITHUB_TOKEN=" + token}
+			if out, runErr := cmd.CombinedOutput(); runErr == nil {
+				t.Fatalf("python (%s) unexpectedly exited 0:\n%s", mode, out)
+			}
+		} else {
+			c := canaryCleaner{api: srv.Client(), apiBaseURL: srv.URL, token: token, tokenKind: tokenKindFineGrained, repoSlug: repo, author: author, manifest: m}
+			if _, errs := c.cleanupInventory(t.Context()); len(errs) == 0 {
+				t.Fatalf("Go (%s) unexpectedly succeeded with 0 errors", mode)
+			}
+		}
+		mu.Lock()
+		gotDel, gotPatch := slices.Clone(deletedRefs), slices.Clone(patchedPRs)
+		mu.Unlock()
+		if len(gotDel) != 0 || len(gotPatch) != 0 {
+			t.Fatalf("%s (python=%v): mutated on blocked PR: deletedRefs=%v patchedPRs=%v", mode, usePython, gotDel, gotPatch)
+		}
+		var persisted canaryCleanupManifestData
+		raw, err := os.ReadFile(mp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &persisted); err != nil {
+			t.Fatal(err)
+		}
+		if len(persisted.PRs) != 1 || persisted.PRs[0].Retired {
+			t.Fatalf("%s (python=%v): PR should stay unretired: %+v", mode, usePython, persisted.PRs)
+		}
+		for _, r := range persisted.Refs {
+			if r.Retired {
+				t.Fatalf("%s (python=%v): linked ref %s should stay unretired", mode, usePython, r.Ref)
+			}
+		}
+	}
+	t.Run("go-recorded-pr-404-blocks-refs", func(t *testing.T) { runPRBlockCase(t, false, "recorded-404") })
+	t.Run("python-recorded-pr-404-blocks-refs", func(t *testing.T) { runPRBlockCase(t, true, "recorded-404") })
+	t.Run("go-ambiguous-open-pr-blocks-refs", func(t *testing.T) { runPRBlockCase(t, false, "ambiguous-title") })
+	t.Run("python-ambiguous-open-pr-blocks-refs", func(t *testing.T) { runPRBlockCase(t, true, "ambiguous-title") })
 
-	// Dry-run performs zero mutations.
-	dryCmd := exec.Command("python3", baseArgs...)
-	dryCmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GW_E2E_GITHUB_PAT=" + token}
-	if out, err := dryCmd.CombinedOutput(); err != nil {
-		t.Fatalf("dry-run failed: %v\n%s", err, out)
-	}
-	mu.Lock()
-	dryPRs, dryRefs, dryIssues := slices.Clone(closedPRs), slices.Clone(deletedRefs), slices.Clone(closedIssues)
-	mu.Unlock()
-	if len(dryPRs) != 0 || len(dryRefs) != 0 || len(dryIssues) != 0 {
-		t.Fatalf("dry-run mutated state: prs=%v refs=%v issues=%v", dryPRs, dryRefs, dryIssues)
-	}
+	// Subtest 6 (r3 #3): Retry preserves verified merge_commit_sha persisted
+	// onto the linked base ref BEFORE retiring the merged PR (Go AND Python).
+	runMergeTipRetryCase := func(t *testing.T, usePython bool) {
+		t.Helper()
+		const (
+			headBr   = "agent/canary/write-run-703a1-fine-grained-0123456789abcdef-head"
+			baseBr   = "agent/canary/write-run-703a1-fine-grained-0123456789abcdef-base"
+			startSHA = sha1
+			endSHA   = sha2
+		)
+		var (
+			mu          sync.Mutex
+			prGets      int
+			deleteCalls int
+			baseDeleted bool
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/pulls/71":
+				prGets++
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"number":           71,
+					"state":            "closed",
+					"title":            "gw-canary write probe [run:703a1]",
+					"merge_commit_sha": endSHA,
+					"head":             map[string]any{"ref": headBr},
+					"user":             map[string]any{"login": author},
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/git/ref/heads/"+baseBr:
+				if baseDeleted {
+					http.NotFound(w, r)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + baseBr, "object": map[string]any{"sha": endSHA}})
+			case r.Method == http.MethodDelete && r.URL.Path == "/repos/"+repo+"/git/refs/heads/"+baseBr:
+				deleteCalls++
+				if deleteCalls == 1 {
+					// First attempt fails with 503 after PR retirement.
+					http.Error(w, "transient 503", http.StatusServiceUnavailable)
+					return
+				}
+				baseDeleted = true
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusTeapot)
+			}
+		}))
+		defer srv.Close()
 
-	// --apply removes ONLY confirmed-completed >2h full-identity fixtures (#71, staleBranch, staleTag, issues #1 and #101).
-	applyCmd := exec.Command("python3", append(baseArgs, "--apply")...)
-	applyCmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GW_E2E_GITHUB_PAT=" + token}
-	if out, err := applyCmd.CombinedOutput(); err != nil {
-		t.Fatalf("--apply failed: %v\n%s", err, out)
+		mp := filepath.Join(t.TempDir(), "merge-retry.json")
+		m, err := newCanaryCleanupManifest(mp, "703a1", srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.recordPR(t, manifestPREntry{
+			ID: "pr-m", Repo: repo, TokenKind: tokenKindFineGrained, Number: 71,
+			HeadBranch: headBr, BaseBranch: baseBr, HeadRef: "heads/" + headBr, BaseRef: "heads/" + baseBr,
+			TitlePrefix: "gw-canary write probe [run:703a1]", Author: author,
+		})
+		m.recordRef(t, manifestRefEntry{
+			Repo: repo, TokenKind: tokenKindFineGrained, Ref: "heads/" + baseBr,
+			PRID: "pr-m", AbsentBeforeCreate: true, ExpectedSHAs: []string{startSHA}, AllowPRMergeTip: true,
+		})
+
+		if usePython {
+			script := filepath.Join("..", "scripts", "cleanup-real-github-e2e.py")
+			cmd1 := exec.Command("python3", script, "--manifest", mp)
+			cmd1.Env = []string{"PATH=" + os.Getenv("PATH"), "GW_E2E_GITHUB_TOKEN=" + token}
+			if out, err := cmd1.CombinedOutput(); err == nil {
+				t.Fatalf("python pass 1 unexpectedly succeeded despite 503:\n%s", out)
+			}
+			cmd2 := exec.Command("python3", script, "--manifest", mp)
+			cmd2.Env = []string{"PATH=" + os.Getenv("PATH"), "GW_E2E_GITHUB_TOKEN=" + token}
+			if out, err := cmd2.CombinedOutput(); err != nil {
+				t.Fatalf("python pass 2 retry failed (lost merge tip?): %v\n%s", err, out)
+			}
+		} else {
+			c1 := canaryCleaner{api: srv.Client(), apiBaseURL: srv.URL, token: token, tokenKind: tokenKindFineGrained, repoSlug: repo, author: author, manifest: m}
+			if _, errs := c1.cleanupInventory(t.Context()); len(errs) == 0 {
+				t.Fatal("Go pass 1 unexpectedly succeeded despite 503")
+			}
+			// Reload manifest from disk into a fresh handle to model a genuine retry process.
+			raw, err := os.ReadFile(mp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reloaded canaryCleanupManifestData
+			if err := json.Unmarshal(raw, &reloaded); err != nil {
+				t.Fatal(err)
+			}
+			m2 := &canaryCleanupManifest{path: mp, apiBaseURL: srv.URL, data: reloaded}
+			c2 := canaryCleaner{api: srv.Client(), apiBaseURL: srv.URL, token: token, tokenKind: tokenKindFineGrained, repoSlug: repo, author: author, manifest: m2}
+			if _, errs := c2.cleanupInventory(t.Context()); len(errs) != 0 {
+				t.Fatalf("Go pass 2 retry failed (lost merge tip?): %v", errs)
+			}
+		}
+		mu.Lock()
+		gotPRGets, gotDeletes, gotDeleted := prGets, deleteCalls, baseDeleted
+		mu.Unlock()
+		if gotPRGets != 1 || gotDeletes != 2 || !gotDeleted {
+			t.Fatalf("merge-tip retry (python=%v): prGets=%d deleteCalls=%d baseDeleted=%v, want 1/2/true", usePython, gotPRGets, gotDeletes, gotDeleted)
+		}
 	}
-	mu.Lock()
-	gotPRs, gotRefs, gotIssues := slices.Clone(closedPRs), slices.Clone(deletedRefs), slices.Clone(closedIssues)
-	mu.Unlock()
-	if !slices.Equal(gotPRs, []int{71}) {
-		t.Fatalf("closedPRs = %v, want [71]", gotPRs)
-	}
-	if !slices.Equal(gotRefs, []string{"heads/" + staleBranch, "tags/" + staleTag}) {
-		t.Fatalf("deletedRefs = %v", gotRefs)
-	}
-	if !slices.Equal(gotIssues, []int{1, 101}) {
-		t.Fatalf("closedIssues = %v, want [1 101]", gotIssues)
-	}
+	t.Run("go-merge-tip-persisted-across-retry", func(t *testing.T) { runMergeTipRetryCase(t, false) })
+	t.Run("python-merge-tip-persisted-across-retry", func(t *testing.T) { runMergeTipRetryCase(t, true) })
+
+	// Subtest 7 (r3 #4): Python cleanup MUST exit 1 and preserve the manifest
+	// when any unretired GitHub Project draft entry remains.
+	t.Run("python-pending-project-draft-fails-and-preserves-manifest", func(t *testing.T) {
+		mp := filepath.Join(t.TempDir(), "pending-draft.json")
+		m, err := newCanaryCleanupManifest(mp, "704a1", "https://api.github.com")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.recordProjectDraft(t, manifestProjectDraftEntry{
+			Owner:         author,
+			ProjectNumber: 1,
+			TokenKind:     tokenKindClassicBroad,
+			DraftTitle:    "gw canary draft [run:704a1 token:classic-broad id:0123456789abcdef]",
+			ItemID:        "PVTI_pending_1",
+		})
+		cmd := exec.Command("python3", filepath.Join("..", "scripts", "cleanup-real-github-e2e.py"), "--manifest", mp)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GW_E2E_GITHUB_PAT=" + token}
+		out, runErr := cmd.CombinedOutput()
+		if runErr == nil {
+			t.Fatalf("python cleanup exited 0 with unretired project draft:\n%s", out)
+		}
+		if strings.Contains(string(out), "no leftover fixtures found") {
+			t.Fatalf("python cleanup printed misleading no-leftover message:\n%s", out)
+		}
+		if !strings.Contains(string(out), "PVTI_pending_1") {
+			t.Fatalf("python cleanup error did not name pending draft ID:\n%s", out)
+		}
+		raw, err := os.ReadFile(mp)
+		if err != nil || !strings.Contains(string(raw), "PVTI_pending_1") {
+			t.Fatalf("manifest did not preserve pending draft record: err=%v raw=%s", err, raw)
+		}
+	})
 }
 
 // TestAttemptDisposableRefusedPush verifies expected refusal succeeds without
@@ -1587,4 +1695,62 @@ func TestRecordedGraphQLScopeParityOnCombinedTree(t *testing.T) {
 	if err := checkGHUnsupportedRefusal(runGW("gh", "api", "repos/"+githubRepo), "gh api", ghListCommandsHintText); err != nil {
 		t.Fatalf("rule-97 gh api refusal: %v", err)
 	}
+
+	// 5. Finding r3 #5: Real rendered `gw gh run view` (plain and --verbose) in
+	//    BOTH pipe and PTY/TTY modes must accept a valid forward time-bucket
+	//    boundary transition on the rendered trigger header (line index 2) and
+	//    reject backward transitions or differing job durations.
+	t.Run("run-view-real-rendered-time-boundary", func(t *testing.T) {
+		ghFake.noProjectScope.Store(false)
+		ghFake.noOrgScope.Store(false)
+		ghFake.noChecksRead.Store(false)
+		ttyEnv := slices.Clone(env)
+		for i, kv := range ttyEnv {
+			if strings.HasPrefix(kv, "TERM=") {
+				ttyEnv[i] = "TERM=xterm-256color"
+			}
+		}
+		for _, tc := range []struct {
+			name string
+			tty  bool
+			args []string
+		}{
+			{"plain-pipe", false, []string{"gh", "run", "view", "100", "-R", githubRepo}},
+			{"plain-tty", true, []string{"gh", "run", "view", "100", "-R", githubRepo}},
+			{"verbose-pipe", false, []string{"gh", "run", "view", "100", "--verbose", "-R", githubRepo}},
+			{"verbose-tty", true, []string{"gh", "run", "view", "100", "--verbose", "-R", githubRepo}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var res commandResult
+				if tc.tty {
+					res = runCommandRealGitHubPTY(t, wsDir, ttyEnv, gwBin, tc.args...)
+				} else {
+					res = runGW(tc.args...)
+				}
+				if res.code != 0 || res.err != "" {
+					t.Fatalf("gw %v = code %d err=%q", tc.args, res.code, res.err)
+				}
+				lines := strings.Split(res.out, "\n")
+				if len(lines) <= 3 {
+					t.Fatalf("unexpected short run view output: %q", res.out)
+				}
+				m := reRunViewTriggerHeader.FindStringSubmatch(lines[2])
+				if m == nil {
+					t.Fatalf("real rendered run view line index 2 = %q (all lines=%q), want Triggered via header", lines[2], lines[:min(len(lines), 5)])
+				}
+				earlierLines := slices.Clone(lines)
+				laterLines := slices.Clone(lines)
+				earlierLines[2] = m[1] + "about 59 minutes ago"
+				laterLines[2] = m[1] + "about 1 hour ago"
+				earlier := commandResult{code: 0, out: strings.Join(earlierLines, "\n")}
+				later := commandResult{code: 0, out: strings.Join(laterLines, "\n")}
+				if !ghResultsMatch(later, earlier, ghCompareRunViewText) {
+					t.Fatalf("ghCompareRunViewText rejected valid 59m->1h boundary on real %s output", tc.name)
+				}
+				if ghResultsMatch(earlier, later, ghCompareRunViewText) {
+					t.Fatalf("ghCompareRunViewText accepted backward 1h->59m transition on real %s output", tc.name)
+				}
+			})
+		}
+	})
 }
