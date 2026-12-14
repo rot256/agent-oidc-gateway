@@ -35,6 +35,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/oracletools"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sockettest"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/wsguard"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
@@ -2227,6 +2228,7 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 // unavailable or cannot bind its socket.
 func startTestSSHAgentWithKey(t *testing.T, keyPEM string) string {
 	t.Helper()
+	sockettest.Use(t)
 	agentBin, err := exec.LookPath("ssh-agent")
 	if err != nil {
 		t.Skipf("ssh-agent unavailable: %v", err)
@@ -2249,7 +2251,10 @@ func startTestSSHAgentWithKey(t *testing.T, keyPEM string) string {
 		t.Skipf("start ssh-agent: %v", err)
 	}
 	agentDone := make(chan error, 1)
-	go func() { agentDone <- agentCmd.Wait() }()
+	go func() {
+		defer close(agentDone)
+		agentDone <- agentCmd.Wait()
+	}()
 	t.Cleanup(func() {
 		if agentCmd.Process != nil {
 			_ = agentCmd.Process.Kill()
@@ -2270,7 +2275,7 @@ func startTestSSHAgentWithKey(t *testing.T, keyPEM string) string {
 		}
 	}
 	if _, err := os.Stat(sock); err != nil {
-		t.Skipf("ssh-agent socket not created: %v (%s)", err, agentErr.String())
+		t.Skipf("ssh-agent socket not created: %v", err)
 	}
 
 	tmpKey := filepath.Join(sockDir, "id")
@@ -2656,4 +2661,26 @@ func (sg *signTestGateway) grantSign(t *testing.T, wsDir string, env []string, g
 		t.Fatalf("gw add sign:commit: code=%d out=%q err=%q", code, out, errOut)
 	}
 	approvePending(t, sg.mgr, id, "approver")
+}
+
+func TestSSHAgentFixtureEarlyExitCleansUp(t *testing.T) {
+	const probe = "GW_TEST_EARLY_SSH_AGENT_EXIT"
+	if os.Getenv(probe) == "1" {
+		startTestSSHAgentWithKey(t, "unused fixture key")
+		t.Fatal("an exited ssh-agent was reported ready")
+	}
+	bin := t.TempDir()
+	for _, tool := range []string{"ssh-agent", "ssh-add"} {
+		if err := os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\nexit 23\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSSHAgentFixtureEarlyExitCleansUp$", "-test.v")
+	cmd.Env = append(os.Environ(), probe+"=1", "PATH="+bin)
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "ssh-agent exited early (exit status 23)") {
+		t.Fatalf("early-exit fixture did not finish cleanup: %v\n%s", err, out)
+	}
 }
