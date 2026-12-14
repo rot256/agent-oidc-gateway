@@ -734,3 +734,87 @@ func TestViewWithoutOrgScope(t *testing.T) {
 		})
 	}
 }
+
+// List reads take only the first 100 projectItems without following endCursor,
+// and must reject contradictory continuation metadata (hasNextPage=true with
+// empty nodes, totalCount <= len(nodes), or missing cursor) instead of
+// returning a successful empty or partial list.
+func TestListProjectItemsRejectsImpossibleContinuation(t *testing.T) {
+	repoID := githubrepo.ID("acme/widgets")
+	makeProjects := func(n int) []any {
+		out := make([]any, 0, n)
+		for i := 1; i <= n; i++ {
+			out = append(out, map[string]any{
+				"id":      fmt.Sprintf("PVTI_%03d", i),
+				"project": map[string]any{"id": fmt.Sprintf("PVT_%03d", i), "title": fmt.Sprintf("Project %d", i)},
+				"status":  nil,
+			})
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name        string
+		total       int
+		nodeCount   int
+		hasNextPage bool
+		endCursor   string
+		wantStatus  int
+		wantCount   int
+	}{
+		{"hasNextPage true with 0 nodes and total 101", 101, 0, true, "p2", http.StatusBadGateway, 0},
+		{"hasNextPage true with 0 nodes and total 0", 0, 0, true, "p2", http.StatusBadGateway, 0},
+		{"hasNextPage true with 1 node and total 1", 1, 1, true, "p2", http.StatusBadGateway, 0},
+		{"hasNextPage true with empty cursor", 101, 100, true, "", http.StatusBadGateway, 0},
+		{"valid empty", 0, 0, false, "", http.StatusOK, 0},
+		{"valid single", 1, 1, false, "", http.StatusOK, 1},
+		{"valid 100 of 101 does not follow cursor", 101, 100, true, "p2", http.StatusOK, 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var queries atomic.Int32
+			got := callAgent(t, func(r *http.Request) (*http.Response, error) {
+				queries.Add(1)
+				item := map[string]any{
+					"id":          "PR_42",
+					"number":      42,
+					"state":       "OPEN",
+					"headRefName": "feature",
+					"baseRefName": "main",
+					"isDraft":     false,
+					"repository":  map[string]any{"databaseId": repoID, "nameWithOwner": "acme/widgets"},
+					"scope":       map[string]any{"databaseId": repoID, "nameWithOwner": "acme/widgets"},
+					"projectPage": map[string]any{
+						"totalCount": tc.total,
+						"nodes":      makeProjects(tc.nodeCount),
+						"pageInfo":   map[string]any{"hasNextPage": tc.hasNextPage, "endCursor": tc.endCursor},
+					},
+				}
+				return jsonResponse(r, http.StatusOK, map[string]any{
+					"data": map[string]any{
+						"repository": map[string]any{
+							"databaseId":    repoID,
+							"nameWithOwner": "acme/widgets",
+							"list":          graphPage(1, "", item),
+						},
+					},
+				}), nil
+			}, api.PRList, `{"repo":"acme/widgets","fields":["number","projectItems"]}`, [2]string{"github:pull-requests:read", "acme/widgets"})
+			if got.status != tc.wantStatus {
+				t.Fatalf("HTTP %d %s (%s), want HTTP %d", got.status, got.code, got.body, tc.wantStatus)
+			}
+			if queries.Load() != 1 {
+				t.Fatalf("%d GraphQL queries, want 1 (never follow projectItems cursor on lists)", queries.Load())
+			}
+			if tc.wantStatus == http.StatusOK {
+				var out struct {
+					PullRequests []struct {
+						Number       int               `json:"number"`
+						ProjectItems []json.RawMessage `json:"projectItems"`
+					} `json:"pull_requests"`
+				}
+				if err := json.Unmarshal([]byte(got.body), &out); err != nil || len(out.PullRequests) != 1 || len(out.PullRequests[0].ProjectItems) != tc.wantCount {
+					t.Fatalf("body %s (err=%v), want 1 PR with %d projectItems", got.body, err, tc.wantCount)
+				}
+			}
+		})
+	}
+}
