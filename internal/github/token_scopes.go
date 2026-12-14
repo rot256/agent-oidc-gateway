@@ -65,6 +65,7 @@ func (s *Service) StartTokenScopeCheck() {
 	}
 	s.scopeSeq++
 	seq := s.scopeSeq
+	s.purgeScopeQueueLocked(seq)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.scopeCancel = cancel
 	s.scopeMu.Unlock()
@@ -82,6 +83,7 @@ func (s *Service) StopTokenScopeChecks() {
 	s.scopeClosed = true
 	cancel := s.scopeCancel
 	s.scopeCancel = nil
+	s.purgeScopeQueueLocked(0)
 	s.scopeMu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -100,6 +102,16 @@ func (s *Service) CheckTokenScopes(ctx context.Context) (*TokenScopeReport, erro
 }
 
 func (s *Service) checkTokenScopes(ctx context.Context, seq uint64) (*TokenScopeReport, error) {
+	var startSeq uint64
+	if seq == 0 {
+		s.scopeMu.Lock()
+		if s.scopeClosed {
+			s.scopeMu.Unlock()
+			return nil, context.Canceled
+		}
+		startSeq = s.scopeSeq
+		s.scopeMu.Unlock()
+	}
 	ghCfg, baseURL, err := s.githubConfig()
 	if err != nil {
 		return nil, err
@@ -124,76 +136,114 @@ func (s *Service) checkTokenScopes(ctx context.Context, seq uint64) (*TokenScope
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if !s.isScopeCheckActive(ctx, seq, baseURL, token) {
+		if !s.emitScopeEvents(ctx, seq, startSeq, baseURL, token, []scopeLogEntry{
+			{kind: scopeLogUncheckedTransport},
+		}) {
 			return nil, context.Canceled
 		}
-		s.logWarn("", "github_token_scopes_unchecked", "reason", "transport")
 		return nil, errScopeLookup
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	_ = resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		if !s.isScopeCheckActive(ctx, seq, baseURL, token) {
+		if !s.emitScopeEvents(ctx, seq, startSeq, baseURL, token, []scopeLogEntry{
+			{kind: scopeLogUncheckedStatus, status: resp.StatusCode},
+		}) {
 			return nil, context.Canceled
 		}
-		s.logWarn("", "github_token_scopes_unchecked", "reason", "status", "status", resp.StatusCode)
 		return nil, errScopeLookup
 	}
 	header, classic := resp.Header[http.CanonicalHeaderKey("X-OAuth-Scopes")]
 	report := &TokenScopeReport{Classic: classic}
+	var entries []scopeLogEntry
 	if !classic {
-		if !s.isScopeCheckActive(ctx, seq, baseURL, token) {
-			return nil, context.Canceled
+		entries = append(entries, scopeLogEntry{kind: scopeLogSummaryNonClassic})
+	} else {
+		parsed := githubpolicy.ParseClassicScopesHeader(header)
+		report.Scopes = githubpolicy.RecognizedClassicScopes(parsed)
+		for _, ts := range tokenScopes {
+			if ts.covered(parsed) {
+				continue
+			}
+			if ts.recommended {
+				report.MissingRecommended = append(report.MissingRecommended, ts.scope)
+				entries = append(entries, scopeLogEntry{
+					kind:   scopeLogMissingRecommended,
+					scope:  ts.scope,
+					effect: ts.effect,
+				})
+			} else {
+				report.MissingOptional = append(report.MissingOptional, ts.scope)
+				entries = append(entries, scopeLogEntry{
+					kind:   scopeLogMissingOptional,
+					scope:  ts.scope,
+					effect: ts.effect,
+				})
+			}
 		}
-		s.logInfo("", "github_token_scopes", "classic", false)
-		return report, nil
+		entries = append(entries, scopeLogEntry{
+			kind:   scopeLogSummaryClassic,
+			scopes: strings.Join(report.Scopes, ","),
+		})
 	}
-	parsed := githubpolicy.ParseClassicScopesHeader(header)
-	report.Scopes = githubpolicy.RecognizedClassicScopes(parsed)
-	var missing []tokenScope
-	for _, ts := range tokenScopes {
-		if ts.covered(parsed) {
-			continue
-		}
-		missing = append(missing, ts)
-		if ts.recommended {
-			report.MissingRecommended = append(report.MissingRecommended, ts.scope)
-		} else {
-			report.MissingOptional = append(report.MissingOptional, ts.scope)
-		}
-	}
-	// Check active status before each log write without holding s.scopeMu
-	// across log sink I/O so reload and shutdown never block on a slow writer
-	// and superseded checks drop remaining events before dispatch.
-	for _, ts := range missing {
-		if !s.isScopeCheckActive(ctx, seq, baseURL, token) {
-			return nil, context.Canceled
-		}
-		if ts.recommended {
-			s.logWarn("", "github_token_scope_missing", "scope", ts.scope, "effect", ts.effect)
-		} else {
-			s.logInfo("", "github_token_scope_missing", "scope", ts.scope, "optional", true, "effect", ts.effect)
-		}
-	}
-	if !s.isScopeCheckActive(ctx, seq, baseURL, token) {
+	if !s.emitScopeEvents(ctx, seq, startSeq, baseURL, token, entries) {
 		return nil, context.Canceled
 	}
-	s.logInfo("", "github_token_scopes", "classic", true, "scopes", strings.Join(report.Scopes, ","))
 	return report, nil
 }
 
-// isScopeCheckActive reports whether a check started for (seq, baseURL, token)
-// still matches the active gateway configuration and has not been superseded
-// or canceled.
-func (s *Service) isScopeCheckActive(ctx context.Context, seq uint64, baseURL, token string) bool {
-	if ctx.Err() != nil {
-		return false
+type scopeLogKind uint8
+
+const (
+	scopeLogUncheckedTransport scopeLogKind = iota + 1
+	scopeLogUncheckedStatus
+	scopeLogMissingRecommended
+	scopeLogMissingOptional
+	scopeLogSummaryClassic
+	scopeLogSummaryNonClassic
+)
+
+type scopeLogEntry struct {
+	seq    uint64
+	kind   scopeLogKind
+	status int
+	scope  string
+	effect string
+	scopes string
+	done   chan struct{}
+}
+
+// purgeScopeQueueLocked drops queued scope-check events superseded by a newer
+// generation or shutdown, closing any synchronous wait channels. Caller must
+// hold s.scopeMu.
+func (s *Service) purgeScopeQueueLocked(keepSeq uint64) {
+	kept := s.scopeQueue[:0]
+	for _, entry := range s.scopeQueue {
+		if s.scopeClosed || (entry.seq != 0 && entry.seq != keepSeq) {
+			if entry.done != nil {
+				close(entry.done)
+			}
+			continue
+		}
+		kept = append(kept, entry)
 	}
-	s.scopeMu.Lock()
-	stale := seq != 0 && (s.scopeClosed || s.scopeSeq != seq)
-	s.scopeMu.Unlock()
-	if stale {
+	clear(s.scopeQueue[len(kept):])
+	if len(kept) == 0 {
+		s.scopeQueue = nil
+	} else {
+		s.scopeQueue = kept
+	}
+}
+
+// emitScopeEvents verifies the active config outside s.scopeMu, then rechecks
+// cancellation, shutdown, and generation under s.scopeMu before enqueuing the
+// batch onto the ordered scope log dispatcher. Log sink I/O always runs
+// outside s.scopeMu in a single drainer goroutine so reloads and shutdown never
+// wait on a slow writer and obsolete events can never follow a newer token's
+// summary or start after StopTokenScopeChecks returns.
+func (s *Service) emitScopeEvents(ctx context.Context, seq, startSeq uint64, baseURL, token string, entries []scopeLogEntry) bool {
+	if ctx.Err() != nil {
 		return false
 	}
 	curCfg, curBase, err := s.githubConfig()
@@ -201,5 +251,83 @@ func (s *Service) isScopeCheckActive(ctx context.Context, seq uint64, baseURL, t
 		return false
 	}
 	curToken := strings.TrimSpace(curCfg.Token.Reveal())
-	return subtle.ConstantTimeCompare([]byte(curToken), []byte(token)) == 1
+	if subtle.ConstantTimeCompare([]byte(curToken), []byte(token)) != 1 {
+		return false
+	}
+
+	s.scopeMu.Lock()
+	if ctx.Err() != nil || s.scopeClosed || (seq != 0 && s.scopeSeq != seq) || (seq == 0 && s.scopeSeq != startSeq) {
+		s.scopeMu.Unlock()
+		return false
+	}
+	var waitCh chan struct{}
+	if seq == 0 && len(entries) > 0 {
+		waitCh = make(chan struct{})
+		entries[len(entries)-1].done = waitCh
+	}
+	for i := range entries {
+		entries[i].seq = seq
+	}
+	s.scopeQueue = append(s.scopeQueue, entries...)
+	if !s.scopeDraining {
+		s.scopeDraining = true
+		go s.drainScopeLog()
+	}
+	s.scopeMu.Unlock()
+
+	if waitCh != nil {
+		<-waitCh
+	}
+	return true
+}
+
+func (s *Service) drainScopeLog() {
+	for {
+		s.scopeMu.Lock()
+		var next scopeLogEntry
+		found := false
+		for len(s.scopeQueue) > 0 {
+			cand := s.scopeQueue[0]
+			s.scopeQueue[0] = scopeLogEntry{}
+			s.scopeQueue = s.scopeQueue[1:]
+			if s.scopeClosed || (cand.seq != 0 && s.scopeSeq != cand.seq) {
+				if cand.done != nil {
+					close(cand.done)
+				}
+				continue
+			}
+			next = cand
+			found = true
+			break
+		}
+		if !found {
+			s.scopeQueue = nil
+			s.scopeDraining = false
+			s.scopeMu.Unlock()
+			return
+		}
+		s.scopeMu.Unlock()
+
+		s.writeScopeLogEntry(next)
+		if next.done != nil {
+			close(next.done)
+		}
+	}
+}
+
+func (s *Service) writeScopeLogEntry(entry scopeLogEntry) {
+	switch entry.kind {
+	case scopeLogUncheckedTransport:
+		s.logWarn("", "github_token_scopes_unchecked", "reason", "transport")
+	case scopeLogUncheckedStatus:
+		s.logWarn("", "github_token_scopes_unchecked", "reason", "status", "status", entry.status)
+	case scopeLogMissingRecommended:
+		s.logWarn("", "github_token_scope_missing", "scope", entry.scope, "effect", entry.effect)
+	case scopeLogMissingOptional:
+		s.logInfo("", "github_token_scope_missing", "scope", entry.scope, "optional", true, "effect", entry.effect)
+	case scopeLogSummaryClassic:
+		s.logInfo("", "github_token_scopes", "classic", true, "scopes", entry.scopes)
+	case scopeLogSummaryNonClassic:
+		s.logInfo("", "github_token_scopes", "classic", false)
+	}
 }

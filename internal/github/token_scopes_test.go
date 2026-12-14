@@ -487,3 +487,140 @@ func TestStopTokenScopeChecksDoesNotWaitOnSlowWriter(t *testing.T) {
 		t.Fatalf("obsolete events after shutdown were not dropped:\n%s", out)
 	}
 }
+
+// pausableTokenAuth wraps rotatableTokenAuth and pauses one specific Config()
+// call after snapshotting the current config, reproducing a scheduler pause
+// between reading the config and emitting a scope-check event.
+type pausableTokenAuth struct {
+	rotatableTokenAuth
+	pauseMu       sync.Mutex
+	calls         int
+	pauseOnCall   int
+	paused        chan struct{}
+	resume        chan struct{}
+}
+
+func (a *pausableTokenAuth) Config() *config.Config {
+	cfg := a.rotatableTokenAuth.Config()
+	a.pauseMu.Lock()
+	a.calls++
+	shouldPause := a.calls == a.pauseOnCall
+	a.pauseMu.Unlock()
+	if shouldPause {
+		close(a.paused)
+		<-a.resume
+	}
+	return cfg
+}
+
+// Schedule A: the old check snapshots the old config inside Config() and pauses
+// before emitting any event; the token rotates and the new check logs its
+// summary; then the old check resumes. The old check must not emit any warning
+// after the replacement token's summary.
+func TestStartTokenScopeCheckPausedConfigProviderDuringRotation(t *testing.T) {
+	const oldToken = "ghp_paused_cfg_old"
+	const newToken = "ghp_paused_cfg_new"
+
+	auth := &pausableTokenAuth{
+		rotatableTokenAuth: rotatableTokenAuth{token: oldToken},
+		pauseOnCall:        2, // 1st Config() starts old HTTP req; 2nd Config() validates before logging.
+		paused:             make(chan struct{}),
+		resume:             make(chan struct{}),
+	}
+	var logs syncLogBuffer
+
+	svc := NewService(auth, auditlog.New(&logs, 50), WithHTTPClient(&http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			resp := jsonResponse(r, http.StatusOK, map[string]any{"resources": map[string]any{}})
+			switch r.Header.Get("Authorization") {
+			case "Bearer " + oldToken:
+				resp.Header.Set("X-OAuth-Scopes", "repo, workflow")
+			case "Bearer " + newToken:
+				resp.Header.Set("X-OAuth-Scopes", "admin:org, project, repo, workflow")
+			default:
+				t.Errorf("unexpected authorization header")
+			}
+			return resp, nil
+		}),
+	}))
+	defer func() {
+		select {
+		case <-auth.resume:
+		default:
+			close(auth.resume)
+		}
+		svc.StopTokenScopeChecks()
+	}()
+
+	svc.StartTokenScopeCheck()
+	select {
+	case <-auth.paused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("old scope check never reached second Config() call")
+	}
+
+	// Rotate the token and wait for the replacement token's summary to log.
+	auth.setToken(newToken)
+	svc.StartTokenScopeCheck()
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(logs.String(), `"scopes":"admin:org,project,repo,workflow"`); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("replacement token scope check did not log:\n%s", logs.String())
+		}
+	}
+
+	// Resume the paused snapshot read from the old check.
+	close(auth.resume)
+	time.Sleep(50 * time.Millisecond)
+
+	out := logs.String()
+	if strings.Contains(out, "github_token_scope_missing") || strings.Contains(out, `"scopes":"repo,workflow"`) {
+		t.Fatalf("stale warning from paused old check followed replacement summary:\n%s", out)
+	}
+	if !strings.Contains(out, `"scopes":"admin:org,project,repo,workflow"`) {
+		t.Fatalf("missing replacement token summary:\n%s", out)
+	}
+}
+
+// Schedule B: the check snapshots the config and pauses before logging;
+// StopTokenScopeChecks runs and returns; then the paused check resumes.
+// No warning may be emitted after StopTokenScopeChecks returns.
+func TestStopTokenScopeChecksSuppressesPausedConfigProviderAfterStop(t *testing.T) {
+	auth := &pausableTokenAuth{
+		rotatableTokenAuth: rotatableTokenAuth{token: "ghp_paused_cfg_stop"},
+		pauseOnCall:        2,
+		paused:             make(chan struct{}),
+		resume:             make(chan struct{}),
+	}
+	var logs syncLogBuffer
+
+	svc := NewService(auth, auditlog.New(&logs, 50), WithHTTPClient(&http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			resp := jsonResponse(r, http.StatusOK, map[string]any{"resources": map[string]any{}})
+			resp.Header.Set("X-OAuth-Scopes", "repo, workflow")
+			return resp, nil
+		}),
+	}))
+	defer func() {
+		select {
+		case <-auth.resume:
+		default:
+			close(auth.resume)
+		}
+	}()
+
+	svc.StartTokenScopeCheck()
+	select {
+	case <-auth.paused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("scope check never reached second Config() call")
+	}
+
+	svc.StopTokenScopeChecks()
+
+	close(auth.resume)
+	time.Sleep(50 * time.Millisecond)
+
+	if out := logs.String(); out != "" {
+		t.Fatalf("paused check emitted log after StopTokenScopeChecks returned:\n%s", out)
+	}
+}
