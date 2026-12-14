@@ -3,6 +3,7 @@ package wsguard
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -33,11 +34,14 @@ func TestChangedSeesEnrollmentsButNotRenewals(t *testing.T) {
 		}
 	}
 	write(enrolled, "current", "gen-a\n")
+	if err := os.MkdirAll(filepath.Join(enrolled, "gens", "gen-a"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	dirs := []string{created, enrolled}
 	before := Snapshot(dirs)
 
 	// A renewal rewrites files inside the generation, not current.
-	write(enrolled, "record.json", "renewed")
+	write(filepath.Join(enrolled, "gens", "gen-a"), "record.json", "renewed")
 	if changed := Changed(before, Snapshot(dirs)); len(changed) != 0 {
 		t.Fatalf("renewal counted as a change: %v", changed)
 	}
@@ -49,8 +53,125 @@ func TestChangedSeesEnrollmentsButNotRenewals(t *testing.T) {
 	write(enrolled, "current", "gen-b\n")
 	changed := Changed(before, Snapshot(dirs))
 	if len(changed) != 2 || changed[0].Dir != created || changed[0].Before != "missing" ||
-		changed[1].Dir != enrolled || changed[1].After != "generation gen-b" {
+		changed[1].Dir != enrolled || !strings.HasSuffix(changed[1].After, "generation gen-b") {
 		t.Fatalf("Changed = %+v", changed)
+	}
+}
+
+// A workspace created in the caller's empty .gw, without an enrollment
+// yet, is a change too.
+func TestChangedSeesWorkspaceFilesWithoutEnrollment(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".gw")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	before := Snapshot([]string{dir})
+	for _, name := range []string{"format", "lock"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if changed := Changed(before, Snapshot([]string{dir})); len(changed) != 1 {
+		t.Fatalf("workspace files in an empty .gw not seen: %v", changed)
+	}
+}
+
+// StripEnv removes the caller's Git and gw client environment and keeps
+// everything else.
+func TestStripEnvRemovesGitAndClientEnv(t *testing.T) {
+	for _, kv := range []string{"GIT_DIR=/caller/.git", "GIT_WORK_TREE=/caller", "GIT_INDEX_FILE=/caller/index",
+		"GIT_CONFIG_GLOBAL=/caller/gitconfig", "GIT_CONFIG_COUNT=1", "GIT_CEILING_DIRECTORIES=/caller",
+		"GW_DIR=/caller/.gw", "GW_KNOWN_HOSTS_FILE=/caller/known_hosts", "GW_SSH_ORACLE=/oracle/ssh"} {
+		name, value, _ := strings.Cut(kv, "=")
+		t.Setenv(name, value)
+	}
+	StripEnv()
+	for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT",
+		"GIT_CEILING_DIRECTORIES", "GW_DIR", "GW_KNOWN_HOSTS_FILE"} {
+		if v, ok := os.LookupEnv(name); ok {
+			t.Errorf("%s=%q survived", name, v)
+		}
+	}
+	if os.Getenv("GW_SSH_ORACLE") != "/oracle/ssh" {
+		t.Error("test configuration GW_SSH_ORACLE was removed")
+	}
+}
+
+// Contain puts every temporary directory below an empty private .gw, and
+// Escaped reports what a test wrote there.
+func TestContainCatchesEscapedWrites(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	root, err := Contain()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.TempDir() != root {
+		t.Fatalf("TMPDIR = %q, want %q", os.TempDir(), root)
+	}
+	if info, err := os.Stat(filepath.Join(root, ".gw")); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatalf("contained .gw = %v, %v", info, err)
+	}
+	if escaped := Escaped(root); len(escaped) != 0 {
+		t.Fatalf("fresh root reports %v", escaped)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".gw", "format"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if escaped := Escaped(root); !slices.Equal(escaped, []string{"format"}) {
+		t.Fatalf("Escaped = %v", escaped)
+	}
+}
+
+// The caller's repository, named by GIT_DIR or containing the working
+// directory, is watched: a stray git config or ref write is a change.
+func TestRepoChangesAreSeen(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	repo := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + repo, "GIT_CONFIG_NOSYSTEM=1"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	git("-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "--allow-empty", "-m", "x")
+	sub := filepath.Join(repo, "sub")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ gitDir, cwd string }{{filepath.Join(repo, ".git"), ""}, {"", sub}} {
+		repos := CallerRepos(tc.gitDir, tc.cwd)
+		if !slices.Contains(repos, filepath.Join(repo, ".git")) {
+			t.Fatalf("CallerRepos(%q, %q) = %v", tc.gitDir, tc.cwd, repos)
+		}
+		before := SnapshotRepos(repos)
+		git("config", "remote.stray.url", "https://example.com/"+filepath.Base(tc.cwd))
+		git("branch", "stray-"+filepath.Base(tc.cwd+"x"))
+		if changed := ChangedRepos(before, SnapshotRepos(repos)); len(changed) < 2 {
+			t.Fatalf("config and ref writes not seen: %v", changed)
+		}
+	}
+}
+
+// A TMPDIR with a colon in its path cannot be a search ceiling: the
+// contained root moves to /tmp so the tests' ceilings can name it.
+func TestContainAvoidsColonTMPDIR(t *testing.T) {
+	colon := filepath.Join(t.TempDir(), "m:")
+	if err := os.Mkdir(colon, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", colon)
+	root, err := Contain()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	if strings.Contains(root, ":") || filepath.Dir(root) != "/tmp" {
+		t.Fatalf("contained root = %q, want one in /tmp without a colon", root)
 	}
 }
 

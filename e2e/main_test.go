@@ -13,5 +13,10 @@ import (
 // the tests (see wsguard): every gw run against a test gateway must use a
 // temporary GW_DIR or working directory.
 func TestMain(m *testing.M) {
+	// A forwarding consumer child (TestRunForwardConsumer) is a fixture
+	// of a guarded run and reads the gw environment it was given.
+	if os.Getenv("GW_RUN_TEST_CHILD") != "" {
+		os.Exit(m.Run())
+	}
 	os.Exit(wsguard.Run(m))
 }
