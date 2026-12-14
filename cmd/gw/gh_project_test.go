@@ -678,7 +678,6 @@ type ghProjectEnv struct {
 	dir        string
 	oracleEnv  func(extra ...string) []string
 	gwEnv      func(extra ...string) []string
-	nativeEnv  func(extra ...string) []string
 	poisonMark string
 }
 
@@ -747,14 +746,6 @@ func newGHProjectEnv(t *testing.T, pairs ...string) *ghProjectEnv {
 		}, common...), extra...)
 	}
 	e.gwEnv = func(extra ...string) []string { return gwBase(poisonDir+":/usr/bin:/bin", extra...) }
-	// nativeEnv lets gw gh hand off to the oracle as native gh, with the
-	// oracle's credentials and proxy.
-	e.nativeEnv = func(extra ...string) []string {
-		return gwBase(oracleBin+":/usr/bin:/bin", append([]string{
-			"GH_TOKEN=" + testGHOracleToken, "HTTPS_PROXY=" + h.upstream.proxyURL, "HTTP_PROXY=" + h.upstream.proxyURL,
-			"SSL_CERT_FILE=" + h.upstream.caFile, "GH_CONFIG_DIR=" + filepath.Join(homeOracle, "ghcfg"),
-		}, extra...)...)
-	}
 	return e
 }
 
@@ -777,8 +768,9 @@ type ghProjectCase struct {
 	emptyItems bool
 	wantCode   int
 	wantWrites int64
-	// native: gw gh hands the command to native gh (no gateway call).
-	native bool
+	// refused: gw gh refuses the command as not supported through the
+	// gateway (no gateway call, no native gh); gh's output is not compared.
+	refused bool
 	// ghFlagErr: gw gh prints only the message of gh's flag error.
 	ghFlagErr bool
 	// oracleErrHas, gwErrHas: the messages differ by design.
@@ -796,8 +788,15 @@ func (e *ghProjectEnv) runCase(t *testing.T, tc ghProjectCase) {
 	var oCode, gCode int
 	var oOut, oErr, gOut, gErr []byte
 	gwEnv := e.gwEnv
-	if tc.native {
-		gwEnv = e.nativeEnv
+	if tc.refused {
+		hits := e.h.gatewayHits.Load()
+		g := runCapturedSubprocess(t, e.dir, gwEnv(tc.env...), nil, e.gw, append([]string{"gh"}, tc.args...)...)
+		if e.h.gatewayHits.Load() != hits {
+			t.Fatalf("refused case contacted the gateway")
+		}
+		requireGHRefusal(t, g.code, g.stdout, g.stderr)
+		requireTripwireUntouched(t, e.poisonMark)
+		return
 	}
 	if tc.tty {
 		oCode, oOut, oErr = ghProjectPTY(t, e.dir, e.oracleEnv(tc.env...), e.oracle, tc.args...)
@@ -818,10 +817,7 @@ func (e *ghProjectEnv) runCase(t *testing.T, tc ghProjectCase) {
 		gCode, gOut, gErr = g.code, g.stdout, g.stderr
 	}
 	gWrites := e.fixture.writes.Load()
-	contacted := e.h.gatewayHits.Load() != hits
-	if tc.native && contacted {
-		t.Fatalf("native case contacted the gateway")
-	}
+	_ = hits
 	if oCode != tc.wantCode || gCode != oCode {
 		t.Fatalf("exit codes: gw=%d oracle=%d want=%d\n  gw out=%q err=%q\n  oracle out=%q err=%q", gCode, oCode, tc.wantCode, gOut, gErr, oOut, oErr)
 	}
@@ -939,7 +935,7 @@ func TestGHProjectOracle(t *testing.T) {
 		{name: "err_invalid_number", args: []string{"project", "view", "x1", "--owner", "Acme"}, wantCode: 1, ghFlagErr: true},
 		// A flag error is followed by the usage, or by the full help when
 		// gh detects an agent; colored titles on a terminal.
-		{name: "err_flag_usage_list", args: []string{"project", "list", "--owner", "Acme", "--limit", "x"}, native: true, wantCode: 1},
+		{name: "err_flag_usage_list", args: []string{"project", "list", "--owner", "Acme", "--limit", "x"}, wantCode: 1},
 		{name: "err_flag_agent_claudecode", args: []string{"project", "view", "x1", "--owner", "Acme"}, env: []string{"CLAUDECODE=1"}, wantCode: 1},
 		{name: "err_flag_agent_ai_agent", args: []string{"project", "item-edit", "--id", "X", "--text", "a", "--date", "2024-01-01"}, env: []string{"AI_AGENT=some-agent"}, wantCode: 1},
 		{name: "err_flag_agent_invalid_name", args: []string{"project", "item-list", "1", "--owner", "Acme", "--field", "a", "--field-id", "b"}, env: []string{"AI_AGENT=not valid"}, wantCode: 1},
@@ -977,17 +973,21 @@ func TestGHProjectOracle(t *testing.T) {
 		{name: "err_project_not_found", args: []string{"project", "view", "99", "--owner", "Acme"}, wantCode: 1,
 			oracleErrHas: "Could not resolve", gwErrHas: "gw gh: "},
 
-		// Native gh: refused by cobra before gh's credential check, or not
-		// routed.
-		{name: "native_too_many_args", args: []string{"project", "view", "1", "2", "--owner", "Acme"}, native: true, wantCode: 1},
-		{name: "native_item_add_no_url", args: []string{"project", "item-add", "1", "--owner", "Acme"}, native: true, wantCode: 1},
-		{name: "native_unknown_flag", args: []string{"project", "list", "--owner", "Acme", "--bogus"}, native: true, wantCode: 1},
-		{name: "native_bad_format", args: []string{"project", "list", "--owner", "Acme", "--format", "yaml"}, native: true, wantCode: 1},
-		{name: "native_create", args: []string{"project", "create", "--owner", "Acme", "--title", "X"}, native: true},
+		// Refused by cobra before gh's credential check, with gh's
+		// message; or not supported through the gateway.
+		{name: "cobra_too_many_args", args: []string{"project", "view", "1", "2", "--owner", "Acme"}, wantCode: 1},
+		{name: "cobra_item_add_no_url", args: []string{"project", "item-add", "1", "--owner", "Acme"}, wantCode: 1},
+		{name: "flag_bad_format", args: []string{"project", "list", "--owner", "Acme", "--format", "yaml"}, wantCode: 1},
+		{name: "refused_unknown_flag", args: []string{"project", "list", "--owner", "Acme", "--bogus"}, refused: true},
+		{name: "refused_create", args: []string{"project", "create", "--owner", "Acme", "--title", "X"}, refused: true},
+		{name: "refused_web", args: []string{"project", "view", "1", "--owner", "Acme", "--web"}, refused: true},
+		{name: "refused_query", args: []string{"project", "item-list", "1", "--owner", "Acme", "--query", "is:open"}, refused: true},
+		{name: "refused_owner_at_me", args: []string{"project", "list", "--owner", "@me"}, refused: true},
+		{name: "refused_limit_over_1000", args: []string{"project", "list", "--owner", "Acme", "--limit", "1001"}, refused: true},
 	}
 	cases = append(cases, ghProjectCase{name: "more_standing", args: []string{"project", "list", "--owner", "largeorg", "--limit", "1", "--format", "json"}})
 	for _, tc := range cases {
-		if tc.wantCode == 0 && !tc.native && !tc.tty && strings.HasSuffix(tc.name, "_json") && !strings.HasPrefix(tc.name, "review_") {
+		if tc.wantCode == 0 && !tc.refused && !tc.tty && strings.HasSuffix(tc.name, "_json") && !strings.HasPrefix(tc.name, "review_") {
 			for _, flag := range []string{"--jq", "--template"} {
 				selector := "."
 				if flag == "--template" {
@@ -1194,8 +1194,10 @@ func TestReviewProjectUnsupported(t *testing.T) {
 	for _, sub := range []string{"create", "delete", "copy", "link", "unlink", "mark-template", "field-create", "field-delete"} {
 		before := e.h.gatewayHits.Load()
 		g := runCapturedSubprocess(t, e.dir, e.gwEnv(), nil, e.gw, "gh", "project", sub, "1", "--owner", "Acme")
-		if g.code != 99 || e.h.gatewayHits.Load() != before {
-			t.Errorf("%s unexpectedly routed, code %d", sub, g.code)
+		want := ghRefusal("gh project "+sub, `"gw gh --help" lists the commands gw gh serves`)
+		if g.code != exitGHError || string(g.stderr) != want || e.h.gatewayHits.Load() != before {
+			t.Errorf("%s: code %d err %q, want %q", sub, g.code, g.stderr, want)
 		}
+		requireTripwireUntouched(t, e.poisonMark)
 	}
 }

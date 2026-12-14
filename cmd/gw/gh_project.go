@@ -15,9 +15,7 @@ import (
 	"strings"
 	"time"
 
-	ghjq "github.com/cli/go-gh/v2/pkg/jq"
 	ghmarkdown "github.com/cli/go-gh/v2/pkg/markdown"
-	ghtemplate "github.com/cli/go-gh/v2/pkg/template"
 	"github.com/spf13/pflag"
 	"golang.org/x/sys/unix"
 
@@ -34,13 +32,13 @@ import (
 // byte, for the table, Markdown (project view), --format json (colored on a
 // color terminal), --jq and --template modes, and for gh's refusals.
 //
-// Not routed (native gh, which without gh credentials of its own refuses):
+// Refused as unsupported (ghUnsupportedError; gw gh never runs native gh):
 // create, delete, copy, link, unlink, mark-template, field-create and
 // field-delete; --web; an owner of "@me" or none (the gateway's own account,
 // which grants do not name); interactive prompts; item-list --query (GitHub
 // filters on item content the agent may not be allowed to read); limits
 // above 1000; and environment overrides of gh's terminal output
-// (hasGHTerminalOverrideEnv), as for every gw gh command.
+// (refuseGHTerminalOverrideEnv), as for every gw gh command.
 
 // ghProjectRouted maps each gateway-routed project subcommand, aliases
 // included, to its canonical name.
@@ -200,8 +198,8 @@ func newGHProjectFlagSet(sub string) *ghProjectFlags {
 }
 
 // ghRequiredProjectFlag is the flag cobra requires (MarkFlagRequired) for
-// sub; cobra refuses its absence before gh's credential check, so native gh
-// prints that error itself.
+// sub; cobra refuses its absence before gh's credential check, and gw gh
+// prints cobra's error.
 func ghRequiredProjectFlag(sub string) string {
 	switch sub {
 	case "item-add":
@@ -216,7 +214,7 @@ func ghRequiredProjectFlag(sub string) string {
 
 // runGHProject routes `gh project <sub>`. args is the full gh argv,
 // afterFirst the argv after "project".
-func runGHProject(ctx context.Context, args, afterFirst []string, opts cliOptions, nonGHHost string) int {
+func runGHProject(ctx context.Context, afterFirst []string, opts cliOptions, nonGHHost string) int {
 	groupFS := newSilentGHFlagSet("project")
 	var groupHelp bool
 	groupFS.BoolVar(&groupHelp, "help", false, "")
@@ -224,33 +222,43 @@ func runGHProject(ctx context.Context, args, afterFirst []string, opts cliOption
 	if len(groupCmds) == 0 {
 		err := groupFS.Parse(afterFirst)
 		if errors.Is(err, pflag.ErrHelp) || (err == nil && len(groupFS.Args()) == 0) {
-			if opts.invokedAs == "gh" {
-				return execNativeGH(args, opts)
-			}
 			return emitGHHelp(opts, func(w io.Writer) { printGHGroupHelp(w, "project") })
 		}
-		return execNativeGHOrRejectHost(args, opts, nonGHHost)
+		if nonGHHost != "" {
+			return reportUnsupportedGHHost(opts.stderr, &gwclient.NonGitHubHostError{Host: nonGHHost})
+		}
+		if err != nil {
+			return reportGHFlagParseError(opts.stderr, "gh project", err, nil)
+		}
+		return refuseGHCommand(opts.stderr, append([]string{"project"}, groupFS.Args()...)...)
 	}
 	rawSub := groupCmds[0]
 	sub, ok := ghProjectRouted[rawSub]
 	if !ok {
-		return execNativeGHOrRejectHost(args, opts, nonGHHost)
+		if nonGHHost != "" {
+			return reportUnsupportedGHHost(opts.stderr, &gwclient.NonGitHubHostError{Host: nonGHHost})
+		}
+		return refuseGHCommand(opts.stderr, "project", rawSub)
 	}
+	cmdName := "gh project " + sub
 	pf := newGHProjectFlagSet(sub)
 	if err := pf.fs.Parse(ghArgsMinusFirstX(afterFirst, rawSub, groupFS)); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
-			if opts.invokedAs == "gh" {
-				return execNativeGH(args, opts)
-			}
 			return emitGHHelp(opts, func(w io.Writer) { printGHSubcommandHelp(w, "project", sub) })
 		}
-		return execNativeGHOrRejectHost(args, opts, nonGHHost)
+		if nonGHHost != "" {
+			return reportUnsupportedGHHost(opts.stderr, &gwclient.NonGitHubHostError{Host: nonGHHost})
+		}
+		var notExist *pflag.NotExistError
+		if errors.As(err, &notExist) {
+			return reportGHFlagParseError(opts.stderr, cmdName, err, nil)
+		}
+		// gh's flag error (cmdutil.FlagErrorWrap): the message and usage.
+		printGHProjectError(opts, detectGHIO(opts).cs, sub, pf, &ghProjectFlagErr{err.Error()})
+		return exitGHError
 	}
 	pf.positional = pf.fs.Args()
 	if pf.help {
-		if opts.invokedAs == "gh" {
-			return execNativeGH(args, opts)
-		}
 		return emitGHHelp(opts, func(w io.Writer) { printGHSubcommandHelp(w, "project", sub) })
 	}
 	// gh's project client talks to GH_HOST (pkg/cmd/project/shared/client).
@@ -259,12 +267,14 @@ func runGHProject(ctx context.Context, args, afterFirst []string, opts cliOption
 	}
 	// cobra checks the argument count (MaximumNArgs(1); list has no Args
 	// check and ignores its arguments) and required flags before gh's
-	// credential check: native gh prints those errors.
+	// credential check, with these messages.
 	if len(pf.positional) > 1 && sub != "list" {
-		return execNativeGH(args, opts)
+		fmt.Fprintf(opts.stderr, "accepts at most 1 arg(s), received %d\n", len(pf.positional))
+		return exitGHError
 	}
 	if req := ghRequiredProjectFlag(sub); req != "" && !pf.changed(req) {
-		return execNativeGH(args, opts)
+		fmt.Fprintf(opts.stderr, "required flag(s) %q not set\n", req)
+		return exitGHError
 	}
 
 	ioState := detectGHIO(opts)
@@ -287,10 +297,16 @@ func runGHProject(ctx context.Context, args, afterFirst []string, opts cliOption
 	if code, handled := checkGHProjectUsage(sub, pf, routedOpts, ioState); handled {
 		return code
 	}
-	if hasGHTerminalOverrideEnv(opts, ioState) || pf.web || pf.query != "" {
-		return execNativeGH(args, opts)
+	if code, refused := refuseGHTerminalOverrideEnv(opts, ioState); refused {
+		return code
 	}
-	p := &ghProjectRun{sub: sub, pf: pf, opts: routedOpts, io: ioState}
+	if pf.web {
+		return refuseGH(opts.stderr, "--web on "+cmdName, "print the URL with --format json --jq .url")
+	}
+	if pf.query != "" {
+		return refuseGH(opts.stderr, "--query on "+cmdName, "list the items with --format json and filter them with --jq")
+	}
+	p := &ghProjectRun{sub: sub, cmd: cmdName, pf: pf, opts: routedOpts, errOut: opts.stderr, io: ioState}
 	var code int
 	switch sub {
 	case "list":
@@ -313,9 +329,6 @@ func runGHProject(ctx context.Context, args, afterFirst []string, opts cliOption
 		code = p.itemDelete(ctx)
 	case "edit", "close":
 		code = p.edit(ctx, sub == "close")
-	}
-	if code == ghFallbackNative {
-		return execNativeGH(args, opts)
 	}
 	return code
 }
@@ -393,10 +406,14 @@ func checkGHProjectUsage(sub string, pf *ghProjectFlags, opts cliOptions, ioStat
 }
 
 type ghProjectRun struct {
-	sub  string
-	pf   *ghProjectFlags
-	opts cliOptions
-	io   ghIO
+	sub string
+	cmd string // "gh project <sub>"
+	// errOut is stderr for refusals of what gw gh does not support,
+	// written without asking a color terminal for its theme first.
+	errOut io.Writer
+	pf     *ghProjectFlags
+	opts   cliOptions
+	io     ghIO
 }
 
 func (p *ghProjectRun) refuse(msg string) int {
@@ -421,20 +438,20 @@ func (p *ghProjectRun) projectNumber() int {
 
 // owner applies cli/cli v2.107.0 pkg/cmd/project/shared/queries NewOwner:
 // it returns the owner login, or ok == false with the exit code. A viewer
-// owner ("@me", or none when gh may prompt) and a login gh would look up
-// but no GitHub account can have are native gh's.
+// owner ("@me", or none when gh may prompt) and a login no GitHub account
+// can have are unsupported.
 func (p *ghProjectRun) owner() (string, int, bool) {
 	login := p.pf.owner
 	switch {
 	case login == "@me":
-		return "", ghFallbackNative, false
+		return "", refuseGH(p.errOut, "--owner @me on "+p.cmd, "pass the owner's login with --owner"), false
 	case login == "":
 		if p.io.canPrompt {
-			return "", ghFallbackNative, false
+			return "", refuseGHPrompt(p.errOut, p.cmd, "pass the owner's login with --owner"), false
 		}
 		return "", p.refuse("owner is required when not running interactively"), false
 	case !githubpolicy.ValidOwnerLogin(login):
-		return "", ghFallbackNative, false
+		return "", refuseGH(p.errOut, fmt.Sprintf("--owner %q on %s", login, p.cmd), "pass a GitHub user or organization login with --owner"), false
 	}
 	return login, 0, true
 }
@@ -449,25 +466,28 @@ func (p *ghProjectRun) target() (string, int, int, bool) {
 	number := p.projectNumber()
 	switch {
 	case number == 0 && p.io.canPrompt:
-		return "", 0, ghFallbackNative, false
+		return "", 0, refuseGHPrompt(p.errOut, p.cmd, "pass the project number as an argument"), false
 	case number == 0:
 		return "", 0, p.refuse("project number is required when not running interactively"), false
 	case number < 0:
-		return "", 0, ghFallbackNative, false
+		return "", 0, refuseGH(p.errOut, "a negative project number on "+p.cmd, "pass the project's number"), false
 	}
 	return login, number, 0, true
 }
 
 // limit is gh's limit: 0 means the default. A negative limit (GitHub
-// refuses it) or one above the gateway's maximum is native gh's.
-func (p *ghProjectRun) limit() (int, bool) {
+// refuses it) or one above the gateway's maximum is unsupported, with the
+// exit status in code.
+func (p *ghProjectRun) limit() (limit, code int, ok bool) {
 	switch n := p.pf.limit; {
 	case n == 0:
-		return 30, true
-	case n < 0 || n > githubapi.MaxProjectLimit:
-		return 0, false
+		return 30, 0, true
+	case n < 0:
+		return 0, refuseGH(p.errOut, "a negative --limit on "+p.cmd, fmt.Sprintf("pass --limit between 1 and %d", githubapi.MaxProjectLimit)), false
+	case n > githubapi.MaxProjectLimit:
+		return 0, refuseGH(p.errOut, fmt.Sprintf("--limit above %d on %s", githubapi.MaxProjectLimit, p.cmd), fmt.Sprintf("pass --limit %d or less", githubapi.MaxProjectLimit)), false
 	default:
-		return n, true
+		return n, 0, true
 	}
 }
 
@@ -541,38 +561,7 @@ func (p *ghProjectRun) export(data any, committed string) int {
 	if err := enc.Encode(ghExportData(reflect.ValueOf(data))); err != nil {
 		return p.refuse(err.Error())
 	}
-	var out bytes.Buffer
-	switch {
-	case p.pf.jq != "":
-		indent := ""
-		if p.io.stdoutTTY {
-			indent = "  "
-		}
-		if err := ghjq.EvaluateFormatted(&buf, &out, p.pf.jq, indent, p.io.cs.enabled); err != nil {
-			p.write(out.Bytes(), committed)
-			return p.refuse(err.Error())
-		}
-	case p.pf.template != "":
-		t := ghtemplate.New(&out, ghTerminalWidth(p.io), p.io.cs.enabled)
-		if err := t.Parse(p.pf.template); err != nil {
-			return p.refuse(err.Error())
-		}
-		if err := t.Execute(&buf); err != nil {
-			p.write(out.Bytes(), committed)
-			return p.refuse(err.Error())
-		}
-		if err := t.Flush(); err != nil {
-			p.write(out.Bytes(), committed)
-			return p.refuse(err.Error())
-		}
-	case p.io.cs.enabled:
-		if err := writeGHJSONColor(&out, &buf, "  "); err != nil {
-			return p.refuse(err.Error())
-		}
-	default:
-		out = buf
-	}
-	return p.write(out.Bytes(), committed)
+	return ghExport{jq: p.pf.jq, template: p.pf.template}.write(p.opts, p.io, "gw gh project", buf.Bytes(), committed)
 }
 
 // ghExportData is cli/cli v2.107.0 pkg/cmdutil/json_flags.go
@@ -828,15 +817,15 @@ func exportGHProjectItems(pr githubapi.Project) map[string]any {
 func (p *ghProjectRun) list(ctx context.Context) int {
 	if p.pf.owner == "" {
 		// gh lists "@me": the gateway account's own projects.
-		return ghFallbackNative
+		return refuseGH(p.errOut, p.cmd+" without --owner", "pass the owner's login with --owner")
 	}
 	login, code, ok := p.owner()
 	if !ok {
 		return code
 	}
-	limit, ok := p.limit()
+	limit, code, ok := p.limit()
 	if !ok {
-		return ghFallbackNative
+		return code
 	}
 	var res githubapi.ProjectListResult
 	if code := p.call(ctx, githubapi.ProjectList, githubapi.ProjectListInput{Owner: login, Limit: limit}, &res); code != exitOK {
@@ -928,7 +917,7 @@ func (p *ghProjectRun) view(ctx context.Context) int {
 	// cli/cli v2.107.0 pkg/markdown WithWrap: at most GH_MDWIDTH (120 by
 	// default) columns. The theme is IOStreams.TerminalTheme: the terminal
 	// background on a color terminal, else "none" (a GLAMOUR_STYLE other
-	// than "auto", which also makes it "none", is native gh's).
+	// than "auto", which also makes it "none", is refused).
 	theme := "none"
 	if p.io.cs.theme != nil {
 		theme = p.io.cs.theme.resolve()
@@ -958,9 +947,9 @@ func (p *ghProjectRun) fieldList(ctx context.Context) int {
 	if !ok {
 		return code
 	}
-	limit, ok := p.limit()
+	limit, code, ok := p.limit()
 	if !ok {
-		return ghFallbackNative
+		return code
 	}
 	var pr githubapi.Project
 	if code := p.call(ctx, githubapi.ProjectFieldList, githubapi.ProjectListPageInput{Owner: login, Number: number, Limit: limit}, &pr); code != exitOK {
@@ -1069,9 +1058,9 @@ func (p *ghProjectRun) itemList(ctx context.Context) int {
 	if !ok {
 		return code
 	}
-	limit, ok := p.limit()
+	limit, code, ok := p.limit()
 	if !ok {
-		return ghFallbackNative
+		return code
 	}
 	var pr githubapi.Project
 	if code := p.call(ctx, githubapi.ProjectItemList, githubapi.ProjectListPageInput{Owner: login, Number: number, Limit: limit}, &pr); code != exitOK {
@@ -1140,11 +1129,14 @@ func (p *ghProjectRun) itemList(ctx context.Context) int {
 	return p.write([]byte(tbl.render()), "")
 }
 
-// itemURL is the issue or pull request URL item-add and item-edit send;
-// another form (GitHub accepts several) is native gh's.
-func (p *ghProjectRun) itemURL() bool {
-	_, err := ghsvc.ParseItemURL(p.pf.url)
-	return err == nil
+// itemURL reports whether --url is the issue or pull request URL form
+// item-add and item-edit send; another form (GitHub accepts several) is
+// refused, with the exit status returned.
+func (p *ghProjectRun) itemURL() (int, bool) {
+	if _, err := ghsvc.ParseItemURL(p.pf.url); err != nil {
+		return refuseGH(p.errOut, fmt.Sprintf("--url %q on %s", p.pf.url, p.cmd), "pass an issue or pull request URL of the form https://github.com/OWNER/REPO/issues/NUMBER or https://github.com/OWNER/REPO/pull/NUMBER"), false
+	}
+	return 0, true
 }
 
 func (p *ghProjectRun) itemAdd(ctx context.Context) int {
@@ -1152,8 +1144,8 @@ func (p *ghProjectRun) itemAdd(ctx context.Context) int {
 	if !ok {
 		return code
 	}
-	if !p.itemURL() {
-		return ghFallbackNative
+	if code, ok := p.itemURL(); !ok {
+		return code
 	}
 	var res githubapi.ProjectV2ItemResult
 	if code := p.call(ctx, githubapi.ProjectItemAdd, githubapi.ProjectItemAddInput{Owner: login, Number: number, URL: p.pf.url}, &res); code != exitOK {
@@ -1287,10 +1279,10 @@ func (p *ghProjectRun) itemEdit(ctx context.Context) int {
 		}
 		projectNumber := p.projectNumber()
 		if projectNumber <= 0 {
-			return ghFallbackNative
+			return refuseGH(p.errOut, "a project number that is not positive on "+p.cmd, "pass the project's number")
 		}
-		if !p.itemURL() {
-			return ghFallbackNative
+		if code, ok := p.itemURL(); !ok {
+			return code
 		}
 		var project githubapi.Project
 		if code := p.call(ctx, githubapi.ProjectFieldList, githubapi.ProjectListPageInput{Owner: login, Number: projectNumber, Limit: 100}, &project); code != exitOK {

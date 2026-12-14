@@ -283,29 +283,6 @@ var ghTTYOnlyOverrideEnvVars = []string{
 	"PAGER",
 }
 
-func hasGHTerminalOverrideEnv(opts cliOptions, ioState ghIO) bool {
-	for _, k := range ghPipeAndTTYOverrideEnvVars {
-		if opts.envPresent(k) {
-			return true
-		}
-	}
-	if !ioState.stdoutTTY {
-		return false
-	}
-	for _, k := range ghTTYOnlyOverrideEnvVars {
-		if opts.envPresent(k) {
-			return true
-		}
-	}
-	if opts.getenv != nil {
-		term := strings.ToLower(opts.getenv("TERM"))
-		if term == "dumb" || strings.Contains(term, "24bit") || strings.Contains(term, "truecolor") {
-			return true
-		}
-	}
-	return false
-}
-
 func ghPluralize(num int, thing string) string {
 	if num == 1 {
 		return fmt.Sprintf("%d %s", num, thing)
@@ -728,7 +705,7 @@ func renderIssueListOutput(issues []githubapi.IssueViewResult, totalCount int, r
 		for i, l := range iss.Labels {
 			// cli/cli v2.107.0 ColorScheme.Label colors labels only with
 			// color_labels enabled (GH_COLOR_LABELS or gh config), and gw
-			// hands GH_COLOR_LABELS to native gh.
+			// gh refuses GH_COLOR_LABELS on a terminal.
 			labelParts[i] = gwclient.SanitizeDisplayText(l.Name)
 		}
 		labelStr := strings.Join(labelParts, ", ")

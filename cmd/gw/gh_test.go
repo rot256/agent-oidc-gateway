@@ -2957,11 +2957,12 @@ func TestGHOfflineAndDispatchGroup1(t *testing.T) {
 		{"gh", "pr", "merge", "42", "--squash", "--match-head-commit", "badsha"},
 	}
 
-	// CLI syntax, flag, or argument combinations that pflag or gh 2.107.0 rejects
-	// before its credential check, or that need GitHub: these delegate unchanged
-	// to native gh with zero gateway hits across all four workspace states
-	// (including unenrolled, offline-renewal, and expired-leaf).
-	nativeDelegatedRejects := [][]string{
+	// CLI syntax, flag, or argument combinations that pflag or gh 2.107.0
+	// rejects before its credential check, or that gw gh does not support:
+	// gw gh refuses them itself with exit status 1, zero gateway hits and no
+	// native gh, across all four workspace states (including unenrolled,
+	// offline-renewal, and expired-leaf).
+	parseAndUnsupportedRejects := [][]string{
 		{"gh", "pr", "view", "42", "--json"},
 		{"gh", "pr", "list", "--json"},
 		{"gh", "pr", "list", "--state", "bogus"},
@@ -3081,14 +3082,12 @@ func TestGHOfflineAndDispatchGroup1(t *testing.T) {
 				}
 			}
 		})
-		t.Run(ws.name+"_native_delegated_rejects", func(t *testing.T) {
+		t.Run(ws.name+"_parse_and_unsupported_rejects", func(t *testing.T) {
 			delegatedEnv := withFakeRejectGH(ws.env)
-			for _, argv := range nativeDelegatedRejects {
+			for _, argv := range parseAndUnsupportedRejects {
 				code, out, errOut := runSubprocess(t, ws.dir, delegatedEnv, nil, gwBin, argv...)
-				wantPrefix := "native-gh-reject:" + strings.Join(argv[1:], " ") + "\n"
-				if code != 1 || len(out) != 0 || string(errOut) != wantPrefix {
-					t.Fatalf("native delegated reject %v in %s: code=%d out=%q err=%q (want err=%q)",
-						argv, ws.name, code, out, errOut, wantPrefix)
+				if code != 1 || len(out) != 0 || len(errOut) == 0 || bytes.Contains(errOut, []byte("native-gh-reject:")) {
+					t.Fatalf("parse or unsupported reject %v in %s: code=%d out=%q err=%q", argv, ws.name, code, out, errOut)
 				}
 			}
 		})
@@ -3130,12 +3129,50 @@ func TestGHOfflineAndDispatchGroup1(t *testing.T) {
 	})
 }
 
-// TestGHNativePassthrough verifies that any `gw gh` command, subcommand,
-// selector, or flag combination not implemented by `gw` execs native `gh`
-// unchanged with bootstrap credentials stripped, skipping any `gh -> gw`
-// symlink earlier in `PATH` via `os.SameFile`, while non-github.com hosts fail
-// with exitGHUnsupportedHost and local gh config files never alter routing.
-func TestGHNativePassthrough(t *testing.T) {
+// ghRefusal is the stderr of a ghUnsupportedError refusal.
+// requireGHRefusal checks a ghUnsupportedError refusal: exit status 1,
+// no output, one message.
+func requireGHRefusal(t *testing.T, code int, stdout, stderr []byte) {
+	t.Helper()
+	if code != exitGHError || len(stdout) != 0 || !bytes.HasPrefix(stderr, []byte("gw gh: ")) ||
+		!bytes.Contains(stderr, []byte(" is not supported through the gateway; ")) || bytes.Count(stderr, []byte("\n")) != 1 {
+		t.Fatalf("want a gw gh refusal, got (%d, out=%q, err=%q)", code, stdout, stderr)
+	}
+}
+
+func ghRefusal(what, instead string) string {
+	return "gw gh: " + what + " is not supported through the gateway; " + instead + "\n"
+}
+
+// installTripwireGH puts a native gh in dir that records every run in
+// marker and fails, so a test can prove gw gh never runs native gh.
+func installTripwireGH(t *testing.T, dir string) (marker string) {
+	t.Helper()
+	marker = filepath.Join(dir, "native-gh-ran")
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %q\nprintf 'native-gh-stdout\\n'\nexit 23\n", marker)
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return marker
+}
+
+// requireTripwireUntouched fails the test if the tripwire native gh ran.
+func requireTripwireUntouched(t *testing.T, marker string) {
+	t.Helper()
+	if ran, err := os.ReadFile(marker); err == nil {
+		t.Fatalf("native gh ran: %q", ran)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+}
+
+// TestGHRefusesUnsupported checks every form gw gh cannot serve through the
+// gateway: it exits 1 with one message naming the form and the supported
+// alternative, contacts no gateway, and never runs native
+// gh (a tripwire gh, behind a gh -> gw link, comes first in PATH). Hosts
+// other than github.com still exit 3, and local gh config files never alter
+// routing.
+func TestGHRefusesUnsupported(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	h := startGHGatewayHarness(t, now, 7*24*time.Hour, 30*24*time.Hour)
 
@@ -3147,387 +3184,255 @@ func TestGHNativePassthrough(t *testing.T) {
 	}
 	h.enrollWorkspace(t, wsDir, "agent")
 
-	// Directory 1 in PATH: `gh` symlink pointing to `gwBin` itself (must be skipped!).
 	selfLinkDir := filepath.Join(root, "self-bin")
-	if err := os.Mkdir(selfLinkDir, 0o755); err != nil {
-		t.Fatal(err)
+	nativeDir := filepath.Join(root, "native-bin")
+	for _, d := range []string{selfLinkDir, nativeDir} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.Symlink(gwBin, filepath.Join(selfLinkDir, "gh")); err != nil {
 		t.Fatal(err)
 	}
-
-	// Directory 2 in PATH: fake native `gh` binary that dumps argv0, args, stdin, and env.
-	nativeDir := filepath.Join(root, "native-bin")
-	if err := os.Mkdir(nativeDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	captureDir := filepath.Join(root, "cap")
-	if err := os.Mkdir(captureDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	fakeGH := filepath.Join(nativeDir, "gh")
-	fakeScript := fmt.Sprintf(`#!/bin/sh
-CAP=%q
-printf '%%s' "$0" > "$CAP/argv0"
-: > "$CAP/args"
-for a in "$@"; do
-  printf '%%s\n' "$a" >> "$CAP/args"
-done
-if [ ! -t 0 ]; then
-  cat > "$CAP/stdin"
-else
-  : > "$CAP/stdin"
-fi
-printf '%%s' "${GH_TOKEN-}" > "$CAP/gh_token"
-printf '%%s' "${GW_CLIENT_TOKEN-}" > "$CAP/gw_token"
-printf '%%s' "${GW_CLIENT_TOKEN_FILE-}" > "$CAP/gw_token_file"
-printf 'native-gh-stdout\n'
-printf 'native-gh-stderr\n' >&2
-exit 23
-`, captureDir)
-	if err := os.WriteFile(fakeGH, []byte(fakeScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	tripwire := installTripwireGH(t, nativeDir)
 
 	env := []string{
 		"PATH=" + selfLinkDir + ":" + nativeDir + ":/usr/bin:/bin",
 		"HOME=" + root,
-		"GH_TOKEN=ghp_caller_own_token_preserved",
 		gwclient.EnvOrigin + "=" + h.origin,
 		gwclient.EnvServerCert + "=" + h.pinFile,
-		gwclient.EnvClientToken + "=gwc_bootstrap_secret_must_be_stripped_______A",
-		gwclient.EnvClientTokenFile + "=/tmp/secret-token-file",
 	}
 
-	// Set up a github.com git workspace (`wsDir`) and a non-github.com git workspace (`gheRepoDir`).
 	if out, err := exec.Command("git", "-C", wsDir, "init", "-b", "agent/agent/fix").CombinedOutput(); err != nil {
 		t.Fatalf("git init wsDir: %v (%s)", err, out)
 	}
 	if out, err := exec.Command("git", "-C", wsDir, "remote", "add", "origin", "https://github.com/Acme/widgets.git").CombinedOutput(); err != nil {
 		t.Fatalf("git remote add wsDir: %v (%s)", err, out)
 	}
-
 	gheRepoDir := filepath.Join(root, "ghe-ws")
 	if err := os.Mkdir(gheRepoDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("git", "-C", gheRepoDir, "init", "-b", "main").CombinedOutput(); err != nil {
-		t.Fatalf("git init gheRepoDir: %v (%s)", err, out)
-	}
-	if out, err := exec.Command("git", "-C", gheRepoDir, "remote", "add", "origin", "https://ghe.example.com/Acme/widgets.git").CombinedOutput(); err != nil {
-		t.Fatalf("git remote add gheRepoDir: %v (%s)", err, out)
-	}
-	// Anti-steering: adding a github.com pushurl or gh-resolved marker onto a
-	// non-github.com fetch remote must still delegate to native `gh` rather than
-	// steering gateway calls to github.com/Acme/widgets.
-	if out, err := exec.Command("git", "-C", gheRepoDir, "config", "--add", "remote.origin.pushurl", "https://github.com/Acme/widgets.git").CombinedOutput(); err != nil {
-		t.Fatalf("git config pushurl gheRepoDir: %v (%s)", err, out)
-	}
-	if out, err := exec.Command("git", "-C", gheRepoDir, "config", "remote.origin.gh-resolved", "Acme/widgets").CombinedOutput(); err != nil {
-		t.Fatalf("git config gh-resolved gheRepoDir: %v (%s)", err, out)
+	for _, gitArgs := range [][]string{
+		{"init", "-b", "main"},
+		{"remote", "add", "origin", "https://ghe.example.com/Acme/widgets.git"},
+		// Anti-steering: a github.com pushurl or gh-resolved marker on a
+		// non-github.com fetch remote must not steer gateway calls.
+		{"config", "--add", "remote.origin.pushurl", "https://github.com/Acme/widgets.git"},
+		{"config", "remote.origin.gh-resolved", "Acme/widgets"},
+	} {
+		if out, err := exec.Command("git", append([]string{"-C", gheRepoDir}, gitArgs...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", gitArgs, err, out)
+		}
 	}
 
 	pipedBody := []byte("piped-body-18bytes")
+	commands := `"gw gh --help" lists the commands gw gh serves`
+	flags := func(cmd string) string { return fmt.Sprintf("%q lists the flags gw gh serves", "gw "+cmd+" --help") }
+	prURL := ghRefusal("a pull request URL as the selector on gh pr view", "pass the pull request number and select the repository with -R OWNER/REPO")
+	selector := func(sel, cmd string) string {
+		return ghRefusal(fmt.Sprintf("the repository selector %q on %s", sel, cmd), "name the repository as OWNER/REPO or https://github.com/OWNER/REPO")
+	}
+	limit := func(cmd string) string { return ghRefusal("--limit above 100 on "+cmd, "pass --limit 100 or less") }
+	branch := func(name, cmd string) string {
+		return ghRefusal(fmt.Sprintf("the branch name %q on %s", name, cmd), "pass a valid git branch name")
+	}
+	filterValue := func(cmd string) string {
+		return ghRefusal("a filter value that is blank, longer than 256 bytes, or has quotes, backslashes or control characters on "+cmd, "pass a plain value")
+	}
+	atMe := func(flag, cmd string) string { return ghRefusal("@me in --"+flag+" on "+cmd, "name the login") }
+	envVar := func(k string) string {
+		return ghRefusal("the environment variable "+k, "unset it; gw gh prints gh's default output")
+	}
 
-	passthroughCases := []struct {
+	refusals := []struct {
 		name     string
 		dir      string
 		extraEnv []string
 		args     []string
 		stdin    []byte
+		wantErr  string
 	}{
-		{
-			name: "release_download",
-			args: []string{"release", "download", "v1.2.3", "-p", "*.tar.gz", "-D", "/tmp/out"},
-		},
-		{
-			name:  "api_with_stdin",
-			args:  []string{"api", "repos/Acme/widgets/dispatches", "--method", "POST", "--input", "-"},
-			stdin: []byte("{\"event_type\":\"build\"}\nsecond line\x00binary"),
-		},
-		{
-			name: "pr_view_web_flag",
-			args: []string{"pr", "view", "42", "--web"},
-		},
-		{
-			name: "pr_view_jq_flag",
-			args: []string{"pr", "view", "42", "--json", "title", "--jq", ".title"},
-		},
-		{
-			name: "pr_view_url_selector",
-			args: []string{"-R", "Acme/widgets", "pr", "view", "https://github.com/Acme/widgets/pull/42"},
-		},
-		{
-			name:     "pr_view_github_item_url_overrides_foreign_gh_host",
-			extraEnv: []string{"GH_HOST=ghe.example.com"},
-			args:     []string{"pr", "view", "https://github.com/Acme/widgets/pull/42"},
-		},
-		{
-			name: "pr_view_github_item_url_in_foreign_remote_repo",
-			dir:  gheRepoDir,
-			args: []string{"pr", "view", "https://github.com/Acme/widgets/pull/42"},
-		},
-		{
-			name:     "pr_view_www_github_item_url_overrides_foreign_gh_host",
-			extraEnv: []string{"GH_HOST=ghe.example.com"},
-			args:     []string{"pr", "view", "https://www.github.com/Acme/widgets/pull/42"},
-		},
-		{
-			name:     "issue_view_upper_https_github_item_url_overrides_foreign_gh_host",
-			extraEnv: []string{"GH_HOST=ghe.example.com"},
-			args:     []string{"issue", "view", "HTTPS://github.com/Acme/widgets/issues/7"},
-		},
-		{
-			name: "pr_view_branch_selector",
-			args: []string{"-R", "Acme/widgets", "pr", "view", "feat/widget"},
-		},
-		{
-			name: "pr_checks_watch_flag",
-			args: []string{"pr", "checks", "42", "--watch"},
-		},
-		{
-			name: "pr_diff_patch_flag",
-			args: []string{"pr", "diff", "42", "--patch"},
-		},
-		{
-			name: "run_rerun_job_flag",
-			args: []string{"run", "rerun", "100", "--job", "202"},
-		},
-		{
-			name: "repo_view_bare_name",
-			args: []string{"repo", "view", "widgets"},
-		},
-		// Stdin preservation before fallback for cross-owner head.
-		{
-			name:  "pr_create_cross_owner_head_preserves_stdin",
-			args:  []string{"pr", "create", "--head", "forkowner:feat", "-t", "Fork PR", "-F", "-"},
-			stdin: pipedBody,
-		},
-		// Non-exact or gh-rejected explicit selectors delegate before mutating or reading stdin.
-		{
-			name: "upper_https_repo_flag_mutation_delegates_zero_hits",
-			args: []string{"issue", "close", "7", "-R", "HTTPS://github.com/Acme/widgets"},
-		},
-		{
-			name:  "upper_https_repo_flag_pr_create_preserves_stdin",
-			stdin: []byte("stdin preserved on rejected -R"),
-			args:  []string{"pr", "create", "-R", "HTTPS://github.com/Acme/widgets", "-t", "T", "-F", "-"},
-		},
-		{
-			name: "trailing_slash_nwo_repo_flag_mutation_delegates",
-			args: []string{"issue", "close", "7", "-R", "Acme/widgets/"},
-		},
-		{
-			name: "dot_git_nwo_repo_flag_mutation_delegates",
-			args: []string{"issue", "close", "7", "-R", "Acme/widgets.git"},
-		},
-		{
-			name: "extra_segment_https_repo_flag_mutation_delegates",
-			args: []string{"issue", "close", "7", "-R", "https://github.com/Acme/widgets/extra"},
-		},
-		{
-			name: "extra_segment_positional_repo_view_delegates",
-			args: []string{"repo", "view", "https://github.com/Acme/widgets/extra"},
-		},
-		// Limits > 100, search qualifiers/operators, @me, and native-only JSON fields.
-		{
-			name: "pr_list_limit_over_100",
-			args: []string{"pr", "list", "-L", "101"},
-		},
-		{
-			name: "issue_list_limit_over_100",
-			args: []string{"issue", "list", "--limit", "150"},
-		},
-		{
-			name: "run_list_limit_over_100",
-			args: []string{"run", "list", "-L", "200"},
-		},
-		{
-			name: "pr_list_search_qualifier",
-			args: []string{"pr", "list", "--search", "is:open"},
-		},
-		{
-			name: "pr_list_search_boolean_operator",
-			args: []string{"pr", "list", "--search", "foo OR bar"},
-		},
-		{
-			name: "issue_list_search_qualifier",
-			args: []string{"issue", "list", "-S", "label:bug"},
-		},
-		{
-			name: "pr_list_assignee_at_me",
-			args: []string{"pr", "list", "--assignee", "@me"},
-		},
-		{
-			name: "issue_list_author_at_me",
-			args: []string{"issue", "list", "--author", "@ME"},
-		},
-		{
-			name: "issue_list_mention_at_me",
-			args: []string{"issue", "list", "--mention", "@me"},
-		},
-		{
-			name: "run_list_user_at_me",
-			args: []string{"run", "list", "--user", "@me"},
-		},
-		{
-			name: "repo_view_json_uses_custom_opengraph_image",
-			args: []string{"repo", "view", "Acme/widgets", "--json", "usesCustomOpenGraphImage"},
-		},
-		{
-			name: "pr_list_head_branch_invalid_ref",
-			args: []string{"pr", "list", "--head", "foo..bar"},
-		},
-		{
-			name: "pr_list_base_branch_invalid_ref",
-			args: []string{"pr", "list", "--base", "foo..bar"},
-		},
-		{
-			name: "run_list_branch_invalid_ref",
-			args: []string{"run", "list", "--branch", "foo..bar"},
-		},
-		{
-			name: "run_list_workflow_257_bytes",
-			args: []string{"run", "list", "--workflow", strings.Repeat("w", 257)},
-		},
-		{
-			name: "pr_list_head_invalid_utf8",
-			args: []string{"pr", "list", "--head", "work-\xff"},
-		},
-		{
-			name: "run_list_branch_invalid_utf8",
-			args: []string{"run", "list", "--branch", "work-\xff"},
-		},
-		{
-			name: "issue_list_milestone_zero",
-			args: []string{"issue", "list", "-m", "0"},
-		},
-		{
-			name:     "gh_force_tty_zero_passthrough",
-			extraEnv: []string{"GH_FORCE_TTY=0"},
-			args:     []string{"pr", "list"},
-		},
-		{
-			name:     "clicolor_force_passthrough",
-			extraEnv: []string{"NO_COLOR=1", "CLICOLOR_FORCE=1"},
-			args:     []string{"pr", "list", "--json", "title"},
-		},
+		{name: "release_download", args: []string{"release", "download", "v1.2.3", "-p", "*.tar.gz", "-D", "/tmp/out"}, wantErr: ghRefusal("gh release", commands)},
+		{name: "api_with_stdin", args: []string{"api", "repos/Acme/widgets/dispatches", "--method", "POST", "--input", "-"}, stdin: []byte("{\"event_type\":\"build\"}\n"), wantErr: ghRefusal("gh api", commands)},
+		{name: "auth_status", args: []string{"auth", "status"}, wantErr: ghRefusal("gh auth", commands)},
+		{name: "pr_checkout", args: []string{"pr", "checkout", "42"}, wantErr: ghRefusal("gh pr checkout", commands)},
+		{name: "project_create", args: []string{"project", "create", "--owner", "Acme", "--title", "T"}, wantErr: ghRefusal("gh project create", commands)},
+		{name: "root_version", args: []string{"--version"}, wantErr: ghRefusal("gh --version", `gw gh serves gh 2.107.0's commands listed by "gw gh --help"; "gw --version" prints gw's version`)},
+		{name: "help_api", args: []string{"help", "api"}, wantErr: ghRefusal("help for gh api", commands)},
+		{name: "root_unknown_flag", args: []string{"--unknown-flag"}, wantErr: ghRefusal("the flag --unknown-flag on gh", flags("gh"))},
+		{name: "pr_view_web_flag", args: []string{"pr", "view", "42", "--web"}, wantErr: ghRefusal("the flag --web on gh pr view", "print the URL with --json url")},
+		{name: "pr_view_web_short", args: []string{"pr", "view", "42", "-w"}, wantErr: ghRefusal("the flag -w on gh pr view", "print the URL with --json url")},
+		{name: "pr_create_fill", args: []string{"pr", "create", "--fill"}, wantErr: ghRefusal("the flag --fill on gh pr create", "pass --title and --body")},
+		{name: "pr_comment_editor", args: []string{"pr", "comment", "42", "--editor"}, wantErr: ghRefusal("the flag --editor on gh pr comment", "pass the text with --body or --body-file")},
+		{name: "pr_checks_watch_flag", args: []string{"pr", "checks", "42", "--watch"}, wantErr: ghRefusal("the flag --watch on gh pr checks", flags("gh pr checks"))},
+		{name: "pr_diff_patch_flag", args: []string{"pr", "diff", "42", "--patch"}, wantErr: ghRefusal("the flag --patch on gh pr diff", flags("gh pr diff"))},
+		{name: "run_rerun_job_flag", args: []string{"run", "rerun", "100", "--job", "202"}, wantErr: ghRefusal("the flag --job on gh run rerun", flags("gh run rerun"))},
+		{name: "issue_edit_title_flag", args: []string{"issue", "edit", "7", "--title", "T"}, wantErr: ghRefusal("the flag --title on gh issue edit", flags("gh issue edit"))},
+		{name: "project_view_web", args: []string{"project", "view", "1", "--owner", "Acme", "--web"}, wantErr: ghRefusal("--web on gh project view", "print the URL with --format json --jq .url")},
+		{name: "project_item_list_query", args: []string{"project", "item-list", "1", "--owner", "Acme", "--query", "is:open"}, wantErr: ghRefusal("--query on gh project item-list", "list the items with --format json and filter them with --jq")},
+		{name: "project_owner_at_me", args: []string{"project", "view", "1", "--owner", "@me"}, wantErr: ghRefusal("--owner @me on gh project view", "pass the owner's login with --owner")},
+		{name: "project_list_no_owner", args: []string{"project", "list"}, wantErr: ghRefusal("gh project list without --owner", "pass the owner's login with --owner")},
+		{name: "project_limit_over_1000", args: []string{"project", "item-list", "1", "--owner", "Acme", "--limit", "1001"}, wantErr: ghRefusal("--limit above 1000 on gh project item-list", "pass --limit 1000 or less")},
+		{name: "project_item_add_bad_url", args: []string{"project", "item-add", "1", "--owner", "Acme", "--url", "https://github.com/Acme/widgets"}, wantErr: ghRefusal(`--url "https://github.com/Acme/widgets" on gh project item-add`, "pass an issue or pull request URL of the form https://github.com/OWNER/REPO/issues/NUMBER or https://github.com/OWNER/REPO/pull/NUMBER")},
+		{name: "pr_view_url_selector", args: []string{"-R", "Acme/widgets", "pr", "view", "https://github.com/Acme/widgets/pull/42"}, wantErr: prURL},
+		{name: "pr_view_github_item_url_overrides_foreign_gh_host", extraEnv: []string{"GH_HOST=ghe.example.com"}, args: []string{"pr", "view", "https://github.com/Acme/widgets/pull/42"}, wantErr: prURL},
+		{name: "pr_view_github_item_url_in_foreign_remote_repo", dir: gheRepoDir, args: []string{"pr", "view", "https://github.com/Acme/widgets/pull/42"}, wantErr: prURL},
+		{name: "pr_view_www_github_item_url_overrides_foreign_gh_host", extraEnv: []string{"GH_HOST=ghe.example.com"}, args: []string{"pr", "view", "https://www.github.com/Acme/widgets/pull/42"}, wantErr: prURL},
+		{name: "issue_view_upper_https_github_item_url", extraEnv: []string{"GH_HOST=ghe.example.com"}, args: []string{"issue", "view", "HTTPS://github.com/Acme/widgets/issues/7"},
+			wantErr: ghRefusal("an issue URL as the selector on gh issue view", "pass the issue number and select the repository with -R OWNER/REPO")},
+		{name: "pr_view_branch_selector", args: []string{"-R", "Acme/widgets", "pr", "view", "feat/widget"}, wantErr: ghRefusal(`the selector "feat/widget" on gh pr view`, "pass the pull request number")},
+		{name: "pr_view_current_branch", args: []string{"pr", "view"}, wantErr: ghRefusal("gh pr view without a pull request number (the current branch's pull request)", "pass the pull request number")},
+		{name: "pr_checks_current_branch", args: []string{"pr", "checks"}, wantErr: ghRefusal("gh pr checks without a pull request number (the current branch's pull request)", "pass the pull request number")},
+		{name: "issue_close_name", args: []string{"issue", "close", "bug"}, wantErr: ghRefusal(`the selector "bug" on gh issue close`, "pass the issue number")},
+		{name: "run_view_non_numeric_id", args: []string{"run", "view", "abc"}, wantErr: ghRefusal(`the run ID "abc" on gh run view`, "pass the run's numeric ID (gw gh run list shows them)")},
+		{name: "run_view_non_numeric_job", args: []string{"run", "view", "--job", "abc"}, wantErr: ghRefusal(`the job ID "abc" on gh run view`, "pass the job's numeric ID (gw gh run view RUN_ID --json jobs lists them)")},
+		{name: "run_view_attempt_overflow", args: []string{"run", "view", "100", "--attempt", "4294967296"}, wantErr: ghRefusal("--attempt above 2147483647 on gh run view", "pass the attempt number")},
+		{name: "run_watch_interval_overflow", args: []string{"run", "watch", "100", "-i=9223372037"}, wantErr: ghRefusal("--interval above 9223372036 seconds on gh run watch", "pass a shorter --interval")},
+		{name: "repo_view_bare_name", args: []string{"repo", "view", "widgets"}, wantErr: ghRefusal(`the repository "widgets" without its owner on gh repo view`, "name it as OWNER/REPO")},
+		{name: "pr_create_cross_owner_head_preserves_stdin", args: []string{"pr", "create", "--head", "forkowner:feat", "-t", "Fork PR", "-F", "-"}, stdin: pipedBody,
+			wantErr: ghRefusal("--head with another owner's branch (OWNER:BRANCH) on gh pr create", "push the branch to the repository and pass --head BRANCH")},
+		{name: "upper_https_repo_flag_mutation", args: []string{"issue", "close", "7", "-R", "HTTPS://github.com/Acme/widgets"}, wantErr: selector("HTTPS://github.com/Acme/widgets", "gh issue close")},
+		{name: "upper_https_repo_flag_pr_create_preserves_stdin", stdin: []byte("stdin preserved on rejected -R"), args: []string{"pr", "create", "-R", "HTTPS://github.com/Acme/widgets", "-t", "T", "-F", "-"},
+			wantErr: selector("HTTPS://github.com/Acme/widgets", "gh pr create")},
+		{name: "gh_repo_env_upper_https", extraEnv: []string{"GH_REPO=HTTPS://github.com/Acme/widgets"}, args: []string{"issue", "close", "7"}, wantErr: selector("HTTPS://github.com/Acme/widgets", "gh issue close")},
+		{name: "trailing_slash_nwo_repo_flag", args: []string{"issue", "close", "7", "-R", "Acme/widgets/"}, wantErr: selector("Acme/widgets/", "gh issue close")},
+		{name: "dot_git_nwo_repo_flag", args: []string{"issue", "close", "7", "-R", "Acme/widgets.git"}, wantErr: selector("Acme/widgets.git", "gh issue close")},
+		{name: "extra_segment_https_repo_flag", args: []string{"issue", "close", "7", "-R", "https://github.com/Acme/widgets/extra"}, wantErr: selector("https://github.com/Acme/widgets/extra", "gh issue close")},
+		{name: "extra_segment_positional_repo_view", args: []string{"repo", "view", "https://github.com/Acme/widgets/extra"}, wantErr: selector("https://github.com/Acme/widgets/extra", "gh repo view")},
+		{name: "pr_list_limit_over_100", args: []string{"pr", "list", "-L", "101"}, wantErr: limit("gh pr list")},
+		{name: "issue_list_limit_over_100", args: []string{"issue", "list", "--limit", "150"}, wantErr: limit("gh issue list")},
+		{name: "run_list_limit_over_100", args: []string{"run", "list", "-L", "200"}, wantErr: limit("gh run list")},
+		{name: "pr_list_search_qualifier", args: []string{"pr", "list", "--search", "is:open"},
+			wantErr: ghRefusal("search qualifiers, quotes, parentheses, control characters or @me in --search on gh pr list", "pass plain keywords to --search and use the filter flags")},
+		{name: "pr_list_search_boolean_operator", args: []string{"pr", "list", "--search", "foo OR bar"}, wantErr: ghRefusal("AND, OR and NOT in --search on gh pr list", "pass plain keywords to --search")},
+		{name: "issue_list_search_qualifier", args: []string{"issue", "list", "-S", "label:bug"},
+			wantErr: ghRefusal("search qualifiers, quotes, parentheses, control characters or @me in --search on gh issue list", "pass plain keywords to --search and use the filter flags")},
+		{name: "pr_list_assignee_at_me", args: []string{"pr", "list", "--assignee", "@me"}, wantErr: atMe("assignee", "gh pr list")},
+		{name: "issue_list_author_at_me", args: []string{"issue", "list", "--author", "@ME"}, wantErr: atMe("author", "gh issue list")},
+		{name: "issue_list_mention_at_me", args: []string{"issue", "list", "--mention", "@me"}, wantErr: atMe("mention", "gh issue list")},
+		{name: "run_list_user_at_me", args: []string{"run", "list", "--user", "@me"}, wantErr: atMe("user", "gh run list")},
+		{name: "issue_list_label_quote", args: []string{"issue", "list", "--label", `a\b`}, wantErr: filterValue("gh issue list")},
+		{name: "repo_view_json_uses_custom_opengraph_image", args: []string{"repo", "view", "Acme/widgets", "--json", "usesCustomOpenGraphImage"},
+			wantErr: ghRefusal("the --json field usesCustomOpenGraphImage on gh repo view", "the fields gw gh serves are "+strings.Join(repoViewJSONFields, ", "))},
+		{name: "pr_list_json_two_unserved", args: []string{"pr", "list", "--json", "number,projectCards,baseRefOid"},
+			wantErr: ghRefusal("the --json fields projectCards, baseRefOid on gh pr list", "the fields gw gh serves are "+strings.Join(prListJSONFields, ", "))},
+		{name: "pr_list_head_branch_invalid_ref", args: []string{"pr", "list", "--head", "foo..bar"}, wantErr: branch("foo..bar", "gh pr list")},
+		{name: "pr_list_base_branch_invalid_ref", args: []string{"pr", "list", "--base", "foo..bar"}, wantErr: branch("foo..bar", "gh pr list")},
+		{name: "run_list_branch_invalid_ref", args: []string{"run", "list", "--branch", "foo..bar"}, wantErr: branch("foo..bar", "gh run list")},
+		{name: "repo_view_branch_invalid_ref", args: []string{"repo", "view", "Acme/widgets", "--branch", "foo..bar"}, wantErr: branch("foo..bar", "gh repo view")},
+		{name: "run_list_workflow_257_bytes", args: []string{"run", "list", "--workflow", strings.Repeat("w", 257)}, wantErr: filterValue("gh run list")},
+		{name: "pr_list_head_invalid_utf8", args: []string{"pr", "list", "--head", "work-\xff"}, wantErr: branch("work-\xff", "gh pr list")},
+		{name: "run_list_branch_invalid_utf8", args: []string{"run", "list", "--branch", "work-\xff"}, wantErr: branch("work-\xff", "gh run list")},
+		{name: "issue_list_milestone_zero", args: []string{"issue", "list", "-m", "0"}, wantErr: ghRefusal("a milestone number that is not a positive 32-bit number on gh issue list", "pass the milestone's number or title")},
+		{name: "pr_merge_no_method", args: []string{"pr", "merge", "42", "--match-head-commit", testGHHeadSHA}, wantErr: ghRefusal("gh pr merge without --merge, --squash or --rebase", "pass one of them")},
+		{name: "gh_force_tty_zero", extraEnv: []string{"GH_FORCE_TTY=0"}, args: []string{"pr", "list"}, wantErr: envVar("GH_FORCE_TTY")},
+		{name: "gh_debug", extraEnv: []string{"GH_DEBUG=1"}, args: []string{"pr", "list"}, wantErr: envVar("GH_DEBUG")},
+		{name: "debug", extraEnv: []string{"DEBUG=1"}, args: []string{"issue", "view", "7"}, wantErr: envVar("DEBUG")},
+		{name: "clicolor_force", extraEnv: []string{"NO_COLOR=1", "CLICOLOR_FORCE=1"}, args: []string{"pr", "list", "--json", "title"}, wantErr: envVar("CLICOLOR_FORCE")},
+		{name: "project_gh_debug", extraEnv: []string{"GH_DEBUG=api"}, args: []string{"project", "view", "1", "--owner", "Acme"}, wantErr: envVar("GH_DEBUG")},
 	}
 
 	gwHitsBefore := h.gatewayHits.Load()
-	for _, tc := range passthroughCases {
+	for _, tc := range refusals {
 		t.Run(tc.name, func(t *testing.T) {
-			_ = os.Remove(filepath.Join(captureDir, "args"))
-			_ = os.Remove(filepath.Join(captureDir, "stdin"))
-
 			runDir := wsDir
 			if tc.dir != "" {
 				runDir = tc.dir
 			}
-			caseEnv := slices.Concat(env, tc.extraEnv)
-			cap := runCapturedSubprocess(t, runDir, caseEnv, tc.stdin, gwBin, append([]string{"gh"}, tc.args...)...)
-			code, out, errOut := cap.code, cap.stdout, cap.stderr
-			if code != 23 {
-				t.Fatalf("code = %d, want 23 (out=%q err=%q)", code, out, errOut)
+			res := runCapturedSubprocess(t, runDir, slices.Concat(env, tc.extraEnv), tc.stdin, gwBin, append([]string{"gh"}, tc.args...)...)
+			if res.code != exitGHError || len(res.stdout) != 0 || string(res.stderr) != tc.wantErr {
+				t.Fatalf("got (%d, out=%q, err=%q)\nwant (1, \"\", %q)", res.code, res.stdout, res.stderr, tc.wantErr)
 			}
-			if string(out) != "native-gh-stdout\n" || string(errOut) != "native-gh-stderr\n" {
-				t.Fatalf("unexpected stdio: out=%q err=%q", out, errOut)
+			// The same through the gh -> gw link.
+			link := runCapturedSubprocess(t, runDir, slices.Concat(env, tc.extraEnv), tc.stdin, filepath.Join(selfLinkDir, "gh"), tc.args...)
+			if link.code != res.code || !bytes.Equal(link.stdout, res.stdout) || !bytes.Equal(link.stderr, res.stderr) {
+				t.Fatalf("gh link differs: (%d, %q, %q)", link.code, link.stdout, link.stderr)
 			}
-			gotArgv0, err := os.ReadFile(filepath.Join(captureDir, "argv0"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if filepath.Base(string(gotArgv0)) != "gh" {
-				t.Fatalf("argv0 = %q, want base 'gh'", gotArgv0)
-			}
-			rawArgs, err := os.ReadFile(filepath.Join(captureDir, "args"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			gotArgs := strings.Split(strings.TrimSuffix(string(rawArgs), "\n"), "\n")
-			if !slices.Equal(gotArgs, tc.args) {
-				t.Fatalf("args = %q, want %q", gotArgs, tc.args)
-			}
-			gotStdin, err := os.ReadFile(filepath.Join(captureDir, "stdin"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(gotStdin, tc.stdin) {
-				t.Fatalf("stdin = %q, want %q", gotStdin, tc.stdin)
-			}
-			gotGHToken, _ := os.ReadFile(filepath.Join(captureDir, "gh_token"))
-			if string(gotGHToken) != "ghp_caller_own_token_preserved" {
-				t.Fatalf("GH_TOKEN = %q, want caller token preserved", gotGHToken)
-			}
-			gotGWToken, _ := os.ReadFile(filepath.Join(captureDir, "gw_token"))
-			gotGWTokenFile, _ := os.ReadFile(filepath.Join(captureDir, "gw_token_file"))
-			if len(gotGWToken) != 0 || len(gotGWTokenFile) != 0 {
-				t.Fatalf("bootstrap env leaked to native gh: token=%q file=%q", gotGWToken, gotGWTokenFile)
-			}
+			requireTripwireUntouched(t, tripwire)
 		})
 	}
 	if h.gatewayHits.Load() != gwHitsBefore {
-		t.Fatalf("native passthrough contacted gateway: %d -> %d", gwHitsBefore, h.gatewayHits.Load())
+		t.Fatalf("refusals contacted the gateway: %d -> %d", gwHitsBefore, h.gatewayHits.Load())
 	}
 
-	// Interactive PTY omitted-ID/flag passthrough and TTY rendering passthrough
-	// (TTY pr/issue/repo view and color-TTY --json) must also delegate to native
-	// `gh` without contacting the gateway.
-	ptyPassthroughArgs := [][]string{
-		{"run", "view"},
-		{"run", "rerun"},
-		{"run", "watch"},
-		{"issue", "create", "--title", "Only"},
-		{"pr", "create", "--title", "Only"},
-		{"pr", "edit", "42"},
-		{"pr", "comment", "42"},
-		{"pr", "merge", "42"},
-		{"pr", "view", "42"},
-		{"issue", "view", "7"},
-		{"repo", "view", "Acme/widgets"},
-		{"pr", "list", "--json", "title,number"},
+	// On a terminal: gh's prompts, its terminal-only views and the
+	// variables that change terminal output are refused.
+	prompt := func(cmd, instead string) string { return ghRefusal("prompting for input on "+cmd, instead) }
+	ttyEnv := func(k string) string {
+		return ghRefusal("the environment variable "+k+" while stdout is a terminal", "unset it, or pipe the output (for example to cat)")
 	}
-	for _, pArgs := range ptyPassthroughArgs {
-		t.Run("pty_"+strings.Join(pArgs, "_"), func(t *testing.T) {
-			_ = os.Remove(filepath.Join(captureDir, "args"))
+	ptyRefusals := []struct {
+		extraEnv []string
+		args     []string
+		wantErr  string
+	}{
+		{args: []string{"run", "view"}, wantErr: prompt("gh run view", "pass the run ID or --job")},
+		{args: []string{"run", "rerun"}, wantErr: prompt("gh run rerun", "pass the run ID")},
+		{args: []string{"run", "watch"}, wantErr: prompt("gh run watch", "pass the run ID")},
+		{args: []string{"issue", "create", "--title", "Only"}, wantErr: prompt("gh issue create", "pass --title and --body or --body-file")},
+		{args: []string{"pr", "create", "--title", "Only"}, wantErr: prompt("gh pr create", "pass --title and --body or --body-file")},
+		{args: []string{"pr", "edit", "42"}, wantErr: prompt("gh pr edit", "pass --title, --body, --body-file, --add-project or --remove-project")},
+		{args: []string{"issue", "edit", "7"}, wantErr: prompt("gh issue edit", "pass --add-project or --remove-project")},
+		{args: []string{"pr", "comment", "42"}, wantErr: prompt("gh pr comment", "pass --body or --body-file")},
+		{args: []string{"issue", "comment", "7"}, wantErr: prompt("gh issue comment", "pass --body or --body-file")},
+		{args: []string{"pr", "review", "42"}, wantErr: prompt("gh pr review", "pass one of --approve, --comment or --request-changes")},
+		{args: []string{"pr", "merge", "42"}, wantErr: ghRefusal("gh pr merge without --merge, --squash or --rebase", "pass one of them")},
+		{args: []string{"project", "view", "--owner", "Acme"}, wantErr: prompt("gh project view", "pass the project number as an argument")},
+		{args: []string{"project", "view", "1"}, wantErr: prompt("gh project view", "pass the owner's login with --owner")},
+		{args: []string{"pr", "view", "42"}, wantErr: ghRefusal("gh pr view on a terminal", "pipe the output (for example to cat) or use --json")},
+		{args: []string{"pr", "view", "42", "--comments"}, wantErr: ghRefusal("gh pr view on a terminal", "pipe the output (for example to cat) or use --json")},
+		{args: []string{"issue", "view", "7"}, wantErr: ghRefusal("gh issue view on a terminal", "pipe the output (for example to cat) or use --json")},
+		{args: []string{"repo", "view", "Acme/widgets"}, wantErr: ghRefusal("gh repo view on a terminal", "pipe the output (for example to cat) or use --json")},
+		{extraEnv: []string{"PAGER=less"}, args: []string{"pr", "list"}, wantErr: ttyEnv("PAGER")},
+		{extraEnv: []string{"NO_COLOR=1"}, args: []string{"pr", "list", "--json", "title"}, wantErr: ttyEnv("NO_COLOR")},
+		{extraEnv: []string{"GLAMOUR_STYLE=dark"}, args: []string{"project", "view", "1", "--owner", "Acme"}, wantErr: ttyEnv("GLAMOUR_STYLE")},
+		{extraEnv: []string{"TERM=dumb"}, args: []string{"run", "list"}, wantErr: ghRefusal("TERM=dumb while stdout is a terminal", "set TERM to a 256-color terminal type such as xterm-256color, or pipe the output (for example to cat)")},
+	}
+	for _, tc := range ptyRefusals {
+		t.Run("pty_"+strings.Join(append(tc.extraEnv, tc.args...), "_"), func(t *testing.T) {
 			ptm, pts, err := openTestPTY()
 			if err != nil {
 				t.Fatalf("openTestPTY: %v", err)
 			}
 			defer ptm.Close()
-
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, gwBin, append([]string{"gh"}, pArgs...)...)
+			cmd := exec.CommandContext(ctx, gwBin, append([]string{"gh"}, tc.args...)...)
 			cmd.Dir = wsDir
-			cmd.Env = slices.Concat(env, []string{"TERM=xterm-256color"})
+			cmd.Env = slices.Concat(env, []string{"TERM=xterm-256color"}, tc.extraEnv)
 			cmd.Stdin = pts
 			cmd.Stdout = pts
-			cmd.Stderr = pts
+			var errBuf bytes.Buffer
+			cmd.Stderr = &errBuf
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
 			if err := cmd.Start(); err != nil {
 				_ = pts.Close()
-				t.Fatalf("start PTY passthrough %v: %v", pArgs, err)
+				t.Fatalf("start: %v", err)
 			}
 			_ = pts.Close()
-			_, _ = io.ReadAll(ptm)
+			out, _ := io.ReadAll(ptm)
 			wErr := cmd.Wait()
 			var ee *exec.ExitError
-			if !errors.As(wErr, &ee) || ee.ExitCode() != 23 {
-				t.Fatalf("PTY passthrough %v: err=%v (want exit 23)", pArgs, wErr)
+			if !errors.As(wErr, &ee) || ee.ExitCode() != exitGHError || len(out) != 0 || errBuf.String() != tc.wantErr {
+				t.Fatalf("got (%v, out=%q, err=%q)\nwant (exit 1, \"\", %q)", wErr, out, errBuf.String(), tc.wantErr)
 			}
-			rawArgs, err := os.ReadFile(filepath.Join(captureDir, "args"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			gotArgs := strings.Split(strings.TrimSuffix(string(rawArgs), "\n"), "\n")
-			if !slices.Equal(gotArgs, pArgs) {
-				t.Fatalf("PTY passthrough args = %q, want %q", gotArgs, pArgs)
-			}
+			requireTripwireUntouched(t, tripwire)
 		})
 	}
 	if h.gatewayHits.Load() != gwHitsBefore {
-		t.Fatalf("PTY native passthrough contacted gateway: %d -> %d", gwHitsBefore, h.gatewayHits.Load())
+		t.Fatalf("terminal refusals contacted the gateway: %d -> %d", gwHitsBefore, h.gatewayHits.Load())
+	}
+
+	// No gh at all in PATH: refusals and help need none.
+	for _, pathEnv := range []string{"PATH=" + selfLinkDir, "PATH=/nonexistent"} {
+		code, out, errOut := runSubprocess(t, wsDir, []string{pathEnv, "HOME=" + root}, nil, gwBin, "gh", "release", "list")
+		if want := ghRefusal("gh release", commands); code != exitGHError || len(out) != 0 || string(errOut) != want {
+			t.Fatalf("%s: code=%d out=%q err=%q, want %q", pathEnv, code, out, errOut, want)
+		}
+		if code, out, errOut := runSubprocess(t, wsDir, []string{pathEnv, "HOME=" + root}, nil, gwBin, "gh", "--help"); code != 0 || len(out) == 0 || len(errOut) != 0 {
+			t.Fatalf("%s gw gh --help: code=%d out=%q err=%q", pathEnv, code, out, errOut)
+		}
 	}
 
 	// Any gateway-routed command targeting a host other than github.com (via
@@ -3727,7 +3632,6 @@ exit 23
 	}
 	for _, tc := range nonGitHubHostCases {
 		t.Run("non_github_"+tc.name, func(t *testing.T) {
-			_ = os.Remove(filepath.Join(captureDir, "args"))
 			runDir := wsDir
 			if tc.dir != "" {
 				runDir = tc.dir
@@ -3739,9 +3643,7 @@ exit 23
 				t.Fatalf("code=%d out=%q err=%q, want code=%d out=\"\" err=%q",
 					cap.code, cap.stdout, cap.stderr, exitGHUnsupportedHost, wantErr)
 			}
-			if _, statErr := os.Stat(filepath.Join(captureDir, "args")); !errors.Is(statErr, os.ErrNotExist) {
-				t.Fatalf("non-github.com command unexpectedly executed native gh")
-			}
+			requireTripwireUntouched(t, tripwire)
 		})
 	}
 	if h.gatewayHits.Load() != gwHitsBefore {
@@ -3774,16 +3676,13 @@ exit 23
 		{"gh", "-R", "Acme/widgets", "pr", "view", "42"},
 		{"gh", "repo", "view", "Acme/widgets"},
 	} {
-		_ = os.Remove(filepath.Join(captureDir, "args"))
 		hitsBefore := h.gatewayHits.Load()
 		code, out, errOut := runSubprocess(t, wsDir, envWithHomeGHConfig, nil, gwBin, gwArgv...)
 		if code != 0 || len(out) == 0 || len(errOut) != 0 || h.gatewayHits.Load() <= hitsBefore {
 			t.Fatalf("existing ~/.config/gh/hosts.yml altered routing for %v: code=%d out=%q err=%q hitsDelta=%d",
 				gwArgv, code, out, errOut, h.gatewayHits.Load()-hitsBefore)
 		}
-		if _, statErr := os.Stat(filepath.Join(captureDir, "args")); !errors.Is(statErr, os.ErrNotExist) {
-			t.Fatalf("existing ~/.config/gh/hosts.yml fell back to native gh for %v", gwArgv)
-		}
+		requireTripwireUntouched(t, tripwire)
 	}
 
 	// Explicit `github.com/OWNER/REPO` (and normalized `www.github.com`) overrides
@@ -3811,25 +3710,7 @@ exit 23
 		t.Fatalf("gw gh --help with GH_HOST: code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// Only `gh -> gwBin` symlink in PATH (no real native `gh`) exits 127 without infinite recursion.
-	onlySelfEnv := []string{"PATH=" + selfLinkDir, "HOME=" + root}
-	code, out, errOut := runSubprocess(t, wsDir, onlySelfEnv, nil, gwBin, "gh", "release", "list")
-	if code != 127 || len(out) != 0 || !strings.Contains(string(errOut), "gh not found in PATH") {
-		t.Fatalf("self-only PATH: code=%d out=%q err=%q (want 127)", code, out, errOut)
-	}
-
-	// Non-executable `gh` in PATH exits 126.
-	nonExecDir := filepath.Join(root, "nonexec-bin")
-	if err := os.Mkdir(nonExecDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(nonExecDir, "gh"), []byte("#!/bin/sh\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	code, out, errOut = runSubprocess(t, wsDir, []string{"PATH=" + nonExecDir, "HOME=" + root}, nil, gwBin, "gh", "api", "user")
-	if code != 126 || len(out) != 0 || len(errOut) == 0 {
-		t.Fatalf("non-executable gh PATH: code=%d out=%q err=%q (want 126)", code, out, errOut)
-	}
+	requireTripwireUntouched(t, tripwire)
 }
 
 // TestGHInputMutationsStatusesAndSanitizationGroup5 exercises every §5.1 matrix
@@ -4153,9 +4034,17 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 			t.Fatalf("pr view --json emitted raw control/Cf rune U+%04X in:\n%q", r, out)
 		}
 	}
-	for _, wantEsc := range []string{`\u001b`, `\u009b`, `\u009d`, `\u202e`, `\udb40\udc01`, `\r\n\t`} {
+	// C0 and C1 controls other than \t, \n, \v and \r are in caret
+	// notation, as gh reads GitHub's strings through go-gh's API transport;
+	// format characters stay, escaped.
+	for _, wantEsc := range []string{`^[[31m`, `^[32mC1`, `^]0;osc`, `\u202e`, `\udb40\udc01`, `\r\n\t`} {
 		if !strings.Contains(out, wantEsc) {
 			t.Fatalf("pr view --json missing expected escape %q in:\n%s", wantEsc, out)
+		}
+	}
+	for _, gone := range []string{`\u001b`, `\u009b`, `\u009d`} {
+		if strings.Contains(out, gone) {
+			t.Fatalf("pr view --json kept %q, which gh reads in caret notation:\n%s", gone, out)
 		}
 	}
 	var decodedJSON struct {
@@ -5338,9 +5227,9 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			t.Fatal("real/PATH gh binary was executed during PTY oracle suite")
 		}
 
-		// Paired color-PTY oracle comparisons with real `ghOracle` in PATH for
-		// native-delegated TTY rendering modes (colorized --json across all 7
-		// exporters, glamour README.md/README.txt repo view, and TTY pr/issue view).
+		// Paired color-PTY oracle comparisons of colorized --json across all
+		// 7 exporters, which gw gh renders itself (pkg/jsoncolor); gw gh runs
+		// with the poison gh in PATH.
 		oracleBinDir := filepath.Join(root, "oracle-path")
 		if err := os.Mkdir(oracleBinDir, 0o755); err != nil {
 			t.Fatal(err)
@@ -5358,7 +5247,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				out = append(out, kv)
 			}
 			out = append(out,
-				"PATH="+oracleBinDir+":/usr/bin:/bin",
+				"PATH="+poisonDir+":/usr/bin:/bin",
 				gwclient.EnvDir+"="+gwStateDir,
 				gwclient.EnvOrigin+"="+h.origin,
 				gwclient.EnvServerCert+"="+h.pinFile,
@@ -5378,10 +5267,8 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			{name: "run_list_json_color_pty", args: []string{"run", "list", "--json", "name,databaseId"}},
 			{name: "run_view_json_color_pty", args: []string{"run", "view", "100", "--json", "name,databaseId"}},
 			{name: "repo_view_json_color_pty", args: []string{"repo", "view", "Acme/widgets", "--json", "name,description"}},
-			{name: "repo_view_readme_txt_color_pty", repoMode: "populated", args: []string{"repo", "view", "Acme/widgets"}},
-			{name: "repo_view_readme_md_color_pty", repoMode: "readme_md", args: []string{"repo", "view", "Acme/widgets"}},
-			{name: "pr_view_text_color_pty", args: []string{"pr", "view", "42"}},
-			{name: "issue_view_text_color_pty", args: []string{"issue", "view", "7"}},
+			{name: "repo_view_json_color_pty_light", repoMode: "light", args: []string{"repo", "view", "Acme/widgets", "--json", "name,owner,isPrivate,forkCount,defaultBranchRef"}},
+			{name: "pr_view_json_color_pty_nested", args: []string{"pr", "view", "42", "--json", "author,labels,reviews,isDraft,additions,mergedAt"}},
 		}
 		for _, tc := range colorNativeCases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -5394,20 +5281,32 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				st.multiPage = false
 				st.mu.Unlock()
 
-				extra := []string{"TERM=xterm-256color", "GLAMOUR_STYLE=dark"}
+				background := testTermDarkBackground
+				if tc.repoMode == "light" {
+					background = testTermLightBackground
+					st.mu.Lock()
+					st.repoMode = "populated"
+					st.mu.Unlock()
+				}
+				extra := []string{"TERM=xterm-256color"}
 				resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, nil)
-				oCode, oOut, oErr := runOnPTY(twinPath, oracleEnv(extra...), ghOracle, tc.args...)
+				oCode, oOut, oErr := runOnPTYWith(background, twinPath, oracleEnv(extra...), ghOracle, tc.args...)
 				resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, nil)
-				gCode, gOut, gErr := runOnPTY(twinPath, gwWithOracleEnv(extra...), gwBin, append([]string{"gh"}, tc.args...)...)
+				hitsBefore := h.gatewayHits.Load()
+				gCode, gOut, gErr := runOnPTYWith(background, twinPath, gwEnv(extra...), gwBin, append([]string{"gh"}, tc.args...)...)
+				if h.gatewayHits.Load() == hitsBefore {
+					t.Fatalf("color PTY --json did not go through the gateway")
+				}
 				if oCode != 0 || gCode != oCode || !bytes.Equal(gOut, oOut) || !bytes.Equal(gErr, oErr) {
-					t.Fatalf("color PTY passthrough mismatch (%s): gw=(%d, %dB, err=%q) oracle=(%d, %dB, err=%q)",
-						tc.name, gCode, len(gOut), gErr, oCode, len(oOut), oErr)
+					t.Fatalf("color PTY --json mismatch (%s):\n  gw=(%d, %q, err=%q)\n  oracle=(%d, %q, err=%q)",
+						tc.name, gCode, gOut, gErr, oCode, oOut, oErr)
 				}
 			})
 		}
 
-		// Paired `gh -> gw` symlink help oracle comparisons against native gh 2.107.0
-		// across both pipe and PTY execution.
+		// A `gh -> gw` symlink is `gw gh` with the same arguments, in both pipe
+		// and PTY execution, with the real gh next in PATH: help is gw gh's,
+		// and native gh never runs.
 		ghLinkDir := filepath.Join(root, "gh-link-bin")
 		if err := os.Mkdir(ghLinkDir, 0o755); err != nil {
 			t.Fatal(err)
@@ -5421,7 +5320,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			out := make([]string, 0, len(base))
 			for _, kv := range base {
 				if strings.HasPrefix(kv, "PATH=") {
-					out = append(out, "PATH="+ghLinkDir+":"+oracleBinDir+":/usr/bin:/bin")
+					out = append(out, "PATH="+ghLinkDir+":"+poisonDir+":/usr/bin:/bin")
 					continue
 				}
 				out = append(out, kv)
@@ -5439,7 +5338,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			{name: "help_cmd", args: []string{"help"}, wantCode: 0},
 			{name: "help_group_pr", args: []string{"help", "pr"}, wantCode: 0},
 			{name: "help_sub_pr_list", args: []string{"help", "pr", "list"}, wantCode: 0},
-			{name: "help_api", args: []string{"help", "api"}, wantCode: 0},
+			{name: "help_api", args: []string{"help", "api"}, wantCode: 1},
 			{name: "bare_group_pr", args: []string{"pr"}, wantCode: 0},
 			{name: "group_pr_help", args: []string{"pr", "--help"}, wantCode: 0},
 			{name: "group_pr_short_help", args: []string{"pr", "-h"}, wantCode: 0},
@@ -5448,21 +5347,23 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			{name: "sub_short_help_with_unknown_flag", args: []string{"pr", "view", "-h", "--bogus"}, wantCode: 0},
 			{name: "sub_long_help_with_unknown_flag", args: []string{"pr", "view", "--help", "--bogus"}, wantCode: 1},
 			{name: "sub_help_with_dangling_repo_flag", args: []string{"pr", "view", "--help", "-R"}, wantCode: 1},
+			{name: "api", args: []string{"api", "/user"}, wantCode: 1},
+			{name: "version", args: []string{"--version"}, wantCode: 1},
 		} {
 			t.Run("gh_link_"+tc.name, func(t *testing.T) {
-				oCode, oOut, oErr := runSubprocess(t, twinPath, oracleEnv(), nil, ghOracle, tc.args...)
+				wCode, wOut, wErr := runSubprocess(t, twinPath, gwEnv(), nil, gwBin, append([]string{"gh"}, tc.args...)...)
 				gCode, gOut, gErr := runSubprocess(t, twinPath, ghLinkEnv(), nil, ghLink, tc.args...)
-				if oCode != tc.wantCode || gCode != oCode || !bytes.Equal(gOut, oOut) || !bytes.Equal(gErr, oErr) {
-					t.Fatalf("gh symlink pipe help mismatch (%s): link=(%d, %dB, err=%q) oracle=(%d, %dB, err=%q)",
-						tc.name, gCode, len(gOut), gErr, oCode, len(oOut), oErr)
+				if wCode != tc.wantCode || gCode != wCode || !bytes.Equal(gOut, wOut) || !bytes.Equal(gErr, wErr) {
+					t.Fatalf("gh symlink pipe mismatch (%s): link=(%d, %q, err=%q) gw gh=(%d, %q, err=%q)",
+						tc.name, gCode, gOut, gErr, wCode, wOut, wErr)
 				}
 
 				ptyExtra := []string{"TERM=xterm-256color"}
-				oPCode, oPOut, oPErr := runOnPTY(twinPath, oracleEnv(ptyExtra...), ghOracle, tc.args...)
+				wPCode, wPOut, wPErr := runOnPTY(twinPath, gwEnv(ptyExtra...), gwBin, append([]string{"gh"}, tc.args...)...)
 				gPCode, gPOut, gPErr := runOnPTY(twinPath, ghLinkEnv(ptyExtra...), ghLink, tc.args...)
-				if oPCode != tc.wantCode || gPCode != oPCode || !bytes.Equal(gPOut, oPOut) || !bytes.Equal(gPErr, oPErr) {
-					t.Fatalf("gh symlink PTY help mismatch (%s): link=(%d, %dB, err=%q) oracle=(%d, %dB, err=%q)",
-						tc.name, gPCode, len(gPOut), gPErr, oPCode, len(oPOut), oPErr)
+				if wPCode != tc.wantCode || gPCode != wPCode || !bytes.Equal(gPOut, wPOut) || !bytes.Equal(gPErr, wPErr) {
+					t.Fatalf("gh symlink PTY mismatch (%s): link=(%d, %q, err=%q) gw gh=(%d, %q, err=%q)",
+						tc.name, gPCode, gPOut, gPErr, wPCode, wPOut, wPErr)
 				}
 			})
 		}
@@ -5765,7 +5666,49 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				{name: "reject_interspersed_short_bool_before_subcommand", args: []string{"pr", "-d", "list"}, wantFail: true},
 				{name: "reject_root_short_h_before_group", args: []string{"-h", "pr", "list"}, wantFail: true},
 			}
+			// gw gh refuses these as not supported through the gateway
+			// (gh's own output differs: it runs them, or fails with its
+			// own message).
+			refusedPipe := map[string]bool{
+				"run_list_branch_invalid_ref": true, "pr_list_head_invalid_ref": true, "pr_list_base_invalid_ref": true,
+				"repo_view_branch_invalid_ref": true, "issue_list_milestone_zero": true, "issue_list_milestone_negative": true,
+				"issue_view_json_stateReason_native": true, "legacy_debug_1": true, "gh_debug_1": true,
+				"gh_force_tty_zero": true, "gh_force_tty_false": true, "gh_force_tty_80": true,
+				"no_color_with_clicolor_force": true, "clicolor_force_pipe": true,
+				"err_pr_merge_no_method": true, "reject_pr_merge_squash_then_squash_false_no_method": true,
+				"reject_run_watch_interval_duration_overflow_active":            true,
+				"reject_run_watch_interval_valid_then_duration_overflow_active": true,
+				"native_run_watch_interval_duration_overflow_completed":         true,
+				"reject_interspersed_short_bool_before_subcommand":              true, "reject_root_short_h_before_group": true,
+				"sel_reject_upper_https_issue_close": true, "sel_reject_mixed_http_pr_close": true,
+				"sel_reject_upper_git_at_issue_close": true, "sel_reject_user_at_scp_issue_close": true,
+				"sel_reject_trailing_slash_nwo_issue_close": true, "sel_reject_trailing_slash_host_nwo_issue_close": true,
+				"sel_reject_nwo_dot_git_issue_close": true, "sel_reject_host_nwo_dot_git_issue_close": true,
+				"sel_reject_https_upper_dot_GIT_issue_close": true, "sel_reject_https_extra_segment_issue_close": true,
+				"sel_reject_host_nwo_extra_segment_issue_close": true, "sel_reject_repo_view_extra_segment": true,
+				"sel_reject_gh_repo_env_upper_https_issue_close": true,
+			}
+			// gw gh prints gh's flag error message (pflag's), which gh
+			// follows with a blank line and usage.
+			flagErrPipe := map[string]bool{
+				"err_pr_view_json_malformed_csv": true, "err_issue_create_label_malformed_csv": true,
+				"err_run_list_limit_bad_octal_08": true, "err_run_list_invalid_status": true,
+				"err_pr_list_invalid_state": true, "err_issue_list_invalid_state": true,
+				"err_pr_diff_invalid_color": true, "err_issue_close_invalid_reason": true,
+				"err_help_with_dangling_repo_flag": true, "err_invalid_bool_help_flag": true,
+				"reject_issue_close_invalid_then_completed": true, "reject_issue_close_completed_then_invalid": true,
+				"reject_issue_close_empty_reason": true, "reject_issue_list_invalid_then_valid_state": true,
+				"reject_issue_list_valid_then_invalid_state": true, "reject_pr_list_invalid_then_valid_state": true,
+				"reject_pr_list_draft_invalid_then_true": true, "reject_pr_list_limit_invalid_then_valid": true,
+				"reject_pr_merge_squash_invalid_bool_then_true": true, "reject_pr_diff_color_invalid_then_always": true,
+				"reject_run_list_status_invalid_then_valid": true, "reject_run_list_limit_invalid_then_valid": true,
+				"reject_run_view_attempt_invalid_then_valid": true, "reject_run_view_attempt_negative_then_valid": true,
+				"reject_run_watch_interval_invalid_then_valid": true,
+			}
 			for _, tc := range nativePipeCases {
+				if flagErrPipe[tc.name] {
+					tc.ghFlagErr = true
+				}
 				t.Run(tc.name, func(t *testing.T) {
 					resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, nil)
 					st.mu.Lock()
@@ -5793,6 +5736,11 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 					if oracleWrites != 0 || gwWrites != 0 {
 						t.Fatalf("%s unexpected writes: gw=%d oracle=%d", tc.name, gwWrites, oracleWrites)
 					}
+					requireTripwireUntouched(t, poisonMarker)
+					if refusedPipe[tc.name] {
+						requireGHRefusal(t, gRes.code, gRes.stdout, gRes.stderr)
+						return
+					}
 					badCode := (!tc.wantFail && oRes.code != 0) || (tc.wantFail && oRes.code == 0)
 					if badCode || gRes.code != oRes.code || !bytes.Equal(gRes.stdout, oRes.stdout) {
 						t.Fatalf("%s stdout/code mismatch:\n  gw=(%d, %dB out=%q, err=%q)\n  oracle=(%d, %dB out=%q, err=%q)",
@@ -5811,7 +5759,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				})
 			}
 
-			// TTY-only env overrides (NO_COLOR, CLICOLOR, PAGER, GH_PAGER, COLORTERM, TERM=dumb) and GH_PROMPT_DISABLED on PTY commands delegate to native gh with 0 gateway hits.
+			// TTY-only env overrides (NO_COLOR, CLICOLOR, PAGER, GH_PAGER, COLORTERM, TERM=dumb) on a PTY are refused, and GH_PROMPT_DISABLED gets gh's message, with 0 gateway hits.
 			for _, tc := range []struct {
 				name     string
 				prMode   string
@@ -5856,6 +5804,11 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 					gCode, gOut, gErr := runOnPTY(twinPath, gwWithOracleEnv(tc.extraEnv...), gwBin, append([]string{"gh"}, tc.args...)...)
 					if h.gatewayHits.Load() != hitsBefore {
 						t.Fatalf("%s unexpectedly contacted gateway", tc.name)
+					}
+					requireTripwireUntouched(t, poisonMarker)
+					if !tc.ghFlagErr {
+						requireGHRefusal(t, gCode, gOut, gErr)
+						return
 					}
 					if tc.ghFlagErr && oCode == tc.wantCode && gCode == oCode && len(gOut) == 0 {
 						requireGHFlagErrMessage(t, gErr, oErr)
@@ -5926,7 +5879,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				}
 
 				// 2. With GH_FORCE_TTY=80: gh attempts to load runs for the picker (exiting 1
-				// on empty runs with "no runs found"); gw routes to native gh (0 gateway hits).
+				// on empty runs with "no runs found"); gw gh refuses GH_FORCE_TTY (0 gateway hits).
 				forceExtra := []string{"GH_FORCE_TTY=80", "TERM=xterm-256color"}
 				oCode2, oOut2, oErr2 := runTTYStdinPipeStdout(oracleEnv(forceExtra...), ghOracle, "run", "view")
 				hitsBefore := h.gatewayHits.Load()
@@ -5934,10 +5887,10 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				if h.gatewayHits.Load() != hitsBefore {
 					t.Fatalf("GH_FORCE_TTY=80 unexpectedly contacted gateway")
 				}
-				if gCode2 != oCode2 || !bytes.Equal(gOut2, oOut2) || !bytes.Equal(gErr2, oErr2) {
-					t.Fatalf("tty-stdin/pipe-stdout with GH_FORCE_TTY=80 mismatch:\n  gw=(%d, out=%q, err=%q)\n  oracle=(%d, out=%q, err=%q)",
-						gCode2, gOut2, gErr2, oCode2, oOut2, oErr2)
+				if oCode2 != 1 || len(oOut2) != 0 || len(oErr2) == 0 {
+					t.Fatalf("tty-stdin/pipe-stdout with GH_FORCE_TTY=80: oracle=(%d, out=%q, err=%q)", oCode2, oOut2, oErr2)
 				}
+				requireGHRefusal(t, gCode2, gOut2, gErr2)
 			})
 		})
 	})

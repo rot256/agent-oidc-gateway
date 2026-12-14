@@ -88,12 +88,10 @@ export PATH=/usr/local/lib/gw/bin:$PATH     # wrapper symlinks, see below
 ## 3. Wrapper symlinks
 
 When `gw` is invoked through a symlink whose basename is `aws`, `cf`, `gh`,
-`git`, `hcloud` or `ssh`, it runs `gw <tool> <args...>`, with one exception for `gh`
-help: invoking the `gh` symlink with no arguments, `-h`/`--help`, or `help`
-(including group/subcommand help) forwards to native `gh` and exits `127` when
-native `gh` is absent, whereas `gw gh --help` (and bare `gw gh` / `gw gh help`
-for gateway-supported commands) prints `gw`'s built-in help without needing
-native `gh`. No other names are recognised. Put the links in a dedicated
+`git`, `hcloud` or `ssh`, it runs `gw <tool> <args...>`; the `gh` link prints
+`gw gh`'s help for no arguments, `-h`/`--help` and `help`, and never runs
+native `gh` (`gw gh` does not need it installed). No other names are
+recognised. Put the links in a dedicated
 directory that comes before the native tools in `PATH`, and use plain `ln -s`
 (no `-f`) so native binaries are never overwritten:
 
@@ -244,7 +242,7 @@ expired, `4` no matching provider grant. Details: `gw docs requests`.
 
 | Command | What it does | Docs |
 | --- | --- | --- |
-| `gw gh ...` | GitHub CLI operations (PRs, issues, runs) via the gateway, or native `gh`. | `gw docs github` |
+| `gw gh ...` | GitHub CLI operations (PRs, issues, runs, projects) via the gateway. | `gw docs github` |
 | `gw aws ...` | Native AWS CLI with an isolated home and gateway credentials. | `gw docs aws` |
 | `gw hcloud ...` | Native `hcloud` with gateway credentials; needs `GW_CA_FILE`. | `gw docs hcloud` |
 | `gw cf ...` | Native Cloudflare `cf` with its API requests sent through the gateway; needs `GW_CA_FILE`. | `gw docs cloudflare` |

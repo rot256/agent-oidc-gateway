@@ -61,7 +61,7 @@ func (p *ghThemeProbe) resolve() string {
 
 // ghHasDarkBackground ports termenv Output.HasDarkBackground with
 // backgroundColor: the OSC 11 reply's color when the terminal answers, else
-// ANSI black (gw hands COLORFGBG to native gh), so dark.
+// ANSI black (gw gh refuses COLORFGBG on a terminal), so dark.
 func ghHasDarkBackground(fd int, term string) bool {
 	reply, err := ghTermStatusReport(fd, term, 11)
 	if err != nil {
@@ -260,6 +260,16 @@ func ghParseHexByte(s string) (int, bool) {
 		}
 	}
 	return v, true
+}
+
+// redetect is cli/cli v2.107.0 IOStreams.DetectTerminalTheme, which the
+// view commands call again after fetching: it asks the terminal once more.
+func (p *ghThemeProbe) redetect() {
+	if p == nil {
+		return
+	}
+	p.done = false
+	p.resolve()
 }
 
 // ghHSLLightness is go-colorful Color.Hsl's lightness: (max+min)/2.

@@ -31,7 +31,6 @@ const (
 	exitGHCancel           = 2
 	exitGHUnsupportedHost  = 3
 	exitGHAuth             = 4
-	ghFallbackNative       = -1
 	defaultMaxGHWatchPolls = 1200 // 1 hour at default 3s interval
 )
 
@@ -99,16 +98,18 @@ command (unless overridden by an explicit github.com selector on a command
 listed above); on the commands listed above, non-github.com -R/GH_REPO
 selectors, item or repo URLs, and non-github.com-only git remotes also exit
 with status 3. Flag combinations on the commands listed above that gh
-refuses only after checking its own login (such as an empty --body on a
-comment review) exit with gh's message and status 1, without native gh. Any
-other gh command or flag combination runs native gh unchanged (without
-parsing subcommand-specific -R flags).`
+refuses (such as an empty --body on a comment review) exit with gh's
+message and status 1. Commands with --json also take gh's --jq and
+--template. gw gh never runs native gh: any other gh command, flag or
+form exits with status 1 and a message naming what is not supported
+through the gateway and the supported alternative.`
 
 type ghTargetProbe struct {
-	probed   bool
-	fallback bool
-	repo     string
-	err      error
+	probed bool
+	// unsupported is set for a selector gw gh cannot serve.
+	unsupported *ghUnsupportedError
+	repo        string
+	err         error
 }
 
 // ghNilBoolValue and ghNilBoolFlag are ported verbatim from cli/cli v2.107.0
@@ -308,6 +309,13 @@ type ghCommandFlags struct {
 	removeProjects []string
 	positional     []string
 	target         ghTargetProbe
+	// cmd is the command's name, "gh <group> <subcommand>".
+	cmd string
+	// export is --jq and --template (pkg/cmdutil/json_flags.go AddJSONFlags).
+	export ghExport
+	// errOut is stderr for refusals: written without asking a color
+	// terminal for its theme first.
+	errOut io.Writer
 }
 
 func (pf *ghCommandFlags) changed(name string) bool {
@@ -320,22 +328,10 @@ func newSilentGHFlagSet(name string) *pflag.FlagSet {
 	return fs
 }
 
-func execNativeGH(rawArgs []string, opts cliOptions) int {
-	if err := checkWrapDepth(opts.getenv); err != nil {
-		fmt.Fprintf(opts.stderr, "gw gh: %s\n", err)
-		return exitGHError
-	}
-	path, code := resolveNativeTool("gh", opts.getenv, opts.stderr)
-	if code != exitOK {
-		return code
-	}
-	return execNativeTool(path, "gh", rawArgs, gwclient.StripBootstrapEnv(os.Environ()), opts.stderr)
-}
-
 func printGHRootHelp(w io.Writer) {
 	fmt.Fprintln(w, "Usage: gw gh <command> <subcommand> [flags]")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Run GitHub CLI operations through the gateway or native gh.")
+	fmt.Fprintln(w, "Run GitHub CLI operations through the gateway.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, ghSupportedCommandsSummary)
 }
@@ -366,7 +362,7 @@ func printGHGroupHelp(w io.Writer, group string) bool {
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "Projects are named --owner <login> and their number; @me is not routed.")
 		fmt.Fprintln(w, "Items from repositories you may not read show without their content.")
-		fmt.Fprintln(w, "Any other subcommand or flag combination runs native gh unchanged.")
+		fmt.Fprintln(w, "Any other subcommand or flag is refused as not supported through the gateway.")
 		return true
 	case "pr":
 		fmt.Fprintln(w, "Work with GitHub pull requests through the gateway.")
@@ -392,7 +388,7 @@ func printGHGroupHelp(w io.Writer, group string) bool {
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
 		fmt.Fprintln(w, "")
-		fmt.Fprintln(w, "Any other subcommand or flag combination runs native gh unchanged.")
+		fmt.Fprintln(w, "Any other subcommand or flag is refused as not supported through the gateway.")
 		return true
 	case "issue":
 		fmt.Fprintln(w, "Work with GitHub issues through the gateway.")
@@ -413,7 +409,7 @@ func printGHGroupHelp(w io.Writer, group string) bool {
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
 		fmt.Fprintln(w, "")
-		fmt.Fprintln(w, "Any other subcommand or flag combination runs native gh unchanged.")
+		fmt.Fprintln(w, "Any other subcommand or flag is refused as not supported through the gateway.")
 		return true
 	case "run":
 		fmt.Fprintln(w, "View, watch, list, and rerun GitHub Actions workflow runs through the gateway.")
@@ -431,7 +427,7 @@ func printGHGroupHelp(w io.Writer, group string) bool {
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
 		fmt.Fprintln(w, "")
-		fmt.Fprintln(w, "Any other subcommand or flag combination runs native gh unchanged.")
+		fmt.Fprintln(w, "Any other subcommand or flag is refused as not supported through the gateway.")
 		return true
 	case "repo":
 		fmt.Fprintln(w, "Work with GitHub repositories through the gateway.")
@@ -445,7 +441,7 @@ func printGHGroupHelp(w io.Writer, group string) bool {
 		fmt.Fprintln(w, "FLAGS")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
 		fmt.Fprintln(w, "")
-		fmt.Fprintln(w, "Any other subcommand or flag combination runs native gh unchanged.")
+		fmt.Fprintln(w, "Any other subcommand or flag is refused as not supported through the gateway.")
 		return true
 	default:
 		return false
@@ -454,7 +450,7 @@ func printGHGroupHelp(w io.Writer, group string) bool {
 
 // ghRoutedSubcommands maps each gh command group to its gateway-routed
 // subcommands, keyed by every accepted spelling (aliases included) and
-// valued by the canonical name. Everything else runs native gh.
+// valued by the canonical name. Everything else is refused (ghUnsupportedError).
 var ghRoutedSubcommands = map[string]map[string]string{
 	"pr": {
 		"create": "create", "new": "create",
@@ -527,15 +523,17 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "  ls")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "FLAGS")
-		fmt.Fprintln(w, "  -a, --assignee string          Filter by assignee login (@me delegates to native gh)")
-		fmt.Fprintln(w, "  -A, --author string            Filter by author login (@me delegates to native gh)")
+		fmt.Fprintln(w, "  -a, --assignee string          Filter by assignee login (not @me)")
+		fmt.Fprintln(w, "  -A, --author string            Filter by author login (not @me)")
 		fmt.Fprintln(w, "  -B, --base string              Filter by base branch")
 		fmt.Fprintln(w, "  -d, --draft                    Filter by draft state")
 		fmt.Fprintln(w, "  -H, --head string              Filter by head branch")
+		fmt.Fprintln(w, "  -q, --jq expression            Filter JSON output using a jq expression")
 		fmt.Fprintln(w, "      --json fields              Output JSON with the specified comma-separated fields")
+		fmt.Fprintln(w, "  -t, --template string          Format JSON output using a Go template; see \"gh help formatting\"")
 		fmt.Fprintln(w, "  -l, --label string             Filter by label (repeatable or comma-separated)")
-		fmt.Fprintln(w, "  -L, --limit int                Maximum number of items to fetch (1-100 via gateway; >100 via native gh)")
-		fmt.Fprintln(w, "  -S, --search query             Search pull requests (plain keywords via gateway; qualifiers via native gh)")
+		fmt.Fprintln(w, "  -L, --limit int                Maximum number of items to fetch (1-100)")
+		fmt.Fprintln(w, "  -S, --search query             Search pull requests (plain keywords, no qualifiers)")
 		fmt.Fprintln(w, "  -s, --state string             Filter by state: {open|closed|merged|all} (default \"open\")")
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
@@ -550,7 +548,9 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "FLAGS")
 		fmt.Fprintln(w, "  -c, --comments                 View pull request comments and reviews")
+		fmt.Fprintln(w, "  -q, --jq expression            Filter JSON output using a jq expression")
 		fmt.Fprintln(w, "      --json fields              Output JSON with the specified comma-separated fields")
+		fmt.Fprintln(w, "  -t, --template string          Format JSON output using a Go template; see \"gh help formatting\"")
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
 		fmt.Fprintln(w, "")
@@ -605,7 +605,7 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "NOTES")
 		fmt.Fprintln(w, "  Needs github:issues:write on the repository and github:projects:write on")
-		fmt.Fprintln(w, "  each project. Any other issue edit flag runs native gh.")
+		fmt.Fprintln(w, "  each project. No other issue edit flag is supported.")
 	case "pr ready":
 		fmt.Fprintln(w, "Mark a pull request as ready for review.")
 		fmt.Fprintln(w, "")
@@ -682,14 +682,16 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "  ls")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "FLAGS")
-		fmt.Fprintln(w, "  -a, --assignee string          Filter by assignee login (@me delegates to native gh)")
-		fmt.Fprintln(w, "  -A, --author string            Filter by author login (@me delegates to native gh)")
+		fmt.Fprintln(w, "  -a, --assignee string          Filter by assignee login (not @me)")
+		fmt.Fprintln(w, "  -A, --author string            Filter by author login (not @me)")
+		fmt.Fprintln(w, "  -q, --jq expression            Filter JSON output using a jq expression")
 		fmt.Fprintln(w, "      --json fields              Output JSON with the specified comma-separated fields")
+		fmt.Fprintln(w, "  -t, --template string          Format JSON output using a Go template; see \"gh help formatting\"")
 		fmt.Fprintln(w, "  -l, --label string             Filter by label (repeatable or comma-separated)")
-		fmt.Fprintln(w, "  -L, --limit int                Maximum number of issues to fetch (1-100 via gateway; >100 via native gh)")
-		fmt.Fprintln(w, "      --mention string           Filter by mentioned login (@me delegates to native gh)")
+		fmt.Fprintln(w, "  -L, --limit int                Maximum number of issues to fetch (1-100)")
+		fmt.Fprintln(w, "      --mention string           Filter by mentioned login (not @me)")
 		fmt.Fprintln(w, "  -m, --milestone number|title   Filter by milestone number or title")
-		fmt.Fprintln(w, "  -S, --search query             Search issues (plain keywords via gateway; qualifiers via native gh)")
+		fmt.Fprintln(w, "  -S, --search query             Search issues (plain keywords, no qualifiers)")
 		fmt.Fprintln(w, "  -s, --state string             Filter by state: {open|closed|all} (default \"open\")")
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
@@ -704,7 +706,9 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "FLAGS")
 		fmt.Fprintln(w, "  -c, --comments                 View issue comments")
+		fmt.Fprintln(w, "  -q, --jq expression            Filter JSON output using a jq expression")
 		fmt.Fprintln(w, "      --json fields              Output JSON with the specified comma-separated fields")
+		fmt.Fprintln(w, "  -t, --template string          Format JSON output using a Go template; see \"gh help formatting\"")
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
 		fmt.Fprintln(w, "")
@@ -771,8 +775,10 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "  -c, --commit SHA               Filter runs by commit SHA")
 		fmt.Fprintln(w, "      --created date             Filter runs by creation date expression")
 		fmt.Fprintln(w, "  -e, --event event              Filter runs by triggering event")
+		fmt.Fprintln(w, "  -q, --jq expression            Filter JSON output using a jq expression")
 		fmt.Fprintln(w, "      --json fields              Output JSON with the specified comma-separated fields")
-		fmt.Fprintln(w, "  -L, --limit int                Maximum number of runs to fetch (1-100 via gateway; >100 via native gh)")
+		fmt.Fprintln(w, "  -t, --template string          Format JSON output using a Go template; see \"gh help formatting\"")
+		fmt.Fprintln(w, "  -L, --limit int                Maximum number of runs to fetch (1-100)")
 		fmt.Fprintln(w, "  -s, --status string            Filter runs by status or conclusion")
 		fmt.Fprintln(w, "  -u, --user string              Filter runs by triggering actor")
 		fmt.Fprintln(w, "  -w, --workflow string          Filter runs by workflow name, ID, or file name")
@@ -791,7 +797,9 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "  -a, --attempt uint             The attempt number of the workflow run")
 		fmt.Fprintln(w, "      --exit-status              Exit with non-zero status if run failed")
 		fmt.Fprintln(w, "  -j, --job string               View a specific job ID from a run")
+		fmt.Fprintln(w, "  -q, --jq expression            Filter JSON output using a jq expression")
 		fmt.Fprintln(w, "      --json fields              Output JSON with the specified comma-separated fields")
+		fmt.Fprintln(w, "  -t, --template string          Format JSON output using a Go template; see \"gh help formatting\"")
 		fmt.Fprintln(w, "      --log                      View step logs (up to 256 KiB tail excerpt) for a run or job")
 		fmt.Fprintln(w, "      --log-failed               View failed-step logs (up to 256 KiB tail excerpt) for a run or job")
 		fmt.Fprintln(w, "  -v, --verbose                  Show job steps")
@@ -829,7 +837,9 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "FLAGS")
 		fmt.Fprintln(w, "  -b, --branch string            View a specific branch of the repository")
+		fmt.Fprintln(w, "  -q, --jq expression            Filter JSON output using a jq expression")
 		fmt.Fprintln(w, "      --json fields              Output JSON with the specified comma-separated fields")
+		fmt.Fprintln(w, "  -t, --template string          Format JSON output using a Go template; see \"gh help formatting\"")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "JSON FIELDS")
@@ -859,22 +869,18 @@ func reportUnsupportedGHHost(stderr io.Writer, hostErr *gwclient.NonGitHubHostEr
 	return exitGHUnsupportedHost
 }
 
-func execNativeGHOrRejectHost(args []string, opts cliOptions, nonGHHost string) int {
-	if nonGHHost != "" {
-		return reportUnsupportedGHHost(opts.stderr, &gwclient.NonGitHubHostError{Host: nonGHHost})
-	}
-	return execNativeGH(args, opts)
-}
-
 func runGH(ctx context.Context, args []string, opts cliOptions) int {
 	if len(args) == 0 {
-		if opts.invokedAs == "gh" {
-			return execNativeGH(args, opts)
-		}
 		return emitGHHelp(opts, printGHRootHelp)
 	}
 
 	nonGHHost := gwclient.NonGitHubHostFromEnv(opts.getenv)
+	rejectHost := func() (int, bool) {
+		if nonGHHost == "" {
+			return 0, false
+		}
+		return reportUnsupportedGHHost(opts.stderr, &gwclient.NonGitHubHostError{Host: nonGHHost}), true
+	}
 
 	// Root command flags from cli/cli v2.107.0 pkg/cmd/root/root.go#L104, L112
 	// (no `-h` shorthand registered; pflag handles `-h` via pflag.ErrHelp).
@@ -889,15 +895,18 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 		isHelp := errors.Is(err, pflag.ErrHelp) || (err == nil && rootHelp && !rootVersion && len(rootFS.Args()) == 0)
 		isVersion := err == nil && rootVersion && len(rootFS.Args()) == 0
 		if isHelp {
-			if opts.invokedAs == "gh" {
-				return execNativeGH(args, opts)
-			}
 			return emitGHHelp(opts, printGHRootHelp)
 		}
 		if isVersion {
-			return execNativeGH(args, opts)
+			return refuseGH(opts.stderr, "gh --version", `gw gh serves gh 2.107.0's commands listed by "gw gh --help"; "gw --version" prints gw's version`)
 		}
-		return execNativeGHOrRejectHost(args, opts, nonGHHost)
+		if code, ok := rejectHost(); ok {
+			return code
+		}
+		if err != nil {
+			return reportGHFlagParseError(opts.stderr, "gh", err, nil)
+		}
+		return refuseGHCommand(opts.stderr, rootFS.Args()...)
 	}
 
 	firstWord := rootCmds[0]
@@ -905,9 +914,6 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 
 	// `gw gh help [group [subcommand]]`
 	if firstWord == "help" {
-		if opts.invokedAs == "gh" {
-			return execNativeGH(args, opts)
-		}
 		helpFS := newSilentGHFlagSet("help")
 		var helpFlag bool
 		helpFS.BoolVar(&helpFlag, "help", false, "")
@@ -916,41 +922,33 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 			return emitGHHelp(opts, printGHRootHelp)
 		}
 		if err != nil {
-			return execNativeGH(args, opts)
+			return reportGHFlagParseError(opts.stderr, "gh help", err, nil)
 		}
 		pos := helpFS.Args()
-		switch len(pos) {
-		case 0:
-			return emitGHHelp(opts, printGHRootHelp)
-		case 1:
-			var buf bytes.Buffer
-			if printGHGroupHelp(&buf, pos[0]) {
-				if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh", buf.Bytes(), "") {
-					return exitGHError
-				}
-				return exitOK
-			}
-			return execNativeGH(args, opts)
-		case 2:
-			var buf bytes.Buffer
-			if printGHSubcommandHelp(&buf, pos[0], pos[1]) {
-				if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh", buf.Bytes(), "") {
-					return exitGHError
-				}
-				return exitOK
-			}
-			return execNativeGH(args, opts)
+		var buf bytes.Buffer
+		switch {
+		case len(pos) == 0:
+			printGHRootHelp(&buf)
+		case len(pos) == 1 && printGHGroupHelp(&buf, pos[0]):
+		case len(pos) == 2 && printGHSubcommandHelp(&buf, pos[0], pos[1]):
 		default:
-			return execNativeGH(args, opts)
+			return refuseGH(opts.stderr, "help for gh "+strings.Join(pos, " "), ghListCommandsHint)
 		}
+		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh", buf.Bytes(), "") {
+			return exitGHError
+		}
+		return exitOK
 	}
 
 	group := firstWord
 	if group == "project" {
-		return runGHProject(ctx, args, afterFirst, opts, nonGHHost)
+		return runGHProject(ctx, afterFirst, opts, nonGHHost)
 	}
 	if group != "pr" && group != "issue" && group != "run" && group != "repo" {
-		return execNativeGHOrRejectHost(args, opts, nonGHHost)
+		if code, ok := rejectHost(); ok {
+			return code
+		}
+		return refuseGHCommand(opts.stderr, group)
 	}
 
 	// Group persistent flags from cli/cli v2.107.0 pkg/cmd/root/root.go#L104 and
@@ -967,36 +965,41 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 	if len(groupCmds) == 0 {
 		err := groupFS.Parse(afterFirst)
 		if errors.Is(err, pflag.ErrHelp) || (err == nil && len(groupFS.Args()) == 0) {
-			if opts.invokedAs == "gh" {
-				return execNativeGH(args, opts)
-			}
 			return emitGHHelp(opts, func(w io.Writer) { printGHGroupHelp(w, group) })
 		}
-		return execNativeGHOrRejectHost(args, opts, nonGHHost)
+		if code, ok := rejectHost(); ok {
+			return code
+		}
+		if err != nil {
+			return reportGHFlagParseError(opts.stderr, "gh "+group, err, nil)
+		}
+		return refuseGHCommand(opts.stderr, append([]string{group}, groupFS.Args()...)...)
 	}
 
 	rawSub := groupCmds[0]
 	canonSub, supported := normalizeGHSubcommand(group, rawSub)
 	if !supported {
-		return execNativeGHOrRejectHost(args, opts, nonGHHost)
+		if code, ok := rejectHost(); ok {
+			return code
+		}
+		return refuseGHCommand(opts.stderr, group, rawSub)
 	}
+	fullCmd := group + " " + canonSub
 
 	subArgs := ghArgsMinusFirstX(afterFirst, rawSub, groupFS)
 	pf := newGHSubcommandFlagSet(group, canonSub)
+	pf.errOut = opts.stderr
 	if err := pf.fs.Parse(subArgs); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
-			if opts.invokedAs == "gh" {
-				return execNativeGH(args, opts)
-			}
 			return emitGHHelp(opts, func(w io.Writer) { printGHSubcommandHelp(w, group, canonSub) })
 		}
-		return execNativeGHOrRejectHost(args, opts, nonGHHost)
+		if code, ok := rejectHost(); ok {
+			return code
+		}
+		return reportGHFlagParseError(opts.stderr, pf.cmd, err, ghKnownJSONFields(group, canonSub))
 	}
 	pf.positional = pf.fs.Args()
 	if pf.help {
-		if opts.invokedAs == "gh" {
-			return execNativeGH(args, opts)
-		}
 		return emitGHHelp(opts, func(w io.Writer) { printGHSubcommandHelp(w, group, canonSub) })
 	}
 
@@ -1010,7 +1013,12 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 		return reportUnsupportedGHHost(opts.stderr, hostErr)
 	}
 
-	// Before any hand-off to native gh: see checkGHUsage.
+	// cobra checks the argument count before gh's credential check.
+	if msg := ghArgsRuleFor(fullCmd).check(fullCmd, pf.positional, pf.fs); msg != "" {
+		fmt.Fprintln(opts.stderr, msg)
+		return exitGHError
+	}
+
 	ioState := detectGHIO(opts)
 	if code, handled := checkGHUsage(ctx, group, canonSub, pf, opts, ioState); handled {
 		return code
@@ -1019,30 +1027,24 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 	if pf.changed("json") {
 		fields, ok := parseAllowedJSONFields(pf.jsonFields, ghJSONAllowlist(group, canonSub))
 		if !ok {
-			return execNativeGH(args, opts)
+			return refuseGHJSONFields(opts.stderr, pf, ghJSONAllowlist(group, canonSub))
 		}
 		pf.resolvedJSON = fields
 	}
 
-	if hasGHTerminalOverrideEnv(opts, ioState) {
-		return execNativeGH(args, opts)
+	if code, refused := refuseGHTerminalOverrideEnv(opts, ioState); refused {
+		return code
 	}
-
-	if pf.target.fallback {
-		return execNativeGH(args, opts)
+	if pf.target.unsupported != nil {
+		return reportGHUnsupported(opts.stderr, pf.target.unsupported)
 	}
-	if len(pf.resolvedJSON) > 0 && ioState.cs.enabled {
-		return execNativeGH(args, opts)
-	}
-	fullCmd := group + " " + canonSub
 	if len(pf.resolvedJSON) == 0 && ioState.stdoutTTY &&
 		(fullCmd == "pr view" || fullCmd == "issue view" || fullCmd == "repo view") {
-		return execNativeGH(args, opts)
+		return refuseGH(opts.stderr, pf.cmd+" on a terminal", "pipe the output (for example to cat) or use --json")
 	}
 
 	// gh 2.107.0 asks a color terminal for its theme at startup; gw asks
 	// once it commits to the gateway (callGHGatewayErr) or first writes.
-	nativeOpts, routedOpts := opts, opts
 	if ioState.cs.enabled {
 		if f, ok := opts.stdout.(fdProvider); ok {
 			term := ""
@@ -1050,78 +1052,117 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 				term = opts.getenv("TERM")
 			}
 			probe := newGHThemeProbe(int(f.Fd()), term)
-			routedOpts.ghTheme = probe
-			routedOpts.stdout = ghThemeTriggerWriter{w: opts.stdout, probe: probe}
-			routedOpts.stderr = ghThemeTriggerWriter{w: opts.stderr, probe: probe}
+			opts.ghTheme = probe
+			opts.stdout = ghThemeTriggerWriter{w: opts.stdout, probe: probe}
+			opts.stderr = ghThemeTriggerWriter{w: opts.stderr, probe: probe}
 		}
 	}
-	opts = routedOpts
 
-	var code int
 	switch fullCmd {
 	case "pr create":
-		code = execGHPRCreate(ctx, pf, opts)
+		return execGHPRCreate(ctx, pf, opts)
 	case "pr list":
-		code = execGHPRList(ctx, pf, opts)
+		return execGHPRList(ctx, pf, opts)
 	case "pr view":
-		code = execGHView(ctx, pf, opts, true)
+		return execGHView(ctx, pf, opts, true)
 	case "pr checks":
-		code = execGHPRChecks(ctx, pf, opts)
+		return execGHPRChecks(ctx, pf, opts)
 	case "pr diff":
-		code = execGHPRDiff(ctx, pf, opts)
+		return execGHPRDiff(ctx, pf, opts)
 	case "pr edit":
-		code = execGHPREdit(ctx, pf, opts)
+		return execGHPREdit(ctx, pf, opts)
 	case "pr ready":
-		code = execGHPRReady(ctx, pf, opts)
+		return execGHPRReady(ctx, pf, opts)
 	case "pr close":
-		code = execGHPRSetState(ctx, pf, opts, "closed")
+		return execGHPRSetState(ctx, pf, opts, "closed")
 	case "pr reopen":
-		code = execGHPRSetState(ctx, pf, opts, "open")
+		return execGHPRSetState(ctx, pf, opts, "open")
 	case "pr comment":
-		code = execGHComment(ctx, pf, opts, true)
+		return execGHComment(ctx, pf, opts, true)
 	case "pr review":
-		code = execGHPRReview(ctx, pf, opts)
+		return execGHPRReview(ctx, pf, opts)
 	case "pr merge":
-		code = execGHPRMerge(ctx, pf, opts)
+		return execGHPRMerge(ctx, pf, opts)
 	case "issue list":
-		code = execGHIssueList(ctx, pf, opts)
+		return execGHIssueList(ctx, pf, opts)
 	case "issue view":
-		code = execGHView(ctx, pf, opts, false)
+		return execGHView(ctx, pf, opts, false)
 	case "issue create":
-		code = execGHIssueCreate(ctx, pf, opts)
+		return execGHIssueCreate(ctx, pf, opts)
 	case "issue edit":
-		code = execGHIssueEdit(ctx, pf, opts)
+		return execGHIssueEdit(ctx, pf, opts)
 	case "issue comment":
-		code = execGHComment(ctx, pf, opts, false)
+		return execGHComment(ctx, pf, opts, false)
 	case "issue close":
-		code = execGHIssueSetState(ctx, pf, opts, "closed")
+		return execGHIssueSetState(ctx, pf, opts, "closed")
 	case "issue reopen":
-		code = execGHIssueSetState(ctx, pf, opts, "open")
+		return execGHIssueSetState(ctx, pf, opts, "open")
 	case "run list":
-		code = execGHRunList(ctx, pf, opts)
+		return execGHRunList(ctx, pf, opts)
 	case "run view":
-		code = execGHRunView(ctx, pf, opts)
+		return execGHRunView(ctx, pf, opts)
 	case "run rerun":
-		code = execGHRunRerun(ctx, pf, opts)
+		return execGHRunRerun(ctx, pf, opts)
 	case "run watch":
-		code = execGHRunWatch(ctx, pf, opts)
+		return execGHRunWatch(ctx, pf, opts)
 	case "repo view":
-		code = execGHRepoView(ctx, pf, opts)
-	default:
-		return execNativeGH(args, opts)
+		return execGHRepoView(ctx, pf, opts)
 	}
+	return refuseGHCommand(opts.stderr, group, canonSub)
+}
 
-	if code == ghFallbackNative {
-		return execNativeGH(args, nativeOpts)
+// refuseGHJSONFields refuses --json fields gh knows but gw gh does not
+// serve (checkGHUsage refused the fields gh does not know).
+func refuseGHJSONFields(stderr io.Writer, pf *ghCommandFlags, served []string) int {
+	var missing []string
+	for _, f := range pf.jsonFields {
+		for _, part := range strings.Split(f, ",") {
+			if !slices.Contains(served, part) && !slices.Contains(missing, part) {
+				missing = append(missing, part)
+			}
+		}
 	}
-	return code
+	what := "--json field"
+	if len(missing) != 1 {
+		what += "s"
+	}
+	return refuseGH(stderr, fmt.Sprintf("the %s %s on %s", what, strings.Join(missing, ", "), pf.cmd),
+		"the fields gw gh serves are "+strings.Join(served, ", "))
+}
+
+// refuseGHTerminalOverrideEnv refuses environment variables that change
+// gh's output or diagnostics in ways gw gh does not reproduce: some in
+// every output mode, the others only when stdout is a terminal (gh ignores
+// those when stdout is piped).
+func refuseGHTerminalOverrideEnv(opts cliOptions, ioState ghIO) (int, bool) {
+	for _, k := range ghPipeAndTTYOverrideEnvVars {
+		if opts.envPresent(k) {
+			return refuseGH(opts.stderr, "the environment variable "+k, "unset it; gw gh prints gh's default output"), true
+		}
+	}
+	if !ioState.stdoutTTY {
+		return 0, false
+	}
+	for _, k := range ghTTYOnlyOverrideEnvVars {
+		if opts.envPresent(k) {
+			return refuseGH(opts.stderr, "the environment variable "+k+" while stdout is a terminal", "unset it, or pipe the output (for example to cat)"), true
+		}
+	}
+	if opts.getenv != nil {
+		term := opts.getenv("TERM")
+		lower := strings.ToLower(term)
+		if lower == "dumb" || strings.Contains(lower, "24bit") || strings.Contains(lower, "truecolor") {
+			return refuseGH(opts.stderr, fmt.Sprintf("TERM=%s while stdout is a terminal", term), "set TERM to a 256-color terminal type such as xterm-256color, or pipe the output (for example to cat)"), true
+		}
+	}
+	return 0, false
 }
 
 // newGHSubcommandFlagSet registers gateway-routed flags using the exact names,
 // shorthands, types, defaults, and enum validators from cli/cli v2.107.0.
 func newGHSubcommandFlagSet(group, canonSub string) *ghCommandFlags {
 	fs := newSilentGHFlagSet(group + " " + canonSub)
-	pf := &ghCommandFlags{fs: fs}
+	pf := &ghCommandFlags{fs: fs, cmd: "gh " + group + " " + canonSub}
 
 	// Persistent flags: pkg/cmd/root/root.go#L104 and pkg/cmdutil/repo_override.go#L37.
 	fs.BoolVar(&pf.help, "help", false, "")
@@ -1215,7 +1256,9 @@ func newGHSubcommandFlagSet(group, canonSub string) *ghCommandFlags {
 		fs.StringSliceVarP(&pf.projects, "project", "p", nil, "")
 	case "issue close":
 		// cli/cli v2.107.0 pkg/cmd/issue/close/close.go#L85
-		ghStringEnumFlag(fs, &pf.reason, "reason", "r", "", []string{"completed", "not planned"})
+		// cli/cli v2.107.0 also takes "duplicate" (with --duplicate-of),
+		// which gw gh refuses (execGHIssueSetState).
+		ghStringEnumFlag(fs, &pf.reason, "reason", "r", "", []string{"completed", "not planned", "duplicate"})
 	case "run list":
 		// cli/cli v2.107.0 pkg/cmd/run/list/list.go#L88-L97 & pkg/cmdutil/json_flags.go#L45
 		fs.IntVarP(&pf.limit, "limit", "L", 20, "")
@@ -1248,6 +1291,12 @@ func newGHSubcommandFlagSet(group, canonSub string) *ghCommandFlags {
 		fs.StringVarP(&pf.branch, "branch", "b", "", "")
 		fs.StringSliceVar(&pf.jsonFields, "json", nil, "")
 	}
+	// cli/cli v2.107.0 pkg/cmdutil/json_flags.go AddJSONFlags: every
+	// command with --json takes -q, --jq and -t, --template.
+	if fs.Lookup("json") != nil {
+		fs.StringVarP(&pf.export.jq, "jq", "q", "", "")
+		fs.StringVarP(&pf.export.template, "template", "t", "", "")
+	}
 	return pf
 }
 
@@ -1273,8 +1322,8 @@ func ghJSONAllowlist(group, canonSub string) []string {
 // parseGHItemNumber parses a single positive 32-bit `<number>` or `#<number>`
 // selector for a `pr` or `issue` command. Any other selector or argument count
 // (0-arg current-branch PR lookup, branch names, URLs, invalid formats, or
-// extra arguments) returns `ok == false` so the caller delegates unchanged to
-// native `gh`.
+// extra arguments) returns `ok == false` so the caller refuses it
+// (refuseGHItemSelector).
 func parseGHItemNumber(pos []string) (int, bool) {
 	if len(pos) != 1 {
 		return 0, false
@@ -1503,7 +1552,10 @@ func probeGHTarget(ctx context.Context, group, canonSub string, pf *ghCommandFla
 				if nonGHHost != "" {
 					return ghTargetProbe{probed: true, err: &gwclient.NonGitHubHostError{Host: nonGHHost}}
 				}
-				return ghTargetProbe{probed: true, fallback: true}
+				return ghTargetProbe{probed: true, unsupported: &ghUnsupportedError{
+					What:    fmt.Sprintf("the repository %q without its owner on gh repo view", rawArg),
+					Instead: "name it as OWNER/REPO",
+				}}
 			}
 			repo, err := gwclient.ResolveGitHubRepoSpec(rawArg, opts.getenv)
 			if err != nil && nonGHHost != "" {
@@ -1512,12 +1564,11 @@ func probeGHTarget(ctx context.Context, group, canonSub string, pf *ghCommandFla
 					return ghTargetProbe{probed: true, err: &gwclient.NonGitHubHostError{Host: nonGHHost}}
 				}
 			}
-			return ghTargetProbe{
-				probed:   true,
-				fallback: err != nil,
-				repo:     repo,
-				err:      err,
+			probe := ghTargetProbe{probed: true, repo: repo, err: err}
+			if err != nil && !errors.Is(err, context.Canceled) {
+				probe.unsupported = ghRepoSelectorUnsupported(rawArg, "gh repo view")
 			}
+			return probe
 		}
 		repo, err := gwclient.ResolveGitHubRepo(ctx, opts.cwd, "", false, withoutGHRepoEnv(opts.getenv))
 		return ghTargetProbe{
@@ -1534,13 +1585,16 @@ func probeGHTarget(ctx context.Context, group, canonSub string, pf *ghCommandFla
 					err:    &gwclient.NonGitHubHostError{Host: host},
 				}
 			}
-			// Native gh derives host and repo from an http(s) item URL,
-			// overriding GH_HOST and local git remotes; keep native fallback
-			// for github.com URL selectors.
-			return ghTargetProbe{
-				probed:   true,
-				fallback: true,
+			// gh derives host and repo from an http(s) item URL,
+			// overriding GH_HOST and local git remotes.
+			item := "a pull request"
+			if group == "issue" {
+				item = "an issue"
 			}
+			return ghTargetProbe{probed: true, unsupported: &ghUnsupportedError{
+				What:    fmt.Sprintf("%s URL as the selector on gh %s %s", item, group, canonSub),
+				Instead: fmt.Sprintf("pass the %s number and select the repository with -R OWNER/REPO", strings.TrimPrefix(strings.TrimPrefix(item, "an "), "a ")),
+			}}
 		}
 	}
 	hasRepoFlag := pf.changed("repo")
@@ -1552,13 +1606,15 @@ func probeGHTarget(ctx context.Context, group, canonSub string, pf *ghCommandFla
 			return ghTargetProbe{probed: true, err: &gwclient.NonGitHubHostError{Host: nonGHHost}}
 		}
 	}
-	fallback := hasExplicitSelector && err != nil && !errors.Is(err, context.Canceled)
-	return ghTargetProbe{
-		probed:   true,
-		fallback: fallback,
-		repo:     repo,
-		err:      err,
+	probe := ghTargetProbe{probed: true, repo: repo, err: err}
+	if hasExplicitSelector && err != nil && !errors.Is(err, context.Canceled) {
+		sel := pf.repo
+		if !hasRepoFlag {
+			sel = opts.getenv("GH_REPO")
+		}
+		probe.unsupported = ghRepoSelectorUnsupported(sel, "gh "+group+" "+canonSub)
 	}
+	return probe
 }
 
 func filterValidationTarget(pf *ghCommandFlags) (owner, repo, slug string) {
@@ -1650,24 +1706,21 @@ func writeCheckedGHOutput(stdout, stderr io.Writer, prefix string, data []byte, 
 
 func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
 	// cli/cli v2.107.0 pkg/cmd/pr/create/create.go#L283, L323-L352
-	if len(pf.positional) > 0 {
-		return ghFallbackNative
-	}
 
-	// Check cross-owner `--head otherowner:branch` before interactive checks and
-	// before reading stdin/--body-file so native `gh` receives stdin untouched.
+	// Check cross-owner `--head otherowner:branch` before interactive checks
+	// and before reading stdin/--body-file.
 	if pf.changed("head") {
 		if ownerPrefix, branchPart, hasColon := strings.Cut(pf.head, ":"); hasColon &&
 			strings.TrimSpace(ownerPrefix) != "" && branchPart != "" {
 			if pf.target.probed && pf.target.err == nil && pf.target.repo != "" {
 				repoOwner, _, _ := strings.Cut(pf.target.repo, "/")
 				if !strings.EqualFold(ownerPrefix, repoOwner) {
-					return ghFallbackNative
+					return refuseGH(pf.errOut, "--head with another owner's branch (OWNER:BRANCH) on gh pr create", "push the branch to the repository and pass --head BRANCH")
 				}
 			} else if r, err := gwclient.ResolveGitHubRepo(ctx, opts.cwd, pf.repo, pf.changed("repo"), opts.getenv); err == nil {
 				repoOwner, _, _ := strings.Cut(r, "/")
 				if !strings.EqualFold(ownerPrefix, repoOwner) {
-					return ghFallbackNative
+					return refuseGH(pf.errOut, "--head with another owner's branch (OWNER:BRANCH) on gh pr create", "push the branch to the repository and pass --head BRANCH")
 				}
 			}
 		}
@@ -1676,7 +1729,9 @@ func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 	hasTitle := pf.changed("title")
 	hasBody := pf.changed("body") || pf.bodyFile != ""
 	if !hasTitle || !hasBody {
-		return ghFallbackNative
+		// gh prompts for what is missing (checkGHUsage refused the
+		// non-interactive form).
+		return refuseGHPrompt(pf.errOut, pf.cmd, "pass --title and --body or --body-file")
 	}
 	if !isValidGHTitle(pf.title) {
 		fmt.Fprintln(opts.stderr, "gw gh: --title must be non-empty, at most 1024 bytes, and free of control characters")
@@ -1697,7 +1752,7 @@ func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 				return exitGHError
 			}
 			if !strings.EqualFold(ownerPrefix, repoOwner) {
-				return ghFallbackNative
+				return refuseGH(pf.errOut, "--head with another owner's branch (OWNER:BRANCH) on gh pr create", "push the branch to the repository and pass --head BRANCH")
 			}
 			head = branchPart
 		}
@@ -1754,8 +1809,11 @@ func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 
 func execGHPRList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
 	// cli/cli v2.107.0 pkg/cmd/pr/list/list.go#L96-L111, L160
-	if len(pf.positional) > 0 || pf.limit < 1 || pf.limit > 100 {
-		return ghFallbackNative
+	if code, refused := refuseGHViewerFilter(pf.errOut, pf.cmd, [2]string{"author", pf.author}, [2]string{"assignee", pf.assignee}); refused {
+		return code
+	}
+	if pf.limit > githubpolicy.MaxListPageSize {
+		return refuseGH(pf.errOut, "--limit above 100 on "+pf.cmd, "pass --limit 100 or less")
 	}
 
 	state := strings.ToLower(pf.state)
@@ -1771,7 +1829,7 @@ func execGHPRList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 		Search:   pf.search,
 		Limit:    pf.limit,
 	}, true); err != nil {
-		return ghFallbackNative
+		return refuseGHFilter(pf.errOut, pf.cmd, err)
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
@@ -1803,10 +1861,7 @@ func execGHPRList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 			fmt.Fprintf(opts.stderr, "gw gh: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
 			return exitGHError
 		}
-		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh pr list", encoded, "") {
-			return exitGHError
-		}
-		return exitOK
+		return pf.export.write(opts, detectGHIO(opts), "gw gh pr list", encoded, "")
 	}
 
 	ioState := detectGHIO(opts)
@@ -1831,8 +1886,11 @@ func execGHPRList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 
 func execGHIssueList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
 	// cli/cli v2.107.0 pkg/cmd/issue/list/list.go#L91-L104, L145
-	if len(pf.positional) > 0 || pf.limit < 1 || pf.limit > 100 {
-		return ghFallbackNative
+	if code, refused := refuseGHViewerFilter(pf.errOut, pf.cmd, [2]string{"author", pf.author}, [2]string{"assignee", pf.assignee}, [2]string{"mention", pf.mention}); refused {
+		return code
+	}
+	if pf.limit > githubpolicy.MaxListPageSize {
+		return refuseGH(pf.errOut, "--limit above 100 on "+pf.cmd, "pass --limit 100 or less")
 	}
 
 	state := strings.ToLower(pf.state)
@@ -1847,7 +1905,7 @@ func execGHIssueList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) i
 		Search:    pf.search,
 		Limit:     pf.limit,
 	}, false); err != nil {
-		return ghFallbackNative
+		return refuseGHFilter(pf.errOut, pf.cmd, err)
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
@@ -1883,10 +1941,7 @@ func execGHIssueList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) i
 			fmt.Fprintf(opts.stderr, "gw gh: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
 			return exitGHError
 		}
-		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh issue list", encoded, "") {
-			return exitGHError
-		}
-		return exitOK
+		return pf.export.write(opts, detectGHIO(opts), "gw gh issue list", encoded, "")
 	}
 
 	ioState := detectGHIO(opts)
@@ -1910,7 +1965,7 @@ func execGHIssueList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) i
 func execGHView(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isPR bool) int {
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		return ghFallbackNative
+		return refuseGHItemSelector(pf.errOut, pf)
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
@@ -1939,7 +1994,10 @@ func execGHView(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isPR b
 				fmt.Fprintf(opts.stderr, "gw gh: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
 				return exitGHError
 			}
-			out = encoded
+			// pkg/cmd/pr/view/view.go asks the terminal for its theme again
+			// (IOStreams.DetectTerminalTheme) before it prints.
+			opts.ghTheme.redetect()
+			return pf.export.write(opts, detectGHIO(opts), "gw gh pr view", encoded, "")
 		} else if pf.comments {
 			out = []byte(renderCommentsText(res.CommentsSlice(), res.Reviews))
 		} else {
@@ -1962,7 +2020,9 @@ func execGHView(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isPR b
 			fmt.Fprintf(opts.stderr, "gw gh: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
 			return exitGHError
 		}
-		out = encoded
+		// pkg/cmd/issue/view/view.go: as pr view.
+		opts.ghTheme.redetect()
+		return pf.export.write(opts, detectGHIO(opts), "gw gh issue view", encoded, "")
 	} else if pf.comments {
 		out = []byte(renderCommentsText(res.CommentsSlice(), nil))
 	} else {
@@ -1977,7 +2037,7 @@ func execGHView(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isPR b
 func execGHPRChecks(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		return ghFallbackNative
+		return refuseGHItemSelector(pf.errOut, pf)
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
@@ -2021,12 +2081,13 @@ func execGHPRDiff(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 	switch pf.color {
 	case "always", "never", "auto":
 	default:
-		return ghFallbackNative
+		fmt.Fprintf(opts.stderr, "unsupported color %q\n", pf.color)
+		return exitGHError
 	}
 
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		return ghFallbackNative
+		return refuseGHItemSelector(pf.errOut, pf)
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
@@ -2108,18 +2169,19 @@ func execGHPREdit(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 	// cli/cli v2.107.0 pkg/cmd/pr/edit/edit.go#L145-L242
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		return ghFallbackNative
+		return refuseGHItemSelector(pf.errOut, pf)
 	}
 
 	hasTitle := pf.changed("title")
 	bodyProvided := pf.changed("body")
 	bodyFileProvided := pf.bodyFile != ""
 	if bodyProvided && bodyFileProvided {
-		return ghFallbackNative
+		fmt.Fprintln(opts.stderr, "specify only one of `--body` or `--body-file`")
+		return exitGHError
 	}
 	editProjects := pf.changed("add-project") || pf.changed("remove-project")
 	if !hasTitle && !bodyProvided && !bodyFileProvided && !editProjects {
-		return ghFallbackNative
+		return refuseGHPrompt(pf.errOut, pf.cmd, "pass --title, --body, --body-file, --add-project or --remove-project")
 	}
 
 	var titlePtr *string
@@ -2169,7 +2231,7 @@ func execGHPREdit(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 func execGHPRReady(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		return ghFallbackNative
+		return refuseGHItemSelector(pf.errOut, pf)
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
@@ -2224,7 +2286,7 @@ func execGHPRReady(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 func execGHPRSetState(ctx context.Context, pf *ghCommandFlags, opts cliOptions, wantState string) int {
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		return ghFallbackNative
+		return refuseGHItemSelector(pf.errOut, pf)
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
@@ -2284,13 +2346,17 @@ func execGHComment(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isP
 
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		return ghFallbackNative
+		return refuseGHItemSelector(pf.errOut, pf)
 	}
 
 	hasBodyFlag := pf.changed("body")
 	hasFileFlag := pf.changed("body-file")
-	if (!hasBodyFlag && !hasFileFlag) || (hasBodyFlag && hasFileFlag) {
-		return ghFallbackNative
+	if hasBodyFlag && hasFileFlag {
+		fmt.Fprintln(opts.stderr, "specify only one of `--body`, `--body-file`, `--editor`, or `--web`")
+		return exitGHError
+	}
+	if !hasBodyFlag && !hasFileFlag {
+		return refuseGHPrompt(pf.errOut, pf.cmd, "pass --body or --body-file")
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
@@ -2326,7 +2392,7 @@ func execGHPRReview(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 	// cli/cli v2.107.0 pkg/cmd/pr/review/review.go#L83-L178
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		return ghFallbackNative
+		return refuseGHItemSelector(pf.errOut, pf)
 	}
 
 	actions := 0
@@ -2346,7 +2412,7 @@ func execGHPRReview(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 	// No review type: gh prompts for one (checkGHUsage refused the
 	// combinations gh rejects without prompting).
 	if actions != 1 {
-		return ghFallbackNative
+		return refuseGHPrompt(pf.errOut, pf.cmd, "pass one of --approve, --comment or --request-changes")
 	}
 
 	hasBodyFlag := pf.changed("body")
@@ -2411,7 +2477,7 @@ func execGHPRMerge(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 	// cli/cli v2.107.0 pkg/cmd/pr/merge/merge.go#L95-L120
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		return ghFallbackNative
+		return refuseGHItemSelector(pf.errOut, pf)
 	}
 
 	methods := 0
@@ -2429,7 +2495,9 @@ func execGHPRMerge(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 		method = "rebase"
 	}
 	if methods != 1 {
-		return ghFallbackNative
+		// gh prompts for a method, or without a terminal looks up whether
+		// the base branch has a merge queue before it refuses.
+		return refuseGH(pf.errOut, pf.cmd+" without --merge, --squash or --rebase", "pass one of them")
 	}
 
 	explicitSHA := pf.matchHead
@@ -2498,13 +2566,10 @@ func execGHPRMerge(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 
 func execGHIssueCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
 	// cli/cli v2.107.0 pkg/cmd/issue/create/create.go#L106, L121-L171
-	if len(pf.positional) > 0 {
-		return ghFallbackNative
-	}
 	hasTitle := pf.changed("title")
 	hasBody := pf.changed("body") || pf.bodyFile != ""
 	if !hasTitle || !hasBody {
-		return ghFallbackNative
+		return refuseGHPrompt(pf.errOut, pf.cmd, "pass --title and --body or --body-file")
 	}
 	if !isValidGHTitle(pf.title) {
 		fmt.Fprintln(opts.stderr, "gw gh: --title must be non-empty, at most 1024 bytes, and free of control characters")
@@ -2556,8 +2621,11 @@ func execGHIssueCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions)
 // and only --add-project and --remove-project.
 func execGHIssueEdit(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
 	num, ok := parseGHItemNumber(pf.positional)
-	if !ok || !pf.changed("add-project") && !pf.changed("remove-project") {
-		return ghFallbackNative
+	if !ok {
+		return refuseGHItemSelector(pf.errOut, pf)
+	}
+	if !pf.changed("add-project") && !pf.changed("remove-project") {
+		return refuseGHPrompt(pf.errOut, pf.cmd, "pass --add-project or --remove-project")
 	}
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
@@ -2583,7 +2651,10 @@ func execGHIssueEdit(ctx context.Context, pf *ghCommandFlags, opts cliOptions) i
 func execGHIssueSetState(ctx context.Context, pf *ghCommandFlags, opts cliOptions, wantState string) int {
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		return ghFallbackNative
+		return refuseGHItemSelector(pf.errOut, pf)
+	}
+	if strings.EqualFold(pf.reason, "duplicate") {
+		return refuseGH(pf.errOut, "--reason duplicate on "+pf.cmd, `close with --reason completed or --reason "not planned"`)
 	}
 
 	// Match cli/cli v2.107.0 pkg/cmd/issue/close/close.go#L179-L189 verbatim:
@@ -2642,8 +2713,11 @@ func execGHIssueSetState(ctx context.Context, pf *ghCommandFlags, opts cliOption
 func execGHRunList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
 	// cli/cli v2.107.0 pkg/cmd/run/list/list.go#L55-L80, L119 (forwards `opts.Status`
 	// verbatim without lowercasing).
-	if len(pf.positional) > 0 || pf.limit <= 0 || pf.limit > 100 {
-		return ghFallbackNative
+	if code, refused := refuseGHViewerFilter(pf.errOut, pf.cmd, [2]string{"user", pf.user}); refused {
+		return code
+	}
+	if pf.limit > githubpolicy.MaxListPageSize {
+		return refuseGH(pf.errOut, "--limit above 100 on "+pf.cmd, "pass --limit 100 or less")
 	}
 
 	if err := githubpolicy.ValidateCIRunsFilters(githubapi.CIRunsInput{
@@ -2656,7 +2730,7 @@ func execGHRunList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 		Commit:   pf.commit,
 		Limit:    pf.limit,
 	}); err != nil {
-		return ghFallbackNative
+		return refuseGHFilter(pf.errOut, pf.cmd, err)
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
@@ -2686,10 +2760,7 @@ func execGHRunList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 			fmt.Fprintf(opts.stderr, "gw gh: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
 			return exitGHError
 		}
-		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh run list", encoded, "") {
-			return exitGHError
-		}
-		return exitOK
+		return pf.export.write(opts, detectGHIO(opts), "gw gh run list", encoded, "")
 	}
 
 	ioState := detectGHIO(opts)
@@ -2725,29 +2796,30 @@ func ghLogStopMessage(stop *githubapi.CILogStop) string {
 
 func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
 	// cli/cli v2.107.0 pkg/cmd/run/view/view.go#L142, L175-L200
-	if len(pf.positional) > 1 || pf.attempt > math.MaxInt32 {
-		return ghFallbackNative
+	if pf.attempt > math.MaxInt32 {
+		return refuseGH(pf.errOut, "--attempt above 2147483647 on "+pf.cmd, "pass the attempt number")
 	}
 
 	hasJob := pf.job != ""
 	if len(pf.positional) == 0 && !hasJob {
-		return ghFallbackNative
+		return refuseGHPrompt(pf.errOut, pf.cmd, "pass the run ID or --job")
 	}
 	if pf.log && pf.logFailed {
-		return ghFallbackNative
+		fmt.Fprintln(opts.stderr, "specify only one of --log or --log-failed")
+		return exitGHError
 	}
 
 	var runID, jobID int64
 	if hasJob {
 		id, ok := parsePositiveInt64ID(pf.job)
 		if !ok {
-			return ghFallbackNative
+			return refuseGH(pf.errOut, fmt.Sprintf("the job ID %q on %s", pf.job, pf.cmd), "pass the job's numeric ID (gw gh run view RUN_ID --json jobs lists them)")
 		}
 		jobID = id
 	} else {
 		id, ok := parsePositiveInt64ID(pf.positional[0])
 		if !ok {
-			return ghFallbackNative
+			return refuseGHRunID(pf.errOut, pf)
 		}
 		runID = id
 	}
@@ -2781,10 +2853,7 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 			fmt.Fprintf(opts.stderr, "gw gh: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
 			return exitGHError
 		}
-		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh run view", encoded, "") {
-			return exitGHError
-		}
-		return exitOK
+		return pf.export.write(opts, detectGHIO(opts), "gw gh run view", encoded, "")
 	}
 
 	if pf.log || pf.logFailed {
@@ -2879,11 +2948,11 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 func execGHRunRerun(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
 	// cli/cli v2.107.0 pkg/cmd/run/rerun/rerun.go#L60-L82
 	if len(pf.positional) != 1 {
-		return ghFallbackNative
+		return refuseGHPrompt(pf.errOut, pf.cmd, "pass the run ID")
 	}
 	runID, ok := parsePositiveInt64ID(pf.positional[0])
 	if !ok {
-		return ghFallbackNative
+		return refuseGHRunID(pf.errOut, pf)
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
@@ -2921,19 +2990,19 @@ func execGHRunRerun(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 func execGHRunWatch(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
 	// cli/cli v2.107.0 pkg/cmd/run/watch/watch.go#L82-L103, L176
 	if len(pf.positional) != 1 {
-		return ghFallbackNative
+		return refuseGHPrompt(pf.errOut, pf.cmd, "pass the run ID")
 	}
 	if pf.interval <= 0 {
 		fmt.Fprintln(opts.stderr, "interval cannot be zero or negative")
 		return exitGHError
 	}
 	if int64(pf.interval) > math.MaxInt64/int64(time.Second) {
-		return ghFallbackNative
+		return refuseGH(pf.errOut, fmt.Sprintf("--interval above %d seconds on %s", math.MaxInt64/int64(time.Second), pf.cmd), "pass a shorter --interval")
 	}
 
 	runID, ok := parsePositiveInt64ID(pf.positional[0])
 	if !ok {
-		return ghFallbackNative
+		return refuseGHRunID(pf.errOut, pf)
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
@@ -3060,24 +3129,20 @@ func execGHRunWatch(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 
 func execGHRepoView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
 	// cli/cli v2.107.0 pkg/cmd/repo/view/view.go#L57, L82-L162
-	if len(pf.positional) > 1 {
-		return ghFallbackNative
-	}
-
 	jsonFields := pf.resolvedJSON
 	if len(jsonFields) == 0 && pf.branch != "" {
-		if githubpolicy.ValidateUTF8BranchName(pf.branch) != nil {
-			return ghFallbackNative
+		if err := githubpolicy.ValidateUTF8BranchName(pf.branch); err != nil {
+			return refuseGHFilter(pf.errOut, pf.cmd, err)
 		}
 	}
 
 	var repo string
 	if len(pf.positional) == 1 {
 		rawArg := pf.positional[0]
-		// Bare `<repo>` without `OWNER/` requires resolving the viewer's own login;
-		// delegate that form to native `gh`.
+		// Bare `<repo>` without `OWNER/` requires resolving the viewer's
+		// own login (probeGHTarget refused it).
 		if rawArg == "" || !strings.Contains(rawArg, "/") {
-			return ghFallbackNative
+			return refuseGH(pf.errOut, fmt.Sprintf("the repository %q without its owner on gh repo view", rawArg), "name it as OWNER/REPO")
 		}
 		var parsed string
 		var err error
@@ -3087,7 +3152,7 @@ func execGHRepoView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 			parsed, err = gwclient.ResolveGitHubRepoSpec(rawArg, opts.getenv)
 		}
 		if err != nil {
-			return ghFallbackNative
+			return reportGHUnsupported(pf.errOut, ghRepoSelectorUnsupported(rawArg, pf.cmd))
 		}
 		repo = parsed
 	} else {
@@ -3119,10 +3184,9 @@ func execGHRepoView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 			fmt.Fprintf(opts.stderr, "gw gh: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
 			return exitGHError
 		}
-		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh repo view", encoded, "") {
-			return exitGHError
-		}
-		return exitOK
+		// pkg/cmd/repo/view/view.go: as pr view.
+		opts.ghTheme.redetect()
+		return pf.export.write(opts, detectGHIO(opts), "gw gh repo view", encoded, "")
 	}
 
 	ioState := detectGHIO(opts)

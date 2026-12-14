@@ -365,7 +365,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  hcloud [<hcloud args>]                 Run the hcloud CLI with gateway credentials")
 	fmt.Fprintln(w, "  cf [<cf args>]                         Run the Cloudflare cf CLI with gateway credentials")
 	fmt.Fprintln(w, "  git [<git args>]                       Run git with gateway routing for GitHub remotes")
-	fmt.Fprintln(w, "  gh [<gh args>]                         Run GitHub CLI commands via the gateway or native gh")
+	fmt.Fprintln(w, "  gh [<gh args>]                         Run GitHub CLI commands via the gateway")
 	fmt.Fprintln(w, "  --help                                 Show this usage text")
 	fmt.Fprintln(w, "  --version                              Show version")
 	fmt.Fprintln(w, "")

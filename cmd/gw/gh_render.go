@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -12,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf16"
 
+	"github.com/rot256/agent-oidc-gateway/internal/ghtext"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
@@ -21,7 +23,7 @@ const zeroTimeISO = "0001-01-01T00:00:00Z"
 
 // Explicit allowlists of the native `gh 2.107.0` `--json` fields the gateway
 // routes serve (§5.1). They are subsets of gh's fields; a request naming any
-// other valid field delegates to native gh.
+// other valid field is refused as not supported (refuseGHJSONFields).
 var (
 	issueViewJSONFields = []string{
 		"assignees",
@@ -897,7 +899,58 @@ func marshalCompactJSONLine(v any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	raw, err = ghAPIJSONStrings(raw)
+	if err != nil {
+		return nil, err
+	}
 	return append(escapeJSONTerminalRunes(raw, false), '\n'), nil
+}
+
+// errGHJSONUnterminated is an encoded document whose last string never
+// ends; strictjson.Marshal never produces one.
+var errGHJSONUnterminated = errors.New("unterminated JSON string")
+
+// ghAPIJSONStrings rewrites every string in raw, a JSON document gw
+// encoded from the gateway's data, to what gh 2.107.0 reads for it:
+// go-gh v2.17.1's API transport turns control characters in GitHub's JSON
+// responses into caret notation (ghtext.APIString). Everything else in raw
+// stays as it is.
+func ghAPIJSONStrings(raw []byte) ([]byte, error) {
+	out := make([]byte, 0, len(raw))
+	for i := 0; i < len(raw); {
+		if raw[i] != '"' {
+			out = append(out, raw[i])
+			i++
+			continue
+		}
+		end := i + 1
+		for end < len(raw) && raw[end] != '"' {
+			if raw[end] == '\\' {
+				end++
+			}
+			end++
+		}
+		if end >= len(raw) {
+			return nil, errGHJSONUnterminated
+		}
+		tok := raw[i : end+1]
+		i = end + 1
+		var s string
+		if err := strictjson.Unmarshal(tok, &s); err != nil {
+			return nil, err
+		}
+		api := ghtext.APIString(s)
+		if api == s {
+			out = append(out, tok...)
+			continue
+		}
+		enc, err := strictjson.Marshal(api)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, enc...)
+	}
+	return out, nil
 }
 
 // escapeJSONTerminalRunes escapes DEL, control runes (preserving structural

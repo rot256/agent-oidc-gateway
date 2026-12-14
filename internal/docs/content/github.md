@@ -80,24 +80,21 @@ remotes on `ssh.github.com` to `github.com`):
   `http(s)` item URL, or a git repository whose only remotes use
   non-`github.com` hosts also fails with exit status `3` and tells you to run
   `gh` directly for that host.
-- For subcommands or flag combinations `gw` cannot parse generically (such as
-  `gw gh pr checkout 1 -R HOST/OWNER/REPO` or unknown flags when `GH_HOST` is
-  unset), `gw` does not inspect subcommand-specific `-R`/`--repo` or
-  `--hostname` (`gw gh api`, `gw gh auth`) flags before executing native `gh`.
-  When `GH_HOST` names another host, such commands exit with status `3` even if
+- Commands and flags `gw gh` does not serve (such as `gw gh pr checkout` or
+  `gw gh api`) exit with status `3` when `GH_HOST` names another host, even if
   a flag selects `github.com`.
 
-Whenever an invocation targeting `github.com` uses a command, flag, value,
-interactive prompt, or terminal rendering mode outside the gateway subset below
-(including any flag or argument syntax that `pflag` or `gh` rejects), `gw gh`
-executes native `gh` unchanged with `gw`'s bootstrap environment variables
-removed.
+`gw gh` never runs native `gh`. An invocation it cannot serve through the
+gateway exits with status `1` and one message naming what is not supported
+and the supported alternative (see "Refused invocations" below). Status `1` is
+what `gh` 2.107.0 exits with on its own usage errors; `2`, `3` and `4` keep
+their meanings (canceled, non-`github.com` host, authentication).
 
 ## Gateway-routed `gw gh` commands
 
 - `gw gh pr create` (alias `new`): `--title`, `--body` or `--body-file`, optional `--draft`, same-owner `--head`, `--base`, `--project <title>` (`github:pull-requests:write`, and `github:projects:write` on each project)
 - `gw gh pr list` (alias `ls`): optional `--state` (`open`, `closed`, `merged`, `all`), `--head`, `--base`, `--author`, `--assignee`, `--label`, `--draft`, `--search` (plain keywords), `--limit` (1–100), `--json` (`github:pull-requests:read`)
-- `gw gh pr view <number>`: non-TTY text output (optional `--comments`), or `--json` when color output is disabled (`github:pull-requests:read`)
+- `gw gh pr view <number>`: non-TTY text output (optional `--comments`), or `--json` (`github:pull-requests:read`)
 - `gw gh pr checks <number>`: exits `0` when checks pass or skip, `8` when any check is pending without failures, and `1` when any check fails or no checks are reported (`github:pull-requests:read`); when the gateway's GitHub token cannot read checks (it needs Checks and Commit statuses read access) it fails with `checks_forbidden`, as does `pr view`/`pr list` with `--json statusCheckRollup`
 - `gw gh pr diff <number>`: optional `--name-only`, `--color` (`always`, `never`, `auto`), `--allow-escape-sequences` (`github:pull-requests:read`). Piped uncolored output that carries terminal escape sequences is refused unless `--allow-escape-sequences` is passed, as with `gh`
 - `gw gh pr edit <number>`: `--title` and/or `--body` or `--body-file`, and/or `--add-project <title>`, `--remove-project <title>` (`github:pull-requests:write`, and `github:projects:write` on each project)
@@ -107,16 +104,16 @@ removed.
 - `gw gh pr review <number>`: `--approve`, `--comment`, or `--request-changes`, with optional/required `--body` or `--body-file` (`github:pull-requests:write`; upstream GitHub 422 rejections such as self-approval return `422 upstream_rejected`)
 - `gw gh pr merge <number>`: `--merge`, `--squash`, or `--rebase`, optional `--match-head-commit <sha>` (`github:pull-requests:write` on the repo and `github:contents:write` covering the base branch)
 - `gw gh issue list` (alias `ls`): optional `--state` (`open`, `closed`, `all`), `--author`, `--assignee`, `--label`, `--milestone`, `--mention`, `--search` (plain keywords), `--limit` (1–100), `--json` (`github:issues:read`)
-- `gw gh issue view <number>`: non-TTY text output (optional `--comments`), or `--json` when color output is disabled (`github:issues:read`); the parent, sub-issues, blocked-by and blocking lines list only linked issues in repositories the agent holds `github:issues:read` for
+- `gw gh issue view <number>`: non-TTY text output (optional `--comments`), or `--json` (`github:issues:read`); the parent, sub-issues, blocked-by and blocking lines list only linked issues in repositories the agent holds `github:issues:read` for
 - `gw gh issue create` (alias `new`): `--title`, `--body` or `--body-file`, optional `--label`, `--project <title>` (`github:issues:write`, and `github:projects:write` on each project)
-- `gw gh issue edit <number>`: `--add-project <title>` and/or `--remove-project <title>` only; other `issue edit` flags run native `gh` (`github:issues:write`, and `github:projects:write` on each project)
+- `gw gh issue edit <number>`: `--add-project <title>` and/or `--remove-project <title>` only (`github:issues:write`, and `github:projects:write` on each project)
 - `gw gh issue comment <number>`: `--body` or `--body-file` (`github:issues:write`)
 - `gw gh issue close <number>` (optional `--reason completed` or `--reason "not planned"`), `gw gh issue reopen <number>` (`github:issues:write`)
 - `gw gh run list` (alias `ls`): optional `--branch`, `--commit`, `--created`, `--event`, `--limit` (1–100), `--status`, `--user`, `--workflow`, `--json` (`github:actions:read`)
 - `gw gh run view [<run_id>]`: optional `--job <job_id>`, `--attempt`, `--verbose`, `--exit-status`, `--log` or `--log-failed`, `--json` (`github:actions:read`)
 - `gw gh run rerun <run_id>`: optional `--failed` (`github:actions:write`); GitHub refuses re-runs of a run created more than 30 days ago or re-run 50 times, and gw reports that refusal as `403 upstream_forbidden`
 - `gw gh run watch <run_id>`: optional `--exit-status`, `--interval` (seconds `>= 1`, default 3; capped at 1200 status polls) (`github:actions:read`)
-- `gw gh repo view [<owner/repo>]`: non-TTY text output (optional `--branch`), or `--json` when color output is disabled (`github:contents:read`)
+- `gw gh repo view [<owner/repo>]`: non-TTY text output (optional `--branch`), or `--json` (`github:contents:read`)
 - `gw gh project list` (alias `ls`) `--owner <login>`: optional `--closed`, `--limit` (1–1000); lists only the owner's projects the agent holds `github:projects:read` for, and counts only those in `totalCount`
 - `gw gh project view <number> --owner <login>`: non-TTY Markdown output, or `--format json` (`github:projects:read`)
 - `gw gh project field-list <number> --owner <login>`: optional `--limit` (1–1000) (`github:projects:read`)
@@ -129,12 +126,7 @@ removed.
 
 Every `gw gh project` command takes `--format json` with `--jq` or `--template`
 and renders as `gh` 2.107.0 does (tables, Markdown, JSON, jq and Go templates,
-through the same `go-gh` packages `gh` uses). `--web`, `--query` on `item-list`,
-an owner of `@me` (or none on `project list`), interactive prompts, limits above
-1000, `--format json` without `--jq` or `--template` on a color terminal, and
-`project view` on a terminal run native `gh`. `project create`, `delete`,
-`copy`, `link`, `unlink`, `mark-template`, `field-create` and `field-delete` are
-not routed. `--project`, `--add-project` and `--remove-project` match titles
+through the same `go-gh` packages `gh` uses). `--project`, `--add-project` and `--remove-project` match titles
 (case-insensitively) among the open projects linked to the repository or owned
 by its organization; `gh` also searches the viewer's own projects, which the
 gateway does not (the viewer is the gateway's account).
@@ -156,20 +148,40 @@ On a color terminal, `gw gh` asks the terminal for its background color
 and picks `gh`'s light or dark table header style from the reply. A terminal
 that does not answer is treated as dark after `gh`'s 5 second wait.
 
-Invocations delegated unchanged to native `gh`:
+Every command that takes `--json` also takes `gh`'s `-q, --jq <expression>`
+and `-t, --template <template>`, and `gw gh` renders them itself as `gh`
+2.107.0 does, through the same libraries at the same versions (`go-gh` v2.17.1
+`pkg/jq` with `gojq` v0.12.20, and `pkg/template` with its helper functions
+`tablerow`, `tablerender`, `timeago`, `timefmt`, `truncate`, `hyperlink`,
+`color`, `autocolor`, `pluck`, `join`, and Sprig's `contains`, `hasPrefix`,
+`hasSuffix`, `regexMatch` and `replace`). `--jq`
+wins over `--template` when both are given; jq output is indented and colored
+on a color terminal; jq and template errors are `gh`'s, byte for byte. On a
+color terminal plain `--json` is colored and indented as `gh` does it. See
+`gh help formatting` for the syntax.
 
-- Malformed or non-exact `github.com` repository selectors outside `gh 2.107.0`'s accepted syntax (such as uppercase URL schemes, trailing slashes on `[HOST/]OWNER/REPO`, unstripped `.git` suffixes, or extra path segments)
-- Selector forms requiring viewer or branch discovery (URLs, branch names on `pr`, bare `<repo>` without `OWNER/` on `repo view`, or 0-arg current-branch PR commands) and cross-owner `--head <owner>:<branch>` on `pr create`
-- Output- and diagnostic-affecting environment variables in the active output mode: `GH_FORCE_TTY`, `CLICOLOR_FORCE`, `GH_DEBUG`, and `DEBUG` always delegate to native `gh` (even when stdout is piped); TTY-only paging, color, styling, and prompter variables (`PAGER`, `GH_PAGER`, `NO_COLOR`, `CLICOLOR`, `COLORTERM`, `COLORFGBG`, `GLAMOUR_STYLE`, `GH_SPINNER_DISABLED`, `GH_ACCESSIBLE_COLORS`, `GH_COLOR_LABELS`, `GH_ACCESSIBLE_PROMPTS`, `ACCESSIBLE_PROMPTS`, `GH_ACCESSIBLE_PROMPTER`, `GH_EXPERIMENTAL_PROMPTER`, and `TERM=dumb` or 24-bit/truecolor `TERM`) delegate to native `gh` only when stdout is a terminal and are ignored when stdout is piped; and interactive TTY invocations (when stdin and stdout are terminals, including when `GH_PROMPT_DISABLED` suppresses the prompt) that omit required non-interactive arguments or flags (`run view`, `run rerun`, `run watch`, `pr create`, `pr edit`, `pr comment`, `pr merge`, `issue create`, `issue comment`) delegate to native `gh`
-- Terminal rendering modes that use `gh`'s Markdown or colorized JSON formatters: TTY `pr view`, `issue view`, and `repo view` without `--json`, and `--json` when terminal color is enabled (piped `--json` without override variables uses the gateway)
-- List, branch, and workflow filters outside the gateway's validation rules (`--limit > 100`, invalid git branch names such as `foo..bar`, non-positive numeric milestones such as `-m 0`, GitHub search qualifiers/Boolean operators/parentheses/quotes, `@me` filters, and non-branch filter strings over 256 bytes), and valid `gh` `--json` fields not served by the gateway (such as `projectCards` or `usesCustomOpenGraphImage`)
-- Browser and formatting flags (`--web`, `--jq`, `--template`), `pr list`/`issue list --app`, `pr checks --watch`/`--fail-fast`/`--interval`/`--required`, `pr diff --patch`, `run rerun --job`/`--debug`, and other flags not listed above
+Refused invocations (exit status `1`, a message naming the form and the
+supported alternative; native `gh` never runs):
+
+| Refused | Why | Use instead |
+| --- | --- | --- |
+| Commands not listed above (`gh api`, `gh auth`, `gh repo clone`, `gh pr checkout`, `gh project create`, ...), `gh --version`, and `gh help` for them | not served by the gateway | the commands listed above (`gw gh --help`); `gw --version` |
+| Flags not listed above (`--web`, `--editor`, `--fill`, `pr list --app`, `pr checks --watch`, `pr diff --patch`, `run rerun --job`, `project item-list --query`, ...), and `issue close --reason duplicate` | not served by the gateway | `--json url` for a URL, `--body`/`--body-file`, `--title`; `gw gh <command> --help` lists the flags |
+| `--json` fields `gh` knows but the gateway does not serve (such as `projectCards` or `stateReason`) | not served by the gateway | the fields listed below |
+| Selecting a pull request or issue other than by number (no argument for the current branch's pull request, a branch name, or a URL), a repository without its owner on `repo view`, a cross-owner `--head OWNER:BRANCH` on `pr create`, `--owner @me` or no `--owner` on `project` commands | needs the gateway account's own identity or local branch discovery | the number with `-R OWNER/REPO`; `OWNER/REPO`; the owner's login |
+| Repository selectors outside `gh` 2.107.0's exact `github.com` syntax (such as an uppercase URL scheme, a trailing slash or `.git` on `OWNER/REPO`, or extra path segments) | not resolved by `gw gh` | `OWNER/REPO` or `https://github.com/OWNER/REPO` |
+| Prompts: a terminal invocation that leaves out what `gh` would prompt for (title and body, review type, merge method, run ID, edits, project owner or number) | interactive prompts are not served | pass the flags or arguments |
+| `pr merge` without `--merge`, `--squash` or `--rebase` | `gh` prompts, or looks up a merge queue | pass one of them |
+| `pr view`, `issue view` and `repo view` without `--json` on a terminal | `gh`'s terminal Markdown views are not ported | pipe the output, or `--json` |
+| `GH_FORCE_TTY`, `CLICOLOR_FORCE`, `GH_DEBUG` and `DEBUG` in any mode; `PAGER`, `GH_PAGER`, `NO_COLOR`, `CLICOLOR`, `COLORTERM`, `COLORFGBG`, `GLAMOUR_STYLE`, `GH_SPINNER_DISABLED`, `GH_ACCESSIBLE_COLORS`, `GH_COLOR_LABELS`, `GH_ACCESSIBLE_PROMPTS`, `ACCESSIBLE_PROMPTS`, `GH_ACCESSIBLE_PROMPTER`, `GH_EXPERIMENTAL_PROMPTER`, and `TERM=dumb` or a 24-bit/truecolor `TERM`, when stdout is a terminal | these change `gh`'s output in ways `gw gh` does not reproduce (`gh` ignores the second group when stdout is piped, and so does `gw gh`) | unset them, or pipe the output |
+| Filters outside the gateway's validation: `--limit` above 100 (1000 on `project`), invalid git branch names (`foo..bar`), milestone numbers that are not positive, search qualifiers, Boolean operators, parentheses or quotes in `--search`, `@me` in filters, filter values over 256 bytes, run, job or attempt IDs that are not positive numbers, and an item URL other than `https://github.com/OWNER/REPO/issues/N` or `.../pull/N` on `project` | not validated by the gateway | values inside these bounds; filter the `--json` output with `--jq` |
+
+A missing permission is not a refusal: the gateway answers it, and `gw gh`
+prints the `gw add` command for the permission.
 
 `gh` 2.107.0 checks most flag combinations only after it has required its
-own login, so native `gh` without one answers them with "gh auth login"
-(exit status 4) instead of the usage error. On the commands listed above,
-`gw gh` refuses these combinations itself, before handing anything to native
-`gh` or contacting the gateway, whatever the selector form: it prints `gh`'s
+own login. On the commands listed above, `gw gh` refuses these combinations
+itself, before contacting the gateway, whatever the selector form: it prints `gh`'s
 message (without the usage or help text `gh` adds after it) and exits with
 status 1. They include an empty `--body` or `--body-file` on a comment or
 request-changes `pr review`, more than one review type or merge method,
@@ -178,8 +190,9 @@ where `gh` requires one, `--comments` together with `--json`, a `--limit`
 below 1, an unknown `--json` field (with `gh`'s list of fields), and, when
 `gh` cannot prompt (stdin or stdout is not a terminal, or
 `GH_PROMPT_DISABLED` is set), a missing review type, body, title, run ID or
-edit. Errors `gh` reports while parsing flags or arguments come before its
-login check and still come from native `gh`.
+edit. Errors `gh` reports while parsing flags or arguments (an invalid flag
+value, a wrong argument count, `--json` without fields) are printed the same
+way, with `gh`'s message.
 
 Allowlisted `--json` fields on gateway routes:
 

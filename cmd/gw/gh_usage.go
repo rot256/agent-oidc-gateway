@@ -17,8 +17,8 @@ import (
 // therefore answers a misused command with "To get started with GitHub
 // CLI, please run: gh auth login" (exit 4) instead of the usage error, and
 // an agent using gw gh usually has no gh credentials of its own. So gw gh
-// refuses these combinations itself, before handing anything to native gh
-// or contacting the gateway, with gh's message and exit status 1.
+// refuses these combinations itself, before contacting the gateway, with
+// gh's message and exit status 1.
 //
 // gh follows the message of a flag error (cmdutil.FlagError) with a blank
 // line and the command's usage, or its full help when it detects an
@@ -29,42 +29,10 @@ import (
 // no trailer, so that refusal is gh's output byte for byte.
 //
 // Errors gh raises while parsing flags or checking the argument count
-// (cobra) come before the credential check, so native gh prints those
-// itself; checkGHUsage leaves them alone. It also leaves alone what depends
-// on gh's configuration file (prompt, prefer_editor_prompt), which gw gh
-// does not read.
-
-// ghUsageArgs is the positional argument count a command's cobra Args
-// validator accepts in gh 2.107.0.
-type ghUsageArgs int
-
-const (
-	ghArgsNone       ghUsageArgs = iota // cobra.NoArgs, cmdutil.NoArgsQuoteReminder
-	ghArgsAtMostOne                     // cobra.MaximumNArgs(1)
-	ghArgsExactlyOne                    // cobra.ExactArgs(1), cmdutil.ExactArgs(1, ...)
-)
-
-func ghUsageArgsFor(fullCmd string) ghUsageArgs {
-	switch fullCmd {
-	case "pr create", "pr list", "issue list", "issue create", "run list":
-		return ghArgsNone
-	case "issue view", "issue comment", "issue close", "issue reopen", "pr close", "pr reopen":
-		return ghArgsExactlyOne
-	default:
-		return ghArgsAtMostOne
-	}
-}
-
-func (a ghUsageArgs) accepts(n int) bool {
-	switch a {
-	case ghArgsNone:
-		return n == 0
-	case ghArgsExactlyOne:
-		return n == 1
-	default:
-		return n <= 1
-	}
-}
+// (cobra) come before the credential check; gw gh prints those before
+// checkGHUsage runs (reportGHFlagParseError, ghArgsRule). checkGHUsage
+// leaves alone what depends on gh's configuration file (prompt,
+// prefer_editor_prompt), which gw gh does not read.
 
 // ghBodyPeek is what gh would read as a review body, learned without
 // consuming input that native gh may still need.
@@ -125,12 +93,19 @@ func bodyFileReadable(pf *ghCommandFlags, opts cliOptions) bool {
 // (gh may prompt, or must first read input), so routing continues as before.
 func checkGHUsage(ctx context.Context, group, canonSub string, pf *ghCommandFlags, opts cliOptions, ioState ghIO) (code int, handled bool) {
 	fullCmd := group + " " + canonSub
-	if !ghUsageArgsFor(fullCmd).accepts(len(pf.positional)) {
-		return 0, false
-	}
 	refuse := func(msg string) (int, bool) {
 		fmt.Fprintln(opts.stderr, msg)
 		return exitGHError, true
+	}
+
+	// cli/cli v2.107.0 pkg/cmdutil/json_flags.go checkJSONFlags.
+	if pf.fs.Lookup("json") != nil && !pf.changed("json") {
+		if pf.changed("jq") {
+			return refuse("cannot use `--jq` without specifying `--json`")
+		}
+		if pf.changed("template") {
+			return refuse("cannot use `--template` without specifying `--json`")
+		}
 	}
 
 	// cli/cli v2.107.0 pkg/cmdutil/json_flags.go setupJsonFlags: PreRunE

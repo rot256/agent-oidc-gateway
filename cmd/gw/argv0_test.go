@@ -44,15 +44,15 @@ func TestArgv0DispatchUnit(t *testing.T) {
 		}
 	}
 
-	// Explicit `gw gh --help` prints gw's offline subset help, whereas a `gh`
-	// symlink delegates `--help` to native gh in PATH.
+	// Explicit `gw gh --help` and a `gh` symlink's `--help` print the same
+	// offline help; neither runs native gh (none is in PATH here).
 	var gwOut, gwErr, linkOut, linkErr bytes.Buffer
 	gwCode := runMain(context.Background(), []string{"gw", "gh", "--help"}, "", emptyEnv, &gwOut, &gwErr, time.Now)
 	if gwCode != exitOK || gwErr.Len() != 0 || !strings.HasPrefix(gwOut.String(), "Usage: gw gh ") {
 		t.Fatalf("gw gh --help: code=%d out=%q err=%q", gwCode, gwOut.String(), gwErr.String())
 	}
 	linkCode := runMain(context.Background(), []string{"/usr/local/bin/gh", "--help"}, "", emptyEnv, &linkOut, &linkErr, time.Now)
-	if linkCode != 127 || linkOut.Len() != 0 || !strings.Contains(linkErr.String(), "gh not found in PATH") {
+	if linkCode != exitOK || linkErr.Len() != 0 || linkOut.String() != gwOut.String() {
 		t.Fatalf("gh symlink --help without PATH gh: code=%d out=%q err=%q", linkCode, linkOut.String(), linkErr.String())
 	}
 }
@@ -124,8 +124,6 @@ func TestArgv0SymlinkDispatch(t *testing.T) {
 			{tool: "cf", args: []string{"dns", "records", "list", "--help", "", "two words"}},
 			{tool: "ssh", args: []string{"-V"}},
 			{tool: "ssh", args: []string{"-Y", "foreign@other.invalid", "echo", "hello world"}},
-			{tool: "gh", args: []string{"--version"}},
-			{tool: "gh", args: []string{"api", "/user"}},
 		}
 
 		for _, tc := range cases {
@@ -142,9 +140,10 @@ func TestArgv0SymlinkDispatch(t *testing.T) {
 			}
 		}
 
-		// Under a `gh` symlink, all help forms pass through to native `gh`,
-		// whereas explicit `gw gh --help` / `gw help gh` emit gw's subset help.
-		for _, helpArgs := range [][]string{
+		// A `gh` symlink is `gw gh` with the same arguments: help forms print
+		// gw gh's help and other commands are served or refused, and the
+		// fake native gh first in PATH after the links never runs.
+		for _, ghArgs := range [][]string{
 			{},
 			{"--help"},
 			{"-h"},
@@ -156,11 +155,17 @@ func TestArgv0SymlinkDispatch(t *testing.T) {
 			{"pr", "-h"},
 			{"pr", "list", "--help"},
 			{"pr", "view", "-h"},
+			{"--version"},
+			{"api", "/user"},
 		} {
-			gotCode, gotOut, gotErr := runSubprocess(t, workDir, baseEnv, nil, filepath.Join(linkDir, "gh"), helpArgs...)
-			wantHeader := "REAL:gh:" + strconv.Itoa(len(helpArgs)) + "\n"
-			if gotCode != 0 || !strings.HasPrefix(string(gotOut), wantHeader) || len(gotErr) != 0 {
-				t.Fatalf("gh symlink %v did not delegate to native gh: code=%d out=%q err=%q", helpArgs, gotCode, gotOut, gotErr)
+			wantCode, wantOut, wantErr := runSubprocess(t, workDir, baseEnv, nil, gwBin, append([]string{"gh"}, ghArgs...)...)
+			gotCode, gotOut, gotErr := runSubprocess(t, workDir, baseEnv, nil, filepath.Join(linkDir, "gh"), ghArgs...)
+			if gotCode != wantCode || string(gotOut) != string(wantOut) || string(gotErr) != string(wantErr) {
+				t.Fatalf("gh symlink %v mismatch:\n  link: code=%d out=%q err=%q\n  gw:   code=%d out=%q err=%q",
+					ghArgs, gotCode, gotOut, gotErr, wantCode, wantOut, wantErr)
+			}
+			if strings.Contains(string(gotOut), "REAL:gh:") || strings.Contains(string(wantOut), "REAL:gh:") {
+				t.Fatalf("gh %v ran native gh: out=%q", ghArgs, gotOut)
 			}
 		}
 	})
@@ -188,7 +193,6 @@ func TestArgv0SymlinkDispatch(t *testing.T) {
 			args []string
 		}{
 			{"aws", []string{"--version"}},
-			{"gh", []string{"--help"}},
 			{"git", []string{"--version"}},
 			{"hcloud", []string{"version"}},
 			{"cf", []string{"--version"}},

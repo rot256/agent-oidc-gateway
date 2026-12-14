@@ -529,7 +529,9 @@ func TestSkillGHRoutes(t *testing.T) {
 				t.Errorf("github.md row for `%s` does not name alias `%s`", prefix, alias)
 			}
 			for _, f := range ghFlagNames(group, canon) {
-				if f == "help" || f == "repo" {
+				// --web and --query on project commands are registered
+				// only so that gw gh refuses them with gh's own usage.
+				if f == "help" || f == "repo" || (group == "project" && (f == "web" || f == "query")) {
 					continue
 				}
 				if !slices.Contains(longFlags(words), f) {

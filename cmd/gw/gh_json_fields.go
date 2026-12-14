@@ -2,8 +2,8 @@ package main
 
 // gh 2.107.0's complete --json field lists, as "gh <command> --json" prints
 // them (sorted, as gh lists them in its errors). gw gh refuses a field outside these lists locally, with
-// gh's own message; a field gh knows but gw gh does not serve goes to
-// native gh. TestGHJSONFieldListsMatchOracle pins them against the gh
+// gh's own message; a field gh knows but gw gh does not serve is refused
+// as not supported through the gateway. TestGHJSONFieldListsMatchOracle pins them against the gh
 // 2.107.0 oracle.
 var (
 	// cli/cli v2.107.0 api/query_builder.go PullRequestFields (pr view, pr list).

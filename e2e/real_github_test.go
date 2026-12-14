@@ -2087,11 +2087,26 @@ func TestRealGitHubE2E(t *testing.T) {
 		}
 	})
 
-	// Step 13: gw does not route `gh api` through the gateway; it hands the
-	// command to native gh unchanged (here the stub, which records it).
+	// Step 13: gw gh does not serve `gh api`: it refuses it with exit
+	// status 1 and never runs native gh (the stub first on PATH).
 	apiRes := runGW(t, wsDir, nil, "gh", "api", "repos/"+repoSlug)
-	if apiRes.code != nativeGHStubExit || apiRes.out != "" || !containsExactLine(apiRes.err, "native gh stub: api repos/"+repoSlug) {
-		t.Fatalf("step gh-api: gw gh api did not hand off to native gh unchanged (exit %d)\nstdout:\n%s\nstderr:\n%s", apiRes.code, apiRes.out, apiRes.err)
+	wantAPI := "gw gh: gh api is not supported through the gateway; \"gw gh --help\" lists the commands gw gh serves\n"
+	if apiRes.code != 1 || apiRes.out != "" || apiRes.err != wantAPI {
+		t.Fatalf("step gh-api: gw gh api was not refused (exit %d)\nstdout:\n%s\nstderr:\n%s", apiRes.code, apiRes.out, apiRes.err)
+	}
+
+	// Step 13a: --jq and --template, rendered by gw gh itself.
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"gh", "pr", "view", prNum, "-R", repoSlug, "--json", "number,state", "--jq", `"\(.number) \(.state)"`}, prNum + " OPEN\n"},
+		{[]string{"gh", "pr", "list", "-R", repoSlug, "--json", "number", "--template", `{{range .}}{{if eq (printf "%v" .number) "` + prNum + `"}}found{{end}}{{end}}`}, "found"},
+	} {
+		res := runGW(t, wsDir, nil, tc.args...)
+		if res.code != 0 || res.out != tc.want || res.err != "" {
+			t.Fatalf("step gh-format: gw %v: exit %d\nstdout: %q (want %q)\nstderr:\n%s", tc.args, res.code, res.out, tc.want, res.err)
+		}
 	}
 
 	// Step 13b: Writes through gw gh and gw git, checked with GitHub's REST

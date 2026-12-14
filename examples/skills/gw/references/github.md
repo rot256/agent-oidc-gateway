@@ -179,17 +179,24 @@ files. Pushing new LFS objects is not possible; ask the human.
 
 Only the commands below go through the gateway. Give `-R OWNER/REPO` (or run
 inside a clone with a github.com remote) and the PR, issue or run number; for
-`gw gh project`, give `--owner <login>` and the project number. Anything else,
-including `--web`, `--jq` and `--template` (except on `project` commands),
-interactive prompts and other flags, runs native `gh` with your own credentials
-(normally none). Always pass `--title` and `--body` (or `--body-file`) where
-listed.
+`gw gh project`, give `--owner <login>` and the project number. Every command
+with `--json` also takes `--jq` and `--template`, as in `gh`. Anything else
+(other commands such as `gh api`, `--web`, interactive prompts, other flags)
+fails with exit status 1 and a message saying what is not supported
+through the gateway and what to use instead; `gw gh` never runs native `gh`. Always pass
+`--title` and `--body` (or `--body-file`) where listed, and select pull
+requests and issues by number.
+
+```sh
+gw gh pr list -R OWNER/REPO --json number,title --jq '.[] | "\(.number)\t\(.title)"'
+gw gh run list -R OWNER/REPO --json databaseId,conclusion --template '{{range .}}{{.databaseId}} {{.conclusion}}{{"\n"}}{{end}}'
+```
 
 | Command | Flags | Permission |
 | --- | --- | --- |
 | `gw gh pr create` (alias `new`) | `--title`, `--body`, `--body-file`, `--base`, `--head` (same owner; default current branch), `--draft`, `--project <title>` | pull-requests:write (+ projects:write per project) |
-| `gw gh pr list` (alias `ls`) | `--state open\|closed\|merged\|all`, `--base`, `--head`, `--author`, `--assignee`, `--label`, `--draft`, `--search` (plain words), `--limit` (1-100), `--json` | pull-requests:read |
-| `gw gh pr view <number>` | `--comments`, `--json` | pull-requests:read |
+| `gw gh pr list` (alias `ls`) | `--state open\|closed\|merged\|all`, `--base`, `--head`, `--author`, `--assignee`, `--label`, `--draft`, `--search` (plain words), `--limit` (1-100), `--json`, `--jq`, `--template` | pull-requests:read |
+| `gw gh pr view <number>` | `--comments`, `--json`, `--jq`, `--template` | pull-requests:read |
 | `gw gh pr checks <number>` | | pull-requests:read |
 | `gw gh pr diff <number>` | `--name-only`, `--color always\|never\|auto`, `--allow-escape-sequences` | pull-requests:read |
 | `gw gh pr edit <number>` | `--title`, `--body`, `--body-file`, `--add-project <title>`, `--remove-project <title>` | pull-requests:write (+ projects:write per project) |
@@ -199,22 +206,22 @@ listed.
 | `gw gh pr comment <number>` | `--body`, `--body-file` | pull-requests:write |
 | `gw gh pr review <number>` | `--approve`, `--comment`, `--request-changes`, `--body`, `--body-file` | pull-requests:write |
 | `gw gh pr merge <number>` | `--merge`, `--squash`, `--rebase`, `--match-head-commit <sha>` | pull-requests:write + contents:write on the base |
-| `gw gh issue list` (alias `ls`) | `--state open\|closed\|all`, `--author`, `--assignee`, `--label`, `--milestone`, `--mention`, `--search`, `--limit` (1-100), `--json` | issues:read |
-| `gw gh issue view <number>` | `--comments`, `--json` | issues:read |
+| `gw gh issue list` (alias `ls`) | `--state open\|closed\|all`, `--author`, `--assignee`, `--label`, `--milestone`, `--mention`, `--search`, `--limit` (1-100), `--json`, `--jq`, `--template` | issues:read |
+| `gw gh issue view <number>` | `--comments`, `--json`, `--jq`, `--template` | issues:read |
 | `gw gh issue create` (alias `new`) | `--title`, `--body`, `--body-file`, `--label`, `--project <title>` | issues:write (+ projects:write per project) |
 | `gw gh issue edit <number>` | `--add-project <title>`, `--remove-project <title>` (no other flag) | issues:write + projects:write per project |
 | `gw gh issue comment <number>` | `--body`, `--body-file` | issues:write |
 | `gw gh issue close <number>` | `--reason completed\|"not planned"` | issues:write |
 | `gw gh issue reopen <number>` | | issues:write |
-| `gw gh run list` (alias `ls`) | `--branch`, `--commit`, `--created`, `--event`, `--status`, `--user`, `--workflow`, `--limit` (1-100), `--json` | actions:read |
-| `gw gh run view <run_id>` | `--job <job_id>`, `--attempt`, `--verbose`, `--exit-status`, `--log`, `--log-failed`, `--json` | actions:read |
+| `gw gh run list` (alias `ls`) | `--branch`, `--commit`, `--created`, `--event`, `--status`, `--user`, `--workflow`, `--limit` (1-100), `--json`, `--jq`, `--template` | actions:read |
+| `gw gh run view <run_id>` | `--job <job_id>`, `--attempt`, `--verbose`, `--exit-status`, `--log`, `--log-failed`, `--json`, `--jq`, `--template` | actions:read |
 | `gw gh run rerun <run_id>` | `--failed` | actions:write |
 | `gw gh run watch <run_id>` | `--exit-status`, `--interval <seconds>` | actions:read |
-| `gw gh repo view [<OWNER/REPO>]` | `--branch`, `--json` | contents:read |
-| `gw gh project list` (alias `ls`) | `--owner <login>` (required), `--closed`, `--limit` (1-1000), `--web` (native), `--format json`, `--jq`, `--template` | lists only projects you hold projects:read for |
-| `gw gh project view <number>` | `--owner <login>`, `--web` (native), `--format json`, `--jq`, `--template` | projects:read |
+| `gw gh repo view [<OWNER/REPO>]` | `--branch`, `--json`, `--jq`, `--template` | contents:read |
+| `gw gh project list` (alias `ls`) | `--owner <login>` (required), `--closed`, `--limit` (1-1000), `--format json`, `--jq`, `--template` | lists only projects you hold projects:read for |
+| `gw gh project view <number>` | `--owner <login>`, `--format json`, `--jq`, `--template` | projects:read |
 | `gw gh project field-list <number>` | `--owner <login>`, `--limit` (1-1000), `--format json`, `--jq`, `--template` | projects:read |
-| `gw gh project item-list <number>` | `--owner <login>`, `--limit` (1-1000), `--field <name>`, `--field-id <id>`, `--query` (native), `--format json`, `--jq`, `--template` | projects:read |
+| `gw gh project item-list <number>` | `--owner <login>`, `--limit` (1-1000), `--field <name>`, `--field-id <id>`, `--format json`, `--jq`, `--template` | projects:read |
 | `gw gh project item-add <number>` | `--owner <login>`, `--url https://github.com/OWNER/REPO/issues/N` (or `/pull/N`), `--format json`, `--jq`, `--template` | projects:write + issues:read or pull-requests:read on the item's repo |
 | `gw gh project item-create <number>` | `--owner <login>`, `--title`, `--body`, `--format json`, `--jq`, `--template` | projects:write |
 | `gw gh project item-edit [<number>]` | `--id`, `--project-id`, `--field-id`, `--text`, `--number`, `--date`, `--single-select-option-id`, `--iteration-id`, `--clear`; or `--owner`, `--url`, `--field`, `--value`; drafts: `--title`, `--body`; `--format json`, `--jq`, `--template` | projects:write (by `--url`: also read of the item) |
