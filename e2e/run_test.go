@@ -163,7 +163,7 @@ func TestIntegrationRunForwarding(t *testing.T) {
 	}
 	must([]string{
 		envRef, "ALIAS=" + ref + "/", "CF=gwref:cloudflare/dns@example.com",
-		"GW_RUN_TEST_CHILD=reference", "GW_CF_PATH=/zones/" + f.cf.ZoneID("example.com") + "/dns_records",
+		"GW_RUN_TEST_CHILD=reference", "GW_RUN_TEST_ORIGIN=" + f.gateway.agentOrigin, "GW_CF_PATH=/zones/" + f.cf.ZoneID("example.com") + "/dns_records",
 	}, "run", executable, childTest)
 	if issuedBearers() != 2 || deletes.Load() != 0 || f.calls.Load() != 1 {
 		t.Fatalf("expected two exact audiences issued and one forwarded request, got %d issued, %d deletions, %d upstream calls",
@@ -244,7 +244,7 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 	}
 	// Forwarding via GW_TOKEN (e.g. for a separate program or shell pipeline)
 	// uses gw run directly with zero credentials written to disk.
-	consumer := run([]string{"GW_TOKEN=" + ref, "GW_RUN_TEST_CHILD=gw_token"},
+	consumer := run([]string{"GW_TOKEN=" + ref, "GW_RUN_TEST_CHILD=gw_token", "GW_RUN_TEST_ORIGIN=" + f.gateway.agentOrigin},
 		"run", "/bin/sh", "-c", `exec "$@"`, "sh", executable, childTest)
 	if consumer.code != 0 || f.calls.Load() != 3 || issuedBearers() != startIssued || deletes.Load() != 0 {
 		t.Fatalf("GW_TOKEN forwarding via gw run failed: exit %d (calls=%d, issued=%d, deletes=%d)",
@@ -276,6 +276,10 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 
 }
 
+// TestRunForwardConsumer is the process gw run starts in
+// TestIntegrationRunForwarding. It runs under the package's isolation guard
+// like any test, so it learns the gateway origin from GW_RUN_TEST_ORIGIN,
+// which the guard leaves alone, rather than from GW_ORIGIN.
 func TestRunForwardConsumer(t *testing.T) {
 	mode := os.Getenv("GW_RUN_TEST_CHILD")
 	if mode == "" {
@@ -302,7 +306,7 @@ func checkRunForwardRequest(t *testing.T, name, path, body string) {
 	t.Helper()
 	token, base, ca := os.Getenv(name), os.Getenv(name+"_GW_URL"), os.Getenv(name+"_GW_CA_FILE")
 	if !strings.HasPrefix(token, bearer.ForwardPrefix) || len(token) != bearer.ForwardLength || !filepath.IsAbs(ca) ||
-		!strings.HasPrefix(base, os.Getenv("GW_ORIGIN")+"/fwd/https/") {
+		!strings.HasPrefix(base, os.Getenv("GW_RUN_TEST_ORIGIN")+"/fwd/https/") {
 		t.Fatalf("missing or invalid forwarding wiring for %s", name)
 	}
 	// The consuming client opts in to the supplied CA file.
