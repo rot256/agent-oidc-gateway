@@ -17,7 +17,6 @@ import (
 	"github.com/vektah/gqlparser/v2/formatter"
 	"github.com/vektah/gqlparser/v2/parser"
 	"github.com/vektah/gqlparser/v2/validator"
-	_ "github.com/vektah/gqlparser/v2/validator/rules"
 )
 
 var (
@@ -156,7 +155,7 @@ func PlanGraphQL(request Request) (*GraphQL, error) {
 		}
 	}
 	repo.Arguments = append(repo.Arguments, &ast.Argument{Name: "followRenames", Value: &ast.Value{Kind: ast.BooleanValue, Raw: "false"}})
-	if errs := validator.Validate(schema, doc); len(errs) != 0 {
+	if errs := validator.ValidateWithRules(schema, doc, nil); len(errs) != 0 {
 		return nil, ErrInvalid
 	}
 	vars, err := validator.VariableValues(schema, op, request.Variables)

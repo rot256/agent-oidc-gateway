@@ -61,7 +61,7 @@ func (p *GraphQL) Scoped() (*ScopedRead, error) {
 	if err != nil || len(doc.Operations) != 1 || len(doc.Operations[0].SelectionSet) != 1 {
 		return nil, ErrInvalid
 	}
-	if errs := validator.Validate(schema, doc); len(errs) != 0 {
+	if errs := validator.ValidateWithRules(schema, doc, nil); len(errs) != 0 {
 		return nil, ErrInvalid
 	}
 	op := doc.Operations[0]
@@ -89,7 +89,7 @@ func (p *GraphQL) Scoped() (*ScopedRead, error) {
 		return !used[def.Variable]
 	})
 	op.VariableDefinitions = append(op.VariableDefinitions, &ast.VariableDefinition{Variable: rootNodeVar, Type: ast.NonNullNamedType("ID", nil)})
-	if errs := validator.Validate(schema, doc); len(errs) != 0 {
+	if errs := validator.ValidateWithRules(schema, doc, nil); len(errs) != 0 {
 		return nil, ErrUnmapped
 	}
 	var query bytes.Buffer

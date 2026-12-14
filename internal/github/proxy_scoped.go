@@ -283,7 +283,7 @@ func scopedGrantRefusal(w http.ResponseWriter, err error, pair grants.Pair) int 
 	var repoProblem *credservice.RepositoryError
 	switch {
 	case errors.Is(err, credservice.ErrLocked):
-		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.Locked, "The gateway is locked.")
+		return proxyGrantRefusal(w, err)
 	case errors.As(err, &repoProblem):
 		return proxyRefusal(w, http.StatusForbidden, errcode.RepositoryIdentityChanged, "The GitHub repository could not be verified.")
 	case errors.As(err, &missing):

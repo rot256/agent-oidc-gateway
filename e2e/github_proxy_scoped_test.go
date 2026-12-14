@@ -227,7 +227,7 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 	t.Cleanup(fake.Close)
 	fixture := newProxyGateway(t, fake, false)
 	env := append(runTestEnv(home, fixture.gateway), "PATH="+native+":/usr/bin:/bin", "TMPDIR="+root, "HTTPS_PROXY=http://127.0.0.1:1")
-	if got := runCommand(t, work, append(env, "GW_CLIENT_TOKEN="+enrolled.Token), gw, "init", "--name", "scoped-github"); got.code != 0 {
+	if got := runCommand(t, work, append(env, "GW_CLIENT_TOKEN="+enrolled.Token), gw, "init"); got.code != 0 {
 		t.Fatalf("enrollment failed: %s", got.err)
 	}
 	getenv := make(map[string]string, len(env))
