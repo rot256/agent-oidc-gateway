@@ -22,6 +22,8 @@ var (
 	CutoffActive              = define("cutoff_active")
 	EnrollmentExpired         = define("enrollment_expired")
 	GithubNotConfigured       = define("github_not_configured")
+	GithubProxyHost           = define("github_proxy_host")
+	GithubProxyOperation      = define("github_proxy_operation")
 	GrantExpiring             = define("grant_expiring")
 	GrantMissing              = define("grant_missing")
 	GrantNotFound             = define("grant_not_found")
