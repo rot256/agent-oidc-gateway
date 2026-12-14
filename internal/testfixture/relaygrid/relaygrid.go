@@ -145,7 +145,9 @@ type Case struct {
 	// FailWindowOn selects the output stream that triggers EarlyWriteFail.
 	FailWindowOn Event
 	// IgnoreStdin simulates a command that never reads the agent's input.
-	IgnoreStdin   bool
+	IgnoreStdin bool
+	// StartEvents, if set, gates the script after the handshake and input.
+	StartEvents   <-chan struct{}
 	ExitStatus    uint32
 	ForwardSignal bool
 }
@@ -479,6 +481,9 @@ func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig, obs *Observed) {
 		}
 	} else {
 		go func() { _, _ = io.Copy(io.Discard, ch) }()
+	}
+	if c.StartEvents != nil {
+		<-c.StartEvents
 	}
 	armWriteFailure := sync.OnceFunc(func() {
 		if c.End != WriteFail {
