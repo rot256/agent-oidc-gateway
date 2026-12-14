@@ -6537,7 +6537,7 @@ func TestGHPRCreateHelpDocumentsBaseBranchPolicy(t *testing.T) {
 		{"gh", "help", "pr", "create"},
 	} {
 		var out, errOut bytes.Buffer
-		code := run(t.Context(), argv, "", func(string) string { return "" }, &out, &errOut, time.Now)
+		code := run(t.Context(), argv, t.TempDir(), func(string) string { return "" }, &out, &errOut, time.Now)
 		if code != exitOK || errOut.Len() != 0 {
 			t.Fatalf("gw %v: code=%d err=%q", argv, code, errOut.String())
 		}

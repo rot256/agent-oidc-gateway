@@ -1827,7 +1827,7 @@ func serveUpstreamBareGit(ctx context.Context, gitBin, barePath, wantRepoArg str
 
 func TestGitHelpDocumentsDashCDiscoveryAndGWInvalidRemotes(t *testing.T) {
 	var out, errOut bytes.Buffer
-	code := run(t.Context(), []string{"help", "git"}, "", func(string) string { return "" }, &out, &errOut, time.Now)
+	code := run(t.Context(), []string{"help", "git"}, t.TempDir(), func(string) string { return "" }, &out, &errOut, time.Now)
 	if code != exitOK || errOut.Len() != 0 {
 		t.Fatalf("gw help git: code=%d err=%q", code, errOut.String())
 	}

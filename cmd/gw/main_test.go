@@ -43,7 +43,7 @@ func TestOfflineHelpVersionAndUsage(t *testing.T) {
 	}
 	for _, argv := range offlineOK {
 		var out, errOut bytes.Buffer
-		code := run(context.Background(), argv, "", emptyEnv, &out, &errOut, time.Now)
+		code := run(context.Background(), argv, t.TempDir(), emptyEnv, &out, &errOut, time.Now)
 		if code != exitOK {
 			t.Fatalf("gw %v: exit=%d, want 0 (stderr=%q)", argv, code, errOut.String())
 		}
@@ -74,7 +74,7 @@ func TestOfflineHelpVersionAndUsage(t *testing.T) {
 	}
 	for _, argv := range usageCases {
 		var out, errOut bytes.Buffer
-		code := run(context.Background(), argv, "", emptyEnv, &out, &errOut, time.Now)
+		code := run(context.Background(), argv, t.TempDir(), emptyEnv, &out, &errOut, time.Now)
 		if code != exitUsage {
 			t.Fatalf("gw %v: exit=%d, want 2 (stdout=%q stderr=%q)", argv, code, out.String(), errOut.String())
 		}
@@ -92,7 +92,7 @@ func TestOfflineHelpVersionAndUsage(t *testing.T) {
 	// Agents never choose a name: gw init has no --name flag.
 	for _, args := range [][]string{{"init", "--name=api"}, {"init", "--name", "api"}} {
 		var out, errOut bytes.Buffer
-		if code := run(context.Background(), args, "", emptyEnv, &out, &errOut, time.Now); code != exitUsage {
+		if code := run(context.Background(), args, t.TempDir(), emptyEnv, &out, &errOut, time.Now); code != exitUsage {
 			t.Fatalf("gw %v: exit=%d, want %d", args, code, exitUsage)
 		}
 	}
