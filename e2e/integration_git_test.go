@@ -38,6 +38,9 @@ type integrationUpstreamGit struct {
 	// holdExec, when set, leaves each git exec request unanswered, as a
 	// server still starting the command would; held receives a value too.
 	holdExec atomic.Bool
+	// closeAtOnce, when set, closes the connection as soon as the session
+	// ends, unlike OpenSSH and GitHub (serve).
+	closeAtOnce atomic.Bool
 }
 
 func startIntegrationUpstreamGit(t *testing.T, owner, repo string) *integrationUpstreamGit {
@@ -134,6 +137,15 @@ func (g *integrationUpstreamGit) serve(ctx context.Context, raw net.Conn, cfg *s
 			return
 		}
 		g.serveChannel(ctx, ch, chReqs, wantRepoArg)
+		if !g.closeAtOnce.Load() {
+			// Keep the connection until the client disconnects, as
+			// OpenSSH does (serverloop.c, server_loop2 runs until the
+			// client closes the connection) and GitHub does: its trace
+			// shows the exit status, EOF and close, then the client's
+			// close and disconnect (git-lfs#5893). The gateway confirms
+			// the exit status with a keepalive on this connection.
+			_ = conn.Wait()
+		}
 		return
 	}
 }
