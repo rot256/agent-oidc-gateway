@@ -452,47 +452,67 @@ case "$MODE:$sub:$*" in
 esac
 `)
 
+	const probeHeadSHA = "0123456789abcdef0123456789abcdef01234567"
 	probePR := ghListedItem{Number: 42, Title: "probe title", URL: "https://github.com/o/r/pull/42"}
 	for _, kind := range []realGitHubTokenKind{tokenKindClassicBroad, tokenKindClassicNoProject, tokenKindFineGrained} {
 		t.Run(string(kind), func(t *testing.T) {
 			env := []string{"PATH=" + os.Getenv("PATH"), "MODE=" + string(kind)}
 			oracle := ghReadOracle{gwBin: gwBin, gwEnv: env, ghOracleBin: ghBin, ghEnv: env}
-			checkTokenPRViewAndChecks(t, kind, oracle, ws, "o/r", "42", realGitHubProbeBranch, probePR)
+			checkTokenPRViewAndChecks(t, kind, oracle, ws, "o/r", "42", realGitHubProbeBranch, probeHeadSHA, probePR)
 		})
 	}
 
-	// Finding G, prview-r2 #5, and r3 #7 negative tests for checkNativeChecksDenied:
+	// Finding G, prview-r2 #5, r3 #7, and r4 #4 negative tests for checkNativeChecksDenied:
+	viewSpec := nativeChecksDenialSpec{kind: nativeChecksDenialPRView, repoSlug: "o/r", headSHA: probeHeadSHA}
+	checksSpec := nativeChecksDenialSpec{kind: nativeChecksDenialPRChecks, repoSlug: "o/r", headSHA: probeHeadSHA}
+	listSpec := nativeChecksDenialSpec{kind: nativeChecksDenialPRList, repoSlug: "o/r", headSHA: probeHeadSHA}
 	for _, tc := range []struct {
-		name      string
-		res       commandResult
-		allowREST bool
+		name string
+		spec nativeChecksDenialSpec
+		res  commandResult
 	}{
-		{"unknown-field-statusCheckRollup", commandResult{code: 1, err: "Unknown JSON field: \"statusCheckRollup\"\n"}, false},
-		{"pat-denial-wrong-field", commandResult{code: 1, err: "GraphQL: Resource not accessible by personal access token (repository.issues)\n"}, false},
-		{"r3-counterexample-warning-403-checkSuites", commandResult{code: 1, err: "warning: 403 FORBIDDEN checkSuites\n"}, true},
-		{"r3-counterexample-other-statusCheckRollup", commandResult{code: 1, err: "GraphQL: Resource not accessible by personal access token (other.statusCheckRollup)\n"}, true},
-		{"wrong-command-list-path-in-pr-view", commandResult{code: 1, err: "GraphQL: Resource not accessible by personal access token (repository.pullRequests.nodes.0.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n"}, false},
-		{"rest-check-runs-disallowed-for-pr-view", commandResult{code: 1, err: "HTTP 403: Resource not accessible by personal access token (https://api.github.com/repos/o/r/commits/0123456789abcdef0123456789abcdef01234567/check-runs)\n"}, false},
-		{"extra-unrelated-warning-line", commandResult{code: 1, err: "warning: unrelated failure\nGraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n"}, false},
-		{"non-empty-stdout", commandResult{code: 1, out: "{}\n", err: "GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n"}, false},
-		{"network-error", commandResult{code: 1, err: "dial tcp: lookup api.github.com: no such host\n"}, false},
-		{"exit-0", commandResult{code: 0}, false},
+		{"unknown-field-statusCheckRollup", viewSpec, commandResult{code: 1, err: "Unknown JSON field: \"statusCheckRollup\"\n"}},
+		{"pat-denial-wrong-field", viewSpec, commandResult{code: 1, err: "GraphQL: Resource not accessible by personal access token (repository.issues)\n"}},
+		{"r3-counterexample-warning-403-checkSuites", checksSpec, commandResult{code: 1, err: "warning: 403 FORBIDDEN checkSuites\n"}},
+		{"r3-counterexample-other-statusCheckRollup", checksSpec, commandResult{code: 1, err: "GraphQL: Resource not accessible by personal access token (other.statusCheckRollup)\n"}},
+		{"wrong-command-list-path-in-pr-view", viewSpec, commandResult{code: 1, err: "GraphQL: Resource not accessible by personal access token (repository.pullRequests.nodes.0.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n"}},
+		{"rest-check-runs-disallowed-for-pr-view", viewSpec, commandResult{code: 1, err: "HTTP 403: Resource not accessible by personal access token (https://api.github.com/repos/o/r/commits/" + probeHeadSHA + "/check-runs)\n"}},
+		{"r4-rest-check-runs-wrong-repo", checksSpec, commandResult{code: 1, err: "HTTP 403: Resource not accessible by personal access token (https://api.github.com/repos/other/repo/commits/" + probeHeadSHA + "/check-runs)\n"}},
+		{"r4-rest-check-runs-wrong-sha", checksSpec, commandResult{code: 1, err: "HTTP 403: Resource not accessible by personal access token (https://api.github.com/repos/o/r/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-runs)\n"}},
+		{"r4-mixed-rest-and-graphql", checksSpec, commandResult{code: 1, err: "GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup)\nHTTP 403: Resource not accessible by personal access token (https://api.github.com/repos/o/r/commits/" + probeHeadSHA + "/check-runs)\n"}},
+		{"r4-repeated-pr-view-clause", viewSpec, commandResult{code: 1, err: "GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup), Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n"}},
+		{"r4-repeated-pr-list-index-0", listSpec, commandResult{code: 1, err: "GraphQL: Resource not accessible by personal access token (repository.pullRequests.nodes.0.statusCheckRollup.nodes.0.commit.statusCheckRollup), Resource not accessible by personal access token (repository.pullRequests.nodes.0.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n"}},
+		{"r4-nonconsecutive-pr-list-index", listSpec, commandResult{code: 1, err: "GraphQL: Resource not accessible by personal access token (repository.pullRequests.nodes.1.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n"}},
+		{"r4-extra-leading-blank-line", viewSpec, commandResult{code: 1, err: "\nGraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n"}},
+		{"r4-extra-trailing-blank-line", viewSpec, commandResult{code: 1, err: "GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n\n"}},
+		{"r4-leading-space", viewSpec, commandResult{code: 1, err: " GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n"}},
+		{"r4-missing-trailing-newline", viewSpec, commandResult{code: 1, err: "GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup)"}},
+		{"extra-unrelated-warning-line", viewSpec, commandResult{code: 1, err: "warning: unrelated failure\nGraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n"}},
+		{"non-empty-stdout", viewSpec, commandResult{code: 1, out: "{}\n", err: "GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n"}},
+		{"network-error", viewSpec, commandResult{code: 1, err: "dial tcp: lookup api.github.com: no such host\n"}},
+		{"exit-0", viewSpec, commandResult{code: 0}},
 	} {
-		if err := checkNativeChecksDenied(tc.res, reNativePRViewChecksPath, tc.allowREST); err == nil {
+		if err := checkNativeChecksDenied(tc.res, tc.spec); err == nil {
 			t.Errorf("checkNativeChecksDenied(%s) unexpectedly accepted", tc.name)
 		}
 	}
-	if err := checkNativeChecksDenied(commandResult{code: 1, err: "HTTP 403: Resource not accessible by personal access token (https://api.github.com/repos/o/r/commits/0123456789abcdef0123456789abcdef01234567/check-runs)\n"}, reNativePRViewChecksPath, true); err != nil {
-		t.Errorf("checkNativeChecksDenied rejected valid REST check-runs 403 when allowREST=true: %v", err)
+	if err := checkNativeChecksDenied(commandResult{code: 1, err: "HTTP 403: Resource not accessible by personal access token (https://api.github.com/repos/o/r/commits/" + probeHeadSHA + "/check-runs)\n"}, checksSpec); err != nil {
+		t.Errorf("checkNativeChecksDenied rejected valid exact REST check-runs 403: %v", err)
 	}
 
-	// Finding G, prview-r2 #5, and r3 #7 negative tests for checkNativeOrgDenied:
+	// Finding G, prview-r2 #5, r3 #7, and r4 #4 negative tests for checkNativeOrgDenied:
 	for _, tc := range []struct {
 		name string
 		res  commandResult
 	}{
 		{"mentions-read-org-without-scope-error", commandResult{code: 1, err: "usage: pass read:org to gh auth refresh\n"}},
 		{"r3-counterexample-wrong-field", commandResult{code: 1, err: "INSUFFICIENT_SCOPES 'read:org' wrong field\n"}},
+		{"r4-contradictory-already-has-read-org", commandResult{code: 1, err: "GraphQL: Your token has not been granted the required scopes to execute this query. The 'slug' field requires one of the following scopes: ['read:org', 'read:discussion'], but your token has only been granted the: ['read:org', 'repo'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens.\n"}},
+		{"r4-unexpected-granted-scope", commandResult{code: 1, err: "GraphQL: Your token has not been granted the required scopes to execute this query. The 'slug' field requires one of the following scopes: ['read:org', 'read:discussion'], but your token has only been granted the: ['repo', 'workflow', 'gist'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens.\n"}},
+		{"r4-duplicate-slug-clause", commandResult{code: 1, err: "GraphQL: Your token has not been granted the required scopes to execute this query. The 'slug' field requires one of the following scopes: ['read:org', 'read:discussion'], but your token has only been granted the: ['repo', 'workflow'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens., Your token has not been granted the required scopes to execute this query. The 'slug' field requires one of the following scopes: ['read:org', 'read:discussion'], but your token has only been granted the: ['repo', 'workflow'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens.\n"}},
+		{"r4-extra-blank-line", commandResult{code: 1, err: "\nGraphQL: Your token has not been granted the required scopes to execute this query. The 'slug' field requires one of the following scopes: ['read:org', 'read:discussion'], but your token has only been granted the: ['repo', 'workflow'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens.\n"}},
+		{"r4-leading-space", commandResult{code: 1, err: " GraphQL: Your token has not been granted the required scopes to execute this query. The 'slug' field requires one of the following scopes: ['read:org', 'read:discussion'], but your token has only been granted the: ['repo', 'workflow'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens.\n"}},
+		{"r4-missing-trailing-newline", commandResult{code: 1, err: "GraphQL: Your token has not been granted the required scopes to execute this query. The 'slug' field requires one of the following scopes: ['read:org', 'read:discussion'], but your token has only been granted the: ['repo', 'workflow'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens."}},
 		{"graphql-wrong-field-with-read-org", commandResult{code: 1, err: "GraphQL: Your token has not been granted the required scopes to execute this query. The 'organization' field requires one of the following scopes: ['read:org'], but your token has only been granted the: ['repo', 'workflow'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens.\n"}},
 		{"insufficient-scopes-wrong-scope", commandResult{code: 1, err: "GraphQL: Your token has not been granted the required scopes to execute this query. The 'id' field requires one of the following scopes: ['read:project'], but your token has only been granted the: ['repo', 'workflow'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens.\n"}},
 		{"extra-warning-line", commandResult{code: 1, err: "warning: extra\nGraphQL: Your token has not been granted the required scopes to execute this query. The 'slug' field requires one of the following scopes: ['read:org', 'read:discussion'], but your token has only been granted the: ['repo', 'workflow'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens.\n"}},
@@ -732,14 +752,112 @@ printf 'probe\tUNKNOWN STEP\t2026-12-11T12:00:00Z gw-canary-probe-42\n'
 //     incomplete pagination failure on 20 full pages (finding E);
 //   - wrong issue number pointing to unrelated PR is refused with 0 PATCHes;
 //   - 422 DELETE with surviving ref fails loudly.
+//
+// testBareGitRemote creates a real local bare Git repository under a temporary
+// directory (accessible via file://<root>/<owner>/<repo>.git) seeded with three
+// distinct commits so both Go and Python cleanup helpers execute real
+// `git push --force-with-lease` ref deletions in unit tests.
+type testBareGitRemote struct {
+	gitBaseURL string
+	bareDir    string
+	sha1       string
+	sha2       string
+	shaBad     string
+}
+
+func newTestBareGitRemote(t *testing.T, repoSlug string) *testBareGitRemote {
+	t.Helper()
+	root := t.TempDir()
+	owner, repo, ok := strings.Cut(repoSlug, "/")
+	if !ok {
+		t.Fatalf("invalid repoSlug %q", repoSlug)
+	}
+	bareDir := filepath.Join(root, owner, repo+".git")
+	if err := os.MkdirAll(filepath.Dir(bareDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"),
+			"HOME=" + root,
+			"LC_ALL=C",
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_AUTHOR_NAME=test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit(root, "init", "--bare", "-q", bareDir)
+	seedDir := filepath.Join(root, "seed")
+	if err := os.Mkdir(seedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGit(seedDir, "init", "-q")
+	commit := func(name, content string) string {
+		if err := os.WriteFile(filepath.Join(seedDir, "f"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit(seedDir, "add", "f")
+		runGit(seedDir, "commit", "-q", "-m", name)
+		return runGit(seedDir, "rev-parse", "HEAD")
+	}
+	sha1 := commit("c1", "one\n")
+	sha2 := commit("c2", "two\n")
+	shaBad := commit("c3", "three\n")
+	runGit(seedDir, "push", "-q", bareDir, sha1+":refs/heads/seed1", sha2+":refs/heads/seed2", shaBad+":refs/heads/seed3")
+	for _, r := range []string{"refs/heads/seed1", "refs/heads/seed2", "refs/heads/seed3"} {
+		runGit(bareDir, "update-ref", "-d", r)
+	}
+	return &testBareGitRemote{
+		gitBaseURL: "file://" + root,
+		bareDir:    bareDir,
+		sha1:       sha1,
+		sha2:       sha2,
+		shaBad:     shaBad,
+	}
+}
+
+func (b *testBareGitRemote) setRef(t *testing.T, ref, sha string) {
+	t.Helper()
+	cmd := exec.Command("git", "--git-dir", b.bareDir, "update-ref", "refs/"+ref, sha)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("update-ref refs/%s -> %s: %v\n%s", ref, sha, err, out)
+	}
+}
+
+func (b *testBareGitRemote) refSHA(ref string) (string, bool) {
+	cmd := exec.Command("git", "--git-dir", b.bareDir, "rev-parse", "--verify", "--quiet", "refs/"+ref)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(string(out)), true
+}
+
+func (b *testBareGitRemote) setPreReceiveRejectOnce(t *testing.T, markerPath string) {
+	t.Helper()
+	hookPath := filepath.Join(b.bareDir, "hooks", "pre-receive")
+	script := fmt.Sprintf("#!/bin/sh\nif [ ! -f %q ]; then\n  touch %q\n  echo 'simulated transient push failure' >&2\n  exit 1\nfi\nexit 0\n", markerPath, markerPath)
+	if err := os.WriteFile(hookPath, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 	const (
 		token  = "ghp_exact_inventory_token"
 		repo   = "gw-test-user/GW-Canary"
 		author = "gw-test-user"
-		sha1   = "1111111111111111111111111111111111111111"
-		sha2   = "2222222222222222222222222222222222222222"
-		shaBad = "9999999999999999999999999999999999999999"
 	)
 
 	// Subtest 1 (r3 #9): Manifest reserves a new path exclusively via O_CREATE|O_EXCL.
@@ -756,7 +874,7 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 	if _, err := newCanaryCleanupManifest(mPath, "run-100a1", "https://api.github.com"); err == nil {
 		t.Fatal("newCanaryCleanupManifest allowed reopening path before first registration with same run_id")
 	}
-	m1.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: "heads/x", AbsentBeforeCreate: true, ExpectedSHAs: []string{sha1}})
+	m1.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: "heads/x", AbsentBeforeCreate: true, ExpectedSHAs: []string{"1111111111111111111111111111111111111111"}})
 	if _, err := newCanaryCleanupManifest(mPath, "run-100a1", "https://api.github.com"); err == nil {
 		t.Fatal("newCanaryCleanupManifest allowed reopening existing manifest with same run_id")
 	}
@@ -768,8 +886,9 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 		t.Fatalf("existing manifest entry was lost after rejected reopens: err=%v raw=%s", err, rawM1)
 	}
 
-	// Subtest 2: Coordinated Go & Python test for PR-503 holding linked refs,
-	// changed tip SHA skipped, unrelated ref + 101-issue stable pagination closed!
+	// Subtest 2: Coordinated Go & Python test backed by a real bare Git remote
+	// for PR-503 holding linked refs, changed tip SHA skipped, lease-checked
+	// delete of unrelatedRef, and 101-issue stable pagination!
 	runCoordinatedCase := func(t *testing.T, usePython bool) {
 		t.Helper()
 		const (
@@ -781,10 +900,17 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 			issueTitle   = "gw-canary write probe [run:700a1 token:fine-grained id:0123456789abcdef]"
 			issueMarker  = "gw-canary-owner: run=700a1 token=fine-grained id=0123456789abcdef"
 		)
+		bare := newTestBareGitRemote(t, repo)
+		bare.setRef(t, "heads/"+blockedHead, bare.sha1)
+		bare.setRef(t, "heads/"+blockedBase, bare.sha1)
+		bare.setRef(t, "heads/"+changedRef, bare.shaBad) // unexpected tip!
+		bare.setRef(t, unrelatedRef, bare.sha2)
+		bare.setRef(t, retiredRef, bare.sha1)
+
 		var (
 			mu           sync.Mutex
-			deletedRefs  []string
 			closedIssues []int
+			restDeletes  int
 			openIssues   = make([]map[string]any, 0, 101)
 		)
 		// 101 open issues: #1 and #101 match (reproduces Astra finding E's shifting-page bug!).
@@ -793,14 +919,6 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 			openIssues = append(openIssues, map[string]any{"number": i, "state": "open", "title": "noise", "body": "noise", "user": map[string]any{"login": author}})
 		}
 		openIssues = append(openIssues, map[string]any{"number": 101, "state": "open", "title": issueTitle, "body": issueMarker, "user": map[string]any{"login": author}})
-
-		refSHAs := map[string]string{
-			"heads/" + blockedHead: sha1,
-			"heads/" + blockedBase: sha1,
-			"heads/" + changedRef:  shaBad, // unexpected tip!
-			unrelatedRef:           sha2,
-			retiredRef:             sha1,
-		}
 
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "Bearer "+token {
@@ -817,23 +935,21 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 				http.Error(w, "service unavailable", http.StatusServiceUnavailable)
 			case r.Method == http.MethodGet && strings.HasPrefix(p, "/repos/"+repo+"/git/ref/"):
 				ref := strings.TrimPrefix(p, "/repos/"+repo+"/git/ref/")
-				sha, ok := refSHAs[ref]
+				sha, ok := bare.refSHA(ref)
 				if !ok {
 					http.NotFound(w, r)
 					return
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/" + ref, "object": map[string]any{"sha": sha}})
 			case r.Method == http.MethodDelete && strings.HasPrefix(p, "/repos/"+repo+"/git/refs/"):
-				ref := strings.TrimPrefix(p, "/repos/"+repo+"/git/refs/")
-				deletedRefs = append(deletedRefs, ref)
-				delete(refSHAs, ref)
-				w.WriteHeader(http.StatusNoContent)
+				// Must NEVER issue unconditional REST DELETE!
+				restDeletes++
+				http.Error(w, "unconditional REST DELETE forbidden", http.StatusTeapot)
 			case r.Method == http.MethodGet && p == "/repos/"+repo+"/issues":
 				page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 				if page <= 0 {
 					page = 1
 				}
-				// Dynamically slice ONLY currently open issues (simulating real GitHub shifting pages!).
 				var live []map[string]any
 				for _, is := range openIssues {
 					if is["state"] == "open" {
@@ -874,7 +990,7 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 		defer srv.Close()
 
 		mp := filepath.Join(t.TempDir(), "cleanup-coord.json")
-		m, err := newCanaryCleanupManifest(mp, "700a1", srv.URL)
+		m, err := newCanaryCleanupManifestWithGit(mp, "700a1", srv.URL, bare.gitBaseURL)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -884,11 +1000,11 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 			HeadRef: "heads/" + blockedHead, BaseRef: "heads/" + blockedBase,
 			TitlePrefix: issueTitle, Author: author,
 		})
-		m.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: "heads/" + blockedHead, PRID: "pr-1", AbsentBeforeCreate: true, ExpectedSHAs: []string{sha1}})
-		m.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: "heads/" + blockedBase, PRID: "pr-1", AbsentBeforeCreate: true, ExpectedSHAs: []string{sha1}})
-		m.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: "heads/" + changedRef, AbsentBeforeCreate: true, ExpectedSHAs: []string{sha1}})
-		m.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: unrelatedRef, AbsentBeforeCreate: true, ExpectedSHAs: []string{sha2}})
-		m.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: retiredRef, AbsentBeforeCreate: true, ExpectedSHAs: []string{sha1}, Retired: true})
+		m.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: "heads/" + blockedHead, PRID: "pr-1", AbsentBeforeCreate: true, ExpectedSHAs: []string{bare.sha1}})
+		m.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: "heads/" + blockedBase, PRID: "pr-1", AbsentBeforeCreate: true, ExpectedSHAs: []string{bare.sha1}})
+		m.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: "heads/" + changedRef, AbsentBeforeCreate: true, ExpectedSHAs: []string{bare.sha1}})
+		m.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: unrelatedRef, AbsentBeforeCreate: true, ExpectedSHAs: []string{bare.sha2}})
+		m.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: retiredRef, AbsentBeforeCreate: true, ExpectedSHAs: []string{bare.sha1}, Retired: true})
 		m.recordIssue(t, manifestIssueEntry{Repo: repo, TokenKind: tokenKindFineGrained, Title: issueTitle, BodyMarker: issueMarker, Author: author})
 
 		rawManifest, err := os.ReadFile(mp)
@@ -909,7 +1025,7 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 			}
 		} else {
 			cleaner := canaryCleaner{
-				api: srv.Client(), apiBaseURL: srv.URL, token: token,
+				api: srv.Client(), apiBaseURL: srv.URL, gitBaseURL: bare.gitBaseURL, token: token,
 				tokenKind: tokenKindFineGrained, repoSlug: repo, author: author, manifest: m,
 			}
 			_, errs := cleaner.cleanupInventory(t.Context())
@@ -918,17 +1034,20 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 			}
 		}
 
-		// Verify:
-		// 1. blockedHead, blockedBase, changedRef, and retiredRef were NOT deleted!
-		// 2. unrelatedRef WAS deleted!
-		// 3. BOTH issue #1 AND issue #101 WERE closed (no shifting-page miss)!
-		if !slices.Equal(deletedRefs, []string{unrelatedRef}) {
-			t.Fatalf("deletedRefs = %v, want ONLY [%s]", deletedRefs, unrelatedRef)
+		if restDeletes != 0 {
+			t.Fatalf("unexpected unconditional REST DELETE calls: %d", restDeletes)
+		}
+		if _, ok := bare.refSHA(unrelatedRef); ok {
+			t.Fatalf("unrelatedRef %s was not deleted via lease-checked push", unrelatedRef)
+		}
+		for _, kept := range []string{"heads/" + blockedHead, "heads/" + blockedBase, "heads/" + changedRef, retiredRef} {
+			if _, ok := bare.refSHA(kept); !ok {
+				t.Fatalf("ref %s was wrongly deleted", kept)
+			}
 		}
 		if !slices.Equal(closedIssues, []int{1, 101}) {
 			t.Fatalf("closedIssues = %v, want [1 101]", closedIssues)
 		}
-		// Verify retirement persisted to manifest for unrelatedRef and issue, while blocked refs stay unretired!
 		var persisted canaryCleanupManifestData
 		rawAfter, err := os.ReadFile(mp)
 		if err != nil {
@@ -953,7 +1072,101 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 	t.Run("go-inventory-cleanup", func(t *testing.T) { runCoordinatedCase(t, false) })
 	t.Run("python-inventory-cleanup", func(t *testing.T) { runCoordinatedCase(t, true) })
 
-	// Subtest 3: Incomplete pagination (20 full pages of 100 open issues) MUST fail loudly in BOTH Go and Python!
+	// Subtest 3 (r4 #1): TOCTOU replacement race between GET /git/ref and
+	// mutation MUST preserve the replacement tip in BOTH Go and Python, and
+	// missing git_base_url (lease delete impossible) MUST keep the ref pending.
+	runTOCTOUCase := func(t *testing.T, usePython bool) {
+		t.Helper()
+		const ref = "heads/agent/canary/write-run-705a1-fine-grained-0123456789abcdef-base"
+		bare := newTestBareGitRemote(t, repo)
+		bare.setRef(t, ref, bare.sha1)
+
+		var (
+			mu       sync.Mutex
+			advanced bool
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			if r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/git/ref/"+ref {
+				sha, ok := bare.refSHA(ref)
+				if !ok {
+					http.NotFound(w, r)
+					return
+				}
+				// On first GET, report sha1 and IMMEDIATELY replace remote tip with shaBad!
+				if !advanced {
+					advanced = true
+					bare.setRef(t, ref, bare.shaBad)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/" + ref, "object": map[string]any{"sha": sha}})
+				return
+			}
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusTeapot)
+		}))
+		defer srv.Close()
+
+		mp := filepath.Join(t.TempDir(), "toctou.json")
+		m, err := newCanaryCleanupManifestWithGit(mp, "705a1", srv.URL, bare.gitBaseURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: ref, AbsentBeforeCreate: true, ExpectedSHAs: []string{bare.sha1}})
+
+		if usePython {
+			cmd := exec.Command("python3", filepath.Join("..", "scripts", "cleanup-real-github-e2e.py"), "--manifest", mp)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GW_E2E_GITHUB_TOKEN=" + token}
+			if out, err := cmd.CombinedOutput(); err == nil {
+				t.Fatalf("python TOCTOU unexpectedly exited 0:\n%s", out)
+			}
+		} else {
+			c := canaryCleaner{api: srv.Client(), apiBaseURL: srv.URL, gitBaseURL: bare.gitBaseURL, token: token, tokenKind: tokenKindFineGrained, repoSlug: repo, author: author, manifest: m}
+			if _, errs := c.cleanupInventory(t.Context()); len(errs) == 0 {
+				t.Fatal("Go TOCTOU unexpectedly succeeded")
+			}
+		}
+
+		// Replacement ref MUST still exist at shaBad and manifest entry MUST stay unretired!
+		if gotSHA, ok := bare.refSHA(ref); !ok || gotSHA != bare.shaBad {
+			t.Fatalf("TOCTOU (python=%v): replacement ref = (%q, %v), want (%s, true)", usePython, gotSHA, ok, bare.shaBad)
+		}
+		raw, err := os.ReadFile(mp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var persisted canaryCleanupManifestData
+		if err := json.Unmarshal(raw, &persisted); err != nil {
+			t.Fatal(err)
+		}
+		if len(persisted.Refs) != 1 || persisted.Refs[0].Retired {
+			t.Fatalf("TOCTOU (python=%v): ref should stay unretired: %+v", usePython, persisted.Refs)
+		}
+
+		// Unavailable lease-checked delete (empty git_base_url) MUST keep ref pending without REST DELETE.
+		mpNoGit := filepath.Join(t.TempDir(), "nogit.json")
+		mNoGit, err := newCanaryCleanupManifestWithGit(mpNoGit, "705a2", srv.URL, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mNoGit.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: ref, AbsentBeforeCreate: true, ExpectedSHAs: []string{bare.shaBad}})
+		if usePython {
+			cmd := exec.Command("python3", filepath.Join("..", "scripts", "cleanup-real-github-e2e.py"), "--manifest", mpNoGit)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GW_E2E_GITHUB_TOKEN=" + token}
+			if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "keeping entry pending") {
+				t.Fatalf("python no-git = (err=%v, out=%s), want pending failure", err, out)
+			}
+		} else {
+			cNoGit := canaryCleaner{api: srv.Client(), apiBaseURL: srv.URL, token: token, tokenKind: tokenKindFineGrained, repoSlug: repo, author: author, manifest: mNoGit}
+			if _, errs := cNoGit.cleanupInventory(t.Context()); len(errs) == 0 || !strings.Contains(errs[0].Error(), "keeping entry pending") {
+				t.Fatalf("Go no-git errs = %v, want pending failure", errs)
+			}
+		}
+	}
+	t.Run("go-toctou-preserves-replacement-ref", func(t *testing.T) { runTOCTOUCase(t, false) })
+	t.Run("python-toctou-preserves-replacement-ref", func(t *testing.T) { runTOCTOUCase(t, true) })
+
+	// Subtest 4: Incomplete pagination (20 full pages of 100 open issues) MUST fail loudly in BOTH Go and Python!
 	pagSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/issues" {
@@ -985,53 +1198,25 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 		t.Fatalf("Python incomplete pagination = (err=%v, out=%s), want incomplete issue pagination failure", err, out)
 	}
 
-	// Subtest 4: 422 DELETE where ref still exists fails loudly; 422 followed by 404 succeeds and retires.
-	var (
-		refMu        sync.Mutex
-		refStillHere = true
-	)
-	ref422Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		refMu.Lock()
-		defer refMu.Unlock()
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/git/ref/heads/b":
-			if refStillHere {
-				_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/b", "object": map[string]any{"sha": sha1}})
-				return
-			}
-			http.NotFound(w, r)
-		case r.Method == http.MethodDelete && r.URL.Path == "/repos/"+repo+"/git/refs/heads/b":
-			w.WriteHeader(http.StatusUnprocessableEntity)
-		default:
-			http.Error(w, "unexpected", http.StatusTeapot)
-		}
-	}))
-	defer ref422Srv.Close()
-	c422 := canaryCleaner{api: ref422Srv.Client(), apiBaseURL: ref422Srv.URL, token: token, tokenKind: tokenKindFineGrained, repoSlug: repo, author: author}
-	refEntry := manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: "heads/b", AbsentBeforeCreate: true, ExpectedSHAs: []string{sha1}}
-	if _, err := c422.cleanupRefEntry(t.Context(), refEntry, nil); err == nil {
-		t.Fatal("cleanupRefEntry silently succeeded on 422 with surviving ref")
-	}
-	refMu.Lock()
-	refStillHere = false
-	refMu.Unlock()
-	if deleted, err := c422.cleanupRefEntry(t.Context(), refEntry, nil); err != nil || deleted {
-		t.Fatalf("cleanupRefEntry after absence = (%v, %v), want (false, nil)", deleted, err)
-	}
-
-	// Subtest 5 (r3 #2): Recorded PR returning HTTP 404 AND unrecorded PR with
-	// an ambiguous open PR on exact head (changed title) MUST keep BOTH linked
-	// head and base refs pending with zero DELETEs in BOTH Go and Python!
+	// Subtest 5 (r3 #2, r4 #2, r4 #5): Recorded PR 404, wrong base (numbered &
+	// unnumbered), changed title, missing/malformed PR number, pre-PATCH
+	// identity change, and post-PATCH identity mismatch MUST keep BOTH linked
+	// head and base refs pending in BOTH Go and Python!
 	runPRBlockCase := func(t *testing.T, usePython bool, mode string) {
 		t.Helper()
 		const (
 			headBr = "agent/canary/write-run-702a1-fine-grained-0123456789abcdef-head"
 			baseBr = "agent/canary/write-run-702a1-fine-grained-0123456789abcdef-base"
+			prefix = "gw-canary write probe [run:702a1 token:fine-grained id:0123456789abcdef]"
 		)
+		bare := newTestBareGitRemote(t, repo)
+		bare.setRef(t, "heads/"+headBr, bare.sha1)
+		bare.setRef(t, "heads/"+baseBr, bare.sha1)
+
 		var (
-			mu          sync.Mutex
-			deletedRefs []string
-			patchedPRs  []int
+			mu         sync.Mutex
+			patchedPRs int
+			prGetCount int
 		)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
@@ -1040,23 +1225,85 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 			switch {
 			case mode == "recorded-404" && r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/pulls/71":
 				http.NotFound(w, r)
+			case mode == "recorded-wrong-base" && r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/pulls/71":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"number": 71, "state": "open", "title": prefix,
+					"head": map[string]any{"ref": headBr},
+					"base": map[string]any{"ref": "main"},
+					"user": map[string]any{"login": author},
+				})
 			case mode == "ambiguous-title" && r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/pulls":
 				_ = json.NewEncoder(w).Encode([]map[string]any{{
-					"number": 88,
-					"state":  "open",
-					"title":  "renamed title that no longer matches prefix",
-					"head":   map[string]any{"ref": headBr},
-					"user":   map[string]any{"login": author},
+					"number": 88, "state": "open", "title": "renamed title that no longer matches prefix",
+					"head": map[string]any{"ref": headBr},
+					"base": map[string]any{"ref": baseBr},
+					"user": map[string]any{"login": author},
 				}})
+			case mode == "ambiguous-wrong-base" && r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/pulls":
+				_ = json.NewEncoder(w).Encode([]map[string]any{{
+					"number": 88, "state": "open", "title": prefix,
+					"head": map[string]any{"ref": headBr},
+					"base": map[string]any{"ref": "main"},
+					"user": map[string]any{"login": author},
+				}})
+			case mode == "missing-pr-number" && r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/pulls":
+				_ = json.NewEncoder(w).Encode([]map[string]any{{
+					"state": "open", "title": prefix,
+					"head": map[string]any{"ref": headBr},
+					"base": map[string]any{"ref": baseBr},
+					"user": map[string]any{"login": author},
+				}})
+			case mode == "pre-patch-recheck-mismatch" && r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/pulls":
+				_ = json.NewEncoder(w).Encode([]map[string]any{{
+					"number": 88, "state": "open", "title": prefix,
+					"head": map[string]any{"ref": headBr},
+					"base": map[string]any{"ref": baseBr},
+					"user": map[string]any{"login": author},
+				}})
+			case mode == "pre-patch-recheck-mismatch" && r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/pulls/88":
+				// Base retargeted to main between list and pre-PATCH recheck!
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"number": 88, "state": "open", "title": prefix,
+					"head": map[string]any{"ref": headBr},
+					"base": map[string]any{"ref": "main"},
+					"user": map[string]any{"login": author},
+				})
+			case mode == "post-patch-verify-mismatch" && r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/pulls":
+				_ = json.NewEncoder(w).Encode([]map[string]any{{
+					"number": 88, "state": "open", "title": prefix,
+					"head": map[string]any{"ref": headBr},
+					"base": map[string]any{"ref": baseBr},
+					"user": map[string]any{"login": author},
+				}})
+			case mode == "post-patch-verify-mismatch" && r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/pulls/88":
+				prGetCount++
+				if prGetCount == 1 {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"number": 88, "state": "open", "title": prefix,
+						"head": map[string]any{"ref": headBr},
+						"base": map[string]any{"ref": baseBr},
+						"user": map[string]any{"login": author},
+					})
+					return
+				}
+				// Post-PATCH verification sees wrong base!
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"number": 88, "state": "closed", "title": prefix,
+					"head": map[string]any{"ref": headBr},
+					"base": map[string]any{"ref": "main"},
+					"user": map[string]any{"login": author},
+				})
 			case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/repos/"+repo+"/pulls/"):
-				patchedPRs = append(patchedPRs, 1)
-				w.WriteHeader(http.StatusOK)
+				patchedPRs++
+				_ = json.NewEncoder(w).Encode(map[string]any{"number": 88, "state": "closed"})
 			case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/"+repo+"/git/ref/"):
 				ref := strings.TrimPrefix(r.URL.Path, "/repos/"+repo+"/git/ref/")
-				_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/" + ref, "object": map[string]any{"sha": sha1}})
-			case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/repos/"+repo+"/git/refs/"):
-				deletedRefs = append(deletedRefs, strings.TrimPrefix(r.URL.Path, "/repos/"+repo+"/git/refs/"))
-				w.WriteHeader(http.StatusNoContent)
+				sha, ok := bare.refSHA(ref)
+				if !ok {
+					http.NotFound(w, r)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/" + ref, "object": map[string]any{"sha": sha}})
 			default:
 				http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusTeapot)
 			}
@@ -1064,7 +1311,7 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 		defer srv.Close()
 
 		mp := filepath.Join(t.TempDir(), "pr-block.json")
-		m, err := newCanaryCleanupManifest(mp, "702a1", srv.URL)
+		m, err := newCanaryCleanupManifestWithGit(mp, "702a1", srv.URL, bare.gitBaseURL)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1072,15 +1319,14 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 			ID: "pr-blk", Repo: repo, TokenKind: tokenKindFineGrained,
 			HeadBranch: headBr, BaseBranch: baseBr,
 			HeadRef: "heads/" + headBr, BaseRef: "heads/" + baseBr,
-			TitlePrefix: "gw-canary write probe [run:702a1 token:fine-grained id:0123456789abcdef]",
-			Author:      author,
+			TitlePrefix: prefix, Author: author,
 		}
-		if mode == "recorded-404" {
+		if mode == "recorded-404" || mode == "recorded-wrong-base" {
 			prEntry.Number = 71
 		}
 		m.recordPR(t, prEntry)
-		m.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: "heads/" + headBr, PRID: "pr-blk", AbsentBeforeCreate: true, ExpectedSHAs: []string{sha1}})
-		m.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: "heads/" + baseBr, PRID: "pr-blk", AbsentBeforeCreate: true, ExpectedSHAs: []string{sha1}})
+		m.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: "heads/" + headBr, PRID: "pr-blk", AbsentBeforeCreate: true, ExpectedSHAs: []string{bare.sha1}})
+		m.recordRef(t, manifestRefEntry{Repo: repo, TokenKind: tokenKindFineGrained, Ref: "heads/" + baseBr, PRID: "pr-blk", AbsentBeforeCreate: true, ExpectedSHAs: []string{bare.sha1}})
 
 		if usePython {
 			cmd := exec.Command("python3", filepath.Join("..", "scripts", "cleanup-real-github-e2e.py"), "--manifest", mp)
@@ -1089,16 +1335,21 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 				t.Fatalf("python (%s) unexpectedly exited 0:\n%s", mode, out)
 			}
 		} else {
-			c := canaryCleaner{api: srv.Client(), apiBaseURL: srv.URL, token: token, tokenKind: tokenKindFineGrained, repoSlug: repo, author: author, manifest: m}
+			c := canaryCleaner{api: srv.Client(), apiBaseURL: srv.URL, gitBaseURL: bare.gitBaseURL, token: token, tokenKind: tokenKindFineGrained, repoSlug: repo, author: author, manifest: m}
 			if _, errs := c.cleanupInventory(t.Context()); len(errs) == 0 {
 				t.Fatalf("Go (%s) unexpectedly succeeded with 0 errors", mode)
 			}
 		}
 		mu.Lock()
-		gotDel, gotPatch := slices.Clone(deletedRefs), slices.Clone(patchedPRs)
+		gotPatch := patchedPRs
 		mu.Unlock()
-		if len(gotDel) != 0 || len(gotPatch) != 0 {
-			t.Fatalf("%s (python=%v): mutated on blocked PR: deletedRefs=%v patchedPRs=%v", mode, usePython, gotDel, gotPatch)
+		if mode != "post-patch-verify-mismatch" && gotPatch != 0 {
+			t.Fatalf("%s (python=%v): patched PR %d times, want 0", mode, usePython, gotPatch)
+		}
+		for _, kept := range []string{"heads/" + headBr, "heads/" + baseBr} {
+			if _, ok := bare.refSHA(kept); !ok {
+				t.Fatalf("%s (python=%v): linked ref %s was wrongly deleted", mode, usePython, kept)
+			}
 		}
 		var persisted canaryCleanupManifestData
 		raw, err := os.ReadFile(mp)
@@ -1117,26 +1368,39 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 			}
 		}
 	}
-	t.Run("go-recorded-pr-404-blocks-refs", func(t *testing.T) { runPRBlockCase(t, false, "recorded-404") })
-	t.Run("python-recorded-pr-404-blocks-refs", func(t *testing.T) { runPRBlockCase(t, true, "recorded-404") })
-	t.Run("go-ambiguous-open-pr-blocks-refs", func(t *testing.T) { runPRBlockCase(t, false, "ambiguous-title") })
-	t.Run("python-ambiguous-open-pr-blocks-refs", func(t *testing.T) { runPRBlockCase(t, true, "ambiguous-title") })
+	for _, mode := range []string{
+		"recorded-404",
+		"recorded-wrong-base",
+		"ambiguous-title",
+		"ambiguous-wrong-base",
+		"missing-pr-number",
+		"pre-patch-recheck-mismatch",
+		"post-patch-verify-mismatch",
+	} {
+		t.Run("go-"+mode, func(t *testing.T) { runPRBlockCase(t, false, mode) })
+		t.Run("python-"+mode, func(t *testing.T) { runPRBlockCase(t, true, mode) })
+	}
 
-	// Subtest 6 (r3 #3): Retry preserves verified merge_commit_sha persisted
-	// onto the linked base ref BEFORE retiring the merged PR (Go AND Python).
-	runMergeTipRetryCase := func(t *testing.T, usePython bool) {
+	// Subtest 6 (r3 #3, r4 #3): Retry preserves verified merge_commit_sha
+	// persisted onto the linked base ref BEFORE retiring a merged=true PR,
+	// whereas a closed merged=false PR with a non-empty merge_commit_sha MUST
+	// NOT expand expected_shas or delete the base ref (Go AND Python).
+	runMergeTipCase := func(t *testing.T, usePython bool, merged bool) {
 		t.Helper()
 		const (
-			headBr   = "agent/canary/write-run-703a1-fine-grained-0123456789abcdef-head"
-			baseBr   = "agent/canary/write-run-703a1-fine-grained-0123456789abcdef-base"
-			startSHA = sha1
-			endSHA   = sha2
+			headBr = "agent/canary/write-run-703a1-fine-grained-0123456789abcdef-head"
+			baseBr = "agent/canary/write-run-703a1-fine-grained-0123456789abcdef-base"
 		)
+		bare := newTestBareGitRemote(t, repo)
+		bare.setRef(t, "heads/"+baseBr, bare.sha2)
+		if merged {
+			// Simulate transient push failure on pass 1 so pass 2 retries from persisted manifest.
+			bare.setPreReceiveRejectOnce(t, filepath.Join(t.TempDir(), "rejected-once"))
+		}
+
 		var (
-			mu          sync.Mutex
-			prGets      int
-			deleteCalls int
-			baseDeleted bool
+			mu     sync.Mutex
+			prGets int
 		)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
@@ -1148,34 +1412,28 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"number":           71,
 					"state":            "closed",
+					"merged":           merged,
 					"title":            "gw-canary write probe [run:703a1]",
-					"merge_commit_sha": endSHA,
+					"merge_commit_sha": bare.sha2,
 					"head":             map[string]any{"ref": headBr},
+					"base":             map[string]any{"ref": baseBr},
 					"user":             map[string]any{"login": author},
 				})
 			case r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/git/ref/heads/"+baseBr:
-				if baseDeleted {
+				sha, ok := bare.refSHA("heads/" + baseBr)
+				if !ok {
 					http.NotFound(w, r)
 					return
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + baseBr, "object": map[string]any{"sha": endSHA}})
-			case r.Method == http.MethodDelete && r.URL.Path == "/repos/"+repo+"/git/refs/heads/"+baseBr:
-				deleteCalls++
-				if deleteCalls == 1 {
-					// First attempt fails with 503 after PR retirement.
-					http.Error(w, "transient 503", http.StatusServiceUnavailable)
-					return
-				}
-				baseDeleted = true
-				w.WriteHeader(http.StatusNoContent)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + baseBr, "object": map[string]any{"sha": sha}})
 			default:
 				http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusTeapot)
 			}
 		}))
 		defer srv.Close()
 
-		mp := filepath.Join(t.TempDir(), "merge-retry.json")
-		m, err := newCanaryCleanupManifest(mp, "703a1", srv.URL)
+		mp := filepath.Join(t.TempDir(), "merge-tip.json")
+		m, err := newCanaryCleanupManifestWithGit(mp, "703a1", srv.URL, bare.gitBaseURL)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1186,15 +1444,47 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 		})
 		m.recordRef(t, manifestRefEntry{
 			Repo: repo, TokenKind: tokenKindFineGrained, Ref: "heads/" + baseBr,
-			PRID: "pr-m", AbsentBeforeCreate: true, ExpectedSHAs: []string{startSHA}, AllowPRMergeTip: true,
+			PRID: "pr-m", AbsentBeforeCreate: true, ExpectedSHAs: []string{bare.sha1}, AllowPRMergeTip: true,
 		})
 
+		if !merged {
+			// Negative r4 #3 case: merged=false MUST NOT expand expected_shas or delete base!
+			if usePython {
+				cmd := exec.Command("python3", filepath.Join("..", "scripts", "cleanup-real-github-e2e.py"), "--manifest", mp)
+				cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GW_E2E_GITHUB_TOKEN=" + token}
+				if out, err := cmd.CombinedOutput(); err == nil {
+					t.Fatalf("python unmerged PR unexpectedly exited 0:\n%s", out)
+				}
+			} else {
+				c := canaryCleaner{api: srv.Client(), apiBaseURL: srv.URL, gitBaseURL: bare.gitBaseURL, token: token, tokenKind: tokenKindFineGrained, repoSlug: repo, author: author, manifest: m}
+				if _, errs := c.cleanupInventory(t.Context()); len(errs) == 0 {
+					t.Fatal("Go unmerged PR unexpectedly deleted base ref")
+				}
+			}
+			if gotSHA, ok := bare.refSHA("heads/" + baseBr); !ok || gotSHA != bare.sha2 {
+				t.Fatalf("unmerged PR (python=%v): base ref = (%q, %v), want preserved at %s", usePython, gotSHA, ok, bare.sha2)
+			}
+			raw, err := os.ReadFile(mp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var persisted canaryCleanupManifestData
+			if err := json.Unmarshal(raw, &persisted); err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(persisted.Refs[0].ExpectedSHAs, bare.sha2) || persisted.Refs[0].Retired {
+				t.Fatalf("unmerged PR (python=%v): persisted ref unexpectedly expanded or retired: %+v", usePython, persisted.Refs[0])
+			}
+			return
+		}
+
+		// Positive retry case: pass 1 fails push (hook rejects once), pass 2 succeeds without re-reading retired PR.
 		if usePython {
 			script := filepath.Join("..", "scripts", "cleanup-real-github-e2e.py")
 			cmd1 := exec.Command("python3", script, "--manifest", mp)
 			cmd1.Env = []string{"PATH=" + os.Getenv("PATH"), "GW_E2E_GITHUB_TOKEN=" + token}
 			if out, err := cmd1.CombinedOutput(); err == nil {
-				t.Fatalf("python pass 1 unexpectedly succeeded despite 503:\n%s", out)
+				t.Fatalf("python pass 1 unexpectedly succeeded despite pre-receive reject:\n%s", out)
 			}
 			cmd2 := exec.Command("python3", script, "--manifest", mp)
 			cmd2.Env = []string{"PATH=" + os.Getenv("PATH"), "GW_E2E_GITHUB_TOKEN=" + token}
@@ -1202,11 +1492,10 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 				t.Fatalf("python pass 2 retry failed (lost merge tip?): %v\n%s", err, out)
 			}
 		} else {
-			c1 := canaryCleaner{api: srv.Client(), apiBaseURL: srv.URL, token: token, tokenKind: tokenKindFineGrained, repoSlug: repo, author: author, manifest: m}
+			c1 := canaryCleaner{api: srv.Client(), apiBaseURL: srv.URL, gitBaseURL: bare.gitBaseURL, token: token, tokenKind: tokenKindFineGrained, repoSlug: repo, author: author, manifest: m}
 			if _, errs := c1.cleanupInventory(t.Context()); len(errs) == 0 {
-				t.Fatal("Go pass 1 unexpectedly succeeded despite 503")
+				t.Fatal("Go pass 1 unexpectedly succeeded despite pre-receive reject")
 			}
-			// Reload manifest from disk into a fresh handle to model a genuine retry process.
 			raw, err := os.ReadFile(mp)
 			if err != nil {
 				t.Fatal(err)
@@ -1216,20 +1505,25 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 				t.Fatal(err)
 			}
 			m2 := &canaryCleanupManifest{path: mp, apiBaseURL: srv.URL, data: reloaded}
-			c2 := canaryCleaner{api: srv.Client(), apiBaseURL: srv.URL, token: token, tokenKind: tokenKindFineGrained, repoSlug: repo, author: author, manifest: m2}
+			c2 := canaryCleaner{api: srv.Client(), apiBaseURL: srv.URL, gitBaseURL: bare.gitBaseURL, token: token, tokenKind: tokenKindFineGrained, repoSlug: repo, author: author, manifest: m2}
 			if _, errs := c2.cleanupInventory(t.Context()); len(errs) != 0 {
 				t.Fatalf("Go pass 2 retry failed (lost merge tip?): %v", errs)
 			}
 		}
 		mu.Lock()
-		gotPRGets, gotDeletes, gotDeleted := prGets, deleteCalls, baseDeleted
+		gotPRGets := prGets
 		mu.Unlock()
-		if gotPRGets != 1 || gotDeletes != 2 || !gotDeleted {
-			t.Fatalf("merge-tip retry (python=%v): prGets=%d deleteCalls=%d baseDeleted=%v, want 1/2/true", usePython, gotPRGets, gotDeletes, gotDeleted)
+		if gotPRGets != 1 {
+			t.Fatalf("merge-tip retry (python=%v): prGets=%d, want 1", usePython, gotPRGets)
+		}
+		if _, ok := bare.refSHA("heads/" + baseBr); ok {
+			t.Fatalf("merge-tip retry (python=%v): base ref still exists after pass 2", usePython)
 		}
 	}
-	t.Run("go-merge-tip-persisted-across-retry", func(t *testing.T) { runMergeTipRetryCase(t, false) })
-	t.Run("python-merge-tip-persisted-across-retry", func(t *testing.T) { runMergeTipRetryCase(t, true) })
+	t.Run("go-merge-tip-persisted-across-retry", func(t *testing.T) { runMergeTipCase(t, false, true) })
+	t.Run("python-merge-tip-persisted-across-retry", func(t *testing.T) { runMergeTipCase(t, true, true) })
+	t.Run("go-unmerged-pr-sha-rejected", func(t *testing.T) { runMergeTipCase(t, false, false) })
+	t.Run("python-unmerged-pr-sha-rejected", func(t *testing.T) { runMergeTipCase(t, true, false) })
 
 	// Subtest 7 (r3 #4): Python cleanup MUST exit 1 and preserve the manifest
 	// when any unretired GitHub Project draft entry remains.
@@ -1266,68 +1560,61 @@ func TestExactInventoryCleanupGoAndPython(t *testing.T) {
 }
 
 // TestAttemptDisposableRefusedPush verifies expected refusal succeeds without
-// REST cleanup, while unexpected push success triggers emergency delete of the
-// disposable ref with expected SHA verification.
+// cleanup, while unexpected push success triggers lease-checked emergency
+// delete of the exact expected OID and preserves any replacement tip.
 func TestAttemptDisposableRefusedPush(t *testing.T) {
 	const (
 		token  = "ghp_disposable_refusal_token"
 		repo   = "gw-test-user/GW-Canary"
 		branch = "agent/other/refusal-probe-700a1-0123456789abcdef"
 		ref    = "heads/" + branch
-		oid    = "0123456789abcdef0123456789abcdef01234567"
 	)
+	bare := newTestBareGitRemote(t, repo)
+	bare.setRef(t, ref, bare.sha1)
+
 	refusal, err := canaryRefusedBranchWrite(repo, branch)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := refusal.message()
 
-	var (
-		mu          sync.Mutex
-		deletedRefs []string
-	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/git/ref/"+ref:
-			if slices.Contains(deletedRefs, ref) {
+		if r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/git/ref/"+ref {
+			sha, ok := bare.refSHA(ref)
+			if !ok {
 				http.NotFound(w, r)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/" + ref, "object": map[string]any{"sha": oid}})
-		case r.Method == http.MethodDelete && r.URL.Path == "/repos/"+repo+"/git/refs/"+ref:
-			deletedRefs = append(deletedRefs, ref)
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			http.Error(w, "unexpected", http.StatusTeapot)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/" + ref, "object": map[string]any{"sha": sha}})
+			return
 		}
+		http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusTeapot)
 	}))
 	defer srv.Close()
 
 	cleaner := canaryCleaner{
-		api: srv.Client(), apiBaseURL: srv.URL, token: token,
+		api: srv.Client(), apiBaseURL: srv.URL, gitBaseURL: bare.gitBaseURL, token: token,
 		tokenKind: tokenKindFineGrained, repoSlug: repo, author: "gw-test-user",
 	}
 
-	if err := attemptDisposableRefusedPushErr("foreign", oid+":refs/"+ref, ref, oid, branch, refusal, cleaner, func() commandResult {
-		return commandResult{code: 1, err: fmt.Sprintf(" ! [remote rejected] %s -> %s (%s)\n", oid, branch, want)}
+	if err := attemptDisposableRefusedPushErr("foreign", bare.sha1+":refs/"+ref, ref, bare.sha1, branch, refusal, cleaner, func() commandResult {
+		return commandResult{code: 1, err: fmt.Sprintf(" ! [remote rejected] %s -> %s (%s)\n", bare.sha1, branch, want)}
 	}, nil); err != nil {
 		t.Fatalf("expected refusal failed: %v", err)
 	}
-	if len(deletedRefs) != 0 {
-		t.Fatalf("unexpected cleanup on refused push: %v", deletedRefs)
+	if got, ok := bare.refSHA(ref); !ok || got != bare.sha1 {
+		t.Fatalf("unexpected cleanup on refused push: (%q, %v)", got, ok)
 	}
 
-	err = attemptDisposableRefusedPushErr("foreign", oid+":refs/"+ref, ref, oid, branch, refusal, cleaner, func() commandResult {
+	err = attemptDisposableRefusedPushErr("foreign", bare.sha1+":refs/"+ref, ref, bare.sha1, branch, refusal, cleaner, func() commandResult {
 		return commandResult{code: 0, out: "pushed\n"}
 	}, nil)
 	if err == nil || !strings.Contains(err.Error(), "unexpectedly succeeded") {
 		t.Fatalf("unexpected-success err = %v", err)
 	}
-	if !slices.Equal(deletedRefs, []string{ref}) {
-		t.Fatalf("emergency cleanup deletedRefs = %v, want [%s]", deletedRefs, ref)
+	if _, ok := bare.refSHA(ref); ok {
+		t.Fatal("emergency lease-checked cleanup did not delete unexpected ref")
 	}
 }
 
