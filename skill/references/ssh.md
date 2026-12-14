@@ -6,13 +6,17 @@ no interactive shell, PTY, SFTP or port forwarding.
 ## Examples
 
 ```sh
-gw caps --full                        # boxes: <box> accounts=... and ssh_host
+gw caps --full                        # boxes: <box> accounts=... ssh=<box>+<account>@<ssh_host>
 gw add ssh:<box>:<account>:exec       # needs approval
 gw wait
 gw ssh <box>+<account>@<ssh_host> uptime
 gw ssh <box>+<account>@<ssh_host> 'df -h && free -m'
 gw ssh -p 2222 <box>+<account>@<ssh_host> journalctl -u app --since today
 ```
+
+Put the box name first (`<box>+<account>@<ssh_host>`, not `<account>+<box>`).
+Omit `-p` unless overriding the gateway's configured `ssh_port`; `gw ssh` uses
+`ssh_port` automatically.
 
 Copy files with rsync or tar (scp and sftp do not work; rsync needs rsync on the box):
 
@@ -44,7 +48,7 @@ gw ssh <box>+<account>@<ssh_host> cat /var/log/app.log > app.log
   `unsupported gateway flag -x`). Use `rsync -e 'gw ssh'` or tar over
   `gw ssh` instead.
 - The remote command's exit status is `gw ssh`'s exit status.
-- A box or account the gateway does not have: `<box>+<account>@<host>: Permission denied (publickey).`, exit 255.
+- A box or account the gateway does not have: `<box>+<account>@<host>: Permission denied (publickey).` (and a format hint under `gw ssh`), exit 255. Check `gw caps` for the exact `ssh=<box>+<account>@<ssh_host>` destination.
 - When the grant ends mid-command: `Connection to <host> closed by remote host.`, exit 255.
 - When the gateway cannot reach or log in to the box, the command does not run
   and `gw ssh` exits 255 with one of

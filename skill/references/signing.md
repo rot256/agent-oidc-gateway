@@ -6,8 +6,19 @@ tag signing (`sign:tag`) are separate permissions; neither implies the other.
 
 ## Examples
 
-Sign every commit in a clone (needs approval for `sign:commit` under the usual
-policy):
+Run signed commits with `gw git commit` when you use the gateway signing key.
+
+Sign a commit with settings for this invocation:
+
+```sh
+gw add sign:commit   # needs approval
+gw wait
+gw caps --full | grep -E '^(commit_identity|git_signing_oneshot|signing_public_key):'
+cd REPO
+gw git -c gpg.format=ssh -c user.signingKey=gw:gateway -c user.name="<name>" -c user.email="<email>" commit -S -m "fix: handle empty input"
+```
+
+Sign every commit in a clone when `.git/config` is writable:
 
 ```sh
 gw add sign:commit   # needs approval
@@ -20,7 +31,6 @@ gw git config commit.gpgSign true
 gw git config user.name "<name from commit_identity>"
 gw git config user.email "<email from commit_identity>"
 gw git commit -m "fix: handle empty input"
-gw git log --show-signature -1
 ```
 
 Sign a single commit without `commit.gpgSign`:
@@ -63,7 +73,8 @@ gw wait
 gw git commit --amend --no-edit -S
 ```
 
-Use `--global` instead of the repo-local `config` to opt in everywhere. Add
+Use `--global` instead of the repo-local `config` to opt in everywhere when
+`~/.gitconfig` is writable. Add
 `tag.gpgSign true` to sign annotated tags automatically.
 
 ## Reference
