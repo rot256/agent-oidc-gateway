@@ -78,7 +78,7 @@ func TestCFRunsWithoutGateway(t *testing.T) {
 	if got, want := stdout.String(), "native --version gw-no-cloudflare-grant https://no-gateway.invalid/client/v4\n"; got != want {
 		t.Fatalf("stdout = %q, want %q", got, want)
 	}
-	if got, want := stderr.String(), "gw cf: Bastion settings for Cloudflare are unavailable; enroll with \"gw init\" and set GW_CA_FILE; cf commands that call the Cloudflare API will fail\n"; got != want {
+	if got, want := stderr.String(), "gw cf: could not load Cloudflare settings from Bastion; enroll with \"gw init\" and set GW_CA_FILE; cf commands that call the Cloudflare API will fail\n"; got != want {
 		t.Fatalf("stderr = %q, want %q", got, want)
 	}
 }
@@ -107,7 +107,7 @@ func TestCFOnGatewayWithoutCloudflare(t *testing.T) {
 	if want := "native --version gw-no-cloudflare-grant https://no-gateway.invalid/client/v4\n"; got.code != exitOK || got.stdout != want {
 		t.Fatalf("got %+v, want exit 0 and stdout %q", got, want)
 	}
-	if want := "gw cf: Bastion has no Cloudflare configured; cf commands that call the Cloudflare API will fail\n"; got.stderr != want {
+	if want := "gw cf: no Cloudflare configuration on Bastion; cf commands that call the Cloudflare API will fail\n"; got.stderr != want {
 		t.Fatalf("stderr = %q, want %q", got.stderr, want)
 	}
 }

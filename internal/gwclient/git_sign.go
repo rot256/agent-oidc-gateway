@@ -43,7 +43,7 @@ var (
 
 	// ErrInvalidGatewaySigningKey indicates Bastion advertised a signing
 	// public key that failed to parse.
-	ErrInvalidGatewaySigningKey = errors.New("Bastion advertised an invalid signing public key")
+	ErrInvalidGatewaySigningKey = errors.New("invalid signing public key advertised by Bastion")
 
 	// ErrSignatureFileExists indicates the target .sig file already exists.
 	ErrSignatureFileExists = errors.New("signature file already exists (refusing to overwrite)")
@@ -249,9 +249,9 @@ type SigningNotConfiguredError struct {
 
 func (e *SigningNotConfiguredError) Error() string {
 	if e.Tag {
-		return "tag signing is not configured on this Bastion (no signing key); ask Bastion operator to configure signing.key, or tag without signing with --no-sign"
+		return "tag signing is not configured on this Bastion (no signing key); ask the Bastion operator to configure signing.key, or tag without signing with --no-sign"
 	}
-	return "commit signing is not configured on this Bastion (no signing key); ask Bastion operator to configure signing.key, or commit without signing with --no-gpg-sign"
+	return "commit signing is not configured on this Bastion (no signing key); ask the Bastion operator to configure signing.key, or commit without signing with --no-gpg-sign"
 }
 
 func (e *SigningNotConfiguredError) Unwrap() error            { return sshpolicy.ErrSigningNotConfigured }
@@ -265,9 +265,9 @@ type InvalidGatewaySigningKeyError struct {
 
 func (e *InvalidGatewaySigningKeyError) Error() string {
 	if e.Cause != nil {
-		return fmt.Sprintf("Bastion advertised an invalid signing public key (%s); ask Bastion operator to check signing.key", e.Cause.Error())
+		return fmt.Sprintf("Bastion advertised an invalid signing public key (%s); ask the Bastion operator to check signing.key", e.Cause.Error())
 	}
-	return "Bastion advertised an invalid signing public key; ask Bastion operator to check signing.key"
+	return "Bastion advertised an invalid signing public key; ask the Bastion operator to check signing.key"
 }
 
 func (e *InvalidGatewaySigningKeyError) Unwrap() []error {
@@ -356,15 +356,15 @@ func parseGitConfigIndexedVar(key string) (prefix string, idx int, ok bool) {
 // compatibility.
 func inspectSignGrant(liveGrants []RequestPairResult, permission string) (bool, error) {
 	if liveGrants == nil {
-		return false, withHint(errors.New("Bastion capabilities response omitted live_grants; check Bastion version or contact Bastion operator"))
+		return false, withHint(errors.New("the capabilities response from Bastion omitted live_grants; check the Bastion version or contact the Bastion operator"))
 	}
 	hasSign := false
 	for _, g := range liveGrants {
 		if g.Permission == "" || strings.TrimSpace(g.Permission) != g.Permission {
-			return false, withHint(errors.New("Bastion capabilities response contained a malformed live_grants entry; check Bastion version or contact Bastion operator"))
+			return false, withHint(errors.New("malformed live_grants entry in the capabilities response from Bastion; check the Bastion version or contact the Bastion operator"))
 		}
 		if sshpolicy.IsSignPermission(g.Permission) && g.Target != "" {
-			return false, withHint(fmt.Errorf("Bastion capabilities response contained a malformed %s live_grants entry with a target; check Bastion version or contact Bastion operator", g.Permission))
+			return false, withHint(fmt.Errorf("malformed %s live_grants entry with a target in the capabilities response from Bastion; check the Bastion version or contact the Bastion operator", g.Permission))
 		}
 		if g.Permission == permission {
 			hasSign = true
@@ -847,7 +847,7 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	}
 	if caps.CommitIdentity == nil || gitident.Valid(caps.CommitIdentity.Name, caps.CommitIdentity.Email) != nil {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			withHint(errors.New("Bastion did not advertise a valid commit identity; ask Bastion operator to configure github.identity"))
+			withHint(errors.New("no valid commit identity advertised by Bastion; ask the Bastion operator to configure github.identity"))
 	}
 	if grantErr != nil {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, grantErr

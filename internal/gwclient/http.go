@@ -55,7 +55,7 @@ const maxParsedRetryAfterSeconds = 365 * 24 * 3600
 // ErrInvalidResponse indicates a malformed or non-UTF-8 Bastion JSON response.
 var ErrInvalidResponse = errors.New("malformed Bastion JSON response")
 
-var errResponseTooLarge = errors.New("Bastion response exceeds maximum size")
+var errResponseTooLarge = errors.New("response from Bastion exceeds the size limit")
 
 type rawJSONBody []byte
 
@@ -101,7 +101,7 @@ func wrapTransportError(fallback string, err error) error {
 
 // ErrEnrollmentRejected marks a Bastion instance that refuses the workspace's client
 // certificate during the TLS handshake, as after its client CA was rotated.
-var ErrEnrollmentRejected = errors.New("Bastion rejected the workspace's client certificate")
+var ErrEnrollmentRejected = errors.New("the workspace's client certificate was rejected by Bastion")
 
 func readBoundedGatewayResponse(resp *http.Response, maxBytes int64) ([]byte, error) {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
@@ -297,7 +297,7 @@ func doTextGetWithObserver(ctx context.Context, client *http.Client, urlStr stri
 		return "", err
 	}
 	if !utf8.Valid(raw) {
-		return "", errors.New("Bastion documentation response is not valid UTF-8")
+		return "", errors.New("the documentation response from Bastion is not valid UTF-8")
 	}
 	return string(raw), nil
 }

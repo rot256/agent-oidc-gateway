@@ -103,7 +103,7 @@ func parseKnownHostsBytes(raw []byte, canonHost string, targetPort int) (ssh.Hos
 			revokedKeys[string(pubKey.Marshal())] = struct{}{}
 		case "cert-authority":
 			if matchKnownHostPatterns(hosts, canonHost, targetPort) {
-				return nil, nil, safeError("@cert-authority entries are not permitted for Bastion host; pin Bastion host key directly")
+				return nil, nil, safeError("@cert-authority entries are not permitted for the Bastion host; pin its host key directly")
 			}
 		case "":
 			if _, isCert := pubKey.(*ssh.Certificate); isCert {

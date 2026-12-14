@@ -595,7 +595,7 @@ clients:
 			{"local forwarding", []string{"-L", "8080:localhost:80", gwDest, "true"}, "gw ssh: unsupported Bastion flag -L\n"},
 			{"remote forwarding", []string{"-R", "8080:localhost:80", gwDest, "true"}, "gw ssh: unsupported Bastion flag -R\n"},
 			{"dynamic forwarding", []string{"-D", "1080", gwDest, "true"}, "gw ssh: unsupported Bastion flag -D\n"},
-			{"shell", []string{gwDest}, "gw ssh: Bastion mode requires a remote command (interactive shells are not supported)\n"},
+			{"shell", []string{gwDest}, "gw ssh: a remote command is required for SSH through Bastion (interactive shells are not supported)\n"},
 			{"other port", []string{"-p", "1", gwDest, "true"}, fmt.Sprintf("gw ssh: requested port 1 does not match Bastion SSH port %d\n", sshPort)},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

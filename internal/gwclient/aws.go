@@ -40,7 +40,7 @@ var (
 	errAWSNoGrant = safeSentinel(ErrAWSGrant, "; add aws:assume for a template gw caps --full lists")
 	// ErrAWSSourceIP reports that Bastion does not allow AWS credentials
 	// for the reported public source IP.
-	ErrAWSSourceIP = errors.New("Bastion does not allow AWS credentials for this public source IP; ask Bastion owner")
+	ErrAWSSourceIP = errors.New("this public source IP is blocked from obtaining AWS credentials; ask the Bastion owner")
 	// ErrAWSSourceIPLookup reports that the public source IP that standing
 	// AWS access needs could not be found.
 	ErrAWSSourceIPLookup = errors.New("could not find your public IP for AWS credentials; set GW_AWS_SOURCE_IP")

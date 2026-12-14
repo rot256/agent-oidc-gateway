@@ -402,7 +402,7 @@ func TestCFOracleUnusableGateway(t *testing.T) {
 	t.Run("locked", func(t *testing.T) {
 		locked.Store(true)
 		defer locked.Store(false)
-		local(t, "Bastion is locked; an operator must unlock it before agents can use it")
+		local(t, "the Bastion server is locked; an operator must unlock it before agents can use it")
 	})
 	t.Run("stopped", func(t *testing.T) {
 		if err := server.Close(); err != nil {

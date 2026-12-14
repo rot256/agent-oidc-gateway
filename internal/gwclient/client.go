@@ -75,11 +75,11 @@ var ErrCertificateNotYetValid = errors.New("client certificate is not valid")
 
 // ErrGatewayLocked is matched by errors.Is when Bastion responds with
 // HTTP 503 and error code "locked".
-var ErrGatewayLocked = errors.New("Bastion is locked; an operator must unlock it before agents can use it")
+var ErrGatewayLocked = errors.New("the Bastion server is locked; an operator must unlock it before agents can use it")
 
 // ErrGatewayShuttingDown is matched by errors.Is when Bastion responds with
 // HTTP 503 and error code "shutting_down".
-var ErrGatewayShuttingDown = errors.New("Bastion is shutting down")
+var ErrGatewayShuttingDown = errors.New("the Bastion server is shutting down")
 
 // ErrOriginMismatch indicates the workspace is enrolled for a different Bastion
 // origin than GW_ORIGIN.
@@ -163,7 +163,7 @@ var ErrPendingRequestGone = errors.New("this pending request is no longer availa
 // ErrPendingRequestLost indicates that Bastion no longer knows the
 // pending request gw was waiting on: pending requests do not survive a
 // Bastion restart.
-var ErrPendingRequestLost = errors.New("Bastion no longer has this request: pending requests do not survive a Bastion restart; run \"gw add\" again")
+var ErrPendingRequestLost = errors.New("request no longer exists on Bastion: pending requests do not survive a restart; run \"gw add\" again")
 
 func (e *RemoteAPIError) isPendingRequestGone() bool {
 	return e != nil && e.Status == http.StatusGone && e.Code == codePendingRequestGone
@@ -329,7 +329,7 @@ var remoteErrors = []remoteErrorInfo{
 	{http.StatusConflict, "issuer_mismatch", "Bastion client issuer changed during enrollment; retry \"gw init\"", true},
 	{http.StatusConflict, "config_changed", "Bastion configuration changed during request; retry", true},
 	{http.StatusConflict, "access_changed", "access changed during the request; retry", true},
-	{http.StatusConflict, "quota_exceeded", "Bastion cannot enroll more agents for now; wait for old enrollments to expire or ask Bastion owner", true},
+	{http.StatusConflict, "quota_exceeded", "Bastion cannot enroll more agents for now; wait for old enrollments to expire or ask the Bastion owner", true},
 	{http.StatusConflict, "head_changed", "pull request head changed; review the current tip before merging", true},
 	{http.StatusConflict, "base_changed", "pull request base branch changed before merging; retry after checking the target branch", true},
 	{http.StatusConflict, "merge_queue", "pull request uses a merge queue; merge it on GitHub", true},
@@ -982,33 +982,33 @@ func verifyAndBuildEnrollRecord(
 	now time.Time,
 ) (GenerationRecord, time.Time, error) {
 	if resp.Origin != expectedOrigin {
-		return GenerationRecord{}, time.Time{}, errors.New("Bastion returned mismatched origin")
+		return GenerationRecord{}, time.Time{}, errors.New("origin returned by Bastion does not match the request")
 	}
 	if expectedIssuerSPKI != "" && !agentpki.EqualSPKIDigest(resp.IssuerSPKI, expectedIssuerSPKI) {
-		return GenerationRecord{}, time.Time{}, errors.New("Bastion returned unexpected issuer SPKI")
+		return GenerationRecord{}, time.Time{}, errors.New("unexpected issuer SPKI returned by Bastion")
 	}
 	nonce, err := agentpki.ParseNonceHex(resp.Nonce)
 	if err != nil {
-		return GenerationRecord{}, time.Time{}, errors.New("Bastion returned invalid nonce")
+		return GenerationRecord{}, time.Time{}, errors.New("invalid nonce returned by Bastion")
 	}
 	enrolledAt, err := time.Parse(time.RFC3339Nano, resp.EnrolledAt)
 	if err != nil {
-		return GenerationRecord{}, time.Time{}, errors.New("Bastion returned invalid enrolled_at")
+		return GenerationRecord{}, time.Time{}, errors.New("invalid enrolled_at returned by Bastion")
 	}
 	notBefore, err := time.Parse(time.RFC3339Nano, resp.NotBefore)
 	if err != nil {
-		return GenerationRecord{}, time.Time{}, errors.New("Bastion returned invalid not_before")
+		return GenerationRecord{}, time.Time{}, errors.New("invalid not_before returned by Bastion")
 	}
 	notAfter, err := time.Parse(time.RFC3339Nano, resp.NotAfter)
 	if err != nil {
-		return GenerationRecord{}, time.Time{}, errors.New("Bastion returned invalid not_after")
+		return GenerationRecord{}, time.Time{}, errors.New("invalid not_after returned by Bastion")
 	}
 	enrollmentExpiresAt, err := time.Parse(time.RFC3339Nano, resp.EnrollmentExpiresAt)
 	if err != nil {
-		return GenerationRecord{}, time.Time{}, errors.New("Bastion returned invalid enrollment_expires_at")
+		return GenerationRecord{}, time.Time{}, errors.New("invalid enrollment_expires_at returned by Bastion")
 	}
 	if !now.Before(enrollmentExpiresAt) {
-		return GenerationRecord{}, time.Time{}, errors.New("Bastion returned already-expired enrollment_expires_at")
+		return GenerationRecord{}, time.Time{}, errors.New("expired enrollment_expires_at returned by Bastion")
 	}
 
 	claims := agentpki.IdentityClaims{
@@ -1030,7 +1030,7 @@ func verifyAndBuildEnrollRecord(
 		return GenerationRecord{}, time.Time{}, fmt.Errorf("verify enrolled certificate: %w", err)
 	}
 	if !principal.NotBefore().Equal(notBefore.UTC()) || !principal.NotAfter().Equal(notAfter.UTC()) {
-		return GenerationRecord{}, time.Time{}, errors.New("Bastion response validity timestamps do not match signed certificate")
+		return GenerationRecord{}, time.Time{}, errors.New("validity timestamps from Bastion do not match the signed certificate")
 	}
 
 	return GenerationRecord{
@@ -1057,21 +1057,21 @@ func verifyAndBuildRenewRecord(
 	now time.Time,
 ) (GenerationRecord, time.Time, error) {
 	if resp.Name != existing.Record.Name || resp.Client != existing.Record.Client || resp.PrincipalID != existing.Record.PrincipalID {
-		return GenerationRecord{}, time.Time{}, errors.New("Bastion renewal response does not match enrolled identity")
+		return GenerationRecord{}, time.Time{}, errors.New("renewal response from Bastion does not match the enrolled identity")
 	}
 	if !agentpki.EqualSPKIDigest(resp.IssuerSPKI, existing.Record.IssuerSPKI) {
-		return GenerationRecord{}, time.Time{}, errors.New("Bastion renewal response changed issuer SPKI")
+		return GenerationRecord{}, time.Time{}, errors.New("issuer SPKI changed in the renewal response from Bastion")
 	}
 	issuerCert, err := agentpki.ParseAndValidateCACert([]byte(resp.IssuerCert))
 	if err != nil {
-		return GenerationRecord{}, time.Time{}, fmt.Errorf("Bastion renewal response issuer cert invalid: %w", err)
+		return GenerationRecord{}, time.Time{}, fmt.Errorf("invalid issuer certificate in the renewal response from Bastion: %w", err)
 	}
 	if !agentpki.EqualSPKIDigest(agentpki.SPKIDigest(issuerCert.RawSubjectPublicKeyInfo), existing.Record.IssuerSPKI) {
-		return GenerationRecord{}, time.Time{}, errors.New("Bastion renewal response issuer cert SPKI mismatch")
+		return GenerationRecord{}, time.Time{}, errors.New("issuer certificate SPKI mismatch in the renewal response from Bastion")
 	}
 	enrollmentExpiresAt, err := time.Parse(time.RFC3339Nano, resp.EnrollmentExpiresAt)
 	if err != nil {
-		return GenerationRecord{}, time.Time{}, errors.New("Bastion renewal response enrollment_expires_at invalid")
+		return GenerationRecord{}, time.Time{}, errors.New("invalid enrollment_expires_at in the renewal response from Bastion")
 	}
 
 	rec := existing.Record
@@ -1083,15 +1083,15 @@ func verifyAndBuildRenewRecord(
 	}
 
 	if resp.Certificate == "" || resp.NotBefore == "" || resp.NotAfter == "" {
-		return GenerationRecord{}, time.Time{}, errors.New("Bastion renewal response missing renewed certificate")
+		return GenerationRecord{}, time.Time{}, errors.New("missing renewed certificate in the response from Bastion")
 	}
 	notBefore, err := time.Parse(time.RFC3339Nano, resp.NotBefore)
 	if err != nil {
-		return GenerationRecord{}, time.Time{}, errors.New("Bastion renewal response not_before invalid")
+		return GenerationRecord{}, time.Time{}, errors.New("invalid not_before in the renewal response from Bastion")
 	}
 	notAfter, err := time.Parse(time.RFC3339Nano, resp.NotAfter)
 	if err != nil {
-		return GenerationRecord{}, time.Time{}, errors.New("Bastion renewal response not_after invalid")
+		return GenerationRecord{}, time.Time{}, errors.New("invalid not_after in the renewal response from Bastion")
 	}
 
 	claims := agentpki.IdentityClaims{
@@ -1114,7 +1114,7 @@ func verifyAndBuildRenewRecord(
 		return GenerationRecord{}, time.Time{}, fmt.Errorf("verify renewed certificate: %w", err)
 	}
 	if !principal.NotBefore().Equal(notBefore.UTC()) || !principal.NotAfter().Equal(notAfter.UTC()) {
-		return GenerationRecord{}, time.Time{}, errors.New("Bastion renewal timestamps do not match signed certificate")
+		return GenerationRecord{}, time.Time{}, errors.New("renewal timestamps from Bastion do not match the signed certificate")
 	}
 
 	rec.CertificatePEM = resp.Certificate

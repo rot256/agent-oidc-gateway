@@ -229,21 +229,21 @@ func (s *GatewaySession) MintSSHCertificate(ctx context.Context) (ssh.Signer, SS
 
 	parsed, _, _, _, err := ssh.ParseAuthorizedKey([]byte(strings.TrimSpace(resp.Certificate)))
 	if err != nil {
-		return nil, SSHCertificate{}, errors.New("Bastion returned malformed SSH certificate")
+		return nil, SSHCertificate{}, errors.New("malformed SSH certificate returned by Bastion")
 	}
 	cert, ok := parsed.(*ssh.Certificate)
 	if !ok || cert.CertType != ssh.UserCert {
-		return nil, SSHCertificate{}, errors.New("Bastion returned non-user SSH certificate")
+		return nil, SSHCertificate{}, errors.New("non-user SSH certificate returned by Bastion")
 	}
 	if cert.Key == nil || !bytes.Equal(cert.Key.Marshal(), sshPub.Marshal()) {
-		return nil, SSHCertificate{}, errors.New("Bastion SSH certificate does not match ephemeral key")
+		return nil, SSHCertificate{}, errors.New("the SSH certificate from Bastion does not match the ephemeral key")
 	}
 	if cert.ValidAfter == 0 || cert.ValidBefore == ssh.CertTimeInfinity || cert.ValidBefore <= cert.ValidAfter {
-		return nil, SSHCertificate{}, errors.New("Bastion returned SSH certificate with invalid validity window")
+		return nil, SSHCertificate{}, errors.New("invalid validity window on the SSH certificate returned by Bastion")
 	}
 	nowUnix := s.now().Unix()
 	if nowUnix > 0 && uint64(nowUnix) >= cert.ValidBefore {
-		return nil, SSHCertificate{}, errors.New("Bastion returned already-expired SSH certificate")
+		return nil, SSHCertificate{}, errors.New("expired SSH certificate returned by Bastion")
 	}
 
 	certSigner, err := ssh.NewCertSigner(cert, keySigner)

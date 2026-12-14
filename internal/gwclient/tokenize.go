@@ -135,10 +135,10 @@ func (s *GatewaySession) Tokenize(ctx context.Context, value, description string
 
 	var out TokenizeResult
 	if err := strictjson.Unmarshal(body, &out); err != nil {
-		return TokenizeResult{}, errors.New("Bastion returned an invalid tokenize response")
+		return TokenizeResult{}, errors.New("invalid tokenize response from Bastion")
 	}
 	if _, err := secretpolicy.ParseStoredRef(out.Ref); err != nil {
-		return TokenizeResult{}, errors.New("Bastion returned an invalid secret reference")
+		return TokenizeResult{}, errors.New("invalid secret reference returned by Bastion")
 	}
 	return out, nil
 }
@@ -173,11 +173,11 @@ func (s *GatewaySession) ListTokenized(ctx context.Context) ([]StoredSecret, err
 		Secrets []StoredSecret `json:"secrets"`
 	}
 	if err := strictjson.Unmarshal(body, &out); err != nil {
-		return nil, errors.New("Bastion returned an invalid stored secret list")
+		return nil, errors.New("invalid stored secret list returned by Bastion")
 	}
 	for _, sec := range out.Secrets {
 		if _, err := secretpolicy.ParseStoredRef(sec.Ref); err != nil {
-			return nil, errors.New("Bastion returned an invalid secret reference")
+			return nil, errors.New("invalid secret reference returned by Bastion")
 		}
 	}
 	return out.Secrets, nil

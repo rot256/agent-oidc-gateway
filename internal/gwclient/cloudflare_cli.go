@@ -35,7 +35,7 @@ const envCFAPIHeaders = "CLOUDFLARE_API_HEADERS"
 
 var (
 	ErrCloudflareUsage   = errors.New("invalid Cloudflare selection")
-	ErrCloudflareOffline = errors.New("Bastion settings for Cloudflare are unavailable; enroll with \"gw init\" and set GW_CA_FILE")
+	ErrCloudflareOffline = errors.New("could not load Cloudflare settings from Bastion; enroll with \"gw init\" and set GW_CA_FILE")
 )
 
 // CloudflareGatewayError reports that gw cf could not reach or use the

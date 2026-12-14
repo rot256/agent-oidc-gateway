@@ -143,7 +143,7 @@ var ErrGrantExpiring = errors.New("AWS credential authority expires too soon")
 
 // ErrClockSkew means clock skew between Bastion and AWS leaves too little
 // time before the authority deadline to issue usable STS credentials.
-var ErrClockSkew = fmt.Errorf("Bastion clock skewed relative to AWS: %w", ErrGrantExpiring)
+var ErrClockSkew = fmt.Errorf("clock skew between Bastion and AWS: %w", ErrGrantExpiring)
 
 type auditCallerKey struct{}
 

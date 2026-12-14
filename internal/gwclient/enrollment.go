@@ -25,11 +25,11 @@ var (
 	// removed, or its certificate expired or was issued by a client CA the
 	// Bastion has since rotated. gw init (and automatic enrollment) replace
 	// such an identity.
-	ErrIdentityRejected = errors.New("Bastion no longer accepts this identity")
+	ErrIdentityRejected = errors.New("this identity is no longer accepted by Bastion")
 
 	// ErrIssuerRotated reports that Bastion's client CA differs from the
 	// one that issued the workspace identity.
-	ErrIssuerRotated = errors.New("Bastion's client CA changed")
+	ErrIssuerRotated = errors.New("the Bastion client CA changed")
 
 	// ErrReplaceRequired reports an enrollment that gw init replaces only
 	// with --replace: one for another Bastion origin, or one found in a

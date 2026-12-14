@@ -556,12 +556,12 @@ func (s *GatewaySession) listAllRequestsWithMaxPages(ctx context.Context, pageLi
 			return all, nil
 		}
 		if _, dup := seen[page.NextCursor]; dup {
-			return nil, errors.New("Bastion returned repeating pagination cursor")
+			return nil, errors.New("repeating pagination cursor from Bastion")
 		}
 		seen[page.NextCursor] = struct{}{}
 		cursor = page.NextCursor
 	}
-	return nil, errors.New("Bastion request listing exceeded maximum page limit")
+	return nil, errors.New("request listing from Bastion exceeded maximum page limit")
 }
 
 // GetRequestStatus fetches GET /gw/v1/requests/{id} with an optional long-poll
@@ -735,7 +735,7 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 			if elapsed < pol.minPollInterval {
 				rapidPendingPolls++
 				if pol.maxRapidPendingPolls > 0 && rapidPendingPolls > pol.maxRapidPendingPolls {
-					return RequestView{}, errors.New("Bastion returned too many immediate pending poll responses")
+					return RequestView{}, errors.New("too many immediate pending responses from Bastion")
 				}
 				if err := sleepContext(ctx, rapidBackoff); err != nil {
 					return RequestView{}, err
@@ -886,7 +886,7 @@ func (s *GatewaySession) Release(ctx context.Context, in ReleaseInput) (ReleaseR
 
 func (s *GatewaySession) requireInitialized() error {
 	if s == nil || s.HTTPClient == nil || s.Endpoint.Origin.Canonical == "" {
-		return errors.New("Bastion session is not initialized")
+		return errors.New("the Bastion session is not initialized")
 	}
 	return nil
 }

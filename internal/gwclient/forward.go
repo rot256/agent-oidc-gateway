@@ -16,7 +16,7 @@ var (
 	ErrForwardGrant = errors.New("no matching forwarding grant")
 	// ErrCloudflareNotConfigured reports a Cloudflare selector on a Bastion
 	// without Cloudflare: no grant can serve it.
-	ErrCloudflareNotConfigured = errors.New("Bastion has no Cloudflare configured")
+	ErrCloudflareNotConfigured = errors.New("no Cloudflare configuration on Bastion")
 )
 
 type forwardSelector struct {
@@ -59,11 +59,11 @@ func (f forwardSelector) baseURL(origin string, capabilities *CloudflareCapabili
 func cloudflareBaseURL(origin string, capabilities *CloudflareCapability) (string, error) {
 	u, err := url.Parse(capabilities.APIBaseURL)
 	if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return "", errors.New("Bastion returned an invalid Cloudflare API URL")
+		return "", errors.New("invalid Cloudflare API URL returned by Bastion")
 	}
 	dest, err := secretpolicy.CanonicalHTTPSOrigin(u.Scheme + "://" + u.Host)
 	if err != nil || dest != capabilities.Destination {
-		return "", errors.New("Bastion returned an invalid Cloudflare destination")
+		return "", errors.New("invalid Cloudflare destination returned by Bastion")
 	}
 	return origin + "/fwd/https/" + strings.TrimPrefix(dest, "https://") + strings.TrimRight(u.EscapedPath(), "/"), nil
 }

@@ -549,7 +549,7 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc) SSHInvocation {
 	if len(cmdArgs) == 0 || strings.TrimSpace(cmd) == "" {
 		return SSHInvocation{
 			Action: SSHActionError,
-			Err:    errors.New("Bastion mode requires a remote command (interactive shells are not supported)"),
+			Err:    errors.New("a remote command is required for SSH through Bastion (interactive shells are not supported)"),
 		}
 	}
 

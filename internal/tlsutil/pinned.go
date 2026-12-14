@@ -28,7 +28,7 @@ var oidExtensionExtKeyUsage = asn1.ObjectIdentifier{2, 5, 29, 37}
 
 // ErrServerCertVerification indicates Bastion's TLS certificate failed
 // pin, validity, hostname, or key-usage verification.
-var ErrServerCertVerification = errors.New("Bastion server certificate verification failed")
+var ErrServerCertVerification = errors.New("could not verify the Bastion server certificate")
 
 // PinnedSPKI represents one pinned Bastion server leaf SubjectPublicKeyInfo.
 type PinnedSPKI struct {

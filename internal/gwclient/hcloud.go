@@ -21,7 +21,7 @@ const (
 var (
 	ErrHCloudUsage   = errors.New("invalid Hetzner selection")
 	ErrHCloudGrant   = errors.New("no matching Hetzner grant")
-	ErrHCloudOffline = errors.New("Bastion settings for Hetzner are unavailable; enroll with \"gw init\" and set GW_CA_FILE")
+	ErrHCloudOffline = errors.New("could not load Hetzner settings from Bastion; enroll with \"gw init\" and set GW_CA_FILE")
 )
 
 // HCloudLocalCommand recognizes exact top-level local hcloud invocations that

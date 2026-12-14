@@ -2235,7 +2235,7 @@ func TestCLIReportsLockedGateway(t *testing.T) {
 	// 2. Lock Bastion: the client CA stays trusted so mTLS completes and
 	// routes return HTTP 503 "locked", mapped directly to ErrGatewayLocked.
 	cg.locked.Store(true)
-	const lockedMsg = "Bastion is locked; an operator must unlock it before agents can use it\n"
+	const lockedMsg = "the Bastion server is locked; an operator must unlock it before agents can use it\n"
 	for _, args := range [][]string{{"status"}, {"status", reqID}} {
 		code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", args...)
 		if code != exitError || out != "" || errOut != "gw status: "+lockedMsg {

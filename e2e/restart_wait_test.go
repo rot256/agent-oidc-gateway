@@ -101,7 +101,7 @@ func TestIntegrationWaitAcrossGatewayRestart(t *testing.T) {
 		<-done
 		t.Fatal("gw wait still running a minute after Bastion restarted")
 	}
-	const lost = "gw wait: Bastion no longer has this request: pending requests do not survive a Bastion restart; run \"gw add\" again\n"
+	const lost = "gw wait: request no longer exists on Bastion: pending requests do not survive a restart; run \"gw add\" again\n"
 	if code := wait.ProcessState.ExitCode(); code != 1 || stdout.Len() != 0 || stderr.String() != lost {
 		t.Fatalf("gw wait across a restart: exit %d, stdout %q, stderr %q; want exit 1 and %q", code, stdout.String(), stderr.String(), lost)
 	}
