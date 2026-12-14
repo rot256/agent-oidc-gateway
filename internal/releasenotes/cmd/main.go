@@ -63,7 +63,11 @@ func check(fsys fs.FS, base string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	tag, err := releasenotes.CheckAdded(fsys, added, tags)
+	versions, err := noteVersions(base)
+	if err != nil {
+		return "", err
+	}
+	tag, err := releasenotes.CheckAdded(fsys, added, append(tags, versions...))
 	if err != nil || tag == "" {
 		return "", err
 	}
@@ -75,9 +79,31 @@ func push(fsys fs.FS, before string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// The PR check already compared versions. Tags created by other pushes
-	// can change between this push and its retry, so only check the notes.
-	return releasenotes.CheckAdded(fsys, added, nil)
+	// The before tree keeps the version floor fixed across retries, even
+	// when tags from later pushes have appeared.
+	versions, err := noteVersions(before)
+	if err != nil {
+		return "", err
+	}
+	return releasenotes.CheckAdded(fsys, added, versions)
+}
+
+func noteVersions(base string) ([]string, error) {
+	entries, err := gitLines("ls-tree", "--full-tree", "--format=%(objectmode) %(path)", "--end-of-options", base, "--", releasenotes.Dir+"/")
+	if err != nil {
+		return nil, err
+	}
+	var versions []string
+	for _, entry := range entries {
+		mode, name, _ := strings.Cut(entry, " ")
+		if mode != "100644" && mode != "100755" {
+			continue
+		}
+		if tag, err := releasenotes.VersionOf(name); err == nil {
+			versions = append(versions, tag)
+		}
+	}
+	return versions, nil
 }
 
 func addedNotes(commitRange string) ([]string, error) {

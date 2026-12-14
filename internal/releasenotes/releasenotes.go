@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os/exec"
 	"path"
 	"strings"
 
@@ -23,12 +24,14 @@ var (
 	ErrName = errors.New("release notes must be named " + Dir + "/vX.Y.Z.md with a valid release version")
 	// ErrSeveral marks more than one new release in one change.
 	ErrSeveral = errors.New("more than one release")
-	// ErrNotHigher marks a new release version not above the latest release tag.
+	// ErrNotHigher marks a version at or below an existing release version.
 	ErrNotHigher = errors.New("version is not higher than the latest release")
 	// ErrMissing marks a release without its release-notes file.
 	ErrMissing = errors.New("release notes file is missing")
 	// ErrEmpty marks a release-notes file with no notes.
 	ErrEmpty = errors.New("release notes are empty")
+	// ErrAssetName marks a tag that would produce an unusable asset filename.
+	ErrAssetName = errors.New("release asset filename exceeds 255 bytes")
 )
 
 // File returns the release-notes path for tag.
@@ -40,6 +43,13 @@ func VersionOf(p string) (string, error) {
 	tag, ok := strings.CutSuffix(name, ".md")
 	if dir != Dir+"/" || !ok || !buildinfo.ValidReleaseTag(tag) {
 		return "", fmt.Errorf("%s: %w", p, ErrName)
+	}
+	if err := exec.Command("git", "check-ref-format", "refs/tags/"+tag).Run(); err != nil {
+		return "", fmt.Errorf("%q: invalid Git tag: %w (%w)", tag, ErrName, err)
+	}
+	// The Sigstore bundle has the longest filename of the release assets.
+	if len("agent-oidc-gateway_"+tag+".sigstore.json") > 255 {
+		return "", fmt.Errorf("%q: %w", tag, ErrAssetName)
 	}
 	return tag, nil
 }
@@ -56,9 +66,9 @@ func Latest(tags []string) string {
 	return latest
 }
 
-// newVersion checks that tag may be released after the existing tags.
-func newVersion(tag string, tags []string) error {
-	if latest := Latest(tags); latest != "" && semver.Compare(tag, latest) <= 0 {
+// newVersion checks that tag may be released after the known versions.
+func newVersion(tag string, versions []string) error {
+	if latest := Latest(versions); latest != "" && semver.Compare(tag, latest) <= 0 {
 		return fmt.Errorf("%s: %w (%s)", tag, ErrNotHigher, latest)
 	}
 	return nil
@@ -71,6 +81,10 @@ func Notes(fsys fs.FS, tag string) (string, error) {
 	if _, err := VersionOf(p); err != nil {
 		return "", err
 	}
+	return readNotes(fsys, p)
+}
+
+func readNotes(fsys fs.FS, p string) (string, error) {
 	info, err := fs.Lstat(fsys, p)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", fmt.Errorf("%s: %w", p, ErrMissing)
@@ -91,12 +105,9 @@ func Notes(fsys fs.FS, tag string) (string, error) {
 	return p, nil
 }
 
-// CheckAdded checks the files a pull request adds under Dir (added), given
-// the repository's tags and the pull request's tree (fsys). A pull request
-// adds no release-notes file, or exactly one for a new release: a valid
-// version above the latest release tag, with non-empty notes. It returns the
-// new release's tag, or "" when the pull request releases nothing.
-func CheckAdded(fsys fs.FS, added, tags []string) (string, error) {
+// CheckAdded checks the notes a change adds under Dir against known release
+// versions. It returns the new release tag, or "" when no notes were added.
+func CheckAdded(fsys fs.FS, added, versions []string) (string, error) {
 	switch len(added) {
 	case 0:
 		return "", nil
@@ -108,10 +119,10 @@ func CheckAdded(fsys fs.FS, added, tags []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := newVersion(tag, tags); err != nil {
+	if err := newVersion(tag, versions); err != nil {
 		return "", err
 	}
-	if _, err := Notes(fsys, tag); err != nil {
+	if _, err := readNotes(fsys, added[0]); err != nil {
 		return "", err
 	}
 	return tag, nil

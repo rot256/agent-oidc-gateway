@@ -95,3 +95,62 @@ func TestUsage(t *testing.T) {
 		}
 	}
 }
+
+func TestPendingReleaseSetsVersionFloor(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, second string
+		wantCode            int
+	}{
+		{"descending", "v0.5.0", "v0.4.0", 1},
+		{"ascending", "v0.4.0", "v0.5.0", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			git := gitRepo(t)
+			writeFile(t, "release-notes/"+tc.first+".md", "first release\n")
+			git("add", "release-notes")
+			git("commit", "-qm", "first release")
+			base := git("rev-parse", "HEAD")
+			writeFile(t, "release-notes/"+tc.second+".md", "second release\n")
+			git("add", "release-notes")
+			git("commit", "-qm", "second release")
+
+			for _, command := range []string{"check", "push"} {
+				code, out, errOut := runCmd(command, base)
+				if code != tc.wantCode ||
+					(code == 0 && !strings.Contains(out, tc.second)) ||
+					(code == 1 && !strings.Contains(errOut, "not higher than the latest release ("+tc.first+")")) {
+					t.Errorf("%s with %s still pending: exit %d, stdout %q, stderr %q", command, tc.first, code, out, errOut)
+				}
+			}
+		})
+	}
+}
+
+func TestCheckPullRequestValidatesTagAndAssetName(t *testing.T) {
+	const longestTag = 255 - len("agent-oidc-gateway_.sigstore.json")
+	for _, tc := range []struct {
+		name, tag string
+		wantErr   string
+	}{
+		{"invalid Git ref", "v0.7.0-rc.lock", "invalid Git tag"},
+		{"longest usable tag", "v0.7.0-" + strings.Repeat("a", longestTag-len("v0.7.0-")), ""},
+		{"Sigstore bundle exceeds limit", "v0.7.0-" + strings.Repeat("a", longestTag+1-len("v0.7.0-")), "asset filename exceeds 255 bytes"},
+		{"gateway binary exceeds limit", "v0.7.0-" + strings.Repeat("a", 225), "asset filename exceeds 255 bytes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			git := gitRepo(t)
+			base := git("rev-parse", "HEAD")
+			writeFile(t, "release-notes/"+tc.tag+".md", "notes\n")
+			git("add", "release-notes")
+			git("commit", "-qm", "release")
+			code, out, errOut := runCmd("check", base)
+			if tc.wantErr == "" {
+				if code != 0 || out != "release "+tc.tag+"\n" {
+					t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errOut)
+				}
+			} else if code != 1 || !strings.Contains(errOut, tc.wantErr) {
+				t.Fatalf("exit %d, stdout %q, stderr %q, want %q", code, out, errOut, tc.wantErr)
+			}
+		})
+	}
+}
