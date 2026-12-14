@@ -28,10 +28,11 @@ type GraphQLError struct {
 type GraphQLErrorEntry struct {
 	Type string
 	Path []string
-	// Locations are the places in the gateway's own query text the error
-	// points at. GitHub gives them for errors found before the query
-	// runs, such as INSUFFICIENT_SCOPES, which have no path.
-	Locations []GraphQLLocation
+	// Scope is, for an INSUFFICIENT_SCOPES error, the classic-token scope
+	// the part of the gateway's own query it points at needs
+	// (scopeSelections), or "" when it points elsewhere. GitHub gives
+	// such errors locations in the query and no path.
+	Scope string
 }
 
 // GraphQLLocation is a 1-based line and column in a GraphQL query.
@@ -140,25 +141,99 @@ func (e *GraphQLError) onlyForbiddenUnder(prefix ...string) bool {
 	return true
 }
 
-// onlyScopesWithin reports whether every error is INSUFFICIENT_SCOPES and
-// points only into query[start:end]: GitHub refused the query for a scope
-// that only fields of that part of the gateway's query need.
-func (e *GraphQLError) onlyScopesWithin(query string, start, end int) bool {
-	if len(e.Errors) == 0 {
-		return false
-	}
-	for _, entry := range e.Errors {
-		if entry.Type != "INSUFFICIENT_SCOPES" || len(entry.Locations) == 0 {
-			return false
+// scopeSelections are the parts of the gateway's queries GitHub serves a
+// classic personal access token only with a scope beyond repo: project
+// items need read:project (or project), the fields of a team (a review
+// requested from a team) read:org (or read:discussion, or the write and
+// admin variants). Each starts at its marker and ends with the selection
+// set that follows it.
+var scopeSelections = []struct{ marker, scope string }{
+	{"projectItems", "read:project"},
+	{"... on Team {", "read:org"},
+}
+
+// selectionScope returns the scope of the scopeSelections entry whose
+// selection in query contains offset, or "".
+func selectionScope(query string, offset int) string {
+	for _, sel := range scopeSelections {
+		for from := 0; ; {
+			i := strings.Index(query[from:], sel.marker)
+			if i < 0 {
+				break
+			}
+			start := from + i
+			end := selectionEnd(query, start+len(sel.marker)-1)
+			if offset >= start && offset < end {
+				return sel.scope
+			}
+			from = start + len(sel.marker)
 		}
-		for _, loc := range entry.Locations {
-			offset, ok := queryOffset(query, loc)
-			if !ok || offset < start || offset >= end {
-				return false
+	}
+	return ""
+}
+
+// selectionEnd returns the offset just past the selection set that opens
+// at or after from, or len(query) if it does not close.
+func selectionEnd(query string, from int) int {
+	depth := 0
+	for i := from; i < len(query); i++ {
+		switch query[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i + 1
 			}
 		}
 	}
-	return true
+	return len(query)
+}
+
+// errorScope returns the scope every location of an INSUFFICIENT_SCOPES
+// error in query needs, or "" when a location points outside
+// scopeSelections or they need different scopes.
+func errorScope(query string, locations []GraphQLLocation) string {
+	scope := ""
+	for _, loc := range locations {
+		offset, ok := queryOffset(query, loc)
+		if !ok {
+			return ""
+		}
+		s := selectionScope(query, offset)
+		if s == "" || scope != "" && s != scope {
+			return ""
+		}
+		scope = s
+	}
+	return scope
+}
+
+// missesScope reports whether GitHub refused the query for missing scopes
+// only, one of them scope.
+func (e *GraphQLError) missesScope(scope string) bool {
+	return len(e.Errors) > 0 && e.allOfType("INSUFFICIENT_SCOPES") &&
+		slices.ContainsFunc(e.Errors, func(entry GraphQLErrorEntry) bool { return entry.Scope == scope })
+}
+
+// missingScopes returns the scopes GitHub refused the query for, sorted,
+// when every error is INSUFFICIENT_SCOPES pointing into scopeSelections;
+// otherwise nil.
+func (e *GraphQLError) missingScopes() []string {
+	if len(e.Errors) == 0 || !e.allOfType("INSUFFICIENT_SCOPES") {
+		return nil
+	}
+	var scopes []string
+	for _, entry := range e.Errors {
+		if entry.Scope == "" {
+			return nil
+		}
+		if !slices.Contains(scopes, entry.Scope) {
+			scopes = append(scopes, entry.Scope)
+		}
+	}
+	slices.Sort(scopes)
+	return scopes
 }
 
 // queryOffset returns the byte offset in query of a GraphQL location. The

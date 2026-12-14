@@ -413,6 +413,8 @@ type ghFixtureState struct {
 	// FORBIDDEN error at its path. "no_scope" answers as GitHub does a
 	// classic token without the read:project scope: a query selecting
 	// project items is refused whole (githubscopes.ProjectRefusal).
+	// "repo_workflow" answers as GitHub does a classic token with scopes
+	// repo and workflow only: project items and team reviewers refused.
 	projectsMode     string
 	multiPage        bool
 	issueLinks       bool // issue #7 has a parent, sub-issues and blocking links across repositories
@@ -1749,8 +1751,12 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 		return
 	}
 
-	if projectsMode == "no_scope" {
-		if answer, refused := githubscopes.ProjectRefusal(q); refused {
+	if projectsMode == "no_scope" || projectsMode == "repo_workflow" {
+		granted := githubscopes.NoProject
+		if projectsMode == "repo_workflow" {
+			granted = githubscopes.RepoWorkflow
+		}
+		if answer, refused := githubscopes.Refusal(q, granted...); refused {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(answer)
 			return
@@ -4766,6 +4772,19 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		// with GitHub's message; gw gh fails with the typed refusal.
 		{name: "pr_list_json_projects_no_project_scope", prMode: "populated", projectsMode: "no_scope", args: []string{"pr", "list", "--json", "number,projectItems"}, wantCode: 1,
 			oracleErrHas: "GraphQL: Your token has not been granted the required scopes to execute this query.", gwErrHas: "(403 upstream_forbidden)"},
+		// A classic token with scopes repo and workflow only, without
+		// read:org: gh selects review requests, whose team reviewers GitHub
+		// refuses, for pr view and --json reviewRequests and fails; gw gh
+		// fails with the typed refusal naming read:org. pr checks, pr merge
+		// and other --json reads leave review requests out, as gh does.
+		{name: "pr_view_no_org_scope", prMode: "populated", projectsMode: "repo_workflow", args: []string{"pr", "view", "42"}, wantCode: 1,
+			oracleErrHas: "GraphQL: Your token has not been granted the required scopes to execute this query.", gwErrHas: "(403 upstream_forbidden): GitHub refused the query: the gateway's GitHub token lacks the read:org scope that this read needs."},
+		{name: "pr_view_json_review_requests_no_org_scope", prMode: "populated", projectsMode: "repo_workflow", args: []string{"pr", "view", "42", "--json", "number,reviewRequests"}, wantCode: 1,
+			oracleErrHas: "GraphQL: Your token has not been granted the required scopes to execute this query.", gwErrHas: "(403 upstream_forbidden): GitHub refused the query: the gateway's GitHub token lacks the read:org scope that this read needs."},
+		{name: "pr_view_json_no_org_scope", prMode: "populated", projectsMode: "repo_workflow", args: []string{"pr", "view", "42", "--json", "number,title,headRefOid,reviews,projectItems"}, wantCode: 0, compareErrs: true},
+		{name: "pr_checks_no_org_scope", prMode: "populated", checksMode: "all_pass", projectsMode: "repo_workflow", args: []string{"pr", "checks", "42"}, wantCode: 0, compareErrs: true},
+		{name: "pr_merge_auto_head_no_org_scope", prMode: "populated", projectsMode: "repo_workflow", args: []string{"pr", "merge", "42", "--squash", "-R", "Acme/widgets"}, wantCode: 0, wantWrites: 1, compareErrs: true},
+		{name: "issue_view_no_org_scope", issueMode: "populated", projectsMode: "repo_workflow", args: []string{"issue", "view", "7"}, wantCode: 0, compareErrs: true},
 		{name: "issue_list_json_projects_no_project_scope", issueMode: "populated", projectsMode: "no_scope", args: []string{"issue", "list", "--json", "number,projectItems"}, wantCode: 1,
 			oracleErrHas: "GraphQL: Your token has not been granted the required scopes to execute this query.", gwErrHas: "(403 upstream_forbidden)"},
 

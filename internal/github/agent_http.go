@@ -36,7 +36,7 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 		api.Prefix + api.PRView: agentOperation(githubpolicy.PermPullRequestsRead, "Supply a repository and a positive pull request number.",
 			func(i api.ViewInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.ViewInput) (*api.PRViewResult, error) {
-				return s.PRView(ctx, IssueViewInput{Identity: id, Repo: i.Repo, Number: i.Number, IncludeComments: i.IncludeComments, IncludeChecks: i.IncludeChecks})
+				return s.PRView(ctx, IssueViewInput{Identity: id, Repo: i.Repo, Number: i.Number, IncludeComments: i.IncludeComments, IncludeChecks: i.IncludeChecks, OmitReviewRequests: i.OmitReviewRequests})
 			}),
 		api.Prefix + api.PRList: agentOperation(githubpolicy.PermPullRequestsRead, "Supply a repository, valid pull request filters and a limit of at most 100.",
 			func(i api.PRListInput) string { return i.Repo }, s.PRList),
@@ -78,7 +78,7 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 		api.Prefix + api.IssueView: agentOperation(githubpolicy.PermIssuesRead, "Supply a repository and a positive issue number.",
 			func(i api.ViewInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.ViewInput) (*api.IssueViewResult, error) {
-				return s.IssueView(ctx, IssueViewInput{Identity: id, Repo: i.Repo, Number: i.Number, IncludeComments: i.IncludeComments, IncludeChecks: i.IncludeChecks})
+				return s.IssueView(ctx, IssueViewInput{Identity: id, Repo: i.Repo, Number: i.Number, IncludeComments: i.IncludeComments, IncludeChecks: i.IncludeChecks, OmitReviewRequests: i.OmitReviewRequests})
 			}),
 		api.Prefix + api.IssueList: agentOperation(githubpolicy.PermIssuesRead, "Supply a repository, valid issue filters and a limit of at most 100.",
 			func(i api.IssueListInput) string { return i.Repo }, s.IssueList),
@@ -195,6 +195,24 @@ func upstreamForbiddenProblem() credservice.AgentProblem {
 	}
 }
 
+// insufficientScopesProblem answers a query GitHub refused because the
+// gateway's classic token lacks a scope. The scopes named are the ones the
+// gateway's own query needs where GitHub's errors point (scopeSelections),
+// never taken from GitHub's messages; when an error points elsewhere the
+// answer names none.
+func insufficientScopesProblem(err error) credservice.AgentProblem {
+	msg := "GitHub refused the query: the gateway's GitHub token lacks an OAuth scope that this read needs. Retrying will not help."
+	var gqlErr *GraphQLError
+	if errors.As(err, &gqlErr) {
+		if scopes := gqlErr.missingScopes(); len(scopes) == 1 {
+			msg = "GitHub refused the query: the gateway's GitHub token lacks the " + scopes[0] + " scope that this read needs. Retrying will not help."
+		} else if len(scopes) > 1 {
+			msg = "GitHub refused the query: the gateway's GitHub token lacks the " + strings.Join(scopes, " and ") + " scopes that this read needs. Retrying will not help."
+		}
+	}
+	return credservice.AgentProblem{Status: http.StatusForbidden, Code: errcode.UpstreamForbidden, Message: msg}
+}
+
 // rateLimitedProblem answers a request GitHub refused for a rate limit,
 // with the wait GitHub asked for as Retry-After.
 func rateLimitedProblem(wait time.Duration) credservice.AgentProblem {
@@ -278,7 +296,7 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 	case errors.Is(err, errUpstreamForbidden):
 		return upstreamForbiddenProblem()
 	case errors.Is(err, errInsufficientScopes):
-		return problem(http.StatusForbidden, errcode.UpstreamForbidden, "GitHub refused the query: the gateway's GitHub token lacks an OAuth scope that this read needs. Retrying will not help.")
+		return insufficientScopesProblem(err)
 	case errors.Is(err, errLogsExpired):
 		return problem(http.StatusGone, errcode.UpstreamGone, "GitHub no longer has these logs: they are past their retention period.")
 	case errors.Is(err, errLogStorageMissing):

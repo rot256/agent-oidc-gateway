@@ -1843,6 +1843,11 @@ func execGHView(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isPR b
 		Number:          num,
 		IncludeComments: includeComments,
 		IncludeChecks:   isPR && slices.Contains(jsonFields, "statusCheckRollup"),
+		// gh reads review requests for the text view and when --json
+		// names them (cli/cli v2.107.0 pkg/cmd/pr/view/view.go
+		// defaultFields); GitHub refuses their team reviewers to a classic
+		// token without read:org.
+		OmitReviewRequests: isPR && len(jsonFields) > 0 && !slices.Contains(jsonFields, "reviewRequests"),
 	}
 
 	if isPR {
@@ -1905,9 +1910,10 @@ func execGHPRChecks(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 
 	var res githubapi.PRViewResult
 	if code := callGHGateway(ctx, opts, githubapi.PRView, githubapi.ViewInput{
-		Repo:          repo,
-		Number:        num,
-		IncludeChecks: true,
+		Repo:               repo,
+		Number:             num,
+		IncludeChecks:      true,
+		OmitReviewRequests: true,
 	}, &res); code != exitOK {
 		return code
 	}
@@ -2372,9 +2378,9 @@ func execGHPRMerge(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 	// immediately before merging on the same gateway session so GitHub's atomic
 	// head check still guards against concurrent pushes after that read.
 	viewPayload, err := gwclient.EncodeGitHubRequest(githubapi.ViewInput{
-		Repo:            repo,
-		Number:          num,
-		IncludeComments: false,
+		Repo:               repo,
+		Number:             num,
+		OmitReviewRequests: true,
 	})
 	if err != nil {
 		fmt.Fprintf(opts.stderr, "gw gh: %s\n", gwclient.SanitizeDisplayText(err.Error()))

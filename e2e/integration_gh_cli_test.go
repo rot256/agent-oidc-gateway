@@ -178,6 +178,38 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 		}
 	})
 
+	// A classic token with scopes repo and workflow only, without read:org
+	// either: GitHub also refuses the team reviewers of review requests.
+	// gh selects them for pr view and fails; gw gh fails with the typed
+	// refusal naming read:org. pr checks, pr merge and --json reads without
+	// reviewRequests leave them out and work, as in gh.
+	t.Run("classic token without read:org", func(t *testing.T) {
+		checks := runGW(t, nil, "gh", "pr", "checks", "42", "-R", githubRepo)
+		gh.noProjectScope.Store(true)
+		gh.noOrgScope.Store(true)
+		defer gh.noProjectScope.Store(false)
+		defer gh.noOrgScope.Store(false)
+		const refused = "gw gh: gateway error (403 upstream_forbidden): GitHub refused the query: the gateway's GitHub token lacks the read:org scope that this read needs. Retrying will not help.\n"
+		for _, args := range [][]string{
+			{"pr", "view", "42", "-R", githubRepo},
+			{"pr", "view", "42", "-R", githubRepo, "--json", "number,reviewRequests"},
+		} {
+			if res := runGW(t, nil, append([]string{"gh"}, args...)...); res.code != 1 || res.out != "" || res.err != refused {
+				t.Errorf("gw gh %v without read:org: %+v, want exit 1 and %q", args, res, refused)
+			}
+		}
+		if res := runGW(t, nil, "gh", "pr", "checks", "42", "-R", githubRepo); res != checks {
+			t.Errorf("pr checks without read:org: %+v, want what it shows with the scope: %+v", res, checks)
+		}
+		if res := mustGH(t, "pr", "view", "42", "-R", githubRepo, "--json", "number,headRefOid"); !strings.Contains(res.out, `"headRefOid":"`+githubSHA+`"`) {
+			t.Errorf("pr view --json number,headRefOid without read:org:\n%s", res.out)
+		}
+		written := gh.writes.Load()
+		if res := runGW(t, nil, "gh", "pr", "merge", "42", "-R", githubRepo, "--squash"); res.code != 0 || res.out != "" || gh.writes.Load() != written+1 {
+			t.Errorf("pr merge without read:org: %+v, %d writes, want one merge", res, gh.writes.Load()-written)
+		}
+	})
+
 	// GitHub's answers in situations the default fixture never produces,
 	// as GitHub documents them: a rate-limited repository lookup (the first
 	// request of every operation), a GraphQL rate limit answered with HTTP

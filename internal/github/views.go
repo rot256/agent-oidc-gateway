@@ -115,7 +115,7 @@ func (s *Service) graphQL(ctx context.Context, auth *credservice.AuthorizationRe
 		names := queryNames(query)
 		gqlErr := &GraphQLError{Errors: make([]GraphQLErrorEntry, 0, len(envelope.Errors))}
 		for _, e := range envelope.Errors {
-			gqlErr.Errors = append(gqlErr.Errors, GraphQLErrorEntry{Type: graphQLErrorType(e.Type), Path: graphQLErrorPath(e.Path, names), Locations: e.Locations})
+			gqlErr.Errors = append(gqlErr.Errors, GraphQLErrorEntry{Type: graphQLErrorType(e.Type), Path: graphQLErrorPath(e.Path, names), Scope: errorScope(query, e.Locations)})
 		}
 		// Not found is an expected outcome, answered with 404 like a REST
 		// read; the github_tool_call line already records the request.
@@ -340,7 +340,7 @@ type viewReviewRequest struct {
 func (s *Service) IssueView(ctx context.Context, in IssueViewInput) (*api.IssueViewResult, error) {
 	ctx, endOperation := credservice.WithOperation(ctx)
 	defer endOperation()
-	if in.IncludeChecks {
+	if in.IncludeChecks || in.OmitReviewRequests {
 		return nil, ErrInvalidInput
 	}
 	out, err := s.readView(ctx, in.Identity, api.ViewInput{Repo: in.Repo, Number: in.Number, IncludeComments: in.IncludeComments}, false)
@@ -355,7 +355,7 @@ func (s *Service) IssueView(ctx context.Context, in IssueViewInput) (*api.IssueV
 func (s *Service) PRView(ctx context.Context, in IssueViewInput) (*api.PRViewResult, error) {
 	ctx, endOperation := credservice.WithOperation(ctx)
 	defer endOperation()
-	out, err := s.readView(ctx, in.Identity, api.ViewInput{Repo: in.Repo, Number: in.Number, IncludeComments: in.IncludeComments, IncludeChecks: in.IncludeChecks}, true)
+	out, err := s.readView(ctx, in.Identity, api.ViewInput{Repo: in.Repo, Number: in.Number, IncludeComments: in.IncludeComments, IncludeChecks: in.IncludeChecks, OmitReviewRequests: in.OmitReviewRequests}, true)
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +379,10 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 		if in.IncludeChecks {
 			fields += " " + checkSelection("")
 		}
-		fields += " " + connectionSelection("reviewPage", reviewSelection, "") + " " + connectionSelection("requestPage", requestSelection, "")
+		fields += " " + connectionSelection("reviewPage", reviewSelection, "")
+		if !in.OmitReviewRequests {
+			fields += " " + connectionSelection("requestPage", requestSelection, "")
+		}
 	}
 	projects := " " + connectionSelection("projectPage", projectSelection, "")
 	fields += " " + connectionSelection("assigneePage", assigneeSelection, "") + " " + connectionSelection("labelPage", labelSelection, "") + projects
@@ -404,7 +407,7 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 	out, err := viewGraph[viewQuery](r, fields, "")
 	readProjects := true
 	if gqlErr := (*GraphQLError)(nil); errors.As(err, &gqlErr) && (gqlErr.onlyForbiddenUnder("repository", "item", "projectPage") ||
-		projectScopeRefused(gqlErr, r.viewQueryText(fields, ""), projects)) {
+		gqlErr.missesScope("read:project")) {
 		// GitHub refuses project items to a credential that may not read
 		// the projects. A fine-grained token or GitHub App without the
 		// Projects permission gets FORBIDDEN errors under them with the
@@ -413,7 +416,9 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 		// pointing into them. gh reads project items with a query of
 		// their own, ignores both refusals and shows the rest (cli/cli
 		// v2.107.0 api.ProjectsV2IgnorableError); the view is read again
-		// without them.
+		// without them. GitHub reports every missing scope of a query at
+		// once, so a refusal that also names another scope is read again
+		// too, and then fails for that scope alone.
 		readProjects = false
 		out, err = viewGraph[viewQuery](r, strings.Replace(fields, projects, "", 1), "")
 	}
@@ -438,7 +443,7 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 	}
 	collections := map[string]bool{
 		"assignees": true, "labels": true, "projectItems": readProjects, "comments": in.IncludeComments,
-		"reviews": pr, "reviewRequests": pr, "statusCheckRollup": pr && in.IncludeChecks,
+		"reviews": pr, "reviewRequests": pr && !in.OmitReviewRequests, "statusCheckRollup": pr && in.IncludeChecks,
 	}
 	if err := r.completeCollections(out, collections); err != nil {
 		return nil, err
@@ -455,14 +460,6 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 		return nil, credservice.ErrAccessDenied
 	}
 	return out, nil
-}
-
-// projectScopeRefused reports whether GitHub refused query only for a scope
-// the project selection in it needs: every error is INSUFFICIENT_SCOPES and
-// points into that selection.
-func projectScopeRefused(gqlErr *GraphQLError, query, projects string) bool {
-	start := strings.Index(query, projects)
-	return start >= 0 && gqlErr.onlyScopesWithin(query, start, start+len(projects))
 }
 
 func (out *viewQuery) issueResult() *api.IssueViewResult {

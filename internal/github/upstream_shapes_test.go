@@ -389,3 +389,57 @@ func TestViewWithOtherScopeMissing(t *testing.T) {
 		})
 	}
 }
+
+// A classic token with neither read:project nor read:org (scopes repo and
+// workflow) gets a pull request view refused for both: the project items
+// and the team reviewers of the review requests. gh selects review requests
+// for pr view and fails; the gateway fails too, naming the read:org scope
+// from where GitHub's errors point in its own query. Reads that leave
+// review requests out (pr checks, pr merge, pr view --json without
+// reviewRequests) work, as in gh, without projects.
+func TestViewWithoutOrgScope(t *testing.T) {
+	repoID := githubrepo.ID("acme/widgets")
+	for _, tc := range []struct {
+		name, operation, body string
+		pair                  [2]string
+		wantStatus            int
+		wantQueries           int32
+	}{
+		{"pr view", api.PRView, `{"repo":"acme/widgets","number":7}`, [2]string{"github:pull-requests:read", "acme/widgets"}, http.StatusForbidden, 2},
+		{"pr view with checks", api.PRView, `{"repo":"acme/widgets","number":7,"include_checks":true}`, [2]string{"github:pull-requests:read", "acme/widgets"}, http.StatusForbidden, 2},
+		{"pr view without review requests", api.PRView, `{"repo":"acme/widgets","number":7,"omit_review_requests":true}`, [2]string{"github:pull-requests:read", "acme/widgets"}, http.StatusOK, 2},
+		{"pr checks", api.PRView, `{"repo":"acme/widgets","number":7,"include_checks":true,"omit_review_requests":true}`, [2]string{"github:pull-requests:read", "acme/widgets"}, http.StatusOK, 2},
+		{"issue view", api.IssueView, `{"repo":"acme/widgets","number":7}`, [2]string{"github:issues:read", "acme/widgets"}, http.StatusOK, 2},
+		{"issue view without review requests", api.IssueView, `{"repo":"acme/widgets","number":7,"omit_review_requests":true}`, [2]string{"github:issues:read", "acme/widgets"}, http.StatusBadRequest, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var queries atomic.Int32
+			got := callAgent(t, func(r *http.Request) (*http.Response, error) {
+				queries.Add(1)
+				req := testGraphRequest(r)
+				if answer, refused := githubscopes.Refusal(req.Query, githubscopes.RepoWorkflow...); refused {
+					return jsonResponse(r, http.StatusOK, answer), nil
+				}
+				return jsonResponse(r, http.StatusOK, graphViewResponse(req, repoID)), nil
+			}, tc.operation, tc.body, tc.pair)
+			if got.status != tc.wantStatus || queries.Load() != tc.wantQueries {
+				t.Fatalf("HTTP %d %s after %d queries, want %d after %d", got.status, got.body, queries.Load(), tc.wantStatus, tc.wantQueries)
+			}
+			switch tc.wantStatus {
+			case http.StatusForbidden:
+				if got.code != "upstream_forbidden" || !strings.Contains(got.body, "the gateway's GitHub token lacks the read:org scope that this read needs") {
+					t.Fatalf("HTTP %d %s, want upstream_forbidden naming read:org", got.status, got.body)
+				}
+			case http.StatusOK:
+				var out struct {
+					Title          string            `json:"title"`
+					ProjectItems   []json.RawMessage `json:"projectItems"`
+					ReviewRequests []json.RawMessage `json:"reviewRequests"`
+				}
+				if json.Unmarshal([]byte(got.body), &out) != nil || out.Title != "title" || out.ProjectItems == nil || len(out.ProjectItems) != 0 || len(out.ReviewRequests) != 0 {
+					t.Fatalf("HTTP %d %s, want the item without projects and review requests", got.status, got.body)
+				}
+			}
+		})
+	}
+}
