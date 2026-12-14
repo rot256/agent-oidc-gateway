@@ -125,8 +125,8 @@ Each entry in `credential_groups:` has the form `<permission>`, `<permission> <t
 | `token:use openai@https://api.openai.com` | Secret `openai` at `https://api.openai.com` only | Other secrets or other origins |
 | `token:use https://api.openai.com` | Every secret registered for `https://api.openai.com` | Other origins |
 | `token:raw signing-key` | Direct redemption of raw secret `signing-key` | Other secrets or forwarded `token:use` |
-| `token:redeem` | Redeeming any stored secret by its `gwref:stored/<id>` reference, always with a human's approval | Deleting it, configured secrets |
-| `token:delete` | Deleting any stored secret by its reference, always with a human's approval | Redeeming it |
+| `token:redeem` | Redeeming any stored secret by its `gwref:stored/<id>` reference, through a grant `gw add` asks for (approved by the entry's approvers, or at once with `none`; never standing access) | Deleting it, configured secrets |
+| `token:delete` | Deleting any stored secret by its reference, through a grant asked for the same way | Redeeming it |
 
 ## Grant lifetime and revocation
 
@@ -158,7 +158,9 @@ preflight.
 Stored secrets are logged by reference (the gateway-issued id, never a
 caller-chosen value): `secret_stored` names the storing identity and its two
 grants, `stored_secret_shared` the reference, the agent that stored it, the
-identity granted it and the approver, `stored_secret_redeemed` and
+identity granted it and the approver (`stored_secret_auto_shared` the same
+with `policy:none` as the actor when an approval-free rule granted it; it is
+kept with that agent's own entries on `/log`, not the operator's), `stored_secret_redeemed` and
 `stored_secret_deleted` the reference, its owner, the identity and the grant
 used, and `stored_secret_deleted_by_owner` the reference, its owner and the
 owner-UI user. The value and the agent-supplied description are never logged.

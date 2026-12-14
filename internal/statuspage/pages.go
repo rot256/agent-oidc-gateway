@@ -847,6 +847,11 @@ func reviewPermission(pv credservice.ApprovePairView) (permissionRow, bool) {
 			row.EvidenceKind = "Cloudflare account"
 		}
 		row.Unverified = pv.CloudflareResource == ""
+	case secretpolicy.IsStoredPermission(pv.Pair.Permission):
+		// A deleted stored secret cannot be approved: block the Approve
+		// button as for any target that no longer checks out.
+		row.EvidenceKind = "Stored secret"
+		row.Unverified = pv.StoredGone
 	}
 	return row, ok
 }
