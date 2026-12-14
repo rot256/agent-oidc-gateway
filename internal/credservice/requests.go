@@ -1076,6 +1076,14 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		res.ExpiresAt = earliestDeadline(res.ExpiresAt, g.expiry())
 		res.AutoGrantedPairs = append(res.AutoGrantedPairs, item.pair)
 		c.queueInfoLocked("grant_auto_approved", append([]any{"session", s.id, "grant", gid, "client", s.client}, g.termLogArgs()...)...)
+		if t := item.pair.Target; t.Kind == grants.TargetStoredSecret {
+			// Who an approval-free rule shared what with; never the
+			// description or value. The agent triggers it, so it goes to
+			// the client's own log ring, not the operator ring.
+			c.queueInfoLocked("stored_secret_auto_shared", "session", s.id, "grant", gid,
+				"permission", item.pair.Permission, "ref", t.Secret, "owner", c.stored[t.Secret].creatorID,
+				"principal_id", s.principal.ID(), "actor", "policy:none", "client", s.client)
+		}
 	}
 	if len(manual) == 0 {
 		c.cleanupEvictedIDLocked(recID, now)

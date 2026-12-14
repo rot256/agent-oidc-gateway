@@ -34,6 +34,7 @@ var UILogFields = map[string][]string{
 	"standing_access_denied":         {"session", "reason"},
 	"standing_access_evicted":        {"session", "grant"},
 	"stored_secret_delete_denied":    {"actor"},
+	"stored_secret_auto_shared":      {"session", "grant", "principal_id", "actor"},
 	"stored_secret_deleted":          {"principal_id", "grant"},
 	"stored_secret_deleted_by_owner": {"actor"},
 	"stored_secret_redeemed":         {"principal_id", "grant"},
