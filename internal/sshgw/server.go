@@ -10,7 +10,6 @@ package sshgw
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -1441,6 +1440,15 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs 
 		handleExecChannelRequests(inReqs, bc, upCh)
 	}()
 
+	// endUpstream closes the upstream session. When the close cannot be
+	// sent, the connection can no longer carry the box's close either, so
+	// the session would never end: the connection is closed instead.
+	endUpstream := func() {
+		if err := upCh.Close(); err != nil && !errors.Is(err, io.EOF) {
+			bc.resetUpstream(upClient)
+		}
+	}
+
 	// Tear down the upstream session when the client closes its channel.
 	// Stdin EOF is forwarded separately and does not end the session, so
 	// without this a remote command that ignores EOF keeps running until the
@@ -1452,7 +1460,7 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs 
 		defer closeWG.Done()
 		select {
 		case <-clientClosed:
-			_ = upCh.Close()
+			endUpstream()
 		case <-proxyDone:
 		}
 	}()
@@ -1471,17 +1479,17 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs 
 		_ = upCh.CloseWrite()
 	}()
 
-	// Pipe stdout and stderr (upstream -> client). A failed write to the
-	// agent closes the upstream session, so the other stream and the box
-	// command do not wait on an agent that no longer reads.
+	// Pipe stdout and stderr (upstream -> client), reading through
+	// window-adjust errors (UpstreamOutput). If writing to the agent fails,
+	// close the upstream session to release the other copy.
 	var (
 		outWG              sync.WaitGroup
 		outClean, errClean atomic.Bool
 	)
 	copyOut := func(dst io.Writer, src io.Reader, clean *atomic.Bool) {
 		defer outWG.Done()
-		if _, err := io.Copy(dst, upstreamOutput{src}); err != nil {
-			_ = upCh.Close()
+		if _, err := io.Copy(dst, UpstreamOutput(src)); err != nil {
+			endUpstream()
 			return
 		}
 		clean.Store(true)
@@ -1490,86 +1498,65 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs 
 	go copyOut(ch, upCh, &outClean)
 	go copyOut(ch.Stderr(), upCh.Stderr(), &errClean)
 
-	// Capture the exit status or signal. exitKnown closes on the first
-	// one, or when the upstream's requests end without one.
-	var (
-		exitMu      sync.Mutex
-		exitReqType string
-		exitPayload []byte
-	)
-	exitKnown := make(chan struct{})
-	go func() {
-		var once sync.Once
-		known := func() { once.Do(func() { close(exitKnown) }) }
-		defer known()
-		for upReq := range upReqs {
-			switch upReq.Type {
-			case "exit-status", "exit-signal":
-				if upReq.Type == "exit-status" && len(upReq.Payload) != 4 {
-					replyRequest(upReq, false)
-					continue
-				}
-				exitMu.Lock()
-				if exitReqType == "" {
-					exitReqType = upReq.Type
-					exitPayload = append([]byte(nil), upReq.Payload...)
-				}
-				exitMu.Unlock()
-				known()
-				replyRequest(upReq, true)
-			default:
-				replyRequest(upReq, false)
-			}
-		}
-	}()
+	// The box's exit status or signal (ExitRequests: exactly one, or none
+	// is trusted).
+	exit := NewExitRequests(upReqs)
 
 	outWG.Wait()
 	reason := ""
 	if !outClean.Load() || !errClean.Load() {
-		reason = "output_incomplete"
+		reason = boxReasonOutputIncomplete
 	} else {
 		select {
-		case <-exitKnown:
+		case <-exit.Known():
 		case <-bc.ctx.Done():
 		}
 	}
-	exitMu.Lock()
-	reqType, payload := exitReqType, exitPayload
-	exitMu.Unlock()
+	var res ExitResult
 	switch {
-	case reason != "":
 	case bc.ctx.Err() != nil:
-		reason = "cancelled"
-	case reqType == "":
-		reason = "no_exit_status"
+		reason = boxReasonCancelled
+	case reason != "":
+	case !exit.Result().Valid():
+		reason = boxReasonNoExitStatus
 	default:
-		// The completion rule (rule 93, design.md "SSH"): the box
-		// reported its result and both streams ended; a keepalive reply
-		// proves those ends were the box's own, not ones x/crypto/ssh
-		// synthesized when the connection ended.
-		if err := ConfirmUpstreamAlive(bc.ctx, upClient, UpstreamKeepaliveTimeout); err != nil {
-			reason = "upstream_unconfirmed"
-			if bc.ctx.Err() == nil {
-				bc.resetUpstream(upClient)
-			}
+		// The completion rule (rule 93, design.md "SSH box exec"): the
+		// box reported its result and both streams ended; a keepalive
+		// reply proves those ends were the box's own, not ones
+		// x/crypto/ssh synthesized when the connection ended. The result
+		// is read once the reply arrived, with every request the box
+		// sent before it.
+		var err error
+		res, err = exit.ConfirmAndResult(bc.ctx, upClient, UpstreamKeepaliveTimeout)
+		switch {
+		case bc.ctx.Err() != nil:
+			reason = boxReasonCancelled
+		case err != nil:
+			reason = boxReasonUnconfirmed
+			// A stalled keepalive write can hold up the channel close.
+			bc.resetUpstream(upClient)
+		case !res.Valid():
+			reason = boxReasonNoExitStatus
 		}
 	}
 
 	// Forward EOF and the exit request AFTER all stdout/stderr bytes have
 	// been copied. A result the gateway cannot confirm is reported as
-	// 255, as ssh reports a lost connection.
+	// 255, as ssh reports a lost connection, with a message naming the
+	// reason and the log id.
+	reqType, payload := res.Type, res.Payload
 	status := -1
 	if reason != "" {
 		status = sshExitConnectFailed
 	} else if reqType == "exit-status" {
-		status = int(binary.BigEndian.Uint32(payload))
+		status = int(res.Status)
 	}
 	fields := append(bc.channelAuditFields(grantID, mode, command), "exit_status", status)
 	if reason != "" {
 		logID := newLogID()
 		fields = append(fields, "reason", reason, "log_id", logID)
-		if reason == "no_exit_status" || reason == "upstream_unconfirmed" {
-			_, _ = io.WriteString(ch.Stderr(), "gateway: the connection to box "+bc.box+" ended before the command's result was confirmed (log "+logID+")\n")
+		if reason != boxReasonCancelled {
+			_, _ = io.WriteString(ch.Stderr(), boxIncompleteMessage(bc.box, reason, logID))
 		}
 		reqType, payload = "exit-status", exitStatusPayload(sshExitConnectFailed)
 	}
@@ -1583,4 +1570,28 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs 
 	_ = ch.Close()
 	_ = upCh.Close()
 	stdinWG.Wait()
+}
+
+// The reasons a box command's result is reported as 255, in the
+// ssh_bastion_channel audit entry.
+const (
+	boxReasonOutputIncomplete = "output_incomplete"    // writing to the agent, or reading from the box, failed
+	boxReasonNoExitStatus     = "no_exit_status"       // the box sent no exit request, or contradictory ones
+	boxReasonUnconfirmed      = "upstream_unconfirmed" // the box did not answer the keepalive
+	boxReasonCancelled        = "cancelled"            // the grant, session or gateway ended
+)
+
+// boxIncompleteMessage is the agent's stderr line when the gateway reports
+// a box command's result as 255: what went wrong and the log id.
+func boxIncompleteMessage(box, reason, logID string) string {
+	var what string
+	switch reason {
+	case boxReasonOutputIncomplete:
+		what = "the command's output could not be relayed in full"
+	case boxReasonNoExitStatus:
+		what = "the box did not report one exit status for the command"
+	default:
+		what = "the gateway could not confirm the command's result with the box"
+	}
+	return "gateway: box " + box + ": " + what + " (log " + logID + ")\n"
 }

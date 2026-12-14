@@ -1232,7 +1232,7 @@ func TestAsyncRelayBackpressureWhenClientStopsReading(t *testing.T) {
 			release: make(chan struct{}),
 		}
 		var tapBuf bytes.Buffer
-		relay := startAsyncRelayWithLimit(dst, pr, &tapBuf, limit)
+		relay := startAsyncRelayWithLimit(dst, pr, &tapBuf, limit, nil)
 
 		// Wait until dst is blocked in its first Write (client stopped reading).
 		select {
@@ -1315,7 +1315,7 @@ func TestAsyncRelayBackpressureWhenClientStopsReading(t *testing.T) {
 			failErr: io.ErrClosedPipe,
 		}
 		var tapBuf bytes.Buffer
-		relay := startAsyncRelayWithLimit(dst, pr, &tapBuf, limit)
+		relay := startAsyncRelayWithLimit(dst, pr, &tapBuf, limit, nil)
 
 		select {
 		case <-dst.blocked:

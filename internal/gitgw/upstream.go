@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -151,29 +150,22 @@ func randomHex(nBytes int) (string, error) {
 }
 
 // upstreamSession is one upstream exec. Its exit status is trusted only
-// under the completion rule (rule 93, design.md "Git"): the exec reported
-// it, both output streams ended, and a keepalive@openssh.com sent after
-// that was answered. x/crypto/ssh synthesizes a channel's EOF and close
-// when the connection ends, and a server may send the exit status before
-// its last output (OpenSSH, session.c session_exit_message); the reply
-// proves the connection's packet loop was still running after the EOF
-// the relay saw, so that EOF, and everything before it, came from the
-// upstream.
+// under the completion rule (rule 93, design.md "Git exit status"): the
+// exec reported it, both output streams ended, and a keepalive@openssh.com
+// sent after that was answered. x/crypto/ssh synthesizes a channel's EOF
+// and close when the connection ends, and a server may send the exit
+// status before its last output (OpenSSH, session.c session_exit_message);
+// the reply proves the connection's packet loop was still running after
+// the EOF the relay saw, so that EOF, and everything before it, came from
+// the upstream.
 type upstreamSession struct {
 	client     *ssh.Client
 	conn       net.Conn
 	ch         ssh.Channel
+	out        io.Reader // ch's stdout, read through window-adjust errors
+	errOut     io.Reader // ch's stderr, likewise
 	stopCancel func() bool
-
-	reqsDone  chan struct{}
-	exitKnown chan struct{} // closed on the first exit request, or when the requests end
-	exitOnce  sync.Once
-
-	exitMu        sync.Mutex
-	exitStatus    uint32
-	gotExitStatus bool
-	gotExitSignal bool
-	badExitReq    bool
+	exit       *sshgw.ExitRequests
 
 	closeOnce sync.Once
 }
@@ -186,21 +178,16 @@ func (h *Handler) openUpstreamExec(ctx context.Context, cmd, gitProtocol string)
 
 	stopCancel := context.AfterFunc(ctx, func() {
 		_ = conn.Close()
-		_ = client.Close()
 	})
-	fail := func(ch ssh.Channel, connectErr *sshgw.UpstreamConnectError) (*upstreamSession, error) {
+	fail := func(connectErr *sshgw.UpstreamConnectError) (*upstreamSession, error) {
 		stopCancel()
-		if ch != nil {
-			_ = ch.Close()
-		}
 		_ = conn.Close()
-		_ = client.Close()
 		return nil, connectErr
 	}
 
 	ch, upReqs, err := client.OpenChannel("session", nil)
 	if err != nil {
-		return fail(nil, sshgw.NewUpstreamConnectError(sshgw.ConnectStageOpenChannel, fmt.Errorf("open upstream ssh session: %w", err)))
+		return fail(sshgw.NewUpstreamConnectError(sshgw.ConnectStageOpenChannel, fmt.Errorf("open upstream ssh session: %w", err)))
 	}
 
 	if gitProtocol != "" {
@@ -210,120 +197,102 @@ func (h *Handler) openUpstreamExec(ctx context.Context, cmd, gitProtocol string)
 		}{Name: "GIT_PROTOCOL", Value: gitProtocol})
 		// Match OpenSSH SendEnv: send before exec and continue if declined.
 		if _, err := ch.SendRequest("env", true, envPayload); err != nil {
-			return fail(ch, sshgw.NewUpstreamConnectError(sshgw.ConnectStageEnv, fmt.Errorf("send upstream GIT_PROTOCOL: %w", err)))
+			return fail(sshgw.NewUpstreamConnectError(sshgw.ConnectStageEnv, fmt.Errorf("send upstream GIT_PROTOCOL: %w", err)))
 		}
 	}
 
 	execPayload := ssh.Marshal(struct{ Command string }{Command: cmd})
 	ok, err := ch.SendRequest("exec", true, execPayload)
 	if err != nil {
-		return fail(ch, sshgw.NewUpstreamConnectError(sshgw.ConnectStageOther, fmt.Errorf("upstream ssh exec: %w", err)))
+		return fail(sshgw.NewUpstreamConnectError(sshgw.ConnectStageOther, fmt.Errorf("upstream ssh exec: %w", err)))
 	}
 	if !ok {
-		return fail(ch, sshgw.NewUpstreamConnectError(sshgw.ConnectStageExecRejected, errors.New("upstream ssh server rejected exec request")))
+		return fail(sshgw.NewUpstreamConnectError(sshgw.ConnectStageExecRejected, errors.New("upstream ssh server rejected exec request")))
 	}
 
-	s := &upstreamSession{
+	return &upstreamSession{
 		client:     client,
 		conn:       conn,
 		ch:         ch,
+		out:        sshgw.UpstreamOutput(ch),
+		errOut:     sshgw.UpstreamOutput(ch.Stderr()),
 		stopCancel: stopCancel,
-		reqsDone:   make(chan struct{}),
-		exitKnown:  make(chan struct{}),
-		exitStatus: 255,
-	}
-
-	go func() {
-		defer close(s.reqsDone)
-		defer s.markExitKnown()
-		for r := range upReqs {
-			switch r.Type {
-			case "exit-status":
-				s.exitMu.Lock()
-				if len(r.Payload) == 4 && !s.gotExitStatus && !s.gotExitSignal {
-					rawCode := binary.BigEndian.Uint32(r.Payload)
-					if rawCode > 255 {
-						rawCode = 255
-					}
-					s.exitStatus = rawCode
-					s.gotExitStatus = true
-				} else {
-					s.badExitReq = true
-				}
-				s.exitMu.Unlock()
-				s.markExitKnown()
-				if r.WantReply {
-					_ = r.Reply(true, nil)
-				}
-			case "exit-signal":
-				s.exitMu.Lock()
-				s.gotExitSignal = true
-				s.exitStatus = 255
-				s.exitMu.Unlock()
-				s.markExitKnown()
-				if r.WantReply {
-					_ = r.Reply(true, nil)
-				}
-			default:
-				if r.WantReply {
-					_ = r.Reply(false, nil)
-				}
-			}
-		}
-	}()
-
-	return s, nil
+		exit:       sshgw.NewExitRequests(upReqs),
+	}, nil
 }
 
-func (s *upstreamSession) markExitKnown() { s.exitOnce.Do(func() { close(s.exitKnown) }) }
+type relayResult struct {
+	status uint32
+	reason string
+}
 
-// WaitExit returns the exit status to report for the session, once the
-// relay has read both output streams to their end (cleanOutputs: both
-// ended with EOF, and everything read reached the agent's channel). It
-// returns 255 unless the upstream reported an exit status and then
-// answered a keepalive (sshgw.ConfirmUpstreamAlive). It returns at once
-// when ctx ends, which never delays dropping the agent on a grant end.
-func (s *upstreamSession) WaitExit(ctx context.Context, cleanOutputs bool) uint32 {
+const (
+	relayOutputIncomplete = "output_incomplete"
+	relayNoExitStatus     = "no_exit_status"
+	relayUnconfirmed      = "upstream_unconfirmed"
+	relayCancelled        = "cancelled"
+)
+
+func failedRelay(reason string) relayResult {
+	return relayResult{status: 255, reason: reason}
+}
+
+// WaitExit confirms the upstream result once both output streams have been
+// read. A push checks delivery separately, after its buffered writes finish.
+func (s *upstreamSession) WaitExit(ctx context.Context, cleanOutputs bool) relayResult {
+	res := s.confirmExit(ctx, cleanOutputs)
+	if res.reason != "" {
+		s.Abort()
+	}
+	return res
+}
+
+func (s *upstreamSession) confirmExit(ctx context.Context, cleanOutputs bool) relayResult {
+	if ctx.Err() != nil {
+		return failedRelay(relayCancelled)
+	}
 	if !cleanOutputs {
-		return 255
+		return failedRelay(relayOutputIncomplete)
 	}
 	select {
-	case <-s.exitKnown:
+	case <-s.exit.Known():
 	case <-ctx.Done():
-		return 255
+		return failedRelay(relayCancelled)
 	}
-	s.exitMu.Lock()
-	status, ok := s.exitStatus, s.gotExitStatus && !s.gotExitSignal && !s.badExitReq
-	s.exitMu.Unlock()
-	if !ok {
-		return 255
+	if s.exit.Result().Type != "exit-status" {
+		return failedRelay(relayNoExitStatus)
 	}
-	if err := sshgw.ConfirmUpstreamAlive(ctx, s.client, sshgw.UpstreamKeepaliveTimeout); err != nil {
-		return 255
+	res, err := s.exit.ConfirmAndResult(ctx, s.client, sshgw.UpstreamKeepaliveTimeout)
+	switch {
+	case ctx.Err() != nil:
+		return failedRelay(relayCancelled)
+	case err != nil:
+		return failedRelay(relayUnconfirmed)
+	case res.Type != "exit-status":
+		return failedRelay(relayNoExitStatus)
+	default:
+		return relayResult{status: min(res.Status, 255)}
 	}
-	return status
 }
 
-// Abort ends the upstream connection at once.
-func (s *upstreamSession) Abort() {
-	_ = s.ch.Close()
-	_ = s.conn.Close()
-	_ = s.client.Close()
-}
+// Abort closes the dedicated raw connection. An SSH channel close would
+// need the transport lock, which a blocked keepalive write can hold.
+func (s *upstreamSession) Abort() { _ = s.conn.Close() }
 
 func (s *upstreamSession) Close() {
 	s.closeOnce.Do(func() {
 		s.stopCancel()
 		s.Abort()
-		<-s.reqsDone
+		<-s.exit.Done()
 	})
 }
 
 // relayUpstreamOutput copies the upstream's stdout and stderr to the
 // agent's and reports whether both reached their end with every byte
-// delivered. When either copy to the agent fails it aborts the upstream,
-// so the other copy, and the upstream command, do not wait on an agent
-// that will never read.
+// delivered. It reads through window-adjust errors (sshgw.UpstreamOutput),
+// delivering what the upstream already sent. When a write to the agent
+// fails it aborts the upstream, so the other copy, and the upstream
+// command, do not wait on an agent that will never read.
 func relayUpstreamOutput(up *upstreamSession, stdout, stderr io.Writer) bool {
 	var (
 		wg                 sync.WaitGroup
@@ -331,15 +300,40 @@ func relayUpstreamOutput(up *upstreamSession, stdout, stderr io.Writer) bool {
 	)
 	copyStream := func(dst io.Writer, src io.Reader, clean *atomic.Bool) {
 		defer wg.Done()
-		if _, err := io.Copy(dst, src); err != nil {
+		readErr, writeErr := copyUpstream(dst, src)
+		if writeErr != nil {
 			up.Abort()
 			return
 		}
-		clean.Store(true)
+		clean.Store(readErr == nil)
 	}
 	wg.Add(2)
-	go copyStream(stdout, up.ch, &outClean)
-	go copyStream(stderr, up.ch.Stderr(), &errClean)
+	go copyStream(stdout, up.out, &outClean)
+	go copyStream(stderr, up.errOut, &errClean)
 	wg.Wait()
 	return outClean.Load() && errClean.Load()
+}
+
+// copyUpstream copies src to dst until src's EOF, returning the upstream
+// read error (nil at EOF) and the agent write error apart.
+func copyUpstream(dst io.Writer, src io.Reader) (readErr, writeErr error) {
+	buf := make([]byte, 32<<10)
+	for {
+		nr, rerr := src.Read(buf)
+		if nr > 0 {
+			nw, werr := dst.Write(buf[:nr])
+			if werr == nil && nw != nr {
+				werr = io.ErrShortWrite
+			}
+			if werr != nil {
+				return nil, werr
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				return nil, nil
+			}
+			return rerr, nil
+		}
+	}
 }

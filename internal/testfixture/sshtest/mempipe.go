@@ -18,6 +18,9 @@ type halfPipe struct {
 	closed bool  // no more writes: readers drain buf, then get endErr
 	endErr error // io.EOF for a FIN, ECONNRESET for a reset
 	gone   bool  // the reader closed: writes fail
+	// failWrites: writes fail at once, as on a broken connection whose
+	// reads still drain; stall: writes block until the writer closes.
+	failWrites, stall, stalled bool
 }
 
 func newHalfPipe() *halfPipe {
@@ -44,7 +47,11 @@ func (h *halfPipe) read(p []byte) (int, error) {
 func (h *halfPipe) write(p []byte) (int, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.gone || h.closed {
+	for h.stall && !h.gone && !h.closed {
+		h.stalled = true
+		h.cond.Wait()
+	}
+	if h.gone || h.closed || h.failWrites {
 		return 0, syscall.EPIPE
 	}
 	h.buf.Write(p)
@@ -85,6 +92,30 @@ type MemPipe struct {
 
 // Corrupt makes every later write arrive corrupted.
 func (m *MemPipe) Corrupt() { m.corrupt.Store(true) }
+
+// FailPeerWrites makes every later write of the other end fail (EPIPE)
+// while this end's writes, and the other end's reads, go on: a connection
+// the peer can no longer send on, such as the gateway's window adjustments
+// and keepalives failing while the upstream's output still arrives.
+func (m *MemPipe) FailPeerWrites() {
+	m.in.mu.Lock()
+	m.in.failWrites = true
+	m.in.mu.Unlock()
+}
+
+// StallPeerWrites blocks the peer's writes until either end closes.
+func (m *MemPipe) StallPeerWrites() {
+	m.in.mu.Lock()
+	m.in.stall = true
+	m.in.mu.Unlock()
+}
+
+// PeerWriteStalled reports whether a peer write hit the stall.
+func (m *MemPipe) PeerWriteStalled() bool {
+	m.in.mu.Lock()
+	defer m.in.mu.Unlock()
+	return m.in.stalled
+}
 
 // NewMemPipes returns the two ends of a MemPipe; addr is the address both
 // report.

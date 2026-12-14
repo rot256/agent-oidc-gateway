@@ -2,15 +2,17 @@ package sshgw
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 )
 
 // UpstreamKeepaliveTimeout bounds the wait for the reply to the keepalive
-// that confirms an upstream exec's result (ConfirmUpstreamAlive).
+// that confirms an upstream exec's result.
 //
 // On a live connection the reply takes one round trip to GitHub or the
 // box: milliseconds, or a few hundred under load. The bound only matters
@@ -23,12 +25,11 @@ import (
 // operation or a box command.
 const UpstreamKeepaliveTimeout = 15 * time.Second
 
-// errKeepaliveTimeout is ConfirmUpstreamAlive's error when no reply came
-// within the timeout.
+// errKeepaliveTimeout marks a confirmation that did not finish in time.
 var errKeepaliveTimeout = errors.New("upstream keepalive unanswered")
 
-// ConfirmUpstreamAlive decides whether an upstream exec's result can be
-// trusted (design.md, "Relay completion"; rule 93). Call it once the exec
+// confirmUpstreamAlive decides whether an upstream exec's result can be
+// trusted (design.md, "Git exit status"; rule 93). Call it once the exec
 // has reported its exit status and both its output streams have ended.
 //
 // x/crypto/ssh cannot tell an EOF or channel close the upstream sent from
@@ -42,33 +43,34 @@ var errKeepaliveTimeout = errors.New("upstream keepalive unanswered")
 // the request fails, the connection ended first, the timeout passes, or
 // ctx ends, the result cannot be confirmed and the caller fails closed.
 //
-// After a timeout or ctx ending, the request stays pending until the
-// caller closes conn.
-func ConfirmUpstreamAlive(ctx context.Context, conn ssh.Conn, timeout time.Duration) error {
+// After a timeout or ctx ending the request may still be blocked writing
+// to conn: the caller must then close the connection's raw transport, not
+// only the SSH channel, whose close would wait for the same write.
+func confirmUpstreamAlive(ctx context.Context, conn ssh.Conn) error {
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
 	reply := make(chan error, 1)
 	go func() {
 		_, _, err := conn.SendRequest("keepalive@openssh.com", true, nil)
 		reply <- err
 	}()
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
 	select {
 	case err := <-reply:
 		return err
 	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return errKeepaliveTimeout
+		return context.Cause(ctx)
 	}
 }
 
-// upstreamOutput reads an upstream exec's stdout or stderr for the box
-// relay. x/crypto/ssh sends a window adjustment after each read and
-// returns its error with the data read (channel.go, ReadExtended): failing
-// to send to the upstream loses none of what it already sent, so the
-// relay keeps reading the buffered output to its end and delivers it.
-// Whether that end was the upstream's is for ConfirmUpstreamAlive to
-// decide.
+// UpstreamOutput reads an upstream exec's stdout or stderr for a relay.
+// x/crypto/ssh sends a window adjustment after each read and returns its
+// error with the data read (channel.go, ReadExtended): failing to send to
+// the upstream loses none of what it already sent, so the relay keeps
+// reading the buffered output to its end and delivers it. Whether that end
+// was the upstream's is for the keepalive to confirm.
+func UpstreamOutput(r io.Reader) io.Reader { return upstreamOutput{r} }
+
 type upstreamOutput struct{ r io.Reader }
 
 func (u upstreamOutput) Read(p []byte) (int, error) {
@@ -77,4 +79,169 @@ func (u upstreamOutput) Read(p []byte) (int, error) {
 		return n, nil
 	}
 	return n, err
+}
+
+// ExitResult is what an upstream exec reported about its end.
+type ExitResult struct {
+	// Type is "exit-status" or "exit-signal", or empty when the exec sent
+	// neither or its requests contradict each other.
+	Type string
+	// Payload is the request's payload, to forward unchanged.
+	Payload []byte
+	// Status is the exit status when Type is "exit-status".
+	Status uint32
+}
+
+// Valid reports whether the exec sent exactly one well-formed exit request.
+func (r ExitResult) Valid() bool { return r.Type != "" }
+
+// ExitRequests consumes an upstream exec channel's requests and records its
+// exit request. An exec reports its end once: a second exit-status or
+// exit-signal, or a malformed one, makes the result invalid, as no single
+// result can then be trusted.
+//
+// Requests are handed over by x/crypto/ssh's packet loop in wire order, but
+// consumed here independently of it. ConfirmAndResult takes that into
+// account: after the keepalive reply it collects every request the loop
+// had already queued, so a request the upstream sent before answering the
+// keepalive is always part of the result.
+type ExitRequests struct {
+	reqs  <-chan *ssh.Request
+	known chan struct{}
+	fence chan chan struct{}
+	done  chan struct{}
+
+	knownOnce sync.Once
+	mu        sync.Mutex
+	result    ExitResult
+	got       bool
+	conflict  bool
+}
+
+// NewExitRequests starts consuming reqs, an upstream exec channel's
+// requests. It ends when reqs closes, with the channel.
+func NewExitRequests(reqs <-chan *ssh.Request) *ExitRequests {
+	e := &ExitRequests{
+		reqs:  reqs,
+		known: make(chan struct{}),
+		fence: make(chan chan struct{}),
+		done:  make(chan struct{}),
+	}
+	go e.run()
+	return e
+}
+
+func (e *ExitRequests) run() {
+	defer close(e.done)
+	defer e.markKnown()
+	for {
+		select {
+		case r, ok := <-e.reqs:
+			if !ok {
+				return
+			}
+			e.handle(r)
+		case ack := <-e.fence:
+			// Requests queued before the reply are already in the buffer.
+		drain:
+			for {
+				select {
+				case r, ok := <-e.reqs:
+					if !ok {
+						close(ack)
+						return
+					}
+					e.handle(r)
+				default:
+					break drain
+				}
+			}
+			close(ack)
+		}
+	}
+}
+
+func (e *ExitRequests) markKnown() {
+	e.knownOnce.Do(func() { close(e.known) })
+}
+
+// handle records the exit before acknowledging it over the transport.
+func (e *ExitRequests) handle(r *ssh.Request) {
+	isExit := r.Type == "exit-status" || r.Type == "exit-signal"
+	if isExit {
+		e.mu.Lock()
+		switch {
+		case e.got:
+			e.conflict = true
+		case !validExitRequest(r):
+			e.conflict = true
+		default:
+			e.got = true
+			e.result = ExitResult{Type: r.Type, Payload: append([]byte(nil), r.Payload...)}
+			if r.Type == "exit-status" {
+				e.result.Status = binary.BigEndian.Uint32(r.Payload)
+			}
+		}
+		e.mu.Unlock()
+		e.markKnown()
+	}
+	if r.WantReply {
+		_ = r.Reply(isExit, nil)
+	}
+}
+
+func validExitRequest(r *ssh.Request) bool {
+	if r.Type == "exit-status" {
+		return len(r.Payload) == 4
+	}
+	var signal struct {
+		Name        string
+		CoreDumped  bool
+		Message     string
+		LanguageTag string
+	}
+	return ssh.Unmarshal(r.Payload, &signal) == nil && signal.Name != ""
+}
+
+// Known is closed once the exec sent an exit request, or its requests
+// ended without one.
+func (e *ExitRequests) Known() <-chan struct{} { return e.known }
+
+// Done is closed once the exec's requests have ended.
+func (e *ExitRequests) Done() <-chan struct{} { return e.done }
+
+// Result returns the exit request recorded so far.
+func (e *ExitRequests) Result() ExitResult {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.got || e.conflict {
+		return ExitResult{}
+	}
+	return e.result
+}
+
+// ConfirmAndResult confirms the upstream on conn
+// and returns the exit result as it stands once the confirmation's reply
+// arrived, including requests the upstream sent before it. It returns an
+// error when the upstream cannot be confirmed; the caller then closes the
+// connection's raw transport.
+func (e *ExitRequests) ConfirmAndResult(ctx context.Context, conn ssh.Conn, timeout time.Duration) (ExitResult, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, timeout, errKeepaliveTimeout)
+	defer cancel()
+	if err := confirmUpstreamAlive(ctx, conn); err != nil {
+		return ExitResult{}, err
+	}
+	ack := make(chan struct{})
+	select {
+	case e.fence <- ack:
+		select {
+		case <-ack:
+		case <-ctx.Done():
+			return ExitResult{}, context.Cause(ctx)
+		}
+	case <-e.done:
+	case <-ctx.Done():
+		return ExitResult{}, context.Cause(ctx)
+	}
+	return e.Result(), nil
 }
