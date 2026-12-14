@@ -1468,3 +1468,20 @@ func TestReserveRefusesDigitSuffixedSlugAndPreservesCounters(t *testing.T) {
 		})
 	}
 }
+
+func TestNilNamePickerKeepsTheDefault(t *testing.T) {
+	dir, rep := initTestDir(t)
+	s, err := Open(dir, rep.NamespaceID, WithNamePicker(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	clock := func() time.Time { return time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC) }
+	res, err := s.Reserve(testReserveParams("client-a"), clock)
+	if err != nil {
+		t.Fatalf("Reserve with WithNamePicker(nil): %v", err)
+	}
+	if _, _, err := agentpki.ValidateName(res.Name); err != nil {
+		t.Fatalf("name %q: %v", res.Name, err)
+	}
+}
