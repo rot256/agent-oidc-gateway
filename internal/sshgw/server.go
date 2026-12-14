@@ -64,6 +64,9 @@ type GitExecRequest struct {
 	Request     *ssh.Request
 	// Transport closes the SSH connection, unblocking flow-controlled writes.
 	Transport io.Closer
+	// ConnectionWorkers owns forwarding that is still waiting for the
+	// agent's SSH channel to close after its Git operation has ended.
+	ConnectionWorkers *sync.WaitGroup
 }
 
 // GitHandler serves authenticated git@ SSH exec requests.
@@ -1462,16 +1465,7 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs 
 		closeWG.Wait()
 	}()
 
-	// Pipe stdin independently. The agent can still be writing when the box
-	// finishes, or the box can stop granting receive window while we write.
-	stdinDone := make(chan struct{})
-	bc.wg.Add(1)
-	go func() {
-		defer bc.wg.Done()
-		defer close(stdinDone)
-		_, _ = io.Copy(upCh, ch)
-		_ = upCh.CloseWrite()
-	}()
+	stdin := StartUpstreamInput(upCh, ch, nil, &bc.wg)
 
 	// Pipe stdout and stderr (upstream -> client), reading through
 	// window-adjust errors (UpstreamOutput). If writing to the agent fails,
@@ -1572,23 +1566,24 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs 
 	if bc.ctx.Err() == nil {
 		_, _ = ch.SendRequest(reqType, false, payload)
 	}
+	writesDone := stdin.Stop()
 	// Release the slot before the client observes the channel close.
 	releaseSlot()
 	_ = ch.Close()
 	cleanup, cancel := context.WithTimeout(bc.ctx, upstreamCloseTimeout)
 	defer cancel()
 	endUpstream()
+	// CLOSE retires this channel. A box that never answers may leave its
+	// writer waiting for window until the connection ends. Let the
+	// connection own that goroutine so sibling channels can keep running.
 	select {
-	case <-stdinDone:
+	case <-writesDone:
 	case <-cleanup.Done():
-		// Sending CLOSE can succeed even when a frozen box never responds.
-		// Retire that transport to unblock a writer waiting for window.
-		resetTransport()
 	}
 }
 
-// Bound channel teardown independently from confirmation. A stalled close
-// or stdin copy retires the shared connection and releases its writers.
+// Bound channel teardown independently from confirmation. A failed or
+// stalled CLOSE write indicates that the transport cannot carry requests.
 const upstreamCloseTimeout = 15 * time.Second
 
 func (bc *bastionConn) closeExecChannel(ch ssh.Channel, resetTransport func()) {

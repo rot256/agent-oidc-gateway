@@ -299,7 +299,6 @@ func runBoxGridCase(t *testing.T, c relaygrid.Case) relaygrid.Outcome {
 	select {
 	case <-done:
 		close(inReqs)
-		bc.wg.Wait()
 	case <-time.After(time.Hour):
 		// Still waiting after an hour of fake time: report it, then
 		// close the agent's channel to unblock the relay.
@@ -315,13 +314,20 @@ func runBoxGridCase(t *testing.T, c relaygrid.Case) relaygrid.Outcome {
 	}
 	status, problems := agent.status()
 	bc.mu.Lock()
-	cached := bc.upstream != nil
+	up := bc.upstream
 	bc.mu.Unlock()
-	if cached && (c.End == relaygrid.CloseWriteFail || c.End == relaygrid.CloseWriteStall || c.End == relaygrid.FreezeAfterReply) {
+	cached := up != nil
+	if c.End == relaygrid.FreezeAfterReply {
+		// Its channel never answers CLOSE. End the fixture's connection
+		// now that we have observed whether the relay kept it cached.
+		bc.resetUpstream(up)
+	}
+	bc.wg.Wait()
+	if cached && (c.End == relaygrid.CloseWriteFail || c.End == relaygrid.CloseWriteStall) {
 		problems = append(problems, "broken upstream connection is still cached")
 	}
-	if !cached && c.End == relaygrid.Wait && c.IgnoreStdin {
-		problems = append(problems, "healthy upstream connection was retired")
+	if !cached && c.IgnoreStdin {
+		problems = append(problems, "shared upstream connection was retired")
 	}
 	errOut, more := checkBoxAudit(logBuf.String(), c.Oracle(), stderr.Bytes())
 	problems = append(problems, closeProblems...)
