@@ -126,7 +126,19 @@ func (g *integrationUpstreamGit) serve(ctx context.Context, raw net.Conn, cfg *s
 		return
 	}
 	defer conn.Close()
-	go ssh.DiscardRequests(reqs)
+	closeAtOnce := g.closeAtOnce.Load()
+	go func() {
+		for r := range reqs {
+			// A server that closes at once never answers the gateway's
+			// keepalive: it is gone before the request arrives. Here the
+			// connection lingers until serve returns, so drain the
+			// requests without replying, as the relay grid's upstream
+			// does, rather than race the close.
+			if r.WantReply && !closeAtOnce {
+				_ = r.Reply(false, nil)
+			}
+		}
+	}()
 	for nc := range chans {
 		if nc.ChannelType() != "session" {
 			_ = nc.Reject(ssh.UnknownChannelType, "session required")
@@ -137,7 +149,7 @@ func (g *integrationUpstreamGit) serve(ctx context.Context, raw net.Conn, cfg *s
 			return
 		}
 		g.serveChannel(ctx, ch, chReqs, wantRepoArg)
-		if !g.closeAtOnce.Load() {
+		if !closeAtOnce {
 			// Keep the connection until the client disconnects, as
 			// OpenSSH does (serverloop.c, server_loop2 runs until the
 			// client closes the connection) and GitHub does: its trace
