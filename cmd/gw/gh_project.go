@@ -476,24 +476,61 @@ func (p *ghProjectRun) call(ctx context.Context, op string, in, out any) int {
 	if err == nil {
 		return exitOK
 	}
-	// GitHub resolves no project with the number: gh prints the GraphQL
-	// error (cli/cli v2.107.0 api.GraphQLError), whose message GitHub words
-	// as below, at the owner field gh queried.
 	var apiErr *gwclient.RemoteAPIError
 	if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
-		field := ""
-		switch apiErr.Code {
-		case "org_project_not_found":
-			field = "organization"
-		case "user_project_not_found":
-			field = "user"
-		}
-		if field != "" {
-			fmt.Fprintf(p.opts.stderr, "GraphQL: Could not resolve to a ProjectV2 with the number %d. (%s.projectV2)\n", p.projectNumber(), field)
+		if msg, ok := p.notFoundMessage(apiErr.Code); ok {
+			fmt.Fprintln(p.opts.stderr, msg)
 			return exitGHError
 		}
 	}
 	return reportGHError(p.opts.stderr, err)
+}
+
+// notFoundMessage is gh 2.107.0's message for what the gateway reports
+// GitHub does not resolve, with the values the agent supplied. GraphQL
+// errors print as cli/cli api.GraphQLError does ("GraphQL: " message
+// " (" path ")"), with GitHub's own message and the field gh queried.
+func (p *ghProjectRun) notFoundMessage(code string) (string, bool) {
+	pf := p.pf
+	unresolvedNode := func(id, path string) string {
+		return fmt.Sprintf("GraphQL: Could not resolve to a node with the global id of '%s' (%s)", id, path)
+	}
+	switch code {
+	case "org_project_not_found", "user_project_not_found":
+		field := "organization"
+		if code == "user_project_not_found" {
+			field = "user"
+		}
+		return fmt.Sprintf("GraphQL: Could not resolve to a ProjectV2 with the number %d. (%s.projectV2)", p.projectNumber(), field), true
+	case "project_owner_unknown":
+		// pkg/cmd/project/shared/queries Client.OwnerIDAndType.
+		return "unknown owner type", true
+	case "project_resource_not_found":
+		// queries Client.IssueOrPullRequestID (item-add) and
+		// Client.ProjectItemIDByURL (item-edit --url).
+		if p.sub == "item-edit" {
+			return "resource not found, please check the URL: " + pf.url, true
+		}
+		return "resource not found, please check the URL", true
+	case "project_item_not_found":
+		switch {
+		case p.sub == "item-archive" && pf.undo:
+			return unresolvedNode(pf.itemID, "unarchiveProjectV2Item"), true
+		case p.sub == "item-archive":
+			return unresolvedNode(pf.itemID, "archiveProjectV2Item"), true
+		case p.sub == "item-delete":
+			return unresolvedNode(pf.itemID, "deleteProjectV2Item"), true
+		}
+	case "project_draft_not_found":
+		// item-edit reads the draft issue (node) before updating it.
+		return unresolvedNode(pf.itemID, "node"), true
+	case "project_id_not_found":
+		if pf.clear {
+			return unresolvedNode(pf.projectID, "clearProjectV2ItemFieldValue"), true
+		}
+		return unresolvedNode(pf.projectID, "updateProjectV2ItemFieldValue"), true
+	}
+	return "", false
 }
 
 func (p *ghProjectRun) write(data []byte, committed string) int {
