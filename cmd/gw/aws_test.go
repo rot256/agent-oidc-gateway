@@ -525,19 +525,19 @@ func TestAWSOfflineHelp(t *testing.T) {
 	env := func(string) string { return "" }
 	for _, verb := range []string{"aws"} {
 		var stdout, stderr bytes.Buffer
-		if code := run(t.Context(), []string{"help", verb}, "", env, &stdout, &stderr, time.Now); code != exitOK ||
+		if code := run(t.Context(), []string{"help", verb}, t.TempDir(), env, &stdout, &stderr, time.Now); code != exitOK ||
 			!strings.Contains(stdout.String(), "Usage: gw "+verb) || stderr.Len() != 0 {
 			t.Fatalf("help %s: exit=%d, stdout=%q, stderr=%q", verb, code, &stdout, &stderr)
 		}
 	}
 	for _, removed := range [][]string{{"aws-ip"}, {"help", "aws-ip"}, {"env"}, {"env", "aws"}, {"help", "env"}} {
 		var stdout, stderr bytes.Buffer
-		if code := run(t.Context(), removed, "", env, &stdout, &stderr, time.Now); code != exitUsage || stdout.Len() != 0 || stderr.Len() == 0 {
+		if code := run(t.Context(), removed, t.TempDir(), env, &stdout, &stderr, time.Now); code != exitUsage || stdout.Len() != 0 || stderr.Len() == 0 {
 			t.Fatalf("removed command %v: exit=%d, stdout=%q, stderr=%q", removed, code, &stdout, &stderr)
 		}
 	}
 	var stdout bytes.Buffer
-	if code := run(t.Context(), []string{"--help"}, "", env, &stdout, io.Discard, time.Now); code != exitOK {
+	if code := run(t.Context(), []string{"--help"}, t.TempDir(), env, &stdout, io.Discard, time.Now); code != exitOK {
 		t.Fatalf("--help: exit=%d", code)
 	}
 	for _, entry := range []string{"add ", "wait ", "clear ", "status ", "rm ", "caps ", "docs ", "run ", "aws ", "GW_AWS_TARGET "} {

@@ -39,7 +39,7 @@ func TestArgv0DispatchUnit(t *testing.T) {
 	// Unknown argv[0] names keep normal gw dispatch.
 	for _, argv0 := range []string{"gw", "/usr/local/bin/gw", "gw-custom", "/opt/tools/not-a-wrapped-tool"} {
 		var out, errOut bytes.Buffer
-		code := runMain(context.Background(), []string{argv0, "--version"}, "", emptyEnv, &out, &errOut, time.Now)
+		code := runMain(context.Background(), []string{argv0, "--version"}, t.TempDir(), emptyEnv, &out, &errOut, time.Now)
 		if code != exitOK || errOut.Len() != 0 || !strings.HasPrefix(out.String(), "gw ") {
 			t.Fatalf("runMain(%q --version): code=%d out=%q err=%q", argv0, code, out.String(), errOut.String())
 		}
@@ -48,11 +48,11 @@ func TestArgv0DispatchUnit(t *testing.T) {
 	// Explicit `gw gh --help` prints gw's offline subset help, whereas a `gh`
 	// symlink delegates `--help` to native gh in PATH.
 	var gwOut, gwErr, linkOut, linkErr bytes.Buffer
-	gwCode := runMain(context.Background(), []string{"gw", "gh", "--help"}, "", emptyEnv, &gwOut, &gwErr, time.Now)
+	gwCode := runMain(context.Background(), []string{"gw", "gh", "--help"}, t.TempDir(), emptyEnv, &gwOut, &gwErr, time.Now)
 	if gwCode != exitOK || gwErr.Len() != 0 || !strings.HasPrefix(gwOut.String(), "Usage: gw gh ") {
 		t.Fatalf("gw gh --help: code=%d out=%q err=%q", gwCode, gwOut.String(), gwErr.String())
 	}
-	linkCode := runMain(context.Background(), []string{"/usr/local/bin/gh", "--help"}, "", emptyEnv, &linkOut, &linkErr, time.Now)
+	linkCode := runMain(context.Background(), []string{"/usr/local/bin/gh", "--help"}, t.TempDir(), emptyEnv, &linkOut, &linkErr, time.Now)
 	if linkCode != 127 || linkOut.Len() != 0 || !strings.Contains(linkErr.String(), "gh not found in PATH") {
 		t.Fatalf("gh symlink --help without PATH gh: code=%d out=%q err=%q", linkCode, linkOut.String(), linkErr.String())
 	}

@@ -211,7 +211,7 @@ func TestControlVerbsOfflineHelpAndUsage(t *testing.T) {
 	}
 	for _, argv := range helpCases {
 		var out, errOut bytes.Buffer
-		code := run(context.Background(), argv, "", emptyEnv, &out, &errOut, time.Now)
+		code := run(context.Background(), argv, t.TempDir(), emptyEnv, &out, &errOut, time.Now)
 		if code != exitOK {
 			t.Fatalf("gw %v: exit=%d, want 0 (stderr=%q)", argv, code, errOut.String())
 		}
@@ -223,7 +223,7 @@ func TestControlVerbsOfflineHelpAndUsage(t *testing.T) {
 	// Verify required help copy details (single grammar, repeatable --grant,
 	// status exit codes, and no leaked long-poll jargon).
 	var topHelp bytes.Buffer
-	_ = run(context.Background(), []string{"--help"}, "", emptyEnv, &topHelp, io.Discard, time.Now)
+	_ = run(context.Background(), []string{"--help"}, t.TempDir(), emptyEnv, &topHelp, io.Discard, time.Now)
 	for _, want := range []string{
 		"add <permission>[=<target>]...",
 		"wait",
@@ -242,7 +242,7 @@ func TestControlVerbsOfflineHelpAndUsage(t *testing.T) {
 	}
 
 	var statusHelp bytes.Buffer
-	_ = run(context.Background(), []string{"status", "--help"}, "", emptyEnv, &statusHelp, io.Discard, time.Now)
+	_ = run(context.Background(), []string{"status", "--help"}, t.TempDir(), emptyEnv, &statusHelp, io.Discard, time.Now)
 	for _, want := range []string{
 		"exits 0 when approved, 10 when pending, 11 when declined",
 		"12 when expired, and 1 when canceled or on operational error",
@@ -259,7 +259,7 @@ func TestControlVerbsOfflineHelpAndUsage(t *testing.T) {
 	}
 
 	var rmHelp bytes.Buffer
-	_ = run(context.Background(), []string{"rm", "--help"}, "", emptyEnv, &rmHelp, io.Discard, time.Now)
+	_ = run(context.Background(), []string{"rm", "--help"}, t.TempDir(), emptyEnv, &rmHelp, io.Discard, time.Now)
 	if !strings.Contains(rmHelp.String(), "--grant <grant_id> [--grant <grant_id> ...]") {
 		t.Fatalf("gw rm --help missing repeatable --grant form:\n%s", rmHelp.String())
 	}
@@ -293,7 +293,7 @@ func TestControlVerbsOfflineHelpAndUsage(t *testing.T) {
 	}
 	for _, argv := range usageCases {
 		var out, errOut bytes.Buffer
-		code := run(context.Background(), argv, "", emptyEnv, &out, &errOut, time.Now)
+		code := run(context.Background(), argv, t.TempDir(), emptyEnv, &out, &errOut, time.Now)
 		if code != exitUsage {
 			t.Fatalf("gw %v: exit=%d, want 2 (stdout=%q stderr=%q)", argv, code, out.String(), errOut.String())
 		}
@@ -2647,7 +2647,7 @@ func TestRmInvalidUTF8NamesCurrentCommand(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errOut bytes.Buffer
-			code := run(t.Context(), tc.args, "", func(string) string { return "" }, &out, &errOut, time.Now)
+			code := run(t.Context(), tc.args, t.TempDir(), func(string) string { return "" }, &out, &errOut, time.Now)
 			want := "gw rm: " + gwclient.ErrInvalidUTF8.Error() + "\n"
 			if code != exitUsage || out.Len() != 0 || errOut.String() != want {
 				t.Fatalf("exit %d, stdout %q, stderr %q, want %d, empty stdout, %q", code, out.String(), errOut.String(), exitUsage, want)

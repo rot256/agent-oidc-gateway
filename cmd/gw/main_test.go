@@ -43,7 +43,7 @@ func TestOfflineHelpVersionAndUsage(t *testing.T) {
 	}
 	for _, argv := range offlineOK {
 		var out, errOut bytes.Buffer
-		code := run(context.Background(), argv, "", emptyEnv, &out, &errOut, time.Now)
+		code := run(context.Background(), argv, t.TempDir(), emptyEnv, &out, &errOut, time.Now)
 		if code != exitOK {
 			t.Fatalf("gw %v: exit=%d, want 0 (stderr=%q)", argv, code, errOut.String())
 		}
@@ -75,7 +75,7 @@ func TestOfflineHelpVersionAndUsage(t *testing.T) {
 	}
 	for _, argv := range usageCases {
 		var out, errOut bytes.Buffer
-		code := run(context.Background(), argv, "", emptyEnv, &out, &errOut, time.Now)
+		code := run(context.Background(), argv, t.TempDir(), emptyEnv, &out, &errOut, time.Now)
 		if code != exitUsage {
 			t.Fatalf("gw %v: exit=%d, want 2 (stdout=%q stderr=%q)", argv, code, out.String(), errOut.String())
 		}
@@ -92,7 +92,7 @@ func TestOfflineHelpVersionAndUsage(t *testing.T) {
 
 	for _, badSlug := range []string{"api--blue", "-api", "api-", "api-2"} {
 		var out, errOut bytes.Buffer
-		code := run(context.Background(), []string{"init", "--name=" + badSlug}, "", emptyEnv, &out, &errOut, time.Now)
+		code := run(context.Background(), []string{"init", "--name=" + badSlug}, t.TempDir(), emptyEnv, &out, &errOut, time.Now)
 		if code != exitUsage {
 			t.Fatalf("gw init --name=%s: exit=%d, want %d", badSlug, code, exitUsage)
 		}
