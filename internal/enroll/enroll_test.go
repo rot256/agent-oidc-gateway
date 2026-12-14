@@ -2753,13 +2753,21 @@ func TestEnrollRejectsOldGWBeforeReservingName(t *testing.T) {
 		t.Fatalf("unauth old gw enroll = %d hdr=%v body=%q, want 401 without %s", unauthResp.StatusCode, unauthResp.Header, string(unauthRaw), gwcompat.MinimumHeader)
 	}
 
-	// Authenticated gw v0.2.3 is rejected with 426 BEFORE reserving "topic".
-	oldReq, err := http.NewRequest(http.MethodPost, h.origin.Canonical+RouteEnroll, bytes.NewReader(body))
+	// v0.3.2 always sends a slug. Reject the old client before strict decoding
+	// would reject that field or an enrollment could reserve "topic".
+	legacyBody, err := json.Marshal(struct {
+		enrollproto.EnrollRequest
+		Slug string `json:"slug"`
+	}{enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrPEM)}, "topic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldReq, err := http.NewRequest(http.MethodPost, h.origin.Canonical+RouteEnroll, bytes.NewReader(legacyBody))
 	if err != nil {
 		t.Fatal(err)
 	}
 	oldReq.Header.Set("Authorization", "Bearer "+tok)
-	oldReq.Header.Set("User-Agent", "gw/v0.2.3")
+	oldReq.Header.Set("User-Agent", "gw/v0.3.2")
 	oldResp, err := cli.Do(oldReq)
 	if err != nil {
 		t.Fatal(err)
@@ -2770,7 +2778,7 @@ func TestEnrollRejectsOldGWBeforeReservingName(t *testing.T) {
 	if oldResp.StatusCode != http.StatusUpgradeRequired ||
 		oldResp.Header.Get(gwcompat.MinimumHeader) != gwcompat.Minimum ||
 		string(oldRaw) != wantBody {
-		t.Fatalf("old gw v0.2.3 enroll = %d hdr=%v body=%q, want 426 %s=%s body=%q",
+		t.Fatalf("old gw v0.3.2 enroll = %d hdr=%v body=%q, want 426 %s=%s body=%q",
 			oldResp.StatusCode, oldResp.Header, string(oldRaw), gwcompat.MinimumHeader, gwcompat.Minimum, wantBody)
 	}
 

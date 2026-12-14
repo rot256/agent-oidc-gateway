@@ -12,13 +12,8 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 )
 
-// v0.3.0 is the earliest gw release that supports Bastion's enrolled agent
-// name format (bare slugs and -<n> sequence suffixes) and standing access:
-// older gw expects approval-free pairs to become grants, so its commit
-// signing, gw hcloud and gw aws preflights keep asking for a grant that never
-// comes, and it cannot report the source IP standing AWS access binds
-// credentials to.
-const Minimum = "v0.3.0"
+// v0.4.0 is the first client release that enrolls without sending a slug.
+const Minimum = "v0.4.0"
 
 const MinimumHeader = "X-Min-Gw-Version"
 
