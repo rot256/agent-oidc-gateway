@@ -36,7 +36,7 @@ const (
 )
 
 // Fake is an in-memory stand-in for the parts of the Cloudflare v4
-// API the gateway uses, plus protected endpoints that enforce minted tokens
+// API Bastion uses, plus protected endpoints that enforce minted tokens
 // the way Cloudflare does: live, in time, from an allowed IP, and with a
 // policy covering the zone or account in the URL.
 type Fake struct {
@@ -136,7 +136,7 @@ func New(t *testing.T, gzipEcho bool) *Fake {
 	// The operator's minting token: Account API Tokens Write and Zone Read on
 	// the account. The fake authorizes every call by the caller's policy.
 	f.tokens[testAdminID] = &Token{
-		System: true, ID: testAdminID, Name: "agent-gateway-minter", Value: AdminToken, Status: "active",
+		System: true, ID: testAdminID, Name: "bastion-minter", Value: AdminToken, Status: "active",
 		Policies: []Policy{{
 			Effect:           "allow",
 			PermissionGroups: []GroupRef{{ID: AccountTokensWriteID}, {ID: ZoneReadID}},
@@ -231,7 +231,7 @@ func (f *Fake) Snapshot() []Token {
 	return out
 }
 
-// remove deletes a token behind the gateway's back.
+// remove deletes a token behind Bastion's back.
 func (f *Fake) Remove(id string) {
 	f.mu.Lock()
 	delete(f.tokens, id)
@@ -635,7 +635,7 @@ func (f *Fake) verify(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, 401, 1000, "Invalid API Token")
 }
 
-// roll gives a token a new value behind the gateway's back, keeping its ID.
+// roll gives a token a new value behind Bastion's back, keeping its ID.
 func (f *Fake) Roll(id string) {
 	f.mu.Lock()
 	f.tokens[id].Value = "cfat_" + randHex(20)

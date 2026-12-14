@@ -39,7 +39,7 @@ const (
 )
 
 // Lease holds the cache for one grant or a fixed set of grants.
-// Its gate serializes refresh without holding the gateway's authority lock.
+// Its gate serializes refresh without holding Bastion's authority lock.
 type Lease struct {
 	Target   Target
 	SourceIP string
@@ -141,9 +141,9 @@ func (u *Unavailable) Unwrap() error { return u.cause }
 // issue new STS credentials, and there is no usable cached credential.
 var ErrGrantExpiring = errors.New("AWS credential authority expires too soon")
 
-// ErrClockSkew means clock skew between the gateway and AWS leaves too little
+// ErrClockSkew means clock skew between Bastion and AWS leaves too little
 // time before the authority deadline to issue usable STS credentials.
-var ErrClockSkew = fmt.Errorf("gateway clock skewed relative to AWS: %w", ErrGrantExpiring)
+var ErrClockSkew = fmt.Errorf("Bastion clock skewed relative to AWS: %w", ErrGrantExpiring)
 
 type auditCallerKey struct{}
 
@@ -342,7 +342,7 @@ func (v *Vendor) stsClient(ctx context.Context) (*sts.Client, error) {
 		return sts.New(opts)
 	}
 
-	// Without static keys, resolve the gateway's own base credentials using the
+	// Without static keys, resolve Bastion's own base credentials using the
 	// standard AWS SDK default chain (env, shared config/credentials, web
 	// identity, ECS container credentials, EC2 IMDS) over the hardened direct
 	// HTTP transport, while keeping all STS endpoints (vending and provider-
@@ -508,7 +508,7 @@ func (v *Vendor) issue(ctx context.Context, lease *Lease, grantID string, policy
 
 	// Size the child credential so its AWS expiration fits within parentExp,
 	// baseExp, and policyEnd, and its AWS validity never exceeds the remaining
-	// gateway grant (even when the gateway clock runs ahead of AWS). Prefer the
+	// Bastion grant (even when Bastion clock runs ahead of AWS). Prefer the
 	// conservative upper skew bound, falling back to the lower (provable) skew
 	// bound when tight so AssumeRole latency is not mistaken for clock skew.
 	baseExp := base.Credentials.Expiration.UTC()

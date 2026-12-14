@@ -1,28 +1,28 @@
-# Hardened systemd unit for agent-oidc-gateway. See docs/deploy.md, section 5.
-# Install as /etc/systemd/system/gateway.service and replace the REPLACE_ME_*
-# recipients. Check it with: systemd-analyze security gateway.service
+# Hardened systemd unit for Bastion. See docs/deploy.md, section 5.
+# Install as /etc/systemd/system/bastion.service and replace the REPLACE_ME_*
+# recipients. Check it with: systemd-analyze security bastion.service
 
 [Unit]
-Description=Agent credential gateway
+Description=Bastion
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-# Dedicated system user; /etc/gateway/gateway.sops.yaml and the TLS files
-# under /etc/gateway/tls/ are owned by root:gateway with mode 0640.
-User=gateway
-Group=gateway
-# /etc/gateway is read-only. Initialize the durable namespace below /var/lib/gateway.
-ConfigurationDirectory=gateway
+# Dedicated system user; /etc/bastion/bastion.sops.yaml and the TLS files
+# under /etc/bastion/tls/ are owned by root:bastion with mode 0640.
+User=bastion
+Group=bastion
+# /etc/bastion is read-only. Initialize the durable namespace below /var/lib/bastion.
+ConfigurationDirectory=bastion
 ConfigurationDirectoryMode=0755
-StateDirectory=gateway
+StateDirectory=bastion
 StateDirectoryMode=0700
 UMask=0077
 # Unlock in the owner UI using the passphrase for age_identity.
-ExecStart=/usr/local/bin/gateway \
-  -config /etc/gateway/gateway.sops.yaml \
-  -allowed-recipients age1REPLACE_ME_GATEWAY_AGE_PUBLIC_KEY
+ExecStart=/usr/local/bin/bastion \
+  -config /etc/bastion/bastion.sops.yaml \
+  -allowed-recipients age1REPLACE_ME_BASTION_AGE_PUBLIC_KEY
 # Reloads the encrypted config and the TLS certificate files.
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
@@ -62,7 +62,7 @@ RemoveIPC=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RestrictNamespaces=yes
 LockPersonality=yes
-# The gateway does not need writable executable memory.
+# Bastion does not need writable executable memory.
 MemoryDenyWriteExecute=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes

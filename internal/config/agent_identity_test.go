@@ -149,7 +149,7 @@ func TestAgentIdentityConfigValidation(t *testing.T) {
 	validBlock := "\nagent_identity:\n" +
 		"  ca_cert: |\n" + indent4(string(ca.CertPEM)) + "\n" +
 		"  ca_key: |\n" + indent4(string(ca.KeyPEM)) + "\n" +
-		"  name_state_dir: /var/lib/gateway/names\n" +
+		"  name_state_dir: /var/lib/bastion/names\n" +
 		"  namespace_id: ns_0123456789abcdef0123456789abcdef\n" +
 		"  cert_lifetime: 168h\n" +
 		"  max_identity_age: 720h\n" +
@@ -195,7 +195,7 @@ func TestAgentIdentityConfigValidation(t *testing.T) {
 	}
 
 	// Relative name_state_dir, bad namespace_id, and out-of-range cert_lifetime rejected.
-	if _, err := ParseStrict([]byte(base + strings.Replace(validBlock, "/var/lib/gateway/names", "relative/names", 1))); err == nil {
+	if _, err := ParseStrict([]byte(base + strings.Replace(validBlock, "/var/lib/bastion/names", "relative/names", 1))); err == nil {
 		t.Fatal("ParseStrict accepted relative name_state_dir")
 	}
 	if _, err := ParseStrict([]byte(base + strings.Replace(validBlock, "ns_0123456789abcdef0123456789abcdef", "bad-ns", 1))); err == nil {

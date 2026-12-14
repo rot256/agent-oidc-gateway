@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-// upstreamClient abstracts the gateway-authenticated pre-flight GET and list
+// upstreamClient abstracts Bastion-authenticated pre-flight GET and list
 // operations needed by policy enforcement.
 type upstreamClient interface {
 	GetResource(ctx context.Context, collectionPath, id, wrapperKey string) (map[string]any, error)

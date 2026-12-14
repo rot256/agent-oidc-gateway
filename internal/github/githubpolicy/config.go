@@ -106,7 +106,7 @@ func (e *EmptyAllowedBasesError) Unwrap() error {
 }
 
 // ValidateCommitIdentity checks that the identity can appear in a commit the
-// gateway signs. Call it only when commit signing is configured: without a
+// Bastion signs. Call it only when commit signing is configured: without a
 // signing key the identity is never used and ValidateGitHub's non-blank check
 // is enough. The diagnostics are fixed text and never echo the values.
 func ValidateCommitIdentity(id GitIdentity) error {

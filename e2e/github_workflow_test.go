@@ -98,7 +98,7 @@ func (gh *workflowGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		gh.pulls = append(gh.pulls, pr)
 		reply(http.StatusCreated, pr)
 	case r.Method == http.MethodGet && r.URL.Path == "/rate_limit":
-		// The gateway's token scope check at startup and reload; a
+		// Bastion's token scope check at startup and reload; a
 		// fine-grained token gets no X-OAuth-Scopes header.
 		reply(http.StatusOK, map[string]any{"resources": map[string]any{}})
 	default:
@@ -108,7 +108,7 @@ func (gh *workflowGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // TestIntegrationSkillWorkflow runs the workflow the agent skill teaches
-// (skill/SKILL.md) through the real gateway process, the gw
+// (skill/SKILL.md) through the real Bastion process, the gw
 // binary and models of GitHub's API and git server: gw add for pull
 // requests and signing, human approval in the browser form, gw wait, clone,
 // an own branch, a signed commit, push, gw gh pr create and gw rm --all.
@@ -164,11 +164,11 @@ func TestIntegrationSkillWorkflow(t *testing.T) {
 	enrolled.WritePrivateFile(t, keyPath, []byte(identity.String()+"\n"))
 	recipient := identity.Recipient().String()
 
-	plain := fmt.Sprintf(`# gateway-bootstrap
+	plain := fmt.Sprintf(`# bastion-bootstrap
 instance: skill-workflow-e2e
-# gateway-bootstrap
+# bastion-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
-# gateway-bootstrap
+# bastion-bootstrap
 status_page: {addr: %q, cert: %q, key: %q, base_url: %q}
 agent:
   https_origin: %q
@@ -189,7 +189,7 @@ github:
   ssh_upstream_addr: %q
   host_keys: [%q]
   identity: {name: Fixture Owner, email: owner@example.com}
-# gateway-bootstrap
+# bastion-bootstrap
 idp:
   issuer: %q
   client_id: gateway-enrollment
@@ -222,7 +222,7 @@ clients:
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatalf("ParseStrict: %v", err)
 	}
-	cfgPath := filepath.Join(root, "gateway.yaml")
+	cfgPath := filepath.Join(root, "bastion.yaml")
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
 	startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
 	f.wait(t)
@@ -233,7 +233,7 @@ clients:
 	submitForm(t, ui, f.uiOrigin, loadForm(t, ui, f.uiOrigin+"/", "/login"), http.StatusOK)
 
 	// The agent's own git configuration: the one-time signing opt-in of
-	// references/signing.md and the gateway's commit identity.
+	// references/signing.md and Bastion's commit identity.
 	gitConfig := filepath.Join(home, ".gitconfig")
 	if err := os.WriteFile(gitConfig, []byte("[user]\n\tname = Fixture Owner\n\temail = owner@example.com\n\tsigningKey = "+
 		gwclient.GitSigningKeySentinel+"\n[gpg]\n\tformat = ssh\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
@@ -273,9 +273,9 @@ clients:
 		header map[string]string
 		want   string
 	}{
-		{http.StatusTooManyRequests, map[string]string{"Retry-After": "42"}, "GitHub is rate limiting the gateway&#39;s GitHub credential, so the gateway could not check this repository. Try again after 42s."},
+		{http.StatusTooManyRequests, map[string]string{"Retry-After": "42"}, "GitHub is rate limiting Bastion&#39;s GitHub credential, so Bastion could not check this repository. Try again after 42s."},
 		{http.StatusMovedPermanently, map[string]string{"Location": "https://api.github.com/repositories/4242"}, "GitHub reports that this repository was renamed or transferred."},
-		{http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "4999"}, "GitHub refused the gateway&#39;s lookup of this repository"},
+		{http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "4999"}, "GitHub refused Bastion&#39;s lookup of this repository"},
 	} {
 		form := loadForm(t, ui, link, "/approve/"+id+"/continue")
 		gh.setFault(t, func(w http.ResponseWriter, r *http.Request) bool {
@@ -301,7 +301,7 @@ clients:
 		t.Fatalf("gw wait: %+v", got)
 	}
 
-	// 2. Clone, branch, commit (signed by the gateway), push, open the PR.
+	// 2. Clone, branch, commit (signed by Bastion), push, open the PR.
 	must(t, work, "git", "clone", "https://github.com/"+slug+".git")
 	clone := filepath.Join(work, repo)
 	if got := strings.TrimSpace(must(t, clone, "git", "remote", "get-url", "origin").out); !strings.HasSuffix(got, "/"+slug+".git") {
@@ -351,7 +351,7 @@ clients:
 				"documentation_url": "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api"})
 			return true
 		})
-		if got := gw(t, clone, "git", "fetch", "origin"); got.code == 0 || !strings.Contains(got.err, "gateway: GitHub is rate limiting the gateway's GitHub credential; retry after ") {
+		if got := gw(t, clone, "git", "fetch", "origin"); got.code == 0 || !strings.Contains(got.err, "Bastion: GitHub is rate limiting Bastion's GitHub credential; retry after ") {
 			t.Fatalf("gw git fetch: %+v, want a rate limit with GitHub's retry time", got)
 		}
 		// The batch is refused for the rate limit (429 with GitHub's wait),
@@ -359,7 +359,7 @@ clients:
 		add := gw(t, work, "add", "github:pull-requests:write="+slug)
 		first, _, _ := strings.Cut(add.err, "\n")
 		if add.code == 0 || !strings.HasPrefix(first, "gw add: request rejected; nothing was changed (retry after ") ||
-			!strings.Contains(add.err, "pair[0] (rate_limited): GitHub is rate limiting the gateway's GitHub credential, so the gateway could not verify the repository") ||
+			!strings.Contains(add.err, "pair[0] (rate_limited): GitHub is rate limiting Bastion's GitHub credential, so Bastion could not verify the repository") ||
 			!strings.Contains(add.err, "Run the same gw add again after ") {
 			t.Fatalf("gw add: %+v, want the batch refused for GitHub's rate limit with its wait", add)
 		}
@@ -388,10 +388,10 @@ clients:
 				"documentation_url": "https://docs.github.com/rest/repos/repos#get-a-repository", "status": "403"})
 			return true
 		})
-		if got := gw(t, clone, "git", "fetch", "origin"); got.code == 0 || !strings.Contains(got.err, "gateway: GitHub refused the repository lookup") || strings.Contains(got.err, "; retry\n") {
+		if got := gw(t, clone, "git", "fetch", "origin"); got.code == 0 || !strings.Contains(got.err, "Bastion: GitHub refused the repository lookup") || strings.Contains(got.err, "; retry\n") {
 			t.Fatalf("gw git fetch: %+v, want the refusal named without retry advice", got)
 		}
-		if got := gw(t, work, "add", "github:pull-requests:write="+slug); got.code == 0 || !strings.Contains(got.err, "pair[0] (upstream_forbidden): GitHub refused the gateway's lookup of the repository") {
+		if got := gw(t, work, "add", "github:pull-requests:write="+slug); got.code == 0 || !strings.Contains(got.err, "pair[0] (upstream_forbidden): GitHub refused Bastion's lookup of the repository") {
 			t.Fatalf("gw add: %+v, want the pair refused as upstream_forbidden", got)
 		}
 		if got := gw(t, clone, "gh", "repo", "view", slug); got.code != 1 || !strings.Contains(got.err, "(403 upstream_forbidden)") {
@@ -400,7 +400,7 @@ clients:
 	})
 
 	// 5. The repository was renamed or transferred: GitHub redirects the
-	// lookup to the repository's new location. The gateway does not follow
+	// lookup to the repository's new location. Bastion does not follow
 	// it, and says why.
 	t.Run("renamed repository", func(t *testing.T) {
 		gh.setFault(t, func(w http.ResponseWriter, r *http.Request) bool {
@@ -413,7 +413,7 @@ clients:
 			_ = json.NewEncoder(w).Encode(map[string]any{"message": "Moved Permanently", "url": "https://api.github.com/repositories/" + strconv.Itoa(repoID)})
 			return true
 		})
-		if got := gw(t, clone, "git", "fetch", "origin"); got.code == 0 || !strings.Contains(got.err, "gateway: GitHub reports that this repository was renamed or transferred; use its current name") {
+		if got := gw(t, clone, "git", "fetch", "origin"); got.code == 0 || !strings.Contains(got.err, "Bastion: GitHub reports that this repository was renamed or transferred; use its current name") {
 			t.Fatalf("gw git fetch: %+v, want the move named", got)
 		}
 		if got := gw(t, work, "add", "github:pull-requests:write="+slug); got.code == 0 || !strings.Contains(got.out+got.err, "(repository_moved): GitHub reports that this repository was renamed or transferred.") {

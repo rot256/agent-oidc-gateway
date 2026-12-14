@@ -19,9 +19,9 @@ import (
 	stsfake "github.com/rot256/agent-oidc-gateway/internal/testfixture/sts"
 )
 
-// Standing AWS access through the real gw and gateway: an approval-free AWS
+// Standing AWS access through the real gw and Bastion: an approval-free AWS
 // rule needs no gw add. The template binds credentials to the agent's
-// source IP; the gateway keeps the IP gw reports, so a later command with
+// source IP; Bastion keeps the IP gw reports, so a later command with
 // no IP set gets credentials bound to it, and the output of the credential
 // helper is the same either way.
 func TestIntegrationStandingAWS(t *testing.T) {

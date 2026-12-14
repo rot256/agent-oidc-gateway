@@ -413,13 +413,13 @@ func TestRetryAfterBundleUpload(t *testing.T) {
 	t.Chdir("../../..")
 
 	const tag = "v0.4.0"
-	bundleName := "agent-oidc-gateway_" + tag + ".sigstore.json"
+	bundleName := "bastion_" + tag + ".sigstore.json"
 	assets := t.TempDir()
 	t.Setenv("GH_ASSETS", assets)
 	t.Setenv("TAG", tag)
 	t.Setenv("GH_RELEASES", `[{"tag_name":"v0.4.0","draft":true}]`)
 	for _, arch := range []string{"amd64", "arm64"} {
-		writeFile(t, filepath.Join(assets, "agent-oidc-gateway_"+tag+"_linux_"+arch), arch)
+		writeFile(t, filepath.Join(assets, "bastion_"+tag+"_linux_"+arch), arch)
 		writeFile(t, filepath.Join(assets, "gw_"+tag+"_linux_"+arch+".tar.gz"), arch)
 	}
 
@@ -466,7 +466,7 @@ func TestPartialReleaseRerunsReadLiveState(t *testing.T) {
 			writeFile(t, os.Getenv("BUNDLE_PATH"), "unpublished attempt")
 			writeFile(t, filepath.Join(runner, "dist", "gw_"+tag+"_linux_amd64.tar.gz"), "unpublished binary")
 			for _, arch := range []string{"amd64", "arm64"} {
-				writeFile(t, filepath.Join(assets, "agent-oidc-gateway_"+tag+"_linux_"+arch), arch)
+				writeFile(t, filepath.Join(assets, "bastion_"+tag+"_linux_"+arch), arch)
 				writeFile(t, filepath.Join(assets, "gw_"+tag+"_linux_"+arch+".tar.gz"), arch)
 			}
 			for _, status := range []struct {

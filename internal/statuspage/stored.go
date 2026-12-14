@@ -145,7 +145,7 @@ func (h *Handler) handleDeleteStored(w http.ResponseWriter, r *http.Request, ses
 		case errors.Is(err, credservice.ErrNotAuthorized):
 			h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot delete stored secrets.")
 		default:
-			h.renderError(w, r, sess, http.StatusInternalServerError, "The gateway could not delete the stored secret. Try again.")
+			h.renderError(w, r, sess, http.StatusInternalServerError, "Bastion could not delete the stored secret. Try again.")
 		}
 		return
 	}

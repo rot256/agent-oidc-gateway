@@ -81,7 +81,7 @@ type sshCertResponse struct {
 	ValidBefore time.Time `json:"valid_before"`
 }
 
-// AgentHandler serves only the gateway's agent control routes.
+// AgentHandler serves only Bastion's agent control routes.
 func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Handler {
 	providers := make(map[string]AgentOperation)
 	for _, routes := range operations {
@@ -98,7 +98,7 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 		switch {
 		case path == enroll.RouteEnroll || path == enroll.RouteEnrollCheck || path == enroll.RouteRenew:
 			if !m.httpProducers.begin() {
-				writeControlError(w, http.StatusServiceUnavailable, errcode.ShuttingDown, "The gateway is shutting down.", nil)
+				writeControlError(w, http.StatusServiceUnavailable, errcode.ShuttingDown, "Bastion is shutting down.", nil)
 				return
 			}
 			defer m.httpProducers.end()
@@ -223,7 +223,7 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 }
 
 // hasVerifiedClientCert reports whether r came with a client certificate that
-// the TLS handshake verified against the gateway's agent CA.
+// the TLS handshake verified against Bastion's agent CA.
 func hasVerifiedClientCert(r *http.Request) bool {
 	return r.TLS != nil && len(r.TLS.PeerCertificates) > 0 && len(r.TLS.VerifiedChains) > 0
 }
@@ -462,7 +462,7 @@ func jsonResponse(w http.ResponseWriter, status int, value any) int {
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = io.WriteString(w, errcode.Body(errcode.InternalError, "The gateway could not encode this response.")+"\n")
+		_, _ = io.WriteString(w, errcode.Body(errcode.InternalError, "Bastion could not encode this response.")+"\n")
 		return http.StatusInternalServerError
 	}
 	body = append(body, '\n')
@@ -524,11 +524,11 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 		slices.SortStableFunc(batch.issues, func(a, b PairIssue) int { return cmp.Compare(a.Index, b.Index) })
 		return writeControlError(w, status, code, batch.Error(), batch.issues)
 	case errors.Is(err, ErrLocked):
-		return writeControlError(w, http.StatusServiceUnavailable, errcode.Locked, "The gateway is locked.", nil)
+		return writeControlError(w, http.StatusServiceUnavailable, errcode.Locked, "Bastion is locked.", nil)
 	case errors.Is(err, ErrStoreFenced):
 		return writeControlError(w, http.StatusServiceUnavailable, errcode.StoreFenced, "The namespace store is fenced pending operator verification.", nil)
 	case errors.Is(err, ErrClosed):
-		return writeControlError(w, http.StatusServiceUnavailable, errcode.ShuttingDown, "The gateway is shutting down.", nil)
+		return writeControlError(w, http.StatusServiceUnavailable, errcode.ShuttingDown, "Bastion is shutting down.", nil)
 	case errors.Is(err, errCertificateValidity):
 		return writeControlError(w, http.StatusUnauthorized, errcode.CertificateExpired, "The client certificate is outside its validity period.", nil)
 	case errors.Is(err, ErrInvalidSession):
@@ -550,7 +550,7 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 	case errors.Is(err, errPollLimit):
 		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "Two status calls are already waiting for this identity. Wait for one to finish.", nil)
 	case errors.Is(err, errLogsReadLimit):
-		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "This identity is already reading the gateway log. Wait for that transfer to finish.", nil)
+		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "This identity is already reading Bastion log. Wait for that transfer to finish.", nil)
 	case errors.Is(err, errSubmissionLimit):
 		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "This identity already has four submissions in progress. Try again when one finishes.", nil)
 	case errors.Is(err, ErrStandingLimit):
@@ -576,14 +576,14 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 	case errors.Is(err, errInvalidDefaultIP):
 		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Use a single public IP address for defaults.source_ip.", nil)
 	case errors.Is(err, sshpolicy.ErrSSHNotConfigured):
-		return writeControlError(w, http.StatusNotFound, errcode.SSHNotConfigured, "SSH is not configured on this gateway.", nil)
+		return writeControlError(w, http.StatusNotFound, errcode.SSHNotConfigured, "SSH is not configured on this Bastion.", nil)
 	case errors.Is(err, sshpolicy.ErrInvalidPublicKey):
 		return writeControlError(w, http.StatusBadRequest, errcode.InvalidPublicKey, "Send one OpenSSH public key in authorized_keys format.", nil)
 	case errors.Is(err, ErrTooManyPairs):
 		return writeControlError(w, http.StatusBadRequest, errcode.TooManyPairs, "Submit at most 128 pairs in a batch.", nil)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-		return writeControlError(w, http.StatusBadGateway, errcode.RequestInterrupted, "The gateway could not finish checking this request.", nil)
+		return writeControlError(w, http.StatusBadGateway, errcode.RequestInterrupted, "Bastion could not finish checking this request.", nil)
 	default:
-		return writeControlError(w, http.StatusInternalServerError, errcode.InternalError, "The gateway could not complete this request.", nil)
+		return writeControlError(w, http.StatusInternalServerError, errcode.InternalError, "Bastion could not complete this request.", nil)
 	}
 }

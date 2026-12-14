@@ -191,7 +191,7 @@ func newHCloudOracleGateway(t *testing.T, settings ...func(*config.Config)) *hcl
 			token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 			if len(token) != bearer.HetznerLength || !strings.HasPrefix(token, bearer.HetznerPrefix) ||
 				r.TLS == nil || len(r.TLS.PeerCertificates) != 0 || r.Host != ln.Addr().String() {
-				t.Error("expected a 64-character gateway bearer, gateway origin and TLS without a client certificate")
+				t.Error("expected a 64-character Bastion bearer, Bastion origin and TLS without a client certificate")
 			}
 			f.data.add(r)
 			r.URL.Path = providerPath
@@ -358,7 +358,7 @@ output "resources" {
 				expected := []string{tc.cloudRoute, tc.storeRoute}
 				slices.Sort(expected)
 				if !slices.Equal(pathOnly, expected) || len(directCloud) != 1 || len(directStorage) != 1 {
-					t.Fatalf("Terraform failed to use both gateway routes: gateway=%v cloud=%v storage=%v", directGateway, directCloud, directStorage)
+					t.Fatalf("Terraform failed to use both Bastion routes: Bastion=%v cloud=%v storage=%v", directGateway, directCloud, directStorage)
 				}
 			}
 			if tc.name == "storage endpoint override" {
@@ -370,7 +370,7 @@ output "resources" {
 			}
 			if !slices.Equal(directGateway, wrappedGateway) || !slices.Equal(directCloud, wrappedCloud) ||
 				!slices.Equal(directStorage, wrappedStorage) || directExternal != wrappedExternal {
-				t.Fatal("native and gw run Terraform made different gateway or upstream requests")
+				t.Fatal("native and gw run Terraform made different Bastion or upstream requests")
 			}
 		})
 	}
@@ -380,7 +380,7 @@ output "resources" {
 		args := []string{chdir, "plan", "-detailed-exitcode"}
 		expiredNative := runCommand(t, work, native, terraform, args...)
 		if expiredNative.code != 1 || len(f.data.take()) == 0 || len(f.cloud.take()) != 0 || len(f.storage.take()) != 0 {
-			t.Fatalf("an expired static bearer should reach the gateway and be refused before upstream dispatch: code=%d", expiredNative.code)
+			t.Fatalf("an expired static bearer should reach Bastion and be refused before upstream dispatch: code=%d", expiredNative.code)
 		}
 		mintsBefore := f.mints.Load()
 		got := runCommand(t, work, wrapped, gw, append(slices.Clone(gwTerraform), args...)...)
@@ -523,7 +523,7 @@ func TestHCloudOracle(t *testing.T) {
 	cloudEndpoint, storageEndpoint := origin+"/hcloud/fixture/v1", origin+"/hetzner/fixture/v1"
 	// The workspace is named explicitly: without GW_DIR, gw searched upward
 	// from work and, with TMPDIR inside a workspace, enrolled this test's
-	// gateway into that workspace's .gw.
+	// Bastion into that workspace's .gw.
 	controlEnv := append(slices.Clone(base), "GW_ORIGIN="+origin, "GW_SERVER_CERT="+pki.leafCertFn, "GW_CA_FILE="+pki.caFile,
 		"GW_DIR="+filepath.Join(work, ".gw"))
 	ambientCA := newE2EPKI(t, t.TempDir())
@@ -560,12 +560,12 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		})
 	}
 	if mints.Load() != 0 || len(gateway.take()) != 0 {
-		t.Fatal("hcloud without enrollment contacted the gateway")
+		t.Fatal("hcloud without enrollment contacted Bastion")
 	}
 	checkOK(gwRun(append(slices.Clone(controlEnv), "GW_CLIENT_TOKEN="+enrolled.Token), "init"))
 	ungranted := append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=fixture")
 	wantNoGrant := runCommand(t, work, offline, hcloud, "server", "list")
-	const wantHelpHint = "for help, run plain `hcloud <args>` (no gateway needed)"
+	const wantHelpHint = "for help, run plain `hcloud <args>` (no Bastion needed)"
 	for _, prefix := range [][]string{{"hcloud"}, {"run", "hcloud"}} {
 		got := gwRun(wrapped, append(prefix, "server", "list")...)
 		requireCommandResult(t, got, wantNoGrant)
@@ -681,13 +681,13 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 			}
 			if tc.path != "" {
 				if len(directGateway) != 1 || strings.SplitN(directGateway[0], "?", 2)[0] != "GET "+tc.path {
-					t.Fatalf("native did not reach expected gateway route: %v", directGateway)
+					t.Fatalf("native did not reach expected Bastion route: %v", directGateway)
 				}
 			} else if len(directGateway) != 0 {
 				t.Fatalf("local command touched the data routes: %v", directGateway)
 			}
 			if !slices.Equal(directGateway, gateway.take()) || !slices.Equal(directCloud, cloud.take()) || !slices.Equal(directStorage, storage.take()) {
-				t.Fatal("native and wrapped hcloud made different gateway or upstream requests")
+				t.Fatal("native and wrapped hcloud made different Bastion or upstream requests")
 			}
 		})
 	}
@@ -753,13 +753,13 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		wantService := runCommand(t, work, native, hcloud, serviceArgs...)
 		directServiceGateway, directServiceCloud := gateway.take(), cloud.take()
 		if len(directServiceGateway) == 0 {
-			t.Fatalf("native baseline %v did not reach the gateway", serviceArgs)
+			t.Fatalf("native baseline %v did not reach Bastion", serviceArgs)
 		}
 		for _, prefix := range [][]string{{"hcloud"}, {"run", "hcloud"}} {
 			got := gwRun(wrapped, append(slices.Clone(prefix), serviceArgs...)...)
 			requireCommandResult(t, got, wantService)
 			if !slices.Equal(directServiceGateway, gateway.take()) || !slices.Equal(directServiceCloud, cloud.take()) {
-				t.Fatalf("%v %v skipped gateway routing", prefix, serviceArgs)
+				t.Fatalf("%v %v skipped Bastion routing", prefix, serviceArgs)
 			}
 		}
 	}
@@ -774,7 +774,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		}
 	}
 	if mints.Load() != mintsBeforeLocal || len(gateway.take()) != 0 {
-		t.Fatal("exact local hcloud commands contacted the gateway")
+		t.Fatal("exact local hcloud commands contacted Bastion")
 	}
 
 	f.approveAdd(t, gwRun(controlEnv, "add", "hcloud:read=other"))
@@ -822,7 +822,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	}
 
 	// 65 consecutive invocations succeed without hitting the 64-bearer cap
-	// because the gateway reuses the caller's live bearer with no client cache.
+	// because Bastion reuses the caller's live bearer with no client cache.
 	issuedBefore := issuedBearers()
 	for range 65 {
 		checkOK(gwRun(wrapped, "hcloud", "server", "list"))

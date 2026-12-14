@@ -62,7 +62,7 @@ func TestRefusedPushNamesAllowedAlternative(t *testing.T) {
 
 	next := e.commit(e.mainOID, "change")
 	out, err := e.push(req.SessionID, next, "refs/heads/main")
-	want := "missing github:contents:write " + repo + "@main; gateway policy does not allow it: ask the human, or use github:contents:write " +
+	want := "missing github:contents:write " + repo + "@main; Bastion policy does not allow it: ask the human, or use github:contents:write " +
 		own + " instead (run: gw add 'github:contents:write=" + own + "')"
 	if err == nil || !strings.Contains(out, want) {
 		t.Fatalf("refused push to main: %v\n%s\nwant %q", err, out, want)

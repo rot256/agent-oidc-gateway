@@ -83,7 +83,7 @@ func TestBoxConnectionRedialsWithReloadedCredentials(t *testing.T) {
 	svc := &liveBoxCredentials{value: before}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	bc := &bastionConn{srv: &Server{svc: svc, dialTimeout: 2 * time.Second}, ctx: ctx}
+	bc := &boxConn{srv: &Server{svc: svc, dialTimeout: 2 * time.Second}, ctx: ctx}
 	old, err := bc.getUpstream()
 	if err != nil {
 		t.Fatal(err)

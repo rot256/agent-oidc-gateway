@@ -55,8 +55,8 @@ func TestTextRoundTrip(t *testing.T) {
 }
 
 func TestBody(t *testing.T) {
-	got := Body(Locked, `The gateway is "locked".`)
-	want := `{"error":{"code":"locked","message":"The gateway is \"locked\"."}}`
+	got := Body(Locked, `Bastion is "locked".`)
+	want := `{"error":{"code":"locked","message":"Bastion is \"locked\"."}}`
 	if got != want {
 		t.Fatalf("Body = %s, want %s", got, want)
 	}

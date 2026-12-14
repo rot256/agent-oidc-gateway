@@ -433,7 +433,7 @@ func (c *memoryCore) revokeEveryoneLocked(reason terminalReason, now time.Time) 
 }
 
 // retireAllLocked ends every identity's authority and wipes the stored
-// secrets, which live in memory only, when the gateway locks or stops.
+// secrets, which live in memory only, when Bastion locks or stops.
 func (c *memoryCore) retireAllLocked(reason terminalReason, now time.Time) {
 	c.revokeEveryoneLocked(reason, now)
 	c.clearAllStoredLocked()

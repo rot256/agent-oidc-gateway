@@ -67,7 +67,7 @@ func TestBoxStdinTeardownPreservesSibling(t *testing.T) {
 					},
 				}
 				ctx, cancel := context.WithCancel(t.Context())
-				bc := &bastionConn{srv: srv, sessionID: "s1", mode: "exec", box: "web", account: "deploy", ctx: ctx, cancel: cancel}
+				bc := &boxConn{srv: srv, sessionID: "s1", mode: "exec", box: "web", account: "deploy", ctx: ctx, cancel: cancel}
 				defer func() {
 					cancel()
 					bc.mu.Lock()

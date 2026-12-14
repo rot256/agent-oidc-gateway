@@ -15,7 +15,7 @@ import (
 
 // Standing access (§5.1a): an approval-free rule authorizes a use when no
 // grant covers it, with no request and no grant visible to the agent. The
-// gateway records each standing use as an internal grant on the identity's
+// Bastion records each standing use as an internal grant on the identity's
 // authority so that revocation, identity end and config reload cancel work
 // in flight exactly as for grants. Such records are never listed as grants,
 // never count toward the grant limit and are revoked on reload when their

@@ -75,7 +75,7 @@ var prViewDefaultJSONFields = []string{
 }
 
 // ghOutcome is how a gw gh command ended: its exit status and, when gw
-// reports a gateway error, the error's HTTP status and code.
+// reports a Bastion error, the error's HTTP status and code.
 type ghOutcome struct {
 	Exit   int
 	Status int
@@ -88,11 +88,11 @@ var (
 	// Exact stderr line gw prints for the missing-read:org refusal (matching
 	// internal/gwclient/client.go; ghChecksRefusal is defined in
 	// integration_gh_cli_test.go).
-	ghOrgRefusal     = "gw gh: gateway error (403 upstream_forbidden): GitHub refused the query: the gateway's GitHub token lacks the read:org scope that this read needs. Retrying will not help.\n"
-	reGWGatewayError = regexp.MustCompile(`(?m)^gw gh: gateway error \((\d{3}) ([a-z0-9_]+)\)`)
+	ghOrgRefusal     = "gw gh: Bastion error (403 upstream_forbidden): GitHub refused the query: Bastion's GitHub token lacks the read:org scope that this read needs. Retrying will not help.\n"
+	reGWGatewayError = regexp.MustCompile(`(?m)^gw gh: Bastion error \((\d{3}) ([a-z0-9_]+)\)`)
 )
 
-// ghOutcomeOf extracts exit code and gateway problem status/code from a gw gh result.
+// ghOutcomeOf extracts exit code and Bastion problem status/code from a gw gh result.
 func ghOutcomeOf(res commandResult) ghOutcome {
 	out := ghOutcome{Exit: res.code}
 	if m := reGWGatewayError.FindStringSubmatch(res.err); m != nil {
@@ -103,7 +103,7 @@ func ghOutcomeOf(res commandResult) ghOutcome {
 }
 
 // realGitHubGatewayEnv constructs a minimal explicit environment for a
-// real-GitHub gateway subprocess so it never inherits CI tokens, keys, or
+// real-GitHub Bastion subprocess so it never inherits CI tokens, keys, or
 // ambient overrides from the parent test process.
 func realGitHubGatewayEnv(homeDir, tmpDir, combinedCAFile string) []string {
 	env := []string{
@@ -150,7 +150,7 @@ func filteredParentEnv(parentEnv []string) []string {
 }
 
 // allCanarySecretMarkers returns every secret value and private-key marker that
-// must never appear in gateway logs or failure diagnostics.
+// must never appear in Bastion logs or failure diagnostics.
 func allCanarySecretMarkers(envCfg realGitHubEnvConfig, extra ...string) []string {
 	out := []string{
 		envCfg.githubToken,
@@ -653,7 +653,7 @@ func runCommandRealGitHubPTY(t *testing.T, dir string, env []string, name string
 }
 
 // ghReadOracle executes a gh read command through both gw gh (through the
-// gateway, with the native-gh stub tripwire first on PATH) and native gh
+// Bastion, with the native-gh stub tripwire first on PATH) and native gh
 // 2.107.0 (with the same GitHub token), then compares exit code, stdout, and
 // stderr under an explicit ghCompareMode with secret-guarded failure reporting.
 type ghReadOracle struct {
@@ -829,12 +829,12 @@ func compareRunLogStableErr(
 
 // checkGHUnsupportedRefusal validates the exact rule-97 unsupported-command
 // refusal format emitted by gw gh (never delegating to native gh stub exit 97
-// and never accepting an unrelated startup or gateway error).
+// and never accepting an unrelated startup or Bastion error).
 func checkGHUnsupportedRefusal(res commandResult, wantWhat, wantInstead string) error {
 	if res.code == nativeGHStubExit {
 		return fmt.Errorf("delegated to native gh stub (exit %d)", nativeGHStubExit)
 	}
-	wantErr := fmt.Sprintf("gw gh: %s is not supported through the gateway; %s\n", wantWhat, wantInstead)
+	wantErr := fmt.Sprintf("gw gh: %s is not supported through Bastion; %s\n", wantWhat, wantInstead)
 	if res.code != 1 || res.out != "" || res.err != wantErr {
 		return fmt.Errorf("got exit %d stdout=%q stderr=%q, want exit 1 empty stdout and exact stderr %q",
 			res.code, res.out, res.err, wantErr)
@@ -2669,7 +2669,7 @@ const (
 	tokenKindClassicNoProject realGitHubTokenKind = "classic-noproject"
 )
 
-// realGitHubTokenRunContext passes the live ephemeral gateway, oracle, and
+// realGitHubTokenRunContext passes the live ephemeral Bastion, oracle, and
 // fixture identifiers for one token pass to plug-in suites (such as GitHub
 // Projects from branch agent/aog-release-3/gh-projects).
 type realGitHubTokenRunContext struct {

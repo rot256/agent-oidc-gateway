@@ -67,7 +67,7 @@ func (w AWSWiring) Environ(parent []string) []string {
 // PrepareAWSExec installs the local, read-only configuration. When GW_ORIGIN
 // and a bootstrap token are set and the workspace has no usable enrollment, it
 // enrolls once before starting the AWS CLI (costing no request once enrolled);
-// only the credential_process helper contacts the gateway to choose and vend a
+// only the credential_process helper contacts Bastion to choose and vend a
 // grant.
 func PrepareAWSExec(ctx context.Context, opts SessionOptions) (AWSWiring, error) {
 	sel, err := awsEnvSelection(defaultGetenv(opts.Getenv))
@@ -174,7 +174,7 @@ func (w *Workspace) prepareAWSWiring(ctx context.Context, gen *LoadedGeneration,
 	return AWSWiring{configPath: configPath, home: home, generation: gen.ID}, nil
 }
 
-// awsConfigContent never reads AWS config from the caller. Only the gateway
+// awsConfigContent never reads AWS config from the caller. Only Bastion
 // process belongs in this profile. AWS handles region and endpoint flags/env.
 func awsConfigContent(process string) string {
 	if process == "" {

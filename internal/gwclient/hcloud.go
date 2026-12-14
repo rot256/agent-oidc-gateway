@@ -21,11 +21,11 @@ const (
 var (
 	ErrHCloudUsage   = errors.New("invalid Hetzner selection")
 	ErrHCloudGrant   = errors.New("no matching Hetzner grant")
-	ErrHCloudOffline = errors.New("gateway settings for Hetzner are unavailable; enroll with \"gw init\" and set GW_CA_FILE")
+	ErrHCloudOffline = errors.New("Bastion settings for Hetzner are unavailable; enroll with \"gw init\" and set GW_CA_FILE")
 )
 
 // HCloudLocalCommand recognizes exact top-level local hcloud invocations that
-// never require gateway credentials. It never rewrites arguments.
+// never require Bastion credentials. It never rewrites arguments.
 func HCloudLocalCommand(args []string) bool {
 	if len(args) == 0 {
 		return true
@@ -78,9 +78,9 @@ func hcloudGrantMissing(project string, projects []HetznerProjectCapability) err
 		}
 		switch {
 		case len(projects) == 0:
-			return safeSentinel(ErrHCloudGrant, "; the gateway has no Hetzner projects configured")
+			return safeSentinel(ErrHCloudGrant, "; Bastion has no Hetzner projects configured")
 		case len(allowed) == 0:
-			return safeSentinel(ErrHCloudGrant, "; gateway policy does not allow a Hetzner grant: ask the human")
+			return safeSentinel(ErrHCloudGrant, "; Bastion policy does not allow a Hetzner grant: ask the human")
 		case len(allowed) > 1:
 			return safeSentinel(ErrHCloudGrant, "; set GW_HCLOUD_PROJECT to one of the projects "+
 				EscapeDisplayName(strings.Join(allowed, ", "))+" to see the grant to add")
@@ -112,7 +112,7 @@ func hcloudProjectAdvice(p HetznerProjectCapability) string {
 	if len(add) > 0 {
 		msg := strings.Join(add, " or ")
 		if len(refused) > 0 {
-			msg += " (gateway policy refuses " + strings.Join(refused, ", ") + " on " + name + ")"
+			msg += " (Bastion policy refuses " + strings.Join(refused, ", ") + " on " + name + ")"
 		}
 		return msg
 	}
@@ -130,9 +130,9 @@ func hcloudProjectAdvice(p HetznerProjectCapability) string {
 		allowed = append(allowed, entry)
 	}
 	if len(allowed) == 0 {
-		return "gateway policy does not allow a Hetzner grant on " + name + ": ask the human"
+		return "Bastion policy does not allow a Hetzner grant on " + name + ": ask the human"
 	}
-	return "gateway policy refuses " + strings.Join(hcloudReads, " and ") + " on " + name + "; it allows " + strings.Join(allowed, ", ")
+	return "Bastion policy refuses " + strings.Join(hcloudReads, " and ") + " on " + name + "; it allows " + strings.Join(allowed, ", ")
 }
 
 func hcloudAddHint(permission, target string) string {
@@ -152,7 +152,7 @@ func matchHCloudProject(project string, grants []RequestPairResult, projects []H
 		}
 		pair, err := hetznerpolicy.ParsePair(grant.Permission, grant.Target, nil)
 		if err != nil {
-			return "", errors.New("invalid Hetzner grant in gateway response")
+			return "", errors.New("invalid Hetzner grant in Bastion response")
 		}
 		matches[pair.Target.Project] = struct{}{}
 	}

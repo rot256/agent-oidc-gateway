@@ -84,7 +84,7 @@ type bearerStatus struct {
 type derivedBearer struct {
 	id        string
 	hash      [32]byte
-	token     secret.String // retained only in gateway memory for owner retrieval
+	token     secret.String // retained only in Bastion memory for owner retrieval
 	slot      *sessionState
 	grant     *grantState // nil for a project-wide Hetzner bearer
 	cfUse     *cloudflareUse
@@ -402,7 +402,7 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 	case errors.As(err, &lookup) && lookup.scope():
 		return writeControlError(w, http.StatusBadRequest, errcode.InvalidTarget, "The Cloudflare scope does not fit this target: "+lookup.public()+". Check the scope and whether it takes a zone or account target.", nil)
 	case errors.As(err, &lookup):
-		return writeControlError(w, http.StatusBadGateway, errcode.UpstreamUnavailable, "The gateway could not look up the Cloudflare target: "+lookup.public()+". Try again later.", nil)
+		return writeControlError(w, http.StatusBadGateway, errcode.UpstreamUnavailable, "Bastion could not look up the Cloudflare target: "+lookup.public()+". Try again later.", nil)
 	case err != nil:
 		return writeOperationError(w, err)
 	case retry > 0:
@@ -419,13 +419,13 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 // cloudflareLookupError reports that standing Cloudflare access could not be
 // used because the target could not be resolved: a scope that does not fit
 // it (cloudflare.ErrScope) or a failed Cloudflare API lookup. err is a
-// *cloudflare.Error, whose message is written by the gateway.
+// *cloudflare.Error, whose message is written by Bastion.
 type cloudflareLookupError struct{ err error }
 
 func (e *cloudflareLookupError) Error() string { return "cloudflare target lookup: " + e.public() }
 func (e *cloudflareLookupError) Unwrap() error { return e.err }
 
-// public returns the gateway-written message of the lookup failure.
+// public returns Bastion-written message of the lookup failure.
 func (e *cloudflareLookupError) public() string {
 	var cfErr *cloudflare.Error
 	if errors.As(e.err, &cfErr) {

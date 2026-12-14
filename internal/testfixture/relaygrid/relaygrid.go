@@ -1,4 +1,4 @@
-// Package relaygrid is the deterministic test harness for the gateway's
+// Package relaygrid is the deterministic test harness for Bastion's
 // relays of an upstream SSH exec (git upload-pack and receive-pack, box
 // exec): relay-completion-design.md, rule 93.
 //
@@ -24,7 +24,7 @@
 //     scripted: x/crypto/ssh v0.61.0 has no server-side ping@openssh.com;
 //   - R2 (a slow agent): the Slow sink;
 //   - R3 (window-adjust write errors): the WriteFail end, where the
-//     gateway's writes fail while the upstream's output still arrives; the
+//     Bastion's writes fail while the upstream's output still arrives; the
 //     relay must deliver all of it, then report 255;
 //   - B1 (exit status before trailing output, then the connection lost)
 //     and B5 (box loss): the exit-before-the-last-chunk orders with Lost,
@@ -92,7 +92,7 @@ const (
 	// write.
 	Corrupt End = "corrupt"
 	// WriteFail: after the SSH packet loop buffers the upstream's output,
-	// the gateway's remaining writes fail, including window adjustments
+	// Bastion's remaining writes fail, including window adjustments
 	// for bytes its relay still has to read and deliver.
 	WriteFail End = "write-fail"
 )
@@ -118,7 +118,7 @@ const (
 	Hung = 1000
 	// NoExit is the outcome of a relay that ended the agent's channel
 	// without an exit request, which the agent's ssh reports as 255 but
-	// the gateway must not rely on.
+	// Bastion must not rely on.
 	NoExit = 2000
 	// SignalOutcome is the outcome of a relay that forwarded an exit
 	// signal.
@@ -489,7 +489,7 @@ func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig, obs *Observed) {
 		if c.End != WriteFail {
 			return
 		}
-		// The reply fences the preceding data through the gateway's packet
+		// The reply fences the preceding data through Bastion's packet
 		// loop. With a slow sink the bytes are buffered there before its
 		// readers try the window adjustments that will fail.
 		_, _ = ch.SendRequest("relay-grid-buffered@fixture", true, nil)
@@ -605,7 +605,7 @@ type Outcome struct {
 	// SignalOutcome).
 	Status uint32
 	// Stdout and Stderr are the bytes the agent received from the
-	// upstream (an adapter removes the gateway's own message first).
+	// upstream (an adapter removes Bastion's own message first).
 	Stdout, Stderr []byte
 	// Observed is what the upstream saw of the relay's global requests.
 	Observed *Observed

@@ -1064,7 +1064,7 @@ func evalStringLiteralOrConcat(expr ast.Expr, pkgConsts map[string]string) (stri
 func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 	repoRoot := filepath.Clean("../..")
 	scanDirs := []string{
-		filepath.Join(repoRoot, "cmd", "gateway"),
+		filepath.Join(repoRoot, "cmd", "bastion"),
 		filepath.Join(repoRoot, "internal"),
 	}
 
@@ -1124,8 +1124,8 @@ func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 		"internal/github.(Service).logWarn",
 		"internal/hcloudproxy.(Handler).logAlert",
 		"internal/hcloudproxy.(Handler).logWarn",
-		"internal/sshgw.(bastionConn).logRefused",
-		"internal/sshgw.(bastionConn).logWarn",
+		"internal/sshgw.(boxConn).logRefused",
+		"internal/sshgw.(boxConn).logWarn",
 		"internal/sshgw.(gitConn).logWarn",
 		"internal/tokenproxy.(Handler).logAlert",
 		"internal/tokenproxy.(Handler).logInfo",
@@ -1176,7 +1176,7 @@ func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 			t.Errorf("allowlisted audit event %q has nil field slice (must be explicit, e.g. []string{})", name)
 		}
 		if _, seen := emitted[name]; !seen {
-			t.Errorf("allowlisted audit event %q is never emitted anywhere in cmd/gateway or internal", name)
+			t.Errorf("allowlisted audit event %q is never emitted anywhere in cmd/bastion or internal", name)
 		}
 		for _, f := range fields {
 			if _, ok := safeFieldSet[f]; !ok {
@@ -1222,7 +1222,7 @@ func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 			t.Errorf("excluded audit event %q must document a non-empty exclusion reason", name)
 		}
 		if _, seen := emitted[name]; !seen {
-			t.Errorf("excluded audit event %q is never emitted anywhere in cmd/gateway or internal", name)
+			t.Errorf("excluded audit event %q is never emitted anywhere in cmd/bastion or internal", name)
 		}
 	}
 
@@ -1391,7 +1391,7 @@ func TestUILogBackendFieldAllowlists(t *testing.T) {
 	log.Info("github_tool_call", "session", "sess-gh", "grant", "gr-gh", "tool", "pr_view", "status", 200, "repo", "private-org/secret-repo")
 	log.Info("git_op", "session", "sess-git", "grant", "gr-git", "repo", "private-org/secret-repo", "direction", "push", "refs", "refs/heads/agent/a/secret", "result", "ok", "exit_status", 0)
 	log.Warn("git_relay_failed", "session", "sess-git", "grant", "gr-git", "repo", "private-org/failed-repo", "direction", "fetch", "exit_status", 255, "reason", "output_incomplete", "log_id", "private-log-id")
-	log.Info("ssh_bastion_channel", "session", "sess-ssh", "grant", "gr-ssh", "box", "secret-box", "account", "root", "operation", "exec", "command_bytes", 42, "exit_status", 0)
+	log.Info("ssh_box_channel", "session", "sess-ssh", "grant", "gr-ssh", "box", "secret-box", "account", "root", "operation", "exec", "command_bytes", 42, "exit_status", 0)
 	log.Info("token_proxy_request", "session", "sess-tok", "grant", "gr-tok", "secret_name", "secret-api-key", "destination", "https://private.internal", "method", "POST", "status", 200)
 	log.Info("aws_credentials_issued", "session", "sess-aws", "grant", "gr-aws", "source_identity", "private-src", "expires_at", "2026-12-08T01:00:00Z")
 	log.Info("hcloud_proxy_request", "session", "sess-hc", "grant", "gr-hc", "project", "private-hcloud-proj", "route", "/servers", "resource_id", "9999", "status", 200)
@@ -1410,7 +1410,7 @@ func TestUILogBackendFieldAllowlists(t *testing.T) {
 			"GitHub Tool Call", "sess-gh", "gr-gh", "pr_view",
 			"Git Operation", "sess-git", "gr-git", "push",
 			"Git Relay Failed", "fetch", "255", "output_incomplete",
-			"SSH Bastion Channel", "sess-ssh", "gr-ssh", "exec",
+			"SSH Box Channel", "sess-ssh", "gr-ssh", "exec",
 			"Token Proxy Request", "sess-tok", "gr-tok",
 			"AWS Credentials Issued", "sess-aws", "gr-aws",
 			"Hetzner Proxy Request", "sess-hc", "gr-hc",
@@ -1794,7 +1794,7 @@ signing:
 
 	// 2. Real reload failures carrying filesystem paths (watcher read error and
 	// namestore snapshot write failure when NameStateDir is offline).
-	const secretConfigPath = "/var/lib/gateway/secret-config-dir/gateway.sops.yaml"
+	const secretConfigPath = "/var/lib/bastion/secret-config-dir/bastion.sops.yaml"
 	if err := svc.ReloadReadResult(nil, errors.New("open "+secretConfigPath+": permission denied")); err == nil {
 		t.Fatal("expected ReloadReadResult error")
 	}
@@ -2072,11 +2072,11 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 		}
 	}
 
-	// Denied sign-ins come from people the gateway has not authenticated, so
-	// they stay out of the gateway log window.
+	// Denied sign-ins come from people Bastion has not authenticated, so
+	// they stay out of Bastion log window.
 	for _, line := range log.Window().Lines {
 		if strings.Contains(string(line), `"msg":"ui_login_not_authorized"`) {
-			t.Fatalf("a denied sign-in entered the gateway log window: %s", line)
+			t.Fatalf("a denied sign-in entered Bastion log window: %s", line)
 		}
 	}
 

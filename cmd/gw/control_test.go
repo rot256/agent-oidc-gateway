@@ -555,7 +555,7 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = io.WriteString(w, `{"error":{"code":"locked","message":"The gateway is locked."}}`+"\n")
+				_, _ = io.WriteString(w, `{"error":{"code":"locked","message":"Bastion is locked."}}`+"\n")
 				return
 			}
 			if r.URL.Path == enroll.RouteRenew {
@@ -885,7 +885,7 @@ func TestCLIJSONStrictnessAndExactForwarding(t *testing.T) {
 	}
 
 	// 3. Valid JSON file and stdin (including custom whitespace and explicit source_ip)
-	// reach the gateway byte-for-byte unmodified.
+	// reach Bastion byte-for-byte unmodified.
 	exactFileInput := "{\n  \"defaults\": { \"lifetime\": \"45m\", \"refresh\": false },\n  \"pairs\": [\n    { \"target\": \"example/auto-repo\", \"permission\": \"github:contents:read\" }\n  ]\n}\n"
 	validPath := filepath.Join(t.TempDir(), "valid.json")
 	if err := os.WriteFile(validPath, []byte(exactFileInput), 0o600); err != nil {
@@ -956,7 +956,7 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 	}
 
 	// 2. gw caps and gw caps --json receive operator-supplied descriptions with
-	// ANSI/C1 escapes, BiDi overrides, and an unknown future gateway field
+	// ANSI/C1 escapes, BiDi overrides, and an unknown future Bastion field
 	// (verifying forward-compatible JSON decoding + terminal-safe output).
 	rawCaps := []byte(`{
 		"name": "clean\u001b[31m",
@@ -1075,7 +1075,7 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 
 	// Pending manual add on broken stdout -> exits 1 (NOT 10!) and tells the caller the request committed.
 	wCode, wErr := runBrokenStdout("add", "sign:commit")
-	if wCode != exitError || !strings.Contains(wErr, "was committed on the gateway; run \"gw status\" to inspect") {
+	if wCode != exitError || !strings.Contains(wErr, "was committed on Bastion; run \"gw status\" to inspect") {
 		t.Fatalf("gw add on broken stdout: code=%d stderr=%q", wCode, wErr)
 	}
 
@@ -1099,19 +1099,19 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 	if sCode, sErr := runBrokenStdout("status", committedPendingID); sCode != exitError || !strings.Contains(sErr, "write output") {
 		t.Fatalf("gw status <id> on broken stdout: code=%d stderr=%q", sCode, sErr)
 	}
-	if cCode, cErr := runBrokenStdout("clear"); cCode != exitError || !strings.Contains(cErr, "pending request was canceled on the gateway; run \"gw status\" to inspect") {
+	if cCode, cErr := runBrokenStdout("clear"); cCode != exitError || !strings.Contains(cErr, "pending request was canceled on Bastion; run \"gw status\" to inspect") {
 		t.Fatalf("gw clear on broken stdout: code=%d stderr=%q", cCode, cErr)
 	}
 	code, listAfterClear, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status")
 	if code != exitOK || strings.Contains(listAfterClear, " pending ") {
 		t.Fatalf("expected gw clear to have canceled pending request, got:\n%s", listAfterClear)
 	}
-	if rCode, rErr := runBrokenStdout("rm", "--all"); rCode != exitError || !strings.Contains(rErr, "release was committed on the gateway; run \"gw status\" to inspect") {
+	if rCode, rErr := runBrokenStdout("rm", "--all"); rCode != exitError || !strings.Contains(rErr, "release was committed on Bastion; run \"gw status\" to inspect") {
 		t.Fatalf("gw rm --all on broken stdout: code=%d stderr=%q", rCode, rErr)
 	}
 
 	// Auto-approved add on broken stdout -> exits 1 (NOT 0!) with committed note carrying its request ID.
-	if aCode, aErr := runBrokenStdout("add", "github:contents:read=example/auto-repo"); aCode != exitError || !strings.Contains(aErr, "was committed on the gateway; run \"gw status\" to inspect") || !strings.Contains(aErr, "(request ") {
+	if aCode, aErr := runBrokenStdout("add", "github:contents:read=example/auto-repo"); aCode != exitError || !strings.Contains(aErr, "was committed on Bastion; run \"gw status\" to inspect") || !strings.Contains(aErr, "(request ") {
 		t.Fatalf("auto gw add on broken stdout: code=%d stderr=%q", aCode, aErr)
 	}
 }
@@ -1306,7 +1306,7 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 	}
 
 	reqExit, reqStderr := runClosedStdoutSubprocess("add", "--lifetime", "default", "github:contents:read=example/auto-repo", "sign:commit")
-	if reqExit != exitError || !strings.Contains(reqStderr, "was committed on the gateway; run \"gw status\" to inspect") {
+	if reqExit != exitError || !strings.Contains(reqStderr, "was committed on Bastion; run \"gw status\" to inspect") {
 		t.Fatalf("closed-stdout gw add: exit=%d stderr=%q", reqExit, reqStderr)
 	}
 	code, stAfterReq, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status", "--full")
@@ -1315,7 +1315,7 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 	}
 
 	clrExit, clrStderr := runClosedStdoutSubprocess("clear")
-	if clrExit != exitError || !strings.Contains(clrStderr, "pending request was canceled on the gateway; run \"gw status\" to inspect") {
+	if clrExit != exitError || !strings.Contains(clrStderr, "pending request was canceled on Bastion; run \"gw status\" to inspect") {
 		t.Fatalf("closed-stdout gw clear: exit=%d stderr=%q", clrExit, clrStderr)
 	}
 	code, stAfterClr, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status", "--full")
@@ -1324,7 +1324,7 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 	}
 
 	relExit, relStderr := runClosedStdoutSubprocess("rm", "--all")
-	if relExit != exitError || !strings.Contains(relStderr, "release was committed on the gateway; run \"gw status\" to inspect") {
+	if relExit != exitError || !strings.Contains(relStderr, "release was committed on Bastion; run \"gw status\" to inspect") {
 		t.Fatalf("closed-stdout gw rm --all: exit=%d stderr=%q", relExit, relStderr)
 	}
 	code, stAfterRel, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status", "--full")
@@ -1521,7 +1521,7 @@ func TestCLIAWSSourceIPDefaultAutoOverrideAndErrors(t *testing.T) {
 		t.Fatalf("lookup failure: code=%d out=%q err=%q, want %q", code, out, errOut, wantLookupErr)
 	}
 
-	// 6. Raw --json request omitting source_ip for a bound template is rejected by the gateway with source_ip_required.
+	// 6. Raw --json request omitting source_ip for a bound template is rejected by Bastion with source_ip_required.
 	rawJSON := `{"pairs":[{"permission":"aws:assume","target":"deploy-role"}]}`
 	code, out, errOut = cg.execCLIWithAutoIP(t, context.Background(), workDir, false, rawJSON, fakeAuto,
 		"add", "--json", "-",
@@ -1584,7 +1584,7 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 	}
 
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "docs")
-	if code != exitOK || errOut != "" || !strings.HasPrefix(out, "# Gateway overview") {
+	if code != exitOK || errOut != "" || !strings.HasPrefix(out, "# Bastion overview") {
 		t.Fatalf("gw docs default: code=%d err=%q out=%q", code, errOut, out)
 	}
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "docs", "requests")
@@ -2229,10 +2229,10 @@ func TestCLIReportsLockedGateway(t *testing.T) {
 		t.Fatalf("gw status unlocked: code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// 2. Lock the gateway: the client CA stays trusted so mTLS completes and
+	// 2. Lock Bastion: the client CA stays trusted so mTLS completes and
 	// routes return HTTP 503 "locked", mapped directly to ErrGatewayLocked.
 	cg.locked.Store(true)
-	const lockedMsg = "the gateway is locked; an operator must unlock it before agents can use it\n"
+	const lockedMsg = "Bastion is locked; an operator must unlock it before agents can use it\n"
 	for _, args := range [][]string{{"status"}, {"status", reqID}} {
 		code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", args...)
 		if code != exitError || out != "" || errOut != "gw status: "+lockedMsg {
@@ -2240,7 +2240,7 @@ func TestCLIReportsLockedGateway(t *testing.T) {
 		}
 	}
 
-	// An unenrolled workspace never reaches the gateway, so it keeps its own error.
+	// An unenrolled workspace never reaches Bastion, so it keeps its own error.
 	code, out, errOut = cg.execCLI(t, t.Context(), unenrolledDir, false, "", "status")
 	if code != exitError || out != "" || strings.Contains(errOut, "locked") {
 		t.Fatalf("gw status locked+unenrolled: code=%d out=%q err=%q", code, out, errOut)
@@ -2313,7 +2313,7 @@ func TestCLIReportsLockedGateway(t *testing.T) {
 		stderr: &badErr,
 		nowFn:  cg.Now,
 	})
-	if code != exitError || badOut.Len() != 0 || strings.Contains(badErr.String(), "gateway is locked") {
+	if code != exitError || badOut.Len() != 0 || strings.Contains(badErr.String(), "Bastion is locked") {
 		t.Fatalf("gw status wrong pin: code=%d out=%q err=%q", code, badOut.String(), badErr.String())
 	}
 }
@@ -2347,7 +2347,7 @@ func TestCLIRequestAndReleaseRejectInvalidUTF8Target(t *testing.T) {
 		t.Fatalf("gw add(U+FFFD): code=%d stderr=%q", code, stderr)
 	}
 
-	// Request with raw 0xff must be rejected locally before hitting the gateway.
+	// Request with raw 0xff must be rejected locally before hitting Bastion.
 	code, stdout, stderr := cg.execCLI(t, t.Context(), workDir, false, "", "add", "--lifetime", "default", "github:contents:write="+badTarget)
 	if code != exitUsage || stdout != "" || !strings.Contains(stderr, "invalid UTF-8") {
 		t.Fatalf("gw add(0xff): code=%d stdout=%q stderr=%q, want exitUsage with invalid UTF-8", code, stdout, stderr)
@@ -2641,7 +2641,7 @@ func TestCLIWaitRequiresPendingID(t *testing.T) {
 	cg.mu.Unlock()
 
 	code, out, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "wait")
-	if code != exitError || out != "" || !strings.Contains(errOut, "invalid gateway response: pending request is missing pending_id") || cg.waitPolls.Load() != 0 {
+	if code != exitError || out != "" || !strings.Contains(errOut, "invalid Bastion response: pending request is missing pending_id") || cg.waitPolls.Load() != 0 {
 		t.Fatalf("gw wait: code=%d out=%q err=%q polls=%d", code, out, errOut, cg.waitPolls.Load())
 	}
 }

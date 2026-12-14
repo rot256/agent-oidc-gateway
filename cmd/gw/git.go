@@ -16,11 +16,11 @@ import (
 func printGitUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: gw git [<git args>]")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Run git with transient gateway routing for GitHub remotes over SSH.")
-	fmt.Fprintln(w, "Use `gw git` for gateway repositories; nothing is written to repository")
+	fmt.Fprintln(w, "Run git with transient Bastion routing for GitHub remotes over SSH.")
+	fmt.Fprintln(w, "Use `gw git` for Bastion repositories; nothing is written to repository")
 	fmt.Fprintln(w, "config, and invoking the native `git` binary outside a wrapped `gw git`")
 	fmt.Fprintln(w, "environment uses its normal transport and your own credentials (never")
-	fmt.Fprintln(w, "gateway credentials). When a `git -> gw` wrapper symlink is earlier in")
+	fmt.Fprintln(w, "Bastion credentials). When a `git -> gw` wrapper symlink is earlier in")
 	fmt.Fprintln(w, "PATH, bare `git` invokes `gw git`; call the native binary path or omit the")
 	fmt.Fprintln(w, "wrapper directory from PATH to bypass it.")
 	fmt.Fprintln(w, "")
@@ -44,14 +44,14 @@ func printGitUsage(w io.Writer) {
 	fmt.Fprintln(w, "gw never sets gpg.format, gpg.ssh.defaultKeyCommand, user.signingKey,")
 	fmt.Fprintln(w, "user.name, user.email, commit.gpgSign, tag.gpgSign, or push.gpgSign.")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Gateway commit and tag signing is a one-time opt-in in your own git config:")
+	fmt.Fprintln(w, "Bastion commit and tag signing is a one-time opt-in in your own git config:")
 	fmt.Fprintln(w, "  git config --global gpg.format ssh")
 	fmt.Fprintln(w, "  git config --global user.signingKey gw:gateway")
 	fmt.Fprintln(w, "Add \"git config --global commit.gpgSign true\" or \"tag.gpgSign true\" to sign")
 	fmt.Fprintln(w, "automatically (commits need sign:commit; tags need sign:tag).")
 	fmt.Fprintln(w, "Without that setup, gw git signs like plain git (or not at all), and")
 	fmt.Fprintln(w, "your own ssh key, gpg.ssh.program, openpgp, and x509 setups work")
-	fmt.Fprintln(w, "unchanged with zero gateway calls. Run \"gw caps --full\" for the setup line")
+	fmt.Fprintln(w, "unchanged with zero Bastion calls. Run \"gw caps --full\" for the setup line")
 	fmt.Fprintln(w, "and signing_public_key. A real file named gw:gateway in cwd is shadowed")
 	fmt.Fprintln(w, "by the sentinel (use ./gw:gateway). Signed pushes are not supported.")
 	fmt.Fprintln(w, "")
@@ -133,9 +133,9 @@ func runGitSSHHelper(ctx context.Context, sshArgs []string, opts cliOptions) int
 			return exitSSHError
 		}
 		if errors.Is(err, gwclient.ErrSSHConnectionClosed) {
-			// The gateway dropped the connection (the grant or session
+			// Bastion dropped the connection (the grant or session
 			// ended mid-operation): OpenSSH's wording and status, as git
-			// over ssh to GitHub shows it. The gateway relays only GitHub.
+			// over ssh to GitHub shows it. Bastion relays only GitHub.
 			fmt.Fprint(opts.stderr, "Connection to github.com closed by remote host.\r\n")
 			return res.ExitCode
 		}

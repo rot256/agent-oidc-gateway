@@ -1,7 +1,7 @@
 # Real-GitHub end-to-end verification
 
 `.github/workflows/real-github.yml` runs `TestRealGitHubE2E` against live
-`github.com` (SSH and HTTPS REST/GraphQL) through an ephemeral gateway process
+`github.com` (SSH and HTTPS REST/GraphQL) through an ephemeral Bastion process
 and the compiled `gw` binary. It is a final sanity check before merging
 `dev` into `main` and before publishing a release tag (called from
 `.github/workflows/release.yml`), not a debugging loop. When a real-GitHub run
@@ -26,10 +26,10 @@ upload window.
    every `gw gh` read command (`repo view`, `issue list/view`, `pr
    list/view/diff/checks` and `statusCheckRollup` JSON, `run list/view`
    including `--verbose`, `--job`, `--log`, and `--log-failed`), the test runs
-   both `gw gh` (through the ephemeral gateway) and native `gh 2.107.0` (with
+   both `gw gh` (through the ephemeral Bastion) and native `gh 2.107.0` (with
    the exact same GitHub token, isolated environment, and telemetry disabled)
    and diffs exit code, stdout, and stderr byte for byte in text, `--json`,
-   and TTY modes where gateway-routed. The harness tracks and asserts the
+   and TTY modes where Bastion-routed. The harness tracks and asserts the
    exact inventory of required read commands per token and target repository
    (5 token/repository combinations total: primary repository on all three
    tokens, plus collaborator repository on the two classic tokens).
@@ -55,24 +55,24 @@ upload window.
      `statusCheckRollup`.
    - `GW_E2E_GITHUB_PAT_NOPROJECT`: classic PAT on `gw-test-user` with exact
      normalized scopes `repo` and `workflow` only (no project scopes, no org
-     scopes, no extra scopes, matching a production gateway token) and
+     scopes, no extra scopes, matching a production Bastion token) and
      check-run read access. Exercises:
      - scope fallback succeeding with full parity for `issue view` (text and
        `--json projectItems`), `pr view --json` without `reviewRequests`
        (including `projectItems` and `statusCheckRollup`), and `pr checks`;
-     - the exact typed gateway `403 upstream_forbidden` refusal naming
+     - the exact typed Bastion `403 upstream_forbidden` refusal naming
        `read:org` for `pr view` text, `pr view -c`, and `pr view --json` with
        `reviewRequests`, while verifying native `gh` fails with GitHub's
        `read:org` scope error.
 3. **Rule 97 unsupported-command refusal.** A stub `gh` first on `PATH` acts
    strictly as a tripwire that fails the test if `gw gh` ever delegates to
    native `gh`. `gw gh api` must exit 1 with empty stdout and the exact
-   gateway unsupported-command refusal message.
+   Bastion unsupported-command refusal message.
 4. **Write commands on throwaway objects with exact-inventory cleanup.** Each
    token pass allocates a per-run, per-token namespace
    (`agent/canary/write-run-<runID>-<token>-<nonce>-*` and
    `canary-probe/run-<runID>-<token>-<nonce>`). The branch prefix is literal
-   because the gateway assigns a fresh agent name at enrollment. Each pass
+   because Bastion assigns a fresh agent name at enrollment. Each pass
    records its disposable remote objects in a per-run, per-attempt cleanup
    inventory before creating them:
    - Pull requests: throwaway head and base branches (verified absent before
@@ -184,7 +184,7 @@ upload window.
 6. **GitHub Projects hook.** The token-matrix harness exposes
    `realGitHubProjectsExtraRules` and `realGitHubProjectsHook` (plus
    `runRealGitHubProjectsReads` and `runRealGitHubProjectsWrites`) so Projects
-   coverage plugs into the same per-token gateway and side-by-side `gh` oracle
+   coverage plugs into the same per-token Bastion and side-by-side `gh` oracle
    with disposable per-run draft items recorded in the cleanup inventory before
    every creation attempt (both broad and unscoped), pre-checked membership,
    specific refusal assertions on unscoped tokens, and explicit-context

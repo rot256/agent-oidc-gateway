@@ -9,17 +9,17 @@ import (
 )
 
 // ErrGitTransportRefused matches every GitTransportError with errors.Is.
-var ErrGitTransportRefused = errors.New("gw git refused the SSH invocation for the gateway Git transport")
+var ErrGitTransportRefused = errors.New("gw git refused the SSH invocation for Bastion Git transport")
 
 // GitTransportRefusal names why the gw git SSH shim refused to route an SSH
-// invocation through the gateway.
+// invocation through Bastion.
 type GitTransportRefusal int
 
 const (
-	// GitRefusedQuery: an SSH query (-G, -V, -Q, ...) names the gateway
+	// GitRefusedQuery: an SSH query (-G, -V, -Q, ...) names Bastion
 	// alias host.
 	GitRefusedQuery GitTransportRefusal = iota + 1
-	// GitRefusedMalformedAlias: the destination names the gateway alias
+	// GitRefusedMalformedAlias: the destination names Bastion alias
 	// host but does not parse as an SSH destination.
 	GitRefusedMalformedAlias
 	// GitRefusedInvalidPort: an SSH -p value is not a port number.
@@ -70,7 +70,7 @@ func (e *GitTransportError) message() string {
 	case GitRefusedQuery:
 		return "SSH queries such as ssh -G are not supported for GitHub remotes under gw git; run git fetch, pull or push instead"
 	case GitRefusedMalformedAlias:
-		return "the gateway remote address is malformed; use a GitHub remote such as https://github.com/OWNER/REPO.git"
+		return "Bastion remote address is malformed; use a GitHub remote such as https://github.com/OWNER/REPO.git"
 	case GitRefusedInvalidPort:
 		return "the SSH port is not a number; GitHub remotes under gw git use port 22"
 	case GitRefusedOption:
@@ -90,7 +90,7 @@ func (e *GitTransportError) message() string {
 	case GitRefusedPort:
 		return "GitHub remotes under gw git use port 22; remove the port from the remote URL"
 	case GitRefusedCommand:
-		return "only git fetch and push (git-upload-pack, git-receive-pack) go through the gateway; other SSH commands are not supported"
+		return "only git fetch and push (git-upload-pack, git-receive-pack) go through Bastion; other SSH commands are not supported"
 	case GitRefusedRepository:
 		return "the remote path must be a GitHub repository OWNER/REPO.git"
 	}

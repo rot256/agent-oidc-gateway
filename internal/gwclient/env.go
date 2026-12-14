@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	// EnvOrigin is the gateway HTTPS origin (https://host[:port]).
+	// EnvOrigin is Bastion HTTPS origin (https://host[:port]).
 	EnvOrigin = "GW_ORIGIN"
 	// EnvServerCert is the absolute path to the pinned server leaf cert PEM file.
 	EnvServerCert = "GW_SERVER_CERT"
@@ -35,9 +35,9 @@ const (
 	EnvClientTokenFile = "GW_CLIENT_TOKEN_FILE"
 	// EnvProxyCAFile optionally supplies a CA bundle for an outer HTTPS proxy.
 	EnvProxyCAFile = "GW_PROXY_CA_FILE"
-	// EnvSSHHost optionally selects the gateway SSH hostname when it differs from GW_ORIGIN.
+	// EnvSSHHost optionally selects Bastion SSH hostname when it differs from GW_ORIGIN.
 	EnvSSHHost = "GW_SSH_HOST"
-	// EnvKnownHostsFile optionally pins the gateway SSH host key file path.
+	// EnvKnownHostsFile optionally pins Bastion SSH host key file path.
 	EnvKnownHostsFile = "GW_KNOWN_HOSTS_FILE"
 	// EnvAllowMissing controls whether gw run can omit unavailable raw values.
 	EnvAllowMissing = "GW_ALLOW_MISSING"
@@ -45,7 +45,7 @@ const (
 	maxTokenFileBytes = 4 << 10
 )
 
-// EndpointConfig holds the validated per-invocation gateway endpoint settings
+// EndpointConfig holds the validated per-invocation Bastion endpoint settings
 // loaded exclusively from environment variables (never persisted, never flags).
 type EndpointConfig struct {
 	Origin      tlsutil.CanonicalOrigin
@@ -193,7 +193,7 @@ func LoadBootstrapToken(getenv GetenvFunc) (string, error) {
 	return token, nil
 }
 
-// scrubbedBootstrapEnv lists gateway credential variables removed from child
+// scrubbedBootstrapEnv lists Bastion credential variables removed from child
 // environments and shell exports. GATEWAY_MCP_TOKEN can still hold a v0.1.0
 // gwc_ token matching an active enrollment token_hash.
 var scrubbedBootstrapEnv = []string{
@@ -202,7 +202,7 @@ var scrubbedBootstrapEnv = []string{
 	"GATEWAY_MCP_TOKEN",
 }
 
-// StripBootstrapEnv returns a copy of environ with gateway credential variables
+// StripBootstrapEnv returns a copy of environ with Bastion credential variables
 // removed.
 func StripBootstrapEnv(environ []string) []string {
 	out := make([]string, 0, len(environ))

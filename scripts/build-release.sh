@@ -51,7 +51,7 @@ done
 
 [[ -n "$tag" ]] || usage
 
-# Validate with the gateway/gw buildinfo.Semver parser so any tag it rejects
+# Validate with the shared buildinfo.Semver parser so any tag it rejects
 # (including numeric prereleases with leading zeros such as v0.1.1-01) fails.
 CGO_ENABLED=0 GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" go run ./internal/buildinfo/cmd "$tag"
 
@@ -66,7 +66,7 @@ if [[ "$mode" == "checksums" ]]; then
   [[ -z "$arch" ]] || usage
   (
     cd "$out_dir"
-    gw_srv="agent-oidc-gateway_${tag}_linux"
+    gw_srv="bastion_${tag}_linux"
     gw_tgz="gw_${tag}_linux"
     sha256sum "${gw_srv}_amd64" "${gw_srv}_arm64" "${gw_tgz}_amd64.tar.gz" "${gw_tgz}_arm64.tar.gz" > SHA256SUMS
     sha256sum "${gw_tgz}_amd64.tar.gz" "${gw_tgz}_arm64.tar.gz" > "gw_${tag}_SHA256SUMS"
@@ -98,11 +98,11 @@ stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 
 ldflags="-s -w -X github.com/rot256/agent-oidc-gateway/internal/buildinfo.releaseVersion=${tag}"
-srv_bin="${out_dir}/agent-oidc-gateway_${tag}_linux_${arch}"
+srv_bin="${out_dir}/bastion_${tag}_linux_${arch}"
 cli_bin="${stage}/gw"
 cli_tgz="${out_dir}/gw_${tag}_linux_${arch}.tar.gz"
 
-CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "${ldflags}" -o "${srv_bin}" ./cmd/gateway
+CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "${ldflags}" -o "${srv_bin}" ./cmd/bastion
 CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "${ldflags}" -o "${cli_bin}" ./cmd/gw
 
 for bin in "${srv_bin}" "${cli_bin}"; do
@@ -128,7 +128,7 @@ if [[ "$(uname -s)" == "Linux" && "$(uname -m)" == "${host_uname_arch}" ]]; then
   fi
   got_srv="$("${srv_bin}" -version)"
   if [[ "${got_srv}" != "${tag}" ]]; then
-    echo "unexpected gateway -version output: got '${got_srv}', want '${tag}'" >&2
+    echo "unexpected bastion -version output: got '${got_srv}', want '${tag}'" >&2
     exit 1
   fi
 fi

@@ -1,4 +1,4 @@
-// Package errcode is the registry of error codes the gateway sends to agents
+// Package errcode is the registry of error codes Bastion sends to agents
 // in {"error":{"code":...}} bodies and in rejected-pair entries.
 //
 // A Code exists only as one of the values defined here: the type has no
@@ -12,7 +12,7 @@ import (
 	"fmt"
 )
 
-// Code is an error code the gateway sends to agents.
+// Code is an error code Bastion sends to agents.
 type Code struct{ name string }
 
 // String returns the code as it appears on the wire.
@@ -63,7 +63,7 @@ func define(name string) Code {
 	return c
 }
 
-// All returns the wire name of every code the gateway can send, in
+// All returns the wire name of every code Bastion can send, in
 // definition order.
 func All() []string {
 	out := make([]string, len(registry))

@@ -145,8 +145,8 @@ Under the usual policy the four GitHub read permissions (also defined as the
 
 ## `gw git`
 
-Use `gw git <args>` for the SSH relay and gateway signing. GitHub URLs
-(`https://github.com/...`, `git@github.com:...`) are routed through the gateway
+Use `gw git <args>` for the SSH relay and Bastion signing. GitHub URLs
+(`https://github.com/...`, `git@github.com:...`) are routed through Bastion
 for the invocation. With a `github:token` grant, see [Native GitHub
 tools](#native-github-tools) for Git over HTTPS. Other remotes use your own
 transport. With `GW_ORIGIN` and a bootstrap token set, `gw git` enrolls once
@@ -156,26 +156,26 @@ run locally. While routing is active,
 `git remote -v` shows `ssh://git@gw.invalid/`.
 
 Push refusals show per ref, for example
-`! [remote rejected] feat/x -> feat/x (gateway: access denied: missing github:contents:write OWNER/REPO@feat/x; run: gw add 'github:contents:write=OWNER/REPO@feat/x')`.
+`! [remote rejected] feat/x -> feat/x (Bastion: access denied: missing github:contents:write OWNER/REPO@feat/x; run: gw add 'github:contents:write=OWNER/REPO@feat/x')`.
 
 When policy would refuse that pair, the refusal says so and names your own
 branches instead (push there, or ask the human). Under the usual policy they
 are standing access, so no `gw add` is needed, for example
-`! [remote rejected] HEAD -> main (gateway: access denied: missing github:contents:write OWNER/REPO@main; gateway policy does not allow it: ask the human, or use github:contents:write OWNER/REPO@agent/<name>/* instead (standing access: no gw add needed))`.
+`! [remote rejected] HEAD -> main (Bastion: access denied: missing github:contents:write OWNER/REPO@main; Bastion policy does not allow it: ask the human, or use github:contents:write OWNER/REPO@agent/<name>/* instead (standing access: no gw add needed))`.
 
 Refs outside `refs/heads/` and `refs/tags/` are always refused. Deletes need
 `delete`; tags need a `@tag:` grant, moving a tag needs `update`. Force pushes
-and file-path rules are GitHub's (rulesets), not the gateway's.
+and file-path rules are GitHub's (rulesets), not Bastion's.
 
 When the grant ends during a fetch or push (a human revokes it, `gw rm`, or it
-expires) or your session ends, the gateway drops the connection and `gw git`
+expires) or your session ends, Bastion drops the connection and `gw git`
 prints `Connection to github.com closed by remote host.`. git's result
 depends on how far it got: dropped early it prints
 `fatal: Could not read from remote repository.` and exits 128; later it may
 exit 1 or even 0. Add the grant again with `gw add` and retry.
 
-Git LFS is not supported: the gateway relays git objects only. git-lfs's SSH
-commands are refused (`Git LFS is not supported through the gateway: git
+Git LFS is not supported: Bastion relays git objects only. git-lfs's SSH
+commands are refused (`Git LFS is not supported through Bastion: git
 fetch and push work, LFS objects do not`), so LFS downloads and uploads fail.
 To clone or fetch without LFS content, run
 `GIT_LFS_SKIP_SMUDGE=1 gw git clone ...`; LFS-tracked files stay pointer
@@ -183,7 +183,7 @@ files. Pushing new LFS objects is not possible; ask the human.
 
 ## `gw gh`
 
-Only the commands below go through the gateway. Give `-R OWNER/REPO` (or run
+Only the commands below go through Bastion. Give `-R OWNER/REPO` (or run
 inside a clone with a github.com remote) and the PR, issue or run number; for
 `gw gh project`, give `--owner <login>` and the project number. Anything else,
 including `--web`, `--jq` and `--template` (except on `project` commands),
@@ -234,9 +234,9 @@ Every routed command also takes `-R`/`--repo OWNER/REPO` (not `repo view`) and
 `run view --log`/`--log-failed` print the last 256 KiB. `pr merge` without
 `--match-head-commit` merges the head as it is right before the call.
 `gw gh` exits 3 for a host other than github.com, 4 when the workspace is not
-enrolled, 2 when canceled (interrupted, or stdin closed while it reads a body). A missing grant prints `gateway error (403 grant_missing)` with the
+enrolled, 2 when canceled (interrupted, or stdin closed while it reads a body). A missing grant prints `Bastion error (403 grant_missing)` with the
 `run: gw add ...` to fix it. A policy refusal prints
-`gateway error (403 permission_denied): request denied by gateway policy: <what to do>`,
+`Bastion error (403 permission_denied): request denied by Bastion policy: <what to do>`,
 for example `#7 is a pull request, not an issue. Use gw gh pr comment 7 (needs github:pull-requests:write=OWNER/REPO).`
 
 

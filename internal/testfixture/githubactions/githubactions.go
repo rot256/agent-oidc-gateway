@@ -19,7 +19,7 @@ const (
 
 // Re-run refusal messages. The 30-day message is the one gh users report
 // GitHub returning; the other two are assumed, not yet observed on real
-// GitHub. The gateway never shows or matches GitHub's message.
+// GitHub. Bastion never shows or matches GitHub's message.
 const (
 	RerunExpiredMessage     = "Unable to retry this workflow run because it was created over a month ago"
 	RerunLimitMessage       = "Unable to retry this workflow run because it has been retried the maximum number of times"

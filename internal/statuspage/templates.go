@@ -115,7 +115,7 @@ var auditAcronyms = map[string]string{
 	"ui": "UI", "ssh": "SSH", "github": "GitHub", "aws": "AWS",
 	"sts": "STS", "id": "ID", "api": "API", "tls": "TLS",
 	"ip": "IP", "ca": "CA", "oidc": "OIDC", "pr": "PR",
-	"ci": "CI", "spki": "SPKI", "hcloud": "Hetzner", "cloudflare": "Cloudflare",
+	"ci": "CI", "spki": "SPKI", "hcloud": "Hetzner", "cloudflare": "Cloudflare", "gateway": "Bastion",
 }
 
 func eventLabel(event string) string {
@@ -137,9 +137,9 @@ func eventLabel(event string) string {
 	case "session_revoke_denied":
 		return "Agent Access Revocation Denied"
 	case "all_revoked":
-		return "Gateway Access Revoked"
+		return "Bastion Access Revoked"
 	case "all_revoke_denied":
-		return "Gateway Access Revocation Denied"
+		return "Bastion Access Revocation Denied"
 	case "sub":
 		return "User"
 	case "session":
@@ -165,7 +165,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{.Title}} · Gateway</title>
+  <title>{{.Title}} · Bastion</title>
   <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -177,9 +177,9 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{- define "csrf" -}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
 {{- define "bar" -}}
 <header class="bar">
-  <div class="brand"><img src="/static/icon.svg" alt="" width="20" height="20">{{if .CanViewSessions}}<a href="/">Gateway</a>{{else}}Gateway{{end}}</div>
+  <div class="brand"><img src="/static/icon.svg" alt="" width="20" height="20">{{if .CanViewSessions}}<a href="/">Bastion</a>{{else}}Bastion{{end}}</div>
   {{if .Navigation}}
-  <nav aria-label="Gateway">
+  <nav aria-label="Bastion">
     <a href="/"{{if eq .Navigation "agents"}} aria-current="page"{{end}}>Agents</a>
     <a href="/secrets"{{if eq .Navigation "secrets"}} aria-current="page"{{end}}>Stored Secrets</a>
     <a href="/log"{{if eq .Navigation "log"}} aria-current="page"{{end}}>Log</a>
@@ -209,7 +209,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{- define "lifetime" -}}
 <span class="pill{{if .Class}} {{.Class}}{{end}}">{{.Label}}</span>
 {{- end -}}
-{{- define "rawSecretWarning" -}}When the agent redeems this grant, its process receives the secret value. It can be copied and used outside the gateway. Revoking access cannot recall copies. Rotate the secret to invalidate them.{{- end -}}
+{{- define "rawSecretWarning" -}}When the agent redeems this grant, its process receives the secret value. It can be copied and used outside Bastion. Revoking access cannot recall copies. Rotate the secret to invalidate them.{{- end -}}
 {{- define "approver" -}}{{if .AutoApproved}}Auto-Approved{{else}}Approved by {{if .ApproverName}}<bdi title="{{.Approver}}">{{.ApproverName}}</bdi>{{else}}<code><bdi>{{.Approver}}</bdi></code>{{end}}{{end}}{{- end -}}
 {{- define "grantRowMeta" -}}{{if .ShowApprover}}{{template "approver" .Grant}}{{if .Grant.LastUsedAt}} · {{end}}{{end}}{{if .Grant.LastUsedAt}}Last used {{.Grant.LastUsedAt}}{{end}}{{- end -}}
 {{- define "revokeButton" -}}
@@ -390,7 +390,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 const loginPageHTML = `
 {{template "head" .}}
 <main class="login card">
-  <h1>Gateway</h1>
+  <h1>Bastion</h1>
   <p class="muted">{{.Host}}{{if .Instance}} · {{.Instance}}{{end}}</p>
   <p>{{.Prompt}}</p>
   {{if .Error}}<p class="notice danger" role="alert">{{.Error}}</p>{{end}}

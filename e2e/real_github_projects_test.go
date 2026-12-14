@@ -23,7 +23,7 @@ import (
 )
 
 // TestRealGitHubProjectsE2E runs gw gh project, and --project on issue
-// edit, against real GitHub through an ephemeral gateway whose GitHub
+// edit, against real GitHub through an ephemeral Bastion whose GitHub
 // credential is the classic PAT GW_E2E_GITHUB_PAT of the canary account
 // (scopes repo, project, read:org, workflow): GitHub Projects need the
 // project scope, which the fine-grained GW_E2E_GITHUB_TOKEN of
@@ -69,7 +69,7 @@ func TestRealGitHubProjectsE2E(t *testing.T) {
 		t.Helper()
 		res := runGW(t, args...)
 		if res.code == nativeGHStubExit {
-			t.Fatalf("step %s: gw %v ran native gh instead of the gateway\nstderr:\n%s", step, args, res.err)
+			t.Fatalf("step %s: gw %v ran native gh instead of Bastion\nstderr:\n%s", step, args, res.err)
 		}
 		if res.code != 0 {
 			t.Fatalf("step %s: gw %v failed (exit %d)\nstdout:\n%s\nstderr:\n%s", step, args, res.code, res.out, res.err)
@@ -195,7 +195,7 @@ func TestRealGitHubProjectsE2E(t *testing.T) {
 	// Project edit with the description it always has.
 	mustGW("project-edit", "gh", "project", "edit", num, "--owner", owner, "--description", canaryProjectDescription)
 
-	// Without a grant on another project number the gateway refuses
+	// Without a grant on another project number Bastion refuses
 	// without asking GitHub.
 	res := runGW(t, "gh", "project", "view", strconv.Itoa(project.Number+1000000), "--owner", "octocat")
 	if res.code == 0 || !strings.Contains(res.err, "grant_missing") && !strings.Contains(res.err, "permission_denied") {
@@ -304,7 +304,7 @@ func ensureCanaryProject(ctx context.Context, client *http.Client, apiBaseURL, t
 	return p, nil
 }
 
-// startRealGitHubProjectsGateway starts an ephemeral gateway like
+// startRealGitHubProjectsGateway starts an ephemeral Bastion like
 // TestRealGitHubE2E's, with token as its GitHub credential and extraRules
 // approval-free, enrolls an agent and returns how to run gw.
 func startRealGitHubProjectsGateway(t *testing.T, envCfg realGitHubEnvConfig, token string, extraRules []string) (func(*testing.T, ...string) commandResult, func()) {
@@ -346,11 +346,11 @@ func startRealGitHubProjectsGateway(t *testing.T, envCfg realGitHubEnvConfig, to
 		clientToken: enrolled.Token, ca: ca, extraRules: extraRules,
 	})
 	if _, err := config.ParseStrict([]byte(plainYAML)); err != nil {
-		t.Fatalf("step setup: ParseStrict gateway config: %v", err)
+		t.Fatalf("step setup: ParseStrict Bastion config: %v", err)
 	}
 	ageIdent := agekey.NewX25519(t)
 	ageKeyPath := filepath.Join(root, "identity.age")
-	cfgPath := filepath.Join(root, "gateway.sops.yaml")
+	cfgPath := filepath.Join(root, "bastion.sops.yaml")
 	enrolled.WritePrivateFile(t, ageKeyPath, []byte(ageIdent.String()+"\n"))
 	recipient := ageIdent.Recipient().String()
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plainYAML), []string{recipient}, nil))
@@ -385,9 +385,9 @@ func startRealGitHubProjectsGateway(t *testing.T, envCfg realGitHubEnvConfig, to
 		}
 		proc.stop()
 		if logOutput := proc.logs.String(); logLeaksSecret(logOutput, secrets) {
-			t.Error("gateway log withheld: it contains a secret")
+			t.Error("Bastion log withheld: it contains a secret")
 		} else {
-			t.Logf("gateway log:\n%s", logOutput)
+			t.Logf("Bastion log:\n%s", logOutput)
 		}
 	}
 	return run, cleanup

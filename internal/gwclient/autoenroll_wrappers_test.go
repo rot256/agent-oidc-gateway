@@ -21,7 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// wrapperEnv is the test gateway environment plus extra variables, for a
+// wrapperEnv is the test Bastion environment plus extra variables, for a
 // working directory without GW_DIR. Searches stay below the test guard's
 // empty sentinel workspace so it does not count as a workspace in a fixture.
 func (g *testGateway) wrapperEnv(tokenOK bool, extra map[string]string) GetenvFunc {
@@ -105,7 +105,7 @@ func TestPrepareGitExecEnrollsBeforeGit(t *testing.T) {
 
 	// Token, no enrollment: gw enrolls before git runs, and git never sees the token.
 	plan, notices := git(true)
-	if !strings.HasPrefix(notices, "gw: enrolled with the gateway as ") {
+	if !strings.HasPrefix(notices, "gw: enrolled with Bastion as ") {
 		t.Fatalf("PrepareGitExec notices = %q, want the enrollment notice", notices)
 	}
 	for _, kv := range plan.Env {
@@ -115,7 +115,7 @@ func TestPrepareGitExecEnrollsBeforeGit(t *testing.T) {
 	}
 	first := currentGen(t, work, gw)
 
-	// A usable identity costs no gateway request.
+	// A usable identity costs no Bastion request.
 	hits := gw.requestHits.Load()
 	if _, notices := git(true); notices != "" || gw.requestHits.Load() != hits || currentGen(t, work, gw) != first {
 		t.Fatalf("PrepareGitExec over a usable identity: notices %q, %d requests", notices, gw.requestHits.Load()-hits)
@@ -123,11 +123,11 @@ func TestPrepareGitExecEnrollsBeforeGit(t *testing.T) {
 
 	// An expired certificate is replaced before git runs.
 	gw.Advance(8 * 24 * time.Hour)
-	if _, notices := git(true); !strings.HasPrefix(notices, "gw: the gateway no longer accepts ") || currentGen(t, work, gw) == first {
+	if _, notices := git(true); !strings.HasPrefix(notices, "gw: Bastion no longer accepts ") || currentGen(t, work, gw) == first {
 		t.Fatalf("PrepareGitExec over an expired identity: notices %q", notices)
 	}
 
-	// An expired identity in a parent directory warns and continues with 0 gateway requests.
+	// An expired identity in a parent directory warns and continues with 0 Bastion requests.
 	child := filepath.Join(work, "sub")
 	if err := os.Mkdir(child, 0o700); err != nil {
 		t.Fatal(err)
@@ -142,7 +142,7 @@ func TestPrepareGitExecEnrollsBeforeGit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareGitExec over expired parent .gw: %v", err)
 	}
-	if !strings.HasPrefix(childNotices.String(), "gw: warning: could not enroll with the gateway (") || !strings.Contains(childNotices.String(), "gw init --replace") {
+	if !strings.HasPrefix(childNotices.String(), "gw: warning: could not enroll with Bastion (") || !strings.Contains(childNotices.String(), "gw init --replace") {
 		t.Fatalf("PrepareGitExec over expired parent .gw notices = %q, want --replace warning", childNotices.String())
 	}
 	if gw.requestHits.Load() != hits {
@@ -154,7 +154,7 @@ func TestPrepareGitExecEnrollsBeforeGit(t *testing.T) {
 		}
 	}
 
-	// Unreachable gateway: warns, still returns a usable plan with tokens
+	// Unreachable Bastion: warns, still returns a usable plan with tokens
 	// stripped, and leaves no empty .gw behind.
 	gw.server.Close()
 	fresh := t.TempDir()
@@ -164,9 +164,9 @@ func TestPrepareGitExecEnrollsBeforeGit(t *testing.T) {
 		Now: gw.Now, GitBin: "/usr/bin/git", Notices: &failNotices,
 	})
 	if err != nil {
-		t.Fatalf("PrepareGitExec with unreachable gateway: %v", err)
+		t.Fatalf("PrepareGitExec with unreachable Bastion: %v", err)
 	}
-	if !strings.HasPrefix(failNotices.String(), "gw: warning: could not enroll with the gateway (") {
+	if !strings.HasPrefix(failNotices.String(), "gw: warning: could not enroll with Bastion (") {
 		t.Fatalf("PrepareGitExec unreachable notices = %q, want warning", failNotices.String())
 	}
 	if len(plan.Args) != 1 || plan.Args[0] != "status" {
@@ -188,7 +188,7 @@ func TestFailedInitLeavesNoEmptyStateDir(t *testing.T) {
 
 	work := t.TempDir()
 	if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now}); err == nil {
-		t.Fatal("Init with closed gateway succeeded")
+		t.Fatal("Init with closed Bastion succeeded")
 	}
 	if _, err := os.Lstat(filepath.Join(work, ".gw")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("failed Init left .gw behind: %v", err)
@@ -196,7 +196,7 @@ func TestFailedInitLeavesNoEmptyStateDir(t *testing.T) {
 
 	gwDir := filepath.Join(t.TempDir(), "state")
 	if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.env(gwDir), Now: gw.Now}); err == nil {
-		t.Fatal("Init with closed gateway (GW_DIR) succeeded")
+		t.Fatal("Init with closed Bastion (GW_DIR) succeeded")
 	}
 	if _, err := os.Lstat(gwDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("failed Init left newly created GW_DIR behind: %v", err)
@@ -209,7 +209,7 @@ func TestFailedInitLeavesNoEmptyStateDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.env(preCreated), Now: gw.Now}); err == nil {
-		t.Fatal("Init with closed gateway (pre-created GW_DIR) succeeded")
+		t.Fatal("Init with closed Bastion (pre-created GW_DIR) succeeded")
 	}
 	if _, err := os.Lstat(preCreated); err != nil {
 		t.Fatalf("failed Init removed pre-created GW_DIR: %v", err)
@@ -320,7 +320,7 @@ func TestPrepareAWSExecWithoutTargetEnrollsAndReplaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareAWSExec (unenrolled, no target): %v", err)
 	}
-	if !strings.HasPrefix(notices.String(), "gw: enrolled with the gateway as ") {
+	if !strings.HasPrefix(notices.String(), "gw: enrolled with Bastion as ") {
 		t.Fatalf("notices = %q, want enrollment notice", notices.String())
 	}
 	firstGen := currentGen(t, work, gw)
@@ -331,7 +331,7 @@ func TestPrepareAWSExecWithoutTargetEnrollsAndReplaces(t *testing.T) {
 		t.Fatalf("AWS config %s: %v", wiring.configPath, err)
 	}
 
-	// Usable identity costs no gateway request.
+	// Usable identity costs no Bastion request.
 	hits := gw.requestHits.Load()
 	notices.Reset()
 	wiring, err = PrepareAWSExec(t.Context(), SessionOptions{
@@ -355,7 +355,7 @@ func TestPrepareAWSExecWithoutTargetEnrollsAndReplaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareAWSExec (expired, no target): %v", err)
 	}
-	if !strings.HasPrefix(notices.String(), "gw: the gateway no longer accepts ") {
+	if !strings.HasPrefix(notices.String(), "gw: Bastion no longer accepts ") {
 		t.Fatalf("expired notices = %q, want replacement notice", notices.String())
 	}
 	secondGen := currentGen(t, work, gw)
@@ -368,7 +368,7 @@ func TestPrepareAWSExecWithoutTargetEnrollsAndReplaces(t *testing.T) {
 		t.Fatalf("ReadAWSCredentialProcess with replaced generation: %v", err)
 	}
 
-	// Unreachable gateway: without GW_AWS_TARGET, warns and returns offline
+	// Unreachable Bastion: without GW_AWS_TARGET, warns and returns offline
 	// wiring (keeping aws --version working) and leaves no .gw behind.
 	gw.server.Close()
 	fresh := t.TempDir()
@@ -379,7 +379,7 @@ func TestPrepareAWSExecWithoutTargetEnrollsAndReplaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareAWSExec unreachable without target: %v", err)
 	}
-	if !strings.HasPrefix(notices.String(), "gw: warning: could not enroll with the gateway (") {
+	if !strings.HasPrefix(notices.String(), "gw: warning: could not enroll with Bastion (") {
 		t.Fatalf("unreachable notices = %q, want warning", notices.String())
 	}
 	if wiring.configPath != "/dev/null" {
@@ -389,7 +389,7 @@ func TestPrepareAWSExecWithoutTargetEnrollsAndReplaces(t *testing.T) {
 		t.Fatalf("failed PrepareAWSExec left .gw behind: %v", err)
 	}
 
-	// With GW_AWS_TARGET set, unreachable gateway fails instead of warning.
+	// With GW_AWS_TARGET set, unreachable Bastion fails instead of warning.
 	notices.Reset()
 	if _, err := PrepareAWSExec(t.Context(), SessionOptions{
 		Cwd: fresh, Getenv: gw.wrapperEnv(true, map[string]string{EnvAWSTarget: "qa"}), Now: gw.Now, Notices: &notices,
@@ -414,7 +414,7 @@ func TestPrepareRunWithoutAWSTargetEnrollsAndReplaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareRun aws (unenrolled): %v", err)
 	}
-	if !strings.HasPrefix(notices.String(), "gw: enrolled with the gateway as ") {
+	if !strings.HasPrefix(notices.String(), "gw: enrolled with Bastion as ") {
 		t.Fatalf("PrepareRun aws notices = %q, want enrollment notice", notices.String())
 	}
 	firstGen := currentGen(t, work, gw)
@@ -422,7 +422,7 @@ func TestPrepareRunWithoutAWSTargetEnrollsAndReplaces(t *testing.T) {
 		t.Fatalf("PrepareRun aws AWS_CONFIG_FILE = %q, want generation %s", cfg, firstGen)
 	}
 
-	// Usable identity costs 0 gateway requests for both aws and generic programs.
+	// Usable identity costs 0 Bastion requests for both aws and generic programs.
 	hits := gw.requestHits.Load()
 	notices.Reset()
 	if _, err := PrepareRun(t.Context(), SessionOptions{
@@ -444,7 +444,7 @@ func TestPrepareRunWithoutAWSTargetEnrollsAndReplaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareRun terraform (expired): %v", err)
 	}
-	if !strings.HasPrefix(notices.String(), "gw: the gateway no longer accepts ") {
+	if !strings.HasPrefix(notices.String(), "gw: Bastion no longer accepts ") {
 		t.Fatalf("PrepareRun terraform expired notices = %q, want replacement notice", notices.String())
 	}
 	secondGen := currentGen(t, work, gw)
@@ -464,7 +464,7 @@ func TestPrepareRunWithoutAWSTargetEnrollsAndReplaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareRun aws (expired): %v", err)
 	}
-	if !strings.HasPrefix(notices.String(), "gw: the gateway no longer accepts ") {
+	if !strings.HasPrefix(notices.String(), "gw: Bastion no longer accepts ") {
 		t.Fatalf("PrepareRun aws expired notices = %q, want replacement notice", notices.String())
 	}
 	thirdGen := currentGen(t, work, gw)
@@ -499,7 +499,7 @@ func TestPrepareRunWithoutAWSTargetEnrollsAndReplaces(t *testing.T) {
 		t.Fatalf("PrepareRun hcloud in empty .gw: err=%v notices=%q", err, notices.String())
 	}
 
-	// Unreachable gateway: gw run aws --version warns and continues cleanly,
+	// Unreachable Bastion: gw run aws --version warns and continues cleanly,
 	// leaving no .gw behind; gw run terraform over expired identity warns and
 	// continues; gw run hcloud server list over expired identity fails cleanly
 	// without printing a stray warning.
@@ -508,7 +508,7 @@ func TestPrepareRunWithoutAWSTargetEnrollsAndReplaces(t *testing.T) {
 	env, err = PrepareRun(t.Context(), SessionOptions{
 		Cwd: bare, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices,
 	}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
-	if err != nil || !strings.HasPrefix(notices.String(), "gw: warning: could not enroll with the gateway (") || awsConfig(env) != "/dev/null" {
+	if err != nil || !strings.HasPrefix(notices.String(), "gw: warning: could not enroll with Bastion (") || awsConfig(env) != "/dev/null" {
 		t.Fatalf("PrepareRun aws --version unreachable: err=%v notices=%q cfg=%q", err, notices.String(), awsConfig(env))
 	}
 	if _, err := os.Lstat(filepath.Join(bare, ".gw")); !errors.Is(err, os.ErrNotExist) {
@@ -520,7 +520,7 @@ func TestPrepareRunWithoutAWSTargetEnrollsAndReplaces(t *testing.T) {
 	if _, err := PrepareRun(t.Context(), SessionOptions{
 		Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices,
 	}, "/usr/bin/terraform", []string{"terraform", "plan"}, []string{"PATH=/usr/bin:/bin"}); err != nil ||
-		!strings.HasPrefix(notices.String(), "gw: warning: could not enroll with the gateway (") {
+		!strings.HasPrefix(notices.String(), "gw: warning: could not enroll with Bastion (") {
 		t.Fatalf("PrepareRun terraform expired unreachable: err=%v notices=%q", err, notices.String())
 	}
 
@@ -542,7 +542,7 @@ func TestPrepareAWSExecWithTargetEnrolls(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareAWSExec: %v", err)
 	}
-	if !strings.HasPrefix(notices.String(), "gw: enrolled with the gateway as ") {
+	if !strings.HasPrefix(notices.String(), "gw: enrolled with Bastion as ") {
 		t.Fatalf("notices = %q, want the enrollment notice", notices.String())
 	}
 	if wiring.configPath == "/dev/null" {
@@ -634,7 +634,7 @@ func TestHCloudEnrollsWhenItNeedsTheGateway(t *testing.T) {
 	gw.Advance(8 * 24 * time.Hour)
 	var notices bytes.Buffer
 	_, err := PrepareHCloud(t.Context(), SessionOptions{Cwd: work, Getenv: gw.wrapperEnv(true, ca), Now: gw.Now, Notices: &notices})
-	if errors.Is(err, ErrCertificateExpired) || !strings.HasPrefix(notices.String(), "gw: the gateway no longer accepts ") {
+	if errors.Is(err, ErrCertificateExpired) || !strings.HasPrefix(notices.String(), "gw: Bastion no longer accepts ") {
 		t.Fatalf("PrepareHCloud over an expired identity = %v, notices %q", err, notices.String())
 	}
 
@@ -651,12 +651,12 @@ func TestCloudflareEnrollsWhenItNeedsTheGateway(t *testing.T) {
 	ca := map[string]string{EnvServiceCAFile: "system"}
 	var notices bytes.Buffer
 
-	// cf with GW_CLOUDFLARE_GRANT targets the gateway: it enrolls.
+	// cf with GW_CLOUDFLARE_GRANT targets Bastion: it enrolls.
 	cfWork := t.TempDir()
 	_, err := PrepareCloudflare(t.Context(), SessionOptions{
 		Cwd: cfWork, Getenv: gw.wrapperEnv(true, map[string]string{EnvServiceCAFile: "system", EnvCloudflareGrant: "dns@example.com"}), Now: gw.Now, Notices: &notices,
 	})
-	if errors.Is(err, ErrCloudflareOffline) || !strings.HasPrefix(notices.String(), "gw: enrolled with the gateway as ") {
+	if errors.Is(err, ErrCloudflareOffline) || !strings.HasPrefix(notices.String(), "gw: enrolled with Bastion as ") {
 		t.Fatalf("PrepareCloudflare with GW_CLOUDFLARE_GRANT = %v, notices %q", err, notices.String())
 	}
 
@@ -664,7 +664,7 @@ func TestCloudflareEnrollsWhenItNeedsTheGateway(t *testing.T) {
 	gw.Advance(8 * 24 * time.Hour)
 	notices.Reset()
 	_, err = PrepareCloudflare(t.Context(), SessionOptions{Cwd: cfWork, Getenv: gw.wrapperEnv(true, ca), Now: gw.Now, Notices: &notices})
-	if errors.Is(err, ErrCertificateExpired) || errors.Is(err, ErrCloudflareOffline) || !strings.HasPrefix(notices.String(), "gw: the gateway no longer accepts ") {
+	if errors.Is(err, ErrCertificateExpired) || errors.Is(err, ErrCloudflareOffline) || !strings.HasPrefix(notices.String(), "gw: Bastion no longer accepts ") {
 		t.Fatalf("PrepareCloudflare over an expired identity = %v, notices %q", err, notices.String())
 	}
 }
@@ -1038,7 +1038,7 @@ func TestConcurrentFailedEnrollmentStillRunsOfflineRunCommands(t *testing.T) {
 		if gotB.err != nil {
 			t.Fatalf("PrepareRun aws --version failed under concurrent enrollment failure: %v (notices=%q)", gotB.err, gotB.notices)
 		}
-		if !strings.HasPrefix(gotB.notices, "gw: warning: could not enroll with the gateway (") {
+		if !strings.HasPrefix(gotB.notices, "gw: warning: could not enroll with Bastion (") {
 			t.Fatalf("PrepareRun aws --version notices = %q, want warning", gotB.notices)
 		}
 		if cfg := awsConfig(gotB.env); cfg != "/dev/null" {
@@ -1180,7 +1180,7 @@ func TestConcurrentFailedEnrollmentStillRunsOfflineRunCommands(t *testing.T) {
 		if gotB.err != nil {
 			t.Fatalf("PrepareRun terraform plan failed under concurrent enrollment failure: %v (notices=%q)", gotB.err, gotB.notices)
 		}
-		if strings.Count(gotB.notices, "gw: warning: could not enroll with the gateway (") != 1 {
+		if strings.Count(gotB.notices, "gw: warning: could not enroll with Bastion (") != 1 {
 			t.Fatalf("PrepareRun terraform plan notices = %q, want exactly one warning", gotB.notices)
 		}
 		if cfg := awsConfig(gotB.env); cfg != "/dev/null" {
@@ -1245,7 +1245,7 @@ func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 				}
 				_ = s.Close()
 			}
-			if !strings.HasPrefix(notices.String(), "gw: enrolled with the gateway as ") {
+			if !strings.HasPrefix(notices.String(), "gw: enrolled with Bastion as ") {
 				t.Fatalf("empty_gw_dir/%s notices = %q, want enrollment notice", caller, notices.String())
 			}
 			if gw.enrollHits.Load() != 1 {
@@ -1291,7 +1291,7 @@ func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 			}
 		}
 		if gw.requestHits.Load() != 0 {
-			t.Fatalf("partial GW_DIR made %d gateway requests, want 0", gw.requestHits.Load())
+			t.Fatalf("partial GW_DIR made %d Bastion requests, want 0", gw.requestHits.Load())
 		}
 	})
 
@@ -1327,7 +1327,7 @@ func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 			if err != nil || w.configPath == "/dev/null" {
 				t.Fatalf("PrepareAWSExec (%s): err=%v cfg=%q notices=%q", kind, err, w.configPath, notices.String())
 			}
-			if !strings.HasPrefix(notices.String(), "gw: enrolled with the gateway as ") {
+			if !strings.HasPrefix(notices.String(), "gw: enrolled with Bastion as ") {
 				t.Fatalf("PrepareAWSExec (%s) notices = %q, want enrollment notice", kind, notices.String())
 			}
 			if gen := currentGen(t, sub, gw); gen == gpRes.Generation {
@@ -1365,7 +1365,7 @@ func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 			t.Fatalf("OpenGatewaySession on unrecognized GW_DIR = %v, want ErrPathRejected", err)
 		}
 		if gw.requestHits.Load() != 0 {
-			t.Fatalf("unrecognized GW_DIR made %d gateway requests", gw.requestHits.Load())
+			t.Fatalf("unrecognized GW_DIR made %d Bastion requests", gw.requestHits.Load())
 		}
 		if data, err := os.ReadFile(filepath.Join(badDir, "keep.txt")); err != nil || string(data) != "keep" {
 			t.Fatalf("keep.txt altered: %q %v", data, err)
@@ -1391,13 +1391,13 @@ func TestCeilingAtWorkingDirDoesNotEnrollOrLoseIdentity(t *testing.T) {
 	}
 
 	// Targetless aws --version and gw run aws --version warn and stay offline
-	// with zero gateway requests and never announce an enrollment.
+	// with zero Bastion requests and never announce an enrollment.
 	var notices bytes.Buffer
 	w, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: work, Getenv: env, Now: gw.Now, Notices: &notices})
 	if err != nil || w.configPath != "/dev/null" {
 		t.Fatalf("PrepareAWSExec at ceiling: err=%v cfg=%q", err, w.configPath)
 	}
-	if strings.Contains(notices.String(), "gw: enrolled") || !strings.HasPrefix(notices.String(), "gw: warning: could not enroll with the gateway (") {
+	if strings.Contains(notices.String(), "gw: enrolled") || !strings.HasPrefix(notices.String(), "gw: warning: could not enroll with Bastion (") {
 		t.Fatalf("PrepareAWSExec at ceiling notices = %q, want warning without enrollment", notices.String())
 	}
 
@@ -1407,11 +1407,11 @@ func TestCeilingAtWorkingDirDoesNotEnrollOrLoseIdentity(t *testing.T) {
 	if err != nil || awsConfig(outEnv) != "/dev/null" {
 		t.Fatalf("PrepareRun aws at ceiling: err=%v cfg=%q", err, awsConfig(outEnv))
 	}
-	if strings.Contains(notices.String(), "gw: enrolled") || !strings.HasPrefix(notices.String(), "gw: warning: could not enroll with the gateway (") {
+	if strings.Contains(notices.String(), "gw: enrolled") || !strings.HasPrefix(notices.String(), "gw: warning: could not enroll with Bastion (") {
 		t.Fatalf("PrepareRun aws at ceiling notices = %q, want warning without enrollment", notices.String())
 	}
 
-	// Targeted AWS fails closed with zero gateway requests.
+	// Targeted AWS fails closed with zero Bastion requests.
 	targetEnv := gw.wrapperEnv(true, map[string]string{EnvCeilingDirs: work, EnvAWSTarget: "qa"})
 	if _, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: work, Getenv: targetEnv, Now: gw.Now}); !errors.Is(err, ErrPathRejected) {
 		t.Fatalf("PrepareAWSExec with target at ceiling = %v, want ErrPathRejected", err)
@@ -1429,7 +1429,7 @@ func TestInitBelowFormatOnlyParentDotGWRefusesReadOnly(t *testing.T) {
 
 	// A 0700 parent/.gw with only a format marker (no current) is an incomplete
 	// workspace: refuse read-only with recovery advice without contacting the
-	// gateway or modifying parent/.gw.
+	// Bastion or modifying parent/.gw.
 	parent := t.TempDir()
 	parentGW := filepath.Join(parent, ".gw")
 	if err := os.Mkdir(parentGW, 0o700); err != nil {
@@ -1455,14 +1455,14 @@ func TestInitBelowFormatOnlyParentDotGWRefusesReadOnly(t *testing.T) {
 		t.Fatalf("Init modified format-only parent .gw: entries=%v err=%v", entries, err)
 	}
 	if gw.requestHits.Load() != 0 {
-		t.Fatalf("format-only parent made %d gateway requests, want 0", gw.requestHits.Load())
+		t.Fatalf("format-only parent made %d Bastion requests, want 0", gw.requestHits.Load())
 	}
 	if _, statErr := os.Lstat(filepath.Join(sub, ".gw")); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("format-only parent created sub/.gw: %v", statErr)
 	}
 
 	// Damaged parent/.gw with format + current (no lock) may hold an identity:
-	// must refuse without contacting the gateway or creating sub/.gw.
+	// must refuse without contacting Bastion or creating sub/.gw.
 	damagedParent := t.TempDir()
 	damagedGW := filepath.Join(damagedParent, ".gw")
 	if err := os.Mkdir(damagedGW, 0o700); err != nil {
@@ -1533,7 +1533,7 @@ func TestConcurrentFirstUsePreExecMakesOnlyOneGatewayRequest(t *testing.T) {
 						cfgs[idx] = awsConfig(outEnv)
 						errs[idx] = err
 					}
-					if strings.HasPrefix(notices.String(), "gw: enrolled with the gateway as ") {
+					if strings.HasPrefix(notices.String(), "gw: enrolled with Bastion as ") {
 						noticeCount.Add(1)
 					} else if notices.Len() != 0 {
 						t.Errorf("caller %d unexpected notice: %q", idx, notices.String())
@@ -1561,10 +1561,10 @@ func TestConcurrentFirstUsePreExecMakesOnlyOneGatewayRequest(t *testing.T) {
 				t.Fatalf("capabilities probes = %d, want 0", gw.capsHits.Load())
 			}
 			if gw.requestHits.Load() != 1 {
-				t.Fatalf("total gateway requests = %d, want 1", gw.requestHits.Load())
+				t.Fatalf("total Bastion requests = %d, want 1", gw.requestHits.Load())
 			}
 
-			// Explicit Init still runs the authoritative gateway capabilities check.
+			// Explicit Init still runs the authoritative Bastion capabilities check.
 			if res, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: env, Now: gw.Now}); err != nil || res.Outcome != InitKept {
 				t.Fatalf("explicit Init after concurrent first use: res=%+v err=%v", res, err)
 			}
@@ -1695,7 +1695,7 @@ func TestPrepareRunPreCreatedDirFailedEnrollMakesOnePost(t *testing.T) {
 				if got := gw.enrollHits.Load(); got != 1 {
 					t.Fatalf("enroll POSTs = %d, want 1", got)
 				}
-				if count := strings.Count(notices.String(), "gw: warning: could not enroll with the gateway ("); count != 1 {
+				if count := strings.Count(notices.String(), "gw: warning: could not enroll with Bastion ("); count != 1 {
 					t.Fatalf("warnings = %d (%q), want 1", count, notices.String())
 				}
 			})
@@ -1864,7 +1864,7 @@ func TestParentDirLockSerializesConcurrentCallersAndRefusesLockFailure(t *testin
 			t.Fatalf("generations: A=%q B=%q, want same non-empty generation", gotA.wiring.generation, gotB.wiring.generation)
 		}
 		if gw.enrollHits.Load() != 1 || gw.requestHits.Load() != 1 {
-			t.Fatalf("gateway hits: enroll=%d total=%d, want 1 and 1 (zero probes)", gw.enrollHits.Load(), gw.requestHits.Load())
+			t.Fatalf("Bastion hits: enroll=%d total=%d, want 1 and 1 (zero probes)", gw.enrollHits.Load(), gw.requestHits.Load())
 		}
 	})
 
@@ -2221,7 +2221,7 @@ func TestWrapperCleanupWarningsAndLeftoverStageDiagnostics(t *testing.T) {
 			gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
 				if hit == 1 {
 					// Create destination during POST so publish fails with
-					// EEXIST and invokes cleanupStage after gateway accepts.
+					// EEXIST and invokes cleanupStage after Bastion accepts.
 					_ = os.Mkdir(filepath.Join(work, DefaultStateDirName), 0o700)
 				}
 			})
@@ -2607,7 +2607,7 @@ func TestKeptIdentityDetectsMovedProject(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Rename the project in the gateway's TLS callback during the next
+		// Rename the project in Bastion's TLS callback during the next
 		// init's capabilities probe (same scenario as Astra's review).
 		var renamed atomic.Bool
 		gw.mu.Lock()
@@ -2658,7 +2658,7 @@ func TestKeptIdentityDetectsMovedProject(t *testing.T) {
 			t.Fatalf("keepLocalUsable Init = (%+v, %v), want InitKept %q", kept, err, first.Generation)
 		}
 		if gw.requestHits.Load() != hitsBefore {
-			t.Fatalf("keepLocalUsable made %d gateway requests, want 0", gw.requestHits.Load()-hitsBefore)
+			t.Fatalf("keepLocalUsable made %d Bastion requests, want 0", gw.requestHits.Load()-hitsBefore)
 		}
 	})
 }
@@ -3039,7 +3039,7 @@ func TestAWSPostPublishSyncWarningOmitsEnrollmentFailedPrefix(t *testing.T) {
 	if !strings.Contains(got, "durability uncertain") || !strings.Contains(got, "published") {
 		t.Fatalf("notices = %q, want durability uncertain warning", got)
 	}
-	if strings.Contains(got, "could not enroll with the gateway") {
+	if strings.Contains(got, "could not enroll with Bastion") {
 		t.Fatalf("notices = %q, must not include generic 'could not enroll' prefix", got)
 	}
 }
@@ -3566,7 +3566,7 @@ func TestAWSPostPublishMoveWarningOmitsEnrollmentFailedPrefix(t *testing.T) {
 	if !strings.Contains(got, "workspace was published") {
 		t.Fatalf("notices = %q, want specific post-publish warning", got)
 	}
-	if strings.Contains(got, "could not enroll with the gateway") {
+	if strings.Contains(got, "could not enroll with Bastion") {
 		t.Fatalf("notices = %q, must not include generic 'could not enroll' prefix", got)
 	}
 }
@@ -3706,7 +3706,7 @@ func TestPostPublishCurrentDirSyncFailureRetainsTarget(t *testing.T) {
 			t.Fatalf("InitResult = %+v, want populated published identity", res)
 		}
 		msg := FormatClientError(err)
-		if !strings.Contains(msg, "gateway accepted") || !strings.Contains(msg, "published") || !strings.Contains(msg, "durability uncertain") {
+		if !strings.Contains(msg, "Bastion accepted") || !strings.Contains(msg, "published") || !strings.Contains(msg, "durability uncertain") {
 			t.Fatalf("FormatClientError = %q, want published durability-uncertain message", msg)
 		}
 
@@ -3982,7 +3982,7 @@ func TestPreCreatedAndReplacementUnchangedBeforeGatewayAccepts(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(unusedDir, "note")); err != nil {
 			close(release)
-			t.Fatalf("unused generation was pruned before gateway accepted: %v", err)
+			t.Fatalf("unused generation was pruned before Bastion accepted: %v", err)
 		}
 		close(release)
 		if err := <-errCh; err == nil {
@@ -4396,7 +4396,7 @@ func TestLocalCommitErrorAcrossInitStatusAWSRunAndGit(t *testing.T) {
 
 	assertCommitDiagnostic := func(t *testing.T, label, msg, wsPath string, wantOp string) {
 		t.Helper()
-		for _, want := range []string{"gateway accepted", wantOp, wsPath, "nothing was published"} {
+		for _, want := range []string{"Bastion accepted", wantOp, wsPath, "nothing was published"} {
 			if !strings.Contains(msg, want) {
 				t.Fatalf("%s message = %q, want substring %q", label, msg, want)
 			}
@@ -4404,7 +4404,7 @@ func TestLocalCommitErrorAcrossInitStatusAWSRunAndGit(t *testing.T) {
 		if strings.Contains(msg, "local system operation failed") {
 			t.Fatalf("%s message = %q, must not fall back to generic OS error", label, msg)
 		}
-		if strings.Contains(msg, "could not enroll with the gateway") {
+		if strings.Contains(msg, "could not enroll with Bastion") {
 			t.Fatalf("%s message = %q, must not use generic 'could not enroll' prefix", label, msg)
 		}
 	}
@@ -5097,7 +5097,7 @@ func TestReplacementPrunesAbandonedCurrentTempFiles(t *testing.T) {
 	}
 	gw.Advance(8 * 24 * time.Hour)
 
-	// 401 rejection must NOT touch the abandoned temp file before gateway acceptance.
+	// 401 rejection must NOT touch the abandoned temp file before Bastion acceptance.
 	if _, err := Init(t.Context(), InitOptions{
 		Cwd:    work,
 		Getenv: gw.wrapperEnv(true, map[string]string{EnvClientToken: badToken}),
@@ -5106,7 +5106,7 @@ func TestReplacementPrunesAbandonedCurrentTempFiles(t *testing.T) {
 		t.Fatal("Init with bad token succeeded unexpectedly")
 	}
 	if _, err := os.Lstat(abandonedTemp); err != nil {
-		t.Fatalf("abandoned temp file removed before gateway accepted: %v", err)
+		t.Fatalf("abandoned temp file removed before Bastion accepted: %v", err)
 	}
 
 	// Accepted replacement cleans up the validated 0-byte `.tmp.current.<16hex>` file under lock.

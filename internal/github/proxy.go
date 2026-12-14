@@ -50,7 +50,7 @@ func proxyRefusal(w http.ResponseWriter, status int, code errcode.Code, message 
 
 func proxyGrantRefusal(w http.ResponseWriter, err error) int {
 	if errors.Is(err, credservice.ErrLocked) {
-		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.Locked, "The gateway is locked.")
+		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.Locked, "Bastion is locked.")
 	}
 	w.Header().Set(wire.TokenGrantMissingHeader, "1")
 	return proxyRefusal(w, http.StatusForbidden, errcode.GrantMissing, wire.TokenGrantMissingMessage+" "+wire.TokenGrantAdvice)
@@ -139,7 +139,7 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity cr
 	_ = controller.SetWriteDeadline(time.Time{})
 	if r.ProtoMajor == 1 && r.ContentLength != 0 {
 		if err := controller.EnableFullDuplex(); err != nil {
-			return proxyRefusal(w, http.StatusInternalServerError, errcode.InternalError, "The gateway could not open the request stream.")
+			return proxyRefusal(w, http.StatusInternalServerError, errcode.InternalError, "Bastion could not open the request stream.")
 		}
 	}
 	base := "https://" + host
@@ -297,7 +297,7 @@ func (s *Service) proxyRoundTrip(request *http.Request, host string) (*http.Resp
 		if !inStorage && (wire.AllowedHost(next.Hostname()) || (host == wire.GitHost && !storage)) {
 			// Git follows repository redirects through its proxy. The
 			// listener refuses CONNECT for foreign hosts before any
-			// upstream request can be made through the gateway.
+			// upstream request can be made through Bastion.
 			return resp, nil
 		}
 		_ = resp.Body.Close()

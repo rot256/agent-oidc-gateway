@@ -30,7 +30,7 @@ type SigningConfig struct {
 	Key secret.String `yaml:"key"`
 }
 
-// BoxConfig describes an SSH box reachable through the gateway (§8).
+// BoxConfig describes an SSH box reachable through Bastion (§8).
 type BoxConfig struct {
 	Host        string                      `yaml:"host"`
 	Port        int                         `yaml:"port,omitempty"`

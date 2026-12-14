@@ -68,8 +68,8 @@ func TestLifetimeDocsDescribeRuleLifetimes(t *testing.T) {
 			want: []string{"within the maximum lifetime", "(default: true when the pair has an idle timeout)"},
 		},
 		{
-			name: "example gateway.yaml",
-			text: file("../../examples/gateway.yaml"),
+			name: "example bastion.yaml",
+			text: file("../../examples/bastion.yaml"),
 			want: []string{
 				"Agents may ask for a lifetime longer than idle (gw add --lifetime) as long as it is within max.",
 				"gw caps --full lists the lifetimes of every rule that sets its own, approval-gated or not.",

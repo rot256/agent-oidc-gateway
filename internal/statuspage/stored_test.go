@@ -82,7 +82,7 @@ func TestStoredSecretsPageListsWithoutValues(t *testing.T) {
 		`action="/secrets/delete"`, `name="ref" value="` + ref + `"`, "Delete All",
 	}, []string{storedPageValue, "<script>"})
 
-	// An empty gateway says so.
+	// An empty Bastion says so.
 	empty := renderTestUI(t, &mockLockableService{}, auditlog.New(io.Discard, 10))(http.MethodGet, "/secrets", nil)
 	expectPage(t, empty, http.StatusOK, []string{"No stored secrets."}, []string{"Delete All"})
 }

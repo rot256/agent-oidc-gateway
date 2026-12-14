@@ -33,11 +33,11 @@ func TestRejectedPairPrintsAlternative(t *testing.T) {
 	printControlAPIError(&stderr, "gw add", &gwclient.RemoteAPIError{
 		Status: 403, Code: "permission_denied",
 		Pairs: []gwclient.PairIssue{{
-			Index: 0, Code: "permission_denied", Message: "Gateway policy does not allow this pair.",
+			Index: 0, Code: "permission_denied", Message: "Bastion policy does not allow this pair.",
 			Suggestion:  "Ask the human for it, or request the alternative instead.",
 			Alternative: &gwclient.GrantNeed{Permission: "github:contents:write", Target: "acme/app@agent/bob/*"},
 		}, {
-			Index: 1, Code: "permission_denied", Message: "Gateway policy does not allow this pair.",
+			Index: 1, Code: "permission_denied", Message: "Bastion policy does not allow this pair.",
 			Alternative: &gwclient.GrantNeed{Permission: "github:contents:write", Target: "acme/app@bad..branch"},
 		}},
 	}, true)
@@ -309,7 +309,7 @@ func TestCapabilitiesSigningOneshotExecutesExactIdentity(t *testing.T) {
 	}
 }
 
-// Every permission in the real example gateway catalog must render as either a
+// Every permission in the real example Bastion catalog must render as either a
 // bare targetless permission or `permission=<placeholder>` matching the grammar
 // (never concrete example targets), and substituting valid values for the
 // placeholders must pass parseAddArgs and grants.ParsePair.
@@ -587,7 +587,7 @@ func TestCapabilitiesRenderRealFixtureCatalogPlaceholdersAndSyntax(t *testing.T)
 
 // gw add must refuse any pair that still contains an unfilled catalog
 // placeholder token (even when other placeholders in the same pair are filled),
-// exiting with usage status 2 before contacting the gateway.
+// exiting with usage status 2 before contacting Bastion.
 func TestAddRefusesCatalogPlaceholdersBeforeGateway(t *testing.T) {
 	cases := []struct {
 		name string
@@ -632,7 +632,7 @@ func TestAddRefusesCatalogPlaceholdersBeforeGateway(t *testing.T) {
 	var gwHits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gwHits.Add(1)
-		http.Error(w, "unexpected gateway contact", http.StatusInternalServerError)
+		http.Error(w, "unexpected Bastion contact", http.StatusInternalServerError)
 	}))
 	defer srv.Close()
 
@@ -719,7 +719,7 @@ func TestAddRefusesCatalogPlaceholdersBeforeGateway(t *testing.T) {
 	}
 
 	if gwHits.Load() != 0 {
-		t.Fatalf("gateway was contacted %d times for placeholder arguments, want 0", gwHits.Load())
+		t.Fatalf("Bastion was contacted %d times for placeholder arguments, want 0", gwHits.Load())
 	}
 	if ipHits.Load() != 0 {
 		t.Fatalf("auto source-IP lookup was called %d times for placeholder arguments, want 0", ipHits.Load())

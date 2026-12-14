@@ -51,7 +51,7 @@ func newTestHarnessWithAgentLabels(t *testing.T, stagingAgentLabelKeys []string)
 	return newTestHarnessWithConfig(t, stagingAgentLabelKeys, nil)
 }
 
-// newTestHarnessWithConfig lets a test adjust the gateway config before the
+// newTestHarnessWithConfig lets a test adjust Bastion config before the
 // credential service starts.
 func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adjust func(*config.Config), opts ...credservice.ManagerOption) *testHarness {
 	t.Helper()
@@ -331,7 +331,7 @@ func TestLabelOwnership(t *testing.T) {
 	h := newTestHarness(t)
 	tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"})
 
-	// 1. Create without labels -> gateway injects env=dev.
+	// 1. Create without labels -> Bastion injects env=dev.
 	h.api.resetRequests()
 	rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers", tok, `{"name":"auto-labeled"}`)
 	if rec.Code != http.StatusCreated {
@@ -1643,7 +1643,7 @@ func TestHetznerDenialsOmitUnconfirmedProject(t *testing.T) {
 			if rec.Code != tc.status || strings.Contains(got, project) || !strings.Contains(got, `"reason":"`+tc.reason+`"`) {
 				t.Fatalf("Hetzner denial status=%d audit=%s", rec.Code, got)
 			}
-			// Only a denial after a valid bearer enters the gateway log
+			// Only a denial after a valid bearer enters Bastion log
 			// window; anyone can cause the others.
 			if inWindow := len(log.Window().Lines) != 0; inWindow != (tc.name == "mismatch") {
 				t.Fatalf("Hetzner denial %q in the log window = %v", tc.reason, inWindow)

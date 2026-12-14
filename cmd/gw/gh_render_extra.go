@@ -265,7 +265,7 @@ var ghPipeAndTTYOverrideEnvVars = []string{
 // paging, color, or styling only when stdout is a terminal, and are ignored by
 // `gh 2.107.0` when stdout is piped (so headless agent harnesses exporting
 // `PAGER=cat`, `NO_COLOR=1`, `COLORTERM`, etc. still route piped calls through
-// the gateway).
+// Bastion).
 var ghTTYOnlyOverrideEnvVars = []string{
 	"ACCESSIBLE_PROMPTS",
 	"CLICOLOR",

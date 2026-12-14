@@ -1,6 +1,6 @@
 # Secrets and `gw run`
 
-`gw run PROG [ARGS...]` starts a program with gateway access. Environment
+`gw run PROG [ARGS...]` starts a program with Bastion access. Environment
 variables whose whole value is a `gwref:` reference are replaced just before
 the program starts; nothing is written to disk.
 
@@ -19,7 +19,7 @@ gw add token:raw=<secret> --max-redemptions 1   # refused (invalid_pairs)
 ```
 
 Use a configured API token without ever seeing it (`token:use`, forwarded by
-the gateway):
+Bastion):
 
 ```sh
 gw add token:use=<secret>@https://api.example.com   # needs approval
@@ -68,7 +68,7 @@ Shell syntax needs an explicit shell: `gw run sh -c '...'`.
   with `raw grant is missing or exhausted for "<VAR>"; run: gw add 'token:raw=<secret>'`
   (add `--max-redemptions <n>` if policy needs a budget);
   `GW_ALLOW_MISSING=1` drops those variables and runs anyway.
-- Forwarded bearers need `GW_CA_FILE` (gateway CA PEM path, or `system`).
+- Forwarded bearers need `GW_CA_FILE` (Bastion CA PEM path, or `system`).
 - `gw run` also wires AWS and Hetzner credentials (see [AWS](aws.md),
   [Hetzner](hetzner.md)). The program's exit status is `gw run`'s exit status;
   a missing grant exits 4 with the `gw add` to run.
@@ -78,7 +78,7 @@ Shell syntax needs an explicit shell: `gw run sh -c '...'`.
 | Permission | Target | Covers |
 | --- | --- | --- |
 | `token:raw` | `<secret>` (marked `raw=true` in `gw caps --full`) | Receive the value via `gwref:raw/`. `--max-redemptions <n>` sets a budget; omit for unlimited. |
-| `token:use` | `<secret>@https://<host>[:<port>]` or `https://<host>[:<port>]` | Use the secret through the gateway's forwarding proxy for that destination. |
+| `token:use` | `<secret>@https://<host>[:<port>]` or `https://<host>[:<port>]` | Use the secret through Bastion's forwarding proxy for that destination. |
 | `token:redeem` | `gwref:stored/<id>` | Receive a stored secret's value via `gw run`. Usually needs a human's approval (policy may grant it at once; never standing), except the grant you get when you store it. |
 | `token:delete` | `gwref:stored/<id>` | Delete a stored secret. Same policy. Neither of the two implies the other. |
 
@@ -92,20 +92,20 @@ Shell syntax needs an explicit shell: `gw run sh -c '...'`.
 | `gw tokenize --delete --all` | Delete every stored secret you hold a `token:delete` grant on. |
 
 - The reference is the only handle; anyone who has it can ask for access, and
-  gateway policy decides (usually a human).
-- Your own grants have the gateway's `tokenize.lifetimes` terms (by default
+  Bastion policy decides (usually a human).
+- Your own grants have Bastion's `tokenize.lifetimes` terms (by default
   an idle timeout of 30 days, restarted by each use). When they end
   (expiry, `gw rm`, the human revoking them) the secret stays, and you ask
   again with `gw add token:redeem=<ref>` like anyone else.
 - A stored secret stays until someone deletes it with a `token:delete` grant,
-  the human deletes it on the gateway's Stored secrets page, or the gateway
+  the human deletes it on Bastion's Stored secrets page, or Bastion
   restarts or locks. Deleting it ends every grant on it. At most 64 secrets
   per identity that are not yet deleted.
 
 ## Forwarding refusals
 
-`token:use` and Cloudflare bearers go through the gateway's forwarding proxy.
-A locked, fenced or shutting-down gateway answers 503 with a JSON `locked`,
+`token:use` and Cloudflare bearers go through Bastion's forwarding proxy.
+A locked, fenced or shutting-down Bastion answers 503 with a JSON `locked`,
 `store_fenced` or `shutting_down` code (see [requests](requests.md)). Other
 refusals are an HTTP status with a plain-text message; anything else is the
 destination's own response.
@@ -123,6 +123,6 @@ destination's own response.
 | 403 | `upgrade not permitted` | This secret does not allow WebSocket upgrades. |
 | 403 | `destination address is not public` | The destination resolves to a private address. Tell the human. |
 | 405 | `method not allowed` | `TRACE` and `CONNECT` are not relayed. |
-| 500 | `upstream configuration error`, `streaming unavailable` | Gateway-side problem. Tell the human. |
+| 500 | `upstream configuration error`, `streaming unavailable` | Bastion could not complete the request. Tell the human. |
 | 502 | `upstream request failed`, `upstream credential unavailable`, `unexpected protocol upgrade from upstream`, `invalid upstream upgrade response`, `upstream connection does not support upgrade`, `upgrade not supported` | The destination or credential minting failed. Retry; tell the human if it repeats. |
 | 505 | `upgrade requires HTTP/1.1` | Send WebSocket upgrades over HTTP/1.1. |

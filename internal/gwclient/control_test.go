@@ -717,7 +717,7 @@ func startRealAPITestServer(t *testing.T, baseNow time.Time) *realAPITestServer 
 }
 
 // startRealAPITestServerWith is startRealAPITestServer with policy changed
-// by configure (when not nil) before the gateway starts.
+// by configure (when not nil) before Bastion starts.
 func startRealAPITestServerWith(t *testing.T, baseNow time.Time, configure func(*config.Config)) *realAPITestServer {
 	t.Helper()
 
@@ -805,7 +805,7 @@ func startRealAPITestServerWith(t *testing.T, baseNow time.Time, configure func(
 		},
 		GitHub: githubpolicy.GitHubConfig{
 			Identity: githubpolicy.GitIdentity{
-				Name:  "Gateway Signer",
+				Name:  "Bastion Signer",
 				Email: "signer@example.com",
 			},
 			Repos: map[string]githubpolicy.RepoPolicy{
@@ -1353,7 +1353,7 @@ func TestInitTransportProbeErrorPreservesTypedCause(t *testing.T) {
 		t.Fatalf("first Init: %v", err)
 	}
 
-	// Shut down the gateway so re-Init's mTLS probe fails with a transport dial error (ECONNREFUSED).
+	// Shut down Bastion so re-Init's mTLS probe fails with a transport dial error (ECONNREFUSED).
 	gw.server.Close()
 
 	_, err := Init(t.Context(), InitOptions{
@@ -1362,7 +1362,7 @@ func TestInitTransportProbeErrorPreservesTypedCause(t *testing.T) {
 		Now:    gw.Now,
 	})
 	if err == nil {
-		t.Fatal("re-Init with stopped gateway succeeded, want transport probe error")
+		t.Fatal("re-Init with stopped Bastion succeeded, want transport probe error")
 	}
 	if !errors.Is(err, syscall.ECONNREFUSED) {
 		t.Fatalf("re-Init transport probe error = %v; errors.Is(err, syscall.ECONNREFUSED) = false, want true", err)
@@ -1386,13 +1386,13 @@ func TestWaitPendingMissingIDIsProtocolError(t *testing.T) {
 
 func TestRemovedDiffCredentialCodeUsesGenericError(t *testing.T) {
 	err := &RemoteAPIError{Status: http.StatusUnprocessableEntity, Code: "diff_contains_credentials"}
-	if got := err.Error(); got != "gateway error (422 diff_contains_credentials)" {
+	if got := err.Error(); got != "Bastion error (422 diff_contains_credentials)" {
 		t.Fatalf("unknown diff error = %q, want the generic unknown-code form", got)
 	}
 }
 
 // GET /gw/v1/logs can return 32 MiB, which needs more than the 30-second
-// control timeout on a slow link; its client allows the gateway's transfer
+// control timeout on a slow link; its client allows Bastion's transfer
 // timeout, and no more than a bounded margin beyond it.
 func TestGetLogsAllowsLongTransfer(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC))
@@ -1422,7 +1422,7 @@ func TestGetLogsAllowsLongTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 	if client.Timeout < enrollproto.LogsTransferTimeout || client.Timeout > enrollproto.LogsTransferTimeout+time.Minute {
-		t.Fatalf("logs client timeout = %v, want at least the gateway's %v and at most a minute more", client.Timeout, enrollproto.LogsTransferTimeout)
+		t.Fatalf("logs client timeout = %v, want at least Bastion's %v and at most a minute more", client.Timeout, enrollproto.LogsTransferTimeout)
 	}
 	if sess.HTTPClient.Timeout >= enrollproto.LogsTransferTimeout {
 		t.Fatalf("control client timeout = %v; only the logs client may wait that long", sess.HTTPClient.Timeout)

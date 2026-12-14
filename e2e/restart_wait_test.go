@@ -17,8 +17,8 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
-// Pending requests live in the gateway's memory, so a restart loses them.
-// gw wait says so, and says to run gw add again, whether the gateway
+// Pending requests live in Bastion's memory, so a restart loses them.
+// gw wait says so, and says to run gw add again, whether Bastion
 // restarted while gw wait was waiting or before it ran.
 func TestIntegrationWaitAcrossGatewayRestart(t *testing.T) {
 	root := t.TempDir()
@@ -42,7 +42,7 @@ func TestIntegrationWaitAcrossGatewayRestart(t *testing.T) {
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatal(err)
 	}
-	cfgPath := filepath.Join(root, "gateway.yaml")
+	cfgPath := filepath.Join(root, "bastion.yaml")
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
 	start := func() *gatewayProc {
 		p := startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
@@ -66,7 +66,7 @@ func TestIntegrationWaitAcrossGatewayRestart(t *testing.T) {
 		}
 	}
 
-	// The gateway restarts while gw wait waits.
+	// Bastion restarts while gw wait waits.
 	add()
 	var stdout, stderr bytes.Buffer
 	wait := exec.CommandContext(t.Context(), gwBin, "wait")
@@ -79,8 +79,8 @@ func TestIntegrationWaitAcrossGatewayRestart(t *testing.T) {
 		_ = wait.Wait()
 		close(done)
 	}()
-	// Let gw wait reach its long poll before the gateway goes away: the
-	// gateway logs gw wait's listing of requests when it has answered it,
+	// Let gw wait reach its long poll before Bastion goes away: the
+	// Bastion logs gw wait's listing of requests when it has answered it,
 	// and gw wait starts the long poll next. (The poll itself is logged
 	// only when it ends.)
 	deadline := time.Now().Add(10 * time.Second)
@@ -99,18 +99,18 @@ func TestIntegrationWaitAcrossGatewayRestart(t *testing.T) {
 	case <-time.After(60 * time.Second):
 		_ = wait.Process.Kill()
 		<-done
-		t.Fatal("gw wait still running a minute after the gateway restarted")
+		t.Fatal("gw wait still running a minute after Bastion restarted")
 	}
-	const lost = "gw wait: the gateway no longer has this request: pending requests do not survive a gateway restart; run \"gw add\" again\n"
+	const lost = "gw wait: Bastion no longer has this request: pending requests do not survive a Bastion restart; run \"gw add\" again\n"
 	if code := wait.ProcessState.ExitCode(); code != 1 || stdout.Len() != 0 || stderr.String() != lost {
 		t.Fatalf("gw wait across a restart: exit %d, stdout %q, stderr %q; want exit 1 and %q", code, stdout.String(), stderr.String(), lost)
 	}
 
-	// The gateway restarted before gw wait ran.
+	// Bastion restarted before gw wait ran.
 	add()
 	proc.stop()
 	start()
-	const none = "gw wait: no pending request (pending requests do not survive a gateway restart); run \"gw add\" to request access\n"
+	const none = "gw wait: no pending request (pending requests do not survive a Bastion restart); run \"gw add\" to request access\n"
 	if got := runGW(nil, "wait"); got.code != 1 || got.out != "" || got.err != none {
 		t.Fatalf("gw wait after a restart: %+v, want exit 1 and %q", got, none)
 	}

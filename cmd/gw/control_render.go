@@ -32,7 +32,7 @@ func printControlAPIError(stderr io.Writer, prefix string, err error, isRequestS
 		for _, issue := range apiErr.Pairs {
 			msg := gwclient.SanitizeDisplayText(issue.Message)
 			if msg == "" {
-				msg = "rejected by gateway"
+				msg = "rejected by Bastion"
 			}
 			code := sanitizeIssueCode(issue.Code)
 			if code != "" {
@@ -585,7 +585,7 @@ func formatPermissionCapability(p gwclient.PermissionCapability) string {
 // `gw caps` in permission specifications and target-format notes. gw add
 // refuses any pair that still contains one of these tokens so a partially
 // filled placeholder (such as acme/widgets@<branch-pattern>) cannot be sent
-// to the gateway as a literal target.
+// to Bastion as a literal target.
 var catalogPlaceholderTokens = []string{
 	"<owner>",
 	"<repo>",

@@ -13,7 +13,7 @@ import (
 )
 
 // TestMain keeps the tests away from the gw state and Git repository of
-// whoever runs them (see wsguard): every gw run against a test gateway must
+// whoever runs them (see wsguard): every gw run against a test Bastion must
 // use a temporary GW_DIR or working directory. Fixture children this
 // package starts (GW_RUN_TEST_CHILD) run under it too.
 func TestMain(m *testing.M) {

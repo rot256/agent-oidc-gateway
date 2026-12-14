@@ -48,7 +48,7 @@ func VersionOf(p string) (string, error) {
 		return "", fmt.Errorf("%q: invalid Git tag: %w (%w)", tag, ErrName, err)
 	}
 	// The Sigstore bundle has the longest filename of the release assets.
-	if len("agent-oidc-gateway_"+tag+".sigstore.json") > 255 {
+	if len("bastion_"+tag+".sigstore.json") > 255 {
 		return "", fmt.Errorf("%q: %w", tag, ErrAssetName)
 	}
 	return tag, nil

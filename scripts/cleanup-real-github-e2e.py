@@ -75,7 +75,7 @@ def api_request(
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "agent-oidc-gateway-e2e-cleanup",
+        "User-Agent": "bastion-e2e-cleanup",
     }
     if data is not None:
         headers["Content-Type"] = "application/json"

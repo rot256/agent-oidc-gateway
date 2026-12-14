@@ -15,11 +15,11 @@ import (
 
 var reCapabilityHintName = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
-// maxGrantNeeds bounds the missing pairs gw prints from one gateway error.
+// maxGrantNeeds bounds the missing pairs gw prints from one Bastion error.
 const maxGrantNeeds = 16
 
 // sanitizeGrantNeeds keeps the missing pairs that are valid grant selectors,
-// so a hint never prints anything the gateway would not accept as a pair. An
+// so a hint never prints anything Bastion would not accept as a pair. An
 // alternative that is not a valid selector is dropped.
 func sanitizeGrantNeeds(in []GrantNeed) []GrantNeed {
 	var out []GrantNeed
@@ -107,7 +107,7 @@ func formatGrantHintNeeds(needs []GrantNeed) string {
 			add = append(add, n.hintPair())
 			continue
 		}
-		msg := "gateway policy does not allow " + EscapeDisplayName(n.Permission+"="+n.Target) + ": ask the human"
+		msg := "Bastion policy does not allow " + EscapeDisplayName(n.Permission+"="+n.Target) + ": ask the human"
 		if alt := n.Alternative; alt != nil {
 			use := standingUseText
 			if !alt.Standing {
@@ -123,13 +123,13 @@ func formatGrantHintNeeds(needs []GrantNeed) string {
 	return strings.Join(parts, "; ")
 }
 
-// isMissingGrant reports whether e is a gateway 403 grant_missing denial.
+// isMissingGrant reports whether e is a Bastion 403 grant_missing denial.
 func (e *RemoteAPIError) isMissingGrant() bool {
 	return e != nil && e.Status == http.StatusForbidden && e.Code == "grant_missing"
 }
 
 // grantHint returns the `gw add` command for the pairs a grant_missing
-// denial names, or "" when the gateway named none.
+// denial names, or "" when Bastion named none.
 func (e *RemoteAPIError) grantHint() string {
 	if !e.isMissingGrant() {
 		return ""

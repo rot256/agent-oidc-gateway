@@ -1,23 +1,23 @@
-# Plaintext gateway configuration before SOPS encryption (see examples/.sops.yaml).
+# Plaintext Bastion configuration before SOPS encryption (see examples/.sops.yaml).
 # Replace every REPLACE_ME_* placeholder and dummy token hash before encrypting.
-# Keep # gateway-bootstrap directly above the marked sections. The SOPS
+# Keep # bastion-bootstrap directly above the marked sections. The SOPS
 # unencrypted_comment_regex uses those markers to leave bootstrap settings readable.
 
-# Unique name for this gateway instance, shown in logs and the web UI.
-# gateway-bootstrap
+# Unique name for this Bastion instance, shown in logs and the web UI.
+# bastion-bootstrap
 instance: main
 
 # Primary agent enrollment listener, TLS 1.3 + X25519MLKEM768.
-# gateway-bootstrap
+# bastion-bootstrap
 listen:
   # Bind address (host:port) reachable only from agent hosts.
   addr: 100.64.0.10:8443
   # Path to the ECDSA TLS certificate PEM file (kept outside SOPS for locked startup).
-  cert: /etc/gateway/tls/gateway.crt
+  cert: /etc/bastion/tls/bastion.crt
   # Path to the ECDSA TLS private key PEM file (kept outside SOPS for locked startup).
-  key: /etc/gateway/tls/gateway.key
+  key: /etc/bastion/tls/bastion.key
 
-# Direct SSH listener (example port 2222; omit ssh.addr to disable) for Git transport, box bastion exec, and commit signing.
+# Direct SSH listener (example port 2222; omit ssh.addr to disable) for Git transport, box exec, and commit signing.
 ssh:
   # Bind address (host:port) reachable from agent hosts for direct SSH.
   addr: 100.64.0.10:2222
@@ -25,7 +25,7 @@ ssh:
   host_key: |
     REPLACE_ME_SSH_HOST_ED25519_PRIVATE_KEY
   # SSH CA private key PEM used to sign short-lived SSH user certificates.
-  # The gateway closes connections when their certificate expires.
+  # Bastion closes connections when their certificate expires.
   ca_key: |
     REPLACE_ME_SSH_CA_ED25519_PRIVATE_KEY
 
@@ -35,25 +35,25 @@ agent:
   # Exact https://host[:port] origin for /gw/v1 enrollment.
   # Lowercase https, a valid host name or IP (IPv6 in brackets) and an optional port 1-65535; no path, query,
   # fragment, user information or trailing slash.
-  https_origin: https://gateway.internal:8443
+  https_origin: https://bastion.internal:8443
   # Host name or IP address agents use for the direct SSH listener (requires the ssh section).
-  ssh_host: gateway.internal
+  ssh_host: bastion.internal
   # Port agents use for the direct SSH listener, a plain decimal integer 1-65535
   # (defaults to the port of ssh.addr when ssh_host is set).
   ssh_port: 2222
   # Absolute path, on the agent machine, of the known_hosts file pinning the SSH host key above (requires the ssh section).
   # Paths may only contain letters, digits and . _ / + @ - so agents can paste them into shells and ssh_config.
-  known_hosts_path: /etc/gateway/known_hosts
+  known_hosts_path: /etc/bastion/known_hosts
 
 # Owner and approver web UI HTTPS listener (TLS 1.3 + X25519MLKEM768).
-# gateway-bootstrap
+# bastion-bootstrap
 status_page:
   # Bind address (host:port) reachable only from operator and approver devices.
   addr: 100.64.0.10:8444
   # Path to the ECDSA TLS certificate PEM file (reloaded on file change or SIGHUP).
-  cert: /etc/gateway/tls/ui.crt
+  cert: /etc/bastion/tls/ui.crt
   # Path to the ECDSA TLS private key PEM file (kept outside SOPS for locked startup).
-  key: /etc/gateway/tls/ui.key
+  key: /etc/bastion/tls/ui.key
   # Canonical HTTPS origin used for approval links and OIDC callbacks (defaults to https://<addr>).
   base_url: https://ui.example.internal:8444
   # Optional OIDC client ID override for UI login (defaults to idp.client_id).
@@ -66,7 +66,7 @@ status_page:
   #   max: 30d
 
 # OpenID Connect provider used to sign operators and approvers into the web UI.
-# gateway-bootstrap
+# bastion-bootstrap
 idp:
   # OIDC issuer URL (Pocket ID-style); discovery is fetched from /.well-known/openid-configuration.
   issuer: https://idp.example.com
@@ -82,13 +82,13 @@ idp:
   # Required to be true when username_claim is not "sub" (attests names are unique and never reassigned).
   username_claim_unique: true
 
-# Run gateway init-ca and gateway init-namespace before deploying this config.
+# Run bastion init-ca and bastion init-namespace before deploying this config.
 agent_identity:
-  name_state_dir: /var/lib/gateway/names
+  name_state_dir: /var/lib/bastion/names
   namespace_id: "ns_0123456789abcdef0123456789abcdef"
   # Client CA certificate PEM (public; kept plaintext so agents complete mTLS and receive 503 locked).
-  # Keep "# gateway-bootstrap" directly above ca_cert, never above agent_identity.
-  # gateway-bootstrap
+  # Keep "# bastion-bootstrap" directly above ca_cert, never above agent_identity.
+  # bastion-bootstrap
   ca_cert: |
     REPLACE_ME_CLIENT_CA_CERT_PEM
   ca_key: |
@@ -110,13 +110,13 @@ clients:
     token_hash: "sha256:0000000000000000000000000000000000000000000000000000000000000002"
 
 # Unencrypted principals ("user:<name>" or "idp:<group>") allowed to open /unlock while locked.
-# gateway-bootstrap
+# bastion-bootstrap
 unlock:
   - "user:alice"
   - "idp:gateway-ops"
 
 # Paste the output of `age-keygen | age -p -a`. Put the printed hybrid or X25519 public key in .sops.yaml.
-# gateway-bootstrap
+# bastion-bootstrap
 age_identity: |
   -----BEGIN AGE ENCRYPTED FILE-----
   REPLACE_ME_PASSPHRASE_ENCRYPTED_AGE_IDENTITY
@@ -168,7 +168,7 @@ credential_groups:
   repo-dev-acme:
     - "repo-dev acme/*"
   # Push access to each agent's own branch prefix without approval.
-  # {agent} expands to the name the gateway gave the requesting agent (e.g. brisk-otter).
+  # {agent} expands to the name Bastion gave the requesting agent (e.g. brisk-otter).
   # Operators who want scoped approval-free pushes write @agent/{agent}/* explicitly.
   github-own-push:
     - "github:contents:write acme/*@agent/{agent}/*"
@@ -194,7 +194,7 @@ credential_groups:
   #   - "github:contents:write acme/*@tag:v*"
   #   - "github:contents:write acme/*@tag:v* update"
   #   - "sign:tag"
-  # SSH bastion exec access to box1 as account "agent" (SFTP is not supported).
+  # SSH box exec access to box1 as account "agent" (SFTP is not supported).
   boxes:
     - "ssh:box1:agent"
   # Tokenized API secret for inference calls.
@@ -221,7 +221,7 @@ credential_groups:
   # Cloudflare Workers deploys on the account ("account" must be written out; "*" covers zones only).
   cf-workers:
     - "cloudflare:workers account"
-  # Reading the gateway's log of the last 24 hours (all agents and repositories) with gw logs.
+  # Reading Bastion's log of the last 24 hours (all agents and repositories) with gw logs.
   logs:
     - "gateway:logs"
   # Sharing secrets agents stored with gw tokenize: redeeming one (gw run)
@@ -249,7 +249,7 @@ access:
     - clients: [codex]
       approvers: ["user:alice"]
   # Standing AWS access. The credentials are bound to the agent's public IP,
-  # which gw reports when the gateway asks for it.
+  # which gw reports when Bastion asks for it.
   aws-read: none
   # Standing access to the deploy key's raw value (no max_redemptions).
   raw-deploy: none
@@ -278,8 +278,8 @@ access:
   hcloud-staging: none
   # Approvers for Hetzner production read-write access. Its grants end after
   # 1h without use and 8h after approval at the latest, however they are
-  # used; these replace the gateway-wide lifetimes below for the pairs this
-  # group's rules cover. With only max, the gateway-wide idle still applies
+  # used; these replace Bastion-wide lifetimes below for the pairs this
+  # group's rules cover. With only max, Bastion-wide idle still applies
   # if it is shorter; otherwise grants are fixed and end at max. Agents may
   # ask for a lifetime longer than idle (gw add --lifetime) as long as it is
   # within max. gw caps --full lists the lifetimes of every rule that sets its own,
@@ -295,7 +295,7 @@ access:
   cf-dns: ["user:alice", "idp:gateway-ops"]
   # Approvers for Cloudflare Workers deploys on one account.
   cf-workers: ["user:alice", "user:bob"]
-  # Approvers for reading the gateway log. With "none", gw add gateway:logs
+  # Approvers for reading Bastion log. With "none", gw add gateway:logs
   # is approved instantly; gw logs still needs that grant.
   logs: ["user:alice"]
   # Approvers for sharing a stored secret with another agent, or giving the
@@ -303,7 +303,7 @@ access:
   # approval page shows the agent that stored it and its description.
   stored-secrets: ["user:alice"]
 
-# Gateway-wide grant lifetimes (set idle, max or both). An access entry can
+# Bastion-wide grant lifetimes (set idle, max or both). An access entry can
 # set its own idle and max under "lifetimes:" (as hcloud-prod does above);
 # when several entries cover a pair, the smallest max applies with that
 # entry's idle. An idle at or above the max that applies makes grants fixed:
@@ -335,7 +335,7 @@ lifetimes:
 # gives the agent that stores a secret, without approval (same keys as
 # lifetimes). Defaults: idle 30d, restarted by each redemption, so a secret
 # the agent keeps using stays usable and one it stops using does not keep a
-# grant; max is the gateway-wide lifetimes.max (only the 365d limit while
+# grant; max is Bastion-wide lifetimes.max (only the 365d limit while
 # that is unset). An idle at or above the max makes the grants fixed. Once
 # they end, the agent asks with gw add and a human approves, like anyone
 # else. The secret itself stays until it is deleted.
@@ -384,7 +384,7 @@ signing:
   key: |
     REPLACE_ME_SIGNING_PRIVATE_KEY
 
-# Target SSH hosts reachable through the gateway bastion as <box>+<account>@.
+# Target SSH hosts reachable through Bastion SSH listener as <box>+<account>@.
 boxes:
   box1:
     # Target hostname or IP (include :port here only when port is omitted).
@@ -396,14 +396,14 @@ boxes:
     # Allowed login accounts on box1 and their SSH private keys.
     accounts:
       agent:
-        # SSH private key PEM used by the gateway to authenticate as agent@box1.
+        # SSH private key PEM used by Bastion to authenticate as agent@box1.
         key: |
           REPLACE_ME_BOX1_AGENT_SSH_PRIVATE_KEY
 
 # Upstream secret forwarding policy.
 secrets:
   example-api:
-    # Real upstream API key substituted by the gateway when forwarding an authorized request.
+    # Real upstream API key substituted by Bastion when forwarding an authorized request.
     value: sk-REPLACE_ME_EXAMPLE_API_KEY
     # Allowed exact https://host[:port] upstream origins for this secret.
     destinations:
@@ -457,16 +457,16 @@ hetzner:
       # Existing reserved labels are protected even for project-wide grants.
       # scope_label_keys: [env]
 
-# Optional Cloudflare support: the gateway mints a short-lived, narrowly scoped
+# Optional Cloudflare support: Bastion mints a short-lived, narrowly scoped
 # account API token per granted "cloudflare:<scope> <zone|account>" pair and deletes it when the grant ends.
 cloudflare:
   # Cloudflare account that owns the minted tokens.
   account_id: 0123456789abcdef0123456789abcdef
   # Minting token: an account API token with "Account API Tokens Write" and "Zone Read" only.
   # It can mint tokens with any permission in the account, so treat it as account admin.
-  # Do not name it gateway-<instance>-gr_<hex>: the gateway deletes its own leftover tokens by that name.
+  # Do not name it gateway-<instance>-gr_<hex>: Bastion deletes its own leftover tokens by that name.
   api_token: REPLACE_ME_CLOUDFLARE_MINTING_TOKEN
-  # Gateway egress IPs or CIDRs; every minted token only works from these addresses.
+  # Bastion egress IPs or CIDRs; every minted token only works from these addresses.
   egress_ips:
     - 192.0.2.10
     - 2001:db8::/64

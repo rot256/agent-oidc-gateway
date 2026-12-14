@@ -16,7 +16,7 @@ import (
 // 403 that carries GitHub's rate limit headers is rate_limited, not
 // upstream_forbidden. A failure of the storage GitHub redirects the
 // download to (an expired signed URL answers 403) is not GitHub refusing
-// the gateway's credential: it is a retryable upstream_unavailable, except
+// Bastion's credential: it is a retryable upstream_unavailable, except
 // that a storage 404 or 410 says the log is not there, which a retry does
 // not change: upstream_gone.
 func TestCILogDownloadRefusalsAreTyped(t *testing.T) {

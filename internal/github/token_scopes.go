@@ -23,7 +23,7 @@ const (
 	githubTokenCredentialName = "github_token"
 )
 
-// tokenScope is a classic-token scope the gateway's GitHub reads and writes
+// tokenScope is a classic-token scope Bastion's GitHub reads and writes
 // need, and what degrades without it.
 type tokenScope struct {
 	scope   string
@@ -36,7 +36,7 @@ type tokenScope struct {
 // tokenScopes are the classic-token scopes docs/deploy.md documents.
 var tokenScopes = []tokenScope{
 	{scope: "repo", covered: githubpolicy.ClassicTokenCoversRepo, recommended: true,
-		effect: "GitHub shows the gateway no private repository, so every GitHub read and write on one fails"},
+		effect: "GitHub shows Bastion no private repository, so every GitHub read and write on one fails"},
 	{scope: "read:org", covered: githubpolicy.ClassicTokenCoversTeamReviewers, recommended: true,
 		effect: "gw gh pr view and pr view --json reviewRequests fail: GitHub refuses the team reviewers of review requests"},
 	{scope: "read:project", covered: githubpolicy.ClassicTokenCoversProject,

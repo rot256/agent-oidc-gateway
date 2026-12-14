@@ -64,7 +64,7 @@ func WithClock(now func() time.Time) ManagerOption {
 	return func(o *managerOpts) { o.now = now }
 }
 
-// WithOnUnlock registers a callback invoked once when the gateway transitions
+// WithOnUnlock registers a callback invoked once when Bastion transitions
 // from locked to ready (e.g. to notify observers after interactive unlock).
 func WithOnUnlock(fn func(*config.Config)) ManagerOption {
 	return func(o *managerOpts) {
@@ -95,7 +95,7 @@ func WithTerminalGrace(d time.Duration) ManagerOption {
 }
 
 // WithUnlockPrincipals overrides the principals ("user:<name>" or "idp:<group>")
-// permitted to sign in and unlock the gateway while locked, taking precedence
+// permitted to sign in and unlock Bastion while locked, taking precedence
 // over the cleartext `unlock:` list in the SOPS file (§5.7).
 func WithUnlockPrincipals(principals []string) ManagerOption {
 	return func(o *managerOpts) {
@@ -379,14 +379,14 @@ func (m *Manager) OnReload(fn func()) {
 }
 
 // HasUnlock reports whether an interactive UI unlock key (passphrase or pasted
-// age key) was configured. When false, the gateway has no locked state and the
+// age key) was configured. When false, Bastion has no locked state and the
 // /unlock route is not registered (§10b, §12a).
 func (m *Manager) HasUnlock() bool {
 	return m.hasUnlock
 }
 
 // CanUnlock reports whether (username, groups) is permitted to unlock the
-// gateway while locked according to the cleartext `unlock:` principal list (§5.7).
+// Bastion while locked according to the cleartext `unlock:` principal list (§5.7).
 func (m *Manager) CanUnlock(username string, groups []string) bool {
 	return config.MatchesPrincipals(m.unlockPrincipals, username, groups)
 }
@@ -450,7 +450,7 @@ func (m *Manager) UnlockPlan() *config.UnlockPlan {
 }
 
 // Unlock opens the passphrase-protected or UI-supplied age identity, decrypts
-// the SOPS config in memory, transitions the gateway from locked to ready, and
+// the SOPS config in memory, transitions Bastion from locked to ready, and
 // retains the parsed interactive identities for reload (§12a).
 func (m *Manager) Unlock(_ context.Context, in config.UnlockInput) error {
 	if !m.hasUnlock {
@@ -745,7 +745,7 @@ func (m *Manager) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error) {
 }
 
 // Config returns the active decrypted config if unlocked, or nil while locked.
-// Intended only for bootstrap wiring in cmd/gateway (never exposed to agents).
+// Intended only for bootstrap wiring in cmd/bastion (never exposed to agents).
 func (m *Manager) Config() *config.Config {
 	c, err := m.getCore()
 	if err != nil {

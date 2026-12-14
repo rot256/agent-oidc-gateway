@@ -282,7 +282,7 @@ func (s *recordingGitSSHServer) handleChannel(ctx context.Context, ch ssh.Channe
 
 			parsed, err := gitgw.ParseExecCommand(p.Command)
 			if err != nil {
-				_, _ = io.WriteString(ch.Stderr(), "gateway: invalid git command\n")
+				_, _ = io.WriteString(ch.Stderr(), "Bastion: invalid git command\n")
 				if req.WantReply {
 					_ = req.Reply(false, nil)
 				}
@@ -303,7 +303,7 @@ func (s *recordingGitSSHServer) handleChannel(ctx context.Context, ch ssh.Channe
 				if req.WantReply {
 					_ = req.Reply(true, nil)
 				}
-				_, _ = io.WriteString(ch.Stderr(), "gateway: access denied: missing github:contents:read "+slug+"; run: gw add github:contents:read="+slug+"\n")
+				_, _ = io.WriteString(ch.Stderr(), "Bastion: access denied: missing github:contents:read "+slug+"; run: gw add github:contents:read="+slug+"\n")
 				_ = ch.CloseWrite()
 				writeExitStatus(ch, 1)
 				return
@@ -538,7 +538,7 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 		}
 		if st.name == "no-state" {
 			if miniGW.capsHits.Load() != 0 {
-				t.Fatalf("state %s contacted gateway capabilities: healthy=%d", st.name, miniGW.capsHits.Load())
+				t.Fatalf("state %s contacted Bastion capabilities: healthy=%d", st.name, miniGW.capsHits.Load())
 			}
 		}
 	}
@@ -566,7 +566,7 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 			t.Fatalf("expired gw git commit -S missing re-enrollment diagnostic: %q", errOut)
 		}
 		if expiredGW.capsHits.Load() != 0 || expiredGW.mintHits.Load() != 0 {
-			t.Fatalf("expired enrollment contacted gateway: caps=%d mints=%d", expiredGW.capsHits.Load(), expiredGW.mintHits.Load())
+			t.Fatalf("expired enrollment contacted Bastion: caps=%d mints=%d", expiredGW.capsHits.Load(), expiredGW.mintHits.Load())
 		}
 	})
 
@@ -837,7 +837,7 @@ esac
 			t.Fatalf("gw git clone %s failed: %s", urlStr, errOut)
 		}
 		if gitSrv.dials.Load() == 0 {
-			t.Fatalf("gw git clone %s did not dial gateway", urlStr)
+			t.Fatalf("gw git clone %s did not dial Bastion", urlStr)
 		}
 		if got := strings.TrimSpace(mustRunGitBin(t, gitBin, dst, gwEnv, "config", "--local", "--get", "remote.origin.url")); got != urlStr {
 			t.Fatalf("remote.origin.url = %q, want %q", got, urlStr)
@@ -984,8 +984,8 @@ esac
 	if got := strings.TrimSpace(mustRunGitBin(t, gitBin, partialDst, gwEnv, "config", "--local", "--get", "remote.origin.url")); got != "https://github.com/octo/widgets.git" {
 		t.Fatalf("gw git clone origin = %q", got)
 	}
-	// `gw git show` triggers lazy blob fetch through the gateway; plain `git`
-	// fails safely without credentials and never dials the gateway.
+	// `gw git show` triggers lazy blob fetch through Bastion; plain `git`
+	// fails safely without credentials and never dials Bastion.
 	gitSrv.reset()
 	if code, out, errOut := runSubprocess(t, partialDst, gwEnv, nil, gwBin, "git", "-c", "protocol.version=2", "show", "HEAD:README.md"); code != 0 || string(out) != "widgets-v2-blob\n" || gitSrv.dials.Load() == 0 {
 		t.Fatalf("gw git lazy fetch: code=%d out=%q dials=%d err=%q", code, out, gitSrv.dials.Load(), errOut)
@@ -1021,15 +1021,15 @@ esac
 		}
 	}
 
-	// Plain `git` on a transiently cloned repository has no gateway routing or
-	// gateway credentials: it keeps the raw GitHub URL and uses Git's normal
-	// transport without contacting the gateway.
+	// Plain `git` on a transiently cloned repository has no Bastion routing or
+	// Bastion credentials: it keeps the raw GitHub URL and uses Git's normal
+	// transport without contacting Bastion.
 	if got := strings.TrimSpace(mustRunGitBin(t, gitBin, partialDst, gwEnv, "remote", "get-url", "--push", "origin")); got != "https://github.com/octo/widgets.git" {
 		t.Fatalf("plain git remote get-url = %q, want raw GitHub URL", got)
 	}
 	gitSrv.reset()
 	if code, _, _ := runSubprocess(t, partialDst, gwEnv, nil, gitBin, "-c", "http.proxy=http://127.0.0.1:1", "fetch", "origin"); code == 0 || gitSrv.dials.Load() != 0 {
-		t.Fatalf("plain git fetch with offline proxy unexpectedly succeeded or dialed gateway: code=%d dials=%d", code, gitSrv.dials.Load())
+		t.Fatalf("plain git fetch with offline proxy unexpectedly succeeded or dialed Bastion: code=%d dials=%d", code, gitSrv.dials.Load())
 	}
 
 	// 4. Protocol v0/1/2 SendEnv=GIT_PROTOCOL traces + caller GIT_CONFIG_COUNT
@@ -1099,7 +1099,7 @@ esac
 
 	// Earlier caller rewrite of equal length wins tie (documented behavior):
 	// verify both HTTPS destination resolution via --get-url and direct helper
-	// invocation without dialing the gateway.
+	// invocation without dialing Bastion.
 	if err := os.WriteFile(globalCfg, []byte("[url \"https://direct.example/\"]\n\tinsteadOf = https://github.com/\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1122,7 +1122,7 @@ esac
 		"GW_ORIGIN="+miniGW.origin, "GW_SERVER_CERT="+miniGW.pinFile, "GW_KNOWN_HOSTS_FILE="+miniGW.khFile, "GW_DIR="+gwDir)
 	_, _, _ = runSubprocess(t, outsideDir, directEnv, nil, gwBin, "git", "ls-remote", "https://github.com/octo/widgets.git")
 	if gitSrv.dials.Load() != 0 {
-		t.Fatal("earlier caller rewrite unexpectedly dialed gateway")
+		t.Fatal("earlier caller rewrite unexpectedly dialed Bastion")
 	}
 	if b, err := os.ReadFile(directLog); err != nil || !strings.Contains(string(b), "directtest://direct.example/octo/widgets.git") {
 		t.Fatalf("earlier caller rewrite did not invoke foreign helper directly: %q (%v)", b, err)
@@ -1147,12 +1147,12 @@ esac
 		t.Fatalf("gw git push with explicit HTTPS pushurl failed: %s", errOut)
 	}
 	if recs := gitSrv.records(); len(recs) == 0 || !strings.Contains(recs[len(recs)-1].Command, "octo/widgets-push") {
-		t.Fatalf("explicit HTTPS pushurl did not push via gateway: %+v", recs)
+		t.Fatalf("explicit HTTPS pushurl did not push via Bastion: %+v", recs)
 	}
 
 	// Mixed multi-URL remote: one GitHub URL and one foreign SSH URL.
 	// `remote get-url --push --all` must preserve BOTH URLs and `gw git push`
-	// must push to BOTH the gateway and the foreign SSH remote.
+	// must push to BOTH Bastion and the foreign SSH remote.
 	mixedRepo := filepath.Join(root, "mixed-push-repo")
 	mustRunGitBin(t, gitBin, root, gwEnv, "init", "-b", "main", mixedRepo)
 	mustRunGitBin(t, gitBin, mixedRepo, gwEnv, "remote", "add", "origin", "https://github.com/octo/widgets.git")
@@ -1171,7 +1171,7 @@ esac
 	}
 	gotPushURLs := strings.Fields(strings.TrimSpace(string(pushURLsOut)))
 	if len(gotPushURLs) != 2 || gotPushURLs[0] != "ssh://git@gw.invalid/octo/widgets.git" || gotPushURLs[1] != "ssh://git@foreign.test/org/foreign.git" {
-		t.Fatalf("mixed remote push URLs = %q, want both gateway and foreign URLs", gotPushURLs)
+		t.Fatalf("mixed remote push URLs = %q, want both Bastion and foreign URLs", gotPushURLs)
 	}
 	_ = os.Remove(foreignLog)
 	gitSrv.reset()
@@ -1179,14 +1179,14 @@ esac
 		t.Fatalf("mixed multi-URL gw git push failed: %s", errOut)
 	}
 	if got := strings.TrimSpace(mustRunGitBin(t, gitBin, bareMain, gwEnv, "rev-parse", "refs/heads/mixed-push")); got != mixedOID {
-		t.Fatalf("mixed push gateway target refs/heads/mixed-push = %q, want %q", got, mixedOID)
+		t.Fatalf("mixed push Bastion target refs/heads/mixed-push = %q, want %q", got, mixedOID)
 	}
 	if got := strings.TrimSpace(mustRunGitBin(t, gitBin, bareForeign, gwEnv, "rev-parse", "refs/heads/mixed-push")); got != mixedOID {
 		t.Fatalf("mixed push foreign target refs/heads/mixed-push = %q, want %q", got, mixedOID)
 	}
 
 	// Longer ordinary caller `insteadOf` mirror rule must be respected on BOTH
-	// fetch and push (must not send pushes to the gateway).
+	// fetch and push (must not send pushes to Bastion).
 	mirrorRoot := filepath.Join(root, "local-mirror")
 	if err := os.MkdirAll(mirrorRoot, 0o700); err != nil {
 		t.Fatal(err)
@@ -1209,7 +1209,7 @@ esac
 		t.Fatalf("gw git push with longer insteadOf mirror failed: %s", errOut)
 	}
 	if gitSrv.dials.Load() != 0 {
-		t.Fatalf("longer caller insteadOf mirror rule unexpectedly dialed gateway on push: dials=%d", gitSrv.dials.Load())
+		t.Fatalf("longer caller insteadOf mirror rule unexpectedly dialed Bastion on push: dials=%d", gitSrv.dials.Load())
 	}
 	if got := strings.TrimSpace(mustRunGitBin(t, gitBin, bareMirror, gwEnv, "rev-parse", "refs/heads/mirror-push")); got != mirrorOID {
 		t.Fatalf("mirror bare repo refs/heads/mirror-push = %q, want %q", got, mirrorOID)
@@ -1232,7 +1232,7 @@ esac
 		t.Fatalf("longer -c insteadOf mirror push failed: %s", errOut)
 	}
 	if gitSrv.dials.Load() != 0 {
-		t.Fatalf("longer -c insteadOf mirror rule unexpectedly dialed gateway: dials=%d", gitSrv.dials.Load())
+		t.Fatalf("longer -c insteadOf mirror rule unexpectedly dialed Bastion: dials=%d", gitSrv.dials.Load())
 	}
 	if got := strings.TrimSpace(mustRunGitBin(t, gitBin, bareMirror, gwEnv, "rev-parse", "refs/heads/cli-mirror-push")); got != mirrorOID {
 		t.Fatalf("mirror bare repo refs/heads/cli-mirror-push = %q, want %q", got, mirrorOID)
@@ -1261,7 +1261,7 @@ esac
 		t.Fatalf("gw git fetch --all failed: %s", errOut)
 	}
 	if gitSrv.dials.Load() == 0 {
-		t.Fatal("gw git fetch --all did not reach gateway for origin")
+		t.Fatal("gw git fetch --all did not reach Bastion for origin")
 	}
 	if fLog, err := os.ReadFile(foreignLog); err != nil || !strings.Contains(string(fLog), "foreign.test") || !strings.Contains(string(fLog), "VAR=UNSET") {
 		t.Fatalf("foreign remote did not use file-scope core.sshCommand with clean GIT_SSH_VARIANT: %q (%v)", fLog, err)
@@ -1306,7 +1306,7 @@ esac
 		t.Fatal("gw --gw-ssh -G git@gw.invalid leaked to foreign launcher")
 	}
 
-	// Inherited GIT_SSH_COMMAND is bypassed for gateway remotes under `gw git`
+	// Inherited GIT_SSH_COMMAND is bypassed for Bastion remotes under `gw git`
 	// while still used for foreign hosts.
 	hijackLog := filepath.Join(root, "hijack.log")
 	hijackSSH := filepath.Join(root, "hijack-ssh.sh")
@@ -1319,11 +1319,11 @@ esac
 		t.Fatalf("gw git fetch origin with inherited GIT_SSH_COMMAND failed: code=%d dials=%d err=%q", code, gitSrv.dials.Load(), errOut)
 	}
 	if _, err := os.Stat(hijackLog); err == nil {
-		t.Fatal("inherited GIT_SSH_COMMAND wrongly invoked for gateway remote under gw git")
+		t.Fatal("inherited GIT_SSH_COMMAND wrongly invoked for Bastion remote under gw git")
 	}
 
 	// Denied grant hint on stderr + exit 128.
-	gitSrv.setDenied("octo/widgets", "gateway: access denied: missing github:contents:read octo/widgets; run: gw add github:contents:read=octo/widgets")
+	gitSrv.setDenied("octo/widgets", "Bastion: access denied: missing github:contents:read octo/widgets; run: gw add github:contents:read=octo/widgets")
 	if code, _, errOut := runSubprocess(t, dualRepo, gwEnv, nil, gwBin, "git", "fetch", "origin"); code != 128 || !strings.Contains(string(errOut), "gw add github:contents:read=octo/widgets") {
 		t.Fatalf("denied fetch: code=%d err=%q", code, errOut)
 	}
@@ -1331,10 +1331,10 @@ esac
 }
 
 // TestGitEndToEndGatewayMirror runs the compiled gw CLI end-to-end against the
-// real merged gateway stack in-process: enroll + credservice.Manager +
+// real merged Bastion stack in-process: enroll + credservice.Manager +
 // sshgw.Server + gitgw.Handler (real bare mirror, pre-receive hook, upstream
 // SSH server). Exercises transient gw git clone (--filter=blob:none + lazy
-// fetch), plain git retaining the raw origin without gateway routing, gw git
+// fetch), plain git retaining the raw origin without Bastion routing, gw git
 // fetch, push under agent/<name>/, refused push outside the prefix with a clear
 // message, and explicit HTTPS pushurl.
 func TestGitEndToEndGatewayMirror(t *testing.T) {
@@ -1367,7 +1367,7 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 	}
 
 	upBare := seedBareGitRepo(t, gitBin, root, "upstream-widgets", map[string]string{
-		"README.md": "hello gateway mirror\n",
+		"README.md": "hello Bastion mirror\n",
 	})
 	upOwnerKey, upOwnerPEM, _ := sshTestKeyPair(t)
 	upHostKey, _, upHostPub := sshTestKeyPair(t)
@@ -1585,8 +1585,8 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 		t.Fatalf("promisor = %q, want true", prom)
 	}
 
-	// `gw git show` and `gw git checkout` trigger lazy blob fetch through the real gateway mirror.
-	if code, got, errOut := runSubprocess(t, cloneDir, env, nil, gwBin, "git", "-c", "protocol.version=2", "show", "HEAD:README.md"); code != 0 || string(got) != "hello gateway mirror\n" {
+	// `gw git show` and `gw git checkout` trigger lazy blob fetch through the real Bastion mirror.
+	if code, got, errOut := runSubprocess(t, cloneDir, env, nil, gwBin, "git", "-c", "protocol.version=2", "show", "HEAD:README.md"); code != 0 || string(got) != "hello Bastion mirror\n" {
 		t.Fatalf("lazy fetch README.md: code=%d out=%q err=%q", code, got, errOut)
 	}
 	if code, _, errOut := runSubprocess(t, cloneDir, env, nil, gwBin, "git", "-c", "protocol.version=2", "checkout", "main"); code != 0 {
@@ -1644,14 +1644,14 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 	// access: no gw add.
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/main"); code == 0 {
 		t.Fatalf("disallowed push to refs/heads/main unexpectedly succeeded")
-	} else if wantHint := "gateway policy does not allow it: ask the human, or use github:contents:write octo/widgets@agent/" + agentName + "/* instead (standing access: no gw add needed)"; !strings.Contains(string(errOut), wantHint) {
+	} else if wantHint := "Bastion policy does not allow it: ask the human, or use github:contents:write octo/widgets@agent/" + agentName + "/* instead (standing access: no gw add needed)"; !strings.Contains(string(errOut), wantHint) {
 		t.Fatalf("refused push to refs/heads/main missing alternative %q:\n%s", wantHint, errOut)
 	}
 
 	// Push to another agent's prefix without a matching grant MUST be refused.
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/agent/other/feature"); code == 0 {
 		t.Fatalf("disallowed push to foreign agent prefix unexpectedly succeeded")
-	} else if wantHint := "missing github:contents:write octo/widgets@agent/other/feature; gateway policy does not allow it: ask the human, or use github:contents:write octo/widgets@agent/" + agentName + "/* instead"; !strings.Contains(string(errOut), wantHint) {
+	} else if wantHint := "missing github:contents:write octo/widgets@agent/other/feature; Bastion policy does not allow it: ask the human, or use github:contents:write octo/widgets@agent/" + agentName + "/* instead"; !strings.Contains(string(errOut), wantHint) {
 		t.Fatalf("refused push to foreign agent prefix missing alternative %q:\n%s", wantHint, errOut)
 	}
 
@@ -1688,17 +1688,17 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 
 	// A fresh workspace with only the bootstrap token: gw git enrolls before
 	// git starts (git's gw helpers never see the token), says so once, and
-	// the gateway-routed git command then runs as the new identity.
+	// Bastion-routed git command then runs as the new identity.
 	autoWS := filepath.Join(root, "auto-ws")
 	if err := os.Mkdir(autoWS, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	tokenEnv := append(slices.Clone(env), "GW_CLIENT_TOKEN="+token)
 	clockMu.Lock()
-	now = now.Add(time.Second) // a new enrollment needs the gateway clock to advance
+	now = now.Add(time.Second) // a new enrollment needs Bastion clock to advance
 	clockMu.Unlock()
 	code, out, errOut := runGitMirrorSubprocess(t, autoWS, tokenEnv, gwBin, "git", "ls-remote", "https://github.com/octo/widgets.git")
-	autoName, ok := strings.CutPrefix(strings.SplitN(string(errOut), "\n", 2)[0], "gw: enrolled with the gateway as ")
+	autoName, ok := strings.CutPrefix(strings.SplitN(string(errOut), "\n", 2)[0], "gw: enrolled with Bastion as ")
 	if code != 0 || !ok || autoName == "" || autoName == agentName || !strings.Contains(string(out), "refs/heads/main") {
 		t.Fatalf("gw git in an unenrolled workspace did not enroll and run: code=%d stdout=%q stderr=%q", code, out, errOut)
 	}
@@ -1851,7 +1851,7 @@ func TestGitHelpDocumentsDashCDiscoveryAndGWInvalidRemotes(t *testing.T) {
 
 // TestGitSSHHelperPrintsRefusalReason runs the gw --gw-ssh helper git starts
 // for gw git with SSH invocations it refuses and expects the specific reason
-// on stderr, not "gateway operation failed".
+// on stderr, not "Bastion operation failed".
 func TestGitSSHHelperPrintsRefusalReason(t *testing.T) {
 	const accepts = "it accepts only the SSH options git itself passes (-4, -6, -T, -p 22, -o SendEnv=GIT_PROTOCOL)"
 	for _, tc := range []struct {
@@ -1869,7 +1869,7 @@ func TestGitSSHHelperPrintsRefusalReason(t *testing.T) {
 		{[]string{"-p", "2222", "git@gw.invalid", "git-upload-pack 'octo/widgets.git'"},
 			"GitHub remotes under gw git use port 22; remove the port from the remote URL"},
 		{[]string{"git@gw.invalid", "git-upload-archive 'octo/widgets.git'"},
-			"only git fetch and push (git-upload-pack, git-receive-pack) go through the gateway; other SSH commands are not supported"},
+			"only git fetch and push (git-upload-pack, git-receive-pack) go through Bastion; other SSH commands are not supported"},
 		{[]string{"git@gw.invalid", "git-upload-pack 'octo/widgets/extra.git'"},
 			"the remote path must be a GitHub repository OWNER/REPO.git"},
 	} {
@@ -1890,7 +1890,7 @@ func TestGitSSHHelperPrintsRefusalReason(t *testing.T) {
 }
 
 // TestGitSSHHelperReportsDroppedConnection checks what gw git's SSH helper
-// shows when the gateway drops the connection mid-operation (after GitHub
+// shows when Bastion drops the connection mid-operation (after GitHub
 // accepted the command or while it still is), as it does when the grant or
 // the session ends: OpenSSH's own line for GitHub and exit
 // status 255, as git over ssh to GitHub shows a dropped connection.
@@ -1920,7 +1920,7 @@ func TestGitSSHHelperReportsDroppedConnection(t *testing.T) {
 	env["PATH"] = "/usr/bin:/bin"
 	env["GW_INTERNAL_GIT_ROUTED"] = "1"
 
-	// The gateway drops the connection after GitHub accepted the command,
+	// Bastion drops the connection after GitHub accepted the command,
 	// or while it is still accepting it (the exec request unanswered).
 	for _, tc := range []struct{ repo, stdout string }{
 		{"drop-conn", "before-drop\n"},

@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	rawSecretWarningText = "When the agent redeems this grant, its process receives the secret value. It can be copied and used outside the gateway. Revoking access cannot recall copies. Rotate the secret to invalidate them."
+	rawSecretWarningText = "When the agent redeems this grant, its process receives the secret value. It can be copied and used outside Bastion. Revoking access cannot recall copies. Rotate the secret to invalidate them."
 	prApprovalWarning    = "Can approve pull requests."
 )
 

@@ -31,7 +31,7 @@ func TestSSHAuthRejectedInvalidUsernameOmitsRawUser(t *testing.T) {
 		t.Fatalf("SSH username refusal audit = %s", got)
 	}
 	// The peer has not authenticated, so the refusal stays out of the
-	// gateway log window.
+	// Bastion log window.
 	if lines := log.Window().Lines; len(lines) != 0 {
 		t.Fatalf("SSH username refusal entered the log window: %q", lines)
 	}
@@ -39,7 +39,7 @@ func TestSSHAuthRejectedInvalidUsernameOmitsRawUser(t *testing.T) {
 
 // SSH connections refused for lacking a valid certificate, whether for
 // git, a bastion target or signing, are written to the output stream but
-// kept out of the gateway log window: anyone who can reach the listener
+// kept out of Bastion log window: anyone who can reach the listener
 // can cause them.
 func TestSSHInvalidCertificateStaysOutOfWindow(t *testing.T) {
 	for _, user := range []string{"git", "box+account", "sign"} {
@@ -61,7 +61,7 @@ func TestSSHInvalidCertificateStaysOutOfWindow(t *testing.T) {
 	}
 }
 
-// nopGitHandler stands in for the git gateway, so the git user is served.
+// nopGitHandler stands in for the git Bastion, so the git user is served.
 type nopGitHandler struct{}
 
 func (nopGitHandler) HandleExec(context.Context, GitExecRequest) {}
@@ -70,7 +70,7 @@ func TestSSHRefusedTypesLogEnumOnly(t *testing.T) {
 	const raw = "unconfirmed-ssh-type@example.com"
 	var out bytes.Buffer
 	s := &Server{log: auditlog.New(&out, 10)}
-	bc := &bastionConn{srv: s, sessionID: "test-session", box: "test-box", account: "test-account"}
+	bc := &boxConn{srv: s, sessionID: "test-session", box: "test-box", account: "test-account"}
 	bc.logRefused("ssh_global_request_refused", raw)
 	bc.logRefused("ssh_channel_refused", raw)
 
@@ -156,7 +156,7 @@ func TestBastionUpstreamConnectStages(t *testing.T) {
 	}
 
 	t.Run("dial", func(t *testing.T) {
-		bc := &bastionConn{
+		bc := &boxConn{
 			ctx: context.Background(),
 			srv: &Server{
 				dialTimeout: time.Second,
@@ -178,7 +178,7 @@ func TestBastionUpstreamConnectStages(t *testing.T) {
 
 	t.Run("hostkey_mismatch", func(t *testing.T) {
 		addr := startMockSSH(t, false, false)
-		bc := &bastionConn{ctx: context.Background(), srv: &Server{dialTimeout: 5 * time.Second}}
+		bc := &boxConn{ctx: context.Background(), srv: &Server{dialTimeout: 5 * time.Second}}
 		_, err := bc.dialUpstream(&sshpolicy.BoxCredentials{
 			Addr:       addr,
 			Account:    "ops",
@@ -192,7 +192,7 @@ func TestBastionUpstreamConnectStages(t *testing.T) {
 
 	t.Run("auth", func(t *testing.T) {
 		addr := startMockSSH(t, true, false)
-		bc := &bastionConn{ctx: context.Background(), srv: &Server{dialTimeout: 5 * time.Second}}
+		bc := &boxConn{ctx: context.Background(), srv: &Server{dialTimeout: 5 * time.Second}}
 		_, err := bc.dialUpstream(&sshpolicy.BoxCredentials{
 			Addr:       addr,
 			Account:    "ops",
@@ -206,7 +206,7 @@ func TestBastionUpstreamConnectStages(t *testing.T) {
 
 	t.Run("open_channel", func(t *testing.T) {
 		addr := startMockSSH(t, false, true)
-		bc := &bastionConn{ctx: context.Background(), srv: &Server{dialTimeout: 5 * time.Second}}
+		bc := &boxConn{ctx: context.Background(), srv: &Server{dialTimeout: 5 * time.Second}}
 		up, err := bc.dialUpstream(&sshpolicy.BoxCredentials{
 			Addr:       addr,
 			Account:    "ops",

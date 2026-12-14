@@ -1,4 +1,4 @@
-# Run programs with gateway access
+# Run programs with Bastion access
 
 `gw run PROG [ARGS...]` passes every argument after the program name to
 the program. Use an explicit shell for shell syntax. The program uses your
@@ -20,7 +20,7 @@ GW_AWS_TARGET=AWS_TARGET GW_HCLOUD_PROJECT=PROJECT gw run terraform plan
 files (`AWS_SHARED_CREDENTIALS_FILE`, `AWS_CREDENTIAL_PROFILES_FILE`, and
 `BOTO_CONFIG` set to `/dev/null`, with `AWS_SDK_LOAD_CONFIG=1` and
 `AWS_EC2_METADATA_DISABLED=true`). In an enrolled workspace with a supported
-path, it wires a read-only `AWS_CONFIG_FILE` that fetches gateway credentials
+path, it wires a read-only `AWS_CONFIG_FILE` that fetches Bastion credentials
 lazily on first AWS use, combining compatible live grants when no target is
 set. When `GW_ORIGIN` and a bootstrap token are set, `gw run aws` enrolls on
 first use even without a workspace (warning and continuing offline if
@@ -29,8 +29,8 @@ programs such as `gw run terraform plan` without selectors, references, or an
 existing workspace stay offline without enrolling; in an existing workspace
 with an expired certificate, `gw run` attempts to replace the identity before
 writing `AWS_CONFIG_FILE` (once the workspace holds a locally usable identity
-and no other gateway-dependent selectors or references are set, preparation
-costs no gateway request while credential vending remains lazy). When no
+and no other selectors or references requiring Bastion are set, preparation
+costs no Bastion request while credential vending remains lazy). When no
 published generation exists, or when the workspace or `gw` path contains
 characters outside the supported AWS path alphabet, `AWS_CONFIG_FILE` is set to
 `/dev/null` so generic programs and SDKs load cleanly and find no credentials.
@@ -39,7 +39,7 @@ token is set, replacement fails with selectors and references unset, or an
 inherited parent identity requires explicit `gw init` replacement),
 `AWS_CONFIG_FILE` still points at that retained generation: local commands such
 as `aws --version` still run, while AWS calls fail in the credential helper
-instead of falling back to ambient credentials. If the gateway is unreachable or has no AWS
+instead of falling back to ambient credentials. If Bastion is unreachable or has no AWS
 grants, an AWS call likewise fails via the credential helper instead of falling
 back to ambient credentials. Set `GW_AWS_TARGET` and, when required,
 `GW_AWS_SOURCE_IP` to select one AWS grant. For Hetzner service commands,
@@ -47,7 +47,7 @@ back to ambient credentials. Set `GW_AWS_TARGET` and, when required,
 Terraform, set `GW_HCLOUD_PROJECT`. If a selection is required, set the
 variable shown in the error.
 
-An explicit AWS or Hetzner selection requires a reachable gateway and a live
+An explicit AWS or Hetzner selection requires a reachable Bastion and a live
 matching grant before launch, even for version checks. With provider selectors
 and references unset, local commands such as `gw run aws --version` and
 `gw run hcloud version` still run offline (with a warning if initial enrollment
@@ -56,13 +56,13 @@ or expired-certificate replacement fails).
 For generic programs, `gw run` preserves your `HOME` (so configs such as
 `~/.gitconfig` and `~/.terraformrc` remain reachable). Only `gw aws` and
 `gw run aws` replace `HOME` with an isolated directory. Because `gw run` points
-AWS SDKs at the gateway via standard environment variables while keeping
+AWS SDKs at Bastion via standard environment variables while keeping
 `HOME`, some SDKs may still read files under `~/.aws` — do not keep AWS
-credentials in the agent's home directory. Hetzner tools use the gateway’s
+credentials in the agent's home directory. Hetzner tools use Bastion’s
 Cloud and Storage endpoints when a project grant is available.
 
 Use `gw run` to pass a bearer directly to the program. `gw` does not cache
-bearers on disk; on each launch the gateway reuses the caller's live bearer
+bearers on disk; on each launch Bastion reuses the caller's live bearer
 (restarting its `derived_ttl` validity) or mints one if none is live.
 
 ## Forwarding references
@@ -89,8 +89,8 @@ For Cloudflare, use `gwref:cloudflare/SCOPE@ZONE` or
 Configure your client for the supplied API base URL and use the bearer in the
 `Authorization` header.
 
-Set `GW_CA_FILE` to the gateway service CA PEM path, or to `system` if
-the consuming tool already trusts the gateway. For either forwarding reference,
+Set `GW_CA_FILE` to Bastion service CA PEM path, or to `system` if
+the consuming tool already trusts Bastion. For either forwarding reference,
 the program receives the generated CA bundle path in its `_GW_CA_FILE`
 companion when a PEM path is supplied. Configure the client to use that bundle.
 

@@ -61,7 +61,7 @@ var (
 	// ErrPushDuplicateRef indicates the same ref appeared more than once in one push.
 	ErrPushDuplicateRef = errors.New("duplicate ref in push")
 	// ErrPushCommandListTooLarge indicates the receive-pack command list and
-	// push options exceed the gateway's 64 MiB buffering cap.
+	// push options exceed Bastion's 64 MiB buffering cap.
 	ErrPushCommandListTooLarge = errors.New("push command list exceeds size limit")
 )
 
@@ -574,7 +574,7 @@ func evaluatePushCommandList(cmds *pushCommandList) (targets []grants.Target, de
 		case bytes.HasPrefix(refBytes, []byte("refs/heads/")):
 			branch, err := ValidateBranchRef(ref)
 			if err != nil {
-				deny(i, ref, "disallowed_ref", "gateway: "+err.Error())
+				deny(i, ref, "disallowed_ref", "Bastion: "+err.Error())
 				return true
 			}
 			if decisions != nil {
@@ -589,7 +589,7 @@ func evaluatePushCommandList(cmds *pushCommandList) (targets []grants.Target, de
 		case bytes.HasPrefix(refBytes, []byte("refs/tags/")):
 			tag, err := ValidateTagRef(ref)
 			if err != nil {
-				deny(i, ref, "disallowed_ref", "gateway: "+err.Error())
+				deny(i, ref, "disallowed_ref", "Bastion: "+err.Error())
 				return true
 			}
 			if decisions != nil {
@@ -603,7 +603,7 @@ func evaluatePushCommandList(cmds *pushCommandList) (targets []grants.Target, de
 			})
 
 		default:
-			deny(i, ref, "disallowed_ref", fmt.Sprintf("gateway: ref %q is not under refs/heads/ or refs/tags/", ref))
+			deny(i, ref, "disallowed_ref", fmt.Sprintf("Bastion: ref %q is not under refs/heads/ or refs/tags/", ref))
 		}
 		return true
 	})
@@ -638,7 +638,7 @@ func evaluatePushUpdates(updates []RefUpdate) (targets []grants.Target, decision
 		case strings.HasPrefix(u.Ref, "refs/heads/"):
 			branch, err := ValidateBranchRef(u.Ref)
 			if err != nil {
-				deny(i, u.Ref, "disallowed_ref", "gateway: "+err.Error(), err)
+				deny(i, u.Ref, "disallowed_ref", "Bastion: "+err.Error(), err)
 				continue
 			}
 			decisions[i] = pushRefDecision{Ref: u.Ref, Allowed: true}
@@ -651,7 +651,7 @@ func evaluatePushUpdates(updates []RefUpdate) (targets []grants.Target, decision
 		case strings.HasPrefix(u.Ref, "refs/tags/"):
 			tag, err := ValidateTagRef(u.Ref)
 			if err != nil {
-				deny(i, u.Ref, "disallowed_ref", "gateway: "+err.Error(), err)
+				deny(i, u.Ref, "disallowed_ref", "Bastion: "+err.Error(), err)
 				continue
 			}
 			decisions[i] = pushRefDecision{Ref: u.Ref, Allowed: true}
@@ -664,7 +664,7 @@ func evaluatePushUpdates(updates []RefUpdate) (targets []grants.Target, decision
 
 		default:
 			err := fmt.Errorf("ref %q is not under refs/heads/ or refs/tags/: %w", u.Ref, ErrDisallowedRefNamespace)
-			deny(i, u.Ref, "disallowed_ref", fmt.Sprintf("gateway: ref %q is not under refs/heads/ or refs/tags/", u.Ref), err)
+			deny(i, u.Ref, "disallowed_ref", fmt.Sprintf("Bastion: ref %q is not under refs/heads/ or refs/tags/", u.Ref), err)
 		}
 	}
 
@@ -774,7 +774,7 @@ func writeReportStatus(w io.Writer, caps pushCapabilities, decisions []pushRefDe
 	for _, d := range decisions {
 		msg := d.Message
 		if d.Allowed || msg == "" {
-			msg = "gateway: push rejected because another ref was denied"
+			msg = "Bastion: push rejected because another ref was denied"
 		}
 		if err := writeLine(d.Ref, msg); err != nil {
 			return err

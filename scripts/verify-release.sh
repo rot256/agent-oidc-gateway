@@ -3,11 +3,11 @@ set -euo pipefail
 
 # Verify a complete downloaded release of agent-oidc-gateway.
 #
-# DIR must hold every asset of release <tag>: the gateway binaries
-# agent-oidc-gateway_<tag>_linux_{amd64,arm64}, the gw tarballs
+# DIR must hold every asset of release <tag>: Bastion binaries
+# bastion_<tag>_linux_{amd64,arm64}, the gw tarballs
 # gw_<tag>_linux_{amd64,arm64}.tar.gz (gw and its agent skill), SHA256SUMS,
 # gw_<tag>_SHA256SUMS and the Sigstore bundle
-# agent-oidc-gateway_<tag>.sigstore.json. Any missing asset fails. Then:
+# bastion_<tag>.sigstore.json. Any missing asset fails. Then:
 #   1. each checksum file lists exactly its expected assets, and every
 #      listed checksum matches (sha256sum -c --strict);
 #   2. each gateway binary, gw tarball and checksum file has a build
@@ -46,10 +46,10 @@ done
 
 ref="refs/tags/${tag}"
 identity="${repo_url}/${workflow}@${ref}"
-bundle="agent-oidc-gateway_${tag}.sigstore.json"
+bundle="bastion_${tag}.sigstore.json"
 gw_sums="gw_${tag}_SHA256SUMS"
 
-srv="agent-oidc-gateway_${tag}_linux"
+srv="bastion_${tag}_linux"
 tgz="gw_${tag}_linux"
 gw_assets=("${tgz}_amd64.tar.gz" "${tgz}_arm64.tar.gz")
 assets=("${srv}_amd64" "${srv}_arm64" "${gw_assets[@]}")

@@ -1,12 +1,12 @@
 # Commit and tag signing
 
-The gateway holds the signing key. `gw git` sends signing requests to it when
+Bastion holds the signing key. `gw git` sends signing requests to it when
 your git config names the key `gw:gateway`. Commit signing (`sign:commit`) and
 tag signing (`sign:tag`) are separate permissions; neither implies the other.
 
 ## Examples
 
-Run signed commits with `gw git commit` when you use the gateway signing key.
+Run signed commits with `gw git commit` when you use Bastion signing key.
 
 Sign a commit with settings for this invocation:
 
@@ -46,7 +46,7 @@ policy has no `sign:tag` rule, so there `gw add` refuses it):
 gw add sign:tag   # refused
 ```
 
-When your gateway's policy allows `sign:tag` and the grant is approved:
+When your Bastion's policy allows `sign:tag` and the grant is approved:
 
 ```sh
 gw git tag -s v1.0.0 -m "Release v1.0.0"
@@ -92,7 +92,7 @@ Use `--global` instead of the repo-local `config` to opt in everywhere when
   `user.signingKey`, `user.name`, `user.email` or `*.gpgSign`.
 - Without the opt-in, `gw git` signs exactly like plain git: your own SSH key,
   `ssh-agent`, OpenPGP or X.509 setup works unchanged and never contacts the
-  gateway.
+  Bastion.
 - Plain `git` (not `gw git`) cannot sign with `gw:gateway`; it fails.
 - A local file literally named `gw:gateway` is shadowed; refer to it as
   `./gw:gateway`.
@@ -101,9 +101,9 @@ Use `--global` instead of the repo-local `config` to opt in everywhere when
 
 | Message starts with | What to do |
 | --- | --- |
-| `commit signing failed: missing sign:commit grant` | `gw add sign:commit`, `gw wait`, retry; or commit with `--no-gpg-sign`. If it says `gateway policy does not allow it: ask the human`, ask the human or commit with `--no-gpg-sign`. |
-| `tag signing failed: missing sign:tag grant` | `gw add sign:tag`, `gw wait`, retry; or tag with `git tag --no-sign` (or `tag.gpgSign=false`). If it says `gateway policy does not allow it: ask the human`, ask the human or tag with `--no-sign`. |
-| `commit author/committer does not match gateway commit identity` | Set `user.name`/`user.email` to the printed identity; for amend, rebase or cherry-pick of others' commits add `--reset-author`; or `--no-gpg-sign`. |
-| `tagger does not match gateway commit identity` | Set `user.name`/`user.email` to the printed identity (and clear `GIT_COMMITTER_*` overrides), or tag with `--no-sign`. |
-| `commit signing is not configured on this gateway` / `tag signing is not configured on this gateway` | No signing key on this gateway. Commit with `--no-gpg-sign` or tag with `--no-sign` and tell the human. |
+| `commit signing failed: missing sign:commit grant` | `gw add sign:commit`, `gw wait`, retry; or commit with `--no-gpg-sign`. If it says `Bastion policy does not allow it: ask the human`, ask the human or commit with `--no-gpg-sign`. |
+| `tag signing failed: missing sign:tag grant` | `gw add sign:tag`, `gw wait`, retry; or tag with `git tag --no-sign` (or `tag.gpgSign=false`). If it says `Bastion policy does not allow it: ask the human`, ask the human or tag with `--no-sign`. |
+| `commit author/committer does not match Bastion commit identity` | Set `user.name`/`user.email` to the printed identity; for amend, rebase or cherry-pick of others' commits add `--reset-author`; or `--no-gpg-sign`. |
+| `tagger does not match Bastion commit identity` | Set `user.name`/`user.email` to the printed identity (and clear `GIT_COMMITTER_*` overrides), or tag with `--no-sign`. |
+| `commit signing is not configured on this Bastion` / `tag signing is not configured on this Bastion` | No signing key on this Bastion. Commit with `--no-gpg-sign` or tag with `--no-sign` and tell the human. |
 | `signing refused: payload is not an unsigned git commit or tag` / `tag signing refused: payload is not an unsigned git tag` | Merge tags and already-signed payloads cannot be signed. |

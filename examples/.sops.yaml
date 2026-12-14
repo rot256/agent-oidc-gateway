@@ -1,8 +1,8 @@
-# SOPS creation rules for gateway.sops.yaml (https://github.com/getsops/sops).
+# SOPS creation rules for bastion.sops.yaml (https://github.com/getsops/sops).
 # Replace the recipient placeholder with the public key printed by age-keygen.
 creation_rules:
-  - path_regex: (^|/)gateway\.sops\.yaml$
-    # Leave only sections marked with # gateway-bootstrap in gateway.sops.yaml plaintext.
+  - path_regex: (^|/)bastion\.sops\.yaml$
+    # Leave only sections marked with # bastion-bootstrap in bastion.sops.yaml plaintext.
     # Requires external TLS key file paths (not inline PEM) and a public PKCE IdP client.
-    unencrypted_comment_regex: "^\\s*gateway-bootstrap\\s*$"
-    age: age1REPLACE_ME_GATEWAY_AGE_PUBLIC_KEY
+    unencrypted_comment_regex: "^\\s*bastion-bootstrap\\s*$"
+    age: age1REPLACE_ME_BASTION_AGE_PUBLIC_KEY

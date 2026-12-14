@@ -41,7 +41,7 @@ func TestE2EGatewayChosenNamesAndAutoEnroll(t *testing.T) {
 
 	const token = enrolled.Token
 	plain := f.yaml(issuer, "gateway", "groups", "idp:ops", "", ca, token, "")
-	cfgPath := filepath.Join(root, "gateway.yaml")
+	cfgPath := filepath.Join(root, "bastion.yaml")
 	recipient := identity.Recipient().String()
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
 
@@ -145,7 +145,7 @@ func TestE2EGatewayChosenNamesAndAutoEnroll(t *testing.T) {
 			oldResp.StatusCode, oldResp.Header, string(oldRaw), gwcompat.MinimumHeader, gwcompat.Minimum)
 	}
 
-	// 2. Without a bootstrap token, a command that needs the gateway fails
+	// 2. Without a bootstrap token, a command that needs Bastion fails
 	//    as not enrolled and writes no state.
 	ws0 := mkWork("ws0")
 	if res := runCommand(t, ws0, runTestEnv(root, f), gwBin, "status"); res.code != 1 || !strings.Contains(res.err, "workspace not found") {
@@ -156,7 +156,7 @@ func TestE2EGatewayChosenNamesAndAutoEnroll(t *testing.T) {
 	}
 
 	// 3. With a token, the first command enrolls on its own, says so once on
-	//    stderr, and carries on; the gateway chose the name.
+	//    stderr, and carries on; Bastion chose the name.
 	ws1 := mkWork("ws1")
 	auto := runCommand(t, ws1, baseEnv, gwBin, "caps", "--full", "--json")
 	if auto.code != 0 {
@@ -167,7 +167,7 @@ func TestE2EGatewayChosenNamesAndAutoEnroll(t *testing.T) {
 		t.Fatalf("decode caps 1: %v", err)
 	}
 	unsuffixed(caps1.Name)
-	if want := "gw: enrolled with the gateway as " + caps1.Name + "\n"; auto.err != want {
+	if want := "gw: enrolled with Bastion as " + caps1.Name + "\n"; auto.err != want {
 		t.Fatalf("first gw caps stderr = %q, want %q", auto.err, want)
 	}
 	if caps1.BranchPrefix != "agent/"+caps1.Name+"/" {
@@ -215,7 +215,7 @@ func TestE2EGatewayChosenNamesAndAutoEnroll(t *testing.T) {
 	}
 	seen := map[string]bool{caps1.Name: true, caps2.Name: true}
 
-	// 6. A gateway restart keeps every name allocated.
+	// 6. a Bastion restart keeps every name allocated.
 	proc.stop()
 	proc2 := startProc()
 	defer proc2.stop()

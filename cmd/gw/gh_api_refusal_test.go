@@ -7,7 +7,7 @@ import (
 )
 
 // TestGHAPIRefused verifies rule 97's no-fallback refusal for `gw gh api`
-// (and the `gh` symlink): it exits 1 with empty stdout and exact gateway
+// (and the `gh` symlink): it exits 1 with empty stdout and exact Bastion
 // guidance without invoking a native `gh` binary on PATH, while preserving
 // exit 3 for a foreign GH_HOST.
 func TestGHAPIRefused(t *testing.T) {
@@ -35,7 +35,7 @@ func TestGHAPIRefused(t *testing.T) {
 		"HOME=" + root,
 		"GW_DIR=" + filepath.Join(root, "gw-state"),
 	}
-	const wantErr = "gw gh: gh api is not supported through the gateway; \"gw gh --help\" lists the commands gw gh serves\n"
+	const wantErr = "gw gh: gh api is not supported through Bastion; \"gw gh --help\" lists the commands gw gh serves\n"
 
 	for _, tc := range []struct {
 		name string
@@ -58,7 +58,7 @@ func TestGHAPIRefused(t *testing.T) {
 
 	// Non-github.com GH_HOST still takes precedence with exit 3.
 	code, out, errOut := runSubprocess(t, wsDir, append(env, "GH_HOST=ghe.example.com"), nil, gwBin, "gh", "api", "/user")
-	const wantHostErr = "gw gh: the gateway supports github.com only; run gh directly for ghe.example.com\n"
+	const wantHostErr = "gw gh: Bastion supports github.com only; run gh directly for ghe.example.com\n"
 	if code != exitGHUnsupportedHost || len(out) != 0 || string(errOut) != wantHostErr {
 		t.Fatalf("foreign GH_HOST: got code=%d out=%q err=%q, want code=%d out=\"\" err=%q",
 			code, out, errOut, exitGHUnsupportedHost, wantHostErr)

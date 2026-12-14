@@ -49,7 +49,7 @@ func (f *awsFixture) storedSourceIP(t *testing.T) (string, bool) {
 	return st.ip, ok
 }
 
-// Standing AWS access with IP binding: the gateway asks for the source IP
+// Standing AWS access with IP binding: Bastion asks for the source IP
 // once, binds credentials to it, keeps it and replaces it only when gw
 // reports another allowed address.
 func TestStandingAWSBindsStoredSourceIP(t *testing.T) {
@@ -94,7 +94,7 @@ func TestStandingAWSBindsStoredSourceIP(t *testing.T) {
 	}
 }
 
-// Without IP binding no source IP is involved: the gateway never asks, and
+// Without IP binding no source IP is involved: Bastion never asks, and
 // a reported one is refused.
 func TestStandingAWSWithoutBindingNeverAsks(t *testing.T) {
 	f := newStandingAWSFixture(t, nil)

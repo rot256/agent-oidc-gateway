@@ -559,7 +559,7 @@ func TestIntegrationBearers(t *testing.T) {
 		f.grant(t, "cloudflare:workers", "account")
 		account := f.issue(t, "cloudflare/workers@account", "")
 		if len(f.cf.Snapshot()) != 0 {
-			t.Fatal("gateway issuance acquired a Cloudflare credential")
+			t.Fatal("Bastion issuance acquired a Cloudflare credential")
 		}
 		base := forwardRoute(f.cf.Server.URL) + "/client/v4"
 		zone := base + "/zones/" + f.cf.ZoneID("example.com") + "/dns_records"
@@ -683,7 +683,7 @@ func TestIntegrationBearers(t *testing.T) {
 		b := f.issue(t, "token/fixture@"+f.upstream.URL, "")
 		base := forwardRoute(f.upstream.URL)
 		if _, body := f.request(t, f.plain, http.MethodGet, base+"/delayed", b.Token, http.StatusOK); body != "delayed response" {
-			t.Fatal("gateway truncated a valid download")
+			t.Fatal("Bastion truncated a valid download")
 		}
 		reader, writer := io.Pipe()
 		defer reader.Close()
@@ -694,7 +694,7 @@ func TestIntegrationBearers(t *testing.T) {
 			_, _ = io.WriteString(writer, "last")
 		}()
 		if _, body := f.requestBody(t, f.plain, http.MethodPost, base+"/upload", b.Token, reader, http.StatusOK); body != "first/last" {
-			t.Fatal("gateway truncated a valid upload")
+			t.Fatal("Bastion truncated a valid upload")
 		}
 		f.grant(t, "hcloud:read", "fixture")
 		hetzner := f.issue(t, "hetzner/fixture", "")
@@ -740,7 +740,7 @@ func TestIntegrationBearers(t *testing.T) {
 		f.request(t, f.plain, http.MethodGet, zone, sibling.Token, http.StatusOK)
 		live := f.cf.Snapshot()
 		if len(live) != 1 || live[0].ExpiresOn.After(sibling.ExpiresAt) {
-			t.Fatal("provider credential was not shared or outlasted the gateway bearers")
+			t.Fatal("provider credential was not shared or outlasted Bastion bearers")
 		}
 		f.request(t, f.owner, http.MethodDelete, bearerRoute+"/"+first.ID, "", http.StatusNoContent)
 		f.request(t, f.plain, http.MethodGet, zone, sibling.Token, http.StatusOK)

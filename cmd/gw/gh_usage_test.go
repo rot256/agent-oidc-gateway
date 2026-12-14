@@ -19,7 +19,7 @@ import (
 // combinations only after requiring credentials, so a hand-off to native gh
 // would print gh's "gh auth login" notice (exit 4) instead of the usage
 // error. gw gh must print gh's message itself (exit 1), without contacting
-// the gateway; the same command run by the oracle with a token shows that
+// Bastion; the same command run by the oracle with a token shows that
 // the message is gh's.
 func TestGHUsageErrorsWithoutNativeGHCredentials(t *testing.T) {
 	t.Parallel()
@@ -165,7 +165,7 @@ func TestGHUsageErrorsWithoutNativeGHCredentials(t *testing.T) {
 				t.Fatalf("gw gh: code=%d stdout=%q stderr=%q, want exit 1 with stderr %q", code, out, errOut, want)
 			}
 			if got := h.gatewayHits.Load() - hits; got != 0 {
-				t.Fatalf("gw gh contacted the gateway %d times", got)
+				t.Fatalf("gw gh contacted Bastion %d times", got)
 			}
 		})
 	}
@@ -181,7 +181,7 @@ func requireGHFlagErrMessage(t *testing.T, gwErr, ghErr []byte) {
 	}
 }
 
-// ghRoutedCommands lists every gateway-routed gh command once, by its
+// ghRoutedCommands lists every Bastion-routed gh command once, by its
 // canonical name.
 func ghRoutedCommands() [][2]string {
 	var cmds [][2]string
@@ -197,7 +197,7 @@ func ghRoutedCommands() [][2]string {
 }
 
 // TestGHJSONFieldListsConsistent checks gw gh's --json tables against each
-// other for every gateway-routed command: a command takes --json exactly
+// other for every Bastion-routed command: a command takes --json exactly
 // when it has gh's field list and the list of fields gw gh serves, and gw
 // gh serves only fields gh knows. TestGHJSONFieldListsMatchOracle checks
 // the lists against gh itself.
@@ -220,7 +220,7 @@ func TestGHJSONFieldListsConsistent(t *testing.T) {
 	}
 }
 
-// TestGHJSONFieldListsMatchOracle derives, for every gateway-routed
+// TestGHJSONFieldListsMatchOracle derives, for every Bastion-routed
 // command, whether gh 2.107.0 takes --json and its field list from the
 // oracle, and pins gw gh's copy to it. gh lists the fields when --json has
 // no value, while parsing flags (before its credential check); a command

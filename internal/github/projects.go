@@ -23,12 +23,12 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
 
-// GitHub Projects (v2). The gateway reads and writes projects with fixed
+// GitHub Projects (v2). Bastion reads and writes projects with fixed
 // GraphQL selections that carry what gh 2.107.0 reads, resolving whether the
 // owner is a user or an organization as gh does.
 //
 // Cross-repository safety: a project can hold issues and pull requests from
-// any repository the gateway's token sees. An item whose content is in a
+// any repository Bastion's token sees. An item whose content is in a
 // repository the identity may not read (github:issues:read for an issue,
 // github:pull-requests:read for a pull request) is redacted: its content is
 // left out, as GitHub leaves out content its viewer may not see (gh shows
@@ -43,7 +43,7 @@ var (
 	// read none of them.
 	errProjectsNoneReadable = errors.New("github: no readable project")
 	// errProjectNoCoverage: the identity holds no grant or standing rule
-	// that could cover a project of the owner, so the gateway does not list
+	// that could cover a project of the owner, so Bastion does not list
 	// the owner's projects.
 	errProjectNoCoverage = errors.New("github: no project grant for owner")
 	// errProjectOwnerUnknown: GitHub resolved the login to both a user and
@@ -568,7 +568,7 @@ func (s *Service) readProject(ctx context.Context, auth *credservice.Authorizati
 }
 
 // projectNumberNotFoundError: the owner exists but GitHub resolves no
-// project with the number, or none the gateway's credential can see.
+// project with the number, or none Bastion's credential can see.
 // ownerType says which owner field GitHub reported it on, which gh names in
 // its message.
 type projectNumberNotFoundError struct{ ownerType string }
@@ -834,7 +834,7 @@ func countResultBytes(v any) error {
 
 // ProjectList lists the projects of an owner the identity may read, as
 // gh's project list does: at most Limit of them, in GitHub's order (closed
-// ones included). The gateway reads the owner's projects only when the
+// ones included). Bastion reads the owner's projects only when the
 // identity holds a grant or standing rule that can cover one of them, and
 // returns only the projects it may read (github:projects:read on each).
 func (s *Service) ProjectList(ctx context.Context, identity credservice.Identity, in api.ProjectListInput) (*api.ProjectListResult, error) {
@@ -1589,7 +1589,7 @@ type gqlNodeLookup struct {
 }
 
 // projectAnyCovered reports whether the identity holds any live project
-// grant or standing project rule, before the gateway looks up a node ID it
+// grant or standing project rule, before Bastion looks up a node ID it
 // was given.
 func (s *Service) projectAnyCovered(ctx context.Context, identity credservice.Identity) (bool, error) {
 	caps, err := s.auth.Capabilities(ctx, identity)

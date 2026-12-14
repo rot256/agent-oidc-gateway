@@ -26,7 +26,7 @@ const (
 	RoutePendingRequests = "/gw/v1/requests/pending"
 	// RouteRelease is the mTLS-authenticated grant release route.
 	RouteRelease = "/gw/v1/release"
-	// RouteLogs is the mTLS-authenticated gateway log route (gateway:logs).
+	// RouteLogs is the mTLS-authenticated Bastion log route (gateway:logs).
 	RouteLogs = "/gw/v1/logs"
 
 	// DefaultDocsTopic is the topic fetched when "gw docs" is called without an argument.
@@ -35,7 +35,7 @@ const (
 	MaxWaitPollSeconds = 60
 
 	maxAuthenticatedResponseBytes = 4 << 20
-	// maxLogsResponseBytes bounds GET /gw/v1/logs. The gateway keeps at most
+	// maxLogsResponseBytes bounds GET /gw/v1/logs. Bastion keeps at most
 	// 32 MiB of log lines.
 	maxLogsResponseBytes    = 64 << 20
 	defaultRequestPageLimit = 20
@@ -51,8 +51,8 @@ const (
 	defaultRateLimitInitBackoff  = time.Second
 	defaultRateLimitMaxBackoff   = 5 * time.Second
 	defaultMaxRateLimitBudget    = 75 * time.Second
-	// A gateway restarting under a wait: gw keeps polling for this long
-	// in all before it reports the gateway unreachable.
+	// a Bastion restarting under a wait: gw keeps polling for this long
+	// in all before it reports Bastion unreachable.
 	defaultOutageInitBackoff = time.Second
 	defaultOutageMaxBackoff  = 5 * time.Second
 	defaultMaxOutageBudget   = 30 * time.Second
@@ -85,7 +85,7 @@ type PairIssue struct {
 }
 
 // AlternativeHint returns the `gw add` command for the allowed pair the
-// gateway named instead of a refused one, or "" when it named none. The
+// Bastion named instead of a refused one, or "" when it named none. The
 // hint is terminal-safe and must not be sanitized again.
 func (p PairIssue) AlternativeHint() string {
 	if p.Alternative == nil {
@@ -212,13 +212,13 @@ type RequestView struct {
 	Pairs             []RequestPairResult `json:"pairs"`
 }
 
-// ProtocolError indicates the gateway sent an invalid response.
+// ProtocolError indicates Bastion sent an invalid response.
 type ProtocolError struct {
 	Problem string
 }
 
 func (e *ProtocolError) Error() string {
-	return "invalid gateway response: " + e.Problem
+	return "invalid Bastion response: " + e.Problem
 }
 
 // RequestPage is one paginated page from GET /gw/v1/requests.
@@ -278,7 +278,7 @@ type AWSTemplateCapability struct {
 	SourceIPs         []string `json:"source_ips,omitempty"`
 	SourceIPFromAgent bool     `json:"source_ip_from_agent"`
 	AllowedRegions    []string `json:"allowed_regions,omitempty"`
-	// Refused is set when gateway policy refuses this agent a request for
+	// Refused is set when Bastion policy refuses this agent a request for
 	// the template without a resource restriction.
 	Refused bool `json:"refused,omitempty"`
 	// AllowedTargets lists the resource-restricted targets
@@ -320,14 +320,14 @@ type RuleSummary struct {
 	Target     string `json:"target,omitempty"`
 }
 
-// CommitIdentityCapability describes the author/committer identity used for gateway commit signing.
+// CommitIdentityCapability describes the author/committer identity used for Bastion commit signing.
 type CommitIdentityCapability struct {
 	Name  string `json:"name"`
 	Email string `json:"email"`
 }
 
-// LifetimesCapability describes the gateway's grant lifetimes: the
-// gateway-wide idle timeout (empty for grants fixed to the maximum) and
+// LifetimesCapability describes Bastion's grant lifetimes: the
+// Bastion-wide idle timeout (empty for grants fixed to the maximum) and
 // maximum lifetime, and the rules that set their own. When several rules
 // cover a pair, the smallest maximum applies with its rule's idle timeout.
 type LifetimesCapability struct {
@@ -444,11 +444,11 @@ func (s *GatewaySession) GetDocs(ctx context.Context, topic string) (string, err
 	return s.doTextGet(ctx, s.HTTPClient, targetURL, maxAuthenticatedResponseBytes)
 }
 
-// GatewayLog is the gateway's log of the last 24 hours: JSON lines, oldest
+// GatewayLog is Bastion's log of the last 24 hours: JSON lines, oldest
 // first.
 type GatewayLog struct {
 	Lines []byte
-	// Truncated reports that the gateway dropped the oldest lines of the
+	// Truncated reports that Bastion dropped the oldest lines of the
 	// window to stay within its size limit.
 	Truncated bool
 }
@@ -461,7 +461,7 @@ func (s *GatewaySession) GetLogs(ctx context.Context) (GatewayLog, error) {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.Endpoint.Origin.Canonical+RouteLogs, nil)
 	if err != nil {
-		return GatewayLog{}, wrapTransportError("could not build gateway request", err)
+		return GatewayLog{}, wrapTransportError("could not build Bastion request", err)
 	}
 	req.Header.Set("Accept", "application/x-ndjson, application/json;q=0.9")
 	client, err := s.logsHTTPClient()
@@ -556,12 +556,12 @@ func (s *GatewaySession) listAllRequestsWithMaxPages(ctx context.Context, pageLi
 			return all, nil
 		}
 		if _, dup := seen[page.NextCursor]; dup {
-			return nil, errors.New("gateway returned repeating pagination cursor")
+			return nil, errors.New("Bastion returned repeating pagination cursor")
 		}
 		seen[page.NextCursor] = struct{}{}
 		cursor = page.NextCursor
 	}
-	return nil, errors.New("gateway request listing exceeded maximum page limit")
+	return nil, errors.New("Bastion request listing exceeded maximum page limit")
 }
 
 // GetRequestStatus fetches GET /gw/v1/requests/{id} with an optional long-poll
@@ -693,7 +693,7 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 	rapidPendingPolls := 0
 	rapidBackoff := initRapid
 
-	// An outage (the gateway shutting down or unreachable) is retried
+	// An outage (Bastion shutting down or unreachable) is retried
 	// until outageDeadline, measured from its first failure: polls and
 	// sleeps alike count against it.
 	outageBackoff := pol.outageInitBackoff
@@ -708,7 +708,7 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 		pollCtx, wait := ctx, pollSeconds
 		cancelPoll := func() {}
 		if !outageDeadline.IsZero() {
-			// While the gateway is out, ask without waiting and give up at
+			// While Bastion is out, ask without waiting and give up at
 			// the deadline; a healthy answer resumes long polls.
 			pollCtx, cancelPoll = context.WithDeadline(ctx, outageDeadline)
 			wait = 0
@@ -735,7 +735,7 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 			if elapsed < pol.minPollInterval {
 				rapidPendingPolls++
 				if pol.maxRapidPendingPolls > 0 && rapidPendingPolls > pol.maxRapidPendingPolls {
-					return RequestView{}, errors.New("gateway returned too many immediate pending poll responses")
+					return RequestView{}, errors.New("Bastion returned too many immediate pending poll responses")
 				}
 				if err := sleepContext(ctx, rapidBackoff); err != nil {
 					return RequestView{}, err
@@ -753,20 +753,20 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 		// A poll cut off at the outage deadline ends the retries with the
 		// outage that started them: what it returned came from the
 		// cut-off (the deadline, or whatever was in flight), not from a
-		// gateway answering.
+		// Bastion answering.
 		if pollCutOff {
 			return RequestView{}, outageErr
 		}
 
-		// A gateway that rejects the workspace's enrollment answered: it
+		// a Bastion instance that rejects the workspace's enrollment answered: it
 		// is not an outage, and retrying cannot help.
 		if errors.Is(err, ErrEnrollmentRejected) {
 			return RequestView{}, err
 		}
 
-		// The gateway stopping (shutting down, or its connection lost) may
+		// Bastion stopping (shutting down, or its connection lost) may
 		// be a restart: keep polling for a while, so the wait reports
-		// what the restarted gateway says about the request.
+		// what the restarted Bastion says about the request.
 		var transportErr *TransportError
 		if errors.Is(err, ErrGatewayShuttingDown) || errors.As(err, &transportErr) {
 			if outageDeadline.IsZero() {
@@ -775,7 +775,7 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 				}
 				// The outage starts at the failure, not when the poll
 				// began: a healthy long poll may have waited up to its
-				// full duration before the gateway went away.
+				// full duration before Bastion went away.
 				outageDeadline = time.Now().Add(pol.maxOutageBudget)
 			}
 			outageErr = err
@@ -793,9 +793,9 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 
 		var apiErr *RemoteAPIError
 		if errors.As(err, &apiErr) {
-			// Pending requests live in the gateway's memory: one it no
+			// Pending requests live in Bastion's memory: one it no
 			// longer knows, while gw waits on it, was lost when the
-			// gateway restarted.
+			// Bastion restarted.
 			if baseRoute == RoutePendingRequests && apiErr.Status == http.StatusNotFound && apiErr.Code == "request_not_found" {
 				return RequestView{}, ErrPendingRequestLost
 			}
@@ -886,7 +886,7 @@ func (s *GatewaySession) Release(ctx context.Context, in ReleaseInput) (ReleaseR
 
 func (s *GatewaySession) requireInitialized() error {
 	if s == nil || s.HTTPClient == nil || s.Endpoint.Origin.Canonical == "" {
-		return errors.New("gateway session is not initialized")
+		return errors.New("Bastion session is not initialized")
 	}
 	return nil
 }

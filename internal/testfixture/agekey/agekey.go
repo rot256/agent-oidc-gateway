@@ -1,4 +1,4 @@
-// Package agekey makes test identities for the gateway's X25519 unlock paths.
+// Package agekey makes test identities for Bastion's X25519 unlock paths.
 package agekey
 
 import (
@@ -11,7 +11,7 @@ import (
 )
 
 // NewX25519 generates a fresh identity using the on-disk and pasted key
-// format the gateway currently supports.
+// format Bastion currently supports.
 func NewX25519(t testing.TB) *age.X25519Identity {
 	t.Helper()
 	//lint:ignore SA1019 These fixtures exercise X25519-only key loading and unlock paths.

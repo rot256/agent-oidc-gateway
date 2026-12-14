@@ -18,8 +18,8 @@ import (
 // --project on issue and pull request writes. gh 2.107.0 names projects by
 // title and looks the titles up (case-insensitively) among the open
 // projects linked to the repository, owned by its organization and owned
-// by the viewer (api.RepoMetadata). The gateway looks among the first two:
-// the viewer is the gateway's own account, which grants do not name. Each
+// by the viewer (api.RepoMetadata). Bastion looks among the first two:
+// the viewer is Bastion's own account, which grants do not name. Each
 // project an issue or pull request is added to or removed from needs
 // github:projects:write, on top of the issue or pull request write.
 

@@ -107,7 +107,7 @@ func TestGitHubAgentRoutesStrictInputsAndExactEncodedLimit(t *testing.T) {
 	}
 	send(http.MethodPost, api.IssueCreate, wire, http.StatusOK)
 	if writes != 1 {
-		t.Fatalf("gateway made %d writes for one exact-limit request", writes)
+		t.Fatalf("Bastion made %d writes for one exact-limit request", writes)
 	}
 }
 

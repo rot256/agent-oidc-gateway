@@ -96,7 +96,7 @@ func (m *MemPipe) Corrupt() { m.corrupt.Store(true) }
 
 // FailPeerWrites makes every later write of the other end fail (EPIPE)
 // while this end's writes, and the other end's reads, go on: a connection
-// the peer can no longer send on, such as the gateway's window adjustments
+// the peer can no longer send on, such as Bastion's window adjustments
 // and keepalives failing while the upstream's output still arrives.
 func (m *MemPipe) FailPeerWrites() {
 	m.in.mu.Lock()

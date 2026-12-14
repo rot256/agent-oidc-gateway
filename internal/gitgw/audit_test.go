@@ -68,7 +68,7 @@ func TestGitPushAuditOmitsUnconfirmedCommands(t *testing.T) {
 		Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
 	}, true, []byte(push))
 	if !strings.Contains(res.stdout, "ng "+ref) {
-		t.Fatalf("gateway refusal did not identify ref to caller: %+v", res)
+		t.Fatalf("Bastion refusal did not identify ref to caller: %+v", res)
 	}
 	got := e.logBuf.String()
 	if strings.Contains(got, ref) || strings.Contains(got, oid[:12]) ||
@@ -124,7 +124,7 @@ func TestGitPushRepoReplacedAfterAdvertisementOmitsRepo(t *testing.T) {
 	}, true, []byte(push.String()), func() {
 		e.auth.replacement.Store(true)
 	})
-	if !strings.Contains(res.stdout, "ng "+concRef(session, "topic-0")+" gateway: GitHub repository "+concOwner+"/"+concRepo+" is no longer the repository the grant was approved for") {
+	if !strings.Contains(res.stdout, "ng "+concRef(session, "topic-0")+" Bastion: GitHub repository "+concOwner+"/"+concRepo+" is no longer the repository the grant was approved for") {
 		t.Fatalf("push did not report the repository identity refusal: %+v", res)
 	}
 

@@ -39,7 +39,7 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 
 	cfg, err := ParseStrict(filled)
 	if err != nil {
-		t.Fatalf("ParseStrict(examples/gateway.yaml) failed: %v", err)
+		t.Fatalf("ParseStrict(examples/bastion.yaml) failed: %v", err)
 	}
 
 	if cfg.Instance != "main" {
@@ -220,7 +220,7 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
   REPLACE_ME_PASSPHRASE_ENCRYPTED_AGE_IDENTITY
   -----END AGE ENCRYPTED FILE-----`, indentBlock(blob, "  "), 1))
 
-	const placeholder = "age1REPLACE_ME_GATEWAY_AGE_PUBLIC_KEY"
+	const placeholder = "age1REPLACE_ME_BASTION_AGE_PUBLIC_KEY"
 	sopsYAML := strings.Replace(string(rawSOPS), placeholder, recipient, 1)
 	tmpDir := t.TempDir()
 	sopsConfPath := filepath.Join(tmpDir, ".sops.yaml")
@@ -228,7 +228,7 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		t.Fatalf("write temp .sops.yaml: %v", err)
 	}
 
-	rule, err := sopsconfig.LoadCreationRuleForFile(sopsConfPath, filepath.Join(tmpDir, "gateway.sops.yaml"), nil)
+	rule, err := sopsconfig.LoadCreationRuleForFile(sopsConfPath, filepath.Join(tmpDir, "bastion.sops.yaml"), nil)
 	if err != nil {
 		t.Fatalf("LoadCreationRuleForFile(examples/.sops.yaml): %v", err)
 	}
@@ -323,7 +323,7 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		"sha256:0000000000000000000000000000000000000000000000000000000000000001",
 		"BEGIN OPENSSH PRIVATE KEY",
 		"BEGIN PRIVATE KEY",
-		"/var/lib/gateway/names",
+		"/var/lib/bastion/names",
 		"ns_0123456789abcdef0123456789abcdef",
 		"github:contents:write acme/*@agent/{agent}/*",
 	}
@@ -355,12 +355,12 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		t.Errorf("decrypted secret named idp = %q, want example API key", got)
 	}
 
-	// Placing # gateway-bootstrap above agent_identity: makes SOPS leave
+	// Placing # bastion-bootstrap above agent_identity: makes SOPS leave
 	// ca_key, name_state_dir, and namespace_id in cleartext. That is the
 	// operator's choice: every load/reload and bootstrap path accepts it.
-	misplaced := strings.Replace(string(filled), "agent_identity:\n", "# gateway-bootstrap\nagent_identity:\n", 1)
+	misplaced := strings.Replace(string(filled), "agent_identity:\n", "# bastion-bootstrap\nagent_identity:\n", 1)
 	if misplaced == string(filled) {
-		t.Fatal("failed to inject misplaced # gateway-bootstrap above agent_identity")
+		t.Fatal("failed to inject misplaced # bastion-bootstrap above agent_identity")
 	}
 	misplacedBranches, err := store.LoadPlainFile([]byte(misplaced))
 	if err != nil {
@@ -399,7 +399,7 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		t.Fatalf("EmitEncryptedFile misplaced: %v", err)
 	}
 	if !strings.Contains(string(misplacedEnc), "BEGIN PRIVATE KEY") {
-		t.Fatal("expected SOPS with # gateway-bootstrap above agent_identity to leave ca_key in cleartext")
+		t.Fatal("expected SOPS with # bastion-bootstrap above agent_identity to leave ca_key in cleartext")
 	}
 	checkLoads := func(caller string, err error) {
 		t.Helper()

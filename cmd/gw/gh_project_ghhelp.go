@@ -139,7 +139,7 @@ func ghAgentDetected(getenv func(string) string) bool {
 		set("GOOSE_PROVIDER")
 }
 
-// ghProjectGHHelpText is gh 2.107.0's help text for the gateway-routed project
+// ghProjectGHHelpText is gh 2.107.0's help text for Bastion-routed project
 // subcommands: Long, Example and the usage line of cli/cli v2.107.0
 // pkg/cmd/project/<sub>, as `gh project <sub> --help` prints them.
 

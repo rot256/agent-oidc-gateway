@@ -138,7 +138,7 @@ func runGatewaySSHExec(addr string, hostPub ssh.PublicKey, cred *agentSSHCred, u
 
 // waitForSSHListener waits until an SSH server sends its version banner on
 // addr. A TCP connect alone is not enough: the test holds the listening socket
-// the gateway inherits, so connects succeed before the gateway serves.
+// Bastion inherits, so connects succeed before Bastion serves.
 func waitForSSHListener(t *testing.T, addr string) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
@@ -372,11 +372,11 @@ func runIntegrationSSHGitSignBox(t *testing.T, bin string, pki *e2ePKI, issuer s
 	allowedSigners := filepath.Join(t.TempDir(), "allowed_signers")
 	enrolled.WritePrivateFile(t, allowedSigners, []byte("owner@example.com "+signKey.pubAuth+"\n"))
 
-	plainYAML := fmt.Sprintf(`# gateway-bootstrap
+	plainYAML := fmt.Sprintf(`# bastion-bootstrap
 instance: ssh-git-e2e
-# gateway-bootstrap
+# bastion-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
-# gateway-bootstrap
+# bastion-bootstrap
 status_page: {addr: %q, cert: %q, key: %q, base_url: %q}
 agent:
   https_origin: %q
@@ -404,7 +404,7 @@ boxes:
     accounts:
       %s:
         key: %q
-# gateway-bootstrap
+# bastion-bootstrap
 idp:
   issuer: %q
   client_id: gateway-enrollment
@@ -426,7 +426,7 @@ access:
   "gateway:sessions": ["idp:ops"]
   "gateway:revoke": ["idp:ops"]
   ssh-all: ["idp:ops"]
-# gateway-bootstrap
+# bastion-bootstrap
 unlock: ["idp:ops"]
 clients:
   test-agent:
@@ -445,7 +445,7 @@ clients:
 	if _, err := config.ParseStrict([]byte(plainYAML)); err != nil {
 		t.Fatalf("ParseStrict integration SSH config: %v", err)
 	}
-	cfgPath := filepath.Join(t.TempDir(), "gateway.sops.yaml")
+	cfgPath := filepath.Join(t.TempDir(), "bastion.sops.yaml")
 	encrypted := encryptSOPSConfig(t, []byte(plainYAML), []string{testSymRecipient},
 		map[string]string{testSymRecipient: lifecyclePassphrase})
 	enrolled.WritePrivateFile(t, cfgPath, encrypted)
@@ -680,11 +680,11 @@ clients:
 		t.Fatalf("new SSH cert2 box exec failed: err=%v stdout=%q", err, stdout)
 	}
 
-	// Restart gateway with the same durable namespace and config.
+	// Restart Bastion with the same durable namespace and config.
 	proc1.stop()
 	for _, secret := range secrets {
 		if strings.Contains(proc1.logs.String(), secret) {
-			t.Fatal("gateway run1 logs leaked a secret")
+			t.Fatal("Bastion run1 logs leaked a secret")
 		}
 	}
 
@@ -729,7 +729,7 @@ clients:
 	proc2.stop()
 	for _, secret := range secrets {
 		if strings.Contains(proc2.logs.String(), secret) {
-			t.Fatal("gateway run2 logs leaked a secret")
+			t.Fatal("Bastion run2 logs leaked a secret")
 		}
 	}
 }
@@ -764,11 +764,11 @@ func TestIntegrationGWGitLazySigning(t *testing.T) {
 	allowedSigners := filepath.Join(root, "allowed_signers")
 	enrolled.WritePrivateFile(t, allowedSigners, []byte("owner@example.com "+signKey.pubAuth+"\n"))
 
-	plainYAML := fmt.Sprintf(`# gateway-bootstrap
+	plainYAML := fmt.Sprintf(`# bastion-bootstrap
 instance: lazy-sign-e2e
-# gateway-bootstrap
+# bastion-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
-# gateway-bootstrap
+# bastion-bootstrap
 status_page: {addr: %q, cert: %q, key: %q, base_url: %q}
 agent:
   https_origin: %q
@@ -788,7 +788,7 @@ github:
   ssh_key: %q
   ssh_upstream_addr: "127.0.0.1:1"
   identity: {name: Fixture Owner, email: owner@example.com}
-# gateway-bootstrap
+# bastion-bootstrap
 idp:
   issuer: %q
   client_id: gateway-enrollment
@@ -806,7 +806,7 @@ access:
   "gateway:revoke": ["idp:ops"]
   sign-only: ["idp:ops"]
   sign-tag-only: ["idp:ops"]
-# gateway-bootstrap
+# bastion-bootstrap
 unlock: ["idp:ops"]
 clients:
   test-agent:
@@ -823,7 +823,7 @@ clients:
 	if _, err := config.ParseStrict([]byte(plainYAML)); err != nil {
 		t.Fatalf("ParseStrict lazy sign config: %v", err)
 	}
-	cfgPath := filepath.Join(root, "gateway.sops.yaml")
+	cfgPath := filepath.Join(root, "bastion.sops.yaml")
 	encrypted := encryptSOPSConfig(t, []byte(plainYAML), []string{testSymRecipient},
 		map[string]string{testSymRecipient: lifecyclePassphrase})
 	enrolled.WritePrivateFile(t, cfgPath, encrypted)
@@ -890,7 +890,7 @@ clients:
 	gwSignEnv := makeEnv(gwSignCfg)
 	mismatchSignEnv := makeEnv(mismatchSignCfg)
 
-	// 1. Start and unlock gateway, enroll workspace via real `gw init`.
+	// 1. Start and unlock Bastion, enroll workspace via real `gw init`.
 	proc1 := startProc("run1")
 	f.wait(t)
 	unlockGatewayUI(t, f, lifecyclePassphrase)
@@ -908,7 +908,7 @@ clients:
 	mustIntegrationGit(t, repoDir, nil, "add", "a.txt")
 
 	// 2. Without sign:commit:
-	//    - unsigned commit (commit.gpgSign unset) makes zero gateway calls and
+	//    - unsigned commit (commit.gpgSign unset) makes zero Bastion calls and
 	//      preserves the user's own git identity unchanged.
 	//    - explicit `-S` or `commit.gpgSign=true` fails with descriptive error
 	//      naming the operation, `gw add sign:commit`, and `--no-gpg-sign`.
@@ -918,7 +918,7 @@ clients:
 		t.Fatalf("unsigned gw git commit failed: code=%d out=%q err=%q", res.code, res.out, res.err)
 	}
 	if delta := proc1.logs.String()[len(logsBeforeUnsigned):]; strings.Contains(delta, "/gw/v1/") {
-		t.Fatalf("unsigned commit unexpectedly contacted gateway:\n%s", delta)
+		t.Fatalf("unsigned commit unexpectedly contacted Bastion:\n%s", delta)
 	}
 	if raw := mustIntegrationGit(t, repoDir, nil, "cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig ") {
 		t.Fatalf("commit unexpectedly signed when commit.gpgSign unset:\n%s", raw)
@@ -945,9 +945,9 @@ clients:
 		}
 	}
 
-	// 3. Restart gateway in LOCKED state (do NOT unlock):
+	// 3. Restart Bastion in LOCKED state (do NOT unlock):
 	//    - status, diff, log, and unsigned commits MUST work while locked with
-	//      zero gateway calls and user's own identity unchanged.
+	//      zero Bastion calls and user's own identity unchanged.
 	//    - signing MUST fail closed reporting locked.
 	proc1.stop()
 	proc2 := startProc("locked")
@@ -966,7 +966,7 @@ clients:
 	} {
 		r := runCommand(t, repoDir, tc.env, gwBin, tc.args...)
 		if r.code != 0 {
-			t.Fatalf("gw %v failed while gateway locked: code=%d out=%q err=%q", tc.args, r.code, r.out, r.err)
+			t.Fatalf("gw %v failed while Bastion locked: code=%d out=%q err=%q", tc.args, r.code, r.out, r.err)
 		}
 	}
 	lockedSign := runCommand(t, repoDir, baseEnv, gwBin, "git", "commit", "-S", "--allow-empty", "-m", "sign while locked")
@@ -974,7 +974,7 @@ clients:
 		t.Fatalf("gw git commit -S while locked: code=%d err=%q", lockedSign.code, lockedSign.err)
 	}
 
-	// 4. Unlock gateway, request sign:commit, and verify signing respects config
+	// 4. Unlock Bastion, request sign:commit, and verify signing respects config
 	//    and never injects user.name/user.email.
 	ui := unlockGatewayUI(t, f, lifecyclePassphrase)
 	waitForSSHListener(t, sshAddr)
@@ -992,14 +992,14 @@ clients:
 	}
 
 	// No signing config (even with sign:commit held): unsigned commit makes no
-	// gateway call and keeps the user's own identity unchanged.
+	// Bastion call and keeps the user's own identity unchanged.
 	logsBeforeNoSign := proc2.logs.String()
 	res = runCommand(t, repoDir, localIdentEnv, gwBin, "git", "commit", "--allow-empty", "-m", "unsigned with grant")
 	if res.code != 0 {
 		t.Fatalf("unsigned commit with grant failed: code=%d out=%q err=%q", res.code, res.out, res.err)
 	}
 	if delta := proc2.logs.String()[len(logsBeforeNoSign):]; strings.Contains(delta, "/gw/v1/") {
-		t.Fatalf("unsigned commit with grant contacted gateway:\n%s", delta)
+		t.Fatalf("unsigned commit with grant contacted Bastion:\n%s", delta)
 	}
 	if raw := mustIntegrationGit(t, repoDir, nil, "cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig ") {
 		t.Fatalf("commit unexpectedly signed when commit.gpgSign unset:\n%s", raw)
@@ -1015,7 +1015,7 @@ clients:
 		}
 	}
 
-	// commit.gpgSign=true with user.signingKey=gw:gateway signs via the gateway,
+	// commit.gpgSign=true with user.signingKey=gw:gateway signs via Bastion,
 	// keeps user's identity unchanged, and writes nothing into .git/config.
 	res = runCommand(t, repoDir, gwSignEnv, gwBin, "git", "commit", "--allow-empty", "-m", "signed via gw:gateway")
 	if res.code != 0 {
@@ -1039,7 +1039,7 @@ clients:
 	mustIntegrationGit(t, repoDir, nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
 
 	// Explicit user.signingKey=gw:gateway and user.signingKey=key::gw:gateway
-	// both sign via the gateway; plain git fails to sign with either sentinel.
+	// both sign via Bastion; plain git fails to sign with either sentinel.
 	for _, sentinelVal := range []string{gwclient.GitSigningKeySentinel, "key::" + gwclient.GitSigningKeySentinel} {
 		sRes := runCommand(t, repoDir, gwSignEnv, gwBin, "git", "-c", "user.signingKey="+sentinelVal, "commit", "--allow-empty", "-m", "signed via "+sentinelVal)
 		if sRes.code != 0 {
@@ -1080,7 +1080,7 @@ clients:
 	}
 
 	// Request and approve sign:tag, then verify tag -s and tag.gpgSign=true
-	// produce gateway signatures verified by plain git verify-tag.
+	// produce Bastion signatures verified by plain git verify-tag.
 	tagReqRes := runCommand(t, wsDir, baseEnv, gwBin, "add", "sign:tag")
 	_, tagRest, _ := strings.Cut(tagReqRes.out, "request_id: ")
 	tagReqID, _, _ := strings.Cut(tagRest, "\n")
@@ -1109,7 +1109,7 @@ clients:
 		t.Fatal("tag -s with mismatched tagger unexpectedly succeeded")
 	}
 	for _, want := range []string{
-		"tagger does not match gateway commit identity",
+		"tagger does not match Bastion commit identity",
 		"tagger must be Fixture Owner <owner@example.com>",
 		`git config user.name "Fixture Owner"`,
 		`git config user.email "owner@example.com"`,
@@ -1175,7 +1175,7 @@ clients:
 			t.Fatalf("%s unexpectedly succeeded", tc.name)
 		}
 		for _, want := range []string{
-			"does not match gateway commit identity",
+			"does not match Bastion commit identity",
 			"both author and committer must be Fixture Owner <owner@example.com>",
 			`git config user.name "Fixture Owner"`,
 			`git config user.email "owner@example.com"`,
@@ -1191,7 +1191,7 @@ clients:
 
 	// Personal key passthrough (key file and ssh-agent) under gw git signs
 	// with the personal key exactly as plain git does (verified with
-	// ssh-keygen -Y verify) and makes ZERO gateway calls.
+	// ssh-keygen -Y verify) and makes ZERO Bastion calls.
 	personalKey := makeSSHKeyPair(t)
 	personalKeyPath := filepath.Join(root, "personal_ed25519")
 	enrolled.WritePrivateFile(t, personalKeyPath, []byte(personalKey.privPEM))
@@ -1210,7 +1210,7 @@ clients:
 		t.Fatalf("personal key file commit failed: code=%d out=%q err=%q", personalCommit.code, personalCommit.out, personalCommit.err)
 	}
 	if delta := proc2.logs.String()[len(logsBeforePersonal):]; strings.Contains(delta, "/gw/v1/") {
-		t.Fatalf("personal key file commit contacted gateway:\n%s", delta)
+		t.Fatalf("personal key file commit contacted Bastion:\n%s", delta)
 	}
 	verifyCommitWithSSHKeygen(t, repoDir, personalAllowed, "local@example.com")
 
@@ -1232,14 +1232,14 @@ clients:
 			t.Fatalf("personal ssh-agent commit failed: code=%d out=%q err=%q", agentCommit.code, agentCommit.out, agentCommit.err)
 		}
 		if delta := proc2.logs.String()[len(logsBeforeAgent):]; strings.Contains(delta, "/gw/v1/") {
-			t.Fatalf("personal ssh-agent commit contacted gateway:\n%s", delta)
+			t.Fatalf("personal ssh-agent commit contacted Bastion:\n%s", delta)
 		}
 		verifyCommitWithSSHKeygen(t, repoDir, agentAllowed, "agent@example.com")
 	})
 
 	// User's own gpg.ssh.program (in repo-local config, via `git -C <repo>` from
 	// another cwd, and via `git -c`), gpg.ssh.defaultKeyCommand, and
-	// gpg.format=openpgp/x509 are preserved with ZERO gateway calls.
+	// gpg.format=openpgp/x509 are preserved with ZERO Bastion calls.
 	t.Run("user-signing-config-preserved", func(t *testing.T) {
 		logsBefore := proc2.logs.String()
 
@@ -1319,7 +1319,7 @@ clients:
 		}
 
 		if delta := proc2.logs.String()[len(logsBefore):]; strings.Contains(delta, "/gw/v1/") {
-			t.Fatalf("user signing config paths contacted gateway:\n%s", delta)
+			t.Fatalf("user signing config paths contacted Bastion:\n%s", delta)
 		}
 	})
 
@@ -1338,9 +1338,9 @@ clients:
 		}
 	}
 
-	// Missing capabilities cache while gateway is locked or stopped/unreachable:
+	// Missing capabilities cache while Bastion is locked or stopped/unreachable:
 	// status, diff, log, unsigned commits, and personal-key signed commits all
-	// succeed with ZERO gateway calls and without writing capabilities.json.
+	// succeed with ZERO Bastion calls and without writing capabilities.json.
 	curGenBytes, err := os.ReadFile(filepath.Join(wsDir, ".gw", "current"))
 	if err != nil {
 		t.Fatal(err)
@@ -1369,7 +1369,7 @@ clients:
 		}
 	}
 	if delta := proc3.logs.String()[len(logsBeforeLocked):]; strings.Contains(delta, "/gw/v1/") {
-		t.Fatalf("missing cache while locked contacted gateway:\n%s", delta)
+		t.Fatalf("missing cache while locked contacted Bastion:\n%s", delta)
 	}
 	if _, statErr := os.Stat(cacheFile); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("offline gw git unexpectedly wrote capabilities.json (statErr=%v)", statErr)
@@ -1388,12 +1388,12 @@ clients:
 	} {
 		r := runCommand(t, repoDir, tc.env, gwBin, tc.args...)
 		if r.code != 0 {
-			t.Fatalf("missing cache with unreachable gateway `gw %v` failed: code=%d err=%q", tc.args, r.code, r.err)
+			t.Fatalf("missing cache with unreachable Bastion `gw %v` failed: code=%d err=%q", tc.args, r.code, r.err)
 		}
 	}
 	for _, secret := range secrets {
 		if strings.Contains(proc1.logs.String(), secret) || strings.Contains(proc2.logs.String(), secret) || strings.Contains(proc3.logs.String(), secret) {
-			t.Fatal("gateway logs leaked a secret")
+			t.Fatal("Bastion logs leaked a secret")
 		}
 	}
 }

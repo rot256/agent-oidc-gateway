@@ -8,7 +8,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 )
 
-// TestSkillRefusalFields checks that every field the gateway sends in a
+// TestSkillRefusalFields checks that every field Bastion sends in a
 // rejected pair or a missing-grant pair is described by what gw prints for
 // it in the skill. A new field fails here until the skill and the table
 // below describe it.
@@ -40,7 +40,7 @@ func TestSkillRefusalFields(t *testing.T) {
 			"capability":      "`capability:`",
 			"source_ip":       "--source-ip '<ip>'",
 			"max_redemptions": "--max-redemptions <n>",
-			"refused":         "gateway policy does not allow ...: ask the human",
+			"refused":         "Bastion policy does not allow ...: ask the human",
 			"standing":        "(standing access: no gw add needed)",
 			"alternative":     "or use ... instead (run: gw add ...)",
 		}},

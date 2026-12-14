@@ -2,20 +2,20 @@
 
 Get the agent HTTPS origin (`GW_ORIGIN`), pinned server leaf certificate PEM
 path (`GW_SERVER_CERT`), and bootstrap token (`GW_CLIENT_TOKEN_FILE` or
-`GW_CLIENT_TOKEN`) from the gateway operator. With those set, the first `gw`
-command that needs the gateway enrolls the workspace on its own, prints
-`gw: enrolled with the gateway as <name>` once on stderr, and carries on.
+`GW_CLIENT_TOKEN`) from Bastion operator. With those set, the first `gw`
+command that needs Bastion enrolls the workspace on its own, prints
+`gw: enrolled with Bastion as <name>` once on stderr, and carries on.
 `gw init` does the same enrollment explicitly:
 
 ```sh
 export GW_ORIGIN=https://gateway.example:8443
-export GW_SERVER_CERT=/etc/gateway/gateway.crt
+export GW_SERVER_CERT=/etc/bastion/tls/bastion.crt
 export GW_CLIENT_TOKEN_FILE=/run/secrets/gw_token
-gw init   # optional: any command that needs the gateway enrolls first
+gw init   # optional: any command that needs Bastion enrolls first
 ```
 
-You never pick a name. The gateway hands out a short, readable name such as
-`brisk-otter` (an adjective and a noun from word lists built into the gateway),
+You never pick a name. Bastion hands out a short, readable name such as
+`brisk-otter` (an adjective and a noun from word lists built into Bastion),
 adding a number such as `brisk-otter-2` only when it cannot find an unused
 pair. It never hands out a name twice, even after the enrollment holding it
 expires. The name is the agent's identity in the audit log, on the approval
@@ -41,26 +41,26 @@ On subsequent commands, `gw` authenticates with mutual TLS and renews the leaf
 certificate automatically on demand up to `enrollment_expires_at` (shown by
 `gw caps --full` and `gw status`). Renewal keeps the same name, key, and active grants.
 
-`gw` never replaces an identity the gateway still accepts. Running `gw init`
+`gw` never replaces an identity Bastion still accepts. Running `gw init`
 again then reports the existing name (`status: unchanged`) and changes
 nothing; use a different `GW_DIR` for a second identity.
 
-When the gateway rejects the identity (its enrollment expired, its client was
+When Bastion rejects the identity (its enrollment expired, its client was
 cut off or removed, its certificate expired, or the client CA was rotated),
 `gw init` replaces it with a new identity and a new name, and prints
-`gw: the gateway no longer accepts <old> (<reason>); enrolled as <new>`. A
+`gw: Bastion no longer accepts <old> (<reason>); enrolled as <new>`. A
 command that finds its certificate expired, or whose daily renewal is refused,
 does the same on its own when a bootstrap token is set. A rejection the
-gateway reports in answer to a later request ends that command with an error
+Bastion reports in answer to a later request ends that command with an error
 that says to run `gw init`. `gw git`, `gw aws`, and `gw run aws` enroll before git or the AWS CLI starts,
 and `gw run` replaces an expired certificate in an existing workspace before
 starting the program, because the gw helpers those tools run never see the
 bootstrap token; they enroll when there is no usable enrollment, costing no
-gateway request once enrolled. `gw hcloud` without a project and `gw cf`
+Bastion request once enrolled. `gw hcloud` without a project and `gw cf`
 without `GW_CLOUDFLARE_GRANT` run the native tool when nothing is enrolled.
 
 Two enrollments are only replaced by `gw init --replace`, never implicitly: one
-for a different gateway origin than `GW_ORIGIN`, and a rejected one that `gw`
+for a different Bastion origin than `GW_ORIGIN`, and a rejected one that `gw`
 found in a parent directory rather than in `GW_DIR` or the current directory.
 `gw` explains which case applies; set `GW_DIR` to another directory instead to
 keep the existing enrollment.
@@ -85,7 +85,7 @@ certificate:
 1. Generate an ML-DSA-65 private key and a signed PEM PKCS#10 CSR.
 2. Send `POST /gw/v1/enroll` with `Authorization: Bearer <bootstrap-token>` and
    JSON `{"origin":"https://gateway.example:8443","csr":"<PEM CSR>"}`. The
-   response's `name` is the name the gateway chose.
+   response's `name` is the name Bastion chose.
    (`POST /gw/v1/enroll/check` with `{"origin":"..."}` verifies the bootstrap
    token and returns the current client issuer SPKI digest without allocating a
    name.)

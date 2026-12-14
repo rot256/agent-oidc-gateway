@@ -71,7 +71,7 @@ func TestReloadAppliesUISessionLifetime(t *testing.T) {
 	expectReloadError(t, f.gateway, f.encrypted(t, moved), "status_page configuration change requires restart")
 }
 
-// TestLockedStartupUsesUISessionLifetime checks that a locked gateway reads
+// TestLockedStartupUsesUISessionLifetime checks that a locked Bastion instance reads
 // status_page.session from the cleartext bootstrap: sign-in while locked
 // gets the configured maximum, and so does sign-in after unlock.
 func TestLockedStartupUsesUISessionLifetime(t *testing.T) {
@@ -96,7 +96,7 @@ func TestLockedStartupUsesUISessionLifetime(t *testing.T) {
 		gw.shutdown(ctx)
 	})
 	if !gw.svc.IsLocked() {
-		t.Fatal("gateway started unlocked")
+		t.Fatal("Bastion started unlocked")
 	}
 	client := newStatusHTTPClient(t, caPEM)
 	defer client.CloseIdleConnections()

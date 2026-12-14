@@ -55,7 +55,7 @@ func TestFormatClientErrorSentinelDoesNotLeakWrappedChain(t *testing.T) {
 
 func TestFormatClientErrorDistinguishesServerCertFailures(t *testing.T) {
 	const canary = "cert-detail-canary-9922"
-	const wantCert = "gateway server certificate verification failed"
+	const wantCert = "Bastion server certificate verification failed"
 
 	certCases := []struct {
 		name string
@@ -63,7 +63,7 @@ func TestFormatClientErrorDistinguishesServerCertFailures(t *testing.T) {
 	}{
 		{"pinned_sentinel", fmt.Errorf("%w: %s", tlsutil.ErrServerCertVerification, canary)},
 		{"url_wrapped_pinned", &url.Error{Op: "Get", URL: "https://gw/" + canary, Err: fmt.Errorf("%w: pin mismatch", tlsutil.ErrServerCertVerification)}},
-		{"transport_wrapped_pinned", wrapTransportError("could not reach gateway", &url.Error{Op: "Get", URL: "https://gw", Err: tlsutil.ErrServerCertVerification})},
+		{"transport_wrapped_pinned", wrapTransportError("could not reach Bastion", &url.Error{Op: "Get", URL: "https://gw", Err: tlsutil.ErrServerCertVerification})},
 		{"unknown_authority", &url.Error{Op: "Get", URL: "https://gw/" + canary, Err: x509.UnknownAuthorityError{}}},
 		{"hostname_error", &url.Error{Op: "Get", URL: "https://gw/" + canary, Err: x509.HostnameError{Host: canary}}},
 		{"tls_cert_verification_error", &url.Error{Op: "Get", URL: "https://gw/" + canary, Err: &tls.CertificateVerificationError{Err: errors.New(canary)}}},
@@ -81,10 +81,10 @@ func TestFormatClientErrorDistinguishesServerCertFailures(t *testing.T) {
 		})
 	}
 
-	// Non-certificate transport errors still report "could not reach gateway".
+	// Non-certificate transport errors still report "could not reach Bastion".
 	netErr := &url.Error{Op: "Get", URL: "https://gw/" + canary, Err: errors.New("connection refused " + canary)}
-	if got := FormatClientError(netErr); got != "could not reach gateway" {
-		t.Fatalf("FormatClientError(netErr) = %q, want %q", got, "could not reach gateway")
+	if got := FormatClientError(netErr); got != "could not reach Bastion" {
+		t.Fatalf("FormatClientError(netErr) = %q, want %q", got, "could not reach Bastion")
 	}
 }
 
@@ -102,17 +102,17 @@ func TestFormatClientErrorClassifiesProxyConfigFailures(t *testing.T) {
 		},
 		{
 			name: "transport_wrapped_invalid_proxy",
-			err:  wrapTransportError("could not reach gateway", &url.Error{Op: "Post", URL: "https://gw/" + canary, Err: tlsutil.ErrInvalidProxyURL}),
+			err:  wrapTransportError("could not reach Bastion", &url.Error{Op: "Post", URL: "https://gw/" + canary, Err: tlsutil.ErrInvalidProxyURL}),
 			want: tlsutil.ErrInvalidProxyURL.Error(),
 		},
 		{
 			name: "ssh_dial_wrapped_invalid_proxy",
-			err:  fmt.Errorf("dial gateway SSH: %w", fmt.Errorf("tlsutil: %w", tlsutil.ErrInvalidProxyURL)),
+			err:  fmt.Errorf("dial Bastion SSH: %w", fmt.Errorf("tlsutil: %w", tlsutil.ErrInvalidProxyURL)),
 			want: tlsutil.ErrInvalidProxyURL.Error(),
 		},
 		{
 			name: "transport_wrapped_invalid_proxy_ca",
-			err:  wrapTransportError("could not reach gateway", &url.Error{Op: "Post", URL: "https://gw/" + canary, Err: fmt.Errorf("tlsutil: %w: %s", tlsutil.ErrInvalidProxyCAFile, canary)}),
+			err:  wrapTransportError("could not reach Bastion", &url.Error{Op: "Post", URL: "https://gw/" + canary, Err: fmt.Errorf("tlsutil: %w: %s", tlsutil.ErrInvalidProxyCAFile, canary)}),
 			want: tlsutil.ErrInvalidProxyCAFile.Error(),
 		},
 	} {
@@ -130,8 +130,8 @@ func TestFormatClientErrorClassifiesProxyConfigFailures(t *testing.T) {
 
 func TestFormatClientErrorShowsUnknownGatewayCode(t *testing.T) {
 	apiErr := &RemoteAPIError{Status: http.StatusForbidden, Code: "future_gateway_code"}
-	if got := FormatClientError(apiErr); got != "gateway error (403 future_gateway_code)" {
-		t.Fatalf("FormatClientError(unknown code) = %q, want %q", got, "gateway error (403 future_gateway_code)")
+	if got := FormatClientError(apiErr); got != "Bastion error (403 future_gateway_code)" {
+		t.Fatalf("FormatClientError(unknown code) = %q, want %q", got, "Bastion error (403 future_gateway_code)")
 	}
 }
 

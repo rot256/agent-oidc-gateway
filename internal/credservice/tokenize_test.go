@@ -669,7 +669,7 @@ func TestStoredSecretsSurviveRevokeAndEnrollmentEnd(t *testing.T) {
 	}
 }
 
-// Stored secrets live in memory only: locking or restarting the gateway
+// Stored secrets live in memory only: locking or restarting Bastion
 // wipes them.
 func TestStoredSecretsWipedOnLockAndRestart(t *testing.T) {
 	for _, mode := range []string{"lock", "restart"} {
@@ -1098,11 +1098,11 @@ func (b *lockedBuffer) String() string {
 // a reference that names nothing is refused, and nothing is ever standing
 // access, since only a request can name the reference.
 func TestStoredApprovalFreeRuleGrantsInstantly(t *testing.T) {
-	// The operator's YAML, validated as the gateway loads it.
+	// The operator's YAML, validated as Bastion loads it.
 	const manual = `  stored-secrets: ["user:alice"]` + "\n"
 	raw := string(examplegateway.Filled(t, filepath.Join("..", "..")))
 	if !strings.Contains(raw, manual) {
-		t.Fatal("examples/gateway.yaml lacks the stored-secrets access entry")
+		t.Fatal("examples/bastion.yaml lacks the stored-secrets access entry")
 	}
 	cfg, err := config.ParseStrict([]byte(strings.Replace(raw, manual, "  stored-secrets: none\n", 1)))
 	if err != nil {

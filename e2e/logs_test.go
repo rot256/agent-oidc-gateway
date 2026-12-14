@@ -23,12 +23,12 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
-// TestIntegrationLogs drives the real gw binary against the real gateway:
+// TestIntegrationLogs drives the real gw binary against the real Bastion:
 // gw logs is refused without a gateway:logs grant and names the command to
 // add it, prints every agent's entries as one JSON object per line once the
 // grant is approved by a person or by an approval-free rule, logs each read,
 // and is refused again after gw rm. It also reads the log over HTTP/2 and
-// ends transfers mid-stream, which once crashed the gateway.
+// ends transfers mid-stream, which once crashed Bastion.
 func TestIntegrationLogs(t *testing.T) {
 	gwBin := buildRunGW(t, t.TempDir())
 	gatewayBin := buildGatewayBinary(t)
@@ -69,7 +69,7 @@ func testGWLogs(t *testing.T, gwBin, gatewayBin, access string) {
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatal(err)
 	}
-	cfgPath := filepath.Join(root, "gateway.yaml")
+	cfgPath := filepath.Join(root, "bastion.yaml")
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
 	startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
 	f.wait(t)
@@ -208,7 +208,7 @@ func testGWLogs(t *testing.T, gwBin, gatewayBin, access string) {
 
 // readOverHTTP2 enrolls a third agent outside gw, gives it gateway:logs and
 // reads the log over HTTP/2: in full, then ending the stream early many
-// times. The gateway must stay up and keep serving gw.
+// times. Bastion must stay up and keep serving gw.
 func readOverHTTP2(t *testing.T, f lifecycle, alive func(args ...string) commandResult) {
 	t.Helper()
 	_, cert := f.enroll(t, f.agent(t, nil), enrolled.Token)
@@ -286,14 +286,14 @@ func readOverHTTP2(t *testing.T, f lifecycle, alive func(args ...string) command
 		_, _ = io.ReadFull(resp.Body, make([]byte, 1+i*512))
 		resp.Body.Close()
 	}
-	// The gateway is still up and serving.
+	// Bastion is still up and serving.
 	time.Sleep(200 * time.Millisecond)
 	if got := alive("status"); got.code != 0 {
 		t.Fatalf("gw status after HTTP/2 logs reads: %+v", got)
 	}
 }
 
-// http2Agent is an agent client that speaks HTTP/2 to the gateway.
+// http2Agent is an agent client that speaks HTTP/2 to Bastion.
 func (f lifecycle) http2Agent(t *testing.T, cert *tls.Certificate) *http.Client {
 	t.Helper()
 	origin, err := tlsutil.CanonicalizeOrigin(f.agentOrigin)

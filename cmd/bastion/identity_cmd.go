@@ -26,11 +26,11 @@ func runIdentitySubcommand(subcmd string, args []string, stdout, stderr io.Write
 	case "verify-namespace", "recover-namespace":
 		err = runNamespaceCheck(subcmd, args, stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "gateway: unknown subcommand %q\n", subcmd)
+		fmt.Fprintf(stderr, "bastion: unknown subcommand %q\n", subcmd)
 		return 2
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "gateway %s: %v\n", subcmd, err)
+		fmt.Fprintf(stderr, "bastion %s: %v\n", subcmd, err)
 		return 1
 	}
 	return 0
@@ -70,7 +70,7 @@ func isTTYWriter(w io.Writer) bool {
 func runInitCA(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("init-ca", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	cn := fs.String("cn", "agent-oidc-gateway client CA", "Common Name for the ML-DSA-65 client CA certificate")
+	cn := fs.String("cn", "Bastion client CA", "Common Name for the ML-DSA-65 client CA certificate")
 	validity := fs.Duration("validity", agentpki.DefaultCAValidity, "client CA validity duration")
 	certOut := fs.String("cert-out", "", "path to write client CA certificate PEM (0600, no overwrite)")
 	keyOut := fs.String("key-out", "", "path to write client CA PKCS#8 private key PEM (0600, no overwrite)")
@@ -120,7 +120,7 @@ func runInitCA(args []string, stdout, stderr io.Writer) error {
 	fmt.Fprintf(stdout, "# issuer_spki: %s\n", ca.SPKIDigest)
 	fmt.Fprintf(stdout, "# not_before: %s\n", ca.Cert.NotBefore.UTC().Format(time.RFC3339))
 	fmt.Fprintf(stdout, "# not_after: %s\n", ca.Cert.NotAfter.UTC().Format(time.RFC3339))
-	fmt.Fprintln(stdout, "# gateway-bootstrap")
+	fmt.Fprintln(stdout, "# bastion-bootstrap")
 	fmt.Fprintln(stdout, "ca_cert: |")
 	for line := range strings.SplitSeq(strings.TrimRight(string(ca.CertPEM), "\n"), "\n") {
 		fmt.Fprintf(stdout, "  %s\n", line)
@@ -162,11 +162,11 @@ func runNamespaceCheck(command string, args []string, stdout, stderr io.Writer) 
 	fs.Usage = func() {
 		checkpoint := "--expect-namespace-id <id> --expect-revision <rev> --expect-sha256 <sha256>"
 		if recover {
-			fmt.Fprintf(stderr, "Usage: gateway %s --dir <abs-path> %s\n", command, checkpoint)
+			fmt.Fprintf(stderr, "Usage: bastion %s --dir <abs-path> %s\n", command, checkpoint)
 			fmt.Fprintln(stderr, "Verifies the checkpoint and clears the fence while holding the writer lock.")
 			fmt.Fprintln(stderr, "Use only an independent final checkpoint and confirm there were no later writes.")
 		} else {
-			fmt.Fprintf(stderr, "Usage: gateway %s --dir <abs-path> [--client <name>] [%s]\n", command, checkpoint)
+			fmt.Fprintf(stderr, "Usage: bastion %s --dir <abs-path> [--client <name>] [%s]\n", command, checkpoint)
 			fmt.Fprintln(stderr, "Validates a quiesced namespace store on disk.")
 		}
 		fs.PrintDefaults()

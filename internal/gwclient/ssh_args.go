@@ -19,7 +19,7 @@ type SSHAction int
 const (
 	// SSHActionNative passes argv unchanged to the system ssh binary offline.
 	SSHActionNative SSHAction = iota
-	// SSHActionGateway runs the native Go SSH client against the gateway.
+	// SSHActionGateway runs the native Go SSH client against Bastion.
 	SSHActionGateway
 	// SSHActionError rejects an invalid gateway-targeted invocation with exit 255
 	// before any session open, capabilities fetch, certificate mint, or dial.
@@ -43,8 +43,8 @@ type SSHInvocation struct {
 }
 
 // ErrSSHSubsystemRefused is returned for -s (a subsystem such as sftp, which
-// scp and sftp use) on a gateway destination: the gateway runs commands only.
-var ErrSSHSubsystemRefused = errors.New("subsystems such as sftp (used by scp and sftp) are not supported through the gateway; copy files with rsync -e 'gw ssh' or tar over gw ssh")
+// scp and sftp use) on a Bastion destination: Bastion runs commands only.
+var ErrSSHSubsystemRefused = errors.New("subsystems such as sftp (used by scp and sftp) are not supported through Bastion; copy files with rsync -e 'gw ssh' or tar over gw ssh")
 
 type sshParsedOption struct {
 	flag      byte
@@ -110,7 +110,7 @@ func CanonicalizeSSHHost(raw string) (string, error) {
 	return lower, nil
 }
 
-// IsGatewaySSHUser reports whether user is a valid gateway SSH username:
+// IsGatewaySSHUser reports whether user is a valid Bastion SSH username:
 // "git", "sign", or "<box>+<account>".
 func IsGatewaySSHUser(user string) bool {
 	if user == "git" || user == "sign" {
@@ -355,7 +355,7 @@ func effectiveSSHUser(preOpts []sshParsedOption, destUser string, postOpts []ssh
 	return ""
 }
 
-// gatewaySSHHostSelector returns the canonical gateway SSH selector host from
+// gatewaySSHHostSelector returns the canonical Bastion SSH selector host from
 // GW_SSH_HOST (if set) or GW_ORIGIN's hostname (if set and valid).
 func gatewaySSHHostSelector(getenv GetenvFunc) (string, error) {
 	getenv = defaultGetenv(getenv)
@@ -409,19 +409,19 @@ func isSendEnvGitProtocol(raw string) bool {
 //
 //   - Offline queries (-V, -Q, -G, -Z), pre-host parse errors, missing
 //     destinations, foreign users, bare hosts/aliases, and destinations whose
-//     literal host is not the gateway SSH host (GW_SSH_HOST or GW_ORIGIN host)
+//     literal host is not Bastion SSH host (GW_SSH_HOST or GW_ORIGIN host)
 //     go to native ssh unchanged.
-//   - Literal gateway destinations (<user>@<gateway-host> or
+//   - Literal Bastion destinations (<user>@<gateway-host> or
 //     ssh://<user>@<gateway-host>[:port] with user git, sign, or
-//     <box>+<account>) run in gateway mode with the explicit option subset
+//     <box>+<account>) run in Bastion mode with the explicit option subset
 //     (-4, -6, -T, -l, -p, and -o SendEnv=GIT_PROTOCOL for git@); any other
 //     option (including -F, -J, or unsupported -o) or missing/blank command
-//     fails locally with exit 255 before any gateway contact.
+//     fails locally with exit 255 before any Bastion contact.
 //
 // The user is chosen as OpenSSH chooses it: the first of a -l before the
 // destination, the destination's user, and a -l after the destination. So
 // rsync's remote shell call, `-l <box>+<account> <host> rsync --server ...`,
-// runs in gateway mode.
+// runs in Bastion mode.
 func ClassifySSHArgs(args []string, getenv GetenvFunc) SSHInvocation {
 	// Pass 1: options before destination.
 	preOpts, idx, sawEndOfOpts, preQuery, preErr := parseSSHOptLoop(args, 0, false)
@@ -444,7 +444,7 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc) SSHInvocation {
 	}
 
 	// Decide foreign-user / non-literal-destination passthrough before reading
-	// gateway configuration so irrelevant GW_SSH_HOST errors never block
+	// Bastion configuration so irrelevant GW_SSH_HOST errors never block
 	// ordinary foreign invocations.
 	dest := parseSSHDestination(destRaw)
 	user := effectiveSSHUser(preOpts, dest.user, postOpts)
@@ -463,13 +463,13 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc) SSHInvocation {
 		return SSHInvocation{Action: SSHActionNative}
 	}
 
-	// Literal gateway destination matched. Reject URI parameters, post-host
+	// Literal Bastion destination matched. Reject URI parameters, post-host
 	// parse errors, bad ports, unsupported flags, and blank commands before any
 	// session open, capabilities call, certificate mint, or dial.
 	if dest.hasURIParams {
 		return SSHInvocation{
 			Action: SSHActionError,
-			Err:    errors.New("URI connection parameters are not supported in gateway mode"),
+			Err:    errors.New("URI connection parameters are not supported in Bastion mode"),
 		}
 	}
 	if postErr {
@@ -496,7 +496,7 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc) SSHInvocation {
 		case '6':
 			network = "tcp6"
 		case 'T':
-			// Accepted no-op; gateway mode never allocates a PTY.
+			// Accepted no-op; Bastion mode never allocates a PTY.
 		case 'p':
 			// OpenSSH parses and uses only the first port specified (pre-host
 			// -p beats URI port, URI port beats post-host -p).
@@ -509,7 +509,7 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc) SSHInvocation {
 			}
 		case 'o':
 			if !isSendEnvGitProtocol(opt.arg) {
-				return errors.New("unsupported gateway -o option (only SendEnv=GIT_PROTOCOL is supported for git@)")
+				return errors.New("unsupported Bastion -o option (only SendEnv=GIT_PROTOCOL is supported for git@)")
 			}
 			if user != "git" {
 				return errors.New("-o SendEnv=GIT_PROTOCOL is only supported for git@")
@@ -518,7 +518,7 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc) SSHInvocation {
 		case 'l':
 			// Already resolved by effectiveSSHUser.
 		default:
-			return fmt.Errorf("unsupported gateway flag -%c", opt.flag)
+			return fmt.Errorf("unsupported Bastion flag -%c", opt.flag)
 		}
 		return nil
 	}
@@ -549,7 +549,7 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc) SSHInvocation {
 	if len(cmdArgs) == 0 || strings.TrimSpace(cmd) == "" {
 		return SSHInvocation{
 			Action: SSHActionError,
-			Err:    errors.New("gateway mode requires a remote command (interactive shells are not supported)"),
+			Err:    errors.New("Bastion mode requires a remote command (interactive shells are not supported)"),
 		}
 	}
 

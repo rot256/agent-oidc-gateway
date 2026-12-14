@@ -330,13 +330,13 @@ func (w realGitHubWrites) pullRequestWrites(t *testing.T) {
 	w.cleaner.retireRef(t, "heads/"+base)
 
 	// Second lightweight merge WITHOUT --match-head-commit so gw reads the PR
-	// head SHA through the gateway (pr-view-ci regression across all tokens).
+	// head SHA through Bastion (pr-view-ci regression across all tokens).
 	w.mergeWithoutHeadSHA(t, defaultTip)
 }
 
 // mergeWithoutHeadSHA opens a throwaway PR and merges it with
 // `gw gh pr merge --squash` and NO `--match-head-commit`, exercising the
-// gateway's internal PR head-SHA lookup across all token profiles.
+// Bastion's internal PR head-SHA lookup across all token profiles.
 func (w realGitHubWrites) mergeWithoutHeadSHA(t *testing.T, defaultTip string) {
 	t.Helper()
 	const step = "pr-merge-no-head-sha"
@@ -528,7 +528,7 @@ func (w realGitHubWrites) rerunAndWatch(t *testing.T) {
 }
 
 // gitShapes pulls, clones shallow and partial, pushes and deletes a run-owned
-// tag, and clones a submodule, all through gw git and the gateway's relay.
+// tag, and clones a submodule, all through gw git and Bastion's relay.
 func (w realGitHubWrites) gitShapes(t *testing.T) {
 	const step = "git-shapes"
 	cloneURL := "https://github.com/" + w.repoSlug + ".git"

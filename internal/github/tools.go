@@ -336,7 +336,7 @@ func (s *Service) authorizeToolPair(ctx context.Context, identity credservice.Id
 }
 
 // IssueComment posts a comment on a GitHub issue, refusing pull requests (requires github:issues:write).
-// The body goes to GitHub as given, as gh sends it: GitHub, not the gateway,
+// The body goes to GitHub as given, as gh sends it: GitHub, not Bastion,
 // refuses an empty or blank one.
 func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*api.CommentResult, error) {
 	ctx, endOperation := credservice.WithOperation(ctx)

@@ -314,21 +314,21 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			"result", "rejected",
 			"reason", auditlog.DenialCode("shutting_down"),
 		)
-		failExec(req, "gateway: shutting down\n")
+		failExec(req, "Bastion: shutting down\n")
 		_ = req.Channel.Close()
 		return
 	}
 	defer h.wg.Done()
 	// Do not impose a wall-clock operation timeout on relayed clones, fetches,
 	// or pushes; GitHub's own limits apply, while opCtx cancels immediately on
-	// agent disconnect (ctx), grant/session revocation, or gateway shutdown.
+	// agent disconnect (ctx), grant/session revocation, or Bastion shutdown.
 	// The operation holds every grant it is authorized under until it ends.
 	opCtx, endOperation := credservice.WithOperation(ctx)
 	defer endOperation()
 	opCtx, cancelOp := context.WithCancel(opCtx)
 	defer cancelOp()
-	// endOp ends the operation from the gateway's side (grant or session
-	// ended, gateway shutting down): it drops the agent's connection first,
+	// endOp ends the operation from Bastion's side (grant or session
+	// ended, Bastion shutting down): it drops the agent's connection first,
 	// then cancels the operation, which closes the upstream. Cancelling first
 	// lets the relay end the agent's session with an exit status over a
 	// connection that is still open, which an SSH client takes for the
@@ -358,7 +358,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			"result", "rejected",
 			"reason", auditlog.DenialCode("lfs_unsupported"),
 		)
-		failExec(req, "gateway: Git LFS is not supported; git fetch and push work, LFS objects do not\n")
+		failExec(req, "Bastion: Git LFS is not supported; git fetch and push work, LFS objects do not\n")
 		return
 	}
 	if err != nil {
@@ -367,7 +367,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			"result", "rejected",
 			"reason", auditlog.DenialCode("invalid_command"),
 		)
-		failExec(req, "gateway: invalid git command\n")
+		failExec(req, "Bastion: invalid git command\n")
 		return
 	}
 
@@ -378,7 +378,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			"result", "rejected",
 			"reason", auditlog.DenialCode("invalid_git_protocol"),
 		)
-		failExec(req, "gateway: invalid GIT_PROTOCOL\n")
+		failExec(req, "Bastion: invalid GIT_PROTOCOL\n")
 		return
 	}
 
@@ -406,7 +406,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		// Not admitted yet: refuse with the reason, like every other
 		// admission refusal. Once admitted, a session or grant that ends
 		// drops the connection instead.
-		failExec(req, "gateway: session ended\n")
+		failExec(req, "Bastion: session ended\n")
 		return
 	}
 
@@ -458,7 +458,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			"result", "denied",
 			"reason", "config_changed",
 		)
-		failExec(req, "gateway: Git configuration changed; retry\n")
+		failExec(req, "Bastion: Git configuration changed; retry\n")
 		return
 	}
 
@@ -594,7 +594,7 @@ func (h *Handler) verifyRepoIdentity(ctx context.Context, req sshgw.GitExecReque
 			"result", "denied",
 			"reason", "config_changed",
 		)
-		h.failOp(req, auth, "gateway: Git configuration changed; retry\n")
+		h.failOp(req, auth, "Bastion: Git configuration changed; retry\n")
 		return false
 	}
 	perm := githubpolicy.PermContentsRead
@@ -796,7 +796,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		var drainDone chan struct{}
 		if drainStdin {
 			// Drain any pack bytes the agent sends until its EOF or operation
-			// cancellation (disconnect, revocation, or gateway shutdown) so git
+			// cancellation (disconnect, revocation, or Bastion shutdown) so git
 			// finishes pack-objects and reads our report-status cleanly instead of
 			// hitting SIGPIPE.
 			drainDone = make(chan struct{})
@@ -879,7 +879,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	// 2. Re-check session liveness, per-ref grants, repository identity, and
 	// live configuration snapshot before forwarding anything to GitHub.
 	if _, live := h.auth.SessionLive(req.SessionID); !live {
-		msg := "gateway: session ended"
+		msg := "Bastion: session ended"
 		updates := parsedPush.Updates()
 		refusePush("", "denied", "session_not_live", len(updates), parsedPush.Caps, denyAllUpdates(updates, "session_not_live", msg), msg, true)
 		return
@@ -902,7 +902,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	}
 
 	if !h.configStillCurrent() {
-		msg := "gateway: Git configuration changed; retry"
+		msg := "Bastion: Git configuration changed; retry"
 		updates := parsedPush.Updates()
 		refusePush(repoSlug, "denied", "config_changed", len(updates), parsedPush.Caps, denyAllUpdates(updates, "config_changed", msg), msg, true)
 		return
@@ -916,7 +916,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		// upstream, as when it ends later (below), so the refusal never
 		// reaches the agent over a live connection as the push's result.
 		dropAgent()
-		msg := "gateway: Git grant ended; retry"
+		msg := "Bastion: Git grant ended; retry"
 		updates := parsedPush.Updates()
 		refusePush(repoSlug, "denied", "grant_ended", len(updates), parsedPush.Caps, denyAllUpdates(updates, "grant_ended", msg), msg, true)
 		return
@@ -1039,9 +1039,9 @@ func gitRelayFailureMessage(reason, logID string) string {
 	case relayNoExitStatus:
 		what = "GitHub did not report one exit status for the command"
 	default:
-		what = "the gateway could not confirm the command's result with GitHub"
+		what = "Bastion could not confirm the command's result with GitHub"
 	}
-	return "gateway: " + what + " (log " + logID + ")\n"
+	return "Bastion: " + what + " (log " + logID + ")\n"
 }
 
 // asyncRelayMaxQueuedBytes caps the memory buffered between upstream reads and
@@ -1235,11 +1235,11 @@ func writeRelayBytes(dst io.Writer, p []byte) error {
 func classifyPushParseError(err error) (reason, msg string) {
 	switch {
 	case errors.Is(err, ErrPushCommandListTooLarge):
-		return PushReasonCommandListTooLarge, "gateway: " + err.Error()
+		return PushReasonCommandListTooLarge, "Bastion: " + err.Error()
 	case errors.Is(err, ErrPushUnsupportedSection):
-		return "unsupported_push_section", "gateway: " + err.Error()
+		return "unsupported_push_section", "Bastion: " + err.Error()
 	default:
-		return "malformed_ref_updates", "gateway: " + err.Error()
+		return "malformed_ref_updates", "Bastion: " + err.Error()
 	}
 }
 
@@ -1262,28 +1262,28 @@ func denyAllUpdates(updates []RefUpdate, reason, msg string) []pushRefDecision {
 func authFailure(err error) (auditlog.DenialCode, string) {
 	switch {
 	case errors.Is(err, credservice.ErrStandingLimit):
-		return "limit_reached", "gateway: standing access limit reached: every standing access record of this identity is in use; retry when one of its operations or bearers ends"
+		return "limit_reached", "Bastion: standing access limit reached: every standing access record of this identity is in use; retry when one of its operations or bearers ends"
 	case errors.Is(err, credservice.ErrActiveIdentityLimit):
-		return "limit_reached", "gateway: this client has too many active identities; release unused access and retry"
+		return "limit_reached", "Bastion: this client has too many active identities; release unused access and retry"
 	case errors.Is(err, credservice.ErrConfigChanged):
-		return "config_changed", "gateway: Git configuration changed; retry"
+		return "config_changed", "Bastion: Git configuration changed; retry"
 	case errors.Is(err, credservice.ErrInvalidSession), errors.Is(err, credservice.ErrClosed):
-		return "session_not_live", "gateway: session ended"
+		return "session_not_live", "Bastion: session ended"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return "interrupted", "gateway: access check interrupted; retry"
+		return "interrupted", "Bastion: access check interrupted; retry"
 	case errors.Is(err, credservice.ErrAccessDenied):
-		return "access_denied", "gateway: access denied"
+		return "access_denied", "Bastion: access denied"
 	default:
-		return "access_check_failed", "gateway: could not check access; retry"
+		return "access_check_failed", "Bastion: could not check access; retry"
 	}
 }
 
 // repoFailure is the log reason and the agent's message for a repository
-// the gateway could not use. exec is set when the message ends the exec
+// Bastion could not use. exec is set when the message ends the exec
 // before git says anything: a repository GitHub does not show then gets
 // GitHub's own words, so git prints exactly what it prints for GitHub
 // itself. Inside a push, where the message is a per-ref "ng" reason, it
-// is the gateway's.
+// is Bastion's.
 func repoFailure(err error, cause credservice.RepositoryCause, owner, repo string, exec bool) (auditlog.DenialCode, string) {
 	slug := owner + "/" + repo
 	switch cause {
@@ -1291,22 +1291,22 @@ func repoFailure(err error, cause credservice.RepositoryCause, owner, repo strin
 		if exec {
 			return "repo_not_found", "ERROR: Repository not found."
 		}
-		return "repo_not_found", "gateway: GitHub repository " + slug + " was not found, or the gateway's GitHub credential cannot access it"
+		return "repo_not_found", "Bastion: GitHub repository " + slug + " was not found, or Bastion's GitHub credential cannot access it"
 	case credservice.RepositoryLookupFailed:
-		return "repo_lookup_failed", "gateway: could not check GitHub repository " + slug + " with GitHub; retry"
+		return "repo_lookup_failed", "Bastion: could not check GitHub repository " + slug + " with GitHub; retry"
 	case credservice.RepositoryRateLimited:
-		msg := "gateway: GitHub is rate limiting the gateway's GitHub credential"
+		msg := "Bastion: GitHub is rate limiting Bastion's GitHub credential"
 		var limited *githubpolicy.RateLimitError
 		if errors.As(err, &limited) {
 			msg += "; retry after " + limited.RetryAfter.String()
 		}
 		return "rate_limited", msg
 	case credservice.RepositoryMoved:
-		return "repository_moved", "gateway: GitHub reports that this repository was renamed or transferred; use its current name"
+		return "repository_moved", "Bastion: GitHub reports that this repository was renamed or transferred; use its current name"
 	case credservice.RepositoryLookupRefused:
-		return "upstream_forbidden", "gateway: GitHub refused the repository lookup: the gateway's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit; retrying immediately will not help"
+		return "upstream_forbidden", "Bastion: GitHub refused the repository lookup: Bastion's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit; retrying immediately will not help"
 	default:
-		return "repo_identity_changed", "gateway: GitHub repository " + slug + " is no longer the repository the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with gw rm and request it again with gw add"
+		return "repo_identity_changed", "Bastion: GitHub repository " + slug + " is no longer the repository the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with gw rm and request it again with gw add"
 	}
 }
 
@@ -1316,7 +1316,7 @@ func repoFailure(err error, cause credservice.RepositoryCause, owner, repo strin
 // still holds. There is no grant to remove: the agent checks that the name
 // still means the repository it wants, and retries.
 func repoChangedDuringOp(owner, repo string) (auditlog.DenialCode, string) {
-	return "repo_identity_changed", "gateway: GitHub repository " + owner + "/" + repo + " changed during this operation (deleted and recreated, or another repository took its name); check that it is still the repository you mean, then retry"
+	return "repo_identity_changed", "Bastion: GitHub repository " + owner + "/" + repo + " changed during this operation (deleted and recreated, or another repository took its name); check that it is still the repository you mean, then retry"
 }
 
 func firstDeniedMessage(decisions []pushRefDecision) string {
@@ -1325,7 +1325,7 @@ func firstDeniedMessage(decisions []pushRefDecision) string {
 			return d.Message
 		}
 	}
-	return "gateway: push rejected"
+	return "Bastion: push rejected"
 }
 
 func gitPushAuthFailure(
@@ -1352,7 +1352,7 @@ func gitPushAuthFailure(
 			return string(code), denyAllUpdates(updates, string(code), msg), msg
 		}
 		reason = "access_denied"
-		msg = "gateway: access denied"
+		msg = "Bastion: access denied"
 		type refDenial struct {
 			reason string
 			msg    string
@@ -1407,7 +1407,7 @@ func gitPushAuthFailure(
 		decisions = denyAllUpdates(updates, reason, msg)
 		return reason, decisions, msg
 	}
-	msg = "gateway: identity branch prefix changed; retry"
+	msg = "Bastion: identity branch prefix changed; retry"
 	return "branch_prefix_mismatch", denyAllUpdates(updates, "branch_prefix_mismatch", msg), msg
 }
 

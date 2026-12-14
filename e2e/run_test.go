@@ -32,9 +32,9 @@ func buildRunGW(t *testing.T, root string) string {
 	return gw
 }
 
-// runTestEnv is gw's environment for a test gateway. home is in the
+// runTestEnv is gw's environment for a test Bastion. home is in the
 // test's temporary directory; gw's upward search for a workspace stops at
-// home's parent, so a gw run against the test gateway never finds the .gw
+// home's parent, so a gw run against the test Bastion never finds the .gw
 // of a directory enclosing the test's temporary directory (such as the
 // caller's own workspace when TMPDIR lies inside it).
 func runTestEnv(home string, gateway lifecycle) []string {
@@ -141,7 +141,7 @@ func TestIntegrationRunForwarding(t *testing.T) {
 
 	grant("token:use="+selector, "cloudflare:dns=example.com", "hcloud:read=fixture")
 
-	// Count actual bearer mints via audit events; gw asks the gateway to reuse
+	// Count actual bearer mints via audit events; gw asks Bastion to reuse
 	// live bearers instead of deleting them after each run.
 	issuedBearers := func() int {
 		return strings.Count(f.log.String(), `"msg":"bearer_issued"`)
@@ -197,7 +197,7 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 	if project.code != 0 || !strings.HasPrefix(project.out, bearer.HetznerPrefix) || len(project.out) != bearer.HetznerLength {
 		t.Fatal("gw hcloud did not hand off a project bearer")
 	}
-	// Bearers are retained by the gateway until expiry (no client-side delete).
+	// Bearers are retained by Bastion until expiry (no client-side delete).
 	f.request(t, f.plain, http.MethodGet, "/hcloud/fixture/v1/servers", project.out, http.StatusOK)
 
 	startIssued := issuedBearers()
@@ -278,7 +278,7 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 
 // TestRunForwardConsumer is the process gw run starts in
 // TestIntegrationRunForwarding. It runs under the package's isolation guard
-// like any test, so it learns the gateway origin from GW_RUN_TEST_ORIGIN,
+// like any test, so it learns Bastion origin from GW_RUN_TEST_ORIGIN,
 // which the guard leaves alone, rather than from GW_ORIGIN.
 func TestRunForwardConsumer(t *testing.T) {
 	mode := os.Getenv("GW_RUN_TEST_CHILD")

@@ -5,11 +5,11 @@ description: "Credentials and remote access via `gw`: GitHub repos, PRs, issues 
 
 # Using `gw`
 
-You hold no credentials. The gateway holds them. Some access is standing: the
-gateway's policy allows it whenever you use it, with no request and no grant
+You hold no credentials. Bastion holds them. Some access is standing: the
+Bastion's policy allows it whenever you use it, with no request and no grant
 (under the usual policy this includes, for example, reading repositories and
 pushing your own `agent/<name>/*` branches; see `standing:` in `gw caps` for
-your gateway's full list). Access not covered by standing rules needs a grant.
+your Bastion's full list). Access not covered by standing rules needs a grant.
 The loop:
 
 1. Check `gw caps` for a named capability that fits your task; otherwise work
@@ -36,28 +36,28 @@ gw gh pr create -R OWNER/REPO --title "fix: correct typo" --body "Fixes a typo."
 gw rm --all
 ```
 
-Add `sign:commit` when the task or repository requires gateway-signed commits,
+Add `sign:commit` when the task or repository requires commits signed by Bastion,
 or when your git config already opts in to `user.signingKey gw:gateway` with
 `commit.gpgSign true`; then follow [Commit signing](references/signing.md)
 (`gpg.format ssh`, `user.signingKey gw:gateway`, and matching `user.name`/
 `user.email`, either in git config or per command with `gw git -c ... commit -S`).
 Without the `gw:gateway` opt-in, `gw git` follows your local git signing
-settings unchanged without contacting the gateway.
+settings unchanged without contacting Bastion.
 
-The gateway chooses your name the first time a command needs enrollment.
-`gw` prints `gw: enrolled with the gateway as <name>` on stderr. `gw caps`
+Bastion chooses your name the first time a command needs enrollment.
+`gw` prints `gw: enrolled with Bastion as <name>` on stderr. `gw caps`
 prints the name and `gw caps --full` prints `branch_prefix:`. If `git`, `gh`, `ssh`, `aws`, `cf` or `hcloud` are
 links to `gw` earlier in `PATH`, the bare command is the same as the `gw` form,
 except explicit `gw ssh` appends one hint line to stderr after OpenSSH's
 `Permission denied (publickey).` on a `<box>+<account>` refusal. Use
-`gw help ssh` for gateway-specific SSH usage (`--help` and `-h` on `gw ssh`
+`gw help ssh` for Bastion SSH usage (`--help` and `-h` on `gw ssh`
 pass through to native `ssh`).
 
 Each `gw add` in these pages ends with what the usual policy does with it:
 `# standing` (no `gw add` needed), `# no approval` (granted at once),
 `# needs approval` or `# refused`, sometimes with the exit status, as in
 `(exit 10)`, or the refusal code when it is not `permission_denied`, as in
-`(invalid_pairs)`. Your gateway's policy may differ; `gw caps` lists its
+`(invalid_pairs)`. Your Bastion's policy may differ; `gw caps` lists its
 capabilities and `standing` rules, and `gw caps --full` lists its `instant`
 rules and full catalog.
 
@@ -67,7 +67,7 @@ Rules of thumb:
   `gw add <name>`) when one fits; `gw rm <name>[=<target>]` releases it.
 - Standing access needs no `gw add`: just use it. `gw add` of a standing pair
   prints `standing` and creates nothing; `gw rm` does not remove it.
-- Use `gw git` for the SSH relay and gateway signing. With a `github:token`
+- Use `gw git` for the SSH relay and Bastion signing. With a `github:token`
   grant, `gw run git` runs native Git over HTTPS. See [GitHub](references/github.md).
 - Configured SSH boxes (build or deploy machines) are listed in `gw caps --full` and
   reached through `gw ssh <box>+<account>@<ssh_host> <command>`, not DNS or
@@ -91,7 +91,7 @@ Rules of thumb:
 - `gw rm --all` also ends your grants on secrets you stored with
   `gw tokenize`; the secrets stay, and using them again needs a new grant
   (usually a human's approval). Delete secrets you no longer need first (`gw tokenize --delete`).
-- Never print, copy or commit the gateway state directory (`GW_DIR` or `.gw/`),
+- Never print, copy or commit Bastion state directory (`GW_DIR` or `.gw/`),
   bearer values or raw secret values.
 
 ## This skill
@@ -107,7 +107,7 @@ different versions: `gw skill` matches the gw you run.
 Read the page for the area you need; each starts with copy-paste examples.
 
 - [GitHub and git](references/github.md): clone, branch, push, PRs, issues, CI.
-- [Commit and tag signing](references/signing.md): signed commits and annotated tags through the gateway.
+- [Commit and tag signing](references/signing.md): signed commits and annotated tags through Bastion.
 - [SSH](references/ssh.md): run commands on a configured box.
 - [Secrets and `gw run`](references/secrets.md): raw secrets, stored secrets, forwarded API tokens.
 - [AWS](references/aws.md): `aws:assume`, `gw aws`, SDKs and Terraform.

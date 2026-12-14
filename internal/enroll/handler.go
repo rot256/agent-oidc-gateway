@@ -132,7 +132,7 @@ func (s *Service) logOutcome(method, route, client, principalID, outcome string,
 }
 
 // logUnauthenticated logs the outcome of a request that presented no valid
-// bootstrap token or client certificate. Such lines stay out of the gateway
+// bootstrap token or client certificate. Such lines stay out of Bastion
 // log window (auditlog.Unauthenticated).
 func (s *Service) logUnauthenticated(method, route, outcome string, start time.Time) {
 	s.writeOutcome(append(outcomeArgs(method, route, "", "", outcome, start), auditlog.Unauthenticated()))
@@ -224,11 +224,11 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	switch {
 	case s.isClosing():
-		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "gateway is shutting down"}
+		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "Bastion is shutting down"}
 	case s.fencedLocked():
 		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.StoreFenced, Message: "namespace store is fenced pending operator verification"}
 	case s.state.locked:
-		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "gateway is locked"}
+		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "Bastion is locked"}
 	default:
 		client, authOK = config.AuthenticateClientMap(s.state.clients, token)
 		if !authOK {
@@ -319,7 +319,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 		defer s.unlock()
 
 		if s.isClosing() {
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "gateway is shutting down"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "Bastion is shutting down"}
 			return
 		}
 		if s.fencedLocked() {
@@ -327,15 +327,15 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if s.state.locked {
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "gateway locked before enrollment completed"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "Bastion locked before enrollment completed"}
 			return
 		}
 		if s.state.epoch != startEpoch {
-			apiErr = &APIError{Status: http.StatusConflict, Code: errcode.ConfigChanged, Message: "gateway configuration changed during enrollment"}
+			apiErr = &APIError{Status: http.StatusConflict, Code: errcode.ConfigChanged, Message: "Bastion configuration changed during enrollment"}
 			return
 		}
 		if s.state.advertisedOrigin != "" && canonOrigin.Canonical != s.state.advertisedOrigin {
-			apiErr = &APIError{Status: http.StatusBadRequest, Code: errcode.OriginMismatch, Message: "request origin does not match gateway origin"}
+			apiErr = &APIError{Status: http.StatusBadRequest, Code: errcode.OriginMismatch, Message: "request origin does not match Bastion origin"}
 			return
 		}
 		if s.state.ca == nil {
@@ -361,7 +361,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !namestore.IsValidUnixNano(now) {
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ClockNotAdvanced, Message: "gateway clock is not valid for enrollment"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ClockNotAdvanced, Message: "Bastion clock is not valid for enrollment"}
 			return
 		}
 		nb, na, enrollmentExpiresAt, err := agentpki.ComputeLeafValidity(now, now.UnixNano(), s.state.certLifetime, s.state.maxIdentityAge, s.state.ca.Cert.NotAfter)
@@ -370,7 +370,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if s.isClosing() {
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "gateway is shutting down"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "Bastion is shutting down"}
 			return
 		}
 
@@ -421,7 +421,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 		pubNow := s.now().UTC()
 		switch {
 		case s.isClosing():
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "gateway is shutting down"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "Bastion is shutting down"}
 			return
 		case s.fencedLocked():
 			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.StoreFenced, Message: "namespace store is fenced"}
@@ -468,15 +468,15 @@ func mapReserveError(err error) *APIError {
 	case errors.Is(err, namestore.ErrClientRemoved):
 		return &APIError{Status: http.StatusForbidden, Code: errcode.ClientDisabled, Message: "client is disabled"}
 	case errors.Is(err, namestore.ErrCutoffActive):
-		return &APIError{Status: http.StatusForbidden, Code: errcode.CutoffActive, Message: "gateway clock has not passed client cutoff"}
+		return &APIError{Status: http.StatusForbidden, Code: errcode.CutoffActive, Message: "Bastion clock has not passed client cutoff"}
 	case errors.Is(err, namestore.ErrClockNotAdvanced), errors.Is(err, namestore.ErrClockOutOfRange):
-		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ClockNotAdvanced, Message: "gateway clock is not valid for enrollment"}
+		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ClockNotAdvanced, Message: "Bastion clock is not valid for enrollment"}
 	case errors.Is(err, namestore.ErrClientEnrollmentCap):
-		return &APIError{Status: http.StatusConflict, Code: errcode.QuotaExceeded, Message: "client active enrollment cap reached; wait for old enrollments to expire or ask the gateway owner to advance a client cutoff"}
+		return &APIError{Status: http.StatusConflict, Code: errcode.QuotaExceeded, Message: "client active enrollment cap reached; wait for old enrollments to expire or ask Bastion owner to advance a client cutoff"}
 	case errors.Is(err, namestore.ErrSnapshotTooLarge):
-		return &APIError{Status: http.StatusConflict, Code: errcode.QuotaExceeded, Message: "namespace enrollment capacity reached; wait for old enrollments to expire or ask the gateway owner to advance a client cutoff"}
+		return &APIError{Status: http.StatusConflict, Code: errcode.QuotaExceeded, Message: "namespace enrollment capacity reached; wait for old enrollments to expire or ask Bastion owner to advance a client cutoff"}
 	case errors.Is(err, namestore.ErrNamesExhausted):
-		return &APIError{Status: http.StatusConflict, Code: errcode.QuotaExceeded, Message: "the gateway has no agent names left to hand out"}
+		return &APIError{Status: http.StatusConflict, Code: errcode.QuotaExceeded, Message: "Bastion has no agent names left to hand out"}
 	default:
 		return &APIError{Status: http.StatusInternalServerError, Code: errcode.ReservationFailed, Message: "name reservation failed"}
 	}
@@ -523,11 +523,11 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	switch {
 	case s.isClosing():
-		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "gateway is shutting down"}
+		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "Bastion is shutting down"}
 	case s.fencedLocked():
 		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.StoreFenced, Message: "namespace store is fenced pending operator verification"}
 	case s.state.locked:
-		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "gateway is locked"}
+		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "Bastion is locked"}
 	default:
 		client, authOK = config.AuthenticateClientMap(s.state.clients, token)
 		if !authOK {
@@ -578,15 +578,15 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	switch {
 	case s.isClosing():
-		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "gateway is shutting down"}
+		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "Bastion is shutting down"}
 	case s.fencedLocked():
 		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.StoreFenced, Message: "namespace store is fenced pending operator verification"}
 	case s.state.locked:
-		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "gateway is locked"}
+		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "Bastion is locked"}
 	case s.state.epoch != startEpoch:
-		pubErr = &APIError{Status: http.StatusConflict, Code: errcode.ConfigChanged, Message: "gateway configuration changed during bootstrap check"}
+		pubErr = &APIError{Status: http.StatusConflict, Code: errcode.ConfigChanged, Message: "Bastion configuration changed during bootstrap check"}
 	case s.state.advertisedOrigin != "" && canonOrigin.Canonical != s.state.advertisedOrigin:
-		pubErr = &APIError{Status: http.StatusBadRequest, Code: errcode.OriginMismatch, Message: "request origin does not match gateway origin"}
+		pubErr = &APIError{Status: http.StatusBadRequest, Code: errcode.OriginMismatch, Message: "request origin does not match Bastion origin"}
 	case s.state.ca == nil:
 		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.IssuerUnavailable, Message: "client CA is not configured"}
 	case agentpki.ValidateCAForIssuance(s.state.ca, s.now().UTC()) != nil:
@@ -683,7 +683,7 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 			pubNow := s.now().UTC()
 			switch {
 			case s.isClosing():
-				apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "gateway is shutting down"}
+				apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "Bastion is shutting down"}
 				return
 			case pubNow.Before(origLeaf.NotBefore) || !pubNow.Before(origLeaf.NotAfter):
 				apiErr = &APIError{Status: http.StatusUnauthorized, Code: errcode.CertificateExpired, Message: "client certificate expired before renewal completed"}
@@ -762,7 +762,7 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 			pubNow := s.now().UTC()
 			switch {
 			case s.isClosing():
-				return pubNow, &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "gateway is shutting down"}
+				return pubNow, &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "Bastion is shutting down"}
 			case pubNow.Before(origLeaf.NotBefore) || !pubNow.Before(origLeaf.NotAfter):
 				return pubNow, &APIError{Status: http.StatusUnauthorized, Code: errcode.CertificateExpired, Message: "presented client certificate expired before renewal completed"}
 			case agentpki.ValidateCAForIssuance(s.state.ca, pubNow) != nil:

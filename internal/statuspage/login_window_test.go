@@ -80,8 +80,8 @@ func finishLoginFlow(t *testing.T, client *http.Client, baseURL string, started 
 	return resp.StatusCode
 }
 
-// Failed sign-ins come from people the gateway has not authenticated, so
-// they go to the output stream but stay out of the gateway log window.
+// Failed sign-ins come from people Bastion has not authenticated, so
+// they go to the output stream but stay out of Bastion log window.
 func TestFailedLoginsStayOutOfWindow(t *testing.T) {
 	for _, tc := range []struct {
 		event, code string
@@ -135,7 +135,7 @@ func TestFailedLoginsStayOutOfWindow(t *testing.T) {
 			}
 			for _, line := range log.Window().Lines {
 				if strings.Contains(string(line), `"code":"`+tc.code+`"`) {
-					t.Fatalf("a failed sign-in entered the gateway log window: %s", line)
+					t.Fatalf("a failed sign-in entered Bastion log window: %s", line)
 				}
 			}
 		})

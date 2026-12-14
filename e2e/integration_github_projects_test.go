@@ -13,7 +13,7 @@ import (
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 )
 
-// integrationProjects answers the gateway's GitHub Projects (v2) queries
+// integrationProjects answers Bastion's GitHub Projects (v2) queries
 // for the organization acme: project 1 holds an issue of acme/widgets and
 // one of acme/secret.
 type integrationProjects struct {
@@ -67,7 +67,7 @@ func (p *integrationProjects) graphQL(raw []byte) (map[string]any, bool) {
 	return map[string]any{"data": nil, "errors": []any{map[string]any{"type": "UNEXPECTED", "path": []any{"query"}}}}, true
 }
 
-// runIntegrationGitHubProjects runs project operations through the gateway
+// runIntegrationGitHubProjects runs project operations through Bastion
 // process: reads need github:projects:read, the item from a repository the
 // agent may not read is redacted, and item-add needs read of the issue.
 func runIntegrationGitHubProjects(t *testing.T, gh *integrationGitHub, call func(*testing.T, string, any, int, any)) {

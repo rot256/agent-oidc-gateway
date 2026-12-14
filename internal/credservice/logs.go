@@ -18,7 +18,7 @@ const routeLogs = "/gw/v1/logs"
 // errLogsReadLimit refuses a logs read while the same identity has one in
 // progress. A transfer may last up to enrollproto.LogsTransferTimeout, so
 // without this one identity could hold many full windows at once.
-var errLogsReadLimit = errors.New("a gateway log read is already in progress for this identity")
+var errLogsReadLimit = errors.New("a Bastion log read is already in progress for this identity")
 
 // acquireLogsRead takes the identity's single logs-transfer slot. The returned
 // function releases it.
@@ -37,11 +37,11 @@ func (c *memoryCore) acquireLogsRead(identity Identity) (func(), error) {
 	}, nil
 }
 
-// serveLogs answers GET /gw/v1/logs: the gateway's log lines of the last 24
+// serveLogs answers GET /gw/v1/logs: Bastion's log lines of the last 24
 // hours, for all agents, to an identity holding gateway:logs. There is no
 // standing access to it, not even to an agent's own entries. The lines are
-// exactly what the gateway wrote to its output stream; they are safe to show
-// because the gateway logs no secrets, so nothing is filtered here.
+// exactly what Bastion wrote to its output stream; they are safe to show
+// because Bastion logs no secrets, so nothing is filtered here.
 func (c *memoryCore) serveLogs(w http.ResponseWriter, r *http.Request, identity Identity) int {
 	ctx := r.Context()
 	if gwcompat.Check(ctx) != nil {
@@ -136,7 +136,7 @@ func (c *memoryCore) writeLogsAuthError(w http.ResponseWriter, identity Identity
 		need := c.needLocked(identity.principal(), logpolicy.Pair())
 		c.unlock()
 		return writeControlProblem(w, http.StatusForbidden, apiProblem{
-			Code: errcode.GrantMissing, Message: "Reading the gateway log needs the gateway:logs grant.",
+			Code: errcode.GrantMissing, Message: "Reading Bastion's log needs the gateway:logs grant.",
 			Need: []GrantNeed{need},
 		})
 	}

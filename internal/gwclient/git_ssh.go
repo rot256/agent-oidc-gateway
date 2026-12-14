@@ -23,7 +23,7 @@ type GitForeignSSHLauncher struct {
 type GitSSHShimAction int
 
 const (
-	// GitSSHActionDone means the gateway SSH command finished (check ExitCode).
+	// GitSSHActionDone means Bastion SSH command finished (check ExitCode).
 	GitSSHActionDone GitSSHShimAction = iota
 	// GitSSHActionForeignExec means the caller should exec ForeignLauncher with
 	// ForeignArgs and ForeignEnv.
@@ -272,7 +272,7 @@ func RunGitSSHShim(ctx context.Context, sshArgs []string, opts GitSSHShimOptions
 	} else {
 		// git-lfs runs its own SSH commands against the remote, with
 		// options of its own (connection multiplexing); name the real
-		// reason rather than the first option the gateway refuses.
+		// reason rather than the first option Bastion refuses.
 		if errors.Is(parseCmdErr, gitgw.ErrLFSUnsupported) {
 			return GitSSHShimResult{Action: GitSSHActionDone, ExitCode: sshExitTransportError}, parseCmdErr
 		}
@@ -323,7 +323,7 @@ func RunGitSSHShim(ctx context.Context, sshArgs []string, opts GitSSHShimOptions
 			Notices: opts.Stderr,
 		},
 		User:    "git",
-		Host:    "", // explicit gateway endpoint from authenticated capabilities
+		Host:    "", // explicit Bastion endpoint from authenticated capabilities
 		Port:    0,
 		Network: network,
 		SendEnv: sendEnv,

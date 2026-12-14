@@ -230,7 +230,7 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		}
 	}
 
-	// Start an ephemeral gateway configured with this pass's GitHub token.
+	// Start an ephemeral Bastion configured with this pass's GitHub token.
 	pki := newE2EPKI(t, root)
 	combinedCA := buildCombinedCABundle(t, root, pki.caPEM)
 	f := newLifecycle(t, pki)
@@ -274,12 +274,12 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		ca:             ca,
 	})
 	if _, err := config.ParseStrict([]byte(plainYAML)); err != nil {
-		t.Fatalf("step setup: ParseStrict gateway config: %v", err)
+		t.Fatalf("step setup: ParseStrict Bastion config: %v", err)
 	}
 
 	ageIdent := agekey.NewX25519(t)
 	ageKeyPath := filepath.Join(root, "identity.age")
-	cfgPath := filepath.Join(root, "gateway.sops.yaml")
+	cfgPath := filepath.Join(root, "bastion.sops.yaml")
 	t.Cleanup(func() {
 		_ = wipeAndRemoveFile(ageKeyPath)
 		_ = wipeAndRemoveFile(cfgPath)
@@ -296,9 +296,9 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		}
 		proc.stop()
 		if logOutput := proc.logs.String(); logLeaksSecret(logOutput, gatewaySecrets) {
-			t.Error("gateway log withheld: it contains a secret")
+			t.Error("Bastion log withheld: it contains a secret")
 		} else {
-			t.Logf("gateway log (%s):\n%s", p.kind, logOutput)
+			t.Logf("Bastion log (%s):\n%s", p.kind, logOutput)
 		}
 	})
 	f.wait(t)
@@ -348,7 +348,7 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		t.Helper()
 		res := runGW(t, dir, extra, args...)
 		if res.code == nativeGHStubExit {
-			t.Fatalf("step %s: gw %v ran native gh instead of the gateway\nstderr:\n%s", step, args, formatSafeOutput(res.err, gatewaySecrets))
+			t.Fatalf("step %s: gw %v ran native gh instead of Bastion\nstderr:\n%s", step, args, formatSafeOutput(res.err, gatewaySecrets))
 		}
 		if res.code != 0 {
 			t.Fatalf("step %s: gw %v failed (exit %d)\nstdout:\n%s\nstderr:\n%s",
@@ -366,7 +366,7 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		return res
 	}
 
-	// Step 1: Enroll and verify the gateway-assigned branch prefix.
+	// Step 1: Enroll and verify Bastion-assigned branch prefix.
 	mustGW(t, "enroll", wsDir, []string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init")
 	capsRes := mustGW(t, "capabilities", wsDir, nil, "caps", "--full", "--json")
 	var caps gwclient.CapabilitiesResponse
@@ -377,7 +377,7 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		t.Fatalf("step capabilities: name = %q, branch_prefix = %q", caps.Name, caps.BranchPrefix)
 	}
 	if caps.SigningPublicKey == "" || caps.CommitIdentity == nil {
-		t.Fatalf("step capabilities: gateway did not advertise signing key and commit identity")
+		t.Fatalf("step capabilities: Bastion did not advertise signing key and commit identity")
 	}
 	heartbeatBranch := expectedCanaryHeartbeatBranch
 	t.Logf("token=%s run=%s enrolled agent=%s branch=%s", p.kind, p.runID, caps.Name, heartbeatBranch)
@@ -891,27 +891,27 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 			t.Fatalf("step verify-release: git ls-remote of %s succeeded", unconfigured)
 		}
 		if !containsExactLine(refusedRead.err, wantReadDenied) {
-			t.Fatalf("step verify-release: expected exact gateway diagnostic %q\nstdout:\n%s\nstderr:\n%s",
+			t.Fatalf("step verify-release: expected exact Bastion diagnostic %q\nstdout:\n%s\nstderr:\n%s",
 				wantReadDenied, formatSafeOutput(refusedRead.out, gatewaySecrets), formatSafeOutput(refusedRead.err, gatewaySecrets))
 		}
 	}
 
-	// Step 16: Shut down gateway, assert no secrets leaked into logs, and
+	// Step 16: Shut down Bastion, assert no secrets leaked into logs, and
 	// verify the startup scope-check warning matches the classic token's scopes.
 	proc.stop()
 	logs := proc.logs.String()
 	if logLeaksSecret(logs, gatewaySecrets) {
-		t.Fatalf("step log-check (%s): gateway log leaked a secret", p.kind)
+		t.Fatalf("step log-check (%s): Bastion log leaked a secret", p.kind)
 	}
 	const orgScopeWarn = `"msg":"github_token_scope_missing","scope":"read:org"`
 	switch p.kind {
 	case tokenKindClassicNoProject:
 		if !strings.Contains(logs, orgScopeWarn) {
-			t.Fatalf("step log-check (%s): expected startup scope warning %s in gateway logs", p.kind, orgScopeWarn)
+			t.Fatalf("step log-check (%s): expected startup scope warning %s in Bastion logs", p.kind, orgScopeWarn)
 		}
 	case tokenKindClassicBroad:
 		if strings.Contains(logs, orgScopeWarn) {
-			t.Fatalf("step log-check (%s): unexpected startup scope warning %s in gateway logs", p.kind, orgScopeWarn)
+			t.Fatalf("step log-check (%s): unexpected startup scope warning %s in Bastion logs", p.kind, orgScopeWarn)
 		}
 	}
 }
@@ -1025,7 +1025,7 @@ func runRealGitHubCollabRepo(
 	}
 }
 
-// TestRealGitHubSetupDryRun dry-runs the real-GitHub gateway configuration,
+// TestRealGitHubSetupDryRun dry-runs the real-GitHub Bastion configuration,
 // literal canary standing-access rules, enrollment, native-gh stub tripwire,
 // and pipe/TTY gw gh reads locally against the typed fake GitHub without
 // contacting real GitHub (rule 67).
@@ -1084,7 +1084,7 @@ func TestRealGitHubSetupDryRun(t *testing.T) {
 
 	ageIdent := agekey.NewX25519(t)
 	ageKeyPath := filepath.Join(root, "identity.age")
-	cfgPath := filepath.Join(root, "gateway.sops.yaml")
+	cfgPath := filepath.Join(root, "bastion.sops.yaml")
 	enrolled.WritePrivateFile(t, ageKeyPath, []byte(ageIdent.String()+"\n"))
 	recipient := ageIdent.Recipient().String()
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plainYAML), []string{recipient}, nil))
@@ -1093,7 +1093,7 @@ func TestRealGitHubSetupDryRun(t *testing.T) {
 	t.Cleanup(func() {
 		if t.Failed() {
 			proc.stop()
-			t.Logf("dry-run gateway log:\n%s", proc.logs.String())
+			t.Logf("dry-run Bastion log:\n%s", proc.logs.String())
 		}
 	})
 	f.wait(t)
@@ -1156,6 +1156,6 @@ func TestRealGitHubSetupDryRun(t *testing.T) {
 
 	proc.stop()
 	if logLeaksSecret(proc.logs.String(), []string{githubToken, upKey.privPEM, signKey.privPEM, enrolled.Token}) {
-		t.Fatal("dry-run gateway log leaked a secret")
+		t.Fatal("dry-run Bastion log leaked a secret")
 	}
 }

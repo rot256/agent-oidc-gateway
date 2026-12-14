@@ -12,7 +12,7 @@ func TestAgentFactsApplyOnReloadWithFixedSSHCertificateTTL(t *testing.T) {
 	cfg := concConfig(t)
 	cfg.SSH.Addr = "127.0.0.1:2222"
 	cfg.Agent = config.AgentConfig{
-		SSHHost: "old.example.internal", KnownHostsPath: "/etc/gateway/old-known-hosts",
+		SSHHost: "old.example.internal", KnownHostsPath: "/etc/bastion/old-known-hosts",
 	}
 	mgr, core := reloadTestCore(t, cfg, WithGitHubRepoResolver(githubrepo.Resolve))
 	ctx := t.Context()
@@ -25,7 +25,7 @@ func TestAgentFactsApplyOnReloadWithFixedSSHCertificateTTL(t *testing.T) {
 	next := *cfg
 	next.Agent = config.AgentConfig{
 		HTTPSOrigin: "https://gateway.internal", SSHHost: "new.example.internal", SSHPort: 2223,
-		KnownHostsPath: "/etc/gateway/new-known-hosts",
+		KnownHostsPath: "/etc/bastion/new-known-hosts",
 	}
 	if err := mgr.applyConfig(core, &next, nil); err != nil {
 		t.Fatal(err)

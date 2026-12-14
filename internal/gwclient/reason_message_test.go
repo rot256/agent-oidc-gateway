@@ -6,11 +6,11 @@ import (
 	"testing"
 )
 
-// The gateway sends some codes for several causes, each with its own
+// Bastion sends some codes for several causes, each with its own
 // message. gw used to print one fixed phrase per code, so every 502
-// upstream_unavailable read "gateway could not verify target with upstream
+// upstream_unavailable read "Bastion could not verify target with upstream
 // service; retry", whether GitHub failed a query, its log storage failed or
-// a repository lookup failed. gw now prints the gateway's message (bounded
+// a repository lookup failed. gw now prints Bastion's message (bounded
 // and sanitized) and keeps the code; codes with one cause keep their fixed
 // description.
 func TestReasonCodesPrintGatewayMessage(t *testing.T) {
@@ -23,25 +23,25 @@ func TestReasonCodesPrintGatewayMessage(t *testing.T) {
 		want          string
 	}{
 		{http.StatusBadGateway, "upstream_unavailable", "GitHub could not complete the request.",
-			"gateway error (502 upstream_unavailable): GitHub could not complete the request."},
+			"Bastion error (502 upstream_unavailable): GitHub could not complete the request."},
 		{http.StatusBadGateway, "upstream_unavailable", "GitHub's log storage did not return the log archive. Try again.",
-			"gateway error (502 upstream_unavailable): GitHub's log storage did not return the log archive. Try again."},
-		{http.StatusForbidden, "upstream_forbidden", "GitHub refused the query: the gateway's GitHub token lacks an OAuth scope that this read needs. Retrying will not help.",
-			"gateway error (403 upstream_forbidden): GitHub refused the query: the gateway's GitHub token lacks an OAuth scope that this read needs. Retrying will not help."},
+			"Bastion error (502 upstream_unavailable): GitHub's log storage did not return the log archive. Try again."},
+		{http.StatusForbidden, "upstream_forbidden", "GitHub refused the query: Bastion's GitHub token lacks an OAuth scope that this read needs. Retrying will not help.",
+			"Bastion error (403 upstream_forbidden): GitHub refused the query: Bastion's GitHub token lacks an OAuth scope that this read needs. Retrying will not help."},
 		{http.StatusGone, "upstream_gone", "GitHub's log storage does not have these logs. Retrying will not help.",
-			"gateway error (410 upstream_gone): GitHub's log storage does not have these logs. Retrying will not help."},
-		{http.StatusBadGateway, "result_too_large", "The logs exceed the gateway's size limit.",
-			"gateway error (502 result_too_large): The logs exceed the gateway's size limit."},
+			"Bastion error (410 upstream_gone): GitHub's log storage does not have these logs. Retrying will not help."},
+		{http.StatusBadGateway, "result_too_large", "The logs exceed Bastion's size limit.",
+			"Bastion error (502 result_too_large): The logs exceed Bastion's size limit."},
 		{http.StatusTooManyRequests, "tokenize_capacity", "This identity's stored secret memory limit has been reached. Delete unused secrets with \"gw tokenize --delete\" and try again.",
-			"gateway error (429 tokenize_capacity): This identity's stored secret memory limit has been reached. Delete unused secrets with \"gw tokenize --delete\" and try again."},
+			"Bastion error (429 tokenize_capacity): This identity's stored secret memory limit has been reached. Delete unused secrets with \"gw tokenize --delete\" and try again."},
 		// Without a message, the fixed description stays.
 		{http.StatusBadGateway, "upstream_unavailable", "",
-			"gateway error (502 upstream_unavailable): gateway could not verify target with upstream service; retry"},
+			"Bastion error (502 upstream_unavailable): Bastion could not verify target with upstream service; retry"},
 		// A code with one cause keeps its fixed description.
 		{http.StatusConflict, "head_changed", "The pull request head changed. Review the current tip before merging.",
-			"gateway error (409 head_changed): pull request head changed; review the current tip before merging"},
+			"Bastion error (409 head_changed): pull request head changed; review the current tip before merging"},
 		// A code gw does not know for this status shows no message.
-		{http.StatusTeapot, "upstream_unavailable", "anything", "gateway error (418 upstream_unavailable)"},
+		{http.StatusTeapot, "upstream_unavailable", "anything", "Bastion error (418 upstream_unavailable)"},
 	} {
 		err := parse(tc.status, `{"error":{"code":"`+tc.code+`","message":"`+strings.ReplaceAll(tc.message, `"`, `\"`)+`"}}`)
 		if got := err.Error(); got != tc.want {

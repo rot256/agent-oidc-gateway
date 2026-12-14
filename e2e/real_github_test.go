@@ -2,9 +2,9 @@
 
 package e2e_test
 
-// Real-GitHub end-to-end test for an ephemeral gateway and the gw CLI.
+// Real-GitHub end-to-end test for an ephemeral Bastion and the gw CLI.
 //
-// This test starts an ephemeral gateway process configured against real
+// This test starts an ephemeral Bastion process configured against real
 // github.com:22 (SSH) and https://api.github.com (REST/GraphQL) using a
 // dedicated private canary repository. It catches GitHub-side protocol,
 // authentication, signing verification, and refusal behaviour that local
@@ -19,10 +19,10 @@ package e2e_test
 //   - GW_E2E_REAL_GITHUB=1           Explicit opt-in to contact real GitHub.
 //   - GW_E2E_GITHUB_SSH_KEY          PEM private key of an SSH authentication
 //                                    key registered on gw-test-user so the
-//                                    gateway can reach both GW-Canary and the
+//                                    Bastion can reach both GW-Canary and the
 //                                    collaborator repository.
 //   - GW_E2E_SIGNING_KEY             PEM private key for commit signing
-//                                    (gateway signing.key; registered as an
+//                                    (Bastion signing.key; registered as an
 //                                    SSH signing key on gw-test-user).
 //   - GW_E2E_GITHUB_TOKEN            Fine-grained GitHub token on gw-test-user
 //                                    scoped to GW-Canary (Actions, Contents,
@@ -31,7 +31,7 @@ package e2e_test
 //                                    repo, workflow, project, read:org).
 //   - GW_E2E_GITHUB_PAT_NOPROJECT    Classic PAT on gw-test-user with scopes
 //                                    repo, workflow only (no project or org
-//                                    scopes, matching production gateway tokens).
+//                                    scopes, matching production Bastion tokens).
 //   - GW_E2E_GITHUB_COLLAB_REPO      Private repository owned by another
 //                                    account where gw-test-user is a push
 //                                    collaborator (e.g. rot256/GW-Canary-Private).
@@ -65,7 +65,7 @@ package e2e_test
 //
 // The test runs sequentially across all three tokens (fine-grained, broad
 // classic, and no-project classic). For every gw gh read command (text,
-// --json, and TTY where gateway-routed), it runs pinned native gh 2.107.0 with
+// --json, and TTY where Bastion-routed), it runs pinned native gh 2.107.0 with
 // the exact same token against real GitHub and diffs exit code, stdout, and
 // stderr raw byte-for-byte; only forward adjacent relative-time boundary
 // transitions on the `run view` trigger header (line index 2) and TTY list
@@ -123,16 +123,16 @@ import (
 
 const (
 	// The canary repository's name has capitals on purpose: GitHub matches
-	// owner and repository names case-insensitively, while the gateway
+	// owner and repository names case-insensitively, while Bastion
 	// lowercases grant targets, so every run exercises that path.
 	defaultRealGitHubRepo = "gw-test-user/GW-Canary"
 
-	// Literal heartbeat destination. The gateway chooses the canary agent's
+	// Literal heartbeat destination. Bastion chooses the canary agent's
 	// name, so the canary config grants the fixed agent/canary/ prefix by a
 	// literal rule rather than through {agent}.
 	expectedCanaryBranchPrefix    = "agent/canary/"
 	expectedCanaryHeartbeatBranch = "agent/canary/heartbeat"
-	// canaryRuleAgentName stands in for whatever name the gateway hands out
+	// canaryRuleAgentName stands in for whatever name Bastion hands out
 	// when checking that the canary rules do not depend on it.
 	canaryRuleAgentName = "brisk-otter"
 )
@@ -314,11 +314,11 @@ func renderRealGitHubGatewayConfig(p realGitHubGatewayParams) string {
 	for _, r := range rules {
 		fmt.Fprintf(&rulesYAML, "    - %q\n", r)
 	}
-	return fmt.Sprintf(`# gateway-bootstrap
+	return fmt.Sprintf(`# bastion-bootstrap
 instance: real-github-e2e
-# gateway-bootstrap
+# bastion-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
-# gateway-bootstrap
+# bastion-bootstrap
 status_page: {addr: %q, cert: %q, key: %q, base_url: %q}
 agent:
   https_origin: %q
@@ -337,7 +337,7 @@ github:
 %s  ssh_key: %q
   host_keys:
 %s  identity: {name: %q, email: %q}
-# gateway-bootstrap
+# bastion-bootstrap
 idp:
   issuer: %q
   client_id: gateway-enrollment
@@ -378,8 +378,8 @@ var systemCABundleCandidates = []string{
 }
 
 // buildCombinedCABundle writes a temporary PEM bundle combining the system CA
-// roots (so the gateway trusts https://api.github.com) with extraCAPEM (so the
-// gateway also trusts the local ephemeral OIDC issuer at startup).
+// roots (so Bastion trusts https://api.github.com) with extraCAPEM (so the
+// Bastion also trusts the local ephemeral OIDC issuer at startup).
 func buildCombinedCABundle(t *testing.T, dir string, extraCAPEM []byte) string {
 	t.Helper()
 	var buf bytes.Buffer
@@ -421,9 +421,9 @@ func buildCombinedCABundle(t *testing.T, dir string, extraCAPEM []byte) string {
 	return outPath
 }
 
-// startRealGitHubGateway launches the gateway with a minimal explicit
+// startRealGitHubGateway launches Bastion with a minimal explicit
 // environment (never inheriting CI secrets or honoring E2E_LOG_DIR) so
-// secret-bearing runs stay isolated and never write gateway logs to disk.
+// secret-bearing runs stay isolated and never write Bastion logs to disk.
 func startRealGitHubGateway(t *testing.T, binPath string, f lifecycle, homeDir, tmpDir, combinedCAFile, cfgPath string, allowedRecips []string, ageKeyFile string) *gatewayProc {
 	t.Helper()
 	args := []string{
@@ -444,7 +444,7 @@ func startRealGitHubGateway(t *testing.T, binPath string, f lifecycle, homeDir, 
 		_ = file.Close()
 	}
 	if err != nil {
-		t.Fatalf("step setup: start gateway: %v", err)
+		t.Fatalf("step setup: start Bastion: %v", err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -453,15 +453,15 @@ func startRealGitHubGateway(t *testing.T, binPath string, f lifecycle, homeDir, 
 		select {
 		case err := <-done:
 			if err != nil {
-				t.Errorf("gateway exited unsuccessfully: %v", err)
+				t.Errorf("Bastion exited unsuccessfully: %v", err)
 			}
 		case <-time.After(15 * time.Second):
 			_ = cmd.Process.Kill()
 			<-done
-			t.Error("gateway did not shut down after SIGINT")
+			t.Error("Bastion did not shut down after SIGINT")
 		}
 		if strings.Contains(logs.String(), "WARNING: DATA RACE") {
-			t.Error("gateway reported a data race")
+			t.Error("Bastion reported a data race")
 		}
 	})
 	t.Cleanup(stop)
@@ -540,7 +540,7 @@ func githubAPIJSON(ctx context.Context, client *http.Client, method, apiBaseURL,
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("User-Agent", "agent-oidc-gateway-e2e")
+	req.Header.Set("User-Agent", "bastion-e2e")
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -688,7 +688,7 @@ jobs:
 // when GitHub refuses the token a run's check-run annotations.
 const ghAnnotationsForbiddenNote = "requesting annotations returned 403 Forbidden as the token does not have sufficient permissions. Note that it is not currently possible to create a fine-grained PAT with the `checks:read` permission."
 
-// logLeaksSecret reports whether the gateway log contains any of secrets.
+// logLeaksSecret reports whether Bastion log contains any of secrets.
 func logLeaksSecret(log string, secrets []string) bool {
 	return slices.ContainsFunc(secrets, func(s string) bool { return s != "" && strings.Contains(log, s) })
 }
@@ -909,7 +909,7 @@ func probeRunHasStepLogs(ctx context.Context, client *http.Client, apiBaseURL, t
 			req.Header.Set("Accept", "application/vnd.github+json")
 			req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 		}
-		req.Header.Set("User-Agent", "agent-oidc-gateway-e2e")
+		req.Header.Set("User-Agent", "bastion-e2e")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil, errors.New("GitHub API transport error")
@@ -1106,16 +1106,16 @@ func verifyGitHubTagSignature(ctx context.Context, client *http.Client, apiBaseU
 }
 
 // canaryRefusal is a pair the canary agent lacks together with the policy
-// advice the canary gateway config gives for it. TestCanaryRefusalAdvice
-// checks each advice against the config; the gateway's own formatter turns
+// advice the canary Bastion config gives for it. TestCanaryRefusalAdvice
+// checks each advice against the config; Bastion's own formatter turns
 // it into the exact diagnostic line.
 type canaryRefusal struct {
 	pair   grants.Pair
 	advice credservice.PairAdvice
 }
 
-// message is the gateway's diagnostic line for the refusal, as git prints
-// it (`gateway: access denied: ...`).
+// message is Bastion's diagnostic line for the refusal, as git prints
+// it (`Bastion: access denied: ...`).
 func (r canaryRefusal) message() string {
 	return credservice.MissingGrantMessage(r.pair, r.advice)
 }
@@ -1136,7 +1136,7 @@ func canaryRefusedBranchWrite(repoSlug, branch string) (canaryRefusal, error) {
 }
 
 // spelledRefusal names the repository as the agent spelled it (target is
-// owner/repo, optionally followed by @...), as the gateway does in its
+// owner/repo, optionally followed by @...), as Bastion does in its
 // diagnostics; parsed pairs are lowercased.
 func spelledRefusal(target string, pair grants.Pair, advice credservice.PairAdvice) canaryRefusal {
 	slug, _, _ := strings.Cut(target, "@")
@@ -1156,7 +1156,7 @@ func canaryRefusedPair(permission, target string) (canaryRefusal, error) {
 }
 
 // canaryUnconfiguredRepo names a repository next to the canary that the
-// canary rule does not cover; the test only reads it, and the gateway
+// canary rule does not cover; the test only reads it, and Bastion
 // refuses before contacting GitHub.
 func canaryUnconfiguredRepo(repoSlug string) string {
 	return repoSlug + "-unconfigured"
@@ -1165,7 +1165,7 @@ func canaryUnconfiguredRepo(repoSlug string) string {
 // matchRemoteRejectedLine reports whether output contains the exact git push
 // status line ` ! [remote rejected] <srcName> -> <destName> (<wantMessage>)`
 // (allowing only Git's status-column space padding after `[remote rejected]`),
-// where wantMessage is the gateway's whole `gateway: ...` diagnostic.
+// where wantMessage is Bastion's whole `Bastion: ...` diagnostic.
 func matchRemoteRejectedLine(output, srcName, destName, wantMessage string) bool {
 	wantTail := srcName + " -> " + destName + " (" + wantMessage + ")"
 	for line := range strings.SplitSeq(output, "\n") {
@@ -1254,11 +1254,11 @@ func TestRealGitHubConfigHelper(t *testing.T) {
 	if cfg.GitHub.SSHUpstreamAddr != "" {
 		t.Fatalf("SSHUpstreamAddr = %q, want empty (default github.com:22)", cfg.GitHub.SSHUpstreamAddr)
 	}
-	// New gateway-assigned agent names must not change the fixed canary namespaces.
+	// New Bastion-assigned agent names must not change the fixed canary namespaces.
 	if !strings.Contains(plainYAML, defaultRealGitHubRepo+"@"+expectedCanaryBranchPrefix+"*") ||
 		!strings.Contains(plainYAML, defaultRealGitHubRepo+"@"+canaryWriteBranchPrefix+"* delete") ||
 		!strings.Contains(plainYAML, "rot256/GW-Canary-Private@"+canaryWriteBranchPrefix+"* delete") {
-		t.Fatalf("rendered gateway config did not use literal canary branch patterns:\n%s", plainYAML)
+		t.Fatalf("rendered Bastion config did not use literal canary branch patterns:\n%s", plainYAML)
 	}
 
 	readPair, err := grants.ParsePair("github:contents:read", defaultRealGitHubRepo, nil)
@@ -1603,7 +1603,7 @@ func TestVerifyGitHubTagSignature(t *testing.T) {
 	}
 }
 
-// canaryTestConfig parses the real-GitHub gateway config the test renders,
+// canaryTestConfig parses the real-GitHub Bastion config the test renders,
 // with offline stand-ins for every secret.
 func canaryTestConfig(t *testing.T) *config.Config {
 	t.Helper()
@@ -1638,7 +1638,7 @@ func canaryTestConfig(t *testing.T) *config.Config {
 }
 
 // TestCanaryRefusalAdvice checks the advice each expected refusal carries
-// against the canary gateway config: the pair is neither standing access,
+// against the canary Bastion config: the pair is neither standing access,
 // approval-free nor approvable, and an alternative is standing access.
 func TestCanaryRefusalAdvice(t *testing.T) {
 	cfg := canaryTestConfig(t)
@@ -1658,13 +1658,13 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 		want    string
 	}{
 		{"default_branch", mustRefusal(canaryRefusedBranchWrite(defaultRealGitHubRepo, "main")),
-			"gateway: access denied: missing github:contents:write gw-test-user/GW-Canary@main; gateway policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no gw add needed)"},
+			"Bastion: access denied: missing github:contents:write gw-test-user/GW-Canary@main; Bastion policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no gw add needed)"},
 		{"foreign_branch", mustRefusal(canaryRefusedBranchWrite(defaultRealGitHubRepo, "agent/other/heartbeat")),
-			"gateway: access denied: missing github:contents:write gw-test-user/GW-Canary@agent/other/heartbeat; gateway policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no gw add needed)"},
+			"Bastion: access denied: missing github:contents:write gw-test-user/GW-Canary@agent/other/heartbeat; Bastion policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no gw add needed)"},
 		{"tag", mustRefusal(canaryRefusedPair(githubpolicy.PermContentsWrite, defaultRealGitHubRepo+"@tag:canary-refused-abcd")),
-			"gateway: access denied: missing github:contents:write gw-test-user/GW-Canary@tag:canary-refused-abcd; gateway policy does not allow it: ask the human"},
+			"Bastion: access denied: missing github:contents:write gw-test-user/GW-Canary@tag:canary-refused-abcd; Bastion policy does not allow it: ask the human"},
 		{"unconfigured_repo_read", mustRefusal(canaryRefusedPair(githubpolicy.PermContentsRead, canaryUnconfiguredRepo(defaultRealGitHubRepo))),
-			"gateway: access denied: missing github:contents:read gw-test-user/GW-Canary-unconfigured; gateway policy does not allow it: ask the human"},
+			"Bastion: access denied: missing github:contents:read gw-test-user/GW-Canary-unconfigured; Bastion policy does not allow it: ask the human"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := terms(tc.refusal.pair)
@@ -1737,7 +1737,7 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 
 func TestMatchRemoteRejectedLine(t *testing.T) {
 	const mainOID = "0123456789abcdef0123456789abcdef01234567"
-	const mainReason = "gateway: access denied: missing github:contents:write gw-test-user/GW-Canary@main; gateway policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no gw add needed)"
+	const mainReason = "Bastion: access denied: missing github:contents:write gw-test-user/GW-Canary@main; Bastion policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no gw add needed)"
 	mainOut := "To ssh://git@gw.invalid/gw-test-user/GW-Canary.git\n" +
 		" ! [remote rejected] " + mainOID + " -> main (" + mainReason + ")\n" +
 		"error: failed to push some refs\n"
@@ -1755,14 +1755,14 @@ func TestMatchRemoteRejectedLine(t *testing.T) {
 	if matchRemoteRejectedLine(mainOut, "HEAD", "main", mainReason) {
 		t.Fatal("matched wrong source ref")
 	}
-	if matchRemoteRejectedLine(mainOut, mainOID, "main", "gateway: access denied: missing github:contents:write gw-test-user/GW-Canary@main") {
+	if matchRemoteRejectedLine(mainOut, mainOID, "main", "Bastion: access denied: missing github:contents:write gw-test-user/GW-Canary@main") {
 		t.Fatal("matched partial reason instead of exact complete reason")
 	}
 	if matchRemoteRejectedLine(mainOut+" ! [remote rejected] "+mainOID+" -> main ("+mainReason+") extra\n", mainOID, "main", mainReason+" extra") {
 		t.Fatal("matched trailing text outside parentheses")
 	}
 
-	const tagReason = "gateway: access denied: missing github:contents:write gw-test-user/GW-Canary@tag:canary-refused-abcd; gateway policy does not allow it: ask the human"
+	const tagReason = "Bastion: access denied: missing github:contents:write gw-test-user/GW-Canary@tag:canary-refused-abcd; Bastion policy does not allow it: ask the human"
 	tagOut := " ! [remote rejected] " + mainOID + " -> canary-refused-abcd (" + tagReason + ")\n"
 	if !matchRemoteRejectedLine(tagOut, mainOID, "canary-refused-abcd", tagReason) {
 		t.Fatalf("expected tag refusal line to match:\n%s", tagOut)
@@ -1770,19 +1770,19 @@ func TestMatchRemoteRejectedLine(t *testing.T) {
 
 	splitLines := " ! [remote rejected] HEAD -> main (non-fast-forward)\nremote: (" + tagReason + ")\n"
 	if matchRemoteRejectedLine(splitLines, "HEAD", "main", tagReason) {
-		t.Fatal("matched destination ref and gateway reason across different lines")
+		t.Fatal("matched destination ref and Bastion reason across different lines")
 	}
 
 	localReject := " ! [rejected] HEAD -> main (non-fast-forward)\n"
 	if matchRemoteRejectedLine(localReject, "HEAD", "main", "non-fast-forward") {
-		t.Fatal("matched local non-fast-forward rejection as remote gateway refusal")
+		t.Fatal("matched local non-fast-forward rejection as remote Bastion refusal")
 	}
 
-	const readReason = "gateway: access denied: missing github:contents:read gw-test-user/GW-Canary-unconfigured; gateway policy does not allow it: ask the human"
+	const readReason = "Bastion: access denied: missing github:contents:read gw-test-user/GW-Canary-unconfigured; Bastion policy does not allow it: ask the human"
 	if !containsExactLine("remote: hello\n"+readReason+"\nfatal: Could not read\n", readReason) {
 		t.Fatal("containsExactLine failed to match exact diagnostic line")
 	}
-	if containsExactLine("prefix gateway: access denied\n", "gateway: access denied") {
+	if containsExactLine("prefix Bastion: access denied\n", "Bastion: access denied") {
 		t.Fatal("containsExactLine matched a substring instead of a complete line")
 	}
 }
@@ -1796,7 +1796,7 @@ func TestRealGitHubE2E(t *testing.T) {
 		t.Fatalf("step config: %v", err)
 	}
 
-	// Never export raw gateway logs to disk from a secret-bearing test run.
+	// Never export raw Bastion logs to disk from a secret-bearing test run.
 	t.Setenv("E2E_LOG_DIR", "")
 
 	gitBin, err := exec.LookPath("git")
@@ -1808,7 +1808,7 @@ func TestRealGitHubE2E(t *testing.T) {
 	}
 	verifyRealGitHubGHOracle(t, envCfg.ghOraclePath)
 
-	// Preflight against GitHub API before starting any gateway or making any
+	// Preflight against GitHub API before starting any Bastion or making any
 	// write: confirm the canary repository is private, has a default branch
 	// distinct from the canary heartbeat branch/prefix, and derive the
 	// account's verified GitHub noreply email when GW_E2E_COMMIT_EMAIL is unset.
@@ -1857,7 +1857,7 @@ func TestRealGitHubE2E(t *testing.T) {
 		t.Fatalf("step config: invalid commit identity (%q <%s>): %v", commitName, commitEmail, err)
 	}
 
-	// Build ephemeral gateway and gw binaries once and reuse them across the
+	// Build ephemeral Bastion and gw binaries once and reuse them across the
 	// sequential token matrix.
 	binRoot := t.TempDir()
 	gatewayBin := buildGatewayBinary(t)

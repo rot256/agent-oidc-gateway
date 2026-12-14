@@ -145,7 +145,7 @@ func TestGraphQLForbiddenClassification(t *testing.T) {
 
 // GitHub documents secondary rate limits that answer 403 with neither
 // Retry-After nor X-RateLimit-Remaining: 0; only GitHub's message, which
-// the gateway does not read, tells them apart from a refusal. So
+// Bastion does not read, tells them apart from a refusal. So
 // upstream_forbidden allows for one and says only that retrying
 // immediately will not help.
 func TestUpstreamForbiddenAllowsSecondaryRateLimit(t *testing.T) {
@@ -165,7 +165,7 @@ func TestUpstreamForbiddenAllowsSecondaryRateLimit(t *testing.T) {
 	var out struct {
 		Error struct{ Code, Message string }
 	}
-	const want = "GitHub refused the request: the gateway's GitHub credential may lack the permission, GitHub may not allow this action on the target, or GitHub may be applying a secondary rate limit. Retrying immediately will not help."
+	const want = "GitHub refused the request: Bastion's GitHub credential may lack the permission, GitHub may not allow this action on the target, or GitHub may be applying a secondary rate limit. Retrying immediately will not help."
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusForbidden || out.Error.Code != "upstream_forbidden" || out.Error.Message != want {
 		t.Fatalf("HTTP %d %s (%v), want 403 upstream_forbidden with %q", w.Code, w.Body.String(), err, want)
 	}

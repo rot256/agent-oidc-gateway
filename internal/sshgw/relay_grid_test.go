@@ -27,7 +27,7 @@ import (
 // relay (proxyToUpstream) and checks, against the oracle computed from the
 // script (relay-completion design, rule 93): the one exit request the
 // agent received, every byte of output it received, the keepalive the
-// box saw, and the ssh_bastion_channel audit entry with, for a 255, its
+// box saw, and the ssh_box_channel audit entry with, for a 255, its
 // reason, log id and the stderr message naming them.
 func TestBoxRelayCompletionGrid(t *testing.T) {
 	for _, c := range relaygrid.Cases() {
@@ -255,7 +255,7 @@ func runBoxGridCase(t *testing.T, c relaygrid.Case) relaygrid.Outcome {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	bc := &bastionConn{srv: srv, sessionID: "s1", mode: "exec", box: "web", account: "deploy", ctx: ctx, cancel: cancel}
+	bc := &boxConn{srv: srv, sessionID: "s1", mode: "exec", box: "web", account: "deploy", ctx: ctx, cancel: cancel}
 	defer func() {
 		bc.mu.Lock()
 		up := bc.upstream
@@ -287,7 +287,7 @@ func runBoxGridCase(t *testing.T, c relaygrid.Case) relaygrid.Outcome {
 	var closeProblems []string
 	if c.End == relaygrid.CloseWriteStall {
 		synctest.Wait()
-		if !strings.Contains(logBuf.String(), `"msg":"ssh_bastion_channel"`) {
+		if !strings.Contains(logBuf.String(), `"msg":"ssh_box_channel"`) {
 			closeProblems = append(closeProblems, "confirmed result did not reach the audit log before the stalled close")
 		}
 	}
@@ -335,7 +335,7 @@ func runBoxGridCase(t *testing.T, c relaygrid.Case) relaygrid.Outcome {
 	}
 }
 
-// checkBoxAudit checks the relay's ssh_bastion_channel entry against the
+// checkBoxAudit checks the relay's ssh_box_channel entry against the
 // result predicted by the script: one entry with its status; for a relay failure,
 // a reason and a log id, and the stderr message naming them, which it
 // removes from stderr to return the box's own output.
@@ -343,12 +343,12 @@ func checkBoxAudit(logs string, want relaygrid.Expectation, stderr []byte) ([]by
 	var entries []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
 		var e map[string]any
-		if json.Unmarshal([]byte(line), &e) == nil && e["msg"] == "ssh_bastion_channel" {
+		if json.Unmarshal([]byte(line), &e) == nil && e["msg"] == "ssh_box_channel" {
 			entries = append(entries, e)
 		}
 	}
 	if len(entries) != 1 {
-		return stderr, []string{fmt.Sprintf("%d ssh_bastion_channel audit entries, want one", len(entries))}
+		return stderr, []string{fmt.Sprintf("%d ssh_box_channel audit entries, want one", len(entries))}
 	}
 	e := entries[0]
 	var problems []string
@@ -379,14 +379,14 @@ func checkBoxAudit(logs string, want relaygrid.Expectation, stderr []byte) ([]by
 	case "no_exit_status":
 		phrase = "the box did not report one exit status for the command"
 	case "upstream_unconfirmed":
-		phrase = "the gateway could not confirm the command's result with the box"
+		phrase = "Bastion could not confirm the command's result with the box"
 	default:
 		return stderr, append(problems, fmt.Sprintf("unexpected audit reason %q", reason))
 	}
 	if logID == "" {
 		return stderr, append(problems, "no log_id in the relay failure audit")
 	}
-	msg := []byte("gateway: box web: " + phrase + " (log " + logID + ")\n")
+	msg := []byte("Bastion: box web: " + phrase + " (log " + logID + ")\n")
 	if !bytes.HasSuffix(stderr, msg) {
 		return stderr, append(problems, fmt.Sprintf("the agent's stderr does not end with %q", msg))
 	}

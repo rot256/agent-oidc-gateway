@@ -1,9 +1,9 @@
 // Package cloudflare mints a narrowly scoped, short-lived Cloudflare API token
-// per grant. The gateway holds one account token that may create account API
+// per grant. Bastion holds one account token that may create account API
 // tokens. For every granted `cloudflare:<scope> <target>` pair it creates an
 // account-owned token limited to the scope's permission groups on exactly one
 // zone or the account, valid only until the grant ends and only from the
-// gateway's egress IPs, and deletes it when the grant ends.
+// Bastion's egress IPs, and deletes it when the grant ends.
 package cloudflare
 
 import (
@@ -34,14 +34,14 @@ const (
 // or outside [MinTokenLifetime, MaxTokenLifetime].
 var ErrInvalidTokenLifetime = errors.New("cloudflare.token_lifetime must be a duration between 2m and 12h")
 
-// Config is the `cloudflare:` section of the gateway config.
+// Config is the `cloudflare:` section of Bastion config.
 type Config struct {
 	// AccountID is the Cloudflare account that owns the minted tokens.
 	AccountID string `yaml:"account_id"`
 	// APIToken is the minting token. It needs "Account API Tokens Write" and
 	// is effectively account admin.
 	APIToken secret.String `yaml:"api_token"`
-	// EgressIPs lists the gateway's egress IPs or CIDR ranges. Every minted
+	// EgressIPs lists Bastion's egress IPs or CIDR ranges. Every minted
 	// token is limited to them.
 	EgressIPs []string `yaml:"egress_ips"`
 	// TokenLifetime caps how long each minted token stays valid before it must
@@ -134,7 +134,7 @@ func AnyAddress(prefix string) bool {
 	return err == nil && p.Bits() == 0
 }
 
-// Validate checks the fields the gateway needs to mint tokens and normalizes
+// Validate checks the fields Bastion needs to mint tokens and normalizes
 // egress IPs to CIDR prefixes.
 func (c *Config) Validate() error {
 	c.AccountID = strings.TrimSpace(c.AccountID)

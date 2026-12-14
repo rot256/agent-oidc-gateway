@@ -49,7 +49,7 @@ var (
 	ErrInvalidUTF8 = errors.New("request contains invalid UTF-8")
 	// ErrInvalidJSON indicates an outgoing GitHub API request could not be encoded as valid JSON.
 	ErrInvalidJSON = errors.New("request contains invalid JSON")
-	// ErrPolicyDenied indicates a request violates gateway GitHub policy (wrong prefix,
+	// ErrPolicyDenied indicates a request violates Bastion GitHub policy (wrong prefix,
 	// non-default base, unowned PR, or disallowed CI trigger).
 	ErrPolicyDenied = errors.New("policy denied")
 	// ErrRedirectBlocked indicates an unexpected HTTP redirect from the
@@ -70,9 +70,9 @@ var (
 	// reports for a job log as it does GitHub's own 404.
 	errLogStorageNotFound = fmt.Errorf("%w: not found", errLogStorageMissing)
 	// errLogTooLarge: a log download, or the logs it expands to, exceed the
-	// gateway's own size limits (WithLogLimits). The limit is the gateway's,
+	// Bastion's own size limits (WithLogLimits). The limit is Bastion's,
 	// not a failure of GitHub's.
-	errLogTooLarge = errors.New("github: logs exceed the gateway's size limit")
+	errLogTooLarge = errors.New("github: logs exceed Bastion's size limit")
 	// errLogDownloadInterrupted: a log download stopped because the
 	// operation ended (the agent went away or the operation deadline
 	// passed), not because of GitHub. It fails the request as the upstream
@@ -110,7 +110,7 @@ func (e *APIError) Error() string {
 }
 
 // RedirectError is a GitHub REST answer redirecting the request, which
-// the gateway does not follow. It matches ErrRedirectBlocked.
+// Bastion does not follow. It matches ErrRedirectBlocked.
 type RedirectError struct {
 	StatusCode int
 }
@@ -135,7 +135,7 @@ type Authorizer interface {
 	Capabilities(ctx context.Context, identity credservice.Identity) (*credservice.CapabilitiesResult, error)
 }
 
-// ConfigProvider returns the active decrypted gateway Config once unlocked.
+// ConfigProvider returns the active decrypted Bastion Config once unlocked.
 type ConfigProvider interface {
 	Config() *config.Config
 }
@@ -170,7 +170,7 @@ func WithLogLimits(compressed, expanded int64, excerpt int) Option {
 	}
 }
 
-// Service implements the gateway's typed GitHub REST tools (§6.4, §6.5).
+// Service implements Bastion's typed GitHub REST tools (§6.4, §6.5).
 type Service struct {
 	auth                   Authorizer
 	cfgProvider            ConfigProvider
@@ -791,7 +791,7 @@ func (s *Service) fetchLogBytes(
 		if redirResp.StatusCode != http.StatusOK {
 			// The redirect target is GitHub's log storage, not the API:
 			// its refusal (an expired signed URL answers 403) says nothing
-			// about the gateway's credential.
+			// about Bastion's credential.
 			s.logWarn(auth.Client, "github_tool_call",
 				"session", auth.SessionID,
 				"grant", auth.GrantID,
@@ -844,7 +844,7 @@ func (s *Service) fetchLogBytes(
 
 // readLogBody reads a log download of at most limit bytes. A read that
 // fails because ctx ended is errLogDownloadInterrupted, any other read
-// failure GitHub's; a longer body is the gateway's limit.
+// failure GitHub's; a longer body is Bastion's limit.
 func readLogBody(ctx context.Context, r io.Reader, limit int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
@@ -944,7 +944,7 @@ func marshalRequestBody(in any) ([]byte, error) {
 	return b, nil
 }
 
-// PolicyDeniedError is a refusal by gateway GitHub policy whose Message
+// PolicyDeniedError is a refusal by Bastion GitHub policy whose Message
 // tells the agent what to do instead. It unwraps to ErrPolicyDenied.
 type PolicyDeniedError struct {
 	Message string

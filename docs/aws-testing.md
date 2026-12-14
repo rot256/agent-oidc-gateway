@@ -1,19 +1,19 @@
 # AWS policy verification
 
-The AWS gateway uses three policy placements. `AssumeRole` receives the
+The AWS Bastion uses three policy placements. `AssumeRole` receives the
 template session policy. The first `GetScopedCredentials` reapplies that same
 template as an independent scope-down layer. The second applies the generated
 grant policy. Testing the grant policy by itself would miss a widening bug:
 its `Allow` with `NotAction: sts:*` is meant to intersect with the template,
 not grant every non-STS action by itself. Listing both documents as identity
-policies unions their allows. See [gateway AWS setup](../internal/aws/README.md)
+policies unions their allows. See [Bastion AWS setup](../internal/aws/README.md)
 and [AWS scope-down evaluation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp_control-access_getscopedcredentials.html).
 
 ## What each tool can establish
 
-| Tool | Verifies for this gateway | Limits, credentials, cost and stability |
+| Tool | Verifies for this Bastion | Limits, credentials, cost and stability |
 | --- | --- | --- |
-| Go structural tests and STS fake | Inspect generated JSON, exact conditions and canonical CIDRs, the 2,048-character limit, clock boundaries and the three signed requests. Checks the credential/token used at each stage (fresh values on refresh), unchanged template JSON, grant restrictions, durations, source identity and session name. | The fake does not authenticate signatures or enforce AWS policy, compressed token size, or service request context. No credentials or external services. Deterministic clock in the local gateway test. |
+| Go structural tests and STS fake | Inspect generated JSON, exact conditions and canonical CIDRs, the 2,048-character limit, clock boundaries and the three signed requests. Checks the credential/token used at each stage (fresh values on refresh), unchanged template JSON, grant restrictions, durations, source identity and session name. | The fake does not authenticate signatures or enforce AWS policy, compressed token size, or service request context. No credentials or external services. Deterministic clock in the local Bastion test. |
 | [Act Security IAM Simulate](https://github.com/act-security-labs/iam-simulate) (formerly Cloud Copilot) | Independently evaluates the generated JSON with `NotAction`, `NotResource`, IPv4/IPv6 `NotIpAddress`, `Null`, `BoolIfExists`, date and region predicates. The template is an identity policy and the grant a boundary, so an allow must survive both. Missing keys are omitted from the request map. | Models policy decisions **if** both policies are applied. The fake verifies their placement; real AWS enforcement is not tested. The offline engine does not model `GetScopedCredentials`, token packing, FAS (forward access session) hops, request context creation, or role-session resource-policy interactions. No AWS credentials or API charges. Node and lockfile install required once. Fixed clock, no network on evaluation. |
 | [Moto IAM-like auth](https://docs.getmoto.org/en/latest/docs/iam.html) and [STS coverage](https://docs.getmoto.org/en/latest/docs/services/sts.html) | Useful for mocking `AssumeRole` and AWS service API plumbing with dummy credentials. | Moto calls its authorizer basic and lists `GetScopedCredentials` as unimplemented. It is not a credible oracle for source-IP, FAS or session-layer intersection. No cloud cost. A second emulator would add dependencies without replacing the existing fake or semantic tests. |
 | [LocalStack IAM enforcement](https://docs.localstack.cloud/aws/developer-tools/security-testing/iam-policy-enforcement/) and [STS coverage](https://docs.localstack.cloud/aws/services/sts/) | Service emulation and a separate IAM simulator are useful for broader AWS integration suites. | Current enforcement is documented for Base/Ultimate plans, not a credential-free Community baseline. Published STS coverage does not demonstrate `GetScopedCredentials` or nested session-policy and source-context parity. Dummy AWS credentials for emulated APIs, product account/auth token and plan as applicable, Docker/image overhead and version drift. Not selected. |

@@ -43,7 +43,7 @@ func wrapLimitedTLS(rawLn net.Listener, cfg *tls.Config, maxConns int) net.Liste
 
 // LoadKeyPairFromFiles loads a TLS certificate and ECDSA private key from PEM files.
 // Used for the owner status page whose certificate is loaded outside SOPS so
-// HTTPS works while the gateway is locked (§10b).
+// HTTPS works while Bastion is locked (§10b).
 func LoadKeyPairFromFiles(certPath, keyPath string) (tls.Certificate, error) {
 	if IsInlinePEM(keyPath) {
 		return tls.Certificate{}, errors.New("load tls key pair: key must be a file path, not inline PEM")
@@ -172,7 +172,7 @@ func ServerConfigWithReloader(reloader *CertReloader) (*tls.Config, error) {
 }
 
 // WrapWithReloaderLimit serves TLS 1.3 + X25519MLKEM768 using reloader on an
-// already bound TCP listener (bound by the gateway or inherited from the
+// already bound TCP listener (bound by Bastion or inherited from the
 // process that started it), capped at maxConns simultaneous connections
 // (defaulting to DefaultMaxConnections when <= 0).
 func WrapWithReloaderLimit(rawLn net.Listener, reloader *CertReloader, maxConns int) (net.Listener, error) {
@@ -198,7 +198,7 @@ func LoadCertFileWithKeyPEM(certPath string, keyPEM []byte) (tls.Certificate, er
 	return cert, nil
 }
 
-// GatewayClientConfig returns a client TLS config for connecting to the gateway
+// GatewayClientConfig returns a client TLS config for connecting to Bastion
 // (requiring TLS 1.3 with X25519MLKEM768).
 func GatewayClientConfig(serverName string, rootCAs *x509.CertPool) *tls.Config {
 	return &tls.Config{

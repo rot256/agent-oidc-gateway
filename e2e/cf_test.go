@@ -16,10 +16,10 @@ import (
 )
 
 // TestCFStandingWildcardSelection runs gw cf under an approval-free
-// Cloudflare rule for every zone. A selection naming a zone the gateway can
-// resolve gets a bearer; one naming a zone the gateway cannot use is a usage
-// error with the gateway's reason (exit 2, cf not started), not an unusable
-// gateway.
+// Cloudflare rule for every zone. A selection naming a zone Bastion can
+// resolve gets a bearer; one naming a zone Bastion cannot use is a usage
+// error with Bastion's reason (exit 2, cf not started), not an unusable
+// Bastion.
 func TestCFStandingWildcardSelection(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Chmod(root, 0o700); err != nil {
@@ -64,6 +64,6 @@ func TestCFStandingWildcardSelection(t *testing.T) {
 		}
 	}
 	if strings.Contains(got.err, "will fail") {
-		t.Errorf("stderr reports an unusable gateway: %q", got.err)
+		t.Errorf("stderr reports an unusable Bastion: %q", got.err)
 	}
 }

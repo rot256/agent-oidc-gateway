@@ -1682,7 +1682,7 @@ func TestSSHSigningPermissionIsolationAndStandingAudit(t *testing.T) {
 		}
 		got := stderr.String()
 		for _, want := range []string{
-			"gateway policy does not allow it: ask the human",
+			"Bastion policy does not allow it: ask the human",
 			"--no-sign",
 			"tag.gpgSign=false",
 		} {

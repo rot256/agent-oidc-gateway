@@ -1,6 +1,6 @@
 # Raw secrets
 
-A raw grant allows a secret value to leave the gateway and be placed into a
+A raw grant allows a secret value to leave Bastion and be placed into a
 child process environment via `gw run`. Once delivered, the child process can
 read or copy the bytes; releasing, revoking, or expiring the grant stops future
 redemptions, not use of existing copies. Rotate the secret at its source to
@@ -21,7 +21,7 @@ DEPLOY_KEY=gwref:raw/deploy-key gw run ./deploy
 ```
 
 Omit `--max-redemptions` to request unlimited redemptions, or specify an integer
-from 1 to 2147483647. The gateway does not shrink a request to fit a policy cap.
+from 1 to 2147483647. Bastion does not shrink a request to fit a policy cap.
 An existing grant counts as `held` only if that single grant still meets all
 requested terms, including remaining redemptions. Check `gw caps --full` or `gw status --full`
 for `grant_id`, `max_redemptions`, and `remaining_redemptions` (unlimited grants

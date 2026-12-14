@@ -14,7 +14,7 @@ import (
 )
 
 // StartNativeGitHubProxy opens the enrollment on the first GitHub request.
-// Native commands that never use the listener need no gateway session.
+// Native commands that never use the listener need no Bastion session.
 func StartNativeGitHubProxy(ctx context.Context, opts SessionOptions) (*ghproxy.Invocation, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	open := sync.OnceValues(func() (ghproxy.Relay, error) {
@@ -48,7 +48,7 @@ func StartNativeGitHubProxy(ctx context.Context, opts SessionOptions) (*ghproxy.
 func (s *GatewaySession) StartGitHubProxy(ctx context.Context) (*ghproxy.Invocation, error) {
 	gen := s.generation()
 	if gen == nil {
-		return nil, errors.New("GitHub proxy requires an enrolled gateway session")
+		return nil, errors.New("GitHub proxy requires an enrolled Bastion session")
 	}
 	return ghproxy.Start(ctx, gen.NotAfter, s.githubRelay())
 }

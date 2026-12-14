@@ -1,23 +1,23 @@
 # Setting up `gw` on an agent host
 
 This guide covers the agent side: installing `gw`, the environment it reads,
-the wrapper symlinks, and enrolling a workspace. To deploy the gateway itself,
+the wrapper symlinks, and enrolling a workspace. To deploy Bastion itself,
 see [deploy.md](deploy.md). For the architecture, see [design.md](design.md).
-The gateway serves per-topic reference docs through `gw docs <topic>`
+Bastion serves per-topic reference docs through `gw docs <topic>`
 (`gw docs` shows the overview and topic list); they are fetched from the
-gateway, so they work once the workspace is enrolled.
+Bastion, so they work once the workspace is enrolled.
 
 ## 1. What you need
 
-From the gateway operator:
+From Bastion operator:
 
 | Item | Used as | Notes |
 | --- | --- | --- |
 | Agent HTTPS origin | `GW_ORIGIN` | `https://host[:port]` of the agent listener (example port `8443`), not the owner UI. |
-| Pinned server leaf certificate (PEM) | `GW_SERVER_CERT` | `gw` pins this certificate's public key; it does not use the system trust store for the gateway. |
-| Bootstrap token | `GW_CLIENT_TOKEN_FILE` or `GW_CLIENT_TOKEN` | 47 characters, `gwc_` prefix. One per client; used only to enroll (by `gw init`, or by the first command that needs the gateway). See [deploy.md §2](deploy.md#2-generate-keys-and-client-tokens). |
-| Gateway SSH host-key pin (`known_hosts`) | `GW_KNOWN_HOSTS_FILE` or gateway-advertised path | OpenSSH `known_hosts` file pinning the gateway SSH host key directly (no `@cert-authority`). Required on the agent host for gateway SSH connections: `gw git` to GitHub remotes through the gateway, gateway commit signing, and `gw ssh` to configured boxes (not needed for foreign Git remotes, local/file remotes, or native `ssh`). `gw` reads `GW_KNOWN_HOSTS_FILE`, falling back to `known_hosts_path` advertised in `gw caps --full`. Without a readable file matching the gateway host and port, those gateway SSH operations fail before connecting. |
-| Gateway service CA (optional) | `GW_CA_FILE` | Only for bearer tools (`gw hcloud`, bearers in `gw run`). |
+| Pinned server leaf certificate (PEM) | `GW_SERVER_CERT` | `gw` pins this certificate's public key; it does not use the system trust store for Bastion. |
+| Bootstrap token | `GW_CLIENT_TOKEN_FILE` or `GW_CLIENT_TOKEN` | 47 characters, `gwc_` prefix. One per client; used only to enroll (by `gw init`, or by the first command that needs Bastion). See [deploy.md §2](deploy.md#2-generate-keys-and-client-tokens). |
+| Bastion SSH host-key pin (`known_hosts`) | `GW_KNOWN_HOSTS_FILE` or Bastion-advertised path | OpenSSH `known_hosts` file pinning the Bastion SSH host key directly (no `@cert-authority`). Required on the agent host for Bastion SSH connections: `gw git` to GitHub remotes through Bastion, Bastion commit signing, and `gw ssh` to configured boxes (not needed for foreign Git remotes, local/file remotes, or native `ssh`). `gw` reads `GW_KNOWN_HOSTS_FILE`, falling back to `known_hosts_path` advertised in `gw caps --full`. Without a readable file matching Bastion host and port, those Bastion SSH operations fail before connecting. |
+| Bastion service CA (optional) | `GW_CA_FILE` | Only for bearer tools (`gw hcloud`, bearers in `gw run`). |
 
 And the `gw` binary with its agent skill. `gw` builds and runs on Linux only
 (`amd64`, `arm64`):
@@ -39,7 +39,7 @@ has the command that checks its signature and installs or updates both.
 ## 2. Environment variables
 
 `gw` reads its configuration from the environment on every invocation; there
-are no equivalent flags. Only the canonical gateway origin is persisted in the
+are no equivalent flags. Only the canonical Bastion origin is persisted in the
 workspace enrollment record when `gw` enrolls (and checked against `GW_ORIGIN`
 on later commands).
 
@@ -47,9 +47,9 @@ on later commands).
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `GW_ORIGIN` | yes | — | Gateway agent origin, `https://host[:port]`. |
+| `GW_ORIGIN` | yes | — | Bastion agent origin, `https://host[:port]`. |
 | `GW_SERVER_CERT` | yes | — | Clean absolute path to the pinned server leaf certificate PEM. |
-| `GW_CLIENT_TOKEN` | to enroll | — | Bootstrap token inline. Set exactly one of this or `GW_CLIENT_TOKEN_FILE`. With either set, `gw` enrolls on its own when a command needs the gateway. |
+| `GW_CLIENT_TOKEN` | to enroll | — | Bootstrap token inline. Set exactly one of this or `GW_CLIENT_TOKEN_FILE`. With either set, `gw` enrolls on its own when a command needs Bastion. |
 | `GW_CLIENT_TOKEN_FILE` | to enroll | — | Path to a regular file holding the bootstrap token (one trailing newline is stripped). |
 | `GW_DIR` | no | upward `.gw` search | Clean absolute path of the state directory, used exactly (no search, no fallback to `.gw`). Set-but-empty is an error. |
 | `GW_CEILING_DIRECTORIES` | no | — | Colon-separated clean absolute paths that stop the upward `.gw` search. As with `GIT_CEILING_DIRECTORIES`, an entry cannot contain `:`; use `GW_DIR` for a workspace below such a path. |
@@ -61,17 +61,17 @@ from every child process it starts.
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `HTTPS_PROXY` / `https_proxy` | no | — | HTTP/HTTPS CONNECT proxy for gateway connections. |
+| `HTTPS_PROXY` / `https_proxy` | no | — | HTTP/HTTPS CONNECT proxy for Bastion connections. |
 | `NO_PROXY` / `no_proxy` | no | — | Proxy exclusions. |
-| `GW_PROXY_CA_FILE` | no | — | CA bundle for an outer HTTPS proxy. Not for the gateway itself (that is `GW_SERVER_CERT`). |
-| `GW_CA_FILE` | for bearer tools | — | Gateway service CA PEM (clean absolute path), or `system` if the tools already trust the gateway. Needed by `gw hcloud` and bearer use in `gw run`. |
+| `GW_PROXY_CA_FILE` | no | — | CA bundle for an outer HTTPS proxy. Not for Bastion itself (that is `GW_SERVER_CERT`). |
+| `GW_CA_FILE` | for bearer tools | — | Bastion service CA PEM (clean absolute path), or `system` if the tools already trust Bastion. Needed by `gw hcloud` and bearer use in `gw run`. |
 
 ### Tool-specific
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `GW_SSH_HOST` | host of `GW_ORIGIN` | Gateway SSH hostname, when it differs from the origin host. |
-| `GW_KNOWN_HOSTS_FILE` | `known_hosts_path` advertised by the gateway | Absolute path to the pinned gateway `known_hosts` file (needed for gateway SSH connections: `gw git` to GitHub through the gateway, gateway signing, and `gw ssh` to configured boxes; not needed for foreign or file Git remotes). |
+| `GW_SSH_HOST` | host of `GW_ORIGIN` | Bastion SSH hostname, when it differs from the origin host. |
+| `GW_KNOWN_HOSTS_FILE` | `known_hosts_path` advertised by Bastion | Absolute path to the pinned Bastion `known_hosts` file (needed for Bastion SSH connections: `gw git` to GitHub through Bastion, Bastion signing, and `gw ssh` to configured boxes; not needed for foreign or file Git remotes). |
 | `GW_AWS_TARGET` | — | Select an AWS template or `template@arn` when several grants match. |
 | `GW_AWS_SOURCE_IP` | — | Source IP of the AWS grant to use; for standing AWS access, the public IP to report instead of looking it up. |
 | `GW_HCLOUD_PROJECT` | — | Select a Hetzner project when several are available. |
@@ -83,12 +83,12 @@ from every child process it starts.
 Typical shell profile for an agent:
 
 ```sh
-export GW_ORIGIN=https://gateway.internal:8443
-export GW_SERVER_CERT=/etc/gateway/gateway.crt
+export GW_ORIGIN=https://bastion.internal:8443
+export GW_SERVER_CERT=/etc/bastion/tls/bastion.crt
 export GW_DIR=/var/lib/agents/$USER/gw      # private, outside the workspace
 export PATH=/usr/local/lib/gw/bin:$PATH     # wrapper symlinks, see below
-# export GW_KNOWN_HOSTS_FILE=/etc/gateway/known_hosts  # if not at the gateway-advertised path
-# export GW_CA_FILE=/etc/gateway/ca.crt     # only for hcloud / cf / bearer tools
+# export GW_KNOWN_HOSTS_FILE=/etc/bastion/known_hosts  # if not at Bastion-advertised path
+# export GW_CA_FILE=/etc/bastion/ca.crt     # only for hcloud / cf / bearer tools
 ```
 
 ## 3. Wrapper symlinks
@@ -98,7 +98,7 @@ When `gw` is invoked through a symlink whose basename is `aws`, `cf`, `gh`,
 help: invoking the `gh` symlink with no arguments, `-h`/`--help`, or `help`
 (including group/subcommand help) forwards to native `gh` and exits `127` when
 native `gh` is absent, whereas `gw gh --help` (and bare `gw gh` / `gw gh help`
-for gateway-supported commands) prints `gw`'s built-in help without needing
+for Bastion-supported commands) prints `gw`'s built-in help without needing
 native `gh`. No other names are recognised. Put the links in a dedicated
 directory that comes before the native tools in `PATH`, and use plain `ln -s`
 (no `-f`) so native binaries are never overwritten:
@@ -132,26 +132,26 @@ link comes first in `PATH`, so it would hide Cloud Foundry's `cf`.
 
 ```sh
 export GW_CLIENT_TOKEN_FILE=/run/secrets/gw_token
-gw init     # optional: the first command that needs the gateway enrolls too
+gw init     # optional: the first command that needs Bastion enrolls too
 gw caps     # capabilities, live grants and standing access (use --full for full catalog)
 gw status   # grants and requests
 ```
 
-- **Names.** The gateway names every agent; no one picks a name. It hands out
-  an adjective-noun pair from word lists built into the gateway (for example
+- **Names.** Bastion names every agent; no one picks a name. It hands out
+  an adjective-noun pair from word lists built into Bastion (for example
   `brisk-otter`), with a numeric suffix (`brisk-otter-2`) only when it cannot
   find an unused pair, and never hands out a name twice. The name identifies
   the agent in the audit log and on the approval and Agents pages, and gives
   it the branch namespace `agent/<name>/`.
 - **Automatic enrollment.** With a bootstrap token set, any `gw` command that
-  needs the gateway and finds no enrollment enrolls first, prints
-  `gw: enrolled with the gateway as <name>` once on stderr, and continues.
+  needs Bastion and finds no enrollment enrolls first, prints
+  `gw: enrolled with Bastion as <name>` once on stderr, and continues.
   Without a token it fails with the usual "not enrolled" error.
 - `gw init` generates an ML-DSA-65 key locally, enrolls, and stores the key,
   recorded origin, and a short-lived client certificate in the state directory.
   Later commands use mutual TLS and renew the certificate on demand until
   `enrollment_expires_at` (shown by `gw caps --full` and `gw status`). Renewal only
-  runs when `gw` contacts the gateway, so an idle workspace whose certificate
+  runs when `gw` contacts Bastion, so an idle workspace whose certificate
   passes `not_after` without being renewed cannot authenticate; its next
   command enrolls a new identity (with a bootstrap token set) even before
   `enrollment_expires_at`.
@@ -166,8 +166,8 @@ gw status   # grants and requests
   tracking. Prefer `GW_DIR` outside the workspace; otherwise add `.gw/` to
   your ignore file. Sandboxed or shared setups should always use `GW_DIR`
   (see [deploy.md](deploy.md#sandboxed-agents)).
-- **Never replaced while valid.** `gw init` on an identity the gateway accepts
-  reports it (`status: unchanged`) and changes nothing. An identity the gateway
+- **Never replaced while valid.** `gw init` on an identity Bastion accepts
+  reports it (`status: unchanged`) and changes nothing. An identity Bastion
   rejects (expired, client CA rotated, client cut off or removed) is replaced
   by `gw init`, or by the next command when its certificate expired or its
   renewal is refused. An enrollment for a different origin, or a rejected one
@@ -175,21 +175,21 @@ gw status   # grants and requests
 
 ## 5. Git
 
-**Gateway signing and commit identity (opt-in, once).** To sign commits or
-annotated tags with the gateway key, configure SSH signing and set `user.name`
+**Bastion signing and commit identity (opt-in, once).** To sign commits or
+annotated tags with Bastion key, configure SSH signing and set `user.name`
 and `user.email` to match the `commit_identity` printed by `gw caps --full`:
 
 ```sh
 git config --global gpg.format ssh
 git config --global user.signingKey gw:gateway
-git config --global user.name "Gateway Bot"      # match commit_identity in gw caps --full
+git config --global user.name "Bastion Bot"      # match commit_identity in gw caps --full
 git config --global user.email "bot@example.com" # match commit_identity in gw caps --full
 git config --global commit.gpgSign true          # optional: sign every commit
 git config --global tag.gpgSign true             # optional: sign every annotated tag
 ```
 
 Commit signing needs a `sign:commit` grant, tag signing needs a separate
-`sign:tag` grant (neither implies the other), and both need the gateway SSH
+`sign:tag` grant (neither implies the other), and both need Bastion SSH
 host-key pin file (`known_hosts`). With `user.signingKey gw:gateway`, native
 `git` outside `gw`'s environment fails to sign rather than signing locally.
 Signed pushes are not supported.
@@ -212,20 +212,20 @@ gw git -C REPO push -u origin HEAD
 `--allow-empty`.)
 
 **What `gw git` changes.** No git configuration on disk (when an invocation
-contacts the gateway, `gw` may still renew the workspace certificate and update
+contacts Bastion, `gw` may still renew the workspace certificate and update
 its enrollment record in the state directory). For each invocation it adds
 transient environment settings (`GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/
 `GIT_CONFIG_VALUE_n` and `GIT_SSH_COMMAND`): a `url.ssh://git@gw.invalid/.insteadOf`
-rewrite for GitHub URLs, gateway SSH transport, and `gpg.ssh.program` pointing
+rewrite for GitHub URLs, Bastion SSH transport, and `gpg.ssh.program` pointing
 to `gw`. It never sets `gpg.format`, `user.signingKey`, `user.name`,
 `user.email` or `*.gpgSign`. When `GW_ORIGIN` and a bootstrap token are set and the workspace has no usable
 enrollment, `gw git` enrolls once before starting `git` (warning and continuing
 on failure); once enrolled, local commands that neither sign nor contact a
-remote never contact the gateway. Native `git` run outside `gw`'s environment
-never uses gateway credentials for GitHub or signing (with the wrapper symlink
+remote never contact Bastion. Native `git` run outside `gw`'s environment
+never uses Bastion credentials for GitHub or signing (with the wrapper symlink
 on `PATH`, bare `git` invokes `gw git`, and a native `git` started inside a
 wrapped `gw git` inherits its routing environment). With the `ssh` symlink on
-`PATH`, any `git` that talks SSH to the gateway host, `/usr/bin/git` included,
+`PATH`, any `git` that talks SSH to Bastion host, `/usr/bin/git` included,
 goes through `gw ssh`.
 
 **Pushing.** A push needs a `github:contents:write` grant covering each ref:
@@ -241,7 +241,7 @@ SSH *signing* key, or to `gpg.ssh.allowedSignersFile` as
 
 **Signing with your own key.** Leave `user.signingKey` pointing at your own key
 (or use `gpg.format=openpgp`/`x509`). `gw git` passes these through unchanged
-and makes no gateway calls for signing.
+and makes no Bastion calls for signing.
 
 Details: `gw docs git`, `gw docs ssh`.
 
@@ -264,11 +264,11 @@ expired, `4` no matching provider grant. Details: `gw docs requests`.
 
 | Command | What it does | Docs |
 | --- | --- | --- |
-| `gw gh ...` | GitHub CLI operations (PRs, issues, runs) via the gateway, or native `gh`. | `gw docs github` |
-| `gw aws ...` | Native AWS CLI with an isolated home and gateway credentials. | `gw docs aws` |
-| `gw hcloud ...` | Native `hcloud` with gateway credentials; needs `GW_CA_FILE`. | `gw docs hcloud` |
-| `gw cf ...` | Native Cloudflare `cf` with its API requests sent through the gateway; needs `GW_CA_FILE`. | `gw docs cloudflare` |
-| `gw ssh <box>+<account>@<host> <cmd>` | Remote exec on configured boxes through the gateway SSH listener; other destinations run native `ssh`. | `gw docs ssh` |
+| `gw gh ...` | GitHub CLI operations (PRs, issues, runs) via Bastion, or native `gh`. | `gw docs github` |
+| `gw aws ...` | Native AWS CLI with an isolated home and Bastion credentials. | `gw docs aws` |
+| `gw hcloud ...` | Native `hcloud` with Bastion credentials; needs `GW_CA_FILE`. | `gw docs hcloud` |
+| `gw cf ...` | Native Cloudflare `cf` with its API requests sent through Bastion; needs `GW_CA_FILE`. | `gw docs cloudflare` |
+| `gw ssh <box>+<account>@<host> <cmd>` | Remote exec on configured boxes through Bastion SSH listener; other destinations run native `ssh`. | `gw docs ssh` |
 | `gw run PROG [ARGS...]` | Run a program with AWS/Hetzner access, forwarding bearers, raw or stored secrets. | `gw docs run`, `bearers`, `raw`, `tokenize` |
 
 ## 8. Troubleshooting
@@ -281,13 +281,13 @@ expired, `4` no matching provider grant. Details: `gw docs requests`.
 | `GW_DIR is set but empty; ...` | Unset `GW_DIR` or give it an absolute path. |
 | `workspace not found; run "gw init" to enroll` | No bootstrap token is set and the explicitly set `GW_DIR` does not exist yet, or (when `GW_DIR` is unset) no `.gw` exists above the working directory. Set the bootstrap token (then any command enrolls), or point `GW_DIR` at the existing state directory. |
 | `client certificate expired; ...` / `enrollment has expired; run "gw init" ...` / `enrollment is disabled; ...` / `client certificate issuer changed; ...` | Run `gw init` (needs the bootstrap token) to replace the identity; the new identity has a new name and no grants. |
-| `... holds the enrollment <name> for <origin>, not for <GW_ORIGIN> ...` / `the gateway no longer accepts <name> (...), and its enrollment is in the parent directory ...` | `gw` does not replace these on its own. Run `gw init --replace` to replace that enrollment, or set `GW_DIR` to a different directory to keep it. |
-| `the gateway is locked; an operator must unlock it before agents can use it` | Ask the operator to unlock the gateway. Offline `gw git` commands still work. |
-| `gw <version> is too old. Upgrade gw to <min> or later.` | Install a newer `gw` (gateway returned HTTP 426). |
+| `... holds the enrollment <name> for <origin>, not for <GW_ORIGIN> ...` / `Bastion no longer accepts <name> (...), and its enrollment is in the parent directory ...` | `gw` does not replace these on its own. Run `gw init --replace` to replace that enrollment, or set `GW_DIR` to a different directory to keep it. |
+| `Bastion is locked; an operator must unlock it before agents can use it` | Ask the operator to unlock Bastion. Offline `gw git` commands still work. |
+| `gw <version> is too old. Upgrade gw to <min> or later.` | Install a newer `gw` (Bastion returned HTTP 426). |
 | `missing sign:commit grant` | `gw add sign:commit` then `gw wait`, or commit with `--no-gpg-sign`. |
 | `missing sign:tag grant` | `gw add sign:tag` then `gw wait`, or tag with `git tag --no-sign` (or `tag.gpgSign=false`). |
 | `gw <tool>: <tool> not found in PATH` | Install the native tool; the wrapper directory alone is not enough. |
 | `wrapper nesting limit exceeded (max 16); check PATH for duplicate gw binaries` | Remove duplicate `gw` installs or wrapper directories from `PATH`. |
-| `no SSH known_hosts file configured; set GW_KNOWN_HOSTS_FILE` | Set `GW_KNOWN_HOSTS_FILE` to the gateway's pinned `known_hosts` file (needed for gateway SSH connections: `gw git` to GitHub through the gateway, gateway signing, and `gw ssh` to configured boxes; not needed for foreign or file Git remotes). |
-| `SSH destination host does not match gateway SSH host; ...` | Use the gateway SSH hostname in the destination and in `GW_SSH_HOST`. |
-| `invalid gateway service CA: set GW_CA_FILE ...` | Set `GW_CA_FILE` to the service CA PEM or `system`. |
+| `no SSH known_hosts file configured; set GW_KNOWN_HOSTS_FILE` | Set `GW_KNOWN_HOSTS_FILE` to Bastion's pinned `known_hosts` file (needed for Bastion SSH connections: `gw git` to GitHub through Bastion, Bastion signing, and `gw ssh` to configured boxes; not needed for foreign or file Git remotes). |
+| `SSH destination host does not match Bastion SSH host; ...` | Use the Bastion SSH hostname in the destination and in `GW_SSH_HOST`. |
+| `invalid Bastion service CA: set GW_CA_FILE ...` | Set `GW_CA_FILE` to the service CA PEM or `system`. |

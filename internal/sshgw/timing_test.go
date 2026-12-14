@@ -23,7 +23,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 )
 
-// pipeListener is an in-memory net.Listener (of memConns) so the gateway can run inside a
+// pipeListener is an in-memory net.Listener (of memConns) so Bastion can run inside a
 // synctest bubble, where real sockets would never count as durably blocked.
 type pipeListener struct {
 	conns     chan net.Conn

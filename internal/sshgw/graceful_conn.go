@@ -23,7 +23,7 @@ type halfCloser interface {
 	CloseWrite() error
 }
 
-// gracefulConn is the gateway's side of an agent's connection. Once the
+// gracefulConn is Bastion's side of an agent's connection. Once the
 // SSH handshake has succeeded (enable), Close ends the connection as a
 // server closing it does: it closes the sending side (the agent reads end
 // of file) and keeps reading, and so discarding, what the agent still

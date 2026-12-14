@@ -222,49 +222,49 @@ func TestInspectSignCommitGrant(t *testing.T) {
 			name:      "omitted live_grants",
 			rawJSON:   `{"principal_id":"p"}`,
 			wantErr:   "omitted live_grants",
-			wantRemed: "gateway operator",
+			wantRemed: "Bastion operator",
 		},
 		{
 			name:      "null live_grants",
 			rawJSON:   `{"live_grants":null}`,
 			wantErr:   "omitted live_grants",
-			wantRemed: "gateway operator",
+			wantRemed: "Bastion operator",
 		},
 		{
 			name:      "malformed null element",
 			rawJSON:   `{"live_grants":[null]}`,
 			wantErr:   "malformed live_grants",
-			wantRemed: "gateway operator",
+			wantRemed: "Bastion operator",
 		},
 		{
 			name:      "malformed empty object",
 			rawJSON:   `{"live_grants":[{}]}`,
 			wantErr:   "malformed live_grants",
-			wantRemed: "gateway operator",
+			wantRemed: "Bastion operator",
 		},
 		{
 			name:      "malformed whitespace permission",
 			rawJSON:   `{"live_grants":[{"permission":"  "}]}`,
 			wantErr:   "malformed live_grants",
-			wantRemed: "gateway operator",
+			wantRemed: "Bastion operator",
 		},
 		{
 			name:      "malformed element after sign:commit",
 			rawJSON:   `{"live_grants":[{"permission":"sign:commit"},{}]}`,
 			wantErr:   "malformed live_grants",
-			wantRemed: "gateway operator",
+			wantRemed: "Bastion operator",
 		},
 		{
 			name:      "malformed targeted sign:commit alone",
 			rawJSON:   `{"live_grants":[{"permission":"sign:commit","target":"octo/widgets"}]}`,
 			wantErr:   "malformed sign:commit",
-			wantRemed: "gateway operator",
+			wantRemed: "Bastion operator",
 		},
 		{
 			name:      "malformed targeted sign:commit alongside valid sign:commit",
 			rawJSON:   `{"live_grants":[{"permission":"sign:commit"},{"permission":"sign:commit","target":"octo/widgets"}]}`,
 			wantErr:   "malformed sign:commit",
-			wantRemed: "gateway operator",
+			wantRemed: "Bastion operator",
 		},
 		{
 			name:     "genuine empty array",
@@ -638,7 +638,7 @@ func TestGitPreflightAndGetCapabilitiesUseSharedLockWhenUnchanged(t *testing.T) 
 		t.Fatalf("GetCapabilities blocked or failed under concurrent shared lock: %v", err)
 	}
 
-	// Changing enrollment_expires_at on the gateway is reflected live without
+	// Changing enrollment_expires_at on Bastion is reflected live without
 	// needing an exclusive workspace lock.
 	gw.mu.Lock()
 	gw.maxAge = 20 * 24 * time.Hour
@@ -823,7 +823,7 @@ func TestPrepareGitExecOfflineAndNoForcedSigningFlags(t *testing.T) {
 	gw := startTestGateway(t, baseNow)
 	gw.mu.Lock()
 	gw.signingPublicKey = testSigningPublicKey(t)
-	gw.commitIdentity = &CommitIdentityCapability{Name: "Gateway Signer", Email: "signer@example.com"}
+	gw.commitIdentity = &CommitIdentityCapability{Name: "Bastion Signer", Email: "signer@example.com"}
 	gw.liveGrants = []RequestPairResult{} // no sign:commit grant
 	gw.mu.Unlock()
 
@@ -837,7 +837,7 @@ func TestPrepareGitExecOfflineAndNoForcedSigningFlags(t *testing.T) {
 		t.Fatalf("Init: %v", err)
 	}
 
-	// Lock the gateway (with no capabilities cache at all) and verify
+	// Lock Bastion (with no capabilities cache at all) and verify
 	// PrepareGitExec makes ZERO network calls and emits only minimal routing
 	// settings (never user.signingKey, user.name/email, or *gpgSign).
 	gw.svc.Lock()
@@ -880,7 +880,7 @@ func TestPrepareGitExecOfflineAndNoForcedSigningFlags(t *testing.T) {
 				t.Fatalf("PrepareGitExec: %v", err)
 			}
 			if gw.requestHits.Load() != 0 || gw.capsHits.Load() != 0 {
-				t.Fatalf("PrepareGitExec contacted gateway: requests=%d caps=%d", gw.requestHits.Load(), gw.capsHits.Load())
+				t.Fatalf("PrepareGitExec contacted Bastion: requests=%d caps=%d", gw.requestHits.Load(), gw.capsHits.Load())
 			}
 
 			got := map[string]string{}
@@ -937,7 +937,7 @@ func TestRunSignHelperPayloadClassificationTypedErrors(t *testing.T) {
 			payload: []byte("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
 				"type commit\n" +
 				"tag v1.0.0\n" +
-				"tagger Gateway Signer <signer@example.com> 1700000000 +0000\n\n" +
+				"tagger Bastion Signer <signer@example.com> 1700000000 +0000\n\n" +
 				"release v1.0.0\n-----BEGIN SSH SIGNATURE-----\nfake\n-----END SSH SIGNATURE-----\n"),
 			wantTarget:  sshpolicy.ErrInvalidTag,
 			wantSubstrs: []string{"not an unsigned git tag"},
@@ -945,8 +945,8 @@ func TestRunSignHelperPayloadClassificationTypedErrors(t *testing.T) {
 		{
 			name: "mergetag",
 			payload: []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
-				"author Gateway Signer <signer@example.com> 1700000000 +0000\n" +
-				"committer Gateway Signer <signer@example.com> 1700000000 +0000\n" +
+				"author Bastion Signer <signer@example.com> 1700000000 +0000\n" +
+				"committer Bastion Signer <signer@example.com> 1700000000 +0000\n" +
 				"mergetag object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\nmsg\n"),
 			wantTarget:  sshpolicy.ErrInvalidCommit,
 			wantSubstrs: []string{"not an unsigned git commit"},
@@ -978,7 +978,7 @@ func TestRunSignHelperPayloadClassificationTypedErrors(t *testing.T) {
 				if err := os.WriteFile(bufPath, tc.payload, 0o600); err != nil {
 					t.Fatal(err)
 				}
-				// No GW_ORIGIN/GW_DIR at all: proves local classification runs before any gateway access.
+				// No GW_ORIGIN/GW_DIR at all: proves local classification runs before any Bastion access.
 				_, err := RunSignHelper(context.Background(), kf.args(bufPath), SignHelperOptions{
 					Cwd:    dir,
 					Getenv: func(string) string { return "" },
@@ -1046,8 +1046,8 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 
 	// 1. Personal keys (private key file, .pub file, temp agent key file with -U,
 	//    or nonexistent key path) return SignHelperActionNative with SSH_AUTH_SOCK
-	//    preserved, bootstrap credentials scrubbed, and ZERO gateway calls (even
-	//    when the gateway is locked).
+	//    preserved, bootstrap credentials scrubbed, and ZERO Bastion calls (even
+	//    when Bastion is locked).
 	personalPrivFile := filepath.Join(workDir, "id_ed25519")
 	if err := os.WriteFile(personalPrivFile, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1091,7 +1091,7 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 		})
 	}
 	if gw.capsHits.Load() != 0 {
-		t.Fatalf("personal key passthrough contacted gateway: capsHits=%d", gw.capsHits.Load())
+		t.Fatalf("personal key passthrough contacted Bastion: capsHits=%d", gw.capsHits.Load())
 	}
 	if err := gw.svc.Unlock(gw.runtimeConfig(nil, 7*24*time.Hour, 30*24*time.Hour)); err != nil {
 		t.Fatalf("gw.svc.Unlock: %v", err)
@@ -1183,7 +1183,7 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 		})
 	}
 
-	// 4. Gateway disables commit signing -> typed SigningNotConfiguredError.
+	// 4. Bastion disables commit signing -> typed SigningNotConfiguredError.
 	gw.mu.Lock()
 	gw.signingPublicKey = ""
 	gw.liveGrants = []RequestPairResult{}
@@ -1205,7 +1205,7 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 		}
 	}
 
-	// 5. Gateway rotates/enables key2 -> RunSignHelper fetches live key2 directly
+	// 5. Bastion rotates/enables key2 -> RunSignHelper fetches live key2 directly
 	//    with no stale-cache retry error.
 	gw.mu.Lock()
 	gw.signingPublicKey = key2
@@ -1223,7 +1223,7 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 		t.Fatalf("rotated signing unexpectedly refused before SSH dial: %v", err)
 	}
 
-	// 6. Unparseable gateway signing key -> typed InvalidGatewaySigningKeyError.
+	// 6. Unparseable Bastion signing key -> typed InvalidGatewaySigningKeyError.
 	gw.mu.Lock()
 	gw.signingPublicKey = "not-a-valid-ssh-key"
 	gw.mu.Unlock()
@@ -1235,7 +1235,7 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 	})
 	var badKeyErr *InvalidGatewaySigningKeyError
 	if !errors.As(err, &badKeyErr) || !errors.Is(err, ErrInvalidGatewaySigningKey) {
-		t.Fatalf("bad gateway key RunSignHelper err = %v, want *InvalidGatewaySigningKeyError", err)
+		t.Fatalf("bad Bastion key RunSignHelper err = %v, want *InvalidGatewaySigningKeyError", err)
 	}
 }
 

@@ -41,7 +41,7 @@ type AccessEntry struct {
 	None           bool
 	Principals     []string
 	MaxRedemptions *int32
-	// Lifetimes overrides the gateway-wide default and maximum grant
+	// Lifetimes overrides Bastion-wide default and maximum grant
 	// lifetime for the pairs this entry's rules cover.
 	Lifetimes LifetimeBounds
 	// Clients limits the mapping to agents enrolled with these clients'
@@ -255,13 +255,13 @@ func (e *ACLError) Error() string {
 	case ACLInvalidMaxRedemptions:
 		return fmt.Sprintf("config: access.%s.max_redemptions requires an exact raw rule and no built-in permission", e.Group)
 	case ACLAutoBuiltinDisallowed:
-		return fmt.Sprintf("config: access.%s cannot be \"none\" for built-in gateway permissions", e.Group)
+		return fmt.Sprintf("config: access.%s cannot be \"none\" for built-in Bastion permissions", e.Group)
 	case ACLEmptyPrincipals:
 		return fmt.Sprintf("config: access.%s must be \"none\" or a non-empty principal list", e.Group)
 	case ACLUnknownClient:
 		return fmt.Sprintf("config: access.%s names unknown client %q; clients must be configured under clients:", e.Group, e.Client)
 	case ACLClientsOnBuiltin:
-		return fmt.Sprintf("config: access.%s is a built-in gateway permission and takes one mapping without clients", e.Group)
+		return fmt.Sprintf("config: access.%s is a built-in Bastion permission and takes one mapping without clients", e.Group)
 	case ACLOverlappingMappings:
 		return fmt.Sprintf("config: access.%s has two mappings for the same clients; merge them into one mapping", e.Group)
 	default:
@@ -677,7 +677,7 @@ type accessPath struct {
 }
 
 // groupPaths returns every mapping of the credential groups' access
-// entries, sorted by group name and in list order. The built-in gateway
+// entries, sorted by group name and in list order. The built-in Bastion
 // permissions are left out.
 func (c *Config) groupPaths() []accessPath {
 	names := make([]string, 0, len(c.Access))
@@ -850,7 +850,7 @@ func (c *Config) rulesForGroup(groupName string) []CredentialRule {
 }
 
 // HasBuiltinPermission reports whether (username, groups) is granted a built-in
-// gateway permission ("gateway:sessions" or "gateway:revoke") via `access:` (§5.7).
+// Bastion permission ("gateway:sessions" or "gateway:revoke") via `access:` (§5.7).
 func (c *Config) HasBuiltinPermission(perm, username string, groups []string) bool {
 	if username == "" {
 		return false
@@ -874,7 +874,7 @@ func (c *Config) HasBuiltinPermission(perm, username string, groups []string) bo
 }
 
 // CanAccessUI reports whether (username, groups) appears in any `access:` list
-// (any credential group or built-in gateway permission) (§5.7, §10b).
+// (any credential group or built-in Bastion permission) (§5.7, §10b).
 func (c *Config) CanAccessUI(username string, groups []string) bool {
 	if username == "" {
 		return false

@@ -35,7 +35,7 @@ func (s *uploadingStdin) Read(p []byte) (int, error) {
 // first and then shutting down, or only revoking, for a box exec and a git
 // push. The agent must see the connection closed (ErrSSHConnectionClosed),
 // never a reset: closing a socket that still holds unread agent data sends
-// one, which gw would report as failing to reach the gateway. Resets
+// one, which gw would report as failing to reach Bastion. Resets
 // depend on timing; run with a high -count to see them.
 func TestSessionEndDuringUploadReportsClosed(t *testing.T) {
 	for _, end := range []string{"shutdown", "revoke-then-shutdown", "revoke"} {
@@ -100,7 +100,7 @@ func TestSessionEndDuringUploadReportsClosed(t *testing.T) {
 	}
 }
 
-// slowReadConn is the gateway's side of an agent's socket, reading slowly
+// slowReadConn is Bastion's side of an agent's socket, reading slowly
 // so the agent's upload piles up unread in the socket's buffers.
 type slowReadConn struct {
 	*net.TCPConn
@@ -158,7 +158,7 @@ func (c *pausedReadConn) firstErr() error {
 }
 
 // TestShutdownWithUnreadUploadEndsWithEOF shuts the server down while the
-// agent's upload sits unread in the gateway's socket and the agent itself
+// agent's upload sits unread in Bastion's socket and the agent itself
 // is briefly not reading. Shutdown must give the agent a bounded moment to
 // read the end of file and close its side before the socket is closed:
 // closing at once with unread data sends a reset, which the agent then
@@ -215,7 +215,7 @@ func TestShutdownWithUnreadUploadEndsWithEOF(t *testing.T) {
 		}
 	}()
 	<-uploading
-	// Let the upload fill the gateway's socket buffers, and stop reading.
+	// Let the upload fill Bastion's socket buffers, and stop reading.
 	time.Sleep(300 * time.Millisecond)
 	conn.pause()
 	time.Sleep(50 * time.Millisecond)

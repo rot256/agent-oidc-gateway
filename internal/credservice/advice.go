@@ -17,7 +17,7 @@ import (
 
 // PairAdvice says what an agent can do about a pair it lacks.
 type PairAdvice struct {
-	// Refused is set when gateway policy would refuse a request for the
+	// Refused is set when Bastion policy would refuse a request for the
 	// pair: no rule approves it automatically and no approver may approve it.
 	Refused bool
 	// MaxRedemptions is the redemption budget to request a raw secret
@@ -58,14 +58,14 @@ func NeedFor(pair grants.Pair, advice PairAdvice) GrantNeed {
 	return need
 }
 
-// AdviceText says what to do about n, for gateway messages shown to the
+// AdviceText says what to do about n, for Bastion messages shown to the
 // agent: the gw add command, or, when policy refuses the pair, to ask the
 // human and the allowed alternative if there is one.
 func (n GrantNeed) AdviceText() string {
 	if !n.Refused {
 		return grantval.FormatRequestHint([]grantval.HintPair{n.hintPair()})
 	}
-	msg := "gateway policy does not allow it: ask the human"
+	msg := "Bastion policy does not allow it: ask the human"
 	if alt := n.Alternative; alt != nil {
 		msg += ", or use " + termtext.EscapeDisplayName(alt.Permission+"="+alt.Target) + " instead (" + alt.useText() + ")"
 	}
@@ -281,12 +281,12 @@ func ownBranchPair(pair grants.Pair, prefix agentpki.BranchPrefix) (grants.Pair,
 	}, true
 }
 
-// MissingGrantMessage formats the gateway's stderr line for a pair an agent
+// MissingGrantMessage formats Bastion's stderr line for a pair an agent
 // lacks on an SSH channel (git push or fetch, box exec, signing): the exact
 // gw add command, or, when policy refuses the pair, that the agent must ask
 // the human and the allowed alternative if there is one.
 func MissingGrantMessage(pair grants.Pair, advice PairAdvice) string {
-	msg := "gateway: access denied: missing " + termtext.EscapeDisplayName(pair.String())
+	msg := "Bastion: access denied: missing " + termtext.EscapeDisplayName(pair.String())
 	switch {
 	case !advice.Refused:
 		return msg + "; " + pair.RequestHint()
@@ -296,10 +296,10 @@ func MissingGrantMessage(pair grants.Pair, advice PairAdvice) string {
 		if advice.AlternativeStanding {
 			use = standingUseText
 		}
-		return msg + "; gateway policy does not allow it: ask the human, or use " +
+		return msg + "; Bastion policy does not allow it: ask the human, or use " +
 			termtext.EscapeDisplayName(alt.String()) + " instead (" + use + ")"
 	default:
-		return msg + "; gateway policy does not allow it: ask the human"
+		return msg + "; Bastion policy does not allow it: ask the human"
 	}
 }
 

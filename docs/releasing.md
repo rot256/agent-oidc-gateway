@@ -68,7 +68,7 @@ That commit must contain the tag's release-notes file.
 ## Tags are not signed
 
 Release tags are unsigned annotated tags. What is signed are the release
-files: the gateway binaries, the `gw` tarballs and both checksum files carry a
+files: Bastion binaries, the `gw` tarballs and both checksum files carry a
 Sigstore build provenance attestation from `release.yml` running on the tag,
 recorded in the Rekor transparency log. Verify downloads with those, as
 described in [Verify a release download](deploy.md#verify-a-release-download),

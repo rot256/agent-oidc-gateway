@@ -94,8 +94,8 @@ func TestHCloudUsageAndInvalidSettings(t *testing.T) {
 		{[]string{"env", unsafe}, nil, 2, []string{"unknown command"}},
 		{[]string{"use", "none"}, nil, 2, []string{"unknown command"}},
 		{[]string{"hcloud", "server", "list"}, map[string]string{"GW_HCLOUD_PROJECT": "!" + unsafe}, 2, []string{"invalid Hetzner selection"}},
-		{[]string{"hcloud", "server", "ssh", "--help"}, map[string]string{"GW_HCLOUD_PROJECT": "!" + unsafe}, 2, []string{"invalid Hetzner selection", "for help, run plain `hcloud <args>` (no gateway needed)"}},
-		{[]string{"run", "hcloud", "server", "ssh", "-h"}, map[string]string{"GW_HCLOUD_PROJECT": "!" + unsafe}, 2, []string{"invalid Hetzner selection", "for help, run plain `hcloud <args>` (no gateway needed)"}},
+		{[]string{"hcloud", "server", "ssh", "--help"}, map[string]string{"GW_HCLOUD_PROJECT": "!" + unsafe}, 2, []string{"invalid Hetzner selection", "for help, run plain `hcloud <args>` (no Bastion needed)"}},
+		{[]string{"run", "hcloud", "server", "ssh", "-h"}, map[string]string{"GW_HCLOUD_PROJECT": "!" + unsafe}, 2, []string{"invalid Hetzner selection", "for help, run plain `hcloud <args>` (no Bastion needed)"}},
 		{[]string{"hcloud", "server", "list"}, map[string]string{"GW_DIR": badWorkspace}, 1, []string{"workspace path rejected"}},
 	} {
 		getenv := func(name string) string {
@@ -157,7 +157,7 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 	gateway.renewalOffline.Store(true)
 	first := prepareToken()
 	if second := prepareToken(); first != second {
-		t.Fatal("PrepareHCloud did not reuse the live gateway bearer")
+		t.Fatal("PrepareHCloud did not reuse the live Bastion bearer")
 	}
 	if gateway.offlineRenewals.Load() == 0 {
 		t.Fatal("expected a stale but valid leaf to attempt renewal")

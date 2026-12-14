@@ -176,7 +176,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 	vendCh := make(chan vendResult, 1)
 	go func() {
 		// Pass Target without SourceIP so selectAWSReadOnly also runs under
-		// the workspace shared lock against a gateway returning EnrollmentExpiresAt.
+		// the workspace shared lock against a Bastion instance returning EnrollmentExpiresAt.
 		creds, vendErr := ReadAWSCredentialProcess(
 			t.Context(),
 			initRes1.WorkspacePath,
@@ -237,7 +237,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 		t.Fatalf("retired generation directory was not pruned after vend finished: err=%v", err)
 	}
 
-	// Subsequent vend for the retired generation fails before hitting the gateway.
+	// Subsequent vend for the retired generation fails before hitting Bastion.
 	hitsBefore := gw1.awsHits.Load()
 	_, err = ReadAWSCredentialProcess(
 		t.Context(),
@@ -280,7 +280,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 
 	// 3. Deadline-free caller (context.Background): ReadAWSCredentialProcess
 	// enforces its own overall invocation deadline across initial generation
-	// load, post-open lock reacquisition, and gateway fetch, while preserving
+	// load, post-open lock reacquisition, and Bastion fetch, while preserving
 	// signal/caller cancellation.
 	ws, err := DiscoverExisting(context.Background(), workDir, env1)
 	if err != nil {
@@ -334,7 +334,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 		t.Fatalf("expected context.Canceled on signal cancellation, got %v", err)
 	}
 
-	// 3c. Gateway credential fetch stalling past the helper's overall deadline.
+	// 3c. Bastion credential fetch stalling past the helper's overall deadline.
 	testAWSHelperTimeout.Store(int64(600 * time.Millisecond))
 	gw1.mu.Lock()
 	gw1.awsHandler = func(w http.ResponseWriter, r *http.Request) {
@@ -376,7 +376,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 	}
 	if !errors.Is(err, context.DeadlineExceeded) ||
 		!strings.Contains(err.Error(), "timed out renewing client certificate") ||
-		!strings.Contains(err.Error(), "check gateway connectivity and retry") ||
+		!strings.Contains(err.Error(), "check Bastion connectivity and retry") ||
 		strings.Contains(err.Error(), "workspace lock") {
 		t.Fatalf("stalled renewal with context.Background(): err=%v", err)
 	}

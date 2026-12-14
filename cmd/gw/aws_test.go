@@ -798,7 +798,7 @@ func TestAWSOracle(t *testing.T) {
 					t.Fatalf("wrong signing key: %+v", wantRequests[0])
 				}
 			} else if lookups != 0 || len(vends) != 0 {
-				t.Fatalf("native path reached gateway: lookups=%d vends=%+v", lookups, vends)
+				t.Fatalf("native path reached Bastion: lookups=%d vends=%+v", lookups, vends)
 			}
 			if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("competing process ran: %v", err)
@@ -847,7 +847,7 @@ func TestAWSOracle(t *testing.T) {
 					}
 				}
 				if lookups, vends := gateway.trace(); lookups != 0 || len(vends) != 0 {
-					t.Fatalf("unsigned request contacted gateway: lookups=%d vends=%+v", lookups, vends)
+					t.Fatalf("unsigned request contacted Bastion: lookups=%d vends=%+v", lookups, vends)
 				}
 			})
 		}
@@ -983,7 +983,7 @@ func TestAWSOracle(t *testing.T) {
 		}
 	})
 
-	t.Run("credential management and codecommit use only the gateway", func(t *testing.T) {
+	t.Run("credential management and codecommit use only Bastion", func(t *testing.T) {
 		writeAWSFixture(t, configFile, "[default]\nregion=us-east-1\ncredential_process="+competitor+"\n[profile office]\nregion=us-east-1\ncredential_process="+competitor+"\n")
 		writeAWSFixture(t, credentialsFile, homeCreds("AMBIENT_FIXTURE_ACCESS_KEY"))
 		hostile := append(slices.Clone(gwEnv), "AWS_PROFILE=office", "AWS_BEARER_TOKEN_BEDROCK=ambient-bedrock-key")
@@ -1180,7 +1180,7 @@ exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"
 			})
 		}
 	})
-	t.Run("lazy run and non-aws union use the gateway helper", func(t *testing.T) {
+	t.Run("lazy run and non-aws union use Bastion helper", func(t *testing.T) {
 		gateway.reset()
 		if got := runAWSFixture(t, gw, work, env, []string{"run", awsProbe, "--version"}, ""); got != (awsCLIResult{stdout: "native version\n"}) {
 			t.Fatalf("lazy AWS launch: %+v", got)
@@ -1267,7 +1267,7 @@ exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"
 		}
 
 		// Verify Go AWS SDK with the child env keeps caller HOME (with ambient
-		// ~/.aws/credentials) yet retrieves only gateway credentials.
+		// ~/.aws/credentials) yet retrieves only Bastion credentials.
 		probeEnvRes := runAWSFixture(t, gw, work, ambientEnv, []string{"run", "/bin/sh", "-c", "/usr/bin/env -0"}, "")
 		if probeEnvRes.code != 0 || probeEnvRes.stderr != "" {
 			t.Fatalf("targetless env probe: %+v", probeEnvRes)
@@ -1365,7 +1365,7 @@ AWS.config.getCredentials((err, creds) => {
 			parts[3] != "/dev/null" || !strings.HasPrefix(parts[4], filepath.Join(work, ".gw")+string(filepath.Separator)) {
 			t.Fatalf("targetless gw run env during capabilities 503: %q", shRes.stdout)
 		}
-		// During a gateway 503 outage, an AWS consumer fails clearly via the
+		// During a Bastion 503 outage, an AWS consumer fails clearly via the
 		// helper instead of falling back to ambient credentials.
 		outageRes := runAWSFixture(t, gw, work, ambientEnv, []string{"run", sdkProbe, "service"}, "")
 		if outageRes.code == 0 || strings.Contains(outageRes.stdout, "AMBIENT") ||

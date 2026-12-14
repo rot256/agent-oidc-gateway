@@ -25,9 +25,9 @@ type policyError struct {
 	// denial is a missing grant rather than a policy refusal.
 	grant grantKind
 	// refused is set when no grant can allow the request: the route,
-	// action or body field is outside the reviewed allowlist, gateway
+	// action or body field is outside the reviewed allowlist, Bastion
 	// policy refuses the operation, or the request involves a resource
-	// type the gateway does not support. Other 403 denials are scope
+	// type Bastion does not support. Other 403 denials are scope
 	// denials that a broader grant would lift.
 	refused bool
 	// dnsZone is the canonical zone a grantDNS denial needs, when the
@@ -292,7 +292,7 @@ func decidePolicy(
 			status:  http.StatusForbidden,
 			reason:  "refused_operation",
 			refused: true,
-			message: "operation is refused by gateway policy",
+			message: "operation is refused by Bastion policy",
 		}
 	}
 

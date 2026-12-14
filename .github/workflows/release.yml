@@ -118,7 +118,7 @@ jobs:
           esac
 
   # Release builds target Linux amd64 and arm64 only; the gw client is Linux-only.
-  # Each arch yields the gateway binary and gw_<tag>_linux_<arch>.tar.gz (gw
+  # Each arch yields Bastion binary and gw_<tag>_linux_<arch>.tar.gz (gw
   # and its agent skill).
   build:
     needs: [real-github, oracle-latest, create]
@@ -164,13 +164,13 @@ jobs:
         run: gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${RUNNER_TEMP}/dist/"*
 
   # Signs the release before publishing it: one build provenance
-  # attestation covers the two gateway binaries, the two gw tarballs and
+  # attestation covers the two Bastion binaries, the two gw tarballs and
   # both checksum files, signed with a short-lived Sigstore certificate for
   # this workflow's OIDC identity at the tag and recorded in the Rekor
   # transparency log. The Sigstore bundle is uploaded as a release asset,
   # then the uploaded assets are downloaded again and checked with
   # scripts/verify-release.sh (through GitHub's attestation API and offline
-  # with cosign), which fails unless the gateway binaries, the gw tarballs,
+  # with cosign), which fails unless Bastion binaries, the gw tarballs,
   # both checksum files and the bundle are present and verify. If any check
   # fails, the release stays a draft.
   publish:
@@ -210,7 +210,7 @@ jobs:
         run: |
           dist_dir="${RUNNER_TEMP}/dist"
           mkdir -p "${dist_dir}"
-          gw_srv="agent-oidc-gateway_${TAG}_linux"
+          gw_srv="bastion_${TAG}_linux"
           gw_tgz="gw_${TAG}_linux"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "${dist_dir}" \
             -p "${gw_srv}_amd64" -p "${gw_srv}_arm64" \
@@ -224,8 +224,8 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
-            ${{ runner.temp }}/dist/agent-oidc-gateway_${{ github.ref_name }}_linux_amd64
-            ${{ runner.temp }}/dist/agent-oidc-gateway_${{ github.ref_name }}_linux_arm64
+            ${{ runner.temp }}/dist/bastion_${{ github.ref_name }}_linux_amd64
+            ${{ runner.temp }}/dist/bastion_${{ github.ref_name }}_linux_arm64
             ${{ runner.temp }}/dist/gw_${{ github.ref_name }}_linux_amd64.tar.gz
             ${{ runner.temp }}/dist/gw_${{ github.ref_name }}_linux_arm64.tar.gz
             ${{ runner.temp }}/dist/SHA256SUMS
@@ -239,7 +239,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          bundle="${RUNNER_TEMP}/agent-oidc-gateway_${TAG}.sigstore.json"
+          bundle="${RUNNER_TEMP}/bastion_${TAG}.sigstore.json"
           cp "${BUNDLE_PATH}" "${bundle}"
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${bundle}"
 

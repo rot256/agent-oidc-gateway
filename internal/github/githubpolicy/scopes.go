@@ -7,7 +7,7 @@ import (
 
 // RecognizedClassicScopes lists the documented classic GitHub personal access
 // token scopes (and their GitHub scope-hierarchy alternatives) that the
-// gateway inspects and may record in logs. Unknown X-OAuth-Scopes entries are
+// Bastion inspects and may record in logs. Unknown X-OAuth-Scopes entries are
 // never echoed into logs.
 var recognizedClassicScopes = []string{
 	"admin:org",
@@ -35,7 +35,7 @@ func ParseClassicScopesHeader(header []string) []string {
 }
 
 // RecognizedClassicScopes returns the sorted subset of scopes that belong to
-// the gateway's fixed allowlist of documented classic OAuth scope names.
+// Bastion's fixed allowlist of documented classic OAuth scope names.
 func RecognizedClassicScopes(scopes []string) []string {
 	var out []string
 	for _, s := range scopes {

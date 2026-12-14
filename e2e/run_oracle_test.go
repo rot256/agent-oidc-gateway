@@ -60,7 +60,7 @@ func TestRunProviderOracle(t *testing.T) {
 	vendor := stsfake.NewServer(t, time.Now, func(_ *http.Request, call stsfake.Call) bool {
 		vends.Add(1)
 		if call.Form.Get("Action") == "AssumeRole" && !call.SignedBy("gateway-issuer", "") {
-			t.Error("AWS vending did not use the gateway signer")
+			t.Error("AWS vending did not use Bastion signer")
 		}
 		return true
 	})
@@ -153,7 +153,7 @@ func TestRunProviderOracle(t *testing.T) {
 		requireCommandResult(t, got, wantEnrolledVersion)
 		got = runCommand(t, work, hostileLocal, gw, append(slices.Clone(prefix), "server", "ssh", "--help")...)
 		if got.code != 1 || got.out != "" || !strings.Contains(got.err, "GW_SERVER_CERT") ||
-			!strings.Contains(got.err, "for help, run plain `hcloud <args>` (no gateway needed)") {
+			!strings.Contains(got.err, "for help, run plain `hcloud <args>` (no Bastion needed)") {
 			t.Fatalf("%v server ssh --help with broken pin: %d %q", prefix, got.code, got.err)
 		}
 	}
@@ -189,7 +189,7 @@ func TestRunProviderOracle(t *testing.T) {
 		withSelector := append(slices.Clone(hostileLocal), tc.selector)
 		if got := runCommand(t, work, withSelector, gw, args...); got.code != 1 || got.out != "" ||
 			!strings.Contains(got.err, "GW_SERVER_CERT") {
-			t.Fatalf("%s version with %s did not require gateway setup: %d %q", tc.tool, tc.selector, got.code, got.err)
+			t.Fatalf("%s version with %s did not require Bastion setup: %d %q", tc.tool, tc.selector, got.code, got.err)
 		}
 	}
 

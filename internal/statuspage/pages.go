@@ -30,7 +30,7 @@ const (
 	messageForbidden       = "Your account cannot view this page."
 	messageNotFound        = "This page could not be found."
 	messageMethod          = "This action is unavailable from this page."
-	messageUnavailable     = "The gateway could not complete the request. Try again."
+	messageUnavailable     = "Bastion could not complete the request. Try again."
 	messageFormExpired     = "Form expired. Go back, reload the page, and try again."
 	messageInvalidForm     = "The form could not be read. Reload the page and try again."
 	approvalTargetError    = "This request contains a target that cannot be displayed safely, so it cannot be approved."
@@ -116,7 +116,7 @@ func renderPage(w http.ResponseWriter, status int, tmpl *template.Template, data
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := tmpl.Execute(&body, data); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte("<!doctype html><html lang=\"en\"><title>Gateway</title><h1>Page Unavailable</h1><p>Reload the page to try again.</p></html>"))
+		_, _ = w.Write([]byte("<!doctype html><html lang=\"en\"><title>Bastion</title><h1>Page Unavailable</h1><p>Reload the page to try again.</p></html>"))
 		return
 	}
 	w.WriteHeader(status)
@@ -521,11 +521,11 @@ func repoProblemText(err error) string {
 	}
 	switch cause {
 	case credservice.RepositoryNotFound:
-		return "GitHub does not show this repository to the gateway's GitHub credential any more. It was deleted, renamed, or made inaccessible."
+		return "GitHub does not show this repository to Bastion's GitHub credential any more. It was deleted, renamed, or made inaccessible."
 	case credservice.RepositoryLookupFailed:
-		return "The gateway could not check this repository with GitHub. Try again."
+		return "Bastion could not check this repository with GitHub. Try again."
 	case credservice.RepositoryRateLimited:
-		msg := "GitHub is rate limiting the gateway's GitHub credential, so the gateway could not check this repository."
+		msg := "GitHub is rate limiting Bastion's GitHub credential, so Bastion could not check this repository."
 		var limited *githubpolicy.RateLimitError
 		if errors.As(err, &limited) {
 			return msg + " Try again after " + limited.RetryAfter.String() + "."
@@ -534,11 +534,11 @@ func repoProblemText(err error) string {
 	case credservice.RepositoryMoved:
 		return "GitHub reports that this repository was renamed or transferred. The agent must request it under its current name."
 	case credservice.RepositoryLookupRefused:
-		return "GitHub refused the gateway's lookup of this repository: the gateway's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit. Retrying immediately will not help."
+		return "GitHub refused Bastion's lookup of this repository: Bastion's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit. Retrying immediately will not help."
 	case credservice.RepositoryIdentityChanged:
 		return "This name now leads to a different repository than the one requested. It was deleted and recreated, or another repository took its name."
 	default:
-		return "The gateway could not check this repository with GitHub."
+		return "Bastion could not check this repository with GitHub."
 	}
 }
 
@@ -985,7 +985,7 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 	case errors.Is(err, credservice.ErrRequestNotFound):
 		h.renderError(w, r, sess, http.StatusNotFound, messageNotFound)
 	default:
-		h.renderApprove(ctx, w, r, sess, id, http.StatusServiceUnavailable, "The gateway could not save your decision. Review the request and try again.", "danger", nil)
+		h.renderApprove(ctx, w, r, sess, id, http.StatusServiceUnavailable, "Bastion could not save your decision. Review the request and try again.", "danger", nil)
 	}
 }
 

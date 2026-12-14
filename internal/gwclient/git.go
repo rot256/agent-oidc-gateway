@@ -178,7 +178,7 @@ func (e *InvalidGitBinError) Unwrap() error { return ErrInvalidGitBin }
 
 // PrepareGitExec builds the transient GitHub and commit-signing routing
 // environment for `gw git <args>` without parsing Git arguments or writing
-// into repository config. It contacts the gateway only to enroll once, when
+// into repository config. It contacts Bastion only to enroll once, when
 // GW_ORIGIN and a bootstrap token are set and the workspace has no usable
 // enrollment (see enrollBeforeExec); a usable identity costs no request.
 // Whether to sign is left to Git's own configuration (commit.gpgSign,
@@ -214,7 +214,7 @@ func PrepareGitExec(ctx context.Context, args []string, opts GitExecOptions) (Gi
 	// git's gw helpers (gw --gw-ssh, gw -Y sign) run without the bootstrap
 	// token, so enroll here, before git starts, when the workspace has no
 	// usable enrollment. A failure only warns: git commands that never reach
-	// the gateway still work, and a helper that needs it reports the problem.
+	// Bastion still work, and a helper that needs it reports the problem.
 	enrollCtx := ctx
 	if enrollCtx == nil {
 		enrollCtx = context.Background()

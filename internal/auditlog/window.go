@@ -37,7 +37,7 @@ func WithWindowMaxBytes(n int) Option {
 }
 
 // WindowSnapshot is the log of the last WindowSpan: the exact JSON lines the
-// gateway wrote to its output stream, oldest first.
+// Bastion wrote to its output stream, oldest first.
 type WindowSnapshot struct {
 	Lines [][]byte
 	// Truncated reports that lines from inside the window were dropped
@@ -60,7 +60,7 @@ func (l *Logger) Window() WindowSnapshot {
 type unauthenticatedMarker struct{}
 
 // Unauthenticated returns an attribute that marks a record as caused by a
-// peer the gateway has not authenticated: a request without a verified client
+// peer Bastion has not authenticated: a request without a verified client
 // certificate, bearer or bootstrap token, an SSH connection without a valid
 // certificate, or a failed UI sign-in. Anyone who can reach a listener can
 // cause such records, so they are left out of Window, where they could
@@ -169,7 +169,7 @@ func (w *lineWindow) snapshot() WindowSnapshot {
 	return out
 }
 
-// outputWriter serializes every write to the gateway's output stream. Each
+// outputWriter serializes every write to Bastion's output stream. Each
 // write is one complete JSON line: slog's JSON handler makes a single Write
 // call per record.
 type outputWriter struct {

@@ -59,7 +59,7 @@ const (
 	TargetHCloudDNS
 	TargetRawSecret
 	// TargetStoredSecret is a secret stored with gw tokenize, named by its
-	// gateway-issued gwref:stored/<id> reference.
+	// Bastion-issued gwref:stored/<id> reference.
 	TargetStoredSecret
 	// TargetProject is a GitHub Projects (v2) project: Owner and ProjectNumber.
 	TargetProject

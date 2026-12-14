@@ -61,7 +61,7 @@ func TestBoxExecRedialsStalledConnection(t *testing.T) {
 						return cli, nil
 					},
 				}
-				bc := &bastionConn{srv: srv, sessionID: "s1", mode: "exec", box: "web", account: "deploy", ctx: ctx, cancel: cancel}
+				bc := &boxConn{srv: srv, sessionID: "s1", mode: "exec", box: "web", account: "deploy", ctx: ctx, cancel: cancel}
 				defer func() {
 					cancel()
 					bc.mu.Lock()
@@ -118,10 +118,10 @@ func TestBoxExecRedialsStalledConnection(t *testing.T) {
 					run("second", nil, dialTimeout, "")
 				case "retry-exhausted":
 					run("first", nil, 0, "")
-					run("second", nil, 2*dialTimeout, "gateway: could not run the command on box web (log ")
+					run("second", nil, 2*dialTimeout, "Bastion: could not run the command on box web (log ")
 				case "exec-reply":
 					run("first", nil, 0, "")
-					diagnostic := run("second", nil, dialTimeout, "gateway: relay lost contact with the box; the command may or may not have run (log ")
+					diagnostic := run("second", nil, dialTimeout, "Bastion: relay lost contact with the box; the command may or may not have run (log ")
 					if got := secondExecs.Load(); got != 1 {
 						t.Errorf("box received %d exec requests for the second command, want 1", got)
 					}

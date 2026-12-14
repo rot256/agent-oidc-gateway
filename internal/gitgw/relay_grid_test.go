@@ -341,7 +341,7 @@ func runGitGridCase(t *testing.T, mode gridMode, c relaygrid.Case, fault gridFau
 				errOut = refusalWriter
 			case "fallback-stderr":
 				caps = ""
-				refusalWriter = &failGridWrite{Writer: errOut, match: "gateway: "}
+				refusalWriter = &failGridWrite{Writer: errOut, match: "Bastion: "}
 				errOut = refusalWriter
 			}
 			agentInput = []byte(testPktLine(zeroOID+" "+strings.Repeat("a", 40)+" refs/heads/main"+caps+"\n") + "0000")
@@ -565,11 +565,11 @@ func checkGitGridAudit(got relaygrid.Outcome, want relaygrid.Expectation, logs, 
 	case "no_exit_status":
 		phrase = "GitHub did not report one exit status for the command"
 	case "upstream_unconfirmed":
-		phrase = "the gateway could not confirm the command's result with GitHub"
+		phrase = "Bastion could not confirm the command's result with GitHub"
 	default:
 		return stderr, append(problems, fmt.Sprintf("unexpected Git relay failure reason %q", reason))
 	}
-	msg := []byte("gateway: " + phrase + " (log " + logID + ")\n")
+	msg := []byte("Bastion: " + phrase + " (log " + logID + ")\n")
 	if !bytes.HasSuffix(stderr, msg) {
 		return stderr, append(problems, fmt.Sprintf("stderr did not end with %q", msg))
 	}

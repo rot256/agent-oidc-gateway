@@ -127,7 +127,7 @@ func TestPendingReleaseSetsVersionFloor(t *testing.T) {
 }
 
 func TestCheckPullRequestValidatesTagAndAssetName(t *testing.T) {
-	const longestTag = 255 - len("agent-oidc-gateway_.sigstore.json")
+	const longestTag = 255 - len("bastion_.sigstore.json")
 	for _, tc := range []struct {
 		name, tag string
 		wantErr   string
@@ -135,7 +135,6 @@ func TestCheckPullRequestValidatesTagAndAssetName(t *testing.T) {
 		{"invalid Git ref", "v0.7.0-rc.lock", "invalid Git tag"},
 		{"longest usable tag", "v0.7.0-" + strings.Repeat("a", longestTag-len("v0.7.0-")), ""},
 		{"Sigstore bundle exceeds limit", "v0.7.0-" + strings.Repeat("a", longestTag+1-len("v0.7.0-")), "asset filename exceeds 255 bytes"},
-		{"gateway binary exceeds limit", "v0.7.0-" + strings.Repeat("a", 225), "asset filename exceeds 255 bytes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			git := gitRepo(t)

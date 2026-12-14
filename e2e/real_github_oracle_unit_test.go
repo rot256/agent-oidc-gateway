@@ -160,7 +160,7 @@ func TestGHCompareModesAndCounterexamples(t *testing.T) {
 	}
 }
 
-// TestSafeReportingAndFilteredParentEnv verifies minimal gateway environment
+// TestSafeReportingAndFilteredParentEnv verifies minimal Bastion environment
 // isolation, complete secret markers, secret withholding, URL query redaction,
 // and line/total bounds in failure diagnostics.
 func TestSafeReportingAndFilteredParentEnv(t *testing.T) {
@@ -316,7 +316,7 @@ fi
 func TestCheckGHUnsupportedRefusal(t *testing.T) {
 	exact := commandResult{
 		code: 1,
-		err:  "gw gh: gh api is not supported through the gateway; " + ghListCommandsHintText + "\n",
+		err:  "gw gh: gh api is not supported through Bastion; " + ghListCommandsHintText + "\n",
 	}
 	if err := checkGHUnsupportedRefusal(exact, "gh api", ghListCommandsHintText); err != nil {
 		t.Fatalf("exact refusal rejected: %v", err)
@@ -2689,7 +2689,7 @@ func TestCheckBlankReviewRefusalNoExtraWrite(t *testing.T) {
 		return out, err
 	}
 
-	rejected := commandResult{code: 1, err: "gw gh: gateway error (422 upstream_rejected): Body cannot be blank\n"}
+	rejected := commandResult{code: 1, err: "gw gh: Bastion error (422 upstream_rejected): Body cannot be blank\n"}
 	if err := checkBlankReviewRefusal(rejected, readReviews); err != nil {
 		t.Fatalf("rejected blank review failed: %v", err)
 	}
@@ -2733,10 +2733,10 @@ func TestValidateCollabPreflightRepo(t *testing.T) {
 	}
 }
 
-// TestRecordedGraphQLScopeParityOnCombinedTree exercises the compiled gateway
+// TestRecordedGraphQLScopeParityOnCombinedTree exercises the compiled Bastion
 // and gw CLI on the combined pr-view-ci + rule-97 + real-github-ci tree against
 // the recorded GraphQL scope fake (startTypedGitHub / internal/testfixture/githubscopes)
-// across all three token profiles, asserting exact gateway refusals (ghOrgRefusal,
+// across all three token profiles, asserting exact Bastion refusals (ghOrgRefusal,
 // ghChecksRefusal, and rule-97 gh api refusal) and exit-0 success paths.
 func TestRecordedGraphQLScopeParityOnCombinedTree(t *testing.T) {
 	root := t.TempDir()
@@ -2793,7 +2793,7 @@ func TestRecordedGraphQLScopeParityOnCombinedTree(t *testing.T) {
 
 	ageIdent := agekey.NewX25519(t)
 	ageKeyPath := filepath.Join(root, "identity.age")
-	cfgPath := filepath.Join(root, "gateway.sops.yaml")
+	cfgPath := filepath.Join(root, "bastion.sops.yaml")
 	enrolled.WritePrivateFile(t, ageKeyPath, []byte(ageIdent.String()+"\n"))
 	recipient := ageIdent.Recipient().String()
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plainYAML), []string{recipient}, nil))

@@ -1,6 +1,6 @@
-# Deploying agent-oidc-gateway
+# Deploying Bastion
 
-Complete example configuration files live in [examples/gateway.yaml](../examples/gateway.yaml) and [examples/.sops.yaml](../examples/.sops.yaml).
+Complete example configuration files live in [examples/bastion.yaml](../examples/bastion.yaml) and [examples/.sops.yaml](../examples/.sops.yaml).
 
 ## 1. Install the binary
 
@@ -9,13 +9,13 @@ Build from source with Go 1.27.5 or newer, as required by `go.mod`.
 ```sh
 git clone https://github.com/rot256/agent-oidc-gateway.git
 cd agent-oidc-gateway
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o gateway ./cmd/gateway
-install -m 0755 gateway /usr/local/bin/gateway
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bastion ./cmd/bastion
+install -m 0755 bastion /usr/local/bin/bastion
 ```
 
 ### Verify a release download
 
-From v0.4.0, releases include a static Linux `amd64` or `arm64` gateway
+From v0.4.0, releases include a static Linux `amd64` or `arm64` Bastion
 binary, SHA-256 checksum files, and a Sigstore bundle. Set `TAG` to the
 published signed release you want. Use a recent GitHub CLI with
 `gh attestation verify`, sign in with `gh auth login`, and install cosign v3
@@ -27,7 +27,7 @@ workflow at the release tag. The signature is recorded in Sigstore's public
 transparency log, Rekor. See [Releasing](releasing.md) for how the tag is created.
 
 The following commands authenticate `SHA256SUMS` with GitHub's attestation
-store and with the downloaded Sigstore bundle. They then verify the gateway
+store and with the downloaded Sigstore bundle. They then verify the Bastion
 binary against the checksum for the selected architecture and install it.
 
 ```sh
@@ -37,8 +37,8 @@ TAG=vX.Y.Z # replace with a published signed release
 ARCH=amd64 # or arm64
 (
   set -eu
-  FILE="agent-oidc-gateway_${TAG}_linux_${ARCH}"
-  BUNDLE="agent-oidc-gateway_${TAG}.sigstore.json"
+  FILE="bastion_${TAG}_linux_${ARCH}"
+  BUNDLE="bastion_${TAG}.sigstore.json"
   gh release download "$TAG" --repo "$REPO" -p "$FILE" -p SHA256SUMS -p "$BUNDLE"
 
   gh attestation verify SHA256SUMS \
@@ -55,16 +55,16 @@ ARCH=amd64 # or arm64
     SHA256SUMS
 
   awk -v file="$FILE" '$2 == file' SHA256SUMS | sha256sum -c --strict
-  install -m 0755 "$FILE" /usr/local/bin/gateway
+  install -m 0755 "$FILE" /usr/local/bin/bastion
 )
 ```
 
-Check the installed build with `gateway -version`. It prints the version
+Check the installed build with `bastion -version`. It prints the version
 without reading configuration.
 
 To verify every asset, check a whole release with
 [scripts/verify-release.sh](../scripts/verify-release.sh) from a checkout of
-this repository. It needs every asset of the release: the two gateway binaries,
+this repository. It needs every asset of the release: the two Bastion binaries,
 the two `gw` tarballs, both checksum files and the bundle, and fails if any is
 missing. It checks that each checksum file lists exactly its assets and that
 every checksum matches, then runs both attestation checks on all six subjects. The release workflow runs the same script
@@ -87,7 +87,7 @@ updates the skill with it.
 Each release from v0.4.0 on ships `gw` as `gw_<tag>_linux_<arch>.tar.gz`, which
 holds the `gw` binary and the same skill in `skill/`. This installs or updates
 both, after checking the download (with `REPO_URL`, `REPO`, `TAG` and `ARCH` set
-as for the gateway, and `SKILL_DIR` the skill directory):
+as for the server, and `SKILL_DIR` the skill directory):
 
 ```sh
 SKILL_DIR="$HOME/.claude/skills/gw"
@@ -95,7 +95,7 @@ SKILL_DIR="$HOME/.claude/skills/gw"
   set -eu
   tgz="gw_${TAG}_linux_${ARCH}.tar.gz"
   sums="gw_${TAG}_SHA256SUMS"
-  bundle="agent-oidc-gateway_${TAG}.sigstore.json"
+  bundle="bastion_${TAG}.sigstore.json"
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
   gh release download "$TAG" --repo "$REPO" --dir "$tmp" \
@@ -164,44 +164,44 @@ Work in a private directory and run with `umask 077`. From the repository root, 
 
 ```sh
 umask 077
-cp examples/gateway.yaml gateway.sops.yaml
+cp examples/bastion.yaml bastion.sops.yaml
 cp examples/.sops.yaml .sops.yaml
 ```
 
 **TLS certificates.** Use ECDSA certificates for both `listen` and `status_page` (for example `prime256v1` or `secp384r1`). Both listeners serve TLS 1.3 with `X25519MLKEM768`. The [TLS certificate instructions](design.md#tls-certificates) include Bash commands to issue both certificates with a private CA. Install that CA in the approvers' browser trust stores and provision the agent listener’s server leaf certificate as the agent pin. Sending `SIGHUP` reloads the certificate files from disk.
 
-**Passphrase-protected age identity.** Generate a hybrid ML-KEM-768/X25519 age identity and armor it with passphrase encryption. The default `age-keygen` in age v1.4 produces this key type. The gateway also accepts classic X25519 keys generated with `age-keygen -pq=false`. The scrypt work-factor ceiling is 18, which matches the age CLI default. Run this in Bash so a failure in either command surfaces.
+**Passphrase-protected age identity.** Generate a hybrid ML-KEM-768/X25519 age identity and armor it with passphrase encryption. The default `age-keygen` in age v1.4 produces this key type. Bastion also accepts classic X25519 keys generated with `age-keygen -pq=false`. The scrypt work-factor ceiling is 18, which matches the age CLI default. Run this in Bash so a failure in either command surfaces.
 
 ```bash
 set -o pipefail
-age-keygen | age -p -a > gateway.age.asc
+age-keygen | age -p -a > bastion.age.asc
 ```
 
-Copy the public recipient (`age1pq1...` for a hybrid key or `age1...` for a classic key) printed by `age-keygen` into `.sops.yaml` and the gateway's `-allowed-recipients` flag. Paste the entire contents of `gateway.age.asc` into the `age_identity: |` block in your working YAML, indenting every line by two spaces. Store the passphrase in your password manager. The SOPS file contains this encrypted identity alongside the bootstrap settings.
+Copy the public recipient (`age1pq1...` for a hybrid key or `age1...` for a classic key) printed by `age-keygen` into `.sops.yaml` and Bastion's `-allowed-recipients` flag. Paste the entire contents of `bastion.age.asc` into the `age_identity: |` block in your working YAML, indenting every line by two spaces. Store the passphrase in your password manager. The SOPS file contains this encrypted identity alongside the bootstrap settings.
 
-**Client CA and namespace.** Generate the client CA offline and initialize one durable namespace per managed Git namespace. Run namespace initialization as the gateway user so it owns the state directory and snapshot files.
+**Client CA and namespace.** Generate the client CA offline and initialize one durable namespace per managed Git namespace. Run namespace initialization as Bastion user so it owns the state directory and snapshot files.
 
 ```sh
-gateway init-ca --cert-out client-ca.pem --key-out client-ca-key.pem
-gateway init-namespace --dir /var/lib/gateway/names
+bastion init-ca --cert-out client-ca.pem --key-out client-ca-key.pem
+bastion init-namespace --dir /var/lib/bastion/names
 ```
 
-Put the CA PEMs in `agent_identity.ca_cert` and `agent_identity.ca_key` inside the SOPS config, keeping `# gateway-bootstrap` directly above `agent_identity.ca_cert` so the public CA certificate stays readable while locked and SOPS encrypts `agent_identity.ca_key` (the gateway does not enforce that; see below). Set `agent_identity.name_state_dir` to the absolute path and copy the printed `namespace_id` into `agent_identity.namespace_id`. Keep that namespace on durable local storage. To verify a final checkpoint and check snapshot fill, stop the gateway and run `gateway verify-namespace --dir /var/lib/gateway/names`. Record the namespace ID, revision, and SHA-256 outside the state volume.
+Put the CA PEMs in `agent_identity.ca_cert` and `agent_identity.ca_key` inside the SOPS config, keeping `# bastion-bootstrap` directly above `agent_identity.ca_cert` so the public CA certificate stays readable while locked and SOPS encrypts `agent_identity.ca_key` (Bastion does not enforce that; see below). Set `agent_identity.name_state_dir` to the absolute path and copy the printed `namespace_id` into `agent_identity.namespace_id`. Keep that namespace on durable local storage. To verify a final checkpoint and check snapshot fill, stop Bastion and run `bastion verify-namespace --dir /var/lib/bastion/names`. Record the namespace ID, revision, and SHA-256 outside the state volume.
 
-The namespace snapshot is capped at 16 MiB (with 1/8 reserved for emergency cutoffs and client removals, holding roughly 36,000 live enrollment records at ~380 bytes each) and caps each active client to an equal share of the live enrollment byte budget so one bootstrap token cannot exhaust capacity for others. The gateway chooses every agent name; the namespace holds at most 65,536 distinct name stems, after which new names reuse a known stem with the next numeric suffix. Per-client shares are admission caps rather than reservations: if a new client is added after an existing client has already consumed more than its new share, enrollment can be refused until old records expire or an operator advances an existing client's `identities_not_before` cutoff. During enrollment, records past `agent_identity.max_identity_age` or predating a client cutoff are automatically compacted into their name stem's sequence counter without ever reissuing historical names. Lowering `agent_identity.max_identity_age` permanently retires identities older than the new value once compaction runs; raising it later does not restore compacted identities. Because compaction evaluates expiry against the gateway clock, keep the host clock synchronized—a forward clock jump can prematurely compact and retire live records. Do not replace an existing namespace with a fresh one while `agent/<name>/` branches or pull requests remain in managed repositories: resetting counters reissues earlier names and passes ownership of those branches and PRs to new enrollments.
+The namespace snapshot is capped at 16 MiB (with 1/8 reserved for emergency cutoffs and client removals, holding roughly 36,000 live enrollment records at ~380 bytes each) and caps each active client to an equal share of the live enrollment byte budget so one bootstrap token cannot exhaust capacity for others. Bastion chooses every agent name; the namespace holds at most 65,536 distinct name stems, after which new names reuse a known stem with the next numeric suffix. Per-client shares are admission caps rather than reservations: if a new client is added after an existing client has already consumed more than its new share, enrollment can be refused until old records expire or an operator advances an existing client's `identities_not_before` cutoff. During enrollment, records past `agent_identity.max_identity_age` or predating a client cutoff are automatically compacted into their name stem's sequence counter without ever reissuing historical names. Lowering `agent_identity.max_identity_age` permanently retires identities older than the new value once compaction runs; raising it later does not restore compacted identities. Because compaction evaluates expiry against Bastion clock, keep the host clock synchronized—a forward clock jump can prematurely compact and retire live records. Do not replace an existing namespace with a fresh one while `agent/<name>/` branches or pull requests remain in managed repositories: resetting counters reissues earlier names and passes ownership of those branches and PRs to new enrollments.
 
-**Git relay and GitHub rulesets.** Git over SSH is a stateless relay with no local repository mirrors. Configure GitHub repository rulesets ("Block force pushes", "Restrict file paths", "Require signed commits") for object- and history-level push protection, and keep the gateway's SSH identity off every ruleset bypass list.
+**Git relay and GitHub rulesets.** Git over SSH is a stateless relay with no local repository mirrors. Configure GitHub repository rulesets ("Block force pushes", "Restrict file paths", "Require signed commits") for object- and history-level push protection, and keep Bastion's SSH identity off every ruleset bypass list.
 
-**Recover a namespace.** Stop the gateway. Confirm that your independent final checkpoint covers the last writer and that there were no writes after it. Use the checkpoint values from outside the recovered volume.
+**Recover a namespace.** Stop Bastion. Confirm that your independent final checkpoint covers the last writer and that there were no writes after it. Use the checkpoint values from outside the recovered volume.
 
 ```sh
-gateway recover-namespace --dir /var/lib/gateway/names \
+bastion recover-namespace --dir /var/lib/bastion/names \
   --expect-namespace-id "$EXPECTED_NAMESPACE_ID" \
   --expect-revision "$EXPECTED_REVISION" \
   --expect-sha256 "$EXPECTED_SHA256"
 ```
 
-The recovery command verifies all three values while holding the namespace writer lock. It clears the fence only on an exact match. Start the gateway after recovery succeeds.
+The recovery command verifies all three values while holding the namespace writer lock. It clears the fence only on an exact match. Start Bastion after recovery succeeds.
 
 **Bootstrap bearer.** Generate a separate token for each client. The token is 47 characters long, with the `gwc_` prefix followed by 32 random bytes encoded in unpadded base64url.
 
@@ -218,7 +218,7 @@ Put the `sha256:...` digest in `clients.<name>.token_hash` and give the bootstra
 
 **OIDC client.** Register a public PKCE client at your IdP with the redirect URI formed by appending `/login/callback` to `status_page.base_url`. For example, use `https://ui.example.internal:8444/login/callback` for direct access to the UI on port 8444. Set `idp.issuer` and `idp.client_id` and omit `idp.client_secret`. See [identity provider requirements](identity-providers.md).
 
-**Sign-in sessions.** A sign-in to the owner UI lasts until it goes unused for `status_page.session.idle` or until `status_page.session.max` after sign-in, whichever comes first; each page load or form submission restarts the idle timeout. Without `status_page.session` the defaults are `idle: 24h` and `max: 30d`. Values are Go durations or days (`7d`), positive and at most 365d, and `idle` must not exceed `max`; with only `max` below 24h, sessions last exactly `max`. The section stays in cleartext with the rest of `status_page`, so a locked gateway uses it too, and a config reload applies new values to existing sessions at once: sessions older than a shorter `max`, or unused for longer than a shorter `idle`, end immediately. A longer `max` reaches existing sessions only partly: their cookies keep the lifetime they were issued with, so the browser still drops them at the old `max`, and the longer limit applies from the next sign-in. Longer sessions keep a stolen session cookie usable for longer and delay IdP group changes until the next sign-in, so shorten `max` where browsers are shared or group removals must take effect quickly.
+**Sign-in sessions.** A sign-in to the owner UI lasts until it goes unused for `status_page.session.idle` or until `status_page.session.max` after sign-in, whichever comes first; each page load or form submission restarts the idle timeout. Without `status_page.session` the defaults are `idle: 24h` and `max: 30d`. Values are Go durations or days (`7d`), positive and at most 365d, and `idle` must not exceed `max`; with only `max` below 24h, sessions last exactly `max`. The section stays in cleartext with the rest of `status_page`, so a locked Bastion instance uses it too, and a config reload applies new values to existing sessions at once: sessions older than a shorter `max`, or unused for longer than a shorter `idle`, end immediately. A longer `max` reaches existing sessions only partly: their cookies keep the lifetime they were issued with, so the browser still drops them at the old `max`, and the longer limit applies from the next sign-in. Longer sessions keep a stolen session cookie usable for longer and delay IdP group changes until the next sign-in, so shorten `max` where browsers are shared or group removals must take effect quickly.
 
 ```yaml
 status_page:
@@ -260,41 +260,41 @@ Repo names fold case (`acme/widgets`), while branch and tag patterns are case-se
 
 | Classic token scope | Fine-grained token permission | Without it |
 | --- | --- | --- |
-| `repo` (required) | Repository: Metadata read; Contents, Pull requests, Issues and Actions read and write | GitHub shows the gateway no private repository, and every GitHub operation on one fails. |
+| `repo` (required) | Repository: Metadata read; Contents, Pull requests, Issues and Actions read and write | GitHub shows Bastion no private repository, and every GitHub operation on one fails. |
 | `read:org` (recommended; GitHub also accepts `write:org`, `admin:org`, `read:discussion` or `write:discussion` for team reviewers) | Organization: Members read (team reviewers in organization repositories) | `gw gh pr view` (text and `-c`), `pr view --json reviewRequests` and `pr list --json reviewRequests` fail with `403 upstream_forbidden`, naming `read:org`. `pr checks`, `pr merge` and `--json` reads without `reviewRequests` still work, as in `gh`. |
 | `read:project` (optional; `project` implies it) | Organization or account: Projects read | Issue and pull request views degrade cleanly and show no projects, as `gh` does. Explicit list selections (`pr list --json projectItems`, `issue list --json projectItems`) fail with `403 upstream_forbidden`, as `gh` fails. |
 | `workflow` (optional) | Repository: Workflows read and write | GitHub refuses to merge pull requests that change files under `.github/workflows/`. |
 | (none) | Repository: Commit statuses read. Checks read cannot be granted to a fine-grained token. | Without Checks read, `gw gh pr view` (text and `-c`), `gw gh pr checks` and `--json statusCheckRollup` fail with `502 checks_forbidden`, matching `gh`. `--json` reads without `statusCheckRollup` and `pr merge` still work. |
 
-A classic token with `repo` and `read:org`, the scopes `gh auth login` asks for, covers everything except projects and workflow-file merges. When the gateway starts, is unlocked or reloads its config, it reads a classic token's scopes from GitHub (`X-OAuth-Scopes` on `GET /rate_limit`). It logs `github_token_scope_missing` for each scope above that the token lacks, naming what degrades: a warning for `repo` and `read:org` (when none of the accepted team-reviewer scopes are present), a note for the optional ones. Only recognized classic scope names are recorded in the log; fine-grained and GitHub App tokens receive no `X-OAuth-Scopes` header and are not checked.
+A classic token with `repo` and `read:org`, the scopes `gh auth login` asks for, covers everything except projects and workflow-file merges. When Bastion starts, is unlocked or reloads its config, it reads a classic token's scopes from GitHub (`X-OAuth-Scopes` on `GET /rate_limit`). It logs `github_token_scope_missing` for each scope above that the token lacks, naming what degrades: a warning for `repo` and `read:org` (when none of the accepted team-reviewer scopes are present), a note for the optional ones. Only recognized classic scope names are recorded in the log; fine-grained and GitHub App tokens receive no `X-OAuth-Scopes` header and are not checked.
 
 **AWS source-IP binding (default on).** Every AWS template binds vended STS credentials to an agent-reported `source_ip` by default unless the operator explicitly sets `source_ip_from_agent: false`:
 
-- Configure `source_ips` to bound the addresses agents may report, require human approval, or set `source_ip_from_agent: false`. An approval-free (`access: none`) AWS rule is standing access: the gateway binds credentials to the public IP gw reports for the agent (kept per identity until it changes or the identity ends). Set `aws.source_ip: peer` to bind them to the address of the agent's gateway connection instead, when that is the address AWS sees. Each use rebinds to the address of that connection and revokes credentials bound to any other, so use `peer` only when an agent reaches the gateway from one stable address: an agent whose connections alternate between addresses (a NAT pool, IPv4 and IPv6 on a dual-stack host) has each connection revoke the credentials the other just received.
+- Configure `source_ips` to bound the addresses agents may report, require human approval, or set `source_ip_from_agent: false`. An approval-free (`access: none`) AWS rule is standing access: Bastion binds credentials to the public IP gw reports for the agent (kept per identity until it changes or the identity ends). Set `aws.source_ip: peer` to bind them to the address of the agent's Bastion connection instead, when that is the address AWS sees. Each use rebinds to the address of that connection and revokes credentials bound to any other, so use `peer` only when an agent reaches Bastion from one stable address: an agent whose connections alternate between addresses (a NAT pool, IPv4 and IPv6 on a dual-stack host) has each connection revoke the credentials the other just received.
 - Agents running `gw add` for a bound template automatically query `https://checkip.amazonaws.com/` (honoring `HTTPS_PROXY`, `NO_PROXY`, and `GW_PROXY_CA_FILE`). Ensure agents can reach `checkip.amazonaws.com` or pass `--source-ip <ip>` explicitly.
 - Templates whose `session_policy` exceeds AWS STS's 2,048-character inline policy limit fail config load and reload with an error naming the template; shorten the policy. A worst-case grant policy that exceeds the limit only because of the source-IP deny statements can also be fixed by setting `source_ip_from_agent: false`.
 
 **Cloudflare token lifetime.** Minted Cloudflare API tokens expire at the earlier of the grant end and `cloudflare.token_lifetime` (default `10m`, allowed `2m` to `12h`), extending on active use before expiry and minting a fresh token after expiry; a config reload applies a changed value to the next mint or extension. Shorter lifetimes make more Cloudflare API calls but leave a smaller window for an orphaned token.
 
-Keep the standalone `# gateway-bootstrap` comment immediately above each top-level bootstrap section (`instance`, `listen`, `status_page`, `idp`, `unlock`, and `age_identity`) and directly above `agent_identity.ca_cert`. Put the marker directly above `ca_cert`, never above `agent_identity:` or any non-bootstrap section: SOPS applies a matching comment to everything beneath that key.
+Keep the standalone `# bastion-bootstrap` comment immediately above each top-level bootstrap section (`instance`, `listen`, `status_page`, `idp`, `unlock`, and `age_identity`) and directly above `agent_identity.ca_cert`. Put the marker directly above `ca_cert`, never above `agent_identity:` or any non-bootstrap section: SOPS applies a matching comment to everything beneath that key.
 
-**What SOPS encrypts is your choice.** The gateway does not require any value to be encrypted: it loads a SOPS file whatever SOPS left in cleartext, on startup, unattended load, locked bootstrap, and reload. Secrets should be encrypted (`agent_identity.ca_key`, `secrets`, `github`, `clients`, `aws`, `hetzner`, `cloudflare`, `boxes`, `ssh`, `signing`, `idp.client_secret`, and inline PEM keys); the example rule encrypts everything except the bootstrap sections. Placing `# gateway-bootstrap` above a section (or custom SOPS rules such as `encrypted_regex`, `unencrypted_regex`, `unencrypted_suffix`, or `encrypted_comment_regex`) leaves that section readable by anyone who can read the file. What locked startup needs stays required: the bootstrap fields it reads must be cleartext (`status_page`, `listen`, `idp`, `unlock`, `instance`, `agent_identity.ca_cert` when `agent_identity` is set), and `age_identity`, if set, must be a readable armored age file (the passphrase-encrypted identity the unlock page decrypts). SOPS's MAC normally covers cleartext values too, so the gateway detects edits to them when it decrypts the file. SOPS's `mac_only_encrypted: true` is supported, but then the MAC covers only the encrypted values: anyone who can write the file can change its cleartext values (such as cleartext `access`, `lifetimes` or `credential_groups`) without the gateway noticing. YAML anchors, aliases, and merge keys (`<<`) are refused anywhere in the file: the locked bootstrap reads the YAML without resolving them, so with them the bootstrap values could differ from the decrypted config. Do not leave commented-out secrets (for example `# client_secret: ...`) inside `# gateway-bootstrap` sections: SOPS encrypts comments only outside unencrypted sections.
+**What SOPS encrypts is your choice.** Bastion does not require any value to be encrypted: it loads a SOPS file whatever SOPS left in cleartext, on startup, unattended load, locked bootstrap, and reload. Secrets should be encrypted (`agent_identity.ca_key`, `secrets`, `github`, `clients`, `aws`, `hetzner`, `cloudflare`, `boxes`, `ssh`, `signing`, `idp.client_secret`, and inline PEM keys); the example rule encrypts everything except the bootstrap sections. Placing `# bastion-bootstrap` above a section (or custom SOPS rules such as `encrypted_regex`, `unencrypted_regex`, `unencrypted_suffix`, or `encrypted_comment_regex`) leaves that section readable by anyone who can read the file. What locked startup needs stays required: the bootstrap fields it reads must be cleartext (`status_page`, `listen`, `idp`, `unlock`, `instance`, `agent_identity.ca_cert` when `agent_identity` is set), and `age_identity`, if set, must be a readable armored age file (the passphrase-encrypted identity the unlock page decrypts). SOPS's MAC normally covers cleartext values too, so Bastion detects edits to them when it decrypts the file. SOPS's `mac_only_encrypted: true` is supported, but then the MAC covers only the encrypted values: anyone who can write the file can change its cleartext values (such as cleartext `access`, `lifetimes` or `credential_groups`) without Bastion noticing. YAML anchors, aliases, and merge keys (`<<`) are refused anywhere in the file: the locked bootstrap reads the YAML without resolving them, so with them the bootstrap values could differ from the decrypted config. Do not leave commented-out secrets (for example `# client_secret: ...`) inside `# bastion-bootstrap` sections: SOPS encrypts comments only outside unencrypted sections.
 
 When `agent_identity` is configured, locked startup fails if `agent_identity.ca_cert` is missing or still encrypted. Gateways that omit `agent_identity` (no enrolled agents) start locked with an empty client CA pool.
 
 ```sh
-sops --encrypt --in-place gateway.sops.yaml
+sops --encrypt --in-place bastion.sops.yaml
 ```
 
 Inspect the encrypted file for unexpected plaintext and verify that `age_identity` still holds the armored ciphertext. To verify decryption with stock SOPS, run this in Bash and enter the passphrase when age prompts.
 
 ```bash
-SOPS_AGE_KEY_FILE=<(age --decrypt gateway.age.asc) sops --decrypt gateway.sops.yaml >/dev/null
+SOPS_AGE_KEY_FILE=<(age --decrypt bastion.age.asc) sops --decrypt bastion.sops.yaml >/dev/null
 ```
 
-Anyone with the public recipient and a new plaintext config can encrypt a replacement with stock SOPS. Editing an existing encrypted file with `sops edit` also requires a decryption identity. You can use `SOPS_AGE_KEY_FILE=<(age --decrypt gateway.age.asc) sops edit gateway.sops.yaml` in Bash or use a separately authorized maintenance identity if your key policy permits one.
+Anyone with the public recipient and a new plaintext config can encrypt a replacement with stock SOPS. Editing an existing encrypted file with `sops edit` also requires a decryption identity. You can use `SOPS_AGE_KEY_FILE=<(age --decrypt bastion.age.asc) sops edit bastion.sops.yaml` in Bash or use a separately authorized maintenance identity if your key policy permits one.
 
-Install the verified file at `/etc/gateway/gateway.sops.yaml` (mode `0640`, owned by `root:gateway`). Remove any temporary plaintext files containing private credentials. To deploy an update, stage the replacement next to the live file, then rename it over the live file. The unlocked gateway detects the change automatically. `systemctl reload gateway` forces an attempt and also reloads file-backed TLS certificates. The owner sessions page shows the time and result of the last attempt. A rejected reload keeps the previous configuration and retries the candidate with backoff capped at 15 seconds. A refused or uncertain namespace write locks enrollment and retires its live authority. If the namespace is fenced, recover it from an independent checkpoint before restarting. The candidate must preserve the bootstrap fields needed by its startup mode. Listener settings, TLS key and cert settings, instance name, OIDC settings, unlock principals, the `age_identity` blob, and the namespace path and ID require a restart. File-backed certificate contents can rotate at the configured paths.
+Install the verified file at `/etc/bastion/bastion.sops.yaml` (mode `0640`, owned by `root:bastion`). Remove any temporary plaintext files containing private credentials. To deploy an update, stage the replacement next to the live file, then rename it over the live file. The unlocked Bastion detects the change automatically. `systemctl reload Bastion` forces an attempt and also reloads file-backed TLS certificates. The owner sessions page shows the time and result of the last attempt. A rejected reload keeps the previous configuration and retries the candidate with backoff capped at 15 seconds. A refused or uncertain namespace write locks enrollment and retires its live authority. If the namespace is fenced, recover it from an independent checkpoint before restarting. The candidate must preserve the bootstrap fields needed by its startup mode. Listener settings, TLS key and cert settings, instance name, OIDC settings, unlock principals, the `age_identity` blob, and the namespace path and ID require a restart. File-backed certificate contents can rotate at the configured paths.
 
 For deployments using `age-plugin-sym`, keep the plugin on the operator's SOPS `PATH` and keep the `age1sym1...` recipient in your SOPS rule and allowlist. Omit `age_identity` if you only use that mode. With a file identity, pass its path via `-age-key-file`. To combine an embedded age identity with a TPM-sealed instance identity, use one SOPS key group for each public recipient, set `shamir_threshold: 2`, allow both recipients, and set both CLI minimums to 2.
 
@@ -320,51 +320,51 @@ For deployments using `age-plugin-sym`, keep the plugin on the operator's SOPS `
 
 ## 5. Run under systemd
 
-Create a dedicated system user (`useradd --system --no-create-home --shell /usr/sbin/nologin gateway`) with read access to `/etc/gateway/gateway.sops.yaml` and the TLS certificate/key files under `/etc/gateway/tls/` (owned by `root:gateway`, mode `0640`).
+Create a dedicated system user (`useradd --system --no-create-home --shell /usr/sbin/nologin bastion`) with read access to `/etc/bastion/bastion.sops.yaml` and the TLS certificate/key files under `/etc/bastion/tls/` (owned by `root:bastion`, mode `0640`).
 
-Install [examples/systemd/gateway.service](../examples/systemd/gateway.service) as `/etc/systemd/system/gateway.service` and replace the `REPLACE_ME_*` recipients in `ExecStart=`. The unit:
+Install [examples/systemd/bastion.service](../examples/systemd/bastion.service) as `/etc/systemd/system/bastion.service` and replace the `REPLACE_ME_*` recipients in `ExecStart=`. The unit:
 
-- runs as `gateway` with no capabilities, keeps durable namespace state in `/var/lib/gateway` (`StateDirectory=gateway`), and prompts through the owner UI for the passphrase;
-- makes system paths read-only, hides home directories, gives the gateway a private `/tmp` and minimal `/dev`, and sets `MemorySwapMax=0` and `LimitCORE=0`;
+- runs as `bastion` with no capabilities, keeps durable namespace state in `/var/lib/bastion` (`StateDirectory=bastion`), and prompts through the owner UI for the passphrase;
+- makes system paths read-only, hides home directories, gives Bastion a private `/tmp` and minimal `/dev`, and sets `MemorySwapMax=0` and `LimitCORE=0`;
 - limits socket address families to Unix, IPv4, and IPv6, filters system calls to `@system-service` without `@privileged` and `@resources`, and denies writable executable memory.
 
-For a file-based age identity, use `LoadCredential=instance.age:/etc/gateway/instance.age` (mode `0400`, root-owned) or `LoadCredentialEncrypted=instance.age:/etc/gateway/instance.age.cred` after sealing the identity with `systemd-creds encrypt --with-key=host+tpm2 --name=instance.age`. Pass `-age-key-file %d/instance.age` in either case. To bind a port below 1024, set `CapabilityBoundingSet=` and `AmbientCapabilities=` to `CAP_NET_BIND_SERVICE`. Check the installed unit and start it:
+For a file-based age identity, use `LoadCredential=instance.age:/etc/bastion/instance.age` (mode `0400`, root-owned) or `LoadCredentialEncrypted=instance.age:/etc/bastion/instance.age.cred` after sealing the identity with `systemd-creds encrypt --with-key=host+tpm2 --name=instance.age`. Pass `-age-key-file %d/instance.age` in either case. To bind a port below 1024, set `CapabilityBoundingSet=` and `AmbientCapabilities=` to `CAP_NET_BIND_SERVICE`. Check the installed unit and start it:
 
 ```sh
 systemctl daemon-reload
-systemd-analyze verify /etc/systemd/system/gateway.service
-systemd-analyze security gateway.service
-systemctl enable --now gateway.service
-journalctl -u gateway.service -f
+systemd-analyze verify /etc/systemd/system/bastion.service
+systemd-analyze security bastion.service
+systemctl enable --now bastion.service
+journalctl -u bastion.service -f
 ```
 
 ## 6. Network reachability
 
 | Source | Destination | Port / Protocol | Purpose |
 |---|---|---|---|
-| Agents | Gateway `listen.addr` | TCP `8443` (example; HTTPS, TLS 1.3) | Enrollment, grant control plane, GitHub/AWS/Cloudflare/Hetzner/secret APIs |
-| Agents | Gateway `ssh.addr` | TCP `2222` (example; SSH, ML-KEM-768; disabled when `ssh.addr` is empty) | Git transport (`git@`), SSH bastion exec (`<box>+<account>@`), and commit signing (`sign@`) |
+| Agents | Bastion `listen.addr` | TCP `8443` (example; HTTPS, TLS 1.3) | Enrollment, grant control plane, GitHub/AWS/Cloudflare/Hetzner/secret APIs |
+| Agents | Bastion `ssh.addr` | TCP `2222` (example; SSH, ML-KEM-768; disabled when `ssh.addr` is empty) | Git transport (`git@`), SSH box exec (`<box>+<account>@`), and commit signing (`sign@`) |
 | Agents | `checkip.amazonaws.com` | TCP `443` (HTTPS, optional if `--source-ip <ip>` is passed) | Automatic public IPv4 lookup for default source-IP-bound AWS requests |
-| Approvers / Operators | Gateway `status_page.addr` | TCP `8444` (example; HTTPS, TLS 1.3) | Web UI (`/`, `/unlock`, `/approve/<id>`, `/log`) |
+| Approvers / Operators | Bastion `status_page.addr` | TCP `8444` (example; HTTPS, TLS 1.3) | Web UI (`/`, `/unlock`, `/approve/<id>`, `/log`) |
 | Approvers / Operators | IdP `idp.issuer` | TCP `443` (HTTPS) | Browser OIDC sign-in |
-| Gateway | IdP `idp.issuer` | TCP `443` (HTTPS) | OIDC discovery, JWKS, and code exchange |
-| Gateway | GitHub (`api.github.com`, `github.com`) | TCP `443` (HTTPS), TCP `22` (SSH) | GitHub API operations and upstream Git SSH fetch/push relay |
-| Gateway | AWS STS | TCP `443` (HTTPS) | `AssumeRole` and `GetScopedCredentials` vending |
-| Gateway | Cloudflare API | TCP `443` (HTTPS) | Per-grant token minting and cleanup |
-| Gateway | Hetzner API | TCP `443` (HTTPS) | Proxied Hetzner Cloud/Storage operations |
-| Gateway | Configured `secrets.*.destinations` | TCP `443` (HTTPS) | Forwarded secret requests (`/fwd/`) |
-| Gateway | Configured `boxes.*.host` | TCP `22` (or configured `port`, SSH) | Bastion `exec` sessions to target hosts |
+| Bastion | IdP `idp.issuer` | TCP `443` (HTTPS) | OIDC discovery, JWKS, and code exchange |
+| Bastion | GitHub (`api.github.com`, `github.com`) | TCP `443` (HTTPS), TCP `22` (SSH) | GitHub API operations and upstream Git SSH fetch/push relay |
+| Bastion | AWS STS | TCP `443` (HTTPS) | `AssumeRole` and `GetScopedCredentials` vending |
+| Bastion | Cloudflare API | TCP `443` (HTTPS) | Per-grant token minting and cleanup |
+| Bastion | Hetzner API | TCP `443` (HTTPS) | Proxied Hetzner Cloud/Storage operations |
+| Bastion | Configured `secrets.*.destinations` | TCP `443` (HTTPS) | Forwarded secret requests (`/fwd/`) |
+| Bastion | Configured `boxes.*.host` | TCP `22` (or configured `port`, SSH) | SSH box `exec` sessions |
 
 Block agents from reaching `status_page.addr` and the IdP directly.
 
 ## 7. Unlock
 
-When `age_identity`, an `age1sym1...` recipient, or `-ui-age-recipients` enables interactive unlock and the supplied file identities cannot decrypt the config, the gateway starts locked:
+When `age_identity`, an `age1sym1...` recipient, or `-ui-age-recipients` enables interactive unlock and the supplied file identities cannot decrypt the config, Bastion starts locked:
 
 - When `agent_identity` is configured, the agent listener loads the cleartext `agent_identity.ca_cert` and completes mTLS handshakes for valid ML-DSA-65 client certificates (enforcing the same direct-chain and leaf profile checks; invalid or untrusted certificates are still rejected during the TLS handshake). When `agent_identity` is omitted, the agent listener uses an empty client CA pool.
-- Without reading encrypted state, unknown routes return HTTP 404, wrong HTTP methods return HTTP 405, mTLS routes (control plane, GitHub operations, and `/gw/v1/renew`) return HTTP 401 without a client certificate and HTTP 503 with `{"error":{"code":"locked",...}}` when a valid client certificate is presented, and bootstrap enrollment (`/gw/v1/enroll`, `/gw/v1/enroll/check`) and bearer proxy routes (`/fwd/`, `/hcloud/`, `/hetzner/`) return HTTP 503 `locked` even without a client certificate, so `gw` commands report that the gateway is locked.
+- Without reading encrypted state, unknown routes return HTTP 404, wrong HTTP methods return HTTP 405, mTLS routes (control plane, GitHub operations, and `/gw/v1/renew`) return HTTP 401 without a client certificate and HTTP 503 with `{"error":{"code":"locked",...}}` when a valid client certificate is presented, and bootstrap enrollment (`/gw/v1/enroll`, `/gw/v1/enroll/check`) and bearer proxy routes (`/fwd/`, `/hcloud/`, `/hetzner/`) return HTTP 503 `locked` even without a client certificate, so `gw` commands report that Bastion is locked.
 - Client revocation data (`clients` removal and `identities_not_before` cutoffs) lives in the encrypted config and is not consulted while locked; because nothing except HTTP 503 `locked` is served to authenticated agents, no access or state is exposed.
-- If an unlocked gateway re-locks enrollment after a namespace write failure, live authority and the client CA private key are retired immediately while the public client CA certificate stays in the listener's pool so enrolled agents still complete mTLS handshakes and receive HTTP 503 `locked` (or HTTP 503 `store_fenced` when the namespace store is fenced pending operator recovery). Terminal shutdown empties the client CA pool permanently and returns HTTP 503 `shutting_down` to in-flight requests.
+- If an unlocked Bastion instance re-locks enrollment after a namespace write failure, live authority and the client CA private key are retired immediately while the public client CA certificate stays in the listener's pool so enrolled agents still complete mTLS handshakes and receive HTTP 503 `locked` (or HTTP 503 `store_fenced` when the namespace store is fenced pending operator recovery). Terminal shutdown empties the client CA pool permanently and returns HTTP 503 `shutting_down` to in-flight requests.
 - The UI serves `/login` and `/login/callback`. Signed-in principals listed in `unlock:` (or `-unlock`) can open the unlock form at `/` or `/unlock`.
 
 To unlock:
@@ -373,23 +373,23 @@ To unlock:
 2. Sign in through your OIDC provider as a principal listed under `unlock:`.
 3. Submit the unlock passphrase (and/or pasted age secret key if `-ui-age-recipients` is configured).
 
-After unlock, the gateway validates the client CA, opens the namespace, and accepts enrollments. If no interactive unlock provider is configured, the gateway decrypts at startup and exits on failure.
+After unlock, Bastion validates the client CA, opens the namespace, and accepts enrollments. If no interactive unlock provider is configured, Bastion decrypts at startup and exits on failure.
 
 ## 8. Verify enrollment
 
-On an agent host, point `gw` at the gateway origin, the pinned server leaf certificate, and the client bootstrap token (`GW_CLIENT_TOKEN_FILE` or `GW_CLIENT_TOKEN`), then enroll a workspace and verify the identity:
+On an agent host, point `gw` at Bastion origin, the pinned server leaf certificate, and the client bootstrap token (`GW_CLIENT_TOKEN_FILE` or `GW_CLIENT_TOKEN`), then enroll a workspace and verify the identity:
 
 ```sh
-export GW_ORIGIN="https://gateway.internal:8443"
-export GW_SERVER_CERT="/etc/gateway/gateway.crt"
+export GW_ORIGIN="https://bastion.internal:8443"
+export GW_SERVER_CERT="/etc/bastion/tls/bastion.crt"
 # Supply exactly one of GW_CLIENT_TOKEN_FILE or GW_CLIENT_TOKEN to enroll:
 export GW_CLIENT_TOKEN_FILE=/run/secrets/gw_token
-gw status   # enrolls first, printing the name the gateway chose
+gw status   # enrolls first, printing the name Bastion chose
 ```
 
-`gw` authenticates the gateway HTTPS listener using the leaf SPKI pin in `GW_SERVER_CERT` (set `GW_PROXY_CA_FILE` only for an outer HTTPS proxy). When running bearer-using tools through `gw hcloud` or `gw run`, also set `GW_CA_FILE` to the gateway service CA PEM path (or `system` if those tools already trust the gateway certificate).
+`gw` authenticates Bastion HTTPS listener using the leaf SPKI pin in `GW_SERVER_CERT` (set `GW_PROXY_CA_FILE` only for an outer HTTPS proxy). When running bearer-using tools through `gw hcloud` or `gw run`, also set `GW_CA_FILE` to Bastion service CA PEM path (or `system` if those tools already trust Bastion certificate).
 
-Enrolling (`gw init`, or the first command that needs the gateway) generates a local ML-DSA-65 workspace keypair, enrolls via `POST /gw/v1/enroll`, and stores the resulting short-lived client certificate in `GW_DIR` (or `.gw/` when `GW_DIR` is unset). The gateway chooses the agent's name. Subsequent commands authenticate over mTLS and renew automatically through `POST /gw/v1/renew`.
+Enrolling (`gw init`, or the first command that needs Bastion) generates a local ML-DSA-65 workspace keypair, enrolls via `POST /gw/v1/enroll`, and stores the resulting short-lived client certificate in `GW_DIR` (or `.gw/` when `GW_DIR` is unset). Bastion chooses the agent's name. Subsequent commands authenticate over mTLS and renew automatically through `POST /gw/v1/renew`.
 
 For the full agent-side setup (environment variables, wrapper symlinks, Git signing), see [setup.md](setup.md).
 
@@ -401,4 +401,4 @@ Per-client active session limits (`clients.<name>.max_sessions`, default 128) re
 
 ## Upgrading to v0.4.0
 
-- **Built-in GitHub read shorthand removed.** The old combined GitHub read shorthand is no longer a built-in permission. Any config still using it in `credential_groups:` fails validation at startup or reload. Replace each shorthand rule with the four explicit read rules (`github:contents:read`, `github:pull-requests:read`, `github:issues:read`, `github:actions:read`), and define a `github-read` capability under `capabilities:` (see `examples/gateway.yaml`) so agents can request all four reads with one name (`gw add github-read=OWNER/REPO`).
+- **Built-in GitHub read shorthand removed.** The old combined GitHub read shorthand is no longer a built-in permission. Any config still using it in `credential_groups:` fails validation at startup or reload. Replace each shorthand rule with the four explicit read rules (`github:contents:read`, `github:pull-requests:read`, `github:issues:read`, `github:actions:read`), and define a `github-read` capability under `capabilities:` (see `examples/bastion.yaml`) so agents can request all four reads with one name (`gw add github-read=OWNER/REPO`).

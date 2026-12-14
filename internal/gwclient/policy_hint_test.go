@@ -14,7 +14,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
-// policyHintSession enrolls an agent with the real gateway, its policy
+// policyHintSession enrolls an agent with the real Bastion, its policy
 // changed by configure, and returns the session and its capabilities.
 func policyHintSession(t *testing.T, configure func(*config.Config)) (*GatewaySession, CapabilitiesResponse) {
 	t.Helper()
@@ -39,7 +39,7 @@ func policyHintSession(t *testing.T, configure func(*config.Config)) (*GatewaySe
 
 var gwAddCommand = regexp.MustCompile(`gw add '([^']*)'`)
 
-// requireHintAccepted fails unless the gateway accepts every pair msg tells
+// requireHintAccepted fails unless Bastion accepts every pair msg tells
 // the agent to gw add.
 func requireHintAccepted(t *testing.T, sess *GatewaySession, msg string) {
 	t.Helper()
@@ -53,13 +53,13 @@ func requireHintAccepted(t *testing.T, sess *GatewaySession, msg string) {
 
 // What gw says without a Hetzner grant follows policy per permission: a
 // project whose rules allow only DNS on a zone, only write, or only Cloud
-// read is not reported as refused, and gw names only grants the gateway
+// read is not reported as refused, and gw names only grants Bastion
 // accepts. Before, one refused bit stood for both read permissions, so the
 // DNS-only and write-only projects got "ask the human" and the Cloud-only
 // project got a hetzner:storage:read command policy refuses. A label rule
 // is named only with a label key in the project's scope_label_keys: before,
 // the nolabel and otherkey projects got gw add commands for env=dev that
-// the gateway refuses as invalid pairs.
+// Bastion refuses as invalid pairs.
 func TestHCloudHintFollowsPolicyPerPermission(t *testing.T) {
 	sess, caps := policyHintSession(t, func(cfg *config.Config) {
 		cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
@@ -82,17 +82,17 @@ func TestHCloudHintFollowsPolicyPerPermission(t *testing.T) {
 		cfg.Access["manual-hetzner"] = &config.AccessEntry{Principals: []string{"user:alice"}}
 	})
 	for _, tc := range []struct{ project, want string }{
-		{"dnsonly", "no matching Hetzner grant; gateway policy refuses hcloud:read and hetzner:storage:read on dnsonly; " +
+		{"dnsonly", "no matching Hetzner grant; Bastion policy refuses hcloud:read and hetzner:storage:read on dnsonly; " +
 			"it allows hcloud:dns=dnsonly/example.com (run: gw add 'hcloud:dns=dnsonly/example.com')"},
-		{"writeonly", "no matching Hetzner grant; gateway policy refuses hcloud:read and hetzner:storage:read on writeonly; " +
+		{"writeonly", "no matching Hetzner grant; Bastion policy refuses hcloud:read and hetzner:storage:read on writeonly; " +
 			"it allows hcloud:write=writeonly (run: gw add 'hcloud:write=writeonly')"},
-		{"cloudonly", "no matching Hetzner grant; run: gw add 'hcloud:read=cloudonly' (gateway policy refuses hetzner:storage:read on cloudonly)"},
-		{"nolabel", "no matching Hetzner grant; gateway policy does not allow a Hetzner grant on nolabel: ask the human"},
-		{"otherkey", "no matching Hetzner grant; gateway policy does not allow a Hetzner grant on otherkey: ask the human"},
-		{"labelled", "no matching Hetzner grant; gateway policy refuses hcloud:read and hetzner:storage:read on labelled; " +
+		{"cloudonly", "no matching Hetzner grant; run: gw add 'hcloud:read=cloudonly' (Bastion policy refuses hetzner:storage:read on cloudonly)"},
+		{"nolabel", "no matching Hetzner grant; Bastion policy does not allow a Hetzner grant on nolabel: ask the human"},
+		{"otherkey", "no matching Hetzner grant; Bastion policy does not allow a Hetzner grant on otherkey: ask the human"},
+		{"labelled", "no matching Hetzner grant; Bastion policy refuses hcloud:read and hetzner:storage:read on labelled; " +
 			"it allows hcloud:dangerous=labelled[env=dev] (run: gw add 'hcloud:dangerous=labelled[env=dev]'), " +
 			"hcloud:write=labelled[env=dev] (run: gw add 'hcloud:write=labelled[env=dev]')"},
-		{"unruled", "no matching Hetzner grant; gateway policy does not allow a Hetzner grant on unruled: ask the human"},
+		{"unruled", "no matching Hetzner grant; Bastion policy does not allow a Hetzner grant on unruled: ask the human"},
 	} {
 		t.Run(tc.project, func(t *testing.T) {
 			_, err := matchHCloudProject(tc.project, caps.LiveGrants, caps.HetznerProjects, time.Now())
@@ -108,7 +108,7 @@ func TestHCloudHintFollowsPolicyPerPermission(t *testing.T) {
 // With every AWS template refused without a resource restriction but a
 // rule allowing one resource, gw names that resource-restricted pair
 // instead of saying to ask the human; before, it said policy allows no AWS
-// grant although the gateway accepts the restricted pair.
+// grant although Bastion accepts the restricted pair.
 func TestAWSHintNamesResourceRestriction(t *testing.T) {
 	const target = "scoped@arn:aws:s3:::bucket/obj"
 	sess, caps := policyHintSession(t, func(cfg *config.Config) {
@@ -120,7 +120,7 @@ func TestAWSHintNamesResourceRestriction(t *testing.T) {
 	})
 	_, err := matchAWSSelection(AWSSelection{}, caps.LiveGrants, caps.AWSTemplates, caps.Standing, time.Now())
 	got := FormatClientError(err)
-	want := "no matching AWS grant; gateway policy allows aws:assume only with a resource restriction: " +
+	want := "no matching AWS grant; Bastion policy allows aws:assume only with a resource restriction: " +
 		"aws:assume=" + target + " (run: gw add 'aws:assume=" + target + "')"
 	if got != want {
 		t.Fatalf("hint = %q\nwant   %q", got, want)
@@ -129,7 +129,7 @@ func TestAWSHintNamesResourceRestriction(t *testing.T) {
 
 	_, err = matchAWSSelection(AWSSelection{Target: "scoped"}, caps.LiveGrants, caps.AWSTemplates, caps.Standing, time.Now())
 	got = FormatClientError(err)
-	want = "no matching AWS grant; gateway policy does not allow aws:assume=scoped: ask the human, or use aws:assume=" + target +
+	want = "no matching AWS grant; Bastion policy does not allow aws:assume=scoped: ask the human, or use aws:assume=" + target +
 		" instead (run: gw add 'aws:assume=" + target + "')"
 	if got != want {
 		t.Fatalf("selected template hint = %q\nwant   %q", got, want)

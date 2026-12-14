@@ -54,7 +54,7 @@ type integrationGitHub struct {
 	// permission for them): GitHub answers check-run reads with 403 and
 	// a statusCheckRollup selection with a FORBIDDEN GraphQL error.
 	noChecksRead atomic.Bool
-	// projects answers the gateway's project queries.
+	// projects answers Bastion's project queries.
 	projects integrationProjects
 	// noProjectScope models a classic token without the read:project
 	// scope: GitHub refuses every GraphQL query that selects project
@@ -109,7 +109,7 @@ func startTypedGitHub(t *testing.T, pki *e2ePKI) (*integrationGitHub, string) {
 
 func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && r.URL.Path == "/rate_limit" && r.Header.Get("Authorization") == "Bearer "+githubToken {
-		// The gateway's token scope check at startup, unlock and reload
+		// Bastion's token scope check at startup, unlock and reload
 		// runs in the background and is not an agent operation's call:
 		// report a classic token with scopes repo and workflow, as GitHub
 		// sends X-OAuth-Scopes on every response to a classic token.
@@ -500,7 +500,7 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 		"labelPage":    page(1, "", map[string]any{"name": "bug", "color": "ff0000", "id": "L1"}),
 		"projectPage": page(2, "",
 			map[string]any{"id": "PI1", "project": map[string]any{"id": "P1", "title": "Roadmap", "number": 1, "owner": map[string]any{"__typename": "Organization", "login": "acme"}}, "status": nil},
-			// No grant covers acme/2: the gateway leaves it out.
+			// No grant covers acme/2: Bastion leaves it out.
 			map[string]any{"id": "PI2", "project": map[string]any{"id": "P2", "title": "Private plans", "number": 2, "owner": map[string]any{"__typename": "Organization", "login": "acme"}}, "status": nil}),
 		"milestone": map[string]any{"title": "v1", "number": 5, "dueOn": nil}, "commentPage": page(2, "second", comment("C1", "First")),
 		"additions": 31, "deletions": 4, "reviewDecision": "APPROVED",

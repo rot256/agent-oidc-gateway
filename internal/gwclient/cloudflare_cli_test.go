@@ -136,7 +136,7 @@ func TestNodeExtraCABundle(t *testing.T) {
 	}
 }
 
-// TestCloudflareGatewayFailure checks that a failure to use the gateway is a
+// TestCloudflareGatewayFailure checks that a failure to use Bastion is a
 // CloudflareGatewayError, so gw cf still runs cf, unless the caller's context
 // ended, which stops gw cf.
 func TestCloudflareGatewayFailure(t *testing.T) {

@@ -2,7 +2,7 @@
 // the core configuration and the backend configuration packages, and
 // CredentialSummary, the status-page credential row type that config and the
 // backends' credential summaries return, with SSHKeyFingerprint for its
-// fingerprint column. It imports no other gateway package.
+// fingerprint column. It imports no other Bastion package.
 package cfgval
 
 import (

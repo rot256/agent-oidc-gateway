@@ -487,8 +487,8 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			user     string
 			wantHint string
 		}{
-			{"box2+" + target.User, "missing ssh:box2:" + target.User + ":exec box2; gateway policy does not allow it: ask the human\n"},
-			{"box1+other", "missing ssh:box1:other:exec box1; gateway policy does not allow it: ask the human\n"},
+			{"box2+" + target.User, "missing ssh:box2:" + target.User + ":exec box2; Bastion policy does not allow it: ask the human\n"},
+			{"box1+other", "missing ssh:box1:other:exec box1; Bastion policy does not allow it: ask the human\n"},
 		} {
 			c, err := dialGateway(tc.user, nil, nil)
 			if err != nil {
@@ -668,7 +668,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	logs := logBuf.String()
 	for _, want := range []string{
 		`"msg":"ssh_certificate_issued"`,
-		`"msg":"ssh_bastion_channel"`,
+		`"msg":"ssh_box_channel"`,
 		`"box":"box1"`,
 		`"account":"` + target.User + `"`,
 		`"command_bytes":3`,

@@ -14,9 +14,9 @@ import (
 var (
 	errForwardUsage = errors.New("invalid forwarding selector")
 	ErrForwardGrant = errors.New("no matching forwarding grant")
-	// ErrCloudflareNotConfigured reports a Cloudflare selector on a gateway
+	// ErrCloudflareNotConfigured reports a Cloudflare selector on a Bastion
 	// without Cloudflare: no grant can serve it.
-	ErrCloudflareNotConfigured = errors.New("the gateway has no Cloudflare configured")
+	ErrCloudflareNotConfigured = errors.New("Bastion has no Cloudflare configured")
 )
 
 type forwardSelector struct {
@@ -54,23 +54,23 @@ func (f forwardSelector) baseURL(origin string, capabilities *CloudflareCapabili
 	return cloudflareBaseURL(origin, capabilities)
 }
 
-// cloudflareBaseURL is the gateway's forwarding URL for the Cloudflare API
-// base the gateway advertises.
+// cloudflareBaseURL is Bastion's forwarding URL for the Cloudflare API
+// base Bastion advertises.
 func cloudflareBaseURL(origin string, capabilities *CloudflareCapability) (string, error) {
 	u, err := url.Parse(capabilities.APIBaseURL)
 	if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return "", errors.New("gateway returned an invalid Cloudflare API URL")
+		return "", errors.New("Bastion returned an invalid Cloudflare API URL")
 	}
 	dest, err := secretpolicy.CanonicalHTTPSOrigin(u.Scheme + "://" + u.Host)
 	if err != nil || dest != capabilities.Destination {
-		return "", errors.New("gateway returned an invalid Cloudflare destination")
+		return "", errors.New("Bastion returned an invalid Cloudflare destination")
 	}
 	return origin + "/fwd/https/" + strings.TrimPrefix(dest, "https://") + strings.TrimRight(u.EscapedPath(), "/"), nil
 }
 
 // missingGrant returns the error for the selector's missing grant. needs
-// are the missing pairs the gateway named, with its policy advice; when it
-// named none, gw prints no command, since only the gateway knows the pair
+// are the missing pairs Bastion named, with its policy advice; when it
+// named none, gw prints no command, since only Bastion knows the pair
 // policy would let the agent add.
 func (f forwardSelector) missingGrant(needs []GrantNeed) error {
 	if len(needs) == 0 {

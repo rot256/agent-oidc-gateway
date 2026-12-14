@@ -30,7 +30,7 @@ func TestAgentConfigAccepted(t *testing.T) {
   https_origin: https://gateway.internal:8443
   ssh_host: gateway.internal
   ssh_port: 2200
-  known_hosts_path: /etc/gateway/known_hosts
+  known_hosts_path: /etc/bastion/known_hosts
 `, true))
 	if err != nil {
 		t.Fatalf("ParseStrict: %v", err)
@@ -39,7 +39,7 @@ func TestAgentConfigAccepted(t *testing.T) {
 		HTTPSOrigin:    "https://gateway.internal:8443",
 		SSHHost:        "gateway.internal",
 		SSHPort:        2200,
-		KnownHostsPath: "/etc/gateway/known_hosts",
+		KnownHostsPath: "/etc/bastion/known_hosts",
 	}
 	if cfg.Agent != want {
 		t.Fatalf("agent = %+v, want %+v", cfg.Agent, want)
@@ -123,9 +123,9 @@ func TestAgentConfigValidation(t *testing.T) {
 		{"ssh port leading zero", "agent:\n  ssh_host: gw.example\n  ssh_port: 022\n", true, "agent.ssh_port must be a decimal integer"},
 		{"ssh port string", "agent:\n  ssh_host: gw.example\n  ssh_port: \"2222\"\n", true, "agent.ssh_port must be a decimal integer"},
 		// paths
-		{"known hosts without ssh section", "agent:\n  known_hosts_path: /etc/gateway/known_hosts\n", false, "agent.known_hosts_path requires the ssh section"},
+		{"known hosts without ssh section", "agent:\n  known_hosts_path: /etc/bastion/known_hosts\n", false, "agent.known_hosts_path requires the ssh section"},
 		{"known hosts relative", "agent:\n  known_hosts_path: .gw/known_hosts\n", true, "agent.known_hosts_path must be a clean absolute path"},
-		{"known hosts unclean", "agent:\n  known_hosts_path: /etc/gateway/../known_hosts\n", true, "agent.known_hosts_path must be a clean absolute path"},
+		{"known hosts unclean", "agent:\n  known_hosts_path: /etc/bastion/../known_hosts\n", true, "agent.known_hosts_path must be a clean absolute path"},
 		{"known hosts root", "agent:\n  known_hosts_path: /\n", true, "agent.known_hosts_path must be a clean absolute path"},
 		{"known hosts ssh token", "agent:\n  known_hosts_path: /home/%u/known_hosts\n", true, "agent.known_hosts_path may only contain"},
 		{"known hosts tilde", "agent:\n  known_hosts_path: ~/known_hosts\n", true, "agent.known_hosts_path may only contain"},

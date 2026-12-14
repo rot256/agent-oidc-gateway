@@ -14,7 +14,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 )
 
-// dupFD returns a raw descriptor the gateway takes ownership of, as it does
+// dupFD returns a raw descriptor Bastion takes ownership of, as it does
 // for one inherited from its parent process.
 func dupFD(t *testing.T, f *os.File) int {
 	t.Helper()
@@ -35,8 +35,8 @@ func listenerFD(t *testing.T, ln net.Listener) int {
 	return dupFD(t, f)
 }
 
-// An inherited listener keeps its port reserved for the gateway: nothing else
-// can bind the configured address, and the gateway serves on the very socket
+// An inherited listener keeps its port reserved for Bastion: nothing else
+// can bind the configured address, and Bastion serves on the very socket
 // it was handed.
 func TestInheritedListenerHoldsConfiguredAddress(t *testing.T) {
 	held, err := net.Listen("tcp", "127.0.0.1:0")
@@ -57,7 +57,7 @@ func TestInheritedListenerHoldsConfiguredAddress(t *testing.T) {
 
 	if squat, err := net.Listen("tcp", addr); err == nil {
 		_ = squat.Close()
-		t.Fatalf("another listener bound %s while the gateway's socket was held", addr)
+		t.Fatalf("another listener bound %s while Bastion's socket was held", addr)
 	}
 
 	ln, err := bindTCP("status_page", inherited.status, addr)
@@ -229,7 +229,7 @@ func TestInheritedListenerRejectsStdioFD(t *testing.T) {
 	}
 }
 
-// startInheritedTestGateway starts the unlocked fixture gateway with the
+// startInheritedTestGateway starts the unlocked fixture Bastion with the
 // given inherited listeners.
 func startInheritedTestGateway(t *testing.T, inherited inheritedListeners) (*runningGateway, error) {
 	t.Helper()
@@ -269,7 +269,7 @@ func TestInheritedAddrMismatchReachesOperator(t *testing.T) {
 	if !errors.As(err, &mismatch) {
 		t.Fatalf("startGateway error = %v, want *InheritedAddrError", err)
 	}
-	if got := cfgval.Diagnostic(err, "gateway startup failed").Error(); got != mismatch.Error() {
+	if got := cfgval.Diagnostic(err, "Bastion startup failed").Error(); got != mismatch.Error() {
 		t.Fatalf("operator diagnostic = %q, want %q", got, mismatch.Error())
 	}
 }
@@ -291,7 +291,7 @@ func TestInheritedSSHListenerWithoutSSHAddr(t *testing.T) {
 	if !errors.Is(err, ErrUnusedListenerFD) {
 		t.Fatalf("startGateway error = %v, want ErrUnusedListenerFD", err)
 	}
-	if got := cfgval.Diagnostic(err, "gateway startup failed").Error(); got != err.Error() {
+	if got := cfgval.Diagnostic(err, "Bastion startup failed").Error(); got != err.Error() {
 		t.Fatalf("operator diagnostic = %q, want %q", got, err.Error())
 	}
 }

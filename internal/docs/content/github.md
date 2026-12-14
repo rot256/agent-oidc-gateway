@@ -1,7 +1,7 @@
 # GitHub operations
 
 Use `gw gh` to run pull request, issue, repository, and workflow commands
-through the gateway without exposing a GitHub token in the workspace:
+through Bastion without exposing a GitHub token in the workspace:
 
 ```sh
 gw add github:pull-requests:read=OWNER/REPO github:actions:read=OWNER/REPO
@@ -28,7 +28,7 @@ GitHub permissions mirror GitHub's repository permission categories:
 | `github:contents:read` | `OWNER/REPO` | Git fetch/clone (`git-upload-pack`) and `repo view` |
 | `github:contents:write` | `OWNER/REPO[@<branch-pattern>][ delete]` or `OWNER/REPO@tag:<tag-pattern>[ delete][ update]` | Git push (`git-receive-pack`) for matching refs, plus PR merge into a matching base branch. Bare `OWNER/REPO` means any branch (`@*`), never tags. Also allows modifying `.github/workflows/` files over SSH Git (as on GitHub with an SSH key; there is no separate workflows permission—use GitHub push rulesets to protect paths). |
 | `github:pull-requests:read` | `OWNER/REPO` | `pr list`, `pr view`, `pr checks`, `pr diff` |
-| `github:pull-requests:write` | `OWNER/REPO` | `pr create`, `pr edit`, `pr ready`, `pr close`, `pr reopen`, `pr comment`, `pr review` (including approvals as the gateway's GitHub account), and the PR side of `pr merge` |
+| `github:pull-requests:write` | `OWNER/REPO` | `pr create`, `pr edit`, `pr ready`, `pr close`, `pr reopen`, `pr comment`, `pr review` (including approvals as Bastion's GitHub account), and the PR side of `pr merge` |
 | `github:issues:read` | `OWNER/REPO` | `issue list`, `issue view` |
 | `github:issues:write` | `OWNER/REPO` | `issue create`, `issue comment`, `issue close`, `issue reopen` |
 | `github:actions:read` | `OWNER/REPO` | `run list`, `run view`, `run watch`, `ci-log` |
@@ -60,21 +60,21 @@ is not implicitly added); when `allowed_bases` is unset, any valid base branch
 is allowed. Merging also requires `github:contents:write` covering that base
 branch.
 
-Before reading `stdin` or `--body-file`, validating gateway-only constraints, or
-opening a gateway session, `gw gh` parses `argv` with `pflag` using `gh 2.107.0`'s
+Before reading `stdin` or `--body-file`, validating Bastion-only constraints, or
+opening a Bastion session, `gw gh` parses `argv` with `pflag` using `gh 2.107.0`'s
 flag definitions and decides from `argv`, environment (`GH_HOST`, `GH_REPO`,
 `NO_COLOR`, `GH_PROMPT_DISABLED`), terminal state, and git remotes whether the
-gateway can handle the invocation identically to `gh`.
+Bastion can handle the invocation identically to `gh`.
 
 `gw gh` supports `github.com` only (normalizing hostnames the same way as
 `gh 2.107.0`: case-insensitive, stripping a leading `www.`, and mapping SSH
 remotes on `ssh.github.com` to `github.com`):
 
 - Setting `GH_HOST` to any other host fails with exit status `3` across every
-  `gw gh` subcommand (including subcommands not routed through the gateway and
-  invocations with unparsed flags), unless a parsed gateway-routed command below
+  `gw gh` subcommand (including subcommands not routed through Bastion and
+  invocations with unparsed flags), unless a parsed Bastion-routed command below
   explicitly overrides the host with a `github.com` selector or item URL.
-- On the gateway-routed commands below, any non-`github.com` target via
+- On Bastion-routed commands below, any non-`github.com` target via
   `-R HOST/OWNER/REPO`, `GH_REPO=HOST/OWNER/REPO`, a positional repository or
   `http(s)` item URL, or a git repository whose only remotes use
   non-`github.com` hosts also fails with exit status `3` and tells you to run
@@ -87,17 +87,17 @@ remotes on `ssh.github.com` to `github.com`):
   a flag selects `github.com`.
 
 Whenever an invocation targeting `github.com` uses a command, flag, value,
-interactive prompt, or terminal rendering mode outside the gateway subset below
+interactive prompt, or terminal rendering mode outside Bastion subset below
 (including any flag or argument syntax that `pflag` or `gh` rejects), `gw gh`
 executes native `gh` unchanged with `gw`'s bootstrap environment variables
 removed.
 
-## Gateway-routed `gw gh` commands
+## Bastion-routed `gw gh` commands
 
 - `gw gh pr create` (alias `new`): `--title`, `--body` or `--body-file`, optional `--draft`, same-owner `--head`, `--base`, `--project <title>` (`github:pull-requests:write`, and `github:projects:write` on each project)
 - `gw gh pr list` (alias `ls`): optional `--state` (`open`, `closed`, `merged`, `all`), `--head`, `--base`, `--author`, `--assignee`, `--label`, `--draft`, `--search` (plain keywords), `--limit` (1–100), `--json` (`github:pull-requests:read`)
 - `gw gh pr view <number>`: non-TTY text output (optional `--comments`), or `--json` when color output is disabled (`github:pull-requests:read`)
-- `gw gh pr checks <number>`: exits `0` when checks pass or skip, `8` when any check is pending without failures, and `1` when any check fails or no checks are reported (`github:pull-requests:read`); when the gateway's GitHub token cannot read checks (it needs Checks and Commit statuses read access) it fails with `checks_forbidden`, as do plain `pr view`, `pr view -c`, and `pr view`/`pr list` with `--json statusCheckRollup` (use `--json` without `statusCheckRollup` to read PR metadata)
+- `gw gh pr checks <number>`: exits `0` when checks pass or skip, `8` when any check is pending without failures, and `1` when any check fails or no checks are reported (`github:pull-requests:read`); when Bastion's GitHub token cannot read checks (it needs Checks and Commit statuses read access) it fails with `checks_forbidden`, as do plain `pr view`, `pr view -c`, and `pr view`/`pr list` with `--json statusCheckRollup` (use `--json` without `statusCheckRollup` to read PR metadata)
 - `gw gh pr diff <number>`: optional `--name-only`, `--color` (`always`, `never`, `auto`), `--allow-escape-sequences` (`github:pull-requests:read`). Piped uncolored output that carries terminal escape sequences is refused unless `--allow-escape-sequences` is passed, as with `gh`
 - `gw gh pr edit <number>`: `--title` and/or `--body` or `--body-file`, and/or `--add-project <title>`, `--remove-project <title>` (`github:pull-requests:write`, and `github:projects:write` on each project)
 - `gw gh pr ready <number>`: optional `--undo` (`github:pull-requests:write`)
@@ -139,7 +139,7 @@ owner of `@me` (or none on `project list`), interactive prompts, limits above
 not routed. `--project`, `--add-project` and `--remove-project` match titles
 (case-insensitively) among the open projects linked to the repository or owned
 by its organization; `gh` also searches the viewer's own projects, which the
-gateway does not (the viewer is the gateway's account).
+Bastion does not (the viewer is Bastion's account).
 
 On `gw gh pr merge`, passing `--match-head-commit <40-char-sha>` binds the
 merge to the exact commit SHA you reviewed (without enqueuing or enabling
@@ -163,15 +163,15 @@ Invocations delegated unchanged to native `gh`:
 - Malformed or non-exact `github.com` repository selectors outside `gh 2.107.0`'s accepted syntax (such as uppercase URL schemes, trailing slashes on `[HOST/]OWNER/REPO`, unstripped `.git` suffixes, or extra path segments)
 - Selector forms requiring viewer or branch discovery (URLs, branch names on `pr`, bare `<repo>` without `OWNER/` on `repo view`, or 0-arg current-branch PR commands) and cross-owner `--head <owner>:<branch>` on `pr create`
 - Output- and diagnostic-affecting environment variables in the active output mode: `GH_FORCE_TTY`, `CLICOLOR_FORCE`, `GH_DEBUG`, and `DEBUG` always delegate to native `gh` (even when stdout is piped); TTY-only paging, color, styling, and prompter variables (`PAGER`, `GH_PAGER`, `NO_COLOR`, `CLICOLOR`, `COLORTERM`, `COLORFGBG`, `GLAMOUR_STYLE`, `GH_SPINNER_DISABLED`, `GH_ACCESSIBLE_COLORS`, `GH_COLOR_LABELS`, `GH_ACCESSIBLE_PROMPTS`, `ACCESSIBLE_PROMPTS`, `GH_ACCESSIBLE_PROMPTER`, `GH_EXPERIMENTAL_PROMPTER`, and `TERM=dumb` or 24-bit/truecolor `TERM`) delegate to native `gh` only when stdout is a terminal and are ignored when stdout is piped; and interactive TTY invocations (when stdin and stdout are terminals, including when `GH_PROMPT_DISABLED` suppresses the prompt) that omit required non-interactive arguments or flags (`run view`, `run rerun`, `run watch`, `pr create`, `pr edit`, `pr comment`, `pr merge`, `issue create`, `issue comment`) delegate to native `gh`
-- Terminal rendering modes that use `gh`'s Markdown or colorized JSON formatters: TTY `pr view`, `issue view`, and `repo view` without `--json`, and `--json` when terminal color is enabled (piped `--json` without override variables uses the gateway)
-- List, branch, and workflow filters outside the gateway's validation rules (`--limit > 100`, invalid git branch names such as `foo..bar`, non-positive numeric milestones such as `-m 0`, GitHub search qualifiers/Boolean operators/parentheses/quotes, `@me` filters, and non-branch filter strings over 256 bytes), and valid `gh` `--json` fields not served by the gateway (such as `projectCards` or `usesCustomOpenGraphImage`)
+- Terminal rendering modes that use `gh`'s Markdown or colorized JSON formatters: TTY `pr view`, `issue view`, and `repo view` without `--json`, and `--json` when terminal color is enabled (piped `--json` without override variables uses Bastion)
+- List, branch, and workflow filters outside Bastion's validation rules (`--limit > 100`, invalid git branch names such as `foo..bar`, non-positive numeric milestones such as `-m 0`, GitHub search qualifiers/Boolean operators/parentheses/quotes, `@me` filters, and non-branch filter strings over 256 bytes), and valid `gh` `--json` fields not served by Bastion (such as `projectCards` or `usesCustomOpenGraphImage`)
 - Browser and formatting flags (`--web`, `--jq`, `--template`), `pr list`/`issue list --app`, `pr checks --watch`/`--fail-fast`/`--interval`/`--required`, `pr diff --patch`, `run rerun --job`/`--debug`, and other flags not listed above
 
 `gh` 2.107.0 checks most flag combinations only after it has required its
 own login, so native `gh` without one answers them with "gh auth login"
 (exit status 4) instead of the usage error. On the commands listed above,
 `gw gh` refuses these combinations itself, before handing anything to native
-`gh` or contacting the gateway, whatever the selector form: it prints `gh`'s
+`gh` or contacting Bastion, whatever the selector form: it prints `gh`'s
 message (without the usage or help text `gh` adds after it) and exits with
 status 1. They include an empty `--body` or `--body-file` on a comment or
 request-changes `pr review`, more than one review type or merge method,
@@ -183,7 +183,7 @@ below 1, an unknown `--json` field (with `gh`'s list of fields), and, when
 edit. Errors `gh` reports while parsing flags or arguments come before its
 login check and still come from native `gh`.
 
-Allowlisted `--json` fields on gateway routes:
+Allowlisted `--json` fields on Bastion routes:
 
 - `issue view --json` and `issue list --json`: `assignees`, `author`, `body`, `closed`, `closedAt`, `comments`, `createdAt`, `id`, `labels`, `milestone`, `number`, `projectItems`, `reactionGroups`, `state`, `title`, `updatedAt`, `url`
 - `pr view --json`: all `issue view --json` fields plus `additions`, `autoMergeRequest`, `baseRefName`, `changedFiles`, `deletions`, `headRefName`, `headRefOid`, `headRepository`, `headRepositoryOwner`, `isCrossRepository`, `isDraft`, `maintainerCanModify`, `mergeCommit`, `mergeStateStatus`, `mergeable`, `mergedAt`, `mergedBy`, `potentialMergeCommit`, `reviewDecision`, `reviewRequests`, `reviews`, `statusCheckRollup`
@@ -196,7 +196,7 @@ Allowlisted `--json` fields on gateway routes:
 
 Direct API clients call `POST /gw/v1/github/<operation>` with the workspace
 client certificate. Every request includes `repo` as `owner/name` with the exact
-GitHub spelling. The gateway uses its configured GitHub credentials and never
+GitHub spelling. Bastion uses its configured GitHub credentials and never
 exposes a general GitHub API or accepts a GitHub token from the workspace.
 
 | Route suffix | Additional request fields | Grant |

@@ -23,18 +23,18 @@ func printSSHUsage(w io.Writer) {
 	fmt.Fprintln(w, "       gw ssh [-o SendEnv=GIT_PROTOCOL] git@<host> <git-command>")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Run remote commands on <box>+<account>@<host>, git@<host>, or sign@<host>")
-	fmt.Fprintln(w, "through the gateway. Example: gw ssh box+ops@gw.example.com uptime")
+	fmt.Fprintln(w, "through Bastion. Example: gw ssh box+ops@gw.example.com uptime")
 	fmt.Fprintln(w, "Copy files with rsync -e 'gw ssh' or tar over gw ssh; scp and sftp do not work.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "In ssh:// URIs, OpenSSH decodes literal '+' as a space; encode '+' as %2B")
 	fmt.Fprintln(w, "(ssh://box%2Bops@gw.example.com:2222) or use <box>+<account>@<host>.")
-	fmt.Fprintln(w, "Gateway -p accepts numeric ports 1-65535. Foreign destinations, indirect")
+	fmt.Fprintln(w, "Bastion -p accepts numeric ports 1-65535. Foreign destinations, indirect")
 	fmt.Fprintln(w, "SSH config aliases, and -V, -Q, and -G queries run native ssh unchanged")
-	fmt.Fprintln(w, "(indirect aliases to the gateway fail authentication without a gateway cert).")
+	fmt.Fprintln(w, "(indirect aliases to Bastion fail authentication without a Bastion cert).")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Environment:")
-	fmt.Fprintln(w, "  GW_SSH_HOST          Gateway SSH host when distinct from GW_ORIGIN host")
-	fmt.Fprintln(w, "  GW_KNOWN_HOSTS_FILE  Absolute path to pinned gateway known_hosts file")
+	fmt.Fprintln(w, "  GW_SSH_HOST          Bastion SSH host when distinct from GW_ORIGIN host")
+	fmt.Fprintln(w, "  GW_KNOWN_HOSTS_FILE  Absolute path to pinned Bastion known_hosts file")
 }
 
 func runSSH(ctx context.Context, args []string, opts cliOptions) int {

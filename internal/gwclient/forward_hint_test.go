@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// A Cloudflare selector on a gateway without Cloudflare says so: no grant
+// A Cloudflare selector on a Bastion instance without Cloudflare says so: no grant
 // would help, so gw prints no command.
 func TestCloudflareNotConfiguredNamesNoCommand(t *testing.T) {
 	sel, err := parseForwardSelector("cloudflare", "dns@example.com")
@@ -13,7 +13,7 @@ func TestCloudflareNotConfiguredNamesNoCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = sel.baseURL("https://gw.example", nil)
-	if got := FormatClientError(err); got != "the gateway has no Cloudflare configured" {
+	if got := FormatClientError(err); got != "Bastion has no Cloudflare configured" {
 		t.Fatalf("FormatClientError = %q, want that Cloudflare is not configured", got)
 	}
 }

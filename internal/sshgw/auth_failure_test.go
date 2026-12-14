@@ -34,11 +34,11 @@ func TestSSHAuthorizationRefusalsAreTyped(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"standing limit", credservice.ErrStandingLimit, "gateway: standing access limit reached"},
-		{"max sessions", credservice.ErrActiveIdentityLimit, "gateway: this client has too many active identities"},
-		{"config changed", credservice.ErrConfigChanged, "gateway: configuration changed; retry"},
-		{"interrupted", context.DeadlineExceeded, "gateway: access check interrupted; retry"},
-		{"missing grant", &credservice.MissingGrantError{}, "gateway: access denied: missing "},
+		{"standing limit", credservice.ErrStandingLimit, "Bastion: standing access limit reached"},
+		{"max sessions", credservice.ErrActiveIdentityLimit, "Bastion: this client has too many active identities"},
+		{"config changed", credservice.ErrConfigChanged, "Bastion: configuration changed; retry"},
+		{"interrupted", context.DeadlineExceeded, "Bastion: access check interrupted; retry"},
+		{"missing grant", &credservice.MissingGrantError{}, "Bastion: access denied: missing "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var refuse atomic.Pointer[error]

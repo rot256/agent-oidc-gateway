@@ -44,10 +44,10 @@ const (
 	TargetProject        = grantval.TargetProject
 )
 
-// ErrUnknownPermission reports a permission name the gateway does not know.
+// ErrUnknownPermission reports a permission name Bastion does not know.
 var ErrUnknownPermission = errors.New("unknown permission")
 
-// Forbidden OIDC/identity scopes that the gateway must never accept or forward (§5.2).
+// Forbidden OIDC/identity scopes that Bastion must never accept or forward (§5.2).
 var forbiddenPermissions = map[string]struct{}{
 	"openid":         {},
 	"profile":        {},
@@ -56,7 +56,7 @@ var forbiddenPermissions = map[string]struct{}{
 	"offline_access": {},
 }
 
-// ValidateScope validates a gateway permission name.
+// ValidateScope validates a Bastion permission name.
 func ValidateScope(scope string, cat *Catalog) error {
 	if scope == "" || len(scope) > grantval.MaxPermissionLength || grantval.ContainsDisallowedRune(scope) {
 		return fmt.Errorf("invalid scope %q", scope)

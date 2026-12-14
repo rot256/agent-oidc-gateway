@@ -38,13 +38,13 @@ var (
 	// errAWSNoGrant is a missing AWS grant with no target selected, when
 	// the templates policy allows are unknown: there is no one pair to name.
 	errAWSNoGrant = safeSentinel(ErrAWSGrant, "; add aws:assume for a template gw caps --full lists")
-	// ErrAWSSourceIP reports that the gateway does not allow AWS credentials
+	// ErrAWSSourceIP reports that Bastion does not allow AWS credentials
 	// for the reported public source IP.
-	ErrAWSSourceIP = errors.New("the gateway does not allow AWS credentials for this public source IP; ask the gateway owner")
+	ErrAWSSourceIP = errors.New("Bastion does not allow AWS credentials for this public source IP; ask Bastion owner")
 	// ErrAWSSourceIPLookup reports that the public source IP that standing
 	// AWS access needs could not be found.
 	ErrAWSSourceIPLookup = errors.New("could not find your public IP for AWS credentials; set GW_AWS_SOURCE_IP")
-	// errAWSSourceIPRequired is the gateway asking for the public source IP
+	// errAWSSourceIPRequired is Bastion asking for the public source IP
 	// that standing AWS access binds credentials to.
 	errAWSSourceIPRequired = errors.New("AWS source IP required")
 )
@@ -64,7 +64,7 @@ func awsSourceIPFile(target string) string {
 // listing: the templates policy allows the agent, the resource-restricted
 // targets it allows on templates it refuses without a restriction (named
 // as standing access where a standing rule covers them), to ask the human
-// when it allows neither, or that the gateway has no AWS templates.
+// when it allows neither, or that Bastion has no AWS templates.
 func awsNoGrant(templates []AWSTemplateCapability, standing []RuleSummary) error {
 	var allowed, restricted []string
 	for _, t := range templates {
@@ -82,11 +82,11 @@ func awsNoGrant(templates []AWSTemplateCapability, standing []RuleSummary) error
 	}
 	switch {
 	case len(templates) == 0:
-		return safeSentinel(ErrAWSGrant, "; the gateway has no AWS templates configured")
+		return safeSentinel(ErrAWSGrant, "; Bastion has no AWS templates configured")
 	case len(allowed) == 0 && len(restricted) == 0:
-		return safeSentinel(ErrAWSGrant, "; gateway policy does not allow an AWS grant: ask the human")
+		return safeSentinel(ErrAWSGrant, "; Bastion policy does not allow an AWS grant: ask the human")
 	case len(allowed) == 0:
-		return safeSentinel(ErrAWSGrant, "; gateway policy allows aws:assume only with a resource restriction: "+strings.Join(restricted, ", "))
+		return safeSentinel(ErrAWSGrant, "; Bastion policy allows aws:assume only with a resource restriction: "+strings.Join(restricted, ", "))
 	}
 	msg := "; add aws:assume for one of the templates " + EscapeDisplayName(strings.Join(allowed, ", ")) + " (gw caps --full shows their terms)"
 	if len(restricted) > 0 {
@@ -96,7 +96,7 @@ func awsNoGrant(templates []AWSTemplateCapability, standing []RuleSummary) error
 }
 
 // AWSSelection identifies one exact grant selector, including its source IP.
-// A zero selection asks the gateway to combine the live grants.
+// A zero selection asks Bastion to combine the live grants.
 type AWSSelection struct {
 	Target   string `json:"target,omitempty"`
 	SourceIP string `json:"source_ip,omitempty"`
@@ -160,7 +160,7 @@ func matchAWSSelection(requested AWSSelection, grants []RequestPairResult, templ
 		}
 		sel, err := ParseAWSSelection(grant.Target, grant.SourceIP)
 		if err != nil {
-			return AWSSelection{}, errors.New("invalid AWS grant in gateway response")
+			return AWSSelection{}, errors.New("invalid AWS grant in Bastion response")
 		}
 		if requested.Target != sel.Target ||
 			requested.SourceIP != "" && requested.SourceIP != sel.SourceIP {
@@ -199,7 +199,7 @@ func matchAWSSelection(requested AWSSelection, grants []RequestPairResult, templ
 }
 
 // AWSCredentialProcess is the versioned AWS credential_process protocol, not the
-// gateway wire response. Expiration is the gateway's actual effective deadline.
+// Bastion wire response. Expiration is Bastion's actual effective deadline.
 type AWSCredentialProcess struct {
 	Version         int           `json:"Version"`
 	AccessKeyID     string        `json:"AccessKeyId"`
@@ -256,13 +256,13 @@ func (s *GatewaySession) fetchAWSCredentials(ctx context.Context, sel AWSSelecti
 		return AWSCredentialProcess{}, safeError("could not fetch AWS credentials")
 	}
 	if creds.AccessKeyID == "" || creds.SecretAccessKey.IsEmpty() || creds.Token.IsEmpty() || !s.now().Before(creds.Expiration) {
-		return AWSCredentialProcess{}, safeError("gateway returned missing or expired AWS credentials")
+		return AWSCredentialProcess{}, safeError("Bastion returned missing or expired AWS credentials")
 	}
 	out := AWSCredentialProcess{Version: 1, AccessKeyID: creds.AccessKeyID, SecretAccessKey: creds.SecretAccessKey, SessionToken: creds.Token, Expiration: creds.Expiration.UTC()}
 	if creds.ReportedSourceIP != "" {
 		addr, err := aws.ParseAgentSourceIP(creds.ReportedSourceIP)
 		if err != nil {
-			return AWSCredentialProcess{}, safeError("gateway returned an invalid AWS source IP")
+			return AWSCredentialProcess{}, safeError("Bastion returned an invalid AWS source IP")
 		}
 		out.reportedSourceIP = addr.String()
 	}
@@ -447,7 +447,7 @@ type publicIPv4Options struct {
 }
 
 // PublicIPv4 looks up the caller's public IPv4 egress address without using
-// gateway state, honoring HTTPS_PROXY, NO_PROXY, and GW_PROXY_CA_FILE.
+// Bastion state, honoring HTTPS_PROXY, NO_PROXY, and GW_PROXY_CA_FILE.
 // When routed through a proxy, the proxy's connection to checkip determines
 // the reported address.
 func PublicIPv4(ctx context.Context, getenv GetenvFunc) (string, error) {

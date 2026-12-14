@@ -7,25 +7,25 @@ Hetzner project bearers to programs without writing tokens to disk:
 gw add token:use=example@https://api.example.com
 gw wait
 EXAMPLE_TOKEN=gwref:token/example@https://api.example.com \
-  GW_CA_FILE=/etc/gateway/ca.crt \
+  GW_CA_FILE=/etc/bastion/ca.crt \
   gw run my-client
 
 gw add cloudflare:dns-edit=zone.example
 gw wait
 CF_API_TOKEN=gwref:cloudflare/dns-edit@zone.example \
-  GW_CA_FILE=/etc/gateway/ca.crt \
+  GW_CA_FILE=/etc/bastion/ca.crt \
   gw run my-cf-tool
 
 gw add hcloud:read=staging
 gw wait
-GW_HCLOUD_PROJECT=staging GW_CA_FILE=/etc/gateway/ca.crt gw run terraform plan
+GW_HCLOUD_PROJECT=staging GW_CA_FILE=/etc/bastion/ca.crt gw run terraform plan
 ```
 
 For each `gwref:token/...` or `gwref:cloudflare/...` environment variable
 `<NAME>`, `gw run` supplies the bearer in `<NAME>`, the forwarding base URL in
 `<NAME>_GW_URL`, and (when `GW_CA_FILE` names a PEM file rather than `system`)
 the generated CA bundle path in `<NAME>_GW_CA_FILE`. `gw` does not cache
-bearers on disk; it asks the gateway to reuse the caller's live bearer for that
+bearers on disk; it asks Bastion to reuse the caller's live bearer for that
 audience and peer IP and mints one only if none is live. See [Run
 programs](/gw/v1/docs/run) and [Hetzner tools](/gw/v1/docs/hcloud) for complete
 `gw run` details.
@@ -56,10 +56,10 @@ from the issuing identity and egress IP (`expires_at` is returned; add
 `include=value` to also receive `token`, or 404 on mismatch or expiry).
 
 Use the same egress and IP address family for issuance and proxy requests. The
-gateway binds each bearer to the TLS connection peer IP (ignoring forwarded-IP
+Bastion binds each bearer to the TLS connection peer IP (ignoring forwarded-IP
 headers); changing egress or switching between IPv4 and IPv6 returns HTTP 401,
 and clients sharing a NAT or CONNECT proxy share that IP binding. Configure the
-consuming HTTP client to trust the gateway service TLS CA:
+consuming HTTP client to trust Bastion service TLS CA:
 
 - Forwarding requests go to `/fwd/https/<upstream-host[:port]>/<upstream-path>` with the bearer in the secret's configured injection header. Uploads and responses stream concurrently on HTTP/1.x and HTTP/2. If the response finishes first, the unfinished upload stops. On HTTP/1.x, a response sent before the upload ends closes the connection after the response. With `Expect: 100-continue` on HTTP/1.x, Go cannot send early final headers while reading the upload, so the proxy stops the upload before sending the response. If the origin sends early headers but still needs the rest of the upload, omit `Expect` or use HTTP/2. Cloudflare requests use the advertised Cloudflare API base URL with `Authorization: Bearer <token>`.
 - Hetzner Cloud requests go to `/hcloud/<project>/v1` and Hetzner Storage Boxes requests go to `/hetzner/<project>/v1` with `Authorization: Bearer <token>`.

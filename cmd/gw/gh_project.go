@@ -29,20 +29,20 @@ import (
 )
 
 // gw gh project reimplements the GitHub Projects (v2) commands of gh
-// 2.107.0 (cli/cli pkg/cmd/project) on the gateway's project operations.
+// 2.107.0 (cli/cli pkg/cmd/project) on Bastion's project operations.
 // Flags are parsed with gh's pflag definitions; output is gh's, byte for
 // byte, for the table, Markdown (project view), --format json (colored on a
 // color terminal), --jq and --template modes, and for gh's refusals.
 //
 // Not routed (native gh, which without gh credentials of its own refuses):
 // create, delete, copy, link, unlink, mark-template, field-create and
-// field-delete; --web; an owner of "@me" or none (the gateway's own account,
+// field-delete; --web; an owner of "@me" or none (Bastion's own account,
 // which grants do not name); interactive prompts; item-list --query (GitHub
 // filters on item content the agent may not be allowed to read); limits
 // above 1000; and environment overrides of gh's terminal output
 // (hasGHTerminalOverrideEnv), as for every gw gh command.
 
-// ghProjectRouted maps each gateway-routed project subcommand, aliases
+// ghProjectRouted maps each Bastion-routed project subcommand, aliases
 // included, to its canonical name.
 var ghProjectRouted = map[string]string{
 	"list": "list", "ls": "list",
@@ -459,7 +459,7 @@ func (p *ghProjectRun) target() (string, int, int, bool) {
 }
 
 // limit is gh's limit: 0 means the default. A negative limit (GitHub
-// refuses it) or one above the gateway's maximum is native gh's.
+// refuses it) or one above Bastion's maximum is native gh's.
 func (p *ghProjectRun) limit() (int, bool) {
 	switch n := p.pf.limit; {
 	case n == 0:
@@ -486,7 +486,7 @@ func (p *ghProjectRun) call(ctx context.Context, op string, in, out any) int {
 	return reportGHError(p.opts.stderr, err)
 }
 
-// notFoundMessage is gh 2.107.0's message for what the gateway reports
+// notFoundMessage is gh 2.107.0's message for what Bastion reports
 // GitHub does not resolve, with the values the agent supplied. GraphQL
 // errors print as cli/cli api.GraphQLError does ("GraphQL: " message
 // " (" path ")"), with GitHub's own message and the field gh queried.
@@ -864,7 +864,7 @@ func exportGHProjectItems(pr githubapi.Project) map[string]any {
 
 func (p *ghProjectRun) list(ctx context.Context) int {
 	if p.pf.owner == "" {
-		// gh lists "@me": the gateway account's own projects.
+		// gh lists "@me": Bastion account's own projects.
 		return ghFallbackNative
 	}
 	login, code, ok := p.owner()
@@ -1463,7 +1463,7 @@ func (p *ghProjectRun) itemEdit(ctx context.Context) int {
 	return exitGHError
 }
 
-// ghProjectHelp is the usage, summary and flags of each gateway-routed
+// ghProjectHelp is the usage, summary and flags of each Bastion-routed
 // project subcommand.
 var ghProjectHelp = map[string]struct {
 	summary, usage string

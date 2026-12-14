@@ -451,7 +451,7 @@ func buildCATemplate(cn string, serial *big.Int, ski []byte, now time.Time, vali
 func GenerateCA(cn string, now time.Time, validity time.Duration) (*CA, error) {
 	cn = strings.TrimSpace(cn)
 	if cn == "" {
-		cn = "agent-oidc-gateway client CA"
+		cn = "Bastion client CA"
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -779,7 +779,7 @@ func ComputeLeafValidity(now time.Time, enrolledAtUnixNano int64, certLifetime, 
 	return notBefore, notAfter, enrollmentExpiresAt, nil
 }
 
-// LeafParams specifies the gateway-constructed fields for issuing or renewing
+// LeafParams specifies Bastion-constructed fields for issuing or renewing
 // a client leaf certificate.
 type LeafParams struct {
 	Name      string
@@ -979,7 +979,7 @@ func VerifyLeafIdentity(leaf, issuer *x509.Certificate, claims IdentityClaims, n
 }
 
 // VerifyEnrolledLeaf performs full client-side verification of an enrolled or
-// renewed leaf and client CA returned by the gateway over pinned TLS before
+// renewed leaf and client CA returned by Bastion over pinned TLS before
 // publishing local state.
 func VerifyEnrolledLeaf(
 	leafPEM, issuerPEM []byte,

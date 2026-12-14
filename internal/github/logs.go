@@ -192,7 +192,7 @@ func (s *Service) failedJobs(ctx context.Context, auth *credservice.Authorizatio
 }
 
 // boundedZipDirectory checks the actual central-directory records before
-// archive/zip allocates its index. The gateway's byte and entry limits fit
+// archive/zip allocates its index. Bastion's byte and entry limits fit
 // single-disk ZIP, so ZIP64 and split archives are refused.
 func boundedZipDirectory(raw []byte) error {
 	const endSize = 22
@@ -617,9 +617,9 @@ func planLogSegments(zr *zip.Reader, jobs []api.CIJob, failedOnly bool) ([]logSe
 // jobLogStop reports how a failed job log download ends the output, as gh's
 // apiLogFetcher does: a 404, from GitHub's API or from the log storage it
 // redirects to, is "log not found"; any other failure to get the log from
-// GitHub is the gateway error for it. Failures that are not GitHub's (the
+// GitHub is Bastion error for it. Failures that are not GitHub's (the
 // grant ended, the operation was cancelled or ran out of time, the log
-// exceeds the gateway's size limit) fail the request with nothing printed.
+// exceeds Bastion's size limit) fail the request with nothing printed.
 func jobLogStop(jobID int64, err error) (*api.CILogStop, bool) {
 	var apiErr *APIError
 	switch {

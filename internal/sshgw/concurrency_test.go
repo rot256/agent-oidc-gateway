@@ -29,7 +29,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 )
 
-// The tests in this file drive the gateway against an in-process
+// The tests in this file drive Bastion against an in-process
 // golang.org/x/crypto/ssh target so they run without a real sshd. They
 // exercise revocation, client disconnects, and server shutdown while many
 // channels are opened, used, and closed concurrently.
@@ -296,7 +296,7 @@ type concEnv struct {
 }
 
 // gateOnlyService hides the credential service's revocation notifications
-// from the gateway: SessionLive returns a done channel that never fires and
+// from Bastion: SessionLive returns a done channel that never fires and
 // AuthorizeSession results carry no Done channel. The per-connection
 // watchers then never close a connection on revoke, so only the synchronous
 // re-checks on each new channel and request can refuse access.
@@ -327,14 +327,14 @@ type concSession struct {
 }
 
 // newConcEnv builds a credential service with an auto-approved ssh and
-// commit-signing grant to the in-process target and a gateway server
+// commit-signing grant to the in-process target and a Bastion server
 // listening on 127.0.0.1:0. The server does not serve until serve is called.
 func newConcEnv(t *testing.T) *concEnv {
 	t.Helper()
 	return newConcEnvWith(t, nil)
 }
 
-// newConcEnvWith is newConcEnv with the gateway using wrap(svc) as its
+// newConcEnvWith is newConcEnv with Bastion using wrap(svc) as its
 // credential service, or svc itself if wrap is nil.
 func newConcEnvWith(t *testing.T, wrap func(*credservice.Manager) sshgw.Authority, opts ...credservice.ManagerOption) *concEnv {
 	t.Helper()
@@ -378,7 +378,7 @@ func newConcEnvWith(t *testing.T, wrap func(*credservice.Manager) sshgw.Authorit
 	return env
 }
 
-// concConfig returns a gateway config with an auto-approved ssh grant for
+// concConfig returns a Bastion config with an auto-approved ssh grant for
 // concAccount on concBox plus commit signing (access lifetime access) and
 // approver-1 allowed to revoke.
 func concConfig(hostKeyPEM, caKeyPEM, signKeyPEM, boxAddr, boxHostKey, boxAcctKeyPEM string, access time.Duration) *config.Config {
@@ -524,8 +524,8 @@ func (e *concEnv) dialBox(t *testing.T, s concSession) *ssh.Client {
 	return c
 }
 
-// runCat runs "cat" through the bastion and checks the payload round-trips.
-// A nil error means the gateway accepted the channel and the exec.
+// runCat runs "cat" through Bastion and checks the payload round-trips.
+// A nil error means Bastion accepted the channel and the exec.
 func runCat(c *ssh.Client, payload []byte) error {
 	sess, err := c.NewSession()
 	if err != nil {
@@ -600,14 +600,14 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 }
 
 // goroutineBaseline is a goroutine count, in total and for goroutines that
-// run or were started by gateway code. Comparing the gateway count as well
-// keeps a leaked gateway goroutine from being hidden by unrelated
+// run or were started by Bastion code. Comparing Bastion count as well
+// keeps a leaked Bastion goroutine from being hidden by unrelated
 // goroutines (for example the credential service's) that end meanwhile.
 type goroutineBaseline struct {
 	total, gateway int
 }
 
-// gatewayFrames mark goroutines owned by the gateway: the first appears in
+// gatewayFrames mark goroutines owned by Bastion: the first appears in
 // the stack of every goroutine that runs, or was created by, a function of
 // package sshgw (not of the sshgw_test package); the second marks the
 // goroutine running Serve, even before it has entered Serve.
@@ -654,7 +654,7 @@ func waitGoroutines(t *testing.T, base goroutineBaseline) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("goroutine leak: %d running (%d gateway), baseline %d (%d gateway)\n%s",
+			t.Fatalf("goroutine leak: %d running (%d Bastion), baseline %d (%d Bastion)\n%s",
 				total, gateway, base.total, base.gateway, dump)
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -856,7 +856,7 @@ func TestConcurrencyRevokeWithChurningChannels(t *testing.T) {
 }
 
 // TestConcurrencyRevokeGateWithoutWatcher is the revoke churn test with the
-// credential service's revocation notifications hidden from the gateway
+// credential service's revocation notifications hidden from Bastion
 // (gateOnlyService), so no watcher closes connections on revoke. Only the
 // §3a re-checks on each new channel and each exec request stand between a
 // revoked session and the box. Invariants: once revoke has returned, no
@@ -964,7 +964,7 @@ func TestConcurrencyRevokeGateWithoutWatcher(t *testing.T) {
 // TestConcurrencyExecTeardown ends a client's session while several execs are
 // running on the target, by disconnecting the client or revoking the session
 // or its grant. Nothing else happens on the connection, so for a revoke only
-// the gateway's own watcher can end it. The upstream execs and the upstream
+// Bastion's own watcher can end it. The upstream execs and the upstream
 // connection must be torn down and every handler goroutine must exit.
 func TestConcurrencyExecTeardown(t *testing.T) {
 	for _, how := range []string{"client disconnect", "session revoked", "grant revoked"} {
@@ -1130,7 +1130,7 @@ const concSignCommit = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
 	"author Example Owner <owner@example.com> 1700000000 +0000\n" +
 	"committer Example Owner <owner@example.com> 1700000000 +0000\n\nmessage\n"
 
-// runSign has the gateway sign payload over a sign@ connection.
+// runSign has Bastion sign payload over a sign@ connection.
 func runSign(c *ssh.Client, payload []byte) (string, error) {
 	sess, err := c.NewSession()
 	if err != nil {
@@ -1149,7 +1149,7 @@ type pendingSign struct {
 }
 
 // startPendingSign starts a sign exec and sends part of the payload, leaving
-// the gateway waiting for the rest.
+// Bastion waiting for the rest.
 func startPendingSign(t *testing.T, c *ssh.Client) pendingSign {
 	t.Helper()
 	sess, err := c.NewSession()
@@ -1294,7 +1294,7 @@ func TestConcurrencySignTeardown(t *testing.T) {
 				_ = c.Close()
 			} else {
 				for i, done := range connDone {
-					waitDone(t, fmt.Sprintf("sign connection %d closed by the gateway", i), done)
+					waitDone(t, fmt.Sprintf("sign connection %d closed by Bastion", i), done)
 				}
 				if c, err := env.dialAs("sign", sess); err == nil {
 					_ = c.Close()

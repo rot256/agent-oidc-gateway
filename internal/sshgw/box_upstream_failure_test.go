@@ -22,23 +22,23 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 )
 
-// TestBoxUpstreamFailureReported checks what the agent sees when the gateway
+// TestBoxUpstreamFailureReported checks what the agent sees when Bastion
 // cannot reach or log in to the box: the exec is accepted, stderr says why
 // (classified, naming only the box and account, with the log id) and the
-// exit status is 255, as ssh's own connection errors. The gateway log line
+// exit status is 255, as ssh's own connection errors. Bastion log line
 // with that log id keeps the underlying error.
 func TestBoxUpstreamFailureReported(t *testing.T) {
 	const boxAddr = "192.0.2.7:2222"
 	for _, tc := range []struct {
 		name string
 		// wrongHostKey pins a host key the box does not have; wrongAcctKey
-		// gives the gateway an account key the box does not accept.
+		// gives Bastion an account key the box does not accept.
 		wrongHostKey, wrongAcctKey bool
 		// ecdsaPin pins an ECDSA host key, while the box has only an
 		// Ed25519 one: a host key of another type.
 		ecdsaPin bool
 		// slowLogin makes the box answer the login only after the
-		// gateway's dial timeout.
+		// Bastion's dial timeout.
 		slowLogin bool
 		dial      func(box *pipeListener) (net.Conn, error)
 		want      string
@@ -47,31 +47,31 @@ func TestBoxUpstreamFailureReported(t *testing.T) {
 		{
 			name:  "dial",
 			dial:  func(*pipeListener) (net.Conn, error) { return nil, errors.New("connect: connection refused") },
-			want:  "gateway: could not connect to box " + concBox + ": the box is unreachable",
+			want:  "Bastion: could not connect to box " + concBox + ": the box is unreachable",
 			stage: "dial",
 		},
 		{
 			name:         "host key mismatch",
 			wrongHostKey: true,
-			want:         "gateway: could not connect to box " + concBox + ": its host key does not match the gateway's configuration",
+			want:         "Bastion: could not connect to box " + concBox + ": its host key does not match Bastion's configuration",
 			stage:        "hostkey_mismatch",
 		},
 		{
 			name:         "authentication",
 			wrongAcctKey: true,
-			want:         "gateway: could not connect to box " + concBox + ": the box refused the login as " + concAccount,
+			want:         "Bastion: could not connect to box " + concBox + ": the box refused the login as " + concAccount,
 			stage:        "auth",
 		},
 		{
 			name:     "host key of another type",
 			ecdsaPin: true,
-			want:     "gateway: could not connect to box " + concBox + ": its host key does not match the gateway's configuration",
+			want:     "Bastion: could not connect to box " + concBox + ": its host key does not match Bastion's configuration",
 			stage:    "hostkey_mismatch",
 		},
 		{
 			name:      "login answered too late",
 			slowLogin: true,
-			want:      "gateway: could not run the command on box " + concBox,
+			want:      "Bastion: could not run the command on box " + concBox,
 			stage:     "handshake",
 		},
 		{
@@ -82,7 +82,7 @@ func TestBoxUpstreamFailureReported(t *testing.T) {
 				_ = srv.Close()
 				return client, nil
 			},
-			want:  "gateway: could not run the command on box " + concBox,
+			want:  "Bastion: could not run the command on box " + concBox,
 			stage: "handshake",
 		},
 	} {
@@ -202,8 +202,8 @@ func TestBoxUpstreamFailureReported(t *testing.T) {
 }
 
 // startSlowLoginBox runs a box over TCP that answers a login only after 3 s,
-// past the gateway's dial timeout in the test. It reads everything the
-// gateway sends meanwhile, so the gateway's writes go through and only the
+// past Bastion's dial timeout in the test. It reads everything the
+// Bastion sends meanwhile, so Bastion's writes go through and only the
 // missing answer times out.
 func startSlowLoginBox(t *testing.T, hostPEM string) string {
 	t.Helper()

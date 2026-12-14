@@ -115,7 +115,7 @@ func TestAWSTemplatePolicyReachesSTSUnchanged(t *testing.T) {
 			_, err := e.vend(t)
 			var unavailable *aws.Unavailable
 			if !errors.As(err, &unavailable) || e.assumePolicy.Load() != raw || e.scope.Load() != 0 {
-				t.Fatal("gateway changed the template or vended credentials after STS rejected it")
+				t.Fatal("Bastion changed the template or vended credentials after STS rejected it")
 			}
 		})
 	}

@@ -18,7 +18,7 @@ import (
 )
 
 // TestIntegrationLifetimeMaximum drives the real gw binary against the real
-// gateway with a gateway-wide maximum lifetime of 7d and a rule whose access
+// Bastion with a Bastion-wide maximum lifetime of 7d and a rule whose access
 // entry sets a 30m idle timeout and a 1h maximum: gw caps shows both, gw add
 // refuses a longer lifetime or never and prints the plain gw add, and a
 // plain gw add is approved with the rule's terms and a hard deadline.
@@ -51,7 +51,7 @@ func TestIntegrationLifetimeMaximum(t *testing.T) {
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatal(err)
 	}
-	cfgPath := filepath.Join(root, "gateway.yaml")
+	cfgPath := filepath.Join(root, "bastion.yaml")
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
 	startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
 	f.wait(t)
@@ -93,7 +93,7 @@ func TestIntegrationLifetimeMaximum(t *testing.T) {
 		{[]string{review, "--lifetime", "2h"}, "1h", "alternative: run: gw add '" + review + "'\n"},
 		{[]string{review, "--lifetime", "never"}, "1h", "alternative: run: gw add '" + review + "'\n"},
 		// The approval-free fixture rule is standing access with the
-		// gateway-wide maximum: without --lifetime it needs no gw add.
+		// Bastion-wide maximum: without --lifetime it needs no gw add.
 		{[]string{"token:use=fixture@https://api.example.com", "--lifetime", "8d"}, "7d",
 			"alternative: token:use=fixture@https://api.example.com (standing access: no gw add needed)\n"},
 	} {

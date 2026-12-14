@@ -18,7 +18,7 @@ type AgentOperation func(http.ResponseWriter, *http.Request, Identity) int
 // GrantNeed names a missing grant when its target can be safely disclosed.
 // SourceIP and MaxRedemptions are the request terms the pair needs (an AWS
 // source address, a raw secret's redemption budget). Refused is set when
-// gateway policy would refuse a request for the pair, so the agent must ask
+// Bastion policy would refuse a request for the pair, so the agent must ask
 // the human; Alternative is then an allowed pair serving the same purpose,
 // if there is one. Standing is set on an alternative that standing access
 // covers, so the agent uses it without gw add.
@@ -114,7 +114,7 @@ func JSONAgentOperation[I, O any](maxRequest, maxResult int64,
 			return respondError(err)
 		}
 		if int64(len(body)) > maxResult {
-			return writeControlError(w, http.StatusBadGateway, errcode.ResultTooLarge, "The result exceeds the gateway limit.", nil)
+			return writeControlError(w, http.StatusBadGateway, errcode.ResultTooLarge, "The result exceeds Bastion limit.", nil)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)

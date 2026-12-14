@@ -1,4 +1,4 @@
-// Package gwcompat checks the gateway's minimum supported gw version.
+// Package gwcompat checks Bastion's minimum supported gw version.
 package gwcompat
 
 import (
@@ -12,7 +12,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 )
 
-// v0.3.0 is the earliest gw release that supports the gateway's enrolled agent
+// v0.3.0 is the earliest gw release that supports Bastion's enrolled agent
 // name format (bare slugs and -<n> sequence suffixes) and standing access:
 // older gw expects approval-free pairs to become grants, so its commit
 // signing, gw hcloud and gw aws preflights keep asking for a grant that never
