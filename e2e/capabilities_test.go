@@ -149,7 +149,7 @@ credential_groups:
 		t.Fatalf("t3 gw caps wrong visibility:\n%s", t3Caps.out)
 	}
 	otherCaps := runGW(otherWork, nil, "caps")
-	if otherCaps.code != 0 || !strings.Contains(otherCaps.out, `capabilities: none defined; run "gw caps --full"`) {
+	if otherCaps.code != 0 || !strings.Contains(otherCaps.out, `capabilities: none available; run "gw caps --full"`) {
 		t.Fatalf("other gw caps unexpected:\n%s", otherCaps.out)
 	}
 
@@ -204,7 +204,7 @@ credential_groups:
 		`Client <bdi>t3</bdi>`,
 		`<bdi>repo-dev</bdi>`,
 		`<code class="target"><bdi>acme/widgets</bdi></code>`,
-		`Can approve pull requests as the gateway&#39;s GitHub account.`,
+		`Can approve pull requests.`,
 	} {
 		if !strings.Contains(beforeDetails, want) {
 			t.Fatalf("collapsed approval summary missing %q:\n%s", want, beforeDetails)

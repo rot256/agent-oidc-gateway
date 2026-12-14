@@ -248,39 +248,31 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
   {{if .Aside.HasContent}}{{template "termAside" .Aside}}{{end}}
 </li>
 {{- end -}}
+{{- define "permissionWarning" -}}
+<span class="term{{if .Class}} {{.Class}}{{end}}">{{.Prefix}}{{if .Code}}<code>{{if .CodeBdi}}<bdi>{{.Code}}</bdi>{{else}}{{.Code}}{{end}}</code>{{end}}{{if .Bold}}<strong{{if .BoldClass}} class="{{.BoldClass}}"{{end}}>{{.Bold}}</strong>{{end}}{{.Suffix}}</span>
+{{- end -}}
+{{- define "capabilityWarning" -}}
+<span class="term{{if .Class}} {{.Class}}{{end}}">{{if .Target}}<code><bdi>{{.Target}}</bdi></code>: {{end}}{{.Prefix}}{{if .Code}}<code>{{if .CodeBdi}}<bdi>{{.Code}}</bdi>{{else}}{{.Code}}{{end}}</code>{{end}}{{if .Bold}}<strong{{if .BoldClass}} class="{{.BoldClass}}"{{end}}>{{.Bold}}</strong>{{end}}{{.Suffix}}</span>
+{{- end -}}
 {{- define "permission" -}}
 <div class="permission-heading">{{icon .IconKind}}<strong>{{.Action}}</strong>{{if .Raw}}{{if .UnsafeTipID}} <span class="pill-tip"><span class="pill danger" tabindex="0" aria-describedby="{{.UnsafeTipID}}">Unsafe</span><span class="tip-body" role="tooltip" id="{{.UnsafeTipID}}">{{template "rawSecretWarning"}}</span></span>{{else}} <span class="pill danger">Unsafe</span>{{end}}{{else if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}</div>
 {{if .Target}}<code class="target"><bdi>{{.Target}}</bdi></code>{{end}}
 {{if .EscapedTarget}}<span class="term">Escaped Target <code>{{.EscapedTarget}}</code></span>{{end}}
-{{if .DefaultBranch.IsDefault}}{{if .DefaultBranchPattern}}<span class="term danger-text">Pattern can match the default branch{{if .DefaultBranchName}} (<code>{{.DefaultBranchName}}</code>){{end}}.</span>{{else}}<span class="term danger-text">Default branch of this repository.</span>{{end}}{{else if .DefaultBranch.IsUnchecked}}<span class="term warning-text">Default branch: couldn't check</span>{{else if .DefaultBranch.IsNotDefault}}<span class="term">Not the default branch</span>{{end}}
-{{if .BranchOwner}}<span class="term danger-text">Branch belongs to agent <code><bdi>{{.BranchOwner}}</bdi></code>.</span>{{end}}
-{{if .AllowDelete}}<span class="term danger-text">{{if .IsTag}}Allows deleting matching tags.{{else}}Allows deleting matching branches.{{end}}</span>{{end}}
-{{if .AllowUpdate}}<span class="term danger-text">Allows overwriting existing tags.</span>{{end}}
-{{if .CanApprovePR}}<span class="term warning-text">Can approve pull requests.</span>{{end}}
+{{if .DefaultBranch.IsNotDefault}}<span class="term">Not the default branch</span>{{end}}
 {{if and .RepoID (not .HideVerifiedID)}}
 <span class="term">Repository ID {{.RepoID}} (verified when requested)</span>
 {{end}}
 {{if and .CloudflareResource (not .HideVerifiedID)}}
 <span class="term">{{.EvidenceKind}} ID <code>{{.CloudflareResource}}</code> (verified when requested)</span>
 {{end}}
-{{if and .Unverified (not .StoredGone)}}
-<span class="term danger-text">{{if .RepoProblem}}{{.RepoProblem}}{{else}}{{.EvidenceKind}} identity could not be verified.{{end}}</span>
-{{end}}
 {{if .AllowedIPs}}
 <span class="term">{{if .ReportedIP}}Configured IP Ceiling{{else}}Allowed IPs{{end}} <code>{{.AllowedIPs}}</code></span>
 {{else if and .IPRestricted (not .ReportedIP)}}
 <span class="term">Credentials are IP-restricted.</span>
 {{end}}
-{{if .ReportedIP}}<span class="term warning-text">Agent-reported IP <code>{{.ReportedIP}}</code> (unverified). Credentials are restricted to this address.</span>{{end}}
-{{if .Raw}}
-{{if not .UnsafeTipID}}<span class="term danger-text">{{template "rawSecretWarning"}}</span>{{end}}
-<span class="term">Redemption Limit {{if .MaxRedemptions}}{{.MaxRedemptions}}{{else}}<strong class="warning-text">Unlimited</strong>{{end}}{{if and .RemainingRedemptions (not .Extension)}} ({{.RemainingRedemptions}} remaining){{end}}</span>
-{{else if .RawDeliverable}}
-<span class="term warning-text">This secret can also be shared through a separate raw grant. This permission only forwards requests.</span>
-{{end}}
-{{if .StoredGone}}
-<span class="term danger-text">This stored secret has been deleted.</span>
-{{else if .StoredBy}}
+{{$hasTip := ne .UnsafeTipID ""}}
+{{range .Warnings}}{{if not (and $hasTip .SkipWithTip)}}{{template "permissionWarning" .}}{{end}}{{end}}
+{{if and (not .StoredGone) .StoredBy}}
 <span class="term">Stored by agent <code><bdi>{{.StoredBy}}</bdi></code></span>
 {{if .StoredDescription}}<span class="term">Description from <code><bdi>{{.StoredBy}}</bdi></code> (not checked): <q><bdi>{{.StoredDescription}}</bdi></q></span>{{else}}<span class="term">No description given.</span>{{end}}
 {{if .StoredRedeem}}<span class="term warning-text">The agent receives the secret value through gw run.</span>{{end}}
@@ -299,8 +291,14 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
   <div class="permission-main">
     <div class="permission-heading">{{icon "generic"}}<strong><bdi>{{.Name}}</bdi></strong>{{if .Target}} <code class="target"><bdi>{{.Target}}</bdi></code>{{end}}{{if .Partial}} <span class="pill warning">Partial</span>{{end}}</div>
     {{if .Description}}<span class="term capability-description"><bdi>{{.Description}}</bdi></span>{{end}}
+    {{with .SharedTerm}}
+    <div class="shared-lifetime">
+      {{template "lifetime" .Lifetime}}
+      {{if .Lifetime.Note}}<span class="term-inline">{{.Lifetime.Note}}</span>{{end}}
+    </div>
+    {{end}}
     {{if .Term}}<span class="term">{{.Term}}</span>{{end}}
-    {{range .Warnings}}<span class="term {{.Class}}">{{.Text}}</span>{{end}}
+    {{range .Warnings}}{{template "capabilityWarning" .}}{{end}}
     {{range .Ended}}<span class="term warning-text">Ended: <code><bdi>{{.}}</bdi></code></span>{{end}}
     <details class="capability-details">
       <summary>Show permissions</summary>

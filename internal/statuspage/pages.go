@@ -253,6 +253,10 @@ type permissionRow struct {
 	Grant                *grantAction
 }
 
+func (r permissionRow) Warnings() []permissionWarning {
+	return pairWarnings(r)
+}
+
 type repoRightItem struct {
 	Badge         rightBadge
 	EscapedTarget string
@@ -593,7 +597,7 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 			return data, approvalTargetError
 		}
 		if sharedTerm == nil && groupShared != nil {
-			group.Term = "Lifetime: " + groupShared.Lifetime.Label
+			group.SharedTerm = groupShared
 		}
 		data.Permissions.Capabilities = append(data.Permissions.Capabilities, group)
 	}
