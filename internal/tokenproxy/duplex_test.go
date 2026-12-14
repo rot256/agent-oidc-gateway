@@ -107,8 +107,10 @@ func dialDuplexWithin(t *testing.T, f *concFixture, length int64, timeout time.D
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = conn.Close() })
-		if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
-			t.Fatal(err)
+		if timeout > 0 {
+			if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: gw\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n", path, tok, length); err != nil {
 			t.Fatal(err)
@@ -118,7 +120,13 @@ func dialDuplexWithin(t *testing.T, f *concFixture, length int64, timeout time.D
 
 	pr, pw := io.Pipe()
 	c := &duplexClient{h2: make(chan duplexResult, 1), h2Conn: make(chan net.Conn, 1), pw: pw}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		ctx, cancel = context.WithTimeout(t.Context(), timeout)
+	} else {
+		ctx, cancel = context.WithCancel(t.Context())
+	}
 	t.Cleanup(cancel)
 	t.Cleanup(func() { _ = pw.Close() })
 	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
@@ -576,10 +584,11 @@ func TestDuplexStreamsLargeEarlyResponse(t *testing.T) {
 				next.ServeHTTP(deadlineWriter{w, func(time.Time) { stops.Add(1) }}, r)
 			})
 		})
-		// Keep the prompt header check separate from the budget for copying
-		// 65 MiB under the race detector.
-		const transferTimeout = 20 * time.Second
-		c := dialDuplexWithin(t, f, stalledDeclared, transferTimeout)
+		// The origin waits for the client to observe the first response
+		// block while the upload is still open. Bound that handoff, then
+		// let the response body and handler completion establish progress
+		// independent of host throughput.
+		c := dialDuplexWithin(t, f, stalledDeclared, 0)
 		if c.conn != nil {
 			if err := c.conn.SetReadDeadline(time.Now().Add(duplexTimeout)); err != nil {
 				t.Fatal(err)
@@ -587,13 +596,23 @@ func TestDuplexStreamsLargeEarlyResponse(t *testing.T) {
 		}
 		c.send(t, "x", false)
 		resp := c.response(t, http.StatusBadRequest)
+		firstBlock := make(chan error, 1)
+		go func() {
+			_, err := io.ReadFull(resp.Body, make([]byte, len(block)))
+			firstBlock <- err
+		}()
+		select {
+		case err := <-firstBlock:
+			if err != nil {
+				t.Fatalf("read first response block: %v", err)
+			}
+		case <-time.After(duplexTimeout):
+			t.Fatal("origin's first response block did not reach the client")
+		}
 		if c.conn != nil {
-			if err := c.conn.SetReadDeadline(time.Now().Add(transferTimeout)); err != nil {
+			if err := c.conn.SetReadDeadline(time.Time{}); err != nil {
 				t.Fatal(err)
 			}
-		}
-		if _, err := io.ReadFull(resp.Body, make([]byte, len(block))); err != nil {
-			t.Fatalf("read first response block before origin writes the rest: %v", err)
 		}
 		close(firstRead)
 		if n, err := io.Copy(io.Discard, resp.Body); err != nil || n+int64(len(block)) != size {
