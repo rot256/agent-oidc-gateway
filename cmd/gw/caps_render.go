@@ -23,15 +23,17 @@ type capsSummary struct {
 
 // summarizeCapabilities keeps what plain `gw caps` shows.
 func summarizeCapabilities(caps gwclient.CapabilitiesResponse) capsSummary {
+	summaryCaps := make([]gwclient.CapabilityDescription, len(caps.Capabilities))
+	for i, c := range caps.Capabilities {
+		c.AvailabilityUnverified = false
+		summaryCaps[i] = c
+	}
 	out := capsSummary{
 		Name: caps.Name, Client: caps.Client,
-		Capabilities:     caps.Capabilities,
+		Capabilities:     summaryCaps,
 		CapabilityAccess: caps.CapabilityAccess,
 		LiveGrants:       individualGrants(caps.LiveGrants, caps.CapabilityAccess),
 		Standing:         caps.Standing,
-	}
-	if out.Capabilities == nil {
-		out.Capabilities = []gwclient.CapabilityDescription{}
 	}
 	if out.CapabilityAccess == nil {
 		out.CapabilityAccess = []gwclient.CapabilityAccess{}
@@ -90,6 +92,9 @@ func printCapabilityList(w io.Writer, caps []gwclient.CapabilityDescription, wit
 		line := formatCapabilityName(c.Name, c.TargetFormat)
 		if c.Description != "" {
 			line += " - " + gwclient.SanitizeDisplayText(c.Description)
+		}
+		if withPairs && c.AvailabilityUnverified {
+			line += " (availability not verified)"
 		}
 		fmt.Fprintf(w, "  %s\n", line)
 		if withPairs {

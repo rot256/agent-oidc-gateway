@@ -201,3 +201,43 @@ func TestCapabilitiesReviewSetupDocAwkExpression(t *testing.T) {
 		t.Fatalf("documented awk output = %q, want %q", string(out), "agent/worker/\n")
 	}
 }
+
+func TestCapabilitiesReviewDynamicAgentAWSIPAndInstant(t *testing.T) {
+	caps := []gwclient.CapabilityDescription{{Name: "deploy", Pairs: []string{"gateway:logs", "aws:assume={agent}-role@arn:aws:s3:::{agent}-bucket"}}}
+	tmpls := []gwclient.AWSTemplateCapability{{Name: "worker-role"}, {Name: "worker-2-role", SourceIPFromAgent: true}}
+	for _, x := range []struct {
+		name string
+		want []int
+	}{{"worker", nil}, {"worker-2", []int{1}}, {"other", nil}} {
+		for _, flags := range [][]string{nil, {"--source-ip", "auto"}} {
+			cmd, msg, ok := parseAddArgs(append([]string{"gateway:logs", "deploy"}, flags...))
+			if !ok || !cmd.lookupSourceIP {
+				t.Fatal(msg)
+			}
+			got := awsAutoSourceIPIndicesForAgent(cmd.input.Pairs, tmpls, caps, x.name)
+			if !slices.Equal(got, x.want) {
+				t.Errorf("agent=%s got=%v want=%v", x.name, got, x.want)
+			}
+		}
+	}
+
+	c := gwclient.CapabilitiesResponse{
+		Instant: []gwclient.RuleSummary{{Permission: "gateway:logs"}},
+		Capabilities: []gwclient.CapabilityDescription{
+			{Name: "complex", Description: "Complex set", TargetFormat: "OWNER/REPO", Pairs: []string{"github:contents:read={repo}"}, AvailabilityUnverified: true},
+		},
+	}
+	var s, f strings.Builder
+	printCapabilitySummary(&s, c)
+	printCapabilities(&f, c)
+	if strings.Contains(s.String(), "instant:") || !strings.Contains(f.String(), "instant: 1") {
+		t.Fatalf("instant summary=%q full=%q", s.String(), f.String())
+	}
+	if strings.Contains(s.String(), "availability not verified") || !strings.Contains(f.String(), "availability not verified") {
+		t.Fatalf("availability not verified must appear only in full mode:\nsummary:\n%s\nfull:\n%s", s.String(), f.String())
+	}
+	sum := summarizeCapabilities(c)
+	if len(sum.Capabilities) != 1 || sum.Capabilities[0].AvailabilityUnverified {
+		t.Fatalf("plain JSON summary must omit availability_unverified: %+v", sum.Capabilities)
+	}
+}

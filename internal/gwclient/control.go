@@ -157,10 +157,11 @@ type CapabilityRef struct {
 // name, description, the target a request names (OWNER/REPO or none) and
 // the pairs it expands to.
 type CapabilityDescription struct {
-	Name         string   `json:"name"`
-	Description  string   `json:"description"`
-	TargetFormat string   `json:"target_format,omitempty"`
-	Pairs        []string `json:"pairs"`
+	Name                   string   `json:"name"`
+	Description            string   `json:"description"`
+	TargetFormat           string   `json:"target_format,omitempty"`
+	Pairs                  []string `json:"pairs"`
+	AvailabilityUnverified bool     `json:"availability_unverified,omitempty"`
 }
 
 // CapabilityAccess is the agent's access from one capability on one
