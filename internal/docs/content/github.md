@@ -42,9 +42,9 @@ repository. Check `gw caps` for operator-defined capabilities (such as
 
 A project belongs to a user or an organization, not to a repository, so the
 project permissions name the owner's login and the project number
-(`github:projects:read=OWNER/NUMBER`). `github:read` does not include them, and
-a `github:*` rule does not cover them; credential group rules name them
-explicitly, with `OWNER/*` for every project of an owner.
+(`github:projects:read=OWNER/NUMBER`). Name project permissions explicitly
+in credential group rules, using `OWNER/*` for every project of an owner.
+The `github:*` wildcard covers repository permissions.
 
 For `github:contents:write`, specify a branch pattern (`OWNER/REPO@agent/<your-name>/*`,
 `OWNER/REPO@main`, `OWNER/REPO@release/*`), bare `OWNER/REPO` (meaning any branch

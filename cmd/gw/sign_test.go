@@ -2741,9 +2741,9 @@ func TestGitTagSigningConformance(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Policy refuses sign:tag initially -> gw caps reports sign_tag_refused,
+	// 1. Policy refuses sign:tag initially -> gw caps --full reports sign_tag_refused,
 	//    and git tag -s says to ask the human without naming gw add.
-	code, out, errOut = runSubprocess(t, wsDir, baseEnv, nil, gwBin, "caps")
+	code, out, errOut = runSubprocess(t, wsDir, baseEnv, nil, gwBin, "caps", "--full")
 	if code != 0 || !strings.Contains(string(out), "\nsign_tag_refused: true\n") {
 		t.Fatalf("gw caps without sign:tag policy: code=%d out=%q err=%q", code, out, errOut)
 	}

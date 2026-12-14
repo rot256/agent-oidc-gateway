@@ -10,9 +10,8 @@ import (
 
 // GitHub Projects (v2) permissions. A project belongs to a user or an
 // organization, not to a repository, so their target is OWNER/NUMBER.
-// Write implies read on the same project, as on GitHub. Neither the github:*
-// rule wildcard nor the github:read shorthand covers them: both are about
-// repositories.
+// Write implies read on the same project, as on GitHub. The github:*
+// rule wildcard covers repository permissions.
 const (
 	PermProjectsRead  = "github:projects:read"
 	PermProjectsWrite = "github:projects:write"
@@ -119,7 +118,7 @@ func parseProjectRule(perm, target string, opts []string) (string, RepoRule, err
 
 // matchesProject reports whether a project pair falls inside a project rule
 // with permission rulePerm and patterns r. Only the rule's own permission
-// matches: github:* and github:read are repository rules.
+// matches. The github:* wildcard is a repository rule.
 func (r RepoRule) matchesProject(rulePerm string, pair grantval.Pair) bool {
 	if rulePerm != pair.Permission || pair.Target.Kind != grantval.TargetProject {
 		return false

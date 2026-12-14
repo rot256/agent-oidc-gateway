@@ -18,6 +18,7 @@ func TestCapabilitiesReviewApprovalSummaryWarningsAndLifetime(t *testing.T) {
 		{"aws:assume", "deploy", "Agent-reported IP"},
 		{"token:raw", "deploy", "Unlimited"},
 		{"token:use", "deploy@https://example.com", "This secret can also be shared"},
+		{"token:redeem", "gwref:stored/0123456789abcdef0123456789abcdef", "The agent receives the secret value through gw run."},
 		{"sign:commit", "", "maximum lifetime of 2h"},
 	} {
 		t.Run(v.p, func(t *testing.T) {
@@ -39,6 +40,9 @@ func TestCapabilitiesReviewApprovalSummaryWarningsAndLifetime(t *testing.T) {
 			}
 			if v.p == "token:use" {
 				pv.RawDeliverable = true
+			}
+			if v.p == "token:redeem" {
+				pv.StoredBy = "storer"
 			}
 			view := credservice.ApprovePageView{
 				RequestID:    "deadbeef",

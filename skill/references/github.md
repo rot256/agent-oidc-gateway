@@ -121,8 +121,8 @@ gw git tag v1.2.0 && gw git push origin v1.2.0
 ## Permissions
 
 Target is `OWNER/REPO` with GitHub's exact spelling, or `OWNER/NUMBER` for a
-project. Write implies read of the same category. `github:read` does not cover
-projects.
+project. Write implies read of the same category. Projects require their own
+permissions.
 
 | Permission | Target | Covers |
 | --- | --- | --- |

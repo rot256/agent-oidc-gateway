@@ -275,7 +275,6 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{if and (not .StoredGone) .StoredBy}}
 <span class="term">Stored by agent <code><bdi>{{.StoredBy}}</bdi></code></span>
 {{if .StoredDescription}}<span class="term">Description from <code><bdi>{{.StoredBy}}</bdi></code> (not checked): <q><bdi>{{.StoredDescription}}</bdi></q></span>{{else}}<span class="term">No description given.</span>{{end}}
-{{if .StoredRedeem}}<span class="term warning-text">The agent receives the secret value through gw run.</span>{{end}}
 {{end}}
 {{if .Scope}}
 <div class="term">Restricted To

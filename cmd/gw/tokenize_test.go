@@ -368,7 +368,7 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 	}
 	// gw status lists the creator's grants like any other grant.
 	statusOut, _, code := runGW(workA, baseEnv(workA), []string{"status"}, "")
-	if code != 0 || !strings.Contains(statusOut, "live_grants: 2\n") ||
+	if code != 0 || !strings.Contains(statusOut, "\naccess:\n") ||
 		!strings.Contains(statusOut, " token:redeem "+ref+" lifetime=default duration=30d refresh=true") ||
 		!strings.Contains(statusOut, " token:delete "+ref+" lifetime=default duration=30d refresh=true") {
 		t.Fatalf("gw status: code=%d stdout=%q", code, statusOut)

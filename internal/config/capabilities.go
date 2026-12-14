@@ -811,7 +811,7 @@ func (c *Config) capabilityOverlapsHeld(capability Capability, client, agentName
 		if err != nil {
 			return false
 		}
-		if pair.Permission == sshpolicy.PermSignCommit && !signingConfigured {
+		if (pair.Permission == sshpolicy.PermSignCommit || pair.Permission == sshpolicy.PermSignTag) && !signingConfigured {
 			return false
 		}
 		if pairOverlapsHeld(pair, held) {

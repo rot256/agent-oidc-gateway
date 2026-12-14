@@ -66,7 +66,7 @@ func TestStoredSecretRules(t *testing.T) {
 	}{
 		{"redeem", "  share: [\"token:redeem\"]\n", "  share: none\n"},
 		{"delete", "  share: [\"token:delete\"]\n", "  share: none\n"},
-		{"mixed group", "  share: [\"token:delete\", \"github:read acme/*\"]\n", "  share: {approvers: none, lifetimes: {max: 1h}}\n"},
+		{"mixed group", "  share: [\"token:delete\", \"github:contents:read acme/*\"]\n", "  share: {approvers: none, lifetimes: {max: 1h}}\n"},
 	} {
 		cfg, err := ParseStrict([]byte(storedTestConfig(t, tc.groups, tc.access, "")))
 		if err != nil {
@@ -80,7 +80,7 @@ func TestStoredSecretRules(t *testing.T) {
 		if _, ok := cfg.StandingAccess(terms); ok || !cfg.IsAutoApproved(terms) {
 			t.Fatalf("%s: want an instant grant, never standing access", tc.name)
 		}
-		standing, instant := cfg.StandingRules()
+		standing, instant := cfg.StandingRules(terms.Client)
 		if !slices.Contains(instant, RuleSummary{Permission: perm}) || slices.ContainsFunc(standing, func(r RuleSummary) bool { return r.Permission == perm }) {
 			t.Fatalf("%s: standing %v instant %v, want %s instant", tc.name, standing, instant, perm)
 		}

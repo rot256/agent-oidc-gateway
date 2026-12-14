@@ -1235,7 +1235,7 @@ func TestGHItemProjectFlagNeedsProjectWrite(t *testing.T) {
 
 func TestReviewProjectCapsAndAdd(t *testing.T) {
 	e := newGHProjectEnv(t, "github:projects:write=ACME/1")
-	g := runCapturedSubprocess(t, e.dir, e.gwEnv(), nil, e.gw, "caps")
+	g := runCapturedSubprocess(t, e.dir, e.gwEnv(), nil, e.gw, "caps", "--full")
 	for _, s := range []string{"github:projects:read owner/number", "github:projects:write owner/number", "acme/1", "largeorg/*"} {
 		if g.code != 0 || !strings.Contains(string(g.stdout), s) {
 			t.Errorf("caps: code %d missing %q", g.code, s)
