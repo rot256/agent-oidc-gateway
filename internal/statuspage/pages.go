@@ -389,18 +389,18 @@ var permissionActions = map[string]string{
 	githubpolicy.PermIssuesWrite:       "GitHub Issues:Write",
 	githubpolicy.PermActionsRead:       "GitHub Actions:Read",
 	githubpolicy.PermActionsWrite:      "GitHub Actions:Write",
-	"aws:assume":                       "AWS Role",
-	"hcloud:read":                      "Hetzner Cloud Read",
-	"hcloud:write":                     "Hetzner Cloud Write",
-	"hcloud:dangerous":                 "Hetzner Cloud Dangerous Actions",
-	"hcloud:dns":                       "Hetzner Cloud DNS",
-	"hetzner:storage:read":             "Hetzner Storage Read",
-	"hetzner:storage:write":            "Hetzner Storage Write",
-	"hetzner:storage:dangerous":        "Hetzner Storage Dangerous Actions",
-	secretpolicy.PermTokenUse:          "API Secret",
-	secretpolicy.PermTokenRaw:          "Raw Secret",
-	"sign:commit":                      "Sign Commits",
-	logpolicy.PermLogs:                 "Read Gateway Logs",
+	"aws:assume":                       "AWS:Assume",
+	"hcloud:read":                      "Hetzner Cloud:Read",
+	"hcloud:write":                     "Hetzner Cloud:Write",
+	"hcloud:dangerous":                 "Hetzner Cloud:Dangerous",
+	"hcloud:dns":                       "Hetzner Cloud:DNS",
+	"hetzner:storage:read":             "Hetzner Storage:Read",
+	"hetzner:storage:write":            "Hetzner Storage:Write",
+	"hetzner:storage:dangerous":        "Hetzner Storage:Dangerous",
+	secretpolicy.PermTokenUse:          "Secret:Use",
+	secretpolicy.PermTokenRaw:          "Secret:Raw",
+	"sign:commit":                      "Signing:Commit",
+	logpolicy.PermLogs:                 "Gateway Logs:Read",
 }
 
 func permissionAction(permission string) string {
@@ -408,16 +408,16 @@ func permissionAction(permission string) string {
 		return action
 	}
 	if scope, ok := strings.CutPrefix(permission, cloudflare.PermissionPrefix); ok && scope != "" {
-		return "Cloudflare (" + scope + ")"
+		return "Cloudflare:" + scope
 	}
 	if strings.HasPrefix(permission, sshpolicy.PermissionPrefix) {
 		box, account, mode, err := sshpolicy.ParsePermission(permission, nil)
 		if err == nil && box != "" {
 			switch mode {
 			case "exec":
-				return "SSH Exec as " + account
+				return "SSH:Exec as " + account
 			default:
-				return "SSH as " + account
+				return "SSH:Shell as " + account
 			}
 		}
 	}

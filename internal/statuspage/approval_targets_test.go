@@ -86,8 +86,8 @@ func TestApprovePageRendersEveryTargetKind(t *testing.T) {
 		want       []string
 	}{
 		grants.TargetNone: {
-			{"sign:commit", grants.Target{}, []string{"Sign Commits"}},
-			{"gateway:logs", grants.Target{}, []string{"Read Gateway Logs"}},
+			{"sign:commit", grants.Target{}, []string{"Signing:Commit"}},
+			{"gateway:logs", grants.Target{}, []string{"Gateway Logs:Read"}},
 		},
 		grants.TargetRepo:        {{"github:contents:read", grants.Target{Owner: "acme", Repo: "infra"}, []string{"acme/infra", "Contents:Read"}}},
 		grants.TargetRepoBranch:  {{"github:contents:write", grants.Target{Owner: "acme", Repo: "infra", Branch: "feature"}, []string{"acme/infra", "Write", "feature"}}},
@@ -525,7 +525,7 @@ func TestRawSecretApprovalShowsDeliveryAndBudget(t *testing.T) {
 	}{
 		{"token:raw", grants.Target{Kind: grants.TargetRawSecret, Secret: "deploy-key"}, 3,
 			[]string{
-				"Raw Secret",
+				"Secret:Raw",
 				`<span class="pill danger" tabindex="0" aria-describedby="unsafe-tip-1">Unsafe</span>`,
 				`<span class="tip-body" role="tooltip" id="unsafe-tip-1">When the agent redeems this grant, its process receives the secret value.`,
 				"Revoking access cannot recall copies.",
