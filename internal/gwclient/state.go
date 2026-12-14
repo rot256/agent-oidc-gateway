@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -63,7 +64,7 @@ type workspaceRelocatedError struct {
 }
 
 func (e *workspaceRelocatedError) Error() string {
-	return fmt.Sprintf("workspace state was created at %s, not %s; run gw init or set %s", e.createdAt, e.openedAt, EnvDir)
+	return fmt.Sprintf("workspace state was created at %s, not %s; restore the original location or enroll into a fresh empty directory (or set %s)", e.createdAt, e.openedAt, EnvDir)
 }
 
 func (e *workspaceRelocatedError) Unwrap() error            { return ErrWorkspaceRelocated }
@@ -101,9 +102,16 @@ var parentLockTimeout = 35 * time.Second
 // directory locking failures.
 var (
 	stageNameGen       = defaultStageName
-	removeStageDirFunc = removeStageDirByFD
+	removeStageDirFunc = removeTrackedStageTree
 	parentDirFlockFunc = acquireFlockContext
 )
+
+func claimLeftoverReport(flag *atomic.Bool) bool {
+	if flag == nil {
+		return true
+	}
+	return flag.CompareAndSwap(false, true)
+}
 
 func defaultStageName(int) (string, error) {
 	var rnd [8]byte
@@ -117,22 +125,248 @@ func sameFileIdentity(a, b syscall.Stat_t) bool {
 	return uint64(a.Dev) == uint64(b.Dev) && uint64(a.Ino) == uint64(b.Ino)
 }
 
-func verifyDirPathMatchesStat(dirPath string, requirePrivate bool, expected syscall.Stat_t) error {
+func verifyDirPathMatchesStat(dirPath string, requirePrivate bool, expected syscall.Stat_t, mayHaveBoundIdentity bool) error {
+	advice := "re-run gw init at the new path"
+	if mayHaveBoundIdentity {
+		advice = fmt.Sprintf("restore the original location or enroll into a fresh empty directory (or set %s)", EnvDir)
+	}
 	fd, st, err := openDirNoFollow(dirPath, requirePrivate)
 	if err != nil {
 		return safeWrap(
-			fmt.Sprintf("workspace directory %s was moved or replaced during enrollment; re-run gw init at the new path", dirPath),
+			fmt.Sprintf("workspace directory %s was moved or replaced during enrollment; %s", dirPath, advice),
 			fmt.Errorf("%w: %w", ErrWorkspaceRelocated, err),
 		)
 	}
 	_ = syscall.Close(fd)
 	if !sameFileIdentity(st, expected) {
 		return safeWrap(
-			fmt.Sprintf("workspace directory %s was moved or replaced during enrollment; re-run gw init at the new path", dirPath),
+			fmt.Sprintf("workspace directory %s was moved or replaced during enrollment; %s", dirPath, advice),
 			ErrWorkspaceRelocated,
 		)
 	}
 	return nil
+}
+
+type trackedEntry struct {
+	name string
+	dev  uint64
+	ino  uint64
+}
+
+func newTrackedEntry(name string, st syscall.Stat_t) trackedEntry {
+	return trackedEntry{name: name, dev: uint64(st.Dev), ino: uint64(st.Ino)}
+}
+
+// stagedTree records every entry created by this call inside a private staging
+// directory, along with open directory descriptors and (dev, ino) identities,
+// so failed-commit cleanup removes ONLY unchanged entries created by this call.
+type stagedTree struct {
+	stageName string
+	stageFD   int
+	stageSt   syscall.Stat_t
+
+	rootFiles []trackedEntry
+
+	gensFD  int
+	gensSt  syscall.Stat_t
+	hasGens bool
+
+	genName  string
+	genFD    int
+	genSt    syscall.Stat_t
+	hasGen   bool
+	genFiles []trackedEntry
+}
+
+func newStagedTree(stageName string, stageFD int, stageSt syscall.Stat_t) *stagedTree {
+	return &stagedTree{
+		stageName: stageName,
+		stageFD:   stageFD,
+		stageSt:   stageSt,
+		gensFD:    -1,
+		genFD:     -1,
+	}
+}
+
+func (st *stagedTree) Close() {
+	if st == nil {
+		return
+	}
+	if st.genFD >= 0 {
+		_ = syscall.Close(st.genFD)
+		st.genFD = -1
+	}
+	if st.gensFD >= 0 {
+		_ = syscall.Close(st.gensFD)
+		st.gensFD = -1
+	}
+	if st.stageFD >= 0 {
+		_ = syscall.Close(st.stageFD)
+		st.stageFD = -1
+	}
+}
+
+func verifyDirHasOnlyAllowedNames(dirFD int, allowed map[string]bool) error {
+	names, err := listDirNamesAt(dirFD)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if !allowed[name] {
+			return fmt.Errorf("unexpected entry %q", name)
+		}
+	}
+	return nil
+}
+
+func verifyTrackedFileAt(dirFD int, e trackedEntry) error {
+	var atSt unix.Stat_t
+	if err := unix.Fstatat(dirFD, e.name, &atSt, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, syscall.ENOENT) {
+			return nil
+		}
+		return err
+	}
+	if uint64(atSt.Dev) != e.dev || uint64(atSt.Ino) != e.ino {
+		return fmt.Errorf("entry %q changed identity", e.name)
+	}
+	return nil
+}
+
+func unlinkTrackedFileAt(dirFD int, e trackedEntry) error {
+	if err := verifyTrackedFileAt(dirFD, e); err != nil {
+		return err
+	}
+	if err := unix.Unlinkat(dirFD, e.name, 0); err != nil && !errors.Is(err, syscall.ENOENT) {
+		return err
+	}
+	return nil
+}
+
+func removeTrackedEmptyDirAt(parentFD int, name string, expected syscall.Stat_t) error {
+	var atSt unix.Stat_t
+	if err := unix.Fstatat(parentFD, name, &atSt, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, syscall.ENOENT) {
+			return nil
+		}
+		return err
+	}
+	if uint64(atSt.Dev) != uint64(expected.Dev) || uint64(atSt.Ino) != uint64(expected.Ino) {
+		return fmt.Errorf("directory %q changed identity", name)
+	}
+	if err := unix.Unlinkat(parentFD, name, unix.AT_REMOVEDIR); err != nil && !errors.Is(err, syscall.ENOENT) {
+		return err
+	}
+	return nil
+}
+
+// removeTrackedStageTree removes ONLY unchanged entries created by this call
+// inside st (verified by name and dev:ino) and removes directories only via
+// kernel-enforced AT_REMOVEDIR on empty directories. All directory and entry
+// identities are checked before any unlink occurs; if any unexpected entry or
+// identity mismatch is found, cleanup stops untouched and returns an error so
+// the caller preserves it and warns.
+func removeTrackedStageTree(parentFD int, st *stagedTree) error {
+	if st == nil || st.stageFD < 0 {
+		return nil
+	}
+	var parentEntrySt unix.Stat_t
+	if err := unix.Fstatat(parentFD, st.stageName, &parentEntrySt, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return fmt.Errorf("staging directory %q no longer at expected name: %w", st.stageName, err)
+	}
+	if uint64(parentEntrySt.Dev) != uint64(st.stageSt.Dev) || uint64(parentEntrySt.Ino) != uint64(st.stageSt.Ino) {
+		return fmt.Errorf("staging directory %q changed identity", st.stageName)
+	}
+	var curStageSt syscall.Stat_t
+	if err := syscall.Fstat(st.stageFD, &curStageSt); err != nil {
+		return err
+	}
+	if !sameFileIdentity(curStageSt, st.stageSt) {
+		return errors.New("staging directory identity changed")
+	}
+
+	// Pre-validate every directory and tracked file before deleting anything.
+	allowedRoot := make(map[string]bool, len(st.rootFiles)+1)
+	for _, f := range st.rootFiles {
+		allowedRoot[f.name] = true
+		if err := verifyTrackedFileAt(st.stageFD, f); err != nil {
+			return err
+		}
+	}
+	if st.hasGens && st.gensFD >= 0 {
+		allowedRoot[gensDirName] = true
+		var curGensSt syscall.Stat_t
+		if err := syscall.Fstat(st.gensFD, &curGensSt); err != nil {
+			return err
+		}
+		if !sameFileIdentity(curGensSt, st.gensSt) {
+			return errors.New("staged gens directory identity changed")
+		}
+		var atGensSt unix.Stat_t
+		if err := unix.Fstatat(st.stageFD, gensDirName, &atGensSt, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return err
+		}
+		if uint64(atGensSt.Dev) != uint64(st.gensSt.Dev) || uint64(atGensSt.Ino) != uint64(st.gensSt.Ino) {
+			return errors.New("staged gens directory entry changed identity")
+		}
+		allowedGens := map[string]bool{}
+		if st.hasGen && st.genFD >= 0 {
+			allowedGens[st.genName] = true
+			var curGenSt syscall.Stat_t
+			if err := syscall.Fstat(st.genFD, &curGenSt); err != nil {
+				return err
+			}
+			if !sameFileIdentity(curGenSt, st.genSt) {
+				return errors.New("staged generation directory identity changed")
+			}
+			var atGenSt unix.Stat_t
+			if err := unix.Fstatat(st.gensFD, st.genName, &atGenSt, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+				return err
+			}
+			if uint64(atGenSt.Dev) != uint64(st.genSt.Dev) || uint64(atGenSt.Ino) != uint64(st.genSt.Ino) {
+				return errors.New("staged generation directory entry changed identity")
+			}
+			allowedGen := make(map[string]bool, len(st.genFiles))
+			for _, f := range st.genFiles {
+				allowedGen[f.name] = true
+				if err := verifyTrackedFileAt(st.genFD, f); err != nil {
+					return err
+				}
+			}
+			if err := verifyDirHasOnlyAllowedNames(st.genFD, allowedGen); err != nil {
+				return err
+			}
+		}
+		if err := verifyDirHasOnlyAllowedNames(st.gensFD, allowedGens); err != nil {
+			return err
+		}
+	}
+	if err := verifyDirHasOnlyAllowedNames(st.stageFD, allowedRoot); err != nil {
+		return err
+	}
+
+	// Unlink verified entries bottom-up.
+	if st.hasGen && st.genFD >= 0 {
+		for _, f := range st.genFiles {
+			if err := unlinkTrackedFileAt(st.genFD, f); err != nil {
+				return err
+			}
+		}
+		if err := removeTrackedEmptyDirAt(st.gensFD, st.genName, st.genSt); err != nil {
+			return err
+		}
+	}
+	if st.hasGens && st.gensFD >= 0 {
+		if err := removeTrackedEmptyDirAt(st.stageFD, gensDirName, st.gensSt); err != nil {
+			return err
+		}
+	}
+	for _, f := range st.rootFiles {
+		if err := unlinkTrackedFileAt(st.stageFD, f); err != nil {
+			return err
+		}
+	}
+	return removeTrackedEmptyDirAt(parentFD, st.stageName, st.stageSt)
 }
 
 // createPrivateStageDir exclusively creates a new private sibling staging
@@ -197,46 +431,6 @@ func publishStageDirAt(parentFD int, parentDir, stateDir, stageName string, stag
 		)
 	}
 	return false, nil
-}
-
-// removeStageDirByFD removes the contents of a staging directory created by
-// this process via its retained open descriptor, then removes stageName from
-// parentFD only if stageName still resolves to the same device and inode.
-func removeStageDirByFD(parentFD int, stageName string, stageFD int, stageSt syscall.Stat_t) error {
-	var curFDSt syscall.Stat_t
-	if err := syscall.Fstat(stageFD, &curFDSt); err != nil {
-		return err
-	}
-	if !sameFileIdentity(curFDSt, stageSt) {
-		return nil
-	}
-	names, err := listDirNamesAt(stageFD)
-	if err != nil {
-		return err
-	}
-	var removeErr error
-	for _, child := range names {
-		if err := removeGenerationEntryAt(stageFD, child, uint64(stageSt.Dev), false); err != nil && !errors.Is(err, os.ErrNotExist) {
-			removeErr = errors.Join(removeErr, fmt.Errorf("%s: %w", child, err))
-		}
-	}
-	if removeErr != nil {
-		return removeErr
-	}
-	var atSt unix.Stat_t
-	if err := unix.Fstatat(parentFD, stageName, &atSt, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		if errors.Is(err, syscall.ENOENT) {
-			return nil
-		}
-		return err
-	}
-	if uint64(atSt.Dev) != uint64(stageSt.Dev) || uint64(atSt.Ino) != uint64(stageSt.Ino) {
-		return nil
-	}
-	if err := unix.Unlinkat(parentFD, stageName, unix.AT_REMOVEDIR); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
 }
 
 // acquireParentDirLock takes an exclusive flock on a duplicate of the already
@@ -328,13 +522,71 @@ func classifyLeftoverStageDir(parentFD int, parentDir, name string) leftoverStag
 		return leftoverStageInspect
 	}
 
-	if ws.verifyFormatMarker() == nil {
-		return leftoverStageAbandoned
+	// Non-blocking lock check: if another gw process holds this workspace's
+	// own lock (for example a pre-created GW_DIR whose enrollment POST is in
+	// flight), skip it without warning.
+	hasLock := false
+	lockFD, lockErr := unix.Openat(ws.dirFD, lockFilename, syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
+	if lockErr == nil {
+		var lockSt syscall.Stat_t
+		if err := syscall.Fstat(lockFD, &lockSt); err != nil || validatePrivateFileStat(lockFilename, lockSt, uint32(os.Geteuid())) != nil {
+			_ = syscall.Close(lockFD)
+			return leftoverStageInspect
+		}
+		if err := syscall.Flock(lockFD, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			_ = syscall.Close(lockFD)
+			if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+				return leftoverStageNone
+			}
+			return leftoverStageInspect
+		}
+		_ = syscall.Flock(lockFD, syscall.LOCK_UN)
+		_ = syscall.Close(lockFD)
+		hasLock = true
+	} else if !errors.Is(lockErr, syscall.ENOENT) {
+		return leftoverStageInspect
 	}
-	if ws.validateRecoverablePartialLayout() == nil {
-		return leftoverStageAbandoned
+
+	// Reserve removal advice strictly for clearly abandoned stages matching
+	// the exact expected layout (format + unlocked lock + empty 0700 gens, no
+	// extra entries, no current). Anything ambiguous gets inspection advice.
+	names, err := listDirNamesAt(ws.dirFD)
+	if err != nil {
+		return leftoverStageInspect
 	}
-	return leftoverStageNone
+	if len(names) == 0 {
+		return leftoverStageInspect
+	}
+	hasFormat := false
+	hasGens := false
+	for _, entry := range names {
+		switch entry {
+		case formatFilename:
+			hasFormat = true
+		case lockFilename:
+			// verified above
+		case gensDirName:
+			hasGens = true
+		default:
+			return leftoverStageInspect
+		}
+	}
+	if !hasFormat || !hasLock || !hasGens {
+		return leftoverStageInspect
+	}
+	if ws.verifyFormatMarker() != nil {
+		return leftoverStageInspect
+	}
+	gensFD, err := openPrivateSubdir(ws.dirFD, gensDirName)
+	if err != nil {
+		return leftoverStageInspect
+	}
+	gensNames, err := listDirNamesAt(gensFD)
+	_ = syscall.Close(gensFD)
+	if err != nil || len(gensNames) != 0 {
+		return leftoverStageInspect
+	}
+	return leftoverStageAbandoned
 }
 
 // hasBoundCurrentGeneration reports whether w has a valid current generation
@@ -1146,12 +1398,46 @@ func validateLoadedGeneration(wsPath, genID string, privKey *mldsa.PrivateKey, r
 	}, nil
 }
 
+// currentPointerExpectation governs how stageAndPublishGenerationCheckedLocked
+// updates the workspace's `current` pointer:
+//   - replace=false: first pointer in a brand-new or empty workspace, using
+//     no-replace O_CREAT|O_EXCL semantics so a caller entry at `current` is
+//     never overwritten.
+//   - replace=true: compare-then-swap replacement of an existing enrolled
+//     identity, verifying `current` still has expectedSt (dev:ino) and
+//     expectedID immediately before committing.
+type currentPointerExpectation struct {
+	replace    bool
+	expectedID string
+	expectedSt unix.Stat_t
+}
+
 // stageAndPublishGenerationLocked stages a complete new generation (key.pem,
-// record.json, cfg/), fsyncs everything, and atomically publishes `current` in
-// one rename. A non-current directory can be either an interrupted stage or a
-// retired generation.
+// record.json), fsyncs everything, and publishes `current`. When `current`
+// already exists it snapshots its identity first for compare-then-swap; when
+// absent it uses no-replace semantics.
 // Caller must hold LockExclusive.
 func (w *Workspace) stageAndPublishGenerationLocked(genID string, keyPEM []byte, rec GenerationRecord) (*LoadedGeneration, error) {
+	var expect currentPointerExpectation
+	var curSt unix.Stat_t
+	if err := unix.Fstatat(w.dirFD, currentFilename, &curSt, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+		curID, idErr := w.CurrentGenerationID()
+		if idErr != nil {
+			return nil, fmt.Errorf("read current generation before replace: %w", idErr)
+		}
+		expect = currentPointerExpectation{replace: true, expectedID: curID, expectedSt: curSt}
+	} else if !errors.Is(err, syscall.ENOENT) {
+		return nil, fmt.Errorf("stat current generation: %w", err)
+	}
+	return w.stageAndPublishGenerationCheckedLocked(genID, keyPEM, rec, expect)
+}
+
+func (w *Workspace) stageAndPublishGenerationCheckedLocked(
+	genID string,
+	keyPEM []byte,
+	rec GenerationRecord,
+	expect currentPointerExpectation,
+) (*LoadedGeneration, error) {
 	if err := validateGenerationID(genID); err != nil {
 		return nil, err
 	}
@@ -1173,38 +1459,149 @@ func (w *Workspace) stageAndPublishGenerationLocked(genID string, keyPEM []byte,
 	}
 	defer syscall.Close(gensFD)
 
-	genFD, _, err := createPrivateSubdirExclusive(gensFD, "", genID)
+	genFD, genSt, err := createPrivateSubdirExclusive(gensFD, "", genID)
 	if err != nil {
 		return nil, fmt.Errorf("create generation directory %s: %w", genID, err)
 	}
+	var genFiles []trackedEntry
+	cleanupGen := func() {
+		allowed := make(map[string]bool, len(genFiles))
+		for _, f := range genFiles {
+			allowed[f.name] = true
+		}
+		if verifyDirHasOnlyAllowedNames(genFD, allowed) == nil {
+			for _, f := range genFiles {
+				_ = unlinkTrackedFileAt(genFD, f)
+			}
+			_ = removeTrackedEmptyDirAt(gensFD, genID, genSt)
+		}
+	}
 	defer syscall.Close(genFD)
 
-	if err := writeFileExclusiveAt(genFD, keyFilename, keyPEM); err != nil {
+	keySt, err := writeFileExclusiveStatAt(genFD, keyFilename, keyPEM)
+	if err != nil {
+		cleanupGen()
 		return nil, fmt.Errorf("write generation key: %w", err)
 	}
+	genFiles = append(genFiles, newTrackedEntry(keyFilename, keySt))
+
+	recJSON, err := strictjson.Marshal(rec, jsontext.WithIndent("  "))
+	if err != nil {
+		cleanupGen()
+		return nil, fmt.Errorf("marshal generation record: %w", err)
+	}
+	recJSON = append(recJSON, '\n')
+	recSt, err := writeFileExclusiveStatAt(genFD, recordFilename, recJSON)
+	if err != nil {
+		cleanupGen()
+		return nil, fmt.Errorf("write generation record: %w", err)
+	}
+	genFiles = append(genFiles, newTrackedEntry(recordFilename, recSt))
+
+	if err := syscall.Fsync(genFD); err != nil {
+		cleanupGen()
+		return nil, fmt.Errorf("fsync generation directory: %w", err)
+	}
+	if err := syscall.Fsync(gensFD); err != nil {
+		cleanupGen()
+		return nil, fmt.Errorf("fsync gens directory: %w", err)
+	}
+
+	if !expect.replace {
+		if err := writeFileExclusiveAt(w.dirFD, currentFilename, []byte(genID+"\n")); err != nil {
+			cleanupGen()
+			if errors.Is(err, syscall.EEXIST) {
+				return nil, safeWrap("workspace current pointer already exists unexpectedly; leaving it intact", ErrPathRejected)
+			}
+			return nil, fmt.Errorf("publish current generation: %w", err)
+		}
+		return loaded, nil
+	}
+
+	// Compare-then-swap: verify current still refers to the exact expected file
+	// and generation immediately before committing the replacement.
+	var curSt unix.Stat_t
+	if err := unix.Fstatat(w.dirFD, currentFilename, &curSt, unix.AT_SYMLINK_NOFOLLOW); err != nil ||
+		uint64(curSt.Dev) != uint64(expect.expectedSt.Dev) || uint64(curSt.Ino) != uint64(expect.expectedSt.Ino) {
+		cleanupGen()
+		return nil, safeWrap("workspace current pointer was moved or replaced during enrollment; leaving it intact", ErrPathRejected)
+	}
+	curID, err := w.CurrentGenerationID()
+	if err != nil || curID != expect.expectedID {
+		cleanupGen()
+		return nil, safeWrap("workspace current generation changed during enrollment; leaving it intact", ErrPathRejected)
+	}
+	if err := writeFileAtomicAt(w.dirFD, currentFilename, []byte(genID+"\n")); err != nil {
+		cleanupGen()
+		return nil, fmt.Errorf("publish current generation: %w", err)
+	}
+
+	return loaded, nil
+}
+
+// stageGenerationTracked writes the generation directory, key.pem, record.json,
+// and no-replace `current` pointer inside a brand-new stagedTree, recording
+// every created entry by (name, dev, ino) so failed-commit cleanup removes
+// only unchanged entries created by this call.
+func stageGenerationTracked(
+	st *stagedTree,
+	stateDir, genID string,
+	keyPEM []byte,
+	rec GenerationRecord,
+) (*LoadedGeneration, error) {
+	if err := validateGenerationID(genID); err != nil {
+		return nil, err
+	}
+	privKey, err := parseMLDSA65PrivateKeyPEM(keyPEM)
+	if err != nil {
+		return nil, err
+	}
+	rec.Version = recordSchemaVersion
+	rec.Generation = genID
+	rec.WorkspacePath = stateDir
+	loaded, err := validateLoadedGeneration(stateDir, genID, privKey, rec)
+	if err != nil {
+		return nil, err
+	}
+
+	genFD, genSt, err := createPrivateSubdirExclusive(st.gensFD, "", genID)
+	if err != nil {
+		return nil, fmt.Errorf("create generation directory %s: %w", genID, err)
+	}
+	st.genName = genID
+	st.genFD = genFD
+	st.genSt = genSt
+	st.hasGen = true
+
+	keySt, err := writeFileExclusiveStatAt(genFD, keyFilename, keyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("write generation key: %w", err)
+	}
+	st.genFiles = append(st.genFiles, newTrackedEntry(keyFilename, keySt))
 
 	recJSON, err := strictjson.Marshal(rec, jsontext.WithIndent("  "))
 	if err != nil {
 		return nil, fmt.Errorf("marshal generation record: %w", err)
 	}
 	recJSON = append(recJSON, '\n')
-	if err := writeFileExclusiveAt(genFD, recordFilename, recJSON); err != nil {
+	recSt, err := writeFileExclusiveStatAt(genFD, recordFilename, recJSON)
+	if err != nil {
 		return nil, fmt.Errorf("write generation record: %w", err)
 	}
+	st.genFiles = append(st.genFiles, newTrackedEntry(recordFilename, recSt))
 
 	if err := syscall.Fsync(genFD); err != nil {
 		return nil, fmt.Errorf("fsync generation directory: %w", err)
 	}
-	if err := syscall.Fsync(gensFD); err != nil {
+	if err := syscall.Fsync(st.gensFD); err != nil {
 		return nil, fmt.Errorf("fsync gens directory: %w", err)
 	}
 
-	// Single atomic rename publishes the new generation and simultaneously
-	// supersedes any previous generation with zero crash window.
-	if err := writeFileAtomicAt(w.dirFD, currentFilename, []byte(genID+"\n")); err != nil {
+	curSt, err := writeFileExclusiveStatAt(st.stageFD, currentFilename, []byte(genID+"\n"))
+	if err != nil {
 		return nil, fmt.Errorf("publish current generation: %w", err)
 	}
-
+	st.rootFiles = append(st.rootFiles, newTrackedEntry(currentFilename, curSt))
 	return loaded, nil
 }
 
