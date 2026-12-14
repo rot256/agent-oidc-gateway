@@ -52,7 +52,8 @@ func proxyGrantRefusal(w http.ResponseWriter, err error) int {
 	if errors.Is(err, credservice.ErrLocked) {
 		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.Locked, "The gateway is locked.")
 	}
-	return proxyRefusal(w, http.StatusForbidden, errcode.GrantMissing, "Missing GitHub token grant. Run gw add github:token.")
+	w.Header().Set(wire.TokenGrantMissingHeader, "1")
+	return proxyRefusal(w, http.StatusForbidden, errcode.GrantMissing, wire.TokenGrantMissingMessage+" "+wire.TokenGrantAdvice)
 }
 
 func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity credservice.Identity) (status int) {

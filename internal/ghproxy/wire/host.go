@@ -14,10 +14,16 @@ const Route = "/gw/v1/github/proxy"
 const CheckRoute = Route + "/check"
 
 const (
-	HostHeader   = "X-Gateway-Github-Host"
-	MethodHeader = "X-Gateway-Github-Method"
-	TargetHeader = "X-Gateway-Github-Target"
-	ErrorHeader  = "X-Gateway-Error"
+	HostHeader              = "X-Gateway-Github-Host"
+	MethodHeader            = "X-Gateway-Github-Method"
+	TargetHeader            = "X-Gateway-Github-Target"
+	ErrorHeader             = "X-Gateway-Error"
+	TokenGrantMissingHeader = "X-Gateway-Github-Token-Grant-Missing"
+)
+
+const (
+	TokenGrantMissingMessage = "Missing GitHub token grant."
+	TokenGrantAdvice         = "Run gw add github:token."
 )
 
 const (

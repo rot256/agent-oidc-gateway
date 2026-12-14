@@ -304,7 +304,9 @@ func TestNativeGitHubProxy(t *testing.T) {
 	if got := runCommand(t, work, append(env, "GW_CLIENT_TOKEN="+enrolled.Token), gw, "init", "--name", "native-github"); got.code != 0 {
 		t.Fatalf("enrollment failed: %s", got.err)
 	}
-	if got := run(work, "run", "gh", "api", "repos/"+slug); got.code == 0 || !strings.Contains(got.err, "gw add github:token") || calls.Load() != 0 {
+	const tokenAdvice = "gw add github:token"
+	if got := run(work, "run", "gh", "api", "repos/"+slug); got.code != 1 ||
+		strings.Count(got.err, tokenAdvice) != 1 || calls.Load() != 0 {
 		t.Fatalf("missing grant was not refused: %+v", got)
 	}
 	if got := run(work, "run", "git", "clone", seed, "local-clone"); got.code != 0 {
@@ -348,12 +350,17 @@ func TestNativeGitHubProxy(t *testing.T) {
 		!strings.Contains(got.err, "gw add github:token") || calls.Load() != 0 {
 		t.Errorf("the gh marker changed explicit gw run git authorization: %+v", got)
 	}
-	beforeNested := calls.Load()
-	beforeNestedAudit := len(fixture.log.String())
-	if got := runCommand(t, work, nestedGitEnv, gw, "run", "gh", "fixture-remote", repoURL); got.code == 0 ||
-		!strings.Contains(got.err, "403") || calls.Load() != beforeNested {
-		t.Errorf("outer proxy did not refuse nested Git without the grant: %+v", got)
+	checkNestedDenial := func() {
+		t.Helper()
+		before := calls.Load()
+		got := runCommand(t, work, nestedGitEnv, gw, "run", "gh", "fixture-remote", repoURL)
+		if got.code != 128 || !strings.Contains(got.err, "403") ||
+			strings.Count(got.err, tokenAdvice) != 1 || calls.Load() != before {
+			t.Errorf("expected a nested Git 403 with exactly one grant hint: %+v", got)
+		}
 	}
+	beforeNestedAudit := len(fixture.log.String())
+	checkNestedDenial()
 	var nestedRefusals int
 	for _, line := range strings.Split(fixture.log.String()[beforeNestedAudit:], "\n") {
 		var event struct {
@@ -411,7 +418,7 @@ func TestNativeGitHubProxy(t *testing.T) {
 	t.Cleanup(func() { _ = opened.Close() })
 	fixture.owner = opened.HTTPClient
 	grant := fixture.grant(t, githubpolicy.PermToken, "")
-	beforeNested = calls.Load()
+	beforeNested := calls.Load()
 	if got := runCommand(t, work, nestedGitEnv, gw, "run", "gh", "fixture-remote", repoURL); got.code != 0 ||
 		!strings.Contains(got.out, "\tHEAD") || calls.Load() == beforeNested {
 		t.Errorf("nested Git did not use the outer HTTPS transport with a live grant: %+v", got)
@@ -821,6 +828,7 @@ func TestNativeGitHubProxy(t *testing.T) {
 	if resp.StatusCode != http.StatusForbidden || !reused.Load() {
 		t.Fatalf("revoked proxy returned %d on reused connection=%v", resp.StatusCode, reused.Load())
 	}
+	checkNestedDenial()
 	if log := fixture.log.String(); strings.Contains(log, proxyFixtureToken) || strings.Contains(log, "fixture-query-marker") {
 		t.Fatal("GitHub token or query field reached the audit log")
 	}

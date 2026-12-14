@@ -32,13 +32,13 @@ type Invocation struct {
 	CAPath string
 	Dir    string
 
-	server       *http.Server
-	dirLock      *os.File
-	ctx          context.Context
-	cancel       context.CancelFunc
-	once         sync.Once
-	err          error
-	grantMissing atomic.Bool
+	server            *http.Server
+	dirLock           *os.File
+	ctx               context.Context
+	cancel            context.CancelFunc
+	once              sync.Once
+	err               error
+	tokenGrantMissing atomic.Bool
 }
 
 func Start(ctx context.Context, until time.Time, relay Relay) (*Invocation, error) {
@@ -81,13 +81,6 @@ func Start(ctx context.Context, until time.Time, relay Relay) (*Invocation, erro
 	}
 	proxyPassword := rand.Text()
 	p.URL = (&url.URL{Scheme: "http", Host: listener.Addr().String(), User: url.UserPassword("gw", proxyPassword)}).String()
-	forward := func(ctx context.Context, host string, req *http.Request) (*http.Response, error) {
-		resp, err := relay(ctx, host, req)
-		if err == nil && resp.Header.Get(wire.ErrorHeader) == errcode.GrantMissing.String() {
-			p.grantMissing.Store(true)
-		}
-		return resp, err
-	}
 	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("gw:"+proxyPassword))
 	p.server = &http.Server{
 		ReadHeaderTimeout: 10 * time.Second,
@@ -108,7 +101,7 @@ func Start(ctx context.Context, until time.Time, relay Relay) (*Invocation, erro
 			case err != nil:
 				wire.Reject(w, http.StatusBadRequest, errcode.InvalidRequest, err.Error())
 			default:
-				connect(w, r, host, leaves[host], forward)
+				p.connect(w, r, host, leaves[host], relay)
 			}
 		}),
 	}
@@ -118,9 +111,9 @@ func Start(ctx context.Context, until time.Time, relay Relay) (*Invocation, erro
 	return p, nil
 }
 
-// GrantMissing reports whether the gateway rejected a request for lack of access.
-func (p *Invocation) GrantMissing() bool {
-	return p.grantMissing.Load()
+// TokenGrantMissing reports whether the gateway refused a request for lack of blanket GitHub access.
+func (p *Invocation) TokenGrantMissing() bool {
+	return p.tokenGrantMissing.Load()
 }
 
 // Context ends when the listener is closed or its trust expires.
@@ -142,7 +135,7 @@ func (p *Invocation) Close() error {
 	return p.err
 }
 
-func connect(w http.ResponseWriter, r *http.Request, host string, leaf *tls.Certificate, relay Relay) {
+func (p *Invocation) connect(w http.ResponseWriter, r *http.Request, host string, leaf *tls.Certificate, relay Relay) {
 	conn, buf, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		wire.Reject(w, http.StatusBadRequest, errcode.InvalidRequest, "GitHub proxy requires HTTP/1.1.")
@@ -187,14 +180,14 @@ func connect(w http.ResponseWriter, r *http.Request, host string, leaf *tls.Cert
 				wire.Reject(w, http.StatusForbidden, errcode.GithubProxyHost, "The request does not match the GitHub CONNECT host.")
 				return
 			}
-			serve(w, req, host, relay)
+			p.serve(w, req, host, relay)
 		}),
 	}
 	defer server.Close()
 	_ = server.Serve(&singleConnListener{conn: inner, done: make(chan struct{})})
 }
 
-func serve(w http.ResponseWriter, req *http.Request, host string, relay Relay) {
+func (p *Invocation) serve(w http.ResponseWriter, req *http.Request, host string, relay Relay) {
 	controller := http.NewResponseController(w)
 	if req.ContentLength != 0 && controller.EnableFullDuplex() != nil {
 		wire.Reject(w, http.StatusInternalServerError, errcode.InternalError, "GitHub proxy could not open the request stream.")
@@ -212,8 +205,13 @@ func serve(w http.ResponseWriter, req *http.Request, host string, relay Relay) {
 			Error struct{ Message string }
 		}
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&e)
-		if code == errcode.GrantMissing.String() {
-			e.Error.Message = "Missing GitHub token grant. Run gw add github:token."
+		// Older gateways send the same error without the explicit marker.
+		// Leave the advice to the launcher so the invocation prints it once.
+		if code == errcode.GrantMissing.String() &&
+			(resp.Header.Get(wire.TokenGrantMissingHeader) == "1" ||
+				e.Error.Message == wire.TokenGrantMissingMessage+" "+wire.TokenGrantAdvice) {
+			p.tokenGrantMissing.Store(true)
+			e.Error.Message = wire.TokenGrantMissingMessage
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set(wire.ErrorHeader, code)
