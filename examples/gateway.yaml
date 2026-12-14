@@ -142,6 +142,13 @@ credential_groups:
     - "github:issues:write acme/*"
     - "github:actions:write acme/*"
     - "sign:commit"
+    # Creating new private repositories under acme. A grant creates the one
+    # repository it names, once, and gives no access to it; these rules
+    # decide access to the new repository like any other. Restrict names
+    # with a pattern (acme/agent-*, acme/{agent}-*) and allow more with
+    # options: public, internal, template (copy a template repository the
+    # agent can read).
+    - "github:repos:create acme"
   # Optional separate group for deleting refs or pushing tags. Branch and tag
   # patterns after "@" are case-sensitive (exact name or trailing "*" wildcard).
   # Add "delete" to permit ref deletions and "update" on @tag: rules to permit

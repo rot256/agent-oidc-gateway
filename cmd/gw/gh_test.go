@@ -440,6 +440,10 @@ type ghFixtureState struct {
 	calls  atomic.Int64
 	writes atomic.Int64
 
+	// extra answers the requests it claims before the fixture does
+	// (repository creation; see gh_repo_create_test.go).
+	extra atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
+
 	smallLog   string
 	zipBytes   []byte
 	stepLogZip []byte
@@ -915,6 +919,9 @@ func startFakeGitHubUpstream(t *testing.T, state *ghFixtureState) *fakeGitHubUps
 
 func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	st.calls.Add(1)
+	if extra := st.extra.Load(); extra != nil && (*extra)(w, r) {
+		return
+	}
 	if r.URL.Path == "/archive.zip" {
 		st.mu.Lock()
 		zb := st.zipBytes
@@ -2691,6 +2698,8 @@ func startGHGatewayHarness(t *testing.T, baseNow time.Time, certLifetime, maxAge
 		},
 		CredentialGroups: map[string][]string{
 			"auto-github": {"github:* acme/widgets", "github:contents:write acme/widgets@main", "github:issues:read acme/docs"},
+			// Standing access to create repositories (gh_repo_create_test.go).
+			"repo-create": {"github:repos:create acme public internal template", "github:repos:create gw-bot", "github:contents:read " + testGHTemplateRepo},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:admin"}},
@@ -2698,6 +2707,7 @@ func startGHGatewayHarness(t *testing.T, baseNow time.Time, certLifetime, maxAge
 			// Approved grants, not standing access: tests cover refusals
 			// before a grant exists and after it ends.
 			"auto-github": {Principals: []string{"user:admin"}},
+			"repo-create": {None: true},
 		},
 		Clients: map[string]config.ClientConfig{
 			"dev": {TokenHash: config.HashClientToken(token)},
@@ -2723,6 +2733,8 @@ func startGHGatewayHarness(t *testing.T, baseNow time.Time, certLifetime, maxAge
 				return testGHRepoID, nil
 			case strings.EqualFold(slug, testGHDocsRepo):
 				return testGHDocsRepoID, nil
+			case strings.EqualFold(slug, testGHTemplateRepo):
+				return testGHTemplateRepoID, nil
 			}
 			return 0, githubpolicy.ErrRepoNotFound
 		}),

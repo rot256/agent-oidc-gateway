@@ -81,6 +81,17 @@ gw gh issue comment 7 -R OWNER/REPO --body "Fixed in #42."
 gw gh issue close 7 -R OWNER/REPO --reason completed
 ```
 
+Create a new repository (`repos:create` needs approval under the usual
+policy, and the grant creates that one repository once). It gives no access
+to the new repository: clone and push it under the usual rules.
+
+```sh
+gw add 'github:repos:create=OWNER/REPO private'   # needs approval
+gw wait
+gw gh repo create OWNER/REPO --private --description "Internal tool"
+gw git clone https://github.com/OWNER/REPO.git    # may need gw add github:contents:read=OWNER/REPO
+```
+
 Delete your branch after merge, or push a release tag. Both need the option on
 the grant and a config rule that allows it. The usual policy has no such rule,
 so there `gw add` refuses these pairs with `permission_denied`:
@@ -158,7 +169,9 @@ files. Pushing new LFS objects is not possible; ask the human.
 Only the commands below go through the gateway. Give `-R OWNER/REPO` (or run
 inside a clone with a github.com remote) and the PR, issue or run number.
 Anything else, including `--web`, `--jq`, `--template`, interactive prompts and
-other flags, runs native `gh` with your own credentials (normally none).
+other flags, runs native `gh` with your own credentials (normally none), except
+`repo create`: what it cannot serve fails (exit 1) with an error that says
+what `is not supported through the gateway` and what to run instead.
 Always pass `--title` and `--body` (or `--body-file`) where listed.
 
 | Command | Flags | Permission |
@@ -186,9 +199,15 @@ Always pass `--title` and `--body` (or `--body-file`) where listed.
 | `gw gh run rerun <run_id>` | `--failed` | actions:write |
 | `gw gh run watch <run_id>` | `--exit-status`, `--interval <seconds>` | actions:read |
 | `gw gh repo view [<OWNER/REPO>]` | `--branch`, `--json` | contents:read |
+| `gw gh repo create <OWNER/NAME>` (alias `new`) | one of `--public`, `--private`, `--internal`; `--description`, `--homepage`, `--team`, `--template OWNER/REPO`, `--include-all-branches`, `--add-readme`, `--license`, `--gitignore`, `--disable-issues`, `--disable-wiki`, `--hash-algorithm`; deprecated as in gh: `--confirm`, `--enable-issues`, `--enable-wiki`; refused: `--clone`, `--source`, `--push`, `--remote` | repos:create (`OWNER/NAME <visibility>`, plus ` template=OWNER/REPO` or ` init` for `--add-readme`/`--license`/`--gitignore`); a template also needs contents:read on it |
 
-Every routed command also takes `-R`/`--repo OWNER/REPO` (not `repo view`) and
-`--help`. `pr checks` exits 0 when checks pass, 8 while pending, 1 on failure.
+Every routed command also takes `-R`/`--repo OWNER/REPO` (not `repo view` or
+`repo create`) and `--help`. `repo create` refuses interactive mode, a name or
+template without `OWNER/`, `--clone` (clone afterwards with `gw git clone`),
+`--source`/`--push`/`--remote` (add the remote and push with `gw git`),
+`--internal` with `--template`, and names GitHub would rewrite. On success it
+prints the URL like gh and, on stderr, that the new repository needs its own
+grants. An existing name fails with `repo_exists` and changes nothing. `pr checks` exits 0 when checks pass, 8 while pending, 1 on failure.
 `run view --log`/`--log-failed` print the last 256 KiB. `pr merge` without
 `--match-head-commit` merges the head as it is right before the call.
 `gw gh` exits 3 for a host other than github.com, 4 when the workspace is not

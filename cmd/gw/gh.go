@@ -80,6 +80,7 @@ const ghSupportedCommandsSummary = `Gateway-routed "gw gh" commands:
   run rerun <run-id>       [--failed] [-R <owner/repo>]
   run watch <run-id>       [--exit-status] [--interval <sec>] [-R <owner/repo>]
   repo view [<owner/repo>] [--branch <b>] [--json <fields>]
+  repo create (alias: new) <owner/name> (--public | --private | --internal) [--description <d>] [--homepage <url>] [--team <slug>] [--template <owner/repo> [--include-all-branches]] [--add-readme] [--license <key>] [--gitignore <name>] [--disable-issues] [--disable-wiki] [--hash-algorithm sha1|sha256]
 
 gw gh supports github.com only. Unqualified repository selectors always
 target github.com. A non-github.com GH_HOST exits with status 3 on every
@@ -90,7 +91,9 @@ with status 3. Flag combinations on the commands listed above that gh
 refuses only after checking its own login (such as an empty --body on a
 comment review) exit with gh's message and status 1, without native gh. Any
 other gh command or flag combination runs native gh unchanged (without
-parsing subcommand-specific -R flags).`
+parsing subcommand-specific -R flags), except repo create: a form the gateway
+cannot serve (interactive mode, --clone, --source, a name without OWNER/)
+fails with a gw gh error naming the supported form.`
 
 type ghTargetProbe struct {
 	probed   bool
@@ -293,6 +296,7 @@ type ghCommandFlags struct {
 	interval       int
 	positional     []string
 	target         ghTargetProbe
+	repoCreate     ghRepoCreateFlags
 }
 
 func (pf *ghCommandFlags) changed(name string) bool {
@@ -398,6 +402,7 @@ func printGHGroupHelp(w io.Writer, group string) bool {
 		fmt.Fprintln(w, "  gw gh repo <command> [flags]")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "GATEWAY-ROUTED COMMANDS")
+		fmt.Fprintln(w, "  create (new):  Create a new repository")
 		fmt.Fprintln(w, "  view:          View repository metadata and README")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "FLAGS")
@@ -430,7 +435,8 @@ var ghRoutedSubcommands = map[string]map[string]string{
 		"view": "view", "rerun": "rerun", "watch": "watch",
 	},
 	"repo": {
-		"view": "view",
+		"view":   "view",
+		"create": "create", "new": "create",
 	},
 }
 
@@ -445,6 +451,8 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		return false
 	}
 	switch group + " " + canon {
+	case "repo create":
+		printGHRepoCreateHelp(w)
 	case "pr create":
 		fmt.Fprintln(w, "Create a pull request on GitHub.")
 		fmt.Fprintln(w, "")
@@ -913,6 +921,10 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 	}
 
 	subArgs := ghArgsMinusFirstX(afterFirst, rawSub, groupFS)
+	if group == "repo" && canonSub == "create" {
+		// Never handed to native gh: see ghUnsupportedError.
+		return runGHRepoCreate(ctx, subArgs, opts)
+	}
 	pf := newGHSubcommandFlagSet(group, canonSub)
 	if err := pf.fs.Parse(subArgs); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
@@ -1166,6 +1178,8 @@ func newGHSubcommandFlagSet(group, canonSub string) *ghCommandFlags {
 		// cli/cli v2.107.0 pkg/cmd/repo/view/view.go#L70-L71 & pkg/cmdutil/json_flags.go#L45
 		fs.StringVarP(&pf.branch, "branch", "b", "", "")
 		fs.StringSliceVar(&pf.jsonFields, "json", nil, "")
+	case "repo create":
+		registerGHRepoCreateFlags(fs, &pf.repoCreate)
 	}
 	return pf
 }
