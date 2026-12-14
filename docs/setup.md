@@ -210,7 +210,9 @@ transient environment settings (`GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/
 `GIT_CONFIG_VALUE_n` and `GIT_SSH_COMMAND`): a `url.ssh://git@gw.invalid/.insteadOf`
 rewrite for GitHub URLs, gateway SSH transport, and `gpg.ssh.program` pointing
 to `gw`. It never sets `gpg.format`, `user.signingKey`, `user.name`,
-`user.email` or `*.gpgSign`. Local commands that neither sign nor contact a
+`user.email` or `*.gpgSign`. When `GW_ORIGIN` and a bootstrap token are set and the workspace has no usable
+enrollment, `gw git` enrolls once before starting `git` (warning and continuing
+on failure); once enrolled, local commands that neither sign nor contact a
 remote never contact the gateway. Native `git` run outside `gw`'s environment
 never uses gateway credentials for GitHub or signing (with the wrapper symlink
 on `PATH`, bare `git` invokes `gw git`, and a native `git` started inside a

@@ -123,8 +123,11 @@ Under the usual policy `github:read` and `github:contents:write` on
 
 Run any git command as `gw git <args>`. GitHub URLs (`https://github.com/...`,
 `git@github.com:...`) are routed through the gateway; nothing is written to git
-config. Other remotes use your own transport. Local commands never contact the
-gateway. While routing is active, `git remote -v` shows `ssh://git@gw.invalid/`.
+config. Other remotes use your own transport. When `GW_ORIGIN` and a bootstrap
+token are set and the workspace has no usable enrollment, `gw git` enrolls once
+before starting git (warning and continuing if that fails); once enrolled,
+local commands never contact the gateway. While routing is active,
+`git remote -v` shows `ssh://git@gw.invalid/`.
 
 Push refusals show per ref, for example
 `! [remote rejected] feat/x -> feat/x (gateway: access denied: missing github:contents:write OWNER/REPO@feat/x; run: gw add 'github:contents:write=OWNER/REPO@feat/x')`.
