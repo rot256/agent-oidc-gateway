@@ -293,6 +293,7 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 	if caps.SigningPublicKey != "" {
 		fmt.Fprintf(w, "signing_public_key: %s\n", gwclient.SanitizeDisplayText(caps.SigningPublicKey))
 		fmt.Fprintf(w, "git_signing_config: git config --global gpg.format ssh && git config --global user.signingKey %s\n", gwclient.GitSigningKeySentinel)
+		fmt.Fprintf(w, "git_signing_oneshot: gw git -c gpg.format=ssh -c user.signingKey=%s commit -S -m \"...\"\n", gwclient.GitSigningKeySentinel)
 	}
 	if caps.SignCommitRefused {
 		fmt.Fprintln(w, "sign_commit_refused: true")
@@ -367,12 +368,24 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 	}
 
 	if len(caps.Boxes) > 0 {
+		sshHost := ""
+		if caps.Agent != nil {
+			sshHost = gwclient.SanitizeDisplayText(caps.Agent.SSHHost)
+		}
 		fmt.Fprintf(w, "boxes: %d\n", len(caps.Boxes))
 		for _, b := range caps.Boxes {
 			var parts []string
-			parts = append(parts, gwclient.SanitizeDisplayText(b.Name))
+			boxName := gwclient.SanitizeDisplayText(b.Name)
+			parts = append(parts, boxName)
 			if len(b.Accounts) > 0 {
 				parts = append(parts, "accounts="+gwclient.SanitizeDisplayText(strings.Join(b.Accounts, ",")))
+				if sshHost != "" {
+					dests := make([]string, len(b.Accounts))
+					for i, acct := range b.Accounts {
+						dests[i] = boxName + "+" + gwclient.SanitizeDisplayText(acct) + "@" + sshHost
+					}
+					parts = append(parts, "ssh="+strings.Join(dests, ","))
+				}
 			}
 			if b.Host != "" {
 				parts = append(parts, "host="+gwclient.SanitizeDisplayText(b.Host))

@@ -337,8 +337,13 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		_, standing := cfg.StandingAccess(item.approvalPair())
 		if !standing && !cfg.IsAutoApproved(item.approvalPair()) && !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
 			if advice := advisePair(cfg, item.approvalPair()); advice.HasAlternative() {
-				if issue := bad.add(i, pair.Permission, errcode.PermissionDenied, "Gateway policy does not allow this pair.", "Ask the human for it, or request the alternative instead."); issue != nil {
-					issue.Alternative = NeedFor(pair, advice).Alternative
+				alt := NeedFor(pair, advice).Alternative
+				suggestion := "Ask the human for it, or request the alternative instead."
+				if alt != nil && alt.Standing {
+					suggestion = "Ask the human for it, or use the standing alternative below (no gw add needed)."
+				}
+				if issue := bad.add(i, pair.Permission, errcode.PermissionDenied, "Gateway policy does not allow this pair.", suggestion); issue != nil {
+					issue.Alternative = alt
 				}
 			} else {
 				bad.add(i, pair.Permission, errcode.PermissionDenied, "Gateway policy does not allow this pair.", "Ask the human for it; no allowed pair serves the same purpose.")
