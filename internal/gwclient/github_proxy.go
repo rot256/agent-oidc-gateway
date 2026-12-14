@@ -12,11 +12,12 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 )
 
 var (
 	ErrGitHubProxyGrant   = errors.New("missing GitHub token grant. Run gw add github:token")
-	ErrGitHubProxyCommand = errors.New("this command is not available through the GitHub proxy")
+	ErrGitHubProxyCommand = errors.New("use a supported gh command: api, repo, issue, pr, run, release, workflow, label, search, or project")
 )
 
 func (s *GatewaySession) StartGitHubProxy(ctx context.Context) (*ghproxy.Invocation, error) {
@@ -71,8 +72,16 @@ func (s *GatewaySession) StartGitHubProxy(ctx context.Context) (*ghproxy.Invocat
 // provide its HTTPS transport helper with the same proxy and trust bundle.
 func GitHubProxyEnvironment(p *ghproxy.Invocation, env []string) ([]string, error) {
 	out := unsetEnvVars(env, "https_proxy", "http_proxy", "all_proxy", "no_proxy", "NO_PROXY", "ALL_PROXY",
-		"GH_REPO", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+		"GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
 		"GIT_SSL_NO_VERIFY", "GIT_EXEC_PATH", "GIT_CONFIG_PARAMETERS", "GIT_PROXY_COMMAND")
+	for i := len(env) - 1; i >= 0; i-- {
+		if repo, ok := strings.CutPrefix(env[i], "GH_REPO="); ok {
+			if !githubCLIRepo(repo) {
+				out = unsetEnvVars(out, "GH_REPO")
+			}
+			break
+		}
+	}
 	for key, val := range map[string]string{
 		"HTTPS_PROXY": p.URL, "HTTP_PROXY": p.URL, "SSL_CERT_FILE": p.CAPath, "SSL_CERT_DIR": p.Dir,
 		"GIT_SSL_CAINFO": p.CAPath, "GH_CONFIG_DIR": p.Dir, "GH_HOST": wire.GitHost, "GH_TOKEN": p.Token,
@@ -93,23 +102,59 @@ func GitHubProxyEnvironment(p *ghproxy.Invocation, env []string) ([]string, erro
 	})
 }
 
-// ValidateGitHubProxyCommand keeps arbitrary extension and helper dispatch
-// outside the invocation that holds the proxy handle.
-func ValidateGitHubProxyCommand(binary string, args []string) error {
-	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return ErrGitHubProxyCommand
-	}
-	switch binary {
-	case "gh":
-		switch args[0] {
-		case "api", "repo", "issue", "pr", "run", "release", "workflow", "label", "search", "project":
-			return nil
+func githubCLIRepo(repo string) bool {
+	if strings.Count(repo, "/") == 2 {
+		host, name, _ := strings.Cut(repo, "/")
+		if !strings.EqualFold(host, wire.GitHost) {
+			return false
 		}
-	case "git":
-		switch args[0] {
-		case "clone", "fetch", "ls-remote", "push":
-			return nil
+		repo = name
+	}
+	_, err := githubpolicy.ParseRepoTarget(repo)
+	return err == nil
+}
+
+// GitHubCLICommand classifies native gh built-ins before installing the
+// invocation's environment. Version and simple help invocations run locally.
+func GitHubCLICommand(args []string) (proxy bool, err error) {
+	for len(args) > 0 {
+		var repo string
+		switch {
+		case args[0] == "-R" || args[0] == "--repo":
+			if len(args) < 2 {
+				return false, fmt.Errorf("%w: -R needs a GitHub repository", ErrGitHubProxyCommand)
+			}
+			repo, args = args[1], args[2:]
+		case strings.HasPrefix(args[0], "--repo="):
+			repo, args = strings.TrimPrefix(args[0], "--repo="), args[1:]
+		case strings.HasPrefix(args[0], "-R"):
+			repo, args = strings.TrimPrefix(args[0], "-R"), args[1:]
+		default:
+			return classifyGitHubCLI(args)
+		}
+		if !githubCLIRepo(repo) {
+			return false, fmt.Errorf("%w: use -R [github.com/]owner/repo", ErrGitHubProxyCommand)
 		}
 	}
-	return fmt.Errorf("%w for %s", ErrGitHubProxyCommand, binary)
+	return false, nil
+}
+
+func classifyGitHubCLI(args []string) (bool, error) {
+	if args[0] == "help" || (len(args) == 1 && (args[0] == "--version" || args[0] == "version")) {
+		return false, nil
+	}
+	for _, arg := range args {
+		if arg == "--help" || arg == "-h" {
+			return false, nil
+		}
+		if strings.HasPrefix(arg, "-") {
+			break
+		}
+	}
+	switch args[0] {
+	case "api", "repo", "issue", "pr", "run", "release", "workflow", "label", "search", "project":
+		return true, nil
+	default:
+		return false, ErrGitHubProxyCommand
+	}
 }

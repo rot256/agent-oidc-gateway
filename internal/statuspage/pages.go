@@ -213,12 +213,13 @@ type permissionRow struct {
 	EvidenceKind         string
 	CloudflareResource   string
 	HideVerifiedID       bool
-	UnsafeTipID          string
+	WarningTipID         string
 	Action               string
 	Target               string
 	EscapedTarget        string
 	Dangerous            bool
 	GitHubToken          bool
+	GitHubTokenWarning   string
 	DefaultBranch        credservice.DefaultBranchEvidence
 	DefaultBranchPattern bool
 	DefaultBranchName    string
@@ -367,14 +368,14 @@ func (v permissionListView) Revoke(grant *grantAction) revokeContext {
 }
 
 var repoPermissionBadges = map[string]rightBadge{
-	githubpolicy.PermContentsRead:      {Label: "Contents Read", Class: "right-read"},
-	githubpolicy.PermContentsWrite:     {Label: "Contents Write", Class: "right-write"},
-	githubpolicy.PermPullRequestsRead:  {Label: "Pull Requests Read", Class: "right-pr"},
-	githubpolicy.PermPullRequestsWrite: {Label: "Pull Requests Write", Class: "right-pr"},
-	githubpolicy.PermIssuesRead:        {Label: "Issues Read", Class: "right-issue"},
-	githubpolicy.PermIssuesWrite:       {Label: "Issues Write", Class: "right-issue"},
-	githubpolicy.PermActionsRead:       {Label: "Actions Read", Class: "right-read"},
-	githubpolicy.PermActionsWrite:      {Label: "Actions Write", Class: "right-ci-rerun"},
+	githubpolicy.PermContentsRead:      {Label: "Contents:Read", Class: "right-read"},
+	githubpolicy.PermContentsWrite:     {Label: "Contents:Write", Class: "right-write"},
+	githubpolicy.PermPullRequestsRead:  {Label: "PR:Read", Class: "right-pr"},
+	githubpolicy.PermPullRequestsWrite: {Label: "PR:Write", Class: "right-pr"},
+	githubpolicy.PermIssuesRead:        {Label: "Issues:Read", Class: "right-issue"},
+	githubpolicy.PermIssuesWrite:       {Label: "Issues:Write", Class: "right-issue"},
+	githubpolicy.PermActionsRead:       {Label: "Actions:Read", Class: "right-read"},
+	githubpolicy.PermActionsWrite:      {Label: "Actions:Write", Class: "right-ci-rerun"},
 }
 
 func repoPermissionBadge(permission, fallback string) rightBadge {
@@ -385,30 +386,25 @@ func repoPermissionBadge(permission, fallback string) rightBadge {
 }
 
 var permissionActions = map[string]string{
-	githubpolicy.PermToken:             "GitHub:Token",
-	githubpolicy.PermContentsRead:      "GitHub Contents Read",
-	githubpolicy.PermContentsWrite:     "GitHub Contents Write",
-	githubpolicy.PermPullRequestsRead:  "GitHub Pull Requests Read",
-	githubpolicy.PermPullRequestsWrite: "GitHub Pull Requests Write",
-	githubpolicy.PermIssuesRead:        "GitHub Issues Read",
-	githubpolicy.PermIssuesWrite:       "GitHub Issues Write",
-	githubpolicy.PermActionsRead:       "GitHub Actions Read",
-	githubpolicy.PermActionsWrite:      "GitHub Actions Write",
-	"aws:assume":                       "AWS Role",
-	"hcloud:read":                      "Hetzner Cloud Read",
-	"hcloud:write":                     "Hetzner Cloud Write",
-	"hcloud:dangerous":                 "Hetzner Cloud Dangerous Actions",
-	"hcloud:dns":                       "Hetzner Cloud DNS",
-	"hetzner:storage:read":             "Hetzner Storage Read",
-	"hetzner:storage:write":            "Hetzner Storage Write",
-	"hetzner:storage:dangerous":        "Hetzner Storage Dangerous Actions",
-	secretpolicy.PermTokenUse:          "API Secret",
-	secretpolicy.PermTokenRaw:          "Raw Secret",
-	"sign:commit":                      "Sign Commits",
-	logpolicy.PermLogs:                 "Read Gateway Logs",
+	githubpolicy.PermToken:      githubpolicy.TokenLabel,
+	"aws:assume":                "AWS Role",
+	"hcloud:read":               "Hetzner Cloud Read",
+	"hcloud:write":              "Hetzner Cloud Write",
+	"hcloud:dangerous":          "Hetzner Cloud Dangerous Actions",
+	"hcloud:dns":                "Hetzner Cloud DNS",
+	"hetzner:storage:read":      "Hetzner Storage Read",
+	"hetzner:storage:write":     "Hetzner Storage Write",
+	"hetzner:storage:dangerous": "Hetzner Storage Dangerous Actions",
+	secretpolicy.PermTokenUse:   "API Secret",
+	secretpolicy.PermTokenRaw:   "Raw Secret",
+	"sign:commit":               "Sign Commits",
+	logpolicy.PermLogs:          "Read Gateway Logs",
 }
 
 func permissionAction(permission string) string {
+	if badge, ok := repoPermissionBadges[permission]; ok {
+		return badge.Label
+	}
 	if action := permissionActions[permission]; action != "" {
 		return action
 	}
@@ -436,6 +432,9 @@ func newPermissionRow(pair grants.Pair, repoName string, scope []grants.Pair) (p
 		Dangerous:   pair.Permission == "hcloud:dangerous" || pair.Permission == "hetzner:storage:dangerous" || pair.Permission == githubpolicy.PermToken,
 		GitHubToken: pair.Permission == githubpolicy.PermToken,
 		Scoped:      scope != nil,
+	}
+	if row.GitHubToken {
+		row.GitHubTokenWarning = githubpolicy.TokenWarning
 	}
 	if row.Action == "" || pair.Target.Kind < grants.TargetNone || pair.Target.Kind >= grantval.TargetKindCount ||
 		(pair.Target.Kind == grants.TargetNone && pair.Permission != sshpolicy.PermSignCommit && pair.Permission != logpolicy.PermLogs && pair.Permission != githubpolicy.PermToken) ||
@@ -537,7 +536,9 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 		}
 		row.HideVerifiedID = true
 		if row.Raw {
-			row.UnsafeTipID = fmt.Sprintf("unsafe-tip-%d", i)
+			row.WarningTipID = fmt.Sprintf("unsafe-tip-%d", i)
+		} else if row.GitHubToken {
+			row.WarningTipID = fmt.Sprintf("github-token-tip-%d", i)
 		}
 		row.Term = grantTerm{Lifetime: grantLifetime(pv.Lifetime, pv.AccessDuration, pv.Refresh, pv.MaxLifetime)}
 		row.Extension = pv.Extension
@@ -1224,7 +1225,9 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 				}
 				row.HideVerifiedID = true
 				if row.Raw {
-					row.UnsafeTipID = fmt.Sprintf("unsafe-tip-%d-%d", agentIdx, itemIdx)
+					row.WarningTipID = fmt.Sprintf("unsafe-tip-%d-%d", agentIdx, itemIdx)
+				} else if row.GitHubToken {
+					row.WarningTipID = fmt.Sprintf("github-token-tip-%d-%d", agentIdx, itemIdx)
 				}
 				row.Term = term
 				_, repoName := repoGroupKeyAndName(pv)

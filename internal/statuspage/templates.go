@@ -252,14 +252,14 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 </li>
 {{- end -}}
 {{- define "permission" -}}
-<div class="permission-heading">{{icon .IconKind}}<strong>{{.Action}}</strong>{{if .Raw}}{{if .UnsafeTipID}} <span class="pill-tip"><span class="pill danger" tabindex="0" aria-describedby="{{.UnsafeTipID}}">Unsafe</span><span class="tip-body" role="tooltip" id="{{.UnsafeTipID}}">{{template "rawSecretWarning"}}</span></span>{{else}} <span class="pill danger">Unsafe</span>{{end}}{{else if .GitHubToken}} <span class="pill danger" tabindex="0" title="Gives full access to everything the gateway’s GitHub token can reach, as that account.">Dangerous</span>{{else if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}</div>
+<div class="permission-heading">{{icon .IconKind}}<strong>{{.Action}}</strong>{{if .Raw}}{{if .WarningTipID}} <span class="pill-tip"><span class="pill danger" tabindex="0" aria-describedby="{{.WarningTipID}}">Unsafe</span><span class="tip-body" role="tooltip" id="{{.WarningTipID}}">{{template "rawSecretWarning"}}</span></span>{{else}} <span class="pill danger">Unsafe</span>{{end}}{{else if .GitHubToken}} {{if .WarningTipID}}<span class="pill-tip"><span class="pill danger" tabindex="0" aria-describedby="{{.WarningTipID}}">Dangerous</span><span class="tip-body" role="tooltip" id="{{.WarningTipID}}">{{.GitHubTokenWarning}}</span></span>{{else}}<span class="pill danger">Dangerous</span><span class="term danger-text">{{.GitHubTokenWarning}}</span>{{end}}{{else if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}</div>
 {{if .Target}}<code class="target"><bdi>{{.Target}}</bdi></code>{{end}}
 {{if .EscapedTarget}}<span class="term">Escaped Target <code>{{.EscapedTarget}}</code></span>{{end}}
 {{if .DefaultBranch.IsDefault}}{{if .DefaultBranchPattern}}<span class="term danger-text">Pattern can match the default branch{{if .DefaultBranchName}} (<code>{{.DefaultBranchName}}</code>){{end}}.</span>{{else}}<span class="term danger-text">Default branch of this repository.</span>{{end}}{{else if .DefaultBranch.IsUnchecked}}<span class="term warning-text">Default branch: couldn't check</span>{{else if .DefaultBranch.IsNotDefault}}<span class="term">Not the default branch</span>{{end}}
 {{if .BranchOwner}}<span class="term danger-text">Branch belongs to agent <code><bdi>{{.BranchOwner}}</bdi></code>.</span>{{end}}
 {{if .AllowDelete}}<span class="term danger-text">{{if .IsTag}}Allows deleting matching tags.{{else}}Allows deleting matching branches.{{end}}</span>{{end}}
 {{if .AllowUpdate}}<span class="term danger-text">Allows overwriting existing tags.</span>{{end}}
-{{if .CanApprovePR}}<span class="term warning-text">Can approve pull requests as the gateway's GitHub account.</span>{{end}}
+{{if .CanApprovePR}}<span class="term warning-text">Can approve pull requests.</span>{{end}}
 {{if and .RepoID (not .HideVerifiedID)}}
 <span class="term">Repository ID {{.RepoID}} (verified when requested)</span>
 {{end}}
@@ -276,7 +276,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{end}}
 {{if .ReportedIP}}<span class="term warning-text">Agent-reported IP <code>{{.ReportedIP}}</code> (unverified). Credentials are restricted to this address.</span>{{end}}
 {{if .Raw}}
-{{if not .UnsafeTipID}}<span class="term danger-text">{{template "rawSecretWarning"}}</span>{{end}}
+{{if not .WarningTipID}}<span class="term danger-text">{{template "rawSecretWarning"}}</span>{{end}}
 <span class="term">Redemption Limit {{if .MaxRedemptions}}{{.MaxRedemptions}}{{else}}<strong class="warning-text">Unlimited</strong>{{end}}{{if and .RemainingRedemptions (not .Extension)}} ({{.RemainingRedemptions}} remaining){{end}}</span>
 {{else if .RawDeliverable}}
 <span class="term warning-text">This secret can also be shared through a separate raw grant. This permission only forwards requests.</span>
@@ -313,7 +313,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
           <div class="repo-right-line">
             <span class="right-badge {{.Badge.Class}}">{{.Badge.Label}}</span>{{if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
           </div>
-          {{if .CanApprovePR}}<span class="term warning-text">Can approve pull requests as the gateway's GitHub account.</span>{{end}}
+          {{if .CanApprovePR}}<span class="term warning-text">Can approve pull requests.</span>{{end}}
           {{if .EscapedTarget}}<span class="term">Escaped Target <code>{{.EscapedTarget}}</code></span>{{end}}
           {{if .Extension}}<span class="term">Extends existing grant</span>{{end}}
         </div>

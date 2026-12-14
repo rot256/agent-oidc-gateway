@@ -40,16 +40,17 @@ func TestInvocationConnectBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name, connect, sni, authority string
-		auth                          bool
-		code                          int
+		name, connect, sni, authority, version string
+		auth                                   bool
+		code                                   int
 	}{
-		{"unauthenticated", "api.github.com:443", "", "", false, 407},
-		{"foreign host", "example.org:443", "", "", true, 403},
-		{"wrong port", "api.github.com:444", "", "", true, 403},
-		{"wrong SNI", "api.github.com:443", "github.com", "", true, 0},
-		{"wrong authority", "api.github.com:443", "api.github.com", "github.com", true, 403},
-		{"success", "api.github.com:443", "api.github.com", "api.github.com", true, 200},
+		{"unauthenticated", "api.github.com:443", "", "", "1.1", false, 407},
+		{"foreign host", "example.org:443", "", "", "1.1", true, 403},
+		{"wrong port", "api.github.com:444", "", "", "1.1", true, 403},
+		{"wrong SNI", "api.github.com:443", "github.com", "", "1.1", true, 0},
+		{"wrong authority", "api.github.com:443", "api.github.com", "github.com", "1.1", true, 403},
+		{"HTTP 1.0", "api.github.com:443", "api.github.com", "api.github.com", "1.0", true, 505},
+		{"success", "api.github.com:443", "api.github.com", "api.github.com", "1.1", true, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn, err := net.DialTimeout("tcp", u.Host, 3*time.Second)
@@ -95,13 +96,17 @@ func TestInvocationConnectBoundaries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for range 2 {
-				if _, err := fmt.Fprintf(inner, "GET / HTTP/1.1\r\nHost: %s\r\n\r\n", tc.authority); err != nil {
+			count := 2
+			if tc.version != "1.1" {
+				count = 1
+			}
+			for range count {
+				if _, err := fmt.Fprintf(inner, "GET / HTTP/%s\r\nHost: %s\r\n\r\n", tc.version, tc.authority); err != nil {
 					t.Fatal(err)
 				}
 			}
 			replies := bufio.NewReader(inner)
-			for range 2 {
+			for range count {
 				resp, err := http.ReadResponse(replies, &http.Request{Method: http.MethodGet})
 				if err != nil {
 					t.Fatal(err)

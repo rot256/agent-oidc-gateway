@@ -67,7 +67,7 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity cr
 		s.logInfo(identity.Client(), "github_proxy_request", "request", requestID,
 			"principal_id", identity.ID(), "session", sessionID, "grant", grantID,
 			"method", auditlog.HTTPMethod(method), "host", host, "path", path,
-			"status", status, "outcome", outcome)
+			"status", status, "result", outcome)
 	}()
 
 	for _, key := range []string{wire.HostHeader, wire.MethodHeader, wire.TargetHeader} {

@@ -11,12 +11,17 @@ import (
 // capabilities listing.
 const Scope = "any repository the owner can reach (exact owner/name; trailing * allowed in github:contents:write branch/tag patterns)"
 
-// PermissionCapabilities describes the repo-scoped github:* permissions for
+const (
+	TokenLabel   = "GitHub:Token"
+	TokenWarning = "Gives full access to everything the gateway’s GitHub token can reach, as that account."
+)
+
+// PermissionCapabilities describes the GitHub permissions for
 // the capabilities permission list, in listing order. Each call returns a
 // new slice.
 func PermissionCapabilities() []grantval.PermissionCapability {
 	return []grantval.PermissionCapability{
-		{Permission: PermToken, Description: "Full access through the proxy as the configured GitHub account"},
+		{Permission: PermToken, Label: TokenLabel, Dangerous: true, Description: TokenWarning},
 		{Permission: PermRead, Description: "Shorthand that expands to all four GitHub read permissions (contents, pull requests, issues, actions)", TargetFormat: "owner/name"},
 		{Permission: PermContentsRead, Description: "Clone, fetch, and view repository metadata and README", TargetFormat: "owner/name"},
 		{Permission: PermContentsWrite, Description: "Push branches or tags matching a pattern (bare owner/name covers any branch @*, never tags; trailing * allowed), merge into matching base branches, and modify workflow files over git; implies contents read; add 'delete' or tag 'update' explicitly", TargetFormat: "owner/name[@<branch-pattern>][ delete] or owner/name@tag:<tag-pattern>[ delete][ update]"},

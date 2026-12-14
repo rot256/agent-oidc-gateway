@@ -170,6 +170,8 @@ type PermissionCapability struct {
 	Permission   string `json:"permission"`
 	Description  string `json:"description"`
 	TargetFormat string `json:"target_format"`
+	Label        string `json:"label,omitempty"`
+	Dangerous    bool   `json:"dangerous,omitempty"`
 }
 
 // Catalog supplies configured boxes and tokenized secrets so permissions and

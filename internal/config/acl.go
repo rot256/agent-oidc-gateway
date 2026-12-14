@@ -854,6 +854,8 @@ func (c *Config) standingPair(group string, r CredentialRule, terms ApprovalPair
 	var standing grants.Pair
 	var ok bool
 	switch {
+	case r.Permission == githubpolicy.PermToken:
+		standing, ok = pair, r.MatchesApprovalPair(terms)
 	case strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix):
 		standing, ok = r.RepoRule.StandingPair(r.Permission, terms.agentName(), pair)
 	case hetznerpolicy.IsRulePermission(r.Permission):
