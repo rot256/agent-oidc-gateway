@@ -230,6 +230,11 @@ func runBoxGridCase(t *testing.T, c relaygrid.Case) relaygrid.Outcome {
 	var logBuf sshtest.SyncBuffer
 	var server sync.WaitGroup
 	defer server.Wait()
+	var startEvents chan struct{}
+	if c.End == relaygrid.StallKeepalive || c.End == relaygrid.CloseWriteStall {
+		startEvents = make(chan struct{})
+		c.StartEvents = startEvents
+	}
 	obs := &relaygrid.Observed{}
 	srv := &Server{
 		svc: gridBoxCredentials{creds: &sshpolicy.BoxCredentials{
@@ -272,6 +277,13 @@ func runBoxGridCase(t *testing.T, c relaygrid.Case) relaygrid.Outcome {
 		defer close(done)
 		bc.proxyToUpstream(agent, &ssh.Request{Type: "exec"}, inReqs, "", "exec", "build", func() {})
 	}()
+	if startEvents != nil {
+		// Settle SSH's key exchange and stdin writes before stalling any
+		// writes. A goroutine waiting on the transport mutex would keep
+		// synctest's clock from advancing to the relay deadline.
+		synctest.Wait()
+		close(startEvents)
+	}
 	var closeProblems []string
 	if c.End == relaygrid.CloseWriteStall {
 		synctest.Wait()

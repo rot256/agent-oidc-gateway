@@ -272,6 +272,11 @@ func runGitGridCase(t *testing.T, mode gridMode, c relaygrid.Case, fault gridFau
 			t.Fatal(err)
 		}
 
+		var startEvents chan struct{}
+		if c.End == relaygrid.StallKeepalive {
+			startEvents = make(chan struct{})
+			c.StartEvents = startEvents
+		}
 		obs := &relaygrid.Observed{}
 		cli, srv := sshtest.NewMemPipes("upstream.test:22")
 		var server sync.WaitGroup
@@ -337,6 +342,13 @@ func runGitGridCase(t *testing.T, mode gridMode, c relaygrid.Case, fault gridFau
 				Command: gridCommand(mode),
 			})
 		}()
+		if startEvents != nil {
+			// Settle SSH's key exchange and stdin writes before stalling any
+			// writes. A goroutine waiting on the transport mutex would keep
+			// synctest's clock from advancing to the relay deadline.
+			synctest.Wait()
+			close(startEvents)
+		}
 		if c.Sink == relaygrid.Slow || fault.delivery {
 			synctest.Wait()
 			if fault.delivery {
