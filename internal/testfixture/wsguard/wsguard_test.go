@@ -317,3 +317,35 @@ func TestIsolateBoundsGWSearchFromPackageDir(t *testing.T) {
 		t.Fatalf("caller's .gw = %v, %v, want it untouched", entries, err)
 	}
 }
+
+// A checkout whose path contains a colon cannot be a search ceiling (the
+// lists are colon-separated): Isolate, and so RunFunc, fail instead of
+// running the tests with no ceiling above the package directory, where a
+// gw run would reach the caller's .gw above the checkout.
+func TestIsolateFailsForUnlistableCheckout(t *testing.T) {
+	caller := t.TempDir()
+	pkg := filepath.Join(caller, "checkout:copy", "pkg")
+	if err := os.MkdirAll(pkg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"TMPDIR", "GW_DIR", "GIT_CEILING_DIRECTORIES", "GW_CEILING_DIRECTORIES"} {
+		t.Setenv(name, "")
+	}
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Chdir(pkg)
+	root, err := Isolate()
+	if !errors.Is(err, ErrUnlistableCeiling) {
+		if root != "" {
+			_ = os.RemoveAll(root)
+		}
+		t.Fatalf("Isolate from %s = %q, %v; want ErrUnlistableCeiling", pkg, root, err)
+	}
+	if entries, err := os.ReadDir(tmp); err != nil || len(entries) != 0 {
+		t.Fatalf("Isolate left %v (%v) in TMPDIR after failing", entries, err)
+	}
+	ran := false
+	if code := RunFunc(func() int { ran = true; return 0 }); code != 1 || ran {
+		t.Fatalf("RunFunc from an unlistable checkout = %d (tests ran: %v), want 1 without running them", code, ran)
+	}
+}

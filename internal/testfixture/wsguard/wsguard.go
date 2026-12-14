@@ -27,6 +27,7 @@
 package wsguard
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -75,50 +76,77 @@ func RunFunc(run func() int) int {
 // which the caller removes.
 func Isolate() (string, error) {
 	StripEnv()
+	pkgDir, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("package directory: %w", err)
+	}
+	if _, err := packageCeiling(pkgDir); err != nil {
+		return "", err
+	}
 	root, err := Contain()
 	if err != nil {
 		return "", err
 	}
-	if err := os.Setenv("GIT_CEILING_DIRECTORIES", GitCeilings(root, workingDir())); err != nil {
-		_ = os.RemoveAll(root)
-		return "", err
+	gitCeilings, err := GitCeilings(root, pkgDir)
+	if err == nil {
+		err = os.Setenv("GIT_CEILING_DIRECTORIES", gitCeilings)
 	}
-	if err := os.Setenv("GW_CEILING_DIRECTORIES", GWCeilings(root, workingDir())); err != nil {
+	var gwCeilings string
+	if err == nil {
+		gwCeilings, err = GWCeilings(root, pkgDir)
+	}
+	if err == nil {
+		err = os.Setenv("GW_CEILING_DIRECTORIES", gwCeilings)
+	}
+	if err != nil {
 		_ = os.RemoveAll(root)
 		return "", err
 	}
 	return root, nil
 }
 
+// ErrUnlistableCeiling is Isolate's error when the package directory's
+// parent cannot be a search ceiling: GIT_CEILING_DIRECTORIES and
+// GW_CEILING_DIRECTORIES are colon-separated, so a path containing a colon
+// cannot be listed. Isolation fails rather than run the tests with a
+// search that could reach the caller's checkout or workspace.
+var ErrUnlistableCeiling = errors.New("the package directory's parent contains a colon and cannot be a search ceiling; run the tests from a checkout whose path has no colon")
+
+// packageCeiling is the parent of pkgDir, the ceiling that keeps searches
+// from the package directory out of the checkout above it.
+func packageCeiling(pkgDir string) (string, error) {
+	parent := filepath.Dir(pkgDir)
+	if strings.Contains(parent, ":") {
+		return "", fmt.Errorf("%w: %s", ErrUnlistableCeiling, parent)
+	}
+	return parent, nil
+}
+
 // GitCeilings is the GIT_CEILING_DIRECTORIES value that keeps git's
 // repository discovery inside root (the tests' temporary directories) and,
 // from the package directory pkgDir, out of the checkout above it. git does
-// not search a ceiling or above it. A directory whose path contains a colon
-// cannot be listed and is left out.
-func GitCeilings(root, pkgDir string) string {
-	ceilings := []string{root}
-	if pkgDir != "" {
-		if parent := filepath.Dir(pkgDir); !strings.Contains(parent, ":") {
-			ceilings = append(ceilings, parent)
-		}
+// not search a ceiling or above it. It fails with ErrUnlistableCeiling when
+// pkgDir's parent cannot be listed.
+func GitCeilings(root, pkgDir string) (string, error) {
+	parent, err := packageCeiling(pkgDir)
+	if err != nil {
+		return "", err
 	}
-	return strings.Join(ceilings, ":")
+	return root + ":" + parent, nil
 }
 
 // GWCeilings is the GW_CEILING_DIRECTORIES value for gw runs that inherit
 // the process environment. gw does not search a ceiling or above it, so a
 // search from the tests' temporary directories still reaches the contained
 // .gw in root, and one from the package directory pkgDir checks only that
-// directory. A directory whose path contains a colon cannot be listed and
-// is left out.
-func GWCeilings(root, pkgDir string) string {
-	ceilings := []string{filepath.Dir(root)}
-	if pkgDir != "" {
-		if parent := filepath.Dir(pkgDir); !strings.Contains(parent, ":") {
-			ceilings = append(ceilings, parent)
-		}
+// directory. It fails with ErrUnlistableCeiling when pkgDir's parent cannot
+// be listed.
+func GWCeilings(root, pkgDir string) (string, error) {
+	parent, err := packageCeiling(pkgDir)
+	if err != nil {
+		return "", err
 	}
-	return strings.Join(ceilings, ":")
+	return filepath.Dir(root) + ":" + parent, nil
 }
 
 // StripEnv removes the gw client variables and every GIT_* variable from the
@@ -171,14 +199,6 @@ func Escaped(root string) []string {
 		names = append(names, e.Name())
 	}
 	return names
-}
-
-func workingDir() string {
-	dir, err := os.Getwd()
-	if err != nil {
-		return ""
-	}
-	return dir
 }
 
 // Ceiling returns a GW_CEILING_DIRECTORIES value that stops gw's upward
