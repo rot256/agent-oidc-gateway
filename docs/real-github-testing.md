@@ -70,9 +70,11 @@ upload window.
    gateway unsupported-command refusal message.
 4. **Write commands on throwaway objects with exact-inventory cleanup.** Each
    token pass allocates a per-run, per-token namespace
-   (`agent/{agent}/write-run-<runID>-<token>-<nonce>-*` and
-   `canary-probe/run-<runID>-<token>-<nonce>`) and records EVERY mutable object
-   in a per-run, per-attempt cleanup inventory manifest BEFORE creating it:
+   (`agent/canary/write-run-<runID>-<token>-<nonce>-*` and
+   `canary-probe/run-<runID>-<token>-<nonce>`). The branch prefix is literal
+   because the gateway assigns a fresh agent name at enrollment. Each pass
+   records its disposable remote objects in a per-run, per-attempt cleanup
+   inventory before creating them:
    - Pull requests: throwaway head and base branches (verified absent before
      creation and tracked with their expected commit SHAs), force push, `pr
      create --draft`, `pr edit`, `pr comment`, `pr review` (comment succeeds;
@@ -90,7 +92,8 @@ upload window.
    - Actions: `run rerun` and `run watch --exit-status` on the canary probe
      workflow.
    - Git shapes (first pass): `pull --ff-only`, shallow clone/deepen/unshallow,
-     partial clone (`--filter=blob:none`), tag push/delete, submodule clone,
+     partial clone (`--filter=blob:none`), signed annotated tag verification,
+     push and leased deletion by tag object SHA, submodule clone,
      and policy refusals against unique disposable out-of-grant refs (verified
      absent before attempt, with emergency cleanup on unexpected success) plus
      an unconfigured repository.
