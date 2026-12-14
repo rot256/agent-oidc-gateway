@@ -152,8 +152,16 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	root := t.TempDir()
 
 	// 1. Outside a git repository: fails without -R/GH_REPO, succeeds with either.
-	noRepo := filepath.Join(root, "plain")
-	if err := os.Mkdir(noRepo, 0o755); err != nil {
+	// gw runs git with its own environment, so a GIT_CEILING_DIRECTORIES
+	// cannot bound the search. The directory sits below a .git file naming
+	// a Git directory that does not exist: git stops there with "not a git
+	// repository" and never reaches a repository above the test.
+	outside := filepath.Join(root, "outside")
+	noRepo := filepath.Join(outside, "plain")
+	if err := os.MkdirAll(noRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, ".git"), []byte("gitdir: "+filepath.Join(outside, "no-repository")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ResolveGitHubRepo(t.Context(), noRepo, "", false, pathOnlyEnv); err == nil {
