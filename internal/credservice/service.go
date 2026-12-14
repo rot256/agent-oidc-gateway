@@ -1505,9 +1505,6 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 	}
 	if c.cf != nil {
 		res.Cloudflare = c.cf.Capability()
-		for i, sc := range res.Cloudflare.Scopes {
-			res.Cloudflare.Scopes[i].AllowedTargets = c.cloudflareAllowedTargetsLocked(p, sc.Name)
-		}
 	}
 	res.Permissions = PermissionCapabilities(len(c.cfg.AWS.Templates) != 0, res.Cloudflare)
 
