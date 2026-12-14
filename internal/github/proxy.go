@@ -39,6 +39,9 @@ func (s *Service) checkProxy(w http.ResponseWriter, r *http.Request, identity cr
 	if gwcompat.Check(r.Context()) != nil {
 		return gwcompat.Reject(w)
 	}
+	if _, status := s.proxyConfig(w); status != 0 {
+		return status
+	}
 	w.WriteHeader(http.StatusNoContent)
 	return http.StatusNoContent
 }
@@ -54,6 +57,17 @@ func proxyGrantRefusal(w http.ResponseWriter, err error) int {
 	}
 	w.Header().Set(wire.TokenGrantMissingHeader, "1")
 	return proxyRefusal(w, http.StatusForbidden, errcode.GrantMissing, wire.TokenGrantMissingMessage+" "+wire.TokenGrantAdvice)
+}
+
+func (s *Service) proxyConfig(w http.ResponseWriter) (*githubpolicy.GitHubConfig, int) {
+	cfg, _, err := s.githubConfig()
+	if err != nil {
+		return nil, proxyRefusal(w, http.StatusServiceUnavailable, errcode.GithubNotConfigured, "GitHub is not configured.")
+	}
+	if cfg.EffectiveAPIBaseURL() != githubpolicy.DefaultGitHubAPIBaseURL {
+		return nil, proxyRefusal(w, http.StatusServiceUnavailable, errcode.GithubNotConfigured, "The native GitHub proxy requires the github.com API base URL.")
+	}
+	return cfg, 0
 }
 
 func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity credservice.Identity) (status int) {
@@ -99,9 +113,9 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity cr
 	if gwcompat.Check(r.Context()) != nil {
 		return gwcompat.Reject(w)
 	}
-	cfg, apiBase, err := s.githubConfig()
-	if err != nil {
-		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.GithubNotConfigured, "GitHub is not configured.")
+	cfg, status := s.proxyConfig(w)
+	if status != 0 {
+		return status
 	}
 	token := strings.TrimSpace(cfg.Token.Reveal())
 	redactor := wire.NewRedactor(token)
@@ -143,9 +157,6 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity cr
 		}
 	}
 	base := "https://" + host
-	if host == wire.APIHost {
-		base = apiBase
-	}
 	if override := s.proxyOrigins[host]; override != "" {
 		base = override
 	}

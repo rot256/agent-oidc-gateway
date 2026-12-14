@@ -12,6 +12,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
@@ -20,17 +21,47 @@ import (
 
 type proxyTestAuthority struct {
 	Authorizer
-	grant context.Context
+	grant   context.Context
+	apiBase string
 }
 
 func (a proxyTestAuthority) IsLocked() bool { return false }
 
 func (a proxyTestAuthority) Config() *config.Config {
-	return &config.Config{GitHub: githubpolicy.GitHubConfig{Token: secret.New("fixture-proxy-token")}}
+	return &config.Config{GitHub: githubpolicy.GitHubConfig{
+		Token: secret.New("fixture-proxy-token"), APIBaseURL: a.apiBase,
+	}}
 }
 
 func (a proxyTestAuthority) Authorize(context.Context, credservice.Identity, grants.Pair) (*credservice.AuthorizationResult, error) {
 	return &credservice.AuthorizationResult{Ctx: a.grant, Done: a.grant.Done()}, nil
+}
+
+func TestGitHubProxyRefusesNonPublicInstallation(t *testing.T) {
+	upstream := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		t.Fatalf("refused proxy request reached transport: %s", r.URL)
+		return nil, nil
+	})
+	authority := proxyTestAuthority{grant: t.Context(), apiBase: "https://api.example.invalid"}
+	service := NewService(authority, auditlog.New(io.Discard, 10), WithHTTPClient(&http.Client{Transport: upstream}))
+	for _, host := range []string{wire.APIHost, wire.GitHost, wire.UploadHost} {
+		t.Run(host, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, wire.Route, nil)
+			r.Header.Set(wire.HostHeader, host)
+			r.Header.Set(wire.MethodHeader, http.MethodGet)
+			r.Header.Set(wire.TargetHeader, "/fixture")
+			w := httptest.NewRecorder()
+			status := service.serveProxy(w, r, credservice.Identity{})
+			if status != http.StatusServiceUnavailable || w.Header().Get(wire.ErrorHeader) != errcode.GithubNotConfigured.String() {
+				t.Fatalf("proxy refusal = %d, %s", status, w.Body)
+			}
+		})
+	}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, wire.Route, nil)
+	if status := service.checkProxy(w, r, credservice.Identity{}); status != http.StatusServiceUnavailable {
+		t.Fatalf("proxy check = %d, %s", status, w.Body)
+	}
 }
 
 func TestGitHubProxyTerminalOutcome(t *testing.T) {
