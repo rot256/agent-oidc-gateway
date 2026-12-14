@@ -126,6 +126,21 @@ def valid_pr_number(value) -> int | None:
     return value
 
 
+def pr_matches_numbered(
+    pr: dict,
+    expected_num: int,
+    head_branch: str,
+    base_branch: str,
+    title_prefix: str,
+    author: str,
+) -> bool:
+    return (
+        expected_num > 0
+        and valid_pr_number(pr.get("number")) == expected_num
+        and pr_matches(pr, head_branch, base_branch, title_prefix, author)
+    )
+
+
 def close_and_verify_pr(
     api_base: str,
     token: str,
@@ -136,7 +151,7 @@ def close_and_verify_pr(
     title_prefix: str,
     author: str,
 ) -> tuple[bool, str, str]:
-    # Recheck full PR identity immediately before mutating.
+    # Recheck full PR identity (including exact positive number) immediately before mutating.
     g_status, current = api_request(
         api_base, token, "GET", f"{repo_path(repo_slug)}/pulls/{pr_num}"
     )
@@ -146,10 +161,11 @@ def close_and_verify_pr(
         )
     if g_status != 200 or not isinstance(current, dict):
         raise RuntimeError(f"recheck PR {repo_slug}#{pr_num} before close: HTTP {g_status}")
-    if not pr_matches(current, head_branch, base_branch, title_prefix, author):
+    if not pr_matches_numbered(current, pr_num, head_branch, base_branch, title_prefix, author):
         raise RuntimeError(
             f"refusing to close PR {repo_slug}#{pr_num}: identity mismatch before PATCH "
-            f"(head={(current.get('head') or {}).get('ref')!r} base={(current.get('base') or {}).get('ref')!r})"
+            f"(number={current.get('number')!r} head={(current.get('head') or {}).get('ref')!r} "
+            f"base={(current.get('base') or {}).get('ref')!r})"
         )
     state = current.get("state")
     if state == "closed":
@@ -177,10 +193,11 @@ def close_and_verify_pr(
     )
     if v_status != 200 or not isinstance(verified, dict) or verified.get("state") != "closed":
         raise RuntimeError(f"verify PR {repo_slug}#{pr_num} closed: HTTP {v_status}")
-    if not pr_matches(verified, head_branch, base_branch, title_prefix, author):
+    if not pr_matches_numbered(verified, pr_num, head_branch, base_branch, title_prefix, author):
         raise RuntimeError(
             f"PR {repo_slug}#{pr_num} identity mismatch when verifying closure "
-            f"(head={(verified.get('head') or {}).get('ref')!r} base={(verified.get('base') or {}).get('ref')!r})"
+            f"(number={verified.get('number')!r} head={(verified.get('head') or {}).get('ref')!r} "
+            f"base={(verified.get('base') or {}).get('ref')!r})"
         )
     msha = (verified.get("merge_commit_sha") or "") if verified.get("merged") is True else ""
     return True, f"{repo_slug}#{pr_num}", msha
@@ -224,10 +241,11 @@ def cleanup_pr_entry(
             )
         if status != 200 or not isinstance(pr, dict):
             raise RuntimeError(f"GET PR {repo_slug}#{pr_num}: HTTP {status}")
-        if not pr_matches(pr, head_branch, base_branch, title_prefix, author):
+        if not pr_matches_numbered(pr, pr_num, head_branch, base_branch, title_prefix, author):
             raise RuntimeError(
                 f"refusing to close PR {repo_slug}#{pr_num}: identity mismatch "
-                f"(head={(pr.get('head') or {}).get('ref')!r} base={(pr.get('base') or {}).get('ref')!r} want_base={base_branch!r})"
+                f"(number={pr.get('number')!r} head={(pr.get('head') or {}).get('ref')!r} "
+                f"base={(pr.get('base') or {}).get('ref')!r} want_base={base_branch!r})"
             )
         if pr.get("merged") is True and pr.get("merge_commit_sha"):
             merge_shas.add(pr["merge_commit_sha"])
@@ -269,7 +287,13 @@ def cleanup_pr_entry(
                 raise RuntimeError(
                     f"malformed open PR item on {repo_slug} {head_branch!r}; keeping linked refs pending"
                 )
-            pr_head = (pr.get("head") or {}).get("ref", "")
+            head_obj = pr.get("head")
+            pr_head = head_obj.get("ref") if isinstance(head_obj, dict) else None
+            if not isinstance(pr_head, str) or not pr_head:
+                raise RuntimeError(
+                    f"ambiguous open PR {repo_slug}#{pr.get('number')!r} in head={head_branch!r} "
+                    f"search has missing/unreadable head.ref; keeping linked refs pending"
+                )
             if pr_head != head_branch:
                 continue
             if not pr_matches(pr, head_branch, base_branch, title_prefix, author):
@@ -336,7 +360,36 @@ def git_delete_ref_with_lease(
     else:
         remote_url = f"{git_base.rstrip('/')}/{owner}/{repo}.git"
 
-    remaining = max(5.0, min(30.0, deadline - time.monotonic()))
+    full_ref = f"refs/{ref}"
+
+    def remaining_timeout(stage: str) -> float:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise RuntimeError(
+                f"lease-checked delete {repo_slug} {full_ref}@{expected_sha} timed out before stage {stage}; keeping entry pending"
+            )
+        return min(30.0, rem)
+
+    def run_git_stage(stage: str, cmd: list[str], cwd: str, env: dict[str, str]) -> None:
+        timeout = remaining_timeout(stage)
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(
+                f"lease-checked delete {repo_slug} {full_ref}@{expected_sha} timed out at stage {stage}; keeping entry pending"
+            ) from None
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"lease-checked delete {repo_slug} {full_ref}@{expected_sha} failed at stage {stage} (exit={proc.returncode})"
+            )
+
     with tempfile.TemporaryDirectory(prefix="gw-lease-del-") as tmpdir:
         base_env = {
             "PATH": os.environ.get("PATH", ""),
@@ -351,26 +404,8 @@ def git_delete_ref_with_lease(
             if os.environ.get(key):
                 base_env[key] = os.environ[key]
 
-        init = subprocess.run(
-            [git_bin, "init", "--bare", "-q"],
-            cwd=tmpdir,
-            env=base_env,
-            capture_output=True,
-            text=True,
-            timeout=remaining,
-        )
-        if init.returncode != 0:
-            raise RuntimeError(f"init scratch git repo for {repo_slug} refs/{ref}: code={init.returncode}")
-        add = subprocess.run(
-            [git_bin, "remote", "add", "origin", remote_url],
-            cwd=tmpdir,
-            env=base_env,
-            capture_output=True,
-            text=True,
-            timeout=remaining,
-        )
-        if add.returncode != 0:
-            raise RuntimeError(f"add origin for {repo_slug} refs/{ref}: code={add.returncode}")
+        run_git_stage("git-init", [git_bin, "init", "--bare", "-q"], tmpdir, base_env)
+        run_git_stage("git-remote-add", [git_bin, "remote", "add", "origin", remote_url], tmpdir, base_env)
 
         push_env = dict(base_env)
         if remote_url.startswith(("http://", "https://")):
@@ -379,23 +414,12 @@ def git_delete_ref_with_lease(
             push_env["GIT_CONFIG_KEY_0"] = "http.extraHeader"
             push_env["GIT_CONFIG_VALUE_0"] = f"Authorization: Basic {basic}"
 
-        full_ref = f"refs/{ref}"
-        push = subprocess.run(
+        run_git_stage(
+            "git-push",
             [git_bin, "push", f"--force-with-lease={full_ref}:{expected_sha}", "origin", f":{full_ref}"],
-            cwd=tmpdir,
-            env=push_env,
-            capture_output=True,
-            text=True,
-            timeout=remaining,
+            tmpdir,
+            push_env,
         )
-        if push.returncode != 0:
-            detail = (push.stderr or "").strip()
-            if token:
-                detail = detail.replace(token, "<redacted>")
-            raise RuntimeError(
-                f"lease-checked delete {repo_slug} {full_ref}@{expected_sha} failed "
-                f"(code={push.returncode}): {detail}"
-            )
 
 
 def cleanup_ref_entry(
@@ -423,6 +447,11 @@ def cleanup_ref_entry(
     if not allowed or current_sha not in allowed:
         raise RuntimeError(
             f"refusing to delete {repo_slug} refs/{ref}: tip {current_sha} does not match expected SHAs"
+        )
+    if not git_base:
+        raise RuntimeError(
+            f"cannot perform lease-checked delete for {repo_slug} refs/{ref}: "
+            f"git_base_url is not configured; keeping entry pending for manual action"
         )
 
     try:
@@ -607,10 +636,10 @@ def main() -> int:
 
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
     api_base = data.get("api_base_url") or "https://api.github.com"
+    # Never infer a default git remote when git_base_url is missing or blank:
+    # recovery entries must stay pending unless a destination was recorded.
     git_base = (data.get("git_base_url") or "").strip()
-    if not git_base and api_base.rstrip("/") == "https://api.github.com":
-        git_base = "https://github.com"
-    deadline = time.monotonic() + max(args.timeout_seconds, 10)
+    deadline = time.monotonic() + max(args.timeout_seconds, 1)
 
     def token_for(kind: str) -> str:
         env_name = TOKEN_ENV_BY_KIND.get(kind)
