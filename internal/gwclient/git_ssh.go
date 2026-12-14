@@ -316,10 +316,11 @@ func RunGitSSHShim(ctx context.Context, sshArgs []string, opts GitSSHShimOptions
 
 	code, err := ExecGatewaySSH(ctx, SSHExecOptions{
 		SessionOptions: SessionOptions{
-			Cwd:    sessCwd,
-			Getenv: getenv,
-			Now:    opts.Now,
-			Mode:   CallModeWrapper,
+			Cwd:     sessCwd,
+			Getenv:  getenv,
+			Now:     opts.Now,
+			Mode:    CallModeWrapper,
+			Notices: opts.Stderr,
 		},
 		User:    "git",
 		Host:    "", // explicit gateway endpoint from authenticated capabilities

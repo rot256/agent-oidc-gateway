@@ -148,17 +148,26 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	// Always isolate ambient AWS credentials and wire the lazy credential_process
 	// without consulting gateway capabilities; only direct AWS CLI invocations
 	// replace HOME or fail on unsupported workspace/binary path characters.
-	wiring, err := ws.prepareAWSExec(ctx, isolateAWSHome)
-	if err != nil {
-		var pathErr awsConfigPathError
-		if !isolateAWSHome && errors.As(err, &pathErr) {
+	wireAWS := func(w *Workspace) error {
+		wiring, err := w.prepareAWSExec(ctx, isolateAWSHome)
+		if err != nil {
+			var pathErr awsConfigPathError
+			if isolateAWSHome || !errors.As(err, &pathErr) {
+				return err
+			}
 			wiring = offlineAWSWiring(false)
-			err = nil
-		} else {
-			return nil, err
 		}
+		env = wiring.Environ(env)
+		return nil
 	}
-	env = wiring.Environ(env)
+	if err := wireAWS(ws); err != nil {
+		return nil, err
+	}
+	wiredPath, wiredGen := "", ""
+	if ws != nil {
+		wiredPath = ws.Path
+		wiredGen, _ = ws.CurrentGenerationID()
+	}
 	if ws != nil {
 		_, genErr := ws.CurrentGenerationID()
 		if errors.Is(genErr, ErrNotEnrolled) {
@@ -185,6 +194,13 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		return nil, err
 	}
 	defer func() { _ = s.Close() }()
+	// Opening the session may have enrolled or replaced the identity; the
+	// AWS wiring must point at the identity the session uses.
+	if s.Workspace.Path != wiredPath || s.Generation.ID != wiredGen {
+		if err := wireAWS(s.Workspace); err != nil {
+			return nil, err
+		}
+	}
 
 	var caps CapabilitiesResponse
 	if explicitAWS || wantHCloudBearer || hasCloudflareReference(refs) {

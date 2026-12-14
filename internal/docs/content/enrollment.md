@@ -52,7 +52,11 @@ cut off or removed, its certificate expired, or the client CA was rotated),
 command that finds its certificate expired, or whose daily renewal is refused,
 does the same on its own when a bootstrap token is set. A rejection the
 gateway reports in answer to a later request ends that command with an error
-that says to run `gw init`.
+that says to run `gw init`. `gw git` and `gw aws` (with `GW_AWS_TARGET`)
+enroll before git or the AWS CLI starts, because the gw helpers those tools
+run never see the bootstrap token; they enroll when there is no enrollment or
+its certificate expired. `gw hcloud` without a project and `gw cf` without
+`GW_CLOUDFLARE_GRANT` run the native tool when nothing is enrolled.
 
 Two enrollments are only replaced by `gw init --replace`, never implicitly: one
 for a different gateway origin than `GW_ORIGIN`, and a rejected one that `gw`

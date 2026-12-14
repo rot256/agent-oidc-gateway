@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -64,6 +65,9 @@ type GitExecOptions struct {
 	Environ []string
 	Now     func() time.Time
 	GitBin  string
+	// Notices receives the line gw prints when it enrolls before starting
+	// git, and a warning when that enrollment fails; nil means os.Stderr.
+	Notices io.Writer
 }
 
 // GitExecPlan is the resulting argv and environment for execing git.
@@ -204,6 +208,24 @@ func PrepareGitExec(ctx context.Context, args []string, opts GitExecOptions) (Gi
 	exe, err := resolveGitShimExecutable()
 	if err != nil {
 		return GitExecPlan{}, err
+	}
+	// git's gw helpers (gw --gw-ssh, gw -Y sign) run without the bootstrap
+	// token, so enroll here, before git starts, when the workspace has no
+	// usable enrollment. A failure only warns: git commands that never reach
+	// the gateway still work, and a helper that needs it reports the problem.
+	notices := opts.Notices
+	if notices == nil {
+		notices = os.Stderr
+	}
+	enrollCtx := ctx
+	if enrollCtx == nil {
+		enrollCtx = context.Background()
+	}
+	if err := enrollBeforeExec(enrollCtx, SessionOptions{Cwd: opts.Cwd, Getenv: opts.Getenv, Now: opts.Now, Notices: notices}); err != nil {
+		if ctxErr := enrollCtx.Err(); ctxErr != nil {
+			return GitExecPlan{}, ctxErr
+		}
+		fmt.Fprintf(notices, "gw: warning: could not enroll with the gateway (%s)\n", FormatClientError(err))
 	}
 	shimCmd := shellQuote(exe) + " " + GitSSHInternalFlag
 	env := buildRoutedGitEnv(opts.Environ, opts.Cwd, opts.Getenv, shimCmd, exe, opts.GitBin)
