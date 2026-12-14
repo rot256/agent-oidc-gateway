@@ -85,9 +85,9 @@ const (
 	// connection itself, as on an SSH disconnect message or a failed pong
 	// write.
 	Corrupt End = "corrupt"
-	// WriteFail: the gateway's writes fail from before the first output on
-	// (its window adjustments, its keepalive), while the upstream's output
-	// still arrives; then the server waits.
+	// WriteFail: after the SSH packet loop buffers the upstream's output,
+	// the gateway's remaining writes fail, including window adjustments
+	// for bytes its relay still has to read and deliver.
 	WriteFail End = "write-fail"
 )
 
@@ -405,9 +405,16 @@ func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig, obs *Observed) {
 	} else {
 		go func() { _, _ = io.Copy(io.Discard, ch) }()
 	}
-	if c.End == WriteFail {
+	armWriteFailure := sync.OnceFunc(func() {
+		if c.End != WriteFail {
+			return
+		}
+		// The reply fences the preceding data through the gateway's packet
+		// loop. With a slow sink the bytes are buffered there before its
+		// readers try the window adjustments that will fail.
+		_, _ = ch.SendRequest("relay-grid-buffered@fixture", true, nil)
 		srv.FailPeerWrites()
-	}
+	})
 	chunk := 0
 	for _, e := range c.Events {
 		switch e {
@@ -426,6 +433,7 @@ func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig, obs *Observed) {
 		case Signal:
 			_, _ = ch.SendRequest("exit-signal", c.End == Wait, signalPayload())
 		case EOF:
+			armWriteFailure()
 			if c.End == StallKeepalive {
 				srv.StallPeerWrites()
 			}
@@ -434,6 +442,7 @@ func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig, obs *Observed) {
 			ended = true
 			mu.Unlock()
 		case Close:
+			armWriteFailure()
 			mu.Lock()
 			_ = ch.Close()
 			ended = true
@@ -442,6 +451,7 @@ func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig, obs *Observed) {
 			return
 		}
 	}
+	armWriteFailure()
 	switch c.End {
 	case Wait, SignalBeforeReply, QueuedSignalBeforeReply, WriteFail, NoReply, StallKeepalive:
 		_ = sc.Wait()
