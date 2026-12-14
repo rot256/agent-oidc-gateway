@@ -119,6 +119,11 @@ type InitOptions struct {
 	Getenv   GetenvFunc
 	Now      func() time.Time
 	Warnings io.Writer // optional destination for cleanup warnings
+	// keepLocalUsable skips the gateway liveness probe when an existing
+	// same-origin leaf is already locally unexpired. Used only by pre-exec
+	// enrollment so processes losing a first-use lock race reuse the winner's
+	// identity with zero gateway requests.
+	keepLocalUsable bool
 }
 
 // InitOutcome says what Init did.
@@ -236,6 +241,18 @@ func Init(ctx context.Context, opts InitOptions) (_ InitResult, err error) {
 				}
 			}
 			replacedBecause = ErrOriginMismatch
+		} else if opts.keepLocalUsable && nowFn().UTC().Before(existing.NotAfter) {
+			return InitResult{
+				Outcome:       InitKept,
+				WorkspacePath: ws.Path,
+				Generation:    existing.ID,
+				Origin:        existing.Record.Origin,
+				Name:          existing.Record.Name,
+				Client:        existing.Record.Client,
+				PrincipalID:   existing.Record.PrincipalID,
+				NotBefore:     existing.NotBefore,
+				NotAfter:      existing.NotAfter,
+			}, nil
 		} else {
 			status, err := checkExistingIdentityLocked(ctx, existing, endpoint, token, tokenErr, nowFn)
 			if err != nil {
@@ -354,11 +371,27 @@ func Init(ctx context.Context, opts InitOptions) (_ InitResult, err error) {
 // creates a directory and returns ErrWorkspaceNotFound when no existing
 // workspace holds an enrollment.
 func openInitWorkspace(ctx context.Context, cwd string, getenv GetenvFunc, create bool) (*Workspace, *WorkspaceLock, *LoadedGeneration, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, err
+		}
+		ws, lock, existing, err := openInitWorkspaceOnce(ctx, cwd, getenv, create)
+		if errors.Is(err, errWorkspaceRemoved) {
+			continue
+		}
+		return ws, lock, existing, err
+	}
+}
+
+func openInitWorkspaceOnce(ctx context.Context, cwd string, getenv GetenvFunc, create bool) (*Workspace, *WorkspaceLock, *LoadedGeneration, error) {
 	resolve := ResolveForInit
 	if !create {
 		resolve = DiscoverExisting
 	}
 	ws, err := resolve(ctx, cwd, getenv)
+	if !create && errors.Is(err, ErrNotEnrolled) {
+		return nil, nil, nil, ErrWorkspaceNotFound
+	}
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -584,30 +617,27 @@ func enrollBeforeExec(ctx context.Context, opts SessionOptions, whenNone bool) (
 	if cause == nil || !whenNone && errors.Is(cause, ErrWorkspaceNotFound) {
 		return false, nil
 	}
-	if err := autoEnroll(ctx, opts, cause); err != nil {
-		return false, err
-	}
-	return true, nil
+	return true, autoEnrollWithOptions(ctx, opts, cause, true)
 }
 
 // enrollBeforeExecOrWarn is enrollBeforeExec for a command that works
 // without the gateway: a failure only prints a warning on opts.Notices
-// (stderr by default). It returns whether an enrollment was performed and
+// (stderr by default). It returns whether an enrollment was attempted and
 // only the context's error.
 func enrollBeforeExecOrWarn(ctx context.Context, opts SessionOptions, whenNone bool) (bool, error) {
-	enrolled, err := enrollBeforeExec(ctx, opts, whenNone)
+	attempted, err := enrollBeforeExec(ctx, opts, whenNone)
 	if err == nil {
-		return enrolled, nil
+		return attempted, nil
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, ctxErr
+		return attempted, ctxErr
 	}
 	notices := opts.Notices
 	if notices == nil {
 		notices = os.Stderr
 	}
 	fmt.Fprintf(notices, "gw: warning: could not enroll with the gateway (%s)\n", FormatClientError(err))
-	return false, nil
+	return attempted, nil
 }
 
 // localEnrollmentProblem reports, from local state only, why the workspace
@@ -621,7 +651,7 @@ func localEnrollmentProblem(ctx context.Context, opts SessionOptions) error {
 		return nil
 	}
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
-	if errors.Is(err, ErrWorkspaceNotFound) {
+	if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
 		return err
 	}
 	if err != nil {
@@ -629,8 +659,8 @@ func localEnrollmentProblem(ctx context.Context, opts SessionOptions) error {
 	}
 	defer ws.Close()
 	gen, err := ws.LoadCurrentGenerationContext(ctx)
-	if errors.Is(err, ErrNotEnrolled) {
-		return err
+	if errors.Is(err, ErrNotEnrolled) || errors.Is(err, errWorkspaceRemoved) {
+		return ErrNotEnrolled
 	}
 	if err != nil || gen.Record.Origin != endpoint.Origin.Canonical {
 		return nil
@@ -649,7 +679,7 @@ func localEnrollmentProblem(ctx context.Context, opts SessionOptions) error {
 // enrolling first (see autoEnroll) when there is none.
 func discoverOrEnroll(ctx context.Context, opts SessionOptions) (*Workspace, error) {
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
-	if !errors.Is(err, ErrWorkspaceNotFound) || opts.ExpectedGeneration != "" || opts.nativeWhenNotEnrolled {
+	if !(errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled)) || opts.ExpectedGeneration != "" || opts.nativeWhenNotEnrolled {
 		return ws, err
 	}
 	if err := autoEnroll(ctx, opts, err); err != nil {
@@ -666,6 +696,10 @@ func discoverOrEnroll(ctx context.Context, opts SessionOptions) (*Workspace, err
 // process enrolled meanwhile). Init's rules apply: an enrollment for another
 // origin or a rejected one in a parent directory is never replaced here.
 func autoEnroll(ctx context.Context, opts SessionOptions, cause error) error {
+	return autoEnrollWithOptions(ctx, opts, cause, false)
+}
+
+func autoEnrollWithOptions(ctx context.Context, opts SessionOptions, cause error, keepLocalUsable bool) error {
 	if _, err := LoadBootstrapToken(opts.Getenv); err != nil {
 		if errors.Is(err, ErrNoBootstrapToken) {
 			return cause
@@ -673,10 +707,11 @@ func autoEnroll(ctx context.Context, opts SessionOptions, cause error) error {
 		return err
 	}
 	res, err := Init(ctx, InitOptions{
-		Cwd:      opts.Cwd,
-		Getenv:   opts.Getenv,
-		Now:      opts.Now,
-		Warnings: opts.Warnings,
+		Cwd:             opts.Cwd,
+		Getenv:          opts.Getenv,
+		Now:             opts.Now,
+		Warnings:        opts.Warnings,
+		keepLocalUsable: keepLocalUsable,
 	})
 	if err != nil {
 		return err

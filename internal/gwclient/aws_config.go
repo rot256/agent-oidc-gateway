@@ -88,7 +88,7 @@ func PrepareAWSExec(ctx context.Context, opts SessionOptions) (AWSWiring, error)
 		return AWSWiring{}, err
 	}
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
-	if errors.Is(err, ErrWorkspaceNotFound) {
+	if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
 		return offlineAWSWiring(true), nil
 	}
 	if err != nil {
@@ -111,7 +111,7 @@ func (w *Workspace) prepareAWSExec(ctx context.Context, isolateHome bool) (AWSWi
 		return offlineAWSWiring(isolateHome), nil
 	}
 	gen, err := w.LoadCurrentGenerationContext(ctx)
-	if errors.Is(err, ErrNotEnrolled) {
+	if errors.Is(err, ErrNotEnrolled) || errors.Is(err, errWorkspaceRemoved) {
 		return offlineAWSWiring(isolateHome), nil
 	}
 	if err != nil {
