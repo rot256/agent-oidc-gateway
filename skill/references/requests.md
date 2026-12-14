@@ -248,6 +248,8 @@ command rather than guess one. Examples:
 | `too_many_job_logs` | More than 25 jobs' logs are missing from the run's log archive. Select one job with `--job`. |
 | `result_too_large` | Result exceeds the gateway limit. Narrow it (`--limit`, `--json` fields, `--job` for run logs). |
 | `not_found` | Route or GitHub target not found. Check `OWNER/REPO` and the number. |
+| `github_proxy_host` | Use a supported GitHub HTTPS host. |
+| `github_proxy_operation` | Use a supported GitHub operation. |
 | `github_not_configured`, `ssh_not_configured` | Not available on this gateway. |
 | `topic_not_found` | Unknown `gw docs` topic. |
 | `stored_missing` | No stored secret has this reference (deleted, or the gateway restarted). Ask whoever stored it, or store it again with `gw tokenize`. |
