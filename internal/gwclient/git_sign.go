@@ -26,7 +26,7 @@ import (
 const (
 	// GitSigningKeySentinel is the sentinel user.signingKey value that routes
 	// Git SSH commit signing to Bastion.
-	GitSigningKeySentinel = "gw:gateway"
+	GitSigningKeySentinel = "bx:bastion"
 
 	maxSignKeyFileBytes = 64 << 10
 	maxSignStderrBytes  = 16 << 10
@@ -167,7 +167,7 @@ func (e *MissingSignCommitGrantError) Error() string {
 	if op == "" {
 		op = "commit signing"
 	}
-	request := fmt.Sprintf("run \"gw add %s\" to request it", sshpolicy.PermSignCommit)
+	request := fmt.Sprintf("run \"bx add %s\" to request it", sshpolicy.PermSignCommit)
 	if e.Refused {
 		request = "Bastion policy does not allow it: ask the human"
 	}
@@ -192,7 +192,7 @@ func (e *MissingSignTagGrantError) Error() string {
 	if op == "" {
 		op = "tag signing"
 	}
-	request := fmt.Sprintf("run \"gw add %s\" to request it", sshpolicy.PermSignTag)
+	request := fmt.Sprintf("run \"bx add %s\" to request it", sshpolicy.PermSignTag)
 	if e.Refused {
 		request = "Bastion policy does not allow it: ask the human"
 	}
@@ -373,16 +373,28 @@ func inspectSignGrant(liveGrants []RequestPairResult, permission string) (bool, 
 	return hasSign, nil
 }
 
-// lookupExplicitGWDir reports whether GW_DIR is present in the caller's
-// environment (even when set to an empty string) and returns its value.
+// lookupExplicitGWDir reports whether BX_DIR (or legacy GW_DIR) is present in
+// the caller's environment (even when set to an empty string) and returns its
+// value.
 func lookupExplicitGWDir(environ []string, rawGetenv, getenv GetenvFunc) (val string, present bool) {
+	legacyDir, _ := LegacyEnvAlias(EnvDir)
 	if environ != nil {
 		if v, ok := lookupEnvSlice(environ, EnvDir); ok {
 			return v, true
 		}
+		if legacyDir != "" {
+			if v, ok := lookupEnvSlice(environ, legacyDir); ok {
+				return v, true
+			}
+		}
 	} else if rawGetenv == nil {
 		if v, ok := os.LookupEnv(EnvDir); ok {
 			return v, true
+		}
+		if legacyDir != "" {
+			if v, ok := os.LookupEnv(legacyDir); ok {
+				return v, true
+			}
 		}
 	}
 	if v := getenv(EnvDir); v != "" {
@@ -638,24 +650,28 @@ func validateLocalSignPayload(payload []byte) (parsedSignPayload, error) {
 	}, nil
 }
 
-// isGatewaySigningKey reports whether keyFile selects Bastion signing: either
-// the -f argument literally equals GitSigningKeySentinel (from
-// `user.signingKey=gw:gateway`), or keyFile is a regular file whose trimmed
-// content equals GitSigningKeySentinel (from `user.signingKey=key::gw:gateway`).
-// A real file named `gw:gateway` in cwd is shadowed by the sentinel (reference
-// it as `./gw:gateway`). Any other key (such as a personal key file or
-// ssh-agent public key) returns false so gw passes the invocation through
+// classifyGatewaySigningKey reports whether keyFile selects Bastion signing:
+// either the -f argument literally equals GitSigningKeySentinel (bx:bastion)
+// or LegacySigningKeySentinel (gw:gateway), or keyFile is a regular file whose
+// trimmed content equals one of those sentinels (from key::bx:bastion or
+// key::gw:gateway). A real file named `bx:bastion` in cwd is shadowed by the
+// sentinel (reference it as `./bx:bastion`). Any other key passes through
 // unchanged to the user's configured gpg.ssh.program (or ssh-keygen) without
 // contacting Bastion.
-func isGatewaySigningKey(keyFile string) bool {
-	if keyFile == GitSigningKeySentinel {
-		return true
+func classifyGatewaySigningKey(keyFile string) (sentinel bool, legacy bool) {
+	if s, leg := IsSigningKeySentinel(keyFile); s {
+		return true, leg
 	}
 	keyBytes, err := readRegularBoundedFile(keyFile, maxSignKeyFileBytes)
 	if err != nil {
-		return false
+		return false, false
 	}
-	return bytes.Equal(bytes.TrimSpace(keyBytes), []byte(GitSigningKeySentinel))
+	return IsSigningKeySentinel(string(bytes.TrimSpace(keyBytes)))
+}
+
+func isGatewaySigningKey(keyFile string) bool {
+	s, _ := classifyGatewaySigningKey(keyFile)
+	return s
 }
 
 // isSignActionArgs reports whether args invoke ssh-keygen's `-Y sign` action.
@@ -670,24 +686,31 @@ func isSignActionArgs(args []string) bool {
 }
 
 // argsReferencesGatewaySentinel reports whether args mention GitSigningKeySentinel
-// directly or via any `-f <key>` / `-f<key>` key file argument.
+// (or LegacySigningKeySentinel) directly or via any `-f <key>` / `-f<key>` key file argument.
 func argsReferencesGatewaySentinel(args []string) bool {
 	const keyPrefixSentinel = "key::" + GitSigningKeySentinel
+	const legacyKeyPrefixSentinel = "key::" + LegacySigningKeySentinel
+	isSentinelArg := func(s string) bool {
+		if ok, _ := IsSigningKeySentinel(s); ok {
+			return true
+		}
+		return s == keyPrefixSentinel || s == legacyKeyPrefixSentinel
+	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if a == GitSigningKeySentinel || a == keyPrefixSentinel {
+		if isSentinelArg(a) {
 			return true
 		}
 		if a == "-f" && i+1 < len(args) {
 			next := args[i+1]
-			if next == keyPrefixSentinel || isGatewaySigningKey(next) {
+			if isSentinelArg(next) || isGatewaySigningKey(next) {
 				return true
 			}
 			i++
 			continue
 		}
 		if val, ok := strings.CutPrefix(a, "-f"); ok && val != "" {
-			if val == keyPrefixSentinel || isGatewaySigningKey(val) {
+			if isSentinelArg(val) || isGatewaySigningKey(val) {
 				return true
 			}
 		}
@@ -733,8 +756,12 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 		}
 		return nativeSignHelperResult(ctx, opts)
 	}
-	if !isGatewaySigningKey(inv.KeyFile) {
+	sentinel, legacyKey := classifyGatewaySigningKey(inv.KeyFile)
+	if !sentinel {
 		return nativeSignHelperResult(ctx, opts)
+	}
+	if legacyKey {
+		WarnLegacySigningKey(opts.Stderr)
 	}
 
 	sigPath := inv.DataFile + ".sig"
@@ -770,14 +797,14 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-				fmt.Errorf("timed out opening workspace (%w); wait for any concurrent gw command to finish and retry", err)
+				fmt.Errorf("timed out opening workspace (%w); wait for any concurrent bx command to finish and retry", err)
 		}
 		if errors.Is(err, context.Canceled) {
 			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
 		}
 		if dirPresent && errors.Is(err, ErrWorkspaceNotFound) {
 			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-				withHint(fmt.Errorf("%w: %s path %q does not exist; unset %s or run \"gw init\" to enroll", ErrWorkspaceNotFound, EnvDir, envDir, EnvDir))
+				withHint(fmt.Errorf("%w: %s path %q does not exist; unset %s or run \"bx init\" to enroll", ErrWorkspaceNotFound, EnvDir, envDir, EnvDir))
 		}
 		if !hasRemediationHint(err) {
 			if dirPresent {
@@ -785,7 +812,7 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 					withHint(fmt.Errorf("%w; fix or unset %s", err, EnvDir))
 			}
 			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-				withHint(fmt.Errorf("%w; fix workspace permissions or run \"gw init\" in a clean directory", err))
+				withHint(fmt.Errorf("%w; fix workspace permissions or run \"bx init\" in a clean directory", err))
 		}
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
 	}
@@ -805,11 +832,11 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-				fmt.Errorf("timed out opening Bastion session (%w); wait for any concurrent gw command to finish or check Bastion connectivity", err)
+				fmt.Errorf("timed out opening Bastion session (%w); wait for any concurrent bx command to finish or check Bastion connectivity", err)
 		}
 		if !errors.Is(err, context.Canceled) && !hasRemediationHint(err) {
 			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-				fmt.Errorf("%w; check %s, %s, or run \"gw status\"", err, EnvOrigin, EnvServerCert)
+				fmt.Errorf("%w; check %s, %s, or run \"bx status\"", err, EnvOrigin, EnvServerCert)
 		}
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
 	}
@@ -821,7 +848,7 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
 		}
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			withHint(safeWrap(fmt.Sprintf("could not fetch Bastion signing capabilities: %s; check Bastion connectivity or run \"gw status\"", FormatClientError(err)), err))
+			withHint(safeWrap(fmt.Sprintf("could not fetch Bastion signing capabilities: %s; check Bastion connectivity or run \"bx status\"", FormatClientError(err)), err))
 	}
 
 	signPerm := sshpolicy.PermSignCommit
@@ -1009,7 +1036,7 @@ func writeSignatureFileAtomicNoClobber(sigPath string, data []byte) error {
 	}
 	defer syscall.Close(dirFD)
 
-	tmpName, err := writeExclusiveTempAt(dirFD, ".tmp.gw-sig.", data)
+	tmpName, err := writeExclusiveTempAt(dirFD, ".tmp.bx-sig.", data)
 	if err != nil {
 		return fmt.Errorf("stage signature file: %w", err)
 	}

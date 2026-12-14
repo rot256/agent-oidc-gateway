@@ -249,8 +249,8 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 	}
 	routed := buildRoutedGitEnv(baseEnv, "/work", func(string) string { return "" }, ownShimCmd, "/usr/local/bin/gw", "/usr/bin/git")
 
-	// 1. Marker set (GW_INTERNAL_GIT_ROUTED=1) -> passthrough, scrubbing
-	// bootstrap credentials and updating GW_INTERNAL_GIT_BIN to the git binary
+	// 1. Marker set (BX_INTERNAL_GIT_ROUTED=1) -> passthrough, scrubbing
+	// bootstrap credentials and updating BX_INTERNAL_GIT_BIN to the git binary
 	// selected by this nested invocation.
 	withBootstrap := append(slices.Clone(routed), EnvClientToken+"=secret-bootstrap")
 	plan, err := PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
@@ -272,7 +272,7 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 		t.Fatalf("nested plan.Env leaked %s", EnvClientToken)
 	}
 
-	// Nested gw git selecting a different git binary updates GW_INTERNAL_GIT_BIN
+	// Nested bx git selecting a different git binary updates BX_INTERNAL_GIT_BIN
 	// rather than keeping the inherited outer value (preserving symlink/.. paths).
 	nestedOverride, err := PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
 		Cwd:     "/work/sub",
@@ -291,7 +291,7 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 		t.Fatalf("nested PrepareGitExec altered unexpected env entries")
 	}
 
-	// Nested gw git with empty GitBin clears inherited GW_INTERNAL_GIT_BIN.
+	// Nested bx git with empty GitBin clears inherited BX_INTERNAL_GIT_BIN.
 	nestedNoGit, err := PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
 		Cwd:     "/work/sub",
 		Environ: routed,
@@ -304,8 +304,8 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 		t.Fatalf("nested PrepareGitExec without GitBin kept %s=%q", envGitBin, got)
 	}
 
-	// 2. Marker set with empty value (GW_INTERNAL_GIT_ROUTED=) -> passthrough
-	// with GW_INTERNAL_GIT_BIN updated to selected git.
+	// 2. Marker set with empty value (BX_INTERNAL_GIT_ROUTED=) -> passthrough
+	// with BX_INTERNAL_GIT_BIN updated to selected git.
 	emptyMarker := setEnvVar(routed, envGitRouted, "")
 	plan, err = PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
 		Cwd:     "/work/sub",
@@ -318,7 +318,7 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 	}
 
 	// 3. Marker present with altered GIT_SSH_COMMAND -> passthrough with
-	// GW_INTERNAL_GIT_BIN updated to selected git.
+	// BX_INTERNAL_GIT_BIN updated to selected git.
 	alteredSSH := setEnvVar(routed, "GIT_SSH_COMMAND", "ssh -i /child/key")
 	plan, err = PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
 		Cwd:     "/work/sub",
@@ -332,7 +332,7 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 
 	// 4. Marker absent -> fresh outer invocation (routes normally), resolves
 	// relative GitBin against Cwd without Clean (preserving ".." after symlinks),
-	// and overwrites any stale GW_INTERNAL_GIT_BIN.
+	// and overwrites any stale BX_INTERNAL_GIT_BIN.
 	freshDir := t.TempDir()
 	freshEnv := []string{
 		"PATH=/usr/bin:/bin",
@@ -366,7 +366,7 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 		t.Fatalf("fresh last GIT_CONFIG_KEY = %q, want gpg.ssh.program", got)
 	}
 
-	// Empty GitBin clears any inherited GW_INTERNAL_GIT_BIN on a fresh invocation.
+	// Empty GitBin clears any inherited BX_INTERNAL_GIT_BIN on a fresh invocation.
 	noGitPlan, err := PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
 		Cwd:     freshDir,
 		Environ: freshEnv,

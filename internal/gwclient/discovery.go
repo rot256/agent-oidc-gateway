@@ -12,16 +12,16 @@ import (
 
 const (
 	// DefaultStateDirName is the workspace state directory name searched when
-	// GW_DIR is unset.
-	DefaultStateDirName = ".gw"
+	// BX_DIR is unset.
+	DefaultStateDirName = ".bx"
 )
 
 var (
-	// ErrWorkspaceNotFound indicates no .gw workspace directory was found up to
-	// the filesystem root or configured GW_CEILING_DIRECTORIES (or GW_DIR does
-	// not exist yet).
-	ErrWorkspaceNotFound = errors.New("workspace not found; run \"gw init\" to enroll")
-	// ErrWorkspaceDisappeared indicates a discovered .gw candidate vanished
+	// ErrWorkspaceNotFound indicates no .bx (or legacy .gw) workspace directory
+	// was found up to the filesystem root or configured BX_CEILING_DIRECTORIES
+	// (or BX_DIR does not exist yet).
+	ErrWorkspaceNotFound = errors.New("workspace not found; run \"bx init\" to enroll")
+	// ErrWorkspaceDisappeared indicates a discovered workspace candidate vanished
 	// before it could be opened.
 	ErrWorkspaceDisappeared = errors.New("discovered workspace disappeared")
 )
@@ -31,7 +31,7 @@ type workspaceDisappearedError struct {
 }
 
 func (e *workspaceDisappearedError) Error() string {
-	return fmt.Sprintf("discovered workspace %s disappeared before it could be opened; retry or run \"gw init\" to repair the workspace", e.path)
+	return fmt.Sprintf("discovered workspace %s disappeared before it could be opened; retry or run \"bx init\" to repair the workspace", e.path)
 }
 
 func (e *workspaceDisappearedError) Unwrap() error            { return ErrWorkspaceDisappeared }
@@ -71,28 +71,38 @@ func resolveWorkingDir(cwd string) (string, error) {
 	return cwd, nil
 }
 
-// walkForStateDir walks upward from startDir looking for DefaultStateDirName.
-// Directories listed in ceilings are never searched (neither when starting
-// directly in a ceiling directory nor when ascending into one). If any entry
-// exists at <dir>/.gw (even a symlink, file, or bad directory), the walk stops
-// immediately and returns it so callers never walk past a rejected candidate.
-func walkForStateDir(startDir string, ceilings map[string]bool) (candidate string, found bool, err error) {
+// walkForStateDir walks upward from startDir looking for DefaultStateDirName
+// (.bx), falling back to LegacyStateDirName (.gw) at each level when .bx is
+// absent. Directories listed in ceilings are never searched (neither when
+// starting directly in a ceiling directory nor when ascending into one). If any
+// entry exists at <dir>/.bx or <dir>/.gw (even a symlink, file, or bad
+// directory), the walk stops immediately and returns it so callers never walk
+// past a rejected candidate.
+func walkForStateDir(startDir string, ceilings map[string]bool) (candidate string, legacy bool, found bool, err error) {
 	dir := startDir
 	for {
 		if ceilings[dir] {
-			return "", false, nil
+			return "", false, false, nil
 		}
-		cand := filepath.Join(dir, DefaultStateDirName)
-		_, lerr := os.Lstat(cand)
+		bxCand := filepath.Join(dir, DefaultStateDirName)
+		_, lerr := os.Lstat(bxCand)
 		if lerr == nil {
-			return cand, true, nil
+			return bxCand, false, true, nil
 		}
 		if !errors.Is(lerr, os.ErrNotExist) {
-			return "", false, rejectPath("inspect %s: %v", cand, lerr)
+			return "", false, false, rejectPath("inspect %s: %v", bxCand, lerr)
+		}
+		gwCand := filepath.Join(dir, LegacyStateDirName)
+		_, lerr = os.Lstat(gwCand)
+		if lerr == nil {
+			return gwCand, true, true, nil
+		}
+		if !errors.Is(lerr, os.ErrNotExist) {
+			return "", false, false, rejectPath("inspect %s: %v", gwCand, lerr)
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", false, nil
+			return "", false, false, nil
 		}
 		dir = parent
 	}
@@ -134,7 +144,7 @@ func DiscoverExisting(ctx context.Context, cwd string, getenv GetenvFunc) (*Work
 		return nil, err
 	}
 
-	cand, found, err := walkForStateDir(startDir, ceilings)
+	cand, legacy, found, err := walkForStateDir(startDir, ceilings)
 	if err != nil {
 		return nil, err
 	}
@@ -152,6 +162,7 @@ func DiscoverExisting(ctx context.Context, cwd string, getenv GetenvFunc) (*Work
 		return nil, err
 	}
 	ws.Inherited = filepath.Dir(cand) != startDir
+	ws.LegacyStateDir = legacy
 	return ws, nil
 }
 
@@ -187,7 +198,7 @@ func ResolveForInit(ctx context.Context, cwd string, getenv GetenvFunc) (*Worksp
 		return nil, rejectPath("working directory %s is excluded by %s; set %s to enroll", startDir, EnvCeilingDirs, EnvDir)
 	}
 
-	cand, found, err := walkForStateDir(startDir, ceilings)
+	cand, legacy, found, err := walkForStateDir(startDir, ceilings)
 	if err != nil {
 		return nil, err
 	}
@@ -198,6 +209,10 @@ func ResolveForInit(ctx context.Context, cwd string, getenv GetenvFunc) (*Worksp
 	ws, err := openInheritedWorkspace(cand)
 	if errors.Is(err, errNoInheritedWorkspace) {
 		return openOrInitWorkspace(ctx, own)
+	}
+	if err == nil {
+		ws.Inherited = filepath.Dir(cand) != startDir
+		ws.LegacyStateDir = legacy
 	}
 	return ws, err
 }

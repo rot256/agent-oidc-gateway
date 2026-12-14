@@ -15,7 +15,7 @@ import (
 
 // EnvCloudflareGrant selects the Cloudflare grant `gw cf` uses, written like
 // the selector of a gwref: <scope>@<zone> or <scope>@account.
-const EnvCloudflareGrant = "GW_CLOUDFLARE_GRANT"
+const EnvCloudflareGrant = "BX_CLOUDFLARE_GRANT"
 
 // Environment variables the cf CLI reads for its API token and API base URL.
 const (
@@ -35,7 +35,7 @@ const envCFAPIHeaders = "CLOUDFLARE_API_HEADERS"
 
 var (
 	ErrCloudflareUsage   = errors.New("invalid Cloudflare selection")
-	ErrCloudflareOffline = errors.New("could not load Cloudflare settings from Bastion; enroll with \"gw init\" and set GW_CA_FILE")
+	ErrCloudflareOffline = errors.New("could not load Cloudflare settings from Bastion; enroll with \"bx init\" and set BX_CA_FILE")
 )
 
 // CloudflareGatewayError reports that gw cf could not reach or use the
@@ -72,7 +72,7 @@ func (g cloudflareGrant) String() string { return g.scope + "@" + g.target }
 // answers it on the Cloudflare forwarding route with a Cloudflare API error
 // saying how to get a grant, so cf prints that and commands that do not
 // call the API work unchanged.
-const CloudflareNoGrantToken = "gw-no-cloudflare-grant"
+const CloudflareNoGrantToken = "bx-no-cloudflare-grant"
 
 // cloudflareNoRouteURL is cf's API base when there is no Bastion route for
 // it (ErrCloudflareOffline, ErrCloudflareNotConfigured): a reserved .invalid

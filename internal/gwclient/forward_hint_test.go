@@ -25,7 +25,7 @@ func TestForwardMissingGrantWithoutNeedNamesNoCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := FormatClientError(sel.missingGrant(nil)); got != "no matching forwarding grant" || strings.Contains(got, "gw add") {
+	if got := FormatClientError(sel.missingGrant(nil)); got != "no matching forwarding grant" || strings.Contains(got, "bx add") {
 		t.Fatalf("FormatClientError = %q, want no command", got)
 	}
 }

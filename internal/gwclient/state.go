@@ -45,10 +45,10 @@ const (
 var (
 	// ErrNotEnrolled indicates a valid workspace directory exists but has no
 	// published enrollment generation yet.
-	ErrNotEnrolled = errors.New("workspace has no active enrollment; run \"gw init\" to enroll")
+	ErrNotEnrolled = errors.New("workspace has no active enrollment; run \"bx init\" to enroll")
 	// ErrGenerationRetired indicates a requested generation is no longer the
 	// workspace's published current generation.
-	ErrGenerationRetired = errors.New("generation is no longer current; rewire or run \"gw init\"")
+	ErrGenerationRetired = errors.New("generation is no longer current; rewire or run \"bx init\"")
 	// ErrWorkspaceRelocated indicates the workspace state record was created at
 	// a different directory path than where it is being opened.
 	ErrWorkspaceRelocated = errors.New("workspace state path mismatch")
@@ -70,28 +70,31 @@ func (e *workspaceRelocatedError) Error() string {
 func (e *workspaceRelocatedError) Unwrap() error            { return ErrWorkspaceRelocated }
 func (e *workspaceRelocatedError) hasRemediationHint() bool { return true }
 
-// Workspace represents an open, security-validated .gw state directory held by
-// an O_DIRECTORY file descriptor.
+// Workspace represents an open, security-validated .bx (or legacy .gw) state
+// directory held by an O_DIRECTORY file descriptor.
 type Workspace struct {
 	Path string
 	// Inherited is true when discovery found Path in a parent of the
-	// working directory rather than through GW_DIR or in the working
-	// directory itself. gw init never replaces such an enrollment without
+	// working directory rather than through BX_DIR or in the working
+	// directory itself. bx init never replaces such an enrollment without
 	// --replace.
 	Inherited bool
-	dirFD     int
+	// LegacyStateDir is true when discovery fell back to a legacy .gw
+	// workspace directory instead of .bx.
+	LegacyStateDir bool
+	dirFD          int
 }
 
 const (
-	stageNamePrefix        = ".gw.init."
+	stageNamePrefix        = ".bx.init."
 	stageSuffixHexLen      = 16
 	maxStageCreateAttempts = 16
 )
 
 // ErrParentLockBusy indicates the workspace parent directory flock could not
-// be acquired within parentLockTimeout (another gw init is creating a
+// be acquired within parentLockTimeout (another bx init is creating a
 // workspace here, or another process holds a flock on the parent directory).
-var ErrParentLockBusy = errors.New("another gw init is creating a workspace here")
+var ErrParentLockBusy = errors.New("another bx init is creating a workspace here")
 
 // parentLockTimeout bounds waiting on the parent directory flock when ctx has
 // no shorter deadline, preventing hangs when a caller already holds a flock on
@@ -126,7 +129,7 @@ func sameFileIdentity(a, b syscall.Stat_t) bool {
 }
 
 func verifyDirPathMatchesStat(dirPath string, requirePrivate bool, expected syscall.Stat_t, mayHaveBoundIdentity bool) error {
-	advice := "re-run gw init at the new path"
+	advice := "re-run bx init at the new path"
 	if mayHaveBoundIdentity {
 		advice = fmt.Sprintf("restore the original location or enroll into a fresh empty directory (or set %s)", EnvDir)
 	}
@@ -484,7 +487,7 @@ func acquireParentDirLock(ctx context.Context, parentFD int, parentDir string) (
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, safeWrap(
-				fmt.Sprintf("timed out waiting to lock %s: another gw init is creating a workspace here (or another process holds a flock on this directory)", parentDir),
+				fmt.Sprintf("timed out waiting to lock %s: another bx init is creating a workspace here (or another process holds a flock on this directory)", parentDir),
 				ErrParentLockBusy,
 			)
 		}
@@ -498,6 +501,9 @@ func acquireParentDirLock(ctx context.Context, parentFD int, parentDir string) (
 
 func isStageDirName(name string) bool {
 	suffix, ok := strings.CutPrefix(name, stageNamePrefix)
+	if !ok {
+		suffix, ok = strings.CutPrefix(name, LegacyStageNamePrefix)
+	}
 	if !ok || len(suffix) != stageSuffixHexLen {
 		return false
 	}
@@ -669,9 +675,9 @@ func warnLeftoverStageDirsAt(w io.Writer, parentFD int, parentDir, skipName stri
 		full := SanitizeDisplayText(filepath.Join(parentDir, item.name))
 		switch item.kind {
 		case leftoverStageAbandoned:
-			fmt.Fprintf(w, "gw: warning: found leftover temporary enrollment directory %s (remove it manually if no gw init is running)\n", full)
+			fmt.Fprintf(w, "bx: warning: found leftover temporary enrollment directory %s (remove it manually if no bx init is running)\n", full)
 		case leftoverStageInspect:
-			fmt.Fprintf(w, "gw: warning: found temporary enrollment directory %s with unexpected state (inspect before removing if no gw init is running)\n", full)
+			fmt.Fprintf(w, "bx: warning: found temporary enrollment directory %s with unexpected state (inspect before removing if no bx init is running)\n", full)
 		}
 	}
 }
@@ -860,7 +866,7 @@ func incompleteWorkspaceError(path string) error {
 
 func unrecognizedDirectoryError(path string) error {
 	return safeWrap(
-		fmt.Sprintf("%s is not empty and is not a gw workspace; inspect it, or point %s at a new empty directory", path, EnvDir),
+		fmt.Sprintf("%s is not empty and is not a bx workspace; inspect it, or point %s at a new empty directory", path, EnvDir),
 		ErrPathRejected,
 	)
 }
@@ -1455,7 +1461,7 @@ func (w *Workspace) stageAndPublishGenerationCheckedLocked(
 		if createdGens {
 			if rmErr := removeTrackedEmptyDirAt(w.dirFD, gensDirName, gensSt); rmErr != nil {
 				if warnings != nil {
-					fmt.Fprintf(warnings, "gw: warning: could not remove unpublished gens directory %s (%s)\n",
+					fmt.Fprintf(warnings, "bx: warning: could not remove unpublished gens directory %s (%s)\n",
 						SanitizeDisplayText(gensPath), FormatClientError(rmErr))
 				}
 				ret = gensPath
@@ -1473,7 +1479,7 @@ func (w *Workspace) stageAndPublishGenerationCheckedLocked(
 				rfPath = filepath.Join(genPath, rf.name)
 			}
 			if warnings != nil {
-				fmt.Fprintf(warnings, "gw: warning: could not remove temporary file %s (%s)\n",
+				fmt.Fprintf(warnings, "bx: warning: could not remove temporary file %s (%s)\n",
 					SanitizeDisplayText(rfPath), FormatClientError(rf.cleanErr))
 			}
 			retained = append(retained, rfPath)
@@ -1505,14 +1511,14 @@ func (w *Workspace) stageAndPublishGenerationCheckedLocked(
 		}
 		if cleanErr != nil {
 			if warnings != nil {
-				fmt.Fprintf(warnings, "gw: warning: could not remove unpublished generation directory %s (%s)\n",
+				fmt.Fprintf(warnings, "bx: warning: could not remove unpublished generation directory %s (%s)\n",
 					SanitizeDisplayText(genPath), FormatClientError(cleanErr))
 			}
 			retained = append(retained, genPath)
 		} else if createdGens {
 			if rmErr := removeTrackedEmptyDirAt(w.dirFD, gensDirName, gensSt); rmErr != nil {
 				if warnings != nil {
-					fmt.Fprintf(warnings, "gw: warning: could not remove unpublished gens directory %s (%s)\n",
+					fmt.Fprintf(warnings, "bx: warning: could not remove unpublished gens directory %s (%s)\n",
 						SanitizeDisplayText(gensPath), FormatClientError(rmErr))
 				}
 				retained = append(retained, gensPath)

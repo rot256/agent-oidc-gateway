@@ -14,14 +14,14 @@ import (
 
 func TestIsReservedAliasToken(t *testing.T) {
 	for _, wantTrue := range []string{
-		"gw.invalid",
-		"GW.INVALID.",
-		"git@gw.invalid",
-		"other@gw.invalid",
-		"git@gw.invalid:o/r.git",
-		"ssh://git@gw.invalid/o/r.git",
-		"ssh://git@gw.invalid:2222/o/r.git",
-		"https://gw.invalid/o/r.git",
+		"bx.invalid",
+		"BX.INVALID.",
+		"git@bx.invalid",
+		"other@bx.invalid",
+		"git@bx.invalid:o/r.git",
+		"ssh://git@bx.invalid/o/r.git",
+		"ssh://git@bx.invalid:2222/o/r.git",
+		"https://bx.invalid/o/r.git",
 	} {
 		if !isReservedAliasToken(wantTrue) {
 			t.Errorf("isReservedAliasToken(%q) = false, want true", wantTrue)
@@ -33,7 +33,7 @@ func TestIsReservedAliasToken(t *testing.T) {
 		"git@github.com",
 		"git@github.com:o/r.git",
 		"ssh://git@example.com/o/r.git",
-		"not-gw.invalid",
+		"not-bx.invalid",
 	} {
 		if isReservedAliasToken(wantFalse) {
 			t.Errorf("isReservedAliasToken(%q) = true, want false", wantFalse)
@@ -43,9 +43,9 @@ func TestIsReservedAliasToken(t *testing.T) {
 
 func TestIsOwnGitSSHCommand(t *testing.T) {
 	for _, wantTrue := range []string{
-		"'/usr/local/bin/gw' --gw-ssh",
-		"'/tmp/dir '\"'\"'with'\"'\"' spaces/gw' --gw-ssh",
-		"/usr/local/bin/gw --gw-ssh",
+		"'/usr/local/bin/gw' --bx-ssh",
+		"'/tmp/dir '\"'\"'with'\"'\"' spaces/gw' --bx-ssh",
+		"/usr/local/bin/gw --bx-ssh",
 	} {
 		if !isOwnGitSSHCommand(wantTrue) {
 			t.Errorf("isOwnGitSSHCommand(%q) = false, want true", wantTrue)
@@ -85,7 +85,7 @@ func TestAppendGitConfigEnvPreservesCallerEntries(t *testing.T) {
 		"GIT_CONFIG_VALUE_0=Caller",
 	}
 	out, err := AppendGitConfigEnv(base, []GitConfigEntry{
-		{Key: "url.ssh://git@gw.invalid/.insteadOf", Value: "https://github.com/"},
+		{Key: "url.ssh://git@bx.invalid/.insteadOf", Value: "https://github.com/"},
 	})
 	if err != nil {
 		t.Fatalf("AppendGitConfigEnv: %v", err)
@@ -96,7 +96,7 @@ func TestAppendGitConfigEnvPreservesCallerEntries(t *testing.T) {
 	gotK1, _ := lookupEnvSlice(out, "GIT_CONFIG_KEY_1")
 	gotV1, _ := lookupEnvSlice(out, "GIT_CONFIG_VALUE_1")
 	if gotCount != "2" || gotK0 != "user.name" || gotV0 != "Caller" ||
-		gotK1 != "url.ssh://git@gw.invalid/.insteadOf" || gotV1 != "https://github.com/" {
+		gotK1 != "url.ssh://git@bx.invalid/.insteadOf" || gotV1 != "https://github.com/" {
 		t.Fatalf("unexpected env: %v", out)
 	}
 
@@ -282,15 +282,15 @@ func TestRunGitSSHShimRoutedInvalidGitBinFailsTyped(t *testing.T) {
 }
 
 // TestRunGitSSHShimRefusesGitLFS issues the SSH commands git-lfs runs against
-// a remote that gw git routes to Bastion (one argument, with or without
+// a remote that bx git routes to Bastion (one argument, with or without
 // git-lfs's connection multiplexing options) and expects the typed LFS
 // refusal, never a forward or an unrelated option error.
 func TestRunGitSSHShimRefusesGitLFS(t *testing.T) {
 	for _, args := range [][]string{
-		{"git@gw.invalid", "git-lfs-authenticate octo/widgets.git download"},
-		{"git@gw.invalid", "git-lfs-transfer octo/widgets.git upload"},
-		{"-oControlMaster=auto", "-oControlPath=/tmp/sock-lfs", "git@gw.invalid", "git-lfs-transfer octo/widgets.git download"},
-		{"-p", "22", "git@gw.invalid", "git-lfs-authenticate octo/widgets.git upload"},
+		{"git@bx.invalid", "git-lfs-authenticate octo/widgets.git download"},
+		{"git@bx.invalid", "git-lfs-transfer octo/widgets.git upload"},
+		{"-oControlMaster=auto", "-oControlPath=/tmp/sock-lfs", "git@bx.invalid", "git-lfs-transfer octo/widgets.git download"},
+		{"-p", "22", "git@bx.invalid", "git-lfs-authenticate octo/widgets.git upload"},
 	} {
 		res, err := RunGitSSHShim(context.Background(), args, GitSSHShimOptions{
 			Cwd:     t.TempDir(),
@@ -309,7 +309,7 @@ func TestRunGitSSHShimRefusesGitLFS(t *testing.T) {
 	}
 }
 
-// gitShimRefusals are SSH invocations the gw git shim refuses for GitHub
+// gitShimRefusals are SSH invocations the bx git shim refuses for GitHub
 // remotes, one per refusal kind, with the refusal and the message the agent
 // sees.
 var gitShimRefusals = []struct {
@@ -318,31 +318,31 @@ var gitShimRefusals = []struct {
 	refusal GitTransportRefusal
 	want    string
 }{
-	{"query", []string{"-G", "git@gw.invalid"}, GitRefusedQuery,
-		"SSH queries such as ssh -G are not supported for GitHub remotes under gw git; run git fetch, pull or push instead"},
-	{"query after destination", []string{"git@gw.invalid", "-G", "git-upload-pack 'octo/widgets.git'"}, GitRefusedQuery,
-		"SSH queries such as ssh -G are not supported for GitHub remotes under gw git; run git fetch, pull or push instead"},
-	{"malformed alias", []string{"ssh://git@gw.invalid:abc/octo/widgets.git", "git-upload-pack 'octo/widgets.git'"}, GitRefusedMalformedAlias,
+	{"query", []string{"-G", "git@bx.invalid"}, GitRefusedQuery,
+		"SSH queries such as ssh -G are not supported for GitHub remotes under bx git; run git fetch, pull or push instead"},
+	{"query after destination", []string{"git@bx.invalid", "-G", "git-upload-pack 'octo/widgets.git'"}, GitRefusedQuery,
+		"SSH queries such as ssh -G are not supported for GitHub remotes under bx git; run git fetch, pull or push instead"},
+	{"malformed alias", []string{"ssh://git@bx.invalid:abc/octo/widgets.git", "git-upload-pack 'octo/widgets.git'"}, GitRefusedMalformedAlias,
 		"Bastion remote address is malformed; use a GitHub remote such as https://github.com/OWNER/REPO.git"},
-	{"port not a number", []string{"-p", "abc", "git@gw.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedInvalidPort,
-		"the SSH port is not a number; GitHub remotes under gw git use port 22"},
-	{"option", []string{"-o", "ControlMaster=auto", "git@gw.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedOption,
-		"SSH option -o ControlMaster is not supported for GitHub remotes under gw git: it accepts only the SSH options git itself passes (-4, -6, -T, -p 22, -o SendEnv=GIT_PROTOCOL)"},
+	{"port not a number", []string{"-p", "abc", "git@bx.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedInvalidPort,
+		"the SSH port is not a number; GitHub remotes under bx git use port 22"},
+	{"option", []string{"-o", "ControlMaster=auto", "git@bx.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedOption,
+		"SSH option -o ControlMaster is not supported for GitHub remotes under bx git: it accepts only the SSH options git itself passes (-4, -6, -T, -p 22, -o SendEnv=GIT_PROTOCOL)"},
 	{"option on github.com", []string{"-oStrictHostKeyChecking no", "git@github.com", "git-receive-pack 'octo/widgets.git'"}, GitRefusedOption,
-		"SSH option -o StrictHostKeyChecking is not supported for GitHub remotes under gw git: it accepts only the SSH options git itself passes (-4, -6, -T, -p 22, -o SendEnv=GIT_PROTOCOL)"},
-	{"option name not plain", []string{"-o", "Proxy\x1b[31mCommand=x", "git@gw.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedOption,
-		"an SSH -o option is not supported for GitHub remotes under gw git: it accepts only the SSH options git itself passes (-4, -6, -T, -p 22, -o SendEnv=GIT_PROTOCOL)"},
-	{"flag", []string{"-A", "git@gw.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedFlag,
-		"SSH flag -A is not supported for GitHub remotes under gw git: it accepts only the SSH options git itself passes (-4, -6, -T, -p 22, -o SendEnv=GIT_PROTOCOL)"},
-	{"arguments", []string{"git@gw.invalid", "-p"}, GitRefusedArguments,
-		"invalid SSH arguments for a GitHub remote under gw git; use a remote such as git@github.com:OWNER/REPO.git"},
-	{"user", []string{"bob@gw.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedUser,
-		"GitHub remotes under gw git use the SSH user git; use a remote such as git@github.com:OWNER/REPO.git"},
-	{"port", []string{"-p", "2222", "git@gw.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedPort,
-		"GitHub remotes under gw git use port 22; remove the port from the remote URL"},
-	{"command", []string{"git@gw.invalid", "git-upload-archive 'octo/widgets.git'"}, GitRefusedCommand,
+		"SSH option -o StrictHostKeyChecking is not supported for GitHub remotes under bx git: it accepts only the SSH options git itself passes (-4, -6, -T, -p 22, -o SendEnv=GIT_PROTOCOL)"},
+	{"option name not plain", []string{"-o", "Proxy\x1b[31mCommand=x", "git@bx.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedOption,
+		"an SSH -o option is not supported for GitHub remotes under bx git: it accepts only the SSH options git itself passes (-4, -6, -T, -p 22, -o SendEnv=GIT_PROTOCOL)"},
+	{"flag", []string{"-A", "git@bx.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedFlag,
+		"SSH flag -A is not supported for GitHub remotes under bx git: it accepts only the SSH options git itself passes (-4, -6, -T, -p 22, -o SendEnv=GIT_PROTOCOL)"},
+	{"arguments", []string{"git@bx.invalid", "-p"}, GitRefusedArguments,
+		"invalid SSH arguments for a GitHub remote under bx git; use a remote such as git@github.com:OWNER/REPO.git"},
+	{"user", []string{"bob@bx.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedUser,
+		"GitHub remotes under bx git use the SSH user git; use a remote such as git@github.com:OWNER/REPO.git"},
+	{"port", []string{"-p", "2222", "git@bx.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedPort,
+		"GitHub remotes under bx git use port 22; remove the port from the remote URL"},
+	{"command", []string{"git@bx.invalid", "git-upload-archive 'octo/widgets.git'"}, GitRefusedCommand,
 		"only git fetch and push (git-upload-pack, git-receive-pack) go through Bastion; other SSH commands are not supported"},
-	{"repository", []string{"git@gw.invalid", "git-upload-pack 'octo/widgets/extra.git'"}, GitRefusedRepository,
+	{"repository", []string{"git@bx.invalid", "git-upload-pack 'octo/widgets/extra.git'"}, GitRefusedRepository,
 		"the remote path must be a GitHub repository OWNER/REPO.git"},
 }
 

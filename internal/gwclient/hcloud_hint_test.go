@@ -12,7 +12,7 @@ import (
 // other missing grant.
 func TestHCloudGrantMissingQuotedHint(t *testing.T) {
 	_, err := matchHCloudProject("staging", nil, nil, time.Now())
-	want := `; run: gw add 'hcloud:read=staging' or run: gw add 'hetzner:storage:read=staging'`
+	want := `; run: bx add 'hcloud:read=staging' or run: bx add 'hetzner:storage:read=staging'`
 	if got := FormatClientError(err); !strings.HasSuffix(got, want) {
 		t.Fatalf("FormatClientError = %q, want suffix %q", got, want)
 	}
@@ -29,8 +29,8 @@ func TestHCloudGrantMissingFollowsPolicy(t *testing.T) {
 		want          string
 	}{
 		{"refused", "prod", projects, "no matching Hetzner grant; Bastion policy does not allow a Hetzner grant on prod: ask the human"},
-		{"choose", "", projects, "no matching Hetzner grant; set GW_HCLOUD_PROJECT to one of the projects staging, test to see the grant to add"},
-		{"one_allowed", "", projects[:2], "no matching Hetzner grant; run: gw add 'hcloud:read=staging' or run: gw add 'hetzner:storage:read=staging'"},
+		{"choose", "", projects, "no matching Hetzner grant; set BX_HCLOUD_PROJECT to one of the projects staging, test to see the grant to add"},
+		{"one_allowed", "", projects[:2], "no matching Hetzner grant; run: bx add 'hcloud:read=staging' or run: bx add 'hetzner:storage:read=staging'"},
 		{"all_refused", "", projects[:1], "no matching Hetzner grant; Bastion policy does not allow a Hetzner grant: ask the human"},
 		{"none_configured", "", nil, "no matching Hetzner grant; Bastion has no Hetzner projects configured"},
 	} {

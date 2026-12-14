@@ -12,7 +12,7 @@ import (
 	"syscall"
 )
 
-const EnvServiceCAFile = "GW_CA_FILE"
+const EnvServiceCAFile = "BX_CA_FILE"
 
 var ErrServiceCAUsage = errors.New("invalid Bastion service CA")
 

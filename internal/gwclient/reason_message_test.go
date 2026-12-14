@@ -32,8 +32,8 @@ func TestReasonCodesPrintGatewayMessage(t *testing.T) {
 			"Bastion error (410 upstream_gone): GitHub's log storage does not have these logs. Retrying will not help."},
 		{http.StatusBadGateway, "result_too_large", "The logs exceed Bastion's size limit.",
 			"Bastion error (502 result_too_large): The logs exceed Bastion's size limit."},
-		{http.StatusTooManyRequests, "tokenize_capacity", "This identity's stored secret memory limit has been reached. Delete unused secrets with \"gw tokenize --delete\" and try again.",
-			"Bastion error (429 tokenize_capacity): This identity's stored secret memory limit has been reached. Delete unused secrets with \"gw tokenize --delete\" and try again."},
+		{http.StatusTooManyRequests, "tokenize_capacity", "This identity's stored secret memory limit has been reached. Delete unused secrets with \"bx tokenize --delete\" and try again.",
+			"Bastion error (429 tokenize_capacity): This identity's stored secret memory limit has been reached. Delete unused secrets with \"bx tokenize --delete\" and try again."},
 		// Without a message, the fixed description stays.
 		{http.StatusBadGateway, "upstream_unavailable", "",
 			"Bastion error (502 upstream_unavailable): Bastion could not verify target with upstream service; retry"},

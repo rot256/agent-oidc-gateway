@@ -16,16 +16,16 @@ import (
 // TestRotatedClientCAReportsRejectedEnrollment: after Bastion's client
 // CA is rotated over real TLS, under the same subject name (the default) or
 // a new one, a request with the old enrollment is refused by Bastion,
-// and gw says the enrollment is no longer accepted and to run gw init: not
+// and gw says the enrollment is no longer accepted and to run bx init: not
 // "could not reach Bastion", and not the bootstrap-token message of a 401
-// Bastion sends when no client certificate arrives. gw init then
+// Bastion sends when no client certificate arrives. bx init then
 // replaces it.
 func TestRotatedClientCAReportsRejectedEnrollment(t *testing.T) {
 	for _, caName := range []string{"test-gw client CA", "rotated client CA"} {
 		t.Run(caName, func(t *testing.T) {
 			gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
 			workDir := t.TempDir()
-			gwDir := filepath.Join(workDir, ".gw")
+			gwDir := filepath.Join(workDir, ".bx")
 			first, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: gw.env(gwDir), Now: gw.Now})
 			if err != nil {
 				t.Fatal(err)
@@ -44,7 +44,7 @@ func TestRotatedClientCAReportsRejectedEnrollment(t *testing.T) {
 			}
 			_, err = sess.GetCapabilities(context.Background())
 			sess.Close()
-			const want = `Bastion no longer accepts this workspace's enrollment (tls: unknown certificate authority); run "gw init" to enroll again`
+			const want = `Bastion no longer accepts this workspace's enrollment (tls: unknown certificate authority); run "bx init" to enroll again`
 			if !errors.Is(err, ErrEnrollmentRejected) || !IsAuthenticationError(err) || FormatClientError(err) != want {
 				t.Fatalf("capabilities with a rotated client CA: %v, shown as %q", err, FormatClientError(err))
 			}
@@ -52,7 +52,7 @@ func TestRotatedClientCAReportsRejectedEnrollment(t *testing.T) {
 			gw.Advance(time.Hour)
 			second, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: gw.env(gwDir), Now: gw.Now})
 			if err != nil || second.Outcome != InitReplaced || second.Generation == first.Generation {
-				t.Fatalf("gw init after the rotation: %+v, %v", second, err)
+				t.Fatalf("bx init after the rotation: %+v, %v", second, err)
 			}
 		})
 	}
@@ -64,7 +64,7 @@ func TestRotatedClientCAReportsRejectedEnrollment(t *testing.T) {
 func TestUnreadableEnrollmentIsReportedAndPreserved(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	first, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: gw.env(gwDir), Now: gw.Now})
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +82,7 @@ func TestUnreadableEnrollmentIsReportedAndPreserved(t *testing.T) {
 		Cwd: workDir, Mode: CallModeControl, Getenv: gw.envNoToken(gwDir), Now: gw.Now,
 	})
 	var unreadable *UnreadableEnrollmentError
-	const want = `this workspace's enrollment cannot be read (written by another gw version, or damaged); inspect it, or set GW_DIR to a fresh directory and run "gw init"`
+	const want = `this workspace's enrollment cannot be read (written by another bx version, or damaged); inspect it, or set BX_DIR to a fresh directory and run "bx init"`
 	if !errors.As(err, &unreadable) || FormatClientError(err) != want {
 		t.Fatalf("session over an unreadable enrollment: %v, shown as %q", err, FormatClientError(err))
 	}
@@ -90,10 +90,10 @@ func TestUnreadableEnrollmentIsReportedAndPreserved(t *testing.T) {
 	before := gw.enrollHits.Load()
 	_, err = Init(context.Background(), InitOptions{Cwd: workDir, Getenv: gw.env(gwDir), Now: gw.Now})
 	if !errors.As(err, &unreadable) || FormatClientError(err) != want {
-		t.Fatalf("gw init over an unreadable enrollment: %v, shown as %q", err, FormatClientError(err))
+		t.Fatalf("bx init over an unreadable enrollment: %v, shown as %q", err, FormatClientError(err))
 	}
 	if gw.enrollHits.Load() != before || currentGeneration(t, gwDir) != first.Generation {
-		t.Fatal("gw init enrolled over the unreadable workspace")
+		t.Fatal("bx init enrolled over the unreadable workspace")
 	}
 }
 
@@ -106,15 +106,15 @@ func TestUnexpectedFailuresStaySpecific(t *testing.T) {
 	}
 }
 
-// a Bastion instance that rejects the enrollment while gw wait polls (its client CA
-// rotated) is not an outage: gw wait says to run gw init at once instead
+// a Bastion instance that rejects the enrollment while bx wait polls (its client CA
+// rotated) is not an outage: bx wait says to run bx init at once instead
 // of retrying for its outage budget.
 func TestWaitReportsRejectedEnrollmentAtOnce(t *testing.T) {
 	for _, caName := range []string{"test-gw client CA", "rotated client CA"} {
 		t.Run(caName, func(t *testing.T) {
 			gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
 			workDir := t.TempDir()
-			gwDir := filepath.Join(workDir, ".gw")
+			gwDir := filepath.Join(workDir, ".bx")
 			if _, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: gw.env(gwDir), Now: gw.Now}); err != nil {
 				t.Fatal(err)
 			}
@@ -138,7 +138,7 @@ func TestWaitReportsRejectedEnrollmentAtOnce(t *testing.T) {
 			start := time.Now()
 			_, err = sess.waitStatusWithPolicy(t.Context(), RoutePendingRequests, "aaaaaaaa", strings.Repeat("a", 64), MaxWaitPollSeconds, policy)
 			elapsed := time.Since(start)
-			const want = `Bastion no longer accepts this workspace's enrollment (tls: unknown certificate authority); run "gw init" to enroll again`
+			const want = `Bastion no longer accepts this workspace's enrollment (tls: unknown certificate authority); run "bx init" to enroll again`
 			if !errors.Is(err, ErrEnrollmentRejected) || FormatClientError(err) != want || elapsed > time.Second {
 				t.Fatalf("wait = %v (shown as %q) after %v, want the rejected enrollment at once, not after the %v outage budget",
 					err, FormatClientError(err), elapsed, policy.maxOutageBudget)

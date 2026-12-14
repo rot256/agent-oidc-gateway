@@ -28,7 +28,7 @@ var (
 	ErrRawGrant      = errors.New("raw grant is missing or exhausted")
 	ErrStoredMissing = errors.New("no stored secret matches this reference")
 	ErrStoredGrant   = errors.New("no live token:redeem grant covers this stored secret")
-	errRawReply      = errors.New("could not confirm raw redemption. Check remaining redemptions with \"gw status\" before trying again")
+	errRawReply      = errors.New("could not confirm raw redemption. Check remaining redemptions with \"bx status\" before trying again")
 	errStoredReply   = errors.New("could not redeem stored secret")
 )
 

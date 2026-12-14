@@ -69,11 +69,11 @@ func (g *standingAWSGateway) trace() []AWSSelection {
 
 type standingAWSFixture struct {
 	gw        *testGateway
-	work      string // the workspace directory; its .gw is GW_DIR
+	work      string // the workspace directory; its .gw is BX_DIR
 	gateway   *standingAWSGateway
 	workspace string
 	gen       string
-	target    string // GW_AWS_TARGET
+	target    string // BX_AWS_TARGET
 	detected  atomic.Pointer[string]
 	lookups   atomic.Int32
 }
@@ -191,7 +191,7 @@ func TestAWSStandingSourceIPLookupFailure(t *testing.T) {
 	if _, err := f.vend(t, ""); !errors.Is(err, ErrAWSSourceIPLookup) {
 		t.Fatalf("failed lookup: %v", err)
 	}
-	// GW_AWS_SOURCE_IP is reported as is, without a lookup.
+	// BX_AWS_SOURCE_IP is reported as is, without a lookup.
 	if _, err := f.vend(t, "93.184.216.99"); err != nil || f.lookups.Load() != 1 {
 		t.Fatalf("explicit source IP: %v lookups=%d", err, f.lookups.Load())
 	}
@@ -227,7 +227,7 @@ func TestAWSStandingSourceIPRecheck(t *testing.T) {
 	if stored != moved {
 		t.Fatalf("Bastion kept %q", stored)
 	}
-	// An explicit GW_AWS_SOURCE_IP is the agent's choice: no recheck.
+	// An explicit BX_AWS_SOURCE_IP is the agent's choice: no recheck.
 	explicit := f.options("93.184.216.99")
 	explicit.Cwd = f.workspace
 	lookups := f.lookups.Load()

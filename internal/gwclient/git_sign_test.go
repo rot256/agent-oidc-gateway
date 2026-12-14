@@ -332,10 +332,10 @@ func TestPrepareGitExecEmptyGWDirVsUnset(t *testing.T) {
 	if err := os.Mkdir(work, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	ceiling := "GW_CEILING_DIRECTORIES=" + root
+	ceiling := "BX_CEILING_DIRECTORIES=" + root
 
-	// PrepareGitExec never inspects workspace state, so unset GW_DIR, empty
-	// GW_DIR, nonexistent GW_DIR, and damaged .gw all succeed without blocking
+	// PrepareGitExec never inspects workspace state, so unset BX_DIR, empty
+	// BX_DIR, nonexistent BX_DIR, and damaged .gw all succeed without blocking
 	// local git commands (status/diff/log).
 	for _, tc := range []struct {
 		name string
@@ -357,7 +357,7 @@ func TestPrepareGitExecEmptyGWDirVsUnset(t *testing.T) {
 	}
 
 	// At sentinel sign time inside RunSignHelper, a missing
-	// explicit GW_DIR report typed errors with clear remedies.
+	// explicit BX_DIR report typed errors with clear remedies.
 	buf := filepath.Join(work, "commit.buf")
 	if err := os.WriteFile(buf, testUnsignedCommitPayload("Signer", "signer@example.com"), 0o600); err != nil {
 		t.Fatal(err)
@@ -369,8 +369,8 @@ func TestPrepareGitExecEmptyGWDirVsUnset(t *testing.T) {
 		Getenv:  func(k string) string { v, _ := lookupEnvSlice(missingEnv, k); return v },
 		Environ: missingEnv,
 	})
-	if !errors.Is(err, ErrWorkspaceNotFound) || !strings.Contains(err.Error(), missingPath) || !strings.Contains(err.Error(), "gw init") {
-		t.Fatalf("RunSignHelper missing GW_DIR err = %v, want ErrWorkspaceNotFound naming %q and gw init", err, missingPath)
+	if !errors.Is(err, ErrWorkspaceNotFound) || !strings.Contains(err.Error(), missingPath) || !strings.Contains(err.Error(), "bx init") {
+		t.Fatalf("RunSignHelper missing BX_DIR err = %v, want ErrWorkspaceNotFound naming %q and bx init", err, missingPath)
 	}
 }
 
@@ -384,7 +384,7 @@ func TestDiscoverCandidateDisappearedFailsClosed(t *testing.T) {
 
 	// Create an outer workspace AND an inner workspace, each named, so
 	// neither reuses a workspace above the test.
-	outerGWPath := filepath.Join(outerDir, ".gw")
+	outerGWPath := filepath.Join(outerDir, ".bx")
 	outerWS, err := ResolveForInit(context.Background(), outerDir, func(k string) string {
 		if k == EnvDir {
 			return outerGWPath
@@ -396,7 +396,7 @@ func TestDiscoverCandidateDisappearedFailsClosed(t *testing.T) {
 	}
 	_ = outerWS.Close()
 
-	innerGWPath := filepath.Join(innerDir, ".gw")
+	innerGWPath := filepath.Join(innerDir, ".bx")
 	innerInitGetenv := func(k string) string {
 		if k == EnvDir {
 			return innerGWPath
@@ -418,7 +418,7 @@ func TestDiscoverCandidateDisappearedFailsClosed(t *testing.T) {
 		}
 	}
 
-	env := []string{"GW_CEILING_DIRECTORIES=" + root}
+	env := []string{"BX_CEILING_DIRECTORIES=" + root}
 	getenv := func(k string) string { v, _ := lookupEnvSlice(env, k); return v }
 
 	_, err = DiscoverExisting(context.Background(), innerDir, getenv)
@@ -475,7 +475,7 @@ func TestDiscoverCandidateDisappearedFailsClosed(t *testing.T) {
 func TestBuildRoutedGitEnvLeavesInvalidGitConfigCountUntouched(t *testing.T) {
 	for _, badCount := range []string{"bogus", "-1", "2147483647", "2147483644"} {
 		env := []string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=" + badCount}
-		out := buildRoutedGitEnv(env, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", "/usr/bin/gw", "/usr/bin/git")
+		out := buildRoutedGitEnv(env, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --bx-ssh", "/usr/bin/gw", "/usr/bin/git")
 		if got, ok := lookupEnvSlice(out, "GIT_CONFIG_COUNT"); !ok || got != badCount {
 			t.Fatalf("GIT_CONFIG_COUNT=%q changed to (%q, %v)", badCount, got, ok)
 		}
@@ -487,7 +487,7 @@ func TestBuildRoutedGitEnvLeavesInvalidGitConfigCountUntouched(t *testing.T) {
 	}
 
 	// Without signing entries, invalid GIT_CONFIG_COUNT also passes through untouched.
-	out := buildRoutedGitEnv([]string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=bogus"}, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", "", "/usr/bin/git")
+	out := buildRoutedGitEnv([]string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=bogus"}, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --bx-ssh", "", "/usr/bin/git")
 	if got, ok := lookupEnvSlice(out, "GIT_CONFIG_COUNT"); !ok || got != "bogus" {
 		t.Fatalf("without signEntries GIT_CONFIG_COUNT = (%q, %v), want bogus", got, ok)
 	}
@@ -502,7 +502,7 @@ func TestSignHelperWorkspaceLockTimeoutDoesNotBlockPrepareGitExec(t *testing.T) 
 	if err := os.Mkdir(wsDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	gwDir := filepath.Join(wsDir, ".gw")
+	gwDir := filepath.Join(wsDir, ".bx")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    wsDir,
 		Getenv: gw.env(gwDir),
@@ -524,7 +524,7 @@ func TestSignHelperWorkspaceLockTimeoutDoesNotBlockPrepareGitExec(t *testing.T) 
 	defer lock.Unlock()
 
 	env := []string{
-		"GW_CEILING_DIRECTORIES=" + root,
+		"BX_CEILING_DIRECTORIES=" + root,
 		EnvOrigin + "=" + gw.origin,
 		EnvServerCert + "=" + gw.pinFile,
 	}
@@ -558,8 +558,8 @@ func TestSignHelperWorkspaceLockTimeoutDoesNotBlockPrepareGitExec(t *testing.T) 
 	if err == nil {
 		t.Fatal("RunSignHelper unexpectedly succeeded while exclusive workspace lock was held")
 	}
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "concurrent gw command") {
-		t.Fatalf("lock timeout error = %q, want DeadlineExceeded and concurrent gw command remedy", err.Error())
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "concurrent bx command") {
+		t.Fatalf("lock timeout error = %q, want DeadlineExceeded and concurrent bx command remedy", err.Error())
 	}
 }
 
@@ -571,7 +571,7 @@ func TestGitPreflightAndGetCapabilitiesUseSharedLockWhenUnchanged(t *testing.T) 
 	gw.mu.Unlock()
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
@@ -581,7 +581,7 @@ func TestGitPreflightAndGetCapabilitiesUseSharedLockWhenUnchanged(t *testing.T) 
 		t.Fatalf("Init: %v", err)
 	}
 
-	// Hold a shared workspace lock (matching concurrent gw aws / bearer / gw git readers).
+	// Hold a shared workspace lock (matching concurrent bx aws / bearer / bx git readers).
 	readerWS, err := DiscoverExisting(context.Background(), workDir, gw.envNoToken(gwDir))
 	if err != nil {
 		t.Fatalf("DiscoverExisting: %v", err)
@@ -610,7 +610,7 @@ func TestGitPreflightAndGetCapabilitiesUseSharedLockWhenUnchanged(t *testing.T) 
 		return v
 	}
 
-	// PrepareGitExec (gw git preflight) must succeed under LOCK_SH without
+	// PrepareGitExec (bx git preflight) must succeed under LOCK_SH without
 	// attempting LOCK_EX when expiry and capabilities cache are unchanged.
 	preflightCtx, cancelPreflight := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancelPreflight()
@@ -671,7 +671,7 @@ func TestHasRemediationHintTyped(t *testing.T) {
 		{name: "ErrOriginMismatch", err: &originMismatchError{enrolled: "https://a", configured: "https://b"}, want: true},
 		{name: "ErrWorkspaceRelocated", err: &workspaceRelocatedError{createdAt: "/a", openedAt: "/b"}, want: true},
 		{name: "bare ErrCertificateExpired without hint", err: ErrCertificateExpired, want: false},
-		{name: "wrapped ErrCertificateExpired with hint", err: withHint(fmt.Errorf("%w at now; run gw init", ErrCertificateExpired)), want: true},
+		{name: "wrapped ErrCertificateExpired with hint", err: withHint(fmt.Errorf("%w at now; run bx init", ErrCertificateExpired)), want: true},
 		{name: "RemoteAPIError locked", err: &RemoteAPIError{Status: http.StatusServiceUnavailable, Code: "locked"}, want: true},
 		{name: "RemoteAPIError upgrade required with version", err: &RemoteAPIError{Status: http.StatusUpgradeRequired, minGWVersion: "v1.2.3"}, want: true},
 		{name: "RemoteAPIError upgrade required without version", err: &RemoteAPIError{Status: http.StatusUpgradeRequired}, want: true},
@@ -698,11 +698,11 @@ func TestHasRemediationHintTyped(t *testing.T) {
 }
 
 func TestRunSignHelperIgnoresSemicolonInPath(t *testing.T) {
-	// A rejected GW_DIR whose path literally contains "; " must still get the
+	// A rejected BX_DIR whose path literally contains "; " must still get the
 	// fallback remediation hint because hint detection uses typed errors rather
 	// than matching "; " in error text.
 	dir := t.TempDir()
-	badDir := filepath.Join(dir, "dir; with semicolon", ".gw")
+	badDir := filepath.Join(dir, "dir; with semicolon", ".bx")
 	if err := os.MkdirAll(badDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -717,7 +717,7 @@ func TestRunSignHelperIgnoresSemicolonInPath(t *testing.T) {
 		Environ: env,
 	})
 	if err == nil {
-		t.Fatal("RunSignHelper unexpectedly succeeded for non-0700 GW_DIR")
+		t.Fatal("RunSignHelper unexpectedly succeeded for non-0700 BX_DIR")
 	}
 	if !errors.Is(err, ErrPathRejected) {
 		t.Fatalf("err = %v, want ErrPathRejected", err)
@@ -756,15 +756,15 @@ func TestRunSignHelperUpgradeRequiredNoGenericSuffix(t *testing.T) {
 		minVersion string
 		wantSubstr string
 	}{
-		{name: "without_min_version", minVersion: "", wantSubstr: "Upgrade gw."},
-		{name: "with_min_version", minVersion: "v9.9.9", wantSubstr: "Upgrade gw to v9.9.9 or later."},
+		{name: "without_min_version", minVersion: "", wantSubstr: "Upgrade bx."},
+		{name: "with_min_version", minVersion: "v9.9.9", wantSubstr: "Upgrade bx to v9.9.9 or later."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 			gw := startTestGateway(t, baseNow)
 
 			workDir := t.TempDir()
-			gwDir := filepath.Join(workDir, ".gw")
+			gwDir := filepath.Join(workDir, ".bx")
 			if _, err := Init(context.Background(), InitOptions{
 				Cwd:    workDir,
 				Getenv: gw.env(gwDir),
@@ -811,7 +811,7 @@ func TestRunSignHelperUpgradeRequiredNoGenericSuffix(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.wantSubstr) {
 				t.Fatalf("err = %q, want %q", err.Error(), tc.wantSubstr)
 			}
-			if strings.Contains(err.Error(), "gw status") || strings.Contains(err.Error(), EnvOrigin) {
+			if strings.Contains(err.Error(), "bx status") || strings.Contains(err.Error(), EnvOrigin) {
 				t.Fatalf("err = %q, unexpectedly appended generic fallback suffix", err.Error())
 			}
 		})
@@ -828,7 +828,7 @@ func TestPrepareGitExecOfflineAndNoForcedSigningFlags(t *testing.T) {
 	gw.mu.Unlock()
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Getenv: gw.env(gwDir),
@@ -978,7 +978,7 @@ func TestRunSignHelperPayloadClassificationTypedErrors(t *testing.T) {
 				if err := os.WriteFile(bufPath, tc.payload, 0o600); err != nil {
 					t.Fatal(err)
 				}
-				// No GW_ORIGIN/GW_DIR at all: proves local classification runs before any Bastion access.
+				// No BX_ORIGIN/BX_DIR at all: proves local classification runs before any Bastion access.
 				_, err := RunSignHelper(context.Background(), kf.args(bufPath), SignHelperOptions{
 					Cwd:    dir,
 					Getenv: func(string) string { return "" },
@@ -1013,7 +1013,7 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 	gw.mu.Unlock()
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Getenv: gw.env(gwDir),
@@ -1116,7 +1116,7 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 			if !errors.As(err, &missingGrantErr) || !errors.Is(err, ErrMissingSignCommitGrant) {
 				t.Fatalf("missing grant err = %v, want *MissingSignCommitGrantError", err)
 			}
-			for _, want := range []string{"commit signing", "gw add sign:commit", "git commit --no-gpg-sign", "commit.gpgSign=false"} {
+			for _, want := range []string{"commit signing", "bx add sign:commit", "git commit --no-gpg-sign", "commit.gpgSign=false"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Fatalf("missing grant message %q missing %q", err.Error(), want)
 				}

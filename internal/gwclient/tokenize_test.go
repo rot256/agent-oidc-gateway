@@ -14,15 +14,15 @@ import (
 
 func TestParseStoredRunReferences(t *testing.T) {
 	hex32 := "0123456789abcdef0123456789abcdef"
-	storedRef := "gwref:stored/" + hex32
+	storedRef := "bxref:stored/" + hex32
 	env := []string{
 		"STORED=" + storedRef,
-		"RAW=gwref:raw/deploy-key",
+		"RAW=bxref:raw/deploy-key",
 		"LITERAL=prefix " + storedRef,
 	}
-	forward, refs, err := parseRunReferences(env)
-	if err != nil || len(forward) != 0 || len(refs) != 2 {
-		t.Fatalf("parseRunReferences = (%v, %v, %v)", forward, refs, err)
+	forward, refs, legacy, err := parseRunReferences(env)
+	if err != nil || len(forward) != 0 || len(refs) != 2 || legacy {
+		t.Fatalf("parseRunReferences = (%v, %v, %v, %v)", forward, refs, legacy, err)
 	}
 	if refs[0].name != "STORED" || refs[0].item.Stored != hex32 || refs[0].item.Secret != "" {
 		t.Fatalf("unexpected stored ref item: %+v", refs[0])
@@ -62,18 +62,18 @@ func TestParseStoredRunReferences(t *testing.T) {
 func TestInvalidStoredRunReferences(t *testing.T) {
 	hex32 := "0123456789abcdef0123456789abcdef"
 	for _, value := range []string{
-		"gwref:stored",
-		"gwref:stored/",
-		"gwref:stored/bad",
-		"gwref:stored/" + hex32[:31],
-		"gwref:stored/" + strings.ToUpper(hex32),
-		"gwref:stored/" + hex32 + "#gr_" + strings.Repeat("a", 64),
-		"gwref:stored/" + hex32 + "/trailing",
-		"gwref:stored/secret-" + hex32,
-		"gwref:own/" + hex32,
+		"bxref:stored",
+		"bxref:stored/",
+		"bxref:stored/bad",
+		"bxref:stored/" + hex32[:31],
+		"bxref:stored/" + strings.ToUpper(hex32),
+		"bxref:stored/" + hex32 + "#gr_" + strings.Repeat("a", 64),
+		"bxref:stored/" + hex32 + "/trailing",
+		"bxref:stored/secret-" + hex32,
+		"bxref:own/" + hex32,
 	} {
-		_, _, err := parseRunReferences([]string{"MY_VAR=" + value})
-		if !errors.Is(err, ErrRunUsage) || !strings.Contains(err.Error(), `"MY_VAR"`) || strings.Contains(err.Error(), "gwref:") {
+		_, _, _, err := parseRunReferences([]string{"MY_VAR=" + value})
+		if !errors.Is(err, ErrRunUsage) || !strings.Contains(err.Error(), `"MY_VAR"`) || strings.Contains(err.Error(), "bxref:") {
 			t.Errorf("expected safe usage error for %q, got %v", value, err)
 		}
 	}
@@ -81,16 +81,19 @@ func TestInvalidStoredRunReferences(t *testing.T) {
 
 func TestParseStoredReferenceHelper(t *testing.T) {
 	hex32 := "0123456789abcdef0123456789abcdef"
-	if got, err := ParseStoredReference("gwref:stored/" + hex32); err != nil || got != hex32 {
-		t.Fatalf("ParseStoredReference = (%q, %v), want %q", got, err, hex32)
+	if got, err := ParseStoredReference("bxref:stored/" + hex32); err != nil || got != hex32 {
+		t.Fatalf("ParseStoredReference(bxref) = (%q, %v), want %q", got, err, hex32)
+	}
+	if got, err := ParseStoredReference("bxref:stored/" + hex32); err != nil || got != hex32 {
+		t.Fatalf("ParseStoredReference(gwref) = (%q, %v), want %q", got, err, hex32)
 	}
 	for _, bad := range []string{
 		"",
 		hex32,
-		"gwref:raw/foo",
-		"gwref:own/" + hex32,
-		"gwref:stored/bad",
-		"gwref:stored/gwref:stored/" + hex32,
+		"bxref:raw/foo",
+		"bxref:own/" + hex32,
+		"bxref:stored/bad",
+		"bxref:stored/bxref:stored/" + hex32,
 	} {
 		if _, err := ParseStoredReference(bad); err == nil {
 			t.Errorf("ParseStoredReference(%q) = nil, want error", bad)
@@ -119,7 +122,7 @@ func TestRenewalWarningScrubsMultilineSecret(t *testing.T) {
 		EnvOrigin:      gw.origin,
 		EnvServerCert:  gw.pinFile,
 		EnvClientToken: gw.token,
-		EnvDir:         filepath.Join(workDir, ".gw"),
+		EnvDir:         filepath.Join(workDir, ".bx"),
 	}
 	if _, err := Init(t.Context(), InitOptions{
 		Cwd:    workDir,
@@ -172,7 +175,7 @@ func TestTokenizeClientUserAgentAndUpgradeRequired(t *testing.T) {
 			lastUA.Store(r.UserAgent())
 			if reject426.Load() {
 				w.Header().Set("X-Min-Gw-Version", "v9.9.9")
-				http.Error(w, "Upgrade gw to v9.9.9 or later.", http.StatusUpgradeRequired)
+				http.Error(w, "Upgrade bx to v9.9.9 or later.", http.StatusUpgradeRequired)
 				return
 			}
 		}
@@ -184,7 +187,7 @@ func TestTokenizeClientUserAgentAndUpgradeRequired(t *testing.T) {
 		EnvOrigin:      gw.origin,
 		EnvServerCert:  gw.pinFile,
 		EnvClientToken: gw.token,
-		EnvDir:         filepath.Join(workDir, ".gw"),
+		EnvDir:         filepath.Join(workDir, ".bx"),
 	}
 	if _, err := Init(t.Context(), InitOptions{
 		Cwd:    workDir,
@@ -208,10 +211,10 @@ func TestTokenizeClientUserAgentAndUpgradeRequired(t *testing.T) {
 	reject426.Store(true)
 	check := func(label string, err error) {
 		t.Helper()
-		if ua, _ := lastUA.Load().(string); !strings.HasPrefix(ua, "gw/") {
+		if ua, _ := lastUA.Load().(string); !strings.HasPrefix(ua, "bx/") {
 			t.Fatalf("%s: User-Agent = %q, want gw/...", label, ua)
 		}
-		if !isUpgradeRequired(err) || !strings.Contains(err.Error(), "Upgrade gw to v9.9.9 or later.") {
+		if !isUpgradeRequired(err) || !strings.Contains(err.Error(), "Upgrade bx to v9.9.9 or later.") {
 			t.Fatalf("%s: err = %v, want 426 upgrade required for v9.9.9", label, err)
 		}
 	}
@@ -219,7 +222,7 @@ func TestTokenizeClientUserAgentAndUpgradeRequired(t *testing.T) {
 	_, err = sess.Tokenize(t.Context(), "secret-val", "")
 	check("Tokenize", err)
 
-	err = sess.DeleteTokenized(t.Context(), "gwref:stored/"+strings.Repeat("a", 32))
+	err = sess.DeleteTokenized(t.Context(), "bxref:stored/"+strings.Repeat("a", 32))
 	check("DeleteTokenized", err)
 
 	_, err = sess.ListTokenized(t.Context())

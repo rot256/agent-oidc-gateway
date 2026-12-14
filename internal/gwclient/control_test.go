@@ -331,7 +331,7 @@ func TestForwardCompatibleServerJSONDecoding(t *testing.T) {
 	})
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Getenv: gw.env(gwDir),
@@ -448,7 +448,7 @@ func TestListAllRequestsPaginationCycleAndMaxPages(t *testing.T) {
 	})
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Getenv: gw.env(gwDir),
@@ -575,7 +575,7 @@ func TestWaitRequestStatusRapidPendingBackoff409AndRetryAfter(t *testing.T) {
 	})
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Getenv: gw.env(gwDir),
@@ -972,7 +972,7 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	rt := startRealAPITestServer(t, baseNow)
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 
 	// 1. Enroll workspace and verify duplicate Init probes GET /gw/v1/capabilities
 	// on the real credservice.AgentHandler() and refuses replacement.
@@ -1275,7 +1275,7 @@ func TestSubmitRequestAndReleaseRejectInvalidUTF8Target(t *testing.T) {
 	rt := startRealAPITestServer(t, baseNow)
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Getenv: rt.env(gwDir),
@@ -1343,7 +1343,7 @@ func TestInitTransportProbeErrorPreservesTypedCause(t *testing.T) {
 		EnvOrigin:      gw.origin,
 		EnvServerCert:  gw.pinFile,
 		EnvClientToken: gw.token,
-		EnvDir:         filepath.Join(workDir, ".gw"),
+		EnvDir:         filepath.Join(workDir, ".bx"),
 	}
 	if _, err := Init(t.Context(), InitOptions{
 		Cwd:    workDir,
@@ -1407,7 +1407,7 @@ func TestGetLogsAllowsLongTransfer(t *testing.T) {
 		origHandler.ServeHTTP(w, r)
 	})
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	if _, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: gw.env(gwDir), Now: gw.Now}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
@@ -1462,7 +1462,7 @@ func TestGetLogsOutlastsControlTimeout(t *testing.T) {
 		origHandler.ServeHTTP(w, r)
 	})
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	if _, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: gw.env(gwDir), Now: gw.Now}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}

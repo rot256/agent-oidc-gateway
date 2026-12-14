@@ -21,7 +21,7 @@ func policyHintSession(t *testing.T, configure func(*config.Config)) (*GatewaySe
 	baseNow := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
 	rt := startRealAPITestServerWith(t, baseNow, configure)
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	if _, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: rt.env(gwDir), Now: rt.Now}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
@@ -37,16 +37,16 @@ func policyHintSession(t *testing.T, configure func(*config.Config)) (*GatewaySe
 	return sess, caps
 }
 
-var gwAddCommand = regexp.MustCompile(`gw add '([^']*)'`)
+var gwAddCommand = regexp.MustCompile(`bx add '([^']*)'`)
 
 // requireHintAccepted fails unless Bastion accepts every pair msg tells
-// the agent to gw add.
+// the agent to bx add.
 func requireHintAccepted(t *testing.T, sess *GatewaySession, msg string) {
 	t.Helper()
 	for _, m := range gwAddCommand.FindAllStringSubmatch(msg, -1) {
 		perm, target, _ := strings.Cut(m[1], "=")
 		if _, err := sess.SubmitRequest(context.Background(), RequestSubmissionInput{Pairs: []PairInput{{Permission: perm, Target: target}}}); err != nil {
-			t.Errorf("gw add %s from the hint is refused: %s", m[1], FormatClientError(err))
+			t.Errorf("bx add %s from the hint is refused: %s", m[1], FormatClientError(err))
 		}
 	}
 }
@@ -58,7 +58,7 @@ func requireHintAccepted(t *testing.T, sess *GatewaySession, msg string) {
 // DNS-only and write-only projects got "ask the human" and the Cloud-only
 // project got a hetzner:storage:read command policy refuses. A label rule
 // is named only with a label key in the project's scope-label-keys: before,
-// the nolabel and otherkey projects got gw add commands for env=dev that
+// the nolabel and otherkey projects got bx add commands for env=dev that
 // Bastion refuses as invalid pairs.
 func TestHCloudHintFollowsPolicyPerPermission(t *testing.T) {
 	sess, caps := policyHintSession(t, func(cfg *config.Config) {
@@ -83,15 +83,15 @@ func TestHCloudHintFollowsPolicyPerPermission(t *testing.T) {
 	})
 	for _, tc := range []struct{ project, want string }{
 		{"dnsonly", "no matching Hetzner grant; Bastion policy refuses hcloud:read and hetzner:storage:read on dnsonly; " +
-			"it allows hcloud:dns=dnsonly/example.com (run: gw add 'hcloud:dns=dnsonly/example.com')"},
+			"it allows hcloud:dns=dnsonly/example.com (run: bx add 'hcloud:dns=dnsonly/example.com')"},
 		{"writeonly", "no matching Hetzner grant; Bastion policy refuses hcloud:read and hetzner:storage:read on writeonly; " +
-			"it allows hcloud:write=writeonly (run: gw add 'hcloud:write=writeonly')"},
-		{"cloudonly", "no matching Hetzner grant; run: gw add 'hcloud:read=cloudonly' (Bastion policy refuses hetzner:storage:read on cloudonly)"},
+			"it allows hcloud:write=writeonly (run: bx add 'hcloud:write=writeonly')"},
+		{"cloudonly", "no matching Hetzner grant; run: bx add 'hcloud:read=cloudonly' (Bastion policy refuses hetzner:storage:read on cloudonly)"},
 		{"nolabel", "no matching Hetzner grant; Bastion policy does not allow a Hetzner grant on nolabel: ask the human"},
 		{"otherkey", "no matching Hetzner grant; Bastion policy does not allow a Hetzner grant on otherkey: ask the human"},
 		{"labelled", "no matching Hetzner grant; Bastion policy refuses hcloud:read and hetzner:storage:read on labelled; " +
-			"it allows hcloud:dangerous=labelled[env=dev] (run: gw add 'hcloud:dangerous=labelled[env=dev]'), " +
-			"hcloud:write=labelled[env=dev] (run: gw add 'hcloud:write=labelled[env=dev]')"},
+			"it allows hcloud:dangerous=labelled[env=dev] (run: bx add 'hcloud:dangerous=labelled[env=dev]'), " +
+			"hcloud:write=labelled[env=dev] (run: bx add 'hcloud:write=labelled[env=dev]')"},
 		{"unruled", "no matching Hetzner grant; Bastion policy does not allow a Hetzner grant on unruled: ask the human"},
 	} {
 		t.Run(tc.project, func(t *testing.T) {
@@ -121,7 +121,7 @@ func TestAWSHintNamesResourceRestriction(t *testing.T) {
 	_, err := matchAWSSelection(AWSSelection{}, caps.LiveGrants, caps.AWSTemplates, caps.Standing, time.Now())
 	got := FormatClientError(err)
 	want := "no matching AWS grant; Bastion policy allows aws:assume only with a resource restriction: " +
-		"aws:assume=" + target + " (run: gw add 'aws:assume=" + target + "')"
+		"aws:assume=" + target + " (run: bx add 'aws:assume=" + target + "')"
 	if got != want {
 		t.Fatalf("hint = %q\nwant   %q", got, want)
 	}
@@ -130,7 +130,7 @@ func TestAWSHintNamesResourceRestriction(t *testing.T) {
 	_, err = matchAWSSelection(AWSSelection{Target: "scoped"}, caps.LiveGrants, caps.AWSTemplates, caps.Standing, time.Now())
 	got = FormatClientError(err)
 	want = "no matching AWS grant; Bastion policy does not allow aws:assume=scoped: ask the human, or use aws:assume=" + target +
-		" instead (run: gw add 'aws:assume=" + target + "')"
+		" instead (run: bx add 'aws:assume=" + target + "')"
 	if got != want {
 		t.Fatalf("selected template hint = %q\nwant   %q", got, want)
 	}

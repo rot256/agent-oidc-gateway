@@ -26,7 +26,7 @@ func TestAWSProcessLauncher(t *testing.T) {
 	if err != nil {
 		t.Fatalf("awsProcessLine: %v", err)
 	}
-	want := "'/abs/bin gw_1.2-3+4@host,a:b/gw' --gw-aws-credential-process '/abs/work space_1.2-3+4@host,a:b/.gw' " + gen
+	want := "'/abs/bin gw_1.2-3+4@host,a:b/gw' --bx-aws-credential-process '/abs/work space_1.2-3+4@host,a:b/.gw' " + gen
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
@@ -310,7 +310,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 	elapsed := time.Since(start)
 	if !errors.Is(err, context.DeadlineExceeded) ||
 		!strings.Contains(err.Error(), "timed out waiting for workspace lock") ||
-		!strings.Contains(err.Error(), "concurrent gw command") {
+		!strings.Contains(err.Error(), "concurrent bx command") {
 		_ = exLock.Unlock()
 		t.Fatalf("initial lock contention with context.Background(): err=%v", err)
 	}
@@ -458,7 +458,7 @@ func TestAWSConflictDecodesAtResponseLimit(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected a target conflict")
 	}
-	for _, want := range []string{"GW_AWS_TARGET", candidates[0].Target, candidates[63].Target, "gw caps", "448 more choices"} {
+	for _, want := range []string{"BX_AWS_TARGET", candidates[0].Target, candidates[63].Target, "bx caps", "448 more choices"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("decoded conflict is missing %q", want)
 		}

@@ -1,4 +1,4 @@
-// Package gwclient implements the gw agent client core: environment-only
+// Package gwclient implements the bx agent client core: environment-only
 // endpoint and bootstrap configuration, secure fd-relative workspace state
 // discovery and validation, ML-DSA-65 enrollment with issuer-rotation
 // recovery, daily on-demand certificate renewal, and content-addressed
@@ -21,26 +21,26 @@ import (
 
 const (
 	// EnvOrigin is Bastion HTTPS origin (https://host[:port]).
-	EnvOrigin = "GW_ORIGIN"
+	EnvOrigin = "BX_ORIGIN"
 	// EnvServerCert is the absolute path to the pinned server leaf cert PEM file.
-	EnvServerCert = "GW_SERVER_CERT"
-	// EnvDir overrides automatic upward .gw discovery with an absolute path.
-	EnvDir = "GW_DIR"
+	EnvServerCert = "BX_SERVER_CERT"
+	// EnvDir overrides automatic upward .bx discovery with an absolute path.
+	EnvDir = "BX_DIR"
 	// EnvCeilingDirs is a colon-separated list of absolute directories that stop
-	// upward .gw discovery.
-	EnvCeilingDirs = "GW_CEILING_DIRECTORIES"
+	// upward .bx discovery.
+	EnvCeilingDirs = "BX_CEILING_DIRECTORIES"
 	// EnvClientToken supplies the bootstrap gwc_ token inline (init only).
-	EnvClientToken = "GW_CLIENT_TOKEN"
+	EnvClientToken = "BX_CLIENT_TOKEN"
 	// EnvClientTokenFile supplies a file containing the bootstrap gwc_ token (init only).
-	EnvClientTokenFile = "GW_CLIENT_TOKEN_FILE"
+	EnvClientTokenFile = "BX_CLIENT_TOKEN_FILE"
 	// EnvProxyCAFile optionally supplies a CA bundle for an outer HTTPS proxy.
-	EnvProxyCAFile = "GW_PROXY_CA_FILE"
-	// EnvSSHHost optionally selects Bastion SSH hostname when it differs from GW_ORIGIN.
-	EnvSSHHost = "GW_SSH_HOST"
+	EnvProxyCAFile = "BX_PROXY_CA_FILE"
+	// EnvSSHHost optionally selects Bastion SSH hostname when it differs from BX_ORIGIN.
+	EnvSSHHost = "BX_SSH_HOST"
 	// EnvKnownHostsFile optionally pins Bastion SSH host key file path.
-	EnvKnownHostsFile = "GW_KNOWN_HOSTS_FILE"
-	// EnvAllowMissing controls whether gw run can omit unavailable raw values.
-	EnvAllowMissing = "GW_ALLOW_MISSING"
+	EnvKnownHostsFile = "BX_KNOWN_HOSTS_FILE"
+	// EnvAllowMissing controls whether bx run can omit unavailable raw values.
+	EnvAllowMissing = "BX_ALLOW_MISSING"
 
 	maxTokenFileBytes = 4 << 10
 )
@@ -57,10 +57,10 @@ type EndpointConfig struct {
 type GetenvFunc func(string) string
 
 func defaultGetenv(fn GetenvFunc) GetenvFunc {
-	if fn != nil {
-		return fn
+	if fn == nil {
+		fn = os.Getenv
 	}
-	return os.Getenv
+	return WrapLegacyEnv(fn, nil, nil)
 }
 
 // LoadOrigin reads and canonicalizes GW_ORIGIN from the environment without
@@ -199,6 +199,8 @@ func LoadBootstrapToken(getenv GetenvFunc) (string, error) {
 var scrubbedBootstrapEnv = []string{
 	EnvClientToken,
 	EnvClientTokenFile,
+	"GW_CLIENT_TOKEN",
+	"GW_CLIENT_TOKEN_FILE",
 	"GATEWAY_MCP_TOKEN",
 }
 

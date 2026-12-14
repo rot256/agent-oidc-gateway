@@ -71,7 +71,7 @@ func TestCloudflareWiringEnviron(t *testing.T) {
 	parent := []string{
 		"PATH=/bin", "HOME=/home/agent", "CLOUDFLARE_ACCOUNT_ID=acct",
 		"CLOUDFLARE_API_TOKEN=ambient", "CLOUDFLARE_API_BASE_URL=https://elsewhere.example/client/v4",
-		"NODE_EXTRA_CA_CERTS=/ambient.pem", "GW_CLIENT_TOKEN=bootstrap",
+		"NODE_EXTRA_CA_CERTS=/ambient.pem", "BX_CLIENT_TOKEN=bootstrap",
 		`CLOUDFLARE_API_HEADERS={"Authorization":"Bearer ambient"}`,
 	}
 	w := CloudflareWiring{baseURL: "https://gw.example/fwd/https/api.cloudflare.com/client/v4", token: secret.New("bearer"), caFile: "/gw/ca.pem"}
@@ -83,7 +83,7 @@ func TestCloudflareWiringEnviron(t *testing.T) {
 	if got := w.Environ(parent); !slices.Equal(got, want) {
 		t.Fatalf("Environ = %q, want %q", got, want)
 	}
-	// With GW_CA_FILE=system there is no CA file, so Node's own setting stays.
+	// With BX_CA_FILE=system there is no CA file, so Node's own setting stays.
 	w.caFile = ""
 	want = []string{
 		"PATH=/bin", "HOME=/home/agent", "CLOUDFLARE_ACCOUNT_ID=acct", "NODE_EXTRA_CA_CERTS=/ambient.pem",
@@ -137,8 +137,8 @@ func TestNodeExtraCABundle(t *testing.T) {
 }
 
 // TestCloudflareGatewayFailure checks that a failure to use Bastion is a
-// CloudflareGatewayError, so gw cf still runs cf, unless the caller's context
-// ended, which stops gw cf.
+// CloudflareGatewayError, so bx cf still runs cf, unless the caller's context
+// ended, which stops bx cf.
 func TestCloudflareGatewayFailure(t *testing.T) {
 	cause := ErrGatewayLocked
 	var gatewayErr *CloudflareGatewayError

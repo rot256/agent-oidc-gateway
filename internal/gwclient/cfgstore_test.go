@@ -19,7 +19,7 @@ func TestGeneratedCABundleWorkspaceCapacity(t *testing.T) {
 		{"bytes", 1, (32 << 20) - 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), ".gw")
+			dir := filepath.Join(t.TempDir(), ".bx")
 			w := createValidTestWorkspace(t, dir)
 			defer w.Close()
 

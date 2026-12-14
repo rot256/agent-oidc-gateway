@@ -22,7 +22,7 @@ import (
 )
 
 // wrapperEnv is the test Bastion environment plus extra variables, for a
-// working directory without GW_DIR. Searches stay below the test guard's
+// working directory without BX_DIR. Searches stay below the test guard's
 // empty sentinel workspace so it does not count as a workspace in a fixture.
 func (g *testGateway) wrapperEnv(tokenOK bool, extra map[string]string) GetenvFunc {
 	env := map[string]string{
@@ -55,15 +55,15 @@ func TestInitWithoutTokenWritesNothing(t *testing.T) {
 	if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(false, nil), Now: gw.Now}); !errors.Is(err, ErrNoBootstrapToken) {
 		t.Fatalf("Init without a token = %v, want ErrNoBootstrapToken", err)
 	}
-	if _, err := os.Lstat(filepath.Join(work, ".gw")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("Init without a token created .gw: %v", err)
+	if _, err := os.Lstat(filepath.Join(work, ".bx")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Init without a token created .bx: %v", err)
 	}
 	gwDir := filepath.Join(t.TempDir(), "state")
 	if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.envNoToken(gwDir), Now: gw.Now}); !errors.Is(err, ErrNoBootstrapToken) {
-		t.Fatalf("Init without a token (GW_DIR) = %v, want ErrNoBootstrapToken", err)
+		t.Fatalf("Init without a token (BX_DIR) = %v, want ErrNoBootstrapToken", err)
 	}
 	if _, err := os.Lstat(gwDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("Init without a token created GW_DIR: %v", err)
+		t.Fatalf("Init without a token created BX_DIR: %v", err)
 	}
 
 	// An accepted identity is still reported without a token.
@@ -99,13 +99,13 @@ func TestPrepareGitExecEnrollsBeforeGit(t *testing.T) {
 	if _, notices := git(false); notices != "" {
 		t.Fatalf("PrepareGitExec without a token printed %q", notices)
 	}
-	if _, err := os.Lstat(filepath.Join(work, ".gw")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("PrepareGitExec without a token created .gw: %v", err)
+	if _, err := os.Lstat(filepath.Join(work, ".bx")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("PrepareGitExec without a token created .bx: %v", err)
 	}
 
 	// Token, no enrollment: gw enrolls before git runs, and git never sees the token.
 	plan, notices := git(true)
-	if !strings.HasPrefix(notices, "gw: enrolled with Bastion as ") {
+	if !strings.HasPrefix(notices, "bx: enrolled with Bastion as ") {
 		t.Fatalf("PrepareGitExec notices = %q, want the enrollment notice", notices)
 	}
 	for _, kv := range plan.Env {
@@ -123,7 +123,7 @@ func TestPrepareGitExecEnrollsBeforeGit(t *testing.T) {
 
 	// An expired certificate is replaced before git runs.
 	gw.Advance(8 * 24 * time.Hour)
-	if _, notices := git(true); !strings.HasPrefix(notices, "gw: Bastion no longer accepts ") || currentGen(t, work, gw) == first {
+	if _, notices := git(true); !strings.HasPrefix(notices, "bx: Bastion no longer accepts ") || currentGen(t, work, gw) == first {
 		t.Fatalf("PrepareGitExec over an expired identity: notices %q", notices)
 	}
 
@@ -140,9 +140,9 @@ func TestPrepareGitExecEnrollsBeforeGit(t *testing.T) {
 		Now: gw.Now, GitBin: "/usr/bin/git", Notices: &childNotices,
 	})
 	if err != nil {
-		t.Fatalf("PrepareGitExec over expired parent .gw: %v", err)
+		t.Fatalf("PrepareGitExec over expired parent .bx: %v", err)
 	}
-	if !strings.HasPrefix(childNotices.String(), "gw: warning: could not enroll with Bastion (") || !strings.Contains(childNotices.String(), "gw init --replace") {
+	if !strings.HasPrefix(childNotices.String(), "bx: warning: could not enroll with Bastion (") || !strings.Contains(childNotices.String(), "bx init --replace") {
 		t.Fatalf("PrepareGitExec over expired parent .gw notices = %q, want --replace warning", childNotices.String())
 	}
 	if gw.requestHits.Load() != hits {
@@ -166,7 +166,7 @@ func TestPrepareGitExecEnrollsBeforeGit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareGitExec with unreachable Bastion: %v", err)
 	}
-	if !strings.HasPrefix(failNotices.String(), "gw: warning: could not enroll with Bastion (") {
+	if !strings.HasPrefix(failNotices.String(), "bx: warning: could not enroll with Bastion (") {
 		t.Fatalf("PrepareGitExec unreachable notices = %q, want warning", failNotices.String())
 	}
 	if len(plan.Args) != 1 || plan.Args[0] != "status" {
@@ -177,7 +177,7 @@ func TestPrepareGitExecEnrollsBeforeGit(t *testing.T) {
 			t.Fatalf("git environment after unreachable warning carries bootstrap token: %q", kv)
 		}
 	}
-	if _, err := os.Lstat(filepath.Join(fresh, ".gw")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(fresh, ".bx")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("failed PrepareGitExec left .gw behind: %v", err)
 	}
 }
@@ -190,29 +190,29 @@ func TestFailedInitLeavesNoEmptyStateDir(t *testing.T) {
 	if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now}); err == nil {
 		t.Fatal("Init with closed Bastion succeeded")
 	}
-	if _, err := os.Lstat(filepath.Join(work, ".gw")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(work, ".bx")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("failed Init left .gw behind: %v", err)
 	}
 
 	gwDir := filepath.Join(t.TempDir(), "state")
 	if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.env(gwDir), Now: gw.Now}); err == nil {
-		t.Fatal("Init with closed Bastion (GW_DIR) succeeded")
+		t.Fatal("Init with closed Bastion (BX_DIR) succeeded")
 	}
 	if _, err := os.Lstat(gwDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("failed Init left newly created GW_DIR behind: %v", err)
+		t.Fatalf("failed Init left newly created BX_DIR behind: %v", err)
 	}
 
-	// A pre-existing empty 0700 GW_DIR was created by the caller, not gw, so
+	// A pre-existing empty 0700 BX_DIR was created by the caller, not gw, so
 	// a failed Init must not delete it.
 	preCreated := filepath.Join(t.TempDir(), "precreated")
 	if err := os.Mkdir(preCreated, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.env(preCreated), Now: gw.Now}); err == nil {
-		t.Fatal("Init with closed Bastion (pre-created GW_DIR) succeeded")
+		t.Fatal("Init with closed Bastion (pre-created BX_DIR) succeeded")
 	}
 	if _, err := os.Lstat(preCreated); err != nil {
-		t.Fatalf("failed Init removed pre-created GW_DIR: %v", err)
+		t.Fatalf("failed Init removed pre-created BX_DIR: %v", err)
 	}
 }
 
@@ -221,7 +221,7 @@ func TestInitBelowBareEmptyParentDotGWLeavesParentUntouched(t *testing.T) {
 
 	// Bare empty 0700 parent/.gw (no format marker).
 	parent := t.TempDir()
-	parentGW := filepath.Join(parent, ".gw")
+	parentGW := filepath.Join(parent, ".bx")
 	if err := os.Mkdir(parentGW, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -232,10 +232,10 @@ func TestInitBelowBareEmptyParentDotGWLeavesParentUntouched(t *testing.T) {
 
 	res, err := Init(t.Context(), InitOptions{Cwd: sub, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
 	if err != nil {
-		t.Fatalf("Init below bare empty parent .gw: %v", err)
+		t.Fatalf("Init below bare empty parent .bx: %v", err)
 	}
-	if res.Outcome != InitEnrolled || res.WorkspacePath != filepath.Join(sub, ".gw") {
-		t.Fatalf("Init result = %+v, want enrollment in %s", res, filepath.Join(sub, ".gw"))
+	if res.Outcome != InitEnrolled || res.WorkspacePath != filepath.Join(sub, ".bx") {
+		t.Fatalf("Init result = %+v, want enrollment in %s", res, filepath.Join(sub, ".bx"))
 	}
 	entries, err := os.ReadDir(parentGW)
 	if err != nil {
@@ -252,7 +252,7 @@ func TestInitBelowBareEmptyParentDotGWLeavesParentUntouched(t *testing.T) {
 	// Interrupted partial layout in parent/.gw (lock only, no format/current):
 	// refused read-only with clear recovery guidance; creates nothing in sub.
 	partialParent := t.TempDir()
-	partialGW := filepath.Join(partialParent, ".gw")
+	partialGW := filepath.Join(partialParent, ".bx")
 	if err := os.Mkdir(partialGW, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -279,13 +279,13 @@ func TestInitBelowBareEmptyParentDotGWLeavesParentUntouched(t *testing.T) {
 	if len(entries) != 1 || entries[0].Name() != lockFilename {
 		t.Fatalf("Init modified partial parent .gw; got %d entries, want only %q", len(entries), lockFilename)
 	}
-	if _, statErr := os.Lstat(filepath.Join(partialSub, ".gw")); !errors.Is(statErr, os.ErrNotExist) {
+	if _, statErr := os.Lstat(filepath.Join(partialSub, ".bx")); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("refusal created state in sub: %v", statErr)
 	}
 
 	// Unrecognized parent/.gw is refused untouched and creates nothing in sub.
 	unrecParent := t.TempDir()
-	unrecGW := filepath.Join(unrecParent, ".gw")
+	unrecGW := filepath.Join(unrecParent, ".bx")
 	if err := os.Mkdir(unrecGW, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -299,8 +299,8 @@ func TestInitBelowBareEmptyParentDotGWLeavesParentUntouched(t *testing.T) {
 	if _, err := Init(t.Context(), InitOptions{Cwd: unrecSub, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now}); !errors.Is(err, ErrPathRejected) {
 		t.Fatalf("Init below unrecognized parent .gw = %v, want ErrPathRejected", err)
 	}
-	if _, err := os.Lstat(filepath.Join(unrecSub, ".gw")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("Init created sub/.gw after refusing parent .gw: %v", err)
+	if _, err := os.Lstat(filepath.Join(unrecSub, ".bx")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Init created sub/.gw after refusing parent .bx: %v", err)
 	}
 }
 
@@ -320,7 +320,7 @@ func TestPrepareAWSExecWithoutTargetEnrollsAndReplaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareAWSExec (unenrolled, no target): %v", err)
 	}
-	if !strings.HasPrefix(notices.String(), "gw: enrolled with Bastion as ") {
+	if !strings.HasPrefix(notices.String(), "bx: enrolled with Bastion as ") {
 		t.Fatalf("notices = %q, want enrollment notice", notices.String())
 	}
 	firstGen := currentGen(t, work, gw)
@@ -341,7 +341,7 @@ func TestPrepareAWSExecWithoutTargetEnrollsAndReplaces(t *testing.T) {
 		t.Fatalf("PrepareAWSExec over usable identity: err=%v notices=%q hits=%d cfg=%q", err, notices.String(), gw.requestHits.Load()-hits, wiring.configPath)
 	}
 
-	// Expired identity with GW_AWS_TARGET unset is replaced, and the
+	// Expired identity with BX_AWS_TARGET unset is replaced, and the
 	// credential_process helper then succeeds without a bootstrap token.
 	gw.Advance(8 * 24 * time.Hour)
 	now := gw.Now()
@@ -355,20 +355,20 @@ func TestPrepareAWSExecWithoutTargetEnrollsAndReplaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareAWSExec (expired, no target): %v", err)
 	}
-	if !strings.HasPrefix(notices.String(), "gw: Bastion no longer accepts ") {
+	if !strings.HasPrefix(notices.String(), "bx: Bastion no longer accepts ") {
 		t.Fatalf("expired notices = %q, want replacement notice", notices.String())
 	}
 	secondGen := currentGen(t, work, gw)
 	if secondGen == firstGen || !strings.Contains(wiring.configPath, secondGen) {
 		t.Fatalf("wiring.configPath = %q, firstGen=%s secondGen=%s", wiring.configPath, firstGen, secondGen)
 	}
-	if _, err := ReadAWSCredentialProcess(t.Context(), filepath.Join(work, ".gw"), secondGen, SessionOptions{
+	if _, err := ReadAWSCredentialProcess(t.Context(), filepath.Join(work, ".bx"), secondGen, SessionOptions{
 		Cwd: work, Getenv: gw.wrapperEnv(false, nil), Now: gw.Now,
 	}); err != nil {
 		t.Fatalf("ReadAWSCredentialProcess with replaced generation: %v", err)
 	}
 
-	// Unreachable Bastion: without GW_AWS_TARGET, warns and returns offline
+	// Unreachable Bastion: without BX_AWS_TARGET, warns and returns offline
 	// wiring (keeping aws --version working) and leaves no .gw behind.
 	gw.server.Close()
 	fresh := t.TempDir()
@@ -379,24 +379,24 @@ func TestPrepareAWSExecWithoutTargetEnrollsAndReplaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareAWSExec unreachable without target: %v", err)
 	}
-	if !strings.HasPrefix(notices.String(), "gw: warning: could not enroll with Bastion (") {
+	if !strings.HasPrefix(notices.String(), "bx: warning: could not enroll with Bastion (") {
 		t.Fatalf("unreachable notices = %q, want warning", notices.String())
 	}
 	if wiring.configPath != "/dev/null" {
 		t.Fatalf("unreachable wiring.configPath = %q, want /dev/null", wiring.configPath)
 	}
-	if _, err := os.Lstat(filepath.Join(fresh, ".gw")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(fresh, ".bx")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("failed PrepareAWSExec left .gw behind: %v", err)
 	}
 
-	// With GW_AWS_TARGET set, unreachable Bastion fails instead of warning.
+	// With BX_AWS_TARGET set, unreachable Bastion fails instead of warning.
 	notices.Reset()
 	if _, err := PrepareAWSExec(t.Context(), SessionOptions{
 		Cwd: fresh, Getenv: gw.wrapperEnv(true, map[string]string{EnvAWSTarget: "qa"}), Now: gw.Now, Notices: &notices,
 	}); err == nil {
-		t.Fatal("PrepareAWSExec unreachable with GW_AWS_TARGET succeeded")
+		t.Fatal("PrepareAWSExec unreachable with BX_AWS_TARGET succeeded")
 	}
-	if _, err := os.Lstat(filepath.Join(fresh, ".gw")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(fresh, ".bx")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("failed PrepareAWSExec (with target) left .gw behind: %v", err)
 	}
 }
@@ -405,7 +405,7 @@ func TestPrepareRunWithoutAWSTargetEnrollsAndReplaces(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
 	_, awsConfig, _ := prepareRunHelpers(t, gw)
 
-	// gw run aws in an unenrolled workspace enrolls and wires the new generation.
+	// bx run aws in an unenrolled workspace enrolls and wires the new generation.
 	work := t.TempDir()
 	var notices bytes.Buffer
 	env, err := PrepareRun(t.Context(), SessionOptions{
@@ -414,7 +414,7 @@ func TestPrepareRunWithoutAWSTargetEnrollsAndReplaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareRun aws (unenrolled): %v", err)
 	}
-	if !strings.HasPrefix(notices.String(), "gw: enrolled with Bastion as ") {
+	if !strings.HasPrefix(notices.String(), "bx: enrolled with Bastion as ") {
 		t.Fatalf("PrepareRun aws notices = %q, want enrollment notice", notices.String())
 	}
 	firstGen := currentGen(t, work, gw)
@@ -434,7 +434,7 @@ func TestPrepareRunWithoutAWSTargetEnrollsAndReplaces(t *testing.T) {
 		t.Fatalf("PrepareRun terraform over usable identity: notices=%q hits=%d", notices.String(), gw.requestHits.Load()-hits)
 	}
 
-	// Expired identity with GW_AWS_TARGET unset: generic gw run replaces it
+	// Expired identity with BX_AWS_TARGET unset: generic bx run replaces it
 	// and wires the new generation.
 	gw.Advance(8 * 24 * time.Hour)
 	notices.Reset()
@@ -444,7 +444,7 @@ func TestPrepareRunWithoutAWSTargetEnrollsAndReplaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareRun terraform (expired): %v", err)
 	}
-	if !strings.HasPrefix(notices.String(), "gw: Bastion no longer accepts ") {
+	if !strings.HasPrefix(notices.String(), "bx: Bastion no longer accepts ") {
 		t.Fatalf("PrepareRun terraform expired notices = %q, want replacement notice", notices.String())
 	}
 	secondGen := currentGen(t, work, gw)
@@ -455,7 +455,7 @@ func TestPrepareRunWithoutAWSTargetEnrollsAndReplaces(t *testing.T) {
 		t.Fatalf("PrepareRun terraform AWS_CONFIG_FILE = %q, want generation %s", cfg, secondGen)
 	}
 
-	// Expired identity with GW_AWS_TARGET unset: gw run aws also replaces it.
+	// Expired identity with BX_AWS_TARGET unset: bx run aws also replaces it.
 	gw.Advance(8 * 24 * time.Hour)
 	notices.Reset()
 	env, err = PrepareRun(t.Context(), SessionOptions{
@@ -464,7 +464,7 @@ func TestPrepareRunWithoutAWSTargetEnrollsAndReplaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareRun aws (expired): %v", err)
 	}
-	if !strings.HasPrefix(notices.String(), "gw: Bastion no longer accepts ") {
+	if !strings.HasPrefix(notices.String(), "bx: Bastion no longer accepts ") {
 		t.Fatalf("PrepareRun aws expired notices = %q, want replacement notice", notices.String())
 	}
 	thirdGen := currentGen(t, work, gw)
@@ -475,7 +475,7 @@ func TestPrepareRunWithoutAWSTargetEnrollsAndReplaces(t *testing.T) {
 		t.Fatalf("PrepareRun aws AWS_CONFIG_FILE = %q, want generation %s", cfg, thirdGen)
 	}
 
-	// Generic gw run in an unenrolled workspace does not enroll.
+	// Generic bx run in an unenrolled workspace does not enroll.
 	bare := t.TempDir()
 	notices.Reset()
 	env, err = PrepareRun(t.Context(), SessionOptions{
@@ -484,34 +484,34 @@ func TestPrepareRunWithoutAWSTargetEnrollsAndReplaces(t *testing.T) {
 	if err != nil || notices.Len() != 0 || awsConfig(env) != "/dev/null" {
 		t.Fatalf("PrepareRun terraform in bare dir: err=%v notices=%q cfg=%q", err, notices.String(), awsConfig(env))
 	}
-	if _, err := os.Lstat(filepath.Join(bare, ".gw")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("PrepareRun terraform in bare dir created .gw: %v", err)
+	if _, err := os.Lstat(filepath.Join(bare, ".bx")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("PrepareRun terraform in bare dir created .bx: %v", err)
 	}
 
-	// gw run hcloud without GW_HCLOUD_PROJECT on an empty .gw stays native.
+	// bx run hcloud without BX_HCLOUD_PROJECT on an empty .gw stays native.
 	emptyHCloud := t.TempDir()
-	ws := createValidTestWorkspace(t, filepath.Join(emptyHCloud, ".gw"))
+	ws := createValidTestWorkspace(t, filepath.Join(emptyHCloud, ".bx"))
 	_ = ws.Close()
 	notices.Reset()
 	if _, err := PrepareRun(t.Context(), SessionOptions{
 		Cwd: emptyHCloud, Getenv: gw.wrapperEnv(true, map[string]string{EnvServiceCAFile: "system"}), Now: gw.Now, Notices: &notices,
 	}, "/usr/bin/hcloud", []string{"hcloud", "server", "list"}, []string{"PATH=/usr/bin:/bin"}); err != nil || notices.Len() != 0 {
-		t.Fatalf("PrepareRun hcloud in empty .gw: err=%v notices=%q", err, notices.String())
+		t.Fatalf("PrepareRun hcloud in empty .bx: err=%v notices=%q", err, notices.String())
 	}
 
-	// Unreachable Bastion: gw run aws --version warns and continues cleanly,
-	// leaving no .gw behind; gw run terraform over expired identity warns and
-	// continues; gw run hcloud server list over expired identity fails cleanly
+	// Unreachable Bastion: bx run aws --version warns and continues cleanly,
+	// leaving no .gw behind; bx run terraform over expired identity warns and
+	// continues; bx run hcloud server list over expired identity fails cleanly
 	// without printing a stray warning.
 	gw.server.Close()
 	notices.Reset()
 	env, err = PrepareRun(t.Context(), SessionOptions{
 		Cwd: bare, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices,
 	}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
-	if err != nil || !strings.HasPrefix(notices.String(), "gw: warning: could not enroll with Bastion (") || awsConfig(env) != "/dev/null" {
+	if err != nil || !strings.HasPrefix(notices.String(), "bx: warning: could not enroll with Bastion (") || awsConfig(env) != "/dev/null" {
 		t.Fatalf("PrepareRun aws --version unreachable: err=%v notices=%q cfg=%q", err, notices.String(), awsConfig(env))
 	}
-	if _, err := os.Lstat(filepath.Join(bare, ".gw")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(bare, ".bx")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("failed PrepareRun aws left .gw behind: %v", err)
 	}
 
@@ -520,7 +520,7 @@ func TestPrepareRunWithoutAWSTargetEnrollsAndReplaces(t *testing.T) {
 	if _, err := PrepareRun(t.Context(), SessionOptions{
 		Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices,
 	}, "/usr/bin/terraform", []string{"terraform", "plan"}, []string{"PATH=/usr/bin:/bin"}); err != nil ||
-		!strings.HasPrefix(notices.String(), "gw: warning: could not enroll with Bastion (") {
+		!strings.HasPrefix(notices.String(), "bx: warning: could not enroll with Bastion (") {
 		t.Fatalf("PrepareRun terraform expired unreachable: err=%v notices=%q", err, notices.String())
 	}
 
@@ -542,11 +542,11 @@ func TestPrepareAWSExecWithTargetEnrolls(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareAWSExec: %v", err)
 	}
-	if !strings.HasPrefix(notices.String(), "gw: enrolled with Bastion as ") {
+	if !strings.HasPrefix(notices.String(), "bx: enrolled with Bastion as ") {
 		t.Fatalf("notices = %q, want the enrollment notice", notices.String())
 	}
 	if wiring.configPath == "/dev/null" {
-		t.Fatal("PrepareAWSExec with GW_AWS_TARGET wired the offline configuration")
+		t.Fatal("PrepareAWSExec with BX_AWS_TARGET wired the offline configuration")
 	}
 	if _, err := os.Stat(wiring.configPath); err != nil {
 		t.Fatalf("AWS config %s: %v", wiring.configPath, err)
@@ -590,9 +590,9 @@ func TestPrepareRunWiresAWSForAnEmptyWorkspace(t *testing.T) {
 	run, awsConfig, setQA := prepareRunHelpers(t, gw)
 	setQA()
 
-	// An empty 0700 .gw: the session enrolls via stage+rename, and the wiring uses that identity.
+	// An empty 0700 .bx: the session enrolls via stage+rename, and the wiring uses that identity.
 	empty := t.TempDir()
-	if err := os.Mkdir(filepath.Join(empty, ".gw"), 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(empty, ".bx"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if cfg := awsConfig(run(empty)); cfg == "/dev/null" || !strings.Contains(cfg, currentGen(t, empty, gw)) {
@@ -634,7 +634,7 @@ func TestHCloudEnrollsWhenItNeedsTheGateway(t *testing.T) {
 	gw.Advance(8 * 24 * time.Hour)
 	var notices bytes.Buffer
 	_, err := PrepareHCloud(t.Context(), SessionOptions{Cwd: work, Getenv: gw.wrapperEnv(true, ca), Now: gw.Now, Notices: &notices})
-	if errors.Is(err, ErrCertificateExpired) || !strings.HasPrefix(notices.String(), "gw: Bastion no longer accepts ") {
+	if errors.Is(err, ErrCertificateExpired) || !strings.HasPrefix(notices.String(), "bx: Bastion no longer accepts ") {
 		t.Fatalf("PrepareHCloud over an expired identity = %v, notices %q", err, notices.String())
 	}
 
@@ -651,20 +651,20 @@ func TestCloudflareEnrollsWhenItNeedsTheGateway(t *testing.T) {
 	ca := map[string]string{EnvServiceCAFile: "system"}
 	var notices bytes.Buffer
 
-	// cf with GW_CLOUDFLARE_GRANT targets Bastion: it enrolls.
+	// cf with BX_CLOUDFLARE_GRANT targets Bastion: it enrolls.
 	cfWork := t.TempDir()
 	_, err := PrepareCloudflare(t.Context(), SessionOptions{
 		Cwd: cfWork, Getenv: gw.wrapperEnv(true, map[string]string{EnvServiceCAFile: "system", EnvCloudflareGrant: "dns@example.com"}), Now: gw.Now, Notices: &notices,
 	})
-	if errors.Is(err, ErrCloudflareOffline) || !strings.HasPrefix(notices.String(), "gw: enrolled with Bastion as ") {
-		t.Fatalf("PrepareCloudflare with GW_CLOUDFLARE_GRANT = %v, notices %q", err, notices.String())
+	if errors.Is(err, ErrCloudflareOffline) || !strings.HasPrefix(notices.String(), "bx: enrolled with Bastion as ") {
+		t.Fatalf("PrepareCloudflare with BX_CLOUDFLARE_GRANT = %v, notices %q", err, notices.String())
 	}
 
 	// cf without a grant: an enrolled, expired identity is replaced.
 	gw.Advance(8 * 24 * time.Hour)
 	notices.Reset()
 	_, err = PrepareCloudflare(t.Context(), SessionOptions{Cwd: cfWork, Getenv: gw.wrapperEnv(true, ca), Now: gw.Now, Notices: &notices})
-	if errors.Is(err, ErrCertificateExpired) || errors.Is(err, ErrCloudflareOffline) || !strings.HasPrefix(notices.String(), "gw: Bastion no longer accepts ") {
+	if errors.Is(err, ErrCertificateExpired) || errors.Is(err, ErrCloudflareOffline) || !strings.HasPrefix(notices.String(), "bx: Bastion no longer accepts ") {
 		t.Fatalf("PrepareCloudflare over an expired identity = %v, notices %q", err, notices.String())
 	}
 }
@@ -705,7 +705,7 @@ func assertNoStageDirs(t *testing.T, parentDir string) {
 		t.Fatalf("ReadDir(%s): %v", parentDir, err)
 	}
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".gw.init.") {
+		if strings.HasPrefix(e.Name(), ".bx.init.") {
 			t.Fatalf("leftover staging directory %q in %s", e.Name(), parentDir)
 		}
 	}
@@ -1038,7 +1038,7 @@ func TestConcurrentFailedEnrollmentStillRunsOfflineRunCommands(t *testing.T) {
 		if gotB.err != nil {
 			t.Fatalf("PrepareRun aws --version failed under concurrent enrollment failure: %v (notices=%q)", gotB.err, gotB.notices)
 		}
-		if !strings.HasPrefix(gotB.notices, "gw: warning: could not enroll with Bastion (") {
+		if !strings.HasPrefix(gotB.notices, "bx: warning: could not enroll with Bastion (") {
 			t.Fatalf("PrepareRun aws --version notices = %q, want warning", gotB.notices)
 		}
 		if cfg := awsConfig(gotB.env); cfg != "/dev/null" {
@@ -1047,7 +1047,7 @@ func TestConcurrentFailedEnrollmentStillRunsOfflineRunCommands(t *testing.T) {
 		if gw.enrollHits.Load() != 2 {
 			t.Fatalf("enroll POSTs = %d, want 2", gw.enrollHits.Load())
 		}
-		if _, err := os.Lstat(filepath.Join(work, ".gw")); !errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(filepath.Join(work, ".bx")); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("failed concurrent enrollment left .gw behind: %v", err)
 		}
 		assertNoStageDirs(t, work)
@@ -1120,7 +1120,7 @@ func TestConcurrentFailedEnrollmentStillRunsOfflineRunCommands(t *testing.T) {
 			if gw.enrollHits.Load() != 1 {
 				t.Fatalf("enroll POSTs = %d, want 1 (only creator A)", gw.enrollHits.Load())
 			}
-			if _, err := os.Lstat(filepath.Join(work, ".gw")); !errors.Is(err, os.ErrNotExist) {
+			if _, err := os.Lstat(filepath.Join(work, ".bx")); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("failed concurrent enrollment left .gw behind: %v", err)
 			}
 			assertNoStageDirs(t, work)
@@ -1180,7 +1180,7 @@ func TestConcurrentFailedEnrollmentStillRunsOfflineRunCommands(t *testing.T) {
 		if gotB.err != nil {
 			t.Fatalf("PrepareRun terraform plan failed under concurrent enrollment failure: %v (notices=%q)", gotB.err, gotB.notices)
 		}
-		if strings.Count(gotB.notices, "gw: warning: could not enroll with Bastion (") != 1 {
+		if strings.Count(gotB.notices, "bx: warning: could not enroll with Bastion (") != 1 {
 			t.Fatalf("PrepareRun terraform plan notices = %q, want exactly one warning", gotB.notices)
 		}
 		if cfg := awsConfig(gotB.env); cfg != "/dev/null" {
@@ -1208,7 +1208,7 @@ func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 		}
 	}
 
-	// 1. Pre-created empty 0700 GW_DIR enrolls on first use via stage+rename.
+	// 1. Pre-created empty 0700 BX_DIR enrolls on first use via stage+rename.
 	for _, caller := range []string{"aws", "run_aws", "git", "session"} {
 		t.Run("empty_gw_dir_"+caller, func(t *testing.T) {
 			gw := startTestGateway(t, baseNow)
@@ -1245,7 +1245,7 @@ func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 				}
 				_ = s.Close()
 			}
-			if !strings.HasPrefix(notices.String(), "gw: enrolled with Bastion as ") {
+			if !strings.HasPrefix(notices.String(), "bx: enrolled with Bastion as ") {
 				t.Fatalf("empty_gw_dir/%s notices = %q, want enrollment notice", caller, notices.String())
 			}
 			if gw.enrollHits.Load() != 1 {
@@ -1254,7 +1254,7 @@ func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 		})
 	}
 
-	// 2. Partial GW_DIR without `current` is refused untouched with recovery advice.
+	// 2. Partial BX_DIR without `current` is refused untouched with recovery advice.
 	t.Run("partial_gw_dir_refused", func(t *testing.T) {
 		gw := startTestGateway(t, baseNow)
 		root := t.TempDir()
@@ -1284,18 +1284,18 @@ func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 		} {
 			err := fn.call()
 			if !errors.Is(err, ErrPathRejected) {
-				t.Fatalf("%s on partial GW_DIR = %v, want ErrPathRejected", fn.name, err)
+				t.Fatalf("%s on partial BX_DIR = %v, want ErrPathRejected", fn.name, err)
 			}
 			if msg := FormatClientError(err); !strings.Contains(msg, "remove the incomplete workspace") || !strings.Contains(msg, "empty directory") {
 				t.Fatalf("%s FormatClientError = %q, want recovery advice", fn.name, msg)
 			}
 		}
 		if gw.requestHits.Load() != 0 {
-			t.Fatalf("partial GW_DIR made %d Bastion requests, want 0", gw.requestHits.Load())
+			t.Fatalf("partial BX_DIR made %d Bastion requests, want 0", gw.requestHits.Load())
 		}
 	})
 
-	// 3. GW_DIR unset: own empty .gw and inherited empty parent .gw enroll cleanly
+	// 3. BX_DIR unset: own empty .gw and inherited empty parent .gw enroll cleanly
 	// without adopting an enrolled grandparent; partial own/parent dirs refuse cleanly.
 	for _, kind := range []string{"own_empty", "parent_empty"} {
 		t.Run(kind, func(t *testing.T) {
@@ -1314,9 +1314,9 @@ func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 			}
 			var targetDir string
 			if kind == "own_empty" {
-				targetDir = filepath.Join(sub, ".gw")
+				targetDir = filepath.Join(sub, ".bx")
 			} else {
-				targetDir = filepath.Join(parent, ".gw")
+				targetDir = filepath.Join(parent, ".bx")
 			}
 			if err := os.Mkdir(targetDir, 0o700); err != nil {
 				t.Fatal(err)
@@ -1327,7 +1327,7 @@ func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 			if err != nil || w.configPath == "/dev/null" {
 				t.Fatalf("PrepareAWSExec (%s): err=%v cfg=%q notices=%q", kind, err, w.configPath, notices.String())
 			}
-			if !strings.HasPrefix(notices.String(), "gw: enrolled with Bastion as ") {
+			if !strings.HasPrefix(notices.String(), "bx: enrolled with Bastion as ") {
 				t.Fatalf("PrepareAWSExec (%s) notices = %q, want enrollment notice", kind, notices.String())
 			}
 			if gen := currentGen(t, sub, gw); gen == gpRes.Generation {
@@ -1336,13 +1336,13 @@ func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 			if kind == "parent_empty" {
 				entries, err := os.ReadDir(targetDir)
 				if err != nil || len(entries) != 0 {
-					t.Fatalf("parent_empty mutated parent .gw: entries=%v err=%v", entries, err)
+					t.Fatalf("parent_empty mutated parent .bx: entries=%v err=%v", entries, err)
 				}
 			}
 		})
 	}
 
-	// 3. Control: an unrelated file in GW_DIR or parent .gw must still fail closed.
+	// 3. Control: an unrelated file in BX_DIR or parent .gw must still fail closed.
 	t.Run("unrelated_file_fails_closed", func(t *testing.T) {
 		gw := startTestGateway(t, baseNow)
 		root := t.TempDir()
@@ -1355,17 +1355,17 @@ func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 		}
 		env := gw.env(badDir)
 		if _, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now}); !errors.Is(err, ErrPathRejected) {
-			t.Fatalf("PrepareAWSExec on unrecognized GW_DIR = %v, want ErrPathRejected", err)
+			t.Fatalf("PrepareAWSExec on unrecognized BX_DIR = %v, want ErrPathRejected", err)
 		}
 		if _, err := PrepareRun(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now},
 			"/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"}); !errors.Is(err, ErrPathRejected) {
-			t.Fatalf("PrepareRun aws on unrecognized GW_DIR = %v, want ErrPathRejected", err)
+			t.Fatalf("PrepareRun aws on unrecognized BX_DIR = %v, want ErrPathRejected", err)
 		}
 		if _, err := OpenGatewaySession(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now}); !errors.Is(err, ErrPathRejected) {
-			t.Fatalf("OpenGatewaySession on unrecognized GW_DIR = %v, want ErrPathRejected", err)
+			t.Fatalf("OpenGatewaySession on unrecognized BX_DIR = %v, want ErrPathRejected", err)
 		}
 		if gw.requestHits.Load() != 0 {
-			t.Fatalf("unrecognized GW_DIR made %d Bastion requests", gw.requestHits.Load())
+			t.Fatalf("unrecognized BX_DIR made %d Bastion requests", gw.requestHits.Load())
 		}
 		if data, err := os.ReadFile(filepath.Join(badDir, "keep.txt")); err != nil || string(data) != "keep" {
 			t.Fatalf("keep.txt altered: %q %v", data, err)
@@ -1386,18 +1386,18 @@ func TestCeilingAtWorkingDirDoesNotEnrollOrLoseIdentity(t *testing.T) {
 	if gw.requestHits.Load() != 0 || gw.enrollHits.Load() != 0 {
 		t.Fatalf("Init at ceiling made %d requests (%d enrolls)", gw.requestHits.Load(), gw.enrollHits.Load())
 	}
-	if _, err := os.Lstat(filepath.Join(work, ".gw")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("Init at ceiling created .gw: %v", err)
+	if _, err := os.Lstat(filepath.Join(work, ".bx")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Init at ceiling created .bx: %v", err)
 	}
 
-	// Targetless aws --version and gw run aws --version warn and stay offline
+	// Targetless aws --version and bx run aws --version warn and stay offline
 	// with zero Bastion requests and never announce an enrollment.
 	var notices bytes.Buffer
 	w, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: work, Getenv: env, Now: gw.Now, Notices: &notices})
 	if err != nil || w.configPath != "/dev/null" {
 		t.Fatalf("PrepareAWSExec at ceiling: err=%v cfg=%q", err, w.configPath)
 	}
-	if strings.Contains(notices.String(), "gw: enrolled") || !strings.HasPrefix(notices.String(), "gw: warning: could not enroll with Bastion (") {
+	if strings.Contains(notices.String(), "bx: enrolled") || !strings.HasPrefix(notices.String(), "bx: warning: could not enroll with Bastion (") {
 		t.Fatalf("PrepareAWSExec at ceiling notices = %q, want warning without enrollment", notices.String())
 	}
 
@@ -1407,7 +1407,7 @@ func TestCeilingAtWorkingDirDoesNotEnrollOrLoseIdentity(t *testing.T) {
 	if err != nil || awsConfig(outEnv) != "/dev/null" {
 		t.Fatalf("PrepareRun aws at ceiling: err=%v cfg=%q", err, awsConfig(outEnv))
 	}
-	if strings.Contains(notices.String(), "gw: enrolled") || !strings.HasPrefix(notices.String(), "gw: warning: could not enroll with Bastion (") {
+	if strings.Contains(notices.String(), "bx: enrolled") || !strings.HasPrefix(notices.String(), "bx: warning: could not enroll with Bastion (") {
 		t.Fatalf("PrepareRun aws at ceiling notices = %q, want warning without enrollment", notices.String())
 	}
 
@@ -1419,8 +1419,8 @@ func TestCeilingAtWorkingDirDoesNotEnrollOrLoseIdentity(t *testing.T) {
 	if gw.requestHits.Load() != 0 || gw.enrollHits.Load() != 0 {
 		t.Fatalf("ceiling runs made %d requests (%d enrolls), want 0", gw.requestHits.Load(), gw.enrollHits.Load())
 	}
-	if _, err := os.Lstat(filepath.Join(work, ".gw")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("ceiling runs created .gw: %v", err)
+	if _, err := os.Lstat(filepath.Join(work, ".bx")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ceiling runs created .bx: %v", err)
 	}
 }
 
@@ -1431,7 +1431,7 @@ func TestInitBelowFormatOnlyParentDotGWRefusesReadOnly(t *testing.T) {
 	// workspace: refuse read-only with recovery advice without contacting the
 	// Bastion or modifying parent/.gw.
 	parent := t.TempDir()
-	parentGW := filepath.Join(parent, ".gw")
+	parentGW := filepath.Join(parent, ".bx")
 	if err := os.Mkdir(parentGW, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1452,19 +1452,19 @@ func TestInitBelowFormatOnlyParentDotGWRefusesReadOnly(t *testing.T) {
 	}
 	entries, err := os.ReadDir(parentGW)
 	if err != nil || len(entries) != 1 || entries[0].Name() != formatFilename {
-		t.Fatalf("Init modified format-only parent .gw: entries=%v err=%v", entries, err)
+		t.Fatalf("Init modified format-only parent .bx: entries=%v err=%v", entries, err)
 	}
 	if gw.requestHits.Load() != 0 {
 		t.Fatalf("format-only parent made %d Bastion requests, want 0", gw.requestHits.Load())
 	}
-	if _, statErr := os.Lstat(filepath.Join(sub, ".gw")); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("format-only parent created sub/.gw: %v", statErr)
+	if _, statErr := os.Lstat(filepath.Join(sub, ".bx")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("format-only parent created sub/.bx: %v", statErr)
 	}
 
 	// Damaged parent/.gw with format + current (no lock) may hold an identity:
 	// must refuse without contacting Bastion or creating sub/.gw.
 	damagedParent := t.TempDir()
-	damagedGW := filepath.Join(damagedParent, ".gw")
+	damagedGW := filepath.Join(damagedParent, ".bx")
 	if err := os.Mkdir(damagedGW, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1485,8 +1485,8 @@ func TestInitBelowFormatOnlyParentDotGWRefusesReadOnly(t *testing.T) {
 	if gw.requestHits.Load() != hits {
 		t.Fatalf("Init below damaged parent .gw made %d requests", gw.requestHits.Load()-hits)
 	}
-	if _, err := os.Lstat(filepath.Join(damagedSub, ".gw")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("Init below damaged parent .gw created sub/.gw: %v", err)
+	if _, err := os.Lstat(filepath.Join(damagedSub, ".bx")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Init below damaged parent .gw created sub/.bx: %v", err)
 	}
 }
 
@@ -1533,7 +1533,7 @@ func TestConcurrentFirstUsePreExecMakesOnlyOneGatewayRequest(t *testing.T) {
 						cfgs[idx] = awsConfig(outEnv)
 						errs[idx] = err
 					}
-					if strings.HasPrefix(notices.String(), "gw: enrolled with Bastion as ") {
+					if strings.HasPrefix(notices.String(), "bx: enrolled with Bastion as ") {
 						noticeCount.Add(1)
 					} else if notices.Len() != 0 {
 						t.Errorf("caller %d unexpected notice: %q", idx, notices.String())
@@ -1695,7 +1695,7 @@ func TestPrepareRunPreCreatedDirFailedEnrollMakesOnePost(t *testing.T) {
 				if got := gw.enrollHits.Load(); got != 1 {
 					t.Fatalf("enroll POSTs = %d, want 1", got)
 				}
-				if count := strings.Count(notices.String(), "gw: warning: could not enroll with Bastion ("); count != 1 {
+				if count := strings.Count(notices.String(), "bx: warning: could not enroll with Bastion ("); count != 1 {
 					t.Fatalf("warnings = %d (%q), want 1", count, notices.String())
 				}
 			})
@@ -1768,7 +1768,7 @@ func TestFailedNewInitStageCleanupErrorWarns(t *testing.T) {
 	if !errors.Is(err, syscall.EEXIST) {
 		t.Fatalf("primary error = %v, want EEXIST", err)
 	}
-	if !strings.Contains(warnings.String(), "gw: warning: could not remove temporary enrollment directory ") || !strings.Contains(warnings.String(), stageNamePrefix) {
+	if !strings.Contains(warnings.String(), "bx: warning: could not remove temporary enrollment directory ") || !strings.Contains(warnings.String(), stageNamePrefix) {
 		t.Fatalf("warnings = %q, want stage cleanup warning naming retained path", warnings.String())
 	}
 }
@@ -2070,7 +2070,7 @@ func TestProjectMovedDuringEnrollmentReturnsRelocationError(t *testing.T) {
 		if !strings.Contains(msg, "restore the original location") || !strings.Contains(msg, "fresh empty directory") {
 			t.Fatalf("FormatClientError = %q, want restore-or-fresh-dir advice", msg)
 		}
-		if strings.Contains(msg, "re-run gw init at the new path") {
+		if strings.Contains(msg, "re-run bx init at the new path") {
 			t.Fatalf("FormatClientError = %q, must not advise re-running init at moved path", msg)
 		}
 		// Published state at the moved path must be preserved (never deleted).
@@ -2252,7 +2252,7 @@ func TestWrapperCleanupWarningsAndLeftoverStageDiagnostics(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("PrepareAWSExec: %v", err)
 			}
-			if !strings.Contains(awsNotices.String(), "gw: warning: could not remove temporary enrollment directory ") || !strings.Contains(awsNotices.String(), stageNamePrefix) {
+			if !strings.Contains(awsNotices.String(), "bx: warning: could not remove temporary enrollment directory ") || !strings.Contains(awsNotices.String(), stageNamePrefix) {
 				t.Fatalf("PrepareAWSExec notices = %q, want cleanup warning naming retained path", awsNotices.String())
 			}
 		})
@@ -2268,7 +2268,7 @@ func TestWrapperCleanupWarningsAndLeftoverStageDiagnostics(t *testing.T) {
 			}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"}); err != nil {
 				t.Fatalf("PrepareRun: %v", err)
 			}
-			if !strings.Contains(runNotices.String(), "gw: warning: could not remove temporary enrollment directory ") || !strings.Contains(runNotices.String(), stageNamePrefix) {
+			if !strings.Contains(runNotices.String(), "bx: warning: could not remove temporary enrollment directory ") || !strings.Contains(runNotices.String(), stageNamePrefix) {
 				t.Fatalf("PrepareRun notices = %q, want cleanup warning naming retained path", runNotices.String())
 			}
 		})
@@ -2286,7 +2286,7 @@ func TestWrapperCleanupWarningsAndLeftoverStageDiagnostics(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("PrepareGitExec: %v", err)
 			}
-			if !strings.Contains(gitNotices.String(), "gw: warning: could not remove temporary enrollment directory ") || !strings.Contains(gitNotices.String(), stageNamePrefix) {
+			if !strings.Contains(gitNotices.String(), "bx: warning: could not remove temporary enrollment directory ") || !strings.Contains(gitNotices.String(), stageNamePrefix) {
 				t.Fatalf("PrepareGitExec notices = %q, want cleanup warning naming retained path", gitNotices.String())
 			}
 		})
@@ -2344,7 +2344,7 @@ func TestWrapperCleanupWarningsAndLeftoverStageDiagnostics(t *testing.T) {
 			t.Fatalf("abandoned stage directory was unexpectedly auto-deleted: %v", err)
 		}
 
-		// Diagnostics helper (used by gw status) also reports it without deleting.
+		// Diagnostics helper (used by bx status) also reports it without deleting.
 		var diagWarn bytes.Buffer
 		WarnLeftoverStageDirs(&diagWarn, res.WorkspacePath)
 		if !strings.Contains(diagWarn.String(), abandoned) {
@@ -2479,7 +2479,7 @@ func TestPublishRefusesReplacedStageAndPreservesBoth(t *testing.T) {
 			t.Fatalf("FormatClientError = %q, want stage path and untouched notice", msg)
 		}
 		if _, statErr := os.Lstat(stateDir); !errors.Is(statErr, os.ErrNotExist) {
-			t.Fatalf("foreign directory was erroneously published into .gw: %v", statErr)
+			t.Fatalf("foreign directory was erroneously published into .bx: %v", statErr)
 		}
 		data, err := os.ReadFile(filepath.Join(stagePath, "marker"))
 		if err != nil || string(data) != "foreign" {
@@ -2679,7 +2679,7 @@ func TestLeftoverStageDiagnosticsExcludesSelectedAndBoundWorkspaces(t *testing.T
 			Warnings: &w1,
 		})
 		if err != nil || res.Outcome != InitEnrolled {
-			t.Fatalf("Init into stage-named GW_DIR = (%+v, %v)", res, err)
+			t.Fatalf("Init into stage-named BX_DIR = (%+v, %v)", res, err)
 		}
 		if w1.Len() != 0 {
 			t.Fatalf("first Init warned unexpectedly: %q", w1.String())
@@ -2792,7 +2792,7 @@ func TestParentLockBusyTimesOutWithClearError(t *testing.T) {
 	parentLockTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { parentLockTimeout = origTimeout })
 
-	// Hold an external flock on work (simulating `flock -F . gw init`).
+	// Hold an external flock on work (simulating `flock -F . bx init`).
 	fd, err := syscall.Open(work, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -2813,7 +2813,7 @@ func TestParentLockBusyTimesOutWithClearError(t *testing.T) {
 		t.Fatalf("Init waited too long (%v) on busy parent lock", elapsed)
 	}
 	msg := FormatClientError(err)
-	if !strings.Contains(msg, "another gw init is creating a workspace here") {
+	if !strings.Contains(msg, "another bx init is creating a workspace here") {
 		t.Fatalf("FormatClientError = %q, want busy message", msg)
 	}
 	if gw.enrollHits.Load() != 0 {
@@ -3514,7 +3514,7 @@ func TestMoveDuringReplacementAndRetryRecordErrorGiveRestoreAdvice(t *testing.T)
 	if !strings.Contains(msg, "restore the original location") || !strings.Contains(msg, "fresh empty directory") {
 		t.Fatalf("replacement move FormatClientError = %q, want restore-or-fresh-dir advice", msg)
 	}
-	if strings.Contains(msg, "re-run gw init at the new path") {
+	if strings.Contains(msg, "re-run bx init at the new path") {
 		t.Fatalf("replacement move FormatClientError = %q, must not advise re-running at new path", msg)
 	}
 
@@ -4419,7 +4419,7 @@ func TestLocalCommitErrorAcrossInitStatusAWSRunAndGit(t *testing.T) {
 		}
 		t.Cleanup(func() { writeFileDataFunc = origWrite })
 
-		// 1. gw init
+		// 1. bx init
 		{
 			gw := startTestGateway(t, baseNow)
 			work := t.TempDir()
@@ -4434,7 +4434,7 @@ func TestLocalCommitErrorAcrossInitStatusAWSRunAndGit(t *testing.T) {
 			}
 		}
 
-		// 2. gw status (OpenGatewaySession)
+		// 2. bx status (OpenGatewaySession)
 		{
 			gw := startTestGateway(t, baseNow)
 			work := t.TempDir()
@@ -4451,7 +4451,7 @@ func TestLocalCommitErrorAcrossInitStatusAWSRunAndGit(t *testing.T) {
 			}
 		}
 
-		// 3. gw aws (PrepareAWSExec without GW_AWS_TARGET)
+		// 3. bx aws (PrepareAWSExec without BX_AWS_TARGET)
 		{
 			gw := startTestGateway(t, baseNow)
 			work := t.TempDir()
@@ -4468,7 +4468,7 @@ func TestLocalCommitErrorAcrossInitStatusAWSRunAndGit(t *testing.T) {
 			}
 		}
 
-		// 4. gw run aws (PrepareRun)
+		// 4. bx run aws (PrepareRun)
 		{
 			gw := startTestGateway(t, baseNow)
 			work := t.TempDir()
@@ -4485,7 +4485,7 @@ func TestLocalCommitErrorAcrossInitStatusAWSRunAndGit(t *testing.T) {
 			}
 		}
 
-		// 5. gw git (PrepareGitExec)
+		// 5. bx git (PrepareGitExec)
 		{
 			gw := startTestGateway(t, baseNow)
 			work := t.TempDir()
@@ -4841,7 +4841,7 @@ func TestAWSWiringDeferredUntilAcceptedAndOfflineOnRejection(t *testing.T) {
 		}
 		close(release)
 		if err := <-errCh; err == nil {
-			t.Fatal("PrepareRun with GW_AWS_TARGET=qa and bad token succeeded unexpectedly")
+			t.Fatal("PrepareRun with BX_AWS_TARGET=qa and bad token succeeded unexpectedly")
 		}
 		if got := readSortedNames(t, expiredGenDir); !slices.Equal(got, wantOnly) {
 			t.Fatalf("expired gen dir mutated after 401 rejection: got %v, want %v", got, wantOnly)
@@ -4874,7 +4874,7 @@ func TestAWSWiringDeferredUntilAcceptedAndOfflineOnRejection(t *testing.T) {
 		if wiring.configPath != "/dev/null" {
 			t.Fatalf("PrepareAWSExec configPath = %q, want /dev/null offline wiring", wiring.configPath)
 		}
-		if !strings.Contains(awsNotices.String(), "gw: warning:") {
+		if !strings.Contains(awsNotices.String(), "bx: warning:") {
 			t.Fatalf("PrepareAWSExec notices = %q, want warning", awsNotices.String())
 		}
 		if got := readSortedNames(t, expiredGenDir); !slices.Equal(got, wantOnly) {
@@ -4894,7 +4894,7 @@ func TestAWSWiringDeferredUntilAcceptedAndOfflineOnRejection(t *testing.T) {
 		if !slices.Contains(runEnv, "AWS_CONFIG_FILE=/dev/null") {
 			t.Fatalf("PrepareRun env = %v, want AWS_CONFIG_FILE=/dev/null offline wiring", runEnv)
 		}
-		if !strings.Contains(runNotices.String(), "gw: warning:") {
+		if !strings.Contains(runNotices.String(), "bx: warning:") {
 			t.Fatalf("PrepareRun notices = %q, want warning", runNotices.String())
 		}
 		if got := readSortedNames(t, expiredGenDir); !slices.Equal(got, wantOnly) {
@@ -5400,7 +5400,7 @@ func TestUnrecognizedNonEmptyDirectoryAdvisesInspectionNotRemoval(t *testing.T) 
 				if err != nil {
 					t.Fatal(err)
 				}
-				wantMsg := fmt.Sprintf("%s is not empty and is not a gw workspace; inspect it, or point %s at a new empty directory", target, EnvDir)
+				wantMsg := fmt.Sprintf("%s is not empty and is not a bx workspace; inspect it, or point %s at a new empty directory", target, EnvDir)
 
 				for _, cmd := range []struct {
 					label string

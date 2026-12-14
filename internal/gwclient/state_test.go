@@ -32,7 +32,7 @@ func TestDiscoveryWalkUpAndCeilingsAndNoHomeFallback(t *testing.T) {
 	if err := os.MkdirAll(fakeHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	homeWS := createValidTestWorkspace(t, filepath.Join(fakeHome, ".gw"))
+	homeWS := createValidTestWorkspace(t, filepath.Join(fakeHome, ".bx"))
 	_ = homeWS.Close()
 
 	// Create workspace at base/project/.gw and nested cwd at base/project/a/b.
@@ -41,7 +41,7 @@ func TestDiscoveryWalkUpAndCeilingsAndNoHomeFallback(t *testing.T) {
 	if err := os.MkdirAll(nested, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	projGW := filepath.Join(project, ".gw")
+	projGW := filepath.Join(project, ".bx")
 	ws := createValidTestWorkspace(t, projGW)
 	_ = ws.Close()
 
@@ -58,7 +58,7 @@ func TestDiscoveryWalkUpAndCeilingsAndNoHomeFallback(t *testing.T) {
 	}
 	_ = found.Close()
 
-	// GW_CEILING_DIRECTORIES stops upward walk before reaching project/.gw,
+	// BX_CEILING_DIRECTORIES stops upward walk before reaching project/.gw,
 	// both when starting below project and when starting directly in project.
 	for _, start := range []string{nested, project} {
 		_, err = DiscoverExisting(context.Background(), start, makeMapGetenv(map[string]string{
@@ -90,7 +90,7 @@ func TestDiscoveryWalkUpAndCeilingsAndNoHomeFallback(t *testing.T) {
 		EnvCeilingDirs: "relative/dir",
 	}))
 	if err == nil {
-		t.Fatal("expected error for relative GW_CEILING_DIRECTORIES")
+		t.Fatal("expected error for relative BX_CEILING_DIRECTORIES")
 	}
 }
 
@@ -147,14 +147,14 @@ func TestDiscoveryRefusesRejectedCandidateWithoutWalkingUp(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			// Valid parent .gw above the child directory.
-			parentWS := createValidTestWorkspace(t, filepath.Join(root, ".gw"))
+			parentWS := createValidTestWorkspace(t, filepath.Join(root, ".bx"))
 			_ = parentWS.Close()
 
 			child := filepath.Join(root, "child")
 			if err := os.Mkdir(child, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			badGW := filepath.Join(child, ".gw")
+			badGW := filepath.Join(child, ".bx")
 			tc.setup(t, badGW)
 
 			// DiscoverExisting must refuse and NOT walk up to root/.gw.
@@ -180,7 +180,7 @@ func TestDiscoveryRefusesRejectedCandidateWithoutWalkingUp(t *testing.T) {
 
 func TestPartialLockOnlyDirRefusedWithoutModification(t *testing.T) {
 	base := t.TempDir()
-	gwDir := filepath.Join(base, ".gw")
+	gwDir := filepath.Join(base, ".bx")
 	if err := os.Mkdir(gwDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +273,7 @@ func TestWritableAncestorRejected(t *testing.T) {
 
 	// The state directory is named, so the check is of this fixture's
 	// ancestors and never of a workspace found above the test.
-	_, err := ResolveForInit(context.Background(), child, makeMapGetenv(map[string]string{EnvDir: filepath.Join(child, ".gw")}))
+	_, err := ResolveForInit(context.Background(), child, makeMapGetenv(map[string]string{EnvDir: filepath.Join(child, ".bx")}))
 	if !errors.Is(err, ErrPathRejected) {
 		t.Fatalf("expected ErrPathRejected for group-writable ancestor, got %v", err)
 	}
@@ -286,16 +286,16 @@ func TestGWDirSemantics(t *testing.T) {
 	}
 
 	// Create a workspace with its own valid .gw inside cwd and another in base.
-	baseWS := createValidTestWorkspace(t, filepath.Join(base, ".gw"))
+	baseWS := createValidTestWorkspace(t, filepath.Join(base, ".bx"))
 	_ = baseWS.Close()
 	projectDir := filepath.Join(base, "my-project")
 	if err := os.MkdirAll(projectDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	projectWS := createValidTestWorkspace(t, filepath.Join(projectDir, ".gw"))
+	projectWS := createValidTestWorkspace(t, filepath.Join(projectDir, ".bx"))
 	_ = projectWS.Close()
 
-	// 1. GW_DIR set to a non-existent path inside a safe parent:
+	// 1. BX_DIR set to a non-existent path inside a safe parent:
 	//    DiscoverExisting returns ErrWorkspaceNotFound (never walks upward or
 	//    falls back to cwd/.gw); ResolveForInit creates it with mode 0700 and
 	//    writes no .gitignore.
@@ -306,16 +306,16 @@ func TestGWDirSemantics(t *testing.T) {
 	extDir := filepath.Join(privateParent, "agent-state")
 	extEnv := makeMapGetenv(map[string]string{
 		EnvDir:         extDir,
-		EnvCeilingDirs: base, // must not interfere with explicit GW_DIR
+		EnvCeilingDirs: base, // must not interfere with explicit BX_DIR
 	})
 
 	if _, err := DiscoverExisting(context.Background(), projectDir, extEnv); !errors.Is(err, ErrWorkspaceNotFound) {
-		t.Fatalf("DiscoverExisting with nonexistent GW_DIR: got %v, want ErrWorkspaceNotFound", err)
+		t.Fatalf("DiscoverExisting with nonexistent BX_DIR: got %v, want ErrWorkspaceNotFound", err)
 	}
 
 	ws, err := ResolveForInit(context.Background(), projectDir, extEnv)
 	if err != nil {
-		t.Fatalf("ResolveForInit with GW_DIR: %v", err)
+		t.Fatalf("ResolveForInit with BX_DIR: %v", err)
 	}
 	if ws.Path != extDir {
 		t.Fatalf("ws.Path = %s, want %s", ws.Path, extDir)
@@ -324,26 +324,26 @@ func TestGWDirSemantics(t *testing.T) {
 
 	info, err := os.Lstat(extDir)
 	if err != nil {
-		t.Fatalf("stat created GW_DIR: %v", err)
+		t.Fatalf("stat created BX_DIR: %v", err)
 	}
 	if !info.IsDir() || info.Mode().Perm() != 0o700 {
-		t.Fatalf("created GW_DIR mode = %v, want dir 0700", info.Mode())
+		t.Fatalf("created BX_DIR mode = %v, want dir 0700", info.Mode())
 	}
 	if _, err := os.Lstat(filepath.Join(extDir, ".gitignore")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("GW_DIR unexpectedly created .gitignore: err=%v", err)
+		t.Fatalf("BX_DIR unexpectedly created .gitignore: err=%v", err)
 	}
 
 	// DiscoverExisting from projectDir (which has its own .gw) opens extDir.
 	found, err := DiscoverExisting(context.Background(), projectDir, extEnv)
 	if err != nil {
-		t.Fatalf("DiscoverExisting with GW_DIR: %v", err)
+		t.Fatalf("DiscoverExisting with BX_DIR: %v", err)
 	}
 	if found.Path != extDir {
 		t.Fatalf("discovered %s, want %s", found.Path, extDir)
 	}
 	_ = found.Close()
 
-	// 2. Pre-created empty 0700 GW_DIR initializes in place; 0755 is rejected.
+	// 2. Pre-created empty 0700 BX_DIR initializes in place; 0755 is rejected.
 	preEmpty := filepath.Join(privateParent, "pre-empty")
 	if err := os.Mkdir(preEmpty, 0o700); err != nil {
 		t.Fatal(err)
@@ -352,7 +352,7 @@ func TestGWDirSemantics(t *testing.T) {
 		EnvDir: preEmpty,
 	}))
 	if err != nil {
-		t.Fatalf("ResolveForInit on pre-created empty 0700 GW_DIR: %v", err)
+		t.Fatalf("ResolveForInit on pre-created empty 0700 BX_DIR: %v", err)
 	}
 	_ = wsPre.Close()
 
@@ -366,21 +366,21 @@ func TestGWDirSemantics(t *testing.T) {
 	if _, err := ResolveForInit(context.Background(), projectDir, makeMapGetenv(map[string]string{
 		EnvDir: preWide,
 	})); !errors.Is(err, ErrPathRejected) {
-		t.Fatalf("expected ErrPathRejected for mode 0755 GW_DIR, got %v", err)
+		t.Fatalf("expected ErrPathRejected for mode 0755 BX_DIR, got %v", err)
 	}
 
-	// 3. Relative, non-clean, and root GW_DIR values are rejected.
+	// 3. Relative, non-clean, and root BX_DIR values are rejected.
 	for _, bad := range []string{"relative/gw", "./gw", privateParent + "/a/../b", privateParent + "/", "/"} {
 		badEnv := makeMapGetenv(map[string]string{EnvDir: bad})
 		if _, err := DiscoverExisting(context.Background(), projectDir, badEnv); !errors.Is(err, ErrPathRejected) {
-			t.Fatalf("DiscoverExisting(GW_DIR=%q): got %v, want ErrPathRejected", bad, err)
+			t.Fatalf("DiscoverExisting(BX_DIR=%q): got %v, want ErrPathRejected", bad, err)
 		}
 		if _, err := ResolveForInit(context.Background(), projectDir, badEnv); !errors.Is(err, ErrPathRejected) {
-			t.Fatalf("ResolveForInit(GW_DIR=%q): got %v, want ErrPathRejected", bad, err)
+			t.Fatalf("ResolveForInit(BX_DIR=%q): got %v, want ErrPathRejected", bad, err)
 		}
 	}
 
-	// 4. Parent safety is still checked for GW_DIR (writable parent and symlink ancestor).
+	// 4. Parent safety is still checked for BX_DIR (writable parent and symlink ancestor).
 	writableParent := filepath.Join(base, "writable-parent")
 	if err := os.Mkdir(writableParent, 0o775); err != nil {
 		t.Fatal(err)
@@ -395,7 +395,7 @@ func TestGWDirSemantics(t *testing.T) {
 		t.Fatalf("ResolveForInit under writable parent: got %v, want ErrPathRejected", err)
 	}
 	if _, err := os.Lstat(unsafeChild); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("rejected GW_DIR init created %s: %v", unsafeChild, err)
+		t.Fatalf("rejected BX_DIR init created %s: %v", unsafeChild, err)
 	}
 
 	symParent := filepath.Join(base, "sym-parent")
@@ -414,8 +414,8 @@ func TestGWDirSemantics(t *testing.T) {
 		t.Fatalf("DiscoverExisting under symlink parent: got %v, want ErrPathRejected", err)
 	}
 
-	// 5. Full Init with GW_DIR: duplicate init in the same GW_DIR keeps the
-	//    active identity, and a second GW_DIR gets a distinct identity.
+	// 5. Full Init with BX_DIR: duplicate init in the same BX_DIR keeps the
+	//    active identity, and a second BX_DIR gets a distinct identity.
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
 
@@ -431,13 +431,13 @@ func TestGWDirSemantics(t *testing.T) {
 		Now: gw.Now,
 	})
 	if err != nil {
-		t.Fatalf("Init with GW_DIR (default slug): %v", err)
+		t.Fatalf("Init with BX_DIR (default slug): %v", err)
 	}
 	if res1.WorkspacePath != agentDir1 {
 		t.Fatalf("res1.WorkspacePath = %s, want %s", res1.WorkspacePath, agentDir1)
 	}
 
-	// Re-running Init with the same active GW_DIR refuses replacement.
+	// Re-running Init with the same active BX_DIR refuses replacement.
 	if res, err := Init(context.Background(), InitOptions{
 		Cwd: projectDir,
 		Getenv: makeMapGetenv(map[string]string{
@@ -448,10 +448,10 @@ func TestGWDirSemantics(t *testing.T) {
 		}),
 		Now: gw.Now,
 	}); err != nil || res.Outcome != InitKept {
-		t.Fatalf("second Init in active GW_DIR: got %+v, %v; want the identity kept", res, err)
+		t.Fatalf("second Init in active BX_DIR: got %+v, %v; want the identity kept", res, err)
 	}
 
-	// A separate GW_DIR gets a separate identity with its own name.
+	// A separate BX_DIR gets a separate identity with its own name.
 	gw.Advance(time.Second)
 	agentDir2 := filepath.Join(privateParent, "opaque-dir-2")
 	res2, err := Init(context.Background(), InitOptions{
@@ -465,19 +465,19 @@ func TestGWDirSemantics(t *testing.T) {
 		Now: gw.Now,
 	})
 	if err != nil {
-		t.Fatalf("Init with second GW_DIR: %v", err)
+		t.Fatalf("Init with second BX_DIR: %v", err)
 	}
 	if res2.Name == res1.Name {
-		t.Fatalf("distinct GW_DIR enrollments share the name %q", res1.Name)
+		t.Fatalf("distinct BX_DIR enrollments share the name %q", res1.Name)
 	}
 	if res2.PrincipalID == res1.PrincipalID {
-		t.Fatalf("distinct GW_DIR enrollments reused principal ID %s", res1.PrincipalID)
+		t.Fatalf("distinct BX_DIR enrollments reused principal ID %s", res1.PrincipalID)
 	}
 }
 
 func TestFIFOsRejectedWithoutHanging(t *testing.T) {
 	base := t.TempDir()
-	ws := createValidTestWorkspace(t, filepath.Join(base, ".gw"))
+	ws := createValidTestWorkspace(t, filepath.Join(base, ".bx"))
 	genID := "0123456789abcdef0123456789abcdef"
 	cfgDir := filepath.Join(ws.Path, "gens", genID, "cfg")
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
@@ -526,7 +526,7 @@ func TestFIFOsRejectedWithoutHanging(t *testing.T) {
 }
 
 func TestWriteGeneratedConfig(t *testing.T) {
-	wsDir := filepath.Join(t.TempDir(), ".gw")
+	wsDir := filepath.Join(t.TempDir(), ".bx")
 	w := createValidTestWorkspace(t, wsDir)
 	defer w.Close()
 
@@ -734,7 +734,7 @@ func TestRecordOmitsAndRejectsEnrollmentExpiresAt(t *testing.T) {
 	gw := startTestGateway(t, baseNow)
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	res, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Getenv: gw.env(gwDir),

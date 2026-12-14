@@ -9,7 +9,7 @@ import (
 )
 
 // TestFormatClientErrorShowsGitSigningErrors checks that the typed errors of
-// gw git signing reach the agent with their own guidance instead of collapsing
+// bx git signing reach the agent with their own guidance instead of collapsing
 // to a generic category.
 func TestFormatClientErrorShowsGitSigningErrors(t *testing.T) {
 	cases := []struct {
@@ -37,7 +37,7 @@ func TestFormatClientErrorShowsGitSigningErrors(t *testing.T) {
 			if got := FormatClientError(tc.err); got != want {
 				t.Fatalf("FormatClientError = %q, want %q", got, want)
 			}
-			wrapped := fmt.Errorf("gw git: %w", tc.err)
+			wrapped := fmt.Errorf("bx git: %w", tc.err)
 			if got := FormatClientError(wrapped); got != want {
 				t.Fatalf("FormatClientError(wrapped) = %q, want %q", got, want)
 			}
@@ -84,7 +84,7 @@ func TestSignProgramLookupUsesFixedErrorCategories(t *testing.T) {
 		{"system", &SignProgramLookupError{Cause: syscall.EIO}, "local system operation failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := fmt.Errorf("gw git: %w", tc.err)
+			err := fmt.Errorf("bx git: %w", tc.err)
 			if got := FormatClientError(err); got != prefix+tc.want {
 				t.Fatalf("FormatClientError = %q, want %q", got, prefix+tc.want)
 			}

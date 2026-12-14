@@ -9,7 +9,7 @@ import (
 )
 
 // Every provider's grant_missing denial names the missing pair, and gw prints
-// the exact gw add command for it. Before, only GitHub pairs survived parsing.
+// the exact bx add command for it. Before, only GitHub pairs survived parsing.
 func TestMissingGrantHintAllProviders(t *testing.T) {
 	cases := []struct {
 		name string
@@ -17,14 +17,14 @@ func TestMissingGrantHintAllProviders(t *testing.T) {
 		want string
 	}{
 		{"aws", `{"permission":"aws:assume","target":"deploy","source_ip":"8.8.8.8"}`,
-			`; run: gw add 'aws:assume=deploy' --source-ip '8.8.8.8'`},
-		{"raw", `{"permission":"token:raw","target":"deploy-key"}`, `; run: gw add 'token:raw=deploy-key'`},
+			`; run: bx add 'aws:assume=deploy' --source-ip '8.8.8.8'`},
+		{"raw", `{"permission":"token:raw","target":"deploy-key"}`, `; run: bx add 'token:raw=deploy-key'`},
 		{"token", `{"permission":"token:use","target":"api@https://api.example.com"}`,
-			`; run: gw add 'token:use=api@https://api.example.com'`},
-		{"ssh", `{"permission":"ssh:box:root:exec","target":"box"}`, `; run: gw add 'ssh:box:root:exec=box'`},
-		{"sign", `{"permission":"sign:commit","target":""}`, `; run: gw add 'sign:commit'`},
+			`; run: bx add 'token:use=api@https://api.example.com'`},
+		{"ssh", `{"permission":"ssh:box:root:exec","target":"box"}`, `; run: bx add 'ssh:box:root:exec=box'`},
+		{"sign", `{"permission":"sign:commit","target":""}`, `; run: bx add 'sign:commit'`},
 		{"github", `{"permission":"github:issues:write","target":"Acme/widgets"}`,
-			`; run: gw add 'github:issues:write=Acme/widgets'`},
+			`; run: bx add 'github:issues:write=Acme/widgets'`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -39,7 +39,7 @@ func TestMissingGrantHintAllProviders(t *testing.T) {
 }
 
 // A source IP on a non-AWS pair, or one that is not a canonical public
-// address, is not something gw add accepts, so it is not printed.
+// address, is not something bx add accepts, so it is not printed.
 func TestMissingGrantHintRejectsBadSourceIP(t *testing.T) {
 	for _, need := range []string{
 		`{"permission":"token:raw","target":"deploy-key","source_ip":"8.8.8.8"}`,
@@ -47,7 +47,7 @@ func TestMissingGrantHintRejectsBadSourceIP(t *testing.T) {
 	} {
 		err := parseRemoteAPIError(&http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header)},
 			[]byte(`{"error":{"code":"grant_missing","message":"x","need":[`+need+`]}}`))
-		if got := FormatClientError(err); strings.Contains(got, "gw add") {
+		if got := FormatClientError(err); strings.Contains(got, "bx add") {
 			t.Fatalf("FormatClientError(%s) = %q, want no hint", need, got)
 		}
 	}
@@ -60,12 +60,12 @@ func TestAWSSelectionMissingGrantHint(t *testing.T) {
 	if !errors.Is(err, ErrAWSGrant) {
 		t.Fatalf("err = %v, want ErrAWSGrant", err)
 	}
-	want := `no matching AWS grant; run: gw add 'aws:assume=deploy' --source-ip '8.8.8.8'`
+	want := `no matching AWS grant; run: bx add 'aws:assume=deploy' --source-ip '8.8.8.8'`
 	if got := FormatClientError(err); got != want {
 		t.Fatalf("FormatClientError = %q, want %q", got, want)
 	}
 	_, err = matchAWSSelection(AWSSelection{}, nil, []AWSTemplateCapability{{Name: "deploy"}, {Name: "prod", Refused: true}}, nil, time.Now())
-	if want := "no matching AWS grant; add aws:assume for one of the templates deploy (gw caps --full shows their terms)"; FormatClientError(err) != want {
+	if want := "no matching AWS grant; add aws:assume for one of the templates deploy (bx caps --full shows their terms)"; FormatClientError(err) != want {
 		t.Fatalf("no target: %q, want %q", FormatClientError(err), want)
 	}
 }
@@ -74,7 +74,7 @@ func TestAWSSelectionMissingGrantHint(t *testing.T) {
 // display layer must not escape the hint's own backslashes again.
 func TestMissingGrantErrorKeepsQuoting(t *testing.T) {
 	err := newMissingGrantError(ErrRawGrant, ` for "A'B"`, []GrantNeed{{Permission: "github:contents:write", Target: "o/r@it's"}})
-	want := `raw grant is missing or exhausted for "A'B"; run: gw add 'github:contents:write=o/r@it'\''s'`
+	want := `raw grant is missing or exhausted for "A'B"; run: bx add 'github:contents:write=o/r@it'\''s'`
 	if got := FormatClientError(err); got != want {
 		t.Fatalf("FormatClientError = %q, want %q", got, want)
 	}
@@ -89,8 +89,8 @@ func TestPermissionDeniedPrintsGatewayMessage(t *testing.T) {
 	parse := func(body string) error {
 		return parseRemoteAPIError(&http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header)}, []byte(body))
 	}
-	err := parse(`{"error":{"code":"permission_denied","message":"#7 is a pull request, not an issue. Use gw gh pr comment 7.\u001b[31m"}}`)
-	want := `Bastion error (403 permission_denied): request denied by Bastion policy: #7 is a pull request, not an issue. Use gw gh pr comment 7.`
+	err := parse(`{"error":{"code":"permission_denied","message":"#7 is a pull request, not an issue. Use bx gh pr comment 7.\u001b[31m"}}`)
+	want := `Bastion error (403 permission_denied): request denied by Bastion policy: #7 is a pull request, not an issue. Use bx gh pr comment 7.`
 	if got := FormatClientError(err); !strings.HasPrefix(got, want) || strings.ContainsRune(got, 0x1b) || strings.ContainsRune(err.Error(), 0x1b) {
 		t.Fatalf("FormatClientError = %q, want prefix %q and no raw escape", got, want)
 	}
@@ -101,20 +101,20 @@ func TestPermissionDeniedPrintsGatewayMessage(t *testing.T) {
 }
 
 // A resource-restricted AWS target standing access covers is named as
-// standing access, with no gw add command, both for a selected template
+// standing access, with no bx add command, both for a selected template
 // policy refuses and with no template selected.
 func TestAWSSelectionStandingAlternative(t *testing.T) {
 	templates := []AWSTemplateCapability{{Name: "deploy", Refused: true, AllowedTargets: []string{"deploy@arn:aws:s3:::bucket"}}}
 	standing := []RuleSummary{{Permission: "aws:assume", Target: "deploy@arn:aws:s3:::bucket"}}
 	_, err := matchAWSSelection(AWSSelection{Target: "deploy"}, nil, templates, standing, time.Now())
 	want := "no matching AWS grant; Bastion policy does not allow aws:assume=deploy: ask the human, " +
-		"or use aws:assume=deploy@arn:aws:s3:::bucket instead (standing access: no gw add needed)"
+		"or use aws:assume=deploy@arn:aws:s3:::bucket instead (standing access: no bx add needed)"
 	if got := FormatClientError(err); got != want {
 		t.Fatalf("FormatClientError = %q, want %q", got, want)
 	}
 	_, err = matchAWSSelection(AWSSelection{}, nil, templates, standing, time.Now())
 	want = "no matching AWS grant; Bastion policy allows aws:assume only with a resource restriction: " +
-		"aws:assume=deploy@arn:aws:s3:::bucket (standing access: no gw add needed)"
+		"aws:assume=deploy@arn:aws:s3:::bucket (standing access: no bx add needed)"
 	if got := FormatClientError(err); got != want {
 		t.Fatalf("FormatClientError = %q, want %q", got, want)
 	}
@@ -141,7 +141,7 @@ func TestCapabilityAlternativeHintRendered(t *testing.T) {
 			MaxRedemptions: 2,
 		},
 	}
-	want := `run: gw add 'work=acme/app' --source-ip '93.184.216.34' --max-redemptions 2`
+	want := `run: bx add 'work=acme/app' --source-ip '93.184.216.34' --max-redemptions 2`
 	if got := issue.AlternativeHint(); got != want {
 		t.Fatalf("AlternativeHint() = %q, want %q", got, want)
 	}
@@ -152,7 +152,7 @@ func TestCapabilityAlternativeHintRendered(t *testing.T) {
 			Standing:   true,
 		},
 	}
-	if got := noTarget.AlternativeHint(); got != "deploy (standing access: no gw add needed)" {
+	if got := noTarget.AlternativeHint(); got != "deploy (standing access: no bx add needed)" {
 		t.Fatalf("standing no-target AlternativeHint() = %q", got)
 	}
 	bad := PairIssue{

@@ -44,7 +44,7 @@ type SSHInvocation struct {
 
 // ErrSSHSubsystemRefused is returned for -s (a subsystem such as sftp, which
 // scp and sftp use) on a Bastion destination: Bastion runs commands only.
-var ErrSSHSubsystemRefused = errors.New("subsystems such as sftp (used by scp and sftp) are not supported through Bastion; copy files with rsync -e 'gw ssh' or tar over gw ssh")
+var ErrSSHSubsystemRefused = errors.New("subsystems such as sftp (used by scp and sftp) are not supported through Bastion; copy files with rsync -e 'bx ssh' or tar over bx ssh")
 
 type sshParsedOption struct {
 	flag      byte

@@ -15,13 +15,13 @@ import (
 )
 
 const (
-	EnvHCloudProject = "GW_HCLOUD_PROJECT"
+	EnvHCloudProject = "BX_HCLOUD_PROJECT"
 )
 
 var (
 	ErrHCloudUsage   = errors.New("invalid Hetzner selection")
 	ErrHCloudGrant   = errors.New("no matching Hetzner grant")
-	ErrHCloudOffline = errors.New("could not load Hetzner settings from Bastion; enroll with \"gw init\" and set GW_CA_FILE")
+	ErrHCloudOffline = errors.New("could not load Hetzner settings from Bastion; enroll with \"bx init\" and set BX_CA_FILE")
 )
 
 // HCloudLocalCommand recognizes exact top-level local hcloud invocations that
@@ -82,7 +82,7 @@ func hcloudGrantMissing(project string, projects []HetznerProjectCapability) err
 		case len(allowed) == 0:
 			return safeSentinel(ErrHCloudGrant, "; Bastion policy does not allow a Hetzner grant: ask the human")
 		case len(allowed) > 1:
-			return safeSentinel(ErrHCloudGrant, "; set GW_HCLOUD_PROJECT to one of the projects "+
+			return safeSentinel(ErrHCloudGrant, "; set BX_HCLOUD_PROJECT to one of the projects "+
 				EscapeDisplayName(strings.Join(allowed, ", "))+" to see the grant to add")
 		}
 		project = allowed[0]
@@ -170,7 +170,7 @@ func matchHCloudProject(project string, grants []RequestPairResult, projects []H
 				projects = append(projects, name)
 			}
 			slices.Sort(projects)
-			return "", safeSentinel(ErrHCloudUsage, fmt.Sprintf(": set GW_HCLOUD_PROJECT (%s)", strings.Join(projects, ", ")))
+			return "", safeSentinel(ErrHCloudUsage, fmt.Sprintf(": set BX_HCLOUD_PROJECT (%s)", strings.Join(projects, ", ")))
 		}
 	}
 	if _, ok := matches[project]; !ok {

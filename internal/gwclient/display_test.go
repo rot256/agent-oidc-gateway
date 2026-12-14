@@ -151,7 +151,7 @@ func TestFormatClientErrorPreservesConfigAndEnvGuidance(t *testing.T) {
 		{
 			name:    "bootstrap_token_unset",
 			err:     func() error { _, err := LoadBootstrapToken(emptyEnv); return err },
-			wantSub: "set GW_CLIENT_TOKEN or GW_CLIENT_TOKEN_FILE to enroll",
+			wantSub: "set BX_CLIENT_TOKEN or BX_CLIENT_TOKEN_FILE to enroll",
 		},
 		{
 			name: "bootstrap_token_both_set",
@@ -162,7 +162,7 @@ func TestFormatClientErrorPreservesConfigAndEnvGuidance(t *testing.T) {
 				}))
 				return err
 			},
-			wantSub: "set only one of GW_CLIENT_TOKEN or GW_CLIENT_TOKEN_FILE, not both",
+			wantSub: "set only one of BX_CLIENT_TOKEN or BX_CLIENT_TOKEN_FILE, not both",
 		},
 		{
 			name: "bootstrap_token_invalid",
@@ -179,7 +179,7 @@ func TestFormatClientErrorPreservesConfigAndEnvGuidance(t *testing.T) {
 				_, err := LoadBootstrapToken(envMap(map[string]string{EnvClientTokenFile: missingFile}))
 				return err
 			},
-			wantSub:   "could not open GW_CLIENT_TOKEN_FILE",
+			wantSub:   "could not open BX_CLIENT_TOKEN_FILE",
 			forbidSub: "does-not-exist-canary",
 		},
 		{
@@ -191,13 +191,13 @@ func TestFormatClientErrorPreservesConfigAndEnvGuidance(t *testing.T) {
 				}))
 				return err
 			},
-			wantSub:   "invalid or unreadable GW_SERVER_CERT",
+			wantSub:   "invalid or unreadable BX_SERVER_CERT",
 			forbidSub: "does-not-exist-canary",
 		},
 		{
 			name:    "ceiling_dirs_relative",
 			err:     func() error { _, err := ParseCeilingDirs("relative/path"); return err },
-			wantSub: "GW_CEILING_DIRECTORIES entries must be clean absolute paths",
+			wantSub: "BX_CEILING_DIRECTORIES entries must be clean absolute paths",
 		},
 		{
 			name: "gw_dir_relative",
@@ -205,7 +205,7 @@ func TestFormatClientErrorPreservesConfigAndEnvGuidance(t *testing.T) {
 				_, err := DiscoverExisting(context.Background(), t.TempDir(), envMap(map[string]string{EnvDir: "relative/gw"}))
 				return err
 			},
-			wantSub:   "GW_DIR must be a clean absolute path",
+			wantSub:   "BX_DIR must be a clean absolute path",
 			forbidSub: "relative/gw",
 		},
 		{
@@ -214,7 +214,7 @@ func TestFormatClientErrorPreservesConfigAndEnvGuidance(t *testing.T) {
 				_, err := gatewaySSHHostSelector(envMap(map[string]string{EnvSSHHost: "bad host name"}))
 				return err
 			},
-			wantSub:   "GW_SSH_HOST is invalid",
+			wantSub:   "BX_SSH_HOST is invalid",
 			forbidSub: "bad host name",
 		},
 		{
@@ -225,7 +225,7 @@ func TestFormatClientErrorPreservesConfigAndEnvGuidance(t *testing.T) {
 				}, "", 0, emptyEnv)
 				return err
 			},
-			wantSub: "no SSH known_hosts file configured; set GW_KNOWN_HOSTS_FILE",
+			wantSub: "no SSH known_hosts file configured; set BX_KNOWN_HOSTS_FILE",
 		},
 		{
 			name: "ssh_host_mismatch",
@@ -235,7 +235,7 @@ func TestFormatClientErrorPreservesConfigAndEnvGuidance(t *testing.T) {
 				}, "other.example", 0, emptyEnv)
 				return err
 			},
-			wantSub: "GW_SSH_HOST",
+			wantSub: "BX_SSH_HOST",
 		},
 	}
 

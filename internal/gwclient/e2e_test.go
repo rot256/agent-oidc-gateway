@@ -406,9 +406,9 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 	if err := os.Mkdir(workDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 
-	// 1. gw init: Bastion chooses the name.
+	// 1. bx init: Bastion chooses the name.
 	initRes, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Getenv: gw.env(gwDir),
@@ -432,7 +432,7 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 		t.Fatalf("key.pem mode = %04o, want 0600", keyInfo.Mode().Perm())
 	}
 
-	// 2. Changed GW_ORIGIN is refused when opening a Bastion session.
+	// 2. Changed BX_ORIGIN is refused when opening a Bastion session.
 	_, err = OpenGatewaySession(context.Background(), SessionOptions{
 		Cwd:  workDir,
 		Mode: CallModeControl,
@@ -574,11 +574,11 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 	if gw.capsHits.Load() != capsBefore {
 		t.Fatalf("OpenGatewaySession(CallModeControl) made %d extra /capabilities calls, want 0", gw.capsHits.Load()-capsBefore)
 	}
-	if !strings.Contains(warnBuf.String(), "warning: enrollment expires in") || !strings.Contains(warnBuf.String(), `run "gw init" after it expires`) {
+	if !strings.Contains(warnBuf.String(), "warning: enrollment expires in") || !strings.Contains(warnBuf.String(), `run "bx init" after it expires`) {
 		t.Fatalf("expected <=3d enrollment warning directing re-enroll after expiry, got %q", warnBuf.String())
 	}
 
-	// A control verb that calls GetCapabilities (e.g. gw caps) near enrollment
+	// A control verb that calls GetCapabilities (e.g. bx caps) near enrollment
 	// expiry fetches /gw/v1/capabilities exactly once and emits the warning once.
 	gw.Advance(10 * time.Minute)
 	capsBefore = gw.capsHits.Load()
@@ -603,7 +603,7 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 	}
 	_ = sCaps.Close()
 	if got := gw.capsHits.Load() - capsBefore; got != 1 {
-		t.Fatalf("gw caps flow made %d /capabilities calls, want 1", got)
+		t.Fatalf("bx caps flow made %d /capabilities calls, want 1", got)
 	}
 	if got := strings.Count(warnBuf.String(), "warning: enrollment expires in"); got != 1 {
 		t.Fatalf("expected 1 enrollment expiry warning from GetCapabilities, got %d (%q)", got, warnBuf.String())
@@ -632,7 +632,7 @@ func TestE2EAdvisoryRenewalFailureSilencedForWrapperWarnedForControl(t *testing.
 	gw := startTestGateway(t, baseNow)
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Getenv: gw.env(gwDir),
@@ -684,7 +684,7 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 	gw := startTestGateway(t, baseNow)
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 
 	first, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
@@ -709,7 +709,7 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Active same-origin identity: gw init keeps it.
+	// 1. Active same-origin identity: bx init keeps it.
 	if res, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Getenv: gw.env(gwDir),
@@ -842,7 +842,7 @@ func TestE2ENonRotationHandshakeFailureDoesNotReenroll(t *testing.T) {
 	gw := startTestGateway(t, baseNow)
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 
 	first, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
@@ -917,7 +917,7 @@ func TestE2ENonRotationHandshakeFailureDoesNotReenroll(t *testing.T) {
 
 func TestE2EEnrollmentPrunesGenerations(t *testing.T) {
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	gensDir := filepath.Join(gwDir, gensDirName)
 	hookErr := make(chan error, 1)
 	gw := startTestGatewayWithEnrollHook(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC), func(count int64) {
@@ -1033,7 +1033,7 @@ func TestE2EEnrollmentPrunesGenerations(t *testing.T) {
 		t.Fatal(err)
 	}
 	retiredDir := filepath.Join(gensDir, second.Generation)
-	if got := warnings.String(); !strings.HasPrefix(got, "gw: warning: could not remove old workspace identities") || strings.Count(got, "\n") != 1 {
+	if got := warnings.String(); !strings.HasPrefix(got, "bx: warning: could not remove old workspace identities") || strings.Count(got, "\n") != 1 {
 		t.Fatalf("want one cleanup warning, got %q", got)
 	}
 	loadedThird, err := ws.LoadGeneration(third.Generation)
@@ -1084,7 +1084,7 @@ func TestE2EConcurrentInitAndRenewal(t *testing.T) {
 	gw := startTestGateway(t, baseNow)
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 
 	// Two concurrent Init calls serialize under workspace lock: exactly one
 	// enrolls and the other sees the active enrollment and keeps it.
@@ -1150,7 +1150,7 @@ func TestE2ECopiedWorkspaceRejected(t *testing.T) {
 	gw := startTestGateway(t, baseNow)
 
 	base := t.TempDir()
-	origDir := filepath.Join(base, "orig", ".gw")
+	origDir := filepath.Join(base, "orig", ".bx")
 	if err := os.MkdirAll(filepath.Dir(origDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1163,7 +1163,7 @@ func TestE2ECopiedWorkspaceRejected(t *testing.T) {
 	}
 
 	// Copy .gw to another directory preserving 0700/0600 permissions.
-	copyDir := filepath.Join(base, "copied", ".gw")
+	copyDir := filepath.Join(base, "copied", ".bx")
 	if err := copyTreePrivate(origDir, copyDir); err != nil {
 		t.Fatalf("copyTreePrivate: %v", err)
 	}
@@ -1185,7 +1185,7 @@ func TestE2ELoweredMaxAgeAndDifferentOriginReplacement(t *testing.T) {
 	gwB := startTestGateway(t, baseNow)
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 
 	first, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
@@ -1221,7 +1221,7 @@ func TestE2ELoweredMaxAgeAndDifferentOriginReplacement(t *testing.T) {
 	}
 	_ = sess.Close()
 
-	// gw init against a different origin (gwB) refuses without --replace,
+	// bx init against a different origin (gwB) refuses without --replace,
 	// leaving gen A in place and never contacting gwB's bootstrap endpoints.
 	gwB.Advance(25 * time.Hour)
 	_, err = Init(context.Background(), InitOptions{
@@ -1233,8 +1233,8 @@ func TestE2ELoweredMaxAgeAndDifferentOriginReplacement(t *testing.T) {
 	if !errors.As(err, &replaceErr) || replaceErr.Reason != ReplaceOtherOrigin || replaceErr.Name != first.Name {
 		t.Fatalf("Init on different origin without --replace = %v, want ReplaceRequiredError(other origin)", err)
 	}
-	if !strings.Contains(FormatClientError(err), "gw init --replace") {
-		t.Fatalf("refusal does not name gw init --replace: %q", FormatClientError(err))
+	if !strings.Contains(FormatClientError(err), "bx init --replace") {
+		t.Fatalf("refusal does not name bx init --replace: %q", FormatClientError(err))
 	}
 	if gwB.enrollHits.Load() != 0 || gwB.checkHits.Load() != 0 {
 		t.Fatal("refused Init contacted the other Bastion")
@@ -1277,7 +1277,7 @@ func TestE2ERaisedMaxAgeRestoresRenewalWithoutStaleDeadline(t *testing.T) {
 	gw := startTestGateway(t, baseNow)
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 
 	first, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
@@ -1336,7 +1336,7 @@ func TestE2ERaisedMaxAgeRestoresRenewalWithoutStaleDeadline(t *testing.T) {
 	}
 	_ = s2.Close()
 
-	// gw init MUST probe Bastion and REFUSE replacing this live identity.
+	// bx init MUST probe Bastion and REFUSE replacing this live identity.
 	if res, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Getenv: gw.env(gwDir),
@@ -1376,7 +1376,7 @@ func TestE2EHTTP503CertificateExpiredDoesNotAuthorizeReplacement(t *testing.T) {
 	})
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	first, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Getenv: gw.env(gwDir),
@@ -1427,7 +1427,7 @@ func TestE2EHTTP403IdentityInactivePreservesGeneration(t *testing.T) {
 	})
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	first, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Getenv: gw.env(gwDir),
@@ -1468,7 +1468,7 @@ func TestE2EHTTP403IdentityInactivePreservesGeneration(t *testing.T) {
 }
 
 func TestWorkspaceLockContextCancellation(t *testing.T) {
-	ws := createValidTestWorkspace(t, filepath.Join(t.TempDir(), ".gw"))
+	ws := createValidTestWorkspace(t, filepath.Join(t.TempDir(), ".bx"))
 	defer ws.Close()
 
 	held, err := ws.LockExclusive()
@@ -1500,7 +1500,7 @@ func TestWorkspaceLockContextCancellation(t *testing.T) {
 	}
 }
 
-// envAt is Bastion environment for a working directory without GW_DIR,
+// envAt is Bastion environment for a working directory without BX_DIR,
 // so gw discovers .gw from cwd upward. tokenOK selects whether a bootstrap
 // token is set.
 func (g *testGateway) envAt(tokenOK bool) GetenvFunc {
@@ -1516,20 +1516,20 @@ func TestE2EInitParentDirectoryEnrollmentNeedsReplace(t *testing.T) {
 	if err := os.MkdirAll(nested, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	parentState := filepath.Join(projectRoot, ".gw")
+	parentState := filepath.Join(projectRoot, ".bx")
 	first, err := Init(context.Background(), InitOptions{Cwd: projectRoot, Getenv: gw.envAt(true), Now: gw.Now})
 	if err != nil {
 		t.Fatalf("Init in project root: %v", err)
 	}
 
-	// Accepted: gw init in a subdirectory reports the parent's identity and
+	// Accepted: bx init in a subdirectory reports the parent's identity and
 	// changes nothing.
 	kept, err := Init(context.Background(), InitOptions{Cwd: nested, Getenv: gw.envAt(true), Now: gw.Now})
 	if err != nil || kept.Outcome != InitKept || kept.Name != first.Name || kept.WorkspacePath != parentState {
 		t.Fatalf("Init in subdirectory = %+v, %v; want the parent identity kept", kept, err)
 	}
 
-	// Rejected (the leaf expired): neither gw init nor automatic enrollment
+	// Rejected (the leaf expired): neither bx init nor automatic enrollment
 	// in the subdirectory replaces the parent's enrollment.
 	gw.Advance(8 * 24 * time.Hour)
 	enrolls := gw.enrollHits.Load()
@@ -1539,8 +1539,8 @@ func TestE2EInitParentDirectoryEnrollmentNeedsReplace(t *testing.T) {
 		!errors.Is(replaceErr.Rejection, ErrCertificateExpired) {
 		t.Fatalf("Init over a rejected parent enrollment = %v, want ReplaceRequiredError(inherited)", err)
 	}
-	if msg := FormatClientError(err); !strings.Contains(msg, "gw init --replace") || !strings.Contains(msg, parentState) {
-		t.Fatalf("refusal = %q, want the parent path and gw init --replace", msg)
+	if msg := FormatClientError(err); !strings.Contains(msg, "bx init --replace") || !strings.Contains(msg, parentState) {
+		t.Fatalf("refusal = %q, want the parent path and bx init --replace", msg)
 	}
 	var notices bytes.Buffer
 	if _, err := OpenGatewaySession(context.Background(), SessionOptions{
@@ -1554,7 +1554,7 @@ func TestE2EInitParentDirectoryEnrollmentNeedsReplace(t *testing.T) {
 	if id, err := currentGenerationID(t, projectRoot, gw.envAt(false)); err != nil || id != first.Generation {
 		t.Fatalf("refusal changed the parent's generation: %q, %v", id, err)
 	}
-	if _, err := os.Lstat(filepath.Join(nested, ".gw")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(nested, ".bx")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("refusal created state in the subdirectory: %v", err)
 	}
 
@@ -1565,15 +1565,15 @@ func TestE2EInitParentDirectoryEnrollmentNeedsReplace(t *testing.T) {
 	if err := os.MkdirAll(emptyNested, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(emptyRoot, ".gw"), 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(emptyRoot, ".bx"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	inChild, err := Init(context.Background(), InitOptions{Cwd: emptyNested, Getenv: gw.envAt(true), Now: gw.Now})
-	if err != nil || inChild.Outcome != InitEnrolled || inChild.WorkspacePath != filepath.Join(emptyNested, ".gw") {
+	if err != nil || inChild.Outcome != InitEnrolled || inChild.WorkspacePath != filepath.Join(emptyNested, ".bx") {
 		t.Fatalf("Init under an empty parent .gw = %+v, %v; want a new .gw in the working directory", inChild, err)
 	}
-	if entries, rerr := os.ReadDir(filepath.Join(emptyRoot, ".gw")); rerr != nil || len(entries) != 0 {
-		t.Fatalf("Init modified the empty parent .gw: entries=%v err=%v", entries, rerr)
+	if entries, rerr := os.ReadDir(filepath.Join(emptyRoot, ".bx")); rerr != nil || len(entries) != 0 {
+		t.Fatalf("Init modified the empty parent .bx: entries=%v err=%v", entries, rerr)
 	}
 
 	// --replace replaces it in place.
@@ -1592,7 +1592,7 @@ func TestE2EInitParentDirectoryEnrollmentNeedsReplace(t *testing.T) {
 		!errors.Is(again.ReplacedBecause, ErrCertificateExpired) {
 		t.Fatalf("Init over a rejected enrollment in cwd = %+v, %v; want it replaced", again, err)
 	}
-	if want := "gw: Bastion no longer accepts " + replaced.Name + " (its certificate expired); enrolled as " + again.Name; EnrollmentNotice(again) != want {
+	if want := "bx: Bastion no longer accepts " + replaced.Name + " (its certificate expired); enrolled as " + again.Name; EnrollmentNotice(again) != want {
 		t.Fatalf("notice = %q, want %q", EnrollmentNotice(again), want)
 	}
 }
@@ -1608,19 +1608,19 @@ func TestE2EAutoEnrollOnFirstUse(t *testing.T) {
 	}
 	gwDir := filepath.Join(t.TempDir(), "state")
 	if _, err := OpenGatewaySession(context.Background(), SessionOptions{Cwd: bare, Getenv: gw.envNoToken(gwDir), Now: gw.Now}); !errors.Is(err, ErrWorkspaceNotFound) {
-		t.Fatalf("session with an empty GW_DIR and no token = %v, want ErrWorkspaceNotFound", err)
+		t.Fatalf("session with an empty BX_DIR and no token = %v, want ErrWorkspaceNotFound", err)
 	}
 	if _, err := os.Lstat(gwDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("session without a token created GW_DIR: %v", err)
+		t.Fatalf("session without a token created BX_DIR: %v", err)
 	}
-	if _, err := os.Lstat(filepath.Join(bare, ".gw")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("session without a token created .gw: %v", err)
+	if _, err := os.Lstat(filepath.Join(bare, ".bx")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("session without a token created .bx: %v", err)
 	}
 	if gw.enrollHits.Load() != 0 {
 		t.Fatal("session without a token enrolled")
 	}
 
-	// With a token: the first command enrolls into GW_DIR, says so once, and
+	// With a token: the first command enrolls into BX_DIR, says so once, and
 	// carries on with the new identity.
 	var notices bytes.Buffer
 	sess, err := OpenGatewaySession(context.Background(), SessionOptions{Cwd: bare, Getenv: gw.env(gwDir), Now: gw.Now, Notices: &notices})
@@ -1632,11 +1632,11 @@ func TestE2EAutoEnrollOnFirstUse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetCapabilities after automatic enrollment: %v", err)
 	}
-	if want := "gw: enrolled with Bastion as " + caps.Name + "\n"; notices.String() != want {
+	if want := "bx: enrolled with Bastion as " + caps.Name + "\n"; notices.String() != want {
 		t.Fatalf("notices = %q, want %q", notices.String(), want)
 	}
 	if sess.Workspace.Path != gwDir {
-		t.Fatalf("automatic enrollment went to %s, want GW_DIR %s", sess.Workspace.Path, gwDir)
+		t.Fatalf("automatic enrollment went to %s, want BX_DIR %s", sess.Workspace.Path, gwDir)
 	}
 	notices.Reset()
 	sess, err = OpenGatewaySession(context.Background(), SessionOptions{Cwd: bare, Getenv: gw.env(gwDir), Now: gw.Now, Notices: &notices})
@@ -1648,13 +1648,13 @@ func TestE2EAutoEnrollOnFirstUse(t *testing.T) {
 	}
 	_ = sess.Close()
 
-	// Without GW_DIR the state goes to .gw in the working directory.
+	// Without BX_DIR the state goes to .gw in the working directory.
 	gw.Advance(time.Second)
 	sess, err = OpenGatewaySession(context.Background(), SessionOptions{Cwd: bare, Getenv: gw.envAt(true), Now: gw.Now, Notices: &notices})
 	if err != nil {
-		t.Fatalf("session without GW_DIR: %v", err)
+		t.Fatalf("session without BX_DIR: %v", err)
 	}
-	if want := filepath.Join(bare, ".gw"); sess.Workspace.Path != want {
+	if want := filepath.Join(bare, ".bx"); sess.Workspace.Path != want {
 		t.Fatalf("automatic enrollment went to %s, want %s", sess.Workspace.Path, want)
 	}
 	_ = sess.Close()
@@ -1672,7 +1672,7 @@ func TestE2EAutoEnrollOnFirstUse(t *testing.T) {
 	}
 	newName := sess.Generation.Record.Name
 	_ = sess.Close()
-	if want := "gw: Bastion no longer accepts " + caps.Name + " (its certificate expired); enrolled as " + newName + "\n"; newName == caps.Name || notices.String() != want {
+	if want := "bx: Bastion no longer accepts " + caps.Name + " (its certificate expired); enrolled as " + newName + "\n"; newName == caps.Name || notices.String() != want {
 		t.Fatalf("notices = %q, want %q", notices.String(), want)
 	}
 }
@@ -1682,7 +1682,7 @@ func TestE2EDuplicateInitNearLeafExpiryUsesReadOnlyCapabilitiesProbe(t *testing.
 	gw := startTestGateway(t, baseNow)
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 
 	first, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
@@ -1696,7 +1696,7 @@ func TestE2EDuplicateInitNearLeafExpiryUsesReadOnlyCapabilitiesProbe(t *testing.
 	// Advance to 10 minutes before the 7-day leaf expires.
 	gw.Advance(7*24*time.Hour - 10*time.Minute)
 
-	// Duplicate gw init probes read-only GET /gw/v1/capabilities (never
+	// Duplicate bx init probes read-only GET /gw/v1/capabilities (never
 	// POST /gw/v1/renew), so it does not charge the hourly renewal throttle.
 	kept, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
@@ -1766,7 +1766,7 @@ func TestE2ELockedGatewayMTLSAndRawRedemption(t *testing.T) {
 
 	// Enroll a workspace while unlocked.
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Getenv: gw.env(gwDir),

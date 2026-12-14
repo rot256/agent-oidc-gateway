@@ -113,19 +113,19 @@ func localCommitCauseDetail(err error) string {
 
 func localCommitRecovery(wsPath string, published bool, detail string, err error) string {
 	if published {
-		return "verify with \"gw status\""
+		return "verify with \"bx status\""
 	}
 	switch {
 	case strings.Contains(detail, "umask"):
-		return "fix umask (mode 0700/0600 required) and re-run \"gw init\""
+		return "fix umask (mode 0700/0600 required) and re-run \"bx init\""
 	case errors.Is(err, syscall.EEXIST), errors.Is(err, syscall.ENOTEMPTY):
-		return fmt.Sprintf("inspect %s and re-run \"gw init\" or set %s to a different directory", wsPath, EnvDir)
+		return fmt.Sprintf("inspect %s and re-run \"bx init\" or set %s to a different directory", wsPath, EnvDir)
 	case errors.Is(err, syscall.ENOSPC), errors.Is(err, syscall.EDQUOT):
-		return fmt.Sprintf("free disk space for %s and re-run \"gw init\"", wsPath)
+		return fmt.Sprintf("free disk space for %s and re-run \"bx init\"", wsPath)
 	case errors.Is(err, syscall.EROFS), errors.Is(err, syscall.EACCES), errors.Is(err, syscall.EPERM):
-		return fmt.Sprintf("fix filesystem permissions for %s and re-run \"gw init\" (or set %s to a different directory)", wsPath, EnvDir)
+		return fmt.Sprintf("fix filesystem permissions for %s and re-run \"bx init\" (or set %s to a different directory)", wsPath, EnvDir)
 	default:
-		return fmt.Sprintf("inspect %s and re-run \"gw init\" (or set %s to a different directory)", wsPath, EnvDir)
+		return fmt.Sprintf("inspect %s and re-run \"bx init\" (or set %s to a different directory)", wsPath, EnvDir)
 	}
 }
 
@@ -164,7 +164,7 @@ func postPublishDurabilityError(op, wsPath, genID, name string, cause error) err
 			Operation:     op,
 			WorkspacePath: wsPath,
 			Published:     true,
-			Recovery:      fmt.Sprintf("workspace generation %s (%s) is present on disk; verify with \"gw status\"", genID, SanitizeDisplayText(name)),
+			Recovery:      fmt.Sprintf("workspace generation %s (%s) is present on disk; verify with \"bx status\"", genID, SanitizeDisplayText(name)),
 			Err:           fmt.Errorf("%w: %w", ErrDurabilityUncertain, cause),
 		},
 	}
@@ -212,10 +212,10 @@ type ReplaceRequiredError struct {
 func (e *ReplaceRequiredError) Error() string {
 	switch e.Reason {
 	case ReplaceOtherOrigin:
-		return fmt.Sprintf("%s holds the enrollment %s for %s, not for %s (GW_ORIGIN); run \"gw init --replace\" to replace it, or set %s to a different directory to keep it",
-			e.WorkspacePath, e.Name, e.Origin, e.Configured, EnvDir)
+		return fmt.Sprintf("%s holds the enrollment %s for %s, not for %s (%s); run \"bx init --replace\" to replace it, or set %s to a different directory to keep it",
+			e.WorkspacePath, e.Name, e.Origin, e.Configured, EnvOrigin, EnvDir)
 	default:
-		return fmt.Sprintf("Bastion no longer accepts %s (%s), and its enrollment is in the parent directory %s; run \"gw init --replace\" to replace it there, or set %s to a different directory",
+		return fmt.Sprintf("Bastion no longer accepts %s (%s), and its enrollment is in the parent directory %s; run \"bx init --replace\" to replace it there, or set %s to a different directory",
 			e.Name, rejectionText(e.Rejection), e.WorkspacePath, EnvDir)
 	}
 }
@@ -273,8 +273,9 @@ type InitOptions struct {
 	Replace          bool
 	Getenv           GetenvFunc
 	Now              func() time.Time
-	Warnings         io.Writer    // optional destination for cleanup warnings
-	LeftoverReported *atomic.Bool // optional per-invocation guard so leftovers are scanned at most once
+	Warnings         io.Writer     // optional destination for cleanup warnings
+	LeftoverReported *atomic.Bool  // optional per-invocation guard so leftovers are scanned at most once
+	LegacyWarner     *LegacyWarner // optional deduplicator for legacy alias warnings
 	// keepLocalUsable skips Bastion liveness probe when an existing
 	// same-origin leaf is already locally unexpired. Used only by pre-exec
 	// enrollment so processes losing a first-use lock race reuse the winner's
@@ -548,7 +549,7 @@ func initNewWorkspace(
 			Operation:     "revalidate workspace parent directory",
 			WorkspacePath: stateDir,
 			Published:     false,
-			Recovery:      fmt.Sprintf("re-run \"gw init\" at the new path (or set %s)", EnvDir),
+			Recovery:      fmt.Sprintf("re-run \"bx init\" at the new path (or set %s)", EnvDir),
 			Err:           err,
 		}
 	}
@@ -591,12 +592,12 @@ func initNewWorkspace(
 		}
 		if cleanErr != nil {
 			if opts.Warnings != nil {
-				fmt.Fprintf(opts.Warnings, "gw: warning: could not remove temporary enrollment directory %s (%s)\n",
+				fmt.Fprintf(opts.Warnings, "bx: warning: could not remove temporary enrollment directory %s (%s)\n",
 					SanitizeDisplayText(stagePath), FormatClientError(cleanErr))
 			}
 			retained = append(retained, stagePath)
 		} else if len(retained) > 0 && opts.Warnings != nil {
-			fmt.Fprintf(opts.Warnings, "gw: warning: could not remove temporary file %s (%s)\n",
+			fmt.Fprintf(opts.Warnings, "bx: warning: could not remove temporary file %s (%s)\n",
 				SanitizeDisplayText(retained[0]), FormatClientError(rf.cleanErr))
 		}
 		return strings.Join(retained, ", ")
@@ -644,7 +645,7 @@ func initNewWorkspace(
 				WorkspacePath: stateDir,
 				Published:     false,
 				RetainedPath:  stagePath,
-				Recovery:      fmt.Sprintf("inspect %s and %s before re-running \"gw init\"", stagePath, stateDir),
+				Recovery:      fmt.Sprintf("inspect %s and %s before re-running \"bx init\"", stagePath, stateDir),
 				Err:           pubErr,
 			}
 		}
@@ -688,7 +689,7 @@ func initNewWorkspace(
 				Operation:     "verify published workspace directory",
 				WorkspacePath: stateDir,
 				Published:     true,
-				Recovery:      fmt.Sprintf("workspace generation %s (%s) is present on disk; verify with \"gw status\"", loaded.ID, SanitizeDisplayText(loaded.Record.Name)),
+				Recovery:      fmt.Sprintf("workspace generation %s (%s) is present on disk; verify with \"bx status\"", loaded.ID, SanitizeDisplayText(loaded.Record.Name)),
 				Err:           pubErr,
 			},
 		}
@@ -737,7 +738,7 @@ func verifyWorkspaceAfterInit(
 			return err
 		}
 		return safeWrap(
-			fmt.Sprintf("workspace was published at %s (generation %s), but verification failed (%s); verify with gw status",
+			fmt.Sprintf("workspace was published at %s (generation %s), but verification failed (%s); verify with bx status",
 				expectedPath, expectedGenID, FormatClientError(err)),
 			err,
 		)
@@ -847,6 +848,7 @@ func initExistingWorkspace(
 		return InitResult{}, fmt.Errorf("stat workspace directory %s: %w", ws.Path, err)
 	}
 	wsPath := ws.Path
+	warnLegacyWorkspaceOnce(ws, opts.LegacyWarner, opts.Warnings)
 
 	var currentExpect currentPointerExpectation
 	if existing != nil {
@@ -952,7 +954,7 @@ func initExistingWorkspace(
 	}
 
 	if err := verifyDirPathMatchesStat(wsPath, true, wsSt, existing != nil); err != nil {
-		recov := fmt.Sprintf("re-run \"gw init\" at the new path (or set %s)", EnvDir)
+		recov := fmt.Sprintf("re-run \"bx init\" at the new path (or set %s)", EnvDir)
 		if existing != nil {
 			recov = fmt.Sprintf("restore the original location or enroll into a fresh empty directory (or set %s)", EnvDir)
 		}
@@ -1008,7 +1010,7 @@ func initExistingWorkspace(
 	}
 
 	if err := ws.pruneGenerationsLocked(); err != nil && opts.Warnings != nil {
-		fmt.Fprintf(opts.Warnings, "gw: warning: could not remove old workspace identities (%s)\n", FormatClientError(err))
+		fmt.Fprintf(opts.Warnings, "bx: warning: could not remove old workspace identities (%s)\n", FormatClientError(err))
 	}
 
 	res := InitResult{
@@ -1102,7 +1104,7 @@ func resolveInitTarget(ctx context.Context, cwd string, getenv GetenvFunc) (*Wor
 		return nil, nil, nil, "", rejectPath("working directory %s is excluded by %s; set %s to enroll", startDir, EnvCeilingDirs, EnvDir)
 	}
 
-	cand, found, err := walkForStateDir(startDir, ceilings)
+	cand, legacy, found, err := walkForStateDir(startDir, ceilings)
 	if err != nil {
 		return nil, nil, nil, "", err
 	}
@@ -1114,7 +1116,9 @@ func resolveInitTarget(ctx context.Context, cwd string, getenv GetenvFunc) (*Wor
 		return inspectDirect(own)
 	}
 
-	// Candidate in a parent directory: inspect read-only without modifying it.
+	// Candidate in a parent directory (or legacy .gw in cwd): inspect read-only
+	// without modifying it. Empty directories are passed over so new enrollments
+	// create <cwd>/.bx without touching a legacy .gw.
 	ws, err := openInheritedWorkspace(cand)
 	if errors.Is(err, errNoInheritedWorkspace) {
 		return nil, nil, nil, own, nil
@@ -1122,6 +1126,8 @@ func resolveInitTarget(ctx context.Context, cwd string, getenv GetenvFunc) (*Wor
 	if err != nil {
 		return nil, nil, nil, "", err
 	}
+	ws.Inherited = filepath.Dir(cand) != startDir
+	ws.LegacyStateDir = legacy
 	lock, existing, err := lockAndLoadEnrollment(ctx, ws)
 	if err != nil {
 		_ = ws.Close()
@@ -1357,12 +1363,12 @@ func enrollBeforeExecOrWarn(ctx context.Context, opts SessionOptions, whenNone b
 		commitErr *LocalCommitError
 	)
 	if errors.As(err, &pubErr) || errors.As(err, &commitErr) || errors.Is(err, ErrDurabilityUncertain) {
-		fmt.Fprintf(notices, "gw: warning: %s\n", FormatClientError(err))
+		fmt.Fprintf(notices, "bx: warning: %s\n", FormatClientError(err))
 		// When the new identity was published and only directory sync failed,
 		// the published workspace is usable for wiring.
 		return attempted, !errors.Is(err, ErrDurabilityUncertain), nil
 	}
-	fmt.Fprintf(notices, "gw: warning: could not enroll with Bastion (%s)\n", FormatClientError(err))
+	fmt.Fprintf(notices, "bx: warning: could not enroll with Bastion (%s)\n", FormatClientError(err))
 	return attempted, true, nil
 }
 
@@ -1452,6 +1458,7 @@ func autoEnrollWithOptions(ctx context.Context, opts SessionOptions, cause error
 		Now:              opts.Now,
 		Warnings:         warnings,
 		LeftoverReported: opts.LeftoverReported,
+		LegacyWarner:     opts.LegacyWarner,
 		keepLocalUsable:  keepLocalUsable,
 	})
 	if err != nil {
@@ -1469,14 +1476,14 @@ func EnrollmentNotice(res InitResult) string {
 	name := SanitizeDisplayText(res.Name)
 	switch res.Outcome {
 	case InitEnrolled:
-		return fmt.Sprintf("gw: enrolled with Bastion as %s", name)
+		return fmt.Sprintf("bx: enrolled with Bastion as %s", name)
 	case InitReplaced:
 		prev := SanitizeDisplayText(res.PreviousName)
 		if errors.Is(res.ReplacedBecause, ErrOriginMismatch) {
-			return fmt.Sprintf("gw: replaced %s (enrolled with %s); enrolled with Bastion as %s",
+			return fmt.Sprintf("bx: replaced %s (enrolled with %s); enrolled with Bastion as %s",
 				prev, SanitizeDisplayText(res.PreviousOrigin), name)
 		}
-		return fmt.Sprintf("gw: Bastion no longer accepts %s (%s); enrolled as %s",
+		return fmt.Sprintf("bx: Bastion no longer accepts %s (%s); enrolled as %s",
 			prev, rejectionText(res.ReplacedBecause), name)
 	default:
 		return ""

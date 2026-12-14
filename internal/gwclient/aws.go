@@ -28,8 +28,8 @@ import (
 )
 
 const (
-	EnvAWSTarget   = "GW_AWS_TARGET"
-	EnvAWSSourceIP = "GW_AWS_SOURCE_IP"
+	EnvAWSTarget   = "BX_AWS_TARGET"
+	EnvAWSSourceIP = "BX_AWS_SOURCE_IP"
 )
 
 var (
@@ -37,13 +37,13 @@ var (
 	ErrAWSGrant = errors.New("no matching AWS grant")
 	// errAWSNoGrant is a missing AWS grant with no target selected, when
 	// the templates policy allows are unknown: there is no one pair to name.
-	errAWSNoGrant = safeSentinel(ErrAWSGrant, "; add aws:assume for a template gw caps --full lists")
+	errAWSNoGrant = safeSentinel(ErrAWSGrant, "; add aws:assume for a template bx caps --full lists")
 	// ErrAWSSourceIP reports that Bastion does not allow AWS credentials
 	// for the reported public source IP.
 	ErrAWSSourceIP = errors.New("this public source IP is blocked from obtaining AWS credentials; ask the Bastion owner")
 	// ErrAWSSourceIPLookup reports that the public source IP that standing
 	// AWS access needs could not be found.
-	ErrAWSSourceIPLookup = errors.New("could not find your public IP for AWS credentials; set GW_AWS_SOURCE_IP")
+	ErrAWSSourceIPLookup = errors.New("could not find your public IP for AWS credentials; set BX_AWS_SOURCE_IP")
 	// errAWSSourceIPRequired is Bastion asking for the public source IP
 	// that standing AWS access binds credentials to.
 	errAWSSourceIPRequired = errors.New("AWS source IP required")
@@ -88,7 +88,7 @@ func awsNoGrant(templates []AWSTemplateCapability, standing []RuleSummary) error
 	case len(allowed) == 0:
 		return safeSentinel(ErrAWSGrant, "; Bastion policy allows aws:assume only with a resource restriction: "+strings.Join(restricted, ", "))
 	}
-	msg := "; add aws:assume for one of the templates " + EscapeDisplayName(strings.Join(allowed, ", ")) + " (gw caps --full shows their terms)"
+	msg := "; add aws:assume for one of the templates " + EscapeDisplayName(strings.Join(allowed, ", ")) + " (bx caps --full shows their terms)"
 	if len(restricted) > 0 {
 		msg += ", or with a resource restriction: " + strings.Join(restricted, ", ")
 	}
@@ -193,7 +193,7 @@ func matchAWSSelection(requested AWSSelection, grants []RequestPairResult, templ
 			options = append(options, strings.TrimSpace(sel.Target+" "+sel.SourceIP))
 		}
 		slices.Sort(options)
-		return AWSSelection{}, safeSentinel(ErrAWSUsage, fmt.Sprintf(": set GW_AWS_TARGET and, if needed, GW_AWS_SOURCE_IP (%s)", strings.Join(options, ", ")))
+		return AWSSelection{}, safeSentinel(ErrAWSUsage, fmt.Sprintf(": set BX_AWS_TARGET and, if needed, BX_AWS_SOURCE_IP (%s)", strings.Join(options, ", ")))
 	}
 	return matches[0], nil
 }
@@ -426,7 +426,7 @@ func awsTargetConflict(remote *RemoteAPIError) error {
 		return safeError(fmt.Sprintf("%s Set %s to select a grant", message, EnvAWSTarget))
 	}
 	if remote.awsOmittedCandidates > 0 {
-		return safeError(fmt.Sprintf("%s Set %s to one of %s. Run gw caps --full to see all live grants (%d more choices)",
+		return safeError(fmt.Sprintf("%s Set %s to one of %s. Run bx caps --full to see all live grants (%d more choices)",
 			message, EnvAWSTarget, strings.Join(options, ", "), remote.awsOmittedCandidates))
 	}
 	return safeError(fmt.Sprintf("%s Set %s to one of %s", message, EnvAWSTarget, strings.Join(options, ", ")))

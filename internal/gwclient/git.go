@@ -17,28 +17,28 @@ import (
 )
 
 const (
-	// GitSSHInternalFlag is the internal flag used when gw invokes itself as
-	// the Git SSH transport command (`'<abs path to gw>' --gw-ssh`).
-	GitSSHInternalFlag = "--gw-ssh"
+	// GitSSHInternalFlag is the internal flag used when bx invokes itself as
+	// the Git SSH transport command (`'<abs path to bx>' --bx-ssh`).
+	GitSSHInternalFlag = "--bx-ssh"
 
 	// GitGatewayAliasHost is the RFC 2606 .invalid placeholder host used by
-	// Git URL rewrites so gateway-bound GitHub URLs enter gw --gw-ssh.
-	GitGatewayAliasHost = "gw.invalid"
+	// Git URL rewrites so gateway-bound GitHub URLs enter bx --bx-ssh.
+	GitGatewayAliasHost = "bx.invalid"
 	// GitGatewayAliasPrefix is the ssh:// URL base for GitHub URL rewrites.
 	GitGatewayAliasPrefix = "ssh://git@" + GitGatewayAliasHost + "/"
 
 	// Process-only internal env vars carrying the caller's displaced SSH
-	// settings, selected git path, and invocation cwd from gw git into its
-	// child helpers (gw --gw-ssh and gw -Y).
-	envGitRouted         = "GW_INTERNAL_GIT_ROUTED"
-	envGitCwd            = "GW_INTERNAL_GIT_CWD"
-	envGitBin            = "GW_INTERNAL_GIT_BIN"
-	envGitHasSSHCmd      = "GW_INTERNAL_HAS_GIT_SSH_COMMAND"
-	envGitOrigSSHCmd     = "GW_INTERNAL_ORIG_GIT_SSH_COMMAND"
-	envGitHasSSH         = "GW_INTERNAL_HAS_GIT_SSH"
-	envGitOrigSSH        = "GW_INTERNAL_ORIG_GIT_SSH"
-	envGitHasSSHVariant  = "GW_INTERNAL_HAS_GIT_SSH_VARIANT"
-	envGitOrigSSHVariant = "GW_INTERNAL_ORIG_GIT_SSH_VARIANT"
+	// settings, selected git path, and invocation cwd from bx git into its
+	// child helpers (bx --bx-ssh and bx -Y).
+	envGitRouted         = "BX_INTERNAL_GIT_ROUTED"
+	envGitCwd            = "BX_INTERNAL_GIT_CWD"
+	envGitBin            = "BX_INTERNAL_GIT_BIN"
+	envGitHasSSHCmd      = "BX_INTERNAL_HAS_GIT_SSH_COMMAND"
+	envGitOrigSSHCmd     = "BX_INTERNAL_ORIG_GIT_SSH_COMMAND"
+	envGitHasSSH         = "BX_INTERNAL_HAS_GIT_SSH"
+	envGitOrigSSH        = "BX_INTERNAL_ORIG_GIT_SSH"
+	envGitHasSSHVariant  = "BX_INTERNAL_HAS_GIT_SSH_VARIANT"
+	envGitOrigSSHVariant = "BX_INTERNAL_ORIG_GIT_SSH_VARIANT"
 
 	gitConfigTimeout = 10 * time.Second
 )
@@ -121,7 +121,7 @@ func resolveGitShimExecutable() (string, error) {
 		return "", err
 	}
 	if err := validateGitShimPath(exe); err != nil {
-		return "", fmt.Errorf("invalid gw path: %w", err)
+		return "", fmt.Errorf("invalid bx path: %w", err)
 	}
 	return exe, nil
 }
@@ -168,7 +168,7 @@ func (e *InvalidGitBinError) Error() string {
 	case GitBinReasonNotAbsolute:
 		return fmt.Sprintf("invalid %s: must be an absolute path", envGitBin)
 	case GitBinReasonResolvesToSelf:
-		return fmt.Sprintf("invalid %s: resolves to gw itself", envGitBin)
+		return fmt.Sprintf("invalid %s: resolves to bx itself", envGitBin)
 	default:
 		return ErrInvalidGitBin.Error()
 	}

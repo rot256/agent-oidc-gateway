@@ -15,14 +15,17 @@ import (
 )
 
 const (
-	// AWSCredentialProcessInternalFlag is the internal flag used when gw
+	// AWSCredentialProcessInternalFlag is the internal flag used when bx
 	// invokes itself as the AWS credential_process helper.
-	AWSCredentialProcessInternalFlag = "--gw-aws-credential-process"
-	awsHomeDir                       = "aws-home"
+	AWSCredentialProcessInternalFlag = "--bx-aws-credential-process"
+	// LegacyAWSCredentialProcessInternalFlag is accepted for cached aws-config
+	// files written before the bx rename.
+	LegacyAWSCredentialProcessInternalFlag = "--gw-aws-credential-process"
+	awsHomeDir                             = "aws-home"
 )
 
 var (
-	errAWSRewire            = errors.New("AWS wiring does not match this workspace; run \"gw aws\" or \"gw run\"")
+	errAWSRewire            = errors.New("AWS wiring does not match this workspace; run \"bx aws\" or \"bx run\"")
 	testAfterAWSSessionOpen atomic.Pointer[func()]
 	testAWSHelperTimeout    atomic.Int64
 )
@@ -76,7 +79,7 @@ func validateAWSConfigPath(label, p, remedy string) error {
 // last ensures the INI value starts with "'" and ends with a hex digit so
 // aws-sdk-go-v2's INI parser never strips outer matching quotes.
 func awsProcessLine(executable, workspaceDir, genID string) (string, error) {
-	if err := validateAWSConfigPath("installed gw path", executable, ""); err != nil {
+	if err := validateAWSConfigPath("installed bx path", executable, ""); err != nil {
 		return "", err
 	}
 	if err := validateAWSConfigPath("workspace path", workspaceDir, "; choose a different "+EnvDir); err != nil {
@@ -98,16 +101,16 @@ func installedExecutable() (string, error) {
 		path, err = filepath.EvalSymlinks(path)
 	}
 	if err != nil || !filepath.IsAbs(path) {
-		return "", fmt.Errorf("could not find the installed gw executable")
+		return "", fmt.Errorf("could not find the installed bx executable")
 	}
 	var st syscall.Stat_t
 	if err := syscall.Stat(path, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG ||
 		st.Mode&0o111 == 0 || st.Mode&0o022 != 0 || (!rootOwned(st.Uid) && st.Uid != uint32(os.Geteuid())) {
-		return "", fmt.Errorf("installed gw executable is not a trusted file")
+		return "", fmt.Errorf("installed bx executable is not a trusted file")
 	}
 	dirFD, _, err := openDirPathNoFollow(filepath.Dir(path))
 	if err != nil {
-		return "", fmt.Errorf("installed gw executable is not in a trusted directory")
+		return "", fmt.Errorf("installed bx executable is not in a trusted directory")
 	}
 	_ = syscall.Close(dirFD)
 	return path, nil
@@ -180,7 +183,7 @@ func ReadAWSCredentialProcess(ctx context.Context, workspaceDir, genID string, o
 			case "renew":
 				return fmt.Errorf("timed out renewing client certificate (%w); check Bastion connectivity and retry", context.DeadlineExceeded)
 			default:
-				return fmt.Errorf("timed out waiting for workspace lock (%w); wait for any concurrent gw command to finish and retry", context.DeadlineExceeded)
+				return fmt.Errorf("timed out waiting for workspace lock (%w); wait for any concurrent bx command to finish and retry", context.DeadlineExceeded)
 			}
 		}
 		return err

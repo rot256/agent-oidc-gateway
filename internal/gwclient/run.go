@@ -33,29 +33,34 @@ type runReference struct {
 type forwardReference struct {
 	runReference
 	selector forwardSelector
+	legacy   bool
 }
 
 // parseRunReferences validates references before any Bastion use.
-func parseRunReferences(env []string) ([]forwardReference, []rawReference, error) {
+func parseRunReferences(env []string) ([]forwardReference, []rawReference, bool, error) {
 	names := make(map[string]int, len(env))
 	var refs []forwardReference
 	var rawRefs []rawReference
+	usedLegacy := false
 	for _, pair := range env {
 		name, value, _ := strings.Cut(pair, "=")
 		names[name]++
-		raw, ok := strings.CutPrefix(value, "gwref:")
+		raw, ok, legacy := CutSecretRefPrefix(value)
 		if !ok {
 			continue
 		}
+		if legacy {
+			usedLegacy = true
+		}
 		if name == "" {
-			return nil, nil, safeSentinel(ErrRunUsage, ": reference has an empty variable name")
+			return nil, nil, false, safeSentinel(ErrRunUsage, ": reference has an empty variable name")
 		}
 		kind, target, _ := strings.Cut(raw, "/")
 		ref := runReference{name: name, original: pair}
 		if kind == "raw" {
 			item, err := parseRawSelector(target)
 			if err != nil {
-				return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": malformed reference in %q", name))
+				return nil, nil, false, safeSentinel(ErrRunUsage, fmt.Sprintf(": malformed reference in %q", name))
 			}
 			rawRefs = append(rawRefs, rawReference{runReference: ref, item: item})
 			continue
@@ -63,34 +68,35 @@ func parseRunReferences(env []string) ([]forwardReference, []rawReference, error
 		if kind == "stored" {
 			item, err := parseStoredSelector(target)
 			if err != nil {
-				return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": malformed reference in %q", name))
+				return nil, nil, false, safeSentinel(ErrRunUsage, fmt.Sprintf(": malformed reference in %q", name))
 			}
 			rawRefs = append(rawRefs, rawReference{runReference: ref, item: item})
 			continue
 		}
 		f, err := parseForwardSelector(kind, target)
 		if err != nil {
-			return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": malformed reference in %q", name))
+			return nil, nil, false, safeSentinel(ErrRunUsage, fmt.Sprintf(": malformed reference in %q", name))
 		}
-		refs = append(refs, forwardReference{runReference: ref, selector: f})
+		refs = append(refs, forwardReference{runReference: ref, selector: f, legacy: legacy})
 	}
 	for _, ref := range refs {
 		if names[ref.name] != 1 {
-			return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": duplicate environment variable %q", ref.name))
+			return nil, nil, false, safeSentinel(ErrRunUsage, fmt.Sprintf(": duplicate environment variable %q", ref.name))
 		}
-		if names[ref.name+"_GW_URL"] > 0 || names[ref.name+"_GW_CA_FILE"] > 0 {
-			return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": companion variable already set for %q", ref.name))
+		if names[ref.name+ForwardURLSuffix] > 0 || names[ref.name+ForwardCAFileSuffix] > 0 ||
+			(ref.legacy && (names[ref.name+LegacyForwardURLSuffix] > 0 || names[ref.name+LegacyForwardCAFileSuffix] > 0)) {
+			return nil, nil, false, safeSentinel(ErrRunUsage, fmt.Sprintf(": companion variable already set for %q", ref.name))
 		}
 	}
 	for _, ref := range rawRefs {
 		if names[ref.name] != 1 {
-			return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": duplicate environment variable %q", ref.name))
+			return nil, nil, false, safeSentinel(ErrRunUsage, fmt.Sprintf(": duplicate environment variable %q", ref.name))
 		}
 	}
 	if len(rawRefs) > maxRawItems {
-		return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": at most %d raw references are allowed", maxRawItems))
+		return nil, nil, false, safeSentinel(ErrRunUsage, fmt.Sprintf(": at most %d raw references are allowed", maxRawItems))
 	}
-	return refs, rawRefs, nil
+	return refs, rawRefs, usedLegacy, nil
 }
 
 // PrepareRun applies requested provider wiring and whole-value references to a
@@ -100,9 +106,12 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	if err := checkExecSize(path, argv, env); err != nil {
 		return nil, err
 	}
-	refs, rawRefs, err := parseRunReferences(env)
+	refs, rawRefs, usedLegacyRef, err := parseRunReferences(env)
 	if err != nil {
 		return nil, err
+	}
+	if usedLegacyRef {
+		warnLegacySecretRefOnce(opts.LegacyWarner, firstNonNilWriter(opts.Warnings, opts.Notices))
 	}
 	noRefs := len(refs) == 0 && len(rawRefs) == 0
 
@@ -164,6 +173,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			_ = ws.Close()
 		}
 	}()
+	warnLegacyWorkspaceOnce(ws, opts.LegacyWarner, firstNonNilWriter(opts.Warnings, opts.Notices))
 
 	// Always isolate ambient AWS credentials and wire the lazy credential_process
 	// without consulting Bastion capabilities; only direct AWS CLI invocations
@@ -370,13 +380,13 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		env = applyRawValues(env, rawRefs, values)
 		if !deadline.IsZero() && !s.now().Before(deadline) {
 			if hasRawGrantRef(rawRefs) {
-				return nil, fmt.Errorf("%s expired before launch. Check remaining redemptions with \"gw status\"", expiring)
+				return nil, fmt.Errorf("%s expired before launch. Check remaining redemptions with \"bx status\"", expiring)
 			}
 			return nil, fmt.Errorf("%s expired before launch", expiring)
 		}
 		if err := checkAWSGrant(); err != nil {
 			if hasRawGrantRef(rawRefs) {
-				return nil, withNote(err, "; check remaining redemptions with \"gw status\"")
+				return nil, withNote(err, "; check remaining redemptions with \"bx status\"")
 			}
 			return nil, err
 		}
@@ -404,9 +414,11 @@ func planForwardEnvironment(origin string, capabilities *CloudflareCapability, c
 		if err := ref.bind(env, positions); err != nil {
 			return nil, err
 		}
-		_, hasURL := positions[ref.name+"_GW_URL"]
-		_, hasCA := positions[ref.name+"_GW_CA_FILE"]
-		if hasURL || hasCA {
+		_, hasURL := positions[ref.name+ForwardURLSuffix]
+		_, hasCA := positions[ref.name+ForwardCAFileSuffix]
+		_, hasLegacyURL := positions[ref.name+LegacyForwardURLSuffix]
+		_, hasLegacyCA := positions[ref.name+LegacyForwardCAFileSuffix]
+		if hasURL || hasCA || (ref.legacy && (hasLegacyURL || hasLegacyCA)) {
 			return nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": companion variable already set for %q", ref.name))
 		}
 		baseURL, err := ref.selector.baseURL(origin, capabilities)
@@ -414,9 +426,15 @@ func planForwardEnvironment(origin string, capabilities *CloudflareCapability, c
 			return nil, err
 		}
 		env[ref.envIndex] = ref.name + "=" + strings.Repeat("x", bearer.ForwardLength)
-		env = append(env, ref.name+"_GW_URL="+baseURL)
+		env = append(env, ref.name+ForwardURLSuffix+"="+baseURL)
 		if caFile != "" {
-			env = append(env, ref.name+"_GW_CA_FILE="+caFile)
+			env = append(env, ref.name+ForwardCAFileSuffix+"="+caFile)
+		}
+		if ref.legacy {
+			env = append(env, ref.name+LegacyForwardURLSuffix+"="+baseURL)
+			if caFile != "" {
+				env = append(env, ref.name+LegacyForwardCAFileSuffix+"="+caFile)
+			}
 		}
 	}
 	return env, nil

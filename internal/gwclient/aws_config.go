@@ -102,6 +102,7 @@ func PrepareAWSExec(ctx context.Context, opts SessionOptions) (AWSWiring, error)
 		return AWSWiring{}, err
 	}
 	defer ws.Close()
+	warnLegacyWorkspaceOnce(ws, opts.LegacyWarner, firstNonNilWriter(opts.Warnings, opts.Notices))
 	return ws.prepareAWSExec(ctx, true)
 }
 

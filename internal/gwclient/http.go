@@ -90,7 +90,7 @@ func wrapTransportError(fallback string, err error) error {
 		// Bastion answered, and refused the connection.
 		if tlsutil.IsClientCertificateAlert(alert) {
 			return &TransportError{
-				message: "Bastion no longer accepts this workspace's enrollment (" + alert.Error() + "); run \"gw init\" to enroll again",
+				message: "Bastion no longer accepts this workspace's enrollment (" + alert.Error() + "); run \"bx init\" to enroll again",
 				cause:   fmt.Errorf("%w: %w", ErrEnrollmentRejected, err),
 			}
 		}
@@ -303,7 +303,7 @@ func doTextGetWithObserver(ctx context.Context, client *http.Client, urlStr stri
 }
 
 func doGatewayRequest(client *http.Client, req *http.Request) (*http.Response, error) {
-	req.Header.Set("User-Agent", "gw/"+buildinfo.Version)
+	req.Header.Set("User-Agent", BinaryName+"/"+buildinfo.Version)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, wrapTransportError("could not reach Bastion", err)

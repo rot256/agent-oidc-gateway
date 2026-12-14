@@ -91,7 +91,7 @@ type originMismatchError struct {
 }
 
 func (e *originMismatchError) Error() string {
-	return fmt.Sprintf("workspace is enrolled for %s, not %s; run \"gw init --replace\" to replace it or set %s to a different directory", e.enrolled, e.configured, EnvDir)
+	return fmt.Sprintf("workspace is enrolled for %s, not %s; run \"bx init --replace\" to replace it or set %s to a different directory", e.enrolled, e.configured, EnvDir)
 }
 
 func (e *originMismatchError) Unwrap() error            { return ErrOriginMismatch }
@@ -158,12 +158,12 @@ type RemoteAPIError struct {
 }
 
 // ErrPendingRequestGone indicates that a selected pending request is no longer available.
-var ErrPendingRequestGone = errors.New("this pending request is no longer available; run \"gw wait\" to check the latest request")
+var ErrPendingRequestGone = errors.New("this pending request is no longer available; run \"bx wait\" to check the latest request")
 
 // ErrPendingRequestLost indicates that Bastion no longer knows the
-// pending request gw was waiting on: pending requests do not survive a
+// pending request bx was waiting on: pending requests do not survive a
 // Bastion restart.
-var ErrPendingRequestLost = errors.New("request no longer exists on Bastion: pending requests do not survive a restart; run \"gw add\" again")
+var ErrPendingRequestLost = errors.New("request no longer exists on Bastion: pending requests do not survive a restart; run \"bx add\" again")
 
 func (e *RemoteAPIError) isPendingRequestGone() bool {
 	return e != nil && e.Status == http.StatusGone && e.Code == codePendingRequestGone
@@ -201,9 +201,9 @@ func (e *RemoteAPIError) Error() string {
 	}
 	if e.Status == http.StatusUpgradeRequired {
 		if e.minGWVersion != "" {
-			return fmt.Sprintf("gw %s is too old. Upgrade gw to %s or later.", buildinfo.Version, e.minGWVersion)
+			return fmt.Sprintf("bx %s is too old. Upgrade bx to %s or later.", buildinfo.Version, e.minGWVersion)
 		}
-		return fmt.Sprintf("Bastion rejected gw %s. Upgrade gw.", buildinfo.Version)
+		return fmt.Sprintf("Bastion rejected bx %s. Upgrade bx.", buildinfo.Version)
 	}
 	if desc, _, ok := safeRemoteErrorInfo(e.Status, e.Code); ok {
 		if e.reasonMessage != "" {
@@ -287,11 +287,11 @@ type remoteErrorInfo struct {
 // code against skill/ (see RemoteErrorCodes).
 var remoteErrors = []remoteErrorInfo{
 	{http.StatusUnauthorized, "unauthorized", "authentication required or bootstrap token rejected", false},
-	{http.StatusUnauthorized, "certificate_expired", "client certificate expired; run \"gw init\" to replace this identity", true},
-	{http.StatusUnauthorized, "issuer_changed", "client certificate issuer changed; run \"gw init\" to replace this identity", true},
+	{http.StatusUnauthorized, "certificate_expired", "client certificate expired; run \"bx init\" to replace this identity", true},
+	{http.StatusUnauthorized, "issuer_changed", "client certificate issuer changed; run \"bx init\" to replace this identity", true},
 	{http.StatusUnauthorized, "certificate_invalid", "client certificate does not match active enrollment", false},
-	{http.StatusForbidden, "client_disabled", "enrollment is disabled; run \"gw init\" to replace this identity", true},
-	{http.StatusForbidden, "enrollment_expired", "enrollment has expired; run \"gw init\" to replace this identity", true},
+	{http.StatusForbidden, "client_disabled", "enrollment is disabled; run \"bx init\" to replace this identity", true},
+	{http.StatusForbidden, "enrollment_expired", "enrollment has expired; run \"bx init\" to replace this identity", true},
 	{http.StatusForbidden, "identity_inactive", "this identity no longer has active access", false},
 	{http.StatusForbidden, "permission_denied", "request denied by Bastion policy", false},
 	{http.StatusForbidden, "grant_missing", "a matching grant is required", false},
@@ -321,12 +321,12 @@ var remoteErrors = []remoteErrorInfo{
 	{http.StatusNotFound, "github_not_configured", "GitHub is not configured on this Bastion", false},
 	{http.StatusNotFound, "repository_moved", "GitHub reports that the repository was renamed or transferred; use its current name", true},
 	{http.StatusNotFound, "issue_transferred", "GitHub reports that the issue was transferred to another repository", false},
-	{http.StatusNotFound, "topic_not_found", "documentation topic not found; run \"gw docs\" for overview", true},
+	{http.StatusNotFound, "topic_not_found", "documentation topic not found; run \"bx docs\" for overview", true},
 	{http.StatusNotFound, "request_not_found", "request not found", false},
 	{http.StatusNotFound, "grant_not_found", "no live grant matches the specified ID", false},
 	{http.StatusNotFound, "stored_missing", "no stored secret matches this reference", false},
 	{http.StatusMethodNotAllowed, "method_not_allowed", "HTTP method not allowed", false},
-	{http.StatusConflict, "issuer_mismatch", "Bastion client issuer changed during enrollment; retry \"gw init\"", true},
+	{http.StatusConflict, "issuer_mismatch", "Bastion client issuer changed during enrollment; retry \"bx init\"", true},
 	{http.StatusConflict, "config_changed", "Bastion configuration changed during request; retry", true},
 	{http.StatusConflict, "access_changed", "access changed during the request; retry", true},
 	{http.StatusConflict, "quota_exceeded", "Bastion cannot enroll more agents for now; wait for old enrollments to expire or ask the Bastion owner", true},
@@ -335,8 +335,8 @@ var remoteErrors = []remoteErrorInfo{
 	{http.StatusConflict, "merge_queue", "pull request uses a merge queue; merge it on GitHub", true},
 	{http.StatusConflict, "merge_refused", "GitHub refused to merge this pull request", false},
 	{http.StatusNotFound, "repo_not_found", "GitHub repository not found, or Bastion's GitHub credential cannot access it; check OWNER/REPO", true},
-	{http.StatusConflict, "repository_identity_changed", "the repository is no longer the one the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with \"gw rm\" and request it again with \"gw add\"", true},
-	{http.StatusConflict, "pending_repository_identity_changed", "the repository is no longer the one the pending request named (deleted and recreated, or another repository took its name); clear the pending request with \"gw clear\" and run \"gw add\" again", true},
+	{http.StatusConflict, "repository_identity_changed", "the repository is no longer the one the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with \"bx rm\" and request it again with \"bx add\"", true},
+	{http.StatusConflict, "pending_repository_identity_changed", "the repository is no longer the one the pending request named (deleted and recreated, or another repository took its name); clear the pending request with \"bx clear\" and run \"bx add\" again", true},
 	{http.StatusConflict, "workflow_ambiguous", "more than one workflow matches; use its ID or file name", true},
 	{http.StatusConflict, "pr_closed", "the pull request is closed", false},
 	{http.StatusConflict, "pr_revision_changed", "the pull request changed while loading the result; retry the request", true},
@@ -348,8 +348,8 @@ var remoteErrors = []remoteErrorInfo{
 	{http.StatusUnprocessableEntity, "too_many_job_logs", "more than 25 jobs need their logs downloaded one by one; select one job with --job", true},
 	{http.StatusRequestEntityTooLarge, "body_too_large", "request body exceeds size limit", false},
 	{http.StatusRequestEntityTooLarge, "value_too_large", "secret exceeds 64 KiB limit", false},
-	{http.StatusTooManyRequests, "tokenize_limit", "this identity already has 64 stored secrets; delete unused secrets with \"gw tokenize --delete\" and try again", true},
-	{http.StatusTooManyRequests, "tokenize_capacity", "Bastion stored secret memory limit reached; delete unused secrets with \"gw tokenize --delete\" and try again", true},
+	{http.StatusTooManyRequests, "tokenize_limit", "this identity already has 64 stored secrets; delete unused secrets with \"bx tokenize --delete\" and try again", true},
+	{http.StatusTooManyRequests, "tokenize_capacity", "Bastion stored secret memory limit reached; delete unused secrets with \"bx tokenize --delete\" and try again", true},
 	{http.StatusTooManyRequests, "rate_limited", "rate limit exceeded; retry later", true},
 	{http.StatusTooManyRequests, "limit_reached", "Bastion limit reached for this identity or client; retry or release unused access", true},
 	{http.StatusBadGateway, "upstream_unavailable", "Bastion could not verify target with upstream service; retry", true},
@@ -443,6 +443,9 @@ type SessionOptions struct {
 	// abandoned staging directories are scanned at most once per invocation
 	// even if session setup fails.
 	LeftoverReported *atomic.Bool
+	// LegacyWarner deduplicates deprecation warnings for legacy gw aliases
+	// across one invocation.
+	LegacyWarner *LegacyWarner
 	// DetectSourceIP finds the public source IP that standing AWS access
 	// binds credentials to; nil uses PublicIPv4.
 	DetectSourceIP func(context.Context, GetenvFunc) (string, error)
@@ -604,14 +607,14 @@ func emitEnrollmentExpiryWarning(w io.Writer, exp, now time.Time) bool {
 	switch {
 	case rem <= 0:
 		msg := fmt.Sprintf(
-			"gw: warning: enrollment deadline (%s) has passed; if Bastion rejects this identity, run \"gw init\"",
+			"bx: warning: enrollment deadline (%s) has passed; if Bastion rejects this identity, run \"bx init\"",
 			exp.UTC().Format(time.RFC3339),
 		)
 		fmt.Fprintln(w, SanitizeDisplayText(msg))
 		return true
 	case rem <= enrollmentWarnThreshold:
 		msg := fmt.Sprintf(
-			"gw: warning: enrollment expires in %s (%s); run \"gw init\" after it expires, or set %s to enroll a separate workspace sooner",
+			"bx: warning: enrollment expires in %s (%s); run \"bx init\" after it expires, or set %s to enroll a separate workspace sooner",
 			formatRemainingDuration(rem),
 			exp.UTC().Format(time.RFC3339),
 			EnvDir,
@@ -733,6 +736,9 @@ func openGatewaySessionOnce(ctx context.Context, opts SessionOptions, ws *Worksp
 		}
 	}()
 
+	if ws != nil && ws.LegacyStateDir {
+		warnLegacyWorkspaceOnce(ws, opts.LegacyWarner, firstNonNilWriter(opts.Warnings, opts.Notices))
+	}
 	if opts.checkWorkspace != nil {
 		if err := opts.checkWorkspace(ws); err != nil {
 			return nil, err
@@ -760,7 +766,7 @@ func openGatewaySessionOnce(ctx context.Context, opts SessionOptions, ws *Worksp
 	// Gate local refusal strictly on the signed leaf certificate's validity.
 	now := nowFn().UTC()
 	if !now.Before(gen.NotAfter) {
-		return nil, withHint(fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, gen.NotAfter.Format(time.RFC3339)))
+		return nil, withHint(fmt.Errorf("%w at %s; run \"bx init\" to enroll a new identity", ErrCertificateExpired, gen.NotAfter.Format(time.RFC3339)))
 	}
 	if now.Before(gen.NotBefore) {
 		return nil, safeSentinel(ErrCertificateNotYetValid, fmt.Sprintf(" until %s", gen.NotBefore.Format(time.RFC3339)))
@@ -801,10 +807,10 @@ func openGatewaySessionOnce(ctx context.Context, opts SessionOptions, ws *Worksp
 			freshNow := nowFn().UTC()
 			if !freshNow.Before(gen.NotAfter) || freshNow.Before(gen.NotBefore) {
 				httpClient.CloseIdleConnections()
-				return nil, withHint(fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, gen.NotAfter.Format(time.RFC3339)))
+				return nil, withHint(fmt.Errorf("%w at %s; run \"bx init\" to enroll a new identity", ErrCertificateExpired, gen.NotAfter.Format(time.RFC3339)))
 			}
 			if opts.Mode == CallModeControl && opts.Warnings != nil {
-				msg := fmt.Sprintf("gw: warning: certificate renewal failed (%s); continuing with current certificate", FormatClientError(advisoryErr))
+				msg := fmt.Sprintf("bx: warning: certificate renewal failed (%s); continuing with current certificate", FormatClientError(advisoryErr))
 				fmt.Fprintln(opts.Warnings, SanitizeDisplayText(msg))
 			}
 		}
@@ -871,7 +877,7 @@ func performRenewal(
 
 	now := nowFn().UTC()
 	if !now.Before(fresh.NotAfter) {
-		return gen, curClient, time.Time{}, false, false, withHint(fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, fresh.NotAfter.Format(time.RFC3339))), nil
+		return gen, curClient, time.Time{}, false, false, withHint(fmt.Errorf("%w at %s; run \"bx init\" to enroll a new identity", ErrCertificateExpired, fresh.NotAfter.Format(time.RFC3339))), nil
 	}
 	if now.Before(fresh.NotBefore) {
 		return gen, curClient, time.Time{}, false, false, safeSentinel(ErrCertificateNotYetValid, fmt.Sprintf(" until %s", fresh.NotBefore.Format(time.RFC3339))), nil

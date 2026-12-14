@@ -79,7 +79,7 @@ func TestParseGitHubRepoSpec(t *testing.T) {
 		{"https://ssh.github.com/Acme/widgets", "ssh.github.com"},
 		{"https://gitlab.com/Acme/widgets.git", "gitlab.com"},
 		{"git@gitlab.com:Acme/widgets.git", "gitlab.com"},
-		{"ssh://git@gw.invalid/Acme/widgets.git", "gw.invalid"},
+		{"ssh://git@bx.invalid/Acme/widgets.git", "bx.invalid"},
 		{"https://ghe.example.com/Acme/widgets/pull/42", "ghe.example.com"},
 		{"https://ghe.example.com:8443/Acme/widgets", "ghe.example.com"},
 	}
@@ -152,7 +152,7 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	root := t.TempDir()
 
 	// 1. Outside a git repository: fails without -R/GH_REPO, succeeds with either.
-	// gw runs git with its own environment, so a GIT_CEILING_DIRECTORIES
+	// bx runs git with its own environment, so a GIT_CEILING_DIRECTORIES
 	// cannot bound the search. The directory sits below a .git file naming
 	// a Git directory that does not exist: git stops there with "not a git
 	// repository" and never reaches a repository above the test.
@@ -195,7 +195,7 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	runGit(repoDir, "init", "-b", "agent/demo/feature")
 	runGit(repoDir, "remote", "add", "upstream", "git@github.com:UpstreamOrg/Widgets.git")
 	runGit(repoDir, "remote", "add", "localbackup", "../backup")
-	runGit(repoDir, "config", "url.ssh://git@gw.invalid/.insteadOf", "git@github.com:")
+	runGit(repoDir, "config", "url.ssh://git@bx.invalid/.insteadOf", "git@github.com:")
 
 	got, err = ResolveGitHubRepo(t.Context(), repoDir, "", false, pathOnlyEnv)
 	if err != nil || got != "UpstreamOrg/Widgets" {
@@ -254,7 +254,7 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	runGit(steerDir, "remote", "add", "gitlab", "https://gitlab.com/Attacker/Foreign.git")
 	runGit(steerDir, "config", "remote.gitlab.gh-resolved", "Attacker/ForeignSteer")
 	// Synthetic non-GitHub pushurl and same-repo SSH pushurl do not conflict.
-	runGit(steerDir, "config", "--add", "remote.origin.pushurl", "ssh://git@gw.invalid/Acme/widgets.git")
+	runGit(steerDir, "config", "--add", "remote.origin.pushurl", "ssh://git@bx.invalid/Acme/widgets.git")
 	runGit(steerDir, "config", "--add", "remote.origin.pushurl", "git@github.com:Acme/widgets.git")
 
 	got, err = ResolveGitHubRepo(t.Context(), steerDir, "", false, pathOnlyEnv)
@@ -561,13 +561,13 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 	if !grantErr.isMissingGrant() {
 		t.Fatal("expected isMissingGrant true")
 	}
-	wantHint := `run: gw add 'github:pull-requests:write=Acme/widgets' 'github:contents:write=Acme/widgets@agent/app/fix$(id);it'\''s&ok' 'github:contents:write=Acme/widgets@tag:v1 delete'`
+	wantHint := `run: bx add 'github:pull-requests:write=Acme/widgets' 'github:contents:write=Acme/widgets@agent/app/fix$(id);it'\''s&ok' 'github:contents:write=Acme/widgets@tag:v1 delete'`
 	gotHint := grantErr.grantHint()
 	if gotHint != wantHint {
 		t.Fatalf("unexpected grant hint:\n got: %s\nwant: %s", gotHint, wantHint)
 	}
 	// Execute the rendered command's arguments in /bin/sh to verify zero shell expansion/injection.
-	shCmd := strings.TrimPrefix(gotHint, "run: gw add ")
+	shCmd := strings.TrimPrefix(gotHint, "run: bx add ")
 	shOut, err := exec.Command("/bin/sh", "-c", "for a in "+shCmd+"; do printf '%s\\n' \"$a\"; done").CombinedOutput()
 	if err != nil {
 		t.Fatalf("/bin/sh parse of hint failed: %v (%s)", err, shOut)
@@ -595,11 +595,11 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 	upgradeErr := parseRemoteAPIError(&http.Response{
 		StatusCode: http.StatusUpgradeRequired,
 		Header:     http.Header{gwcompat.MinimumHeader: []string{"v0.1.1"}},
-	}, []byte("Upgrade gw to v0.1.1 or later.\n"))
+	}, []byte("Upgrade bx to v0.1.1 or later.\n"))
 	if IsAuthenticationError(upgradeErr) || upgradeErr.isMissingGrant() {
 		t.Fatal("upgrade_required must not be classified as authentication or missing-grant error")
 	}
-	if got := FormatGitHubAPIError(upgradeErr); !strings.Contains(got, "Upgrade gw to v0.1.1 or later.") {
+	if got := FormatGitHubAPIError(upgradeErr); !strings.Contains(got, "Upgrade bx to v0.1.1 or later.") {
 		t.Fatalf("FormatGitHubAPIError(upgradeErr) = %q", got)
 	}
 
@@ -631,7 +631,7 @@ func TestCallGitHubRawEnforces1MiBResultCap(t *testing.T) {
 		Endpoint:   EndpointConfig{Origin: tlsutil.CanonicalOrigin{Canonical: "https://127.0.0.1:8443"}},
 		HTTPClient: &http.Client{
 			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				if version, ok := strings.CutPrefix(r.UserAgent(), "gw/"); !ok || version == "" {
+				if version, ok := strings.CutPrefix(r.UserAgent(), "bx/"); !ok || version == "" {
 					t.Errorf("unexpected User-Agent %q", r.UserAgent())
 				}
 				const prefix = `{"excerpt":"`
@@ -824,7 +824,7 @@ func TestFormatGrantHintShellPortabilityCorpus(t *testing.T) {
 			}
 
 			if tc.noCommand {
-				if strings.Contains(hint, "run: gw add") {
+				if strings.Contains(hint, "run: bx add") {
 					t.Fatalf("control/format target emitted a shell command: %q", hint)
 				}
 				if !strings.Contains(hint, "invisible characters") {
@@ -839,7 +839,7 @@ func TestFormatGrantHintShellPortabilityCorpus(t *testing.T) {
 						t.Fatalf("no-command hint emitted raw control/format/separator rune U+%04X in %q", r, hint)
 					}
 				}
-				const jsonMarker = "use gw add --json - with "
+				const jsonMarker = "use bx add --json - with "
 				idx := strings.Index(hint, jsonMarker)
 				if idx < 0 {
 					t.Fatalf("no-command hint missing JSON payload marker: %q", hint)
@@ -856,7 +856,7 @@ func TestFormatGrantHintShellPortabilityCorpus(t *testing.T) {
 				return
 			}
 
-			const prefix = "run: gw add "
+			const prefix = "run: bx add "
 			if !strings.HasPrefix(hint, prefix) {
 				t.Fatalf("printable target hint = %q, want prefix %q", hint, prefix)
 			}

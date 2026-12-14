@@ -84,7 +84,7 @@ func (n GrantNeed) hintPair() grantval.HintPair {
 }
 
 // standingUseText says that a pair is standing access, usable at once.
-const standingUseText = "standing access: no gw add needed"
+const standingUseText = "standing access: no bx add needed"
 
 // formatGrantHintNeeds says what to do about sanitized needs: one `gw add`
 // command for the pairs policy allows, and for each pair policy refuses,
