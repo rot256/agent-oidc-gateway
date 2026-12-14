@@ -630,11 +630,22 @@ clients:
 			if got.code != 255 || got.out != "" || m == nil || m[1] != want {
 				t.Fatalf("got %+v, want stderr %q (log <id>) and exit 255", got, want)
 			}
+			// os/exec copies the gateway's logs asynchronously. Wait for
+			// the complete line that matches the log ID seen by the agent.
+			logID := `"log_id":"` + m[2] + `"`
+			deadline := time.Now().Add(5 * time.Second)
 			var line string
-			for _, l := range strings.Split(gateway.logs.String(), "\n") {
-				if strings.Contains(l, `"log_id":"`+m[2]+`"`) {
-					line = l
+			for {
+				for l := range strings.SplitSeq(gateway.logs.String(), "\n") {
+					if strings.Contains(l, logID) && strings.HasSuffix(l, "}") {
+						line = l
+						break
+					}
 				}
+				if line != "" || !time.Now().Before(deadline) {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
 			}
 			if !strings.Contains(line, `"msg":"ssh_upstream_failed"`) || !strings.Contains(line, `"stage":"`+stage+`"`) || !strings.Contains(line, `"error":"`) {
 				t.Fatalf("gateway log line for log id %s: %q", m[2], line)
