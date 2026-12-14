@@ -10,21 +10,28 @@
 // Run inside a testing/synctest bubble, "the upstream sent X before the
 // transport ended" is a fact of the script, not of timing, and every wait
 // is deterministic. Oracle computes the outcome the relay must report from
-// the script alone.
+// the script alone, and Judge checks the relay against it: the exit status,
+// every byte the agent received, and the keepalives the upstream saw.
 //
 // The reproductions in the design note map onto the grid as follows:
 //   - the original false failure (a completed push, then a TCP reset) and
 //     B3 (fast completed sessions): exit-eof-close with every end and the
 //     Fast sink; the server that waits succeeds, one that ends at once
 //     fails closed;
-//   - R1 (a disconnect synthesizes EOF) and B2 (a failed pong write ends
-//     the mux): the Corrupt end, where x/crypto/ssh ends the connection
-//     itself;
+//   - R1 (a disconnect synthesizes EOF) and B2 (the mux ends itself): the
+//     Corrupt end, where x/crypto/ssh ends the connection on a MAC
+//     failure. A failed pong write ends the mux the same way, but cannot be
+//     scripted: x/crypto/ssh v0.61.0 has no server-side ping@openssh.com;
 //   - R2 (a slow agent): the Slow sink;
-//   - R3 (window-adjust write errors), B1 (exit status before trailing
-//     output, then the connection lost) and B5 (box loss): the
-//     exit-before-the-last-chunk orders with Lost, Reset and Corrupt;
-//   - B4 (the agent's copy fails): the Fail sink.
+//   - R3 (window-adjust write errors): the WriteFail end, where the
+//     gateway's writes fail while the upstream's output still arrives; the
+//     relay must deliver all of it, then report 255;
+//   - B1 (exit status before trailing output, then the connection lost)
+//     and B5 (box loss): the exit-before-the-last-chunk orders with Lost,
+//     Reset and Corrupt;
+//   - B4 (the agent's copy fails): the Fail sink;
+//   - contradictory results (an exit status and an exit signal): the
+//     Signal event and the SignalBeforeReply end.
 package relaygrid
 
 import (
@@ -34,6 +41,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
@@ -51,6 +59,7 @@ const (
 	EOF                 // SSH_MSG_CHANNEL_EOF
 	Close               // SSH_MSG_CHANNEL_CLOSE
 	Lost                // the transport ends here (FIN); later events are never sent
+	Signal              // exit-signal TERM
 )
 
 // End is how the upstream's transport ends after its last event.
@@ -61,6 +70,13 @@ const (
 	// (serverloop.c) and GitHub (the client sends the disconnect) do. It
 	// answers keepalive@openssh.com, refused, as OpenSSH does.
 	Wait End = "wait"
+	// SignalBeforeReply: as Wait, but on the keepalive the server first
+	// sends an exit-signal and waits for its acknowledgment, then replies:
+	// the relay must take the signal into account.
+	SignalBeforeReply       End = "signal-before-reply"
+	QueuedSignalBeforeReply End = "queued-signal-before-reply"
+	NoReply                 End = "no-reply"
+	StallKeepalive          End = "stall-keepalive"
 	// FIN: the server closes the TCP connection at once.
 	FIN End = "fin"
 	// Reset: the server resets the connection at once.
@@ -69,6 +85,10 @@ const (
 	// connection itself, as on an SSH disconnect message or a failed pong
 	// write.
 	Corrupt End = "corrupt"
+	// WriteFail: the gateway's writes fail from before the first output on
+	// (its window adjustments, its keepalive), while the upstream's output
+	// still arrives; then the server waits.
+	WriteFail End = "write-fail"
 )
 
 // Sink is how the agent takes the relayed output.
@@ -90,6 +110,13 @@ const (
 	// Hung is the outcome of a relay still waiting when the test gives
 	// up: for a command still running, the correct one.
 	Hung = 1000
+	// NoExit is the outcome of a relay that ended the agent's channel
+	// without an exit request, which the agent's ssh reports as 255 but
+	// the gateway must not rely on.
+	NoExit = 2000
+	// SignalOutcome is the outcome of a relay that forwarded an exit
+	// signal.
+	SignalOutcome = 3000
 )
 
 // Case is one scripted session.
@@ -97,36 +124,48 @@ type Case struct {
 	Events []Event
 	End    End
 	Sink   Sink
+	// Prefix is stdout the upstream sends before the events: a push's
+	// advertisement flush, so the relay takes its push paths.
+	Prefix []byte
+	// Input, when non-nil, is the exact stdin the server must receive
+	// before sending the rest of its output.
+	Input []byte
+	// FirstChunk optionally replaces the first stdout chunk.
+	FirstChunk []byte
+	ExitStatus uint32
 }
 
 // Name names the case for t.Run.
 func (c Case) Name() string {
 	var b strings.Builder
 	for _, e := range c.Events {
-		b.WriteString([]string{"out", "err", "exit", "eof", "close", "LOST"}[e])
+		b.WriteString([]string{"out", "err", "exit", "eof", "close", "LOST", "signal"}[e])
 		b.WriteByte('-')
 	}
 	return b.String() + string(c.End) + "/" + string(c.Sink)
 }
 
-// Has reports whether the script sends e.
-func (c Case) Has(e Event) bool {
-	for _, x := range c.Events {
-		if x == e {
-			return true
-		}
-	}
-	return false
-}
-
 // Expectation is the oracle's verdict on a case.
 type Expectation struct {
-	Status         uint32
-	Stdout, Stderr []byte // what the agent receives when Status is the upstream's
+	Status uint32
+	// Stdout and Stderr are everything the upstream sent before the
+	// transport ended, which the agent must receive in full unless its
+	// sink fails (then a prefix), whatever the status.
+	Stdout, Stderr []byte
+	// Prefix: the sink fails, so the agent receives a prefix of each.
+	Prefix bool
+	// Keepalive: the script permits the relay to attempt confirmation and
+	// the peer can observe it, even when it withholds the reply.
+	Keepalive bool
 }
 
 // ChunkBytes is the content of stdout chunk i.
-func ChunkBytes(i int) []byte { return bytes.Repeat([]byte{byte('a' + i)}, Chunk) }
+func (c Case) chunkBytes(i int) []byte {
+	if i == 0 && c.FirstChunk != nil {
+		return c.FirstChunk
+	}
+	return bytes.Repeat([]byte{byte('a' + i)}, Chunk)
+}
 
 // StderrLine is the content of a stderr chunk.
 var StderrLine = []byte("remote: progress\n")
@@ -135,13 +174,19 @@ var StderrLine = []byte("remote: progress\n")
 //   - the agent cannot take the output: 255 at once;
 //   - the upstream has not ended its output and the connection is up: the
 //     command is still running, and the relay keeps waiting (Hung);
-//   - it sent an exit status and ended its output (EOF or close) before
-//     the transport ended, and the connection was still up to answer the
-//     keepalive (Wait): its status, with every byte delivered;
+//   - it sent one exit status, no exit signal, and ended its output (EOF
+//     or close) before the transport ended, and the connection was still
+//     up to answer the keepalive (Wait, or SignalBeforeReply on a channel
+//     the server already closed, which cannot carry the signal): its
+//     status;
 //   - otherwise 255.
+//
+// In every case but a failing sink, the agent receives everything the
+// upstream sent before the transport ended.
 func (c Case) Oracle() Expectation {
-	var stdout, stderr []byte
-	var exit, ended, lost bool
+	stdout := append([]byte(nil), c.Prefix...)
+	var stderr []byte
+	var exit, signal, ended, closed, lost bool
 	chunk := 0
 	for _, e := range c.Events {
 		if lost {
@@ -149,34 +194,43 @@ func (c Case) Oracle() Expectation {
 		}
 		switch e {
 		case Stdout:
-			stdout = append(stdout, ChunkBytes(chunk)...)
+			stdout = append(stdout, c.chunkBytes(chunk)...)
 			chunk++
 		case Stderr:
 			stderr = append(stderr, StderrLine...)
 		case Exit:
 			exit = true
-		case EOF, Close:
+		case Signal:
+			signal = true
+		case EOF:
 			ended = true
+		case Close:
+			ended, closed = true, true
 		case Lost:
 			lost = true
 		}
 	}
+	want := Expectation{Status: 255, Stdout: stdout, Stderr: stderr, Prefix: c.Sink == Fail}
+	waits := c.End == Wait || c.End == SignalBeforeReply || c.End == QueuedSignalBeforeReply
 	switch {
 	case c.Sink == Fail:
-		return Expectation{Status: 255}
-	case !ended && !lost && c.End == Wait:
-		return Expectation{Status: Hung}
-	case exit && ended && !lost && c.End == Wait:
-		return Expectation{Status: Status, Stdout: stdout, Stderr: stderr}
+	case !ended && !lost && (waits || c.End == WriteFail):
+		want.Status = Hung
+	case exit && !signal && ended && !lost && (c.End == Wait || (c.End == SignalBeforeReply || c.End == QueuedSignalBeforeReply) && closed):
+		// A server that already closed the channel cannot send the late
+		// signal.
+		want.Status = c.ExitStatus
 	}
-	return Expectation{Status: 255}
+	want.Keepalive = c.Sink != Fail && exit && !signal && ended && !lost && (waits || c.End == NoReply)
+	return want
 }
 
 // Cases enumerates the grid: event orders × transport ends × agent
 // sinks. The orders cover an exit status after all output and before the
 // last chunk (as OpenSSH sends it, session.c session_exit_message);
-// output ended by EOF, close, both or neither; and the transport lost
-// part-way, before and after the exit status.
+// output ended by EOF, close, both or neither; the transport lost
+// part-way, before and after the exit status; and an exit signal after
+// the exit status.
 func Cases() []Case {
 	orders := [][]Event{
 		{Stdout, Stdout, Stdout, Stderr, Exit, EOF, Close},
@@ -187,12 +241,13 @@ func Cases() []Case {
 		{Stdout, Stdout, Stderr, Exit, Stdout, EOF, Close},
 		{Stdout, Stdout, Stderr, Exit, Lost, Stdout, EOF, Close},
 		{Stdout, Lost, Stdout, Stdout, Stderr, Exit, EOF, Close},
+		{Stdout, Stdout, Stdout, Stderr, Exit, Signal, EOF, Close},
 	}
 	var cases []Case
 	for _, o := range orders {
-		for _, end := range []End{Wait, FIN, Reset, Corrupt} {
+		for _, end := range []End{Wait, SignalBeforeReply, FIN, Reset, Corrupt, WriteFail} {
 			for _, sink := range []Sink{Fast, Slow, Fail} {
-				cases = append(cases, Case{Events: o, End: end, Sink: sink})
+				cases = append(cases, Case{Events: o, End: end, Sink: sink, ExitStatus: Status})
 			}
 		}
 	}
@@ -231,21 +286,84 @@ func NewKeys(t testing.TB) Keys {
 	return k
 }
 
+// Observed is what the scripted upstream saw of the relay's global
+// requests.
+type Observed struct {
+	mu         sync.Mutex
+	keepalives int
+	problems   []string
+}
+
+func (o *Observed) problem(format string, args ...any) {
+	o.mu.Lock()
+	o.problems = append(o.problems, fmt.Sprintf(format, args...))
+	o.mu.Unlock()
+}
+
+// Check reports what the relay did wrong with its global requests: any
+// request other than keepalive@openssh.com, more than one, one sent before
+// the upstream had sent its exit status and ended its output, or none when
+// the upstream stayed up and the relay could request confirmation.
+func (o *Observed) Check(want Expectation) []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	problems := append([]string(nil), o.problems...)
+	if o.keepalives > 1 {
+		problems = append(problems, fmt.Sprintf("%d keepalives, want at most one", o.keepalives))
+	}
+	if want.Keepalive && o.keepalives != 1 {
+		problems = append(problems, fmt.Sprintf("%d keepalives to confirm the exit status, want one", o.keepalives))
+	}
+	return problems
+}
+
 // Play runs the scripted upstream for c on srv: it accepts one session
 // channel and its exec request, plays the events, then ends the transport.
-func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig) {
+// obs records the relay's global requests.
+func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig, obs *Observed) {
 	defer srv.Close()
 	sc, chans, reqs, err := ssh.NewServerConn(srv, cfg)
 	if err != nil {
 		return
 	}
 	defer sc.Close()
+
+	var (
+		mu      sync.Mutex
+		exited  bool // the exit status was sent
+		ended   bool // EOF or close was sent
+		channel ssh.Channel
+	)
 	// A server that waits for the client answers keepalive@openssh.com
 	// (refused, as OpenSSH does). One whose connection ends after the
 	// script never answers it: the end comes first.
 	go func() {
 		for r := range reqs {
-			if c.End == Wait && r.WantReply {
+			mu.Lock()
+			ready, ch := exited && ended, channel
+			mu.Unlock()
+			obs.mu.Lock()
+			if r.Type == "keepalive@openssh.com" {
+				obs.keepalives++
+			}
+			obs.mu.Unlock()
+			switch {
+			case r.Type != "keepalive@openssh.com":
+				obs.problem("global request %q, want only keepalive@openssh.com", r.Type)
+			case !ready:
+				obs.problem("keepalive sent before the upstream sent its exit status and ended its output")
+			}
+			if !r.WantReply {
+				obs.problem("keepalive did not request a reply")
+				continue
+			}
+			switch c.End {
+			case Wait:
+				_ = r.Reply(false, nil)
+			case SignalBeforeReply, QueuedSignalBeforeReply:
+				if ch != nil {
+					_, _ = ch.SendRequest("exit-signal", c.End == SignalBeforeReply, signalPayload())
+				}
 				_ = r.Reply(false, nil)
 			}
 		}
@@ -272,30 +390,60 @@ func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig) {
 		break
 	}
 	go ssh.DiscardRequests(chReqs)
-	go func() { _, _ = io.Copy(io.Discard, ch) }()
+	mu.Lock()
+	channel = ch
+	mu.Unlock()
 
+	if len(c.Prefix) > 0 {
+		_, _ = ch.Write(c.Prefix)
+	}
+	if c.Input != nil {
+		stdin, err := io.ReadAll(ch)
+		if err != nil || !bytes.Equal(stdin, c.Input) {
+			obs.problem("upstream received stdin %q (%v), want %q", stdin, err, c.Input)
+		}
+	} else {
+		go func() { _, _ = io.Copy(io.Discard, ch) }()
+	}
+	if c.End == WriteFail {
+		srv.FailPeerWrites()
+	}
 	chunk := 0
 	for _, e := range c.Events {
 		switch e {
 		case Stdout:
-			_, _ = ch.Write(ChunkBytes(chunk))
+			_, _ = ch.Write(c.chunkBytes(chunk))
 			chunk++
 		case Stderr:
 			_, _ = ch.Stderr().Write(StderrLine)
 		case Exit:
 			var p [4]byte
-			binary.BigEndian.PutUint32(p[:], Status)
+			binary.BigEndian.PutUint32(p[:], c.ExitStatus)
+			mu.Lock()
 			_, _ = ch.SendRequest("exit-status", false, p[:])
+			exited = true
+			mu.Unlock()
+		case Signal:
+			_, _ = ch.SendRequest("exit-signal", c.End == Wait, signalPayload())
 		case EOF:
+			if c.End == StallKeepalive {
+				srv.StallPeerWrites()
+			}
+			mu.Lock()
 			_ = ch.CloseWrite()
+			ended = true
+			mu.Unlock()
 		case Close:
+			mu.Lock()
 			_ = ch.Close()
+			ended = true
+			mu.Unlock()
 		case Lost:
 			return
 		}
 	}
 	switch c.End {
-	case Wait:
+	case Wait, SignalBeforeReply, QueuedSignalBeforeReply, WriteFail, NoReply, StallKeepalive:
 		_ = sc.Wait()
 	case FIN:
 	case Reset:
@@ -306,11 +454,20 @@ func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig) {
 	}
 }
 
+func signalPayload() []byte {
+	return ssh.Marshal(struct {
+		Signal     string
+		CoreDumped bool
+		Msg, Lang  string
+	}{Signal: "TERM"})
+}
+
 // SinkWriter is the agent's side of one relayed stream.
 type SinkWriter struct {
 	mode    Sink
 	release <-chan struct{}
 	limit   int
+	mu      sync.Mutex
 	buf     bytes.Buffer
 }
 
@@ -318,7 +475,7 @@ type SinkWriter struct {
 // nothing until release is closed; a Fail sink fails on stdout after half
 // a chunk, and takes stderr.
 func NewSinks(c Case, release <-chan struct{}) (stdout, stderr *SinkWriter) {
-	stdout = &SinkWriter{mode: c.Sink, release: release, limit: Chunk / 2}
+	stdout = &SinkWriter{mode: c.Sink, release: release, limit: len(c.Prefix) + Chunk/2}
 	stderr = &SinkWriter{mode: c.Sink, release: release, limit: 1 << 30}
 	if c.Sink == Fail {
 		stderr.mode = Fast
@@ -327,59 +484,94 @@ func NewSinks(c Case, release <-chan struct{}) (stdout, stderr *SinkWriter) {
 }
 
 func (w *SinkWriter) Write(p []byte) (int, error) {
-	switch w.mode {
-	case Slow:
+	if w.mode == Slow {
 		<-w.release
-	case Fail:
-		if w.buf.Len()+len(p) > w.limit {
-			return 0, errors.New("agent channel closed")
-		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.mode == Fail && w.buf.Len()+len(p) > w.limit {
+		return 0, errors.New("agent channel closed")
 	}
 	return w.buf.Write(p)
 }
 
 // Bytes is what the agent received.
-func (w *SinkWriter) Bytes() []byte { return w.buf.Bytes() }
-
-// Known describes a case the relay gets wrong, and why. A racy one is
-// wrong in some runs and right in others.
-type Known struct {
-	Reason string
-	Racy   bool
+func (w *SinkWriter) Bytes() []byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]byte(nil), w.buf.Bytes()...)
 }
 
-// Judge compares the relay's outcome with the oracle. A known failure is
-// skipped with its reason; one that is not racy and now matches fails, so
-// the list stays true.
-func Judge(t *testing.T, c Case, got uint32, stdout, stderr []byte, known Known, isKnown bool) {
+// Outcome is what a relay did in one case.
+type Outcome struct {
+	// Status is the exit status the agent received (or Hung, NoExit,
+	// SignalOutcome).
+	Status uint32
+	// Stdout and Stderr are the bytes the agent received from the
+	// upstream (an adapter removes the gateway's own message first).
+	Stdout, Stderr []byte
+	// Observed is what the upstream saw of the relay's global requests.
+	Observed *Observed
+	// Problems are adapter-specific failures, such as a missing audit
+	// entry.
+	Problems []string
+}
+
+// Judge compares the relay's outcome with the oracle.
+func Judge(t *testing.T, c Case, got Outcome) {
 	t.Helper()
-	mismatch := Mismatch(c.Oracle(), got, stdout, stderr)
-	switch {
-	case isKnown && known.Racy:
-		if mismatch == "" {
-			mismatch = "matched the oracle"
-		}
-		t.Skipf("known racy failure, %s (this run: %s)", known.Reason, mismatch)
-	case isKnown && mismatch == "":
-		t.Fatalf("listed as a known failure (%s) but now matches the oracle: remove it from the list", known.Reason)
-	case isKnown:
-		t.Skipf("known failure, %s: %s", known.Reason, mismatch)
-	case mismatch != "":
-		t.Fatal(mismatch)
+	want := c.Oracle()
+	problems := Mismatch(want, got.Status, got.Stdout, got.Stderr)
+	if got.Observed != nil && got.Status != Hung {
+		problems = append(problems, got.Observed.Check(want)...)
+	}
+	problems = append(problems, got.Problems...)
+	if len(problems) > 0 {
+		t.Fatal(strings.Join(problems, "; "))
 	}
 }
 
-// Mismatch describes how the outcome differs from want, or is empty.
-func Mismatch(want Expectation, got uint32, stdout, stderr []byte) string {
+// Mismatch describes how the outcome differs from want.
+func Mismatch(want Expectation, got uint32, stdout, stderr []byte) []string {
 	switch {
 	case got == Hung && want.Status != Hung:
-		return fmt.Sprintf("relay hung, want exit status %d", want.Status)
+		return []string{fmt.Sprintf("relay hung, want exit status %d", want.Status)}
 	case got != Hung && want.Status == Hung:
-		return fmt.Sprintf("exit status %d, want the relay to keep waiting for the output's end", got)
-	case got != want.Status:
-		return fmt.Sprintf("exit status %d, want %d", got, want.Status)
-	case want.Status == Status && (!bytes.Equal(stdout, want.Stdout) || !bytes.Equal(stderr, want.Stderr)):
-		return fmt.Sprintf("agent got %d/%d bytes of stdout and %d/%d of stderr with status %d", len(stdout), len(want.Stdout), len(stderr), len(want.Stderr), got)
+		return []string{fmt.Sprintf("exit status %s, want the relay to keep waiting for the output's end", statusName(got))}
+	case want.Status == Hung:
+		return nil
 	}
-	return ""
+	var problems []string
+	if got != want.Status {
+		problems = append(problems, fmt.Sprintf("exit status %s, want %d", statusName(got), want.Status))
+	}
+	for _, s := range []struct {
+		name      string
+		got, want []byte
+	}{{"stdout", stdout, want.Stdout}, {"stderr", stderr, want.Stderr}} {
+		ok := bytes.Equal(s.got, s.want)
+		if want.Prefix {
+			ok = bytes.HasPrefix(s.want, s.got)
+		}
+		if !ok {
+			what := "all"
+			if want.Prefix {
+				what = "a prefix"
+			}
+			problems = append(problems, fmt.Sprintf("agent got %d bytes of %s, want %s of the %d the upstream sent", len(s.got), s.name, what, len(s.want)))
+		}
+	}
+	return problems
+}
+
+func statusName(s uint32) string {
+	switch s {
+	case NoExit:
+		return "none (no exit request)"
+	case SignalOutcome:
+		return "an exit signal"
+	case Hung:
+		return "hung"
+	}
+	return fmt.Sprint(s)
 }

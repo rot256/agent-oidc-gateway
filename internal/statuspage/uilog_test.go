@@ -1389,6 +1389,7 @@ func TestUILogBackendFieldAllowlists(t *testing.T) {
 
 	log.Info("github_tool_call", "session", "sess-gh", "grant", "gr-gh", "tool", "pr_view", "status", 200, "repo", "private-org/secret-repo")
 	log.Info("git_op", "session", "sess-git", "grant", "gr-git", "repo", "private-org/secret-repo", "direction", "push", "refs", "refs/heads/agent/a/secret", "result", "ok", "exit_status", 0)
+	log.Warn("git_relay_failed", "session", "sess-git", "grant", "gr-git", "repo", "private-org/failed-repo", "direction", "fetch", "exit_status", 255, "reason", "output_incomplete", "log_id", "private-log-id")
 	log.Info("ssh_bastion_channel", "session", "sess-ssh", "grant", "gr-ssh", "box", "secret-box", "account", "root", "operation", "exec", "command_bytes", 42, "exit_status", 0)
 	log.Info("token_proxy_request", "session", "sess-tok", "grant", "gr-tok", "secret_name", "secret-api-key", "destination", "https://private.internal", "method", "POST", "status", 200)
 	log.Info("aws_credentials_issued", "session", "sess-aws", "grant", "gr-aws", "source_identity", "private-src", "expires_at", "2026-12-08T01:00:00Z")
@@ -1407,6 +1408,7 @@ func TestUILogBackendFieldAllowlists(t *testing.T) {
 		[]string{
 			"GitHub Tool Call", "sess-gh", "gr-gh", "pr_view",
 			"Git Operation", "sess-git", "gr-git", "push",
+			"Git Relay Failed", "fetch", "255", "output_incomplete",
 			"SSH Bastion Channel", "sess-ssh", "gr-ssh", "exec",
 			"Token Proxy Request", "sess-tok", "gr-tok",
 			"AWS Credentials Issued", "sess-aws", "gr-aws",
@@ -1421,6 +1423,8 @@ func TestUILogBackendFieldAllowlists(t *testing.T) {
 		},
 		[]string{
 			"private-org/secret-repo",
+			"private-org/failed-repo",
+			"private-log-id",
 			"refs/heads/agent/a/secret",
 			"secret-box",
 			"secret-api-key",
@@ -1436,8 +1440,8 @@ func TestUILogBackendFieldAllowlists(t *testing.T) {
 	)
 
 	got := filterLogForUI(log.Tail())
-	if len(got) != 13 {
-		t.Fatalf("filtered count = %d, want 13", len(got))
+	if len(got) != 14 {
+		t.Fatalf("filtered count = %d, want 14", len(got))
 	}
 	for _, e := range got {
 		if slices.Equal(uiLogFields[e.Message], []string{}) {

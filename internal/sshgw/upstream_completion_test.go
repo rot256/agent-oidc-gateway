@@ -74,7 +74,9 @@ func TestConfirmUpstreamAlive(t *testing.T) {
 					cancel()
 				}
 				start := time.Now()
-				err = ConfirmUpstreamAlive(ctx, client, UpstreamKeepaliveTimeout)
+				replyCtx, cancelReply := context.WithTimeoutCause(ctx, UpstreamKeepaliveTimeout, errKeepaliveTimeout)
+				defer cancelReply()
+				err = confirmUpstreamAlive(replyCtx, client)
 				if !errors.Is(err, tc.wantErr) {
 					t.Fatalf("ConfirmUpstreamAlive: %v, want %v", err, tc.wantErr)
 				}
