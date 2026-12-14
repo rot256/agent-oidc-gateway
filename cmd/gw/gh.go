@@ -800,6 +800,26 @@ func execNativeGHOrRejectHost(args []string, opts cliOptions, nonGHHost string) 
 	return execNativeGH(args, opts)
 }
 
+type ghUnsupportedError struct {
+	What    string
+	Instead string
+}
+
+func (e *ghUnsupportedError) Error() string {
+	return e.What + " is not supported through the gateway; " + e.Instead
+}
+
+const ghListCommandsHint = `"gw gh --help" lists the commands gw gh serves`
+
+func refuseGHCommand(stderr io.Writer, words ...string) int {
+	err := &ghUnsupportedError{
+		What:    "gh " + strings.Join(words, " "),
+		Instead: ghListCommandsHint,
+	}
+	fmt.Fprintf(stderr, "gw gh: %s\n", err)
+	return exitGHError
+}
+
 func runGH(ctx context.Context, args []string, opts cliOptions) int {
 	if len(args) == 0 {
 		if opts.invokedAs == "gh" {
@@ -880,6 +900,12 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 	}
 
 	group := firstWord
+	if group == "api" {
+		if nonGHHost != "" {
+			return reportUnsupportedGHHost(opts.stderr, &gwclient.NonGitHubHostError{Host: nonGHHost})
+		}
+		return refuseGHCommand(opts.stderr, "api")
+	}
 	if group != "pr" && group != "issue" && group != "run" && group != "repo" {
 		return execNativeGHOrRejectHost(args, opts, nonGHHost)
 	}

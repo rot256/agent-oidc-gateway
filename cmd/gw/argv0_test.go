@@ -128,7 +128,7 @@ func TestArgv0SymlinkDispatch(t *testing.T) {
 			{tool: "ssh", args: []string{"-V"}},
 			{tool: "ssh", args: []string{"-Y", "foreign@other.invalid", "echo", "hello world"}},
 			{tool: "gh", args: []string{"--version"}},
-			{tool: "gh", args: []string{"api", "/user"}},
+			{tool: "gh", args: []string{"release", "list"}},
 		}
 
 		for _, tc := range cases {

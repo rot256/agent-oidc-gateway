@@ -3365,8 +3365,8 @@ exit 23
 			args: []string{"release", "download", "v1.2.3", "-p", "*.tar.gz", "-D", "/tmp/out"},
 		},
 		{
-			name:  "api_with_stdin",
-			args:  []string{"api", "repos/Acme/widgets/dispatches", "--method", "POST", "--input", "-"},
+			name:  "release_create_with_stdin",
+			args:  []string{"release", "create", "v1.2.3", "--notes-file", "-"},
 			stdin: []byte("{\"event_type\":\"build\"}\nsecond line\x00binary"),
 		},
 		{
@@ -3950,7 +3950,7 @@ exit 23
 	if err := os.WriteFile(filepath.Join(nonExecDir, "gh"), []byte("#!/bin/sh\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errOut = runSubprocess(t, wsDir, []string{"PATH=" + nonExecDir, "HOME=" + root}, nil, gwBin, "gh", "api", "user")
+	code, out, errOut = runSubprocess(t, wsDir, []string{"PATH=" + nonExecDir, "HOME=" + root}, nil, gwBin, "gh", "release", "list")
 	if code != 126 || len(out) != 0 || len(errOut) == 0 {
 		t.Fatalf("non-executable gh PATH: code=%d out=%q err=%q (want 126)", code, out, errOut)
 	}
