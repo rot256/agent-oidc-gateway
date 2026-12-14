@@ -55,6 +55,7 @@ type Config struct {
 	Cloudflare       *cloudflare.Config                   `yaml:"cloudflare,omitempty"`
 	Hetzner          hetznerpolicy.HetznerConfig          `yaml:"hetzner,omitempty"`
 	LoadedAt         time.Time                            `yaml:"-"`
+	Generation       uint64                               `yaml:"-"`
 	compiledGroups   map[string][]CredentialRule          `yaml:"-"`
 	// compiledCapabilities and catalog are set by Validate.
 	compiledCapabilities map[string]Capability `yaml:"-"`
