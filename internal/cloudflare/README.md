@@ -32,13 +32,14 @@ Cloudflare to echo this condition and schedules deletion if it differs.
 Token validity starts at the current second and ends at the earlier of the
 grant deadline and `now + cloudflare.token_lifetime` (default `10m`, allowed
 `2m` to `12h`), rounded down to whole seconds. The manager reuses tokens for
-the same grant, scope and target, extending a live token on demand once less
-than half its lifetime remains and minting a fresh token after expiry or
-extension failure. Shorter lifetimes make more Cloudflare API calls but leave
-a smaller window for an orphaned token. Ending the grant context triggers
-deletion with retry and backoff. Audit events identify the grant and Cloudflare
-token ID. API errors retain the HTTP status and numeric error codes and discard
-upstream error text.
+the same grant, scope and target, extending a live token on demand once at most
+half its lifetime remains (keeping the live token and retrying on later
+requests if an extension fails) and minting a fresh token once it expires or
+Cloudflare reports it gone. Shorter lifetimes make more Cloudflare API calls
+but leave a smaller window for an orphaned token. Ending the grant context
+triggers deletion with retry and backoff. Audit events identify the grant and
+Cloudflare token ID. API errors retain the HTTP status and numeric error codes
+and discard upstream error text.
 
 ## Configuration
 

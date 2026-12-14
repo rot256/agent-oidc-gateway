@@ -529,21 +529,39 @@ func (m *Manager) token(ctx, grantCtx context.Context, k key, resource string, e
 	// Extend a token that is still live; once expired, mint a fresh token
 	// instead of extending it.
 	if cur != nil && m.now().Before(curExpires) {
-		if err := m.extend(callCtx, k, cur, now, need); err == nil {
-			m.mu.Lock()
-			live := !m.closed && !cur.released && grantCtx.Err() == nil
-			m.mu.Unlock()
-			if !live {
-				return "", ErrGrantEnded
-			}
+		err := m.extend(callCtx, k, cur, now, need)
+		m.mu.Lock()
+		closedNow := m.closed
+		stillHeld := m.tokens[k] == cur && !cur.released
+		expiresOn := cur.expiresOn
+		m.mu.Unlock()
+		if closedNow || grantCtx.Err() != nil {
+			return "", ErrGrantEnded
+		}
+		if err == nil && stillHeld && m.now().Before(expiresOn) {
 			return cur.value.Reveal(), nil
 		}
-		// Fall through: replace the token with a fresh one.
+		// Keep serving a live token after a failed extension so a transient
+		// update error never replaces or breaks an active token before expiry;
+		// later requests retry the extension. Mint early only if Cloudflare
+		// confirmed the token is gone (404), it was invalidated, or it expired
+		// while the update was in flight.
+		if err != nil && stillHeld && !isNotFound(err) && m.now().Before(expiresOn) {
+			return cur.value.Reveal(), nil
+		}
+		// Recompute the target expiry after the obsolete/failed update before
+		// minting a replacement.
+		now = m.now()
+		lifetime = m.currentTokenLifetime()
+		need = targetExpiry(now, end, lifetime, k.lease != "")
+		if !need.After(now) {
+			return "", scopeError("the grant ends too soon for a Cloudflare token")
+		}
 	}
 	return m.mint(callCtx, grantCtx, k, resource, now, need)
 }
 
-// cached serves a still-valid token until less than half of min(token span,
+// cached serves a still-valid token until at most half of min(token span,
 // token_lifetime) (at least expirySkew) remains when a longer deadline is
 // available, so active use extends before expiry without updating on every
 // request. Tokens are never renewed in the background.

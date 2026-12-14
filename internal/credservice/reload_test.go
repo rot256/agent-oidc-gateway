@@ -530,6 +530,13 @@ func TestCloudflareReloadTokenLifetimeAppliesToNextMintAndExtension(t *testing.T
 	if err := mgr.applyConfig(core, &aborted, nil); err == nil {
 		t.Fatal("aborted reload unexpectedly succeeded")
 	}
+	// A fresh mint after the aborted reload must still use the active 10m cap.
+	if _, err := core.cf.Token(ctx, workersAuth.Ctx, "gr_after_abort", "dns", "example.org", start.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if s := fake.Snapshot(); len(s) != 2 || !s[1].ExpiresOn.Equal(start.Add(10*time.Minute)) {
+		t.Fatalf("mint after aborted reload = %+v, want expires_on=%v", s, start.Add(10*time.Minute))
+	}
 
 	// Reload changing only cloudflare.token_lifetime to 4m keeps the live manager
 	// and grant without deleting live tokens, and applies to the next mint and extension.
@@ -556,7 +563,7 @@ func TestCloudflareReloadTokenLifetimeAppliesToNextMintAndExtension(t *testing.T
 	if _, err := core.cf.Token(ctx, dnsAuth.Ctx, dnsAuth.GrantID, "dns", "example.com", start.Add(2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if s := fake.Snapshot(); len(s) != 2 || !s[1].ExpiresOn.Equal(start.Add(4*time.Minute)) {
+	if s := fake.Snapshot(); len(s) != 3 || !s[2].ExpiresOn.Equal(start.Add(4*time.Minute)) {
 		t.Fatalf("next mint after reload = %+v, want expires_on=%v", s, start.Add(4*time.Minute))
 	}
 

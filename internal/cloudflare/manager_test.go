@@ -755,11 +755,12 @@ func TestNewMintAfterExpiryDeletesOldToken(t *testing.T) {
 		}
 	})
 
-	t.Run("extend failure falls back to new mint", func(t *testing.T) {
+	t.Run("extend failure keeps live token and retries until recovery or expiry", func(t *testing.T) {
 		f := newFakeCloudflare(t)
 		start := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
 		var offset atomic.Int64
 		clock := func() time.Time { return start.Add(time.Duration(offset.Load())) }
+		f.SetClock(clock)
 		m := newTestManager(t, f, nil, cloudflare.WithClock(clock))
 		grantCtx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -771,20 +772,76 @@ func TestNewMintAfterExpiryDeletesOldToken(t *testing.T) {
 		}
 		id1 := f.Snapshot()[0].ID
 
-		// Inside extension window, fail PUT so the manager must replace the token.
+		// At minute 6 (4m remaining), update fails: keep serving the live token.
 		offset.Store(int64(6 * time.Minute))
 		f.SetUpdateFailure("cannot update token")
+		got, err := m.Token(t.Context(), grantCtx, "gr_extfail", "dns-edit", "example.com", grantEnd)
+		if err != nil || got != v1 {
+			t.Fatalf("failed extend while live: got=%q want=%q err=%v", got, v1, err)
+		}
+		if f.Creates() != 1 || len(f.Snapshot()) != 1 {
+			t.Fatalf("failed extend replaced live token: creates=%d snapshot=%+v", f.Creates(), f.Snapshot())
+		}
+
+		// Recovery at minute 7 retries the extension and succeeds in place.
+		offset.Store(int64(7 * time.Minute))
+		f.SetUpdateFailure("")
+		got, err = m.Token(t.Context(), grantCtx, "gr_extfail", "dns-edit", "example.com", grantEnd)
+		if err != nil || got != v1 {
+			t.Fatalf("recovered extend: got=%q want=%q err=%v", got, v1, err)
+		}
+		wantExt := start.Add(17 * time.Minute)
+		if s := f.Snapshot(); len(s) != 1 || s[0].ID != id1 || !s[0].ExpiresOn.Equal(wantExt) {
+			t.Fatalf("snapshot after recovered extend = %+v, want id=%s expires_on=%v", s, id1, wantExt)
+		}
+
+		// Persistent update failures keep serving v1 until actual expiry, then mint a fresh token.
+		f.SetUpdateFailure("update persistently failing")
+		offset.Store(int64(13 * time.Minute))
+		got, err = m.Token(t.Context(), grantCtx, "gr_extfail", "dns-edit", "example.com", grantEnd)
+		if err != nil || got != v1 || f.Creates() != 1 {
+			t.Fatalf("persistent update failure before expiry: got=%q creates=%d err=%v", got, f.Creates(), err)
+		}
+
+		// At actual expiry (minute 17), mint a fresh token and delete the expired one.
+		offset.Store(int64(17 * time.Minute))
 		v2, err := m.Token(t.Context(), grantCtx, "gr_extfail", "dns-edit", "example.com", grantEnd)
+		if err != nil || v2 == v1 {
+			t.Fatalf("mint at actual expiry: got=%q old=%q err=%v", v2, v1, err)
+		}
+		waitFor(t, "expired token deleted after persistent extend failures", func() bool {
+			s := f.Snapshot()
+			return len(s) == 1 && s[0].ID != id1 && s[0].Value == v2 && s[0].ExpiresOn.Equal(start.Add(27*time.Minute))
+		})
+	})
+
+	t.Run("extend 404 replaces missing token", func(t *testing.T) {
+		f := newFakeCloudflare(t)
+		start := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+		var offset atomic.Int64
+		clock := func() time.Time { return start.Add(time.Duration(offset.Load())) }
+		f.SetClock(clock)
+		m := newTestManager(t, f, nil, cloudflare.WithClock(clock))
+		grantCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		grantEnd := start.Add(2 * time.Hour)
+
+		v1, err := m.Token(t.Context(), grantCtx, "gr_gone", "dns-edit", "example.com", grantEnd)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if v2 == v1 {
-			t.Fatal("expected a fresh token when extend fails")
+		id1 := f.Snapshot()[0].ID
+
+		// Delete the token out of band; at minute 6 PUT returns 404 so a fresh token is minted.
+		f.Remove(id1)
+		offset.Store(int64(6 * time.Minute))
+		v2, err := m.Token(t.Context(), grantCtx, "gr_gone", "dns-edit", "example.com", grantEnd)
+		if err != nil || v2 == v1 {
+			t.Fatalf("404 extend replacement: got=%q old=%q err=%v", v2, v1, err)
 		}
-		waitFor(t, "unextendable token deleted", func() bool {
-			s := f.Snapshot()
-			return len(s) == 1 && s[0].ID != id1 && s[0].Value == v2
-		})
+		if s := f.Snapshot(); len(s) != 1 || s[0].Value != v2 || !s[0].ExpiresOn.Equal(start.Add(16*time.Minute)) {
+			t.Fatalf("snapshot after 404 replacement = %+v", s)
+		}
 	})
 }
 
@@ -839,5 +896,38 @@ func TestSetTokenLifetimeAppliesToNextMintAndExtension(t *testing.T) {
 	}
 	if s := f.Snapshot(); !s[0].ExpiresOn.Equal(start.Add(30 * time.Minute)) {
 		t.Fatalf("extended grant A expires_on = %v, want %v", s[0].ExpiresOn, start.Add(30*time.Minute))
+	}
+}
+
+func TestReviewExpiryOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		failPost bool
+	}{{"update_failure", false}, {"update_and_create_failure", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeCloudflare(t)
+			start := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+			var offset atomic.Int64
+			clock := func() time.Time { return start.Add(time.Duration(offset.Load())) }
+			f.SetClock(clock)
+			m := newTestManager(t, f, nil, cloudflare.WithClock(clock))
+			request := func() (string, error) {
+				return m.Token(t.Context(), t.Context(), "gr_live", "dns-edit", "example.com", start.Add(2*time.Hour))
+			}
+			first, err := request()
+			if err != nil {
+				t.Fatal(err)
+			}
+			expiry := f.Snapshot()[0].ExpiresOn
+			offset.Store(int64(6 * time.Minute))
+			f.SetUpdateFailure("update unavailable")
+			if tc.failPost {
+				f.SetCreateFailure("create unavailable")
+			}
+			next, err := request()
+			if next != first || err != nil || f.Creates() != 1 {
+				t.Fatalf("remaining at request=%s, creates=%d, original reused=%t, err=%v", expiry.Sub(clock()), f.Creates(), first == next, err)
+			}
+		})
 	}
 }
