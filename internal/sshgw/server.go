@@ -597,7 +597,6 @@ type bastionConn struct {
 	upstream       *ssh.Client
 	upstreamConfig sshpolicy.BoxCredentials
 	watched        map[string]struct{}
-	signGuards     map[string]func() // by signing grant, held until transport shutdown
 
 	wg sync.WaitGroup
 }
@@ -771,8 +770,117 @@ func (bc *bastionConn) watchGrant(authRes *credservice.AuthorizationResult, mode
 	}()
 }
 
+// watchSignGrant watches a signing operation's grant for the lifetime of that
+// single channel operation only. Ending or revoking the grant aborts only this
+// channel (leaving the shared SSH transport and any concurrent or subsequent
+// signing operations under another permission untouched); ending the session
+// closes the whole connection. The returned stop function cancels the watcher
+// and waits for it to exit.
+func (bc *bastionConn) watchSignGrant(
+	opCtx context.Context,
+	cancelOp context.CancelFunc,
+	ch ssh.Channel,
+	authRes *credservice.AuthorizationResult,
+	perm string,
+) func() {
+	if authRes == nil {
+		return func() {}
+	}
+	watchCtx, cancelWatch := context.WithCancel(opCtx)
+	done := make(chan struct{})
+
+	bc.wg.Add(1)
+	go func() {
+		defer bc.wg.Done()
+		defer close(done)
+		current := authRes
+		follow := func(next *credservice.AuthorizationResult) {
+			current = next
+		}
+
+		recheckTicker := time.NewTicker(bc.srv.recheckInterval)
+		defer recheckTicker.Stop()
+
+		abortOp := func() {
+			cancelOp()
+			_ = ch.Close()
+		}
+
+		for {
+			var expC <-chan time.Time
+			var expTimer *time.Timer
+			if !current.ExpiresAt.IsZero() {
+				expTimer = time.NewTimer(max(0, current.ExpiresAt.Sub(bc.srv.now())))
+				expC = expTimer.C
+			}
+			stopExpiry := func() {
+				if expTimer != nil {
+					expTimer.Stop()
+				}
+			}
+
+			select {
+			case <-watchCtx.Done():
+				stopExpiry()
+				return
+			case <-bc.sessDone:
+				stopExpiry()
+				bc.closeAll()
+				return
+			case <-current.Done:
+				stopExpiry()
+				abortOp()
+				return
+			case <-expC:
+				next, err := bc.checkGrantCtx(watchCtx, perm, false)
+				if err != nil {
+					if errors.Is(err, credservice.ErrInvalidSession) || errors.Is(err, credservice.ErrClosed) {
+						bc.closeAll()
+					} else {
+						abortOp()
+					}
+					return
+				}
+				if !next.ExpiresAt.IsZero() && !next.ExpiresAt.After(current.ExpiresAt) {
+					// Guard against sub-millisecond boundary spins between clocks.
+					select {
+					case <-watchCtx.Done():
+						return
+					case <-time.After(10 * time.Millisecond):
+					}
+				}
+				follow(next)
+			case <-recheckTicker.C:
+				stopExpiry()
+				next, err := bc.checkGrantCtx(watchCtx, perm, false)
+				if err != nil {
+					if errors.Is(err, credservice.ErrInvalidSession) || errors.Is(err, credservice.ErrClosed) {
+						bc.closeAll()
+					} else {
+						abortOp()
+					}
+					return
+				}
+				follow(next)
+			}
+		}
+	}()
+
+	var stopOnce sync.Once
+	return func() {
+		stopOnce.Do(func() {
+			cancelWatch()
+			<-done
+		})
+	}
+}
+
 func (bc *bastionConn) checkGrant(mode string, use bool) (*credservice.AuthorizationResult, error) {
-	ctx, cancel := context.WithTimeout(bc.ctx, bc.srv.handshakeTimeout)
+	return bc.checkGrantCtx(bc.ctx, mode, use)
+}
+
+func (bc *bastionConn) checkGrantCtx(parentCtx context.Context, mode string, use bool) (*credservice.AuthorizationResult, error) {
+	ctx, cancel := context.WithTimeout(parentCtx, bc.srv.handshakeTimeout)
 	defer cancel()
 	if !use {
 		ctx = credservice.WithoutGrantActivity(ctx)
@@ -885,9 +993,15 @@ func (s *Server) handleConn(rawConn net.Conn) {
 		return
 	}
 
-	// The connection holds every grant it is authorized under until it ends.
-	opCtx, endOperation := credservice.WithOperation(s.baseCtx)
-	connCtx, cancelConn := context.WithCancel(opCtx)
+	// Box connections hold their grant for the life of the connection; signing
+	// connections scope WithOperation and grant watches per exec channel so
+	// commit and tag signing remain independent across reused connections.
+	connBase := s.baseCtx
+	endOperation := func() {}
+	if mode != connModeSign {
+		connBase, endOperation = credservice.WithOperation(s.baseCtx)
+	}
+	connCtx, cancelConn := context.WithCancel(connBase)
 	bc := &bastionConn{
 		srv:       s,
 		sconn:     sconn,
@@ -913,11 +1027,6 @@ func (s *Server) handleConn(rawConn net.Conn) {
 	defer func() {
 		bc.closeAll()
 		bc.wg.Wait()
-		// All sign handlers have finished registering their guards. Release
-		// them without holding bc.mu because cleanup takes the service lock.
-		for _, unguard := range bc.signGuards {
-			unguard()
-		}
 		endOperation()
 		s.unregisterConn(bc, sessionID)
 	}()

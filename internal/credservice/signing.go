@@ -3,6 +3,7 @@ package credservice
 import (
 	"context"
 	"io"
+	"sync"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -158,9 +159,11 @@ func (c *memoryCore) signingGrantLocked(ctx context.Context, auth *Authorization
 // GuardDelivery atomically rechecks the exact signing grant and registers the
 // transport until the returned cleanup function is called. The transport must
 // be comparable, and Close must interrupt writes immediately, without a
-// protocol handshake or waiting on this service. Call cleanup only once the
-// transport is closed: a successful SSH channel write can still be queued
-// during rekey. Revocation cannot recall bytes already sent.
+// protocol handshake or waiting on this service. Keep the guard registered
+// until the written signature has flushed past any transport rekey queue (for
+// example, after a synchronous SSH global request round trip) or the transport
+// has closed. Concurrent deliveries on the same transport are reference-counted,
+// and cleanup is idempotent. Revocation cannot recall bytes already sent.
 func (r *SignResult) GuardDelivery(ctx context.Context, transport io.Closer) (func(), error) {
 	c := r.core
 	c.mu.Lock()
@@ -170,12 +173,19 @@ func (r *SignResult) GuardDelivery(ctx context.Context, transport io.Closer) (fu
 		return nil, err
 	}
 	if g.signDeliveries == nil {
-		g.signDeliveries = make(map[io.Closer]struct{})
+		g.signDeliveries = make(map[io.Closer]int)
 	}
-	g.signDeliveries[transport] = struct{}{}
+	g.signDeliveries[transport]++
+	var once sync.Once
 	return func() {
-		c.mu.Lock()
-		delete(g.signDeliveries, transport)
-		c.mu.Unlock()
+		once.Do(func() {
+			c.mu.Lock()
+			if n := g.signDeliveries[transport]; n <= 1 {
+				delete(g.signDeliveries, transport)
+			} else {
+				g.signDeliveries[transport] = n - 1
+			}
+			c.mu.Unlock()
+		})
 	}, nil
 }

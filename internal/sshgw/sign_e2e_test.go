@@ -452,41 +452,42 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 		}
 		defer liveClient.Close()
 
-		// Exercise the grant on this connection so it is definitely watched
-		// before RevokeGrant races with connection startup.
-		warm, err := liveClient.NewSession()
+		// Start an active commit signing operation so its grant watch is live,
+		// then revoke sign:commit and verify the operation aborts immediately
+		// while follow-up commit signing fails on both existing and fresh conns.
+		active, err := liveClient.NewSession()
 		if err != nil {
-			t.Fatalf("warm NewSession: %v", err)
+			t.Fatalf("active NewSession: %v", err)
 		}
-		warm.Stdin = bytes.NewReader(commitPayload)
-		if out, err := warm.Output("sign"); err != nil || !strings.HasPrefix(string(out), "-----BEGIN SSH SIGNATURE-----\n") {
-			_ = warm.Close()
-			t.Fatalf("warm sign failed: err=%v len=%d", err, len(out))
+		defer active.Close()
+		pr, pw := io.Pipe()
+		defer pw.Close()
+		var activeOut bytes.Buffer
+		active.Stdin = pr
+		active.Stdout = &activeOut
+		if err := active.Start("sign"); err != nil {
+			t.Fatalf("start sign: %v", err)
 		}
-		_ = warm.Close()
-
-		connClosed := make(chan error, 1)
-		go func() {
-			connClosed <- liveClient.Wait()
-		}()
+		activeDone := make(chan error, 1)
+		go func() { activeDone <- active.Wait() }()
 
 		if err := svc.RevokeGrant(ctx, signSessID, signGrantID, "approver-1", nil); err != nil {
 			t.Fatalf("RevokeGrant: %v", err)
 		}
 
 		select {
-		case <-connClosed:
+		case err := <-activeDone:
+			if err == nil || activeOut.Len() != 0 {
+				t.Fatalf("active sign after grant revocation: err=%v stdout=%q", err, activeOut.String())
+			}
 		case <-time.After(3 * time.Second):
-			t.Fatalf("live sign@ connection was not closed after grant revocation")
+			t.Fatalf("active sign channel was not aborted after grant revocation")
 		}
 
-		if c, err := dialSign(certSigner); err != nil {
-			t.Fatalf("dial sign@ after grant revocation: %v", err)
-		} else {
+		checkRefused := func(c *ssh.Client, label string) {
 			s, err := c.NewSession()
 			if err != nil {
-				_ = c.Close()
-				t.Fatalf("NewSession after grant revocation: %v", err)
+				t.Fatalf("%s NewSession after grant revocation: %v", label, err)
 			}
 			var stdout, stderr bytes.Buffer
 			s.Stdin = bytes.NewReader(commitPayload)
@@ -494,10 +495,16 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 			s.Stderr = &stderr
 			err = s.Run("sign")
 			_ = s.Close()
-			_ = c.Close()
 			if err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), "gw add 'sign:commit'") {
-				t.Fatalf("sign after grant revocation: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+				t.Fatalf("%s sign after grant revocation: err=%v stdout=%q stderr=%q", label, err, stdout.String(), stderr.String())
 			}
+		}
+		checkRefused(liveClient, "existing sign@")
+		if c, err := dialSign(certSigner); err != nil {
+			t.Fatalf("dial sign@ after grant revocation: %v", err)
+		} else {
+			checkRefused(c, "fresh sign@")
+			_ = c.Close()
 		}
 	})
 
@@ -1030,45 +1037,56 @@ func testSSHTagSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 			t.Fatal(err)
 		}
 		defer liveClient.Close()
-		warm, err := liveClient.NewSession()
+		active, err := liveClient.NewSession()
 		if err != nil {
 			t.Fatal(err)
 		}
-		warm.Stdin = bytes.NewReader(tagPayload)
-		if out, err := warm.Output("sign-tag"); err != nil || !strings.HasPrefix(string(out), "-----BEGIN SSH SIGNATURE-----\n") {
-			_ = warm.Close()
-			t.Fatalf("warm sign-tag failed: err=%v len=%d", err, len(out))
+		defer active.Close()
+		pr, pw := io.Pipe()
+		defer pw.Close()
+		var activeOut bytes.Buffer
+		active.Stdin = pr
+		active.Stdout = &activeOut
+		if err := active.Start("sign-tag"); err != nil {
+			t.Fatalf("start sign-tag: %v", err)
 		}
-		_ = warm.Close()
+		activeDone := make(chan error, 1)
+		go func() { activeDone <- active.Wait() }()
 
-		connClosed := make(chan error, 1)
-		go func() { connClosed <- liveClient.Wait() }()
 		if err := svc.RevokeGrant(ctx, signSessID, signGrantID, "approver-1", nil); err != nil {
 			t.Fatal(err)
 		}
 		select {
-		case <-connClosed:
+		case err := <-activeDone:
+			if err == nil || activeOut.Len() != 0 {
+				t.Fatalf("active sign-tag after revoke: err=%v stdout=%q", err, activeOut.String())
+			}
 		case <-time.After(3 * time.Second):
-			t.Fatal("live sign@ connection was not closed after sign:tag grant revocation")
+			t.Fatal("active sign-tag channel was not aborted after sign:tag grant revocation")
 		}
+
+		checkRefused := func(c *ssh.Client, label string) {
+			s, err := c.NewSession()
+			if err != nil {
+				t.Fatalf("%s NewSession: %v", label, err)
+			}
+			defer s.Close()
+			var stdout, stderr bytes.Buffer
+			s.Stdin = bytes.NewReader(tagPayload)
+			s.Stdout = &stdout
+			s.Stderr = &stderr
+			if err := s.Run("sign-tag"); err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), "gw add 'sign:tag'") {
+				t.Fatalf("%s sign-tag after revoke: err=%v stdout=%q stderr=%q", label, err, stdout.String(), stderr.String())
+			}
+		}
+		checkRefused(liveClient, "existing sign@")
 
 		c, err := dialSign(tagCert)
 		if err != nil {
 			t.Fatalf("dial sign@ after revoke: %v", err)
 		}
 		defer c.Close()
-		s, err := c.NewSession()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer s.Close()
-		var stdout, stderr bytes.Buffer
-		s.Stdin = bytes.NewReader(tagPayload)
-		s.Stdout = &stdout
-		s.Stderr = &stderr
-		if err := s.Run("sign-tag"); err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), "gw add 'sign:tag'") {
-			t.Fatalf("sign-tag after revoke: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
-		}
+		checkRefused(c, "fresh sign@")
 	})
 
 	_ = sshSrv.Close()
@@ -1337,6 +1355,235 @@ func TestSSHSigningPermissionIsolationAndStandingAudit(t *testing.T) {
 			out2, err := sess2.Output(tc.cmd)
 			if err != nil || !strings.HasPrefix(string(out2), "-----BEGIN SSH SIGNATURE-----\n") {
 				t.Fatalf("follow-up %s failed: err=%v out=%q", tc.cmd, err, string(out2))
+			}
+		})
+	}
+
+	// Reused connection: finish one signing operation, start the other kind on
+	// the same SSH connection, and revoke the first operation's grant while the
+	// second operation is live. Both directions must complete without interruption.
+	for _, tc := range []struct {
+		name           string
+		firstCmd       string
+		firstPayload   []byte
+		secondCmd      string
+		secondPayload  []byte
+		revokePerm     string
+		wantDeniedHint string
+	}{
+		{
+			name:           "reused_conn_commit_then_tag_revoke_commit",
+			firstCmd:       "sign",
+			firstPayload:   commitPayload,
+			secondCmd:      "sign-tag",
+			secondPayload:  tagPayload,
+			revokePerm:     sshpolicy.PermSignCommit,
+			wantDeniedHint: "gw add 'sign:commit'",
+		},
+		{
+			name:           "reused_conn_tag_then_commit_revoke_tag",
+			firstCmd:       "sign-tag",
+			firstPayload:   tagPayload,
+			secondCmd:      "sign",
+			secondPayload:  commitPayload,
+			revokePerm:     sshpolicy.PermSignTag,
+			wantDeniedHint: "gw add 'sign:tag'",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			svc, sshSrv, sshAddr, statusURL, httpClient, uiCookie, _ := newHarness(t, false, false, true)
+			id := newEnrolledIdentity(t, svc)
+
+			for _, perm := range []string{sshpolicy.PermSignCommit, sshpolicy.PermSignTag} {
+				reqOut, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+					Identity: id,
+					Pairs:    []credservice.PairInput{{Permission: perm}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				statusui.Approve(t, httpClient, statusURL, uiCookie, reqOut.RequestID)
+			}
+
+			client := dialFor(t, ctx, svc, sshSrv, sshAddr, id)
+
+			// 1. Complete the first signing operation on the connection.
+			firstSess, err := client.NewSession()
+			if err != nil {
+				t.Fatalf("first NewSession: %v", err)
+			}
+			firstSess.Stdin = bytes.NewReader(tc.firstPayload)
+			firstOut, err := firstSess.Output(tc.firstCmd)
+			_ = firstSess.Close()
+			if err != nil || !strings.HasPrefix(string(firstOut), "-----BEGIN SSH SIGNATURE-----\n") {
+				t.Fatalf("first %s failed: err=%v out=%q", tc.firstCmd, err, string(firstOut))
+			}
+
+			// 2. Start the second kind of signing operation on the same connection.
+			secondSess, err := client.NewSession()
+			if err != nil {
+				t.Fatalf("second NewSession: %v", err)
+			}
+			defer secondSess.Close()
+			pr, pw := io.Pipe()
+			var stdout, stderr bytes.Buffer
+			secondSess.Stdin = pr
+			secondSess.Stdout = &stdout
+			secondSess.Stderr = &stderr
+			if err := secondSess.Start(tc.secondCmd); err != nil {
+				t.Fatalf("start %s: %v", tc.secondCmd, err)
+			}
+
+			// 3. Revoke the already-used grant while the second operation waits for stdin.
+			sessID, grantID := findGrant(t, ctx, svc, tc.revokePerm)
+			if err := svc.RevokeGrant(ctx, sessID, grantID, "approver-1", nil); err != nil {
+				t.Fatalf("RevokeGrant(%s): %v", tc.revokePerm, err)
+			}
+
+			// 4. Finish the second operation and assert it succeeds with a signature.
+			if _, err := pw.Write(tc.secondPayload); err != nil {
+				t.Fatalf("write %s payload after revoking %s: %v", tc.secondCmd, tc.revokePerm, err)
+			}
+			if err := pw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := secondSess.Wait(); err != nil {
+				t.Fatalf("revoking used %s interrupted following %s on reused connection: %v (stderr=%q)", tc.revokePerm, tc.secondCmd, err, stderr.String())
+			}
+			if !strings.HasPrefix(stdout.String(), "-----BEGIN SSH SIGNATURE-----\n") {
+				t.Fatalf("%s stdout missing SSHSIG: %q", tc.secondCmd, stdout.String())
+			}
+
+			// 5. The still-live permission keeps working on the same connection,
+			//    while the revoked permission is refused cleanly on that connection.
+			stillLive, err := client.NewSession()
+			if err != nil {
+				t.Fatalf("follow-up live NewSession: %v", err)
+			}
+			stillLive.Stdin = bytes.NewReader(tc.secondPayload)
+			liveOut, err := stillLive.Output(tc.secondCmd)
+			_ = stillLive.Close()
+			if err != nil || !strings.HasPrefix(string(liveOut), "-----BEGIN SSH SIGNATURE-----\n") {
+				t.Fatalf("follow-up %s failed: err=%v out=%q", tc.secondCmd, err, string(liveOut))
+			}
+
+			revokedSess, err := client.NewSession()
+			if err != nil {
+				t.Fatalf("follow-up revoked NewSession: %v", err)
+			}
+			var revOut, revErr bytes.Buffer
+			revokedSess.Stdin = bytes.NewReader(tc.firstPayload)
+			revokedSess.Stdout = &revOut
+			revokedSess.Stderr = &revErr
+			err = revokedSess.Run(tc.firstCmd)
+			_ = revokedSess.Close()
+			if err == nil || revOut.Len() != 0 || !strings.Contains(revErr.String(), tc.wantDeniedHint) {
+				t.Fatalf("revoked %s on reused conn: err=%v stdout=%q stderr=%q, want %q", tc.firstCmd, err, revOut.String(), revErr.String(), tc.wantDeniedHint)
+			}
+		})
+	}
+
+	// Multiplexed channels on one connection: revoking one grant immediately
+	// aborts only the channel using that grant while the concurrent channel
+	// using the other permission completes cleanly.
+	for _, tc := range []struct {
+		name        string
+		abortCmd    string
+		keepCmd     string
+		keepPayload []byte
+		revokePerm  string
+	}{
+		{
+			name:        "multiplexed_revoke_commit_only_aborts_commit",
+			abortCmd:    "sign",
+			keepCmd:     "sign-tag",
+			keepPayload: tagPayload,
+			revokePerm:  sshpolicy.PermSignCommit,
+		},
+		{
+			name:        "multiplexed_revoke_tag_only_aborts_tag",
+			abortCmd:    "sign-tag",
+			keepCmd:     "sign",
+			keepPayload: commitPayload,
+			revokePerm:  sshpolicy.PermSignTag,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			svc, sshSrv, sshAddr, statusURL, httpClient, uiCookie, _ := newHarness(t, false, false, true)
+			id := newEnrolledIdentity(t, svc)
+
+			for _, perm := range []string{sshpolicy.PermSignCommit, sshpolicy.PermSignTag} {
+				reqOut, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+					Identity: id,
+					Pairs:    []credservice.PairInput{{Permission: perm}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				statusui.Approve(t, httpClient, statusURL, uiCookie, reqOut.RequestID)
+			}
+
+			client := dialFor(t, ctx, svc, sshSrv, sshAddr, id)
+
+			abortSess, err := client.NewSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer abortSess.Close()
+			abortPR, abortPW := io.Pipe()
+			defer abortPW.Close()
+			var abortOut bytes.Buffer
+			abortSess.Stdin = abortPR
+			abortSess.Stdout = &abortOut
+			if err := abortSess.Start(tc.abortCmd); err != nil {
+				t.Fatalf("start %s: %v", tc.abortCmd, err)
+			}
+			abortDone := make(chan error, 1)
+			go func() { abortDone <- abortSess.Wait() }()
+
+			keepSess, err := client.NewSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer keepSess.Close()
+			keepPR, keepPW := io.Pipe()
+			var keepOut, keepErr bytes.Buffer
+			keepSess.Stdin = keepPR
+			keepSess.Stdout = &keepOut
+			keepSess.Stderr = &keepErr
+			if err := keepSess.Start(tc.keepCmd); err != nil {
+				t.Fatalf("start %s: %v", tc.keepCmd, err)
+			}
+
+			sessID, grantID := findGrant(t, ctx, svc, tc.revokePerm)
+			if err := svc.RevokeGrant(ctx, sessID, grantID, "approver-1", nil); err != nil {
+				t.Fatalf("RevokeGrant(%s): %v", tc.revokePerm, err)
+			}
+
+			select {
+			case err := <-abortDone:
+				if err == nil || abortOut.Len() != 0 {
+					t.Fatalf("revoked %s channel: err=%v stdout=%q", tc.abortCmd, err, abortOut.String())
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("revoked %s channel did not terminate promptly", tc.abortCmd)
+			}
+
+			if _, err := keepPW.Write(tc.keepPayload); err != nil {
+				t.Fatalf("write %s payload after revoking %s: %v", tc.keepCmd, tc.revokePerm, err)
+			}
+			if err := keepPW.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := keepSess.Wait(); err != nil {
+				t.Fatalf("revoking %s interrupted multiplexed %s: %v (stderr=%q)", tc.revokePerm, tc.keepCmd, err, keepErr.String())
+			}
+			if !strings.HasPrefix(keepOut.String(), "-----BEGIN SSH SIGNATURE-----\n") {
+				t.Fatalf("multiplexed %s missing SSHSIG: %q", tc.keepCmd, keepOut.String())
 			}
 		})
 	}
