@@ -437,12 +437,15 @@ type AuthorizationResult struct {
 // grant backing r ends or is revoked. When r was produced by the credential
 // service, cancellation runs synchronously before the revoking call returns.
 // The returned cancel function releases all watchers and waits for any
-// channel-based fallback watchers to exit.
+// channel-based fallback watchers to exit. If authorization ends first,
+// context.Cause reports ErrAccessDenied. A canceled parent keeps its own cause.
 func (r *AuthorizationResult) BindContext(parent context.Context) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancelCause := context.WithCancelCause(parent)
+	cancel := func() { cancelCause(nil) }
 	if r == nil {
 		return ctx, cancel
 	}
+	cancelGrant := context.CancelFunc(func() { cancelCause(ErrAccessDenied) })
 	if r.core != nil {
 		c := r.core
 		c.mu.Lock()
@@ -466,16 +469,16 @@ func (r *AuthorizationResult) BindContext(parent context.Context) (context.Conte
 				if g.requestCancels == nil {
 					g.requestCancels = make(map[*context.CancelFunc]struct{})
 				}
-				g.requestCancels[&cancel] = struct{}{}
+				g.requestCancels[&cancelGrant] = struct{}{}
 				registered = append(registered, g)
 			}
 		}
 		if !live {
 			for _, g := range registered {
-				delete(g.requestCancels, &cancel)
+				delete(g.requestCancels, &cancelGrant)
 			}
 			c.mu.Unlock()
-			cancel()
+			cancelGrant()
 			return ctx, cancel
 		}
 		c.mu.Unlock()
@@ -483,7 +486,7 @@ func (r *AuthorizationResult) BindContext(parent context.Context) (context.Conte
 			cancel()
 			c.mu.Lock()
 			for _, g := range registered {
-				delete(g.requestCancels, &cancel)
+				delete(g.requestCancels, &cancelGrant)
 			}
 			c.mu.Unlock()
 		}
@@ -495,7 +498,7 @@ func (r *AuthorizationResult) BindContext(parent context.Context) (context.Conte
 			return
 		}
 		if gc.Err() != nil {
-			cancel()
+			cancelGrant()
 			return
 		}
 		if ch := gc.Done(); ch != nil {
@@ -504,7 +507,7 @@ func (r *AuthorizationResult) BindContext(parent context.Context) (context.Conte
 			}
 			bound[ch] = struct{}{}
 		}
-		stops = append(stops, context.AfterFunc(gc, cancel))
+		stops = append(stops, context.AfterFunc(gc, cancelGrant))
 	}
 	bindCtx(r.Ctx)
 	for _, gc := range r.grantCtxs {
@@ -521,7 +524,7 @@ func (r *AuthorizationResult) BindContext(parent context.Context) (context.Conte
 		bound[ch] = struct{}{}
 		select {
 		case <-ch:
-			cancel()
+			cancelGrant()
 			return
 		default:
 		}
@@ -538,7 +541,7 @@ func (r *AuthorizationResult) BindContext(parent context.Context) (context.Conte
 			defer wg.Done()
 			select {
 			case <-done:
-				cancel()
+				cancelGrant()
 			case <-ctx.Done():
 			}
 		}(ch)
