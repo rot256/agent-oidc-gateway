@@ -67,6 +67,20 @@ func TestNativeGitHubProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	t.Run("session errors", func(t *testing.T) {
+		env := []string{"HOME=" + home, "PATH=" + native + ":/usr/bin:/bin", "TMPDIR=" + root,
+			"GW_DIR=" + filepath.Join(work, "not-enrolled"), "GIT_CONFIG_NOSYSTEM=1"}
+		for _, args := range [][]string{
+			{"run", "gh", "api", "user"},
+			{"run", "git", "ls-remote", "https://github.com/Acme/widgets"},
+		} {
+			got := runCommand(t, work, env, gw, args...)
+			if got.code == 0 || !strings.Contains(got.err, `gw run: workspace not found; run "gw init" to enroll`) {
+				t.Fatalf("%v did not report the enrollment error: %+v", args, got)
+			}
+		}
+	})
+
 	t.Run("configuration", func(t *testing.T) {
 		for _, nesting := range []struct{ name, variable, relativeConfig string }{
 			{"explicit", "GH_CONFIG_DIR", "config"},

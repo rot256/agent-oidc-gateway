@@ -46,6 +46,29 @@ func TestRunExecFailurePrintsFixedMessages(t *testing.T) {
 	}
 }
 
+func TestRunGitHubNativeWrapDepth(t *testing.T) {
+	root := t.TempDir()
+	gw := buildAWSFixtureGW(t, root)
+	for _, tool := range []string{"gh", "git"} {
+		t.Run(tool, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(root, tool), []byte("#!/bin/sh\nprintf '%s\\n' \"$GW_WRAP_DEPTH\"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			env := awsFixtureEnv(root, root+":/usr/bin:/bin")
+			atLimit := append(slices.Clone(env), envWrapDepth+"="+strconv.Itoa(maxWrapDepth))
+			got := runAWSFixture(t, gw, root, atLimit, []string{"run", tool}, "")
+			if got.code != exitError || got.stdout != "" || !strings.Contains(got.stderr, "wrapper nesting limit exceeded") {
+				t.Fatalf("at limit: %+v", got)
+			}
+			belowLimit := append(slices.Clone(env), envWrapDepth+"="+strconv.Itoa(maxWrapDepth-1))
+			got = runAWSFixture(t, gw, root, belowLimit, []string{"run", tool}, "")
+			if got.code != 0 || got.stdout != strconv.Itoa(maxWrapDepth)+"\n" || got.stderr != "" {
+				t.Fatalf("below limit: %+v", got)
+			}
+		})
+	}
+}
+
 func TestRunProcess(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

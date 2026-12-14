@@ -7,19 +7,35 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
 )
 
+type NativeGitHubProxy struct {
+	*ghproxy.Invocation
+	sessionErr atomic.Pointer[error]
+}
+
+// SessionError returns the error opening the Bastion session, if attempted.
+func (p *NativeGitHubProxy) SessionError() error {
+	if err := p.sessionErr.Load(); err != nil {
+		return *err
+	}
+	return nil
+}
+
 // StartNativeGitHubProxy opens the enrollment on the first GitHub request.
 // Native commands that never use the listener need no Bastion session.
-func StartNativeGitHubProxy(ctx context.Context, opts SessionOptions) (*ghproxy.Invocation, error) {
+func StartNativeGitHubProxy(ctx context.Context, opts SessionOptions) (*NativeGitHubProxy, error) {
 	ctx, cancel := context.WithCancel(ctx)
+	proxy := &NativeGitHubProxy{}
 	open := sync.OnceValues(func() (ghproxy.Relay, error) {
 		session, err := OpenGatewaySession(ctx, opts)
 		if err != nil {
+			proxy.sessionErr.Store(&err)
 			return nil, err
 		}
 		relay := session.githubRelay()
@@ -42,7 +58,8 @@ func StartNativeGitHubProxy(ctx context.Context, opts SessionOptions) (*ghproxy.
 		return nil, err
 	}
 	context.AfterFunc(p.Context(), cancel)
-	return p, nil
+	proxy.Invocation = p
+	return proxy, nil
 }
 
 func (s *GatewaySession) StartGitHubProxy(ctx context.Context) (*ghproxy.Invocation, error) {

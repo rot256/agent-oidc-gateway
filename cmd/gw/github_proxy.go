@@ -20,18 +20,26 @@ func runGitHubNative(ctx context.Context, argv []string, opts cliOptions) int {
 	if len(paths) == 0 {
 		return runExecFailure(opts.stderr, status)
 	}
+	parent, err := withIncrementedWrapDepth(gwclient.StripBootstrapEnv(os.Environ()))
+	if err != nil {
+		fmt.Fprintf(opts.stderr, "gw run: %s\n", err)
+		return exitError
+	}
 	proxy, err := gwclient.StartNativeGitHubProxy(ctx, opts.sessionOptions())
 	if err != nil {
 		return launchFailure(opts.stderr, "gw run", err)
 	}
 	defer func() {
 		_ = proxy.Close()
+		if err := proxy.SessionError(); err != nil {
+			fmt.Fprintf(opts.stderr, "gw run: %s\n", gwclient.FormatClientError(err))
+		}
 		if proxy.TokenGrantMissing() {
 			fmt.Fprintln(opts.stderr, "gw run: "+wire.TokenGrantAdvice)
 		}
 	}()
 
-	env, err := gwclient.GitHubProxyEnvironment(proxy, argv[0], gwclient.StripBootstrapEnv(os.Environ()))
+	env, err := gwclient.GitHubProxyEnvironment(proxy.Invocation, argv[0], parent)
 	if err != nil {
 		return launchFailure(opts.stderr, "gw run", err)
 	}
