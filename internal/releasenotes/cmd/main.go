@@ -10,11 +10,13 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/releasenotes"
@@ -55,19 +57,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func check(fsys fs.FS, base string) (string, error) {
-	added, err := addedNotes(base + "...HEAD")
-	if err != nil {
-		return "", err
-	}
-	tags, err := gitLines("tag", "--list", "v*")
-	if err != nil {
-		return "", err
-	}
-	versions, err := noteVersions(base)
-	if err != nil {
-		return "", err
-	}
-	tag, err := releasenotes.CheckAdded(fsys, added, append(tags, versions...))
+	tag, err := checkRange(fsys, base, base+"...HEAD", true)
 	if err != nil || tag == "" {
 		return "", err
 	}
@@ -75,17 +65,49 @@ func check(fsys fs.FS, base string) (string, error) {
 }
 
 func push(fsys fs.FS, before string) (string, error) {
-	added, err := addedNotes(before + "..HEAD")
-	if err != nil {
-		return "", err
-	}
 	// The before tree keeps the version floor fixed across retries, even
 	// when tags from later pushes have appeared.
-	versions, err := noteVersions(before)
+	return checkRange(fsys, before, before+"..HEAD", false)
+}
+
+func checkRange(fsys fs.FS, base, commitRange string, includeTaggedVersions bool) (string, error) {
+	tags, err := gitLines("tag", "--list", "v*")
 	if err != nil {
 		return "", err
 	}
+	if err := checkRemovedNotes(commitRange, tags); err != nil {
+		return "", err
+	}
+	added, err := changedNotes(commitRange, "A")
+	if err != nil || len(added) == 0 {
+		return "", err
+	}
+	versions, err := noteVersions(base)
+	if err != nil {
+		return "", err
+	}
+	if includeTaggedVersions {
+		versions = append(versions, tags...)
+	}
 	return releasenotes.CheckAdded(fsys, added, versions)
+}
+
+var errPendingNotesRemoval = errors.New("cannot remove pending release notes")
+
+func checkRemovedNotes(commitRange string, tags []string) error {
+	// Treat renames as removals and additions. A file replaced with a
+	// non-regular file can also drop the version from the next base tree.
+	removed, err := changedNotes(commitRange, "DT")
+	if err != nil {
+		return err
+	}
+	for _, name := range removed {
+		tag, err := releasenotes.VersionOf(name)
+		if err == nil && !slices.Contains(tags, tag) {
+			return fmt.Errorf("%w %s: tag %s first, or ask the owner to handle this release", errPendingNotesRemoval, name, tag)
+		}
+	}
+	return nil
 }
 
 func noteVersions(base string) ([]string, error) {
@@ -106,8 +128,8 @@ func noteVersions(base string) ([]string, error) {
 	return versions, nil
 }
 
-func addedNotes(commitRange string) ([]string, error) {
-	return gitLines("diff", "--no-renames", "--diff-filter=A", "--name-only", "--end-of-options", commitRange, "--", releasenotes.Dir+"/")
+func changedNotes(commitRange, filter string) ([]string, error) {
+	return gitLines("diff", "--no-renames", "--diff-filter="+filter, "--name-only", "--end-of-options", commitRange, "--", releasenotes.Dir+"/")
 }
 
 func gitLines(args ...string) ([]string, error) {
