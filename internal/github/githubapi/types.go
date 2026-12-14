@@ -34,6 +34,12 @@ type ViewInput struct {
 	// it the result has none; GitHub serves checks only to credentials that
 	// may read them.
 	IncludeChecks bool `json:"include_checks,omitzero"`
+	// OmitReviewRequests leaves a pull request's review requests out, for
+	// reads that do not show them (pr checks, pr merge, pr view --json
+	// without reviewRequests). gh selects review requests only for those
+	// that show them, and GitHub refuses the team reviewers in them to a
+	// classic token without the read:org scope.
+	OmitReviewRequests bool `json:"omit_review_requests,omitzero"`
 }
 
 type PRCreateInput struct {

@@ -59,6 +59,9 @@ type integrationGitHub struct {
 	// scope: GitHub refuses every GraphQL query that selects project
 	// items, whole (githubscopes.ProjectRefusal).
 	noProjectScope atomic.Bool
+	// noOrgScope, with noProjectScope, models a classic token with scopes
+	// repo and workflow only: team reviewers are refused too.
+	noOrgScope atomic.Bool
 	// rerunExpired re-runs run 100 more than 30 days after it was
 	// created, which GitHub refuses (see githubactions.RerunRefusal).
 	rerunExpired atomic.Bool
@@ -419,7 +422,11 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 		}}}
 	}
 	if gh.noProjectScope.Load() {
-		if answer, refused := githubscopes.ProjectRefusal(input.Query); refused {
+		granted := githubscopes.NoProject
+		if gh.noOrgScope.Load() {
+			granted = githubscopes.RepoWorkflow
+		}
+		if answer, refused := githubscopes.Refusal(input.Query, granted...); refused {
 			return answer
 		}
 	}
