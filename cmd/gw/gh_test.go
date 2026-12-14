@@ -95,7 +95,10 @@ func githubBlankBodyGraphQL(mutation string) map[string]any {
 // detached `gh send-telemetry` that nothing waits for. That child writes the
 // device id again if it is missing, so it can refill a test's HOME while
 // TempDir cleanup removes it.
-const ghTelemetryOff = "GH_TELEMETRY=disabled"
+const (
+	ghTelemetryOff     = "GH_TELEMETRY=disabled"
+	ghNoUpdateNotifier = "GH_NO_UPDATE_NOTIFIER=1"
+)
 
 // requireNoGHTelemetry fails the test if gh recorded telemetry under home
 // (the device id every run with telemetry on writes). Call it right after
@@ -128,7 +131,15 @@ func requireGHOracle(t *testing.T) string {
 	tool, versionRe := oracletools.MustTool(t, "gh")
 	home := t.TempDir()
 	requireNoGHTelemetry(t, home)
-	code, out, errOut := runSubprocess(t, home, []string{"PATH=/usr/bin:/bin", "HOME=" + home, "LC_ALL=C", ghTelemetryOff}, nil, oracle, "--version")
+	code, out, errOut := runSubprocess(t, home, []string{
+		"PATH=/usr/bin:/bin",
+		"HOME=" + home,
+		"XDG_CONFIG_HOME=" + filepath.Join(home, "xdg"),
+		"GH_CONFIG_DIR=" + filepath.Join(home, "ghcfg"),
+		"LC_ALL=C",
+		ghTelemetryOff,
+		ghNoUpdateNotifier,
+	}, nil, oracle, "--version")
 	firstLine, _, _ := strings.Cut(string(out), "\n")
 	if code != 0 || !versionRe.MatchString(firstLine) {
 		t.Fatalf("unexpected GW_GH_ORACLE version: code=%d out=%q err=%q (want gh version %s)", code, out, errOut, tool.Version)
@@ -4622,6 +4633,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			"GH_CONFIG_DIR=" + filepath.Join(homeOracle, "ghcfg"),
 			"GH_TOKEN=" + testGHOracleToken,
 			ghTelemetryOff,
+			ghNoUpdateNotifier,
 			"HTTPS_PROXY=" + h.upstream.proxyURL,
 			"HTTP_PROXY=" + h.upstream.proxyURL,
 			"SSL_CERT_FILE=" + h.upstream.caFile,
