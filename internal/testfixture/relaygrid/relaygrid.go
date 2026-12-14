@@ -44,6 +44,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"golang.org/x/crypto/ssh"
 
@@ -80,6 +81,7 @@ const (
 	StallKeepalive          End = "stall-keepalive"
 	CloseWriteFail          End = "close-write-fail"
 	CloseWriteStall         End = "close-write-stall"
+	FreezeAfterReply        End = "freeze-after-reply"
 	EarlyWriteFail          End = "early-write-fail"
 	// FIN: the server closes the TCP connection at once.
 	FIN End = "fin"
@@ -137,7 +139,13 @@ type Case struct {
 	// before sending the rest of its output.
 	Input []byte
 	// FirstChunk optionally replaces the first stdout chunk.
-	FirstChunk    []byte
+	FirstChunk []byte
+	// StderrChunk optionally replaces each stderr chunk.
+	StderrChunk []byte
+	// FailWindowOn selects the output stream that triggers EarlyWriteFail.
+	FailWindowOn Event
+	// IgnoreStdin simulates a command that never reads the agent's input.
+	IgnoreStdin   bool
 	ExitStatus    uint32
 	ForwardSignal bool
 }
@@ -157,8 +165,10 @@ type Expectation struct {
 	Status uint32
 	// Failed is a gateway-generated failure, distinct from a confirmed 255.
 	Failed bool
-	// Reason is the expected failure code when the script fixes its cause.
-	Reason string
+	// Reason is the expected failure code. If a disconnect and an output
+	// read can race, WindowMayFail permits a failed window adjustment too.
+	Reason        string
+	WindowMayFail bool
 	// Stdout and Stderr are everything the upstream sent before the
 	// transport ended, which the agent must receive in full unless its
 	// sink fails (then a prefix), whatever the status.
@@ -170,7 +180,18 @@ type Expectation struct {
 	Keepalive bool
 }
 
-// ChunkBytes is the content of stdout chunk i.
+// CheckReason compares a failure's audit reason with the script's causes.
+func (w Expectation) CheckReason(got string) error {
+	if got == w.Reason || w.WindowMayFail && got == "upstream_window_failed" {
+		return nil
+	}
+	if w.WindowMayFail {
+		return fmt.Errorf("audit reason %q, want %q or upstream_window_failed", got, w.Reason)
+	}
+	return fmt.Errorf("audit reason %q, want %q", got, w.Reason)
+}
+
+// chunkBytes is the content of stdout chunk i.
 func (c Case) chunkBytes(i int) []byte {
 	if i == 0 && c.FirstChunk != nil {
 		return c.FirstChunk
@@ -178,7 +199,14 @@ func (c Case) chunkBytes(i int) []byte {
 	return bytes.Repeat([]byte{byte('a' + i)}, Chunk)
 }
 
-// StderrLine is the content of a stderr chunk.
+func (c Case) stderrBytes() []byte {
+	if c.StderrChunk != nil {
+		return c.StderrChunk
+	}
+	return StderrLine
+}
+
+// StderrLine is the default content of a stderr chunk.
 var StderrLine = []byte("remote: progress\n")
 
 // Oracle computes the outcome rule 93 requires from the script:
@@ -208,7 +236,7 @@ func (c Case) Oracle() Expectation {
 			stdout = append(stdout, c.chunkBytes(chunk)...)
 			chunk++
 		case Stderr:
-			stderr = append(stderr, StderrLine...)
+			stderr = append(stderr, c.stderrBytes()...)
 		case Exit:
 			exit = true
 		case Signal:
@@ -222,13 +250,15 @@ func (c Case) Oracle() Expectation {
 		}
 	}
 	want := Expectation{Status: 255, Failed: true, Stdout: stdout, Stderr: stderr, Prefix: c.Sink == Fail || c.End == EarlyWriteFail}
-	answers := c.End == Wait || c.End == CloseWriteFail || c.End == CloseWriteStall
+	answers := c.End == Wait || c.End == CloseWriteFail || c.End == CloseWriteStall || c.End == FreezeAfterReply
 	lateSignal := c.End == SignalBeforeReply || c.End == QueuedSignalBeforeReply
 	waits := answers || lateSignal
 	valid := exit && !signal || c.ForwardSignal && signal && !exit
 	switch {
 	case c.Sink == Fail:
 		want.Reason = "output_incomplete"
+	case c.End == EarlyWriteFail:
+		want.Reason = "upstream_window_failed"
 	case !ended && !lost && waits:
 		want.Status, want.Failed = Hung, false
 	case valid && ended && !lost && (answers || lateSignal && closed):
@@ -238,9 +268,14 @@ func (c Case) Oracle() Expectation {
 		}
 	case !valid || lateSignal && !closed && ended && !lost:
 		want.Reason = "no_exit_status"
-	case c.End != WriteFail:
+	default:
 		want.Reason = "upstream_unconfirmed"
 	}
+	// A disconnect can prevent a window adjustment while buffered
+	// output is still being read. Which error surfaces first depends
+	// on whether the reader returns window before the transport breaks.
+	broken := lost || c.End == FIN || c.End == Reset || c.End == Corrupt || c.End == WriteFail
+	want.WindowMayFail = broken && c.Sink != Fail && len(stdout)+len(stderr) > 0
 	want.Keepalive = c.Sink != Fail && valid && ended && !lost && (waits || c.End == NoReply)
 	return want
 }
@@ -384,12 +419,14 @@ func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig, obs *Observed) {
 				continue
 			}
 			switch c.End {
-			case Wait, CloseWriteFail, CloseWriteStall:
+			case Wait, CloseWriteFail, CloseWriteStall, FreezeAfterReply:
 				switch c.End {
 				case CloseWriteFail:
 					srv.FailPeerWrites()
 				case CloseWriteStall:
 					srv.StallPeerWrites()
+				case FreezeAfterReply:
+					srv.StallReads()
 				}
 				_ = r.Reply(false, nil)
 			case SignalBeforeReply, QueuedSignalBeforeReply:
@@ -432,7 +469,10 @@ func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig, obs *Observed) {
 	if len(c.StderrPrefix) > 0 {
 		_, _ = ch.Stderr().Write(c.StderrPrefix)
 	}
-	if c.Input != nil {
+	if c.IgnoreStdin {
+		// Let the agent fill the receive window before the command exits.
+		synctest.Wait()
+	} else if c.Input != nil {
 		stdin, err := io.ReadAll(ch)
 		if err != nil || !bytes.Equal(stdin, c.Input) {
 			obs.problem("upstream received stdin %q (%v), want %q", stdin, err, c.Input)
@@ -450,17 +490,18 @@ func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig, obs *Observed) {
 		_, _ = ch.SendRequest("relay-grid-buffered@fixture", true, nil)
 		srv.FailPeerWrites()
 	})
+	failWindow := sync.OnceFunc(srv.FailPeerWrites)
 	chunk := 0
 	for _, e := range c.Events {
+		if c.End == EarlyWriteFail && e == c.FailWindowOn {
+			failWindow()
+		}
 		switch e {
 		case Stdout:
-			if c.End == EarlyWriteFail && chunk == 0 {
-				srv.FailPeerWrites()
-			}
 			_, _ = ch.Write(c.chunkBytes(chunk))
 			chunk++
 		case Stderr:
-			_, _ = ch.Stderr().Write(StderrLine)
+			_, _ = ch.Stderr().Write(c.stderrBytes())
 		case Exit:
 			var p [4]byte
 			binary.BigEndian.PutUint32(p[:], c.ExitStatus)
@@ -494,7 +535,7 @@ func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig, obs *Observed) {
 	}
 	armWriteFailure()
 	switch c.End {
-	case Wait, SignalBeforeReply, QueuedSignalBeforeReply, WriteFail, NoReply, StallKeepalive, CloseWriteFail, CloseWriteStall, EarlyWriteFail:
+	case Wait, SignalBeforeReply, QueuedSignalBeforeReply, WriteFail, NoReply, StallKeepalive, CloseWriteFail, CloseWriteStall, FreezeAfterReply, EarlyWriteFail:
 		_ = sc.Wait()
 	case FIN:
 	case Reset:

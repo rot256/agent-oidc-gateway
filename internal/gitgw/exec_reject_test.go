@@ -729,6 +729,9 @@ func TestExecRejectionPaths(t *testing.T) {
 				if !strings.Contains(logText, `"reason":"grant_ended"`) {
 					t.Errorf("audit log missing reason grant_ended:\n%s", logText)
 				}
+				if strings.Contains(logText, `"msg":"git_relay_failed"`) {
+					t.Errorf("audit logged a delivery failure after the deliberate disconnect:\n%s", logText)
+				}
 			},
 		},
 		{

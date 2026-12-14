@@ -167,7 +167,8 @@ type upstreamSession struct {
 	stopCancel func() bool
 	exit       *sshgw.ExitRequests
 
-	closeOnce sync.Once
+	closeOnce    sync.Once
+	windowFailed atomic.Bool
 }
 
 func (h *Handler) openUpstreamExec(ctx context.Context, cmd, gitProtocol string) (*upstreamSession, error) {
@@ -217,9 +218,12 @@ func (h *Handler) openUpstreamExec(ctx context.Context, cmd, gitProtocol string)
 		stopCancel: stopCancel,
 		exit:       sshgw.NewExitRequests(upReqs),
 	}
-	abort := sync.OnceFunc(s.Abort)
-	s.out = sshgw.UpstreamOutput(ch, abort)
-	s.errOut = sshgw.UpstreamOutput(ch.Stderr(), abort)
+	onWindowFailure := sync.OnceFunc(func() {
+		s.windowFailed.Store(true)
+		s.Abort()
+	})
+	s.out = sshgw.UpstreamOutput(ch, onWindowFailure)
+	s.errOut = sshgw.UpstreamOutput(ch.Stderr(), onWindowFailure)
 	return s, nil
 }
 
@@ -230,6 +234,7 @@ type relayResult struct {
 
 const (
 	relayOutputIncomplete = "output_incomplete"
+	relayWindowFailed     = "upstream_window_failed"
 	relayNoExitStatus     = "no_exit_status"
 	relayUnconfirmed      = "upstream_unconfirmed"
 	relayCancelled        = "cancelled"
@@ -255,6 +260,9 @@ func (s *upstreamSession) confirmExit(ctx context.Context, cleanOutputs bool) re
 	}
 	if !cleanOutputs {
 		return failedRelay(relayOutputIncomplete)
+	}
+	if s.windowFailed.Load() {
+		return failedRelay(relayWindowFailed)
 	}
 	select {
 	case <-s.exit.Known():

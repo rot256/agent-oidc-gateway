@@ -89,18 +89,47 @@ func TestBoxConfirmedExit(t *testing.T) {
 }
 
 func TestBoxRelayFailedWindowAdjustment(t *testing.T) {
-	for _, end := range []relaygrid.End{relaygrid.Wait, relaygrid.EarlyWriteFail} {
-		t.Run(string(end), func(t *testing.T) {
-			c := relaygrid.Case{End: end, Sink: relaygrid.Fast, Input: []byte{}, ExitStatus: 0,
-				Events:     []relaygrid.Event{relaygrid.Exit, relaygrid.Stderr, relaygrid.Stdout, relaygrid.EOF},
-				FirstChunk: bytes.Repeat([]byte("X"), 3<<20)}
+	for _, tc := range []struct {
+		name   string
+		end    relaygrid.End
+		events []relaygrid.Event
+	}{
+		{"healthy", relaygrid.Wait, []relaygrid.Event{relaygrid.Exit, relaygrid.Stderr, relaygrid.Stdout, relaygrid.EOF}},
+		{"after-exit", relaygrid.EarlyWriteFail, []relaygrid.Event{relaygrid.Exit, relaygrid.Stderr, relaygrid.Stdout, relaygrid.EOF}},
+		{"before-exit", relaygrid.EarlyWriteFail, []relaygrid.Event{relaygrid.Stderr, relaygrid.Stdout, relaygrid.Exit, relaygrid.EOF}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := relaygrid.Case{End: tc.end, Sink: relaygrid.Fast, Input: []byte{},
+				Events: tc.events, FirstChunk: bytes.Repeat([]byte("X"), 3<<20)}
 			var got relaygrid.Outcome
 			synctest.Test(t, func(t *testing.T) { got = runBoxGridCase(t, c) })
 			relaygrid.Judge(t, c, got)
 			if len(got.Stdout) < 32<<10 || !bytes.Equal(got.Stderr, relaygrid.StderrLine) ||
-				end == relaygrid.EarlyWriteFail && len(got.Stdout) >= len(c.Prefix)+len(c.FirstChunk) {
+				tc.end == relaygrid.EarlyWriteFail && len(got.Stdout) >= len(c.FirstChunk) {
 				t.Fatalf("received %d stdout bytes and stderr %q after the write fault", len(got.Stdout), got.Stderr)
 			}
+		})
+	}
+}
+
+func TestBoxRelayStdinTeardown(t *testing.T) {
+	for _, end := range []relaygrid.End{relaygrid.Wait, relaygrid.FreezeAfterReply} {
+		t.Run(string(end), func(t *testing.T) {
+			c := relaygrid.Case{End: end, Sink: relaygrid.Fast, IgnoreStdin: true,
+				FirstChunk: []byte("hello\n"),
+				Events:     []relaygrid.Event{relaygrid.Stdout, relaygrid.Exit, relaygrid.EOF}}
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				got := runBoxGridCase(t, c)
+				relaygrid.Judge(t, c, got)
+				var want time.Duration
+				if end == relaygrid.FreezeAfterReply {
+					want = 15 * time.Second
+				}
+				if elapsed := time.Since(start); elapsed != want {
+					t.Errorf("stdin teardown finished after %v, want %v", elapsed, want)
+				}
+			})
 		})
 	}
 }
@@ -128,12 +157,18 @@ func TestBoxRelayFinalClose(t *testing.T) {
 // exit requests the relay sends.
 type gridAgentChannel struct {
 	stdout, stderr io.Writer
+	stdin          io.Reader
 
 	mu    sync.Mutex
 	exits []*ssh.Request
 }
 
-func (a *gridAgentChannel) Read([]byte) (int, error)    { return 0, io.EOF }
+func (a *gridAgentChannel) Read(p []byte) (int, error) {
+	if a.stdin != nil {
+		return a.stdin.Read(p)
+	}
+	return 0, io.EOF
+}
 func (a *gridAgentChannel) Write(p []byte) (int, error) { return a.stdout.Write(p) }
 func (a *gridAgentChannel) Close() error                { return nil }
 func (a *gridAgentChannel) CloseWrite() error           { return nil }
@@ -228,6 +263,9 @@ func runBoxGridCase(t *testing.T, c relaygrid.Case) relaygrid.Outcome {
 	release := make(chan struct{})
 	stdout, stderr := relaygrid.NewSinks(c, release)
 	agent := &gridAgentChannel{stdout: stdout, stderr: stderr}
+	if c.IgnoreStdin {
+		agent.stdin = bytes.NewReader(make([]byte, 3<<20))
+	}
 	inReqs := make(chan *ssh.Request)
 	done := make(chan struct{})
 	go func() {
@@ -267,8 +305,11 @@ func runBoxGridCase(t *testing.T, c relaygrid.Case) relaygrid.Outcome {
 	bc.mu.Lock()
 	cached := bc.upstream != nil
 	bc.mu.Unlock()
-	if cached && (c.End == relaygrid.CloseWriteFail || c.End == relaygrid.CloseWriteStall) {
+	if cached && (c.End == relaygrid.CloseWriteFail || c.End == relaygrid.CloseWriteStall || c.End == relaygrid.FreezeAfterReply) {
 		problems = append(problems, "broken upstream connection is still cached")
+	}
+	if !cached && c.End == relaygrid.Wait && c.IgnoreStdin {
+		problems = append(problems, "healthy upstream connection was retired")
 	}
 	errOut, more := checkBoxAudit(logBuf.String(), c.Oracle(), stderr.Bytes())
 	problems = append(problems, closeProblems...)
@@ -313,13 +354,15 @@ func checkBoxAudit(logs string, want relaygrid.Expectation, stderr []byte) ([]by
 		}
 		return stderr, problems
 	}
-	if want.Reason != "" && reason != want.Reason {
-		problems = append(problems, fmt.Sprintf("audit reason %q, want %q", reason, want.Reason))
+	if err := want.CheckReason(reason); err != nil {
+		problems = append(problems, err.Error())
 	}
 	var phrase string
 	switch reason {
 	case "output_incomplete":
 		phrase = "the command's output could not be relayed in full"
+	case "upstream_window_failed":
+		phrase = "the SSH connection failed while relaying the command's output"
 	case "no_exit_status":
 		phrase = "the box did not report one exit status for the command"
 	case "upstream_unconfirmed":
