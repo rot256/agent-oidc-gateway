@@ -1,6 +1,7 @@
 package wsguard
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -98,27 +99,44 @@ func TestStripEnvRemovesGitAndClientEnv(t *testing.T) {
 }
 
 // Contain puts every temporary directory below an empty private .gw, and
-// Escaped reports what a test wrote there.
+// Escaped reports what a test wrote there. The root is removed again, also
+// when a TMPDIR with a colon put it in /tmp.
 func TestContainCatchesEscapedWrites(t *testing.T) {
-	t.Setenv("TMPDIR", t.TempDir())
-	root, err := Contain()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if os.TempDir() != root {
-		t.Fatalf("TMPDIR = %q, want %q", os.TempDir(), root)
-	}
-	if info, err := os.Stat(filepath.Join(root, ".gw")); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
-		t.Fatalf("contained .gw = %v, %v", info, err)
-	}
-	if escaped := Escaped(root); len(escaped) != 0 {
-		t.Fatalf("fresh root reports %v", escaped)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".gw", "format"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if escaped := Escaped(root); !slices.Equal(escaped, []string{"format"}) {
-		t.Fatalf("Escaped = %v", escaped)
+	for _, colon := range []bool{false, true} {
+		var root string
+		t.Run(fmt.Sprintf("colon=%v", colon), func(t *testing.T) {
+			tmp := t.TempDir()
+			if colon {
+				tmp = filepath.Join(tmp, "m:")
+				if err := os.Mkdir(tmp, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("TMPDIR", tmp)
+			var err error
+			if root, err = Contain(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(root) })
+			if os.TempDir() != root {
+				t.Fatalf("TMPDIR = %q, want %q", os.TempDir(), root)
+			}
+			if info, err := os.Stat(filepath.Join(root, ".gw")); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+				t.Fatalf("contained .gw = %v, %v", info, err)
+			}
+			if escaped := Escaped(root); len(escaped) != 0 {
+				t.Fatalf("fresh root reports %v", escaped)
+			}
+			if err := os.WriteFile(filepath.Join(root, ".gw", "format"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if escaped := Escaped(root); !slices.Equal(escaped, []string{"format"}) {
+				t.Fatalf("Escaped = %v", escaped)
+			}
+		})
+		if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("colon=%v: contained root %s left behind: %v", colon, root, err)
+		}
 	}
 }
 
