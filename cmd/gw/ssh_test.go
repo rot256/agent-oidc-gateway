@@ -2240,6 +2240,25 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 	if code != 0 || string(out) != "box-ok\n" || string(errOut) != "box-err\n" {
 		t.Fatalf("with grant ssh:// URI: code=%d out=%q err=%q", code, out, errOut)
 	}
+
+	// Swapped or unknown box+account under explicit `gw ssh` prints the
+	// OpenSSH Permission denied line plus a format hint; an `ssh` symlink
+	// keeps OpenSSH's exact stderr alone.
+	code, out, errOut = runSubprocess(t, workDir, runEnv, nil, gwBin, "ssh", "ops+box@127.0.0.1", "echo", "ok")
+	wantHint := "ops+box@127.0.0.1: Permission denied (publickey).\r\n" +
+		"gw ssh: unknown box or account (use <box>+<account>@<host>; run \"gw caps\" to list boxes)\n"
+	if code != 255 || len(out) != 0 || string(errOut) != wantHint {
+		t.Fatalf("gw ssh unknown box: code=%d out=%q err=%q, want %q", code, out, errOut, wantHint)
+	}
+	sshLink := filepath.Join(root, "ssh")
+	if err := os.Symlink(gwBin, sshLink); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut = runSubprocess(t, workDir, runEnv, nil, sshLink, "ops+box@127.0.0.1", "echo", "ok")
+	wantPlain := "ops+box@127.0.0.1: Permission denied (publickey).\r\n"
+	if code != 255 || len(out) != 0 || string(errOut) != wantPlain {
+		t.Fatalf("ssh symlink unknown box: code=%d out=%q err=%q, want %q", code, out, errOut, wantPlain)
+	}
 }
 
 // TestSSHUsageSCP checks that gw ssh's help says scp and sftp do not work

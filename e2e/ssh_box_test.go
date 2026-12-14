@@ -614,7 +614,9 @@ clients:
 		})
 		t.Run("unconfigured box", func(t *testing.T) {
 			got := gwSSH(nil, "nowhere+"+acct+"@127.0.0.1", "true")
-			requireCommandResult(t, got, commandResult{err: "nowhere+" + acct + "@127.0.0.1: Permission denied (publickey).\r\n", code: 255})
+			want := "nowhere+" + acct + "@127.0.0.1: Permission denied (publickey).\r\n" +
+				"gw ssh: unknown box or account (use <box>+<account>@<host>; run \"gw caps\" to list boxes)\n"
+			requireCommandResult(t, got, commandResult{err: want, code: 255})
 		})
 		// The gateway cannot reach or log in to the box: the command does
 		// not run, stderr names the reason and a log id, and the exit

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"syscall"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
@@ -35,6 +36,10 @@ func printSSHUsage(w io.Writer) {
 }
 
 func runSSH(ctx context.Context, args []string, opts cliOptions) int {
+	if opts.invokedAs == "" && len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		printSSHUsage(opts.stdout)
+		return exitOK
+	}
 	inv := gwclient.ClassifySSHArgs(args, opts.getenv)
 	switch inv.Action {
 	case gwclient.SSHActionNative:
@@ -74,6 +79,9 @@ func runSSH(ctx context.Context, args []string, opts cliOptions) int {
 			var denied *gwclient.SSHPermissionDeniedError
 			if errors.As(err, &denied) {
 				fmt.Fprintf(opts.stderr, "%s@%s: %s.\r\n", inv.User, inv.DisplayHost, gwclient.SanitizeDisplayText(denied.Error()))
+				if opts.invokedAs == "" && strings.Contains(inv.User, "+") {
+					fmt.Fprintln(opts.stderr, "gw ssh: unknown box or account (use <box>+<account>@<host>; run \"gw caps\" to list boxes)")
+				}
 				return exitSSHError
 			}
 			var authClosed *gwclient.SSHAuthConnectionClosedError

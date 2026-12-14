@@ -39,6 +39,9 @@ func TestRefusedPairNamesAllowedAlternative(t *testing.T) {
 	if !strings.Contains(body, wantAlt) || strings.Count(body, `"alternative"`) != 1 {
 		t.Fatalf("body %s\nwant one %s", body, wantAlt)
 	}
+	if !strings.Contains(p.Pairs[0].Suggestion, "standing alternative") || strings.Contains(p.Pairs[0].Suggestion, "request the alternative") {
+		t.Fatalf("standing alternative suggestion contradicts itself: %q", p.Pairs[0].Suggestion)
+	}
 	if !strings.Contains(p.Pairs[0].Suggestion, "Ask the human") || !strings.Contains(p.Pairs[1].Suggestion, "Ask the human") {
 		t.Fatalf("refusals do not say to ask the human: %+v", p.Pairs)
 	}
@@ -56,9 +59,12 @@ func TestRefusedPairNamesRequestableAlternative(t *testing.T) {
 	r := control(m, t.Context(), peer, http.MethodPost, routeRequests,
 		`{"pairs":[{"permission":"github:contents:write","target":"`+concRepo+`@main"}]}`)
 	body := r.Body.String()
-	controlProblem(t, r, http.StatusForbidden)
+	p := controlProblem(t, r, http.StatusForbidden)
 	if want := `"alternative":{"permission":"github:contents:write","target":"` + own + `"}`; !strings.Contains(body, want) {
 		t.Fatalf("body %s\nwant %s", body, want)
+	}
+	if !strings.Contains(p.Pairs[0].Suggestion, "request the alternative") {
+		t.Fatalf("requestable alternative suggestion = %q, want request the alternative", p.Pairs[0].Suggestion)
 	}
 }
 

@@ -29,3 +29,27 @@ func TestRejectedPairPrintsAlternative(t *testing.T) {
 		t.Fatalf("stderr:\n%s\nwant one %q", got, want)
 	}
 }
+
+func TestCapabilitiesRenderBoxDestinationAndSigningOneshot(t *testing.T) {
+	var out bytes.Buffer
+	printCapabilities(&out, gwclient.CapabilitiesResponse{
+		Name:             "dev",
+		Client:           "test-agent",
+		Agent:            &gwclient.AgentCapability{SSHHost: "gw.example", SSHPort: 2222},
+		SigningPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAtest",
+		Boxes: []gwclient.BoxCapability{{
+			Name:     "build1",
+			Accounts: []string{"deploy", "ops"},
+			Host:     "127.0.0.1:2200",
+		}},
+	})
+	got := out.String()
+	for _, want := range []string{
+		`git_signing_oneshot: gw git -c gpg.format=ssh -c user.signingKey=gw:gateway commit -S -m "..."`,
+		"build1 accounts=deploy,ops ssh=build1+deploy@gw.example,build1+ops@gw.example host=127.0.0.1:2200",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("gw caps missing %q:\n%s", want, got)
+		}
+	}
+}
