@@ -275,7 +275,7 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 	if err := validateSingleName(baseName); err != nil {
 		return nil, err
 	}
-	parentFD, _, err := openDirNoFollow(parentDir, false)
+	parentFD, parentSt, err := openDirNoFollow(parentDir, false)
 	if err != nil {
 		return nil, err
 	}
@@ -294,6 +294,13 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 	}
 	defer unlockParent()
 
+	// Validate that parentDir still refers to the locked descriptor before
+	// inspecting or modifying stateDir (prevents redirecting into a replacement
+	// project if parentDir moved while we waited on parentLock).
+	if err := verifyDirPathMatchesStat(parentDir, false, parentSt, false); err != nil {
+		return nil, err
+	}
+
 	// Recheck stateDir under the parent directory lock before staging so
 	// concurrent Init / ResolveForInit calls serialize cleanly.
 	existingFD, _, openErr := openDirNoFollow(stateDir, true)
@@ -309,20 +316,14 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 	if err != nil {
 		return nil, err
 	}
-	stageClosed := false
-	closeStage := func() {
-		if !stageClosed {
-			stageClosed = true
-			_ = syscall.Close(stageFD)
-		}
-	}
-	defer closeStage()
+	staged := newStagedTree(stageName, stageFD, stageSt)
+	defer staged.Close()
 	cleanupStage := func() {
-		_ = removeStageDirFunc(parentFD, stageName, stageFD, stageSt)
-		closeStage()
+		_ = removeStageDirFunc(parentFD, staged)
+		staged.Close()
 	}
 
-	if err := initStageLayoutAt(stageFD); err != nil {
+	if err := initStageLayoutTracked(staged); err != nil {
 		cleanupStage()
 		return nil, err
 	}
@@ -330,7 +331,7 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 	mismatch, pubErr := publishStageDirAt(parentFD, parentDir, stateDir, stageName, stageSt)
 	if pubErr != nil {
 		if mismatch {
-			closeStage()
+			staged.Close()
 			return nil, pubErr
 		}
 		cleanupStage()
@@ -344,7 +345,7 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 		}
 		return nil, fmt.Errorf("publish workspace directory %s: %w", stateDir, pubErr)
 	}
-	closeStage()
+	staged.Close()
 	if err := syscall.Fsync(parentFD); err != nil {
 		return nil, fmt.Errorf("fsync parent directory %s: %w", parentDir, err)
 	}
@@ -360,25 +361,30 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 	}, nil
 }
 
-func initStageLayoutAt(stageFD int) error {
-	if err := writeFileExclusiveAt(stageFD, lockFilename, nil); err != nil {
+func initStageLayoutTracked(st *stagedTree) error {
+	lockSt, err := writeFileExclusiveStatAt(st.stageFD, lockFilename, nil)
+	if err != nil {
 		return fmt.Errorf("create workspace lock: %w", err)
 	}
-	gensFD, err := ensurePrivateSubdir(stageFD, gensDirName)
+	st.rootFiles = append(st.rootFiles, newTrackedEntry(lockFilename, lockSt))
+
+	gensFD, gensSt, err := createPrivateSubdirExclusive(st.stageFD, "", gensDirName)
 	if err != nil {
-		return err
+		return fmt.Errorf("create gens directory: %w", err)
 	}
+	st.gensFD = gensFD
+	st.gensSt = gensSt
+	st.hasGens = true
 	if err := syscall.Fsync(gensFD); err != nil {
-		_ = syscall.Close(gensFD)
 		return err
 	}
-	if err := syscall.Close(gensFD); err != nil {
-		return err
-	}
-	if err := writeFileExclusiveAt(stageFD, formatFilename, []byte(formatMarker)); err != nil {
+
+	formatSt, err := writeFileExclusiveStatAt(st.stageFD, formatFilename, []byte(formatMarker))
+	if err != nil {
 		return fmt.Errorf("create workspace format marker: %w", err)
 	}
-	return syscall.Fsync(stageFD)
+	st.rootFiles = append(st.rootFiles, newTrackedEntry(formatFilename, formatSt))
+	return syscall.Fsync(st.stageFD)
 }
 
 // finishExistingOrPartialWorkspace handles an existing 0700 uid-owned directory:

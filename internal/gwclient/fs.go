@@ -459,27 +459,41 @@ func writeFileAtomicAtMode(dirFD int, name string, data []byte, mode uint32) err
 // writeFileExclusiveAt creates a new 0600 regular file inside dirFD without
 // overwriting an existing file, fsyncing both file and dirFD.
 func writeFileExclusiveAt(dirFD int, name string, data []byte) error {
+	_, err := writeFileExclusiveStatAt(dirFD, name, data)
+	return err
+}
+
+// writeFileExclusiveStatAt creates a new 0600 regular file inside dirFD without
+// overwriting an existing file, records its (dev, ino) via fstat before
+// closing, and fsyncs both file and dirFD.
+func writeFileExclusiveStatAt(dirFD int, name string, data []byte) (syscall.Stat_t, error) {
 	if err := validateSingleName(name); err != nil {
-		return err
+		return syscall.Stat_t{}, err
 	}
 	fd, err := unix.Openat(dirFD, name, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, fileModePrivate)
 	if err != nil {
-		return fmt.Errorf("create %s: %w", name, err)
+		return syscall.Stat_t{}, fmt.Errorf("create %s: %w", name, err)
+	}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		_ = syscall.Close(fd)
+		_ = unix.Unlinkat(dirFD, name, 0)
+		return syscall.Stat_t{}, fmt.Errorf("stat %s: %w", name, err)
 	}
 	f := os.NewFile(uintptr(fd), name)
 	if err := writeFullAndSync(f, data); err != nil {
 		_ = f.Close()
 		_ = unix.Unlinkat(dirFD, name, 0)
-		return fmt.Errorf("write %s: %w", name, err)
+		return syscall.Stat_t{}, fmt.Errorf("write %s: %w", name, err)
 	}
 	if err := f.Close(); err != nil {
 		_ = unix.Unlinkat(dirFD, name, 0)
-		return fmt.Errorf("close %s: %w", name, err)
+		return syscall.Stat_t{}, fmt.Errorf("close %s: %w", name, err)
 	}
 	if err := syscall.Fsync(dirFD); err != nil {
-		return fmt.Errorf("fsync dir after creating %s: %w", name, err)
+		return syscall.Stat_t{}, fmt.Errorf("fsync dir after creating %s: %w", name, err)
 	}
-	return nil
+	return st, nil
 }
 
 // writeExclusiveTempAt creates a randomized exclusive 0600 file in dirFD,

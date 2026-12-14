@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
@@ -420,6 +421,10 @@ type SessionOptions struct {
 	// Notices receives the one line gw prints when it enrolls on its own,
 	// in every mode; nil means os.Stderr.
 	Notices io.Writer
+	// LeftoverReported optionally shares an invocation-wide atomic guard so
+	// abandoned staging directories are scanned at most once per invocation
+	// even if session setup fails.
+	LeftoverReported *atomic.Bool
 	// DetectSourceIP finds the public source IP that standing AWS access
 	// binds credentials to; nil uses PublicIPv4.
 	DetectSourceIP func(context.Context, GetenvFunc) (string, error)
@@ -441,12 +446,12 @@ type GatewaySession struct {
 	nowFn       func() time.Time
 	renewPosted bool
 
-	genMu                  sync.RWMutex
-	mode                   CallMode
-	warnings               io.Writer
-	warnMu                 sync.Mutex
-	warnedExpiry           bool
-	leftoverStagesReported bool
+	genMu            sync.RWMutex
+	mode             CallMode
+	warnings         io.Writer
+	warnMu           sync.Mutex
+	warnedExpiry     bool
+	leftoverReported *atomic.Bool
 
 	pollMu      sync.Mutex
 	pollClients map[time.Duration]*http.Client
@@ -464,12 +469,15 @@ func (s *GatewaySession) generation() *LoadedGeneration {
 
 // WarnLeftoverStageDirs reports any abandoned temporary enrollment directories
 // next to the session's workspace at most once per session/invocation, skipping
-// if auto-enrollment already reported them during session setup.
+// if auto-enrollment already reported them during session setup. Concurrency is
+// guarded atomically with all directory I/O performed outside any lock.
 func (s *GatewaySession) WarnLeftoverStageDirs(w io.Writer) {
-	if s == nil || s.Workspace == nil || s.leftoverStagesReported {
+	if s == nil || s.Workspace == nil || w == nil {
 		return
 	}
-	s.leftoverStagesReported = true
+	if s.leftoverReported != nil && !s.leftoverReported.CompareAndSwap(false, true) {
+		return
+	}
 	WarnLeftoverStageDirs(w, s.Workspace.Path)
 }
 
@@ -650,6 +658,9 @@ func newSessionMTLSClient(
 //
 // Offline commands must never call OpenGatewaySession.
 func OpenGatewaySession(ctx context.Context, opts SessionOptions) (*GatewaySession, error) {
+	if opts.LeftoverReported == nil {
+		opts.LeftoverReported = new(atomic.Bool)
+	}
 	ws, enrolled, err := discoverOrEnrollTracked(ctx, opts)
 	if err != nil {
 		return nil, err
@@ -659,7 +670,7 @@ func OpenGatewaySession(ctx context.Context, opts SessionOptions) (*GatewaySessi
 		return nil, err
 	}
 	if enrolled {
-		s.leftoverStagesReported = true
+		s.leftoverReported.Store(true)
 	}
 	return s, nil
 }
@@ -668,6 +679,9 @@ func OpenGatewaySession(ctx context.Context, opts SessionOptions) (*GatewaySessi
 // the workspace has no enrollment, or the gateway no longer accepts it, it
 // enrolls (see autoEnroll) and opens the session on the new identity.
 func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace) (*GatewaySession, error) {
+	if opts.LeftoverReported == nil {
+		opts.LeftoverReported = new(atomic.Bool)
+	}
 	s, err := openGatewaySessionOnce(ctx, opts, ws)
 	if err == nil || opts.ExpectedGeneration != "" || !needsEnrollment(err) ||
 		(opts.nativeWhenNotEnrolled && errors.Is(err, ErrNotEnrolled)) {
@@ -684,7 +698,7 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 	if err != nil {
 		return nil, err
 	}
-	s.leftoverStagesReported = true
+	s.leftoverReported.Store(true)
 	return s, nil
 }
 
@@ -785,18 +799,23 @@ func openGatewaySessionOnce(ctx context.Context, opts SessionOptions, ws *Worksp
 		warnedExpiry = emitEnrollmentExpiryWarning(opts.Warnings, enrollmentExpiresAt, nowFn().UTC())
 	}
 
+	leftoverFlag := opts.LeftoverReported
+	if leftoverFlag == nil {
+		leftoverFlag = new(atomic.Bool)
+	}
 	success = true
 	return &GatewaySession{
-		Workspace:    ws,
-		Generation:   gen,
-		Endpoint:     endpoint,
-		HTTPClient:   httpClient,
-		Renewed:      renewed,
-		nowFn:        nowFn,
-		renewPosted:  renewPosted,
-		mode:         opts.Mode,
-		warnings:     opts.Warnings,
-		warnedExpiry: warnedExpiry,
+		Workspace:        ws,
+		Generation:       gen,
+		Endpoint:         endpoint,
+		HTTPClient:       httpClient,
+		Renewed:          renewed,
+		nowFn:            nowFn,
+		renewPosted:      renewPosted,
+		mode:             opts.Mode,
+		warnings:         opts.Warnings,
+		warnedExpiry:     warnedExpiry,
+		leftoverReported: leftoverFlag,
 	}, nil
 }
 
