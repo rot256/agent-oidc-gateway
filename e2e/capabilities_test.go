@@ -35,6 +35,7 @@ func TestIntegrationCapabilitiesAndPerClientPolicy(t *testing.T) {
 	f := newLifecycle(t, pki)
 	issuer := integrationIssuer(t, pki)
 	_, ghOrigin := startTypedGitHub(t, pki)
+	f.githubOrigin = ghOrigin
 	gwBin := buildRunGW(t, root)
 	gatewayBin := buildGatewayBinary(t)
 
@@ -52,11 +53,7 @@ func TestIntegrationCapabilitiesAndPerClientPolicy(t *testing.T) {
 	)
 
 	plain := f.yaml(issuer, "gateway-enrollment", "groups", "idp:ops", "", ca, hermesTok, "")
-	plain = strings.Replace(plain,
-		"  token: ghp_enrollment_fixture\n  ssh_key: enrollment-fixture",
-		fmt.Sprintf("  token: %q\n  api_base_url: %q\n  ssh_key: enrollment-fixture", githubToken, ghOrigin),
-		1,
-	)
+	plain = strings.Replace(plain, "  token: ghp_enrollment_fixture", fmt.Sprintf("  token: %q", githubToken), 1)
 	plain = strings.Replace(plain,
 		"credential_groups:\n",
 		`capabilities:
