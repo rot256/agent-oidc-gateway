@@ -65,7 +65,7 @@ func (h *Handler) CheckGitHubToken() {
 	h.github.StartTokenScopeCheck()
 }
 
-	// StopTokenScopeChecks cancels any in-flight GitHub token scope check and
+// StopTokenScopeChecks cancels any in-flight GitHub token scope check and
 // prevents new background checks from starting during shutdown, waiting at
 // most until ctx ends or the scope-check stop bound expires. Subsequent calls
 // are no-ops.
