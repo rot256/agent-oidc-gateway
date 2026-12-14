@@ -2697,7 +2697,7 @@ func TestGitTagSigningConformance(t *testing.T) {
 	initEnv := append(append([]string(nil), baseEnv...), gwclient.EnvClientToken+"="+sg.token)
 
 	// Enroll workspace.
-	code, out, errOut := runSubprocess(t, wsDir, initEnv, nil, gwBin, "init")
+	code, out, errOut := runSubprocess(t, wsDir, withGWDir(initEnv, wsDir), nil, gwBin, "init")
 	if code != 0 {
 		t.Fatalf("gw init: code=%d out=%q err=%q", code, out, errOut)
 	}
