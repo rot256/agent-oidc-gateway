@@ -2,16 +2,20 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
@@ -394,11 +398,15 @@ func TestCapabilitiesRenderRealFixtureCatalogPlaceholdersAndSyntax(t *testing.T)
 		if perm == "cloudflare:workers" {
 			cfVal = "account"
 		}
+		secretVal := "deploy-key"
+		if perm == "token:use" {
+			secretVal = "example-api"
+		}
 		r := strings.NewReplacer(
 			"<owner>", "acme",
 			"<repo>", "widgets",
 			"<branch-pattern>", "agent/worker/*",
-			"<secret>", "deploy-key",
+			"<secret>", secretVal,
 			"<host>", "api.example.com",
 			"<box>", "box1",
 			"<account>", "agent",
@@ -421,13 +429,19 @@ func TestCapabilitiesRenderRealFixtureCatalogPlaceholdersAndSyntax(t *testing.T)
 			t.Fatalf("row %d (%s): rendered spec = %q, want %q (line: %q)", i, row.Permission, spec, want, line)
 		}
 
-		// Targetless permissions are bare; all others must use permission=<...>.
+		// Targetless permissions are bare; all others must use permission=<...>
+		// and be refused verbatim by parseAddArgs until placeholders are replaced.
 		if row.TargetFormat == `"" (empty)` {
 			if strings.ContainsAny(spec, "=<>") {
 				t.Fatalf("row %d (%s): targetless spec %q must be bare", i, row.Permission, spec)
 			}
-		} else if !strings.Contains(spec, "=") || !strings.Contains(spec, "<") || !strings.Contains(spec, ">") {
-			t.Fatalf("row %d (%s): spec %q must be permission=<placeholder>", i, row.Permission, spec)
+		} else {
+			if !strings.Contains(spec, "=") || !strings.Contains(spec, "<") || !strings.Contains(spec, ">") {
+				t.Fatalf("row %d (%s): spec %q must be permission=<placeholder>", i, row.Permission, spec)
+			}
+			if _, msg, ok := parseAddArgs([]string{spec}); ok || !strings.Contains(msg, "must be replaced with a real value") {
+				t.Fatalf("row %d (%s): untouched spec %q must be refused by parseAddArgs: ok=%t msg=%q", i, row.Permission, spec, ok, msg)
+			}
 		}
 
 		// Replacing placeholders with valid fixture values must pass
@@ -454,11 +468,32 @@ func TestCapabilitiesRenderRealFixtureCatalogPlaceholdersAndSyntax(t *testing.T)
 		}
 	}
 
-	// Ensure no concrete catalog or standing names leak into permissions:.
+	// Ensure Cloudflare rows retain their scope qualification without any
+	// concrete example target, and that no concrete names or "e.g." examples
+	// leak anywhere in permissions:.
+	const wantCFScopeNote = `(target: zone name or "account", depending on the scope)`
+	for _, perm := range []string{"cloudflare:dns-edit", "cloudflare:workers"} {
+		wantPrefix := perm + "=<zone or account> " + wantCFScopeNote
+		found := false
+		for _, line := range rendered {
+			if strings.HasPrefix(line, wantPrefix) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("permissions section missing %q:\n%s", wantPrefix, strings.Join(rendered, "\n"))
+		}
+	}
+
 	permBlock := strings.Join(rendered, "\n")
-	for _, bad := range []string{"=acme/widgets", "=deploy-key", "=example-role", "=staging", "=prod", "=box1", "=example.com", "=account"} {
+	for _, bad := range []string{
+		"=acme/widgets", "=deploy-key", "=example-api", "=example-role",
+		"=staging", "=prod", "=box1", "=example.com", "=account",
+		"e.g.", "example.com",
+	} {
 		if strings.Contains(permBlock, bad) {
-			t.Fatalf("permissions section leaked concrete target %q:\n%s", bad, permBlock)
+			t.Fatalf("permissions section leaked concrete target or example %q:\n%s", bad, permBlock)
 		}
 	}
 
@@ -488,10 +523,112 @@ func TestCapabilitiesRenderRealFixtureCatalogPlaceholdersAndSyntax(t *testing.T)
 		"  hcloud:read=<project> ",
 		"  hcloud:dns=<project>/<zone> ",
 		"  aws:assume=<template> ",
-		"  cloudflare:dns-edit=<zone or account> ",
+		"  cloudflare:dns-edit=<zone or account> " + wantCFScopeNote,
 	} {
 		if !strings.Contains(emptyOut.String(), want) {
 			t.Fatalf("empty caps missing %q:\n%s", want, emptyOut.String())
 		}
+	}
+}
+
+// gw add must refuse any pair that still contains an unfilled catalog
+// placeholder token (even when other placeholders in the same pair are filled),
+// exiting with usage status 2 before contacting the gateway.
+func TestAddRefusesCatalogPlaceholdersBeforeGateway(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "owner", args: []string{"github:contents:read=<owner>/widgets"}, want: "<owner>"},
+		{name: "repo", args: []string{"github:contents:read=acme/<repo>"}, want: "<repo>"},
+		{name: "branch_pattern", args: []string{"github:contents:write=acme/widgets@<branch-pattern>"}, want: "<branch-pattern>"},
+		{name: "branch_pattern_prefixed", args: []string{"github:contents:write=acme/widgets@agent/<branch-pattern>"}, want: "<branch-pattern>"},
+		{name: "tag_pattern", args: []string{"github:contents:write=acme/widgets@tag:<tag-pattern>"}, want: "<tag-pattern>"},
+		{name: "secret_token_use", args: []string{"token:use=<secret>@https://api.example.com"}, want: "<secret>"},
+		{name: "secret_token_raw", args: []string{"token:raw=<secret>"}, want: "<secret>"},
+		{name: "host", args: []string{"token:use=example-api@https://<host>"}, want: "<host>"},
+		{name: "box_in_perm", args: []string{"ssh:<box>:agent=box1"}, want: "<box>"},
+		{name: "account_in_perm", args: []string{"ssh:box1:<account>=box1"}, want: "<account>"},
+		{name: "box_in_target", args: []string{"ssh:box1:agent=<box>"}, want: "<box>"},
+		{name: "project", args: []string{"hcloud:read=<project>"}, want: "<project>"},
+		{name: "project_in_dns", args: []string{"hcloud:dns=<project>/example.org"}, want: "<project>"},
+		{name: "zone", args: []string{"hcloud:dns=staging/<zone>"}, want: "<zone>"},
+		{name: "record_name", args: []string{"hcloud:dns=staging/example.org/<record-name>"}, want: "<record-name>"},
+		{name: "label", args: []string{"hcloud:write=staging[<label>=dev]"}, want: "<label>"},
+		{name: "value", args: []string{"hcloud:write=staging[env=<value>]"}, want: "<value>"},
+		{name: "template", args: []string{"aws:assume=<template>"}, want: "<template>"},
+		{name: "zone_or_account", args: []string{"cloudflare:dns-edit=<zone or account>"}, want: "<zone or account>"},
+		{name: "target", args: []string{"custom:perm=<target>"}, want: "<target>"},
+		{name: "second_pair", args: []string{"sign:commit", "github:contents:write=acme/widgets@<branch-pattern>"}, want: "<branch-pattern>"},
+	}
+
+	covered := make(map[string]bool, len(cases))
+	for _, tc := range cases {
+		covered[tc.want] = true
+	}
+	for _, tok := range catalogPlaceholderTokens {
+		if !covered[tok] {
+			t.Fatalf("catalogPlaceholderTokens entry %q has no test case", tok)
+		}
+	}
+
+	var gwHits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gwHits.Add(1)
+		http.Error(w, "unexpected gateway contact", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	var ipHits atomic.Int64
+	workDir := t.TempDir()
+	env := map[string]string{
+		"GW_ORIGIN": srv.URL,
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, msg, ok := parseAddArgs(tc.args)
+			wantMsg := "placeholder " + tc.want + " must be replaced with a real value"
+			if ok || msg != wantMsg {
+				t.Fatalf("parseAddArgs(%v) = (ok=%t, msg=%q), want (false, %q)", tc.args, ok, msg, wantMsg)
+			}
+
+			var stdout, stderr bytes.Buffer
+			code := runAdd(context.Background(), tc.args, cliOptions{
+				cwd: workDir,
+				getenv: func(k string) string {
+					return env[k]
+				},
+				lookupEnv: func(k string) (string, bool) {
+					v, ok := env[k]
+					return v, ok
+				},
+				stdout: &stdout,
+				stderr: &stderr,
+				nowFn:  time.Now,
+				resolveAutoIP: func(context.Context, gwclient.GetenvFunc) (string, error) {
+					ipHits.Add(1)
+					return "203.0.113.10", nil
+				},
+			})
+			if code != exitUsage {
+				t.Fatalf("runAdd(%v) exit = %d, want %d (stdout=%q stderr=%q)", tc.args, code, exitUsage, stdout.String(), stderr.String())
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("runAdd(%v) unexpected stdout: %q", tc.args, stdout.String())
+			}
+			wantStderr := "gw add: " + wantMsg + "\n"
+			if stderr.String() != wantStderr {
+				t.Fatalf("runAdd(%v) stderr = %q, want %q", tc.args, stderr.String(), wantStderr)
+			}
+		})
+	}
+
+	if gwHits.Load() != 0 {
+		t.Fatalf("gateway was contacted %d times for placeholder arguments, want 0", gwHits.Load())
+	}
+	if ipHits.Load() != 0 {
+		t.Fatalf("auto source-IP lookup was called %d times for placeholder arguments, want 0", ipHits.Load())
 	}
 }

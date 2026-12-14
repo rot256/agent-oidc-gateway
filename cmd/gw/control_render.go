@@ -546,15 +546,76 @@ func formatPermissionCapability(p gwclient.PermissionCapability) string {
 	return line
 }
 
+// catalogPlaceholderTokens lists the angle-bracket placeholders shown by
+// `gw caps` in permission specifications and target-format notes. gw add
+// refuses any pair that still contains one of these tokens so a partially
+// filled placeholder (such as acme/widgets@<branch-pattern>) cannot be sent
+// to the gateway as a literal target.
+var catalogPlaceholderTokens = []string{
+	"<owner>",
+	"<repo>",
+	"<branch-pattern>",
+	"<tag-pattern>",
+	"<secret>",
+	"<host>",
+	"<box>",
+	"<account>",
+	"<project>",
+	"<zone>",
+	"<record-name>",
+	"<label>",
+	"<value>",
+	"<template>",
+	"<zone or account>",
+	"<target>",
+}
+
+func findCatalogPlaceholder(s string) (string, bool) {
+	if !strings.ContainsRune(s, '<') {
+		return "", false
+	}
+	bestIdx := -1
+	bestTok := ""
+	for _, tok := range catalogPlaceholderTokens {
+		if idx := strings.Index(s, tok); idx >= 0 && (bestIdx < 0 || idx < bestIdx) {
+			bestIdx = idx
+			bestTok = tok
+		}
+	}
+	return bestTok, bestIdx >= 0
+}
+
+// stripTargetExample removes parenthetical "(e.g. ...)" examples from a
+// server-supplied TargetFormat note so `gw caps` permissions rows never show
+// concrete example targets alongside placeholders.
+func stripTargetExample(tf string) string {
+	for {
+		idx := strings.Index(tf, "(e.g.")
+		if idx < 0 {
+			return strings.TrimSpace(tf)
+		}
+		end := strings.IndexByte(tf[idx:], ')')
+		if end < 0 {
+			return strings.TrimSpace(tf)
+		}
+		start := idx
+		if start > 0 && tf[start-1] == ' ' {
+			start--
+		}
+		tf = tf[:start] + tf[idx+end+1:]
+	}
+}
+
 func permissionCapabilitySyntax(perm, tf string) (spec, note string) {
 	if tf == `"" (empty)` {
 		return perm, "no target"
 	}
 	targetNote := func() string {
-		if tf == "" {
+		cleaned := stripTargetExample(tf)
+		if cleaned == "" {
 			return ""
 		}
-		return "target: " + tf
+		return "target: " + cleaned
 	}
 	switch {
 	case perm == "github:contents:write":
