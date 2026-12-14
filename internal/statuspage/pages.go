@@ -363,14 +363,14 @@ func (v permissionListView) Revoke(grant *grantAction) revokeContext {
 }
 
 var repoPermissionBadges = map[string]rightBadge{
-	githubpolicy.PermContentsRead:      {Label: "Contents Read", Class: "right-read"},
-	githubpolicy.PermContentsWrite:     {Label: "Contents Write", Class: "right-write"},
-	githubpolicy.PermPullRequestsRead:  {Label: "Pull Requests Read", Class: "right-pr"},
-	githubpolicy.PermPullRequestsWrite: {Label: "Pull Requests Write", Class: "right-pr"},
-	githubpolicy.PermIssuesRead:        {Label: "Issues Read", Class: "right-issue"},
-	githubpolicy.PermIssuesWrite:       {Label: "Issues Write", Class: "right-issue"},
-	githubpolicy.PermActionsRead:       {Label: "Actions Read", Class: "right-read"},
-	githubpolicy.PermActionsWrite:      {Label: "Actions Write", Class: "right-ci-rerun"},
+	githubpolicy.PermContentsRead:      {Label: "Contents:Read", Class: "right-read"},
+	githubpolicy.PermContentsWrite:     {Label: "Contents:Write", Class: "right-write"},
+	githubpolicy.PermPullRequestsRead:  {Label: "PR:Read", Class: "right-pr"},
+	githubpolicy.PermPullRequestsWrite: {Label: "PR:Write", Class: "right-pr"},
+	githubpolicy.PermIssuesRead:        {Label: "Issues:Read", Class: "right-issue"},
+	githubpolicy.PermIssuesWrite:       {Label: "Issues:Write", Class: "right-issue"},
+	githubpolicy.PermActionsRead:       {Label: "Actions:Read", Class: "right-read"},
+	githubpolicy.PermActionsWrite:      {Label: "Actions:Write", Class: "right-ci-rerun"},
 }
 
 func repoPermissionBadge(permission, fallback string) rightBadge {
@@ -381,14 +381,14 @@ func repoPermissionBadge(permission, fallback string) rightBadge {
 }
 
 var permissionActions = map[string]string{
-	githubpolicy.PermContentsRead:      "GitHub Contents Read",
-	githubpolicy.PermContentsWrite:     "GitHub Contents Write",
-	githubpolicy.PermPullRequestsRead:  "GitHub Pull Requests Read",
-	githubpolicy.PermPullRequestsWrite: "GitHub Pull Requests Write",
-	githubpolicy.PermIssuesRead:        "GitHub Issues Read",
-	githubpolicy.PermIssuesWrite:       "GitHub Issues Write",
-	githubpolicy.PermActionsRead:       "GitHub Actions Read",
-	githubpolicy.PermActionsWrite:      "GitHub Actions Write",
+	githubpolicy.PermContentsRead:      "GitHub Contents:Read",
+	githubpolicy.PermContentsWrite:     "GitHub Contents:Write",
+	githubpolicy.PermPullRequestsRead:  "GitHub PR:Read",
+	githubpolicy.PermPullRequestsWrite: "GitHub PR:Write",
+	githubpolicy.PermIssuesRead:        "GitHub Issues:Read",
+	githubpolicy.PermIssuesWrite:       "GitHub Issues:Write",
+	githubpolicy.PermActionsRead:       "GitHub Actions:Read",
+	githubpolicy.PermActionsWrite:      "GitHub Actions:Write",
 	"aws:assume":                       "AWS Role",
 	"hcloud:read":                      "Hetzner Cloud Read",
 	"hcloud:write":                     "Hetzner Cloud Write",

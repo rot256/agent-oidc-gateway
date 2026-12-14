@@ -1180,7 +1180,7 @@ func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
 		`data-icon="github"`,
 		`<strong>GitHub</strong> <code><bdi>acme/gateway</bdi></code>`,
 		`<ul class="repo-rights compact">`,
-		`<span class="right-badge right-read">Contents Read</span>`, `<span class="right-badge right-pr">Pull Requests Read</span>`,
+		`<span class="right-badge right-read">Contents:Read</span>`, `<span class="right-badge right-pr">PR:Read</span>`,
 		`<h3 class="repo-sublist-heading">Write</h3>`,
 		`data-icon="sign"`,
 		`<strong>Sign Commits</strong>`,
@@ -1274,7 +1274,7 @@ func TestBuildPermissionEntriesFailClosedAndRepoIDGrouping(t *testing.T) {
 			"acme/app", "Acme/App",
 			`<span class="term-inline">(ID 10)</span>`,
 			`<span class="term-inline">(ID 20)</span>`,
-			"agent/a/x", "Contents Read", "Pull Requests Write",
+			"agent/a/x", "Contents:Read", "PR:Write",
 		}, nil)
 		if got := strings.Count(body, `class="permission-row permission-group"`); got != 2 {
 			t.Fatalf("rendered %d repo groups for 2 distinct RepoIDs, want 2\n%s", got, body)
@@ -1330,10 +1330,10 @@ func TestCollidingRepoNamesShowIDOnlyOnCollision(t *testing.T) {
 		expectPage(t, page, http.StatusOK, []string{
 			`<span class="term-inline">(ID 1)</span>`,
 			`<span class="term-inline">(ID 2)</span>`,
-			`aria-label="Revoke GitHub Contents Read acme/app (ID 1) for worker-01"`,
-			`aria-label="Revoke GitHub Contents Read acme/app (ID 2) for worker-01"`,
-			`aria-label="Revoke GitHub Contents Write acme/app@agent/worker-01/fix (ID 2) for worker-01"`,
-			`aria-label="Revoke GitHub Contents Read acme/other for worker-01"`,
+			`aria-label="Revoke GitHub Contents:Read acme/app (ID 1) for worker-01"`,
+			`aria-label="Revoke GitHub Contents:Read acme/app (ID 2) for worker-01"`,
+			`aria-label="Revoke GitHub Contents:Write acme/app@agent/worker-01/fix (ID 2) for worker-01"`,
+			`aria-label="Revoke GitHub Contents:Read acme/other for worker-01"`,
 		}, []string{"(ID 99)"})
 	})
 
@@ -1368,8 +1368,8 @@ func TestCollidingRepoNamesShowIDOnlyOnCollision(t *testing.T) {
 		expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK, []string{
 			`<span class="term-inline">(ID 1)</span>`,
 			`<span class="term-inline">(ID 2)</span>`,
-			`aria-label="Revoke GitHub Contents Read acme/app (ID 1) for worker-01"`,
-			`aria-label="Revoke GitHub Contents Read acme/app (ID 2) for worker-02"`,
+			`aria-label="Revoke GitHub Contents:Read acme/app (ID 1) for worker-01"`,
+			`aria-label="Revoke GitHub Contents:Read acme/app (ID 2) for worker-02"`,
 		}, nil)
 	})
 
@@ -1402,8 +1402,8 @@ func TestCollidingRepoNamesShowIDOnlyOnCollision(t *testing.T) {
 		}}
 		request := renderTestUI(t, svc, nil)
 		expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK, []string{
-			`aria-label="Revoke GitHub Contents Read acme/app for worker-01"`,
-			`aria-label="Revoke GitHub Contents Read acme/app for worker-02"`,
+			`aria-label="Revoke GitHub Contents:Read acme/app for worker-01"`,
+			`aria-label="Revoke GitHub Contents:Read acme/app for worker-02"`,
 		}, []string{"(ID 42)"})
 	})
 }
@@ -1585,12 +1585,12 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 		// Repo grouping & right badges & icons
 		`data-icon="github"`, `data-icon="sign"`, `data-icon="aws"`, `data-icon="secret-raw"`,
 		`<ul class="repo-rights compact">`,
-		`<div class="right-badge right-read has-revoke"><span>Contents Read</span>`,
-		`<div class="right-badge right-pr has-revoke"><span>Pull Requests Read</span>`,
+		`<div class="right-badge right-read has-revoke"><span>Contents:Read</span>`,
+		`<div class="right-badge right-pr has-revoke"><span>PR:Read</span>`,
 		`<code class="branch-name"><bdi>tag:v*</bdi></code>`,
 		`class="badge-revoke"`,
 		`class="revoke-x"`,
-		`title="Revoke GitHub Contents Read acme/gateway for worker-01"`,
+		`title="Revoke GitHub Contents:Read acme/gateway for worker-01"`,
 		`title="Revoke Sign Commits for worker-01"`,
 		`<h3 class="repo-sublist-heading">Write</h3>`,
 		// Safety signals
@@ -1910,15 +1910,15 @@ func TestMultiPairAndUnavailableGrantRevokeLabels(t *testing.T) {
 		request := renderTestUI(t, svc, nil)
 		page := request(http.MethodGet, "/", nil)
 		body := page.Body.String()
-		wantLabel := `Revoke grant: GitHub Contents Read acme/app, GitHub Pull Requests Read acme/app for worker-01`
+		wantLabel := `Revoke grant: GitHub Contents:Read acme/app, GitHub PR:Read acme/app for worker-01`
 		expectPage(t, page, http.StatusOK, []string{
-			`<div class="right-badge right-read has-revoke"><span>Contents Read</span>`,
-			`<div class="right-badge right-pr has-revoke"><span>Pull Requests Read</span>`,
+			`<div class="right-badge right-read has-revoke"><span>Contents:Read</span>`,
+			`<div class="right-badge right-pr has-revoke"><span>PR:Read</span>`,
 			`aria-label="` + wantLabel + `"`,
 			`title="` + wantLabel + `"`,
 		}, []string{
-			`aria-label="Revoke GitHub Contents Read acme/app for worker-01"`,
-			`aria-label="Revoke GitHub Pull Requests Read acme/app for worker-01"`,
+			`aria-label="Revoke GitHub Contents:Read acme/app for worker-01"`,
+			`aria-label="Revoke GitHub PR:Read acme/app for worker-01"`,
 		})
 		if got := strings.Count(body, `aria-label="`+wantLabel+`"`); got != 2 {
 			t.Fatalf("got %d chips with multi-pair revoke label, want 2\n%s", got, body)
@@ -2010,8 +2010,8 @@ func TestReviewGitHubPermissionWarningsAndOptions(t *testing.T) {
 	}
 
 	t.Run("PR write warns about approval capability", func(t *testing.T) {
-		want := []string{`<span class="right-badge right-pr">Pull Requests Write</span>`, `Can approve pull requests as the gateway's GitHub account.`}
-		absent := []string{`<span class="pill danger">Dangerous</span>`}
+		want := []string{`<span class="right-badge right-pr">PR:Write</span>`, `Can approve pull requests.</span>`}
+		absent := []string{`<span class="pill danger">Dangerous</span>`, `Pull Requests Write`, `as the gateway's GitHub account`}
 		runCase(t,
 			[]credservice.PairInput{{Permission: "github:pull-requests:write", Target: "acme/widgets"}},
 			want, absent, want, absent,
@@ -2065,10 +2065,10 @@ func TestReviewGitHubPermissionWarningsAndOptions(t *testing.T) {
 
 	t.Run("github:read expands to all four read rows", func(t *testing.T) {
 		want := []string{
-			`Actions Read`,
-			`Contents Read`,
-			`Issues Read`,
-			`Pull Requests Read`,
+			`Actions:Read`,
+			`Contents:Read`,
+			`Issues:Read`,
+			`PR:Read`,
 		}
 		absent := []string{`Can approve pull requests`, `<span class="pill danger">Dangerous</span>`}
 		runCase(t,
