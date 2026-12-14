@@ -66,10 +66,11 @@ func capabilityRefView(ref config.CapabilityRef) *CapabilityRefView {
 // name, description, the target a request names (OWNER/REPO, or none) and
 // the pairs it expands to, with {repo} and {agent} as configured.
 type CapabilityDescription struct {
-	Name         string   `json:"name"`
-	Description  string   `json:"description"`
-	TargetFormat string   `json:"target_format,omitempty"`
-	Pairs        []string `json:"pairs"`
+	Name                   string   `json:"name"`
+	Description            string   `json:"description"`
+	TargetFormat           string   `json:"target_format,omitempty"`
+	Pairs                  []string `json:"pairs"`
+	AvailabilityUnverified bool     `json:"availability_unverified,omitempty"`
 }
 
 // CapabilityAccess is an agent's access from one capability on one target:
@@ -88,6 +89,8 @@ type CapabilityAccess struct {
 	Pairs       []CapabilityAccessPair `json:"pairs"`
 	// GrantIDs are the grants requested through the capability.
 	GrantIDs []string `json:"-"`
+	// DefID identifies the issued capability definition for internal UI grouping.
+	DefID string `json:"-"`
 }
 
 // CapabilityAccessPair is one pair of a capability and whether it is live:
@@ -104,12 +107,14 @@ type CapabilityAccessPair struct {
 // agentName sees, respecting provider availability such as signing.
 func describeCapabilities(cfg *config.Config, client, agentName string, signingConfigured bool) []CapabilityDescription {
 	out := []CapabilityDescription{}
-	for _, capability := range cfg.VisibleCapabilitiesFor(client, agentName, signingConfigured) {
+	for _, vc := range cfg.VisibleCapabilitiesDetailedFor(client, agentName, signingConfigured) {
 		desc := CapabilityDescription{
-			Name: capability.Name, Description: capability.Description,
-			TargetFormat: capability.TargetFormat(),
+			Name:                   vc.Name,
+			Description:            vc.Description,
+			TargetFormat:           vc.TargetFormat(),
+			AvailabilityUnverified: vc.AvailabilityUnverified,
 		}
-		for _, p := range capability.Pairs {
+		for _, p := range vc.Pairs {
 			desc.Pairs = append(desc.Pairs, p.String())
 		}
 		out = append(out, desc)
@@ -164,7 +169,7 @@ func (c *memoryCore) capabilityAccessLocked(p agentpki.SealedPrincipal, s *sessi
 				index[key] = i
 				seenRef[g.capability] = i
 				keys = append(keys, key)
-				out = append(out, CapabilityAccess{Name: g.capability.Name, Target: g.capability.Target})
+				out = append(out, CapabilityAccess{Name: g.capability.Name, Target: g.capability.Target, DefID: key.defID})
 			}
 			out[i].GrantIDs = append(out[i].GrantIDs, g.id)
 		}
