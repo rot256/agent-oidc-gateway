@@ -118,7 +118,7 @@ removed.
 - `gw gh run watch <run_id>`: optional `--exit-status`, `--interval` (seconds `>= 1`, default 3; capped at 1200 status polls) (`github:actions:read`)
 - `gw gh repo view [<owner/repo>]`: non-TTY text output (optional `--branch`), or `--json` when color output is disabled (`github:contents:read`)
 - `gw gh project list` (alias `ls`) `--owner <login>`: optional `--closed`, `--limit` (1–1000); lists only the owner's projects the agent holds `github:projects:read` for, and counts only those in `totalCount`
-- `gw gh project view <number> --owner <login>`: non-TTY Markdown output, or `--format json` (`github:projects:read`)
+- `gw gh project view <number> --owner <login>`: Markdown output (with the terminal's theme on a color terminal), or `--format json` (`github:projects:read`)
 - `gw gh project field-list <number> --owner <login>`: optional `--limit` (1–1000) (`github:projects:read`)
 - `gw gh project item-list <number> --owner <login>`: optional `--limit` (1–1000), `--field <name>` or `--field-id <id>` columns (`github:projects:read`); items whose issue or pull request is in a repository the agent may not read show without content (empty type, title, number and repository in the table, no `content` in JSON) and without field values derived from it (title, labels, milestone, repository, assignees, reviewers, linked pull requests); the project's own values (single select, text, number, date, iteration) stay; a readable item's linked pull requests show only those in repositories the agent may read (`github:pull-requests:read`)
 - `gw gh project item-add <number> --owner <login> --url <url>`: `--url` of the form `https://github.com/OWNER/REPO/issues/N` or `.../pull/N` (`github:projects:write`, and `github:issues:read` or `github:pull-requests:read` on the item's repository)
@@ -127,12 +127,15 @@ removed.
 - `gw gh project item-archive <number> --owner <login> --id <item-id>`: optional `--undo`; `gw gh project item-delete <number> --owner <login> --id <item-id>` (`github:projects:write`)
 - `gw gh project edit <number> --owner <login>`: `--title`, `--description`, `--readme`, `--visibility PUBLIC|PRIVATE`; `gw gh project close <number> --owner <login>`: optional `--undo` (`github:projects:write`)
 
-Every `gw gh project` command takes `--format json` with `--jq` or `--template`
-and renders as `gh` 2.107.0 does (tables, Markdown, JSON, jq and Go templates,
-through the same `go-gh` packages `gh` uses). `--web`, `--query` on `item-list`,
-an owner of `@me` (or none on `project list`), interactive prompts, limits above
-1000, `--format json` without `--jq` or `--template` on a color terminal, and
-`project view` on a terminal run native `gh`. `project create`, `delete`,
+Every `gw gh project` command takes `--format json`, alone or with `--jq` or
+`--template`, and renders as `gh` 2.107.0 does, on a pipe or a terminal (tables,
+Markdown with the terminal's theme, colored JSON, jq and Go templates, through
+the same `go-gh` packages `gh` uses), with `gh`'s messages for refusals, flag
+errors and what GitHub does not resolve. `--web`, `--query` on `item-list`, an
+owner of `@me` (or none on `project list`), interactive prompts, limits above
+1000, and the environment variables that change `gh`'s output (`GH_FORCE_TTY`,
+`CLICOLOR_FORCE` or `GH_DEBUG`, and on a terminal ones such as `TERM=dumb`,
+`NO_COLOR`, `GLAMOUR_STYLE` or a pager) run native `gh`. `project create`, `delete`,
 `copy`, `link`, `unlink`, `mark-template`, `field-create` and `field-delete` are
 not routed. `--project`, `--add-project` and `--remove-project` match titles
 (case-insensitively) among the open projects linked to the repository or owned

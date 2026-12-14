@@ -168,7 +168,7 @@ func newGHProjectFixture() *ghProjectFixture {
 		"octo": {"__typename": "User", "id": "U_octo", "login": "octo", "_projects": octo},
 	}
 	var many []any
-	for i := 1; i <= 513; i++ {
+	for i := 1; i <= 1001; i++ {
 		many = append(many, project("largeorg", "Organization", i, fmt.Sprintf("Project %d", i), "", "", true, false, []any{}, []any{}))
 	}
 	f.owners["largeorg"] = map[string]any{"__typename": "Organization", "login": "largeorg", "id": "O_largeorg", "_projects": many}
@@ -316,7 +316,7 @@ func withoutSecretLinkedPRs(item map[string]any) map[string]any {
 	return out
 }
 
-func (f *ghProjectFixture) projectObject(p map[string]any, gateway bool) map[string]any {
+func (f *ghProjectFixture) projectObject(p map[string]any, gateway bool, vars map[string]any) map[string]any {
 	obj := map[string]any{}
 	for k, v := range p {
 		if !strings.HasPrefix(k, "_") {
@@ -328,13 +328,13 @@ func (f *ghProjectFixture) projectObject(p map[string]any, gateway bool) map[str
 	if f.emptyItems && p["number"] == 1 {
 		items = []any{}
 	}
-	obj["__resolve_fields"] = func(_, args string) any { return gqlConnection(fields, gqlArgs(args, nil)) }
+	obj["__resolve_fields"] = func(_, args string) any { return gqlConnection(fields, gqlArgs(args, vars)) }
 	obj["__resolve_items"] = func(_, args string) any {
 		var seen []any
 		for _, it := range items {
 			seen = append(seen, viewItem(it.(map[string]any), gateway))
 		}
-		return gqlConnection(seen, gqlArgs(args, nil))
+		return gqlConnection(seen, gqlArgs(args, vars))
 	}
 	return obj
 }
@@ -367,6 +367,10 @@ func (f *ghProjectFixture) serveGraphQL(w http.ResponseWriter, gateway bool, raw
 		errs = append(errs, map[string]any{"type": "NOT_FOUND", "path": path, "message": msg})
 	}
 	notFound := func(path ...any) { notFoundMsg(fmt.Sprintf("Could not resolve to a node at %v.", path), path...) }
+	// unresolvedID is GitHub's error for a node ID that resolves to nothing.
+	unresolvedID := func(id any, path ...any) {
+		notFoundMsg(fmt.Sprintf("Could not resolve to a node with the global id of '%v'", id), path...)
+	}
 	ownerResolver := func(typ string) func(alias, args string) any {
 		return func(alias, args string) any {
 			login, _ := resolveArgs(args)["login"].(string)
@@ -386,7 +390,7 @@ func (f *ghProjectFixture) serveGraphQL(w http.ResponseWriter, gateway bool, raw
 				n := gqlInt(resolveArgs(pArgs)["number"], 0)
 				for _, p := range projects {
 					if p.(map[string]any)["number"] == n {
-						return f.projectObject(p.(map[string]any), gateway)
+						return f.projectObject(p.(map[string]any), gateway, vars)
 					}
 				}
 				// GitHub's message for a project number the owner lacks.
@@ -396,7 +400,7 @@ func (f *ghProjectFixture) serveGraphQL(w http.ResponseWriter, gateway bool, raw
 			obj["__resolve_projectsV2"] = func(_, pArgs string) any {
 				var objs []any
 				for _, p := range projects {
-					objs = append(objs, f.projectObject(p.(map[string]any), gateway))
+					objs = append(objs, f.projectObject(p.(map[string]any), gateway, vars))
 				}
 				return gqlConnection(objs, resolveArgs(pArgs))
 			}
@@ -434,10 +438,14 @@ func (f *ghProjectFixture) serveGraphQL(w http.ResponseWriter, gateway bool, raw
 	itemResult := func(key string) func(alias, args string) any {
 		return func(alias, args string) any {
 			in := input(args)
+			if pid, ok := in["projectId"]; ok && key == "projectV2Item" && findProject(fmt.Sprint(pid)) == nil {
+				unresolvedID(pid, alias)
+				return nil
+			}
 			id, _ := in["itemId"].(string)
 			item := findItem(id)
 			if item == nil {
-				notFound(alias)
+				unresolvedID(id, alias)
 				return nil
 			}
 			return map[string]any{key: viewItem(item, gateway)}
@@ -449,7 +457,7 @@ func (f *ghProjectFixture) serveGraphQL(w http.ResponseWriter, gateway bool, raw
 		var out []any
 		for _, p := range f.owners[strings.ToLower(owner)]["_projects"].([]any) {
 			if p.(map[string]any)["closed"] != true {
-				out = append(out, f.projectObject(p.(map[string]any), gateway))
+				out = append(out, f.projectObject(p.(map[string]any), gateway, vars))
 			}
 		}
 		return out
@@ -461,7 +469,7 @@ func (f *ghProjectFixture) serveGraphQL(w http.ResponseWriter, gateway bool, raw
 			if a["query"] != "is:open" {
 				nodes = nil
 				for _, p := range f.owners[strings.ToLower(owner)]["_projects"].([]any) {
-					nodes = append(nodes, f.projectObject(p.(map[string]any), gateway))
+					nodes = append(nodes, f.projectObject(p.(map[string]any), gateway, vars))
 				}
 			}
 			if a["first"] == nil {
@@ -551,9 +559,9 @@ func (f *ghProjectFixture) serveGraphQL(w http.ResponseWriter, gateway bool, raw
 			}
 			if d := f.drafts[id]; d != nil {
 				return map[string]any{"__typename": "DraftIssue", "id": id, "title": d["title"], "body": d["body"],
-					"projectV2Items": map[string]any{"nodes": []any{map[string]any{"project": f.projectObject(d["_project"].(map[string]any), gateway)}}}}
+					"projectV2Items": map[string]any{"nodes": []any{map[string]any{"project": f.projectObject(d["_project"].(map[string]any), gateway, vars)}}}}
 			}
-			notFound(alias)
+			unresolvedID(id, alias)
 			return nil
 		},
 		"__resolve_addProjectV2ItemById": func(alias, args string) any {
@@ -580,8 +588,12 @@ func (f *ghProjectFixture) serveGraphQL(w http.ResponseWriter, gateway bool, raw
 		"__resolve_unarchiveProjectV2Item":        itemResult("item"),
 		"__resolve_updateProjectV2ItemFieldValue": itemResult("projectV2Item"),
 		"__resolve_clearProjectV2ItemFieldValue":  itemResult("projectV2Item"),
-		"__resolve_deleteProjectV2Item": func(_, args string) any {
+		"__resolve_deleteProjectV2Item": func(alias, args string) any {
 			in := input(args)
+			if id, _ := in["itemId"].(string); findItem(id) == nil {
+				unresolvedID(id, alias)
+				return nil
+			}
 			f.removed = append(f.removed, fmt.Sprint(in["projectId"]))
 			return map[string]any{"deletedItemId": in["itemId"]}
 		},
@@ -589,7 +601,7 @@ func (f *ghProjectFixture) serveGraphQL(w http.ResponseWriter, gateway bool, raw
 			in := input(args)
 			d := f.drafts[in["draftIssueId"].(string)]
 			if d == nil {
-				notFound(alias)
+				unresolvedID(in["draftIssueId"], alias)
 				return nil
 			}
 			if t, ok := in["title"].(string); ok {
@@ -604,7 +616,7 @@ func (f *ghProjectFixture) serveGraphQL(w http.ResponseWriter, gateway bool, raw
 			in := input(args)
 			p := findProject(fmt.Sprint(in["projectId"]))
 			if p == nil {
-				notFound(alias)
+				unresolvedID(in["projectId"], alias)
 				return nil
 			}
 			for k, field := range map[string]string{"title": "title", "shortDescription": "shortDescription", "readme": "readme", "public": "public", "closed": "closed"} {
@@ -612,7 +624,7 @@ func (f *ghProjectFixture) serveGraphQL(w http.ResponseWriter, gateway bool, raw
 					p[field] = v
 				}
 			}
-			return map[string]any{"projectV2": f.projectObject(p, gateway)}
+			return map[string]any{"projectV2": f.projectObject(p, gateway, vars)}
 		},
 	}
 	frags, fields := parseTestGQLSelection(req.Query)
@@ -730,7 +742,7 @@ func newGHProjectEnv(t *testing.T, pairs ...string) *ghProjectEnv {
 		id, _, _ := strings.Cut(rest, "\n")
 		approvePending(t, h.mgr, id, "admin")
 	}
-	common := []string{"LC_ALL=C", "TZ=UTC", "COLUMNS=80", "TMPDIR=" + tmp, ghTelemetryOff}
+	common := []string{"GOMAXPROCS=2", "LC_ALL=C", "TZ=UTC", "COLUMNS=80", "TMPDIR=" + tmp, ghTelemetryOff}
 	e := &ghProjectEnv{h: h, fixture: fixture, oracle: oracle, gw: gwBin, dir: work, poisonMark: mark}
 	e.oracleEnv = func(extra ...string) []string {
 		return append(append([]string{
@@ -779,10 +791,6 @@ type ghProjectCase struct {
 	wantWrites int64
 	// native: gw gh hands the command to native gh (no gateway call).
 	native bool
-	// ghFlagErr: gw gh prints only the message of gh's flag error.
-	ghFlagErr bool
-	// oracleErrHas, gwErrHas: the messages differ by design.
-	oracleErrHas, gwErrHas string
 	// tty runs both on a terminal.
 	tty bool
 }
@@ -791,6 +799,28 @@ func (e *ghProjectEnv) runCase(t *testing.T, tc ghProjectCase) {
 	t.Helper()
 	e.reset()
 	e.fixture.mu.Lock()
+	if strings.HasPrefix(tc.name, "pages") {
+		boards := e.fixture.owners["acme"]["_projects"].([]any)
+		board := boards[0].(map[string]any)
+		for i := 1; i <= 128; i++ {
+			n := strconv.Itoa(i)
+			board["_items"] = append(board["_items"].([]any), draftItem("PVTI_new"+n, "DI_new"+n, "Draft 🌎 "+n))
+		}
+		for i := 1; i <= 25; i++ {
+			n := strconv.Itoa(i)
+			board["_fields"] = append(board["_fields"].([]any), ghProjectField("ProjectV2Field", "PVTF_new"+n, "New "+n, "TEXT"))
+		}
+		boards[0], boards[1] = boards[1], boards[0]
+	}
+	if strings.HasPrefix(tc.name, "missingowner") {
+		delete(e.fixture.owners, "acme")
+	}
+	if strings.HasPrefix(tc.name, "emptyfields") {
+		e.fixture.owners["acme"]["_projects"].([]any)[0].(map[string]any)["_fields"] = []any{}
+	}
+	if strings.HasPrefix(tc.name, "emptyowner") {
+		e.fixture.owners["acme"]["_projects"] = []any{}
+	}
 	e.fixture.emptyItems = tc.emptyItems
 	e.fixture.mu.Unlock()
 	var oCode, gCode int
@@ -808,6 +838,28 @@ func (e *ghProjectEnv) runCase(t *testing.T, tc ghProjectCase) {
 	oWrites := e.fixture.writes.Load()
 	e.reset()
 	e.fixture.mu.Lock()
+	if strings.HasPrefix(tc.name, "pages") {
+		boards := e.fixture.owners["acme"]["_projects"].([]any)
+		board := boards[0].(map[string]any)
+		for i := 1; i <= 128; i++ {
+			n := strconv.Itoa(i)
+			board["_items"] = append(board["_items"].([]any), draftItem("PVTI_new"+n, "DI_new"+n, "Draft 🌎 "+n))
+		}
+		for i := 1; i <= 25; i++ {
+			n := strconv.Itoa(i)
+			board["_fields"] = append(board["_fields"].([]any), ghProjectField("ProjectV2Field", "PVTF_new"+n, "New "+n, "TEXT"))
+		}
+		boards[0], boards[1] = boards[1], boards[0]
+	}
+	if strings.HasPrefix(tc.name, "missingowner") {
+		delete(e.fixture.owners, "acme")
+	}
+	if strings.HasPrefix(tc.name, "emptyfields") {
+		e.fixture.owners["acme"]["_projects"].([]any)[0].(map[string]any)["_fields"] = []any{}
+	}
+	if strings.HasPrefix(tc.name, "emptyowner") {
+		e.fixture.owners["acme"]["_projects"] = []any{}
+	}
 	e.fixture.emptyItems = tc.emptyItems
 	e.fixture.mu.Unlock()
 	hits := e.h.gatewayHits.Load()
@@ -822,10 +874,10 @@ func (e *ghProjectEnv) runCase(t *testing.T, tc ghProjectCase) {
 	if tc.native && contacted {
 		t.Fatalf("native case contacted the gateway")
 	}
-	if oCode != tc.wantCode || gCode != oCode {
+	if (tc.wantCode >= 0 && oCode != tc.wantCode) || gCode != oCode {
 		t.Fatalf("exit codes: gw=%d oracle=%d want=%d\n  gw out=%q err=%q\n  oracle out=%q err=%q", gCode, oCode, tc.wantCode, gOut, gErr, oOut, oErr)
 	}
-	if oWrites != tc.wantWrites || gWrites != tc.wantWrites {
+	if (tc.wantWrites >= 0 && oWrites != tc.wantWrites) || gWrites != oWrites {
 		t.Fatalf("writes: gw=%d oracle=%d want=%d", gWrites, oWrites, tc.wantWrites)
 	}
 	if !bytes.Equal(gOut, oOut) {
@@ -936,7 +988,7 @@ func TestGHProjectOracle(t *testing.T) {
 		// gh's own refusals, checked before any request.
 		{name: "err_jq_without_format", args: []string{"project", "list", "--owner", "Acme", "--jq", ".x"}, wantCode: 1},
 		{name: "err_template_without_format", args: []string{"project", "view", "1", "--owner", "Acme", "-t", "x"}, wantCode: 1},
-		{name: "err_invalid_number", args: []string{"project", "view", "x1", "--owner", "Acme"}, wantCode: 1, ghFlagErr: true},
+		{name: "err_invalid_number", args: []string{"project", "view", "x1", "--owner", "Acme"}, wantCode: 1},
 		// A flag error is followed by the usage, or by the full help when
 		// gh detects an agent; colored titles on a terminal.
 		{name: "err_flag_usage_list", args: []string{"project", "list", "--owner", "Acme", "--limit", "x"}, native: true, wantCode: 1},
@@ -947,35 +999,38 @@ func TestGHProjectOracle(t *testing.T) {
 		{name: "err_flag_agent_runtime", args: []string{"project", "item-edit", "1", "--owner", "Acme", "--url", "https://github.com/Acme/widgets/issues/7", "--field", "Sprint", "--value", "Sprint 2"}, env: []string{"GOOSE_PROVIDER=x"}, wantCode: 1},
 		{name: "err_flag_agent_tty", args: []string{"project", "view", "x1", "--owner", "Acme"}, env: []string{"CLAUDECODE=1", "TERM=xterm-256color"}, tty: true, wantCode: 1},
 		{name: "err_flag_usage_tty", args: []string{"project", "close", "x1", "--owner", "Acme"}, env: []string{"TERM=xterm-256color"}, tty: true, wantCode: 1},
+		{name: "err_item_delete_unknown_id", args: []string{"project", "item-delete", "1", "--owner", "Acme", "--id", "PVTI_999"}, wantCode: 1, wantWrites: 1},
+		{name: "err_item_unarchive_unknown_id", args: []string{"project", "item-archive", "1", "--owner", "Acme", "--id", "PVTI_999", "--undo"}, wantCode: 1, wantWrites: 1},
+		{name: "err_item_edit_unknown_url_clear", args: []string{"project", "item-edit", "1", "--owner", "Acme", "--url", "https://github.com/Acme/widgets/pull/999", "--field", "Notes", "--clear"}, wantCode: 1},
+		{name: "missingowner_item_list", args: []string{"project", "item-list", "1", "--owner", "Acme"}, wantCode: 1},
 		{name: "err_user_project_not_found", args: []string{"project", "view", "77", "--owner", "octo"}, wantCode: 1},
 		{name: "err_project_not_found_item_list", args: []string{"project", "item-list", "99", "--owner", "Acme"}, wantCode: 1},
 		{name: "err_owner_required", args: []string{"project", "view", "1"}, wantCode: 1},
 		{name: "err_owner_required_item_list", args: []string{"project", "item-list", "1"}, wantCode: 1},
-		{name: "err_field_and_field_id", args: []string{"project", "item-list", "1", "--owner", "Acme", "--field", "a", "--field-id", "b"}, wantCode: 1, ghFlagErr: true},
-		{name: "err_format_with_field", args: []string{"project", "item-list", "1", "--owner", "Acme", "--field", "a", "--format", "json"}, wantCode: 1, ghFlagErr: true},
+		{name: "err_field_and_field_id", args: []string{"project", "item-list", "1", "--owner", "Acme", "--field", "a", "--field-id", "b"}, wantCode: 1},
+		{name: "err_format_with_field", args: []string{"project", "item-list", "1", "--owner", "Acme", "--field", "a", "--format", "json"}, wantCode: 1},
 		{name: "err_unknown_field_name", args: []string{"project", "item-list", "1", "--owner", "Acme", "--field", "Nope"}, wantCode: 1},
 		{name: "err_unknown_field_id", args: []string{"project", "item-list", "1", "--owner", "Acme", "--field-id", "PVTF_nope"}, wantCode: 1},
 		{name: "err_edit_no_fields", args: []string{"project", "edit", "1", "--owner", "Acme"}, wantCode: 1},
-		{name: "err_item_edit_two_values", args: []string{"project", "item-edit", "--id", "X", "--text", "a", "--date", "2024-01-01"}, wantCode: 1, ghFlagErr: true},
-		{name: "err_item_edit_no_item", args: []string{"project", "item-edit", "--text", "a"}, wantCode: 1, ghFlagErr: true},
-		{name: "err_item_edit_value_without_field", args: []string{"project", "item-edit", "1", "--url", "https://github.com/Acme/widgets/issues/7", "--value", "a"}, wantCode: 1, ghFlagErr: true},
-		{name: "err_item_edit_field_with_id", args: []string{"project", "item-edit", "1", "--id", "PVTI_1", "--field", "Status"}, wantCode: 1, ghFlagErr: true},
-		{name: "err_item_edit_no_project_number", args: []string{"project", "item-edit", "--url", "https://github.com/Acme/widgets/issues/7", "--field", "Status", "--value", "Done"}, wantCode: 1, ghFlagErr: true},
-		{name: "err_item_edit_clear_with_value", args: []string{"project", "item-edit", "--id", "X", "--clear", "--text", "a"}, wantCode: 1, ghFlagErr: true},
+		{name: "err_item_edit_two_values", args: []string{"project", "item-edit", "--id", "X", "--text", "a", "--date", "2024-01-01"}, wantCode: 1},
+		{name: "err_item_edit_no_item", args: []string{"project", "item-edit", "--text", "a"}, wantCode: 1},
+		{name: "err_item_edit_value_without_field", args: []string{"project", "item-edit", "1", "--url", "https://github.com/Acme/widgets/issues/7", "--value", "a"}, wantCode: 1},
+		{name: "err_item_edit_field_with_id", args: []string{"project", "item-edit", "1", "--id", "PVTI_1", "--field", "Status"}, wantCode: 1},
+		{name: "err_item_edit_no_project_number", args: []string{"project", "item-edit", "--url", "https://github.com/Acme/widgets/issues/7", "--field", "Status", "--value", "Done"}, wantCode: 1},
+		{name: "err_item_edit_clear_with_value", args: []string{"project", "item-edit", "--id", "X", "--clear", "--text", "a"}, wantCode: 1},
 		{name: "err_item_edit_no_changes", args: []string{"project", "item-edit", "--id", "PVTI_1"}, wantCode: 1},
-		{name: "err_item_edit_missing_ids", args: []string{"project", "item-edit", "--id", "PVTI_1", "--text", "x"}, wantCode: 1, ghFlagErr: true},
-		{name: "err_item_edit_missing_project_id", args: []string{"project", "item-edit", "--id", "PVTI_1", "--field-id", "F", "--text", "x"}, wantCode: 1, ghFlagErr: true},
-		{name: "err_item_edit_draft_not_di", args: []string{"project", "item-edit", "--id", "PVTI_3", "--title", "x"}, wantCode: 1, ghFlagErr: true},
+		{name: "err_item_edit_missing_ids", args: []string{"project", "item-edit", "--id", "PVTI_1", "--text", "x"}, wantCode: 1},
+		{name: "err_item_edit_missing_project_id", args: []string{"project", "item-edit", "--id", "PVTI_1", "--field-id", "F", "--text", "x"}, wantCode: 1},
+		{name: "err_item_edit_draft_not_di", args: []string{"project", "item-edit", "--id", "PVTI_3", "--title", "x"}, wantCode: 1},
 		{name: "err_item_edit_bad_date", args: []string{"project", "item-edit", "--id", "PVTI_1", "--project-id", "PVT_acme1", "--field-id", "PVTF_due", "--date", "2024-13-01"}, wantCode: 1},
 		{name: "err_item_edit_unknown_option", args: []string{"project", "item-edit", "1", "--owner", "Acme", "--url", "https://github.com/Acme/widgets/issues/7", "--field", "Status", "--value", "Blocked"}, wantCode: 1},
-		{name: "err_item_edit_iteration_by_name", args: []string{"project", "item-edit", "1", "--owner", "Acme", "--url", "https://github.com/Acme/widgets/issues/7", "--field", "Sprint", "--value", "Sprint 2"}, wantCode: 1, ghFlagErr: true},
-		{name: "err_item_edit_bad_number_value", args: []string{"project", "item-edit", "1", "--owner", "Acme", "--url", "https://github.com/Acme/widgets/issues/7", "--field", "Story Points", "--value", "lots"}, wantCode: 1, ghFlagErr: true},
-		{name: "err_item_edit_unsupported_type", args: []string{"project", "item-edit", "1", "--owner", "Acme", "--url", "https://github.com/Acme/widgets/issues/7", "--field", "Labels", "--value", "x"}, wantCode: 1, ghFlagErr: true},
+		{name: "err_item_edit_iteration_by_name", args: []string{"project", "item-edit", "1", "--owner", "Acme", "--url", "https://github.com/Acme/widgets/issues/7", "--field", "Sprint", "--value", "Sprint 2"}, wantCode: 1},
+		{name: "err_item_edit_bad_number_value", args: []string{"project", "item-edit", "1", "--owner", "Acme", "--url", "https://github.com/Acme/widgets/issues/7", "--field", "Story Points", "--value", "lots"}, wantCode: 1},
+		{name: "err_item_edit_unsupported_type", args: []string{"project", "item-edit", "1", "--owner", "Acme", "--url", "https://github.com/Acme/widgets/issues/7", "--field", "Labels", "--value", "x"}, wantCode: 1},
 		{name: "err_item_edit_not_in_project", args: []string{"project", "item-edit", "1", "--owner", "Acme", "--url", "https://github.com/Acme/widgets/issues/9", "--field", "Notes", "--value", "x"}, wantCode: 1},
 		{name: "err_bad_jq", args: []string{"project", "list", "--owner", "Acme", "--format", "json", "--jq", ".projects["}, wantCode: 1},
 		{name: "err_bad_template", args: []string{"project", "list", "--owner", "Acme", "--format", "json", "--template", "{{.nope"}, wantCode: 1},
-		{name: "err_project_not_found", args: []string{"project", "view", "99", "--owner", "Acme"}, wantCode: 1,
-			oracleErrHas: "Could not resolve", gwErrHas: "gw gh: "},
+		{name: "err_project_not_found", args: []string{"project", "view", "99", "--owner", "Acme"}, wantCode: 1},
 
 		// Native gh: refused by cobra before gh's credential check, or not
 		// routed.
@@ -1196,6 +1251,110 @@ func TestReviewProjectUnsupported(t *testing.T) {
 		g := runCapturedSubprocess(t, e.dir, e.gwEnv(), nil, e.gw, "gh", "project", sub, "1", "--owner", "Acme")
 		if g.code != 99 || e.h.gatewayHits.Load() != before {
 			t.Errorf("%s unexpectedly routed, code %d", sub, g.code)
+		}
+	}
+}
+
+func TestReviewEdges(t *testing.T) {
+	e := newGHProjectEnv(t, "github:projects:write=Acme/1", "github:projects:write=Acme/2", "github:projects:write=Acme/3", "github:projects:write=Acme/99", "github:projects:write=octo/5", "github:issues:read=Acme/widgets", "github:pull-requests:read=Acme/widgets")
+	for _, row := range []string{
+		"many list --owner largeorg -L1 --format json", "many list --owner largeorg -L1", "missingowner list --owner Acme", "missingowner view 1 --owner Acme",
+		"emptyowner list --owner Acme", "emptyowner list --owner Acme --format json", "emptyfields field-list 1 --owner Acme", "emptyfields field-list 1 --owner Acme --format json", "emptyfields item-list 1 --owner Acme --field Nope",
+		"missing field-list 99 --owner Acme", "missing item-list 99 --owner Acme", "missing item-add 99 --owner Acme --url https://github.com/Acme/widgets/issues/7", "missing item-create 99 --owner Acme --title X", "missing item-archive 99 --owner Acme --id PVTI_1", "missing item-delete 99 --owner Acme --id PVTI_1", "missing edit 99 --owner Acme --title T", "missing close 99 --owner Acme",
+		"missing item-edit 1 --owner Acme --url https://github.com/Acme/widgets/issues/999 --field Notes --value Text", "missing item-add 1 --owner Acme --url https://github.com/Acme/widgets/issues/999", "missing item-archive 1 --owner Acme --id PVTI_999", "missing item-edit --id DI_999 --title X",
+		"zero field-list 0 --owner Acme", "zero item-list 0 --owner Acme", "zero item-list --owner Acme", "zero field-list --owner Acme", "zero view --owner Acme", "zero item-create --owner Acme --title Test",
+		"bad item-list 1 --owner Acme --field Notes --field-id PVTF_notes", "bad item-list 1 --owner Acme --field Notes --format json", "bad item-list 1 --owner Acme --field Notes --field Notes", "bad item-edit 1 --owner Acme --url https://github.com/Acme/widgets/issues/7 --field Nope --value X",
+		"bad item-edit 1 --owner Acme --url https://github.com/Acme/widgets/issues/7 --field Notes --value=", "bad item-edit --id PVTI_1 --project-id PVT_acme1 --field-id PVTF_due --date foo", "bad item-edit --id PVTI_1 --project-id PVT_acme1 --field-id PVTF_notes --text=",
+		"bad item-edit --id DI_3 --title=", "bad item-create 1 --owner Acme --title=",
+		"bad list --owner Acme --format json --jq . --template {{.title}}", "bad list --owner Acme --format json --jq .[]|.x", "bad list --owner Acme --format json --template {{.missing.x}}", "bad list --owner Acme --format json --jq .projects[]|error(.title)",
+		"bad view x --owner Acme", "bad field-list x --owner Acme", "bad item-list x --owner Acme", "bad item-add x --owner Acme --url https://github.com/Acme/widgets/issues/7", "bad item-create x --owner Acme --title Test", "bad item-edit x --id PVTI_1", "bad item-archive x --owner Acme --id PVTI_1", "bad item-delete x --owner Acme --id PVTI_1", "bad edit x --owner Acme --title Test", "bad close x --owner Acme",
+	} {
+		a := strings.Fields(row)
+		for _, mode := range []string{"pipe", "term", "agent"} {
+			tc := ghProjectCase{name: row + "__" + mode, args: append([]string{"project"}, a[1:]...), wantWrites: -1, wantCode: -1, tty: mode == "term"}
+			if tc.tty {
+				tc.env = []string{"TERM=xterm-256color"}
+			}
+			if mode == "agent" {
+				tc.env = []string{"CODEX_THREAD_ID=1"}
+			}
+			if tc.tty && a[0] == "zero" {
+				continue
+			}
+			t.Run(tc.name, func(t *testing.T) { e.runCase(t, tc) })
+		}
+	}
+}
+
+func TestReviewMatrix(t *testing.T) {
+	e := newGHProjectEnv(t, "github:projects:write=Acme/1", "github:projects:write=Acme/2", "github:projects:write=Acme/3", "github:projects:write=Acme/99", "github:projects:write=octo/5", "github:issues:read=Acme/widgets", "github:pull-requests:read=Acme/widgets")
+	for _, row := range []string{
+		"list --owner Acme", "ls --owner octo --closed -L1", "view 1 --owner Acme", "field-list 1 --owner Acme -L3", "item-list 1 --owner Acme -L2", "item-list 3 --owner Acme", "item-list 2 --owner Acme",
+		"item-add 1 --owner Acme --url https://github.com/Acme/widgets/issues/9", "item-add 1 --owner Acme --url https://github.com/Acme/widgets/pull/42",
+		"item-create 1 --owner Acme --title Hello🌎 --body Test<&>", "item-edit --id DI_3 --title Label --body Hello", "item-edit --id DI_3 --body=",
+		"item-edit 1 --owner Acme --url https://github.com/Acme/widgets/issues/7 --field Status --value Done", "item-edit 1 --owner Acme --url https://github.com/Acme/widgets/issues/7 --field Notes --clear",
+		"item-edit --id PVTI_1 --project-id PVT_acme1 --field-id PVTF_points --number 0", "item-edit --id PVTI_1 --project-id PVT_acme1 --field-id PVTF_notes --text Test", "item-edit --id PVTI_1 --project-id PVT_acme1 --field-id PVTF_due --date 2024-01-03", "item-edit --id PVTI_1 --project-id PVT_acme1 --field-id PVTSSF_status --single-select-option-id OPT_done", "item-edit --id PVTI_1 --project-id PVT_acme1 --field-id PVTIF_sprint --iteration-id ITER_1", "item-edit --id PVTI_1 --project-id PVT_acme1 --field-id PVTF_due --clear",
+		"item-archive 1 --owner Acme --id PVTI_1", "item-archive 1 --owner Acme --id PVTI_2 --undo", "item-delete 1 --owner Acme --id PVTI_3",
+		"edit 1 --owner Acme --visibility PUBLIC -d Hi --title Hello --readme Hello", "close 1 --owner Acme", "close 5 --owner octo --undo",
+	} {
+		for _, mode := range []string{"pipe", "term", "dumb"} {
+			for _, fmtArgs := range [][]string{nil, {"--format", "json"}, {"--format", "json", "-q", "."}, {"--format", "json", "-t", "{{.}}\n"}} {
+				tc := ghProjectCase{name: fmt.Sprintf("%s__%s__%s", row, mode, strings.Join(fmtArgs, "_")), args: append(strings.Fields("project "+row), fmtArgs...), wantWrites: -1, tty: mode != "pipe"}
+				if tc.tty {
+					tc.env = []string{"TERM=xterm-256color"}
+					if mode == "dumb" {
+						tc.native = true
+						tc.env = []string{"TERM=dumb"}
+					}
+				}
+				t.Run(tc.name, func(t *testing.T) { e.runCase(t, tc) })
+			}
+		}
+	}
+}
+
+// TestGHProjectLimitRows checks the row counts of limited listings on their
+// own, not only against gh: the fixture must honour first and after.
+func TestGHProjectLimitRows(t *testing.T) {
+	e := newGHProjectEnv(t, "github:projects:read=Acme/1", "github:projects:read=Acme/2", "github:projects:read=Acme/3")
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"project", "item-list", "1", "--owner", "Acme", "-L", "2", "--format", "json", "--jq", ".items | length"}, "2\n"},
+		{[]string{"project", "field-list", "1", "--owner", "Acme", "-L", "3", "--format", "json", "--jq", ".fields | length"}, "3\n"},
+		{[]string{"project", "list", "--owner", "Acme", "-L", "1", "--closed", "--format", "json", "--jq", ".projects | length"}, "1\n"},
+	} {
+		e.reset()
+		o := runCapturedSubprocess(t, e.dir, e.oracleEnv(), nil, e.oracle, tc.args...)
+		e.reset()
+		g := runCapturedSubprocess(t, e.dir, e.gwEnv(), nil, e.gw, append([]string{"gh"}, tc.args...)...)
+		if string(o.stdout) != tc.want || string(g.stdout) != tc.want {
+			t.Errorf("%v: gw=%q (%q) oracle=%q (%q), want %q", tc.args, g.stdout, g.stderr, o.stdout, o.stderr, tc.want)
+		}
+	}
+}
+
+func TestReviewPages(t *testing.T) {
+	e := newGHProjectEnv(t, "github:projects:write=Acme/1", "github:projects:write=Acme/2", "github:projects:write=Acme/3", "github:issues:read=Acme/widgets", "github:pull-requests:read=Acme/widgets")
+	for _, row := range []string{
+		"list --owner Acme -L1", "list --owner Acme -L1 --format json", "list --owner Acme -L2 --format json",
+		"view 1 --owner Acme", "view 1 --owner Acme --format json",
+		"field-list 1 --owner Acme", "field-list 1 --owner Acme -L35 --format json",
+		"item-list 1 --owner Acme -L100 --format json -q .items|length", "item-list 1 --owner Acme -L101 --format json -q .items|length",
+		"item-list 1 --owner Acme -L131 --format json -q .items|length", "item-list 1 --owner Acme -L500 --format json -q .items|length",
+		"item-list 1 --owner Acme -L2 --field-id PVTF_new25",
+		"item-edit 1 --owner Acme --field Status --value Bad --url https://github.com/Acme/widgets/issues/7",
+		"item-edit 1 --owner Acme --field Due --value 2024-12-01 --url https://github.com/Acme/widgets/issues/7",
+		"item-edit 1 --owner Acme --field Due --value 2024-12-01 --url https://github.com/Acme/widgets/issues/9",
+		"item-edit 1 --owner Acme --field Notes --value Hello --url https://github.com/Acme/widgets/issues/7",
+	} {
+		for _, tty := range []bool{false, true} {
+			tc := ghProjectCase{name: fmt.Sprintf("pages_%s__tty%t", row, tty), args: strings.Fields("project " + row), wantWrites: -1, wantCode: -1, tty: tty}
+			if tty {
+				tc.env = []string{"TERM=xterm-256color"}
+			}
+			t.Run(tc.name, func(t *testing.T) { e.runCase(t, tc) })
 		}
 	}
 }
