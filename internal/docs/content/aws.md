@@ -83,17 +83,24 @@ requests credentials. When `GW_ORIGIN` and a bootstrap token are set and the
 workspace has no usable enrollment (none yet, or an expired certificate),
 `gw aws` and `gw run aws` enroll once before starting the AWS CLI, and `gw run`
 replaces an expired certificate in an existing workspace (failing if
-`GW_AWS_TARGET` is set, or warning and continuing otherwise); once enrolled,
-preparation with selectors unset contacts nothing until credentials are
+`GW_AWS_TARGET` is set, or warning and continuing otherwise); once the
+workspace holds a locally usable identity and no gateway-dependent selectors or
+references are set, preparation contacts nothing until credentials are
 requested. For generic programs, `gw run` preserves your `HOME`; `gw aws` and
 `gw run aws` also use an isolated `HOME` so AWS CLI commands such as
 `sso logout` cannot touch caller caches. The installed `gw` path and the
 workspace path (or `GW_DIR`) used for AWS config may contain only ASCII letters,
-digits, spaces, and `. _ - + / @ , :`. Without a usable enrollment (for example
-when no bootstrap settings are set, when enrollment fails with selectors unset,
-or for a generic `gw run` outside any workspace), `gw run` and `gw aws` set
-`AWS_CONFIG_FILE=/dev/null` so SDKs and local commands such as `aws --version`
-load cleanly and find no credentials. In an enrolled workspace
+digits, spaces, and `. _ - + / @ , :`. When no published generation exists (for
+example when no workspace is enrolled, when initial enrollment fails with
+selectors unset, or for a generic `gw run` outside any workspace), `gw run` and
+`gw aws` set `AWS_CONFIG_FILE=/dev/null` so SDKs and local commands such as
+`aws --version` load cleanly and find no credentials. When an existing
+workspace retains an expired generation (for example when no bootstrap token is
+set, when replacement fails with selectors unset, or when an inherited parent
+identity requires explicit `gw init` replacement), `gw run` and `gw aws` still
+wire `AWS_CONFIG_FILE` to that retained generation so local commands such as
+`aws --version` still run, while AWS API calls fail in the credential helper
+instead of falling back to ambient credentials. In an enrolled workspace
 whose workspace or `gw` path contains unsupported characters, `gw run` still
 launches generic programs with `AWS_CONFIG_FILE=/dev/null` (no helper), while
 `gw aws` and `gw run aws` report the path error. To resolve raw secret

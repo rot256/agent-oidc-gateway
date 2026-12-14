@@ -27,12 +27,19 @@ first use even without a workspace (warning and continuing offline if
 enrollment fails while selectors and references are unset), whereas generic
 programs such as `gw run terraform plan` without selectors, references, or an
 existing workspace stay offline without enrolling; in an existing workspace
-with an expired certificate, `gw run` replaces the identity before writing
-`AWS_CONFIG_FILE` (costing no gateway request once enrolled, while credential
-vending remains lazy). When no workspace is enrolled, or when the workspace or
-`gw` path contains characters outside the supported AWS path alphabet,
-`AWS_CONFIG_FILE` is set to `/dev/null` so generic programs and SDKs load
-cleanly and find no credentials. If the gateway is unreachable or has no AWS
+with an expired certificate, `gw run` attempts to replace the identity before
+writing `AWS_CONFIG_FILE` (once the workspace holds a locally usable identity
+and no other gateway-dependent selectors or references are set, preparation
+costs no gateway request while credential vending remains lazy). When no
+published generation exists, or when the workspace or `gw` path contains
+characters outside the supported AWS path alphabet, `AWS_CONFIG_FILE` is set to
+`/dev/null` so generic programs and SDKs load cleanly and find no credentials.
+If an existing workspace retains an expired generation (because no bootstrap
+token is set, replacement fails with selectors and references unset, or an
+inherited parent identity requires explicit `gw init` replacement),
+`AWS_CONFIG_FILE` still points at that retained generation: local commands such
+as `aws --version` still run, while AWS calls fail in the credential helper
+instead of falling back to ambient credentials. If the gateway is unreachable or has no AWS
 grants, an AWS call likewise fails via the credential helper instead of falling
 back to ambient credentials. Set `GW_AWS_TARGET` and, when required,
 `GW_AWS_SOURCE_IP` to select one AWS grant. For Hetzner service commands,
