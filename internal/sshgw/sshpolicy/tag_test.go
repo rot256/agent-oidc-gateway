@@ -113,7 +113,17 @@ func TestParseUnsignedTag(t *testing.T) {
 		{"missing tagger", []byte("object " + strings.Repeat("a", 40) + "\ntype commit\ntag v1\n\nmsg\n"), "", ErrInvalidTag},
 		{"CRLF in headers", bytes.ReplaceAll(commitTag, []byte("\n"), []byte("\r\n")), "", ErrInvalidTag},
 		{"NUL in headers", bytes.Replace(commitTag, []byte("tag v1.0.0\n"), []byte("tag v1\x00.0\n"), 1), "", ErrInvalidTag},
-		{"invalid UTF-8 in headers", bytes.Replace(commitTag, []byte("tag v1.0.0\n"), []byte("tag v1\xff\n"), 1), "", ErrInvalidTag},
+		{"Latin-1 tag name", bytes.Replace(commitTag, []byte("tag v1.0.0\n"), []byte("tag release-caf\xe9\n"), 1), "commit", nil},
+		{"raw high-byte tag name", bytes.Replace(commitTag, []byte("tag v1.0.0\n"), []byte("tag v1\x80\xff\n"), 1), "commit", nil},
+		{"nested Latin-1 tag name", bytes.Replace(commitTag, []byte("tag v1.0.0\n"), []byte("tag releases/caf\xe9\n"), 1), "commit", nil},
+		{"tag name single at", bytes.Replace(commitTag, []byte("tag v1.0.0\n"), []byte("tag @\n"), 1), "commit", nil},
+		{"tag name intermediate trailing dot", bytes.Replace(commitTag, []byte("tag v1.0.0\n"), []byte("tag a./b\n"), 1), "commit", nil},
+		{"tag name trailing dot", bytes.Replace(commitTag, []byte("tag v1.0.0\n"), []byte("tag a/b.\n"), 1), "", ErrInvalidTag},
+		{"tag name intermediate lock suffix", bytes.Replace(commitTag, []byte("tag v1.0.0\n"), []byte("tag a.lock/b\n"), 1), "", ErrInvalidTag},
+		{"tag name intermediate leading dot", bytes.Replace(commitTag, []byte("tag v1.0.0\n"), []byte("tag a/.b\n"), 1), "", ErrInvalidTag},
+		{"invalid UTF-8 in tagger name", bytes.Replace(commitTag, []byte(testAuthorName), []byte("Alice\xff"), 1), "", ErrInvalidTag},
+		{"invalid UTF-8 in tagger email", bytes.Replace(commitTag, []byte(testAuthorEmail), []byte("alice\xff@example.com"), 1), "", ErrInvalidTag},
+		{"invalid UTF-8 in encoding header", bytes.Replace(commitTag, []byte("\n\n"), []byte("\nencoding ISO\xff\n\n"), 1), "", ErrInvalidTag},
 		{"trailing data without newline", append(bytes.Clone(commitTag), []byte("incomplete")...), "", ErrInvalidTag},
 	}
 
@@ -127,6 +137,141 @@ func TestParseUnsignedTag(t *testing.T) {
 				t.Fatalf("objectType = %q, want %q", objType, tt.wantType)
 			}
 		})
+	}
+}
+
+func TestTagNameMatchesRealGit(t *testing.T) {
+	repo := t.TempDir()
+	baseEnv := []string{
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_COUNT=0",
+		"GIT_AUTHOR_NAME=" + testAuthorName,
+		"GIT_AUTHOR_EMAIL=" + testAuthorEmail,
+		"GIT_COMMITTER_NAME=" + testAuthorName,
+		"GIT_COMMITTER_EMAIL=" + testAuthorEmail,
+		"GIT_AUTHOR_DATE=@1700000000 +0530",
+		"GIT_COMMITTER_DATE=@1700000001 -0700",
+	}
+	runGit := func(args ...string) ([]byte, error) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(cmd.Environ(), baseEnv...)
+		return cmd.CombinedOutput()
+	}
+	if out, err := runGit("init", "-q"); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	treeOut, err := runGit("write-tree")
+	if err != nil {
+		t.Fatalf("git write-tree: %v: %s", err, treeOut)
+	}
+	commitOut, err := runGit("commit-tree", strings.TrimSpace(string(treeOut)), "-m", "root")
+	if err != nil {
+		t.Fatalf("git commit-tree: %v: %s", err, commitOut)
+	}
+	commitID := strings.TrimSpace(string(commitOut))
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	corpus := []string{
+		"v1.0.0",
+		"release-caf\xe9",
+		"tag-\x80\xff",
+		"nested/caf\xe9",
+		"a\x80\xfe/b",
+		"café",
+		"@",
+		"a/@/b",
+		"a./b",
+		"a/b.",
+		".a",
+		"a/.b",
+		"a.lock",
+		"a.lock/b",
+		"a/b.lock",
+		"a..b",
+		"a@{b}",
+		"a@b",
+		"a{b}",
+		"a]b",
+		"a/b",
+		"/a",
+		"a/",
+		"a//b",
+		"a b",
+		"a\tb",
+		"a\x01b",
+		"a\x1fb",
+		"a\x7fb",
+		"a~b",
+		"a^b",
+		"a:b",
+		"a?b",
+		"a*b",
+		"a[b",
+		`a\b`,
+		"HEAD",
+		"-v1",
+		"a.lock.b",
+	}
+
+	for _, name := range corpus {
+		_, refErr := runGit("check-ref-format", "refs/tags/"+name)
+		wantValid := refErr == nil
+
+		synthetic := []byte("object " + commitID + "\ntype commit\ntag " + name + "\ntagger " + testAuthorName + " <" + testAuthorEmail + "> 1700000001 -0700\n\nrelease notes\n")
+		_, parseErr := parseTag(synthetic, testAuthorName, testAuthorEmail)
+		gotValid := parseErr == nil
+		if gotValid != wantValid {
+			t.Errorf("tag %q: parseTag valid=%v (err=%v), git check-ref-format valid=%v", name, gotValid, parseErr, wantValid)
+		}
+		if !wantValid && !errors.Is(parseErr, ErrInvalidTag) {
+			t.Errorf("tag %q: err=%v, want ErrInvalidTag", name, parseErr)
+		}
+		if !wantValid {
+			continue
+		}
+
+		// Verify real git mktag accepts the synthetic tag payload as well.
+		mktag := exec.Command("git", "mktag")
+		mktag.Dir = repo
+		mktag.Env = append(mktag.Environ(), baseEnv...)
+		mktag.Stdin = bytes.NewReader(synthetic)
+		if out, err := mktag.CombinedOutput(); err != nil {
+			t.Errorf("git mktag rejected valid tag %q: %v: %s", name, err, out)
+		}
+
+		// git tag CLI refuses names starting with '-'; all other valid refnames
+		// must round-trip through real git tag -a and git cat-file tag.
+		if strings.HasPrefix(name, "-") {
+			continue
+		}
+		if out, err := runGit("tag", "-a", "-f", "-m", "release notes", "--", name, commitID); err != nil {
+			t.Fatalf("git tag -a %q: %v: %s", name, err, out)
+		}
+		rawTag, err := runGit("cat-file", "tag", "refs/tags/"+name)
+		if err != nil {
+			t.Fatalf("git cat-file tag %q: %v: %s", name, err, rawTag)
+		}
+		if err := ValidateTagPayload(rawTag, testAuthorName, testAuthorEmail); err != nil {
+			t.Errorf("ValidateTagPayload(real git tag %q) = %v", name, err)
+		}
+		signed, err := SignTag(signer, testAuthorName, testAuthorEmail, rawTag)
+		if err != nil {
+			t.Errorf("SignTag(real git tag %q) = %v", name, err)
+			continue
+		}
+		if err := VerifySSHSIG(signer.PublicKey(), "git", rawTag, signed.Signature); err != nil {
+			t.Errorf("VerifySSHSIG(real git tag %q) = %v", name, err)
+		}
 	}
 }
 

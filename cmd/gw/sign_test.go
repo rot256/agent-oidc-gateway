@@ -2852,6 +2852,11 @@ func TestGitTagSigningConformance(t *testing.T) {
 			notes:   []byte("Release: caf\xe9\n"),
 			gitArgs: []string{"-c", "i18n.commitEncoding=ISO-8859-1", "tag", "-s", "v1.0.2-latin1", "--cleanup=verbatim"},
 		},
+		{
+			tag:     "release-caf\xe9",
+			notes:   []byte("Release notes\n"),
+			gitArgs: []string{"tag", "-s", "release-caf\xe9"},
+		},
 	} {
 		notesFile := filepath.Join(root, tc.tag+".notes")
 		if err := os.WriteFile(notesFile, tc.notes, 0o600); err != nil {
