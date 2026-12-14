@@ -16,8 +16,9 @@ type Capability struct {
 
 // ScopeInfo is one grantable scope.
 type ScopeInfo struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
+	Name           string   `json:"name"`
+	Description    string   `json:"description,omitempty"`
+	AllowedTargets []string `json:"allowed_targets,omitempty"`
 }
 
 // Capability returns the agent-facing description of the configured scopes.

@@ -534,9 +534,10 @@ func shellSingleQuote(value string) string {
 }
 
 // isSafeShellIdentity reports whether s is valid UTF-8 free of control,
-// bidirectional format, variation selector, and default-ignorable runes, so it
-// can be emitted verbatim inside single quotes without terminal injection or
-// display-escaping corruption (preserving backslashes and U+00A0).
+// bidirectional format, line/paragraph separator (Zl/Zp), variation selector,
+// and default-ignorable runes, so it can be emitted verbatim inside single
+// quotes without terminal injection, line splitting, or display-escaping
+// corruption (preserving backslashes and U+00A0).
 func isSafeShellIdentity(s string) bool {
 	if s == "" || !utf8.ValidString(s) {
 		return false
@@ -544,6 +545,8 @@ func isSafeShellIdentity(s string) bool {
 	for _, r := range s {
 		if unicode.IsControl(r) ||
 			unicode.Is(unicode.Cf, r) ||
+			unicode.Is(unicode.Zl, r) ||
+			unicode.Is(unicode.Zp, r) ||
 			unicode.Is(unicode.Variation_Selector, r) ||
 			unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) {
 			return false
@@ -610,10 +613,8 @@ func permissionCapabilityExample(perm, tf string, caps gwclient.CapabilitiesResp
 		}
 		return perm + "=<secret>@https://<host>", targetNote()
 	case perm == "token:raw":
-		for _, s := range caps.Secrets {
-			if s.Raw && s.Name != "" {
-				return perm + "=" + gwclient.SanitizeDisplayText(s.Name), targetNote()
-			}
+		if name := firstConfiguredRawSecret(caps); name != "" {
+			return perm + "=" + name, targetNote()
 		}
 		return perm + "=<secret>", targetNote()
 	case perm == "ssh:<box>:<account>":
@@ -629,15 +630,15 @@ func permissionCapabilityExample(perm, tf string, caps gwclient.CapabilitiesResp
 		if pair := firstConfiguredHetznerPair(perm, caps); pair != "" {
 			return pair, targetNote()
 		}
-		if proj := firstConfiguredHetznerProject(perm, caps); proj != "" {
-			return perm + "=" + proj + "/example.com", targetNote()
+		if proj := firstConfiguredHetznerProjectAny(caps); proj != "" {
+			return perm + "=" + proj + "/<zone>", targetNote()
 		}
 		return perm + "=<project>/<zone>", targetNote()
 	case strings.HasPrefix(perm, "hcloud:"), strings.HasPrefix(perm, "hetzner:storage:"):
 		if pair := firstConfiguredHetznerPair(perm, caps); pair != "" {
 			return pair, targetNote()
 		}
-		if proj := firstConfiguredHetznerProject(perm, caps); proj != "" {
+		if proj := firstAllowedHetznerProject(perm, caps); proj != "" {
 			return perm + "=" + proj, targetNote()
 		}
 		return perm + "=<project>", targetNote()
@@ -647,10 +648,10 @@ func permissionCapabilityExample(perm, tf string, caps gwclient.CapabilitiesResp
 		}
 		return perm + "=<template>", targetNote()
 	case strings.HasPrefix(perm, "cloudflare:"):
-		if target := firstRuleTarget(perm, caps); target != "" {
+		if target := firstCloudflareTarget(perm, caps); target != "" {
 			return perm + "=" + target, targetNote()
 		}
-		return perm + "=example.com", targetNote()
+		return perm + "=<zone|account>", targetNote()
 	case tf == "":
 		return perm, ""
 	case strings.ContainsAny(tf, " \t"):
@@ -700,12 +701,41 @@ func firstConfiguredHetznerPair(perm string, caps gwclient.CapabilitiesResponse)
 	return ""
 }
 
-func firstConfiguredHetznerProject(perm string, caps gwclient.CapabilitiesResponse) string {
+func firstConfiguredRawSecret(caps gwclient.CapabilitiesResponse) string {
+	rawSecrets := make(map[string]bool, len(caps.Secrets))
+	for _, s := range caps.Secrets {
+		if s.Raw && s.Name != "" {
+			rawSecrets[s.Name] = true
+		}
+	}
+	if len(rawSecrets) == 0 {
+		return ""
+	}
+	for _, rules := range [][]gwclient.RuleSummary{caps.Standing, caps.Instant} {
+		for _, r := range rules {
+			if r.Permission == "token:raw" && rawSecrets[r.Target] {
+				return gwclient.SanitizeDisplayText(r.Target)
+			}
+		}
+	}
+	for _, s := range caps.Secrets {
+		if s.Raw && s.Name != "" {
+			return gwclient.SanitizeDisplayText(s.Name)
+		}
+	}
+	return ""
+}
+
+func firstAllowedHetznerProject(perm string, caps gwclient.CapabilitiesResponse) string {
 	for _, hp := range caps.HetznerProjects {
 		if hp.Name != "" && !slices.Contains(hp.RefusedPermissions, perm) {
 			return gwclient.SanitizeDisplayText(hp.Name)
 		}
 	}
+	return ""
+}
+
+func firstConfiguredHetznerProjectAny(caps gwclient.CapabilitiesResponse) string {
 	for _, hp := range caps.HetznerProjects {
 		if hp.Name != "" {
 			return gwclient.SanitizeDisplayText(hp.Name)
@@ -727,9 +757,36 @@ func firstConfiguredAWSTarget(caps gwclient.CapabilitiesResponse) string {
 			}
 		}
 	}
-	for _, t := range caps.AWSTemplates {
-		if t.Name != "" {
-			return gwclient.SanitizeDisplayText(t.Name)
+	return ""
+}
+
+func firstCloudflareTarget(perm string, caps gwclient.CapabilitiesResponse) string {
+	if target := firstRuleTarget(perm, caps); target != "" {
+		return target
+	}
+	if caps.Cloudflare == nil {
+		return ""
+	}
+	scope, ok := strings.CutPrefix(perm, "cloudflare:")
+	if !ok {
+		return ""
+	}
+	for _, sc := range caps.Cloudflare.Scopes {
+		if sc.Name != scope {
+			continue
+		}
+		hasZoneWildcard := false
+		for _, target := range sc.AllowedTargets {
+			if target == "*" {
+				hasZoneWildcard = true
+				continue
+			}
+			if target != "" && !strings.ContainsAny(target, "* \t") {
+				return gwclient.SanitizeDisplayText(target)
+			}
+		}
+		if hasZoneWildcard {
+			return "<zone>"
 		}
 	}
 	return ""
