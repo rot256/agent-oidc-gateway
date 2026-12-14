@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
@@ -27,14 +28,16 @@ type Relay func(context.Context, string, *http.Request) (*http.Response, error)
 // Invocation owns all intercepting TLS material and the loopback listener.
 type Invocation struct {
 	URL    string
-	Token  string
+	Token  string // gh's stand-in API token
 	CAPath string
 	Dir    string
 
-	server *http.Server
-	cancel context.CancelFunc
-	once   sync.Once
-	err    error
+	server       *http.Server
+	ctx          context.Context
+	cancel       context.CancelFunc
+	once         sync.Once
+	err          error
+	grantMissing atomic.Bool
 }
 
 func Start(ctx context.Context, until time.Time, relay Relay) (*Invocation, error) {
@@ -47,7 +50,7 @@ func Start(ctx context.Context, until time.Time, relay Relay) (*Invocation, erro
 		return nil, err
 	}
 	ctx, cancel := context.WithDeadline(ctx, until)
-	p := &Invocation{Token: rand.Text(), Dir: dir, CAPath: filepath.Join(dir, "root.pem"), cancel: cancel}
+	p := &Invocation{Token: rand.Text(), Dir: dir, CAPath: filepath.Join(dir, "root.pem"), ctx: ctx, cancel: cancel}
 	success := false
 	defer func() {
 		if !success {
@@ -61,8 +64,16 @@ func Start(ctx context.Context, until time.Time, relay Relay) (*Invocation, erro
 	if err != nil {
 		return nil, err
 	}
-	p.URL = (&url.URL{Scheme: "http", Host: listener.Addr().String(), User: url.UserPassword("gw", p.Token)}).String()
-	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("gw:"+p.Token))
+	proxyPassword := rand.Text()
+	p.URL = (&url.URL{Scheme: "http", Host: listener.Addr().String(), User: url.UserPassword("gw", proxyPassword)}).String()
+	forward := func(ctx context.Context, host string, req *http.Request) (*http.Response, error) {
+		resp, err := relay(ctx, host, req)
+		if err == nil && resp.Header.Get(wire.ErrorHeader) == errcode.GrantMissing.String() {
+			p.grantMissing.Store(true)
+		}
+		return resp, err
+	}
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("gw:"+proxyPassword))
 	p.server = &http.Server{
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
@@ -82,7 +93,7 @@ func Start(ctx context.Context, until time.Time, relay Relay) (*Invocation, erro
 			case err != nil:
 				wire.Reject(w, http.StatusBadRequest, errcode.InvalidRequest, err.Error())
 			default:
-				connect(w, r, host, leaves[host], relay)
+				connect(w, r, host, leaves[host], forward)
 			}
 		}),
 	}
@@ -90,6 +101,16 @@ func Start(ctx context.Context, until time.Time, relay Relay) (*Invocation, erro
 	context.AfterFunc(ctx, func() { _ = p.Close() })
 	success = true
 	return p, nil
+}
+
+// GrantMissing reports whether the gateway rejected a request for lack of access.
+func (p *Invocation) GrantMissing() bool {
+	return p.grantMissing.Load()
+}
+
+// Context ends when the listener is closed or its trust expires.
+func (p *Invocation) Context() context.Context {
+	return p.ctx
 }
 
 func (p *Invocation) Close() error {
