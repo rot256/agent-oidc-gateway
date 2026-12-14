@@ -26,12 +26,9 @@ func runGitHubNative(ctx context.Context, argv []string, opts cliOptions) int {
 
 	parent := os.Environ()
 	if argv[0] == "gh" {
-		if git, _ := findNativeExecutable("git", opts.getenv); git != "" {
-			dir, err := filepath.Abs(filepath.Dir(git))
-			if err != nil {
-				return launchFailure(opts.stderr, "gw run", err)
-			}
-			parent = append(parent, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		parent, err = withGitShim(parent, proxy.Dir, opts)
+		if err != nil {
+			return launchFailure(opts.stderr, "gw run", err)
 		}
 	}
 	env, err := gwclient.GitHubProxyEnvironment(proxy, argv[0], parent)
@@ -60,4 +57,36 @@ func runGitHubNative(ctx context.Context, argv []string, opts cliOptions) int {
 		}
 	}
 	return runExecFailure(opts.stderr, status)
+}
+
+// withGitShim skips the gw Git wrapper for gh's Git subprocesses. Put only
+// Git ahead of the caller's search path, so other programs keep their order.
+func withGitShim(env []string, invocationDir string, opts cliOptions) ([]string, error) {
+	getenv := opts.getenv
+	if getenv == nil {
+		getenv = commandGetenv
+	}
+	paths, _ := findExecutablePathsWithOptions("git", getenv, opts.cwd, false)
+	self := gwclient.SelfExecutableInfo()
+	if len(paths) < 2 || !gwclient.IsSameFileAs(paths[0], self) {
+		return env, nil
+	}
+	for _, path := range paths[1:] {
+		if gwclient.IsSameFileAs(path, self) {
+			continue
+		}
+		git, err := filepath.Abs(path)
+		if err != nil {
+			return nil, err
+		}
+		dir, err := os.MkdirTemp(invocationDir, "git-")
+		if err != nil {
+			return nil, err
+		}
+		if err := os.Symlink(git, filepath.Join(dir, "git")); err != nil {
+			return nil, err
+		}
+		return append(env, "PATH="+dir+string(os.PathListSeparator)+getenv("PATH")), nil
+	}
+	return env, nil
 }
