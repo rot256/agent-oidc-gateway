@@ -241,6 +241,45 @@ func (r *viewReader) countBytes(items any) error {
 	return nil
 }
 
+// firstPage validates and returns the first page of a connection without
+// following endCursor, matching gh list queries that only read first:100.
+func firstPage[T any](r *viewReader, page graphConnection[T], key func(T) string) ([]T, error) {
+	if page.Total == nil || *page.Total < 0 || page.Page == nil || page.Page.Next == nil || page.Nodes == nil ||
+		len(page.Nodes) > collectionPageSize || len(page.Nodes) > *page.Total {
+		return nil, ErrUpstream
+	}
+	if !*page.Page.Next && len(page.Nodes) != *page.Total {
+		return nil, ErrUpstream
+	}
+	out := make([]T, 0, len(page.Nodes))
+	seenNodes := make(map[string]bool, len(page.Nodes))
+	for _, node := range page.Nodes {
+		if node == nil {
+			return nil, ErrUpstream
+		}
+		id := key(*node)
+		if id == "" || seenNodes[id] {
+			return nil, ErrUpstream
+		}
+		seenNodes[id] = true
+		out = append(out, *node)
+	}
+	if len(page.Nodes) > 0 {
+		if err := r.countBytes(page.Nodes); err != nil {
+			return nil, err
+		}
+		r.bytes--
+	}
+	return out, nil
+}
+
+func projectItemKey(p api.ProjectItem) string {
+	if p.Project.ID == "" || p.Project.Title == "" {
+		return ""
+	}
+	return p.ID
+}
+
 func viewPages[T any](r *viewReader, page graphConnection[T], key func(T) string, next func(string) (graphConnection[T], error)) ([]T, error) {
 	if page.Total == nil || *page.Total < 0 {
 		return nil, ErrUpstream
@@ -449,13 +488,31 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 		return nil, err
 	}
 	collections := map[string]bool{
-		"assignees": true, "labels": true, "projectItems": readProjects, "comments": in.IncludeComments,
+		"assignees": true, "labels": true, "comments": in.IncludeComments,
 		"reviews": pr, "reviewRequests": pr && !in.OmitReviewRequests, "statusCheckRollup": pr && in.IncludeChecks,
 	}
 	if err := r.completeCollections(out, collections); err != nil {
 		return nil, err
 	}
-	if !readProjects {
+	if readProjects {
+		out.ProjectItems, err = itemPages(r, out.ProjectPage, projectSelection, projectItemKey)
+		if gqlErr := (*GraphQLError)(nil); errors.As(err, &gqlErr) {
+			if remaining, ignored := gqlErr.withoutIgnorableProjectErrors("repository", "item", "page"); ignored {
+				// Apply the same ignorable-project rule on subsequent project
+				// pages, discarding any partial project items from earlier
+				// pages so the view matches gh (empty projectItems).
+				if len(remaining) == 0 {
+					out.ProjectItems = []api.ProjectItem{}
+					err = nil
+				} else {
+					err = &GraphQLError{Errors: remaining}
+				}
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	} else {
 		out.ProjectItems = []api.ProjectItem{}
 	}
 	if pr && in.IncludeComments {
@@ -562,30 +619,6 @@ func (r *viewReader) completeCollections(out *viewQuery, fields map[string]bool)
 			}
 			return l.ID
 		})
-		if err != nil {
-			return err
-		}
-	}
-	if fields["projectItems"] {
-		out.ProjectItems, err = itemPages(r, out.ProjectPage, projectSelection, func(p api.ProjectItem) string {
-			if p.Project.ID == "" || p.Project.Title == "" {
-				return ""
-			}
-			return p.ID
-		})
-		if gqlErr := (*GraphQLError)(nil); errors.As(err, &gqlErr) {
-			if remaining, ignored := gqlErr.withoutIgnorableProjectErrors("repository", "item", "page"); ignored {
-				// Apply the same ignorable-project rule on subsequent project
-				// pages, discarding any partial project items from earlier
-				// pages so the view matches gh (empty projectItems).
-				if len(remaining) == 0 {
-					out.ProjectItems = []api.ProjectItem{}
-					err = nil
-				} else {
-					err = &GraphQLError{Errors: remaining}
-				}
-			}
-		}
 		if err != nil {
 			return err
 		}

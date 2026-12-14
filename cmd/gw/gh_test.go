@@ -2167,6 +2167,23 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 		map[string]any{"id": "PI_1", "project": map[string]any{"id": "P_1", "title": "Roadmap"}, "status": map[string]any{"optionId": "OPT_1", "name": "In Progress"}},
 		map[string]any{"id": "PI_2", "project": map[string]any{"id": "P_2", "title": "Backlog"}, "status": nil},
 	)
+	if projectsMode == "page2_forbidden" {
+		if cursor == "proj-p2" {
+			projectsConn = page(101, "",
+				map[string]any{"id": "PI_101", "project": map[string]any{"id": "P_101", "title": "Secret"}, "status": nil},
+			)
+		} else {
+			nodes := make([]any, 0, 100)
+			for i := 1; i <= 100; i++ {
+				nodes = append(nodes, map[string]any{
+					"id":      fmt.Sprintf("PI_%03d", i),
+					"project": map[string]any{"id": fmt.Sprintf("P_%03d", i), "title": fmt.Sprintf("Project %d", i)},
+					"status":  nil,
+				})
+			}
+			projectsConn = page(101, "proj-p2", nodes...)
+		}
+	}
 	milestoneVal := any(map[string]any{"number": 5, "title": "v1.0", "description": nil, "dueOn": nil})
 	r1Body := "Ship it"
 	if customBodyActive {
@@ -2315,7 +2332,12 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 		"requestPage":    requestsConn,
 		"comments":       commentConn,
 		"commentPage":    commentConn,
-		"page":           commentConn,
+		"page": func() map[string]any {
+			if strings.Contains(q, "page: projectItems") {
+				return projectsConn
+			}
+			return commentConn
+		}(),
 		"files":          filesConn,
 		"filePage":       filesConn,
 		"filesPage":      filesConn,
@@ -2382,7 +2404,12 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 		"projectPage":    issProjects,
 		"comments":       commentConn,
 		"commentPage":    commentConn,
-		"page":           commentConn,
+		"page": func() map[string]any {
+			if strings.Contains(q, "page: projectItems") {
+				return issProjects
+			}
+			return commentConn
+		}(),
 	}
 	if issueLinks {
 		link := func(repo string, n int) map[string]any {
@@ -2588,7 +2615,9 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 	proj := projectTestGQL(rootData, sel, frags)
 	var errs []any
 	if projectsMode == "forbidden" {
-		errs = append(errs, forbidProjectItems(proj, nil)...)
+		errs = append(errs, forbidProjectItems(proj, nil, false)...)
+	} else if projectsMode == "page2_forbidden" && cursor == "proj-p2" {
+		errs = append(errs, forbidProjectItems(proj, nil, true)...)
 	}
 	if checksMode == "forbidden" {
 		errs = append(errs, forbidStatusCheckRollup(proj, nil)...)
@@ -2635,15 +2664,17 @@ func forbidStatusCheckRollup(v any, path []any) []any {
 }
 
 // forbidProjectItems nulls every project item node in a projected response
-// (under projectItems, or the gateway's projectPage alias) and returns the
-// FORBIDDEN errors GitHub sends for them, each at its response path.
-func forbidProjectItems(v any, path []any) []any {
+// (under projectItems, the gateway's projectPage alias, or page when
+// includePageAlias is true) and returns the FORBIDDEN errors GitHub sends for
+// them, each at its response path.
+func forbidProjectItems(v any, path []any, includePageAlias bool) []any {
 	var errs []any
 	switch node := v.(type) {
 	case map[string]any:
 		for key, child := range node {
 			conn, ok := child.(map[string]any)
-			if nodes, isList := conn["nodes"].([]any); ok && isList && (key == "projectItems" || key == "projectPage") {
+			isProjectConn := key == "projectItems" || key == "projectPage" || (includePageAlias && key == "page")
+			if nodes, isList := conn["nodes"].([]any); ok && isList && isProjectConn {
 				for i := range nodes {
 					nodes[i] = nil
 					errs = append(errs, map[string]any{
@@ -2653,11 +2684,11 @@ func forbidProjectItems(v any, path []any) []any {
 				}
 				continue
 			}
-			errs = append(errs, forbidProjectItems(child, append(slices.Clone(path), key))...)
+			errs = append(errs, forbidProjectItems(child, append(slices.Clone(path), key), includePageAlias)...)
 		}
 	case []any:
 		for i, child := range node {
-			errs = append(errs, forbidProjectItems(child, append(slices.Clone(path), i))...)
+			errs = append(errs, forbidProjectItems(child, append(slices.Clone(path), i), includePageAlias)...)
 		}
 	}
 	return errs
@@ -4798,6 +4829,15 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "issue_view_json_projects_forbidden", issueMode: "populated", projectsMode: "forbidden", args: []string{"issue", "view", "7", "--json", "number,title,projectItems"}, wantCode: 0, compareErrs: true},
 		{name: "pr_view_projects_forbidden", prMode: "populated", projectsMode: "forbidden", args: []string{"pr", "view", "42"}, wantCode: 0, compareErrs: true},
 		{name: "pr_view_json_projects_forbidden", prMode: "populated", projectsMode: "forbidden", args: []string{"pr", "view", "42", "--json", "number,projectItems"}, wantCode: 0, compareErrs: true},
+		// Page 1 has 100 visible projects and page 2 is FORBIDDEN: views follow
+		// the cursor and discard partial projects (matching gh), while lists
+		// fetch only the first 100 without following the cursor and keep all 100.
+		{name: "issue_view_json_projects_page2_forbidden", issueMode: "populated", projectsMode: "page2_forbidden", args: []string{"issue", "view", "7", "--json", "number,projectItems"}, wantCode: 0, compareErrs: true},
+		{name: "pr_view_json_projects_page2_forbidden", prMode: "populated", projectsMode: "page2_forbidden", args: []string{"pr", "view", "42", "--json", "number,projectItems"}, wantCode: 0, compareErrs: true},
+		{name: "pr_list_json_projects_page2_forbidden", prMode: "populated", projectsMode: "page2_forbidden", args: []string{"pr", "list", "--json", "number,projectItems"}, wantCode: 0, compareErrs: true},
+		{name: "pr_list_search_json_projects_page2_forbidden", prMode: "populated", projectsMode: "page2_forbidden", args: []string{"pr", "list", "--search", "bug", "--json", "number,projectItems"}, wantCode: 0, compareErrs: true},
+		{name: "issue_list_json_projects_page2_forbidden", issueMode: "populated", projectsMode: "page2_forbidden", args: []string{"issue", "list", "--json", "number,projectItems"}, wantCode: 0, compareErrs: true},
+		{name: "issue_list_search_json_projects_page2_forbidden", issueMode: "populated", projectsMode: "page2_forbidden", args: []string{"issue", "list", "--search", "bug", "--json", "number,projectItems"}, wantCode: 0, compareErrs: true},
 		// A fine-grained token without Checks read access: gh selects
 		// statusCheckRollup for pr view (text and -c), pr checks and --json
 		// statusCheckRollup and exits 1 with FORBIDDEN; gw gh fails with
