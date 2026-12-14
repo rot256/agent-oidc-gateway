@@ -26,9 +26,9 @@ import (
 
 // Scope lists of the classic tokens the tests model.
 var (
-	// RepoWorkflow are the scopes of the real-GitHub test's
-	// GW_E2E_GITHUB_PAT_NOPROJECT, as a production gateway token may
-	// have: no project and no organization scopes.
+	// RepoWorkflow models a classic token with only the repo and workflow
+	// scopes (no project or organization scopes), as a production gateway
+	// token may have.
 	RepoWorkflow = []string{"repo", "workflow"}
 	// NoProject are gh's login scopes (repo, read:org) and workflow,
 	// without the project scopes.
