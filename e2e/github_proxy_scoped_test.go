@@ -237,6 +237,11 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 		t.Fatalf("run list without Actions read: %+v", got)
 	}
 	fixture.grant(t, githubpolicy.PermContentsRead, slug)
+	beforeGit := calls.Load()
+	if got := runCommand(t, work, env, gw, "run", "git", "ls-remote", "https://github.com/"+slug+".git"); got.code == 0 ||
+		!strings.Contains(got.err, "gw add github:token") || calls.Load() != beforeGit {
+		t.Fatalf("repository grant admitted a blanket Git request: %+v", got)
+	}
 	if got := run("repo", "view", slug); got.code != 0 || !strings.Contains(got.out, "Fixture readme") || !strings.Contains(got.out, "[redacted]") {
 		t.Fatalf("scoped README: %+v", got)
 	}
@@ -310,6 +315,7 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 	wrongRoot.Store(false)
 	before := calls.Load()
 	for _, command := range [][]string{
+		{"release", "list", "-R", slug},
 		{"api", "graphql", "-f", `query=mutation { mergePullRequest(input:{pullRequestId:"PR42"}){clientMutationId} }`},
 		{"api", "graphql", "-f", `query=query { node(id:"another"){id} }`},
 		{"api", "--method", "PATCH", "repos/" + slug + "/git/refs/heads/main", "-f", "sha=fixture"},
