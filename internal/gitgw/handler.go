@@ -676,27 +676,7 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 		_ = up.ch.CloseWrite()
 	}()
 
-	var (
-		stdoutClean atomic.Bool
-		stderrClean atomic.Bool
-		outWG       sync.WaitGroup
-	)
-	outWG.Add(2)
-	go func() {
-		defer outWG.Done()
-		if _, err := io.Copy(req.Channel, up.ch); err == nil {
-			stdoutClean.Store(true)
-		}
-	}()
-	go func() {
-		defer outWG.Done()
-		if _, err := io.Copy(req.Channel.Stderr(), up.ch.Stderr()); err == nil {
-			stderrClean.Store(true)
-		}
-	}()
-
-	outWG.Wait()
-	exitCode := up.WaitExit(ctx, stdoutClean.Load() && stderrClean.Load())
+	exitCode := up.WaitExit(ctx, relayUpstreamOutput(up, req.Channel, req.Channel.Stderr()))
 
 	_ = req.Channel.CloseWrite()
 	sendExitStatus(req.Channel, exitCode)

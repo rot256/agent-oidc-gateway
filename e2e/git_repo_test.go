@@ -266,6 +266,28 @@ func TestIntegrationGWGitMissingRepository(t *testing.T) {
 	}
 }
 
+// TestIntegrationGWGitImmediateCloseFails: an upstream that closes the
+// connection as soon as the command ends, instead of waiting for the
+// client to disconnect as OpenSSH and GitHub do, cannot answer the
+// keepalive that confirms its exit status (design.md, "Git exit status"),
+// so the gateway reports the clone as failed (255) rather than trusting
+// an end of output it cannot tell from a lost connection.
+func TestIntegrationGWGitImmediateCloseFails(t *testing.T) {
+	const owner = "acme"
+	g := startRepoGateway(t, owner, "widgets", "none", "github:read "+owner+"/*")
+	if got := g.gw(t, "git", "clone", "-q", "https://github.com/"+owner+"/widgets", "first"); got.code != 0 {
+		t.Fatalf("gw git clone from an upstream that waits for the client: %+v", got)
+	}
+	g.upGit.closeAtOnce.Store(true)
+	got := g.gw(t, "git", "clone", "-q", "https://github.com/"+owner+"/widgets", "second")
+	if got.code == 0 || !strings.Contains(got.err, "fatal: remote transport reported error") {
+		t.Fatalf("gw git clone from an upstream that closes at once: %+v, want git's transport error", got)
+	}
+	if logs := g.gwLogs(); !strings.Contains(logs, `"exit_status":255`) {
+		t.Fatalf("gateway log lacks the fetch's exit status 255:\n%s", logs)
+	}
+}
+
 // TestIntegrationGWGitMixedCaseRepository follows the owner's report: a
 // repository with capitals in its owner and name, granted under GitHub's
 // spelling, then cloned, fetched and pushed through gw git. GitHub matches
