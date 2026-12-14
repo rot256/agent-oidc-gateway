@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/mldsa"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
@@ -14,8 +13,10 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -80,40 +81,105 @@ type Workspace struct {
 	dirFD     int
 }
 
-// removeStageDirFunc is overridden only in tests to simulate staging cleanup
-// I/O errors.
-var removeStageDirFunc = removeStageDirAt
+const (
+	stageNamePrefix        = ".gw.init."
+	stageSuffixHexLen      = 16
+	maxStageCreateAttempts = 16
+)
 
-// removeStageDirAt removes a private sibling staging directory created by this
-// process inside parentFD. Because stageName is random and never published to
-// stateDir, no other process holds locks or caller data inside it.
-func removeStageDirAt(parentFD int, stageName string) error {
-	stageFD, err := openPrivateSubdir(parentFD, stageName)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+// Test hooks for staging name collisions, cleanup I/O failures, and parent
+// directory locking failures.
+var (
+	stageNameGen       = defaultStageName
+	removeStageDirFunc = removeStageDirByFD
+	parentDirFlockFunc = acquireFlockContext
+)
+
+func defaultStageName(int) (string, error) {
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return "", fmt.Errorf("random staging suffix: %w", err)
 	}
+	return stageNamePrefix + hex.EncodeToString(rnd[:]), nil
+}
+
+func sameFileIdentity(a, b syscall.Stat_t) bool {
+	return uint64(a.Dev) == uint64(b.Dev) && uint64(a.Ino) == uint64(b.Ino)
+}
+
+func verifyDirPathMatchesStat(dirPath string, requirePrivate bool, expected syscall.Stat_t) error {
+	fd, st, err := openDirNoFollow(dirPath, requirePrivate)
 	if err != nil {
+		return safeWrap(
+			fmt.Sprintf("workspace directory %s was moved or replaced during enrollment; re-run gw init at the new path", dirPath),
+			fmt.Errorf("%w: %w", ErrWorkspaceRelocated, err),
+		)
+	}
+	_ = syscall.Close(fd)
+	if !sameFileIdentity(st, expected) {
+		return safeWrap(
+			fmt.Sprintf("workspace directory %s was moved or replaced during enrollment; re-run gw init at the new path", dirPath),
+			ErrWorkspaceRelocated,
+		)
+	}
+	return nil
+}
+
+// createPrivateStageDir exclusively creates a new private sibling staging
+// directory inside parentFD, normalizing its mode to 0700 (clearing any
+// inherited setgid bit) via its open descriptor. On a name collision (EEXIST),
+// it retries with a fresh name without touching the existing directory.
+func createPrivateStageDir(parentFD int) (string, int, syscall.Stat_t, error) {
+	for attempt := 0; attempt < maxStageCreateAttempts; attempt++ {
+		stageName, err := stageNameGen(attempt)
+		if err != nil {
+			return "", -1, syscall.Stat_t{}, err
+		}
+		stageFD, stageSt, err := createPrivateSubdirExclusive(parentFD, stageName)
+		if err == nil {
+			return stageName, stageFD, stageSt, nil
+		}
+		if errors.Is(err, syscall.EEXIST) {
+			continue
+		}
+		return "", -1, syscall.Stat_t{}, fmt.Errorf("create staging workspace directory: %w", err)
+	}
+	return "", -1, syscall.Stat_t{}, errors.New("create staging workspace directory: exceeded name collision retries")
+}
+
+// removeStageDirByFD removes the contents of a staging directory created by
+// this process via its retained open descriptor, then removes stageName from
+// parentFD only if stageName still resolves to the same device and inode.
+func removeStageDirByFD(parentFD int, stageName string, stageFD int, stageSt syscall.Stat_t) error {
+	var curFDSt syscall.Stat_t
+	if err := syscall.Fstat(stageFD, &curFDSt); err != nil {
 		return err
 	}
-	var st syscall.Stat_t
-	if err := syscall.Fstat(stageFD, &st); err != nil {
-		_ = syscall.Close(stageFD)
-		return err
+	if !sameFileIdentity(curFDSt, stageSt) {
+		return nil
 	}
 	names, err := listDirNamesAt(stageFD)
 	if err != nil {
-		_ = syscall.Close(stageFD)
 		return err
 	}
 	var removeErr error
 	for _, child := range names {
-		if err := removeGenerationEntryAt(stageFD, child, uint64(st.Dev), false); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := removeGenerationEntryAt(stageFD, child, uint64(stageSt.Dev), false); err != nil && !errors.Is(err, os.ErrNotExist) {
 			removeErr = errors.Join(removeErr, fmt.Errorf("%s: %w", child, err))
 		}
 	}
-	_ = syscall.Close(stageFD)
 	if removeErr != nil {
 		return removeErr
+	}
+	var atSt unix.Stat_t
+	if err := unix.Fstatat(parentFD, stageName, &atSt, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, syscall.ENOENT) {
+			return nil
+		}
+		return err
+	}
+	if uint64(atSt.Dev) != uint64(stageSt.Dev) || uint64(atSt.Ino) != uint64(stageSt.Ino) {
+		return nil
 	}
 	if err := unix.Unlinkat(parentFD, stageName, unix.AT_REMOVEDIR); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -121,61 +187,109 @@ func removeStageDirAt(parentFD int, stageName string) error {
 	return nil
 }
 
-func createLockRootDir() (string, error) {
-	base := "/tmp"
-	if resolved, err := filepath.EvalSymlinks(base); err == nil {
-		base = resolved
-	}
-	return filepath.Join(base, fmt.Sprintf("gw-init-lock-%d", os.Geteuid())), nil
-}
-
-func createLockFilename(parentSt syscall.Stat_t, baseName string) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%d:%s", parentSt.Dev, parentSt.Ino, baseName)))
-	return hex.EncodeToString(sum[:16]) + ".lock"
-}
-
-// acquireCreateLock serializes concurrent first-time creation of a
-// not-yet-existing workspace directory (parentSt + baseName) using a
-// persistent per-user lock file under /tmp/gw-init-lock-<euid>/. The lock file
-// is never unlinked, so waiters never wake on a deleted lock, and nothing is
-// written into the caller's working directory on failure. If /tmp is read-only
-// or unavailable (for example inside a read-only sandbox), it returns
-// (nil, nil) so staged atomic publication still proceeds safely.
-func acquireCreateLock(ctx context.Context, parentSt syscall.Stat_t, baseName string) (*WorkspaceLock, error) {
+// acquireParentDirLock takes an exclusive flock on a duplicate of the already
+// validated parent directory descriptor so concurrent brand-new workspace
+// creations under parentDir serialize before enrolling. Closing the returned
+// lock unlocks the flock without closing parentFD.
+func acquireParentDirLock(ctx context.Context, parentFD int, parentDir string) (*WorkspaceLock, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	lockDir, err := createLockRootDir()
+	dupFD, err := unix.FcntlInt(uintptr(parentFD), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {
-		return nil, nil
+		return nil, safeWrap(
+			fmt.Sprintf("could not lock workspace parent directory %s before enrolling; ensure the filesystem supports flock", parentDir),
+			err,
+		)
 	}
-	tmpFD, _, err := openDirNoFollow(filepath.Dir(lockDir), false)
+	lock, err := parentDirFlockFunc(ctx, dupFD, syscall.LOCK_EX)
 	if err != nil {
-		return nil, nil
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		return nil, safeWrap(
+			fmt.Sprintf("could not lock workspace parent directory %s before enrolling; ensure the filesystem supports flock", parentDir),
+			err,
+		)
 	}
-	defer syscall.Close(tmpFD)
+	return lock, nil
+}
 
-	lockDirFD, err := ensurePrivateSubdir(tmpFD, filepath.Base(lockDir))
-	if err != nil {
-		return nil, nil
+func isStageDirName(name string) bool {
+	suffix, ok := strings.CutPrefix(name, stageNamePrefix)
+	if !ok || len(suffix) != stageSuffixHexLen {
+		return false
 	}
-	defer syscall.Close(lockDirFD)
+	for i := 0; i < len(suffix); i++ {
+		c := suffix[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
 
-	name := createLockFilename(parentSt, baseName)
-	fd, err := unix.Openat(lockDirFD, name, syscall.O_RDWR|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, fileModePrivate)
+func isLikelyAbandonedStageDir(parentFD int, name string) bool {
+	if !isStageDirName(name) {
+		return false
+	}
+	fd, err := openPrivateSubdir(parentFD, name)
 	if err != nil {
-		return nil, nil
+		return false
 	}
-	var st syscall.Stat_t
-	if err := syscall.Fstat(fd, &st); err != nil {
-		_ = syscall.Close(fd)
-		return nil, nil
+	ws := &Workspace{Path: name, dirFD: fd}
+	defer ws.Close()
+	if ws.verifyFormatMarker() == nil {
+		return true
 	}
-	if err := validatePrivateFileStat(name, st, uint32(os.Geteuid())); err != nil {
-		_ = syscall.Close(fd)
-		return nil, nil
+	return ws.validateRecoverablePartialLayout() == nil
+}
+
+// warnLeftoverStageDirsAt reports any abandoned .gw.init.<hex> staging
+// directories in parentFD (skipping skipName) without deleting them. Callers
+// should hold parentLock or have verified no active creator holds parentLock.
+func warnLeftoverStageDirsAt(w io.Writer, parentFD int, parentDir, skipName string) {
+	if w == nil {
+		return
 	}
-	return acquireFlockContext(ctx, fd, syscall.LOCK_EX)
+	names, err := listDirNamesAt(parentFD)
+	if err != nil {
+		return
+	}
+	var leftover []string
+	for _, name := range names {
+		if name == skipName {
+			continue
+		}
+		if isLikelyAbandonedStageDir(parentFD, name) {
+			leftover = append(leftover, name)
+		}
+	}
+	slices.Sort(leftover)
+	for _, name := range leftover {
+		fmt.Fprintf(w, "gw: warning: found leftover temporary enrollment directory %s (remove it manually if no gw init is running)\n",
+			SanitizeDisplayText(filepath.Join(parentDir, name)))
+	}
+}
+
+// WarnLeftoverStageDirs reports any abandoned temporary enrollment directories
+// next to workspacePath without deleting them. If an active enrollment holds
+// the parent directory lock, it stays silent to avoid false warnings.
+func WarnLeftoverStageDirs(w io.Writer, workspacePath string) {
+	if w == nil || workspacePath == "" {
+		return
+	}
+	parentDir := filepath.Dir(workspacePath)
+	parentFD, _, err := openDirNoFollow(parentDir, false)
+	if err != nil {
+		return
+	}
+	defer syscall.Close(parentFD)
+	if err := syscall.Flock(parentFD, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return
+	}
+	defer syscall.Flock(parentFD, syscall.LOCK_UN)
+	warnLeftoverStageDirsAt(w, parentFD, parentDir, "")
 }
 
 // Close releases the workspace directory file descriptor.
@@ -905,12 +1019,9 @@ func (w *Workspace) stageAndPublishGenerationLocked(genID string, keyPEM []byte,
 	}
 	defer syscall.Close(gensFD)
 
-	if err := unix.Mkdirat(gensFD, genID, dirModePrivate); err != nil {
-		return nil, fmt.Errorf("create generation directory %s: %w", genID, err)
-	}
-	genFD, err := openPrivateSubdir(gensFD, genID)
+	genFD, _, err := createPrivateSubdirExclusive(gensFD, genID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create generation directory %s: %w", genID, err)
 	}
 	defer syscall.Close(genFD)
 

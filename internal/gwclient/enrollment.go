@@ -2,8 +2,6 @@ package gwclient
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -34,6 +32,17 @@ var (
 	// with --replace: one for another gateway origin, or one found in a
 	// parent directory that the gateway rejects.
 	ErrReplaceRequired = errors.New("enrollment needs an explicit replace")
+
+	// ErrDurabilityUncertain reports that a new workspace was published at its
+	// destination, but syncing the parent directory failed so crash durability
+	// is uncertain. The published workspace is kept intact.
+	ErrDurabilityUncertain = errors.New("workspace published but parent directory sync failed (durability uncertain)")
+)
+
+// Test hooks for post-publish parent fsync failures and post-publish move races.
+var (
+	fsyncParentDirFunc     = syscall.Fsync
+	afterEnrollPublishHook func()
 )
 
 // ReplaceReason says why an enrollment is not replaced implicitly.
@@ -283,10 +292,11 @@ func enrollWithGateway(
 }
 
 // initNewWorkspace enrolls into a brand-new stateDir that did not exist yet by
-// staging the complete workspace (format, lock, generation, current) inside a
-// private sibling directory and publishing it atomically via RENAME_NOREPLACE
-// only after enrollment succeeds. stateDir is never created before enrollment
-// succeeds and never deleted on failure.
+// locking the validated parent directory, staging the complete workspace
+// (format, lock, generation, current) inside a private sibling directory, and
+// publishing it atomically via RENAME_NOREPLACE / RENAME_EXCL only after
+// enrollment succeeds. stateDir is never created before enrollment succeeds and
+// never deleted on failure.
 func initNewWorkspace(
 	ctx context.Context,
 	stateDir string,
@@ -306,24 +316,25 @@ func initNewWorkspace(
 	}
 	defer syscall.Close(parentFD)
 
-	createLock, err := acquireCreateLock(ctx, parentSt, baseName)
+	parentLock, err := acquireParentDirLock(ctx, parentFD, parentDir)
 	if err != nil {
 		return InitResult{}, err
 	}
-	createUnlocked := false
-	unlockCreate := func() {
-		if !createUnlocked {
-			createUnlocked = true
-			_ = createLock.Unlock()
+	parentUnlocked := false
+	unlockParent := func() {
+		if !parentUnlocked {
+			parentUnlocked = true
+			_ = parentLock.Unlock()
 		}
 	}
-	defer unlockCreate()
+	defer unlockParent()
 
-	// Recheck stateDir under the creation lock: another process may have
-	// published stateDir while we waited.
+	// Recheck stateDir under the parent directory lock: another process may
+	// have published stateDir while we waited. Release the parent lock before
+	// taking the workspace's own lock.
 	existingFD, _, openErr := openDirNoFollow(stateDir, true)
 	if openErr == nil {
-		unlockCreate()
+		unlockParent()
 		ws, err := finishExistingOrPartialWorkspace(ctx, stateDir, existingFD)
 		if err != nil {
 			return InitResult{}, err
@@ -339,17 +350,30 @@ func initNewWorkspace(
 		return InitResult{}, openErr
 	}
 
-	var rnd [8]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
-		return InitResult{}, fmt.Errorf("random staging suffix: %w", err)
+	// Report any abandoned staging directories from a previously killed
+	// enrollment while parentLock proves no active creator is running here.
+	warnLeftoverStageDirsAt(opts.Warnings, parentFD, parentDir, "")
+
+	stageName, stageFD, stageSt, err := createPrivateStageDir(parentFD)
+	if err != nil {
+		return InitResult{}, err
 	}
-	stageName := ".gw.init." + hex.EncodeToString(rnd[:])
-	cleanupStage := func() {
-		if cleanErr := removeStageDirFunc(parentFD, stageName); cleanErr != nil && opts.Warnings != nil {
-			fmt.Fprintf(opts.Warnings, "gw: warning: could not remove temporary enrollment directory (%s)\n", FormatClientError(cleanErr))
+	stageClosed := false
+	closeStage := func() {
+		if !stageClosed {
+			stageClosed = true
+			_ = syscall.Close(stageFD)
 		}
 	}
-	if err := stageInitialWorkspaceDir(parentFD, stageName); err != nil {
+	defer closeStage()
+	cleanupStage := func() {
+		if cleanErr := removeStageDirFunc(parentFD, stageName, stageFD, stageSt); cleanErr != nil && opts.Warnings != nil {
+			fmt.Fprintf(opts.Warnings, "gw: warning: could not remove temporary enrollment directory (%s)\n", FormatClientError(cleanErr))
+		}
+		closeStage()
+	}
+
+	if err := initStageLayoutAt(stageFD); err != nil {
 		cleanupStage()
 		return InitResult{}, err
 	}
@@ -360,12 +384,14 @@ func initNewWorkspace(
 		return InitResult{}, err
 	}
 
-	genID, err := newGenerationID()
-	if err != nil {
+	// Revalidate that parentDir still refers to the same directory before
+	// committing a generation whose record.json binds stateDir.
+	if err := verifyDirPathMatchesStat(parentDir, false, parentSt); err != nil {
 		cleanupStage()
 		return InitResult{}, err
 	}
-	stageFD, err := openPrivateSubdir(parentFD, stageName)
+
+	genID, err := newGenerationID()
 	if err != nil {
 		cleanupStage()
 		return InitResult{}, err
@@ -373,54 +399,21 @@ func initNewWorkspace(
 	stageWS := &Workspace{Path: stateDir, dirFD: stageFD}
 	loaded, err := stageWS.stageAndPublishGenerationLocked(genID, keyPEM, rec)
 	if err != nil {
-		_ = stageWS.Close()
 		cleanupStage()
 		return InitResult{}, err
 	}
-	syncErr := syscall.Fsync(stageFD)
-	closeErr := stageWS.Close()
-	if syncErr != nil {
+	if err := syscall.Fsync(stageFD); err != nil {
 		cleanupStage()
-		return InitResult{}, fmt.Errorf("fsync staging workspace: %w", syncErr)
-	}
-	if closeErr != nil {
-		cleanupStage()
-		return InitResult{}, fmt.Errorf("close staging workspace: %w", closeErr)
+		return InitResult{}, fmt.Errorf("fsync staging workspace: %w", err)
 	}
 
 	if pubErr := renameNoReplaceAt(parentFD, stageName, parentFD, baseName); pubErr != nil {
 		cleanupStage()
-		// When /tmp was read-only so no creation lock was held and another
-		// concurrent gw published a usable same-origin identity first, reuse it.
-		if createLock == nil && opts.keepLocalUsable && (errors.Is(pubErr, syscall.EEXIST) || errors.Is(pubErr, syscall.ENOTEMPTY)) {
-			if ws, err := openValidatedExistingWorkspace(stateDir); err == nil {
-				lock, existing, err := lockAndLoadEnrollment(ctx, ws)
-				if err == nil && existing != nil && existing.Record.Origin == endpoint.Origin.Canonical && nowFn().UTC().Before(existing.NotAfter) {
-					_ = lock.Unlock()
-					_ = ws.Close()
-					return InitResult{
-						Outcome:       InitKept,
-						WorkspacePath: ws.Path,
-						Generation:    existing.ID,
-						Origin:        existing.Record.Origin,
-						Name:          existing.Record.Name,
-						Client:        existing.Record.Client,
-						PrincipalID:   existing.Record.PrincipalID,
-						NotBefore:     existing.NotBefore,
-						NotAfter:      existing.NotAfter,
-					}, nil
-				}
-				_ = lock.Unlock()
-				_ = ws.Close()
-			}
-		}
 		return InitResult{}, fmt.Errorf("publish workspace directory %s: %w", stateDir, pubErr)
 	}
-	if err := syscall.Fsync(parentFD); err != nil {
-		return InitResult{}, fmt.Errorf("fsync parent directory %s: %w", parentDir, err)
-	}
+	closeStage()
 
-	return InitResult{
+	res := InitResult{
 		Outcome:             InitEnrolled,
 		WorkspacePath:       stateDir,
 		Generation:          loaded.ID,
@@ -431,7 +424,59 @@ func initNewWorkspace(
 		NotBefore:           loaded.NotBefore,
 		NotAfter:            loaded.NotAfter,
 		EnrollmentExpiresAt: enrollmentExpiresAt,
-	}, nil
+	}
+
+	if err := fsyncParentDirFunc(parentFD); err != nil {
+		unlockParent()
+		return res, safeWrap(
+			fmt.Sprintf("workspace was published at %s (generation %s, name %s), but syncing parent directory failed (durability uncertain); verify with gw status",
+				stateDir, loaded.ID, SanitizeDisplayText(loaded.Record.Name)),
+			fmt.Errorf("%w: %w", ErrDurabilityUncertain, err),
+		)
+	}
+	unlockParent()
+
+	if afterEnrollPublishHook != nil {
+		afterEnrollPublishHook()
+	}
+	if err := verifyPublishedWorkspace(ctx, opts.Cwd, defaultGetenv(opts.Getenv), stateDir, loaded.ID); err != nil {
+		return InitResult{}, err
+	}
+	return res, nil
+}
+
+func verifyPublishedWorkspace(ctx context.Context, cwd string, getenv GetenvFunc, expectedPath, expectedGenID string) error {
+	ws, err := DiscoverExisting(ctx, cwd, getenv)
+	if err != nil {
+		return safeWrap(
+			fmt.Sprintf("workspace published at %s is no longer discoverable at its enrolled path; re-run gw init at the new path", expectedPath),
+			fmt.Errorf("%w: %w", ErrWorkspaceRelocated, err),
+		)
+	}
+	defer ws.Close()
+	if ws.Path != expectedPath {
+		return safeWrap(
+			fmt.Sprintf("workspace published at %s resolved to %s after publication; re-run gw init at the new path", expectedPath, ws.Path),
+			ErrWorkspaceRelocated,
+		)
+	}
+	loaded, err := ws.LoadCurrentGenerationContext(ctx)
+	if err != nil {
+		if errors.Is(err, ErrWorkspaceRelocated) {
+			return err
+		}
+		return safeWrap(
+			fmt.Sprintf("workspace published at %s could not be loaded at its enrolled path; re-run gw init at the new path", expectedPath),
+			fmt.Errorf("%w: %w", ErrWorkspaceRelocated, err),
+		)
+	}
+	if loaded.ID != expectedGenID {
+		return safeWrap(
+			fmt.Sprintf("workspace published at %s resolved to a different generation after publication; run gw status to inspect", expectedPath),
+			ErrWorkspaceRelocated,
+		)
+	}
+	return nil
 }
 
 // initExistingWorkspace owns ws and lock and closes/unlocks both before returning.
@@ -446,8 +491,21 @@ func initExistingWorkspace(
 	opts InitOptions,
 	nowFn func() time.Time,
 ) (InitResult, error) {
-	defer ws.Close()
-	defer lock.Unlock()
+	closed := false
+	unlockAndClose := func() {
+		if !closed {
+			closed = true
+			_ = lock.Unlock()
+			_ = ws.Close()
+		}
+	}
+	defer unlockAndClose()
+
+	var wsSt syscall.Stat_t
+	if err := syscall.Fstat(ws.dirFD, &wsSt); err != nil {
+		return InitResult{}, fmt.Errorf("stat workspace directory %s: %w", ws.Path, err)
+	}
+	wsPath := ws.Path
 
 	// Leave room for only one new stage. Refuse before contacting the
 	// gateway if prior cleanup still cannot remove retired generations.
@@ -489,9 +547,11 @@ func initExistingWorkspace(
 				return InitResult{}, err
 			}
 			if status.accepted {
+				unlockAndClose()
+				WarnLeftoverStageDirs(opts.Warnings, wsPath)
 				return InitResult{
 					Outcome:             InitKept,
-					WorkspacePath:       ws.Path,
+					WorkspacePath:       wsPath,
 					Generation:          existing.ID,
 					Origin:              existing.Record.Origin,
 					Name:                existing.Record.Name,
@@ -525,6 +585,10 @@ func initExistingWorkspace(
 		return InitResult{}, err
 	}
 
+	if err := verifyDirPathMatchesStat(wsPath, true, wsSt); err != nil {
+		return InitResult{}, err
+	}
+
 	genID, err := newGenerationID()
 	if err != nil {
 		return InitResult{}, err
@@ -540,7 +604,7 @@ func initExistingWorkspace(
 
 	res := InitResult{
 		Outcome:             InitEnrolled,
-		WorkspacePath:       ws.Path,
+		WorkspacePath:       wsPath,
 		Generation:          loaded.ID,
 		Origin:              loaded.Record.Origin,
 		Name:                loaded.Record.Name,
@@ -555,6 +619,14 @@ func initExistingWorkspace(
 		res.PreviousName = existing.Record.Name
 		res.PreviousOrigin = existing.Record.Origin
 		res.ReplacedBecause = replacedBecause
+	}
+	unlockAndClose()
+	WarnLeftoverStageDirs(opts.Warnings, wsPath)
+	if afterEnrollPublishHook != nil {
+		afterEnrollPublishHook()
+	}
+	if err := verifyPublishedWorkspace(ctx, opts.Cwd, defaultGetenv(opts.Getenv), wsPath, loaded.ID); err != nil {
+		return InitResult{}, err
 	}
 	return res, nil
 }
@@ -938,19 +1010,23 @@ func autoEnrollWithOptions(ctx context.Context, opts SessionOptions, cause error
 		}
 		return err
 	}
+	notices := opts.Notices
+	if notices == nil {
+		notices = os.Stderr
+	}
+	warnings := opts.Warnings
+	if warnings == nil {
+		warnings = notices
+	}
 	res, err := Init(ctx, InitOptions{
 		Cwd:             opts.Cwd,
 		Getenv:          opts.Getenv,
 		Now:             opts.Now,
-		Warnings:        opts.Warnings,
+		Warnings:        warnings,
 		keepLocalUsable: keepLocalUsable,
 	})
 	if err != nil {
 		return err
-	}
-	notices := opts.Notices
-	if notices == nil {
-		notices = os.Stderr
 	}
 	if line := EnrollmentNotice(res); line != "" {
 		fmt.Fprintln(notices, line)

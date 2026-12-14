@@ -219,7 +219,7 @@ func PrepareGitExec(ctx context.Context, args []string, opts GitExecOptions) (Gi
 	if enrollCtx == nil {
 		enrollCtx = context.Background()
 	}
-	if _, err := enrollBeforeExecOrWarn(enrollCtx, SessionOptions{Cwd: opts.Cwd, Getenv: opts.Getenv, Now: opts.Now, Notices: opts.Notices}, true); err != nil {
+	if _, err := enrollBeforeExecOrWarn(enrollCtx, SessionOptions{Cwd: opts.Cwd, Getenv: opts.Getenv, Now: opts.Now, Warnings: opts.Notices, Notices: opts.Notices}, true); err != nil {
 		return GitExecPlan{}, err
 	}
 	shimCmd := shellQuote(exe) + " " + GitSSHInternalFlag

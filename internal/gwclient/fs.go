@@ -271,20 +271,62 @@ func openPrivateSubdir(parentFD int, name string) (int, error) {
 	return fd, nil
 }
 
-// ensurePrivateSubdir opens or creates an immediate 0700 child directory of
-// parentFD without following symlinks, verifying owner and mode 0700.
-func ensurePrivateSubdir(parentFD int, name string) (int, error) {
+// createPrivateSubdirExclusive creates an immediate child directory of parentFD
+// with mode 0700 (returning syscall.EEXIST if it already exists), opens it
+// without following symlinks, normalizes its mode via fchmod on the open
+// descriptor (clearing any inherited setgid bit from a setgid parent), and
+// validates that it is a uid-owned 0700 directory.
+func createPrivateSubdirExclusive(parentFD int, name string) (int, syscall.Stat_t, error) {
 	if err := validateSingleName(name); err != nil {
-		return -1, err
+		return -1, syscall.Stat_t{}, err
 	}
-	if err := unix.Mkdirat(parentFD, name, dirModePrivate); err != nil && !errors.Is(err, syscall.EEXIST) {
-		return -1, fmt.Errorf("mkdir %s: %w", name, err)
+	if err := unix.Mkdirat(parentFD, name, dirModePrivate); err != nil {
+		return -1, syscall.Stat_t{}, err
 	}
-	fd, err := openPrivateSubdir(parentFD, name)
+	fd, err := unix.Openat(parentFD, name, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		return -1, err
+		return -1, syscall.Stat_t{}, fmt.Errorf("open new subdir %s: %w", name, err)
 	}
-	return fd, nil
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		_ = syscall.Close(fd)
+		return -1, syscall.Stat_t{}, fmt.Errorf("stat new subdir %s: %w", name, err)
+	}
+	euid := uint32(os.Geteuid())
+	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR || st.Uid != euid {
+		_ = syscall.Close(fd)
+		return -1, syscall.Stat_t{}, validatePrivateDirStat(name, st, euid)
+	}
+	if uint32(st.Mode)&modePermMask != dirModePrivate {
+		if err := unix.Fchmod(fd, dirModePrivate); err != nil {
+			_ = syscall.Close(fd)
+			return -1, syscall.Stat_t{}, fmt.Errorf("chmod new subdir %s: %w", name, err)
+		}
+		if err := syscall.Fstat(fd, &st); err != nil {
+			_ = syscall.Close(fd)
+			return -1, syscall.Stat_t{}, fmt.Errorf("restat new subdir %s: %w", name, err)
+		}
+	}
+	if err := validatePrivateDirStat(name, st, euid); err != nil {
+		_ = syscall.Close(fd)
+		return -1, syscall.Stat_t{}, err
+	}
+	return fd, st, nil
+}
+
+// ensurePrivateSubdir opens or creates an immediate 0700 child directory of
+// parentFD without following symlinks, verifying owner and mode 0700. Mode
+// normalization via fchmod runs only when this call just created the directory;
+// pre-existing caller-owned directories remain subject to strict 0700 checks.
+func ensurePrivateSubdir(parentFD int, name string) (int, error) {
+	fd, _, err := createPrivateSubdirExclusive(parentFD, name)
+	if err == nil {
+		return fd, nil
+	}
+	if errors.Is(err, syscall.EEXIST) {
+		return openPrivateSubdir(parentFD, name)
+	}
+	return -1, fmt.Errorf("mkdir %s: %w", name, err)
 }
 
 // readPrivateFileAt reads a regular 0600 uid-owned nlink==1 file from dirFD
