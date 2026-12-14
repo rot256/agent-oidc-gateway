@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -344,6 +345,9 @@ func parseRemoteAPIError(resp *http.Response, body []byte) *RemoteAPIError {
 		}
 		if apiErr.Status == http.StatusBadRequest && apiErr.Code == codeInvalidTarget {
 			apiErr.targetMessage = boundedPolicyMessage(env.Error.Message)
+		}
+		if _, _, known := safeRemoteErrorInfo(apiErr.Status, apiErr.Code); known && slices.Contains(gatewayReasonCodes, apiErr.Code) {
+			apiErr.reasonMessage = boundedPolicyMessage(env.Error.Message)
 		}
 		if apiErr.Code == codeAWSTargetRequired || apiErr.Code == codeAWSPolicyTooLarge {
 			_ = strictjson.Unmarshal(env.Error.AWSCandidates, &apiErr.awsCandidates)
