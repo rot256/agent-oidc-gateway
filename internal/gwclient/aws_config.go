@@ -28,6 +28,7 @@ func awsCredentialEnvName(name string) bool {
 type AWSWiring struct {
 	configPath string
 	home       string
+	generation string // the identity the credential_process uses; "" for none
 }
 
 func (w AWSWiring) set() []string {
@@ -63,20 +64,28 @@ func (w AWSWiring) Environ(parent []string) []string {
 	return append(child, set...)
 }
 
-// PrepareAWSExec installs the local, read-only configuration. Only the
-// credential_process helper contacts the gateway to choose and vend a grant.
+// PrepareAWSExec installs the local, read-only configuration. When GW_ORIGIN
+// and a bootstrap token are set and the workspace has no usable enrollment, it
+// enrolls once before starting the AWS CLI (costing no request once enrolled);
+// only the credential_process helper contacts the gateway to choose and vend a
+// grant.
 func PrepareAWSExec(ctx context.Context, opts SessionOptions) (AWSWiring, error) {
 	sel, err := awsEnvSelection(defaultGetenv(opts.Getenv))
 	if err != nil {
 		return AWSWiring{}, err
 	}
-	// The credential_process helper runs without the bootstrap token, so a
-	// command that names its AWS target enrolls here, before the AWS CLI
-	// starts, when the workspace has no usable enrollment.
+	// The credential_process helper runs without the bootstrap token, so gw
+	// enrolls here, before the AWS CLI starts, when the workspace has no
+	// usable enrollment. A command that names its AWS target fails when that
+	// fails; without one it only warns, so offline commands such as
+	// aws --version still work.
 	if sel.Target != "" {
-		if err := enrollBeforeExec(ctx, opts); err != nil {
-			return AWSWiring{}, err
-		}
+		_, err = enrollBeforeExec(ctx, opts, true)
+	} else {
+		_, err = enrollBeforeExecOrWarn(ctx, opts, true)
+	}
+	if err != nil {
+		return AWSWiring{}, err
 	}
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
 	if errors.Is(err, ErrWorkspaceNotFound) {
@@ -131,7 +140,7 @@ func (w *Workspace) prepareAWSWiring(ctx context.Context, gen *LoadedGeneration,
 	if err != nil {
 		return AWSWiring{}, err
 	}
-	return AWSWiring{configPath: configPath, home: home}, nil
+	return AWSWiring{configPath: configPath, home: home, generation: gen.ID}, nil
 }
 
 // awsConfigContent never reads AWS config from the caller. Only the gateway

@@ -177,8 +177,10 @@ func (e *InvalidGitBinError) Error() string {
 func (e *InvalidGitBinError) Unwrap() error { return ErrInvalidGitBin }
 
 // PrepareGitExec builds the transient GitHub and commit-signing routing
-// environment for `gw git <args>` without contacting the gateway, opening the
-// workspace, parsing Git arguments, or writing into repository config.
+// environment for `gw git <args>` without parsing Git arguments or writing
+// into repository config. It contacts the gateway only to enroll once, when
+// GW_ORIGIN and a bootstrap token are set and the workspace has no usable
+// enrollment (see enrollBeforeExec); a usable identity costs no request.
 // Whether to sign is left to Git's own configuration (commit.gpgSign,
 // tag.gpgSign, push.gpgSign, -S, --no-gpg-sign).
 // When GW_INTERNAL_GIT_ROUTED is already present in the environment (with any
@@ -213,19 +215,12 @@ func PrepareGitExec(ctx context.Context, args []string, opts GitExecOptions) (Gi
 	// token, so enroll here, before git starts, when the workspace has no
 	// usable enrollment. A failure only warns: git commands that never reach
 	// the gateway still work, and a helper that needs it reports the problem.
-	notices := opts.Notices
-	if notices == nil {
-		notices = os.Stderr
-	}
 	enrollCtx := ctx
 	if enrollCtx == nil {
 		enrollCtx = context.Background()
 	}
-	if err := enrollBeforeExec(enrollCtx, SessionOptions{Cwd: opts.Cwd, Getenv: opts.Getenv, Now: opts.Now, Notices: notices}); err != nil {
-		if ctxErr := enrollCtx.Err(); ctxErr != nil {
-			return GitExecPlan{}, ctxErr
-		}
-		fmt.Fprintf(notices, "gw: warning: could not enroll with the gateway (%s)\n", FormatClientError(err))
+	if _, err := enrollBeforeExecOrWarn(enrollCtx, SessionOptions{Cwd: opts.Cwd, Getenv: opts.Getenv, Now: opts.Now, Notices: opts.Notices}, true); err != nil {
+		return GitExecPlan{}, err
 	}
 	shimCmd := shellQuote(exe) + " " + GitSSHInternalFlag
 	env := buildRoutedGitEnv(opts.Environ, opts.Cwd, opts.Getenv, shimCmd, exe, opts.GitBin)

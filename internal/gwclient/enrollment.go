@@ -567,23 +567,47 @@ func runIssuerRotationBootstrapCheck(
 // credential_process helper cannot enroll themselves. It enrolls (see
 // autoEnroll) only when GW_ORIGIN and a bootstrap token are set and the
 // local state shows no usable enrollment: none at all, or a certificate that
-// expired. It does not contact the gateway otherwise, so a usable identity
-// costs nothing. A rejection only the gateway can report (client cut off,
-// client CA rotated) is reported by the helper that meets it, with the
-// remedy gw init.
-func enrollBeforeExec(ctx context.Context, opts SessionOptions) error {
+// expired. With whenNone false it leaves a working tree without any
+// workspace alone. It does not contact the gateway otherwise, so a usable
+// identity costs nothing. A rejection only the gateway can report (client
+// cut off, client CA rotated) is reported by the helper that meets it, with
+// the remedy gw init.
+func enrollBeforeExec(ctx context.Context, opts SessionOptions, whenNone bool) (bool, error) {
 	getenv := defaultGetenv(opts.Getenv)
 	if getenv(EnvOrigin) == "" {
-		return nil
+		return false, nil
 	}
 	if _, err := LoadBootstrapToken(getenv); errors.Is(err, ErrNoBootstrapToken) {
-		return nil
+		return false, nil
 	}
 	cause := localEnrollmentProblem(ctx, opts)
-	if cause == nil {
-		return nil
+	if cause == nil || !whenNone && errors.Is(cause, ErrWorkspaceNotFound) {
+		return false, nil
 	}
-	return autoEnroll(ctx, opts, cause)
+	if err := autoEnroll(ctx, opts, cause); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// enrollBeforeExecOrWarn is enrollBeforeExec for a command that works
+// without the gateway: a failure only prints a warning on opts.Notices
+// (stderr by default). It returns whether an enrollment was performed and
+// only the context's error.
+func enrollBeforeExecOrWarn(ctx context.Context, opts SessionOptions, whenNone bool) (bool, error) {
+	enrolled, err := enrollBeforeExec(ctx, opts, whenNone)
+	if err == nil {
+		return enrolled, nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return false, ctxErr
+	}
+	notices := opts.Notices
+	if notices == nil {
+		notices = os.Stderr
+	}
+	fmt.Fprintf(notices, "gw: warning: could not enroll with the gateway (%s)\n", FormatClientError(err))
+	return false, nil
 }
 
 // localEnrollmentProblem reports, from local state only, why the workspace
