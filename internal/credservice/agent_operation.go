@@ -42,6 +42,11 @@ type AgentProblem struct {
 	// seconds, rounded up): how long the upstream asked the client to
 	// wait, as for a rate limit.
 	RetryAfter time.Duration
+	// ProjectTitle is the project title, as the agent supplied it, that
+	// matched no project (project_not_found); ItemURL is the issue or pull
+	// request being edited, when the refusal concerns one.
+	ProjectTitle string
+	ItemURL      string
 }
 
 // JSONAgentOperation binds a strict request type to a provider operation.
@@ -90,7 +95,8 @@ func JSONAgentOperation[I, O any](maxRequest, maxResult int64,
 			if p.RetryAfter > 0 {
 				w.Header().Set("Retry-After", strconv.FormatInt(int64((p.RetryAfter+time.Second-1)/time.Second), 10))
 			}
-			return writeControlProblem(w, p.Status, apiProblem{Code: p.Code, Message: p.Message, Need: p.Need})
+			return writeControlProblem(w, p.Status, apiProblem{Code: p.Code, Message: p.Message, Need: p.Need,
+				ProjectTitle: p.ProjectTitle, ItemURL: p.ItemURL})
 		}
 		out, err := run(ctx, identity, in)
 		if err != nil {

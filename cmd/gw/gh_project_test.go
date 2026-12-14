@@ -1129,7 +1129,6 @@ func TestGHItemProjectFlagsOracle(t *testing.T) {
 		args                 []string
 		wantCode             int
 		wantAdded, wantRemov []string
-		errHas, gwErrHas     string
 	}{
 		{name: "review_pr_create_project", args: []string{"pr", "create", "-R", "Acme/widgets", "--title", "Fix widget", "--body", "", "--head", "agent/agent/fix", "--base", "main", "-p", "Roadmap"}, wantAdded: []string{"PVT_acme1"}},
 		{name: "review_duplicate_remove", args: []string{"issue", "edit", "7", "-R", "Acme/widgets", "--remove-project", "Roadmap", "--remove-project", "roadmap"}, wantRemov: []string{"PVT_acme1"}},
@@ -1137,7 +1136,11 @@ func TestGHItemProjectFlagsOracle(t *testing.T) {
 		{name: "review_large_org", args: []string{"issue", "edit", "7", "-R", "Acme/widgets", "--add-project", "Mixed"}, wantAdded: []string{"PVT_acme3"}},
 		{name: "issue_create_project", args: []string{"issue", "create", "-R", "Acme/widgets", "--title", "T", "--body", "B", "--project", "roadmap"}, wantAdded: []string{"PVT_acme1"}},
 		{name: "issue_create_two_projects", args: []string{"issue", "create", "-R", "Acme/widgets", "-t", "T", "-b", "B", "-p", "Roadmap", "-p", "Mixed"}, wantAdded: []string{"PVT_acme1", "PVT_acme3"}},
-		{name: "issue_create_unknown_project", args: []string{"issue", "create", "-R", "Acme/widgets", "-t", "T", "-b", "B", "-p", "Nope"}, wantCode: 1, errHas: "'Nope' not found", gwErrHas: "(400 project_not_found)"},
+		{name: "issue_create_unknown_project", args: []string{"issue", "create", "-R", "Acme/widgets", "-t", "T", "-b", "B", "-p", "Nope"}, wantCode: 1},
+		{name: "issue_create_second_unknown", args: []string{"issue", "create", "-R", "Acme/widgets", "-t", "T", "-b", "B", "-p", "Roadmap", "-p", "Nope 'x'"}, wantCode: 1},
+		{name: "pr_create_unknown_project", args: []string{"pr", "create", "-R", "Acme/widgets", "--title", "Fix widget", "--body", "", "--head", "agent/agent/fix", "--base", "main", "-p", "Nope"}, wantCode: 1},
+		{name: "issue_edit_unknown_project", args: []string{"issue", "edit", "7", "-R", "Acme/widgets", "--add-project", "Nope"}, wantCode: 1},
+		{name: "pr_edit_unknown_project", args: []string{"pr", "edit", "42", "-R", "Acme/widgets", "--remove-project", "Nope"}, wantCode: 1},
 		{name: "issue_edit_add_project", args: []string{"issue", "edit", "7", "-R", "Acme/widgets", "--add-project", "Mixed"}, wantAdded: []string{"PVT_acme3"}},
 		{name: "issue_edit_remove_project", args: []string{"issue", "edit", "7", "-R", "Acme/widgets", "--remove-project", "Roadmap"}, wantRemov: []string{"PVT_acme1"}},
 		{name: "pr_edit_add_project", args: []string{"pr", "edit", "42", "-R", "Acme/widgets", "--add-project", "Mixed"}, wantAdded: []string{"PVT_acme3"}},
@@ -1154,7 +1157,7 @@ func TestGHItemProjectFlagsOracle(t *testing.T) {
 				e.reset()
 				st.mu.Lock()
 				st.issueMode, st.prMode = "populated", "populated"
-				if tc.name == "review_pr_create_project" {
+				if tc.name == "review_pr_create_project" || tc.name == "pr_create_unknown_project" {
 					st.prMode = "list_empty"
 				}
 				st.mu.Unlock()
@@ -1193,11 +1196,7 @@ func TestGHItemProjectFlagsOracle(t *testing.T) {
 			if !bytes.Equal(g.stdout, o.stdout) {
 				t.Fatalf("stdout differs:\n  gw    =%q\n  oracle=%q", g.stdout, o.stdout)
 			}
-			if tc.errHas != "" {
-				if !bytes.Contains(o.stderr, []byte(tc.errHas)) || !bytes.Contains(g.stderr, []byte(tc.gwErrHas)) {
-					t.Fatalf("stderr: gw=%q (want %q) oracle=%q (want %q)", g.stderr, tc.gwErrHas, o.stderr, tc.errHas)
-				}
-			} else if !bytes.Equal(g.stderr, o.stderr) {
+			if !bytes.Equal(g.stderr, o.stderr) {
 				t.Fatalf("stderr differs:\n  gw    =%q\n  oracle=%q", g.stderr, o.stderr)
 			}
 			if !slices.Equal(oAdded, sorted(tc.wantAdded)) || !slices.Equal(gAdded, oAdded) ||

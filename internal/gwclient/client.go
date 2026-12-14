@@ -167,6 +167,11 @@ type RemoteAPIError struct {
 	minGWVersion string
 	Pairs        []PairIssue
 	Need         []GrantNeed
+	// ProjectTitle and ItemURL describe a project_not_found refusal: the
+	// title that matched no project and the issue or pull request being
+	// edited, if any.
+	ProjectTitle string
+	ItemURL      string
 	// policyMessage is the gateway's explanation of a permission_denied
 	// refusal: what to do instead, or to ask the human.
 	policyMessage string
@@ -415,6 +420,8 @@ type apiErrorEnvelope struct {
 		Need                 []GrantNeed     `json:"need"`
 		AWSCandidates        json.RawMessage `json:"candidates"`
 		AWSOmittedCandidates int             `json:"omitted_candidates"`
+		ProjectTitle         string          `json:"project_title"`
+		ItemURL              string          `json:"item_url"`
 	} `json:"error"`
 }
 

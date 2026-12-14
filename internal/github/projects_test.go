@@ -873,6 +873,23 @@ func TestIssueEditRemovesProjectItem(t *testing.T) {
 	}
 }
 
+// TestIssueEditUnknownProjectTitle: a title that matches no project is
+// refused with project_not_found naming the title and the issue, so gw gh
+// can print gh's message, and nothing changes.
+func TestIssueEditUnknownProjectTitle(t *testing.T) {
+	svc, fake, id := newItemProjectService(t,
+		[2]string{githubpolicy.PermIssuesWrite, "acme/widgets"}, [2]string{githubpolicy.PermProjectsWrite, "acme/1"})
+	_, err := svc.IssueEdit(t.Context(), id, api.IssueEditInput{Repo: "acme/widgets", Number: 7, AddProjects: []string{"Roadmap", "Nope"}})
+	p := githubProblem(err, "", "", "")
+	if p.Status != http.StatusBadRequest || p.Code != errcode.ProjectNotFound || p.ProjectTitle != "Nope" ||
+		p.ItemURL != "https://github.com/acme/widgets/issues/7" {
+		t.Fatalf("problem = %+v (err %v)", p, err)
+	}
+	if len(fake.mutations) != 0 {
+		t.Fatalf("mutations = %v", fake.mutations)
+	}
+}
+
 // TestPREditProjectsOnly changes only the pull request's projects.
 func TestPREditProjectsOnly(t *testing.T) {
 	svc, fake, id := newItemProjectService(t,

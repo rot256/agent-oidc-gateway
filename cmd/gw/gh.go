@@ -1732,7 +1732,7 @@ func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 	}
 
 	var res githubapi.PRMutationResult
-	code := callGHGateway(ctx, opts, githubapi.PRCreate, githubapi.PRCreateInput{
+	callErr := callGHGatewayErr(ctx, opts, githubapi.PRCreate, githubapi.PRCreateInput{
 		Repo:     repo,
 		Title:    pf.title,
 		Body:     &body,
@@ -1741,8 +1741,8 @@ func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 		Draft:    pf.draft,
 		Projects: pf.projects,
 	}, &res)
-	if code != exitOK {
-		return code
+	if callErr != nil {
+		return reportGHProjectTitleError(opts.stderr, callErr, pf.projects, ghProjectTitleOnCreate)
 	}
 
 	line := gwclient.SanitizeDisplayText(res.HTMLURL) + "\n"
@@ -2147,7 +2147,7 @@ func execGHPREdit(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 	}
 
 	var res githubapi.PRMutationResult
-	code := callGHGateway(ctx, opts, githubapi.PREdit, githubapi.PREditInput{
+	callErr := callGHGatewayErr(ctx, opts, githubapi.PREdit, githubapi.PREditInput{
 		Repo:           repo,
 		Number:         num,
 		Title:          titlePtr,
@@ -2155,8 +2155,8 @@ func execGHPREdit(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 		AddProjects:    pf.addProjects,
 		RemoveProjects: pf.removeProjects,
 	}, &res)
-	if code != exitOK {
-		return code
+	if callErr != nil {
+		return reportGHProjectTitleError(opts.stderr, callErr, append(slices.Clone(pf.addProjects), pf.removeProjects...), ghProjectTitleOnPREdit)
 	}
 
 	line := gwclient.SanitizeDisplayText(res.HTMLURL) + "\n"
@@ -2534,15 +2534,15 @@ func execGHIssueCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions)
 	}
 
 	var res githubapi.IssueMutationResult
-	code := callGHGateway(ctx, opts, githubapi.IssueCreate, githubapi.IssueCreateInput{
+	callErr := callGHGatewayErr(ctx, opts, githubapi.IssueCreate, githubapi.IssueCreateInput{
 		Repo:     repo,
 		Title:    pf.title,
 		Body:     &body,
 		Labels:   labels,
 		Projects: pf.projects,
 	}, &res)
-	if code != exitOK {
-		return code
+	if callErr != nil {
+		return reportGHProjectTitleError(opts.stderr, callErr, pf.projects, ghProjectTitleOnCreate)
 	}
 
 	line := gwclient.SanitizeDisplayText(res.HTMLURL) + "\n"
@@ -2564,14 +2564,14 @@ func execGHIssueEdit(ctx context.Context, pf *ghCommandFlags, opts cliOptions) i
 		return rCode
 	}
 	var res githubapi.IssueMutationResult
-	code := callGHGateway(ctx, opts, githubapi.IssueEdit, githubapi.IssueEditInput{
+	callErr := callGHGatewayErr(ctx, opts, githubapi.IssueEdit, githubapi.IssueEditInput{
 		Repo:           repo,
 		Number:         num,
 		AddProjects:    pf.addProjects,
 		RemoveProjects: pf.removeProjects,
 	}, &res)
-	if code != exitOK {
-		return code
+	if callErr != nil {
+		return reportGHProjectTitleError(opts.stderr, callErr, append(slices.Clone(pf.addProjects), pf.removeProjects...), ghProjectTitleOnIssueEdit)
 	}
 	line := gwclient.SanitizeDisplayText(res.HTMLURL) + "\n"
 	if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh issue edit", []byte(line), fmt.Sprintf("issue #%d edit was saved on GitHub", num)) {
