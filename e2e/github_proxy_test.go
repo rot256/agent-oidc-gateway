@@ -311,12 +311,37 @@ func TestNativeGitHubProxy(t *testing.T) {
 	if err := os.MkdirAll(extensionDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(extensionDir, "gh-fixture"), []byte("#!/bin/sh\necho fixture-extension\n"), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(extensionDir, "gh-fixture"), []byte("#!/bin/sh\nset -e\ncommand -v git\ngit --version\nfixture-formatter\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if got := run(work, "run", "gh", "fixture"); got.code != 0 || got.out != "fixture-extension\n" {
-		t.Errorf("gh did not see the caller's installed extension: %+v", got)
-	}
+	t.Run("extension PATH", func(t *testing.T) {
+		caller := t.TempDir()
+		for dir, marker := range map[string]string{caller: "caller-formatter", native: "tools-formatter"} {
+			if err := os.WriteFile(filepath.Join(dir, "fixture-formatter"), []byte("#!/bin/sh\necho "+marker+"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pathEnv := append(env, "PATH="+caller+":"+native+":/usr/bin:/bin")
+		want := runCommand(t, work, append(pathEnv, "GH_TOKEN=offline-fixture"), gh, "fixture")
+		if want.code != 0 || !strings.HasSuffix(want.out, "caller-formatter\n") || !strings.HasPrefix(want.out, filepath.Join(native, "git")+"\n") {
+			t.Fatalf("native fixture selected the wrong tools: %+v", want)
+		}
+		if got := runCommand(t, work, pathEnv, gw, "run", "gh", "fixture"); got != want {
+			t.Errorf("wrapped gh changed executable lookup: got %+v, want %+v", got, want)
+		}
+		if err := os.Symlink(gw, filepath.Join(caller, "git")); err != nil {
+			t.Fatal(err)
+		}
+		got := runCommand(t, work, pathEnv, gw, "run", "gh", "fixture")
+		resolved, output, _ := strings.Cut(got.out, "\n")
+		_, expected, _ := strings.Cut(want.out, "\n")
+		if got.code != 0 || got.err != want.err || output != expected || filepath.Dir(resolved) == caller || filepath.Dir(resolved) == native {
+			t.Errorf("wrapping a Git symlink did not limit lookup changes to Git: %+v", got)
+		}
+		if _, err := os.Stat(resolved); !os.IsNotExist(err) {
+			t.Errorf("the invocation's Git shim survived teardown: %v", err)
+		}
+	})
 	const warning = "Gives full access to everything the gateway’s GitHub token can reach, as that account."
 	caps := run(work, "caps")
 	if caps.code != 0 || !strings.Contains(caps.out, "GitHub:Token") || !strings.Contains(caps.out, "Dangerous") || !strings.Contains(caps.out, warning) {
