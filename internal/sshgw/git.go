@@ -140,17 +140,24 @@ func (s *Server) handleGitConn(sconn *ssh.ServerConn, chans <-chan ssh.NewChanne
 			s.releaseChannel(gc, gc.sessionID)
 			continue
 		}
+		var releaseOnce sync.Once
+		releaseSlot := func() {
+			releaseOnce.Do(func() { s.releaseChannel(gc, gc.sessionID) })
+		}
 		gc.wg.Add(1)
 		go func(c ssh.Channel, r <-chan *ssh.Request) {
 			defer gc.wg.Done()
-			defer s.releaseChannel(gc, gc.sessionID)
-			gc.handleSessionChannel(c, r)
+			defer releaseSlot()
+			gc.handleSessionChannel(c, r, releaseSlot)
 		}(ch, inReqs)
 	}
 }
 
-func (gc *gitConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Request) {
-	defer ch.Close()
+func (gc *gitConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Request, releaseSlot func()) {
+	defer func() {
+		releaseSlot()
+		_ = ch.Close()
+	}()
 
 	idleTimer := time.NewTimer(gc.srv.idleChannelTimeout)
 	defer idleTimer.Stop()
