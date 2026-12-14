@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -172,6 +173,52 @@ func TestStoredSecretsPagePermissions(t *testing.T) {
 	}
 }
 
+type storedDeleterService struct {
+	mockLockableService
+}
+
+func (s *storedDeleterService) CanViewSessions(string, []string) bool { return false }
+
+// Without gateway:sessions the page cannot be shown after a delete, so the
+// confirmation says what was deleted: one secret, or all of an agent's.
+func TestStoredSecretsDeleteConfirmation(t *testing.T) {
+	deleter := &storedDeleterService{}
+	request := renderTestUI(t, deleter, auditlog.New(io.Discard, 10))
+	csrf := func() string { return extractCSRF(t, request(http.MethodGet, "/log", nil).Body.String()) }
+	for _, tc := range []struct {
+		form   url.Values
+		want   string
+		absent string
+	}{
+		{url.Values{"creator_id": {"sha256:x"}, "ref": {"gwref:stored/0123456789abcdef0123456789abcdef"}},
+			"The secret is deleted and every grant on it has ended.", "Every secret this agent stored"},
+		{url.Values{"creator_id": {"sha256:x"}},
+			"Every secret this agent stored is deleted and every grant on them has ended.", "The secret is deleted"},
+	} {
+		tc.form.Set("csrf_token", csrf())
+		expectPage(t, request(http.MethodPost, "/secrets/delete", tc.form), http.StatusOK, []string{tc.want}, []string{tc.absent})
+	}
+	if len(deleter.storedDeletes) != 2 || deleter.storedDeletes[0].id == "" || deleter.storedDeletes[1].id != "" {
+		t.Fatalf("deletes = %+v", deleter.storedDeletes)
+	}
+}
+
+// A share an approval-free rule made is the agent's doing: it is logged to
+// the agent's client ring, never the operator ring, so an agent looping
+// gw add and gw rm cannot evict operator entries from /log.
+func TestStoredAutoShareLoggedToClientRing(t *testing.T) {
+	if _, ok := operatorUILogEvents["stored_secret_auto_shared"]; ok {
+		t.Fatal("stored_secret_auto_shared is in the operator ring")
+	}
+	if _, ok := unattributedUILogEvents["stored_secret_auto_shared"]; ok {
+		t.Fatal("stored_secret_auto_shared is unattributed")
+	}
+	fields, ok := uiLogFields["stored_secret_auto_shared"]
+	if !ok || !slices.Equal(fields, []string{"session", "grant", "principal_id", "actor"}) {
+		t.Fatalf("/log fields = %v, %t", fields, ok)
+	}
+}
+
 // The approval page escapes the agent-supplied description and says when
 // the secret has been deleted.
 func TestApprovalPageStoredSecretRows(t *testing.T) {
@@ -184,9 +231,12 @@ func TestApprovalPageStoredSecretRows(t *testing.T) {
 		{credservice.ApprovePairView{Pair: pair, AccessDuration: time.Hour, StoredBy: "storer", StoredDescription: storedPageDescription},
 			[]string{"Stored by agent <code><bdi>storer</bdi></code>", html.EscapeString(storedPageDescription)}, []string{"<script>"}},
 		{credservice.ApprovePairView{Pair: pair, AccessDuration: time.Hour, StoredBy: "storer"},
-			[]string{"No description given."}, []string{"Description from"}},
+			[]string{"No description given.", `type="submit">Approve</button>`}, []string{"Description from"}},
+		// A deleted secret cannot be approved: no Approve button, only
+		// Decline.
 		{credservice.ApprovePairView{Pair: pair, AccessDuration: time.Hour, StoredGone: true},
-			[]string{"This stored secret has been deleted."}, []string{"Stored by agent"}},
+			[]string{"This stored secret has been deleted.", "Approval is blocked", `type="submit">Decline</button>`},
+			[]string{"Stored by agent", `type="submit">Approve</button>`, "identity could not be verified"}},
 	} {
 		svc := &approvalTargetService{pair: pair}
 		h, cookie := newApprovalTargetHandler(t, svc)

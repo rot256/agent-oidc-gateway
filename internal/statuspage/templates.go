@@ -268,7 +268,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{if and .CloudflareResource (not .HideVerifiedID)}}
 <span class="term">{{.EvidenceKind}} ID <code>{{.CloudflareResource}}</code> (verified when requested)</span>
 {{end}}
-{{if .Unverified}}
+{{if and .Unverified (not .StoredGone)}}
 <span class="term danger-text">{{.EvidenceKind}} identity could not be verified.</span>
 {{end}}
 {{if .AllowedIPs}}

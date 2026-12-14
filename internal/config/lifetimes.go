@@ -302,8 +302,9 @@ const DefaultStoredCreatorIdle = 30 * 24 * time.Hour
 // token:redeem and token:delete grants the storing agent gets on its new
 // secret without approval: idle defaults to DefaultStoredCreatorIdle and
 // max to the gateway-wide lifetimes.max (only the 365d limit when that is
-// unset). Every other grant on a stored secret is approved by a human under
-// the access entries' lifetimes.
+// unset). Every other grant on a stored secret is asked for with gw add and
+// approved under an access entry (by its approvers, or at once when they
+// are "none"), with that entry's lifetimes.
 type TokenizeConfig struct {
 	Lifetimes LifetimeBounds `yaml:"lifetimes,omitempty"`
 }

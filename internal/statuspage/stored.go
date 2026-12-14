@@ -153,7 +153,11 @@ func (h *Handler) handleDeleteStored(w http.ResponseWriter, r *http.Request, ses
 		http.Redirect(w, r, "/secrets", http.StatusSeeOther)
 		return
 	}
-	if page, ok := h.authPage(w, r, sess, "Stored Secret Deleted"); ok {
-		renderPage(w, http.StatusOK, h.errorTmpl, errorViewData{pageData: page, Message: "The secret is deleted and every grant on it has ended."})
+	title, message := "Stored Secret Deleted", "The secret is deleted and every grant on it has ended."
+	if id == "" {
+		title, message = "Stored Secrets Deleted", "Every secret this agent stored is deleted and every grant on them has ended."
+	}
+	if page, ok := h.authPage(w, r, sess, title); ok {
+		renderPage(w, http.StatusOK, h.errorTmpl, errorViewData{pageData: page, Message: message})
 	}
 }
