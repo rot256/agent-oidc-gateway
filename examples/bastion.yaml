@@ -123,13 +123,13 @@ age-identity: |
   -----END AGE ENCRYPTED FILE-----
 
 # Named capabilities: sets of pairs an agent requests together with
-# "gw add <name>=OWNER/REPO" (or "gw add <name>" when no pair uses {repo}),
-# and releases with "gw rm <name>=OWNER/REPO". Names are lowercase words
+# "bx add <name>=OWNER/REPO" (or "bx add <name>" when no pair uses {repo}),
+# and releases with "bx rm <name>=OWNER/REPO". Names are lowercase words
 # joined by hyphens. In a pair's target, {repo} is the OWNER/REPO the
 # request names and {agent} the requesting agent's name. Capabilities do
 # not nest. Each pair is checked against access: below exactly as if the
 # agent had asked for it on its own, so a capability never gives more than
-# the rules allow; if any pair is refused, the whole request is. gw caps
+# the rules allow; if any pair is refused, the whole request is. bx caps
 # lists the capabilities first; agents are told to prefer one that fits.
 # clients: limits which clients see and can request a capability.
 capabilities:
@@ -221,13 +221,13 @@ credential-groups:
   # Cloudflare Workers deploys on the account ("account" must be written out; "*" covers zones only).
   cf-workers:
     - "cloudflare:workers account"
-  # Reading Bastion's log of the last 24 hours (all agents and repositories) with gw logs.
+  # Reading Bastion's log of the last 24 hours (all agents and repositories) with bx logs.
   logs:
     - "gateway:logs"
-  # Sharing secrets agents stored with gw tokenize: redeeming one (gw run)
-  # or deleting one, named by its gwref:stored/<id> reference in the request.
+  # Sharing secrets agents stored with bx tokenize: redeeming one (bx run)
+  # or deleting one, named by its bxref:stored/<id> reference in the request.
   # These rules take no target and cover every stored secret. With "none",
-  # gw add grants them at once (never standing access: only a request can
+  # bx add grants them at once (never standing access: only a request can
   # name the reference).
   stored-secrets:
     - "token:redeem"
@@ -249,7 +249,7 @@ access:
     - clients: [codex]
       approvers: ["user:alice"]
   # Standing AWS access. The credentials are bound to the agent's public IP,
-  # which gw reports when Bastion asks for it.
+  # which bx reports when Bastion asks for it.
   aws-read: none
   # Standing access to the deploy key's raw value (no max-redemptions).
   raw-deploy: none
@@ -260,7 +260,7 @@ access:
   # "none": standing access, checked when the agent uses it. No request or
   # grant is involved; the audit log names the group and rule on first use.
   # Pairs that need terms only a request can supply (a raw budget set with
-  # max-redemptions, a lifetime) are granted at once by gw add instead.
+  # max-redemptions, a lifetime) are granted at once by bx add instead.
   github-read-all: none
   # Standing access to each agent's own agent/<name>/* branches.
   github-own-push: none
@@ -281,8 +281,8 @@ access:
   # used; these replace Bastion-wide lifetimes below for the pairs this
   # group's rules cover. With only max, Bastion-wide idle still applies
   # if it is shorter; otherwise grants are fixed and end at max. Agents may
-  # ask for a lifetime longer than idle (gw add --lifetime) as long as it is
-  # within max. gw caps --full lists the lifetimes of every rule that sets its own,
+  # ask for a lifetime longer than idle (bx add --lifetime) as long as it is
+  # within max. bx caps --full lists the lifetimes of every rule that sets its own,
   # approval-gated or not.
   hcloud-prod:
     approvers: ["user:alice", "idp:gateway-ops"]
@@ -295,8 +295,8 @@ access:
   cf-dns: ["user:alice", "idp:gateway-ops"]
   # Approvers for Cloudflare Workers deploys on one account.
   cf-workers: ["user:alice", "user:bob"]
-  # Approvers for reading Bastion log. With "none", gw add gateway:logs
-  # is approved instantly; gw logs still needs that grant.
+  # Approvers for reading Bastion log. With "none", bx add gateway:logs
+  # is approved instantly; bx logs still needs that grant.
   logs: ["user:alice"]
   # Approvers for sharing a stored secret with another agent, or giving the
   # agent that stored it access again after its own grants ended. The
@@ -314,12 +314,12 @@ lifetimes:
   # restarts it. Without idle anywhere, grants are fixed to max.
   idle: 12h
   # Optional maximum lifetime: every grant ends this long after approval at
-  # the latest, however it is used. gw add accepts a --lifetime longer than
+  # the latest, however it is used. bx add accepts a --lifetime longer than
   # idle up to max, and refuses longer lifetimes and never. Unset, only the
   # 365d limit applies.
   # max: 7d
-  # Not a grant lifetime: how long a derived bearer (the stand-in token gw
-  # run, gw cf and gw hcloud hand to the tool) stays valid after gw issues or
+  # Not a grant lifetime: how long a derived bearer (the stand-in token bx
+  # run, bx cf and bx hcloud hand to the tool) stays valid after bx issues or
   # reuses it. API calls made with the bearer do not extend it. Capped by
   # its grant, the enrollment and the client certificate. Default and
   # maximum 2h.
@@ -331,13 +331,13 @@ lifetimes:
 # requests:
 #   expiry: 24h
 
-# Optional terms of the token:redeem and token:delete grants gw tokenize
+# Optional terms of the token:redeem and token:delete grants bx tokenize
 # gives the agent that stores a secret, without approval (same keys as
 # lifetimes). Defaults: idle 30d, restarted by each redemption, so a secret
 # the agent keeps using stays usable and one it stops using does not keep a
 # grant; max is Bastion-wide lifetimes.max (only the 365d limit while
 # that is unset). An idle at or above the max makes the grants fixed. Once
-# they end, the agent asks with gw add and a human approves, like anyone
+# they end, the agent asks with bx add and a human approves, like anyone
 # else. The secret itself stays until it is deleted.
 # tokenize:
 #   lifetimes:
@@ -349,7 +349,7 @@ github:
   # GitHub personal access token used for the GitHub operations below.
   # Issue and pull request views also read Projects data. Give the token
   # permission to read the projects that should appear in those views.
-  # Plain `gw gh pr view` (with or without `-c`), `gw gh pr checks`, and
+  # Plain `bx gh pr view` (with or without `-c`), `bx gh pr checks`, and
   # `--json statusCheckRollup` need Checks and Commit statuses read access;
   # fine-grained tokens cannot have Checks, so with one those fail with
   # checks_forbidden while `--json` reads without `statusCheckRollup` still work.
@@ -441,7 +441,7 @@ secrets:
       header: "x-api-key: {}"
   # Raw secret, delivered via token:raw <name> (requires raw: true). An
   # approval-free rule without max-redemptions is standing access; with
-  # max-redemptions, gw add grants that budget at once.
+  # max-redemptions, bx add grants that budget at once.
   deploy-key:
     raw: true
     value: REPLACE_ME_RAW_SECRET

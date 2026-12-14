@@ -1,21 +1,21 @@
 # SSH, Git, and commit signing
 
-## Using `gw git`
+## Using `bx git`
 
-Use `gw git <args>` for Git operations on GitHub repositories managed by Bastion
-(including `gw git clone`, partial clones, lazy blob fetches, pushes, and
+Use `bx git <args>` for Git operations on GitHub repositories managed by Bastion
+(including `bx git clone`, partial clones, lazy blob fetches, pushes, and
 submodules):
 
 ```sh
-gw add github:contents:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<your-name>/*' sign:commit
-gw wait
-gw git clone https://github.com/OWNER/REPO.git
-gw git -C REPO checkout -b agent/<your-name>/change
-gw git -C REPO commit -S -m "fix: handle empty response"
-gw git -C REPO push -u origin HEAD
+bx add github:contents:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<your-name>/*' sign:commit
+bx wait
+bx git clone https://github.com/OWNER/REPO.git
+bx git -C REPO checkout -b agent/<your-name>/change
+bx git -C REPO commit -S -m "fix: handle empty response"
+bx git -C REPO push -u origin HEAD
 ```
 
-- `gw git` adds transient Bastion routing for GitHub URLs in the child process
+- `bx git` adds transient Bastion routing for GitHub URLs in the child process
   environment and never writes routing config or credentials into a repository.
   Push scope is governed by `github:contents:write` grants naming branch
   patterns (`OWNER/REPO@agent/<your-name>/*`, `OWNER/REPO@release/*`), bare
@@ -35,71 +35,71 @@ gw git -C REPO push -u origin HEAD
 ### Behavior and precedence
 
 - Git chooses its SSH command in order: `GIT_SSH_COMMAND`, then
-  `core.sshCommand`, then `GIT_SSH`, then `ssh`. Under `gw git`, your
+  `core.sshCommand`, then `GIT_SSH`, then `ssh`. Under `bx git`, your
   `GIT_SSH_COMMAND`, config-file `core.sshCommand`, `GIT_SSH`, or `ssh` is
   preserved for non-GitHub hosts (command-line `-c core.sshCommand=...` is not
   inspected for non-GitHub hosts). When a non-GitHub SSH command uses shell
-  syntax, `gw` passes it via the environment rather than shell arguments so
+  syntax, `bx` passes it via the environment rather than shell arguments so
   `$0` inside the shell snippet is `sh`.
-- Longer caller URL rewrites always take precedence over `gw` (in config files,
+- Longer caller URL rewrites always take precedence over `bx` (in config files,
   `GIT_CONFIG_COUNT`, or command-line `-c`). On an equal-length prefix tie,
   Git picks the first-read rule: config-file and caller `GIT_CONFIG_COUNT`
-  rules are read before `gw` and take precedence (rewrites to GitHub SSH still
+  rules are read before `bx` and take precedence (rewrites to GitHub SSH still
   route through Bastion, while rewrites to HTTPS or another host go
   directly using your own credentials), whereas command-line `-c` rules are
-  read after `gw`'s environment entries so `gw` wins an equal-length tie
-  against `-c` (use a longer matching prefix with `-c` to override `gw`).
+  read after `bx`'s environment entries so `bx` wins an equal-length tie
+  against `-c` (use a longer matching prefix with `-c` to override `bx`).
 - Remotes configured with both GitHub and non-GitHub URLs push to all
   configured destinations (routing GitHub URLs through Bastion and
   non-GitHub URLs via your SSH launcher) and fetch from the first URL as
   native Git does.
 - Bastion access errors are reported at connection time.
-- When the grant ends during a fetch or push (revoked, released with `gw rm`,
+- When the grant ends during a fetch or push (revoked, released with `bx rm`,
   or expired) or the session ends, Bastion closes the connection before
-  the GitHub one. The SSH command `gw git` runs for git prints OpenSSH's
+  the GitHub one. The SSH command `bx git` runs for git prints OpenSSH's
   `Connection to github.com closed by remote host.` and exits 255, as `ssh`
   does. What git then reports depends on how far it got, as when GitHub
   drops a connection: dropped before GitHub answered, git prints
   `fatal: Could not read from remote repository.` and exits 128; dropped
   later, git may report another error (a push with nothing left to send
   exits 1) or none (a fetch that already had what it needed exits 0).
-- When `GW_DIR` is set, `gw git` and its SSH and signing helpers always use
-  `GW_DIR`. When `GW_DIR` is unset, `gw git` finds `.gw` starting from the
-  current directory rather than `<dir>` in `git -C <dir>`; run `gw git` from
-  inside the enrolled workspace (or a parent directory that holds `.gw`) or set
-  `GW_DIR`.
-- While `gw git` routing is active, GitHub remote URLs show the routed
-  `ssh://git@gw.invalid/` alias in commands such as `git remote -v` and
+- When `BX_DIR` is set, `bx git` and its SSH and signing helpers always use
+  `BX_DIR`. When `BX_DIR` is unset, `bx git` finds `.bx` starting from the
+  current directory rather than `<dir>` in `git -C <dir>`; run `bx git` from
+  inside the enrolled workspace (or a parent directory that holds `.bx`) or set
+  `BX_DIR`.
+- While `bx git` routing is active, GitHub remote URLs show the routed
+  `ssh://git@bx.invalid/` alias in commands such as `git remote -v` and
   `git remote get-url` (and command-level routing settings appear in
   `git config --list --show-origin` and hook environments). Read
   `git config --get remote.<name>.url` or call the native `git` binary path
   for the unexpanded URL, and use plain `git` for non-OpenSSH SSH variants
   such as `plink` or `simple` or when inspecting unmodified Git configuration.
 
-### Commit and tag signing under `gw git`
+### Commit and tag signing under `bx git`
 
-See [Git and signing](/gw/v1/docs/git) (`gw docs git`) for commit and tag signing setup and behavior.
+See [Git and signing](/gw/v1/docs/git) (`bx docs git`) for commit and tag signing setup and behavior.
 
-## Using `gw ssh`
+## Using `bx ssh`
 
 Run remote exec commands on configured SSH boxes through Bastion:
 
 ```sh
-gw add ssh:<box>:<account>:exec
-gw wait
-gw ssh <box>+<account>@<host> <command> [arg ...]
-gw ssh -o SendEnv=GIT_PROTOCOL git@<host> <git-command>
+bx add ssh:<box>:<account>:exec
+bx wait
+bx ssh <box>+<account>@<host> <command> [arg ...]
+bx ssh -o SendEnv=GIT_PROTOCOL git@<host> <git-command>
 ```
 
 Bastion mode applies only when the destination host literally matches
-`GW_SSH_HOST` (or the `GW_ORIGIN` host if `GW_SSH_HOST` is unset) in plain
+`BX_SSH_HOST` (or the `BX_ORIGIN` host if `BX_SSH_HOST` is unset) in plain
 `<user>@<host>` or `ssh://<user>@<host>[:<port>]` form with user
 `<box>+<account>`, `git`, or `sign`. In `ssh://` URIs, OpenSSH decodes literal
 `+` in userinfo as a space, so encode `+` as `%2B` (for example
 `ssh://box%2Bops@<host>:<port>`) or use `<box>+<account>@<host>`.
 
 The user can also be given with `-l <user>` and a destination without user
-(`gw ssh -l <box>+<account> <host> <command>`). As in OpenSSH, the first of a
+(`bx ssh -l <box>+<account> <host> <command>`). As in OpenSSH, the first of a
 `-l` before the destination, the destination's user, and a `-l` after the
 destination is used; a `-l` value is taken literally (no `%2B` decoding).
 
@@ -111,11 +111,11 @@ and missing commands) are rejected with exit code 255 before minting a
 certificate or dialing.
 
 The remote command's output and exit status are passed through. A missing
-grant writes the required `gw add` command to stderr and exits 1. A box or
+grant writes the required `bx add` command to stderr and exits 1. A box or
 account Bastion does not have fails like OpenSSH authentication:
 `<box>+<account>@<host>: Permission denied (publickey).` and exit 255. When
 the grant ends during a command (revoked, released, or expired), Bastion
-closes the connection and `gw ssh` prints OpenSSH's
+closes the connection and `bx ssh` prints OpenSSH's
 `Connection to <host> closed by remote host.` and exits 255. When the
 Bastion cannot reach or log in to the box, the command does not run: the
 Bastion writes the reason and a log id to stderr and the command exits 255,
@@ -125,36 +125,36 @@ as ssh does when it cannot connect. The reason is one of
 Bastion's configuration (log <id>)`, `Bastion: could not connect to box <box>:
 the box refused the login as <account> (log <id>)`, or
 `Bastion: could not run the command on box <box> (log <id>)`. Bastion log
-line with that `log_id` (`gw logs`) records the underlying error. A connection
+line with that `log_id` (`bx logs`) records the underlying error. A connection
 closed during login prints OpenSSH's `Connection closed by <address> port
 <port>`, naming the address connected to; through `HTTPS_PROXY` that is
 `UNKNOWN port 65535`, as OpenSSH prints through a `ProxyCommand`.
 
 ### Copying files
 
-Use `rsync` with `gw ssh` as its remote shell, or `tar` over `gw ssh`; both
+Use `rsync` with `bx ssh` as its remote shell, or `tar` over `bx ssh`; both
 need only the exec grant and `rsync` (or `tar`) on the box:
 
 ```sh
-rsync -a -e 'gw ssh' ./site/ <box>+<account>@<host>:/srv/site/
-rsync -a -e 'gw ssh -p 2222' <box>+<account>@<host>:/var/log/app/ ./logs/
-tar -cf - ./site | gw ssh <box>+<account>@<host> tar -xf - -C /srv
+rsync -a -e 'bx ssh' ./site/ <box>+<account>@<host>:/srv/site/
+rsync -a -e 'bx ssh -p 2222' <box>+<account>@<host>:/var/log/app/ ./logs/
+tar -cf - ./site | bx ssh <box>+<account>@<host> tar -xf - -C /srv
 ```
 
-rsync runs `gw ssh -l <box>+<account> <host> rsync --server ...`, so all of
+rsync runs `bx ssh -l <box>+<account> <host> rsync --server ...`, so all of
 rsync's options work as with native `ssh`. `scp` and `sftp` do not work: the
 Bastion runs commands only. Plain `scp` and `sftp` run the system `ssh`
-(`/usr/bin/ssh`), not gw, even with gw's `ssh` link first on `PATH`, so they
-fail without gw printing anything. When directed through gw with `-S` and
-gw's `ssh` link, scp's default SFTP mode (and `sftp`) fails with
-`gw ssh: subsystems such as sftp (used by scp and sftp) are not supported
-through Bastion; copy files with rsync -e 'gw ssh' or tar over gw ssh`,
-and `scp -O` with `gw ssh: unsupported Bastion flag -x`; scp then exits
-nonzero. Either way, use `rsync -e 'gw ssh'` or `tar` over `gw ssh`.
+(`/usr/bin/ssh`), not bx, even with bx's `ssh` link first on `PATH`, so they
+fail without bx printing anything. When directed through bx with `-S` and
+bx's `ssh` link, scp's default SFTP mode (and `sftp`) fails with
+`bx ssh: subsystems such as sftp (used by scp and sftp) are not supported
+through Bastion; copy files with rsync -e 'bx ssh' or tar over bx ssh`,
+and `scp -O` with `bx ssh: unsupported Bastion flag -x`; scp then exits
+nonzero. Either way, use `rsync -e 'bx ssh'` or `tar` over `bx ssh`.
 
-Set `GW_KNOWN_HOSTS_FILE` if Bastion does not advertise a `known_hosts`
-path, and set `GW_SSH_HOST` when Bastion SSH hostname differs from
-`GW_ORIGIN`. Foreign destinations, indirect SSH config aliases, and `-V`,
+Set `BX_KNOWN_HOSTS_FILE` if Bastion does not advertise a `known_hosts`
+path, and set `BX_SSH_HOST` when Bastion SSH hostname differs from
+`BX_ORIGIN`. Foreign destinations, indirect SSH config aliases, and `-V`,
 `-Q`, and `-G` queries run native `ssh` unchanged; indirect aliases pointing
 at Bastion fail authentication without a Bastion certificate.
 
@@ -190,5 +190,5 @@ exchange and a pinned host key:
   SFTP, shells, PTYs, and port forwarding are refused.
 
 An enrolled identity with no grants can authenticate over SSH; grants are
-checked at exec admission, and a missing grant writes the required `gw add`
+checked at exec admission, and a missing grant writes the required `bx add`
 command to stderr and exits nonzero.

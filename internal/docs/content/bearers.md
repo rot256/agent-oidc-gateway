@@ -1,34 +1,34 @@
 # Fixed bearers
 
-Use `gw run` (or `gw hcloud`) to pass short-lived forwarding, Cloudflare, and
+Use `bx run` (or `bx hcloud`) to pass short-lived forwarding, Cloudflare, and
 Hetzner project bearers to programs without writing tokens to disk:
 
 ```sh
-gw add token:use=example@https://api.example.com
-gw wait
-EXAMPLE_TOKEN=gwref:token/example@https://api.example.com \
-  GW_CA_FILE=/etc/bastion/ca.crt \
-  gw run my-client
+bx add token:use=example@https://api.example.com
+bx wait
+EXAMPLE_TOKEN=bxref:token/example@https://api.example.com \
+  BX_CA_FILE=/etc/bastion/ca.crt \
+  bx run my-client
 
-gw add cloudflare:dns-edit=zone.example
-gw wait
-CF_API_TOKEN=gwref:cloudflare/dns-edit@zone.example \
-  GW_CA_FILE=/etc/bastion/ca.crt \
-  gw run my-cf-tool
+bx add cloudflare:dns-edit=zone.example
+bx wait
+CF_API_TOKEN=bxref:cloudflare/dns-edit@zone.example \
+  BX_CA_FILE=/etc/bastion/ca.crt \
+  bx run my-cf-tool
 
-gw add hcloud:read=staging
-gw wait
-GW_HCLOUD_PROJECT=staging GW_CA_FILE=/etc/bastion/ca.crt gw run terraform plan
+bx add hcloud:read=staging
+bx wait
+BX_HCLOUD_PROJECT=staging BX_CA_FILE=/etc/bastion/ca.crt bx run terraform plan
 ```
 
-For each `gwref:token/...` or `gwref:cloudflare/...` environment variable
-`<NAME>`, `gw run` supplies the bearer in `<NAME>`, the forwarding base URL in
-`<NAME>_GW_URL`, and (when `GW_CA_FILE` names a PEM file rather than `system`)
-the generated CA bundle path in `<NAME>_GW_CA_FILE`. `gw` does not cache
+For each `bxref:token/...` or `bxref:cloudflare/...` environment variable
+`<NAME>`, `bx run` supplies the bearer in `<NAME>`, the forwarding base URL in
+`<NAME>_BX_URL`, and (when `BX_CA_FILE` names a PEM file rather than `system`)
+the generated CA bundle path in `<NAME>_BX_CA_FILE`. `bx` does not cache
 bearers on disk; it asks Bastion to reuse the caller's live bearer for that
 audience and peer IP and mints one only if none is live. See [Run
 programs](/gw/v1/docs/run) and [Hetzner tools](/gw/v1/docs/hcloud) for complete
-`gw run` details.
+`bx run` details.
 
 ## HTTP API
 
@@ -65,7 +65,7 @@ consuming HTTP client to trust Bastion service TLS CA:
 - Hetzner Cloud requests go to `/hcloud/<project>/v1` and Hetzner Storage Boxes requests go to `/hetzner/<project>/v1` with `Authorization: Bearer <token>`.
 
 `derived-ttl` (default and maximum 2 hours) is how long a bearer stays valid
-after gw issues or reuses it; it is separate from grant lifetimes, and API
+after bx issues or reuses it; it is separate from grant lifetimes, and API
 calls made with the bearer do not extend it. A bearer initially expires at
 the earliest of
 `now + derived-ttl`, the issuing client certificate's expiry, the enrollment

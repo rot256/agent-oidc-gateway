@@ -1,14 +1,14 @@
 # GitHub operations
 
-Use `gw gh` to run pull request, issue, repository, and workflow commands
+Use `bx gh` to run pull request, issue, repository, and workflow commands
 through Bastion without exposing a GitHub token in the workspace:
 
 ```sh
-gw add github:pull-requests:read=OWNER/REPO github:actions:read=OWNER/REPO
-gw wait
-gw gh pr list -R OWNER/REPO
-gw gh pr view 42 -R OWNER/REPO
-gw gh run view 123456789 --log-failed -R OWNER/REPO
+bx add github:pull-requests:read=OWNER/REPO github:actions:read=OWNER/REPO
+bx wait
+bx gh pr list -R OWNER/REPO
+bx gh pr view 42 -R OWNER/REPO
+bx gh run view 123456789 --log-failed -R OWNER/REPO
 ```
 
 Select the `github.com` repository with `-R [github.com/]OWNER/REPO` (on `pr`,
@@ -37,7 +37,7 @@ GitHub permissions mirror GitHub's repository permission categories:
 | `github:projects:write` | `OWNER/NUMBER` | `project item-add`, `item-create`, `item-edit`, `item-archive`, `item-delete`, `project edit`, `project close`, and `--project`/`--add-project`/`--remove-project` on `issue create`, `issue edit`, `pr create` and `pr edit`; implies `github:projects:read` |
 
 Each write permission implies its corresponding read permission on the same
-repository. Check `gw caps` for operator-defined capabilities (such as
+repository. Check `bx caps` for operator-defined capabilities (such as
 `github-read=OWNER/REPO`) that group several GitHub permissions under one name.
 
 A project belongs to a user or an organization, not to a repository, so the
@@ -61,17 +61,17 @@ is allowed. Merging also requires `github:contents:write` covering that base
 branch.
 
 Before reading `stdin` or `--body-file`, validating Bastion-only constraints, or
-opening a Bastion session, `gw gh` parses `argv` with `pflag` using `gh 2.107.0`'s
+opening a Bastion session, `bx gh` parses `argv` with `pflag` using `gh 2.107.0`'s
 flag definitions and decides from `argv`, environment (`GH_HOST`, `GH_REPO`,
 `NO_COLOR`, `GH_PROMPT_DISABLED`), terminal state, and git remotes whether the
 Bastion can handle the invocation identically to `gh`.
 
-`gw gh` supports `github.com` only (normalizing hostnames the same way as
+`bx gh` supports `github.com` only (normalizing hostnames the same way as
 `gh 2.107.0`: case-insensitive, stripping a leading `www.`, and mapping SSH
 remotes on `ssh.github.com` to `github.com`):
 
 - Setting `GH_HOST` to any other host fails with exit status `3` across every
-  `gw gh` subcommand (including subcommands not routed through Bastion and
+  `bx gh` subcommand (including subcommands not routed through Bastion and
   invocations with unparsed flags), unless a parsed Bastion-routed command below
   explicitly overrides the host with a `github.com` selector or item URL.
 - On Bastion-routed commands below, any non-`github.com` target via
@@ -79,58 +79,58 @@ remotes on `ssh.github.com` to `github.com`):
   `http(s)` item URL, or a git repository whose only remotes use
   non-`github.com` hosts also fails with exit status `3` and tells you to run
   `gh` directly for that host.
-- For subcommands or flag combinations `gw` cannot parse generically (such as
-  `gw gh pr checkout 1 -R HOST/OWNER/REPO` or unknown flags when `GH_HOST` is
-  unset), `gw` does not inspect subcommand-specific `-R`/`--repo` or
-  `--hostname` (for example on `gw gh auth`) flags before executing native `gh`.
+- For subcommands or flag combinations `bx` cannot parse generically (such as
+  `bx gh pr checkout 1 -R HOST/OWNER/REPO` or unknown flags when `GH_HOST` is
+  unset), `bx` does not inspect subcommand-specific `-R`/`--repo` or
+  `--hostname` (for example on `bx gh auth`) flags before executing native `gh`.
   When `GH_HOST` names another host, such commands exit with status `3` even if
   a flag selects `github.com`.
 
 Whenever an invocation targeting `github.com` uses a command, flag, value,
 interactive prompt, or terminal rendering mode outside the Bastion subset below
-(including any flag or argument syntax that `pflag` or `gh` rejects), `gw gh`
-executes native `gh` unchanged with `gw`'s bootstrap environment variables
+(including any flag or argument syntax that `pflag` or `gh` rejects), `bx gh`
+executes native `gh` unchanged with `bx`'s bootstrap environment variables
 removed.
 
-`gw gh api` is refused. Use `gw run gh api` with an approved
+`bx gh api` is refused. Use `bx run gh api` with an approved
 `github:token` grant and a Bastion configured for the public GitHub API,
 or run native `gh api` directly with your own GitHub credential.
 
-## Bastion-routed `gw gh` commands
+## Bastion-routed `bx gh` commands
 
-- `gw gh pr create` (alias `new`): `--title`, `--body` or `--body-file`, optional `--draft`, same-owner `--head`, `--base`, `--project <title>` (`github:pull-requests:write`, and `github:projects:write` on each project)
-- `gw gh pr list` (alias `ls`): optional `--state` (`open`, `closed`, `merged`, `all`), `--head`, `--base`, `--author`, `--assignee`, `--label`, `--draft`, `--search` (plain keywords), `--limit` (1–100), `--json` (`github:pull-requests:read`)
-- `gw gh pr view <number>`: non-TTY text output (optional `--comments`), or `--json` when color output is disabled (`github:pull-requests:read`)
-- `gw gh pr checks <number>`: exits `0` when checks pass or skip, `8` when any check is pending without failures, and `1` when any check fails or no checks are reported (`github:pull-requests:read`); when Bastion's GitHub token cannot read checks (it needs Checks and Commit statuses read access) it fails with `checks_forbidden`, as do plain `pr view`, `pr view -c`, and `pr view`/`pr list` with `--json statusCheckRollup` (use `--json` without `statusCheckRollup` to read PR metadata)
-- `gw gh pr diff <number>`: optional `--name-only`, `--color` (`always`, `never`, `auto`), `--allow-escape-sequences` (`github:pull-requests:read`). Piped uncolored output that carries terminal escape sequences is refused unless `--allow-escape-sequences` is passed, as with `gh`
-- `gw gh pr edit <number>`: `--title` and/or `--body` or `--body-file`, and/or `--add-project <title>`, `--remove-project <title>` (`github:pull-requests:write`, and `github:projects:write` on each project)
-- `gw gh pr ready <number>`: optional `--undo` (`github:pull-requests:write`)
-- `gw gh pr close <number>`, `gw gh pr reopen <number>` (`github:pull-requests:write`)
-- `gw gh pr comment <number>`: `--body` or `--body-file` (`github:pull-requests:write`)
-- `gw gh pr review <number>`: `--approve`, `--comment`, or `--request-changes`, with optional/required `--body` or `--body-file` (`github:pull-requests:write`; upstream GitHub 422 rejections such as self-approval return `422 upstream_rejected`)
-- `gw gh pr merge <number>`: `--merge`, `--squash`, or `--rebase`, optional `--match-head-commit <sha>` (`github:pull-requests:write` on the repo and `github:contents:write` covering the base branch)
-- `gw gh issue list` (alias `ls`): optional `--state` (`open`, `closed`, `all`), `--author`, `--assignee`, `--label`, `--milestone`, `--mention`, `--search` (plain keywords), `--limit` (1–100), `--json` (`github:issues:read`)
-- `gw gh issue view <number>`: non-TTY text output (optional `--comments`), or `--json` when color output is disabled (`github:issues:read`); the parent, sub-issues, blocked-by and blocking lines list only linked issues in repositories the agent holds `github:issues:read` for
-- `gw gh issue create` (alias `new`): `--title`, `--body` or `--body-file`, optional `--label`, `--project <title>` (`github:issues:write`, and `github:projects:write` on each project)
-- `gw gh issue edit <number>`: `--add-project <title>` and/or `--remove-project <title>` only; other `issue edit` flags run native `gh` (`github:issues:write`, and `github:projects:write` on each project)
-- `gw gh issue comment <number>`: `--body` or `--body-file` (`github:issues:write`)
-- `gw gh issue close <number>` (optional `--reason completed` or `--reason "not planned"`), `gw gh issue reopen <number>` (`github:issues:write`)
-- `gw gh run list` (alias `ls`): optional `--branch`, `--commit`, `--created`, `--event`, `--limit` (1–100), `--status`, `--user`, `--workflow`, `--json` (`github:actions:read`)
-- `gw gh run view [<run_id>]`: optional `--job <job_id>`, `--attempt`, `--verbose`, `--exit-status`, `--log` or `--log-failed`, `--json` (`github:actions:read`)
-- `gw gh run rerun <run_id>`: optional `--failed` (`github:actions:write`); GitHub refuses re-runs of a run created more than 30 days ago or re-run 50 times, and gw reports that refusal as `403 upstream_forbidden`
-- `gw gh run watch <run_id>`: optional `--exit-status`, `--interval` (seconds `>= 1`, default 3; capped at 1200 status polls) (`github:actions:read`)
-- `gw gh repo view [<owner/repo>]`: non-TTY text output (optional `--branch`), or `--json` when color output is disabled (`github:contents:read`)
-- `gw gh project list` (alias `ls`) `--owner <login>`: optional `--closed`, `--limit` (1–1000); lists only the owner's projects the agent holds `github:projects:read` for, and counts only those in `totalCount`
-- `gw gh project view <number> --owner <login>`: Markdown output (with the terminal's theme on a color terminal), or `--format json` (`github:projects:read`)
-- `gw gh project field-list <number> --owner <login>`: optional `--limit` (1–1000) (`github:projects:read`)
-- `gw gh project item-list <number> --owner <login>`: optional `--limit` (1–1000), `--field <name>` or `--field-id <id>` columns (`github:projects:read`); items whose issue or pull request is in a repository the agent may not read show without content (empty type, title, number and repository in the table, no `content` in JSON) and without field values derived from it (title, labels, milestone, repository, assignees, reviewers, linked pull requests); the project's own values (single select, text, number, date, iteration) stay; a readable item's linked pull requests show only those in repositories the agent may read (`github:pull-requests:read`)
-- `gw gh project item-add <number> --owner <login> --url <url>`: `--url` of the form `https://github.com/OWNER/REPO/issues/N` or `.../pull/N` (`github:projects:write`, and `github:issues:read` or `github:pull-requests:read` on the item's repository)
-- `gw gh project item-create <number> --owner <login> --title <title>`: optional `--body` (`github:projects:write`)
-- `gw gh project item-edit`: by node ID (`--id`, `--project-id`, `--field-id` and one of `--text`, `--number`, `--date`, `--single-select-option-id`, `--iteration-id`, `--clear`), by name (`<number> --owner --url --field --value`, which also needs read of the issue or pull request), or a draft issue's `--title`/`--body` by its `DI_` ID (`github:projects:write` on the project)
-- `gw gh project item-archive <number> --owner <login> --id <item-id>`: optional `--undo`; `gw gh project item-delete <number> --owner <login> --id <item-id>` (`github:projects:write`)
-- `gw gh project edit <number> --owner <login>`: `--title`, `--description`, `--readme`, `--visibility PUBLIC|PRIVATE`; `gw gh project close <number> --owner <login>`: optional `--undo` (`github:projects:write`)
+- `bx gh pr create` (alias `new`): `--title`, `--body` or `--body-file`, optional `--draft`, same-owner `--head`, `--base`, `--project <title>` (`github:pull-requests:write`, and `github:projects:write` on each project)
+- `bx gh pr list` (alias `ls`): optional `--state` (`open`, `closed`, `merged`, `all`), `--head`, `--base`, `--author`, `--assignee`, `--label`, `--draft`, `--search` (plain keywords), `--limit` (1–100), `--json` (`github:pull-requests:read`)
+- `bx gh pr view <number>`: non-TTY text output (optional `--comments`), or `--json` when color output is disabled (`github:pull-requests:read`)
+- `bx gh pr checks <number>`: exits `0` when checks pass or skip, `8` when any check is pending without failures, and `1` when any check fails or no checks are reported (`github:pull-requests:read`); when Bastion's GitHub token cannot read checks (it needs Checks and Commit statuses read access) it fails with `checks_forbidden`, as do plain `pr view`, `pr view -c`, and `pr view`/`pr list` with `--json statusCheckRollup` (use `--json` without `statusCheckRollup` to read PR metadata)
+- `bx gh pr diff <number>`: optional `--name-only`, `--color` (`always`, `never`, `auto`), `--allow-escape-sequences` (`github:pull-requests:read`). Piped uncolored output that carries terminal escape sequences is refused unless `--allow-escape-sequences` is passed, as with `gh`
+- `bx gh pr edit <number>`: `--title` and/or `--body` or `--body-file`, and/or `--add-project <title>`, `--remove-project <title>` (`github:pull-requests:write`, and `github:projects:write` on each project)
+- `bx gh pr ready <number>`: optional `--undo` (`github:pull-requests:write`)
+- `bx gh pr close <number>`, `bx gh pr reopen <number>` (`github:pull-requests:write`)
+- `bx gh pr comment <number>`: `--body` or `--body-file` (`github:pull-requests:write`)
+- `bx gh pr review <number>`: `--approve`, `--comment`, or `--request-changes`, with optional/required `--body` or `--body-file` (`github:pull-requests:write`; upstream GitHub 422 rejections such as self-approval return `422 upstream_rejected`)
+- `bx gh pr merge <number>`: `--merge`, `--squash`, or `--rebase`, optional `--match-head-commit <sha>` (`github:pull-requests:write` on the repo and `github:contents:write` covering the base branch)
+- `bx gh issue list` (alias `ls`): optional `--state` (`open`, `closed`, `all`), `--author`, `--assignee`, `--label`, `--milestone`, `--mention`, `--search` (plain keywords), `--limit` (1–100), `--json` (`github:issues:read`)
+- `bx gh issue view <number>`: non-TTY text output (optional `--comments`), or `--json` when color output is disabled (`github:issues:read`); the parent, sub-issues, blocked-by and blocking lines list only linked issues in repositories the agent holds `github:issues:read` for
+- `bx gh issue create` (alias `new`): `--title`, `--body` or `--body-file`, optional `--label`, `--project <title>` (`github:issues:write`, and `github:projects:write` on each project)
+- `bx gh issue edit <number>`: `--add-project <title>` and/or `--remove-project <title>` only; other `issue edit` flags run native `gh` (`github:issues:write`, and `github:projects:write` on each project)
+- `bx gh issue comment <number>`: `--body` or `--body-file` (`github:issues:write`)
+- `bx gh issue close <number>` (optional `--reason completed` or `--reason "not planned"`), `bx gh issue reopen <number>` (`github:issues:write`)
+- `bx gh run list` (alias `ls`): optional `--branch`, `--commit`, `--created`, `--event`, `--limit` (1–100), `--status`, `--user`, `--workflow`, `--json` (`github:actions:read`)
+- `bx gh run view [<run_id>]`: optional `--job <job_id>`, `--attempt`, `--verbose`, `--exit-status`, `--log` or `--log-failed`, `--json` (`github:actions:read`)
+- `bx gh run rerun <run_id>`: optional `--failed` (`github:actions:write`); GitHub refuses re-runs of a run created more than 30 days ago or re-run 50 times, and bx reports that refusal as `403 upstream_forbidden`
+- `bx gh run watch <run_id>`: optional `--exit-status`, `--interval` (seconds `>= 1`, default 3; capped at 1200 status polls) (`github:actions:read`)
+- `bx gh repo view [<owner/repo>]`: non-TTY text output (optional `--branch`), or `--json` when color output is disabled (`github:contents:read`)
+- `bx gh project list` (alias `ls`) `--owner <login>`: optional `--closed`, `--limit` (1–1000); lists only the owner's projects the agent holds `github:projects:read` for, and counts only those in `totalCount`
+- `bx gh project view <number> --owner <login>`: Markdown output (with the terminal's theme on a color terminal), or `--format json` (`github:projects:read`)
+- `bx gh project field-list <number> --owner <login>`: optional `--limit` (1–1000) (`github:projects:read`)
+- `bx gh project item-list <number> --owner <login>`: optional `--limit` (1–1000), `--field <name>` or `--field-id <id>` columns (`github:projects:read`); items whose issue or pull request is in a repository the agent may not read show without content (empty type, title, number and repository in the table, no `content` in JSON) and without field values derived from it (title, labels, milestone, repository, assignees, reviewers, linked pull requests); the project's own values (single select, text, number, date, iteration) stay; a readable item's linked pull requests show only those in repositories the agent may read (`github:pull-requests:read`)
+- `bx gh project item-add <number> --owner <login> --url <url>`: `--url` of the form `https://github.com/OWNER/REPO/issues/N` or `.../pull/N` (`github:projects:write`, and `github:issues:read` or `github:pull-requests:read` on the item's repository)
+- `bx gh project item-create <number> --owner <login> --title <title>`: optional `--body` (`github:projects:write`)
+- `bx gh project item-edit`: by node ID (`--id`, `--project-id`, `--field-id` and one of `--text`, `--number`, `--date`, `--single-select-option-id`, `--iteration-id`, `--clear`), by name (`<number> --owner --url --field --value`, which also needs read of the issue or pull request), or a draft issue's `--title`/`--body` by its `DI_` ID (`github:projects:write` on the project)
+- `bx gh project item-archive <number> --owner <login> --id <item-id>`: optional `--undo`; `bx gh project item-delete <number> --owner <login> --id <item-id>` (`github:projects:write`)
+- `bx gh project edit <number> --owner <login>`: `--title`, `--description`, `--readme`, `--visibility PUBLIC|PRIVATE`; `bx gh project close <number> --owner <login>`: optional `--undo` (`github:projects:write`)
 
-Every `gw gh project` command takes `--format json`, alone or with `--jq` or
+Every `bx gh project` command takes `--format json`, alone or with `--jq` or
 `--template`, and renders as `gh` 2.107.0 does, on a pipe or a terminal (tables,
 Markdown with the terminal's theme, colored JSON, jq and Go templates, through
 the same `go-gh` packages `gh` uses), with `gh`'s messages for refusals, flag
@@ -145,19 +145,19 @@ not routed. `--project`, `--add-project` and `--remove-project` match titles
 by its organization; `gh` also searches the viewer's own projects, which the
 Bastion does not (the viewer is Bastion's account).
 
-On `gw gh pr merge`, passing `--match-head-commit <40-char-sha>` binds the
+On `bx gh pr merge`, passing `--match-head-commit <40-char-sha>` binds the
 merge to the exact commit SHA you reviewed (without enqueuing or enabling
-auto-merge). When `--match-head-commit` is omitted, `gw` reads the pull
+auto-merge). When `--match-head-commit` is omitted, `bx` reads the pull
 request's current `headRefOid` immediately before merging; GitHub's atomic head
 check still guards against concurrent pushes after that read, without binding
 to an earlier review.
 
-`gw gh run view ... --log` and `--log-failed` print step logs in `gh` format
+`bx gh run view ... --log` and `--log-failed` print step logs in `gh` format
 (`<job>\t<step>\t<line>`) subject to a 256 KiB tail excerpt limit. When an
-excerpt is truncated, `gw gh` prints a one-line notice to `stderr` and keeps
+excerpt is truncated, `bx gh` prints a one-line notice to `stderr` and keeps
 exit status `0`.
 
-On a color terminal, `gw gh` asks the terminal for its background color
+On a color terminal, `bx gh` asks the terminal for its background color
 (OSC 11) and cursor position (CSI 6n) before it prints, as `gh` 2.107.0 does,
 and picks `gh`'s light or dark table header style from the reply. A terminal
 that does not answer is treated as dark after `gh`'s 5 second wait.
@@ -174,7 +174,7 @@ Invocations delegated unchanged to native `gh`:
 `gh` 2.107.0 checks most flag combinations only after it has required its
 own login, so native `gh` without one answers them with "gh auth login"
 (exit status 4) instead of the usage error. On the commands listed above,
-`gw gh` refuses these combinations itself, before handing anything to native
+`bx gh` refuses these combinations itself, before handing anything to native
 `gh` or contacting Bastion, whatever the selector form: it prints `gh`'s
 message (without the usage or help text `gh` adds after it) and exits with
 status 1. They include an empty `--body` or `--body-file` on a comment or

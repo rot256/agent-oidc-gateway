@@ -47,7 +47,7 @@ certificate or an enrollment deadline shortens the available lifetime.
 
 ## AWS CLI and SDK conformance
 
-The AWS client suite compares `gw aws` with the pinned AWS CLI against a
+The AWS client suite compares `bx aws` with the pinned AWS CLI against a
 local HTTPS service, and exercises credential expiry with the Go SDK and
 pinned boto3. No AWS credentials or account are required. The CI oracle job
 requires both external tools. A normal local test run skips the unavailable
@@ -61,7 +61,7 @@ python3 -m venv .oracle-python
   --require-hashes --only-binary=:all: -r scripts/aws-oracle-requirements.txt
 GW_AWS_ORACLE="$PWD/.oracle-tools/bin/aws" \
 GW_AWS_PYTHON_ORACLE="$PWD/.oracle-python/bin/python" \
-GW_REQUIRE_AWS_ORACLE=1 go test -race -v -run '^TestAWS' ./cmd/gw
+GW_REQUIRE_AWS_ORACLE=1 go test -race -v -run '^TestAWS' ./cmd/bx
 ```
 
 The pull request from dev into main and releases also run every oracle suite against

@@ -2,7 +2,7 @@
 
 `.github/workflows/real-github.yml` runs `TestRealGitHubE2E` against live
 `github.com` (SSH and HTTPS REST/GraphQL) through an ephemeral Bastion process
-and the compiled `gw` binary. It is a final sanity check before merging
+and the compiled `bx` binary. It is a final sanity check before merging
 `dev` into `main` and before publishing a release tag (called from
 `.github/workflows/release.yml`), not a debugging loop. When a real-GitHub run
 fails, reproduce the behaviour locally in the fakes and oracles first, add a
@@ -23,10 +23,10 @@ upload window.
 1. **Side-by-side comparison against pinned `gh 2.107.0`.** The workflow
    provisions the pinned `gh` binary from `scripts/oracle-tools.json` with
    SHA-256 verification (`scripts/provision-oracle-tools.py --tool gh`). For
-   every `gw gh` read command (`repo view`, `issue list/view`, `pr
+   every `bx gh` read command (`repo view`, `issue list/view`, `pr
    list/view/diff/checks` and `statusCheckRollup` JSON, `run list/view`
    including `--verbose`, `--job`, `--log`, and `--log-failed`), the test runs
-   both `gw gh` (through the ephemeral Bastion) and native `gh 2.107.0` (with
+   both `bx gh` (through the ephemeral Bastion) and native `gh 2.107.0` (with
    the exact same GitHub token, isolated environment, and telemetry disabled)
    and diffs exit code, stdout, and stderr byte for byte in text, `--json`,
    and TTY modes where Bastion-routed. The harness tracks and asserts the
@@ -43,7 +43,7 @@ upload window.
      read/write). Must send no `X-OAuth-Scopes` header and must be denied
      check-run reads (`HTTP 403`). Plain `pr view`, `pr view -c`, `pr checks`,
      `pr view --json statusCheckRollup`, and `pr list --json statusCheckRollup`
-     all assert `gw gh`'s exact `502 checks_forbidden` refusal alongside
+     all assert `bx gh`'s exact `502 checks_forbidden` refusal alongside
      native `gh`'s personal-access-token checks refusal; `pr view --json`
      omitting `statusCheckRollup` succeeds with byte-for-byte parity. Primary
      repository only (fine-grained PATs cannot target another user's personal
@@ -65,8 +65,8 @@ upload window.
        `reviewRequests`, while verifying native `gh` fails with GitHub's
        `read:org` scope error.
 3. **Rule 97 unsupported-command refusal.** A stub `gh` first on `PATH` acts
-   strictly as a tripwire that fails the test if `gw gh` ever delegates to
-   native `gh`. `gw gh api` must exit 1 with empty stdout and the exact
+   strictly as a tripwire that fails the test if `bx gh` ever delegates to
+   native `gh`. `bx gh api` must exit 1 with empty stdout and the exact
    Bastion unsupported-command refusal message.
 4. **Write commands on throwaway objects with exact-inventory cleanup.** Each
    token pass allocates a per-run, per-token namespace
@@ -162,7 +162,7 @@ upload window.
           and exact body marker
           `gw-canary-owner: run=<runID>a<attempt> token=<token> id=<nonce>`.
         - **Projects drafts:** exact title
-          `gw canary draft [run:<runID>a<attempt> token:<token> id:<nonce>]`
+          `bx canary draft [run:<runID>a<attempt> token:<token> id:<nonce>]`
           and recorded item ID (if present in the uploaded manifest).
      3. Close matching open pull requests first and re-read each PR to confirm
         `state: closed` with matching identity before deleting either its head
@@ -270,9 +270,9 @@ go test -race -v -count=1 -tags=e2e -run '^TestRealGitHubE2E$' -timeout 20m ./e2
 **`pr view`**, **`pr checks`**, **non-TTY list tables**, and all **completed
 job/run durations** raw byte for byte with zero normalization.
 
-Because `gw gh` always runs immediately before native `gh 2.107.0`, only
+Because `bx gh` always runs immediately before native `gh 2.107.0`, only
 **forward** progression across one adjacent `ghFuzzyAgo` bucket boundary is
-permitted (matching `cmd/gw/gh_render_extra.go`: switches at 60s, 60m, 24h,
+permitted (matching `cmd/bx/gh_render_extra.go`: switches at 60s, 60m, 24h,
 30d where `29 days -> 1 month`, and 365d where `12 months -> 1 year`; backward
 transitions and non-adjacent jumps such as `28 days -> 1 month`,
 `11 months -> 1 year`, or `2 days -> 7 years` fail), and only in two exact

@@ -65,7 +65,7 @@ without reading configuration.
 To verify every asset, check a whole release with
 [scripts/verify-release.sh](../scripts/verify-release.sh) from a checkout of
 this repository. It needs every asset of the release: the two Bastion binaries,
-the two `gw` tarballs, both checksum files and the bundle, and fails if any is
+the two `bx` tarballs, both checksum files and the bundle, and fails if any is
 missing. It checks that each checksum file lists exactly its assets and that
 every checksum matches, then runs both attestation checks on all six subjects. The release workflow runs the same script
 before it publishes a release.
@@ -75,26 +75,27 @@ gh release download "$TAG" --repo "$REPO" --dir "release-$TAG"
 ./scripts/verify-release.sh "$TAG" "release-$TAG"
 ```
 
-### Install the `gw` CLI and wrapper symlinks
+### Install the `bx` CLI and wrapper symlinks
 
-The `gw` client builds and runs on Linux only (`linux/amd64` and `linux/arm64`).
-`gw` carries its agent skill (`SKILL.md` and `references/`, the instructions an
-agent reads to use `gw`): `gw skill` prints it and `gw skill install <dir>`
+The `bx` client builds and runs on Linux only (`linux/amd64` and `linux/arm64`).
+`bx` carries its agent skill (`SKILL.md` and `references/`, the instructions an
+agent reads to use `bx`): `bx skill` prints it and `bx skill install <dir>`
 writes it as the directory `<dir>`. Install the skill where your agents read
-skills, for example in `~/.claude/skills/gw-github-ssh-cloud-access`. The
-following commands install or update `gw` and the skill together.
+skills, for example in `~/.claude/skills/bx-github-ssh-cloud-access`. The
+following commands install or update `bx` and the skill together.
 
-Each release from v0.4.0 on ships `gw` as `gw_<tag>_linux_<arch>.tar.gz`, which
-holds the `gw` binary and the same skill in `skill/`. This installs or updates
-both, after checking the download (with `REPO_URL`, `REPO`, `TAG` and `ARCH` set
-as for the server, and `SKILL_DIR` the skill directory):
+Each release from v0.4.0 on ships `bx` as `bx_<tag>_linux_<arch>.tar.gz`, which
+holds the `bx` binary, a `gw` compatibility link pointing to `bx` (to be
+removed in a later release), and the same skill in `skill/`. This installs or
+updates both, after checking the download (with `REPO_URL`, `REPO`, `TAG` and
+`ARCH` set as for the server, and `SKILL_DIR` the skill directory):
 
 ```sh
-SKILL_DIR="$HOME/.claude/skills/gw-github-ssh-cloud-access"
+SKILL_DIR="$HOME/.claude/skills/bx-github-ssh-cloud-access"
 (
   set -eu
-  tgz="gw_${TAG}_linux_${ARCH}.tar.gz"
-  sums="gw_${TAG}_SHA256SUMS"
+  tgz="bx_${TAG}_linux_${ARCH}.tar.gz"
+  sums="bx_${TAG}_SHA256SUMS"
   bundle="bastion_${TAG}.sigstore.json"
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
@@ -105,19 +106,19 @@ SKILL_DIR="$HOME/.claude/skills/gw-github-ssh-cloud-access"
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     --type slsaprovenance1 "$tmp/$sums"
   (cd "$tmp" && sha256sum -c --strict --ignore-missing "$sums")
-  tar -xzf "$tmp/$tgz" -C "$tmp" gw
-  install -m 0755 "$tmp/gw" /usr/local/bin/gw
-  /usr/local/bin/gw skill install "$SKILL_DIR"
+  tar -xzf "$tmp/$tgz" -C "$tmp" bx
+  install -m 0755 "$tmp/bx" /usr/local/bin/bx
+  /usr/local/bin/bx skill install "$SKILL_DIR"
 )
 ```
 
-- `cosign` checks that `gw_<tag>_SHA256SUMS` was signed by this repository's
+- `cosign` checks that `bx_<tag>_SHA256SUMS` was signed by this repository's
   release workflow for `$TAG` (see [Verify a release download](#verify-a-release-download)).
   `sha256sum -c` then checks the tarball against that signed list, which also
   confirms it is the tarball for `$ARCH`.
 - Nothing is installed unless both checks pass, and the commands exit non-zero
   on any failure, so they can run unattended.
-- `gw skill install` replaces `SKILL_DIR` in one step: the new skill is written
+- `bx skill install` replaces `SKILL_DIR` in one step: the new skill is written
   next to it and swapped in, so no file of an older version remains. It
   refuses a directory that is neither empty nor an earlier skill install (one
   with a `SKILL.md`). The tarball's `skill/` holds the same files, for hosts
@@ -126,35 +127,35 @@ SKILL_DIR="$HOME/.claude/skills/gw-github-ssh-cloud-access"
 Run the same commands with a newer `TAG` to update. Releases before v0.4.0
 ship a bare `gw_<tag>_linux_<arch>` binary without the skill and are not signed.
 
-From source, build `gw` and install its skill the same way:
+From source, build `bx` and install its skill the same way:
 
 ```sh
-GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o gw ./cmd/gw
-install -m 0755 gw /usr/local/bin/gw
-/usr/local/bin/gw skill install "$HOME/.claude/skills/gw-github-ssh-cloud-access"
+GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bx ./cmd/bx
+install -m 0755 bx /usr/local/bin/bx
+/usr/local/bin/bx skill install "$HOME/.claude/skills/bx-github-ssh-cloud-access"
 ```
 
-Check the installed build with `gw --version`.
+Check the installed build with `bx --version`.
 
-When `gw` is invoked through a symlink whose basename is one of the wrapped tool subcommands (`aws`, `cf`, `gh`, `git`, `hcloud`, or `ssh`), it behaves identically to `gw <tool> <args...>`. Create those links during global installation in a dedicated wrapper directory placed earlier in `PATH` than the native tool directories, using plain `ln -s` (without `-f`) so existing native binaries in `/usr/local/bin` or `/usr/bin` are never overwritten:
+When `bx` is invoked through a symlink whose basename is one of the wrapped tool subcommands (`aws`, `cf`, `gh`, `git`, `hcloud`, or `ssh`), it behaves identically to `bx <tool> <args...>`. Create those links during global installation in a dedicated wrapper directory placed earlier in `PATH` than the native tool directories, using plain `ln -s` (without `-f`) so existing native binaries in `/usr/local/bin` or `/usr/bin` are never overwritten:
 
 ```sh
-install -d -m 0755 /usr/local/lib/gw/bin
+install -d -m 0755 /usr/local/lib/bx/bin
 for tool in aws cf gh git hcloud ssh; do
-  ln -s /usr/local/bin/gw "/usr/local/lib/gw/bin/$tool"
+  ln -s /usr/local/bin/bx "/usr/local/lib/bx/bin/$tool"
 done
-export PATH="/usr/local/lib/gw/bin:$PATH"
+export PATH="/usr/local/lib/bx/bin:$PATH"
 ```
 
 `cf` here is Cloudflare's CLI. On machines where `cf` is Cloud Foundry's CLI, leave `cf` out of the loop: the link comes first in `PATH` and would hide Cloud Foundry's `cf`.
 
-`gw` never creates these symlinks at runtime. When launching an underlying tool, `gw` skips any `PATH` entry that resolves to the running `gw` executable and caps wrapper handoff depth (`GW_WRAP_DEPTH`, max 16) so overlapping installations cannot loop. To run a native tool directly with your own credentials, invoke its native path (for example `/usr/bin/git`, `/usr/local/bin/aws`, or `/usr/bin/gh`) or omit `/usr/local/lib/gw/bin` from `PATH`; note that a native `git` started inside an already-wrapped `gw git` process still inherits transient `GIT_CONFIG_*` and `GIT_SSH_COMMAND` settings unless cleared.
+`bx` never creates these symlinks at runtime. When launching an underlying tool, `bx` skips any `PATH` entry that resolves to the running `bx` executable and caps wrapper handoff depth (`BX_WRAP_DEPTH`, max 16) so overlapping installations cannot loop. To run a native tool directly with your own credentials, invoke its native path (for example `/usr/bin/git`, `/usr/local/bin/aws`, or `/usr/bin/gh`) or omit `/usr/local/lib/bx/bin` from `PATH`; note that a native `git` started inside an already-wrapped `bx git` process still inherits transient `GIT_CONFIG_*` and `GIT_SSH_COMMAND` settings unless cleared.
 
 #### Sandboxed agents
 
-Set `GW_DIR` to an absolute path for a per-agent private directory outside the workspace so state cannot be seen by other agents or committed into a repository. When `GW_DIR` is set, `gw` uses that exact path—creating it with mode `0700` if its parent passes ownership and mode checks—never walks upward, and never falls back to a workspace `.gw`. State stored in a workspace `.gw` is not protected from being committed (and `gw` does not write `.gitignore` files or inspect Git repositories to choose a state path).
+Set `BX_DIR` to an absolute path for a per-agent private directory outside the workspace so state cannot be seen by other agents or committed into a repository. When `BX_DIR` is set, `bx` uses that exact path—creating it with mode `0700` if its parent passes ownership and mode checks—never walks upward, and never falls back to a workspace `.bx`. State stored in a workspace `.bx` is not protected from being committed (and `bx` does not write `.gitignore` files or inspect Git repositories to choose a state path).
 
-`gw` accepts files and directories on its trust paths (state ancestors, its own executable) only when root or the calling user owns them, and opens parent directories with `O_PATH` so sandboxes that hide a parent directory (for example a search-only `$HOME` with only allowed subpaths mounted beneath it) still pass ownership and writability checks. Inside sandboxes that run commands in a user namespace mapping only the caller, such as bubblewrap-based agent sandboxes, root-owned files appear owned by the overflow uid (usually 65534); `gw` treats that uid like root when it is not mapped in the namespace. Files of other host users look the same from inside such a sandbox, so run sandboxed agents on hosts without untrusted local users.
+`bx` accepts files and directories on its trust paths (state ancestors, its own executable) only when root or the calling user owns them, and opens parent directories with `O_PATH` so sandboxes that hide a parent directory (for example a search-only `$HOME` with only allowed subpaths mounted beneath it) still pass ownership and writability checks. Inside sandboxes that run commands in a user namespace mapping only the caller, such as bubblewrap-based agent sandboxes, root-owned files appear owned by the overflow uid (usually 65534); `bx` treats that uid like root when it is not mapped in the namespace. Files of other host users look the same from inside such a sandbox, so run sandboxed agents on hosts without untrusted local users.
 
 ## 2. Generate keys and client tokens
 
@@ -227,7 +228,7 @@ status-page:
     max: 30d
 ```
 
-**Approval window.** A pending access request waits `requests.expiry` for a person to approve or decline it, measured from when the agent created it; later `gw add` calls that append pairs do not extend it. Without `requests` the window is 24h. The value is a Go duration or days (`7d`), positive and at most 365d. A config reload applies a new value to requests created afterwards; requests already pending keep their deadline. A shorter window means an agent waits less for a human who is away, while a longer one leaves an unanswered approval link usable for longer.
+**Approval window.** A pending access request waits `requests.expiry` for a person to approve or decline it, measured from when the agent created it; later `bx add` calls that append pairs do not extend it. Without `requests` the window is 24h. The value is a Go duration or days (`7d`), positive and at most 365d. A config reload applies a new value to requests created afterwards; requests already pending keep their deadline. A shorter window means an agent waits less for a human who is away, while a longer one leaves an unanswered approval link usable for longer.
 
 ```yaml
 requests:
@@ -254,24 +255,24 @@ access:
 
 Repo names fold case (`acme/widgets`), while branch and tag patterns are case-sensitive and support at most a single trailing `*`. A bare `github:contents:write` target without `@<ref>` (`acme/*` in a rule or `OWNER/REPO` in a request) covers every branch (`@*`), never tags; write `@agent/{agent}/*` explicitly for scoped approval-free pushes. By default branch and tag deletions are refused and tags are immutable; add `delete` (branches/tags) or `update` (tags) to a rule to allow requesting those operations. There is no hard-coded refusal of another agent's `agent/<other>/...` branches: a rule covering them lets a human approver grant takeover access, and the approval page names the owning agent and flags patterns that can reach the default branch, `delete`/`update` options, and PR write approval capability. `github:contents:write` also allows modifying `.github/workflows/` over SSH Git; enforce force-push and protected-path controls with GitHub repository rulesets ("Block force pushes", "Restrict file paths").
 
-**Named capabilities and per-client policy.** Define reusable permission sets under `capabilities:` (a lowercase hyphenated name without colons, a single-line `description`, `pairs:` with `{repo}` and `{agent}` placeholders, and optional `clients:`; no nesting). Agents request a capability with `gw add <name>[=OWNER/REPO]` and release it with `gw rm <name>[=OWNER/REPO]`; `gw caps` lists the capabilities available to the agent's client, and `gw caps --full` lists the full catalog. A rule in `credential-groups:` may name a capability (`<name> [repo-pattern]`) to cover requests for that capability as one unit. Any `access:` entry for a credential group may set `clients: [...]` or use a list of mappings with different `clients:` and `approvers` (`none` or principal list) so, for example, one client gets automatic approval while another needs human review. Identical client sets in the same entry are a config error; partial overlaps (such as a client-specific mapping alongside a catch-all mapping) follow the normal multi-path rules (approval-free beats approvable, any matching approver can approve, tightest lifetime applies). A client matched by no mapping cannot request or see the group; removing a client on reload revokes its affected grants and standing access.
+**Named capabilities and per-client policy.** Define reusable permission sets under `capabilities:` (a lowercase hyphenated name without colons, a single-line `description`, `pairs:` with `{repo}` and `{agent}` placeholders, and optional `clients:`; no nesting). Agents request a capability with `bx add <name>[=OWNER/REPO]` and release it with `bx rm <name>[=OWNER/REPO]`; `bx caps` lists the capabilities available to the agent's client, and `bx caps --full` lists the full catalog. A rule in `credential-groups:` may name a capability (`<name> [repo-pattern]`) to cover requests for that capability as one unit. Any `access:` entry for a credential group may set `clients: [...]` or use a list of mappings with different `clients:` and `approvers` (`none` or principal list) so, for example, one client gets automatic approval while another needs human review. Identical client sets in the same entry are a config error; partial overlaps (such as a client-specific mapping alongside a catch-all mapping) follow the normal multi-path rules (approval-free beats approvable, any matching approver can approve, tightest lifetime applies). A client matched by no mapping cannot request or see the group; removing a client on reload revokes its affected grants and standing access.
 
-**GitHub token scopes.** `github.token` serves every `gw gh` read and write. Git pushes and fetches use `github.ssh-key` instead. The token needs the following access. Without it, the listed reads degrade or fail as they do in `gh`:
+**GitHub token scopes.** `github.token` serves every `bx gh` read and write. Git pushes and fetches use `github.ssh-key` instead. The token needs the following access. Without it, the listed reads degrade or fail as they do in `gh`:
 
 | Classic token scope | Fine-grained token permission | Without it |
 | --- | --- | --- |
 | `repo` (required) | Repository: Metadata read; Contents, Pull requests, Issues and Actions read and write | GitHub shows Bastion no private repository, and every GitHub operation on one fails. |
-| `read:org` (recommended; GitHub also accepts `write:org`, `admin:org`, `read:discussion` or `write:discussion` for team reviewers) | Organization: Members read (team reviewers in organization repositories) | `gw gh pr view` (text and `-c`), `pr view --json reviewRequests` and `pr list --json reviewRequests` fail with `403 upstream_forbidden`, naming `read:org`. `pr checks`, `pr merge` and `--json` reads without `reviewRequests` still work, as in `gh`. |
+| `read:org` (recommended; GitHub also accepts `write:org`, `admin:org`, `read:discussion` or `write:discussion` for team reviewers) | Organization: Members read (team reviewers in organization repositories) | `bx gh pr view` (text and `-c`), `pr view --json reviewRequests` and `pr list --json reviewRequests` fail with `403 upstream_forbidden`, naming `read:org`. `pr checks`, `pr merge` and `--json` reads without `reviewRequests` still work, as in `gh`. |
 | `read:project` (optional; `project` implies it) | Organization or account: Projects read | Issue and pull request views degrade cleanly and show no projects, as `gh` does. Explicit list selections (`pr list --json projectItems`, `issue list --json projectItems`) fail with `403 upstream_forbidden`, as `gh` fails. |
 | `workflow` (optional) | Repository: Workflows read and write | GitHub refuses to merge pull requests that change files under `.github/workflows/`. |
-| (none) | Repository: Commit statuses read. Checks read cannot be granted to a fine-grained token. | Without Checks read, `gw gh pr view` (text and `-c`), `gw gh pr checks` and `--json statusCheckRollup` fail with `502 checks_forbidden`, matching `gh`. `--json` reads without `statusCheckRollup` and `pr merge` still work. |
+| (none) | Repository: Commit statuses read. Checks read cannot be granted to a fine-grained token. | Without Checks read, `bx gh pr view` (text and `-c`), `bx gh pr checks` and `--json statusCheckRollup` fail with `502 checks_forbidden`, matching `gh`. `--json` reads without `statusCheckRollup` and `pr merge` still work. |
 
 A classic token with `repo` and `read:org`, the scopes `gh auth login` asks for, covers everything except projects and workflow-file merges. When Bastion starts, is unlocked or reloads its config, it reads a classic token's scopes from GitHub (`X-OAuth-Scopes` on `GET /rate_limit`). It logs `github_token_scope_missing` for each scope above that the token lacks, naming what degrades: a warning for `repo` and `read:org` (when none of the accepted team-reviewer scopes are present), a note for the optional ones. Only recognized classic scope names are recorded in the log; fine-grained and GitHub App tokens receive no `X-OAuth-Scopes` header and are not checked.
 
 **AWS source-IP binding (default on).** Every AWS template binds vended STS credentials to an agent-reported `source-ip` by default unless the operator explicitly sets `source-ip-from-agent: false`:
 
-- Configure `source-ips` to bound the addresses agents may report, require human approval, or set `source-ip-from-agent: false`. An approval-free (`access: none`) AWS rule is standing access: Bastion binds credentials to the public IP gw reports for the agent (kept per identity until it changes or the identity ends). Set `aws.source-ip: peer` to bind them to the address of the agent's Bastion connection instead, when that is the address AWS sees. Each use rebinds to the address of that connection and revokes credentials bound to any other, so use `peer` only when an agent reaches Bastion from one stable address: an agent whose connections alternate between addresses (a NAT pool, IPv4 and IPv6 on a dual-stack host) has each connection revoke the credentials the other just received.
-- Agents running `gw add` for a bound template automatically query `https://checkip.amazonaws.com/` (honoring `HTTPS_PROXY`, `NO_PROXY`, and `GW_PROXY_CA_FILE`). Ensure agents can reach `checkip.amazonaws.com` or pass `--source-ip <ip>` explicitly.
+- Configure `source-ips` to bound the addresses agents may report, require human approval, or set `source-ip-from-agent: false`. An approval-free (`access: none`) AWS rule is standing access: Bastion binds credentials to the public IP bx reports for the agent (kept per identity until it changes or the identity ends). Set `aws.source-ip: peer` to bind them to the address of the agent's Bastion connection instead, when that is the address AWS sees. Each use rebinds to the address of that connection and revokes credentials bound to any other, so use `peer` only when an agent reaches Bastion from one stable address: an agent whose connections alternate between addresses (a NAT pool, IPv4 and IPv6 on a dual-stack host) has each connection revoke the credentials the other just received.
+- Agents running `bx add` for a bound template automatically query `https://checkip.amazonaws.com/` (honoring `HTTPS_PROXY`, `NO_PROXY`, and `BX_PROXY_CA_FILE`). Ensure agents can reach `checkip.amazonaws.com` or pass `--source-ip <ip>` explicitly.
 - Templates whose `session-policy` exceeds AWS STS's 2,048-character inline policy limit fail config load and reload with an error naming the template; shorten the policy. A worst-case grant policy that exceeds the limit only because of the source-IP deny statements can also be fixed by setting `source-ip-from-agent: false`.
 
 **Cloudflare token lifetime.** Minted Cloudflare API tokens expire at the earlier of the grant end and `cloudflare.token-lifetime` (default `10m`, allowed `2m` to `12h`), extending on active use before expiry and minting a fresh token after expiry; a config reload applies a changed value to the next mint or extension. Shorter lifetimes make more Cloudflare API calls but leave a smaller window for an orphaned token.
@@ -362,7 +363,7 @@ Block agents from reaching `status-page.addr` and the IdP directly.
 When `age-identity`, an `age1sym1...` recipient, or `-ui-age-recipients` enables interactive unlock and the supplied file identities cannot decrypt the config, Bastion starts locked:
 
 - When `agent-identity` is configured, the agent listener loads the cleartext `agent-identity.ca-cert` and completes mTLS handshakes for valid ML-DSA-65 client certificates (enforcing the same direct-chain and leaf profile checks; invalid or untrusted certificates are still rejected during the TLS handshake). When `agent-identity` is omitted, the agent listener uses an empty client CA pool.
-- Without reading encrypted state, unknown routes return HTTP 404, wrong HTTP methods return HTTP 405, mTLS routes (control plane, GitHub operations, and `/gw/v1/renew`) return HTTP 401 without a client certificate and HTTP 503 with `{"error":{"code":"locked",...}}` when a valid client certificate is presented, and bootstrap enrollment (`/gw/v1/enroll`, `/gw/v1/enroll/check`) and bearer proxy routes (`/fwd/`, `/hcloud/`, `/hetzner/`) return HTTP 503 `locked` even without a client certificate, so `gw` commands report that Bastion is locked.
+- Without reading encrypted state, unknown routes return HTTP 404, wrong HTTP methods return HTTP 405, mTLS routes (control plane, GitHub operations, and `/gw/v1/renew`) return HTTP 401 without a client certificate and HTTP 503 with `{"error":{"code":"locked",...}}` when a valid client certificate is presented, and bootstrap enrollment (`/gw/v1/enroll`, `/gw/v1/enroll/check`) and bearer proxy routes (`/fwd/`, `/hcloud/`, `/hetzner/`) return HTTP 503 `locked` even without a client certificate, so `bx` commands report that Bastion is locked.
 - Client revocation data (`clients` removal and `identities-not-before` cutoffs) lives in the encrypted config and is not consulted while locked; because nothing except HTTP 503 `locked` is served to authenticated agents, no access or state is exposed.
 - If an unlocked Bastion instance re-locks enrollment after a namespace write failure, live authority and the client CA private key are retired immediately while the public client CA certificate stays in the listener's pool so enrolled agents still complete mTLS handshakes and receive HTTP 503 `locked` (or HTTP 503 `store_fenced` when the namespace store is fenced pending operator recovery). Terminal shutdown empties the client CA pool permanently and returns HTTP 503 `shutting_down` to in-flight requests.
 - The UI serves `/login` and `/login/callback`. Signed-in principals listed in `unlock:` (or `-unlock`) can open the unlock form at `/` or `/unlock`.
@@ -377,28 +378,28 @@ After unlock, Bastion validates the client CA, opens the namespace, and accepts 
 
 ## 8. Verify enrollment
 
-On an agent host, point `gw` at Bastion origin, the pinned server leaf certificate, and the client bootstrap token (`GW_CLIENT_TOKEN_FILE` or `GW_CLIENT_TOKEN`), then enroll a workspace and verify the identity:
+On an agent host, point `bx` at Bastion origin, the pinned server leaf certificate, and the client bootstrap token (`BX_CLIENT_TOKEN_FILE` or `BX_CLIENT_TOKEN`), then enroll a workspace and verify the identity:
 
 ```sh
-export GW_ORIGIN="https://bastion.internal:8443"
-export GW_SERVER_CERT="/etc/bastion/tls/bastion.crt"
-# Supply exactly one of GW_CLIENT_TOKEN_FILE or GW_CLIENT_TOKEN to enroll:
-export GW_CLIENT_TOKEN_FILE=/run/secrets/gw_token
-gw status   # enrolls first, printing the name Bastion chose
+export BX_ORIGIN="https://bastion.internal:8443"
+export BX_SERVER_CERT="/etc/bastion/tls/bastion.crt"
+# Supply exactly one of BX_CLIENT_TOKEN_FILE or BX_CLIENT_TOKEN to enroll:
+export BX_CLIENT_TOKEN_FILE=/run/secrets/bx_token
+bx status   # enrolls first, printing the name Bastion chose
 ```
 
-`gw` authenticates Bastion HTTPS listener using the leaf SPKI pin in `GW_SERVER_CERT` (set `GW_PROXY_CA_FILE` only for an outer HTTPS proxy). When running bearer-using tools through `gw hcloud` or `gw run`, also set `GW_CA_FILE` to Bastion service CA PEM path (or `system` if those tools already trust Bastion certificate).
+`bx` authenticates Bastion HTTPS listener using the leaf SPKI pin in `BX_SERVER_CERT` (set `BX_PROXY_CA_FILE` only for an outer HTTPS proxy). When running bearer-using tools through `bx hcloud` or `bx run`, also set `BX_CA_FILE` to Bastion service CA PEM path (or `system` if those tools already trust Bastion certificate).
 
-Enrolling (`gw init`, or the first command that needs Bastion) generates a local ML-DSA-65 workspace keypair, enrolls via `POST /gw/v1/enroll`, and stores the resulting short-lived client certificate in `GW_DIR` (or `.gw/` when `GW_DIR` is unset). Bastion chooses the agent's name. Subsequent commands authenticate over mTLS and renew automatically through `POST /gw/v1/renew`.
+Enrolling (`bx init`, or the first command that needs Bastion) generates a local ML-DSA-65 workspace keypair, enrolls via `POST /gw/v1/enroll`, and stores the resulting short-lived client certificate in `BX_DIR` (or `.bx/` when `BX_DIR` is unset). Bastion chooses the agent's name. Subsequent commands authenticate over mTLS and renew automatically through `POST /gw/v1/renew`.
 
 For the full agent-side setup (environment variables, wrapper symlinks, Git signing), see [setup.md](setup.md).
 
 Rotating the bootstrap bearer affects new enrollment only. To retire existing enrollments for a client, advance `clients.<name>.identities-not-before` to at least its durable enrollment watermark. For a CA compromise, rotate to a fresh client CA key and keep the existing name store.
 
-Secrets agents store with `gw tokenize` are bounded to 64 MiB globally, with a per-client cap of `64 MiB / configured_clients` and a per-identity cap of 1 MiB and 64 secrets, counted over the secrets an identity stored that are not yet deleted. Like namespace enrollment shares, per-client shares are admission caps rather than reservations: if a new client is added while existing clients hold more than their new share, the new client may be refused until existing secrets are deleted. Stored secrets do not expire and survive revoking agents; delete unused ones on the owner UI's Stored secrets page (`/secrets`).
+Secrets agents store with `bx tokenize` are bounded to 64 MiB globally, with a per-client cap of `64 MiB / configured_clients` and a per-identity cap of 1 MiB and 64 secrets, counted over the secrets an identity stored that are not yet deleted. Like namespace enrollment shares, per-client shares are admission caps rather than reservations: if a new client is added while existing clients hold more than their new share, the new client may be refused until existing secrets are deleted. Stored secrets do not expire and survive revoking agents; delete unused ones on the owner UI's Stored secrets page (`/secrets`).
 
 Per-client active session limits (`clients.<name>.max-sessions`, default 128) reserve at least half of each client's slots for identities with approved grants (capping pending-only identities at `max-sessions / 2`) and give zero-grant SSH-only identities a separate bounded pool of `max-sessions`. Once a session enters `max-sessions`, it keeps counting against `max-sessions` until it ends rather than moving into the SSH-only pool.
 
 ## Upgrading to v0.4.0
 
-- **Built-in GitHub read shorthand removed.** The old combined GitHub read shorthand is no longer a built-in permission. Any config still using it in `credential-groups:` fails validation at startup or reload. Replace each shorthand rule with the four explicit read rules (`github:contents:read`, `github:pull-requests:read`, `github:issues:read`, `github:actions:read`), and define a `github-read` capability under `capabilities:` (see `examples/bastion.yaml`) so agents can request all four reads with one name (`gw add github-read=OWNER/REPO`).
+- **Built-in GitHub read shorthand removed.** The old combined GitHub read shorthand is no longer a built-in permission. Any config still using it in `credential-groups:` fails validation at startup or reload. Replace each shorthand rule with the four explicit read rules (`github:contents:read`, `github:pull-requests:read`, `github:issues:read`, `github:actions:read`), and define a `github-read` capability under `capabilities:` (see `examples/bastion.yaml`) so agents can request all four reads with one name (`bx add github-read=OWNER/REPO`).

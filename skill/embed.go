@@ -1,5 +1,5 @@
-// Package skill holds the gw agent skill: SKILL.md and the reference pages
-// under references/. gw embeds exactly these files ("gw skill"), and the
+// Package skill holds the bx agent skill: SKILL.md and the reference pages
+// under references/. bx embeds exactly these files ("bx skill"), and the
 // release tarball ships the same files from this directory, so there is
 // one copy. Go source here is not part of the skill.
 package skill
