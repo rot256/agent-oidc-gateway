@@ -1427,7 +1427,7 @@ func (bc *bastionConn) startBoxExec(up *boxConnection, command string) boxExecSt
 			return
 		}
 
-		res.stage = ConnectStageOther
+		res.stage = ConnectStageExecReply
 		if res.err = ctx.Err(); res.err == nil {
 			payload := ssh.Marshal(struct{ Command string }{Command: command})
 			res.accepted, res.err = res.ch.SendRequest("exec", true, payload)
@@ -1448,7 +1448,7 @@ func (bc *bastionConn) startBoxExec(up *boxConnection, command string) boxExecSt
 	case res := <-started:
 		return res
 	case <-ctx.Done():
-		res.stage, res.err = ConnectStageOther, ctx.Err()
+		res.stage, res.err = ConnectStageExecReply, ctx.Err()
 		return res
 	}
 }
@@ -1471,15 +1471,16 @@ func (bc *bastionConn) openUpstreamExec(command string) (*boxConnection, boxExec
 			return up, res, nil
 		}
 
-		// A channel refusal (such as OpenSSH's MaxSessions) leaves other
-		// sessions usable. Retry a transport failure or a setup timeout once.
+		// Retry only a failed channel open. Once the exec request may
+		// have reached the box, repeating it could run the command twice.
+		// A channel refusal such as MaxSessions leaves the transport usable.
 		var openErr *ssh.OpenChannelError
 		timedOut := errors.Is(res.err, context.DeadlineExceeded)
-		openFailed := res.stage == ConnectStageOpenChannel && !errors.As(res.err, &openErr)
+		retryOpen := res.stage == ConnectStageOpenChannel && !errors.As(res.err, &openErr)
 		switch {
-		case timedOut:
+		case timedOut || res.stage == ConnectStageExecReply:
 			bc.retireUpstream(up)
-		case openFailed:
+		case retryOpen:
 			bc.resetUpstream(up)
 		}
 		if timedOut || bc.ctx.Err() != nil {
@@ -1488,7 +1489,7 @@ func (bc *bastionConn) openUpstreamExec(command string) (*boxConnection, boxExec
 			bc.discardBoxExec(up, res)
 		}
 		bc.releaseUpstream(up)
-		if attempt == 1 || bc.ctx.Err() != nil || !(timedOut || openFailed) {
+		if attempt == 1 || bc.ctx.Err() != nil || !retryOpen {
 			return nil, boxExecStart{}, NewUpstreamConnectError(res.stage, fmt.Errorf("start upstream exec: %w", res.err))
 		}
 	}
@@ -1507,14 +1508,15 @@ func (bc *bastionConn) channelAuditFields(grantID, mode, command string) []any {
 	return appendClientAttr(bc.client, fields)
 }
 
-// failUpstream reports a failure to reach or log in to the box as the
-// command's result, like a git upstream failure (item 15): the gateway
-// accepts the exec, writes a specific, secret-free message naming the box
-// and the log id to stderr, and exits 255, as ssh does when it cannot
-// connect, since the command never ran. The log line keeps the underlying
-// error.
+// failUpstream reports setup failures with exit 255 and a diagnostic tied
+// to the audit by its log id. Losing the exec reply leaves the command's
+// outcome unknown.
 func (bc *bastionConn) failUpstream(ch ssh.Channel, req *ssh.Request, grantID, mode, command string, connectErr *UpstreamConnectError) {
-	bc.srv.log.Warn("ssh_upstream_failed", append(bc.channelAuditFields(grantID, mode, command), connectErr.LogFields()...)...)
+	fields := append(bc.channelAuditFields(grantID, mode, command), connectErr.LogFields()...)
+	if connectErr.Stage == ConnectStageExecReply {
+		fields = append(fields, "result", "unknown", "exit_status", sshExitConnectFailed)
+	}
+	bc.srv.log.Warn("ssh_upstream_failed", fields...)
 	replyRequest(req, true)
 	_, _ = io.WriteString(ch.Stderr(), boxConnectMessage(bc.box, bc.account, connectErr))
 	_ = ch.CloseWrite()

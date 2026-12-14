@@ -23,6 +23,7 @@ const (
 	ConnectStageOpenChannel     UpstreamConnectStage = "open_channel"
 	ConnectStageEnv             UpstreamConnectStage = "env"
 	ConnectStageExecRejected    UpstreamConnectStage = "exec_rejected"
+	ConnectStageExecReply       UpstreamConnectStage = "exec_reply"
 	ConnectStageOther           UpstreamConnectStage = "other"
 )
 
@@ -36,6 +37,7 @@ func (s UpstreamConnectStage) AuditValue() string {
 		ConnectStageOpenChannel,
 		ConnectStageEnv,
 		ConnectStageExecRejected,
+		ConnectStageExecReply,
 		ConnectStageOther:
 		return string(s)
 	default:
@@ -87,13 +89,12 @@ func newLogID() string {
 	return hex.EncodeToString(buf[:])
 }
 
-// sshExitConnectFailed is the exit status of a box command the gateway
-// could not start because it could not reach or log in to the box: 255, as
-// ssh itself exits when it cannot connect.
+// sshExitConnectFailed is the status for a box command whose result the
+// gateway cannot obtain: 255, as ssh itself reports a connection failure.
 const sshExitConnectFailed = 255
 
-// boxConnectMessage is the agent's message for a failure to reach or log in
-// to a box. It names only the box and account (validated against the
+// boxConnectMessage is the agent's message for a box setup failure.
+// It names only the box and account (validated against the
 // gateway's configuration when the agent logged in) and the log id; never
 // addresses, keys or the upstream's error text.
 func boxConnectMessage(box, account string, e *UpstreamConnectError) string {
@@ -105,6 +106,8 @@ func boxConnectMessage(box, account string, e *UpstreamConnectError) string {
 		msg = "could not connect to box " + box + ": its host key does not match the gateway's configuration"
 	case ConnectStageAuth:
 		msg = "could not connect to box " + box + ": the box refused the login as " + account
+	case ConnectStageExecReply:
+		msg = "relay lost contact with the box; the command may or may not have run"
 	default:
 		msg = "could not run the command on box " + box
 	}
