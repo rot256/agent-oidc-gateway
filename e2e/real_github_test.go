@@ -16,46 +16,66 @@ package e2e_test
 // silently on misconfigured secrets.
 //
 // Required environment variables (when GW_E2E_REAL_GITHUB=1):
-//   - GW_E2E_REAL_GITHUB=1        Explicit opt-in to contact real GitHub.
-//   - GW_E2E_GITHUB_SSH_KEY       PEM private key of a read/write deploy key on
-//                                 the canary repository (gateway github.ssh_key).
-//   - GW_E2E_SIGNING_KEY          PEM private key for commit signing (gateway
-//                                 signing.key; registered as an SSH signing
-//                                 key on gw-test-user).
-//   - GW_E2E_GITHUB_TOKEN         Fine-grained GitHub token on gw-test-user
-//                                 scoped to GW-Canary (Contents, Pull
-//                                 requests, Issues, Actions read/write).
-//                                 Required for gateway repository-ID pinning,
-//                                 gw gh verification, and GitHub commit
-//                                 signature verification.
+//   - GW_E2E_REAL_GITHUB=1           Explicit opt-in to contact real GitHub.
+//   - GW_E2E_GITHUB_SSH_KEY          PEM private key of an SSH authentication
+//                                    key registered on gw-test-user so the
+//                                    gateway can reach both GW-Canary and the
+//                                    collaborator repository.
+//   - GW_E2E_SIGNING_KEY             PEM private key for commit signing
+//                                    (gateway signing.key; registered as an
+//                                    SSH signing key on gw-test-user).
+//   - GW_E2E_GITHUB_TOKEN            Fine-grained GitHub token on gw-test-user
+//                                    scoped to GW-Canary (Actions, Contents,
+//                                    Issues, Pull requests read/write).
+//   - GW_E2E_GITHUB_PAT              Broad classic PAT on gw-test-user (scopes
+//                                    repo, workflow, project, read:org).
+//   - GW_E2E_GITHUB_PAT_NOPROJECT    Classic PAT on gw-test-user with scopes
+//                                    repo, workflow only (no project or org
+//                                    scopes, matching production gateway tokens).
+//   - GW_E2E_GITHUB_COLLAB_REPO      Private repository owned by another
+//                                    account where gw-test-user is a push
+//                                    collaborator (e.g. rot256/GW-Canary-Private).
+//                                    Required; no default.
+//   - GW_GH_ORACLE                   Absolute path to the pinned native gh
+//                                    2.107.0 binary from scripts/oracle-tools.json.
 //
 // Optional environment variables:
-//   - GW_E2E_GITHUB_REPO          Target private repo in owner/repo form
-//                                 (defaults to gw-test-user/GW-Canary).
-//   - GW_E2E_COMMIT_NAME          Commit author/committer name (defaults to
-//                                 the repository owner, e.g. gw-test-user).
-//   - GW_E2E_COMMIT_EMAIL         Commit author/committer email (defaults to
-//                                 GitHub's <owner_id>+<owner>@users.noreply.github.com
-//                                 for User-owned repositories, else
-//                                 <owner>@users.noreply.github.com).
+//   - GW_E2E_GITHUB_REPO             Target private canary repo in owner/repo
+//                                    form (defaults to gw-test-user/GW-Canary).
+//   - GW_E2E_COMMIT_NAME             Commit author/committer name (defaults to
+//                                    the repository owner, e.g. gw-test-user).
+//   - GW_E2E_COMMIT_EMAIL            Commit author/committer email (defaults to
+//                                    GitHub's <owner_id>+<owner>@users.noreply.github.com
+//                                    for User-owned repositories, else
+//                                    <owner>@users.noreply.github.com).
 //
-// Running locally:
+// Running locally (provision pinned gh first; see docs/real-github-testing.md):
 //
+//	python3 scripts/provision-oracle-tools.py \
+//	  --manifest scripts/oracle-tools.json --tool gh --dest "$PWD/.oracle-gh"
 //	GW_E2E_REAL_GITHUB=1 \
-//	GW_E2E_GITHUB_SSH_KEY="$(cat /path/to/deploy_key)" \
+//	GW_GH_ORACLE="$PWD/.oracle-gh/bin/gh" \
+//	GW_E2E_GITHUB_COLLAB_REPO="rot256/GW-Canary-Private" \
+//	GW_E2E_GITHUB_SSH_KEY="$(cat /path/to/ssh_key)" \
 //	GW_E2E_SIGNING_KEY="$(cat /path/to/signing_key)" \
 //	GW_E2E_GITHUB_TOKEN="github_pat_..." \
-//	go test -race -v -count=1 -tags=e2e -run '^TestRealGitHubE2E$' -timeout 15m ./e2e
+//	GW_E2E_GITHUB_PAT="ghp_..." \
+//	GW_E2E_GITHUB_PAT_NOPROJECT="ghp_..." \
+//	go test -race -v -count=1 -tags=e2e -run '^TestRealGitHubE2E$' -timeout 25m ./e2e
 //
-// To target a different owner/repo locally, also set GW_E2E_GITHUB_REPO="owner/repo".
-//
-// Besides the heartbeat push, the test reads the agent-facing gw gh surface
-// (repo, issue, pr and run commands, text and --json) through the gateway. It
-// keeps long-lived probe objects in the canary repository, found or created
-// on each run so later runs reuse them: the issue titled canaryIssueTitle, the
-// branch realGitHubProbeBranch (a probe file and a push-triggered workflow),
-// and one open pull request from that branch. A stub gh first on PATH makes
-// any fallback to native gh fail the test.
+// The test runs sequentially across all three tokens (fine-grained, broad
+// classic, and no-project classic). For every gw gh read command (text,
+// --json, and TTY where gateway-routed), it runs pinned native gh 2.107.0 with
+// the exact same token against real GitHub and diffs exit code, stdout, and
+// stderr raw byte-for-byte; only forward adjacent relative-time boundary
+// transitions on the `run view` trigger header (line index 1) and TTY list
+// trailing age column are permitted (see ghResultsMatch in
+// real_github_oracle_test.go). JSON, stderr, logs, diffs, views, checks, and
+// completed durations are compared strictly raw. A stub gh first on PATH acts
+// strictly as a tripwire that fails the test if gw gh ever delegates to native
+// gh (rule 97). Write commands run on throwaway branches, PRs, tags, and issues
+// tracked in this run's exact cleanup inventory and cleaned up in coordinated
+// t.Cleanup and the external manifest script.
 //
 // GitHub SSH host keys are pinned from GitHub's published ssh_keys list at
 // https://api.github.com/meta (and documented at
@@ -97,8 +117,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/gitident"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -126,13 +144,19 @@ var realGitHubHostKeys = []string{
 }
 
 type realGitHubEnvConfig struct {
-	repoSlug        string
-	repoOwner       string
-	githubSSHKeyPEM string
-	signingKeyPEM   string
-	githubToken     string
-	commitName      string
-	commitEmail     string
+	repoSlug            string
+	repoOwner           string
+	collabRepoSlug      string
+	collabRepoOwner     string
+	githubSSHKeyPEM     string
+	signingKeyPEM       string
+	githubToken         string
+	githubPAT           string
+	githubPATNoProject  string
+	ghOraclePath        string
+	cleanupManifestPath string
+	commitName          string
+	commitEmail         string
 }
 
 func loadRealGitHubEnv(getenv func(string) string) (cfg realGitHubEnvConfig, optedIn bool, err error) {
@@ -145,9 +169,13 @@ func loadRealGitHubEnv(getenv func(string) string) (cfg realGitHubEnvConfig, opt
 	if repoSlug == "" {
 		repoSlug = defaultRealGitHubRepo
 	}
+	collabRepoSlug := strings.TrimSpace(getenv("GW_E2E_GITHUB_COLLAB_REPO"))
 	rawSSHKey := strings.TrimSpace(getenv("GW_E2E_GITHUB_SSH_KEY"))
 	rawSignKey := strings.TrimSpace(getenv("GW_E2E_SIGNING_KEY"))
 	ghToken := strings.TrimSpace(getenv("GW_E2E_GITHUB_TOKEN"))
+	ghPAT := strings.TrimSpace(getenv("GW_E2E_GITHUB_PAT"))
+	ghPATNoProject := strings.TrimSpace(getenv("GW_E2E_GITHUB_PAT_NOPROJECT"))
+	ghOraclePath := strings.TrimSpace(getenv("GW_GH_ORACLE"))
 
 	var missing []string
 	if rawSSHKey == "" {
@@ -159,6 +187,18 @@ func loadRealGitHubEnv(getenv func(string) string) (cfg realGitHubEnvConfig, opt
 	if ghToken == "" {
 		missing = append(missing, "GW_E2E_GITHUB_TOKEN")
 	}
+	if ghPAT == "" {
+		missing = append(missing, "GW_E2E_GITHUB_PAT")
+	}
+	if ghPATNoProject == "" {
+		missing = append(missing, "GW_E2E_GITHUB_PAT_NOPROJECT")
+	}
+	if collabRepoSlug == "" {
+		missing = append(missing, "GW_E2E_GITHUB_COLLAB_REPO")
+	}
+	if ghOraclePath == "" {
+		missing = append(missing, "GW_GH_ORACLE")
+	}
 	if len(missing) > 0 {
 		return realGitHubEnvConfig{}, true, fmt.Errorf("GW_E2E_REAL_GITHUB=1 is set but required env var(s) are missing: %s", strings.Join(missing, ", "))
 	}
@@ -168,6 +208,23 @@ func loadRealGitHubEnv(getenv func(string) string) (cfg realGitHubEnvConfig, opt
 		return realGitHubEnvConfig{}, true, fmt.Errorf("invalid GW_E2E_GITHUB_REPO %q: must be owner/repo", repoSlug)
 	}
 	repoOwner, _, _ := strings.Cut(repoSlug, "/")
+
+	parsedCollab, err := githubpolicy.ParseRepoTarget(collabRepoSlug)
+	if err != nil || parsedCollab.Kind != grantval.TargetRepo {
+		return realGitHubEnvConfig{}, true, fmt.Errorf("invalid GW_E2E_GITHUB_COLLAB_REPO %q: must be owner/repo", collabRepoSlug)
+	}
+	if strings.EqualFold(repoSlug, collabRepoSlug) {
+		return realGitHubEnvConfig{}, true, fmt.Errorf("GW_E2E_GITHUB_COLLAB_REPO %q must differ from GW_E2E_GITHUB_REPO %q", collabRepoSlug, repoSlug)
+	}
+	collabRepoOwner, _, _ := strings.Cut(collabRepoSlug, "/")
+
+	if ghToken == ghPAT || ghToken == ghPATNoProject || ghPAT == ghPATNoProject {
+		return realGitHubEnvConfig{}, true, errors.New("GW_E2E_GITHUB_TOKEN, GW_E2E_GITHUB_PAT, and GW_E2E_GITHUB_PAT_NOPROJECT must be three distinct tokens")
+	}
+
+	if !filepath.IsAbs(ghOraclePath) {
+		return realGitHubEnvConfig{}, true, fmt.Errorf("GW_GH_ORACLE %q must be an absolute path", ghOraclePath)
+	}
 
 	githubSSHKeyPEM := normalizePEMSecret(rawSSHKey)
 	if _, err := ssh.ParsePrivateKey([]byte(githubSSHKeyPEM)); err != nil {
@@ -179,39 +236,79 @@ func loadRealGitHubEnv(getenv func(string) string) (cfg realGitHubEnvConfig, opt
 	}
 
 	return realGitHubEnvConfig{
-		repoSlug:        repoSlug,
-		repoOwner:       repoOwner,
-		githubSSHKeyPEM: githubSSHKeyPEM,
-		signingKeyPEM:   signingKeyPEM,
-		githubToken:     ghToken,
-		commitName:      strings.TrimSpace(getenv("GW_E2E_COMMIT_NAME")),
-		commitEmail:     strings.TrimSpace(getenv("GW_E2E_COMMIT_EMAIL")),
+		repoSlug:            repoSlug,
+		repoOwner:           repoOwner,
+		collabRepoSlug:      collabRepoSlug,
+		collabRepoOwner:     collabRepoOwner,
+		githubSSHKeyPEM:     githubSSHKeyPEM,
+		signingKeyPEM:       signingKeyPEM,
+		githubToken:         ghToken,
+		githubPAT:           ghPAT,
+		githubPATNoProject:  ghPATNoProject,
+		ghOraclePath:        ghOraclePath,
+		cleanupManifestPath: strings.TrimSpace(getenv("GW_E2E_CLEANUP_MANIFEST")),
+		commitName:          strings.TrimSpace(getenv("GW_E2E_COMMIT_NAME")),
+		commitEmail:         strings.TrimSpace(getenv("GW_E2E_COMMIT_EMAIL")),
 	}, true, nil
 }
 
 type realGitHubGatewayParams struct {
-	lifecycle      lifecycle
-	sshAddr        string
-	sshPort        int
-	knownHostsPath string
-	gwHostPrivPEM  string
-	gwCAPrivPEM    string
-	signingKeyPEM  string
-	githubToken    string
-	githubSSHKey   string
-	commitName     string
-	commitEmail    string
-	repoSlug       string
-	branchPrefix   string
-	issuerURL      string
-	clientToken    string
-	ca             *config.AgentIdentityConfig
+	lifecycle       lifecycle
+	sshAddr         string
+	sshPort         int
+	knownHostsPath  string
+	gwHostPrivPEM   string
+	gwCAPrivPEM     string
+	signingKeyPEM   string
+	githubToken     string
+	githubSSHKey    string
+	apiBaseURL      string
+	sshUpstreamAddr string
+	commitName      string
+	commitEmail     string
+	repoSlug        string
+	collabRepoSlug  string
+	extraRules      []string
+	issuerURL       string
+	clientToken     string
+	ca              *config.AgentIdentityConfig
 }
 
 func renderRealGitHubGatewayConfig(p realGitHubGatewayParams) string {
 	var hostKeysYAML strings.Builder
 	for _, k := range realGitHubHostKeys {
 		fmt.Fprintf(&hostKeysYAML, "    - %q\n", k)
+	}
+	var extraGitHubLines strings.Builder
+	if p.apiBaseURL != "" {
+		fmt.Fprintf(&extraGitHubLines, "  api_base_url: %q\n", p.apiBaseURL)
+	}
+	if p.sshUpstreamAddr != "" {
+		fmt.Fprintf(&extraGitHubLines, "  ssh_upstream_addr: %q\n", p.sshUpstreamAddr)
+	}
+	rules := []string{
+		fmt.Sprintf("github:contents:read %s", p.repoSlug),
+		fmt.Sprintf("github:contents:write %s@agent/{agent}/*", p.repoSlug),
+		fmt.Sprintf("github:contents:write %s@agent/{agent}/write-* delete", p.repoSlug),
+		fmt.Sprintf("github:contents:write %s@tag:%s* delete", p.repoSlug, canaryTagPrefix),
+		fmt.Sprintf("github:pull-requests:write %s", p.repoSlug),
+		fmt.Sprintf("github:issues:write %s", p.repoSlug),
+		fmt.Sprintf("github:actions:write %s", p.repoSlug),
+		"sign:commit",
+	}
+	if p.collabRepoSlug != "" {
+		rules = append(rules,
+			fmt.Sprintf("github:contents:read %s", p.collabRepoSlug),
+			fmt.Sprintf("github:contents:write %s@agent/{agent}/write-* delete", p.collabRepoSlug),
+			fmt.Sprintf("github:pull-requests:read %s", p.collabRepoSlug),
+			fmt.Sprintf("github:issues:read %s", p.collabRepoSlug),
+			fmt.Sprintf("github:actions:read %s", p.collabRepoSlug),
+		)
+	}
+	rules = append(rules, p.extraRules...)
+	var rulesYAML strings.Builder
+	for _, r := range rules {
+		fmt.Fprintf(&rulesYAML, "    - %q\n", r)
 	}
 	return fmt.Sprintf(`# gateway-bootstrap
 instance: real-github-e2e
@@ -233,7 +330,7 @@ signing:
   key: %q
 github:
   token: %q
-  ssh_key: %q
+%s  ssh_key: %q
   host_keys:
 %s  identity: {name: %q, email: %q}
 # gateway-bootstrap
@@ -246,15 +343,7 @@ idp:
   username_claim_unique: true
 credential_groups:
   canary:
-    - "github:contents:read %s"
-    - "github:contents:write %s@%s*"
-    - "github:contents:write %s@%s* delete"
-    - "github:contents:write %s@tag:%s* delete"
-    - "github:pull-requests:write %s"
-    - "github:issues:write %s"
-    - "github:actions:write %s"
-    - "sign:commit"
-access:
+%saccess:
   "gateway:sessions": ["idp:ops"]
   "gateway:revoke": ["idp:ops"]
   canary: none
@@ -267,10 +356,10 @@ clients:
 		p.lifecycle.agentOrigin, p.sshPort, p.knownHostsPath,
 		p.sshAddr, p.gwHostPrivPEM, p.gwCAPrivPEM,
 		p.signingKeyPEM,
-		p.githubToken, p.githubSSHKey,
+		p.githubToken, extraGitHubLines.String(), p.githubSSHKey,
 		hostKeysYAML.String(), p.commitName, p.commitEmail,
 		p.issuerURL,
-		p.repoSlug, p.repoSlug, p.branchPrefix, p.repoSlug, canaryWriteBranchPrefix, p.repoSlug, canaryTagPrefix, p.repoSlug, p.repoSlug, p.repoSlug,
+		rulesYAML.String(),
 		config.HashClientToken(p.clientToken),
 	) + enrolled.YAML(p.ca)
 }
@@ -328,10 +417,10 @@ func buildCombinedCABundle(t *testing.T, dir string, extraCAPEM []byte) string {
 	return outPath
 }
 
-// startRealGitHubGateway launches the gateway without raw log-file export on
-// failure (never honoring E2E_LOG_DIR) so secret-bearing runs never write
-// gateway logs to disk.
-func startRealGitHubGateway(t *testing.T, binPath string, f lifecycle, combinedCAFile, cfgPath string, allowedRecips []string, ageKeyFile string) *gatewayProc {
+// startRealGitHubGateway launches the gateway with a minimal explicit
+// environment (never inheriting CI secrets or honoring E2E_LOG_DIR) so
+// secret-bearing runs stay isolated and never write gateway logs to disk.
+func startRealGitHubGateway(t *testing.T, binPath string, f lifecycle, homeDir, tmpDir, combinedCAFile, cfgPath string, allowedRecips []string, ageKeyFile string) *gatewayProc {
 	t.Helper()
 	args := []string{
 		"-config", cfgPath,
@@ -342,13 +431,7 @@ func startRealGitHubGateway(t *testing.T, binPath string, f lifecycle, combinedC
 	logs := &syncBuffer{}
 	fdArgs, files := f.listeners.inherit(t)
 	cmd := exec.Command(binPath, append(fdArgs, args...)...)
-	cmd.Env = append(os.Environ(),
-		"SSL_CERT_FILE="+combinedCAFile,
-		"GORACE=halt_on_error=1 exitcode=66",
-		"SOPS_AGE_KEY=",
-		"SOPS_AGE_KEY_FILE=",
-		"E2E_LOG_DIR=",
-	)
+	cmd.Env = realGitHubGatewayEnv(homeDir, tmpDir, combinedCAFile)
 	cmd.ExtraFiles = files
 	cmd.Stdout = logs
 	cmd.Stderr = logs
@@ -513,8 +596,12 @@ func ensureCanaryIssue(ctx context.Context, client *http.Client, apiBaseURL, tok
 	type issue struct {
 		Number      int             `json:"number"`
 		Title       string          `json:"title"`
+		Body        string          `json:"body"`
 		State       string          `json:"state"`
 		PullRequest json.RawMessage `json:"pull_request"`
+		User        struct {
+			Login string `json:"login"`
+		} `json:"user"`
 	}
 	for page := 1; ; page++ {
 		var issues []issue
@@ -522,7 +609,7 @@ func ensureCanaryIssue(ctx context.Context, client *http.Client, apiBaseURL, tok
 			return 0, err
 		}
 		for _, is := range issues {
-			if is.PullRequest == nil && is.Title == canaryIssueTitle {
+			if len(is.PullRequest) == 0 && is.Title == canaryIssueTitle && is.Body == canaryIssueBody && strings.EqualFold(is.User.Login, owner) {
 				if is.State == "closed" {
 					if _, err := githubAPIJSON(ctx, client, http.MethodPatch, apiBaseURL, token, fmt.Sprintf("%s/%d", base, is.Number),
 						map[string]string{"state": "open"}, http.StatusOK, nil); err != nil {
@@ -750,23 +837,48 @@ func findProbeRun(ctx context.Context, client *http.Client, apiBaseURL, token, r
 }
 
 // tokenReadsChecks reports whether token may read the check runs of sha,
-// asking GitHub's REST API directly: 200 yes, 403 no.
+// asking GitHub's REST API directly: 200 yes, non-rate-limit 403 no. Rate-limit
+// 403/429 responses are distinguished via githubpolicy.RateLimitWait and
+// returned as errors so quota exhaustion is never mistaken for missing access.
 func tokenReadsChecks(ctx context.Context, client *http.Client, apiBaseURL, token, repoSlug, sha string) (bool, error) {
 	owner, repo, ok := strings.Cut(repoSlug, "/")
 	if !ok || owner == "" || repo == "" {
 		return false, fmt.Errorf("invalid repo slug %q", repoSlug)
 	}
-	var out struct {
-		TotalCount int `json:"total_count"`
+	if strings.TrimSpace(sha) == "" {
+		return false, fmt.Errorf("empty commit sha for checks probe")
 	}
-	status, err := githubAPIGetJSON(ctx, client, apiBaseURL, token, "/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo)+"/commits/"+url.PathEscape(sha)+"/check-runs", &out)
-	switch {
-	case status == http.StatusForbidden:
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		strings.TrimRight(apiBaseURL, "/")+"/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo)+"/commits/"+url.PathEscape(sha)+"/check-runs", nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, fmt.Errorf("check runs of %s: network error", sha)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if wait, limited := githubpolicy.RateLimitWait(resp.StatusCode, resp.Header, time.Now()); limited {
+		return false, fmt.Errorf("check runs of %s: %w", sha, &githubpolicy.RateLimitError{RetryAfter: wait})
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+		var out struct {
+			TotalCount int `json:"total_count"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			return false, fmt.Errorf("check runs of %s: decode JSON: %w", sha, err)
+		}
+		return true, nil
+	case http.StatusForbidden:
 		return false, nil
-	case err != nil:
-		return false, fmt.Errorf("check runs of %s: %w", sha, err)
+	default:
+		return false, fmt.Errorf("check runs of %s: GitHub API returned HTTP %d", sha, resp.StatusCode)
 	}
-	return true, nil
 }
 
 // probeStepLogFile matches a per-step log file of the probe job in a run's
@@ -1070,7 +1182,7 @@ func TestRealGitHubConfigHelper(t *testing.T) {
 		commitName:     "gw-test-user",
 		commitEmail:    "12345+gw-test-user@users.noreply.github.com",
 		repoSlug:       defaultRealGitHubRepo,
-		branchPrefix:   expectedCanaryBranchPrefix,
+		collabRepoSlug: "rot256/GW-Canary-Private",
 		issuerURL:      "https://issuer.example.test",
 		clientToken:    enrolled.Token,
 		ca:             ca,
@@ -1087,6 +1199,12 @@ func TestRealGitHubConfigHelper(t *testing.T) {
 	}
 	if cfg.GitHub.SSHUpstreamAddr != "" {
 		t.Fatalf("SSHUpstreamAddr = %q, want empty (default github.com:22)", cfg.GitHub.SSHUpstreamAddr)
+	}
+	// Verify {agent} placeholder is used in the rendered gateway config.
+	if !strings.Contains(plainYAML, defaultRealGitHubRepo+"@agent/{agent}/*") ||
+		!strings.Contains(plainYAML, defaultRealGitHubRepo+"@agent/{agent}/write-* delete") ||
+		!strings.Contains(plainYAML, "rot256/GW-Canary-Private@agent/{agent}/write-* delete") {
+		t.Fatalf("rendered gateway config did not use {agent} branch patterns:\n%s", plainYAML)
 	}
 
 	readPair, err := grants.ParsePair("github:contents:read", defaultRealGitHubRepo, nil)
@@ -1175,46 +1293,99 @@ func TestRealGitHubEnvValidation(t *testing.T) {
 		t.Fatalf("zero opt-in = (optedIn=%v, err=%v), want (false, nil)", optedIn, err)
 	}
 
-	// Opted in with missing secrets must return an error (FAIL, not SKIP).
+	// Opted in with missing secrets/vars must return an error naming every missing var (FAIL, not SKIP).
 	_, optedIn, err := loadRealGitHubEnv(mapEnv(map[string]string{"GW_E2E_REAL_GITHUB": "1"}))
 	if !optedIn || err == nil {
 		t.Fatalf("opted-in missing creds = (optedIn=%v, err=%v), want (true, error)", optedIn, err)
 	}
-	for _, name := range []string{"GW_E2E_GITHUB_SSH_KEY", "GW_E2E_SIGNING_KEY", "GW_E2E_GITHUB_TOKEN"} {
+	for _, name := range []string{
+		"GW_E2E_GITHUB_SSH_KEY",
+		"GW_E2E_SIGNING_KEY",
+		"GW_E2E_GITHUB_TOKEN",
+		"GW_E2E_GITHUB_PAT",
+		"GW_E2E_GITHUB_PAT_NOPROJECT",
+		"GW_E2E_GITHUB_COLLAB_REPO",
+		"GW_GH_ORACLE",
+	} {
 		if !strings.Contains(err.Error(), name) {
 			t.Fatalf("missing-creds error %q did not name %s", err.Error(), name)
 		}
 	}
 
-	// Partial credentials must fail naming only the missing var.
-	_, optedIn, err = loadRealGitHubEnv(mapEnv(map[string]string{
-		"GW_E2E_REAL_GITHUB":    "1",
-		"GW_E2E_GITHUB_SSH_KEY": kp.privPEM,
-		"GW_E2E_SIGNING_KEY":    kp.privPEM,
-	}))
-	if !optedIn || err == nil || !strings.Contains(err.Error(), "GW_E2E_GITHUB_TOKEN") {
-		t.Fatalf("missing token = (optedIn=%v, err=%v), want error naming GW_E2E_GITHUB_TOKEN", optedIn, err)
+	validBase := func() map[string]string {
+		return map[string]string{
+			"GW_E2E_REAL_GITHUB":          "1",
+			"GW_E2E_GITHUB_SSH_KEY":       kp.privPEM,
+			"GW_E2E_SIGNING_KEY":          kp.privPEM,
+			"GW_E2E_GITHUB_TOKEN":         "github_pat_unit",
+			"GW_E2E_GITHUB_PAT":           "ghp_broad_unit",
+			"GW_E2E_GITHUB_PAT_NOPROJECT": "ghp_noproject_unit",
+			"GW_E2E_GITHUB_COLLAB_REPO":   "rot256/GW-Canary-Private",
+			"GW_GH_ORACLE":                "/usr/local/bin/gh",
+		}
+	}
+
+	// Each single missing required secret/var must fail naming it.
+	for _, omit := range []string{
+		"GW_E2E_GITHUB_TOKEN",
+		"GW_E2E_GITHUB_PAT",
+		"GW_E2E_GITHUB_PAT_NOPROJECT",
+		"GW_E2E_GITHUB_COLLAB_REPO",
+		"GW_GH_ORACLE",
+	} {
+		env := validBase()
+		delete(env, omit)
+		_, optedIn, err = loadRealGitHubEnv(mapEnv(env))
+		if !optedIn || err == nil || !strings.Contains(err.Error(), omit) {
+			t.Fatalf("missing %s = (optedIn=%v, err=%v), want error naming %s", omit, optedIn, err, omit)
+		}
+	}
+
+	// Collaborator repo matching canary repo (case-insensitively) must fail.
+	sameRepoEnv := validBase()
+	sameRepoEnv["GW_E2E_GITHUB_COLLAB_REPO"] = strings.ToLower(defaultRealGitHubRepo)
+	if _, optedIn, err := loadRealGitHubEnv(mapEnv(sameRepoEnv)); !optedIn || err == nil {
+		t.Fatalf("collab == canary = (optedIn=%v, err=%v), want error", optedIn, err)
+	}
+
+	// Relative GW_GH_ORACLE must fail.
+	relOracleEnv := validBase()
+	relOracleEnv["GW_GH_ORACLE"] = "bin/gh"
+	if _, optedIn, err := loadRealGitHubEnv(mapEnv(relOracleEnv)); !optedIn || err == nil {
+		t.Fatalf("relative GW_GH_ORACLE = (optedIn=%v, err=%v), want error", optedIn, err)
 	}
 
 	// Invalid key must fail without echoing key contents.
-	_, optedIn, err = loadRealGitHubEnv(mapEnv(map[string]string{
-		"GW_E2E_REAL_GITHUB":    "1",
-		"GW_E2E_GITHUB_SSH_KEY": "not-a-valid-secret-key-sentinel",
-		"GW_E2E_SIGNING_KEY":    kp.privPEM,
-		"GW_E2E_GITHUB_TOKEN":   "tok",
-	}))
+	badKeyEnv := validBase()
+	badKeyEnv["GW_E2E_GITHUB_SSH_KEY"] = "not-a-valid-secret-key-sentinel"
+	_, optedIn, err = loadRealGitHubEnv(mapEnv(badKeyEnv))
 	if !optedIn || err == nil || strings.Contains(err.Error(), "sentinel") {
 		t.Fatalf("invalid ssh key = (optedIn=%v, err=%v), want safe error", optedIn, err)
 	}
 
+	// Duplicate tokens across any two token slots must fail without echoing token values.
+	for _, pair := range [][2]string{
+		{"GW_E2E_GITHUB_TOKEN", "GW_E2E_GITHUB_PAT"},
+		{"GW_E2E_GITHUB_TOKEN", "GW_E2E_GITHUB_PAT_NOPROJECT"},
+		{"GW_E2E_GITHUB_PAT", "GW_E2E_GITHUB_PAT_NOPROJECT"},
+	} {
+		dupEnv := validBase()
+		dupVal := "ghp_duplicate_sentinel_do_not_echo"
+		dupEnv[pair[0]] = dupVal
+		dupEnv[pair[1]] = dupVal
+		_, optedIn, err := loadRealGitHubEnv(mapEnv(dupEnv))
+		if !optedIn || err == nil || !strings.Contains(err.Error(), "distinct") || strings.Contains(err.Error(), dupVal) {
+			t.Fatalf("duplicate %s/%s = (optedIn=%v, err=%v), want distinct error without secret", pair[0], pair[1], optedIn, err)
+		}
+	}
+
 	// Valid config uses default repo when GW_E2E_GITHUB_REPO is omitted.
-	cfg, optedIn, err := loadRealGitHubEnv(mapEnv(map[string]string{
-		"GW_E2E_REAL_GITHUB":    "1",
-		"GW_E2E_GITHUB_SSH_KEY": kp.privPEM,
-		"GW_E2E_SIGNING_KEY":    kp.privPEM,
-		"GW_E2E_GITHUB_TOKEN":   "tok",
-	}))
-	if !optedIn || err != nil || cfg.repoSlug != defaultRealGitHubRepo || cfg.repoOwner != "gw-test-user" {
+	base := validBase()
+	base["GW_E2E_CLEANUP_MANIFEST"] = "/tmp/canary-cleanup.json"
+	cfg, optedIn, err := loadRealGitHubEnv(mapEnv(base))
+	if !optedIn || err != nil || cfg.repoSlug != defaultRealGitHubRepo || cfg.repoOwner != "gw-test-user" ||
+		cfg.collabRepoSlug != "rot256/GW-Canary-Private" || cfg.collabRepoOwner != "rot256" ||
+		cfg.cleanupManifestPath != "/tmp/canary-cleanup.json" {
 		t.Fatalf("valid default env = (%+v, %v, %v)", cfg, optedIn, err)
 	}
 }
@@ -1338,7 +1509,7 @@ func canaryTestConfig(t *testing.T) *config.Config {
 		commitName:     "gw-test-user",
 		commitEmail:    "12345+gw-test-user@users.noreply.github.com",
 		repoSlug:       defaultRealGitHubRepo,
-		branchPrefix:   expectedCanaryBranchPrefix,
+		collabRepoSlug: "rot256/GW-Canary-Private",
 		issuerURL:      "https://issuer.example.test",
 		clientToken:    enrolled.Token,
 		ca:             enrolled.Namespace(t, time.Now()),
@@ -1401,12 +1572,16 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 	for _, s := range []string{
 		"github:contents:read=" + defaultRealGitHubRepo,
 		"github:contents:write=" + defaultRealGitHubRepo + "@" + realGitHubProbeBranch,
-		"github:contents:write=" + defaultRealGitHubRepo + "@" + canaryMergeBaseBranch,
 		"github:contents:write=" + defaultRealGitHubRepo + "@" + canaryWriteBranchPrefix + "* delete",
 		"github:contents:write=" + defaultRealGitHubRepo + "@tag:" + canaryTagPrefix + "* delete",
 		"github:pull-requests:write=" + defaultRealGitHubRepo,
 		"github:issues:write=" + defaultRealGitHubRepo,
 		"github:actions:write=" + defaultRealGitHubRepo,
+		"github:contents:read=rot256/GW-Canary-Private",
+		"github:contents:write=rot256/GW-Canary-Private@" + canaryWriteBranchPrefix + "* delete",
+		"github:pull-requests:read=rot256/GW-Canary-Private",
+		"github:issues:read=rot256/GW-Canary-Private",
+		"github:actions:read=rot256/GW-Canary-Private",
 		"sign:commit",
 	} {
 		perm, target, _ := strings.Cut(s, "=")
@@ -1419,14 +1594,25 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 		}
 	}
 	// Only the per-run write branches and probe tags are deleted; the
-	// long-lived canary branches keep write without delete.
-	for _, branch := range []string{expectedCanaryHeartbeatBranch, realGitHubProbeBranch, canaryMergeBaseBranch, canarySubmoduleBranch, expectedCanaryBranchPrefix + "other"} {
-		pair, err := grants.ParsePair("github:contents:write", defaultRealGitHubRepo+"@"+branch+" delete", nil)
+	// long-lived canary branches keep write without delete, and the
+	// collaborator repository refuses PR/issue/actions writes and non-write branches.
+	for _, s := range []string{
+		"github:contents:write=" + defaultRealGitHubRepo + "@" + expectedCanaryHeartbeatBranch + " delete",
+		"github:contents:write=" + defaultRealGitHubRepo + "@" + realGitHubProbeBranch + " delete",
+		"github:contents:write=" + defaultRealGitHubRepo + "@" + canarySubmoduleBranch + " delete",
+		"github:contents:write=" + defaultRealGitHubRepo + "@" + expectedCanaryBranchPrefix + "other delete",
+		"github:contents:write=rot256/GW-Canary-Private@main",
+		"github:pull-requests:write=rot256/GW-Canary-Private",
+		"github:issues:write=rot256/GW-Canary-Private",
+		"github:actions:write=rot256/GW-Canary-Private",
+	} {
+		perm, target, _ := strings.Cut(s, "=")
+		pair, err := grants.ParsePair(perm, target, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, standing := cfg.StandingAccess(terms(pair)); standing {
-			t.Fatalf("%s with delete is standing access in the canary config", branch)
+			t.Fatalf("%s is unexpectedly standing access in the canary config", s)
 		}
 	}
 }
@@ -1502,9 +1688,10 @@ func TestRealGitHubE2E(t *testing.T) {
 	if _, err := exec.LookPath("ssh-keygen"); err != nil {
 		t.Fatalf("step setup: ssh-keygen not found in PATH: %v", err)
 	}
+	verifyRealGitHubGHOracle(t, envCfg.ghOraclePath)
 
-	// Preflight against GitHub API before starting the gateway or making any
-	// write: confirm the target repository is private, has a default branch
+	// Preflight against GitHub API before starting any gateway or making any
+	// write: confirm the canary repository is private, has a default branch
 	// distinct from the canary heartbeat branch/prefix, and derive the
 	// account's verified GitHub noreply email when GW_E2E_COMMIT_EMAIL is unset.
 	ghAPIClient := newGitHubAPIClient()
@@ -1515,7 +1702,30 @@ func TestRealGitHubE2E(t *testing.T) {
 	if err := validatePreflightRepo(preflight, expectedCanaryBranchPrefix, expectedCanaryHeartbeatBranch); err != nil {
 		t.Fatalf("step preflight: %v", err)
 	}
-	defaultBranch := preflight.DefaultBranch
+	var defaultRef struct {
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
+	}
+	owner, repo, _ := strings.Cut(envCfg.repoSlug, "/")
+	if _, err := githubAPIGetJSON(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken,
+		"/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo)+"/git/ref/heads/"+url.PathEscape(preflight.DefaultBranch), &defaultRef); err != nil {
+		t.Fatalf("step preflight: inspect default branch ref %s: %v", preflight.DefaultBranch, err)
+	}
+	if strings.TrimSpace(defaultRef.Object.SHA) == "" {
+		t.Fatalf("step preflight: default branch ref %s returned empty SHA", preflight.DefaultBranch)
+	}
+	if err := verifyRealGitHubTokenProfiles(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL,
+		envCfg.repoSlug, defaultRef.Object.SHA, envCfg.githubToken, envCfg.githubPAT, envCfg.githubPATNoProject); err != nil {
+		t.Fatalf("step preflight: %v", err)
+	}
+	collabPre, err := fetchGitHubRepoPreflight(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubPAT, envCfg.collabRepoSlug)
+	if err != nil {
+		t.Fatalf("step preflight: inspect collaborator repo %s on GitHub: %v", envCfg.collabRepoSlug, err)
+	}
+	if err := validateCollabPreflightRepo(collabPre, envCfg.repoOwner, expectedCanaryBranchPrefix, expectedCanaryHeartbeatBranch); err != nil {
+		t.Fatalf("step preflight: %v", err)
+	}
 
 	commitName := envCfg.commitName
 	if commitName == "" {
@@ -1529,721 +1739,56 @@ func TestRealGitHubE2E(t *testing.T) {
 		t.Fatalf("step config: invalid commit identity (%q <%s>): %v", commitName, commitEmail, err)
 	}
 
-	root := t.TempDir()
-	homeDir := filepath.Join(root, "home")
-	wsDir := filepath.Join(root, "ws")
-	gwStateDir := filepath.Join(root, "gw-state")
-	for _, d := range []string{homeDir, wsDir} {
-		if err := os.Mkdir(d, 0o700); err != nil {
-			t.Fatalf("step setup: mkdir %s: %v", d, err)
-		}
-	}
-
-	// Build ephemeral gateway and gw binaries.
+	// Build ephemeral gateway and gw binaries once and reuse them across the
+	// sequential token matrix.
+	binRoot := t.TempDir()
 	gatewayBin := buildGatewayBinary(t)
-	gwBin := buildRunGW(t, root)
+	gwBin := buildRunGW(t, binRoot)
 
-	// Start ephemeral gateway configured against real github.com:22 and https://api.github.com.
-	pki := newE2EPKI(t, root)
-	combinedCA := buildCombinedCABundle(t, root, pki.caPEM)
-	f := newLifecycle(t, pki)
-	issuer := integrationIssuer(t, pki)
-
-	sshPort := f.sshPort(t)
-	sshAddr := fmt.Sprintf("127.0.0.1:%d", sshPort)
-	gwHost := makeSSHKeyPair(t)
-	gwCA := makeSSHKeyPair(t)
-	ca := enrolled.Namespace(t, time.Now())
-
-	knownHostsPath := filepath.Join(root, "known_hosts")
-	enrolled.WritePrivateFile(t, knownHostsPath, []byte(fmt.Sprintf("[127.0.0.1]:%d %s\n", sshPort, gwHost.pubAuth)))
-
-	plainYAML := renderRealGitHubGatewayConfig(realGitHubGatewayParams{
-		lifecycle:      f,
-		sshAddr:        sshAddr,
-		sshPort:        sshPort,
-		knownHostsPath: knownHostsPath,
-		gwHostPrivPEM:  gwHost.privPEM,
-		gwCAPrivPEM:    gwCA.privPEM,
-		signingKeyPEM:  envCfg.signingKeyPEM,
-		githubToken:    envCfg.githubToken,
-		githubSSHKey:   envCfg.githubSSHKeyPEM,
-		commitName:     commitName,
-		commitEmail:    commitEmail,
-		repoSlug:       envCfg.repoSlug,
-		branchPrefix:   expectedCanaryBranchPrefix,
-		issuerURL:      issuer,
-		clientToken:    enrolled.Token,
-		ca:             ca,
-	})
-	if _, err := config.ParseStrict([]byte(plainYAML)); err != nil {
-		t.Fatalf("step setup: ParseStrict gateway config: %v", err)
+	runID := newCanaryRunID(t, os.Getenv)
+	manifestPath := envCfg.cleanupManifestPath
+	if manifestPath == "" {
+		manifestPath = filepath.Join(binRoot, "real-github-cleanup-"+runID+".json")
 	}
-
-	ageIdent := agekey.NewX25519(t)
-	ageKeyPath := filepath.Join(root, "identity.age")
-	cfgPath := filepath.Join(root, "gateway.sops.yaml")
-	t.Cleanup(func() {
-		_ = wipeAndRemoveFile(ageKeyPath)
-		_ = wipeAndRemoveFile(cfgPath)
-	})
-	enrolled.WritePrivateFile(t, ageKeyPath, []byte(ageIdent.String()+"\n"))
-	recipient := ageIdent.Recipient().String()
-	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plainYAML), []string{recipient}, nil))
-
-	proc := startRealGitHubGateway(t, gatewayBin, f, combinedCA, cfgPath, []string{recipient}, ageKeyPath)
-	gatewaySecrets := []string{
-		envCfg.githubToken,
-		envCfg.githubSSHKeyPEM,
-		envCfg.signingKeyPEM,
-		enrolled.Token,
-		"BEGIN OPENSSH PRIVATE KEY",
-		"BEGIN PRIVATE KEY",
-	}
-	// On failure, show the gateway log (safe by construction) so CI runs
-	// are diagnosable, after the same leak check as the final step.
-	t.Cleanup(func() {
-		if !t.Failed() {
-			return
-		}
-		proc.stop()
-		if logOutput := proc.logs.String(); logLeaksSecret(logOutput, gatewaySecrets) {
-			t.Error("gateway log withheld: it contains a secret")
-		} else {
-			t.Logf("gateway log:\n%s", logOutput)
-		}
-	})
-	f.wait(t)
-	waitForSSHListener(t, sshAddr)
-
-	// Gateway has decrypted its config into memory; remove decryption material
-	// and encrypted config from disk immediately so failure paths retain nothing.
-	if err := wipeAndRemoveFile(ageKeyPath); err != nil {
-		t.Fatalf("step setup: remove age identity file: %v", err)
-	}
-	if err := wipeAndRemoveFile(cfgPath); err != nil {
-		t.Fatalf("step setup: remove encrypted config file: %v", err)
-	}
-
-	// Every gw gh command below must reach GitHub through the gateway. A stub
-	// gh first on PATH makes a fallback to native gh fail loudly, and shows
-	// the one hand-off the test expects (`gh api`).
-	stubDir := filepath.Join(root, "native-stub")
-	writeNativeGHStub(t, stubDir)
-	baseEnv := []string{
-		"PATH=" + stubDir + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"HOME=" + homeDir,
-		"TMPDIR=" + root,
-		"LC_ALL=C",
-		"TZ=UTC",
-		"TERM=dumb",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_TERMINAL_PROMPT=0",
-		"GW_DIR=" + gwStateDir,
-		"GW_ORIGIN=" + f.agentOrigin,
-		"GW_SERVER_CERT=" + pki.leafCertFn,
-		"GW_CA_FILE=" + pki.caFile,
-	}
-	runGW := func(t *testing.T, dir string, extra []string, args ...string) commandResult {
-		t.Helper()
-		return runCommand(t, dir, append(slices.Clone(baseEnv), extra...), gwBin, args...)
-	}
-	mustGW := func(t *testing.T, step, dir string, extra []string, args ...string) commandResult {
-		t.Helper()
-		res := runGW(t, dir, extra, args...)
-		if res.code == nativeGHStubExit {
-			t.Fatalf("step %s: gw %v ran native gh instead of the gateway\nstderr:\n%s", step, args, res.err)
-		}
-		if res.code != 0 {
-			t.Fatalf("step %s: gw %v failed (exit %d)\nstdout:\n%s\nstderr:\n%s", step, args, res.code, res.out, res.err)
-		}
-		return res
-	}
-	mustGWJSON := func(t *testing.T, step, dir string, out any, args ...string) {
-		t.Helper()
-		res := mustGW(t, step, dir, nil, args...)
-		if err := json.Unmarshal([]byte(res.out), out); err != nil {
-			t.Fatalf("step %s: decode gw %v: %v\n%s", step, args, err, res.out)
-		}
-	}
-	mustGit := func(t *testing.T, step, dir string, args ...string) commandResult {
-		t.Helper()
-		res := runCommand(t, dir, baseEnv, gitBin, args...)
-		if res.code != 0 {
-			t.Fatalf("step %s: git %v failed (exit %d)\nstdout:\n%s\nstderr:\n%s", step, args, res.code, res.out, res.err)
-		}
-		return res
-	}
-	repoSlug := envCfg.repoSlug
-
-	// Step 1: Enroll agent named "canary" and assert exact literal expected name,
-	// prefix, and heartbeat destination before any write.
-	mustGW(t, "enroll", wsDir, []string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", realGitHubCanarySlug)
-	capsRes := mustGW(t, "capabilities", wsDir, nil, "caps", "--json")
-	var caps gwclient.CapabilitiesResponse
-	if err := json.Unmarshal([]byte(capsRes.out), &caps); err != nil {
-		t.Fatalf("step capabilities: decode gw caps --json: %v\n%s", err, capsRes.out)
-	}
-	if caps.Name != expectedCanaryAgentName {
-		t.Fatalf("step capabilities: enrolled name = %q, want %q", caps.Name, expectedCanaryAgentName)
-	}
-	if caps.BranchPrefix != expectedCanaryBranchPrefix {
-		t.Fatalf("step capabilities: branch_prefix = %q, want %q", caps.BranchPrefix, expectedCanaryBranchPrefix)
-	}
-	if caps.SigningPublicKey == "" || caps.CommitIdentity == nil {
-		t.Fatalf("step capabilities: gateway did not advertise signing key and commit identity")
-	}
-	heartbeatBranch := caps.BranchPrefix + "heartbeat"
-	if heartbeatBranch != expectedCanaryHeartbeatBranch {
-		t.Fatalf("step capabilities: heartbeat branch = %q, want %q", heartbeatBranch, expectedCanaryHeartbeatBranch)
-	}
-	t.Logf("enrolled agent=%s branch=%s", caps.Name, heartbeatBranch)
-
-	// Step 2: Add grants for everything the test uses. The canary rule makes
-	// them standing access, so gw add approves at once.
-	mustGW(t, "add-grants", wsDir, nil, "add",
-		"github:contents:read="+repoSlug,
-		"github:contents:write="+repoSlug+"@"+heartbeatBranch,
-		"github:contents:write="+repoSlug+"@"+realGitHubProbeBranch,
-		"github:contents:write="+repoSlug+"@"+canaryWriteBranchPrefix+"* delete",
-		"github:contents:write="+repoSlug+"@tag:"+canaryTagPrefix+"* delete",
-		"github:pull-requests:write="+repoSlug,
-		"github:issues:write="+repoSlug,
-		"github:actions:write="+repoSlug,
-		"sign:commit",
-	)
-
-	// Step 3: Confirm via gw gh (through the gateway) that the target repo is
-	// private BEFORE making any write, and read it in both output forms.
-	var repoMeta struct {
-		NameWithOwner    string `json:"nameWithOwner"`
-		IsPrivate        bool   `json:"isPrivate"`
-		Visibility       string `json:"visibility"`
-		URL              string `json:"url"`
-		DefaultBranchRef struct {
-			Name string `json:"name"`
-		} `json:"defaultBranchRef"`
-	}
-	mustGWJSON(t, "repo-view", wsDir, &repoMeta, "gh", "repo", "view", repoSlug, "--json", "nameWithOwner,isPrivate,visibility,url,defaultBranchRef")
-	if !strings.EqualFold(repoMeta.NameWithOwner, repoSlug) || !repoMeta.IsPrivate || repoMeta.Visibility != "PRIVATE" {
-		t.Fatalf("step repo-view: unexpected repo metadata %+v (want private %q)", repoMeta, repoSlug)
-	}
-	if repoMeta.DefaultBranchRef.Name != defaultBranch || !strings.EqualFold(repoMeta.URL, "https://github.com/"+repoSlug) {
-		t.Fatalf("step repo-view: defaultBranchRef %q url %q, want %q https://github.com/%s", repoMeta.DefaultBranchRef.Name, repoMeta.URL, defaultBranch, repoSlug)
-	}
-	// The repository spelled in lowercase, as gw git and the gateway's
-	// grant targets name it, is the same repository on GitHub.
-	var lowerMeta struct {
-		NameWithOwner string `json:"nameWithOwner"`
-	}
-	mustGWJSON(t, "repo-view-lowercase", wsDir, &lowerMeta, "gh", "repo", "view", strings.ToLower(repoSlug), "--json", "nameWithOwner")
-	if !strings.EqualFold(lowerMeta.NameWithOwner, repoSlug) {
-		t.Fatalf("step repo-view-lowercase: nameWithOwner %q, want %q", lowerMeta.NameWithOwner, repoSlug)
-	}
-	repoText := mustGW(t, "repo-view", wsDir, nil, "gh", "repo", "view", repoSlug)
-	if !strings.HasPrefix(repoText.out, "name:\t"+repoSlug+"\ndescription:\t") {
-		t.Fatalf("step repo-view: gw gh repo view %s text output:\n%s", repoSlug, repoText.out)
-	}
-
-	// Step 4: List and view the canary issue through the gateway, which sends
-	// GitHub the gateway's list and issue view queries (relations included)
-	// for real.
-	issueNumber, err := ensureCanaryIssue(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken, repoSlug)
+	manifest, err := newCanaryCleanupManifest(manifestPath, runID, githubpolicy.DefaultGitHubAPIBaseURL)
 	if err != nil {
-		t.Fatalf("step issue: find or create the canary issue: %v", err)
-	}
-	issueNum := strconv.Itoa(issueNumber)
-	var issueList []ghListedItem
-	mustGWJSON(t, "issue-list", wsDir, &issueList, "gh", "issue", "list", "-R", repoSlug, "--state", "open", "--limit", "100", "--json", "number,title,state,url")
-	listedIssue, ok := findListedItem(issueList, issueNumber)
-	if !ok || listedIssue.Title != canaryIssueTitle || listedIssue.State != "OPEN" || !strings.HasSuffix(listedIssue.URL, "/issues/"+issueNum) {
-		t.Fatalf("step issue-list: --json lacks #%d %q: %+v", issueNumber, canaryIssueTitle, issueList)
-	}
-	issueListText := mustGW(t, "issue-list", wsDir, nil, "gh", "issue", "list", "-R", repoSlug, "--state", "open", "--limit", "100")
-	if row, ok := tsvRow(issueListText.out, 0, issueNum); !ok || len(row) < 3 || row[1] != listedIssue.State || row[2] != canaryIssueTitle {
-		t.Fatalf("step issue-list: text output lacks row %s\t%s\t%s:\n%s", issueNum, listedIssue.State, canaryIssueTitle, issueListText.out)
-	}
-	issueView := mustGW(t, "issue-view", wsDir, nil, "gh", "issue", "view", issueNum, "-R", repoSlug)
-	for _, want := range []string{"title:\t" + canaryIssueTitle + "\n", "state:\t" + listedIssue.State + "\n", "number:\t" + issueNum + "\n", "parent:\t", "sub-issues:\t", "blocked-by:\t", "blocking:\t", "--\n" + canaryIssueBody + "\n"} {
-		if !strings.Contains(issueView.out, want) {
-			t.Fatalf("step issue-view: gw gh issue view %d lacks %q:\n%s", issueNumber, want, issueView.out)
-		}
-	}
-	var issueMeta ghListedItem
-	mustGWJSON(t, "issue-view", wsDir, &issueMeta, "gh", "issue", "view", issueNum, "-R", repoSlug, "--json", "number,title,state,url,body")
-	if issueMeta != (ghListedItem{Number: issueNumber, Title: canaryIssueTitle, State: listedIssue.State, URL: listedIssue.URL, Body: canaryIssueBody}) {
-		t.Fatalf("step issue-view: --json = %+v, want #%d %q %s", issueMeta, issueNumber, canaryIssueTitle, listedIssue.URL)
+		t.Fatalf("step setup: cleanup manifest: %v", err)
 	}
 
-	// Step 5: Clone the canary repository through the gateway.
-	cloneDir := filepath.Join(wsDir, "canary-repo")
-	cloneURL := "https://github.com/" + repoSlug + ".git"
-	mustGW(t, "clone", wsDir, nil, "git", "clone", cloneURL, cloneDir)
-
-	// Step 6: Verify the remote default branch exists before any write (an empty
-	// repository must fail here rather than creating an orphan branch), then
-	// fetch heartbeatBranch if present so every run is a fast-forward or create
-	// it from the fetched default branch tip.
-	lsDefault := mustGW(t, "verify-default-branch", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+defaultBranch)
-	if strings.TrimSpace(lsDefault.out) == "" {
-		t.Fatalf("step verify-default-branch: remote default branch refs/heads/%s does not exist (refusing to write to an empty repository)", defaultBranch)
-	}
-	mustGW(t, "verify-default-branch", cloneDir, nil, "git", "fetch", "origin", "refs/heads/"+defaultBranch+":refs/remotes/origin/"+defaultBranch)
-
-	lsBefore := mustGW(t, "fetch-heartbeat", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+heartbeatBranch)
-	if strings.TrimSpace(lsBefore.out) != "" {
-		mustGW(t, "fetch-heartbeat", cloneDir, nil, "git", "fetch", "origin", "refs/heads/"+heartbeatBranch+":refs/remotes/origin/"+heartbeatBranch)
-		mustGit(t, "checkout-heartbeat", cloneDir, "checkout", "-B", heartbeatBranch, "refs/remotes/origin/"+heartbeatBranch)
-	} else {
-		mustGit(t, "checkout-heartbeat", cloneDir, "checkout", "-B", heartbeatBranch, "refs/remotes/origin/"+defaultBranch)
-	}
-
-	// Step 7: Opt the cloned repo into gateway commit signing, create a
-	// gateway-signed heartbeat commit, and verify its SSH signature locally.
-	// Writing README.md also lets step 9 verify the pushed branch content via `gw gh repo view --branch`.
-	mustGit(t, "configure-signing", cloneDir, "config", "gpg.format", "ssh")
-	mustGit(t, "configure-signing", cloneDir, "config", "user.signingKey", gwclient.GitSigningKeySentinel)
-	mustGit(t, "configure-signing", cloneDir, "config", "commit.gpgSign", "true")
-	mustGit(t, "configure-signing", cloneDir, "config", "user.name", commitName)
-	mustGit(t, "configure-signing", cloneDir, "config", "user.email", commitEmail)
-	nonce := randomHexToken(t, 8)
-	marker := fmt.Sprintf("gw-canary-heartbeat %s %s", time.Now().UTC().Format(time.RFC3339), nonce)
-	readmeBody := "# gw-canary\n\n" + marker + "\n"
-	if err := os.WriteFile(filepath.Join(cloneDir, "README.md"), []byte(readmeBody), 0o600); err != nil {
-		t.Fatalf("step commit: write README.md: %v", err)
-	}
-	mustGit(t, "commit", cloneDir, "add", "README.md")
-	mustGW(t, "commit", cloneDir, nil, "git", "commit", "-m", "canary heartbeat "+nonce)
-	pushedOID := strings.TrimSpace(mustGit(t, "commit", cloneDir, "rev-parse", "HEAD").out)
-	if len(pushedOID) < 40 {
-		t.Fatalf("step commit: unexpected HEAD SHA %q", pushedOID)
-	}
-
-	allowedSigners := filepath.Join(root, "allowed_signers")
-	enrolled.WritePrivateFile(t, allowedSigners, []byte(caps.CommitIdentity.Email+" "+caps.SigningPublicKey+"\n"))
-	mustGit(t, "verify-signature-local", cloneDir, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
-	mustGW(t, "verify-signature-local", cloneDir, nil, "git", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
-
-	// Step 8: Push fast-forward to heartbeatBranch through the gateway.
-	mustGW(t, "push", cloneDir, nil, "git", "push", "origin", "HEAD:refs/heads/"+heartbeatBranch)
-
-	// Step 9: Verify remote ref, branch content via gw gh, and GitHub's own
-	// commit signature verification (commit.verification.verified == true).
-	lsAfter := mustGW(t, "verify-remote-ref", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+heartbeatBranch)
-	fields := strings.Fields(lsAfter.out)
-	if len(fields) < 2 || fields[0] != pushedOID || fields[1] != "refs/heads/"+heartbeatBranch {
-		t.Fatalf("step verify-remote-ref: ls-remote = %q, want %s refs/heads/%s", strings.TrimSpace(lsAfter.out), pushedOID, heartbeatBranch)
-	}
-
-	var lastBranchView commandResult
-	verifiedBranchContent := false
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(1 * time.Second) {
-		lastBranchView = runGW(t, wsDir, nil, "gh", "repo", "view", repoSlug, "--branch", heartbeatBranch)
-		if lastBranchView.code == 0 && strings.Contains(lastBranchView.out, marker) {
-			verifiedBranchContent = true
-			break
-		}
-	}
-	if !verifiedBranchContent {
-		t.Fatalf("step verify-gh-branch: gw gh repo view %s --branch %s did not return pushed heartbeat marker %q (last exit %d)\nstdout:\n%s\nstderr:\n%s",
-			repoSlug, heartbeatBranch, marker, lastBranchView.code, lastBranchView.out, lastBranchView.err)
-	}
-
-	if err := verifyGitHubCommitSignature(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken, repoSlug, pushedOID, 15*time.Second, 1*time.Second); err != nil {
-		t.Fatalf("step verify-signature-github: %v", err)
-	}
-
-	// Step 10: Find or create the long-lived probe branch (a probe file and a
-	// push-triggered workflow on top of the default branch) and the open probe
-	// pull request from it. Later runs reuse both; a probe tip older than
-	// probeMaxAge, whose run did not succeed or has probeMaxAttempt
-	// attempts, or that has no run listed past probeRunListGrace, gets an
-	// empty commit so a passing run and its logs are there to read and
-	// GitHub still re-runs it (step run-rerun).
-	probeTip := ""
-	lsProbe := mustGW(t, "probe-branch", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+realGitHubProbeBranch)
-	if strings.TrimSpace(lsProbe.out) == "" {
-		mustGit(t, "probe-branch", cloneDir, "checkout", "-B", realGitHubProbeBranch, "refs/remotes/origin/"+defaultBranch)
-		if err := os.MkdirAll(filepath.Join(cloneDir, filepath.Dir(realGitHubProbeWorkflowPath)), 0o700); err != nil {
-			t.Fatalf("step probe-branch: %v", err)
-		}
-		for path, body := range map[string]string{realGitHubProbeFile: realGitHubProbeFileBody, realGitHubProbeWorkflowPath: realGitHubProbeWorkflow} {
-			if err := os.WriteFile(filepath.Join(cloneDir, path), []byte(body), 0o600); err != nil {
-				t.Fatalf("step probe-branch: write %s: %v", path, err)
-			}
-		}
-		mustGit(t, "probe-branch", cloneDir, "add", realGitHubProbeFile, realGitHubProbeWorkflowPath)
-		mustGW(t, "probe-branch", cloneDir, nil, "git", "commit", "-m", "gw-canary probe")
-		mustGW(t, "probe-branch", cloneDir, nil, "git", "push", "origin", "HEAD:refs/heads/"+realGitHubProbeBranch)
-	} else {
-		mustGW(t, "probe-branch", cloneDir, nil, "git", "fetch", "origin", "refs/heads/"+realGitHubProbeBranch+":refs/remotes/origin/"+realGitHubProbeBranch)
-		committed, err := strconv.ParseInt(strings.TrimSpace(mustGit(t, "probe-branch", cloneDir, "log", "-1", "--format=%ct", "refs/remotes/origin/"+realGitHubProbeBranch).out), 10, 64)
-		if err != nil {
-			t.Fatalf("step probe-branch: probe tip commit time: %v", err)
-		}
-		refresh := probeNeedsRefresh(time.Unix(committed, 0), time.Now())
-		if !refresh {
-			tip := strings.TrimSpace(mustGit(t, "probe-branch", cloneDir, "rev-parse", "refs/remotes/origin/"+realGitHubProbeBranch).out)
-			run, found, err := findProbeRun(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken, repoSlug, realGitHubProbeBranch, tip)
-			if err != nil {
-				t.Fatalf("step probe-branch: probe run of %s: %v", tip, err)
-			}
-			refresh = probeRunNeedsRefresh(run, found, time.Unix(committed, 0), time.Now())
-		}
-		if refresh {
-			mustGit(t, "probe-branch", cloneDir, "checkout", "-B", realGitHubProbeBranch, "refs/remotes/origin/"+realGitHubProbeBranch)
-			mustGW(t, "probe-branch", cloneDir, nil, "git", "commit", "--allow-empty", "-m", "gw-canary probe refresh")
-			mustGW(t, "probe-branch", cloneDir, nil, "git", "push", "origin", "HEAD:refs/heads/"+realGitHubProbeBranch)
-		}
-	}
-	lsProbe = mustGW(t, "probe-branch", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+realGitHubProbeBranch)
-	if probeFields := strings.Fields(lsProbe.out); len(probeFields) == 2 && probeFields[1] == "refs/heads/"+realGitHubProbeBranch {
-		probeTip = probeFields[0]
-	} else {
-		t.Fatalf("step probe-branch: ls-remote = %q", lsProbe.out)
-	}
-
-	listProbePRs := func(t *testing.T) []ghListedItem {
-		t.Helper()
-		var prs []ghListedItem
-		mustGWJSON(t, "pr-list", wsDir, &prs, "gh", "pr", "list", "-R", repoSlug, "--head", realGitHubProbeBranch, "--state", "open", "--json", "number,title,state,url,headRefName,baseRefName")
-		return prs
-	}
-	probePRs := listProbePRs(t)
-	if len(probePRs) == 0 {
-		created := mustGW(t, "pr-create", wsDir, nil, "gh", "pr", "create", "-R", repoSlug,
-			"--head", realGitHubProbeBranch, "--base", defaultBranch, "--title", realGitHubProbePRTitle, "--body", realGitHubProbePRBody)
-		createdNumber, err := parsePRURLNumber(created.out, repoSlug)
-		if err != nil {
-			t.Fatalf("step pr-create: %v\n%s", err, created.out)
-		}
-		for deadline := time.Now().Add(30 * time.Second); len(probePRs) == 0 && time.Now().Before(deadline); time.Sleep(2 * time.Second) {
-			probePRs = listProbePRs(t)
-		}
-		if len(probePRs) != 1 || probePRs[0].Number != createdNumber {
-			t.Fatalf("step pr-create: pr list --head %s = %+v, want the created #%d", realGitHubProbeBranch, probePRs, createdNumber)
-		}
-	}
-	if len(probePRs) != 1 {
-		t.Fatalf("step pr-list: %d open probe pull requests from %s, want 1: %+v", len(probePRs), realGitHubProbeBranch, probePRs)
-	}
-	probePR := probePRs[0]
-	prNum := strconv.Itoa(probePR.Number)
-	if probePR.Title != realGitHubProbePRTitle || probePR.State != "OPEN" || probePR.HeadRefName != realGitHubProbeBranch ||
-		probePR.BaseRefName != defaultBranch || !strings.HasSuffix(probePR.URL, "/pull/"+prNum) {
-		t.Fatalf("step pr-list: probe pull request %+v, want %q OPEN %s -> %s", probePR, realGitHubProbePRTitle, realGitHubProbeBranch, defaultBranch)
-	}
-
-	// Step 11: Read the probe pull request through every gateway-routed form.
-	// GitHub serves check runs and their annotations only to tokens with
-	// Checks read access, which a fine-grained token cannot have. Plain
-	// `pr view` (like gh 2.107.0) selects statusCheckRollup, so without
-	// Checks read it refuses with checks_forbidden instead of printing text.
-	checksReadable, err := tokenReadsChecks(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken, repoSlug, probeTip)
-	if err != nil {
-		t.Fatalf("step pr-view: %v", err)
-	}
-	prListText := mustGW(t, "pr-list", wsDir, nil, "gh", "pr", "list", "-R", repoSlug, "--head", realGitHubProbeBranch)
-	if row, ok := tsvRow(prListText.out, 0, prNum); !ok || len(row) < 4 || row[1] != realGitHubProbePRTitle || row[2] != realGitHubProbeBranch || row[3] != "OPEN" {
-		t.Fatalf("step pr-list: text output lacks row %s\t%s\t%s\tOPEN:\n%s", prNum, realGitHubProbePRTitle, realGitHubProbeBranch, prListText.out)
-	}
-	if checksReadable {
-		prView := mustGW(t, "pr-view", wsDir, nil, "gh", "pr", "view", prNum, "-R", repoSlug)
-		for _, want := range []string{"title:\t" + realGitHubProbePRTitle + "\n", "state:\tOPEN\n", "number:\t" + prNum + "\n", "url:\t" + probePR.URL + "\n", "--\n" + realGitHubProbePRBody + "\n"} {
-			if !strings.Contains(prView.out, want) {
-				t.Fatalf("step pr-view: gw gh pr view %s lacks %q:\n%s", prNum, want, prView.out)
-			}
-		}
-	} else {
-		for _, args := range [][]string{
-			{"gh", "pr", "view", prNum, "-R", repoSlug},
-			{"gh", "pr", "view", prNum, "-R", repoSlug, "-c"},
-		} {
-			res := runGW(t, wsDir, nil, args...)
-			if res.code != 1 || res.out != "" || res.err != ghChecksRefusal {
-				t.Fatalf("step pr-view: gw %v with a token that cannot read checks: exit %d, want 1 and %q\nstdout:\n%s\nstderr:\n%s", args, res.code, ghChecksRefusal, res.out, res.err)
-			}
-		}
-	}
-	var prMeta struct {
-		ghListedItem
-		HeadRefOid   string `json:"headRefOid"`
-		IsDraft      bool   `json:"isDraft"`
-		ChangedFiles int    `json:"changedFiles"`
-	}
-	// GitHub updates a pull request's head shortly after a push.
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(2 * time.Second) {
-		mustGWJSON(t, "pr-view", wsDir, &prMeta, "gh", "pr", "view", prNum, "-R", repoSlug, "--json", "number,title,state,url,headRefName,baseRefName,headRefOid,isDraft,changedFiles")
-		if prMeta.HeadRefOid == probeTip || time.Now().After(deadline) {
-			break
-		}
-	}
-	if prMeta.ghListedItem != probePR || prMeta.HeadRefOid != probeTip || prMeta.IsDraft || prMeta.ChangedFiles != 2 {
-		t.Fatalf("step pr-view: --json = %+v, want %+v at %s, not draft, 2 changed files", prMeta, probePR, probeTip)
-	}
-	prDiff := mustGW(t, "pr-diff", wsDir, nil, "gh", "pr", "diff", prNum, "-R", repoSlug)
-	for _, want := range []string{
-		"diff --git a/" + realGitHubProbeFile + " b/" + realGitHubProbeFile + "\n",
-		"diff --git a/" + realGitHubProbeWorkflowPath + " b/" + realGitHubProbeWorkflowPath + "\n",
-		"\n+" + strings.TrimSuffix(realGitHubProbeFileBody, "\n") + "\n",
-	} {
-		if !strings.Contains(prDiff.out, want) {
-			t.Fatalf("step pr-diff: gw gh pr diff %s lacks %q:\n%s", prNum, want, prDiff.out)
-		}
-	}
-	prDiffNames := mustGW(t, "pr-diff", wsDir, nil, "gh", "pr", "diff", prNum, "-R", repoSlug, "--name-only")
-	if got, want := strings.Fields(prDiffNames.out), []string{realGitHubProbeWorkflowPath, realGitHubProbeFile}; !slices.Equal(got, want) {
-		t.Fatalf("step pr-diff: --name-only = %q, want %q", got, want)
-	}
-
-	// Step 12: Read the probe branch's workflow run, its log and the pull
-	// request's checks. GitHub's API, read directly, says which run to
-	// expect and whether the gateway's token may read checks.
-	t.Run("actions", func(t *testing.T) {
-		run, err := waitForProbeRun(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken, repoSlug, realGitHubProbeBranch, probeTip, 4*time.Minute, 5*time.Second)
-		if errors.Is(err, errProbeRunMissing) {
-			t.Fatalf("step run: GitHub started no %q run for %s at %s: enable Actions on %s (%v)",
-				realGitHubProbeWorkflowName, realGitHubProbeBranch, probeTip, repoSlug, err)
-		}
-		if err != nil {
-			t.Fatalf("step run: %v", err)
-		}
-		if run.Conclusion != "success" {
-			t.Fatalf("step run: probe run %d concluded %q, want success (%s)", run.ID, run.Conclusion, run.HTMLURL)
-		}
-		runID := strconv.FormatInt(run.ID, 10)
-
-		var runs []ghListedRun
-		mustGWJSON(t, "run-list", wsDir, &runs, "gh", "run", "list", "-R", repoSlug, "--branch", realGitHubProbeBranch, "--commit", probeTip, "--limit", "20",
-			"--json", "databaseId,headBranch,headSha,workflowName,event,status,conclusion,url")
-		listed := slices.IndexFunc(runs, func(r ghListedRun) bool { return r.DatabaseID == run.ID })
-		if listed < 0 {
-			t.Fatalf("step run-list: --json lacks run %d: %+v", run.ID, runs)
-		}
-		if r := runs[listed]; r.HeadBranch != realGitHubProbeBranch || r.HeadSha != probeTip || r.WorkflowName != realGitHubProbeWorkflowName ||
-			r.Event != "push" || r.Status != "completed" || r.Conclusion != "success" || r.URL != run.HTMLURL {
-			t.Fatalf("step run-list: run %+v, want %+v", r, run)
-		}
-		runListText := mustGW(t, "run-list", wsDir, nil, "gh", "run", "list", "-R", repoSlug, "--branch", realGitHubProbeBranch, "--commit", probeTip, "--limit", "20")
-		if row, ok := tsvRow(runListText.out, 6, runID); !ok || row[0] != "completed" || row[1] != "success" ||
-			row[3] != realGitHubProbeWorkflowName || row[4] != realGitHubProbeBranch || row[5] != "push" {
-			t.Fatalf("step run-list: text output lacks completed successful push run %s on %s:\n%s", runID, realGitHubProbeBranch, runListText.out)
-		}
-
-		var runMeta struct {
-			DatabaseID   int64  `json:"databaseId"`
-			HeadSha      string `json:"headSha"`
-			WorkflowName string `json:"workflowName"`
-			Conclusion   string `json:"conclusion"`
-			Jobs         []struct {
-				DatabaseID int64  `json:"databaseId"`
-				Name       string `json:"name"`
-				Conclusion string `json:"conclusion"`
-				Steps      []struct {
-					Name string `json:"name"`
-				} `json:"steps"`
-			} `json:"jobs"`
-		}
-		mustGWJSON(t, "run-view", wsDir, &runMeta, "gh", "run", "view", runID, "-R", repoSlug, "--json", "databaseId,headSha,workflowName,conclusion,jobs")
-		if runMeta.DatabaseID != run.ID || runMeta.HeadSha != probeTip || runMeta.WorkflowName != realGitHubProbeWorkflowName ||
-			runMeta.Conclusion != "success" || len(runMeta.Jobs) != 1 || runMeta.Jobs[0].Name != realGitHubProbeJobName || runMeta.Jobs[0].Conclusion != "success" {
-			t.Fatalf("step run-view: --json = %+v, want run %d with one successful %q job", runMeta, run.ID, realGitHubProbeJobName)
-		}
-		readable := checksReadable
-		runView := mustGW(t, "run-view", wsDir, nil, "gh", "run", "view", runID, "-R", repoSlug)
-		for _, want := range []string{
-			"\nJOBS\n",
-			fmt.Sprintf("For more information about the job, try: gh run view --job=%d\n", runMeta.Jobs[0].DatabaseID),
-			"View this run on GitHub: " + run.HTMLURL + "\n",
-		} {
-			if !strings.Contains(runView.out, want) {
-				t.Fatalf("step run-view: gw gh run view %s lacks %q:\n%s", runID, want, runView.out)
-			}
-		}
-		// Like gh 2.107.0, a refused annotations read is a note under
-		// ANNOTATIONS, not an error.
-		if hasNote := strings.Contains(runView.out, "\nANNOTATIONS\n"+ghAnnotationsForbiddenNote+"\n"); hasNote == readable {
-			t.Fatalf("step run-view: token reads checks: %v, but gw gh run view %s notes refused annotations: %v:\n%s", readable, runID, hasNote, runView.out)
-		}
-		// The probe run is often older than the hour GitHub keeps per-step
-		// log files for; gw must print what gh prints either way. The
-		// archive is inspected before and after, in case the run ages past
-		// that hour in between.
-		stepLogsBefore, err := probeRunHasStepLogs(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken, repoSlug, run.ID)
-		if err != nil {
-			t.Fatalf("step run-log: %v", err)
-		}
-		runLog := mustGW(t, "run-log", wsDir, nil, "gh", "run", "view", runID, "-R", repoSlug, "--log")
-		stepLogsAfter, err := probeRunHasStepLogs(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken, repoSlug, run.ID)
-		if err != nil {
-			t.Fatalf("step run-log: %v", err)
-		}
-		var stepNames []string
-		for _, step := range runMeta.Jobs[0].Steps {
-			stepNames = append(stepNames, step.Name)
-		}
-		if err := checkProbeRunLog(runLog.out, stepLogsBefore, stepNames); err != nil && (stepLogsBefore == stepLogsAfter || checkProbeRunLog(runLog.out, stepLogsAfter, stepNames) != nil) {
-			t.Fatalf("step run-log: gw gh run view %s --log (archive has per-step files: %v, then %v): %v:\n%s", runID, stepLogsBefore, stepLogsAfter, err, runLog.out)
-		}
-		// The run succeeded, so gh prints nothing for its failed steps.
-		if failedLog := mustGW(t, "run-log", wsDir, nil, "gh", "run", "view", runID, "-R", repoSlug, "--log-failed"); failedLog.out != "" {
-			t.Fatalf("step run-log: gw gh run view %s --log-failed printed logs of a successful run:\n%s", runID, failedLog.out)
-		}
-
-		// A token that cannot read checks makes gw refuse the reads that
-		// need them with checks_forbidden.
-		if readable {
-			prChecks := mustGW(t, "pr-checks", wsDir, nil, "gh", "pr", "checks", prNum, "-R", repoSlug)
-			if row, ok := tsvRow(prChecks.out, 0, realGitHubProbeJobName); !ok || len(row) < 2 || row[1] != "pass" {
-				t.Fatalf("step pr-checks: gw gh pr checks %s lacks a passing %q check:\n%s", prNum, realGitHubProbeJobName, prChecks.out)
-			}
-			return
-		}
-		for _, args := range [][]string{
-			{"gh", "pr", "checks", prNum, "-R", repoSlug},
-			{"gh", "pr", "view", prNum, "-R", repoSlug, "--json", "statusCheckRollup"},
-		} {
-			res := runGW(t, wsDir, nil, args...)
-			if res.code != 1 || res.out != "" || res.err != ghChecksRefusal {
-				t.Fatalf("step pr-checks: gw %v with a token that cannot read checks: exit %d, want 1 and %q\nstdout:\n%s\nstderr:\n%s", args, res.code, ghChecksRefusal, res.out, res.err)
-			}
-		}
-	})
-
-	// Step 13: gw does not route `gh api` through the gateway; it hands the
-	// command to native gh unchanged (here the stub, which records it).
-	apiRes := runGW(t, wsDir, nil, "gh", "api", "repos/"+repoSlug)
-	if apiRes.code != nativeGHStubExit || apiRes.out != "" || !containsExactLine(apiRes.err, "native gh stub: api repos/"+repoSlug) {
-		t.Fatalf("step gh-api: gw gh api did not hand off to native gh unchanged (exit %d)\nstdout:\n%s\nstderr:\n%s", apiRes.code, apiRes.out, apiRes.err)
-	}
-
-	// Step 13b: Writes through gw gh and gw git, checked with GitHub's REST
-	// API directly: a pull request from creation to merge (force push,
-	// edit, comment, reviews, ready, close, reopen, merge, branch delete),
-	// an issue (create, comment, close, reopen), a workflow rerun and
-	// watch, and pull, shallow, partial, tag and submodule git operations.
-	writes := realGitHubWrites{
-		repoSlug:        repoSlug,
-		defaultBranch:   defaultBranch,
-		heartbeatBranch: heartbeatBranch,
-		pushedOID:       pushedOID,
-		readmeBody:      readmeBody,
-		nonce:           nonce,
-		root:            root,
-		wsDir:           wsDir,
-		cloneDir:        cloneDir,
-		probeTip:        probeTip,
-		api:             ghAPIClient,
-		token:           envCfg.githubToken,
-		gw: func(t *testing.T, step, dir string, args ...string) commandResult {
-			t.Helper()
-			return mustGW(t, step, dir, nil, args...)
-		},
-		gwRun: func(t *testing.T, dir string, args ...string) commandResult {
-			t.Helper()
-			return runGW(t, dir, nil, args...)
-		},
-		git: mustGit,
-	}
-	writes.cleanLeftovers(t)
-	t.Run("pr-writes", writes.pullRequestWrites)
-	t.Run("issue-writes", writes.issueWrites)
-	t.Run("run-rerun", writes.rerunAndWatch)
-	t.Run("git-shapes", writes.gitShapes)
-
-	// Step 14: Attempt refused pushes and assert exact complete `[remote rejected]`
-	// status lines (` ! [remote rejected] <src> -> <dst> (<gateway diagnostic>)`),
-	// the diagnostic formatted by the gateway's own advice code.
-	// Build a disposable local commit directly on top of the current defaultBranch
-	// tip so the default-branch push is a strict fast-forward and can only be
-	// rejected by the gateway (never locally as non-fast-forward).
-	mustGW(t, "prepare-main-probe", cloneDir, nil, "git", "fetch", "origin", "refs/heads/"+defaultBranch+":refs/remotes/origin/"+defaultBranch)
-	mustGit(t, "prepare-main-probe", cloneDir, "checkout", "--detach", "refs/remotes/origin/"+defaultBranch)
-	mustGW(t, "prepare-main-probe", cloneDir, nil, "git", "commit", "--allow-empty", "-m", "canary refused main probe "+nonce)
-	mainProbeSrc := strings.TrimSpace(mustGit(t, "prepare-main-probe", cloneDir, "rev-parse", "HEAD").out)
-
-	tagName := "canary-refused-" + nonce
-	foreignBranch := "agent/other/heartbeat"
-	mustRefusal := func(r canaryRefusal, err error) canaryRefusal {
-		t.Helper()
-		if err != nil {
-			t.Fatalf("step refused-push: %v", err)
-		}
-		return r
-	}
-	refusedTargets := []struct {
-		name     string
-		refspec  string
-		srcName  string
-		destName string
-		refusal  canaryRefusal
+	// Run the full read (side-by-side against pinned gh 2.107.0) and write
+	// suites sequentially once per token to avoid ref/PR/workflow races and
+	// keep API rate usage bounded.
+	matrix := []struct {
+		kind        realGitHubTokenKind
+		token       string
+		runCollab   bool
+		runShapes   bool
+		runRefusals bool
 	}{
-		{
-			name:     "default-branch",
-			refspec:  mainProbeSrc + ":refs/heads/" + defaultBranch,
-			srcName:  mainProbeSrc,
-			destName: defaultBranch,
-			refusal:  mustRefusal(canaryRefusedBranchWrite(repoSlug, defaultBranch)),
-		},
-		{
-			name:     "tag",
-			refspec:  pushedOID + ":refs/tags/" + tagName,
-			srcName:  pushedOID,
-			destName: tagName,
-			refusal:  mustRefusal(canaryRefusedPair(githubpolicy.PermContentsWrite, repoSlug+"@tag:"+tagName)),
-		},
-		{
-			name:     "foreign-agent-branch",
-			refspec:  pushedOID + ":refs/heads/" + foreignBranch,
-			srcName:  pushedOID,
-			destName: foreignBranch,
-			refusal:  mustRefusal(canaryRefusedBranchWrite(repoSlug, foreignBranch)),
-		},
+		{kind: tokenKindFineGrained, token: envCfg.githubToken, runCollab: false, runShapes: true, runRefusals: true},
+		{kind: tokenKindClassicBroad, token: envCfg.githubPAT, runCollab: true, runShapes: false, runRefusals: false},
+		{kind: tokenKindClassicNoProject, token: envCfg.githubPATNoProject, runCollab: true, runShapes: false, runRefusals: false},
 	}
-	for _, tc := range refusedTargets {
-		res := runGW(t, cloneDir, nil, "git", "push", "origin", tc.refspec)
-		combined := res.out + "\n" + res.err
-		if res.code == 0 {
-			t.Fatalf("step refused-push(%s): push to %s unexpectedly succeeded:\n%s", tc.name, tc.refspec, combined)
-		}
-		if want := tc.refusal.message(); !matchRemoteRejectedLine(combined, tc.srcName, tc.destName, want) {
-			t.Fatalf("step refused-push(%s): missing exact [remote rejected] line %q -> %q (%s):\n%s",
-				tc.name, tc.srcName, tc.destName, want, combined)
-		}
-	}
-
-	// Step 15: Release all grants. The canary rule is standing access, so
-	// reads keep working without grants; a repository the rule does not name
-	// is refused with the gateway's exact diagnostic.
-	mustGW(t, "release-grants", wsDir, nil, "rm", "--all")
-	afterReleaseCaps := mustGW(t, "verify-release", wsDir, nil, "caps", "--json")
-	var releasedCaps gwclient.CapabilitiesResponse
-	if err := json.Unmarshal([]byte(afterReleaseCaps.out), &releasedCaps); err != nil {
-		t.Fatalf("step verify-release: decode caps: %v\n%s", err, afterReleaseCaps.out)
-	}
-	if len(releasedCaps.LiveGrants) != 0 {
-		t.Fatalf("step verify-release: expected 0 live grants after rm --all, got %d", len(releasedCaps.LiveGrants))
-	}
-	standingRead := mustGW(t, "verify-release", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+heartbeatBranch)
-	if got := strings.Fields(standingRead.out); len(got) != 2 || got[0] != pushedOID {
-		t.Fatalf("step verify-release: standing read ls-remote = %q, want %s", standingRead.out, pushedOID)
-	}
-	unconfigured := canaryUnconfiguredRepo(repoSlug)
-	wantReadDenied := mustRefusal(canaryRefusedPair(githubpolicy.PermContentsRead, unconfigured)).message()
-	refusedRead := runGW(t, cloneDir, nil, "git", "ls-remote", "https://github.com/"+unconfigured+".git")
-	if refusedRead.code == 0 {
-		t.Fatalf("step verify-release: git ls-remote of %s succeeded", unconfigured)
-	}
-	if !containsExactLine(refusedRead.err, wantReadDenied) {
-		t.Fatalf("step verify-release: expected exact gateway diagnostic %q\nstdout:\n%s\nstderr:\n%s",
-			wantReadDenied, refusedRead.out, refusedRead.err)
-	}
-
-	// Step 16: Shut down gateway and assert no secrets leaked into logs.
-	proc.stop()
-	if logLeaksSecret(proc.logs.String(), gatewaySecrets) {
-		t.Fatalf("step log-check: gateway log leaked a secret")
+	for _, tc := range matrix {
+		t.Run("token="+string(tc.kind), func(t *testing.T) {
+			runRealGitHubTokenPass(t, realGitHubTokenPass{
+				kind:          tc.kind,
+				token:         tc.token,
+				runID:         runID,
+				manifest:      manifest,
+				runCollab:     tc.runCollab,
+				runShapes:     tc.runShapes,
+				runRefusals:   tc.runRefusals,
+				envCfg:        envCfg,
+				defaultBranch: preflight.DefaultBranch,
+				commitName:    commitName,
+				commitEmail:   commitEmail,
+				gitBin:        gitBin,
+				gatewayBin:    gatewayBin,
+				gwBin:         gwBin,
+				ghAPIClient:   ghAPIClient,
+			})
+		})
 	}
 }
 
@@ -2253,8 +1798,13 @@ func TestEnsureCanaryIssue(t *testing.T) {
 		repo  = "gw-test-user/GW-Canary"
 	)
 	var (
-		mu      sync.Mutex
-		issues  = []map[string]any{{"number": 3, "title": canaryIssueTitle, "pull_request": map[string]any{}}, {"number": 2, "title": "other"}}
+		mu     sync.Mutex
+		issues = []map[string]any{
+			{"number": 3, "title": canaryIssueTitle, "body": canaryIssueBody, "user": map[string]any{"login": "gw-test-user"}, "pull_request": map[string]any{}},
+			{"number": 4, "title": canaryIssueTitle, "body": "unrelated body", "user": map[string]any{"login": "gw-test-user"}},
+			{"number": 5, "title": canaryIssueTitle, "body": canaryIssueBody, "user": map[string]any{"login": "other-user"}},
+			{"number": 2, "title": "other", "body": "other", "user": map[string]any{"login": "gw-test-user"}},
+		}
 		created int
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2266,10 +1816,16 @@ func TestEnsureCanaryIssue(t *testing.T) {
 		defer mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodPost {
-			var in struct{ Title string }
+			var in struct{ Title, Body string }
 			_ = json.NewDecoder(r.Body).Decode(&in)
 			created++
-			issue := map[string]any{"number": 9, "title": in.Title}
+			issue := map[string]any{
+				"number": 9,
+				"title":  in.Title,
+				"body":   in.Body,
+				"state":  "open",
+				"user":   map[string]any{"login": "gw-test-user"},
+			}
 			issues = append(issues, issue)
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(issue)
@@ -2279,8 +1835,8 @@ func TestEnsureCanaryIssue(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// A pull request with the title does not count; the issue is created
-	// once and found by later runs.
+	// Pull requests, wrong bodies, and wrong authors with the same title do
+	// not match; the canary issue is created once and found by later runs.
 	for range 2 {
 		n, err := ensureCanaryIssue(t.Context(), srv.Client(), srv.URL, token, repo)
 		if err != nil || n != 9 {
@@ -2291,26 +1847,35 @@ func TestEnsureCanaryIssue(t *testing.T) {
 		t.Fatalf("created %d canary issues, want 1", created)
 	}
 
-	// A closed canary issue is reopened, not recreated: the test lists
-	// open issues only.
-	var reopened []string
+	// Only a closed issue matching exact title, body, author, and non-PR type
+	// is reopened; closed lookalikes with wrong body or author are never
+	// reopened.
+	var reopened []int
 	closedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/issues":
-			_ = json.NewEncoder(w).Encode([]map[string]any{{"number": 5, "title": canaryIssueTitle, "state": "closed"}})
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"number": 4, "title": canaryIssueTitle, "body": "wrong body", "state": "closed", "user": map[string]any{"login": "gw-test-user"}},
+				{"number": 6, "title": canaryIssueTitle, "body": canaryIssueBody, "state": "closed", "user": map[string]any{"login": "intruder"}},
+				{"number": 5, "title": canaryIssueTitle, "body": canaryIssueBody, "state": "closed", "user": map[string]any{"login": "gw-test-user"}},
+			})
 		case r.Method == http.MethodPatch && r.URL.Path == "/repos/"+repo+"/issues/5":
 			var in struct{ State string }
 			_ = json.NewDecoder(r.Body).Decode(&in)
-			reopened = append(reopened, in.State)
+			if in.State != "open" {
+				http.Error(w, "unexpected state", http.StatusBadRequest)
+				return
+			}
+			reopened = append(reopened, 5)
 			_ = json.NewEncoder(w).Encode(map[string]any{"number": 5, "state": in.State})
 		default:
-			http.Error(w, "unexpected", http.StatusTeapot)
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusTeapot)
 		}
 	}))
 	defer closedSrv.Close()
-	if n, err := ensureCanaryIssue(t.Context(), closedSrv.Client(), closedSrv.URL, token, repo); err != nil || n != 5 || !slices.Equal(reopened, []string{"open"}) {
-		t.Fatalf("ensureCanaryIssue on a closed issue = %d, %v; reopened %v", n, err, reopened)
+	if n, err := ensureCanaryIssue(t.Context(), closedSrv.Client(), closedSrv.URL, token, repo); err != nil || n != 5 || !slices.Equal(reopened, []int{5}) {
+		t.Fatalf("ensureCanaryIssue on closed issues = %d, %v; reopened %v", n, err, reopened)
 	}
 }
 
@@ -2484,19 +2049,27 @@ func TestTokenReadsChecks(t *testing.T) {
 		sha   = "0123456789abcdef0123456789abcdef01234567"
 	)
 	for _, tc := range []struct {
+		name     string
 		status   int
+		headers  map[string]string
 		readable bool
 		wantErr  bool
 	}{
-		{status: http.StatusOK, readable: true},
-		{status: http.StatusForbidden, readable: false},
-		{status: http.StatusNotFound, wantErr: true},
-		{status: http.StatusInternalServerError, wantErr: true},
+		{name: "ok", status: http.StatusOK, readable: true},
+		{name: "forbidden-no-access", status: http.StatusForbidden, readable: false},
+		{name: "forbidden-primary-ratelimit", status: http.StatusForbidden, headers: map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1900000000"}, wantErr: true},
+		{name: "forbidden-secondary-ratelimit", status: http.StatusForbidden, headers: map[string]string{"Retry-After": "60"}, wantErr: true},
+		{name: "too-many-requests", status: http.StatusTooManyRequests, headers: map[string]string{"Retry-After": "30"}, wantErr: true},
+		{name: "not-found", status: http.StatusNotFound, wantErr: true},
+		{name: "server-error", status: http.StatusInternalServerError, wantErr: true},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "Bearer "+token || r.URL.Path != "/repos/"+repo+"/commits/"+sha+"/check-runs" {
 				http.Error(w, "unexpected request", http.StatusTeapot)
 				return
+			}
+			for k, v := range tc.headers {
+				w.Header().Set(k, v)
 			}
 			w.WriteHeader(tc.status)
 			_, _ = io.WriteString(w, `{"total_count":1,"message":"Resource not accessible by personal access token"}`)
@@ -2504,10 +2077,10 @@ func TestTokenReadsChecks(t *testing.T) {
 		readable, err := tokenReadsChecks(t.Context(), srv.Client(), srv.URL, token, repo, sha)
 		srv.Close()
 		if readable != tc.readable || (err != nil) != tc.wantErr {
-			t.Errorf("HTTP %d: readable=%v err=%v, want readable=%v error=%v", tc.status, readable, err, tc.readable, tc.wantErr)
+			t.Errorf("%s (HTTP %d): readable=%v err=%v, want readable=%v error=%v", tc.name, tc.status, readable, err, tc.readable, tc.wantErr)
 		}
 		if err != nil && strings.Contains(err.Error(), token) {
-			t.Errorf("HTTP %d: error echoes the token", tc.status)
+			t.Errorf("%s (HTTP %d): error echoes the token", tc.name, tc.status)
 		}
 	}
 }

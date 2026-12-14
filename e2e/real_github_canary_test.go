@@ -49,9 +49,10 @@ func TestEnsureCanaryIssueFindsOriginal(t *testing.T) {
 			var out []map[string]any
 			for i := (page - 1) * perPage; i < page*perPage && i < total; i++ {
 				n := numbers[i]
-				is := map[string]any{"number": n, "title": fmt.Sprintf("gw-canary write probe %d", n), "state": "closed"}
+				is := map[string]any{"number": n, "title": fmt.Sprintf("gw-canary write probe %d", n), "body": "other", "state": "closed", "user": map[string]any{"login": "gw-test-user"}}
 				if n == 1 {
 					is["title"] = canaryIssueTitle
+					is["body"] = canaryIssueBody
 				}
 				if n%2 == 0 {
 					is["pull_request"] = map[string]any{}
