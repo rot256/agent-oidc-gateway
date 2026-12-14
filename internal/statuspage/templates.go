@@ -290,9 +290,25 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{end}}
 {{if .Extension}}<span class="term">Extends existing grant{{if .RemainingRedemptions}} ({{.RemainingRedemptions}} remaining){{end}}</span>{{end}}
 {{- end -}}
+{{- define "capabilityGroup" -}}
+<li class="permission-row capability-group">
+  <div class="permission-main">
+    <div class="permission-heading">{{icon "generic"}}<strong><bdi>{{.Name}}</bdi></strong>{{if .Target}} <code class="target"><bdi>{{.Target}}</bdi></code>{{end}}{{if .Partial}} <span class="pill warning">Partial</span>{{end}}</div>
+    {{if .Description}}<span class="term capability-description"><bdi>{{.Description}}</bdi></span>{{end}}
+    {{if .Term}}<span class="term">{{.Term}}</span>{{end}}
+    {{range .Warnings}}<span class="term {{.Class}}">{{.Text}}</span>{{end}}
+    {{range .Ended}}<span class="term warning-text">Ended: <code><bdi>{{.}}</bdi></code></span>{{end}}
+    <details class="capability-details">
+      <summary>Show permissions</summary>
+      {{template "permissionList" .List}}
+    </details>
+  </div>
+</li>
+{{- end -}}
 {{- define "permissionList" -}}
 {{$list := .}}
 <ul class="{{.CardClass}}">
+  {{range .Capabilities}}{{template "capabilityGroup" .}}{{end}}
   {{range .Entries}}
   {{if .Repo}}
   {{$repo := .Repo}}
@@ -534,7 +550,7 @@ const sessionsPageHTML = `
       </span>
     </summary>
     <div class="agent-body">
-      {{if .Permissions.Entries}}
+      {{if or .Permissions.Entries .Permissions.Capabilities}}
       {{template "permissionList" .Permissions}}
       {{else}}
       <p class="agent-empty muted">No active grants.</p>

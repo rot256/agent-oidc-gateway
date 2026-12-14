@@ -17,6 +17,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
@@ -326,6 +327,9 @@ type revokeContext struct {
 }
 
 type permissionListView struct {
+	// Capabilities are the sets of pairs requested through a capability,
+	// listed before Entries.
+	Capabilities   []capabilityGroupView
 	Entries        []permissionEntry
 	SharedTerm     *grantTerm
 	SharedApprover *grantAction
@@ -545,7 +549,14 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 		data.AllVerified = data.AllVerified && !row.Unverified
 		inputs = append(inputs, permissionInput{PairView: pv, Row: row})
 	}
-	entries, sharedTerm, _, ok := buildPermissionEntries(inputs, collidingRepoNames(view.PairViews))
+	colliding := collidingRepoNames(view.PairViews)
+	refs := make([]config.CapabilityRef, len(view.PairViews))
+	for i, pv := range view.PairViews {
+		refs[i] = pv.Capability
+	}
+	groups, grouped, rest := splitCapabilityInputs(inputs, refs)
+	sharedTerm, _ := sharedTermAndApprover(inputs)
+	entries, ok := buildPermissionEntriesWith(rest, colliding, sharedTerm, nil)
 	if !ok {
 		return data, approvalTargetError
 	}
@@ -553,6 +564,27 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 		Entries:    entries,
 		SharedTerm: sharedTerm,
 		CardClass:  "card permissions",
+	}
+	for _, ref := range groups {
+		description := ""
+		for _, d := range view.Capabilities {
+			if d.Name == ref.Name {
+				description = d.Description
+			}
+		}
+		groupInputs := grouped[ref]
+		groupShared, _ := sharedTermAndApprover(groupInputs)
+		if sharedTerm != nil {
+			groupShared = sharedTerm
+		}
+		group, ok := buildCapabilityGroup(ref, description, groupInputs, colliding, permissionListView{SharedTerm: groupShared})
+		if !ok {
+			return data, approvalTargetError
+		}
+		if sharedTerm == nil && groupShared != nil {
+			group.Term = "Lifetime: " + groupShared.Lifetime.Label
+		}
+		data.Permissions.Capabilities = append(data.Permissions.Capabilities, group)
 	}
 	data.CanDecide = view.State == credservice.RequestPending
 	return data, ""
@@ -624,7 +656,9 @@ func collidingRepoNames(pvs []credservice.ApprovePairView) map[string]bool {
 	return colliding
 }
 
-func buildPermissionEntries(inputs []permissionInput, colliding map[string]bool) ([]permissionEntry, *grantTerm, *grantAction, bool) {
+// sharedTermAndApprover returns the term and the approver every input
+// shares, or nil for each that differs.
+func sharedTermAndApprover(inputs []permissionInput) (*grantTerm, *grantAction) {
 	var sharedTerm *grantTerm
 	if len(inputs) > 0 {
 		first := inputs[0].Row.Term
@@ -655,7 +689,12 @@ func buildPermissionEntries(inputs []permissionInput, colliding map[string]bool)
 			sharedApprover = &cp
 		}
 	}
+	return sharedTerm, sharedApprover
+}
 
+// buildPermissionEntriesWith builds the rows of inputs for a list whose
+// shared term and approver are sharedTerm and sharedApprover.
+func buildPermissionEntriesWith(inputs []permissionInput, colliding map[string]bool, sharedTerm *grantTerm, sharedApprover *grantAction) ([]permissionEntry, bool) {
 	repoEntries := make([]permissionEntry, 0, len(inputs))
 	repoBranches := make([][]repoSubtargetRow, 0, len(inputs))
 	otherEntries := make([]permissionEntry, 0, len(inputs))
@@ -725,7 +764,7 @@ func buildPermissionEntries(inputs []permissionInput, colliding map[string]bool)
 			}
 			repoBranches[idx] = appendRepoSubtarget(repoBranches[idx], target, badge, isWrite, row)
 		default:
-			return nil, nil, nil, false
+			return nil, false
 		}
 	}
 	for i, branches := range repoBranches {
@@ -738,7 +777,7 @@ func buildPermissionEntries(inputs []permissionInput, colliding map[string]bool)
 			}
 		}
 	}
-	return append(repoEntries, otherEntries...), sharedTerm, sharedApprover, true
+	return append(repoEntries, otherEntries...), true
 }
 
 func appendRepoSubtarget(list []repoSubtargetRow, target string, badge rightBadge, isWrite bool, row permissionRow) []repoSubtargetRow {
@@ -1043,18 +1082,25 @@ func agentRiskMarkers(inputs []permissionInput) []string {
 	return markers
 }
 
-func agentSummaryParts(identity credservice.SessionView, entries []permissionEntry) (string, string) {
+func agentSummaryParts(identity credservice.SessionView, entries []permissionEntry, capabilityGroups []capabilityGroupView) (string, string) {
 	var parts []string
 	if len(identity.Grants) > 0 {
 		parts = append(parts, countText(len(identity.Grants), "grant", "grants"))
-		repos := 0
+		repos := make(map[string]struct{})
 		for _, entry := range entries {
 			if entry.Repo != nil {
-				repos++
+				repos[entry.Repo.Name] = struct{}{}
 			}
 		}
-		if repos > 0 {
-			parts = append(parts, countText(repos, "repository", "repositories"))
+		for _, group := range capabilityGroups {
+			for _, entry := range group.List.Entries {
+				if entry.Repo != nil {
+					repos[entry.Repo.Name] = struct{}{}
+				}
+			}
+		}
+		if len(repos) > 0 {
+			parts = append(parts, countText(len(repos), "repository", "repositories"))
 		}
 	} else {
 		parts = append(parts, "No active grants")
@@ -1172,6 +1218,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 	colliding := collidingRepoNames(allPairs)
 	for agentIdx, identity := range snap.Sessions {
 		inputs := make([]permissionInput, 0, len(identity.Grants))
+		var refs []config.CapabilityRef
 		itemIdx := 0
 		for _, grant := range identity.Grants {
 			term := grantTerm{Lifetime: grantLifetime(grant.Lifetime, grant.AccessDuration, grant.Refreshable, grant.MaxLifetime)}
@@ -1206,6 +1253,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 				action.RevokeText = grantRevokeText(1)
 				row.Grant = &action
 				inputs = append(inputs, permissionInput{Row: row})
+				refs = append(refs, grant.Capability)
 				itemIdx++
 				continue
 			}
@@ -1238,22 +1286,44 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 				grantInputs[i].Row.Grant = &action
 			}
 			inputs = append(inputs, grantInputs...)
-		}
-		entries, sharedTerm, sharedApprover, ok := buildPermissionEntries(inputs, colliding)
-		if !ok {
-			entries = make([]permissionEntry, 0, len(inputs))
-			for _, in := range inputs {
-				r := in.Row
-				entries = append(entries, permissionEntry{Row: &r})
+			for range grantInputs {
+				refs = append(refs, grant.Capability)
 			}
 		}
-		summary, expirySummary := agentSummaryParts(identity, entries)
+		groups, grouped, rest := splitCapabilityInputs(inputs, refs)
+		sharedTerm, sharedApprover := sharedTermAndApprover(inputs)
+		entries, ok := buildPermissionEntriesWith(rest, colliding, sharedTerm, sharedApprover)
+		if !ok {
+			entries = plainEntries(rest)
+		}
+		var capabilityGroups []capabilityGroupView
+		for _, ref := range groups {
+			access := sessionCapability(identity, ref)
+			list := permissionListView{SharedTerm: sharedTerm, SharedApprover: sharedApprover, CSRFToken: page.CSRFToken}
+			group, ok := buildCapabilityGroup(ref, access.Description, grouped[ref], colliding, list)
+			if !ok {
+				group = capabilityGroupView{Name: ref.Name, Target: ref.Target, Description: access.Description, List: list}
+				group.List.Entries, group.List.CardClass = plainEntries(grouped[ref]), "capability-pairs"
+			}
+			group.Partial = access.Partial
+			for _, pair := range access.Pairs {
+				if !pair.Live {
+					group.Ended = append(group.Ended, strings.TrimSpace(pair.Permission+" "+pair.Target))
+				}
+			}
+			if access.ExpiresAt != nil {
+				group.Term = "Expires " + displayDate(*access.ExpiresAt)
+			}
+			capabilityGroups = append(capabilityGroups, group)
+		}
+		summary, expirySummary := agentSummaryParts(identity, entries, capabilityGroups)
 		agent := activeAgent{
 			SessionView:   identity,
 			Summary:       summary,
 			ExpirySummary: expirySummary,
 			RiskMarkers:   agentRiskMarkers(inputs),
 			Permissions: permissionListView{
+				Capabilities:   capabilityGroups,
 				Entries:        entries,
 				SharedTerm:     sharedTerm,
 				SharedApprover: sharedApprover,
