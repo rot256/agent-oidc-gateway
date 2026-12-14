@@ -63,14 +63,14 @@ type supervisedAWS struct {
 	base []string
 }
 
-// env returns the environment for gw aws to run aws in place (exec) or
-// supervised: with GW_AWS_SOURCE_IP set the agent chose the address and gw
+// env returns the environment for bx aws to run aws in place (exec) or
+// supervised: with BX_AWS_SOURCE_IP set the agent chose the address and gw
 // has nothing to recheck, so it runs aws in place.
 func (s *supervisedAWS) env(supervised bool, path string) []string {
 	env := slices.Clone(s.base)
 	env = append(env, "PATH="+path+":/usr/bin:/bin")
 	if !supervised {
-		env = append(env, "GW_AWS_SOURCE_IP=93.184.216.34")
+		env = append(env, "BX_AWS_SOURCE_IP=93.184.216.34")
 	}
 	return env
 }
@@ -121,7 +121,7 @@ func waitForPIDs(t *testing.T, file string) []int {
 	return nil
 }
 
-// groupOutcome is how a gw aws command ended after a signal to its process
+// groupOutcome is how a bx aws command ended after a signal to its process
 // group.
 type groupOutcome struct {
 	status   string
@@ -130,7 +130,7 @@ type groupOutcome struct {
 	survivor bool
 }
 
-// signalGroup runs gw aws kind as the leader of a new session and process
+// signalGroup runs bx aws kind as the leader of a new session and process
 // group, with stdout a pipe, waits for aws to start, sends sig to the group
 // and reports how gw ended, whether its stdout stayed open after it ended,
 // and whether any process aws started outlived it.
@@ -339,7 +339,7 @@ func processGone(pid int) bool {
 }
 
 // When standing AWS access bound the selection's credentials to an address
-// gw reported, gw aws and gw run aws run aws as a child so they can report
+// gw reported, bx aws and bx run aws run aws as a child so they can report
 // a new address after AWS refuses the old one. The child must behave as if
 // gw had exec'd it: the same program, exit status, terminating signal,
 // signal dispositions and reactions to signals sent to gw.
@@ -379,14 +379,14 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 	base = slices.DeleteFunc(base, func(kv string) bool { return strings.HasPrefix(kv, "PATH=") })
 	// A recheck's public IP lookup fails at once instead of leaving the
 	// machine; Bastion is reached directly.
-	base = append(base, "GW_AWS_TARGET=bound", "HTTPS_PROXY=http://127.0.0.1:1", "NO_PROXY=127.0.0.1,localhost")
+	base = append(base, "BX_AWS_TARGET=bound", "HTTPS_PROXY=http://127.0.0.1:1", "NO_PROXY=127.0.0.1,localhost")
 	s := &supervisedAWS{gw: gw, work: work, base: base}
 	run := func(env []string, args ...string) commandResult {
 		t.Helper()
 		return runCommand(t, work, env, gw, args...)
 	}
-	if got := run(append(s.env(false, short), "GW_CLIENT_TOKEN="+enrolled.Token), "init"); got.code != 0 {
-		t.Fatalf("gw init: %+v", got)
+	if got := run(append(s.env(false, short), "BX_CLIENT_TOKEN="+enrolled.Token), "init"); got.code != 0 {
+		t.Fatalf("bx init: %+v", got)
 	}
 	// Report an address through the credential helper, as the AWS CLI
 	// would run it; gw records it for the selection.
@@ -415,7 +415,7 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 	}
 
 	// Exit statuses, and exec's choice among PATH candidates when the first
-	// cannot run: gw run moves on to the next, gw aws runs only the first.
+	// cannot run: bx run moves on to the next, bx aws runs only the first.
 	for _, tc := range []struct {
 		path string
 		args []string
@@ -459,7 +459,7 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 	// Where core dumps are enabled, aws dying by a signal that dumps core
 	// dumps aws's core, as in place, but never gw's: gw's memory holds the
 	// client private key.
-	keys, err := filepath.Glob(filepath.Join(work, ".gw", "gens", "*", "key.pem"))
+	keys, err := filepath.Glob(filepath.Join(work, ".bx", "gens", "*", "key.pem"))
 	if err != nil || len(keys) == 0 {
 		t.Fatalf("client key: %v %v", keys, err)
 	}
@@ -474,7 +474,7 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 	}
 	const raiseCoreLimit = `ulimit -c "$(ulimit -H -c)" && exec "$0" "$@"`
 	cmd := exec.Command("/bin/sh", "-c", raiseCoreLimit, gw, "aws", "segv")
-	cmd.Dir, cmd.Env = coreDir, append(s.env(true, short), "GW_DIR="+filepath.Join(work, ".gw"))
+	cmd.Dir, cmd.Env = coreDir, append(s.env(true, short), "BX_DIR="+filepath.Join(work, ".bx"))
 	_ = cmd.Run()
 	if ws := waitStatus(cmd); !ws.Signaled() || ws.Signal() != syscall.SIGSEGV || ws.CoreDump() {
 		t.Fatalf("supervised aws segv: status %v (signaled %t, core dumped %t)", ws.Signal(), ws.Signaled(), ws.CoreDump())
@@ -494,7 +494,7 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 	// signal) dumps no core either.
 	pidFile := filepath.Join(root, "pid-crash")
 	cmd = exec.Command("/bin/sh", "-c", raiseCoreLimit, gw, "aws", "wait", pidFile)
-	cmd.Dir, cmd.Env = coreDir, append(s.env(true, short), "GW_DIR="+filepath.Join(work, ".gw"), "GOTRACEBACK=crash")
+	cmd.Dir, cmd.Env = coreDir, append(s.env(true, short), "BX_DIR="+filepath.Join(work, ".bx"), "GOTRACEBACK=crash")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

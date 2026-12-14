@@ -370,11 +370,11 @@ output "resources" {
 			}
 			if !slices.Equal(directGateway, wrappedGateway) || !slices.Equal(directCloud, wrappedCloud) ||
 				!slices.Equal(directStorage, wrappedStorage) || directExternal != wrappedExternal {
-				t.Fatal("native and gw run Terraform made different Bastion or upstream requests")
+				t.Fatal("native and bx run Terraform made different Bastion or upstream requests")
 			}
 		})
 	}
-	t.Run("expired bearer refreshes on gw run", func(t *testing.T) {
+	t.Run("expired bearer refreshes on bx run", func(t *testing.T) {
 		writeHCloudOracleFile(t, configPath, planConfig, 0o600)
 		f.serverOffset.Add(int64(11 * time.Minute))
 		args := []string{chdir, "plan", "-detailed-exitcode"}
@@ -385,7 +385,7 @@ output "resources" {
 		mintsBefore := f.mints.Load()
 		got := runCommand(t, work, wrapped, gw, append(slices.Clone(gwTerraform), args...)...)
 		if got.code != 2 || f.mints.Load() != mintsBefore+1 || len(f.data.take()) != 2 || len(f.cloud.take()) != 1 || len(f.storage.take()) != 1 {
-			t.Fatalf("gw run did not refresh expired bearer for Terraform: code=%d mints=%d stderr=%q", got.code, f.mints.Load()-mintsBefore, got.err)
+			t.Fatalf("bx run did not refresh expired bearer for Terraform: code=%d mints=%d stderr=%q", got.code, f.mints.Load()-mintsBefore, got.err)
 		}
 	})
 }
@@ -521,11 +521,11 @@ func TestHCloudOracle(t *testing.T) {
 	gateway, cloud, storage, mints := &f.data, &f.cloud, &f.storage, &f.mints
 	origin, pki := f.gateway.agentOrigin, f.gateway.pki
 	cloudEndpoint, storageEndpoint := origin+"/hcloud/fixture/v1", origin+"/hetzner/fixture/v1"
-	// The workspace is named explicitly: without GW_DIR, gw searched upward
+	// The workspace is named explicitly: without BX_DIR, gw searched upward
 	// from work and, with TMPDIR inside a workspace, enrolled this test's
 	// Bastion into that workspace's .gw.
-	controlEnv := append(slices.Clone(base), "GW_ORIGIN="+origin, "GW_SERVER_CERT="+pki.leafCertFn, "GW_CA_FILE="+pki.caFile,
-		"GW_DIR="+filepath.Join(work, ".gw"))
+	controlEnv := append(slices.Clone(base), "BX_ORIGIN="+origin, "BX_SERVER_CERT="+pki.leafCertFn, "BX_CA_FILE="+pki.caFile,
+		"BX_DIR="+filepath.Join(work, ".bx"))
 	ambientCA := newE2EPKI(t, t.TempDir())
 	poisoned := filepath.Join(root, "hostile.toml")
 	hostileConfig := `active_context = "poisoned"
@@ -562,15 +562,15 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	if mints.Load() != 0 || len(gateway.take()) != 0 {
 		t.Fatal("hcloud without enrollment contacted Bastion")
 	}
-	checkOK(gwRun(append(slices.Clone(controlEnv), "GW_CLIENT_TOKEN="+enrolled.Token), "init"))
-	ungranted := append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=fixture")
+	checkOK(gwRun(append(slices.Clone(controlEnv), "BX_CLIENT_TOKEN="+enrolled.Token), "init"))
+	ungranted := append(slices.Clone(wrapped), "BX_HCLOUD_PROJECT=fixture")
 	wantNoGrant := runCommand(t, work, offline, hcloud, "server", "list")
 	const wantHelpHint = "for help, run plain `hcloud <args>` (no Bastion needed)"
 	for _, prefix := range [][]string{{"hcloud"}, {"run", "hcloud"}} {
 		got := gwRun(wrapped, append(prefix, "server", "list")...)
 		requireCommandResult(t, got, wantNoGrant)
 		got = gwRun(ungranted, append(prefix, "server", "list")...)
-		if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw add 'hcloud:read=fixture'") || strings.Contains(got.err, wantHelpHint) {
+		if got.code != 4 || got.out != "" || !strings.Contains(got.err, "bx add 'hcloud:read=fixture'") || strings.Contains(got.err, wantHelpHint) {
 			t.Fatalf("explicit missing project grant: %d %q", got.code, got.err)
 		}
 		for _, helpArgs := range [][]string{
@@ -579,7 +579,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 			{"server", "ssh", "-huops"},
 		} {
 			got = gwRun(ungranted, append(slices.Clone(prefix), helpArgs...)...)
-			if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw add 'hcloud:read=fixture'") || !strings.Contains(got.err, wantHelpHint) {
+			if got.code != 4 || got.out != "" || !strings.Contains(got.err, "bx add 'hcloud:read=fixture'") || !strings.Contains(got.err, wantHelpHint) {
 				t.Fatalf("explicit missing project grant with help arg %v: %d %q", helpArgs, got.code, got.err)
 			}
 		}
@@ -616,11 +616,11 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		if issuedBearers() != 1 || f.deletes.Load() != 0 {
 			t.Fatalf("failed handoffs issued %d bearers and deleted %d", issuedBearers(), f.deletes.Load())
 		}
-		if files, err := filepath.Glob(filepath.Join(work, ".gw", "gens", "*", "fixed-bearers.json")); err != nil || len(files) != 0 {
+		if files, err := filepath.Glob(filepath.Join(work, ".bx", "gens", "*", "fixed-bearers.json")); err != nil || len(files) != 0 {
 			t.Fatal("an unused bearer remained cached")
 		}
 	})
-	t.Run("parallel gw run shares one bearer", func(t *testing.T) {
+	t.Run("parallel bx run shares one bearer", func(t *testing.T) {
 		issuedBefore := issuedBearers()
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		defer cancel()
@@ -674,7 +674,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		t.Run(tc.name, func(t *testing.T) {
 			want := runCommand(t, work, native, hcloud, tc.args...)
 			directGateway, directCloud, directStorage := gateway.take(), cloud.take(), storage.take()
-			got := gwRun(append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=fixture"), append([]string{"hcloud"}, tc.args...)...)
+			got := gwRun(append(slices.Clone(wrapped), "BX_HCLOUD_PROJECT=fixture"), append([]string{"hcloud"}, tc.args...)...)
 			requireCommandResult(t, got, want)
 			if want.code != tc.code {
 				t.Fatalf("expected status %d, got %d: %s", tc.code, want.code, want.err)
@@ -714,7 +714,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 				storage.take()
 				want := runCommand(t, work, native, hcloud, tc.args...)
 				directGateway, directUpstream := gateway.take(), tc.trace.take()
-				got := gwRun(append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=fixture"), append([]string{"hcloud"}, tc.args...)...)
+				got := gwRun(append(slices.Clone(wrapped), "BX_HCLOUD_PROJECT=fixture"), append([]string{"hcloud"}, tc.args...)...)
 				requireCommandResult(t, got, want)
 				if want.code != 0 || len(directUpstream) != 2 {
 					t.Fatalf("expected 2 paginated upstream calls and exit 0, got code=%d calls=%v", want.code, directUpstream)
@@ -734,7 +734,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		args := []string{"server", "list", "--output=columns=id,name,status"}
 		want := runCommandTTY(t, work, native, hcloud, args...)
 		directGateway, directCloud := gateway.take(), cloud.take()
-		got := runCommandTTY(t, work, append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=fixture"), gw, append([]string{"hcloud"}, args...)...)
+		got := runCommandTTY(t, work, append(slices.Clone(wrapped), "BX_HCLOUD_PROJECT=fixture"), gw, append([]string{"hcloud"}, args...)...)
 		requireCommandResult(t, got, want)
 		if got.code != 0 || !strings.Contains(got.out, "\r\n") || !slices.Equal(directGateway, gateway.take()) || !slices.Equal(directCloud, cloud.take()) {
 			t.Fatal("wrapped hcloud changed terminal behavior or requests")
@@ -763,7 +763,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 			}
 		}
 	}
-	brokenPin := append(slices.Clone(wrapped), "GW_SERVER_CERT=/no-pin")
+	brokenPin := append(slices.Clone(wrapped), "BX_SERVER_CERT=/no-pin")
 	mintsBeforeLocal := mints.Load()
 	for _, localArgs := range [][]string{
 		nil, {"-h"}, {"--help"}, {"version"}, {"help", "server"}, {"completion", "bash"}, {"context", "list"}, {"config", "get", "quiet"},
@@ -782,7 +782,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		t.Fatalf("direct wrapper did not report ambiguous project: %d %q", got.code, got.err)
 	}
 	if got := gwRun(wrapped, "run", "hcloud", "server", "list"); got.code != 2 || got.out != "" ||
-		!strings.Contains(got.err, "GW_HCLOUD_PROJECT") || !strings.Contains(got.err, "fixture, other") {
+		!strings.Contains(got.err, "BX_HCLOUD_PROJECT") || !strings.Contains(got.err, "fixture, other") {
 		t.Fatalf("generic launch did not report ambiguous project: %d %q", got.code, got.err)
 	}
 	var foreignHits atomic.Int32
@@ -804,21 +804,21 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		if got.code != 2 || got.out != "" || !strings.Contains(got.err, "fixture, other") || !strings.Contains(got.err, wantHelpHint) {
 			t.Fatalf("ambiguous project with --config and --help=false: %d %q", got.code, got.err)
 		}
-		got = gwRun(append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=ungranted"),
+		got = gwRun(append(slices.Clone(wrapped), "BX_HCLOUD_PROJECT=ungranted"),
 			append(slices.Clone(prefix), "--config", foreignConfig, "server", "list", "--help=false")...)
-		if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw add 'hcloud:read=ungranted'") || !strings.Contains(got.err, wantHelpHint) {
+		if got.code != 4 || got.out != "" || !strings.Contains(got.err, "bx add 'hcloud:read=ungranted'") || !strings.Contains(got.err, wantHelpHint) {
 			t.Fatalf("ungranted project with --config and --help=false: %d %q", got.code, got.err)
 		}
 	}
 	if foreignHits.Load() != 0 || len(gateway.take()) != 0 {
 		t.Fatalf("failed preparation executed native hcloud against foreign config (%d calls)", foreignHits.Load())
 	}
-	wrapped = append(wrapped, "GW_HCLOUD_PROJECT=fixture")
+	wrapped = append(wrapped, "BX_HCLOUD_PROJECT=fixture")
 	hcloudOnly := gwRun(wrapped, "run", "/bin/sh", "-c", `test "$HOME" = "$1" && exec hcloud server list --output json`, "sh", root)
 	wantHCloud := runCommand(t, work, native, hcloud, "server", "list", "--output", "json")
 	requireCommandResult(t, hcloudOnly, wantHCloud)
-	if got := gwRun(append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=ungranted"), "run", "/bin/true"); got.code != 4 || got.out != "" {
-		t.Fatal("gw run did not report a missing project grant")
+	if got := gwRun(append(slices.Clone(wrapped), "BX_HCLOUD_PROJECT=ungranted"), "run", "/bin/true"); got.code != 4 || got.out != "" {
+		t.Fatal("bx run did not report a missing project grant")
 	}
 
 	// 65 consecutive invocations succeed without hitting the 64-bearer cap
@@ -830,7 +830,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	if issuedBearers() != issuedBefore || f.deletes.Load() != 0 {
 		t.Fatalf("65 invocations minted %d extra bearers and deleted %d", issuedBearers()-issuedBefore, f.deletes.Load())
 	}
-	if cacheFiles, err := filepath.Glob(filepath.Join(work, ".gw", "gens", "*", "fixed-bearers.json")); err != nil || len(cacheFiles) != 0 {
+	if cacheFiles, err := filepath.Glob(filepath.Join(work, ".bx", "gens", "*", "fixed-bearers.json")); err != nil || len(cacheFiles) != 0 {
 		t.Fatalf("unexpected fixed-bearers.json files: %v (err=%v)", cacheFiles, err)
 	}
 	session, err := gwclient.OpenGatewaySession(t.Context(), options)
@@ -839,7 +839,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	}
 	t.Cleanup(func() { _ = session.Close() })
 	// Consume the remaining 63 slots over the control API. The existing live
-	// bearer for fixture stays reusable via gw hcloud and gw run, while a new
+	// bearer for fixture stays reusable via bx hcloud and bx run, while a new
 	// project without a live bearer reports the live bearer limit.
 	for range 63 {
 		f.gateway.expect(t, session.HTTPClient, bearerRoute, "", map[string]string{"audience": "hetzner/fixture"}, http.StatusOK, nil)
@@ -847,7 +847,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	checkOK(gwRun(wrapped, "hcloud", "server", "list"))
 	checkOK(gwRun(wrapped, "run", "/bin/true"))
 	for _, verb := range [][]string{{"hcloud", "server", "list"}, {"run", "/bin/true"}} {
-		got := gwRun(append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=other"), verb...)
+		got := gwRun(append(slices.Clone(wrapped), "BX_HCLOUD_PROJECT=other"), verb...)
 		if got.code != 1 || got.out != "" || !strings.Contains(got.err, "live bearer limit reached; retry in ") {
 			t.Fatalf("expected bearer limit and retry hint: %d %q", got.code, got.err)
 		}
@@ -896,7 +896,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		}
 		for _, args := range [][]string{cloudCommand, append([]string{"run"}, cloudCommand...)} {
 			got := gwRun(wrapped, args...)
-			if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw add 'hcloud:read=fixture'") {
+			if got.code != 4 || got.out != "" || !strings.Contains(got.err, "bx add 'hcloud:read=fixture'") {
 				t.Fatalf("revoked grants did not stop the handoff: %d %q", got.code, got.err)
 			}
 		}

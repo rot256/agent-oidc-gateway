@@ -64,7 +64,7 @@ package e2e_test
 //	go test -race -v -count=1 -tags=e2e -run '^TestRealGitHubE2E$' -timeout 20m ./e2e
 //
 // The test runs sequentially across all three tokens (fine-grained, broad
-// classic, and no-project classic). For every gw gh read command (text,
+// classic, and no-project classic). For every bx gh read command (text,
 // --json, and TTY where Bastion-routed), it runs pinned native gh 2.107.0 with
 // the exact same token against real GitHub and diffs exit code, stdout, and
 // stderr raw byte-for-byte; only forward adjacent relative-time boundary
@@ -72,7 +72,7 @@ package e2e_test
 // trailing age column are permitted (see ghResultsMatch in
 // real_github_oracle_test.go). JSON, stderr, logs, diffs, views, checks, and
 // completed durations are compared strictly raw. A stub gh first on PATH acts
-// strictly as a tripwire that fails the test if gw gh ever delegates to native
+// strictly as a tripwire that fails the test if bx gh ever delegates to native
 // gh (rule 97). Write commands run on throwaway branches, PRs, tags, and issues
 // tracked in this run's exact cleanup inventory and cleaned up in coordinated
 // t.Cleanup and the external manifest script.
@@ -580,11 +580,11 @@ func fetchGitHubRepoPreflight(ctx context.Context, client *http.Client, apiBaseU
 }
 
 // canaryIssueTitle names the one issue the canary keeps in its repository
-// for `gw gh issue view`; it is created once and reused by later runs.
+// for `bx gh issue view`; it is created once and reused by later runs.
 const canaryIssueTitle = "gw-canary issue view probe"
 
 // canaryIssueBody is the canary issue's body, as the first run created it.
-const canaryIssueBody = "Read by the real-GitHub e2e test through gw gh issue view."
+const canaryIssueBody = "Read by the real-GitHub e2e test through bx gh issue view."
 
 // ensureCanaryIssue returns the number of the canary issue, creating it on
 // the first run and reopening it if it was closed: the test lists open
@@ -645,12 +645,12 @@ func ensureCanaryIssue(ctx context.Context, client *http.Client, apiBaseURL, tok
 const (
 	realGitHubProbeBranch       = expectedCanaryBranchPrefix + "probe"
 	realGitHubProbeFile         = "gw-canary-probe.md"
-	realGitHubProbeFileBody     = "gw-canary probe file, read through gw gh pr diff\n"
+	realGitHubProbeFileBody     = "gw-canary probe file, read through bx gh pr diff\n"
 	realGitHubProbeWorkflowPath = ".github/workflows/gw-canary-probe.yml"
 	realGitHubProbeWorkflowName = "gw canary probe"
 	realGitHubProbeJobName      = "probe"
 	realGitHubProbePRTitle      = "gw-canary pr probe"
-	realGitHubProbePRBody       = "Read by the real-GitHub e2e test through gw gh pr list, view, diff and checks. Keep it open."
+	realGitHubProbePRBody       = "Read by the real-GitHub e2e test through bx gh pr list, view, diff and checks. Keep it open."
 	// realGitHubProbeLogMarker is what the probe job prints; the workflow
 	// computes it, so only the job's output contains it, not the script.
 	realGitHubProbeLogMarker = "gw-canary-probe-42"
@@ -942,7 +942,7 @@ func probeRunHasStepLogs(ctx context.Context, client *http.Client, apiBaseURL, t
 	return slices.ContainsFunc(zr.File, func(f *zip.File) bool { return probeStepLogFile.MatchString(f.Name) }), nil
 }
 
-// checkProbeRunLog checks `gw gh run view <probe run> --log` output as gh
+// checkProbeRunLog checks `bx gh run view <probe run> --log` output as gh
 // 2.107.0 prints it: every line is "probe\t<step>\t<log line>", and the
 // lines name the job's steps when the archive has per-step files
 // (stepLogs) and "UNKNOWN STEP" when it has only the whole-job log.
@@ -1658,9 +1658,9 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 		want    string
 	}{
 		{"default_branch", mustRefusal(canaryRefusedBranchWrite(defaultRealGitHubRepo, "main")),
-			"Bastion: access denied: missing github:contents:write gw-test-user/GW-Canary@main; Bastion policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no gw add needed)"},
+			"Bastion: access denied: missing github:contents:write gw-test-user/GW-Canary@main; Bastion policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no bx add needed)"},
 		{"foreign_branch", mustRefusal(canaryRefusedBranchWrite(defaultRealGitHubRepo, "agent/other/heartbeat")),
-			"Bastion: access denied: missing github:contents:write gw-test-user/GW-Canary@agent/other/heartbeat; Bastion policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no gw add needed)"},
+			"Bastion: access denied: missing github:contents:write gw-test-user/GW-Canary@agent/other/heartbeat; Bastion policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no bx add needed)"},
 		{"tag", mustRefusal(canaryRefusedPair(githubpolicy.PermContentsWrite, defaultRealGitHubRepo+"@tag:canary-refused-abcd")),
 			"Bastion: access denied: missing github:contents:write gw-test-user/GW-Canary@tag:canary-refused-abcd; Bastion policy does not allow it: ask the human"},
 		{"unconfigured_repo_read", mustRefusal(canaryRefusedPair(githubpolicy.PermContentsRead, canaryUnconfiguredRepo(defaultRealGitHubRepo))),
@@ -1737,8 +1737,8 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 
 func TestMatchRemoteRejectedLine(t *testing.T) {
 	const mainOID = "0123456789abcdef0123456789abcdef01234567"
-	const mainReason = "Bastion: access denied: missing github:contents:write gw-test-user/GW-Canary@main; Bastion policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no gw add needed)"
-	mainOut := "To ssh://git@gw.invalid/gw-test-user/GW-Canary.git\n" +
+	const mainReason = "Bastion: access denied: missing github:contents:write gw-test-user/GW-Canary@main; Bastion policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no bx add needed)"
+	mainOut := "To ssh://git@bx.invalid/gw-test-user/GW-Canary.git\n" +
 		" ! [remote rejected] " + mainOID + " -> main (" + mainReason + ")\n" +
 		"error: failed to push some refs\n"
 	if !matchRemoteRejectedLine(mainOut, mainOID, "main", mainReason) {

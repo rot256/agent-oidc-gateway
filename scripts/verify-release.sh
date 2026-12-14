@@ -4,13 +4,13 @@ set -euo pipefail
 # Verify a complete downloaded release of agent-oidc-gateway.
 #
 # DIR must hold every asset of release <tag>: Bastion binaries
-# bastion_<tag>_linux_{amd64,arm64}, the gw tarballs
-# gw_<tag>_linux_{amd64,arm64}.tar.gz (gw and its agent skill), SHA256SUMS,
-# gw_<tag>_SHA256SUMS and the Sigstore bundle
+# bastion_<tag>_linux_{amd64,arm64}, the bx tarballs
+# bx_<tag>_linux_{amd64,arm64}.tar.gz (bx, gw compatibility link, and its agent
+# skill), SHA256SUMS, bx_<tag>_SHA256SUMS and the Sigstore bundle
 # bastion_<tag>.sigstore.json. Any missing asset fails. Then:
 #   1. each checksum file lists exactly its expected assets, and every
 #      listed checksum matches (sha256sum -c --strict);
-#   2. each gateway binary, gw tarball and checksum file has a build
+#   2. each gateway binary, bx tarball and checksum file has a build
 #      provenance attestation stored by GitHub (gh attestation verify);
 #   3. the same attestation in the bundle verifies without GitHub's API
 #      (cosign verify-blob-attestation).
@@ -47,13 +47,13 @@ done
 ref="refs/tags/${tag}"
 identity="${repo_url}/${workflow}@${ref}"
 bundle="bastion_${tag}.sigstore.json"
-gw_sums="gw_${tag}_SHA256SUMS"
+bx_sums="bx_${tag}_SHA256SUMS"
 
 srv="bastion_${tag}_linux"
-tgz="gw_${tag}_linux"
-gw_assets=("${tgz}_amd64.tar.gz" "${tgz}_arm64.tar.gz")
-assets=("${srv}_amd64" "${srv}_arm64" "${gw_assets[@]}")
-subjects=("${assets[@]}" SHA256SUMS "$gw_sums")
+tgz="bx_${tag}_linux"
+bx_assets=("${tgz}_amd64.tar.gz" "${tgz}_arm64.tar.gz")
+assets=("${srv}_amd64" "${srv}_arm64" "${bx_assets[@]}")
+subjects=("${assets[@]}" SHA256SUMS "$bx_sums")
 
 cd "$dir"
 missing=()
@@ -75,9 +75,9 @@ check_manifest() {
   fi
 }
 check_manifest SHA256SUMS "${assets[@]}"
-check_manifest "$gw_sums" "${gw_assets[@]}"
+check_manifest "$bx_sums" "${bx_assets[@]}"
 sha256sum -c --strict SHA256SUMS
-sha256sum -c --strict "$gw_sums"
+sha256sum -c --strict "$bx_sums"
 
 for subject in "${subjects[@]}"; do
   gh attestation verify "$subject" \

@@ -420,7 +420,7 @@ func TestRetryAfterBundleUpload(t *testing.T) {
 	t.Setenv("GH_RELEASES", `[{"tag_name":"v0.4.0","draft":true}]`)
 	for _, arch := range []string{"amd64", "arm64"} {
 		writeFile(t, filepath.Join(assets, "bastion_"+tag+"_linux_"+arch), arch)
-		writeFile(t, filepath.Join(assets, "gw_"+tag+"_linux_"+arch+".tar.gz"), arch)
+		writeFile(t, filepath.Join(assets, "bx_"+tag+"_linux_"+arch+".tar.gz"), arch)
 	}
 
 	for _, attempt := range []string{"first run", "retry after uploading bundle"} {
@@ -464,10 +464,10 @@ func TestPartialReleaseRerunsReadLiveState(t *testing.T) {
 			t.Setenv("GH_ASSETS", assets)
 			t.Setenv("BUNDLE_PATH", filepath.Join(runner, "bundle.json"))
 			writeFile(t, os.Getenv("BUNDLE_PATH"), "unpublished attempt")
-			writeFile(t, filepath.Join(runner, "dist", "gw_"+tag+"_linux_amd64.tar.gz"), "unpublished binary")
+			writeFile(t, filepath.Join(runner, "dist", "bx_"+tag+"_linux_amd64.tar.gz"), "unpublished binary")
 			for _, arch := range []string{"amd64", "arm64"} {
 				writeFile(t, filepath.Join(assets, "bastion_"+tag+"_linux_"+arch), arch)
-				writeFile(t, filepath.Join(assets, "gw_"+tag+"_linux_"+arch+".tar.gz"), arch)
+				writeFile(t, filepath.Join(assets, "bx_"+tag+"_linux_"+arch+".tar.gz"), arch)
 			}
 			for _, status := range []struct {
 				name, response string

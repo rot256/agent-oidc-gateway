@@ -59,7 +59,7 @@ type realGitHubWrites struct {
 	token           string
 	cleaner         canaryCleaner
 	secrets         []string
-	// gw runs the gw binary and fails the test unless it exits 0 (and
+	// bx runs the gw binary and fails the test unless it exits 0 (and
 	// never falls back to native gh).
 	gw func(t *testing.T, step, dir string, args ...string) commandResult
 	// gwRun runs the gw binary and returns whatever happened.
@@ -148,7 +148,7 @@ type restComment struct {
 	State string `json:"state"`
 }
 
-// checkBlankReviewRefusal asserts that gw gh pr review --comment -b "  "
+// checkBlankReviewRefusal asserts that bx gh pr review --comment -b "  "
 // returned 422 upstream_rejected without issuing any extra live diagnostic
 // write (rule 67). On mismatch it records only safe metadata and read-only
 // review state counts.
@@ -162,11 +162,11 @@ func checkBlankReviewRefusal(res commandResult, readReviews func() ([]restCommen
 	for _, r := range listed {
 		states = append(states, r.State)
 	}
-	return fmt.Errorf("gw gh pr review --comment -b '  ' ended %+v (stdout=%dB), want 422 upstream_rejected; read-only reviews=%v (err=%v)",
+	return fmt.Errorf("bx gh pr review --comment -b '  ' ended %+v (stdout=%dB), want 422 upstream_rejected; read-only reviews=%v (err=%v)",
 		got, len(res.out), states, listErr)
 }
 
-// pullRequestWrites runs a pull request through gw gh from creation to
+// pullRequestWrites runs a pull request through bx gh from creation to
 // merge on a run-owned throwaway head branch into a throwaway base branch,
 // plus a second lightweight merge without --match-head-commit (preserving the
 // pr-view-ci head-lookup regression), with explicit PR closure and branch
@@ -237,7 +237,7 @@ func (w realGitHubWrites) pullRequestWrites(t *testing.T) {
 	w.cleaner.recordPRNumber(t, prID, number)
 
 	// Edit title and body (keeping titlePrefix so ownership checks stay valid).
-	title, body = titlePrefix+" (edited)", "Edited through gw gh pr edit."
+	title, body = titlePrefix+" (edited)", "Edited through bx gh pr edit."
 	w.gw(t, step, w.wsDir, "gh", "pr", "edit", n, "-R", w.repoSlug, "--title", title, "--body", body)
 	if p := pull(); p.Title != title || p.Body != body {
 		t.Fatalf("step %s: after pr edit %+v, want %q / %q", step, p, title, body)
@@ -256,13 +256,13 @@ func (w realGitHubWrites) pullRequestWrites(t *testing.T) {
 
 	// Reviews: a comment review is accepted; GitHub forbids the token's
 	// account approving or requesting changes on its own pull request, and
-	// gw gh reports that as a typed 422 upstream_rejected refusal.
+	// bx gh reports that as a typed 422 upstream_rejected refusal.
 	review := "gw-canary pr review " + w.ns.nonce
 	w.gw(t, step, w.wsDir, "gh", "pr", "review", n, "-R", w.repoSlug, "--comment", "-b", review)
 	for _, args := range [][]string{{"--approve"}, {"--request-changes", "-b", "needs work"}} {
 		res := w.gwRun(t, w.wsDir, append([]string{"gh", "pr", "review", n, "-R", w.repoSlug}, args...)...)
 		if got := ghOutcomeOf(res); got != (ghOutcome{Exit: 1, Status: http.StatusUnprocessableEntity, Code: "upstream_rejected"}) || res.out != "" {
-			t.Fatalf("step %s: gw gh pr review %v on own pull request: ended %+v, want 422 upstream_rejected\nstderr:\n%s",
+			t.Fatalf("step %s: bx gh pr review %v on own pull request: ended %+v, want 422 upstream_rejected\nstderr:\n%s",
 				step, args, got, formatSafeOutput(res.err, w.secrets))
 		}
 	}
@@ -317,7 +317,7 @@ func (w realGitHubWrites) pullRequestWrites(t *testing.T) {
 		return w.refSHA(t, step, "heads/"+base) == *merged.MergeCommitSHA
 	})
 
-	// Conditionally delete both throwaway branches (head and base) through gw git
+	// Conditionally delete both throwaway branches (head and base) through bx git
 	// pinned to their expected tips so a replacement tip can never be removed.
 	w.gw(t, step, cd, "git", "push",
 		"--force-with-lease=refs/heads/"+head+":"+amended,
@@ -335,7 +335,7 @@ func (w realGitHubWrites) pullRequestWrites(t *testing.T) {
 }
 
 // mergeWithoutHeadSHA opens a throwaway PR and merges it with
-// `gw gh pr merge --squash` and NO `--match-head-commit`, exercising the
+// `bx gh pr merge --squash` and NO `--match-head-commit`, exercising the
 // Bastion's internal PR head-SHA lookup across all token profiles.
 func (w realGitHubWrites) mergeWithoutHeadSHA(t *testing.T, defaultTip string) {
 	t.Helper()
@@ -384,7 +384,7 @@ func (w realGitHubWrites) mergeWithoutHeadSHA(t *testing.T, defaultTip string) {
 	})
 	res := w.gwRun(t, w.wsDir, "gh", "pr", "merge", n, "-R", w.repoSlug, "--squash")
 	if res.code == nativeGHStubExit || res.code != 0 || res.out != "" || res.err != "" {
-		t.Fatalf("step %s: gw gh pr merge %s --squash ended code=%d, want exit 0 empty output\nstdout:\n%s\nstderr:\n%s",
+		t.Fatalf("step %s: bx gh pr merge %s --squash ended code=%d, want exit 0 empty output\nstdout:\n%s\nstderr:\n%s",
 			step, n, res.code, formatSafeOutput(res.out, w.secrets), formatSafeOutput(res.err, w.secrets))
 	}
 	merged := pull()
@@ -492,7 +492,7 @@ func (w realGitHubWrites) issueWrites(t *testing.T) {
 	w.cleaner.retireIssue(t, marker)
 }
 
-// rerunAndWatch reruns the probe workflow run through gw gh and watches the
+// rerunAndWatch reruns the probe workflow run through bx gh and watches the
 // new attempt to completion.
 func (w realGitHubWrites) rerunAndWatch(t *testing.T) {
 	const step = "run-rerun"
@@ -514,7 +514,7 @@ func (w realGitHubWrites) rerunAndWatch(t *testing.T) {
 	}
 	before := get()
 	if res := w.gwRun(t, w.wsDir, "gh", "run", "rerun", id, "-R", w.repoSlug); res.code != 0 {
-		t.Fatalf("step %s: gw gh run rerun %s: exit %d; GitHub lists attempt %d %s/%s created %s\nstdout:\n%s\nstderr:\n%s",
+		t.Fatalf("step %s: bx gh run rerun %s: exit %d; GitHub lists attempt %d %s/%s created %s\nstdout:\n%s\nstderr:\n%s",
 			step, id, res.code, before.RunAttempt, before.Status, before.Conclusion, before.CreatedAt,
 			formatSafeOutput(res.out, w.secrets), formatSafeOutput(res.err, w.secrets))
 	}
@@ -528,7 +528,7 @@ func (w realGitHubWrites) rerunAndWatch(t *testing.T) {
 }
 
 // gitShapes pulls, clones shallow and partial, pushes and deletes a run-owned
-// tag, and clones a submodule, all through gw git and Bastion's relay.
+// tag, and clones a submodule, all through bx git and Bastion's relay.
 func (w realGitHubWrites) gitShapes(t *testing.T) {
 	const step = "git-shapes"
 	cloneURL := "https://github.com/" + w.repoSlug + ".git"
@@ -559,7 +559,7 @@ func (w realGitHubWrites) gitShapes(t *testing.T) {
 		t.Fatalf("step %s: after --unshallow shallow=%s count=%s, want false and %s", step, s, count, full)
 	}
 
-	// Partial clone: README.md is missing until read through gw git.
+	// Partial clone: README.md is missing until read through bx git.
 	partial := dir("partial")
 	w.gw(t, step, w.wsDir, "git", "clone", "--filter=blob:none", "--no-checkout", "--branch", w.heartbeatBranch, cloneURL, partial)
 	blob := w.plain(t, step, w.cloneDir, "rev-parse", w.pushedOID+":README.md")

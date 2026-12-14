@@ -110,7 +110,7 @@ func testNativeGitLookup(t *testing.T, env []string, gw, gh string) {
 		link(gh, path("preferred/gh"))
 		link("versions/v1/share", path("sdk/active"))
 		link("../versions/v1/share", path("sdk/no-decoy/link"))
-		const noBootstrap = `if [ "${GW_CLIENT_TOKEN+x}${GW_CLIENT_TOKEN_FILE+x}${GATEWAY_MCP_TOKEN+x}" ]; then
+		const noBootstrap = `if [ "${BX_CLIENT_TOKEN+x}${BX_CLIENT_TOKEN_FILE+x}${GATEWAY_MCP_TOKEN+x}" ]; then
     echo 'bootstrap environment reached native tool' >&2
     exit 1
 fi`
@@ -156,7 +156,7 @@ exit "$status"`)
 				childEnv := append(append([]string(nil), env...),
 					"PATH="+pathEnv,
 					"TMPDIR="+tmpDir, "XDG_DATA_HOME="+path("data"),
-					"GW_CEILING_DIRECTORIES="+root, "FIXTURE_GIT_SUBDIR="+tc.subdir,
+					"BX_CEILING_DIRECTORIES="+root, "FIXTURE_GIT_SUBDIR="+tc.subdir,
 					"GH_TOKEN=offline-fixture", "GH_NO_UPDATE_NOTIFIER=1", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1",
 				)
 				want := runCommand(t, root, childEnv, gh, "fixture-lookup")
@@ -169,7 +169,7 @@ exit "$status"`)
 					t.Fatalf("native fixture: got %+v, want exit %d and %q", want, tc.code, out)
 				}
 				wrappedEnv := append(append([]string(nil), childEnv...),
-					"GW_CLIENT_TOKEN=fixture", "GW_CLIENT_TOKEN_FILE=/unused", "GATEWAY_MCP_TOKEN=fixture")
+					"BX_CLIENT_TOKEN=fixture", "BX_CLIENT_TOKEN_FILE=/unused", "GATEWAY_MCP_TOKEN=fixture")
 				if got := runCommand(t, root, wrappedEnv, gw, "run", "gh", "fixture-lookup"); got != want {
 					t.Errorf("wrapped gh: got %+v, want %+v", got, want)
 				}
@@ -178,8 +178,8 @@ exit "$status"`)
 		t.Run("forged marker preserves bootstrap scrubbing", func(t *testing.T) {
 			marked := append(append([]string(nil), env...),
 				"PATH="+path("wrappers")+":"+path("sdk/versions/v1/bin"),
-				"GW_INTERNAL_NATIVE_GH_GIT=1", "GW_CLIENT_TOKEN=fixture",
-				"GW_CLIENT_TOKEN_FILE=/unused", "GATEWAY_MCP_TOKEN=fixture")
+				"BX_INTERNAL_NATIVE_GH_GIT=1", "BX_CLIENT_TOKEN=fixture",
+				"BX_CLIENT_TOKEN_FILE=/unused", "GATEWAY_MCP_TOKEN=fixture")
 			if got := runCommand(t, root, marked, path("wrappers/git"), "--version"); got.code != 0 || got.out != "sdk-git\n" {
 				t.Errorf("marked bare Git did not preserve bootstrap scrubbing: %+v", got)
 			}

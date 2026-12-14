@@ -22,7 +22,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
-// TestRealGitHubProjectsE2E runs gw gh project, and --project on issue
+// TestRealGitHubProjectsE2E runs bx gh project, and --project on issue
 // edit, against real GitHub through an ephemeral Bastion whose GitHub
 // credential is the classic PAT GW_E2E_GITHUB_PAT of the canary account
 // (scopes repo, project, read:org, workflow): GitHub Projects need the
@@ -85,7 +85,7 @@ func TestRealGitHubProjectsE2E(t *testing.T) {
 	}
 	num := strconv.Itoa(project.Number)
 
-	// Standing access under the canary rules: gw add approves at once.
+	// Standing access under the canary rules: bx add approves at once.
 	mustGW("add-grants", "add", "github:projects:write="+target, "github:issues:write="+envCfg.repoSlug)
 
 	var list struct {
@@ -207,7 +207,7 @@ func TestRealGitHubProjectsE2E(t *testing.T) {
 // created once and reused.
 const (
 	canaryProjectTitle       = "gw-canary project probe"
-	canaryProjectDescription = "Used by the real-GitHub e2e test through gw gh project."
+	canaryProjectDescription = "Used by the real-GitHub e2e test through bx gh project."
 )
 
 type canaryProject struct {
@@ -370,14 +370,14 @@ func startRealGitHubProjectsGateway(t *testing.T, envCfg realGitHubEnvConfig, to
 		"PATH=" + stubDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"HOME=" + homeDir, "TMPDIR=" + root, "LC_ALL=C", "TZ=UTC", "TERM=dumb",
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
-		"GW_DIR=" + gwStateDir, "GW_ORIGIN=" + f.agentOrigin, "GW_SERVER_CERT=" + pki.leafCertFn, "GW_CA_FILE=" + pki.caFile,
+		"BX_DIR=" + gwStateDir, "BX_ORIGIN=" + f.agentOrigin, "BX_SERVER_CERT=" + pki.leafCertFn, "BX_CA_FILE=" + pki.caFile,
 	}
 	run := func(t *testing.T, args ...string) commandResult {
 		t.Helper()
 		return runCommand(t, wsDir, env, gwBin, args...)
 	}
-	if res := runCommand(t, wsDir, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), gwBin, "init"); res.code != 0 {
-		t.Fatalf("step enroll: gw init failed (exit %d): %s", res.code, res.err)
+	if res := runCommand(t, wsDir, append(slices.Clone(env), "BX_CLIENT_TOKEN="+enrolled.Token), gwBin, "init"); res.code != 0 {
+		t.Fatalf("step enroll: bx init failed (exit %d): %s", res.code, res.err)
 	}
 	cleanup := func() {
 		if !t.Failed() {

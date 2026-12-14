@@ -109,18 +109,18 @@ func (gh *workflowGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // TestIntegrationSkillWorkflow runs the workflow the agent skill teaches
 // (skill/SKILL.md) through the real Bastion process, the gw
-// binary and models of GitHub's API and git server: gw add for pull
-// requests and signing, human approval in the browser form, gw wait, clone,
-// an own branch, a signed commit, push, gw gh pr create and gw rm --all.
+// binary and models of GitHub's API and git server: bx add for pull
+// requests and signing, human approval in the browser form, bx wait, clone,
+// an own branch, a signed commit, push, bx gh pr create and bx rm --all.
 // Reading and pushing the agent's own branches is standing access, as under
 // the usual policy. GitHub spells the repository Acme/Widgets while the
-// agent names it in lowercase throughout (gw add, the clone's remote, gw
+// agent names it in lowercase throughout (bx add, the clone's remote, gw
 // gh), as grant targets are lowercased: GitHub matches names in any case.
 // It then checks what the agent sees when GitHub rate limits the repository
 // lookup that precedes each operation.
 func TestIntegrationSkillWorkflow(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Fatalf("git for the gw git tests: %v", err)
+		t.Fatalf("git for the bx git tests: %v", err)
 	}
 	const (
 		owner = "acme"
@@ -252,16 +252,16 @@ clients:
 		}
 		return res
 	}
-	init := runSSHBoxCommand(t, work, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), nil, gwBin, "init")
+	init := runSSHBoxCommand(t, work, append(slices.Clone(env), "BX_CLIENT_TOKEN="+enrolled.Token), nil, gwBin, "init")
 	if init.code != 0 || init.err != "" {
-		t.Fatalf("gw init: %+v", init)
+		t.Fatalf("bx init: %+v", init)
 	}
 	name := extractCLIField(t, init.out, "name: ")
 
-	// 1. gw add the pairs that need approval; the human approves.
+	// 1. bx add the pairs that need approval; the human approves.
 	add := gw(t, work, "add", "github:pull-requests:write="+slug, "sign:commit")
 	if add.code != 10 || add.err != "" {
-		t.Fatalf("gw add: %+v, want exit 10 (needs approval)", add)
+		t.Fatalf("bx add: %+v, want exit 10 (needs approval)", add)
 	}
 	link := extractCLIField(t, add.out, "approval_url: ")
 	id := strings.TrimPrefix(link, f.uiOrigin+"/approve/")
@@ -298,7 +298,7 @@ clients:
 		t.Fatal("approval page did not confirm approval")
 	}
 	if got := must(t, work, "wait"); !strings.Contains(got.out, "status: approved") {
-		t.Fatalf("gw wait: %+v", got)
+		t.Fatalf("bx wait: %+v", got)
 	}
 
 	// 2. Clone, branch, commit (signed by Bastion), push, open the PR.
@@ -323,7 +323,7 @@ clients:
 	}
 	pr := must(t, clone, "gh", "pr", "create", "-R", slug, "--title", "fix: correct typo", "--body", "Fixes a typo.")
 	if !strings.Contains(pr.out, "https://github.com/"+canonical+"/pull/1") {
-		t.Fatalf("gw gh pr create:\n%s", pr.out)
+		t.Fatalf("bx gh pr create:\n%s", pr.out)
 	}
 	gh.mu.Lock()
 	if len(gh.pulls) != 1 || gh.pulls[0]["head"].(map[string]any)["ref"] != branch || gh.pulls[0]["head"].(map[string]any)["sha"] != head ||
@@ -352,24 +352,24 @@ clients:
 			return true
 		})
 		if got := gw(t, clone, "git", "fetch", "origin"); got.code == 0 || !strings.Contains(got.err, "Bastion: GitHub is rate limiting Bastion's GitHub credential; retry after ") {
-			t.Fatalf("gw git fetch: %+v, want a rate limit with GitHub's retry time", got)
+			t.Fatalf("bx git fetch: %+v, want a rate limit with GitHub's retry time", got)
 		}
 		// The batch is refused for the rate limit (429 with GitHub's wait),
 		// not as invalid input.
 		add := gw(t, work, "add", "github:pull-requests:write="+slug)
 		first, _, _ := strings.Cut(add.err, "\n")
-		if add.code == 0 || !strings.HasPrefix(first, "gw add: request rejected; nothing was changed (retry after ") ||
+		if add.code == 0 || !strings.HasPrefix(first, "bx add: request rejected; nothing was changed (retry after ") ||
 			!strings.Contains(add.err, "pair[0] (rate_limited): GitHub is rate limiting Bastion's GitHub credential, so Bastion could not verify the repository") ||
-			!strings.Contains(add.err, "Run the same gw add again after ") {
-			t.Fatalf("gw add: %+v, want the batch refused for GitHub's rate limit with its wait", add)
+			!strings.Contains(add.err, "Run the same bx add again after ") {
+			t.Fatalf("bx add: %+v, want the batch refused for GitHub's rate limit with its wait", add)
 		}
 		if m := regexp.MustCompile(`\(retry after (\d+)s\)`).FindStringSubmatch(first); m == nil {
-			t.Fatalf("gw add: %q names no retry time", first)
+			t.Fatalf("bx add: %q names no retry time", first)
 		} else if wait, _ := strconv.Atoi(m[1]); wait < 140 || wait > 151 {
-			t.Fatalf("gw add: retry after %ds, want GitHub's reset in about 150s", wait)
+			t.Fatalf("bx add: retry after %ds, want GitHub's reset in about 150s", wait)
 		}
 		if got := gw(t, clone, "gh", "repo", "view", slug); got.code != 1 || !strings.Contains(got.err, "(429 rate_limited)") || !strings.Contains(got.err, "(retry after ") {
-			t.Fatalf("gw gh repo view: %+v, want 429 rate_limited with GitHub's retry time", got)
+			t.Fatalf("bx gh repo view: %+v, want 429 rate_limited with GitHub's retry time", got)
 		}
 	})
 
@@ -389,13 +389,13 @@ clients:
 			return true
 		})
 		if got := gw(t, clone, "git", "fetch", "origin"); got.code == 0 || !strings.Contains(got.err, "Bastion: GitHub refused the repository lookup") || strings.Contains(got.err, "; retry\n") {
-			t.Fatalf("gw git fetch: %+v, want the refusal named without retry advice", got)
+			t.Fatalf("bx git fetch: %+v, want the refusal named without retry advice", got)
 		}
 		if got := gw(t, work, "add", "github:pull-requests:write="+slug); got.code == 0 || !strings.Contains(got.err, "pair[0] (upstream_forbidden): GitHub refused Bastion's lookup of the repository") {
-			t.Fatalf("gw add: %+v, want the pair refused as upstream_forbidden", got)
+			t.Fatalf("bx add: %+v, want the pair refused as upstream_forbidden", got)
 		}
 		if got := gw(t, clone, "gh", "repo", "view", slug); got.code != 1 || !strings.Contains(got.err, "(403 upstream_forbidden)") {
-			t.Fatalf("gw gh repo view: %+v, want 403 upstream_forbidden", got)
+			t.Fatalf("bx gh repo view: %+v, want 403 upstream_forbidden", got)
 		}
 	})
 
@@ -414,22 +414,22 @@ clients:
 			return true
 		})
 		if got := gw(t, clone, "git", "fetch", "origin"); got.code == 0 || !strings.Contains(got.err, "Bastion: GitHub reports that this repository was renamed or transferred; use its current name") {
-			t.Fatalf("gw git fetch: %+v, want the move named", got)
+			t.Fatalf("bx git fetch: %+v, want the move named", got)
 		}
 		if got := gw(t, work, "add", "github:pull-requests:write="+slug); got.code == 0 || !strings.Contains(got.out+got.err, "(repository_moved): GitHub reports that this repository was renamed or transferred.") {
-			t.Fatalf("gw add: %+v, want the pair refused as moved", got)
+			t.Fatalf("bx add: %+v, want the pair refused as moved", got)
 		}
 		if got := gw(t, clone, "gh", "repo", "view", slug); got.code != 1 || !strings.Contains(got.err, "(404 repository_moved)") {
-			t.Fatalf("gw gh repo view: %+v, want 404 repository_moved", got)
+			t.Fatalf("bx gh repo view: %+v, want 404 repository_moved", got)
 		}
 	})
 
 	// The repository is replaced while only a pending request names it:
-	// gw add says to clear the pending request (there is no grant to
-	// remove), and after gw clear the same add starts a new request.
+	// bx add says to clear the pending request (there is no grant to
+	// remove), and after bx clear the same add starts a new request.
 	t.Run("repository replaced while pending", func(t *testing.T) {
 		if got := gw(t, work, "add", "github:pull-requests:write="+slug); got.code != 10 {
-			t.Fatalf("gw add: %+v, want a pending request", got)
+			t.Fatalf("bx add: %+v, want a pending request", got)
 		}
 		gh.setFault(t, func(w http.ResponseWriter, r *http.Request) bool {
 			if !strings.HasPrefix(r.URL.Path, "/repos/") {
@@ -440,12 +440,12 @@ clients:
 			return true
 		})
 		got := gw(t, work, "add", "github:pull-requests:write="+slug)
-		if got.code == 0 || !strings.Contains(got.err, `clear the pending request with "gw clear" and run "gw add" again`) || strings.Contains(got.err, `"gw rm"`) {
-			t.Fatalf("gw add after the replacement: %+v, want advice to clear the pending request", got)
+		if got.code == 0 || !strings.Contains(got.err, `clear the pending request with "bx clear" and run "bx add" again`) || strings.Contains(got.err, `"bx rm"`) {
+			t.Fatalf("bx add after the replacement: %+v, want advice to clear the pending request", got)
 		}
 		must(t, work, "clear")
 		if got := gw(t, work, "add", "github:pull-requests:write="+slug); got.code != 10 {
-			t.Fatalf("gw add after gw clear: %+v, want a new pending request", got)
+			t.Fatalf("bx add after bx clear: %+v, want a new pending request", got)
 		}
 		must(t, work, "clear")
 	})

@@ -82,7 +82,7 @@ jobs:
             ./scripts/build-release.sh --checksums --tag "$TAG" --out-dir "${dir}"
           done
           diff -u "${out_a}/SHA256SUMS" "${out_b}/SHA256SUMS"
-          diff -u "${out_a}/gw_${TAG}_SHA256SUMS" "${out_b}/gw_${TAG}_SHA256SUMS"
+          diff -u "${out_a}/bx_${TAG}_SHA256SUMS" "${out_b}/bx_${TAG}_SHA256SUMS"
           rm -rf "${out_a}" "${out_b}"
 
       - name: Vet opt-in AWS test harnesses
@@ -308,7 +308,7 @@ jobs:
             echo "SSHGW_E2E_REMOTE_DIR=/tmp"
           } >> "$GITHUB_ENV"
 
-          # TestIntegrationGWSSHBox copies files with rsync over gw ssh.
+          # TestIntegrationGWSSHBox copies files with rsync over bx ssh.
           docker exec ssh-e2e-box apk add --no-cache rsync >/dev/null
 
       # Every e2e test that needs no IdP containers, oracle tools or real
@@ -376,13 +376,13 @@ jobs:
           GW_AWS_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/aws
           GW_AWS_PYTHON_ORACLE: ${{ runner.temp }}/gw-aws-python/bin/python
           GW_REQUIRE_AWS_ORACLE: "1"
-        run: go test -race -v -run '^TestAWS' ./cmd/gw
+        run: go test -race -v -run '^TestAWS' ./cmd/bx
 
       - name: Run OpenSSH 10.6p2 conformance tests
         env:
           GW_SSH_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/ssh
           GW_REQUIRE_SSH_ORACLE: "1"
-        run: go test -race -v -run '^TestSSH' ./cmd/gw
+        run: go test -race -v -run '^TestSSH' ./cmd/bx
 
       - name: Run hcloud and Terraform conformance tests
         env:
@@ -408,14 +408,14 @@ jobs:
           GW_REQUIRE_GIT_ORACLE: "1"
           GW_SSH_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/ssh
           GW_REQUIRE_SSH_ORACLE: "1"
-        run: go test -race -v -run '^TestGit' ./cmd/gw
+        run: go test -race -v -run '^TestGit' ./cmd/bx
 
       - name: Run gh 2.107.0 conformance tests
         env:
           GW_GH_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/gh
           GW_REQUIRE_GH_ORACLE: "1"
         run: |
-          go test -race -v -timeout 8m -run '^TestGH' ./cmd/gw
+          go test -race -v -timeout 8m -run '^TestGH' ./cmd/bx
           go test -race -v -timeout 4m -tags=e2e -run '^TestNativeGitHubProxy$' ./e2e
           go test -race -v -timeout 4m -tags=e2e -run '^TestNativeGitHub(ReadPolicyParity|ScopedReads)$' ./e2e
 
@@ -425,7 +425,7 @@ jobs:
           GW_REQUIRE_CF_ORACLE: "1"
         run: |
           go test -race -v -tags=e2e -run '^TestCFOracle(UnusableGateway)?$' ./e2e
-          go test -race -v -run '^TestCFExamplesDryRun$' ./cmd/gw
+          go test -race -v -run '^TestCFExamplesDryRun$' ./cmd/bx
 
   # A pull request into main adds no release notes, or exactly one
   # release-notes/vX.Y.Z.md: a valid version above the latest v* tag, with

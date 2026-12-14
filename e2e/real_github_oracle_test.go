@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	// realGitHubPTYCols matches the fixed terminal width used by both gw gh
+	// realGitHubPTYCols matches the fixed terminal width used by both bx gh
 	// and native gh 2.107.0 during side-by-side TTY reads.
 	realGitHubPTYCols = 120
 	// realGitHubPTYRows matches the fixed terminal height used for PTY runs.
@@ -56,8 +56,8 @@ const (
 	maxSafeDiffTotalBytes = 8192
 
 	// ghListCommandsHintText is the exact alternative guidance emitted by
-	// gw gh for rule-97 unsupported subcommands (e.g. gw gh api).
-	ghListCommandsHintText = `"gw gh --help" lists the commands gw gh serves`
+	// bx gh for rule-97 unsupported subcommands (e.g. bx gh api).
+	ghListCommandsHintText = `"bx gh --help" lists the commands bx gh serves`
 
 	// cleanupManifestSchemaVersion pins the JSON schema shared between
 	// TestRealGitHubE2E and scripts/cleanup-real-github-e2e.py.
@@ -74,7 +74,7 @@ var prViewDefaultJSONFields = []string{
 	"comments", "reactionGroups", "createdAt", "statusCheckRollup",
 }
 
-// ghOutcome is how a gw gh command ended: its exit status and, when gw
+// ghOutcome is how a bx gh command ended: its exit status and, when gw
 // reports a Bastion error, the error's HTTP status and code.
 type ghOutcome struct {
 	Exit   int
@@ -88,11 +88,11 @@ var (
 	// Exact stderr line gw prints for the missing-read:org refusal (matching
 	// internal/gwclient/client.go; ghChecksRefusal is defined in
 	// integration_gh_cli_test.go).
-	ghOrgRefusal     = "gw gh: Bastion error (403 upstream_forbidden): GitHub refused the query: Bastion's GitHub token lacks the read:org scope that this read needs. Retrying will not help.\n"
-	reGWGatewayError = regexp.MustCompile(`(?m)^gw gh: Bastion error \((\d{3}) ([a-z0-9_]+)\)`)
+	ghOrgRefusal     = "bx gh: Bastion error (403 upstream_forbidden): GitHub refused the query: Bastion's GitHub token lacks the read:org scope that this read needs. Retrying will not help.\n"
+	reGWGatewayError = regexp.MustCompile(`(?m)^bx gh: Bastion error \((\d{3}) ([a-z0-9_]+)\)`)
 )
 
-// ghOutcomeOf extracts exit code and Bastion problem status/code from a gw gh result.
+// ghOutcomeOf extracts exit code and Bastion problem status/code from a bx gh result.
 func ghOutcomeOf(res commandResult) ghOutcome {
 	out := ghOutcome{Exit: res.code}
 	if m := reGWGatewayError.FindStringSubmatch(res.err); m != nil {
@@ -192,7 +192,7 @@ func runCommandWithContext(ctx context.Context, dir string, env []string, name s
 	return commandResult{code: code, out: stdout.String(), err: stderr.String()}, err
 }
 
-// ghCompareMode selects how ghResultsMatch compares stdout from gw gh (earlier)
+// ghCompareMode selects how ghResultsMatch compares stdout from bx gh (earlier)
 // and native gh 2.107.0 (later). Exit code and stderr are ALWAYS compared raw
 // byte-for-byte with zero normalization.
 type ghCompareMode int
@@ -204,7 +204,7 @@ const (
 	ghCompareExact ghCompareMode = iota
 	// ghCompareRunViewText allows ONLY line index 2 ("Triggered via <event>
 	// <relative_time>" after the leading blank line on index 0 and run title
-	// header on index 1, matching cmd/gw/gh_render_extra.go renderRunViewSummary)
+	// header on index 1, matching cmd/bx/gh_render_extra.go renderRunViewSummary)
 	// to progress forward by at most one ghFuzzyAgo bucket. Every job line and
 	// completed duration stays raw byte-for-byte exact.
 	ghCompareRunViewText
@@ -223,9 +223,9 @@ var (
 	reURLWithQuery         = regexp.MustCompile(`https?://[^\s"'<>?#]+\?[^\s"'<>]+`)
 )
 
-// isForwardAdjacentRelativeTime reports whether earlier (gw gh, run first) and
+// isForwardAdjacentRelativeTime reports whether earlier (bx gh, run first) and
 // later (native gh, run second) are identical ghFuzzyAgo strings or represent
-// a single forward bucket transition matching cmd/gw/gh_render_extra.go
+// a single forward bucket transition matching cmd/bx/gh_render_extra.go
 // ghFuzzyAgo (switches at 60s, 60m, 24h, 30d, 365d). Backward transitions and
 // non-adjacent jumps are rejected.
 func isForwardAdjacentRelativeTime(earlier, later string) bool {
@@ -290,7 +290,7 @@ func parseFuzzyAgo(s string) (unit string, n int, ok bool) {
 	return m[2], v, true
 }
 
-// ghResultsMatch compares want (native gh, run second) and got (gw gh, run
+// ghResultsMatch compares want (native gh, run second) and got (bx gh, run
 // first) under mode. Exit code and stderr must always match raw byte-for-byte.
 func ghResultsMatch(want, got commandResult, mode ghCompareMode) bool {
 	if want.code != got.code || want.err != got.err {
@@ -332,7 +332,7 @@ func ghLineMatchesMode(lineIdx int, wantLines, gotLines []string, mode ghCompare
 	wantLine, gotLine := wantLines[lineIdx], gotLines[lineIdx]
 	switch mode {
 	case ghCompareRunViewText:
-		// renderRunViewSummary (cmd/gw/gh_render_extra.go) and native gh run
+		// renderRunViewSummary (cmd/bx/gh_render_extra.go) and native gh run
 		// view emit a leading newline (index 0 empty in pipe mode, or only
 		// OSC 11 / CSI 6n terminal queries in TTY mode), the run title header
 		// (index 1 != ""), and "Triggered via <event> <relative_time>" on
@@ -369,19 +369,19 @@ func truncateForDiff(s string) string {
 }
 
 // formatSafeStreamDiff renders a bounded, secret-guarded line-by-line diff
-// between want (native gh) and got (gw gh). If either stream contains any
+// between want (native gh) and got (bx gh). If either stream contains any
 // secret in secrets, raw text is withheld completely.
 func formatSafeStreamDiff(label, want, got string, secrets []string) string {
 	if logLeaksSecret(want, secrets) || logLeaksSecret(got, secrets) {
 		firstLine := firstDifferingLine(want, got)
-		return fmt.Sprintf("--- native gh (%s, %d bytes) [withheld: contains secret material]\n+++ gw gh     (%s, %d bytes) [withheld: contains secret material]\nfirst differing line: L%d\n",
+		return fmt.Sprintf("--- native gh (%s, %d bytes) [withheld: contains secret material]\n+++ bx gh     (%s, %d bytes) [withheld: contains secret material]\nfirst differing line: L%d\n",
 			label, len(want), label, len(got), firstLine)
 	}
 	rawWantLines := strings.Split(want, "\n")
 	rawGotLines := strings.Split(got, "\n")
 	maxLines := max(len(rawWantLines), len(rawGotLines))
 	var b strings.Builder
-	fmt.Fprintf(&b, "--- native gh (%s, %d bytes)\n+++ gw gh     (%s, %d bytes)\n", label, len(want), label, len(got))
+	fmt.Fprintf(&b, "--- native gh (%s, %d bytes)\n+++ bx gh     (%s, %d bytes)\n", label, len(want), label, len(got))
 	hasEscape := func(s string) bool {
 		return strings.ContainsAny(s, "\x1b\r\t")
 	}
@@ -443,7 +443,7 @@ func firstDifferingLine(want, got string) int {
 func formatSafeCommandDiff(want, got commandResult, secrets []string) string {
 	var b strings.Builder
 	if want.code != got.code {
-		fmt.Fprintf(&b, "exit code: native gh=%d, gw gh=%d\n", want.code, got.code)
+		fmt.Fprintf(&b, "exit code: native gh=%d, bx gh=%d\n", want.code, got.code)
 	}
 	if want.out != got.out {
 		b.WriteString(formatSafeStreamDiff("stdout", want.out, got.out, secrets))
@@ -517,8 +517,8 @@ func verifyRealGitHubGHOracle(t *testing.T, oraclePath string) {
 
 // serveRealGitHubTestTerminal reads PTY master output while answering OSC 11
 // background color queries and CSI 6n cursor position queries in order (as
-// cmd/gw/gh_theme_test.go serveTestTerminal does) so lipgloss/termenv produce
-// identical ANSI output for gw gh and native gh 2.107.0 without blocking on
+// cmd/bx/gh_theme_test.go serveTestTerminal does) so lipgloss/termenv produce
+// identical ANSI output for bx gh and native gh 2.107.0 without blocking on
 // unacknowledged terminal queries.
 func serveRealGitHubTestTerminal(ptm *os.File, background string) []byte {
 	const (
@@ -652,7 +652,7 @@ func runCommandRealGitHubPTY(t *testing.T, dir string, env []string, name string
 	}
 }
 
-// ghReadOracle executes a gh read command through both gw gh (through the
+// ghReadOracle executes a gh read command through both bx gh (through the
 // Bastion, with the native-gh stub tripwire first on PATH) and native gh
 // 2.107.0 (with the same GitHub token), then compares exit code, stdout, and
 // stderr under an explicit ghCompareMode with secret-guarded failure reporting.
@@ -700,12 +700,12 @@ func (o ghReadOracle) runBoth(t *testing.T, step, dir string, tty bool, args ...
 		nativeRes = runCommand(t, dir, ghEnv, o.ghOracleBin, args...)
 	}
 	if gwRes.code == nativeGHStubExit {
-		t.Fatalf("step %s: gw gh %v delegated to native gh stub\nstderr:\n%s", step, args, formatSafeOutput(gwRes.err, o.secrets))
+		t.Fatalf("step %s: bx gh %v delegated to native gh stub\nstderr:\n%s", step, args, formatSafeOutput(gwRes.err, o.secrets))
 	}
 	return gwRes, nativeRes
 }
 
-// compareMode runs args in pipe or PTY mode through both gw gh and native gh
+// compareMode runs args in pipe or PTY mode through both bx gh and native gh
 // and fails t with a secret-guarded, bounded diff if they diverge under mode.
 func (o ghReadOracle) compareMode(t *testing.T, step, dir string, tty bool, mode ghCompareMode, args ...string) commandResult {
 	t.Helper()
@@ -715,7 +715,7 @@ func (o ghReadOracle) compareMode(t *testing.T, step, dir string, tty bool, mode
 		if tty {
 			streamMode = "tty"
 		}
-		t.Fatalf("step %s (%s): gw gh %v diverged from native gh 2.107.0:\n%s",
+		t.Fatalf("step %s (%s): bx gh %v diverged from native gh 2.107.0:\n%s",
 			step, streamMode, args, formatSafeCommandDiff(nativeRes, gwRes, o.secrets))
 	}
 	return gwRes
@@ -732,7 +732,7 @@ func (o ghReadOracle) compareSuccessMode(t *testing.T, step, dir string, tty boo
 	t.Helper()
 	res := o.compareMode(t, step, dir, tty, mode, args...)
 	if res.code != 0 {
-		t.Fatalf("step %s: gw gh %v and native gh both exited %d, want 0\nstdout:\n%s\nstderr:\n%s",
+		t.Fatalf("step %s: bx gh %v and native gh both exited %d, want 0\nstdout:\n%s\nstderr:\n%s",
 			step, args, res.code, formatSafeOutput(res.out, o.secrets), formatSafeOutput(res.err, o.secrets))
 	}
 	return res
@@ -751,7 +751,7 @@ func (o ghReadOracle) compareJSON(t *testing.T, step, dir string, out any, args 
 	res := o.compareSuccess(t, step, dir, false, args...)
 	if out != nil {
 		if err := json.Unmarshal([]byte(res.out), out); err != nil {
-			t.Fatalf("step %s: decode gw gh %v JSON: %v\n%s", step, args, err, formatSafeOutput(res.out, o.secrets))
+			t.Fatalf("step %s: decode bx gh %v JSON: %v\n%s", step, args, err, formatSafeOutput(res.out, o.secrets))
 		}
 	}
 	return res
@@ -766,7 +766,7 @@ func (o ghReadOracle) comparePipeAndTTY(t *testing.T, step, dir string, pipeMode
 	return pipeRes
 }
 
-// compareRunLogStable collects both gw gh and native gh `run view --log`
+// compareRunLogStable collects both bx gh and native gh `run view --log`
 // outputs alongside before/after step-log archive probes. If GitHub drops
 // per-step files mid-pair (before != after), it retries once on the stable
 // archive; when stable, it enforces exact byte-for-byte equality without
@@ -811,7 +811,7 @@ func compareRunLogStableErr(
 			return fmt.Errorf("step run-log: log archive did not stabilize after %d attempts (%v -> %v)", maxAttempts, before, after)
 		}
 		if gwRes.code != 0 || nativeRes.code != 0 || gwRes.err != nativeRes.err || gwRes.out != nativeRes.out {
-			return fmt.Errorf("step run-log: gw gh run view %s --log diverged from native gh (stable per-step=%v): gw(code=%d, stdout=%dB/%d lines) native(code=%d, stdout=%dB/%d lines) first differing stdout line=L%d\n%s",
+			return fmt.Errorf("step run-log: bx gh run view %s --log diverged from native gh (stable per-step=%v): gw(code=%d, stdout=%dB/%d lines) native(code=%d, stdout=%dB/%d lines) first differing stdout line=L%d\n%s",
 				runID, before,
 				gwRes.code, len(gwRes.out), strings.Count(gwRes.out, "\n"),
 				nativeRes.code, len(nativeRes.out), strings.Count(nativeRes.out, "\n"),
@@ -820,7 +820,7 @@ func compareRunLogStableErr(
 			)
 		}
 		if err := checkProbeRunLog(gwRes.out, before, stepNames); err != nil {
-			return fmt.Errorf("step run-log: gw gh run view %s --log failed shape check (per-step=%v): %w (stdout=%dB)", runID, before, err, len(gwRes.out))
+			return fmt.Errorf("step run-log: bx gh run view %s --log failed shape check (per-step=%v): %w (stdout=%dB)", runID, before, err, len(gwRes.out))
 		}
 		return nil
 	}
@@ -828,13 +828,13 @@ func compareRunLogStableErr(
 }
 
 // checkGHUnsupportedRefusal validates the exact rule-97 unsupported-command
-// refusal format emitted by gw gh (never delegating to native gh stub exit 97
+// refusal format emitted by bx gh (never delegating to native gh stub exit 97
 // and never accepting an unrelated startup or Bastion error).
 func checkGHUnsupportedRefusal(res commandResult, wantWhat, wantInstead string) error {
 	if res.code == nativeGHStubExit {
 		return fmt.Errorf("delegated to native gh stub (exit %d)", nativeGHStubExit)
 	}
-	wantErr := fmt.Sprintf("gw gh: %s is not supported through Bastion; %s\n", wantWhat, wantInstead)
+	wantErr := fmt.Sprintf("bx gh: %s is not supported through Bastion; %s\n", wantWhat, wantInstead)
 	if res.code != 1 || res.out != "" || res.err != wantErr {
 		return fmt.Errorf("got exit %d stdout=%q stderr=%q, want exit 1 empty stdout and exact stderr %q",
 			res.code, res.out, res.err, wantErr)
@@ -1135,7 +1135,7 @@ func checkTokenPRViewAndChecks(
 		prView := oracle.compareSuccess(t, "pr-view-text", wsDir, false, "pr", "view", prNum, "-R", repoSlug)
 		for _, want := range []string{"title:\t" + probePR.Title + "\n", "state:\tOPEN\n", "number:\t" + prNum + "\n", "url:\t" + probePR.URL + "\n"} {
 			if !strings.Contains(prView.out, want) {
-				t.Fatalf("step pr-view: gw gh pr view %s lacks %q:\n%s", prNum, want, formatSafeOutput(prView.out, oracle.secrets))
+				t.Fatalf("step pr-view: bx gh pr view %s lacks %q:\n%s", prNum, want, formatSafeOutput(prView.out, oracle.secrets))
 			}
 		}
 		oracle.compareSuccess(t, "pr-view-comments", wsDir, false, "pr", "view", prNum, "-R", repoSlug, "-c")
@@ -1143,7 +1143,7 @@ func checkTokenPRViewAndChecks(
 		oracle.compareJSON(t, "pr-view-projectItems", wsDir, nil, "pr", "view", prNum, "-R", repoSlug, "--json", "number,title,projectItems")
 		prChecks := oracle.comparePipeAndTTY(t, "pr-checks", wsDir, ghCompareExact, ghCompareExact, "pr", "checks", prNum, "-R", repoSlug)
 		if row, ok := tsvRow(prChecks.out, 0, realGitHubProbeJobName); !ok || len(row) < 2 || row[1] != "pass" {
-			t.Fatalf("step pr-checks: gw gh pr checks %s lacks passing %q check:\n%s", prNum, realGitHubProbeJobName, formatSafeOutput(prChecks.out, oracle.secrets))
+			t.Fatalf("step pr-checks: bx gh pr checks %s lacks passing %q check:\n%s", prNum, realGitHubProbeJobName, formatSafeOutput(prChecks.out, oracle.secrets))
 		}
 		oracle.compareJSON(t, "pr-view-statusCheckRollup", wsDir, nil, "pr", "view", prNum, "-R", repoSlug, "--json", "number,statusCheckRollup")
 		oracle.compareJSON(t, "pr-list-statusCheckRollup", wsDir, nil, "pr", "list", "-R", repoSlug, "--head", probeBranch, "--state", "open", "--json", "number,statusCheckRollup")
@@ -1165,7 +1165,7 @@ func checkTokenPRViewAndChecks(
 		} {
 			gwRes, nativeRes := oracle.runBoth(t, tc.step, wsDir, false, tc.args...)
 			if got := ghOutcomeOf(gwRes); got != ghOrgRefused || gwRes.out != "" || gwRes.err != ghOrgRefusal {
-				t.Fatalf("step %s: gw gh %v ended %+v\nstdout:\n%s\nstderr:\n%s\nwant %q",
+				t.Fatalf("step %s: bx gh %v ended %+v\nstdout:\n%s\nstderr:\n%s\nwant %q",
 					tc.step, tc.args, got, formatSafeOutput(gwRes.out, oracle.secrets), formatSafeOutput(gwRes.err, oracle.secrets), ghOrgRefusal)
 			}
 			if err := checkNativeOrgDenied(nativeRes); err != nil {
@@ -1177,7 +1177,7 @@ func checkTokenPRViewAndChecks(
 		oracle.compareJSON(t, "pr-view-projectItems", wsDir, nil, "pr", "view", prNum, "-R", repoSlug, "--json", "number,title,projectItems")
 		prChecks := oracle.comparePipeAndTTY(t, "pr-checks", wsDir, ghCompareExact, ghCompareExact, "pr", "checks", prNum, "-R", repoSlug)
 		if row, ok := tsvRow(prChecks.out, 0, realGitHubProbeJobName); !ok || len(row) < 2 || row[1] != "pass" {
-			t.Fatalf("step pr-checks: gw gh pr checks %s lacks passing %q check:\n%s", prNum, realGitHubProbeJobName, formatSafeOutput(prChecks.out, oracle.secrets))
+			t.Fatalf("step pr-checks: bx gh pr checks %s lacks passing %q check:\n%s", prNum, realGitHubProbeJobName, formatSafeOutput(prChecks.out, oracle.secrets))
 		}
 		oracle.compareJSON(t, "pr-view-statusCheckRollup", wsDir, nil, "pr", "view", prNum, "-R", repoSlug, "--json", "number,statusCheckRollup")
 		oracle.compareJSON(t, "pr-list-statusCheckRollup", wsDir, nil, "pr", "list", "-R", repoSlug, "--head", probeBranch, "--state", "open", "--json", "number,statusCheckRollup")
@@ -1201,7 +1201,7 @@ func checkTokenPRViewAndChecks(
 		} {
 			gwRes, nativeRes := oracle.runBoth(t, tc.step, wsDir, false, tc.args...)
 			if got := ghOutcomeOf(gwRes); got != ghChecksRefused || gwRes.out != "" || gwRes.err != ghChecksRefusal {
-				t.Fatalf("step %s: gw gh %v ended %+v\nstdout:\n%s\nstderr:\n%s\nwant %q",
+				t.Fatalf("step %s: bx gh %v ended %+v\nstdout:\n%s\nstderr:\n%s\nwant %q",
 					tc.step, tc.args, got, formatSafeOutput(gwRes.out, oracle.secrets), formatSafeOutput(gwRes.err, oracle.secrets), ghChecksRefusal)
 			}
 			if err := checkNativeChecksDenied(nativeRes, tc.spec); err != nil {
@@ -2899,7 +2899,7 @@ func runRealGitHubProjectsWrites(t *testing.T, rc realGitHubTokenRunContext, own
 
 	if rc.tokenKind != tokenKindClassicBroad {
 		// Unscoped tokens must specifically refuse project creation on BOTH
-		// gw gh and native gh. Run gw gh first and verify before invoking
+		// bx gh and native gh. Run bx gh first and verify before invoking
 		// native gh, recording any unexpected ID for cleanup.
 		gwArgs := []string{"gh", "project", "item-create", num, "--owner", owner, "--title", draftTitle, "--format", "json"}
 		gwRes := runCommand(t, rc.wsDir, rc.oracle.envWithTerm(rc.oracle.gwEnv, false), rc.oracle.gwBin, gwArgs...)
@@ -2914,7 +2914,7 @@ func runRealGitHubProjectsWrites(t *testing.T, rc realGitHubTokenRunContext, own
 				rc.manifest.updateProjectDraftID(t, draftTitle, created.ID)
 			}
 		}
-		if err := checkProjectsRefusal(gwRes, "gw gh project item-create ("+string(rc.tokenKind)+")"); err != nil {
+		if err := checkProjectsRefusal(gwRes, "bx gh project item-create ("+string(rc.tokenKind)+")"); err != nil {
 			t.Fatalf("step project-item-create-unscoped: %v", err)
 		}
 

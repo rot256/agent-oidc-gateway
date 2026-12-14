@@ -23,7 +23,7 @@ import (
 // Bastion process: an agent stores a secret with a description and redeems
 // it under the grants storing gave it; another agent asks for it with the
 // reference, a human approves on the approval page (which shows who stored
-// it and the description), and it redeems; gw rm and Revoke All end grants
+// it and the description), and it redeems; bx rm and Revoke All end grants
 // but keep the secret, after which the creator needs approval again; the
 // Stored Secrets page lists the secret without its value and deletes it,
 // which ends every grant. Bastion's log never holds the value or the
@@ -101,9 +101,9 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 			t.Helper()
 			return runCommandInput(t, dir, append(env, extra...), stdin, gwBin, args...)
 		}
-		got := gw("", []string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init")
+		got := gw("", []string{"BX_CLIENT_TOKEN=" + enrolled.Token}, "init")
 		if got.code != 0 || got.err != "" {
-			t.Fatalf("gw init %s: %+v", name, got)
+			t.Fatalf("bx init %s: %+v", name, got)
 		}
 		return gw, extractCLIField(t, got.out, "name: ")
 	}
@@ -113,15 +113,15 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 		t.Helper()
 		got := gw("", []string{"SECRET=" + ref}, "run", "/bin/sh", "-c", `printf '%s' "$SECRET"`)
 		if strings.Contains(got.err, secretValue) {
-			t.Fatal("gw run printed the value on stderr")
+			t.Fatal("bx run printed the value on stderr")
 		}
 		return got
 	}
 
 	// Storing gives alpha both grants at once.
 	stored := alpha(secretValue+"\n", nil, "tokenize", "--description", description)
-	if stored.code != 0 || stored.err != "" || !strings.HasPrefix(stored.out, "gwref:stored/") {
-		t.Fatalf("gw tokenize: %+v", stored)
+	if stored.code != 0 || stored.err != "" || !strings.HasPrefix(stored.out, "bxref:stored/") {
+		t.Fatalf("bx tokenize: %+v", stored)
 	}
 	ref := strings.TrimSpace(stored.out)
 	if got := redeem(alpha, ref); got.code != 0 || got.out != secretValue {
@@ -132,20 +132,20 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 		t.Fatalf("alpha list: %+v", got)
 	}
 
-	// beta holds no grant: it is told the gw add to run, and a reference
+	// beta holds no grant: it is told the bx add to run, and a reference
 	// that names nothing is refused.
-	if got := redeem(beta, ref); got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw add 'token:redeem="+ref+"'") {
+	if got := redeem(beta, ref); got.code != 4 || got.out != "" || !strings.Contains(got.err, "bx add 'token:redeem="+ref+"'") {
 		t.Fatalf("beta redeem without a grant: %+v", got)
 	}
-	missing := "gwref:stored/" + strings.Repeat("0", 32)
+	missing := "bxref:stored/" + strings.Repeat("0", 32)
 	if got := beta("", nil, "add", "token:redeem="+missing); got.code != 1 || !strings.Contains(got.err, "(stored_missing)") {
-		t.Fatalf("gw add for a missing ref: %+v", got)
+		t.Fatalf("bx add for a missing ref: %+v", got)
 	}
 
 	// beta asks, the human sees who stored it and its description.
 	add := beta("", nil, "add", "token:redeem="+ref)
 	if add.code != 10 {
-		t.Fatalf("beta gw add: %+v", add)
+		t.Fatalf("beta bx add: %+v", add)
 	}
 	page := getPage(strings.TrimPrefix(extractCLIField(t, add.out, "approval_url: "), f.uiOrigin))
 	for _, want := range []string{"Secret:Redeem", ref, "Stored by agent <code><bdi>" + alphaName + "</bdi></code>", description} {
@@ -155,21 +155,21 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 	}
 	approve(add.out)
 	if got := beta("", nil, "wait"); got.code != 0 {
-		t.Fatalf("beta gw wait: %+v", got)
+		t.Fatalf("beta bx wait: %+v", got)
 	}
 	if got := redeem(beta, ref); got.code != 0 || got.out != secretValue {
 		t.Fatalf("beta redeem: %+v", got)
 	}
-	if got := beta("", nil, "tokenize", "--delete", ref); got.code != 1 || !strings.Contains(got.err, "gw add 'token:delete="+ref+"'") {
+	if got := beta("", nil, "tokenize", "--delete", ref); got.code != 1 || !strings.Contains(got.err, "bx add 'token:delete="+ref+"'") {
 		t.Fatalf("beta delete without token:delete: %+v", got)
 	}
 
-	// gw rm ends beta's grant; the secret stays.
+	// bx rm ends beta's grant; the secret stays.
 	if got := beta("", nil, "rm", "token:redeem="+ref); got.code != 0 {
-		t.Fatalf("beta gw rm: %+v", got)
+		t.Fatalf("beta bx rm: %+v", got)
 	}
 	if got := redeem(beta, ref); got.code != 4 {
-		t.Fatalf("beta redeem after gw rm: %+v", got)
+		t.Fatalf("beta redeem after bx rm: %+v", got)
 	}
 
 	// The Stored Secrets page lists it without the value.
@@ -187,7 +187,7 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 	// human's approval to use it again.
 	revokeAll := loadForm(t, ui, f.uiOrigin+"/", "/revoke/all")
 	submitForm(t, ui, f.uiOrigin, revokeAll, http.StatusOK)
-	if got := redeem(alpha, ref); got.code != 4 || !strings.Contains(got.err, "gw add 'token:redeem="+ref+"'") {
+	if got := redeem(alpha, ref); got.code != 4 || !strings.Contains(got.err, "bx add 'token:redeem="+ref+"'") {
 		t.Fatalf("alpha redeem after Revoke All: %+v", got)
 	}
 	if !strings.Contains(getPage("/secrets"), ref) {
@@ -224,7 +224,7 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 			t.Fatalf("Bastion log holds %q", forbidden)
 		}
 	}
-	id := strings.TrimPrefix(ref, "gwref:stored/")
+	id := strings.TrimPrefix(ref, "bxref:stored/")
 	for _, want := range []string{`"msg":"secret_stored"`, `"msg":"stored_secret_shared"`, `"msg":"stored_secret_deleted_by_owner"`, `"ref":"` + id + `"`} {
 		if !strings.Contains(logs, want) {
 			t.Fatalf("Bastion log lacks %s", want)

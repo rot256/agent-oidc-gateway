@@ -53,8 +53,8 @@ func TestGHCompareModesAndCounterexamples(t *testing.T) {
 		t.Fatal("counterexample 3 collapsed differing check durations")
 	}
 
-	// Forward progression ONLY: want = native gh (ran second), got = gw gh (ran first).
-	// Matches renderRunViewSummary (cmd/gw/gh_render_extra.go): leading newline (index 0),
+	// Forward progression ONLY: want = native gh (ran second), got = bx gh (ran first).
+	// Matches renderRunViewSummary (cmd/bx/gh_render_extra.go): leading newline (index 0),
 	// title header (index 1), trigger line (index 2), blank separator (index 3).
 	rvMin0 := "\n✓ main probe · 123\nTriggered via push less than a minute ago\n\nJOBS\n✓ probe in 2s (ID 456)\n"
 	rvMin1 := "\n✓ main probe · 123\nTriggered via push about 1 minute ago\n\nJOBS\n✓ probe in 2s (ID 456)\n"
@@ -316,7 +316,7 @@ fi
 func TestCheckGHUnsupportedRefusal(t *testing.T) {
 	exact := commandResult{
 		code: 1,
-		err:  "gw gh: gh api is not supported through Bastion; " + ghListCommandsHintText + "\n",
+		err:  "bx gh: gh api is not supported through Bastion; " + ghListCommandsHintText + "\n",
 	}
 	if err := checkGHUnsupportedRefusal(exact, "gh api", ghListCommandsHintText); err != nil {
 		t.Fatalf("exact refusal rejected: %v", err)
@@ -326,7 +326,7 @@ func TestCheckGHUnsupportedRefusal(t *testing.T) {
 		res  commandResult
 	}{
 		{"native-stub-exit-97", commandResult{code: nativeGHStubExit, err: "native gh stub: api repos/o/r\n"}},
-		{"startup-error", commandResult{code: 1, err: "gw: could not open state dir\n"}},
+		{"startup-error", commandResult{code: 1, err: "bx: could not open state dir\n"}},
 		{"non-empty-stdout", commandResult{code: 1, out: "{}\n", err: exact.err}},
 		{"wrong-exit-code", commandResult{code: 2, err: exact.err}},
 		{"exit-zero", commandResult{code: 0}},
@@ -2689,7 +2689,7 @@ func TestCheckBlankReviewRefusalNoExtraWrite(t *testing.T) {
 		return out, err
 	}
 
-	rejected := commandResult{code: 1, err: "gw gh: Bastion error (422 upstream_rejected): Body cannot be blank\n"}
+	rejected := commandResult{code: 1, err: "bx gh: Bastion error (422 upstream_rejected): Body cannot be blank\n"}
 	if err := checkBlankReviewRefusal(rejected, readReviews); err != nil {
 		t.Fatalf("rejected blank review failed: %v", err)
 	}
@@ -2813,16 +2813,16 @@ func TestRecordedGraphQLScopeParityOnCombinedTree(t *testing.T) {
 		"TZ=UTC",
 		"TERM=dumb",
 		"COLUMNS=" + strconv.Itoa(realGitHubPTYCols),
-		"GW_DIR=" + gwStateDir,
-		"GW_ORIGIN=" + f.agentOrigin,
-		"GW_SERVER_CERT=" + pki.leafCertFn,
-		"GW_CA_FILE=" + pki.caFile,
+		"BX_DIR=" + gwStateDir,
+		"BX_ORIGIN=" + f.agentOrigin,
+		"BX_SERVER_CERT=" + pki.leafCertFn,
+		"BX_CA_FILE=" + pki.caFile,
 	}
 	runGW := func(args ...string) commandResult {
 		return runCommand(t, wsDir, env, gwBin, args...)
 	}
 
-	if res := runCommand(t, wsDir, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), gwBin, "init"); res.code != 0 {
+	if res := runCommand(t, wsDir, append(slices.Clone(env), "BX_CLIENT_TOKEN="+enrolled.Token), gwBin, "init"); res.code != 0 {
 		t.Fatalf("init: %+v", res)
 	}
 
@@ -2896,12 +2896,12 @@ func TestRecordedGraphQLScopeParityOnCombinedTree(t *testing.T) {
 		}
 	})
 
-	// 4. Rule-97 refusal for `gw gh api` (no native-gh stub fallback).
+	// 4. Rule-97 refusal for `bx gh api` (no native-gh stub fallback).
 	if err := checkGHUnsupportedRefusal(runGW("gh", "api", "repos/"+githubRepo), "gh api", ghListCommandsHintText); err != nil {
 		t.Fatalf("rule-97 gh api refusal: %v", err)
 	}
 
-	// 5. Finding r3 #5: Real rendered `gw gh run view` (plain and --verbose) in
+	// 5. Finding r3 #5: Real rendered `bx gh run view` (plain and --verbose) in
 	//    BOTH pipe and PTY/TTY modes must accept a valid forward time-bucket
 	//    boundary transition on the rendered trigger header (line index 2) and
 	//    reject backward transitions or differing job durations.

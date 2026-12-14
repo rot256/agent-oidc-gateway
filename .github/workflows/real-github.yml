@@ -7,7 +7,7 @@ name: Real GitHub E2E
 # get no canary secrets, other branches, Dependabot) get no run.
 # It uses the runner's own git and ssh (whatever ubuntu-latest ships) and
 # provisions the pinned gh binary from scripts/oracle-tools.json with SHA-256
-# verification for side-by-side output comparison against gw gh.
+# verification for side-by-side output comparison against bx gh.
 on:
   pull_request:
     branches: [main]

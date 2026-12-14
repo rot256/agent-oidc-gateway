@@ -24,10 +24,10 @@ import (
 )
 
 // TestIntegrationLogs drives the real gw binary against the real Bastion:
-// gw logs is refused without a gateway:logs grant and names the command to
+// bx logs is refused without a gateway:logs grant and names the command to
 // add it, prints every agent's entries as one JSON object per line once the
 // grant is approved by a person or by an approval-free rule, logs each read,
-// and is refused again after gw rm. It also reads the log over HTTP/2 and
+// and is refused again after bx rm. It also reads the log over HTTP/2 and
 // ends transfers mid-stream, which once crashed Bastion.
 func TestIntegrationLogs(t *testing.T) {
 	gwBin := buildRunGW(t, t.TempDir())
@@ -89,8 +89,8 @@ func testGWLogs(t *testing.T, gwBin, gatewayBin, access string) {
 			t.Helper()
 			return runCommand(t, dir, append(slices.Clone(env), extra...), gwBin, args...)
 		}
-		if got := run([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init"); got.code != 0 || got.err != "" {
-			t.Fatalf("gw init %s: %+v", name, got)
+		if got := run([]string{"BX_CLIENT_TOKEN=" + enrolled.Token}, "init"); got.code != 0 || got.err != "" {
+			t.Fatalf("bx init %s: %+v", name, got)
 		}
 		return func(args ...string) commandResult {
 			t.Helper()
@@ -102,15 +102,15 @@ func testGWLogs(t *testing.T, gwBin, gatewayBin, access string) {
 
 	// The writer leaves its own entries: an approval-free grant.
 	if got := writer("add", "token:use=fixture@https://api.example.com"); got.code != 0 || !strings.Contains(got.out, "status: approved") {
-		t.Fatalf("writer gw add: %+v", got)
+		t.Fatalf("writer bx add: %+v", got)
 	}
 
 	refused := func(when string) {
 		t.Helper()
 		got := reader("logs")
 		if got.code == 0 || got.out != "" || !strings.Contains(got.err, "grant_missing") ||
-			!strings.Contains(got.err, "run: gw add 'gateway:logs'") {
-			t.Fatalf("gw logs %s: %+v", when, got)
+			!strings.Contains(got.err, "run: bx add 'gateway:logs'") {
+			t.Fatalf("bx logs %s: %+v", when, got)
 		}
 	}
 	refused("without the grant")
@@ -118,11 +118,11 @@ func testGWLogs(t *testing.T, gwBin, gatewayBin, access string) {
 	add := reader("add", "gateway:logs")
 	if access == "none" {
 		if add.code != 0 || !strings.Contains(add.out, "status: approved") {
-			t.Fatalf("approval-free gw add gateway:logs: %+v", add)
+			t.Fatalf("approval-free bx add gateway:logs: %+v", add)
 		}
 	} else {
 		if add.code != 10 {
-			t.Fatalf("gw add gateway:logs: %+v", add)
+			t.Fatalf("bx add gateway:logs: %+v", add)
 		}
 		refused("while the request is pending")
 		link := extractCLIField(t, add.out, "approval_url: ")
@@ -132,7 +132,7 @@ func testGWLogs(t *testing.T, gwBin, gatewayBin, access string) {
 			t.Fatal("approval page did not confirm approval")
 		}
 		if got := reader("wait"); got.code != 0 || !strings.Contains(got.out, "gateway:logs") {
-			t.Fatalf("gw wait: %+v", got)
+			t.Fatalf("bx wait: %+v", got)
 		}
 	}
 
@@ -146,14 +146,14 @@ func testGWLogs(t *testing.T, gwBin, gatewayBin, access string) {
 		t.Helper()
 		got := reader("logs")
 		if got.code != 0 || got.err != "" || !strings.HasSuffix(got.out, "\n") {
-			t.Fatalf("gw logs: %+v", got)
+			t.Fatalf("bx logs: %+v", got)
 		}
 		var entries []entry
 		for _, line := range strings.Split(strings.TrimSuffix(got.out, "\n"), "\n") {
 			var e entry
 			dec := json.NewDecoder(strings.NewReader(line))
 			if err := dec.Decode(&e); err != nil || dec.More() || e.Msg == "" || e.Level == "" || e.Time == "" {
-				t.Fatalf("gw logs line is not one JSON entry: %q (%v)", line, err)
+				t.Fatalf("bx logs line is not one JSON entry: %q (%v)", line, err)
 			}
 			entries = append(entries, e)
 		}
@@ -167,7 +167,7 @@ func testGWLogs(t *testing.T, gwBin, gatewayBin, access string) {
 		}
 	}
 	if len(agents) < 2 {
-		t.Fatalf("gw logs shows entries from %d agents, want both reader and writer: %+v", len(agents), entries)
+		t.Fatalf("bx logs shows entries from %d agents, want both reader and writer: %+v", len(agents), entries)
 	}
 	// Each read is logged; the next read shows it.
 	reads := func(entries []entry) map[string]int {
@@ -180,16 +180,16 @@ func testGWLogs(t *testing.T, gwBin, gatewayBin, access string) {
 		return n
 	}
 	if n := reads(entries); len(n) != 0 {
-		t.Fatalf("the first gw logs already shows reads: %v", n)
+		t.Fatalf("the first bx logs already shows reads: %v", n)
 	}
 	n := reads(read())
 	if len(n) != 1 {
-		t.Fatalf("a later gw logs shows reads by %v, want the reader's one read", n)
+		t.Fatalf("a later bx logs shows reads by %v, want the reader's one read", n)
 	}
 	var readerID string
 	for id, count := range n {
 		if count != 1 || !agents[id] {
-			t.Fatalf("a later gw logs shows reads by %v, want one by the reader", n)
+			t.Fatalf("a later bx logs shows reads by %v, want one by the reader", n)
 		}
 		readerID = id
 	}
@@ -197,13 +197,13 @@ func testGWLogs(t *testing.T, gwBin, gatewayBin, access string) {
 	readOverHTTP2(t, f, writer)
 	n = reads(read())
 	if n[readerID] != 2 || len(n) != 2 {
-		t.Fatalf("gw logs after the HTTP/2 reads shows reads by %v, want two by the reader and the HTTP/2 reader's", n)
+		t.Fatalf("bx logs after the HTTP/2 reads shows reads by %v, want two by the reader and the HTTP/2 reader's", n)
 	}
 
 	if got := reader("rm", "gateway:logs"); got.code != 0 || !strings.Contains(got.out, "released_grants: 1") {
-		t.Fatalf("gw rm gateway:logs: %+v", got)
+		t.Fatalf("bx rm gateway:logs: %+v", got)
 	}
-	refused("after gw rm")
+	refused("after bx rm")
 }
 
 // readOverHTTP2 enrolls a third agent outside gw, gives it gateway:logs and
@@ -289,7 +289,7 @@ func readOverHTTP2(t *testing.T, f lifecycle, alive func(args ...string) command
 	// Bastion is still up and serving.
 	time.Sleep(200 * time.Millisecond)
 	if got := alive("status"); got.code != 0 {
-		t.Fatalf("gw status after HTTP/2 logs reads: %+v", got)
+		t.Fatalf("bx status after HTTP/2 logs reads: %+v", got)
 	}
 }
 

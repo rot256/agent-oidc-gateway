@@ -24,8 +24,8 @@ import (
 
 func buildRunGW(t *testing.T, root string) string {
 	t.Helper()
-	gw := filepath.Join(root, "gw")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", gw, "../cmd/gw")
+	gw := filepath.Join(root, "bx")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", gw, "../cmd/bx")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build gw: %v\n%s", err, out)
 	}
@@ -34,15 +34,15 @@ func buildRunGW(t *testing.T, root string) string {
 
 // runTestEnv is gw's environment for a test Bastion. home is in the
 // test's temporary directory; gw's upward search for a workspace stops at
-// home's parent, so a gw run against the test Bastion never finds the .gw
+// home's parent, so a bx run against the test Bastion never finds the .gw
 // of a directory enclosing the test's temporary directory (such as the
 // caller's own workspace when TMPDIR lies inside it).
 func runTestEnv(home string, gateway lifecycle) []string {
 	return []string{
 		"PATH=/usr/bin:/bin", "LC_ALL=C", "TZ=UTC", "TERM=dumb", "COLUMNS=80", "HOME=" + home,
-		"CHECKPOINT_DISABLE=1", "GW_ORIGIN=" + gateway.agentOrigin,
-		"GW_SERVER_CERT=" + gateway.pki.leafCertFn, "GW_CA_FILE=" + gateway.pki.caFile,
-		"GW_CEILING_DIRECTORIES=" + filepath.Dir(home),
+		"CHECKPOINT_DISABLE=1", "BX_ORIGIN=" + gateway.agentOrigin,
+		"BX_SERVER_CERT=" + gateway.pki.leafCertFn, "BX_CA_FILE=" + gateway.pki.caFile,
+		"BX_CEILING_DIRECTORIES=" + filepath.Dir(home),
 	}
 }
 
@@ -81,14 +81,14 @@ func TestIntegrationRunForwarding(t *testing.T) {
 			t.Fatalf("gw command returned %d, stdout %q, stderr %q", got.code, got.out, got.err)
 		}
 	}
-	must([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init")
+	must([]string{"BX_CLIENT_TOKEN=" + enrolled.Token}, "init")
 	grant := func(args ...string) {
 		t.Helper()
 		got := run(nil, append([]string{"add"}, args...)...)
 		_, rest, _ := strings.Cut(got.out, "request_id: ")
 		id, _, _ := strings.Cut(rest, "\n")
 		if got.code != 10 || id == "" {
-			t.Fatalf("gw add returned %d, stdout %q, stderr %q", got.code, got.out, got.err)
+			t.Fatalf("bx add returned %d, stdout %q, stderr %q", got.code, got.out, got.err)
 		}
 		view, err := f.service.ApprovePageView(t.Context(), id)
 		if err != nil {
@@ -100,12 +100,12 @@ func TestIntegrationRunForwarding(t *testing.T) {
 		}
 	}
 
-	offline := run([]string{"GW_SERVER_CERT=/no-pin"}, "run", "/bin/sh", "-c", "exit 42")
+	offline := run([]string{"BX_SERVER_CERT=/no-pin"}, "run", "/bin/sh", "-c", "exit 42")
 	if offline != (commandResult{code: 42}) {
 		t.Fatalf("run without selections consulted enrollment settings: %+v", offline)
 	}
 	selector := "fixture@" + f.upstream.URL
-	ref := "gwref:token/" + selector
+	ref := "bxref:token/" + selector
 	envRef := "V=" + ref
 	executable, err := os.Executable()
 	if err != nil {
@@ -118,10 +118,10 @@ func TestIntegrationRunForwarding(t *testing.T) {
 		code  int
 		text  string
 	}{
-		{[]string{"V=gwref:token/SECRET_SENTINEL"}, 2, "malformed reference in \"V\""},
-		{[]string{envRef, "V_GW_URL="}, 2, "companion variable already set"},
-		{[]string{envRef, "V_GW_CA_FILE=hostile.pem"}, 2, "companion variable already set"},
-		{[]string{"V=gwref:cloudflare/dns"}, 2, "malformed reference"},
+		{[]string{"V=bxref:token/SECRET_SENTINEL"}, 2, "malformed reference in \"V\""},
+		{[]string{envRef, "V_BX_URL="}, 2, "companion variable already set"},
+		{[]string{envRef, "V_BX_CA_FILE=hostile.pem"}, 2, "companion variable already set"},
+		{[]string{"V=bxref:cloudflare/dns"}, 2, "malformed reference"},
 		{[]string{envRef}, 4, "no matching forwarding grant"},
 	} {
 		got := run(tc.extra, "run", "/bin/sh", "-c", "echo launched")
@@ -146,7 +146,7 @@ func TestIntegrationRunForwarding(t *testing.T) {
 	issuedBearers := func() int {
 		return strings.Count(f.log.String(), `"msg":"bearer_issued"`)
 	}
-	got := run([]string{envRef, "Z=gwref:token/fixture@https://other.example"}, "run", "/bin/sh", "-c", "echo launched")
+	got := run([]string{envRef, "Z=bxref:token/fixture@https://other.example"}, "run", "/bin/sh", "-c", "echo launched")
 	if got.code != 4 || got.out != "" || issuedBearers() != 1 || deletes.Load() != 0 {
 		t.Fatalf("later denial: got exit %d, %d issued, %d deletes", got.code, issuedBearers(), deletes.Load())
 	}
@@ -162,7 +162,7 @@ func TestIntegrationRunForwarding(t *testing.T) {
 		t.Fatalf("expanded environment must be checked before mint, got exit %d and %d issued", oversize.code, issuedBearers())
 	}
 	must([]string{
-		envRef, "ALIAS=" + ref + "/", "CF=gwref:cloudflare/dns@example.com",
+		envRef, "ALIAS=" + ref + "/", "CF=bxref:cloudflare/dns@example.com",
 		"GW_RUN_TEST_CHILD=reference", "GW_RUN_TEST_ORIGIN=" + f.gateway.agentOrigin, "GW_CF_PATH=/zones/" + f.cf.ZoneID("example.com") + "/dns_records",
 	}, "run", executable, childTest)
 	if issuedBearers() != 2 || deletes.Load() != 0 || f.calls.Load() != 1 {
@@ -170,12 +170,12 @@ func TestIntegrationRunForwarding(t *testing.T) {
 			issuedBearers(), deletes.Load(), f.calls.Load())
 	}
 
-	must([]string{envRef, "GW_CA_FILE=system"}, "run", "/bin/sh", "-c", `
-test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
+	must([]string{envRef, "BX_CA_FILE=system"}, "run", "/bin/sh", "-c", `
+test -n "$V_BX_URL" && test "${V_BX_CA_FILE-unset}" = unset &&
     test "$SSL_CERT_FILE" = /dev/null
 `)
 
-	const cloudRef = "CF=gwref:cloudflare/dns@example.com"
+	const cloudRef = "CF=bxref:cloudflare/dns@example.com"
 	getTokens := func() []string {
 		t.Helper()
 		result := run([]string{envRef, cloudRef}, "run", "/bin/sh", "-c", `printf '%s\n' "$V" "$CF"`)
@@ -195,7 +195,7 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 	writeHCloudOracleFile(t, filepath.Join(bin, "hcloud"), "#!/bin/sh\nprintf '%s' \"$HCLOUD_TOKEN\"\n", 0o700)
 	project := run([]string{"PATH=" + bin + ":/usr/bin:/bin"}, "hcloud", "server", "list")
 	if project.code != 0 || !strings.HasPrefix(project.out, bearer.HetznerPrefix) || len(project.out) != bearer.HetznerLength {
-		t.Fatal("gw hcloud did not hand off a project bearer")
+		t.Fatal("bx hcloud did not hand off a project bearer")
 	}
 	// Bearers are retained by Bastion until expiry (no client-side delete).
 	f.request(t, f.plain, http.MethodGet, "/hcloud/fixture/v1/servers", project.out, http.StatusOK)
@@ -233,7 +233,7 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 		t.Fatalf("parallel runs minted %d extra bearers and deleted %d", issuedBearers()-startIssued, deletes.Load())
 	}
 	assertNoRunCredentialsOnDisk(t, work, append(slices.Clone(initial), project.out)...)
-	if cacheFiles, err := filepath.Glob(filepath.Join(work, ".gw", "gens", "*", "fixed-bearers.json")); err != nil || len(cacheFiles) != 0 {
+	if cacheFiles, err := filepath.Glob(filepath.Join(work, ".bx", "gens", "*", "fixed-bearers.json")); err != nil || len(cacheFiles) != 0 {
 		t.Fatalf("unexpected fixed-bearers.json files: %v (err=%v)", cacheFiles, err)
 	}
 
@@ -243,11 +243,11 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 			got.code, issuedBearers()-startIssued, deletes.Load())
 	}
 	// Forwarding via GW_TOKEN (e.g. for a separate program or shell pipeline)
-	// uses gw run directly with zero credentials written to disk.
+	// uses bx run directly with zero credentials written to disk.
 	consumer := run([]string{"GW_TOKEN=" + ref, "GW_RUN_TEST_CHILD=gw_token", "GW_RUN_TEST_ORIGIN=" + f.gateway.agentOrigin},
 		"run", "/bin/sh", "-c", `exec "$@"`, "sh", executable, childTest)
 	if consumer.code != 0 || f.calls.Load() != 3 || issuedBearers() != startIssued || deletes.Load() != 0 {
-		t.Fatalf("GW_TOKEN forwarding via gw run failed: exit %d (calls=%d, issued=%d, deletes=%d)",
+		t.Fatalf("GW_TOKEN forwarding via bx run failed: exit %d (calls=%d, issued=%d, deletes=%d)",
 			consumer.code, f.calls.Load(),
 			issuedBearers()-startIssued, deletes.Load())
 	}
@@ -276,10 +276,10 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 
 }
 
-// TestRunForwardConsumer is the process gw run starts in
+// TestRunForwardConsumer is the process bx run starts in
 // TestIntegrationRunForwarding. It runs under the package's isolation guard
 // like any test, so it learns Bastion origin from GW_RUN_TEST_ORIGIN,
-// which the guard leaves alone, rather than from GW_ORIGIN.
+// which the guard leaves alone, rather than from BX_ORIGIN.
 func TestRunForwardConsumer(t *testing.T) {
 	mode := os.Getenv("GW_RUN_TEST_CHILD")
 	if mode == "" {
@@ -293,8 +293,8 @@ func TestRunForwardConsumer(t *testing.T) {
 		t.Fatal("launcher changed process-wide CA settings for a forwarding reference")
 	}
 	if mode == "reference" {
-		if os.Getenv("ALIAS") != os.Getenv(name) || os.Getenv("ALIAS_GW_URL") != os.Getenv(name+"_GW_URL") ||
-			os.Getenv("ALIAS_GW_CA_FILE") != os.Getenv(name+"_GW_CA_FILE") {
+		if os.Getenv("ALIAS") != os.Getenv(name) || os.Getenv("ALIAS_BX_URL") != os.Getenv(name+"_BX_URL") ||
+			os.Getenv("ALIAS_BX_CA_FILE") != os.Getenv(name+"_BX_CA_FILE") {
 			t.Fatal("duplicate audience was given different wiring")
 		}
 		checkRunForwardRequest(t, "CF", os.Getenv("GW_CF_PATH"), "")
@@ -304,7 +304,7 @@ func TestRunForwardConsumer(t *testing.T) {
 
 func checkRunForwardRequest(t *testing.T, name, path, body string) {
 	t.Helper()
-	token, base, ca := os.Getenv(name), os.Getenv(name+"_GW_URL"), os.Getenv(name+"_GW_CA_FILE")
+	token, base, ca := os.Getenv(name), os.Getenv(name+"_BX_URL"), os.Getenv(name+"_BX_CA_FILE")
 	if !strings.HasPrefix(token, bearer.ForwardPrefix) || len(token) != bearer.ForwardLength || !filepath.IsAbs(ca) ||
 		!strings.HasPrefix(base, os.Getenv("GW_RUN_TEST_ORIGIN")+"/fwd/https/") {
 		t.Fatalf("missing or invalid forwarding wiring for %s", name)
@@ -334,7 +334,7 @@ func checkRunForwardRequest(t *testing.T, name, path, body string) {
 
 func assertNoRunCredentialsOnDisk(t *testing.T, work string, secrets ...string) {
 	t.Helper()
-	err := filepath.WalkDir(filepath.Join(work, ".gw"), func(path string, entry fs.DirEntry, err error) error {
+	err := filepath.WalkDir(filepath.Join(work, ".bx"), func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || !entry.Type().IsRegular() {
 			return err
 		}
@@ -354,13 +354,13 @@ func assertNoRunCredentialsOnDisk(t *testing.T, work string, secrets ...string) 
 	}
 }
 
-// TestRunTestEnvKeepsGWInsideTheTest: with runTestEnv, gw run below a
+// TestRunTestEnvKeepsGWInsideTheTest: with runTestEnv, bx run below a
 // directory that holds an enrolled .gw (the caller's workspace, when
 // TMPDIR lies inside it) does not find it: the upward search stops at the
 // test's directory.
 func TestRunTestEnvKeepsGWInsideTheTest(t *testing.T) {
 	outer := t.TempDir()
-	callerState := filepath.Join(outer, ".gw")
+	callerState := filepath.Join(outer, ".bx")
 	if err := os.Mkdir(callerState, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +376,7 @@ func TestRunTestEnvKeepsGWInsideTheTest(t *testing.T) {
 	pki := newE2EPKI(t, t.TempDir())
 	got := runCommand(t, work, runTestEnv(home, newLifecycle(t, pki)), gw, "status")
 	if got.code == 0 || !strings.Contains(got.err, "workspace not found") {
-		t.Fatalf("gw status below an enrolled .gw: %+v", got)
+		t.Fatalf("bx status below an enrolled .gw: %+v", got)
 	}
 	if raw, err := os.ReadFile(filepath.Join(callerState, "current")); err != nil || string(raw) != "caller-generation\n" {
 		t.Fatalf("caller's .gw changed: %q, %v", raw, err)

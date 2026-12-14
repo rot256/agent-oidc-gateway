@@ -70,13 +70,13 @@ func TestNativeGitHubProxy(t *testing.T) {
 
 	t.Run("session errors", func(t *testing.T) {
 		env := []string{"HOME=" + home, "PATH=" + native + ":/usr/bin:/bin", "TMPDIR=" + root,
-			"GW_DIR=" + filepath.Join(work, "not-enrolled"), "GIT_CONFIG_NOSYSTEM=1"}
+			"BX_DIR=" + filepath.Join(work, "not-enrolled"), "GIT_CONFIG_NOSYSTEM=1"}
 		for _, args := range [][]string{
 			{"run", "gh", "api", "user"},
 			{"run", "git", "ls-remote", "https://github.com/Acme/widgets"},
 		} {
 			got := runCommand(t, work, env, gw, args...)
-			if got.code == 0 || !strings.Contains(got.err, `gw run: workspace not found; run "gw init" to enroll`) {
+			if got.code == 0 || !strings.Contains(got.err, `bx run: workspace not found; run "bx init" to enroll`) {
 				t.Fatalf("%v did not report the enrollment error: %+v", args, got)
 			}
 		}
@@ -317,16 +317,16 @@ func TestNativeGitHubProxy(t *testing.T) {
 		}
 		return got
 	}
-	const enrollmentNotice = "gw: enrolled with Bastion as "
-	bootstrapEnv := append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token)
+	const enrollmentNotice = "bx: enrolled with Bastion as "
+	bootstrapEnv := append(slices.Clone(env), "BX_CLIENT_TOKEN="+enrolled.Token)
 	if got := runCommand(t, work, bootstrapEnv, gw, "run", "gh", "--version"); got.code != 0 || got.err != "" {
 		t.Fatalf("offline native gh: %+v", got)
 	}
-	if _, err := os.Lstat(filepath.Join(work, ".gw")); !os.IsNotExist(err) {
+	if _, err := os.Lstat(filepath.Join(work, ".bx")); !os.IsNotExist(err) {
 		t.Fatalf("offline native gh changed the workspace: %v", err)
 	}
-	const tokenAdvice = "gw add github:token"
-	const scopedAdvice = "gw add github:contents:read=acme/widgets"
+	const tokenAdvice = "bx add github:token"
+	const scopedAdvice = "bx add github:contents:read=acme/widgets"
 	if got := runCommand(t, work, bootstrapEnv, gw, "run", "gh", "api", "repos/"+slug); got.code != 1 ||
 		strings.Count(got.err, enrollmentNotice) != 1 || strings.Count(got.err, scopedAdvice) != 1 ||
 		strings.Contains(got.err, tokenAdvice) || calls.Load() != 0 {
@@ -346,7 +346,7 @@ func TestNativeGitHubProxy(t *testing.T) {
 	if got := run(collision, "run", "git", "ls-remote", "-b", "local"); got.code != 0 || !strings.Contains(got.out, "refs/heads/main") {
 		t.Errorf("local ls-remote -b with an HTTPS default: %+v", got)
 	}
-	if got := run(work, "run", "git", "ls-remote", "https://github.com/"+slug+".git"); got.code == 0 || !strings.Contains(got.err, "gw add github:token") || calls.Load() != 0 {
+	if got := run(work, "run", "git", "ls-remote", "https://github.com/"+slug+".git"); got.code == 0 || !strings.Contains(got.err, "bx add github:token") || calls.Load() != 0 {
 		t.Fatalf("Git HTTPS request without a grant: %+v", got)
 	}
 	for _, command := range [][]string{
@@ -364,14 +364,14 @@ func TestNativeGitHubProxy(t *testing.T) {
 	testNativeGitLookup(t, env, gw, gh)
 	nestedGitEnv := nestedGitExtensionEnv(t, env, work, gw)
 	repoURL := "https://github.com/" + slug + ".git"
-	markedEnv := append(append([]string(nil), env...), "GW_INTERNAL_NATIVE_GH_GIT=1")
+	markedEnv := append(append([]string(nil), env...), "BX_INTERNAL_NATIVE_GH_GIT=1")
 	if got := runCommand(t, collision, markedEnv, gw, "git", "remote", "get-url", "origin"); got.code != 0 ||
-		got.out != "ssh://git@gw.invalid/"+slug+".git\n" {
-		t.Errorf("the gh marker changed explicit gw git routing: %+v", got)
+		got.out != "ssh://git@bx.invalid/"+slug+".git\n" {
+		t.Errorf("the gh marker changed explicit bx git routing: %+v", got)
 	}
 	if got := runCommand(t, work, markedEnv, gw, "run", "git", "ls-remote", repoURL); got.code == 0 ||
-		!strings.Contains(got.err, "gw add github:token") || calls.Load() != 0 {
-		t.Errorf("the gh marker changed explicit gw run git authorization: %+v", got)
+		!strings.Contains(got.err, "bx add github:token") || calls.Load() != 0 {
+		t.Errorf("the gh marker changed explicit bx run git authorization: %+v", got)
 	}
 	checkNestedDenial := func() {
 		t.Helper()
@@ -402,13 +402,13 @@ func TestNativeGitHubProxy(t *testing.T) {
 	summary := run(work, "caps")
 	if summary.code != 0 || !strings.Contains(summary.out, "github-native") ||
 		strings.Contains(summary.out, "permissions:") || strings.Contains(summary.out, "github:token") {
-		t.Errorf("gw caps named capability summary: %+v", summary)
+		t.Errorf("bx caps named capability summary: %+v", summary)
 	}
 	const warning = "Gives full access to everything Bastion’s GitHub token can reach, as that account."
 	caps := run(work, "caps", "--full")
 	if caps.code != 0 || !strings.Contains(caps.out, "\n  github:token — GitHub:Token (Dangerous) - "+warning+"\n") ||
 		!strings.Contains(caps.out, "github-native") {
-		t.Errorf("gw caps --full omits the targetless token warning or named capability: %+v", caps)
+		t.Errorf("bx caps --full omits the targetless token warning or named capability: %+v", caps)
 	}
 	jsonCaps := run(work, "caps", "--full", "--json")
 	var catalog struct {
@@ -449,7 +449,7 @@ func TestNativeGitHubProxy(t *testing.T) {
 	fixture.owner = opened.HTTPClient
 	grant := fixture.grant(t, githubpolicy.PermToken, "")
 	if got := run(work, "caps"); got.code != 0 || !strings.Contains(got.out, "access:\n") || !strings.Contains(got.out, " github:token ") {
-		t.Errorf("gw caps does not list the live token grant: %+v", got)
+		t.Errorf("bx caps does not list the live token grant: %+v", got)
 	}
 	beforeNested := calls.Load()
 	if got := runCommand(t, work, nestedGitEnv, gw, "run", "gh", "fixture-remote", repoURL); got.code != 0 ||
@@ -876,7 +876,7 @@ func TestNativeGitHubProxy(t *testing.T) {
 		home := t.TempDir()
 		work := t.TempDir()
 		env := append(runTestEnv(home, standing.gateway), "PATH="+native+":/usr/bin:/bin", "TMPDIR="+root, "HTTPS_PROXY=http://127.0.0.1:1")
-		bootstrapEnv := append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token)
+		bootstrapEnv := append(slices.Clone(env), "BX_CLIENT_TOKEN="+enrolled.Token)
 		first := runCommand(t, work, bootstrapEnv, gw, "run", "git", "ls-remote", repoURL, "HEAD")
 		if first.code != 0 || !strings.Contains(first.out, "\tHEAD\n") ||
 			strings.Count(first.err, enrollmentNotice) != 1 {

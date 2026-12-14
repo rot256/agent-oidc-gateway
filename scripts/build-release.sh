@@ -66,12 +66,12 @@ if [[ "$mode" == "checksums" ]]; then
   [[ -z "$arch" ]] || usage
   (
     cd "$out_dir"
-    gw_srv="bastion_${tag}_linux"
-    gw_tgz="gw_${tag}_linux"
-    sha256sum "${gw_srv}_amd64" "${gw_srv}_arm64" "${gw_tgz}_amd64.tar.gz" "${gw_tgz}_arm64.tar.gz" > SHA256SUMS
-    sha256sum "${gw_tgz}_amd64.tar.gz" "${gw_tgz}_arm64.tar.gz" > "gw_${tag}_SHA256SUMS"
+    bx_srv="bastion_${tag}_linux"
+    bx_tgz="bx_${tag}_linux"
+    sha256sum "${bx_srv}_amd64" "${bx_srv}_arm64" "${bx_tgz}_amd64.tar.gz" "${bx_tgz}_arm64.tar.gz" > SHA256SUMS
+    sha256sum "${bx_tgz}_amd64.tar.gz" "${bx_tgz}_arm64.tar.gz" > "bx_${tag}_SHA256SUMS"
     sha256sum -c --strict SHA256SUMS >/dev/null
-    sha256sum -c --strict "gw_${tag}_SHA256SUMS" >/dev/null
+    sha256sum -c --strict "bx_${tag}_SHA256SUMS" >/dev/null
   )
   exit 0
 fi
@@ -92,18 +92,20 @@ esac
 
 mkdir -p "$out_dir"
 
-# gw ships as gw_<tag>_linux_<arch>.tar.gz: the gw binary and its agent
-# skill (skill/SKILL.md and skill/references/), staged here first.
+# bx ships as bx_<tag>_linux_<arch>.tar.gz: the bx binary, a gw
+# compatibility link pointing at bx, and the agent skill (skill/SKILL.md and
+# skill/references/), staged here first.
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 
 ldflags="-s -w -X github.com/rot256/agent-oidc-gateway/internal/buildinfo.releaseVersion=${tag}"
 srv_bin="${out_dir}/bastion_${tag}_linux_${arch}"
-cli_bin="${stage}/gw"
-cli_tgz="${out_dir}/gw_${tag}_linux_${arch}.tar.gz"
+cli_bin="${stage}/bx"
+cli_tgz="${out_dir}/bx_${tag}_linux_${arch}.tar.gz"
 
 CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "${ldflags}" -o "${srv_bin}" ./cmd/bastion
-CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "${ldflags}" -o "${cli_bin}" ./cmd/gw
+CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "${ldflags}" -o "${cli_bin}" ./cmd/bx
+ln -s bx "${stage}/gw"
 
 for bin in "${srv_bin}" "${cli_bin}"; do
   if [[ ! -x "${bin}" ]]; then
@@ -122,8 +124,13 @@ done
 
 if [[ "$(uname -s)" == "Linux" && "$(uname -m)" == "${host_uname_arch}" ]]; then
   got_cli="$("${cli_bin}" --version)"
-  if [[ "${got_cli}" != "gw ${tag}" ]]; then
-    echo "unexpected gw --version output: got '${got_cli}', want 'gw ${tag}'" >&2
+  if [[ "${got_cli}" != "bx ${tag}" ]]; then
+    echo "unexpected bx --version output: got '${got_cli}', want 'bx ${tag}'" >&2
+    exit 1
+  fi
+  got_compat="$("${stage}/gw" --version 2>/dev/null)"
+  if [[ "${got_compat}" != "bx ${tag}" ]]; then
+    echo "unexpected gw --version output: got '${got_compat}', want 'bx ${tag}'" >&2
     exit 1
   fi
   got_srv="$("${srv_bin}" -version)"
@@ -133,9 +140,9 @@ if [[ "$(uname -s)" == "Linux" && "$(uname -m)" == "${host_uname_arch}" ]]; then
   fi
 fi
 
-# The skill files are the ones package skill embeds into gw, written by gw
-# itself (built for this host), so the tarball and gw skill ship the same set.
-CGO_ENABLED=0 GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" go run ./cmd/gw skill install "${stage}/skill"
+# The skill files are the ones package skill embeds into bx, written by bx
+# itself (built for this host), so the tarball and bx skill ship the same set.
+CGO_ENABLED=0 GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" go run ./cmd/bx skill install "${stage}/skill"
 chmod 0755 "${cli_bin}"
 find "${stage}/skill" -type d -exec chmod 0755 {} +
 find "${stage}/skill" -type f -exec chmod 0644 {} +
@@ -143,4 +150,4 @@ find "${stage}/skill" -type f -exec chmod 0644 {} +
 # Reproducible: entries sorted by name, fixed mtime, owner and modes, and a
 # gzip header without name or timestamp.
 tar --sort=name --format=gnu --owner=0 --group=0 --numeric-owner --mtime=@0 \
-  -C "${stage}" -cf - gw skill | gzip -n -9 > "${cli_tgz}"
+  -C "${stage}" -cf - bx gw skill | gzip -n -9 > "${cli_tgz}"

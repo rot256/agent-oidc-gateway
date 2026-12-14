@@ -15,11 +15,11 @@ import (
 // TestIntegrationGWSkill runs the real gw binary's skill command, without
 // enrollment, as an operator installing or updating the agent skill would.
 func TestIntegrationGWSkill(t *testing.T) {
-	const installedSkillName = "gw-github-ssh-cloud-access"
+	const installedSkillName = "bx-github-ssh-cloud-access"
 	root := t.TempDir()
 	gw := buildRunGW(t, root)
 	want := repoSkillFiles(t)
-	env := []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=" + filepath.Join(root, "home"), "GW_DIR=" + filepath.Join(root, "gw-state")}
+	env := []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=" + filepath.Join(root, "home"), "BX_DIR=" + filepath.Join(root, "gw-state")}
 
 	run := func(t *testing.T, dir string, args ...string) (int, string, string) {
 		t.Helper()
@@ -97,7 +97,7 @@ func TestIntegrationGWSkill(t *testing.T) {
 			t.Fatal(err)
 		}
 		code, out, errOut := run(t, dir, "skill", "install", ".")
-		if code != 0 || out != "" || errOut != "gw skill install: installed; your current directory was the old copy, so run: cd '"+dir+"'\n" {
+		if code != 0 || out != "" || errOut != "bx skill install: installed; your current directory was the old copy, so run: cd '"+dir+"'\n" {
 			t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errOut)
 		}
 		installed(t, dir)
@@ -141,7 +141,7 @@ func TestIntegrationGWSkill(t *testing.T) {
 			t.Fatal(err)
 		}
 		code, out, errOut := run(t, root, "skill", "install", dir)
-		if code != 1 || out != "" || errOut != "gw skill install: "+dir+" is not empty and has no SKILL.md; not replacing it\n" {
+		if code != 1 || out != "" || errOut != "bx skill install: "+dir+" is not empty and has no SKILL.md; not replacing it\n" {
 			t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errOut)
 		}
 		if got := treeFiles(t, dir); len(got) != 1 || got["keep.txt"] != "keep\n" {
@@ -158,7 +158,7 @@ func TestIntegrationGWSkill(t *testing.T) {
 			t.Skip("running with permission to write a read-only directory")
 		}
 		code, _, errOut := run(t, root, "skill", "install", filepath.Join(parent, installedSkillName))
-		if code != 1 || !strings.HasPrefix(errOut, "gw skill install: ") {
+		if code != 1 || !strings.HasPrefix(errOut, "bx skill install: ") {
 			t.Fatalf("exit %d, stderr %q", code, errOut)
 		}
 		if entries, _ := os.ReadDir(parent); len(entries) != 0 {

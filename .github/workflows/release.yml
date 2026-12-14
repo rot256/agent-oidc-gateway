@@ -117,9 +117,9 @@ jobs:
               ;;
           esac
 
-  # Release builds target Linux amd64 and arm64 only; the gw client is Linux-only.
-  # Each arch yields Bastion binary and gw_<tag>_linux_<arch>.tar.gz (gw
-  # and its agent skill).
+  # Release builds target Linux amd64 and arm64 only; the bx client is Linux-only.
+  # Each arch yields Bastion binary and bx_<tag>_linux_<arch>.tar.gz (bx, gw
+  # compatibility link, and its agent skill).
   build:
     needs: [real-github, oracle-latest, create]
     strategy:
@@ -164,13 +164,13 @@ jobs:
         run: gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${RUNNER_TEMP}/dist/"*
 
   # Signs the release before publishing it: one build provenance
-  # attestation covers the two Bastion binaries, the two gw tarballs and
+  # attestation covers the two Bastion binaries, the two bx tarballs and
   # both checksum files, signed with a short-lived Sigstore certificate for
   # this workflow's OIDC identity at the tag and recorded in the Rekor
   # transparency log. The Sigstore bundle is uploaded as a release asset,
   # then the uploaded assets are downloaded again and checked with
   # scripts/verify-release.sh (through GitHub's attestation API and offline
-  # with cosign), which fails unless Bastion binaries, the gw tarballs,
+  # with cosign), which fails unless Bastion binaries, the bx tarballs,
   # both checksum files and the bundle are present and verify. If any check
   # fails, the release stays a draft.
   publish:
@@ -210,13 +210,13 @@ jobs:
         run: |
           dist_dir="${RUNNER_TEMP}/dist"
           mkdir -p "${dist_dir}"
-          gw_srv="bastion_${TAG}_linux"
-          gw_tgz="gw_${TAG}_linux"
+          bx_srv="bastion_${TAG}_linux"
+          bx_tgz="bx_${TAG}_linux"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "${dist_dir}" \
-            -p "${gw_srv}_amd64" -p "${gw_srv}_arm64" \
-            -p "${gw_tgz}_amd64.tar.gz" -p "${gw_tgz}_arm64.tar.gz"
+            -p "${bx_srv}_amd64" -p "${bx_srv}_arm64" \
+            -p "${bx_tgz}_amd64.tar.gz" -p "${bx_tgz}_arm64.tar.gz"
           ./scripts/build-release.sh --checksums --tag "$TAG" --out-dir "${dist_dir}"
-          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${dist_dir}/SHA256SUMS" "${dist_dir}/gw_${TAG}_SHA256SUMS"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${dist_dir}/SHA256SUMS" "${dist_dir}/bx_${TAG}_SHA256SUMS"
 
       - name: Attest build provenance
         if: steps.release.outputs.draft == 'true'
@@ -226,10 +226,10 @@ jobs:
           subject-path: |
             ${{ runner.temp }}/dist/bastion_${{ github.ref_name }}_linux_amd64
             ${{ runner.temp }}/dist/bastion_${{ github.ref_name }}_linux_arm64
-            ${{ runner.temp }}/dist/gw_${{ github.ref_name }}_linux_amd64.tar.gz
-            ${{ runner.temp }}/dist/gw_${{ github.ref_name }}_linux_arm64.tar.gz
+            ${{ runner.temp }}/dist/bx_${{ github.ref_name }}_linux_amd64.tar.gz
+            ${{ runner.temp }}/dist/bx_${{ github.ref_name }}_linux_arm64.tar.gz
             ${{ runner.temp }}/dist/SHA256SUMS
-            ${{ runner.temp }}/dist/gw_${{ github.ref_name }}_SHA256SUMS
+            ${{ runner.temp }}/dist/bx_${{ github.ref_name }}_SHA256SUMS
           create-storage-record: false
 
       - name: Upload Sigstore bundle

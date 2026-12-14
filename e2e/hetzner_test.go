@@ -298,8 +298,8 @@ func TestHetznerProxyPaginationRateLimitAndDNSCase(t *testing.T) {
 }
 
 // TestHetznerSkillProdExampleWithStandingStaging verifies the Hetzner skill's
-// production workflow when staging has standing read access: bare gw hcloud
-// refuses because prod and staging compete, whereas setting GW_HCLOUD_PROJECT
+// production workflow when staging has standing read access: bare bx hcloud
+// refuses because prod and staging compete, whereas setting BX_HCLOUD_PROJECT
 // launches hcloud targeting the selected project.
 func TestHetznerSkillProdExampleWithStandingStaging(t *testing.T) {
 	root := t.TempDir()
@@ -360,19 +360,19 @@ func TestHetznerSkillProdExampleWithStandingStaging(t *testing.T) {
 	baseEnv := []string{
 		"PATH=" + binDir + ":/usr/bin:/bin",
 		"HOME=" + root,
-		"GW_DIR=" + gwDir,
-		"GW_ORIGIN=" + origin,
-		"GW_SERVER_CERT=" + pki.leafCertFn,
-		"GW_CA_FILE=" + pki.caFile,
+		"BX_DIR=" + gwDir,
+		"BX_ORIGIN=" + origin,
+		"BX_SERVER_CERT=" + pki.leafCertFn,
+		"BX_CA_FILE=" + pki.caFile,
 	}
 
-	initRes := runCommand(t, work, append(append([]string(nil), baseEnv...), "GW_CLIENT_TOKEN="+enrolled.Token), gwBin, "init")
+	initRes := runCommand(t, work, append(append([]string(nil), baseEnv...), "BX_CLIENT_TOKEN="+enrolled.Token), gwBin, "init")
 	if initRes.code != 0 {
-		t.Fatalf("gw init failed: %d %q %q", initRes.code, initRes.out, initRes.err)
+		t.Fatalf("bx init failed: %d %q %q", initRes.code, initRes.out, initRes.err)
 	}
 	addRes := runCommand(t, work, baseEnv, gwBin, "add", "hcloud:read=prod")
 	if addRes.code != 10 {
-		t.Fatalf("gw add failed: %d %q %q", addRes.code, addRes.out, addRes.err)
+		t.Fatalf("bx add failed: %d %q %q", addRes.code, addRes.out, addRes.err)
 	}
 	var reqID string
 	for line := range strings.SplitSeq(addRes.out, "\n") {
@@ -381,7 +381,7 @@ func TestHetznerSkillProdExampleWithStandingStaging(t *testing.T) {
 		}
 	}
 	if reqID == "" {
-		t.Fatalf("gw add output missing request_id: %q", addRes.out)
+		t.Fatalf("bx add output missing request_id: %q", addRes.out)
 	}
 	view, err := svc.ApprovePageView(t.Context(), reqID)
 	if err != nil {
@@ -393,17 +393,17 @@ func TestHetznerSkillProdExampleWithStandingStaging(t *testing.T) {
 	}
 	waitRes := runCommand(t, work, baseEnv, gwBin, "wait")
 	if waitRes.code != 0 {
-		t.Fatalf("gw wait failed: %d %q %q", waitRes.code, waitRes.out, waitRes.err)
+		t.Fatalf("bx wait failed: %d %q %q", waitRes.code, waitRes.out, waitRes.err)
 	}
 
-	// Without GW_HCLOUD_PROJECT, staging (standing) and prod (approved) compete.
+	// Without BX_HCLOUD_PROJECT, staging (standing) and prod (approved) compete.
 	bare := runCommand(t, work, baseEnv, gwBin, "hcloud", "server", "list")
-	if bare.code != 2 || !strings.Contains(bare.err, "GW_HCLOUD_PROJECT") || !strings.Contains(bare.err, "prod, staging") || strings.Contains(bare.out, "launched:") {
-		t.Fatalf("expected exit 2 naming GW_HCLOUD_PROJECT (prod, staging), got code=%d out=%q err=%q", bare.code, bare.out, bare.err)
+	if bare.code != 2 || !strings.Contains(bare.err, "BX_HCLOUD_PROJECT") || !strings.Contains(bare.err, "prod, staging") || strings.Contains(bare.out, "launched:") {
+		t.Fatalf("expected exit 2 naming BX_HCLOUD_PROJECT (prod, staging), got code=%d out=%q err=%q", bare.code, bare.out, bare.err)
 	}
 
-	// With GW_HCLOUD_PROJECT=prod (as documented in hetzner.md), hcloud runs against prod.
-	selected := runCommand(t, work, append(append([]string(nil), baseEnv...), "GW_HCLOUD_PROJECT=prod"), gwBin, "hcloud", "server", "list")
+	// With BX_HCLOUD_PROJECT=prod (as documented in hetzner.md), hcloud runs against prod.
+	selected := runCommand(t, work, append(append([]string(nil), baseEnv...), "BX_HCLOUD_PROJECT=prod"), gwBin, "hcloud", "server", "list")
 	if selected.code != 0 || !strings.Contains(selected.out, "launched:"+origin+"/hcloud/prod/v1") {
 		t.Fatalf("expected hcloud launch against prod, got code=%d out=%q err=%q", selected.code, selected.out, selected.err)
 	}

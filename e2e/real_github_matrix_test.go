@@ -312,7 +312,7 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 	}
 
 	// Native-gh stub first on PATH is strictly a tripwire (rule 97): any
-	// gw gh invocation that tries to hand off to native gh exits 97 and fails.
+	// bx gh invocation that tries to hand off to native gh exits 97 and fails.
 	stubDir := filepath.Join(root, "native-stub")
 	writeNativeGHStub(t, stubDir)
 	baseEnv := []string{
@@ -326,10 +326,10 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_TERMINAL_PROMPT=0",
-		"GW_DIR=" + gwStateDir,
-		"GW_ORIGIN=" + f.agentOrigin,
-		"GW_SERVER_CERT=" + pki.leafCertFn,
-		"GW_CA_FILE=" + pki.caFile,
+		"BX_DIR=" + gwStateDir,
+		"BX_ORIGIN=" + f.agentOrigin,
+		"BX_SERVER_CERT=" + pki.leafCertFn,
+		"BX_CA_FILE=" + pki.caFile,
 	}
 	var recordedPrimaryReads []string
 	oracle := ghReadOracle{
@@ -367,11 +367,11 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 	}
 
 	// Step 1: Enroll and verify Bastion-assigned branch prefix.
-	mustGW(t, "enroll", wsDir, []string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init")
+	mustGW(t, "enroll", wsDir, []string{"BX_CLIENT_TOKEN=" + enrolled.Token}, "init")
 	capsRes := mustGW(t, "capabilities", wsDir, nil, "caps", "--full", "--json")
 	var caps gwclient.CapabilitiesResponse
 	if err := json.Unmarshal([]byte(capsRes.out), &caps); err != nil {
-		t.Fatalf("step capabilities: decode gw caps --json: %v\n%s", err, formatSafeOutput(capsRes.out, gatewaySecrets))
+		t.Fatalf("step capabilities: decode bx caps --json: %v\n%s", err, formatSafeOutput(capsRes.out, gatewaySecrets))
 	}
 	if caps.Name == "" || caps.BranchPrefix != "agent/"+caps.Name+"/" {
 		t.Fatalf("step capabilities: name = %q, branch_prefix = %q", caps.Name, caps.BranchPrefix)
@@ -433,7 +433,7 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 	}
 	repoText := oracle.compareSuccess(t, "repo-view-text", wsDir, false, "repo", "view", repoSlug)
 	if !strings.HasPrefix(repoText.out, "name:\t"+repoSlug+"\ndescription:\t") {
-		t.Fatalf("step repo-view: gw gh repo view %s text output:\n%s", repoSlug, formatSafeOutput(repoText.out, gatewaySecrets))
+		t.Fatalf("step repo-view: bx gh repo view %s text output:\n%s", repoSlug, formatSafeOutput(repoText.out, gatewaySecrets))
 	}
 
 	// Step 4: Side-by-side issue list/view reads against native gh 2.107.0.
@@ -458,7 +458,7 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 	issueView := oracle.compareSuccess(t, "issue-view-text", wsDir, false, "issue", "view", issueNum, "-R", repoSlug)
 	for _, want := range []string{"title:\t" + canaryIssueTitle + "\n", "state:\t" + listedIssue.State + "\n", "number:\t" + issueNum + "\n", "--\n" + canaryIssueBody + "\n"} {
 		if !strings.Contains(issueView.out, want) {
-			t.Fatalf("step issue-view: gw gh issue view %d lacks %q:\n%s", issueNumber, want, formatSafeOutput(issueView.out, gatewaySecrets))
+			t.Fatalf("step issue-view: bx gh issue view %d lacks %q:\n%s", issueNumber, want, formatSafeOutput(issueView.out, gatewaySecrets))
 		}
 	}
 	var issueMeta ghListedItem
@@ -528,7 +528,7 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		}
 	}
 	if !verifiedBranchContent {
-		t.Fatalf("step verify-gh-branch: gw gh repo view %s --branch %s did not return marker %q (exit %d)\nstdout:\n%s\nstderr:\n%s",
+		t.Fatalf("step verify-gh-branch: bx gh repo view %s --branch %s did not return marker %q (exit %d)\nstdout:\n%s\nstderr:\n%s",
 			repoSlug, heartbeatBranch, marker, lastBranchView.code, formatSafeOutput(lastBranchView.out, gatewaySecrets), formatSafeOutput(lastBranchView.err, gatewaySecrets))
 	}
 	oracle.compareSuccess(t, "repo-view-branch", wsDir, false, "repo", "view", repoSlug, "--branch", heartbeatBranch)
@@ -644,7 +644,7 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		"\n+" + strings.TrimSuffix(realGitHubProbeFileBody, "\n") + "\n",
 	} {
 		if !strings.Contains(prDiff.out, want) {
-			t.Fatalf("step pr-diff: gw gh pr diff %s lacks %q:\n%s", prNum, want, formatSafeOutput(prDiff.out, gatewaySecrets))
+			t.Fatalf("step pr-diff: bx gh pr diff %s lacks %q:\n%s", prNum, want, formatSafeOutput(prDiff.out, gatewaySecrets))
 		}
 	}
 	prDiffNames := oracle.comparePipeAndTTY(t, "pr-diff-name-only", wsDir, ghCompareExact, ghCompareExact, "pr", "diff", prNum, "-R", repoSlug, "--name-only")
@@ -1027,7 +1027,7 @@ func runRealGitHubCollabRepo(
 
 // TestRealGitHubSetupDryRun dry-runs the real-GitHub Bastion configuration,
 // literal canary standing-access rules, enrollment, native-gh stub tripwire,
-// and pipe/TTY gw gh reads locally against the typed fake GitHub without
+// and pipe/TTY bx gh reads locally against the typed fake GitHub without
 // contacting real GitHub (rule 67).
 func TestRealGitHubSetupDryRun(t *testing.T) {
 	root := t.TempDir()
@@ -1115,10 +1115,10 @@ func TestRealGitHubSetupDryRun(t *testing.T) {
 		"TZ=UTC",
 		"TERM=dumb",
 		"COLUMNS=" + strconv.Itoa(realGitHubPTYCols),
-		"GW_DIR=" + gwStateDir,
-		"GW_ORIGIN=" + f.agentOrigin,
-		"GW_SERVER_CERT=" + pki.leafCertFn,
-		"GW_CA_FILE=" + pki.caFile,
+		"BX_DIR=" + gwStateDir,
+		"BX_ORIGIN=" + f.agentOrigin,
+		"BX_SERVER_CERT=" + pki.leafCertFn,
+		"BX_CA_FILE=" + pki.caFile,
 	}
 	mustGW := func(step string, extra []string, args ...string) commandResult {
 		t.Helper()
@@ -1132,8 +1132,8 @@ func TestRealGitHubSetupDryRun(t *testing.T) {
 		return res
 	}
 
-	mustGW("enroll", []string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init")
-	// Verify standing access without explicit gw add.
+	mustGW("enroll", []string{"BX_CLIENT_TOKEN=" + enrolled.Token}, "init")
+	// Verify standing access without explicit bx add.
 	mustGW("repo-view", nil, "gh", "repo", "view", githubRepo, "--json", "nameWithOwner,isPrivate")
 	mustGW("issue-view", nil, "gh", "issue", "view", "7", "-R", githubRepo)
 	mustGW("pr-list-pipe", nil, "gh", "pr", "list", "-R", githubRepo, "--head", githubHead)
@@ -1148,7 +1148,7 @@ func TestRealGitHubSetupDryRun(t *testing.T) {
 		t.Fatalf("dry-run pr-list PTY: code=%d out=%q err=%q", ptyRes.code, ptyRes.out, ptyRes.err)
 	}
 
-	// Require the actual rule-97 refusal for `gw gh api` (never exit 97).
+	// Require the actual rule-97 refusal for `bx gh api` (never exit 97).
 	apiRes := runCommand(t, wsDir, env, gwBin, "gh", "api", "repos/"+githubRepo)
 	if err := checkGHUnsupportedRefusal(apiRes, "gh api", ghListCommandsHintText); err != nil {
 		t.Fatalf("dry-run gh api refusal: %v", err)

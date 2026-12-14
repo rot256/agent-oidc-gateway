@@ -49,7 +49,7 @@ type repoGateway struct {
 func startRepoGateway(t *testing.T, owner, repo, access string, rules ...string) *repoGateway {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Fatalf("git for the gw git tests: %v", err)
+		t.Fatalf("git for the bx git tests: %v", err)
 	}
 	const ghToken = "ghp_git_repo_fixture"
 	root := t.TempDir()
@@ -178,15 +178,15 @@ clients:
 		waitForCheck(t, f, bootstrap, enrolled.Token, rotated.SPKIDigest())
 		ca = rotated
 	}
-	init := runSSHBoxCommand(t, work, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), nil, gwBin, "init")
+	init := runSSHBoxCommand(t, work, append(slices.Clone(env), "BX_CLIENT_TOKEN="+enrolled.Token), nil, gwBin, "init")
 	if init.code != 0 || init.err != "" {
-		t.Fatalf("gw init: %+v", init)
+		t.Fatalf("bx init: %+v", init)
 	}
 	g.name = extractCLIField(t, init.out, "name: ")
 	return g
 }
 
-// gw runs gw in the workspace (or in dir, when given) and returns what it
+// bx runs gw in the workspace (or in dir, when given) and returns what it
 // printed.
 func (g *repoGateway) gw(t *testing.T, args ...string) commandResult {
 	t.Helper()
@@ -198,11 +198,11 @@ func (g *repoGateway) gwIn(t *testing.T, dir string, args ...string) commandResu
 	return runSSHBoxCommand(t, dir, g.env, nil, g.gwBin, args...)
 }
 
-// approve has the operator approve the pending request that gw add printed.
+// approve has the operator approve the pending request that bx add printed.
 func (g *repoGateway) approve(t *testing.T, add commandResult) {
 	t.Helper()
 	if add.code != 10 || add.err != "" {
-		t.Fatalf("gw add: %+v", add)
+		t.Fatalf("bx add: %+v", add)
 	}
 	link := extractCLIField(t, add.out, "approval_url: ")
 	id := strings.TrimPrefix(link, g.f.uiOrigin+"/approve/")
@@ -211,13 +211,13 @@ func (g *repoGateway) approve(t *testing.T, add commandResult) {
 		t.Fatal("approval page did not confirm approval")
 	}
 	if got := g.gw(t, "wait"); got.code != 0 || !strings.Contains(got.out, "status: approved") {
-		t.Fatalf("gw wait: %+v", got)
+		t.Fatalf("bx wait: %+v", got)
 	}
 }
 
 // nativeGitHubMissingRepo runs plain git against an SSH "server" that
 // answers as GitHub does for a repository it does not show the key: it
-// prints "ERROR: Repository not found." and closes. gw git must print
+// prints "ERROR: Repository not found." and closes. bx git must print
 // exactly what git prints then.
 func nativeGitHubMissingRepo(t *testing.T, g *repoGateway, dir string, args ...string) commandResult {
 	t.Helper()
@@ -230,9 +230,9 @@ func nativeGitHubMissingRepo(t *testing.T, g *repoGateway, dir string, args ...s
 }
 
 // TestIntegrationGWGitMissingRepository: a repository GitHub does not show
-// Bastion's credential (the fake answers 404) is refused by gw add as
-// repo_not_found, and under standing access gw git clone, fetch and push
-// print what git prints for GitHub's own answer, and gw gh names it.
+// Bastion's credential (the fake answers 404) is refused by bx add as
+// repo_not_found, and under standing access bx git clone, fetch and push
+// print what git prints for GitHub's own answer, and bx gh names it.
 func TestIntegrationGWGitMissingRepository(t *testing.T) {
 	const (
 		owner   = "acme"
@@ -243,7 +243,7 @@ func TestIntegrationGWGitMissingRepository(t *testing.T) {
 
 	add := g.gw(t, "add", "github:contents:read="+missing)
 	if add.code != 1 || !strings.Contains(add.err, "(repo_not_found): GitHub repository "+missing+" was not found, or Bastion's GitHub credential cannot access it.") {
-		t.Fatalf("gw add of a missing repository: %+v", add)
+		t.Fatalf("bx add of a missing repository: %+v", add)
 	}
 
 	clone := g.gw(t, "git", "clone", "https://github.com/"+missing)
@@ -252,7 +252,7 @@ func TestIntegrationGWGitMissingRepository(t *testing.T) {
 		"fatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n"})
 
 	if got := g.gw(t, "git", "clone", "-q", "https://github.com/"+owner+"/widgets"); got.code != 0 {
-		t.Fatalf("gw git clone of the known repository: %+v", got)
+		t.Fatalf("bx git clone of the known repository: %+v", got)
 	}
 	dir := filepath.Join(g.work, "widgets")
 	remote := "git@github.com:" + missing + ".git"
@@ -266,7 +266,7 @@ func TestIntegrationGWGitMissingRepository(t *testing.T) {
 
 	view := g.gw(t, "gh", "issue", "view", "1", "-R", missing)
 	requireCommandResult(t, view, commandResult{code: 1,
-		err: "gw gh: Bastion error (404 repo_not_found): GitHub repository not found, or Bastion's GitHub credential cannot access it; check OWNER/REPO\n"})
+		err: "bx gh: Bastion error (404 repo_not_found): GitHub repository not found, or Bastion's GitHub credential cannot access it; check OWNER/REPO\n"})
 	if logs := g.gwLogs(); !strings.Contains(logs, `"reason":"repo_not_found"`) || !strings.Contains(logs, `"msg":"github_repo_check_failed"`) {
 		t.Fatalf("Bastion log lacks the repo_not_found cause:\n%s", logs)
 	}
@@ -282,12 +282,12 @@ func TestIntegrationGWGitImmediateCloseFails(t *testing.T) {
 	const owner = "acme"
 	g := startRepoGateway(t, owner, "widgets", "none", "github:contents:read "+owner+"/*")
 	if got := g.gw(t, "git", "clone", "-q", "https://github.com/"+owner+"/widgets", "first"); got.code != 0 {
-		t.Fatalf("gw git clone from an upstream that waits for the client: %+v", got)
+		t.Fatalf("bx git clone from an upstream that waits for the client: %+v", got)
 	}
 	g.upGit.closeAtOnce.Store(true)
 	got := g.gw(t, "git", "clone", "-q", "https://github.com/"+owner+"/widgets", "second")
 	if got.code == 0 || !strings.Contains(got.err, "fatal: remote transport reported error") {
-		t.Fatalf("gw git clone from an upstream that closes at once: %+v, want git's transport error", got)
+		t.Fatalf("bx git clone from an upstream that closes at once: %+v, want git's transport error", got)
 	}
 	if logs := g.gwLogs(); !strings.Contains(logs, `"exit_status":255`) {
 		t.Fatalf("Bastion log lacks the fetch's exit status 255:\n%s", logs)
@@ -330,7 +330,7 @@ func TestIntegrationUpstreamCloseAtOnceNeverAnswers(t *testing.T) {
 
 // TestIntegrationGWGitMixedCaseRepository follows the owner's report: a
 // repository with capitals in its owner and name, granted under GitHub's
-// spelling, then cloned, fetched and pushed through gw git. GitHub matches
+// spelling, then cloned, fetched and pushed through bx git. GitHub matches
 // names case-insensitively and answers with its own spelling; Bastion
 // lowercases grant targets, and refused every such repository as an identity
 // mismatch.
@@ -352,7 +352,7 @@ func TestIntegrationGWGitMixedCaseRepository(t *testing.T) {
 			add := g.gw(t, "add", "github:contents:read="+slug, "github:contents:write="+slug+"@agent/"+g.name+"/*")
 			if tc.access == "none" {
 				if add.code != 0 || add.err != "" {
-					t.Fatalf("gw add of standing pairs: %+v", add)
+					t.Fatalf("bx add of standing pairs: %+v", add)
 				}
 			} else {
 				g.approve(t, add)
@@ -361,11 +361,11 @@ func TestIntegrationGWGitMixedCaseRepository(t *testing.T) {
 			requireCommandResult(t, clone, commandResult{err: "Cloning into '" + repo + "'...\n"})
 			dir := filepath.Join(g.work, repo)
 			if got := g.gwIn(t, dir, "git", "fetch", "origin"); got.code != 0 {
-				t.Fatalf("gw git fetch: %+v", got)
+				t.Fatalf("bx git fetch: %+v", got)
 			}
 			// Any spelling names the same repository, as on GitHub.
 			if got := g.gwIn(t, dir, "git", "ls-remote", "git@github.com:"+strings.ToLower(slug)+".git", "refs/heads/main"); got.code != 0 || got.out != g.upGit.mainOID+"\trefs/heads/main\n" {
-				t.Fatalf("gw git ls-remote in lowercase: %+v", got)
+				t.Fatalf("bx git ls-remote in lowercase: %+v", got)
 			}
 			if err := os.WriteFile(filepath.Join(dir, "note.txt"), []byte("note\n"), 0o600); err != nil {
 				t.Fatal(err)
@@ -376,7 +376,7 @@ func TestIntegrationGWGitMixedCaseRepository(t *testing.T) {
 				}
 			}
 			if got := g.gwIn(t, dir, "git", "push", "-q", "origin", "HEAD:refs/heads/agent/"+g.name+"/note"); got.code != 0 {
-				t.Fatalf("gw git push: %+v", got)
+				t.Fatalf("bx git push: %+v", got)
 			}
 			want := strings.TrimSpace(runSSHBoxCommand(t, dir, g.env, nil, "git", "rev-parse", "HEAD").out)
 			if got := strings.TrimSpace(mustIntegrationGit(t, g.upGit.bare, nil, "rev-parse", "refs/heads/agent/"+g.name+"/note")); got != want {
@@ -389,7 +389,7 @@ func TestIntegrationGWGitMixedCaseRepository(t *testing.T) {
 // TestIntegrationGWStaleEnrollment covers a workspace whose enrollment the
 // Bastion or gw no longer accepts: after the operator rotates the client CA,
 // and when the enrollment was written by another gw version. Every command
-// says so and points to gw init, and gw init replaces the enrollment.
+// says so and points to bx init, and bx init replaces the enrollment.
 func TestIntegrationGWStaleEnrollment(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -399,20 +399,20 @@ func TestIntegrationGWStaleEnrollment(t *testing.T) {
 		{
 			name:  "client CA rotated under the same name",
 			stale: func(t *testing.T, g *repoGateway) { g.rotateCA(t, false) },
-			want:  "Bastion no longer accepts this workspace's enrollment (tls: unknown certificate authority); run \"gw init\" to enroll again",
+			want:  "Bastion no longer accepts this workspace's enrollment (tls: unknown certificate authority); run \"bx init\" to enroll again",
 		},
 		{
 			// Bastion then no longer lists the enrollment's issuer
 			// among the CAs it accepts.
 			name:  "client CA rotated under a new name",
 			stale: func(t *testing.T, g *repoGateway) { g.rotateCA(t, true) },
-			want:  "Bastion no longer accepts this workspace's enrollment (tls: unknown certificate authority); run \"gw init\" to enroll again",
+			want:  "Bastion no longer accepts this workspace's enrollment (tls: unknown certificate authority); run \"bx init\" to enroll again",
 		},
 		{
 			name: "written by another gw version",
 			stale: func(t *testing.T, g *repoGateway) {
 				// gw v0.2 kept enrollment_expires_at in the record.
-				state := filepath.Join(g.work, ".gw")
+				state := filepath.Join(g.work, ".bx")
 				current, err := os.ReadFile(filepath.Join(state, "current"))
 				if err != nil {
 					t.Fatal(err)
@@ -427,53 +427,53 @@ func TestIntegrationGWStaleEnrollment(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			want: "this workspace's enrollment cannot be read (written by another gw version, or damaged); inspect it, or set GW_DIR to a fresh directory and run \"gw init\"",
+			want: "this workspace's enrollment cannot be read (written by another bx version, or damaged); inspect it, or set BX_DIR to a fresh directory and run \"bx init\"",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := startRepoGateway(t, "acme", "widgets", "none", "github:contents:read acme/*")
 			tc.stale(t, g)
 			for _, cmd := range []string{"caps", "status", "docs"} {
-				requireCommandResult(t, g.gw(t, cmd), commandResult{code: 1, err: "gw " + cmd + ": " + tc.want + "\n"})
+				requireCommandResult(t, g.gw(t, cmd), commandResult{code: 1, err: "bx " + cmd + ": " + tc.want + "\n"})
 			}
-			// gw gh exits as gh does for an authentication failure.
-			requireCommandResult(t, g.gw(t, "gh", "issue", "view", "1", "-R", "acme/widgets"), commandResult{code: 4, err: "gw gh: " + tc.want + "\n"})
+			// bx gh exits as gh does for an authentication failure.
+			requireCommandResult(t, g.gw(t, "gh", "issue", "view", "1", "-R", "acme/widgets"), commandResult{code: 4, err: "bx gh: " + tc.want + "\n"})
 			if got := g.gw(t, "git", "ls-remote", "git@github.com:acme/widgets.git"); got.code == 0 || !strings.Contains(got.err, tc.want) {
-				t.Fatalf("gw git over the stale enrollment: %+v", got)
+				t.Fatalf("bx git over the stale enrollment: %+v", got)
 			}
-			init := runSSHBoxCommand(t, g.work, append(slices.Clone(g.env), "GW_CLIENT_TOKEN="+enrolled.Token), nil, g.gwBin, "init")
+			init := runSSHBoxCommand(t, g.work, append(slices.Clone(g.env), "BX_CLIENT_TOKEN="+enrolled.Token), nil, g.gwBin, "init")
 			if tc.name == "written by another gw version" {
 				if init.code != 1 || init.out != "" || !strings.Contains(init.err, tc.want) {
-					t.Fatalf("gw init over an unreadable workspace: %+v", init)
+					t.Fatalf("bx init over an unreadable workspace: %+v", init)
 				}
 				return
 			}
 			if init.code != 0 || !strings.HasPrefix(init.out, "status: replaced\n") ||
-				!strings.Contains(init.err, "gw: Bastion no longer accepts "+g.name) {
-				t.Fatalf("gw init over the stale enrollment: %+v", init)
+				!strings.Contains(init.err, "bx: Bastion no longer accepts "+g.name) {
+				t.Fatalf("bx init over the stale enrollment: %+v", init)
 			}
 			newName := extractCLIField(t, init.out, "name: ")
 			if newName == g.name {
 				t.Fatal("replacement reused the original agent name")
 			}
 			if got := g.gw(t, "caps"); got.code != 0 || !strings.Contains(got.out, "name: "+newName+"\n") {
-				t.Fatalf("gw caps after gw init: %+v", got)
+				t.Fatalf("bx caps after bx init: %+v", got)
 			}
 		})
 	}
 }
 
-// TestIntegrationGWInitGuards: gw init checks before it enrolls. A
+// TestIntegrationGWInitGuards: bx init checks before it enrolls. A
 // workspace already enrolled with this Bastion is left as it is; an
 // enrollment with another Bastion, or one in a parent directory's
-// workspace, is replaced only with gw init --replace. The second case is
-// how a gw init aimed at a test Bastion, run below a workspace without
-// GW_DIR, overwrote that workspace's real enrollment.
+// workspace, is replaced only with bx init --replace. The second case is
+// how a bx init aimed at a test Bastion, run below a workspace without
+// BX_DIR, overwrote that workspace's real enrollment.
 func TestIntegrationGWInitGuards(t *testing.T) {
 	prod := startRepoGateway(t, "acme", "widgets", "none", "github:contents:read acme/*")
 	test := startRepoGateway(t, "acme", "widgets", "none", "github:contents:read acme/*")
-	withToken := func(env []string) []string { return append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token) }
-	gwState := filepath.Join(prod.work, ".gw")
+	withToken := func(env []string) []string { return append(slices.Clone(env), "BX_CLIENT_TOKEN="+enrolled.Token) }
+	gwState := filepath.Join(prod.work, ".bx")
 	sub := filepath.Join(prod.work, "nested")
 	if err := os.Mkdir(sub, 0o700); err != nil {
 		t.Fatal(err)
@@ -481,28 +481,28 @@ func TestIntegrationGWInitGuards(t *testing.T) {
 
 	again := runSSHBoxCommand(t, prod.work, withToken(prod.env), nil, prod.gwBin, "init")
 	if again.code != 0 || again.err != "" || !strings.HasPrefix(again.out, "status: unchanged\nname: "+prod.name+"\n") {
-		t.Fatalf("gw init in an enrolled workspace: %+v", again)
+		t.Fatalf("bx init in an enrolled workspace: %+v", again)
 	}
 
-	// The test Bastion's gw, run below the workspace without GW_DIR.
+	// The test Bastion's gw, run below the workspace without BX_DIR.
 	refused := runSSHBoxCommand(t, sub, withToken(test.env), nil, test.gwBin, "init")
-	requireCommandResult(t, refused, commandResult{code: 1, err: "gw init: " + gwState + " holds the enrollment " + prod.name + " for " + prod.f.agentOrigin +
-		", not for " + test.f.agentOrigin + " (GW_ORIGIN); run \"gw init --replace\" to replace it, or set GW_DIR to a different directory to keep it\n"})
+	requireCommandResult(t, refused, commandResult{code: 1, err: "bx init: " + gwState + " holds the enrollment " + prod.name + " for " + prod.f.agentOrigin +
+		", not for " + test.f.agentOrigin + " (BX_ORIGIN); run \"bx init --replace\" to replace it, or set BX_DIR to a different directory to keep it\n"})
 	if got := prod.gw(t, "caps"); got.code != 0 || !strings.Contains(got.out, "name: "+prod.name+"\n") {
-		t.Fatalf("the real enrollment after the refused gw init: %+v", got)
+		t.Fatalf("the real enrollment after the refused bx init: %+v", got)
 	}
 
-	// The real Bastion rotates its client CA: its own gw init, still run
+	// The real Bastion rotates its client CA: its own bx init, still run
 	// from the subdirectory, does not replace the parent's enrollment.
 	prod.rotateCA(t, false)
 	parent := runSSHBoxCommand(t, sub, withToken(prod.env), nil, prod.gwBin, "init")
 	if parent.code != 1 || parent.out != "" || !strings.Contains(parent.err, "parent directory "+gwState) ||
-		!strings.Contains(parent.err, `run "gw init --replace"`) {
-		t.Fatalf("gw init over a rejected parent enrollment: %+v", parent)
+		!strings.Contains(parent.err, `run "bx init --replace"`) {
+		t.Fatalf("bx init over a rejected parent enrollment: %+v", parent)
 	}
 	replaced := runSSHBoxCommand(t, sub, withToken(prod.env), nil, prod.gwBin, "init", "--replace")
 	if replaced.code != 0 || !strings.HasPrefix(replaced.out, "status: replaced\n") ||
 		extractCLIField(t, replaced.out, "name: ") == prod.name || !strings.Contains(replaced.out, "workspace: "+gwState+"\n") {
-		t.Fatalf("gw init --replace from the subdirectory: %+v", replaced)
+		t.Fatalf("bx init --replace from the subdirectory: %+v", replaced)
 	}
 }

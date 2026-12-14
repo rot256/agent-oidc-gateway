@@ -524,23 +524,23 @@ clients:
 		t.Helper()
 		// 1. git@ fetch without github:contents:read
 		out, err := runIntegrationGit("", gitEnv, "-c", "protocol.version=2", "ls-remote", "git@gateway.internal:"+repoSlug+".git")
-		if err == nil || !strings.Contains(out, "gw add 'github:contents:read="+repoSlug+"'") {
+		if err == nil || !strings.Contains(out, "bx add 'github:contents:read="+repoSlug+"'") {
 			t.Fatalf("no-grant git fetch: err=%v out=%q", err, out)
 		}
 		// 2. git@ push without github:contents:write (direct git-receive-pack exec)
 		_, stderr, err := runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cred, "git", "git-receive-pack '"+repoSlug+".git'", nil)
 		var exitErr *ssh.ExitError
-		if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 || !strings.Contains(stderr, "gw add 'github:contents:write="+repoSlug+"@agent/") {
+		if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 || !strings.Contains(stderr, "bx add 'github:contents:write="+repoSlug+"@agent/") {
 			t.Fatalf("no-grant git push: err=%v stderr=%q", err, stderr)
 		}
 		// 3. sign@ without sign:commit
 		stdout, stderr, err := runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cred, "sign", "sign", []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n"))
-		if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 || stdout != "" || !strings.Contains(stderr, "gw add 'sign:commit'") {
+		if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 || stdout != "" || !strings.Contains(stderr, "bx add 'sign:commit'") {
 			t.Fatalf("no-grant sign: err=%v stdout=%q stderr=%q", err, stdout, stderr)
 		}
 		// 4. box+ops@ without ssh:box:ops:exec
 		stdout, stderr, err = runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cred, "box+"+boxAccount, "echo ok", nil)
-		if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 || stdout != "" || !strings.Contains(stderr, "gw add 'ssh:box:"+boxAccount+":exec=box'") {
+		if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 || stdout != "" || !strings.Contains(stderr, "bx add 'ssh:box:"+boxAccount+":exec=box'") {
 			t.Fatalf("no-grant box exec: err=%v stdout=%q stderr=%q", err, stdout, stderr)
 		}
 	}
@@ -654,7 +654,7 @@ clients:
 	case <-time.After(5 * time.Second):
 		t.Fatal("live box exec survived grant release")
 	}
-	if _, stderr, err := runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cert1, "box+"+boxAccount, "echo ok", nil); err == nil || !strings.Contains(stderr, "gw add 'ssh:box:"+boxAccount+":exec=box'") {
+	if _, stderr, err := runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cert1, "box+"+boxAccount, "echo ok", nil); err == nil || !strings.Contains(stderr, "bx add 'ssh:box:"+boxAccount+":exec=box'") {
 		t.Fatalf("box exec after release: err=%v stderr=%q", err, stderr)
 	}
 
@@ -879,10 +879,10 @@ clients:
 			"GIT_CONFIG_NOSYSTEM=1",
 			"GIT_CONFIG_GLOBAL=" + globalCfg,
 			"GIT_TERMINAL_PROMPT=0",
-			"GW_ORIGIN=" + f.agentOrigin,
-			"GW_SERVER_CERT=" + f.pki.leafCertFn,
+			"BX_ORIGIN=" + f.agentOrigin,
+			"BX_SERVER_CERT=" + f.pki.leafCertFn,
 			// Never find a .gw enclosing the test's directory.
-			"GW_CEILING_DIRECTORIES=" + root,
+			"BX_CEILING_DIRECTORIES=" + root,
 		}
 	}
 	baseEnv := makeEnv(gwIdentCfg)
@@ -890,15 +890,15 @@ clients:
 	gwSignEnv := makeEnv(gwSignCfg)
 	mismatchSignEnv := makeEnv(mismatchSignCfg)
 
-	// 1. Start and unlock Bastion, enroll workspace via real `gw init`.
+	// 1. Start and unlock Bastion, enroll workspace via real `bx init`.
 	proc1 := startProc("run1")
 	f.wait(t)
 	unlockGatewayUI(t, f, lifecyclePassphrase)
 	waitForSSHListener(t, sshAddr)
 
-	initRes := runCommand(t, wsDir, append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+token), gwBin, "init")
+	initRes := runCommand(t, wsDir, append(slices.Clone(baseEnv), "BX_CLIENT_TOKEN="+token), gwBin, "init")
 	if initRes.code != 0 {
-		t.Fatalf("gw init failed: code=%d out=%q err=%q", initRes.code, initRes.out, initRes.err)
+		t.Fatalf("bx init failed: code=%d out=%q err=%q", initRes.code, initRes.out, initRes.err)
 	}
 
 	mustIntegrationGit(t, wsDir, nil, "init", "-b", "main", repoDir)
@@ -911,11 +911,11 @@ clients:
 	//    - unsigned commit (commit.gpgSign unset) makes zero Bastion calls and
 	//      preserves the user's own git identity unchanged.
 	//    - explicit `-S` or `commit.gpgSign=true` fails with descriptive error
-	//      naming the operation, `gw add sign:commit`, and `--no-gpg-sign`.
+	//      naming the operation, `bx add sign:commit`, and `--no-gpg-sign`.
 	logsBeforeUnsigned := proc1.logs.String()
 	res := runCommand(t, repoDir, localIdentEnv, gwBin, "git", "commit", "-m", "unsigned initial")
 	if res.code != 0 {
-		t.Fatalf("unsigned gw git commit failed: code=%d out=%q err=%q", res.code, res.out, res.err)
+		t.Fatalf("unsigned bx git commit failed: code=%d out=%q err=%q", res.code, res.out, res.err)
 	}
 	if delta := proc1.logs.String()[len(logsBeforeUnsigned):]; strings.Contains(delta, "/gw/v1/") {
 		t.Fatalf("unsigned commit unexpectedly contacted Bastion:\n%s", delta)
@@ -923,7 +923,7 @@ clients:
 	if raw := mustIntegrationGit(t, repoDir, nil, "cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig ") {
 		t.Fatalf("commit unexpectedly signed when commit.gpgSign unset:\n%s", raw)
 	} else if !strings.Contains(raw, "author Local Dev <local@example.com>") || !strings.Contains(raw, "committer Local Dev <local@example.com>") {
-		t.Fatalf("unsigned commit identity was altered by gw git:\n%s", raw)
+		t.Fatalf("unsigned commit identity was altered by bx git:\n%s", raw)
 	}
 
 	for _, tc := range []struct {
@@ -938,7 +938,7 @@ clients:
 		if res.code == 0 {
 			t.Fatalf("%s without sign:commit unexpectedly succeeded", tc.name)
 		}
-		for _, want := range []string{"commit signing", "gw add sign:commit", "git commit --no-gpg-sign", "commit.gpgSign=false"} {
+		for _, want := range []string{"commit signing", "bx add sign:commit", "git commit --no-gpg-sign", "commit.gpgSign=false"} {
 			if !strings.Contains(res.err, want) {
 				t.Fatalf("%s missing-grant stderr missing %q:\n%s", tc.name, want, res.err)
 			}
@@ -971,7 +971,7 @@ clients:
 	}
 	lockedSign := runCommand(t, repoDir, baseEnv, gwBin, "git", "commit", "-S", "--allow-empty", "-m", "sign while locked")
 	if lockedSign.code == 0 || !strings.Contains(lockedSign.err, "locked") {
-		t.Fatalf("gw git commit -S while locked: code=%d err=%q", lockedSign.code, lockedSign.err)
+		t.Fatalf("bx git commit -S while locked: code=%d err=%q", lockedSign.code, lockedSign.err)
 	}
 
 	// 4. Unlock Bastion, request sign:commit, and verify signing respects config
@@ -984,7 +984,7 @@ clients:
 	_, rest, _ := strings.Cut(reqRes.out, "request_id: ")
 	reqID, _, _ := strings.Cut(rest, "\n")
 	if reqRes.code != 10 || reqID == "" {
-		t.Fatalf("gw add sign:commit failed: code=%d out=%q err=%q", reqRes.code, reqRes.out, reqRes.err)
+		t.Fatalf("bx add sign:commit failed: code=%d out=%q err=%q", reqRes.code, reqRes.out, reqRes.err)
 	}
 	approveForm := loadForm(t, ui, f.uiOrigin+"/approve/"+reqID, "/approve/"+reqID+"/continue")
 	if body := submitForm(t, ui, f.uiOrigin, approveForm, http.StatusOK); !strings.Contains(body, "Access Approved") {
@@ -1007,19 +1007,19 @@ clients:
 		t.Fatalf("unsigned commit identity altered with grant:\n%s", raw)
 	}
 
-	// Without opt-in, gw git does not inject gpg.format, gpg.ssh.defaultKeyCommand,
+	// Without opt-in, bx git does not inject gpg.format, gpg.ssh.defaultKeyCommand,
 	// user.signingKey, user.name, user.email, or commit.gpgSign.
 	for _, key := range []string{"gpg.format", "gpg.ssh.defaultKeyCommand", "user.signingKey", "commit.gpgSign"} {
 		if got := runCommand(t, repoDir, localIdentEnv, gwBin, "git", "config", "--get", key); got.code == 0 {
-			t.Fatalf("gw git unexpectedly injected %s=%q", key, got.out)
+			t.Fatalf("bx git unexpectedly injected %s=%q", key, got.out)
 		}
 	}
 
-	// commit.gpgSign=true with user.signingKey=gw:gateway signs via Bastion,
+	// commit.gpgSign=true with user.signingKey=bx:bastion signs via Bastion,
 	// keeps user's identity unchanged, and writes nothing into .git/config.
-	res = runCommand(t, repoDir, gwSignEnv, gwBin, "git", "commit", "--allow-empty", "-m", "signed via gw:gateway")
+	res = runCommand(t, repoDir, gwSignEnv, gwBin, "git", "commit", "--allow-empty", "-m", "signed via bx:bastion")
 	if res.code != 0 {
-		t.Fatalf("signed gw git commit failed: code=%d out=%q err=%q", res.code, res.out, res.err)
+		t.Fatalf("signed bx git commit failed: code=%d out=%q err=%q", res.code, res.out, res.err)
 	}
 	if raw := mustIntegrationGit(t, repoDir, nil, "cat-file", "commit", "HEAD"); !strings.Contains(raw, "author Fixture Owner <owner@example.com>") || !strings.Contains(raw, "committer Fixture Owner <owner@example.com>") {
 		t.Fatalf("signed commit missing expected identity:\n%s", raw)
@@ -1027,23 +1027,23 @@ clients:
 	mustIntegrationGit(t, repoDir, nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
 	for _, key := range []string{"gpg.format", "gpg.ssh.program", "gpg.ssh.defaultKeyCommand", "user.signingKey", "user.name", "user.email", "commit.gpgSign"} {
 		if got := runCommand(t, repoDir, baseEnv, "git", "config", "--local", "--get", key); got.code == 0 {
-			t.Fatalf("gw git commit persisted %s=%q into .git/config", key, got.out)
+			t.Fatalf("bx git commit persisted %s=%q into .git/config", key, got.out)
 		}
 	}
 
-	// commit.gpgSign=false + -S signs with user.signingKey=gw:gateway.
+	// commit.gpgSign=false + -S signs with user.signingKey=bx:bastion.
 	res = runCommand(t, repoDir, baseEnv, gwBin, "git", "-c", "commit.gpgSign=false", "commit", "-S", "--allow-empty", "-m", "signed via -S")
 	if res.code != 0 {
-		t.Fatalf("gw git commit -S failed: code=%d out=%q err=%q", res.code, res.out, res.err)
+		t.Fatalf("bx git commit -S failed: code=%d out=%q err=%q", res.code, res.out, res.err)
 	}
 	mustIntegrationGit(t, repoDir, nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
 
-	// Explicit user.signingKey=gw:gateway and user.signingKey=key::gw:gateway
+	// Explicit user.signingKey=bx:bastion and user.signingKey=key::bx:bastion
 	// both sign via Bastion; plain git fails to sign with either sentinel.
 	for _, sentinelVal := range []string{gwclient.GitSigningKeySentinel, "key::" + gwclient.GitSigningKeySentinel} {
 		sRes := runCommand(t, repoDir, gwSignEnv, gwBin, "git", "-c", "user.signingKey="+sentinelVal, "commit", "--allow-empty", "-m", "signed via "+sentinelVal)
 		if sRes.code != 0 {
-			t.Fatalf("gw git commit with user.signingKey=%s failed: code=%d out=%q err=%q", sentinelVal, sRes.code, sRes.out, sRes.err)
+			t.Fatalf("bx git commit with user.signingKey=%s failed: code=%d out=%q err=%q", sentinelVal, sRes.code, sRes.out, sRes.err)
 		}
 		mustIntegrationGit(t, repoDir, nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
 
@@ -1053,27 +1053,27 @@ clients:
 		}
 	}
 
-	// gw caps --full displays both the real signing_public_key and the opt-in config line.
+	// bx caps --full displays both the real signing_public_key and the opt-in config line.
 	capsRes := runCommand(t, wsDir, baseEnv, gwBin, "caps", "--full")
 	if capsRes.code != 0 {
-		t.Fatalf("gw caps failed: code=%d err=%q", capsRes.code, capsRes.err)
+		t.Fatalf("bx caps failed: code=%d err=%q", capsRes.code, capsRes.err)
 	}
 	for _, want := range []string{
 		"signing_public_key: " + signKey.pubAuth,
 		"git_signing_config: git config --global gpg.format ssh && git config --global user.signingKey " + gwclient.GitSigningKeySentinel,
 	} {
 		if !strings.Contains(capsRes.out, want) {
-			t.Fatalf("gw caps output missing %q:\n%s", want, capsRes.out)
+			t.Fatalf("bx caps output missing %q:\n%s", want, capsRes.out)
 		}
 	}
 
 	// Without sign:tag (even while sign:commit is held), tag signing fails
-	// naming gw add sign:tag, git tag --no-sign, and tag.gpgSign=false.
+	// naming bx add sign:tag, git tag --no-sign, and tag.gpgSign=false.
 	tagRes := runCommand(t, repoDir, baseEnv, gwBin, "git", "-c", "tag.gpgSign=true", "tag", "-a", "v1", "-m", "signed tag")
 	if tagRes.code == 0 {
 		t.Fatalf("tag.gpgSign=true without sign:tag unexpectedly succeeded")
 	}
-	for _, want := range []string{"tag signing", "gw add sign:tag", "git tag --no-sign", "tag.gpgSign=false"} {
+	for _, want := range []string{"tag signing", "bx add sign:tag", "git tag --no-sign", "tag.gpgSign=false"} {
 		if !strings.Contains(tagRes.err, want) {
 			t.Fatalf("tag.gpgSign=true without sign:tag stderr missing %q:\n%s", want, tagRes.err)
 		}
@@ -1085,7 +1085,7 @@ clients:
 	_, tagRest, _ := strings.Cut(tagReqRes.out, "request_id: ")
 	tagReqID, _, _ := strings.Cut(tagRest, "\n")
 	if tagReqRes.code != 10 || tagReqID == "" {
-		t.Fatalf("gw add sign:tag failed: code=%d out=%q err=%q", tagReqRes.code, tagReqRes.out, tagReqRes.err)
+		t.Fatalf("bx add sign:tag failed: code=%d out=%q err=%q", tagReqRes.code, tagReqRes.out, tagReqRes.err)
 	}
 	tagApproveForm := loadForm(t, ui, f.uiOrigin+"/approve/"+tagReqID, "/approve/"+tagReqID+"/continue")
 	if body := submitForm(t, ui, f.uiOrigin, tagApproveForm, http.StatusOK); !strings.Contains(body, "Access Approved") {
@@ -1093,12 +1093,12 @@ clients:
 	}
 
 	if r := runCommand(t, repoDir, baseEnv, gwBin, "git", "tag", "-s", "v1", "-m", "signed tag"); r.code != 0 {
-		t.Fatalf("gw git tag -s failed: code=%d out=%q err=%q", r.code, r.out, r.err)
+		t.Fatalf("bx git tag -s failed: code=%d out=%q err=%q", r.code, r.out, r.err)
 	}
 	mustIntegrationGit(t, repoDir, nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-tag", "v1")
 
 	if r := runCommand(t, repoDir, baseEnv, gwBin, "git", "-c", "tag.gpgSign=true", "tag", "-a", "v2", "-m", "auto signed tag"); r.code != 0 {
-		t.Fatalf("gw git -c tag.gpgSign=true tag -a failed: code=%d out=%q err=%q", r.code, r.out, r.err)
+		t.Fatalf("bx git -c tag.gpgSign=true tag -a failed: code=%d out=%q err=%q", r.code, r.out, r.err)
 	}
 	mustIntegrationGit(t, repoDir, nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-tag", "v2")
 
@@ -1123,14 +1123,14 @@ clients:
 	// Releasing sign:commit leaves sign:tag active: commits fail missing
 	// sign:commit while tag signing still succeeds.
 	if r := runCommand(t, wsDir, baseEnv, gwBin, "rm", "sign:commit"); r.code != 0 {
-		t.Fatalf("gw rm sign:commit failed: code=%d err=%q", r.code, r.err)
+		t.Fatalf("bx rm sign:commit failed: code=%d err=%q", r.code, r.err)
 	}
 	commitWithTagOnly := runCommand(t, repoDir, baseEnv, gwBin, "git", "commit", "-S", "--allow-empty", "-m", "commit with sign:tag only")
-	if commitWithTagOnly.code == 0 || !strings.Contains(commitWithTagOnly.err, "gw add sign:commit") {
+	if commitWithTagOnly.code == 0 || !strings.Contains(commitWithTagOnly.err, "bx add sign:commit") {
 		t.Fatalf("commit -S with only sign:tag: code=%d err=%q", commitWithTagOnly.code, commitWithTagOnly.err)
 	}
 	if r := runCommand(t, repoDir, baseEnv, gwBin, "git", "tag", "-s", "v3", "-m", "tag with sign:tag only"); r.code != 0 {
-		t.Fatalf("gw git tag -s with only sign:tag failed: code=%d out=%q err=%q", r.code, r.out, r.err)
+		t.Fatalf("bx git tag -s with only sign:tag failed: code=%d out=%q err=%q", r.code, r.out, r.err)
 	}
 	mustIntegrationGit(t, repoDir, nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-tag", "v3")
 
@@ -1189,7 +1189,7 @@ clients:
 		}
 	}
 
-	// Personal key passthrough (key file and ssh-agent) under gw git signs
+	// Personal key passthrough (key file and ssh-agent) under bx git signs
 	// with the personal key exactly as plain git does (verified with
 	// ssh-keygen -Y verify) and makes ZERO Bastion calls.
 	personalKey := makeSSHKeyPair(t)
@@ -1260,7 +1260,7 @@ clients:
 		mustIntegrationGit(t, localProgRepo, nil, "config", "--local", "gpg.ssh.program", localProg)
 		mustIntegrationGit(t, localProgRepo, nil, "config", "--local", "commit.gpgSign", "true")
 
-		gwDirEnv := append(makeEnv("/dev/null"), "GW_DIR="+filepath.Join(wsDir, ".gw"))
+		gwDirEnv := append(makeEnv("/dev/null"), "BX_DIR="+filepath.Join(wsDir, ".bx"))
 		if r := runCommand(t, localProgRepo, gwDirEnv, gwBin, "git", "commit", "--allow-empty", "-m", "repo-local gpg.ssh.program"); r.code != 0 {
 			t.Fatalf("repo-local gpg.ssh.program commit failed: code=%d err=%q", r.code, r.err)
 		}
@@ -1333,7 +1333,7 @@ clients:
 		nativeRes := runCommand(t, repoDir, badCountEnv, "git", gitArgs...)
 		gwRes := runCommand(t, repoDir, badCountEnv, gwBin, append([]string{"git"}, gitArgs...)...)
 		if gwRes.code != nativeRes.code || gwRes.out != nativeRes.out || gwRes.err != nativeRes.err {
-			t.Fatalf("invalid GIT_CONFIG_COUNT %v mismatch:\nnative: code=%d out=%q err=%q\ngw git: code=%d out=%q err=%q",
+			t.Fatalf("invalid GIT_CONFIG_COUNT %v mismatch:\nnative: code=%d out=%q err=%q\nbx git: code=%d out=%q err=%q",
 				gitArgs, nativeRes.code, nativeRes.out, nativeRes.err, gwRes.code, gwRes.out, gwRes.err)
 		}
 	}
@@ -1341,17 +1341,17 @@ clients:
 	// Missing capabilities cache while Bastion is locked or stopped/unreachable:
 	// status, diff, log, unsigned commits, and personal-key signed commits all
 	// succeed with ZERO Bastion calls and without writing capabilities.json.
-	curGenBytes, err := os.ReadFile(filepath.Join(wsDir, ".gw", "current"))
+	curGenBytes, err := os.ReadFile(filepath.Join(wsDir, ".bx", "current"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cacheFile := filepath.Join(wsDir, ".gw", "gens", strings.TrimSpace(string(curGenBytes)), "capabilities.json")
+	cacheFile := filepath.Join(wsDir, ".bx", "gens", strings.TrimSpace(string(curGenBytes)), "capabilities.json")
 	proc2.stop()
 	proc3 := startProc("locked-missing-cache")
 	defer proc3.stop()
 	f.wait(t)
 	if _, statErr := os.Stat(cacheFile); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("gw init unexpectedly wrote capabilities.json (statErr=%v)", statErr)
+		t.Fatalf("bx init unexpectedly wrote capabilities.json (statErr=%v)", statErr)
 	}
 	logsBeforeLocked := proc3.logs.String()
 	for _, tc := range []struct {
@@ -1372,7 +1372,7 @@ clients:
 		t.Fatalf("missing cache while locked contacted Bastion:\n%s", delta)
 	}
 	if _, statErr := os.Stat(cacheFile); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("offline gw git unexpectedly wrote capabilities.json (statErr=%v)", statErr)
+		t.Fatalf("offline bx git unexpectedly wrote capabilities.json (statErr=%v)", statErr)
 	}
 
 	proc3.stop()

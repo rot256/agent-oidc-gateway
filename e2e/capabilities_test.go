@@ -124,68 +124,68 @@ credential-groups:
 	baseEnv := runTestEnv(root, f)
 	runGW := func(workDir string, extra []string, args ...string) commandResult {
 		t.Helper()
-		env := append(slices.Clone(baseEnv), "GW_DIR="+filepath.Join(workDir, ".gw"))
+		env := append(slices.Clone(baseEnv), "BX_DIR="+filepath.Join(workDir, ".bx"))
 		return runCommand(t, workDir, append(env, extra...), gwBin, args...)
 	}
 
 	// Enroll all three clients.
-	if got := runGW(hermesWork, []string{"GW_CLIENT_TOKEN=" + hermesTok}, "init"); got.code != 0 || got.err != "" {
+	if got := runGW(hermesWork, []string{"BX_CLIENT_TOKEN=" + hermesTok}, "init"); got.code != 0 || got.err != "" {
 		t.Fatalf("hermes init: %+v", got)
 	}
-	if got := runGW(t3Work, []string{"GW_CLIENT_TOKEN=" + t3Tok}, "init"); got.code != 0 || got.err != "" {
+	if got := runGW(t3Work, []string{"BX_CLIENT_TOKEN=" + t3Tok}, "init"); got.code != 0 || got.err != "" {
 		t.Fatalf("t3 init: %+v", got)
 	}
-	if got := runGW(otherWork, []string{"GW_CLIENT_TOKEN=" + otherTok}, "init"); got.code != 0 || got.err != "" {
+	if got := runGW(otherWork, []string{"BX_CLIENT_TOKEN=" + otherTok}, "init"); got.code != 0 || got.err != "" {
 		t.Fatalf("other init: %+v", got)
 	}
 
-	// 1. Per-client `gw caps` visibility.
+	// 1. Per-client `bx caps` visibility.
 	hCaps := runGW(hermesWork, nil, "caps")
 	if hCaps.code != 0 || hCaps.err != "" {
-		t.Fatalf("hermes gw caps: %+v", hCaps)
+		t.Fatalf("hermes bx caps: %+v", hCaps)
 	}
 	for _, want := range []string{"github-read=OWNER/REPO", "repo-dev=OWNER/REPO", "github-read acme/* (standing)"} {
 		if !strings.Contains(hCaps.out, want) {
-			t.Fatalf("hermes gw caps missing %q:\n%s", want, hCaps.out)
+			t.Fatalf("hermes bx caps missing %q:\n%s", want, hCaps.out)
 		}
 	}
 	t3Caps := runGW(t3Work, nil, "caps")
 	if t3Caps.code != 0 || !strings.Contains(t3Caps.out, "repo-dev=OWNER/REPO") || strings.Contains(t3Caps.out, "github-read") {
-		t.Fatalf("t3 gw caps wrong visibility:\n%s", t3Caps.out)
+		t.Fatalf("t3 bx caps wrong visibility:\n%s", t3Caps.out)
 	}
 	otherCaps := runGW(otherWork, nil, "caps")
-	if otherCaps.code != 0 || !strings.Contains(otherCaps.out, `capabilities: none available; run "gw caps --full"`) {
-		t.Fatalf("other gw caps unexpected:\n%s", otherCaps.out)
+	if otherCaps.code != 0 || !strings.Contains(otherCaps.out, `capabilities: none available; run "bx caps --full"`) {
+		t.Fatalf("other bx caps unexpected:\n%s", otherCaps.out)
 	}
 
 	// 2. hermes auto-approved capability flow, partial release, and capability release.
 	hAdd := runGW(hermesWork, nil, "add", "repo-dev="+githubRepo)
 	if hAdd.code != 0 || hAdd.err != "" {
-		t.Fatalf("hermes gw add repo-dev: %+v", hAdd)
+		t.Fatalf("hermes bx add repo-dev: %+v", hAdd)
 	}
 	hStatus := runGW(hermesWork, nil, "status")
 	if hStatus.code != 0 || !strings.Contains(hStatus.out, "repo-dev acme/widgets (until ") {
-		t.Fatalf("hermes gw status missing grouped capability:\n%s", hStatus.out)
+		t.Fatalf("hermes bx status missing grouped capability:\n%s", hStatus.out)
 	}
 	if got := runGW(hermesWork, nil, "rm", "github:actions:write="+githubRepo); got.code != 0 {
-		t.Fatalf("hermes gw rm actions:write: %+v", got)
+		t.Fatalf("hermes bx rm actions:write: %+v", got)
 	}
 	hPartial := runGW(hermesWork, nil, "status")
 	if hPartial.code != 0 || !strings.Contains(hPartial.out, "repo-dev acme/widgets (partial, until ") {
 		t.Fatalf("hermes partial status missing marker:\n%s", hPartial.out)
 	}
 	if got := runGW(hermesWork, nil, "rm", "repo-dev="+githubRepo); got.code != 0 {
-		t.Fatalf("hermes gw rm repo-dev: %+v", got)
+		t.Fatalf("hermes bx rm repo-dev: %+v", got)
 	}
 	hCleared := runGW(hermesWork, nil, "status", "--full")
 	if hCleared.code != 0 || !strings.Contains(hCleared.out, "live_grants: 0") {
 		t.Fatalf("hermes status after capability rm:\n%s", hCleared.out)
 	}
 
-	// 3. t3 manual approval flow: collapsed approval page with warnings visible before <details>, approve, use `gw gh`, inspect Agents page.
+	// 3. t3 manual approval flow: collapsed approval page with warnings visible before <details>, approve, use `bx gh`, inspect Agents page.
 	t3Add := runGW(t3Work, nil, "add", "repo-dev="+githubRepo)
 	if t3Add.code != 10 || t3Add.err != "" {
-		t.Fatalf("t3 gw add repo-dev: %+v", t3Add)
+		t.Fatalf("t3 bx add repo-dev: %+v", t3Add)
 	}
 	t3ReqID := extractCLIField(t, t3Add.out, "request_id: ")
 	t3Link := extractCLIField(t, t3Add.out, "approval_url: ")
@@ -224,10 +224,10 @@ credential-groups:
 		t.Fatalf("approval did not confirm:\n%s", body)
 	}
 	if waited := runGW(t3Work, nil, "wait"); waited.code != 0 || waited.err != "" {
-		t.Fatalf("t3 gw wait after approval: %+v", waited)
+		t.Fatalf("t3 bx wait after approval: %+v", waited)
 	}
 	if prView := runGW(t3Work, nil, "gh", "pr", "view", "42", "-R", githubRepo); prView.code != 0 || !strings.Contains(prView.out, "Fixture title") {
-		t.Fatalf("t3 gw gh pr view after capability approval: %+v", prView)
+		t.Fatalf("t3 bx gh pr view after capability approval: %+v", prView)
 	}
 
 	// Agents page shows t3 client and grouped repo-dev capability.
@@ -321,9 +321,9 @@ credential-groups:
 
 	// 4. other client refused and removed github:read shorthand refused.
 	if got := runGW(otherWork, nil, "add", "repo-dev="+githubRepo); got.code != 1 || strings.Contains(got.err, "hermes") || strings.Contains(got.err, "t3") {
-		t.Fatalf("other gw add repo-dev = %+v", got)
+		t.Fatalf("other bx add repo-dev = %+v", got)
 	}
-	if got := runGW(hermesWork, nil, "add", "github:read="+githubRepo); got.code != 1 || !strings.Contains(got.err, "gw caps") {
-		t.Fatalf("gw add github:read = %+v", got)
+	if got := runGW(hermesWork, nil, "add", "github:read="+githubRepo); got.code != 1 || !strings.Contains(got.err, "bx caps") {
+		t.Fatalf("bx add github:read = %+v", got)
 	}
 }

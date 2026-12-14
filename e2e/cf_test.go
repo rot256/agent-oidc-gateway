@@ -15,7 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
-// TestCFStandingWildcardSelection runs gw cf under an approval-free
+// TestCFStandingWildcardSelection runs bx cf under an approval-free
 // Cloudflare rule for every zone. A selection naming a zone Bastion can
 // resolve gets a bearer; one naming a zone Bastion cannot use is a usage
 // error with Bastion's reason (exit 2, cf not started), not an unusable
@@ -43,20 +43,20 @@ func TestCFStandingWildcardSelection(t *testing.T) {
 		t.Helper()
 		return runCommand(t, work, append(slices.Clone(env), extra...), gw, "cf", "zones", "list")
 	}
-	if got := runCommand(t, work, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), gw, "init"); got.code != 0 {
+	if got := runCommand(t, work, append(slices.Clone(env), "BX_CLIENT_TOKEN="+enrolled.Token), gw, "init"); got.code != 0 {
 		t.Fatalf("init: %+v", got)
 	}
 
-	if got := run("GW_CLOUDFLARE_GRANT=dns@example.com"); got.code != 0 || !strings.HasPrefix(got.out, "cf "+bearer.ForwardPrefix) || got.err != "" {
+	if got := run("BX_CLOUDFLARE_GRANT=dns@example.com"); got.code != 0 || !strings.HasPrefix(got.out, "cf "+bearer.ForwardPrefix) || got.err != "" {
 		t.Fatalf("selection a wildcard standing rule covers: %+v", got)
 	}
 
-	got := run("GW_CLOUDFLARE_GRANT=dns@unknown.example")
+	got := run("BX_CLOUDFLARE_GRANT=dns@unknown.example")
 	if got.code != 2 || got.out != "" {
 		t.Fatalf("unresolvable selection: %+v, want exit 2 before cf starts", got)
 	}
 	for _, want := range []string{
-		"gw cf: invalid Cloudflare selection: GW_CLOUDFLARE_GRANT=dns@unknown.example: ",
+		"bx cf: invalid Cloudflare selection: BX_CLOUDFLARE_GRANT=dns@unknown.example: ",
 		"zone is not in the Cloudflare account",
 	} {
 		if !strings.Contains(got.err, want) {

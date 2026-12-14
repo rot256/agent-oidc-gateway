@@ -33,7 +33,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 )
 
-// sshBoxRun is a gw ssh or native ssh process started in the background,
+// sshBoxRun is a bx ssh or native ssh process started in the background,
 // with its stdout read line by line and its stderr collected.
 type sshBoxRun struct {
 	cmd    *exec.Cmd
@@ -108,8 +108,8 @@ func (r *sshBoxRun) wait(t *testing.T, within time.Duration) commandResult {
 }
 
 // TestIntegrationGWSSHBox drives the compiled gw binary as an agent would
-// (gw init, gw add ssh:<box>:<account>:exec, approval, gw wait, then
-// gw ssh <box>+<account>@<host> <command>) through the real Bastion process
+// (bx init, bx add ssh:<box>:<account>:exec, approval, bx wait, then
+// bx ssh <box>+<account>@<host> <command>) through the real Bastion process
 // to a real OpenSSH server: the box CI starts as a container
 // (SSHGW_E2E_HOST), or a local sshd elsewhere. The box is a real sshd, so
 // native OpenSSH logged in directly as the same account is the oracle for
@@ -256,12 +256,12 @@ clients:
 		t.Helper()
 		return gw(stdin, append([]string{"ssh"}, args...)...)
 	}
-	// approve approves the request gw add printed; it takes the calling
+	// approve approves the request bx add printed; it takes the calling
 	// (sub)test's t, so a failure fails that test.
 	approve := func(t *testing.T, add commandResult) {
 		t.Helper()
 		if add.code != 10 || add.err != "" {
-			t.Fatalf("gw add: %+v", add)
+			t.Fatalf("bx add: %+v", add)
 		}
 		link := extractCLIField(t, add.out, "approval_url: ")
 		id := strings.TrimPrefix(link, f.uiOrigin+"/approve/")
@@ -270,16 +270,16 @@ clients:
 			t.Fatal("approval page did not confirm approval")
 		}
 		if got := runSSHBoxCommand(t, work, env, nil, gwBin, "wait"); got.code != 0 || got.err != "" || !strings.Contains(got.out, "status: approved") {
-			t.Fatalf("gw wait: %+v", got)
+			t.Fatalf("bx wait: %+v", got)
 		}
 	}
 	// freshGrant removes every grant, then adds and approves the box exec
-	// grant (with gw add's extra args), so a subtest does not depend on
+	// grant (with bx add's extra args), so a subtest does not depend on
 	// what earlier subtests left.
 	freshGrant := func(t *testing.T, args ...string) {
 		t.Helper()
 		if got := runSSHBoxCommand(t, work, env, nil, gwBin, "rm", "--all"); got.code != 0 {
-			t.Fatalf("gw rm --all: %+v", got)
+			t.Fatalf("bx rm --all: %+v", got)
 		}
 		approve(t, runSSHBoxCommand(t, work, env, nil, gwBin, append(append([]string{"add"}, args...), "ssh:box:"+acct+":exec")...))
 	}
@@ -318,17 +318,17 @@ clients:
 	gwDest := "box+" + acct + "@127.0.0.1"
 	certsIssued := func() int { return strings.Count(gateway.logs.String(), "ssh_certificate_issued") }
 
-	if got := runSSHBoxCommand(t, work, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), nil, gwBin, "init"); got.code != 0 || got.err != "" {
-		t.Fatalf("gw init: %+v", got)
+	if got := runSSHBoxCommand(t, work, append(slices.Clone(env), "BX_CLIENT_TOKEN="+enrolled.Token), nil, gwBin, "init"); got.code != 0 || got.err != "" {
+		t.Fatalf("bx init: %+v", got)
 	}
 
 	missing := func(perm, target string) string {
-		return "Bastion: access denied: missing " + perm + " " + target + "; run: gw add '" + perm + "=" + target + "'\n"
+		return "Bastion: access denied: missing " + perm + " " + target + "; run: bx add '" + perm + "=" + target + "'\n"
 	}
 	boxPerm := "ssh:box:" + acct + ":exec"
 
 	// rsync runs its remote shell as `<rsh> [-l <user>] <host> rsync --server
-	// ...`; through gw that is `gw ssh -l box+<acct> 127.0.0.1 ...`.
+	// ...`; through gw that is `bx ssh -l box+<acct> 127.0.0.1 ...`.
 	rsyncBin, err := exec.LookPath("rsync")
 	if err != nil {
 		t.Fatalf("rsync for the file transfer tests: %v", err)
@@ -354,14 +354,14 @@ clients:
 	gwRemote := func(path string) string { return "box+" + acct + "@127.0.0.1:" + path }
 	nativeRemote := func(path string) string { return acct + "@" + boxHost + ":" + path }
 
-	t.Run("no grant names the gw add to run", func(t *testing.T) {
+	t.Run("no grant names the bx add to run", func(t *testing.T) {
 		got := gwSSH(nil, gwDest, "true")
 		requireCommandResult(t, got, commandResult{err: missing(boxPerm, "box"), code: 1})
 	})
 
-	t.Run("rsync without a grant names the gw add to run", func(t *testing.T) {
+	t.Run("rsync without a grant names the bx add to run", func(t *testing.T) {
 		got := rsync(gwRsh, "-a", work+"/", gwRemote(remoteBase+"/nogrant/"))
-		// gw ssh exits 1 with Bastion's message; rsync then reports its
+		// bx ssh exits 1 with Bastion's message; rsync then reports its
 		// protocol stream error (12).
 		if got.code != 12 || got.out != "" || !strings.HasPrefix(got.err, missing(boxPerm, "box")+"rsync: connection unexpectedly closed") {
 			t.Fatalf("rsync without grant: %+v", got)
@@ -444,7 +444,7 @@ clients:
 			got.out, got.err = same.Replace(got.out), same.Replace(got.err)
 			want.out, want.err = same.Replace(want.out), same.Replace(want.err)
 			if !sameRsyncResult(got, want) {
-				t.Fatalf("%s: rsync over gw ssh %+v, over native ssh %+v", step, got, want)
+				t.Fatalf("%s: rsync over bx ssh %+v, over native ssh %+v", step, got, want)
 			}
 			return got
 		}
@@ -490,7 +490,7 @@ clients:
 		got := rsync(gwBin+" ssh -p "+strconv.Itoa(sshPort), "-ai", "--delete", src+"/", gwRemote(remoteBase+"/gw/"))
 		want := rsync(nativeRsh, "-ai", "--delete", src+"/", nativeRemote(remoteBase+"/native/"))
 		if !sameRsyncResult(got, want) || !strings.Contains(got.out, "<f+++++++++ port.txt\n") {
-			t.Fatalf("push with -p: over gw ssh %+v, over native ssh %+v", got, want)
+			t.Fatalf("push with -p: over bx ssh %+v, over native ssh %+v", got, want)
 		}
 
 		// Resume a large file cut short on the box. Truncate it in place:
@@ -513,12 +513,12 @@ clients:
 		}
 		// A remote receiver that fails exits at once, and rsync prints as
 		// much of its report as arrived first: all of it, its first line
-		// or nothing, over native ssh as over gw ssh.
+		// or nothing, over native ssh as over bx ssh.
 		got = rsync(gwRsh, "-a", src+"/", gwRemote("/proc/gw-e2e/"))
 		want = rsync(nativeRsh, "-a", src+"/", nativeRemote("/proc/gw-e2e/"))
 		mkdirFailed := "rsync: [Receiver] mkdir \"/proc/gw-e2e\" failed: No such file or directory (2)\n"
 		if got.code != 11 || !sameRsyncFailure(got, want, mkdirFailed) {
-			t.Fatalf("unwritable remote path: rsync over gw ssh %+v, over native ssh %+v", got, want)
+			t.Fatalf("unwritable remote path: rsync over bx ssh %+v, over native ssh %+v", got, want)
 		}
 	})
 
@@ -544,7 +544,7 @@ clients:
 			t.Helper()
 			return runSSHBoxCommand(t, work, env, nil, scpBin, args...)
 		}
-		subsystem := "gw ssh: " + gwclient.ErrSSHSubsystemRefused.Error() + "\n"
+		subsystem := "bx ssh: " + gwclient.ErrSSHSubsystemRefused.Error() + "\n"
 		for _, tc := range []struct {
 			name string
 			args []string
@@ -552,20 +552,20 @@ clients:
 		}{
 			{"SFTP upload", []string{"-S", sshLink, file, gwRemote(remoteBase + "/scp")}, commandResult{err: subsystem + scpBin + ": Connection closed\r\n", code: 255}},
 			{"SFTP download", []string{"-S", sshLink, gwRemote("/etc/hostname"), file + ".back"}, commandResult{err: subsystem + scpBin + ": Connection closed\r\n", code: 255}},
-			{"scp protocol", []string{"-O", "-S", sshLink, file, gwRemote(remoteBase + "/scp")}, commandResult{err: "gw ssh: unsupported Bastion flag -x\nlost connection\n", code: 1}},
+			{"scp protocol", []string{"-O", "-S", sshLink, file, gwRemote(remoteBase + "/scp")}, commandResult{err: "bx ssh: unsupported Bastion flag -x\nlost connection\n", code: 1}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				requireCommandResult(t, scp(tc.args...), tc.want)
 			})
 		}
-		// scp runs -S as one program name, so "gw ssh" is not found; scp
+		// scp runs -S as one program name, so "bx ssh" is not found; scp
 		// then ends one of two ways, depending on which it notices first.
 		t.Run("remote shell given with arguments", func(t *testing.T) {
-			got := scp("-S", "gw ssh", file, gwRemote(remoteBase+"/scp"))
-			notFound := "gw ssh: No such file or directory\n"
+			got := scp("-S", "bx ssh", file, gwRemote(remoteBase+"/scp"))
+			notFound := "bx ssh: No such file or directory\n"
 			if got != (commandResult{err: notFound + scpBin + ": Connection closed\r\n", code: 255}) &&
 				got != (commandResult{err: notFound + "lost connection\n", code: 1}) {
-				t.Fatalf("scp -S 'gw ssh': %+v", got)
+				t.Fatalf("scp -S 'bx ssh': %+v", got)
 			}
 		})
 		// Plain scp runs the system ssh by its absolute path, so gw's ssh
@@ -574,7 +574,7 @@ clients:
 			before := certsIssued()
 			linkFirst := append(slices.Clone(env), "PATH="+linkDir+":/usr/bin:/bin")
 			got := runSSHBoxCommand(t, work, linkFirst, nil, scpBin, "-o", "BatchMode=yes", file, gwRemote(remoteBase+"/scp"))
-			if got.code == 0 || strings.Contains(got.err, "gw ssh") || certsIssued() != before {
+			if got.code == 0 || strings.Contains(got.err, "bx ssh") || certsIssued() != before {
 				t.Fatalf("plain scp: %+v, %d SSH certificates minted; want a failure without gw", got, certsIssued()-before)
 			}
 		})
@@ -590,13 +590,13 @@ clients:
 			args []string
 			want string
 		}{
-			{"PTY", []string{"-t", gwDest, "true"}, "gw ssh: unsupported Bastion flag -t\n"},
-			{"forced PTY", []string{"-tt", gwDest, "true"}, "gw ssh: unsupported Bastion flag -t\n"},
-			{"local forwarding", []string{"-L", "8080:localhost:80", gwDest, "true"}, "gw ssh: unsupported Bastion flag -L\n"},
-			{"remote forwarding", []string{"-R", "8080:localhost:80", gwDest, "true"}, "gw ssh: unsupported Bastion flag -R\n"},
-			{"dynamic forwarding", []string{"-D", "1080", gwDest, "true"}, "gw ssh: unsupported Bastion flag -D\n"},
-			{"shell", []string{gwDest}, "gw ssh: a remote command is required for SSH through Bastion (interactive shells are not supported)\n"},
-			{"other port", []string{"-p", "1", gwDest, "true"}, fmt.Sprintf("gw ssh: requested port 1 does not match Bastion SSH port %d\n", sshPort)},
+			{"PTY", []string{"-t", gwDest, "true"}, "bx ssh: unsupported Bastion flag -t\n"},
+			{"forced PTY", []string{"-tt", gwDest, "true"}, "bx ssh: unsupported Bastion flag -t\n"},
+			{"local forwarding", []string{"-L", "8080:localhost:80", gwDest, "true"}, "bx ssh: unsupported Bastion flag -L\n"},
+			{"remote forwarding", []string{"-R", "8080:localhost:80", gwDest, "true"}, "bx ssh: unsupported Bastion flag -R\n"},
+			{"dynamic forwarding", []string{"-D", "1080", gwDest, "true"}, "bx ssh: unsupported Bastion flag -D\n"},
+			{"shell", []string{gwDest}, "bx ssh: a remote command is required for SSH through Bastion (interactive shells are not supported)\n"},
+			{"other port", []string{"-p", "1", gwDest, "true"}, fmt.Sprintf("bx ssh: requested port 1 does not match Bastion SSH port %d\n", sshPort)},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				requireCommandResult(t, gwSSH(nil, tc.args...), commandResult{err: tc.want, code: 255})
@@ -617,7 +617,7 @@ clients:
 		t.Run("unconfigured box", func(t *testing.T) {
 			got := gwSSH(nil, "nowhere+"+acct+"@127.0.0.1", "true")
 			want := "nowhere+" + acct + "@127.0.0.1: Permission denied (publickey).\r\n" +
-				"gw ssh: check the destination and account (<box>+<account>@<host>; run \"gw caps --full\" to list boxes)\n"
+				"bx ssh: check the destination and account (<box>+<account>@<host>; run \"bx caps --full\" to list boxes)\n"
 			requireCommandResult(t, got, commandResult{err: want, code: 255})
 		})
 		// Bastion cannot reach or log in to the box: the command does
@@ -680,12 +680,12 @@ clients:
 			}
 		})
 		t.Run("Bastion host key not pinned", func(t *testing.T) {
-			got := runSSHBoxCommand(t, work, append(slices.Clone(env), "GW_KNOWN_HOSTS_FILE="+wrongKnownHosts), nil, gwBin, "ssh", gwDest, "true")
-			requireCommandResult(t, got, commandResult{err: "gw ssh: SSH host key mismatch against known_hosts\n", code: 255})
+			got := runSSHBoxCommand(t, work, append(slices.Clone(env), "BX_KNOWN_HOSTS_FILE="+wrongKnownHosts), nil, gwBin, "ssh", gwDest, "true")
+			requireCommandResult(t, got, commandResult{err: "bx ssh: SSH host key mismatch against known_hosts\n", code: 255})
 		})
 	})
 	if got := gw(nil, "rm", "ssh:moved:"+acct+":exec", "ssh:down:"+acct+":exec", "ssh:box:stranger:exec"); got.code != 0 {
-		t.Fatalf("gw rm moved, down and stranger: %+v", got)
+		t.Fatalf("bx rm moved, down and stranger: %+v", got)
 	}
 
 	// loop runs on the box until its output pipe breaks, recording its PID.
@@ -805,7 +805,7 @@ clients:
 		freshGrant(t)
 		r, pidFile := live(t)
 		if got := gw(nil, "rm", "--all"); got.code != 0 {
-			t.Fatalf("gw rm --all: %+v", got)
+			t.Fatalf("bx rm --all: %+v", got)
 		}
 		requireClosed(t, r, pidFile, 10*time.Second)
 	})
@@ -1132,7 +1132,7 @@ func rsyncReceiverReport(stderr, firstLine string) ([]string, bool) {
 
 // rsyncShellFailedEnd is rsync's report when its remote shell exits 255
 // before the transfer starts. rsync races the shell's exit, over native ssh
-// as over gw ssh: it finds the connection closed when it reads (ending with
+// as over bx ssh: it finds the connection closed when it reads (ending with
 // the shell's status 255 or, if it has not yet seen the shell exit, a
 // protocol stream error 12), or its own first write fails on the closed pipe
 // (safe_write, Broken pipe, status 255).
@@ -1180,7 +1180,7 @@ func TestRsyncShellFailedReport(t *testing.T) {
 // sameRsyncFailure reports whether two rsync runs whose remote receiver
 // failed with firstLine had the same outcome. The receiver exits at once,
 // and the client prints as much of its report as arrived first, over native
-// ssh as over gw ssh: exit status and stdout records must be the same, and
+// ssh as over bx ssh: exit status and stdout records must be the same, and
 // each stderr must be such a report, one a line prefix of the other.
 func sameRsyncFailure(a, b commandResult, firstLine string) bool {
 	if !sameRsyncResult(commandResult{out: a.out, code: a.code}, commandResult{out: b.out, code: b.code}) {
@@ -1216,9 +1216,9 @@ func TestSameRsyncFailure(t *testing.T) {
 		"another message":               {full, {err: "rsync: [Receiver] mkdir \"/y\" failed: No such file or directory (2)\n", code: 11}},
 		"more records":                  {full, {err: full.err, out: ">f+++++++++ a\n", code: 11}},
 		"a Bastion line after a report": {full, {err: full.err + "Bastion: access denied\n", code: 11}},
-		"a gw line after the first":     {full, {err: first + "gw ssh: connection closed by remote host\n", code: 11}},
-		"a gw line before the report":   {full, {err: "gw ssh: warning\n" + full.err, code: 11}},
-		"a gw line where none arrived":  {empty, {err: "gw ssh: could not reach Bastion\n", code: 11}},
+		"a gw line after the first":     {full, {err: first + "bx ssh: connection closed by remote host\n", code: 11}},
+		"a gw line before the report":   {full, {err: "bx ssh: warning\n" + full.err, code: 11}},
+		"a gw line where none arrived":  {empty, {err: "bx ssh: could not reach Bastion\n", code: 11}},
 		"an unrelated line":             {empty, {err: "Connection to 127.0.0.1 closed by remote host.\r\n", code: 11}},
 		"an rsync line of another kind": {empty, {err: "rsync: connection unexpectedly closed (0 bytes received so far) [sender]\n", code: 11}},
 		"two different report ends":     {full, {err: first + "rsync error: error in file IO (code 11) at main.c(809) [Receiver=3.5.0]\n", code: 11}},

@@ -21,14 +21,14 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
-// TestIntegrationGWGitGrantEnd runs gw git through the real Bastion process
+// TestIntegrationGWGitGrantEnd runs bx git through the real Bastion process
 // and checks what an agent sees when its grant ends while a fetch is
-// running: Bastion drops the connection, gw git prints OpenSSH's
+// running: Bastion drops the connection, bx git prints OpenSSH's
 // "Connection to github.com closed by remote host." and git fails as it does
 // when GitHub drops the connection (exit 128), never a fetch that just ends.
 func TestIntegrationGWGitGrantEnd(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Fatalf("git for the gw git tests: %v", err)
+		t.Fatalf("git for the bx git tests: %v", err)
 	}
 	const (
 		owner   = "acme"
@@ -131,14 +131,14 @@ clients:
 		t.Helper()
 		return runSSHBoxCommand(t, work, env, nil, gwBin, args...)
 	}
-	if got := runSSHBoxCommand(t, work, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), nil, gwBin, "init"); got.code != 0 || got.err != "" {
-		t.Fatalf("gw init: %+v", got)
+	if got := runSSHBoxCommand(t, work, append(slices.Clone(env), "BX_CLIENT_TOKEN="+enrolled.Token), nil, gwBin, "init"); got.code != 0 || got.err != "" {
+		t.Fatalf("bx init: %+v", got)
 	}
 	grant := func(t *testing.T) {
 		t.Helper()
 		add := gw(t, "add", "github:contents:read="+slug)
 		if add.code != 10 || add.err != "" {
-			t.Fatalf("gw add: %+v", add)
+			t.Fatalf("bx add: %+v", add)
 		}
 		link := extractCLIField(t, add.out, "approval_url: ")
 		id := strings.TrimPrefix(link, f.uiOrigin+"/approve/")
@@ -147,16 +147,16 @@ clients:
 			t.Fatal("approval page did not confirm approval")
 		}
 		if got := gw(t, "wait"); got.code != 0 || !strings.Contains(got.out, "status: approved") {
-			t.Fatalf("gw wait: %+v", got)
+			t.Fatalf("bx wait: %+v", got)
 		}
 	}
 	remote := "git@github.com:" + slug + ".git"
 	grant(t)
 	if got := gw(t, "git", "ls-remote", remote, "refs/heads/main"); got.code != 0 || got.out != upGit.mainOID+"\trefs/heads/main\n" {
-		t.Fatalf("gw git ls-remote with the grant: %+v", got)
+		t.Fatalf("bx git ls-remote with the grant: %+v", got)
 	}
 	if got := gw(t, "rm", "--all"); got.code != 0 {
-		t.Fatalf("gw rm --all: %+v", got)
+		t.Fatalf("bx rm --all: %+v", got)
 	}
 
 	// git's own report of a connection that closed before the server said
@@ -170,7 +170,7 @@ clients:
 		t.Helper()
 		hold.Store(true)
 		defer hold.Store(false)
-		// gw git runs git, which runs gw's SSH helper: run them as a process
+		// bx git runs git, which runs gw's SSH helper: run them as a process
 		// group, so a stuck run can be killed whole, and bound the wait for
 		// the output pipes, which a leftover descendant could hold open.
 		cmd := exec.Command(gwBin, "git", "ls-remote", remote)
@@ -194,7 +194,7 @@ clients:
 			select {
 			case <-done:
 			case <-time.After(10 * time.Second):
-				t.Error("gw git ls-remote still running 10s after SIGKILL")
+				t.Error("bx git ls-remote still running 10s after SIGKILL")
 			}
 		}
 		// Whatever ends the test (a failure in end included), the run
@@ -203,23 +203,23 @@ clients:
 		select {
 		case <-upGit.held:
 		case <-done:
-			t.Fatalf("gw git ls-remote ended before GitHub was reached: %q", stderr.String())
+			t.Fatalf("bx git ls-remote ended before GitHub was reached: %q", stderr.String())
 		case <-time.After(20 * time.Second):
 			stop()
-			t.Fatalf("gw git ls-remote did not reach GitHub: %q", stderr.String())
+			t.Fatalf("bx git ls-remote did not reach GitHub: %q", stderr.String())
 		}
 		end(t)
 		select {
 		case <-done:
 		case <-time.After(10 * time.Second):
 			stop()
-			t.Fatalf("gw git ls-remote survived the grant ending: %q", stderr.String())
+			t.Fatalf("bx git ls-remote survived the grant ending: %q", stderr.String())
 		}
 		got := commandResult{out: stdout.String(), err: stderr.String(), code: cmd.ProcessState.ExitCode()}
 		requireCommandResult(t, got, commandResult{err: "Connection to github.com closed by remote host.\r\n" + gitFatal, code: 128})
 		after := gw(t, "git", "ls-remote", remote)
-		if after.code == 0 || !strings.Contains(after.err, "run: gw add 'github:contents:read="+slug+"'") {
-			t.Fatalf("gw git ls-remote after the grant ended: %+v", after)
+		if after.code == 0 || !strings.Contains(after.err, "run: bx add 'github:contents:read="+slug+"'") {
+			t.Fatalf("bx git ls-remote after the grant ended: %+v", after)
 		}
 	}
 
@@ -240,7 +240,7 @@ clients:
 			grant(t)
 			midFetch(t, phase.hold, func(t *testing.T) {
 				if got := gw(t, "rm", "--all"); got.code != 0 {
-					t.Fatalf("gw rm --all: %+v", got)
+					t.Fatalf("bx rm --all: %+v", got)
 				}
 			})
 		})
