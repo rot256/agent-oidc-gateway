@@ -28,6 +28,18 @@ package e2e_test
 //                                 Required for gateway repository-ID pinning,
 //                                 gw gh verification, and GitHub commit
 //                                 signature verification.
+//   - GW_E2E_GITHUB_PAT           Classic personal access token on
+//                                 gw-test-user with broad scopes, project
+//                                 or read:project among them.
+//   - GW_E2E_GITHUB_PAT_NOPROJECT Classic personal access token on
+//                                 gw-test-user with the scopes repo and
+//                                 workflow only (no project, read:project
+//                                 or read:org), as a production gateway
+//                                 token may be.
+//
+// The fine-grained token runs the whole test; each classic token runs its
+// own gateway for the pull request reads, and the token without project
+// scopes also merges a pull request (realGitHubTokenReads).
 //
 // Optional environment variables:
 //   - GW_E2E_GITHUB_REPO          Target private repo in owner/repo form
@@ -134,8 +146,11 @@ type realGitHubEnvConfig struct {
 	githubSSHKeyPEM string
 	signingKeyPEM   string
 	githubToken     string
-	commitName      string
-	commitEmail     string
+	// broadPAT and noProjectPAT are the classic tokens.
+	broadPAT     string
+	noProjectPAT string
+	commitName   string
+	commitEmail  string
 }
 
 func loadRealGitHubEnv(getenv func(string) string) (cfg realGitHubEnvConfig, optedIn bool, err error) {
@@ -162,6 +177,14 @@ func loadRealGitHubEnv(getenv func(string) string) (cfg realGitHubEnvConfig, opt
 	if ghToken == "" {
 		missing = append(missing, "GW_E2E_GITHUB_TOKEN")
 	}
+	broadPAT := strings.TrimSpace(getenv("GW_E2E_GITHUB_PAT"))
+	if broadPAT == "" {
+		missing = append(missing, "GW_E2E_GITHUB_PAT")
+	}
+	noProjectPAT := strings.TrimSpace(getenv("GW_E2E_GITHUB_PAT_NOPROJECT"))
+	if noProjectPAT == "" {
+		missing = append(missing, "GW_E2E_GITHUB_PAT_NOPROJECT")
+	}
 	if len(missing) > 0 {
 		return realGitHubEnvConfig{}, true, fmt.Errorf("GW_E2E_REAL_GITHUB=1 is set but required env var(s) are missing: %s", strings.Join(missing, ", "))
 	}
@@ -187,6 +210,8 @@ func loadRealGitHubEnv(getenv func(string) string) (cfg realGitHubEnvConfig, opt
 		githubSSHKeyPEM: githubSSHKeyPEM,
 		signingKeyPEM:   signingKeyPEM,
 		githubToken:     ghToken,
+		broadPAT:        broadPAT,
+		noProjectPAT:    noProjectPAT,
 		commitName:      strings.TrimSpace(getenv("GW_E2E_COMMIT_NAME")),
 		commitEmail:     strings.TrimSpace(getenv("GW_E2E_COMMIT_EMAIL")),
 	}, true, nil
@@ -1250,7 +1275,7 @@ func TestRealGitHubEnvValidation(t *testing.T) {
 	if !optedIn || err == nil {
 		t.Fatalf("opted-in missing creds = (optedIn=%v, err=%v), want (true, error)", optedIn, err)
 	}
-	for _, name := range []string{"GW_E2E_GITHUB_SSH_KEY", "GW_E2E_SIGNING_KEY", "GW_E2E_GITHUB_TOKEN"} {
+	for _, name := range []string{"GW_E2E_GITHUB_SSH_KEY", "GW_E2E_SIGNING_KEY", "GW_E2E_GITHUB_TOKEN", "GW_E2E_GITHUB_PAT", "GW_E2E_GITHUB_PAT_NOPROJECT"} {
 		if !strings.Contains(err.Error(), name) {
 			t.Fatalf("missing-creds error %q did not name %s", err.Error(), name)
 		}
@@ -1261,17 +1286,20 @@ func TestRealGitHubEnvValidation(t *testing.T) {
 		"GW_E2E_REAL_GITHUB":    "1",
 		"GW_E2E_GITHUB_SSH_KEY": kp.privPEM,
 		"GW_E2E_SIGNING_KEY":    kp.privPEM,
+		"GW_E2E_GITHUB_PAT":     "classic",
 	}))
-	if !optedIn || err == nil || !strings.Contains(err.Error(), "GW_E2E_GITHUB_TOKEN") {
-		t.Fatalf("missing token = (optedIn=%v, err=%v), want error naming GW_E2E_GITHUB_TOKEN", optedIn, err)
+	if !optedIn || err == nil || !strings.Contains(err.Error(), "GW_E2E_GITHUB_TOKEN, GW_E2E_GITHUB_PAT_NOPROJECT") || strings.Contains(err.Error(), "GW_E2E_GITHUB_PAT,") {
+		t.Fatalf("missing tokens = (optedIn=%v, err=%v), want error naming GW_E2E_GITHUB_TOKEN and GW_E2E_GITHUB_PAT_NOPROJECT only", optedIn, err)
 	}
 
 	// Invalid key must fail without echoing key contents.
 	_, optedIn, err = loadRealGitHubEnv(mapEnv(map[string]string{
-		"GW_E2E_REAL_GITHUB":    "1",
-		"GW_E2E_GITHUB_SSH_KEY": "not-a-valid-secret-key-sentinel",
-		"GW_E2E_SIGNING_KEY":    kp.privPEM,
-		"GW_E2E_GITHUB_TOKEN":   "tok",
+		"GW_E2E_REAL_GITHUB":          "1",
+		"GW_E2E_GITHUB_SSH_KEY":       "not-a-valid-secret-key-sentinel",
+		"GW_E2E_SIGNING_KEY":          kp.privPEM,
+		"GW_E2E_GITHUB_TOKEN":         "tok",
+		"GW_E2E_GITHUB_PAT":           "classic",
+		"GW_E2E_GITHUB_PAT_NOPROJECT": "classic-noproject",
 	}))
 	if !optedIn || err == nil || strings.Contains(err.Error(), "sentinel") {
 		t.Fatalf("invalid ssh key = (optedIn=%v, err=%v), want safe error", optedIn, err)
@@ -1279,12 +1307,15 @@ func TestRealGitHubEnvValidation(t *testing.T) {
 
 	// Valid config uses default repo when GW_E2E_GITHUB_REPO is omitted.
 	cfg, optedIn, err := loadRealGitHubEnv(mapEnv(map[string]string{
-		"GW_E2E_REAL_GITHUB":    "1",
-		"GW_E2E_GITHUB_SSH_KEY": kp.privPEM,
-		"GW_E2E_SIGNING_KEY":    kp.privPEM,
-		"GW_E2E_GITHUB_TOKEN":   "tok",
+		"GW_E2E_REAL_GITHUB":          "1",
+		"GW_E2E_GITHUB_SSH_KEY":       kp.privPEM,
+		"GW_E2E_SIGNING_KEY":          kp.privPEM,
+		"GW_E2E_GITHUB_TOKEN":         "tok",
+		"GW_E2E_GITHUB_PAT":           "classic",
+		"GW_E2E_GITHUB_PAT_NOPROJECT": "classic-noproject",
 	}))
-	if !optedIn || err != nil || cfg.repoSlug != defaultRealGitHubRepo || cfg.repoOwner != "gw-test-user" {
+	if !optedIn || err != nil || cfg.repoSlug != defaultRealGitHubRepo || cfg.repoOwner != "gw-test-user" ||
+		cfg.githubToken != "tok" || cfg.broadPAT != "classic" || cfg.noProjectPAT != "classic-noproject" {
 		t.Fatalf("valid default env = (%+v, %v, %v)", cfg, optedIn, err)
 	}
 }
@@ -1660,136 +1691,13 @@ func TestRealGitHubE2E(t *testing.T) {
 	}
 
 	root := t.TempDir()
-	homeDir := filepath.Join(root, "home")
-	wsDir := filepath.Join(root, "ws")
-	gwStateDir := filepath.Join(root, "gw-state")
-	for _, d := range []string{homeDir, wsDir} {
-		if err := os.Mkdir(d, 0o700); err != nil {
-			t.Fatalf("step setup: mkdir %s: %v", d, err)
-		}
-	}
 
 	// Build ephemeral gateway and gw binaries.
 	gatewayBin := buildGatewayBinary(t)
 	gwBin := buildRunGW(t, root)
-
-	// Start ephemeral gateway configured against real github.com:22 and https://api.github.com.
-	pki := newE2EPKI(t, root)
-	combinedCA := buildCombinedCABundle(t, root, pki.caPEM)
-	f := newLifecycle(t, pki)
-	issuer := integrationIssuer(t, pki)
-
-	sshPort := f.sshPort(t)
-	sshAddr := fmt.Sprintf("127.0.0.1:%d", sshPort)
-	gwHost := makeSSHKeyPair(t)
-	gwCA := makeSSHKeyPair(t)
-	ca := enrolled.Namespace(t, time.Now())
-
-	knownHostsPath := filepath.Join(root, "known_hosts")
-	enrolled.WritePrivateFile(t, knownHostsPath, []byte(fmt.Sprintf("[127.0.0.1]:%d %s\n", sshPort, gwHost.pubAuth)))
-
-	plainYAML := renderRealGitHubGatewayConfig(realGitHubGatewayParams{
-		lifecycle:      f,
-		sshAddr:        sshAddr,
-		sshPort:        sshPort,
-		knownHostsPath: knownHostsPath,
-		gwHostPrivPEM:  gwHost.privPEM,
-		gwCAPrivPEM:    gwCA.privPEM,
-		signingKeyPEM:  envCfg.signingKeyPEM,
-		githubToken:    envCfg.githubToken,
-		githubSSHKey:   envCfg.githubSSHKeyPEM,
-		commitName:     commitName,
-		commitEmail:    commitEmail,
-		repoSlug:       envCfg.repoSlug,
-		branchPrefix:   expectedCanaryBranchPrefix,
-		issuerURL:      issuer,
-		clientToken:    enrolled.Token,
-		ca:             ca,
-	})
-	if _, err := config.ParseStrict([]byte(plainYAML)); err != nil {
-		t.Fatalf("step setup: ParseStrict gateway config: %v", err)
-	}
-
-	ageIdent := agekey.NewX25519(t)
-	ageKeyPath := filepath.Join(root, "identity.age")
-	cfgPath := filepath.Join(root, "gateway.sops.yaml")
-	t.Cleanup(func() {
-		_ = wipeAndRemoveFile(ageKeyPath)
-		_ = wipeAndRemoveFile(cfgPath)
-	})
-	enrolled.WritePrivateFile(t, ageKeyPath, []byte(ageIdent.String()+"\n"))
-	recipient := ageIdent.Recipient().String()
-	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plainYAML), []string{recipient}, nil))
-
-	proc := startRealGitHubGateway(t, gatewayBin, f, combinedCA, cfgPath, []string{recipient}, ageKeyPath)
-	gatewaySecrets := []string{
-		envCfg.githubToken,
-		envCfg.githubSSHKeyPEM,
-		envCfg.signingKeyPEM,
-		enrolled.Token,
-		"BEGIN OPENSSH PRIVATE KEY",
-		"BEGIN PRIVATE KEY",
-	}
-	// On failure, show the gateway log (safe by construction) so CI runs
-	// are diagnosable, after the same leak check as the final step.
-	t.Cleanup(func() {
-		if !t.Failed() {
-			return
-		}
-		proc.stop()
-		if logOutput := proc.logs.String(); logLeaksSecret(logOutput, gatewaySecrets) {
-			t.Error("gateway log withheld: it contains a secret")
-		} else {
-			t.Logf("gateway log:\n%s", logOutput)
-		}
-	})
-	f.wait(t)
-	waitForSSHListener(t, sshAddr)
-
-	// Gateway has decrypted its config into memory; remove decryption material
-	// and encrypted config from disk immediately so failure paths retain nothing.
-	if err := wipeAndRemoveFile(ageKeyPath); err != nil {
-		t.Fatalf("step setup: remove age identity file: %v", err)
-	}
-	if err := wipeAndRemoveFile(cfgPath); err != nil {
-		t.Fatalf("step setup: remove encrypted config file: %v", err)
-	}
-
-	// Every gw gh command below must reach GitHub through the gateway. A stub
-	// gh first on PATH makes a fallback to native gh fail loudly, and shows
-	// the one hand-off the test expects (`gh api`).
-	stubDir := filepath.Join(root, "native-stub")
-	writeNativeGHStub(t, stubDir)
-	baseEnv := []string{
-		"PATH=" + stubDir + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"HOME=" + homeDir,
-		"TMPDIR=" + root,
-		"LC_ALL=C",
-		"TZ=UTC",
-		"TERM=dumb",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_TERMINAL_PROMPT=0",
-		"GW_DIR=" + gwStateDir,
-		"GW_ORIGIN=" + f.agentOrigin,
-		"GW_SERVER_CERT=" + pki.leafCertFn,
-		"GW_CA_FILE=" + pki.caFile,
-	}
-	runGW := func(t *testing.T, dir string, extra []string, args ...string) commandResult {
-		t.Helper()
-		return runCommand(t, dir, append(slices.Clone(baseEnv), extra...), gwBin, args...)
-	}
-	mustGW := func(t *testing.T, step, dir string, extra []string, args ...string) commandResult {
-		t.Helper()
-		res := runGW(t, dir, extra, args...)
-		if res.code == nativeGHStubExit {
-			t.Fatalf("step %s: gw %v ran native gh instead of the gateway\nstderr:\n%s", step, args, res.err)
-		}
-		if res.code != 0 {
-			t.Fatalf("step %s: gw %v failed (exit %d)\nstdout:\n%s\nstderr:\n%s", step, args, res.code, res.out, res.err)
-		}
-		return res
-	}
+	stack := startRealGitHubStack(t, root, envCfg, envCfg.githubToken, commitName, commitEmail, gatewayBin, gwBin)
+	wsDir, proc, gatewaySecrets, baseEnv := stack.wsDir, stack.proc, stack.secrets, stack.env
+	runGW, mustGW := stack.run, stack.must
 	mustGWJSON := func(t *testing.T, step, dir string, out any, args ...string) {
 		t.Helper()
 		res := mustGW(t, step, dir, nil, args...)
@@ -2264,6 +2172,56 @@ func TestRealGitHubE2E(t *testing.T) {
 	t.Run("run-rerun", writes.rerunAndWatch)
 	t.Run("git-shapes", writes.gitShapes)
 
+	// Step 13c: The probe pull request read through gw gh pr view (text and
+	// --json with gh's default view fields) and gw gh pr checks with every
+	// kind of token a gateway may hold, each in a gateway of its own, and a
+	// pull request merged with gw gh pr merge without --match-head-commit
+	// (gw reads the pull request first) with the fine-grained token and
+	// the classic token without project scopes. Each read ends as gh's
+	// does for that token; none ends in a 502 except the typed
+	// checks_forbidden for a token GitHub does not let read checks.
+	t.Run("tokens", func(t *testing.T) {
+		readsWith := func(t *testing.T, name, token string, run func(t *testing.T, args ...string) commandResult) realGitHubTokenReads {
+			t.Helper()
+			readable, err := tokenReadsChecks(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, token, repoSlug, probeTip)
+			if err != nil {
+				t.Fatalf("step %s: %v", name, err)
+			}
+			return realGitHubTokenReads{token: name, repoSlug: repoSlug, pr: probePR, checksReadable: readable, run: run}
+		}
+		t.Run("fine-grained", func(t *testing.T) {
+			reads := readsWith(t, "GW_E2E_GITHUB_TOKEN", envCfg.githubToken, func(t *testing.T, args ...string) commandResult {
+				t.Helper()
+				return runGW(t, wsDir, nil, args...)
+			})
+			reads.prReads(t)
+			writes.mergeWithoutHeadSHA(t, "fine-grained", reads.run)
+		})
+		for _, tc := range []struct {
+			name, secret, token string
+			project, merge      bool
+		}{
+			{name: "classic", secret: "GW_E2E_GITHUB_PAT", token: envCfg.broadPAT, project: true},
+			{name: "classic-no-project", secret: "GW_E2E_GITHUB_PAT_NOPROJECT", token: envCfg.noProjectPAT, merge: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				stack := classicTokenStack(t, envCfg, tc.name, tc.token, tc.project, commitName, commitEmail, gatewayBin, gwBin)
+				reads := readsWith(t, tc.secret, tc.token, func(t *testing.T, args ...string) commandResult {
+					t.Helper()
+					return stack.run(t, stack.wsDir, nil, args...)
+				})
+				reads.prReads(t)
+				if tc.merge {
+					writes.mergeWithoutHeadSHA(t, tc.name, reads.run)
+				}
+				stack.proc.stop()
+				if logLeaksSecret(stack.proc.logs.String(), stack.secrets) {
+					t.Fatalf("step %s: gateway log leaked a secret", tc.name)
+				}
+			})
+		}
+	})
+
 	// Step 14: Attempt refused pushes and assert exact complete `[remote rejected]`
 	// status lines (` ! [remote rejected] <src> -> <dst> (<gateway diagnostic>)`),
 	// the diagnostic formatted by the gateway's own advice code.
@@ -2357,6 +2315,154 @@ func TestRealGitHubE2E(t *testing.T) {
 	if logLeaksSecret(proc.logs.String(), gatewaySecrets) {
 		t.Fatalf("step log-check: gateway log leaked a secret")
 	}
+}
+
+// realGitHubStack is an ephemeral gateway against real GitHub with one
+// GitHub token, and the environment gw runs in against it.
+type realGitHubStack struct {
+	wsDir   string
+	gwBin   string
+	env     []string
+	proc    *gatewayProc
+	secrets []string
+}
+
+// startRealGitHubStack starts a gateway configured against real
+// github.com:22 and https://api.github.com with token as its GitHub
+// credential, under root.
+func startRealGitHubStack(t *testing.T, root string, envCfg realGitHubEnvConfig, token, commitName, commitEmail, gatewayBin, gwBin string) *realGitHubStack {
+	t.Helper()
+	homeDir := filepath.Join(root, "home")
+	wsDir := filepath.Join(root, "ws")
+	gwStateDir := filepath.Join(root, "gw-state")
+	for _, d := range []string{homeDir, wsDir} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatalf("step setup: mkdir %s: %v", d, err)
+		}
+	}
+
+	// Start ephemeral gateway configured against real github.com:22 and https://api.github.com.
+	pki := newE2EPKI(t, root)
+	combinedCA := buildCombinedCABundle(t, root, pki.caPEM)
+	f := newLifecycle(t, pki)
+	issuer := integrationIssuer(t, pki)
+
+	sshPort := f.sshPort(t)
+	sshAddr := fmt.Sprintf("127.0.0.1:%d", sshPort)
+	gwHost := makeSSHKeyPair(t)
+	gwCA := makeSSHKeyPair(t)
+	ca := enrolled.Namespace(t, time.Now())
+
+	knownHostsPath := filepath.Join(root, "known_hosts")
+	enrolled.WritePrivateFile(t, knownHostsPath, []byte(fmt.Sprintf("[127.0.0.1]:%d %s\n", sshPort, gwHost.pubAuth)))
+
+	plainYAML := renderRealGitHubGatewayConfig(realGitHubGatewayParams{
+		lifecycle:      f,
+		sshAddr:        sshAddr,
+		sshPort:        sshPort,
+		knownHostsPath: knownHostsPath,
+		gwHostPrivPEM:  gwHost.privPEM,
+		gwCAPrivPEM:    gwCA.privPEM,
+		signingKeyPEM:  envCfg.signingKeyPEM,
+		githubToken:    token,
+		githubSSHKey:   envCfg.githubSSHKeyPEM,
+		commitName:     commitName,
+		commitEmail:    commitEmail,
+		repoSlug:       envCfg.repoSlug,
+		branchPrefix:   expectedCanaryBranchPrefix,
+		issuerURL:      issuer,
+		clientToken:    enrolled.Token,
+		ca:             ca,
+	})
+	if _, err := config.ParseStrict([]byte(plainYAML)); err != nil {
+		t.Fatalf("step setup: ParseStrict gateway config: %v", err)
+	}
+
+	ageIdent := agekey.NewX25519(t)
+	ageKeyPath := filepath.Join(root, "identity.age")
+	cfgPath := filepath.Join(root, "gateway.sops.yaml")
+	t.Cleanup(func() {
+		_ = wipeAndRemoveFile(ageKeyPath)
+		_ = wipeAndRemoveFile(cfgPath)
+	})
+	enrolled.WritePrivateFile(t, ageKeyPath, []byte(ageIdent.String()+"\n"))
+	recipient := ageIdent.Recipient().String()
+	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plainYAML), []string{recipient}, nil))
+
+	proc := startRealGitHubGateway(t, gatewayBin, f, combinedCA, cfgPath, []string{recipient}, ageKeyPath)
+	gatewaySecrets := []string{
+		token,
+		envCfg.githubSSHKeyPEM,
+		envCfg.signingKeyPEM,
+		enrolled.Token,
+		"BEGIN OPENSSH PRIVATE KEY",
+		"BEGIN PRIVATE KEY",
+	}
+	// On failure, show the gateway log (safe by construction) so CI runs
+	// are diagnosable, after the same leak check as the final step.
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		proc.stop()
+		if logOutput := proc.logs.String(); logLeaksSecret(logOutput, gatewaySecrets) {
+			t.Error("gateway log withheld: it contains a secret")
+		} else {
+			t.Logf("gateway log:\n%s", logOutput)
+		}
+	})
+	f.wait(t)
+	waitForSSHListener(t, sshAddr)
+
+	// Gateway has decrypted its config into memory; remove decryption material
+	// and encrypted config from disk immediately so failure paths retain nothing.
+	if err := wipeAndRemoveFile(ageKeyPath); err != nil {
+		t.Fatalf("step setup: remove age identity file: %v", err)
+	}
+	if err := wipeAndRemoveFile(cfgPath); err != nil {
+		t.Fatalf("step setup: remove encrypted config file: %v", err)
+	}
+
+	// Every gw gh command below must reach GitHub through the gateway. A stub
+	// gh first on PATH makes a fallback to native gh fail loudly, and shows
+	// the one hand-off the test expects (`gh api`).
+	stubDir := filepath.Join(root, "native-stub")
+	writeNativeGHStub(t, stubDir)
+	baseEnv := []string{
+		"PATH=" + stubDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"HOME=" + homeDir,
+		"TMPDIR=" + root,
+		"LC_ALL=C",
+		"TZ=UTC",
+		"TERM=dumb",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+		"GW_DIR=" + gwStateDir,
+		"GW_ORIGIN=" + f.agentOrigin,
+		"GW_SERVER_CERT=" + pki.leafCertFn,
+		"GW_CA_FILE=" + pki.caFile,
+	}
+	return &realGitHubStack{wsDir: wsDir, gwBin: gwBin, env: baseEnv, proc: proc, secrets: gatewaySecrets}
+}
+
+func (s *realGitHubStack) run(t *testing.T, dir string, extra []string, args ...string) commandResult {
+	t.Helper()
+	return runCommand(t, dir, append(slices.Clone(s.env), extra...), s.gwBin, args...)
+}
+
+// must runs gw and fails the test unless it exits 0 without falling back to
+// native gh.
+func (s *realGitHubStack) must(t *testing.T, step, dir string, extra []string, args ...string) commandResult {
+	t.Helper()
+	res := s.run(t, dir, extra, args...)
+	if res.code == nativeGHStubExit {
+		t.Fatalf("step %s: gw %v ran native gh instead of the gateway\nstderr:\n%s", step, args, res.err)
+	}
+	if res.code != 0 {
+		t.Fatalf("step %s: gw %v failed (exit %d)\nstdout:\n%s\nstderr:\n%s", step, args, res.code, res.out, res.err)
+	}
+	return res
 }
 
 func TestEnsureCanaryIssue(t *testing.T) {
