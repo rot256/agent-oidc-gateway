@@ -2,6 +2,7 @@
 package agenthttp
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -64,10 +65,12 @@ func (h *Handler) CheckGitHubToken() {
 	h.github.StartTokenScopeCheck()
 }
 
-// StopTokenScopeChecks cancels any in-flight GitHub token scope check and
-// prevents new background checks from starting during shutdown.
-func (h *Handler) StopTokenScopeChecks() {
-	h.github.StopTokenScopeChecks()
+	// StopTokenScopeChecks cancels any in-flight GitHub token scope check and
+// prevents new background checks from starting during shutdown, waiting at
+// most until ctx ends or the scope-check stop bound expires. Subsequent calls
+// are no-ops.
+func (h *Handler) StopTokenScopeChecks(ctx context.Context) {
+	h.github.StopTokenScopeChecksContext(ctx)
 }
 
 // NewServer applies the production defaults for the agent listener. Authorized
@@ -146,7 +149,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) CloseIdleConnections() {
-	h.github.StopTokenScopeChecks()
 	h.github.CloseIdleConnections()
 	h.forward.CloseIdleConnections()
 	h.hetzner.CloseIdleConnections()

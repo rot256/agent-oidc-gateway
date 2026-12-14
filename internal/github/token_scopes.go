@@ -58,59 +58,99 @@ type TokenScopeReport struct {
 // errScopeLookup: GitHub did not answer the scope lookup.
 var errScopeLookup = errors.New("github: token scope lookup failed")
 
-// StartTokenScopeCheck starts an asynchronous classic-token scope check for
-// the active GitHub config, canceling any older in-flight check. Reloads
-// return immediately without waiting for any in-flight HTTP request or log
-// write. Does nothing after StopTokenScopeChecks has been called.
+// StartTokenScopeCheck schedules an asynchronous classic-token scope check for
+// the active GitHub config on a single coalescing background worker, canceling
+// any older in-flight check. At most one background check goroutine ever
+// exists: calls while a check is already running only mark the latest
+// generation pending so intermediate superseded generations are skipped, and
+// reloads always return immediately without waiting on HTTP or log I/O. Does
+// nothing after StopTokenScopeChecks / StopTokenScopeChecksContext has been
+// called.
 func (s *Service) StartTokenScopeCheck() {
 	s.scopeMu.Lock()
 	if s.scopeClosed {
 		s.scopeMu.Unlock()
 		return
 	}
-	if s.scopeCancel != nil {
-		s.scopeCancel()
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s.scopeCancel = cancel
-	s.scopeWG.Add(1)
-	s.scopeMu.Unlock()
-
-	go func() {
-		defer s.scopeWG.Done()
-		defer cancel()
-		_, _ = s.CheckTokenScopes(ctx)
-	}()
-}
-
-// StopTokenScopeChecks cancels in-flight background scope checks, prevents new
-// background checks from starting, and waits up to tokenScopeStopTimeout (2s)
-// for in-flight background checks to return. If a check is blocked in an
-// uninterruptible log sink write beyond that bound, StopTokenScopeChecks
-// returns once the bound expires; any record written later remains attributed
-// to the credential name and config_generation that check inspected.
-func (s *Service) StopTokenScopeChecks() {
-	s.stopTokenScopeChecks(tokenScopeStopTimeout)
-}
-
-func (s *Service) stopTokenScopeChecks(wait time.Duration) {
-	s.scopeMu.Lock()
-	s.scopeClosed = true
+	s.scopePending = true
 	cancel := s.scopeCancel
-	s.scopeCancel = nil
+	if !s.scopeRunning {
+		s.scopeRunning = true
+		done := make(chan struct{})
+		s.scopeDone = done
+		go s.runTokenScopeWorker(done)
+	}
 	s.scopeMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	done := make(chan struct{})
-	go func() {
-		s.scopeWG.Wait()
-		close(done)
-	}()
+}
+
+func (s *Service) runTokenScopeWorker(done chan struct{}) {
+	defer close(done)
+	for {
+		s.scopeMu.Lock()
+		if s.scopeClosed || !s.scopePending {
+			s.scopeCancel = nil
+			s.scopeRunning = false
+			s.scopeDone = nil
+			s.scopeMu.Unlock()
+			return
+		}
+		s.scopePending = false
+		ctx, cancel := context.WithCancel(context.Background())
+		s.scopeCancel = cancel
+		s.scopeMu.Unlock()
+
+		_, _ = s.CheckTokenScopes(ctx)
+		cancel()
+	}
+}
+
+// StopTokenScopeChecks cancels any in-flight background scope check, prevents
+// new background checks from starting, and waits up to tokenScopeStopTimeout
+// (2s) for the background worker to return. Subsequent calls are no-ops and
+// return immediately. If the worker is blocked in an uninterruptible log sink
+// write beyond that bound, StopTokenScopeChecks returns once the bound expires;
+// any record written later remains attributed to the credential name and
+// config_generation that check inspected.
+func (s *Service) StopTokenScopeChecks() {
+	s.stopTokenScopeChecks(context.Background(), tokenScopeStopTimeout)
+}
+
+// StopTokenScopeChecksContext cancels any in-flight background scope check,
+// prevents new background checks from starting, and waits until the background
+// worker returns, ctx ends, or tokenScopeStopTimeout (2s) elapses, whichever
+// comes first. Subsequent calls are no-ops and return immediately.
+func (s *Service) StopTokenScopeChecksContext(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.stopTokenScopeChecks(ctx, tokenScopeStopTimeout)
+}
+
+func (s *Service) stopTokenScopeChecks(ctx context.Context, wait time.Duration) {
+	s.scopeMu.Lock()
+	if s.scopeClosed {
+		s.scopeMu.Unlock()
+		return
+	}
+	s.scopeClosed = true
+	s.scopePending = false
+	cancel := s.scopeCancel
+	done := s.scopeDone
+	s.scopeMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done == nil {
+		return
+	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case <-done:
+	case <-ctx.Done():
 	case <-timer.C:
 	}
 }

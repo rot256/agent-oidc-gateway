@@ -226,7 +226,7 @@ func (g *runningGateway) reloadCerts(log *auditlog.Logger) {
 func (g *runningGateway) shutdown(ctx context.Context) error {
 	g.stopOnce.Do(func() { close(g.doneCh) })
 	if g.agentHandler != nil {
-		g.agentHandler.StopTokenScopeChecks()
+		g.agentHandler.StopTokenScopeChecks(ctx)
 	}
 	g.sshMu.Lock()
 	g.sshClosed = true
@@ -656,6 +656,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		<-unlockCh
 		agentHandler.CheckGitHubToken()
 		if err := gw.startSSH(cfg, log); err != nil {
+			agentHandler.StopTokenScopeChecks(context.Background())
 			agentHandler.CloseIdleConnections()
 			_ = agentLn.Close()
 			_ = statusLn.Close()
