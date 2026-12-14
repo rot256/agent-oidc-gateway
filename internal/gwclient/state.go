@@ -858,6 +858,68 @@ func incompleteWorkspaceError(path string) error {
 	)
 }
 
+func unrecognizedDirectoryError(path string) error {
+	return safeWrap(
+		fmt.Sprintf("%s is not empty and is not a gw workspace; inspect it, or point %s at a new empty directory", path, EnvDir),
+		ErrPathRejected,
+	)
+}
+
+// isRecognizedLeftoverLayout reports whether a non-empty directory contains
+// ONLY recognized empty/disposable gw layout entries (a valid 0600 format
+// marker, a 0-byte 0600 lock file, and/or an empty 0700 gens directory) with
+// no `current` pointer and no other files. Removal advice is given only when
+// this strict check passes so gw never advises deleting user files.
+func (w *Workspace) isRecognizedLeftoverLayout() bool {
+	if w == nil || w.dirFD < 0 {
+		return false
+	}
+	entries, err := listDirNamesAt(w.dirFD)
+	if err != nil || len(entries) == 0 {
+		return false
+	}
+	uid := uint32(os.Geteuid())
+	for _, name := range entries {
+		switch name {
+		case formatFilename:
+			if w.verifyFormatMarker() != nil {
+				return false
+			}
+		case lockFilename:
+			fd, err := unix.Openat(w.dirFD, lockFilename, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
+			if err != nil {
+				return false
+			}
+			var st syscall.Stat_t
+			ferr := syscall.Fstat(fd, &st)
+			_ = syscall.Close(fd)
+			if ferr != nil || validatePrivateFileStat(lockFilename, st, uid) != nil || st.Size != 0 {
+				return false
+			}
+		case gensDirName:
+			gensFD, err := openPrivateSubdir(w.dirFD, gensDirName)
+			if err != nil {
+				return false
+			}
+			gensEntries, lerr := listDirNamesAt(gensFD)
+			_ = syscall.Close(gensFD)
+			if lerr != nil || len(gensEntries) != 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func (w *Workspace) rejectNonWorkspaceDirError() error {
+	if w.isRecognizedLeftoverLayout() {
+		return incompleteWorkspaceError(w.Path)
+	}
+	return unrecognizedDirectoryError(w.Path)
+}
+
 func (w *Workspace) isEmptyDir() (bool, error) {
 	entries, err := listDirNamesAt(w.dirFD)
 	if err != nil {
