@@ -4,7 +4,7 @@ Use `gw gh` to run pull request, issue, repository, and workflow commands
 through the gateway without exposing a GitHub token in the workspace:
 
 ```sh
-gw add github:read=OWNER/REPO
+gw add github:pull-requests:read=OWNER/REPO github:actions:read=OWNER/REPO
 gw wait
 gw gh pr list -R OWNER/REPO
 gw gh pr view 42 -R OWNER/REPO
@@ -34,10 +34,9 @@ GitHub permissions mirror GitHub's repository permission categories:
 | `github:actions:read` | `OWNER/REPO` | `run list`, `run view`, `run watch`, `ci-log` |
 | `github:actions:write` | `OWNER/REPO` | `run rerun` |
 
-`github:read=OWNER/REPO` is a shorthand that expands to all four read permissions
-(`github:contents:read`, `github:pull-requests:read`, `github:issues:read`, and
-`github:actions:read`). Each write permission also implies its corresponding
-read permission on the same repository.
+Each write permission implies its corresponding read permission on the same
+repository. Check `gw caps` for operator-defined capabilities (such as
+`github-read=OWNER/REPO`) that group several GitHub permissions under one name.
 
 For `github:contents:write`, specify a branch pattern (`OWNER/REPO@agent/<your-name>/*`,
 `OWNER/REPO@main`, `OWNER/REPO@release/*`), bare `OWNER/REPO` (meaning any branch

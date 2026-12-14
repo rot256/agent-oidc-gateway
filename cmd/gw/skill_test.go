@@ -851,7 +851,7 @@ func TestSkillCommandsCatchesDrift(t *testing.T) {
 		{"exported substitution", "```sh\nexport TOKEN=$(gw caps --frobnicate)\n```\n", "unknown flag `gw caps --frobnicate`"},
 		{"assigned backticks", "```sh\nID=`gw frobnicate --now`\n```\n", unknownCmd},
 		{"quoted script", "```sh\nsh -c 'gw frobnicate --now'\n```\n", unknownCmd},
-		{"continuation line", "```sh\ngw add github:read=OWNER/REPO \\\n  --frobnicate\n```\n", unknownFlag},
+		{"continuation line", "```sh\ngw add github:contents:read=OWNER/REPO \\\n  --frobnicate\n```\n", unknownFlag},
 		{"continuation past the block", "```sh\ngw frobnicate \\\n```\n", unsupported},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

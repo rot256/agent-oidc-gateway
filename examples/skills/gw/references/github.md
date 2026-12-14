@@ -105,7 +105,6 @@ same category.
 
 | Permission | Target | Covers |
 | --- | --- | --- |
-| `github:read` | `OWNER/REPO` | Shorthand for the four reads below. |
 | `github:contents:read` | `OWNER/REPO` | Clone, fetch, `gh repo view`. |
 | `github:contents:write` | `OWNER/REPO[@<branch-pattern>][ delete]` or `OWNER/REPO@tag:<tag-pattern>[ delete][ update]` | Push matching branches or tags; merge into a matching base branch. Bare `OWNER/REPO` means every branch (`@*`), never tags. Pattern: exact name or one trailing `*`. `delete` allows deleting matching refs, `update` moving existing tags. Also lets pushes change `.github/workflows/`. |
 | `github:pull-requests:read` | `OWNER/REPO` | `pr list`, `pr view`, `pr checks`, `pr diff`. |
@@ -115,7 +114,8 @@ same category.
 | `github:actions:read` | `OWNER/REPO` | `run list`, `run view` (logs), `run watch`. |
 | `github:actions:write` | `OWNER/REPO` | `run rerun`. |
 
-Under the usual policy `github:read` and `github:contents:write` on
+Under the usual policy the four GitHub read permissions (also defined as the
+`github-read` capability) and `github:contents:write` on
 `OWNER/REPO@agent/<name>/*` are standing access: used without `gw add`. Check
 `standing` in `gw caps`. Quote targets containing `*` or a space.
 

@@ -52,12 +52,33 @@ Agents do not modify their system trust store. Configure `gw` with `GW_ORIGIN` (
 Credential groups define which permissions and targets the gateway can approve. The top-level `access` map maps each group to its approvers or to automatic approval.
 
 ```yaml
+capabilities:
+  github-read:
+    description: Read a repository's code, pull requests, issues and CI runs.
+    pairs:
+      - "github:contents:read={repo}"
+      - "github:pull-requests:read={repo}"
+      - "github:issues:read={repo}"
+      - "github:actions:read={repo}"
+  repo-dev:
+    description: Work on a repository on the agent's own branches, open pull requests and rerun CI.
+    pairs:
+      - "github:contents:write={repo}@agent/{agent}/*"
+      - "github:pull-requests:write={repo}"
+      - "github:actions:write={repo}"
+      - "sign:commit"
+
 credential_groups:
   github-own-push: ["github:contents:write acme/*@agent/{agent}/*"]
   github-write:    ["github:contents:write acme/*", "github:pull-requests:write acme/*"]
   boxes:           ["ssh:box1:agent"]
   inference:       ["token:use openai"]
-  github-read:     ["github:read acme/*"]
+  github-read:
+    - "github:contents:read acme/*"
+    - "github:pull-requests:read acme/*"
+    - "github:issues:read acme/*"
+    - "github:actions:read acme/*"
+  repo-dev-acme:   ["repo-dev acme/*"]
 
 access:
   "gateway:sessions": ["user:alice", "idp:gateway-ops"]
@@ -67,8 +88,15 @@ access:
   boxes:              ["idp:gateway-ops"]
   inference:          ["user:alice", "user:bob"]
   github-read:        none # granted without approval
+  repo-dev-acme:
+    - clients: [hermes]
+      approvers: none
+    - clients: [t3]
+      approvers: ["user:alice"]
 ```
 
+- **Named capabilities (`capabilities:`).** Operators define named sets of permission pairs that agents request together with `gw add <name>=<target>` (or `gw add <name>` when no pair uses `{repo}`) and release together with `gw rm <name>[=<target>]`. Each capability has a name (lowercase letters, digits and single hyphens, no colon, not clashing with any built-in permission), a single-line description, a non-empty `pairs:` list (no nesting), and an optional `clients:` list. Each pair target may use `{repo}` (filled from the request's `OWNER/REPO` target, in a GitHub pair) and `{agent}` (the requesting agent's bare allocated name). Every pair is validated at config load. At request time a capability expands to ordinary pairs, each checked against normal rules (all-or-nothing: if any pair is refused, nothing is added and the error names the capability and each refused pair); a capability never grants more than the rules allow. Resulting grants are normal per-pair grants that record the capability name and target they came from. On the approval page and Agents page, capability pairs are grouped under the capability's name and description, collapsed by default behind a "Show permissions" toggle, with any pair warnings kept visible while collapsed and partial sets (where some pairs have ended) marked `Partial`. Plain `gw caps` lists only the user-defined capabilities available to the agent's client alongside its live grants and standing access (grouped by capability name, with no permission count); `gw caps --full` lists the full catalog and every expanded pair; `gw status` similarly groups capability grants unless `--full` is given.
+- **Per-client policy (`clients:`).** Any `access:` mapping (for a credential group, not built-in UI permissions) may set `clients: [...]` naming entries of `clients:`, restricting that mapping to agents enrolled with those bootstrap tokens—for both standing access (`approvers: none`) and approvable rules. An `access:` entry may also be a list of mappings so the same group is approval-free for one client and approvable for another; a mapping without `clients:` applies to all clients. Unknown client names and two mappings with the exact same client set (including two catch-all mappings) are config errors. Partially overlapping mappings (such as a client-specific mapping alongside a catch-all mapping) are resolved by the normal multi-path rules: approval-free beats approvable, any matching approver can approve, and the tightest lifetime ceiling applies. A client matched by no mapping cannot request the group and does not see it in `gw caps`; config reload removing a client from an access mapping revokes that client's affected grants and standing records and cancels affected pending requests.
 - **Principals.** each logged-in person matches `user:<name>` (from `idp.username_claim`, defaulting to `sub`) plus `idp:<group>` for every group reported in `idp.groups_claim`. The `user:` and `idp:` prefixes keep a username and a provider group of the same name apart and bare names are refused at startup.
 - **Username claims.** `idp.username_claim` defaults to `sub`. Any other claim (such as `preferred_username`) is refused at startup unless the operator explicitly sets `idp.username_claim_unique: true` for a provider that guarantees usernames are unique and never reassigned.
 - **Approval.** a person may approve or decline a request only if every `(permission, target)` pair in it falls inside a credential group whose `access:` list includes one of their principals. Each enrolled identity has at most one pending request at a time: `gw add <pair>...` creates one when none is pending or atomically appends pairs to the pending request, printing the same `/approve/<id>` link (8-character lowercase base32 ID) while updating the terms digest so any open approval page must refresh before approving; access control is enforced by OIDC authentication and `access:` rules rather than ID secrecy. Deciding a request (approve, decline, expire) or canceling it with `gw clear` ends it so the next `gw add` starts a new request with a new link. `gw wait` blocks until the pending request is decided, and `gw rm <pair>...` / `gw rm --all` releases active grants.
@@ -82,14 +110,14 @@ access:
 
 ### Credential rules
 
-Each entry in `credential_groups:` has the form `<permission>`, `<permission> <target>`, or (for `github:contents:write`) `<permission> <target> [delete] [update]`. Rule tokens are separated by ASCII spaces (`U+0020`) only; any other whitespace character (such as tab, NBSP, or EM SPACE) in a permission name, non-ref target, or option is rejected, while valid non-ASCII characters inside a `github:contents:write` `@<ref>` pattern are preserved verbatim. Repo wildcards (`*`) and the `{agent}` placeholder are supported only in admin-side credential group rules; `github:contents:write` branch and tag patterns allow a single trailing `*` in both rules and requests.
+Each entry in `credential_groups:` has the form `<permission>`, `<permission> <target>`, `<permission> <target> [delete] [update]` (for `github:contents:write`), or `<capability> [repo-pattern]` naming a configured capability. A capability rule covers a `gw add` request for that capability as one unit (matching `{repo}` with the same wildcard rules as repository patterns, never covering more than listing the expanded pairs would, and never covering individual pairs requested outside that capability). Rule tokens are separated by ASCII spaces (`U+0020`) only; any other whitespace character (such as tab, NBSP, or EM SPACE) in a permission name, non-ref target, or option is rejected, while valid non-ASCII characters inside a `github:contents:write` `@<ref>` pattern are preserved verbatim. Repo wildcards (`*`) and the `{agent}` placeholder are supported only in admin-side credential group rules; `github:contents:write` branch and tag patterns allow a single trailing `*` in both rules and requests.
 
 - **GitHub rules** mirror GitHub's repository permission categories:
   - `github:contents:read` (whole repo: git fetch/clone, `repo-view`) and `github:contents:write` (branch or tag pattern with optional `delete` and, for tags, `update`: git push and the base-branch half of `pr-merge`). `github:contents:write` also permits modifying `.github/workflows/` over SSH Git, just as an SSH key on GitHub does; the gateway intentionally does not offer a separate `github:workflows:write` permission because SSH pushes would not enforce it.
   - `github:pull-requests:read` (`pr-list`, `pr-view`, `pr-checks`, `pr-diff`) and `github:pull-requests:write` (`pr-create`, `pr-edit`, `pr-ready`, `pr-close`, `pr-reopen`, `pr-comment`, `pr-review` including approvals as the gateway account, and the PR half of `pr-merge`). The approval page warns that `github:pull-requests:write` can approve pull requests.
   - `github:issues:read` (`issue-list`, `issue-view`) and `github:issues:write` (`issue-create`, `issue-comment`, `issue-set-state`).
   - `github:actions:read` (`ci-runs`, `ci-run-view`, `ci-log`) and `github:actions:write` (`ci-rerun`).
-  - `github:read` is a shorthand expanding to all four read permissions on request/release (and matching all four in rules). `github:*` in rules covers all repo-wide permissions plus `github:contents:write` on any branch (`@*`), never tags or `delete`/`update`. Each write permission implies its corresponding read permission in `grants.Covers`.
+  - `github:*` in rules covers all repo-wide permissions plus `github:contents:write` on any branch (`@*`), never tags or `delete`/`update`. Each write permission implies its corresponding read permission in `grants.Covers`. To let agents request all four read permissions at once, define a capability (such as `github-read` in `examples/gateway.yaml`).
   - **Branch and tag scope is policy-driven.** Repo and ref parts are parsed and matched separately (`owner/repo` folds case; branch and tag patterns are case-sensitive with at most one trailing `*`). A bare `github:contents:write` target without `@<ref>` (`OWNER/REPO` in a request or `acme/*` in a rule) covers every branch of the repository (`@*`), never tags; bare requests canonicalize to `OWNER/REPO@*`, show the explicit `@*` on the approval page, and flag that they reach the repository's default branch. Operators who want scoped approval-free pushes write `@agent/{agent}/*` explicitly (for example `github:contents:write acme/*@agent/{agent}/*` with `access: none`, and `github:contents:write acme/*` with manual approvers). There is no hard-coded refusal of other agents' branches—takeover is permitted when a policy rule covers it and an approver approves it; the approval page names the owning agent for `agent/<other>/...` patterns and flags patterns that can reach the repository's default branch. Tags use `OWNER/REPO@tag:<pattern>` and are strictly separate from branch rules (no tag rule means tags are refused). By default deletes are refused and tags are immutable; `delete` (branches and tags) and `update` (tags only) must be permitted by the matching rule and explicitly requested.
   - At push time, the gateway operates as a stateless SSH relay and keeps no local repository mirrors. Fetch/clone streams `git-upload-pack` directly to GitHub (forwarding `GIT_PROTOCOL`). Push relays GitHub's ref advertisement, parses only the agent's receive-pack command list (and push options) before forwarding anything upstream, and enforces only checks visible in the command list: refs must be valid names under `refs/heads/` or `refs/tags/`, every branch or tag update/creation/deletion must match a live `github:contents:write` grant (requiring `delete` for zero new-OID deletions and `update` for non-zero old-OID tag updates). If any ref fails, nothing is forwarded to GitHub and the gateway answers with native `report-status` `ng <ref> gateway: <reason>` lines. The buffered receive-pack command list and push options are capped at 64 MiB before forwarding, while pack data and fetch streams remain unbounded.
 - **SSH rules** include `ssh:*`, `ssh:<box>:<account>`, and `ssh:<box>:<account>:exec`.
@@ -109,7 +137,8 @@ Each entry in `credential_groups:` has the form `<permission>`, `<permission> <t
 
 | Rule | Covers | Does not cover |
 |---|---|---|
-| `github:read acme/*` | All four read permissions (`contents`, `pull-requests`, `issues`, `actions`) on every `acme` repo | Any write permission, `other/app` |
+| `github:contents:read acme/*` | `github:contents:read` on every `acme` repo | Other read categories, any write permission, `other/app` |
+| `repo-dev acme/*` | A request for capability `repo-dev` on any `acme` repo (all its configured pairs as one set) | Individual pairs requested directly, `other/app` |
 | `github:contents:write acme/*` | Any branch (`@*`) on every `acme` repo (no deletes) | Branch deletes, tags, `other/app` |
 | `github:contents:write acme/*@agent/{agent}/*` | Requesting agent's own `agent/<name>/*` branches on every `acme` repo (no deletes) | `acme/app@main`, other agents' branches, branch deletes, tags |
 | `github:contents:write acme/*@main` | Branch `main` of every `acme` repo (push and PR merge base) | `acme/app@MAIN`, `acme/app@release/v1`, branch deletes, tags |
@@ -141,7 +170,9 @@ On configuration reload, the gateway rechecks live grants against the updated `c
 
 Audit records use configured targets, verified identities, and fixed refusal
 codes. An unconfirmed value sent by a caller is omitted or mapped to a fixed
-value such as `other`. Standing access is logged as `standing_access` with the
+value such as `other`. Grants requested through a configured capability carry
+`capability` (the configured capability name) on `grant_approved` and
+`grant_auto_approved`. Standing access is logged as `standing_access` with the
 configured access group and rule text that allowed it and the record's `grant`
 ID, which later use records carry. For example, an unrecognized SSH request type is
 `other`, and a denied forwarding destination is not recorded. Git push logs

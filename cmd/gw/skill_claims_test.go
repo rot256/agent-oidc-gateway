@@ -481,22 +481,22 @@ func TestSkillAddClaimsCatchesWrongClaims(t *testing.T) {
 		name, page, want string
 	}{
 		// The first github.md example at 8d21e98: PR write needs a human.
-		{"pr write claimed free", "```sh\ngw add github:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<name>/*' \\\n  github:pull-requests:write=OWNER/REPO   # no approval\n```\n", mismatch},
-		{"no claim", "```sh\ngw add github:read=OWNER/REPO\n```\n", noClaim},
-		{"unknown claim", "```sh\ngw add github:read=OWNER/REPO # approval-free\n```\n", noClaim},
+		{"pr write claimed free", "```sh\ngw add github:contents:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<name>/*' \\\n  github:pull-requests:write=OWNER/REPO   # no approval\n```\n", mismatch},
+		{"no claim", "```sh\ngw add github:contents:read=OWNER/REPO\n```\n", noClaim},
+		{"unknown claim", "```sh\ngw add github:contents:read=OWNER/REPO # approval-free\n```\n", noClaim},
 		{"missing project", "```sh\ngw add hcloud:read=<project> # staging: standing\n```\n", noProject},
 		{"refused pair", "```sh\ngw add 'github:contents:write=OWNER/REPO@tag:v*' # needs approval\n```\n", mismatch},
-		{"approval-free claimed pending", "```sh\ngw add github:read=OWNER/REPO # needs approval\n```\n", mismatch},
-		{"standing claimed granted", "```sh\ngw add github:read=OWNER/REPO # no approval\n```\n", mismatch},
-		{"grant with terms claimed standing", "```sh\ngw add github:read=OWNER/REPO --lifetime 30m # standing\n```\n", mismatch},
+		{"approval-free claimed pending", "```sh\ngw add github:contents:read=OWNER/REPO # needs approval\n```\n", mismatch},
+		{"standing claimed granted", "```sh\ngw add github:contents:read=OWNER/REPO # no approval\n```\n", mismatch},
+		{"grant with terms claimed standing", "```sh\ngw add github:contents:read=OWNER/REPO --lifetime 30m # standing\n```\n", mismatch},
 		{"staging write claimed", "```sh\ngw add hcloud:write=<project> # needs approval\n```\n", mismatch},
 		// Review of 8d78ec8: lines that do more than run gw add went unchecked.
 		{"chained", "```sh\ncd REPO && gw add github:pull-requests:write=OWNER/REPO   # no approval\n```\n", notPlain},
 		{"env prefix", "```sh\nFOO=1 gw add github:pull-requests:write=OWNER/REPO   # no approval\n```\n", notPlain},
 		{"quoted in output", "```\nrejected (run: gw add 'github:contents:write=OWNER/REPO@feat/x')\n```\n", notPlain},
 		// Review of 8d78ec8: flag values were not checked.
-		{"lifetime over a year", "```sh\ngw add github:read=OWNER/REPO --lifetime 400d   # no approval\n```\n", mismatch},
-		{"zero redemptions", "```sh\ngw add github:read=OWNER/REPO --max-redemptions 0   # no approval\n```\n", badArgs},
+		{"lifetime over a year", "```sh\ngw add github:contents:read=OWNER/REPO --lifetime 400d   # no approval\n```\n", mismatch},
+		{"zero redemptions", "```sh\ngw add github:contents:read=OWNER/REPO --max-redemptions 0   # no approval\n```\n", badArgs},
 		// Review of 8d78ec8: an indented fence hid its block.
 		{"fence in a list item", "1. Ask for PR write:\n\n   ```sh\n   gw add github:pull-requests:write=OWNER/REPO   # no approval\n   ```\n", mismatch},
 		{"tilde fence", "~~~sh\ngw add github:pull-requests:write=OWNER/REPO   # no approval\n~~~\n", mismatch},
@@ -514,10 +514,10 @@ func TestSkillAddClaimsCatchesWrongClaims(t *testing.T) {
 		// Review of 75dc387: a continuation past the block hid the gw add.
 		{"continuation past the block", "```sh\ngw add github:pull-requests:write=OWNER/REPO \\\n```\n", unsupported},
 		// Review of 75dc387: notes were free text and refusals unspecific.
-		{"wrong exit note", "```sh\ngw add github:read=OWNER/REPO   # standing (exit 10)\n```\n", wrongExit},
-		{"free-text note", "```sh\ngw add github:read=OWNER/REPO   # no approval (usually)\n```\n", noClaim},
+		{"wrong exit note", "```sh\ngw add github:contents:read=OWNER/REPO   # standing (exit 10)\n```\n", wrongExit},
+		{"free-text note", "```sh\ngw add github:contents:read=OWNER/REPO   # no approval (usually)\n```\n", noClaim},
 		{"unknown code note", "```sh\ngw add 'github:contents:write=OWNER/REPO@tag:v*'   # refused (not_a_code)\n```\n", noClaim},
-		{"code note on a grant", "```sh\ngw add github:read=OWNER/REPO   # no approval (invalid_pairs)\n```\n", noClaim},
+		{"code note on a grant", "```sh\ngw add github:contents:read=OWNER/REPO   # no approval (invalid_pairs)\n```\n", noClaim},
 		{"typo refused", "```sh\ngw add hcloud:read=stagin   # refused\n```\n", wrongCode},
 		{"wrong refusal code", "```sh\ngw add 'github:contents:write=OWNER/REPO@tag:v*'   # refused (invalid_pairs)\n```\n", wrongCode},
 	} {

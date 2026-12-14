@@ -6,7 +6,7 @@ credentials:
 ```sh
 gw init
 gw caps
-gw add github:read=OWNER/REPO
+gw add github:contents:read=OWNER/REPO github:pull-requests:read=OWNER/REPO
 gw wait
 gw git clone https://github.com/OWNER/REPO.git
 gw gh pr list -R OWNER/REPO
