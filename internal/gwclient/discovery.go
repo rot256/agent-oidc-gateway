@@ -305,8 +305,9 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 		return nil, err
 	}
 	return &Workspace{
-		Path:  stateDir,
-		dirFD: newFD,
+		Path:    stateDir,
+		created: true,
+		dirFD:   newFD,
 	}, nil
 }
 

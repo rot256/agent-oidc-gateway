@@ -333,3 +333,37 @@ func TestInitBelowBareEmptyParentDotGWLeavesParentUntouched(t *testing.T) {
 		t.Fatalf("Init created sub/.gw after refusing parent .gw: %v", err)
 	}
 }
+
+func TestFailedInitLeavesNoEmptyStateDir(t *testing.T) {
+	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	gw.server.Close()
+
+	work := t.TempDir()
+	if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now}); err == nil {
+		t.Fatal("Init with closed gateway succeeded")
+	}
+	if _, err := os.Lstat(filepath.Join(work, ".gw")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed Init left .gw behind: %v", err)
+	}
+
+	gwDir := filepath.Join(t.TempDir(), "state")
+	if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.env(gwDir), Now: gw.Now}); err == nil {
+		t.Fatal("Init with closed gateway (GW_DIR) succeeded")
+	}
+	if _, err := os.Lstat(gwDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed Init left newly created GW_DIR behind: %v", err)
+	}
+
+	// A pre-existing empty 0700 GW_DIR was created by the caller, not gw, so
+	// a failed Init must not delete it.
+	preCreated := filepath.Join(t.TempDir(), "precreated")
+	if err := os.Mkdir(preCreated, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.env(preCreated), Now: gw.Now}); err == nil {
+		t.Fatal("Init with closed gateway (pre-created GW_DIR) succeeded")
+	}
+	if _, err := os.Lstat(preCreated); err != nil {
+		t.Fatalf("failed Init removed pre-created GW_DIR: %v", err)
+	}
+}

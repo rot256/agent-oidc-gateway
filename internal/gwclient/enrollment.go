@@ -176,7 +176,7 @@ type InitResult struct {
 // Two enrollments are only replaced with opts.Replace and otherwise fail with
 // a *ReplaceRequiredError: one for a different gateway origin, and a rejected
 // one found in a parent directory (Workspace.Inherited).
-func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
+func Init(ctx context.Context, opts InitOptions) (_ InitResult, err error) {
 	getenv := defaultGetenv(opts.Getenv)
 	nowFn := opts.Now
 	if nowFn == nil {
@@ -205,6 +205,14 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	}
 	defer ws.Close()
 	defer lock.Unlock()
+	defer func() {
+		// A workspace created for this enrollment goes away when it fails,
+		// so a failed first gw init (or automatic enrollment before git)
+		// leaves no empty .gw behind.
+		if err != nil {
+			_ = ws.removeCreatedLocked()
+		}
+	}()
 
 	// Leave room for only one new stage. Refuse before contacting the
 	// gateway if prior cleanup still cannot remove retired generations.
