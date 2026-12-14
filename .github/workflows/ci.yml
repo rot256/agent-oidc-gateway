@@ -2,7 +2,9 @@ name: CI
 
 # CI runs on pushes to main and on pull requests into main (a change lands
 # through a pull request from dev into main). It does not run on other
-# branches. Dependabot opens its version updates into dev
+# branches. A release pull request adds release-notes/vX.Y.Z.md (the
+# release-notes job checks it); once that commit is on main and every other
+# job has passed, the release job tags it and starts release.yml. Dependabot opens its version updates into dev
 # (.github/dependabot.yml); its security updates, which always target the
 # default branch, start no jobs here: they land through dev like any other
 # change.
@@ -414,3 +416,59 @@ jobs:
         run: |
           go test -race -v -tags=e2e -run '^TestCFOracle(UnusableGateway)?$' ./e2e
           go test -race -v -run '^TestCFExamplesDryRun$' ./cmd/gw
+
+  # A pull request into main adds no release notes, or exactly one
+  # release-notes/vX.Y.Z.md: a valid version above the latest v* tag, with
+  # non-empty notes.
+  release-notes:
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Check release notes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: go run ./internal/releasenotes/cmd check "$BASE_SHA"
+
+  # On a push to main, after every other job passed for this commit: if
+  # release-notes/ calls for a release with no tag yet, tag this commit
+  # (unsigned annotated tag) and start release.yml on the tag
+  # (scripts/tag-release.sh). Re-running is safe.
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [verify, concurrency, e2e, integration, oracle-tools]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the release tag
+      actions: write # start release.yml on the tag
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Tag the release and start release.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/tag-release.sh
