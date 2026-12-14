@@ -244,21 +244,24 @@ jobs:
   integration:
     if: github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 32
     permissions:
       contents: read
     steps:
       - name: Checkout
+        timeout-minutes: 2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Go
+        timeout-minutes: 3
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
       - name: Start target OpenSSH server for tests
+        timeout-minutes: 3
         run: |
           set -euo pipefail
           key_dir="$RUNNER_TEMP/ssh-e2e"
@@ -310,12 +313,14 @@ jobs:
       # e2e/ci_selector_test.go checks that every e2e test runs somewhere,
       # and that the tests needing the OpenSSH box run where it is started.
       - name: Run integration e2e tests
+        timeout-minutes: 20
         env:
           E2E_LOG_DIR: ${{ runner.temp }}/integration-logs
-        run: go test -race -v -tags e2e -skip '^Test(E2E|TLSProxy|HCloudOracle$|RunProviderOracle$|CFOracle|RealGitHubE2E$|IntegrationRun(Forwarding|Raw)$)' -timeout 10m ./e2e
+        run: go test -race -v -tags e2e -skip '^Test(E2E|TLSProxy|HCloudOracle$|RunProviderOracle$|CFOracle|RealGitHubE2E$|IntegrationRun(Forwarding|Raw)$)' -timeout 18m ./e2e
 
       - name: Upload failure logs
         if: failure()
+        timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: integration-failure-logs
@@ -324,6 +329,7 @@ jobs:
 
       - name: Stop target OpenSSH server
         if: always()
+        timeout-minutes: 1
         run: docker rm -f ssh-e2e-box >/dev/null 2>&1 || true
 
   oracle-tools:

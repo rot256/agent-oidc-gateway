@@ -4,6 +4,7 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -433,25 +434,36 @@ func (w realGitHubWrites) issueWrites(t *testing.T) {
 
 	type restIssue struct {
 		restIssueIdentity
-		StateReason *string `json:"state_reason"`
+		StateReason string
 	}
 	issue := func() restIssue {
-		var is restIssue
-		w.mustREST(t, step, http.MethodGet, "/issues/"+n, nil, http.StatusOK, &is)
-		return is
+		var raw json.RawMessage
+		w.mustREST(t, step, http.MethodGet, "/issues/"+n, nil, http.StatusOK, &raw)
+		id, err := validateIssueResponse(raw, num)
+		if err != nil {
+			t.Fatalf("step %s: validate issue #%d: %v", step, num, err)
+		}
+		var extra struct {
+			StateReason *string `json:"state_reason"`
+		}
+		if err := decodeStrictJSONObject(raw, &extra); err != nil {
+			t.Fatalf("step %s: decode issue #%d state_reason: %v", step, num, err)
+		}
+		sr := ""
+		if extra.StateReason != nil {
+			sr = *extra.StateReason
+		}
+		return restIssue{restIssueIdentity: id, StateReason: sr}
 	}
 	reason := func(is restIssue) string {
-		if is.StateReason == nil {
-			return ""
-		}
-		return *is.StateReason
+		return is.StateReason
 	}
 	// Verify exact identity (non-PR, title, body marker, author) BEFORE
 	// recording the issue number or mutating it.
 	is := issue()
 	if !is.matches(title, marker, w.author) || is.Body != body || is.State != "open" {
 		t.Fatalf("step %s: created issue #%d failed identity check (isPR=%v, state=%q, author=%q, title=%q)",
-			step, num, len(is.PullRequest) > 0, is.State, is.User.Login, is.Title)
+			step, num, is.IsPullRequest, is.State, is.UserLogin, is.Title)
 	}
 	w.cleaner.recordIssueNumber(t, marker, num)
 

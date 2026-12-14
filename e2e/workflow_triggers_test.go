@@ -3,9 +3,11 @@ package e2e_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -319,5 +321,70 @@ func TestRealGitHubWorkflowWiring(t *testing.T) {
 		if rel.Jobs.RealGitHub.Secrets[s] != wantExpr {
 			t.Errorf("release.yml jobs.real-github.secrets.%s = %q, want %q", s, rel.Jobs.RealGitHub.Secrets[s], wantExpr)
 		}
+	}
+}
+
+// TestIntegrationWorkflowBudget verifies that ci.yml's integration job bounds
+// every step explicitly, fits the sum of all step timeouts inside the job
+// timeout (reserving time for failure-log upload and container teardown), and
+// gives the broad `-race -tags e2e` selector sufficient headroom above its
+// ~10m+ local runtime with step timeout > `go test -timeout`.
+func TestIntegrationWorkflowBudget(t *testing.T) {
+	rawCI, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ci struct {
+		Jobs struct {
+			Integration struct {
+				TimeoutMinutes int `yaml:"timeout-minutes"`
+				Steps          []struct {
+					Name           string `yaml:"name"`
+					If             string `yaml:"if"`
+					TimeoutMinutes int    `yaml:"timeout-minutes"`
+					Run            string `yaml:"run"`
+				} `yaml:"steps"`
+			} `yaml:"integration"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(rawCI, &ci); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	job := ci.Jobs.Integration
+	if job.TimeoutMinutes <= 0 {
+		t.Fatalf("ci.yml jobs.integration.timeout-minutes = %d, want > 0", job.TimeoutMinutes)
+	}
+	timeoutFlagRe := regexp.MustCompile(`-timeout\s+(\S+)`)
+	var totalStepTimeouts int
+	foundTestStep := false
+	for _, step := range job.Steps {
+		if step.TimeoutMinutes <= 0 {
+			t.Errorf("ci.yml jobs.integration step %q must bound its own timeout-minutes", step.Name)
+		}
+		totalStepTimeouts += step.TimeoutMinutes
+		if strings.Contains(step.Run, "go test") && strings.Contains(step.Run, "./e2e") {
+			foundTestStep = true
+			m := timeoutFlagRe.FindStringSubmatch(step.Run)
+			if len(m) != 2 {
+				t.Fatalf("ci.yml integration test step %q missing -timeout flag: %q", step.Name, step.Run)
+			}
+			goTimeout, err := time.ParseDuration(m[1])
+			if err != nil {
+				t.Fatalf("ci.yml integration test step -timeout %q: %v", m[1], err)
+			}
+			if goTimeout < 15*time.Minute {
+				t.Errorf("ci.yml integration go test -timeout = %v, want >= 15m headroom over ~10m broad selector", goTimeout)
+			}
+			stepDur := time.Duration(step.TimeoutMinutes) * time.Minute
+			if stepDur <= goTimeout {
+				t.Errorf("ci.yml integration test step timeout-minutes (%v) must exceed go test -timeout (%v)", stepDur, goTimeout)
+			}
+		}
+	}
+	if !foundTestStep {
+		t.Fatal("ci.yml jobs.integration test step running ./e2e not found")
+	}
+	if job.TimeoutMinutes < totalStepTimeouts {
+		t.Errorf("ci.yml jobs.integration.timeout-minutes (%d) is smaller than sum of step timeouts (%d)", job.TimeoutMinutes, totalStepTimeouts)
 	}
 }

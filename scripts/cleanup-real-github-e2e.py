@@ -61,7 +61,14 @@ def api_request(
     method: str,
     path: str,
     payload: dict | None = None,
+    deadline: float | None = None,
 ) -> tuple[int, dict | list | None]:
+    timeout: float = REQUEST_TIMEOUT
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(f"cleanup timeout before {method} {path}")
+        timeout = min(float(REQUEST_TIMEOUT), remaining)
     url = api_base.rstrip("/") + path
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {
@@ -74,7 +81,7 @@ def api_request(
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read(1 << 20)
             return resp.status, (json.loads(raw) if raw else None)
     except urllib.error.HTTPError as exc:
@@ -90,40 +97,235 @@ def repo_path(repo_slug: str) -> str:
     return f"/repos/{urllib.parse.quote(owner, safe='')}/{urllib.parse.quote(repo, safe='')}"
 
 
-def get_ref_sha(api_base: str, token: str, repo_slug: str, ref: str) -> tuple[bool, str]:
+# Unified strict validators for cleanup API responses (identical rules in
+# Python here and Go in e2e/real_github_oracle_test.go). Every API response
+# MUST pass its object validator before any field is read; any failure is
+# treated as ambiguous, keeping the object and any linked refs pending.
+
+
+def is_valid_git_sha(value) -> bool:
+    if not isinstance(value, str) or len(value) != 40:
+        return False
+    return all(("0" <= c <= "9") or ("a" <= c <= "f") for c in value)
+
+
+def is_valid_branch_name(value) -> bool:
+    """Enforce the same branch-name rules as `git check-ref-format --branch`
+    plus no leading or trailing whitespace."""
+    if not isinstance(value, str) or not value or value.strip() != value:
+        return False
+    if value in ("@", "HEAD"):
+        return False
+    if (
+        value.startswith(("/", "-", "."))
+        or value.endswith(("/", ".", ".lock"))
+        or "//" in value
+        or ".." in value
+        or "@{" in value
+        or "/." in value
+        or ".lock/" in value
+    ):
+        return False
+    for ch in value:
+        code = ord(ch)
+        if code < 0x20 or code == 0x7F or ch.isspace() or ch in "~^:?*[\\":
+            return False
+    for seg in value.split("/"):
+        if not seg or seg.startswith(".") or seg.endswith((".", ".lock")):
+            return False
+    return True
+
+
+def is_valid_state(value) -> bool:
+    return isinstance(value, str) and value in ("open", "closed")
+
+
+def is_valid_login(value) -> bool:
+    return isinstance(value, str) and bool(value) and value.strip() == value
+
+
+def valid_positive_int(value) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    return value
+
+
+def validate_ref_response(body, expected_ref: str = "") -> str:
+    if not isinstance(body, dict):
+        raise RuntimeError("malformed ref payload: expected JSON object")
+    ref_field = body.get("ref")
+    if ref_field is not None:
+        if not isinstance(ref_field, str):
+            raise RuntimeError("malformed ref.ref field: expected string")
+        if expected_ref and ref_field != f"refs/{expected_ref}":
+            raise RuntimeError(
+                f"ref payload mismatch: got {ref_field!r}, want {f'refs/{expected_ref}'!r}"
+            )
+    obj = body.get("object")
+    if not isinstance(obj, dict):
+        raise RuntimeError("malformed ref.object: expected JSON object")
+    sha = obj.get("sha")
+    if not is_valid_git_sha(sha):
+        raise RuntimeError("malformed ref object.sha")
+    return sha
+
+
+def validate_pr_response(
+    body, expected_num: int = 0, require_merged: bool = False
+) -> dict:
+    if not isinstance(body, dict):
+        raise RuntimeError("malformed PR payload: expected JSON object")
+    num = valid_positive_int(body.get("number"))
+    if num is None:
+        raise RuntimeError("malformed PR: missing or nonpositive number")
+    if expected_num > 0 and num != expected_num:
+        raise RuntimeError(f"PR number mismatch: got {num}, want {expected_num}")
+    state = body.get("state")
+    if not is_valid_state(state):
+        raise RuntimeError("malformed PR: state must be open or closed")
+    title = body.get("title")
+    if not isinstance(title, str):
+        raise RuntimeError("malformed PR: missing title")
+    head = body.get("head")
+    if not isinstance(head, dict) or not is_valid_branch_name(head.get("ref")):
+        raise RuntimeError("malformed PR: invalid head.ref")
+    base = body.get("base")
+    if not isinstance(base, dict) or not is_valid_branch_name(base.get("ref")):
+        raise RuntimeError("malformed PR: invalid base.ref")
+    user = body.get("user")
+    if not isinstance(user, dict) or not is_valid_login(user.get("login")):
+        raise RuntimeError("malformed PR: invalid user.login")
+
+    merged_raw = body.get("merged")
+    if require_merged:
+        if not isinstance(merged_raw, bool):
+            raise RuntimeError("malformed PR: missing or non-boolean merged")
+        merged = merged_raw
+    elif merged_raw is not None:
+        if not isinstance(merged_raw, bool):
+            raise RuntimeError("malformed PR: merged must be boolean")
+        merged = merged_raw
+    else:
+        merged = False
+
+    merge_sha_raw = body.get("merge_commit_sha")
+    merge_sha = ""
+    if merge_sha_raw is not None:
+        if not isinstance(merge_sha_raw, str):
+            raise RuntimeError("malformed PR: merge_commit_sha must be string or null")
+        if merge_sha_raw != "" and not is_valid_git_sha(merge_sha_raw):
+            raise RuntimeError(f"malformed PR: invalid merge_commit_sha {merge_sha_raw!r}")
+        merge_sha = merge_sha_raw
+    if merged and not is_valid_git_sha(merge_sha):
+        raise RuntimeError(
+            "malformed PR: merged=true requires valid 40-char lowercase hex merge_commit_sha"
+        )
+
+    return {
+        "number": num,
+        "state": state,
+        "title": title,
+        "merged": merged,
+        "merge_commit_sha": merge_sha,
+        "head_ref": head["ref"],
+        "base_ref": base["ref"],
+        "user_login": user["login"],
+    }
+
+
+def validate_issue_response(body, expected_num: int = 0) -> dict:
+    if not isinstance(body, dict):
+        raise RuntimeError("malformed issue payload: expected JSON object")
+    num = valid_positive_int(body.get("number"))
+    if num is None:
+        raise RuntimeError("malformed issue: missing or nonpositive number")
+    if expected_num > 0 and num != expected_num:
+        raise RuntimeError(f"issue number mismatch: got {num}, want {expected_num}")
+    state = body.get("state")
+    if not is_valid_state(state):
+        raise RuntimeError("malformed issue: state must be open or closed")
+    title = body.get("title")
+    if not isinstance(title, str):
+        raise RuntimeError("malformed issue: missing title")
+    raw_body = body.get("body")
+    if raw_body is None:
+        issue_body = ""
+    elif isinstance(raw_body, str):
+        issue_body = raw_body
+    else:
+        raise RuntimeError("malformed issue: body must be string or null")
+    user = body.get("user")
+    if not isinstance(user, dict) or not is_valid_login(user.get("login")):
+        raise RuntimeError("malformed issue: invalid user.login")
+    pr_raw = body.get("pull_request")
+    if pr_raw is None:
+        is_pr = False
+    elif isinstance(pr_raw, dict):
+        is_pr = True
+    else:
+        raise RuntimeError("malformed issue: pull_request must be object or null")
+
+    return {
+        "number": num,
+        "state": state,
+        "title": title,
+        "body": issue_body,
+        "is_pull_request": is_pr,
+        "user_login": user["login"],
+    }
+
+
+def validate_project_draft_entry(entry) -> tuple[str, int, str, str]:
+    if not isinstance(entry, dict):
+        raise RuntimeError("malformed project draft: expected JSON object")
+    owner = entry.get("owner")
+    if not is_valid_login(owner):
+        raise RuntimeError(f"malformed project draft: invalid owner {owner!r}")
+    proj_num = valid_positive_int(entry.get("project_number"))
+    if proj_num is None:
+        raise RuntimeError(
+            f"malformed project draft: nonpositive project_number {entry.get('project_number')!r}"
+        )
+    draft_title = entry.get("draft_title")
+    if not isinstance(draft_title, str) or not draft_title or draft_title.strip() != draft_title:
+        raise RuntimeError(f"malformed project draft: invalid draft_title {draft_title!r}")
+    item_id = entry.get("item_id")
+    if item_id is None:
+        item_id_str = ""
+    elif isinstance(item_id, str) and (item_id == "" or item_id.strip() == item_id):
+        item_id_str = item_id
+    else:
+        raise RuntimeError(f"malformed project draft: invalid item_id {item_id!r}")
+    return owner, proj_num, draft_title, item_id_str
+
+
+def get_ref_sha(
+    api_base: str,
+    token: str,
+    repo_slug: str,
+    ref: str,
+    deadline: float | None = None,
+) -> tuple[bool, str]:
     status, body = api_request(
-        api_base, token, "GET", f"{repo_path(repo_slug)}/git/ref/{ref}"
+        api_base, token, "GET", f"{repo_path(repo_slug)}/git/ref/{ref}", deadline=deadline
     )
     if status == 404:
         return False, ""
-    if status == 200 and isinstance(body, dict):
-        sha = ((body.get("object") or {}).get("sha")) or ""
-        if not sha:
-            raise RuntimeError(f"GET {repo_slug} refs/{ref}: missing object.sha")
-        return True, sha
+    if status == 200:
+        return True, validate_ref_response(body, ref)
     raise RuntimeError(f"GET {repo_slug} refs/{ref}: ambiguous HTTP {status}")
 
 
 def pr_matches(
     pr: dict, head_branch: str, base_branch: str, title_prefix: str, author: str
 ) -> bool:
-    pr_head = (pr.get("head") or {}).get("ref", "")
-    pr_base = (pr.get("base") or {}).get("ref", "")
-    pr_user = (pr.get("user") or {}).get("login", "")
-    pr_title = pr.get("title", "")
-    if pr_head != head_branch or not base_branch or pr_base != base_branch:
+    if pr["head_ref"] != head_branch or not base_branch or pr["base_ref"] != base_branch:
         return False
-    if pr_user.lower() != author.lower():
+    if pr["user_login"].lower() != author.lower():
         return False
-    if not title_prefix or not pr_title.startswith(title_prefix):
+    if not title_prefix or not pr["title"].startswith(title_prefix):
         return False
     return True
-
-
-def valid_pr_number(value) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        return None
-    return value
 
 
 def pr_matches_numbered(
@@ -136,7 +338,7 @@ def pr_matches_numbered(
 ) -> bool:
     return (
         expected_num > 0
-        and valid_pr_number(pr.get("number")) == expected_num
+        and pr["number"] == expected_num
         and pr_matches(pr, head_branch, base_branch, title_prefix, author)
     )
 
@@ -150,31 +352,28 @@ def close_and_verify_pr(
     base_branch: str,
     title_prefix: str,
     author: str,
+    deadline: float,
 ) -> tuple[bool, str, str]:
     # Recheck full PR identity (including exact positive number) immediately before mutating.
-    g_status, current = api_request(
-        api_base, token, "GET", f"{repo_path(repo_slug)}/pulls/{pr_num}"
+    g_status, raw_current = api_request(
+        api_base, token, "GET", f"{repo_path(repo_slug)}/pulls/{pr_num}", deadline=deadline
     )
     if g_status == 404:
         raise RuntimeError(
             f"recheck PR {repo_slug}#{pr_num} before close returned HTTP 404; keeping linked refs pending"
         )
-    if g_status != 200 or not isinstance(current, dict):
+    if g_status != 200:
         raise RuntimeError(f"recheck PR {repo_slug}#{pr_num} before close: HTTP {g_status}")
+    current = validate_pr_response(raw_current, expected_num=pr_num, require_merged=True)
     if not pr_matches_numbered(current, pr_num, head_branch, base_branch, title_prefix, author):
         raise RuntimeError(
             f"refusing to close PR {repo_slug}#{pr_num}: identity mismatch before PATCH "
-            f"(number={current.get('number')!r} head={(current.get('head') or {}).get('ref')!r} "
-            f"base={(current.get('base') or {}).get('ref')!r})"
+            f"(number={current['number']!r} head={current['head_ref']!r} "
+            f"base={current['base_ref']!r})"
         )
-    state = current.get("state")
-    if state == "closed":
-        msha = (current.get("merge_commit_sha") or "") if current.get("merged") is True else ""
+    if current["state"] == "closed":
+        msha = current["merge_commit_sha"] if current["merged"] else ""
         return False, f"{repo_slug}#{pr_num}", msha
-    if state != "open":
-        raise RuntimeError(
-            f"PR {repo_slug}#{pr_num} has unexpected state {state!r} before close; keeping linked refs pending"
-        )
 
     p_status, _ = api_request(
         api_base,
@@ -182,24 +381,31 @@ def close_and_verify_pr(
         "PATCH",
         f"{repo_path(repo_slug)}/pulls/{pr_num}",
         {"state": "closed"},
+        deadline=deadline,
     )
     if p_status != 200:
         raise RuntimeError(f"close PR {repo_slug}#{pr_num}: HTTP {p_status}")
-    v_status, verified = api_request(
+    v_status, raw_verified = api_request(
         api_base,
         token,
         "GET",
         f"{repo_path(repo_slug)}/pulls/{pr_num}",
+        deadline=deadline,
     )
-    if v_status != 200 or not isinstance(verified, dict) or verified.get("state") != "closed":
+    if v_status != 200:
         raise RuntimeError(f"verify PR {repo_slug}#{pr_num} closed: HTTP {v_status}")
+    verified = validate_pr_response(raw_verified, expected_num=pr_num, require_merged=True)
+    if verified["state"] != "closed":
+        raise RuntimeError(
+            f"PR {repo_slug}#{pr_num} still state={verified['state']!r} after PATCH closed"
+        )
     if not pr_matches_numbered(verified, pr_num, head_branch, base_branch, title_prefix, author):
         raise RuntimeError(
             f"PR {repo_slug}#{pr_num} identity mismatch when verifying closure "
-            f"(number={verified.get('number')!r} head={(verified.get('head') or {}).get('ref')!r} "
-            f"base={(verified.get('base') or {}).get('ref')!r})"
+            f"(number={verified['number']!r} head={verified['head_ref']!r} "
+            f"base={verified['base_ref']!r})"
         )
-    msha = (verified.get("merge_commit_sha") or "") if verified.get("merged") is True else ""
+    msha = verified["merge_commit_sha"] if verified["merged"] else ""
     return True, f"{repo_slug}#{pr_num}", msha
 
 
@@ -210,13 +416,17 @@ def cleanup_pr_entry(
     deadline: float,
 ) -> tuple[list[str], set[str]]:
     repo_slug = entry["repo"]
-    head_branch = entry["head_branch"]
+    head_branch = entry.get("head_branch") or ""
     base_branch = entry.get("base_branch") or ""
     title_prefix = entry.get("title_prefix", "")
     author = entry["author"]
-    if not base_branch:
+    if not is_valid_branch_name(head_branch):
         raise RuntimeError(
-            f"PR {repo_slug} {head_branch} has empty recorded base_branch; keeping linked refs pending"
+            f"PR {repo_slug} {head_branch!r} has invalid recorded head_branch; keeping linked refs pending"
+        )
+    if not is_valid_branch_name(base_branch):
+        raise RuntimeError(
+            f"PR {repo_slug} {head_branch} has invalid or empty recorded base_branch {base_branch!r}; keeping linked refs pending"
         )
     raw_num = entry.get("number")
     pr_num = 0
@@ -230,38 +440,40 @@ def cleanup_pr_entry(
     merge_shas: set[str] = set()
 
     if pr_num > 0:
-        if time.monotonic() > deadline:
-            raise RuntimeError(f"cleanup timeout before inspecting PR {repo_slug}#{pr_num}")
-        status, pr = api_request(
-            api_base, token, "GET", f"{repo_path(repo_slug)}/pulls/{pr_num}"
+        status, raw_pr = api_request(
+            api_base, token, "GET", f"{repo_path(repo_slug)}/pulls/{pr_num}", deadline=deadline
         )
         if status == 404:
             raise RuntimeError(
                 f"recorded PR {repo_slug}#{pr_num} returned HTTP 404; keeping linked refs pending"
             )
-        if status != 200 or not isinstance(pr, dict):
+        if status != 200:
             raise RuntimeError(f"GET PR {repo_slug}#{pr_num}: HTTP {status}")
+        pr = validate_pr_response(raw_pr, expected_num=pr_num, require_merged=True)
         if not pr_matches_numbered(pr, pr_num, head_branch, base_branch, title_prefix, author):
             raise RuntimeError(
                 f"refusing to close PR {repo_slug}#{pr_num}: identity mismatch "
-                f"(number={pr.get('number')!r} head={(pr.get('head') or {}).get('ref')!r} "
-                f"base={(pr.get('base') or {}).get('ref')!r} want_base={base_branch!r})"
+                f"(number={pr['number']!r} head={pr['head_ref']!r} "
+                f"base={pr['base_ref']!r} want_base={base_branch!r})"
             )
-        if pr.get("merged") is True and pr.get("merge_commit_sha"):
+        if pr["merged"]:
             merge_shas.add(pr["merge_commit_sha"])
-        state = pr.get("state")
-        if state == "open":
+        if pr["state"] == "open":
             did_close, label, msha = close_and_verify_pr(
-                api_base, token, repo_slug, pr_num, head_branch, base_branch, title_prefix, author
+                api_base,
+                token,
+                repo_slug,
+                pr_num,
+                head_branch,
+                base_branch,
+                title_prefix,
+                author,
+                deadline,
             )
             if did_close:
                 closed.append(f"{label} ({head_branch})")
             if msha:
                 merge_shas.add(msha)
-        elif state != "closed":
-            raise RuntimeError(
-                f"recorded PR {repo_slug}#{pr_num} has unexpected state {state!r}; keeping linked refs pending"
-            )
         return closed, merge_shas
 
     owner, _ = repo_slug.split("/", 1)
@@ -270,43 +482,26 @@ def cleanup_pr_entry(
     seen_nums: set[int] = set()
     complete = False
     for page in range(1, MAX_PAGES + 1):
-        if time.monotonic() > deadline:
-            raise RuntimeError(
-                f"cleanup timeout while listing PRs for {repo_slug} {head_branch} (page {page})"
-            )
         status, items = api_request(
             api_base,
             token,
             "GET",
             f"{repo_path(repo_slug)}/pulls?state=open&head={head_query}&per_page=100&page={page}",
+            deadline=deadline,
         )
         if status != 200 or not isinstance(items, list):
             raise RuntimeError(f"list open PRs for {repo_slug} {head_branch}: HTTP {status}")
-        for pr in items:
-            if not isinstance(pr, dict):
-                raise RuntimeError(
-                    f"malformed open PR item on {repo_slug} {head_branch!r}; keeping linked refs pending"
-                )
-            head_obj = pr.get("head")
-            pr_head = head_obj.get("ref") if isinstance(head_obj, dict) else None
-            if not isinstance(pr_head, str) or not pr_head:
-                raise RuntimeError(
-                    f"ambiguous open PR {repo_slug}#{pr.get('number')!r} in head={head_branch!r} "
-                    f"search has missing/unreadable head.ref; keeping linked refs pending"
-                )
-            if pr_head != head_branch:
+        for raw_pr in items:
+            pr = validate_pr_response(raw_pr, expected_num=0, require_merged=False)
+            if pr["head_ref"] != head_branch:
                 continue
             if not pr_matches(pr, head_branch, base_branch, title_prefix, author):
                 raise RuntimeError(
-                    f"ambiguous open PR {repo_slug}#{pr.get('number')!r} on exact head {head_branch!r} "
-                    f"(base={(pr.get('base') or {}).get('ref')!r} want_base={base_branch!r} "
-                    f"title={pr.get('title')!r} author={(pr.get('user') or {}).get('login')!r}); keeping linked refs pending"
+                    f"ambiguous open PR {repo_slug}#{pr['number']!r} on exact head {head_branch!r} "
+                    f"(base={pr['base_ref']!r} want_base={base_branch!r} "
+                    f"title={pr['title']!r} author={pr['user_login']!r}); keeping linked refs pending"
                 )
-            num = valid_pr_number(pr.get("number"))
-            if num is None:
-                raise RuntimeError(
-                    f"malformed or missing PR number {pr.get('number')!r} on exact head {head_branch!r}; keeping linked refs pending"
-                )
+            num = pr["number"]
             if num not in seen_nums:
                 seen_nums.add(num)
                 candidates.append(num)
@@ -319,10 +514,16 @@ def cleanup_pr_entry(
         )
 
     for num in candidates:
-        if time.monotonic() > deadline:
-            raise RuntimeError(f"cleanup timeout before closing PR {repo_slug}#{num}")
         did_close, label, msha = close_and_verify_pr(
-            api_base, token, repo_slug, num, head_branch, base_branch, title_prefix, author
+            api_base,
+            token,
+            repo_slug,
+            num,
+            head_branch,
+            base_branch,
+            title_prefix,
+            author,
+            deadline,
         )
         if did_close:
             closed.append(f"{label} ({head_branch})")
@@ -377,11 +578,12 @@ def git_delete_ref_with_lease(
                 cmd,
                 cwd=cwd,
                 env=env,
-                capture_output=True,
-                text=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
                 timeout=timeout,
             )
-        except subprocess.TimeoutExpired as exc:
+        except subprocess.TimeoutExpired:
             raise RuntimeError(
                 f"lease-checked delete {repo_slug} {full_ref}@{expected_sha} timed out at stage {stage}; keeping entry pending"
             ) from None
@@ -436,7 +638,7 @@ def cleanup_ref_entry(
         raise RuntimeError(
             f"refusing to delete {repo_slug} refs/{ref}: absent_before_create is not confirmed"
         )
-    exists, current_sha = get_ref_sha(api_base, token, repo_slug, ref)
+    exists, current_sha = get_ref_sha(api_base, token, repo_slug, ref, deadline=deadline)
     if not exists:
         entry["retired"] = True
         return False
@@ -457,8 +659,10 @@ def cleanup_ref_entry(
     try:
         git_delete_ref_with_lease(git_base, token, repo_slug, ref, current_sha, deadline)
     except Exception as push_exc:
+        if time.monotonic() >= deadline:
+            raise push_exc
         try:
-            still_exists, now_sha = get_ref_sha(api_base, token, repo_slug, ref)
+            still_exists, now_sha = get_ref_sha(api_base, token, repo_slug, ref, deadline=deadline)
         except Exception:
             raise push_exc
         if not still_exists:
@@ -473,14 +677,51 @@ def cleanup_ref_entry(
 def issue_matches_identity(
     item: dict, title: str, body_marker: str, author: str
 ) -> bool:
-    if item.get("pull_request") is not None:
+    if item["is_pull_request"]:
         return False
-    if item.get("title") != title:
+    if not title or not body_marker or item["title"] != title or body_marker not in item["body"]:
         return False
-    if body_marker not in (item.get("body") or ""):
-        return False
-    user_login = (item.get("user") or {}).get("login", "")
-    return user_login.lower() == author.lower()
+    return item["user_login"].lower() == author.lower()
+
+
+def patch_and_verify_issue(
+    api_base: str,
+    token: str,
+    repo_slug: str,
+    issue_number: int,
+    title: str,
+    body_marker: str,
+    author: str,
+    deadline: float,
+) -> None:
+    p_status, _ = api_request(
+        api_base,
+        token,
+        "PATCH",
+        f"{repo_path(repo_slug)}/issues/{issue_number}",
+        {"state": "closed"},
+        deadline=deadline,
+    )
+    if p_status != 200:
+        raise RuntimeError(f"close {repo_slug}#{issue_number}: HTTP {p_status}")
+    v_status, raw_verified = api_request(
+        api_base,
+        token,
+        "GET",
+        f"{repo_path(repo_slug)}/issues/{issue_number}",
+        deadline=deadline,
+    )
+    if v_status != 200:
+        raise RuntimeError(f"verify {repo_slug}#{issue_number} closed: HTTP {v_status}")
+    verified = validate_issue_response(raw_verified, expected_num=issue_number)
+    if verified["state"] != "closed":
+        raise RuntimeError(
+            f"issue {repo_slug}#{issue_number} still state={verified['state']!r} after PATCH closed"
+        )
+    if not issue_matches_identity(verified, title, body_marker, author):
+        raise RuntimeError(
+            f"issue {repo_slug}#{issue_number} identity mismatch when verifying closure"
+        )
 
 
 def cleanup_issue_entry(
@@ -490,42 +731,41 @@ def cleanup_issue_entry(
     deadline: float,
 ) -> list[str]:
     repo_slug = entry["repo"]
-    issue_number = int(entry.get("number") or 0)
-    title = entry["title"]
-    body_marker = entry["body_marker"]
-    author = entry["author"]
+    raw_num = entry.get("number")
+    issue_number = 0
+    if raw_num is not None:
+        if isinstance(raw_num, bool) or not isinstance(raw_num, int) or raw_num < 0:
+            raise RuntimeError(
+                f"issue {repo_slug} {entry.get('title')!r} has invalid recorded number {raw_num!r}; keeping pending"
+            )
+        issue_number = raw_num
+    title = entry.get("title") or ""
+    body_marker = entry.get("body_marker") or ""
+    author = entry.get("author") or ""
+    if not title or not body_marker or not is_valid_login(author):
+        raise RuntimeError(
+            f"issue {repo_slug} {title!r} has incomplete recorded identity; keeping pending"
+        )
     closed: list[str] = []
 
     if issue_number > 0:
-        if time.monotonic() > deadline:
-            raise RuntimeError(f"cleanup timeout before inspecting issue {repo_slug}#{issue_number}")
-        status, item = api_request(
-            api_base, token, "GET", f"{repo_path(repo_slug)}/issues/{issue_number}"
+        status, raw_item = api_request(
+            api_base, token, "GET", f"{repo_path(repo_slug)}/issues/{issue_number}", deadline=deadline
         )
         if status == 404:
             entry["retired"] = True
             return closed
-        if status != 200 or not isinstance(item, dict):
+        if status != 200:
             raise RuntimeError(f"GET {repo_slug}#{issue_number}: HTTP {status}")
+        item = validate_issue_response(raw_item, expected_num=issue_number)
         if not issue_matches_identity(item, title, body_marker, author):
             raise RuntimeError(
                 f"refusing to close {repo_slug}#{issue_number}: identity mismatch"
             )
-        if item.get("state") == "open":
-            p_status, _ = api_request(
-                api_base,
-                token,
-                "PATCH",
-                f"{repo_path(repo_slug)}/issues/{issue_number}",
-                {"state": "closed"},
+        if item["state"] == "open":
+            patch_and_verify_issue(
+                api_base, token, repo_slug, issue_number, title, body_marker, author, deadline
             )
-            if p_status != 200:
-                raise RuntimeError(f"close {repo_slug}#{issue_number}: HTTP {p_status}")
-            v_status, verified = api_request(
-                api_base, token, "GET", f"{repo_path(repo_slug)}/issues/{issue_number}"
-            )
-            if v_status != 200 or not isinstance(verified, dict) or verified.get("state") != "closed":
-                raise RuntimeError(f"verify {repo_slug}#{issue_number} closed: HTTP {v_status}")
             closed.append(f"{repo_slug}#{issue_number}")
         entry["retired"] = True
         return closed
@@ -536,21 +776,19 @@ def cleanup_issue_entry(
     seen_nums: set[int] = set()
     complete = False
     for page in range(1, MAX_PAGES + 1):
-        if time.monotonic() > deadline:
-            raise RuntimeError(
-                f"cleanup timeout while listing issues on {repo_slug} (page {page})"
-            )
         status, items = api_request(
             api_base,
             token,
             "GET",
             f"{repo_path(repo_slug)}/issues?state=open&per_page=100&page={page}",
+            deadline=deadline,
         )
         if status != 200 or not isinstance(items, list):
             raise RuntimeError(f"list open issues on {repo_slug} (page {page}): HTTP {status}")
-        for item in items:
-            num = item.get("number")
-            if isinstance(num, int) and num not in seen_nums and issue_matches_identity(item, title, body_marker, author):
+        for raw_item in items:
+            item = validate_issue_response(raw_item, expected_num=0)
+            num = item["number"]
+            if num not in seen_nums and issue_matches_identity(item, title, body_marker, author):
                 seen_nums.add(num)
                 candidates.append(num)
         if len(items) < 100:
@@ -562,29 +800,22 @@ def cleanup_issue_entry(
         )
 
     for num in candidates:
-        if time.monotonic() > deadline:
-            raise RuntimeError(f"cleanup timeout before closing issue {repo_slug}#{num}")
-        # Recheck exact identity at mutation time.
-        g_status, item = api_request(
-            api_base, token, "GET", f"{repo_path(repo_slug)}/issues/{num}"
+        # Recheck exact identity (including positive number and state) at mutation time.
+        g_status, raw_item = api_request(
+            api_base, token, "GET", f"{repo_path(repo_slug)}/issues/{num}", deadline=deadline
         )
         if g_status == 404:
             continue
-        if g_status != 200 or not isinstance(item, dict):
+        if g_status != 200:
             raise RuntimeError(f"recheck {repo_slug}#{num}: HTTP {g_status}")
+        item = validate_issue_response(raw_item, expected_num=num)
         if not issue_matches_identity(item, title, body_marker, author):
             raise RuntimeError(f"refusing to close {repo_slug}#{num}: identity changed before PATCH")
-        if item.get("state") != "open":
+        if item["state"] != "open":
             continue
-        p_status, _ = api_request(
-            api_base,
-            token,
-            "PATCH",
-            f"{repo_path(repo_slug)}/issues/{num}",
-            {"state": "closed"},
+        patch_and_verify_issue(
+            api_base, token, repo_slug, num, title, body_marker, author, deadline
         )
-        if p_status != 200:
-            raise RuntimeError(f"close {repo_slug}#{num}: HTTP {p_status}")
         closed.append(f"{repo_slug}#{num}")
 
     entry["retired"] = True
@@ -594,6 +825,9 @@ def cleanup_issue_entry(
 def persist_merge_tips_for_pr(data: dict, repo_slug: str, pr_id: str, merge_shas: set[str]) -> bool:
     if not pr_id or not merge_shas:
         return False
+    for sha in merge_shas:
+        if not is_valid_git_sha(sha):
+            raise RuntimeError(f"refusing to persist invalid merge SHA {sha!r} for PR {pr_id}")
     changed = False
     for ref_entry in data.get("refs") or []:
         if (
@@ -603,7 +837,7 @@ def persist_merge_tips_for_pr(data: dict, repo_slug: str, pr_id: str, merge_shas
         ):
             expected = list(ref_entry.get("expected_shas") or [])
             for sha in sorted(merge_shas):
-                if sha and sha not in expected:
+                if sha not in expected:
                     expected.append(sha)
                     changed = True
             ref_entry["expected_shas"] = expected
@@ -699,7 +933,7 @@ def main() -> int:
                 f"skipped ref {repo} refs/{ref}: linked PR cleanup did not complete"
             )
             continue
-        if time.monotonic() > deadline:
+        if time.monotonic() >= deadline:
             errors.append(f"cleanup timeout before deleting ref {repo} refs/{ref}")
             break
         try:
@@ -717,7 +951,7 @@ def main() -> int:
     for entry in data.get("issues") or []:
         if entry.get("retired"):
             continue
-        if time.monotonic() > deadline:
+        if time.monotonic() >= deadline:
             errors.append(f"cleanup timeout before closing issue {entry.get('repo')} {entry.get('title')}")
             break
         try:
@@ -731,17 +965,20 @@ def main() -> int:
 
     # 4. Never silently drop unretired GitHub Project draft records: this REST
     #    fallback does not delete ProjectV2 draft items, so any unretired draft
-    #    MUST fail the cleanup step and keep the manifest intact for artifact upload.
+    #    (valid or malformed) MUST fail the cleanup step and keep the manifest
+    #    intact for artifact upload.
     for entry in data.get("project_drafts") or []:
-        if entry.get("retired"):
+        if isinstance(entry, dict) and entry.get("retired"):
             continue
-        owner = entry.get("owner") or "<unknown-owner>"
-        proj_num = entry.get("project_number") or 0
-        title = entry.get("draft_title") or "<untitled>"
-        item_id = entry.get("item_id") or "<unknown-id>"
+        try:
+            owner, proj_num, title, item_id = validate_project_draft_entry(entry)
+        except Exception as exc:
+            errors.append(f"project draft: {exc}; preserving manifest")
+            continue
+        item_label = item_id or "<unknown-id>"
         errors.append(
             f"pending unretired project draft {owner}/projects/{proj_num} "
-            f"{title!r} (item_id={item_id}): not confirmed deleted; preserving manifest"
+            f"{title!r} (item_id={item_label}): not confirmed deleted; preserving manifest"
         )
 
     # Final atomic save ensures the manifest reflects every completed retirement.
