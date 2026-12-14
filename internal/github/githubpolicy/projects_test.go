@@ -146,7 +146,7 @@ func TestProjectRules(t *testing.T) {
 	}
 
 	// The repository rules do not reach projects.
-	for _, rulePerm := range []string{"github:*", PermRead} {
+	for _, rulePerm := range []string{"github:*", PermContentsRead, PermPullRequestsRead, PermIssuesRead, PermActionsRead} {
 		_, rr, err := ParseRule(rulePerm, "*", nil)
 		if err != nil {
 			t.Fatal(err)

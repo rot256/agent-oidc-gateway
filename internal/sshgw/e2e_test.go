@@ -174,7 +174,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 		},
 		CredentialGroups: map[string][]string{
 			"boxes":       {"ssh:box1:" + target.User, "ssh:box-wrongkey:" + target.User},
-			"github-read": {"github:read acme/*"},
+			"github-read": {"github:contents:read acme/*"},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:approver-1"}},

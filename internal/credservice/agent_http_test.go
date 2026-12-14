@@ -258,11 +258,11 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 	}
 	for _, bad := range []string{
 		`{"defaults":{"lifetime":"default"},"pairs":[],"check":true}`,
-		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"sign:commit","permission":"github:read"}]}`,
+		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"sign:commit","permission":"github:contents:read"}]}`,
 		`{"Pairs":[]}`,
 		`{"defaults":{"lifetime":"default"},"pairs":[]} {}`,
 		`{"defaults":{"lifetime":"default"},"pairs":[],"reason":"not allowed"}`,
-		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:read","target":"example/auto-repo"}],"reason":"review the change"}`,
+		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}],"reason":"review the change"}`,
 		`null`,
 	} {
 		if p := controlProblem(t, send(bad), http.StatusBadRequest); p.Code != errcode.InvalidJSON {
@@ -271,10 +271,10 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 	}
 	controlProblem(t, send(strings.Repeat(" ", maxControlBody+1)), http.StatusRequestEntityTooLarge)
 
-	body := `{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:read","target":"example/auto-repo"},
+	body := `{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"},
 		{"permission":"gwc_never_print_this","target":"foo"},
-		{"permission":"github:read","target":"example/auto-repo","lifetime":"0s"},
-		{"permission":"github:read","target":"example/auto-repo","max_redemptions":3}]}`
+		{"permission":"github:contents:read","target":"example/auto-repo","lifetime":"0s"},
+		{"permission":"github:contents:read","target":"example/auto-repo","max_redemptions":3}]}`
 	r := send(body)
 	p := controlProblem(t, r, http.StatusBadRequest)
 	if len(p.Pairs) != 3 || lookups != 0 || strings.Contains(r.Body.String(), "gwc_never_print_this") {
@@ -285,13 +285,13 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 			t.Fatalf("missing validation detail: %+v", issue)
 		}
 	}
-	conflict := send(`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:read","target":"example/auto-repo","lifetime":"1h"},
-		{"permission":"github:read","target":"example/auto-repo","lifetime":"2h"}]}`)
+	conflict := send(`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"example/auto-repo","lifetime":"1h"},
+		{"permission":"github:contents:read","target":"example/auto-repo","lifetime":"2h"}]}`)
 	if p := controlProblem(t, conflict, http.StatusBadRequest); len(p.Pairs) != 2 || p.Pairs[0].Code != errcode.ConflictingPair {
 		t.Fatalf("conflicting duplicate: %+v", p)
 	}
-	manual := send(`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:read","target":"example/auto-repo"},
-		{"permission":"github:read","target":"private/repo"}]}`)
+	manual := send(`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"},
+		{"permission":"github:contents:read","target":"private/repo"}]}`)
 	p = controlProblem(t, manual, http.StatusForbidden)
 	if len(p.Pairs) != 1 || p.Pairs[0].Code != errcode.PermissionDenied || lookups != 0 ||
 		strings.Contains(manual.Body.String(), "approval_url") {
@@ -307,7 +307,7 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 	// permanent and transient lookup failures.
 	next := *m.Config()
 	// Reload via a distinct valid config.
-	next.CredentialGroups = map[string][]string{"auto-read": {"github:read example/*"}, "all-github": {"github:* example/*", "github:contents:write example/*@*"}}
+	next.CredentialGroups = map[string][]string{"auto-read": {"github:contents:read example/*"}, "all-github": {"github:* example/*", "github:contents:write example/*@*"}}
 	if err := m.applyConfig(m.core, &next, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -319,8 +319,8 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 		{"example/missing", http.StatusBadRequest, "repo_not_found"},
 		{"example/unavailable", http.StatusBadGateway, "upstream_unavailable"},
 	} {
-		r := send(fmt.Sprintf(`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:read","target":"example/auto-repo"},
-			{"permission":"github:read","target":%q}]}`, tc.target))
+		r := send(fmt.Sprintf(`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"},
+			{"permission":"github:contents:read","target":%q}]}`, tc.target))
 		p := controlProblem(t, r, tc.status)
 		if len(p.Pairs) != 1 || p.Pairs[0].Code.String() != tc.code || strings.Contains(r.Body.String(), "gwc_never_print_this") {
 			t.Fatalf("lookup failure: %+v", p)
@@ -438,7 +438,7 @@ func TestAgentRevokeFencesPreparingBatch(t *testing.T) {
 	ctx := t.Context()
 	finished := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		finished <- control(m, ctx, peer, http.MethodPost, routeRequests, `{"pairs":[{"permission":"github:read","target":"example/auto-repo"}]}`)
+		finished <- control(m, ctx, peer, http.MethodPost, routeRequests, `{"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}]}`)
 	}()
 	<-started
 	if err := m.RevokeIdentity(ctx, owner.ID(), concApprover, nil); err != nil {

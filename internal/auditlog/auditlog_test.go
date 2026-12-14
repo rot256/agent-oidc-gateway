@@ -21,7 +21,7 @@ func TestAuditLog_WritesJSONAndKeepsRollingTail(t *testing.T) {
 	log.Info("event_1", "repo", "acme/one")
 	log.Info("event_2", "repo", "acme/two")
 	log.Info("event_3", "repo", "acme/infra", "secret_name", "example-api")
-	log.Info("event_4", "repo", "acme/other", "pairs", []string{"github:read acme/other"})
+	log.Info("event_4", "repo", "acme/other", "pairs", []string{"github:contents:read acme/other"})
 
 	out := buf.String()
 	if !strings.Contains(out, `"secret_name":"example-api"`) {
@@ -34,8 +34,8 @@ func TestAuditLog_WritesJSONAndKeepsRollingTail(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil {
 		t.Fatal(err)
 	}
-	if len(last.Pairs) != 1 || last.Pairs[0] != "github:read acme/other" {
-		t.Errorf("logged pairs = %v, want [github:read acme/other]", last.Pairs)
+	if len(last.Pairs) != 1 || last.Pairs[0] != "github:contents:read acme/other" {
+		t.Errorf("logged pairs = %v, want [github:contents:read acme/other]", last.Pairs)
 	}
 
 	tail := log.Tail()
@@ -45,7 +45,7 @@ func TestAuditLog_WritesJSONAndKeepsRollingTail(t *testing.T) {
 	if tail[0].Message != "event_2" || tail[1].Message != "event_3" || tail[2].Message != "event_4" {
 		t.Errorf("unexpected rolling tail order: %+v", tail)
 	}
-	if got := tail[2].Attrs[1].Value; got != "[github:read acme/other]" {
+	if got := tail[2].Attrs[1].Value; got != "[github:contents:read acme/other]" {
 		t.Errorf("tail pairs = %q", got)
 	}
 }

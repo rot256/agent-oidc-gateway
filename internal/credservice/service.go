@@ -138,6 +138,8 @@ func (g *grantState) approval() grantApproval {
 			MaxRedemptions: g.maxRedemptions,
 			BranchPrefix:   g.branchPrefix,
 			AgentName:      g.agentName,
+			Client:         g.client,
+			Capability:     g.capability,
 		},
 		username: g.approvedBy,
 		groups:   g.approverGroups,
@@ -197,11 +199,14 @@ func (s pairGrantSpec) expiry(now time.Time) time.Time {
 }
 
 type pairWithSpec struct {
-	pair               grants.Pair
-	spec               pairGrantSpec
-	scope              []grants.Pair
-	branchPrefix       agentpki.BranchPrefix
-	agentName          string
+	pair         grants.Pair
+	spec         pairGrantSpec
+	scope        []grants.Pair
+	branchPrefix agentpki.BranchPrefix
+	agentName    string
+	client       string
+	// capability names the capability the pair was requested through.
+	capability         config.CapabilityRef
 	awsSourceIP        string
 	awsSourceIPs       []string
 	cloudflareResource string
@@ -217,6 +222,8 @@ func (ps pairWithSpec) approvalPair() config.ApprovalPair {
 		MaxRedemptions: ps.maxRedemptions,
 		BranchPrefix:   ps.branchPrefix,
 		AgentName:      ps.agentName,
+		Client:         ps.client,
+		Capability:     ps.capability,
 	}
 }
 
@@ -228,9 +235,13 @@ func (g *grantState) awsSourceIP() string {
 }
 
 type grantState struct {
-	repoBindings   map[string]repoBinding
-	branchPrefix   agentpki.BranchPrefix
-	agentName      string
+	repoBindings map[string]repoBinding
+	branchPrefix agentpki.BranchPrefix
+	agentName    string
+	client       string
+	// capability names the capability the grant was requested through;
+	// the name comes from config.
+	capability     config.CapabilityRef
 	id             string
 	sessionID      string
 	approvedBy     string
@@ -1503,11 +1514,11 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 		SignTagRefused:      c.refusedLocked(p, sshpolicy.PermSignTag, ""),
 		CommitIdentity: sshpolicy.NewCommitIdentityCapability(
 			c.signingPubKey, c.cfg.GitHub.Identity.Name, c.cfg.GitHub.Identity.Email),
-		Lifetimes: lifetimesCapability(c.cfg),
+		Lifetimes: lifetimesCapability(c.cfg, p.Client()),
 	}
-	res.Standing, res.Instant = c.cfg.StandingRules()
+	res.Standing, res.Instant = c.cfg.StandingRules(p.Client())
 	for i, project := range res.HetznerProjects {
-		for _, st := range c.cfg.StandingHetzner(project.Name) {
+		for _, st := range c.cfg.StandingHetzner(project.Name, p.Client()) {
 			res.HetznerProjects[i].Standing = append(res.HetznerProjects[i].Standing, st.Pair.Permission+"="+st.Pair.Target.String())
 		}
 	}
@@ -1519,9 +1530,18 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 		res.Cloudflare = c.cf.Capability()
 	}
 	res.Permissions = PermissionCapabilities(len(c.cfg.AWS.Templates) != 0, res.Cloudflare)
+	res.Capabilities = describeCapabilities(c.cfg, p.Client())
 
 	res.BranchPrefix = identity.principal().BranchPrefix().String()
-	if s := c.active[identity.ID()]; s != nil && c.pruneSessionLocked(s, now) {
+	s := c.active[identity.ID()]
+	if s != nil && !c.pruneSessionLocked(s, now) {
+		s = nil
+	}
+	res.CapabilityAccess = c.capabilityAccessLocked(p, s, now, true)
+	if res.CapabilityAccess == nil {
+		res.CapabilityAccess = []CapabilityAccess{}
+	}
+	if s != nil {
 		res.AuthorityGeneration = s.id
 		for _, gid := range s.grantOrder {
 			if g, ok := s.grants[gid]; ok && !g.isStanding() && c.isGrantLiveLocked(g, now) {
@@ -1802,6 +1822,7 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 				sv.Grants = append(sv.Grants, view)
 			}
 		}
+		sv.Capabilities = c.capabilityAccessLocked(s.principal, s, now, false)
 		sessions = append(sessions, sv)
 	}
 	cfg, reload := c.cfg, c.reloadStatus
@@ -1848,6 +1869,7 @@ func grantToView(g *grantState) GrantView {
 		AutoApproved:   g.autoApproved,
 		SourceIP:       g.awsSourceIP(),
 		Scope:          slices.Clone(g.hetznerScope),
+		Capability:     g.capability,
 	}
 }
 

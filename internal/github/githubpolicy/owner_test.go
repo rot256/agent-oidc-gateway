@@ -44,11 +44,11 @@ func TestEnterpriseManagedUserOwners(t *testing.T) {
 		}
 	}
 	for _, pattern := range []string{"mona-cat_octo/*", "*_octo/widgets", "mona-cat_octo/widgets"} {
-		if _, err := validateRuleRepoPattern(pattern); err != nil {
+		if _, err := ValidateRuleRepoPattern(pattern); err != nil {
 			t.Errorf("rule pattern %q: %v", pattern, err)
 		}
 	}
-	if _, err := validateRuleRepoPattern("mona_ab/widgets"); err == nil {
+	if _, err := ValidateRuleRepoPattern("mona_ab/widgets"); err == nil {
 		t.Error("rule pattern with a two-character shortcode accepted")
 	}
 }

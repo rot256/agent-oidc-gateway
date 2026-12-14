@@ -63,6 +63,11 @@ type PairIssue struct {
 	// Alternative is an allowed pair to request instead of a pair policy
 	// refuses, when one exists.
 	Alternative *GrantNeed `json:"alternative,omitempty"`
+	// Capability names the capability the input at Index requested and
+	// Pair the expanded pair the issue is about. Both come from config and
+	// the validated target, never echoing unvalidated input.
+	Capability string `json:"capability,omitempty"`
+	Pair       string `json:"pair,omitempty"`
 }
 
 type batchError struct {
@@ -76,24 +81,26 @@ func (e *batchError) Error() string { return "The batch was rejected. See the li
 
 // RequestPairResult describes the terms of a requested or live pair.
 type RequestPairResult struct {
-	Permission           string     `json:"permission"`
-	Target               string     `json:"target"`
-	RepoFullName         string     `json:"repo_full_name,omitempty"`
-	RepoID               int64      `json:"repo_id,omitzero"`
-	SourceIP             string     `json:"source_ip,omitempty"`
-	SourceIPs            []string   `json:"source_ips,omitempty"`
-	RawDeliverable       bool       `json:"raw_deliverable,omitempty"`
-	MaxRedemptions       int        `json:"max_redemptions,omitzero"`
-	RemainingRedemptions *int       `json:"remaining_redemptions,omitzero"`
-	Lifetime             string     `json:"lifetime"`
-	AccessDuration       string     `json:"access_duration,omitempty"`
-	MaxLifetime          string     `json:"max_lifetime,omitempty"`
-	Refresh              bool       `json:"refresh"`
-	Scope                *[]string  `json:"scope,omitzero"`
-	Disposition          string     `json:"disposition,omitempty"`
-	Outcome              string     `json:"outcome,omitempty"`
-	GrantID              string     `json:"grant_id,omitempty"`
-	ExpiresAt            *time.Time `json:"expires_at,omitzero"`
+	Permission           string   `json:"permission"`
+	Target               string   `json:"target"`
+	RepoFullName         string   `json:"repo_full_name,omitempty"`
+	RepoID               int64    `json:"repo_id,omitzero"`
+	SourceIP             string   `json:"source_ip,omitempty"`
+	SourceIPs            []string `json:"source_ips,omitempty"`
+	RawDeliverable       bool     `json:"raw_deliverable,omitempty"`
+	MaxRedemptions       int      `json:"max_redemptions,omitzero"`
+	RemainingRedemptions *int     `json:"remaining_redemptions,omitzero"`
+	Lifetime             string   `json:"lifetime"`
+	AccessDuration       string   `json:"access_duration,omitempty"`
+	MaxLifetime          string   `json:"max_lifetime,omitempty"`
+	Refresh              bool     `json:"refresh"`
+	// Capability names the capability the pair was requested through.
+	Capability  *CapabilityRefView `json:"capability,omitzero"`
+	Scope       *[]string          `json:"scope,omitzero"`
+	Disposition string             `json:"disposition,omitempty"`
+	Outcome     string             `json:"outcome,omitempty"`
+	GrantID     string             `json:"grant_id,omitempty"`
+	ExpiresAt   *time.Time         `json:"expires_at,omitzero"`
 	// Deadline is when a live grant ends at the latest, however it
 	// refreshes: approval plus its maximum lifetime.
 	Deadline *time.Time `json:"deadline,omitzero"`
@@ -125,6 +132,7 @@ func pairResult(ps pairWithSpec) RequestPairResult {
 		SourceIP: ps.awsSourceIP, SourceIPs: slices.Clone(ps.awsSourceIPs),
 		RawDeliverable: ps.rawDeliverable, MaxRedemptions: ps.maxRedemptions,
 		Lifetime: ps.spec.lifetimeLabel, Refresh: ps.spec.refresh,
+		Capability: capabilityRefView(ps.capability),
 	}
 	if ps.spec.accessDur != 0 {
 		res.AccessDuration = grantval.FormatLifetime(ps.spec.accessDur)
@@ -149,6 +157,9 @@ func (c *memoryCore) effectiveGrantSpecLocked(g *grantState, pair grants.Pair) p
 		spec:               pairGrantSpec{lifetimeLabel: g.lifetime, accessDur: g.accessDuration, refresh: g.refreshable, maxDur: g.maxLifetime},
 		scope:              slices.Clone(g.hetznerScope),
 		branchPrefix:       g.branchPrefix,
+		agentName:          g.agentName,
+		client:             g.client,
+		capability:         g.capability,
 		awsSourceIP:        g.awsSourceIP(),
 		awsSourceIPs:       awsSourceIPs,
 		cloudflareResource: g.cloudflareResource,
@@ -219,7 +230,9 @@ func (c *memoryCore) dropRequestFence(id string, fence *requestFence, countSubmi
 type requestPair struct {
 	pairWithSpec
 	index int
-	slug  string
+	// from is set on a pair expanded from a capability.
+	from *capabilityOrigin
+	slug string
 	// standing marks a pair that an approval-free rule covers at use time
 	// and that names no request-time terms: gw add records it, but no
 	// grant or approval is involved (§5.1a).
@@ -265,15 +278,84 @@ func pairUsage(permission string) string {
 // add records an issue for the pair at index, once per code. It returns the
 // recorded issue, or nil when that pair already has an issue with this code.
 func (e *batchError) add(index int, permission string, code errcode.Code, message, suggestion string) *PairIssue {
-	for _, issue := range e.issues {
-		if issue.Index == index && issue.Code == code {
+	return e.addFor(index, permission, nil, code, message, suggestion)
+}
+
+// addFor records an issue like add, for an expanded pair of a capability
+// when from is set: each expanded pair gets its own issue naming the
+// capability and the pair.
+func (e *batchError) addFor(index int, permission string, from *capabilityOrigin, code errcode.Code, message, suggestion string) *PairIssue {
+	issue := PairIssue{Index: index, Code: code, Message: message, Usage: pairUsage(permission), Suggestion: suggestion}
+	if from != nil {
+		issue.Capability, issue.Pair = from.ref.Name, from.pair
+	}
+	for _, existing := range e.issues {
+		if existing.Index == index && existing.Code == code && existing.Pair == issue.Pair {
 			return nil
 		}
 	}
-	e.issues = append(e.issues, PairIssue{
-		Index: index, Code: code, Message: message, Usage: pairUsage(permission), Suggestion: suggestion,
-	})
+	e.issues = append(e.issues, issue)
 	return &e.issues[len(e.issues)-1]
+}
+
+// capabilityOrigin is the capability an expanded pair came from and the
+// pair as expanded ("<permission>[=<target>]").
+type capabilityOrigin struct {
+	ref  config.CapabilityRef
+	pair string
+}
+
+func (o *capabilityOrigin) capabilityRef() config.CapabilityRef {
+	if o == nil {
+		return config.CapabilityRef{}
+	}
+	return o.ref
+}
+
+// expandedInput is one pair of a request: as given, or expanded from the
+// capability the input at index names.
+type expandedInput struct {
+	index int
+	input PairInput
+	from  *capabilityOrigin
+}
+
+// expandCapabilities replaces each input naming a capability that applies
+// to client by the capability's pairs, with the input's terms. A name no
+// capability for client has stays as given: it is refused as an unknown
+// permission, as for a name no capability has. It returns the pairs and
+// how many there are.
+func expandCapabilities(inputs []PairInput, cfg *config.Config, client, agentName string, bad *batchError) ([]expandedInput, int) {
+	expanded := make([]expandedInput, 0, len(inputs))
+	for i, input := range inputs {
+		capability, ok := cfg.CapabilityForRequest(input.Permission, client)
+		if !ok {
+			expanded = append(expanded, expandedInput{index: i, input: input})
+			continue
+		}
+		target, err := capability.ParseTarget(input.Target)
+		if err != nil {
+			usage := capability.Name
+			if capability.UsesRepo {
+				usage += "=OWNER/REPO"
+			}
+			bad.issues = append(bad.issues, PairIssue{
+				Index: i, Code: errcode.InvalidPair, Capability: capability.Name, Usage: usage,
+				Message:    "The target does not match the capability.",
+				Suggestion: "Use the target format shown by gw caps.",
+			})
+			continue
+		}
+		ref := config.CapabilityRef{Name: capability.Name, Target: target}
+		// The target as given expands: its spelling is checked against
+		// GitHub like any repository named directly.
+		for _, p := range capability.Expand(input.Target, agentName) {
+			cp := input
+			cp.Permission, cp.Target = p.Permission, p.Target
+			expanded = append(expanded, expandedInput{index: i, input: cp, from: &capabilityOrigin{ref: ref, pair: p.String()}})
+		}
+	}
+	return expanded, len(expanded)
 }
 
 func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.Catalog, signingConfigured bool) ([]requestPair, *batchError) {
@@ -284,36 +366,29 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 	agentName := req.Identity.principal().Name()
 	branchPrefix := req.Identity.principal().BranchPrefix()
 
-	type expandedInput struct {
-		index int
-		input PairInput
-	}
-	expanded := make([]expandedInput, 0, len(req.Pairs))
-	for i, input := range req.Pairs {
-		if input.Permission == githubpolicy.PermRead {
-			if _, err := grants.ParsePair(githubpolicy.PermRead, input.Target, catalog); err != nil {
-				bad.add(i, input.Permission, errcode.InvalidPair, "The permission or target does not match the catalog.", "Use the permission and target format shown in capabilities.")
-				continue
-			}
-			for _, readPerm := range githubpolicy.ReadPermissions() {
-				cp := input
-				cp.Permission = readPerm
-				expanded = append(expanded, expandedInput{index: i, input: cp})
-			}
-			continue
-		}
-		expanded = append(expanded, expandedInput{index: i, input: input})
+	client := req.Identity.Client()
+	expanded, total := expandCapabilities(req.Pairs, cfg, client, agentName, bad)
+	if total > maxPairsPerRequest {
+		bad.add(0, "", errcode.InvalidPair, "The request expands to more than 128 pairs.", "Request fewer capabilities or pairs at once.")
+		return nil, bad
 	}
 
 	for _, entry := range expanded {
-		i, input := entry.index, entry.input
+		i, input, from := entry.index, entry.input, entry.from
+		add := func(permission string, code errcode.Code, message, suggestion string) *PairIssue {
+			return bad.addFor(i, permission, from, code, message, suggestion)
+		}
 		pair, err := grants.ParsePair(input.Permission, input.Target, catalog)
 		if err != nil {
-			bad.add(i, input.Permission, errcode.InvalidPair, "The permission or target does not match the catalog.", "Use the permission and target format shown in capabilities.")
+			if errors.Is(err, grants.ErrUnknownPermission) {
+				add(input.Permission, errcode.InvalidPair, "This is not a permission or capability the gateway knows.", "Run \"gw caps\" to see the capabilities and \"gw caps --full\" to see every permission you can request.")
+			} else {
+				add(input.Permission, errcode.InvalidPair, "The permission or target does not match the catalog.", "Use the permission and target format shown in capabilities.")
+			}
 			continue
 		}
 		if req.public && pair.Permission == sshpolicy.PermSignCommit && !signingConfigured {
-			bad.add(i, pair.Permission, errcode.PermissionDenied, "Commit signing is not configured.", "Ask the human to configure commit signing, or commit without signing.")
+			add(pair.Permission, errcode.PermissionDenied, "Commit signing is not configured.", "Ask the human to configure commit signing, or commit without signing.")
 			continue
 		}
 		if req.public && pair.Permission == sshpolicy.PermSignTag && !signingConfigured {
@@ -325,8 +400,11 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 				pair:         pair,
 				branchPrefix: branchPrefix,
 				agentName:    agentName,
+				client:       client,
+				capability:   from.capabilityRef(),
 			},
 			index: i,
+			from:  from,
 		}
 		budget := input.MaxRedemptions
 		if budget == nil {
@@ -335,23 +413,23 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		if pair.Permission == secretpolicy.PermTokenRaw {
 			if budget != nil {
 				if *budget <= 0 || *budget > math.MaxInt32 {
-					bad.add(i, pair.Permission, errcode.InvalidMaxRedemptions, "The redemption limit must be a positive integer up to 2147483647.", "Omit max_redemptions to request unlimited redemptions.")
+					add(pair.Permission, errcode.InvalidMaxRedemptions, "The redemption limit must be a positive integer up to 2147483647.", "Omit max_redemptions to request unlimited redemptions.")
 					continue
 				}
 				item.maxRedemptions = *budget
 			}
 		} else if budget != nil {
-			bad.add(i, pair.Permission, errcode.InvalidMaxRedemptions, "Only token:raw supports max_redemptions.", "Remove max_redemptions from this pair and its defaults.")
+			add(pair.Permission, errcode.InvalidMaxRedemptions, "Only token:raw supports max_redemptions.", "Remove max_redemptions from this pair and its defaults.")
 			continue
 		}
 		_, standing := cfg.StandingAccess(item.approvalPair())
 		if !standing && !cfg.IsAutoApproved(item.approvalPair()) && !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
 			if advice := advisePair(cfg, item.approvalPair()); advice.HasAlternative() {
-				if issue := bad.add(i, pair.Permission, errcode.PermissionDenied, "Gateway policy does not allow this pair.", "Ask the human for it, or request the alternative instead."); issue != nil {
+				if issue := add(pair.Permission, errcode.PermissionDenied, "Gateway policy does not allow this pair.", "Ask the human for it, or request the alternative instead."); issue != nil {
 					issue.Alternative = NeedFor(pair, advice).Alternative
 				}
 			} else {
-				bad.add(i, pair.Permission, errcode.PermissionDenied, "Gateway policy does not allow this pair.", "Ask the human for it; no allowed pair serves the same purpose.")
+				add(pair.Permission, errcode.PermissionDenied, "Gateway policy does not allow this pair.", "Ask the human for it; no allowed pair serves the same purpose.")
 			}
 			continue
 		}
@@ -364,14 +442,14 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			item.awsSourceIP, err = tmpl.ValidateAgentSourceIP(sourceIP)
 			if err != nil {
 				if errors.Is(err, aws.ErrSourceIPRequired) {
-					bad.add(i, pair.Permission, errcode.SourceIPRequired, "This AWS template requires source_ip.", "Pass --source-ip <ip> or supply source_ip in the request.")
+					add(pair.Permission, errcode.SourceIPRequired, "This AWS template requires source_ip.", "Pass --source-ip <ip> or supply source_ip in the request.")
 				} else {
-					bad.add(i, pair.Permission, errcode.InvalidSourceIP, "This source_ip does not match the AWS template's requirements.", "Check the template's source_ip_from_agent and source_ips fields in capabilities.")
+					add(pair.Permission, errcode.InvalidSourceIP, "This source_ip does not match the AWS template's requirements.", "Check the template's source_ip_from_agent and source_ips fields in capabilities.")
 				}
 				continue
 			}
 		} else if sourceIP != "" {
-			bad.add(i, pair.Permission, errcode.InvalidSourceIP, "Only aws:assume supports source_ip.", "Remove source_ip from this pair and its defaults.")
+			add(pair.Permission, errcode.InvalidSourceIP, "Only aws:assume supports source_ip.", "Remove source_ip from this pair and its defaults.")
 			continue
 		}
 		item.awsSourceIPs, item.rawDeliverable = derivedPairTerms(cfg, pair)
@@ -385,14 +463,13 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		lt := cfg.GrantLifetime(item.approvalPair())
 		item.spec, err = parseGrantSpec(lifetime, refresh, lt)
 		if errors.Is(err, errLifetimeExceedsMax) {
-			if issue := bad.add(i, pair.Permission, errcode.LifetimeExceedsMaximum,
+			if issue := add(pair.Permission, errcode.LifetimeExceedsMaximum,
 				"The requested lifetime exceeds this pair's maximum lifetime of "+grantval.FormatLifetime(lt.Max)+".",
 				"Add the pair without --lifetime to get "+defaultTermText(lt)+"."); issue != nil {
 				_, plainStanding := cfg.StandingAccess(item.approvalPair())
-				// The same pair as asked for: github:read stays the
-				// shorthand rather than its first expansion.
+				// The same pair as asked for.
 				issue.Alternative = &GrantNeed{
-					Permission: req.Pairs[i].Permission, Target: pair.Target.String(),
+					Permission: pair.Permission, Target: pair.Target.String(),
 					MaxRedemptions: item.maxRedemptions,
 					Standing:       plainStanding && item.maxRedemptions == 0,
 				}
@@ -400,7 +477,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			continue
 		}
 		if err != nil {
-			bad.add(i, pair.Permission, errcode.InvalidLifetime, "The lifetime is invalid.", "Use default, never, or a positive duration up to 365d.")
+			add(pair.Permission, errcode.InvalidLifetime, "The lifetime is invalid.", "Use default, never, or a positive duration up to 365d.")
 			continue
 		}
 		// A lifetime, refresh or redemption limit asks for a grant with
@@ -410,7 +487,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			// An approval-free rule covers the pair only at use time (a
 			// write rule covering the read); the terms ask for a grant,
 			// and no rule with an approver can give one.
-			bad.add(i, pair.Permission, errcode.PermissionDenied,
+			add(pair.Permission, errcode.PermissionDenied,
 				"Standing access covers this pair, but no rule with an approver covers it with --lifetime, --refresh or --max-redemptions.",
 				"Use it without gw add (it is standing), or ask the human for it.")
 			continue
@@ -423,7 +500,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			key := repoSlug(pair)
 			if other, ok := repos[key]; ok && other.slug != item.slug {
 				for _, conflict := range []requestPair{other, item} {
-					bad.add(conflict.index, conflict.pair.Permission, errcode.ConflictingRepo, "The batch spells this repository more than one way.", "Use the exact GitHub repository name in every pair.")
+					bad.addFor(conflict.index, conflict.pair.Permission, conflict.from, errcode.ConflictingRepo, "The batch spells this repository more than one way.", "Use the exact GitHub repository name in every pair.")
 				}
 			} else {
 				repos[key] = item
@@ -432,7 +509,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		if old, duplicate := seen[pair]; duplicate {
 			if !samePairTerms(old.pairWithSpec, item.pairWithSpec) {
 				for _, conflict := range []requestPair{old, item} {
-					bad.add(conflict.index, pair.Permission, errcode.ConflictingPair, "This pair has conflicting terms in the batch.", "Submit the canonical pair once with one set of terms.")
+					bad.addFor(conflict.index, pair.Permission, conflict.from, errcode.ConflictingPair, "This pair has conflicting terms in the batch.", "Submit the canonical pair once with one set of terms.")
 				}
 			}
 			continue
@@ -473,18 +550,18 @@ func (c *memoryCore) requestEvidence(ctx context.Context, specs []requestPair, c
 						hint = fmt.Sprintf("Run the same gw add again after %s.", limited.RetryAfter)
 						bad.retryAfter = max(bad.retryAfter, limited.RetryAfter)
 					}
-					bad.add(item.index, item.pair.Permission, errcode.RateLimited, "GitHub is rate limiting the gateway's GitHub credential, so the gateway could not verify the repository.", hint)
+					bad.addFor(item.index, item.pair.Permission, item.from, errcode.RateLimited, "GitHub is rate limiting the gateway's GitHub credential, so the gateway could not verify the repository.", hint)
 				case RepositoryMoved:
-					bad.add(item.index, item.pair.Permission, errcode.RepositoryMoved, "GitHub reports that this repository was renamed or transferred.", "Request the repository under its current name.")
+					bad.addFor(item.index, item.pair.Permission, item.from, errcode.RepositoryMoved, "GitHub reports that this repository was renamed or transferred.", "Request the repository under its current name.")
 				case RepositoryNotFound:
-					bad.add(item.index, item.pair.Permission, errcode.RepoNotFound,
+					bad.addFor(item.index, item.pair.Permission, item.from, errcode.RepoNotFound,
 						"GitHub repository "+b.slug+" was not found, or the gateway's GitHub credential cannot access it.",
 						"Check the exact owner and repository name; for a private repository, ask the human whether the gateway's GitHub credential has access.")
 				case RepositoryLookupRefused:
-					bad.add(item.index, item.pair.Permission, errcode.UpstreamForbidden, "GitHub refused the gateway's lookup of the repository: the gateway's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit.",
+					bad.addFor(item.index, item.pair.Permission, item.from, errcode.UpstreamForbidden, "GitHub refused the gateway's lookup of the repository: the gateway's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit.",
 						"Retrying immediately will not help. Wait a few minutes and retry once; if GitHub refuses again, ask the human.")
 				default:
-					bad.add(item.index, item.pair.Permission, errcode.UpstreamUnavailable,
+					bad.addFor(item.index, item.pair.Permission, item.from, errcode.UpstreamUnavailable,
 						"The gateway could not check GitHub repository "+b.slug+" with GitHub.", "Try again.")
 				}
 			}
@@ -495,7 +572,7 @@ func (c *memoryCore) requestEvidence(ctx context.Context, specs []requestPair, c
 				if errors.Is(err, cloudflare.ErrScope) {
 					code = errcode.InvalidPair
 				}
-				bad.add(item.index, item.pair.Permission, code, "The gateway could not verify the Cloudflare scope and target.", "Check the scope and whether it takes a zone or account target.")
+				bad.addFor(item.index, item.pair.Permission, item.from, code, "The gateway could not verify the Cloudflare scope and target.", "Check the scope and whether it takes a zone or account target.")
 			} else {
 				specs[i].cloudflareResource = resource
 			}
@@ -604,7 +681,7 @@ func checkCombinedScopeConflicts(existing *pendingRequest, specs []requestPair, 
 			continue
 		}
 		if specs[i].scope != nil && len(specs[i].scope) == 0 {
-			bad.add(specs[i].index, specs[i].pair.Permission, errcode.ConflictingScope, "This dangerous permission does not overlap the write scope.", "Use the same project and scope label for the write and dangerous permissions.")
+			bad.addFor(specs[i].index, specs[i].pair.Permission, specs[i].from, errcode.ConflictingScope, "This dangerous permission does not overlap the write scope.", "Use the same project and scope label for the write and dangerous permissions.")
 		}
 	}
 	if existing == nil {
@@ -621,7 +698,7 @@ func checkCombinedScopeConflicts(existing *pendingRequest, specs []requestPair, 
 					continue
 				}
 				if item.pair.Permission == writePerm && item.pair.Target.Project == ps.pair.Target.Project && item.pair.Target.HasLabel {
-					bad.add(item.index, item.pair.Permission, errcode.ConflictingScope, "This write scope does not overlap a pending dangerous permission.", "Use the same project and scope label for the write and dangerous permissions.")
+					bad.addFor(item.index, item.pair.Permission, item.from, errcode.ConflictingScope, "This write scope does not overlap a pending dangerous permission.", "Use the same project and scope label for the write and dangerous permissions.")
 				}
 			}
 		}
@@ -666,7 +743,7 @@ func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming []
 	for _, item := range incoming {
 		if item.slug != "" {
 			if prev, ok := existing.repoBindings[repoSlug(item.pair)]; ok && prev.slug != "" && prev.slug != item.slug {
-				bad.add(item.index, item.pair.Permission, errcode.ConflictingRepo, "The request spells this repository more than one way.", "Use the exact GitHub repository name in every pair.")
+				bad.addFor(item.index, item.pair.Permission, item.from, errcode.ConflictingRepo, "The request spells this repository more than one way.", "Use the exact GitHub repository name in every pair.")
 			}
 		}
 	}
@@ -676,7 +753,7 @@ func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming []
 			// Compared as asked: the pending terms were resolved under the
 			// config at their add, which a reload may have changed.
 			if !samePairTerms(old, item.pairWithSpec) || (old.cloudflareResource != "" && item.cloudflareResource != "" && old.cloudflareResource != item.cloudflareResource) {
-				bad.add(item.index, item.pair.Permission, errcode.ConflictingPair, "This pair conflicts with a pending pair in the current request.", "Clear the pending request with \"gw clear\" or match the pending pair's terms.")
+				bad.addFor(item.index, item.pair.Permission, item.from, errcode.ConflictingPair, "This pair conflicts with a pending pair in the current request.", "Clear the pending request with \"gw clear\" or match the pending pair's terms.")
 			}
 			continue
 		}
@@ -700,7 +777,7 @@ func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming []
 	}
 	if !cfg.HasApprover(approvalPairs) {
 		for _, item := range incoming {
-			bad.add(item.index, item.pair.Permission, errcode.NoBatchApprover, "No one can approve all the pairs in this request.", "Clear the pending request with \"gw clear\" or ask the gateway owner to update access.")
+			bad.addFor(item.index, item.pair.Permission, item.from, errcode.NoBatchApprover, "No one can approve all the pairs in this request.", "Clear the pending request with \"gw clear\" or ask the gateway owner to update access.")
 		}
 		return nil, nil, nil
 	}
@@ -733,7 +810,7 @@ func checkBatchApprover(cfg *config.Config, manual []requestPair, bad *batchErro
 	}
 	if !cfg.HasApprover(pairs) {
 		for _, item := range manual {
-			bad.add(item.index, item.pair.Permission, errcode.NoBatchApprover, "No one can approve all the pairs in this batch.", "Request these pairs separately or ask the gateway owner to update access.")
+			bad.addFor(item.index, item.pair.Permission, item.from, errcode.NoBatchApprover, "No one can approve all the pairs in this batch.", "Request these pairs separately or ask the gateway owner to update access.")
 		}
 	}
 }
@@ -1084,6 +1161,8 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			id: gid, repoBindings: bindingsForPairs(bindings, []grants.Pair{item.pair}),
 			branchPrefix: s.principal.BranchPrefix(),
 			agentName:    s.principal.Name(),
+			client:       s.client,
+			capability:   item.capability,
 			sessionID:    s.id, pairs: []grants.Pair{item.pair}, approvedBy: "policy:none",
 			hetznerScope: item.scope, cloudflareResource: item.cloudflareResource,
 			lifetime: item.spec.lifetimeLabel, accessDuration: item.spec.accessDur, maxLifetime: item.spec.maxDur,
@@ -1107,7 +1186,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		res.Refresh = res.Refresh && g.refreshable
 		res.ExpiresAt = earliestDeadline(res.ExpiresAt, g.expiry())
 		res.AutoGrantedPairs = append(res.AutoGrantedPairs, item.pair)
-		c.queueInfoLocked("grant_auto_approved", append([]any{"session", s.id, "grant", gid, "client", s.client}, g.termLogArgs()...)...)
+		c.queueInfoLocked("grant_auto_approved", append(append([]any{"session", s.id, "grant", gid, "client", s.client}, g.termLogArgs()...), g.capabilityLogArgs()...)...)
 		if t := item.pair.Target; t.Kind == grants.TargetStoredSecret {
 			// Who an approval-free rule shared what with; never the
 			// description or value. The agent triggers it, so it goes to

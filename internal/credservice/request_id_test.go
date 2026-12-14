@@ -178,7 +178,7 @@ func TestStaleRequestNonceRejectedOnReusedID(t *testing.T) {
 
 		reqX, err := m.RequestAccess(ctx, RequestAccessInput{
 			Identity: id,
-			Pairs:    []PairInput{{Permission: "github:read", Target: concRepo}},
+			Pairs:    []PairInput{{Permission: "github:contents:read", Target: concRepo}},
 		})
 		if err != nil || reqX.RequestID != reusedID {
 			t.Fatalf("reqX = %+v, %v", reqX, err)

@@ -17,6 +17,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
@@ -41,6 +42,7 @@ type Config struct {
 	AgeIdentity      string                               `yaml:"age_identity,omitempty"`
 	Unlock           []string                             `yaml:"unlock,omitempty"`
 	CredentialGroups map[string][]string                  `yaml:"credential_groups,omitempty"`
+	Capabilities     map[string]CapabilityConfig          `yaml:"capabilities,omitempty"`
 	Access           map[string]*AccessEntry              `yaml:"access,omitempty"`
 	Lifetimes        LifetimesConfig                      `yaml:"lifetimes"`
 	Requests         RequestsConfig                       `yaml:"requests,omitempty"`
@@ -54,6 +56,9 @@ type Config struct {
 	Hetzner          hetznerpolicy.HetznerConfig          `yaml:"hetzner,omitempty"`
 	LoadedAt         time.Time                            `yaml:"-"`
 	compiledGroups   map[string][]CredentialRule          `yaml:"-"`
+	// compiledCapabilities and catalog are set by Validate.
+	compiledCapabilities map[string]Capability `yaml:"-"`
+	catalog              *grants.Catalog       `yaml:"-"`
 }
 
 // ListenConfig defines the primary agent-facing TLS listener (§3, §12a).
@@ -312,11 +317,11 @@ func (c *Config) Validate() error {
 	if err := c.AWS.Validate(); err != nil {
 		return cfgval.Check("invalid aws configuration", err)
 	}
-	if err := c.validateACL(); err != nil {
-		return cfgval.Check("invalid access, unlock, or credential_groups configuration", err)
-	}
 	if err := c.validateClients(); err != nil {
 		return cfgval.Check("invalid clients configuration", err)
+	}
+	if err := c.validateACL(); err != nil {
+		return cfgval.Check("invalid access, unlock, capabilities, or credential_groups configuration", err)
 	}
 	if c.AgentIdentity != nil {
 		if err := c.AgentIdentity.Validate(); err != nil {
@@ -372,6 +377,7 @@ func (c *Config) Validate() error {
 		return cfgval.Check("invalid hetzner configuration", err)
 	}
 
+	c.catalog = c.buildCatalog()
 	return nil
 }
 

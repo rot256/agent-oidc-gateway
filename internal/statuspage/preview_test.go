@@ -51,7 +51,7 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 		}
 	}
 	workerGrants := []credservice.GrantView{
-		mkWorkerGrant("gr-a1-read", grants.Pair{Permission: "github:read", Target: gatewayRepo}, "acme/agent-oidc-gateway", 101),
+		mkWorkerGrant("gr-a1-read", grants.Pair{Permission: "github:contents:read", Target: gatewayRepo}, "acme/agent-oidc-gateway", 101),
 		mkWorkerGrant("gr-a1-pr", grants.Pair{Permission: "github:pr", Target: gatewayRepo}, "acme/agent-oidc-gateway", 101),
 	}
 	for i, br := range workerBranches {
@@ -73,7 +73,7 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 			ID: "gr-a2-r1-read", AutoApproved: true, ApprovedBy: "policy:none", ApprovedAt: base,
 			Lifetime: "never", OwnedByActor: true,
 			ReviewPairs: []credservice.ApprovePairView{{
-				Pair: grants.Pair{Permission: "github:read", Target: gatewayRepo}, RepoFullName: "acme/agent-oidc-gateway", RepoID: 101,
+				Pair: grants.Pair{Permission: "github:contents:read", Target: gatewayRepo}, RepoFullName: "acme/agent-oidc-gateway", RepoID: 101,
 				Lifetime: "never",
 			}},
 		},
@@ -99,7 +99,7 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 			ID: "gr-a2-r2-read", ApprovedBy: "approver-1", ApprovedAt: base,
 			ExpiresAt: base.Add(time.Hour), AccessDuration: time.Hour, OwnedByActor: true,
 			ReviewPairs: []credservice.ApprovePairView{{
-				Pair: grants.Pair{Permission: "github:read", Target: infraRepo}, RepoFullName: "acme/infra-deploy", RepoID: 202,
+				Pair: grants.Pair{Permission: "github:contents:read", Target: infraRepo}, RepoFullName: "acme/infra-deploy", RepoID: 202,
 				AccessDuration: time.Hour,
 			}},
 		},

@@ -233,9 +233,9 @@ func TestIntegrationGWGitMissingRepository(t *testing.T) {
 		missing = owner + "/ghost"
 	)
 	g := startRepoGateway(t, owner, "widgets", "none",
-		"github:read "+owner+"/*", "github:contents:write "+owner+"/*@agent/{agent}/*")
+		"github:contents:read "+owner+"/*", "github:issues:read "+owner+"/*", "github:contents:write "+owner+"/*@agent/{agent}/*")
 
-	add := g.gw(t, "add", "github:read="+missing)
+	add := g.gw(t, "add", "github:contents:read="+missing)
 	if add.code != 1 || !strings.Contains(add.err, "(repo_not_found): GitHub repository "+missing+" was not found, or the gateway's GitHub credential cannot access it.") {
 		t.Fatalf("gw add of a missing repository: %+v", add)
 	}
@@ -286,8 +286,8 @@ func TestIntegrationGWGitMixedCaseRepository(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := startRepoGateway(t, owner, repo, tc.access,
-				"github:read "+slug, "github:contents:write "+slug+"@agent/{agent}/*")
-			add := g.gw(t, "add", "github:read="+slug, "github:contents:write="+slug+"@agent/gitter/*")
+				"github:contents:read "+slug, "github:contents:write "+slug+"@agent/{agent}/*")
+			add := g.gw(t, "add", "github:contents:read="+slug, "github:contents:write="+slug+"@agent/gitter/*")
 			if tc.access == "none" {
 				if add.code != 0 || add.err != "" {
 					t.Fatalf("gw add of standing pairs: %+v", add)
@@ -369,7 +369,7 @@ func TestIntegrationGWStaleEnrollment(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			g := startRepoGateway(t, "acme", "widgets", "none", "github:read acme/*")
+			g := startRepoGateway(t, "acme", "widgets", "none", "github:contents:read acme/*")
 			tc.stale(t, g)
 			for _, cmd := range []string{"caps", "status", "docs"} {
 				requireCommandResult(t, g.gw(t, cmd), commandResult{code: 1, err: "gw " + cmd + ": " + tc.want + "\n"})
@@ -397,8 +397,8 @@ func TestIntegrationGWStaleEnrollment(t *testing.T) {
 // how a gw init aimed at a test gateway, run below a workspace without
 // GW_DIR, overwrote that workspace's real enrollment.
 func TestIntegrationGWInitGuards(t *testing.T) {
-	prod := startRepoGateway(t, "acme", "widgets", "none", "github:read acme/*")
-	test := startRepoGateway(t, "acme", "widgets", "none", "github:read acme/*")
+	prod := startRepoGateway(t, "acme", "widgets", "none", "github:contents:read acme/*")
+	test := startRepoGateway(t, "acme", "widgets", "none", "github:contents:read acme/*")
 	withToken := func(env []string) []string { return append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token) }
 	gwState := filepath.Join(prod.work, ".gw")
 	sub := filepath.Join(prod.work, "nested")

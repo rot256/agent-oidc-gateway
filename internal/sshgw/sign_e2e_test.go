@@ -117,7 +117,7 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 		},
 		CredentialGroups: map[string][]string{
 			"signing":     {"sign:commit"},
-			"github-read": {"github:read acme/*"},
+			"github-read": {"github:contents:read acme/*"},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:approver-1"}},
@@ -211,7 +211,7 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 	t.Run("without_sign_grant_refused", func(t *testing.T) {
 		identity := newEnrolledIdentity(t, svc)
 		outNoSign, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{
-			{Permission: "github:read", Target: "acme/widgets"},
+			{Permission: "github:contents:read", Target: "acme/widgets"},
 		}})
 		if err != nil {
 			t.Fatal(err)

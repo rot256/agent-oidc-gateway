@@ -695,7 +695,7 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 
 	grant(t,
 		prWritePair,
-		pair("github:read", githubRepo),
+		pair("github:contents:read", githubRepo),
 		pair("github:contents:write", githubRepo+"@main"),
 		pair("github:issues:write", githubRepo),
 		pair("github:actions:write", githubRepo),

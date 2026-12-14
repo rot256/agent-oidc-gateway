@@ -33,8 +33,10 @@ const (
 )
 
 // AccessEntry is one entry under the top-level `access:` map (§5.7).
-// In YAML it is "none", a principal list, or a mapping with approvers, a
-// raw cap and lifetimes.
+// In YAML it is "none", a principal list, a mapping with approvers, a raw
+// cap, lifetimes and clients, or a list of such mappings. "none" and a
+// principal list are a mapping with only approvers; a single mapping is a
+// list of one.
 type AccessEntry struct {
 	None           bool
 	Principals     []string
@@ -42,6 +44,35 @@ type AccessEntry struct {
 	// Lifetimes overrides the gateway-wide default and maximum grant
 	// lifetime for the pairs this entry's rules cover.
 	Lifetimes LifetimeBounds
+	// Clients limits the mapping to agents enrolled with these clients'
+	// bootstrap tokens. Empty applies to every client.
+	Clients []string
+	// Mappings is the list form: each mapping has its own clients,
+	// approvers, raw cap and lifetimes. When it is set, the fields above
+	// are unset.
+	Mappings []AccessEntry
+}
+
+// paths returns the entry's mappings: the list form's, or the entry
+// itself.
+func (a *AccessEntry) paths() []*AccessEntry {
+	if a == nil {
+		return nil
+	}
+	if len(a.Mappings) == 0 {
+		return []*AccessEntry{a}
+	}
+	out := make([]*AccessEntry, len(a.Mappings))
+	for i := range a.Mappings {
+		out[i] = &a.Mappings[i]
+	}
+	return out
+}
+
+// AppliesToClient reports whether the mapping applies to agents of client:
+// it names no clients, or names client.
+func (a *AccessEntry) AppliesToClient(client string) bool {
+	return len(a.Clients) == 0 || slices.Contains(a.Clients, client)
 }
 
 // ruleLifetimesPath names an access entry's lifetimes in decoding errors,
@@ -61,6 +92,9 @@ const (
 	AccessEntryInvalidScalar           AccessEntryReason = "invalid_scalar"
 	AccessEntryEmptyPrincipals         AccessEntryReason = "empty_principals"
 	AccessEntryInvalidType             AccessEntryReason = "invalid_type"
+	AccessEntryDuplicateClients        AccessEntryReason = "duplicate_clients"
+	AccessEntryInvalidClients          AccessEntryReason = "invalid_clients"
+	AccessEntryMixedList               AccessEntryReason = "mixed_list"
 )
 
 // ErrInvalidAccessEntry is unwrapped by all *AccessEntryError failures.
@@ -91,6 +125,12 @@ func (e *AccessEntryError) Error() string {
 		return fmt.Sprintf("access entry scalar must be \"none\" (got %q)", e.Value)
 	case AccessEntryEmptyPrincipals:
 		return "access principal list must not be empty"
+	case AccessEntryDuplicateClients:
+		return "duplicate access clients"
+	case AccessEntryInvalidClients:
+		return "access clients must be a non-empty list of client names, each named once"
+	case AccessEntryMixedList:
+		return "an access list holds either principals or mappings, not both"
 	default:
 		return `access entry must be "none" or a list of principals (user:<name> or idp:<group>)`
 	}
@@ -165,7 +205,7 @@ func (e *CredentialRuleError) Error() string {
 	case CredentialRuleUnexpectedTarget:
 		return fmt.Sprintf("credential group rule %q: %s does not take a target", e.Rule, e.Permission)
 	case CredentialRuleUnknownPermission:
-		return fmt.Sprintf("credential group rule %q: unknown permission %q", e.Rule, e.Permission)
+		return fmt.Sprintf("credential group rule %q: unknown permission %q; a set of pairs is defined under capabilities:", e.Rule, e.Permission)
 	default:
 		return fmt.Sprintf("invalid credential group rule %q: expected \"<permission>\" or \"<permission> <target>\"", e.Rule)
 	}
@@ -185,6 +225,9 @@ const (
 	ACLInvalidMaxRedemptions ACLReason = "invalid_max_redemptions"
 	ACLAutoBuiltinDisallowed ACLReason = "auto_builtin_disallowed"
 	ACLEmptyPrincipals       ACLReason = "empty_principals"
+	ACLUnknownClient         ACLReason = "unknown_client"
+	ACLClientsOnBuiltin      ACLReason = "clients_on_builtin"
+	ACLOverlappingMappings   ACLReason = "overlapping_mappings"
 )
 
 // ErrInvalidACL is unwrapped by all *ACLError failures.
@@ -194,6 +237,7 @@ var ErrInvalidACL = errors.New("invalid ACL configuration")
 type ACLError struct {
 	Reason ACLReason
 	Group  string
+	Client string
 }
 
 func (e *ACLError) Error() string {
@@ -214,6 +258,12 @@ func (e *ACLError) Error() string {
 		return fmt.Sprintf("config: access.%s cannot be \"none\" for built-in gateway permissions", e.Group)
 	case ACLEmptyPrincipals:
 		return fmt.Sprintf("config: access.%s must be \"none\" or a non-empty principal list", e.Group)
+	case ACLUnknownClient:
+		return fmt.Sprintf("config: access.%s names unknown client %q; clients must be configured under clients:", e.Group, e.Client)
+	case ACLClientsOnBuiltin:
+		return fmt.Sprintf("config: access.%s is a built-in gateway permission and takes one mapping without clients", e.Group)
+	case ACLOverlappingMappings:
+		return fmt.Sprintf("config: access.%s has two mappings for the same clients; merge them into one mapping", e.Group)
 	default:
 		return ErrInvalidACL.Error()
 	}
@@ -225,7 +275,7 @@ func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 	switch value.Kind {
 	case yaml.MappingNode:
 		var entry AccessEntry
-		var haveApprovers, haveLifetimes bool
+		var haveApprovers, haveLifetimes, haveClients bool
 		for i := 0; i < len(value.Content); i += 2 {
 			field, node := value.Content[i].Value, value.Content[i+1]
 			switch field {
@@ -261,6 +311,15 @@ func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 					return cfgval.Check(err.Error(), err)
 				}
 				entry.Lifetimes, haveLifetimes = lifetimes, true
+			case "clients":
+				if haveClients {
+					return &AccessEntryError{Reason: AccessEntryDuplicateClients}
+				}
+				clients, err := decodeClientList(node)
+				if err != nil {
+					return err
+				}
+				entry.Clients, haveClients = clients, true
 			default:
 				return &AccessEntryError{Reason: AccessEntryUnknownField, Field: field}
 			}
@@ -278,6 +337,24 @@ func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 		}
 		return &AccessEntryError{Reason: AccessEntryInvalidScalar, Value: s}
 	case yaml.SequenceNode:
+		if len(value.Content) > 0 && value.Content[0].Kind == yaml.MappingNode {
+			mappings := make([]AccessEntry, len(value.Content))
+			for i, node := range value.Content {
+				if node.Kind != yaml.MappingNode {
+					return &AccessEntryError{Reason: AccessEntryMixedList}
+				}
+				if err := mappings[i].UnmarshalYAML(node); err != nil {
+					return err
+				}
+			}
+			*a = AccessEntry{Mappings: mappings}
+			return nil
+		}
+		for _, node := range value.Content {
+			if node.Kind == yaml.MappingNode {
+				return &AccessEntryError{Reason: AccessEntryMixedList}
+			}
+		}
 		var principals []string
 		if err := value.Decode(&principals); err != nil {
 			return fmt.Errorf("decode access principal list: %w", err)
@@ -298,6 +375,23 @@ func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 	default:
 		return &AccessEntryError{Reason: AccessEntryInvalidType}
 	}
+}
+
+// decodeClientList decodes an access mapping's clients: a non-empty list of
+// names, each named once. Whether each is configured is checked with the
+// rest of the config.
+func decodeClientList(node *yaml.Node) ([]string, error) {
+	if node.Kind != yaml.SequenceNode || len(node.Content) == 0 {
+		return nil, &AccessEntryError{Reason: AccessEntryInvalidClients}
+	}
+	out := make([]string, 0, len(node.Content))
+	for _, item := range node.Content {
+		if item.Kind != yaml.ScalarNode || item.Tag != "!!str" || slices.Contains(out, item.Value) {
+			return nil, &AccessEntryError{Reason: AccessEntryInvalidClients}
+		}
+		out = append(out, item.Value)
+	}
+	return out, nil
 }
 
 // ValidatePrincipal checks that p has a valid "user:<name>" or "idp:<group>"
@@ -356,6 +450,10 @@ type CredentialRule struct {
 	Permission string
 	Target     string
 	Cloudflare cloudflare.Rule // cloudflare:<scope> <target>
+	// Capability is set on a rule naming a configured capability
+	// ("<capability> [repo-pattern]"): Permission is then the
+	// capability's name and RepoRule.RepoPattern its {repo} pattern.
+	Capability string
 
 	githubpolicy.RepoRule        // github:<perm> [target]
 	secretpolicy.DestinationRule // token:use [target]
@@ -569,11 +667,51 @@ func (r CredentialRule) MatchesApprovalPair(terms ApprovalPair) bool {
 	}
 }
 
+// accessPath is one mapping of a credential group's access entry.
+type accessPath struct {
+	group string
+	entry *AccessEntry
+}
+
+// groupPaths returns every mapping of the credential groups' access
+// entries, sorted by group name and in list order. The built-in gateway
+// permissions are left out.
+func (c *Config) groupPaths() []accessPath {
+	names := make([]string, 0, len(c.Access))
+	for name, entry := range c.Access {
+		if entry != nil && name != BuiltinPermSessions && name != BuiltinPermRevoke {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	var out []accessPath
+	for _, name := range names {
+		for _, entry := range c.Access[name].paths() {
+			out = append(out, accessPath{group: name, entry: entry})
+		}
+	}
+	return out
+}
+
+// clientPaths returns the mappings that apply to agents of client.
+func (c *Config) clientPaths(client string) []accessPath {
+	var out []accessPath
+	for _, p := range c.groupPaths() {
+		if p.entry.AppliesToClient(client) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 func (c *Config) validateACL() error {
 	for _, p := range c.Unlock {
 		if err := ValidatePrincipal(strings.TrimSpace(p)); err != nil {
 			return fmt.Errorf("config: unlock: %w", err)
 		}
+	}
+	if err := c.validateCapabilities(); err != nil {
+		return err
 	}
 
 	compiled := make(map[string][]CredentialRule, len(c.CredentialGroups))
@@ -592,7 +730,7 @@ func (c *Config) validateACL() error {
 		}
 		rules := make([]CredentialRule, 0, len(rawRules))
 		for _, raw := range rawRules {
-			rule, err := ParseCredentialRule(raw)
+			rule, err := c.parseGroupRule(raw)
 			if err != nil {
 				return fmt.Errorf("config: credential_groups.%s: %w", name, err)
 			}
@@ -601,14 +739,20 @@ func (c *Config) validateACL() error {
 			}
 			if rule.Permission == secretpolicy.PermTokenRaw {
 				groupHasRaw[name] = true
+			} else if rule.Capability != "" {
+				if cap, ok := c.capability(rule.Capability); ok && slices.ContainsFunc(cap.Pairs, func(p CapabilityPair) bool {
+					return p.Permission == secretpolicy.PermTokenRaw
+				}) {
+					groupHasRaw[name] = true
+				}
 			}
 			rules = append(rules, rule)
 		}
 		compiled[name] = rules
 	}
 
-	for groupName, entry := range c.Access {
-		if entry == nil {
+	for groupName, group := range c.Access {
+		if group == nil {
 			return &ACLError{Reason: ACLNullAccessEntry, Group: groupName}
 		}
 		isBuiltin := groupName == BuiltinPermSessions || groupName == BuiltinPermRevoke
@@ -617,36 +761,72 @@ func (c *Config) validateACL() error {
 				return &ACLError{Reason: ACLUnknownGroup, Group: groupName}
 			}
 		}
-		if entry.MaxRedemptions != nil && (!groupHasRaw[groupName] || isBuiltin || groupHasBuiltin[groupName] || *entry.MaxRedemptions <= 0) {
-			return &ACLError{Reason: ACLInvalidMaxRedemptions, Group: groupName}
+		if isBuiltin && (len(group.Mappings) != 0 || len(group.Clients) != 0) {
+			return &ACLError{Reason: ACLClientsOnBuiltin, Group: groupName}
 		}
-		if entry.Lifetimes != (LifetimeBounds{}) {
-			path := "access." + groupName + ".lifetimes"
-			if isBuiltin {
-				return &LifetimesError{Reason: LifetimesOnBuiltinPermission, Path: path}
-			}
-			if err := entry.Lifetimes.validate(path); err != nil {
+		var clientSets []string
+		for _, entry := range group.paths() {
+			if err := c.validateAccessMapping(groupName, entry, isBuiltin, groupHasRaw[groupName], groupHasBuiltin[groupName]); err != nil {
 				return err
 			}
-		}
-		if entry.None {
-			if isBuiltin || groupHasBuiltin[groupName] {
-				return &ACLError{Reason: ACLAutoBuiltinDisallowed, Group: groupName}
+			set := slices.Clone(entry.Clients)
+			slices.Sort(set)
+			key := strings.Join(set, "\x00")
+			if slices.Contains(clientSets, key) {
+				return &ACLError{Reason: ACLOverlappingMappings, Group: groupName}
 			}
-			continue
-		}
-		if len(entry.Principals) == 0 {
-			return &ACLError{Reason: ACLEmptyPrincipals, Group: groupName}
-		}
-		for _, p := range entry.Principals {
-			if err := ValidatePrincipal(p); err != nil {
-				return fmt.Errorf("config: access.%s: %w", groupName, err)
-			}
+			clientSets = append(clientSets, key)
 		}
 	}
 
 	c.compiledGroups = compiled
 	return nil
+}
+
+// validateAccessMapping checks one mapping of the access entry of group.
+func (c *Config) validateAccessMapping(groupName string, entry *AccessEntry, isBuiltin, hasRaw, hasBuiltin bool) error {
+	if entry.MaxRedemptions != nil && (!hasRaw || isBuiltin || hasBuiltin || *entry.MaxRedemptions <= 0) {
+		return &ACLError{Reason: ACLInvalidMaxRedemptions, Group: groupName}
+	}
+	if entry.Lifetimes != (LifetimeBounds{}) {
+		path := "access." + groupName + ".lifetimes"
+		if isBuiltin {
+			return &LifetimesError{Reason: LifetimesOnBuiltinPermission, Path: path}
+		}
+		if err := entry.Lifetimes.validate(path); err != nil {
+			return err
+		}
+	}
+	for _, client := range entry.Clients {
+		if _, ok := c.Clients[client]; !ok {
+			return &ACLError{Reason: ACLUnknownClient, Group: groupName, Client: client}
+		}
+	}
+	if entry.None {
+		if isBuiltin || hasBuiltin {
+			return &ACLError{Reason: ACLAutoBuiltinDisallowed, Group: groupName}
+		}
+		return nil
+	}
+	if len(entry.Principals) == 0 {
+		return &ACLError{Reason: ACLEmptyPrincipals, Group: groupName}
+	}
+	for _, p := range entry.Principals {
+		if err := ValidatePrincipal(p); err != nil {
+			return fmt.Errorf("config: access.%s: %w", groupName, err)
+		}
+	}
+	return nil
+}
+
+// parseGroupRule parses one credential group rule: a rule naming a
+// configured capability, or a permission rule.
+func (c *Config) parseGroupRule(raw string) (CredentialRule, error) {
+	name, target, _ := strings.Cut(raw, " ")
+	if capability, ok := c.capability(name); ok {
+		return parseCapabilityRule(raw, capability, target)
+	}
+	return ParseCredentialRule(raw)
 }
 
 func (c *Config) rulesForGroup(groupName string) []CredentialRule {
@@ -659,7 +839,7 @@ func (c *Config) rulesForGroup(groupName string) []CredentialRule {
 	}
 	out := make([]CredentialRule, 0, len(rawRules))
 	for _, raw := range rawRules {
-		if r, err := ParseCredentialRule(raw); err == nil {
+		if r, err := c.parseGroupRule(raw); err == nil {
 			out = append(out, r)
 		}
 	}
@@ -677,14 +857,11 @@ func (c *Config) HasBuiltinPermission(perm, username string, groups []string) bo
 			return true
 		}
 	}
-	for groupName, entry := range c.Access {
-		if entry == nil || entry.None || groupName == BuiltinPermSessions || groupName == BuiltinPermRevoke {
+	for _, p := range c.groupPaths() {
+		if p.entry.None || !MatchesPrincipals(p.entry.Principals, username, groups) {
 			continue
 		}
-		if !MatchesPrincipals(entry.Principals, username, groups) {
-			continue
-		}
-		for _, r := range c.rulesForGroup(groupName) {
+		for _, r := range c.rulesForGroup(p.group) {
 			if r.Permission == perm {
 				return true
 			}
@@ -699,12 +876,11 @@ func (c *Config) CanAccessUI(username string, groups []string) bool {
 	if username == "" {
 		return false
 	}
-	for _, entry := range c.Access {
-		if entry == nil || entry.None {
-			continue
-		}
-		if MatchesPrincipals(entry.Principals, username, groups) {
-			return true
+	for _, group := range c.Access {
+		for _, entry := range group.paths() {
+			if !entry.None && MatchesPrincipals(entry.Principals, username, groups) {
+				return true
+			}
 		}
 	}
 	return false
@@ -714,12 +890,17 @@ func (c *Config) CanAccessUI(username string, groups []string) bool {
 // MaxRedemptions is zero for an unlimited raw grant, or for non-raw pairs.
 // BranchPrefix is the requesting identity's agent/<name>/ prefix, if known.
 // AgentName is the requesting identity's bare allocated name used to expand
-// `{agent}` in GitHub credential group rules.
+// `{agent}` in GitHub credential group rules. Client is the client the
+// requesting identity enrolled with: only access mappings for it apply.
+// Capability names the capability the pair was requested through, if any:
+// only then can a rule naming that capability cover it.
 type ApprovalPair struct {
 	Pair           grants.Pair
 	MaxRedemptions int
 	BranchPrefix   agentpki.BranchPrefix
 	AgentName      string
+	Client         string
+	Capability     CapabilityRef
 }
 
 func (a ApprovalPair) agentName() string {
@@ -734,8 +915,9 @@ func (a ApprovalPair) agentName() string {
 	return ""
 }
 
-func (c *Config) matchesAccess(group string, entry *AccessEntry, terms ApprovalPair) bool {
-	if entry == nil || group == BuiltinPermSessions || group == BuiltinPermRevoke {
+func (c *Config) matchesAccess(p accessPath, terms ApprovalPair) bool {
+	entry := p.entry
+	if entry == nil || p.group == BuiltinPermSessions || p.group == BuiltinPermRevoke || !entry.AppliesToClient(terms.Client) {
 		return false
 	}
 	if terms.Pair.Permission == secretpolicy.PermTokenRaw {
@@ -747,42 +929,56 @@ func (c *Config) matchesAccess(group string, entry *AccessEntry, terms ApprovalP
 			return false
 		}
 	}
-	return slices.ContainsFunc(c.rulesForGroup(group), func(rule CredentialRule) bool {
-		return rule.MatchesApprovalPair(terms)
+	return slices.ContainsFunc(c.rulesForGroup(p.group), func(rule CredentialRule) bool {
+		return c.ruleMatches(rule, terms)
 	})
 }
 
-// PolicyRules returns the credential rules of every access path, the
-// approval-free entries and the entries with approvers, in no particular
-// order. A rule on several paths appears once per path.
-func (c *Config) PolicyRules() []CredentialRule {
+// ruleMatches reports whether rule covers terms: a capability rule covers a
+// pair requested through its capability on a matching target, when the
+// capability still expands to that pair; a permission rule covers the pair.
+func (c *Config) ruleMatches(rule CredentialRule, terms ApprovalPair) bool {
+	if rule.Capability != "" {
+		return c.capabilityRuleCovers(rule, terms)
+	}
+	return rule.MatchesApprovalPair(terms)
+}
+
+// PolicyRules returns the permission rules of every access path that
+// applies to client, the approval-free mappings and the mappings with
+// approvers, in no particular order. A rule on several paths appears once
+// per path. Capability rules are left out: they cover a capability as a
+// whole, never a pair on its own.
+func (c *Config) PolicyRules(client string) []CredentialRule {
 	var out []CredentialRule
-	for group, entry := range c.Access {
-		if entry == nil || group == BuiltinPermSessions || group == BuiltinPermRevoke ||
-			!entry.None && len(entry.Principals) == 0 {
+	for _, p := range c.clientPaths(client) {
+		if !p.entry.None && len(p.entry.Principals) == 0 {
 			continue
 		}
-		out = append(out, c.rulesForGroup(group)...)
+		for _, r := range c.rulesForGroup(p.group) {
+			if r.Capability == "" {
+				out = append(out, r)
+			}
+		}
 	}
 	return out
 }
 
 // RawRedemptionCaps returns, descending and without duplicates, the
-// max_redemptions configured on the access entries whose rules cover the
-// raw pair in terms, the approval-free entries when approvalFree is set and
-// the entries with approvers otherwise, so a missing raw secret can be
+// max_redemptions configured on the access mappings whose rules cover the
+// raw pair in terms, the approval-free mappings when approvalFree is set
+// and the mappings with approvers otherwise, so a missing raw secret can be
 // named with a budget a configured rule on that path admits.
 func (c *Config) RawRedemptionCaps(terms ApprovalPair, approvalFree bool) []int {
 	var caps []int
-	for group, entry := range c.Access {
-		if entry == nil || entry.MaxRedemptions == nil || entry.None != approvalFree ||
-			group == BuiltinPermSessions || group == BuiltinPermRevoke {
+	for _, p := range c.clientPaths(terms.Client) {
+		if p.entry.MaxRedemptions == nil || p.entry.None != approvalFree {
 			continue
 		}
-		if slices.ContainsFunc(c.rulesForGroup(group), func(rule CredentialRule) bool {
-			return rule.MatchesApprovalPair(terms)
+		if slices.ContainsFunc(c.rulesForGroup(p.group), func(rule CredentialRule) bool {
+			return c.ruleMatches(rule, terms)
 		}) {
-			caps = append(caps, int(*entry.MaxRedemptions))
+			caps = append(caps, int(*p.entry.MaxRedemptions))
 		}
 	}
 	slices.Sort(caps)
@@ -798,8 +994,8 @@ func (c *Config) IsAutoApprovedPair(pair grants.Pair) bool {
 
 // IsAutoApproved reports whether one whole automatic path covers the terms.
 func (c *Config) IsAutoApproved(terms ApprovalPair) bool {
-	for group, entry := range c.Access {
-		if entry != nil && entry.None && c.matchesAccess(group, entry, terms) {
+	for _, p := range c.groupPaths() {
+		if p.entry.None && c.matchesAccess(p, terms) {
 			return true
 		}
 	}
@@ -814,14 +1010,16 @@ type Standing struct {
 	Pair  grants.Pair // what the rule grants for this use; covers the used pair
 }
 
-// isStanding reports whether an approval-free rule in group is standing
-// access: every permission it names is eligible (grants.StandingEligible),
-// a Hetzner rule names one pair per project for some permission it covers,
-// and a raw secret rule has no redemption budget. A budget is a term only a
-// request can apply, so a budgeted raw rule lets a request be approved at
-// once instead.
-func (c *Config) isStanding(group string, r CredentialRule) bool {
-	if c.rawBudgeted(group, r) {
+// isStanding reports whether an approval-free rule of mapping entry is
+// standing access: every permission it names is eligible
+// (grants.StandingEligible), a Hetzner rule names one pair per project for
+// some permission it covers, and a raw secret rule has no redemption
+// budget. A budget is a term only a request can apply, so a budgeted raw
+// rule lets a request be approved at once instead. A capability rule is
+// never standing: it covers a request for the capability, and a use names
+// a single pair.
+func (c *Config) isStanding(entry *AccessEntry, r CredentialRule) bool {
+	if r.Capability != "" || rawBudgeted(entry, r) {
 		return false
 	}
 	if hetznerpolicy.IsRulePermission(r.Permission) {
@@ -839,20 +1037,19 @@ func (c *Config) isStanding(group string, r CredentialRule) bool {
 	return true
 }
 
-// rawBudgeted reports whether r is a raw secret rule whose group sets a
+// rawBudgeted reports whether r is a raw secret rule whose mapping sets a
 // redemption budget (max_redemptions).
-func (c *Config) rawBudgeted(group string, r CredentialRule) bool {
-	entry := c.Access[group]
+func rawBudgeted(entry *AccessEntry, r CredentialRule) bool {
 	return r.Permission == secretpolicy.PermTokenRaw && entry != nil && entry.MaxRedemptions != nil
 }
 
-// standingPair returns what rule r in group grants as standing access for
-// terms. Both the used pair's permission and the granted pair's permission
-// must be eligible for standing access (grants.StandingEligible); the
-// rule's shape decides the rest.
-func (c *Config) standingPair(group string, r CredentialRule, terms ApprovalPair) (grants.Pair, bool) {
+// standingPair returns what rule r of mapping entry grants as standing
+// access for terms. Both the used pair's permission and the granted pair's
+// permission must be eligible for standing access (grants.StandingEligible);
+// the rule's shape decides the rest.
+func (c *Config) standingPair(entry *AccessEntry, r CredentialRule, terms ApprovalPair) (grants.Pair, bool) {
 	pair := terms.Pair
-	if !grants.StandingEligible(pair.Permission) || c.rawBudgeted(group, r) {
+	if r.Capability != "" || !grants.StandingEligible(pair.Permission) || rawBudgeted(entry, r) {
 		return grants.Pair{}, false
 	}
 	var standing grants.Pair
@@ -876,25 +1073,25 @@ func (c *Config) standingPair(group string, r CredentialRule, terms ApprovalPair
 	return standing, true
 }
 
-// standingGroups returns the approval-free credential groups in name order.
-func (c *Config) standingGroups() []string {
-	var names []string
-	for name, entry := range c.Access {
-		if entry != nil && entry.None && name != BuiltinPermSessions && name != BuiltinPermRevoke {
-			names = append(names, name)
+// standingPaths returns the approval-free mappings that apply to client, in
+// group name and list order.
+func (c *Config) standingPaths(client string) []accessPath {
+	var out []accessPath
+	for _, p := range c.clientPaths(client) {
+		if p.entry.None {
+			out = append(out, p)
 		}
 	}
-	slices.Sort(names)
-	return names
+	return out
 }
 
 // StandingAccess returns the first approval-free rule, in group name and
 // rule order, that gives standing access to terms.
 func (c *Config) StandingAccess(terms ApprovalPair) (Standing, bool) {
-	for _, group := range c.standingGroups() {
-		for _, r := range c.rulesForGroup(group) {
-			if pair, ok := c.standingPair(group, r, terms); ok {
-				return Standing{Group: group, Rule: r.Raw, Pair: pair}, true
+	for _, p := range c.standingPaths(terms.Client) {
+		for _, r := range c.rulesForGroup(p.group) {
+			if pair, ok := c.standingPair(p.entry, r, terms); ok {
+				return Standing{Group: p.group, Rule: r.Raw, Pair: pair}, true
 			}
 		}
 	}
@@ -902,39 +1099,42 @@ func (c *Config) StandingAccess(terms ApprovalPair) (Standing, bool) {
 }
 
 // StandingStillAllowed reports whether the same group and rule still give
-// the same standing access to terms.
+// the same standing access to terms, through an approval-free mapping for
+// the terms' client.
 func (c *Config) StandingStillAllowed(st Standing, terms ApprovalPair) bool {
-	if entry := c.Access[st.Group]; entry == nil || !entry.None {
-		return false
-	}
-	for _, r := range c.rulesForGroup(st.Group) {
-		if r.Raw != st.Rule {
+	for _, p := range c.standingPaths(terms.Client) {
+		if p.group != st.Group {
 			continue
 		}
-		if pair, ok := c.standingPair(st.Group, r, terms); ok && pair == st.Pair {
-			return true
+		for _, r := range c.rulesForGroup(st.Group) {
+			if r.Raw != st.Rule {
+				continue
+			}
+			if pair, ok := c.standingPair(p.entry, r, terms); ok && pair == st.Pair {
+				return true
+			}
 		}
 	}
 	return false
 }
 
 // StandingHetzner returns the standing access on one configured Hetzner
-// project: the pair of each approval-free Hetzner rule that names one on the
-// project. A project that is not configured has none.
-func (c *Config) StandingHetzner(project string) []Standing {
+// project for agents of client: the pair of each approval-free Hetzner rule
+// that names one on the project. A project that is not configured has none.
+func (c *Config) StandingHetzner(project, client string) []Standing {
 	if _, ok := c.Hetzner.Projects[project]; !ok {
 		return nil
 	}
 	var out []Standing
-	for _, group := range c.standingGroups() {
-		for _, r := range c.rulesForGroup(group) {
+	for _, p := range c.standingPaths(client) {
+		for _, r := range c.rulesForGroup(p.group) {
 			if !hetznerpolicy.IsRulePermission(r.Permission) {
 				continue
 			}
 			for _, pair := range r.ProjectRule.StandingPairs(r.Permission, r.Target, project) {
 				if grants.StandingEligible(pair.Permission) &&
 					!slices.ContainsFunc(out, func(st Standing) bool { return st.Pair == pair }) {
-					out = append(out, Standing{Group: group, Rule: r.Raw, Pair: pair})
+					out = append(out, Standing{Group: p.group, Rule: r.Raw, Pair: pair})
 				}
 			}
 		}
@@ -942,18 +1142,34 @@ func (c *Config) StandingHetzner(project string) []Standing {
 	return out
 }
 
-// StandingAWSTargets returns the targets of the approval-free AWS rules, in
-// group name and rule order.
-func (c *Config) StandingAWSTargets() []string {
+// StandingAWSTargets returns the targets of the approval-free AWS rules for
+// agents of client, in group name and rule order.
+func (c *Config) StandingAWSTargets(client string) []string {
 	var out []string
-	for _, group := range c.standingGroups() {
-		for _, r := range c.rulesForGroup(group) {
-			if aws.IsPermission(r.Permission) && c.isStanding(group, r) {
+	for _, p := range c.standingPaths(client) {
+		for _, r := range c.rulesForGroup(p.group) {
+			if aws.IsPermission(r.Permission) && c.isStanding(p.entry, r) {
 				out = append(out, r.Target)
 			}
 		}
 	}
 	return out
+}
+
+// StandingRepoPatterns returns, sorted and without duplicates, the
+// repository patterns of the approval-free GitHub rules that give agents of
+// client standing access.
+func (c *Config) StandingRepoPatterns(client string) []string {
+	var out []string
+	for _, p := range c.standingPaths(client) {
+		for _, r := range c.rulesForGroup(p.group) {
+			if r.Capability == "" && strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix) && c.isStanding(p.entry, r) {
+				out = append(out, r.RepoRule.RepoPattern)
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // RuleSummary names a credential rule without its group or approvers.
@@ -962,14 +1178,16 @@ type RuleSummary struct {
 	Target     string `json:"target,omitempty"`
 }
 
-// StandingRules returns the sorted, deduplicated rules that give standing
-// access, and the other approval-free rules, whose pairs a request grants
-// at once. Group names and approvers are not listed (§5.1a).
-func (c *Config) StandingRules() (standing, instant []RuleSummary) {
-	for _, group := range c.standingGroups() {
-		for _, r := range c.rulesForGroup(group) {
+// StandingRules returns the sorted, deduplicated rules that give agents of
+// client standing access, and the other approval-free rules for them,
+// whose pairs or capabilities a request grants at once. Group names and
+// approvers are not listed (§5.1a). A capability rule is listed with the
+// capability's name as its permission.
+func (c *Config) StandingRules(client string) (standing, instant []RuleSummary) {
+	for _, p := range c.standingPaths(client) {
+		for _, r := range c.rulesForGroup(p.group) {
 			summary := RuleSummary{Permission: r.Permission, Target: r.Target}
-			if c.isStanding(group, r) {
+			if c.isStanding(p.entry, r) {
 				standing = append(standing, summary)
 			} else {
 				instant = append(instant, summary)
@@ -997,12 +1215,12 @@ func (c *Config) CanApprove(username string, groups []string, terms ApprovalPair
 	if username == "" {
 		return false
 	}
-	for group, entry := range c.Access {
-		if !c.matchesAccess(group, entry, terms) {
+	for _, p := range c.groupPaths() {
+		if !c.matchesAccess(p, terms) {
 			continue
 		}
-		if entry.None && terms.Pair.Permission != secretpolicy.PermTokenRaw ||
-			!entry.None && MatchesPrincipals(entry.Principals, username, groups) {
+		if p.entry.None && terms.Pair.Permission != secretpolicy.PermTokenRaw ||
+			!p.entry.None && MatchesPrincipals(p.entry.Principals, username, groups) {
 			return true
 		}
 	}
@@ -1010,11 +1228,12 @@ func (c *Config) CanApprove(username string, groups []string, terms ApprovalPair
 }
 
 // ApprovalPaths describes the matching paths for the review digest. Include
-// the raw cap and principals from the same entry so edits cannot swap them.
+// the raw cap and principals from the same mapping so edits cannot swap them.
 func (c *Config) ApprovalPaths(terms ApprovalPair) []string {
 	var paths []string
-	for group, entry := range c.Access {
-		if !c.matchesAccess(group, entry, terms) {
+	for _, p := range c.groupPaths() {
+		entry := p.entry
+		if !c.matchesAccess(p, terms) {
 			continue
 		}
 		if terms.Pair.Permission == secretpolicy.PermTokenRaw {
@@ -1024,7 +1243,7 @@ func (c *Config) ApprovalPaths(terms ApprovalPair) []string {
 			if entry.MaxRedemptions != nil {
 				cap = *entry.MaxRedemptions
 			}
-			paths = append(paths, fmt.Sprintf("%q %t %d %q", group, entry.None, cap, principals))
+			paths = append(paths, fmt.Sprintf("%q %t %d %q", p.group, entry.None, cap, principals))
 		} else if entry.None {
 			paths = append(paths, "none")
 		} else {
@@ -1051,8 +1270,9 @@ func (c *Config) HasApprover(pairs []ApprovalPair) bool {
 	for _, terms := range pairs {
 		names := make(map[string]bool)
 		groupAccess := false
-		for name, entry := range c.Access {
-			if !c.matchesAccess(name, entry, terms) {
+		for _, p := range c.groupPaths() {
+			entry := p.entry
+			if !c.matchesAccess(p, terms) {
 				continue
 			}
 			if entry.None {

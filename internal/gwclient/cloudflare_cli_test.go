@@ -24,7 +24,7 @@ func TestSelectCloudflareGrant(t *testing.T) {
 	standingDNS := RuleSummary{Permission: "cloudflare:dns", Target: "example.net"}
 	standingZones := RuleSummary{Permission: "cloudflare:dns", Target: "*"}
 	standingAll := RuleSummary{Permission: "cloudflare:*", Target: "account"}
-	notCF := RuleSummary{Permission: "github:read", Target: "o/r"}
+	notCF := RuleSummary{Permission: "github:contents:read", Target: "o/r"}
 	for _, tc := range []struct {
 		name     string
 		selected string

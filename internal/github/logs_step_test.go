@@ -72,7 +72,7 @@ func TestCIStepLogsAndJobRunView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grantLive(t, mgr, identity, [2]string{"github:read", repo})
+	grantLive(t, mgr, identity, readPairs(repo)...)
 	id := githubrepo.ID(repo)
 
 	zipAttempt1 := buildStepZip(t, map[string]string{

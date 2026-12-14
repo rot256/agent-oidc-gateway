@@ -33,7 +33,7 @@ func TestRejectedBatchStatus(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			bad := &batchError{}
 			for i, code := range tc.codes {
-				bad.add(i, "github:read", code, "refused", "")
+				bad.add(i, "github:contents:read", code, "refused", "")
 				if code == errcode.RateLimited {
 					bad.retryAfter = max(bad.retryAfter, 41500*time.Millisecond)
 				}

@@ -34,9 +34,9 @@ func TestApprovalTermsVectors(t *testing.T) {
 		{name: "none/1h_refresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "sign:commit", Target: grants.Target{Kind: grants.TargetNone}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
 			preimage: "\"req-1\"\n\"sign:commit\" \"\" 3600000000000 \"1h\" true\n",
 			want:     "3c4d6b8ef6243205129d26a874a5204fbda0929ca76bb633aa774930ca13395e"},
-		{name: "repo/1h_refresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
-			preimage: "\"req-1\"\n\"github:read\" \"acme/app\" 3600000000000 \"1h\" true\n",
-			want:     "c35ff87ecbe37a2d1b4b84d58157ac308e67422240c7512b14d3f04c42286ef7"},
+		{name: "repo/1h_refresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
+			preimage: "\"req-1\"\n\"github:contents:read\" \"acme/app\" 3600000000000 \"1h\" true\n",
+			want:     "6673862ed3e3f11ecbbd728d26e7b685f60384457421757925d8624b172cad46"},
 		{name: "repo_branch/1h_refresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "app", Branch: "feature/x"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
 			preimage: "\"req-1\"\n\"github:contents:write\" \"acme/app@feature/x\" 3600000000000 \"1h\" true\n"},
 		{name: "repo_branch/escaped_quotes", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "app", Branch: `feat/"q"`}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
@@ -73,9 +73,9 @@ func TestApprovalTermsVectors(t *testing.T) {
 		{name: "hcloud_dns_record/1h_refresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "hcloud:dns", Target: grants.Target{Kind: grants.TargetHCloudDNS, Project: "prod", Zone: "example.com", RecordName: "www"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
 			preimage: "\"req-1\"\n\"hcloud:dns\" \"prod/example.com/www\" 3600000000000 \"1h\" true\n",
 			want:     "121378de0a96b9e50d9eb2d01d4c4da3341e25d9a0c483d2db9bc8acecdd6c49"},
-		{name: "repo/1h_norefresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: false}}},
-			preimage: "\"req-1\"\n\"github:read\" \"acme/app\" 3600000000000 \"1h\" false\n",
-			want:     "c58305b2052922119a42904ad8d820bed49b80d8f886de71fafe7b4c6a39e2b1"},
+		{name: "repo/1h_norefresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: false}}},
+			preimage: "\"req-1\"\n\"github:contents:read\" \"acme/app\" 3600000000000 \"1h\" false\n",
+			want:     "44192ce25dc744da5e35949a2abc96433a8fb6ff610496fd015b8a71c8233641"},
 		{name: "destination_secret/1h_norefresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "token:use", Target: grants.Target{Kind: grants.TargetDestination, Secret: "openai", Destination: "https://api.openai.com"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: false}}},
 			preimage: "\"req-1\"\n\"token:use\" \"openai@https://api.openai.com\" 3600000000000 \"1h\" false\n",
 			want:     "25b296b48fb0cfadfb96af6e6686159257f0e5060292d6af00c05474ff3e801a"},
@@ -85,9 +85,9 @@ func TestApprovalTermsVectors(t *testing.T) {
 		{name: "hcloud_dns_record/1h_norefresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "hcloud:dns", Target: grants.Target{Kind: grants.TargetHCloudDNS, Project: "prod", Zone: "example.com", RecordName: "www"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: false}}},
 			preimage: "\"req-1\"\n\"hcloud:dns\" \"prod/example.com/www\" 3600000000000 \"1h\" false\n",
 			want:     "f58dfffef4867010daffa0981cb35930d12fe48111bea02081c00dea25dc8bf6"},
-		{name: "repo/never", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}, spec: pairGrantSpec{accessDur: 0, lifetimeLabel: "never", refresh: false}}},
-			preimage: "\"req-1\"\n\"github:read\" \"acme/app\" 0 \"never\" false\n",
-			want:     "0ae45a26167298c581afced56f8cd0bc0d09390c2caf8687d2a8eb36010cc576"},
+		{name: "repo/never", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}, spec: pairGrantSpec{accessDur: 0, lifetimeLabel: "never", refresh: false}}},
+			preimage: "\"req-1\"\n\"github:contents:read\" \"acme/app\" 0 \"never\" false\n",
+			want:     "a8564f56e844fea21dac4c16b25fdf8c4331555e3a292a0d3009216a646a569f"},
 		{name: "destination_secret/never", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "token:use", Target: grants.Target{Kind: grants.TargetDestination, Secret: "openai", Destination: "https://api.openai.com"}}, spec: pairGrantSpec{accessDur: 0, lifetimeLabel: "never", refresh: false}}},
 			preimage: "\"req-1\"\n\"token:use\" \"openai@https://api.openai.com\" 0 \"never\" false\n",
 			want:     "da9c8ca576457bfeca6e7f230c374c29ade19b3441588167dd6c96ea55028fc4"},
@@ -97,9 +97,9 @@ func TestApprovalTermsVectors(t *testing.T) {
 		{name: "hcloud_dns_record/never", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "hcloud:dns", Target: grants.Target{Kind: grants.TargetHCloudDNS, Project: "prod", Zone: "example.com", RecordName: "www"}}, spec: pairGrantSpec{accessDur: 0, lifetimeLabel: "never", refresh: false}}},
 			preimage: "\"req-1\"\n\"hcloud:dns\" \"prod/example.com/www\" 0 \"never\" false\n",
 			want:     "62b6825b6e65b66be3430fd9a23cf1970c881e25511797d3ea619f68ba3c7e44"},
-		{name: "repo/default_12h", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}, spec: pairGrantSpec{accessDur: 12 * time.Hour, lifetimeLabel: "default", refresh: true}}},
-			preimage: "\"req-1\"\n\"github:read\" \"acme/app\" 43200000000000 \"default\" true\n",
-			want:     "faeca01df5455c1242b3c5cc5d6b93bd9600d3ea59392e95b63e388a42c2b609"},
+		{name: "repo/default_12h", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}, spec: pairGrantSpec{accessDur: 12 * time.Hour, lifetimeLabel: "default", refresh: true}}},
+			preimage: "\"req-1\"\n\"github:contents:read\" \"acme/app\" 43200000000000 \"default\" true\n",
+			want:     "39e389f1ae10d4d57a9d50e8bf4e767a26016afdb39296bf3df854312909cf47"},
 		{name: "destination_secret/default_12h", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "token:use", Target: grants.Target{Kind: grants.TargetDestination, Secret: "openai", Destination: "https://api.openai.com"}}, spec: pairGrantSpec{accessDur: 12 * time.Hour, lifetimeLabel: "default", refresh: true}}},
 			preimage: "\"req-1\"\n\"token:use\" \"openai@https://api.openai.com\" 43200000000000 \"default\" true\n",
 			want:     "7cfe02ffe758601414bb4c5f9d88513c3367b6ff4bdbd1dca690e22890ec18fb"},
@@ -109,12 +109,12 @@ func TestApprovalTermsVectors(t *testing.T) {
 		{name: "hcloud_dns_record/default_12h", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "hcloud:dns", Target: grants.Target{Kind: grants.TargetHCloudDNS, Project: "prod", Zone: "example.com", RecordName: "www"}}, spec: pairGrantSpec{accessDur: 12 * time.Hour, lifetimeLabel: "default", refresh: true}}},
 			preimage: "\"req-1\"\n\"hcloud:dns\" \"prod/example.com/www\" 43200000000000 \"default\" true\n",
 			want:     "77e27b275bf98cb16485238876e6f2ee1217ded570174845970e6c543793b19e"},
-		{name: "multi/mixed_order_a", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}, spec: pairGrantSpec{accessDur: 0, lifetimeLabel: "never", refresh: false}}, {pair: grants.Pair{Permission: "token:use", Target: grants.Target{Kind: grants.TargetDestination, Secret: "openai", Destination: "https://api.openai.com"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}, {pair: grants.Pair{Permission: "hcloud:write", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod", HasLabel: true, LabelKey: "env", LabelValue: "ci"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: false}}},
-			preimage: "\"req-1\"\n\"github:read\" \"acme/app\" 0 \"never\" false\n\"token:use\" \"openai@https://api.openai.com\" 3600000000000 \"1h\" true\n\"hcloud:write\" \"prod[env=ci]\" 3600000000000 \"1h\" false\n",
-			want:     "69f21f743dd479c4af03f142001ea3698e4e0dfd71768e4e3b18df129a31283b"},
-		{name: "multi/mixed_order_b", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "hcloud:write", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod", HasLabel: true, LabelKey: "env", LabelValue: "ci"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: false}}, {pair: grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}, spec: pairGrantSpec{accessDur: 0, lifetimeLabel: "never", refresh: false}}, {pair: grants.Pair{Permission: "token:use", Target: grants.Target{Kind: grants.TargetDestination, Secret: "openai", Destination: "https://api.openai.com"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
-			preimage: "\"req-1\"\n\"hcloud:write\" \"prod[env=ci]\" 3600000000000 \"1h\" false\n\"github:read\" \"acme/app\" 0 \"never\" false\n\"token:use\" \"openai@https://api.openai.com\" 3600000000000 \"1h\" true\n",
-			want:     "a13bc2aa100ee7db5a61902613da614c2aa5b844175478757e68db0b8e5d046d"},
+		{name: "multi/mixed_order_a", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}, spec: pairGrantSpec{accessDur: 0, lifetimeLabel: "never", refresh: false}}, {pair: grants.Pair{Permission: "token:use", Target: grants.Target{Kind: grants.TargetDestination, Secret: "openai", Destination: "https://api.openai.com"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}, {pair: grants.Pair{Permission: "hcloud:write", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod", HasLabel: true, LabelKey: "env", LabelValue: "ci"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: false}}},
+			preimage: "\"req-1\"\n\"github:contents:read\" \"acme/app\" 0 \"never\" false\n\"token:use\" \"openai@https://api.openai.com\" 3600000000000 \"1h\" true\n\"hcloud:write\" \"prod[env=ci]\" 3600000000000 \"1h\" false\n",
+			want:     "f8fbf3f7325b8f4f728f7b4ad34ae769166f192ce89e9adce80fb7de3a503b9b"},
+		{name: "multi/mixed_order_b", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "hcloud:write", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod", HasLabel: true, LabelKey: "env", LabelValue: "ci"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: false}}, {pair: grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}, spec: pairGrantSpec{accessDur: 0, lifetimeLabel: "never", refresh: false}}, {pair: grants.Pair{Permission: "token:use", Target: grants.Target{Kind: grants.TargetDestination, Secret: "openai", Destination: "https://api.openai.com"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
+			preimage: "\"req-1\"\n\"hcloud:write\" \"prod[env=ci]\" 3600000000000 \"1h\" false\n\"github:contents:read\" \"acme/app\" 0 \"never\" false\n\"token:use\" \"openai@https://api.openai.com\" 3600000000000 \"1h\" true\n",
+			want:     "50f878d659defbce1b1ecc2d4eb4b7c8e055bf4622e3d526a137daba707fdeca"},
 		{name: "multi/all_kinds", requestID: "req-all", specs: []pairWithSpec{
 			{pair: grants.Pair{Permission: "sign:commit", Target: grants.Target{Kind: grants.TargetNone}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
 			{pair: grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
@@ -150,9 +150,9 @@ func TestApprovalTermsVectors(t *testing.T) {
 		{name: "empty", requestID: "req-1", specs: []pairWithSpec{},
 			preimage: "\"req-1\"\n",
 			want:     "8f3020e1a55c015c6602fa5c7eefae5367bd1e62ded4138a3e13a753fbe6d2fd"},
-		{name: "request_id/other", requestID: "req-2", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
-			preimage: "\"req-2\"\n\"github:read\" \"acme/app\" 3600000000000 \"1h\" true\n",
-			want:     "b5d131cf2111d904cddf44f8fa87cad11ce326e290fe3303f289c492f1ca6704"},
+		{name: "request_id/other", requestID: "req-2", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
+			preimage: "\"req-2\"\n\"github:contents:read\" \"acme/app\" 3600000000000 \"1h\" true\n",
+			want:     "cd0831082392af0b444b7d5d2f385d49d5ac1cb19ef236943a7de860c53c6725"},
 		// %q escaping: request IDs and targets are quoted, not interpolated raw.
 		{name: "quoting", requestID: "a\"b\\c\n",
 			specs:    []pairWithSpec{{pair: grants.Pair{Permission: "p q", Target: grants.Target{Kind: grants.TargetBox, Box: "t\"x"}}, spec: pairGrantSpec{lifetimeLabel: "never"}}},
@@ -180,7 +180,7 @@ func TestApprovalTermsVectors(t *testing.T) {
 // bound by the digest.
 func TestApprovalTermsDistinguishesTerms(t *testing.T) {
 	base := pairWithSpec{
-		pair: grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}},
+		pair: grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}},
 		spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true},
 	}
 	vary := func(edit func(*pairWithSpec)) string {
@@ -259,11 +259,11 @@ func TestApprovalTermsThroughRequestAccess(t *testing.T) {
 		}
 		switch i {
 		case 2:
-			preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false true unchecked \"\" \"\" false false\n", slug, id)
+			preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false \"\" true unchecked \"\" \"\" false false\n", slug, id)
 		case 3:
-			preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false true default \"\" \"\" false false\n", slug, id)
+			preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false \"\" true default \"\" \"\" false false\n", slug, id)
 		default:
-			preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false\n", slug, id)
+			preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false \"\"\n", slug, id)
 		}
 	}
 	sum := sha256.Sum256([]byte(preimage))
@@ -332,7 +332,7 @@ func TestReviewDigestTracksPolicyAndEnrollmentExpiry(t *testing.T) {
 			m := newConcManager(t, concConfig(t))
 			_, identity := enrollTestPeer(t, m)
 			ctx := t.Context()
-			req, err := m.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:read", Target: concRepo}}})
+			req, err := m.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:contents:read", Target: concRepo}}})
 			if err != nil {
 				t.Fatal(err)
 			}

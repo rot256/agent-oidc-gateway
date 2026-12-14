@@ -3172,7 +3172,12 @@ func TestGHOfflineAndDispatchGroup1(t *testing.T) {
 		warnGW.enrollWorkspace(t, warnDir, "agent")
 		warnGW.failRenew503.Store(true)
 		warnGW.SetNow(now)
-		warnGW.grantPairs(t, warnDir, "github:read=Acme/widgets")
+		warnGW.grantPairs(t, warnDir,
+			"github:contents:read=Acme/widgets",
+			"github:pull-requests:read=Acme/widgets",
+			"github:issues:read=Acme/widgets",
+			"github:actions:read=Acme/widgets",
+		)
 		warnGW.renewHits.Store(0)
 
 		env := []string{
@@ -3811,7 +3816,12 @@ exit 23
 
 	// Existing ~/.config/gh/hosts.yml and config.yml never change routing:
 	// unqualified github.com targets still go through the gateway.
-	h.grantPairs(t, wsDir, "github:read=Acme/widgets")
+	h.grantPairs(t, wsDir,
+		"github:contents:read=Acme/widgets",
+		"github:pull-requests:read=Acme/widgets",
+		"github:issues:read=Acme/widgets",
+		"github:actions:read=Acme/widgets",
+	)
 	homeWithGHConfig := filepath.Join(root, "home-with-gh-config")
 	if err := os.MkdirAll(filepath.Join(homeWithGHConfig, ".config", "gh"), 0o700); err != nil {
 		t.Fatal(err)
@@ -3990,7 +4000,7 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 
 	// Grant all GitHub permissions on Acme/widgets.
 	h.grantPairs(t, wsDir,
-		"github:read=Acme/widgets",
+		"github:contents:read=Acme/widgets",
 		"github:contents:write=Acme/widgets@main",
 		"github:pull-requests:write=Acme/widgets",
 		"github:issues:write=Acme/widgets",
@@ -4341,7 +4351,12 @@ func TestGHRunViewLogsEndToEndGroup6(t *testing.T) {
 		t.Fatalf("run view --log missing repo outside git: code=%d out=%q (want 1)", code, out)
 	}
 
-	h.grantPairs(t, wsDir, "github:read=Acme/widgets")
+	h.grantPairs(t, wsDir,
+		"github:contents:read=Acme/widgets",
+		"github:pull-requests:read=Acme/widgets",
+		"github:issues:read=Acme/widgets",
+		"github:actions:read=Acme/widgets",
+	)
 
 	// Single job untruncated with ANSI -> gh's caret notation for control characters, exit 0, empty stderr.
 	h.upstream.state.mu.Lock()
@@ -4543,7 +4558,7 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 	var reqOut, reqErr bytes.Buffer
 	if code := run(t.Context(), []string{
 		"add",
-		"github:read=Acme/widgets",
+		"github:contents:read=Acme/widgets",
 		"github:contents:write=Acme/widgets@main",
 		"github:pull-requests:write=Acme/widgets",
 		"github:issues:write=Acme/widgets",
@@ -6105,7 +6120,13 @@ func TestGHAndCILogVersionCheck426(t *testing.T) {
 	}
 
 	// Once authorized, outdated gw gh exits 1 with the 426 upgrade notice and zero upstream writes.
-	h.grantPairs(t, wsDir, "github:read=Acme/widgets", "github:issues:write=Acme/widgets")
+	h.grantPairs(t, wsDir,
+		"github:contents:read=Acme/widgets",
+		"github:pull-requests:read=Acme/widgets",
+		"github:issues:read=Acme/widgets",
+		"github:actions:read=Acme/widgets",
+		"github:issues:write=Acme/widgets",
+	)
 	st.resetCounters()
 
 	for _, tc := range []struct {

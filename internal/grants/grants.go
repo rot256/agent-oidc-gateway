@@ -44,6 +44,9 @@ const (
 	TargetProject        = grantval.TargetProject
 )
 
+// ErrUnknownPermission reports a permission name the gateway does not know.
+var ErrUnknownPermission = errors.New("unknown permission")
+
 // Forbidden OIDC/identity scopes that the gateway must never accept or forward (§5.2).
 var forbiddenPermissions = map[string]struct{}{
 	"openid":         {},
@@ -82,7 +85,7 @@ func ValidateScope(scope string, cat *Catalog) error {
 	if cloudflare.IsPermission(scope) {
 		return cloudflare.ValidateScope(scope, cat)
 	}
-	return fmt.Errorf("unknown permission %q", scope)
+	return fmt.Errorf("%w %q", ErrUnknownPermission, scope)
 }
 
 // ParsePair strictly validates a (permission, target) pair and returns its
@@ -163,7 +166,7 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 		return cloudflare.ParsePair(permission, rawTarget, cat)
 	}
 
-	return Pair{}, fmt.Errorf("unknown permission %q", permission)
+	return Pair{}, fmt.Errorf("%w %q", ErrUnknownPermission, permission)
 }
 
 // awsTemplates returns the configured AWS templates, or nil (syntax only)

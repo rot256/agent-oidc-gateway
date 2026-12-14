@@ -179,7 +179,7 @@ func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec,
 		key := repoSlug(ps.pair)
 		binding := pr.repoBindings[key]
 		flags := computeGitHubWriteFlags(ps.pair, ps.agentName, defaultBranches[key], true)
-		fmt.Fprintf(digest, "%q %d %q %t %t", binding.slug, binding.id, c.cfg.ApprovalPaths(ps.approvalPair()), ps.scope != nil, coverage[i].extension)
+		fmt.Fprintf(digest, "%q %d %q %t %t %q", binding.slug, binding.id, c.cfg.ApprovalPaths(ps.approvalPair()), ps.scope != nil, coverage[i].extension, ps.capability.String())
 		if coverage[i].remainingRedemptions != nil {
 			fmt.Fprintf(digest, " remaining:%d", *coverage[i].remainingRedemptions)
 		}
@@ -372,8 +372,20 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, chec
 			RawDeliverable:       ps.rawDeliverable,
 			MaxRedemptions:       ps.maxRedemptions,
 			RemainingRedemptions: coverage[i].remainingRedemptions,
+			Capability:           ps.capability,
 		}
 		pairViews = append(pairViews, pv)
+	}
+	var capabilities []CapabilityDescription
+	for _, ps := range specs {
+		if ps.capability.IsZero() || slices.ContainsFunc(capabilities, func(d CapabilityDescription) bool { return d.Name == ps.capability.Name }) {
+			continue
+		}
+		if capability, ok := c.cfg.CapabilityFor(ps.capability.Name, pr.identity.Client); ok {
+			capabilities = append(capabilities, CapabilityDescription{
+				Name: capability.Name, Description: capability.Description, TargetFormat: capability.TargetFormat(),
+			})
+		}
 	}
 
 	for i := range pairViews {
@@ -411,6 +423,7 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, chec
 		SessionShort:         shortID(pr.sessionID),
 		Pairs:                append([]grants.Pair(nil), pr.pairs...),
 		PairViews:            pairViews,
+		Capabilities:         capabilities,
 		Lifetime:             pr.lifetime,
 		Refresh:              pr.refresh,
 		PrivateRead:          pr.privateRead,
@@ -597,6 +610,8 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 			repoBindings:       bindingsForPairs(pr.repoBindings, []grants.Pair{item.pair}),
 			branchPrefix:       s.principal.BranchPrefix(),
 			agentName:          s.principal.Name(),
+			client:             s.client,
+			capability:         item.capability,
 			sessionID:          pr.sessionID,
 			approvedBy:         actorUsername,
 			approverGroups:     slices.Clone(actorGroups),
@@ -623,12 +638,12 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		}
 
 		earliestExp = earliestDeadline(earliestExp, expiresAt)
-		c.queueInfoLocked("grant_approved", append([]any{
+		c.queueInfoLocked("grant_approved", append(append([]any{
 			"session", pr.sessionID,
 			"grant", grantID,
 			"request", pr.id,
 			"client", s.client,
-		}, g.termLogArgs()...)...)
+		}, g.termLogArgs()...), g.capabilityLogArgs()...)...)
 		if t := item.pair.Target; t.Kind == grants.TargetStoredSecret {
 			// Who shared what with whom; never the description or value.
 			c.queueInfoLocked("stored_secret_shared", "session", pr.sessionID, "grant", grantID,

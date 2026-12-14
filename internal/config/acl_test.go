@@ -20,7 +20,7 @@ func TestACLPrefixSeparationAndMatching(t *testing.T) {
 	cfg := &Config{
 		CredentialGroups: map[string][]string{
 			"user-only":    {"github:contents:write acme/*@*"},
-			"idp-only":     {"github:read acme/*"},
+			"idp-only":     {"github:contents:read acme/*"},
 			"boxes":        {"ssh:box1:agent"},
 			"inference":    {"token:use openai"},
 			"automation":   {"token:use k3s", "token:use ci-runner"},
@@ -66,7 +66,7 @@ func TestACLPrefixSeparationAndMatching(t *testing.T) {
 
 	// Conversely, username "alice" in group "ops" MUST match idp:ops and MUST NOT match user:ops.
 	if !cfg.CanApprovePair("alice", []string{"ops"}, readPair) {
-		t.Errorf("idp:ops member should approve idp-only (github:read acme/*)")
+		t.Errorf("idp:ops member should approve idp-only (github:contents:read acme/*)")
 	}
 	if cfg.CanApprovePair("alice", []string{"ops"}, writePair) {
 		t.Errorf("idp:ops member MUST NOT match user:ops")
@@ -146,7 +146,7 @@ func TestACLValidationErrors(t *testing.T) {
 		{
 			name:    "redefining built-in group name",
 			replace: `  all-github: ["github:* acme/*"]`,
-			with:    `  "gateway:sessions": ["github:read acme/*"]`,
+			with:    `  "gateway:sessions": ["github:contents:read acme/*"]`,
 			wantErr: `cannot redefine built-in`,
 		},
 		{
@@ -374,7 +374,7 @@ func TestACLIsAutoApprovedPair_BranchAndTokenUse(t *testing.T) {
 			deny:  []string{"acme/app@tag:v1.0 delete", "acme/app@tag:r1", "acme/app@v1.0"},
 		},
 		{
-			rule:  "github:read acme/*",
+			rule:  "github:actions:read acme/*",
 			perm:  "github:actions:read",
 			allow: []string{"acme/app", "ACME/Other"},
 			deny:  []string{"other/app"},
@@ -473,7 +473,7 @@ func tokPair(secret, dest string) grants.Pair {
 }
 
 var matchesPairTable = []matchesPairCase{
-	// --- github: wildcard '*' and github:read shorthand ---
+	// --- github: wildcard '*' and github:contents:read shorthand ---
 	{"github star covers contents:write branch", "github:contents:write *", ghBranchPair("github:contents:write", "other", "repo", "main"), true},
 	{"github star rejects tag without @tag rule", "github:contents:write *", ghTagPair("github:contents:write", "other", "repo", "v1", false, false), false},
 	{"github star rejects different perm", "github:contents:write *", ghRepoPair("github:contents:read", "acme", "app"), false},
@@ -481,11 +481,11 @@ var matchesPairTable = []matchesPairCase{
 	{"github:* * covers contents:write branch", "github:* *", ghBranchPair("github:contents:write", "acme", "app", "main"), true},
 	{"github:* * rejects tag without @tag rule", "github:* *", ghTagPair("github:contents:write", "acme", "app", "v1", false, false), false},
 	{"github:* * rejects ssh perm", "github:* *", sshPair("ssh:box1:agent:exec", "box1"), false},
-	{"github omitted target covers repo", "github:read", ghRepoPair("github:contents:read", "acme", "app"), true},
-	{"github:read covers all four read perms", "github:read acme/*", ghRepoPair("github:pull-requests:read", "acme", "app"), true},
-	{"github:read covers issues:read", "github:read acme/*", ghRepoPair("github:issues:read", "acme", "app"), true},
-	{"github:read covers actions:read", "github:read acme/*", ghRepoPair("github:actions:read", "acme", "app"), true},
-	{"github:read rejects write perm", "github:read acme/*", ghRepoPair("github:pull-requests:write", "acme", "app"), false},
+	{"github omitted target covers repo", "github:contents:read", ghRepoPair("github:contents:read", "acme", "app"), true},
+	{"github:contents:read does not cover pull-requests:read", "github:contents:read acme/*", ghRepoPair("github:pull-requests:read", "acme", "app"), false},
+	{"github:contents:read does not cover issues:read", "github:contents:read acme/*", ghRepoPair("github:issues:read", "acme", "app"), false},
+	{"github:contents:read does not cover actions:read", "github:contents:read acme/*", ghRepoPair("github:actions:read", "acme", "app"), false},
+	{"github:contents:read rejects write perm", "github:contents:read acme/*", ghRepoPair("github:pull-requests:write", "acme", "app"), false},
 
 	// --- github: owner/* ---
 	{"owner/* covers repo", "github:pull-requests:write acme/*", ghRepoPair("github:pull-requests:write", "acme", "app"), true},
@@ -538,7 +538,7 @@ var matchesPairTable = []matchesPairCase{
 
 	// --- ssh ---
 	{"ssh:* covers exec", "ssh:*", sshPair("ssh:box1:agent:exec", "box1"), true},
-	{"ssh:* rejects github", "ssh:*", ghRepoPair("github:read", "acme", "app"), false},
+	{"ssh:* rejects github", "ssh:*", ghRepoPair("github:contents:read", "acme", "app"), false},
 	{"ssh 3-part covers exec", "ssh:box1:agent", sshPair("ssh:box1:agent:exec", "box1"), true},
 	{"ssh 3-part covers 3-part", "ssh:box1:agent", sshPair("ssh:box1:agent", "box1"), true},
 	{"ssh 3-part rejects other box", "ssh:box1:agent", sshPair("ssh:box2:agent:exec", "box2"), false},
@@ -564,15 +564,15 @@ var matchesPairTable = []matchesPairCase{
 	{"token:use origin-only covers second secret at origin", "token:use https://api.openai.com", tokPair("admin", "https://api.openai.com"), true},
 	{"token:use origin-only rejects other origin", "token:use https://api.openai.com", tokPair("openai", "https://other.example.com"), false},
 	{"token:use empty secret and dest rejected", "token:use *", tokPair("", ""), false},
-	{"token:use wrong perm rejected", "token:use *", ghRepoPair("github:read", "acme", "app"), false},
+	{"token:use wrong perm rejected", "token:use *", ghRepoPair("github:contents:read", "acme", "app"), false},
 
 	// --- sign:commit & sign:tag ---
 	{"sign:commit matches", "sign:commit", grants.Pair{Permission: sshpolicy.PermSignCommit, Target: grants.Target{Kind: grants.TargetNone}}, true},
 	{"sign:commit rejects sign:tag", "sign:commit", grants.Pair{Permission: sshpolicy.PermSignTag, Target: grants.Target{Kind: grants.TargetNone}}, false},
-	{"sign:commit rejects github", "sign:commit", ghRepoPair("github:read", "acme", "app"), false},
+	{"sign:commit rejects github", "sign:commit", ghRepoPair("github:contents:read", "acme", "app"), false},
 	{"sign:tag matches", "sign:tag", grants.Pair{Permission: sshpolicy.PermSignTag, Target: grants.Target{Kind: grants.TargetNone}}, true},
 	{"sign:tag rejects sign:commit", "sign:tag", grants.Pair{Permission: sshpolicy.PermSignCommit, Target: grants.Target{Kind: grants.TargetNone}}, false},
-	{"sign:tag rejects github", "sign:tag", ghRepoPair("github:read", "acme", "app"), false},
+	{"sign:tag rejects github", "sign:tag", ghRepoPair("github:contents:read", "acme", "app"), false},
 }
 
 func TestCredentialRule_MatchesPairTable(t *testing.T) {
@@ -633,7 +633,7 @@ func FuzzMatchesPair(f *testing.F) {
 		matched := rule.MatchesPair(pair)
 
 		// Invariant 1: a rule never matches a pair whose permission differs
-		// (accounting for wildcard permissions, github:read covering all reads, and 3-part ssh:box:account covering :exec).
+		// (accounting for wildcard permissions, github:contents:read covering all reads, and 3-part ssh:box:account covering :exec).
 		if matched {
 			switch {
 			case sshpolicy.IsSignPermission(rule.Permission):
@@ -648,7 +648,7 @@ func FuzzMatchesPair(f *testing.F) {
 				if !strings.HasPrefix(pair.Permission, "github:") {
 					t.Fatalf("github rule %q matched non-github perm %q", ruleRaw, pair.Permission)
 				}
-				if rule.Permission != "github:*" && rule.Permission != "github:read" && rule.Permission != pair.Permission {
+				if rule.Permission != "github:*" && rule.Permission != "github:contents:read" && rule.Permission != pair.Permission {
 					t.Fatalf("rule %q matched different perm %q", ruleRaw, pair.Permission)
 				}
 			case strings.HasPrefix(rule.Permission, "ssh:"):
@@ -721,19 +721,19 @@ func FuzzMatchesPair(f *testing.F) {
 func TestReloadApprovalFeasibilityIncludesApprovalFreePairs(t *testing.T) {
 	cfg := Config{
 		CredentialGroups: map[string][]string{
-			"alice-only": {"github:read acme/first"},
-			"anyone":     {"github:read acme/second"},
+			"alice-only": {"github:contents:read acme/first"},
+			"anyone":     {"github:contents:read acme/second"},
 		},
 		Access: map[string]*AccessEntry{
 			"alice-only": {Principals: []string{"user:alice"}},
 			"anyone":     {None: true},
 		},
 	}
-	first, err := grants.ParsePair("github:read", "acme/first", nil)
+	first, err := grants.ParsePair("github:contents:read", "acme/first", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := grants.ParsePair("github:read", "acme/second", nil)
+	second, err := grants.ParsePair("github:contents:read", "acme/second", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -891,7 +891,7 @@ func TestParseCredentialRuleDisallowedWhitespace(t *testing.T) {
 	}{
 		{
 			name:      "em_space_between_permission_and_target",
-			raw:       "github:read\u2003acme/*",
+			raw:       "github:contents:read\u2003acme/*",
 			wantRune:  '\u2003',
 			wantWhere: "permission",
 		},
@@ -903,13 +903,13 @@ func TestParseCredentialRuleDisallowedWhitespace(t *testing.T) {
 		},
 		{
 			name:      "tab_between_permission_and_target",
-			raw:       "github:read\tacme/*",
+			raw:       "github:contents:read\tacme/*",
 			wantRune:  '\t',
 			wantWhere: "permission",
 		},
 		{
 			name:      "nbsp_in_non_ref_target",
-			raw:       "github:read acme/app\u00a0",
+			raw:       "github:contents:read acme/app\u00a0",
 			wantRune:  '\u00a0',
 			wantWhere: "target",
 		},
@@ -1021,7 +1021,7 @@ func TestGatewayLogsApprovalFree(t *testing.T) {
 		t.Fatal("gateway:logs in an access: none group is not approval-free")
 	}
 	// gateway:logs is never standing access (rule 21): gw add grants it at once.
-	standing, instant := cfg.StandingRules()
+	standing, instant := cfg.StandingRules("")
 	if !slices.Equal(standing, []RuleSummary{{Permission: "sign:commit"}}) ||
 		!slices.Equal(instant, []RuleSummary{{Permission: logpolicy.PermLogs}}) {
 		t.Fatalf("StandingRules() = %v, %v, want sign:commit standing and gateway:logs instant", standing, instant)

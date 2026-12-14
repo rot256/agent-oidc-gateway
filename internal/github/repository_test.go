@@ -56,7 +56,7 @@ func TestRepositoryReplacementNeedsNewGrant(t *testing.T) {
 	// different repository ID is refused with RepositoryIdentityChangedError.
 	_, err := mgr.RequestAccess(t.Context(), credservice.RequestAccessInput{
 		Identity: g.identity,
-		Pairs:    []credservice.PairInput{{Permission: "github:read", Target: "acme/widgets"}},
+		Pairs:    []credservice.PairInput{{Permission: "github:contents:read", Target: "acme/widgets"}},
 	})
 	var repoChanged *credservice.RepositoryIdentityChangedError
 	if !errors.As(err, &repoChanged) || repoChanged.ExpectedID != 100 || repoChanged.ActualID != 101 {

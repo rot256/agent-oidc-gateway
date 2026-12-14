@@ -357,7 +357,7 @@ func TestLockedToReadyTransition(t *testing.T) {
 		t.Fatalf("locked admission = %v", err)
 	}
 	if _, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
+		Pairs: []PairInput{{Permission: "github:contents:read", Target: "acme/infra"}},
 	}); !errors.Is(err, ErrLocked) {
 		t.Fatalf("expected ErrLocked while locked, got %v", err)
 	}
@@ -394,7 +394,7 @@ func TestLockedToReadyTransition(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
-		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
+		Pairs: []PairInput{{Permission: "github:contents:read", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatalf("RequestAccess after unlock failed: %v", err)
@@ -408,7 +408,7 @@ func TestRestrictedApproverCannotDeclineAndPairLimit(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	cfg := testConfig()
 	cfg.CredentialGroups = map[string][]string{
-		"github-read":  {"github:read acme/*"},
+		"github-read":  {"github:contents:read acme/*"},
 		"github-write": {"github:contents:write acme/*"},
 	}
 	cfg.Access = map[string]*config.AccessEntry{
@@ -502,7 +502,7 @@ func TestApprovePageViewReportsPerPairLifetimes(t *testing.T) {
 
 func TestAutoApprovedGrantCannotBeSelfRevokedByPolicyNoneUser(t *testing.T) {
 	cfg := testConfig()
-	cfg.CredentialGroups["auto-read"] = []string{"github:read acme/infra"}
+	cfg.CredentialGroups["auto-read"] = []string{"github:contents:read acme/infra"}
 	cfg.Access["auto-read"] = &config.AccessEntry{None: true}
 	cfg.Access[config.BuiltinPermSessions] = &config.AccessEntry{Principals: []string{"user:approver-1", "user:policy:none"}}
 
@@ -514,7 +514,7 @@ func TestAutoApprovedGrantCannotBeSelfRevokedByPolicyNoneUser(t *testing.T) {
 
 	ctx := context.Background()
 	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Lifetime: "default", Identity: newTestIdentity(t, mgr),
-		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
+		Pairs: []PairInput{{Permission: "github:contents:read", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -614,7 +614,7 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 		Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 	}
 	cfg.CredentialGroups = map[string][]string{
-		"github-read":  {"github:read acme/*"},
+		"github-read":  {"github:contents:read acme/*"},
 		"github-write": {"github:contents:write acme/*"},
 		"automation":   {"token:use example-api"},
 	}
@@ -690,7 +690,7 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 		t.Fatalf("owner-1 ApproveRequest on mixed request failed: res=%+v err=%v", ownerGrant, err)
 	}
 
-	// 5. reviewer-2 CAN approve a github:read-only request end-to-end and self-revoke it
+	// 5. reviewer-2 CAN approve a github:contents:read-only request end-to-end and self-revoke it
 	// without holding gateway:revoke, while still denied revoking owner-1's grant or sessions.
 	readReq, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Lifetime: "default", Identity: identity,
 		Pairs: []PairInput{{Permission: "github:contents:read", Target: "acme/other"}},
@@ -700,7 +700,7 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	}
 	res, err := mgr.ApproveRequest(approveCtxWithTerms(context.Background(), mgr, readReq.RequestID), readReq.RequestID, "reviewer-2", nil)
 	if err != nil || res.Status != RequestApproved {
-		t.Fatalf("reviewer-2 ApproveRequest on github:read failed: res=%+v err=%v", res, err)
+		t.Fatalf("reviewer-2 ApproveRequest on github:contents:read failed: res=%+v err=%v", res, err)
 	}
 	if err := mgr.RevokeGrant(context.Background(), reqRes.SessionID, ownerGrant.GrantID, "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
 		t.Fatalf("reviewer-2 must not revoke owner-1's grant: got %v", err)

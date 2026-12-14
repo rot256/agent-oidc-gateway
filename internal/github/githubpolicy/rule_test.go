@@ -15,11 +15,11 @@ func TestParseRuleRepoPatterns(t *testing.T) {
 		opts   []string
 		want   string
 	}{
-		{PermRead, "", nil, ""},
-		{PermRead, "*", nil, "*"},
-		{PermRead, "Acme/*", nil, "acme/*"},
-		{PermRead, "*/App", nil, "*/app"},
-		{PermRead, "Acme/App-*", nil, "acme/app-*"},
+		{PermContentsRead, "", nil, ""},
+		{PermContentsRead, "*", nil, "*"},
+		{PermContentsRead, "Acme/*", nil, "acme/*"},
+		{PermContentsRead, "*/App", nil, "*/app"},
+		{PermContentsRead, "Acme/App-*", nil, "acme/app-*"},
 		{PermContentsWrite, "", nil, ""},
 		{PermContentsWrite, "*", nil, "*"},
 		{PermContentsWrite, "Acme/*", nil, "acme/*"},
@@ -45,16 +45,16 @@ func TestParseRuleRepoPatterns(t *testing.T) {
 		target string
 		opts   []string
 	}{
-		{PermRead, "acme/app#123", nil},
+		{PermContentsRead, "acme/app#123", nil},
 		{PermPullRequestsWrite, "acme/app#123", nil},
 		{PermContentsWrite, "acme/app#123", nil},
 		{PermContentsWrite, "acme/app#123@main", nil},
 		{PermContentsWrite, "acme#1/app@main", nil},
-		{PermRead, "acme", nil},
-		{PermRead, "acme/a/b", nil},
-		{PermRead, "acme/app.git", nil},
-		{PermRead, "acme/app!bad", nil},
-		{PermRead, "acme/..", nil},
+		{PermContentsRead, "acme", nil},
+		{PermContentsRead, "acme/a/b", nil},
+		{PermContentsRead, "acme/app.git", nil},
+		{PermContentsRead, "acme/app!bad", nil},
+		{PermContentsRead, "acme/..", nil},
 		{PermContentsWrite, "@main", nil},
 		{PermContentsWrite, "acme/app@", nil},
 	}
@@ -159,7 +159,7 @@ func TestWriteOptionAndPolicyTypedErrors(t *testing.T) {
 	if _, err := ParseRepoTarget("acme/app.git"); !errors.Is(err, ErrInvalidTarget) {
 		t.Fatalf("ParseRepoTarget(.git) = %v, want ErrInvalidTarget", err)
 	}
-	if _, _, err := ParseRule(PermRead, "acme/app@main", nil); !errors.Is(err, ErrInvalidRule) {
+	if _, _, err := ParseRule(PermContentsRead, "acme/app@main", nil); !errors.Is(err, ErrInvalidRule) {
 		t.Fatalf("ParseRule(read with @) = %v, want ErrInvalidRule", err)
 	}
 	if _, _, _, _, err := ValidateListFilters("acme/app", ListFilters{State: "bogus"}, true); !errors.Is(err, ErrInvalidFilter) {

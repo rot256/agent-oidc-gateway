@@ -123,7 +123,7 @@ func TestRawApprovalUsesWholePath(t *testing.T) {
 	}
 	// The budget is a term only a request can apply: the budgeted raw rule
 	// is granted at once, never standing access.
-	standing, instant := cfg.StandingRules()
+	standing, instant := cfg.StandingRules("")
 	if !slices.Equal(standing, []RuleSummary{{Permission: "token:use", Target: "*"}}) ||
 		!slices.Equal(instant, []RuleSummary{{Permission: "token:raw", Target: "key"}}) {
 		t.Fatalf("budget-gated rule advertised as unconditional: %+v %+v", standing, instant)

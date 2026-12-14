@@ -381,7 +381,7 @@ func grantStillAllowed(next *config.Config, g *grantState) bool {
 	}
 	if g.standing != nil {
 		return next.StandingStillAllowed(*g.standing, config.ApprovalPair{
-			Pair: g.pairs[0], BranchPrefix: g.branchPrefix, AgentName: g.agentName,
+			Pair: g.pairs[0], BranchPrefix: g.branchPrefix, AgentName: g.agentName, Client: g.client,
 		})
 	}
 	return approvalStillAllowed(next, g.approval())

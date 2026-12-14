@@ -12,9 +12,8 @@ import (
 )
 
 // GitHub repository permissions mirroring GitHub's own repository permission
-// categories, plus github:read as a shorthand for all four read permissions.
+// categories.
 const (
-	PermRead              = "github:read"
 	PermContentsRead      = "github:contents:read"
 	PermContentsWrite     = "github:contents:write"
 	PermPullRequestsRead  = "github:pull-requests:read"
@@ -72,10 +71,9 @@ func RulePermissions(rulePerm string) []string {
 	return []string{rulePerm}
 }
 
-// IsPermission reports whether perm is a valid GitHub permission, including
-// the github:read shorthand.
+// IsPermission reports whether perm is a valid GitHub permission.
 func IsPermission(perm string) bool {
-	return perm == PermRead || IsConcretePermission(perm)
+	return IsConcretePermission(perm)
 }
 
 var (
