@@ -131,7 +131,7 @@ func TestE2EAgentNames(t *testing.T) {
 	if res1.code != 0 || !strings.Contains(res1.out, "name: topic\n") {
 		t.Fatalf("first gw init: code=%d out=%q err=%q", res1.code, res1.out, res1.err)
 	}
-	caps1Res := runCommand(t, ws1, runTestEnv(root, f), gwBin, "caps", "--json")
+	caps1Res := runCommand(t, ws1, runTestEnv(root, f), gwBin, "caps", "--full", "--json")
 	if caps1Res.code != 0 {
 		t.Fatalf("caps 1: code=%d err=%q", caps1Res.code, caps1Res.err)
 	}
@@ -155,7 +155,7 @@ func TestE2EAgentNames(t *testing.T) {
 	if res2.code != 0 || !strings.Contains(res2.out, "name: topic-2\n") {
 		t.Fatalf("second gw init: code=%d out=%q err=%q", res2.code, res2.out, res2.err)
 	}
-	caps2Res := runCommand(t, ws2, runTestEnv(root, f), gwBin, "caps", "--json")
+	caps2Res := runCommand(t, ws2, runTestEnv(root, f), gwBin, "caps", "--full", "--json")
 	if caps2Res.code != 0 {
 		t.Fatalf("caps 2: code=%d err=%q", caps2Res.code, caps2Res.err)
 	}

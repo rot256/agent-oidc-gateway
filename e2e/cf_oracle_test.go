@@ -263,7 +263,7 @@ func TestCFOracle(t *testing.T) {
 				t.Fatal("cf did not get a gateway bearer for standing access")
 			}
 		}
-		if got := run(nil, gw, "status"); got.code != 0 || !strings.Contains(got.out, "live_grants: 0\n") {
+		if got := run(nil, gw, "status", "--full"); got.code != 0 || !strings.Contains(got.out, "live_grants: 0\n") {
 			t.Fatalf("standing access shows as a grant: %+v", got)
 		}
 		if seen := f.cf.SeenProtectedAuth(); len(seen) != 2 {

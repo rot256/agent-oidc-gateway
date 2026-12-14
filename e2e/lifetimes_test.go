@@ -75,7 +75,7 @@ func TestIntegrationLifetimeMaximum(t *testing.T) {
 	}
 
 	const review = "token:use=review@https://review.example.com"
-	caps := gw(nil, "caps")
+	caps := gw(nil, "caps", "--full")
 	for _, want := range []string{
 		"lifetimes: idle=1h max=7d\n",
 		"rule_lifetimes: 1\n  token:use review@https://review.example.com idle=30m max=1h\n",
@@ -108,7 +108,7 @@ func TestIntegrationLifetimeMaximum(t *testing.T) {
 			}
 		}
 	}
-	if got := gw(nil, "status"); got.code != 0 || !strings.Contains(got.out, "live_grants: 0\n") || !strings.Contains(got.out, "requests: 0\n") {
+	if got := gw(nil, "status", "--full"); got.code != 0 || !strings.Contains(got.out, "live_grants: 0\n") || !strings.Contains(got.out, "requests: 0\n") {
 		t.Fatalf("refused adds left state: %+v", got)
 	}
 

@@ -410,7 +410,7 @@ idp:
   username_claim_unique: true
 credential_groups:
   ssh-all:
-    - "github:read %s"
+    - "github:contents:read %s"
     - "github:contents:write %s@agent/{agent}/*"
     - "github:contents:write %s@agent/other/*"
     - "github:contents:write %s@release/* delete"
@@ -564,7 +564,7 @@ clients:
 	grantAll := func() {
 		t.Helper()
 		grantPairs(
-			map[string]string{"permission": "github:read", "target": repoSlug},
+			map[string]string{"permission": "github:contents:read", "target": repoSlug},
 			map[string]string{"permission": "github:contents:write", "target": repoSlug + "@" + wantPrefix + "*"},
 			map[string]string{"permission": "sign:commit"},
 			map[string]string{"permission": "ssh:box:" + boxAccount + ":exec", "target": "box"},
@@ -1044,8 +1044,8 @@ clients:
 		}
 	}
 
-	// gw caps displays both the real signing_public_key and the opt-in config line.
-	capsRes := runCommand(t, wsDir, baseEnv, gwBin, "caps")
+	// gw caps --full displays both the real signing_public_key and the opt-in config line.
+	capsRes := runCommand(t, wsDir, baseEnv, gwBin, "caps", "--full")
 	if capsRes.code != 0 {
 		t.Fatalf("gw caps failed: code=%d err=%q", capsRes.code, capsRes.err)
 	}

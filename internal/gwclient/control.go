@@ -78,6 +78,10 @@ type PairIssue struct {
 	Usage       string     `json:"usage"`
 	Suggestion  string     `json:"suggestion"`
 	Alternative *GrantNeed `json:"alternative"`
+	// Capability names the capability the refused input requested, and
+	// Pair the expanded pair the issue is about.
+	Capability string `json:"capability"`
+	Pair       string `json:"pair"`
 }
 
 // AlternativeHint returns the `gw add` command for the allowed pair the
@@ -139,6 +143,46 @@ type RequestPairResult struct {
 	Deadline             *time.Time `json:"deadline,omitzero"`
 	MaxRedemptions       int        `json:"max_redemptions,omitzero"`
 	RemainingRedemptions *int       `json:"remaining_redemptions,omitzero"`
+	// Capability names the capability the pair was requested through.
+	Capability *CapabilityRef `json:"capability,omitzero"`
+}
+
+// CapabilityRef names a capability and the target it was requested for.
+type CapabilityRef struct {
+	Name   string `json:"name"`
+	Target string `json:"target,omitempty"`
+}
+
+// CapabilityDescription describes a capability the agent can request: its
+// name, description, the target a request names (OWNER/REPO or none) and
+// the pairs it expands to.
+type CapabilityDescription struct {
+	Name         string   `json:"name"`
+	Description  string   `json:"description"`
+	TargetFormat string   `json:"target_format,omitempty"`
+	Pairs        []string `json:"pairs"`
+}
+
+// CapabilityAccess is the agent's access from one capability on one
+// target: grants requested through it, or standing access covering it.
+type CapabilityAccess struct {
+	Name        string                 `json:"name"`
+	Description string                 `json:"description,omitempty"`
+	Target      string                 `json:"target,omitempty"`
+	Standing    bool                   `json:"standing,omitempty"`
+	Partial     bool                   `json:"partial,omitempty"`
+	ExpiresAt   *time.Time             `json:"expires_at,omitzero"`
+	Deadline    *time.Time             `json:"deadline,omitzero"`
+	Pairs       []CapabilityAccessPair `json:"pairs"`
+}
+
+// CapabilityAccessPair is one pair of a capability and whether it is live.
+type CapabilityAccessPair struct {
+	Permission string `json:"permission"`
+	Target     string `json:"target,omitempty"`
+	Live       bool   `json:"live"`
+	Standing   bool   `json:"standing,omitempty"`
+	GrantID    string `json:"grant_id,omitempty"`
 }
 
 // RequestSubmission is the JSON response returned by POST /gw/v1/requests.
@@ -346,6 +390,8 @@ type CapabilitiesResponse struct {
 	BranchPrefix           string                     `json:"branch_prefix,omitempty"`
 	LiveGrants             []RequestPairResult        `json:"live_grants"`
 	Cloudflare             *CloudflareCapability      `json:"cloudflare,omitzero"`
+	Capabilities           []CapabilityDescription    `json:"capabilities"`
+	CapabilityAccess       []CapabilityAccess         `json:"capability_access"`
 }
 
 func getCapabilities(ctx context.Context, client *http.Client, origin string) (CapabilitiesResponse, error) {

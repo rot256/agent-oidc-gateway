@@ -1475,7 +1475,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		"-c", "gpg.ssh.revocationFile="+revokedFile,
 		"verify-commit", commit2OID)
 
-	code, capsTextOut, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "caps")
+	code, capsTextOut, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "caps", "--full")
 	if code != 0 {
 		t.Fatalf("gw caps failed: %s", errOut)
 	}
@@ -1488,7 +1488,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		}
 	}
 
-	code, capsOut, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "caps", "--json")
+	code, capsOut, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "caps", "--full", "--json")
 	if code != 0 {
 		t.Fatalf("gw caps --json failed: %s", errOut)
 	}
