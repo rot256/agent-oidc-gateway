@@ -16,7 +16,8 @@ set -euo pipefail
 printf '%s\n' "$*" >>"$GH_TRACE"
 case "$1/$2" in
   api/--paginate)
-    printf '%s\n' "${GH_RELEASES:-[]}"
+    printf '%s\n' "${GH_RELEASES-[]}"
+    [[ "${GH_FAIL:-}" != release-list ]]
     ;;
   api/repos/*/git/tags)
     [[ "${GH_FAIL:-}" != tag ]]
@@ -159,14 +160,28 @@ func TestTagReleaseDryRun(t *testing.T) {
 	}
 
 	git("tag", "-a", "-m", tag, tag, release)
+	git("push", "-q", "origin", "refs/tags/"+tag)
 	if calls := run(release, later, "", false); calls != "" {
 		t.Errorf("later push tried to retry the earlier release:\n%s", calls)
 	}
-	if calls := run(base, release, "", false); strings.Contains(calls, "/git/refs") || !strings.Contains(calls, "--ref "+tag) {
+	if calls := run(base, release, "", false); strings.Contains(calls, "/git/refs") ||
+		!strings.Contains(calls, "--ref "+tag+" -f expected_sha="+release) {
 		t.Errorf("retry should dispatch the same tag without creating it:\n%s", calls)
 	}
 
-	git("tag", "-f", "-m", tag, tag, later)
+	// A lightweight remote tag advertises the commit directly.
+	git("push", "-q", "--force", "origin", release+":refs/tags/"+tag)
+	if calls := run(base, release, "", false); strings.Contains(calls, "/git/refs") ||
+		!strings.Contains(calls, "--ref "+tag+" -f expected_sha="+release) {
+		t.Errorf("retry should accept a lightweight tag at the expected commit:\n%s", calls)
+	}
+
+	// Change the remote tag without touching the event checkout's tag.
+	git("tag", "-a", "-m", "remote tag move", "moved", later)
+	git("push", "-q", "--force", "origin", "refs/tags/moved:refs/tags/"+tag)
+	if got := git("rev-parse", "refs/tags/"+tag+"^{commit}"); got != release {
+		t.Fatalf("the checkout tag should still point to the release: %s", got)
+	}
 	if calls := run(base, release, "", true); calls != "" {
 		t.Errorf("tag on a different commit reached GitHub:\n%s", calls)
 	}
@@ -223,6 +238,7 @@ func TestTagReleaseDryRunRejectsRewrittenMain(t *testing.T) {
 }
 
 type releaseWorkflowStep struct {
+	Env  map[string]string
 	Name string
 	If   string
 	Run  string
@@ -283,6 +299,28 @@ func TestDraftReleasePrerelease(t *testing.T) {
 	}
 }
 
+func TestDispatchChecksTagCommit(t *testing.T) {
+	steps := releaseJobSteps(t, "check-release")
+	step := steps[0]
+	if step.Name != "Check dispatched release commit" ||
+		step.If != "github.event_name == 'workflow_dispatch'" ||
+		step.Env["EXPECTED_SHA"] != "${{ inputs.expected_sha }}" {
+		t.Fatalf("dispatch commit must be checked before checkout, with manual tag pushes skipping the check, got %+v", step)
+	}
+
+	const expected = "0123456789abcdef0123456789abcdef01234567"
+	t.Setenv("GITHUB_SHA", expected)
+	t.Setenv("EXPECTED_SHA", expected)
+	runReleaseStep(t, step.Run)
+	for _, input := range []string{"", strings.Repeat("a", 40)} {
+		t.Setenv("EXPECTED_SHA", input)
+		out, err := exec.CommandContext(t.Context(), "bash", "-eo", "pipefail", "-c", step.Run).CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "does not match the expected release commit") {
+			t.Errorf("input %q: expected dispatch rejection, got %v\n%s", input, err, out)
+		}
+	}
+}
+
 func TestPublishedReleaseCheck(t *testing.T) {
 	script := releaseStep(t, "check-release", "Check whether the release is published")
 	mockReleaseCLI(t)
@@ -296,6 +334,8 @@ func TestPublishedReleaseCheck(t *testing.T) {
 		{`[{"tag_name":"v0.4.0","draft":false}]`, "published=true\n"},
 		{`[{"tag_name":"v0.4.0","draft":true}]`, "published=false\n"},
 		{`[{"tag_name":"v0.3.2","draft":false}]`, "published=false\n"},
+		{`[]`, "published=false\n"},
+		{`[{"tag_name":"v0.3.2","draft":false}]` + "\n" + `[{"tag_name":"v0.4.0","draft":false}]`, "published=true\n"},
 	} {
 		t.Setenv("GH_RELEASES", tc.releases)
 		output := filepath.Join(t.TempDir(), "output")
@@ -414,6 +454,82 @@ func TestPartialReleaseRerunsReadLiveState(t *testing.T) {
 					calls := readText(t, trace)
 					if !strings.HasPrefix(calls, "api --paginate ") || strings.Count(calls, "\n") != 1 {
 						t.Errorf("expected only a fresh release state read, got:\n%s", calls)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestMalformedReleaseStatusStopsAllCallers(t *testing.T) {
+	callers := []struct {
+		name, script string
+	}{
+		{"entry", releaseStep(t, "check-release", "Check whether the release is published")},
+		{"create", releaseStep(t, "create", "Validate tag and create draft release")},
+		{"build", releaseStep(t, "build", "Check for a draft release")},
+		{"publish", releaseStep(t, "publish", "Check for a draft release")},
+		{"tag-release", "./scripts/tag-release.sh"},
+	}
+
+	root, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	git := gitRepo(t)
+	linkReleaseScripts(t, root)
+	trace := mockReleaseCLI(t)
+	const tag = "v0.4.0"
+	before := git("rev-parse", "HEAD")
+	writeFile(t, "release-notes/"+tag+".md", "notes\n")
+	git("add", "release-notes")
+	git("commit", "-qm", "release")
+	t.Setenv("GITHUB_SHA", git("rev-parse", "HEAD"))
+	t.Setenv("BEFORE_SHA", before)
+	t.Setenv("PUSH_FORCED", "false")
+	t.Setenv("TAG", tag)
+	localMainRemote(t, git)
+
+	const matching = `{"tag_name":"v0.4.0","draft":true}`
+	for _, tc := range []struct {
+		name, response, failure string
+	}{
+		{"no output", "", ""},
+		{"empty object", `{}`, ""},
+		{"JSON null", `null`, ""},
+		{"JSON string", `"releases"`, ""},
+		{"JSON number", `1`, ""},
+		{"object containing draft", `{"result":` + matching + `}`, ""},
+		{"null record", `[` + matching + `,null]`, ""},
+		{"untagged record", `[` + matching + `,{"draft":true}]`, ""},
+		{"blank tag name", `[{"tag_name":"","draft":true}]`, ""},
+		{"numeric tag name", `[{"tag_name":123,"draft":true}]`, ""},
+		{"missing draft status", `[{"tag_name":"v0.4.0"}]`, ""},
+		{"null draft status", `[{"tag_name":"v0.4.0","draft":null}]`, ""},
+		{"numeric draft status", `[{"tag_name":"v0.4.0","draft":1}]`, ""},
+		{"string draft status", `[{"tag_name":"v0.4.0","draft":"true"}]`, ""},
+		{"duplicate draft", `[` + matching + `,` + matching + `]`, ""},
+		{"conflicting statuses", `[` + matching + `,{"tag_name":"v0.4.0","draft":false}]`, ""},
+		{"later malformed page", "[ " + matching + " ]\n{}", ""},
+		{"invalid JSON", `[`, ""},
+		{"CLI fails after valid page", `[` + matching + `]`, "release-list"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GH_RELEASES", tc.response)
+			t.Setenv("GH_FAIL", tc.failure)
+			for _, caller := range callers {
+				t.Run(caller.name, func(t *testing.T) {
+					output := filepath.Join(t.TempDir(), "output")
+					writeFile(t, output, "")
+					t.Setenv("GITHUB_OUTPUT", output)
+					writeFile(t, trace, "")
+					out, err := exec.CommandContext(t.Context(), "bash", "-eo", "pipefail", "-c", caller.script).CombinedOutput()
+					if err == nil {
+						t.Errorf("malformed response was accepted: %s", out)
+					}
+					calls := readText(t, trace)
+					if !strings.HasPrefix(calls, "api --paginate ") || strings.Count(calls, "\n") != 1 || readText(t, output) != "" {
+						t.Errorf("malformed response allowed another call or output:\n%s", calls)
 					}
 				})
 			}
