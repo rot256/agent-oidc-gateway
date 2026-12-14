@@ -97,6 +97,10 @@ func (gh *workflowGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"base":     map[string]any{"ref": in.Base, "repo": repo}}
 		gh.pulls = append(gh.pulls, pr)
 		reply(http.StatusCreated, pr)
+	case r.Method == http.MethodGet && r.URL.Path == "/rate_limit":
+		// The gateway's token scope check at startup and reload; a
+		// fine-grained token gets no X-OAuth-Scopes header.
+		reply(http.StatusOK, map[string]any{"resources": map[string]any{}})
 	default:
 		gh.t.Errorf("unexpected GitHub call: %s %s", r.Method, r.URL.Path)
 		reply(http.StatusNotFound, map[string]any{"message": "Not Found"})

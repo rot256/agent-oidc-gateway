@@ -55,8 +55,26 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 	recipient := identity.Recipient().String()
 	cfgPath := filepath.Join(root, "gateway.yaml")
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
-	startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
+	proc := startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
 	f.wait(t)
+
+	// At startup the gateway reads its GitHub token's scopes and warns
+	// about the documented ones it lacks, naming what degrades.
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(proc.logs.String(), `"msg":"github_token_scopes"`); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("gateway logged no token scope check:\n%s", proc.logs.String())
+		}
+	}
+	scopeLog := proc.logs.String()
+	for _, want := range []string{
+		`"level":"WARN","msg":"github_token_scope_missing","scope":"read:org","effect":"gw gh pr view and pr view --json reviewRequests fail: GitHub refuses the team reviewers of review requests"`,
+		`"msg":"github_token_scope_missing","scope":"read:project","optional":true`,
+		`"msg":"github_token_scopes","classic":true,"scopes":"repo,workflow"`,
+	} {
+		if !strings.Contains(scopeLog, want) {
+			t.Fatalf("gateway log lacks %s:\n%s", want, scopeLog)
+		}
+	}
 
 	stubDir := filepath.Join(root, "native-stub")
 	writeNativeGHStub(t, stubDir)

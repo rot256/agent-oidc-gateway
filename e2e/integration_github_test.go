@@ -105,6 +105,16 @@ func startTypedGitHub(t *testing.T, pki *e2ePKI) (*integrationGitHub, string) {
 }
 
 func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path == "/rate_limit" && r.Header.Get("Authorization") == "Bearer "+githubToken {
+		// The gateway's token scope check at startup, unlock and reload
+		// runs in the background and is not an agent operation's call:
+		// report a classic token with scopes repo and workflow, as GitHub
+		// sends X-OAuth-Scopes on every response to a classic token.
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-OAuth-Scopes", strings.Join(githubscopes.RepoWorkflow, ", "))
+		_, _ = io.WriteString(w, `{"resources":{}}`)
+		return
+	}
 	gh.calls.Add(1)
 	if r.URL.Path == "/archive.zip" {
 		if r.Header.Get("Authorization") != "" {

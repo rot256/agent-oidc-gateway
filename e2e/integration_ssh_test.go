@@ -287,6 +287,10 @@ func startFakeGitHubAPI(t *testing.T, pki *e2ePKI, token, owner, repo string, re
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/rate_limit" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"resources": map[string]any{}})
+			return
+		}
 		if r.Method == http.MethodGet && strings.EqualFold(r.URL.Path, "/repos/"+owner+"/"+repo) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":             repoID,
