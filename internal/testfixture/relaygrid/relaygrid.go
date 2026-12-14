@@ -40,6 +40,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -77,6 +78,9 @@ const (
 	QueuedSignalBeforeReply End = "queued-signal-before-reply"
 	NoReply                 End = "no-reply"
 	StallKeepalive          End = "stall-keepalive"
+	CloseWriteFail          End = "close-write-fail"
+	CloseWriteStall         End = "close-write-stall"
+	EarlyWriteFail          End = "early-write-fail"
 	// FIN: the server closes the TCP connection at once.
 	FIN End = "fin"
 	// Reset: the server resets the connection at once.
@@ -127,12 +131,15 @@ type Case struct {
 	// Prefix is stdout the upstream sends before the events: a push's
 	// advertisement flush, so the relay takes its push paths.
 	Prefix []byte
+	// StderrPrefix is sent before the script waits for stdin.
+	StderrPrefix []byte
 	// Input, when non-nil, is the exact stdin the server must receive
 	// before sending the rest of its output.
 	Input []byte
 	// FirstChunk optionally replaces the first stdout chunk.
-	FirstChunk []byte
-	ExitStatus uint32
+	FirstChunk    []byte
+	ExitStatus    uint32
+	ForwardSignal bool
 }
 
 // Name names the case for t.Run.
@@ -148,11 +155,15 @@ func (c Case) Name() string {
 // Expectation is the oracle's verdict on a case.
 type Expectation struct {
 	Status uint32
+	// Failed is a gateway-generated failure, distinct from a confirmed 255.
+	Failed bool
+	// Reason is the expected failure code when the script fixes its cause.
+	Reason string
 	// Stdout and Stderr are everything the upstream sent before the
 	// transport ended, which the agent must receive in full unless its
 	// sink fails (then a prefix), whatever the status.
 	Stdout, Stderr []byte
-	// Prefix: the sink fails, so the agent receives a prefix of each.
+	// Prefix: a fault interrupts delivery, so the agent receives a prefix of each.
 	Prefix bool
 	// Keepalive: the script permits the relay to attempt confirmation and
 	// the peer can observe it, even when it withholds the reply.
@@ -185,7 +196,7 @@ var StderrLine = []byte("remote: progress\n")
 // upstream sent before the transport ended.
 func (c Case) Oracle() Expectation {
 	stdout := append([]byte(nil), c.Prefix...)
-	var stderr []byte
+	stderr := append([]byte(nil), c.StderrPrefix...)
 	var exit, signal, ended, closed, lost bool
 	chunk := 0
 	for _, e := range c.Events {
@@ -210,18 +221,27 @@ func (c Case) Oracle() Expectation {
 			lost = true
 		}
 	}
-	want := Expectation{Status: 255, Stdout: stdout, Stderr: stderr, Prefix: c.Sink == Fail}
-	waits := c.End == Wait || c.End == SignalBeforeReply || c.End == QueuedSignalBeforeReply
+	want := Expectation{Status: 255, Failed: true, Stdout: stdout, Stderr: stderr, Prefix: c.Sink == Fail || c.End == EarlyWriteFail}
+	answers := c.End == Wait || c.End == CloseWriteFail || c.End == CloseWriteStall
+	lateSignal := c.End == SignalBeforeReply || c.End == QueuedSignalBeforeReply
+	waits := answers || lateSignal
+	valid := exit && !signal || c.ForwardSignal && signal && !exit
 	switch {
 	case c.Sink == Fail:
-	case !ended && !lost && (waits || c.End == WriteFail):
-		want.Status = Hung
-	case exit && !signal && ended && !lost && (c.End == Wait || (c.End == SignalBeforeReply || c.End == QueuedSignalBeforeReply) && closed):
-		// A server that already closed the channel cannot send the late
-		// signal.
-		want.Status = c.ExitStatus
+		want.Reason = "output_incomplete"
+	case !ended && !lost && waits:
+		want.Status, want.Failed = Hung, false
+	case valid && ended && !lost && (answers || lateSignal && closed):
+		want.Status, want.Failed = c.ExitStatus, false
+		if signal {
+			want.Status = SignalOutcome
+		}
+	case !valid || lateSignal && !closed && ended && !lost:
+		want.Reason = "no_exit_status"
+	case c.End != WriteFail:
+		want.Reason = "upstream_unconfirmed"
 	}
-	want.Keepalive = c.Sink != Fail && exit && !signal && ended && !lost && (waits || c.End == NoReply)
+	want.Keepalive = c.Sink != Fail && valid && ended && !lost && (waits || c.End == NoReply)
 	return want
 }
 
@@ -246,6 +266,12 @@ func Cases() []Case {
 	var cases []Case
 	for _, o := range orders {
 		for _, end := range []End{Wait, SignalBeforeReply, FIN, Reset, Corrupt, WriteFail} {
+			// A running command with every window adjustment already sent
+			// might never write again. The early-write-fail case tests a
+			// blocked window explicitly.
+			if end == WriteFail && !slices.Contains(o, EOF) && !slices.Contains(o, Close) {
+				continue
+			}
 			for _, sink := range []Sink{Fast, Slow, Fail} {
 				cases = append(cases, Case{Events: o, End: end, Sink: sink, ExitStatus: Status})
 			}
@@ -358,7 +384,13 @@ func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig, obs *Observed) {
 				continue
 			}
 			switch c.End {
-			case Wait:
+			case Wait, CloseWriteFail, CloseWriteStall:
+				switch c.End {
+				case CloseWriteFail:
+					srv.FailPeerWrites()
+				case CloseWriteStall:
+					srv.StallPeerWrites()
+				}
 				_ = r.Reply(false, nil)
 			case SignalBeforeReply, QueuedSignalBeforeReply:
 				if ch != nil {
@@ -397,6 +429,9 @@ func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig, obs *Observed) {
 	if len(c.Prefix) > 0 {
 		_, _ = ch.Write(c.Prefix)
 	}
+	if len(c.StderrPrefix) > 0 {
+		_, _ = ch.Stderr().Write(c.StderrPrefix)
+	}
 	if c.Input != nil {
 		stdin, err := io.ReadAll(ch)
 		if err != nil || !bytes.Equal(stdin, c.Input) {
@@ -419,6 +454,9 @@ func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig, obs *Observed) {
 	for _, e := range c.Events {
 		switch e {
 		case Stdout:
+			if c.End == EarlyWriteFail && chunk == 0 {
+				srv.FailPeerWrites()
+			}
 			_, _ = ch.Write(c.chunkBytes(chunk))
 			chunk++
 		case Stderr:
@@ -427,11 +465,14 @@ func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig, obs *Observed) {
 			var p [4]byte
 			binary.BigEndian.PutUint32(p[:], c.ExitStatus)
 			mu.Lock()
-			_, _ = ch.SendRequest("exit-status", false, p[:])
+			_, _ = ch.SendRequest("exit-status", c.End == EarlyWriteFail, p[:])
 			exited = true
 			mu.Unlock()
 		case Signal:
 			_, _ = ch.SendRequest("exit-signal", c.End == Wait, signalPayload())
+			mu.Lock()
+			exited = true
+			mu.Unlock()
 		case EOF:
 			armWriteFailure()
 			if c.End == StallKeepalive {
@@ -453,7 +494,7 @@ func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig, obs *Observed) {
 	}
 	armWriteFailure()
 	switch c.End {
-	case Wait, SignalBeforeReply, QueuedSignalBeforeReply, WriteFail, NoReply, StallKeepalive:
+	case Wait, SignalBeforeReply, QueuedSignalBeforeReply, WriteFail, NoReply, StallKeepalive, CloseWriteFail, CloseWriteStall, EarlyWriteFail:
 		_ = sc.Wait()
 	case FIN:
 	case Reset:

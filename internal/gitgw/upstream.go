@@ -210,15 +210,17 @@ func (h *Handler) openUpstreamExec(ctx context.Context, cmd, gitProtocol string)
 		return fail(sshgw.NewUpstreamConnectError(sshgw.ConnectStageExecRejected, errors.New("upstream ssh server rejected exec request")))
 	}
 
-	return &upstreamSession{
+	s := &upstreamSession{
 		client:     client,
 		conn:       conn,
 		ch:         ch,
-		out:        sshgw.UpstreamOutput(ch),
-		errOut:     sshgw.UpstreamOutput(ch.Stderr()),
 		stopCancel: stopCancel,
 		exit:       sshgw.NewExitRequests(upReqs),
-	}, nil
+	}
+	abort := sync.OnceFunc(s.Abort)
+	s.out = sshgw.UpstreamOutput(ch, abort)
+	s.errOut = sshgw.UpstreamOutput(ch.Stderr(), abort)
+	return s, nil
 }
 
 type relayResult struct {

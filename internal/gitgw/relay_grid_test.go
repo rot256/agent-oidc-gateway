@@ -83,6 +83,7 @@ type gridFault struct {
 	delivery      bool // fail one post-advertisement write after the upstream audit
 	timeout       bool
 	cancel        string
+	refusal       string
 }
 
 func TestPushAdvertisementEndsWithoutFlush(t *testing.T) {
@@ -108,6 +109,29 @@ func TestPushAdvertisementWriteFailure(t *testing.T) {
 	relaygrid.Judge(t, c, got)
 	if len(got.Stdout) != 0 {
 		t.Fatalf("delivered %q after first write failed", got.Stdout)
+	}
+}
+
+func TestPushRefusalDelivery(t *testing.T) {
+	for _, fault := range []string{"healthy", "unpack", "ng", "sideband", "short", "upstream-stderr", "fallback-stderr"} {
+		t.Run(fault, func(t *testing.T) {
+			c := relaygrid.Case{End: relaygrid.Wait, Sink: relaygrid.Fast, Prefix: []byte("0000"), Input: []byte("0000")}
+			if fault == "upstream-stderr" {
+				c.StderrPrefix = []byte("remote: receive-pack banner\n")
+			}
+			got := runGitGridCase(t, gridPush, c, gridFault{refusal: fault})
+			if len(got.Problems) > 0 {
+				t.Fatal(strings.Join(got.Problems, "; "))
+			}
+			if fault == "healthy" {
+				if got.Status != 0 || !bytes.Contains(got.Stdout, []byte("ng refs/heads/main ")) ||
+					!bytes.HasSuffix(got.Stdout, []byte("0000")) || len(got.Stderr) > 0 {
+					t.Fatalf("healthy refusal: status %d, stdout %q, stderr %q", got.Status, got.Stdout, got.Stderr)
+				}
+			} else if got.Status != 255 {
+				t.Fatalf("incomplete refusal sent exit %d, want 255", got.Status)
+			}
+		})
 	}
 }
 
@@ -166,6 +190,42 @@ func TestGitRelayKeepaliveStopsOnTimeoutOrCancellation(t *testing.T) {
 	}
 }
 
+func TestGitRelayFailedWindowAdjustment(t *testing.T) {
+	for _, mode := range []gridMode{gridFetch, gridEmptyPush, gridPush} {
+		for _, end := range []relaygrid.End{relaygrid.Wait, relaygrid.EarlyWriteFail} {
+			t.Run(string(mode)+"/"+string(end), func(t *testing.T) {
+				c := relaygrid.Case{End: end, Sink: relaygrid.Fast, Input: []byte{}, ExitStatus: 0,
+					Events:     []relaygrid.Event{relaygrid.Exit, relaygrid.Stderr, relaygrid.Stdout, relaygrid.EOF},
+					FirstChunk: bytes.Repeat([]byte("X"), 3<<20)}
+				if mode != gridFetch {
+					c.Prefix = []byte("0000")
+					c.Input = gridPushInput(t, mode, "")
+				}
+				got := runGitGridCase(t, mode, c, gridFault{})
+				relaygrid.Judge(t, c, got)
+				if len(got.Stdout) < 32<<10 || !bytes.Equal(got.Stderr, relaygrid.StderrLine) ||
+					end == relaygrid.EarlyWriteFail && len(got.Stdout) >= len(c.Prefix)+len(c.FirstChunk) {
+					t.Fatalf("received %d stdout bytes and stderr %q after the write fault", len(got.Stdout), got.Stderr)
+				}
+			})
+		}
+	}
+}
+
+func TestGitRelayConfirmed255(t *testing.T) {
+	for _, mode := range []gridMode{gridFetch, gridEmptyPush, gridPush} {
+		t.Run(string(mode), func(t *testing.T) {
+			c := relaygrid.Case{End: relaygrid.Wait, Sink: relaygrid.Fast, ExitStatus: 255,
+				Events: []relaygrid.Event{relaygrid.Exit, relaygrid.EOF}}
+			if mode != gridFetch {
+				c.Prefix = []byte("0000")
+				c.Input = gridPushInput(t, mode, "")
+			}
+			relaygrid.Judge(t, c, runGitGridCase(t, mode, c, gridFault{}))
+		})
+	}
+}
+
 func TestGitExitSignalBeforeKeepaliveReply(t *testing.T) {
 	for _, end := range []relaygrid.End{relaygrid.SignalBeforeReply, relaygrid.QueuedSignalBeforeReply} {
 		t.Run(string(end), func(t *testing.T) {
@@ -216,8 +276,35 @@ func runGitGridCase(t *testing.T, mode gridMode, c relaygrid.Case, fault gridFau
 				out = &failGridWrite{Writer: stdout, release: release}
 			}
 		}
+		agentInput := c.Input
+		var refusalWriter *failGridWrite
+		if fault.refusal != "" {
+			caps := "\x00report-status"
+			switch fault.refusal {
+			case "unpack", "sideband":
+				if fault.refusal == "sideband" {
+					caps += " side-band-64k"
+				}
+				refusalWriter = &failGridWrite{Writer: out, match: "unpack ok"}
+				out = refusalWriter
+			case "short":
+				refusalWriter = &failGridWrite{Writer: out, match: "unpack ok", partial: true, short: true}
+				out = refusalWriter
+			case "ng":
+				refusalWriter = &failGridWrite{Writer: out, match: "ng refs/heads/main ", partial: true}
+				out = refusalWriter
+			case "upstream-stderr":
+				refusalWriter = &failGridWrite{Writer: errOut, match: "receive-pack banner"}
+				errOut = refusalWriter
+			case "fallback-stderr":
+				caps = ""
+				refusalWriter = &failGridWrite{Writer: errOut, match: "gateway: "}
+				errOut = refusalWriter
+			}
+			agentInput = []byte(testPktLine(zeroOID+" "+strings.Repeat("a", 40)+" refs/heads/main"+caps+"\n") + "0000")
+		}
 		agent := &gitGridAgent{
-			Reader: bytes.NewReader(c.Input), stdout: out, stderr: errOut,
+			Reader: bytes.NewReader(agentInput), stdout: out, stderr: errOut,
 			advertisement: len(c.Prefix), failAdvertisement: fault.advertisement,
 			status: relaygrid.NoExit,
 		}
@@ -283,7 +370,17 @@ func runGitGridCase(t *testing.T, mode gridMode, c relaygrid.Case, fault gridFau
 		got.Status, got.Observed = agent.status, obs
 		got.Stdout = append(agent.prefix.Bytes(), stdout.Bytes()...)
 		got.Problems = append(got.Problems, agent.problems...)
-		got.Stderr, got.Problems = checkGitGridAudit(got, logBuf.String(), direction, stderr.Bytes(), fault)
+		want := c.Oracle()
+		if fault.refusal != "" {
+			want.Failed = fault.refusal != "healthy"
+			if want.Failed {
+				want.Reason = "output_incomplete"
+				if !refusalWriter.failed {
+					got.Problems = append(got.Problems, "the agent's write fault did not occur")
+				}
+			}
+		}
+		got.Stderr, got.Problems = checkGitGridAudit(got, want, logBuf.String(), direction, stderr.Bytes(), fault)
 	})
 	return got
 }
@@ -330,15 +427,27 @@ type failGridWrite struct {
 	io.Writer
 	release <-chan struct{}
 	failed  bool
+	match   string
+	partial bool
+	short   bool
 }
 
 func (w *failGridWrite) Write(p []byte) (int, error) {
-	if w.failed {
+	if w.failed || w.match != "" && !bytes.Contains(p, []byte(w.match)) {
 		return w.Writer.Write(p)
 	}
-	<-w.release
+	if w.release != nil {
+		<-w.release
+	}
 	w.failed = true
-	return 0, errors.New("agent write failed")
+	n := 0
+	if w.partial {
+		n, _ = w.Writer.Write(p[:len(p)/2])
+	}
+	if w.short {
+		return n, nil
+	}
+	return n, errors.New("agent write failed")
 }
 
 func gitGridAudit(logs, name string) []map[string]any {
@@ -352,11 +461,13 @@ func gitGridAudit(logs, name string) []map[string]any {
 	return entries
 }
 
-func checkGitGridAudit(got relaygrid.Outcome, logs, direction string, stderr []byte, fault gridFault) ([]byte, []string) {
+func checkGitGridAudit(got relaygrid.Outcome, want relaygrid.Expectation, logs, direction string, stderr []byte, fault gridFault) ([]byte, []string) {
 	problems := got.Problems
 	entries := gitGridAudit(logs, "git_op")
 	wantOpStatus := got.Status
-	if fault.delivery {
+	if fault.refusal == "fallback-stderr" {
+		wantOpStatus = 1
+	} else if fault.delivery || fault.refusal != "" {
 		wantOpStatus = 0
 	} else if fault.cancel != "" {
 		wantOpStatus = 255
@@ -365,8 +476,13 @@ func checkGitGridAudit(got relaygrid.Outcome, logs, direction string, stderr []b
 		problems = append(problems, fmt.Sprintf("git_op audit = %v, want one %s with exit status %d", entries, direction, wantOpStatus))
 	}
 
+	if fault.refusal != "" && len(entries) == 1 {
+		if entries[0]["result"] != "denied" || entries[0]["reason"] != "access_denied" || entries[0]["repo"] != nil {
+			problems = append(problems, fmt.Sprintf("policy audit for unverified repository = %v", entries))
+		}
+	}
 	failures := gitGridAudit(logs, "git_relay_failed")
-	if got.Status != 255 {
+	if !want.Failed || fault.cancel != "" {
 		if fault.cancel != "" && len(stderr) > 0 {
 			problems = append(problems, fmt.Sprintf("cancelled Git relay sent stderr %q", stderr))
 		}
@@ -379,21 +495,30 @@ func checkGitGridAudit(got relaygrid.Outcome, logs, direction string, stderr []b
 		return stderr, append(problems, fmt.Sprintf("git_relay_failed audit = %v, want one %s with status 255", failures, direction))
 	}
 	entry := failures[0]
+	if fault.refusal != "" && entry["repo"] != nil {
+		problems = append(problems, fmt.Sprintf("relay audit named an unverified repository: %v", entry))
+	}
 	reason, _ := entry["reason"].(string)
 	logID, _ := entry["log_id"].(string)
 	if logID == "" {
 		return stderr, append(problems, "no log_id in git_relay_failed")
 	}
+	if want.Reason != "" && reason != want.Reason {
+		problems = append(problems, fmt.Sprintf("relay failure reason %q, want %q", reason, want.Reason))
+	}
+	var phrase string
 	switch reason {
-	case relayOutputIncomplete, relayNoExitStatus, relayUnconfirmed:
+	case "output_incomplete":
+		phrase = "the Git response could not be relayed in full"
+	case "no_exit_status":
+		phrase = "GitHub did not report one exit status for the command"
+	case "upstream_unconfirmed":
+		phrase = "the gateway could not confirm the command's result with GitHub"
 	default:
-		problems = append(problems, fmt.Sprintf("unexpected Git relay failure reason %q", reason))
+		return stderr, append(problems, fmt.Sprintf("unexpected Git relay failure reason %q", reason))
 	}
-	if (fault.advertisement || fault.delivery) && reason != relayOutputIncomplete {
-		problems = append(problems, fmt.Sprintf("failed delivery logged as %q, want %q", reason, relayOutputIncomplete))
-	}
-	msg := []byte(gitRelayFailureMessage(reason, logID))
-	if !bytes.HasPrefix(msg, []byte("gateway: ")) || !bytes.Contains(msg, []byte(logID)) || !bytes.HasSuffix(stderr, msg) {
+	msg := []byte("gateway: " + phrase + " (log " + logID + ")\n")
+	if !bytes.HasSuffix(stderr, msg) {
 		return stderr, append(problems, fmt.Sprintf("stderr did not end with %q", msg))
 	}
 	return bytes.TrimSuffix(stderr, msg), problems
