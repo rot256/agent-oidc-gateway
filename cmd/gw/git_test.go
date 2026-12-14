@@ -1701,10 +1701,10 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 	clockMu.Lock()
 	now = now.Add(time.Second) // a new enrollment needs the gateway clock to advance
 	clockMu.Unlock()
-	code, _, errOut = runGitMirrorSubprocess(t, autoWS, tokenEnv, gwBin, "git", "ls-remote", "https://github.com/octo/widgets.git")
+	code, out, errOut := runGitMirrorSubprocess(t, autoWS, tokenEnv, gwBin, "git", "ls-remote", "https://github.com/octo/widgets.git")
 	autoName, ok := strings.CutPrefix(strings.SplitN(string(errOut), "\n", 2)[0], "gw: enrolled with the gateway as ")
-	if !ok || autoName == "" || autoName == agentName {
-		t.Fatalf("gw git in an unenrolled workspace did not enroll first: code=%d stderr=%q", code, errOut)
+	if code != 0 || !ok || autoName == "" || autoName == agentName || !strings.Contains(string(out), "refs/heads/main") {
+		t.Fatalf("gw git in an unenrolled workspace did not enroll and run: code=%d stdout=%q stderr=%q", code, out, errOut)
 	}
 	if strings.Count(string(errOut), "gw: enrolled") != 1 {
 		t.Fatalf("enrollment notice printed more than once: %q", errOut)
