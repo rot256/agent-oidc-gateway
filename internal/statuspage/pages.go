@@ -387,7 +387,7 @@ func repoPermissionBadge(permission, fallback string) rightBadge {
 
 var permissionActions = map[string]string{
 	githubpolicy.PermToken:      githubpolicy.TokenLabel,
-	"aws:assume":                "AWS Role",
+	"aws:assume":                "AWS:Assume",
 	"hcloud:read":               "Hetzner Cloud:Read",
 	"hcloud:write":              "Hetzner Cloud:Write",
 	"hcloud:dangerous":          "Hetzner Cloud:Dangerous",
@@ -395,10 +395,10 @@ var permissionActions = map[string]string{
 	"hetzner:storage:read":      "Hetzner Storage:Read",
 	"hetzner:storage:write":     "Hetzner Storage:Write",
 	"hetzner:storage:dangerous": "Hetzner Storage:Dangerous",
-	secretpolicy.PermTokenUse:   "API Secret",
-	secretpolicy.PermTokenRaw:   "Raw Secret",
-	"sign:commit":               "Sign Commits",
-	logpolicy.PermLogs:          "Read Gateway Logs",
+	secretpolicy.PermTokenUse:   "Secret:API",
+	secretpolicy.PermTokenRaw:   "Secret:Raw",
+	"sign:commit":               "Sign:Commit",
+	logpolicy.PermLogs:          "Gateway:Logs",
 }
 
 func permissionAction(permission string) string {
@@ -409,7 +409,7 @@ func permissionAction(permission string) string {
 		return action
 	}
 	if scope, ok := strings.CutPrefix(permission, cloudflare.PermissionPrefix); ok && scope != "" {
-		return "Cloudflare (" + scope + ")"
+		return "Cloudflare:" + scope
 	}
 	if strings.HasPrefix(permission, sshpolicy.PermissionPrefix) {
 		box, account, mode, err := sshpolicy.ParsePermission(permission, nil)

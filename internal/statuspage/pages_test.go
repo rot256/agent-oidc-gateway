@@ -302,10 +302,10 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 		identity.Name, identity.Fingerprint, identity.Client,
 		"<dt>Current Access Ends</dt><dd>2026-12-07 09:12 UTC</dd>",
 		"Soonest expiry 2026-12-06 11:12 UTC",
-		"Approved by <code><bdi>alice</bdi></code>", "Auto-Approved", "Last used 2026-12-06 10:12 UTC", "AWS Role",
+		"Approved by <code><bdi>alice</bdi></code>", "Auto-Approved", "Last used 2026-12-06 10:12 UTC", "AWS:Assume",
 		"Agent-reported IP <code>203.0.113.1</code> (unverified)", "Allowed IPs <code>192.0.2.0/24</code>",
 		"Configured IP Ceiling <code>203.0.113.0/24</code>", "Agent-reported IP <code>203.0.113.19</code> (unverified). Credentials are restricted to this address.",
-		`Revoke AWS Role deploy for ` + identity.Name,
+		`Revoke AWS:Assume deploy for ` + identity.Name,
 		`name="grant_id" value="manual"`, `name="grant_id" value="automatic"`,
 		"1h Idle", "Expires 2026-12-06 11:12 UTC",
 	}, []string{"short-hash", "<configuration error>", "Grant 1", "policy:none", "T09:12:", "Key Type", "Key type", identity.KeyType, `<details class="card agent" open`})
@@ -415,7 +415,7 @@ func TestReviewCommitErrorKeepsReviewVisible(t *testing.T) {
 	page := request(http.MethodGet, path, nil)
 	form := url.Values{"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {svc.view.Terms}, "request_nonce": {svc.view.RequestNonce}}
 	expectPage(t, request(http.MethodPost, path+"/continue", form), http.StatusServiceUnavailable,
-		[]string{"The gateway could not save your decision.", "Sign Commits", `type="submit">Approve</button>`}, []string{"internal diagnostic", "Approve 1 permission"})
+		[]string{"The gateway could not save your decision.", "Sign:Commit", `type="submit">Approve</button>`}, []string{"internal diagnostic", "Approve 1 permission"})
 }
 
 func TestReviewShowsOnlyTheFailedBinding(t *testing.T) {
@@ -1183,7 +1183,7 @@ func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
 		`<span class="right-badge right-read">Contents:Read</span>`, `<span class="right-badge right-pr">PR:Read</span>`,
 		`<h3 class="repo-sublist-heading">Write</h3>`,
 		`data-icon="sign"`,
-		`<strong>Sign Commits</strong>`,
+		`<strong>Sign:Commit</strong>`,
 		`<div class="shared-lifetime">`, `12h Idle`, `Extends on use.`,
 		`type="submit">Approve</button>`,
 	}
@@ -1203,7 +1203,7 @@ func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
 		t.Errorf("shared lifetime rendered %d times, want 1\n%s", n, body)
 	}
 	// GitHub repository groups appear before non-GitHub rows.
-	if strings.Index(body, "acme/gateway") > strings.Index(body, "Sign Commits") {
+	if strings.Index(body, "acme/gateway") > strings.Index(body, "Sign:Commit") {
 		t.Errorf("expected repository group before non-GitHub permissions\n%s", body)
 	}
 }
@@ -1450,8 +1450,8 @@ func TestPermissionGroupsRenderIcons(t *testing.T) {
 		`data-icon="ssh"`,
 	}
 	wantLabels := []string{
-		"GitHub", "AWS Role", "Hetzner Cloud:Write", "Hetzner Storage:Read",
-		"Cloudflare (dns)", "Raw Secret", "API Secret", "Sign Commits", "SSH:Shell as agent",
+		"GitHub", "AWS:Assume", "Hetzner Cloud:Write", "Hetzner Storage:Read",
+		"Cloudflare:dns", "Secret:Raw", "Secret:API", "Sign:Commit", "SSH:Shell as agent",
 	}
 	expectPage(t, page, http.StatusOK, append(wantIcons, wantLabels...), nil)
 	if got := strings.Count(body, `class="group-icon"`); got != len(pairs) {
@@ -1591,7 +1591,7 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 		`class="badge-revoke"`,
 		`class="revoke-x"`,
 		`title="Revoke Contents:Read acme/gateway for worker-01"`,
-		`title="Revoke Sign Commits for worker-01"`,
+		`title="Revoke Sign:Commit for worker-01"`,
 		`<h3 class="repo-sublist-heading">Write</h3>`,
 		// Safety signals
 		`<span class="pill danger">Dangerous: Default Branch</span>`,
