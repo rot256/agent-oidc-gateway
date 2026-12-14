@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -532,7 +533,9 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 				input.Variables.Limit != 1 {
 				gh.t.Errorf("unexpected PR search request: %+v, %s", input.Variables, input.Query)
 			}
-			return map[string]any{"data": map[string]any{"repository": repo, "search": page(1, "", item)}}
+			out := map[string]any{"data": map[string]any{"repository": repo, "search": page(1, "", item)}}
+			gh.applyNoChecksRead(out, item, input.Query, "search", "nodes", 0)
+			return out
 		}
 
 		total, cursor := 2, ""
@@ -547,7 +550,9 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 			gh.t.Errorf("unexpected list cursor %q", input.Variables.Cursor)
 		}
 		repo["list"] = page(total, cursor, item)
-		return map[string]any{"data": map[string]any{"repository": repo}}
+		out := map[string]any{"data": map[string]any{"repository": repo}}
+		gh.applyNoChecksRead(out, item, input.Query, "repository", "list", "nodes", 0)
+		return out
 	}
 	if strings.Contains(input.Query, "filesPage:") {
 		item["changedFiles"] = 1
@@ -567,30 +572,37 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 	item["repository"] = map[string]any{"databaseId": 123, "nameWithOwner": githubRepo}
 	repo["item"] = item
 	out := map[string]any{"data": map[string]any{"repository": repo}}
-	if gh.noChecksRead.Load() && strings.Contains(input.Query, "GatewayView") {
-		var errs []any
-		if strings.Contains(input.Query, "projectItems") {
-			item["projectPage"] = page(1, "", nil)
-			errs = append(errs, map[string]any{
-				"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
-				"path": []any{"repository", "item", "projectPage", "nodes", 0},
-			})
-		}
-		if strings.Contains(input.Query, "statusCheckRollup") {
-			item["checks"] = map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{
-				"oid":               githubSHA,
-				"statusCheckRollup": nil,
-			}}}}
-			errs = append(errs, map[string]any{
-				"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
-				"path": []any{"repository", "item", "checks", "nodes", 0, "commit", "statusCheckRollup"},
-			})
-		}
-		if len(errs) > 0 {
-			out["errors"] = errs
-		}
+	if strings.Contains(input.Query, "GatewayView") {
+		gh.applyNoChecksRead(out, item, input.Query, "repository", "item")
 	}
 	return out
+}
+
+func (gh *integrationGitHub) applyNoChecksRead(out, item map[string]any, query string, prefix ...any) {
+	if !gh.noChecksRead.Load() {
+		return
+	}
+	var errs []any
+	if strings.Contains(query, "projectItems") {
+		item["projectPage"] = map[string]any{"totalCount": 1, "nodes": []any{nil}, "pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}}
+		errs = append(errs, map[string]any{
+			"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+			"path": append(slices.Clone(prefix), "projectPage", "nodes", 0),
+		})
+	}
+	if strings.Contains(query, "statusCheckRollup") {
+		item["checks"] = map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{
+			"oid":               githubSHA,
+			"statusCheckRollup": nil,
+		}}}}
+		errs = append(errs, map[string]any{
+			"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+			"path": append(slices.Clone(prefix), "checks", "nodes", 0, "commit", "statusCheckRollup"),
+		})
+	}
+	if len(errs) > 0 {
+		out["errors"] = errs
+	}
 }
 
 func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) {

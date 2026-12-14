@@ -1961,8 +1961,8 @@ func TestRealGitHubE2E(t *testing.T) {
 			{"gh", "pr", "view", prNum, "-R", repoSlug, "-c"},
 		} {
 			res := runGW(t, wsDir, nil, args...)
-			if res.code != 1 || res.out != "" || !strings.Contains(res.err, "(502 checks_forbidden)") {
-				t.Fatalf("step pr-view: gw %v with a token that cannot read checks: exit %d, want 1 and checks_forbidden\nstdout:\n%s\nstderr:\n%s", args, res.code, res.out, res.err)
+			if res.code != 1 || res.out != "" || res.err != ghChecksRefusal {
+				t.Fatalf("step pr-view: gw %v with a token that cannot read checks: exit %d, want 1 and %q\nstdout:\n%s\nstderr:\n%s", args, res.code, ghChecksRefusal, res.out, res.err)
 			}
 		}
 	}
@@ -2105,8 +2105,8 @@ func TestRealGitHubE2E(t *testing.T) {
 			{"gh", "pr", "view", prNum, "-R", repoSlug, "--json", "statusCheckRollup"},
 		} {
 			res := runGW(t, wsDir, nil, args...)
-			if res.code != 1 || res.out != "" || !strings.Contains(res.err, "(502 checks_forbidden)") {
-				t.Fatalf("step pr-checks: gw %v with a token that cannot read checks: exit %d, want 1 and checks_forbidden\nstdout:\n%s\nstderr:\n%s", args, res.code, res.out, res.err)
+			if res.code != 1 || res.out != "" || res.err != ghChecksRefusal {
+				t.Fatalf("step pr-checks: gw %v with a token that cannot read checks: exit %d, want 1 and %q\nstdout:\n%s\nstderr:\n%s", args, res.code, ghChecksRefusal, res.out, res.err)
 			}
 		}
 	})
