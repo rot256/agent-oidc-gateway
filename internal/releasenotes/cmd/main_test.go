@@ -154,3 +154,52 @@ func TestCheckPullRequestValidatesTagAndAssetName(t *testing.T) {
 		})
 	}
 }
+
+func TestPendingReleaseNotesCannotBeRemoved(t *testing.T) {
+	const pending = "release-notes/v0.5.0.md"
+	for _, tc := range []struct {
+		name, replacement string
+		tagged            bool
+	}{
+		{"delete pending", "", false},
+		{"rename pending version", "release-notes/v0.4.0.md", false},
+		{"move pending notes out", "old-notes.md", false},
+		{"delete tagged", "", true},
+		{"move tagged notes out", "old-notes.md", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			git := gitRepo(t)
+			before := git("rev-parse", "HEAD")
+			writeFile(t, pending, "original notes\n")
+			git("add", pending)
+			git("commit", "-qm", "add release notes")
+			release := git("rev-parse", "HEAD")
+			if tc.tagged {
+				git("tag", "v0.5.0")
+			}
+			if tc.replacement == "" {
+				git("rm", pending)
+			} else {
+				git("mv", pending, tc.replacement)
+			}
+			git("commit", "-qm", "remove release notes")
+			for _, command := range []string{"check", "push"} {
+				code, out, errOut := runCmd(command, release)
+				if tc.tagged && (code != 0 || out != "") {
+					t.Errorf("%s of tagged removal: exit %d, stdout %q, stderr %q", command, code, out, errOut)
+				}
+				if !tc.tagged && (code != 1 || !strings.Contains(errOut, "pending release notes") ||
+					!strings.Contains(errOut, "v0.5.0") || !strings.Contains(errOut, "owner")) {
+					t.Errorf("%s of pending removal: exit %d, stdout %q, stderr %q", command, code, out, errOut)
+				}
+			}
+
+			// A later tag must not change the original push's version floor.
+			git("tag", "v0.6.0")
+			git("checkout", "-q", "--detach", release)
+			if code, out, errOut := runCmd("push", before); code != 0 || out != "v0.5.0\n" {
+				t.Errorf("retry of original push: exit %d, stdout %q, stderr %q", code, out, errOut)
+			}
+		})
+	}
+}
