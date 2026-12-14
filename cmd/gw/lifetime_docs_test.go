@@ -72,7 +72,7 @@ func TestLifetimeDocsDescribeRuleLifetimes(t *testing.T) {
 			text: file("../../examples/gateway.yaml"),
 			want: []string{
 				"Agents may ask for a lifetime longer than idle (gw add --lifetime) as long as it is within max.",
-				"gw caps lists the lifetimes of every rule that sets its own, approval-gated or not.",
+				"gw caps --full lists the lifetimes of every rule that sets its own, approval-gated or not.",
 				"An idle at or above the max that applies makes grants fixed",
 				"gw add accepts a --lifetime longer than idle up to max",
 			},

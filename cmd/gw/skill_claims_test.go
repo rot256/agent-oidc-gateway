@@ -317,7 +317,7 @@ func (g *skillGateway) add(t *testing.T, cmd addCommand) skillOutcome {
 		if err := json.Unmarshal(res.Body.Bytes(), &caps); err != nil {
 			t.Fatalf("capabilities: %v", err)
 		}
-		for _, i := range awsAutoSourceIPIndices(in.Pairs, caps.AWSTemplates, caps.Capabilities) {
+		for _, i := range awsAutoSourceIPIndicesForAgent(in.Pairs, caps.AWSTemplates, caps.Capabilities, caps.Name) {
 			in.Pairs[i].SourceIP = skillAgentPublicIP
 		}
 	}

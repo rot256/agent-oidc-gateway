@@ -282,7 +282,7 @@ access:
   # group's rules cover. With only max, the gateway-wide idle still applies
   # if it is shorter; otherwise grants are fixed and end at max. Agents may
   # ask for a lifetime longer than idle (gw add --lifetime) as long as it is
-  # within max. gw caps lists the lifetimes of every rule that sets its own,
+  # within max. gw caps --full lists the lifetimes of every rule that sets its own,
   # approval-gated or not.
   hcloud-prod:
     approvers: ["user:alice", "idp:gateway-ops"]

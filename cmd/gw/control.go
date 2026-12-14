@@ -267,6 +267,10 @@ func mayNeedAWSAutoIP(pairs []gwclient.PairInput) bool {
 }
 
 func awsAutoSourceIPIndices(pairs []gwclient.PairInput, templates []gwclient.AWSTemplateCapability, capabilities []gwclient.CapabilityDescription) []int {
+	return awsAutoSourceIPIndicesForAgent(pairs, templates, capabilities, "")
+}
+
+func awsAutoSourceIPIndicesForAgent(pairs []gwclient.PairInput, templates []gwclient.AWSTemplateCapability, capabilities []gwclient.CapabilityDescription, agentName string) []int {
 	requiresSourceIP := make(map[string]bool, len(templates))
 	for _, tmpl := range templates {
 		requiresSourceIP[tmpl.Name] = tmpl.SourceIPFromAgent
@@ -294,6 +298,9 @@ func awsAutoSourceIPIndices(pairs []gwclient.PairInput, templates []gwclient.AWS
 		if capDesc, ok := capByName[p.Permission]; ok {
 			for _, raw := range capDesc.Pairs {
 				perm, targetStr, _ := strings.Cut(raw, "=")
+				if agentName != "" {
+					targetStr = strings.ReplaceAll(targetStr, "{agent}", agentName)
+				}
 				if needsIPForPair(perm, targetStr) {
 					indices = append(indices, i)
 					break
@@ -474,7 +481,7 @@ func runAdd(ctx context.Context, args []string, opts cliOptions) int {
 				printControlAPIError(opts.stderr, "gw add", capErr, false)
 				return exitError
 			}
-			autoIPIndices = awsAutoSourceIPIndices(subInput.Pairs, caps.AWSTemplates, caps.Capabilities)
+			autoIPIndices = awsAutoSourceIPIndicesForAgent(subInput.Pairs, caps.AWSTemplates, caps.Capabilities, caps.Name)
 		}
 		if len(autoIPIndices) > 0 {
 			ip, ipErr := resolveAutoSourceIP(ctx, opts)

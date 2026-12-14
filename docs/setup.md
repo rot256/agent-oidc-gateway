@@ -16,7 +16,7 @@ From the gateway operator:
 | Agent HTTPS origin | `GW_ORIGIN` | `https://host[:port]` of the agent listener (example port `8443`), not the owner UI. |
 | Pinned server leaf certificate (PEM) | `GW_SERVER_CERT` | `gw` pins this certificate's public key; it does not use the system trust store for the gateway. |
 | Bootstrap token | `GW_CLIENT_TOKEN_FILE` or `GW_CLIENT_TOKEN` | 47 characters, `gwc_` prefix. One per client; used only by `gw init`. See [deploy.md §2](deploy.md#2-generate-keys-and-client-tokens). |
-| Gateway SSH host-key pin (`known_hosts`) | `GW_KNOWN_HOSTS_FILE` or gateway-advertised path | OpenSSH `known_hosts` file pinning the gateway SSH host key directly (no `@cert-authority`). Required on the agent host for gateway SSH connections: `gw git` to GitHub remotes through the gateway, gateway commit signing, and `gw ssh` to configured boxes (not needed for foreign Git remotes, local/file remotes, or native `ssh`). `gw` reads `GW_KNOWN_HOSTS_FILE`, falling back to `known_hosts_path` advertised in `gw caps`. Without a readable file matching the gateway host and port, those gateway SSH operations fail before connecting. |
+| Gateway SSH host-key pin (`known_hosts`) | `GW_KNOWN_HOSTS_FILE` or gateway-advertised path | OpenSSH `known_hosts` file pinning the gateway SSH host key directly (no `@cert-authority`). Required on the agent host for gateway SSH connections: `gw git` to GitHub remotes through the gateway, gateway commit signing, and `gw ssh` to configured boxes (not needed for foreign Git remotes, local/file remotes, or native `ssh`). `gw` reads `GW_KNOWN_HOSTS_FILE`, falling back to `known_hosts_path` advertised in `gw caps --full`. Without a readable file matching the gateway host and port, those gateway SSH operations fail before connecting. |
 | Gateway service CA (optional) | `GW_CA_FILE` | Only for bearer tools (`gw hcloud`, bearers in `gw run`). |
 
 And the `gw` binary with its agent skill. `gw` builds and runs on Linux only
@@ -132,7 +132,7 @@ link comes first in `PATH`, so it would hide Cloud Foundry's `cf`.
 
 ```sh
 GW_CLIENT_TOKEN_FILE=/run/secrets/gw_token gw init --name my-app
-gw caps     # identity, permission catalog, live grants
+gw caps     # capabilities, live grants and standing access (use --full for full catalog)
 gw status   # grants and requests
 ```
 
@@ -145,7 +145,7 @@ gw status   # grants and requests
 - `gw init` generates an ML-DSA-65 key locally, enrolls, and stores the key,
   recorded origin, and a short-lived client certificate in the state directory.
   Later commands use mutual TLS and renew the certificate on demand until
-  `enrollment_expires_at` (shown by `gw caps` and `gw status`). Renewal only
+  `enrollment_expires_at` (shown by `gw caps --full` and `gw status`). Renewal only
   runs when `gw` contacts the gateway, so an idle workspace whose certificate
   passes `not_after` without being renewed cannot authenticate and must re-run
   `gw init` even before `enrollment_expires_at`.
@@ -167,13 +167,13 @@ gw status   # grants and requests
 
 **Gateway signing and commit identity (opt-in, once).** To sign commits or
 annotated tags with the gateway key, configure SSH signing and set `user.name`
-and `user.email` to match the `commit_identity` printed by `gw caps`:
+and `user.email` to match the `commit_identity` printed by `gw caps --full`:
 
 ```sh
 git config --global gpg.format ssh
 git config --global user.signingKey gw:gateway
-git config --global user.name "Gateway Bot"      # match commit_identity in gw caps
-git config --global user.email "bot@example.com" # match commit_identity in gw caps
+git config --global user.name "Gateway Bot"      # match commit_identity in gw caps --full
+git config --global user.email "bot@example.com" # match commit_identity in gw caps --full
 git config --global commit.gpgSign true          # optional: sign every commit
 git config --global tag.gpgSign true             # optional: sign every annotated tag
 ```
@@ -185,11 +185,11 @@ host-key pin file (`known_hosts`). With `user.signingKey gw:gateway`, native
 Signed pushes are not supported.
 
 **Walkthrough.** Use `gw git` (or the `git` symlink) for GitHub remotes.
-Replace `OWNER/REPO` with your repository; `branch_prefix` from `gw caps`
+Replace `OWNER/REPO` with your repository; `branch_prefix` from `gw caps --full`
 already ends with `/`:
 
 ```sh
-PREFIX=$(gw caps | awk '/^branch_prefix: / { print $2; exit }')
+PREFIX=$(gw caps --full | awk '/^branch_prefix: / { print $2; exit }')
 gw add github:contents:read=OWNER/REPO "github:contents:write=OWNER/REPO@${PREFIX}*" sign:commit
 gw wait
 gw git clone https://github.com/OWNER/REPO.git
@@ -222,7 +222,7 @@ goes through `gw ssh`.
 `OWNER/REPO` covers every branch, and `@tag:PATTERN` covers tags. Deleting a
 ref needs the `delete` option and moving an existing tag needs `update`.
 
-**Registering the key on GitHub.** `gw caps` prints `signing_public_key` and a
+**Registering the key on GitHub.** `gw caps --full` prints `signing_public_key` and a
 ready-made `git_signing_config` line. Add `signing_public_key` to GitHub as an
 SSH *signing* key, or to `gpg.ssh.allowedSignersFile` as
 `<email> <signing_public_key>`.
@@ -237,11 +237,11 @@ Details: `gw docs git`, `gw docs ssh`.
 
 | Command | Purpose |
 | --- | --- |
-| `gw caps [--json]` | Permission catalog, `standing` and `instant` rules, live grants. |
+| `gw caps [--full] [--json]` | Capabilities, live grants and standing access (`--full` adds the permission catalog, `standing` and `instant` rules, and each pair of every capability and grant). |
 | `gw add <perm>[=<target>]...` | Add permissions. Pairs with standing access are reported as `standing` and need no grant; pairs matching an `instant` rule (or a standing pair given `--lifetime`/`--refresh`) are granted at once; others are added to the pending request (created if none is pending). Options: `--lifetime`, `--refresh`, `--source-ip`, `--max-redemptions`. |
 | `gw add --json <file\|->` | Submit a raw JSON request from a file or stdin. Separate form: rejects positional pairs and term flags (`--lifetime`, `--refresh`, `--source-ip`, `--max-redemptions`). |
 | `gw wait` | Wait for the most recent request to be decided. |
-| `gw status [<request_id>]` | List live grants and requests, or inspect one request. |
+| `gw status [--full] \| <request_id>` | List live grants and requests (`--full` expands capability groups into their pairs), or inspect one request. |
 | `gw clear` | Cancel the pending request without touching active grants. |
 | `gw rm <perm>[=<target>]... \| --grant <id> [--grant <id> ...] \| --all` | Release active grants (repeat `--grant` for each grant ID). |
 

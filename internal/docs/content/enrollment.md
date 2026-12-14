@@ -35,7 +35,7 @@ setups should set `GW_DIR` to a private directory outside the workspace.
 
 On subsequent commands, `gw` authenticates with mutual TLS and renews the leaf
 certificate automatically on demand up to `enrollment_expires_at` (shown by
-`gw caps` and `gw status`). Renewal keeps the same name, key, and active grants.
+`gw caps --full` and `gw status`). Renewal keeps the same name, key, and active grants.
 
 When an enrollment expires, is disabled, points to a rotated client CA, or
 was written by a `gw` version that this one cannot read, commands say so;
