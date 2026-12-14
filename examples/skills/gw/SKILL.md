@@ -33,14 +33,21 @@ gw gh pr create -R OWNER/REPO --title "fix: correct typo" --body "Fixes a typo."
 gw rm --all
 ```
 
-Add `sign:commit` only when the task or repository requires signed commits;
-then follow [Commit signing](references/signing.md) (`gpg.format ssh` and
-`user.signingKey gw:gateway`, either in git config or per command with
-`gw git -c ... commit -S`). Without that opt-in, commits are unsigned.
+Add `sign:commit` when the task or repository requires gateway-signed commits,
+or when your git config already opts in to `user.signingKey gw:gateway` with
+`commit.gpgSign true`; then follow [Commit signing](references/signing.md)
+(`gpg.format ssh`, `user.signingKey gw:gateway`, and matching `user.name`/
+`user.email`, either in git config or per command with `gw git -c ... commit -S`).
+Without the `gw:gateway` opt-in, `gw git` follows your local git signing
+settings unchanged without contacting the gateway.
 
 `<name>` is your agent name: `gw caps` prints it as `name:` and your own branch
 prefix as `branch_prefix:`. If `git`, `gh`, `ssh`, `aws`, `cf` or `hcloud` are
-links to `gw` earlier in `PATH`, the bare command is the same as the `gw` form.
+links to `gw` earlier in `PATH`, the bare command is the same as the `gw` form,
+except explicit `gw ssh` appends one hint line to stderr after OpenSSH's
+`Permission denied (publickey).` on a `<box>+<account>` refusal. Use
+`gw help ssh` for gateway-specific SSH usage (`--help` and `-h` on `gw ssh`
+pass through to native `ssh`).
 
 Each `gw add` in these pages ends with what the usual policy does with it:
 `# standing` (no `gw add` needed), `# no approval` (granted at once),
@@ -65,8 +72,9 @@ Rules of thumb:
   even while in use; `gw add` it again then.
 - Other pairs wait for a human when a config rule lets someone approve them,
   and are refused otherwise. The usual policy refuses, for example, branch
-  deletes, tags, raw secrets, Hetzner Storage Boxes and DNS, and `hcloud:write`
-  on `staging`.
+  deletes, tags, unconfigured raw secrets (secrets not marked `raw=true` and
+  covered by policy), Hetzner Storage Boxes and DNS, and `hcloud:write` on
+  `staging`.
 - One pending request per agent. Later `gw add` calls append to it and print
   the same link. Once it is decided, the next `gw add` starts a new request
   with a new link.

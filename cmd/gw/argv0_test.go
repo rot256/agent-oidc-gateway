@@ -57,19 +57,23 @@ func TestArgv0DispatchUnit(t *testing.T) {
 		t.Fatalf("gh symlink --help without PATH gh: code=%d out=%q err=%q", linkCode, linkOut.String(), linkErr.String())
 	}
 
-	// Explicit `gw ssh --help` / `-h` prints gw's SSH usage offline, whereas an
-	// `ssh` symlink passes `--help` through to native ssh in PATH.
-	for _, flag := range []string{"--help", "-h"} {
-		var sshOut, sshErr bytes.Buffer
-		sshCode := runMain(context.Background(), []string{"gw", "ssh", flag}, "", emptyEnv, &sshOut, &sshErr, time.Now)
-		if sshCode != exitOK || sshErr.Len() != 0 || !strings.HasPrefix(sshOut.String(), "Usage: gw ssh ") {
-			t.Fatalf("gw ssh %s: code=%d out=%q err=%q", flag, sshCode, sshOut.String(), sshErr.String())
-		}
+	// Gateway-specific SSH usage lives under `gw help ssh`, while both `gw ssh`
+	// and an `ssh` symlink delegate `--help` / `-h` to native ssh in PATH.
+	var helpSSHOut, helpSSHErr bytes.Buffer
+	helpSSHCode := runMain(context.Background(), []string{"gw", "help", "ssh"}, "", emptyEnv, &helpSSHOut, &helpSSHErr, time.Now)
+	if helpSSHCode != exitOK || helpSSHErr.Len() != 0 || !strings.HasPrefix(helpSSHOut.String(), "Usage: gw ssh ") {
+		t.Fatalf("gw help ssh: code=%d out=%q err=%q", helpSSHCode, helpSSHOut.String(), helpSSHErr.String())
 	}
-	var sshLinkOut, sshLinkErr bytes.Buffer
-	sshLinkCode := runMain(context.Background(), []string{"/usr/local/bin/ssh", "--help"}, "", emptyEnv, &sshLinkOut, &sshLinkErr, time.Now)
-	if sshLinkCode != 127 || sshLinkOut.Len() != 0 || !strings.Contains(sshLinkErr.String(), "ssh not found in PATH") {
-		t.Fatalf("ssh symlink --help without PATH ssh: code=%d out=%q err=%q", sshLinkCode, sshLinkOut.String(), sshLinkErr.String())
+	for _, argv := range [][]string{
+		{"gw", "ssh", "--help"},
+		{"gw", "ssh", "-h"},
+		{"/usr/local/bin/ssh", "--help"},
+	} {
+		var sshOut, sshErr bytes.Buffer
+		sshCode := runMain(context.Background(), argv, "", emptyEnv, &sshOut, &sshErr, time.Now)
+		if sshCode != 127 || sshOut.Len() != 0 || !strings.Contains(sshErr.String(), "ssh not found in PATH") {
+			t.Fatalf("%v without PATH ssh: code=%d out=%q err=%q", argv, sshCode, sshOut.String(), sshErr.String())
+		}
 	}
 }
 

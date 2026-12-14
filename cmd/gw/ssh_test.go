@@ -1111,14 +1111,15 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 		}
 
 		cases := []struct {
-			name          string
-			gwArgs        []string
-			oracleArgs    []string
-			extraEnv      []string
-			stdin         []byte
-			strictStderr  bool
-			wantNonEmptyE bool
-			checkRecorded bool
+			name           string
+			gwArgs         []string
+			oracleArgs     []string
+			extraEnv       []string
+			stdin          []byte
+			strictStderr   bool
+			gwStderrSuffix string
+			wantNonEmptyE  bool
+			checkRecorded  bool
 			// gwStdout, when set, is the whole output gw must deliver; the
 			// oracle's output need only be a prefix of it (OpenSSH drops
 			// output it received but had not yet written when it reads end
@@ -1281,10 +1282,11 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 				strictStderr: true,
 			},
 			{
-				name:         "user refused by the server",
-				gwArgs:       []string{"nobox+ops@127.0.0.1", "true"},
-				oracleArgs:   []string{"-p", portStr, "nobox+ops@127.0.0.1", "true"},
-				strictStderr: true,
+				name:           "user refused by the server",
+				gwArgs:         []string{"nobox+ops@127.0.0.1", "true"},
+				oracleArgs:     []string{"-p", portStr, "nobox+ops@127.0.0.1", "true"},
+				strictStderr:   true,
+				gwStderrSuffix: sshBoxPermissionDeniedHint,
 			},
 			{
 				name:          "refused exec",
@@ -1377,8 +1379,11 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 				} else if !bytes.Equal(gOut, oOut) {
 					t.Fatalf("stdout mismatch: len(gw)=%d len(oracle)=%d\n  gw:     %q\n  oracle: %q", len(gOut), len(oOut), gOut, oOut)
 				}
-				if tc.strictStderr && !bytes.Equal(gErr, oErr) {
-					t.Fatalf("stderr mismatch:\n  gw:     %q\n  oracle: %q", gErr, oErr)
+				if tc.strictStderr {
+					wantErr := append(slices.Clone(oErr), tc.gwStderrSuffix...)
+					if !bytes.Equal(gErr, wantErr) {
+						t.Fatalf("stderr mismatch:\n  gw:     %q\n  want:   %q\n  oracle: %q", gErr, wantErr, oErr)
+					}
 				}
 				if tc.wantNonEmptyE && (len(gErr) == 0 || len(oErr) == 0) {
 					t.Fatalf("expected non-empty stderr on both: gw=%q oracle=%q", gErr, oErr)
@@ -1748,11 +1753,11 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 			gwclient.EnvServerCert + "=" + lhMG.pinFile,
 			gwclient.EnvSSHHost + "=localhost",
 		}
-		for _, tc := range []struct{ name, dest, cmd string }{
-			{"connection closed", "box+ops@LOCALHOST", "drop-conn"},
-			{"exit-signal then connection closed", "box+ops@LocalHost", "signal-then-drop"},
-			{"user refused", "nobox+ops@LOCALHOST", "true"},
-			{"connection closed during authentication", "dropauth+ops@localhost", "true"},
+		for _, tc := range []struct{ name, dest, cmd, gwStderrSuffix string }{
+			{"connection closed", "box+ops@LOCALHOST", "drop-conn", ""},
+			{"exit-signal then connection closed", "box+ops@LocalHost", "signal-then-drop", ""},
+			{"user refused", "nobox+ops@LOCALHOST", "true", sshBoxPermissionDeniedHint},
+			{"connection closed during authentication", "dropauth+ops@localhost", "true", ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				oCode, oOut, oErr := runSubprocess(t, lhWork, lhEnv, nil, realSSH,
@@ -1760,8 +1765,9 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 					"-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile="+lhMG.khFile,
 					"-i", oracleKeyFile, "-T", "-4", "-p", portStr, tc.dest, tc.cmd)
 				gCode, gOut, gErr := runSubprocess(t, lhWork, lhEnv, nil, gwBin, "ssh", "-4", "-p", portStr, tc.dest, tc.cmd)
-				if gCode != oCode || !bytes.Equal(gOut, oOut) || !bytes.Equal(gErr, oErr) {
-					t.Fatalf("mismatch: gw=(%d,%q,%q) oracle=(%d,%q,%q)", gCode, gOut, gErr, oCode, oOut, oErr)
+				wantErr := append(slices.Clone(oErr), tc.gwStderrSuffix...)
+				if gCode != oCode || !bytes.Equal(gOut, oOut) || !bytes.Equal(gErr, wantErr) {
+					t.Fatalf("mismatch: gw=(%d,%q,%q) want=(%d,%q,%q) oracle=(%d,%q,%q)", gCode, gOut, gErr, oCode, oOut, wantErr, oCode, oOut, oErr)
 				}
 			})
 		}
@@ -2241,12 +2247,11 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 		t.Fatalf("with grant ssh:// URI: code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// Swapped or unknown box+account under explicit `gw ssh` prints the
-	// OpenSSH Permission denied line plus a format hint; an `ssh` symlink
+	// A refused box+account under explicit `gw ssh` prints the OpenSSH
+	// Permission denied line plus one neutral hint line; an `ssh` symlink
 	// keeps OpenSSH's exact stderr alone.
 	code, out, errOut = runSubprocess(t, workDir, runEnv, nil, gwBin, "ssh", "ops+box@127.0.0.1", "echo", "ok")
-	wantHint := "ops+box@127.0.0.1: Permission denied (publickey).\r\n" +
-		"gw ssh: unknown box or account (use <box>+<account>@<host>; run \"gw caps\" to list boxes)\n"
+	wantHint := "ops+box@127.0.0.1: Permission denied (publickey).\r\n" + sshBoxPermissionDeniedHint
 	if code != 255 || len(out) != 0 || string(errOut) != wantHint {
 		t.Fatalf("gw ssh unknown box: code=%d out=%q err=%q, want %q", code, out, errOut, wantHint)
 	}

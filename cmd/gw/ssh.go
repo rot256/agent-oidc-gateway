@@ -14,6 +14,8 @@ import (
 
 const exitSSHError = 255
 
+const sshBoxPermissionDeniedHint = "gw ssh: check the destination and account (<box>+<account>@<host>; run \"gw caps\" to list boxes)\n"
+
 func printSSHUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: gw ssh [-4 | -6] [-T] [-p <port>] <user>@<host> <command> [arg ...]")
 	fmt.Fprintln(w, "       gw ssh [-4 | -6] [-T] [-p <port>] -l <user> <host> <command> [arg ...]")
@@ -36,10 +38,6 @@ func printSSHUsage(w io.Writer) {
 }
 
 func runSSH(ctx context.Context, args []string, opts cliOptions) int {
-	if opts.invokedAs == "" && len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		printSSHUsage(opts.stdout)
-		return exitOK
-	}
 	inv := gwclient.ClassifySSHArgs(args, opts.getenv)
 	switch inv.Action {
 	case gwclient.SSHActionNative:
@@ -80,7 +78,7 @@ func runSSH(ctx context.Context, args []string, opts cliOptions) int {
 			if errors.As(err, &denied) {
 				fmt.Fprintf(opts.stderr, "%s@%s: %s.\r\n", inv.User, inv.DisplayHost, gwclient.SanitizeDisplayText(denied.Error()))
 				if opts.invokedAs == "" && strings.Contains(inv.User, "+") {
-					fmt.Fprintln(opts.stderr, "gw ssh: unknown box or account (use <box>+<account>@<host>; run \"gw caps\" to list boxes)")
+					fmt.Fprint(opts.stderr, sshBoxPermissionDeniedHint)
 				}
 				return exitSSHError
 			}
