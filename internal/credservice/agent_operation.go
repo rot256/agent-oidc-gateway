@@ -37,6 +37,11 @@ type AgentProblem struct {
 	Code    errcode.Code
 	Message string
 	Need    []GrantNeed
+	// ProjectTitle is the project title, as the agent supplied it, that
+	// matched no project (project_not_found); ItemURL is the issue or pull
+	// request being edited, when the refusal concerns one.
+	ProjectTitle string
+	ItemURL      string
 }
 
 // JSONAgentOperation binds a strict request type to a provider operation.
@@ -82,7 +87,8 @@ func JSONAgentOperation[I, O any](maxRequest, maxResult int64,
 			if p.Status == 0 {
 				return writeOperationError(w, err)
 			}
-			return writeControlProblem(w, p.Status, apiProblem{Code: p.Code, Message: p.Message, Need: p.Need})
+			return writeControlProblem(w, p.Status, apiProblem{Code: p.Code, Message: p.Message, Need: p.Need,
+				ProjectTitle: p.ProjectTitle, ItemURL: p.ItemURL})
 		}
 		out, err := run(ctx, identity, in)
 		if err != nil {

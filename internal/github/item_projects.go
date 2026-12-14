@@ -30,6 +30,8 @@ const maxItemProjectTitles = 100
 // owned by its organization has the title.
 type projectTitleNotFoundError struct {
 	Title string
+	// ItemURL is the issue or pull request being edited, if any.
+	ItemURL string
 }
 
 func (e *projectTitleNotFoundError) Error() string { return "github: project title not found" }
@@ -339,13 +341,20 @@ func (s *Service) IssueEdit(ctx context.Context, identity credservice.Identity, 
 	if issue.isPullRequest() {
 		return nil, pullRequestNotIssue(in.Number, owner, repo, "edit")
 	}
+	withURL := func(err error) error {
+		var nf *projectTitleNotFoundError
+		if errors.As(err, &nf) {
+			nf.ItemURL = issue.HTMLURL
+		}
+		return err
+	}
 	add, err := s.resolveItemProjects(ctx, identity, auth, tool, owner, repo, in.AddProjects)
 	if err != nil {
-		return nil, err
+		return nil, withURL(err)
 	}
 	remove, err := s.resolveItemProjects(ctx, identity, auth, tool, owner, repo, in.RemoveProjects)
 	if err != nil {
-		return nil, err
+		return nil, withURL(err)
 	}
 	if err := s.editItemProjects(ctx, auth, tool, owner, repo, "issue", in.Number, add, remove); err != nil {
 		return nil, err

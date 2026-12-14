@@ -279,7 +279,9 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 	case errors.As(err, new(*projectTitleNotFoundError)):
 		var nf *projectTitleNotFoundError
 		errors.As(err, &nf)
-		return problem(http.StatusBadRequest, errcode.ProjectNotFound, fmt.Sprintf("'%s' not found among the open projects linked to the repository or owned by its organization.", nf.Title))
+		p := problem(http.StatusBadRequest, errcode.ProjectNotFound, fmt.Sprintf("'%s' not found among the open projects linked to the repository or owned by its organization.", nf.Title))
+		p.ProjectTitle, p.ItemURL = nf.Title, nf.ItemURL
+		return p
 	case errors.As(err, new(*projectNumberNotFoundError)):
 		var nf *projectNumberNotFoundError
 		errors.As(err, &nf)

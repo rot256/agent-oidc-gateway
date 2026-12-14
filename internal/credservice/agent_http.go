@@ -43,6 +43,8 @@ type apiProblem struct {
 	Need              []GrantNeed           `json:"need,omitempty"`
 	Candidates        []awsCredentialsInput `json:"candidates,omitempty"`
 	OmittedCandidates int                   `json:"omitted_candidates,omitzero"`
+	ProjectTitle      string                `json:"project_title,omitzero"`
+	ItemURL           string                `json:"item_url,omitzero"`
 }
 
 type requestOptions struct {
