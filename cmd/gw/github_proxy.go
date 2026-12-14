@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 
+	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
 
@@ -23,7 +24,12 @@ func runGitHubNative(ctx context.Context, argv []string, opts cliOptions) int {
 	if err != nil {
 		return launchFailure(opts.stderr, "gw run", err)
 	}
-	defer proxy.Close()
+	defer func() {
+		_ = proxy.Close()
+		if proxy.TokenGrantMissing() {
+			fmt.Fprintln(opts.stderr, "gw run: "+wire.TokenGrantAdvice)
+		}
+	}()
 
 	env, err := gwclient.GitHubProxyEnvironment(proxy, argv[0], gwclient.StripBootstrapEnv(os.Environ()))
 	if err != nil {
@@ -42,11 +48,6 @@ func runGitHubNative(ctx context.Context, argv []string, opts cliOptions) int {
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			// gh displays the gateway's JSON advice. Git reports the HTTP
-			// status alone, so attach the advice to its native failure.
-			if argv[0] == "git" && proxy.GrantMissing() {
-				fmt.Fprintln(opts.stderr, "gw run: Missing GitHub token grant. Run gw add github:token.")
-			}
 			if exit.ExitCode() < 0 {
 				return exitError
 			}
