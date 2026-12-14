@@ -249,3 +249,87 @@ func TestCloudflareEnrollsWhenItNeedsTheGateway(t *testing.T) {
 		t.Fatalf("PrepareCloudflare over an expired identity = %v, notices %q", err, notices.String())
 	}
 }
+
+func TestInitBelowBareEmptyParentDotGWLeavesParentUntouched(t *testing.T) {
+	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+
+	// Bare empty 0700 parent/.gw (no format marker).
+	parent := t.TempDir()
+	parentGW := filepath.Join(parent, ".gw")
+	if err := os.Mkdir(parentGW, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(parent, "sub")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Init(t.Context(), InitOptions{Cwd: sub, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+	if err != nil {
+		t.Fatalf("Init below bare empty parent .gw: %v", err)
+	}
+	if res.Outcome != InitEnrolled || res.WorkspacePath != filepath.Join(sub, ".gw") {
+		t.Fatalf("Init result = %+v, want enrollment in %s", res, filepath.Join(sub, ".gw"))
+	}
+	entries, err := os.ReadDir(parentGW)
+	if err != nil {
+		t.Fatalf("ReadDir(%s): %v", parentGW, err)
+	}
+	if len(entries) != 0 {
+		names := make([]string, len(entries))
+		for i, e := range entries {
+			names[i] = e.Name()
+		}
+		t.Fatalf("Init modified bare empty parent .gw; entries = %v, want empty", names)
+	}
+
+	// Interrupted partial layout in parent/.gw (lock only, no format marker).
+	partialParent := t.TempDir()
+	partialGW := filepath.Join(partialParent, ".gw")
+	if err := os.Mkdir(partialGW, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(partialGW, lockFilename), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	partialSub := filepath.Join(partialParent, "sub")
+	if err := os.Mkdir(partialSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	gw.Advance(time.Second)
+	res, err = Init(t.Context(), InitOptions{Cwd: partialSub, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+	if err != nil {
+		t.Fatalf("Init below interrupted parent .gw: %v", err)
+	}
+	if res.Outcome != InitEnrolled || res.WorkspacePath != filepath.Join(partialSub, ".gw") {
+		t.Fatalf("Init result = %+v, want enrollment in %s", res, filepath.Join(partialSub, ".gw"))
+	}
+	entries, err = os.ReadDir(partialGW)
+	if err != nil {
+		t.Fatalf("ReadDir(%s): %v", partialGW, err)
+	}
+	if len(entries) != 1 || entries[0].Name() != lockFilename {
+		t.Fatalf("Init modified interrupted parent .gw; got %d entries, want only %q", len(entries), lockFilename)
+	}
+
+	// Unrecognized parent/.gw is refused untouched and creates nothing in sub.
+	unrecParent := t.TempDir()
+	unrecGW := filepath.Join(unrecParent, ".gw")
+	if err := os.Mkdir(unrecGW, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unrecGW, "keep.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unrecSub := filepath.Join(unrecParent, "sub")
+	if err := os.Mkdir(unrecSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Init(t.Context(), InitOptions{Cwd: unrecSub, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now}); !errors.Is(err, ErrPathRejected) {
+		t.Fatalf("Init below unrecognized parent .gw = %v, want ErrPathRejected", err)
+	}
+	if _, err := os.Lstat(filepath.Join(unrecSub, ".gw")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Init created sub/.gw after refusing parent .gw: %v", err)
+	}
+}
