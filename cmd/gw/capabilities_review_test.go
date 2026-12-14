@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
 
 func TestCapabilitiesReviewEmptyOutputAndStanding(t *testing.T) {
@@ -239,5 +240,30 @@ func TestCapabilitiesReviewDynamicAgentAWSIPAndInstant(t *testing.T) {
 	sum := summarizeCapabilities(c)
 	if len(sum.Capabilities) != 1 || sum.Capabilities[0].AvailabilityUnverified {
 		t.Fatalf("plain JSON summary must omit availability_unverified: %+v", sum.Capabilities)
+	}
+}
+
+func TestCapabilitiesReviewUnverifiedJSONEncoding(t *testing.T) {
+	var c gwclient.CapabilitiesResponse
+	if err := json.Unmarshal([]byte(`{"capabilities":[{"name":"work","availability_unverified":true},{"name":"home"}]}`), &c); err != nil {
+		t.Fatal(err)
+	}
+	var s, f strings.Builder
+	printCapabilitySummary(&s, c)
+	printCapabilities(&f, c)
+	sb, err := strictjson.Marshal(summarizeCapabilities(c))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb, err := strictjson.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(s.String(), "work") ||
+		strings.Contains(s.String(), "availability not verified") ||
+		strings.Count(f.String(), "(availability not verified)") != 1 ||
+		strings.Contains(string(sb), "availability_unverified") ||
+		strings.Count(string(fb), `"availability_unverified":true`) != 1 {
+		t.Fatalf("unverified rendering/JSON mismatch:\nsummary:\n%s\nfull:\n%s\nplainJSON: %s\nfullJSON: %s", s.String(), f.String(), string(sb), string(fb))
 	}
 }

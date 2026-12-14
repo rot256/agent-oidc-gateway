@@ -161,7 +161,7 @@ type CapabilityDescription struct {
 	Description            string   `json:"description"`
 	TargetFormat           string   `json:"target_format,omitempty"`
 	Pairs                  []string `json:"pairs"`
-	AvailabilityUnverified bool     `json:"availability_unverified,omitempty"`
+	AvailabilityUnverified bool     `json:"availability_unverified,omitzero"`
 }
 
 // CapabilityAccess is the agent's access from one capability on one
