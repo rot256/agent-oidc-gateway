@@ -554,6 +554,15 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 			pidFile := filepath.Join(root, fmt.Sprintf("pid-%s-%d", mode(supervised), sig))
 			var stderr bytes.Buffer
 			cmd := s.command(supervised, short, "aws", "wait", pidFile)
+			if sig == syscall.SIGHUP {
+				// Non-interactive harnesses (nohup, CI shells) may launch the test
+				// with SIGHUP ignored, which exec and gw inherit by design
+				// (verified by the nohup case below). Reset HUP to SIG_DFL in the
+				// child under test so this death case does not depend on the
+				// parent shell's signal mask.
+				cmd = exec.Command("env", "--default-signal=HUP", gw, "aws", "wait", pidFile)
+				cmd.Dir, cmd.Env = work, s.env(supervised, short)
+			}
 			cmd.Stderr = &stderr
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 			if err := cmd.Start(); err != nil {
