@@ -234,6 +234,37 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 	}
 	assertNoSecrets("second gw init", stdout.String(), stderr.String())
 
+	// Once the certificates expire, gw init in a subdirectory leaves the
+	// parent's enrollment alone, --replace replaces it there, and gw init
+	// in the directory that holds .gw replaces its own without the flag.
+	sub := filepath.Join(workDir, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	curNow = baseNow.Add(8 * 24 * time.Hour)
+	stdout.Reset()
+	stderr.Reset()
+	code = run(context.Background(), []string{"init"}, sub, getenv, &stdout, &stderr, nowFn)
+	if code != exitError || stdout.Len() != 0 || !strings.Contains(stderr.String(), "gw init --replace") || !strings.Contains(stderr.String(), filepath.Join(workDir, ".gw")) {
+		t.Fatalf("gw init over a rejected parent enrollment: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code = run(context.Background(), []string{"init", "--replace"}, sub, getenv, &stdout, &stderr, nowFn)
+	if code != exitOK || !strings.HasPrefix(stdout.String(), "status: replaced\nname: demo-app-3\n") ||
+		!strings.Contains(stdout.String(), "workspace: "+filepath.Join(workDir, ".gw")+"\n") ||
+		stderr.String() != "gw: the gateway no longer accepts demo-app (its certificate expired); enrolled as demo-app-3\n" {
+		t.Fatalf("gw init --replace: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	curNow = curNow.Add(time.Second)
+	stdout.Reset()
+	stderr.Reset()
+	code = run(context.Background(), []string{"init"}, workDir2, getenv, &stdout, &stderr, nowFn)
+	if code != exitOK || !strings.HasPrefix(stdout.String(), "status: replaced\nname: demo-app-4\n") ||
+		stderr.String() != "gw: the gateway no longer accepts demo-app-2 (its certificate expired); enrolled as demo-app-4\n" {
+		t.Fatalf("gw init over an expired enrollment: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+
 	// Init must not write a capabilities.json cache, and help always shows all wrappers.
 	genIDBytes, err := os.ReadFile(filepath.Join(workDir, ".gw", "current"))
 	if err != nil {
