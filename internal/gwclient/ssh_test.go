@@ -712,6 +712,9 @@ func TestLoadKnownHostsCallback(t *testing.T) {
 }
 
 func TestResolveSSHEndpoint(t *testing.T) {
+	// An empty environment: the caller's GW_KNOWN_HOSTS_FILE must not
+	// stand in for the known_hosts path the cases leave unset.
+	noEnv := func(string) string { return "" }
 	caps := gwclient.CapabilitiesResponse{
 		Agent: &gwclient.AgentCapability{
 			SSHHost:        "ssh.gw.example.com",
@@ -738,17 +741,17 @@ func TestResolveSSHEndpoint(t *testing.T) {
 		t.Fatalf("override ep = %+v, err=%v", ep, err)
 	}
 
-	if _, err := gwclient.ResolveSSHEndpoint(caps, "wrong.example.com", 0, nil); err == nil {
+	if _, err := gwclient.ResolveSSHEndpoint(caps, "wrong.example.com", 0, noEnv); err == nil {
 		t.Fatal("host mismatch accepted")
 	}
-	if _, err := gwclient.ResolveSSHEndpoint(caps, "ssh.gw.example.com", 9999, nil); err == nil {
+	if _, err := gwclient.ResolveSSHEndpoint(caps, "ssh.gw.example.com", 9999, noEnv); err == nil {
 		t.Fatal("port mismatch accepted")
 	}
 	noKH := gwclient.CapabilitiesResponse{Agent: &gwclient.AgentCapability{SSHHost: "ssh.gw.example.com", SSHPort: 2222}}
-	if _, err := gwclient.ResolveSSHEndpoint(noKH, "ssh.gw.example.com", 0, nil); err == nil {
+	if _, err := gwclient.ResolveSSHEndpoint(noKH, "ssh.gw.example.com", 0, noEnv); err == nil {
 		t.Fatal("missing known_hosts accepted")
 	}
-	if _, err := gwclient.ResolveSSHEndpoint(gwclient.CapabilitiesResponse{}, "", 0, nil); err == nil {
+	if _, err := gwclient.ResolveSSHEndpoint(gwclient.CapabilitiesResponse{}, "", 0, noEnv); err == nil {
 		t.Fatal("missing agent SSH config accepted")
 	}
 }
