@@ -130,7 +130,7 @@ func (h *Handler) verifyAfterDispatch(
 	matched *MatchedRoute,
 	forwardBody []byte,
 ) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), defaultPreflightWait)
+	ctx, cancel := h.preflightContext(context.WithoutCancel(parent))
 	defer cancel()
 	problems := postDispatchScopeCheck(ctx, pairs, project, matched, forwardBody, client)
 	if len(problems) == 0 {

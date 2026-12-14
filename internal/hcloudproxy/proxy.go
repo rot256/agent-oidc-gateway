@@ -117,6 +117,7 @@ type Handler struct {
 	matcher              *routeMatcher
 	maxBodyBytes         int64
 	maxBufferedRespBytes int64
+	preflightContext     func(context.Context) (context.Context, context.CancelFunc)
 
 	mu        sync.Mutex
 	transport *http.Transport
@@ -149,6 +150,9 @@ func NewHandler(auth HetznerAuthorizer, log *auditlog.Logger, opts ...Option) *H
 		matcher:              defaultRouteMatcher,
 		maxBodyBytes:         maxRequestBodyBytes,
 		maxBufferedRespBytes: maxBufferedResponseBytes,
+		preflightContext: func(ctx context.Context) (context.Context, context.CancelFunc) {
+			return context.WithTimeout(ctx, defaultPreflightWait)
+		},
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -1326,7 +1330,7 @@ func (h *Handler) listResources(
 		q.Set("per_page", strconv.Itoa(perPage))
 		q.Set("page", strconv.Itoa(page))
 
-		fetchCtx, cancel := context.WithTimeout(ctx, defaultPreflightWait)
+		fetchCtx, cancel := h.preflightContext(ctx)
 		targetURL, err := buildUpstreamURL(baseURL, collectionPath, collectionPath, q.Encode())
 		if err != nil {
 			cancel()
@@ -1472,7 +1476,7 @@ func (h *Handler) fetchResource(
 	baseURL, projectToken, collectionPath, id, wrapperKey string,
 	budget *responseBudget,
 ) (map[string]any, error) {
-	fetchCtx, cancel := context.WithTimeout(ctx, defaultPreflightWait)
+	fetchCtx, cancel := h.preflightContext(ctx)
 	defer cancel()
 
 	subpath := collectionPath + "/" + id
