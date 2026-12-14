@@ -410,26 +410,27 @@ type ghFixtureState struct {
 	// projectsMode "forbidden" answers as GitHub does a credential that
 	// cannot read the projects: every project item is null, with a
 	// FORBIDDEN error at its path.
-	projectsMode     string
-	multiPage        bool
-	issueLinks       bool // issue #7 has a parent, sub-issues and blocking links across repositories
-	customBodyActive bool
-	customBody       string
-	prHeadRef        string
-	prHeadSHA        string
-	watchStart       time.Time
-	lastCreatedPR    map[string]any
-	lastEditedPR     map[string]any
-	lastReviewedPR   map[string]any
-	lastMergedPR     map[string]any
-	lastCreatedIss   map[string]any
-	lastIssueState   map[string]any
-	lastCloseReason  string
-	lastMergeMethod  string
-	lastCommentBody  string
-	lastRunsQuery    string
-	lastRunsStatus   string
-	lastHost         string
+	projectsMode      string
+	multiPage         bool
+	issueLinks        bool // issue #7 has a parent, sub-issues and blocking links across repositories
+	customBodyActive  bool
+	customBody        string
+	prHeadRef         string
+	prHeadSHA         string
+	watchFrameFetched bool
+	watchCompleted    bool
+	lastCreatedPR     map[string]any
+	lastEditedPR      map[string]any
+	lastReviewedPR    map[string]any
+	lastMergedPR      map[string]any
+	lastCreatedIss    map[string]any
+	lastIssueState    map[string]any
+	lastCloseReason   string
+	lastMergeMethod   string
+	lastCommentBody   string
+	lastRunsQuery     string
+	lastRunsStatus    string
+	lastHost          string
 	// projects answers GitHub Projects (v2) queries when set
 	// (gh_project_test.go).
 	projects *ghProjectFixture
@@ -672,7 +673,6 @@ func newGHFixtureState(t *testing.T, prHeadRef string) *ghFixtureState {
 		runsMode:   "populated",
 		prHeadRef:  prHeadRef,
 		prHeadSHA:  testGHHeadSHA,
-		watchStart: time.Now(),
 		smallLog:   "--- FAIL: TestUnit (0.02s)\n    widget_test.go:19: unexpected nil\n",
 		zipBytes:   bigZip,
 		stepLogZip: stepZip,
@@ -693,6 +693,8 @@ func (st *ghFixtureState) resetCounters() {
 	st.lastMergeMethod = ""
 	st.lastRunsQuery = ""
 	st.lastRunsStatus = ""
+	st.watchFrameFetched = false
+	st.watchCompleted = false
 	st.mu.Unlock()
 }
 
@@ -992,7 +994,6 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 	repoMode := st.repoMode
 	headRef := st.prHeadRef
 	headSHA := st.prHeadSHA
-	watchStart := st.watchStart
 	logArchive := st.logArchive
 	st.mu.Unlock()
 
@@ -1639,7 +1640,13 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 		redirectToLogStorage(w, r, "/archive.zip")
 
 	case r.Method == http.MethodGet && strings.EqualFold(subPath, "/actions/runs/105"):
-		done := runsMode != "watch_forever" && time.Since(watchStart) >= 350*time.Millisecond
+		// Complete on the next run lookup after the host has fetched the
+		// first frame's jobs. Both clients see the initial run and jobs
+		// in progress, regardless of how long either process takes to start.
+		st.mu.Lock()
+		st.watchCompleted = st.watchFrameFetched && runsMode != "watch_forever"
+		done := st.watchCompleted
+		st.mu.Unlock()
 		wStatus, wConc := "in_progress", any(nil)
 		if done {
 			wStatus = "completed"
@@ -1667,7 +1674,10 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 
 	case r.Method == http.MethodGet && (strings.EqualFold(subPath, "/actions/runs/105/jobs") ||
 		strings.EqualFold(subPath, "/actions/runs/105/attempts/1/jobs")):
-		done := runsMode != "watch_forever" && time.Since(watchStart) >= 350*time.Millisecond
+		st.mu.Lock()
+		done := st.watchCompleted
+		st.watchFrameFetched = true
+		st.mu.Unlock()
 		wStatus, wConc := "in_progress", any(nil)
 		var compAt any
 		if done {
@@ -4409,10 +4419,7 @@ func TestGHRunViewLogsEndToEndGroup6(t *testing.T) {
 	// gh 2.107.0's run watch frames end with the same note and no final
 	// newline, so in a pipe the next frame follows it directly.
 	const forbiddenNote = "\nANNOTATIONS\nrequesting annotations returned 403 Forbidden as the token does not have sufficient permissions. Note that it is not currently possible to create a fine-grained PAT with the `checks:read` permission."
-	// Run 105 completes 350ms after watchStart: the watch sees it running.
-	h.upstream.state.mu.Lock()
-	h.upstream.state.watchStart = time.Now()
-	h.upstream.state.mu.Unlock()
+	h.upstream.state.resetCounters()
 	var watchOut, watchErr bytes.Buffer
 	code = run(t.Context(), []string{"gh", "run", "watch", "105", "-i", "1", "-R", "Acme/widgets"}, wsDir, h.getenvMap(nil), &watchOut, &watchErr, h.Now)
 	out, errOut = watchOut.String(), watchErr.String()
@@ -5072,7 +5079,6 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 					t.Fatal(err)
 				}
 				st.multiPage = tc.multiPage
-				st.watchStart = time.Now()
 				st.mu.Unlock()
 				st.resetCounters()
 			}
@@ -5121,6 +5127,10 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			if !bytes.Equal(gwRes.stdout, oracleRes.stdout) {
 				t.Fatalf("stdout mismatch:\n  gw (%dB):     %q\n  oracle (%dB): %q",
 					len(gwRes.stdout), gwRes.stdout, len(oracleRes.stdout), oracleRes.stdout)
+			}
+			if len(tc.args) >= 3 && slices.Equal(tc.args[:3], []string{"run", "watch", "105"}) &&
+				!bytes.Contains(gwRes.stdout, []byte("Refreshing run status")) {
+				t.Fatal("run 105 must start in progress and be polled")
 			}
 			if tc.compareErrs && !bytes.Equal(gwRes.stderr, oracleRes.stderr) {
 				t.Fatalf("stderr mismatch:\n  gw:     %q\n  oracle: %q", gwRes.stderr, oracleRes.stderr)
@@ -5350,7 +5360,6 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 					st.checksMode = tc.checksMode
 					st.repoMode = tc.repoMode
 					st.multiPage = false
-					st.watchStart = time.Now()
 					st.mu.Unlock()
 					st.resetCounters()
 				}
@@ -5377,6 +5386,10 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				}
 				if !bytes.Equal(gOut, oOut) {
 					t.Fatalf("TTY stdout mismatch:\n  gw (%dB):     %q\n  oracle (%dB): %q", len(gOut), gOut, len(oOut), oOut)
+				}
+				if len(tc.args) >= 3 && slices.Equal(tc.args[:3], []string{"run", "watch", "105"}) &&
+					!bytes.Contains(gOut, []byte("Refreshing run status")) {
+					t.Fatal("run 105 must start in progress and be polled")
 				}
 				if !bytes.Equal(gErr, oErr) {
 					t.Fatalf("TTY stderr mismatch:\n  gw:     %q\n  oracle: %q", gErr, oErr)
@@ -5824,10 +5837,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				{name: "reject_run_watch_interval_invalid_then_valid", args: []string{"run", "watch", "100", "-i", "bogus", "-i", "1"}, wantFail: true},
 				// gh 2.107.0 parses the interval only for a run still in
 				// progress (pkg/cmd/run/watch/watch.go: a completed run is
-				// reported first), so run 105 must stay in progress for both
-				// gh and gw gh: the default fixture completes it 350ms after
-				// the case starts, which a loaded machine can pass before
-				// either process asks.
+				// reported first), so keep this fixture in progress.
 				{name: "reject_run_watch_interval_duration_overflow_active", runsMode: "watch_forever", args: []string{"run", "watch", "105", "-i=9223372037"}, wantFail: true},
 				{name: "reject_run_watch_interval_valid_then_duration_overflow_active", runsMode: "watch_forever", args: []string{"run", "watch", "105", "-i=1", "-i=9223372037"}, wantFail: true},
 				{name: "native_run_watch_interval_duration_overflow_completed", args: []string{"run", "watch", "100", "-i=9223372037"}},
@@ -5845,14 +5855,12 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 						st.runsMode = tc.runsMode
 					}
 					st.repoMode = "populated"
-					st.watchStart = time.Now()
 					st.mu.Unlock()
 					st.resetCounters()
 
 					oRes := runCapturedSubprocess(t, twinPath, oracleEnv(tc.extraEnv...), nil, ghOracle, tc.args...)
 					oracleWrites := st.writes.Load()
 					st.mu.Lock()
-					st.watchStart = time.Now()
 					st.mu.Unlock()
 					st.resetCounters()
 
