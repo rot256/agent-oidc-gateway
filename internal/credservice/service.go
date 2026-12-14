@@ -521,7 +521,7 @@ func (p *producerTracker) stop() {
 	p.mu.Unlock()
 }
 
-func (p *producerTracker) wait(deadline time.Time) int {
+func (p *producerTracker) wait(ctx context.Context, deadline time.Time) int {
 	p.mu.Lock()
 	p.closed = true
 	if p.active == 0 {
@@ -535,7 +535,7 @@ func (p *producerTracker) wait(deadline time.Time) int {
 	p.mu.Unlock()
 
 	rem := time.Until(deadline)
-	if rem <= 0 {
+	if rem <= 0 || ctx.Err() != nil {
 		p.mu.Lock()
 		n := p.active
 		p.mu.Unlock()
@@ -546,6 +546,12 @@ func (p *producerTracker) wait(deadline time.Time) int {
 	case <-ch:
 		timer.Stop()
 		return 0
+	case <-ctx.Done():
+		timer.Stop()
+		p.mu.Lock()
+		n := p.active
+		p.mu.Unlock()
+		return n
 	case <-timer.C:
 		p.mu.Lock()
 		n := p.active
@@ -784,7 +790,7 @@ func (e *auditEmitter) wait() {
 // close stops further audit intake, drains queued events up to deadline, and
 // reports any dropped events, undelivered events, unfinished producers, or sink
 // write failures so loss is never reported as success.
-func (e *auditEmitter) close(deadline time.Time, unfinishedProducers int) error {
+func (e *auditEmitter) close(ctx context.Context, deadline time.Time, unfinishedProducers int) error {
 	e.mu.Lock()
 	e.closed = true
 	if e.startDrainLocked() {
@@ -796,7 +802,7 @@ func (e *auditEmitter) close(deadline time.Time, unfinishedProducers int) error 
 	var timedOut bool
 	if done != nil {
 		rem := time.Until(deadline)
-		if rem <= 0 {
+		if rem <= 0 || ctx.Err() != nil {
 			select {
 			case <-done:
 			default:
@@ -807,6 +813,9 @@ func (e *auditEmitter) close(deadline time.Time, unfinishedProducers int) error 
 			select {
 			case <-done:
 				timer.Stop()
+			case <-ctx.Done():
+				timer.Stop()
+				timedOut = true
 			case <-timer.C:
 				timedOut = true
 			}

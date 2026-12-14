@@ -194,12 +194,13 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 	}
 
 	m.initEnrollment(nil)
-	if err := m.activate(cfg, ids, false); err != nil {
+	publishedCfg, err := m.activate(cfg, ids, false)
+	if err != nil {
 		_ = m.enrollment.Close()
 		return nil, err
 	}
 	if mo.onUnlock != nil {
-		mo.onUnlock(cfg)
+		mo.onUnlock(publishedCfg)
 	}
 	return m, nil
 }
@@ -225,7 +226,7 @@ func NewUnlocked(cfg *config.Config, log *auditlog.Logger, opts ...ManagerOption
 		log: log, audit: newAuditEmitter(log), opts: mo,
 	}
 	m.initEnrollment(nil)
-	if err := m.activate(cfg, config.ReloadIdentities{}, false); err != nil {
+	if _, err := m.activate(cfg, config.ReloadIdentities{}, false); err != nil {
 		_ = m.enrollment.Close()
 		return nil, err
 	}
@@ -276,9 +277,10 @@ func (m *Manager) initEnrollment(bootstrapCACert *x509.Certificate) {
 	)
 }
 
-func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities, emitUnlocked bool) error {
+func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities, emitUnlocked bool) (*config.Config, error) {
 	core := newMemoryCore(cfg, m.log, m.audit, m.opts.now, m.opts.sweeperInterval, m.opts.terminalGrace, m.opts.cloudflareOpts, m.opts.repoResolver)
 	core.closing = &m.closing
+	publishedCfg := core.cfg
 
 	m.mu.Lock()
 	if m.closed || m.closing.Load() {
@@ -287,7 +289,7 @@ func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities, emit
 		m.mu.Unlock()
 		_ = core.close()
 		ids.Close()
-		return ErrClosed
+		return nil, ErrClosed
 	}
 	if err := m.enrollment.Activate(enroll.RuntimeConfigFromConfig(cfg), false, func(issuer enroll.Issuer) {
 		core.issuer = issuer
@@ -296,7 +298,7 @@ func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities, emit
 		m.mu.Unlock()
 		_ = core.close()
 		ids.Close()
-		return err
+		return nil, err
 	}
 	if core.cf != nil && cfg.AgentIdentity != nil {
 		core.cf.Start()
@@ -314,7 +316,7 @@ func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities, emit
 	}
 	m.mu.Unlock()
 
-	return nil
+	return publishedCfg, nil
 }
 
 func (m *Manager) getCore() (*memoryCore, error) {
@@ -500,10 +502,11 @@ func (m *Manager) unlock(in config.UnlockInput) (*config.Config, bool, error) {
 		return nil, true, fmt.Errorf("unlock failed: %w", err)
 	}
 
-	if err := m.activate(cfg, ids, true); err != nil {
+	publishedCfg, err := m.activate(cfg, ids, true)
+	if err != nil {
 		return nil, false, err
 	}
-	return cfg, true, nil
+	return publishedCfg, true, nil
 }
 
 func (m *Manager) Capabilities(ctx context.Context, identity Identity) (*CapabilitiesResult, error) {
@@ -723,7 +726,23 @@ func (m *Manager) Config() *config.Config {
 // that is in progress or comes later. All blocking teardown and waiting is
 // bounded by a single deadline started at entry.
 func (m *Manager) Close() error {
+	return m.CloseContext(context.Background())
+}
+
+// CloseContext shuts the credential service down, bounding cleanup and audit
+// draining to the earlier of ctx's deadline (or cancellation) and the default
+// audit close timeout.
+func (m *Manager) CloseContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	deadline := time.Now().Add(m.audit.timeout())
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	if ctx.Err() != nil {
+		deadline = time.Now()
+	}
 
 	m.closing.Store(true)
 	m.httpProducers.stop()
@@ -759,12 +778,15 @@ func (m *Manager) Close() error {
 
 	var enrollErr error
 	var cleanupTimedOut bool
-	if rem := time.Until(deadline); rem > 0 {
+	if rem := time.Until(deadline); rem > 0 && ctx.Err() == nil {
 		timer := time.NewTimer(rem)
 		select {
 		case enrollErr = <-cleanupDone:
 			timer.Stop()
 			cleanupWG.Wait()
+		case <-ctx.Done():
+			timer.Stop()
+			cleanupTimedOut = true
 		case <-timer.C:
 			cleanupTimedOut = true
 		}
@@ -777,8 +799,8 @@ func (m *Manager) Close() error {
 		}
 	}
 
-	unfinishedProducers := m.httpProducers.wait(deadline)
-	auditErr := m.audit.close(deadline, unfinishedProducers)
+	unfinishedProducers := m.httpProducers.wait(ctx, deadline)
+	auditErr := m.audit.close(ctx, deadline, unfinishedProducers)
 	var timeoutErr error
 	if cleanupTimedOut {
 		timeoutErr = errors.New("shutdown cleanup timed out")

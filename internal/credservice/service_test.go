@@ -1038,3 +1038,96 @@ func TestNewUnlockedDoesNotMutateSharedConfig(t *testing.T) {
 		t.Fatalf("shared cfg.Generation = %d after NewUnlocked, want 0", cfg.Generation)
 	}
 }
+
+// Both unattended startup and interactive unlock must deliver the published
+// generation-1 config snapshot to WithOnUnlock callbacks.
+func TestOnUnlockReceivesPublishedGeneration(t *testing.T) {
+	fx := newLockedTestFixture(t)
+
+	t.Run("interactive_unlock", func(t *testing.T) {
+		var cbCfg *config.Config
+		mgr, err := NewManager(fx.encYAML, fx.loadOptions(true), auditlog.New(&bytes.Buffer{}, 50),
+			WithGitHubRepoResolver(githubrepo.Resolve),
+			WithOnUnlock(func(cfg *config.Config) { cbCfg = cfg }),
+		)
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		defer mgr.Close()
+		if err := mgr.Unlock(context.Background(), config.UnlockInput{Passphrase: secret.New(fx.passphrase)}); err != nil {
+			t.Fatalf("Unlock: %v", err)
+		}
+		if cbCfg == nil || cbCfg.Generation != 1 {
+			t.Fatalf("interactive onUnlock cfg.Generation = %v, want 1", cbCfg)
+		}
+		if mgr.Config().Generation != 1 {
+			t.Fatalf("mgr.Config().Generation = %d, want 1", mgr.Config().Generation)
+		}
+	})
+
+	t.Run("unattended_startup", func(t *testing.T) {
+		opts := fx.loadOptions(true)
+		opts.Passphrase = fx.passphrase
+		var cbCfg *config.Config
+		mgr, err := NewManager(fx.encYAML, opts, auditlog.New(&bytes.Buffer{}, 50),
+			WithGitHubRepoResolver(githubrepo.Resolve),
+			WithOnUnlock(func(cfg *config.Config) { cbCfg = cfg }),
+		)
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		defer mgr.Close()
+		if cbCfg == nil || cbCfg.Generation != 1 {
+			t.Fatalf("unattended onUnlock cfg.Generation = %v, want 1", cbCfg)
+		}
+		if mgr.Config().Generation != 1 {
+			t.Fatalf("mgr.Config().Generation = %d, want 1", mgr.Config().Generation)
+		}
+	})
+}
+
+type closeContextBlockingWriter struct {
+	startedOnce sync.Once
+	started     chan struct{}
+	release     chan struct{}
+}
+
+func (w *closeContextBlockingWriter) Write(p []byte) (int, error) {
+	w.startedOnce.Do(func() { close(w.started) })
+	<-w.release
+	return len(p), nil
+}
+
+// CloseContext must bound audit draining to the caller's context deadline and
+// return an incomplete-delivery error when the deadline expires.
+func TestManagerCloseContextHonorsDeadline(t *testing.T) {
+	w := &closeContextBlockingWriter{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	defer close(w.release)
+
+	mgr, err := NewUnlocked(testConfig(), auditlog.New(w, 20))
+	if err != nil {
+		t.Fatalf("NewUnlocked: %v", err)
+	}
+	mgr.audit.enqueue(deferredAudit{level: auditInfo, event: "config_reloaded"})
+	mgr.audit.drainAsync()
+	select {
+	case <-w.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("audit drainer did not enter writer")
+	}
+
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	closeErr := mgr.CloseContext(ctx)
+	elapsed := time.Since(start)
+	if closeErr == nil || !strings.Contains(closeErr.Error(), "audit delivery incomplete") {
+		t.Fatalf("CloseContext err = %v, want audit delivery incomplete", closeErr)
+	}
+	if elapsed > 600*time.Millisecond {
+		t.Fatalf("CloseContext took %v with a 100ms context, want <= 600ms", elapsed)
+	}
+}
