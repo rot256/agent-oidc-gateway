@@ -234,7 +234,9 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 		}
 		now := m.opts.now().UTC()
 		c.pruneAllLocked(now)
-		cfg.Generation = old.Generation + 1
+		cfgCopy := *cfg
+		cfgCopy.Generation = old.Generation + 1
+		cfg = &cfgCopy
 		c.cfg, c.catalog, c.repoResolver = cfg, catalog, resolver
 		c.issuer = issuer
 		c.resetAdmissionsLocked()

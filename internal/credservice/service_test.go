@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -995,5 +996,45 @@ func TestProxyHotPathDoesNotAcquireEnrollmentMutex(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatalf("enrollment.Admit: %v", err)
+	}
+}
+
+// Concurrent NewUnlocked calls sharing a *config.Config input must not mutate
+// cfg.Generation in place.
+func TestNewUnlockedDoesNotMutateSharedConfig(t *testing.T) {
+	cfg := testConfig()
+	cfg.Generation = 0
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 3)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			mgr, err := NewUnlocked(cfg, auditlog.New(nil, 20))
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer mgr.Close()
+			if got := mgr.Config().Generation; got != 1 {
+				errs <- fmt.Errorf("manager Config().Generation = %d, want 1", got)
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if got := cfg.Generation; got != 0 {
+			errs <- fmt.Errorf("shared cfg.Generation mutated to %d, want 0", got)
+		}
+	}()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	if cfg.Generation != 0 {
+		t.Fatalf("shared cfg.Generation = %d after NewUnlocked, want 0", cfg.Generation)
 	}
 }
