@@ -185,12 +185,10 @@ type Service struct {
 	maxStepLogExcerptBytes int
 	logSlots               chan struct{}
 
-	scopeMu       sync.Mutex
-	scopeSeq      uint64
-	scopeCancel   context.CancelFunc
-	scopeClosed   bool
-	scopeQueue    []scopeLogEntry
-	scopeDraining bool
+	scopeMu     sync.Mutex
+	scopeCancel context.CancelFunc
+	scopeClosed bool
+	scopeWG     sync.WaitGroup
 }
 
 // NewService constructs a typed GitHub REST tool service backed by auth.
@@ -273,31 +271,36 @@ func (s *Service) logWarn(client, msg string, args ...any) {
 }
 
 func (s *Service) githubConfig() (*githubpolicy.GitHubConfig, string, error) {
+	ghCfg, baseURL, _, err := s.githubConfigWithGeneration()
+	return ghCfg, baseURL, err
+}
+
+func (s *Service) githubConfigWithGeneration() (*githubpolicy.GitHubConfig, string, uint64, error) {
 	if s.auth == nil {
-		return nil, "", ErrNotConfigured
+		return nil, "", 0, ErrNotConfigured
 	}
 	if s.auth.IsLocked() {
-		return nil, "", credservice.ErrLocked
+		return nil, "", 0, credservice.ErrLocked
 	}
 	if s.cfgProvider == nil {
-		return nil, "", ErrNotConfigured
+		return nil, "", 0, ErrNotConfigured
 	}
 	cfg := s.cfgProvider.Config()
 	if cfg == nil {
-		return nil, "", credservice.ErrLocked
+		return nil, "", 0, credservice.ErrLocked
 	}
 	token := strings.TrimSpace(cfg.GitHub.Token.Reveal())
 	if token == "" {
-		return nil, "", ErrNotConfigured
+		return nil, "", 0, ErrNotConfigured
 	}
 	baseURL := cfg.GitHub.EffectiveAPIBaseURL()
 	if s.baseURLOverride != "" {
 		baseURL = s.baseURLOverride
 	}
 	if err := s.validateBaseURL(baseURL); err != nil {
-		return nil, "", err
+		return nil, "", 0, err
 	}
-	return &cfg.GitHub, baseURL, nil
+	return &cfg.GitHub, baseURL, cfg.Generation, nil
 }
 
 func (s *Service) validateBaseURL(raw string) error {

@@ -153,7 +153,7 @@ func TestGatewayTokenScopeCheckLifecycle(t *testing.T) {
 	if err := gw.svc.Unlock(context.Background(), config.UnlockInput{Passphrase: secret.New(pass)}); err != nil {
 		t.Fatalf("Unlock: %v", err)
 	}
-	for deadline := time.Now().Add(5 * time.Second); reqCount.Load() < 1 || !strings.Contains(logs.String(), `"scopes":"repo,workflow"`); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); reqCount.Load() < 1 || !strings.Contains(logs.String(), `"credential":"github_token","config_generation":1,"classic":true,"scopes":"repo,workflow"`); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("unlock did not complete scope check (count=%d):\n%s", reqCount.Load(), logs.String())
 		}
@@ -187,7 +187,7 @@ func TestGatewayTokenScopeCheckLifecycle(t *testing.T) {
 	if err := gw.svc.Reload(encRotated); err != nil {
 		t.Fatalf("rotated reload: %v", err)
 	}
-	for deadline := time.Now().Add(5 * time.Second); reqCount.Load() < 2 || !strings.Contains(logs.String(), `"scopes":"admin:org,project,repo,workflow"`); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); reqCount.Load() < 2 || !strings.Contains(logs.String(), `"credential":"github_token","config_generation":2,"classic":true,"scopes":"admin:org,project,repo,workflow"`); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("published reload did not complete scope check (count=%d):\n%s", reqCount.Load(), logs.String())
 		}

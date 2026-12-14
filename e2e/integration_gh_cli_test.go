@@ -72,9 +72,9 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 	}
 	scopeLog := proc.logs.String()
 	for _, want := range []string{
-		`"level":"WARN","msg":"github_token_scope_missing","scope":"read:org","effect":"gw gh pr view and pr view --json reviewRequests fail: GitHub refuses the team reviewers of review requests"`,
-		`"msg":"github_token_scope_missing","scope":"read:project","optional":true`,
-		`"msg":"github_token_scopes","classic":true,"scopes":"repo,workflow"`,
+		`"level":"WARN","msg":"github_token_scope_missing","credential":"github_token","config_generation":1,"scope":"read:org","effect":"gw gh pr view and pr view --json reviewRequests fail: GitHub refuses the team reviewers of review requests"`,
+		`"msg":"github_token_scope_missing","credential":"github_token","config_generation":1,"scope":"read:project","optional":true`,
+		`"msg":"github_token_scopes","credential":"github_token","config_generation":1,"classic":true,"scopes":"repo,workflow"`,
 	} {
 		if !strings.Contains(scopeLog, want) {
 			t.Fatalf("gateway log lacks %s:\n%s", want, scopeLog)

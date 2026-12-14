@@ -184,6 +184,7 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 
 	previous, candidate := *old, *cfg
 	previous.LoadedAt, candidate.LoadedAt = time.Time{}, time.Time{}
+	previous.Generation, candidate.Generation = 0, 0
 	if reflect.DeepEqual(previous, candidate) {
 		// A failed namespace write can lock enrollment without changing c.cfg.
 		if m.enrollment.IsLocked() {
@@ -227,6 +228,7 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 		}
 		now := m.opts.now().UTC()
 		c.pruneAllLocked(now)
+		cfg.Generation = old.Generation + 1
 		c.cfg, c.catalog, c.repoResolver = cfg, catalog, resolver
 		c.issuer = issuer
 		c.resetAdmissionsLocked()
