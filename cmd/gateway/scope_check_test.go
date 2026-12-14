@@ -5,6 +5,8 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +16,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -297,4 +300,288 @@ func TestGatewayShutdownStopsScopeChecksOnceWithinContext(t *testing.T) {
 			}
 		})
 	}
+}
+
+type blockingGatewayLogWriter struct {
+	mu           sync.Mutex
+	buf          bytes.Buffer
+	blockMatch   string
+	blockedOnce  bool
+	writeBlocked chan struct{}
+	unblockWrite chan struct{}
+}
+
+func (w *blockingGatewayLogWriter) Write(p []byte) (int, error) {
+	shouldBlock := false
+	w.mu.Lock()
+	if !w.blockedOnce && w.blockMatch != "" && strings.Contains(string(p), w.blockMatch) {
+		w.blockedOnce = true
+		shouldBlock = true
+	}
+	w.mu.Unlock()
+	if shouldBlock {
+		close(w.writeBlocked)
+		<-w.unblockWrite
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Write(p)
+}
+
+func (w *blockingGatewayLogWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
+// When the shared audit writer is stalled on a scope warning and a published
+// reload leaves config_reloaded queued, shutdown must honor the caller's
+// shutdown context instead of spending a separate 5s audit drain budget, and
+// must report "audit delivery incomplete".
+func TestGatewayShutdownAuditDrainHonorsShortContext(t *testing.T) {
+	const pass = "scope-audit-drain-passphrase"
+	idpSrv := newTestOIDCDiscoveryServer(t, []string{"S256"})
+	var plain string
+	encInitial, _ := makeGatewayFixture(t, idpSrv.URL, [][]string{{testSymRecipient}}, 0, map[string]string{testSymRecipient: pass}, func(in []byte) []byte {
+		plain = string(in)
+		return in
+	})
+
+	ghClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			hdr := make(http.Header)
+			hdr.Set("Content-Type", "application/json")
+			hdr.Set("X-OAuth-Scopes", "repo, workflow")
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     hdr,
+				Body:       io.NopCloser(strings.NewReader(`{"resources":{}}`)),
+				Request:    r,
+			}, nil
+		}),
+	}
+
+	for _, tc := range []struct {
+		name       string
+		ctxTimeout time.Duration
+		maxElapsed time.Duration
+	}{
+		{"short_150ms_ctx", 150 * time.Millisecond, 600 * time.Millisecond},
+		{"3s_ctx_caps_total_shutdown", 3 * time.Second, 3600 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writer := &blockingGatewayLogWriter{
+				blockMatch:   `"scope":"read:org"`,
+				writeBlocked: make(chan struct{}),
+				unblockWrite: make(chan struct{}),
+			}
+			defer func() {
+				select {
+				case <-writer.unblockWrite:
+				default:
+					close(writer.unblockWrite)
+				}
+			}()
+
+			gw, err := startGateway(gatewayOptions{
+				rawYAML:           encInitial,
+				allowedTypes:      []string{"age"},
+				allowedRecipients: []string{testSymRecipient},
+				oidcHTTPClient:    idpSrv.Client(),
+				githubHTTPClient:  ghClient,
+				log:               auditlog.New(writer, 200),
+			})
+			if err != nil {
+				t.Fatalf("startGateway: %v", err)
+			}
+			if err := gw.svc.Unlock(context.Background(), config.UnlockInput{Passphrase: secret.New(pass)}); err != nil {
+				t.Fatalf("Unlock: %v", err)
+			}
+			select {
+			case <-writer.writeBlocked:
+			case <-time.After(5 * time.Second):
+				t.Fatal("scope check never blocked in log writer")
+			}
+
+			// Publish a reload while the writer is stalled; config_reloaded is
+			// queued on the shared audit sink.
+			rotatedPlain := strings.Replace(plain, "token: ghp_test", "token: ghp_rotated_stalled", 1)
+			encRotated := encryptGatewayFixture(t, []byte(rotatedPlain), [][]string{{testSymRecipient}}, 0, map[string]string{testSymRecipient: pass})
+			if err := gw.svc.Reload(encRotated); err != nil {
+				t.Fatalf("Reload: %v", err)
+			}
+
+			start := time.Now()
+			shutCtx, cancel := context.WithTimeout(context.Background(), tc.ctxTimeout)
+			defer cancel()
+			shutErr := gw.shutdown(shutCtx)
+			elapsed := time.Since(start)
+
+			if shutErr == nil || !strings.Contains(shutErr.Error(), "audit delivery incomplete") {
+				t.Fatalf("shutdown err = %v, want audit delivery incomplete", shutErr)
+			}
+			if strings.Contains(shutErr.Error(), "shutdown cleanup timed out") {
+				t.Fatalf("shutdown err = %v, did not expect cleanup timeout", shutErr)
+			}
+			if elapsed > tc.maxElapsed {
+				t.Fatalf("shutdown took %v with a %v context, want <= %v", elapsed, tc.ctxTimeout, tc.maxElapsed)
+			}
+		})
+	}
+}
+
+// Even when the shared log writer is stalled on a scope warning, receiving a
+// shutdown signal must start and complete shutdown within the shutdown timeout
+// instead of blocking on log.Info("gateway_shutting_down"). Likewise, unlocked
+// startup must emit status/agent listener messages before launching the
+// background scope check.
+func TestGatewaySignalShutdownStartsWhenScopeWriterStalled(t *testing.T) {
+	ghClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			hdr := make(http.Header)
+			hdr.Set("Content-Type", "application/json")
+			hdr.Set("X-OAuth-Scopes", "repo, workflow")
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     hdr,
+				Body:       io.NopCloser(strings.NewReader(`{"resources":{}}`)),
+				Request:    r,
+			}, nil
+		}),
+	}
+
+	t.Run("signal_after_interactive_unlock", func(t *testing.T) {
+		const pass = "scope-signal-stalled-passphrase"
+		idpSrv := newTestOIDCDiscoveryServer(t, []string{"S256"})
+		encInitial, _ := makeGatewayFixture(t, idpSrv.URL, [][]string{{testSymRecipient}}, 0, map[string]string{testSymRecipient: pass})
+
+		writer := &blockingGatewayLogWriter{
+			blockMatch:   `"scope":"read:org"`,
+			writeBlocked: make(chan struct{}),
+			unblockWrite: make(chan struct{}),
+		}
+		defer func() {
+			select {
+			case <-writer.unblockWrite:
+			default:
+				close(writer.unblockWrite)
+			}
+		}()
+
+		log := auditlog.New(writer, 200)
+		gw, err := startGateway(gatewayOptions{
+			rawYAML:           encInitial,
+			allowedTypes:      []string{"age"},
+			allowedRecipients: []string{testSymRecipient},
+			oidcHTTPClient:    idpSrv.Client(),
+			githubHTTPClient:  ghClient,
+			log:               log,
+		})
+		if err != nil {
+			t.Fatalf("startGateway: %v", err)
+		}
+		if err := gw.svc.Unlock(context.Background(), config.UnlockInput{Passphrase: secret.New(pass)}); err != nil {
+			t.Fatalf("Unlock: %v", err)
+		}
+		select {
+		case <-writer.writeBlocked:
+		case <-time.After(5 * time.Second):
+			t.Fatal("scope check never blocked in log writer")
+		}
+
+		sigCtx, cancelSig := context.WithCancel(context.Background())
+		cancelSig()
+
+		start := time.Now()
+		runErr, _ := runUntilShutdown(sigCtx, gw, log, 300*time.Millisecond)
+		elapsed := time.Since(start)
+		if runErr != nil {
+			t.Fatalf("runErr = %v, want nil", runErr)
+		}
+		select {
+		case <-gw.doneCh:
+		default:
+			t.Fatal("gw.doneCh was not closed by signal shutdown")
+		}
+		if elapsed > 1*time.Second {
+			t.Fatalf("signal shutdown took %v with a 300ms timeout, want <= 1s", elapsed)
+		}
+	})
+
+	t.Run("unlocked_startup_emits_listeners_before_scope_check", func(t *testing.T) {
+		ageID := agekey.NewX25519(t)
+		keyPath := filepath.Join(t.TempDir(), "instance.age")
+		if err := os.WriteFile(keyPath, []byte(ageID.String()+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		idpSrv := newTestOIDCDiscoveryServer(t, []string{"S256"})
+		encYAML, _ := makeGatewayFixture(t, idpSrv.URL, [][]string{{ageID.Recipient().String()}}, 0, nil)
+
+		writer := &blockingGatewayLogWriter{
+			blockMatch:   `"scope":"read:org"`,
+			writeBlocked: make(chan struct{}),
+			unblockWrite: make(chan struct{}),
+		}
+		defer func() {
+			select {
+			case <-writer.unblockWrite:
+			default:
+				close(writer.unblockWrite)
+			}
+		}()
+
+		log := auditlog.New(writer, 200)
+		startDone := make(chan struct{})
+		var gw *runningGateway
+		var startErr error
+		go func() {
+			defer close(startDone)
+			gw, startErr = startGateway(gatewayOptions{
+				rawYAML:           encYAML,
+				allowedTypes:      []string{"age"},
+				allowedRecipients: []string{ageID.Recipient().String()},
+				ageKeyFiles:       []string{keyPath},
+				oidcHTTPClient:    idpSrv.Client(),
+				githubHTTPClient:  ghClient,
+				log:               log,
+			})
+		}()
+
+		select {
+		case <-startDone:
+		case <-time.After(3 * time.Second):
+			t.Fatal("unlocked startGateway blocked on scope log writer")
+		}
+		if startErr != nil {
+			t.Fatalf("startGateway: %v", startErr)
+		}
+
+		// Both listener messages must already be emitted before the scope warning blocks.
+		select {
+		case <-writer.writeBlocked:
+		case <-time.After(5 * time.Second):
+			t.Fatal("scope check never blocked in log writer")
+		}
+		logged := writer.String()
+		if !strings.Contains(logged, `"msg":"status_listener_started"`) || !strings.Contains(logged, `"msg":"agent_listener_started"`) {
+			t.Fatalf("expected both listener startup messages before scope check blocked; got:\n%s", logged)
+		}
+
+		sigCtx, cancelSig := context.WithCancel(context.Background())
+		cancelSig()
+		start := time.Now()
+		runErr, _ := runUntilShutdown(sigCtx, gw, log, 300*time.Millisecond)
+		elapsed := time.Since(start)
+		if runErr != nil {
+			t.Fatalf("runErr = %v, want nil", runErr)
+		}
+		select {
+		case <-gw.doneCh:
+		default:
+			t.Fatal("gw.doneCh was not closed by signal shutdown")
+		}
+		if elapsed > 1*time.Second {
+			t.Fatalf("signal shutdown took %v with a 300ms timeout, want <= 1s", elapsed)
+		}
+	})
 }
