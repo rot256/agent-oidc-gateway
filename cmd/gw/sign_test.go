@@ -2237,7 +2237,6 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 // unavailable or cannot bind its socket.
 func startTestSSHAgentWithKey(t *testing.T, keyPEM string) string {
 	t.Helper()
-	sockettest.Use(t)
 	agentBin, err := exec.LookPath("ssh-agent")
 	if err != nil {
 		t.Skipf("ssh-agent unavailable: %v", err)
@@ -2251,15 +2250,7 @@ func startTestSSHAgentWithKey(t *testing.T, keyPEM string) string {
 
 func startTestSSHAgent(t *testing.T, agentBin, addBin, keyPEM string) string {
 	t.Helper()
-	// Keep the Unix domain socket path well below the ~104-byte sun_path limit
-	// even when TMPDIR points inside a long workspace path.
-	baseDir := ""
-	if len(os.TempDir()) > 60 {
-		if info, err := os.Stat("/tmp"); err == nil && info.IsDir() {
-			baseDir = "/tmp"
-		}
-	}
-	sockDir, err := os.MkdirTemp(baseDir, "gwa-*")
+	sockDir, err := os.MkdirTemp(sockettest.Use(t), "gwa-*")
 	if err != nil {
 		t.Fatal(err)
 	}

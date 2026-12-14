@@ -38,7 +38,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/oracletools"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sockettest"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -1516,7 +1515,6 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 	mgr = unlocked
 	mgrMu.Unlock()
 
-	sockettest.Use(t)
 	gitHandler, err := gitgw.New(gitgw.Config{
 		SSHKeyPEM:    upOwnerPEM,
 		UpstreamAddr: upLn.Addr().String(),
