@@ -21,8 +21,6 @@ on:
         required: true
       GW_E2E_GITHUB_PAT:
         required: true
-      GW_E2E_GITHUB_PAT_NOPROJECT:
-        required: true
 
 # A newer push to the same pull request cancels its older run, queued or
 # running. Dispatches and releases get a group of their own run and are
@@ -66,32 +64,19 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Provision pinned gh oracle
-        run: |
-          python3 scripts/provision-oracle-tools.py \
-            --manifest scripts/oracle-tools.json \
-            --dest "${RUNNER_TEMP}/gw-oracle" \
-            --cache-dir "${RUNNER_TEMP}/gw-oracle-cache" \
-            --tool gh
-          echo "GW_GH_ORACLE=${RUNNER_TEMP}/gw-oracle/bin/gh" >> "$GITHUB_ENV"
-
       - name: Show tool versions
         run: |
           git --version
           ssh -V
-          "${GW_GH_ORACLE}" --version
 
       - name: Run real-GitHub gateway e2e test
         env:
           GW_E2E_REAL_GITHUB: "1"
           GW_E2E_GITHUB_REPO: ${{ vars.GW_E2E_GITHUB_REPO || 'gw-test-user/GW-Canary' }}
-          GW_E2E_GITHUB_COLLAB_REPO: ${{ vars.GW_E2E_GITHUB_COLLAB_REPO || 'rot256/GW-Canary-Private' }}
-          GW_GH_ORACLE: ${{ env.GW_GH_ORACLE }}
           GW_E2E_GITHUB_SSH_KEY: ${{ secrets.GW_E2E_GITHUB_SSH_KEY }}
           GW_E2E_SIGNING_KEY: ${{ secrets.GW_E2E_SIGNING_KEY }}
           GW_E2E_GITHUB_TOKEN: ${{ secrets.GW_E2E_GITHUB_TOKEN }}
           GW_E2E_GITHUB_PAT: ${{ secrets.GW_E2E_GITHUB_PAT }}
-          GW_E2E_GITHUB_PAT_NOPROJECT: ${{ secrets.GW_E2E_GITHUB_PAT_NOPROJECT }}
         run: |
           set -euo pipefail
           events="$(mktemp)"
