@@ -4,28 +4,34 @@
 // Tests that run gw against a test gateway must use a temporary GW_DIR or
 // working directory. One that forgets can find the caller's own .gw by the
 // upward search, or inherit the caller's GW_DIR, and replace a real
-// enrollment. Tests that run git can likewise inherit GIT_DIR and friends
-// and write to the caller's repository.
+// enrollment. Tests that run git can likewise inherit GIT_DIR and friends,
+// or discover a repository above their directory, and write to it.
 //
-// Run isolates a test package from both by construction and fails the run
-// when anything leaked anyway:
+// Run isolates a test package by construction, and reports only what it can
+// attribute to the tests:
 //
 //   - It removes the caller's gw client and Git environment (GIT_*), so no
-//     test or child process inherits them.
+//     test or child process inherits them, and sets GIT_CEILING_DIRECTORIES
+//     so git's repository discovery stays inside the tests' temporary
+//     directories and the package directory.
 //   - It points TMPDIR at a fresh private directory holding an empty
-//     private .gw. A test whose upward search escapes its temporary
-//     directory stops there instead of at a workspace of the caller's, and
-//     anything written there fails the run.
-//   - It records the gw state directories and Git repositories the caller's
-//     environment points at before the tests and fails the run when any of
-//     them changed.
+//     private .gw. A gw search that escapes a test's temporary directory
+//     stops there instead of at a workspace of the caller's, and anything
+//     written there fails the run.
+//   - It records the enrollment of each .gw the caller's environment points
+//     at (GW_DIR, and above the working directory and TMPDIR) and fails the
+//     run when one changed: a gw search from the package directory would
+//     reach those.
+//
+// It does not watch the caller's Git repositories: the caller's editor or
+// another process may change them at any time, so a change is no evidence
+// against the tests, and the environment above keeps git away from them.
 package wsguard
 
 import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,29 +49,24 @@ var clientEnv = []string{
 
 // Run runs m isolated from the caller (see the package documentation) and
 // returns its exit code, or 1 when the tests changed the caller's gw state
-// or Git repositories, or wrote outside their temporary directories.
+// or wrote gw state outside their temporary directories.
 func Run(m *testing.M) int { return RunFunc(m.Run) }
 
 // RunFunc is Run for a package whose TestMain wraps m.Run in another
 // runner: run is called once, isolated, and returns the exit code.
 func RunFunc(run func() int) int {
 	dirs := Candidates(os.Getenv("GW_DIR"), workingDir(), os.TempDir())
-	repos := CallerRepos(os.Getenv("GIT_DIR"), workingDir())
-	StripEnv()
-	root, err := Contain()
+	root, err := Isolate()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "wsguard:", err)
 		return 1
 	}
-	before, reposBefore := Snapshot(dirs), SnapshotRepos(repos)
+	defer os.RemoveAll(root)
+	before := Snapshot(dirs)
 	code := run()
 	failed := false
 	if changed := Changed(before, Snapshot(dirs)); len(changed) > 0 {
 		report(os.Stderr, changed)
-		failed = true
-	}
-	if changed := ChangedRepos(reposBefore, SnapshotRepos(repos)); len(changed) > 0 {
-		reportRepos(os.Stderr, changed)
 		failed = true
 	}
 	if escaped := Escaped(root); len(escaped) > 0 {
@@ -73,11 +74,41 @@ func RunFunc(run func() int) int {
 			filepath.Join(root, ".gw"), strings.Join(escaped, ", "))
 		failed = true
 	}
-	_ = os.RemoveAll(root)
 	if failed && code == 0 {
 		code = 1
 	}
 	return code
+}
+
+// Isolate sets up the process environment for the tests: StripEnv, then
+// Contain, then GIT_CEILING_DIRECTORIES from GitCeilings. It returns the
+// contained root, which the caller removes.
+func Isolate() (string, error) {
+	StripEnv()
+	root, err := Contain()
+	if err != nil {
+		return "", err
+	}
+	if err := os.Setenv("GIT_CEILING_DIRECTORIES", GitCeilings(root, workingDir())); err != nil {
+		_ = os.RemoveAll(root)
+		return "", err
+	}
+	return root, nil
+}
+
+// GitCeilings is the GIT_CEILING_DIRECTORIES value that keeps git's
+// repository discovery inside root (the tests' temporary directories) and,
+// from the package directory pkgDir, out of the checkout above it. git does
+// not search a ceiling or above it. A directory whose path contains a colon
+// cannot be listed and is left out.
+func GitCeilings(root, pkgDir string) string {
+	ceilings := []string{root}
+	if pkgDir != "" {
+		if parent := filepath.Dir(pkgDir); !strings.Contains(parent, ":") {
+			ceilings = append(ceilings, parent)
+		}
+	}
+	return strings.Join(ceilings, ":")
 }
 
 // StripEnv removes the gw client variables and every GIT_* variable from the
@@ -223,113 +254,6 @@ func workingDir() string {
 		return ""
 	}
 	return dir
-}
-
-// CallerRepos lists the Git directories the caller's environment points at:
-// gitDir (GIT_DIR, relative to cwd when relative) and the repository that
-// contains cwd, with the common directory of a linked worktree.
-func CallerRepos(gitDir, cwd string) []string {
-	var dirs []string
-	add := func(dir string) {
-		dir = filepath.Clean(dir)
-		dirs = append(dirs, dir)
-		if raw, err := os.ReadFile(filepath.Join(dir, "commondir")); err == nil {
-			common := strings.TrimSpace(string(raw))
-			if !filepath.IsAbs(common) {
-				common = filepath.Join(dir, common)
-			}
-			dirs = append(dirs, filepath.Clean(common))
-		}
-	}
-	if gitDir != "" {
-		if !filepath.IsAbs(gitDir) && cwd != "" {
-			gitDir = filepath.Join(cwd, gitDir)
-		}
-		add(gitDir)
-	}
-	for dir := cwd; dir != ""; {
-		dotGit := filepath.Join(dir, ".git")
-		if info, err := os.Stat(dotGit); err == nil {
-			if info.IsDir() {
-				add(dotGit)
-			} else if raw, err := os.ReadFile(dotGit); err == nil {
-				if target, ok := strings.CutPrefix(strings.TrimSpace(string(raw)), "gitdir: "); ok {
-					if !filepath.IsAbs(target) {
-						target = filepath.Join(dir, target)
-					}
-					add(target)
-				}
-			}
-			break
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	slices.Sort(dirs)
-	return slices.Compact(dirs)
-}
-
-// SnapshotRepos records each Git directory's configuration, HEAD and refs:
-// what a stray git command run against it would change.
-func SnapshotRepos(dirs []string) map[string]string {
-	out := make(map[string]string)
-	for _, dir := range dirs {
-		for _, name := range []string{"HEAD", "config", "packed-refs"} {
-			out[filepath.Join(dir, name)] = fileState(filepath.Join(dir, name))
-		}
-		refs := filepath.Join(dir, "refs")
-		_ = filepath.WalkDir(refs, func(path string, d fs.DirEntry, err error) error {
-			if err == nil && !d.IsDir() {
-				out[path] = fileState(path)
-			}
-			return nil
-		})
-	}
-	return out
-}
-
-func fileState(path string) string {
-	raw, err := os.ReadFile(path)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return "missing"
-	case err != nil:
-		return "unreadable"
-	default:
-		return string(raw)
-	}
-}
-
-// ChangedRepos lists the Git files whose state differs between two
-// snapshots, including files that appeared.
-func ChangedRepos(before, after map[string]string) []string {
-	var out []string
-	for path, a := range after {
-		b, ok := before[path]
-		if !ok {
-			b = "missing"
-		}
-		if a != b {
-			out = append(out, path)
-		}
-	}
-	for path, b := range before {
-		if _, ok := after[path]; !ok && b != "missing" {
-			out = append(out, path)
-		}
-	}
-	slices.Sort(out)
-	return slices.Compact(out)
-}
-
-func reportRepos(w io.Writer, changed []string) {
-	fmt.Fprintln(w, "FAIL: tests changed the Git repository of whoever runs them; give every git command a repository and environment of its own:")
-	for _, path := range changed {
-		fmt.Fprintf(w, "  %s\n", path)
-	}
 }
 
 // Ceiling returns a GW_CEILING_DIRECTORIES value that stops gw's upward

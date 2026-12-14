@@ -140,41 +140,6 @@ func TestContainCatchesEscapedWrites(t *testing.T) {
 	}
 }
 
-// The caller's repository, named by GIT_DIR or containing the working
-// directory, is watched: a stray git config or ref write is a change.
-func TestRepoChangesAreSeen(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not installed")
-	}
-	repo := t.TempDir()
-	git := func(args ...string) {
-		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + repo, "GIT_CONFIG_NOSYSTEM=1"}
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-	git("init", "-q")
-	git("-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "--allow-empty", "-m", "x")
-	sub := filepath.Join(repo, "sub")
-	if err := os.Mkdir(sub, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct{ gitDir, cwd string }{{filepath.Join(repo, ".git"), ""}, {"", sub}} {
-		repos := CallerRepos(tc.gitDir, tc.cwd)
-		if !slices.Contains(repos, filepath.Join(repo, ".git")) {
-			t.Fatalf("CallerRepos(%q, %q) = %v", tc.gitDir, tc.cwd, repos)
-		}
-		before := SnapshotRepos(repos)
-		git("config", "remote.stray.url", "https://example.com/"+filepath.Base(tc.cwd))
-		git("branch", "stray-"+filepath.Base(tc.cwd+"x"))
-		if changed := ChangedRepos(before, SnapshotRepos(repos)); len(changed) < 2 {
-			t.Fatalf("config and ref writes not seen: %v", changed)
-		}
-	}
-}
-
 // A TMPDIR with a colon in its path cannot be a search ceiling: the
 // contained root moves to /tmp so the tests' ceilings can name it.
 func TestContainAvoidsColonTMPDIR(t *testing.T) {
@@ -223,5 +188,112 @@ func TestCeiling(t *testing.T) {
 	<-done
 	if !strings.Contains(rec.msg, "colon-separated") {
 		t.Fatalf("Ceiling with a colon in the path: %q, want a failure", rec.msg)
+	}
+}
+
+// gitIn runs git in dir with env, returning its combined output and error.
+func gitIn(dir string, env []string, args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// The guard's environment keeps git inside the test area: a caller's
+// repository above TMPDIR, in an ordinary, gitfile or reftable layout and
+// also when the caller's GIT_DIR names it, cannot be discovered or written
+// from a test's directory. The caller's refs and configuration are compared
+// as git reports them.
+func TestGitStaysInsideTestArea(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	base := []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.com"}
+	for _, layout := range []string{"ordinary", "gitfile", "reftable"} {
+		t.Run(layout, func(t *testing.T) {
+			caller := t.TempDir()
+			args := []string{"init", "-q"}
+			switch layout {
+			case "gitfile":
+				args = append(args, "--separate-git-dir", filepath.Join(t.TempDir(), "caller.git"))
+			case "reftable":
+				args = append(args, "--ref-format=reftable")
+			}
+			if out, err := gitIn(caller, base, append(args, ".")...); err != nil {
+				if layout == "reftable" {
+					t.Skipf("git without reftable: %s", out)
+				}
+				t.Fatalf("git init: %v\n%s", err, out)
+			}
+			for _, a := range [][]string{{"remote", "add", "origin", "https://github.com/caller/repo.git"}, {"commit", "-q", "--allow-empty", "-m", "c"}} {
+				if out, err := gitIn(caller, base, a...); err != nil {
+					t.Fatalf("git %v: %v\n%s", a, err, out)
+				}
+			}
+			state := func() string {
+				refs, _ := gitIn(caller, base, "for-each-ref")
+				cfg, _ := gitIn(caller, base, "config", "--local", "--list")
+				return refs + cfg
+			}
+			before := state()
+
+			// The caller runs the tests with TMPDIR inside its repository
+			// and GIT_DIR naming it.
+			tmp := filepath.Join(caller, "tmp")
+			if err := os.Mkdir(tmp, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("TMPDIR", tmp)
+			t.Setenv("GIT_DIR", filepath.Join(caller, ".git"))
+			t.Setenv("GIT_CEILING_DIRECTORIES", "")
+			root, err := Isolate()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(root) })
+			work := filepath.Join(root, "TestX", "001")
+			if err := os.MkdirAll(work, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			env := append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+			for _, write := range [][]string{{"tag", "stray"}, {"config", "remote.stray.url", "https://example.com/stray"}, {"branch", "stray"}} {
+				if out, err := gitIn(work, env, write...); err == nil {
+					t.Errorf("git %v from a test directory reached a repository:\n%s", write, out)
+				}
+			}
+			if after := state(); after != before {
+				t.Fatalf("caller repository changed:\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+		})
+	}
+}
+
+// Another process working in the caller's repository during the run (an
+// editor fetching, another agent tagging) does not fail it: the guard does
+// not attribute changes there to the tests.
+func TestRunIgnoresCallerRepositoryActivity(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	env := []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.com"}
+	caller := t.TempDir()
+	for _, a := range [][]string{{"init", "-q", "."}, {"commit", "-q", "--allow-empty", "-m", "c"}} {
+		if out, err := gitIn(caller, env, a...); err != nil {
+			t.Fatalf("git %v: %v\n%s", a, err, out)
+		}
+	}
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("GIT_CEILING_DIRECTORIES", "")
+	t.Setenv("GIT_DIR", filepath.Join(caller, ".git"))
+	code := RunFunc(func() int {
+		if out, err := gitIn(caller, env, "tag", "made-elsewhere"); err != nil {
+			t.Errorf("git tag: %v\n%s", err, out)
+		}
+		return 0
+	})
+	if code != 0 {
+		t.Fatalf("RunFunc = %d after another process tagged the caller's repository, want 0", code)
 	}
 }
