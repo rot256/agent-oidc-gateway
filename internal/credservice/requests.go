@@ -230,6 +230,8 @@ func pairUsage(permission string) string {
 	switch {
 	case permission == githubpolicy.PermContentsWrite:
 		return permission + " OWNER/REPO@<branch-pattern>[ delete] | OWNER/REPO@tag:<tag-pattern>[ delete][ update]"
+	case permission == githubpolicy.PermReposCreate:
+		return permission + " OWNER/REPO[ public|private|internal][ template=OWNER/REPO][ init]"
 	case githubpolicy.IsPermission(permission):
 		return permission + " OWNER/REPO"
 	case aws.IsPermission(permission):
@@ -405,7 +407,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 				"Use it without gw add (it is standing), or ask the human for it.")
 			continue
 		}
-		if githubpolicy.IsPermission(pair.Permission) {
+		if githubpolicy.IsRepositoryPermission(pair.Permission) {
 			item.slug = input.Target
 			if j := strings.IndexAny(item.slug, "@# "); j >= 0 {
 				item.slug = item.slug[:j]

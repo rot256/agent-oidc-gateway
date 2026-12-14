@@ -54,6 +54,8 @@ const (
 	TargetHetznerProject
 	TargetHCloudDNS
 	TargetRawSecret
+	// TargetRepoCreate is a repository to create (github:repos:create).
+	TargetRepoCreate
 	// TargetKindCount is the number of canonical target kinds.
 	TargetKindCount
 )
@@ -69,6 +71,12 @@ type Target struct {
 	Tag         string
 	AllowDelete bool
 	AllowUpdate bool
+
+	// Repository creation fields (owner/name <visibility>[ template=owner/name][ init]),
+	// with Owner and Repo naming the repository to create.
+	Visibility string // public, private or internal
+	Template   string // lowercased owner/name of the template repository, or ""
+	Init       bool   // GitHub adds an initial commit (README, license, .gitignore)
 
 	// Box target field (boxes.<name>).
 	Box string
@@ -112,6 +120,15 @@ func (t Target) String() string {
 		}
 		if t.AllowUpdate {
 			s += " update"
+		}
+		return s
+	case TargetRepoCreate:
+		s := t.Owner + "/" + t.Repo + " " + t.Visibility
+		if t.Template != "" {
+			s += " template=" + t.Template
+		}
+		if t.Init {
+			s += " init"
 		}
 		return s
 	case TargetBox:

@@ -1575,6 +1575,7 @@ func (c *memoryCore) authorizeSessionLocked(ctx context.Context, s *sessionState
 		RepoID:       repoID,
 		SessionID:    matched.sessionID,
 		GrantID:      matched.id,
+		Approver:     matched.approvedBy,
 		ExpiresAt:    earliestDeadline(matched.expiry(), s.deadline),
 		Ctx:          matched.ctx,
 		Done:         matched.ctx.Done(),

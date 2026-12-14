@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -422,10 +423,14 @@ type AuthorizationResult struct {
 	Client       string
 	SessionID    string
 	GrantID      string
-	RepoID       int64 // immutable repository ID for GitHub pairs, otherwise zero
-	ExpiresAt    time.Time
-	Ctx          context.Context
-	Done         <-chan struct{}
+	// Approver says who approved the grant: the approver's username, or
+	// policy:none (an approval-free rule's instant grant) or
+	// policy:standing (standing access).
+	Approver  string
+	RepoID    int64 // immutable repository ID for GitHub pairs, otherwise zero
+	ExpiresAt time.Time
+	Ctx       context.Context
+	Done      <-chan struct{}
 	// GrantDone holds the Done channels of every distinct grant matched by
 	// a multi-target authorization (such as a multi-branch Git push).
 	GrantDone []<-chan struct{}
@@ -603,4 +608,35 @@ type GrantView struct {
 	SourceIP     string        `json:"source_ip,omitempty"`
 	Scope        []grants.Pair `json:"-"` // Additional restrictions shown in the owner UI.
 	OwnedByActor bool          `json:"-"` // Set only on status snapshots for a verified actor.
+}
+
+// SpendGrant ends the grant that authorized r, for a permission whose grant
+// allows one use (github:repos:create creates its repository once). The
+// caller spends the grant after the use succeeded. Standing access is no
+// grant and is never spent; a grant that already ended is left alone. The
+// agent operation ctx belongs to still publishes its result: ending the
+// grant was its own effect, so r leaves the operation's fence.
+func (r *AuthorizationResult) SpendGrant(ctx context.Context) {
+	if r == nil || r.core == nil {
+		return
+	}
+	if f, ok := ctx.Value(agentOperationFenceKey{}).(*agentOperationFence); ok {
+		f.auths = slices.DeleteFunc(f.auths, func(a *AuthorizationResult) bool { return a == r })
+	}
+	c := r.core
+	c.mu.Lock()
+	defer c.unlock()
+	s := c.sessionsByID[r.SessionID]
+	if s == nil {
+		return
+	}
+	g := s.grants[r.GrantID]
+	if g == nil || g.isStanding() || g.ctx != r.Ctx {
+		return
+	}
+	now := c.now().UTC()
+	c.revokeGrantLocked(g)
+	s.lastUsedAt.record(now)
+	c.queueInfoLocked("grant_spent", "session", s.id, "grant", g.id, "client", s.client)
+	c.pruneSessionLocked(s, now)
 }

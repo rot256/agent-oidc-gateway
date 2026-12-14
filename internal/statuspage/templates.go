@@ -260,6 +260,11 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{if .AllowDelete}}<span class="term danger-text">{{if .IsTag}}Allows deleting matching tags.{{else}}Allows deleting matching branches.{{end}}</span>{{end}}
 {{if .AllowUpdate}}<span class="term danger-text">Allows overwriting existing tags.</span>{{end}}
 {{if .CanApprovePR}}<span class="term warning-text">Can approve pull requests as the gateway's GitHub account.</span>{{end}}
+{{if .Create}}
+<span class="term{{if eq .CreateVisibility "public"}} warning-text{{end}}">Visibility {{if eq .CreateVisibility "public"}}Public: anyone can see it{{else if eq .CreateVisibility "internal"}}Internal{{else}}Private{{end}}</span>
+<span class="term">{{if .CreateTemplate}}Copied from template <code><bdi>{{.CreateTemplate}}</bdi></code>{{else if .CreateInit}}Starts with a README, license or .gitignore that GitHub adds{{else}}Starts empty{{end}}</span>
+<span class="term">Creates this repository once. It gives no access to the new repository.</span>
+{{end}}
 {{if and .RepoID (not .HideVerifiedID)}}
 <span class="term">Repository ID {{.RepoID}} (verified when requested)</span>
 {{end}}

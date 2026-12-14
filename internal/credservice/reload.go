@@ -286,7 +286,7 @@ func checkRestartFields(old, next *config.Config) error {
 
 func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 	switch pair.Target.Kind {
-	case grants.TargetRepo, grants.TargetRepoBranch, grants.TargetRepoTag:
+	case grants.TargetRepo, grants.TargetRepoBranch, grants.TargetRepoTag, grants.TargetRepoCreate:
 		before, after := old.GitHub, next.GitHub
 		if !before.Token.Equal(after.Token) || before.EffectiveAPIBaseURL() != after.EffectiveAPIBaseURL() {
 			return true

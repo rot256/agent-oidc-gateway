@@ -9,7 +9,7 @@ import (
 
 // Scope describes which repositories GitHub targets may name, for the
 // capabilities listing.
-const Scope = "any repository the owner can reach (exact owner/name; trailing * allowed in github:contents:write branch/tag patterns)"
+const Scope = "any repository the owner can reach (exact owner/name; trailing * allowed in github:contents:write branch/tag patterns); github:repos:create names a repository that does not exist yet"
 
 // PermissionCapabilities describes the repo-scoped github:* permissions for
 // the capabilities permission list, in listing order. Each call returns a
@@ -25,6 +25,7 @@ func PermissionCapabilities() []grantval.PermissionCapability {
 		{Permission: PermIssuesWrite, Description: "Create, comment on, close, and reopen issues; implies issues read", TargetFormat: "owner/name"},
 		{Permission: PermActionsRead, Description: "List and view workflow runs, jobs, and CI logs", TargetFormat: "owner/name"},
 		{Permission: PermActionsWrite, Description: "Rerun workflow runs and failed jobs; implies actions read", TargetFormat: "owner/name"},
+		{Permission: PermReposCreate, Description: "Create this one new repository once (private unless public or internal is named; optionally from a template repository the agent can read, or with an initial commit GitHub generates); never changes, renames, transfers or deletes a repository and gives no access to the new one", TargetFormat: "owner/name[ public|private|internal][ template=owner/name][ init]"},
 	}
 }
 

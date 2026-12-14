@@ -25,6 +25,7 @@ var UILogFields = map[string][]string{
 	"grant_revoke_denied":         {"session", "grant", "actor"},
 	"grant_revoked":               {"session", "grant", "actor"},
 	"grant_revoked_policy_change": {"session", "grant", "reason"},
+	"grant_spent":                 {"session", "grant"},
 	"identity_authority_ended":    {"session", "principal_id", "client", "reason"},
 	"identity_authority_started":  {"session", "principal_id", "client"},
 	"session_revoke_denied":       {"actor"},

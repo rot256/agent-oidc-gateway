@@ -122,7 +122,7 @@ func (e *ApprovalEvidenceError) Unwrap() error { return e.Cause }
 
 func (e *ApprovalEvidenceError) Matches(pair grants.Pair) bool {
 	if e.Repository != "" {
-		return githubpolicy.IsPermission(pair.Permission) && repoSlug(pair) == e.Repository
+		return githubpolicy.IsRepositoryPermission(pair.Permission) && repoSlug(pair) == e.Repository
 	}
 	return pair == e.Pair
 }
@@ -272,7 +272,7 @@ func (c *memoryCore) queueRepoCheckFailedLocked(principal agentpki.SealedPrincip
 func bindingsForPairs(bindings map[string]repoBinding, pairs []grants.Pair) map[string]repoBinding {
 	var subset map[string]repoBinding
 	for _, pair := range pairs {
-		if b, ok := bindings[repoSlug(pair)]; githubpolicy.IsPermission(pair.Permission) && ok {
+		if b, ok := bindings[repoSlug(pair)]; githubpolicy.IsRepositoryPermission(pair.Permission) && ok {
 			if subset == nil {
 				subset = make(map[string]repoBinding)
 			}
@@ -369,7 +369,7 @@ func missingPushPair(pair grants.Pair, admitPush bool, agent string) grants.Pair
 // approval-free rule covers it (§5.1a).
 func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair, src authoritySource, admitPush bool) (*AuthorizationResult, error) {
 	slug := repoSlug(pairs[0])
-	checkRepo := githubpolicy.IsPermission(pairs[0].Permission)
+	checkRepo := githubpolicy.IsRepositoryPermission(pairs[0].Permission)
 	if checkRepo {
 		for i := range pairs {
 			pairs[i].Target.Owner = strings.ToLower(pairs[i].Target.Owner)

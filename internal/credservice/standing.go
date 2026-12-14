@@ -101,7 +101,7 @@ func (c *memoryCore) addStandingLocked(s *sessionState, st config.Standing, bind
 	if aws.IsPermission(st.Pair.Permission) {
 		g.awsLease = aws.NewLease(st.Pair.Target.AWS, awsSourceIP)
 	}
-	if githubpolicy.IsPermission(st.Pair.Permission) && binding.id > 0 {
+	if githubpolicy.IsRepositoryPermission(st.Pair.Permission) && binding.id > 0 {
 		g.repoBindings = map[string]repoBinding{repoSlug(st.Pair): binding}
 	}
 	s.grants[gid] = g

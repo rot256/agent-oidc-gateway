@@ -114,6 +114,7 @@ same category.
 | `github:issues:write` | `OWNER/REPO` | `issue create`, `comment`, `close`, `reopen`. |
 | `github:actions:read` | `OWNER/REPO` | `run list`, `run view` (logs), `run watch`. |
 | `github:actions:write` | `OWNER/REPO` | `run rerun`. |
+| `github:repos:create` | `OWNER/REPO[ public\|private\|internal][ template=OWNER/REPO][ init]` | Create this one new repository, once. Visibility defaults to `private`. `template=` copies a template repository (also needs `github:contents:read` on it); `init` lets GitHub add a README, license or `.gitignore`. Never changes or deletes a repository and gives no access to the new one: request read or write on it like any other repository. |
 
 Under the usual policy `github:read` and `github:contents:write` on
 `OWNER/REPO@agent/<name>/*` are standing access: used without `gw add`. Check

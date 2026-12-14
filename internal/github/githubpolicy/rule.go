@@ -110,6 +110,17 @@ type RepoRule struct {
 	HasTag        bool
 	AllowDelete   bool
 	AllowUpdate   bool
+
+	// github:repos:create rules: the owner ("*" or a lowercased login), the
+	// lowercased name pattern ("*", exact, or trailing '*', may contain
+	// {agent}), and what the rule allows beyond private repositories
+	// created without a template.
+	IsCreate      bool
+	CreateOwner   string
+	CreateName    string
+	AllowPublic   bool
+	AllowInternal bool
+	AllowTemplate bool
 }
 
 // ParseRule parses a `github:<perm> [target] [options...]` credential group
@@ -117,6 +128,9 @@ type RepoRule struct {
 func ParseRule(perm, target string, opts []string) (string, RepoRule, error) {
 	if perm != ruleWildcard && !IsPermission(perm) {
 		return "", RepoRule{}, &RuleError{Reason: RuleReasonUnknownPermission, Value: perm}
+	}
+	if perm == PermReposCreate {
+		return parseCreateRule(target, opts)
 	}
 
 	if perm != PermContentsWrite {
@@ -241,9 +255,14 @@ func (r RepoRule) MatchesRepo(rulePerm, agentName string, pair grantval.Pair) bo
 	if !strings.HasPrefix(pair.Permission, PermissionPrefix) {
 		return false
 	}
+	// The github:* wildcard covers the repository permissions only:
+	// creating repositories is named on its own.
+	if rulePerm == PermReposCreate || pair.Permission == PermReposCreate {
+		return r.matchesCreate(rulePerm, agentName, pair)
+	}
 	switch rulePerm {
 	case ruleWildcard:
-		if !IsPermission(pair.Permission) {
+		if !IsRepositoryPermission(pair.Permission) {
 			return false
 		}
 	case PermRead:
@@ -321,6 +340,12 @@ func (r RepoRule) MatchesRepo(rulePerm, agentName string, pair grantval.Pair) bo
 // As on GitHub, write implies read: a read pair is also covered by the
 // standing pair of a matching write rule.
 func (r RepoRule) StandingPair(rulePerm, agentName string, pair grantval.Pair) (grantval.Pair, bool) {
+	if pair.Permission == PermReposCreate {
+		if !r.MatchesRepo(rulePerm, agentName, pair) {
+			return grantval.Pair{}, false
+		}
+		return pair, true
+	}
 	if !IsConcretePermission(pair.Permission) {
 		return grantval.Pair{}, false
 	}

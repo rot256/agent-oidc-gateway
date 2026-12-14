@@ -45,6 +45,7 @@ var standingClasses = map[string]StandingClass{
 	githubpolicy.PermIssuesWrite:       StandingAllowed,
 	githubpolicy.PermActionsRead:       StandingAllowed,
 	githubpolicy.PermActionsWrite:      StandingAllowed,
+	githubpolicy.PermReposCreate:       StandingAllowed,
 
 	sshpolicy.PermSignCommit:  StandingAllowed,
 	secretpolicy.PermTokenUse: StandingAllowed,

@@ -12,7 +12,8 @@ import (
 )
 
 // GitHub repository permissions mirroring GitHub's own repository permission
-// categories, plus github:read as a shorthand for all four read permissions.
+// categories, plus github:read as a shorthand for all four read permissions,
+// and github:repos:create, which creates one new repository under an account.
 const (
 	PermRead              = "github:read"
 	PermContentsRead      = "github:contents:read"
@@ -23,6 +24,7 @@ const (
 	PermIssuesWrite       = "github:issues:write"
 	PermActionsRead       = "github:actions:read"
 	PermActionsWrite      = "github:actions:write"
+	PermReposCreate       = "github:repos:create"
 )
 
 // ReadPermissions returns the four concrete GitHub read permissions in
@@ -73,8 +75,16 @@ func RulePermissions(rulePerm string) []string {
 }
 
 // IsPermission reports whether perm is a valid GitHub permission, including
-// the github:read shorthand.
+// the github:read shorthand and github:repos:create.
 func IsPermission(perm string) bool {
+	return IsRepositoryPermission(perm) || perm == PermReposCreate
+}
+
+// IsRepositoryPermission reports whether perm acts on an existing
+// repository (the concrete repository permissions and github:read), whose
+// identity the gateway pins. github:repos:create names a repository that
+// does not exist yet and is not one.
+func IsRepositoryPermission(perm string) bool {
 	return perm == PermRead || IsConcretePermission(perm)
 }
 
@@ -208,15 +218,20 @@ func ParseRepoTarget(raw string) (grantval.Target, error) {
 
 // ParsePairTarget strictly validates and canonicalizes a GitHub target for perm.
 // Only github:contents:write accepts branch/tag patterns and delete/update
-// options; all other GitHub permissions accept bare owner/name only.
+// options, and only github:repos:create accepts creation options; all other
+// GitHub permissions accept bare owner/name only.
 func ParsePairTarget(perm, raw string) (grantval.Target, error) {
 	if !IsPermission(perm) {
 		return grantval.Target{}, &TargetError{Reason: TargetReasonUnknownPerm, Value: perm}
 	}
-	if perm != PermContentsWrite {
+	switch perm {
+	case PermContentsWrite:
+		return ParseContentsWriteTarget(raw)
+	case PermReposCreate:
+		return ParseRepoCreateTarget(raw)
+	default:
 		return ParseRepoTarget(raw)
 	}
-	return ParseContentsWriteTarget(raw)
 }
 
 // splitTargetAndOptions splits a contents:write target string into its

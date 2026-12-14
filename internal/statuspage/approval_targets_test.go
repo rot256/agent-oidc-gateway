@@ -58,7 +58,7 @@ func (s *approvalTargetService) ReviewRequest(ctx context.Context, _ string, _ s
 			if pair.Target.Kind == grants.TargetCloudflare {
 				pv.CloudflareResource = "cloudflare-zone-id"
 			}
-			if githubpolicy.IsPermission(pair.Permission) {
+			if githubpolicy.IsRepositoryPermission(pair.Permission) {
 				pv.RepoFullName, pv.RepoID = pair.Target.Owner+"/"+pair.Target.Repo, 12
 			}
 			view.PairViews = append(view.PairViews, pv)
@@ -89,10 +89,18 @@ func TestApprovePageRendersEveryTargetKind(t *testing.T) {
 			{"sign:commit", grants.Target{}, []string{"Sign Commits"}},
 			{"gateway:logs", grants.Target{}, []string{"Read Gateway Logs"}},
 		},
-		grants.TargetRepo:        {{"github:contents:read", grants.Target{Owner: "acme", Repo: "infra"}, []string{"acme/infra", "Contents Read"}}},
-		grants.TargetRepoBranch:  {{"github:contents:write", grants.Target{Owner: "acme", Repo: "infra", Branch: "feature"}, []string{"acme/infra", "Write", "feature"}}},
-		grants.TargetRepoTag:     {{"github:contents:write", grants.Target{Owner: "acme", Repo: "infra", Tag: "v*", AllowUpdate: true}, []string{"acme/infra", "Write", "tag:v* update"}}},
-		grants.TargetBox:         {{"ssh:box:agent", grants.Target{Box: "box"}, []string{"box"}}},
+		grants.TargetRepo:       {{"github:contents:read", grants.Target{Owner: "acme", Repo: "infra"}, []string{"acme/infra", "Contents Read"}}},
+		grants.TargetRepoBranch: {{"github:contents:write", grants.Target{Owner: "acme", Repo: "infra", Branch: "feature"}, []string{"acme/infra", "Write", "feature"}}},
+		grants.TargetRepoTag:    {{"github:contents:write", grants.Target{Owner: "acme", Repo: "infra", Tag: "v*", AllowUpdate: true}, []string{"acme/infra", "Write", "tag:v* update"}}},
+		grants.TargetBox:        {{"ssh:box:agent", grants.Target{Box: "box"}, []string{"box"}}},
+		grants.TargetRepoCreate: {
+			{"github:repos:create", grants.Target{Owner: "acme", Repo: "widgets", Visibility: "private"},
+				[]string{"GitHub Repos Create", "<bdi>acme/widgets</bdi>", "Visibility Private", "Starts empty", "Creates this repository once. It gives no access to the new repository."}},
+			{"github:repos:create", grants.Target{Owner: "acme", Repo: "widgets", Visibility: "public", Template: "acme/template"},
+				[]string{"Visibility Public: anyone can see it", "Copied from template <code><bdi>acme/template</bdi></code>"}},
+			{"github:repos:create", grants.Target{Owner: "acme", Repo: "widgets", Visibility: "internal", Init: true},
+				[]string{"Visibility Internal", "Starts with a README, license or .gitignore that GitHub adds"}},
+		},
 		grants.TargetRawSecret:   {{"token:raw", grants.Target{Secret: "inference"}, []string{"inference"}}},
 		grants.TargetDestination: {{"token:use", grants.Target{Secret: "inference", Destination: "https://api.example.com:8443"}, []string{"inference@https://api.example.com:8443"}}},
 		grants.TargetAWS:         {{"aws:assume", grants.Target{AWS: aws.Target{Template: "read", Resource: "arn:aws:s3:::example"}}, []string{"read@arn:aws:s3:::example"}}},

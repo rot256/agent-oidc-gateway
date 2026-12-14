@@ -230,11 +230,17 @@ type permissionRow struct {
 	// RepoProblem says why a repository failed its decision-time check.
 	RepoProblem string
 	// Unavailable marks a grant the page cannot describe.
-	Unavailable          bool
-	RepoID               int64
-	IPRestricted         bool
-	AllowedIPs           string
-	ReportedIP           string
+	Unavailable  bool
+	RepoID       int64
+	IPRestricted bool
+	AllowedIPs   string
+	ReportedIP   string
+	// Create is set for github:repos:create: the repository to create is
+	// Target; the visibility, template and initial commit are below.
+	Create               bool
+	CreateVisibility     string
+	CreateTemplate       string
+	CreateInit           bool
 	Raw                  bool
 	RawDeliverable       bool
 	MaxRedemptions       int
@@ -392,6 +398,7 @@ var permissionActions = map[string]string{
 	githubpolicy.PermIssuesWrite:       "GitHub Issues Write",
 	githubpolicy.PermActionsRead:       "GitHub Actions Read",
 	githubpolicy.PermActionsWrite:      "GitHub Actions Write",
+	githubpolicy.PermReposCreate:       "GitHub Repos Create",
 	"aws:assume":                       "AWS Role",
 	"hcloud:read":                      "Hetzner Cloud Read",
 	"hcloud:write":                     "Hetzner Cloud Write",
@@ -445,6 +452,13 @@ func newPermissionRow(pair grants.Pair, repoName string, scope []grants.Pair) (p
 	}
 	if strings.ContainsFunc(row.Target, func(r rune) bool { return r >= utf8.RuneSelf }) {
 		row.EscapedTarget = strconv.QuoteToASCII(row.Target)
+	}
+	if pair.Permission == githubpolicy.PermReposCreate {
+		row.Create = true
+		row.Target = pair.Target.Owner + "/" + pair.Target.Repo
+		row.CreateVisibility = pair.Target.Visibility
+		row.CreateTemplate = pair.Target.Template
+		row.CreateInit = pair.Target.Init
 	}
 	for _, boundary := range scope {
 		row.Scope = append(row.Scope, boundary.Target.String())
@@ -597,7 +611,7 @@ func isGitHubRepoTargetKind(kind grants.TargetKind) bool {
 func collidingRepoNames(pvs []credservice.ApprovePairView) map[string]bool {
 	keysByName := make(map[string]map[string]struct{})
 	for _, pv := range pvs {
-		if !githubpolicy.IsPermission(pv.Pair.Permission) || !isGitHubRepoTargetKind(pv.Pair.Target.Kind) {
+		if !githubpolicy.IsRepositoryPermission(pv.Pair.Permission) || !isGitHubRepoTargetKind(pv.Pair.Target.Kind) {
 			continue
 		}
 		if _, ok := reviewPermission(pv); !ok {
@@ -663,7 +677,7 @@ func buildPermissionEntries(inputs []permissionInput, colliding map[string]bool)
 	for _, in := range inputs {
 		pv := in.PairView
 		row := in.Row
-		if !githubpolicy.IsPermission(pv.Pair.Permission) {
+		if !githubpolicy.IsRepositoryPermission(pv.Pair.Permission) {
 			r := row
 			otherEntries = append(otherEntries, permissionEntry{Row: &r})
 			continue
@@ -828,7 +842,7 @@ func reviewPermission(pv credservice.ApprovePairView) (permissionRow, bool) {
 	row.RepoID = pv.RepoID
 	row.CloudflareResource = pv.CloudflareResource
 	switch {
-	case githubpolicy.IsPermission(pv.Pair.Permission):
+	case githubpolicy.IsRepositoryPermission(pv.Pair.Permission):
 		row.EvidenceKind = "Repository"
 		row.Unverified = pv.RepoID <= 0 || pv.RepoFullName == ""
 	case cloudflare.IsPermission(pv.Pair.Permission):
@@ -1225,7 +1239,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 				}
 				row.Term = term
 				_, repoName := repoGroupKeyAndName(pv)
-				showRepoID := ok && githubpolicy.IsPermission(pv.Pair.Permission) && pv.RepoID > 0 && colliding[strings.ToLower(repoName)]
+				showRepoID := ok && githubpolicy.IsRepositoryPermission(pv.Pair.Permission) && pv.RepoID > 0 && colliding[strings.ToLower(repoName)]
 				itemLabels = append(itemLabels, grantItemLabel(row, grant.ID, !ok, showRepoID))
 				grantInputs = append(grantInputs, permissionInput{PairView: pv, Row: row})
 				itemIdx++
