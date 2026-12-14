@@ -2,11 +2,10 @@
 // repository (the current directory), with the repository's tags read from
 // git.
 //
-//	releasenotes check <base>  a pull request (base...HEAD) adds no release
-//	                           notes, or one valid new release; prints it
-//	releasenotes current       prints "<tag> tagged" or "<tag> untagged" for
-//	                           the release main's notes call for, or nothing
-//	releasenotes notes <tag>   prints the path of tag's non-empty notes
+//	releasenotes check <base>     checks release notes added by a pull request
+//	releasenotes push <before>    prints the tag added by a push (before..HEAD)
+//	releasenotes notes <tag>      prints the path of the tag's non-empty notes
+//	releasenotes prerelease <tag> prints whether the tag is a prerelease
 package main
 
 import (
@@ -19,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/releasenotes"
+	"golang.org/x/mod/semver"
 )
 
 func main() {
@@ -32,12 +32,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch {
 	case len(args) == 2 && args[0] == "check":
 		out, err = check(fsys, args[1])
-	case len(args) == 1 && args[0] == "current":
-		out, err = current(fsys)
+	case len(args) == 2 && args[0] == "push":
+		out, err = push(fsys, args[1])
+	case len(args) == 2 && args[0] == "prerelease":
+		var tag string
+		tag, err = releasenotes.VersionOf(releasenotes.File(args[1]))
+		out = fmt.Sprint(semver.Prerelease(tag) != "")
 	case len(args) == 2 && args[0] == "notes":
 		out, err = releasenotes.Notes(fsys, args[1])
 	default:
-		fmt.Fprintln(stderr, "usage: releasenotes check <base> | current | notes <tag>")
+		fmt.Fprintln(stderr, "usage: releasenotes check <base> | push <before> | notes <tag> | prerelease <tag>")
 		return 2
 	}
 	if err != nil {
@@ -51,7 +55,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func check(fsys fs.FS, base string) (string, error) {
-	added, err := gitLines("diff", "--no-renames", "--diff-filter=A", "--name-only", base+"...HEAD", "--", releasenotes.Dir+"/")
+	added, err := addedNotes(base + "...HEAD")
 	if err != nil {
 		return "", err
 	}
@@ -66,19 +70,18 @@ func check(fsys fs.FS, base string) (string, error) {
 	return "release " + tag, nil
 }
 
-func current(fsys fs.FS) (string, error) {
-	tags, err := gitLines("tag", "--list", "v*")
+func push(fsys fs.FS, before string) (string, error) {
+	added, err := addedNotes(before + "..HEAD")
 	if err != nil {
 		return "", err
 	}
-	tag, tagged, err := releasenotes.Current(fsys, tags)
-	if err != nil || tag == "" {
-		return "", err
-	}
-	if tagged {
-		return tag + " tagged", nil
-	}
-	return tag + " untagged", nil
+	// The PR check already compared versions. Tags created by other pushes
+	// can change between this push and its retry, so only check the notes.
+	return releasenotes.CheckAdded(fsys, added, nil)
+}
+
+func addedNotes(commitRange string) ([]string, error) {
+	return gitLines("diff", "--no-renames", "--diff-filter=A", "--name-only", "--end-of-options", commitRange, "--", releasenotes.Dir+"/")
 }
 
 func gitLines(args ...string) ([]string, error) {

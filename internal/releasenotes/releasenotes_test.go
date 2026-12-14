@@ -2,6 +2,7 @@ package releasenotes
 
 import (
 	"errors"
+	"io/fs"
 	"testing"
 	"testing/fstest"
 )
@@ -89,39 +90,13 @@ func TestCheckAddedWithoutTags(t *testing.T) {
 	}
 }
 
-func TestCurrent(t *testing.T) {
-	tags := []string{"v0.3.1", "v0.4.0"}
-	for _, tc := range []struct {
-		name       string
-		files      map[string]string
-		want       string
-		wantTagged bool
-		wantErr    error
-	}{
-		{"no directory", map[string]string{"README.md": "x"}, "", false, nil},
-		{"new release", map[string]string{"release-notes/v0.4.0.md": "a", "release-notes/v0.5.0.md": "b"}, "v0.5.0", false, nil},
-		{"already tagged", map[string]string{"release-notes/v0.4.0.md": "a"}, "v0.4.0", true, nil},
-		{"two untagged", map[string]string{"release-notes/v0.5.0.md": "a", "release-notes/v0.6.0.md": "b"}, "", false, ErrSeveral},
-		{"untagged below a newer one", map[string]string{"release-notes/v0.3.5.md": "a", "release-notes/v0.4.0.md": "b"}, "", false, ErrNotHigher},
-		{"untagged below the latest tag", map[string]string{"release-notes/v0.3.5.md": "a"}, "", false, ErrNotHigher},
-		{"empty notes", map[string]string{"release-notes/v0.5.0.md": "\n"}, "", false, ErrEmpty},
-		{"malformed name", map[string]string{"release-notes/v0.5.0.md": "a", "release-notes/notes.md": "b"}, "", false, ErrName},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tag, tagged, err := Current(notesFS(tc.files), tags)
-			if tag != tc.want || tagged != tc.wantTagged || !errors.Is(err, tc.wantErr) || (tc.wantErr == nil) != (err == nil) {
-				t.Fatalf("Current = %q, %v, %v; want %q, %v, %v", tag, tagged, err, tc.want, tc.wantTagged, tc.wantErr)
-			}
-		})
-	}
-}
-
 func TestNotes(t *testing.T) {
 	fsys := notesFS(map[string]string{"release-notes/v0.4.0.md": "notes\n", "release-notes/v0.5.0.md": ""})
 	if p, err := Notes(fsys, "v0.4.0"); p != "release-notes/v0.4.0.md" || err != nil {
 		t.Errorf("Notes(v0.4.0) = %q, %v", p, err)
 	}
-	for tag, want := range map[string]error{"v0.5.0": ErrEmpty, "v0.6.0": ErrMissing, "main": ErrName, "../x": ErrName} {
+	fsys["release-notes/v0.7.0.md"] = &fstest.MapFile{Mode: fs.ModeSymlink, Data: []byte("v0.4.0.md")}
+	for tag, want := range map[string]error{"v0.5.0": ErrEmpty, "v0.6.0": ErrMissing, "v0.7.0": ErrName, "main": ErrName, "../x": ErrName} {
 		if _, err := Notes(fsys, tag); !errors.Is(err, want) {
 			t.Errorf("Notes(%q) error = %v, want %v", tag, err, want)
 		}

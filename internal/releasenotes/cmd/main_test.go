@@ -88,25 +88,8 @@ func TestCheckPullRequestRejectsOldVersion(t *testing.T) {
 	}
 }
 
-func TestCurrent(t *testing.T) {
-	git := gitRepo(t)
-	if code, out, _ := runCmd("current"); code != 0 || out != "" {
-		t.Fatalf("no notes: exit %d, stdout %q", code, out)
-	}
-	writeFile(t, "release-notes/v0.4.0.md", "notes\n")
-	git("add", ".")
-	git("commit", "-q", "-m", "release")
-	if code, out, errOut := runCmd("current"); code != 0 || out != "v0.4.0 untagged\n" {
-		t.Fatalf("untagged: exit %d, stdout %q, stderr %q", code, out, errOut)
-	}
-	git("tag", "-a", "-m", "v0.4.0", "v0.4.0")
-	if code, out, errOut := runCmd("current"); code != 0 || out != "v0.4.0 tagged\n" {
-		t.Fatalf("tagged: exit %d, stdout %q, stderr %q", code, out, errOut)
-	}
-}
-
 func TestUsage(t *testing.T) {
-	for _, args := range [][]string{nil, {"check"}, {"current", "x"}, {"notes"}, {"publish"}} {
+	for _, args := range [][]string{nil, {"check"}, {"push"}, {"notes"}, {"publish"}} {
 		if code, out, errOut := runCmd(args...); code != 2 || out != "" || !strings.HasPrefix(errOut, "usage: ") {
 			t.Errorf("%q: exit %d, stdout %q, stderr %q", args, code, out, errOut)
 		}

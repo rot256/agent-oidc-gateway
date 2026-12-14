@@ -18,9 +18,10 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same PR or branch cancels the older run.
+# Main pushes can each add a release. Keep a separate group for every push
+# so a newer push displaces neither a running nor a pending main run.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -444,9 +445,8 @@ jobs:
         run: go run ./internal/releasenotes/cmd check "$BASE_SHA"
 
   # On a push to main, after every other job passed for this commit: if
-  # release-notes/ calls for a release with no tag yet, tag this commit
-  # (unsigned annotated tag) and start release.yml on the tag
-  # (scripts/tag-release.sh). Re-running is safe.
+  # the push added release notes, tag its commit and start release.yml on
+  # the tag. A retry uses the same push range and commit.
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [verify, concurrency, e2e, integration, oracle-tools]
@@ -471,4 +471,5 @@ jobs:
       - name: Tag the release and start release.yml
         env:
           GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
         run: ./scripts/tag-release.sh
