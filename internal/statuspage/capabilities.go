@@ -152,21 +152,29 @@ func pairWarnings(row permissionRow) []permissionWarning {
 	return out
 }
 
+// capabilityGroupKey groups pairs by capability name, target, and recorded
+// definition identity so concurrent live generations with the same name and
+// target stay separate.
+type capabilityGroupKey struct {
+	Ref   config.CapabilityRef
+	DefID string
+}
+
 // splitCapabilityInputs separates the inputs requested through a
-// capability, grouped by capability and target in first-seen order, from
-// the others. refs[i] is the capability of inputs[i].
-func splitCapabilityInputs(inputs []permissionInput, refs []config.CapabilityRef) (groups []config.CapabilityRef, grouped map[config.CapabilityRef][]permissionInput, rest []permissionInput) {
-	grouped = make(map[config.CapabilityRef][]permissionInput)
+// capability, grouped by capability, target, and definition identity in
+// first-seen order, from the others. keys[i] identifies inputs[i].
+func splitCapabilityInputs(inputs []permissionInput, keys []capabilityGroupKey) (groups []capabilityGroupKey, grouped map[capabilityGroupKey][]permissionInput, rest []permissionInput) {
+	grouped = make(map[capabilityGroupKey][]permissionInput)
 	for i, in := range inputs {
-		ref := refs[i]
-		if ref.IsZero() {
+		key := keys[i]
+		if key.Ref.IsZero() {
 			rest = append(rest, in)
 			continue
 		}
-		if _, ok := grouped[ref]; !ok {
-			groups = append(groups, ref)
+		if _, ok := grouped[key]; !ok {
+			groups = append(groups, key)
 		}
-		grouped[ref] = append(grouped[ref], in)
+		grouped[key] = append(grouped[key], in)
 	}
 	return groups, grouped, rest
 }
@@ -213,13 +221,35 @@ func plainEntries(inputs []permissionInput) []permissionEntry {
 	return entries
 }
 
-// sessionCapability returns the agent's access from capability ref, or the
-// zero value when the snapshot has none.
-func sessionCapability(view credservice.SessionView, ref config.CapabilityRef) credservice.CapabilityAccess {
-	for _, access := range view.Capabilities {
-		if access.Name == ref.Name && access.Target == ref.Target {
-			return access
+// sessionCapability returns the agent's access matching key and its live
+// grant IDs, or the zero value when the snapshot has none.
+func sessionCapability(view credservice.SessionView, key capabilityGroupKey, groupInputs []permissionInput) credservice.CapabilityAccess {
+	grantIDs := make(map[string]struct{}, len(groupInputs))
+	for _, in := range groupInputs {
+		if in.Row.Grant != nil && in.Row.Grant.GrantID != "" {
+			grantIDs[in.Row.Grant.GrantID] = struct{}{}
 		}
+	}
+	var fallback *credservice.CapabilityAccess
+	for i := range view.Capabilities {
+		access := &view.Capabilities[i]
+		if access.Name != key.Ref.Name || access.Target != key.Ref.Target {
+			continue
+		}
+		if fallback == nil {
+			fallback = access
+		}
+		if len(grantIDs) == 0 {
+			return *access
+		}
+		for _, p := range access.Pairs {
+			if _, ok := grantIDs[p.GrantID]; ok {
+				return *access
+			}
+		}
+	}
+	if fallback != nil {
+		return *fallback
 	}
 	return credservice.CapabilityAccess{}
 }

@@ -17,7 +17,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
@@ -554,11 +553,11 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 		inputs = append(inputs, permissionInput{PairView: pv, Row: row})
 	}
 	colliding := collidingRepoNames(view.PairViews)
-	refs := make([]config.CapabilityRef, len(view.PairViews))
+	keys := make([]capabilityGroupKey, len(view.PairViews))
 	for i, pv := range view.PairViews {
-		refs[i] = pv.Capability
+		keys[i] = capabilityGroupKey{Ref: pv.Capability, DefID: pv.CapabilityDefID}
 	}
-	groups, grouped, rest := splitCapabilityInputs(inputs, refs)
+	groups, grouped, rest := splitCapabilityInputs(inputs, keys)
 	sharedTerm, _ := sharedTermAndApprover(inputs)
 	entries, ok := buildPermissionEntriesWith(rest, colliding, sharedTerm, nil)
 	if !ok {
@@ -569,19 +568,28 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 		SharedTerm: sharedTerm,
 		CardClass:  "card permissions",
 	}
-	for _, ref := range groups {
+	for _, key := range groups {
+		groupInputs := grouped[key]
 		description := ""
-		for _, d := range view.Capabilities {
-			if d.Name == ref.Name {
-				description = d.Description
+		for _, in := range groupInputs {
+			if in.PairView.CapabilityDescription != "" {
+				description = in.PairView.CapabilityDescription
+				break
 			}
 		}
-		groupInputs := grouped[ref]
+		if description == "" {
+			for _, d := range view.Capabilities {
+				if d.Name == key.Ref.Name {
+					description = d.Description
+					break
+				}
+			}
+		}
 		groupShared, _ := sharedTermAndApprover(groupInputs)
 		if sharedTerm != nil {
 			groupShared = sharedTerm
 		}
-		group, ok := buildCapabilityGroup(ref, description, groupInputs, colliding, permissionListView{SharedTerm: groupShared})
+		group, ok := buildCapabilityGroup(key.Ref, description, groupInputs, colliding, permissionListView{SharedTerm: groupShared})
 		if !ok {
 			return data, approvalTargetError
 		}
@@ -1222,9 +1230,10 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 	colliding := collidingRepoNames(allPairs)
 	for agentIdx, identity := range snap.Sessions {
 		inputs := make([]permissionInput, 0, len(identity.Grants))
-		var refs []config.CapabilityRef
+		var keys []capabilityGroupKey
 		itemIdx := 0
 		for _, grant := range identity.Grants {
+			groupKey := capabilityGroupKey{Ref: grant.Capability, DefID: grant.CapabilityDefID}
 			term := grantTerm{Lifetime: grantLifetime(grant.Lifetime, grant.AccessDuration, grant.Refreshable, grant.MaxLifetime)}
 			if !grant.ExpiresAt.IsZero() {
 				term.ExpiresAt = displayDate(grant.ExpiresAt)
@@ -1257,7 +1266,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 				action.RevokeText = grantRevokeText(1)
 				row.Grant = &action
 				inputs = append(inputs, permissionInput{Row: row})
-				refs = append(refs, grant.Capability)
+				keys = append(keys, groupKey)
 				itemIdx++
 				continue
 			}
@@ -1291,23 +1300,33 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 			}
 			inputs = append(inputs, grantInputs...)
 			for range grantInputs {
-				refs = append(refs, grant.Capability)
+				keys = append(keys, groupKey)
 			}
 		}
-		groups, grouped, rest := splitCapabilityInputs(inputs, refs)
+		groups, grouped, rest := splitCapabilityInputs(inputs, keys)
 		sharedTerm, sharedApprover := sharedTermAndApprover(inputs)
 		entries, ok := buildPermissionEntriesWith(rest, colliding, sharedTerm, sharedApprover)
 		if !ok {
 			entries = plainEntries(rest)
 		}
 		var capabilityGroups []capabilityGroupView
-		for _, ref := range groups {
-			access := sessionCapability(identity, ref)
+		for _, key := range groups {
+			groupInputs := grouped[key]
+			access := sessionCapability(identity, key, groupInputs)
+			description := access.Description
+			if description == "" {
+				for _, in := range groupInputs {
+					if in.PairView.CapabilityDescription != "" {
+						description = in.PairView.CapabilityDescription
+						break
+					}
+				}
+			}
 			list := permissionListView{SharedTerm: sharedTerm, SharedApprover: sharedApprover, CSRFToken: page.CSRFToken}
-			group, ok := buildCapabilityGroup(ref, access.Description, grouped[ref], colliding, list)
+			group, ok := buildCapabilityGroup(key.Ref, description, groupInputs, colliding, list)
 			if !ok {
-				group = capabilityGroupView{Name: ref.Name, Target: ref.Target, Description: access.Description, List: list}
-				group.List.Entries, group.List.CardClass = plainEntries(grouped[ref]), "capability-pairs"
+				group = capabilityGroupView{Name: key.Ref.Name, Target: key.Ref.Target, Description: description, List: list}
+				group.List.Entries, group.List.CardClass = plainEntries(groupInputs), "capability-pairs"
 			}
 			group.Partial = access.Partial
 			for _, pair := range access.Pairs {

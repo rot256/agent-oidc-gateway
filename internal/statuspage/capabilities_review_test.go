@@ -101,3 +101,158 @@ func TestCapabilitiesReviewApprovalSummaryWarningsAndLifetime(t *testing.T) {
 		}
 	})
 }
+
+func TestCapabilitiesReviewBoundedRawSummaryPerTarget(t *testing.T) {
+	ref := config.CapabilityRef{Name: "run"}
+	v := credservice.ApprovePageView{
+		RequestID:    "deadbeef",
+		RequestNonce: "11223344",
+		Terms:        "abcd",
+		State:        credservice.RequestPending,
+		Identity:     testReviewIdentity(),
+		Capabilities: []credservice.CapabilityDescription{{Name: ref.Name, Description: "Run & review"}},
+	}
+	for _, p := range []string{"first", "second"} {
+		pair, e := grants.ParsePair("token:raw", p, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		v.Pairs = append(v.Pairs, pair)
+		v.PairViews = append(v.PairViews, credservice.ApprovePairView{
+			Pair: pair, Capability: ref, AccessDuration: time.Hour, Refresh: true, MaxLifetime: 3 * time.Hour, MaxRedemptions: 3,
+		})
+	}
+	other, _ := grants.ParsePair("gateway:logs", "", nil)
+	v.Pairs = append(v.Pairs, other)
+	v.PairViews = append(v.PairViews, credservice.ApprovePairView{Pair: other, AccessDuration: time.Minute})
+	b := renderTestUI(t, &reviewRenderService{view: v}, nil)("GET", "/approve/deadbeef", nil).Body.String()
+	pre, _, ok := strings.Cut(b, `<details class="capability-details">`)
+	if !ok {
+		t.Fatal("no details")
+	}
+	for _, s := range []string{
+		"first</bdi></code>: Redemption Limit 3",
+		"second</bdi></code>: Redemption Limit 3",
+		"Run &amp; review",
+		"maximum lifetime of 3h",
+	} {
+		if !strings.Contains(pre, s) {
+			t.Error(s)
+		}
+	}
+	if strings.Count(pre, "Revoking access cannot recall copies.") != 2 {
+		t.Error("expected copy warning per target")
+	}
+}
+
+func TestCapabilitiesReviewSeparateGenerationsAndPendingDescription(t *testing.T) {
+	t.Run("pending_uses_recorded_description", func(t *testing.T) {
+		ref := config.CapabilityRef{Name: "kit"}
+		pair, err := grants.ParsePair("gateway:logs", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		view := credservice.ApprovePageView{
+			RequestID:    "deadbeef",
+			RequestNonce: "11223344",
+			Terms:        "abcd",
+			State:        credservice.RequestPending,
+			Identity:     testReviewIdentity(),
+			Pairs:        []grants.Pair{pair},
+			PairViews: []credservice.ApprovePairView{{
+				Pair:                  pair,
+				Capability:            ref,
+				CapabilityDescription: "Logs",
+				CapabilityDefID:       "def-logs",
+				AccessDuration:        time.Hour,
+			}},
+			// Even if the top-level Capabilities list has a replacement description,
+			// the pair's recorded description must win.
+			Capabilities: []credservice.CapabilityDescription{{Name: "kit", Description: "Issues"}},
+		}
+		body := renderTestUI(t, &reviewRenderService{view: view}, nil)("GET", "/approve/deadbeef", nil).Body.String()
+		pre, _, ok := strings.Cut(body, `<details class="capability-details">`)
+		if !ok {
+			t.Fatal("missing capability details")
+		}
+		if !strings.Contains(pre, "Logs") || strings.Contains(pre, "Issues") {
+			t.Fatalf("expected recorded description Logs without Issues:\n%s", pre)
+		}
+	})
+
+	t.Run("agents_page_separates_generations", func(t *testing.T) {
+		logsPair, err := grants.ParsePair("gateway:logs", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		issuesPair, err := grants.ParsePair("github:issues:read", "acme/app", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref := config.CapabilityRef{Name: "kit"}
+		exp := time.Now().Add(time.Hour)
+		snap := credservice.StatusSnapshot{
+			Sessions: []credservice.SessionView{{
+				ID:       "auth_1",
+				Identity: testReviewIdentity(),
+				Grants: []credservice.GrantView{
+					{
+						ID:                    "gr_logs",
+						Capability:            ref,
+						CapabilityDescription: "Logs",
+						CapabilityDefID:       "def-logs",
+						Lifetime:              "1h",
+						AccessDuration:        time.Hour,
+						ExpiresAt:             exp,
+						ReviewPairs: []credservice.ApprovePairView{{
+							Pair:                  logsPair,
+							Capability:            ref,
+							CapabilityDescription: "Logs",
+							CapabilityDefID:       "def-logs",
+							AccessDuration:        time.Hour,
+						}},
+					},
+					{
+						ID:                    "gr_issues",
+						Capability:            ref,
+						CapabilityDescription: "Issues",
+						CapabilityDefID:       "def-issues",
+						Lifetime:              "1h",
+						AccessDuration:        time.Hour,
+						ExpiresAt:             exp,
+						ReviewPairs: []credservice.ApprovePairView{{
+							Pair:                  issuesPair,
+							RepoID:                42,
+							RepoFullName:          "acme/app",
+							Capability:            ref,
+							CapabilityDescription: "Issues",
+							CapabilityDefID:       "def-issues",
+							AccessDuration:        time.Hour,
+						}},
+					},
+				},
+				Capabilities: []credservice.CapabilityAccess{
+					{
+						Name:        "kit",
+						Description: "Logs",
+						ExpiresAt:   &exp,
+						Pairs:       []credservice.CapabilityAccessPair{{Permission: "gateway:logs", Live: true, GrantID: "gr_logs"}},
+					},
+					{
+						Name:        "kit",
+						Description: "Issues",
+						ExpiresAt:   &exp,
+						Pairs:       []credservice.CapabilityAccessPair{{Permission: "github:issues:read", Target: "acme/app", Live: true, GrantID: "gr_issues"}},
+					},
+				},
+			}},
+		}
+		body := renderTestUI(t, &reviewRenderService{snapshot: snap}, nil)("GET", "/", nil).Body.String()
+		if got := strings.Count(body, `<li class="permission-row capability-group">`); got != 2 {
+			t.Fatalf("expected 2 separate capability-group cards for two live generations, got %d:\n%s", got, body)
+		}
+		if !strings.Contains(body, "Logs") || !strings.Contains(body, "Issues") {
+			t.Fatalf("expected both generation descriptions Logs and Issues in Agents page:\n%s", body)
+		}
+	})
+}
