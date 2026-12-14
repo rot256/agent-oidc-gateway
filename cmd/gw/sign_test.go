@@ -3058,11 +3058,13 @@ func TestAgentSkillVerifyTagExample(t *testing.T) {
 	wantGatewayLine := sg.signEmail + " " + strings.TrimSpace(sg.signPub)
 
 	for _, tc := range []struct {
-		name      string
-		populated bool
+		name           string
+		initialContent string
+		populated      bool
 	}{
-		{"clean_home", false},
-		{"populated_home", true},
+		{"clean_home", "", false},
+		{"populated_home", existingLine, true},
+		{"populated_home_no_final_newline", strings.TrimSuffix(existingLine, "\n"), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := filepath.Join(root, "home-"+tc.name)
@@ -3074,7 +3076,7 @@ func TestAgentSkillVerifyTagExample(t *testing.T) {
 				if err := os.MkdirAll(filepath.Dir(signersPath), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(signersPath, []byte(existingLine), 0o600); err != nil {
+				if err := os.WriteFile(signersPath, []byte(tc.initialContent), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -3085,6 +3087,11 @@ func TestAgentSkillVerifyTagExample(t *testing.T) {
 				gwclient.EnvServerCert+"="+sg.pinFile,
 				gwclient.EnvKnownHostsFile+"="+sg.khFile,
 			)
+			if tc.populated {
+				if code, _, errOut := runSubprocess(t, repo, env, nil, gwBin, "git", "-c", "gpg.ssh.allowedSignersFile="+signersPath, "verify-tag", "v-existing"); code != 0 {
+					t.Fatalf("existing signer failed to verify before running skill recipe: code=%d err=%s", code, errOut)
+				}
+			}
 			code, out, errOut := runSubprocess(t, repo, env, nil, "/bin/sh", "-eu", "-c", script)
 			if code != 0 {
 				t.Fatalf("skill recipe failed on %s: code=%d out=%q err=%q\nscript:\n%s", tc.name, code, out, errOut, script)
