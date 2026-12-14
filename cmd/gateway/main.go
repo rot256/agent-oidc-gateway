@@ -225,8 +225,16 @@ func (g *runningGateway) reloadCerts(log *auditlog.Logger) {
 
 func (g *runningGateway) shutdown(ctx context.Context) error {
 	g.stopOnce.Do(func() { close(g.doneCh) })
+	var scopeStopDone chan struct{}
 	if g.agentHandler != nil {
-		g.agentHandler.StopTokenScopeChecks(ctx)
+		// Cancel and wait for background scope checks concurrently with
+		// service teardown so a stalled scope check cannot consume ctx before
+		// credservice cleanup and audit draining begin.
+		scopeStopDone = make(chan struct{})
+		go func() {
+			defer close(scopeStopDone)
+			g.agentHandler.StopTokenScopeChecks(ctx)
+		}()
 	}
 	g.sshMu.Lock()
 	g.sshClosed = true
@@ -253,13 +261,16 @@ func (g *runningGateway) shutdown(ctx context.Context) error {
 	closeGitHandler(gitHandler)
 	var closeErr error
 	if g.svc != nil {
-		closeErr = g.svc.Close()
+		closeErr = g.svc.CloseContext(ctx)
 	}
 	if g.statusServer != nil {
 		_ = g.statusServer.Shutdown(ctx)
 	}
 	if g.agentServer != nil {
 		_ = g.agentServer.Shutdown(ctx)
+	}
+	if scopeStopDone != nil {
+		<-scopeStopDone
 	}
 	if g.agentHandler != nil {
 		g.agentHandler.CloseIdleConnections()
@@ -390,17 +401,7 @@ func main() {
 		}
 	}()
 
-	var runErr error
-	select {
-	case <-ctx.Done():
-		log.Info("gateway_shutting_down")
-	case err := <-gw.errCh:
-		runErr = err
-	}
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	shutdownErr := gw.shutdown(shutdownCtx)
+	runErr, shutdownErr := runUntilShutdown(ctx, gw, log, 10*time.Second)
 	if runErr != nil || shutdownErr != nil {
 		if runErr != nil {
 			fmt.Fprintf(os.Stderr, "gateway: %v\n", runErr)
@@ -410,6 +411,50 @@ func main() {
 		}
 		os.Exit(1)
 	}
+}
+
+func runUntilShutdown(ctx context.Context, gw *runningGateway, log *auditlog.Logger, shutdownTimeout time.Duration) (runErr, shutdownErr error) {
+	signaled := false
+	select {
+	case <-ctx.Done():
+		signaled = true
+	case err := <-gw.errCh:
+		runErr = err
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	var logDone chan struct{}
+	if signaled && log != nil {
+		// Emit gateway_shutting_down asynchronously so a stalled log writer
+		// cannot block shutdown from starting.
+		logDone = make(chan struct{})
+		go func() {
+			defer close(logDone)
+			log.Info("gateway_shutting_down")
+		}()
+	}
+	shutdownErr = gw.shutdown(shutdownCtx)
+	if logDone != nil {
+		if shutdownCtx.Err() == nil {
+			// Best-effort brief wait so a non-stalled gateway_shutting_down
+			// line flushes before exit without blocking on a stalled writer.
+			timer := time.NewTimer(50 * time.Millisecond)
+			select {
+			case <-logDone:
+				timer.Stop()
+			case <-shutdownCtx.Done():
+				timer.Stop()
+			case <-timer.C:
+			}
+		} else {
+			select {
+			case <-logDone:
+			default:
+			}
+		}
+	}
+	return runErr, shutdownErr
 }
 
 func startGateway(opts gatewayOptions) (*runningGateway, error) {
@@ -650,30 +695,19 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		errCh:          errCh,
 	}
 
+	unlockedAtStartup := false
 	if cfg := svc.Config(); cfg != nil {
 		// Startup already supplied the config. Release the callback's copy so
 		// it does not keep the initial decrypted config alive after reload.
 		<-unlockCh
-		agentHandler.CheckGitHubToken()
+		unlockedAtStartup = true
 		if err := gw.startSSH(cfg, log); err != nil {
-			agentHandler.StopTokenScopeChecks(context.Background())
 			agentHandler.CloseIdleConnections()
 			_ = agentLn.Close()
 			_ = statusLn.Close()
 			_ = svc.Close()
 			return nil, inheritedListenerCheck("start SSH listener failed", err)
 		}
-	} else {
-		go func() {
-			select {
-			case cfg := <-unlockCh:
-				agentHandler.CheckGitHubToken()
-				if err := gw.startSSH(cfg, log); err != nil {
-					errCh <- err
-				}
-			case <-gw.doneCh:
-			}
-		}()
 	}
 
 	log.Info("status_listener_started", "addr", gw.statusAddr, "locked", svc.IsLocked())
@@ -689,6 +723,25 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 			errCh <- fmt.Errorf("agent listener: %w", err)
 		}
 	}()
+
+	// Start the initial token scope check (or unlock watcher) only after the
+	// listener startup messages have been emitted and Serve goroutines launched
+	// so a stalled scope log write can never block gateway startup.
+	if unlockedAtStartup {
+		agentHandler.CheckGitHubToken()
+	} else {
+		go func() {
+			select {
+			case cfg := <-unlockCh:
+				if err := gw.startSSH(cfg, log); err != nil {
+					errCh <- err
+					return
+				}
+				agentHandler.CheckGitHubToken()
+			case <-gw.doneCh:
+			}
+		}()
+	}
 
 	if opts.configPath != "" {
 		go gw.watchConfig(opts.configPath, opts.rawYAML)
