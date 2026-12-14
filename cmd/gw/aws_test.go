@@ -1957,23 +1957,16 @@ func assertNoWorkspaceBinOrSymlinks(t *testing.T, wsDir string) {
 
 func verifyAWSTTYRefusal(t *testing.T, prog, dir string, env, args []string) {
 	t.Helper()
-	master, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	master, slave, err := openTestPTY()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unix.Close(master)
-	if err := unix.IoctlSetPointerInt(master, unix.TIOCSPTLCK, 0); err != nil {
-		t.Fatal(err)
-	}
-	n, err := unix.IoctlGetInt(master, unix.TIOCGPTN)
-	if err != nil {
-		t.Fatal(err)
-	}
-	slave, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|unix.O_NOCTTY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	defer master.Close()
 	defer slave.Close()
+	masterFD := int(master.Fd())
+	if err := unix.SetNonblock(masterFD, true); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.CommandContext(t.Context(), prog, args...)
 	var stderr bytes.Buffer
 	cmd.Env, cmd.Dir, cmd.Stdout, cmd.Stderr = env, dir, slave, &stderr
@@ -1983,7 +1976,7 @@ func verifyAWSTTYRefusal(t *testing.T, prog, dir string, env, args []string) {
 		t.Fatalf("TTY refused: err=%v stderr=%q", err, &stderr)
 	}
 	buf := make([]byte, 256)
-	if count, err := unix.Read(master, buf); count > 0 || !errors.Is(err, unix.EAGAIN) {
+	if count, err := unix.Read(masterFD, buf); count > 0 || !errors.Is(err, unix.EAGAIN) {
 		t.Fatalf("TTY stdout was not empty: bytes=%d error=%v", count, err)
 	}
 }

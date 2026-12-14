@@ -210,7 +210,7 @@ func detectGHIO(opts cliOptions) ghIO {
 	stdoutTTY := false
 	if f, ok := opts.stdout.(fdProvider); ok {
 		fd := int(f.Fd())
-		if _, err := unix.IoctlGetTermios(fd, unix.TCGETS); err == nil {
+		if _, err := unix.IoctlGetTermios(fd, ioctlReadTermios); err == nil {
 			stdoutTTY = true
 			if ws, wErr := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ); wErr == nil && ws.Col > 0 {
 				width = int(ws.Col)
@@ -220,14 +220,14 @@ func detectGHIO(opts cliOptions) ghIO {
 
 	stderrTTY := false
 	if f, ok := opts.stderr.(fdProvider); ok {
-		if _, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS); err == nil {
+		if _, err := unix.IoctlGetTermios(int(f.Fd()), ioctlReadTermios); err == nil {
 			stderrTTY = true
 		}
 	}
 
 	stdinTTY := false
 	if f, ok := opts.stdin.(fdProvider); ok {
-		if _, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS); err == nil {
+		if _, err := unix.IoctlGetTermios(int(f.Fd()), ioctlReadTermios); err == nil {
 			stdinTTY = true
 		}
 	}

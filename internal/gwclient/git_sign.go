@@ -1014,7 +1014,7 @@ func writeSignatureFileAtomicNoClobber(sigPath string, data []byte) error {
 		return fmt.Errorf("stage signature file: %w", err)
 	}
 	if err := renameNoReplaceAt(dirFD, tmpName, dirFD, base); err != nil {
-		_ = syscall.Unlinkat(dirFD, tmpName)
+		_ = unix.Unlinkat(dirFD, tmpName, 0)
 		if errors.Is(err, syscall.EEXIST) {
 			return ErrSignatureFileExists
 		}

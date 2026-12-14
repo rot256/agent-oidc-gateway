@@ -1135,7 +1135,7 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 
 			// Shrink pipe buffer best-effort so writing 192 KiB of spaces blocks
 			// until the child's readWithContext actively drains stdin.
-			_, _, _ = syscall.Syscall(syscall.SYS_FCNTL, pw.Fd(), syscall.F_SETPIPE_SZ, 4096)
+			shrinkTestPipeBuffer(pw)
 
 			var stdout, stderr bytes.Buffer
 			cmd := exec.Command(binPath, "add", "--json", "-")

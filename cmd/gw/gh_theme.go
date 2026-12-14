@@ -83,15 +83,15 @@ func ghTermStatusReport(fd int, term string, sequence int) (string, error) {
 	if err != nil || pgrp != unix.Getpgrp() {
 		return "", errGHStatusReport
 	}
-	saved, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+	saved, err := unix.IoctlGetTermios(fd, ioctlReadTermios)
 	if err != nil {
 		return "", errGHStatusReport
 	}
-	defer func() { _ = unix.IoctlSetTermios(fd, unix.TCSETS, saved) }()
+	defer func() { _ = unix.IoctlSetTermios(fd, ioctlWriteTermios, saved) }()
 	noecho := *saved
 	noecho.Lflag &^= unix.ECHO
 	noecho.Lflag &^= unix.ICANON
-	if err := unix.IoctlSetTermios(fd, unix.TCSETS, &noecho); err != nil {
+	if err := unix.IoctlSetTermios(fd, ioctlWriteTermios, &noecho); err != nil {
 		return "", errGHStatusReport
 	}
 
