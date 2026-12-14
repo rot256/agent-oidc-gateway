@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -30,6 +32,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
@@ -151,13 +154,32 @@ func TestAgentGWVersionPreservesDenials(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Rejected enrollments must not consume the bootstrap rate budget or reserve a name.
+	allocated := func() uint64 {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(cfg.AgentIdentity.NameStateDir, namestore.SnapshotFilename))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var snap namestore.Snapshot
+		if err := json.Unmarshal(raw, &snap); err != nil {
+			t.Fatal(err)
+		}
+		var n uint64
+		for _, next := range snap.Slugs {
+			n += uint64(next)
+		}
+		return n
+	}
+	before := allocated()
 	for range cfg.AgentIdentity.EffectiveEnrollRateLimit() + 1 {
 		out := send(http.MethodPost, enroll.RouteEnroll, string(enrollment), enrolled.Token, false, "gw/v0.2.3")
 		if out.Code != http.StatusUpgradeRequired {
 			t.Fatalf("authorized old enrollment: HTTP %d %q", out.Code, out.Body.String())
 		}
 	}
-	// A subsequent current client still enrolls, within the same rate budget.
+	if got := allocated(); got != before {
+		t.Fatalf("rejected enrollments reserved %d names", got-before)
+	}
 	okEnroll := send(http.MethodPost, enroll.RouteEnroll, string(enrollment), enrolled.Token, false, "gw/"+gwcompat.Minimum)
 	if okEnroll.Code != http.StatusOK {
 		t.Fatalf("current enrollment after old rejection: HTTP %d %q", okEnroll.Code, okEnroll.Body.String())
@@ -165,6 +187,9 @@ func TestAgentGWVersionPreservesDenials(t *testing.T) {
 	var enrolledResp enrollproto.EnrollResponse
 	if err := json.Unmarshal(okEnroll.Body.Bytes(), &enrolledResp); err != nil || enrolledResp.Name == "" {
 		t.Fatalf("current enrollment name = (%q, %v), want a name", enrolledResp.Name, err)
+	}
+	if got := allocated(); got != before+1 {
+		t.Fatalf("names allocated after one accepted enrollment = %d, want %d", got, before+1)
 	}
 	out := send(http.MethodPost, enroll.RouteRenew, "{}", "", true, "gw/v0.1.0")
 	if out.Code != http.StatusUpgradeRequired {
