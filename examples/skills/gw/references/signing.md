@@ -49,6 +49,7 @@ and point `gpg.ssh.allowedSignersFile` at it:
 ```sh
 gw caps | grep -E '^(commit_identity|signing_public_key):'
 mkdir -p ~/.config/git
+if [ -s ~/.config/git/allowed_signers ] && [ -n "$(tail -c 1 ~/.config/git/allowed_signers)" ]; then printf '\n' >> ~/.config/git/allowed_signers; fi
 printf '%s %s\n' "<email from commit_identity>" "<signing_public_key>" >> ~/.config/git/allowed_signers
 gw git config gpg.ssh.allowedSignersFile ~/.config/git/allowed_signers
 gw git verify-tag v1.0.0
