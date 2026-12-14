@@ -22,6 +22,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -71,7 +72,30 @@ type Workspace struct {
 	// directory itself. gw init never replaces such an enrollment without
 	// --replace.
 	Inherited bool
-	dirFD     int
+	// created is true when this process created the directory, so a failed
+	// gw init removes it again (removeCreatedLocked).
+	created bool
+	dirFD   int
+}
+
+// removeCreatedLocked removes a workspace directory this process created
+// when it still holds only the initial layout, so a failed first enrollment
+// leaves nothing behind. The caller holds the exclusive lock, so no other
+// gw process can have added a generation; a non-empty gens directory stops
+// it before anything is removed.
+func (w *Workspace) removeCreatedLocked() error {
+	if !w.created || w.dirFD < 0 {
+		return nil
+	}
+	if err := unix.Unlinkat(w.dirFD, gensDirName, unix.AT_REMOVEDIR); err != nil {
+		return err
+	}
+	for _, name := range []string{formatFilename, lockFilename} {
+		if err := unix.Unlinkat(w.dirFD, name, 0); err != nil {
+			return err
+		}
+	}
+	return syscall.Rmdir(w.Path)
 }
 
 // Close releases the workspace directory file descriptor.
