@@ -850,9 +850,10 @@ const (
 )
 
 type nativeChecksDenialSpec struct {
-	kind     nativeChecksDenialKind
-	repoSlug string
-	headSHA  string
+	kind          nativeChecksDenialKind
+	repoSlug      string
+	headSHA       string
+	expectedCount int
 }
 
 // checkNativeChecksDenied validates that native gh 2.107.0 failed with one of
@@ -896,11 +897,17 @@ func checkNativeChecksDenied(res commandResult, spec nativeChecksDenialSpec) err
 		return fmt.Errorf("native gh checks denial (pr-checks): stderr %q does not match pinned pr-checks GraphQL or REST (%s@%s) denial", truncateForDiff(line), spec.repoSlug, spec.headSHA)
 
 	case nativeChecksDenialPRList:
+		if spec.expectedCount <= 0 {
+			return fmt.Errorf("native gh checks denial (pr-list): expectedCount must be positive, got %d", spec.expectedCount)
+		}
 		rest, ok := strings.CutPrefix(line, "GraphQL: ")
 		if !ok || rest == "" {
 			return fmt.Errorf("native gh checks denial (pr-list): stderr %q does not start with GraphQL:", truncateForDiff(line))
 		}
 		clauses := strings.Split(rest, ", ")
+		if len(clauses) != spec.expectedCount {
+			return fmt.Errorf("native gh checks denial (pr-list): got %d clause(s), want exactly %d (%q)", len(clauses), spec.expectedCount, truncateForDiff(line))
+		}
 		for _, tmpl := range []string{
 			"Resource not accessible by personal access token (repository.pullRequests.nodes.%d.statusCheckRollup.nodes.0.commit.statusCheckRollup)",
 			"Resource not accessible by personal access token (repository.pullRequests.nodes.%d.commits.nodes.0.commit.statusCheckRollup)",
@@ -916,7 +923,7 @@ func checkNativeChecksDenied(res commandResult, spec nativeChecksDenialSpec) err
 				return nil
 			}
 		}
-		return fmt.Errorf("native gh checks denial (pr-list): stderr %q does not match pinned sequential pullRequests.nodes.0..N checks denial", truncateForDiff(line))
+		return fmt.Errorf("native gh checks denial (pr-list): stderr %q does not match pinned sequential pullRequests.nodes.0..%d checks denial", truncateForDiff(line), spec.expectedCount-1)
 
 	default:
 		return fmt.Errorf("native gh checks denial: unknown spec kind %q", spec.kind)
@@ -1189,7 +1196,7 @@ func checkTokenPRViewAndChecks(
 			{"pr-view-comments-checks-forbidden", []string{"pr", "view", prNum, "-R", repoSlug, "-c"}, nativeChecksDenialSpec{kind: nativeChecksDenialPRView, repoSlug: repoSlug, headSHA: probeHeadSHA}},
 			{"pr-checks-forbidden", []string{"pr", "checks", prNum, "-R", repoSlug}, nativeChecksDenialSpec{kind: nativeChecksDenialPRChecks, repoSlug: repoSlug, headSHA: probeHeadSHA}},
 			{"pr-view-statusCheckRollup-forbidden", []string{"pr", "view", prNum, "-R", repoSlug, "--json", "number,statusCheckRollup"}, nativeChecksDenialSpec{kind: nativeChecksDenialPRView, repoSlug: repoSlug, headSHA: probeHeadSHA}},
-			{"pr-list-statusCheckRollup-forbidden", []string{"pr", "list", "-R", repoSlug, "--head", probeBranch, "--state", "open", "--json", "number,statusCheckRollup"}, nativeChecksDenialSpec{kind: nativeChecksDenialPRList, repoSlug: repoSlug, headSHA: probeHeadSHA}},
+			{"pr-list-statusCheckRollup-forbidden", []string{"pr", "list", "-R", repoSlug, "--head", probeBranch, "--state", "open", "--json", "number,statusCheckRollup"}, nativeChecksDenialSpec{kind: nativeChecksDenialPRList, repoSlug: repoSlug, headSHA: probeHeadSHA, expectedCount: 1}},
 		} {
 			gwRes, nativeRes := oracle.runBoth(t, tc.step, wsDir, false, tc.args...)
 			if got := ghOutcomeOf(gwRes); got != ghChecksRefused || gwRes.out != "" || gwRes.err != ghChecksRefusal {
@@ -1647,6 +1654,10 @@ type canaryCleaner struct {
 	timeout    time.Duration
 }
 
+// effectiveGitBaseURL returns the explicitly configured Git remote base URL
+// (from the cleaner or the manifest). It never infers a default remote when
+// git_base_url is missing or blank so recovery entries stay pending instead of
+// targeting an unrecorded remote.
 func (c canaryCleaner) effectiveGitBaseURL() string {
 	if s := strings.TrimSpace(c.gitBaseURL); s != "" {
 		return s
@@ -1659,15 +1670,14 @@ func (c canaryCleaner) effectiveGitBaseURL() string {
 			return s
 		}
 	}
-	if strings.TrimRight(strings.TrimSpace(c.apiBaseURL), "/") == githubpolicy.DefaultGitHubAPIBaseURL {
-		return defaultRealGitHubGitBaseURL
-	}
 	return ""
 }
 
 // deleteRefWithLease deletes refs/<ref> ONLY via `git push --force-with-lease`
 // pinned to expectedSHA so the remote checks the tip SHA atomically at the
-// moment of mutation. Never falls back to unconditional REST DELETE.
+// moment of mutation. Never falls back to unconditional REST DELETE, and never
+// includes untrusted subprocess stdout/stderr in returned errors so neither raw
+// nor base64-encoded authorization material can ever leak into logs.
 func (c canaryCleaner) deleteRefWithLease(ctx context.Context, ref, expectedSHA string) error {
 	gitBase := c.effectiveGitBaseURL()
 	if gitBase == "" {
@@ -1715,10 +1725,10 @@ func (c canaryCleaner) deleteRefWithLease(ctx context.Context, ref, expectedSHA 
 	}
 
 	if res, runErr := runCommandWithContext(ctx, tmpDir, baseEnv, gitBin, "init", "--bare", "-q"); runErr != nil || res.code != 0 {
-		return fmt.Errorf("init scratch git repo for %s refs/%s: code=%d err=%v", c.repoSlug, ref, res.code, runErr)
+		return fmt.Errorf("lease-checked delete %s refs/%s@%s failed at stage git-init (exit=%d err=%v)", c.repoSlug, ref, expectedSHA, res.code, runErr)
 	}
 	if res, runErr := runCommandWithContext(ctx, tmpDir, baseEnv, gitBin, "remote", "add", "origin", remoteURL); runErr != nil || res.code != 0 {
-		return fmt.Errorf("add origin for %s refs/%s: code=%d err=%v", c.repoSlug, ref, res.code, runErr)
+		return fmt.Errorf("lease-checked delete %s refs/%s@%s failed at stage git-remote-add (exit=%d err=%v)", c.repoSlug, ref, expectedSHA, res.code, runErr)
 	}
 
 	pushEnv := slices.Clone(baseEnv)
@@ -1735,11 +1745,7 @@ func (c canaryCleaner) deleteRefWithLease(ctx context.Context, ref, expectedSHA 
 	res, runErr := runCommandWithContext(ctx, tmpDir, pushEnv, gitBin,
 		"push", "--force-with-lease="+fullRef+":"+expectedSHA, "origin", ":"+fullRef)
 	if runErr != nil || res.code != 0 {
-		detail := strings.TrimSpace(res.err)
-		if c.token != "" {
-			detail = strings.ReplaceAll(detail, c.token, "<redacted>")
-		}
-		return fmt.Errorf("lease-checked delete %s %s@%s failed (code=%d err=%v): %s", c.repoSlug, fullRef, expectedSHA, res.code, runErr, truncateForDiff(detail))
+		return fmt.Errorf("lease-checked delete %s %s@%s failed at stage git-push (exit=%d err=%v)", c.repoSlug, fullRef, expectedSHA, res.code, runErr)
 	}
 	return nil
 }
@@ -1901,6 +1907,9 @@ func (c canaryCleaner) cleanupRefEntry(ctx context.Context, e manifestRefEntry, 
 	if len(allowed) == 0 || !slices.Contains(allowed, currentSHA) {
 		return false, fmt.Errorf("refusing to delete %s refs/%s: current tip %s does not match expected SHAs %v", c.repoSlug, e.Ref, currentSHA, allowed)
 	}
+	if c.effectiveGitBaseURL() == "" {
+		return false, fmt.Errorf("cannot perform lease-checked delete for %s refs/%s: no git remote base URL configured; keeping entry pending for manual action", c.repoSlug, e.Ref)
+	}
 	if pushErr := c.deleteRefWithLease(ctx, e.Ref, currentSHA); pushErr != nil {
 		stillExists, nowSHA, checkErr := c.getRefSHA(ctx, e.Ref)
 		if checkErr == nil && !stillExists {
@@ -1947,24 +1956,32 @@ func (pr restPRIdentity) matches(headBranch, baseBranch, titlePrefix, author str
 	return titlePrefix != "" && strings.HasPrefix(pr.Title, titlePrefix)
 }
 
+func (pr restPRIdentity) matchesNumbered(wantNum int, headBranch, baseBranch, titlePrefix, author string) bool {
+	return wantNum > 0 && pr.Number == wantNum && pr.matches(headBranch, baseBranch, titlePrefix, author)
+}
+
 // cleanupPREntry closes and verifies owned open pull requests matching e (head,
 // recorded base, author, and title prefix) before any associated branches may
-// be deleted. Rechecks full PR identity immediately before closing and again
-// when confirming closure. A 404 on a recorded PR, any ambiguous open PR on
-// the exact head branch (including wrong base or missing/invalid number), or a
-// failed verification fails loudly and keeps both linked refs pending. Only a
-// matching PR confirmed with merged=true contributes a merge_commit_sha, which
-// is persisted to the manifest BEFORE retiring the PR.
+// be deleted. Rechecks full PR identity (including exact positive PR number)
+// immediately before closing and again when confirming closure. A 404 on a
+// recorded PR, a negative recorded PR number, any ambiguous open PR on the
+// exact head branch (including wrong base, unreadable head, or missing/invalid
+// number), or a failed verification fails loudly and keeps both linked refs
+// pending. Only a matching PR confirmed with merged=true contributes a
+// merge_commit_sha, which is persisted to the manifest BEFORE retiring the PR.
 func (c canaryCleaner) cleanupPREntry(ctx context.Context, e manifestPREntry) (closed []int, mergeSHAs []string, err error) {
 	if e.BaseBranch == "" {
 		return nil, nil, fmt.Errorf("PR %s %s has empty recorded base_branch; keeping linked refs pending", c.repoSlug, e.HeadBranch)
+	}
+	if e.Number < 0 {
+		return nil, nil, fmt.Errorf("PR %s %s has invalid negative recorded number %d; keeping linked refs pending", c.repoSlug, e.HeadBranch, e.Number)
 	}
 
 	closeAndVerify := func(num int) (didClose bool, mergeSHA string, err error) {
 		if num <= 0 {
 			return false, "", fmt.Errorf("refusing to close PR %s#%d: nonpositive PR number", c.repoSlug, num)
 		}
-		// Recheck full identity immediately before mutating.
+		// Recheck full identity (including exact positive number) immediately before mutating.
 		var current restPRIdentity
 		status, getErr := githubAPIJSON(ctx, c.api, http.MethodGet, c.apiBaseURL, c.token,
 			fmt.Sprintf("%s/pulls/%d", c.repoPath(), num), nil, http.StatusOK, &current)
@@ -1974,9 +1991,9 @@ func (c canaryCleaner) cleanupPREntry(ctx context.Context, e manifestPREntry) (c
 		if getErr != nil {
 			return false, "", fmt.Errorf("recheck PR %s#%d before close: %w", c.repoSlug, num, getErr)
 		}
-		if !current.matches(e.HeadBranch, e.BaseBranch, e.TitlePrefix, e.Author) {
-			return false, "", fmt.Errorf("refusing to close PR %s#%d: identity mismatch before PATCH (head=%q base=%q title=%q author=%q)",
-				c.repoSlug, num, current.Head.Ref, current.Base.Ref, current.Title, current.User.Login)
+		if !current.matchesNumbered(num, e.HeadBranch, e.BaseBranch, e.TitlePrefix, e.Author) {
+			return false, "", fmt.Errorf("refusing to close PR %s#%d: identity mismatch before PATCH (number=%d head=%q base=%q title=%q author=%q)",
+				c.repoSlug, num, current.Number, current.Head.Ref, current.Base.Ref, current.Title, current.User.Login)
 		}
 		if current.State == "closed" {
 			if current.Merged && current.MergeCommitSHA != "" {
@@ -2001,9 +2018,9 @@ func (c canaryCleaner) cleanupPREntry(ctx context.Context, e manifestPREntry) (c
 		if verified.State != "closed" {
 			return false, "", fmt.Errorf("PR %s#%d still state=%q after PATCH closed", c.repoSlug, num, verified.State)
 		}
-		if !verified.matches(e.HeadBranch, e.BaseBranch, e.TitlePrefix, e.Author) {
-			return false, "", fmt.Errorf("PR %s#%d identity mismatch when verifying closure (head=%q base=%q title=%q author=%q)",
-				c.repoSlug, num, verified.Head.Ref, verified.Base.Ref, verified.Title, verified.User.Login)
+		if !verified.matchesNumbered(num, e.HeadBranch, e.BaseBranch, e.TitlePrefix, e.Author) {
+			return false, "", fmt.Errorf("PR %s#%d identity mismatch when verifying closure (number=%d head=%q base=%q title=%q author=%q)",
+				c.repoSlug, num, verified.Number, verified.Head.Ref, verified.Base.Ref, verified.Title, verified.User.Login)
 		}
 		if verified.Merged && verified.MergeCommitSHA != "" {
 			return true, verified.MergeCommitSHA, nil
@@ -2021,9 +2038,9 @@ func (c canaryCleaner) cleanupPREntry(ctx context.Context, e manifestPREntry) (c
 		if getErr != nil {
 			return nil, nil, fmt.Errorf("inspect PR %s#%d: %w", c.repoSlug, e.Number, getErr)
 		}
-		if !pr.matches(e.HeadBranch, e.BaseBranch, e.TitlePrefix, e.Author) {
-			return nil, nil, fmt.Errorf("refusing to close PR %s#%d: identity mismatch (head=%q base=%q title=%q author=%q)",
-				c.repoSlug, e.Number, pr.Head.Ref, pr.Base.Ref, pr.Title, pr.User.Login)
+		if !pr.matchesNumbered(e.Number, e.HeadBranch, e.BaseBranch, e.TitlePrefix, e.Author) {
+			return nil, nil, fmt.Errorf("refusing to close PR %s#%d: identity mismatch (number=%d head=%q base=%q title=%q author=%q)",
+				c.repoSlug, e.Number, pr.Number, pr.Head.Ref, pr.Base.Ref, pr.Title, pr.User.Login)
 		}
 		if pr.Merged && pr.MergeCommitSHA != "" {
 			mergeSHAs = append(mergeSHAs, pr.MergeCommitSHA)
@@ -2052,9 +2069,9 @@ func (c canaryCleaner) cleanupPREntry(ctx context.Context, e manifestPREntry) (c
 	}
 
 	// Collect ALL open PRs on exact headBranch from a stable listing before
-	// closing any. Any open PR on the exact head branch whose base, title, or
-	// author does not match our recorded identity — or whose number is missing
-	// or nonpositive — is ambiguous and keeps both linked refs pending.
+	// closing any. Any open PR with an unreadable/empty head, or on the exact
+	// head branch whose base, title, or author does not match — or whose number
+	// is missing or nonpositive — is ambiguous and keeps both linked refs pending.
 	headQuery := url.QueryEscape(c.repoOwner() + ":" + e.HeadBranch)
 	var candidates []int
 	seen := make(map[int]bool)
@@ -2066,6 +2083,10 @@ func (c canaryCleaner) cleanupPREntry(ctx context.Context, e manifestPREntry) (c
 			return nil, nil, fmt.Errorf("list open PRs for %s %s: %w", c.repoSlug, e.HeadBranch, err)
 		}
 		for _, pr := range prs {
+			if pr.Head.Ref == "" {
+				return nil, nil, fmt.Errorf("ambiguous open PR %s#%d in head=%q search has empty/unreadable head.ref; keeping linked refs pending",
+					c.repoSlug, pr.Number, e.HeadBranch)
+			}
 			if pr.Head.Ref != e.HeadBranch {
 				continue
 			}
