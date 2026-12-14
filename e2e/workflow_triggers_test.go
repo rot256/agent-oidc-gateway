@@ -276,9 +276,13 @@ func TestRealGitHubWorkflowWiring(t *testing.T) {
 	checkedTestStep := false
 	checkedCleanupStep := false
 	checkedUploadStep := false
-	var testStepTimeout, cleanupStepTimeout, uploadStepTimeout int
+	var totalStepTimeouts, testStepTimeout, cleanupStepTimeout, uploadStepTimeout int
 	var testManifestExpr string
 	for _, step := range rg.Jobs.RealGitHub.Steps {
+		if step.TimeoutMinutes <= 0 {
+			t.Errorf("real-github.yml step %q must bound its own timeout-minutes", step.Name)
+		}
+		totalStepTimeouts += step.TimeoutMinutes
 		if strings.Contains(step.Run, "provision-oracle-tools.py") && strings.Contains(step.Run, "--tool gh") {
 			provisionedGH = true
 		}
@@ -353,10 +357,15 @@ func TestRealGitHubWorkflowWiring(t *testing.T) {
 	if !checkedUploadStep {
 		t.Error("real-github.yml if: always() manifest upload-artifact step not found")
 	}
-	// Job timeout must reserve setup + cleanup + upload headroom beyond the test step timeout.
-	if rg.Jobs.RealGitHub.TimeoutMinutes < testStepTimeout+cleanupStepTimeout+uploadStepTimeout+3 {
-		t.Errorf("real-github.yml job timeout-minutes (%d) does not reserve headroom beyond test(%d)+cleanup(%d)+upload(%d)",
-			rg.Jobs.RealGitHub.TimeoutMinutes, testStepTimeout, cleanupStepTimeout, uploadStepTimeout)
+	// Every step is individually bounded and the sum of all step timeouts fits
+	// inside the job timeout so slow setup can never exhaust the cleanup or
+	// manifest-upload window.
+	if cleanupStepTimeout <= 0 || uploadStepTimeout <= 0 {
+		t.Errorf("real-github.yml cleanup(%d) and upload(%d) timeouts must both be positive", cleanupStepTimeout, uploadStepTimeout)
+	}
+	if rg.Jobs.RealGitHub.TimeoutMinutes < totalStepTimeouts {
+		t.Errorf("real-github.yml job timeout-minutes (%d) is smaller than sum of all step timeouts (%d; test=%d cleanup=%d upload=%d)",
+			rg.Jobs.RealGitHub.TimeoutMinutes, totalStepTimeouts, testStepTimeout, cleanupStepTimeout, uploadStepTimeout)
 	}
 
 	rawRel, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))

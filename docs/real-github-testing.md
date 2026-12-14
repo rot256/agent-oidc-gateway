@@ -11,10 +11,12 @@ lower-layer test, fix the issue, and only then re-run against GitHub.
 All callers (the `dev` -> `main` pull request, manual dispatch, and release
 tags) share a single serial concurrency group (`real-github-e2e-serial`,
 `cancel-in-progress: false`) so runs never collide on shared canary fixtures
-and in-progress writes are never cancelled before cleanup runs. The job
-timeout (35 min) reserves explicit headroom outside the bounded test step
-(22 min, `go test -timeout 20m`), the `if: always()` cleanup step (5 min), and
-the `if: always()` manifest artifact upload step (2 min).
+and in-progress writes are never cancelled before cleanup runs. Every workflow
+step has an explicit `timeout-minutes` bound (setup steps total 11 min, test
+step 22 min with `go test -timeout 20m`, `if: always()` cleanup step 5 min, and
+`if: always()` manifest artifact upload step 2 min), totaling 40 min inside the
+45-minute job timeout so slow setup can never exhaust the cleanup or artifact
+upload window.
 
 ## What the suite covers
 
@@ -98,26 +100,41 @@ the `if: always()` manifest artifact upload step (2 min).
      (`scripts/cleanup-real-github-e2e.py --manifest "$GW_E2E_CLEANUP_MANIFEST"`)
      touch ONLY unretired entries from that run's own manifest:
      - owned PRs are explicitly closed and verified BEFORE deleting refs; if a
-       PR lookup or closure fails, its linked refs are kept intact while
-       unrelated fixtures continue to be cleaned;
-     - refs are deleted only when `absent_before_create` was confirmed and the
-       current tip SHA matches recorded expected SHAs (skipping changed or
-       ambiguous refs, confirming `422`/`404` DELETEs with follow-up `GET`);
+       PR lookup (including HTTP 404 on a recorded PR), close, verification, or
+       unrecorded-PR lookup with an ambiguous open PR on the exact head branch
+       fails, both linked refs are kept pending while unrelated fixtures
+       continue to be cleaned;
+     - verified merged PR `merge_commit_sha` values are persisted onto linked
+       base refs in the manifest before retiring the PR so retries never lose
+       the expected merge tip;
+     - refs are deleted conditionally on expected tips (`--force-with-lease` on
+       the normal write paths; tip SHA check against recorded `expected_shas`
+       plus verified merge tips during recovery) only when
+       `absent_before_create` was confirmed (skipping changed or ambiguous
+       refs, confirming `422`/`404` DELETEs with follow-up `GET`);
      - issues are verified by exact title, marker, author, and non-PR type,
        collecting candidates from a stable listing before mutating and failing
        on incomplete pagination;
-     - deleted/closed entries are retired immediately in the manifest;
+     - each manifest path is reserved exclusively (`O_CREATE|O_EXCL`), and
+       retirement state is persisted atomically after each completed cleanup
+       step;
+     - any unretired GitHub Project draft entry in the manifest causes the
+       external REST cleanup script to exit non-zero rather than dropping the
+       record;
      - on cleanup failure, the secret-free manifest is kept on disk and
        uploaded as a workflow artifact (`retention-days: 7`) so an operator can
-       rerun `scripts/cleanup-real-github-e2e.py` directly.
-   - **Manual orphan recovery:** If a CI runner is ever lost before uploading
-     its manifest, operators can run the standalone script
-     `scripts/recover-orphaned-real-github-e2e.py` manually (dry-run by
-     default; pass `--apply` to mutate). It queries the GitHub Actions API on
-     `--workflow-repo` and acts ONLY on full-identity CI fixtures whose
-     workflow run attempt is confirmed `completed` more than 2 hours ago,
-     skipping unknown/in-progress/local runs and failing on incomplete
-     pagination.
+       inspect pending records or rerun `scripts/cleanup-real-github-e2e.py`.
+   - **Manual orphan removal (crashed runner):** Because canary fixtures live
+     in disposable test repositories, an orphan left behind if a runner is lost
+     before uploading its manifest is harmless and can be removed manually:
+     1. List branches (`agent/canary/write-run-<runID>a<attempt>-*`), tags
+        (`canary-probe/run-<runID>a<attempt>-*`), open PRs, or open issues
+        matching the run's full generated identity (`runID`, `attempt`,
+        `token`, and `nonce`).
+     2. Confirm in GitHub Actions that workflow run `<runID>` attempt
+        `<attempt>` has finished (`completed`) and is no longer running.
+     3. Close any matching open PRs first, then delete the matching throwaway
+        branches/tags and close any matching open throwaway issues by hand.
 5. **Collaborator repository.** Both classic tokens run a focused read subset
    (`repo view` text/JSON/lowercase, `issue list`, `pr list`, optional `pr
    checks` comparing legitimate matching nonzero exits 0/1/8 when a PR is
@@ -226,8 +243,10 @@ transitions and non-adjacent jumps such as `28 days -> 1 month`,
 positions:
 
 1. `ghCompareRunViewText` (`run view`, `run view --verbose`, `run view --job`):
-   ONLY line index 1 (`Triggered via <event> <relative_time>`); every other
-   line and every completed job duration is compared raw byte for byte.
+   ONLY line index 2 (`Triggered via <event> <relative_time>`, anchored after
+   the leading blank line on index 0 and run title header on index 1, followed
+   by a blank line on index 3); every other line and every completed job
+   duration is compared raw byte for byte.
 2. `ghCompareTTYListTable` (TTY `issue list`, `pr list`, `run list`): ONLY the
    trailing dim relative-time column on each data row; all other columns,
    titles, IDs, and durations are compared raw byte for byte.
