@@ -62,7 +62,8 @@ Rules of thumb:
   signed `commit`) must start with `gw git` unless `git` is symlinked to `gw`;
   plain `git push` fails without credentials.
 - Configured SSH boxes (build or deploy machines) are listed in `gw caps --full` and
-  reached through `gw ssh`, not DNS or `~/.ssh/config`.
+  reached through `gw ssh <box>+<account>@<ssh_host> <command>`, not DNS or
+  `~/.ssh/config` (see [SSH](references/ssh.md)).
 - Pairs matching an `instant` rule (`gw caps --full`) are granted at once.
 - Do not pass `--lifetime` or `--refresh`: the operator configures how long
   grants last (`lifetimes` in `gw caps --full`). A grant ends at its maximum lifetime
