@@ -1504,14 +1504,7 @@ func TestWorkspaceLockContextCancellation(t *testing.T) {
 // so gw discovers .gw from cwd upward. tokenOK selects whether a bootstrap
 // token is set.
 func (g *testGateway) envAt(tokenOK bool) GetenvFunc {
-	env := map[string]string{
-		EnvOrigin:     g.origin,
-		EnvServerCert: g.pinFile,
-	}
-	if tokenOK {
-		env[EnvClientToken] = g.token
-	}
-	return makeMapGetenv(env)
+	return g.wrapperEnv(tokenOK, nil)
 }
 
 func TestE2EInitParentDirectoryEnrollmentNeedsReplace(t *testing.T) {

@@ -22,9 +22,14 @@ import (
 )
 
 // wrapperEnv is the test gateway environment plus extra variables, for a
-// working directory without GW_DIR.
+// working directory without GW_DIR. Searches stay below the test guard's
+// empty sentinel workspace so it does not count as a workspace in a fixture.
 func (g *testGateway) wrapperEnv(tokenOK bool, extra map[string]string) GetenvFunc {
-	env := map[string]string{EnvOrigin: g.origin, EnvServerCert: g.pinFile}
+	env := map[string]string{
+		EnvOrigin:      g.origin,
+		EnvServerCert:  g.pinFile,
+		EnvCeilingDirs: os.TempDir(),
+	}
 	if tokenOK {
 		env[EnvClientToken] = g.token
 	}

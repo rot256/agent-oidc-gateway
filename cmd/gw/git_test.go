@@ -735,12 +735,8 @@ func TestGitRoutingConformance(t *testing.T) {
 	if err := os.MkdirAll(gwBinDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	gwBytes, err := os.ReadFile(builtGW)
-	if err != nil {
-		t.Fatal(err)
-	}
 	gwBin := filepath.Join(gwBinDir, "gw")
-	if err := os.WriteFile(gwBin, gwBytes, 0o755); err != nil {
+	if err := os.Link(builtGW, gwBin); err != nil {
 		t.Fatal(err)
 	}
 	homeDir := filepath.Join(root, "home")

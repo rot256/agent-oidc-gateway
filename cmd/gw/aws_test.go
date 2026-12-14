@@ -390,16 +390,16 @@ var cachedFixtureGW, cachedOutdatedFixtureGW fixtureGWBinary
 
 func buildAWSFixtureGW(t *testing.T, root string) string {
 	t.Helper()
-	return cachedFixtureGW.copyTo(t, filepath.Join(root, "gw"))
+	return cachedFixtureGW.linkTo(t, filepath.Join(root, "gw"))
 }
 
 func buildOutdatedFixtureGW(t *testing.T, path string) string {
 	t.Helper()
-	return cachedOutdatedFixtureGW.copyTo(t, path, "-ldflags",
+	return cachedOutdatedFixtureGW.linkTo(t, path, "-ldflags",
 		"-X github.com/rot256/agent-oidc-gateway/internal/buildinfo.releaseVersion=v0.1.0")
 }
 
-func (bin *fixtureGWBinary) copyTo(t *testing.T, dst string, buildFlags ...string) string {
+func (bin *fixtureGWBinary) linkTo(t *testing.T, dst string, buildFlags ...string) string {
 	t.Helper()
 	bin.once.Do(func() {
 		dir, err := os.MkdirTemp("", "gw-fixture-bin-")
@@ -420,21 +420,10 @@ func (bin *fixtureGWBinary) copyTo(t *testing.T, dst string, buildFlags ...strin
 	if bin.err != nil {
 		t.Fatal(bin.err)
 	}
-	srcFile, err := os.Open(bin.path)
-	if err != nil {
-		t.Fatalf("open cached gw binary: %v", err)
-	}
-	defer srcFile.Close()
-	dstFile, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-	if err != nil {
-		t.Fatalf("create gw binary copy: %v", err)
-	}
-	if _, err := io.Copy(dstFile, srcFile); err != nil {
-		_ = dstFile.Close()
-		t.Fatalf("copy gw binary: %v", err)
-	}
-	if err := dstFile.Close(); err != nil {
-		t.Fatalf("close gw binary copy: %v", err)
+	// Give each fixture its own executable path without opening an executable
+	// for writing while another test may be forking a subprocess.
+	if err := os.Link(bin.path, dst); err != nil {
+		t.Fatalf("link cached gw binary: %v", err)
 	}
 	return dst
 }
