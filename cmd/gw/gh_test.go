@@ -2881,6 +2881,7 @@ func installPoisonGH(t *testing.T, binDir string) string {
 // requests on parse/unsupported/validation errors, poison `gh` PATH immunity,
 // literal `gw` verb operands, and wrapper-mode warning suppression.
 func TestGHOfflineAndDispatchGroup1(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	gwBin := buildAWSFixtureGW(t, root)
 	home := filepath.Join(root, "home")
@@ -3195,6 +3196,7 @@ func TestGHOfflineAndDispatchGroup1(t *testing.T) {
 // symlink earlier in `PATH` via `os.SameFile`, while non-github.com hosts fail
 // with exitGHUnsupportedHost and local gh config files never alter routing.
 func TestGHNativePassthrough(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Second)
 	h := startGHGatewayHarness(t, now, 7*24*time.Hour, 30*24*time.Hour)
 
