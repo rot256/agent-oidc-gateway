@@ -749,12 +749,19 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	parsedPush, parseErr := parsePushCommandsWithLimit(req.Channel, h.pushCommandLimit())
 
 	closeAgent := agentCloser(req)
+	agentDropped := false
+	dropAgent := func() {
+		if !agentDropped {
+			agentDropped = true
+			closeAgent()
+		}
+	}
 	refusePush := func(verifiedRepo, outcome, reason string, refCount int, caps pushCapabilities, decisions []pushRefDecision, fallbackMsg string, drainStdin bool) {
 		// The grant the operation was admitted under, or the session,
 		// ended: drop the agent's connection before tearing down the
 		// upstream, so neither the refusal nor an exit status reaches it.
 		if h.authorityEnded(req.SessionID, auth) {
-			closeAgent()
+			dropAgent()
 		}
 		useReportStatus := len(decisions) > 0 && caps.supportsReportStatus()
 		exitCode := uint32(1)
@@ -786,6 +793,9 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		up.Close()
 		<-stderrRelay.readDone
 		<-stderrRelay.deliverDone
+		if agentDropped {
+			return
+		}
 
 		var drainDone chan struct{}
 		if drainStdin {
@@ -909,7 +919,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		// drop the agent's connection before refusePush aborts the
 		// upstream, as when it ends later (below), so the refusal never
 		// reaches the agent over a live connection as the push's result.
-		closeAgent()
+		dropAgent()
 		msg := "gateway: Git grant ended; retry"
 		updates := parsedPush.Updates()
 		refusePush(repoSlug, "denied", "grant_ended", len(updates), parsedPush.Caps, denyAllUpdates(updates, "grant_ended", msg), msg, true)
@@ -1034,6 +1044,8 @@ func gitRelayFailureMessage(reason, logID string) string {
 	switch reason {
 	case relayOutputIncomplete:
 		what = "the Git response could not be relayed in full"
+	case relayWindowFailed:
+		what = "the SSH connection failed while relaying GitHub's output"
 	case relayNoExitStatus:
 		what = "GitHub did not report one exit status for the command"
 	default:

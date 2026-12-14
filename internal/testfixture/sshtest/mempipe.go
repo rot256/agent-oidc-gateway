@@ -21,6 +21,7 @@ type halfPipe struct {
 	// failWrites: writes fail at once, as on a broken connection whose
 	// reads still drain; stall: writes block until the writer closes.
 	failWrites, stall, stalled bool
+	stallReads                 bool
 }
 
 func newHalfPipe() *halfPipe {
@@ -32,10 +33,10 @@ func newHalfPipe() *halfPipe {
 func (h *halfPipe) read(p []byte) (int, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for h.buf.Len() == 0 && !h.closed && !h.gone {
+	for (h.buf.Len() == 0 || h.stallReads) && !h.closed && !h.gone {
 		h.cond.Wait()
 	}
-	if h.buf.Len() > 0 {
+	if h.buf.Len() > 0 && !h.stallReads {
 		return h.buf.Read(p)
 	}
 	if h.gone {
@@ -107,6 +108,14 @@ func (m *MemPipe) FailPeerWrites() {
 func (m *MemPipe) StallPeerWrites() {
 	m.in.mu.Lock()
 	m.in.stall = true
+	m.in.mu.Unlock()
+}
+
+// StallReads stops this end from consuming packets while peer writes still
+// succeed. Closing either end releases the reader.
+func (m *MemPipe) StallReads() {
+	m.in.mu.Lock()
+	m.in.stallReads = true
 	m.in.mu.Unlock()
 }
 

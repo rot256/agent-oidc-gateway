@@ -1462,12 +1462,13 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs 
 		closeWG.Wait()
 	}()
 
-	// Pipe stdin (client -> upstream) in a separate goroutine; closing ch at
-	// the end unblocks it cleanly if the upstream finishes before client EOF.
-	var stdinWG sync.WaitGroup
-	stdinWG.Add(1)
+	// Pipe stdin independently. The agent can still be writing when the box
+	// finishes, or the box can stop granting receive window while we write.
+	stdinDone := make(chan struct{})
+	bc.wg.Add(1)
 	go func() {
-		defer stdinWG.Done()
+		defer bc.wg.Done()
+		defer close(stdinDone)
 		_, _ = io.Copy(upCh, ch)
 		_ = upCh.CloseWrite()
 	}()
@@ -1478,10 +1479,15 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs 
 	var (
 		outWG              sync.WaitGroup
 		outClean, errClean atomic.Bool
+		windowFailed       atomic.Bool
 	)
+	onWindowFailure := sync.OnceFunc(func() {
+		windowFailed.Store(true)
+		resetTransport()
+	})
 	copyOut := func(dst io.Writer, src io.Reader, clean *atomic.Bool) {
 		defer outWG.Done()
-		if _, err := io.Copy(dst, UpstreamOutput(src, resetTransport)); err != nil {
+		if _, err := io.Copy(dst, UpstreamOutput(src, onWindowFailure)); err != nil {
 			endUpstream()
 			return
 		}
@@ -1497,9 +1503,12 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs 
 
 	outWG.Wait()
 	reason := ""
-	if !outClean.Load() || !errClean.Load() {
+	switch {
+	case !outClean.Load() || !errClean.Load():
 		reason = boxReasonOutputIncomplete
-	} else {
+	case windowFailed.Load():
+		reason = boxReasonWindowFailed
+	default:
 		select {
 		case <-exit.Known():
 		case <-bc.ctx.Done():
@@ -1566,13 +1575,20 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs 
 	// Release the slot before the client observes the channel close.
 	releaseSlot()
 	_ = ch.Close()
+	cleanup, cancel := context.WithTimeout(bc.ctx, upstreamCloseTimeout)
+	defer cancel()
 	endUpstream()
-	stdinWG.Wait()
+	select {
+	case <-stdinDone:
+	case <-cleanup.Done():
+		// Sending CLOSE can succeed even when a frozen box never responds.
+		// Retire that transport to unblock a writer waiting for window.
+		resetTransport()
+	}
 }
 
-// Bound channel teardown independently from confirmation. A successful
-// close preserves the shared SSH connection. A failed or stalled write
-// leaves it unable to carry other channels or their keepalives.
+// Bound channel teardown independently from confirmation. A stalled close
+// or stdin copy retires the shared connection and releases its writers.
 const upstreamCloseTimeout = 15 * time.Second
 
 func (bc *bastionConn) closeExecChannel(ch ssh.Channel, resetTransport func()) {
@@ -1595,10 +1611,11 @@ func (bc *bastionConn) closeExecChannel(ch ssh.Channel, resetTransport func()) {
 // The reasons a box command's result is reported as 255, in the
 // ssh_bastion_channel audit entry.
 const (
-	boxReasonOutputIncomplete = "output_incomplete"    // writing to the agent, or reading from the box, failed
-	boxReasonNoExitStatus     = "no_exit_status"       // the box sent no exit request, or contradictory ones
-	boxReasonUnconfirmed      = "upstream_unconfirmed" // the box did not answer the keepalive
-	boxReasonCancelled        = "cancelled"            // the grant, session or gateway ended
+	boxReasonOutputIncomplete = "output_incomplete"      // delivering output failed
+	boxReasonWindowFailed     = "upstream_window_failed" // an SSH window adjustment failed
+	boxReasonNoExitStatus     = "no_exit_status"         // the box sent no exit request, or contradictory ones
+	boxReasonUnconfirmed      = "upstream_unconfirmed"   // the box did not answer the keepalive
+	boxReasonCancelled        = "cancelled"              // the grant, session or gateway ended
 )
 
 // boxIncompleteMessage is the agent's stderr line when the gateway reports
@@ -1608,6 +1625,8 @@ func boxIncompleteMessage(box, reason, logID string) string {
 	switch reason {
 	case boxReasonOutputIncomplete:
 		what = "the command's output could not be relayed in full"
+	case boxReasonWindowFailed:
+		what = "the SSH connection failed while relaying the command's output"
 	case boxReasonNoExitStatus:
 		what = "the box did not report one exit status for the command"
 	default:

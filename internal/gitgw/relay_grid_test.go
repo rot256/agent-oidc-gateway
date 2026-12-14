@@ -192,20 +192,40 @@ func TestGitRelayKeepaliveStopsOnTimeoutOrCancellation(t *testing.T) {
 
 func TestGitRelayFailedWindowAdjustment(t *testing.T) {
 	for _, mode := range []gridMode{gridFetch, gridEmptyPush, gridPush} {
-		for _, end := range []relaygrid.End{relaygrid.Wait, relaygrid.EarlyWriteFail} {
-			t.Run(string(mode)+"/"+string(end), func(t *testing.T) {
-				c := relaygrid.Case{End: end, Sink: relaygrid.Fast, Input: []byte{}, ExitStatus: 0,
-					Events:     []relaygrid.Event{relaygrid.Exit, relaygrid.Stderr, relaygrid.Stdout, relaygrid.EOF},
-					FirstChunk: bytes.Repeat([]byte("X"), 3<<20)}
+		for _, tc := range []struct {
+			name   string
+			end    relaygrid.End
+			stream relaygrid.Event
+			events []relaygrid.Event
+		}{
+			{"healthy", relaygrid.Wait, relaygrid.Stdout, []relaygrid.Event{relaygrid.Exit, relaygrid.Stderr, relaygrid.Stdout, relaygrid.EOF}},
+			{"stdout-after-exit", relaygrid.EarlyWriteFail, relaygrid.Stdout, []relaygrid.Event{relaygrid.Exit, relaygrid.Stderr, relaygrid.Stdout, relaygrid.EOF}},
+			{"stdout-before-exit", relaygrid.EarlyWriteFail, relaygrid.Stdout, []relaygrid.Event{relaygrid.Stderr, relaygrid.Stdout, relaygrid.Exit, relaygrid.EOF}},
+			{"stderr-before-exit", relaygrid.EarlyWriteFail, relaygrid.Stderr, []relaygrid.Event{relaygrid.Stderr, relaygrid.Exit, relaygrid.EOF}},
+		} {
+			t.Run(string(mode)+"/"+tc.name, func(t *testing.T) {
+				c := relaygrid.Case{End: tc.end, Sink: relaygrid.Fast, Input: []byte{},
+					Events: tc.events, FailWindowOn: tc.stream}
+				large := bytes.Repeat([]byte("X"), 3<<20)
+				if tc.stream == relaygrid.Stderr {
+					c.StderrChunk = large
+				} else {
+					c.FirstChunk = large
+				}
 				if mode != gridFetch {
 					c.Prefix = []byte("0000")
 					c.Input = gridPushInput(t, mode, "")
 				}
 				got := runGitGridCase(t, mode, c, gridFault{})
 				relaygrid.Judge(t, c, got)
-				if len(got.Stdout) < 32<<10 || !bytes.Equal(got.Stderr, relaygrid.StderrLine) ||
-					end == relaygrid.EarlyWriteFail && len(got.Stdout) >= len(c.Prefix)+len(c.FirstChunk) {
-					t.Fatalf("received %d stdout bytes and stderr %q after the write fault", len(got.Stdout), got.Stderr)
+				n := len(got.Stdout) - len(c.Prefix)
+				if tc.stream == relaygrid.Stderr {
+					n = len(got.Stderr)
+				} else if !bytes.Equal(got.Stderr, relaygrid.StderrLine) {
+					t.Errorf("received stderr %q, want %q", got.Stderr, relaygrid.StderrLine)
+				}
+				if n < 32<<10 || tc.end == relaygrid.EarlyWriteFail && n >= len(large) {
+					t.Errorf("received %d bytes from the large output stream", n)
 				}
 			})
 		}
@@ -503,13 +523,15 @@ func checkGitGridAudit(got relaygrid.Outcome, want relaygrid.Expectation, logs, 
 	if logID == "" {
 		return stderr, append(problems, "no log_id in git_relay_failed")
 	}
-	if want.Reason != "" && reason != want.Reason {
-		problems = append(problems, fmt.Sprintf("relay failure reason %q, want %q", reason, want.Reason))
+	if err := want.CheckReason(reason); err != nil {
+		problems = append(problems, err.Error())
 	}
 	var phrase string
 	switch reason {
 	case "output_incomplete":
 		phrase = "the Git response could not be relayed in full"
+	case "upstream_window_failed":
+		phrase = "the SSH connection failed while relaying GitHub's output"
 	case "no_exit_status":
 		phrase = "GitHub did not report one exit status for the command"
 	case "upstream_unconfirmed":
