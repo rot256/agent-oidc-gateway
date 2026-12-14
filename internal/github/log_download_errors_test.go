@@ -27,7 +27,7 @@ func TestCILogDownloadRefusalsAreTyped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grantLive(t, mgr, identity, [2]string{"github:read", repo})
+	grantLive(t, mgr, identity, readPairs(repo)...)
 	repoJSON := map[string]any{"id": githubrepo.ID(repo), "full_name": repo}
 	refusal := map[string]any{"message": "refused"}
 

@@ -132,7 +132,7 @@ func TestAddToPendingAppendsAtomicallyAndChangesTermsDigest(t *testing.T) {
 		t.Fatalf("Authorize(sign:commit): %v", err)
 	}
 	if _, err := m.Authorize(ctx, identity, grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "example", Repo: "test-repo"}}); err != nil {
-		t.Fatalf("Authorize(github:read): %v", err)
+		t.Fatalf("Authorize(github:contents:read): %v", err)
 	}
 }
 
@@ -1450,18 +1450,18 @@ func TestPreExistingPendingHetznerConflictDoesNotBlameUnrelatedPairs(t *testing.
 	controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease,
 		`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
 
-	// Unrelated auto github:read must succeed without conflicting_scope.
+	// Unrelated auto github:contents:read must succeed without conflicting_scope.
 	autoGH := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
 		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
 	if autoGH.Status != RequestApproved || len(autoGH.Pairs) != 1 || autoGH.Pairs[0].GrantID == "" {
-		t.Fatalf("auto github:read under pre-existing Hetzner conflict = %+v", autoGH)
+		t.Fatalf("auto github:contents:read under pre-existing Hetzner conflict = %+v", autoGH)
 	}
 
-	// Unrelated manual github:read, hcloud:read, and write on another project must succeed.
+	// Unrelated manual github:contents:read, hcloud:read, and write on another project must succeed.
 	manualGH := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
 		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"`+concRepo+`"}]}`), http.StatusOK)
 	if manualGH.Status != RequestPending {
-		t.Fatalf("manual github:read under pre-existing Hetzner conflict = %+v", manualGH)
+		t.Fatalf("manual github:contents:read under pre-existing Hetzner conflict = %+v", manualGH)
 	}
 	readHC := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
 		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:read","target":"staging"}]}`), http.StatusOK)
@@ -1474,7 +1474,7 @@ func TestPreExistingPendingHetznerConflictDoesNotBlameUnrelatedPairs(t *testing.
 		t.Fatalf("other project hcloud:write under pre-existing Hetzner conflict = %+v", otherWrite)
 	}
 
-	// Mixed batch with github:read + conflicting hcloud:write on staging blames only index 1.
+	// Mixed batch with github:contents:read + conflicting hcloud:write on staging blames only index 1.
 	mixedConflict := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests,
 		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"},{"permission":"hcloud:write","target":"staging[env=qa]"}]}`), http.StatusBadRequest)
 	if len(mixedConflict.Pairs) != 1 || mixedConflict.Pairs[0].Index != 1 || mixedConflict.Pairs[0].Code != errcode.ConflictingScope {
@@ -1785,7 +1785,7 @@ func TestHeldHetznerWriteAllowedWithPreExistingPendingConflict(t *testing.T) {
 		mixedHeld := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
 			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"staging[env=prod]"},{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
 		if mixedHeld.Status != RequestApproved || len(mixedHeld.Pairs) != 2 || mixedHeld.Pairs[0].Outcome != "held" || mixedHeld.Pairs[0].GrantID != prodGrantID {
-			t.Fatalf("mixed held prod write + github:read = %+v, want approved with held %s", mixedHeld, prodGrantID)
+			t.Fatalf("mixed held prod write + github:contents:read = %+v, want approved with held %s", mixedHeld, prodGrantID)
 		}
 	})
 }
@@ -1800,7 +1800,7 @@ func TestApprovedMixedHistoryExposesPairDisposition(t *testing.T) {
 		peer, _ := enrollTestPeer(t, m)
 		ctx := t.Context()
 
-		// Hold github:read concAutoRepo first so it is classified as "held" in the mixed add.
+		// Hold github:contents:read concAutoRepo first so it is classified as "held" in the mixed add.
 		seed := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
 			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
 		if seed.Status != RequestApproved || len(seed.Pairs) != 1 || seed.Pairs[0].Disposition != "granted_now" {

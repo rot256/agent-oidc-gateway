@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 )
@@ -45,7 +45,10 @@ func (s pairSelector) ipMatches(ip string) bool {
 	return s.sourceIP == "" || s.sourceIP == ip
 }
 
-func releaseSelectors(in releaseInput, catalog *grants.Catalog) ([]pairSelector, error) {
+// releaseSelectors parses the selectors of in. A pair naming a capability
+// that applies to client selects every pair the capability expands to for
+// agent.
+func releaseSelectors(in releaseInput, cfg *config.Config, catalog *grants.Catalog, client, agent string) ([]pairSelector, error) {
 	n := 0
 	if in.All {
 		n++
@@ -71,20 +74,18 @@ func releaseSelectors(in releaseInput, catalog *grants.Catalog) ([]pairSelector,
 	bad := &batchError{}
 	var selectors []pairSelector
 	for i, raw := range in.Pairs {
-		if raw.Permission == githubpolicy.PermRead {
-			pair, err := grants.ParsePair(githubpolicy.PermRead, raw.Target, nil)
+		if capability, ok := cfg.CapabilityFor(raw.Permission, client); ok {
+			target, err := capability.ParseTarget(raw.Target)
 			if err != nil {
-				bad.add(i, raw.Permission, errcode.InvalidPair, "This is not a valid permission and target pair.", "Use an exact permission and target from live_grants.")
+				bad.add(i, raw.Permission, errcode.InvalidPair, "The target does not match the capability.", "Use the capability and target from gw caps.")
 				continue
 			}
 			if raw.SourceIP != "" {
-				bad.add(i, raw.Permission, errcode.InvalidSourceIP, "This is not a valid AWS source_ip selector.", "Use the IP from a live grant or omit source_ip.")
+				bad.add(i, raw.Permission, errcode.InvalidSourceIP, "A capability takes no source_ip selector.", "Omit source_ip.")
 				continue
 			}
-			for _, readPerm := range githubpolicy.ReadPermissions() {
-				p := pair
-				p.Permission = readPerm
-				selectors = append(selectors, pairSelector{pair: p})
+			for _, pair := range expandedPairs(cfg, capability, target, agent) {
+				selectors = append(selectors, pairSelector{pair: pair})
 			}
 			continue
 		}
@@ -127,7 +128,7 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 	if err := ctx.Err(); err != nil {
 		return releaseResult{}, err
 	}
-	selectors, err := releaseSelectors(in, c.catalog)
+	selectors, err := releaseSelectors(in, c.cfg, c.catalog, identity.Client(), identity.principal().Name())
 	if err != nil {
 		return releaseResult{}, err
 	}

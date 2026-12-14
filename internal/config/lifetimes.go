@@ -218,11 +218,11 @@ func (c *Config) entryLifetime(entry *AccessEntry) GrantLifetime {
 func (c *Config) GrantLifetime(terms ApprovalPair) GrantLifetime {
 	var best GrantLifetime
 	found := false
-	for group, entry := range c.Access {
-		if !c.matchesAccess(group, entry, terms) {
+	for _, p := range c.groupPaths() {
+		if !c.matchesAccess(p, terms) {
 			continue
 		}
-		if lt := c.entryLifetime(entry); !found || best.looser(lt) {
+		if lt := c.entryLifetime(p.entry); !found || best.looser(lt) {
 			best, found = lt, true
 		}
 	}
@@ -253,18 +253,18 @@ type RuleLifetime struct {
 	Max        time.Duration
 }
 
-// RuleLifetimes returns the rules of the access entries that set their own
-// lifetimes, sorted by permission, target, then the tighter terms first,
-// without duplicates. Every other rule has the gateway-wide lifetimes.
-func (c *Config) RuleLifetimes() []RuleLifetime {
+// RuleLifetimes returns the rules of the access mappings for client that
+// set their own lifetimes, sorted by permission, target, then the tighter
+// terms first, without duplicates. Every other rule has the gateway-wide
+// lifetimes.
+func (c *Config) RuleLifetimes(client string) []RuleLifetime {
 	var out []RuleLifetime
-	for group, entry := range c.Access {
-		if entry == nil || entry.Lifetimes == (LifetimeBounds{}) ||
-			group == BuiltinPermSessions || group == BuiltinPermRevoke {
+	for _, p := range c.clientPaths(client) {
+		if p.entry.Lifetimes == (LifetimeBounds{}) {
 			continue
 		}
-		lt := c.entryLifetime(entry)
-		for _, r := range c.rulesForGroup(group) {
+		lt := c.entryLifetime(p.entry)
+		for _, r := range c.rulesForGroup(p.group) {
 			out = append(out, RuleLifetime{Permission: r.Permission, Target: r.Target, Idle: lt.Idle, Max: lt.Max})
 		}
 	}

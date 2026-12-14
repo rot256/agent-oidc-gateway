@@ -698,7 +698,7 @@ func TestTokenizeRevokeIdentityRacesAndTransitions(t *testing.T) {
 		go func() {
 			defer close(reqDone)
 			req := httptest.NewRequest(http.MethodPost, enrolled.Origin+routeRequests,
-				strings.NewReader(`{"pairs":[{"permission":"github:read","target":"acme/widgets"}]}`))
+				strings.NewReader(`{"pairs":[{"permission":"github:contents:read","target":"acme/widgets"}]}`))
 			req.TLS = p.TLS
 			m.AgentHandler().ServeHTTP(reqRec, req)
 		}()

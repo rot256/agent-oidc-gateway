@@ -290,7 +290,7 @@ func TestRuleLifetimes(t *testing.T) {
 		CredentialGroups: map[string][]string{
 			"admin": {"aws:assume admin", "aws:assume billing"},
 			"dup":   {"aws:assume admin"},
-			"plain": {"github:read acme/*"},
+			"plain": {"github:contents:read acme/*"},
 		},
 		Access: map[string]*AccessEntry{
 			"admin": {Principals: []string{"user:alice"}, Lifetimes: LifetimeBounds{Max: new(Lifetime(h))}},
@@ -299,7 +299,7 @@ func TestRuleLifetimes(t *testing.T) {
 		},
 	}
 	cfg.Lifetimes.Idle = new(Lifetime(12 * h))
-	got := cfg.RuleLifetimes()
+	got := cfg.RuleLifetimes("")
 	want := []RuleLifetime{
 		{Permission: "aws:assume", Target: "admin", Max: h},
 		{Permission: "aws:assume", Target: "admin", Idle: 10 * time.Minute, Max: 4 * h},

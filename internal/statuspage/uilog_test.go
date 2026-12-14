@@ -1141,6 +1141,7 @@ func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 		"actor":            {},
 		"alert":            {},
 		"bearer_id":        {},
+		"capability":       {},
 		"client":           {},
 		"code":             {},
 		"deadline":         {},
@@ -2158,7 +2159,7 @@ func TestUILogDistinctClientsDoNotShareRing(t *testing.T) {
 			Raw:   true,
 		},
 	}
-	cfg.CredentialGroups["auto-all"] = []string{"github:read *", "token:use *"}
+	cfg.CredentialGroups["auto-all"] = []string{"github:contents:read *", "token:use *"}
 	cfg.Access["auto-all"] = &config.AccessEntry{None: true}
 	maxRaw := int32(1)
 	cfg.CredentialGroups["raw-auto"] = []string{"token:raw raw-env"}

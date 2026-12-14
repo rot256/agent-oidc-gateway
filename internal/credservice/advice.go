@@ -101,7 +101,7 @@ func (e *MissingGrantError) Needs() []GrantNeed {
 // adviseLocked returns the advice for one pair the principal lacks under
 // the current config. Callers hold c.mu.
 func (c *memoryCore) adviseLocked(p agentpki.SealedPrincipal, pair grants.Pair) PairAdvice {
-	terms := config.ApprovalPair{Pair: pair, AgentName: p.Name(), BranchPrefix: p.BranchPrefix()}
+	terms := config.ApprovalPair{Pair: pair, AgentName: p.Name(), BranchPrefix: p.BranchPrefix(), Client: p.Client()}
 	if pair.Permission == secretpolicy.PermTokenRaw && c.cfg != nil {
 		budget, ok := rawBudget(c.cfg, terms)
 		return PairAdvice{Refused: !ok, MaxRedemptions: budget}
@@ -152,7 +152,7 @@ func (c *memoryCore) hetznerMarksLocked(p agentpki.SealedPrincipal, project stri
 			refused = append(refused, perm)
 		}
 	}
-	for _, rule := range c.cfg.PolicyRules() {
+	for _, rule := range c.cfg.PolicyRules(p.Client()) {
 		if !hetznerpolicy.IsRulePermission(rule.Permission) {
 			continue
 		}
@@ -173,7 +173,7 @@ func (c *memoryCore) hetznerMarksLocked(p agentpki.SealedPrincipal, project stri
 // principal. Callers hold c.mu.
 func (c *memoryCore) awsAllowedTargetsLocked(p agentpki.SealedPrincipal, template string) []string {
 	var out []string
-	for _, rule := range c.cfg.PolicyRules() {
+	for _, rule := range c.cfg.PolicyRules(p.Client()) {
 		if !aws.IsPermission(rule.Permission) {
 			continue
 		}

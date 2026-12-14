@@ -24,7 +24,7 @@ func TestParsePair_ValidAndCanonical(t *testing.T) {
 		target string
 		want   string
 	}{
-		{"github:read", "Acme/Infra", "github:read acme/infra"},
+		{"github:contents:read", "Acme/Infra", "github:contents:read acme/infra"},
 		{"github:contents:read", "Acme/Infra", "github:contents:read acme/infra"},
 		{"github:contents:write", "Acme/Infra", "github:contents:write acme/infra@*"},
 		{"github:contents:write", "Acme/Infra delete", "github:contents:write acme/infra@* delete"},
@@ -75,12 +75,12 @@ func TestParsePair_InvalidRejected(t *testing.T) {
 		{"gateway:refresh", ""},
 		{"gateway:lifetime:3d", ""},
 		{"unknown:perm", "acme/infra"},
-		{"github:read", ""},
-		{"github:read", "acme"},
-		{"github:read", "acme/infra/extra"},
-		{"github:read", "acme/.."},
-		{"github:read", "acme/infra.git"},
-		{"github:read", "acme/infra@main"},
+		{"github:contents:read", ""},
+		{"github:contents:read", "acme"},
+		{"github:contents:read", "acme/infra/extra"},
+		{"github:contents:read", "acme/.."},
+		{"github:contents:read", "acme/infra.git"},
+		{"github:contents:read", "acme/infra@main"},
 		{"github:contents:read", "acme/infra@main"},
 		{"github:pull-requests:write", "acme/infra#41"},
 		{"github:pull-requests:write", "acme/infra@main"},

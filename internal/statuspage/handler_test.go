@@ -813,7 +813,7 @@ func TestCSRFBindingAndLoginStateReplayProtection(t *testing.T) {
 func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	cfg := testStatusConfig()
 	cfg.CredentialGroups = map[string][]string{
-		"github-read": {"github:read acme/*"},
+		"github-read": {"github:contents:read acme/*"},
 		"boxes":       {"ssh:box1:agent"},
 	}
 	cfg.Access = map[string]*config.AccessEntry{
@@ -856,14 +856,14 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 		}
 	}
 
-	// 2. Mixed request: reviewer-2 can approve github:read, NOT ssh:box1:agent.
+	// 2. Mixed request: reviewer-2 can approve github:contents:read, NOT ssh:box1:agent.
 	mixedReqIdentity, mixedAgentName := newUIIdentityWithSlug(t, svc, "mixed-private-agent")
 	if mixedAgentName != "mixed-private-agent" {
 		t.Fatalf("mixedAgentName = %q, want mixed-private-agent", mixedAgentName)
 	}
 	mixedReq, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Identity: mixedReqIdentity,
 		Pairs: []credservice.PairInput{
-			{Permission: "github:read", Target: "acme/infra"},
+			{Permission: "github:contents:read", Target: "acme/infra"},
 			{Permission: "ssh:box1:agent", Target: "box1"},
 		},
 	})
@@ -1023,7 +1023,7 @@ func TestUnlockEmptyPassphrase_InvalidCallbackNoSnapshot_LogHidesPending(t *test
 	pendReqIdentity := newUIIdentity(t, svc)
 	pendReq, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Identity: pendReqIdentity,
 		Pairs: []credservice.PairInput{
-			{Permission: "github:read", Target: "acme/secret-pending-repo"},
+			{Permission: "github:contents:read", Target: "acme/secret-pending-repo"},
 		},
 	})
 	if err != nil {
@@ -1164,7 +1164,7 @@ func TestEndToEndHTTPOIDCProviderLoginGroupsAndApproval(t *testing.T) {
 		GroupsClaim: "groups",
 	}
 	cfg.CredentialGroups = map[string][]string{
-		"github-read":  {"github:read acme/*"},
+		"github-read":  {"github:contents:read acme/*"},
 		"github-write": {"github:contents:write acme/*"},
 	}
 	cfg.Access = map[string]*config.AccessEntry{
@@ -1270,10 +1270,10 @@ func TestEndToEndHTTPOIDCProviderLoginGroupsAndApproval(t *testing.T) {
 		t.Fatalf("replayed OIDC login callback = %d, want 400", respReplay.StatusCode)
 	}
 
-	// Group member "ops" can approve github:read directly without another IdP redirect.
+	// Group member "ops" can approve github:contents:read directly without another IdP redirect.
 	readReqIdentity := newUIIdentity(t, svc)
 	readReq, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Identity: readReqIdentity,
-		Pairs: []credservice.PairInput{{Permission: "github:read", Target: "acme/infra"}},
+		Pairs: []credservice.PairInput{{Permission: "github:contents:read", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1333,7 +1333,7 @@ func TestEndToEndHTTPOIDCProviderLoginGroupsAndApproval(t *testing.T) {
 func TestSessionsViewerSelfRevokeWithoutGatewayRevoke(t *testing.T) {
 	cfg := testStatusConfig()
 	cfg.CredentialGroups = map[string][]string{
-		"github-read":  {"github:read acme/*"},
+		"github-read":  {"github:contents:read acme/*"},
 		"github-write": {"github:contents:write acme/*"},
 	}
 	cfg.Access = map[string]*config.AccessEntry{
@@ -1368,7 +1368,7 @@ func TestSessionsViewerSelfRevokeWithoutGatewayRevoke(t *testing.T) {
 	}
 	r2, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
 		Identity: r1Identity,
-		Pairs:    []credservice.PairInput{{Permission: "github:read", Target: "acme/infra"}},
+		Pairs:    []credservice.PairInput{{Permission: "github:contents:read", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1797,7 +1797,7 @@ func TestAutoApprovedGrantSelfRevokeHiddenAndForbiddenForPolicyNoneUser(t *testi
 	uiAuth := &stubUIAuth{sub: "policy:none"}
 	log := auditlog.New(&bytes.Buffer{}, 50)
 	cfg := testStatusConfig()
-	cfg.CredentialGroups["auto-read"] = []string{"github:read acme/infra"}
+	cfg.CredentialGroups["auto-read"] = []string{"github:contents:read acme/infra"}
 	cfg.Access["auto-read"] = &config.AccessEntry{None: true}
 	cfg.Access[config.BuiltinPermSessions] = &config.AccessEntry{Principals: []string{"user:approver-1", "user:policy:none"}}
 
@@ -1809,7 +1809,7 @@ func TestAutoApprovedGrantSelfRevokeHiddenAndForbiddenForPolicyNoneUser(t *testi
 
 	identity := newUIIdentity(t, svc)
 	res, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Lifetime: "default", Identity: identity,
-		Pairs: []credservice.PairInput{{Permission: "github:read", Target: "acme/infra"}},
+		Pairs: []credservice.PairInput{{Permission: "github:contents:read", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2100,8 +2100,8 @@ func TestApprovalRepositoryIdentityVisibility(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testStatusConfig()
 			cfg.CredentialGroups = map[string][]string{
-				"repository": {"github:read acme/*"},
-				"other":      {"github:read elsewhere/*"},
+				"repository": {"github:contents:read acme/*"},
+				"other":      {"github:contents:read elsewhere/*"},
 			}
 			cfg.Access = map[string]*config.AccessEntry{
 				"repository": {Principals: []string{"user:owner"}},
@@ -2412,7 +2412,7 @@ func TestRevokeIdentityTransitionsThroughStatusPage(t *testing.T) {
 	}
 	ownID1 := strings.TrimPrefix(tok1.Ref, "gwref:own/")
 	if _, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
-		Identity: id1, Lifetime: "1h", Pairs: []credservice.PairInput{{Permission: "github:read", Target: "acme/widgets"}},
+		Identity: id1, Lifetime: "1h", Pairs: []credservice.PairInput{{Permission: "github:contents:read", Target: "acme/widgets"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -2462,7 +2462,7 @@ func TestRevokeIdentityTransitionsThroughStatusPage(t *testing.T) {
 
 	// Before owner clicks, identity acquires an active grant.
 	req2, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
-		Identity: id2, Lifetime: "1h", Pairs: []credservice.PairInput{{Permission: "github:read", Target: "acme/widgets"}},
+		Identity: id2, Lifetime: "1h", Pairs: []credservice.PairInput{{Permission: "github:contents:read", Target: "acme/widgets"}},
 	})
 	if err != nil {
 		t.Fatal(err)

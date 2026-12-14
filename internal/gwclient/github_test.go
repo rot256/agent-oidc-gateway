@@ -550,8 +550,8 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 			`{"permission":"github:pull-requests:write","target":"Acme/widgets"},`+
 			`{"permission":"github:contents:write","target":"Acme/widgets@agent/app/fix$(id);it's&ok"},`+
 			`{"permission":"github:contents:write","target":"Acme/widgets@tag:v1 delete"},`+
-			`{"permission":"notgithub:read","target":"Acme/widgets"},`+
-			`{"permission":"github:read","target":""},`+
+			`{"permission":"notgithub:contents:read","target":"Acme/widgets"},`+
+			`{"permission":"github:contents:read","target":""},`+
 			`{"permission":"github:contents:write","target":"Acme/widgets@bad..branch"},`+
 			`{"permission":"BAD ESC\u001b","target":"x"}]}}`,
 	))

@@ -36,7 +36,7 @@ func concAssertClosed(t *testing.T, mgr *Manager, what string) {
 	t.Helper()
 	ctx := context.Background()
 	if res, err := mgr.RequestAccess(ctx, RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:read", Target: concRepo}},
+		Pairs: []PairInput{{Permission: "github:contents:read", Target: concRepo}},
 	}); !errors.Is(err, ErrClosed) {
 		t.Errorf("%s: RequestAccess = %+v, %v; want ErrClosed", what, res, err)
 	}

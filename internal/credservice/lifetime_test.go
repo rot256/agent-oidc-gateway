@@ -108,7 +108,7 @@ func TestTimingPerPairGrantActivityAndExpiry(t *testing.T) {
 
 func TestReloadRechecksAllGrantModes(t *testing.T) {
 	cfg := testConfig()
-	cfg.CredentialGroups["free"] = []string{"github:read acme/auto"}
+	cfg.CredentialGroups["free"] = []string{"github:contents:read acme/auto"}
 	cfg.Access["free"] = &config.AccessEntry{None: true}
 	mgr := newTimingManager(t, cfg, WithSweeperInterval(time.Minute))
 	defer mgr.Close()

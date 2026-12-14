@@ -46,7 +46,7 @@ func TestCIStepLogJobFetchFailuresThatAreNotGitHubs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grantLive(t, mgr, identity, [2]string{"github:read", repo})
+	grantLive(t, mgr, identity, readPairs(repo)...)
 	repoJSON := map[string]any{"id": githubrepo.ID(repo), "full_name": repo}
 	// Job 201's whole-job file is in the archive; job 202 has none.
 	archive := buildOrderedStepZip(t, []zipEntrySpec{{name: "0_lint.txt", content: "lint ok\n"}})

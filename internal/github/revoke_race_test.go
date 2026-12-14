@@ -415,3 +415,13 @@ func TestConcurrencyRevokeDuringFirstCallStopsTool(t *testing.T) {
 		}
 	}
 }
+
+// readPairs returns the four GitHub read pairs on repo.
+func readPairs(repo string) [][2]string {
+	return [][2]string{
+		{"github:contents:read", repo},
+		{"github:pull-requests:read", repo},
+		{"github:issues:read", repo},
+		{"github:actions:read", repo},
+	}
+}

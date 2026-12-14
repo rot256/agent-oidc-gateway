@@ -83,7 +83,7 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 		t.Fatalf("parse read pair: %v", err)
 	}
 	if !cfg.IsAutoApprovedPair(readPair) {
-		t.Errorf("expected github:read * group to auto-approve other/repo")
+		t.Errorf("expected github:contents:read * group to auto-approve other/repo")
 	}
 
 	ownName := "sess1-2"

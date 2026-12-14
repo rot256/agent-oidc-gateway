@@ -278,7 +278,7 @@ func TestInspectSignCommitGrant(t *testing.T) {
 		},
 		{
 			name:     "sign:commit held",
-			rawJSON:  `{"live_grants":[{"permission":"github:read","target":"o/r"},{"permission":"sign:commit"}]}`,
+			rawJSON:  `{"live_grants":[{"permission":"github:contents:read","target":"o/r"},{"permission":"sign:commit"}]}`,
 			wantSign: true,
 		},
 	}
@@ -550,7 +550,7 @@ func TestGitPreflightAndGetCapabilitiesUseSharedLockWhenUnchanged(t *testing.T) 
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
 	gw.mu.Lock()
-	gw.liveGrants = []RequestPairResult{{Permission: "github:read", Target: "acme/widgets"}}
+	gw.liveGrants = []RequestPairResult{{Permission: "github:contents:read", Target: "acme/widgets"}}
 	gw.mu.Unlock()
 
 	workDir := t.TempDir()

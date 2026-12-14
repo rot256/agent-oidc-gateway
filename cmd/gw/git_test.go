@@ -303,7 +303,7 @@ func (s *recordingGitSSHServer) handleChannel(ctx context.Context, ch ssh.Channe
 				if req.WantReply {
 					_ = req.Reply(true, nil)
 				}
-				_, _ = io.WriteString(ch.Stderr(), "gateway: access denied: missing github:read "+slug+"; run: gw add github:read="+slug+"\n")
+				_, _ = io.WriteString(ch.Stderr(), "gateway: access denied: missing github:contents:read "+slug+"; run: gw add github:contents:read="+slug+"\n")
 				_ = ch.CloseWrite()
 				writeExitStatus(ch, 1)
 				return
@@ -1326,8 +1326,8 @@ esac
 	}
 
 	// Denied grant hint on stderr + exit 128.
-	gitSrv.setDenied("octo/widgets", "gateway: access denied: missing github:read octo/widgets; run: gw add github:read=octo/widgets")
-	if code, _, errOut := runSubprocess(t, dualRepo, gwEnv, nil, gwBin, "git", "fetch", "origin"); code != 128 || !strings.Contains(string(errOut), "gw add github:read=octo/widgets") {
+	gitSrv.setDenied("octo/widgets", "gateway: access denied: missing github:contents:read octo/widgets; run: gw add github:contents:read=octo/widgets")
+	if code, _, errOut := runSubprocess(t, dualRepo, gwEnv, nil, gwBin, "git", "fetch", "origin"); code != 128 || !strings.Contains(string(errOut), "gw add github:contents:read=octo/widgets") {
 		t.Fatalf("denied fetch: code=%d err=%q", code, errOut)
 	}
 	gitSrv.setDenied("octo/widgets", "")
@@ -1485,7 +1485,7 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 			},
 		},
 		CredentialGroups: map[string][]string{
-			"widgets-auto": {"github:read octo/widgets", "github:contents:write octo/widgets@agent/{agent}/*"},
+			"widgets-auto": {"github:contents:read octo/widgets", "github:contents:write octo/widgets@agent/{agent}/*"},
 		},
 		Access: map[string]*config.AccessEntry{
 			"widgets-auto": {None: true},
@@ -1562,7 +1562,7 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 		t.Fatalf("unexpected init output:\n%s", initOut)
 	}
 
-	code, _, errOut = runSubprocess(t, wsDir, env, nil, gwBin, "add", "github:read=octo/widgets", "github:contents:write=octo/widgets@agent/"+agentName+"/*")
+	code, _, errOut = runSubprocess(t, wsDir, env, nil, gwBin, "add", "github:contents:read=octo/widgets", "github:contents:write=octo/widgets@agent/"+agentName+"/*")
 	if code != 0 {
 		t.Fatalf("gw add failed (code=%d): %s", code, errOut)
 	}

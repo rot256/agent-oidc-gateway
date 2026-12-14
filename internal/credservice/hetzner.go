@@ -95,7 +95,7 @@ func (m *Manager) AuthorizeHetzner(ctx context.Context, identity Identity, proje
 	defer c.unlock()
 	now := c.now().UTC()
 	s, err := c.slotForIdentityLocked(identity, now)
-	if errors.Is(err, errNoAuthoritySlot) && len(c.cfg.StandingHetzner(project)) != 0 {
+	if errors.Is(err, errNoAuthoritySlot) && len(c.cfg.StandingHetzner(project, identity.Client())) != 0 {
 		s, err = c.startSlotLocked(identity, now, slotForGrant)
 	}
 	if err != nil {

@@ -244,7 +244,7 @@ func TestAWSApprovalFreeWithoutCeilingIsStanding(t *testing.T) {
 	if err != nil || len(res.Outcomes) != 1 || res.Outcomes[0].Outcome != pairEntryStanding.String() {
 		t.Fatalf("approval-free AWS without a source_ips limit: %+v, %v", res, err)
 	}
-	if standing, _ := mgr.Config().StandingRules(); !slices.Contains(standing, config.RuleSummary{Permission: "aws:assume", Target: "agent-only"}) {
+	if standing, _ := mgr.Config().StandingRules(""); !slices.Contains(standing, config.RuleSummary{Permission: "aws:assume", Target: "agent-only"}) {
 		t.Fatalf("approval-free AWS rule not listed as standing: %+v", standing)
 	}
 }

@@ -180,7 +180,7 @@ func TestCIStepLogAgedArchiveOverHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grantLive(t, mgr, identity, [2]string{"github:read", repo})
+	grantLive(t, mgr, identity, readPairs(repo)...)
 	repoJSON := map[string]any{"id": githubrepo.ID(repo), "full_name": repo}
 
 	const marker = logBOM + "2024-02-01T00:01:00Z gw-canary-probe-42\n"

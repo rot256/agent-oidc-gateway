@@ -26,7 +26,7 @@ func TestStandingEvictionKeepsInFlightAPICall(t *testing.T) {
 		Instance:  "test-gw",
 		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
 		CredentialGroups: map[string][]string{
-			"standing": {"github:read acme/*", "github:issues:write acme/*"},
+			"standing": {"github:contents:read acme/*", "github:issues:write acme/*"},
 		},
 		Access: map[string]*config.AccessEntry{"standing": {None: true}},
 		GitHub: githubpolicy.GitHubConfig{Token: secret.New(liveGitHubToken)},

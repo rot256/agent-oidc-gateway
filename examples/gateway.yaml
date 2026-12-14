@@ -116,7 +116,36 @@ age_identity: |
   REPLACE_ME_PASSPHRASE_ENCRYPTED_AGE_IDENTITY
   -----END AGE ENCRYPTED FILE-----
 
+# Named capabilities: sets of pairs an agent requests together with
+# "gw add <name>=OWNER/REPO" (or "gw add <name>" when no pair uses {repo}),
+# and releases with "gw rm <name>=OWNER/REPO". Names are lowercase words
+# joined by hyphens. In a pair's target, {repo} is the OWNER/REPO the
+# request names and {agent} the requesting agent's name. Capabilities do
+# not nest. Each pair is checked against access: below exactly as if the
+# agent had asked for it on its own, so a capability never gives more than
+# the rules allow; if any pair is refused, the whole request is. gw caps
+# lists the capabilities first; agents are told to prefer one that fits.
+# clients: limits which clients see and can request a capability.
+capabilities:
+  github-read:
+    description: Read a repository's code, pull requests, issues and CI runs.
+    pairs:
+      - "github:contents:read={repo}"
+      - "github:pull-requests:read={repo}"
+      - "github:issues:read={repo}"
+      - "github:actions:read={repo}"
+  repo-dev:
+    description: Work on a repository on the agent's own branches, open pull requests and rerun CI.
+    pairs:
+      - "github:contents:write={repo}@agent/{agent}/*"
+      - "github:pull-requests:write={repo}"
+      - "github:actions:write={repo}"
+      - "sign:commit"
+
 # Named sets of "<permission> [target]" rules referenced by access: below.
+# A rule may instead name a capability, "<capability> [repo-pattern]": it
+# covers a request for that capability as one set (never its pairs asked
+# for one by one), with {repo} matched like a repository pattern.
 credential_groups:
   aws-read:
     - "aws:assume example-role"
@@ -125,7 +154,13 @@ credential_groups:
   # Blanket repo-wide read access across contents, pull requests, issues, and actions.
   # SSH fetch relays directly to GitHub.
   github-read-all:
-    - "github:read *"
+    - "github:contents:read *"
+    - "github:pull-requests:read *"
+    - "github:issues:read *"
+    - "github:actions:read *"
+  # The repo-dev capability on acme repositories, as one set.
+  repo-dev-acme:
+    - "repo-dev acme/*"
   # Push access to each agent's own branch prefix without approval.
   # {agent} expands to the requesting agent's bare allocated name.
   # Operators who want scoped approval-free pushes write @agent/{agent}/* explicitly.
@@ -182,7 +217,20 @@ credential_groups:
     - "gateway:logs"
 
 # Approver policy mapping built-in permissions and credential groups to principals or "none".
+# An entry may be a list of mappings, each with its own clients: (names
+# under clients: above) and approvers, to treat clients differently. A
+# mapping without clients: applies to every client; a client no mapping
+# names cannot use the group. When an approval-free and an approvable
+# mapping both apply, approval-free wins. Two mappings of one entry may not
+# name the same set of clients.
 access:
+  # repo-dev on acme repositories: approval-free for the claude client,
+  # approved by alice for codex.
+  repo-dev-acme:
+    - clients: [claude]
+      approvers: none
+    - clients: [codex]
+      approvers: ["user:alice"]
   # Standing AWS access. The credentials are bound to the agent's public IP,
   # which gw reports when the gateway asks for it.
   aws-read: none

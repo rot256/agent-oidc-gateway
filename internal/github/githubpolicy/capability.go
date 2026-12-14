@@ -16,7 +16,6 @@ const Scope = "any repository the owner can reach (exact owner/name; trailing * 
 // new slice.
 func PermissionCapabilities() []grantval.PermissionCapability {
 	return []grantval.PermissionCapability{
-		{Permission: PermRead, Description: "Shorthand that expands to all four GitHub read permissions (contents, pull requests, issues, actions)", TargetFormat: "owner/name"},
 		{Permission: PermContentsRead, Description: "Clone, fetch, and view repository metadata and README", TargetFormat: "owner/name"},
 		{Permission: PermContentsWrite, Description: "Push branches or tags matching a pattern (bare owner/name covers any branch @*, never tags; trailing * allowed), merge into matching base branches, and modify workflow files over git; implies contents read; add 'delete' or tag 'update' explicitly", TargetFormat: "owner/name[@<branch-pattern>][ delete] or owner/name@tag:<tag-pattern>[ delete][ update]"},
 		{Permission: PermPullRequestsRead, Description: "List, view, diff, and inspect checks on pull requests", TargetFormat: "owner/name"},
@@ -53,5 +52,5 @@ func Capabilities(repos map[string]RepoPolicy) []RepoPolicyCapability {
 // IsPrivateRead reports whether perm reads private repository content; the
 // approve page marks such requests private.
 func IsPrivateRead(perm string) bool {
-	return perm == PermRead || IsReadPermission(perm)
+	return IsReadPermission(perm)
 }

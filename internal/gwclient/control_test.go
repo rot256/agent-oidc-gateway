@@ -850,10 +850,10 @@ func startRealAPITestServerWith(t *testing.T, baseNow time.Time, configure func(
 			},
 		},
 		CredentialGroups: map[string][]string{
-			"auto-read":   {"github:read example/auto-repo", "github:read example/missing", "github:contents:write example/auto-repo@*"},
+			"auto-read":   {"github:contents:read example/auto-repo", "github:contents:read example/missing", "github:contents:write example/auto-repo@*"},
 			"auto-aws":    {"aws:assume ip-role"},
 			"auto-hcloud": {"hcloud:write staging*", "hcloud:dangerous staging*"},
-			"manual-gh":   {"github:contents:write example/*@*", "github:read example/manual-repo", "sign:commit"},
+			"manual-gh":   {"github:contents:write example/*@*", "github:contents:read example/manual-repo", "sign:commit"},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:" + approver}},
@@ -1043,8 +1043,8 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	// duplicate keys and mis-cased keys are rejected with 400 invalid_json and
 	// create zero grants.
 	for _, badRaw := range []string{
-		`{"pairs":[{"permission":"github:read","target":"example/auto-repo","lifetime":"1h","lifetime":"2h"}]}`,
-		`{"Pairs":[{"permission":"github:read","target":"example/auto-repo"}]}`,
+		`{"pairs":[{"permission":"github:contents:read","target":"example/auto-repo","lifetime":"1h","lifetime":"2h"}]}`,
+		`{"Pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}]}`,
 	} {
 		_, rawErr := sess.SubmitRequestRaw(context.Background(), []byte(badRaw))
 		var apiErr *RemoteAPIError
@@ -1057,9 +1057,9 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	// commits nothing and returns structured PairIssues without echoing secrets.
 	_, err = sess.SubmitRequest(context.Background(), RequestSubmissionInput{
 		Pairs: []PairInput{
-			{Permission: "github:read", Target: "example/auto-repo"},
+			{Permission: "github:contents:read", Target: "example/auto-repo"},
 			{Permission: "gwc_pasted_secret_9999", Target: "foo"},
-			{Permission: "github:read", Target: "example/auto-repo", Lifetime: "0s"},
+			{Permission: "github:contents:read", Target: "example/auto-repo", Lifetime: "0s"},
 			{Permission: "token:use", Target: "api-token@https://api.example.com"},
 		},
 	})

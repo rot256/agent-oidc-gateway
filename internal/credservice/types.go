@@ -213,6 +213,11 @@ type CapabilitiesResult struct {
 	LiveGrants             []GrantView            `json:"-"`
 	LiveGrantTerms         []RequestPairResult    `json:"live_grants"`
 	Cloudflare             *cloudflare.Capability `json:"cloudflare,omitzero"`
+	// Capabilities lists the capabilities the agent's client sees.
+	// CapabilityAccess groups the agent's grants requested through a
+	// capability, and the capabilities standing access fully covers.
+	Capabilities     []CapabilityDescription `json:"capabilities"`
+	CapabilityAccess []CapabilityAccess      `json:"capability_access"`
 }
 
 // PairInput is an unparsed (permission, target) pair submitted by an agent.
@@ -375,6 +380,8 @@ type ApprovePairView struct {
 	BranchOwner          string
 	AllowDelete          bool
 	AllowUpdate          bool
+	// Capability names the capability the pair was requested through.
+	Capability config.CapabilityRef
 }
 
 // ApprovePageView holds all non-secret details rendered on `/approve/<request_id>` (§5.2 step 4).
@@ -391,12 +398,15 @@ type ApprovePageView struct {
 	SessionShort         string
 	Pairs                []grants.Pair
 	PairViews            []ApprovePairView
-	Lifetime             string
-	Refresh              bool
-	PrivateRead          bool
-	CreatedAt            time.Time
-	ExpiresAt            time.Time
-	ExpiresIn            time.Duration
+	// Capabilities describes the capabilities named by PairViews, as
+	// configured now; a capability no longer configured is left out.
+	Capabilities []CapabilityDescription
+	Lifetime     string
+	Refresh      bool
+	PrivateRead  bool
+	CreatedAt    time.Time
+	ExpiresAt    time.Time
+	ExpiresIn    time.Duration
 }
 
 // ApproveRequestResult summarizes the outcome of approving a pending request (§5.2, §5.6).
@@ -581,6 +591,8 @@ type SessionView struct {
 	LastUsedAt        time.Time
 	IdleFor           time.Duration
 	Grants            []GrantView
+	// Capabilities groups the grants requested through a capability.
+	Capabilities []CapabilityAccess
 }
 
 // GrantView is a non-secret view of one grant.
@@ -603,4 +615,6 @@ type GrantView struct {
 	SourceIP     string        `json:"source_ip,omitempty"`
 	Scope        []grants.Pair `json:"-"` // Additional restrictions shown in the owner UI.
 	OwnedByActor bool          `json:"-"` // Set only on status snapshots for a verified actor.
+	// Capability names the capability the grant was requested through.
+	Capability config.CapabilityRef `json:"-"`
 }

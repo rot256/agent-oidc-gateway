@@ -151,7 +151,7 @@ func TestEnrollmentCutoffRetractsGrantAndPendingAuthority(t *testing.T) {
 
 func TestConcurrencyResetFencesRequestAfterRepositoryLookup(t *testing.T) {
 	cfg := testConfig()
-	cfg.CredentialGroups["auto"] = []string{"github:read acme/widgets"}
+	cfg.CredentialGroups["auto"] = []string{"github:contents:read acme/widgets"}
 	cfg.Access["auto"] = &config.AccessEntry{None: true}
 	entered, resume := make(chan struct{}), make(chan struct{})
 	mgr, err := newTestManager(t, cfg, nil, WithGitHubRepoResolver(func(ctx context.Context, _ string) (int64, error) {

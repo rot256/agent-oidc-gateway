@@ -265,7 +265,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		},
 		CredentialGroups: map[string][]string{
 			"github": {
-				"github:read acme/*",
+				"github:contents:read acme/*",
 				"github:contents:write acme/*@agent/{agent}/*",
 				"github:contents:write acme/widgets@main",
 				"github:issues:write acme/*",
@@ -394,12 +394,12 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		}
 	})
 
-	// Grant github:read (expands to all 4 read permissions including github:contents:read) on acme/widgets.
+	// Grant github:contents:read (expands to all 4 read permissions including github:contents:read) on acme/widgets.
 	requestAndApprove(t, []credservice.PairInput{
-		{Permission: "github:read", Target: "acme/widgets"},
+		{Permission: "github:contents:read", Target: "acme/widgets"},
 	})
 
-	// 2. Clone with github:read grant works directly against upstream.
+	// 2. Clone with github:contents:read grant works directly against upstream.
 	cloneDir := filepath.Join(t.TempDir(), "widgets")
 	t.Run("clone_with_read_grant_succeeds", func(t *testing.T) {
 		runGitMust(t, "", gitSSHEnv, "clone", "git@gateway.internal:acme/widgets.git", cloneDir)
@@ -723,9 +723,9 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		go func() { _ = badSSHSrv.Serve(badLn) }()
 		defer badSSHSrv.Close()
 
-		// Re-grant github:read so auth passes and upstream host key check is reached.
+		// Re-grant github:contents:read so auth passes and upstream host key check is reached.
 		requestAndApprove(t, []credservice.PairInput{
-			{Permission: "github:read", Target: "acme/widgets"},
+			{Permission: "github:contents:read", Target: "acme/widgets"},
 		})
 
 		badCfgPath := writeAgentSSHConfig(t, badLn.Addr().String(), badSSHSrv.HostPublicKey(), agentPrivPEM, certOut.Certificate)
