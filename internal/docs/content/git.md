@@ -47,7 +47,7 @@ exactly like plain `git` (or not at all). With `user.signingKey` set to
 `gw:gateway`, `gw git` routes signing to the gateway while plain `git` fails
 instead of signing locally.
 
-Run `gw caps` to print the setup line and the gateway's real
+Run `gw caps --full` to print the setup line and the gateway's real
 `signing_public_key` for GitHub registration or `gpg.ssh.allowedSignersFile`
 (`<email> <signing_public_key>`).
 
@@ -78,7 +78,7 @@ Your existing signing setups work unchanged while fetching or pushing through
   Lightweight tags and unsigned annotated tags never contact the gateway.
 - **Mismatched identity**: both commit author and committer (for commits) or
   tagger (for tags) must match the gateway's `commit_identity` (shown by
-  `gw caps`). Otherwise signing fails naming the required `user.name` /
+  `gw caps --full`). Otherwise signing fails naming the required `user.name` /
   `user.email` and how to sign unsigned (`--no-gpg-sign` / `--no-sign`).
 - **Signed pushes**: signed pushes (`git push --signed`, `push.gpgSign`) are
   not supported.

@@ -1,6 +1,6 @@
 # AWS credentials
 
-Request an `aws:assume` grant (naming a template from `gw caps`, or
+Request an `aws:assume` grant (naming a template from `gw caps --full`, or
 `TEMPLATE@EXACT-RESOURCE-ARN` to narrow to one resource), then run AWS commands
 with `gw aws` or `gw run`:
 
@@ -50,11 +50,11 @@ unchanged. Paths your shell expands before calling `gw aws`, such as
 If grants use different templates or source IP bindings, or if their combined
 policy exceeds STS's 2,048-character or packed size limit, the gateway lists
 targets and IPs you can select with `GW_AWS_TARGET` (and `GW_AWS_SOURCE_IP`).
-Run `gw caps` for the full list of configured `aws_templates` and `live_grants`.
+Run `gw caps --full` for the full list of configured `aws_templates` and `live_grants`.
 
 By default, AWS templates bind vended credentials to an agent-reported source IP
 unless the operator explicitly disables it (`source_ip_from_agent=false` in
-`gw caps`). When `--source-ip` is omitted on `gw add` for a bound template,
+`gw caps --full`). When `--source-ip` is omitted on `gw add` for a bound template,
 `gw` automatically looks up the public IPv4 address seen by
 `checkip.amazonaws.com` (the same as `--source-ip auto`), honoring `HTTPS_PROXY`
 (`http://` or `https://`), `NO_PROXY`, and `GW_PROXY_CA_FILE`, and requires a

@@ -161,7 +161,7 @@ func TestRunProviderOracle(t *testing.T) {
 	noGrant := append(slices.Clone(hostileLocal), "GW_SERVER_CERT="+f.gateway.pki.leafCertFn)
 	for _, prefix := range [][]string{{"aws"}, {"run", "aws"}} {
 		got := runCommand(t, work, noGrant, gw, append(prefix, "sts", "get-caller-identity")...)
-		if got.code == 0 || got.out != "" || !strings.Contains(got.err, "no matching AWS grant; add aws:assume for a template gw caps lists") {
+		if got.code == 0 || got.out != "" || !strings.Contains(got.err, "no matching AWS grant; add aws:assume for a template gw caps --full lists") {
 			t.Fatalf("AWS helper did not explain its missing grant: %d %q", got.code, got.err)
 		}
 	}

@@ -6,7 +6,7 @@ no interactive shell, PTY, SFTP or port forwarding.
 ## Examples
 
 ```sh
-gw caps                               # boxes: <box> accounts=... and ssh_host
+gw caps --full                        # boxes: <box> accounts=... and ssh_host
 gw add ssh:<box>:<account>:exec       # needs approval
 gw wait
 gw ssh <box>+<account>@<ssh_host> uptime
@@ -29,9 +29,9 @@ gw ssh <box>+<account>@<ssh_host> cat /var/log/app.log > app.log
 | --- | --- |
 | Permissions | `ssh:<box>:<account>:exec` (commands only), `ssh:<box>:<account>` (the account on that box); optional target `=<box>` |
 | Destination | `<box>+<account>@<host>` or `ssh://<box>%2B<account>@<host>[:<port>]` (encode `+` as `%2B` in URIs) |
-| Host | `ssh_host` from `gw caps`; `GW_SSH_HOST`, else the `GW_ORIGIN` host |
+| Host | `ssh_host` from `gw caps --full`; `GW_SSH_HOST`, else the `GW_ORIGIN` host |
 | Options | `-4`, `-6`, `-T` (no-op), `-l <user>` (as in OpenSSH; what rsync passes), `-p <port>` (numeric), `-o SendEnv=GIT_PROTOCOL` (only for `git@`) |
-| Pinned host key | `known_hosts_path` from `gw caps`, or `GW_KNOWN_HOSTS_FILE` |
+| Pinned host key | `known_hosts_path` from `gw caps --full`, or `GW_KNOWN_HOSTS_FILE` |
 
 - The gateway is used only when the user is `<box>+<account>`, `git` or `sign`
   and the host is literally the gateway SSH host. Anything else runs native

@@ -161,7 +161,7 @@ func writeShuttingDownError(w http.ResponseWriter) {
 // selectable, or an unknown or expired bearer. Its message says how to get
 // a grant.
 const cloudflareNoGrantBody = `{"success":false,"errors":[{"code":10000,"message":` +
-	`"No Cloudflare grant for this request. Run \"gw caps\" to see the Cloudflare scopes, ` +
+	`"No Cloudflare grant for this request. Run \"gw caps --full\" to see the Cloudflare scopes, ` +
 	`then \"gw add cloudflare:<scope>=<zone>\" or \"gw add cloudflare:<scope>=account\". ` +
 	`With several Cloudflare grants, or when \"gw add\" prints \"standing\" for the zone, ` +
 	`set GW_CLOUDFLARE_GRANT=<scope>@<zone>."}],` +

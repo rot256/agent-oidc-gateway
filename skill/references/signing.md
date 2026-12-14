@@ -12,7 +12,7 @@ policy):
 ```sh
 gw add sign:commit   # needs approval
 gw wait
-gw caps | grep -E '^(commit_identity|git_signing_config):'
+gw caps --full | grep -E '^(commit_identity|git_signing_config):'
 cd REPO
 gw git config gpg.format ssh
 gw git config user.signingKey gw:gateway
@@ -43,11 +43,11 @@ gw git tag -s v1.0.0 -m "Release v1.0.0"
 ```
 
 To verify signatures locally with `git verify-tag` or `git verify-commit`,
-append `<email> <signing_public_key>` from `gw caps` to an allowed-signers file
+append `<email> <signing_public_key>` from `gw caps --full` to an allowed-signers file
 and point `gpg.ssh.allowedSignersFile` at it:
 
 ```sh
-gw caps | grep -E '^(commit_identity|signing_public_key):'
+gw caps --full | grep -E '^(commit_identity|signing_public_key):'
 mkdir -p ~/.config/git
 if [ -s ~/.config/git/allowed_signers ] && [ -n "$(tail -c 1 ~/.config/git/allowed_signers)" ]; then printf '\n' >> ~/.config/git/allowed_signers; fi
 printf '%s %s\n' "<email from commit_identity>" "<signing_public_key>" >> ~/.config/git/allowed_signers
@@ -72,8 +72,8 @@ Use `--global` instead of the repo-local `config` to opt in everywhere. Add
 | --- | --- |
 | Permissions | `sign:commit` (commits, no target) and `sign:tag` (annotated tags, no target); neither implies the other |
 | Opt-in | `gpg.format ssh` and `user.signingKey gw:gateway` in your own git config; `commit.gpgSign true` / `tag.gpgSign true` to sign by default |
-| Identity | Commit author and committer, or tagger, must equal `commit_identity` from `gw caps` |
-| Public key | `signing_public_key` in `gw caps` (for GitHub or `gpg.ssh.allowedSignersFile`) |
+| Identity | Commit author and committer, or tagger, must equal `commit_identity` from `gw caps --full` |
+| Public key | `signing_public_key` in `gw caps --full` (for GitHub or `gpg.ssh.allowedSignersFile`) |
 | Signs | Commits (`sign:commit`) and annotated tags (`sign:tag`). Lightweight tags and `--no-sign` do not sign. Signed pushes are not supported. |
 
 - `gw git` only adds routing for the run (`url.*.insteadOf` for GitHub,

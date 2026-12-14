@@ -56,7 +56,7 @@ gw rm --all                   # release every grant (do this when done)
   `gw add` as pending pairs; exit 0 when nothing is left pending.
 - Grants last as the operator configured; you pick nothing. A grant ends
   after its idle timeout without use (each use restarts it) and at its
-  maximum lifetime after approval however it is used. `gw caps` shows
+  maximum lifetime after approval however it is used. `gw caps --full` shows
   `lifetimes: idle=<d> max=<m>` (`fixed max=<m>` without an idle timeout) and,
   under `rule_lifetimes:`, rules with their own (when several cover a pair,
   the smallest maximum applies with that rule's idle timeout; an idle
@@ -109,7 +109,7 @@ request).
 | Command | Flags | Notes |
 | --- | --- | --- |
 | `gw init [--name <slug>] [--replace]` | `--name`, `--replace` (replace an enrollment with another gateway, or one found in a parent directory; ask the human first) | Enroll this workspace once; a workspace already enrolled with this gateway is left as it is. Needs `GW_ORIGIN`, `GW_SERVER_CERT`, `GW_CLIENT_TOKEN` or `GW_CLIENT_TOKEN_FILE`. Slug: lowercase letters, digits, single hyphens, max 40, not ending in `-<digits>`. |
-| `gw add <permission>[=<target>]...` | `--lifetime <default\|never\|duration>` (rarely needed; e.g. `30m`, `2h`, within the pair's maximum lifetime, shown by gw caps, at most 365d), `--refresh[=<bool>]` (rarely needed; defaults on only where an idle timeout applies), `--source-ip <ip\|auto>` (AWS), `--max-redemptions <n>` (`token:raw`, 1 to 2147483647), `--json <file\|->` (exact JSON batch instead of pairs and flags) | Each argument splits at the first `=`. Also accepts `<capability>[=<target>]` from `gw caps`, which expands to ordinary pairs checked together. Quote targets containing `*`, `[`, spaces. |
+| `gw add <permission>[=<target>]...` | `--lifetime <default\|never\|duration>` (rarely needed; e.g. `30m`, `2h`, within the pair's maximum lifetime, shown by gw caps --full, at most 365d), `--refresh[=<bool>]` (rarely needed; defaults on only where an idle timeout applies), `--source-ip <ip\|auto>` (AWS), `--max-redemptions <n>` (`token:raw`, 1 to 2147483647), `--json <file\|->` (exact JSON batch instead of pairs and flags) | Each argument splits at the first `=`. Also accepts `<capability>[=<target>]` from `gw caps`, which expands to ordinary pairs checked together. Quote targets containing `*`, `[`, spaces. |
 | `gw wait` | | Waits for the newest request to be decided. |
 | `gw clear` | | Cancels the pending request; prints `canceled: <id>` or `no pending request`. |
 | `gw rm <permission>[=<target>]...` | `--grant <grant_id>` (repeatable), `--all`, `--source-ip <ip>` (with pairs, AWS only) | Exactly one selector form. Also accepts `<capability>[=<target>]` to release every pair it expands to. Never touches the pending request. |
@@ -168,7 +168,7 @@ every area: GitHub,
 git push and fetch, SSH, signing, raw secrets, forwarded tokens, Cloudflare,
 AWS and Hetzner (where `hcloud` prints the message), including the checks gw
 makes before contacting the gateway (signing, AWS and Hetzner use the
-refusal marks `gw caps` prints: `sign_commit_refused: true`,
+refusal marks `gw caps --full` prints: `sign_commit_refused: true`,
 `sign_tag_refused: true`; `refused=true`
 and `allowed_targets=` on an AWS template; `refused=` with the permissions
 refused on a whole Hetzner project and `allowed=` with the narrower grants
@@ -182,7 +182,7 @@ command rather than guess one. Examples:
 
 | Code | What to do |
 | --- | --- |
-| `invalid_pair` | Permission or target does not match the catalog. Fix the spelling from `gw caps`. |
+| `invalid_pair` | Permission or target does not match the catalog. Fix the spelling from `gw caps --full`. |
 | `permission_denied` | Policy does not allow this pair (or signing is not configured). Use the printed `alternative` if there is one; otherwise ask the human. |
 | `repo_not_found` | GitHub does not show this repository to the gateway's GitHub credential: it does not exist (check `OWNER/REPO`), or it is private and the credential has no access (ask the human). |
 | `upstream_unavailable` | Gateway could not verify the target with GitHub or Cloudflare. Retry. |
@@ -223,7 +223,7 @@ command rather than guess one. Examples:
 | `grant_expiring` | AWS grant ends too soon to mint credentials. Request a longer grant. |
 | `aws_target_required` | Several live AWS grants could serve the call. Pick one with `GW_AWS_TARGET=<template>` (and `GW_AWS_SOURCE_IP=<ip>`); the error lists the choices. |
 | `aws_policy_too_large` | The live AWS grants combined exceed the STS policy size. Pick one with `GW_AWS_TARGET`, or `gw rm` grants you no longer need. |
-| `invalid_target` | Unknown AWS template or malformed resource ARN (check `aws_templates` in `gw caps`), or a Cloudflare zone or account target the scope does not fit (check the scope in `gw caps`). |
+| `invalid_target` | Unknown AWS template or malformed resource ARN (check `aws_templates` in `gw caps --full`), or a Cloudflare zone or account target the scope does not fit (check the scope in `gw caps --full`). |
 | `bearer_limit` | 64 live bearers. Wait for some to expire. |
 | `bearer_not_found` | A bearer `gw` reused has expired or its grant ended. Run the command again. |
 | `invalid_input`, `invalid_json`, `invalid_query`, `invalid_request`, `body_too_large` | Bad input. Check the command and its arguments. |
