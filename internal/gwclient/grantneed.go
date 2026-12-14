@@ -3,13 +3,17 @@ package gwclient
 import (
 	"math"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
+
+var reCapabilityHintName = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 // maxGrantNeeds bounds the missing pairs gw prints from one gateway error.
 const maxGrantNeeds = 16
@@ -39,6 +43,26 @@ func sanitizeGrantNeeds(in []GrantNeed) []GrantNeed {
 }
 
 func isValidGrantNeed(n GrantNeed) bool {
+	if n.Capability {
+		if len(n.Permission) > 64 || !reCapabilityHintName.MatchString(n.Permission) {
+			return false
+		}
+		if n.Target != "" {
+			if _, err := githubpolicy.ParseRepoTarget(n.Target); err != nil {
+				return false
+			}
+		}
+		if n.MaxRedemptions < 0 || n.MaxRedemptions > math.MaxInt32 {
+			return false
+		}
+		if n.SourceIP != "" {
+			addr, err := aws.ParseAgentSourceIP(n.SourceIP)
+			if err != nil || addr.String() != n.SourceIP {
+				return false
+			}
+		}
+		return true
+	}
 	if _, err := grants.ParsePair(n.Permission, n.Target, nil); err != nil {
 		return false
 	}
@@ -73,7 +97,11 @@ func formatGrantHintNeeds(needs []GrantNeed) string {
 	for _, n := range needs {
 		switch {
 		case n.Standing && !n.Refused:
-			parts = append(parts, EscapeDisplayName(n.Permission+"="+n.Target)+" ("+standingUseText+")")
+			label := n.Permission
+			if n.Target != "" {
+				label += "=" + n.Target
+			}
+			parts = append(parts, EscapeDisplayName(label)+" ("+standingUseText+")")
 			continue
 		case !n.Refused:
 			add = append(add, n.hintPair())

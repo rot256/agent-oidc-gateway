@@ -25,6 +25,7 @@ type AgentOperation func(http.ResponseWriter, *http.Request, Identity) int
 type GrantNeed struct {
 	Permission     string     `json:"permission"`
 	Target         string     `json:"target"`
+	Capability     bool       `json:"capability,omitzero"`
 	SourceIP       string     `json:"source_ip,omitempty"`
 	MaxRedemptions int        `json:"max_redemptions,omitzero"`
 	Refused        bool       `json:"refused,omitzero"`

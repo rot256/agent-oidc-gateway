@@ -320,9 +320,6 @@ func (c *Config) Validate() error {
 	if err := c.validateClients(); err != nil {
 		return cfgval.Check("invalid clients configuration", err)
 	}
-	if err := c.validateACL(); err != nil {
-		return cfgval.Check("invalid access, unlock, capabilities, or credential_groups configuration", err)
-	}
 	if c.AgentIdentity != nil {
 		if err := c.AgentIdentity.Validate(); err != nil {
 			return cfgval.Check("invalid agent_identity configuration", err)
@@ -378,7 +375,49 @@ func (c *Config) Validate() error {
 	}
 
 	c.catalog = c.buildCatalog()
+	if err := c.validateACL(); err != nil {
+		return cfgval.Check(aclDiagnostic(err), err)
+	}
 	return nil
+}
+
+// aclDiagnostic maps typed ACL, capability, and GitHub rule errors to safe
+// public startup/reload messages without echoing decrypted configuration data.
+func aclDiagnostic(err error) string {
+	var ghRuleErr *githubpolicy.RuleError
+	if errors.As(err, &ghRuleErr) && ghRuleErr.Reason == githubpolicy.RuleReasonUnknownPermission {
+		return "unknown GitHub permission in a credential group; define permission sets under capabilities"
+	}
+	var capErr *CapabilityError
+	if errors.As(err, &capErr) {
+		switch capErr.Reason {
+		case CapabilityInvalidPair:
+			if errors.Is(capErr, grants.ErrUnknownPermission) {
+				return "unknown permission in a capability; list valid gateway permissions under capabilities"
+			}
+			return "invalid pair in capabilities configuration"
+		case CapabilityNested:
+			return "nested capability in capabilities configuration; capabilities cannot reference other capabilities"
+		case CapabilityDuplicatePair:
+			return "duplicate pair in capabilities configuration"
+		case CapabilityUnknownClient:
+			return "unknown client in capabilities configuration"
+		case CapabilityInvalidRule:
+			return "invalid capability rule in credential_groups configuration"
+		default:
+			return "invalid capabilities configuration"
+		}
+	}
+	var aclErr *ACLError
+	if errors.As(err, &aclErr) {
+		switch aclErr.Reason {
+		case ACLUnknownClient:
+			return "unknown client in access configuration"
+		case ACLOverlappingMappings:
+			return "overlapping client mappings in access configuration"
+		}
+	}
+	return "invalid access, unlock, capabilities, or credential_groups configuration"
 }
 
 func validateHTTPSURL(field, raw string) error {
