@@ -94,8 +94,7 @@ jobs:
               gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease="$prerelease" --notes-file "$notes"
               ;;
             published)
-              echo "Release ${TAG} was published during this run." >&2
-              exit 1
+              echo "Release ${TAG} is already published."
               ;;
             *)
               gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --notes-file "$notes" --prerelease="$prerelease"
@@ -119,17 +118,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Partial reruns can keep earlier jobs' outputs. Read the release
+      # state inside this job before it can modify any release assets.
+      - name: Check for a draft release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          draft="$(./scripts/release-status.sh --draft "$TAG")"
+          echo "draft=$draft" >>"$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.release.outputs.draft == 'true'
         with:
           go-version-file: go.mod
           cache: false
       - name: Build and verify static release binaries
+        if: steps.release.outputs.draft == 'true'
         env:
           TARGET_ARCH: ${{ matrix.goarch }}
           TAG: ${{ github.ref_name }}
         run: ./scripts/build-release.sh --tag "$TAG" --arch "$TARGET_ARCH" --out-dir "${RUNNER_TEMP}/dist"
       # Replace an earlier attempt's assets in the draft.
       - name: Upload
+        if: steps.release.outputs.draft == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -157,13 +169,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Partial reruns can keep earlier jobs' outputs. Read the release
+      # state inside this job before it can modify any release assets.
+      - name: Check for a draft release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          draft="$(./scripts/release-status.sh --draft "$TAG")"
+          echo "draft=$draft" >>"$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.release.outputs.draft == 'true'
         with:
           go-version-file: go.mod
           cache: false
       # On retry, rebuild the checksums and bundle from the draft's
       # binaries. Verify the resulting set before publishing.
       - name: Upload checksums
+        if: steps.release.outputs.draft == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -179,6 +203,7 @@ jobs:
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${dist_dir}/SHA256SUMS" "${dist_dir}/gw_${TAG}_SHA256SUMS"
 
       - name: Attest build provenance
+        if: steps.release.outputs.draft == 'true'
         id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -192,6 +217,7 @@ jobs:
           create-storage-record: false
 
       - name: Upload Sigstore bundle
+        if: steps.release.outputs.draft == 'true'
         env:
           BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
           GH_TOKEN: ${{ github.token }}
@@ -202,10 +228,12 @@ jobs:
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${bundle}"
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: steps.release.outputs.draft == 'true'
         with:
           cosign-release: v3.1.6
 
       - name: Verify the uploaded release assets
+        if: steps.release.outputs.draft == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -216,6 +244,7 @@ jobs:
           ./scripts/verify-release.sh "$TAG" "${verify_dir}"
 
       - name: Publish the release
+        if: steps.release.outputs.draft == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}

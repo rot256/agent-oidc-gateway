@@ -97,6 +97,14 @@ func linkReleaseScripts(t *testing.T, root string) {
 	}
 }
 
+func localMainRemote(t *testing.T, git func(...string) string) {
+	t.Helper()
+	remote := t.TempDir()
+	git("init", "--bare", "-q", remote)
+	git("remote", "add", "origin", remote)
+	git("push", "-q", "origin", "main")
+}
+
 func TestTagReleaseDryRun(t *testing.T) {
 	root, err := filepath.Abs("../../..")
 	if err != nil {
@@ -119,6 +127,8 @@ func TestTagReleaseDryRun(t *testing.T) {
 	git("add", "release-notes")
 	git("commit", "-qm", "newer release")
 	nextRelease := git("rev-parse", "HEAD")
+	localMainRemote(t, git)
+	t.Setenv("PUSH_FORCED", "false")
 
 	run := func(before, after, simulatedFailure string, wantFailure bool) string {
 		t.Helper()
@@ -162,20 +172,78 @@ func TestTagReleaseDryRun(t *testing.T) {
 	}
 }
 
-func releaseStep(t *testing.T, job, name string) string {
+func TestTagReleaseDryRunRejectsRewrittenMain(t *testing.T) {
+	root, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	git := gitRepo(t)
+	linkReleaseScripts(t, root)
+	trace := mockReleaseCLI(t)
+	base := git("rev-parse", "HEAD")
+	writeFile(t, "release-notes/v0.6.0.md", "original notes\n")
+	git("add", "release-notes")
+	git("commit", "-qm", "discarded release")
+	discarded := git("rev-parse", "HEAD")
+	localMainRemote(t, git)
+
+	git("checkout", "-q", "-b", "replacement", base)
+	writeFile(t, "release-notes/v0.6.0.md", "replacement notes\n")
+	git("add", "release-notes")
+	git("commit", "-qm", "replacement release")
+	replacement := git("rev-parse", "HEAD")
+	git("push", "-q", "--force", "origin", replacement+":refs/heads/main")
+	// Actions checkout can set origin/main to the event's SHA.
+	git("update-ref", "refs/remotes/origin/main", discarded)
+
+	for _, tc := range []struct {
+		name, before, after, forced, want string
+	}{
+		{"original push retry", base, discarded, "false", "is no longer on main"},
+		{"forced replacement", discarded, replacement, "true", "requires a fast-forward push"},
+		{"non-fast-forward without forced flag", discarded, replacement, "false", "requires a fast-forward push"},
+		{"unavailable before SHA", strings.Repeat("a", 40), replacement, "false", "requires a fast-forward push"},
+		{"branch creation", strings.Repeat("0", 40), replacement, "false", "requires an existing main branch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			git("checkout", "-q", "--detach", tc.after)
+			t.Setenv("BEFORE_SHA", tc.before)
+			t.Setenv("GITHUB_SHA", tc.after)
+			t.Setenv("PUSH_FORCED", tc.forced)
+			writeFile(t, trace, "")
+			out, err := exec.CommandContext(t.Context(), "bash", "./scripts/tag-release.sh").CombinedOutput()
+			if err == nil || !strings.Contains(string(out), tc.want) || !strings.Contains(string(out), "release PR") {
+				t.Errorf("expected actionable history error %q, got %v\n%s", tc.want, err, out)
+			}
+			if calls := readText(t, trace); calls != "" {
+				t.Errorf("rejected push reached GitHub:\n%s", calls)
+			}
+		})
+	}
+}
+
+type releaseWorkflowStep struct {
+	Name string
+	If   string
+	Run  string
+}
+
+func releaseJobSteps(t *testing.T, job string) []releaseWorkflowStep {
 	t.Helper()
 	var workflow struct {
 		Jobs map[string]struct {
-			Steps []struct {
-				Name string
-				Run  string
-			}
+			Steps []releaseWorkflowStep
 		}
 	}
 	if err := yaml.Unmarshal([]byte(readText(t, "../../../.github/workflows/release.yml")), &workflow); err != nil {
 		t.Fatal(err)
 	}
-	for _, step := range workflow.Jobs[job].Steps {
+	return workflow.Jobs[job].Steps
+}
+
+func releaseStep(t *testing.T, job, name string) string {
+	t.Helper()
+	for _, step := range releaseJobSteps(t, job) {
 		if step.Name == name && step.Run != "" {
 			return step.Run
 		}
@@ -240,6 +308,7 @@ func TestPublishedReleaseCheck(t *testing.T) {
 }
 
 func TestRetryAfterBundleUpload(t *testing.T) {
+	guard := releaseStep(t, "publish", "Check for a draft release")
 	checksums := releaseStep(t, "publish", "Upload checksums")
 	bundle := releaseStep(t, "publish", "Upload Sigstore bundle")
 	trace := mockReleaseCLI(t)
@@ -250,6 +319,7 @@ func TestRetryAfterBundleUpload(t *testing.T) {
 	assets := t.TempDir()
 	t.Setenv("GH_ASSETS", assets)
 	t.Setenv("TAG", tag)
+	t.Setenv("GH_RELEASES", `[{"tag_name":"v0.4.0","draft":true}]`)
 	for _, arch := range []string{"amd64", "arm64"} {
 		writeFile(t, filepath.Join(assets, "agent-oidc-gateway_"+tag+"_linux_"+arch), arch)
 		writeFile(t, filepath.Join(assets, "gw_"+tag+"_linux_"+arch+".tar.gz"), arch)
@@ -262,10 +332,90 @@ func TestRetryAfterBundleUpload(t *testing.T) {
 			sourceBundle := filepath.Join(tmp, "attestation.json")
 			writeFile(t, sourceBundle, attempt)
 			t.Setenv("BUNDLE_PATH", sourceBundle)
+			output := filepath.Join(tmp, "output")
+			t.Setenv("GITHUB_OUTPUT", output)
+			runReleaseStep(t, guard)
+			if got := readText(t, output); got != "draft=true\n" {
+				t.Fatalf("release output = %q, want draft=true", got)
+			}
 			runReleaseStep(t, checksums)
 			runReleaseStep(t, bundle)
 			if got := readText(t, filepath.Join(assets, bundleName)); got != attempt {
 				t.Errorf("uploaded bundle = %q, want %q; calls:\n%s", got, attempt, readText(t, trace))
+			}
+		})
+	}
+}
+
+func TestPartialReleaseRerunsReadLiveState(t *testing.T) {
+	for _, tc := range []struct {
+		name, job string
+	}{
+		{"rerun failed publish job", "publish"},
+		{"rerun single build job", "build"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			steps := releaseJobSteps(t, tc.job)
+			trace := mockReleaseCLI(t)
+			t.Chdir("../../..")
+			const tag = "v0.4.0"
+			t.Setenv("TAG", tag)
+			runner := t.TempDir()
+			t.Setenv("RUNNER_TEMP", runner)
+			assets := t.TempDir()
+			t.Setenv("GH_ASSETS", assets)
+			t.Setenv("BUNDLE_PATH", filepath.Join(runner, "bundle.json"))
+			writeFile(t, os.Getenv("BUNDLE_PATH"), "unpublished attempt")
+			writeFile(t, filepath.Join(runner, "dist", "gw_"+tag+"_linux_amd64.tar.gz"), "unpublished binary")
+			for _, arch := range []string{"amd64", "arm64"} {
+				writeFile(t, filepath.Join(assets, "agent-oidc-gateway_"+tag+"_linux_"+arch), arch)
+				writeFile(t, filepath.Join(assets, "gw_"+tag+"_linux_"+arch+".tar.gz"), arch)
+			}
+			for _, status := range []struct {
+				name, response string
+				wantFailure    bool
+			}{
+				{"published by another run", `[{"tag_name":"v0.4.0","draft":false}]`, false},
+				{"missing release", `[]`, true},
+				{"multiple matches", `[{"tag_name":"v0.4.0","draft":true},{"tag_name":"v0.4.0","draft":false}]`, true},
+				{"malformed draft status", `[{"tag_name":"v0.4.0","draft":null}]`, true},
+			} {
+				t.Run(status.name, func(t *testing.T) {
+					t.Setenv("GH_RELEASES", status.response)
+					writeFile(t, trace, "")
+					output := filepath.Join(t.TempDir(), "output")
+					writeFile(t, output, "")
+					t.Setenv("GITHUB_OUTPUT", output)
+					// Partial reruns start inside this job even when earlier
+					// jobs returned outputs from a previous attempt.
+					var failure error
+					for _, step := range steps {
+						if step.If != "" {
+							if step.If != "steps.release.outputs.draft == 'true'" {
+								t.Fatalf("unexpected step condition: %s", step.If)
+							}
+							if readText(t, output) != "draft=true\n" {
+								continue
+							}
+						}
+						if step.Run == "" || step.Name == "Build and verify static release binaries" {
+							continue
+						}
+						out, err := exec.CommandContext(t.Context(), "bash", "-eo", "pipefail", "-c", step.Run).CombinedOutput()
+						if err != nil {
+							t.Logf("%s: %v\n%s", step.Name, err, out)
+							failure = err
+							break
+						}
+					}
+					if (failure != nil) != status.wantFailure {
+						t.Errorf("workflow job failed = %t, want %t", failure != nil, status.wantFailure)
+					}
+					calls := readText(t, trace)
+					if !strings.HasPrefix(calls, "api --paginate ") || strings.Count(calls, "\n") != 1 {
+						t.Errorf("expected only a fresh release state read, got:\n%s", calls)
+					}
+				})
 			}
 		})
 	}

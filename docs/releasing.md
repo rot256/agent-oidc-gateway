@@ -12,7 +12,9 @@ prerelease such as `-rc.1`); its contents are the release notes, in Markdown.
 
 On the pull request, the `release-notes` job in `.github/workflows/ci.yml` checks
 that it adds no release-notes file, or exactly one whose version is valid,
-higher than the latest `v*` tag, and whose notes are not empty. Pull requests
+higher than the latest `v*` tag and every version already recorded on
+`main`, and whose notes are non-empty. The tag and generated asset filenames
+must be valid. Pull requests
 into `main` without a release-notes file release nothing.
 
 The release-notes check runs locally too, from a checkout with its tags:
@@ -41,13 +43,18 @@ notes. A version such as `v0.4.0-rc.1` is published as a prerelease.
 ## Retry a failed release
 
 - If CI failed before tagging or dispatching the release, rerun the original
-  push's failed CI jobs. A retry uses the same commit and checks that any
-  existing tag points to it.
+  push's failed CI jobs. A retry uses the same commit, checks that it is
+  still on `main`, and checks that any existing tag points to it.
+- If the push created or rewrote `main`, restore the intended history as
+  needed and merge a release PR that adds a new notes file. Use a version
+  higher than the tags and notes already on `main`.
 - If Release failed before creating a draft, fix the cause and rerun the failed
   jobs in that Release run on the tag.
 - If Release left a draft, fix the cause and rerun its failed jobs on the tag.
-  Retried jobs replace their previous uploads. The workflow verifies the
-  uploaded assets before publishing the draft.
+  Retried jobs replace their previous uploads while the release is a draft.
+  If another run has already published it, those jobs finish without
+  uploading anything. The workflow verifies the uploaded assets before
+  publishing the draft.
 
 Pushing a `v*` tag by hand also starts `release.yml`; the tagged commit must
 contain the tag's release-notes file.
