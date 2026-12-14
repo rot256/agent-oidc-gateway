@@ -237,7 +237,7 @@ func unlinkTrackedFileAt(dirFD int, e trackedEntry) error {
 	if err := verifyTrackedFileAt(dirFD, e); err != nil {
 		return err
 	}
-	if err := unix.Unlinkat(dirFD, e.name, 0); err != nil && !errors.Is(err, syscall.ENOENT) {
+	if err := unlinkatFunc(dirFD, e.name, 0); err != nil && !errors.Is(err, syscall.ENOENT) {
 		return err
 	}
 	return nil
@@ -254,7 +254,7 @@ func removeTrackedEmptyDirAt(parentFD int, name string, expected syscall.Stat_t)
 	if uint64(atSt.Dev) != uint64(expected.Dev) || uint64(atSt.Ino) != uint64(expected.Ino) {
 		return fmt.Errorf("directory %q changed identity", name)
 	}
-	if err := unix.Unlinkat(parentFD, name, unix.AT_REMOVEDIR); err != nil && !errors.Is(err, syscall.ENOENT) {
+	if err := unlinkatFunc(parentFD, name, unix.AT_REMOVEDIR); err != nil && !errors.Is(err, syscall.ENOENT) {
 		return err
 	}
 	return nil
@@ -392,45 +392,67 @@ func createPrivateStageDir(parentFD int, parentDir string) (string, int, syscall
 }
 
 // publishStageDirAt atomically publishes the staged directory at stageName to
-// stateDir via RENAME_NOREPLACE / RENAME_EXCL after verifying that stageName
-// still matches the retained descriptor identity (dev:ino), and confirms the
-// published destination identity immediately after the rename.
+// stateDir. When replaceEmpty is false (missing destination) it uses
+// RENAME_NOREPLACE / RENAME_EXCL; when replaceEmpty is true (pre-created empty
+// directory) it uses plain renameat(2), which atomically replaces an empty
+// directory on both Linux and Darwin and fails with ENOTEMPTY/EEXIST if
+// anything appeared inside.
 //
-// Threat-model assumption: the project's parent directory is trusted (only the
-// user and their own processes modify it). Because POSIX has no rename-by-fd
-// syscall, a narrow stat-then-rename window remains if an outside process
-// mutates stageName between the pre-rename fstatat and renameNoReplaceAt; the
-// post-rename fstatat detects any mismatch and refuses without deleting either
-// directory.
-//
-// Returns mismatch=true when a source or destination identity mismatch occurred
-// (in which case callers must leave both directories untouched).
-func publishStageDirAt(parentFD int, parentDir, stateDir, stageName string, stageSt syscall.Stat_t) (mismatch bool, err error) {
+// Return values distinguish three independent facts:
+//   - renamed: true once the rename syscall itself succeeded (so the caller
+//     MUST attempt parent sync and keep the published workspace even if the
+//     post-rename verification check fails);
+//   - mismatch: true ONLY on an actual identity mismatch or missing entry (NOT
+//     on a syscall I/O error such as EIO);
+//   - err: nil on full success, or the underlying error.
+func publishStageDirAt(parentFD int, parentDir, stateDir, stageName string, stageSt syscall.Stat_t, replaceEmpty bool) (renamed bool, mismatch bool, err error) {
 	baseName := filepath.Base(stateDir)
 	stagePath := filepath.Join(parentDir, stageName)
 
 	var srcSt unix.Stat_t
-	if statErr := unix.Fstatat(parentFD, stageName, &srcSt, unix.AT_SYMLINK_NOFOLLOW); statErr != nil ||
-		uint64(srcSt.Dev) != uint64(stageSt.Dev) || uint64(srcSt.Ino) != uint64(stageSt.Ino) {
-		return true, safeWrap(
+	if statErr := fstatatFunc(parentFD, stageName, &srcSt, unix.AT_SYMLINK_NOFOLLOW); statErr != nil {
+		if errors.Is(statErr, syscall.ENOENT) {
+			return false, true, safeWrap(
+				fmt.Sprintf("staging directory %s disappeared before publication; leaving both untouched (staged generation is not at %s)", stagePath, stateDir),
+				ErrWorkspaceRelocated,
+			)
+		}
+		return false, false, fmt.Errorf("stat staging directory %s: %w", stagePath, statErr)
+	}
+	if uint64(srcSt.Dev) != uint64(stageSt.Dev) || uint64(srcSt.Ino) != uint64(stageSt.Ino) {
+		return false, true, safeWrap(
 			fmt.Sprintf("staging directory %s was moved or replaced before publication; leaving both untouched (staged generation remains in the moved directory, not %s)", stagePath, stateDir),
 			ErrWorkspaceRelocated,
 		)
 	}
 
-	if pubErr := renameNoReplaceAt(parentFD, stageName, parentFD, baseName); pubErr != nil {
-		return false, pubErr
+	var pubErr error
+	if replaceEmpty {
+		pubErr = unix.Renameat(parentFD, stageName, parentFD, baseName)
+	} else {
+		pubErr = renameNoReplaceAt(parentFD, stageName, parentFD, baseName)
+	}
+	if pubErr != nil {
+		return false, false, pubErr
 	}
 
 	var dstSt unix.Stat_t
-	if statErr := unix.Fstatat(parentFD, baseName, &dstSt, unix.AT_SYMLINK_NOFOLLOW); statErr != nil ||
-		uint64(dstSt.Dev) != uint64(stageSt.Dev) || uint64(dstSt.Ino) != uint64(stageSt.Ino) {
-		return true, safeWrap(
+	if statErr := fstatatFunc(parentFD, baseName, &dstSt, unix.AT_SYMLINK_NOFOLLOW); statErr != nil {
+		if errors.Is(statErr, syscall.ENOENT) {
+			return true, true, safeWrap(
+				fmt.Sprintf("published directory %s disappeared immediately after rename", stateDir),
+				ErrWorkspaceRelocated,
+			)
+		}
+		return true, false, fmt.Errorf("verify published directory %s: %w", stateDir, statErr)
+	}
+	if uint64(dstSt.Dev) != uint64(stageSt.Dev) || uint64(dstSt.Ino) != uint64(stageSt.Ino) {
+		return true, true, safeWrap(
 			fmt.Sprintf("published directory %s did not match the staged directory %s; leaving both untouched (staged generation remains in its moved location)", stateDir, stagePath),
 			ErrWorkspaceRelocated,
 		)
 	}
-	return false, nil
+	return true, false, nil
 }
 
 // acquireParentDirLock takes an exclusive flock on a duplicate of the already
@@ -829,248 +851,60 @@ func (w *Workspace) verifyFormatMarker() error {
 	return nil
 }
 
-func (w *Workspace) hasLockEntry() (bool, error) {
-	var st unix.Stat_t
-	err := unix.Fstatat(w.dirFD, lockFilename, &st, unix.AT_SYMLINK_NOFOLLOW)
-	if err == nil {
-		return true, nil
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	return false, err
+func incompleteWorkspaceError(path string) error {
+	return safeWrap(
+		fmt.Sprintf("incomplete workspace at %s; remove the incomplete workspace at %s, or point %s at an empty directory", path, path, EnvDir),
+		ErrPathRejected,
+	)
 }
 
-// validateProvablyEmptyFormattedLayout returns nil only if w has a valid
-// format marker, no lock file, and contains solely entries that cannot hold
-// an enrollment: format, an optional empty private gens directory, and/or
-// valid initialization temp files. Any other entry (such as current or a
-// non-empty gens directory) is rejected so damaged state that may hold an
-// identity is never silently passed over.
-func (w *Workspace) validateProvablyEmptyFormattedLayout() error {
+func (w *Workspace) isEmptyDir() (bool, error) {
 	entries, err := listDirNamesAt(w.dirFD)
 	if err != nil {
-		return err
+		return false, err
 	}
-	for _, name := range entries {
-		switch {
-		case name == formatFilename:
-			// Already verified by verifyFormatMarker.
-		case name == gensDirName:
-			gensFD, oerr := openPrivateSubdir(w.dirFD, gensDirName)
-			if oerr != nil {
-				return oerr
-			}
-			sub, lerr := listDirNamesAt(gensFD)
-			_ = syscall.Close(gensFD)
-			if lerr != nil || len(sub) != 0 {
-				return errors.New("non-empty gens directory without lock file")
-			}
-		case isInitTempName(name):
-			if _, rerr := readPrivateFileAt(w.dirFD, name, 64); rerr != nil {
-				return fmt.Errorf("invalid init temp %q: %w", name, rerr)
-			}
-		default:
-			return fmt.Errorf("unexpected entry %q without lock file", name)
-		}
-	}
-	return nil
+	return len(entries) == 0, nil
 }
 
-// isInitTempName reports whether name matches a staging temp created by
-// writeFileAtomicAt during workspace initialization (.tmp.format.<16hex>).
-func isInitTempName(name string) bool {
-	prefix := ".tmp." + formatFilename + "."
-	if !strings.HasPrefix(name, prefix) {
-		return false
-	}
-	suffix := strings.TrimPrefix(name, prefix)
-	if len(suffix) != 16 {
-		return false
-	}
-	for i := 0; i < len(suffix); i++ {
-		c := suffix[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
-}
-
-// validateRecoverablePartialLayout returns nil only if w contains solely a
-// subset of an empty or interrupted initial gw layout: valid 0600 lock, valid
-// empty 0700 gens directory, and/or strictly validated 0600 initialization temp
-// files (.tmp.format.<16hex>). Any other entry causes refusal without modifying
-// the directory.
-func (w *Workspace) validateRecoverablePartialLayout() error {
-	entries, err := listDirNamesAt(w.dirFD)
-	if err != nil {
-		return err
-	}
-	for _, name := range entries {
-		switch {
-		case name == lockFilename:
-			raw, rerr := readPrivateFileAt(w.dirFD, lockFilename, 0)
-			if rerr != nil || len(raw) != 0 {
-				return errors.New("unexpected lock file in partial layout")
-			}
-		case name == gensDirName:
-			gensFD, oerr := openPrivateSubdir(w.dirFD, gensDirName)
-			if oerr != nil {
-				return oerr
-			}
-			sub, lerr := listDirNamesAt(gensFD)
-			_ = syscall.Close(gensFD)
-			if lerr != nil || len(sub) != 0 {
-				return errors.New("non-empty gens directory without format marker")
-			}
-		case isInitTempName(name):
-			// Must be a private regular 0600 uid-owned nlink==1 file <= 64 bytes.
-			if _, rerr := readPrivateFileAt(w.dirFD, name, 64); rerr != nil {
-				return fmt.Errorf("invalid init temp %q: %w", name, rerr)
-			}
-		default:
-			return fmt.Errorf("unrecognized entry %q", name)
-		}
-	}
-	return nil
-}
-
-// afterVerifyMissingFormatHook is a package-internal test hook invoked after
-// observing a missing format marker and before scanning a partial layout,
-// allowing deterministic tests of concurrent pre-created dir completion.
-var afterVerifyMissingFormatHook func(path string)
-
-// classifyFormatAndEmpty checks whether w is a complete/usable workspace
-// (isEmpty=false, err=nil), a strictly validated empty or recoverable partial
-// directory holding no enrollment (isEmpty=true, err=nil), or an invalid /
-// unrecognized directory (err!=nil). If another process completes formatting
-// between the missing-marker check and the partial-layout scan, it rechecks
-// the format marker once instead of rejecting the completed workspace.
-func (w *Workspace) classifyFormatAndEmpty() (isEmpty bool, err error) {
-	for attempt := range 2 {
-		fmtErr := w.verifyFormatMarker()
-		if fmtErr == nil {
-			hasLock, lockErr := w.hasLockEntry()
-			if lockErr == nil && !hasLock && w.validateProvablyEmptyFormattedLayout() == nil {
-				return true, nil
-			}
+// hasCompleteLayout reports whether w has a valid format marker, a valid
+// private lock file, and a valid private gens directory (read-only).
+func (w *Workspace) hasCompleteLayout() (bool, error) {
+	if err := w.verifyFormatMarker(); err != nil {
+		if errors.Is(err, errMissingFormatMarker) {
 			return false, nil
 		}
-		if !errors.Is(fmtErr, errMissingFormatMarker) {
-			return false, fmtErr
-		}
-		if attempt == 0 && afterVerifyMissingFormatHook != nil {
-			afterVerifyMissingFormatHook(w.Path)
-		}
-		if w.validateRecoverablePartialLayout() == nil {
-			return true, nil
-		}
-		if attempt == 0 && w.verifyFormatMarker() == nil {
-			continue
-		}
-		return false, fmtErr
+		return false, err
 	}
-	return false, rejectPath("%s is an unrecognized directory", w.Path)
+	hasLock, err := w.hasValidLockFile()
+	if err != nil || !hasLock {
+		return false, err
+	}
+	gensFD, err := openPrivateSubdir(w.dirFD, gensDirName)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	_ = syscall.Close(gensFD)
+	return true, nil
 }
 
-func (w *Workspace) cleanInitTempsLocked() error {
-	entries, err := listDirNamesAt(w.dirFD)
+// hasEnrolledLayout reports whether w has a complete workspace layout AND a
+// valid `current` generation pointer (read-only).
+func (w *Workspace) hasEnrolledLayout() (bool, error) {
+	ok, err := w.hasCompleteLayout()
+	if err != nil || !ok {
+		return false, err
+	}
+	_, err = w.CurrentGenerationID()
+	if errors.Is(err, ErrNotEnrolled) {
+		return false, nil
+	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	cleaned := false
-	for _, name := range entries {
-		if !isInitTempName(name) {
-			continue
-		}
-		if err := unix.Unlinkat(w.dirFD, name, 0); err != nil && !errors.Is(err, syscall.ENOENT) {
-			return fmt.Errorf("remove abandoned init temp %s: %w", name, err)
-		}
-		cleaned = true
-	}
-	if cleaned {
-		return syscall.Fsync(w.dirFD)
-	}
-	return nil
-}
-
-func (w *Workspace) initLayout(ctx context.Context) error {
-	// Create stable lock file first (never replaced once created).
-	if err := w.ensureLockFile(); err != nil {
-		return err
-	}
-	lock, err := w.LockExclusiveContext(ctx)
-	if err != nil {
-		return err
-	}
-	defer lock.Unlock()
-
-	// Recheck layout under the exclusive lock: either another concurrent init
-	// finished writing the format marker, or this is a strictly validated
-	// recoverable partial layout whose abandoned init temps can be cleaned.
-	if w.verifyFormatMarker() != nil {
-		if err := w.validateRecoverablePartialLayout(); err != nil {
-			return rejectPath("%s is an unrecognized directory; refusing to modify it (choose a different %s)", w.Path, EnvDir)
-		}
-		if err := w.cleanInitTempsLocked(); err != nil {
-			return err
-		}
-	}
-
-	gensFD, err := ensurePrivateSubdir(w.dirFD, gensDirName)
-	if err != nil {
-		return err
-	}
-	if err := syscall.Close(gensFD); err != nil {
-		return err
-	}
-	if err := w.ensureFormatMarkerLocked(); err != nil {
-		return err
-	}
-	return syscall.Fsync(w.dirFD)
-}
-
-func (w *Workspace) ensureLayoutLockedOrExisting(ctx context.Context) error {
-	if err := w.ensureLockFile(); err != nil {
-		return err
-	}
-	lock, err := w.LockExclusiveContext(ctx)
-	if err != nil {
-		return err
-	}
-	defer lock.Unlock()
-
-	// Revalidate the format marker under the exclusive lock so we never treat
-	// an incomplete or missing-format directory as a complete workspace.
-	if fmtErr := w.verifyFormatMarker(); fmtErr != nil {
-		if !errors.Is(fmtErr, errMissingFormatMarker) {
-			return fmtErr
-		}
-		if err := w.validateRecoverablePartialLayout(); err != nil {
-			return rejectPath("%s is an unrecognized directory; refusing to modify it (choose a different %s)", w.Path, EnvDir)
-		}
-		if err := w.cleanInitTempsLocked(); err != nil {
-			return err
-		}
-		gensFD, err := ensurePrivateSubdir(w.dirFD, gensDirName)
-		if err != nil {
-			return err
-		}
-		if err := syscall.Close(gensFD); err != nil {
-			return err
-		}
-		if err := w.ensureFormatMarkerLocked(); err != nil {
-			return err
-		}
-		return syscall.Fsync(w.dirFD)
-	}
-
-	gensFD, err := ensurePrivateSubdir(w.dirFD, gensDirName)
-	if err != nil {
-		return err
-	}
-	return syscall.Close(gensFD)
+	return true, nil
 }
 
 func (w *Workspace) hasValidLockFile() (bool, error) {
@@ -1095,55 +929,24 @@ func (w *Workspace) hasValidLockFile() (bool, error) {
 	return true, nil
 }
 
-func (w *Workspace) ensureLockFile() error {
-	fd, err := unix.Openat(w.dirFD, lockFilename, syscall.O_RDWR|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, fileModePrivate)
-	if err == nil {
-		if _, normErr := normalizeAndValidateNewFileFD(fd, lockFilename, fileModePrivate); normErr != nil {
-			_ = syscall.Close(fd)
-			_ = unix.Unlinkat(w.dirFD, lockFilename, 0)
-			return normErr
+// isCurrentTempName reports whether name matches a private temporary file
+// created by writeFileAtomicAt for `current` (.tmp.current.<16hex>).
+func isCurrentTempName(name string) bool {
+	prefix := atomicTempPrefix + currentFilename + "."
+	if !strings.HasPrefix(name, prefix) {
+		return false
+	}
+	suffix := strings.TrimPrefix(name, prefix)
+	if len(suffix) != 16 {
+		return false
+	}
+	for i := 0; i < len(suffix); i++ {
+		c := suffix[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
 		}
-		syncErr := syscall.Fsync(fd)
-		closeErr := syscall.Close(fd)
-		if syncErr != nil {
-			_ = unix.Unlinkat(w.dirFD, lockFilename, 0)
-			return syncErr
-		}
-		if closeErr != nil {
-			_ = unix.Unlinkat(w.dirFD, lockFilename, 0)
-			return closeErr
-		}
-		return fsyncDirFunc(w.dirFD)
 	}
-	if !errors.Is(err, syscall.EEXIST) {
-		return fmt.Errorf("create workspace lock: %w", err)
-	}
-	// Verify existing lock file with O_NONBLOCK so a FIFO cannot hang.
-	// Pre-existing files are never chmodded.
-	fd, err = unix.Openat(w.dirFD, lockFilename, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return fmt.Errorf("open workspace lock: %w", err)
-	}
-	defer syscall.Close(fd)
-	var st syscall.Stat_t
-	if err := syscall.Fstat(fd, &st); err != nil {
-		return err
-	}
-	return validatePrivateFileStat(lockFilename, st, uint32(os.Geteuid()))
-}
-
-func (w *Workspace) ensureFormatMarkerLocked() error {
-	raw, err := readPrivateFileAt(w.dirFD, formatFilename, 64)
-	if err == nil {
-		if string(raw) != formatMarker {
-			return rejectPath("%s has unsupported format marker", w.Path)
-		}
-		return nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return writeFileAtomicAt(w.dirFD, formatFilename, []byte(formatMarker))
+	return true
 }
 
 // GenerationRecord is the single atomic JSON file storing one generation's
@@ -1204,21 +1007,66 @@ func newGenerationID() (string, error) {
 	return hex.EncodeToString(raw[:]), nil
 }
 
+// afterOpenCurrentBeforeStatHook is a test hook invoked in CurrentGenerationID
+// right after opening `current` and before fstat, allowing deterministic
+// testing of an atomic `current` replacement occurring mid-read.
+var afterOpenCurrentBeforeStatHook func()
+
 // CurrentGenerationID returns the active generation ID, or ErrNotEnrolled if
-// no generation has been published yet.
+// no generation has been published yet. If a concurrent atomic replacement
+// unlinks the opened `current` inode between open and fstat (nlink == 0), it
+// reopens and strictly validates the newly published pointer (bounded retry).
 func (w *Workspace) CurrentGenerationID() (string, error) {
-	raw, err := readPrivateFileAt(w.dirFD, currentFilename, 128)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", ErrNotEnrolled
+	euid := uint32(os.Geteuid())
+	for attempt := range 3 {
+		fd, err := unix.Openat(w.dirFD, currentFilename, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			if errors.Is(err, syscall.ENOENT) {
+				return "", ErrNotEnrolled
+			}
+			if errors.Is(err, syscall.ELOOP) {
+				return "", rejectPath("%s must not be a symlink", currentFilename)
+			}
+			return "", fmt.Errorf("open %s: %w", currentFilename, err)
 		}
-		return "", err
+		if attempt == 0 && afterOpenCurrentBeforeStatHook != nil {
+			afterOpenCurrentBeforeStatHook()
+		}
+		var st syscall.Stat_t
+		if err := syscall.Fstat(fd, &st); err != nil {
+			_ = syscall.Close(fd)
+			return "", fmt.Errorf("stat %s: %w", currentFilename, err)
+		}
+		// Atomic rename of a replacement `current` drops the superseded inode's
+		// link count to 0. Reopen and validate the newly visible file rather
+		// than rejecting a legitimate concurrent replacement.
+		if st.Mode&syscall.S_IFMT == syscall.S_IFREG &&
+			st.Uid == euid &&
+			uint32(st.Mode)&modePermMask == fileModePrivate &&
+			st.Nlink == 0 && attempt < 2 {
+			_ = syscall.Close(fd)
+			continue
+		}
+		if err := validatePrivateFileMode(currentFilename, st, euid, fileModePrivate); err != nil {
+			_ = syscall.Close(fd)
+			return "", err
+		}
+		f := os.NewFile(uintptr(fd), currentFilename)
+		raw, err := io.ReadAll(io.LimitReader(f, 129))
+		_ = f.Close()
+		if err != nil {
+			return "", fmt.Errorf("read %s: %w", currentFilename, err)
+		}
+		if int64(len(raw)) > 128 {
+			return "", rejectPath("%s exceeds maximum size (128 bytes)", currentFilename)
+		}
+		id := strings.TrimSuffix(string(raw), "\n")
+		if err := validateGenerationID(id); err != nil {
+			return "", err
+		}
+		return id, nil
 	}
-	id := strings.TrimSuffix(string(raw), "\n")
-	if err := validateGenerationID(id); err != nil {
-		return "", err
-	}
-	return id, nil
+	return "", rejectPath("%s changed repeatedly while reading", currentFilename)
 }
 
 // LoadCurrentGeneration reads and strictly validates the active generation
@@ -1541,13 +1389,33 @@ func (w *Workspace) stageAndPublishGenerationCheckedLocked(
 	genPath := filepath.Join(gensPath, genID)
 	genFD, genSt, err := createPrivateSubdirExclusive(gensFD, gensPath, genID)
 	if err != nil {
+		var ret string
 		if createdGens {
-			_ = removeTrackedEmptyDirAt(w.dirFD, gensDirName, gensSt)
+			if rmErr := removeTrackedEmptyDirAt(w.dirFD, gensDirName, gensSt); rmErr != nil {
+				if warnings != nil {
+					fmt.Fprintf(warnings, "gw: warning: could not remove unpublished gens directory %s (%s)\n",
+						SanitizeDisplayText(gensPath), FormatClientError(rmErr))
+				}
+				ret = gensPath
+			}
 		}
-		return nil, false, "", fmt.Errorf("create generation directory %s: %w", genID, err)
+		return nil, false, ret, fmt.Errorf("create generation directory %s: %w", genID, err)
 	}
 	var genFiles []trackedEntry
-	cleanupGen := func() string {
+	cleanupGen := func(extraErr error) string {
+		var retained []string
+		var rf *retainedFileError
+		if errors.As(extraErr, &rf) {
+			rfPath := filepath.Join(w.Path, rf.name)
+			if rf.name == keyFilename || rf.name == recordFilename {
+				rfPath = filepath.Join(genPath, rf.name)
+			}
+			if warnings != nil {
+				fmt.Fprintf(warnings, "gw: warning: could not remove temporary file %s (%s)\n",
+					SanitizeDisplayText(rfPath), FormatClientError(rf.cleanErr))
+			}
+			retained = append(retained, rfPath)
+		}
 		var cleanErr error
 		if removeUnpublishedGenHook != nil {
 			cleanErr = removeUnpublishedGenHook(gensFD, genID)
@@ -1572,18 +1440,23 @@ func (w *Workspace) stageAndPublishGenerationCheckedLocked(
 			if cleanErr == nil {
 				cleanErr = removeTrackedEmptyDirAt(gensFD, genID, genSt)
 			}
-			if cleanErr == nil && createdGens {
-				_ = removeTrackedEmptyDirAt(w.dirFD, gensDirName, gensSt)
-			}
 		}
 		if cleanErr != nil {
 			if warnings != nil {
 				fmt.Fprintf(warnings, "gw: warning: could not remove unpublished generation directory %s (%s)\n",
 					SanitizeDisplayText(genPath), FormatClientError(cleanErr))
 			}
-			return genPath
+			retained = append(retained, genPath)
+		} else if createdGens {
+			if rmErr := removeTrackedEmptyDirAt(w.dirFD, gensDirName, gensSt); rmErr != nil {
+				if warnings != nil {
+					fmt.Fprintf(warnings, "gw: warning: could not remove unpublished gens directory %s (%s)\n",
+						SanitizeDisplayText(gensPath), FormatClientError(rmErr))
+				}
+				retained = append(retained, gensPath)
+			}
 		}
-		return ""
+		return strings.Join(retained, ", ")
 	}
 	defer syscall.Close(genFD)
 
@@ -1592,12 +1465,12 @@ func (w *Workspace) stageAndPublishGenerationCheckedLocked(
 		genFiles = append(genFiles, newTrackedEntry(keyFilename, keySt))
 	}
 	if err != nil {
-		return nil, false, cleanupGen(), fmt.Errorf("write generation key: %w", err)
+		return nil, false, cleanupGen(err), fmt.Errorf("write generation key: %w", err)
 	}
 
 	recJSON, err := strictjson.Marshal(rec, jsontext.WithIndent("  "))
 	if err != nil {
-		return nil, false, cleanupGen(), fmt.Errorf("marshal generation record: %w", err)
+		return nil, false, cleanupGen(nil), fmt.Errorf("marshal generation record: %w", err)
 	}
 	recJSON = append(recJSON, '\n')
 	recSt, recCreated, err := writeFileExclusiveStatAt(genFD, recordFilename, recJSON)
@@ -1605,14 +1478,14 @@ func (w *Workspace) stageAndPublishGenerationCheckedLocked(
 		genFiles = append(genFiles, newTrackedEntry(recordFilename, recSt))
 	}
 	if err != nil {
-		return nil, false, cleanupGen(), fmt.Errorf("write generation record: %w", err)
+		return nil, false, cleanupGen(err), fmt.Errorf("write generation record: %w", err)
 	}
 
 	if err := fsyncDirFunc(genFD); err != nil {
-		return nil, false, cleanupGen(), fmt.Errorf("fsync generation directory: %w", err)
+		return nil, false, cleanupGen(nil), fmt.Errorf("fsync generation directory: %w", err)
 	}
 	if err := fsyncDirFunc(gensFD); err != nil {
-		return nil, false, cleanupGen(), fmt.Errorf("fsync gens directory: %w", err)
+		return nil, false, cleanupGen(nil), fmt.Errorf("fsync gens directory: %w", err)
 	}
 
 	if !expect.replace {
@@ -1622,7 +1495,7 @@ func (w *Workspace) stageAndPublishGenerationCheckedLocked(
 				// Pointer is already visible: NEVER delete its target generation.
 				return loaded, true, "", pubErr
 			}
-			ret := cleanupGen()
+			ret := cleanupGen(pubErr)
 			if errors.Is(pubErr, syscall.EEXIST) {
 				return nil, false, ret, safeWrap("workspace current pointer already exists unexpectedly; leaving it intact", ErrPathRejected)
 			}
@@ -1632,15 +1505,29 @@ func (w *Workspace) stageAndPublishGenerationCheckedLocked(
 	}
 
 	// Compare-then-swap: verify current still refers to the exact expected file
-	// and generation immediately before committing the replacement.
+	// and generation immediately before committing the replacement. Distinguish
+	// syscall errors (e.g. EIO) from actual outside changes.
 	var curSt unix.Stat_t
-	if err := unix.Fstatat(w.dirFD, currentFilename, &curSt, unix.AT_SYMLINK_NOFOLLOW); err != nil ||
-		uint64(curSt.Dev) != uint64(expect.expectedSt.Dev) || uint64(curSt.Ino) != uint64(expect.expectedSt.Ino) {
-		return nil, false, cleanupGen(), safeWrap("workspace current pointer was moved or replaced during enrollment; leaving it intact", ErrPathRejected)
+	if err := fstatatFunc(w.dirFD, currentFilename, &curSt, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		ret := cleanupGen(nil)
+		if errors.Is(err, syscall.ENOENT) {
+			return nil, false, ret, safeWrap("workspace current pointer was removed during enrollment; leaving it intact", ErrPathRejected)
+		}
+		return nil, false, ret, fmt.Errorf("stat current pointer: %w", err)
+	}
+	if uint64(curSt.Dev) != uint64(expect.expectedSt.Dev) || uint64(curSt.Ino) != uint64(expect.expectedSt.Ino) {
+		return nil, false, cleanupGen(nil), safeWrap("workspace current pointer was moved or replaced during enrollment; leaving it intact", ErrPathRejected)
 	}
 	curID, err := w.CurrentGenerationID()
-	if err != nil || curID != expect.expectedID {
-		return nil, false, cleanupGen(), safeWrap("workspace current generation changed during enrollment; leaving it intact", ErrPathRejected)
+	if err != nil {
+		ret := cleanupGen(nil)
+		if errors.Is(err, ErrNotEnrolled) || errors.Is(err, ErrPathRejected) {
+			return nil, false, ret, safeWrap("workspace current generation changed during enrollment; leaving it intact", ErrPathRejected)
+		}
+		return nil, false, ret, fmt.Errorf("read current pointer: %w", err)
+	}
+	if curID != expect.expectedID {
+		return nil, false, cleanupGen(nil), safeWrap("workspace current generation changed during enrollment; leaving it intact", ErrPathRejected)
 	}
 	_, pub, pubErr := writeFileAtomicSplitSyncAtMode(w.dirFD, currentFilename, []byte(genID+"\n"), fileModePrivate)
 	if pubErr != nil {
@@ -1648,7 +1535,7 @@ func (w *Workspace) stageAndPublishGenerationCheckedLocked(
 			// Replacement pointer is already visible: NEVER delete its target generation.
 			return loaded, true, "", pubErr
 		}
-		return nil, false, cleanupGen(), fmt.Errorf("publish current generation: %w", pubErr)
+		return nil, false, cleanupGen(pubErr), fmt.Errorf("publish current generation: %w", pubErr)
 	}
 
 	return loaded, true, "", nil
@@ -1806,6 +1693,49 @@ func (w *Workspace) pruneGenerationsLocked() error {
 	}
 	if err := syscall.Fsync(gensFD); err != nil {
 		pruneErr = errors.Join(pruneErr, fmt.Errorf("fsync %q: %w", gensPath, err))
+	}
+
+	// Also clean up strictly validated abandoned `.tmp.current.<16hex>` debris
+	// left in the workspace root by an interrupted replacement pointer write.
+	var retainedTemps []string
+	var tempCause error
+	if rootNames, lerr := listDirNamesAt(w.dirFD); lerr == nil {
+		cleanedRoot := false
+		for _, name := range rootNames {
+			if !isCurrentTempName(name) {
+				continue
+			}
+			fullPath := filepath.Join(w.Path, name)
+			raw, rerr := readPrivateFileAt(w.dirFD, name, 128)
+			if rerr != nil {
+				retainedTemps = append(retainedTemps, fmt.Sprintf("%s (%s)", fullPath, FormatClientError(rerr)))
+				tempCause = errors.Join(tempCause, fmt.Errorf("inspect %q: %w", fullPath, rerr))
+				continue
+			}
+			if trimmed := strings.TrimSuffix(string(raw), "\n"); trimmed != "" && validateGenerationID(trimmed) != nil {
+				retainedTemps = append(retainedTemps, fmt.Sprintf("%s (unexpected contents)", fullPath))
+				tempCause = errors.Join(tempCause, fmt.Errorf("unexpected contents in %q", fullPath))
+				continue
+			}
+			if uerr := unlinkatFunc(w.dirFD, name, 0); uerr != nil && !errors.Is(uerr, syscall.ENOENT) {
+				retainedTemps = append(retainedTemps, fmt.Sprintf("%s (%s)", fullPath, FormatClientError(uerr)))
+				tempCause = errors.Join(tempCause, fmt.Errorf("remove %q: %w", fullPath, uerr))
+				continue
+			}
+			cleanedRoot = true
+		}
+		if cleanedRoot {
+			if serr := fsyncDirFunc(w.dirFD); serr != nil {
+				pruneErr = errors.Join(pruneErr, fmt.Errorf("fsync %q: %w", w.Path, serr))
+			}
+		}
+	}
+	if len(retainedTemps) > 0 {
+		msg := fmt.Sprintf("could not clean temporary pointer file %s", strings.Join(retainedTemps, "; "))
+		if pruneErr != nil {
+			msg = fmt.Sprintf("%s; %s", FormatClientError(pruneErr), msg)
+		}
+		pruneErr = safeWrap(msg, errors.Join(pruneErr, tempCause))
 	}
 	return pruneErr
 }

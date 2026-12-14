@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"golang.org/x/sys/unix"
 )
 
 // wrapperEnv is the test gateway environment plus extra variables, for a
@@ -243,7 +244,8 @@ func TestInitBelowBareEmptyParentDotGWLeavesParentUntouched(t *testing.T) {
 		t.Fatalf("Init modified bare empty parent .gw; entries = %v, want empty", names)
 	}
 
-	// Interrupted partial layout in parent/.gw (lock only, no format marker).
+	// Interrupted partial layout in parent/.gw (lock only, no format/current):
+	// refused read-only with clear recovery guidance; creates nothing in sub.
 	partialParent := t.TempDir()
 	partialGW := filepath.Join(partialParent, ".gw")
 	if err := os.Mkdir(partialGW, 0o700); err != nil {
@@ -258,19 +260,22 @@ func TestInitBelowBareEmptyParentDotGWLeavesParentUntouched(t *testing.T) {
 	}
 
 	gw.Advance(time.Second)
-	res, err = Init(t.Context(), InitOptions{Cwd: partialSub, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
-	if err != nil {
-		t.Fatalf("Init below interrupted parent .gw: %v", err)
+	_, err = Init(t.Context(), InitOptions{Cwd: partialSub, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+	if !errors.Is(err, ErrPathRejected) {
+		t.Fatalf("Init below partial parent .gw = %v, want ErrPathRejected", err)
 	}
-	if res.Outcome != InitEnrolled || res.WorkspacePath != filepath.Join(partialSub, ".gw") {
-		t.Fatalf("Init result = %+v, want enrollment in %s", res, filepath.Join(partialSub, ".gw"))
+	if msg := FormatClientError(err); !strings.Contains(msg, "remove the incomplete workspace") || !strings.Contains(msg, "empty directory") {
+		t.Fatalf("FormatClientError = %q, want incomplete-workspace recovery advice", msg)
 	}
 	entries, err = os.ReadDir(partialGW)
 	if err != nil {
 		t.Fatalf("ReadDir(%s): %v", partialGW, err)
 	}
 	if len(entries) != 1 || entries[0].Name() != lockFilename {
-		t.Fatalf("Init modified interrupted parent .gw; got %d entries, want only %q", len(entries), lockFilename)
+		t.Fatalf("Init modified partial parent .gw; got %d entries, want only %q", len(entries), lockFilename)
+	}
+	if _, statErr := os.Lstat(filepath.Join(partialSub, ".gw")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("refusal created state in sub: %v", statErr)
 	}
 
 	// Unrecognized parent/.gw is refused untouched and creates nothing in sub.
@@ -580,10 +585,11 @@ func TestPrepareRunWiresAWSForAnEmptyWorkspace(t *testing.T) {
 	run, awsConfig, setQA := prepareRunHelpers(t, gw)
 	setQA()
 
-	// An empty .gw: the session enrolls, and the wiring uses that identity.
+	// An empty 0700 .gw: the session enrolls via stage+rename, and the wiring uses that identity.
 	empty := t.TempDir()
-	ws := createValidTestWorkspace(t, filepath.Join(empty, ".gw"))
-	_ = ws.Close()
+	if err := os.Mkdir(filepath.Join(empty, ".gw"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if cfg := awsConfig(run(empty)); cfg == "/dev/null" || !strings.Contains(cfg, currentGen(t, empty, gw)) {
 		t.Fatalf("AWS_CONFIG_FILE after enrolling an empty .gw = %q", cfg)
 	}
@@ -797,7 +803,7 @@ func TestFailedInitCleanupPreservesSwappedDirAndCallerFiles(t *testing.T) {
 		assertNoStageDirs(t, root)
 	})
 
-	t.Run("precreated_dir_format_renamed_and_replaced", func(t *testing.T) {
+	t.Run("precreated_empty_dir_file_added_during_post_preserves_caller_file", func(t *testing.T) {
 		entered := make(chan struct{})
 		release := make(chan struct{})
 		gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
@@ -811,79 +817,30 @@ func TestFailedInitCleanupPreservesSwappedDirAndCallerFiles(t *testing.T) {
 		if err := os.Mkdir(gwDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(gwDir, formatFilename), []byte(formatMarker), 0o600); err != nil {
-			t.Fatal(err)
-		}
 		errCh := make(chan error, 1)
 		go func() {
 			_, err := Init(t.Context(), InitOptions{
 				Cwd:    root,
-				Getenv: gw.wrapperEnv(false, map[string]string{EnvDir: gwDir, EnvClientToken: badToken}),
+				Getenv: gw.wrapperEnv(true, map[string]string{EnvDir: gwDir}),
 				Now:    gw.Now,
 			})
 			errCh <- err
 		}()
 		waitEntered(t, entered, errCh)
-		if err := os.Rename(filepath.Join(gwDir, formatFilename), filepath.Join(gwDir, "old-format")); err != nil {
-			close(release)
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(gwDir, formatFilename), []byte("mine"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(gwDir, "caller-file"), []byte("mine"), 0o600); err != nil {
 			close(release)
 			t.Fatal(err)
 		}
 		close(release)
-		if err := <-errCh; err == nil {
-			t.Fatal("Init with bad token succeeded")
+		err := <-errCh
+		if !errors.Is(err, ErrLocalCommit) {
+			t.Fatalf("Init replacing non-empty dir = %v, want ErrLocalCommit", err)
 		}
-		data, err := os.ReadFile(filepath.Join(gwDir, formatFilename))
-		if err != nil || string(data) != "mine" {
-			t.Fatalf("caller format file was deleted or changed: %q, %v", data, err)
+		data, rerr := os.ReadFile(filepath.Join(gwDir, "caller-file"))
+		if rerr != nil || string(data) != "mine" {
+			t.Fatalf("caller file in pre-created dir was lost or modified: %q, %v", data, rerr)
 		}
-		if _, err := os.Stat(filepath.Join(gwDir, "old-format")); err != nil {
-			t.Fatalf("old-format missing: %v", err)
-		}
-	})
-
-	t.Run("precreated_dir_format_overwritten_in_place", func(t *testing.T) {
-		entered := make(chan struct{})
-		release := make(chan struct{})
-		gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
-			if hit == 1 {
-				close(entered)
-				<-release
-			}
-		})
-		root := t.TempDir()
-		gwDir := filepath.Join(root, "state")
-		if err := os.Mkdir(gwDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(gwDir, formatFilename), []byte(formatMarker), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		errCh := make(chan error, 1)
-		go func() {
-			_, err := Init(t.Context(), InitOptions{
-				Cwd:    root,
-				Getenv: gw.wrapperEnv(false, map[string]string{EnvDir: gwDir, EnvClientToken: badToken}),
-				Now:    gw.Now,
-			})
-			errCh <- err
-		}()
-		waitEntered(t, entered, errCh)
-		if err := os.WriteFile(filepath.Join(gwDir, formatFilename), []byte("mine"), 0o600); err != nil {
-			close(release)
-			t.Fatal(err)
-		}
-		close(release)
-		if err := <-errCh; err == nil {
-			t.Fatal("Init with bad token succeeded")
-		}
-		data, err := os.ReadFile(filepath.Join(gwDir, formatFilename))
-		if err != nil || string(data) != "mine" {
-			t.Fatalf("caller in-place format file was deleted or changed: %q, %v", data, err)
-		}
+		assertNoStageDirs(t, root)
 	})
 
 	t.Run("precreated_dir_extra_caller_file_added", func(t *testing.T) {
@@ -1230,7 +1187,7 @@ func TestConcurrentFailedEnrollmentStillRunsOfflineRunCommands(t *testing.T) {
 	})
 }
 
-func TestAutoEnrollAcceptsPreCreatedAndRecoverablePartialDirs(t *testing.T) {
+func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 
 	makePartial := func(t *testing.T, dir string) {
@@ -1244,66 +1201,98 @@ func TestAutoEnrollAcceptsPreCreatedAndRecoverablePartialDirs(t *testing.T) {
 		if err := os.Mkdir(filepath.Join(dir, gensDirName), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, ".tmp.format.0123456789abcdef"), []byte(formatMarker), 0o600); err != nil {
-			t.Fatal(err)
-		}
 	}
 
-	// 1. Pre-created empty 0700 GW_DIR and recoverable partial GW_DIR enroll on first use.
-	for _, kind := range []string{"empty_gw_dir", "partial_gw_dir"} {
-		for _, caller := range []string{"aws", "run_aws", "git", "session"} {
-			t.Run(kind+"_"+caller, func(t *testing.T) {
-				gw := startTestGateway(t, baseNow)
-				_, awsConfig, _ := prepareRunHelpers(t, gw)
-				root := t.TempDir()
-				gwDir := filepath.Join(root, "state")
-				if kind == "empty_gw_dir" {
-					if err := os.Mkdir(gwDir, 0o700); err != nil {
-						t.Fatal(err)
-					}
-				} else {
-					makePartial(t, gwDir)
+	// 1. Pre-created empty 0700 GW_DIR enrolls on first use via stage+rename.
+	for _, caller := range []string{"aws", "run_aws", "git", "session"} {
+		t.Run("empty_gw_dir_"+caller, func(t *testing.T) {
+			gw := startTestGateway(t, baseNow)
+			_, awsConfig, _ := prepareRunHelpers(t, gw)
+			root := t.TempDir()
+			gwDir := filepath.Join(root, "state")
+			if err := os.Mkdir(gwDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			env := gw.env(gwDir)
+			var notices bytes.Buffer
+			switch caller {
+			case "aws":
+				w, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now, Notices: &notices})
+				if err != nil || w.configPath == "/dev/null" {
+					t.Fatalf("PrepareAWSExec: err=%v cfg=%q notices=%q", err, w.configPath, notices.String())
 				}
-				env := gw.env(gwDir)
-				var notices bytes.Buffer
-				switch caller {
-				case "aws":
-					w, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now, Notices: &notices})
-					if err != nil || w.configPath == "/dev/null" {
-						t.Fatalf("PrepareAWSExec: err=%v cfg=%q notices=%q", err, w.configPath, notices.String())
-					}
-				case "run_aws":
-					outEnv, err := PrepareRun(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now, Notices: &notices},
-						"/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
-					if err != nil || awsConfig(outEnv) == "/dev/null" {
-						t.Fatalf("PrepareRun aws: err=%v cfg=%q notices=%q", err, awsConfig(outEnv), notices.String())
-					}
-				case "git":
-					if _, err := PrepareGitExec(t.Context(), []string{"status"}, GitExecOptions{
-						Cwd: root, Getenv: env, Environ: []string{"PATH=/usr/bin:/bin"}, Now: gw.Now, GitBin: "/usr/bin/git", Notices: &notices,
-					}); err != nil {
-						t.Fatalf("PrepareGitExec: %v", err)
-					}
-				case "session":
-					s, err := OpenGatewaySession(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now, Notices: &notices})
-					if err != nil {
-						t.Fatalf("OpenGatewaySession: %v", err)
-					}
-					_ = s.Close()
+			case "run_aws":
+				outEnv, err := PrepareRun(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now, Notices: &notices},
+					"/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
+				if err != nil || awsConfig(outEnv) == "/dev/null" {
+					t.Fatalf("PrepareRun aws: err=%v cfg=%q notices=%q", err, awsConfig(outEnv), notices.String())
 				}
-				if !strings.HasPrefix(notices.String(), "gw: enrolled with the gateway as ") {
-					t.Fatalf("%s/%s notices = %q, want enrollment notice", kind, caller, notices.String())
+			case "git":
+				if _, err := PrepareGitExec(t.Context(), []string{"status"}, GitExecOptions{
+					Cwd: root, Getenv: env, Environ: []string{"PATH=/usr/bin:/bin"}, Now: gw.Now, GitBin: "/usr/bin/git", Notices: &notices,
+				}); err != nil {
+					t.Fatalf("PrepareGitExec: %v", err)
 				}
-				if gw.enrollHits.Load() != 1 {
-					t.Fatalf("%s/%s enrollHits = %d, want 1", kind, caller, gw.enrollHits.Load())
+			case "session":
+				s, err := OpenGatewaySession(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now, Notices: &notices})
+				if err != nil {
+					t.Fatalf("OpenGatewaySession: %v", err)
 				}
-			})
-		}
+				_ = s.Close()
+			}
+			if !strings.HasPrefix(notices.String(), "gw: enrolled with the gateway as ") {
+				t.Fatalf("empty_gw_dir/%s notices = %q, want enrollment notice", caller, notices.String())
+			}
+			if gw.enrollHits.Load() != 1 {
+				t.Fatalf("empty_gw_dir/%s enrollHits = %d, want 1", caller, gw.enrollHits.Load())
+			}
+		})
 	}
 
-	// 2. GW_DIR unset: own empty/partial .gw and inherited empty/lock-only parent .gw
-	// (with an enrolled grandparent that must NOT be adopted).
-	for _, kind := range []string{"own_empty", "own_partial", "parent_empty", "parent_lock_only"} {
+	// 2. Partial GW_DIR without `current` is refused untouched with recovery advice.
+	t.Run("partial_gw_dir_refused", func(t *testing.T) {
+		gw := startTestGateway(t, baseNow)
+		root := t.TempDir()
+		gwDir := filepath.Join(root, "state")
+		makePartial(t, gwDir)
+		env := gw.env(gwDir)
+		for _, fn := range []struct {
+			name string
+			call func() error
+		}{
+			{"init", func() error {
+				_, err := Init(t.Context(), InitOptions{Cwd: root, Getenv: env, Now: gw.Now})
+				return err
+			}},
+			{"aws", func() error {
+				_, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now})
+				return err
+			}},
+			{"run_aws", func() error {
+				_, err := PrepareRun(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
+				return err
+			}},
+			{"session", func() error {
+				_, err := OpenGatewaySession(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now})
+				return err
+			}},
+		} {
+			err := fn.call()
+			if !errors.Is(err, ErrPathRejected) {
+				t.Fatalf("%s on partial GW_DIR = %v, want ErrPathRejected", fn.name, err)
+			}
+			if msg := FormatClientError(err); !strings.Contains(msg, "remove the incomplete workspace") || !strings.Contains(msg, "empty directory") {
+				t.Fatalf("%s FormatClientError = %q, want recovery advice", fn.name, msg)
+			}
+		}
+		if gw.requestHits.Load() != 0 {
+			t.Fatalf("partial GW_DIR made %d gateway requests, want 0", gw.requestHits.Load())
+		}
+	})
+
+	// 3. GW_DIR unset: own empty .gw and inherited empty parent .gw enroll cleanly
+	// without adopting an enrolled grandparent; partial own/parent dirs refuse cleanly.
+	for _, kind := range []string{"own_empty", "parent_empty"} {
 		t.Run(kind, func(t *testing.T) {
 			gw := startTestGateway(t, baseNow)
 			gp := t.TempDir()
@@ -1319,28 +1308,13 @@ func TestAutoEnrollAcceptsPreCreatedAndRecoverablePartialDirs(t *testing.T) {
 				t.Fatal(err)
 			}
 			var targetDir string
-			switch kind {
-			case "own_empty":
+			if kind == "own_empty" {
 				targetDir = filepath.Join(sub, ".gw")
-				if err := os.Mkdir(targetDir, 0o700); err != nil {
-					t.Fatal(err)
-				}
-			case "own_partial":
-				targetDir = filepath.Join(sub, ".gw")
-				makePartial(t, targetDir)
-			case "parent_empty":
+			} else {
 				targetDir = filepath.Join(parent, ".gw")
-				if err := os.Mkdir(targetDir, 0o700); err != nil {
-					t.Fatal(err)
-				}
-			case "parent_lock_only":
-				targetDir = filepath.Join(parent, ".gw")
-				if err := os.Mkdir(targetDir, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(targetDir, lockFilename), nil, 0o600); err != nil {
-					t.Fatal(err)
-				}
+			}
+			if err := os.Mkdir(targetDir, 0o700); err != nil {
+				t.Fatal(err)
 			}
 
 			var notices bytes.Buffer
@@ -1354,16 +1328,10 @@ func TestAutoEnrollAcceptsPreCreatedAndRecoverablePartialDirs(t *testing.T) {
 			if gen := currentGen(t, sub, gw); gen == gpRes.Generation {
 				t.Fatalf("%s unexpectedly adopted grandparent generation %s", kind, gpRes.Generation)
 			}
-			if strings.HasPrefix(kind, "parent_") {
+			if kind == "parent_empty" {
 				entries, err := os.ReadDir(targetDir)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if kind == "parent_empty" && len(entries) != 0 {
-					t.Fatalf("parent_empty mutated parent .gw: %d entries", len(entries))
-				}
-				if kind == "parent_lock_only" && (len(entries) != 1 || entries[0].Name() != lockFilename) {
-					t.Fatalf("parent_lock_only mutated parent .gw: %d entries", len(entries))
+				if err != nil || len(entries) != 0 {
+					t.Fatalf("parent_empty mutated parent .gw: entries=%v err=%v", entries, err)
 				}
 			}
 		})
@@ -1451,11 +1419,12 @@ func TestCeilingAtWorkingDirDoesNotEnrollOrLoseIdentity(t *testing.T) {
 	}
 }
 
-func TestInitBelowFormatOnlyParentDotGWPassesOverReadOnly(t *testing.T) {
+func TestInitBelowFormatOnlyParentDotGWRefusesReadOnly(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
 
-	// A 0700 parent/.gw with only a valid format marker (no lock, no current,
-	// no gens) is provably empty: pass over it read-only and enroll in sub/.gw.
+	// A 0700 parent/.gw with only a format marker (no current) is an incomplete
+	// workspace: refuse read-only with recovery advice without contacting the
+	// gateway or modifying parent/.gw.
 	parent := t.TempDir()
 	parentGW := filepath.Join(parent, ".gw")
 	if err := os.Mkdir(parentGW, 0o700); err != nil {
@@ -1469,28 +1438,22 @@ func TestInitBelowFormatOnlyParentDotGWPassesOverReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := Init(t.Context(), InitOptions{Cwd: sub, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
-	if err != nil || res.Outcome != InitEnrolled || res.WorkspacePath != filepath.Join(sub, ".gw") {
-		t.Fatalf("Init below format-only parent .gw = %+v, %v", res, err)
+	_, err := Init(t.Context(), InitOptions{Cwd: sub, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+	if !errors.Is(err, ErrPathRejected) {
+		t.Fatalf("Init below format-only parent .gw = %v, want ErrPathRejected", err)
+	}
+	if msg := FormatClientError(err); !strings.Contains(msg, "remove the incomplete workspace") || !strings.Contains(msg, "empty directory") {
+		t.Fatalf("FormatClientError = %q, want incomplete-workspace recovery advice", msg)
 	}
 	entries, err := os.ReadDir(parentGW)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || len(entries) != 1 || entries[0].Name() != formatFilename {
+		t.Fatalf("Init modified format-only parent .gw: entries=%v err=%v", entries, err)
 	}
-	if len(entries) != 1 || entries[0].Name() != formatFilename {
-		t.Fatalf("Init modified format-only parent .gw: %d entries", len(entries))
+	if gw.requestHits.Load() != 0 {
+		t.Fatalf("format-only parent made %d gateway requests, want 0", gw.requestHits.Load())
 	}
-
-	// First-use PrepareAWSExec below the same format-only parent also enrolls in a sibling sub2/.gw.
-	sub2 := filepath.Join(parent, "sub2")
-	if err := os.Mkdir(sub2, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	gw.Advance(time.Second)
-	var notices bytes.Buffer
-	w, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: sub2, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices})
-	if err != nil || w.configPath == "/dev/null" || !strings.HasPrefix(notices.String(), "gw: enrolled with the gateway as ") {
-		t.Fatalf("PrepareAWSExec below format-only parent: err=%v cfg=%q notices=%q", err, w.configPath, notices.String())
+	if _, statErr := os.Lstat(filepath.Join(sub, ".gw")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("format-only parent created sub/.gw: %v", statErr)
 	}
 
 	// Damaged parent/.gw with format + current (no lock) may hold an identity:
@@ -1650,159 +1613,23 @@ func TestPrepareRunRewiresAWSWhenGenerationChangesAfterInitialWiring(t *testing.
 	}
 }
 
-func TestEnsureLayoutRevalidatesFormatUnderLock(t *testing.T) {
-	t.Run("recovers_partial_missing_format", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "state")
-		if err := os.Mkdir(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, lockFilename), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Mkdir(filepath.Join(dir, gensDirName), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		fd, _, err := openDirNoFollow(dir, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ws := &Workspace{Path: dir, dirFD: fd}
-		defer ws.Close()
-		if err := ws.ensureLayoutLockedOrExisting(t.Context()); err != nil {
-			t.Fatalf("ensureLayoutLockedOrExisting on recoverable partial dir: %v", err)
-		}
-		if err := ws.verifyFormatMarker(); err != nil {
-			t.Fatalf("format marker missing after ensureLayoutLockedOrExisting: %v", err)
-		}
-	})
-
-	t.Run("refuses_damaged_dir_missing_format_with_current", func(t *testing.T) {
-		gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
-		work := t.TempDir()
-		if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now}); err != nil {
-			t.Fatal(err)
-		}
-		dotGW := filepath.Join(work, DefaultStateDirName)
-		if err := os.Remove(filepath.Join(dotGW, formatFilename)); err != nil {
-			t.Fatal(err)
-		}
-		fd, _, err := openDirNoFollow(dotGW, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ws := &Workspace{Path: dotGW, dirFD: fd}
-		defer ws.Close()
-		if err := ws.ensureLayoutLockedOrExisting(t.Context()); !errors.Is(err, ErrPathRejected) {
-			t.Fatalf("ensureLayoutLockedOrExisting on damaged dir without format = %v, want ErrPathRejected", err)
-		}
-		if _, err := os.Lstat(filepath.Join(dotGW, formatFilename)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("damaged dir should not have format rewritten: %v", err)
-		}
-	})
-}
-
-func TestConcurrentPreCreatedDirCompletionNotRejected(t *testing.T) {
-	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-
-	setupInterleaving := func(t *testing.T) (*testGateway, string, string, *string) {
-		t.Helper()
-		gw := startTestGateway(t, baseNow)
-		root := t.TempDir()
-		gwDir := filepath.Join(root, "state")
-		if err := os.Mkdir(gwDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		var winnerGen string
-		var fired atomic.Bool
-		afterVerifyMissingFormatHook = func(path string) {
-			if path != gwDir || !fired.CompareAndSwap(false, true) {
-				return
-			}
-			res, err := Init(t.Context(), InitOptions{
-				Cwd:    root,
-				Getenv: gw.wrapperEnv(true, map[string]string{EnvDir: gwDir}),
-				Now:    gw.Now,
-			})
-			if err != nil {
-				t.Errorf("concurrent winner Init failed: %v", err)
-				return
-			}
-			winnerGen = res.Generation
-		}
-		t.Cleanup(func() { afterVerifyMissingFormatHook = nil })
-		return gw, root, gwDir, &winnerGen
+func TestUnrecognizedNonEmptyDirRefused(t *testing.T) {
+	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	root := t.TempDir()
+	gwDir := filepath.Join(root, "state")
+	if err := os.Mkdir(gwDir, 0o700); err != nil {
+		t.Fatal(err)
 	}
-
-	t.Run("discover_existing", func(t *testing.T) {
-		gw, root, gwDir, winnerGen := setupInterleaving(t)
-		ws, err := DiscoverExisting(t.Context(), root, gw.wrapperEnv(false, map[string]string{EnvDir: gwDir}))
-		if err != nil {
-			t.Fatalf("DiscoverExisting rejected concurrently completed dir: %v", err)
-		}
-		defer ws.Close()
-		got, err := ws.CurrentGenerationID()
-		if err != nil || got != *winnerGen || *winnerGen == "" {
-			t.Fatalf("CurrentGenerationID = (%q, %v), want %q", got, err, *winnerGen)
-		}
-		if gw.enrollHits.Load() != 1 {
-			t.Fatalf("enroll POSTs = %d, want 1", gw.enrollHits.Load())
-		}
-	})
-
-	t.Run("prepare_run_aws", func(t *testing.T) {
-		gw, root, gwDir, winnerGen := setupInterleaving(t)
-		_, awsConfig, _ := prepareRunHelpers(t, gw)
-		var notices bytes.Buffer
-		env, err := PrepareRun(t.Context(), SessionOptions{
-			Cwd: root, Getenv: gw.wrapperEnv(true, map[string]string{EnvDir: gwDir}), Now: gw.Now, Notices: &notices,
-		}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
-		if err != nil {
-			t.Fatalf("PrepareRun aws rejected concurrently completed dir: %v", err)
-		}
-		if *winnerGen == "" || !strings.Contains(awsConfig(env), *winnerGen) {
-			t.Fatalf("AWS_CONFIG_FILE = %q, want generation %q", awsConfig(env), *winnerGen)
-		}
-		if gw.enrollHits.Load() != 1 {
-			t.Fatalf("enroll POSTs = %d, want 1", gw.enrollHits.Load())
-		}
-	})
-
-	t.Run("explicit_init", func(t *testing.T) {
-		gw, root, gwDir, winnerGen := setupInterleaving(t)
-		res, err := Init(t.Context(), InitOptions{
-			Cwd:    root,
-			Getenv: gw.wrapperEnv(true, map[string]string{EnvDir: gwDir}),
-			Now:    gw.Now,
-		})
-		if err != nil {
-			t.Fatalf("Init rejected concurrently completed dir: %v", err)
-		}
-		if res.Outcome != InitKept || res.Generation != *winnerGen || *winnerGen == "" {
-			t.Fatalf("Init = %+v, want InitKept with generation %q", res, *winnerGen)
-		}
-		if gw.enrollHits.Load() != 1 {
-			t.Fatalf("enroll POSTs = %d, want 1", gw.enrollHits.Load())
-		}
-	})
-
-	t.Run("unrecognized_dir_still_rejected", func(t *testing.T) {
-		gw := startTestGateway(t, baseNow)
-		root := t.TempDir()
-		gwDir := filepath.Join(root, "state")
-		if err := os.Mkdir(gwDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(gwDir, "unrelated"), []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := Init(t.Context(), InitOptions{
-			Cwd:    root,
-			Getenv: gw.wrapperEnv(true, map[string]string{EnvDir: gwDir}),
-			Now:    gw.Now,
-		}); !errors.Is(err, ErrPathRejected) {
-			t.Fatalf("Init on unrecognized dir = %v, want ErrPathRejected", err)
-		}
-	})
+	if err := os.WriteFile(filepath.Join(gwDir, "unrelated"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Init(t.Context(), InitOptions{
+		Cwd:    root,
+		Getenv: gw.wrapperEnv(true, map[string]string{EnvDir: gwDir}),
+		Now:    gw.Now,
+	}); !errors.Is(err, ErrPathRejected) {
+		t.Fatalf("Init on unrecognized dir = %v, want ErrPathRejected", err)
+	}
 }
 
 func TestPrepareRunPreCreatedDirFailedEnrollMakesOnePost(t *testing.T) {
@@ -1818,32 +1645,6 @@ func TestPrepareRunPreCreatedDirFailedEnrollMakesOnePost(t *testing.T) {
 			setup: func(t *testing.T, work string) map[string]string {
 				d := filepath.Join(work, "state")
 				if err := os.Mkdir(d, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				return map[string]string{EnvDir: d, EnvClientToken: badToken}
-			},
-		},
-		{
-			name: "lock_only_gw_dir",
-			setup: func(t *testing.T, work string) map[string]string {
-				d := filepath.Join(work, "state")
-				if err := os.Mkdir(d, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(d, lockFilename), nil, 0o600); err != nil {
-					t.Fatal(err)
-				}
-				return map[string]string{EnvDir: d, EnvClientToken: badToken}
-			},
-		},
-		{
-			name: "format_only_gw_dir",
-			setup: func(t *testing.T, work string) map[string]string {
-				d := filepath.Join(work, "state")
-				if err := os.Mkdir(d, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(d, formatFilename), []byte(formatMarker), 0o600); err != nil {
 					t.Fatal(err)
 				}
 				return map[string]string{EnvDir: d, EnvClientToken: badToken}
@@ -2664,9 +2465,9 @@ func TestPublishRefusesReplacedStageAndPreservesBoth(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		mismatch, err := publishStageDirAt(parentFD, work, stateDir, stageName, stageSt)
-		if !mismatch || !errors.Is(err, ErrWorkspaceRelocated) {
-			t.Fatalf("publishStageDirAt = (mismatch=%v, err=%v), want (true, ErrWorkspaceRelocated)", mismatch, err)
+		renamed, mismatch, err := publishStageDirAt(parentFD, work, stateDir, stageName, stageSt, false)
+		if renamed || !mismatch || !errors.Is(err, ErrWorkspaceRelocated) {
+			t.Fatalf("publishStageDirAt = (renamed=%v, mismatch=%v, err=%v), want (false, true, ErrWorkspaceRelocated)", renamed, mismatch, err)
 		}
 		msg := FormatClientError(err)
 		if !strings.Contains(msg, stageName) || !strings.Contains(msg, "leaving both untouched") {
@@ -3869,35 +3670,29 @@ func TestLeftoverStageReportedOnceAcrossFailedSessionSetup(t *testing.T) {
 func TestPostPublishCurrentDirSyncFailureRetainsTarget(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 
-	t.Run("first_pointer_precreated_workspace", func(t *testing.T) {
+	t.Run("first_pointer_precreated_empty_workspace", func(t *testing.T) {
 		gw := startTestGateway(t, baseNow)
 		work := t.TempDir()
 		dotGW := filepath.Join(work, DefaultStateDirName)
 		if err := os.Mkdir(dotGW, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		var dotGWSt syscall.Stat_t
-		if err := syscall.Stat(dotGW, &dotGWSt); err != nil {
-			t.Fatal(err)
-		}
 
-		// Fail fsyncDirFunc ONLY on the workspace dir sync after `current` is visible.
+		// Empty workspace publishes via stage + renameat(2) + parent fsync.
+		// Fail parent fsync after rename succeeded.
 		var failed atomic.Bool
-		origSync := fsyncDirFunc
-		fsyncDirFunc = func(fd int) error {
-			var st syscall.Stat_t
-			if syscall.Fstat(fd, &st) == nil && sameFileIdentity(st, dotGWSt) {
-				if _, err := os.Lstat(filepath.Join(dotGW, currentFilename)); err == nil && failed.CompareAndSwap(false, true) {
-					return syscall.EIO
-				}
+		origParentSync := fsyncParentDirFunc
+		fsyncParentDirFunc = func(fd int) error {
+			if failed.CompareAndSwap(false, true) {
+				return syscall.EIO
 			}
 			return syscall.Fsync(fd)
 		}
-		t.Cleanup(func() { fsyncDirFunc = origSync })
+		t.Cleanup(func() { fsyncParentDirFunc = origParentSync })
 
 		res, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
 		if !failed.Load() {
-			t.Fatal("expected post-publish workspace dir fsync fault to fire")
+			t.Fatal("expected post-publish parent dir fsync fault to fire")
 		}
 		if !errors.Is(err, ErrDurabilityUncertain) || !errors.Is(err, ErrLocalCommit) {
 			t.Fatalf("Init err = %v, want ErrDurabilityUncertain + ErrLocalCommit", err)
@@ -3984,28 +3779,17 @@ func TestFirstCurrentPointerAtomicAgainstConcurrentPrepareRun(t *testing.T) {
 	if err := os.Mkdir(dotGW, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Pre-format the workspace so PrepareRun opens it and calls CurrentGenerationID().
-	if ws, err := ResolveForInit(t.Context(), work, gw.wrapperEnv(false, nil)); err != nil {
-		t.Fatal(err)
-	} else {
-		_ = ws.Close()
-	}
 
-	var dotGWSt syscall.Stat_t
-	if err := syscall.Stat(dotGW, &dotGWSt); err != nil {
-		t.Fatal(err)
-	}
-
-	// Pause the writer right after creating the temp file for `current` (0 bytes
-	// written, before renameNoReplaceAt) and invoke PrepareRun concurrently.
+	// Pause the writer right after creating the temp file for `current` inside
+	// the private sibling stage (0 bytes written, before rename) and invoke
+	// PrepareRun concurrently: the destination `.gw` is still empty so readers
+	// never observe an empty `current` file.
 	paused := make(chan struct{})
 	release := make(chan struct{})
 	var hooked atomic.Bool
 	origHook := afterCreateExclusiveTempHook
 	afterCreateExclusiveTempHook = func(dirFD int, tmpName string) {
-		var st syscall.Stat_t
-		if syscall.Fstat(dirFD, &st) == nil && sameFileIdentity(st, dotGWSt) &&
-			strings.HasPrefix(tmpName, atomicTempPrefix+currentFilename+".") &&
+		if strings.HasPrefix(tmpName, atomicTempPrefix+currentFilename+".") &&
 			hooked.CompareAndSwap(false, true) {
 			close(paused)
 			<-release
@@ -4031,39 +3815,19 @@ func TestFirstCurrentPointerAtomicAgainstConcurrentPrepareRun(t *testing.T) {
 		t.Fatalf("Init finished without creating temp current file: res=%+v err=%v", got.res, got.err)
 	}
 
-	// Direct unlocked read while the temp file is open with 0 bytes MUST see
-	// ErrNotEnrolled, never an empty `current` file ("invalid generation ID length 0").
-	wsCheck, err := DiscoverExisting(t.Context(), work, gw.wrapperEnv(false, nil))
-	if err != nil {
-		close(release)
-		t.Fatalf("DiscoverExisting while temp current open: %v", err)
-	}
-	if genID, curErr := wsCheck.CurrentGenerationID(); !errors.Is(curErr, ErrNotEnrolled) {
-		_ = wsCheck.Close()
-		close(release)
-		t.Fatalf("unlocked CurrentGenerationID while temp current open = (%q, %v), want ErrNotEnrolled", genID, curErr)
-	}
-	_ = wsCheck.Close()
-
-	// Launch concurrent PrepareRun while writer is still paused: it passes
-	// unlocked ws.CurrentGenerationID() without seeing an empty file, then
-	// waits on LockShared until Init releases LockExclusive.
-	prepErrCh := make(chan error, 1)
-	go func() {
-		var readerNotices bytes.Buffer
-		_, prepErr := PrepareRun(t.Context(), SessionOptions{
-			Cwd:     work,
-			Getenv:  gw.wrapperEnv(false, nil),
-			Now:     gw.Now,
-			Notices: &readerNotices,
-		}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
-		prepErrCh <- prepErr
-	}()
-	// Wait for PrepareRun to reach the lock file (unlocked CurrentGenerationID already ran).
-	waitForOpenFDCount(t, filepath.Join(dotGW, lockFilename), 2)
+	// Concurrent PrepareRun with no token (pure reader) sees ErrNotEnrolled on
+	// the empty dir and returns offline wiring immediately without seeing any
+	// partial `current` file ("invalid generation ID length 0").
+	var readerNotices bytes.Buffer
+	_, prepErr := PrepareRun(t.Context(), SessionOptions{
+		Cwd:     work,
+		Getenv:  gw.wrapperEnv(false, nil),
+		Now:     gw.Now,
+		Notices: &readerNotices,
+	}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
 	close(release)
 
-	if prepErr := <-prepErrCh; prepErr != nil {
+	if prepErr != nil {
 		t.Fatalf("concurrent PrepareRun during first current write failed: %v", prepErr)
 	}
 	got := <-initDone
@@ -4123,30 +3887,6 @@ func TestPreCreatedAndReplacementUnchangedBeforeGatewayAccepts(t *testing.T) {
 					}
 				},
 				want: nil,
-			},
-			{
-				name: "lock_only",
-				setup: func(t *testing.T, stateDir string) {
-					if err := os.Mkdir(stateDir, 0o700); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.WriteFile(filepath.Join(stateDir, lockFilename), nil, 0o600); err != nil {
-						t.Fatal(err)
-					}
-				},
-				want: []string{lockFilename},
-			},
-			{
-				name: "format_only",
-				setup: func(t *testing.T, stateDir string) {
-					if err := os.Mkdir(stateDir, 0o700); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.WriteFile(filepath.Join(stateDir, formatFilename), []byte(formatMarker), 0o600); err != nil {
-						t.Fatal(err)
-					}
-				},
-				want: []string{formatFilename},
 			},
 		}
 
@@ -4403,80 +4143,59 @@ func TestPrePublishSyncFailuresCleanUpTrackedEntriesAndReportRetainedPath(t *tes
 		}
 	})
 
-	t.Run("precreated_and_replacement_sync_failure_after_key_and_record_leaves_no_extra_generation", func(t *testing.T) {
-		for _, isReplace := range []bool{false, true} {
-			for _, failTarget := range []string{"key", "record"} {
-				name := fmt.Sprintf("replace_%v_%s", isReplace, failTarget)
-				t.Run(name, func(t *testing.T) {
-					gw := startTestGateway(t, baseNow)
-					work := t.TempDir()
-					var prevGen string
-					if isReplace {
-						res, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
-						if err != nil {
-							t.Fatal(err)
-						}
-						prevGen = res.Generation
-						gw.Advance(8 * 24 * time.Hour)
-					} else {
-						dotGW := filepath.Join(work, DefaultStateDirName)
-						if err := os.Mkdir(dotGW, 0o700); err != nil {
-							t.Fatal(err)
-						}
-						if ws, err := ResolveForInit(t.Context(), work, gw.wrapperEnv(false, nil)); err != nil {
-							t.Fatal(err)
-						} else {
-							_ = ws.Close()
-						}
-					}
+	t.Run("replacement_sync_failure_after_key_and_record_leaves_no_extra_generation", func(t *testing.T) {
+		for _, failTarget := range []string{"key", "record"} {
+			t.Run("replace_"+failTarget, func(t *testing.T) {
+				gw := startTestGateway(t, baseNow)
+				work := t.TempDir()
+				res, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+				if err != nil {
+					t.Fatal(err)
+				}
+				prevGen := res.Generation
+				gw.Advance(8 * 24 * time.Hour)
 
-					gensDir := filepath.Join(work, DefaultStateDirName, gensDirName)
-					var genCalls atomic.Int32
-					wantCall := int32(1)
-					if failTarget == "record" {
-						wantCall = 2
-					}
-					origSync := fsyncDirFunc
-					fsyncDirFunc = func(fd int) error {
-						// Fail on the 1st (key.pem) or 2nd (record.json) sync of a newly created genFD.
-						if entries, err := listDirNamesAt(fd); err == nil {
-							hasKey := false
-							hasRec := false
-							for _, e := range entries {
-								if e == keyFilename {
-									hasKey = true
-								}
-								if e == recordFilename {
-									hasRec = true
-								}
+				gensDir := filepath.Join(work, DefaultStateDirName, gensDirName)
+				var genCalls atomic.Int32
+				wantCall := int32(1)
+				if failTarget == "record" {
+					wantCall = 2
+				}
+				origSync := fsyncDirFunc
+				fsyncDirFunc = func(fd int) error {
+					if entries, err := listDirNamesAt(fd); err == nil {
+						hasKey := false
+						hasRec := false
+						for _, e := range entries {
+							if e == keyFilename {
+								hasKey = true
 							}
-							if hasKey && (failTarget == "key" || hasRec) {
-								if genCalls.Add(1) == wantCall {
-									return syscall.EIO
-								}
+							if e == recordFilename {
+								hasRec = true
 							}
 						}
-						return syscall.Fsync(fd)
-					}
-					t.Cleanup(func() { fsyncDirFunc = origSync })
-
-					_, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
-					if !errors.Is(err, ErrLocalCommit) {
-						t.Fatalf("Init err = %v, want ErrLocalCommit", err)
-					}
-					entries, err := os.ReadDir(gensDir)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if isReplace {
-						if len(entries) != 1 || entries[0].Name() != prevGen {
-							t.Fatalf("gens entries = %v, want only previous gen %q", entries, prevGen)
+						if hasKey && (failTarget == "key" || hasRec) {
+							if genCalls.Add(1) == wantCall {
+								return syscall.EIO
+							}
 						}
-					} else if len(entries) != 0 {
-						t.Fatalf("gens entries = %v, want empty (no leftover unpublished generation)", entries)
 					}
-				})
-			}
+					return syscall.Fsync(fd)
+				}
+				t.Cleanup(func() { fsyncDirFunc = origSync })
+
+				_, err = Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+				if !errors.Is(err, ErrLocalCommit) {
+					t.Fatalf("Init err = %v, want ErrLocalCommit", err)
+				}
+				entries, err := os.ReadDir(gensDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(entries) != 1 || entries[0].Name() != prevGen {
+					t.Fatalf("gens entries = %v, want only previous gen %q", entries, prevGen)
+				}
+			})
 		}
 	})
 
@@ -4822,4 +4541,600 @@ func TestLocalCommitErrorAcrossInitStatusAWSRunAndGit(t *testing.T) {
 			t.Fatalf("caller marker lost: %q, %v", data, rerr)
 		}
 	})
+}
+
+func TestPartialLayoutsRefusedAndEmptyDirAtomicallyReplaced(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	t.Run("partial_layouts_refused_with_recovery_advice_and_zero_posts", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			explicit bool
+			setup    func(t *testing.T, dir string)
+		}{
+			{
+				name: "format_only_implicit",
+				setup: func(t *testing.T, dir string) {
+					if err := os.Mkdir(dir, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, formatFilename), []byte(formatMarker), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+			{
+				name: "lock_only_implicit",
+				setup: func(t *testing.T, dir string) {
+					if err := os.Mkdir(dir, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, lockFilename), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+			{
+				name:     "format_and_lock_without_current_explicit",
+				explicit: true,
+				setup: func(t *testing.T, dir string) {
+					if err := os.Mkdir(dir, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, formatFilename), []byte(formatMarker), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, lockFilename), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+			{
+				name: "format_lock_gens_without_current_implicit",
+				setup: func(t *testing.T, dir string) {
+					if err := os.MkdirAll(filepath.Join(dir, gensDirName), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, formatFilename), []byte(formatMarker), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, lockFilename), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				gw := startTestGateway(t, baseNow)
+				work := t.TempDir()
+				target := filepath.Join(work, DefaultStateDirName)
+				var extra map[string]string
+				if tc.explicit {
+					target = filepath.Join(work, "explicit-state")
+					extra = map[string]string{EnvDir: target}
+				}
+				tc.setup(t, target)
+				beforeEntries, err := os.ReadDir(target)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				_, initErr := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, extra), Now: gw.Now})
+				if !errors.Is(initErr, ErrPathRejected) {
+					t.Fatalf("Init(%s) err = %v, want ErrPathRejected", tc.name, initErr)
+				}
+				msg := FormatClientError(initErr)
+				if !strings.Contains(msg, "incomplete workspace") || !strings.Contains(msg, target) || !strings.Contains(msg, "empty directory") {
+					t.Fatalf("FormatClientError(%s) = %q, want incomplete workspace recovery advice", tc.name, msg)
+				}
+				if gw.enrollHits.Load() != 0 {
+					t.Fatalf("Init(%s) made %d POSTs, want 0", tc.name, gw.enrollHits.Load())
+				}
+				afterEntries, err := os.ReadDir(target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(afterEntries) != len(beforeEntries) {
+					t.Fatalf("partial dir %s mutated: before=%d after=%d", tc.name, len(beforeEntries), len(afterEntries))
+				}
+				assertNoStageDirs(t, filepath.Dir(target))
+			})
+		}
+	})
+
+	t.Run("empty_dir_replaced_atomically_and_nonempty_race_fails_safe", func(t *testing.T) {
+		gw := startTestGateway(t, baseNow)
+		work := t.TempDir()
+		dotGW := filepath.Join(work, DefaultStateDirName)
+		if err := os.Mkdir(dotGW, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		var beforeSt syscall.Stat_t
+		if err := syscall.Lstat(dotGW, &beforeSt); err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+		if err != nil {
+			t.Fatalf("Init on pre-created empty dir: %v", err)
+		}
+		var afterSt syscall.Stat_t
+		if err := syscall.Lstat(dotGW, &afterSt); err != nil {
+			t.Fatal(err)
+		}
+		if sameFileIdentity(beforeSt, afterSt) {
+			t.Fatalf("expected atomic stage rename to replace empty dir inode, inode stayed %d:%d", afterSt.Dev, afterSt.Ino)
+		}
+		assertNoStageDirs(t, work)
+		if got := currentGen(t, work, gw); got != res.Generation {
+			t.Fatalf("current gen = %q, want %q", got, res.Generation)
+		}
+
+		// If an entry appears inside a pre-created empty dir during the POST,
+		// renameat(2) must fail with ENOTEMPTY/EEXIST without touching the file.
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		gw2 := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
+			if hit == 1 {
+				close(entered)
+				<-release
+			}
+		})
+		work2 := t.TempDir()
+		dotGW2 := filepath.Join(work2, DefaultStateDirName)
+		if err := os.Mkdir(dotGW2, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := Init(t.Context(), InitOptions{Cwd: work2, Getenv: gw2.wrapperEnv(true, nil), Now: gw2.Now})
+			errCh <- err
+		}()
+		select {
+		case <-entered:
+		case err := <-errCh:
+			t.Fatalf("Init finished before POST: %v", err)
+		}
+		marker := filepath.Join(dotGW2, "user-file")
+		if err := os.WriteFile(marker, []byte("keep"), 0o600); err != nil {
+			close(release)
+			t.Fatal(err)
+		}
+		close(release)
+		if err := <-errCh; !errors.Is(err, ErrLocalCommit) {
+			t.Fatalf("Init after empty dir became non-empty = %v, want ErrLocalCommit", err)
+		}
+		assertNoStageDirs(t, work2)
+		if raw, rerr := os.ReadFile(marker); rerr != nil || string(raw) != "keep" {
+			t.Fatalf("user file lost: %q, %v", raw, rerr)
+		}
+	})
+}
+
+func TestCurrentGenerationIDRetriesOnReplacementUnlinkRace(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+	work := t.TempDir()
+
+	first, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw.Advance(8 * 24 * time.Hour)
+
+	// Pause PrepareRun's reader right after opening `current` and before fstat.
+	// Complete an in-place replacement while it is paused so the old open fd's
+	// link count drops to 0.
+	paused := make(chan struct{})
+	release := make(chan struct{})
+	var hooked atomic.Bool
+	origHook := afterOpenCurrentBeforeStatHook
+	afterOpenCurrentBeforeStatHook = func() {
+		if hooked.CompareAndSwap(false, true) {
+			close(paused)
+			<-release
+		}
+	}
+	t.Cleanup(func() { afterOpenCurrentBeforeStatHook = origHook })
+
+	prepCh := make(chan error, 1)
+	go func() {
+		_, err := PrepareRun(t.Context(), SessionOptions{
+			Cwd:     work,
+			Getenv:  gw.wrapperEnv(false, nil),
+			Now:     gw.Now,
+			Notices: io.Discard,
+		}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
+		prepCh <- err
+	}()
+
+	select {
+	case <-paused:
+	case err := <-prepCh:
+		t.Fatalf("PrepareRun returned before opening current: %v", err)
+	}
+
+	// Complete replacement while reader holds the soon-to-be-unlinked current fd.
+	second, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+	if err != nil {
+		close(release)
+		t.Fatalf("replacement Init: %v", err)
+	}
+	if second.Generation == first.Generation {
+		close(release)
+		t.Fatalf("replacement kept old generation %q", first.Generation)
+	}
+	close(release)
+
+	if err := <-prepCh; err != nil {
+		t.Fatalf("PrepareRun failed across legitimate replacement swap: %v", err)
+	}
+}
+
+func TestAWSWiringDeferredUntilAcceptedAndOfflineOnRejection(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	badToken := "gwc_" + strings.Repeat("b", 42) + "A"
+
+	readSortedNames := func(t *testing.T, dir string) []string {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		slices.Sort(names)
+		return names
+	}
+
+	t.Run("prepare_run_with_target_does_not_wire_expired_gen_before_acceptance_or_after_401", func(t *testing.T) {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
+			if hit == 2 {
+				close(entered)
+				<-release
+			}
+		})
+		work := t.TempDir()
+		first, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		expiredGenDir := filepath.Join(first.WorkspacePath, gensDirName, first.Generation)
+		wantOnly := []string{keyFilename, recordFilename}
+		if got := readSortedNames(t, expiredGenDir); !slices.Equal(got, wantOnly) {
+			t.Fatalf("initial gen dir entries = %v, want %v", got, wantOnly)
+		}
+		gw.Advance(8 * 24 * time.Hour)
+
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := PrepareRun(t.Context(), SessionOptions{
+				Cwd: work,
+				Getenv: gw.wrapperEnv(true, map[string]string{
+					EnvClientToken: badToken,
+					EnvAWSTarget:   "qa",
+				}),
+				Now:     gw.Now,
+				Notices: io.Discard,
+			}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
+			errCh <- err
+		}()
+		select {
+		case <-entered:
+		case err := <-errCh:
+			t.Fatalf("PrepareRun returned before replacement POST: %v", err)
+		}
+		if got := readSortedNames(t, expiredGenDir); !slices.Equal(got, wantOnly) {
+			close(release)
+			t.Fatalf("expired gen dir mutated during replacement POST: got %v, want %v", got, wantOnly)
+		}
+		close(release)
+		if err := <-errCh; err == nil {
+			t.Fatal("PrepareRun with GW_AWS_TARGET=qa and bad token succeeded unexpectedly")
+		}
+		if got := readSortedNames(t, expiredGenDir); !slices.Equal(got, wantOnly) {
+			t.Fatalf("expired gen dir mutated after 401 rejection: got %v, want %v", got, wantOnly)
+		}
+	})
+
+	t.Run("no_target_aws_and_run_use_offline_wiring_on_rejected_replacement", func(t *testing.T) {
+		gw := startTestGateway(t, baseNow)
+		work := t.TempDir()
+		first, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		expiredGenDir := filepath.Join(first.WorkspacePath, gensDirName, first.Generation)
+		wantOnly := []string{keyFilename, recordFilename}
+		gw.Advance(8 * 24 * time.Hour)
+
+		badEnv := gw.wrapperEnv(true, map[string]string{EnvClientToken: badToken})
+
+		var awsNotices bytes.Buffer
+		wiring, err := PrepareAWSExec(t.Context(), SessionOptions{
+			Cwd:     work,
+			Getenv:  badEnv,
+			Now:     gw.Now,
+			Notices: &awsNotices,
+		})
+		if err != nil {
+			t.Fatalf("PrepareAWSExec without target on 401: %v", err)
+		}
+		if wiring.configPath != "/dev/null" {
+			t.Fatalf("PrepareAWSExec configPath = %q, want /dev/null offline wiring", wiring.configPath)
+		}
+		if !strings.Contains(awsNotices.String(), "gw: warning:") {
+			t.Fatalf("PrepareAWSExec notices = %q, want warning", awsNotices.String())
+		}
+		if got := readSortedNames(t, expiredGenDir); !slices.Equal(got, wantOnly) {
+			t.Fatalf("expired gen dir mutated by PrepareAWSExec after 401: got %v, want %v", got, wantOnly)
+		}
+
+		var runNotices bytes.Buffer
+		runEnv, err := PrepareRun(t.Context(), SessionOptions{
+			Cwd:     work,
+			Getenv:  badEnv,
+			Now:     gw.Now,
+			Notices: &runNotices,
+		}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
+		if err != nil {
+			t.Fatalf("PrepareRun without target on 401: %v", err)
+		}
+		if !slices.Contains(runEnv, "AWS_CONFIG_FILE=/dev/null") {
+			t.Fatalf("PrepareRun env = %v, want AWS_CONFIG_FILE=/dev/null offline wiring", runEnv)
+		}
+		if !strings.Contains(runNotices.String(), "gw: warning:") {
+			t.Fatalf("PrepareRun notices = %q, want warning", runNotices.String())
+		}
+		if got := readSortedNames(t, expiredGenDir); !slices.Equal(got, wantOnly) {
+			t.Fatalf("expired gen dir mutated by PrepareRun after 401: got %v, want %v", got, wantOnly)
+		}
+	})
+}
+
+func TestPublishAndReplacementMetadataIOErrors(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	t.Run("post_rename_dest_fstatat_eio_still_syncs_parent_and_keeps_published_result", func(t *testing.T) {
+		gw := startTestGateway(t, baseNow)
+		work := t.TempDir()
+		dotGW := filepath.Join(work, DefaultStateDirName)
+
+		var parentSyncCalls atomic.Int32
+		origParentSync := fsyncParentDirFunc
+		fsyncParentDirFunc = func(fd int) error {
+			parentSyncCalls.Add(1)
+			return syscall.Fsync(fd)
+		}
+		var injected atomic.Bool
+		origFstatat := fstatatFunc
+		fstatatFunc = func(dirfd int, path string, stat *unix.Stat_t, flags int) error {
+			if path == DefaultStateDirName && injected.CompareAndSwap(false, true) {
+				return syscall.EIO
+			}
+			return unix.Fstatat(dirfd, path, stat, flags)
+		}
+		t.Cleanup(func() {
+			fsyncParentDirFunc = origParentSync
+			fstatatFunc = origFstatat
+		})
+
+		res, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+		if !injected.Load() {
+			t.Fatal("expected destination fstatat EIO fault to fire")
+		}
+		if parentSyncCalls.Load() != 1 {
+			t.Fatalf("parent sync calls = %d, want 1", parentSyncCalls.Load())
+		}
+		if err == nil {
+			t.Fatal("expected post-publish verification error on destination fstatat EIO")
+		}
+		if res.Generation == "" || res.Name == "" || res.WorkspacePath != dotGW {
+			t.Fatalf("InitResult = %+v, want populated published identity", res)
+		}
+		msg := FormatClientError(err)
+		if !strings.Contains(msg, "published") || strings.Contains(msg, "nothing was published") {
+			t.Fatalf("FormatClientError = %q, want published status (not 'nothing was published')", msg)
+		}
+		if strings.Contains(msg, stageNamePrefix) {
+			t.Fatalf("FormatClientError = %q, must not name non-existent stage", msg)
+		}
+		// Published workspace must load cleanly via normal discovery.
+		ws, derr := DiscoverExisting(t.Context(), work, gw.wrapperEnv(false, nil))
+		if derr != nil {
+			t.Fatalf("DiscoverExisting after post-rename fstatat EIO: %v", derr)
+		}
+		defer ws.Close()
+		loaded, lerr := ws.LoadCurrentGeneration()
+		if lerr != nil || loaded.ID != res.Generation {
+			t.Fatalf("LoadCurrentGeneration = (%v, %v), want %q", loaded, lerr, res.Generation)
+		}
+	})
+
+	t.Run("pre_rename_stage_fstatat_eio_cleans_stage_without_claiming_relocation", func(t *testing.T) {
+		gw := startTestGateway(t, baseNow)
+		work := t.TempDir()
+
+		var injected atomic.Bool
+		origFstatat := fstatatFunc
+		fstatatFunc = func(dirfd int, path string, stat *unix.Stat_t, flags int) error {
+			if strings.HasPrefix(path, stageNamePrefix) && injected.CompareAndSwap(false, true) {
+				return syscall.EIO
+			}
+			return unix.Fstatat(dirfd, path, stat, flags)
+		}
+		t.Cleanup(func() { fstatatFunc = origFstatat })
+
+		_, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+		if !injected.Load() {
+			t.Fatal("expected pre-rename source fstatat EIO fault to fire")
+		}
+		if !errors.Is(err, ErrLocalCommit) {
+			t.Fatalf("Init err = %v, want ErrLocalCommit", err)
+		}
+		if errors.Is(err, ErrWorkspaceRelocated) {
+			t.Fatalf("pre-rename fstatat EIO must not claim ErrWorkspaceRelocated: %v", err)
+		}
+		assertNoStageDirs(t, work)
+	})
+
+	t.Run("replacement_current_fstatat_eio_cleans_unpublished_gen_without_claiming_outside_change", func(t *testing.T) {
+		gw := startTestGateway(t, baseNow)
+		work := t.TempDir()
+		first, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		gw.Advance(8 * 24 * time.Hour)
+
+		var injected atomic.Bool
+		origFstatat := fstatatFunc
+		fstatatFunc = func(dirfd int, path string, stat *unix.Stat_t, flags int) error {
+			if path == currentFilename && injected.CompareAndSwap(false, true) {
+				return syscall.EIO
+			}
+			return unix.Fstatat(dirfd, path, stat, flags)
+		}
+		t.Cleanup(func() { fstatatFunc = origFstatat })
+
+		_, err = Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+		if !injected.Load() {
+			t.Fatal("expected replacement current fstatat EIO fault to fire")
+		}
+		if !errors.Is(err, ErrLocalCommit) {
+			t.Fatalf("replacement Init err = %v, want ErrLocalCommit", err)
+		}
+		if errors.Is(err, ErrPathRejected) {
+			t.Fatalf("replacement current fstatat EIO must not claim outside change (ErrPathRejected): %v", err)
+		}
+		entries, err := os.ReadDir(filepath.Join(first.WorkspacePath, gensDirName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 || entries[0].Name() != first.Generation {
+			t.Fatalf("gens entries = %v, want only original gen %q", entries, first.Generation)
+		}
+	})
+}
+
+func TestReplacementFailedUnlinkReportsRetainedTempPath(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+	work := t.TempDir()
+
+	first, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw.Advance(8 * 24 * time.Hour)
+
+	var retainedTempName string
+	origWrite := writeFileDataFunc
+	writeFileDataFunc = func(f *os.File, data []byte) error {
+		if strings.HasPrefix(f.Name(), atomicTempPrefix+currentFilename+".") {
+			retainedTempName = f.Name()
+			return syscall.ENOSPC
+		}
+		return writeFullAndSync(f, data)
+	}
+	origUnlink := unlinkatFunc
+	unlinkatFunc = func(dirfd int, path string, flags int) error {
+		if path == retainedTempName && retainedTempName != "" {
+			return syscall.EIO
+		}
+		return unix.Unlinkat(dirfd, path, flags)
+	}
+	t.Cleanup(func() {
+		writeFileDataFunc = origWrite
+		unlinkatFunc = origUnlink
+	})
+
+	var warnings bytes.Buffer
+	_, err = Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Warnings: &warnings})
+	if !errors.Is(err, ErrLocalCommit) {
+		t.Fatalf("Init err = %v, want ErrLocalCommit", err)
+	}
+	if retainedTempName == "" {
+		t.Fatal("expected write fault on temp current file to fire")
+	}
+	wantRetained := filepath.Join(first.WorkspacePath, retainedTempName)
+	if !strings.Contains(warnings.String(), wantRetained) {
+		t.Fatalf("warnings = %q, want retained temp path %q", warnings.String(), wantRetained)
+	}
+	if msg := FormatClientError(err); !strings.Contains(msg, wantRetained) {
+		t.Fatalf("FormatClientError = %q, want retained temp path %q", msg, wantRetained)
+	}
+	// Existing pointer must remain intact and loadable.
+	if got := currentGen(t, work, gw); got != first.Generation {
+		t.Fatalf("current gen = %q, want intact %q", got, first.Generation)
+	}
+}
+
+func TestReplacementPrunesAbandonedCurrentTempFiles(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	badToken := "gwc_" + strings.Repeat("b", 42) + "A"
+	gw := startTestGateway(t, baseNow)
+	work := t.TempDir()
+
+	first, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	abandonedTemp := filepath.Join(first.WorkspacePath, atomicTempPrefix+currentFilename+".0123456789abcdef")
+	if err := os.WriteFile(abandonedTemp, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gw.Advance(8 * 24 * time.Hour)
+
+	// 401 rejection must NOT touch the abandoned temp file before gateway acceptance.
+	if _, err := Init(t.Context(), InitOptions{
+		Cwd:    work,
+		Getenv: gw.wrapperEnv(true, map[string]string{EnvClientToken: badToken}),
+		Now:    gw.Now,
+	}); err == nil {
+		t.Fatal("Init with bad token succeeded unexpectedly")
+	}
+	if _, err := os.Lstat(abandonedTemp); err != nil {
+		t.Fatalf("abandoned temp file removed before gateway accepted: %v", err)
+	}
+
+	// Accepted replacement cleans up the validated 0-byte `.tmp.current.<16hex>` file under lock.
+	var warnings bytes.Buffer
+	second, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Warnings: &warnings})
+	if err != nil {
+		t.Fatalf("accepted replacement Init: %v", err)
+	}
+	if second.Generation == first.Generation {
+		t.Fatalf("expected new generation, kept %q", first.Generation)
+	}
+	if _, err := os.Lstat(abandonedTemp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("abandoned temp file should have been pruned after accepted replacement: %v", err)
+	}
+	if warnings.Len() != 0 {
+		t.Fatalf("unexpected warnings after clean temp prune: %q", warnings.String())
+	}
+
+	// An unexpected-content `.tmp.current.<16hex>` file must NOT be deleted and
+	// MUST be reported in warnings by its full path.
+	suspiciousTemp := filepath.Join(first.WorkspacePath, atomicTempPrefix+currentFilename+".fedcba9876543210")
+	if err := os.WriteFile(suspiciousTemp, []byte("not-a-generation\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gw.Advance(8 * 24 * time.Hour)
+	warnings.Reset()
+	if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Warnings: &warnings}); err != nil {
+		t.Fatalf("second replacement Init: %v", err)
+	}
+	if raw, err := os.ReadFile(suspiciousTemp); err != nil || string(raw) != "not-a-generation\n" {
+		t.Fatalf("unexpected-content temp file modified or removed: %q, %v", raw, err)
+	}
+	if !strings.Contains(warnings.String(), suspiciousTemp) {
+		t.Fatalf("warnings = %q, want path %q for unprunable temp file", warnings.String(), suspiciousTemp)
+	}
 }

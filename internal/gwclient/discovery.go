@@ -208,8 +208,9 @@ var errNoInheritedWorkspace = errors.New("no workspace in the parent directory")
 
 // openInheritedWorkspace opens a .gw found in a parent directory for gw init
 // without creating, repairing or otherwise modifying anything in it. It
-// returns errNoInheritedWorkspace when the directory cannot hold an
-// enrollment, and refuses an unrecognized directory.
+// returns errNoInheritedWorkspace when the directory is missing or empty,
+// returns the workspace when it holds an enrolled identity, and refuses any
+// non-empty incomplete or unrecognized directory.
 func openInheritedWorkspace(stateDir string) (*Workspace, error) {
 	dirFD, _, err := openDirNoFollow(stateDir, true)
 	if errors.Is(err, os.ErrNotExist) {
@@ -219,17 +220,23 @@ func openInheritedWorkspace(stateDir string) (*Workspace, error) {
 		return nil, err
 	}
 	ws := &Workspace{Path: stateDir, Inherited: true, dirFD: dirFD}
-	isEmpty, err := ws.classifyFormatAndEmpty()
+	empty, err := ws.isEmptyDir()
 	if err != nil {
 		_ = ws.Close()
-		if errors.Is(err, errMissingFormatMarker) {
-			return nil, rejectPath("%s is an unrecognized directory; refusing to modify it (choose a different %s)", stateDir, EnvDir)
-		}
 		return nil, err
 	}
-	if isEmpty {
+	if empty {
 		_ = ws.Close()
 		return nil, errNoInheritedWorkspace
+	}
+	enrolled, err := ws.hasEnrolledLayout()
+	if err != nil {
+		_ = ws.Close()
+		return nil, err
+	}
+	if !enrolled {
+		_ = ws.Close()
+		return nil, incompleteWorkspaceError(stateDir)
 	}
 	return ws, nil
 }
@@ -246,14 +253,23 @@ func openValidatedExistingWorkspace(stateDir string) (*Workspace, error) {
 		Path:  stateDir,
 		dirFD: dirFD,
 	}
-	isEmpty, err := ws.classifyFormatAndEmpty()
+	empty, err := ws.isEmptyDir()
 	if err != nil {
 		_ = ws.Close()
 		return nil, err
 	}
-	if isEmpty {
+	if empty {
 		_ = ws.Close()
 		return nil, ErrNotEnrolled
+	}
+	complete, err := ws.hasCompleteLayout()
+	if err != nil {
+		_ = ws.Close()
+		return nil, err
+	}
+	if !complete {
+		_ = ws.Close()
+		return nil, incompleteWorkspaceError(stateDir)
 	}
 	return ws, nil
 }
@@ -262,22 +278,17 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 	dirFD, _, err := openDirNoFollow(stateDir, true)
 	if err == nil {
 		ws := &Workspace{Path: stateDir, dirFD: dirFD}
-		if ws.verifyFormatMarker() == nil {
-			if hasLock, lockErr := ws.hasValidLockFile(); lockErr == nil && hasLock {
-				if gensFD, gensErr := openPrivateSubdir(ws.dirFD, gensDirName); gensErr == nil {
-					_ = syscall.Close(gensFD)
-					return ws, nil
-				}
-			}
+		if ok, checkErr := ws.hasCompleteLayout(); checkErr == nil && ok {
+			return ws, nil
 		}
 		_ = ws.Close()
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 
-	// State directory does not exist yet or has an incomplete layout: serialize
-	// on the parent directory lock so ResolveForInit never races with an
-	// in-flight in-memory enrollment on a missing or pre-created directory.
+	// State directory does not exist yet or is empty: always serialize on the
+	// parent directory lock, stage the complete layout in a private sibling
+	// directory, and publish atomically via rename (never building in place).
 	parentDir := filepath.Dir(stateDir)
 	baseName := filepath.Base(stateDir)
 	if err := validateSingleName(baseName); err != nil {
@@ -303,19 +314,33 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 	defer unlockParent()
 
 	// Validate that parentDir still refers to the locked descriptor before
-	// inspecting or modifying stateDir (prevents redirecting into a replacement
-	// project if parentDir moved while we waited on parentLock).
+	// inspecting or modifying stateDir.
 	if err := verifyDirPathMatchesStat(parentDir, false, parentSt, false); err != nil {
 		return nil, err
 	}
 
-	// Recheck stateDir under the parent directory lock before staging so
-	// concurrent Init / ResolveForInit calls serialize cleanly.
+	replaceEmpty := false
 	existingFD, _, openErr := openDirNoFollow(stateDir, true)
 	if openErr == nil {
-		return finishExistingOrPartialWorkspace(ctx, stateDir, existingFD)
-	}
-	if !errors.Is(openErr, os.ErrNotExist) {
+		ws := &Workspace{Path: stateDir, dirFD: existingFD}
+		complete, checkErr := ws.hasCompleteLayout()
+		if checkErr != nil {
+			_ = ws.Close()
+			return nil, checkErr
+		}
+		if complete {
+			return ws, nil
+		}
+		empty, emptyErr := ws.isEmptyDir()
+		_ = ws.Close()
+		if emptyErr != nil {
+			return nil, emptyErr
+		}
+		if !empty {
+			return nil, incompleteWorkspaceError(stateDir)
+		}
+		replaceEmpty = true
+	} else if !errors.Is(openErr, os.ErrNotExist) {
 		return nil, openErr
 	}
 
@@ -335,25 +360,21 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 		return nil, err
 	}
 
-	mismatch, pubErr := publishStageDirAt(parentFD, parentDir, stateDir, stageName, stageSt)
-	if pubErr != nil {
+	renamed, mismatch, pubErr := publishStageDirAt(parentFD, parentDir, stateDir, stageName, stageSt, replaceEmpty)
+	if !renamed {
 		if mismatch {
 			staged.Close()
 			return nil, pubErr
 		}
 		cleanupStage()
-		if errors.Is(pubErr, syscall.EEXIST) || errors.Is(pubErr, syscall.ENOTEMPTY) {
-			existingFD, _, openErr := openDirNoFollow(stateDir, true)
-			if openErr != nil {
-				return nil, openErr
-			}
-			return finishExistingOrPartialWorkspace(ctx, stateDir, existingFD)
-		}
 		return nil, fmt.Errorf("publish workspace directory %s: %w", stateDir, pubErr)
 	}
 	staged.Close()
 	if err := fsyncParentDirFunc(parentFD); err != nil {
 		return nil, fmt.Errorf("fsync parent directory %s: %w", parentDir, err)
+	}
+	if pubErr != nil {
+		return nil, pubErr
 	}
 	unlockParent()
 
@@ -395,54 +416,4 @@ func initStageLayoutTracked(st *stagedTree, stageDir string) error {
 		return fmt.Errorf("create workspace format marker: %w", err)
 	}
 	return fsyncDirFunc(st.stageFD)
-}
-
-// finishExistingOrPartialWorkspace handles an existing 0700 uid-owned directory:
-//   - If it has our valid format marker: ensures lock and gens/.
-//   - If it lacks a format marker: accepts ONLY a completely empty directory or
-//     a strictly validated interrupted-init partial layout (containing only
-//     valid private lock, gens, and/or init temp files), completing
-//     initialization under the lock. If another concurrent init completed
-//     formatting between the missing-marker check and the partial scan, it
-//     rechecks the format marker once before refusing. Any unrecognized file
-//     causes immediate refusal without deleting or modifying anything.
-func finishExistingOrPartialWorkspace(ctx context.Context, stateDir string, dirFD int) (*Workspace, error) {
-	ws := &Workspace{
-		Path:  stateDir,
-		dirFD: dirFD,
-	}
-
-	fmtErr := ws.verifyFormatMarker()
-	if fmtErr == nil {
-		if err := ws.ensureLayoutLockedOrExisting(ctx); err != nil {
-			_ = ws.Close()
-			return nil, err
-		}
-		return ws, nil
-	}
-	if !errors.Is(fmtErr, errMissingFormatMarker) {
-		_ = ws.Close()
-		return nil, fmtErr
-	}
-	if afterVerifyMissingFormatHook != nil {
-		afterVerifyMissingFormatHook(ws.Path)
-	}
-	if err := ws.validateRecoverablePartialLayout(); err != nil {
-		// Another concurrent init may have finished formatting/enrolling this
-		// pre-created directory before our partial scan ran.
-		if ws.verifyFormatMarker() == nil {
-			if err := ws.ensureLayoutLockedOrExisting(ctx); err != nil {
-				_ = ws.Close()
-				return nil, err
-			}
-			return ws, nil
-		}
-		_ = ws.Close()
-		return nil, rejectPath("%s is an unrecognized directory; refusing to modify it (choose a different %s)", stateDir, EnvDir)
-	}
-	if err := ws.initLayout(ctx); err != nil {
-		_ = ws.Close()
-		return nil, err
-	}
-	return ws, nil
 }

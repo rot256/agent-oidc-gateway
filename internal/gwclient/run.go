@@ -133,14 +133,16 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
 	attemptedBeforeExec := false
+	enrollFailed := false
 	missingOrUnenrolled := errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled)
 	if missingOrUnenrolled && noRefs && !explicitAWS && !explicitHCloud {
 		if program == "aws" || (errors.Is(err, ErrNotEnrolled) && program != "hcloud") {
-			attempted, enrollErr := enrollBeforeExecOrWarn(ctx, opts, program == "aws")
+			attempted, failed, enrollErr := enrollBeforeExecOrWarn(ctx, opts, program == "aws")
 			if enrollErr != nil {
 				return nil, enrollErr
 			}
 			attemptedBeforeExec = attempted
+			enrollFailed = failed
 			ws, err = DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
 		}
 		if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
@@ -197,24 +199,32 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		// No gateway session will be opened, so the AWS credential_process
 		// wired below runs without the bootstrap token. Replace an expired
 		// identity (or enroll an empty workspace, unless hcloud is staying
-		// native) before writing aws-config; on failure warn and continue.
+		// native) before writing aws-config; on failure warn and fall back to
+		// offline wiring without mutating an expired generation.
 		if ws != nil && !attemptedBeforeExec && !(program == "hcloud" && notEnrolled) {
-			attempted, err := enrollBeforeExecOrWarn(ctx, opts, program == "aws")
+			attempted, failed, err := enrollBeforeExecOrWarn(ctx, opts, program == "aws")
 			if err != nil {
 				return nil, err
 			}
+			enrollFailed = failed
 			if attempted {
 				_ = ws.Close()
 				ws = nil
-				ws, err = DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
-				if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
-					ws = nil
-				} else if err != nil {
-					return nil, err
+				if !enrollFailed {
+					ws, err = DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
+					if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
+						ws = nil
+					} else if err != nil {
+						return nil, err
+					}
 				}
 			}
 		}
-		if _, err := wireAWS(ws); err != nil {
+		wireTarget := ws
+		if enrollFailed {
+			wireTarget = nil
+		}
+		if _, err := wireAWS(wireTarget); err != nil {
 			return nil, err
 		}
 		if err = checkExecSize(path, argv, env); err != nil {
@@ -222,16 +232,8 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		}
 		return env, nil
 	}
-	wiredGen, err := wireAWS(ws)
-	if err != nil {
-		return nil, err
-	}
 	if afterPrepareRunWireAWSHook != nil {
 		afterPrepareRunWireAWSHook()
-	}
-	wiredPath := ""
-	if ws != nil {
-		wiredPath = ws.Path
 	}
 
 	opts.Mode = CallModeWrapper
@@ -241,12 +243,11 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		return nil, err
 	}
 	defer func() { _ = s.Close() }()
-	// Opening the session may have enrolled or replaced the identity; the
-	// AWS wiring must point at the identity the session uses.
-	if s.Workspace.Path != wiredPath || s.Generation.ID != wiredGen {
-		if _, err := wireAWS(s.Workspace); err != nil {
-			return nil, err
-		}
+	// Defer on-disk AWS wiring until openGatewaySession has selected a usable
+	// generation so an expired generation is never modified before replacement
+	// acceptance or after rejection.
+	if _, err := wireAWS(s.Workspace); err != nil {
+		return nil, err
 	}
 
 	var caps CapabilitiesResponse

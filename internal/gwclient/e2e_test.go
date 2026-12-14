@@ -1572,14 +1572,15 @@ func TestE2EInitParentDirectoryEnrollmentNeedsReplace(t *testing.T) {
 	if err := os.MkdirAll(emptyNested, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	emptyWS := createValidTestWorkspace(t, filepath.Join(emptyRoot, ".gw"))
-	_ = emptyWS.Close()
+	if err := os.Mkdir(filepath.Join(emptyRoot, ".gw"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	inChild, err := Init(context.Background(), InitOptions{Cwd: emptyNested, Getenv: gw.envAt(true), Now: gw.Now})
 	if err != nil || inChild.Outcome != InitEnrolled || inChild.WorkspacePath != filepath.Join(emptyNested, ".gw") {
 		t.Fatalf("Init under an empty parent .gw = %+v, %v; want a new .gw in the working directory", inChild, err)
 	}
-	if _, err := os.Lstat(filepath.Join(emptyRoot, ".gw", "current")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("Init enrolled into the empty parent .gw: %v", err)
+	if entries, rerr := os.ReadDir(filepath.Join(emptyRoot, ".gw")); rerr != nil || len(entries) != 0 {
+		t.Fatalf("Init modified the empty parent .gw: entries=%v err=%v", entries, rerr)
 	}
 
 	// --replace replaces it in place.

@@ -79,13 +79,20 @@ func PrepareAWSExec(ctx context.Context, opts SessionOptions) (AWSWiring, error)
 	// usable enrollment. A command that names its AWS target fails when that
 	// fails; without one it only warns, so offline commands such as
 	// aws --version still work.
+	var enrollFailed bool
 	if sel.Target != "" {
 		_, err = enrollBeforeExec(ctx, opts, true)
 	} else {
-		_, err = enrollBeforeExecOrWarn(ctx, opts, true)
+		_, enrollFailed, err = enrollBeforeExecOrWarn(ctx, opts, true)
 	}
 	if err != nil {
 		return AWSWiring{}, err
+	}
+	if enrollFailed {
+		// Enrollment or replacement was attempted and rejected/failed: use
+		// offline wiring without writing aws-home/aws-config into an expired
+		// generation.
+		return offlineAWSWiring(true), nil
 	}
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
 	if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
