@@ -150,12 +150,24 @@ func TestNativeGitHubProxy(t *testing.T) {
 			return
 		}
 		if strings.Contains(r.URL.Path, ".git/") {
-			repo, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), ".git/")
+			repo, suffix, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), ".git/")
 			recordRepo(repo)
 			name, password, ok := r.BasicAuth()
 			if !ok || name != "x-access-token" || password != proxyFixtureToken {
 				t.Error("Git did not receive the gateway credential")
 				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			var redirectHost string
+			switch repo {
+			case "Acme/redirect-same":
+				redirectHost = "github.com"
+			case "Acme/redirect-other":
+				redirectHost = "outside.invalid"
+			}
+			if redirectHost != "" {
+				target := url.URL{Scheme: "https", Host: redirectHost, Path: "/" + slug + ".git/" + suffix, RawQuery: r.URL.RawQuery}
+				http.Redirect(w, r, target.String(), http.StatusFound)
 				return
 			}
 			repoCGI.ServeHTTP(w, r)
@@ -404,6 +416,7 @@ func TestNativeGitHubProxy(t *testing.T) {
 		!strings.Contains(got.out, "\tHEAD") || calls.Load() == beforeNested {
 		t.Errorf("nested Git did not use the outer HTTPS transport with a live grant: %+v", got)
 	}
+	testNativeGitProxyContainment(t, env, work, gw, repoURL, &calls)
 	p, err := opened.StartGitHubProxy(t.Context())
 	if err != nil {
 		t.Fatal(err)

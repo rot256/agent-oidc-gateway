@@ -3,11 +3,78 @@
 package e2e_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
+
+func testNativeGitProxyContainment(t *testing.T, env []string, work, gw, repoURL string, upstreamCalls *atomic.Int32) {
+	t.Helper()
+	t.Run("Git proxy containment", func(t *testing.T) {
+		run := func(t *testing.T, extraEnv []string, remote string) commandResult {
+			t.Helper()
+			got := runCommand(t, work, append(append([]string(nil), env...), extraEnv...),
+				gw, "run", "git", "ls-remote", remote, "HEAD")
+			if strings.Contains(got.out+got.err, proxyFixtureToken) {
+				t.Fatal("gateway credential reached native Git output")
+			}
+			return got
+		}
+		for _, tc := range []struct {
+			name, config string
+			extraEnv     []string
+		}{
+			{name: "recording helper", config: "[credential]\n\thelper = !\"$GW_FIXTURE_HELPER\"\n"},
+			{name: "store helper", config: "[credential]\n\thelper = store --file=\"$GW_FIXTURE_STORE\"\n"},
+			{name: "digest config", config: "[http \"https://github.com/\"]\n\tproxyAuthMethod = digest\n"},
+			{name: "negotiate environment", extraEnv: []string{"GIT_HTTP_PROXY_AUTHMETHOD=negotiate"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				config := filepath.Join(dir, "gitconfig")
+				helper := filepath.Join(dir, "helper")
+				record := filepath.Join(dir, "helper-input")
+				store := filepath.Join(dir, "credentials")
+				if err := os.WriteFile(config, []byte(tc.config), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(helper, []byte("#!/bin/sh\ncat >> \"$GW_FIXTURE_RECORD\"\n"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				testEnv := append([]string{"GIT_CONFIG_GLOBAL=" + config, "GW_FIXTURE_HELPER=" + helper,
+					"GW_FIXTURE_RECORD=" + record, "GW_FIXTURE_STORE=" + store}, tc.extraEnv...)
+				if got := run(t, testEnv, repoURL); got.code != 0 || !strings.Contains(got.out, "\tHEAD") {
+					t.Errorf("Git proxy request failed with status %d", got.code)
+				}
+				for _, path := range []string{record, store} {
+					if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("proxy credentials reached %s (stat error %v)", filepath.Base(path), err)
+					}
+				}
+			})
+		}
+		t.Run("same host redirect", func(t *testing.T) {
+			before := upstreamCalls.Load()
+			got := run(t, nil, "https://github.com/Acme/redirect-same.git")
+			// Git protocol v2 can issue a separate ls-refs after discovery.
+			if got.code != 0 || !strings.Contains(got.out, "\tHEAD") || upstreamCalls.Load()-before < 2 {
+				t.Errorf("Git did not follow the redirect through the gateway: exit %d, requests %d", got.code, upstreamCalls.Load()-before)
+			}
+		})
+		t.Run("off host redirect", func(t *testing.T) {
+			before := upstreamCalls.Load()
+			// Even a direct lookup of this fixture host stays on loopback.
+			got := run(t, []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.curloptResolve",
+				"GIT_CONFIG_VALUE_0=outside.invalid:443:127.0.0.1"}, "https://github.com/Acme/redirect-other.git")
+			if got.code == 0 || !strings.Contains(got.err, "CONNECT") || !strings.Contains(got.err, "403") || upstreamCalls.Load()-before != 1 {
+				t.Errorf("off-host redirect did not get a CONNECT refusal: exit %d, requests %d", got.code, upstreamCalls.Load()-before)
+			}
+		})
+	})
+}
 
 func testNativeGitLookup(t *testing.T, env []string, gw, gh string) {
 	t.Helper()

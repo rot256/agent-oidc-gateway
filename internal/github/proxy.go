@@ -169,7 +169,7 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity cr
 	if status := stopped(); status != 0 {
 		return status
 	}
-	resp, err := s.proxyRoundTrip(out)
+	resp, err := s.proxyRoundTrip(out, host)
 	if err != nil {
 		return fail(err)
 	}
@@ -271,7 +271,7 @@ func deliverProxyResponse(dst wire.FlushWriter, redactor wire.Redactor, src io.R
 	return "complete"
 }
 
-func (s *Service) proxyRoundTrip(request *http.Request) (*http.Response, error) {
+func (s *Service) proxyRoundTrip(request *http.Request, host string) (*http.Response, error) {
 	inStorage := false
 	for range 10 {
 		resp, err := s.apiClient.Transport.RoundTrip(request)
@@ -292,13 +292,16 @@ func (s *Service) proxyRoundTrip(request *http.Request) (*http.Response, error) 
 			_ = resp.Body.Close()
 			return nil, ErrRedirectBlocked
 		}
-		if wire.AllowedHost(next.Hostname()) && !inStorage {
-			// The child makes a fresh authenticated proxy request.
+		storage := isGitHubStorage(next.Hostname())
+		if !inStorage && (wire.AllowedHost(next.Hostname()) || (host == wire.GitHost && !storage)) {
+			// Git follows repository redirects through its proxy. The
+			// listener refuses CONNECT for foreign hosts before any
+			// upstream request can be made through the gateway.
 			return resp, nil
 		}
 		_ = resp.Body.Close()
 		if (request.Method != http.MethodGet && request.Method != http.MethodHead) ||
-			!isGitHubStorage(next.Hostname()) {
+			!storage {
 			return nil, ErrRedirectBlocked
 		}
 		nextRequest, err := http.NewRequestWithContext(request.Context(), request.Method, next.String(), nil)
