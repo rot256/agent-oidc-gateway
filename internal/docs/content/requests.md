@@ -56,7 +56,7 @@ processes sharing one enrollment share that pending request.
   waiting), put only the manual pairs into the single pending request, create a
   history record with its own `request_id` linked to that pending request
   showing both the immediate outcomes and the linked pending pairs, print the
-  pending unit's `pending_id` and `approval_url`, and exit 10.
+  pending unit's `pending_id`, `approval_url` and `expires_at`, and exit 10.
 
 A pending request expires undecided at `expires_at`: the operator's approval
 window (`requests.expiry`, 24h unless configured) after the request was
@@ -187,8 +187,9 @@ to it, changing its approval terms digest while keeping the same `approval_url`.
 The submission's history record links to that pending request so the status of
 its manual pairs is read from the pending request, and `POST /gw/v1/requests`
 returns `status: "pending"` with the record's own `request_id`, the pending
-unit's `pending_id` and `approval_url`, and outcomes for this submission's pairs
-(both immediate grants and linked pending pairs).
+unit's `pending_id`, `approval_url` and `expires_at` (when the pending request
+expires undecided), and outcomes for this submission's pairs (both immediate
+grants and linked pending pairs).
 
 Add history is retained in a strict FIFO capped at 128 records per identity and
 16,384 globally, while each identity's newest add record and pending approval

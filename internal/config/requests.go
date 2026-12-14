@@ -26,9 +26,10 @@ type RequestsConfig struct {
 type RequestsReason string
 
 const (
-	RequestsUnknownField RequestsReason = "unknown_field"
-	RequestsInvalidValue RequestsReason = "invalid_value"
-	RequestsInvalidType  RequestsReason = "invalid_type"
+	RequestsUnknownField   RequestsReason = "unknown_field"
+	RequestsDuplicateField RequestsReason = "duplicate_field"
+	RequestsInvalidValue   RequestsReason = "invalid_value"
+	RequestsInvalidType    RequestsReason = "invalid_type"
 )
 
 // ErrInvalidRequests is unwrapped by every *RequestsError.
@@ -45,6 +46,8 @@ func (e *RequestsError) Error() string {
 	switch e.Reason {
 	case RequestsUnknownField:
 		return fmt.Sprintf("config: unknown field %q in requests (allowed: expiry)", e.Field)
+	case RequestsDuplicateField:
+		return fmt.Sprintf("config: duplicate field %q in requests", e.Field)
 	case RequestsInvalidValue:
 		return fmt.Sprintf("config: requests.%s must be a positive duration of at most 365d, such as 30m, 24h or 7d", e.Field)
 	case RequestsInvalidType:
@@ -68,6 +71,9 @@ func (r *RequestsConfig) UnmarshalYAML(value *yaml.Node) error {
 		field, node := value.Content[i].Value, value.Content[i+1]
 		if field != "expiry" {
 			return fail(&RequestsError{Reason: RequestsUnknownField, Field: field})
+		}
+		if out.Expiry != nil {
+			return fail(&RequestsError{Reason: RequestsDuplicateField, Field: field})
 		}
 		var l Lifetime
 		if err := l.UnmarshalYAML(node); err != nil {

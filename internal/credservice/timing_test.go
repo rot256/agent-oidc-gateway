@@ -379,7 +379,7 @@ func TestTimingSweeperReclaimsTerminalRequests(t *testing.T) {
 		checkPresent(declined.RequestID, false, "declined, first sweep after grace")
 		checkPresent(lateDeclined.RequestID, false, "late declined, first sweep after grace")
 
-		// Expired by its timer at t0+15m, reclaimed at t0+15m+grace.
+		// Expired by its timer at expiresAt, reclaimed at expiresAt+grace.
 		reclaimAt := expired.ExpiresAt.Add(grace)
 		sleepUntil(t, reclaimAt.Add(-tick))
 		if st, ok := pendingState(t, mgr, expired.RequestID); !ok || st != RequestExpired {
