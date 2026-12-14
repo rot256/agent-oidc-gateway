@@ -86,10 +86,11 @@ func TestNativeGitHubReadPolicyParity(t *testing.T) {
 						}
 						read = plan.Read
 					} else {
-						read, err = policy.PlanREST(r.Method, r.URL.EscapedPath(), r.URL.RawQuery)
+						rest, err := policy.PlanREST(r.Method, r.URL.Path, r.URL.RawQuery)
 						if err != nil {
 							return nil, err
 						}
+						read = rest.Read
 					}
 					if read.Grant.Permission != tc.perm || read.Grant.Target.Owner != "acme" || read.Grant.Target.Repo != "widgets" || (len(read.Related) > 0) != tc.related ||
 						(read.Operation != tc.operation && !(tc.operation == policy.RepositoryView && read.Operation == policy.RepositoryREADME)) {

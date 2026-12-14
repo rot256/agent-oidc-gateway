@@ -1,0 +1,190 @@
+package policy
+
+import (
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+)
+
+const maxRESTPage = 10
+
+// REST binds a response projection to a validated repository-relative route.
+// The dispatcher prepends the repository's authorized numeric ID.
+type REST struct {
+	Read
+	Suffix []string
+	Query  url.Values
+	ID     int64
+	page   int
+}
+
+func PlanREST(method, path, rawQuery string) (REST, error) {
+	rest, ok := strings.CutPrefix(path, "/repos/")
+	if method != http.MethodGet || !ok {
+		return REST{}, ErrUnmapped
+	}
+	names := strings.Split(rest, "/")
+	if len(names) < 2 {
+		return REST{}, ErrUnmapped
+	}
+	plan := REST{Suffix: names[2:]}
+	permission := githubpolicy.PermContentsRead
+	switch {
+	case len(plan.Suffix) == 0:
+		plan.Operation = RepositoryView
+	case restPath(plan.Suffix, "readme"):
+		plan.Operation = RepositoryREADME
+	case restPath(plan.Suffix, "releases", "latest"):
+		plan.Operation = ReleaseView
+	case restPath(plan.Suffix, "releases", ":id"):
+		plan.Operation = ReleaseView
+		plan.ID, _ = strconv.ParseInt(plan.Suffix[1], 10, 64)
+	case restPath(plan.Suffix, "releases", "tags", ":tag"):
+		plan.Operation = ReleaseView
+	default:
+		permission = githubpolicy.PermActionsRead
+		if !plan.registerActions() {
+			return REST{}, ErrUnmapped
+		}
+	}
+	target, err := githubpolicy.ParseRepoTarget(names[0] + "/" + names[1])
+	if err != nil {
+		return REST{}, ErrInvalid
+	}
+	plan.Grant = grantval.Pair{Permission: permission, Target: target}
+	if err := plan.setQuery(rawQuery); err != nil {
+		return REST{}, err
+	}
+	return plan, nil
+}
+
+func (p *REST) registerActions() bool {
+	switch {
+	case restPath(p.Suffix, "actions", "runs"):
+		p.Operation = RunList
+	case restPath(p.Suffix, "actions", "runs", ":id"):
+		p.Operation = RunView
+	case restPath(p.Suffix, "actions", "runs", ":id", "jobs"):
+		p.Operation = RunJobs
+	case restPath(p.Suffix, "actions", "runs", ":id", "artifacts"):
+		p.Operation = RunArtifacts
+	case restPath(p.Suffix, "actions", "workflows", ":id"):
+		p.Operation = WorkflowView
+	case restPath(p.Suffix, "actions", "workflows"):
+		p.Operation = WorkflowList
+	default:
+		return false
+	}
+	if len(p.Suffix) > 2 {
+		p.ID, _ = strconv.ParseInt(p.Suffix[2], 10, 64)
+	}
+	return true
+}
+
+func restPath(path []string, pattern ...string) bool {
+	if len(path) != len(pattern) {
+		return false
+	}
+	for i, part := range pattern {
+		switch part {
+		case ":id":
+			id, err := strconv.ParseInt(path[i], 10, 64)
+			if err != nil || id <= 0 || strconv.FormatInt(id, 10) != path[i] {
+				return false
+			}
+		case ":tag":
+			if len(path[i]) > 256 || githubpolicy.ValidateUTF8TagName(path[i]) != nil {
+				return false
+			}
+		default:
+			if path[i] != part {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (p *REST) setQuery(raw string) error {
+	if len(raw) > 2048 {
+		return ErrInvalid
+	}
+	values, err := url.ParseQuery(raw)
+	if err != nil {
+		return ErrInvalid
+	}
+	for key, entries := range values {
+		if len(entries) != 1 || entries[0] == "" {
+			return ErrInvalid
+		}
+		switch key {
+		case "per_page", "page":
+			if !p.paged() {
+				return ErrUnmapped
+			}
+		case "exclude_pull_requests":
+			if (p.Operation != RunList && p.Operation != RunView) || entries[0] != "true" {
+				return ErrUnmapped
+			}
+		case "event", "status", "actor", "created":
+			if p.Operation != RunList {
+				return ErrUnmapped
+			}
+		default:
+			return ErrUnmapped
+		}
+	}
+	page, perPage := 1, 30
+	for key, bound := range map[string]int{"page": maxRESTPage, "per_page": 100} {
+		if value := values.Get(key); value != "" {
+			number, err := strconv.Atoi(value)
+			if err != nil || number <= 0 || number > bound || strconv.Itoa(number) != value {
+				return ErrInvalid
+			}
+			if key == "page" {
+				page = number
+			} else {
+				perPage = number
+			}
+		}
+	}
+	if p.Operation == RunList && githubpolicy.ValidateCIRunsFilters(api.CIRunsInput{
+		Repo: p.Grant.Target.String(), Limit: perPage, Event: values.Get("event"),
+		Status: values.Get("status"), Actor: values.Get("actor"), Created: values.Get("created"),
+	}) != nil {
+		return ErrInvalid
+	}
+	if p.Operation == RunList || p.Operation == RunView {
+		values.Set("exclude_pull_requests", "true")
+	}
+	p.Query, p.page = values, page
+	return nil
+}
+
+// NextQuery rebuilds the next-page query from an admitted request, retaining
+// all of its filters. A provider URL or query is never copied downstream.
+func (p REST) NextQuery() (string, error) {
+	if !p.paged() || p.page >= maxRESTPage {
+		return "", ErrUpstreamResponse
+	}
+	values := make(url.Values, len(p.Query)+1)
+	for key, entries := range p.Query {
+		values[key] = entries
+	}
+	values.Set("page", strconv.Itoa(p.page+1))
+	return values.Encode(), nil
+}
+
+func (p REST) paged() bool {
+	switch p.Operation {
+	case RunList, RunJobs, RunArtifacts, WorkflowList:
+		return true
+	default:
+		return false
+	}
+}

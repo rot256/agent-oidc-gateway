@@ -615,16 +615,21 @@ func (s *Service) doAPI(
 		}
 	}
 	if more != nil {
-		// Use only the relation, never the URL supplied by the upstream.
-		for _, header := range resp.Header.Values("Link") {
-			for link := range strings.SplitSeq(header, ",") {
-				if strings.Contains(link, `; rel="next"`) {
-					*more = true
-				}
+		*more = hasNextPage(resp.Header)
+	}
+	return resp.StatusCode, nil
+}
+
+// Use only the relation, never the URL supplied by the upstream.
+func hasNextPage(header http.Header) bool {
+	for _, line := range header.Values("Link") {
+		for link := range strings.SplitSeq(line, ",") {
+			if strings.Contains(link, `; rel="next"`) {
+				return true
 			}
 		}
 	}
-	return resp.StatusCode, nil
+	return false
 }
 
 // newGitHubAPIError is the error for a GitHub REST error response whose

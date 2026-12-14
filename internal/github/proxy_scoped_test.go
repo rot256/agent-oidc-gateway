@@ -2,6 +2,7 @@ package github
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,11 +13,35 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/policy"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
+
+func TestScopedRESTRejectsMismatchedResponseIdentity(t *testing.T) {
+	const root = "/repos/acme/widgets"
+	for _, tt := range []struct {
+		path, body string
+		want       error
+	}{
+		{"/actions/runs/43", `{"id":43,"repository":{"id":12,"full_name":"acme/widgets"}}`, policy.ErrRepositoryChanged},
+		{"/actions/runs/43", `{"id":44,"repository":{"id":11,"full_name":"acme/widgets"}}`, policy.ErrUpstreamResponse},
+		{"/actions/runs/43/jobs", `{"total_count":1,"jobs":[{"id":17,"run_id":44}]}`, policy.ErrUpstreamResponse},
+		{"/releases/17", `{"id":18,"tag_name":"v1","created_at":"2026-01-02T03:04:05Z","draft":true}`, policy.ErrUpstreamResponse},
+		{"/releases/tags/v1", `{"id":17,"tag_name":"v2","created_at":"2026-01-02T03:04:05Z","draft":true}`, policy.ErrUpstreamResponse},
+		{"/releases/latest", `{"id":17,"tag_name":"v1","created_at":"2026-01-02T03:04:05Z"}`, policy.ErrUpstreamResponse},
+	} {
+		plan, err := policy.PlanREST(http.MethodGet, root+tt.path, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data, err := projectScopedREST([]byte(tt.body), plan, 11, wire.NewRedactor(""), nil); !errors.Is(err, tt.want) || data != nil {
+			t.Errorf("%s resulted in %s, %v, want %v", tt.path, data, err, tt.want)
+		}
+	}
+}
 
 func TestScopedProxyRelatedGrantRevokesWhileWriting(t *testing.T) {
 	const slug, parent = "acme/widgets", "other/upstream"
@@ -79,7 +104,7 @@ func TestScopedProxyRelatedGrantRevokesWhileWriting(t *testing.T) {
 	for _, entry := range logger.Tail() {
 		if entry.Message == "github_proxy_request" {
 			events++
-			var status, result, operation, repoID any
+			var status, result, operation, repoID, related any
 			for _, attr := range entry.Attrs {
 				switch attr.Key {
 				case "status":
@@ -90,10 +115,15 @@ func TestScopedProxyRelatedGrantRevokesWhileWriting(t *testing.T) {
 					operation = attr.Value
 				case "repo_id":
 					repoID = attr.Value
+				case "related":
+					related = attr.Value
 				}
 			}
 			if fmt.Sprint(status) != "200" || fmt.Sprint(result) != "revoked" || fmt.Sprint(operation) != "repo.view" || fmt.Sprint(repoID) != fmt.Sprint(githubrepo.ID(slug)) {
 				t.Fatalf("unexpected audit outcome: status=%v result=%v operation=%v repository=%v", status, result, operation, repoID)
+			}
+			if details := fmt.Sprint(related); !strings.Contains(details, companion.grantIDs[0]) || !strings.Contains(details, fmt.Sprint(githubrepo.ID(parent))) {
+				t.Fatalf("missing related authority in audit: %v", related)
 			}
 		}
 	}

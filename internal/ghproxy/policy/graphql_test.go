@@ -25,6 +25,8 @@ func TestGraphQLReadRegistration(t *testing.T) {
 		{"issue list", `hasIssuesEnabled issues(first:10,after:"cursor"){nodes{number title} pageInfo{hasNextPage endCursor}}`, IssueList, githubpolicy.PermIssuesRead, nil, nil},
 		{"PR list", `pullRequests(first:10,baseRefName:"main"){nodes{number title} pageInfo{hasNextPage endCursor}}`, PullRequestList, githubpolicy.PermPullRequestsRead, nil, nil},
 		{"repo dependencies", `name parent{id name owner{login}}`, RepositoryView, githubpolicy.PermContentsRead, []RelatedScope{ForkParent}, nil},
+		{"draft release lookup", `release(tagName:"v1"){databaseId isDraft}`, ReleaseView, githubpolicy.PermContentsRead, nil, nil},
+		{"unregistered release assets", `release(tagName:"v1"){releaseAssets(first:1){nodes{name}}}`, "", "", nil, ErrUnmapped},
 		{"PR without limit", `pullRequests{nodes{number}}`, "", "", nil, ErrInvalid},
 		{"PR beyond limit", `pullRequests(first:101){nodes{number}}`, "", "", nil, ErrInvalid},
 		{"mixed permissions", `issue(number:7){number} pullRequest(number:42){number}`, "", "", nil, ErrUnmapped},
@@ -110,6 +112,65 @@ func TestRESTReadRegistration(t *testing.T) {
 	} {
 		if _, err := PlanREST(request.method, request.path, request.query); err == nil {
 			t.Errorf("unexpected REST registration %+v", request)
+		}
+	}
+}
+
+func TestRESTActionReadRegistration(t *testing.T) {
+	const root = "/repos/Acme/Widgets"
+	for _, tt := range []struct {
+		path, query string
+		op          Operation
+		id          int64
+	}{
+		{"/actions/runs", "exclude_pull_requests=true&per_page=2&status=completed", RunList, 0},
+		{"/actions/runs/43", "exclude_pull_requests=true", RunView, 43},
+		{"/actions/runs/43/jobs", "per_page=100&page=3", RunJobs, 43},
+		{"/actions/runs/43/artifacts", "per_page=100", RunArtifacts, 43},
+		{"/actions/workflows/45", "", WorkflowView, 45},
+		{"/actions/workflows", "per_page=100&page=1", WorkflowList, 0},
+		{"/releases/latest", "", ReleaseView, 0},
+		{"/releases/tags/v1", "", ReleaseView, 0},
+		{"/releases/17", "", ReleaseView, 17},
+	} {
+		plan, err := PlanREST(http.MethodGet, root+tt.path, tt.query)
+		if err != nil || plan.Operation != tt.op || plan.ID != tt.id {
+			t.Fatalf("%s registered as %+v: %v", tt.path, plan, err)
+		}
+		want := githubpolicy.PermActionsRead
+		if tt.op == ReleaseView {
+			want = githubpolicy.PermContentsRead
+		}
+		if plan.Grant.Permission != want {
+			t.Errorf("%s requires %q, want %q", tt.path, plan.Grant.Permission, want)
+		}
+		if tt.op == RunList {
+			got, err := plan.NextQuery()
+			if err != nil || got != "exclude_pull_requests=true&page=2&per_page=2&status=completed" {
+				t.Errorf("next page %q: %v", got, err)
+			}
+		}
+	}
+	for _, tt := range []struct {
+		path, query string
+		want        error
+	}{
+		{"/actions/runs/43/logs", "", ErrUnmapped},
+		{"/actions/runs/43/jobs", "exclude_pull_requests=true", ErrUnmapped},
+		{"/actions/runs", "exclude_pull_requests=false", ErrUnmapped},
+		{"/actions/runs", "actor=@me", ErrInvalid},
+		{"/actions/runs", "page=1&page=2", ErrInvalid},
+		{"/actions/runs", "page=11", ErrInvalid},
+		{"/actions/runs", "per_page=101", ErrInvalid},
+		{"/actions/runs", "unknown=value", ErrUnmapped},
+		{"/actions/runs", "branch=main", ErrUnmapped},
+		{"/actions/runs", "head_sha=f00", ErrUnmapped},
+		{"/actions/runs/043", "", ErrUnmapped},
+		{"/releases/assets/17", "", ErrUnmapped},
+		{"/releases/tags/v1", "page=2", ErrUnmapped},
+	} {
+		if _, err := PlanREST(http.MethodGet, root+tt.path, tt.query); !errors.Is(err, tt.want) {
+			t.Errorf("%s?%s returned %v, want %v", tt.path, tt.query, err, tt.want)
 		}
 	}
 }

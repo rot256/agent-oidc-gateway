@@ -32,8 +32,13 @@ const (
 type scopedAudit struct {
 	status                                  int
 	repoID                                  int64
-	relatedGrants                           []string
+	related                                 []scopedRelatedAudit
 	session, grant, path, result, operation string
+}
+
+type scopedRelatedAudit struct {
+	RepoID int64  `json:"repo_id"`
+	Grant  string `json:"grant"`
 }
 
 func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, identity credservice.Identity, host, method string, target *url.URL, audit *scopedAudit) int {
@@ -52,14 +57,18 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 	token := strings.TrimSpace(cfg.Token.Reveal())
 	redactor := wire.NewRedactor(token)
 	audit.path = logtext.EscapeHashed(redactor.String(target.EscapedPath()), 512)
-	if host != wire.APIHost || target.RawPath != "" || target.RawQuery != "" || target.ForceQuery {
+	if host != wire.APIHost || target.RawPath != "" || target.ForceQuery {
 		return scopedPlanRefusal(w, policy.ErrUnmapped)
 	}
 
 	var read policy.Read
 	var graph *policy.ScopedRead
+	var rest policy.REST
 	var err error
 	if method == http.MethodPost && target.Path == "/graphql" {
+		if target.RawQuery != "" {
+			return scopedPlanRefusal(w, policy.ErrUnmapped)
+		}
 		controller := http.NewResponseController(w)
 		_ = controller.SetReadDeadline(time.Now().Add(defaultHTTPTimeout))
 		defer controller.SetReadDeadline(time.Time{})
@@ -84,10 +93,11 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 		if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 			return scopedPlanRefusal(w, policy.ErrUnmapped)
 		}
-		read, err = policy.PlanREST(method, target.Path, "")
+		rest, err = policy.PlanREST(method, target.Path, target.RawQuery)
 		if err != nil {
 			return scopedPlanRefusal(w, err)
 		}
+		read = rest.Read
 	}
 	audit.operation = string(read.Operation)
 
@@ -147,7 +157,7 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 		}
 		companionUnbinds = append(companionUnbinds, unbind)
 		companionGrants = append(companionGrants, companion)
-		audit.relatedGrants = append(audit.relatedGrants, companion.GrantID)
+		audit.related = append(audit.related, scopedRelatedAudit{RepoID: repoID, Grant: companion.GrantID})
 		checked[key] = true
 		return true, nil
 	}
@@ -156,13 +166,21 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 		apiBase = override
 	}
 	var data []byte
+	var nextQuery string
 	if graph != nil {
 		data, err = s.scopedGraph(ctx, apiBase, token, root.RepoID, read.Grant.Target.String(), graph)
 		if err == nil {
 			data, err = graph.Project(data, root.RepoID, authorizeRelated)
 		}
 	} else {
-		data, err = s.scopedREST(ctx, apiBase, token, root.RepoID, read, redactor)
+		var more bool
+		data, more, err = s.scopedUpstream(ctx, apiBase, token, http.MethodGet, append(repositoryPath(root.RepoID), rest.Suffix...), rest.Query, nil)
+		if err == nil {
+			data, err = projectScopedREST(data, rest, root.RepoID, redactor, authorizeRelated)
+		}
+		if err == nil && more {
+			nextQuery, err = rest.NextQuery()
+		}
 	}
 	authorityEnded := func() bool {
 		if isAuthEnded(root) {
@@ -200,6 +218,10 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 	defer stop()
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
+	if nextQuery != "" {
+		next := url.URL{Scheme: "https", Host: wire.APIHost, Path: target.Path, RawQuery: nextQuery}
+		w.Header().Set("Link", redactor.String("<"+next.String()+`>; rel="next"`))
+	}
 	audit.status = http.StatusOK
 	w.WriteHeader(audit.status)
 	if redactor.Copy(wire.FlushWriter{Context: ctx, ResponseWriter: w, ResponseController: controller}, bytes.NewReader(data)) != nil || controller.Flush() != nil || ctx.Err() != nil {
@@ -217,7 +239,7 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 }
 
 func (s *Service) scopedGraph(ctx context.Context, base, token string, id int64, name string, graph *policy.ScopedRead) ([]byte, error) {
-	metadata, err := s.scopedUpstream(ctx, base, token, http.MethodGet, repositoryPath(id), nil)
+	metadata, _, err := s.scopedUpstream(ctx, base, token, http.MethodGet, repositoryPath(id), nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -240,7 +262,8 @@ func (s *Service) scopedGraph(ctx context.Context, base, token string, id int64,
 	if err != nil {
 		return nil, err
 	}
-	return s.scopedUpstream(ctx, base, token, http.MethodPost, []string{"graphql"}, payload)
+	data, _, err := s.scopedUpstream(ctx, base, token, http.MethodPost, []string{"graphql"}, nil, payload)
+	return data, err
 }
 
 func scopedPlanRefusal(w http.ResponseWriter, err error) int {
@@ -269,14 +292,14 @@ func scopedGrantRefusal(w http.ResponseWriter, err error, pair grants.Pair) int 
 	}
 }
 
-func (s *Service) scopedUpstream(ctx context.Context, base, token, method string, segments []string, payload []byte) ([]byte, error) {
-	endpoint, err := s.buildEndpointURL(base, segments, nil)
+func (s *Service) scopedUpstream(ctx context.Context, base, token, method string, segments []string, query url.Values, payload []byte) ([]byte, bool, error) {
+	endpoint, err := s.buildEndpointURL(base, segments, query)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	request, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Accept", "application/vnd.github+json")
@@ -288,31 +311,29 @@ func (s *Service) scopedUpstream(ctx context.Context, base, token, method string
 	}
 	response, err := s.apiClient.Do(request)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusNotFound {
-		return nil, policy.ErrNotFound
+		return nil, false, policy.ErrNotFound
 	}
 	encoding := strings.TrimSpace(response.Header.Get("Content-Encoding"))
 	if response.StatusCode != http.StatusOK || (encoding != "" && !strings.EqualFold(encoding, "identity")) {
-		return nil, policy.ErrUpstreamResponse
+		return nil, false, policy.ErrUpstreamResponse
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxAPIResponseBytes+1))
 	if err != nil || int64(len(body)) > maxAPIResponseBytes {
-		return nil, policy.ErrUpstreamResponse
+		return nil, false, policy.ErrUpstreamResponse
 	}
-	return body, nil
+	return body, hasNextPage(response.Header), nil
 }
 
-func (s *Service) scopedREST(ctx context.Context, base, token string, id int64, read policy.Read, redactor wire.Redactor) ([]byte, error) {
-	segments := repositoryPath(id)
-	if read.Operation == policy.RepositoryREADME {
-		segments = append(segments, "readme")
-	}
-	body, err := s.scopedUpstream(ctx, base, token, http.MethodGet, segments, nil)
-	if err != nil {
-		return nil, err
+func projectScopedREST(body []byte, read policy.REST, id int64, redactor wire.Redactor, authorize policy.RelatedAuthorizer) ([]byte, error) {
+	switch read.Operation {
+	case policy.RunList, policy.RunView, policy.RunJobs, policy.RunArtifacts, policy.WorkflowView, policy.WorkflowList:
+		return projectScopedActions(body, read, id, authorize)
+	case policy.ReleaseView:
+		return projectScopedRelease(body, read)
 	}
 	if read.Operation == policy.RepositoryREADME {
 		var readme struct {

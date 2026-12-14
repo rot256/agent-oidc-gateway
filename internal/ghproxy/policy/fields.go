@@ -10,7 +10,8 @@ import (
 // Read projections intentionally avoid unrestricted schema edges. Fields
 // below are keyed by their schema parent and name, regardless of aliases.
 var fieldsByType = map[string]string{
-	"Repository":                          "id databaseId name nameWithOwner description url sshUrl homepageUrl isPrivate isArchived isFork isEmpty isInOrganization visibility stargazerCount forkCount hasIssuesEnabled hasWikiEnabled hasDiscussionsEnabled hasProjectsEnabled viewerPermission defaultBranchRef owner parent issue issues pullRequest pullRequests",
+	"Repository":                          "id databaseId name nameWithOwner description url sshUrl homepageUrl isPrivate isArchived isFork isEmpty isInOrganization visibility stargazerCount forkCount hasIssuesEnabled hasWikiEnabled hasDiscussionsEnabled hasProjectsEnabled viewerPermission defaultBranchRef owner parent issue issues pullRequest pullRequests release",
+	"Release":                             "databaseId isDraft",
 	"RepositoryOwner":                     "id login",
 	"User":                                "id login name databaseId",
 	"Bot":                                 "id login",

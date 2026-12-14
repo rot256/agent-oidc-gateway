@@ -92,7 +92,7 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity cr
 			if status == 0 {
 				status = scoped.status
 			}
-			scopeFields = []any{"operation", scoped.operation, "repo_id", scoped.repoID, "related_grants", scoped.relatedGrants}
+			scopeFields = []any{"operation", scoped.operation, "repo_id", scoped.repoID, "related", scoped.related}
 		}
 		fields := []any{"request", requestID,
 			"principal_id", identity.ID(), "session", sessionID, "grant", grantID,

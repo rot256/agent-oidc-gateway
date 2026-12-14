@@ -7,7 +7,6 @@ import (
 	_ "embed"
 	"errors"
 	"math"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -64,6 +63,13 @@ const (
 	PullRequestList  Operation = "pr.list"
 	RepositoryView   Operation = "repo.view"
 	RepositoryREADME Operation = "repo.readme"
+	ReleaseView      Operation = "release.view"
+	RunList          Operation = "run.list"
+	RunView          Operation = "run.view"
+	RunJobs          Operation = "run.jobs"
+	RunArtifacts     Operation = "run.artifacts"
+	WorkflowView     Operation = "workflow.view"
+	WorkflowList     Operation = "workflow.list"
 )
 
 // RelatedScope lists additional checks required before exposing data from
@@ -223,13 +229,23 @@ func (p *GraphQL) register(fields ast.SelectionSet, vars map[string]any) error {
 				item = PullRequestView
 			}
 		case "issues", "pullRequests":
-			if !positiveGraphInt(f.ArgumentMap(vars)["first"], 100) {
+			args := f.ArgumentMap(vars)
+			if !positiveGraphInt(args["first"], 100) {
 				return ErrInvalid
 			}
 			item = IssueList
 			if f.Name == "pullRequests" {
+				if head, ok := args["headRefName"].(string); ok && head == "" {
+					return ErrInvalid
+				}
 				item = PullRequestList
 			}
+		case "release":
+			tag, _ := f.ArgumentMap(vars)["tagName"].(string)
+			if len(tag) > 256 || githubpolicy.ValidateUTF8TagName(tag) != nil {
+				return ErrInvalid
+			}
+			item = ReleaseView
 		case "hasIssuesEnabled":
 			issueSetting = true
 			continue
@@ -253,7 +269,7 @@ func (p *GraphQL) register(fields ast.SelectionSet, vars map[string]any) error {
 		p.Grant.Permission = githubpolicy.PermIssuesRead
 	case PullRequestView, PullRequestList:
 		p.Grant.Permission = githubpolicy.PermPullRequestsRead
-	case RepositoryView:
+	case RepositoryView, ReleaseView:
 		p.Grant.Permission = githubpolicy.PermContentsRead
 	}
 	return p.walk(fields, map[string]bool{}, true)
@@ -274,30 +290,4 @@ func positiveGraphInt(value any, max int64) bool {
 	default:
 		return false
 	}
-}
-
-// PlanREST registers the metadata and README requests made by native repo view.
-// The caller must pin the upstream path to the authorized repository ID.
-func PlanREST(method, path, rawQuery string) (Read, error) {
-	if method != http.MethodGet || rawQuery != "" {
-		return Read{}, ErrUnmapped
-	}
-	rest, ok := strings.CutPrefix(path, "/repos/")
-	if !ok {
-		return Read{}, ErrUnmapped
-	}
-	names := strings.Split(rest, "/")
-	op := RepositoryView
-	switch {
-	case len(names) == 3 && names[2] == "readme":
-		op = RepositoryREADME
-	case len(names) == 2:
-	default:
-		return Read{}, ErrUnmapped
-	}
-	target, err := githubpolicy.ParseRepoTarget(names[0] + "/" + names[1])
-	if err != nil {
-		return Read{}, ErrInvalid
-	}
-	return Read{Operation: op, Grant: grantval.Pair{Permission: githubpolicy.PermContentsRead, Target: target}}, nil
 }

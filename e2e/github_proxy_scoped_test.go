@@ -43,9 +43,11 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 	if err := os.Symlink(gh, filepath.Join(native, "gh")); err != nil {
 		t.Fatal(err)
 	}
-	const slug, parent = "Acme/widgets", "Other/upstream"
+	const slug, parent, source = "Acme/widgets", "Other/upstream", "Other/source"
 	const repositoryNode = "R_widgets_fixture"
 	id, relatedID := githubrepo.ID(slug), githubrepo.ID(parent)
+	sourceID := githubrepo.ID(source)
+	pinned := fmt.Sprintf("/repositories/%d", id)
 	var calls atomic.Int32
 	var wrongMetadata, wrongRoot, wrongFork, pauseRead atomic.Bool
 	var graphCalls atomic.Int32
@@ -60,16 +62,74 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodGet {
 			switch r.URL.Path {
-			case fmt.Sprintf("/repositories/%d", id):
+			case pinned:
 				metadataID := id
 				if wrongMetadata.Load() {
 					metadataID++
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"id": metadataID, "node_id": repositoryNode, "full_name": slug, "default_branch": "main", "parent": map[string]any{"full_name": parent}})
-			case fmt.Sprintf("/repositories/%d/readme", id):
+			case pinned + "/readme":
 				_ = json.NewEncoder(w).Encode(map[string]string{
 					"name": "README.txt", "encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte("Fixture readme\n" + proxyFixtureToken)),
 				})
+			case pinned + "/releases/latest", pinned + "/releases/tags/v1", pinned + "/releases/17":
+				tag, name := "v1", "Fixture release"
+				draft := strings.HasSuffix(r.URL.Path, "/17")
+				var published any = "2026-01-02T03:04:06Z"
+				if draft {
+					tag, name = "draft", "Fixture draft"
+					published = nil
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id": 17, "tag_name": tag, "name": name, "body": "Release notes", "created_at": "2026-01-02T03:04:05Z",
+					"draft": draft, "published_at": published,
+					"upload_url": "https://uploads.github.com/sensitive-url", "assets": []map[string]any{{"name": "example.zip", "size": 20}},
+				})
+			case pinned + "/releases/tags/draft":
+				w.WriteHeader(http.StatusNotFound)
+			case pinned + "/actions/runs", pinned + "/actions/runs/43":
+				run := map[string]any{
+					"id": 43, "name": "build", "display_title": "Fixture run", "workflow_id": 45, "run_number": 2, "run_attempt": 1,
+					"created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:06Z",
+					"status": "completed", "conclusion": "success", "event": "push",
+					"head_branch": "source-branch", "head_sha": strings.Repeat("a", 40), "head_commit": map[string]any{"message": "source-commit"},
+					"repository": map[string]any{"id": id, "full_name": slug}, "head_repository": map[string]any{"id": sourceID, "full_name": source},
+					"jobs_url": "https://api.github.com/repos/Unrelated/unknown/actions/runs/43/jobs",
+				}
+				if r.URL.Query().Get("exclude_pull_requests") != "true" {
+					t.Error("pinned workflow run request lost the pull request filter")
+				}
+				if r.URL.Path == pinned+"/actions/runs/43" {
+					_ = json.NewEncoder(w).Encode(run)
+					return
+				}
+				switch r.URL.Query().Get("page") {
+				case "":
+					w.Header().Set("Link", `<https://uploads.github.com/untrusted?marker=private>; rel="next"`)
+				case "2":
+					run["id"], run["display_title"] = 44, "Second fixture run"
+				default:
+					t.Error("unexpected workflow run page")
+				}
+				if r.URL.Query().Get("per_page") != "2" {
+					t.Error("pinned workflow run request lost its page size")
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "workflow_runs": []any{run}})
+			case pinned + "/actions/workflows/45":
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": 45, "name": "Fixture workflow", "state": "active"})
+			case pinned + "/actions/workflows":
+				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "workflows": []map[string]any{{
+					"id": 45, "name": "Fixture workflow", "state": "active",
+				}}})
+			case pinned + "/actions/runs/43/jobs":
+				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []map[string]any{{
+					"id": 46, "run_id": 43, "name": "Fixture job", "status": "completed", "conclusion": "success",
+					"steps": []map[string]any{{"name": "Fixture step", "number": 1}},
+				}}})
+			case pinned + "/actions/runs/43/artifacts":
+				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []map[string]any{{
+					"name": "Fixture artifact", "size_in_bytes": 64, "archive_download_url": "https://uploads.github.com/sensitive-url",
+				}}})
 			default:
 				t.Errorf("unexpected pinned REST route %s", r.URL.Path)
 				w.WriteHeader(http.StatusNotFound)
@@ -106,6 +166,11 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 		repo := data["repository"].(map[string]any)
 		data["node"] = repo
 		repo["fullDatabaseId"] = id
+		if request.Variables["tagName"] == "draft" {
+			repo["release"] = map[string]any{"databaseId": 17, "isDraft": true}
+		} else {
+			repo["release"] = nil
+		}
 		if wrongRoot.Load() {
 			repo["fullDatabaseId"] = id + 1
 		}
@@ -165,6 +230,12 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 	if got := run("pr", "list", "-R", slug); got.code != 0 || !strings.Contains(got.out, "Second fixture pull request") {
 		t.Fatalf("scoped PR pagination: %+v", got)
 	}
+	if got := run("release", "view", "-R", slug); got.code == 0 || !strings.Contains(got.err, "gw add github:contents:read=acme/widgets") {
+		t.Fatalf("release view without Contents read: %+v", got)
+	}
+	if got := run("run", "list", "-R", slug); got.code == 0 || !strings.Contains(got.err, "gw add github:actions:read=acme/widgets") {
+		t.Fatalf("run list without Actions read: %+v", got)
+	}
 	fixture.grant(t, githubpolicy.PermContentsRead, slug)
 	if got := run("repo", "view", slug); got.code != 0 || !strings.Contains(got.out, "Fixture readme") || !strings.Contains(got.out, "[redacted]") {
 		t.Fatalf("scoped README: %+v", got)
@@ -172,6 +243,43 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 	if got := run("api", "repos/"+slug); got.code != 0 || !strings.Contains(got.out, slug) || strings.Contains(got.out, parent) {
 		t.Fatalf("scoped REST metadata: %+v", got)
 	}
+	for _, tag := range []string{"", "v1", "draft"} {
+		args := []string{"release", "view", "-R", slug, "--json", "name,body,assets,uploadUrl"}
+		want := "Fixture release"
+		if tag != "" {
+			args = append(args, tag)
+		}
+		if tag == "draft" {
+			want = "Fixture draft"
+		}
+		if got := run(args...); got.code != 0 || !strings.Contains(got.out, want) ||
+			!strings.Contains(got.out, "example.zip") || strings.Contains(got.out, "sensitive-url") {
+			t.Fatalf("scoped release view (%s): %+v", tag, got)
+		}
+	}
+	if got := run("release", "view", "-R", slug); got.code != 0 || !strings.Contains(got.out, "Fixture release") {
+		t.Fatalf("default scoped release view: %+v", got)
+	}
+	fixture.grant(t, githubpolicy.PermActionsRead, slug)
+	if got := run("run", "list", "-R", slug, "--limit", "2"); got.code != 0 || !strings.Contains(got.out, "Second fixture run") ||
+		!strings.Contains(got.out, "Fixture workflow") || strings.Contains(got.out, "source-branch") {
+		t.Fatalf("scoped run list pagination: %+v", got)
+	}
+	viewRun := func() commandResult {
+		return run("run", "view", "43", "-R", slug, "--json", "displayTitle,headBranch,headSha,jobs")
+	}
+	if got := viewRun(); got.code != 0 || !strings.Contains(got.out, "Fixture job") || strings.Contains(got.out, "source-branch") {
+		t.Fatalf("scoped run view without source repository grant: %+v", got)
+	}
+	if got := run("run", "view", "43", "-R", slug); got.code != 0 ||
+		!strings.Contains(got.out, "Fixture job") || !strings.Contains(got.out, "Fixture artifact") || strings.Contains(got.out, "sensitive-url") {
+		t.Fatalf("default scoped run view: %+v", got)
+	}
+	sourceGrant := fixture.grant(t, githubpolicy.PermContentsRead, source)
+	if got := viewRun(); got.code != 0 || !strings.Contains(got.out, "source-branch") || strings.Contains(got.out, "Unrelated") {
+		t.Fatalf("scoped run view with source repository grant: %+v", got)
+	}
+	fixture.revoke(t, sourceGrant)
 	fork := func() commandResult { return run("repo", "view", slug, "--json", "nameWithOwner,parent") }
 	if got := fork(); got.code != 0 || !strings.Contains(got.out, `"parent":null`) {
 		t.Fatalf("ungranted fork parent: %+v", got)
@@ -205,6 +313,14 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 		{"api", "graphql", "-f", `query=mutation { mergePullRequest(input:{pullRequestId:"PR42"}){clientMutationId} }`},
 		{"api", "graphql", "-f", `query=query { node(id:"another"){id} }`},
 		{"api", "--method", "PATCH", "repos/" + slug + "/git/refs/heads/main", "-f", "sha=fixture"},
+		{"api", "--method", "PUT", "repos/" + slug + "/pulls/42/merge"},
+		{"api", "--method", "PUT", "repos/" + slug + "/pulls/42/update-branch"},
+		{"api", "graphql", "-f", `query=mutation { enablePullRequestAutoMerge(input:{pullRequestId:"PR42"}){clientMutationId} }`},
+		{"api", "graphql", "-f", `query=mutation { enqueuePullRequest(input:{pullRequestId:"PR42"}){clientMutationId} }`},
+		{"api", "repos/" + slug + "/actions/runs/43/logs"},
+		{"api", "repos/" + slug + "/actions/artifacts/46/zip"},
+		{"api", "repos/" + slug + "/releases/assets/99"},
+		{"api", "repos/" + slug + "/actions/runs?advanced_search=private"},
 	} {
 		got := run(command...)
 		if got.code == 0 || !strings.Contains(got.err, "not supported with scoped grants") || calls.Load() != before {
