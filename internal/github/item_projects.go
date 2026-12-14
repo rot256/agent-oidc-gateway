@@ -61,15 +61,83 @@ type gqlTitledProject struct {
 	Owner  gqlProjectOwner `json:"owner"`
 }
 
-type gqlTitledProjects struct {
-	Page *struct {
-		Next *bool `json:"hasNextPage"`
-	} `json:"pageInfo"`
-	Nodes []*gqlTitledProject `json:"nodes"`
-}
-
-const titledProjectSelection = `projectsV2(first: 100, query: "is:open") { pageInfo { hasNextPage }
+const titledProjectSelection = `projectsV2(first: 100, after: $after, query: "is:open") { pageInfo { hasNextPage endCursor }
 	nodes { id title number closed owner { __typename ... on User { login } ... on Organization { login } } } }`
+
+// maxTitledProjectPages bounds the pages of open projects read for one
+// connection (100 each).
+const maxTitledProjectPages = 50
+
+// titledProjects reads every open project linked to owner/repo (linked) or
+// owned by its organization (none for a user-owned repository).
+func (s *Service) titledProjects(ctx context.Context, repoAuth *credservice.AuthorizationResult, tool, owner, repo string, linked bool) ([]*gqlTitledProject, error) {
+	name, selection := "GatewayItemProjectsLinked", "list: "+titledProjectSelection
+	if !linked {
+		name, selection = "GatewayItemProjectsOwned", "owner { __typename ... on Organization { list: "+titledProjectSelection+" } }"
+	}
+	var out []*gqlTitledProject
+	var cursor any
+	for page := 0; page < maxTitledProjectPages; page++ {
+		query := `query ` + name + `($owner: String!, $repo: String!, $after: String) { repository(owner: $owner, name: $repo) {
+			databaseId: fullDatabaseId ` + selection + ` } }`
+		var resp struct {
+			Repository *struct {
+				DatabaseID json.Number `json:"databaseId"`
+				List       *struct {
+					Page *struct {
+						Next   *bool   `json:"hasNextPage"`
+						Cursor *string `json:"endCursor"`
+					} `json:"pageInfo"`
+					Nodes []*gqlTitledProject `json:"nodes"`
+				} `json:"list"`
+				Owner *struct {
+					List *struct {
+						Page *struct {
+							Next   *bool   `json:"hasNextPage"`
+							Cursor *string `json:"endCursor"`
+						} `json:"pageInfo"`
+						Nodes []*gqlTitledProject `json:"nodes"`
+					} `json:"list"`
+				} `json:"owner"`
+			} `json:"repository"`
+		}
+		vars := map[string]any{"owner": owner, "repo": repo, "after": cursor}
+		if err := s.graphQL(ctx, repoAuth, tool, owner, repo, query, vars, &resp); err != nil {
+			return nil, err
+		}
+		r := resp.Repository
+		if r == nil || !repoIDEquals(r.DatabaseID, repoAuth.RepoID) {
+			return nil, repositoryChanged(owner + "/" + repo)
+		}
+		list := r.List
+		if !linked {
+			if r.Owner == nil {
+				return nil, ErrUpstream
+			}
+			if r.Owner.List == nil {
+				return out, nil // a user-owned repository
+			}
+			list = r.Owner.List
+		}
+		if list == nil || list.Page == nil || list.Page.Next == nil || len(list.Nodes) > collectionPageSize {
+			return nil, ErrUpstream
+		}
+		for _, p := range list.Nodes {
+			if p == nil || p.ID == "" {
+				return nil, ErrUpstream
+			}
+			out = append(out, p)
+		}
+		if !*list.Page.Next {
+			return out, nil
+		}
+		if list.Page.Cursor == nil || *list.Page.Cursor == "" || len(list.Nodes) == 0 {
+			return nil, ErrUpstream
+		}
+		cursor = *list.Page.Cursor
+	}
+	return nil, errResultLimit
+}
 
 // resolveItemProjects maps project titles to projects of owner/repo the
 // identity may write, in the order given. repoAuth is the issue or pull
@@ -83,42 +151,16 @@ func (s *Service) resolveItemProjects(ctx context.Context, identity credservice.
 	if !validProjectTitles(titles) {
 		return nil, ErrInvalidInput
 	}
-	query := `query GatewayItemProjectCandidates($owner: String!, $repo: String!) { repository(owner: $owner, name: $repo) {
-		databaseId: fullDatabaseId linked: ` + titledProjectSelection + `
-		owner { __typename ... on Organization { owned: ` + titledProjectSelection + ` } } } }`
-	var resp struct {
-		Repository *struct {
-			DatabaseID json.Number        `json:"databaseId"`
-			Linked     *gqlTitledProjects `json:"linked"`
-			Owner      *struct {
-				TypeName string             `json:"__typename"`
-				Owned    *gqlTitledProjects `json:"owned"`
-			} `json:"owner"`
-		} `json:"repository"`
-	}
-	if err := s.graphQL(ctx, repoAuth, tool, owner, repo, query, map[string]any{"owner": owner, "repo": repo}, &resp); err != nil {
-		return nil, err
-	}
-	r := resp.Repository
-	if r == nil || !repoIDEquals(r.DatabaseID, repoAuth.RepoID) || r.Linked == nil || r.Owner == nil {
-		return nil, repositoryChanged(owner + "/" + repo)
-	}
 	var candidates []*gqlTitledProject
 	seen := map[string]bool{}
-	for _, list := range []*gqlTitledProjects{r.Linked, r.Owner.Owned} {
-		if list == nil {
-			continue
+	// gh reads every page of both connections (api.RepoProjectsV2 and
+	// api.OrganizationProjectsV2).
+	for _, linked := range []bool{true, false} {
+		list, err := s.titledProjects(ctx, repoAuth, tool, owner, repo, linked)
+		if err != nil {
+			return nil, err
 		}
-		if list.Page == nil || list.Page.Next == nil {
-			return nil, ErrUpstream
-		}
-		if *list.Page.Next {
-			return nil, errResultLimit
-		}
-		for _, p := range list.Nodes {
-			if p == nil || p.ID == "" {
-				return nil, ErrUpstream
-			}
+		for _, p := range list {
 			if !seen[p.ID] && !p.Closed {
 				seen[p.ID] = true
 				candidates = append(candidates, p)
@@ -126,6 +168,7 @@ func (s *Service) resolveItemProjects(ctx context.Context, identity credservice.
 		}
 	}
 	out := make([]itemProject, 0, len(titles))
+	resolved := map[string]bool{}
 	for _, title := range titles {
 		var firstMissing error
 		var found *itemProject
@@ -156,7 +199,12 @@ func (s *Service) resolveItemProjects(ctx context.Context, identity credservice.
 		}
 		switch {
 		case found != nil:
-			out = append(out, *found)
+			// gh adds or removes each project once, however many titles
+			// name it (a map keyed by project ID in UpdateProjectV2Items).
+			if !resolved[found.id] {
+				resolved[found.id] = true
+				out = append(out, *found)
+			}
 		case firstMissing != nil:
 			s.logWarn(identity.Client(), "github_tool_denied", "tool", tool, "reason", "access_denied")
 			return nil, firstMissing

@@ -85,7 +85,7 @@ Projects (GitHub Projects v2, owned by a user or an organization; ask the
 human for the owner and number, `projects:write` needs approval):
 
 ```sh
-gw add github:projects:write=OWNER/NUMBER    # needs approval
+gw add github:projects:write=OWNER/NUMBER github:issues:write=OWNER/REPO    # needs approval
 gw wait
 gw gh project item-list NUMBER --owner OWNER --format json --jq '.items[].content.title'
 gw gh project item-add NUMBER --owner OWNER --url https://github.com/OWNER/REPO/issues/12
@@ -96,8 +96,8 @@ gw gh issue create -R OWNER/REPO --title "Crash" --body "Steps: ..." --project "
 `project list --owner OWNER` shows only projects you hold `projects:read` for.
 Items from repositories you may not read show without their content (empty
 type, title, number and repository; `"content"` absent in JSON), keeping the
-project's own fields such as Status. `item-add` needs read of the issue or pull
-request. `--project`, `--add-project` and `--remove-project` match open
+project's own fields such as Status; linked pull requests show only where you
+may read them. `item-add` needs read of the issue or pull request. `--project`, `--add-project` and `--remove-project` match open
 projects linked to the repository or owned by its organization, by title, and
 need `projects:write` on each.
 

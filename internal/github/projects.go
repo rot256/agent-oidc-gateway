@@ -75,7 +75,7 @@ const (
 		... on ProjectV2ItemFieldSingleSelectValue { name field { ` + projectFieldSelection + ` } }
 		... on ProjectV2ItemFieldTextValue { text field { ` + projectFieldSelection + ` } }
 		... on ProjectV2ItemFieldMilestoneValue { milestone { title description dueOn } field { ` + projectFieldSelection + ` } }
-		... on ProjectV2ItemFieldPullRequestValue { pullRequests(first: 10) { nodes { url } } field { ` + projectFieldSelection + ` } }
+		... on ProjectV2ItemFieldPullRequestValue { pullRequests(first: 10) { nodes { url repository { nameWithOwner } } } field { ` + projectFieldSelection + ` } }
 		... on ProjectV2ItemFieldRepositoryValue { repository { url } field { ` + projectFieldSelection + ` } }
 		... on ProjectV2ItemFieldUserValue { users(first: 10) { nodes { login } } field { ` + projectFieldSelection + ` } }
 		... on ProjectV2ItemFieldReviewerValue { reviewers(first: 10) { nodes { __typename ... on Team { name } ... on User { login } } }
@@ -108,6 +108,8 @@ type gqlNameNodes struct {
 		Name     string `json:"name"`
 		Login    string `json:"login"`
 		URL      string `json:"url"`
+		// Repository is a linked pull request's.
+		Repository *gqlRepoName `json:"repository"`
 	} `json:"nodes"`
 }
 
@@ -136,18 +138,20 @@ type gqlFieldValue struct {
 	Reviewers *gqlNameNodes `json:"reviewers"`
 }
 
+type gqlRepoName struct {
+	NameWithOwner string `json:"nameWithOwner"`
+}
+
 type gqlProjectItem struct {
 	ID      string `json:"id"`
 	Content *struct {
-		TypeName   string `json:"__typename"`
-		ID         string `json:"id"`
-		Title      string `json:"title"`
-		Body       string `json:"body"`
-		Number     int    `json:"number"`
-		URL        string `json:"url"`
-		Repository *struct {
-			NameWithOwner string `json:"nameWithOwner"`
-		} `json:"repository"`
+		TypeName   string       `json:"__typename"`
+		ID         string       `json:"id"`
+		Title      string       `json:"title"`
+		Body       string       `json:"body"`
+		Number     int          `json:"number"`
+		URL        string       `json:"url"`
+		Repository *gqlRepoName `json:"repository"`
 	} `json:"content"`
 	FieldValues *struct {
 		Nodes []*gqlFieldValue `json:"nodes"`
@@ -416,7 +420,43 @@ func (r *projectReader) item(it *gqlProjectItem) (api.ProjectV2Item, error) {
 					continue
 				}
 			}
-			out.FieldValues = append(out.FieldValues, v.value())
+			fv := v.value()
+			if v.TypeName == "ProjectV2ItemFieldPullRequestValue" {
+				// Linked pull requests may be in other repositories:
+				// only those the identity may read are shown, and a
+				// value left with none is dropped like an unset one.
+				prs, err := r.readablePullRequests(v.PullRequests)
+				if err != nil {
+					return api.ProjectV2Item{}, err
+				}
+				if len(prs) == 0 {
+					continue
+				}
+				fv.PullRequests = prs
+			}
+			out.FieldValues = append(out.FieldValues, fv)
+		}
+	}
+	return out, nil
+}
+
+// readablePullRequests returns the URLs of the linked pull requests the
+// identity may read.
+func (r *projectReader) readablePullRequests(nodes *gqlNameNodes) ([]string, error) {
+	if nodes == nil {
+		return nil, nil
+	}
+	var out []string
+	for _, n := range nodes.Nodes {
+		if n == nil || n.Repository == nil || n.Repository.NameWithOwner == "" {
+			continue
+		}
+		ok, err := r.mayRead(githubpolicy.PermPullRequestsRead, n.Repository.NameWithOwner)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, n.URL)
 		}
 	}
 	return out, nil
@@ -503,14 +543,26 @@ func (s *Service) readProject(ctx context.Context, auth *credservice.Authorizati
 			Project *gqlProject `json:"projectV2"`
 		} `json:"owner"`
 	}
-	if err := s.graphQL(ctx, auth, tool, "", "", query, all, &resp); err != nil {
+	notFound, err := s.graphQLNotFound(ctx, auth, tool, query, all, &resp)
+	if err != nil {
 		return nil, err
 	}
-	if resp.Owner == nil || resp.Owner.Project == nil {
+	if resp.Owner == nil {
 		return nil, &APIError{StatusCode: http.StatusNotFound}
+	}
+	if notFound != nil || resp.Owner.Project == nil {
+		return nil, &projectNumberNotFoundError{ownerType: ownerType}
 	}
 	return resp.Owner.Project, nil
 }
+
+// projectNumberNotFoundError: the owner exists but GitHub resolves no
+// project with the number, or none the gateway's credential can see.
+// ownerType says which owner field GitHub reported it on, which gh names in
+// its message.
+type projectNumberNotFoundError struct{ ownerType string }
+
+func (e *projectNumberNotFoundError) Error() string { return "github: project not found" }
 
 // openProject authorizes perm on owner/number, resolves the owner's type and
 // reads the project's base fields.
@@ -808,17 +860,16 @@ func (s *Service) ProjectList(ctx context.Context, identity credservice.Identity
 		return nil, err
 	}
 
+	// The listing is filtered by the identity's grants and standing rules
+	// as Capabilities reports them, without authorizing each project: an
+	// authorization would hold a standing access record per project the
+	// listing merely counts.
+	caps, err := s.auth.Capabilities(ctx, identity)
+	if err != nil {
+		return nil, err
+	}
 	readable := func(number int) (bool, error) {
-		_, err := s.auth.Authorize(ctx, identity, githubpolicy.ProjectPair(githubpolicy.PermProjectsRead, in.Owner, number))
-		var missing *credservice.MissingGrantError
-		switch {
-		case err == nil:
-			return true, nil
-		case errors.As(err, &missing):
-			return false, nil
-		default:
-			return false, err
-		}
+		return projectReadableByCaps(caps, githubpolicy.ProjectPair(githubpolicy.PermProjectsRead, in.Owner, number)), nil
 	}
 	out := &api.ProjectListResult{Projects: []api.Project{}}
 	upstream := 0
@@ -890,6 +941,31 @@ func (s *Service) ProjectList(ctx context.Context, identity credservice.Identity
 		return nil, err
 	}
 	return out, nil
+}
+
+// projectReadableByCaps reports whether a live grant or a standing rule of
+// caps covers pair, as Authorize would grant it, without using either.
+func projectReadableByCaps(caps *credservice.CapabilitiesResult, pair grants.Pair) bool {
+	for _, g := range caps.LiveGrants {
+		for _, held := range g.Pairs {
+			if grants.Covers(held, pair) {
+				return true
+			}
+		}
+	}
+	for _, r := range caps.Standing {
+		if !githubpolicy.IsProjectPermission(r.Permission) {
+			continue
+		}
+		_, rule, err := githubpolicy.ParseRule(r.Permission, r.Target, nil)
+		if err != nil {
+			continue
+		}
+		if _, ok := rule.StandingPair(r.Permission, caps.Name, pair); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // projectOwnerCovered reports whether the identity holds a live grant on a

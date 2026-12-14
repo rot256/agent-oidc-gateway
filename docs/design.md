@@ -152,9 +152,12 @@ repository the identity may not read. An item whose issue (pull request) is in
 a repository without `github:issues:read` (`github:pull-requests:read`) is
 redacted: its content is dropped, as GitHub drops content its viewer may not
 see (gh then shows the item with an empty type, title, number and repository,
-and `"content": null` in JSON), together with every field value derived from
+and no `content` key in JSON), together with every field value derived from
 the content (title, labels, milestone, repository, assignees, reviewers, linked
-pull requests). The project's own field values (single select, text, number,
+pull requests). A readable item's linked pull requests are listed only where
+the identity holds `github:pull-requests:read` on their repository, as GitHub
+leaves out linked pull requests its viewer may not see; a value left with none
+is dropped. The project's own field values (single select, text, number,
 date, iteration) and the item ID stay, so the item can still be moved, archived
 or deleted. Redaction was chosen over omitting the items because it matches
 what gh shows for items GitHub itself hides and keeps the item counts and

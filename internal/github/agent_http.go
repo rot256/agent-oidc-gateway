@@ -324,6 +324,14 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		var nf *projectTitleNotFoundError
 		errors.As(err, &nf)
 		return problem(http.StatusBadRequest, errcode.ProjectNotFound, fmt.Sprintf("'%s' not found among the open projects linked to the repository or owned by its organization.", nf.Title))
+	case errors.As(err, new(*projectNumberNotFoundError)):
+		var nf *projectNumberNotFoundError
+		errors.As(err, &nf)
+		code := errcode.OrgProjectNotFound
+		if nf.ownerType == projectOwnerUser {
+			code = errcode.UserProjectNotFound
+		}
+		return problem(http.StatusNotFound, code, "GitHub has no project with this number for the owner, or none the gateway's GitHub credential can see.")
 	case errors.Is(err, errProjectsNoneReadable):
 		return problem(http.StatusForbidden, errcode.PermissionDenied, "gw gh project list shows only projects you may read, and you may read none of this owner's projects. Ask the human for the project number and add github:projects:read=OWNER/NUMBER.")
 	case errors.Is(err, errProjectNoCoverage):

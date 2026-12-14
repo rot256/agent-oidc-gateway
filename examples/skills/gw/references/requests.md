@@ -226,6 +226,7 @@ command rather than guess one. Examples:
 | `bearer_not_found` | A bearer `gw` reused has expired or its grant ended. Run the command again. |
 | `invalid_input`, `invalid_json`, `invalid_query`, `invalid_request`, `body_too_large` | Bad input. Check the command and its arguments. |
 | `label_not_found`, `labels_refused` | Issue or PR label does not exist or GitHub refused it. Use existing labels. |
+| `org_project_not_found`, `user_project_not_found` | GitHub has no project with this number for the organization (user), or none the gateway's GitHub credential can see. `gw gh` prints gh's own message for it. Check the owner and number with the human. |
 | `project_not_found` | A `--project` title matches no open project linked to the repository or owned by its organization. Check the title (`gw gh project list --owner OWNER`). |
 | `upstream_rejected` | GitHub rejected the call (e.g. approving your own PR). Check the target and fields. |
 | `checks_forbidden` | The gateway's GitHub credential cannot read checks (`gw gh pr checks`, `--json statusCheckRollup`). Other PR reads work; ask the human if you need the checks. |
