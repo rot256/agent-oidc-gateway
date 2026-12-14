@@ -391,6 +391,8 @@ func RecheckAWSSourceIP(ctx context.Context, opts SessionOptions, recorded strin
 		return
 	}
 	opts.Mode = CallModeWrapper
+	opts.Notices = io.Discard
+	opts.Warnings = io.Discard
 	s, err := OpenGatewaySession(ctx, opts)
 	if err != nil {
 		return

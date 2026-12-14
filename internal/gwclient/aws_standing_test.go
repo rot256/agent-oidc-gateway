@@ -1,6 +1,7 @@
 package gwclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -233,6 +234,22 @@ func TestAWSStandingSourceIPRecheck(t *testing.T) {
 	RecheckAWSSourceIP(t.Context(), explicit, moved)
 	if f.lookups.Load() != lookups {
 		t.Fatal("explicit source IP was rechecked")
+	}
+
+	// Even when the leaf certificate expired while the AWS command was
+	// running and OpenGatewaySession replaces it, RecheckAWSSourceIP prints
+	// nothing to Notices or Warnings.
+	f.gw.Advance(8 * 24 * time.Hour)
+	again := "93.184.216.88"
+	f.detected.Store(&again)
+	var notices, warnings bytes.Buffer
+	quiet := f.options("")
+	quiet.Cwd = filepath.Dir(f.workspace)
+	quiet.Notices = &notices
+	quiet.Warnings = &warnings
+	RecheckAWSSourceIP(t.Context(), quiet, moved)
+	if notices.Len() != 0 || warnings.Len() != 0 {
+		t.Fatalf("RecheckAWSSourceIP printed output: notices=%q warnings=%q", notices.String(), warnings.String())
 	}
 }
 
