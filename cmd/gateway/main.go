@@ -28,6 +28,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
+	"github.com/rot256/agent-oidc-gateway/internal/github"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/procutil"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
@@ -86,6 +87,7 @@ type gatewayOptions struct {
 	inherited                inheritedListeners
 	log                      *auditlog.Logger
 	oidcHTTPClient           *http.Client
+	githubHTTPClient         *http.Client
 	managerOpts              []credservice.ManagerOption
 	uiAuthOverride           statuspage.UIAuthClient
 }
@@ -223,6 +225,9 @@ func (g *runningGateway) reloadCerts(log *auditlog.Logger) {
 
 func (g *runningGateway) shutdown(ctx context.Context) error {
 	g.stopOnce.Do(func() { close(g.doneCh) })
+	if g.agentHandler != nil {
+		g.agentHandler.StopTokenScopeChecks()
+	}
 	g.sshMu.Lock()
 	g.sshClosed = true
 	sshSrv := g.sshServer
@@ -620,7 +625,11 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		MaxHeaderBytes: 64 << 10,
 	}
 
-	agentHandler := agenthttp.New(svc, log)
+	var ghOpts []github.Option
+	if opts.githubHTTPClient != nil {
+		ghOpts = append(ghOpts, github.WithHTTPClient(opts.githubHTTPClient))
+	}
+	agentHandler := agenthttp.NewWithGitHubOptions(svc, log, ghOpts)
 	agentSrv := agenthttp.NewServer(agentHandler)
 
 	gw := &runningGateway{
@@ -645,8 +654,9 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		// Startup already supplied the config. Release the callback's copy so
 		// it does not keep the initial decrypted config alive after reload.
 		<-unlockCh
-		go agentHandler.CheckGitHubToken()
+		agentHandler.CheckGitHubToken()
 		if err := gw.startSSH(cfg, log); err != nil {
+			agentHandler.CloseIdleConnections()
 			_ = agentLn.Close()
 			_ = statusLn.Close()
 			_ = svc.Close()
@@ -656,7 +666,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		go func() {
 			select {
 			case cfg := <-unlockCh:
-				go agentHandler.CheckGitHubToken()
+				agentHandler.CheckGitHubToken()
 				if err := gw.startSSH(cfg, log); err != nil {
 					errCh <- err
 				}

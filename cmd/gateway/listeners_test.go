@@ -246,6 +246,7 @@ func startInheritedTestGateway(t *testing.T, inherited inheritedListeners) (*run
 		allowedRecipients: []string{ageID.Recipient().String()},
 		ageKeyFiles:       []string{keyPath},
 		oidcHTTPClient:    idpSrv.Client(),
+		githubHTTPClient:  stubGitHubHTTPClient(t),
 		inherited:         inherited,
 		log:               auditlog.New(&bytes.Buffer{}, 50),
 	})

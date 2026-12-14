@@ -92,7 +92,7 @@ func TestLockedShutdownReleasesListeners(t *testing.T) {
 				}
 				return plain
 			})
-			gw, err := startGateway(gatewayOptions{rawYAML: enc, allowedTypes: []string{"age"}, allowedRecipients: []string{testSymRecipient}, inherited: inheritedListeners{ssh: ln}, oidcHTTPClient: idp.Client(), log: auditlog.New(io.Discard, 50)})
+			gw, err := startGateway(gatewayOptions{rawYAML: enc, allowedTypes: []string{"age"}, allowedRecipients: []string{testSymRecipient}, inherited: inheritedListeners{ssh: ln}, oidcHTTPClient: idp.Client(), githubHTTPClient: stubGitHubHTTPClient(t), log: auditlog.New(io.Discard, 50)})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -128,7 +128,7 @@ func TestShutdownDuringSSHBindReleasesListener(t *testing.T) {
 		plain = []byte(strings.Replace(string(plain), `"ssh-ed25519 AAAA"`, fmt.Sprintf("%q", gitHostKey), 1))
 		return append(plain, []byte(fmt.Sprintf("\nssh:\n  addr: 127.0.0.1:0\n  host_key: %q\n  ca_key: %q\n", host, ca))...)
 	})
-	gw, err := startGateway(gatewayOptions{rawYAML: enc, allowedTypes: []string{"age"}, allowedRecipients: []string{testSymRecipient}, oidcHTTPClient: idp.Client(), log: auditlog.New(io.Discard, 50)})
+	gw, err := startGateway(gatewayOptions{rawYAML: enc, allowedTypes: []string{"age"}, allowedRecipients: []string{testSymRecipient}, oidcHTTPClient: idp.Client(), githubHTTPClient: stubGitHubHTTPClient(t), log: auditlog.New(io.Discard, 50)})
 	if err != nil {
 		t.Fatal(err)
 	}
