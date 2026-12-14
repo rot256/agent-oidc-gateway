@@ -545,9 +545,17 @@ func (c *Config) VisibleCapabilitiesFor(client, agentName string, signingConfigu
 // discovery along with whether each entry's availability could not be
 // verified because a search limit was reached.
 func (c *Config) VisibleCapabilitiesDetailedFor(client, agentName string, signingConfigured bool) []VisibleCapability {
+	return c.VisibleCapabilitiesForSession(client, agentName, signingConfigured, nil)
+}
+
+// VisibleCapabilitiesForSession returns the capabilities visible in
+// discovery for an active session holding held live grant pairs. Members
+// covered by held grants count as satisfied when checking whether the
+// remaining manual members share a common approver.
+func (c *Config) VisibleCapabilitiesForSession(client, agentName string, signingConfigured bool, held []grants.Pair) []VisibleCapability {
 	var out []VisibleCapability
 	for _, capability := range c.CapabilitiesFor(client) {
-		switch c.CapabilityAvailabilityFor(capability, client, agentName, signingConfigured) {
+		switch c.CapabilityAvailabilityForSession(capability, client, agentName, signingConfigured, held) {
 		case CapabilityAvailable:
 			out = append(out, VisibleCapability{Capability: capability})
 		case CapabilityUnverified:
@@ -568,6 +576,12 @@ func (c *Config) CapabilityVisibleFor(capability Capability, client, agentName s
 // available, provably unavailable, or unverified (a search limit was hit)
 // for an agent of client with agentName.
 func (c *Config) CapabilityAvailabilityFor(capability Capability, client, agentName string, signingConfigured bool) CapabilityAvailability {
+	return c.CapabilityAvailabilityForSession(capability, client, agentName, signingConfigured, nil)
+}
+
+// CapabilityAvailabilityForSession determines availability for an agent
+// session currently holding held live grant pairs.
+func (c *Config) CapabilityAvailabilityForSession(capability Capability, client, agentName string, signingConfigured bool, held []grants.Pair) CapabilityAvailability {
 	if !capability.AppliesTo(client) {
 		return CapabilityUnavailable
 	}
@@ -578,12 +592,12 @@ func (c *Config) CapabilityAvailabilityFor(capability Capability, client, agentN
 	agent := effectiveAgentName(agentName)
 	catalog := c.Catalog()
 	if !capability.UsesRepo {
-		if c.capabilityRequestableForTarget(capability, client, agent, "", signingConfigured, catalog) {
+		if c.capabilityRequestableForTargetWithHeld(capability, client, agent, "", signingConfigured, catalog, held) {
 			return CapabilityAvailable
 		}
 		return CapabilityUnavailable
 	}
-	return c.capabilityHasRequestableRepo(capability, client, agent, signingConfigured, paths, catalog)
+	return c.capabilityHasRequestableRepo(capability, client, agent, signingConfigured, paths, catalog, held)
 }
 
 // CapabilityForRequest returns capability for an agent of client with
@@ -655,7 +669,19 @@ func (c *Config) activeClientPaths(client string) []accessPath {
 }
 
 func (c *Config) capabilityRequestableForTarget(capability Capability, client, agent, repo string, signingConfigured bool, catalog *grants.Catalog) bool {
+	return c.capabilityRequestableForTargetWithHeld(capability, client, agent, repo, signingConfigured, catalog, nil)
+}
+
+func (c *Config) capabilityRequestableForTargetWithHeld(capability Capability, client, agent, repo string, signingConfigured bool, catalog *grants.Catalog, held []grants.Pair) bool {
 	ref := CapabilityRef{Name: capability.Name, Target: repo}
+	isHeld := func(pair grants.Pair) bool {
+		for _, hp := range held {
+			if grants.Covers(hp, pair) {
+				return true
+			}
+		}
+		return false
+	}
 	var seen []grants.Pair
 	var manual []ApprovalPair
 	for _, cp := range capability.Expand(repo, agent) {
@@ -680,7 +706,9 @@ func (c *Config) capabilityRequestableForTarget(capability Capability, client, a
 		case PairPolicyStanding, PairPolicyAutoApproved:
 			continue
 		case PairPolicyManual:
-			manual = append(manual, terms)
+			if !isHeld(pair) {
+				manual = append(manual, terms)
+			}
 		default:
 			return false
 		}
@@ -791,7 +819,7 @@ func (c *Config) matchingRepoPatternsForMember(capability Capability, cp Capabil
 // automata. It returns CapabilityUnavailable only when no valid target can
 // exist; hitting any search limit returns CapabilityUnverified so discovery
 // never hides a requestable capability.
-func (c *Config) capabilityHasRequestableRepo(capability Capability, client, agent string, signingConfigured bool, paths []accessPath, catalog *grants.Catalog) CapabilityAvailability {
+func (c *Config) capabilityHasRequestableRepo(capability Capability, client, agent string, signingConfigured bool, paths []accessPath, catalog *grants.Catalog, held []grants.Pair) CapabilityAvailability {
 	// First check non-{repo} members: if any is provably unrequestable (e.g.
 	// unconfigured signing or missing dynamic {agent} resource), fail fast.
 	for _, cp := range capability.Pairs {
@@ -805,6 +833,24 @@ func (c *Config) capabilityHasRequestableRepo(capability Capability, client, age
 		}
 		if pair.Permission == sshpolicy.PermSignCommit && !signingConfigured {
 			return CapabilityUnavailable
+		}
+	}
+
+	// Check concrete repositories already held by the current session first:
+	// held coverage can satisfy part of the set so only the remaining manual
+	// members need a common approver.
+	var heldRepos []string
+	for _, hp := range held {
+		if hp.Target.Owner == "" || hp.Target.Repo == "" {
+			continue
+		}
+		repo := strings.ToLower(hp.Target.Owner + "/" + hp.Target.Repo)
+		if slices.Contains(heldRepos, repo) {
+			continue
+		}
+		heldRepos = append(heldRepos, repo)
+		if c.capabilityRequestableForTargetWithHeld(capability, client, agent, repo, signingConfigured, catalog, held) {
+			return CapabilityAvailable
 		}
 	}
 
@@ -836,7 +882,7 @@ func (c *Config) capabilityHasRequestableRepo(capability Capability, client, age
 			if stR != globMatched {
 				continue
 			}
-			if c.capabilityRequestableForTarget(capability, client, agent, o+"/"+rn, signingConfigured, catalog) {
+			if c.capabilityRequestableForTargetWithHeld(capability, client, agent, o+"/"+rn, signingConfigured, catalog, held) {
 				return CapabilityAvailable
 			}
 		}
@@ -862,7 +908,7 @@ func (c *Config) capabilityHasRequestableRepo(capability Capability, client, age
 		if sawLimit {
 			return CapabilityUnverified
 		}
-		if c.capabilityRequestableForTarget(capability, client, agent, "", signingConfigured, catalog) {
+		if c.capabilityRequestableForTargetWithHeld(capability, client, agent, "", signingConfigured, catalog, held) {
 			return CapabilityAvailable
 		}
 		return CapabilityUnavailable
@@ -899,7 +945,7 @@ func (c *Config) capabilityHasRequestableRepo(capability Capability, client, age
 			if stR != globMatched {
 				return false
 			}
-			return c.capabilityRequestableForTarget(capability, client, agent, o+"/"+r, signingConfigured, catalog)
+			return c.capabilityRequestableForTargetWithHeld(capability, client, agent, o+"/"+r, signingConfigured, catalog, held)
 		}
 		for _, rp := range repoMemberPats[idx] {
 			if leaves >= maxLeafChecks {

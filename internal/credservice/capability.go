@@ -70,7 +70,7 @@ type CapabilityDescription struct {
 	Description            string   `json:"description"`
 	TargetFormat           string   `json:"target_format,omitempty"`
 	Pairs                  []string `json:"pairs"`
-	AvailabilityUnverified bool     `json:"availability_unverified,omitempty"`
+	AvailabilityUnverified bool     `json:"availability_unverified,omitzero"`
 }
 
 // CapabilityAccess is an agent's access from one capability on one target:
@@ -104,10 +104,11 @@ type CapabilityAccessPair struct {
 }
 
 // describeCapabilities lists the capabilities an agent of client with
-// agentName sees, respecting provider availability such as signing.
-func describeCapabilities(cfg *config.Config, client, agentName string, signingConfigured bool) []CapabilityDescription {
+// agentName sees, respecting provider availability such as signing and any
+// live grant pairs already held by the session.
+func describeCapabilities(cfg *config.Config, client, agentName string, signingConfigured bool, held []grants.Pair) []CapabilityDescription {
 	out := []CapabilityDescription{}
-	for _, vc := range cfg.VisibleCapabilitiesDetailedFor(client, agentName, signingConfigured) {
+	for _, vc := range cfg.VisibleCapabilitiesForSession(client, agentName, signingConfigured, held) {
 		desc := CapabilityDescription{
 			Name:                   vc.Name,
 			Description:            vc.Description,
