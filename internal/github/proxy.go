@@ -86,16 +86,19 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity cr
 	requestID := rand.Text()
 	w.Header().Set("X-Request-Id", requestID)
 	defer func() {
+		var scopeFields []any
 		if scoped != nil {
 			sessionID, grantID, path, outcome = scoped.session, scoped.grant, scoped.path, scoped.result
 			if status == 0 {
 				status = scoped.status
 			}
+			scopeFields = []any{"operation", scoped.operation, "repo_id", scoped.repoID, "related_grants", scoped.relatedGrants}
 		}
-		s.logInfo(identity.Client(), "github_proxy_request", "request", requestID,
+		fields := []any{"request", requestID,
 			"principal_id", identity.ID(), "session", sessionID, "grant", grantID,
 			"method", auditlog.HTTPMethod(method), "host", host, "path", path,
-			"status", status, "result", outcome)
+			"status", status, "result", outcome}
+		s.logInfo(identity.Client(), "github_proxy_request", append(fields, scopeFields...)...)
 	}()
 
 	for _, key := range []string{wire.HostHeader, wire.MethodHeader, wire.TargetHeader} {

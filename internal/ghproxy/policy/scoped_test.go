@@ -110,6 +110,31 @@ func TestScopedGraphQLBoundsExpandedSelectionDepth(t *testing.T) {
 	}
 }
 
+func TestScopedGraphQLBindsOnlyGatewayRepositoryNode(t *testing.T) {
+	const query = `query Read($owner: String!, $name: String!, $issue: Int!) {repository(owner:$owner,name:$name){issue(number:$issue){title}}}`
+	graph, err := PlanGraphQL(Request{Query: query, Variables: map[string]any{"owner": "acme", "name": "widgets", "issue": 7, rootNodeVar: "client-node"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scoped, err := graph.Scoped()
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := scoped.ForRepository("R_gateway")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(request.Query, "repository: node(id: $"+rootNodeVar+")") || !strings.Contains(request.Query, "... on Repository") || strings.Contains(request.Query, "$owner") || strings.Contains(request.Query, "$name") {
+		t.Fatalf("provider query is not pinned: %s", request.Query)
+	}
+	if len(request.Variables) != 2 || request.Variables[rootNodeVar] != "R_gateway" || request.Variables["issue"] != 7 {
+		t.Fatalf("wrong provider variables: %+v", request.Variables)
+	}
+	if _, err := scoped.ForRepository(" "); !errors.Is(err, ErrUpstreamResponse) {
+		t.Fatalf("invalid provider ID accepted: %v", err)
+	}
+}
+
 func scopedQuery(t *testing.T, query string) *ScopedRead {
 	t.Helper()
 	plan, err := PlanGraphQL(Request{Query: query, Variables: map[string]any{"unused": json.Number("1")}})

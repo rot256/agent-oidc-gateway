@@ -3,6 +3,10 @@ package policy
 import (
 	"bytes"
 	"errors"
+	"maps"
+	"slices"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/vektah/gqlparser/v2/ast"
 	"github.com/vektah/gqlparser/v2/formatter"
@@ -16,6 +20,7 @@ const (
 	repoNameField  = reservedPrefix + "RepositoryName"
 	headRepoField  = reservedPrefix + "HeadRepository"
 	issueRepoField = reservedPrefix + "IssueRepository"
+	rootNodeVar    = reservedPrefix + "RepositoryNode"
 )
 
 var (
@@ -55,13 +60,31 @@ func (p *GraphQL) Scoped() (*ScopedRead, error) {
 	if errs := validator.Validate(schema, doc); len(errs) != 0 {
 		return nil, ErrInvalid
 	}
-	root := doc.Operations[0].SelectionSet[0].(*ast.Field)
+	op := doc.Operations[0]
+	root, ok := op.SelectionSet[0].(*ast.Field)
+	if !ok || root.Name != "repository" {
+		return nil, ErrInvalid
+	}
 	projection := responseObject{}
 	planner := scopedPlanner{fragments: map[string]bool{}}
 	if err := planner.annotate(root.SelectionSet, projection); err != nil {
 		return nil, err
 	}
-	root.SelectionSet = append(root.SelectionSet, repositoryEvidence()...)
+	root.Name = "node"
+	root.Arguments = ast.ArgumentList{&ast.Argument{Name: "id", Value: &ast.Value{Kind: ast.Variable, Raw: rootNodeVar}}}
+	root.SelectionSet = ast.SelectionSet{&ast.InlineFragment{
+		TypeCondition: "Repository",
+		SelectionSet:  append(root.SelectionSet, repositoryEvidence()...),
+	}}
+	used := make(map[string]bool)
+	collectSelectionVariables(op.SelectionSet, used)
+	for _, fragment := range doc.Fragments {
+		collectSelectionVariables(fragment.SelectionSet, used)
+	}
+	op.VariableDefinitions = slices.DeleteFunc(op.VariableDefinitions, func(def *ast.VariableDefinition) bool {
+		return !used[def.Variable]
+	})
+	op.VariableDefinitions = append(op.VariableDefinitions, &ast.VariableDefinition{Variable: rootNodeVar, Type: ast.NonNullNamedType("ID", nil)})
 	if errs := validator.Validate(schema, doc); len(errs) != 0 {
 		return nil, ErrUnmapped
 	}
@@ -69,7 +92,50 @@ func (p *GraphQL) Scoped() (*ScopedRead, error) {
 	formatter.NewFormatter(&query).FormatQueryDocument(doc)
 	request := p.Request
 	request.Query = query.String()
+	request.Variables = make(map[string]any)
+	for name, value := range p.Request.Variables {
+		if used[name] {
+			request.Variables[name] = value
+		}
+	}
 	return &ScopedRead{Request: request, plan: p, root: projection}, nil
+}
+
+// ForRepository binds the node selector to evidence obtained by the gateway
+// from the authorized numeric repository route. The client cannot supply it.
+func (s *ScopedRead) ForRepository(nodeID string) (Request, error) {
+	if nodeID == "" || len(nodeID) > 256 || !utf8.ValidString(nodeID) || slices.ContainsFunc([]rune(nodeID), func(r rune) bool {
+		return unicode.IsControl(r) || unicode.IsSpace(r)
+	}) {
+		return Request{}, ErrUpstreamResponse
+	}
+	request := s.Request
+	request.Variables = maps.Clone(s.Request.Variables)
+	request.Variables[rootNodeVar] = nodeID
+	return request, nil
+}
+
+func collectSelectionVariables(set ast.SelectionSet, used map[string]bool) {
+	for _, selection := range set {
+		switch s := selection.(type) {
+		case *ast.Field:
+			for _, arg := range s.Arguments {
+				collectValueVariables(arg.Value, used)
+			}
+			collectSelectionVariables(s.SelectionSet, used)
+		case *ast.InlineFragment:
+			collectSelectionVariables(s.SelectionSet, used)
+		}
+	}
+}
+
+func collectValueVariables(value *ast.Value, used map[string]bool) {
+	if value.Kind == ast.Variable {
+		used[value.Raw] = true
+	}
+	for _, child := range value.Children {
+		collectValueVariables(child.Value, used)
+	}
 }
 
 type scopedPlanner struct{ fragments map[string]bool }

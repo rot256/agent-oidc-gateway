@@ -44,9 +44,11 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	const slug, parent = "Acme/widgets", "Other/upstream"
+	const repositoryNode = "R_widgets_fixture"
 	id, relatedID := githubrepo.ID(slug), githubrepo.ID(parent)
 	var calls atomic.Int32
-	var wrongRoot, wrongFork, pauseRead atomic.Bool
+	var wrongMetadata, wrongRoot, wrongFork, pauseRead atomic.Bool
+	var graphCalls atomic.Int32
 	readStarted, readStopped := make(chan struct{}), make(chan struct{})
 	fake := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -59,7 +61,11 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 		if r.Method == http.MethodGet {
 			switch r.URL.Path {
 			case fmt.Sprintf("/repositories/%d", id):
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "full_name": slug, "default_branch": "main", "parent": map[string]any{"full_name": parent}})
+				metadataID := id
+				if wrongMetadata.Load() {
+					metadataID++
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": metadataID, "node_id": repositoryNode, "full_name": slug, "default_branch": "main", "parent": map[string]any{"full_name": parent}})
 			case fmt.Sprintf("/repositories/%d/readme", id):
 				_ = json.NewEncoder(w).Encode(map[string]string{
 					"name": "README.txt", "encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte("Fixture readme\n" + proxyFixtureToken)),
@@ -80,8 +86,9 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if !strings.Contains(request.Query, "followRenames: false") || !strings.Contains(request.Query, "gwProxyRepositoryID: fullDatabaseId") {
-			t.Error("scoped query arrived without repository identity evidence")
+		graphCalls.Add(1)
+		if !strings.Contains(request.Query, "repository: node(id: $gwProxyRepositoryNode)") || !strings.Contains(request.Query, "gwProxyRepositoryID: fullDatabaseId") || request.Variables["gwProxyRepositoryNode"] != repositoryNode {
+			t.Error("scoped query arrived without the pinned repository node and evidence")
 		}
 		if pauseRead.Load() {
 			close(readStarted)
@@ -97,6 +104,7 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 		}
 		data := readPolicyFixture(request.Variables["endCursor"] == "page2")
 		repo := data["repository"].(map[string]any)
+		data["node"] = repo
 		repo["fullDatabaseId"] = id
 		if wrongRoot.Load() {
 			repo["fullDatabaseId"] = id + 1
@@ -181,6 +189,12 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 	if got := fork(); got.code != 0 || !strings.Contains(got.out, `"parent":null`) {
 		t.Fatalf("revoked fork parent: %+v", got)
 	}
+	wrongMetadata.Store(true)
+	beforeGraphs := graphCalls.Load()
+	if got := run("issue", "view", "7", "-R", slug, "--json", "title"); got.code == 0 || !strings.Contains(got.err, "authorized repository") || graphCalls.Load() != beforeGraphs {
+		t.Fatalf("wrong numeric metadata dispatched a GraphQL query: %+v", got)
+	}
+	wrongMetadata.Store(false)
 	wrongRoot.Store(true)
 	if got := run("issue", "view", "7", "-R", slug, "--json", "title"); got.code == 0 || !strings.Contains(got.err, "authorized repository") || strings.Contains(got.out, "Fixture issue") {
 		t.Fatalf("root ID mismatch disclosed a response: %+v", got)

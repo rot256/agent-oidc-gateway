@@ -107,6 +107,11 @@ func PlanGraphQL(request Request) (*GraphQL, error) {
 		return nil, ErrInvalid
 	}
 	op := doc.Operations[0]
+	for _, variable := range op.VariableDefinitions {
+		if strings.HasPrefix(variable.Variable, reservedPrefix) {
+			return nil, ErrUnmapped
+		}
+	}
 	if request.OperationName != "" && request.OperationName != op.Name {
 		return nil, ErrInvalid
 	}

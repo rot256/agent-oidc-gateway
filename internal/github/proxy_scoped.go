@@ -30,8 +30,10 @@ const (
 )
 
 type scopedAudit struct {
-	status                       int
-	session, grant, path, result string
+	status                                  int
+	repoID                                  int64
+	relatedGrants                           []string
+	session, grant, path, result, operation string
 }
 
 func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, identity credservice.Identity, host, method string, target *url.URL, audit *scopedAudit) int {
@@ -87,6 +89,7 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 			return scopedPlanRefusal(w, err)
 		}
 	}
+	audit.operation = string(read.Operation)
 
 	root, err := s.auth.Authorize(ctx, identity, read.Grant)
 	if err != nil {
@@ -96,6 +99,7 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 		return proxyRefusal(w, http.StatusBadGateway, errcode.RepositoryIdentityChanged, "GitHub did not resolve the authorized repository.")
 	}
 	audit.session, audit.grant = root.SessionID, root.GrantID
+	audit.repoID = root.RepoID
 	ctx, unbindRoot := root.BindContext(ctx)
 	defer unbindRoot()
 	ctx, cancelDelivery := context.WithCancel(ctx)
@@ -143,6 +147,7 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 		}
 		companionUnbinds = append(companionUnbinds, unbind)
 		companionGrants = append(companionGrants, companion)
+		audit.relatedGrants = append(audit.relatedGrants, companion.GrantID)
 		checked[key] = true
 		return true, nil
 	}
@@ -152,11 +157,7 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 	}
 	var data []byte
 	if graph != nil {
-		var payload []byte
-		payload, err = strictjson.Marshal(graph.Request)
-		if err == nil {
-			data, err = s.scopedUpstream(ctx, apiBase, token, http.MethodPost, []string{"graphql"}, payload)
-		}
+		data, err = s.scopedGraph(ctx, apiBase, token, root.RepoID, read.Grant.Target.String(), graph)
 		if err == nil {
 			data, err = graph.Project(data, root.RepoID, authorizeRelated)
 		}
@@ -213,6 +214,33 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 	}
 	audit.result = "complete"
 	return audit.status
+}
+
+func (s *Service) scopedGraph(ctx context.Context, base, token string, id int64, name string, graph *policy.ScopedRead) ([]byte, error) {
+	metadata, err := s.scopedUpstream(ctx, base, token, http.MethodGet, repositoryPath(id), nil)
+	if err != nil {
+		return nil, err
+	}
+	var repository struct {
+		ID       int64  `json:"id"`
+		FullName string `json:"full_name"`
+		NodeID   string `json:"node_id"`
+	}
+	if strictjson.Unmarshal(metadata, &repository) != nil {
+		return nil, policy.ErrUpstreamResponse
+	}
+	if repository.ID != id || !strings.EqualFold(repository.FullName, name) {
+		return nil, policy.ErrRepositoryChanged
+	}
+	query, err := graph.ForRepository(repository.NodeID)
+	if err != nil {
+		return nil, err
+	}
+	payload, err := strictjson.Marshal(query)
+	if err != nil {
+		return nil, err
+	}
+	return s.scopedUpstream(ctx, base, token, http.MethodPost, []string{"graphql"}, payload)
 }
 
 func scopedPlanRefusal(w http.ResponseWriter, err error) int {

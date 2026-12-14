@@ -25,6 +25,9 @@ func TestScopedProxyRelatedGrantRevokesWhileWriting(t *testing.T) {
 	companion := grantLive(t, mgr, root.identity, [2]string{githubpolicy.PermContentsRead, parent})
 	logger := auditlog.New(io.Discard, 10)
 	svc := NewService(mgr, logger, WithBaseURL(liveAPIBase), WithHTTPClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet && r.URL.Path == fmt.Sprintf("/repositories/%d", githubrepo.ID(slug)) {
+			return jsonResponse(r, http.StatusOK, map[string]any{"id": githubrepo.ID(slug), "full_name": slug, "node_id": "R_widgets"}), nil
+		}
 		return jsonResponse(r, http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{
 			"gwProxyRepositoryID": githubrepo.ID(slug), "gwProxyRepositoryName": slug,
 			"parent": map[string]any{"gwProxyRepositoryID": githubrepo.ID(parent), "gwProxyRepositoryName": parent, "name": "upstream"},
@@ -76,17 +79,21 @@ func TestScopedProxyRelatedGrantRevokesWhileWriting(t *testing.T) {
 	for _, entry := range logger.Tail() {
 		if entry.Message == "github_proxy_request" {
 			events++
-			var status, result any
+			var status, result, operation, repoID any
 			for _, attr := range entry.Attrs {
 				switch attr.Key {
 				case "status":
 					status = attr.Value
 				case "result":
 					result = attr.Value
+				case "operation":
+					operation = attr.Value
+				case "repo_id":
+					repoID = attr.Value
 				}
 			}
-			if fmt.Sprint(status) != "200" || fmt.Sprint(result) != "revoked" {
-				t.Fatalf("unexpected audit outcome: status=%v result=%v", status, result)
+			if fmt.Sprint(status) != "200" || fmt.Sprint(result) != "revoked" || fmt.Sprint(operation) != "repo.view" || fmt.Sprint(repoID) != fmt.Sprint(githubrepo.ID(slug)) {
+				t.Fatalf("unexpected audit outcome: status=%v result=%v operation=%v repository=%v", status, result, operation, repoID)
 			}
 		}
 	}
