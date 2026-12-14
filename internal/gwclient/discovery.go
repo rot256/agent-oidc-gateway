@@ -261,15 +261,23 @@ func openValidatedExistingWorkspace(stateDir string) (*Workspace, error) {
 func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, error) {
 	dirFD, _, err := openDirNoFollow(stateDir, true)
 	if err == nil {
-		return finishExistingOrPartialWorkspace(ctx, stateDir, dirFD)
-	}
-	if !errors.Is(err, os.ErrNotExist) {
+		ws := &Workspace{Path: stateDir, dirFD: dirFD}
+		if ws.verifyFormatMarker() == nil {
+			if hasLock, lockErr := ws.hasValidLockFile(); lockErr == nil && hasLock {
+				if gensFD, gensErr := openPrivateSubdir(ws.dirFD, gensDirName); gensErr == nil {
+					_ = syscall.Close(gensFD)
+					return ws, nil
+				}
+			}
+		}
+		_ = ws.Close()
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 
-	// State directory does not exist yet: validate ancestors and parent, stage
-	// the full initial layout in a private sibling temp dir, and atomically
-	// publish it with RENAME_NOREPLACE.
+	// State directory does not exist yet or has an incomplete layout: serialize
+	// on the parent directory lock so ResolveForInit never races with an
+	// in-flight in-memory enrollment on a missing or pre-created directory.
 	parentDir := filepath.Dir(stateDir)
 	baseName := filepath.Base(stateDir)
 	if err := validateSingleName(baseName); err != nil {
@@ -305,7 +313,6 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 	// concurrent Init / ResolveForInit calls serialize cleanly.
 	existingFD, _, openErr := openDirNoFollow(stateDir, true)
 	if openErr == nil {
-		unlockParent()
 		return finishExistingOrPartialWorkspace(ctx, stateDir, existingFD)
 	}
 	if !errors.Is(openErr, os.ErrNotExist) {
@@ -323,7 +330,7 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 		staged.Close()
 	}
 
-	if err := initStageLayoutTracked(staged); err != nil {
+	if err := initStageLayoutTracked(staged, filepath.Join(parentDir, stageName)); err != nil {
 		cleanupStage()
 		return nil, err
 	}
@@ -336,7 +343,6 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 		}
 		cleanupStage()
 		if errors.Is(pubErr, syscall.EEXIST) || errors.Is(pubErr, syscall.ENOTEMPTY) {
-			unlockParent()
 			existingFD, _, openErr := openDirNoFollow(stateDir, true)
 			if openErr != nil {
 				return nil, openErr
@@ -346,7 +352,7 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 		return nil, fmt.Errorf("publish workspace directory %s: %w", stateDir, pubErr)
 	}
 	staged.Close()
-	if err := syscall.Fsync(parentFD); err != nil {
+	if err := fsyncParentDirFunc(parentFD); err != nil {
 		return nil, fmt.Errorf("fsync parent directory %s: %w", parentDir, err)
 	}
 	unlockParent()
@@ -361,30 +367,34 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 	}, nil
 }
 
-func initStageLayoutTracked(st *stagedTree) error {
-	lockSt, err := writeFileExclusiveStatAt(st.stageFD, lockFilename, nil)
+func initStageLayoutTracked(st *stagedTree, stageDir string) error {
+	lockSt, lockCreated, err := writeFileExclusiveStatAt(st.stageFD, lockFilename, nil)
+	if lockCreated {
+		st.rootFiles = append(st.rootFiles, newTrackedEntry(lockFilename, lockSt))
+	}
 	if err != nil {
 		return fmt.Errorf("create workspace lock: %w", err)
 	}
-	st.rootFiles = append(st.rootFiles, newTrackedEntry(lockFilename, lockSt))
 
-	gensFD, gensSt, err := createPrivateSubdirExclusive(st.stageFD, "", gensDirName)
+	gensFD, gensSt, err := createPrivateSubdirExclusive(st.stageFD, stageDir, gensDirName)
 	if err != nil {
 		return fmt.Errorf("create gens directory: %w", err)
 	}
 	st.gensFD = gensFD
 	st.gensSt = gensSt
 	st.hasGens = true
-	if err := syscall.Fsync(gensFD); err != nil {
+	if err := fsyncDirFunc(gensFD); err != nil {
 		return err
 	}
 
-	formatSt, err := writeFileExclusiveStatAt(st.stageFD, formatFilename, []byte(formatMarker))
+	formatSt, formatCreated, err := writeFileExclusiveStatAt(st.stageFD, formatFilename, []byte(formatMarker))
+	if formatCreated {
+		st.rootFiles = append(st.rootFiles, newTrackedEntry(formatFilename, formatSt))
+	}
 	if err != nil {
 		return fmt.Errorf("create workspace format marker: %w", err)
 	}
-	st.rootFiles = append(st.rootFiles, newTrackedEntry(formatFilename, formatSt))
-	return syscall.Fsync(st.stageFD)
+	return fsyncDirFunc(st.stageFD)
 }
 
 // finishExistingOrPartialWorkspace handles an existing 0700 uid-owned directory:

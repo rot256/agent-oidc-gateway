@@ -431,98 +431,181 @@ func readPrivateFileAtMode(dirFD int, name string, maxBytes int64, mode uint32) 
 	return data, nil
 }
 
+// Test hooks for deterministic local I/O fault injection and reader-concurrency tests.
+var (
+	fsyncDirFunc                 = syscall.Fsync
+	writeFileDataFunc            = writeFullAndSync
+	afterCreateExclusiveTempHook func(dirFD int, tmpName string)
+)
+
+// normalizeAndValidateNewFileFD ensures an exclusively created file descriptor
+// has the exact requested permission bits (independent of process umask) and
+// satisfies private regular-file invariants before any data is published.
+func normalizeAndValidateNewFileFD(fd int, name string, mode uint32) (syscall.Stat_t, error) {
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return syscall.Stat_t{}, fmt.Errorf("stat %s: %w", name, err)
+	}
+	if uint32(st.Mode)&modePermMask != mode {
+		if err := unix.Fchmod(fd, mode); err != nil {
+			return syscall.Stat_t{}, fmt.Errorf("chmod %s: %w", name, err)
+		}
+		if err := syscall.Fstat(fd, &st); err != nil {
+			return syscall.Stat_t{}, fmt.Errorf("restat %s: %w", name, err)
+		}
+	}
+	if err := validatePrivateFileMode(name, st, uint32(os.Geteuid()), mode); err != nil {
+		return syscall.Stat_t{}, err
+	}
+	return st, nil
+}
+
 // writeFileAtomicAt writes data to name inside dirFD using exclusive temp
-// creation (O_CREAT|O_EXCL|O_NOFOLLOW, 0600), fsync, atomic Renameat, and
-// dirFD fsync.
+// creation (O_CREAT|O_EXCL|O_NOFOLLOW, 0600), mode normalization, fsync,
+// atomic Renameat, and dirFD fsync.
 func writeFileAtomicAt(dirFD int, name string, data []byte) error {
 	return writeFileAtomicAtMode(dirFD, name, data, fileModePrivate)
 }
 
 func writeFileAtomicAtMode(dirFD int, name string, data []byte, mode uint32) error {
+	_, _, err := writeFileAtomicSplitSyncAtMode(dirFD, name, data, mode)
+	return err
+}
+
+// writeFileAtomicSplitSyncAtMode atomically replaces name in dirFD from a
+// mode-normalized, fsynced private temp file. It reports published=true once
+// Renameat has succeeded, even if the trailing directory fsync fails, so callers
+// never roll back or delete targets of an already-visible pointer.
+func writeFileAtomicSplitSyncAtMode(dirFD int, name string, data []byte, mode uint32) (syscall.Stat_t, bool, error) {
 	if err := validateSingleName(name); err != nil {
-		return err
+		return syscall.Stat_t{}, false, err
 	}
-	tmpName, err := writeExclusiveTempAtMode(dirFD, atomicTempPrefix+name+".", data, mode)
+	tmpName, st, err := writeExclusiveTempAtModeStat(dirFD, atomicTempPrefix+name+".", data, mode)
 	if err != nil {
-		return err
+		return syscall.Stat_t{}, false, err
 	}
 	if err := unix.Renameat(dirFD, tmpName, dirFD, name); err != nil {
 		_ = unix.Unlinkat(dirFD, tmpName, 0)
-		return fmt.Errorf("rename %s: %w", name, err)
+		return syscall.Stat_t{}, false, fmt.Errorf("rename %s: %w", name, err)
 	}
-	if err := syscall.Fsync(dirFD); err != nil {
-		return fmt.Errorf("fsync dir after writing %s: %w", name, err)
+	if err := fsyncDirFunc(dirFD); err != nil {
+		return st, true, fmt.Errorf("fsync dir after writing %s: %w", name, err)
 	}
-	return nil
+	return st, true, nil
+}
+
+// writeFileNoReplaceAtomicSplitSyncAt publishes a brand-new private 0600 file
+// at name in dirFD by writing, mode-normalizing, and fsyncing a private temp
+// file and then publishing it with renameNoReplaceAt (RENAME_NOREPLACE /
+// RENAME_EXCL). Concurrent readers never observe an empty or partial file.
+// It returns published=true as soon as renameNoReplaceAt succeeds, even if the
+// trailing directory fsync fails.
+func writeFileNoReplaceAtomicSplitSyncAt(dirFD int, name string, data []byte) (syscall.Stat_t, bool, error) {
+	if err := validateSingleName(name); err != nil {
+		return syscall.Stat_t{}, false, err
+	}
+	tmpName, st, err := writeExclusiveTempAtModeStat(dirFD, atomicTempPrefix+name+".", data, fileModePrivate)
+	if err != nil {
+		return syscall.Stat_t{}, false, err
+	}
+	if err := renameNoReplaceAt(dirFD, tmpName, dirFD, name); err != nil {
+		_ = unix.Unlinkat(dirFD, tmpName, 0)
+		return syscall.Stat_t{}, false, fmt.Errorf("publish %s: %w", name, err)
+	}
+	if err := fsyncDirFunc(dirFD); err != nil {
+		return st, true, fmt.Errorf("fsync dir after publishing %s: %w", name, err)
+	}
+	return st, true, nil
 }
 
 // writeFileExclusiveAt creates a new 0600 regular file inside dirFD without
-// overwriting an existing file, fsyncing both file and dirFD.
+// overwriting an existing file, normalizing its mode via fchmod and fsyncing
+// both file and dirFD.
 func writeFileExclusiveAt(dirFD int, name string, data []byte) error {
-	_, err := writeFileExclusiveStatAt(dirFD, name, data)
+	_, _, err := writeFileExclusiveStatAt(dirFD, name, data)
 	return err
 }
 
 // writeFileExclusiveStatAt creates a new 0600 regular file inside dirFD without
-// overwriting an existing file, records its (dev, ino) via fstat before
-// closing, and fsyncs both file and dirFD.
-func writeFileExclusiveStatAt(dirFD int, name string, data []byte) (syscall.Stat_t, error) {
+// overwriting an existing file, normalizes its mode via fchmod, records its
+// (dev, ino) via fstat before closing, and fsyncs both file and dirFD.
+//
+// It returns created=true together with st whenever the file was left on disk
+// (including when the trailing dirFD fsync fails), so callers can track and
+// safely remove unpublished files they created.
+func writeFileExclusiveStatAt(dirFD int, name string, data []byte) (syscall.Stat_t, bool, error) {
 	if err := validateSingleName(name); err != nil {
-		return syscall.Stat_t{}, err
+		return syscall.Stat_t{}, false, err
 	}
 	fd, err := unix.Openat(dirFD, name, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, fileModePrivate)
 	if err != nil {
-		return syscall.Stat_t{}, fmt.Errorf("create %s: %w", name, err)
+		return syscall.Stat_t{}, false, fmt.Errorf("create %s: %w", name, err)
 	}
-	var st syscall.Stat_t
-	if err := syscall.Fstat(fd, &st); err != nil {
+	st, err := normalizeAndValidateNewFileFD(fd, name, fileModePrivate)
+	if err != nil {
 		_ = syscall.Close(fd)
 		_ = unix.Unlinkat(dirFD, name, 0)
-		return syscall.Stat_t{}, fmt.Errorf("stat %s: %w", name, err)
+		return syscall.Stat_t{}, false, err
 	}
 	f := os.NewFile(uintptr(fd), name)
-	if err := writeFullAndSync(f, data); err != nil {
+	if err := writeFileDataFunc(f, data); err != nil {
 		_ = f.Close()
 		_ = unix.Unlinkat(dirFD, name, 0)
-		return syscall.Stat_t{}, fmt.Errorf("write %s: %w", name, err)
+		return syscall.Stat_t{}, false, fmt.Errorf("write %s: %w", name, err)
 	}
 	if err := f.Close(); err != nil {
 		_ = unix.Unlinkat(dirFD, name, 0)
-		return syscall.Stat_t{}, fmt.Errorf("close %s: %w", name, err)
+		return syscall.Stat_t{}, false, fmt.Errorf("close %s: %w", name, err)
 	}
-	if err := syscall.Fsync(dirFD); err != nil {
-		return syscall.Stat_t{}, fmt.Errorf("fsync dir after creating %s: %w", name, err)
+	if err := fsyncDirFunc(dirFD); err != nil {
+		return st, true, fmt.Errorf("fsync dir after creating %s: %w", name, err)
 	}
-	return st, nil
+	return st, true, nil
 }
 
 // writeExclusiveTempAt creates a randomized exclusive 0600 file in dirFD,
-// writes all data, fsyncs, and closes it. Returns the temp filename.
+// normalizes its mode via fchmod, writes all data, fsyncs, and closes it.
+// Returns the temp filename.
 func writeExclusiveTempAt(dirFD int, prefix string, data []byte) (string, error) {
-	return writeExclusiveTempAtMode(dirFD, prefix, data, fileModePrivate)
+	tmpName, _, err := writeExclusiveTempAtModeStat(dirFD, prefix, data, fileModePrivate)
+	return tmpName, err
 }
 
 func writeExclusiveTempAtMode(dirFD int, prefix string, data []byte, mode uint32) (string, error) {
+	tmpName, _, err := writeExclusiveTempAtModeStat(dirFD, prefix, data, mode)
+	return tmpName, err
+}
+
+func writeExclusiveTempAtModeStat(dirFD int, prefix string, data []byte, mode uint32) (string, syscall.Stat_t, error) {
 	var rnd [tempSuffixBytes]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
-		return "", fmt.Errorf("random temp suffix: %w", err)
+		return "", syscall.Stat_t{}, fmt.Errorf("random temp suffix: %w", err)
 	}
 	tmpName := prefix + hex.EncodeToString(rnd[:])
 	fd, err := unix.Openat(dirFD, tmpName, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, mode)
 	if err != nil {
-		return "", fmt.Errorf("create temp %s: %w", tmpName, err)
+		return "", syscall.Stat_t{}, fmt.Errorf("create temp %s: %w", tmpName, err)
+	}
+	st, err := normalizeAndValidateNewFileFD(fd, tmpName, mode)
+	if err != nil {
+		_ = syscall.Close(fd)
+		_ = unix.Unlinkat(dirFD, tmpName, 0)
+		return "", syscall.Stat_t{}, err
+	}
+	if afterCreateExclusiveTempHook != nil {
+		afterCreateExclusiveTempHook(dirFD, tmpName)
 	}
 	f := os.NewFile(uintptr(fd), tmpName)
-	if err := writeFullAndSync(f, data); err != nil {
+	if err := writeFileDataFunc(f, data); err != nil {
 		_ = f.Close()
 		_ = unix.Unlinkat(dirFD, tmpName, 0)
-		return "", fmt.Errorf("write temp %s: %w", tmpName, err)
+		return "", syscall.Stat_t{}, fmt.Errorf("write temp %s: %w", tmpName, err)
 	}
 	if err := f.Close(); err != nil {
 		_ = unix.Unlinkat(dirFD, tmpName, 0)
-		return "", fmt.Errorf("close temp %s: %w", tmpName, err)
+		return "", syscall.Stat_t{}, fmt.Errorf("close temp %s: %w", tmpName, err)
 	}
-	return tmpName, nil
+	return tmpName, st, nil
 }
 
 func writeFullAndSync(f *os.File, data []byte) error {
@@ -562,6 +645,44 @@ func listDirNamesAt(dirFD int) ([]string, error) {
 		return nil, err
 	}
 	return entries, nil
+}
+
+// checkGenerationEntryPrunableAt performs a read-only check mirroring
+// removeGenerationEntryAt's safety invariants (same device, private 0700 owner
+// on generation root, readable subdirs) without unlinking or modifying anything.
+func checkGenerationEntryPrunableAt(parentFD int, name string, gensDevice uint64, generationRoot bool) error {
+	fd, err := openPruneDirAt(parentFD, name)
+	if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(fd)
+
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return err
+	}
+	if uint64(st.Dev) != gensDevice {
+		return syscall.EXDEV
+	}
+	if generationRoot {
+		if err := validatePrivateDirStat(name, st, uint32(os.Geteuid())); err != nil {
+			return err
+		}
+	}
+	names, err := listDirNamesAt(fd)
+	if err != nil {
+		return err
+	}
+	var checkErr error
+	for _, child := range names {
+		if err := checkGenerationEntryPrunableAt(fd, child, gensDevice, false); err != nil && !errors.Is(err, os.ErrNotExist) {
+			checkErr = errors.Join(checkErr, fmt.Errorf("%s: %w", child, err))
+		}
+	}
+	return checkErr
 }
 
 // removeGenerationEntryAt removes a single entry relative to an open directory.

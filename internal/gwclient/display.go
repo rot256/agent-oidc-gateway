@@ -156,6 +156,10 @@ func FormatClientError(err error) string {
 	if errors.As(err, &authClosedErr) {
 		return SanitizeDisplayText(authClosedErr.Error())
 	}
+	var commitErr *LocalCommitError
+	if errors.As(err, &commitErr) {
+		return SanitizeDisplayText(commitErr.Error())
+	}
 	var safeErr *safeClientError
 	if errors.As(err, &safeErr) {
 		return SanitizeDisplayText(safeErr.msg)
