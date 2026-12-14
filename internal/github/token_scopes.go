@@ -124,86 +124,63 @@ func (s *Service) checkTokenScopes(ctx context.Context, seq uint64) (*TokenScope
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if !s.emitScopeEvents(ctx, seq, baseURL, token, []scopeLogEvent{
-			{warn: true, msg: "github_token_scopes_unchecked", args: []any{"reason", "transport"}},
-		}) {
+		if !s.isScopeCheckActive(ctx, seq, baseURL, token) {
 			return nil, context.Canceled
 		}
+		s.logWarn("", "github_token_scopes_unchecked", "reason", "transport")
 		return nil, errScopeLookup
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	_ = resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		if !s.emitScopeEvents(ctx, seq, baseURL, token, []scopeLogEvent{
-			{warn: true, msg: "github_token_scopes_unchecked", args: []any{"reason", "status", "status", resp.StatusCode}},
-		}) {
+		if !s.isScopeCheckActive(ctx, seq, baseURL, token) {
 			return nil, context.Canceled
 		}
+		s.logWarn("", "github_token_scopes_unchecked", "reason", "status", "status", resp.StatusCode)
 		return nil, errScopeLookup
 	}
 	header, classic := resp.Header[http.CanonicalHeaderKey("X-OAuth-Scopes")]
 	report := &TokenScopeReport{Classic: classic}
-	var events []scopeLogEvent
 	if !classic {
-		events = append(events, scopeLogEvent{
-			msg:  "github_token_scopes",
-			args: []any{"classic", false},
-		})
-	} else {
-		parsed := githubpolicy.ParseClassicScopesHeader(header)
-		report.Scopes = githubpolicy.RecognizedClassicScopes(parsed)
-		for _, ts := range tokenScopes {
-			if ts.covered(parsed) {
-				continue
-			}
-			if ts.recommended {
-				report.MissingRecommended = append(report.MissingRecommended, ts.scope)
-				events = append(events, scopeLogEvent{
-					warn: true,
-					msg:  "github_token_scope_missing",
-					args: []any{"scope", ts.scope, "effect", ts.effect},
-				})
-			} else {
-				report.MissingOptional = append(report.MissingOptional, ts.scope)
-				events = append(events, scopeLogEvent{
-					msg:  "github_token_scope_missing",
-					args: []any{"scope", ts.scope, "optional", true, "effect", ts.effect},
-				})
-			}
+		if !s.isScopeCheckActive(ctx, seq, baseURL, token) {
+			return nil, context.Canceled
 		}
-		events = append(events, scopeLogEvent{
-			msg:  "github_token_scopes",
-			args: []any{"classic", true, "scopes", strings.Join(report.Scopes, ",")},
-		})
+		s.logInfo("", "github_token_scopes", "classic", false)
+		return report, nil
 	}
-	if !s.emitScopeEvents(ctx, seq, baseURL, token, events) {
+	parsed := githubpolicy.ParseClassicScopesHeader(header)
+	report.Scopes = githubpolicy.RecognizedClassicScopes(parsed)
+	var missing []tokenScope
+	for _, ts := range tokenScopes {
+		if ts.covered(parsed) {
+			continue
+		}
+		missing = append(missing, ts)
+		if ts.recommended {
+			report.MissingRecommended = append(report.MissingRecommended, ts.scope)
+		} else {
+			report.MissingOptional = append(report.MissingOptional, ts.scope)
+		}
+	}
+	// Check active status before each log write without holding s.scopeMu
+	// across log sink I/O so reload and shutdown never block on a slow writer
+	// and superseded checks drop remaining events before dispatch.
+	for _, ts := range missing {
+		if !s.isScopeCheckActive(ctx, seq, baseURL, token) {
+			return nil, context.Canceled
+		}
+		if ts.recommended {
+			s.logWarn("", "github_token_scope_missing", "scope", ts.scope, "effect", ts.effect)
+		} else {
+			s.logInfo("", "github_token_scope_missing", "scope", ts.scope, "optional", true, "effect", ts.effect)
+		}
+	}
+	if !s.isScopeCheckActive(ctx, seq, baseURL, token) {
 		return nil, context.Canceled
 	}
+	s.logInfo("", "github_token_scopes", "classic", true, "scopes", strings.Join(report.Scopes, ","))
 	return report, nil
-}
-
-type scopeLogEvent struct {
-	warn bool
-	msg  string
-	args []any
-}
-
-// emitScopeEvents writes each event only while the check is still active,
-// dropping obsolete events before dispatch and never holding s.scopeMu across
-// log sink I/O so reload and shutdown cannot block on a slow writer.
-func (s *Service) emitScopeEvents(ctx context.Context, seq uint64, baseURL, token string, events []scopeLogEvent) bool {
-	for _, ev := range events {
-		if !s.isScopeCheckActive(ctx, seq, baseURL, token) {
-			return false
-		}
-		if ev.warn {
-			s.logWarn("", ev.msg, ev.args...)
-		} else {
-			s.logInfo("", ev.msg, ev.args...)
-		}
-	}
-	return true
 }
 
 // isScopeCheckActive reports whether a check started for (seq, baseURL, token)
