@@ -123,3 +123,28 @@ func TestAdviceStandingReadNotRefused(t *testing.T) {
 		t.Fatalf("advisePair(%s) = %+v, want not refused under standing access", pair, advice)
 	}
 }
+
+func TestPairUsageUsesEqualsSyntax(t *testing.T) {
+	cases := []struct {
+		perm string
+		want string
+	}{
+		{"github:contents:read", "github:contents:read=OWNER/REPO"},
+		{"github:contents:write", "github:contents:write=OWNER/REPO@<branch-pattern>[ delete] or github:contents:write=OWNER/REPO@tag:<tag-pattern>[ delete][ update]"},
+		{"aws:assume", "aws:assume=TEMPLATE[@EXACT-RESOURCE-ARN]"},
+		{"sign:commit", "sign:commit (no target)"},
+		{"gateway:logs", "gateway:logs (no target)"},
+		{"ssh:box1:deploy", "ssh:BOX:ACCOUNT[:exec][=BOX]"},
+		{"token:raw", "token:raw=SECRET"},
+		{"token:use", "token:use=https://HOST[:PORT] or token:use=NAME@https://HOST[:PORT]"},
+		{"cloudflare:dns-edit", "cloudflare:SCOPE=ZONE or cloudflare:SCOPE=account"},
+		{"hcloud:read", "hcloud:read=<project>"},
+		{"hcloud:write", "hcloud:write=<project> or hcloud:write=<project>[<label>=<value>]"},
+		{"hcloud:dns", "hcloud:dns=<project>/<zone> or hcloud:dns=<project>/<zone>/<record-name>"},
+	}
+	for _, tc := range cases {
+		if got := pairUsage(tc.perm); got != tc.want {
+			t.Errorf("pairUsage(%q) = %q, want %q", tc.perm, got, tc.want)
+		}
+	}
+}

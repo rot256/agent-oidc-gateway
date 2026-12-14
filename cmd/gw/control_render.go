@@ -314,7 +314,17 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 	if caps.SigningPublicKey != "" {
 		fmt.Fprintf(w, "signing_public_key: %s\n", gwclient.SanitizeDisplayText(caps.SigningPublicKey))
 		fmt.Fprintf(w, "git_signing_config: git config --global gpg.format ssh && git config --global user.signingKey %s\n", gwclient.GitSigningKeySentinel)
-		fmt.Fprintf(w, "git_signing_oneshot: gw git -c gpg.format=ssh -c user.signingKey=%s commit -S -m \"...\"\n", gwclient.GitSigningKeySentinel)
+		if !caps.SignCommitRefused && caps.CommitIdentity != nil {
+			name := gwclient.SanitizeDisplayText(caps.CommitIdentity.Name)
+			email := gwclient.SanitizeDisplayText(caps.CommitIdentity.Email)
+			if name != "" && email != "" {
+				fmt.Fprintf(w, "git_signing_oneshot: gw git -c gpg.format=ssh -c user.signingKey=%s -c user.name=%s -c user.email=%s commit -S -m \"...\"\n",
+					gwclient.GitSigningKeySentinel,
+					shellSingleQuote(name),
+					shellSingleQuote(email),
+				)
+			}
+		}
 	}
 	if caps.SignCommitRefused {
 		fmt.Fprintln(w, "sign_commit_refused: true")
@@ -340,24 +350,7 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 
 	fmt.Fprintf(w, "permissions: %d\n", len(caps.Permissions))
 	for _, p := range caps.Permissions {
-		line := gwclient.SanitizeDisplayText(p.Permission)
-		if tf := gwclient.SanitizeDisplayText(p.TargetFormat); tf != "" {
-			if tf == `"" (empty)` {
-				line += " (no target)"
-			} else {
-				line += "=" + tf
-			}
-		}
-		if p.Label != "" {
-			line += " — " + gwclient.SanitizeDisplayText(p.Label)
-		}
-		if p.Dangerous {
-			line += " (Dangerous)"
-		}
-		if p.Description != "" {
-			line += " - " + gwclient.SanitizeDisplayText(p.Description)
-		}
-		fmt.Fprintf(w, "  %s\n", line)
+		fmt.Fprintf(w, "  %s\n", formatPermissionCapability(p))
 	}
 
 	if len(caps.RepoPolicies) > 0 {
@@ -532,4 +525,77 @@ func lifetimeTerms(idle, max string) string {
 		return "fixed max=" + gwclient.SanitizeDisplayText(max)
 	}
 	return "idle=" + gwclient.SanitizeDisplayText(idle) + " max=" + gwclient.SanitizeDisplayText(max)
+}
+
+func shellSingleQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+// formatPermissionCapability renders one row under `permissions:` with a
+// concrete, copy-pasteable `permission` or `permission=target` example first
+// (usable directly with `gw add`), keeping the target grammar and description
+// separate.
+func formatPermissionCapability(p gwclient.PermissionCapability) string {
+	perm := gwclient.SanitizeDisplayText(p.Permission)
+	tf := gwclient.SanitizeDisplayText(p.TargetFormat)
+
+	example, note := permissionCapabilityExample(perm, tf)
+	line := example
+	if note != "" {
+		line += " (" + note + ")"
+	}
+	if p.Label != "" {
+		line += " — " + gwclient.SanitizeDisplayText(p.Label)
+	}
+	if p.Dangerous {
+		line += " (Dangerous)"
+	}
+	if p.Description != "" {
+		line += " - " + gwclient.SanitizeDisplayText(p.Description)
+	}
+	return line
+}
+
+func permissionCapabilityExample(perm, tf string) (example, note string) {
+	if tf == "" {
+		return perm, ""
+	}
+	if tf == `"" (empty)` {
+		return perm, "no target"
+	}
+	targetNote := func() string {
+		if tf == "" {
+			return ""
+		}
+		return "target: " + tf
+	}
+	switch {
+	case perm == "github:contents:write":
+		return perm + "=owner/name@main", targetNote()
+	case strings.HasPrefix(perm, "github:"):
+		if tf == "" || strings.ContainsAny(tf, " \t") {
+			return perm + "=owner/name", targetNote()
+		}
+		return perm + "=" + tf, ""
+	case perm == "token:use":
+		return perm + "=https://api.example.com", targetNote()
+	case perm == "token:raw":
+		return perm + "=secret-name", targetNote()
+	case perm == "ssh:<box>:<account>":
+		return "ssh:box1:deploy=box1", "syntax: ssh:<box>:<account>=<box>"
+	case perm == "hcloud:dns":
+		return perm + "=prod/example.com", targetNote()
+	case strings.HasPrefix(perm, "hcloud:"), strings.HasPrefix(perm, "hetzner:storage:"):
+		return perm + "=prod", targetNote()
+	case perm == "aws:assume":
+		return perm + "=readonly", targetNote()
+	case strings.HasPrefix(perm, "cloudflare:"):
+		return perm + "=example.com", targetNote()
+	case tf == "":
+		return perm, ""
+	case strings.ContainsAny(tf, " \t"):
+		return perm, targetNote()
+	default:
+		return perm + "=" + tf, ""
+	}
 }

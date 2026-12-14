@@ -242,39 +242,43 @@ type requestPair struct {
 func pairUsage(permission string) string {
 	switch {
 	case permission == githubpolicy.PermContentsWrite:
-		return permission + " OWNER/REPO@<branch-pattern>[ delete] | OWNER/REPO@tag:<tag-pattern>[ delete][ update]"
+		return permission + "=OWNER/REPO@<branch-pattern>[ delete] or " + permission + "=OWNER/REPO@tag:<tag-pattern>[ delete][ update]"
 	case githubpolicy.IsPermission(permission):
-		return permission + " OWNER/REPO"
+		return permission + "=OWNER/REPO"
 	case githubpolicy.IsProjectPermission(permission):
-		return permission + " OWNER/NUMBER"
+		return permission + "=OWNER/NUMBER"
 	case aws.IsPermission(permission):
-		return "aws:assume TEMPLATE[@EXACT-RESOURCE-ARN]"
+		return "aws:assume=TEMPLATE[@EXACT-RESOURCE-ARN]"
 	case permission == sshpolicy.PermSignCommit:
-		return "sign:commit (empty target)"
+		return "sign:commit (no target)"
 	case permission == sshpolicy.PermSignTag:
-		return "sign:tag (empty target)"
+		return "sign:tag (no target)"
 	case permission == githubpolicy.PermToken:
-		return "github:token (empty target)"
+		return "github:token (no target)"
 	case permission == logpolicy.PermLogs:
-		return "gateway:logs (empty target)"
+		return "gateway:logs (no target)"
 	case strings.HasPrefix(permission, "ssh:"):
-		return "ssh:BOX:ACCOUNT[:exec] [BOX]"
+		return "ssh:BOX:ACCOUNT[:exec][=BOX]"
 	case permission == secretpolicy.PermTokenRaw:
-		return "token:raw SECRET"
+		return "token:raw=SECRET"
 	case permission == secretpolicy.PermTokenUse:
-		return "token:use NAME@https://HOST[:PORT]"
+		return "token:use=https://HOST[:PORT] or token:use=NAME@https://HOST[:PORT]"
 	case secretpolicy.IsStoredPermission(permission):
-		return permission + " gwref:stored/<id>"
+		return permission + "=gwref:stored/<id>"
 	case cloudflare.IsPermission(permission):
-		return "cloudflare:SCOPE ZONE|account"
+		return "cloudflare:SCOPE=ZONE or cloudflare:SCOPE=account"
 	case hetznerpolicy.IsPermission(permission):
 		for _, row := range hetznerpolicy.PermissionCapabilities() {
 			if row.Permission == permission {
-				return row.Permission + " " + row.TargetFormat
+				alts := strings.Split(row.TargetFormat, " or ")
+				for i, alt := range alts {
+					alts[i] = row.Permission + "=" + alt
+				}
+				return strings.Join(alts, " or ")
 			}
 		}
 	}
-	return "permission and target from GET /gw/v1/capabilities"
+	return "permission=target from GET /gw/v1/capabilities"
 }
 
 // add records an issue for the pair at index, once per code. It returns the

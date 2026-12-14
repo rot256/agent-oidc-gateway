@@ -11,12 +11,15 @@ gw add ssh:<box>:<account>:exec       # needs approval
 gw wait
 gw ssh <box>+<account>@<ssh_host> uptime
 gw ssh <box>+<account>@<ssh_host> 'df -h && free -m'
-gw ssh -p 2222 <box>+<account>@<ssh_host> journalctl -u app --since today
+gw ssh <box>+<account>@<ssh_host> journalctl -u app --since today
 ```
 
 Put the box name first (`<box>+<account>@<ssh_host>`, not `<account>+<box>`).
-Omit `-p` unless overriding the gateway's configured `ssh_port`; `gw ssh` uses
-`ssh_port` automatically.
+Omit `-p`: `gw ssh` reads `ssh_port` automatically, and any explicit `-p` must
+equal `ssh_port` (other ports are rejected). When `ssh_host` differs from the
+HTTPS `GW_ORIGIN` host, set `GW_SSH_HOST=<ssh_host>` or `gw ssh` runs native
+`ssh` instead. Use `gw help ssh` for gateway-specific SSH usage (`--help` and
+`-h` on `gw ssh` run native `ssh`).
 
 Copy files with rsync or tar (scp and sftp do not work; rsync needs rsync on the box):
 
@@ -48,7 +51,7 @@ gw ssh <box>+<account>@<ssh_host> cat /var/log/app.log > app.log
   `unsupported gateway flag -x`). Use `rsync -e 'gw ssh'` or tar over
   `gw ssh` instead.
 - The remote command's exit status is `gw ssh`'s exit status.
-- A box or account the gateway does not have: `<box>+<account>@<host>: Permission denied (publickey).` (and a format hint under `gw ssh`), exit 255. Check `gw caps` for the exact `ssh=<box>+<account>@<ssh_host>` destination.
+- A `<box>+<account>` destination the gateway refuses: `<box>+<account>@<host>: Permission denied (publickey).` (followed under explicit `gw ssh` by one hint line asking you to check the destination and account via `gw caps`), exit 255.
 - When the grant ends mid-command: `Connection to <host> closed by remote host.`, exit 255.
 - When the gateway cannot reach or log in to the box, the command does not run
   and `gw ssh` exits 255 with one of
