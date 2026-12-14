@@ -542,6 +542,29 @@ dt { color: var(--muted); font-size: .75rem; }
 .agent-details[open] > summary::before { transform: rotate(90deg); }
 .agent-details .identity-details { margin-top: .45rem; }
 .agent-end-form { margin-inline-start: auto; }
+.capability-details { margin-top: .35rem; }
+.capability-details > summary {
+  list-style: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  min-height: 28px;
+  font-size: .8125rem;
+  font-weight: 550;
+  color: var(--muted);
+}
+.capability-details > summary::-webkit-details-marker { display: none; }
+.capability-details > summary:hover { color: var(--fg); }
+.capability-details > summary::before {
+  content: "▸";
+  display: inline-block;
+  width: .75em;
+  transition: transform .12s ease;
+}
+.capability-details[open] > summary::before { transform: rotate(90deg); }
+.capability-pairs { list-style: none; padding: 0; margin: .35rem 0 0; border-inline-start: 2px solid var(--line); }
+.capability-pairs .permission-row { padding-inline: .75rem 0; }
 .agent-end-button { min-height: 28px; padding: .15rem .65rem; font-weight: 600; }
 .inventory { border-top: 1px solid var(--line); margin-top: 1.5rem; padding-top: .75rem; }
 .inventory summary { cursor: pointer; font-weight: 600; }

@@ -1094,7 +1094,7 @@ func TestApprovalTermsChangeRerendersWithWarning(t *testing.T) {
 	req, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{
 		Identity: identity,
 		Lifetime: "2h",
-		Pairs:    []credservice.PairInput{{Permission: "github:read", Target: "acme/terms-repo"}},
+		Pairs:    []credservice.PairInput{{Permission: "github:contents:read", Target: "acme/terms-repo"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1964,8 +1964,22 @@ func TestReviewGitHubPermissionWarningsAndOptions(t *testing.T) {
 	runCase := func(t *testing.T, pairs []credservice.PairInput, approveWant, approveAbsent, sessionsWant, sessionsAbsent []string) {
 		t.Helper()
 		cfg := testStatusConfig()
+		cfg.Capabilities = map[string]config.CapabilityConfig{
+			"github-read": {
+				Description: "Read code, pull requests, issues and CI runs.",
+				Pairs: []string{
+					"github:contents:read={repo}",
+					"github:pull-requests:read={repo}",
+					"github:issues:read={repo}",
+					"github:actions:read={repo}",
+				},
+			},
+		}
 		cfg.CredentialGroups["all-github"] = []string{
-			"github:read acme/*",
+			"github:contents:read acme/*",
+			"github:pull-requests:read acme/*",
+			"github:issues:read acme/*",
+			"github:actions:read acme/*",
 			"github:contents:write acme/*@* delete",
 			"github:contents:write acme/*@tag:* delete update",
 			"github:pull-requests:write acme/*",
@@ -2064,8 +2078,10 @@ func TestReviewGitHubPermissionWarningsAndOptions(t *testing.T) {
 		)
 	})
 
-	t.Run("github:read expands to all four read rows", func(t *testing.T) {
+	t.Run("github-read capability expands to all four read rows", func(t *testing.T) {
 		want := []string{
+			`<bdi>github-read</bdi>`,
+			`<summary>Show permissions</summary>`,
 			`Actions:Read`,
 			`Contents:Read`,
 			`Issues:Read`,
@@ -2073,7 +2089,7 @@ func TestReviewGitHubPermissionWarningsAndOptions(t *testing.T) {
 		}
 		absent := []string{`Can approve pull requests`, `<span class="pill danger">Dangerous</span>`}
 		runCase(t,
-			[]credservice.PairInput{{Permission: "github:read", Target: "acme/widgets"}},
+			[]credservice.PairInput{{Permission: "github-read", Target: "acme/widgets"}},
 			want, absent, want, absent,
 		)
 	})
