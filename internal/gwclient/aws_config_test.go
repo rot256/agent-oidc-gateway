@@ -498,7 +498,7 @@ func TestAWSWiringHomePreservation(t *testing.T) {
 		{"generic-helper", AWSWiring{configPath: "/gw/aws-config"}, "/caller/home", "/gw/aws-config"},
 		{"generic-offline", offlineAWSWiring(false), "/caller/home", "/dev/null"},
 		{"isolated-helper", AWSWiring{configPath: "/gw/aws-config", home: "/gw/aws-home"}, "/gw/aws-home", "/gw/aws-config"},
-		{"isolated-offline", offlineAWSWiring(true), "/proc/self/fd", "/dev/null"},
+		{"isolated-offline", offlineAWSWiring(true), IsolatedOfflineHome(), "/dev/null"},
 	} {
 		got := tc.wiring.Environ(parent)
 		joined := strings.Join(got, "\n")

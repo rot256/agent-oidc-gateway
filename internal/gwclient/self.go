@@ -22,10 +22,7 @@ func SelfExecutableInfo() os.FileInfo {
 			return st
 		}
 	}
-	if st, err := os.Stat("/proc/self/exe"); err == nil {
-		return st
-	}
-	return nil
+	return fallbackSelfExecutableInfo()
 }
 
 // IsSameFileAs reports whether path resolves (after following symlinks) to the

@@ -3,10 +3,23 @@
 package gwclient
 
 import (
+	"os"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 )
+
+// isolatedOfflineHome is macOS's standard SIP-protected, root-owned, mode 0555
+// empty directory (/var/empty), used as HOME / XDG_CONFIG_HOME when isolating
+// native CLIs in offline mode so they cannot read ambient user config or
+// persist writes.
+const isolatedOfflineHome = "/var/empty"
+
+// fallbackSelfExecutableInfo is a no-op on darwin because os.Executable uses
+// _NSGetExecutablePath directly and /proc does not exist.
+func fallbackSelfExecutableInfo() os.FileInfo {
+	return nil
+}
 
 // dirOpenFlags returns open flags for a directory on the walk: O_SEARCH when
 // only fstat and *at lookups are needed (ancestors, or search-only callers)

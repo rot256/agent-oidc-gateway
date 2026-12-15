@@ -3,7 +3,6 @@ package gwclient
 import (
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -12,7 +11,8 @@ import (
 func TestPlanRawEnvironment(t *testing.T) {
 	const prog = "/bin/prog"
 	pin := "gr_" + strings.Repeat("a", 64)
-	longName := strings.Repeat("X", 32*os.Getpagesize()-100)
+	_, maxStr := platformExecLimits()
+	longName := strings.Repeat("X", maxStr-512)
 	env := []string{
 		"KEY=bxref:raw/deploy-key", "KEY_BX_URL=literal",
 		longName + "=bxref:raw/deploy-key#" + pin, "OTHER=prefix bxref:raw/deploy-key",
@@ -31,7 +31,7 @@ func TestPlanRawEnvironment(t *testing.T) {
 	}
 	if !in.AllowMissing || !slices.Equal(in.Items, []rawRedeemItem{
 		{Secret: "deploy-key", MaxValueBytes: 64 << 10},
-		{Secret: "deploy-key", Grant: pin, MaxValueBytes: 98},
+		{Secret: "deploy-key", Grant: pin, MaxValueBytes: 510},
 	}) {
 		t.Fatal("expected one item per variable with the right per-string budget")
 	}

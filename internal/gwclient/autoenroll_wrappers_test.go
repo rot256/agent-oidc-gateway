@@ -669,23 +669,6 @@ func TestCloudflareEnrollsWhenItNeedsTheGateway(t *testing.T) {
 	}
 }
 
-// countOpenFDsForPath counts open file descriptors in this process pointing at
-// targetPath (used to deterministically verify a waiter opened .gw/lock).
-func countOpenFDsForPath(targetPath string) int {
-	entries, err := os.ReadDir("/proc/self/fd")
-	if err != nil {
-		return 0
-	}
-	count := 0
-	for _, e := range entries {
-		link, err := os.Readlink(filepath.Join("/proc/self/fd", e.Name()))
-		if err == nil && link == targetPath {
-			count++
-		}
-	}
-	return count
-}
-
 func waitForOpenFDCount(t *testing.T, targetPath string, want int) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)

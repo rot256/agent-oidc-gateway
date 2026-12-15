@@ -3,10 +3,23 @@
 package gwclient
 
 import (
+	"os"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 )
+
+// isolatedOfflineHome is an existing read-only kernel pseudo-directory used as
+// HOME / XDG_CONFIG_HOME when isolating native CLIs in offline mode so they
+// cannot read ambient user config or persist writes.
+const isolatedOfflineHome = "/proc/self/fd"
+
+func fallbackSelfExecutableInfo() os.FileInfo {
+	if st, err := os.Stat("/proc/self/exe"); err == nil {
+		return st
+	}
+	return nil
+}
 
 // dirOpenFlags returns open flags for a directory on the walk: O_PATH when
 // only fstat and *at lookups are needed (ancestors, or search-only callers)

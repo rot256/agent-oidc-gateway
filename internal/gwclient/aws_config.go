@@ -120,10 +120,17 @@ func PrepareAWSExec(ctx context.Context, opts SessionOptions) (AWSWiring, error)
 	return AWSWiring{}, lastErr
 }
 
+// IsolatedOfflineHome returns the platform's empty, unwritable directory used
+// as HOME / XDG_CONFIG_HOME when isolating wrapped CLIs without an enrolled
+// workspace (/proc/self/fd on Linux, /var/empty on macOS).
+func IsolatedOfflineHome() string {
+	return isolatedOfflineHome
+}
+
 func offlineAWSWiring(isolateHome bool) AWSWiring {
 	w := AWSWiring{configPath: "/dev/null"}
 	if isolateHome {
-		w.home = "/proc/self/fd"
+		w.home = isolatedOfflineHome
 	}
 	return w
 }

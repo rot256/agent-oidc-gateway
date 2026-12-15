@@ -4,17 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"golang.org/x/sys/unix"
 )
 
 var ErrRunUsage = errors.New("invalid launch environment")
@@ -548,18 +546,48 @@ func (ref *runReference) bind(env []string, positions map[string]int) error {
 	return nil
 }
 
-// Linux bounds individual strings at 32 pages and the aggregate at one
-// quarter of the soft stack limit, with a 128 KiB floor and a 6 MiB ceiling.
-func remainingExecBytes(path string, argv, env []string) (int, error) {
+// linuxExecLimits computes Linux's execve(2) aggregate and per-string limits:
+// individual strings are bounded at 32 pages (MAX_ARG_STRLEN) and the
+// aggregate at one quarter of the soft stack limit, clamped to [128 KiB, 6 MiB].
+func linuxExecLimits(stackCur uint64, pageSize int) (total uint64, maxStr int) {
 	const minTotal = 128 << 10
-	var stack unix.Rlimit
-	limit := uint64(minTotal)
-	if unix.Getrlimit(unix.RLIMIT_STACK, &stack) == nil {
-		limit = max(minTotal, min(6<<20, stack.Cur/4))
+	const maxTotal = 6 << 20
+	total = minTotal
+	if stackCur > 0 {
+		total = max(minTotal, min(maxTotal, stackCur/4))
 	}
+	if pageSize <= 0 {
+		pageSize = 4096
+	}
+	return total, 32 * pageSize
+}
+
+// darwinExecLimits computes macOS's execve(2) aggregate and per-string limits
+// from sysctl kern.argmax (sysconf(_SC_ARG_MAX)). XNU reserves space from
+// ARG_MAX for apple[] strings (executable_path, ptr_munge, stack metadata) and
+// imposes no separate 32-page per-string limit beyond the aggregate budget.
+// When argMax is unavailable (0), a conservative 256 KiB fallback is used.
+func darwinExecLimits(argMax uint32) (total uint64, maxStr int) {
+	const (
+		defaultArgMax = 256 << 10
+		appleOverhead = 4 << 10
+	)
+	raw := uint64(argMax)
+	if raw == 0 {
+		raw = defaultArgMax
+	}
+	if raw > appleOverhead {
+		total = raw - appleOverhead
+	} else {
+		total = raw
+	}
+	return total, int(total)
+}
+
+func remainingExecBytes(path string, argv, env []string) (int, error) {
+	limit, maxString := platformExecLimits()
 	const pointerBytes = strconv.IntSize / 8
 	total := uint64(len(path) + 1 + pointerBytes*(len(argv)+len(env)))
-	maxString := 32 * os.Getpagesize()
 	for _, list := range [][]string{argv, env} {
 		for _, item := range list {
 			if len(item) >= maxString || strings.ContainsRune(item, 0) {

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -94,8 +93,9 @@ func preflightRawRequest(refs []rawReference, getenv GetenvFunc) (rawRedeemReque
 	default:
 		return rawRedeemRequest{}, safeSentinel(ErrRunUsage, fmt.Sprintf(": %s must be 0 or 1", EnvAllowMissing))
 	}
+	_, maxStr := platformExecLimits()
 	for _, ref := range refs {
-		limit := 32*os.Getpagesize() - len(ref.name) - len("=\x00")
+		limit := maxStr - len(ref.name) - len("=\x00")
 		if limit <= 0 {
 			return rawRedeemRequest{}, safeSentinel(ErrRunUsage, fmt.Sprintf(": no room for a raw value in %q", ref.name))
 		}
