@@ -727,12 +727,16 @@ func exportProjectItems(in []githubapi.ProjectItem) []ghJSONProjectItem {
 }
 
 func exportReactionGroups(in []githubapi.ReactionGroup) []ghJSONReactionGroup {
-	out := make([]ghJSONReactionGroup, len(in))
-	for i, rg := range in {
-		out[i] = ghJSONReactionGroup{
+	// Match gh's ReactionGroups.MarshalJSON, including [] for no reactions.
+	out := make([]ghJSONReactionGroup, 0, len(in))
+	for _, rg := range in {
+		if rg.Users.TotalCount == 0 {
+			continue
+		}
+		out = append(out, ghJSONReactionGroup{
 			Content: rg.Content,
 			Users:   ghJSONReactionUsers{TotalCount: rg.Users.TotalCount},
-		}
+		})
 	}
 	return out
 }

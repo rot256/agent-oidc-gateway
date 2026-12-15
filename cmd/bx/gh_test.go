@@ -2241,7 +2241,10 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 			map[string]any{"id": "REQ_4", "requestedReviewer": map[string]any{"__typename": "EnterpriseTeam", "name": "Ent Core", "slug": "ent-core"}},
 		)
 	}
-	reactionsVal := []any{map[string]any{"content": "THUMBS_UP", "users": map[string]any{"totalCount": 3}}}
+	reactionsVal := []any{
+		map[string]any{"content": "THUMBS_UP", "users": map[string]any{"totalCount": 3}},
+		map[string]any{"content": "HEART", "users": map[string]any{"totalCount": 0}},
+	}
 	reviewDecision := any("APPROVED")
 	autoMergeVal := any(map[string]any{
 		"authorEmail": "enabler@example.com", "commitBody": nil, "commitHeadline": "Merge #42",
@@ -2289,7 +2292,7 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 		reviewsConn = page(0, "")
 		latestReviewsConn = page(0, "")
 		requestsConn = page(0, "")
-		reactionsVal = []any{}
+		reactionsVal = []any{map[string]any{"content": "HEART", "users": map[string]any{"totalCount": 0}}}
 		checksNodes = []any{}
 		filesConn = page(0, "")
 		prChangedFiles = 0
