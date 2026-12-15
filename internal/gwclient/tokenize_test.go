@@ -20,9 +20,9 @@ func TestParseStoredRunReferences(t *testing.T) {
 		"RAW=bxref:raw/deploy-key",
 		"LITERAL=prefix " + storedRef,
 	}
-	forward, refs, legacy, err := parseRunReferences(env)
-	if err != nil || len(forward) != 0 || len(refs) != 2 || legacy {
-		t.Fatalf("parseRunReferences = (%v, %v, %v, %v)", forward, refs, legacy, err)
+	forward, refs, err := parseRunReferences(env)
+	if err != nil || len(forward) != 0 || len(refs) != 2 {
+		t.Fatalf("parseRunReferences = (%v, %v, %v)", forward, refs, err)
 	}
 	if refs[0].name != "STORED" || refs[0].item.Stored != hex32 || refs[0].item.Secret != "" {
 		t.Fatalf("unexpected stored ref item: %+v", refs[0])
@@ -72,7 +72,7 @@ func TestInvalidStoredRunReferences(t *testing.T) {
 		"bxref:stored/secret-" + hex32,
 		"bxref:own/" + hex32,
 	} {
-		_, _, _, err := parseRunReferences([]string{"MY_VAR=" + value})
+		_, _, err := parseRunReferences([]string{"MY_VAR=" + value})
 		if !errors.Is(err, ErrRunUsage) || !strings.Contains(err.Error(), `"MY_VAR"`) || strings.Contains(err.Error(), "bxref:") {
 			t.Errorf("expected safe usage error for %q, got %v", value, err)
 		}

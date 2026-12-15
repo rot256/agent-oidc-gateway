@@ -81,7 +81,7 @@ func isReservedAliasToken(raw string) bool {
 }
 
 // isOwnGitSSHCommand reports whether a file-scope core.sshCommand invokes
-// gw as its internal Git SSH transport (`'<path to gw>' --gw-ssh`).
+// bx as its internal Git SSH transport (`'<path to bx>' --bx-ssh`).
 func isOwnGitSSHCommand(raw string) bool {
 	tokens, ok := splitPOSIXSingleQuotedWords(strings.TrimSpace(raw))
 	if !ok || len(tokens) < 2 {
@@ -146,7 +146,7 @@ func resolveGitSSHGetenv(opts GitSSHShimOptions) GetenvFunc {
 	return defaultGetenv(nil)
 }
 
-// RunGitSSHShim implements the `'<abs path to gw>' --gw-ssh` transport entry
+// RunGitSSHShim implements the `'<abs path to bx>' --bx-ssh` transport entry
 // point invoked by Git via `GIT_SSH_COMMAND` under `gw git`.
 func RunGitSSHShim(ctx context.Context, sshArgs []string, opts GitSSHShimOptions) (GitSSHShimResult, error) {
 	getenv := resolveGitSSHGetenv(opts)
@@ -304,7 +304,7 @@ func RunGitSSHShim(ctx context.Context, sshArgs []string, opts GitSSHShimOptions
 		}
 	}
 
-	// Resolve workspace locator: use GW_DIR if set, else the gw git
+	// Resolve workspace locator: use BX_DIR if set, else the bx git
 	// invocation's original cwd so Git's later chdir (-C, clone) cannot switch
 	// workspaces.
 	sessCwd := opts.Cwd

@@ -2895,7 +2895,7 @@ func (h *ghGatewayHarness) enrollWorkspace(t *testing.T, wsDir, slug string) gwc
 				gwclient.EnvServerCert:  h.pinFile,
 				gwclient.EnvClientToken: h.token,
 			}
-			// Name the state directory: bx init otherwise reuses any .gw
+			// Name the state directory: bx init otherwise reuses any .bx
 			// above the test's directory.
 			env[gwclient.EnvDir] = filepath.Join(wsDir, ".bx")
 			if h.stateDir != "" {
@@ -2989,7 +2989,7 @@ func TestGHOfflineAndDispatchGroup1(t *testing.T) {
 
 	now := time.Now().UTC().Truncate(time.Second)
 
-	// 1. No .gw state
+	// 1. No .bx state
 	noStateDir := filepath.Join(root, "no-state")
 	if err := os.Mkdir(noStateDir, 0o755); err != nil {
 		t.Fatal(err)

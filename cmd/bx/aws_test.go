@@ -573,14 +573,14 @@ func (bin *fixtureGWBinary) linkTo(t *testing.T, dst string, buildFlags ...strin
 	return dst
 }
 
-// withGWDir returns env with BX_DIR naming dir/.gw. bx init otherwise
-// reuses any .gw above the test's directory, a workspace of the caller's.
+// withGWDir returns env with BX_DIR naming dir/.bx. bx init otherwise
+// reuses any .bx above the test's directory, a workspace of the caller's.
 func withGWDir(env []string, dir string) []string {
 	return append(slices.Clone(env), gwclient.EnvDir+"="+filepath.Join(dir, ".bx"))
 }
 
-// stateDirGetenv returns getenv with BX_DIR naming dir/.gw, for an
-// in-process bx init: it otherwise reuses any .gw above the test's
+// stateDirGetenv returns getenv with BX_DIR naming dir/.bx, for an
+// in-process bx init: it otherwise reuses any .bx above the test's
 // directory, a workspace of the caller's.
 func stateDirGetenv(dir string, getenv gwclient.GetenvFunc) gwclient.GetenvFunc {
 	state := filepath.Join(dir, ".bx")

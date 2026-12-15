@@ -264,7 +264,7 @@ func TestStateDirWorksWithDotGitAndWithoutGit(t *testing.T) {
 	}
 	_ = wsBroken.Close()
 
-	// 4. bx git preparation in a non-repo with placeholder .git and no .gw succeeds without invoking git.
+	// 4. bx git preparation in a non-repo with placeholder .git and no .bx succeeds without invoking git.
 	plainDir := filepath.Join(anc, "plain")
 	if err := os.MkdirAll(plainDir, 0o755); err != nil {
 		t.Fatal(err)

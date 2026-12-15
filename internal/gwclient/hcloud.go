@@ -236,7 +236,7 @@ func PrepareHCloud(ctx context.Context, opts SessionOptions) (HCloudWiring, erro
 	if err := wiring.prepareBearer(ctx, s, project, caps.HetznerProjects); err != nil {
 		return HCloudWiring{}, err
 	}
-	if wiring.caFile, err = s.refreshServiceCA(ctx, caBundle, wiring.caFile); err != nil {
+	if err := s.Workspace.verifyPathMatchesOpenFDLocked(); err != nil {
 		return HCloudWiring{}, err
 	}
 	return wiring, nil

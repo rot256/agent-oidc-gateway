@@ -28,7 +28,7 @@ type cliOptions struct {
 	nowFn         func() time.Time
 	resolveAutoIP func(context.Context, gwclient.GetenvFunc) (string, error)
 	invokedAs     string
-	legacyWarner  *gwclient.LegacyWarner
+
 	// ghTheme is set by bx gh for Bxtion-routed commands on a color
 	// terminal; see ghThemeProbe.
 	ghTheme *ghThemeProbe
@@ -104,19 +104,16 @@ func runMainWithLookup(
 	stdout, stderr io.Writer,
 	nowFn func() time.Time,
 ) exitCode {
-	warner := gwclient.NewLegacyWarner(stderr)
-	wrappedGetenv := gwclient.WrapLegacyEnv(getenv, lookupEnv, warner)
 	runArgs := func(args []string, invokedAs string) exitCode {
 		return runWithOptions(ctx, args, cliOptions{
-			cwd:          cwd,
-			getenv:       wrappedGetenv,
-			lookupEnv:    lookupEnv,
-			stdin:        os.Stdin,
-			stdout:       stdout,
-			stderr:       stderr,
-			nowFn:        nowFn,
-			invokedAs:    invokedAs,
-			legacyWarner: warner,
+			cwd:       cwd,
+			getenv:    getenv,
+			lookupEnv: lookupEnv,
+			stdin:     os.Stdin,
+			stdout:    stdout,
+			stderr:    stderr,
+			nowFn:     nowFn,
+			invokedAs: invokedAs,
 		})
 	}
 	var base string
@@ -143,25 +140,17 @@ func runMainWithLookup(
 	}
 }
 
-// errEmptyGWDir reports a BX_DIR (or legacy BX_DIR) that is set but empty. It
+// errEmptyGWDir reports a BX_DIR that is set but empty. It
 // is refused rather than treated as unset, so a launcher that meant to supply
-// a private state directory never silently falls back to a workspace .bx/.bx.
+// a private state directory never silently falls back to a workspace .bx.
 var errEmptyGWDir = errors.New(gwclient.EnvDir + " is set but empty; unset it or set it to an absolute path")
 
 func checkGWDirSet(lookupEnv func(string) (string, bool)) error {
 	if lookupEnv == nil {
 		return nil
 	}
-	if v, ok := lookupEnv(gwclient.EnvDir); ok {
-		if v == "" {
-			return errEmptyGWDir
-		}
-		return nil
-	}
-	if legacy, ok := gwclient.LegacyEnvAlias(gwclient.EnvDir); ok {
-		if v, present := lookupEnv(legacy); present && v == "" {
-			return errors.New(legacy + " is set but empty; unset it or set " + gwclient.EnvDir + " to an absolute path")
-		}
+	if v, ok := lookupEnv(gwclient.EnvDir); ok && v == "" {
+		return errEmptyGWDir
 	}
 	return nil
 }
@@ -193,10 +182,9 @@ func run(
 }
 
 func runWithOptions(ctx context.Context, args []string, opts cliOptions) exitCode {
-	if opts.legacyWarner == nil {
-		opts.legacyWarner = gwclient.NewLegacyWarner(opts.stderr)
+	if opts.getenv == nil {
+		opts.getenv = os.Getenv
 	}
-	opts.getenv = gwclient.WrapLegacyEnv(opts.getenv, opts.lookupEnv, opts.legacyWarner)
 	if len(args) == 0 {
 		printUsage(opts.stderr)
 		return exitUsage
@@ -231,7 +219,7 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) exitCod
 	case gwclient.GitSSHInternalFlag:
 		return runGitSSHHelper(ctx, args[1:], opts)
 
-	case gwclient.AWSCredentialProcessInternalFlag, gwclient.LegacyAWSCredentialProcessInternalFlag:
+	case gwclient.AWSCredentialProcessInternalFlag:
 		return runAWSHelper(ctx, args[1:], opts)
 
 	case gwclient.GitHubProxyBrowserInternalFlag:
@@ -258,20 +246,19 @@ type gwCommand struct {
 // skill drift test (skill_test.go) checks every command and flag against
 // skill/.
 var gwCommands = map[string]gwCommand{
-	"init":              {run: runInitCommand, flags: initFlagNames()},
-	"migrate-workspace": {run: runMigrateWorkspace},
-	"add":               {run: runAdd, flags: flagSpecNames(addFlagSpecs)},
-	"intent":            {run: runIntent, flags: flagSpecNames(intentFlagSpecs)},
-	"wait":              {run: runWait},
-	"clear":             {run: runClear},
-	"status":            {run: runStatus, flags: flagSpecNames(statusFlagSpecs)},
-	"rm":                {run: runRm, flags: flagSpecNames(rmFlagSpecs)},
-	"caps":              {run: runCaps, flags: flagSpecNames(capsFlagSpecs)},
-	"docs":              {run: runDocs},
-	"logs":              {run: runLogs},
-	"tokenize":          {run: runTokenize, flags: tokenizeFlagNames},
-	"run":               {run: runProgram},
-	"skill":             {run: runSkill, flags: flagSpecNames(skillFlagSpecs)},
+	"init":     {run: runInitCommand, flags: initFlagNames()},
+	"add":      {run: runAdd, flags: flagSpecNames(addFlagSpecs)},
+	"intent":   {run: runIntent, flags: flagSpecNames(intentFlagSpecs)},
+	"wait":     {run: runWait},
+	"clear":    {run: runClear},
+	"status":   {run: runStatus, flags: flagSpecNames(statusFlagSpecs)},
+	"rm":       {run: runRm, flags: flagSpecNames(rmFlagSpecs)},
+	"caps":     {run: runCaps, flags: flagSpecNames(capsFlagSpecs)},
+	"docs":     {run: runDocs},
+	"logs":     {run: runLogs},
+	"tokenize": {run: runTokenize, flags: tokenizeFlagNames},
+	"run":      {run: runProgram},
+	"skill":    {run: runSkill, flags: flagSpecNames(skillFlagSpecs)},
 	"aws": {run: func(ctx context.Context, args []string, opts cliOptions) exitCode {
 		return runAWS(ctx, args, opts.sessionOptions(), opts.stderr)
 	}},
@@ -290,9 +277,6 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 	switch cmd {
 	case "init":
 		printInitUsage(w)
-		return true
-	case "migrate-workspace":
-		printMigrateWorkspaceUsage(w)
 		return true
 	case "add":
 		printAddUsage(w)
@@ -372,7 +356,6 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Commands:")
 	fmt.Fprintln(w, "  init [--replace]                       Enroll this workspace (commands also enroll on first use)")
-	fmt.Fprintln(w, "  migrate-workspace                      Rename a legacy .gw workspace to .bx atomically")
 	fmt.Fprintln(w, "  add <permission>[=<target>]...         Add permissions (granted if standing, instant, or auto-approved; else pending)")
 	fmt.Fprintln(w, "  intent <text> | list | rm <id>         Submit, list, or revoke an automatic-decision intent")
 	fmt.Fprintln(w, "  wait                                   Wait for the pending request to be decided")
@@ -445,52 +428,6 @@ func printInitUsage(w io.Writer) {
 	fmt.Fprintln(w, "              rejected one found in a parent directory")
 }
 
-func printMigrateWorkspaceUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: bx migrate-workspace")
-	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Rename a legacy .gw workspace directory to .bx atomically under the")
-	fmt.Fprintln(w, "workspace lock and update its generation record path. Refuses if .bx")
-	fmt.Fprintln(w, "already exists or if another command holds the workspace lock.")
-}
-
-func runMigrateWorkspace(ctx context.Context, args []string, opts cliOptions) exitCode {
-	pf, errMsg, ok := parseInterspersedFlags(args, nil)
-	if !ok {
-		fmt.Fprintf(opts.stderr, "bx migrate-workspace: %s; run \"bx migrate-workspace --help\" for usage\n", errMsg)
-		return exitUsage
-	}
-	if pf.help {
-		printMigrateWorkspaceUsage(opts.stdout)
-		return exitOK
-	}
-	if len(pf.positional) != 0 {
-		fmt.Fprintln(opts.stderr, "bx migrate-workspace: unexpected positional argument; run \"bx migrate-workspace --help\" for usage")
-		return exitUsage
-	}
-	res, err := gwclient.MigrateWorkspace(ctx, opts.cwd, opts.getenv)
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			fmt.Fprintln(opts.stderr, "bx migrate-workspace: interrupted")
-			return exitError
-		}
-		fmt.Fprintf(opts.stderr, "bx migrate-workspace: %s\n", gwclient.FormatClientError(err))
-		return exitError
-	}
-	var outBuf bytes.Buffer
-	fmt.Fprintf(&outBuf, "migrated: %s -> %s\n", gwclient.SanitizeDisplayText(res.FromPath), gwclient.SanitizeDisplayText(res.ToPath))
-	if res.Generation != "" {
-		fmt.Fprintf(&outBuf, "generation: %s\n", gwclient.SanitizeDisplayText(res.Generation))
-	}
-	if res.ExplicitSelector {
-		fmt.Fprintf(&outBuf, "next: set %s=%s and unset GW_DIR, or unset both to use discovery\n",
-			gwclient.EnvDir, gwclient.SanitizeDisplayText(res.ToPath))
-	}
-	if !writeCheckedOutput(opts.stdout, opts.stderr, "bx migrate-workspace", outBuf.Bytes(), "workspace was migrated") {
-		return exitError
-	}
-	return exitOK
-}
-
 // newInitFlagSet returns the bx init flag set and its --replace value.
 func newInitFlagSet() (*flag.FlagSet, *bool) {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
@@ -508,22 +445,17 @@ func initFlagNames() []string {
 }
 
 func runInitCommand(ctx context.Context, args []string, opts cliOptions) exitCode {
-	return runInitWithWarner(ctx, args, opts.cwd, opts.getenv, opts.stdout, opts.stderr, opts.nowFn, opts.legacyWarner)
+	return runInit(ctx, args, opts.cwd, opts.getenv, opts.stdout, opts.stderr, opts.nowFn)
 }
 
-func runInitWithWarner(
+func runInit(
 	ctx context.Context,
 	args []string,
 	cwd string,
 	getenv gwclient.GetenvFunc,
 	stdout, stderr io.Writer,
 	nowFn func() time.Time,
-	warner *gwclient.LegacyWarner,
 ) exitCode {
-	if warner == nil {
-		warner = gwclient.NewLegacyWarner(stderr)
-	}
-	getenv = gwclient.WrapLegacyEnv(getenv, nil, warner)
 	fs, replace := newInitFlagSet()
 
 	if err := fs.Parse(args); err != nil {
@@ -540,12 +472,11 @@ func runInitWithWarner(
 	}
 
 	res, err := gwclient.Init(ctx, gwclient.InitOptions{
-		Cwd:          cwd,
-		Replace:      *replace,
-		Getenv:       getenv,
-		Now:          nowFn,
-		Warnings:     stderr,
-		LegacyWarner: warner,
+		Cwd:      cwd,
+		Replace:  *replace,
+		Getenv:   getenv,
+		Now:      nowFn,
+		Warnings: stderr,
 	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) {

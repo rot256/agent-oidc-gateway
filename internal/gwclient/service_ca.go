@@ -32,32 +32,10 @@ func (s *GatewaySession) publishServiceCA(ctx context.Context, bundle []byte) (s
 		return "", nil
 	}
 	name := caBundleFilename(bundle)
-	path, err := s.Workspace.writeGeneratedConfig(ctx, s.generation().ID, name, bundle)
-	if err != nil && errors.Is(err, ErrWorkspaceRelocated) {
-		if rerr := s.rediscoverMigratedWorkspace(ctx); rerr != nil {
-			return "", rerr
-		}
-		return s.Workspace.writeGeneratedConfig(ctx, s.generation().ID, name, bundle)
-	}
-	return path, err
+	return s.Workspace.writeGeneratedConfig(ctx, s.generation().ID, name, bundle)
 }
 
-// refreshServiceCA checks whether s.Workspace.Path still matches the open
-// directory descriptor after a subsequent network wait and republishes the CA
-// bundle under the migrated .bx path if needed.
-func (s *GatewaySession) refreshServiceCA(ctx context.Context, bundle []byte, currentPath string) (string, error) {
-	if bundle == nil || currentPath == "" {
-		return currentPath, nil
-	}
-	if err := s.Workspace.verifyPathMatchesOpenFDLocked(); err == nil {
-		return currentPath, nil
-	} else if !errors.Is(err, ErrWorkspaceRelocated) {
-		return "", err
-	}
-	return s.publishServiceCA(ctx, bundle)
-}
-
-// readServiceCA reads the certificates of GW_CA_FILE; nil for "system".
+// readServiceCA reads the certificates of BX_CA_FILE; nil for "system".
 func readServiceCA(getenv GetenvFunc) ([]byte, error) {
 	servicePath := getenv(EnvServiceCAFile)
 	if servicePath == "system" {
@@ -76,7 +54,7 @@ func readServiceCA(getenv GetenvFunc) ([]byte, error) {
 // nodeExtraCABundle returns the file for Node's NODE_EXTRA_CA_CERTS, which
 // Node adds to its own roots: the certificates of the agent's
 // NODE_EXTRA_CA_CERTS file, if set, then Bxtion service CA. nil for
-// GW_CA_FILE=system, which leaves the agent's setting alone.
+// BX_CA_FILE=system, which leaves the agent's setting alone.
 func nodeExtraCABundle(getenv GetenvFunc) ([]byte, error) {
 	service, err := readServiceCA(getenv)
 	if service == nil || err != nil {

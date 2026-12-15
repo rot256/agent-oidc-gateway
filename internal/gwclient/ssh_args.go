@@ -356,7 +356,7 @@ func effectiveSSHUser(preOpts []sshParsedOption, destUser string, postOpts []ssh
 }
 
 // gatewaySSHHostSelector returns the canonical Bxtion SSH selector host from
-// GW_SSH_HOST (if set) or GW_ORIGIN's hostname (if set and valid).
+// BX_SSH_HOST (if set) or BX_ORIGIN's hostname (if set and valid).
 func gatewaySSHHostSelector(getenv GetenvFunc) (string, error) {
 	getenv = defaultGetenv(getenv)
 	if raw := getenv(EnvSSHHost); raw != "" {
@@ -409,7 +409,7 @@ func isSendEnvGitProtocol(raw string) bool {
 //
 //   - Offline queries (-V, -Q, -G, -Z), pre-host parse errors, missing
 //     destinations, foreign users, bare hosts/aliases, and destinations whose
-//     literal host is not Bxtion SSH host (GW_SSH_HOST or GW_ORIGIN host)
+//     literal host is not Bxtion SSH host (BX_SSH_HOST or BX_ORIGIN host)
 //     go to native ssh unchanged.
 //   - Literal Bxtion destinations (<user>@<gateway-host> or
 //     ssh://<user>@<gateway-host>[:port] with user git, sign, or
@@ -444,7 +444,7 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc) SSHInvocation {
 	}
 
 	// Decide foreign-user / non-literal-destination passthrough before reading
-	// Bxtion configuration so irrelevant GW_SSH_HOST errors never block
+	// Bxtion configuration so irrelevant BX_SSH_HOST errors never block
 	// ordinary foreign invocations.
 	dest := parseSSHDestination(destRaw)
 	user := effectiveSSHUser(preOpts, dest.user, postOpts)

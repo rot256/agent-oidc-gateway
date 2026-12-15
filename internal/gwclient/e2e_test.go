@@ -1201,7 +1201,7 @@ func TestE2ECopiedWorkspaceRejected(t *testing.T) {
 		t.Fatalf("Init: %v", err)
 	}
 
-	// Copy .gw to another directory preserving 0700/0600 permissions.
+	// Copy .bx to another directory preserving 0700/0600 permissions.
 	copyDir := filepath.Join(base, "copied", ".bx")
 	if err := copyTreePrivate(origDir, copyDir); err != nil {
 		t.Fatalf("copyTreePrivate: %v", err)
@@ -1540,7 +1540,7 @@ func TestWorkspaceLockContextCancellation(t *testing.T) {
 }
 
 // envAt is Bxtion environment for a working directory without BX_DIR,
-// so gw discovers .gw from cwd upward. tokenOK selects whether a bootstrap
+// so bx discovers .bx from cwd upward. tokenOK selects whether a bootstrap
 // token is set.
 func (g *testGateway) envAt(tokenOK bool) GetenvFunc {
 	return g.wrapperEnv(tokenOK, nil)
@@ -1597,8 +1597,8 @@ func TestE2EInitParentDirectoryEnrollmentNeedsReplace(t *testing.T) {
 		t.Fatalf("refusal created state in the subdirectory: %v", err)
 	}
 
-	// An empty .gw in a parent directory never receives an enrollment: it
-	// goes to .gw in the working directory instead.
+	// An empty .bx in a parent directory never receives an enrollment: it
+	// goes to .bx in the working directory instead.
 	emptyRoot := filepath.Join(t.TempDir(), "empty-parent")
 	emptyNested := filepath.Join(emptyRoot, "child")
 	if err := os.MkdirAll(emptyNested, 0o755); err != nil {
@@ -1623,7 +1623,7 @@ func TestE2EInitParentDirectoryEnrollmentNeedsReplace(t *testing.T) {
 		t.Fatalf("Init --replace = %+v, %v", replaced, err)
 	}
 
-	// In the directory that holds .gw, a rejected enrollment is replaced
+	// In the directory that holds .bx, a rejected enrollment is replaced
 	// without --replace.
 	gw.Advance(8 * 24 * time.Hour)
 	again, err := Init(context.Background(), InitOptions{Cwd: projectRoot, Getenv: gw.envAt(true), Now: gw.Now})
@@ -1687,7 +1687,7 @@ func TestE2EAutoEnrollOnFirstUse(t *testing.T) {
 	}
 	_ = sess.Close()
 
-	// Without BX_DIR the state goes to .gw in the working directory.
+	// Without BX_DIR the state goes to .bx in the working directory.
 	gw.Advance(time.Second)
 	sess, err = OpenGatewaySession(context.Background(), SessionOptions{Cwd: bare, Getenv: gw.envAt(true), Now: gw.Now, Notices: &notices})
 	if err != nil {

@@ -336,7 +336,7 @@ func TestPrepareGitExecEmptyGWDirVsUnset(t *testing.T) {
 	ceiling := "BX_CEILING_DIRECTORIES=" + root
 
 	// PrepareGitExec never inspects workspace state, so unset BX_DIR, empty
-	// BX_DIR, nonexistent BX_DIR, and damaged .gw all succeed without blocking
+	// BX_DIR, nonexistent BX_DIR, and damaged .bx all succeed without blocking
 	// local git commands (status/diff/log).
 	for _, tc := range []struct {
 		name string
@@ -410,7 +410,7 @@ func TestDiscoverCandidateDisappearedFailsClosed(t *testing.T) {
 	}
 	_ = innerWS.Close()
 
-	// Remove the discovered inner .gw right after walkForStateDir finds it
+	// Remove the discovered inner .bx right after walkForStateDir finds it
 	// and before openValidatedExistingWorkspace opens it.
 	t.Cleanup(func() { afterDiscoverCandidateHook = nil })
 	afterDiscoverCandidateHook = func(cand string) {
@@ -436,9 +436,9 @@ func TestDiscoverCandidateDisappearedFailsClosed(t *testing.T) {
 		t.Fatalf("disappeared candidate error missing remediation hint marker: %v", err)
 	}
 
-	// Recreate inner .gw and verify PrepareGitExec does not block local git,
+	// Recreate inner .bx and verify PrepareGitExec does not block local git,
 	// while RunSignHelper fails closed on sentinel signing (never silently walks
-	// up to outer .gw).
+	// up to outer .bx).
 	innerWS2, err := ResolveForInit(context.Background(), innerDir, innerInitGetenv)
 	if err != nil {
 		t.Fatalf("recreate inner: %v", err)

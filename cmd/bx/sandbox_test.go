@@ -172,7 +172,7 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 			gwclient.EnvOrigin + "=" + cg.origin,
 			gwclient.EnvServerCert + "=" + cg.pinFile,
 			// The search runs through the hidden parent and stops just
-			// above the test's root, never at a .gw above it.
+			// above the test's root, never at a .bx above it.
 			gwclient.EnvCeilingDirs + "=" + wsguard.Ceiling(t, hiddenMount),
 		}, extraEnv...)
 		code, out, errOut, err := runBoundedExec(t, bwrapRunTimeout, bwrapBin, bwrapArgs, appendTestExecEnv(env))
@@ -186,7 +186,7 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 	}
 
 	// 1. bx init must succeed inside the bubblewrap sandbox with hidden parent
-	//    and read-only empty .git placeholder, without creating .gw/.gitignore.
+	//    and read-only empty .git placeholder, without creating .bx/.gitignore.
 	code, out, errOut := runInSandbox(sandboxWork, []string{
 		gwclient.EnvClientToken + "=" + cg.token,
 	}, "init")
@@ -204,7 +204,7 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 		t.Fatalf("expected no .gw/.gitignore in hostWork, got err=%v", err)
 	}
 
-	// 2. Subsequent bx status from a nested subdirectory must discover .gw
+	// 2. Subsequent bx status from a nested subdirectory must discover .bx
 	//    through the hidden parent and authenticate over mTLS.
 	code, out, errOut = runInSandbox(sandboxSub, nil, "status")
 	if code != exitOK {
@@ -234,7 +234,7 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 	}
 
 	// 5. BX_DIR pointing at a private directory outside the workspace:
-	//    before init, bx status does NOT fall back to sandboxWork/.gw;
+	//    before init, bx status does NOT fall back to sandboxWork/.bx;
 	//    bx init creates it 0700 and enrolls a separate identity.
 	code, _, errOut = runInSandbox(sandboxWork, []string{
 		gwclient.EnvDir + "=" + sandboxGWDir,

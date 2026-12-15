@@ -26,7 +26,7 @@ func TestArgv0DispatchUnit(t *testing.T) {
 	notWrapped := []string{
 		"", ".", "bx", "bx-custom", "gw", "gw-custom", "run", "ci-log", "env",
 		"init", "add", "wait", "clear", "rm", "status", "caps", "docs", "tokenize",
-		"migrate-workspace", "ssh-keygen", "terraform",
+		"ssh-keygen", "terraform",
 	}
 	for _, name := range notWrapped {
 		if isWrappedToolName(name) {
@@ -644,5 +644,62 @@ func TestArgv0GitForeignSSHViaSymlink(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "-i /fake/foreign-key") || !strings.Contains(string(data), "user@foreign.invalid") {
 		t.Fatalf("unexpected fake ssh invocation log: %q", string(data))
+	}
+}
+
+func TestBXNativeToolParity(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	bxBin := buildAWSFixtureGW(t, root)
+
+	env := awsFixtureEnv(root, "/usr/bin:/bin")
+	bxVer := runAWSFixture(t, bxBin, root, env, []string{"--version"}, "")
+	if exitCode(bxVer.code) != exitOK || bxVer.stderr != "" || !strings.HasPrefix(bxVer.stdout, "bx ") {
+		t.Fatalf("bx --version = %+v", bxVer)
+	}
+	bxBad := runAWSFixture(t, bxBin, root, env, []string{"nonexistent-subcmd"}, "")
+	if exitCode(bxBad.code) != exitUsage {
+		t.Fatalf("unexpected usage exit: %+v", bxBad)
+	}
+
+	linkDir := filepath.Join(root, "links")
+	realDir := filepath.Join(root, "real")
+	for _, d := range []string{linkDir, realDir} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tool := range []string{"git", "ssh", "gh"} {
+		writeFakeRealTool(t, realDir, tool)
+		if err := os.Symlink(bxBin, filepath.Join(linkDir, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	toolEnv := awsFixtureEnv(root, linkDir+":"+realDir+":/usr/bin:/bin")
+	for _, tc := range []struct {
+		tool string
+		args []string
+	}{
+		{"git", []string{"--version"}},
+		{"ssh", []string{"-V"}},
+		{"gh", []string{"--version"}},
+	} {
+		native := runAWSFixture(t, filepath.Join(realDir, tc.tool), root, toolEnv, tc.args, "")
+		wrapped := runAWSFixture(t, filepath.Join(linkDir, tc.tool), root, toolEnv, tc.args, "")
+		if wrapped.code != native.code || wrapped.stdout != native.stdout || wrapped.stderr != native.stderr {
+			t.Fatalf("%s symlink parity mismatch:\nwrapped=%+v\nnative=%+v", tc.tool, wrapped, native)
+		}
+		explicit := runAWSFixture(t, bxBin, root, toolEnv, append([]string{tc.tool}, tc.args...), "")
+		if explicit != native {
+			t.Fatalf("bx %s mismatch: bx=%+v native=%+v", tc.tool, explicit, native)
+		}
+	}
+}
+
+func TestNoWorkspaceMigrationCommand(t *testing.T) {
+	var out, stderr bytes.Buffer
+	code := runMain(t.Context(), []string{"bx", "migrate-workspace"}, t.TempDir(), func(string) string { return "" }, &out, &stderr, time.Now)
+	if code != exitUsage {
+		t.Fatalf("exit %d, stderr %s", code, stderr.String())
 	}
 }

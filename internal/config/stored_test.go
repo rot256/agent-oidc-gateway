@@ -85,7 +85,7 @@ func TestStoredSecretRules(t *testing.T) {
 			t.Fatalf("%s: standing %v instant %v, want %s instant", tc.name, standing, instant, perm)
 		}
 	}
-	for _, rule := range []string{"token:redeem gwref:stored/" + storedTestID, "token:delete *"} {
+	for _, rule := range []string{"token:redeem bxref:stored/" + storedTestID, "token:delete *"} {
 		_, err := ParseCredentialRule(rule)
 		var ce *CredentialRuleError
 		if !errors.As(err, &ce) || ce.Reason != CredentialRuleUnexpectedTarget {

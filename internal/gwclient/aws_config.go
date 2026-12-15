@@ -64,7 +64,7 @@ func (w AWSWiring) Environ(parent []string) []string {
 	return append(child, set...)
 }
 
-// PrepareAWSExec installs the local, read-only configuration. When GW_ORIGIN
+// PrepareAWSExec installs the local, read-only configuration. When BX_ORIGIN
 // and a bootstrap token are set and the workspace has no usable enrollment, it
 // enrolls once before starting the AWS CLI (costing no request once enrolled);
 // only the credential_process helper contacts Bxtion to choose and vend a
@@ -94,30 +94,15 @@ func PrepareAWSExec(ctx context.Context, opts SessionOptions) (AWSWiring, error)
 		// generation.
 		return offlineAWSWiring(true), nil
 	}
-	const maxRediscover = 3
-	var lastErr error
-	for attempt := 0; attempt < maxRediscover; attempt++ {
-		ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
-		if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
-			return offlineAWSWiring(true), nil
-		}
-		if err != nil {
-			return AWSWiring{}, err
-		}
-		wiring, err := ws.prepareAWSExec(ctx, true)
-		if err == nil {
-			warnLegacyWorkspaceOnce(ws, opts.LegacyWarner, firstNonNilWriter(opts.Warnings, opts.Notices))
-			_ = ws.Close()
-			return wiring, nil
-		}
-		_ = ws.Close()
-		if errors.Is(err, ErrWorkspaceRelocated) {
-			lastErr = err
-			continue
-		}
+	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
+	if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
+		return offlineAWSWiring(true), nil
+	}
+	if err != nil {
 		return AWSWiring{}, err
 	}
-	return AWSWiring{}, lastErr
+	defer ws.Close()
+	return ws.prepareAWSExec(ctx, true)
 }
 
 // IsolatedOfflineHome returns the platform's empty, unwritable directory used

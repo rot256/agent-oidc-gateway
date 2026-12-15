@@ -68,12 +68,6 @@ keep the existing enrollment.
 If the stored enrollment cannot be read, inspect the workspace. To start a
 fresh enrollment, set `BX_DIR` to a new empty directory and run `bx init`.
 
-Existing `.gw` workspaces from earlier releases continue to work with a
-deprecation warning; run `bx migrate-workspace` to atomically rename `.gw` to
-`.bx` under the workspace lock when no `.bx` exists. Legacy `GW_*` variables
-are also accepted when the matching `BX_*` variable is unset; all `gw`
-compatibility aliases will be removed in a later release.
-
 Replacing an identity removes superseded workspace keys and their generated
 configuration; running `bx aws` or `bx run` afterward generates fresh AWS
 configuration for the new identity (recreate any tool settings you saved inside

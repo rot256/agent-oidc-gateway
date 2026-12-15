@@ -155,7 +155,7 @@ func TestPrepareGitExecEnrollsBeforeGit(t *testing.T) {
 	}
 
 	// Unreachable Bxtion: warns, still returns a usable plan with tokens
-	// stripped, and leaves no empty .gw behind.
+	// stripped, and leaves no empty .bx behind.
 	gw.server.Close()
 	fresh := t.TempDir()
 	var failNotices bytes.Buffer
@@ -219,7 +219,7 @@ func TestFailedInitLeavesNoEmptyStateDir(t *testing.T) {
 func TestInitBelowBareEmptyParentDotGWLeavesParentUntouched(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
 
-	// Bare empty 0700 parent/.gw (no format marker).
+	// Bare empty 0700 parent/.bx (no format marker).
 	parent := t.TempDir()
 	parentGW := filepath.Join(parent, ".bx")
 	if err := os.Mkdir(parentGW, 0o700); err != nil {
@@ -249,7 +249,7 @@ func TestInitBelowBareEmptyParentDotGWLeavesParentUntouched(t *testing.T) {
 		t.Fatalf("Init modified bare empty parent .gw; entries = %v, want empty", names)
 	}
 
-	// Interrupted partial layout in parent/.gw (lock only, no format/current):
+	// Interrupted partial layout in parent/.bx (lock only, no format/current):
 	// refused read-only with clear recovery guidance; creates nothing in sub.
 	partialParent := t.TempDir()
 	partialGW := filepath.Join(partialParent, ".bx")
@@ -283,7 +283,7 @@ func TestInitBelowBareEmptyParentDotGWLeavesParentUntouched(t *testing.T) {
 		t.Fatalf("refusal created state in sub: %v", statErr)
 	}
 
-	// Unrecognized parent/.gw is refused untouched and creates nothing in sub.
+	// Unrecognized parent/.bx is refused untouched and creates nothing in sub.
 	unrecParent := t.TempDir()
 	unrecGW := filepath.Join(unrecParent, ".bx")
 	if err := os.Mkdir(unrecGW, 0o700); err != nil {
@@ -369,7 +369,7 @@ func TestPrepareAWSExecWithoutTargetEnrollsAndReplaces(t *testing.T) {
 	}
 
 	// Unreachable Bxtion: without BX_AWS_TARGET, warns and returns offline
-	// wiring (keeping aws --version working) and leaves no .gw behind.
+	// wiring (keeping aws --version working) and leaves no .bx behind.
 	gw.server.Close()
 	fresh := t.TempDir()
 	notices.Reset()
@@ -488,7 +488,7 @@ func TestPrepareRunWithoutAWSTargetEnrollsAndReplaces(t *testing.T) {
 		t.Fatalf("PrepareRun terraform in bare dir created .bx: %v", err)
 	}
 
-	// bx run hcloud without BX_HCLOUD_PROJECT on an empty .gw stays native.
+	// bx run hcloud without BX_HCLOUD_PROJECT on an empty .bx stays native.
 	emptyHCloud := t.TempDir()
 	ws := createValidTestWorkspace(t, filepath.Join(emptyHCloud, ".bx"))
 	_ = ws.Close()
@@ -500,7 +500,7 @@ func TestPrepareRunWithoutAWSTargetEnrollsAndReplaces(t *testing.T) {
 	}
 
 	// Unreachable Bxtion: bx run aws --version warns and continues cleanly,
-	// leaving no .gw behind; bx run terraform over expired identity warns and
+	// leaving no .bx behind; bx run terraform over expired identity warns and
 	// continues; bx run hcloud server list over expired identity fails cleanly
 	// without printing a stray warning.
 	gw.server.Close()
@@ -942,7 +942,7 @@ func TestConcurrentInitRecoversWhenCreatorFailsAndRemovesStateDir(t *testing.T) 
 		t.Fatalf("canceled waiter = %v, want context.Canceled", err)
 	}
 
-	// Release A to receive 401 and clean up its private stage dir; B must enroll and publish .gw.
+	// Release A to receive 401 and clean up its private stage dir; B must enroll and publish .bx.
 	close(release)
 	if err := <-errA; err == nil {
 		t.Fatal("creator A with bad token succeeded")
@@ -1081,7 +1081,7 @@ func TestConcurrentFailedEnrollmentStillRunsOfflineRunCommands(t *testing.T) {
 				t.Fatalf("creator A returned before reaching /gw/v1/enroll: %v", err)
 			}
 
-			// Because A stages into a private sibling dir, B sees no .gw and
+			// Because A stages into a private sibling dir, B sees no .bx and
 			// proceeds offline immediately without waiting on or failing over A's lock.
 			var notices bytes.Buffer
 			env, err := PrepareRun(t.Context(), SessionOptions{
@@ -1278,7 +1278,7 @@ func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 		}
 	})
 
-	// 3. BX_DIR unset: own empty .gw and inherited empty parent .gw enroll cleanly
+	// 3. BX_DIR unset: own empty .bx and inherited empty parent .bx enroll cleanly
 	// without adopting an enrolled grandparent; partial own/parent dirs refuse cleanly.
 	for _, kind := range []string{"own_empty", "parent_empty"} {
 		t.Run(kind, func(t *testing.T) {
@@ -1325,7 +1325,7 @@ func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 		})
 	}
 
-	// 3. Control: an unrelated file in BX_DIR or parent .gw must still fail closed.
+	// 3. Control: an unrelated file in BX_DIR or parent .bx must still fail closed.
 	t.Run("unrelated_file_fails_closed", func(t *testing.T) {
 		gw := startTestGateway(t, baseNow)
 		root := t.TempDir()
@@ -1362,7 +1362,7 @@ func TestCeilingAtWorkingDirDoesNotEnrollOrLoseIdentity(t *testing.T) {
 	work := t.TempDir()
 	env := gw.wrapperEnv(true, map[string]string{EnvCeilingDirs: work})
 
-	// Explicit Init refuses locally without allocating a name or creating .gw.
+	// Explicit Init refuses locally without allocating a name or creating .bx.
 	if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: env, Now: gw.Now}); !errors.Is(err, ErrPathRejected) {
 		t.Fatalf("Init at ceiling dir = %v, want ErrPathRejected", err)
 	}
@@ -1410,9 +1410,9 @@ func TestCeilingAtWorkingDirDoesNotEnrollOrLoseIdentity(t *testing.T) {
 func TestInitBelowFormatOnlyParentDotGWRefusesReadOnly(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
 
-	// A 0700 parent/.gw with only a format marker (no current) is an incomplete
+	// A 0700 parent/.bx with only a format marker (no current) is an incomplete
 	// workspace: refuse read-only with recovery advice without contacting the
-	// Bxtion or modifying parent/.gw.
+	// Bxtion or modifying parent/.bx.
 	parent := t.TempDir()
 	parentGW := filepath.Join(parent, ".bx")
 	if err := os.Mkdir(parentGW, 0o700); err != nil {
@@ -1444,8 +1444,8 @@ func TestInitBelowFormatOnlyParentDotGWRefusesReadOnly(t *testing.T) {
 		t.Fatalf("format-only parent created sub/.bx: %v", statErr)
 	}
 
-	// Damaged parent/.gw with format + current (no lock) may hold an identity:
-	// must refuse without contacting Bxtion or creating sub/.gw.
+	// Damaged parent/.bx with format + current (no lock) may hold an identity:
+	// must refuse without contacting Bxtion or creating sub/.bx.
 	damagedParent := t.TempDir()
 	damagedGW := filepath.Join(damagedParent, ".bx")
 	if err := os.Mkdir(damagedGW, 0o700); err != nil {
@@ -2405,7 +2405,7 @@ func TestPublishRefusesReplacedStageAndPreservesBoth(t *testing.T) {
 		case err := <-errCh:
 			t.Fatalf("Init returned before /gw/v1/enroll: %v", err)
 		}
-		// No stage directory (nor .gw) may exist on disk while POST is in flight.
+		// No stage directory (nor .bx) may exist on disk while POST is in flight.
 		entries, err := os.ReadDir(work)
 		if err != nil {
 			close(release)
@@ -3354,7 +3354,7 @@ func TestParentMovedDuringParentLockWaitRefusesRedirect(t *testing.T) {
 		if !errors.Is(err, ErrWorkspaceRelocated) {
 			t.Fatalf("ResolveForInit after parent swap = %v, want ErrWorkspaceRelocated", err)
 		}
-		// Replacement project's empty .gw must not have been formatted.
+		// Replacement project's empty .bx must not have been formatted.
 		if _, statErr := os.Lstat(filepath.Join(projA, DefaultStateDirName, formatFilename)); !errors.Is(statErr, os.ErrNotExist) {
 			t.Fatalf("replacement project .gw was formatted: %v", statErr)
 		}
@@ -3770,7 +3770,7 @@ func TestFirstCurrentPointerAtomicAgainstConcurrentPrepareRun(t *testing.T) {
 
 	// Pause the writer right after creating the temp file for `current` inside
 	// the private sibling stage (0 bytes written, before rename) and invoke
-	// PrepareRun concurrently: the destination `.gw` is still empty so readers
+	// PrepareRun concurrently: the destination `.bx` is still empty so readers
 	// never observe an empty `current` file.
 	paused := make(chan struct{})
 	release := make(chan struct{})

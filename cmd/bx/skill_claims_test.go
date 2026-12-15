@@ -271,7 +271,7 @@ func newSkillGateway(t *testing.T, exampleYAML []byte, cf *cffake.Fake) *skillGa
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
 	// Another agent stores a secret, whose reference stands for
-	// gwref:stored/<id>.
+	// bxref:stored/<id>.
 	other, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	g := &skillGateway{mgr: mgr, peer: other}
 	res := g.call(t, http.MethodPost, gwclient.RouteTokenize, []byte(`{"value":"skill-stored-secret"}`))

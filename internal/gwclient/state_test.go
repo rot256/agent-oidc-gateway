@@ -27,7 +27,7 @@ func createValidTestWorkspace(t *testing.T, stateDir string) *Workspace {
 
 func TestDiscoveryWalkUpAndCeilingsAndNoHomeFallback(t *testing.T) {
 	base := t.TempDir()
-	// Create a fake $HOME with a valid .gw to verify discovery NEVER falls back to HOME/XDG.
+	// Create a fake $HOME with a valid .bx to verify discovery NEVER falls back to HOME/XDG.
 	fakeHome := filepath.Join(base, "home")
 	if err := os.MkdirAll(fakeHome, 0o700); err != nil {
 		t.Fatal(err)
@@ -35,7 +35,7 @@ func TestDiscoveryWalkUpAndCeilingsAndNoHomeFallback(t *testing.T) {
 	homeWS := createValidTestWorkspace(t, filepath.Join(fakeHome, ".bx"))
 	_ = homeWS.Close()
 
-	// Create workspace at base/project/.gw and nested cwd at base/project/a/b.
+	// Create workspace at base/project/.bx and nested cwd at base/project/a/b.
 	project := filepath.Join(base, "project")
 	nested := filepath.Join(project, "a", "b")
 	if err := os.MkdirAll(nested, 0o755); err != nil {
@@ -45,7 +45,7 @@ func TestDiscoveryWalkUpAndCeilingsAndNoHomeFallback(t *testing.T) {
 	ws := createValidTestWorkspace(t, projGW)
 	_ = ws.Close()
 
-	// Normal upward discovery from nested finds project/.gw.
+	// Normal upward discovery from nested finds project/.bx.
 	found, err := DiscoverExisting(context.Background(), nested, makeMapGetenv(map[string]string{
 		"HOME":            fakeHome,
 		"XDG_CONFIG_HOME": fakeHome,
@@ -58,7 +58,7 @@ func TestDiscoveryWalkUpAndCeilingsAndNoHomeFallback(t *testing.T) {
 	}
 	_ = found.Close()
 
-	// BX_CEILING_DIRECTORIES stops upward walk before reaching project/.gw,
+	// BX_CEILING_DIRECTORIES stops upward walk before reaching project/.bx,
 	// both when starting below project and when starting directly in project.
 	for _, start := range []string{nested, project} {
 		_, err = DiscoverExisting(context.Background(), start, makeMapGetenv(map[string]string{
@@ -71,7 +71,7 @@ func TestDiscoveryWalkUpAndCeilingsAndNoHomeFallback(t *testing.T) {
 		}
 	}
 
-	// Outside any .gw, never falls back to $HOME/.gw.
+	// Outside any .bx, never falls back to $HOME/.bx.
 	emptyDir := filepath.Join(base, "empty")
 	if err := os.MkdirAll(emptyDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -146,7 +146,7 @@ func TestDiscoveryRefusesRejectedCandidateWithoutWalkingUp(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			// Valid parent .gw above the child directory.
+			// Valid parent .bx above the child directory.
 			parentWS := createValidTestWorkspace(t, filepath.Join(root, ".bx"))
 			_ = parentWS.Close()
 
@@ -157,7 +157,7 @@ func TestDiscoveryRefusesRejectedCandidateWithoutWalkingUp(t *testing.T) {
 			badGW := filepath.Join(child, ".bx")
 			tc.setup(t, badGW)
 
-			// DiscoverExisting must refuse and NOT walk up to root/.gw.
+			// DiscoverExisting must refuse and NOT walk up to root/.bx.
 			_, err := DiscoverExisting(context.Background(), child, makeMapGetenv(nil))
 			if !errors.Is(err, ErrPathRejected) {
 				t.Fatalf("DiscoverExisting: got %v, want ErrPathRejected", err)
@@ -285,7 +285,7 @@ func TestGWDirSemantics(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Create a workspace with its own valid .gw inside cwd and another in base.
+	// Create a workspace with its own valid .bx inside cwd and another in base.
 	baseWS := createValidTestWorkspace(t, filepath.Join(base, ".bx"))
 	_ = baseWS.Close()
 	projectDir := filepath.Join(base, "my-project")
@@ -297,7 +297,7 @@ func TestGWDirSemantics(t *testing.T) {
 
 	// 1. BX_DIR set to a non-existent path inside a safe parent:
 	//    DiscoverExisting returns ErrWorkspaceNotFound (never walks upward or
-	//    falls back to cwd/.gw); ResolveForInit creates it with mode 0700 and
+	//    falls back to cwd/.bx); ResolveForInit creates it with mode 0700 and
 	//    writes no .gitignore.
 	privateParent := filepath.Join(base, "private-parent")
 	if err := os.MkdirAll(privateParent, 0o700); err != nil {
@@ -333,7 +333,7 @@ func TestGWDirSemantics(t *testing.T) {
 		t.Fatalf("BX_DIR unexpectedly created .gitignore: err=%v", err)
 	}
 
-	// DiscoverExisting from projectDir (which has its own .gw) opens extDir.
+	// DiscoverExisting from projectDir (which has its own .bx) opens extDir.
 	found, err := DiscoverExisting(context.Background(), projectDir, extEnv)
 	if err != nil {
 		t.Fatalf("DiscoverExisting with BX_DIR: %v", err)
@@ -773,5 +773,96 @@ func TestRecordOmitsAndRejectsEnrollmentExpiresAt(t *testing.T) {
 	defer ws.Close()
 	if _, err := ws.LoadCurrentGeneration(); err == nil {
 		t.Fatal("LoadCurrentGeneration accepted record.json with unknown enrollment_expires_at field")
+	}
+}
+
+func TestStaleRecordTempCleanedOnNextRecordWrite(t *testing.T) {
+	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	work := t.TempDir()
+	res, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	genDir := filepath.Join(work, ".bx", "gens", res.Generation)
+	staleTmp := filepath.Join(genDir, ".tmp.record.json.0123456789abcdef")
+	unrelated := filepath.Join(genDir, "keep-me")
+	if err := os.WriteFile(staleTmp, []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unrelated, []byte("user"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ws, err := openValidatedExistingWorkspace(filepath.Join(work, ".bx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	lock, err := ws.LockExclusive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Unlock()
+	loaded, err := ws.loadGenerationFilesLocked(res.Generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.updateGenerationRecordLocked(res.Generation, loaded.PrivateKey, loaded.Record); err != nil {
+		t.Fatalf("updateGenerationRecordLocked: %v", err)
+	}
+	if _, err := os.Lstat(staleTmp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale %s was not cleaned up: %v", staleTmp, err)
+	}
+	if raw, err := os.ReadFile(unrelated); err != nil || string(raw) != "user" {
+		t.Fatalf("unrelated file was disturbed: %q, %v", raw, err)
+	}
+}
+
+func TestOnlyBXWorkspaceAndSettings(t *testing.T) {
+	work := t.TempDir()
+	old := filepath.Join(work, ".gw")
+	if err := os.Mkdir(old, 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(old, "format")
+	if err := os.WriteFile(marker, []byte("gw-state-v1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"GW_DIR": old, "GW_ORIGIN": "https://old.example", EnvCeilingDirs: filepath.Dir(work)}
+	getenv := func(k string) string { return env[k] }
+	if _, err := DiscoverExisting(t.Context(), work, getenv); !errors.Is(err, ErrWorkspaceNotFound) {
+		t.Fatalf("legacy discovery: %v", err)
+	}
+	if _, err := LoadOrigin(getenv); err == nil {
+		t.Fatal("accepted GW_ORIGIN")
+	}
+	env[EnvDir] = old
+	if _, err := DiscoverExisting(t.Context(), work, getenv); !errors.Is(err, ErrPathRejected) {
+		t.Fatalf("legacy format: %v", err)
+	}
+	delete(env, EnvDir)
+	ws, err := ResolveForInit(t.Context(), work, getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	if ws.Path != filepath.Join(work, ".bx") {
+		t.Fatalf("init chose %s", ws.Path)
+	}
+	if b, err := os.ReadFile(marker); err != nil || string(b) != "gw-state-v1\n" {
+		t.Fatalf("old workspace changed: %q, %v", b, err)
+	}
+}
+
+func TestOnlyBXReferencesAndSigningKey(t *testing.T) {
+	if isGatewaySigningKey("gw:gateway") {
+		t.Fatal("accepted gw signing key")
+	}
+	if _, err := ParseStoredReference("gwref:stored/" + strings.Repeat("a", 32)); err == nil {
+		t.Fatal("accepted gwref stored reference")
+	}
+	refs, raw, err := parseRunReferences([]string{"EXAMPLE=gwref:raw/foo"})
+	if err != nil || len(refs)+len(raw) != 0 {
+		t.Fatalf("legacy reference parsed: %v %v %v", refs, raw, err)
 	}
 }

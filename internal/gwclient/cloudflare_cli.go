@@ -14,7 +14,7 @@ import (
 )
 
 // EnvCloudflareGrant selects the Cloudflare grant `gw cf` uses, written like
-// the selector of a gwref: <scope>@<zone> or <scope>@account.
+// the selector of a bxref: <scope>@<zone> or <scope>@account.
 const EnvCloudflareGrant = "BX_CLOUDFLARE_GRANT"
 
 // Environment variables the cf CLI reads for its API token and API base URL.
@@ -67,7 +67,7 @@ type cloudflareGrant struct {
 func (g cloudflareGrant) String() string { return g.scope + "@" + g.target }
 
 // CloudflareNoGrantToken is cf's API token when no Cloudflare grant is
-// selectable: no live grant, several without GW_CLOUDFLARE_GRANT, or a
+// selectable: no live grant, several without BX_CLOUDFLARE_GRANT, or a
 // selection that names no live grant. It is not a credential. Bxtion
 // answers it on the Cloudflare forwarding route with a Cloudflare API error
 // saying how to get a grant, so cf prints that and commands that do not
@@ -79,7 +79,7 @@ const CloudflareNoGrantToken = "bx-no-cloudflare-grant"
 // name, so API calls fail without reaching Cloudflare.
 const cloudflareNoRouteURL = "https://no-gateway.invalid/client/v4"
 
-// parseCloudflareGrant validates an explicit GW_CLOUDFLARE_GRANT value.
+// parseCloudflareGrant validates an explicit BX_CLOUDFLARE_GRANT value.
 func parseCloudflareGrant(raw string) (cloudflareGrant, error) {
 	f, err := parseForwardSelector("cloudflare", raw)
 	if err != nil {
@@ -91,7 +91,7 @@ func parseCloudflareGrant(raw string) (cloudflareGrant, error) {
 	}, nil
 }
 
-// invalidCloudflareSelection reports a GW_CLOUDFLARE_GRANT selection the
+// invalidCloudflareSelection reports a BX_CLOUDFLARE_GRANT selection the
 // Bxtion refused as a target its scope cannot use, with Bxtion's
 // reason.
 func invalidCloudflareSelection(grant cloudflareGrant, reason string) error {
@@ -172,7 +172,7 @@ type CloudflareWiring struct {
 }
 
 // CloudflareNoRoute is the cf environment without a usable Bxtion route
-// (not enrolled, no GW_CA_FILE, a Bxtion instance without Cloudflare access, or a
+// (not enrolled, no BX_CA_FILE, a Bxtion instance without Cloudflare access, or a
 // CloudflareGatewayError): cf runs, and its API calls fail without reaching
 // Cloudflare.
 func CloudflareNoRoute() CloudflareWiring {
@@ -185,9 +185,9 @@ func CloudflareNoRoute() CloudflareWiring {
 // is CloudflareNoGrantToken. Without a Bxtion route for cf it fails with
 // ErrCloudflareOffline or ErrCloudflareNotConfigured, and when Bxtion
 // cannot be reached or used with a *CloudflareGatewayError. A malformed
-// GW_CLOUDFLARE_GRANT, NODE_EXTRA_CA_CERTS or GW_CA_FILE and failures to
+// BX_CLOUDFLARE_GRANT, NODE_EXTRA_CA_CERTS or BX_CA_FILE and failures to
 // write the CA file are local errors and are returned as they are. A
-// GW_CLOUDFLARE_GRANT Bxtion refuses as a target for its scope is an
+// BX_CLOUDFLARE_GRANT Bxtion refuses as a target for its scope is an
 // ErrCloudflareUsage error with Bxtion's reason.
 func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiring, error) {
 	getenv := defaultGetenv(opts.Getenv)
@@ -252,7 +252,7 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 	switch {
 	case errors.Is(err, ErrForwardGrant):
 		// The grant ended after the capabilities were read.
-		if w.caFile, err = s.refreshServiceCA(ctx, caBundle, w.caFile); err != nil {
+		if err := s.Workspace.verifyPathMatchesOpenFDLocked(); err != nil {
 			return CloudflareWiring{}, err
 		}
 		return w, nil
@@ -267,7 +267,7 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 	case err != nil:
 		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, err)
 	}
-	if w.caFile, err = s.refreshServiceCA(ctx, caBundle, w.caFile); err != nil {
+	if err := s.Workspace.verifyPathMatchesOpenFDLocked(); err != nil {
 		return CloudflareWiring{}, err
 	}
 	w.token = b.Token

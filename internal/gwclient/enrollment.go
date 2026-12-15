@@ -264,7 +264,7 @@ type ReplaceRequiredError struct {
 	WorkspacePath string
 	Name          string
 	Origin        string // the enrollment's origin
-	Configured    string // GW_ORIGIN
+	Configured    string // BX_ORIGIN
 	Rejection     error  // why Bxtion rejects it (ReplaceInherited only)
 }
 
@@ -332,9 +332,8 @@ type InitOptions struct {
 	Replace          bool
 	Getenv           GetenvFunc
 	Now              func() time.Time
-	Warnings         io.Writer     // optional destination for cleanup warnings
-	LeftoverReported *atomic.Bool  // optional per-invocation guard so leftovers are scanned at most once
-	LegacyWarner     *LegacyWarner // optional deduplicator for legacy alias warnings
+	Warnings         io.Writer    // optional destination for cleanup warnings
+	LeftoverReported *atomic.Bool // optional per-invocation guard so leftovers are scanned at most once
 	// keepLocalUsable skips Bxtion liveness probe when an existing
 	// same-origin leaf is already locally unexpired. Used only by pre-exec
 	// enrollment so processes losing a first-use lock race reuse the winner's
@@ -584,14 +583,9 @@ func initNewWorkspace(
 			return InitResult{}, rejectErr
 		}
 		_ = ws.Close()
-		if migratedErr := checkExplicitMigratedSibling(stateDir); migratedErr != nil {
-			return InitResult{}, migratedErr
-		}
 		replaceEmpty = true
 	} else if !errors.Is(openErr, os.ErrNotExist) {
 		return InitResult{}, openErr
-	} else if migratedErr := checkExplicitMigratedSibling(stateDir); migratedErr != nil {
-		return InitResult{}, migratedErr
 	}
 
 	// Report any abandoned staging directories from a previously killed
@@ -912,7 +906,6 @@ func initExistingWorkspace(
 		return InitResult{}, fmt.Errorf("stat workspace directory %s: %w", ws.Path, err)
 	}
 	wsPath := ws.Path
-	warnLegacyWorkspaceOnce(ws, opts.LegacyWarner, opts.Warnings)
 
 	var currentExpect currentPointerExpectation
 	if existing != nil {
@@ -1153,15 +1146,7 @@ func resolveInitTarget(ctx context.Context, cwd string, getenv GetenvFunc) (*Wor
 		if err := validateCleanAbsPath(envDir); err != nil {
 			return nil, nil, nil, "", safeWrap(fmt.Sprintf("%s must be a clean absolute path", EnvDir), err)
 		}
-		ws, lock, existing, createDir, err := inspectDirect(envDir)
-		if err == nil && createDir != "" {
-			if isMissingOrEmptyDir(envDir) {
-				if migratedErr := checkExplicitMigratedSibling(envDir); migratedErr != nil {
-					return nil, nil, nil, "", migratedErr
-				}
-			}
-		}
-		return ws, lock, existing, createDir, err
+		return inspectDirect(envDir)
 	}
 
 	ceilings, err := ParseCeilingDirs(getenv(EnvCeilingDirs))
@@ -1176,59 +1161,38 @@ func resolveInitTarget(ctx context.Context, cwd string, getenv GetenvFunc) (*Wor
 		return nil, nil, nil, "", rejectPath("working directory %s is excluded by %s; set %s to enroll", startDir, EnvCeilingDirs, EnvDir)
 	}
 
-	cand, legacy, found, err := walkForStateDir(startDir, ceilings)
+	cand, found, err := walkForStateDir(startDir, ceilings)
 	if err != nil {
 		return nil, nil, nil, "", err
 	}
 	own := filepath.Join(startDir, DefaultStateDirName)
-	const maxLegacyMigrationRetries = 3
-	for attempt := 0; attempt < maxLegacyMigrationRetries; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, nil, "", err
-		}
-		if !found {
-			return nil, nil, nil, own, nil
-		}
-		if cand == own {
-			return inspectDirect(own)
-		}
-
-		// Candidate in a parent directory (or legacy .gw in cwd): inspect read-only
-		// without modifying it. Empty directories are passed over so new enrollments
-		// create <cwd>/.bx without touching a legacy .gw.
-		ws, err := openInheritedWorkspace(cand)
-		if errors.Is(err, errNoInheritedWorkspace) {
-			if legacy && attempt+1 < maxLegacyMigrationRetries {
-				nextCand, nextLegacy, nextFound, levelErr := inspectStateDirAtLevel(filepath.Dir(cand))
-				if levelErr != nil {
-					return nil, nil, nil, "", levelErr
-				}
-				if nextFound && nextCand != cand {
-					cand, legacy = nextCand, nextLegacy
-					continue
-				}
-			}
-			return nil, nil, nil, own, nil
-		}
-		if err != nil {
-			return nil, nil, nil, "", err
-		}
-		ws.Inherited = filepath.Dir(cand) != startDir
-		ws.LegacyStateDir = legacy
-		lock, existing, err := lockAndLoadEnrollment(ctx, ws)
-		if err != nil {
-			_ = ws.Close()
-			return nil, nil, nil, "", err
-		}
-		if existing != nil {
-			return ws, lock, existing, "", nil
-		}
-		rejectErr := ws.rejectNonWorkspaceDirError()
-		_ = lock.Unlock()
-		_ = ws.Close()
-		return nil, nil, nil, "", rejectErr
+	if !found {
+		return nil, nil, nil, own, nil
 	}
-	return nil, nil, nil, own, nil
+	if cand == own {
+		return inspectDirect(own)
+	}
+
+	// Candidate in a parent directory: inspect read-only without modifying it.
+	ws, err := openInheritedWorkspace(cand)
+	if errors.Is(err, errNoInheritedWorkspace) {
+		return nil, nil, nil, own, nil
+	}
+	if err != nil {
+		return nil, nil, nil, "", err
+	}
+	lock, existing, err := lockAndLoadEnrollment(ctx, ws)
+	if err != nil {
+		_ = ws.Close()
+		return nil, nil, nil, "", err
+	}
+	if existing != nil {
+		return ws, lock, existing, "", nil
+	}
+	rejectErr := ws.rejectNonWorkspaceDirError()
+	_ = lock.Unlock()
+	_ = ws.Close()
+	return nil, nil, nil, "", rejectErr
 }
 
 func lockAndLoadEnrollment(ctx context.Context, ws *Workspace) (*WorkspaceLock, *LoadedGeneration, error) {
@@ -1404,10 +1368,10 @@ func runIssuerRotationBootstrapCheck(
 }
 
 // enrollBeforeExec enrolls before gw starts a tool whose gw helpers run
-// without the bootstrap token: gw strips GW_CLIENT_TOKEN(_FILE) from every
-// child, so git's gw --gw-ssh and gw -Y sign helpers and the AWS
+// without the bootstrap token: bx strips BX_CLIENT_TOKEN(_FILE) from every
+// child, so git's bx --bx-ssh and bx -Y sign helpers and the AWS
 // credential_process helper cannot enroll themselves. It enrolls (see
-// autoEnroll) only when GW_ORIGIN and a bootstrap token are set and the
+// autoEnroll) only when BX_ORIGIN and a bootstrap token are set and the
 // local state shows no usable enrollment: none at all, or a certificate that
 // expired. With whenNone false it leaves a working tree without any
 // workspace alone. It does not contact Bxtion otherwise, so a usable
@@ -1462,7 +1426,7 @@ func enrollBeforeExecOrWarn(ctx context.Context, opts SessionOptions, whenNone b
 }
 
 // localEnrollmentProblem reports, from local state only, why the workspace
-// has no usable enrollment for GW_ORIGIN: ErrWorkspaceNotFound,
+// has no usable enrollment for BX_ORIGIN: ErrWorkspaceNotFound,
 // ErrNotEnrolled or ErrCertificateExpired. It returns nil when the
 // enrollment looks usable, and for any state automatic enrollment must not
 // touch (invalid state, an enrollment for another origin).
@@ -1547,7 +1511,6 @@ func autoEnrollWithOptions(ctx context.Context, opts SessionOptions, cause error
 		Now:              opts.Now,
 		Warnings:         warnings,
 		LeftoverReported: opts.LeftoverReported,
-		LegacyWarner:     opts.LegacyWarner,
 		keepLocalUsable:  keepLocalUsable,
 	})
 	if err != nil {

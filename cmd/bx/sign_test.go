@@ -899,7 +899,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		}
 	}
 
-	// Explicitly empty BX_DIR= must fail closed even in a directory with no .gw
+	// Explicitly empty BX_DIR= must fail closed even in a directory with no .bx
 	// (distinct from BX_DIR being unset, which is case a).
 	emptyGWDirNoWS := filepath.Join(root, "empty-gwdir-no-ws")
 	if err := os.Mkdir(emptyGWDirNoWS, 0o700); err != nil {
@@ -944,7 +944,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("HEAD moved with nonexistent explicit BX_DIR: got %s, want %s", got, headBefore503)
 	}
 
-	// Missing .gw/current does not block local commands (status/diff/log), and
+	// Missing .bx/current does not block local commands (status/diff/log), and
 	// fails closed at sentinel sign time with bx init remedy and unchanged HEAD.
 	curPtr := filepath.Join(wsDir, ".bx", "current")
 	savedCurPtr := filepath.Join(root, "saved-current")
@@ -1027,7 +1027,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("HEAD moved with expired certificate: got %s, want %s", got, expiredHeadBefore)
 	}
 
-	// Without an active enrollment (no .gw, or an unenrolled .gw via implicit
+	// Without an active enrollment (no .bx, or an unenrolled .bx via implicit
 	// discovery or explicit BX_DIR), unsigned commits and local commands stay
 	// plain git with empty stderr, while sentinel-signed commits fail closed at
 	// sign time with a "bx init" remedy and unchanged HEAD.
@@ -1378,7 +1378,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
 
-	// 11. No `.gw/bin` directory is ever created, and if Bxtion signing config
+	// 11. No `.bx/bin` directory is ever created, and if Bxtion signing config
 	// disappears between preflight and `gw -Y sign ...`, the helper reports the
 	// operator remedy without minting an SSH cert or dialing sign@.
 	if _, err := os.Lstat(filepath.Join(wsDir, ".bx", "bin")); !errors.Is(err, os.ErrNotExist) {

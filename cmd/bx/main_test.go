@@ -195,7 +195,7 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 		gwclient.EnvClientToken: token,
 	}
 	// bx init names its workspace's state directory: it otherwise reuses
-	// any .gw above the test's directory.
+	// any .bx above the test's directory.
 	getenvIn := func(ws string) gwclient.GetenvFunc {
 		return func(k string) string {
 			if k == gwclient.EnvDir {
@@ -245,7 +245,7 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 
 	// Once the certificates expire, bx init in a subdirectory leaves the
 	// parent's enrollment alone, --replace replaces it there, and bx init
-	// in the directory that holds .gw replaces its own without the flag.
+	// in the directory that holds .bx replaces its own without the flag.
 	sub := filepath.Join(workDir, "sub")
 	if err := os.Mkdir(sub, 0o755); err != nil {
 		t.Fatal(err)

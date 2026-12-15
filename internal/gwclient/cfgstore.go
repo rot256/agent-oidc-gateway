@@ -66,7 +66,7 @@ func isValidGeneratedConfigName(name string) bool {
 }
 
 // writeGeneratedConfig atomically writes a generated config file inside
-// .gw/gens/<gen>/cfg/<name> (0700 dir; 0400 for aws-config, 0600 for CA
+// .bx/gens/<gen>/cfg/<name> (0700 dir; 0400 for aws-config, 0600 for CA
 // bundles), skipping the rewrite when the existing private file already
 // matches content and mode. CA bundles are named by a hash of their content so
 // concurrent runs with different trust roots never overwrite each other; files
@@ -98,7 +98,6 @@ func (w *Workspace) writeGeneratedConfig(ctx context.Context, genID, name string
 	if current != genID {
 		return "", ErrGenerationRetired
 	}
-	w.maybeRewriteMigratedRecordLocked(genID)
 	genFD, err := w.openGenerationDir(genID)
 	if err != nil {
 		return "", fmt.Errorf("open generation directory for %s: %w", name, err)

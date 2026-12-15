@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
@@ -85,7 +84,7 @@ var ErrGatewayLocked = errors.New("the Bxtion server is locked; an operator must
 var ErrGatewayShuttingDown = errors.New("the Bxtion server is shutting down")
 
 // ErrOriginMismatch indicates the workspace is enrolled for a different Bxtion
-// origin than GW_ORIGIN.
+// origin than BX_ORIGIN.
 var ErrOriginMismatch = errors.New("workspace origin mismatch")
 
 type originMismatchError struct {
@@ -480,9 +479,6 @@ type SessionOptions struct {
 	// abandoned staging directories are scanned at most once per invocation
 	// even if session setup fails.
 	LeftoverReported *atomic.Bool
-	// LegacyWarner deduplicates deprecation warnings for legacy gw aliases
-	// across one invocation.
-	LegacyWarner *LegacyWarner
 	// DetectSourceIP finds the public source IP that standing AWS access
 	// binds credentials to; nil uses PublicIPv4.
 	DetectSourceIP func(context.Context, GetenvFunc) (string, error)
@@ -505,8 +501,6 @@ type GatewaySession struct {
 	renewPosted bool
 
 	genMu            sync.RWMutex
-	cwd              string
-	getenv           GetenvFunc
 	mode             CallMode
 	warnings         io.Writer
 	warnMu           sync.Mutex
@@ -515,40 +509,6 @@ type GatewaySession struct {
 
 	pollMu      sync.Mutex
 	pollClients map[time.Duration]*http.Client
-}
-
-// rediscoverMigratedWorkspace re-runs workspace discovery after a concurrent
-// .gw -> .bx migration invalidated s.Workspace.Path, swapping s.Workspace only
-// when the rediscovered path resolves to the exact same directory inode.
-func (s *GatewaySession) rediscoverMigratedWorkspace(ctx context.Context) error {
-	if s == nil || s.Workspace == nil || s.Workspace.dirFD < 0 {
-		return ErrWorkspaceRelocated
-	}
-	var oldSt syscall.Stat_t
-	if err := syscall.Fstat(s.Workspace.dirFD, &oldSt); err != nil {
-		return fmt.Errorf("stat open workspace descriptor: %w", err)
-	}
-	fresh, err := DiscoverExisting(ctx, s.cwd, s.getenv)
-	if err != nil {
-		return err
-	}
-	var newSt syscall.Stat_t
-	if err := syscall.Fstat(fresh.dirFD, &newSt); err != nil {
-		_ = fresh.Close()
-		return fmt.Errorf("stat rediscovered workspace descriptor: %w", err)
-	}
-	if !sameFileIdentity(oldSt, newSt) {
-		_ = fresh.Close()
-		return ErrWorkspaceRelocated
-	}
-	s.genMu.Lock()
-	oldWS := s.Workspace
-	s.Workspace = fresh
-	s.genMu.Unlock()
-	if oldWS != nil {
-		_ = oldWS.Close()
-	}
-	return nil
 }
 
 func (s *GatewaySession) generation() *LoadedGeneration {
@@ -809,9 +769,6 @@ func openGatewaySessionOnce(ctx context.Context, opts SessionOptions, ws *Worksp
 		}
 	}()
 
-	if ws != nil && ws.LegacyStateDir {
-		warnLegacyWorkspaceOnce(ws, opts.LegacyWarner, firstNonNilWriter(opts.Warnings, opts.Notices))
-	}
 	if opts.checkWorkspace != nil {
 		if err := opts.checkWorkspace(ws); err != nil {
 			return nil, err
@@ -909,8 +866,6 @@ func openGatewaySessionOnce(ctx context.Context, opts SessionOptions, ws *Worksp
 		Renewed:          renewed,
 		nowFn:            nowFn,
 		renewPosted:      renewPosted,
-		cwd:              opts.Cwd,
-		getenv:           getenv,
 		mode:             opts.Mode,
 		warnings:         opts.Warnings,
 		warnedExpiry:     warnedExpiry,

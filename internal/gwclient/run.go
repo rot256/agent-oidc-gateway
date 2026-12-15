@@ -31,34 +31,29 @@ type runReference struct {
 type forwardReference struct {
 	runReference
 	selector forwardSelector
-	legacy   bool
 }
 
 // parseRunReferences validates references before any Bxtion use.
-func parseRunReferences(env []string) ([]forwardReference, []rawReference, bool, error) {
+func parseRunReferences(env []string) ([]forwardReference, []rawReference, error) {
 	names := make(map[string]int, len(env))
 	var refs []forwardReference
 	var rawRefs []rawReference
-	usedLegacy := false
 	for _, pair := range env {
 		name, value, _ := strings.Cut(pair, "=")
 		names[name]++
-		raw, ok, legacy := CutSecretRefPrefix(value)
+		raw, ok := strings.CutPrefix(value, SecretRefPrefix)
 		if !ok {
 			continue
 		}
-		if legacy {
-			usedLegacy = true
-		}
 		if name == "" {
-			return nil, nil, false, safeSentinel(ErrRunUsage, ": reference has an empty variable name")
+			return nil, nil, safeSentinel(ErrRunUsage, ": reference has an empty variable name")
 		}
 		kind, target, _ := strings.Cut(raw, "/")
 		ref := runReference{name: name, original: pair}
 		if kind == "raw" {
 			item, err := parseRawSelector(target)
 			if err != nil {
-				return nil, nil, false, safeSentinel(ErrRunUsage, fmt.Sprintf(": malformed reference in %q", name))
+				return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": malformed reference in %q", name))
 			}
 			rawRefs = append(rawRefs, rawReference{runReference: ref, item: item})
 			continue
@@ -66,35 +61,34 @@ func parseRunReferences(env []string) ([]forwardReference, []rawReference, bool,
 		if kind == "stored" {
 			item, err := parseStoredSelector(target)
 			if err != nil {
-				return nil, nil, false, safeSentinel(ErrRunUsage, fmt.Sprintf(": malformed reference in %q", name))
+				return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": malformed reference in %q", name))
 			}
 			rawRefs = append(rawRefs, rawReference{runReference: ref, item: item})
 			continue
 		}
 		f, err := parseForwardSelector(kind, target)
 		if err != nil {
-			return nil, nil, false, safeSentinel(ErrRunUsage, fmt.Sprintf(": malformed reference in %q", name))
+			return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": malformed reference in %q", name))
 		}
-		refs = append(refs, forwardReference{runReference: ref, selector: f, legacy: legacy})
+		refs = append(refs, forwardReference{runReference: ref, selector: f})
 	}
 	for _, ref := range refs {
 		if names[ref.name] != 1 {
-			return nil, nil, false, safeSentinel(ErrRunUsage, fmt.Sprintf(": duplicate environment variable %q", ref.name))
+			return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": duplicate environment variable %q", ref.name))
 		}
-		if names[ref.name+ForwardURLSuffix] > 0 || names[ref.name+ForwardCAFileSuffix] > 0 ||
-			(ref.legacy && (names[ref.name+LegacyForwardURLSuffix] > 0 || names[ref.name+LegacyForwardCAFileSuffix] > 0)) {
-			return nil, nil, false, safeSentinel(ErrRunUsage, fmt.Sprintf(": companion variable already set for %q", ref.name))
+		if names[ref.name+ForwardURLSuffix] > 0 || names[ref.name+ForwardCAFileSuffix] > 0 {
+			return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": companion variable already set for %q", ref.name))
 		}
 	}
 	for _, ref := range rawRefs {
 		if names[ref.name] != 1 {
-			return nil, nil, false, safeSentinel(ErrRunUsage, fmt.Sprintf(": duplicate environment variable %q", ref.name))
+			return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": duplicate environment variable %q", ref.name))
 		}
 	}
 	if len(rawRefs) > maxRawItems {
-		return nil, nil, false, safeSentinel(ErrRunUsage, fmt.Sprintf(": at most %d raw references are allowed", maxRawItems))
+		return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": at most %d raw references are allowed", maxRawItems))
 	}
-	return refs, rawRefs, usedLegacy, nil
+	return refs, rawRefs, nil
 }
 
 // PrepareRun applies requested provider wiring and whole-value references to a
@@ -104,12 +98,9 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	if err := checkExecSize(path, argv, env); err != nil {
 		return nil, err
 	}
-	refs, rawRefs, usedLegacyRef, err := parseRunReferences(env)
+	refs, rawRefs, err := parseRunReferences(env)
 	if err != nil {
 		return nil, err
-	}
-	if usedLegacyRef {
-		warnLegacySecretRefOnce(opts.LegacyWarner, firstNonNilWriter(opts.Warnings, opts.Notices))
 	}
 	noRefs := len(refs) == 0 && len(rawRefs) == 0
 
@@ -171,23 +162,21 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			_ = ws.Close()
 		}
 	}()
-	warnLegacyWorkspaceOnce(ws, opts.LegacyWarner, firstNonNilWriter(opts.Warnings, opts.Notices))
 
 	// Always isolate ambient AWS credentials and wire the lazy credential_process
 	// without consulting Bxtion capabilities; only direct AWS CLI invocations
 	// replace HOME or fail on unsupported workspace/binary path characters.
-	// wireAWS returns the generation the wiring names ("" for none).
-	wireAWS := func(w *Workspace) (string, error) {
+	wireAWS := func(w *Workspace) error {
 		wiring, err := w.prepareAWSExec(ctx, isolateAWSHome)
 		if err != nil {
 			var pathErr awsConfigPathError
 			if isolateAWSHome || !errors.As(err, &pathErr) {
-				return "", err
+				return err
 			}
 			wiring = offlineAWSWiring(false)
 		}
 		env = wiring.Environ(env)
-		return wiring.generation, nil
+		return nil
 	}
 	var notEnrolled bool
 	if ws != nil {
@@ -232,28 +221,8 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		if enrollFailed {
 			wireTarget = nil
 		}
-		const maxRediscover = 3
-		for attempt := 0; attempt < maxRediscover; attempt++ {
-			_, wireErr := wireAWS(wireTarget)
-			if wireErr == nil {
-				break
-			}
-			if wireTarget != nil && errors.Is(wireErr, ErrWorkspaceRelocated) && attempt+1 < maxRediscover {
-				_ = ws.Close()
-				ws = nil
-				wireTarget = nil
-				rediscovered, derr := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
-				if errors.Is(derr, ErrWorkspaceNotFound) || errors.Is(derr, ErrNotEnrolled) {
-					continue
-				}
-				if derr != nil {
-					return nil, derr
-				}
-				ws = rediscovered
-				wireTarget = ws
-				continue
-			}
-			return nil, wireErr
+		if err := wireAWS(wireTarget); err != nil {
+			return nil, err
 		}
 		if err = checkExecSize(path, argv, env); err != nil {
 			return nil, err
@@ -273,27 +242,8 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	defer func() { _ = s.Close() }()
 	// Defer on-disk AWS wiring until openGatewaySession has selected a usable
 	// generation so an expired generation is never modified before replacement
-	// acceptance or after rejection. If a concurrent migration moved .gw -> .bx,
-	// rediscover the workspace and rebuild the AWS wiring before launching.
-	wireSessionAWS := func() (string, error) {
-		for attempt := 0; attempt < 3; attempt++ {
-			wsPath := s.Workspace.Path
-			_, werr := wireAWS(s.Workspace)
-			if werr == nil {
-				return wsPath, nil
-			}
-			if errors.Is(werr, ErrWorkspaceRelocated) && attempt < 2 {
-				if rerr := s.rediscoverMigratedWorkspace(ctx); rerr != nil {
-					return "", rerr
-				}
-				continue
-			}
-			return "", werr
-		}
-		return "", ErrWorkspaceRelocated
-	}
-	wiredWSPath, err := wireSessionAWS()
-	if err != nil {
+	// acceptance or after rejection.
+	if err := wireAWS(s.Workspace); err != nil {
 		return nil, err
 	}
 
@@ -328,49 +278,10 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			return nil, err
 		}
 	}
-	var caBundle []byte
 	var caFile string
-	refreshSessionPaths := func() error {
-		if err := s.Workspace.verifyPathMatchesOpenFDLocked(); err == nil {
-			if s.Workspace.Path == wiredWSPath {
-				return nil
-			}
-		} else if !errors.Is(err, ErrWorkspaceRelocated) {
-			return err
-		} else {
-			if rerr := s.rediscoverMigratedWorkspace(ctx); rerr != nil {
-				return rerr
-			}
-		}
-		var werr error
-		wiredWSPath, werr = wireSessionAWS()
-		if werr != nil {
-			return werr
-		}
-		if caFile != "" && caBundle != nil {
-			newCA, cerr := s.publishServiceCA(ctx, caBundle)
-			if cerr != nil {
-				return cerr
-			}
-			if newCA != caFile {
-				oldCA := caFile
-				for i, entry := range env {
-					k, v, ok := strings.Cut(entry, "=")
-					if !ok || v != oldCA {
-						continue
-					}
-					if k == "SSL_CERT_FILE" || strings.HasSuffix(k, ForwardCAFileSuffix) || strings.HasSuffix(k, LegacyForwardCAFileSuffix) {
-						env[i] = k + "=" + newCA
-					}
-				}
-				caFile = newCA
-			}
-		}
-		return nil
-	}
 	useBearers := wantHCloudBearer || len(refs) != 0
 	if !useBearers && len(rawRefs) == 0 {
-		if err := refreshSessionPaths(); err != nil {
+		if err := s.Workspace.verifyPathMatchesOpenFDLocked(); err != nil {
 			return nil, err
 		}
 		if err = checkExecSize(path, argv, env); err != nil {
@@ -383,19 +294,13 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	}
 
 	if useBearers {
-		var err error
-		caBundle, err = serviceCABundle(getenv)
+		caBundle, err := serviceCABundle(getenv)
 		if err != nil {
 			return nil, err
 		}
 		caFile, err = s.publishServiceCA(ctx, caBundle)
 		if err != nil {
 			return nil, err
-		}
-		if s.Workspace.Path != wiredWSPath {
-			if wiredWSPath, err = wireSessionAWS(); err != nil {
-				return nil, err
-			}
 		}
 	}
 	if wantHCloudBearer {
@@ -476,7 +381,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			return nil, err
 		}
 	}
-	if err := refreshSessionPaths(); err != nil {
+	if err := s.Workspace.verifyPathMatchesOpenFDLocked(); err != nil {
 		return nil, err
 	}
 	return env, nil
@@ -504,9 +409,7 @@ func planForwardEnvironment(origin string, capabilities *CloudflareCapability, c
 		}
 		_, hasURL := positions[ref.name+ForwardURLSuffix]
 		_, hasCA := positions[ref.name+ForwardCAFileSuffix]
-		_, hasLegacyURL := positions[ref.name+LegacyForwardURLSuffix]
-		_, hasLegacyCA := positions[ref.name+LegacyForwardCAFileSuffix]
-		if hasURL || hasCA || (ref.legacy && (hasLegacyURL || hasLegacyCA)) {
+		if hasURL || hasCA {
 			return nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": companion variable already set for %q", ref.name))
 		}
 		baseURL, err := ref.selector.baseURL(origin, capabilities)
@@ -518,12 +421,7 @@ func planForwardEnvironment(origin string, capabilities *CloudflareCapability, c
 		if caFile != "" {
 			env = append(env, ref.name+ForwardCAFileSuffix+"="+caFile)
 		}
-		if ref.legacy {
-			env = append(env, ref.name+LegacyForwardURLSuffix+"="+baseURL)
-			if caFile != "" {
-				env = append(env, ref.name+LegacyForwardCAFileSuffix+"="+caFile)
-			}
-		}
+
 	}
 	return env, nil
 }

@@ -256,7 +256,7 @@ func (s *GatewaySession) MintSSHCertificate(ctx context.Context) (ssh.Signer, SS
 
 // ResolveSSHEndpoint confirms Bxtion's advertised SSH host and port from
 // authenticated capabilities against expectedHost and requestedPort, and
-// resolves the known_hosts file path from GW_KNOWN_HOSTS_FILE (falling back to
+// resolves the known_hosts file path from BX_KNOWN_HOSTS_FILE (falling back to
 // capabilities agent.known_hosts_path).
 func ResolveSSHEndpoint(caps CapabilitiesResponse, expectedHost string, requestedPort int, getenv GetenvFunc) (SSHEndpoint, error) {
 	getenv = defaultGetenv(getenv)

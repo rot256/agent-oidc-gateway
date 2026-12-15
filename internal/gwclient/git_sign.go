@@ -51,7 +51,7 @@ var (
 	// ErrSignatureFileExists indicates the target .sig file already exists.
 	ErrSignatureFileExists = errors.New("signature file already exists (refusing to overwrite)")
 
-	// ErrUnexpectedSignHelperArgs indicates the gw:gateway signing sentinel
+	// ErrUnexpectedSignHelperArgs indicates the bx:bxtion signing sentinel
 	// appeared in a `gw -Y sign ...` invocation whose arguments do not match Git's
 	// expected `-Y sign -n git -f <key> [-U] <file>` form.
 	ErrUnexpectedSignHelperArgs = errors.New("unexpected signing helper arguments for Bxtion sentinel")
@@ -95,7 +95,7 @@ func (e *SignProgramLookupError) Unwrap() []error {
 	return []error{ErrSignProgramLookup}
 }
 
-// UnexpectedSignHelperArgsError is returned when the gw:gateway signing
+// UnexpectedSignHelperArgsError is returned when the bx:bxtion signing
 // sentinel is passed to the signing helper with arguments that do not match
 // Git's expected `-Y sign -n git -f <key> [-U] <file>` invocation.
 type UnexpectedSignHelperArgsError struct {
@@ -419,28 +419,17 @@ func inspectSignGrant(liveGrants []RequestPairResult, permission string) (bool, 
 	return hasSign, nil
 }
 
-// lookupExplicitGWDir reports whether BX_DIR (or legacy GW_DIR) is present in
+// lookupExplicitGWDir reports whether BX_DIR is present in
 // the caller's environment (even when set to an empty string) and returns its
 // value.
 func lookupExplicitGWDir(environ []string, rawGetenv, getenv GetenvFunc) (val string, present bool) {
-	legacyDir, _ := LegacyEnvAlias(EnvDir)
 	if environ != nil {
 		if v, ok := lookupEnvSlice(environ, EnvDir); ok {
 			return v, true
 		}
-		if legacyDir != "" {
-			if v, ok := lookupEnvSlice(environ, legacyDir); ok {
-				return v, true
-			}
-		}
 	} else if rawGetenv == nil {
 		if v, ok := os.LookupEnv(EnvDir); ok {
 			return v, true
-		}
-		if legacyDir != "" {
-			if v, ok := os.LookupEnv(legacyDir); ok {
-				return v, true
-			}
 		}
 	}
 	if v := getenv(EnvDir); v != "" {
@@ -696,28 +685,14 @@ func validateLocalSignPayload(payload []byte) (parsedSignPayload, error) {
 	}, nil
 }
 
-// classifyGatewaySigningKey reports whether keyFile selects Bxtion signing:
-// either the -f argument literally equals GitSigningKeySentinel (bx:bxtion)
-// or LegacySigningKeySentinel (gw:gateway), or keyFile is a regular file whose
-// trimmed content equals one of those sentinels (from key::bx:bxtion or
-// key::gw:gateway). A real file named `bx:bxtion` in cwd is shadowed by the
-// sentinel (reference it as `./bx:bxtion`). Any other key passes through
-// unchanged to the user's configured gpg.ssh.program (or ssh-keygen) without
-// contacting Bxtion.
-func classifyGatewaySigningKey(keyFile string) (sentinel bool, legacy bool) {
-	if s, leg := IsSigningKeySentinel(keyFile); s {
-		return true, leg
+// isGatewaySigningKey recognizes the literal sentinel and the key file
+// written by Git for key::bx:bxtion.
+func isGatewaySigningKey(keyFile string) bool {
+	if keyFile == GitSigningKeySentinel {
+		return true
 	}
 	keyBytes, err := readRegularBoundedFile(keyFile, maxSignKeyFileBytes)
-	if err != nil {
-		return false, false
-	}
-	return IsSigningKeySentinel(string(bytes.TrimSpace(keyBytes)))
-}
-
-func isGatewaySigningKey(keyFile string) bool {
-	s, _ := classifyGatewaySigningKey(keyFile)
-	return s
+	return err == nil && string(bytes.TrimSpace(keyBytes)) == GitSigningKeySentinel
 }
 
 // isSignActionArgs reports whether args invoke ssh-keygen's `-Y sign` action.
@@ -732,15 +707,11 @@ func isSignActionArgs(args []string) bool {
 }
 
 // argsReferencesGatewaySentinel reports whether args mention GitSigningKeySentinel
-// (or LegacySigningKeySentinel) directly or via any `-f <key>` / `-f<key>` key file argument.
+// directly or via any `-f <key>` / `-f<key>` key file argument.
 func argsReferencesGatewaySentinel(args []string) bool {
 	const keyPrefixSentinel = "key::" + GitSigningKeySentinel
-	const legacyKeyPrefixSentinel = "key::" + LegacySigningKeySentinel
 	isSentinelArg := func(s string) bool {
-		if ok, _ := IsSigningKeySentinel(s); ok {
-			return true
-		}
-		return s == keyPrefixSentinel || s == legacyKeyPrefixSentinel
+		return s == GitSigningKeySentinel || s == keyPrefixSentinel
 	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -802,12 +773,8 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 		}
 		return nativeSignHelperResult(ctx, opts)
 	}
-	sentinel, legacyKey := classifyGatewaySigningKey(inv.KeyFile)
-	if !sentinel {
+	if !isGatewaySigningKey(inv.KeyFile) {
 		return nativeSignHelperResult(ctx, opts)
-	}
-	if legacyKey {
-		WarnLegacySigningKey(opts.Stderr)
 	}
 
 	sigPath := inv.DataFile + ".sig"

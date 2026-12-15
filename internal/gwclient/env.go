@@ -20,6 +20,11 @@ import (
 )
 
 const (
+	BinaryName          = "bx"
+	SecretRefPrefix     = "bxref:"
+	ForwardURLSuffix    = "_BX_URL"
+	ForwardCAFileSuffix = "_BX_CA_FILE"
+
 	// EnvOrigin is Bxtion HTTPS origin (https://host[:port]).
 	EnvOrigin = "BX_ORIGIN"
 	// EnvServerCert is the absolute path to the pinned server leaf cert PEM file.
@@ -60,10 +65,10 @@ func defaultGetenv(fn GetenvFunc) GetenvFunc {
 	if fn == nil {
 		fn = os.Getenv
 	}
-	return WrapLegacyEnv(fn, nil, nil)
+	return fn
 }
 
-// LoadOrigin reads and canonicalizes GW_ORIGIN from the environment without
+// LoadOrigin reads and canonicalizes BX_ORIGIN from the environment without
 // echoing rejected input in error messages.
 func LoadOrigin(getenv GetenvFunc) (tlsutil.CanonicalOrigin, error) {
 	getenv = defaultGetenv(getenv)
@@ -78,7 +83,7 @@ func LoadOrigin(getenv GetenvFunc) (tlsutil.CanonicalOrigin, error) {
 	return origin, nil
 }
 
-// LoadEndpointConfig reads GW_ORIGIN, GW_SERVER_CERT, and proxy settings from
+// LoadEndpointConfig reads BX_ORIGIN, BX_SERVER_CERT, and proxy settings from
 // the environment on each invocation. Server pins are never persisted.
 func LoadEndpointConfig(getenv GetenvFunc) (EndpointConfig, error) {
 	getenv = defaultGetenv(getenv)
@@ -133,12 +138,12 @@ func newProxyDialer(getenv GetenvFunc, dialTimeout time.Duration) (*tlsutil.Prox
 	})
 }
 
-// ErrNoBootstrapToken reports that neither GW_CLIENT_TOKEN nor
-// GW_CLIENT_TOKEN_FILE is set, so gw cannot enroll.
+// ErrNoBootstrapToken reports that neither BX_CLIENT_TOKEN nor
+// BX_CLIENT_TOKEN_FILE is set, so bx cannot enroll.
 var ErrNoBootstrapToken = errors.New("no bootstrap token")
 
 // LoadBootstrapToken reads the operator-provisioned gwc_ bootstrap token from
-// exactly one of GW_CLIENT_TOKEN or GW_CLIENT_TOKEN_FILE. It is consulted
+// exactly one of BX_CLIENT_TOKEN or BX_CLIENT_TOKEN_FILE. It is consulted
 // only to enroll (gw init, or a command that finds no usable enrollment) and
 // never echoes token material in errors.
 func LoadBootstrapToken(getenv GetenvFunc) (string, error) {

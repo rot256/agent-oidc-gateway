@@ -143,7 +143,7 @@ func TestInitRefusesParentDirectoryWorkspace(t *testing.T) {
 
 // TestEnvNoDirStaysInTestWorkspace: the enrollment tests run gw with BX_DIR
 // unset, so gw searches upward from the working directory. A caller's
-// empty private .gw above the test's directory is never enrolled: the
+// empty private .bx above the test's directory is never enrolled: the
 // search stops at the test's workspace.
 func TestEnvNoDirStaysInTestWorkspace(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))

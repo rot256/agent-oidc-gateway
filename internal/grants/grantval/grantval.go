@@ -24,10 +24,6 @@ const (
 	// StoredRefPrefix starts the reference of a secret stored with bx
 	// tokenize: bxref:stored/<id>.
 	StoredRefPrefix = "bxref:stored/"
-	// LegacyStoredRefPrefix is the deprecated gwref:stored/<id> alias kept for
-	// one release cycle and removed in a later release alongside
-	// internal/gwclient/legacy.go.
-	LegacyStoredRefPrefix = "gwref:stored/"
 )
 
 // ContainsDisallowedRune reports whether s is invalid UTF-8 or contains any
@@ -62,8 +58,8 @@ const (
 	TargetHetznerProject
 	TargetHCloudDNS
 	TargetRawSecret
-	// TargetStoredSecret is a secret stored with gw tokenize, named by its
-	// Bxtion-issued gwref:stored/<id> reference.
+	// TargetStoredSecret is a secret stored with bx tokenize, named by its
+	// Bxtion-issued bxref:stored/<id> reference.
 	TargetStoredSecret
 	// TargetProject is a GitHub Projects (v2) project: Owner and ProjectNumber.
 	TargetProject

@@ -22,7 +22,6 @@ func (opts cliOptions) sessionOptions() gwclient.SessionOptions {
 		DetectSourceIP: opts.resolveAutoIP,
 		Warnings:       opts.stderr,
 		Notices:        opts.stderr,
-		LegacyWarner:   opts.legacyWarner,
 	}
 }
 

@@ -208,8 +208,7 @@ bx status   # grants and requests
   `BX_DIR` unset, `bx` searches upward from the working directory for `.bx`
   (stopping at `BX_CEILING_DIRECTORIES`) and uses the nearest `.bx` it finds.
   A new enrollment always goes to `.bx` in the current directory, never into
-  an ancestor `.bx` that holds none. An existing `.gw` workspace is still found
-  (with a deprecation warning); run `bx migrate-workspace` to rename it to `.bx`.
+  an ancestor `.bx` that holds none.
 - **Do not commit `.bx`.** `bx` does not write `.gitignore` files or check Git
   tracking. Prefer `BX_DIR` outside the workspace; otherwise add `.bx/` to
   your ignore file. Sandboxed or shared setups should always use `BX_DIR`

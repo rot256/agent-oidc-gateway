@@ -1627,13 +1627,12 @@ func resolveGHRepoOrFail(ctx context.Context, pf *ghCommandFlags, opts cliOption
 func openGHGatewaySession(ctx context.Context, opts cliOptions) (*gwclient.GatewaySession, error) {
 	opts.ghTheme.resolve()
 	return gwclient.OpenGatewaySession(ctx, gwclient.SessionOptions{
-		Cwd:          opts.cwd,
-		Mode:         gwclient.CallModeWrapper,
-		Getenv:       opts.getenv,
-		Now:          opts.nowFn,
-		Warnings:     opts.stderr,
-		Notices:      opts.stderr,
-		LegacyWarner: opts.legacyWarner,
+		Cwd:      opts.cwd,
+		Mode:     gwclient.CallModeWrapper,
+		Getenv:   opts.getenv,
+		Now:      opts.nowFn,
+		Warnings: opts.stderr,
+		Notices:  opts.stderr,
 	})
 }
 

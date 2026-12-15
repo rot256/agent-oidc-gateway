@@ -64,7 +64,7 @@ func splitAbsComponents(cleanAbs string) []string {
 
 // checkAncestorSafe validates an ancestor directory A given its immediate child
 // along our path (childUID, or creatingLeaf=true when the immediate child is
-// the final .gw directory about to be created by euid).
+// the final .bx directory about to be created by euid).
 //
 // Rejects:
 //   - non-directories

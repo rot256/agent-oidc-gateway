@@ -14,10 +14,8 @@ import (
 )
 
 func runSignHelper(ctx context.Context, args []string, stderr io.Writer) exitCode {
-	warner := gwclient.NewLegacyWarner(stderr)
-	wrappedGetenv := gwclient.WrapLegacyEnv(commandGetenv, os.LookupEnv, warner)
 	res, err := gwclient.RunSignHelper(ctx, args, gwclient.SignHelperOptions{
-		Getenv:  wrappedGetenv,
+		Getenv:  commandGetenv,
 		Environ: os.Environ(),
 		Now:     time.Now,
 		Stderr:  stderr,

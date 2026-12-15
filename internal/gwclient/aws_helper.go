@@ -18,10 +18,7 @@ const (
 	// AWSCredentialProcessInternalFlag is the internal flag used when bx
 	// invokes itself as the AWS credential_process helper.
 	AWSCredentialProcessInternalFlag = "--bx-aws-credential-process"
-	// LegacyAWSCredentialProcessInternalFlag is accepted for cached aws-config
-	// files written before the bx rename.
-	LegacyAWSCredentialProcessInternalFlag = "--gw-aws-credential-process"
-	awsHomeDir                             = "aws-home"
+	awsHomeDir                       = "aws-home"
 )
 
 var (
@@ -132,7 +129,6 @@ func (w *Workspace) ensureAWSHome(ctx context.Context, g *LoadedGeneration) (str
 	if current != g.ID {
 		return "", ErrGenerationRetired
 	}
-	w.maybeRewriteMigratedRecordLocked(g.ID)
 	genFD, err := w.openGenerationDir(g.ID)
 	if err != nil {
 		return "", fmt.Errorf("could not prepare isolated AWS home: %w", err)
@@ -151,7 +147,7 @@ func (w *Workspace) ensureAWSHome(ctx context.Context, g *LoadedGeneration) (str
 
 // ReadAWSCredentialProcess vends AWS credentials bound strictly to the explicit
 // workspace directory and generation ID. Workspace discovery never inspects or
-// falls back to the helper's inherited cwd or ambient GW_DIR. One overall
+// falls back to the helper's inherited cwd or ambient BX_DIR. One overall
 // deadline created at entry bounds every workspace lock wait (discovery,
 // generation load, renewal, and vend recheck) as well as Bxtion fetch,
 // while holding the workspace shared lock across generation revalidation and

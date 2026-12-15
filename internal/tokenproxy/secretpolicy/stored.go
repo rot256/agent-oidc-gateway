@@ -12,12 +12,12 @@ import (
 )
 
 // PermTokenRedeem is the permission to receive the value of a secret stored
-// with gw tokenize, through gw run. Its target is the gwref:stored/<id>
+// with bx tokenize, through bx run. Its target is the bxref:stored/<id>
 // reference.
 const PermTokenRedeem = "token:redeem"
 
-// PermTokenDelete is the permission to delete a secret stored with gw
-// tokenize. Its target is the gwref:stored/<id> reference. It never allows
+// PermTokenDelete is the permission to delete a secret stored with bx
+// tokenize. Its target is the bxref:stored/<id> reference. It never allows
 // redemption, and token:redeem never allows deletion.
 const PermTokenDelete = "token:delete"
 
@@ -41,11 +41,11 @@ const (
 )
 
 // ErrInvalidStoredRef reports a stored secret reference or id that is not
-// gwref:stored/ followed by 32 lowercase hex characters.
+// bxref:stored/ followed by 32 lowercase hex characters.
 var ErrInvalidStoredRef = errors.New("invalid stored secret reference")
 
 // ValidateStoredID checks that id is a canonical 32-character lowercase
-// hex id, the part of a reference after gwref:stored/.
+// hex id, the part of a reference after bxref:stored/.
 func ValidateStoredID(id string) error {
 	if len(id) != StoredIDHexLen {
 		return ErrInvalidStoredRef
@@ -59,13 +59,9 @@ func ValidateStoredID(id string) error {
 	return nil
 }
 
-// ParseStoredRef returns the id of a full bxref:stored/<id> (or legacy
-// gwref:stored/<id>) reference.
+// ParseStoredRef returns the id of a full bxref:stored/<id> reference.
 func ParseStoredRef(ref string) (string, error) {
 	id, ok := strings.CutPrefix(ref, grantval.StoredRefPrefix)
-	if !ok {
-		id, ok = strings.CutPrefix(ref, grantval.LegacyStoredRefPrefix)
-	}
 	if !ok {
 		return "", ErrInvalidStoredRef
 	}
@@ -76,7 +72,7 @@ func ParseStoredRef(ref string) (string, error) {
 }
 
 // ParseStoredTarget parses the target of token:redeem or token:delete: the
-// full bxref:stored/<id> (or legacy gwref:stored/<id>) reference, which is the
+// full bxref:stored/<id> reference, which is the
 // only handle a stored secret has.
 func ParseStoredTarget(permission, raw string) (grantval.Target, error) {
 	id, err := ParseStoredRef(raw)

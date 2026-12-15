@@ -337,7 +337,7 @@ func (s *GatewaySession) recordAWSSourceIP(target, ip string) {
 
 // RecordedAWSSourceIP returns the public source IP that standing AWS access
 // last bound credentials for the selection in the environment to, in the
-// current generation. With none, or with GW_AWS_SOURCE_IP set (the agent
+// current generation. With none, or with BX_AWS_SOURCE_IP set (the agent
 // chose the address), there is nothing to recheck.
 func RecordedAWSSourceIP(ctx context.Context, opts SessionOptions) (string, bool) {
 	getenv := defaultGetenv(opts.Getenv)
@@ -448,7 +448,7 @@ type publicIPv4Options struct {
 }
 
 // PublicIPv4 looks up the caller's public IPv4 egress address without using
-// Bxtion state, honoring HTTPS_PROXY, NO_PROXY, and GW_PROXY_CA_FILE.
+// Bxtion state, honoring HTTPS_PROXY, NO_PROXY, and BX_PROXY_CA_FILE.
 // When routed through a proxy, the proxy's connection to checkip determines
 // the reported address.
 func PublicIPv4(ctx context.Context, getenv GetenvFunc) (string, error) {

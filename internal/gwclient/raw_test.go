@@ -18,8 +18,8 @@ func TestPlanRawEnvironment(t *testing.T) {
 		longName + "=bxref:raw/deploy-key#" + pin, "OTHER=prefix bxref:raw/deploy-key",
 	}
 	argv := []string{prog, "bxref:raw/deploy-key"}
-	forward, refs, legacy, err := parseRunReferences(env)
-	if err != nil || len(forward) != 0 || len(refs) != 2 || legacy {
+	forward, refs, err := parseRunReferences(env)
+	if err != nil || len(forward) != 0 || len(refs) != 2 {
 		t.Fatal("only whole raw references should enter the raw batch")
 	}
 	in, err := preflightRawRequest(refs, makeMapGetenv(map[string]string{EnvAllowMissing: "1"}))
@@ -50,7 +50,7 @@ func TestInvalidRawReferences(t *testing.T) {
 		"bxref:raw/key#", "bxref:raw/key#gr_a", "bxref:raw/key#gr_" + strings.Repeat("A", 64),
 		"bxref:raw/key#gr_" + strings.Repeat("a", 64) + "#b",
 	} {
-		_, _, _, err := parseRunReferences([]string{"VAR=" + value})
+		_, _, err := parseRunReferences([]string{"VAR=" + value})
 		if !errors.Is(err, ErrRunUsage) || !strings.Contains(err.Error(), `"VAR"`) || strings.Contains(err.Error(), "bxref:") {
 			t.Errorf("expected a safe usage error for malformed fixture %q", value)
 		}
@@ -59,11 +59,11 @@ func TestInvalidRawReferences(t *testing.T) {
 	for i := range maxRawItems + 1 {
 		env = append(env, fmt.Sprintf("VAR%d=bxref:raw/%s#gr_%s", i, strings.Repeat("a", 30), strings.Repeat("a", 64)))
 	}
-	if _, _, _, err := parseRunReferences(env); !errors.Is(err, ErrRunUsage) {
+	if _, _, err := parseRunReferences(env); !errors.Is(err, ErrRunUsage) {
 		t.Fatal("expected a usage error above the item limit")
 	}
 	env = env[:maxRawItems]
-	_, refs, _, err := parseRunReferences(env)
+	_, refs, err := parseRunReferences(env)
 	if err != nil {
 		t.Fatal(err)
 	}

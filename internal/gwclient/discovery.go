@@ -17,11 +17,11 @@ const (
 )
 
 var (
-	// ErrWorkspaceNotFound indicates no .bx (or legacy .gw) workspace directory
-	// was found up to the filesystem root or configured BX_CEILING_DIRECTORIES
-	// (or BX_DIR does not exist yet).
+	// ErrWorkspaceNotFound indicates no .bx workspace directory was found up to
+	// the filesystem root or configured BX_CEILING_DIRECTORIES (or BX_DIR does
+	// not exist yet).
 	ErrWorkspaceNotFound = errors.New("workspace not found; run \"bx init\" to enroll")
-	// ErrWorkspaceDisappeared indicates a discovered workspace candidate vanished
+	// ErrWorkspaceDisappeared indicates a discovered .bx candidate vanished
 	// before it could be opened.
 	ErrWorkspaceDisappeared = errors.New("discovered workspace disappeared")
 )
@@ -37,7 +37,7 @@ func (e *workspaceDisappearedError) Error() string {
 func (e *workspaceDisappearedError) Unwrap() error            { return ErrWorkspaceDisappeared }
 func (e *workspaceDisappearedError) hasRemediationHint() bool { return true }
 
-// ParseCeilingDirs parses GW_CEILING_DIRECTORIES (colon-separated absolute
+// ParseCeilingDirs parses BX_CEILING_DIRECTORIES (colon-separated absolute
 // directory paths). Empty segments are ignored; any non-absolute or malformed
 // entry is rejected so ceilings fail closed.
 func ParseCeilingDirs(raw string) (map[string]bool, error) {
@@ -71,83 +71,45 @@ func resolveWorkingDir(cwd string) (string, error) {
 	return cwd, nil
 }
 
-// inspectStateDirAtLevel checks a single directory for DefaultStateDirName
-// (.bx) or LegacyStateDirName (.gw). If neither is seen, it rechecks .bx once
-// at the same level before reporting absence so a concurrent .gw -> .bx
-// migration between the two probes never causes callers to ascend into a
-// parent workspace.
-func inspectStateDirAtLevel(dir string) (candidate string, legacy bool, found bool, err error) {
-	bxCand := filepath.Join(dir, DefaultStateDirName)
-	_, lerr := os.Lstat(bxCand)
-	if lerr == nil {
-		return bxCand, false, true, nil
-	}
-	if !errors.Is(lerr, os.ErrNotExist) {
-		return "", false, false, rejectPath("inspect %s: %v", bxCand, lerr)
-	}
-	if afterDiscoverBXMissHook != nil {
-		afterDiscoverBXMissHook(dir)
-	}
-	gwCand := filepath.Join(dir, LegacyStateDirName)
-	_, lerr = os.Lstat(gwCand)
-	if lerr == nil {
-		return gwCand, true, true, nil
-	}
-	if !errors.Is(lerr, os.ErrNotExist) {
-		return "", false, false, rejectPath("inspect %s: %v", gwCand, lerr)
-	}
-	// Recheck .bx at the same level in case a concurrent migration renamed
-	// .gw -> .bx between the initial .bx check and the .gw check.
-	_, lerr = os.Lstat(bxCand)
-	if lerr == nil {
-		return bxCand, false, true, nil
-	}
-	if !errors.Is(lerr, os.ErrNotExist) {
-		return "", false, false, rejectPath("inspect %s: %v", bxCand, lerr)
-	}
-	return "", false, false, nil
-}
-
-// walkForStateDir walks upward from startDir looking for DefaultStateDirName
-// (.bx), falling back to LegacyStateDirName (.gw) at each level when .bx is
-// absent. Directories listed in ceilings are never searched (neither when
-// starting directly in a ceiling directory nor when ascending into one). If any
-// entry exists at <dir>/.bx or <dir>/.gw (even a symlink, file, or bad
-// directory), the walk stops immediately and returns it so callers never walk
-// past a rejected candidate.
-func walkForStateDir(startDir string, ceilings map[string]bool) (candidate string, legacy bool, found bool, err error) {
+// walkForStateDir walks upward from startDir looking for DefaultStateDirName.
+// Directories listed in ceilings are never searched (neither when starting
+// directly in a ceiling directory nor when ascending into one). If any entry
+// exists at <dir>/.bx (even a symlink, file, or bad directory), the walk stops
+// immediately and returns it so callers never walk past a rejected candidate.
+func walkForStateDir(startDir string, ceilings map[string]bool) (candidate string, found bool, err error) {
 	dir := startDir
 	for {
 		if ceilings[dir] {
-			return "", false, false, nil
+			return "", false, nil
 		}
-		cand, legacy, found, err := inspectStateDirAtLevel(dir)
-		if err != nil || found {
-			return cand, legacy, found, err
+		cand := filepath.Join(dir, DefaultStateDirName)
+		_, lerr := os.Lstat(cand)
+		if lerr == nil {
+			return cand, true, nil
+		}
+		if !errors.Is(lerr, os.ErrNotExist) {
+			return "", false, rejectPath("inspect %s: %v", cand, lerr)
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", false, false, nil
+			return "", false, nil
 		}
 		dir = parent
 	}
 }
 
 // afterDiscoverCandidateHook is a package-internal test hook invoked after
-// walkForStateDir locates a candidate .gw path and before opening it, allowing
+// walkForStateDir locates a candidate .bx path and before opening it, allowing
 // deterministic testing of candidate-disappearance races.
-var (
-	afterDiscoverBXMissHook    func(dir string)
-	afterDiscoverCandidateHook func(cand string)
-)
+var afterDiscoverCandidateHook func(cand string)
 
-// DiscoverExisting locates and strictly validates an existing gw workspace
+// DiscoverExisting locates and strictly validates an existing bx workspace
 // without ever falling back to $HOME or XDG directories.
 //
 // Resolution order:
-//  1. Absolute GW_DIR if set.
-//  2. Nearest .gw walking upward from cwd, never searching directories in
-//     GW_CEILING_DIRECTORIES or above them.
+//  1. Absolute BX_DIR if set.
+//  2. Nearest .bx walking upward from cwd, never searching directories in
+//     BX_CEILING_DIRECTORIES or above them.
 //
 // If a candidate exists and fails any security or format check, discovery fails
 // immediately without continuing upward.
@@ -160,13 +122,7 @@ func DiscoverExisting(ctx context.Context, cwd string, getenv GetenvFunc) (*Work
 		if err := validateCleanAbsPath(envDir); err != nil {
 			return nil, safeWrap(fmt.Sprintf("%s must be a clean absolute path", EnvDir), err)
 		}
-		ws, err := openValidatedExistingWorkspace(envDir)
-		if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
-			if migratedErr := checkExplicitMigratedSibling(envDir); migratedErr != nil {
-				return nil, migratedErr
-			}
-		}
-		return ws, err
+		return openValidatedExistingWorkspace(envDir)
 	}
 
 	ceilings, err := ParseCeilingDirs(getenv(EnvCeilingDirs))
@@ -178,54 +134,33 @@ func DiscoverExisting(ctx context.Context, cwd string, getenv GetenvFunc) (*Work
 		return nil, err
 	}
 
-	cand, legacy, found, err := walkForStateDir(startDir, ceilings)
+	cand, found, err := walkForStateDir(startDir, ceilings)
 	if err != nil {
 		return nil, err
 	}
 	if !found {
 		return nil, ErrWorkspaceNotFound
 	}
-	const maxLegacyMigrationRetries = 3
-	for attempt := 0; attempt < maxLegacyMigrationRetries; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if afterDiscoverCandidateHook != nil {
-			afterDiscoverCandidateHook(cand)
-		}
-		ws, err := openValidatedExistingWorkspace(cand)
-		if err == nil {
-			ws.Inherited = filepath.Dir(cand) != startDir
-			ws.LegacyStateDir = legacy
-			return ws, nil
-		}
+	if afterDiscoverCandidateHook != nil {
+		afterDiscoverCandidateHook(cand)
+	}
+	ws, err := openValidatedExistingWorkspace(cand)
+	if err != nil {
 		if errors.Is(err, ErrWorkspaceNotFound) {
-			if legacy && attempt+1 < maxLegacyMigrationRetries {
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-				nextCand, nextLegacy, nextFound, levelErr := inspectStateDirAtLevel(filepath.Dir(cand))
-				if levelErr != nil {
-					return nil, levelErr
-				}
-				if nextFound {
-					cand, legacy = nextCand, nextLegacy
-					continue
-				}
-			}
 			return nil, &workspaceDisappearedError{path: cand}
 		}
 		return nil, err
 	}
-	return nil, &workspaceDisappearedError{path: cand}
+	ws.Inherited = filepath.Dir(cand) != startDir
+	return ws, nil
 }
 
-// ResolveForInit locates an existing gw workspace (using GW_DIR or upward .gw
-// walk respecting GW_CEILING_DIRECTORIES, marking one found in a parent
+// ResolveForInit locates an existing bx workspace (using BX_DIR or upward .bx
+// walk respecting BX_CEILING_DIRECTORIES, marking one found in a parent
 // directory as Inherited) or atomically stages and publishes a new 0700
-// workspace at GW_DIR / <cwd>/.gw. A .gw in a parent directory is never
+// workspace at BX_DIR / <cwd>/.bx. A .bx in a parent directory is never
 // modified: one with a valid layout is returned as is, and one with an empty
-// or interrupted layout is passed over for <cwd>/.gw. It refuses rejected or
+// or interrupted layout is passed over for <cwd>/.bx. It refuses rejected or
 // unrecognized directories without deleting or modifying anything, and never
 // walks past a rejected candidate.
 func ResolveForInit(ctx context.Context, cwd string, getenv GetenvFunc) (*Workspace, error) {
@@ -236,11 +171,6 @@ func ResolveForInit(ctx context.Context, cwd string, getenv GetenvFunc) (*Worksp
 	if envDir := getenv(EnvDir); envDir != "" {
 		if err := validateCleanAbsPath(envDir); err != nil {
 			return nil, safeWrap(fmt.Sprintf("%s must be a clean absolute path", EnvDir), err)
-		}
-		if isMissingOrEmptyDir(envDir) {
-			if migratedErr := checkExplicitMigratedSibling(envDir); migratedErr != nil {
-				return nil, migratedErr
-			}
 		}
 		return openOrInitWorkspace(ctx, envDir)
 	}
@@ -257,47 +187,26 @@ func ResolveForInit(ctx context.Context, cwd string, getenv GetenvFunc) (*Worksp
 		return nil, rejectPath("working directory %s is excluded by %s; set %s to enroll", startDir, EnvCeilingDirs, EnvDir)
 	}
 
-	cand, legacy, found, err := walkForStateDir(startDir, ceilings)
+	cand, found, err := walkForStateDir(startDir, ceilings)
 	if err != nil {
 		return nil, err
 	}
 	own := filepath.Join(startDir, DefaultStateDirName)
-	const maxLegacyMigrationRetries = 3
-	for attempt := 0; attempt < maxLegacyMigrationRetries; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if !found || cand == own {
-			return openOrInitWorkspace(ctx, own)
-		}
-		ws, err := openInheritedWorkspace(cand)
-		if errors.Is(err, errNoInheritedWorkspace) {
-			if legacy && attempt+1 < maxLegacyMigrationRetries {
-				nextCand, nextLegacy, nextFound, levelErr := inspectStateDirAtLevel(filepath.Dir(cand))
-				if levelErr != nil {
-					return nil, levelErr
-				}
-				if nextFound && nextCand != cand {
-					cand, legacy = nextCand, nextLegacy
-					continue
-				}
-			}
-			return openOrInitWorkspace(ctx, own)
-		}
-		if err == nil {
-			ws.Inherited = filepath.Dir(cand) != startDir
-			ws.LegacyStateDir = legacy
-		}
-		return ws, err
+	if !found || cand == own {
+		return openOrInitWorkspace(ctx, own)
 	}
-	return openOrInitWorkspace(ctx, own)
+	ws, err := openInheritedWorkspace(cand)
+	if errors.Is(err, errNoInheritedWorkspace) {
+		return openOrInitWorkspace(ctx, own)
+	}
+	return ws, err
 }
 
-// errNoInheritedWorkspace: the .gw found in a parent directory is gone, or
+// errNoInheritedWorkspace: the .bx found in a parent directory is gone, or
 // holds only an empty or interrupted initial layout, so it has no enrollment.
 var errNoInheritedWorkspace = errors.New("no workspace in the parent directory")
 
-// openInheritedWorkspace opens a .gw found in a parent directory for gw init
+// openInheritedWorkspace opens a .bx found in a parent directory for bx init
 // without creating, repairing or otherwise modifying anything in it. It
 // returns errNoInheritedWorkspace when the directory is missing or empty,
 // returns the workspace when it holds an enrolled identity, and refuses any

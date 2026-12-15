@@ -334,13 +334,12 @@ func printAutoSourceIPError(w io.Writer, err error) {
 
 func openControlSession(ctx context.Context, opts cliOptions) (*gwclient.GatewaySession, error) {
 	return gwclient.OpenGatewaySession(ctx, gwclient.SessionOptions{
-		Cwd:          opts.cwd,
-		Mode:         gwclient.CallModeControl,
-		Getenv:       opts.getenv,
-		Now:          opts.nowFn,
-		Warnings:     opts.stderr,
-		Notices:      opts.stderr,
-		LegacyWarner: opts.legacyWarner,
+		Cwd:      opts.cwd,
+		Mode:     gwclient.CallModeControl,
+		Getenv:   opts.getenv,
+		Now:      opts.nowFn,
+		Warnings: opts.stderr,
+		Notices:  opts.stderr,
 	})
 }
 
@@ -529,20 +528,6 @@ func runAdd(ctx context.Context, args []string, opts cliOptions) exitCode {
 		fmt.Fprintf(opts.stderr, "bx add: %s\n", errMsg)
 		return exitUsage
 	}
-	for _, p := range subInput.Pairs {
-		if strings.HasPrefix(p.Target, gwclient.LegacySecretRefPrefix) {
-			if opts.legacyWarner != nil {
-				opts.legacyWarner.WarnOnce("secretref", fmt.Sprintf(
-					"bx: warning: %q is deprecated and will be removed in a later release; use %q instead",
-					gwclient.LegacySecretRefPrefix, gwclient.SecretRefPrefix,
-				))
-			} else {
-				gwclient.WarnLegacySecretRef(opts.stderr)
-			}
-			break
-		}
-	}
-
 	// Open and validate the workspace session before any external source-IP
 	// lookup so uninitialized workspaces or missing BX_ORIGIN fail locally.
 	sess, err := openControlSession(ctx, opts)
@@ -922,7 +907,6 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) exitCode {
 		Warnings:         opts.stderr,
 		Notices:          opts.stderr,
 		LeftoverReported: &leftoverReported,
-		LegacyWarner:     opts.legacyWarner,
 	})
 	if err != nil {
 		printControlAPIError(opts.stderr, "bx status", err, false)
@@ -1045,16 +1029,6 @@ func runRm(ctx context.Context, args []string, opts cliOptions) exitCode {
 		sourceIP := pf.strings["source-ip"]
 		relPairs := make([]gwclient.ReleasePair, len(parsed))
 		for i, p := range parsed {
-			if strings.HasPrefix(p.Target, gwclient.LegacySecretRefPrefix) {
-				if opts.legacyWarner != nil {
-					opts.legacyWarner.WarnOnce("secretref", fmt.Sprintf(
-						"bx: warning: %q is deprecated and will be removed in a later release; use %q instead",
-						gwclient.LegacySecretRefPrefix, gwclient.SecretRefPrefix,
-					))
-				} else {
-					gwclient.WarnLegacySecretRef(opts.stderr)
-				}
-			}
 			relPairs[i] = gwclient.ReleasePair{
 				Permission: p.Permission,
 				Target:     p.Target,

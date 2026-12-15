@@ -126,7 +126,7 @@ func resolveGitShimExecutable() (string, error) {
 	return exe, nil
 }
 
-// resolveGitSSHCommand returns `'<abs path to gw>' --gw-ssh` for transient
+// resolveGitSSHCommand returns `'<abs path to bx>' --bx-ssh` for transient
 // GIT_SSH_COMMAND routing.
 func resolveGitSSHCommand() (string, error) {
 	exe, err := resolveGitShimExecutable()
@@ -136,25 +136,25 @@ func resolveGitSSHCommand() (string, error) {
 	return shellQuote(exe) + " " + GitSSHInternalFlag, nil
 }
 
-// ErrInvalidGitBin indicates GW_INTERNAL_GIT_BIN is missing, empty, not an
+// ErrInvalidGitBin indicates BX_INTERNAL_GIT_BIN is missing, empty, not an
 // absolute path, or resolves to the gw executable itself.
 var ErrInvalidGitBin = errors.New("invalid " + envGitBin)
 
-// GitBinErrorReason classifies why GW_INTERNAL_GIT_BIN was rejected.
+// GitBinErrorReason classifies why BX_INTERNAL_GIT_BIN was rejected.
 type GitBinErrorReason int
 
 const (
-	// GitBinReasonMissing indicates GW_INTERNAL_GIT_BIN was absent in a routed git environment.
+	// GitBinReasonMissing indicates BX_INTERNAL_GIT_BIN was absent in a routed git environment.
 	GitBinReasonMissing GitBinErrorReason = iota
-	// GitBinReasonEmpty indicates GW_INTERNAL_GIT_BIN was empty in a routed git environment.
+	// GitBinReasonEmpty indicates BX_INTERNAL_GIT_BIN was empty in a routed git environment.
 	GitBinReasonEmpty
-	// GitBinReasonNotAbsolute indicates GW_INTERNAL_GIT_BIN was not an absolute path.
+	// GitBinReasonNotAbsolute indicates BX_INTERNAL_GIT_BIN was not an absolute path.
 	GitBinReasonNotAbsolute
-	// GitBinReasonResolvesToSelf indicates GW_INTERNAL_GIT_BIN resolves to gw itself.
+	// GitBinReasonResolvesToSelf indicates BX_INTERNAL_GIT_BIN resolves to bx itself.
 	GitBinReasonResolvesToSelf
 )
 
-// InvalidGitBinError is returned when a git helper cannot accept GW_INTERNAL_GIT_BIN.
+// InvalidGitBinError is returned when a git helper cannot accept BX_INTERNAL_GIT_BIN.
 type InvalidGitBinError struct {
 	Reason GitBinErrorReason
 }
@@ -179,13 +179,13 @@ func (e *InvalidGitBinError) Unwrap() error { return ErrInvalidGitBin }
 // PrepareGitExec builds the transient GitHub and commit-signing routing
 // environment for `gw git <args>` without parsing Git arguments or writing
 // into repository config. It contacts Bxtion only to enroll once, when
-// GW_ORIGIN and a bootstrap token are set and the workspace has no usable
+// BX_ORIGIN and a bootstrap token are set and the workspace has no usable
 // enrollment (see enrollBeforeExec); a usable identity costs no request.
 // Whether to sign is left to Git's own configuration (commit.gpgSign,
 // tag.gpgSign, push.gpgSign, -S, --no-gpg-sign).
-// When GW_INTERNAL_GIT_ROUTED is already present in the environment (with any
+// When BX_INTERNAL_GIT_ROUTED is already present in the environment (with any
 // value, including empty), it passes through to native git with bootstrap
-// credentials scrubbed and GW_INTERNAL_GIT_BIN updated to the git binary
+// credentials scrubbed and BX_INTERNAL_GIT_BIN updated to the git binary
 // selected by this invocation; a child that unsets the marker while keeping
 // gw's transient settings gets whatever git does with that environment, the
 // same as plain git.
@@ -211,7 +211,7 @@ func PrepareGitExec(ctx context.Context, args []string, opts GitExecOptions) (Gi
 	if err != nil {
 		return GitExecPlan{}, err
 	}
-	// git's gw helpers (gw --gw-ssh, gw -Y sign) run without the bootstrap
+	// git's bx helpers (bx --bx-ssh, bx -Y sign) run without the bootstrap
 	// token, so enroll here, before git starts, when the workspace has no
 	// usable enrollment. A failure only warns: git commands that never reach
 	// Bxtion still work, and a helper that needs it reports the problem.
@@ -275,7 +275,7 @@ func lookupHelperEnv(environ []string, getenv GetenvFunc, key string) (string, b
 }
 
 // resolveHelperGitBinary returns the absolute git path selected by `gw git`
-// when invoked as its child (via envGitBin). When GW_INTERNAL_GIT_ROUTED is
+// when invoked as its child (via envGitBin). When BX_INTERNAL_GIT_ROUTED is
 // present, a missing, empty, non-absolute, or self-resolving value fails with
 // *InvalidGitBinError instead of re-searching PATH. Outside `gw git`, it falls
 // back to a PATH lookup excluding self when envGitBin is unset.
@@ -328,7 +328,7 @@ func buildRoutedGitEnv(
 
 	// Append host-wide GitHub rewrites (after caller insteadOf rules so caller
 	// equal-length ties keep precedence) and gpg.ssh.program=<gw> so gw
-	// intercepts gw:gateway while forwarding everything else to the user's
+	// intercepts bx:bxtion while forwarding everything else to the user's
 	// configured gpg.ssh.program (or ssh-keygen).
 	// If the caller supplied an invalid or overflowing GIT_CONFIG_COUNT, leave
 	// it untouched without adding any config entries so native git reports its
@@ -342,7 +342,7 @@ func buildRoutedGitEnv(
 	}
 
 	// Preserve displaced caller SSH settings in process-only env vars (never on
-	// disk, never in argv) so gw --gw-ssh can restore them for foreign hosts.
+	// disk, never in argv) so bx --bx-ssh can restore them for foreign hosts.
 	if origCmd, ok := lookupEnvSlice(environ, "GIT_SSH_COMMAND"); ok {
 		env = setEnvVar(env, envGitHasSSHCmd, "1")
 		env = setEnvVar(env, envGitOrigSSHCmd, origCmd)
@@ -362,8 +362,8 @@ func buildRoutedGitEnv(
 		env = unsetEnvVars(env, envGitHasSSHVariant, envGitOrigSSHVariant)
 	}
 
-	// Record the invocation's cwd when GW_DIR is unset so Git's later chdir
-	// (-C, clone) cannot cause gw --gw-ssh to discover a different workspace.
+	// Record the invocation's cwd when BX_DIR is unset so Git's later chdir
+	// (-C, clone) cannot cause bx --bx-ssh to discover a different workspace.
 	if getenv(EnvDir) == "" {
 		if cwd == "" {
 			cwd, _ = os.Getwd()

@@ -569,7 +569,7 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 		}
 	})
 
-	// Offline `bx git ls-remote --get-url <github-url>` works with NO .gw state!
+	// Offline `bx git ls-remote --get-url <github-url>` works with NO .bx state!
 	capsBeforeNoState := miniGW.capsHits.Load()
 	noStateEnv := gitTestBaseEnv(homeDir, fullPATH, globalCfg, "BX_CEILING_DIRECTORIES="+root)
 	code, out, errOut := runSubprocess(t, twinDir, noStateEnv, nil, gwBin, "git", "ls-remote", "--get-url", "https://github.com/octo/widgets.git")
@@ -620,7 +620,7 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 	}
 
 	// Transient `bx git` with unique GIT_SSH_COMMAND values must write zero
-	// files into .gw (keeps displaced launcher in process-only env).
+	// files into .bx (keeps displaced launcher in process-only env).
 	cfgCountBefore := countFilesUnder(t, filepath.Join(healthyWS, ".bx"))
 	for i := range 5 {
 		e := gitTestBaseEnv(homeDir, fullPATH, globalCfg,
@@ -851,7 +851,7 @@ esac
 			t.Fatalf("bx git clone unexpectedly persisted url config=%q", out)
 		}
 	}
-	// Never create a .gw/bin/gw-ssh symlink.
+	// Never create a .bx/bin/bx-ssh symlink.
 	if _, err := os.Lstat(filepath.Join(gwDir, "bin", "gw-ssh")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf(".bx/bin/gw-ssh unexpectedly exists: err=%v", err)
 	}

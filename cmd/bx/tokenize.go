@@ -227,13 +227,12 @@ func runTokenize(ctx context.Context, args []string, opts cliOptions) exitCode {
 
 	secretValue := string(trimmed)
 	sess, err := gwclient.OpenGatewaySession(ctx, gwclient.SessionOptions{
-		Cwd:          opts.cwd,
-		Mode:         gwclient.CallModeControl,
-		Getenv:       opts.getenv,
-		Now:          opts.nowFn,
-		Warnings:     opts.stderr,
-		Notices:      opts.stderr,
-		LegacyWarner: opts.legacyWarner,
+		Cwd:      opts.cwd,
+		Mode:     gwclient.CallModeControl,
+		Getenv:   opts.getenv,
+		Now:      opts.nowFn,
+		Warnings: opts.stderr,
+		Notices:  opts.stderr,
 	})
 	if err != nil {
 		printTokenizeError(opts.stderr, err)
@@ -259,16 +258,6 @@ func runTokenizeDelete(ctx context.Context, pf tokenizeFlags, opts cliOptions) e
 	ids := make([]string, 0, len(pf.refs))
 	seen := make(map[string]struct{}, len(pf.refs))
 	for _, rawRef := range pf.refs {
-		if strings.HasPrefix(rawRef, gwclient.LegacySecretRefPrefix) {
-			if opts.legacyWarner != nil {
-				opts.legacyWarner.WarnOnce("secretref", fmt.Sprintf(
-					"bx: warning: %q is deprecated and will be removed in a later release; use %q instead",
-					gwclient.LegacySecretRefPrefix, gwclient.SecretRefPrefix,
-				))
-			} else {
-				gwclient.WarnLegacySecretRef(opts.stderr)
-			}
-		}
 		id, err := gwclient.ParseStoredReference(rawRef)
 		if err != nil {
 			fmt.Fprintf(opts.stderr, "%s: invalid reference; expected bxref:stored/<id>\n", command)

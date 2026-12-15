@@ -57,14 +57,14 @@ type StoredSecret struct {
 	Grants      []StoredGrant `json:"grants,omitempty"`
 }
 
-// ParseStoredReference validates a full "gwref:stored/<id>" reference and
+// ParseStoredReference validates a full "bxref:stored/<id>" reference and
 // returns its "<id>" part.
 func ParseStoredReference(input string) (string, error) {
 	return secretpolicy.ParseStoredRef(input)
 }
 
 // Tokenize stores value in Bxtion memory with an optional display-only
-// description and returns its gwref:stored/<id> reference. The request uses
+// description and returns its bxref:stored/<id> reference. The request uses
 // a single-use HTTP/1.1 connection without retries.
 func (s *GatewaySession) Tokenize(ctx context.Context, value, description string) (TokenizeResult, error) {
 	if err := s.requireInitialized(); err != nil {

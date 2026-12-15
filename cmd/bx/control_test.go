@@ -755,7 +755,7 @@ func TestCLIVersionCheckStopsToolLaunch(t *testing.T) {
 
 // TestExecCLIStaysInTestWorkspace: the CLI tests run gw with BX_DIR unset,
 // so gw searches upward from the working directory. A caller's empty
-// private .gw above the test's directory is never enrolled: the search
+// private .bx above the test's directory is never enrolled: the search
 // stops at the test's working directory.
 func TestExecCLIStaysInTestWorkspace(t *testing.T) {
 	gateway := startCLIRealGateway(t, time.Now(), 30*24*time.Hour)
@@ -1185,7 +1185,7 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 		})
 	}
 
-	// 2. Subprocess blocked waiting for an exclusively-held `.gw/lock` flock
+	// 2. Subprocess blocked waiting for an exclusively-held `.bx/lock` flock
 	// must exit promptly on both SIGINT and SIGTERM.
 	// Use wall-clock time so certificates issued by cg are valid in child processes.
 	baseNow := time.Now().UTC().Truncate(time.Second)
@@ -2668,7 +2668,7 @@ func TestStatusLeftoverStageDiagnosticsOnceAndOnMissingWorkspace(t *testing.T) {
 	if err := os.Mkdir(abandoned, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(abandoned, "format"), []byte("gw-state-v1\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(abandoned, "format"), []byte("bx-state-v1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(abandoned, "lock"), nil, 0o600); err != nil {
