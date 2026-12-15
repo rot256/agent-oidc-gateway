@@ -1203,7 +1203,19 @@ func randomHexToken(t *testing.T, nBytes int) string {
 	return hex.EncodeToString(b)
 }
 
+// Go includes the subtest name in t.TempDir(), which holds the configured
+// known_hosts file. Keep the name within agent.known-hosts-path's alphabet.
+func (kind realGitHubTokenKind) subtestName() string {
+	return "token-" + string(kind)
+}
+
 func TestRealGitHubConfigHelper(t *testing.T) {
+	for _, kind := range []realGitHubTokenKind{tokenKindFineGrained, tokenKindClassicBroad, tokenKindClassicNoProject} {
+		t.Run(kind.subtestName(), checkRealGitHubConfig)
+	}
+}
+
+func checkRealGitHubConfig(t *testing.T) {
 	if !slices.Equal(realGitHubHostKeys, gitgw.DefaultGitHubHostKeys) {
 		t.Fatalf("realGitHubHostKeys diverged from gitgw.DefaultGitHubHostKeys")
 	}
@@ -1888,7 +1900,7 @@ func TestRealGitHubE2E(t *testing.T) {
 		{kind: tokenKindClassicNoProject, token: envCfg.githubPATNoProject, runCollab: true, runShapes: false, runRefusals: false},
 	}
 	for _, tc := range matrix {
-		t.Run("token="+string(tc.kind), func(t *testing.T) {
+		t.Run(tc.kind.subtestName(), func(t *testing.T) {
 			runRealGitHubTokenPass(t, realGitHubTokenPass{
 				kind:          tc.kind,
 				token:         tc.token,

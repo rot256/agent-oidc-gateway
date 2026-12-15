@@ -515,7 +515,10 @@ func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig, obs *Observed) {
 			exited = true
 			mu.Unlock()
 		case Signal:
-			_, _ = ch.SendRequest("exit-signal", c.End == Wait, signalPayload())
+			// Wait for the relay to record the signal before EOF or a reset.
+			// Otherwise confirmation can fail while the conflicting signal
+			// is still queued, changing the audit reason.
+			_, _ = ch.SendRequest("exit-signal", true, signalPayload())
 			mu.Lock()
 			exited = true
 			mu.Unlock()
