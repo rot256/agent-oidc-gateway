@@ -10,6 +10,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
@@ -139,6 +140,7 @@ func (c *memoryCore) filterInventoryForClientLocked(
 	[]secretpolicy.SecretCapability,
 	[]aws.TemplateDescription,
 	[]hetznerpolicy.HetznerProjectCapability,
+	*cloudflare.Capability,
 ) {
 	rules := c.cfg.PolicyRules(p.Client())
 	signingConfigured := c.signingPubKey != ""
@@ -282,7 +284,32 @@ func (c *memoryCore) filterInventoryForClientLocked(
 		}
 	}
 
-	return repoPolicies, boxes, secrets, awsTemplates, hetznerProjects
+	var cfCap *cloudflare.Capability
+	if c.cf != nil {
+		allCF := c.cf.Capability()
+		var keptScopes []cloudflare.ScopeInfo
+		for _, sc := range allCF.Scopes {
+			perm := cloudflare.PermissionPrefix + sc.Name
+			allowed := slices.ContainsFunc(rules, func(r config.CredentialRule) bool {
+				return cloudflare.IsPermission(r.Permission) &&
+					(r.Cloudflare.Scope == "*" || r.Cloudflare.Scope == sc.Name)
+			}) || slices.ContainsFunc(extraPairs, func(pair grants.Pair) bool {
+				return pair.Permission == perm
+			})
+			if allowed {
+				keptScopes = append(keptScopes, sc)
+			}
+		}
+		if len(keptScopes) > 0 {
+			cfCap = &cloudflare.Capability{
+				Destination: allCF.Destination,
+				APIBaseURL:  allCF.APIBaseURL,
+				Scopes:      keptScopes,
+			}
+		}
+	}
+
+	return repoPolicies, boxes, secrets, awsTemplates, hetznerProjects, cfCap
 }
 
 // expandedPairs returns the pairs capability expands to for target and

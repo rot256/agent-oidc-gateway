@@ -31,7 +31,11 @@ type Identity struct {
 	enrollmentExpiresAt time.Time
 }
 
-var errCertificateValidity = fmt.Errorf("%w: certificate outside its validity period", ErrInvalidSession)
+// ErrCertificateExpired reports that the presented client certificate is
+// outside its validity period. It wraps ErrInvalidSession.
+var ErrCertificateExpired = fmt.Errorf("%w: certificate outside its validity period", ErrInvalidSession)
+
+var errCertificateValidity = ErrCertificateExpired
 
 // errNoAuthoritySlot reports that a current identity holds no authority slot
 // yet. Only this error, never another ErrInvalidSession, lets standing access

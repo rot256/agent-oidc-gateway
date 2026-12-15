@@ -111,6 +111,14 @@ func TestGitHubProxyAuthorizationFailureReasons(t *testing.T) {
 			forbidBodyContains: "Missing GitHub token grant",
 		},
 		{
+			name:               "certificate_expired",
+			err:                credservice.ErrCertificateExpired,
+			wantStatus:         http.StatusUnauthorized,
+			wantCode:           errcode.CertificateExpired,
+			wantBodyContains:   "outside its validity period",
+			forbidBodyContains: "no longer has access",
+		},
+		{
 			name:               "identity_inactive",
 			err:                credservice.ErrInvalidSession,
 			wantStatus:         http.StatusForbidden,

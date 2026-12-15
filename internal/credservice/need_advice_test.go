@@ -12,11 +12,13 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -201,10 +203,12 @@ func TestCapabilitiesFiltersInventoryByClient(t *testing.T) {
 	const (
 		tokA = "gwc_inventory_filter_client_a_0123456789______A"
 		tokB = "gwc_inventory_filter_client_b_0123456789______A"
+		tokC = "gwc_inventory_filter_client_c_0123456789______A"
 	)
 	cfg.Clients = map[string]config.ClientConfig{
 		"client-a": {TokenHash: config.HashClientToken(tokA)},
 		"client-b": {TokenHash: config.HashClientToken(tokB)},
+		"client-c": {TokenHash: config.HashClientToken(tokC)},
 	}
 	cfg.GitHub.Repos = map[string]githubpolicy.RepoPolicy{
 		"acme/repo-a": {AllowedBases: []string{"main"}},
@@ -232,6 +236,14 @@ func TestCapabilitiesFiltersInventoryByClient(t *testing.T) {
 		"proj-a": {Token: secret.New("key-a")},
 		"proj-b": {Token: secret.New("key-b")},
 	}
+	cfFake := cffake.New(t, false)
+	cfg.Cloudflare = &cloudflare.Config{
+		AccountID: cffake.AccountID, APIToken: secret.New(cffake.AdminToken), EgressIPs: []string{"127.0.0.1"},
+		Scopes: map[string]cloudflare.Scope{
+			"dns-a": {PermissionGroups: []string{cffake.DNSWriteID}},
+			"dns-b": {PermissionGroups: []string{cffake.DNSWriteID}},
+		},
+	}
 	cfg.CredentialGroups = map[string][]string{
 		"only-a": {
 			"github:contents:read acme/repo-a",
@@ -241,6 +253,7 @@ func TestCapabilitiesFiltersInventoryByClient(t *testing.T) {
 			"token:use sec-a@https://a.example",
 			"aws:assume tmpl-a",
 			"hcloud:read proj-a",
+			"cloudflare:dns-a *",
 		},
 		"only-b": {
 			"github:contents:read acme/repo-b",
@@ -249,14 +262,22 @@ func TestCapabilitiesFiltersInventoryByClient(t *testing.T) {
 			"token:use sec-b@https://b.example",
 			"aws:assume tmpl-b",
 			"hcloud:read proj-b",
+			"cloudflare:dns-b *",
+		},
+		"only-c": {
+			"github:contents:read acme/repo-a",
 		},
 	}
 	cfg.Access = map[string]*config.AccessEntry{
 		"only-a": {Clients: []string{"client-a"}, Principals: []string{"user:approver-1"}},
 		"only-b": {Clients: []string{"client-b"}, Principals: []string{"user:approver-1"}},
+		"only-c": {Clients: []string{"client-c"}, Principals: []string{"user:approver-1"}},
 	}
 
-	m, err := NewUnlocked(cfg, auditlog.New(io.Discard, 20), WithGitHubRepoResolver(githubrepo.Resolve))
+	m, err := NewUnlocked(cfg, auditlog.New(io.Discard, 20),
+		WithGitHubRepoResolver(githubrepo.Resolve),
+		WithCloudflareOptions(cloudflare.WithBaseURL(cfFake.BaseURL()), cloudflare.WithUpstreamCA(cfFake.CAPEM)),
+	)
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
@@ -264,6 +285,7 @@ func TestCapabilitiesFiltersInventoryByClient(t *testing.T) {
 	h := m.AgentHandler()
 	peerA, _ := enrolled.Request(t, h, enrolled.Origin, tokA)
 	peerB, _ := enrolled.Request(t, h, enrolled.Origin, tokB)
+	peerC, _ := enrolled.Request(t, h, enrolled.Origin, tokC)
 
 	fetch := func(peer *http.Request) CapabilitiesResult {
 		t.Helper()
@@ -273,6 +295,7 @@ func TestCapabilitiesFiltersInventoryByClient(t *testing.T) {
 
 	capsA := fetch(peerA)
 	capsB := fetch(peerB)
+	capsC := fetch(peerC)
 
 	if len(capsA.RepoPolicies) != 1 || capsA.RepoPolicies[0].Repo != "acme/repo-a" {
 		t.Fatalf("client-a repo_policies = %+v, want only acme/repo-a", capsA.RepoPolicies)
@@ -314,6 +337,34 @@ func TestCapabilitiesFiltersInventoryByClient(t *testing.T) {
 	}
 	if len(capsB.HetznerProjects) != 1 || capsB.HetznerProjects[0].Name != "proj-b" {
 		t.Fatalf("client-b hetzner_projects = %+v", capsB.HetznerProjects)
+	}
+
+	if capsA.Cloudflare == nil || len(capsA.Cloudflare.Scopes) != 1 || capsA.Cloudflare.Scopes[0].Name != "dns-a" {
+		t.Fatalf("client-a cloudflare = %+v, want only dns-a", capsA.Cloudflare)
+	}
+	if capsB.Cloudflare == nil || len(capsB.Cloudflare.Scopes) != 1 || capsB.Cloudflare.Scopes[0].Name != "dns-b" {
+		t.Fatalf("client-b cloudflare = %+v, want only dns-b", capsB.Cloudflare)
+	}
+	if capsC.Cloudflare != nil {
+		t.Fatalf("client-c cloudflare = %+v, want nil when no Cloudflare rule covers client", capsC.Cloudflare)
+	}
+	cfPerms := func(res CapabilitiesResult) []string {
+		var out []string
+		for _, p := range res.Permissions {
+			if cloudflare.IsPermission(p.Permission) {
+				out = append(out, p.Permission)
+			}
+		}
+		return out
+	}
+	if got := cfPerms(capsA); !slices.Equal(got, []string{"cloudflare:dns-a"}) {
+		t.Fatalf("client-a cloudflare permissions = %v", got)
+	}
+	if got := cfPerms(capsB); !slices.Equal(got, []string{"cloudflare:dns-b"}) {
+		t.Fatalf("client-b cloudflare permissions = %v", got)
+	}
+	if got := cfPerms(capsC); len(got) != 0 {
+		t.Fatalf("client-c cloudflare permissions = %v, want empty", got)
 	}
 }
 

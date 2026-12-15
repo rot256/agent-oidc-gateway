@@ -78,7 +78,7 @@ func hcloudGrantMissing(project string, projects []HetznerProjectCapability) err
 		}
 		switch {
 		case len(projects) == 0:
-			return safeSentinel(ErrHCloudGrant, "; Bastion has no Hetzner projects configured")
+			return safeSentinel(ErrHCloudGrant, "; Bastion policy allows no Hetzner grant, or no Hetzner projects are configured")
 		case len(allowed) == 0:
 			return safeSentinel(ErrHCloudGrant, "; Bastion policy does not allow a Hetzner grant: ask the human")
 		case len(allowed) > 1:

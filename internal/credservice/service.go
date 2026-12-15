@@ -1512,7 +1512,7 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 		}
 	}
 	visibleCaps := c.cfg.VisibleCapabilitiesForSession(p.Client(), p.Name(), c.signingPubKey != "", heldPairs)
-	repoPolicies, boxes, secrets, awsTemplates, hetznerProjects := c.filterInventoryForClientLocked(p, visibleCaps, heldPairs)
+	repoPolicies, boxes, secrets, awsTemplates, hetznerProjects, cfCap := c.filterInventoryForClientLocked(p, visibleCaps, heldPairs)
 
 	res := &CapabilitiesResult{
 		GatewayVersion:      buildinfo.Version,
@@ -1548,8 +1548,8 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 	if c.sshCASigner != nil {
 		res.SSHCertificateLifetime = sshCertificateTTL.String()
 	}
-	if c.cf != nil {
-		res.Cloudflare = c.cf.Capability()
+	if cfCap != nil {
+		res.Cloudflare = cfCap
 	}
 	res.Permissions = PermissionCapabilities(len(res.AWSTemplates) != 0, res.Cloudflare)
 	res.BranchPrefix = identity.principal().BranchPrefix().String()

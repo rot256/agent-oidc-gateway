@@ -49,6 +49,8 @@ func proxyGrantRefusal(w http.ResponseWriter, err error) int {
 		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.ShuttingDown, "Bastion is shutting down.")
 	case errors.Is(err, credservice.ErrStoreFenced):
 		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.StoreFenced, "The namespace store is fenced pending operator verification.")
+	case errors.Is(err, credservice.ErrCertificateExpired):
+		return proxyRefusal(w, http.StatusUnauthorized, errcode.CertificateExpired, "The client certificate is outside its validity period.")
 	case errors.As(err, &missing):
 		advice := missing.AdviceFor(0)
 		if advice.Refused {
