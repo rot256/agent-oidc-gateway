@@ -27,19 +27,17 @@ func isInteractiveTerminal(r io.Reader) bool {
 }
 
 var intentFlagSpecs = []flagSpec{
-	{name: "scope", kind: flagStringSlice},
 	{name: "lifetime", kind: flagString},
 }
 
 func printIntentUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage:")
-	fmt.Fprintln(w, "  bx intent [--scope <owner/repo>...] [--lifetime <duration>] <text>")
-	fmt.Fprintln(w, "  bx intent [--scope <owner/repo>...] [--lifetime <duration>] < plan.md")
+	fmt.Fprintln(w, "  bx intent [--lifetime <duration>] <text>")
+	fmt.Fprintln(w, "  bx intent [--lifetime <duration>] < plan.md")
 	fmt.Fprintln(w, "  bx intent list")
 	fmt.Fprintln(w, "  bx intent rm <intent_id>")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Options:")
-	fmt.Fprintln(w, "  --scope <owner/repo>    Restrict automatic decisions to this repository (repeatable)")
 	fmt.Fprintln(w, "  --lifetime <duration>   Intent lifetime, e.g. 2h or 1d (default: 4h)")
 }
 
@@ -110,13 +108,6 @@ func runIntent(ctx context.Context, args []string, opts cliOptions) exitCode {
 		fmt.Fprintf(opts.stderr, "bx intent: %s\n", gwclient.ErrInvalidUTF8.Error())
 		return exitUsage
 	}
-	scopes := pf.slices["scope"]
-	for _, sc := range scopes {
-		if sc == "" || !utf8.ValidString(sc) {
-			fmt.Fprintln(opts.stderr, "bx intent: --scope requires a valid OWNER/REPO value")
-			return exitUsage
-		}
-	}
 
 	sess, err := openControlSession(ctx, opts)
 	if err != nil {
@@ -127,7 +118,6 @@ func runIntent(ctx context.Context, args []string, opts cliOptions) exitCode {
 
 	res, err := sess.CreateIntent(ctx, gwclient.CreateIntentInput{
 		Text:     text,
-		Scope:    scopes,
 		Lifetime: lifetime,
 	})
 	if err != nil {
@@ -141,9 +131,6 @@ func runIntent(ctx context.Context, args []string, opts cliOptions) exitCode {
 	fmt.Fprintf(&outBuf, "request_id: %s\n", gwclient.SanitizeDisplayText(res.RequestID))
 	if res.ApprovalURL != "" {
 		fmt.Fprintf(&outBuf, "approval_url: %s\n", gwclient.SanitizeDisplayText(res.ApprovalURL))
-	}
-	if len(res.Scope) > 0 {
-		fmt.Fprintf(&outBuf, "scope: %s\n", gwclient.SanitizeDisplayText(strings.Join(res.Scope, ", ")))
 	}
 	if res.Lifetime != "" {
 		fmt.Fprintf(&outBuf, "lifetime: %s\n", gwclient.SanitizeDisplayText(res.Lifetime))
@@ -202,9 +189,6 @@ func runIntentList(ctx context.Context, args []string, opts cliOptions) exitCode
 				expKey,
 				it.ExpiresAt.UTC().Format(time.RFC3339),
 			)
-			if len(it.Scope) > 0 {
-				line += " scope=" + gwclient.SanitizeDisplayText(strings.Join(it.Scope, ","))
-			}
 			if it.Status == gwclient.RequestStateApproved {
 				line += fmt.Sprintf(" cached=%d", it.CachedDecisions)
 			}

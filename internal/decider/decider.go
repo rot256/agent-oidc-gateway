@@ -53,17 +53,16 @@ type Input struct {
 
 // RequestInfo is the structured permission request being evaluated.
 type RequestInfo struct {
-	Permission         string   `json:"permission"`
-	Target             string   `json:"target,omitempty"`
-	Scope              []string `json:"scope,omitempty"`
-	AgentID            string   `json:"agent_id"`
-	Lifetime           string   `json:"lifetime,omitempty"`
-	Refresh            bool     `json:"refresh,omitempty"`
-	MaxLifetime        string   `json:"max_lifetime,omitempty"`
-	MaxRedemptions     int      `json:"max_redemptions,omitempty"`
-	SourceIP           string   `json:"source_ip,omitempty"`
-	HetznerScope       string   `json:"hetzner_scope,omitempty"`
-	CloudflareResource string   `json:"cloudflare_resource,omitempty"`
+	Permission         string `json:"permission"`
+	Target             string `json:"target,omitempty"`
+	AgentID            string `json:"agent_id"`
+	Lifetime           string `json:"lifetime,omitempty"`
+	Refresh            bool   `json:"refresh,omitempty"`
+	MaxLifetime        string `json:"max_lifetime,omitempty"`
+	MaxRedemptions     int    `json:"max_redemptions,omitempty"`
+	SourceIP           string `json:"source_ip,omitempty"`
+	HetznerScope       string `json:"hetzner_scope,omitempty"`
+	CloudflareResource string `json:"cloudflare_resource,omitempty"`
 }
 
 // Options carries per-rule decision options such as the Jev confidence threshold.

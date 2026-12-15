@@ -217,8 +217,13 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 		t.Fatalf("bx init failed (%d): %s", code, errOut)
 	}
 
-	// 1. Submit intent with positional text, --scope, --lifetime.
-	code, out, errOut := execBX(nil, "intent", "--scope", "acme/app", "--lifetime", "2h", "Read acme/app files to fix bug")
+	// --scope is not a valid flag (intents have no scope).
+	if code, _, errOut := execBX(nil, "intent", "--scope", "acme/app", "Read acme/app files"); code != exitUsage || !strings.Contains(errOut, "invalid flags") {
+		t.Fatalf("bx intent --scope: code=%d err=%q, want exitUsage", code, errOut)
+	}
+
+	// 1. Submit intent with positional text and --lifetime.
+	code, out, errOut := execBX(nil, "intent", "--lifetime", "2h", "Read acme/app files to fix bug")
 	if code != exitPending || errOut != "" {
 		t.Fatalf("bx intent: code=%d out=%q err=%q", code, out, errOut)
 	}
@@ -265,9 +270,9 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 		t.Fatalf("bx wait after intent approve: %+v", waitRes)
 	}
 
-	// 3. bx intent list (and legacy gw argv0 alias) shows the active intent.
+	// 3. bx intent list (and legacy gw argv0 alias) shows the active intent (without scope).
 	code, listOut, errOut := execBX(nil, "intent", "list")
-	if code != exitOK || errOut != "" || !strings.Contains(listOut, intentID) || !strings.Contains(listOut, "scope=acme/app") {
+	if code != exitOK || errOut != "" || !strings.Contains(listOut, intentID) || !strings.Contains(listOut, "lifetime=2h") || strings.Contains(listOut, "scope=") {
 		t.Fatalf("bx intent list: code=%d out=%q err=%q", code, listOut, errOut)
 	}
 	var gwAliasOut, gwAliasErr bytes.Buffer

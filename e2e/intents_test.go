@@ -127,7 +127,7 @@ access:
 			t.Fatalf("intent approval page missing %q", want)
 		}
 	}
-	for _, forbid := range []string{"Automatic Rule Ceiling", "ceiling-list", "token:use review@https://review.example.com"} {
+	for _, forbid := range []string{"<dt>Scope</dt>", "Automatic Rule Ceiling", "ceiling-list", "token:use review@https://review.example.com"} {
 		if strings.Contains(pageHTML, forbid) {
 			t.Fatalf("intent approval page must not render %q", forbid)
 		}
@@ -184,6 +184,9 @@ access:
 		if !strings.Contains(agentsHTML, want) {
 			t.Fatalf("agents page missing %q", want)
 		}
+	}
+	if strings.Contains(agentsHTML, "Scope:") {
+		t.Fatalf("agents page must not render intent Scope")
 	}
 
 	// 6. Revoking intent via bx intent rm stops further automatic grants.

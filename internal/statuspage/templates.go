@@ -493,7 +493,6 @@ const approvePageHTML = `
     <dl class="identity-details">
       <div><dt>Intent ID</dt><dd><code>{{.IntentID}}</code></dd></div>
       <div><dt>Lifetime</dt><dd>{{.LifetimeLabel}}</dd></div>
-      <div><dt>Scope</dt><dd>{{if .Scope}}{{range $i, $r := .Scope}}{{if $i}}, {{end}}<code><bdi>{{$r}}</bdi></code>{{end}}{{else}}Any target within configured auto rules{{end}}</dd></div>
     </dl>
   </section>
   {{end}}
@@ -591,7 +590,6 @@ const sessionsPageHTML = `
             <div class="intent-item-head">
               <code><bdi>{{.ID}}</bdi></code>
               <span class="term">Approved by <code><bdi>{{.ApprovedBy}}</bdi></code> · Expires {{.ExpiresAt}} · {{count .CachedDecisions "cached decision" "cached decisions"}}</span>
-              {{if .Scope}}<span class="term">Scope: {{range $i, $r := .Scope}}{{if $i}}, {{end}}<code><bdi>{{$r}}</bdi></code>{{end}}</span>{{end}}
             </div>
             <details class="capability-details">
               <summary>Show intent text</summary>

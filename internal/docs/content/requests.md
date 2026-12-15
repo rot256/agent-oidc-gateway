@@ -191,19 +191,18 @@ include `auto`, you can submit an intent describing your task once and ask a
 human to approve it:
 
 ```sh
-bx intent --scope OWNER/REPO --lifetime 2h "Fix unit tests in OWNER/REPO"
+bx intent --lifetime 2h "Fix unit tests in OWNER/REPO"
 # or read a UTF-8 plan document (at most 16 KiB) from stdin:
-bx intent --scope OWNER/REPO < plan.md
+bx intent < plan.md
 bx wait
 bx intent list
 bx intent rm <intent_id>
 ```
 
 Once an intent is approved, requests (`bx add` or implicit wrapper calls) whose
-policy rule includes `auto` and which stay within the intent's scope are
-evaluated automatically against the approved intent, structured request
-(including clamped duration, refresh, and budget terms), and snapshotted rule
-ceiling. Auto-issued grants never outlive the intent (no `never`, no refresh
+policy rule includes `auto` are evaluated automatically against the approved
+intent, structured request (including clamped duration, refresh, and budget
+terms), and snapshotted rule ceiling. Auto-issued grants never outlive the intent (no `never`, no refresh
 past intent expiry). Approved `(permission, target)` pairs are cached per
 intent (for the intent's lifetime by default, or the decider's configured
 `approval-cache` duration) and reused when subsequent terms are no broader;

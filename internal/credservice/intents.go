@@ -10,13 +10,11 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/decider"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
@@ -32,8 +30,6 @@ const (
 	DefaultIntentLifetime = 4 * time.Hour
 	// MaxIntentsPerIdentity bounds active + pending intents per enrolled agent.
 	MaxIntentsPerIdentity = 16
-	// MaxIntentScopeEntries bounds --scope repo entries on one intent.
-	MaxIntentScopeEntries = 32
 )
 
 // AutoDecideRateLimitError reports that an active intent's per-minute decider
@@ -240,7 +236,6 @@ type inflightDecision struct {
 type pendingIntent struct {
 	intentID string
 	text     string
-	scope    []string
 	lifetime time.Duration
 	ceiling  []config.RuleSummary
 }
@@ -252,7 +247,6 @@ type intentState struct {
 	principalID     string
 	client          string
 	text            string
-	scope           []string
 	lifetime        time.Duration
 	createdAt       time.Time
 	approvedAt      time.Time
@@ -424,7 +418,6 @@ func (it *intentState) view(actor actorIdentity) IntentView {
 		RequestID:       it.requestID,
 		Status:          RequestApproved,
 		Text:            it.text,
-		Scope:           slices.Clone(it.scope),
 		Lifetime:        grantval.FormatLifetime(it.lifetime),
 		ApprovedBy:      it.approvedBy,
 		CreatedAt:       it.createdAt,
@@ -457,9 +450,8 @@ func validIntentID(id string) bool {
 
 // CreateIntentInput is the JSON body for POST /gw/v1/intents.
 type CreateIntentInput struct {
-	Text     string   `json:"text"`
-	Scope    []string `json:"scope,omitempty"`
-	Lifetime string   `json:"lifetime,omitempty"`
+	Text     string `json:"text"`
+	Lifetime string `json:"lifetime,omitempty"`
 }
 
 // CreateIntentResult is the JSON response for POST /gw/v1/intents.
@@ -469,7 +461,6 @@ type CreateIntentResult struct {
 	PendingID   string       `json:"pending_id"`
 	ApprovalURL string       `json:"approval_url"`
 	Status      RequestState `json:"status"`
-	Scope       []string     `json:"scope,omitempty"`
 	Lifetime    string       `json:"lifetime"`
 	ExpiresAt   time.Time    `json:"expires_at"`
 }
@@ -485,29 +476,6 @@ type DeleteIntentResult struct {
 	Status IntentDeleteStatus `json:"status"`
 }
 
-func parseIntentScope(raw []string) ([]string, error) {
-	if len(raw) > MaxIntentScopeEntries {
-		return nil, fmt.Errorf("scope may contain at most %d repositories", MaxIntentScopeEntries)
-	}
-	if len(raw) == 0 {
-		return nil, nil
-	}
-	out := make([]string, 0, len(raw))
-	for _, entry := range raw {
-		entry = strings.TrimSpace(entry)
-		if entry == "" || !utf8.ValidString(entry) {
-			return nil, errors.New("scope entries must be valid OWNER/REPO names")
-		}
-		target, err := githubpolicy.ParseRepoTarget(entry)
-		if err != nil {
-			return nil, fmt.Errorf("invalid scope repository %q", entry)
-		}
-		out = append(out, strings.ToLower(target.String()))
-	}
-	slices.Sort(out)
-	return slices.Compact(out), nil
-}
-
 func parseIntentLifetime(raw string) (time.Duration, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "default" {
@@ -518,22 +486,6 @@ func parseIntentLifetime(raw string) (time.Duration, error) {
 		return 0, errors.New("lifetime must be a positive duration up to 365d")
 	}
 	return d, nil
-}
-
-// intentCoversPair reports whether an intent with scope covers pair.
-// An empty scope covers all pairs; a non-empty list of owner/repo entries
-// covers only GitHub repository pairs targeting one of those repositories.
-func intentCoversPair(scope []string, pair grants.Pair) bool {
-	if len(scope) == 0 {
-		return true
-	}
-	switch pair.Target.Kind {
-	case grants.TargetRepo, grants.TargetRepoBranch, grants.TargetRepoTag:
-		slug := strings.ToLower(pair.Target.Owner + "/" + pair.Target.Repo)
-		return slices.Contains(scope, slug)
-	default:
-		return false
-	}
 }
 
 func formatRuleSummaries(rules []config.RuleSummary) []string {
@@ -597,10 +549,6 @@ func (c *memoryCore) createIntent(ctx context.Context, identity Identity, in Cre
 	normalizedText, err := termtext.NormalizeIntentText(in.Text)
 	if err != nil {
 		return nil, &intentValidationError{code: errcode.InvalidInput, status: http.StatusBadRequest, message: err.Error() + "."}
-	}
-	scope, err := parseIntentScope(in.Scope)
-	if err != nil {
-		return nil, &intentValidationError{code: errcode.InvalidTarget, status: http.StatusBadRequest, message: err.Error()}
 	}
 	lifetime, err := parseIntentLifetime(in.Lifetime)
 	if err != nil {
@@ -666,7 +614,6 @@ func (c *memoryCore) createIntent(ctx context.Context, identity Identity, in Cre
 		intent: &pendingIntent{
 			intentID: intentID,
 			text:     normalizedText,
-			scope:    scope,
 			lifetime: lifetime,
 		},
 		lifetime:  grantval.FormatLifetime(lifetime),
@@ -688,7 +635,6 @@ func (c *memoryCore) createIntent(ctx context.Context, identity Identity, in Cre
 		PendingID:   pr.id,
 		ApprovalURL: c.approvalURLLocked(pr.id),
 		Status:      RequestPending,
-		Scope:       slices.Clone(scope),
 		Lifetime:    grantval.FormatLifetime(lifetime),
 		ExpiresAt:   reqExpiry.UTC(),
 	}, nil
@@ -723,7 +669,6 @@ func (c *memoryCore) ListIntents(ctx context.Context, identity Identity) (*ListI
 					RequestID: pr.id,
 					Status:    RequestPending,
 					Text:      pr.intent.text,
-					Scope:     slices.Clone(pr.intent.scope),
 					Lifetime:  grantval.FormatLifetime(pr.intent.lifetime),
 					CreatedAt: pr.createdAt,
 					ExpiresAt: pr.expiresAt,
@@ -941,15 +886,12 @@ func (c *memoryCore) ClearIntentCache(ctx context.Context, sessionID, intentID, 
 }
 
 // intentReviewTermsLocked computes the terms digest binding an intent approval
-// page to the intent text, scope, lifetime, identity, and the approver's exact
-// auto rule ceiling.
+// page to the intent text, lifetime, identity, and the approver's exact auto
+// rule ceiling.
 func (c *memoryCore) intentReviewTermsLocked(pr *pendingRequest, ceiling []config.RuleSummary, enrollmentExpires time.Time) string {
 	digest := sha256.New()
 	fmt.Fprintf(digest, "intent %q %q %q %q %d\n", pr.id, pr.principalID, pr.identity.Client, pr.identity.Name, enrollmentExpires.UnixNano())
 	fmt.Fprintf(digest, "%q %d %q\n", pr.intent.intentID, pr.intent.lifetime, pr.intent.text)
-	for _, repo := range pr.intent.scope {
-		fmt.Fprintf(digest, "scope %q\n", repo)
-	}
 	for _, r := range ceiling {
 		fmt.Fprintf(digest, "ceiling %q %q\n", r.Permission, r.Target)
 	}
@@ -988,7 +930,6 @@ func (c *memoryCore) intentApprovePageViewLocked(pr *pendingRequest, actorUserna
 		Intent: &ApproveIntentView{
 			IntentID: pr.intent.intentID,
 			Text:     pr.intent.text,
-			Scope:    slices.Clone(pr.intent.scope),
 			Lifetime: pr.intent.lifetime,
 			Ceiling:  slices.Clone(ceiling),
 		},
@@ -1049,7 +990,6 @@ func (c *memoryCore) approveIntentRequestLocked(ctx context.Context, pr *pending
 		principalID:     s.principal.ID(),
 		client:          s.client,
 		text:            pr.intent.text,
-		scope:           slices.Clone(pr.intent.scope),
 		lifetime:        pr.intent.lifetime,
 		createdAt:       pr.createdAt,
 		approvedAt:      now,
@@ -1085,7 +1025,6 @@ func (c *memoryCore) approveIntentRequestLocked(ctx context.Context, pr *pending
 		"client", s.client,
 		"lifetime", grantval.FormatLifetime(it.lifetime),
 		"expires_at", expiresAt.UTC().Format(time.RFC3339Nano),
-		"scope_count", len(it.scope),
 	)
 
 	return &ApproveRequestResult{
@@ -1128,16 +1067,9 @@ func (c *memoryCore) findIntentForGitPushAdmissionLocked(s *sessionState, owner,
 	if s == nil || len(s.intentOrder) == 0 {
 		return nil
 	}
-	repoPair := grants.Pair{
-		Permission: githubpolicy.PermContentsWrite,
-		Target:     grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo},
-	}
 	for i := len(s.intentOrder) - 1; i >= 0; i-- {
 		cand := s.intents[s.intentOrder[i]]
 		if !cand.isLive(now) || cand.approvedCfg == nil {
-			continue
-		}
-		if !intentCoversPair(cand.scope, repoPair) {
 			continue
 		}
 		if cand.approvedCfg.AutoCanAdmitGitPush(s.client, owner, repo, cand.approvedBy, cand.approverGroups) &&
@@ -1148,12 +1080,11 @@ func (c *memoryCore) findIntentForGitPushAdmissionLocked(s *sessionState, owner,
 	return nil
 }
 
-// findEligibleIntentLocked finds an active approved intent on s whose scope
-// covers terms.Pair and whose approver activates an auto rule covering terms
-// under both the approved snapshot and the live config. If any eligible intent
-// already has a valid approval cache hit whose approved terms cover the
-// clamped requested terms, that intent is preferred; otherwise the most
-// recently approved eligible intent is returned.
+// findEligibleIntentLocked finds an active approved intent on s whose approver
+// activates an auto rule covering terms under both the approved snapshot and
+// the live config. If any eligible intent already has a valid approval cache
+// hit whose approved terms cover the clamped requested terms, that intent is
+// preferred; otherwise the most recently approved eligible intent is returned.
 func (c *memoryCore) findEligibleIntentLocked(s *sessionState, terms config.ApprovalPair, ps pairWithSpec, now time.Time) (it *intentState, pol config.AutoPolicy, fp string, clamped pairGrantSpec, clampedToIntent bool, cached *cachedDecision) {
 	if s == nil || len(s.intentOrder) == 0 {
 		return nil, config.AutoPolicy{}, "", pairGrantSpec{}, false, nil
@@ -1167,9 +1098,6 @@ func (c *memoryCore) findEligibleIntentLocked(s *sessionState, terms config.Appr
 	for i := len(s.intentOrder) - 1; i >= 0; i-- {
 		cand := s.intents[s.intentOrder[i]]
 		if !cand.isLive(now) {
-			continue
-		}
-		if !intentCoversPair(cand.scope, terms.Pair) {
 			continue
 		}
 		p, ok := c.autoPolicyForIntentLocked(cand, terms)
@@ -1215,7 +1143,6 @@ func (c *memoryCore) buildDeciderInputLocked(it *intentState, ps pairWithSpec, a
 	reqInfo := decider.RequestInfo{
 		Permission:         ps.pair.Permission,
 		Target:             ps.pair.Target.String(),
-		Scope:              slices.Clone(it.scope),
 		AgentID:            agentName,
 		Lifetime:           ps.spec.lifetimeLabel,
 		Refresh:            ps.spec.refresh,
@@ -1777,9 +1704,6 @@ func (c *memoryCore) validateAutoBatchLocked(s *sessionState, specs []requestPai
 			return false
 		}
 		terms := item.approvalPair()
-		if !intentCoversPair(it.scope, item.pair) {
-			return false
-		}
 		if _, ok := c.autoPolicyForIntentLocked(it, terms); !ok {
 			return false
 		}

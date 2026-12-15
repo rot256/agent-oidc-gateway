@@ -486,7 +486,6 @@ type intentApproveView struct {
 	Text          string
 	LineCount     int
 	ByteCount     int
-	Scope         []string
 	LifetimeLabel string
 }
 
@@ -582,7 +581,6 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 			Text:          view.Intent.Text,
 			LineCount:     countIntentLines(view.Intent.Text),
 			ByteCount:     len(view.Intent.Text),
-			Scope:         slices.Clone(view.Intent.Scope),
 			LifetimeLabel: lifetimeLabel,
 		}
 		data.CanDecide = view.State == credservice.RequestPending
@@ -1132,7 +1130,6 @@ type activeIntentView struct {
 	AuthorityID     string
 	ID              string
 	Text            string
-	Scope           []string
 	Lifetime        string
 	ApprovedBy      string
 	ExpiresAt       string
@@ -1468,7 +1465,6 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 				AuthorityID:     identity.ID,
 				ID:              it.ID,
 				Text:            it.Text,
-				Scope:           slices.Clone(it.Scope),
 				Lifetime:        it.Lifetime,
 				ApprovedBy:      it.ApprovedBy,
 				ExpiresAt:       displayDate(it.ExpiresAt),

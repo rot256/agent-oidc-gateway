@@ -89,8 +89,8 @@ bx rm --all                   # release every grant (do this when done)
   stdin up to 16 KiB, plain text without hidden/control characters) submits a
   task intent for human approval and prints `intent_id` and `approval_url`
   (exit 10); wait with `bx wait`. Once approved, pairs matching an `auto` rule
-  within the intent's scope can be granted automatically (clamped to the
-  intent's expiry). On `bx add`, unapproved decisions escalate to human approval
+  can be granted automatically when the decider finds they fit the intent
+  (clamped to the intent's expiry). On `bx add`, unapproved decisions escalate to human approval
   only when the rule has human approvers and `auto-fallback: escalate`; rules
   with `approvers: auto` alone or `auto-fallback: refuse` refuse immediately,
   and implicit wrapper calls (`bx gh`, `bx git`, etc.) fail closed with a
@@ -129,7 +129,7 @@ request).
 | `bx init [--replace]` | `--replace` | Optional: any command that needs Bxtion enrolls on its own. Needs `BX_ORIGIN`, `BX_SERVER_CERT`, `BX_CLIENT_TOKEN` or `BX_CLIENT_TOKEN_FILE`. Bxtion chooses the name. Prints `status: enrolled`, `unchanged` (Bxtion accepts the existing identity; nothing changes) or `replaced` (Bxtion rejected it). `--replace` also replaces an enrollment for another origin, or a rejected one in a parent directory: only when the human says so. |
 | `bx migrate-workspace` | | Atomically renames a legacy `.gw` workspace to `.bx` under the workspace lock when no `.bx` exists. |
 | `bx add <permission>[=<target>]...` | `--lifetime <default\|never\|duration>` (rarely needed; e.g. `30m`, `2h`, within the pair's maximum lifetime, shown by bx caps --full, at most 365d), `--refresh[=<bool>]` (rarely needed; defaults on only where an idle timeout applies), `--source-ip <ip\|auto>` (AWS), `--max-redemptions <n>` (`token:raw`, 1 to 2147483647), `--json <file\|->` (exact JSON batch instead of pairs and flags) | Each argument splits at the first `=`. Also accepts `<capability>[=<target>]` from `bx caps`, which expands to ordinary pairs checked together. Quote targets containing `*`, `[`, spaces. |
-| `bx intent <text> \| list \| rm <id>` | `--scope <owner/repo>` (repeatable), `--lifetime <duration>` (default `4h`, up to `365d`) | Submit an intent (argument or UTF-8 stdin, at most 16 KiB) for automatic-decision rules, list active/pending intents, or revoke/cancel one. `bx add` still works without an intent. |
+| `bx intent <text> \| list \| rm <id>` | `--lifetime <duration>` (default `4h`, up to `365d`) | Submit an intent (argument or UTF-8 stdin, at most 16 KiB) for automatic-decision rules, list active/pending intents, or revoke/cancel one. `bx add` still works without an intent. |
 | `bx wait` | | Waits for the newest request to be decided. |
 | `bx clear` | | Cancels the pending request; prints `canceled: <id>` or `no pending request`. |
 | `bx rm <permission>[=<target>]...` | `--grant <grant_id>` (repeatable), `--all`, `--source-ip <ip>` (with pairs, AWS only) | Exactly one selector form. Also accepts `<capability>[=<target>]` to release every pair it expands to. Never touches the pending request. |

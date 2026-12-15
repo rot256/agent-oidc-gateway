@@ -147,7 +147,7 @@ func (c *memoryCore) hasLiveIntentForPairLocked(principalID string, terms config
 	}
 	for _, id := range s.intentOrder {
 		it := s.intents[id]
-		if !it.isLive(now) || !intentCoversPair(it.scope, terms.Pair) {
+		if !it.isLive(now) {
 			continue
 		}
 		if _, ok := c.autoPolicyForIntentLocked(it, terms); ok {

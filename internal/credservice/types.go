@@ -447,7 +447,6 @@ type ApprovePairView struct {
 type ApproveIntentView struct {
 	IntentID string
 	Text     string
-	Scope    []string
 	Lifetime time.Duration
 	Ceiling  []config.RuleSummary
 }
@@ -677,7 +676,6 @@ type IntentView struct {
 	RequestID       string               `json:"request_id,omitempty"`
 	Status          RequestState         `json:"status"`
 	Text            string               `json:"text"`
-	Scope           []string             `json:"scope,omitempty"`
 	Lifetime        string               `json:"lifetime"`
 	ApprovedBy      string               `json:"approved_by,omitempty"`
 	CreatedAt       time.Time            `json:"created_at"`

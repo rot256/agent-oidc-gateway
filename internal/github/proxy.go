@@ -30,10 +30,14 @@ func (s *Service) proxyAuthorization(ctx context.Context, identity credservice.I
 	return s.auth.Authorize(ctx, identity, grants.Pair{Permission: githubpolicy.PermToken})
 }
 
+func wantsScopedProxy(r *http.Request) bool {
+	modes := r.Header.Values(wire.ModeHeader)
+	return len(modes) == 1 && modes[0] == wire.ScopedReads
+}
+
 func tryScopedProxy(r *http.Request, err error) bool {
 	var missing *credservice.MissingGrantError
-	modes := r.Header.Values(wire.ModeHeader)
-	return len(modes) == 1 && modes[0] == wire.ScopedReads && errors.As(err, &missing)
+	return wantsScopedProxy(r) && errors.As(err, &missing)
 }
 
 func proxyRefusal(w http.ResponseWriter, status int, code errcode.Code, message string) int {
@@ -131,7 +135,13 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity cr
 		method == "" || method == http.MethodConnect || method == "PRI" {
 		return proxyRefusal(w, http.StatusBadRequest, errcode.InvalidRequest, "Invalid GitHub proxy request.")
 	}
-	auth, err := s.proxyAuthorization(r.Context(), identity)
+	authCtx := r.Context()
+	if host != wire.GitHost && wantsScopedProxy(r) {
+		// Prefer narrow scoped-read authorization over auto-minting blanket
+		// github:token; still use an already-held or standing github:token grant.
+		authCtx = credservice.WithoutAutoDecide(authCtx)
+	}
+	auth, err := s.proxyAuthorization(authCtx, identity)
 	if err != nil {
 		if proxyCancellationOutcome(r.Context(), err) == "interrupted" {
 			outcome = "interrupted"

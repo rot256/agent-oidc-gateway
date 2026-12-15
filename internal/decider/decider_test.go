@@ -23,7 +23,6 @@ func sampleInput() decider.Input {
 		Request: decider.RequestInfo{
 			Permission: "github:contents:write",
 			Target:     "acme/app@agent/dev/fix-1",
-			Scope:      []string{"acme/app"},
 			AgentID:    "dev",
 		},
 		RuleCeiling: []string{"github:contents:write acme/*"},
@@ -90,7 +89,10 @@ func TestJevClientApproveDenyLowConfidenceAndPayloadIsolation(t *testing.T) {
 	if !ok {
 		t.Fatalf("state.request is not a JSON object")
 	}
-	assertMapKeys(t, "state.request", reqMap, "permission", "target", "scope", "agent_id")
+	assertMapKeys(t, "state.request", reqMap, "permission", "target", "agent_id")
+	if _, hasScope := reqMap["scope"]; hasScope {
+		t.Fatalf("Jev state.request unexpectedly included scope")
+	}
 
 	// 2. Low confidence fails closed (Approved=false, Reason=low_confidence, nil error).
 	responseBody = `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.72,"deny":0.28},"confidence":0.72}},"model":"jev-1.14.0"}`
@@ -192,6 +194,14 @@ func TestOpenAIClientStructuredOutputAndErrors(t *testing.T) {
 	assertMapKeys(t, "openai user state", stateMap, "intent", "request", "rule_ceiling")
 	if _, hasRecent := stateMap["recent_decisions"]; hasRecent {
 		t.Fatalf("OpenAI state unexpectedly included recent_decisions")
+	}
+	openAIReqMap, ok := stateMap["request"].(map[string]any)
+	if !ok {
+		t.Fatalf("OpenAI state.request is not a JSON object")
+	}
+	assertMapKeys(t, "openai state.request", openAIReqMap, "permission", "target", "agent_id")
+	if _, hasScope := openAIReqMap["scope"]; hasScope {
+		t.Fatalf("OpenAI state.request unexpectedly included scope")
 	}
 	if sysMsg := msgs[0].(map[string]any)["content"].(string); strings.Contains(sysMsg, "recent decision") {
 		t.Fatalf("OpenAI system prompt still mentions recent decisions: %q", sysMsg)

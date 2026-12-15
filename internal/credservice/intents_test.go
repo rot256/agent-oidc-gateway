@@ -239,7 +239,7 @@ func jsonFloat(f float64) string {
 	return string(b)
 }
 
-func TestIntentLifecycleCeilingScopeCacheAndAudit(t *testing.T) {
+func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 	jevSrv, jevState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
 		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1-2026-12-14")
 	})
@@ -277,17 +277,13 @@ func TestIntentLifecycleCeilingScopeCacheAndAudit(t *testing.T) {
 	if _, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: string([]byte{0xff, 0xfe})}); err == nil {
 		t.Fatalf("expected error for invalid UTF-8 intent text")
 	}
-	if _, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "ok", Scope: []string{"bad-repo"}}); err == nil {
-		t.Fatalf("expected error for invalid scope")
-	}
 	if _, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "ok", Lifetime: "never"}); err == nil {
 		t.Fatalf("expected error for lifetime=never")
 	}
 
-	// Create intent scoped to acme/app.
+	// Create intent for acme/app task (no scope field; decider judges fit against intent text and ceiling).
 	created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{
 		Text:     "Fix unit test in acme/app and check CI",
-		Scope:    []string{"Acme/App"},
 		Lifetime: "2h",
 	})
 	if err != nil {
@@ -327,7 +323,7 @@ func TestIntentLifecycleCeilingScopeCacheAndAudit(t *testing.T) {
 		t.Fatalf("ListIntents = %+v, err = %v", listed, err)
 	}
 
-	// 1. Auto-approve via Jev on in-scope pair within alice's auto ceiling.
+	// 1. Auto-approve via Jev on pair within alice's auto ceiling.
 	reqRes, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
 		Identity: id,
 		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
@@ -355,13 +351,16 @@ func TestIntentLifecycleCeilingScopeCacheAndAudit(t *testing.T) {
 		t.Fatalf("Jev state keys = %v, want %v", gotStateKeys, wantStateKeys)
 	}
 	reqObj := stateObj["request"].(map[string]any)
-	wantReqKeys := map[string]bool{"permission": true, "target": true, "scope": true, "agent_id": true, "lifetime": true}
+	wantReqKeys := map[string]bool{"permission": true, "target": true, "agent_id": true, "lifetime": true}
 	gotReqKeys := make(map[string]bool, len(reqObj))
 	for k := range reqObj {
 		gotReqKeys[k] = true
 	}
 	if !reflect.DeepEqual(gotReqKeys, wantReqKeys) {
 		t.Fatalf("Jev state.request keys = %v, want %v", gotReqKeys, wantReqKeys)
+	}
+	if _, hasScope := reqObj["scope"]; hasScope {
+		t.Fatalf("Jev state.request unexpectedly included scope")
 	}
 
 	// Verify grant metadata in StatusSnapshot.
@@ -456,36 +455,26 @@ func TestIntentLifecycleCeilingScopeCacheAndAudit(t *testing.T) {
 	}
 	clearPendingForTest(t, mgr, id)
 
-	// 6. Scope enforcement: acme/other is outside --scope acme/app -> must NOT auto-approve!
-	outScopeRes, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/other"}},
-		public:   true,
-	})
-	if err != nil || outScopeRes.Status != RequestPending {
-		t.Fatalf("out-of-scope repo should NOT auto-approve, got res=%+v err=%v", outScopeRes, err)
-	}
-	clearPendingForTest(t, mgr, id)
-	//    Non-repo pair (sign:commit) is also outside --scope acme/app -> must NOT auto-approve!
+	// 6. Targetless pair (sign:commit) is eligible under the intent (intents have no scope)
+	//    when within alice's auto ceiling.
 	signRes, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
 		Identity: id,
 		Pairs:    []PairInput{{Permission: "sign:commit", Target: ""}},
 		public:   true,
 	})
-	if err != nil || signRes.Status != RequestPending {
-		t.Fatalf("sign:commit should NOT auto-approve under repo-scoped intent, got res=%+v err=%v", signRes, err)
+	if err != nil || signRes.Status != RequestApproved || !signRes.GrantedImmediately {
+		t.Fatalf("sign:commit within alice's auto ceiling should auto-approve, got res=%+v err=%v", signRes, err)
 	}
-	clearPendingForTest(t, mgr, id)
 
 	// 7. Implicit wrapper authorization: Authorize(github:contents:write acme/app@agent/<name>/fix)
-	//    automatically calls Jev and authorizes without gw add!
+	//    automatically calls Jev and authorizes without bx add!
 	writePair, _ := grants.ParsePair("github:contents:write", "acme/app@agent/"+id.principal().Name()+"/fix", nil)
 	authRes, err := mgr.Authorize(t.Context(), id, writePair)
 	if err != nil || authRes == nil || authRes.GrantID == "" {
 		t.Fatalf("implicit wrapper Authorize with active intent failed: res=%+v err=%v", authRes, err)
 	}
-	if jevState.callCount() != 3 {
-		t.Fatalf("expected implicit wrapper to invoke Jev (calls=3), got %d", jevState.callCount())
+	if jevState.callCount() != 4 {
+		t.Fatalf("expected implicit wrapper to invoke Jev (calls=4), got %d", jevState.callCount())
 	}
 
 	// 8. Intent revocation stops further auto-decisions (and clears cache),
@@ -647,6 +636,25 @@ func TestConfigReloadInvalidatesIntentCacheOnCeilingChange(t *testing.T) {
 	}
 	if jevState.callCount() != 2 {
 		t.Fatalf("expected cache invalidation on config reload (calls=2), got %d", jevState.callCount())
+	}
+}
+
+func TestServeCreateIntentRejectsScopeField(t *testing.T) {
+	jevSrv, _ := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
+		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1-2026-12-14")
+	})
+	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/chat/completions")
+	mgr, _, id := newIntentTestManager(t, cfg, jevSrv.Client(), nil)
+	core, err := mgr.getCore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, routeIntents, strings.NewReader(`{"text":"Fix tests","scope":["acme/app"]}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	status := core.serveCreateIntent(rec, req, id, nil)
+	if status != http.StatusBadRequest {
+		t.Fatalf("POST %s with scope field = HTTP %d (%s), want 400", routeIntents, status, rec.Body.String())
 	}
 }
 

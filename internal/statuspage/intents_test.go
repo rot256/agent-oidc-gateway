@@ -63,14 +63,13 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 	intentText := "Fix tests in acme/app\n<script>alert('xss')</script> & review PR"
 	created, err := svc.CreateIntent(t.Context(), id, credservice.CreateIntentInput{
 		Text:     intentText,
-		Scope:    []string{"acme/app"},
 		Lifetime: "3h",
 	})
 	if err != nil {
 		t.Fatalf("CreateIntent: %v", err)
 	}
 
-	// 1. GET /approve/<id> renders intent text escaped, agent ID, scope, and lifetime (without the rule ceiling).
+	// 1. GET /approve/<id> renders intent text escaped, agent ID, and lifetime (without Scope or rule ceiling).
 	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/approve/"+created.RequestID, nil)
 	req.AddCookie(cookie)
 	resp, err := client.Do(req)
@@ -90,7 +89,6 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 		"Approve Intent",
 		"&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;",
 		created.IntentID,
-		"acme/app",
 		"3h",
 		id.Client(),
 	} {
@@ -98,7 +96,7 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 			t.Errorf("approval page missing %q\nbody:\n%s", want, body)
 		}
 	}
-	for _, forbid := range []string{"Automatic Rule Ceiling", "ceiling-list", "github:contents:read acme/*"} {
+	for _, forbid := range []string{"<dt>Scope</dt>", "Automatic Rule Ceiling", "ceiling-list", "github:contents:read acme/*"} {
 		if strings.Contains(body, forbid) {
 			t.Errorf("approval page must not render %q\nbody:\n%s", forbid, body)
 		}
@@ -161,6 +159,9 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 		if !strings.Contains(agentsBody, want) {
 			t.Errorf("agents page missing %q\nbody:\n%s", want, agentsBody)
 		}
+	}
+	if strings.Contains(agentsBody, "Scope:") {
+		t.Errorf("agents page must not render intent Scope row\nbody:\n%s", agentsBody)
 	}
 
 	// 5. POST /intents/clear-cache clears the intent's cache.

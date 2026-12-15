@@ -58,8 +58,9 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 			},
 		},
 		CredentialGroups: map[string][]string{
-			"auto-issues": {"github:issues:read acme/*"},
-			"auto-token":  {githubpolicy.PermToken},
+			"auto-issues":   {"github:issues:read acme/widgets"},
+			"manual-issues": {"github:issues:read acme/other"},
+			"auto-token":    {githubpolicy.PermToken},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermRevoke: {Principals: []string{"user:" + liveApprover}},
@@ -68,6 +69,9 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 				Auto:              true,
 				Decider:           "jev-main",
 				AutoMinConfidence: &minConf,
+			},
+			"manual-issues": {
+				Principals: []string{"user:" + liveApprover},
 			},
 			// Include github:token in the auto ceiling too, so we verify passive
 			// WithoutGrantActivity checks never invoke the decider or mint a grant.
@@ -99,7 +103,6 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 	identity := enrollGitHub(t, mgr)
 	created, err := mgr.CreateIntent(t.Context(), identity, credservice.CreateIntentInput{
 		Text:     "Read issues in acme/widgets to triage bugs.",
-		Scope:    []string{slug},
 		Lifetime: "1h",
 	})
 	if err != nil {
@@ -147,10 +150,11 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 		t.Fatalf("WithoutGrantActivity Authorize invoked decider %d times, want 0", got)
 	}
 
-	// 2. Scoped GraphQL read for in-scope acme/widgets auto-decides github:issues:read
-	// via s.auth.Authorize, serves the in-scope node, and hides the out-of-scope companion.
-	// (Note: github:token is out of scope because the intent is scoped to acme/widgets,
-	// so serveProxy falls through cleanly to serveScopedProxy.)
+	// 2. Scoped GraphQL read for acme/widgets auto-decides github:issues:read
+	// via s.auth.Authorize, serves the in-ceiling node, and hides the unauthorized companion.
+	// (Note: serveProxy probes github:token with WithoutAutoDecide when
+	// ScopedReads is requested, so even with github:token in the auto ceiling
+	// it falls through cleanly to serveScopedProxy.)
 	const query = `{"query":"{repository(owner:\"acme\",name:\"widgets\"){issue(number:1){blockedBy(first:100){totalCount nodes{title}} blocking(first:100){totalCount nodes{title}}}}}"}`
 	const want = `{"data":{"repository":{"issue":{"blockedBy":{"nodes":[],"totalCount":0},"blocking":{"nodes":[{"title":"in scope"}],"totalCount":1}}}}}`
 	runScoped := func(q string) *httptest.ResponseRecorder {
@@ -180,7 +184,7 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 		t.Fatalf("deciderCalls after cached/granted scoped read = %d, want 1", got)
 	}
 
-	// 4. Out-of-scope repository read is refused with X-Gateway-Error: grant_missing
+	// 4. Repository outside the auto ceiling is refused with X-Gateway-Error: grant_missing
 	// without calling the decider.
 	const otherQuery = `{"query":"{repository(owner:\"acme\",name:\"other\"){issue(number:1){title}}}"}`
 	replyOther := runScoped(otherQuery)

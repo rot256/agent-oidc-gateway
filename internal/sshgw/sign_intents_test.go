@@ -92,8 +92,8 @@ func approveIntentSSHTest(t *testing.T, svc *credservice.Manager, reqID, actor s
 
 // TestSSHSignImplicitAutoDecideUnderIntent verifies the server signing path:
 // sign:commit and sign:tag are implicitly auto-decided under an approved intent
-// (including approvers: auto-only rules), respect the approved ceiling, intent
-// scope, and per-intent rate limit, emit auto_decision and grant_auto_approved
+// (including approvers: auto-only rules), respect the approved ceiling and
+// per-intent rate limit, emit auto_decision and grant_auto_approved
 // audit events, reuse the auto-issued grant on subsequent signs, and never
 // invoke the decider on WithoutAutoDecide/WithoutGrantActivity passive checks.
 func TestSSHSignImplicitAutoDecideUnderIntent(t *testing.T) {
@@ -256,27 +256,8 @@ func TestSSHSignImplicitAutoDecideUnderIntent(t *testing.T) {
 		t.Fatalf("deciderCalls before intent = %d, want 0", deciderCalls.Load())
 	}
 
-	// 2. Repo-scoped intent (--scope acme/app) does NOT cover targetless sign:commit.
-	scopedIntent, err := svc.CreateIntent(t.Context(), id, credservice.CreateIntentInput{
-		Text:     "Work on acme/app only",
-		Scope:    []string{"acme/app"},
-		Lifetime: "2h",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	// 2. Intent approved by bob: bob's ceiling covers auto-sign-tag ONLY (not auto-only auto-sign-commit!).
 	aliceCtx := credservice.WithActorIdentity(t.Context(), "https://idp.example.com", "alice")
-	approveIntentSSHTest(t, svc, scopedIntent.RequestID, "alice")
-	_, errOut, err = runSSHSignExec(t, ln.Addr().String(), certSigner, gwHostPub, "sign", commitPayload)
-	assertSignExit(t, err, sshpolicy.SignExitGrantMissing)
-	if !strings.Contains(errOut, "missing sign:commit") {
-		t.Fatalf("scoped intent should not cover targetless sign:commit: err=%v stderr=%q", err, errOut)
-	}
-	if deciderCalls.Load() != 0 {
-		t.Fatalf("deciderCalls for out-of-scope sign:commit = %d, want 0", deciderCalls.Load())
-	}
-
-	// 3. Unscoped intent approved by bob: bob's ceiling covers auto-sign-tag ONLY (not auto-only auto-sign-commit!).
 	bobIntent, err := svc.CreateIntent(t.Context(), id, credservice.CreateIntentInput{
 		Text:     "Tag release",
 		Lifetime: "2h",
@@ -306,7 +287,7 @@ func TestSSHSignImplicitAutoDecideUnderIntent(t *testing.T) {
 		t.Fatalf("deciderCalls after sign-tag = %d, want 1", deciderCalls.Load())
 	}
 
-	// 4. Unscoped intent approved by alice (gateway:revoke) activates auto-only sign:commit.
+	// 3. Intent approved by alice (gateway:revoke) activates auto-only sign:commit.
 	aliceIntent, err := svc.CreateIntent(t.Context(), id, credservice.CreateIntentInput{
 		Text:     "Commit release fix",
 		Lifetime: "2h",

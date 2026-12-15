@@ -21,9 +21,8 @@ const (
 
 // CreateIntentInput is the JSON body sent to POST /gw/v1/intents.
 type CreateIntentInput struct {
-	Text     string   `json:"text"`
-	Scope    []string `json:"scope,omitempty"`
-	Lifetime string   `json:"lifetime,omitempty"`
+	Text     string `json:"text"`
+	Lifetime string `json:"lifetime,omitempty"`
 }
 
 // CreateIntentResult is the JSON response returned by POST /gw/v1/intents.
@@ -33,7 +32,6 @@ type CreateIntentResult struct {
 	PendingID   string       `json:"pending_id"`
 	ApprovalURL string       `json:"approval_url"`
 	Status      RequestState `json:"status"`
-	Scope       []string     `json:"scope,omitempty"`
 	Lifetime    string       `json:"lifetime"`
 	ExpiresAt   time.Time    `json:"expires_at"`
 }
@@ -44,7 +42,6 @@ type IntentView struct {
 	RequestID       string       `json:"request_id,omitempty"`
 	Status          RequestState `json:"status"`
 	Text            string       `json:"text"`
-	Scope           []string     `json:"scope,omitempty"`
 	Lifetime        string       `json:"lifetime"`
 	ApprovedBy      string       `json:"approved_by,omitempty"`
 	CreatedAt       time.Time    `json:"created_at"`
