@@ -57,6 +57,13 @@ func TestMain(m *testing.M) {
 	if os.Getenv("GW_TEST_RUN_EXEC") == "1" {
 		recordRunChild()
 	}
+	if raw := os.Getenv("GW_TEST_EXEC_KILL_SIGNAL"); raw != "" {
+		sigNum, err := strconv.Atoi(raw)
+		if err != nil || sigNum <= 0 {
+			os.Exit(91)
+		}
+		execKillSignal(syscall.Signal(sigNum))
+	}
 	if os.Getenv("GW_TEST_SSH_EXEC") == "1" {
 		fmt.Fprintf(os.Stdout, "%d\x00", os.Getpid())
 		for _, arg := range os.Args {
@@ -84,7 +91,7 @@ func TestMain(m *testing.M) {
 			os.Getenv("AWS_SSO_CACHE_DIR") != "" || os.Getenv("AWS_LOGIN_CACHE_DIRECTORY") != "") {
 			os.Exit(89)
 		}
-		if hcloudRecorder && (os.Getenv("HOME") != "/proc/self/fd" || os.Getenv("XDG_CONFIG_HOME") != "/proc/self/fd" ||
+		if hcloudRecorder && (os.Getenv("HOME") != gwclient.IsolatedOfflineHome() || os.Getenv("XDG_CONFIG_HOME") != gwclient.IsolatedOfflineHome() ||
 			os.Getenv("HCLOUD_CONFIG") != "/dev/null" || os.Getenv("HCLOUD_CONTEXT") != "" || os.Getenv("HCLOUD_TOKEN") != "" ||
 			os.Getenv("HCLOUD_ENDPOINT") != "" || os.Getenv("HETZNER_ENDPOINT") != "" || os.Getenv("HETZNER_FUTURE_TOKEN") != "" ||
 			os.Getenv("HCLOUD_HTTP_TIMEOUT") != "" || os.Getenv("SSL_CERT_FILE") != "ambient.pem" ||

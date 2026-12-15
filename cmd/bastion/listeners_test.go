@@ -124,10 +124,11 @@ func TestInheritedListenerRejectsNonSocket(t *testing.T) {
 // not listening: unbound, or bound to a loopback port without listen(2).
 func rawTCPSocketFD(t *testing.T, bind bool) int {
 	t.Helper()
-	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	syscall.CloseOnExec(fd)
 	if bind {
 		if err := syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
 			_ = syscall.Close(fd)

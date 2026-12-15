@@ -570,33 +570,14 @@ func serveRealGitHubTestTerminal(ptm *os.File, background string) []byte {
 // emits no progress spinner on stderr).
 func runCommandRealGitHubPTY(t *testing.T, dir string, env []string, name string, args ...string) commandResult {
 	t.Helper()
-	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_CLOEXEC, 0)
+	ptm, pts, err := openE2EPTY(realGitHubPTYRows, realGitHubPTYCols)
 	if err != nil {
-		t.Fatalf("open /dev/ptmx: %v", err)
+		t.Fatalf("openE2EPTY: %v", err)
 	}
-	ptm := os.NewFile(uintptr(fd), "ptmx")
 	defer ptm.Close()
-	if err := unix.IoctlSetPointerInt(fd, unix.TIOCSPTLCK, 0); err != nil {
-		t.Fatalf("unlockpt: %v", err)
-	}
-	n, err := unix.IoctlGetInt(fd, unix.TIOCGPTN)
-	if err != nil {
-		t.Fatalf("TIOCGPTN: %v", err)
-	}
-	pts, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|unix.O_NOCTTY, 0)
-	if err != nil {
-		t.Fatalf("open pts: %v", err)
-	}
-	if err := unix.IoctlSetWinsize(int(pts.Fd()), unix.TIOCSWINSZ, &unix.Winsize{
-		Row: realGitHubPTYRows,
-		Col: realGitHubPTYCols,
-	}); err != nil {
-		_ = pts.Close()
-		t.Fatalf("TIOCSWINSZ: %v", err)
-	}
-	if termios, tErr := unix.IoctlGetTermios(int(pts.Fd()), unix.TCGETS); tErr == nil {
+	if termios, tErr := unix.IoctlGetTermios(int(pts.Fd()), e2eIoctlReadTermios); tErr == nil {
 		termios.Oflag &^= unix.ONLCR
-		_ = unix.IoctlSetTermios(int(pts.Fd()), unix.TCSETS, termios)
+		_ = unix.IoctlSetTermios(int(pts.Fd()), e2eIoctlWriteTermios, termios)
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)

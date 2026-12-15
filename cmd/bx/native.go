@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"golang.org/x/sys/unix"
@@ -246,15 +247,19 @@ func recordInheritedIgnoredSignals() {
 // it. On SIGTSTP bx stops itself, as the exec'd process would be stopped,
 // only once the child has stopped; a child that ignores SIGTSTP keeps bx
 // running. SIGSTOP and SIGKILL cannot be caught: SIGSTOP sent to bx's pid
-// alone stops only bx, and SIGKILL kills the child through Pdeathsig, as it
-// would have killed the exec'd process. A signal ignored when bx started
-// stays ignored: bx neither handles nor forwards it, and the child inherits
-// SIG_IGN.
+// alone stops only bx. On Linux, SIGKILL kills the child through Pdeathsig,
+// as it would have killed the exec'd process; darwin has no kernel Pdeathsig
+// equivalent, so a SIGKILL sent to bx's pid alone leaves the child running
+// (a group-wide SIGKILL still terminates both because the child stays in bx's
+// process group). A signal ignored when bx started stays ignored: bx neither
+// handles nor forwards it, and the child inherits SIG_IGN.
 //
 // bx's memory holds the client private key, so supervision first makes bx
-// undumpable: no signal or crash (GOTRACEBACK=crash included) dumps bx's
-// core. The child, once it has exec'd its program, is dumpable again and
-// dumps its own core as it would in place.
+// undumpable on Linux (PR_SET_DUMPABLE=0): no signal or crash
+// (GOTRACEBACK=crash included) dumps bx's core, while the child, once it has
+// exec'd its program, is dumpable again. macOS has no per-process
+// PR_SET_DUMPABLE equivalent that resets across exec; bx zeroes RLIMIT_CORE
+// and replaces itself via execve before replaying a terminating signal.
 func superviseChild(paths []string, status int, argv, environ []string) (code int, sig syscall.Signal, started bool) {
 	forward := slices.DeleteFunc([]os.Signal{
 		syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGUSR1,
@@ -364,4 +369,42 @@ func waitChildSingleOwner(
 
 func isInheritedIgnored(sig os.Signal) bool {
 	return slices.Contains(inheritedIgnoredSignals, sig)
+}
+
+func isNonFatalSignal(sig syscall.Signal) bool {
+	switch sig {
+	case syscall.SIGCHLD, syscall.SIGURG, syscall.SIGWINCH, syscall.SIGCONT:
+		return true
+	}
+	return isPlatformNonFatalSignal(sig)
+}
+
+// execKillSignal terminates the current process with sig by zeroing
+// RLIMIT_CORE and replacing the process image with /bin/kill (or /usr/bin/kill).
+// Because execve(2) wipes bx's address space (including client private keys)
+// and resets every caught signal handler—including Go runtime _SigThrow and
+// _SigPanic handlers for SIGQUIT, SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL,
+// SIGTRAP, and SIGSYS—to SIG_DFL, kill delivers sig synchronously to the same
+// PID without Go stack traces, core dumps, or a kill-vs-os.Exit race.
+func execKillSignal(sig syscall.Signal) {
+	_ = unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{})
+	if sig == syscall.SIGKILL {
+		_ = unix.Kill(os.Getpid(), syscall.SIGKILL)
+		os.Exit(128 + int(sig))
+	}
+	if isNonFatalSignal(sig) {
+		os.Exit(128 + int(sig))
+	}
+	// Ensure sig is caught rather than SIG_IGN so execve resets it to SIG_DFL.
+	notify := make(chan os.Signal, 1)
+	signal.Notify(notify, sig)
+	argv := []string{"kill", "-" + strconv.Itoa(int(sig)), strconv.Itoa(os.Getpid())}
+	for _, bin := range []string{"/bin/kill", "/usr/bin/kill"} {
+		_ = syscall.Exec(bin, argv, nil)
+	}
+	// Fallback if neither kill binary is available.
+	signal.Reset(sig)
+	_ = unix.Kill(os.Getpid(), sig)
+	time.Sleep(250 * time.Millisecond)
+	os.Exit(128 + int(sig))
 }

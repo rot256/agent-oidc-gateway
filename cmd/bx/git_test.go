@@ -809,6 +809,8 @@ func TestGitRoutingConformance(t *testing.T) {
 ppid_cmd=""
 if [ -r "/proc/$PPID/cmdline" ]; then
 	ppid_cmd="$(tr '\0' ' ' < "/proc/$PPID/cmdline")"
+else
+	ppid_cmd="$(ps -o command= -p "$PPID" 2>/dev/null || true)"
 fi
 printf 'FOREIGN_CALL:VAR=%%s|LEAK=%%s|PPID=%%s|ARGS=%%s\n' "${GIT_SSH_VARIANT:-UNSET}" "${BX_INTERNAL_FOREIGN_SSH_CMD:-UNSET}" "$ppid_cmd" "$*" >> %q
 case "$*" in

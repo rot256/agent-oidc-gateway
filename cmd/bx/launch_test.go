@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -359,15 +360,21 @@ fg >/dev/null
 printf 'done:%s\n' "$?"
 `
 	const child = `
-trap 'read -r pid comm state ppid pgid sid tty fg rest </proc/self/stat
-      test "$pgid" = "$fg" || exit 78
+trap 'set -- $(ps -o pgid=,tpgid= -p $$)
+      test "$1" = "$2" || exit 78
       printf "resumed\n"' CONT
 trap 'printf "interrupted\n"; exit 37' INT
 printf 'ready\n'
 while :; do :; done
 `
-	args := append([]string{"--default-signal=INT", "/bin/bash", "-c", driver, "driver"}, program...)
-	cmd := exec.CommandContext(ctx, "/usr/bin/env", append(args, "-c", child)...)
+	var cmd *exec.Cmd
+	if runtime.GOOS == "linux" {
+		args := append([]string{"--default-signal=INT", "/bin/bash", "-c", driver, "driver"}, program...)
+		cmd = exec.CommandContext(ctx, "/usr/bin/env", append(args, "-c", child)...)
+	} else {
+		args := append([]string{"-c", driver, "driver"}, program...)
+		cmd = exec.CommandContext(ctx, "/bin/bash", append(args, "-c", child)...)
+	}
 	cmd.Dir, cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = root, env, slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	if err := cmd.Start(); err != nil {

@@ -21,6 +21,10 @@ func childSysProcAttr() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 }
 
+func isPlatformNonFatalSignal(syscall.Signal) bool {
+	return false
+}
+
 // cldStopped is the siginfo code of a child stopped by a signal.
 const cldStopped = 5
 

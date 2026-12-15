@@ -550,7 +550,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		"HCLOUD_ENDPOINT=https://127.0.0.1:1/v1", "HETZNER_ENDPOINT=https://127.0.0.1:1/v1",
 		"HETZNER_TOKEN=hostile\nvalue", "HCLOUD_HTTP_TIMEOUT=invalid", "SSL_CERT_FILE="+ambientCA.caFile,
 	)
-	offline := append(slices.Clone(base), "HOME=/proc/self/fd", "XDG_CONFIG_HOME=/proc/self/fd", "HCLOUD_CONFIG=/dev/null")
+	offline := append(slices.Clone(base), "HOME="+gwclient.IsolatedOfflineHome(), "XDG_CONFIG_HOME="+gwclient.IsolatedOfflineHome(), "HCLOUD_CONFIG=/dev/null")
 	for _, args := range [][]string{
 		{"version"}, {"--help"}, {"server", "list", "--help"}, {"completion", "bash"},
 		{"--unknown"}, {"server", "list", "--output"}, {"server", "definitely-not-a-command"},

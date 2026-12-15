@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -261,6 +263,72 @@ func TestWaitChildSingleOwnerPreservesExitAndRelaysStop(t *testing.T) {
 		}
 		if !ws.Exited() || ws.ExitStatus() != 23 {
 			t.Fatalf("wait status = (exited=%v, code=%d), want (true, 23)", ws.Exited(), ws.ExitStatus())
+		}
+	})
+}
+
+// TestExecKillSignalMatchesNativeTermination exercises the darwin signal-replay
+// path (execKillSignal: RLIMIT_CORE=0 + exec /bin/kill) in real child processes
+// for both normal fatal signals (SIGTERM, SIGHUP including inherited SIG_IGN)
+// and Go runtime _SigThrow/_SigPanic signals (SIGQUIT, SIGABRT, SIGSEGV), plus
+// non-fatal signal fallback.
+func TestExecKillSignalMatchesNativeTermination(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sig := range []syscall.Signal{
+		syscall.SIGTERM,
+		syscall.SIGHUP,
+		syscall.SIGQUIT,
+		syscall.SIGABRT,
+		syscall.SIGSEGV,
+	} {
+		t.Run(unix.SignalName(sig), func(t *testing.T) {
+			var stderr bytes.Buffer
+			cmd := exec.Command(exe)
+			cmd.Env = append(os.Environ(), "GW_TEST_EXEC_KILL_SIGNAL="+strconv.Itoa(int(sig)))
+			cmd.Stderr = &stderr
+			_ = cmd.Run()
+			if cmd.ProcessState == nil {
+				t.Fatalf("signal %v: nil ProcessState", sig)
+			}
+			ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
+			if !ok {
+				t.Fatalf("signal %v: non-unix WaitStatus", sig)
+			}
+			if !ws.Signaled() || ws.Signal() != sig || ws.CoreDump() {
+				t.Fatalf("signal %v: signaled=%v gotSig=%v coreDump=%v exitCode=%d stderr=%q",
+					sig, ws.Signaled(), ws.Signal(), ws.CoreDump(), ws.ExitStatus(), stderr.String())
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("signal %v: unexpected stderr (Go stack trace?): %q", sig, stderr.String())
+			}
+		})
+	}
+
+	// Inherited SIG_IGN for SIGHUP must still replay SIGHUP as fatal.
+	t.Run("SIGHUP_from_inherited_SIG_IGN", func(t *testing.T) {
+		var stderr bytes.Buffer
+		cmd := exec.Command("/bin/sh", "-c", `trap "" HUP; exec "$1"`, "sh", exe)
+		cmd.Env = append(os.Environ(), "GW_TEST_EXEC_KILL_SIGNAL="+strconv.Itoa(int(syscall.SIGHUP)))
+		cmd.Stderr = &stderr
+		_ = cmd.Run()
+		ws := cmd.ProcessState.Sys().(syscall.WaitStatus)
+		if !ws.Signaled() || ws.Signal() != syscall.SIGHUP || stderr.Len() != 0 {
+			t.Fatalf("SIGHUP from SIG_IGN: signaled=%v gotSig=%v exitCode=%d stderr=%q",
+				ws.Signaled(), ws.Signal(), ws.ExitStatus(), stderr.String())
+		}
+	})
+
+	// Non-fatal signals exit with 128+sig instead of returning 0 from /bin/kill.
+	t.Run("non_fatal_SIGWINCH_exits_128_plus_sig", func(t *testing.T) {
+		cmd := exec.Command(exe)
+		cmd.Env = append(os.Environ(), "GW_TEST_EXEC_KILL_SIGNAL="+strconv.Itoa(int(syscall.SIGWINCH)))
+		_ = cmd.Run()
+		ws := cmd.ProcessState.Sys().(syscall.WaitStatus)
+		if !ws.Exited() || ws.ExitStatus() != 128+int(syscall.SIGWINCH) {
+			t.Fatalf("SIGWINCH: exited=%v code=%d, want (true, %d)", ws.Exited(), ws.ExitStatus(), 128+int(syscall.SIGWINCH))
 		}
 	})
 }

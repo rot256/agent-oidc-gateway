@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -1330,32 +1329,6 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 	code, stAfterRel, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status", "--full")
 	if code != exitOK || !strings.Contains(stAfterRel, "live_grants: 0") {
 		t.Fatalf("expected grants released after closed-stdout bx rm --all, got:\n%s", stAfterRel)
-	}
-}
-
-func waitForOpenTargetFD(t *testing.T, pid int, wantTarget string, timeout time.Duration) {
-	t.Helper()
-	fdDir := fmt.Sprintf("/proc/%d/fd", pid)
-	ticker := time.NewTicker(5 * time.Millisecond)
-	defer ticker.Stop()
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
-
-	for {
-		entries, err := os.ReadDir(fdDir)
-		if err == nil {
-			for _, e := range entries {
-				link, lErr := os.Readlink(filepath.Join(fdDir, e.Name()))
-				if lErr == nil && link == wantTarget {
-					return
-				}
-			}
-		}
-		select {
-		case <-ticker.C:
-		case <-deadline.C:
-			t.Fatalf("timed out waiting for pid %d to open %s", pid, wantTarget)
-		}
 	}
 }
 
