@@ -523,7 +523,7 @@ func TestMacOSCIAndReleaseWiring(t *testing.T) {
 			for _, want := range []string{
 				"/private/tmp/bxci.",
 				"export TMPDIR=",
-				"export GOTMPDIR=",
+				"unset GOTMPDIR",
 				"scripts/check-test-json.py",
 				"TestPlatformIsolatedOfflineHomeAndExecLimits",
 				"TestWaitChildSingleOwnerPreservesExitAndRelaysStop/stops_on_SIGSTOP_then_exits_23",
@@ -535,6 +535,9 @@ func TestMacOSCIAndReleaseWiring(t *testing.T) {
 				if !strings.Contains(step.Run, want) {
 					t.Errorf("ci.yml jobs.macos test step missing %q", want)
 				}
+			}
+			if strings.Contains(step.Run, "export GOTMPDIR=") {
+				t.Errorf("ci.yml jobs.macos test step must not export GOTMPDIR (would bypass wsguard TMPDIR containment)")
 			}
 		}
 	}
@@ -591,6 +594,19 @@ func TestMacOSCIAndReleaseWiring(t *testing.T) {
 		stream := "{\"Action\":\"pass\",\"Package\":\"p/a\",\"Test\":\"TestOne\"}\n{\"Action\":\"fail\",\"Package\":\"p/a\",\"Test\":\"TestOther\"}\n{\"Action\":\"fail\",\"Package\":\"p/a\"}\n"
 		if code, out := runCheck(t, stream, "p/a:TestOne"); code == 0 || !strings.Contains(out, "reported failures") {
 			t.Fatalf("want nonzero failure error, got %d: %s", code, out)
+		}
+	})
+	t.Run("check-test-json/echoes_build_output_on_build_fail", func(t *testing.T) {
+		stream := strings.Join([]string{
+			`{"Action":"build-output","ImportPath":"p/broken","Output":"# p/broken\n"}`,
+			`{"Action":"build-output","ImportPath":"p/broken","Output":"broken.go:12:5: undefined: nope\n"}`,
+			`{"Action":"build-fail","ImportPath":"p/broken"}`,
+			`{"Action":"fail","Package":"p/broken","FailedBuild":"p/broken"}`,
+			"",
+		}, "\n")
+		code, out := runCheck(t, stream, "p/a:TestOne")
+		if code == 0 || !strings.Contains(out, "broken.go:12:5: undefined: nope") || !strings.Contains(out, "reported failures") {
+			t.Fatalf("want nonzero exit echoing compiler diagnostic, got %d: %s", code, out)
 		}
 	})
 

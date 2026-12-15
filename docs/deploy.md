@@ -138,8 +138,9 @@ BIN_DIR="/usr/local/bin"
   fails if `$BIN_DIR/gw` already exists) or place it in a dedicated directory
   earlier in `PATH`. On an existing Bastion host where you have confirmed
   `$BIN_DIR/gw` is an older Bastion `gw` binary, replace it explicitly with
-  `ln -sfn bx "$BIN_DIR/gw"` (or, on Linux,
+  `ln -sfn bx "$BIN_DIR/gw"` (or, on Linux, run
   `cp -P "$tmp/gw" "$BIN_DIR/.gw.tmp.$$" && mv -Tf "$BIN_DIR/.gw.tmp.$$" "$BIN_DIR/gw"`
+  inside the download subshell above, before its `EXIT` trap removes `"$tmp"`,
   for an atomic swap).
 - `bx skill install` replaces `SKILL_DIR` in one step: the new skill is written
   next to it and swapped in, so no file of an older version remains. It

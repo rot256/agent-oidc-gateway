@@ -172,14 +172,27 @@ func TestRunProcess(t *testing.T) {
 				t.Fatalf("ignored %s: wrapped %+v, direct %+v", sig, got, want)
 			}
 		}
-		// Verify our portable --default=INT helper overrides an inherited SIG_IGN.
-		resetCheck := runAWSFixture(t, executable, root, baseEnv, []string{
+		// Verify our portable --default=INT helper overrides an inherited SIG_IGN
+		// and terminates specifically by SIGINT (not an unrelated helper error).
+		resetCtx, resetCancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer resetCancel()
+		resetCmd := exec.CommandContext(resetCtx, executable,
 			"--gw-test-signal-exec", "--ignore=INT", "--",
 			executable, "--gw-test-signal-exec", "--default=INT", "--",
 			"/bin/sh", "-c", `kill -s INT "$$"; exit 42`,
-		}, "")
-		if resetCheck.code == 42 || resetCheck.code == 0 {
-			t.Fatalf("signal-exec --default=INT did not restore default disposition over inherited SIG_IGN: %+v", resetCheck)
+		)
+		resetCmd.Dir, resetCmd.Env = root, baseEnv
+		var resetOut, resetErr bytes.Buffer
+		resetCmd.Stdout, resetCmd.Stderr = &resetOut, &resetErr
+		_ = resetCmd.Run()
+		if resetCtx.Err() != nil || resetCmd.ProcessState == nil {
+			t.Fatalf("signal-exec --default=INT did not finish cleanly: ctx=%v stdout=%q stderr=%q",
+				resetCtx.Err(), resetOut.String(), resetErr.String())
+		}
+		resetWS := resetCmd.ProcessState.Sys().(syscall.WaitStatus)
+		if !resetWS.Signaled() || resetWS.Signal() != syscall.SIGINT {
+			t.Fatalf("signal-exec --default=INT wait status = %v (signaled=%v sig=%v exit=%d), want SIGINT; stdout=%q stderr=%q",
+				resetWS, resetWS.Signaled(), resetWS.Signal(), resetWS.ExitStatus(), resetOut.String(), resetErr.String())
 		}
 	})
 

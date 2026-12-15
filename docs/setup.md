@@ -26,7 +26,9 @@ And the `bx` binary with its agent skill. `bx` builds and runs on Linux
 # Linux (set GOOS=darwin on macOS):
 GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bx ./cmd/bx
 install -m 0755 bx /usr/local/bin/bx
-ln -sfn bx /usr/local/bin/gw
+# Omit if you do not need the deprecated gw alias; use ln -sfn only when
+# replacing a confirmed older Bastion gw binary:
+ln -s bx /usr/local/bin/gw
 bx --version
 gw --version
 bx skill install "$HOME/.claude/skills/bx-github-ssh-cloud-access"

@@ -25,8 +25,10 @@ def main(argv: list[str]) -> int:
     skipped: set[tuple[str, str]] = set()
     failed_tests: set[tuple[str, str]] = set()
     failed_pkgs: set[str] = set()
+    failed_builds: set[str] = set()
     output_by_key: dict[tuple[str, str], list[str]] = {}
     pkg_output: dict[str, list[str]] = {}
+    build_output: dict[str, list[str]] = {}
     total_passed = 0
     total_skipped = 0
 
@@ -48,12 +50,19 @@ def main(argv: list[str]) -> int:
                 action = ev.get("Action")
                 pkg = ev.get("Package") or ""
                 test = ev.get("Test") or ""
+                import_path = ev.get("ImportPath") or ""
+                failed_build = ev.get("FailedBuild") or ""
                 out = ev.get("Output")
                 if action == "output" and isinstance(out, str):
                     if test:
                         output_by_key.setdefault((pkg, test), []).append(out)
                     else:
                         pkg_output.setdefault(pkg, []).append(out)
+                elif action == "build-output" and isinstance(out, str):
+                    build_output.setdefault(import_path, []).append(out)
+                elif action == "build-fail":
+                    if import_path:
+                        failed_builds.add(import_path)
                 elif action == "pass" and test:
                     passed.add((pkg, test))
                     total_passed += 1
@@ -61,6 +70,8 @@ def main(argv: list[str]) -> int:
                     skipped.add((pkg, test))
                     total_skipped += 1
                 elif action == "fail":
+                    if failed_build:
+                        failed_builds.add(failed_build)
                     if test:
                         failed_tests.add((pkg, test))
                     elif pkg:
@@ -69,11 +80,19 @@ def main(argv: list[str]) -> int:
         sys.stderr.write(f"open {log_path}: {exc}\n")
         return 1
 
-    # Echo output for any failing tests or packages so CI logs show the failure.
+    # Echo output for any failing builds, tests, or packages so CI logs show the failure.
+    printed_builds: set[str] = set()
+    for imp in sorted(failed_builds):
+        printed_builds.add(imp)
+        for chunk in build_output.get(imp, ()):
+            sys.stdout.write(chunk)
     for key in sorted(failed_tests):
         for chunk in output_by_key.get(key, ()):
             sys.stdout.write(chunk)
     for pkg in sorted(failed_pkgs):
+        if pkg not in printed_builds:
+            for chunk in build_output.get(pkg, ()):
+                sys.stdout.write(chunk)
         for chunk in pkg_output.get(pkg, ()):
             sys.stdout.write(chunk)
 
@@ -87,9 +106,10 @@ def main(argv: list[str]) -> int:
         elif key not in passed:
             problems.append(f"MISSING pass event for required test: {pkg}:{test}")
 
-    if failed_tests or failed_pkgs:
+    if failed_tests or failed_pkgs or failed_builds:
         problems.append(
-            f"go test reported failures ({len(failed_tests)} test(s), {len(failed_pkgs)} package(s))"
+            f"go test reported failures ({len(failed_tests)} test(s), "
+            f"{len(failed_pkgs)} package(s), {len(failed_builds)} build(s))"
         )
 
     if problems:
