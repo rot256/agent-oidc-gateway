@@ -136,44 +136,58 @@ func TestRealGitHubProjectsE2E(t *testing.T) {
 	if !strings.HasPrefix(itemID, "PVTI_") {
 		t.Fatalf("step item-add: printed %q, want an item ID", itemID)
 	}
-	var items struct {
-		Items []struct {
-			ID      string `json:"id"`
-			Content *struct {
-				Type   string `json:"type"`
-				Number int    `json:"number"`
-			} `json:"content"`
-		} `json:"items"`
+	// The next token profiles compare this issue against native gh. Even a
+	// failed assertion must leave it off the project before those reads.
+	removeItem := func() {
+		mustGW("item-delete", "gh", "project", "item-delete", num, "--owner", owner, "--id", itemID)
 	}
-	mustJSON("item-list", &items, "gh", "project", "item-list", num, "--owner", owner, "--limit", "100", "--format", "json")
-	found := false
-	for _, it := range items.Items {
-		found = found || it.ID == itemID && it.Content != nil && it.Content.Type == "Issue" && it.Content.Number == issueNumber
-	}
-	if !found {
-		t.Fatalf("step item-list: item %s for issue #%d not listed: %+v", itemID, issueNumber, items.Items)
-	}
+	attached := true
+	defer func() {
+		if attached {
+			removeItem()
+		}
+	}()
+	eventually(t, "item-list", fmt.Sprintf("item %s for issue #%d not listed", itemID, issueNumber), func() bool {
+		var items struct {
+			Items []struct {
+				ID      string `json:"id"`
+				Content *struct {
+					Type   string `json:"type"`
+					Number int    `json:"number"`
+				} `json:"content"`
+			} `json:"items"`
+		}
+		mustJSON("item-list", &items, "gh", "project", "item-list", num, "--owner", owner, "--limit", "100", "--format", "json")
+		for _, it := range items.Items {
+			if it.ID == itemID {
+				if it.Content == nil || it.Content.Type != "Issue" || it.Content.Number != issueNumber {
+					t.Fatalf("step item-list: unexpected content for %s: %+v", itemID, it.Content)
+				}
+				return true
+			}
+		}
+		return false
+	})
 	mustGW("item-edit", "gh", "project", "item-edit", num, "--owner", owner, "--url", issueURL, "--field", "Status", "--value", "Done")
-	var issue struct {
-		ProjectItems []struct {
-			Title  string `json:"title"`
-			Status struct {
-				Name string `json:"name"`
-			} `json:"status"`
-		} `json:"projectItems"`
-	}
-	mustJSON("issue-view-projects", &issue, "gh", "issue", "view", strconv.Itoa(issueNumber), "-R", envCfg.repoSlug, "--json", "projectItems")
-	if !slices.ContainsFunc(issue.ProjectItems, func(p struct {
-		Title  string `json:"title"`
-		Status struct {
-			Name string `json:"name"`
-		} `json:"status"`
-	}) bool {
-		return p.Title == canaryProjectTitle && p.Status.Name == "Done"
-	}) {
-		t.Fatalf("step issue-view-projects: %+v lacks %q with status Done", issue.ProjectItems, canaryProjectTitle)
-	}
-	mustGW("item-delete", "gh", "project", "item-delete", num, "--owner", owner, "--id", itemID)
+	eventually(t, "issue-view-projects", "project status did not change to Done", func() bool {
+		var issue struct {
+			ProjectItems []struct {
+				Title  string `json:"title"`
+				Status struct {
+					Name string `json:"name"`
+				} `json:"status"`
+			} `json:"projectItems"`
+		}
+		mustJSON("issue-view-projects", &issue, "gh", "issue", "view", strconv.Itoa(issueNumber), "-R", envCfg.repoSlug, "--json", "projectItems")
+		for _, item := range issue.ProjectItems {
+			if item.Title == canaryProjectTitle && item.Status.Name == "Done" {
+				return true
+			}
+		}
+		return false
+	})
+	removeItem()
+	attached = false
 
 	// --project by title on issue edit, then the same through remove.
 	mustGW("issue-edit-add-project", "gh", "issue", "edit", strconv.Itoa(issueNumber), "-R", envCfg.repoSlug, "--add-project", canaryProjectTitle)

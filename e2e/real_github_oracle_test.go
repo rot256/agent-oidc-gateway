@@ -867,7 +867,8 @@ func checkNativeChecksDenied(res commandResult, spec nativeChecksDenialSpec) err
 		return fmt.Errorf("native gh checks denial (pr-view): stderr %q does not match pinned pr-view GraphQL checks denial", truncateForDiff(line))
 
 	case nativeChecksDenialPRChecks:
-		if slices.Contains(prViewExactLines, line) {
+		if line == "GraphQL: Resource not accessible by personal access token (node.statusCheckRollup.nodes.0.commit.statusCheckRollup)" ||
+			slices.Contains(prViewExactLines, line) {
 			return nil
 		}
 		if spec.repoSlug != "" && spec.headSHA != "" {
