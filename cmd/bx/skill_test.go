@@ -940,14 +940,30 @@ func TestIntentFirstSkillAndNoReleaseAdvice(t *testing.T) {
 		t.Fatalf("parseSkillPage(intent-first/SKILL.md): %v", err)
 	}
 
-	// Both skills must keep the exact approval link template and must not tell
-	// agents to release access with bx rm / bx rm --all (rule 164).
+	// Both skills must keep the exact approval link template, have descriptive
+	// (non-instructional) frontmatter descriptions under the same skill name,
+	// and must not tell agents to release access with bx rm / bx rm --all (rule 164).
 	for name, text := range map[string]string{
 		"SKILL.md":              string(mainBytes),
 		"intent-first/SKILL.md": altPage.text,
 	} {
 		if !strings.HasPrefix(text, "---\nname: "+installedSkillName+"\n") {
 			t.Errorf("%s frontmatter must name %q", name, installedSkillName)
+		}
+		_, afterOpen, ok := strings.Cut(text, "---\n")
+		fm, _, ok2 := strings.Cut(afterOpen, "\n---\n")
+		if !ok || !ok2 {
+			t.Errorf("%s missing YAML frontmatter block", name)
+		} else {
+			if !strings.Contains(fm, "description: \"How to get credentials and remote access through Bxtion's `bx` client") ||
+				!strings.Contains(fm, "Use whenever a task needs any of these.\"") {
+				t.Errorf("%s frontmatter description does not describe purpose/trigger:\n%s", name, fm)
+			}
+			for _, forbid := range []string{"Always use", "Never ask"} {
+				if strings.Contains(fm, forbid) {
+					t.Errorf("%s frontmatter description must not contain instruction %q", name, forbid)
+				}
+			}
 		}
 		if !strings.Contains(text, "Please approve <approval_url>") {
 			t.Errorf("%s missing exact approval template", name)
@@ -957,13 +973,22 @@ func TestIntentFirstSkillAndNoReleaseAdvice(t *testing.T) {
 		}
 	}
 
+	// Main skill body keeps the moved usage/secret-handling guidance.
+	for _, want := range []string{
+		"Always use `bx` and check `bx caps`",
+		"never ask for or handle raw tokens or keys",
+	} {
+		if !strings.Contains(string(mainBytes), want) {
+			t.Errorf("SKILL.md body missing moved guidance %q", want)
+		}
+	}
+
 	// The intent-first skill must teach the intent-first workflow and fallback.
 	for _, want := range []string{
 		"bx intent",
 		"bx wait",
 		"bx add",
-		"no automatic access rules apply",
-		"bx skill install --intent-first",
+		"no automatic rules apply",
 	} {
 		if !strings.Contains(altPage.text, want) {
 			t.Errorf("intent-first/SKILL.md missing %q", want)

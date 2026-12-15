@@ -1,11 +1,14 @@
 ---
 name: bx-github-ssh-cloud-access
-description: "Credentials and remote access via `bx`: GitHub repos, PRs, issues and CI, git clone/push and commit signing, SSH and file transfer to configured build/deploy boxes, AWS, Cloudflare, Hetzner, and raw secrets. Always use `bx` and check `bx caps` instead of running raw `gh`, `git push`, `ssh`, `scp`, or assuming a box hostname is unreachable. Never ask for or handle raw tokens or keys."
+description: "How to get credentials and remote access through Bxtion's `bx` client: GitHub repositories, pull requests, issues and CI, git push and commit signing, SSH to configured boxes, AWS, Cloudflare, Hetzner and secrets. Use whenever a task needs any of these."
 ---
 
 # Using `bx`
 
-You hold no credentials. Bxtion holds them. Some access is standing: the
+You hold no credentials. Bxtion holds them. Always use `bx` and check `bx caps`
+instead of running raw `gh`, `git push`, `ssh`, `scp`, or assuming a box
+hostname is unreachable; never ask for or handle raw tokens or keys. Some
+access is standing: the
 Bxtion's policy allows it whenever you use it, with no request and no grant
 (under the usual policy this includes, for example, reading repositories and
 pushing your own `agent/<name>/*` branches; see `standing:` in `bx caps` for
