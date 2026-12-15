@@ -352,8 +352,7 @@ func projectScopedREST(body []byte, read policy.REST, id int64, redactor wire.Re
 		if !validScopedRepoPath(readme.Path) {
 			return nil, policy.ErrUpstreamResponse
 		}
-		contents := url.URL{Path: "/contents/" + readme.Path}
-		if !matchesScopedResourceURL(readme.APIURL, slug, id, contents.EscapedPath()) ||
+		if !matchesScopedREADMEContents(readme.APIURL, slug, id, readme.Path) ||
 			(readme.HTMLURL != "" && !matchesScopedREADMEPage(readme.HTMLURL, slug, readme.Path)) {
 			return nil, policy.ErrRepositoryChanged
 		}
@@ -389,16 +388,34 @@ func projectScopedREST(body []byte, read policy.REST, id int64, redactor wire.Re
 // following it. GitHub may use either a named or a numeric repository path.
 func matchesScopedResourceURL(raw, slug string, id int64, suffix string) bool {
 	u := scopedEvidenceURL(raw, wire.APIHost)
-	if u == nil {
+	return u != nil && u.RawQuery == "" && !u.ForceQuery && matchesScopedResourcePath(u.EscapedPath(), slug, id, suffix)
+}
+
+func matchesScopedResourcePath(path, slug string, id int64, suffix string) bool {
+	root, ok := strings.CutSuffix(path, suffix)
+	return ok && (strings.EqualFold(root, "/repos/"+slug) || root == fmt.Sprintf("/repositories/%d", id))
+}
+
+func matchesScopedREADMEContents(raw, slug string, id int64, path string) bool {
+	u := scopedEvidenceURL(raw, wire.APIHost)
+	if u == nil || u.ForceQuery {
 		return false
 	}
-	root, ok := strings.CutSuffix(u.EscapedPath(), suffix)
-	return ok && (strings.EqualFold(root, "/repos/"+slug) || root == fmt.Sprintf("/repositories/%d", id))
+	// GitHub's contents URL may include the default branch. The ref is
+	// unnecessary for repository identity and the URL is never followed.
+	if u.RawQuery != "" {
+		query, err := url.ParseQuery(u.RawQuery)
+		if err != nil || len(query) != 1 || len(query["ref"]) != 1 {
+			return false
+		}
+	}
+	contents := url.URL{Path: "/contents/" + path}
+	return matchesScopedResourcePath(u.EscapedPath(), slug, id, contents.EscapedPath())
 }
 
 func matchesScopedREADMEPage(raw, slug, path string) bool {
 	u := scopedEvidenceURL(raw, wire.GitHost)
-	if u == nil {
+	if u == nil || u.RawQuery != "" || u.ForceQuery {
 		return false
 	}
 	escaped := u.EscapedPath()
@@ -417,7 +434,7 @@ func validScopedRepoPath(path string) bool {
 func scopedEvidenceURL(raw, host string) *url.URL {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, host) ||
-		u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		u.User != nil || u.Opaque != "" || u.Fragment != "" {
 		return nil
 	}
 	return u

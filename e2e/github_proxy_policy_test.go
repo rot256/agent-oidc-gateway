@@ -137,7 +137,7 @@ func readPolicyFake(r *http.Request, plan *policy.GraphQL) (*http.Response, erro
 	response := httptest.NewRecorder()
 	if r.Method == http.MethodGet && r.URL.Path == "/repos/Acme/widgets/readme" {
 		response.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(response, `{"content":"Rml4dHVyZSByZWFkbWUK","encoding":"base64"}`)
+		_, _ = io.WriteString(response, `{"name":"README.md","path":"README.md","url":"https://api.github.com/repos/Acme/widgets/contents/README.md?ref=main","content":"Rml4dHVyZSByZWFkbWUK","encoding":"base64"}`)
 		return response.Result(), nil
 	}
 	if r.Method != http.MethodPost || r.URL.Path != "/graphql" {

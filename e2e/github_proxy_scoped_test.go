@@ -47,6 +47,7 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 	}
 	const slug, parent, source = "Acme/widgets", "Other/upstream", "Other/source"
 	const repoAPI = "https://api.github.com/repos/" + slug
+	const defaultBranch = "main"
 	const repositoryNode = "R_widgets_fixture"
 	const slashTag = "sdk/v1.2.3"
 	const escapedSlashTag = "sdk%2Fv1.2.3"
@@ -78,11 +79,11 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 				if wrongMetadata.Load() {
 					metadataID++
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": metadataID, "node_id": repositoryNode, "full_name": slug, "default_branch": "main", "parent": map[string]any{"full_name": parent}})
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": metadataID, "node_id": repositoryNode, "full_name": slug, "default_branch": defaultBranch, "parent": map[string]any{"full_name": parent}})
 			case pinned + "/readme":
 				_ = json.NewEncoder(w).Encode(map[string]string{
-					"name": "README.txt", "path": "README.txt", "url": repoAPI + "/contents/README.txt",
-					"html_url": "https://github.com/" + slug + "/blob/main/README.txt",
+					"name": "README.txt", "path": "README.txt", "url": repoAPI + "/contents/README.txt?ref=" + defaultBranch,
+					"html_url": "https://github.com/" + slug + "/blob/" + defaultBranch + "/README.txt",
 					"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte("Fixture readme\n" + proxyFixtureToken)),
 				})
 			case pinned + "/releases/latest", pinned + "/releases/tags/v1", pinned + "/releases/17":

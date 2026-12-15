@@ -37,11 +37,12 @@ func TestScopedRESTRejectsMismatchedResponseIdentity(t *testing.T) {
 		{"/actions/workflows", `{"total_count":1,"workflows":[{"id":45,"name":"fixture","url":"https://api.github.com/repos/acme/other/actions/workflows/45"}]}`, policy.ErrRepositoryChanged},
 		{"/releases/17", `{"id":18,"tag_name":"v1","created_at":"2026-01-02T03:04:05Z","draft":true}`, policy.ErrUpstreamResponse},
 		{"/releases/17", `{"id":17,"tag_name":"v1","created_at":"2026-01-02T03:04:05Z","draft":true,"url":"https://api.github.com/repos/acme/other/releases/17"}`, policy.ErrRepositoryChanged},
+		{"/releases/17", `{"id":17,"tag_name":"v1","created_at":"2026-01-02T03:04:05Z","draft":true,"url":"https://api.github.com/repos/acme/widgets/releases/17?ref=main"}`, policy.ErrRepositoryChanged},
 		{"/releases/tags/v1", `{"id":17,"tag_name":"v2","created_at":"2026-01-02T03:04:05Z","draft":true}`, policy.ErrUpstreamResponse},
 		{"/releases/tags/sdk%2Fv1.2.3", `{"id":17,"tag_name":"sdk%2Fv1.2.3","created_at":"2026-01-02T03:04:05Z","draft":true}`, policy.ErrUpstreamResponse},
 		{"/releases/latest", `{"id":17,"tag_name":"v1","created_at":"2026-01-02T03:04:05Z"}`, policy.ErrUpstreamResponse},
-		{"/readme", `{"name":"README.md","path":"README.md","encoding":"base64","content":"aGk=","url":"https://api.github.com/repos/acme/other/contents/README.md"}`, policy.ErrRepositoryChanged},
-		{"/readme", `{"name":"README.md","path":"README.md","encoding":"base64","content":"aGk=","url":"https://api.github.com/repos/acme/widgets/contents/README.md","html_url":"https://github.com/acme/other/blob/main/README.md"}`, policy.ErrRepositoryChanged},
+		{"/readme", `{"name":"README.md","path":"README.md","encoding":"base64","content":"aGk=","url":"https://api.github.com/repos/acme/other/contents/README.md?ref=main"}`, policy.ErrRepositoryChanged},
+		{"/readme", `{"name":"README.md","path":"README.md","encoding":"base64","content":"aGk=","url":"https://api.github.com/repos/acme/widgets/contents/README.md?ref=main","html_url":"https://github.com/acme/other/blob/main/README.md"}`, policy.ErrRepositoryChanged},
 		{"/readme", `{"name":"README.md","path":"../README.md","encoding":"base64","content":"aGk=","url":"https://api.github.com/repos/acme/widgets/contents/../README.md"}`, policy.ErrUpstreamResponse},
 	} {
 		plan, err := policy.PlanREST(http.MethodGet, root+tt.path, "")
@@ -62,7 +63,8 @@ func TestScopedRESTProjectsMatchingRepositoryEvidence(t *testing.T) {
 		{"/actions/runs/43/artifacts", `{"total_count":1,"artifacts":[{"id":17,"name":"fixture","url":"https://api.github.com/repos/Acme/Widgets/actions/artifacts/17"}]}`},
 		{"/actions/workflows/45", `{"id":45,"name":"fixture","url":"https://api.github.com/repos/Acme/Widgets/actions/workflows/45"}`},
 		{"/releases/17", `{"id":17,"tag_name":"v1","name":"fixture","created_at":"2026-01-02T03:04:05Z","draft":true,"url":"https://api.github.com/repositories/11/releases/17"}`},
-		{"/readme", `{"name":"fixture","path":"docs/README.md","encoding":"base64","content":"aGk=","url":"https://api.github.com/repositories/11/contents/docs/README.md","html_url":"https://github.com/Acme/Widgets/blob/main/docs/README.md"}`},
+		{"/readme", `{"name":"fixture","path":"docs/README.md","encoding":"base64","content":"aGk=","url":"https://api.github.com/repositories/11/contents/docs/README.md?ref=refs%2Fheads%2Fmain","html_url":"https://github.com/Acme/Widgets/blob/main/docs/README.md"}`},
+		{"/readme", `{"name":"fixture","path":"README.md","encoding":"base64","content":"aGk=","url":"https://api.github.com/repos/acme/widgets/contents/README.md"}`},
 	} {
 		plan, err := policy.PlanREST(http.MethodGet, root+tt.path, "")
 		if err != nil {
@@ -79,6 +81,26 @@ func TestScopedRESTProjectsMatchingRepositoryEvidence(t *testing.T) {
 		}
 		if strings.HasSuffix(tt.path, "/artifacts") && strings.Contains(string(data), `"id":`) {
 			t.Errorf("%s returned an artifact ID outside the metadata projection", tt.path)
+		}
+	}
+}
+
+func TestScopedREADMERefDoesNotBypassIdentityChecks(t *testing.T) {
+	plan, err := policy.PlanREST(http.MethodGet, "/repos/acme/widgets/readme", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const identity = "https://api.github.com/repos/acme/widgets/contents/README.md"
+	for _, candidate := range []string{
+		identity + "?", identity + "?format=raw", identity + "?ref=main&format=raw",
+		identity + "?ref=main&ref=other", identity + "?ref=main;format=raw", identity + "?ref=%ZZ",
+		identity + "?ref=main#fragment", "http://api.github.com/repos/acme/widgets/contents/README.md?ref=main",
+		"https://example.com/repos/acme/widgets/contents/README.md?ref=main",
+		"https://api.github.com/repos/acme/widgets/contents/OTHER.md?ref=main",
+	} {
+		body := fmt.Appendf(nil, `{"name":"README.md","path":"README.md","encoding":"base64","content":"aGk=","url":%q}`, candidate)
+		if data, err := projectScopedREST(body, plan, 11, wire.NewRedactor(""), nil); !errors.Is(err, policy.ErrRepositoryChanged) || data != nil {
+			t.Errorf("README URL %q returned %s, %v", candidate, data, err)
 		}
 	}
 }
