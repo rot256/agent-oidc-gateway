@@ -58,7 +58,7 @@ func printGitUsage(w io.Writer) {
 	fmt.Fprintln(w, "Run \"bx docs git\" for full Git and signing documentation.")
 }
 
-func runGit(ctx context.Context, args []string, opts cliOptions) int {
+func runGit(ctx context.Context, args []string, opts cliOptions) exitCode {
 	getenv := opts.getenv
 	if getenv == nil {
 		getenv = commandGetenv
@@ -118,7 +118,7 @@ func runGit(ctx context.Context, args []string, opts cliOptions) int {
 	return execNativeTool(absGitBin, "git", plan.Args, plan.Env, opts.stderr)
 }
 
-func runGitSSHHelper(ctx context.Context, sshArgs []string, opts cliOptions) int {
+func runGitSSHHelper(ctx context.Context, sshArgs []string, opts cliOptions) exitCode {
 	res, err := gwclient.RunGitSSHShim(ctx, sshArgs, gwclient.GitSSHShimOptions{
 		Cwd:     opts.cwd,
 		Getenv:  opts.getenv,
@@ -137,7 +137,7 @@ func runGitSSHHelper(ctx context.Context, sshArgs []string, opts cliOptions) int
 			// ended mid-operation): OpenSSH's wording and status, as git
 			// over ssh to GitHub shows it. Bxtion relays only GitHub.
 			fmt.Fprint(opts.stderr, "Connection to github.com closed by remote host.\r\n")
-			return res.ExitCode
+			return exitCode(res.ExitCode)
 		}
 		fmt.Fprintf(opts.stderr, "bx git: %s\n", gwclient.FormatClientError(err))
 		return exitSSHError
@@ -145,7 +145,7 @@ func runGitSSHHelper(ctx context.Context, sshArgs []string, opts cliOptions) int
 	if res.Action == gwclient.GitSSHActionForeignExec {
 		return execForeignGitSSH(res, opts.getenv, opts.stderr)
 	}
-	return res.ExitCode
+	return exitCode(res.ExitCode)
 }
 
 // hasShellMeta matches Git's run-command.c shell metacharacter check so a
@@ -181,7 +181,7 @@ func buildForeignShellExec(cmd string, sshArgs, env []string) (shArgs []string, 
 	return shArgs, shEnv
 }
 
-func execForeignGitSSH(res gwclient.GitSSHShimResult, getenv gwclient.GetenvFunc, stderr io.Writer) int {
+func execForeignGitSSH(res gwclient.GitSSHShimResult, getenv gwclient.GetenvFunc, stderr io.Writer) exitCode {
 	env := res.ForeignEnv
 	switch res.ForeignLauncher.Kind {
 	case "command":
@@ -198,12 +198,12 @@ func execForeignGitSSH(res gwclient.GitSSHShimResult, getenv gwclient.GetenvFunc
 			fmt.Fprintf(stderr, "bx git: %s\n", err)
 			return exitSSHError
 		}
-		if code := execProgram("/bin/sh", shArgs, nextEnv); code == 127 {
+		if code := execProgram("/bin/sh", shArgs, nextEnv); code == exitNotFound {
 			fmt.Fprintln(stderr, "bx git: /bin/sh not found")
-			return 127
+			return exitNotFound
 		}
 		fmt.Fprintln(stderr, "bx git: could not execute foreign SSH command")
-		return 126
+		return exitNotExecutable
 
 	case "exec":
 		if !isSameExecutable(res.ForeignLauncher.Command, getenv) {
@@ -216,7 +216,7 @@ func execForeignGitSSH(res gwclient.GitSSHShimResult, getenv gwclient.GetenvFunc
 	}
 }
 
-func execBinaryOrPATH(name string, args []string, getenv gwclient.GetenvFunc, env []string, stderr io.Writer) int {
+func execBinaryOrPATH(name string, args []string, getenv gwclient.GetenvFunc, env []string, stderr io.Writer) exitCode {
 	nextEnv, err := withIncrementedWrapDepth(env)
 	if err != nil {
 		fmt.Fprintf(stderr, "bx git: %s\n", err)
@@ -224,7 +224,7 @@ func execBinaryOrPATH(name string, args []string, getenv gwclient.GetenvFunc, en
 	}
 	paths, status := findNativeExecutablePaths(name, getenv)
 	if len(paths) == 0 {
-		if status == 126 {
+		if status == exitNotExecutable {
 			fmt.Fprintf(stderr, "bx git: %s is not executable\n", gwclient.SanitizeDisplayText(name))
 		} else if strings.ContainsRune(name, '/') {
 			fmt.Fprintf(stderr, "bx git: %s not found\n", gwclient.SanitizeDisplayText(name))
@@ -234,12 +234,12 @@ func execBinaryOrPATH(name string, args []string, getenv gwclient.GetenvFunc, en
 		return status
 	}
 	code := execProgramPaths(paths, status, append([]string{name}, args...), nextEnv)
-	if code == 127 {
+	if code == exitNotFound {
 		fmt.Fprintf(stderr, "bx git: %s not found\n", gwclient.SanitizeDisplayText(name))
-		return 127
+		return exitNotFound
 	}
 	fmt.Fprintf(stderr, "bx git: could not execute %s\n", gwclient.SanitizeDisplayText(name))
-	return 126
+	return exitNotExecutable
 }
 
 func isSameExecutable(name string, getenv gwclient.GetenvFunc) bool {
@@ -249,7 +249,7 @@ func isSameExecutable(name string, getenv gwclient.GetenvFunc) bool {
 	}
 	candidate := name
 	if !strings.Contains(name, "/") {
-		var code int
+		var code exitCode
 		candidate, code = findExecutable(name, getenv)
 		if code != exitOK {
 			return false

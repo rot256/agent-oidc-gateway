@@ -43,7 +43,7 @@ func printIntentUsage(w io.Writer) {
 	fmt.Fprintln(w, "  --lifetime <duration>   Intent lifetime, e.g. 2h or 1d (default: 4h)")
 }
 
-func runIntent(ctx context.Context, args []string, opts cliOptions) int {
+func runIntent(ctx context.Context, args []string, opts cliOptions) exitCode {
 	if len(args) > 0 {
 		switch args[0] {
 		case "list":
@@ -158,7 +158,7 @@ func runIntent(ctx context.Context, args []string, opts cliOptions) int {
 	return exitCodeForRequestState(res.Status)
 }
 
-func runIntentList(ctx context.Context, args []string, opts cliOptions) int {
+func runIntentList(ctx context.Context, args []string, opts cliOptions) exitCode {
 	pf, errMsg, ok := parseInterspersedFlags(args, nil)
 	if !ok {
 		fmt.Fprintf(opts.stderr, "bx intent list: %s; run \"bx intent --help\" for usage\n", errMsg)
@@ -217,7 +217,7 @@ func runIntentList(ctx context.Context, args []string, opts cliOptions) int {
 	return exitOK
 }
 
-func runIntentRm(ctx context.Context, args []string, opts cliOptions) int {
+func runIntentRm(ctx context.Context, args []string, opts cliOptions) exitCode {
 	pf, errMsg, ok := parseInterspersedFlags(args, nil)
 	if !ok {
 		fmt.Fprintf(opts.stderr, "bx intent rm: %s; run \"bx intent --help\" for usage\n", errMsg)

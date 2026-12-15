@@ -3893,7 +3893,7 @@ exit 23
 			caseEnv := slices.Concat(env, tc.extraEnv)
 			cap := runCapturedSubprocess(t, runDir, caseEnv, tc.stdin, gwBin, append([]string{"gh"}, tc.args...)...)
 			wantErr := fmt.Sprintf("bx gh: Bxtion supports github.com only; run gh directly for %s\n", tc.wantHost)
-			if cap.code != exitGHUnsupportedHost || len(cap.stdout) != 0 || string(cap.stderr) != wantErr {
+			if exitCode(cap.code) != exitGHUnsupportedHost || len(cap.stdout) != 0 || string(cap.stderr) != wantErr {
 				t.Fatalf("code=%d out=%q err=%q, want code=%d out=\"\" err=%q",
 					cap.code, cap.stdout, cap.stderr, exitGHUnsupportedHost, wantErr)
 			}
@@ -4025,7 +4025,7 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 	// repository stays clean for pr create.
 	h.stateDir = filepath.Join(root, "gw-state")
 
-	runCLI := func(ctx context.Context, stdin string, extraEnv map[string]string, args ...string) (int, string, string) {
+	runCLI := func(ctx context.Context, stdin string, extraEnv map[string]string, args ...string) (exitCode, string, string) {
 		var out, errOut bytes.Buffer
 		var in io.Reader = strings.NewReader(stdin)
 		code := runWithOptions(ctx, args, cliOptions{
@@ -4427,7 +4427,7 @@ func TestGHRunViewLogsEndToEndGroup6(t *testing.T) {
 	wsDir := t.TempDir()
 	h.enrollWorkspace(t, wsDir, "agent")
 
-	runLog := func(args ...string) (int, string, string) {
+	runLog := func(args ...string) (exitCode, string, string) {
 		var out, errOut bytes.Buffer
 		code := run(t.Context(), append([]string{"gh", "run", "view"}, args...), wsDir, h.getenvMap(nil), &out, &errOut, h.Now)
 		return code, out.String(), errOut.String()
@@ -5928,7 +5928,7 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 					hitsBefore := h.gatewayHits.Load()
 					gRes := runCapturedSubprocess(t, twinPath, gwWithOracleEnv(tc.extraEnv...), nil, gwBin, append([]string{"gh"}, tc.args...)...)
 					wantErr := fmt.Sprintf("bx gh: Bxtion supports github.com only; run gh directly for %s\n", tc.wantHost)
-					if gRes.code != exitGHUnsupportedHost || len(gRes.stdout) != 0 || string(gRes.stderr) != wantErr {
+					if exitCode(gRes.code) != exitGHUnsupportedHost || len(gRes.stdout) != 0 || string(gRes.stderr) != wantErr {
 						t.Fatalf("%s: got (%d, out=%q, err=%q), want (%d, \"\", %q)",
 							tc.name, gRes.code, gRes.stdout, gRes.stderr, exitGHUnsupportedHost, wantErr)
 					}
@@ -6348,7 +6348,7 @@ func TestGHPRReviewEndToEnd(t *testing.T) {
 	wsDir := t.TempDir()
 	h.enrollWorkspace(t, wsDir, "agent")
 
-	runCLI := func(stdin string, args ...string) (int, string, string) {
+	runCLI := func(stdin string, args ...string) (exitCode, string, string) {
 		var out, errOut bytes.Buffer
 		var in io.Reader
 		if stdin != "" {

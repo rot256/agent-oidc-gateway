@@ -260,7 +260,7 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 		return append(env, extra...)
 	}
 
-	runGW := func(dir string, env []string, args []string, stdin string) (string, string, int) {
+	runGW := func(dir string, env []string, args []string, stdin string) (string, string, exitCode) {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), gw, args...)
 		cmd.Dir = dir
@@ -269,12 +269,12 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 		var out, errOut bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errOut
 		err := cmd.Run()
-		code := 0
+		code := exitOK
 		if err != nil {
 			if !strings.Contains(err.Error(), "exit status") {
 				t.Fatalf("exec gw %v: %v", args, err)
 			}
-			code = err.(*exec.ExitError).ExitCode()
+			code = exitCode(err.(*exec.ExitError).ExitCode())
 		}
 		return out.String(), errOut.String(), code
 	}
@@ -488,7 +488,7 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 
 	// bx tokenize emits a safe diagnostic and never echoes the stdin secret value on failure.
 	var scrubErr bytes.Buffer
-	code = runWithOptions(t.Context(), []string{"tokenize"}, cliOptions{
+	scrubCode := runWithOptions(t.Context(), []string{"tokenize"}, cliOptions{
 		cwd:    workA,
 		getenv: func(string) string { return "" },
 		stdin:  strings.NewReader(secretCanary + "\n"),
@@ -496,8 +496,8 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 		stderr: &scrubErr,
 		nowFn:  time.Now,
 	})
-	if code != exitError || strings.Contains(scrubErr.String(), secretCanary) || strings.TrimSpace(scrubErr.String()) == "" {
-		t.Fatalf("bx tokenize error diagnostic unsafe: code=%d stderr=%q", code, scrubErr.String())
+	if scrubCode != exitError || strings.Contains(scrubErr.String(), secretCanary) || strings.TrimSpace(scrubErr.String()) == "" {
+		t.Fatalf("bx tokenize error diagnostic unsafe: code=%d stderr=%q", scrubCode, scrubErr.String())
 	}
 
 	// Bxtion logs and the audit tail never hold the value or the

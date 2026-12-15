@@ -27,14 +27,7 @@ import (
 	"github.com/spf13/pflag"
 )
 
-const (
-	exitGHError            = 1
-	exitGHCancel           = 2
-	exitGHUnsupportedHost  = 3
-	exitGHAuth             = 4
-	ghFallbackNative       = -1
-	defaultMaxGHWatchPolls = 1200 // 1 hour at default 3s interval
-)
+const defaultMaxGHWatchPolls = 1200 // 1 hour at default 3s interval
 
 var maxGHWatchPolls = defaultMaxGHWatchPolls
 
@@ -321,7 +314,7 @@ func newSilentGHFlagSet(name string) *pflag.FlagSet {
 	return fs
 }
 
-func execNativeGH(rawArgs []string, opts cliOptions) int {
+func execNativeGH(rawArgs []string, opts cliOptions) exitCode {
 	if err := checkWrapDepth(opts.getenv); err != nil {
 		fmt.Fprintf(opts.stderr, "bx gh: %s\n", err)
 		return exitGHError
@@ -839,7 +832,7 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 	return true
 }
 
-func emitGHHelp(opts cliOptions, fn func(io.Writer)) int {
+func emitGHHelp(opts cliOptions, fn func(io.Writer)) exitCode {
 	var buf bytes.Buffer
 	fn(&buf)
 	if !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh", buf.Bytes(), "") {
@@ -855,12 +848,12 @@ func ghNow(opts cliOptions) time.Time {
 	return time.Now().UTC()
 }
 
-func reportUnsupportedGHHost(stderr io.Writer, hostErr *gwclient.NonGitHubHostError) int {
+func reportUnsupportedGHHost(stderr io.Writer, hostErr *gwclient.NonGitHubHostError) exitCode {
 	fmt.Fprintf(stderr, "bx gh: %s\n", hostErr.Error())
 	return exitGHUnsupportedHost
 }
 
-func execNativeGHOrRejectHost(args []string, opts cliOptions, nonGHHost string) int {
+func execNativeGHOrRejectHost(args []string, opts cliOptions, nonGHHost string) exitCode {
 	if nonGHHost != "" {
 		return reportUnsupportedGHHost(opts.stderr, &gwclient.NonGitHubHostError{Host: nonGHHost})
 	}
@@ -878,7 +871,7 @@ func (e *ghUnsupportedError) Error() string {
 
 const ghListCommandsHint = `"bx gh --help" lists the commands bx gh serves`
 
-func refuseGHCommand(stderr io.Writer, words ...string) int {
+func refuseGHCommand(stderr io.Writer, words ...string) exitCode {
 	err := &ghUnsupportedError{
 		What:    "gh " + strings.Join(words, " "),
 		Instead: ghListCommandsHint,
@@ -887,7 +880,7 @@ func refuseGHCommand(stderr io.Writer, words ...string) int {
 	return exitGHError
 }
 
-func runGH(ctx context.Context, args []string, opts cliOptions) int {
+func runGH(ctx context.Context, args []string, opts cliOptions) exitCode {
 	// A bare gh started inside `bx run gh` (for example by a shell alias or
 	// gh extension running `gh api`) already inherits the outer invocation's
 	// HTTPS proxy and CA settings. Pass straight through to native gh; the
@@ -1094,64 +1087,64 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 	}
 	opts = routedOpts
 
-	var code int
+	var res ghResult
 	switch fullCmd {
 	case "pr create":
-		code = execGHPRCreate(ctx, pf, opts)
+		res = execGHPRCreate(ctx, pf, opts)
 	case "pr list":
-		code = execGHPRList(ctx, pf, opts)
+		res = execGHPRList(ctx, pf, opts)
 	case "pr view":
-		code = execGHView(ctx, pf, opts, true)
+		res = execGHView(ctx, pf, opts, true)
 	case "pr checks":
-		code = execGHPRChecks(ctx, pf, opts)
+		res = execGHPRChecks(ctx, pf, opts)
 	case "pr diff":
-		code = execGHPRDiff(ctx, pf, opts)
+		res = execGHPRDiff(ctx, pf, opts)
 	case "pr edit":
-		code = execGHPREdit(ctx, pf, opts)
+		res = execGHPREdit(ctx, pf, opts)
 	case "pr ready":
-		code = execGHPRReady(ctx, pf, opts)
+		res = execGHPRReady(ctx, pf, opts)
 	case "pr close":
-		code = execGHPRSetState(ctx, pf, opts, "closed")
+		res = execGHPRSetState(ctx, pf, opts, "closed")
 	case "pr reopen":
-		code = execGHPRSetState(ctx, pf, opts, "open")
+		res = execGHPRSetState(ctx, pf, opts, "open")
 	case "pr comment":
-		code = execGHComment(ctx, pf, opts, true)
+		res = execGHComment(ctx, pf, opts, true)
 	case "pr review":
-		code = execGHPRReview(ctx, pf, opts)
+		res = execGHPRReview(ctx, pf, opts)
 	case "pr merge":
-		code = execGHPRMerge(ctx, pf, opts)
+		res = execGHPRMerge(ctx, pf, opts)
 	case "issue list":
-		code = execGHIssueList(ctx, pf, opts)
+		res = execGHIssueList(ctx, pf, opts)
 	case "issue view":
-		code = execGHView(ctx, pf, opts, false)
+		res = execGHView(ctx, pf, opts, false)
 	case "issue create":
-		code = execGHIssueCreate(ctx, pf, opts)
+		res = execGHIssueCreate(ctx, pf, opts)
 	case "issue edit":
-		code = execGHIssueEdit(ctx, pf, opts)
+		res = execGHIssueEdit(ctx, pf, opts)
 	case "issue comment":
-		code = execGHComment(ctx, pf, opts, false)
+		res = execGHComment(ctx, pf, opts, false)
 	case "issue close":
-		code = execGHIssueSetState(ctx, pf, opts, "closed")
+		res = execGHIssueSetState(ctx, pf, opts, "closed")
 	case "issue reopen":
-		code = execGHIssueSetState(ctx, pf, opts, "open")
+		res = execGHIssueSetState(ctx, pf, opts, "open")
 	case "run list":
-		code = execGHRunList(ctx, pf, opts)
+		res = execGHRunList(ctx, pf, opts)
 	case "run view":
-		code = execGHRunView(ctx, pf, opts)
+		res = execGHRunView(ctx, pf, opts)
 	case "run rerun":
-		code = execGHRunRerun(ctx, pf, opts)
+		res = execGHRunRerun(ctx, pf, opts)
 	case "run watch":
-		code = execGHRunWatch(ctx, pf, opts)
+		res = execGHRunWatch(ctx, pf, opts)
 	case "repo view":
-		code = execGHRepoView(ctx, pf, opts)
+		res = execGHRepoView(ctx, pf, opts)
 	default:
 		return execNativeGH(args, opts)
 	}
 
-	if code == ghFallbackNative {
+	if res.fallback {
 		return execNativeGH(args, nativeOpts)
 	}
-	return code
+	return res.code
 }
 
 // newGHSubcommandFlagSet registers Bxtion-routed flags using the exact names,
@@ -1367,7 +1360,7 @@ func isValidHexSHA40(s string) bool {
 	return true
 }
 
-func readGHBodyInput(ctx context.Context, pf *ghCommandFlags, opts cliOptions) (string, bool, int) {
+func readGHBodyInput(ctx context.Context, pf *ghCommandFlags, opts cliOptions) (string, bool, exitCode) {
 	hasBody := pf.changed("body")
 	hasFile := pf.bodyFile != ""
 	if !hasFile {
@@ -1608,7 +1601,7 @@ func filterValidationTarget(pf *ghCommandFlags) (owner, repo, slug string) {
 	return "o", "r", "o/r"
 }
 
-func resolveGHRepoOrFail(ctx context.Context, pf *ghCommandFlags, opts cliOptions) (string, int) {
+func resolveGHRepoOrFail(ctx context.Context, pf *ghCommandFlags, opts cliOptions) (string, exitCode) {
 	var repo string
 	var err error
 	if pf.target.probed {
@@ -1657,14 +1650,14 @@ func callGHGatewayErr(ctx context.Context, opts cliOptions, operation string, in
 	return sess.CallGitHubRaw(ctx, operation, payload, dst)
 }
 
-func callGHGateway(ctx context.Context, opts cliOptions, operation string, input any, dst any) int {
+func callGHGateway(ctx context.Context, opts cliOptions, operation string, input any, dst any) exitCode {
 	if err := callGHGatewayErr(ctx, opts, operation, input, dst); err != nil {
 		return reportGHError(opts.stderr, err)
 	}
 	return exitOK
 }
 
-func reportGHError(stderr io.Writer, err error) int {
+func reportGHError(stderr io.Writer, err error) exitCode {
 	if errors.Is(err, context.Canceled) {
 		fmt.Fprintln(stderr, "bx gh: canceled")
 		return exitGHCancel
@@ -1688,10 +1681,10 @@ func writeCheckedGHOutput(stdout, stderr io.Writer, prefix string, data []byte, 
 	return true
 }
 
-func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) ghResult {
 	// cli/cli v2.107.0 pkg/cmd/pr/create/create.go#L283, L323-L352
 	if len(pf.positional) > 0 {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	// Check cross-owner `--head otherowner:branch` before interactive checks and
@@ -1702,12 +1695,12 @@ func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 			if pf.target.probed && pf.target.err == nil && pf.target.repo != "" {
 				repoOwner, _, _ := strings.Cut(pf.target.repo, "/")
 				if !strings.EqualFold(ownerPrefix, repoOwner) {
-					return ghFallbackNative
+					return ghFallback()
 				}
 			} else if r, err := gwclient.ResolveGitHubRepo(ctx, opts.cwd, pf.repo, pf.changed("repo"), opts.getenv); err == nil {
 				repoOwner, _, _ := strings.Cut(r, "/")
 				if !strings.EqualFold(ownerPrefix, repoOwner) {
-					return ghFallbackNative
+					return ghFallback()
 				}
 			}
 		}
@@ -1716,16 +1709,16 @@ func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 	hasTitle := pf.changed("title")
 	hasBody := pf.changed("body") || pf.bodyFile != ""
 	if !hasTitle || !hasBody {
-		return ghFallbackNative
+		return ghFallback()
 	}
 	if !isValidGHTitle(pf.title) {
 		fmt.Fprintln(opts.stderr, "bx gh: --title must be non-empty, at most 1024 bytes, and free of control characters")
-		return exitGHError
+		return ghDone(exitGHError)
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
-		return rCode
+		return ghDone(rCode)
 	}
 	repoOwner, _, _ := strings.Cut(repo, "/")
 
@@ -1734,10 +1727,10 @@ func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 		if ownerPrefix, branchPart, hasColon := strings.Cut(head, ":"); hasColon {
 			if strings.TrimSpace(ownerPrefix) == "" || branchPart == "" {
 				fmt.Fprintln(opts.stderr, "bx gh: invalid --head branch")
-				return exitGHError
+				return ghDone(exitGHError)
 			}
 			if !strings.EqualFold(ownerPrefix, repoOwner) {
-				return ghFallbackNative
+				return ghFallback()
 			}
 			head = branchPart
 		}
@@ -1747,28 +1740,28 @@ func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				fmt.Fprintln(opts.stderr, "bx gh: canceled")
-				return exitGHCancel
+				return ghDone(exitGHCancel)
 			}
 			fmt.Fprintf(opts.stderr, "bx gh: %s\n", gwclient.SanitizeDisplayText(err.Error()))
-			return exitGHError
+			return ghDone(exitGHError)
 		}
 	}
 	if err := githubpolicy.ValidateUTF8BranchName(head); err != nil {
 		fmt.Fprintln(opts.stderr, "bx gh: invalid --head branch")
-		return exitGHError
+		return ghDone(exitGHError)
 	}
 
 	base := pf.base
 	if pf.changed("base") {
 		if err := githubpolicy.ValidateUTF8BranchName(base); err != nil {
 			fmt.Fprintln(opts.stderr, "bx gh: invalid --base branch")
-			return exitGHError
+			return ghDone(exitGHError)
 		}
 	}
 
 	body, _, bCode := readGHBodyInput(ctx, pf, opts)
 	if bCode != exitOK {
-		return bCode
+		return ghDone(bCode)
 	}
 
 	var res githubapi.PRMutationResult
@@ -1782,20 +1775,20 @@ func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 		Projects: pf.projects,
 	}, &res)
 	if callErr != nil {
-		return reportGHProjectTitleError(opts.stderr, callErr, pf.projects, ghProjectTitleOnCreate)
+		return ghDone(reportGHProjectTitleError(opts.stderr, callErr, pf.projects, ghProjectTitleOnCreate))
 	}
 
 	line := gwclient.SanitizeDisplayText(res.HTMLURL) + "\n"
 	if !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh pr create", []byte(line), fmt.Sprintf("pull request #%d was created on GitHub", res.Number)) {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
-	return exitOK
+	return ghDone(exitOK)
 }
 
-func execGHPRList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+func execGHPRList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) ghResult {
 	// cli/cli v2.107.0 pkg/cmd/pr/list/list.go#L96-L111, L160
 	if len(pf.positional) > 0 || pf.limit < 1 || pf.limit > 100 {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	state := strings.ToLower(pf.state)
@@ -1811,12 +1804,12 @@ func execGHPRList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 		Search:   pf.search,
 		Limit:    pf.limit,
 	}, true); err != nil {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
-		return rCode
+		return ghDone(rCode)
 	}
 
 	var res githubapi.PRListResult
@@ -1834,19 +1827,19 @@ func execGHPRList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 		Fields:   pf.resolvedJSON,
 	}, &res)
 	if code != exitOK {
-		return code
+		return ghDone(code)
 	}
 
 	if len(pf.resolvedJSON) > 0 {
 		encoded, err := renderPRListJSON(res.PullRequests, pf.resolvedJSON)
 		if err != nil {
 			fmt.Fprintf(opts.stderr, "bx gh: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
-			return exitGHError
+			return ghDone(exitGHError)
 		}
 		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh pr list", encoded, "") {
-			return exitGHError
+			return ghDone(exitGHError)
 		}
-		return exitOK
+		return ghDone(exitOK)
 	}
 
 	ioState := detectGHIO(opts)
@@ -1859,20 +1852,20 @@ func execGHPRList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 		if ioState.stdoutTTY {
 			fmt.Fprintln(opts.stderr, ghListNoResultsMessage(repo, "pull request", hasFilters))
 		}
-		return exitOK
+		return ghDone(exitOK)
 	}
 
 	text := renderPRListOutput(res.PullRequests, res.TotalCount, repo, hasFilters, ghNow(opts), ioState)
 	if text != "" && !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh pr list", []byte(text), "") {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
-	return exitOK
+	return ghDone(exitOK)
 }
 
-func execGHIssueList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+func execGHIssueList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) ghResult {
 	// cli/cli v2.107.0 pkg/cmd/issue/list/list.go#L91-L104, L145
 	if len(pf.positional) > 0 || pf.limit < 1 || pf.limit > 100 {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	state := strings.ToLower(pf.state)
@@ -1887,12 +1880,12 @@ func execGHIssueList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) i
 		Search:    pf.search,
 		Limit:     pf.limit,
 	}, false); err != nil {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
-		return rCode
+		return ghDone(rCode)
 	}
 
 	reqFields := pf.resolvedJSON
@@ -1914,19 +1907,19 @@ func execGHIssueList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) i
 		Fields:    reqFields,
 	}, &res)
 	if code != exitOK {
-		return code
+		return ghDone(code)
 	}
 
 	if len(pf.resolvedJSON) > 0 {
 		encoded, err := renderIssueListJSON(res.Issues, pf.resolvedJSON)
 		if err != nil {
 			fmt.Fprintf(opts.stderr, "bx gh: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
-			return exitGHError
+			return ghDone(exitGHError)
 		}
 		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh issue list", encoded, "") {
-			return exitGHError
+			return ghDone(exitGHError)
 		}
-		return exitOK
+		return ghDone(exitOK)
 	}
 
 	ioState := detectGHIO(opts)
@@ -1937,25 +1930,25 @@ func execGHIssueList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) i
 		if ioState.stdoutTTY {
 			fmt.Fprintln(opts.stderr, ghListNoResultsMessage(repo, "issue", hasFilters))
 		}
-		return exitOK
+		return ghDone(exitOK)
 	}
 
 	text := renderIssueListOutput(res.Issues, res.TotalCount, repo, hasFilters, ghNow(opts), ioState)
 	if text != "" && !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh issue list", []byte(text), "") {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
-	return exitOK
+	return ghDone(exitOK)
 }
 
-func execGHView(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isPR bool) int {
+func execGHView(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isPR bool) ghResult {
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
-		return rCode
+		return ghDone(rCode)
 	}
 
 	jsonFields := pf.resolvedJSON
@@ -1979,14 +1972,14 @@ func execGHView(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isPR b
 	if isPR {
 		var res githubapi.PRViewResult
 		if code := callGHGateway(ctx, opts, githubapi.PRView, in, &res); code != exitOK {
-			return code
+			return ghDone(code)
 		}
 		var out []byte
 		if len(jsonFields) > 0 {
 			encoded, err := renderPRViewJSON(&res, jsonFields)
 			if err != nil {
 				fmt.Fprintf(opts.stderr, "bx gh: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
-				return exitGHError
+				return ghDone(exitGHError)
 			}
 			out = encoded
 		} else if pf.comments {
@@ -1995,21 +1988,21 @@ func execGHView(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isPR b
 			out = []byte(renderPRViewText(&res))
 		}
 		if len(out) > 0 && !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh pr view", out, "") {
-			return exitGHError
+			return ghDone(exitGHError)
 		}
-		return exitOK
+		return ghDone(exitOK)
 	}
 
 	var res githubapi.IssueViewResult
 	if code := callGHGateway(ctx, opts, githubapi.IssueView, in, &res); code != exitOK {
-		return code
+		return ghDone(code)
 	}
 	var out []byte
 	if len(jsonFields) > 0 {
 		encoded, err := renderIssueViewJSON(&res, jsonFields)
 		if err != nil {
 			fmt.Fprintf(opts.stderr, "bx gh: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
-			return exitGHError
+			return ghDone(exitGHError)
 		}
 		out = encoded
 	} else if pf.comments {
@@ -2018,20 +2011,20 @@ func execGHView(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isPR b
 		out = []byte(renderIssueViewText(&res))
 	}
 	if len(out) > 0 && !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh issue view", out, "") {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
-	return exitOK
+	return ghDone(exitOK)
 }
 
-func execGHPRChecks(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+func execGHPRChecks(ctx context.Context, pf *ghCommandFlags, opts cliOptions) ghResult {
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
-		return rCode
+		return ghDone(rCode)
 	}
 
 	var res githubapi.PRViewResult
@@ -2041,47 +2034,47 @@ func execGHPRChecks(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 		IncludeChecks:      true,
 		OmitReviewRequests: true,
 	}, &res); code != exitOK {
-		return code
+		return ghDone(code)
 	}
 
 	if len(res.StatusCheckRollup) == 0 {
 		fmt.Fprintf(opts.stderr, "no checks reported on the '%s' branch\n", gwclient.SanitizeDisplayText(res.HeadRefName))
-		return exitGHError
+		return ghDone(exitGHError)
 	}
 
 	ioState := detectGHIO(opts)
 	checks, counts := aggregateGHPRChecks(res.StatusCheckRollup)
 	out := renderPRChecksOutput(checks, counts, ioState)
 	if out != "" && !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh pr checks", []byte(out), "") {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
 	if counts.failed > 0 {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
 	if counts.pending > 0 {
-		return exitGHPending
+		return ghDone(exitGHPending)
 	}
-	return exitOK
+	return ghDone(exitOK)
 }
 
-func execGHPRDiff(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+func execGHPRDiff(ctx context.Context, pf *ghCommandFlags, opts cliOptions) ghResult {
 	// cli/cli v2.107.0 pkg/cmd/pr/diff/diff.go#L91-L109: `StringEnumFlag` validates
 	// case-insensitively during pflag.Parse, and RunE then checks an exact
 	// lowercase switch (`"always"`, `"auto"`, `"never"`).
 	switch pf.color {
 	case "always", "never", "auto":
 	default:
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
-		return rCode
+		return ghDone(rCode)
 	}
 
 	var res githubapi.PRDiffResult
@@ -2089,7 +2082,7 @@ func execGHPRDiff(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 		Repo:   repo,
 		Number: num,
 	}, &res); code != exitOK {
-		return code
+		return ghDone(code)
 	}
 
 	var raw []byte
@@ -2099,7 +2092,7 @@ func execGHPRDiff(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 		raw = res.DiffBase64
 	}
 	if len(raw) == 0 {
-		return exitOK
+		return ghDone(exitOK)
 	}
 
 	// cli/cli v2.107.0 pkg/cmd/pr/diff/diff.go diffRun: --name-only and
@@ -2145,31 +2138,31 @@ func execGHPRDiff(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 		out = raw
 	}
 	if len(out) > 0 && !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh pr diff", out, "") {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
 	if outErr != nil {
 		fmt.Fprintln(opts.stderr, outErr)
-		return exitGHError
+		return ghDone(exitGHError)
 	}
-	return exitOK
+	return ghDone(exitOK)
 }
 
-func execGHPREdit(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+func execGHPREdit(ctx context.Context, pf *ghCommandFlags, opts cliOptions) ghResult {
 	// cli/cli v2.107.0 pkg/cmd/pr/edit/edit.go#L145-L242
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	hasTitle := pf.changed("title")
 	bodyProvided := pf.changed("body")
 	bodyFileProvided := pf.bodyFile != ""
 	if bodyProvided && bodyFileProvided {
-		return ghFallbackNative
+		return ghFallback()
 	}
 	editProjects := pf.changed("add-project") || pf.changed("remove-project")
 	if !hasTitle && !bodyProvided && !bodyFileProvided && !editProjects {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	var titlePtr *string
@@ -2177,19 +2170,19 @@ func execGHPREdit(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 		t := pf.title
 		if !isValidGHTitle(t) {
 			fmt.Fprintln(opts.stderr, "bx gh: --title must be non-empty, at most 1024 bytes, and free of control characters")
-			return exitGHError
+			return ghDone(exitGHError)
 		}
 		titlePtr = &t
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
-		return rCode
+		return ghDone(rCode)
 	}
 
 	body, hasBody, bCode := readGHBodyInput(ctx, pf, opts)
 	if bCode != exitOK {
-		return bCode
+		return ghDone(bCode)
 	}
 	var bodyPtr *string
 	if hasBody {
@@ -2206,25 +2199,25 @@ func execGHPREdit(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 		RemoveProjects: pf.removeProjects,
 	}, &res)
 	if callErr != nil {
-		return reportGHProjectTitleError(opts.stderr, callErr, append(slices.Clone(pf.addProjects), pf.removeProjects...), ghProjectTitleOnPREdit)
+		return ghDone(reportGHProjectTitleError(opts.stderr, callErr, append(slices.Clone(pf.addProjects), pf.removeProjects...), ghProjectTitleOnPREdit))
 	}
 
 	line := gwclient.SanitizeDisplayText(res.HTMLURL) + "\n"
 	if !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh pr edit", []byte(line), fmt.Sprintf("pull request #%d edit was saved on GitHub", num)) {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
-	return exitOK
+	return ghDone(exitOK)
 }
 
-func execGHPRReady(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+func execGHPRReady(ctx context.Context, pf *ghCommandFlags, opts cliOptions) ghResult {
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
-		return rCode
+		return ghDone(rCode)
 	}
 
 	undo := pf.undo
@@ -2242,9 +2235,9 @@ func execGHPRReady(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 		if errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict && apiErr.Code == errcode.PRClosed {
 			fmt.Fprintf(opts.stderr, "%s Pull request %s#%d is closed. Only draft pull requests can be marked as \"ready for review\"\n",
 				ioState.cs.failureIcon(), cleanRepo, num)
-			return exitGHError
+			return ghDone(exitGHError)
 		}
-		return reportGHError(opts.stderr, err)
+		return ghDone(reportGHError(opts.stderr, err))
 	}
 
 	var writeErr error
@@ -2266,20 +2259,20 @@ func execGHPRReady(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 		}
 	}
 	if writeErr != nil {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
-	return exitOK
+	return ghDone(exitOK)
 }
 
-func execGHPRSetState(ctx context.Context, pf *ghCommandFlags, opts cliOptions, wantState string) int {
+func execGHPRSetState(ctx context.Context, pf *ghCommandFlags, opts cliOptions, wantState string) ghResult {
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
-		return rCode
+		return ghDone(rCode)
 	}
 
 	var res githubapi.PRMutationResult
@@ -2289,7 +2282,7 @@ func execGHPRSetState(ctx context.Context, pf *ghCommandFlags, opts cliOptions, 
 		State:  wantState,
 	}, &res)
 	if code != exitOK {
-		return code
+		return ghDone(code)
 	}
 
 	ioState := detectGHIO(opts)
@@ -2303,7 +2296,7 @@ func execGHPRSetState(ctx context.Context, pf *ghCommandFlags, opts cliOptions, 
 		} else {
 			fmt.Fprintf(opts.stderr, "%s Pull request %s#%d (%s) can't be reopened because it was already merged\n", ioState.cs.failureIcon(), cleanRepo, num, cleanTitle)
 		}
-		return exitGHError
+		return ghDone(exitGHError)
 	case githubapi.StateUnchanged:
 		if wantState == "closed" {
 			_, writeErr = fmt.Fprintf(opts.stderr, "%s Pull request %s#%d (%s) is already closed\n", ioState.cs.warningIcon(), cleanRepo, num, cleanTitle)
@@ -2318,12 +2311,12 @@ func execGHPRSetState(ctx context.Context, pf *ghCommandFlags, opts cliOptions, 
 		}
 	}
 	if writeErr != nil {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
-	return exitOK
+	return ghDone(exitOK)
 }
 
-func execGHComment(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isPR bool) int {
+func execGHComment(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isPR bool) ghResult {
 	// cli/cli v2.107.0 pkg/cmd/pr/shared/commentable.go#L71-L153
 	operation := githubapi.IssueComment
 	prefix := "bx gh issue comment"
@@ -2334,25 +2327,25 @@ func execGHComment(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isP
 
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	hasBodyFlag := pf.changed("body")
 	hasFileFlag := pf.changed("body-file")
 	if (!hasBodyFlag && !hasFileFlag) || (hasBodyFlag && hasFileFlag) {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
-		return rCode
+		return ghDone(rCode)
 	}
 
 	// Like gh, any body, even an empty or blank one, goes to GitHub, which
 	// judges it.
 	body, _, bCode := readGHBodyInput(ctx, pf, opts)
 	if bCode != exitOK {
-		return bCode
+		return ghDone(bCode)
 	}
 
 	var res githubapi.CommentResult
@@ -2362,21 +2355,21 @@ func execGHComment(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isP
 		Body:   body,
 	}, &res)
 	if code != exitOK {
-		return code
+		return ghDone(code)
 	}
 
 	line := gwclient.SanitizeDisplayText(res.HTMLURL) + "\n"
 	if !writeCheckedGHOutput(opts.stdout, opts.stderr, prefix, []byte(line), "comment was posted on GitHub") {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
-	return exitOK
+	return ghDone(exitOK)
 }
 
-func execGHPRReview(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+func execGHPRReview(ctx context.Context, pf *ghCommandFlags, opts cliOptions) ghResult {
 	// cli/cli v2.107.0 pkg/cmd/pr/review/review.go#L83-L178
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	actions := 0
@@ -2396,7 +2389,7 @@ func execGHPRReview(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 	// No review type: gh prompts for one (checkGHUsage refused the
 	// combinations gh rejects without prompting).
 	if actions != 1 {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	hasBodyFlag := pf.changed("body")
@@ -2404,15 +2397,15 @@ func execGHPRReview(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
-		return rCode
+		return ghDone(rCode)
 	}
 
 	body := ""
 	if hasBodyFlag || hasFileFlag {
-		var bCode int
+		var bCode exitCode
 		body, _, bCode = readGHBodyInput(ctx, pf, opts)
 		if bCode != exitOK {
-			return bCode
+			return ghDone(bCode)
 		}
 		// An empty body from standard input (checkGHUsage refused the
 		// rest): gh refuses it for a comment or request-changes review; a
@@ -2420,7 +2413,7 @@ func execGHPRReview(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 		if body == "" {
 			if msg := ghBlankReviewMessage(pf); msg != "" {
 				fmt.Fprintln(opts.stderr, msg)
-				return exitGHError
+				return ghDone(exitGHError)
 			}
 		}
 	}
@@ -2432,14 +2425,14 @@ func execGHPRReview(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 		Event:  event,
 		Body:   body,
 	}, &res); code != exitOK {
-		return code
+		return ghDone(code)
 	}
 
 	// cli/cli v2.107.0 pkg/cmd/pr/review/review.go reviewRun: the
 	// confirmation is printed only when stdout and stderr are terminals.
 	ioState := detectGHIO(opts)
 	if !ioState.stdoutTTY || !ioState.stderrTTY {
-		return exitOK
+		return ghDone(exitOK)
 	}
 	cleanRepo := gwclient.SanitizeDisplayText(repo)
 	var line string
@@ -2452,16 +2445,16 @@ func execGHPRReview(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 		line = fmt.Sprintf("%s Reviewed pull request %s#%d\n", ioState.cs.gray("-"), cleanRepo, num)
 	}
 	if _, err := io.WriteString(opts.stderr, line); err != nil {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
-	return exitOK
+	return ghDone(exitOK)
 }
 
-func execGHPRMerge(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+func execGHPRMerge(ctx context.Context, pf *ghCommandFlags, opts cliOptions) ghResult {
 	// cli/cli v2.107.0 pkg/cmd/pr/merge/merge.go#L95-L120
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	methods := 0
@@ -2479,28 +2472,28 @@ func execGHPRMerge(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 		method = "rebase"
 	}
 	if methods != 1 {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	explicitSHA := pf.matchHead
 	if explicitSHA != "" && !isValidHexSHA40(explicitSHA) {
 		fmt.Fprintln(opts.stderr, "bx gh pr merge: --match-head-commit must be a 40-character hex commit SHA")
-		return exitGHError
+		return ghDone(exitGHError)
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
-		return rCode
+		return ghDone(rCode)
 	}
 
 	if explicitSHA != "" {
 		var res githubapi.PRMergeResult
-		return callGHGateway(ctx, opts, githubapi.PRMerge, githubapi.PRMergeInput{
+		return ghDone(callGHGateway(ctx, opts, githubapi.PRMerge, githubapi.PRMergeInput{
 			Repo:            repo,
 			Number:          num,
 			Method:          method,
 			ExpectedHeadSHA: explicitSHA,
-		}, &res)
+		}, &res))
 	}
 
 	// When --match-head-commit is omitted, fetch the PR's current headRefOid
@@ -2513,21 +2506,21 @@ func execGHPRMerge(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 	})
 	if err != nil {
 		fmt.Fprintf(opts.stderr, "bx gh: %s\n", gwclient.SanitizeDisplayText(err.Error()))
-		return exitGHError
+		return ghDone(exitGHError)
 	}
 	sess, err := openGHGatewaySession(ctx, opts)
 	if err != nil {
-		return reportGHError(opts.stderr, err)
+		return ghDone(reportGHError(opts.stderr, err))
 	}
 	defer sess.Close()
 
 	var viewRes githubapi.PRViewResult
 	if err := sess.CallGitHubRaw(ctx, githubapi.PRView, viewPayload, &viewRes); err != nil {
-		return reportGHError(opts.stderr, err)
+		return ghDone(reportGHError(opts.stderr, err))
 	}
 	if !isValidHexSHA40(viewRes.HeadRefOID) {
 		fmt.Fprintln(opts.stderr, "bx gh pr merge: could not determine pull request head commit SHA")
-		return exitGHError
+		return ghDone(exitGHError)
 	}
 	mergePayload, err := gwclient.EncodeGitHubRequest(githubapi.PRMergeInput{
 		Repo:            repo,
@@ -2537,50 +2530,50 @@ func execGHPRMerge(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 	})
 	if err != nil {
 		fmt.Fprintf(opts.stderr, "bx gh: %s\n", gwclient.SanitizeDisplayText(err.Error()))
-		return exitGHError
+		return ghDone(exitGHError)
 	}
 	var res githubapi.PRMergeResult
 	if err := sess.CallGitHubRaw(ctx, githubapi.PRMerge, mergePayload, &res); err != nil {
-		return reportGHError(opts.stderr, err)
+		return ghDone(reportGHError(opts.stderr, err))
 	}
-	return exitOK
+	return ghDone(exitOK)
 }
 
-func execGHIssueCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+func execGHIssueCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) ghResult {
 	// cli/cli v2.107.0 pkg/cmd/issue/create/create.go#L106, L121-L171
 	if len(pf.positional) > 0 {
-		return ghFallbackNative
+		return ghFallback()
 	}
 	hasTitle := pf.changed("title")
 	hasBody := pf.changed("body") || pf.bodyFile != ""
 	if !hasTitle || !hasBody {
-		return ghFallbackNative
+		return ghFallback()
 	}
 	if !isValidGHTitle(pf.title) {
 		fmt.Fprintln(opts.stderr, "bx gh: --title must be non-empty, at most 1024 bytes, and free of control characters")
-		return exitGHError
+		return ghDone(exitGHError)
 	}
 
 	labels := pf.labels
 	if len(labels) > 100 {
 		fmt.Fprintln(opts.stderr, "bx gh: at most 100 labels may be specified")
-		return exitGHError
+		return ghDone(exitGHError)
 	}
 	for _, l := range labels {
 		if !utf8.ValidString(l) || strings.TrimSpace(l) == "" || len(l) > 256 || strings.IndexFunc(l, unicode.IsControl) >= 0 {
 			fmt.Fprintln(opts.stderr, "bx gh: label names must be non-empty, at most 256 bytes, and free of control characters")
-			return exitGHError
+			return ghDone(exitGHError)
 		}
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
-		return rCode
+		return ghDone(rCode)
 	}
 
 	body, _, bCode := readGHBodyInput(ctx, pf, opts)
 	if bCode != exitOK {
-		return bCode
+		return ghDone(bCode)
 	}
 
 	var res githubapi.IssueMutationResult
@@ -2592,26 +2585,26 @@ func execGHIssueCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions)
 		Projects: pf.projects,
 	}, &res)
 	if callErr != nil {
-		return reportGHProjectTitleError(opts.stderr, callErr, pf.projects, ghProjectTitleOnCreate)
+		return ghDone(reportGHProjectTitleError(opts.stderr, callErr, pf.projects, ghProjectTitleOnCreate))
 	}
 
 	line := gwclient.SanitizeDisplayText(res.HTMLURL) + "\n"
 	if !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh issue create", []byte(line), fmt.Sprintf("issue #%d was created on GitHub", res.Number)) {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
-	return exitOK
+	return ghDone(exitOK)
 }
 
 // execGHIssueEdit is cli/cli v2.107.0 pkg/cmd/issue/edit for one issue
 // and only --add-project and --remove-project.
-func execGHIssueEdit(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+func execGHIssueEdit(ctx context.Context, pf *ghCommandFlags, opts cliOptions) ghResult {
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok || !pf.changed("add-project") && !pf.changed("remove-project") {
-		return ghFallbackNative
+		return ghFallback()
 	}
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
-		return rCode
+		return ghDone(rCode)
 	}
 	var res githubapi.IssueMutationResult
 	callErr := callGHGatewayErr(ctx, opts, githubapi.IssueEdit, githubapi.IssueEditInput{
@@ -2621,19 +2614,19 @@ func execGHIssueEdit(ctx context.Context, pf *ghCommandFlags, opts cliOptions) i
 		RemoveProjects: pf.removeProjects,
 	}, &res)
 	if callErr != nil {
-		return reportGHProjectTitleError(opts.stderr, callErr, append(slices.Clone(pf.addProjects), pf.removeProjects...), ghProjectTitleOnIssueEdit)
+		return ghDone(reportGHProjectTitleError(opts.stderr, callErr, append(slices.Clone(pf.addProjects), pf.removeProjects...), ghProjectTitleOnIssueEdit))
 	}
 	line := gwclient.SanitizeDisplayText(res.HTMLURL) + "\n"
 	if !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh issue edit", []byte(line), fmt.Sprintf("issue #%d edit was saved on GitHub", num)) {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
-	return exitOK
+	return ghDone(exitOK)
 }
 
-func execGHIssueSetState(ctx context.Context, pf *ghCommandFlags, opts cliOptions, wantState string) int {
+func execGHIssueSetState(ctx context.Context, pf *ghCommandFlags, opts cliOptions, wantState string) ghResult {
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	// Match cli/cli v2.107.0 pkg/cmd/issue/close/close.go#L179-L189 verbatim:
@@ -2654,7 +2647,7 @@ func execGHIssueSetState(ctx context.Context, pf *ghCommandFlags, opts cliOption
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
-		return rCode
+		return ghDone(rCode)
 	}
 
 	var res githubapi.IssueMutationResult
@@ -2665,7 +2658,7 @@ func execGHIssueSetState(ctx context.Context, pf *ghCommandFlags, opts cliOption
 		StateReason: apiReason,
 	}, &res)
 	if code != exitOK {
-		return code
+		return ghDone(code)
 	}
 
 	ioState := detectGHIO(opts)
@@ -2684,16 +2677,16 @@ func execGHIssueSetState(ctx context.Context, pf *ghCommandFlags, opts cliOption
 		_, writeErr = fmt.Fprintf(opts.stderr, "%s Reopened issue %s#%d (%s)\n", ioState.cs.successIcon(), cleanRepo, num, cleanTitle)
 	}
 	if writeErr != nil {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
-	return exitOK
+	return ghDone(exitOK)
 }
 
-func execGHRunList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+func execGHRunList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) ghResult {
 	// cli/cli v2.107.0 pkg/cmd/run/list/list.go#L55-L80, L119 (forwards `opts.Status`
 	// verbatim without lowercasing).
 	if len(pf.positional) > 0 || pf.limit <= 0 || pf.limit > 100 {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	if err := githubpolicy.ValidateCIRunsFilters(githubapi.CIRunsInput{
@@ -2706,12 +2699,12 @@ func execGHRunList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 		Commit:   pf.commit,
 		Limit:    pf.limit,
 	}); err != nil {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
-		return rCode
+		return ghDone(rCode)
 	}
 
 	var res githubapi.CIRunsResult
@@ -2727,19 +2720,19 @@ func execGHRunList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 		Limit:    pf.limit,
 	}, &res)
 	if code != exitOK {
-		return code
+		return ghDone(code)
 	}
 
 	if len(pf.resolvedJSON) > 0 {
 		encoded, err := renderRunListJSON(res.Runs, pf.resolvedJSON)
 		if err != nil {
 			fmt.Fprintf(opts.stderr, "bx gh: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
-			return exitGHError
+			return ghDone(exitGHError)
 		}
 		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh run list", encoded, "") {
-			return exitGHError
+			return ghDone(exitGHError)
 		}
-		return exitOK
+		return ghDone(exitOK)
 	}
 
 	ioState := detectGHIO(opts)
@@ -2747,14 +2740,14 @@ func execGHRunList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 		if ioState.stdoutTTY {
 			fmt.Fprintln(opts.stderr, "no runs found")
 		}
-		return exitOK
+		return ghDone(exitOK)
 	}
 
 	text := renderRunListOutput(res.Runs, ghNow(opts), ioState)
 	if text != "" && !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh run list", []byte(text), "") {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
-	return exitOK
+	return ghDone(exitOK)
 }
 
 // ghLogStopMessage is the error gh 2.107.0 `run view --log` fails with
@@ -2773,38 +2766,38 @@ func ghLogStopMessage(stop *githubapi.CILogStop) string {
 	}
 }
 
-func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) ghResult {
 	// cli/cli v2.107.0 pkg/cmd/run/view/view.go#L142, L175-L200
 	if len(pf.positional) > 1 || pf.attempt > math.MaxInt32 {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	hasJob := pf.job != ""
 	if len(pf.positional) == 0 && !hasJob {
-		return ghFallbackNative
+		return ghFallback()
 	}
 	if pf.log && pf.logFailed {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	var runID, jobID int64
 	if hasJob {
 		id, ok := parsePositiveInt64ID(pf.job)
 		if !ok {
-			return ghFallbackNative
+			return ghFallback()
 		}
 		jobID = id
 	} else {
 		id, ok := parsePositiveInt64ID(pf.positional[0])
 		if !ok {
-			return ghFallbackNative
+			return ghFallback()
 		}
 		runID = id
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
-		return rCode
+		return ghDone(rCode)
 	}
 
 	ioState := detectGHIO(opts)
@@ -2824,17 +2817,17 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 			MetadataOnly: !slices.Contains(jsonFields, "jobs"),
 		}, &res)
 		if code != exitOK {
-			return code
+			return ghDone(code)
 		}
 		encoded, err := renderRunViewJSON(&res, jsonFields)
 		if err != nil {
 			fmt.Fprintf(opts.stderr, "bx gh: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
-			return exitGHError
+			return ghDone(exitGHError)
 		}
 		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh run view", encoded, "") {
-			return exitGHError
+			return ghDone(exitGHError)
 		}
-		return exitOK
+		return ghDone(exitOK)
 	}
 
 	if pf.log || pf.logFailed {
@@ -2853,11 +2846,11 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 				if apiErr.Code == errcode.TooManyJobLogs {
 					// cli/cli v2.107.0 pkg/cmd/run/view/view.go#L349-L354
 					fmt.Fprintln(opts.stderr, "too many API requests needed to fetch logs; try narrowing down to a specific job with the `--job` option")
-					return exitGHError
+					return ghDone(exitGHError)
 				}
 				if apiErr.Code == errcode.JobInProgress && jobID > 0 {
 					fmt.Fprintf(opts.stderr, "job %d is still in progress; logs will be available when it is complete\n", jobID)
-					return exitGHError
+					return ghDone(exitGHError)
 				}
 				if apiErr.Code == errcode.RunInProgress {
 					msgRunID := runID
@@ -2873,11 +2866,11 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 					}
 					if msgRunID > 0 {
 						fmt.Fprintf(opts.stderr, "run %d is still in progress; logs will be available when it is complete\n", msgRunID)
-						return exitGHError
+						return ghDone(exitGHError)
 					}
 				}
 			}
-			return reportGHError(opts.stderr, err)
+			return ghDone(reportGHError(opts.stderr, err))
 		}
 
 		// Bxtion formats the lines exactly as gh 2.107.0 prints them
@@ -2890,19 +2883,19 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 			cleaned += "\n"
 		}
 		if cleaned != "" && !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh run view", []byte(cleaned), "") {
-			return exitGHError
+			return ghDone(exitGHError)
 		}
 		if res.Truncated {
 			fmt.Fprintln(opts.stderr, "bx gh: log output truncated to 256 KiB Bxtion limit")
 		}
 		if res.Stop != nil {
 			if res.Stop.Reason == githubapi.CILogStopGatewayError {
-				return reportGHError(opts.stderr, &gwclient.RemoteAPIError{Status: res.Stop.Status, Code: res.Stop.Code, RawCode: res.Stop.RawCode, RetryAfter: max(res.Stop.RetryAfter, 0)})
+				return ghDone(reportGHError(opts.stderr, &gwclient.RemoteAPIError{Status: res.Stop.Status, Code: res.Stop.Code, RawCode: res.Stop.RawCode, RetryAfter: max(res.Stop.RetryAfter, 0)}))
 			}
 			fmt.Fprintln(opts.stderr, ghLogStopMessage(res.Stop))
-			return exitGHError
+			return ghDone(exitGHError)
 		}
-		return exitOK
+		return ghDone(exitOK)
 	}
 
 	var res githubapi.CIRunViewResult
@@ -2913,32 +2906,32 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 		Attempt:        attempt,
 		IncludeDetails: true,
 	}, &res); code != exitOK {
-		return code
+		return ghDone(code)
 	}
 
 	out, failed := renderRunViewSummary(&res, repo, attempt, jobID > 0, pf.verbose, ghNow(opts), ioState.cs)
 	if out != "" && !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh run view", []byte(out), "") {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
 	if pf.exitStatus && failed {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
-	return exitOK
+	return ghDone(exitOK)
 }
 
-func execGHRunRerun(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+func execGHRunRerun(ctx context.Context, pf *ghCommandFlags, opts cliOptions) ghResult {
 	// cli/cli v2.107.0 pkg/cmd/run/rerun/rerun.go#L60-L82
 	if len(pf.positional) != 1 {
-		return ghFallbackNative
+		return ghFallback()
 	}
 	runID, ok := parsePositiveInt64ID(pf.positional[0])
 	if !ok {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
-		return rCode
+		return ghDone(rCode)
 	}
 
 	onlyFailed := pf.failed
@@ -2948,7 +2941,7 @@ func execGHRunRerun(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 		RunID:      runID,
 		FailedOnly: onlyFailed,
 	}, &res); code != exitOK {
-		return code
+		return ghDone(code)
 	}
 
 	ioState := detectGHIO(opts)
@@ -2962,33 +2955,33 @@ func execGHRunRerun(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 			onlyFailedMsg,
 			ioState.cs.cyan(strconv.FormatInt(runID, 10)))
 		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh run rerun", []byte(line), "rerun was requested on GitHub") {
-			return exitGHError
+			return ghDone(exitGHError)
 		}
 	}
-	return exitOK
+	return ghDone(exitOK)
 }
 
-func execGHRunWatch(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+func execGHRunWatch(ctx context.Context, pf *ghCommandFlags, opts cliOptions) ghResult {
 	// cli/cli v2.107.0 pkg/cmd/run/watch/watch.go#L82-L103, L176
 	if len(pf.positional) != 1 {
-		return ghFallbackNative
+		return ghFallback()
 	}
 	if pf.interval <= 0 {
 		fmt.Fprintln(opts.stderr, "interval cannot be zero or negative")
-		return exitGHError
+		return ghDone(exitGHError)
 	}
 	if int64(pf.interval) > math.MaxInt64/int64(time.Second) {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	runID, ok := parsePositiveInt64ID(pf.positional[0])
 	if !ok {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
-		return rCode
+		return ghDone(rCode)
 	}
 
 	payload, err := gwclient.EncodeGitHubRequest(githubapi.CIRunViewInput{
@@ -2999,18 +2992,18 @@ func execGHRunWatch(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 	})
 	if err != nil {
 		fmt.Fprintf(opts.stderr, "bx gh: %s\n", gwclient.SanitizeDisplayText(err.Error()))
-		return exitGHError
+		return ghDone(exitGHError)
 	}
 
 	sess, err := openGHGatewaySession(ctx, opts)
 	if err != nil {
-		return reportGHError(opts.stderr, err)
+		return ghDone(reportGHError(opts.stderr, err))
 	}
 	defer sess.Close()
 
 	var res githubapi.CIRunViewResult
 	if err := sess.CallGitHubRaw(ctx, githubapi.CIRunView, payload, &res); err != nil {
-		return reportGHError(opts.stderr, err)
+		return ghDone(reportGHError(opts.stderr, err))
 	}
 
 	ioState := detectGHIO(opts)
@@ -3022,12 +3015,12 @@ func execGHRunWatch(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 			ioState.cs.cyan(strconv.FormatInt(res.Run.ID, 10)),
 			conc)
 		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh run watch", []byte(line), "") {
-			return exitGHError
+			return ghDone(exitGHError)
 		}
 		if pf.exitStatus && res.Run.Conclusion != "success" {
-			return exitGHError
+			return ghDone(exitGHError)
 		}
-		return exitOK
+		return ghDone(exitOK)
 	}
 
 	intervalSec := pf.interval
@@ -3042,7 +3035,7 @@ func execGHRunWatch(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 	if ioState.altScreen {
 		if _, wErr := io.WriteString(opts.stdout, "\x1b[?1049h"); wErr != nil {
 			fmt.Fprintf(opts.stderr, "bx gh run watch: write output: %s\n", gwclient.SanitizeDisplayText(wErr.Error()))
-			return exitGHError
+			return ghDone(exitGHError)
 		}
 		altActive = true
 	}
@@ -3059,14 +3052,14 @@ func execGHRunWatch(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 		screen.WriteString(renderRunWatchFrame(&res, repo, ghNow(opts), ioState.cs))
 		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh run watch", screen.Bytes(), "") {
 			stopAlt()
-			return exitGHError
+			return ghDone(exitGHError)
 		}
 
 		polls++
 		if polls >= maxPolls {
 			stopAlt()
 			fmt.Fprintf(opts.stderr, "bx gh run watch: exceeded maximum %d status polls\n", maxPolls)
-			return exitGHError
+			return ghDone(exitGHError)
 		}
 
 		waitDur := max(pollDuration, time.Second)
@@ -3076,14 +3069,14 @@ func execGHRunWatch(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 			timer.Stop()
 			stopAlt()
 			fmt.Fprintln(opts.stderr, "bx gh: canceled")
-			return exitGHCancel
+			return ghDone(exitGHCancel)
 		case <-timer.C:
 		}
 
 		res = githubapi.CIRunViewResult{}
 		if err := sess.CallGitHubRaw(ctx, githubapi.CIRunView, payload, &res); err != nil {
 			stopAlt()
-			return reportGHError(opts.stderr, err)
+			return ghDone(reportGHError(opts.stderr, err))
 		}
 	}
 
@@ -3100,24 +3093,24 @@ func execGHRunWatch(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 			conc)
 	}
 	if !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh run watch", finalBuf.Bytes(), "") {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
 	if pf.exitStatus && res.Run.Conclusion != "success" {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
-	return exitOK
+	return ghDone(exitOK)
 }
 
-func execGHRepoView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+func execGHRepoView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) ghResult {
 	// cli/cli v2.107.0 pkg/cmd/repo/view/view.go#L57, L82-L162
 	if len(pf.positional) > 1 {
-		return ghFallbackNative
+		return ghFallback()
 	}
 
 	jsonFields := pf.resolvedJSON
 	if len(jsonFields) == 0 && pf.branch != "" {
 		if githubpolicy.ValidateUTF8BranchName(pf.branch) != nil {
-			return ghFallbackNative
+			return ghFallback()
 		}
 	}
 
@@ -3127,7 +3120,7 @@ func execGHRepoView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 		// Bare `<repo>` without `OWNER/` requires resolving the viewer's own login;
 		// delegate that form to native `gh`.
 		if rawArg == "" || !strings.Contains(rawArg, "/") {
-			return ghFallbackNative
+			return ghFallback()
 		}
 		var parsed string
 		var err error
@@ -3137,7 +3130,7 @@ func execGHRepoView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 			parsed, err = gwclient.ResolveGitHubRepoSpec(rawArg, opts.getenv)
 		}
 		if err != nil {
-			return ghFallbackNative
+			return ghFallback()
 		}
 		repo = parsed
 	} else {
@@ -3145,7 +3138,7 @@ func execGHRepoView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 		noEnvOpts.getenv = withoutGHRepoEnv(opts.getenv)
 		resolved, rCode := resolveGHRepoOrFail(ctx, pf, noEnvOpts)
 		if rCode != exitOK {
-			return rCode
+			return ghDone(rCode)
 		}
 		repo = resolved
 	}
@@ -3160,25 +3153,25 @@ func execGHRepoView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 
 	var res githubapi.RepoViewResult
 	if code := callGHGateway(ctx, opts, githubapi.RepoView, in, &res); code != exitOK {
-		return code
+		return ghDone(code)
 	}
 
 	if len(jsonFields) > 0 {
 		encoded, err := renderRepoViewJSON(&res, jsonFields)
 		if err != nil {
 			fmt.Fprintf(opts.stderr, "bx gh: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
-			return exitGHError
+			return ghDone(exitGHError)
 		}
 		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh repo view", encoded, "") {
-			return exitGHError
+			return ghDone(exitGHError)
 		}
-		return exitOK
+		return ghDone(exitOK)
 	}
 
 	ioState := detectGHIO(opts)
 	out := renderRepoViewOutput(repo, &res, pf.branch, ioState)
 	if out != "" && !writeCheckedGHOutput(opts.stdout, opts.stderr, "bx gh repo view", []byte(out), "") {
-		return exitGHError
+		return ghDone(exitGHError)
 	}
-	return exitOK
+	return ghDone(exitOK)
 }

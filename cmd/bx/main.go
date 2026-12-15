@@ -18,17 +18,6 @@ import (
 	"golang.org/x/term"
 )
 
-const (
-	exitOK           = 0
-	exitError        = 1
-	exitUsage        = 2
-	exitMissingGrant = 4
-	exitPending      = 10
-	exitDeclined     = 11
-	exitExpired      = 12
-	exitPendingGone  = 13
-)
-
 type cliOptions struct {
 	cwd           string
 	getenv        gwclient.GetenvFunc
@@ -81,7 +70,7 @@ func main() {
 	if sigpipeCh != nil {
 		signal.Stop(sigpipeCh)
 	}
-	os.Exit(code)
+	os.Exit(int(code))
 }
 
 // isWrappedToolName reports whether name matches a tool subcommand wrapped by
@@ -102,7 +91,7 @@ func runMain(
 	getenv gwclient.GetenvFunc,
 	stdout, stderr io.Writer,
 	nowFn func() time.Time,
-) int {
+) exitCode {
 	return runMainWithLookup(ctx, argv, cwd, getenv, nil, stdout, stderr, nowFn)
 }
 
@@ -114,10 +103,10 @@ func runMainWithLookup(
 	lookupEnv func(string) (string, bool),
 	stdout, stderr io.Writer,
 	nowFn func() time.Time,
-) int {
+) exitCode {
 	warner := gwclient.NewLegacyWarner(stderr)
 	wrappedGetenv := gwclient.WrapLegacyEnv(getenv, lookupEnv, warner)
-	runArgs := func(args []string, invokedAs string) int {
+	runArgs := func(args []string, invokedAs string) exitCode {
 		return runWithOptions(ctx, args, cliOptions{
 			cwd:          cwd,
 			getenv:       wrappedGetenv,
@@ -195,7 +184,7 @@ func run(
 	getenv gwclient.GetenvFunc,
 	stdout, stderr io.Writer,
 	nowFn func() time.Time,
-) int {
+) exitCode {
 	return runWithOptions(ctx, args, cliOptions{
 		cwd:    cwd,
 		getenv: getenv,
@@ -206,7 +195,7 @@ func run(
 	})
 }
 
-func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
+func runWithOptions(ctx context.Context, args []string, opts cliOptions) exitCode {
 	if opts.legacyWarner == nil {
 		opts.legacyWarner = gwclient.NewLegacyWarner(opts.stderr)
 	}
@@ -264,7 +253,7 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 // gwCommand is one public bx command: its handler and bx's own long flags
 // (wrapped tools take their native flags, so they list none).
 type gwCommand struct {
-	run   func(context.Context, []string, cliOptions) int
+	run   func(context.Context, []string, cliOptions) exitCode
 	flags []string
 }
 
@@ -286,13 +275,13 @@ var gwCommands = map[string]gwCommand{
 	"tokenize":          {run: runTokenize, flags: tokenizeFlagNames},
 	"run":               {run: runProgram},
 	"skill":             {run: runSkill},
-	"aws": {run: func(ctx context.Context, args []string, opts cliOptions) int {
+	"aws": {run: func(ctx context.Context, args []string, opts cliOptions) exitCode {
 		return runAWS(ctx, args, opts.sessionOptions(), opts.stderr)
 	}},
-	"hcloud": {run: func(ctx context.Context, args []string, opts cliOptions) int {
+	"hcloud": {run: func(ctx context.Context, args []string, opts cliOptions) exitCode {
 		return runHCloud(ctx, args, opts.sessionOptions(), opts.stderr)
 	}},
-	"cf": {run: func(ctx context.Context, args []string, opts cliOptions) int {
+	"cf": {run: func(ctx context.Context, args []string, opts cliOptions) exitCode {
 		return runCF(ctx, args, opts.sessionOptions(), opts.stderr)
 	}},
 	"ssh": {run: runSSH},
@@ -467,7 +456,7 @@ func printMigrateWorkspaceUsage(w io.Writer) {
 	fmt.Fprintln(w, "already exists or if another command holds the workspace lock.")
 }
 
-func runMigrateWorkspace(ctx context.Context, args []string, opts cliOptions) int {
+func runMigrateWorkspace(ctx context.Context, args []string, opts cliOptions) exitCode {
 	pf, errMsg, ok := parseInterspersedFlags(args, nil)
 	if !ok {
 		fmt.Fprintf(opts.stderr, "bx migrate-workspace: %s; run \"bx migrate-workspace --help\" for usage\n", errMsg)
@@ -521,7 +510,7 @@ func initFlagNames() []string {
 	return names
 }
 
-func runInitCommand(ctx context.Context, args []string, opts cliOptions) int {
+func runInitCommand(ctx context.Context, args []string, opts cliOptions) exitCode {
 	return runInitWithWarner(ctx, args, opts.cwd, opts.getenv, opts.stdout, opts.stderr, opts.nowFn, opts.legacyWarner)
 }
 
@@ -533,7 +522,7 @@ func runInitWithWarner(
 	stdout, stderr io.Writer,
 	nowFn func() time.Time,
 	warner *gwclient.LegacyWarner,
-) int {
+) exitCode {
 	if warner == nil {
 		warner = gwclient.NewLegacyWarner(stderr)
 	}

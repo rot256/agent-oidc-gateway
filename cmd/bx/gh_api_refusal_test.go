@@ -49,7 +49,7 @@ func TestGHAPIRefused(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, out, errOut := runSubprocess(t, wsDir, env, nil, tc.bin, tc.args...)
-			if code != exitGHError || len(out) != 0 || string(errOut) != wantErr {
+			if exitCode(code) != exitGHError || len(out) != 0 || string(errOut) != wantErr {
 				t.Fatalf("%s: got code=%d out=%q err=%q, want code=%d out=\"\" err=%q",
 					tc.name, code, out, errOut, exitGHError, wantErr)
 			}
@@ -59,7 +59,7 @@ func TestGHAPIRefused(t *testing.T) {
 	// Non-github.com GH_HOST still takes precedence with exit 3.
 	code, out, errOut := runSubprocess(t, wsDir, append(env, "GH_HOST=ghe.example.com"), nil, gwBin, "gh", "api", "/user")
 	const wantHostErr = "bx gh: Bxtion supports github.com only; run gh directly for ghe.example.com\n"
-	if code != exitGHUnsupportedHost || len(out) != 0 || string(errOut) != wantHostErr {
+	if exitCode(code) != exitGHUnsupportedHost || len(out) != 0 || string(errOut) != wantHostErr {
 		t.Fatalf("foreign GH_HOST: got code=%d out=%q err=%q, want code=%d out=\"\" err=%q",
 			code, out, errOut, exitGHUnsupportedHost, wantHostErr)
 	}

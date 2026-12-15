@@ -32,7 +32,7 @@ func TestLegacyGWArgv0CompatibilityAndNativeParity(t *testing.T) {
 	// deprecation line on stderr.
 	bxVer := runAWSFixture(t, bxBin, root, env, []string{"--version"}, "")
 	gwVer := runAWSFixture(t, gwLink, root, env, []string{"--version"}, "")
-	if bxVer.code != exitOK || bxVer.stderr != "" || !strings.HasPrefix(bxVer.stdout, "bx ") {
+	if exitCode(bxVer.code) != exitOK || bxVer.stderr != "" || !strings.HasPrefix(bxVer.stdout, "bx ") {
 		t.Fatalf("bx --version = %+v", bxVer)
 	}
 	if gwVer.code != bxVer.code || gwVer.stdout != bxVer.stdout {
@@ -48,7 +48,7 @@ func TestLegacyGWArgv0CompatibilityAndNativeParity(t *testing.T) {
 	// 2. `gw` propagates non-zero exit codes unchanged (e.g. usage error exit 2).
 	bxBad := runAWSFixture(t, bxBin, root, env, []string{"nonexistent-subcmd"}, "")
 	gwBad := runAWSFixture(t, gwLink, root, env, []string{"nonexistent-subcmd"}, "")
-	if bxBad.code != exitUsage || gwBad.code != bxBad.code || gwBad.stdout != bxBad.stdout {
+	if exitCode(bxBad.code) != exitUsage || gwBad.code != bxBad.code || gwBad.stdout != bxBad.stdout {
 		t.Fatalf("usage exit mismatch: gw=%+v bx=%+v", gwBad, bxBad)
 	}
 	if count := strings.Count(gwBad.stderr, `"gw" is deprecated`); count != 1 {
@@ -184,7 +184,7 @@ func TestCLIMigrateWorkspaceAndDotGWCompat(t *testing.T) {
 	gateway := startCLIRealGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC), 30*24*time.Hour)
 	work := t.TempDir()
 
-	runDiscovery := func(withToken bool, argv ...string) (int, string, string) {
+	runDiscovery := func(withToken bool, argv ...string) (exitCode, string, string) {
 		env := map[string]string{
 			"BX_ORIGIN":              gateway.origin,
 			"BX_SERVER_CERT":         gateway.pinFile,
@@ -306,7 +306,7 @@ func TestCLIMigrateWorkspaceExplicitSelectorHintAndGuard(t *testing.T) {
 			gwPath := filepath.Join(work, ".gw")
 			bxPath := filepath.Join(work, ".bx")
 
-			runEnv := func(env map[string]string, argv ...string) (int, string, string) {
+			runEnv := func(env map[string]string, argv ...string) (exitCode, string, string) {
 				var out, errOut bytes.Buffer
 				c := runMainWithLookup(
 					t.Context(),

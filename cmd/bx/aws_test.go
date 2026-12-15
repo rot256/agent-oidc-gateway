@@ -1725,7 +1725,7 @@ exec aws eks get-token
 		{gw, "bx AWS credentials", helperArgs},
 	} {
 		status, stderr := runAWSClosedStdout(t, c.program, work, env, c.args)
-		if !status.Exited() || status.ExitStatus() != exitError || !strings.Contains(stderr, c.prefix+": write output:") {
+		if !status.Exited() || exitCode(status.ExitStatus()) != exitError || !strings.Contains(stderr, c.prefix+": write output:") {
 			t.Fatalf("%s closed stdout: status=%v, stderr=%q", c.prefix, status, stderr)
 		}
 	}

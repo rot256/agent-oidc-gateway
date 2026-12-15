@@ -12,8 +12,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
 
-const exitSSHError = 255
-
 const sshBoxPermissionDeniedHint = "bx ssh: check the destination and account (<box>+<account>@<host>; run \"bx caps --full\" to list boxes)\n"
 
 func printSSHUsage(w io.Writer) {
@@ -37,7 +35,7 @@ func printSSHUsage(w io.Writer) {
 	fmt.Fprintln(w, "  BX_KNOWN_HOSTS_FILE  Absolute path to pinned Bxtion known_hosts file")
 }
 
-func runSSH(ctx context.Context, args []string, opts cliOptions) int {
+func runSSH(ctx context.Context, args []string, opts cliOptions) exitCode {
 	inv := gwclient.ClassifySSHArgs(args, opts.getenv)
 	switch inv.Action {
 	case gwclient.SSHActionNative:
@@ -95,12 +93,12 @@ func runSSH(ctx context.Context, args []string, opts cliOptions) int {
 				// command's, if it reported one), so callers see what ssh
 				// does.
 				fmt.Fprintf(opts.stderr, "Connection to %s closed by remote host.\r\n", inv.DisplayHost)
-				return code
+				return exitCode(code)
 			}
 			fmt.Fprintf(opts.stderr, "bx ssh: %s\n", gwclient.FormatClientError(err))
 			return exitSSHError
 		}
-		return code
+		return exitCode(code)
 
 	default:
 		fmt.Fprintln(opts.stderr, "bx ssh: internal error")
@@ -108,17 +106,17 @@ func runSSH(ctx context.Context, args []string, opts cliOptions) int {
 	}
 }
 
-func execNativeSSH(args []string, getenv gwclient.GetenvFunc, stderr io.Writer) int {
+func execNativeSSH(args []string, getenv gwclient.GetenvFunc, stderr io.Writer) exitCode {
 	if err := checkWrapDepth(getenv); err != nil {
 		fmt.Fprintf(stderr, "bx ssh: %s\n", err)
 		return exitSSHError
 	}
 	path, code := findNativeExecutable("ssh", getenv)
 	switch code {
-	case 126:
+	case exitNotExecutable:
 		fmt.Fprintln(stderr, "bx ssh: ssh is not executable")
 		return code
-	case 127:
+	case exitNotFound:
 		fmt.Fprintln(stderr, "bx ssh: ssh not found in PATH")
 		return code
 	}
@@ -127,10 +125,10 @@ func execNativeSSH(args []string, getenv gwclient.GetenvFunc, stderr io.Writer) 
 		fmt.Fprintf(stderr, "bx ssh: %s\n", err)
 		return exitSSHError
 	}
-	if code := execProgram(path, append([]string{"ssh"}, args...), nextEnv); code == 127 {
+	if code := execProgram(path, append([]string{"ssh"}, args...), nextEnv); code == exitNotFound {
 		fmt.Fprintln(stderr, "bx ssh: ssh not found")
 		return code
 	}
 	fmt.Fprintln(stderr, "bx ssh: could not execute ssh")
-	return 126
+	return exitNotExecutable
 }

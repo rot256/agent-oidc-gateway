@@ -2723,7 +2723,7 @@ func (sg *signTestGateway) grantPermission(t *testing.T, wsDir string, env []str
 	code, out, errOut := runSubprocess(t, wsDir, env, nil, gwBin, "add", perm)
 	_, rest, _ := strings.Cut(string(out), "request_id: ")
 	id, _, _ := strings.Cut(rest, "\n")
-	if code != exitPending || id == "" {
+	if exitCode(code) != exitPending || id == "" {
 		t.Fatalf("bx add %s: code=%d out=%q err=%q", perm, code, out, errOut)
 	}
 	approvePending(t, sg.mgr, id, "approver")

@@ -17,7 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func findExecutable(tool string, getenv gwclient.GetenvFunc) (string, int) {
+func findExecutable(tool string, getenv gwclient.GetenvFunc) (string, exitCode) {
 	paths, code := findExecutablePaths(tool, getenv)
 	if len(paths) == 0 {
 		return "", code
@@ -29,7 +29,7 @@ func findExecutable(tool string, getenv gwclient.GetenvFunc) (string, int) {
 // executable file and does not resolve to bx itself. Candidates that aren't
 // regular executable files are skipped; callers do not try to emulate shell
 // ENOEXEC or bad-interpreter retries across later PATH entries beyond that.
-func findNativeExecutable(tool string, getenv gwclient.GetenvFunc) (string, int) {
+func findNativeExecutable(tool string, getenv gwclient.GetenvFunc) (string, exitCode) {
 	paths, code := findNativeExecutablePaths(tool, getenv)
 	if len(paths) == 0 {
 		return "", code
@@ -37,23 +37,23 @@ func findNativeExecutable(tool string, getenv gwclient.GetenvFunc) (string, int)
 	return paths[0], exitOK
 }
 
-func findExecutablePaths(tool string, getenv gwclient.GetenvFunc) ([]string, int) {
+func findExecutablePaths(tool string, getenv gwclient.GetenvFunc) ([]string, exitCode) {
 	return findExecutablePathsWithOptions(tool, getenv, false)
 }
 
-func findNativeExecutablePaths(tool string, getenv gwclient.GetenvFunc) ([]string, int) {
+func findNativeExecutablePaths(tool string, getenv gwclient.GetenvFunc) ([]string, exitCode) {
 	return findExecutablePathsWithOptions(tool, getenv, true)
 }
 
-func findExecutablePathsWithOptions(tool string, getenv gwclient.GetenvFunc, skipSelf bool) ([]string, int) {
+func findExecutablePathsWithOptions(tool string, getenv gwclient.GetenvFunc, skipSelf bool) ([]string, exitCode) {
 	if getenv == nil {
 		getenv = commandGetenv
 	}
 	if strings.ContainsRune(tool, '/') {
-		if code := executableStatus(tool); code == exitOK {
-			return []string{tool}, 127
+		if probe := executableStatus(tool); probe == executableOK {
+			return []string{tool}, exitNotFound
 		} else {
-			return nil, code
+			return nil, probe.exitCode()
 		}
 	}
 	pathEnv := getenv("PATH")
@@ -62,43 +62,43 @@ func findExecutablePathsWithOptions(tool string, getenv gwclient.GetenvFunc, ski
 		selfInfo = gwclient.SelfExecutableInfo()
 	}
 	var paths []string
-	status := 127
+	status := exitNotFound
 	for dir := range strings.SplitSeq(pathEnv, ":") {
 		candidate := "./" + tool
 		if dir != "" {
 			candidate = dir + "/" + tool
 		}
 		switch executableStatus(candidate) {
-		case exitOK:
+		case executableOK:
 			if skipSelf && gwclient.IsSameFileAs(candidate, selfInfo) {
 				continue
 			}
 			paths = append(paths, candidate)
-		case 126:
-			status = 126
+		case executableNotExecutable:
+			status = exitNotExecutable
 		}
 	}
 	return paths, status
 }
 
-func executableStatus(path string) int {
+func executableStatus(path string) executableProbe {
 	st, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		return 127
+		return executableNotFound
 	}
 	if err != nil || !st.Mode().IsRegular() ||
 		unix.Faccessat(unix.AT_FDCWD, path, unix.X_OK, unix.AT_EACCESS) != nil {
-		return 126
+		return executableNotExecutable
 	}
-	return exitOK
+	return executableOK
 }
 
-func resolveNativeTool(tool string, getenv gwclient.GetenvFunc, stderr io.Writer) (string, int) {
+func resolveNativeTool(tool string, getenv gwclient.GetenvFunc, stderr io.Writer) (string, exitCode) {
 	path, code := findNativeExecutable(tool, getenv)
 	switch code {
-	case 126:
+	case exitNotExecutable:
 		fmt.Fprintf(stderr, "bx %s: %s is not executable\n", tool, tool)
-	case 127:
+	case exitNotFound:
 		fmt.Fprintf(stderr, "bx %s: %s not found in PATH\n", tool, tool)
 	}
 	return path, code
@@ -161,28 +161,28 @@ func withIncrementedWrapDepth(environ []string) ([]string, error) {
 	return out, nil
 }
 
-func execNativeTool(path, tool string, args, environ []string, stderr io.Writer) int {
+func execNativeTool(path, tool string, args, environ []string, stderr io.Writer) exitCode {
 	nextEnv, err := withIncrementedWrapDepth(environ)
 	if err != nil {
 		fmt.Fprintf(stderr, "bx %s: %s\n", tool, err)
 		return exitError
 	}
 	code := execProgram(path, append([]string{tool}, args...), nextEnv)
-	if code == 127 {
+	if code == exitNotFound {
 		fmt.Fprintf(stderr, "bx %s: %s not found\n", tool, tool)
-		return 127
+		return exitNotFound
 	}
 	fmt.Fprintf(stderr, "bx %s: could not execute %s\n", tool, tool)
-	return 126
+	return exitNotExecutable
 }
 
-func execProgram(path string, argv, environ []string) int {
-	return execProgramPaths([]string{path}, 127, argv, environ)
+func execProgram(path string, argv, environ []string) exitCode {
+	return execProgramPaths([]string{path}, exitNotFound, argv, environ)
 }
 
 // A missing interpreter or an access failure can leave a later PATH entry
 // runnable. An exec format error is reported without invoking a shell.
-func execProgramPaths(paths []string, status int, argv, environ []string) int {
+func execProgramPaths(paths []string, status exitCode, argv, environ []string) exitCode {
 	for _, sig := range inheritedIgnoredSignals {
 		signal.Ignore(sig)
 	}
@@ -192,9 +192,9 @@ func execProgramPaths(paths []string, status int, argv, environ []string) int {
 			errors.Is(err, syscall.ESTALE), errors.Is(err, syscall.ENODEV), errors.Is(err, syscall.ETIMEDOUT):
 			continue
 		case errors.Is(err, syscall.EACCES):
-			status = 126
+			status = exitNotExecutable
 		default:
-			return 126
+			return exitNotExecutable
 		}
 	}
 	return status
@@ -260,7 +260,7 @@ func recordInheritedIgnoredSignals() {
 // exec'd its program, is dumpable again. macOS has no per-process
 // PR_SET_DUMPABLE equivalent that resets across exec; bx zeroes RLIMIT_CORE
 // and replaces itself via execve before replaying a terminating signal.
-func superviseChild(paths []string, status int, argv, environ []string) (code int, sig syscall.Signal, started bool) {
+func superviseChild(paths []string, status exitCode, argv, environ []string) (code exitCode, sig syscall.Signal, started bool) {
 	forward := slices.DeleteFunc([]os.Signal{
 		syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGUSR1,
 		syscall.SIGUSR2, syscall.SIGABRT, syscall.SIGALRM, syscall.SIGXCPU,
@@ -296,10 +296,10 @@ func superviseChild(paths []string, status int, argv, environ []string) (code in
 			errors.Is(err, syscall.ESTALE), errors.Is(err, syscall.ENODEV), errors.Is(err, syscall.ETIMEDOUT):
 			continue
 		case errors.Is(err, syscall.EACCES):
-			status = 126
+			status = exitNotExecutable
 			continue
 		}
-		return 126, 0, false
+		return exitNotExecutable, 0, false
 	}
 	if child == nil {
 		return status, 0, false
@@ -331,12 +331,12 @@ func superviseChild(paths []string, status int, argv, environ []string) (code in
 		_ = child.Release()
 	}
 	if err != nil {
-		return 1, 0, true
+		return exitError, 0, true
 	}
 	if ws.Signaled() {
-		return 128 + int(ws.Signal()), ws.Signal(), true
+		return exitForSignal(ws.Signal()), ws.Signal(), true
 	}
-	return ws.ExitStatus(), 0, true
+	return exitCode(ws.ExitStatus()), 0, true
 }
 
 // waitStatusStopped reports whether ws represents a stopped child (WIFSTOPPED)
@@ -418,10 +418,10 @@ func execKillSignal(sig syscall.Signal) {
 	_ = unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{})
 	if sig == syscall.SIGKILL {
 		_ = unix.Kill(os.Getpid(), syscall.SIGKILL)
-		os.Exit(128 + int(sig))
+		os.Exit(int(exitForSignal(sig)))
 	}
 	if isNonFatalSignal(sig) {
-		os.Exit(128 + int(sig))
+		os.Exit(int(exitForSignal(sig)))
 	}
 	// Ensure sig is caught rather than SIG_IGN so execve resets it to SIG_DFL.
 	notify := make(chan os.Signal, 1)
@@ -434,5 +434,5 @@ func execKillSignal(sig syscall.Signal) {
 	signal.Reset(sig)
 	_ = unix.Kill(os.Getpid(), sig)
 	time.Sleep(250 * time.Millisecond)
-	os.Exit(128 + int(sig))
+	os.Exit(int(exitForSignal(sig)))
 }

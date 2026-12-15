@@ -177,7 +177,7 @@ func TestCLICapabilitiesAndPerClientPolicy(t *testing.T) {
 	go func() { _ = srv.Serve(tls.NewListener(rawLn, tlsCfg)) }()
 	t.Cleanup(func() { _ = srv.Close() })
 
-	execAs := func(workDir, tok string, args ...string) (int, string, string) {
+	execAs := func(workDir, tok string, args ...string) (exitCode, string, string) {
 		t.Helper()
 		var outBuf, errBuf bytes.Buffer
 		env := map[string]string{

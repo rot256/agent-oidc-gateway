@@ -13,7 +13,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
 
-func runSignHelper(ctx context.Context, args []string, stderr io.Writer) int {
+func runSignHelper(ctx context.Context, args []string, stderr io.Writer) exitCode {
 	warner := gwclient.NewLegacyWarner(stderr)
 	wrappedGetenv := gwclient.WrapLegacyEnv(commandGetenv, os.LookupEnv, warner)
 	res, err := gwclient.RunSignHelper(ctx, args, gwclient.SignHelperOptions{
@@ -32,10 +32,10 @@ func runSignHelper(ctx context.Context, args []string, stderr io.Writer) int {
 	if res.Action == gwclient.SignHelperActionNative {
 		return execNativeSignProgram(res.NativeProgram, args, commandGetenv, res.NativeEnv, stderr)
 	}
-	return res.ExitCode
+	return exitCode(res.ExitCode)
 }
 
-func execNativeSignProgram(program string, args []string, getenv gwclient.GetenvFunc, env []string, stderr io.Writer) int {
+func execNativeSignProgram(program string, args []string, getenv gwclient.GetenvFunc, env []string, stderr io.Writer) exitCode {
 	prog := program
 	if prog == "" || isSameExecutable(prog, getenv) {
 		prog = "ssh-keygen"
@@ -47,7 +47,7 @@ func execNativeSignProgram(program string, args []string, getenv gwclient.Getenv
 	}
 	paths, status := findNativeExecutablePaths(prog, getenv)
 	if len(paths) == 0 {
-		if status == 126 {
+		if status == exitNotExecutable {
 			fmt.Fprintf(stderr, "bx: %s is not executable\n", gwclient.SanitizeDisplayText(prog))
 		} else if strings.ContainsRune(prog, '/') {
 			fmt.Fprintf(stderr, "bx: %s not found\n", gwclient.SanitizeDisplayText(prog))
@@ -57,10 +57,10 @@ func execNativeSignProgram(program string, args []string, getenv gwclient.Getenv
 		return status
 	}
 	code := execProgramPaths(paths, status, append([]string{prog}, args...), nextEnv)
-	if code == 127 {
+	if code == exitNotFound {
 		fmt.Fprintf(stderr, "bx: %s not found\n", gwclient.SanitizeDisplayText(prog))
-		return 127
+		return exitNotFound
 	}
 	fmt.Fprintf(stderr, "bx: could not execute %s\n", gwclient.SanitizeDisplayText(prog))
-	return 126
+	return exitNotExecutable
 }

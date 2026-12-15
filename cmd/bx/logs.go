@@ -16,7 +16,7 @@ func printLogsUsage(w io.Writer) {
 	fmt.Fprintln(w, "Needs a gateway:logs grant (bx add gateway:logs). Run \"bx docs logs\" for details.")
 }
 
-func runLogs(ctx context.Context, args []string, opts cliOptions) int {
+func runLogs(ctx context.Context, args []string, opts cliOptions) exitCode {
 	pf, errMsg, ok := parseInterspersedFlags(args, nil)
 	if !ok {
 		fmt.Fprintf(opts.stderr, "bx logs: %s; run \"bx logs --help\" for usage\n", errMsg)

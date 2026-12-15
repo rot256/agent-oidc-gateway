@@ -26,7 +26,7 @@ func (opts cliOptions) sessionOptions() gwclient.SessionOptions {
 	}
 }
 
-func runAWS(ctx context.Context, args []string, opts gwclient.SessionOptions, stderr io.Writer) int {
+func runAWS(ctx context.Context, args []string, opts gwclient.SessionOptions, stderr io.Writer) exitCode {
 	if err := checkWrapDepth(opts.Getenv); err != nil {
 		fmt.Fprintf(stderr, "bx aws: %s\n", err)
 		return exitError
@@ -47,7 +47,7 @@ func runAWS(ctx context.Context, args []string, opts gwclient.SessionOptions, st
 
 // runAWSTool runs aws in place, or supervised when standing AWS access bound
 // the selection's last credentials to a public source IP bx reported.
-func runAWSTool(ctx context.Context, path string, argv, environ []string, opts gwclient.SessionOptions, stderr io.Writer) int {
+func runAWSTool(ctx context.Context, path string, argv, environ []string, opts gwclient.SessionOptions, stderr io.Writer) exitCode {
 	recorded, bound := gwclient.RecordedAWSSourceIP(ctx, opts)
 	if !bound {
 		return execNativeTool(path, argv[0], argv[1:], environ, stderr)
@@ -57,14 +57,14 @@ func runAWSTool(ctx context.Context, path string, argv, environ []string, opts g
 		fmt.Fprintf(stderr, "bx %s: %s\n", argv[0], err)
 		return exitError
 	}
-	code, started := superviseAWS(ctx, []string{path}, 127, argv, nextEnv, opts, recorded)
+	code, started := superviseAWS(ctx, []string{path}, exitNotFound, argv, nextEnv, opts, recorded)
 	if !started {
-		if code == 127 {
+		if code == exitNotFound {
 			fmt.Fprintf(stderr, "bx %s: %s not found\n", argv[0], argv[0])
-			return 127
+			return exitNotFound
 		}
 		fmt.Fprintf(stderr, "bx %s: could not execute %s\n", argv[0], argv[0])
-		return 126
+		return exitNotExecutable
 	}
 	return code
 }
@@ -75,7 +75,7 @@ func runAWSTool(ctx context.Context, path string, argv, environ []string, opts g
 // credentials are bound to the right address. Nothing is printed; the exit
 // status and any terminating signal are the child's. started is false when
 // no candidate could run, with code the status exec would have reported.
-func superviseAWS(ctx context.Context, paths []string, status int, argv, environ []string, opts gwclient.SessionOptions, recorded string) (code int, started bool) {
+func superviseAWS(ctx context.Context, paths []string, status exitCode, argv, environ []string, opts gwclient.SessionOptions, recorded string) (code exitCode, started bool) {
 	// SIGINT, SIGTERM and SIGQUIT end bx only by ending aws; one that aws
 	// survives must not stop a recheck after aws fails later. Only those
 	// that arrive after aws ended cancel the recheck (^\ included, instead
@@ -130,7 +130,7 @@ func parseAWSHelperArgs(args []string) (string, string, bool) {
 	return args[0], args[1], true
 }
 
-func runAWSHelper(ctx context.Context, args []string, opts cliOptions) int {
+func runAWSHelper(ctx context.Context, args []string, opts cliOptions) exitCode {
 	if isTerminal(opts.stdout) {
 		fmt.Fprintln(opts.stderr, "bx AWS credentials: stdout must be a pipe or file")
 		return exitError

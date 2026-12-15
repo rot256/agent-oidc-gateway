@@ -29,7 +29,7 @@ const (
 // Bxtion's project_not_found refusal naming one of the titles the agent
 // sent ('%s' not found, api/queries_repo.go), and as any Bxtion error
 // otherwise.
-func reportGHProjectTitleError(stderr io.Writer, err error, sent []string, where ghProjectTitleContext) int {
+func reportGHProjectTitleError(stderr io.Writer, err error, sent []string, where ghProjectTitleContext) exitCode {
 	var apiErr *gwclient.RemoteAPIError
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != errcode.ProjectNotFound ||
 		!slices.Contains(sent, apiErr.ProjectTitle) {

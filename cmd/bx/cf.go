@@ -18,7 +18,7 @@ import (
 // (down, locked, bearer limit), cf runs too, after a note on stderr. Usage
 // errors, a malformed BX_CLOUDFLARE_GRANT or one Bxtion refuses as a
 // target for its scope, stop bx cf.
-func runCF(ctx context.Context, args []string, opts gwclient.SessionOptions, stderr io.Writer) int {
+func runCF(ctx context.Context, args []string, opts gwclient.SessionOptions, stderr io.Writer) exitCode {
 	if err := checkWrapDepth(opts.Getenv); err != nil {
 		fmt.Fprintf(stderr, "bx cf: %s\n", err)
 		return exitError

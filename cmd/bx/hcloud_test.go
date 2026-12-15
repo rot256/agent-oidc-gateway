@@ -84,7 +84,7 @@ func TestHCloudUsageAndInvalidSettings(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
 		env  map[string]string
-		code int
+		code exitCode
 		want []string
 	}{
 		{[]string{"help", "hcloud"}, nil, 0, []string{"Usage: bx hcloud"}},

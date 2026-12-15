@@ -217,7 +217,7 @@ func ghRequiredProjectFlag(sub string) string {
 
 // runGHProject routes `gh project <sub>`. args is the full gh argv,
 // afterFirst the argv after "project".
-func runGHProject(ctx context.Context, args, afterFirst []string, opts cliOptions, nonGHHost string) int {
+func runGHProject(ctx context.Context, args, afterFirst []string, opts cliOptions, nonGHHost string) exitCode {
 	groupFS := newSilentGHFlagSet("project")
 	var groupHelp bool
 	groupFS.BoolVar(&groupHelp, "help", false, "")
@@ -292,43 +292,43 @@ func runGHProject(ctx context.Context, args, afterFirst []string, opts cliOption
 		return execNativeGH(args, opts)
 	}
 	p := &ghProjectRun{sub: sub, pf: pf, opts: routedOpts, io: ioState}
-	var code int
+	var res ghResult
 	switch sub {
 	case "list":
-		code = p.list(ctx)
+		res = p.list(ctx)
 	case "view":
-		code = p.view(ctx)
+		res = p.view(ctx)
 	case "field-list":
-		code = p.fieldList(ctx)
+		res = p.fieldList(ctx)
 	case "item-list":
-		code = p.itemList(ctx)
+		res = p.itemList(ctx)
 	case "item-add":
-		code = p.itemAdd(ctx)
+		res = p.itemAdd(ctx)
 	case "item-create":
-		code = p.itemCreate(ctx)
+		res = p.itemCreate(ctx)
 	case "item-edit":
-		code = p.itemEdit(ctx)
+		res = p.itemEdit(ctx)
 	case "item-archive":
-		code = p.itemArchive(ctx)
+		res = p.itemArchive(ctx)
 	case "item-delete":
-		code = p.itemDelete(ctx)
+		res = p.itemDelete(ctx)
 	case "edit", "close":
-		code = p.edit(ctx, sub == "close")
+		res = p.edit(ctx, sub == "close")
 	}
-	if code == ghFallbackNative {
+	if res.fallback {
 		return execNativeGH(args, opts)
 	}
-	return code
+	return res.code
 }
 
 // checkGHProjectUsage refuses, with gh's message, what gh 2.107.0 refuses
 // in PreRunE (cmdutil.AddFormatFlags) and in RunE before any request.
-func checkGHProjectUsage(sub string, pf *ghProjectFlags, opts cliOptions, ioState ghIO) (int, bool) {
-	refuse := func(msg string) (int, bool) {
+func checkGHProjectUsage(sub string, pf *ghProjectFlags, opts cliOptions, ioState ghIO) (exitCode, bool) {
+	refuse := func(msg string) (exitCode, bool) {
 		fmt.Fprintln(opts.stderr, msg)
 		return exitGHError, true
 	}
-	refuseFlag := func(msg string) (int, bool) {
+	refuseFlag := func(msg string) (exitCode, bool) {
 		printGHProjectError(opts, ioState.cs, sub, pf, &ghProjectFlagErr{msg})
 		return exitGHError, true
 	}
@@ -400,13 +400,13 @@ type ghProjectRun struct {
 	io   ghIO
 }
 
-func (p *ghProjectRun) refuse(msg string) int {
+func (p *ghProjectRun) refuse(msg string) exitCode {
 	fmt.Fprintln(p.opts.stderr, msg)
 	return exitGHError
 }
 
 // refuseFlag refuses with what gh raises as a cmdutil.FlagError.
-func (p *ghProjectRun) refuseFlag(msg string) int {
+func (p *ghProjectRun) refuseFlag(msg string) exitCode {
 	printGHProjectError(p.opts, p.io.cs, p.sub, p.pf, &ghProjectFlagErr{msg})
 	return exitGHError
 }
@@ -424,39 +424,39 @@ func (p *ghProjectRun) projectNumber() int {
 // it returns the owner login, or ok == false with the exit code. A viewer
 // owner ("@me", or none when gh may prompt) and a login gh would look up
 // but no GitHub account can have are native gh's.
-func (p *ghProjectRun) owner() (string, int, bool) {
+func (p *ghProjectRun) owner() (string, ghResult, bool) {
 	login := p.pf.owner
 	switch {
 	case login == "@me":
-		return "", ghFallbackNative, false
+		return "", ghFallback(), false
 	case login == "":
 		if p.io.canPrompt {
-			return "", ghFallbackNative, false
+			return "", ghFallback(), false
 		}
-		return "", p.refuse("owner is required when not running interactively"), false
+		return "", ghDone(p.refuse("owner is required when not running interactively")), false
 	case !githubpolicy.ValidOwnerLogin(login):
-		return "", ghFallbackNative, false
+		return "", ghFallback(), false
 	}
-	return login, 0, true
+	return login, ghResult{}, true
 }
 
 // target applies NewOwner and NewProject's number checks for a command on
 // one project.
-func (p *ghProjectRun) target() (string, int, int, bool) {
-	login, code, ok := p.owner()
+func (p *ghProjectRun) target() (string, int, ghResult, bool) {
+	login, res, ok := p.owner()
 	if !ok {
-		return "", 0, code, false
+		return "", 0, res, false
 	}
 	number := p.projectNumber()
 	switch {
 	case number == 0 && p.io.canPrompt:
-		return "", 0, ghFallbackNative, false
+		return "", 0, ghFallback(), false
 	case number == 0:
-		return "", 0, p.refuse("project number is required when not running interactively"), false
+		return "", 0, ghDone(p.refuse("project number is required when not running interactively")), false
 	case number < 0:
-		return "", 0, ghFallbackNative, false
+		return "", 0, ghFallback(), false
 	}
-	return login, number, 0, true
+	return login, number, ghResult{}, true
 }
 
 // limit is gh's limit: 0 means the default. A negative limit (GitHub
@@ -472,7 +472,7 @@ func (p *ghProjectRun) limit() (int, bool) {
 	}
 }
 
-func (p *ghProjectRun) call(ctx context.Context, op string, in, out any) int {
+func (p *ghProjectRun) call(ctx context.Context, op string, in, out any) exitCode {
 	err := callGHGatewayErr(ctx, p.opts, op, in, out)
 	if err == nil {
 		return exitOK
@@ -534,7 +534,7 @@ func (p *ghProjectRun) notFoundMessage(code errcode.Code) (string, bool) {
 	return "", false
 }
 
-func (p *ghProjectRun) write(data []byte, committed string) int {
+func (p *ghProjectRun) write(data []byte, committed string) exitCode {
 	if !writeCheckedGHOutput(p.opts.stdout, p.opts.stderr, "bx gh project", data, committed) {
 		return exitGHError
 	}
@@ -543,7 +543,7 @@ func (p *ghProjectRun) write(data []byte, committed string) int {
 
 // noResults is gh's handling of a cmdutil.NoResultsError: the message on
 // stderr on a terminal, nothing otherwise, and exit status 0.
-func (p *ghProjectRun) noResults(msg string) int {
+func (p *ghProjectRun) noResults(msg string) exitCode {
 	if p.io.stdoutTTY {
 		fmt.Fprintln(p.opts.stderr, msg)
 	}
@@ -572,7 +572,7 @@ func ghTerminalWidth(ioState ghIO) int {
 // export is cli/cli v2.107.0 pkg/cmdutil/json_flags.go jsonExporter.Write
 // for the format flags: the data as JSON (HTML characters unescaped),
 // filtered with --jq or formatted with --template.
-func (p *ghProjectRun) export(data any, committed string) int {
+func (p *ghProjectRun) export(data any, committed string) exitCode {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -863,22 +863,22 @@ func exportGHProjectItems(pr githubapi.Project) map[string]any {
 	return map[string]any{"items": items, "totalCount": pr.ItemCount}
 }
 
-func (p *ghProjectRun) list(ctx context.Context) int {
+func (p *ghProjectRun) list(ctx context.Context) ghResult {
 	if p.pf.owner == "" {
 		// gh lists "@me": Bxtion account's own projects.
-		return ghFallbackNative
+		return ghFallback()
 	}
-	login, code, ok := p.owner()
+	login, fail, ok := p.owner()
 	if !ok {
-		return code
+		return fail
 	}
 	limit, ok := p.limit()
 	if !ok {
-		return ghFallbackNative
+		return ghFallback()
 	}
 	var res githubapi.ProjectListResult
 	if code := p.call(ctx, githubapi.ProjectList, githubapi.ProjectListInput{Owner: login, Limit: limit}, &res); code != exitOK {
-		return code
+		return ghDone(code)
 	}
 	// pkg/cmd/project/list/list.go filterProjects.
 	projects := make([]githubapi.Project, 0, len(res.Projects))
@@ -894,10 +894,10 @@ func (p *ghProjectRun) list(ctx context.Context) int {
 		for i, pr := range projects {
 			nodes[i] = exportGHProject(pr)
 		}
-		return p.export(map[string]any{"projects": nodes, "totalCount": res.TotalCount}, "")
+		return ghDone(p.export(map[string]any{"projects": nodes, "totalCount": res.TotalCount}, ""))
 	}
 	if len(projects) == 0 {
-		return p.noResults(fmt.Sprintf("No projects found for %s", login))
+		return ghDone(p.noResults(fmt.Sprintf("No projects found for %s", login)))
 	}
 	tbl := newGHTable(p.io, "Number", "Title", "State", "ID")
 	for _, pr := range projects {
@@ -911,21 +911,21 @@ func (p *ghProjectRun) list(ctx context.Context) int {
 		tbl.addFieldRaw(pr.ID, nil, nil, nil)
 		tbl.endRow()
 	}
-	return p.write([]byte(tbl.render()), "")
+	return ghDone(p.write([]byte(tbl.render()), ""))
 }
 
-func (p *ghProjectRun) view(ctx context.Context) int {
-	login, number, code, ok := p.target()
+func (p *ghProjectRun) view(ctx context.Context) ghResult {
+	login, number, fail, ok := p.target()
 	if !ok {
-		return code
+		return fail
 	}
 	var pr githubapi.Project
 	if code := p.call(ctx, githubapi.ProjectView, githubapi.ProjectViewInput{Owner: login, Number: number, IncludeFields: true}, &pr); code != exitOK {
-		return code
+		return ghDone(code)
 	}
 	sanitizeGHProject(&pr)
 	if p.pf.changed("format") {
-		return p.export(exportGHProject(pr), "")
+		return ghDone(p.export(exportGHProject(pr), ""))
 	}
 	// pkg/cmd/project/view/view.go printResults.
 	var sb strings.Builder
@@ -979,9 +979,9 @@ func (p *ghProjectRun) view(ctx context.Context) int {
 	width = min(width, maxWidth)
 	out, err := ghmarkdown.Render(sb.String(), ghmarkdown.WithTheme(theme), ghmarkdown.WithWrap(width))
 	if err != nil {
-		return p.refuse(err.Error())
+		return ghDone(p.refuse(err.Error()))
 	}
-	return p.write([]byte(out), "")
+	return ghDone(p.write([]byte(out), ""))
 }
 
 func (p *ghProjectRun) getenv(key string) string {
@@ -991,18 +991,18 @@ func (p *ghProjectRun) getenv(key string) string {
 	return p.opts.getenv(key)
 }
 
-func (p *ghProjectRun) fieldList(ctx context.Context) int {
-	login, number, code, ok := p.target()
+func (p *ghProjectRun) fieldList(ctx context.Context) ghResult {
+	login, number, fail, ok := p.target()
 	if !ok {
-		return code
+		return fail
 	}
 	limit, ok := p.limit()
 	if !ok {
-		return ghFallbackNative
+		return ghFallback()
 	}
 	var pr githubapi.Project
 	if code := p.call(ctx, githubapi.ProjectFieldList, githubapi.ProjectListPageInput{Owner: login, Number: number, Limit: limit}, &pr); code != exitOK {
-		return code
+		return ghDone(code)
 	}
 	sanitizeGHProject(&pr)
 	if p.pf.changed("format") {
@@ -1010,10 +1010,10 @@ func (p *ghProjectRun) fieldList(ctx context.Context) int {
 		for i, f := range pr.Fields {
 			fields[i] = exportGHProjectField(f)
 		}
-		return p.export(map[string]any{"fields": fields, "totalCount": pr.FieldCount}, "")
+		return ghDone(p.export(map[string]any{"fields": fields, "totalCount": pr.FieldCount}, ""))
 	}
 	if len(pr.Fields) == 0 {
-		return p.noResults(fmt.Sprintf("Project %d for owner %s has no fields", number, login))
+		return ghDone(p.noResults(fmt.Sprintf("Project %d for owner %s has no fields", number, login)))
 	}
 	tbl := newGHTable(p.io, "Name", "Data type", "ID")
 	for _, f := range pr.Fields {
@@ -1022,7 +1022,7 @@ func (p *ghProjectRun) fieldList(ctx context.Context) int {
 		tbl.addFieldRaw(f.ID, nil, nil, nil)
 		tbl.endRow()
 	}
-	return p.write([]byte(tbl.render()), "")
+	return ghDone(p.write([]byte(tbl.render()), ""))
 }
 
 // ghFieldNotFoundError etc. are the errors of cli/cli v2.107.0
@@ -1102,29 +1102,29 @@ func resolveGHSingleSelectOption(field githubapi.ProjectField, name string) (str
 	}
 }
 
-func (p *ghProjectRun) itemList(ctx context.Context) int {
-	login, number, code, ok := p.target()
+func (p *ghProjectRun) itemList(ctx context.Context) ghResult {
+	login, number, fail, ok := p.target()
 	if !ok {
-		return code
+		return fail
 	}
 	limit, ok := p.limit()
 	if !ok {
-		return ghFallbackNative
+		return ghFallback()
 	}
 	var pr githubapi.Project
 	if code := p.call(ctx, githubapi.ProjectItemList, githubapi.ProjectListPageInput{Owner: login, Number: number, Limit: limit}, &pr); code != exitOK {
-		return code
+		return ghDone(code)
 	}
 	sanitizeGHProject(&pr)
 	if p.pf.changed("format") {
-		return p.export(exportGHProjectItems(pr), "")
+		return ghDone(p.export(exportGHProjectItems(pr), ""))
 	}
 	fields := pr.Fields
 	if (len(p.pf.fields) > 0 || len(p.pf.fieldIDs) > 0) && pr.FieldsHasNextPage {
 		all := min(max(pr.FieldCount, 1), githubapi.MaxProjectLimit)
 		var withFields githubapi.Project
 		if code := p.call(ctx, githubapi.ProjectFieldList, githubapi.ProjectListPageInput{Owner: login, Number: number, Limit: all}, &withFields); code != exitOK {
-			return code
+			return ghDone(code)
 		}
 		sanitizeGHProject(&withFields)
 		fields = withFields.Fields
@@ -1134,19 +1134,19 @@ func (p *ghProjectRun) itemList(ctx context.Context) int {
 	for _, name := range p.pf.fields {
 		f, err := resolveGHFieldByName(fields, name)
 		if err != nil {
-			return p.refuse(err.Error())
+			return ghDone(p.refuse(err.Error()))
 		}
 		columns = append(columns, column{f.Name, f.ID})
 	}
 	for _, id := range p.pf.fieldIDs {
 		f, err := resolveGHFieldByID(fields, id)
 		if err != nil {
-			return p.refuse(err.Error())
+			return ghDone(p.refuse(err.Error()))
 		}
 		columns = append(columns, column{f.Name, f.ID})
 	}
 	if len(pr.Items) == 0 {
-		return p.noResults(fmt.Sprintf("Project %d for owner %s has no items", number, login))
+		return ghDone(p.noResults(fmt.Sprintf("Project %d for owner %s has no items", number, login)))
 	}
 	headers := []string{"Type", "Title", "Number", "Repository", "ID"}
 	for _, c := range columns {
@@ -1175,7 +1175,7 @@ func (p *ghProjectRun) itemList(ctx context.Context) int {
 		}
 		tbl.endRow()
 	}
-	return p.write([]byte(tbl.render()), "")
+	return ghDone(p.write([]byte(tbl.render()), ""))
 }
 
 // itemURL is the issue or pull request URL item-add and item-edit send;
@@ -1185,57 +1185,57 @@ func (p *ghProjectRun) itemURL() bool {
 	return err == nil
 }
 
-func (p *ghProjectRun) itemAdd(ctx context.Context) int {
-	login, number, code, ok := p.target()
+func (p *ghProjectRun) itemAdd(ctx context.Context) ghResult {
+	login, number, fail, ok := p.target()
 	if !ok {
-		return code
+		return fail
 	}
 	if !p.itemURL() {
-		return ghFallbackNative
+		return ghFallback()
 	}
 	var res githubapi.ProjectV2ItemResult
 	if code := p.call(ctx, githubapi.ProjectItemAdd, githubapi.ProjectItemAddInput{Owner: login, Number: number, URL: p.pf.url}, &res); code != exitOK {
-		return code
+		return ghDone(code)
 	}
 	sanitizeGHProjectItem(&res.Item)
 	committed := "the item was added to the project"
 	if p.pf.changed("format") {
-		return p.export(exportGHProjectItem(res.Item), committed)
+		return ghDone(p.export(exportGHProjectItem(res.Item), committed))
 	}
 	if p.io.stdoutTTY {
-		return p.write([]byte("Added item\n"), committed)
+		return ghDone(p.write([]byte("Added item\n"), committed))
 	}
-	return p.write([]byte(res.Item.ID+"\n"), committed)
+	return ghDone(p.write([]byte(res.Item.ID+"\n"), committed))
 }
 
-func (p *ghProjectRun) itemCreate(ctx context.Context) int {
-	login, number, code, ok := p.target()
+func (p *ghProjectRun) itemCreate(ctx context.Context) ghResult {
+	login, number, fail, ok := p.target()
 	if !ok {
-		return code
+		return fail
 	}
 	var res githubapi.ProjectV2ItemResult
 	if code := p.call(ctx, githubapi.ProjectItemCreate, githubapi.ProjectItemCreateInput{Owner: login, Number: number, Title: p.pf.title, Body: p.pf.body}, &res); code != exitOK {
-		return code
+		return ghDone(code)
 	}
 	sanitizeGHProjectItem(&res.Item)
 	committed := "the draft issue was created"
 	if p.pf.changed("format") {
-		return p.export(exportGHProjectItem(res.Item), committed)
+		return ghDone(p.export(exportGHProjectItem(res.Item), committed))
 	}
 	if !p.io.stdoutTTY {
-		return exitOK
+		return ghDone(exitOK)
 	}
-	return p.write([]byte("Created item\n"), committed)
+	return ghDone(p.write([]byte("Created item\n"), committed))
 }
 
-func (p *ghProjectRun) itemArchive(ctx context.Context) int {
-	login, number, code, ok := p.target()
+func (p *ghProjectRun) itemArchive(ctx context.Context) ghResult {
+	login, number, fail, ok := p.target()
 	if !ok {
-		return code
+		return fail
 	}
 	var res githubapi.ProjectV2ItemResult
 	if code := p.call(ctx, githubapi.ProjectItemArchive, githubapi.ProjectItemInput{Owner: login, Number: number, ItemID: p.pf.itemID, Undo: p.pf.undo}, &res); code != exitOK {
-		return code
+		return ghDone(code)
 	}
 	sanitizeGHProjectItem(&res.Item)
 	msg, committed := "Archived item\n", "the item was archived"
@@ -1243,37 +1243,37 @@ func (p *ghProjectRun) itemArchive(ctx context.Context) int {
 		msg, committed = "Unarchived item\n", "the item was unarchived"
 	}
 	if p.pf.changed("format") {
-		return p.export(exportGHProjectItem(res.Item), committed)
+		return ghDone(p.export(exportGHProjectItem(res.Item), committed))
 	}
 	if !p.io.stdoutTTY {
-		return exitOK
+		return ghDone(exitOK)
 	}
-	return p.write([]byte(msg), committed)
+	return ghDone(p.write([]byte(msg), committed))
 }
 
-func (p *ghProjectRun) itemDelete(ctx context.Context) int {
-	login, number, code, ok := p.target()
+func (p *ghProjectRun) itemDelete(ctx context.Context) ghResult {
+	login, number, fail, ok := p.target()
 	if !ok {
-		return code
+		return fail
 	}
 	var res githubapi.ProjectItemDeleteResult
 	if code := p.call(ctx, githubapi.ProjectItemDelete, githubapi.ProjectItemInput{Owner: login, Number: number, ItemID: p.pf.itemID}, &res); code != exitOK {
-		return code
+		return ghDone(code)
 	}
 	committed := "the item was deleted"
 	if p.pf.changed("format") {
-		return p.export(map[string]any{"id": ghtext.APIString(res.DeletedItemID)}, committed)
+		return ghDone(p.export(map[string]any{"id": ghtext.APIString(res.DeletedItemID)}, committed))
 	}
 	if !p.io.stdoutTTY {
-		return exitOK
+		return ghDone(exitOK)
 	}
-	return p.write([]byte("Deleted item\n"), committed)
+	return ghDone(p.write([]byte("Deleted item\n"), committed))
 }
 
-func (p *ghProjectRun) edit(ctx context.Context, closeCmd bool) int {
-	login, number, code, ok := p.target()
+func (p *ghProjectRun) edit(ctx context.Context, closeCmd bool) ghResult {
+	login, number, fail, ok := p.target()
 	if !ok {
-		return code
+		return fail
 	}
 	in := githubapi.ProjectEditInput{Owner: login, Number: number}
 	if closeCmd {
@@ -1299,40 +1299,40 @@ func (p *ghProjectRun) edit(ctx context.Context, closeCmd bool) int {
 	}
 	var pr githubapi.Project
 	if code := p.call(ctx, githubapi.ProjectEdit, in, &pr); code != exitOK {
-		return code
+		return ghDone(code)
 	}
 	sanitizeGHProject(&pr)
 	committed := "the project was updated"
 	if p.pf.changed("format") {
-		return p.export(exportGHProject(pr), committed)
+		return ghDone(p.export(exportGHProject(pr), committed))
 	}
 	if !p.io.stdoutTTY {
-		return exitOK
+		return ghDone(exitOK)
 	}
-	return p.write([]byte(pr.URL+"\n"), committed)
+	return ghDone(p.write([]byte(pr.URL+"\n"), committed))
 }
 
 // itemEdit is cli/cli v2.107.0 pkg/cmd/project/item-edit runEditItem.
-func (p *ghProjectRun) itemEdit(ctx context.Context) int {
+func (p *ghProjectRun) itemEdit(ctx context.Context) ghResult {
 	pf := p.pf
 	projectID, itemID, fieldID := pf.projectID, pf.itemID, pf.fieldID
 	text, date, optionID := pf.text, pf.date, pf.optionID
 	number, numberChanged := pf.number, pf.changed("number")
 	if pf.url != "" || pf.field != "" {
-		login, code, ok := p.owner()
+		login, fail, ok := p.owner()
 		if !ok {
-			return code
+			return fail
 		}
 		projectNumber := p.projectNumber()
 		if projectNumber <= 0 {
-			return ghFallbackNative
+			return ghFallback()
 		}
 		if !p.itemURL() {
-			return ghFallbackNative
+			return ghFallback()
 		}
 		var project githubapi.Project
 		if code := p.call(ctx, githubapi.ProjectFieldList, githubapi.ProjectListPageInput{Owner: login, Number: projectNumber, Limit: 100}, &project); code != exitOK {
-			return code
+			return ghDone(code)
 		}
 		sanitizeGHProject(&project)
 		projectID = project.ID
@@ -1340,16 +1340,16 @@ func (p *ghProjectRun) itemEdit(ctx context.Context) int {
 		if pf.field != "" {
 			f, err := resolveGHFieldByName(project.Fields, pf.field)
 			if err != nil {
-				return p.refuse(err.Error())
+				return ghDone(p.refuse(err.Error()))
 			}
 			field, fieldID = f, f.ID
 		}
 		var found githubapi.ProjectItemFindResult
 		if code := p.call(ctx, githubapi.ProjectItemFind, githubapi.ProjectItemFindInput{Owner: login, Number: projectNumber, URL: pf.url}, &found); code != exitOK {
-			return code
+			return ghDone(code)
 		}
 		if !found.InProject {
-			return p.refuse(fmt.Sprintf("%s is not an item in project %d; add it first with `gh project item-add`", pf.url, projectNumber))
+			return ghDone(p.refuse(fmt.Sprintf("%s is not an item in project %d; add it first with `gh project item-add`", pf.url, projectNumber)))
 		}
 		itemID = ghtext.APIString(found.ItemID)
 		if pf.field != "" && pf.changed("value") {
@@ -1357,7 +1357,7 @@ func (p *ghProjectRun) itemEdit(ctx context.Context) int {
 			case "SINGLE_SELECT":
 				id, err := resolveGHSingleSelectOption(field, pf.value)
 				if err != nil {
-					return p.refuse(err.Error())
+					return ghDone(p.refuse(err.Error()))
 				}
 				optionID = id
 			case "TEXT":
@@ -1365,19 +1365,19 @@ func (p *ghProjectRun) itemEdit(ctx context.Context) int {
 			case "NUMBER":
 				n, err := strconv.ParseFloat(pf.value, 64)
 				if err != nil {
-					return p.refuseFlag(fmt.Sprintf("invalid number value %q for field %q", pf.value, field.Name))
+					return ghDone(p.refuseFlag(fmt.Sprintf("invalid number value %q for field %q", pf.value, field.Name)))
 				}
 				number, numberChanged = n, true
 			case "DATE":
 				date = pf.value
 			case "ITERATION":
-				return p.refuseFlag("setting an iteration field by name is not supported; use `--iteration-id`")
+				return ghDone(p.refuseFlag("setting an iteration field by name is not supported; use `--iteration-id`"))
 			default:
-				return p.refuseFlag(fmt.Sprintf("field %q has data type %q which is not supported with `--value`", field.Name, field.DataType))
+				return ghDone(p.refuseFlag(fmt.Sprintf("field %q has data type %q which is not supported with `--value`", field.Name, field.DataType)))
 			}
 		}
 	}
-	presence := func() (int, bool) {
+	presence := func() (exitCode, bool) {
 		switch {
 		case fieldID == "" && projectID == "":
 			return p.refuseFlag("field-id and project-id must be provided"), false
@@ -1386,9 +1386,9 @@ func (p *ghProjectRun) itemEdit(ctx context.Context) int {
 		case projectID == "":
 			return p.refuseFlag("project-id must be provided"), false
 		}
-		return 0, true
+		return exitOK, true
 	}
-	editItem := func(in githubapi.ProjectItemEditInput) int {
+	editItem := func(in githubapi.ProjectItemEditInput) exitCode {
 		if code, ok := presence(); !ok {
 			return code
 		}
@@ -1409,10 +1409,10 @@ func (p *ghProjectRun) itemEdit(ctx context.Context) int {
 	}
 	switch {
 	case pf.clear:
-		return editItem(githubapi.ProjectItemEditInput{Clear: true})
+		return ghDone(editItem(githubapi.ProjectItemEditInput{Clear: true}))
 	case pf.changed("title") || pf.changed("body"):
 		if !strings.HasPrefix(itemID, "DI_") {
-			return p.refuseFlag("ID must be the ID of the draft issue content which is prefixed with `DI_`")
+			return ghDone(p.refuseFlag("ID must be the ID of the draft issue content which is prefixed with `DI_`"))
 		}
 		in := githubapi.ProjectDraftEditInput{DraftID: itemID}
 		if pf.changed("title") {
@@ -1423,7 +1423,7 @@ func (p *ghProjectRun) itemEdit(ctx context.Context) int {
 		}
 		var res githubapi.ProjectDraftResult
 		if code := p.call(ctx, githubapi.ProjectDraftEdit, in, &res); code != exitOK {
-			return code
+			return ghDone(code)
 		}
 		res.ID, res.Title, res.Body = ghtext.APIString(res.ID), ghtext.APIString(res.Title), ghtext.APIString(res.Body)
 		committed := "the draft issue was edited"
@@ -1432,15 +1432,15 @@ func (p *ghProjectRun) itemEdit(ctx context.Context) int {
 			if res.ID != "" {
 				v["id"] = res.ID
 			}
-			return p.export(v, committed)
+			return ghDone(p.export(v, committed))
 		}
 		if !p.io.stdoutTTY {
-			return exitOK
+			return ghDone(exitOK)
 		}
-		return p.write(fmt.Appendf(nil, "Edited draft issue %q\n", res.Title), committed)
+		return ghDone(p.write(fmt.Appendf(nil, "Edited draft issue %q\n", res.Title), committed))
 	case text != "" || numberChanged || date != "" || optionID != "" || pf.iteration != "":
 		if code, ok := presence(); !ok {
-			return code
+			return ghDone(code)
 		}
 		var in githubapi.ProjectItemEditInput
 		switch {
@@ -1450,7 +1450,7 @@ func (p *ghProjectRun) itemEdit(ctx context.Context) int {
 			in.Number = &number
 		case date != "":
 			if _, err := time.Parse("2006-01-02", date); err != nil {
-				return p.refuse(err.Error())
+				return ghDone(p.refuse(err.Error()))
 			}
 			in.Date = &date
 		case optionID != "":
@@ -1458,10 +1458,10 @@ func (p *ghProjectRun) itemEdit(ctx context.Context) int {
 		default:
 			in.IterationID = &pf.iteration
 		}
-		return editItem(in)
+		return ghDone(editItem(in))
 	}
 	fmt.Fprintln(p.opts.stderr, "error: no changes to make")
-	return exitGHError
+	return ghDone(exitGHError)
 }
 
 // ghProjectHelp is the usage, summary and flags of each Bxtion-routed

@@ -685,7 +685,7 @@ func (cg *cliRealGateway) Advance(d time.Duration) {
 	cg.mu.Unlock()
 }
 
-func (cg *cliRealGateway) execCLI(t *testing.T, ctx context.Context, workDir string, withBootstrapToken bool, stdin string, argv ...string) (int, string, string) {
+func (cg *cliRealGateway) execCLI(t *testing.T, ctx context.Context, workDir string, withBootstrapToken bool, stdin string, argv ...string) (exitCode, string, string) {
 	t.Helper()
 	return cg.execCLIWithAutoIP(t, ctx, workDir, withBootstrapToken, stdin, func(context.Context, gwclient.GetenvFunc) (string, error) {
 		return "93.184.216.77", nil
@@ -700,7 +700,7 @@ func (cg *cliRealGateway) execCLIWithAutoIP(
 	stdin string,
 	autoIP func(context.Context, gwclient.GetenvFunc) (string, error),
 	argv ...string,
-) (int, string, string) {
+) (exitCode, string, string) {
 	t.Helper()
 	env := map[string]string{
 		gwclient.EnvOrigin:     cg.origin,
@@ -748,7 +748,7 @@ func TestCLIVersionCheckStopsToolLaunch(t *testing.T) {
 		"BX_ORIGIN="+gateway.origin, "BX_SERVER_CERT="+gateway.pinFile, "BX_HCLOUD_PROJECT=staging")
 	got := runAWSFixture(t, gw, dir, env, []string{"run", "/bin/echo", "tool started"}, "")
 	want := "bx run: bx v0.1.0 is too old. Upgrade bx to " + gwcompat.Minimum + " or later.\n"
-	if got.code != exitError || got.stdout != "" || got.stderr != want {
+	if exitCode(got.code) != exitError || got.stdout != "" || got.stderr != want {
 		t.Fatalf("got %+v, want exit %d, empty stdout and %q", got, exitError, want)
 	}
 }
@@ -1051,7 +1051,7 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 		brokenOut = devFull
 	}
 
-	runBrokenStdout := func(argv ...string) (int, string) {
+	runBrokenStdout := func(argv ...string) (exitCode, string) {
 		var stderr bytes.Buffer
 		c := runWithOptions(context.Background(), argv, cliOptions{
 			cwd:    workDir,
@@ -1271,7 +1271,7 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 	// must NOT die from SIGPIPE; `bx add`, `bx clear`, and `bx rm --all` must
 	// exit 1 and print the committed-change note and `bx status` recovery
 	// instruction on stderr.
-	runClosedStdoutSubprocess := func(argv ...string) (int, string) {
+	runClosedStdoutSubprocess := func(argv ...string) (exitCode, string) {
 		t.Helper()
 		pr, pw, pErr := os.Pipe()
 		if pErr != nil {
@@ -1301,7 +1301,7 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 		if !errors.As(wErr, &exitErr) {
 			t.Fatalf("gw %v with closed stdout pipe: expected ExitError, got %v (stderr=%q)", argv, wErr, stderr.String())
 		}
-		return exitErr.ExitCode(), stderr.String()
+		return exitCode(exitErr.ExitCode()), stderr.String()
 	}
 
 	reqExit, reqStderr := runClosedStdoutSubprocess("add", "--lifetime", "default", "github:contents:read=example/auto-repo", "sign:commit")

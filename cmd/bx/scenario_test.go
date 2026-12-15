@@ -760,7 +760,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	)
 	_, rest, _ := strings.Cut(string(mainOut), "request_id: ")
 	mainRequest, _, _ := strings.Cut(rest, "\n")
-	if code != exitPending || !strings.Contains(string(mainOut), "status: pending") || mainRequest == "" {
+	if exitCode(code) != exitPending || !strings.Contains(string(mainOut), "status: pending") || mainRequest == "" {
 		t.Fatalf("bx add @main (code=%d): out=%s err=%s", code, mainOut, errOut)
 	}
 	view, err := unlocked.ApprovePageView(context.Background(), mainRequest)

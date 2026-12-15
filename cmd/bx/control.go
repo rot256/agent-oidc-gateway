@@ -338,7 +338,7 @@ func openControlSession(ctx context.Context, opts cliOptions) (*gwclient.Gateway
 	})
 }
 
-func exitCodeForRequestState(st gwclient.RequestState) int {
+func exitCodeForRequestState(st gwclient.RequestState) exitCode {
 	switch st {
 	case gwclient.RequestStateApproved:
 		return exitOK
@@ -448,7 +448,7 @@ func parseAddArgs(args []string) (addCommand, string, bool) {
 	}, "", true
 }
 
-func runAdd(ctx context.Context, args []string, opts cliOptions) int {
+func runAdd(ctx context.Context, args []string, opts cliOptions) exitCode {
 	cmd, errMsg, ok := parseAddArgs(args)
 	if !ok {
 		fmt.Fprintf(opts.stderr, "bx add: %s\n", errMsg)
@@ -556,7 +556,7 @@ func runAdd(ctx context.Context, args []string, opts cliOptions) int {
 	return exitCodeForRequestState(res.Status)
 }
 
-func runWait(ctx context.Context, args []string, opts cliOptions) int {
+func runWait(ctx context.Context, args []string, opts cliOptions) exitCode {
 	pf, errMsg, ok := parseInterspersedFlags(args, nil)
 	if !ok {
 		fmt.Fprintf(opts.stderr, "bx wait: %s; run \"bx wait --help\" for usage\n", errMsg)
@@ -610,7 +610,7 @@ func runWait(ctx context.Context, args []string, opts cliOptions) int {
 	return exitCodeForRequestState(view.Status)
 }
 
-func runClear(ctx context.Context, args []string, opts cliOptions) int {
+func runClear(ctx context.Context, args []string, opts cliOptions) exitCode {
 	pf, errMsg, ok := parseInterspersedFlags(args, nil)
 	if !ok {
 		fmt.Fprintf(opts.stderr, "bx clear: %s; run \"bx clear --help\" for usage\n", errMsg)
@@ -694,7 +694,7 @@ func readWithContext(ctx context.Context, r io.Reader, limit int64) ([]byte, err
 	}
 }
 
-func readAndValidateRequestJSON(ctx context.Context, src string, opts cliOptions) ([]byte, gwclient.RequestSubmissionInput, int) {
+func readAndValidateRequestJSON(ctx context.Context, src string, opts cliOptions) ([]byte, gwclient.RequestSubmissionInput, exitCode) {
 	var raw []byte
 	if src == "-" {
 		in := opts.stdin
@@ -771,7 +771,7 @@ var statusFlagSpecs = []flagSpec{
 	{name: "full", kind: flagBool},
 }
 
-func runStatus(ctx context.Context, args []string, opts cliOptions) int {
+func runStatus(ctx context.Context, args []string, opts cliOptions) exitCode {
 	pf, errMsg, ok := parseInterspersedFlags(args, statusFlagSpecs)
 	if !ok {
 		fmt.Fprintf(opts.stderr, "bx status: %s; run \"bx status --help\" for usage\n", errMsg)
@@ -853,7 +853,7 @@ var rmFlagSpecs = []flagSpec{
 	{name: "source-ip", kind: flagString},
 }
 
-func runRm(ctx context.Context, args []string, opts cliOptions) int {
+func runRm(ctx context.Context, args []string, opts cliOptions) exitCode {
 	pf, errMsg, ok := parseInterspersedFlags(args, rmFlagSpecs)
 	if !ok {
 		fmt.Fprintf(opts.stderr, "bx rm: %s; run \"bx rm --help\" for usage\n", errMsg)
@@ -967,7 +967,7 @@ var capsFlagSpecs = []flagSpec{
 	{name: "full", kind: flagBool},
 }
 
-func runCaps(ctx context.Context, args []string, opts cliOptions) int {
+func runCaps(ctx context.Context, args []string, opts cliOptions) exitCode {
 	pf, errMsg, ok := parseInterspersedFlags(args, capsFlagSpecs)
 	if !ok {
 		fmt.Fprintf(opts.stderr, "bx caps: %s; run \"bx caps --help\" for usage\n", errMsg)
@@ -1024,7 +1024,7 @@ func runCaps(ctx context.Context, args []string, opts cliOptions) int {
 	return exitOK
 }
 
-func runDocs(ctx context.Context, args []string, opts cliOptions) int {
+func runDocs(ctx context.Context, args []string, opts cliOptions) exitCode {
 	pf, errMsg, ok := parseInterspersedFlags(args, nil)
 	if !ok {
 		fmt.Fprintf(opts.stderr, "bx docs: %s; run \"bx docs --help\" for usage\n", errMsg)

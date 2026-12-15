@@ -14,7 +14,7 @@ import (
 func TestCloudflareReferenceStatesNotConfiguredExit(t *testing.T) {
 	code := launchFailure(&bytes.Buffer{}, "bx run", gwclient.ErrCloudflareNotConfigured)
 	page := skillPageNamed(t, loadSkill(t), "references/cloudflare.md")
-	if want := gwclient.FormatClientError(gwclient.ErrCloudflareNotConfigured) + "` (exit " + strconv.Itoa(code) + ")"; !strings.Contains(strings.Join(strings.Fields(page.text), " "), want) {
+	if want := gwclient.FormatClientError(gwclient.ErrCloudflareNotConfigured) + "` (exit " + strconv.Itoa(int(code)) + ")"; !strings.Contains(strings.Join(strings.Fields(page.text), " "), want) {
 		t.Fatalf("cloudflare.md does not state %q for unavailable Cloudflare scopes", want)
 	}
 }

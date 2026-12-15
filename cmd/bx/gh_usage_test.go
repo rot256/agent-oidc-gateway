@@ -84,7 +84,7 @@ func TestGHUsageErrorsWithoutNativeGHCredentials(t *testing.T) {
 
 	// The setup really has no gh credentials: native gh refuses first.
 	if code, _, errOut := runSubprocess(t, wsDir, slices.Concat(baseEnv, []string{"PATH=/usr/bin:/bin"}), nil, ghOracle,
-		"pr", "review", "42", "-R", "Acme/widgets", "--comment", "-b", ""); code != exitGHAuth || !bytes.Contains(errOut, []byte("gh auth login")) {
+		"pr", "review", "42", "-R", "Acme/widgets", "--comment", "-b", ""); exitCode(code) != exitGHAuth || !bytes.Contains(errOut, []byte("gh auth login")) {
 		t.Fatalf("native gh without credentials: code=%d stderr=%q, want exit %d asking for gh auth login", code, errOut, exitGHAuth)
 	}
 
@@ -155,13 +155,13 @@ func TestGHUsageErrorsWithoutNativeGHCredentials(t *testing.T) {
 			if tc.messageOnly {
 				oracleMatches = string(oErr) == want
 			}
-			if oCode != exitGHError || len(oOut) != 0 || !oracleMatches {
+			if exitCode(oCode) != exitGHError || len(oOut) != 0 || !oracleMatches {
 				t.Fatalf("oracle gh: code=%d stdout=%q stderr=%q, want exit 1 with message %q", oCode, oOut, oErr, want)
 			}
 
 			hits := h.gatewayHits.Load()
 			code, out, errOut := runSubprocess(t, wsDir, slices.Concat(gwEnv, tc.extraEnv), tc.stdin, gwBin, append([]string{"gh"}, tc.args...)...)
-			if code != exitGHError || len(out) != 0 || string(errOut) != want {
+			if exitCode(code) != exitGHError || len(out) != 0 || string(errOut) != want {
 				t.Fatalf("bx gh: code=%d stdout=%q stderr=%q, want exit 1 with stderr %q", code, out, errOut, want)
 			}
 			if got := h.gatewayHits.Load() - hits; got != 0 {
@@ -244,7 +244,7 @@ func TestGHJSONFieldListsMatchOracle(t *testing.T) {
 		code, _, errOut := runSubprocess(t, home, env, nil, ghOracle, cmd[0], cmd[1], "--json")
 		var oracle []string
 		switch {
-		case code == exitGHError && strings.HasPrefix(string(errOut), listing) && strings.HasSuffix(string(errOut), "\n"):
+		case exitCode(code) == exitGHError && strings.HasPrefix(string(errOut), listing) && strings.HasSuffix(string(errOut), "\n"):
 			for line := range strings.SplitSeq(strings.TrimSuffix(strings.TrimPrefix(string(errOut), listing), "\n"), "\n") {
 				field, ok := strings.CutPrefix(line, "  ")
 				if !ok || field == "" {
@@ -252,7 +252,7 @@ func TestGHJSONFieldListsMatchOracle(t *testing.T) {
 				}
 				oracle = append(oracle, field)
 			}
-		case code == exitGHError && strings.HasPrefix(string(errOut), "unknown flag: --json\n"):
+		case exitCode(code) == exitGHError && strings.HasPrefix(string(errOut), "unknown flag: --json\n"):
 		default:
 			t.Fatalf("gh %s %s --json: code=%d stderr=%q", cmd[0], cmd[1], code, errOut)
 		}

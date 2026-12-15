@@ -32,7 +32,7 @@ func TestGHPRDiffAllowEscapeSequences(t *testing.T) {
 	h.enrollWorkspace(t, wsDir, "agent")
 	h.grantPairs(t, wsDir, "github:pull-requests:read="+testGHRepo)
 
-	diff := func(args ...string) (int, string, string) {
+	diff := func(args ...string) (exitCode, string, string) {
 		var out, errOut bytes.Buffer
 		code := runWithOptions(t.Context(), append([]string{"gh", "pr", "diff", "42", "-R", testGHRepo}, args...), cliOptions{
 			cwd: wsDir, getenv: h.getenvMap(map[string]string{"PATH": binDir + ":/usr/bin:/bin"}),

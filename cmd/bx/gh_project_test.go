@@ -1071,11 +1071,11 @@ func TestGHProjectRefusesWithoutGrant(t *testing.T) {
 	e := newGHProjectEnv(t, "github:issues:read=Acme/widgets")
 	calls := e.h.upstream.state.calls.Load()
 	g := runCapturedSubprocess(t, e.dir, e.gwEnv(), nil, e.gw, "gh", "project", "item-list", "1", "--owner", "Acme")
-	if g.code != exitGHError || !strings.Contains(string(g.stderr), "bx add 'github:projects:read=acme/1'") {
+	if exitCode(g.code) != exitGHError || !strings.Contains(string(g.stderr), "bx add 'github:projects:read=acme/1'") {
 		t.Fatalf("item-list without grant: code=%d err=%q", g.code, g.stderr)
 	}
 	l := runCapturedSubprocess(t, e.dir, e.gwEnv(), nil, e.gw, "gh", "project", "list", "--owner", "Acme")
-	if l.code != exitGHError || !strings.Contains(string(l.stderr), "permission_denied") && !strings.Contains(string(l.stderr), "project") {
+	if exitCode(l.code) != exitGHError || !strings.Contains(string(l.stderr), "permission_denied") && !strings.Contains(string(l.stderr), "project") {
 		t.Fatalf("list without grant: code=%d err=%q", l.code, l.stderr)
 	}
 	if e.h.upstream.state.calls.Load() != calls {
@@ -1088,7 +1088,7 @@ func TestGHProjectRefusesWithoutGrant(t *testing.T) {
 func TestGHProjectItemAddNeedsRepoRead(t *testing.T) {
 	e := newGHProjectEnv(t, "github:projects:write=Acme/1")
 	g := runCapturedSubprocess(t, e.dir, e.gwEnv(), nil, e.gw, "gh", "project", "item-add", "1", "--owner", "Acme", "--url", "https://github.com/Acme/secret/issues/3")
-	if g.code != exitGHError || !strings.Contains(string(g.stderr), "github:issues:read=Acme/secret") {
+	if exitCode(g.code) != exitGHError || !strings.Contains(string(g.stderr), "github:issues:read=Acme/secret") {
 		t.Fatalf("item-add without repo read: code=%d err=%q", g.code, g.stderr)
 	}
 	if e.fixture.writes.Load() != 0 {
@@ -1225,7 +1225,7 @@ func TestGHItemProjectFlagNeedsProjectWrite(t *testing.T) {
 	st := e.h.upstream.state
 	st.resetCounters()
 	g := runCapturedSubprocess(t, e.dir, e.gwEnv(), nil, e.gw, "gh", "issue", "create", "-R", "Acme/widgets", "-t", "T", "-b", "B", "-p", "Mixed")
-	if g.code != exitGHError || !strings.Contains(string(g.stderr), "bx add 'github:projects:write=acme/3'") {
+	if exitCode(g.code) != exitGHError || !strings.Contains(string(g.stderr), "bx add 'github:projects:write=acme/3'") {
 		t.Fatalf("issue create --project without project write: code=%d err=%q", g.code, g.stderr)
 	}
 	if st.writes.Load() != 0 || e.fixture.writes.Load() != 0 {

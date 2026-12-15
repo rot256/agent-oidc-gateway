@@ -138,7 +138,7 @@ func parseTokenizeFlags(args []string) (tokenizeFlags, string, bool) {
 	return out, "", true
 }
 
-func runTokenize(ctx context.Context, args []string, opts cliOptions) int {
+func runTokenize(ctx context.Context, args []string, opts cliOptions) exitCode {
 	const command = "bx tokenize"
 	pf, errMsg, ok := parseTokenizeFlags(args)
 	if !ok {
@@ -254,7 +254,7 @@ func runTokenize(ctx context.Context, args []string, opts cliOptions) int {
 	return exitOK
 }
 
-func runTokenizeDelete(ctx context.Context, pf tokenizeFlags, opts cliOptions) int {
+func runTokenizeDelete(ctx context.Context, pf tokenizeFlags, opts cliOptions) exitCode {
 	const command = "bx tokenize"
 	ids := make([]string, 0, len(pf.refs))
 	seen := make(map[string]struct{}, len(pf.refs))
@@ -313,7 +313,7 @@ func runTokenizeDelete(ctx context.Context, pf tokenizeFlags, opts cliOptions) i
 	return exitOK
 }
 
-func runTokenizeList(ctx context.Context, opts cliOptions) int {
+func runTokenizeList(ctx context.Context, opts cliOptions) exitCode {
 	const command = "bx tokenize"
 	sess, err := openControlSession(ctx, opts)
 	if err != nil {

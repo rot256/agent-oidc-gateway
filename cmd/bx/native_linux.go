@@ -87,5 +87,5 @@ func dieBySignal(sig syscall.Signal) {
 	set.Val[(uint(sig)-1)/bits] |= 1 << ((uint(sig) - 1) % bits)
 	_ = unix.PthreadSigmask(unix.SIG_UNBLOCK, &set, nil)
 	_ = unix.Tgkill(unix.Getpid(), unix.Gettid(), sig)
-	os.Exit(128 + int(sig))
+	os.Exit(int(exitForSignal(sig)))
 }

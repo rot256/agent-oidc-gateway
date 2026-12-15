@@ -34,7 +34,7 @@ func printSkillUsage(w io.Writer) {
 	fmt.Fprintln(w, "then cd into the directory again.")
 }
 
-func runSkill(_ context.Context, args []string, opts cliOptions) int {
+func runSkill(_ context.Context, args []string, opts cliOptions) exitCode {
 	pf, errMsg, ok := parseInterspersedFlags(args, nil)
 	if !ok {
 		fmt.Fprintf(opts.stderr, "bx skill: %s; run \"bx skill --help\" for usage\n", errMsg)

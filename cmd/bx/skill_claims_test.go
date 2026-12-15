@@ -337,11 +337,11 @@ func (g *skillGateway) add(t *testing.T, cmd addCommand) skillOutcome {
 			if !slices.ContainsFunc(sub.Pairs, func(p gwclient.RequestPairResult) bool {
 				return p.Disposition != gwclient.DispositionStanding
 			}) {
-				return skillOutcome{claim: claimStanding, exit: exit}
+				return skillOutcome{claim: claimStanding, exit: int(exit)}
 			}
-			return skillOutcome{claim: claimNoApproval, exit: exit}
+			return skillOutcome{claim: claimNoApproval, exit: int(exit)}
 		case gwclient.RequestStatePending:
-			return skillOutcome{claim: claimNeedsApproval, exit: exit}
+			return skillOutcome{claim: claimNeedsApproval, exit: int(exit)}
 		}
 		t.Fatalf("request: unexpected status %q: %s", sub.Status, res.Body)
 	}
@@ -357,7 +357,7 @@ func (g *skillGateway) add(t *testing.T, cmd addCommand) skillOutcome {
 		t.Fatalf("request: HTTP %d without an error code: %s", res.Code, res.Body)
 	}
 	// gw add prints the refusal and exits like any other failed request.
-	return skillOutcome{claim: claimRefused, exit: exitError, code: refusal.Error.Code, why: strings.TrimSpace(res.Body.String())}
+	return skillOutcome{claim: claimRefused, exit: int(exitError), code: refusal.Error.Code, why: strings.TrimSpace(res.Body.String())}
 }
 
 // checkSkillAddClaims checks every `gw add` in the code blocks of the skill

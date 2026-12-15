@@ -22,7 +22,7 @@ func hasHCloudHelpArg(args []string) bool {
 	return false
 }
 
-func hcloudLaunchFailure(stderr io.Writer, command string, args []string, err error) int {
+func hcloudLaunchFailure(stderr io.Writer, command string, args []string, err error) exitCode {
 	code := launchFailure(stderr, command, err)
 	if !errors.Is(err, context.Canceled) && hasHCloudHelpArg(args) {
 		fmt.Fprintln(stderr, hcloudHelpHint)
@@ -30,7 +30,7 @@ func hcloudLaunchFailure(stderr io.Writer, command string, args []string, err er
 	return code
 }
 
-func runHCloud(ctx context.Context, args []string, opts gwclient.SessionOptions, stderr io.Writer) int {
+func runHCloud(ctx context.Context, args []string, opts gwclient.SessionOptions, stderr io.Writer) exitCode {
 	if err := checkWrapDepth(opts.Getenv); err != nil {
 		fmt.Fprintf(stderr, "bx hcloud: %s\n", err)
 		return exitError

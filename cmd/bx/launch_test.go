@@ -57,7 +57,7 @@ func TestRunGitHubNativeWrapDepth(t *testing.T) {
 			env := awsFixtureEnv(root, root+":/usr/bin:/bin")
 			atLimit := append(slices.Clone(env), envWrapDepth+"="+strconv.Itoa(maxWrapDepth))
 			got := runAWSFixture(t, gw, root, atLimit, []string{"run", tool}, "")
-			if got.code != exitError || got.stdout != "" || !strings.Contains(got.stderr, "wrapper nesting limit exceeded") {
+			if exitCode(got.code) != exitError || got.stdout != "" || !strings.Contains(got.stderr, "wrapper nesting limit exceeded") {
 				t.Fatalf("at limit: %+v", got)
 			}
 			belowLimit := append(slices.Clone(env), envWrapDepth+"="+strconv.Itoa(maxWrapDepth-1))

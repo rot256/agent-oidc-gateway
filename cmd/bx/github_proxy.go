@@ -16,7 +16,7 @@ const (
 
 // bx run opts into native GitHub proxying. bx gh and bx git retain their
 // existing scoped API and SSH workflows.
-func runGitHubNative(ctx context.Context, argv []string, opts cliOptions) int {
+func runGitHubNative(ctx context.Context, argv []string, opts cliOptions) exitCode {
 	paths, status := findNativeExecutablePaths(argv[0], opts.getenv)
 	if len(paths) == 0 {
 		return runExecFailure(opts.stderr, status)
@@ -79,7 +79,7 @@ func runGitHubNative(ctx context.Context, argv []string, opts cliOptions) int {
 	return code
 }
 
-func runGHBrowserHelper(args []string, opts cliOptions) int {
+func runGHBrowserHelper(args []string, opts cliOptions) exitCode {
 	if len(args) < 1 {
 		fmt.Fprintln(opts.stderr, "bx browser: missing browser selector")
 		return exitUsage

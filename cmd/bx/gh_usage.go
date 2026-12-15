@@ -123,12 +123,12 @@ func bodyFileReadable(pf *ghCommandFlags, opts cliOptions) bool {
 // that gh would refuse in PreRunE or RunE before any request. It reports
 // handled == false when gh would accept the flags or when bx gh cannot tell
 // (gh may prompt, or must first read input), so routing continues as before.
-func checkGHUsage(ctx context.Context, group, canonSub string, pf *ghCommandFlags, opts cliOptions, ioState ghIO) (code int, handled bool) {
+func checkGHUsage(ctx context.Context, group, canonSub string, pf *ghCommandFlags, opts cliOptions, ioState ghIO) (code exitCode, handled bool) {
 	fullCmd := group + " " + canonSub
 	if !ghUsageArgsFor(fullCmd).accepts(len(pf.positional)) {
 		return 0, false
 	}
-	refuse := func(msg string) (int, bool) {
+	refuse := func(msg string) (exitCode, bool) {
 		fmt.Fprintln(opts.stderr, msg)
 		return exitGHError, true
 	}
@@ -266,8 +266,8 @@ func checkGHUsage(ctx context.Context, group, canonSub string, pf *ghCommandFlag
 
 // checkGHReviewUsage mirrors cli/cli v2.107.0 pkg/cmd/pr/review/review.go
 // RunE, in its order.
-func checkGHReviewUsage(ctx context.Context, pf *ghCommandFlags, opts cliOptions, noPrompt, repoNoArg bool) (int, bool) {
-	refuse := func(msg string) (int, bool) {
+func checkGHReviewUsage(ctx context.Context, pf *ghCommandFlags, opts cliOptions, noPrompt, repoNoArg bool) (exitCode, bool) {
+	refuse := func(msg string) (exitCode, bool) {
 		fmt.Fprintln(opts.stderr, msg)
 		return exitGHError, true
 	}

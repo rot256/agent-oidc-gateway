@@ -28,15 +28,15 @@ func TestSuperviseChildPassesThroughStatus(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		arg  string
-		code int
+		code exitCode
 		sig  syscall.Signal
 	}{
-		{"0", 0, 0},
+		{"0", exitOK, 0},
 		{"3", 3, 0},
 		{"255", 255, 0},
-		{"kill", 128 + int(syscall.SIGTERM), syscall.SIGTERM},
+		{"kill", exitForSignal(syscall.SIGTERM), syscall.SIGTERM},
 	} {
-		code, sig, started := superviseChild([]string{script}, 127, []string{"tool", tc.arg}, os.Environ())
+		code, sig, started := superviseChild([]string{script}, exitNotFound, []string{"tool", tc.arg}, os.Environ())
 		if !started || code != tc.code || sig != tc.sig {
 			t.Fatalf("%s: code=%d sig=%v started=%t, want %d %v", tc.arg, code, sig, started, tc.code, tc.sig)
 		}
@@ -109,8 +109,8 @@ func TestSuperviseAWSRechecksOnlyAWSRefusals(t *testing.T) {
 		{cancelled, "1", false},
 	} {
 		lookups = 0
-		code, started := superviseAWS(tc.ctx, []string{script}, 127, []string{"aws", tc.status}, os.Environ(), opts, "93.184.216.34")
-		if !started || strconv.Itoa(code) != tc.status || (lookups == 1) != tc.lookup {
+		code, started := superviseAWS(tc.ctx, []string{script}, exitNotFound, []string{"aws", tc.status}, os.Environ(), opts, "93.184.216.34")
+		if !started || strconv.Itoa(int(code)) != tc.status || (lookups == 1) != tc.lookup {
 			t.Fatalf("exit %s (cancelled %t): code=%d started=%t lookups=%d", tc.status, tc.ctx.Err() != nil, code, started, lookups)
 		}
 	}

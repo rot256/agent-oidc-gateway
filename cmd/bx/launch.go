@@ -14,7 +14,7 @@ import (
 
 const runUsage = "Usage: bx run PROG [ARGS...]"
 
-func runProgram(ctx context.Context, argv []string, opts cliOptions) int {
+func runProgram(ctx context.Context, argv []string, opts cliOptions) exitCode {
 	if len(argv) == 0 || argv[0] == "" {
 		fmt.Fprintln(opts.stderr, runUsage)
 		return exitUsage
@@ -23,7 +23,7 @@ func runProgram(ctx context.Context, argv []string, opts cliOptions) int {
 		return runGitHubNative(ctx, argv, opts)
 	}
 	var paths []string
-	var code int
+	var code exitCode
 	if !strings.ContainsRune(argv[0], '/') && (argv[0] == "aws" || argv[0] == "hcloud") {
 		paths, code = findNativeExecutablePaths(argv[0], opts.getenv)
 	} else {
@@ -66,16 +66,16 @@ func runProgram(ctx context.Context, argv []string, opts cliOptions) int {
 	return runExecFailure(opts.stderr, code)
 }
 
-func runExecFailure(stderr io.Writer, code int) int {
+func runExecFailure(stderr io.Writer, code exitCode) exitCode {
 	message := "bx run: could not execute program"
-	if code == 127 {
+	if code == exitNotFound {
 		message = "bx run: program not found"
 	}
 	fmt.Fprintln(stderr, message)
 	return code
 }
 
-func launchFailure(stderr io.Writer, command string, err error) int {
+func launchFailure(stderr io.Writer, command string, err error) exitCode {
 	fmt.Fprintf(stderr, "%s: %s\n", command, gwclient.FormatClientError(err))
 	switch {
 	case errors.Is(err, gwclient.ErrRunUsage),
@@ -84,7 +84,7 @@ func launchFailure(stderr io.Writer, command string, err error) int {
 		return exitUsage
 	case errors.Is(err, gwclient.ErrForwardGrant), errors.Is(err, gwclient.ErrAWSGrant), errors.Is(err, gwclient.ErrHCloudGrant),
 		errors.Is(err, gwclient.ErrRawGrant), errors.Is(err, gwclient.ErrStoredGrant):
-		return 4
+		return exitMissingGrant
 	default:
 		return exitError
 	}

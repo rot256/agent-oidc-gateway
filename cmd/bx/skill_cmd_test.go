@@ -14,7 +14,7 @@ import (
 
 const installedSkillName = "bx-github-ssh-cloud-access"
 
-func runSkillCLI(t *testing.T, cwd string, args ...string) (int, string, string) {
+func runSkillCLI(t *testing.T, cwd string, args ...string) (exitCode, string, string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
 	code := run(context.Background(), append([]string{"skill"}, args...), cwd,

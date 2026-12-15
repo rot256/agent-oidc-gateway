@@ -143,7 +143,7 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 	sandboxStateParent := filepath.Join(hiddenMount, "private-state")
 	sandboxGWDir := filepath.Join(sandboxStateParent, "agent-gw")
 
-	runInSandbox := func(chdir string, extraEnv []string, gwArgs ...string) (int, string, string) {
+	runInSandbox := func(chdir string, extraEnv []string, gwArgs ...string) (exitCode, string, string) {
 		t.Helper()
 		bwrapArgs := []string{
 			"--die-with-parent", "--new-session",
@@ -182,7 +182,7 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 				t.Fatalf("run bwrap %v: %v\nstdout:\n%s\nstderr:\n%s", gwArgs, err, out, errOut)
 			}
 		}
-		return code, out, errOut
+		return exitCode(code), out, errOut
 	}
 
 	// 1. bx init must succeed inside the bubblewrap sandbox with hidden parent

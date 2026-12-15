@@ -20,14 +20,14 @@ func TestCFUsageAndInvalidSettings(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
 		env  map[string]string
-		code int
+		code exitCode
 		want []string
 	}{
-		{[]string{"help", "cf"}, nil, 0, []string{"Usage: bx cf", "BX_CLOUDFLARE_GRANT"}},
-		{[]string{"--help"}, nil, 0, []string{"cf [<cf args>]", "BX_CLOUDFLARE_GRANT"}},
-		{[]string{"cf", "zones", "list"}, map[string]string{"BX_CLOUDFLARE_GRANT": "dns" + unsafe}, 2, []string{"bx cf: invalid Cloudflare selection"}},
-		{[]string{"cf", "zones", "list"}, map[string]string{"BX_CLOUDFLARE_GRANT": "dns@" + unsafe + "/x"}, 2, []string{"bx cf: invalid Cloudflare selection"}},
-		{[]string{"cf", "zones", "list"}, map[string]string{"PATH": empty}, 127, []string{"bx cf: cf not found in PATH"}},
+		{[]string{"help", "cf"}, nil, exitOK, []string{"Usage: bx cf", "BX_CLOUDFLARE_GRANT"}},
+		{[]string{"--help"}, nil, exitOK, []string{"cf [<cf args>]", "BX_CLOUDFLARE_GRANT"}},
+		{[]string{"cf", "zones", "list"}, map[string]string{"BX_CLOUDFLARE_GRANT": "dns" + unsafe}, exitUsage, []string{"bx cf: invalid Cloudflare selection"}},
+		{[]string{"cf", "zones", "list"}, map[string]string{"BX_CLOUDFLARE_GRANT": "dns@" + unsafe + "/x"}, exitUsage, []string{"bx cf: invalid Cloudflare selection"}},
+		{[]string{"cf", "zones", "list"}, map[string]string{"PATH": empty}, exitNotFound, []string{"bx cf: cf not found in PATH"}},
 	} {
 		getenv := func(name string) string {
 			if v, ok := tc.env[name]; ok {
@@ -104,7 +104,7 @@ func TestCFOnGatewayWithoutCloudflare(t *testing.T) {
 	env := append(awsFixtureEnv(dir, bin+":/usr/bin:/bin"),
 		"BX_ORIGIN="+gateway.origin, "BX_SERVER_CERT="+gateway.pinFile, "BX_CA_FILE=system")
 	got := runAWSFixture(t, gw, dir, env, []string{"cf", "--version"}, "")
-	if want := "native --version bx-no-cloudflare-grant https://no-gateway.invalid/client/v4\n"; got.code != exitOK || got.stdout != want {
+	if want := "native --version bx-no-cloudflare-grant https://no-gateway.invalid/client/v4\n"; exitCode(got.code) != exitOK || got.stdout != want {
 		t.Fatalf("got %+v, want exit 0 and stdout %q", got, want)
 	}
 	if want := "bx cf: no Cloudflare scopes available to this client; cf commands that call the Cloudflare API will fail\n"; got.stderr != want {

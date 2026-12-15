@@ -2196,7 +2196,7 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 	code, out, errOut = runSubprocess(t, workDir, runEnv, nil, gwBin, "add", "ssh:box:ops:exec")
 	_, rest, _ := strings.Cut(string(out), "request_id: ")
 	requestID, _, _ := strings.Cut(rest, "\n")
-	if code != exitPending || requestID == "" {
+	if exitCode(code) != exitPending || requestID == "" {
 		t.Fatalf("bx add failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 	approvePending(t, unlocked, requestID, "approver")

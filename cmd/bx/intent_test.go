@@ -172,7 +172,7 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 		gwclient.EnvClientToken: token,
 	}
 	getenv := func(k string) string { return envMap[k] }
-	execBX := func(stdin io.Reader, args ...string) (int, string, string) {
+	execBX := func(stdin io.Reader, args ...string) (exitCode, string, string) {
 		var out, errBuf bytes.Buffer
 		code := runWithOptions(t.Context(), args, cliOptions{
 			cwd:    work,
@@ -241,14 +241,14 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 		t.Fatalf("ReviewRequest: %v", err)
 	}
 	waitDone := make(chan struct {
-		code   int
+		code   exitCode
 		out    string
 		errOut string
 	}, 1)
 	go func() {
 		c, o, e := execBX(nil, "wait")
 		waitDone <- struct {
-			code   int
+			code   exitCode
 			out    string
 			errOut string
 		}{c, o, e}

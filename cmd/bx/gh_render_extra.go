@@ -20,8 +20,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const exitGHPending = 8
-
 var (
 	prListJSONFields = []string{
 		"additions",
