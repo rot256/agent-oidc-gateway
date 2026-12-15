@@ -23,6 +23,7 @@ const (
 type CreateIntentInput struct {
 	Text     string `json:"text"`
 	Lifetime string `json:"lifetime,omitempty"`
+	Refresh  *bool  `json:"refresh,omitzero"`
 }
 
 // CreateIntentResult is the JSON response returned by POST /gw/v1/intents.
@@ -33,6 +34,8 @@ type CreateIntentResult struct {
 	ApprovalURL string       `json:"approval_url"`
 	Status      RequestState `json:"status"`
 	Lifetime    string       `json:"lifetime"`
+	MaxLifetime string       `json:"max_lifetime,omitempty"`
+	Refresh     bool         `json:"refresh"`
 	ExpiresAt   time.Time    `json:"expires_at"`
 }
 
@@ -43,6 +46,10 @@ type IntentView struct {
 	Status          RequestState `json:"status"`
 	Text            string       `json:"text"`
 	Lifetime        string       `json:"lifetime"`
+	MaxLifetime     string       `json:"max_lifetime,omitempty"`
+	Refresh         bool         `json:"refresh"`
+	Deadline        time.Time    `json:"deadline,omitzero"`
+	LastUsedAt      time.Time    `json:"last_used_at,omitzero"`
 	ApprovedBy      string       `json:"approved_by,omitempty"`
 	CreatedAt       time.Time    `json:"created_at"`
 	ApprovedAt      time.Time    `json:"approved_at,omitzero"`

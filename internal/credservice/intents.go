@@ -233,7 +233,7 @@ type inflightDecision struct {
 type pendingIntent struct {
 	intentID string
 	text     string
-	lifetime time.Duration
+	spec     pairGrantSpec
 	ceiling  []config.RuleSummary
 }
 
@@ -244,10 +244,14 @@ type intentState struct {
 	principalID     string
 	client          string
 	text            string
-	lifetime        time.Duration
+	lifetimeLabel   string
+	accessDuration  time.Duration
+	maxLifetime     time.Duration
+	refreshable     bool
 	createdAt       time.Time
 	approvedAt      time.Time
-	expiresAt       time.Time
+	lastUsedAt      activityTime
+	sessionDeadline time.Time
 	approvedBy      string
 	approverGroups  []string
 	approverIssuer  string
@@ -410,21 +414,88 @@ func (it *intentState) ownedBy(issuer, subject string) bool {
 	return subject != "" && it.approverIssuer == issuer && it.approverSub == subject
 }
 
+// hardDeadline is when the intent ends at the latest, however it extends:
+// the earlier of approvedAt+maxLifetime (when configured) and the session's
+// enrollment deadline.
+func (it *intentState) hardDeadline() time.Time {
+	var hard time.Time
+	if it.maxLifetime > 0 && it.accessDuration > 0 {
+		hard = it.approvedAt.Add(it.maxLifetime)
+	}
+	return earliestDeadline(hard, it.sessionDeadline)
+}
+
+// expiry returns the intent's current expiry time. A refreshable (idle) intent
+// extends to lastUsedAt+accessDuration, never past hardDeadline(). A fixed
+// intent ends at approvedAt+accessDuration, never past hardDeadline().
+func (it *intentState) expiry() time.Time {
+	base := it.approvedAt
+	if it.refreshable {
+		if last := it.lastUsedAt.at(); last.After(base) {
+			base = last
+		}
+	}
+	return earliestDeadline(base.Add(it.accessDuration), it.hardDeadline())
+}
+
+// expiryOnUse returns the intent's expiry once a use at now is recorded,
+// without mutating it.
+func (it *intentState) expiryOnUse(now time.Time) time.Time {
+	end := it.expiry()
+	if it.refreshable && !end.IsZero() {
+		if next := now.Add(it.accessDuration); next.After(end) {
+			end = earliestDeadline(next, it.hardDeadline())
+		}
+	}
+	return end
+}
+
+// use records activity on the intent and its session so an idle intent extends
+// on use (automatic decisions, cache hits, and auto-issued grants) up to its
+// hard deadline. Extending is not audited per use, matching grants.
+func (it *intentState) use(s *sessionState, now time.Time) {
+	if it == nil || it.revoked {
+		return
+	}
+	if s != nil {
+		s.lastUsedAt.record(now)
+	}
+	it.lastUsedAt.record(now)
+}
+
 func (it *intentState) isLive(now time.Time) bool {
-	return it != nil && !it.revoked && now.Before(it.expiresAt)
+	if it == nil || it.revoked {
+		return false
+	}
+	end := it.expiry()
+	return end.IsZero() || now.Before(end)
 }
 
 func (it *intentState) view(actor actorIdentity) IntentView {
+	var maxLifetimeStr string
+	if it.maxLifetime > 0 {
+		maxLifetimeStr = grantval.FormatLifetime(it.maxLifetime)
+	}
+	var deadline time.Time
+	if it.maxLifetime > 0 {
+		deadline = it.hardDeadline()
+	}
 	return IntentView{
 		ID:              it.id,
 		RequestID:       it.requestID,
 		Status:          RequestApproved,
 		Text:            it.text,
-		Lifetime:        grantval.FormatLifetime(it.lifetime),
+		Lifetime:        grantval.FormatLifetime(it.accessDuration),
+		AccessDuration:  it.accessDuration,
+		MaxLifetime:     maxLifetimeStr,
+		MaxDuration:     it.maxLifetime,
+		Refreshable:     it.refreshable,
+		Deadline:        deadline,
+		LastUsedAt:      it.lastUsedAt.at(),
 		ApprovedBy:      it.approvedBy,
 		CreatedAt:       it.createdAt,
 		ApprovedAt:      it.approvedAt,
-		ExpiresAt:       it.expiresAt,
+		ExpiresAt:       it.expiry(),
 		CachedDecisions: len(it.cache),
 		Ceiling:         slices.Clone(it.ceiling),
 		OwnedByActor:    it.ownedBy(actor.issuer, actor.subject),
@@ -454,6 +525,7 @@ func validIntentID(id string) bool {
 type CreateIntentInput struct {
 	Text     string `json:"text"`
 	Lifetime string `json:"lifetime,omitempty"`
+	Refresh  *bool  `json:"refresh,omitzero"`
 }
 
 // CreateIntentResult is the JSON response for POST /gw/v1/intents.
@@ -464,6 +536,8 @@ type CreateIntentResult struct {
 	ApprovalURL string       `json:"approval_url"`
 	Status      RequestState `json:"status"`
 	Lifetime    string       `json:"lifetime"`
+	MaxLifetime string       `json:"max_lifetime,omitempty"`
+	Refresh     bool         `json:"refresh"`
 	ExpiresAt   time.Time    `json:"expires_at"`
 }
 
@@ -478,16 +552,22 @@ type DeleteIntentResult struct {
 	Status IntentDeleteStatus `json:"status"`
 }
 
-func parseIntentLifetime(raw string) (time.Duration, error) {
+func parseIntentSpec(raw string, refresh *bool, lt config.GrantLifetime) (pairGrantSpec, error) {
 	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "default" {
-		return DefaultIntentLifetime, nil
+	if raw == "never" {
+		return pairGrantSpec{}, errors.New("lifetime must be default or a positive duration up to 365d; intents cannot use never")
 	}
-	d, ok := grantval.ParseLifetime(raw)
-	if !ok || d <= 0 || d > config.MaxGrantDuration {
-		return 0, errors.New("lifetime must be a positive duration up to 365d")
+	if lt.Idle == 0 && lt.Max == 0 {
+		lt = config.GrantLifetime{Idle: DefaultIntentLifetime}
 	}
-	return d, nil
+	spec, err := parseGrantSpec(raw, refresh, lt)
+	if err != nil {
+		if errors.Is(err, errLifetimeExceedsMax) && lt.HasMax() {
+			return pairGrantSpec{}, fmt.Errorf("lifetime exceeds the maximum lifetime of %s", grantval.FormatLifetime(lt.Max))
+		}
+		return pairGrantSpec{}, errors.New("lifetime must be default or a positive duration up to 365d")
+	}
+	return spec, nil
 }
 
 func (c *memoryCore) countSessionIntentsLocked(s *sessionState, now time.Time) int {
@@ -540,10 +620,6 @@ func (c *memoryCore) createIntent(ctx context.Context, identity Identity, in Cre
 	if err != nil {
 		return nil, &intentValidationError{code: errcode.InvalidInput, status: http.StatusBadRequest, message: err.Error() + "."}
 	}
-	lifetime, err := parseIntentLifetime(in.Lifetime)
-	if err != nil {
-		return nil, &intentValidationError{code: errcode.InvalidLifetime, status: http.StatusBadRequest, message: err.Error()}
-	}
 
 	c.mu.Lock()
 	defer c.unlock()
@@ -559,6 +635,10 @@ func (c *memoryCore) createIntent(ctx context.Context, identity Identity, in Cre
 	}
 	if !c.cfg.HasIntentApprover(identity.Client()) {
 		return nil, &intentValidationError{code: errcode.PermissionDenied, status: http.StatusForbidden, message: "No auto-approval rules are configured for this client."}
+	}
+	spec, err := parseIntentSpec(in.Lifetime, in.Refresh, c.cfg.IntentLifetime(identity.Client()))
+	if err != nil {
+		return nil, &intentValidationError{code: errcode.InvalidLifetime, status: http.StatusBadRequest, message: err.Error()}
 	}
 
 	s := c.active[identity.ID()]
@@ -594,6 +674,11 @@ func (c *memoryCore) createIntent(ctx context.Context, identity Identity, in Cre
 	c.cleanupEvictedIDLocked(recID, now)
 
 	reqExpiry := earliestDeadline(now.Add(c.cfg.Requests.EffectiveExpiry()), s.deadline)
+	formattedLifetime := grantval.FormatLifetime(spec.accessDur)
+	var formattedMax string
+	if spec.maxDur > 0 {
+		formattedMax = grantval.FormatLifetime(spec.maxDur)
+	}
 	pr := &pendingRequest{
 		identity:    enrollmentView(s.principal, s.maxLeafExpiry, c.identityDeadlineLocked(s.principal, now)),
 		principalID: identity.ID(),
@@ -604,9 +689,10 @@ func (c *memoryCore) createIntent(ctx context.Context, identity Identity, in Cre
 		intent: &pendingIntent{
 			intentID: intentID,
 			text:     normalizedText,
-			lifetime: lifetime,
+			spec:     spec,
 		},
-		lifetime:  grantval.FormatLifetime(lifetime),
+		lifetime:  formattedLifetime,
+		refresh:   spec.refresh,
 		createdAt: now,
 		expiresAt: reqExpiry,
 		state:     RequestPending,
@@ -625,7 +711,9 @@ func (c *memoryCore) createIntent(ctx context.Context, identity Identity, in Cre
 		PendingID:   pr.id,
 		ApprovalURL: c.approvalURLLocked(pr.id),
 		Status:      RequestPending,
-		Lifetime:    grantval.FormatLifetime(lifetime),
+		Lifetime:    formattedLifetime,
+		MaxLifetime: formattedMax,
+		Refresh:     spec.refresh,
 		ExpiresAt:   reqExpiry.UTC(),
 	}, nil
 }
@@ -654,14 +742,22 @@ func (c *memoryCore) ListIntents(ctx context.Context, identity Identity) (*ListI
 		var pendingViews []IntentView
 		for _, pr := range s.pending {
 			if pr.intent != nil && pr.state == RequestPending && now.Before(pr.expiresAt) {
+				var maxLifetimeStr string
+				if pr.intent.spec.maxDur > 0 {
+					maxLifetimeStr = grantval.FormatLifetime(pr.intent.spec.maxDur)
+				}
 				pendingViews = append(pendingViews, IntentView{
-					ID:        pr.intent.intentID,
-					RequestID: pr.id,
-					Status:    RequestPending,
-					Text:      pr.intent.text,
-					Lifetime:  grantval.FormatLifetime(pr.intent.lifetime),
-					CreatedAt: pr.createdAt,
-					ExpiresAt: pr.expiresAt,
+					ID:             pr.intent.intentID,
+					RequestID:      pr.id,
+					Status:         RequestPending,
+					Text:           pr.intent.text,
+					Lifetime:       grantval.FormatLifetime(pr.intent.spec.accessDur),
+					AccessDuration: pr.intent.spec.accessDur,
+					MaxLifetime:    maxLifetimeStr,
+					MaxDuration:    pr.intent.spec.maxDur,
+					Refreshable:    pr.intent.spec.refresh,
+					CreatedAt:      pr.createdAt,
+					ExpiresAt:      pr.expiresAt,
 				})
 			}
 		}
@@ -737,8 +833,13 @@ func (c *memoryCore) revokeIntentLocked(s *sessionState, it *intentState) {
 func (c *memoryCore) scheduleIntentExpiryLocked(s *sessionState, it *intentState, now time.Time) {
 	if it.expiryTimer != nil {
 		it.expiryTimer.Stop()
+		it.expiryTimer = nil
 	}
-	d := max(0, it.expiresAt.Sub(now))
+	end := it.expiry()
+	if c.closed || it.revoked || end.IsZero() {
+		return
+	}
+	d := max(0, end.Sub(now))
 	it.expiryTimer = time.AfterFunc(d, func() {
 		c.mu.Lock()
 		defer c.unlockAsync()
@@ -746,7 +847,7 @@ func (c *memoryCore) scheduleIntentExpiryLocked(s *sessionState, it *intentState
 			return
 		}
 		now := c.now().UTC()
-		if now.Before(it.expiresAt) {
+		if now.Before(it.expiry()) {
 			c.scheduleIntentExpiryLocked(s, it, now)
 			return
 		}
@@ -881,7 +982,7 @@ func (c *memoryCore) ClearIntentCache(ctx context.Context, sessionID, intentID, 
 func (c *memoryCore) intentReviewTermsLocked(pr *pendingRequest, ceiling []config.RuleSummary, enrollmentExpires time.Time) string {
 	digest := sha256.New()
 	fmt.Fprintf(digest, "intent %q %q %q %q %d\n", pr.id, pr.principalID, pr.identity.Client, pr.identity.Name, enrollmentExpires.UnixNano())
-	fmt.Fprintf(digest, "%q %d %q\n", pr.intent.intentID, pr.intent.lifetime, pr.intent.text)
+	fmt.Fprintf(digest, "%q %d %t %d %q\n", pr.intent.intentID, pr.intent.spec.accessDur, pr.intent.spec.refresh, pr.intent.spec.maxDur, pr.intent.text)
 	for _, r := range ceiling {
 		fmt.Fprintf(digest, "ceiling %q %q\n", r.Permission, r.Target)
 	}
@@ -918,12 +1019,15 @@ func (c *memoryCore) intentApprovePageViewLocked(pr *pendingRequest, actorUserna
 		SessionID:            pr.sessionID,
 		SessionShort:         shortID(pr.sessionID),
 		Intent: &ApproveIntentView{
-			IntentID: pr.intent.intentID,
-			Text:     pr.intent.text,
-			Lifetime: pr.intent.lifetime,
-			Ceiling:  slices.Clone(ceiling),
+			IntentID:    pr.intent.intentID,
+			Text:        pr.intent.text,
+			Lifetime:    pr.intent.spec.accessDur,
+			MaxLifetime: pr.intent.spec.maxDur,
+			Refresh:     pr.intent.spec.refresh,
+			Ceiling:     slices.Clone(ceiling),
 		},
 		Lifetime:  pr.lifetime,
+		Refresh:   pr.intent.spec.refresh,
 		CreatedAt: pr.createdAt,
 		ExpiresAt: pr.expiresAt,
 		ExpiresIn: max(0, pr.expiresAt.Sub(now)),
@@ -971,7 +1075,6 @@ func (c *memoryCore) approveIntentRequestLocked(ctx context.Context, pr *pending
 		return nil, ErrApprovalTermsChanged
 	}
 
-	expiresAt := earliestDeadline(now.Add(pr.intent.lifetime), s.deadline)
 	itCtx, itCancel := context.WithCancel(s.ctx)
 	it := &intentState{
 		id:              pr.intent.intentID,
@@ -980,10 +1083,13 @@ func (c *memoryCore) approveIntentRequestLocked(ctx context.Context, pr *pending
 		principalID:     s.principal.ID(),
 		client:          s.client,
 		text:            pr.intent.text,
-		lifetime:        pr.intent.lifetime,
+		lifetimeLabel:   pr.intent.spec.lifetimeLabel,
+		accessDuration:  pr.intent.spec.accessDur,
+		maxLifetime:     pr.intent.spec.maxDur,
+		refreshable:     pr.intent.spec.refresh,
 		createdAt:       pr.createdAt,
 		approvedAt:      now,
-		expiresAt:       expiresAt,
+		sessionDeadline: s.deadline,
 		approvedBy:      actorUsername,
 		approverGroups:  slices.Clone(actorGroups),
 		approverIssuer:  actorIssuer,
@@ -997,6 +1103,7 @@ func (c *memoryCore) approveIntentRequestLocked(ctx context.Context, pr *pending
 		ctx:             itCtx,
 		cancel:          itCancel,
 	}
+	expiresAt := it.expiry()
 	if s.intents == nil {
 		s.intents = make(map[string]*intentState)
 	}
@@ -1007,15 +1114,23 @@ func (c *memoryCore) approveIntentRequestLocked(ctx context.Context, pr *pending
 	pr.intent.ceiling = slices.Clone(ceiling)
 	c.markPendingTerminalLocked(pr, RequestApproved, terminalReason{}, now)
 
-	c.queueInfoLocked("intent_approved",
+	auditArgs := []any{
 		"session", s.id,
 		"intent", it.id,
 		"request", pr.id,
 		"actor", actorUsername,
 		"client", s.client,
-		"lifetime", grantval.FormatLifetime(it.lifetime),
+		"lifetime", grantval.FormatLifetime(it.accessDuration),
+		"refresh", it.refreshable,
 		"expires_at", expiresAt.UTC().Format(time.RFC3339Nano),
-	)
+	}
+	if it.maxLifetime > 0 {
+		auditArgs = append(auditArgs,
+			"max_lifetime", grantval.FormatLifetime(it.maxLifetime),
+			"deadline", it.hardDeadline().UTC().Format(time.RFC3339Nano),
+		)
+	}
+	c.queueInfoLocked("intent_approved", auditArgs...)
 
 	return &ApproveRequestResult{
 		RequestID: pr.id,
@@ -1093,7 +1208,7 @@ func (c *memoryCore) findEligibleIntentLocked(s *sessionState, terms config.Appr
 		if !ok {
 			continue
 		}
-		cs, ok := clampAutoGrantSpec(ps.spec, cand.expiresAt, now)
+		cs, ok := clampAutoGrantSpec(ps.spec, cand.expiryOnUse(now), now)
 		if !ok {
 			continue
 		}
@@ -1249,10 +1364,12 @@ type autoDecisionGrantMeta struct {
 }
 
 func (c *memoryCore) installAutoIntentGrantLocked(s *sessionState, ps pairWithSpec, binding repoBinding, grantID string, meta autoDecisionGrantMeta, now time.Time) *grantState {
-	// Defense-in-depth: clamp grant lifetime to the intent's expiry so an
-	// auto-issued grant can never outlive the intent or hold lifetime "never".
+	// Defense-in-depth: record intent use and clamp grant lifetime to the
+	// intent's current expiry (never past its hard max) so an auto-issued grant
+	// can never outlive the intent or hold lifetime "never".
 	if it := s.intents[meta.intentID]; it != nil {
-		if clamped, ok := clampAutoGrantSpec(ps.spec, it.expiresAt, now); ok {
+		it.use(s, now)
+		if clamped, ok := clampAutoGrantSpec(ps.spec, it.expiry(), now); ok {
 			ps.spec = clamped
 		}
 	}
@@ -1406,6 +1523,10 @@ func (c *memoryCore) decideExplicitPairLocked(
 		clampedPS := ps
 		clampedPS.spec = clampedSpec
 		if cached != nil {
+			it.use(s, now)
+			if updated, ok := clampAutoGrantSpec(ps.spec, it.expiry(), now); ok {
+				clampedSpec = updated
+			}
 			meta := autoDecisionGrantMeta{
 				intentID:       it.id,
 				intentApprover: it.approvedBy,
@@ -1422,6 +1543,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 			return autoEvalOutcome{kind: autoOutcomeApproved, meta: meta, clampedSpec: clampedSpec, policy: pol, unlocked: unlocked}, nil
 		}
 		if denied, hit := it.lookupDenyCacheLocked(key, fp, now); hit {
+			it.use(s, now)
 			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, DecidedByCache, denied.reason, denied.model, denied.confidence, pol.Fallback)
 			return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
 		}
@@ -1594,7 +1716,8 @@ func (c *memoryCore) decideExplicitPairLocked(
 			releaseFlight()
 			return autoEvalOutcome{kind: autoOutcomeStale, policy: pol, unlocked: true}, nil
 		}
-		reclampedSpec, ok := clampAutoGrantSpec(ps.spec, itNow.expiresAt, now)
+		itNow.use(s, now)
+		reclampedSpec, ok := clampAutoGrantSpec(ps.spec, itNow.expiry(), now)
 		if !ok {
 			releaseFlight()
 			return autoEvalOutcome{kind: autoOutcomeStale, policy: pol, unlocked: true}, nil
@@ -1695,7 +1818,7 @@ func (c *memoryCore) validateAutoBatchLocked(s *sessionState, specs []requestPai
 		if c.autoRuleFingerprintLocked(it, terms) != meta.fingerprint {
 			return false
 		}
-		cs, ok := clampAutoGrantSpec(item.spec, it.expiresAt, now)
+		cs, ok := clampAutoGrantSpec(item.spec, it.expiryOnUse(now), now)
 		if !ok {
 			return false
 		}
@@ -1784,6 +1907,10 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			if err != nil {
 				return nil, err
 			}
+			it.use(s, now)
+			if updated, ok := clampAutoGrantSpec(spec, it.expiry(), now); ok {
+				ps.spec = updated
+			}
 			meta := autoDecisionGrantMeta{
 				intentID:       it.id,
 				intentApprover: it.approvedBy,
@@ -1802,6 +1929,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		}
 
 		if denied, hit := it.lookupDenyCacheLocked(key, fp, now); hit {
+			it.use(s, now)
 			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByCache, denied.reason, denied.model, denied.confidence, pol.Fallback)
 			return nil, nil
 		}
@@ -1917,7 +2045,8 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			releaseFlight()
 			return nil, nil
 		}
-		reclampedSpec, ok := clampAutoGrantSpec(spec, itNow.expiresAt, now)
+		itNow.use(s, now)
+		reclampedSpec, ok := clampAutoGrantSpec(spec, itNow.expiry(), now)
 		if !ok {
 			releaseFlight()
 			return nil, nil
@@ -2048,9 +2177,15 @@ func (c *memoryCore) reconcileIntentsLocked(old, next *config.Config, now time.T
 			if pr.state != RequestPending || pr.intent == nil {
 				continue
 			}
-			if !next.HasIntentApprover(s.client) {
+			lt := next.IntentLifetime(s.client)
+			if !next.HasIntentApprover(s.client) ||
+				(pr.intent.spec.lifetimeLabel != "default" && lt.HasMax() && !lt.Admits(pr.intent.spec.accessDur)) {
 				c.markPendingTerminalLocked(pr, RequestExpired, reasonConfigChanged, now)
 				c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", reasonConfigChanged.String())
+			} else if lt.Idle > 0 || lt.Max > 0 {
+				pr.intent.spec.resolve(lt)
+				pr.lifetime = grantval.FormatLifetime(pr.intent.spec.accessDur)
+				pr.refresh = pr.intent.spec.refresh
 			}
 		}
 	}

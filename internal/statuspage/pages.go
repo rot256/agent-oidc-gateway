@@ -482,11 +482,11 @@ func newPermissionRow(pair grants.Pair, repoName string, scope []grants.Pair) (p
 }
 
 type intentApproveView struct {
-	IntentID      string
-	Text          string
-	LineCount     int
-	ByteCount     int
-	LifetimeLabel string
+	IntentID  string
+	Text      string
+	LineCount int
+	ByteCount int
+	Term      grantTerm
 }
 
 func countIntentLines(text string) int {
@@ -572,16 +572,15 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 				(view.Terms == "" || view.RequestNonce == "" || identity.Name == "" || identity.Client == "")) {
 			return data, approvalDetailsMissing
 		}
-		lifetimeLabel := view.Lifetime
-		if lifetimeLabel == "" && view.Intent.Lifetime > 0 {
-			lifetimeLabel = grantval.FormatLifetime(view.Intent.Lifetime)
+		term := grantTerm{
+			Lifetime: grantLifetime(view.Lifetime, view.Intent.Lifetime, view.Intent.Refresh, view.Intent.MaxLifetime),
 		}
 		data.Intent = &intentApproveView{
-			IntentID:      view.Intent.IntentID,
-			Text:          view.Intent.Text,
-			LineCount:     countIntentLines(view.Intent.Text),
-			ByteCount:     len(view.Intent.Text),
-			LifetimeLabel: lifetimeLabel,
+			IntentID:  view.Intent.IntentID,
+			Text:      view.Intent.Text,
+			LineCount: countIntentLines(view.Intent.Text),
+			ByteCount: len(view.Intent.Text),
+			Term:      term,
 		}
 		data.CanDecide = view.State == credservice.RequestPending
 		return data, ""
@@ -1131,6 +1130,7 @@ type activeIntentView struct {
 	ID              string
 	Text            string
 	Lifetime        string
+	Term            grantTerm
 	ApprovedBy      string
 	ExpiresAt       string
 	CachedDecisions int
@@ -1461,11 +1461,19 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 		summary, expirySummary := agentSummaryParts(identity, entries, capabilityGroups)
 		activeIntents := make([]activeIntentView, 0, len(identity.Intents))
 		for _, it := range identity.Intents {
+			term := grantTerm{
+				Lifetime:  grantLifetime(it.Lifetime, it.AccessDuration, it.Refreshable, it.MaxDuration),
+				ExpiresAt: displayDate(it.ExpiresAt),
+			}
+			if it.Refreshable && it.Deadline.After(it.ExpiresAt) {
+				term.EndsBy = displayDate(it.Deadline)
+			}
 			activeIntents = append(activeIntents, activeIntentView{
 				AuthorityID:     identity.ID,
 				ID:              it.ID,
 				Text:            it.Text,
 				Lifetime:        it.Lifetime,
+				Term:            term,
 				ApprovedBy:      it.ApprovedBy,
 				ExpiresAt:       displayDate(it.ExpiresAt),
 				CachedDecisions: it.CachedDecisions,

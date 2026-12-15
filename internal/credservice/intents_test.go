@@ -662,6 +662,252 @@ func TestServeCreateIntentRejectsScopeField(t *testing.T) {
 	}
 }
 
+func TestIntentIdleExtensionHardMaxAndClamping(t *testing.T) {
+	var denyNext atomic.Bool
+	jevSrv, jevState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
+		if denyNext.Load() {
+			return http.StatusOK, `{"answers":{"decision":{"choice":"deny","probabilities":{"approve":0.05,"deny":0.95},"confidence":0.95}},"model":"systemone-v1-2026-12-14"}`
+		}
+		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1-2026-12-14")
+	})
+
+	baseTime := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	curTime := baseTime
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curTime
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		curTime = curTime.Add(d)
+		clockMu.Unlock()
+	}
+
+	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/chat/completions")
+	cfg.Lifetimes.Idle = new(config.Lifetime(time.Hour))
+	cfg.Lifetimes.Max = new(config.Lifetime(3 * time.Hour))
+	mgr, auditBuf, id := newIntentTestManager(t, cfg, jevSrv.Client(), nowFn)
+	core, err := mgr.getCore()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Validation: never and > max (3h) are rejected.
+	if _, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "ok", Lifetime: "never"}); err == nil {
+		t.Fatalf("expected error for lifetime=never")
+	}
+	if _, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "ok", Lifetime: "4h"}); err == nil {
+		t.Fatalf("expected error for lifetime=4h exceeding max 3h")
+	}
+
+	// 1. Default idle intent: 1h idle, 3h hard max, refresh=true.
+	created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Work on acme/app release"})
+	if err != nil {
+		t.Fatalf("CreateIntent: %v", err)
+	}
+	if created.Lifetime != "1h" || created.MaxLifetime != "3h" || !created.Refresh {
+		t.Fatalf("CreateIntentResult = %+v, want 1h / 3h / refresh=true", created)
+	}
+	approved := approveIntentForTest(t, mgr, created.RequestID, "alice")
+	if !approved.ExpiresAt.Equal(baseTime.Add(time.Hour)) {
+		t.Fatalf("initial intent expiry = %v, want %v", approved.ExpiresAt, baseTime.Add(time.Hour))
+	}
+
+	listOne := func() IntentView {
+		t.Helper()
+		l, err := mgr.ListIntents(t.Context(), id)
+		if err != nil || len(l.Intents) != 1 {
+			t.Fatalf("ListIntents = %+v, err=%v", l, err)
+		}
+		return l.Intents[0]
+	}
+	iv0 := listOne()
+	if !iv0.Refreshable || iv0.MaxLifetime != "3h" || !iv0.Deadline.Equal(baseTime.Add(3*time.Hour)) || !iv0.ExpiresAt.Equal(baseTime.Add(time.Hour)) {
+		t.Fatalf("initial IntentView = %+v", iv0)
+	}
+
+	// 2. Idle extension on fresh automatic decision at T0+40m + grant clamping follows extension!
+	advance(40 * time.Minute)
+	res1, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+		Identity: id,
+		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
+		Lifetime: "50m",
+		Refresh:  new(false),
+		public:   true,
+	})
+	if err != nil || !res1.GrantedImmediately || jevState.callCount() != 1 {
+		t.Fatalf("RequestAccess at +40m: res=%+v err=%v calls=%d", res1, err, jevState.callCount())
+	}
+	// Intent extended to T0+1h40m, so the 50m grant got its full 50m (not clamped to old 20m remaining).
+	if res1.Lifetime != "50m" {
+		t.Fatalf("grant lifetime after intent extension = %q, want 50m", res1.Lifetime)
+	}
+	iv1 := listOne()
+	if !iv1.ExpiresAt.Equal(baseTime.Add(100 * time.Minute)) {
+		t.Fatalf("extended intent expiry = %v, want %v", iv1.ExpiresAt, baseTime.Add(100*time.Minute))
+	}
+	// Extending is not logged per use.
+	mgr.core.audit.wait()
+	if strings.Contains(auditBuf.String(), "intent_extended") {
+		t.Fatalf("unexpected per-use extension audit entry:\n%s", auditBuf.String())
+	}
+
+	// 3. Cache hit at T0+1h20m (past original T0+1h expiry) extends intent to T0+2h20m!
+	if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{res1.GrantID}}); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	advance(40 * time.Minute) // now T0+1h20m
+	res2, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+		Identity: id,
+		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
+		Lifetime: "30m",
+		Refresh:  new(false),
+		public:   true,
+	})
+	if err != nil || !res2.GrantedImmediately || jevState.callCount() != 1 {
+		t.Fatalf("cache-hit RequestAccess at +1h20m: res=%+v err=%v calls=%d", res2, err, jevState.callCount())
+	}
+	iv2 := listOne()
+	if !iv2.ExpiresAt.Equal(baseTime.Add(140 * time.Minute)) {
+		t.Fatalf("cache-hit extended expiry = %v, want %v", iv2.ExpiresAt, baseTime.Add(140*time.Minute))
+	}
+
+	// 4. Denial decision (and denial cache hit) also extend intent, bounded by hard max (T0+3h).
+	advance(40 * time.Minute) // now T0+2h00m
+	denyNext.Store(true)
+	resDeny, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+		Identity: id,
+		Pairs:    []PairInput{{Permission: "github:issues:write", Target: "acme/app"}},
+		public:   true,
+	})
+	if err == nil || resDeny != nil {
+		t.Fatalf("expected auto-refuse denial, got res=%+v err=%v", resDeny, err)
+	}
+	iv3 := listOne()
+	if !iv3.ExpiresAt.Equal(baseTime.Add(3 * time.Hour)) {
+		t.Fatalf("post-denial expiry = %v, want hard max %v", iv3.ExpiresAt, baseTime.Add(3*time.Hour))
+	}
+
+	// 5. Hard max cap: at T0+2h40m (res2 already expired at T0+1h50m), cache hit CANNOT extend past T0+3h, and a 45m grant is clamped to 20m!
+	denyNext.Store(false)
+	advance(40 * time.Minute) // now T0+2h40m
+	res3, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+		Identity: id,
+		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
+		Lifetime: "45m",
+		Refresh:  new(false),
+		public:   true,
+	})
+	if err != nil || !res3.GrantedImmediately {
+		t.Fatalf("RequestAccess near hard max: res=%+v err=%v", res3, err)
+	}
+	if res3.Lifetime != "20m" {
+		t.Fatalf("grant near hard max lifetime = %q, want clamped 20m", res3.Lifetime)
+	}
+	iv4 := listOne()
+	if !iv4.ExpiresAt.Equal(baseTime.Add(3 * time.Hour)) {
+		t.Fatalf("intent exceeded hard max: expiry=%v want=%v", iv4.ExpiresAt, baseTime.Add(3*time.Hour))
+	}
+
+	// 6. At T0+3h00m (hard max), intent expires and emits intent_expired.
+	advance(20 * time.Minute) // now T0+3h00m
+	lAfterMax, err := mgr.ListIntents(t.Context(), id)
+	if err != nil || len(lAfterMax.Intents) != 0 {
+		t.Fatalf("expected 0 intents at hard max, got %+v err=%v", lAfterMax, err)
+	}
+	mgr.core.audit.wait()
+	if !strings.Contains(auditBuf.String(), `"msg":"intent_expired"`) {
+		t.Fatalf("missing intent_expired audit event:\n%s", auditBuf.String())
+	}
+
+	// 7. Expiry when idle (before hard max): approve at T1, do not use, advance 1h -> expires.
+	t1 := nowFn()
+	cIdle, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Idle expiry test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approveIntentForTest(t, mgr, cIdle.RequestID, "alice")
+	advance(59 * time.Minute)
+	if l, _ := mgr.ListIntents(t.Context(), id); len(l.Intents) != 1 || !l.Intents[0].ExpiresAt.Equal(t1.Add(time.Hour)) {
+		t.Fatalf("idle intent should still be live at +59m: %+v", l)
+	}
+	advance(time.Minute) // T1+1h
+	if l, _ := mgr.ListIntents(t.Context(), id); len(l.Intents) != 0 {
+		t.Fatalf("idle intent should have expired at +1h (before 3h max): %+v", l)
+	}
+
+	// 8. Fixed intent (Refresh=false) does NOT extend on use; grant clamped to fixed remaining time.
+	t2 := nowFn()
+	cFixed, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Fixed intent test", Lifetime: "1h", Refresh: new(false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cFixed.Refresh {
+		t.Fatalf("expected Refresh=false on fixed intent, got %+v", cFixed)
+	}
+	approveIntentForTest(t, mgr, cFixed.RequestID, "alice")
+	advance(40 * time.Minute)
+	resFixed, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+		Identity: id,
+		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
+		Lifetime: "50m",
+		Refresh:  new(false),
+		public:   true,
+	})
+	if err != nil || !resFixed.GrantedImmediately {
+		t.Fatalf("fixed intent RequestAccess: res=%+v err=%v", resFixed, err)
+	}
+	if resFixed.Lifetime != "20m" {
+		t.Fatalf("grant under fixed intent lifetime = %q, want clamped 20m", resFixed.Lifetime)
+	}
+	if l, _ := mgr.ListIntents(t.Context(), id); len(l.Intents) != 1 || !l.Intents[0].ExpiresAt.Equal(t2.Add(time.Hour)) || l.Intents[0].Refreshable {
+		t.Fatalf("fixed intent unexpectedly extended: %+v", l)
+	}
+	if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{resFixed.GrantID}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 9. Revoke is still immediate even after an idle intent has been extended.
+	advance(30 * time.Minute) // expire fixed intent
+	cRev, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Revoke after extension"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approveIntentForTest(t, mgr, cRev.RequestID, "alice")
+	advance(30 * time.Minute)
+	resRev, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+		Identity: id,
+		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
+		public:   true,
+	})
+	if err != nil || !resRev.GrantedImmediately {
+		t.Fatalf("pre-revoke auto-approve failed: res=%+v err=%v", resRev, err)
+	}
+	if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{resRev.GrantID}}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := mgr.StatusSnapshot(t.Context())
+	if err != nil || len(snap.Sessions) != 1 {
+		t.Fatalf("StatusSnapshot: %+v err=%v", snap, err)
+	}
+	if err := mgr.RevokeIntent(WithActorIdentity(t.Context(), "https://idp.example.com", "alice"), snap.Sessions[0].ID, cRev.IntentID, "alice", nil); err != nil {
+		t.Fatalf("RevokeIntent: %v", err)
+	}
+	if l, _ := mgr.ListIntents(t.Context(), id); len(l.Intents) != 0 {
+		t.Fatalf("revoked intent still listed: %+v", l)
+	}
+	resAfterRev, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+		Identity: id,
+		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
+		public:   true,
+	})
+	if err != nil || resAfterRev.GrantedImmediately || resAfterRev.Status != RequestPending {
+		t.Fatalf("expected escalation after immediate intent revoke, got res=%+v err=%v", resAfterRev, err)
+	}
+}
+
 func combinedTLSClient(servers ...*httptest.Server) *http.Client {
 	pool := servers[0].Client().Transport.(*http.Transport).TLSClientConfig.RootCAs.Clone()
 	for _, s := range servers[1:] {

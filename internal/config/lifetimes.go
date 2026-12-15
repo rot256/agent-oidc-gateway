@@ -291,6 +291,29 @@ func (c *Config) RuleLifetimes(client string) []RuleLifetime {
 // lifetime, which apply to pairs no entry with its own lifetimes covers.
 func (c *Config) GatewayLifetime() GrantLifetime { return c.entryLifetime(nil) }
 
+// IntentLifetime returns the effective idle timeout and maximum lifetime for
+// intents created by client. Every auto-enabled access entry available to
+// client counts: of their effective lifetimes (each entry's own lifetimes, or
+// Bxtion-wide values where unset) the tightest applies — smallest maximum
+// lifetime, and among equal maximums the shortest idle timeout. When no auto
+// entry matches client, Bxtion-wide lifetimes apply.
+func (c *Config) IntentLifetime(client string) GrantLifetime {
+	var best GrantLifetime
+	found := false
+	for _, p := range c.clientPaths(client) {
+		if p.entry == nil || !p.entry.Auto {
+			continue
+		}
+		if lt := c.entryLifetime(p.entry); !found || best.looser(lt) {
+			best, found = lt, true
+		}
+	}
+	if !found {
+		return c.GatewayLifetime()
+	}
+	return best
+}
+
 // DefaultStoredCreatorIdle is the idle timeout of the grants gw tokenize
 // gives the agent that stores a secret, unless tokenize.lifetimes.idle sets
 // another: long, so a secret an agent keeps using stays usable, and

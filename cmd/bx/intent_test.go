@@ -236,7 +236,7 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 			reqID = strings.TrimSpace(v)
 		}
 	}
-	if !strings.HasPrefix(intentID, "int_") || reqID == "" || !strings.Contains(out, "approval_url: https://ui.example.internal/approve/"+reqID) {
+	if !strings.HasPrefix(intentID, "int_") || reqID == "" || !strings.Contains(out, "approval_url: https://ui.example.internal/approve/"+reqID) || !strings.Contains(out, "refresh: true") {
 		t.Fatalf("unexpected bx intent output:\n%s", out)
 	}
 
@@ -272,7 +272,7 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 
 	// 3. bx intent list (and legacy gw argv0 alias) shows the active intent (without scope).
 	code, listOut, errOut := execBX(nil, "intent", "list")
-	if code != exitOK || errOut != "" || !strings.Contains(listOut, intentID) || !strings.Contains(listOut, "lifetime=2h") || strings.Contains(listOut, "scope=") {
+	if code != exitOK || errOut != "" || !strings.Contains(listOut, intentID) || !strings.Contains(listOut, "lifetime=2h") || !strings.Contains(listOut, "refresh=true") || strings.Contains(listOut, "scope=") {
 		t.Fatalf("bx intent list: code=%d out=%q err=%q", code, listOut, errOut)
 	}
 	var gwAliasOut, gwAliasErr bytes.Buffer
@@ -287,11 +287,11 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 		t.Fatalf("bx add under active intent: code=%d out=%q err=%q", code, addOut, errOut)
 	}
 
-	// 5. Submit a second intent from stdin (markdown plan with indented block & trailing blank lines)
-	//    and then cancel it with bx intent rm.
+	// 5. Submit a second intent from stdin with --refresh=false (fixed lifetime),
+	//    verify refresh: false, and then cancel it with bx intent rm.
 	mdPlan := "Plan:\n\n| Step | Command                       |\n| ---- | ----------------------------- |\n| 1    | go test ./...                 |\n\n"
-	code, stdinOut, errOut := execBX(strings.NewReader(mdPlan), "intent", "--lifetime", "1h")
-	if code != exitPending || errOut != "" {
+	code, stdinOut, errOut := execBX(strings.NewReader(mdPlan), "intent", "--lifetime", "1h", "--refresh=false")
+	if code != exitPending || errOut != "" || !strings.Contains(stdinOut, "refresh: false") {
 		t.Fatalf("bx intent stdin markdown: code=%d out=%q err=%q", code, stdinOut, errOut)
 	}
 	var intentID2 string

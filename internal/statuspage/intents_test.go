@@ -89,7 +89,8 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 		"Approve Intent",
 		"&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;",
 		created.IntentID,
-		"3h",
+		`<span class="pill">3h Idle</span>`,
+		"Extends on use.",
 		id.Client(),
 	} {
 		if !strings.Contains(body, want) {
@@ -148,6 +149,7 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 	for _, want := range []string{
 		"Active Intents",
 		created.IntentID,
+		`<span class="pill">3h Idle</span>`,
 		"1 cached decision",
 		"Clear Cache",
 		"Revoke Intent",
@@ -449,5 +451,97 @@ func TestIntentR2PaddingRejectedAndFullTextRendered(t *testing.T) {
 		strings.Contains(rule, "overflow-x:") ||
 		strings.Contains(rule, "overflow-y:") {
 		t.Fatalf(".intent-text must not clip or scroll intent text; got rule:\n%s", rule)
+	}
+}
+
+func TestIntentApprovalAndAgentsPageRenderFixedAndIdleWithMax(t *testing.T) {
+	jevSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.95,"deny":0.05},"confidence":0.95}},"model":"jev-1.14.0"}`)
+	}))
+	defer jevSrv.Close()
+
+	cfg := testStatusConfig()
+	cfg.Lifetimes.Idle = new(config.Lifetime(8 * time.Hour))
+	cfg.Lifetimes.Max = new(config.Lifetime(24 * time.Hour))
+	cfg.Deciders = map[string]config.DeciderConfig{
+		"jev-main": {Kind: config.DeciderKindJev, Endpoint: jevSrv.URL + "/v1/systemone", Model: "jev-1", APIKey: secret.New("k")},
+	}
+	cfg.CredentialGroups["auto-read"] = []string{"github:contents:read acme/*"}
+	cfg.Access["auto-read"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true, Decider: "jev-main"}
+
+	log := auditlog.New(&bytes.Buffer{}, 100)
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log,
+		credservice.WithGitHubRepoResolver(githubrepo.Resolve),
+		credservice.WithDeciderHTTPClient(jevSrv.Client()),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	auth := &stubUIAuth{sub: "approver-1", username: "approver-1"}
+	h := NewHandler(svc, auth, log, "gw1")
+	ts, client := newStatusTLSServer(t, h)
+	cookie := signIn(t, client, ts.URL, auth)
+	id := newUIIdentity(t, svc)
+
+	get := func(path string) string {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+		req.AddCookie(cookie)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d\n%s", path, resp.StatusCode, string(b))
+		}
+		return string(b)
+	}
+
+	// 1. Default idle intent with max shows "8h Idle" and max-lifetime note on approval page,
+	//    and shows "8h Idle" + "no later than" on Active Agents page after approval.
+	idleCreated, err := svc.CreateIntent(t.Context(), id, credservice.CreateIntentInput{Text: "Run staging checks"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idleApproveHTML := get("/approve/" + idleCreated.RequestID)
+	for _, want := range []string{`<span class="pill">8h Idle</span>`, "Extends on use, up to the maximum lifetime of 1d from approval."} {
+		if !strings.Contains(idleApproveHTML, want) {
+			t.Errorf("idle intent approval page missing %q\n%s", want, idleApproveHTML)
+		}
+	}
+	// Approve it and inspect Agents page.
+	approveFields := statusform.Approval(t, idleApproveHTML)
+	postReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/approve/"+idleCreated.RequestID+"/continue", strings.NewReader(approveFields.Encode()))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postReq.Header.Set("Origin", ts.URL)
+	postReq.AddCookie(cookie)
+	postResp, err := client.Do(postReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postResp.Body.Close()
+	if postResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST approve idle intent = %d", postResp.StatusCode)
+	}
+	agentsHTML := get("/")
+	for _, want := range []string{idleCreated.IntentID, `<span class="pill">8h Idle</span>`, "no later than"} {
+		if !strings.Contains(agentsHTML, want) {
+			t.Errorf("agents page missing %q\n%s", want, agentsHTML)
+		}
+	}
+
+	// 2. Fixed intent (Refresh=false) shows "8h Fixed" without "Extends on use".
+	fixedCreated, err := svc.CreateIntent(t.Context(), id, credservice.CreateIntentInput{Text: "Fixed window release", Lifetime: "8h", Refresh: new(false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixedApproveHTML := get("/approve/" + fixedCreated.RequestID)
+	if !strings.Contains(fixedApproveHTML, `<span class="pill">8h Fixed</span>`) || strings.Contains(fixedApproveHTML, "Extends on use") {
+		t.Errorf("fixed intent approval page unexpected lifetime rendering:\n%s", fixedApproveHTML)
 	}
 }

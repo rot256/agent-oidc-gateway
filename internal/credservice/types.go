@@ -445,10 +445,12 @@ type ApprovePairView struct {
 // ApproveIntentView holds the intent details rendered on `/approve/<request_id>`
 // for an intent approval request.
 type ApproveIntentView struct {
-	IntentID string
-	Text     string
-	Lifetime time.Duration
-	Ceiling  []config.RuleSummary
+	IntentID    string
+	Text        string
+	Lifetime    time.Duration
+	MaxLifetime time.Duration
+	Refresh     bool
+	Ceiling     []config.RuleSummary
 }
 
 // ApprovePageView holds all non-secret details rendered on `/approve/<request_id>` (§5.2 step 4).
@@ -677,6 +679,12 @@ type IntentView struct {
 	Status          RequestState         `json:"status"`
 	Text            string               `json:"text"`
 	Lifetime        string               `json:"lifetime"`
+	AccessDuration  time.Duration        `json:"-"`
+	MaxLifetime     string               `json:"max_lifetime,omitempty"`
+	MaxDuration     time.Duration        `json:"-"`
+	Refreshable     bool                 `json:"refresh"`
+	Deadline        time.Time            `json:"deadline,omitzero"`
+	LastUsedAt      time.Time            `json:"last_used_at,omitzero"`
 	ApprovedBy      string               `json:"approved_by,omitempty"`
 	CreatedAt       time.Time            `json:"created_at"`
 	ApprovedAt      time.Time            `json:"approved_at,omitzero"`

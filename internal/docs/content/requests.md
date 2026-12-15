@@ -192,6 +192,8 @@ human to approve it:
 
 ```sh
 bx intent --lifetime 2h "Fix unit tests in OWNER/REPO"
+# fixed lifetime (disable idle extension on use):
+bx intent --lifetime 2h --refresh=false "Fix unit tests in OWNER/REPO"
 # or read a UTF-8 plan document (at most 16 KiB) from stdin:
 bx intent < plan.md
 bx wait
@@ -199,13 +201,18 @@ bx intent list
 bx intent rm <intent_id>
 ```
 
-Once an intent is approved, requests (`bx add` or implicit wrapper calls) whose
+Intents use the same lifetime model as grants: a fixed lifetime, or an idle
+lifetime that extends each time the intent is used (an automatic decision,
+cache hit, or grant issued under it) up to its hard maximum (`never` is not
+allowed). Effective bounds are the tightest `lifetimes:` among the `auto` rules
+available to the client, falling back to Bxtion-wide `lifetimes:`. Once an
+intent is approved, requests (`bx add` or implicit wrapper calls) whose
 policy rule includes `auto` are evaluated automatically within the snapshotted
 rule ceiling against the approved intent, minimal structured request (permission,
 target, requesting `agent_id`, Hetzner/Cloudflare resource qualifiers, and any
 credential description; Bxtion enforces lifetimes, refresh, redemption budgets,
-and AWS source-IP bindings itself). Auto-issued grants never outlive the intent
-(no `never`, no refresh past intent expiry). Approved decisions are cached per
+and AWS source-IP bindings itself). Auto-issued grants never outlive the intent's
+current expiry or hard maximum (no `never`, no refresh past intent expiry). Approved decisions are cached per
 intent by `(permission, target, description, qualifiers)` (for the intent's
 lifetime by default, or the decider's configured `approval-cache` duration), and
 grants issued from cache still receive Bxtion's clamped terms; denied decisions

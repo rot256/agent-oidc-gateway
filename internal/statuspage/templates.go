@@ -492,7 +492,7 @@ const approvePageHTML = `
     <pre class="intent-text"><bdi>{{.Text}}</bdi></pre>
     <dl class="identity-details">
       <div><dt>Intent ID</dt><dd><code>{{.IntentID}}</code></dd></div>
-      <div><dt>Lifetime</dt><dd>{{.LifetimeLabel}}</dd></div>
+      <div><dt>Lifetime</dt><dd><div class="shared-lifetime">{{template "lifetime" .Term.Lifetime}}{{if .Term.Lifetime.Note}}<span class="term-inline">{{.Term.Lifetime.Note}}</span>{{end}}</div></dd></div>
     </dl>
   </section>
   {{end}}
@@ -589,7 +589,8 @@ const sessionsPageHTML = `
           <li class="intent-item">
             <div class="intent-item-head">
               <code><bdi>{{.ID}}</bdi></code>
-              <span class="term">Approved by <code><bdi>{{.ApprovedBy}}</bdi></code> · Expires {{.ExpiresAt}} · {{count .CachedDecisions "cached decision" "cached decisions"}}</span>
+              {{template "lifetime" .Term.Lifetime}}
+              <span class="term">Approved by <code><bdi>{{.ApprovedBy}}</bdi></code> · Expires {{.ExpiresAt}}{{if .Term.EndsBy}}, no later than {{.Term.EndsBy}}{{end}} · {{count .CachedDecisions "cached decision" "cached decisions"}}</span>
             </div>
             <details class="capability-details">
               <summary>Show intent text</summary>

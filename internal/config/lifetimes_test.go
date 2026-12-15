@@ -327,3 +327,37 @@ func TestStandingIdle(t *testing.T) {
 		t.Fatalf("StandingIdle with max only = %v", got)
 	}
 }
+
+func TestIntentLifetime(t *testing.T) {
+	h := time.Hour
+	cfg := &Config{
+		Lifetimes: LifetimesConfig{
+			LifetimeBounds: LifetimeBounds{Idle: new(Lifetime(8 * h)), Max: new(Lifetime(24 * h))},
+		},
+		CredentialGroups: map[string][]string{
+			"auto-broad":   {"github:contents:read acme/*"},
+			"auto-tight":   {"github:contents:write acme/*"},
+			"human-tight":  {"aws:assume prod"},
+			"other-client": {"github:contents:read other/*"},
+		},
+		Access: map[string]*AccessEntry{
+			"auto-broad":   {Principals: []string{"user:alice"}, Auto: true, Decider: "d"},
+			"auto-tight":   {Principals: []string{"user:alice"}, Auto: true, Decider: "d", Clients: []string{"c1"}, Lifetimes: LifetimeBounds{Idle: new(Lifetime(2 * h)), Max: new(Lifetime(6 * h))}},
+			"human-tight":  {Principals: []string{"user:alice"}, Lifetimes: LifetimeBounds{Max: new(Lifetime(15 * time.Minute))}},
+			"other-client": {Principals: []string{"user:alice"}, Auto: true, Decider: "d", Clients: []string{"c2"}, Lifetimes: LifetimeBounds{Max: new(Lifetime(time.Hour))}},
+		},
+	}
+
+	// c1 sees auto-broad (8h idle / 24h max) and auto-tight (2h idle / 6h max); human-tight and other-client are ignored.
+	if got, want := cfg.IntentLifetime("c1"), (GrantLifetime{Idle: 2 * h, Max: 6 * h}); got != want {
+		t.Errorf("IntentLifetime(c1) = %+v, want %+v", got, want)
+	}
+	// c2 sees auto-broad (8h/24h) and other-client (fixed 1h max); 1h fixed is tighter than 24h max.
+	if got, want := cfg.IntentLifetime("c2"), (GrantLifetime{Max: h}); got != want {
+		t.Errorf("IntentLifetime(c2) = %+v, want %+v", got, want)
+	}
+	// c3 sees only auto-broad -> inherits Bxtion-wide bounds (8h idle / 24h max).
+	if got, want := cfg.IntentLifetime("c3"), (GrantLifetime{Idle: 8 * h, Max: 24 * h}); got != want {
+		t.Errorf("IntentLifetime(c3) = %+v, want %+v", got, want)
+	}
+}
