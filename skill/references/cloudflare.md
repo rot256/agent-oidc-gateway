@@ -85,6 +85,7 @@ CF_API_TOKEN=bxref:cloudflare/dns-edit@example.com bx run sh -c \
 - The minted token is deleted when the grant ends. The bearer is reused across
   runs and works only from the same egress IP.
 - Refusals from the forwarding proxy are listed in [secrets](secrets.md#forwarding-refusals).
-- On a Bastion instance without Cloudflare, `bx run` says `Bastion has no Cloudflare
-  configured` (exit 1), and `bx cf` prints the same note before running `cf`:
-  no grant helps; tell the human.
+- When Cloudflare is not configured or this client has no Cloudflare scopes,
+  `bx run` says `no Cloudflare scopes available to this client` (exit 1), and
+  `bx cf` prints the same note before running `cf`: no grant helps; tell the
+  human.

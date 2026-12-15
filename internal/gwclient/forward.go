@@ -15,8 +15,9 @@ var (
 	errForwardUsage = errors.New("invalid forwarding selector")
 	ErrForwardGrant = errors.New("no matching forwarding grant")
 	// ErrCloudflareNotConfigured reports a Cloudflare selector on a Bastion
-	// without Cloudflare: no grant can serve it.
-	ErrCloudflareNotConfigured = errors.New("no Cloudflare configuration on Bastion")
+	// where Cloudflare is not configured or no scopes are available to this
+	// client: no grant can serve it.
+	ErrCloudflareNotConfigured = errors.New("no Cloudflare scopes available to this client")
 )
 
 type forwardSelector struct {

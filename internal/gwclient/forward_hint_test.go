@@ -13,8 +13,8 @@ func TestCloudflareNotConfiguredNamesNoCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = sel.baseURL("https://gw.example", nil)
-	if got := FormatClientError(err); got != "no Cloudflare configuration on Bastion" {
-		t.Fatalf("FormatClientError = %q, want that Cloudflare is not configured", got)
+	if got := FormatClientError(err); got != "no Cloudflare scopes available to this client" {
+		t.Fatalf("FormatClientError = %q, want that no Cloudflare scopes are available", got)
 	}
 }
 

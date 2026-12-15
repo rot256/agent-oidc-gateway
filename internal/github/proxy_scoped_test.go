@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/policy"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -260,4 +262,157 @@ func (w *blockedScopedWrite) Write([]byte) (int, error) {
 	close(w.started)
 	<-w.closed
 	return 0, io.ErrClosedPipe
+}
+
+func TestScopedGrantRefusal(t *testing.T) {
+	pair, err := grants.ParsePair(githubpolicy.PermContentsRead, "acme/widgets", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name               string
+		err                error
+		wantStatus         int
+		wantCode           errcode.Code
+		wantGrantMissingHd bool
+		wantBodyContains   string
+		forbidBodyContains string
+	}{
+		{
+			name:               "repository_error_first",
+			err:                &credservice.RepositoryError{Repository: "acme/widgets", Cause: credservice.RepositoryMoved, Err: credservice.ErrLocked},
+			wantStatus:         http.StatusForbidden,
+			wantCode:           errcode.RepositoryIdentityChanged,
+			wantBodyContains:   "could not be verified",
+			forbidBodyContains: "Run bx add",
+		},
+		{
+			name: "missing_grant_refused_by_policy",
+			err: &credservice.MissingGrantError{
+				Pair:   pair,
+				Pairs:  []grants.Pair{pair},
+				Advice: []credservice.PairAdvice{{Refused: true}},
+			},
+			wantStatus:         http.StatusForbidden,
+			wantCode:           errcode.PermissionDenied,
+			wantBodyContains:   credservice.MissingGrantMessage(pair, credservice.PairAdvice{Refused: true}),
+			forbidBodyContains: "Run bx add",
+		},
+		{
+			name: "missing_grant_requestable",
+			err: &credservice.MissingGrantError{
+				Pair:   pair,
+				Pairs:  []grants.Pair{pair},
+				Advice: []credservice.PairAdvice{{Refused: false}},
+			},
+			wantStatus:       http.StatusForbidden,
+			wantCode:         errcode.GrantMissing,
+			wantBodyContains: "Run bx add github:contents:read=acme/widgets",
+		},
+		{
+			name:               "locked",
+			err:                credservice.ErrLocked,
+			wantStatus:         http.StatusServiceUnavailable,
+			wantCode:           errcode.Locked,
+			wantBodyContains:   "locked",
+			forbidBodyContains: "Run bx add",
+		},
+		{
+			name:               "closed",
+			err:                credservice.ErrClosed,
+			wantStatus:         http.StatusServiceUnavailable,
+			wantCode:           errcode.ShuttingDown,
+			wantBodyContains:   "shutting down",
+			forbidBodyContains: "Run bx add",
+		},
+		{
+			name:               "store_fenced",
+			err:                credservice.ErrStoreFenced,
+			wantStatus:         http.StatusServiceUnavailable,
+			wantCode:           errcode.StoreFenced,
+			wantBodyContains:   "fenced",
+			forbidBodyContains: "Run bx add",
+		},
+		{
+			name:               "certificate_expired",
+			err:                credservice.ErrCertificateExpired,
+			wantStatus:         http.StatusUnauthorized,
+			wantCode:           errcode.CertificateExpired,
+			wantBodyContains:   "validity period",
+			forbidBodyContains: "Run bx add",
+		},
+		{
+			name:               "invalid_session",
+			err:                credservice.ErrInvalidSession,
+			wantStatus:         http.StatusForbidden,
+			wantCode:           errcode.IdentityInactive,
+			wantBodyContains:   "no longer has access",
+			forbidBodyContains: "Run bx add",
+		},
+		{
+			name:               "standing_limit",
+			err:                credservice.ErrStandingLimit,
+			wantStatus:         http.StatusTooManyRequests,
+			wantCode:           errcode.LimitReached,
+			wantBodyContains:   "Standing access limit",
+			forbidBodyContains: "Run bx add",
+		},
+		{
+			name:               "active_identity_limit",
+			err:                credservice.ErrActiveIdentityLimit,
+			wantStatus:         http.StatusTooManyRequests,
+			wantCode:           errcode.LimitReached,
+			wantBodyContains:   "active identities",
+			forbidBodyContains: "Run bx add",
+		},
+		{
+			name:               "config_changed",
+			err:                credservice.ErrConfigChanged,
+			wantStatus:         http.StatusConflict,
+			wantCode:           errcode.AccessChanged,
+			wantBodyContains:   "Access changed",
+			forbidBodyContains: "Run bx add",
+		},
+		{
+			name:               "unexpected_error",
+			err:                errors.New("boom"),
+			wantStatus:         http.StatusInternalServerError,
+			wantCode:           errcode.InternalError,
+			wantBodyContains:   "could not authorize",
+			forbidBodyContains: "Run bx add",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			status := scopedGrantRefusal(w, tc.err, pair)
+			if status != tc.wantStatus || w.Code != tc.wantStatus {
+				t.Fatalf("status = (%d, %d), want %d (body=%s)", status, w.Code, tc.wantStatus, w.Body.String())
+			}
+			if got := w.Header().Get(wire.ErrorHeader); got != tc.wantCode.String() {
+				t.Fatalf("%s = %q, want %q", wire.ErrorHeader, got, tc.wantCode.String())
+			}
+			gotMissingHdr := w.Header().Get(wire.TokenGrantMissingHeader) == "1"
+			if gotMissingHdr != tc.wantGrantMissingHd {
+				t.Fatalf("%s present = %v, want %v", wire.TokenGrantMissingHeader, gotMissingHdr, tc.wantGrantMissingHd)
+			}
+			var decoded struct {
+				Error struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &decoded); err != nil {
+				t.Fatalf("decode body %q: %v", w.Body.String(), err)
+			}
+			if decoded.Error.Code != tc.wantCode.String() {
+				t.Fatalf("error.code = %q, want %q", decoded.Error.Code, tc.wantCode.String())
+			}
+			if tc.wantBodyContains != "" && !strings.Contains(decoded.Error.Message, tc.wantBodyContains) {
+				t.Fatalf("message %q does not contain %q", decoded.Error.Message, tc.wantBodyContains)
+			}
+			if tc.forbidBodyContains != "" && strings.Contains(decoded.Error.Message, tc.forbidBodyContains) {
+				t.Fatalf("message %q must not contain %q", decoded.Error.Message, tc.forbidBodyContains)
+			}
+		})
+	}
 }

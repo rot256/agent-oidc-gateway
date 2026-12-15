@@ -334,7 +334,7 @@ func defaultPlatformBrowser(env []string) string {
 	if !hasPath {
 		pathEnv = "/bin:/usr/bin"
 	}
-	for _, name := range []string{"xdg-open", "x-www-browser", "www-browser"} {
+	for _, name := range []string{"xdg-open", "x-www-browser", "www-browser", "wslview"} {
 		if executableInPath(name, pathEnv) {
 			return name
 		}

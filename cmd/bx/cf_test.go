@@ -107,7 +107,7 @@ func TestCFOnGatewayWithoutCloudflare(t *testing.T) {
 	if want := "native --version bx-no-cloudflare-grant https://no-gateway.invalid/client/v4\n"; got.code != exitOK || got.stdout != want {
 		t.Fatalf("got %+v, want exit 0 and stdout %q", got, want)
 	}
-	if want := "bx cf: no Cloudflare configuration on Bastion; cf commands that call the Cloudflare API will fail\n"; got.stderr != want {
+	if want := "bx cf: no Cloudflare scopes available to this client; cf commands that call the Cloudflare API will fail\n"; got.stderr != want {
 		t.Fatalf("stderr = %q, want %q", got.stderr, want)
 	}
 }

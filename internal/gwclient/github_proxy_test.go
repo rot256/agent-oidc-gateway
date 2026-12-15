@@ -237,6 +237,25 @@ func TestWrapGitHubProxyBrowserEnvPrecedenceAndDefault(t *testing.T) {
 			t.Error("GH_BROWSER should stay unset in cleaned env")
 		}
 	})
+
+	t.Run("platform_default_includes_wslview_after_www_browser", func(t *testing.T) {
+		if runtime.GOOS == "darwin" {
+			t.Skip("linux fallback list")
+		}
+		binDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(binDir, "wslview"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := defaultPlatformBrowser([]string{"PATH=" + binDir}); got != "wslview" {
+			t.Fatalf("defaultPlatformBrowser with only wslview = %q, want wslview", got)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "www-browser"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := defaultPlatformBrowser([]string{"PATH=" + binDir}); got != "www-browser" {
+			t.Fatalf("defaultPlatformBrowser with www-browser and wslview = %q, want www-browser", got)
+		}
+	})
 }
 
 func TestWrapGitHubProxyBrowserEnvNestedPreservesOriginals(t *testing.T) {
