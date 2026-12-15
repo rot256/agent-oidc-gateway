@@ -255,3 +255,8 @@ commands for repository-scoped API and SSH access.
 `github_proxy_host` means the HTTPS target is outside the proxy's GitHub host
 list. `github_proxy_operation` means there is no scoped policy for the requested
 operation.
+
+Under `bx run gh`, `GH_BROWSER` and `BROWSER` children are launched without
+Bastion's proxy URL, token, CA, or git-config overrides. Other children spawned
+by `gh` (such as extensions) inherit the per-invocation proxy environment
+scoped to allowed GitHub hosts until the command exits.

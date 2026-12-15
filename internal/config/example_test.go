@@ -486,3 +486,23 @@ func TestExampleRecipePairsAreApprovable(t *testing.T) {
 		}
 	}
 }
+
+func TestExampleGatewayConfigCommentedSourceIPsValid(t *testing.T) {
+	filled := string(loadFilledExampleGatewayYAML(t))
+	const commented = "      # source-ips: "
+	if !strings.Contains(filled, commented) {
+		t.Fatalf("examples/bastion.yaml missing commented source-ips example")
+	}
+	uncommented := strings.Replace(filled, commented, "      source-ips: ", 1)
+	cfg, err := ParseStrict([]byte(uncommented))
+	if err != nil {
+		t.Fatalf("ParseStrict with uncommented source-ips failed: %v", err)
+	}
+	tmpl, ok := cfg.AWS.Templates["example-role"]
+	if !ok {
+		t.Fatalf("missing example-role template")
+	}
+	if len(tmpl.SourceIPs) != 2 {
+		t.Fatalf("SourceIPs = %v, want 2 example CIDRs", tmpl.SourceIPs)
+	}
+}

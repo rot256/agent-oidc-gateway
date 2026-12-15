@@ -262,7 +262,7 @@ Details: `bx docs git`, `bx docs ssh`.
 | `bx rm <perm>[=<target>]... \| --grant <id> [--grant <id> ...] \| --all` | Release active grants (repeat `--grant` for each grant ID). |
 
 Exit codes: `0` approved/done, `10` pending approval, `11` declined, `12`
-expired, `4` no matching provider grant. Details: `bx docs requests`.
+expired, `13` pending request gone, `4` no matching provider grant. Details: `bx docs requests`.
 
 ## 7. Other tools
 

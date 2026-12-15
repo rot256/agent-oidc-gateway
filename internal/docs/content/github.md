@@ -94,7 +94,12 @@ removed.
 
 `bx gh api` is refused. Use `bx run gh api` with an approved
 `github:token` grant and a Bastion configured for the public GitHub API,
-or run native `gh api` directly with your own GitHub credential.
+or run native `gh api` directly with your own GitHub credential. Under
+`bx run gh`, `GH_BROWSER`/`BROWSER` launches are stripped of Bastion's
+proxy credentials and environment before executing the browser; other
+child processes spawned by `gh` (such as `gh` extensions) inherit the
+per-invocation proxy environment scoped to allowed GitHub hosts for the
+lifetime of the command.
 
 ## Bastion-routed `bx gh` commands
 

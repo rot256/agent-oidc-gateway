@@ -283,3 +283,17 @@ func TestSkillUsage(t *testing.T) {
 		t.Errorf("gw --help does not list gw skill:\n%s", out.String())
 	}
 }
+
+func TestUsageDocumentsCapsFullAndExitCode13(t *testing.T) {
+	var out bytes.Buffer
+	printUsage(&out)
+	text := out.String()
+	for _, want := range []string{
+		"  caps [--full] [--json]",
+		"  13  ",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("bx --help missing %q:\n%s", want, text)
+		}
+	}
+}
