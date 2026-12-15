@@ -26,7 +26,7 @@ func testClientsMap(names ...string) map[string]ClientConfig {
 func TestCapabilitiesConfigValidation(t *testing.T) {
 	baseCfg := func() *Config {
 		return &Config{
-			Clients: testClientsMap("hermes", "t3", "other"),
+			Clients: testClientsMap("alpha", "sigma", "other"),
 			Capabilities: map[string]CapabilityConfig{
 				"github-read": {
 					Description: "Read code, pull requests, issues and CI runs.",
@@ -39,7 +39,7 @@ func TestCapabilitiesConfigValidation(t *testing.T) {
 				},
 				"repo-dev": {
 					Description: "Work on a repository on own branches.",
-					Clients:     []string{"hermes", "t3"},
+					Clients:     []string{"alpha", "sigma"},
 					Pairs: []string{
 						"github:contents:write={repo}@agent/{agent}/*",
 						"github:pull-requests:write={repo}",
@@ -59,8 +59,8 @@ func TestCapabilitiesConfigValidation(t *testing.T) {
 			Access: map[string]*AccessEntry{
 				"repo-dev-acme": {
 					Mappings: []AccessEntry{
-						{Clients: []string{"hermes"}, None: true},
-						{Clients: []string{"t3"}, Principals: []string{"user:alice"}},
+						{Clients: []string{"alpha"}, None: true},
+						{Clients: []string{"sigma"}, Principals: []string{"user:alice"}},
 					},
 				},
 				"ops": {Principals: []string{"user:alice"}},
@@ -73,9 +73,9 @@ func TestCapabilitiesConfigValidation(t *testing.T) {
 		if err := cfg.validateACL(); err != nil {
 			t.Fatalf("validateACL failed: %v", err)
 		}
-		capDev, ok := cfg.CapabilityFor("repo-dev", "hermes")
+		capDev, ok := cfg.CapabilityFor("repo-dev", "alpha")
 		if !ok || !capDev.UsesRepo || capDev.TargetFormat() != "OWNER/REPO" {
-			t.Fatalf("repo-dev for hermes = %+v, %v", capDev, ok)
+			t.Fatalf("repo-dev for alpha = %+v, %v", capDev, ok)
 		}
 		if _, ok := cfg.CapabilityFor("repo-dev", "other"); ok {
 			t.Fatal("repo-dev should not apply to client other")
@@ -222,7 +222,7 @@ func TestCapabilitiesConfigValidation(t *testing.T) {
 			mutate: func(c *Config) {
 				c.Capabilities["dup-clients"] = CapabilityConfig{
 					Description: "Dup clients.",
-					Clients:     []string{"hermes", "hermes"},
+					Clients:     []string{"alpha", "alpha"},
 					Pairs:       []string{"sign:commit"},
 				}
 			},
@@ -280,7 +280,7 @@ func TestCapabilitiesConfigValidation(t *testing.T) {
 
 func TestCapabilityExpandAndParseTarget(t *testing.T) {
 	cfg := &Config{
-		Clients: testClientsMap("hermes"),
+		Clients: testClientsMap("alpha"),
 		Capabilities: map[string]CapabilityConfig{
 			"repo-dev": {
 				Description: "Dev work.",
@@ -300,7 +300,7 @@ func TestCapabilityExpandAndParseTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	repoDev, ok := cfg.CapabilityFor("repo-dev", "hermes")
+	repoDev, ok := cfg.CapabilityFor("repo-dev", "alpha")
 	if !ok {
 		t.Fatal("missing repo-dev")
 	}
@@ -325,7 +325,7 @@ func TestCapabilityExpandAndParseTarget(t *testing.T) {
 		t.Fatalf("Expand = %+v, want %+v", expanded, want)
 	}
 
-	opsSign, ok := cfg.CapabilityFor("ops-sign", "hermes")
+	opsSign, ok := cfg.CapabilityFor("ops-sign", "alpha")
 	if !ok {
 		t.Fatal("missing ops-sign")
 	}
@@ -340,9 +340,9 @@ func TestCapabilityExpandAndParseTarget(t *testing.T) {
 func TestPerClientAccessYAMLAndPolicyEvaluation(t *testing.T) {
 	rawYAML := `
 clients:
-  hermes:
+  alpha:
     token-hash: "sha256:0000000000000000000000000000000000000000000000000000000000000001"
-  t3:
+  sigma:
     token-hash: "sha256:0000000000000000000000000000000000000000000000000000000000000002"
   other:
     token-hash: "sha256:0000000000000000000000000000000000000000000000000000000000000003"
@@ -377,15 +377,15 @@ credential-groups:
 access:
   "gateway:sessions": ["user:alice"]
   repo-dev-acme:
-    - clients: [hermes]
+    - clients: [alpha]
       approvers: none
-    - clients: [t3]
+    - clients: [sigma]
       approvers: ["user:alice"]
   reads:
-    clients: [hermes, t3]
+    clients: [alpha, sigma]
     approvers: none
   raw-group:
-    clients: [hermes]
+    clients: [alpha]
     approvers: none
     max-redemptions: 2
 `
@@ -406,18 +406,18 @@ access:
 	otherRepoPair, _ := grants.ParsePair("github:pull-requests:write", "evil/app", nil)
 	ref := CapabilityRef{Name: "repo-dev", Target: "acme/app"}
 
-	// hermes gets auto-approved on repo-dev=acme/app, t3 needs alice, other is refused.
+	// alpha gets auto-approved on repo-dev=acme/app, sigma needs alice, other is refused.
 	for _, pair := range []grants.Pair{writePair, prPair, signPair} {
-		hermesTerms := ApprovalPair{Pair: pair, AgentName: "worker", Client: "hermes", Capability: ref}
-		t3Terms := ApprovalPair{Pair: pair, AgentName: "worker", Client: "t3", Capability: ref}
+		alphaTerms := ApprovalPair{Pair: pair, AgentName: "worker", Client: "alpha", Capability: ref}
+		sigmaTerms := ApprovalPair{Pair: pair, AgentName: "worker", Client: "sigma", Capability: ref}
 		otherTerms := ApprovalPair{Pair: pair, AgentName: "worker", Client: "other", Capability: ref}
-		directTerms := ApprovalPair{Pair: pair, AgentName: "worker", Client: "hermes"}
+		directTerms := ApprovalPair{Pair: pair, AgentName: "worker", Client: "alpha"}
 
-		if !cfg.IsAutoApproved(hermesTerms) {
-			t.Errorf("hermes should be auto-approved for %v via repo-dev", pair)
+		if !cfg.IsAutoApproved(alphaTerms) {
+			t.Errorf("alpha should be auto-approved for %v via repo-dev", pair)
 		}
-		if cfg.IsAutoApproved(t3Terms) || !cfg.CanApprove("alice", nil, t3Terms) {
-			t.Errorf("t3 should require alice approval for %v via repo-dev", pair)
+		if cfg.IsAutoApproved(sigmaTerms) || !cfg.CanApprove("alice", nil, sigmaTerms) {
+			t.Errorf("sigma should require alice approval for %v via repo-dev", pair)
 		}
 		if cfg.IsAutoApproved(otherTerms) || cfg.CanApprove("alice", nil, otherTerms) || cfg.HasApprover([]ApprovalPair{otherTerms}) {
 			t.Errorf("other should be denied for %v via repo-dev", pair)
@@ -428,12 +428,12 @@ access:
 	}
 
 	// Capability rule never grants outside its repo pattern.
-	evilTerms := ApprovalPair{Pair: otherRepoPair, AgentName: "worker", Client: "hermes", Capability: CapabilityRef{Name: "repo-dev", Target: "evil/app"}}
+	evilTerms := ApprovalPair{Pair: otherRepoPair, AgentName: "worker", Client: "alpha", Capability: CapabilityRef{Name: "repo-dev", Target: "evil/app"}}
 	if cfg.IsAutoApproved(evilTerms) || cfg.HasApprover([]ApprovalPair{evilTerms}) {
 		t.Fatal("repo-dev acme/* must not cover evil/app")
 	}
 
-	// Visibility: hermes sees github-read, raw-bundle, repo-dev; t3 sees github-read, repo-dev; other sees none.
+	// Visibility: alpha sees github-read, raw-bundle, repo-dev; sigma sees github-read, repo-dev; other sees none.
 	capNames := func(client string) []string {
 		var names []string
 		for _, c := range cfg.VisibleCapabilitiesFor(client, "", true) {
@@ -441,11 +441,11 @@ access:
 		}
 		return names
 	}
-	if got := capNames("hermes"); !slices.Equal(got, []string{"github-read", "raw-bundle", "repo-dev"}) {
-		t.Fatalf("hermes visible caps = %v", got)
+	if got := capNames("alpha"); !slices.Equal(got, []string{"github-read", "raw-bundle", "repo-dev"}) {
+		t.Fatalf("alpha visible caps = %v", got)
 	}
-	if got := capNames("t3"); !slices.Equal(got, []string{"github-read", "repo-dev"}) {
-		t.Fatalf("t3 visible caps = %v", got)
+	if got := capNames("sigma"); !slices.Equal(got, []string{"github-read", "repo-dev"}) {
+		t.Fatalf("sigma visible caps = %v", got)
 	}
 	if got := capNames("other"); len(got) != 0 {
 		t.Fatalf("other visible caps = %v, want empty", got)
@@ -455,13 +455,13 @@ access:
 func TestPerClientAccessValidationErrorsAndPartialOverlap(t *testing.T) {
 	t.Run("duplicate exact client set refused", func(t *testing.T) {
 		cfg := &Config{
-			Clients:          testClientsMap("hermes", "t3"),
+			Clients:          testClientsMap("alpha", "sigma"),
 			CredentialGroups: map[string][]string{"g": {"sign:commit"}},
 			Access: map[string]*AccessEntry{
 				"g": {
 					Mappings: []AccessEntry{
-						{Clients: []string{"t3", "hermes"}, None: true},
-						{Clients: []string{"hermes", "t3"}, Principals: []string{"user:alice"}},
+						{Clients: []string{"sigma", "alpha"}, None: true},
+						{Clients: []string{"alpha", "sigma"}, Principals: []string{"user:alice"}},
 					},
 				},
 			},
@@ -475,7 +475,7 @@ func TestPerClientAccessValidationErrorsAndPartialOverlap(t *testing.T) {
 
 	t.Run("two catch-all mappings refused", func(t *testing.T) {
 		cfg := &Config{
-			Clients:          testClientsMap("hermes"),
+			Clients:          testClientsMap("alpha"),
 			CredentialGroups: map[string][]string{"g": {"sign:commit"}},
 			Access: map[string]*AccessEntry{
 				"g": {
@@ -495,12 +495,12 @@ func TestPerClientAccessValidationErrorsAndPartialOverlap(t *testing.T) {
 
 	t.Run("partial overlap allowed: approval-free beats approvable", func(t *testing.T) {
 		cfg := &Config{
-			Clients:          testClientsMap("hermes", "t3"),
+			Clients:          testClientsMap("alpha", "sigma"),
 			CredentialGroups: map[string][]string{"g": {"sign:commit"}},
 			Access: map[string]*AccessEntry{
 				"g": {
 					Mappings: []AccessEntry{
-						{Clients: []string{"hermes"}, None: true},
+						{Clients: []string{"alpha"}, None: true},
 						{Principals: []string{"user:alice"}},
 					},
 				},
@@ -510,20 +510,20 @@ func TestPerClientAccessValidationErrorsAndPartialOverlap(t *testing.T) {
 			t.Fatalf("validateACL: %v", err)
 		}
 		signPair, _ := grants.ParsePair("sign:commit", "", nil)
-		if !cfg.IsAutoApproved(ApprovalPair{Pair: signPair, Client: "hermes"}) {
-			t.Fatal("hermes should be auto-approved")
+		if !cfg.IsAutoApproved(ApprovalPair{Pair: signPair, Client: "alpha"}) {
+			t.Fatal("alpha should be auto-approved")
 		}
-		if cfg.IsAutoApproved(ApprovalPair{Pair: signPair, Client: "t3"}) {
-			t.Fatal("t3 should not be auto-approved")
+		if cfg.IsAutoApproved(ApprovalPair{Pair: signPair, Client: "sigma"}) {
+			t.Fatal("sigma should not be auto-approved")
 		}
-		if !cfg.CanApprove("alice", nil, ApprovalPair{Pair: signPair, Client: "t3"}) {
-			t.Fatal("t3 should be approvable by alice via catch-all mapping")
+		if !cfg.CanApprove("alice", nil, ApprovalPair{Pair: signPair, Client: "sigma"}) {
+			t.Fatal("sigma should be approvable by alice via catch-all mapping")
 		}
 	})
 
 	t.Run("unknown client in access entry refused", func(t *testing.T) {
 		cfg := &Config{
-			Clients:          testClientsMap("hermes"),
+			Clients:          testClientsMap("alpha"),
 			CredentialGroups: map[string][]string{"g": {"sign:commit"}},
 			Access: map[string]*AccessEntry{
 				"g": {Clients: []string{"ghost"}, None: true},
@@ -538,9 +538,9 @@ func TestPerClientAccessValidationErrorsAndPartialOverlap(t *testing.T) {
 
 	t.Run("clients on builtin permission refused", func(t *testing.T) {
 		cfg := &Config{
-			Clients: testClientsMap("hermes"),
+			Clients: testClientsMap("alpha"),
 			Access: map[string]*AccessEntry{
-				BuiltinPermSessions: {Clients: []string{"hermes"}, Principals: []string{"user:alice"}},
+				BuiltinPermSessions: {Clients: []string{"alpha"}, Principals: []string{"user:alice"}},
 			},
 		}
 		err := cfg.validateACL()
@@ -557,19 +557,19 @@ func TestPerClientAccessValidationErrorsAndPartialOverlap(t *testing.T) {
 		}{
 			{
 				name:  "single mapping with clients",
-				entry: &AccessEntry{Clients: []string{"hermes"}, Principals: []string{"user:alice"}},
+				entry: &AccessEntry{Clients: []string{"alpha"}, Principals: []string{"user:alice"}},
 			},
 			{
 				name: "multi-mapping list",
 				entry: &AccessEntry{Mappings: []AccessEntry{
-					{Clients: []string{"hermes"}, Principals: []string{"user:alice"}},
-					{Clients: []string{"t3"}, Principals: []string{"user:bob"}},
+					{Clients: []string{"alpha"}, Principals: []string{"user:alice"}},
+					{Clients: []string{"sigma"}, Principals: []string{"user:bob"}},
 				}},
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				cfg := &Config{
-					Clients:          testClientsMap("hermes", "t3"),
+					Clients:          testClientsMap("alpha", "sigma"),
 					CredentialGroups: map[string][]string{"ops": {BuiltinPermSessions, "github:contents:read acme/*"}},
 					Access:           map[string]*AccessEntry{"ops": tc.entry},
 				}
@@ -587,7 +587,7 @@ func TestPerClientAccessValidationErrorsAndPartialOverlap(t *testing.T) {
 access:
   g:
     - "user:alice"
-    - clients: [hermes]
+    - clients: [alpha]
       approvers: none
 `
 		var cfg Config
@@ -600,7 +600,7 @@ access:
 
 	t.Run("removed github:read rule refused naming capabilities", func(t *testing.T) {
 		cfg := &Config{
-			Clients:          testClientsMap("hermes"),
+			Clients:          testClientsMap("alpha"),
 			CredentialGroups: map[string][]string{"reads": {"github:read acme/*"}},
 			Access:           map[string]*AccessEntry{"reads": {None: true}},
 		}

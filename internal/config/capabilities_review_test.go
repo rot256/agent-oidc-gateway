@@ -56,11 +56,11 @@ func TestCapabilitiesReviewTargetGrammar(t *testing.T) {
 }
 
 func TestCapabilitiesReviewOverlapPrecedence(t *testing.T) {
-	a := AccessEntry{Clients: []string{"hermes"}, Principals: []string{"user:alice"}}
+	a := AccessEntry{Clients: []string{"alpha"}, Principals: []string{"user:alice"}}
 	b := AccessEntry{None: true}
 	for _, maps := range [][]AccessEntry{{a, b}, {b, a}} {
 		cfg := &Config{
-			Clients:          testClientsMap("hermes", "t3"),
+			Clients:          testClientsMap("alpha", "sigma"),
 			CredentialGroups: map[string][]string{"g": {"sign:commit"}},
 			Access:           map[string]*AccessEntry{"g": {Mappings: maps}},
 		}
@@ -69,7 +69,7 @@ func TestCapabilitiesReviewOverlapPrecedence(t *testing.T) {
 		}
 		var terms ApprovalPair
 		terms.Pair.Permission = "sign:commit"
-		terms.Client = "hermes"
+		terms.Client = "alpha"
 		if !cfg.IsAutoApproved(terms) {
 			t.Error("expected documented approval-free precedence")
 		}

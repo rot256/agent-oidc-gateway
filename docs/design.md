@@ -91,9 +91,9 @@ access:
   inference:          ["user:alice", "user:bob"]
   github-read:        none # granted without approval
   repo-dev-acme:
-    - clients: [hermes]
+    - clients: [alpha]
       approvers: none
-    - clients: [t3]
+    - clients: [sigma]
       approvers: ["user:alice"]
 ```
 

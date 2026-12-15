@@ -78,9 +78,9 @@ func TestCLICapabilitiesAndPerClientPolicy(t *testing.T) {
 	origin := "https://" + rawLn.Addr().String()
 
 	const (
-		hermesTok = "gwc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ"
-		t3Tok     = "gwc_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBQ"
-		otherTok  = "gwc_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCQ"
+		alphaTok = "gwc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ"
+		sigmaTok = "gwc_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBQ"
+		otherTok = "gwc_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCQ"
 	)
 
 	cfg := &config.Config{
@@ -132,18 +132,18 @@ func TestCLICapabilitiesAndPerClientPolicy(t *testing.T) {
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:alice"}},
 			config.BuiltinPermRevoke:   {Principals: []string{"user:alice"}},
-			"reads":                    {Clients: []string{"hermes"}, None: true},
+			"reads":                    {Clients: []string{"alpha"}, None: true},
 			"repo-dev-acme": {
 				Mappings: []config.AccessEntry{
-					{Clients: []string{"hermes"}, None: true},
-					{Clients: []string{"t3"}, Principals: []string{"user:alice"}},
+					{Clients: []string{"alpha"}, None: true},
+					{Clients: []string{"sigma"}, Principals: []string{"user:alice"}},
 				},
 			},
 		},
 		Clients: map[string]config.ClientConfig{
-			"hermes": {TokenHash: config.HashClientToken(hermesTok)},
-			"t3":     {TokenHash: config.HashClientToken(t3Tok)},
-			"other":  {TokenHash: config.HashClientToken(otherTok)},
+			"alpha": {TokenHash: config.HashClientToken(alphaTok)},
+			"sigma": {TokenHash: config.HashClientToken(sigmaTok)},
+			"other": {TokenHash: config.HashClientToken(otherTok)},
 		},
 		AgentIdentity: &config.AgentIdentityConfig{
 			NameStateDir: nsDir, NamespaceID: rep.NamespaceID,
@@ -192,30 +192,30 @@ func TestCLICapabilitiesAndPerClientPolicy(t *testing.T) {
 		return code, outBuf.String(), errBuf.String()
 	}
 
-	hermesDir := filepath.Join(dir, "hermes")
-	t3Dir := filepath.Join(dir, "t3")
+	alphaDir := filepath.Join(dir, "alpha")
+	sigmaDir := filepath.Join(dir, "sigma")
 	otherDir := filepath.Join(dir, "other")
-	for _, d := range []string{hermesDir, t3Dir, otherDir} {
+	for _, d := range []string{alphaDir, sigmaDir, otherDir} {
 		if err := os.Mkdir(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	code, initOut, errOut := execAs(hermesDir, hermesTok, "init")
+	code, initOut, errOut := execAs(alphaDir, alphaTok, "init")
 	if code != exitOK {
-		t.Fatalf("hermes init: code=%d err=%q", code, errOut)
+		t.Fatalf("alpha init: code=%d err=%q", code, errOut)
 	}
-	hermesName := initOutputName(t, initOut)
-	if code, _, errOut := execAs(t3Dir, t3Tok, "init"); code != exitOK {
-		t.Fatalf("t3 init: code=%d err=%q", code, errOut)
+	alphaName := initOutputName(t, initOut)
+	if code, _, errOut := execAs(sigmaDir, sigmaTok, "init"); code != exitOK {
+		t.Fatalf("sigma init: code=%d err=%q", code, errOut)
 	}
 	if code, _, errOut := execAs(otherDir, otherTok, "init"); code != exitOK {
 		t.Fatalf("other init: code=%d err=%q", code, errOut)
 	}
 
 	// 1. Plain `bx caps` per client.
-	code, out, errOut := execAs(hermesDir, "", "caps")
+	code, out, errOut := execAs(alphaDir, "", "caps")
 	if code != exitOK || errOut != "" {
-		t.Fatalf("hermes caps: code=%d err=%q", code, errOut)
+		t.Fatalf("alpha caps: code=%d err=%q", code, errOut)
 	}
 	for _, want := range []string{
 		"capabilities:",
@@ -224,7 +224,7 @@ func TestCLICapabilitiesAndPerClientPolicy(t *testing.T) {
 		"github-read acme/* (standing)",
 	} {
 		if !strings.Contains(out, want) {
-			t.Errorf("hermes plain bx caps missing %q:\n%s", want, out)
+			t.Errorf("alpha plain bx caps missing %q:\n%s", want, out)
 		}
 	}
 	if strings.Contains(out, "permissions:") || strings.Contains(out, "branch_prefix:") {
@@ -232,9 +232,9 @@ func TestCLICapabilitiesAndPerClientPolicy(t *testing.T) {
 	}
 
 	// `bx caps --json` (plain) vs `bx caps --full --json`.
-	code, summaryJSON, errOut := execAs(hermesDir, "", "caps", "--json")
+	code, summaryJSON, errOut := execAs(alphaDir, "", "caps", "--json")
 	if code != exitOK || errOut != "" {
-		t.Fatalf("hermes caps --json: code=%d err=%q", code, errOut)
+		t.Fatalf("alpha caps --json: code=%d err=%q", code, errOut)
 	}
 	var summary map[string]any
 	if err := json.Unmarshal([]byte(summaryJSON), &summary); err != nil {
@@ -247,29 +247,29 @@ func TestCLICapabilitiesAndPerClientPolicy(t *testing.T) {
 		t.Fatalf("plain bx caps --json missing capabilities:\n%s", summaryJSON)
 	}
 
-	code, fullOut, errOut := execAs(hermesDir, "", "caps", "--full")
+	code, fullOut, errOut := execAs(alphaDir, "", "caps", "--full")
 	if code != exitOK || errOut != "" {
-		t.Fatalf("hermes caps --full: code=%d err=%q", code, errOut)
+		t.Fatalf("alpha caps --full: code=%d err=%q", code, errOut)
 	}
 	for _, want := range []string{
 		"github-read=OWNER/REPO - Read code, pull requests, issues and CI runs.",
 		"    github:contents:read={repo}",
-		"branch_prefix: agent/" + hermesName + "/",
+		"branch_prefix: agent/" + alphaName + "/",
 		"permissions:",
 		"standing github:contents:read acme/*",
 	} {
 		if !strings.Contains(fullOut, want) {
-			t.Errorf("hermes bx caps --full missing %q:\n%s", want, fullOut)
+			t.Errorf("alpha bx caps --full missing %q:\n%s", want, fullOut)
 		}
 	}
 
-	// t3 sees only repo-dev (not github-read).
-	code, t3CapsOut, errOut := execAs(t3Dir, "", "caps")
+	// sigma sees only repo-dev (not github-read).
+	code, sigmaCapsOut, errOut := execAs(sigmaDir, "", "caps")
 	if code != exitOK || errOut != "" {
-		t.Fatalf("t3 caps: code=%d err=%q", code, errOut)
+		t.Fatalf("sigma caps: code=%d err=%q", code, errOut)
 	}
-	if !strings.Contains(t3CapsOut, "repo-dev=OWNER/REPO") || strings.Contains(t3CapsOut, "github-read") {
-		t.Fatalf("t3 bx caps wrong visibility:\n%s", t3CapsOut)
+	if !strings.Contains(sigmaCapsOut, "repo-dev=OWNER/REPO") || strings.Contains(sigmaCapsOut, "github-read") {
+		t.Fatalf("sigma bx caps wrong visibility:\n%s", sigmaCapsOut)
 	}
 
 	// other sees none defined and gets pointed to bx caps --full.
@@ -281,56 +281,56 @@ func TestCLICapabilitiesAndPerClientPolicy(t *testing.T) {
 		t.Fatalf("other bx caps missing empty-capabilities guidance:\n%s", otherCapsOut)
 	}
 
-	// 2. hermes auto-approved `bx add repo-dev=acme/app`, grouped status, partial release, capability release.
-	code, addOut, errOut := execAs(hermesDir, "", "add", "repo-dev=acme/app")
+	// 2. alpha auto-approved `bx add repo-dev=acme/app`, grouped status, partial release, capability release.
+	code, addOut, errOut := execAs(alphaDir, "", "add", "repo-dev=acme/app")
 	if code != exitOK || errOut != "" {
-		t.Fatalf("hermes bx add repo-dev: code=%d out=%q err=%q", code, addOut, errOut)
+		t.Fatalf("alpha bx add repo-dev: code=%d out=%q err=%q", code, addOut, errOut)
 	}
-	code, statusOut, errOut := execAs(hermesDir, "", "status")
+	code, statusOut, errOut := execAs(alphaDir, "", "status")
 	if code != exitOK || errOut != "" {
-		t.Fatalf("hermes bx status: code=%d err=%q", code, errOut)
+		t.Fatalf("alpha bx status: code=%d err=%q", code, errOut)
 	}
 	if !strings.Contains(statusOut, "repo-dev acme/app (until 2026-07-10T10:00:00Z)") {
-		t.Fatalf("hermes plain bx status missing grouped capability line:\n%s", statusOut)
+		t.Fatalf("alpha plain bx status missing grouped capability line:\n%s", statusOut)
 	}
 	if strings.Contains(statusOut, "3 permissions") {
 		t.Fatalf("bx status must not show permission counts:\n%s", statusOut)
 	}
 
 	// Partial release: remove sign:commit, verify `(partial, until ...)` and `--full` shows `ended sign:commit`.
-	code, _, errOut = execAs(hermesDir, "", "rm", "sign:commit")
+	code, _, errOut = execAs(alphaDir, "", "rm", "sign:commit")
 	if code != exitOK || errOut != "" {
-		t.Fatalf("hermes bx rm sign:commit: code=%d err=%q", code, errOut)
+		t.Fatalf("alpha bx rm sign:commit: code=%d err=%q", code, errOut)
 	}
-	code, partialStatus, errOut := execAs(hermesDir, "", "status")
+	code, partialStatus, errOut := execAs(alphaDir, "", "status")
 	if code != exitOK || errOut != "" {
-		t.Fatalf("hermes bx status partial: code=%d err=%q", code, errOut)
+		t.Fatalf("alpha bx status partial: code=%d err=%q", code, errOut)
 	}
 	if !strings.Contains(partialStatus, "repo-dev acme/app (partial, until 2026-07-10T10:00:00Z)") {
-		t.Fatalf("hermes partial bx status missing partial marker:\n%s", partialStatus)
+		t.Fatalf("alpha partial bx status missing partial marker:\n%s", partialStatus)
 	}
-	code, fullStatus, errOut := execAs(hermesDir, "", "status", "--full")
+	code, fullStatus, errOut := execAs(alphaDir, "", "status", "--full")
 	if code != exitOK || errOut != "" {
-		t.Fatalf("hermes bx status --full: code=%d err=%q", code, errOut)
+		t.Fatalf("alpha bx status --full: code=%d err=%q", code, errOut)
 	}
 	if !strings.Contains(fullStatus, "ended sign:commit") || !strings.Contains(fullStatus, "live github:pull-requests:write acme/app") {
-		t.Fatalf("hermes bx status --full missing pair statuses:\n%s", fullStatus)
+		t.Fatalf("alpha bx status --full missing pair statuses:\n%s", fullStatus)
 	}
 
 	// Capability release removes remaining pairs.
-	code, _, errOut = execAs(hermesDir, "", "rm", "repo-dev=acme/app")
+	code, _, errOut = execAs(alphaDir, "", "rm", "repo-dev=acme/app")
 	if code != exitOK || errOut != "" {
-		t.Fatalf("hermes bx rm repo-dev: code=%d err=%q", code, errOut)
+		t.Fatalf("alpha bx rm repo-dev: code=%d err=%q", code, errOut)
 	}
-	code, afterRm, _ := execAs(hermesDir, "", "status", "--full")
+	code, afterRm, _ := execAs(alphaDir, "", "status", "--full")
 	if code != exitOK || !strings.Contains(afterRm, "live_grants: 0") {
 		t.Fatalf("expected 0 live grants after capability rm:\n%s", afterRm)
 	}
 
-	// 3. t3 gets pending approval (exit 10), other is refused (exit 1).
-	code, t3Add, errOut := execAs(t3Dir, "", "add", "repo-dev=acme/app")
-	if code != exitPending || errOut != "" || !strings.Contains(t3Add, "approval_url: ") {
-		t.Fatalf("t3 bx add repo-dev = code=%d out=%q err=%q, want pending", code, t3Add, errOut)
+	// 3. sigma gets pending approval (exit 10), other is refused (exit 1).
+	code, sigmaAdd, errOut := execAs(sigmaDir, "", "add", "repo-dev=acme/app")
+	if code != exitPending || errOut != "" || !strings.Contains(sigmaAdd, "approval_url: ") {
+		t.Fatalf("sigma bx add repo-dev = code=%d out=%q err=%q, want pending", code, sigmaAdd, errOut)
 	}
 	code, otherAdd, otherErr := execAs(otherDir, "", "add", "repo-dev=acme/app")
 	if code != exitError || otherAdd != "" || !strings.Contains(otherErr, "bx caps") {
@@ -338,7 +338,7 @@ func TestCLICapabilitiesAndPerClientPolicy(t *testing.T) {
 	}
 
 	// 4. Removed github:read shorthand is refused with clear guidance pointing to bx caps.
-	code, ghReadOut, ghReadErr := execAs(hermesDir, "", "add", "github:read=acme/app")
+	code, ghReadOut, ghReadErr := execAs(alphaDir, "", "add", "github:read=acme/app")
 	if code != exitError || ghReadOut != "" || !strings.Contains(ghReadErr, "bx caps") {
 		t.Fatalf("bx add github:read = code=%d out=%q err=%q", code, ghReadOut, ghReadErr)
 	}

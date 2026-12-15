@@ -19,18 +19,18 @@ import (
 )
 
 const (
-	hermesToken = "gwc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ"
-	t3Token     = "gwc_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBQ"
-	otherToken  = "gwc_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCQ"
+	alphaToken = "gwc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ"
+	sigmaToken = "gwc_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBQ"
+	otherToken = "gwc_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCQ"
 )
 
 func multiClientCapConfig(t *testing.T) *config.Config {
 	t.Helper()
 	cfg := enrolled.Config(t, testConfig(), time.Now())
 	cfg.Clients = map[string]config.ClientConfig{
-		"hermes": {TokenHash: config.HashClientToken(hermesToken)},
-		"t3":     {TokenHash: config.HashClientToken(t3Token)},
-		"other":  {TokenHash: config.HashClientToken(otherToken)},
+		"alpha": {TokenHash: config.HashClientToken(alphaToken)},
+		"sigma": {TokenHash: config.HashClientToken(sigmaToken)},
+		"other": {TokenHash: config.HashClientToken(otherToken)},
 	}
 	cfg.Capabilities = map[string]config.CapabilityConfig{
 		"github-read": {
@@ -51,9 +51,9 @@ func multiClientCapConfig(t *testing.T) *config.Config {
 				"sign:commit",
 			},
 		},
-		"hermes-only": {
-			Description: "Hermes-only signing capability.",
-			Clients:     []string{"hermes"},
+		"alpha-only": {
+			Description: "Alpha-only signing capability.",
+			Clients:     []string{"alpha"},
 			Pairs:       []string{"sign:commit"},
 		},
 	}
@@ -71,27 +71,27 @@ func multiClientCapConfig(t *testing.T) *config.Config {
 			"github:actions:read acme/*",
 		},
 		"repo-dev-acme": {"repo-dev acme/*"},
-		"hermes-sign":   {"sign:commit"},
+		"alpha-sign":    {"sign:commit"},
 	}
 	cfg.Access = map[string]*config.AccessEntry{
 		config.BuiltinPermSessions: {Principals: []string{"user:alice"}},
 		config.BuiltinPermRevoke:   {Principals: []string{"user:alice"}},
 		"github-read-all": {
-			Clients: []string{"hermes"},
+			Clients: []string{"alpha"},
 			None:    true,
 		},
 		"github-read-acme": {
-			Clients: []string{"hermes"},
+			Clients: []string{"alpha"},
 			None:    true,
 		},
 		"repo-dev-acme": {
 			Mappings: []config.AccessEntry{
-				{Clients: []string{"hermes"}, None: true},
-				{Clients: []string{"t3"}, Principals: []string{"user:alice"}},
+				{Clients: []string{"alpha"}, None: true},
+				{Clients: []string{"sigma"}, Principals: []string{"user:alice"}},
 			},
 		},
-		"hermes-sign": {
-			Clients: []string{"hermes"},
+		"alpha-sign": {
+			Clients: []string{"alpha"},
 			None:    true,
 		},
 	}
@@ -117,42 +117,42 @@ func TestCapabilitiesPerClientAutoManualRefusalAndAudit(t *testing.T) {
 	defer mgr.Close()
 
 	ctx := t.Context()
-	_, hermesID := enrollClientIdentity(t, mgr, hermesToken)
-	_, t3ID := enrollClientIdentity(t, mgr, t3Token)
+	_, alphaID := enrollClientIdentity(t, mgr, alphaToken)
+	_, sigmaID := enrollClientIdentity(t, mgr, sigmaToken)
 	_, otherID := enrollClientIdentity(t, mgr, otherToken)
 
 	// 1. Capabilities discovery is filtered per client; standing github-read is grouped once (no redundant acme/*).
-	hermesCaps, err := mgr.Capabilities(ctx, hermesID)
+	alphaCaps, err := mgr.Capabilities(ctx, alphaID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var hermesCapNames []string
-	for _, c := range hermesCaps.Capabilities {
-		hermesCapNames = append(hermesCapNames, c.Name)
+	var alphaCapNames []string
+	for _, c := range alphaCaps.Capabilities {
+		alphaCapNames = append(alphaCapNames, c.Name)
 	}
-	if !slices.Equal(hermesCapNames, []string{"github-read", "hermes-only", "repo-dev"}) {
-		t.Fatalf("hermes capabilities = %v", hermesCapNames)
+	if !slices.Equal(alphaCapNames, []string{"alpha-only", "github-read", "repo-dev"}) {
+		t.Fatalf("alpha capabilities = %v", alphaCapNames)
 	}
 	var standingNames []string
-	for _, a := range hermesCaps.CapabilityAccess {
+	for _, a := range alphaCaps.CapabilityAccess {
 		if a.Standing {
 			standingNames = append(standingNames, a.Name+" "+a.Target)
 		}
 	}
 	if !slices.Contains(standingNames, "github-read *") || slices.Contains(standingNames, "github-read acme/*") {
-		t.Fatalf("hermes standing CapabilityAccess = %v, want github-read * without redundant acme/*", standingNames)
+		t.Fatalf("alpha standing CapabilityAccess = %v, want github-read * without redundant acme/*", standingNames)
 	}
 
-	t3Caps, err := mgr.Capabilities(ctx, t3ID)
+	sigmaCaps, err := mgr.Capabilities(ctx, sigmaID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var t3CapNames []string
-	for _, c := range t3Caps.Capabilities {
-		t3CapNames = append(t3CapNames, c.Name)
+	var sigmaCapNames []string
+	for _, c := range sigmaCaps.Capabilities {
+		sigmaCapNames = append(sigmaCapNames, c.Name)
 	}
-	if !slices.Equal(t3CapNames, []string{"repo-dev"}) {
-		t.Fatalf("t3 capabilities = %v, want [repo-dev]", t3CapNames)
+	if !slices.Equal(sigmaCapNames, []string{"repo-dev"}) {
+		t.Fatalf("sigma capabilities = %v, want [repo-dev]", sigmaCapNames)
 	}
 
 	otherCaps, err := mgr.Capabilities(ctx, otherID)
@@ -163,15 +163,15 @@ func TestCapabilitiesPerClientAutoManualRefusalAndAudit(t *testing.T) {
 		t.Fatalf("other capabilities = %+v, want empty", otherCaps.Capabilities)
 	}
 
-	// 2. hermes gets repo-dev=acme/app auto-approved as one set with capability recorded and audited.
-	hermesReq, err := mgr.RequestAccess(ctx, RequestAccessInput{
-		Identity: hermesID,
+	// 2. alpha gets repo-dev=acme/app auto-approved as one set with capability recorded and audited.
+	alphaReq, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Identity: alphaID,
 		Pairs:    []PairInput{{Permission: "repo-dev", Target: "acme/app"}},
 	})
-	if err != nil || !hermesReq.GrantedImmediately || len(hermesReq.Outcomes) != 4 {
-		t.Fatalf("hermes repo-dev add = %+v, %v", hermesReq, err)
+	if err != nil || !alphaReq.GrantedImmediately || len(alphaReq.Outcomes) != 4 {
+		t.Fatalf("alpha repo-dev add = %+v, %v", alphaReq, err)
 	}
-	for _, o := range hermesReq.Outcomes {
+	for _, o := range alphaReq.Outcomes {
 		if o.Capability == nil || o.Capability.Name != "repo-dev" || o.Capability.Target != "acme/app" {
 			t.Fatalf("outcome missing capability ref: %+v", o)
 		}
@@ -180,15 +180,15 @@ func TestCapabilitiesPerClientAutoManualRefusalAndAudit(t *testing.T) {
 		t.Fatalf("audit log missing grant_auto_approved with capability=repo-dev:\n%s", logBuf.String())
 	}
 
-	// 3. t3 gets repo-dev=acme/app pending for alice; approval grants all 4 pairs with capability ref and audit field.
-	t3Req, err := mgr.RequestAccess(ctx, RequestAccessInput{
-		Identity: t3ID,
+	// 3. sigma gets repo-dev=acme/app pending for alice; approval grants all 4 pairs with capability ref and audit field.
+	sigmaReq, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Identity: sigmaID,
 		Pairs:    []PairInput{{Permission: "repo-dev", Target: "acme/app"}},
 	})
-	if err != nil || t3Req.Status != RequestPending || len(t3Req.Pairs) != 4 {
-		t.Fatalf("t3 repo-dev add = %+v, %v", t3Req, err)
+	if err != nil || sigmaReq.Status != RequestPending || len(sigmaReq.Pairs) != 4 {
+		t.Fatalf("sigma repo-dev add = %+v, %v", sigmaReq, err)
 	}
-	view, err := mgr.ApprovePageView(ctx, t3Req.RequestID)
+	view, err := mgr.ApprovePageView(ctx, sigmaReq.RequestID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestCapabilitiesPerClientAutoManualRefusalAndAudit(t *testing.T) {
 			t.Fatalf("ApprovePageView pair missing capability ref: %+v", pv)
 		}
 	}
-	approveRes, err := mgr.ApproveRequest(WithRequestNonce(WithApprovalTerms(ctx, view.Terms), view.RequestNonce), t3Req.RequestID, "alice", nil)
+	approveRes, err := mgr.ApproveRequest(WithRequestNonce(WithApprovalTerms(ctx, view.Terms), view.RequestNonce), sigmaReq.RequestID, "alice", nil)
 	if err != nil || len(approveRes.GrantIDs) != 4 {
 		t.Fatalf("ApproveRequest = %+v, %v", approveRes, err)
 	}
@@ -208,18 +208,18 @@ func TestCapabilitiesPerClientAutoManualRefusalAndAudit(t *testing.T) {
 		t.Fatalf("audit log missing grant_approved with capability=repo-dev:\n%s", logBuf.String())
 	}
 
-	// 4. Individual pair not covered outside capability rule is refused for t3.
+	// 4. Individual pair not covered outside capability rule is refused for sigma.
 	if _, err := mgr.RequestAccess(ctx, RequestAccessInput{
-		Identity: t3ID,
+		Identity: sigmaID,
 		Pairs:    []PairInput{{Permission: "sign:commit"}},
 	}); err == nil {
-		t.Fatal("t3 individual sign:commit unexpectedly succeeded")
+		t.Fatal("sigma individual sign:commit unexpectedly succeeded")
 	}
 
-	// 5. other is refused for repo-dev and hermes-only without revealing other clients have them.
+	// 5. other is refused for repo-dev and alpha-only without revealing other clients have them.
 	for _, pair := range []PairInput{
 		{Permission: "repo-dev", Target: "acme/app"},
-		{Permission: "hermes-only"},
+		{Permission: "alpha-only"},
 		{Permission: "github:read", Target: "acme/app"},
 	} {
 		_, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: otherID, Pairs: []PairInput{pair}})
@@ -227,75 +227,75 @@ func TestCapabilitiesPerClientAutoManualRefusalAndAudit(t *testing.T) {
 		if !errors.As(err, &bad) || len(bad.issues) != 1 || bad.issues[0].Code != errcode.InvalidPair {
 			t.Fatalf("other request %+v err = %v, want invalid_pair", pair, err)
 		}
-		if strings.Contains(bad.issues[0].Message, "hermes") || strings.Contains(bad.issues[0].Message, "t3") {
+		if strings.Contains(bad.issues[0].Message, "alpha") || strings.Contains(bad.issues[0].Message, "sigma") {
 			t.Fatalf("refusal leaked other client name: %+v", bad.issues[0])
 		}
 	}
 
-	// 6. t3 requesting hermes-only is refused as unknown capability.
+	// 6. sigma requesting alpha-only is refused as unknown capability.
 	if _, err := mgr.RequestAccess(ctx, RequestAccessInput{
-		Identity: t3ID,
-		Pairs:    []PairInput{{Permission: "hermes-only"}},
+		Identity: sigmaID,
+		Pairs:    []PairInput{{Permission: "alpha-only"}},
 	}); err == nil {
-		t.Fatal("t3 hermes-only unexpectedly succeeded")
+		t.Fatal("sigma alpha-only unexpectedly succeeded")
 	}
 
-	// 7. Partial release: for hermes, sign:commit is still covered by standing access,
-	// whereas for t3 (no standing sign:commit) releasing sign:commit marks CapabilityAccess partial.
-	if _, err := mgr.core.release(ctx, hermesID, releaseInput{
+	// 7. Partial release: for alpha, sign:commit is still covered by standing access,
+	// whereas for sigma (no standing sign:commit) releasing sign:commit marks CapabilityAccess partial.
+	if _, err := mgr.core.release(ctx, alphaID, releaseInput{
 		Pairs: []releasePair{{Permission: "sign:commit"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	capsAfterHermesPartial, err := mgr.Capabilities(ctx, hermesID)
+	capsAfterAlphaPartial, err := mgr.Capabilities(ctx, alphaID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var hermesRepoDev *CapabilityAccess
-	for i := range capsAfterHermesPartial.CapabilityAccess {
-		if capsAfterHermesPartial.CapabilityAccess[i].Name == "repo-dev" && capsAfterHermesPartial.CapabilityAccess[i].Target == "acme/app" {
-			hermesRepoDev = &capsAfterHermesPartial.CapabilityAccess[i]
+	var alphaRepoDev *CapabilityAccess
+	for i := range capsAfterAlphaPartial.CapabilityAccess {
+		if capsAfterAlphaPartial.CapabilityAccess[i].Name == "repo-dev" && capsAfterAlphaPartial.CapabilityAccess[i].Target == "acme/app" {
+			alphaRepoDev = &capsAfterAlphaPartial.CapabilityAccess[i]
 		}
 	}
-	if hermesRepoDev == nil || hermesRepoDev.Partial {
-		t.Fatalf("expected non-partial repo-dev for hermes (standing sign:commit covers it), got %+v", capsAfterHermesPartial.CapabilityAccess)
+	if alphaRepoDev == nil || alphaRepoDev.Partial {
+		t.Fatalf("expected non-partial repo-dev for alpha (standing sign:commit covers it), got %+v", capsAfterAlphaPartial.CapabilityAccess)
 	}
 
-	if _, err := mgr.core.release(ctx, t3ID, releaseInput{
+	if _, err := mgr.core.release(ctx, sigmaID, releaseInput{
 		Pairs: []releasePair{{Permission: "sign:commit"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t3AfterPartial, err := mgr.Capabilities(ctx, t3ID)
+	sigmaAfterPartial, err := mgr.Capabilities(ctx, sigmaID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(t3AfterPartial.CapabilityAccess) != 1 || !t3AfterPartial.CapabilityAccess[0].Partial {
-		t.Fatalf("t3 partial CapabilityAccess = %+v", t3AfterPartial.CapabilityAccess)
+	if len(sigmaAfterPartial.CapabilityAccess) != 1 || !sigmaAfterPartial.CapabilityAccess[0].Partial {
+		t.Fatalf("sigma partial CapabilityAccess = %+v", sigmaAfterPartial.CapabilityAccess)
 	}
 	var endedPerms []string
-	for _, p := range t3AfterPartial.CapabilityAccess[0].Pairs {
+	for _, p := range sigmaAfterPartial.CapabilityAccess[0].Pairs {
 		if !p.Live {
 			endedPerms = append(endedPerms, p.Permission)
 		}
 	}
 	if !slices.Equal(endedPerms, []string{"sign:commit"}) {
-		t.Fatalf("t3 ended pairs = %v, want [sign:commit]", endedPerms)
+		t.Fatalf("sigma ended pairs = %v, want [sign:commit]", endedPerms)
 	}
 
 	// Releasing by capability name releases all remaining pairs of repo-dev=acme/app.
-	rel, err := mgr.core.release(ctx, t3ID, releaseInput{
+	rel, err := mgr.core.release(ctx, sigmaID, releaseInput{
 		Pairs: []releasePair{{Permission: "repo-dev", Target: "acme/app"}},
 	})
 	if err != nil || len(rel.ReleasedGrantIDs) != 3 {
 		t.Fatalf("release repo-dev = %+v, %v, want 3 released grants", rel, err)
 	}
-	t3AfterRel, err := mgr.Capabilities(ctx, t3ID)
+	sigmaAfterRel, err := mgr.Capabilities(ctx, sigmaID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(t3AfterRel.LiveGrants) != 0 || len(t3AfterRel.CapabilityAccess) != 0 {
-		t.Fatalf("expected no remaining grants for t3, got grants=%d caps=%+v", len(t3AfterRel.LiveGrants), t3AfterRel.CapabilityAccess)
+	if len(sigmaAfterRel.LiveGrants) != 0 || len(sigmaAfterRel.CapabilityAccess) != 0 {
+		t.Fatalf("expected no remaining grants for sigma, got grants=%d caps=%+v", len(sigmaAfterRel.LiveGrants), sigmaAfterRel.CapabilityAccess)
 	}
 }
 
@@ -356,34 +356,34 @@ func TestReloadPerClientRemovesGrantsStandingAndPending(t *testing.T) {
 	defer mgr.Close()
 
 	ctx := t.Context()
-	hermesPeer, hermesID := enrollClientIdentity(t, mgr, hermesToken)
-	t3Peer, t3ID := enrollClientIdentity(t, mgr, t3Token)
+	alphaPeer, alphaID := enrollClientIdentity(t, mgr, alphaToken)
+	sigmaPeer, sigmaID := enrollClientIdentity(t, mgr, sigmaToken)
 
-	// hermes gets auto-approved repo-dev grant AND uses standing github:contents:read.
+	// alpha gets auto-approved repo-dev grant AND uses standing github:contents:read.
 	if _, err := mgr.RequestAccess(ctx, RequestAccessInput{
-		Identity: hermesID,
+		Identity: alphaID,
 		Pairs:    []PairInput{{Permission: "repo-dev", Target: "acme/app"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	standingAuth, err := mgr.Authorize(ctx, hermesID, concPair(t, "github:contents:read", "acme/app"))
+	standingAuth, err := mgr.Authorize(ctx, alphaID, concPair(t, "github:contents:read", "acme/app"))
 	if err != nil {
-		t.Fatalf("hermes standing read: %v", err)
+		t.Fatalf("alpha standing read: %v", err)
 	}
 	standingCtx, cancel := standingAuth.BindContext(context.Background())
 	defer cancel()
 
-	// t3 creates a pending request for repo-dev=acme/app.
-	t3Req, err := mgr.RequestAccess(ctx, RequestAccessInput{
-		Identity: t3ID,
+	// sigma creates a pending request for repo-dev=acme/app.
+	sigmaReq, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Identity: sigmaID,
 		Pairs:    []PairInput{{Permission: "repo-dev", Target: "acme/app"}},
 	})
-	if err != nil || t3Req.Status != RequestPending {
-		t.Fatalf("t3 pending = %+v, %v", t3Req, err)
+	if err != nil || sigmaReq.Status != RequestPending {
+		t.Fatalf("sigma pending = %+v, %v", sigmaReq, err)
 	}
 
-	// Reload: move hermes from auto-approved to manual (user:alice), remove hermes from github-read-all/acme,
-	// and remove t3 from repo-dev-acme entirely.
+	// Reload: move alpha from auto-approved to manual (user:alice), remove alpha from github-read-all/acme,
+	// and remove sigma from repo-dev-acme entirely.
 	next := *cfg
 	next.Access = map[string]*config.AccessEntry{
 		config.BuiltinPermSessions: {Principals: []string{"user:alice"}},
@@ -398,42 +398,42 @@ func TestReloadPerClientRemovesGrantsStandingAndPending(t *testing.T) {
 		},
 		"repo-dev-acme": {
 			Mappings: []config.AccessEntry{
-				{Clients: []string{"hermes"}, Principals: []string{"user:alice"}},
+				{Clients: []string{"alpha"}, Principals: []string{"user:alice"}},
 			},
 		},
-		"hermes-sign": {
-			Clients: []string{"hermes"},
+		"alpha-sign": {
+			Clients: []string{"alpha"},
 			None:    true,
 		},
 	}
 	if err := mgr.applyConfig(mgr.core, &next, nil); err != nil {
 		t.Fatalf("applyConfig: %v", err)
 	}
-	hermesID = admitTestPeer(t, mgr, hermesPeer)
-	t3ID = admitTestPeer(t, mgr, t3Peer)
+	alphaID = admitTestPeer(t, mgr, alphaPeer)
+	sigmaID = admitTestPeer(t, mgr, sigmaPeer)
 
-	// hermes's auto-approved grants must be revoked because hermes moved from approvers:none to user:alice.
-	hermesCaps, err := mgr.Capabilities(ctx, hermesID)
+	// alpha's auto-approved grants must be revoked because alpha moved from approvers:none to user:alice.
+	alphaCaps, err := mgr.Capabilities(ctx, alphaID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(hermesCaps.LiveGrants) != 0 {
-		t.Fatalf("hermes auto grants survived move to manual mapping: %+v", hermesCaps.LiveGrants)
+	if len(alphaCaps.LiveGrants) != 0 {
+		t.Fatalf("alpha auto grants survived move to manual mapping: %+v", alphaCaps.LiveGrants)
 	}
-	// hermes's standing access in-flight context must be canceled.
+	// alpha's standing access in-flight context must be canceled.
 	if standingCtx.Err() == nil {
-		t.Fatal("hermes standing access survived client removal")
+		t.Fatal("alpha standing access survived client removal")
 	}
-	if _, err := mgr.Authorize(ctx, hermesID, concPair(t, "github:contents:read", "acme/app")); err == nil {
-		t.Fatal("hermes standing read still allowed after client removal")
+	if _, err := mgr.Authorize(ctx, alphaID, concPair(t, "github:contents:read", "acme/app")); err == nil {
+		t.Fatal("alpha standing read still allowed after client removal")
 	}
 
-	// t3's pending request must be canceled (expired with config_changed).
-	t3Status, err := mgr.core.requestStatus(ctx, t3ID, t3Req.RequestID, 0)
+	// sigma's pending request must be canceled (expired with config_changed).
+	sigmaStatus, err := mgr.core.requestStatus(ctx, sigmaID, sigmaReq.RequestID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if t3Status.Status != RequestExpired || t3Status.TerminalReason != reasonConfigChanged.String() {
-		t.Fatalf("t3 pending status after reload = %+v, want expired/config_changed", t3Status)
+	if sigmaStatus.Status != RequestExpired || sigmaStatus.TerminalReason != reasonConfigChanged.String() {
+		t.Fatalf("sigma pending status after reload = %+v, want expired/config_changed", sigmaStatus)
 	}
 }

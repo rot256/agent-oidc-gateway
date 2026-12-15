@@ -40,7 +40,7 @@ func TestCapabilitiesReviewEmptyOutputAndStanding(t *testing.T) {
 func TestCapabilitiesReviewSummaryJSONRetainsUnrepresentedGrant(t *testing.T) {
 	c := gwclient.CapabilitiesResponse{
 		Name:   "worker",
-		Client: "hermes",
+		Client: "alpha",
 		LiveGrants: []gwclient.RequestPairResult{
 			{
 				GrantID:    "gr_live1",

@@ -32,14 +32,14 @@ func TestCapabilitiesReviewListingAndRequestAgreement(t *testing.T) {
 			cfg.CredentialGroups = map[string][]string{"work-group": v.rules}
 			cfg.Access = map[string]*config.AccessEntry{
 				config.BuiltinPermSessions: {Principals: []string{"user:alice"}},
-				"work-group":               {Clients: []string{"hermes"}, Principals: []string{"user:alice"}},
+				"work-group":               {Clients: []string{"alpha"}, Principals: []string{"user:alice"}},
 			}
 			m, err := NewUnlocked(cfg, nil, WithGitHubRepoResolver(githubrepo.Resolve))
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer m.Close()
-			peer, id := enrollClientIdentity(t, m, hermesToken)
+			peer, id := enrollClientIdentity(t, m, alphaToken)
 			if v.name == "matching-agent" {
 				next := *cfg
 				next.CredentialGroups = map[string][]string{
@@ -166,7 +166,7 @@ func TestCapabilitiesReviewReloadRegrouping(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	peer, id := enrollClientIdentity(t, m, hermesToken)
+	peer, id := enrollClientIdentity(t, m, alphaToken)
 	if _, err := m.RequestAccess(t.Context(), RequestAccessInput{Identity: id, Pairs: []PairInput{{Permission: "tool"}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestCapabilitiesReviewReloadRetainedAddedRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	peer, id := enrollClientIdentity(t, m, hermesToken)
+	peer, id := enrollClientIdentity(t, m, alphaToken)
 	req, err := m.RequestAccess(t.Context(), RequestAccessInput{
 		Identity: id,
 		Pairs:    []PairInput{{Permission: "kit"}},
@@ -322,27 +322,27 @@ func TestCapabilitiesReviewDecisionMatrix(t *testing.T) {
 	manual := []string{c + " acme/*", i + " */app"}
 	longA, longB := strings.Repeat("a", 34), strings.Repeat("b", 34)
 	for _, x := range []struct {
-		name, client, repo                           string
-		perms, hermesFree, alice, bob, limited, want []string
+		name, client, repo                          string
+		perms, alphaFree, alice, bob, limited, want []string
 	}{
-		{"named-hermes", "hermes", target, both, named, nil, nil, nil, []string{a, a}},
-		{"named-t3", "t3", target, both, named, named, nil, nil, []string{p, p}},
+		{"named-alpha", "alpha", target, both, named, nil, nil, nil, []string{a, a}},
+		{"named-sigma", "sigma", target, both, named, named, nil, nil, []string{p, p}},
 		{"named-other", "other", target, both, named, nil, nil, nil, nil},
-		{"limited", "t3", target, both, nil, named, nil, []string{"hermes"}, nil},
-		{"manual", "hermes", target, both, nil, manual, nil, nil, []string{p, p}},
-		{"standing", "hermes", target, both, manual, nil, nil, nil, []string{s, s}},
-		{"mixed", "hermes", target, both, manual[:1], manual[1:], nil, nil, []string{s, p}},
-		{"mixed-t3", "t3", target, both, manual[:1], manual[1:], nil, nil, nil},
-		{"split-manual", "hermes", target, both, nil, manual[:1], manual[1:], nil, nil},
-		{"missing-member", "hermes", target, both, manual[:1], nil, nil, nil, nil},
-		{"overlap", "hermes", target, both, manual[:1], named, nil, nil, []string{s, p}},
-		{"disjoint", "hermes", target, both, nil, []string{c + " acme/*", i + " widgets/*"}, nil, nil, nil},
-		{"prefix-suffix", "hermes", "acme/team-prod", both, nil, []string{c + " acme/team*", i + " acme/*prod"}, nil, nil, []string{p, p}},
-		{"managed", "hermes", "team_abc/app", both, nil, []string{c + " team_*/*", i + " */app"}, nil, nil, []string{p, p}},
-		{"git-suffix", "hermes", "acme/abc.gita", both, nil, []string{c + " acme/abc*", i + " acme/*.git*"}, nil, nil, []string{p, p}},
-		{"long", "hermes", "acme/" + longB + longA, both, nil, []string{c + " acme/*" + longA, i + " acme/" + longB + "*"}, nil, nil, []string{p, p}},
-		{"three", "hermes", "acme/team-api-prod", []string{c, i, k}, nil, []string{c + " acme/*api*", i + " acme/team-*", k + " acme/*-prod"}, nil, nil, []string{p, p, p}},
-		{"write-implies-read", "hermes", target, both, []string{"github:contents:write acme/*@agent/{agent}/*"}, manual[1:], nil, nil, []string{s, p}},
+		{"limited", "sigma", target, both, nil, named, nil, []string{"alpha"}, nil},
+		{"manual", "alpha", target, both, nil, manual, nil, nil, []string{p, p}},
+		{"standing", "alpha", target, both, manual, nil, nil, nil, []string{s, s}},
+		{"mixed", "alpha", target, both, manual[:1], manual[1:], nil, nil, []string{s, p}},
+		{"mixed-sigma", "sigma", target, both, manual[:1], manual[1:], nil, nil, nil},
+		{"split-manual", "alpha", target, both, nil, manual[:1], manual[1:], nil, nil},
+		{"missing-member", "alpha", target, both, manual[:1], nil, nil, nil, nil},
+		{"overlap", "alpha", target, both, manual[:1], named, nil, nil, []string{s, p}},
+		{"disjoint", "alpha", target, both, nil, []string{c + " acme/*", i + " widgets/*"}, nil, nil, nil},
+		{"prefix-suffix", "alpha", "acme/team-prod", both, nil, []string{c + " acme/team*", i + " acme/*prod"}, nil, nil, []string{p, p}},
+		{"managed", "alpha", "team_abc/app", both, nil, []string{c + " team_*/*", i + " */app"}, nil, nil, []string{p, p}},
+		{"git-suffix", "alpha", "acme/abc.gita", both, nil, []string{c + " acme/abc*", i + " acme/*.git*"}, nil, nil, []string{p, p}},
+		{"long", "alpha", "acme/" + longB + longA, both, nil, []string{c + " acme/*" + longA, i + " acme/" + longB + "*"}, nil, nil, []string{p, p}},
+		{"three", "alpha", "acme/team-api-prod", []string{c, i, k}, nil, []string{c + " acme/*api*", i + " acme/team-*", k + " acme/*-prod"}, nil, nil, []string{p, p, p}},
+		{"write-implies-read", "alpha", target, both, []string{"github:contents:write acme/*@agent/{agent}/*"}, manual[1:], nil, nil, []string{s, p}},
 	} {
 		t.Run(x.name, func(t *testing.T) {
 			cfg := multiClientCapConfig(t)
@@ -353,20 +353,20 @@ func TestCapabilitiesReviewDecisionMatrix(t *testing.T) {
 			cfg.Capabilities = map[string]config.CapabilityConfig{"work": {Description: "Work", Pairs: pairs, Clients: x.limited}}
 			cfg.CredentialGroups = map[string][]string{}
 			cfg.Access = map[string]*config.AccessEntry{config.BuiltinPermSessions: {Principals: []string{"user:alice"}}}
-			for j, g := range [][]string{x.hermesFree, x.alice, x.bob} {
+			for j, g := range [][]string{x.alphaFree, x.alice, x.bob} {
 				if len(g) == 0 {
 					continue
 				}
 				name := []string{"free", "review", "extra"}[j]
 				cfg.CredentialGroups[name] = g
-				cfg.Access[name] = []*config.AccessEntry{{None: true, Clients: []string{"hermes"}}, {Principals: []string{"user:alice"}}, {Principals: []string{"user:bob"}}}[j]
+				cfg.Access[name] = []*config.AccessEntry{{None: true, Clients: []string{"alpha"}}, {Principals: []string{"user:alice"}}, {Principals: []string{"user:bob"}}}[j]
 			}
 			m, err := NewUnlocked(cfg, nil, WithGitHubRepoResolver(githubrepo.Resolve))
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer m.Close()
-			_, id := enrollClientIdentity(t, m, map[string]string{"hermes": hermesToken, "t3": t3Token, "other": otherToken}[x.client])
+			_, id := enrollClientIdentity(t, m, map[string]string{"alpha": alphaToken, "sigma": sigmaToken, "other": otherToken}[x.client])
 			ctx := t.Context()
 			caps, err := m.Capabilities(ctx, id)
 			if err != nil {
@@ -544,7 +544,7 @@ func TestCapabilitiesReviewPublicSigningUnconfigured(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer m.Close()
-	peer, id := enrollClientIdentity(t, m, hermesToken)
+	peer, id := enrollClientIdentity(t, m, alphaToken)
 	caps, e := m.Capabilities(t.Context(), id)
 	if e != nil {
 		t.Fatal(e)
@@ -567,7 +567,7 @@ func TestCapabilitiesReviewReloadGenerationsAndRelease(t *testing.T) {
 				t.Fatal(e)
 			}
 			defer m.Close()
-			peer, id := enrollClientIdentity(t, m, hermesToken)
+			peer, id := enrollClientIdentity(t, m, alphaToken)
 			ctx := t.Context()
 			ask := func() {
 				t.Helper()
@@ -634,7 +634,7 @@ func TestCapabilitiesReviewPendingDescriptionSurvivesReload(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer m.Close()
-	_, id := enrollClientIdentity(t, m, hermesToken)
+	_, id := enrollClientIdentity(t, m, alphaToken)
 	ctx := t.Context()
 	r, e := m.RequestAccess(ctx, RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: "kit"}}})
 	if e != nil {
@@ -670,7 +670,7 @@ func TestCapabilitiesReviewAmbiguousReleaseListsGrantIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	_, id := enrollClientIdentity(t, m, hermesToken)
+	_, id := enrollClientIdentity(t, m, alphaToken)
 	ctx := t.Context()
 
 	r1, err := m.RequestAccess(ctx, RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: "work", Target: "acme/app", Lifetime: "1h"}}})
@@ -723,8 +723,8 @@ func TestCapabilitiesReviewDynamicAgentCatalogDiscoveryAndRequest(t *testing.T) 
 	}
 	defer m.Close()
 
-	exPeer, exID := enrollClientIdentity(t, m, hermesToken)
-	otherPeer, _ := enrollClientIdentity(t, m, hermesToken)
+	exPeer, exID := enrollClientIdentity(t, m, alphaToken)
+	otherPeer, _ := enrollClientIdentity(t, m, alphaToken)
 	role := exID.principal().Name() + "-role"
 	next := *cfg
 	next.AWS.Templates = map[string]aws.Template{role: cfg.AWS.Templates["example-role"]}
@@ -799,7 +799,7 @@ func TestCapabilitiesReviewReleaseAllGenerationsAndShapes(t *testing.T) {
 				t.Fatal(e)
 			}
 			defer m.Close()
-			peer, id := enrollClientIdentity(t, m, hermesToken)
+			peer, id := enrollClientIdentity(t, m, alphaToken)
 			ctx := t.Context()
 			ask := func(slug string) *RequestAccessResult {
 				t.Helper()
@@ -925,7 +925,7 @@ func TestCapabilitiesReviewPolicyConsistency(t *testing.T) {
 				t.Fatal(e)
 			}
 			defer m.Close()
-			peer, id := enrollClientIdentity(t, m, hermesToken)
+			peer, id := enrollClientIdentity(t, m, alphaToken)
 			secretName := id.principal().Name() + "-key"
 			if x == "dynamic-raw" {
 				next := *cfg
@@ -983,7 +983,7 @@ func TestCapabilitiesReviewReleaseIssuanceBoundary(t *testing.T) {
 				t.Fatal(e)
 			}
 			defer m.Close()
-			peer, id := enrollClientIdentity(t, m, hermesToken)
+			peer, id := enrollClientIdentity(t, m, alphaToken)
 			ask := func(name, target, life string) {
 				t.Helper()
 				_, e := m.RequestAccess(ctx, RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: name, Target: target, Lifetime: life}}})
@@ -1147,7 +1147,7 @@ func TestCapabilitiesReviewHeldGrantDiscovery(t *testing.T) {
 				t.Fatal(e)
 			}
 			defer m.Close()
-			_, id := enrollClientIdentity(t, m, hermesToken)
+			_, id := enrollClientIdentity(t, m, alphaToken)
 			ask := func(p, target, life string) (*RequestAccessResult, error) {
 				return m.RequestAccess(ctx, RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: p, Target: target, Lifetime: life}}})
 			}
@@ -1308,7 +1308,7 @@ func TestCapabilitiesReviewHeldStateChanges(t *testing.T) {
 					t.Fatal(e)
 				}
 				defer m.Close()
-				_, id := enrollClientIdentity(t, m, hermesToken)
+				_, id := enrollClientIdentity(t, m, alphaToken)
 				ctx := t.Context()
 				ask := func(p, target, life string) (*RequestAccessResult, error) {
 					if mode == "mixed" || mode == "standing" {
