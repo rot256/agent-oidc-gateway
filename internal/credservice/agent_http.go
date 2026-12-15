@@ -116,6 +116,13 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			case http.MethodDelete:
 				method = http.MethodDelete
 			}
+		case path == routeIntents:
+			route = routeIntents
+			if r.Method == http.MethodPost {
+				method = http.MethodPost
+			}
+		case strings.HasPrefix(path, routeIntents+"/"):
+			route, method = routeIntents+"/{id}", http.MethodDelete
 		case strings.HasPrefix(path, routePendingRequests+"/"):
 			route = routePendingRequests + "/{id}"
 		case strings.HasPrefix(path, routeRequests+"/"):
@@ -157,6 +164,8 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			allow := method
 			if route == routeRequests {
 				allow = "GET, POST, DELETE"
+			} else if route == routeIntents {
+				allow = "GET, POST"
 			} else if route == routeBearers+"/{id}" {
 				allow = "GET, DELETE"
 			} else if route == routeTokenize {
@@ -177,8 +186,8 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			}
 		}()
 		start := time.Now()
-		wantFence := (route == routeRequests || route == routeSSHCert || route == routeTokenize) && r.Method == http.MethodPost
-		countSubmission := route == routeRequests && r.Method == http.MethodPost
+		wantFence := (route == routeRequests || route == routeIntents || route == routeSSHCert || route == routeTokenize) && r.Method == http.MethodPost
+		countSubmission := (route == routeRequests || route == routeIntents) && r.Method == http.MethodPost
 		identity, fence, err := m.admit(r, wantFence, countSubmission)
 		// Every agent call is one operation: the grants it is authorized
 		// under stay held until it has answered.
@@ -254,6 +263,13 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 	}
 
 	switch route {
+	case routeIntents:
+		if r.Method == http.MethodPost {
+			return c.serveCreateIntent(w, r, identity, fence)
+		}
+		return c.serveListIntents(w, r, identity)
+	case routeIntents + "/{id}":
+		return c.serveDeleteIntent(w, r, identity)
 	case routeRawRedeem:
 		return c.serveRawRedeem(w, r, identity)
 	case routeTokenize:

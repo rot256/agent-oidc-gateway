@@ -44,6 +44,8 @@ var (
 	ErrRequestReplaced = errors.New("request ID now names a different request")
 	// ErrGrantNotFound indicates the target grant or session was not found.
 	ErrGrantNotFound = errors.New("grant or session not found")
+	// ErrIntentNotFound indicates the target intent was not found.
+	ErrIntentNotFound = errors.New("intent not found")
 	// ErrAccessDenied indicates the session lacks a valid live grant for the requested pair.
 	ErrAccessDenied = errors.New("access denied")
 	// ErrRequestExpired indicates the pending approval request expired.
@@ -133,6 +135,8 @@ type Service interface {
 	// Revocation and read-only status operations governed by gateway:sessions,
 	// gateway:revoke, and self-revoke (§5.7, §10b).
 	RevokeGrant(ctx context.Context, sessionID, grantID, actorUsername string, actorGroups []string) error
+	RevokeIntent(ctx context.Context, sessionID, intentID, actorUsername string, actorGroups []string) error
+	ClearIntentCache(ctx context.Context, sessionID, intentID, actorUsername string, actorGroups []string) (int, error)
 	RevokeSession(ctx context.Context, sessionID, actorUsername string, actorGroups []string) error
 	RevokeIdentity(ctx context.Context, principalID, actorUsername string, actorGroups []string) error
 	RevokeAll(ctx context.Context, actorUsername string, actorGroups []string) (int, error)
@@ -402,6 +406,16 @@ type ApprovePairView struct {
 	CapabilityDefID       string
 }
 
+// ApproveIntentView holds the intent details rendered on `/approve/<request_id>`
+// for an intent approval request.
+type ApproveIntentView struct {
+	IntentID string
+	Text     string
+	Scope    []string
+	Lifetime time.Duration
+	Ceiling  []config.RuleSummary
+}
+
 // ApprovePageView holds all non-secret details rendered on `/approve/<request_id>` (§5.2 step 4).
 type ApprovePageView struct {
 	Identity             IdentityView
@@ -419,17 +433,20 @@ type ApprovePageView struct {
 	// Capabilities describes the capabilities named by PairViews, as
 	// configured now; a capability no longer configured is left out.
 	Capabilities []CapabilityDescription
-	Lifetime     string
-	Refresh      bool
-	PrivateRead  bool
-	CreatedAt    time.Time
-	ExpiresAt    time.Time
-	ExpiresIn    time.Duration
+	// Intent is non-nil when this approval request is for an agent intent.
+	Intent      *ApproveIntentView
+	Lifetime    string
+	Refresh     bool
+	PrivateRead bool
+	CreatedAt   time.Time
+	ExpiresAt   time.Time
+	ExpiresIn   time.Duration
 }
 
 // ApproveRequestResult summarizes the outcome of approving a pending request (§5.2, §5.6).
 type ApproveRequestResult struct {
 	RequestID string
+	IntentID  string
 	Status    RequestState
 	GrantID   string
 	GrantIDs  []string
@@ -612,8 +629,27 @@ type SessionView struct {
 	LastUsedAt        time.Time
 	IdleFor           time.Duration
 	Grants            []GrantView
+	// Intents lists active approved intents for this session.
+	Intents []IntentView
 	// Capabilities groups the grants requested through a capability.
 	Capabilities []CapabilityAccess
+}
+
+// IntentView is a non-secret view of one active or pending intent.
+type IntentView struct {
+	ID              string               `json:"id"`
+	RequestID       string               `json:"request_id,omitempty"`
+	Status          RequestState         `json:"status"`
+	Text            string               `json:"text"`
+	Scope           []string             `json:"scope,omitempty"`
+	Lifetime        string               `json:"lifetime"`
+	ApprovedBy      string               `json:"approved_by,omitempty"`
+	CreatedAt       time.Time            `json:"created_at"`
+	ApprovedAt      time.Time            `json:"approved_at,omitzero"`
+	ExpiresAt       time.Time            `json:"expires_at"`
+	CachedDecisions int                  `json:"cached_decisions"`
+	Ceiling         []config.RuleSummary `json:"-"`
+	OwnedByActor    bool                 `json:"-"`
 }
 
 // GrantView is a non-secret view of one grant.
@@ -633,9 +669,15 @@ type GrantView struct {
 	Deadline     time.Time
 	Refreshable  bool
 	AutoApproved bool
-	SourceIP     string        `json:"source_ip,omitempty"`
-	Scope        []grants.Pair `json:"-"` // Additional restrictions shown in the owner UI.
-	OwnedByActor bool          `json:"-"` // Set only on status snapshots for a verified actor.
+	// AutoIntentID, AutoDecider, AutoModel, and AutoConfidence are populated on
+	// grants issued automatically under an approved intent.
+	AutoIntentID   string        `json:"auto_intent_id,omitempty"`
+	AutoDecider    string        `json:"auto_decider,omitempty"`
+	AutoModel      string        `json:"auto_model,omitempty"`
+	AutoConfidence *float64      `json:"auto_confidence,omitempty"`
+	SourceIP       string        `json:"source_ip,omitempty"`
+	Scope          []grants.Pair `json:"-"` // Additional restrictions shown in the owner UI.
+	OwnedByActor   bool          `json:"-"` // Set only on status snapshots for a verified actor.
 	// Capability names the capability the grant was requested through,
 	// along with its recorded description and definition identity.
 	Capability            config.CapabilityRef

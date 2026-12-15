@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,14 +25,21 @@ import (
 type ManagerOption func(*managerOpts)
 
 type managerOpts struct {
-	now              func() time.Time
-	onUnlock         func(*config.Config)
-	sweeperInterval  time.Duration
-	terminalGrace    time.Duration
-	unlockPrincipals []string
-	cloudflareOpts   []cloudflare.Option
-	repoResolver     githubpolicy.RepoIdentityResolver
-	validateReload   func([]byte, *config.Config, bool) error
+	now               func() time.Time
+	onUnlock          func(*config.Config)
+	sweeperInterval   time.Duration
+	terminalGrace     time.Duration
+	unlockPrincipals  []string
+	cloudflareOpts    []cloudflare.Option
+	repoResolver      githubpolicy.RepoIdentityResolver
+	deciderHTTPClient *http.Client
+	validateReload    func([]byte, *config.Config, bool) error
+}
+
+// WithDeciderHTTPClient overrides the HTTP client used by automatic deciders
+// (primarily for tests pointing at fake Jev or OpenAI TLS servers).
+func WithDeciderHTTPClient(client *http.Client) ManagerOption {
+	return func(o *managerOpts) { o.deciderHTTPClient = client }
 }
 
 // WithCloudflareOptions passes options to the Cloudflare token manager
@@ -278,7 +286,7 @@ func (m *Manager) initEnrollment(bootstrapCACert *x509.Certificate) {
 }
 
 func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities, emitUnlocked bool) (*config.Config, error) {
-	core := newMemoryCore(cfg, m.log, m.audit, m.opts.now, m.opts.sweeperInterval, m.opts.terminalGrace, m.opts.cloudflareOpts, m.opts.repoResolver)
+	core := newMemoryCore(cfg, m.log, m.audit, m.opts.now, m.opts.sweeperInterval, m.opts.terminalGrace, m.opts.cloudflareOpts, m.opts.repoResolver, m.opts.deciderHTTPClient)
 	core.closing = &m.closing
 	publishedCfg := core.cfg
 
@@ -652,15 +660,21 @@ func (m *Manager) ReviewRequest(ctx context.Context, requestID, actor string, gr
 	if err != nil {
 		return nil, err
 	}
-	return c.approvePageView(ctx, requestID, func(pairs []pairWithSpec) error {
+	return c.approvePageView(ctx, requestID, actor, groups, func(pr *pendingRequest) ([]string, error) {
 		liveGroups, err := checkActorSessionOnce(ctx, groups)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if !c.canApproveAllPairs(actor, liveGroups, pairs) {
-			return ErrNotAuthorized
+		if pr.intent != nil {
+			if !c.cfg.CanApproveIntent(actor, liveGroups, pr.identity.Client) {
+				return nil, ErrNotAuthorized
+			}
+			return liveGroups, nil
 		}
-		return nil
+		if !c.canApproveAllPairs(actor, liveGroups, pr.pairSpecs) {
+			return nil, ErrNotAuthorized
+		}
+		return liveGroups, nil
 	})
 }
 
@@ -691,6 +705,46 @@ func (m *Manager) RevokeGrant(ctx context.Context, sessionID, grantID, actorUser
 		return err
 	}
 	return c.RevokeGrant(ctx, sessionID, grantID, actorUsername, actorGroups)
+}
+
+func (m *Manager) RevokeIntent(ctx context.Context, sessionID, intentID, actorUsername string, actorGroups []string) error {
+	c, err := m.getCore()
+	if err != nil {
+		return err
+	}
+	return c.RevokeIntent(ctx, sessionID, intentID, actorUsername, actorGroups)
+}
+
+func (m *Manager) ClearIntentCache(ctx context.Context, sessionID, intentID, actorUsername string, actorGroups []string) (int, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return 0, err
+	}
+	return c.ClearIntentCache(ctx, sessionID, intentID, actorUsername, actorGroups)
+}
+
+func (m *Manager) CreateIntent(ctx context.Context, identity Identity, in CreateIntentInput) (*CreateIntentResult, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	return c.CreateIntent(ctx, identity, in)
+}
+
+func (m *Manager) ListIntents(ctx context.Context, identity Identity) (*ListIntentsResult, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	return c.ListIntents(ctx, identity)
+}
+
+func (m *Manager) DeleteIntent(ctx context.Context, identity Identity, intentID string) (*DeleteIntentResult, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	return c.DeleteIntent(ctx, identity, intentID)
 }
 
 func (m *Manager) RevokeSession(ctx context.Context, sessionID, actorUsername string, actorGroups []string) error {

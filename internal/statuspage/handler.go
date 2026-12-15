@@ -375,6 +375,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleDeleteStored(w, r, sess)
 	case "/revoke/grant":
 		h.handleRevoke(w, r, sess, "grant")
+	case "/revoke/intent":
+		h.handleRevoke(w, r, sess, "intent")
+	case "/intents/clear-cache":
+		h.handleRevoke(w, r, sess, "intent-cache")
 	case "/revoke/identity":
 		if !h.svc.CanRevokeAll(sess.sub, groups) {
 			h.renderError(w, r, sess, http.StatusForbidden, messageForbidden)
@@ -1318,6 +1322,36 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 			h.renderError(w, r, sess, http.StatusInternalServerError, "Bastion could not revoke access. Try again.")
 			return
 		}
+	case "intent":
+		sid := r.PostForm.Get("authority_id")
+		iid := r.PostForm.Get("intent_id")
+		if err := h.svc.RevokeIntent(actCtx, sid, iid, sess.sub, groups); err != nil && !errors.Is(err, credservice.ErrIntentNotFound) {
+			if errors.Is(err, credservice.ErrApproverSessionEnded) {
+				h.rejectUnauthenticated(w, r)
+				return
+			}
+			if errors.Is(err, credservice.ErrNotAuthorized) {
+				h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot revoke this intent.")
+				return
+			}
+			h.renderError(w, r, sess, http.StatusInternalServerError, "Bastion could not revoke this intent. Try again.")
+			return
+		}
+	case "intent-cache":
+		sid := r.PostForm.Get("authority_id")
+		iid := r.PostForm.Get("intent_id")
+		if _, err := h.svc.ClearIntentCache(actCtx, sid, iid, sess.sub, groups); err != nil && !errors.Is(err, credservice.ErrIntentNotFound) {
+			if errors.Is(err, credservice.ErrApproverSessionEnded) {
+				h.rejectUnauthenticated(w, r)
+				return
+			}
+			if errors.Is(err, credservice.ErrNotAuthorized) {
+				h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot clear this intent's cache.")
+				return
+			}
+			h.renderError(w, r, sess, http.StatusInternalServerError, "Bastion could not clear the intent cache. Try again.")
+			return
+		}
 	case "identity":
 		pid := r.PostForm.Get("principal_id")
 		if err := h.svc.RevokeIdentity(actCtx, pid, sess.sub, groups); err != nil && !errors.Is(err, credservice.ErrGrantNotFound) {
@@ -1353,6 +1387,10 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 	}
 	title, message := "Grant Revoked", "The agent can no longer use this grant."
 	switch kind {
+	case "intent":
+		title, message = "Intent Revoked", "The agent can no longer receive automatic decisions under this intent."
+	case "intent-cache":
+		title, message = "Intent Cache Cleared", "Cached automatic decisions for this intent were cleared."
 	case "identity":
 		title, message = "Agent Access Revoked", "The agent’s current access has ended."
 	case "all":

@@ -394,6 +394,9 @@ func grantStillAllowed(next *config.Config, g *grantState) bool {
 			Pair: g.pairs[0], BranchPrefix: g.branchPrefix, AgentName: g.agentName, Client: g.client,
 		})
 	}
+	if g.autoIntentID != "" {
+		return next.AutoGrantStillAllowed(g.approval().terms, g.intentApprover, g.approverGroups)
+	}
 	return approvalStillAllowed(next, g.approval())
 }
 
@@ -419,7 +422,7 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 			}
 		}
 		for _, pr := range s.pending {
-			if pr.state != RequestPending {
+			if pr.state != RequestPending || pr.intent != nil {
 				continue
 			}
 			terms := make([]config.ApprovalPair, 0, len(pr.pairSpecs))
@@ -437,6 +440,12 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 				c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", "config_reload")
 			}
 		}
+		if c.pruneSessionLocked(s, now) {
+			c.scheduleSlotExpiryLocked(s, now)
+		}
+	}
+	c.reconcileIntentsLocked(old, next, now)
+	for _, s := range c.sessionsByID {
 		if c.pruneSessionLocked(s, now) {
 			c.scheduleSlotExpiryLocked(s, now)
 		}

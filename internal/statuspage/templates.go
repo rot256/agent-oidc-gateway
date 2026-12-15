@@ -138,6 +138,20 @@ func eventLabel(event string) string {
 		return "Agent Access Revocation Denied"
 	case "all_revoked":
 		return "Bastion Access Revoked"
+	case "auto_decision":
+		return "Automatic Decision"
+	case "intent_approved":
+		return "Intent Approved"
+	case "intent_expired":
+		return "Intent Expired"
+	case "intent_revoked":
+		return "Intent Revoked"
+	case "intent_revoked_policy_change":
+		return "Intent Revoked (Policy Change)"
+	case "intent_revoke_denied":
+		return "Intent Revocation Denied"
+	case "intent_cache_cleared":
+		return "Intent Cache Cleared"
 	case "all_revoke_denied":
 		return "Bastion Access Revocation Denied"
 	case "sub":
@@ -210,7 +224,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 <span class="pill{{if .Class}} {{.Class}}{{end}}">{{.Label}}</span>
 {{- end -}}
 {{- define "rawSecretWarning" -}}When the agent redeems this grant, its process receives the secret value. It can be copied and used outside Bastion. Revoking access cannot recall copies. Rotate the secret to invalidate them.{{- end -}}
-{{- define "approver" -}}{{if .AutoApproved}}Auto-Approved{{else}}Approved by {{if .ApproverName}}<bdi title="{{.Approver}}">{{.ApproverName}}</bdi>{{else}}<code><bdi>{{.Approver}}</bdi></code>{{end}}{{end}}{{- end -}}
+{{- define "approver" -}}{{if .AutoApproved}}Auto-Approved{{else if .AutoIntentID}}Auto via <code><bdi>auto:{{.AutoIntentID}}</bdi></code>{{if .AutoDecider}} (<bdi>{{.AutoDecider}}</bdi>{{if .AutoModel}} / <bdi>{{.AutoModel}}</bdi>{{end}}{{if .AutoConfidence}}, confidence {{.AutoConfidence}}{{end}}){{end}}{{else}}Approved by {{if .ApproverName}}<bdi title="{{.Approver}}">{{.ApproverName}}</bdi>{{else}}<code><bdi>{{.Approver}}</bdi></code>{{end}}{{end}}{{- end -}}
 {{- define "grantRowMeta" -}}{{if .ShowApprover}}{{template "approver" .Grant}}{{if .Grant.LastUsedAt}} · {{end}}{{end}}{{if .Grant.LastUsedAt}}Last used {{.Grant.LastUsedAt}}{{end}}{{- end -}}
 {{- define "revokeButton" -}}
 <form class="revoke-form" method="post" action="/revoke/grant"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="authority_id" value="{{.Grant.AuthorityID}}"><input type="hidden" name="grant_id" value="{{.Grant.GrantID}}"><button class="revoke-x" type="submit" aria-label="{{.Grant.RevokeLabel}}" title="{{.Grant.RevokeLabel}}">{{revokeIcon}}</button></form>
@@ -454,9 +468,9 @@ const approvePageHTML = `
   </div>
   {{if .Notice}}<p class="notice {{.NoticeClass}}" role="alert">{{.Notice}}</p>{{end}}
   {{if eq .View.State "approved"}}
-  <p class="notice success">{{if .CloseTab}}Approved. You can close this tab. {{end}}{{if .View.ApprovedGrantsActive}}These grants are active.{{else}}Grants were created for the permissions below.{{end}}{{if .CanViewSessions}} <a href="/">View active agents</a>{{end}}</p>
+  <p class="notice success">{{if .CloseTab}}Approved. You can close this tab. {{end}}{{if .Intent}}{{if .View.ApprovedGrantsActive}}This intent is active.{{else}}This intent was approved.{{end}}{{else}}{{if .View.ApprovedGrantsActive}}These grants are active.{{else}}Grants were created for the permissions below.{{end}}{{end}}{{if .CanViewSessions}} <a href="/">View active agents</a>{{end}}</p>
   {{else if eq .View.State "declined"}}
-  <p class="notice">{{if .CloseTab}}Declined. You can close this tab. {{end}}No grants were created for the permissions below.</p>
+  <p class="notice">{{if .CloseTab}}Declined. You can close this tab. {{end}}{{if .Intent}}No intent was activated.{{else}}No grants were created for the permissions below.{{end}}</p>
   {{else if eq .View.State "expired"}}
   <p class="notice">Ask the agent to submit a new request if access is still needed.</p>
   {{else if eq .View.State "canceled"}}
@@ -468,6 +482,30 @@ const approvePageHTML = `
     <p class="identity-name"><strong><code><bdi>{{.View.Identity.Name}}</bdi></code></strong>{{if .View.Identity.Client}} <span class="muted">· Client <bdi>{{.View.Identity.Client}}</bdi></span>{{end}}</p>
   </section>
 
+  {{if .Intent}}
+  {{with .Intent}}
+  <section class="card panel" aria-labelledby="intent-heading">
+    <div class="section-heading">
+      <h2 id="intent-heading">Intent</h2>
+      <span class="muted">{{.LineCount}} {{if eq .LineCount 1}}line{{else}}lines{{end}} · {{.ByteCount}} {{if eq .ByteCount 1}}byte{{else}}bytes{{end}}</span>
+    </div>
+    <pre class="intent-text"><bdi>{{.Text}}</bdi></pre>
+    <dl class="identity-details">
+      <div><dt>Intent ID</dt><dd><code>{{.IntentID}}</code></dd></div>
+      <div><dt>Lifetime</dt><dd>{{.LifetimeLabel}}</dd></div>
+      <div><dt>Scope</dt><dd>{{if .Scope}}{{range $i, $r := .Scope}}{{if $i}}, {{end}}<code><bdi>{{$r}}</bdi></code>{{end}}{{else}}Any target within the rules below{{end}}</dd></div>
+    </dl>
+  </section>
+
+  <section class="card panel" aria-labelledby="intent-ceiling">
+    <h2 id="intent-ceiling">Automatic Rule Ceiling</h2>
+    <p class="muted">Approving this intent lets automatic deciders grant permissions only within these rules:</p>
+    <ul class="ceiling-list">
+      {{range .Ceiling}}<li>{{if .Action}}<strong>{{.Action}}</strong> {{end}}<code><bdi>{{.Raw}}</bdi></code>{{if .RawSecret}} <span class="pill danger">Unsafe</span>{{else if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}{{if .CanApprovePR}} <span class="term warning-text">Can approve pull requests.</span>{{end}}{{if .GitHubTokenWarning}} <span class="term warning-text">{{.GitHubTokenWarning}}</span>{{end}}</li>{{end}}
+    </ul>
+  </section>
+  {{end}}
+  {{else}}
   <section aria-labelledby="requested-permissions">
     <div class="section-heading">
       <h2 id="requested-permissions">Requested Permissions</h2>
@@ -480,6 +518,7 @@ const approvePageHTML = `
     </div>
     {{template "permissionList" .Permissions}}
   </section>
+  {{end}}
 
   {{if eq .View.State "pending"}}
     {{if not .AllVerified}}
@@ -551,6 +590,44 @@ const sessionsPageHTML = `
       </span>
     </summary>
     <div class="agent-body">
+      {{if .ActiveIntents}}
+      <div class="agent-intents">
+        <h3 class="repo-sublist-heading">Active Intents</h3>
+        <ul class="intent-list">
+          {{range .ActiveIntents}}
+          <li class="intent-item">
+            <div class="intent-item-head">
+              <code><bdi>{{.ID}}</bdi></code>
+              <span class="term">Approved by <code><bdi>{{.ApprovedBy}}</bdi></code> · Expires {{.ExpiresAt}} · {{count .CachedDecisions "cached decision" "cached decisions"}}</span>
+              {{if .Scope}}<span class="term">Scope: {{range $i, $r := .Scope}}{{if $i}}, {{end}}<code><bdi>{{$r}}</bdi></code>{{end}}</span>{{end}}
+            </div>
+            <details class="capability-details">
+              <summary>Show intent text</summary>
+              <pre class="intent-text"><bdi>{{.Text}}</bdi></pre>
+            </details>
+            {{if .CanManage}}
+            <div class="intent-actions">
+              {{if gt .CachedDecisions 0}}
+              <form method="post" action="/intents/clear-cache">
+                {{template "csrf" $}}
+                <input type="hidden" name="authority_id" value="{{.AuthorityID}}">
+                <input type="hidden" name="intent_id" value="{{.ID}}">
+                <button class="button-compact" type="submit">Clear Cache</button>
+              </form>
+              {{end}}
+              <form method="post" action="/revoke/intent">
+                {{template "csrf" $}}
+                <input type="hidden" name="authority_id" value="{{.AuthorityID}}">
+                <input type="hidden" name="intent_id" value="{{.ID}}">
+                <button class="button-compact decline" type="submit">Revoke Intent</button>
+              </form>
+            </div>
+            {{end}}
+          </li>
+          {{end}}
+        </ul>
+      </div>
+      {{end}}
       {{if or .Permissions.Entries .Permissions.Capabilities}}
       {{template "permissionList" .Permissions}}
       {{else}}

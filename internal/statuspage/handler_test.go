@@ -516,6 +516,12 @@ func (m *mockLockableService) DeclineRequest(context.Context, string, string, []
 func (m *mockLockableService) RevokeGrant(context.Context, string, string, string, []string) error {
 	return nil
 }
+func (m *mockLockableService) RevokeIntent(context.Context, string, string, string, []string) error {
+	return nil
+}
+func (m *mockLockableService) ClearIntentCache(context.Context, string, string, string, []string) (int, error) {
+	return 0, nil
+}
 func (m *mockLockableService) RevokeSession(context.Context, string, string, []string) error {
 	return nil
 }

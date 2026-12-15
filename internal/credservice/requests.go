@@ -612,7 +612,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		// A lifetime, refresh or redemption limit asks for a grant with
 		// those terms.
 		item.standing = standing && lifetime == "" && refresh == nil && item.maxRedemptions == 0
-		if standing && !item.standing && !cfg.IsAutoApproved(item.approvalPair()) && !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
+		if standing && !item.standing && !cfg.IsAutoApproved(item.approvalPair()) && !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) && !cfg.HasAutoPolicy(item.approvalPair()) {
 			// An approval-free rule covers the pair only at use time (a
 			// write rule covering the read); the terms ask for a grant,
 			// and no rule with an approver can give one.
@@ -739,7 +739,7 @@ func (c *memoryCore) activePendingLocked(s *sessionState, now time.Time) *pendin
 		return nil
 	}
 	for _, pr := range s.pending {
-		if pr.state == RequestPending && now.Before(pr.expiresAt) {
+		if pr.intent == nil && pr.state == RequestPending && now.Before(pr.expiresAt) {
 			return pr
 		}
 	}
@@ -1037,6 +1037,15 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			if cfg.IsAutoApproved(item.approvalPair()) {
 				continue
 			}
+			if it, _, _, _, _, _ := c.findEligibleIntentLocked(s, item.approvalPair(), item.pairWithSpec, now); it != nil {
+				continue
+			}
+			if !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
+				bad.addFor(item.index, item.pair.Permission, item.from, errcode.PermissionDenied,
+					"This pair uses automatic approval and requires an active approved intent.",
+					"Create and get an intent approved with \"bx intent\", or ask the human for access.")
+				continue
+			}
 			manual = append(manual, item)
 		}
 		checkCombinedScopeConflicts(existing, specs, heldFlags, combinedScopePairs, bad)
@@ -1077,51 +1086,184 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		s = nil
 	}
 	existing := c.activePendingLocked(s, now)
-	// A pair on a stored secret needs the secret to exist: the reference
-	// is the only thing the agent can present. The refusal says nothing
-	// else about it.
-	for _, item := range specs {
-		if item.pair.Target.Kind == grants.TargetStoredSecret && c.stored[item.pair.Target.Secret] == nil {
-			bad.add(item.index, item.pair.Permission, errcode.StoredMissing, "No stored secret matches this reference.", "Check the reference with the agent that stored the secret.")
-		}
-	}
-	if len(bad.issues) != 0 {
-		return nil, bad
-	}
-	if err := c.checkRepoBindingsLocked(s, existing, specs, bindings, now); err != nil {
-		return nil, err
-	}
-	// Authoritative commit-time Hetzner scope check under the lock (re-runs
-	// after any evidence lookup that released c.mu).
-	combinedScopePairs := c.projectHetznerScopesLocked(s, existing, specs, now)
 	heldGrants := make([]*grantState, len(specs))
 	heldFlags := make([]bool, len(specs))
 	outcomes := make([]string, len(specs))
-	for i, item := range specs {
-		binding := bindings[repoSlug(item.pair)]
-		outcomes[i] = "new"
-		if item.standing {
-			heldFlags[i] = true
-			outcomes[i] = pairEntryStanding.String()
-			continue
-		}
-		if s != nil {
-			if held, extends := c.requestCoverageLocked(s, item.pairWithSpec, now, binding.id); held != nil {
-				heldGrants[i] = held
-				heldFlags[i] = true
-				outcomes[i] = "held"
-			} else if extends != nil {
-				outcomes[i] = "extension"
+	refreshPrechecks := func() error {
+		// A pair on a stored secret needs the secret to exist: the reference
+		// is the only thing the agent can present. The refusal says nothing
+		// else about it.
+		for _, item := range specs {
+			if item.pair.Target.Kind == grants.TargetStoredSecret && c.stored[item.pair.Target.Secret] == nil {
+				bad.add(item.index, item.pair.Permission, errcode.StoredMissing, "No stored secret matches this reference.", "Check the reference with the agent that stored the secret.")
 			}
 		}
+		if len(bad.issues) != 0 {
+			return bad
+		}
+		if err := c.checkRepoBindingsLocked(s, existing, specs, bindings, now); err != nil {
+			return err
+		}
+		// Authoritative commit-time Hetzner scope check under the lock (re-runs
+		// after any evidence or decider lookup that released c.mu).
+		combinedScopePairs := c.projectHetznerScopesLocked(s, existing, specs, now)
+		for i, item := range specs {
+			heldGrants[i] = nil
+			heldFlags[i] = false
+			binding := bindings[repoSlug(item.pair)]
+			outcomes[i] = "new"
+			if item.standing {
+				heldFlags[i] = true
+				outcomes[i] = pairEntryStanding.String()
+				continue
+			}
+			if s != nil {
+				if held, extends := c.requestCoverageLocked(s, item.pairWithSpec, now, binding.id); held != nil {
+					heldGrants[i] = held
+					heldFlags[i] = true
+					outcomes[i] = "held"
+				} else if extends != nil {
+					outcomes[i] = "extension"
+				}
+			}
+		}
+		checkCombinedScopeConflicts(existing, specs, heldFlags, combinedScopePairs, bad)
+		if len(bad.issues) != 0 {
+			return bad
+		}
+		return nil
 	}
-	checkCombinedScopeConflicts(existing, specs, heldFlags, combinedScopePairs, bad)
-	if len(bad.issues) != 0 {
-		return nil, bad
+	if err := refreshPrechecks(); err != nil {
+		return nil, err
 	}
 
 	res := &RequestAccessResult{Status: RequestApproved, Outcomes: make([]RequestPairResult, len(specs))}
 	entries := make([]recordPairEntry, len(specs))
+	autoIntentMeta := make(map[int]autoDecisionGrantMeta)
+	clampedSpecs := make(map[int]pairGrantSpec)
+	for attempt := 0; attempt < 2; attempt++ {
+		bad.issues = nil
+		clear(autoIntentMeta)
+		clear(clampedSpecs)
+		prevHeld := slices.Clone(heldFlags)
+		needReeval := false
+		didUnlock := false
+		for i, item := range specs {
+			if item.standing || heldGrants[i] != nil || cfg.IsAutoApproved(item.approvalPair()) {
+				continue
+			}
+			oc, err := c.decideExplicitPairLocked(ctx, req.Identity, fence, cfg, &s, item.pairWithSpec, bindings[repoSlug(item.pair)], &now)
+			if err != nil {
+				return nil, err
+			}
+			if oc.unlocked {
+				didUnlock = true
+			}
+			switch oc.kind {
+			case autoOutcomeHeld:
+				heldGrants[i] = oc.grant
+				heldFlags[i] = true
+				outcomes[i] = "held"
+			case autoOutcomeApproved:
+				autoIntentMeta[i] = oc.meta
+				clampedSpecs[i] = oc.clampedSpec
+			case autoOutcomeStale:
+				needReeval = true
+			case autoOutcomeNoIntent:
+				if !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
+					bad.addFor(item.index, item.pair.Permission, item.from, errcode.PermissionDenied,
+						"This pair uses automatic approval and requires an active approved intent.",
+						"Create and get an intent approved with \"bx intent\", or ask the human for access.")
+				}
+			case autoOutcomeDenied:
+				if oc.policy.Fallback == config.AutoFallbackRefuse || !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
+					if oc.rateLimited {
+						secs := max(1, int((oc.retryAfter+time.Second-1)/time.Second))
+						bad.addFor(item.index, item.pair.Permission, item.from, errcode.LimitReached,
+							fmt.Sprintf("Automatic decider is rate limited, retry after %d s.", secs),
+							"Wait and retry, or ask the human to approve manually.")
+					} else {
+						bad.addFor(item.index, item.pair.Permission, item.from, errcode.PermissionDenied,
+							"Automatic decision did not approve this pair and policy does not allow human escalation.",
+							"Ask the human to review your intent or approve the pair manually.")
+					}
+				}
+			}
+			if needReeval {
+				break
+			}
+		}
+		if didUnlock {
+			existing = c.activePendingLocked(s, now)
+			// L1 & L2: re-run stored-secret existence, repo bindings, Hetzner
+			// scope projection/conflicts, and held coverage after any unlock.
+			preBad := &batchError{}
+			origBad := bad
+			bad = preBad
+			preErr := refreshPrechecks()
+			bad = origBad
+			if preErr != nil {
+				if preErr == preBad {
+					bad.issues = append(preBad.issues, bad.issues...)
+					return nil, bad
+				}
+				return nil, preErr
+			}
+			for i, item := range specs {
+				if heldGrants[i] != nil {
+					delete(autoIntentMeta, i)
+					delete(clampedSpecs, i)
+				} else if prevHeld[i] && !item.standing && !cfg.IsAutoApproved(item.approvalPair()) {
+					// A previously-held grant ended while c.mu was unlocked;
+					// re-evaluate so this pair is decided cleanly.
+					needReeval = true
+				}
+			}
+		}
+		// B1: right before issuing any grants, re-verify EVERY auto-approved
+		// pair (cached and freshly decided) under the single lock acquisition.
+		if !needReeval && !c.validateAutoBatchLocked(s, specs, autoIntentMeta, clampedSpecs, now) {
+			needReeval = true
+		}
+		if needReeval {
+			clear(autoIntentMeta)
+			clear(clampedSpecs)
+			if attempt == 0 {
+				continue
+			}
+			return nil, ErrConfigChanged
+		}
+		// Rule 101: a capability is granted as one atomic set. If any non-standing,
+		// non-held member of a capability was not auto-approved, demote every
+		// auto-intent member of that capability so it escalates together (or fails
+		// together if any member cannot escalate).
+		capIncomplete := make(map[*capabilityMeta]bool)
+		for i, item := range specs {
+			if item.from == nil || item.from.meta == nil || item.standing || heldGrants[i] != nil {
+				continue
+			}
+			_, intentAuto := autoIntentMeta[i]
+			if !cfg.IsAutoApproved(item.approvalPair()) && !intentAuto {
+				capIncomplete[item.from.meta] = true
+			}
+		}
+		if len(capIncomplete) > 0 {
+			for i, item := range specs {
+				if item.from != nil && capIncomplete[item.from.meta] {
+					delete(autoIntentMeta, i)
+					delete(clampedSpecs, i)
+				}
+			}
+		}
+		if len(bad.issues) != 0 {
+			return nil, bad
+		}
+		for i, cs := range clampedSpecs {
+			specs[i].spec = cs
+		}
+		break
+	}
+
 	var auto, manual []int
 	for i, item := range specs {
 		binding := bindings[repoSlug(item.pair)]
@@ -1152,7 +1294,8 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			res.Pairs = append(res.Pairs, item.pair)
 			continue
 		}
-		if cfg.IsAutoApproved(item.approvalPair()) {
+		_, intentAuto := autoIntentMeta[i]
+		if cfg.IsAutoApproved(item.approvalPair()) || intentAuto {
 			auto = append(auto, i)
 			entries[i] = recordPairEntry{
 				kind:        pairEntryAuto,
@@ -1285,29 +1428,50 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	for j, i := range auto {
 		item := specs[i]
 		gid := grantIDs[j]
-		gCtx, gCancel := context.WithCancel(s.ctx)
-		g := &grantState{
-			id: gid, repoBindings: bindingsForPairs(bindings, []grants.Pair{item.pair}),
-			branchPrefix:          s.principal.BranchPrefix(),
-			agentName:             s.principal.Name(),
-			client:                s.client,
-			capability:            item.capability,
-			capabilityDescription: item.capabilityDescription,
-			capabilityPairs:       slices.Clone(item.capabilityPairs),
-			capabilityDefID:       item.capabilityDefID,
-			sessionID:             s.id, pairs: []grants.Pair{item.pair}, approvedBy: "policy:none",
-			hetznerScope: item.scope, cloudflareResource: item.cloudflareResource,
-			lifetime: item.spec.lifetimeLabel, accessDuration: item.spec.accessDur, maxLifetime: item.spec.maxDur,
-			maxRedemptions: item.maxRedemptions, rawRemaining: item.maxRedemptions,
-			approvedAt: now, refreshable: item.spec.refresh, autoApproved: true, ctx: gCtx, cancel: gCancel,
+		var g *grantState
+		if meta, isIntent := autoIntentMeta[i]; isIntent {
+			if meta.fromCache {
+				c.auditAutoDecisionLocked(s.id, s.client, meta.intentID, item.pair.Permission, item.pair.Target.String(), meta.deciderName, "cache", "approve", meta.model, meta.confidence, "")
+			}
+			g = c.installAutoIntentGrantLocked(s, item.pairWithSpec, bindings[repoSlug(item.pair)], gid, meta, now)
+		} else {
+			gCtx, gCancel := context.WithCancel(s.ctx)
+			g = &grantState{
+				id: gid, repoBindings: bindingsForPairs(bindings, []grants.Pair{item.pair}),
+				branchPrefix:          s.principal.BranchPrefix(),
+				agentName:             s.principal.Name(),
+				client:                s.client,
+				capability:            item.capability,
+				capabilityDescription: item.capabilityDescription,
+				capabilityPairs:       slices.Clone(item.capabilityPairs),
+				capabilityDefID:       item.capabilityDefID,
+				sessionID:             s.id, pairs: []grants.Pair{item.pair}, approvedBy: "policy:none",
+				hetznerScope: item.scope, cloudflareResource: item.cloudflareResource,
+				lifetime: item.spec.lifetimeLabel, accessDuration: item.spec.accessDur, maxLifetime: item.spec.maxDur,
+				maxRedemptions: item.maxRedemptions, rawRemaining: item.maxRedemptions,
+				approvedAt: now, refreshable: item.spec.refresh, autoApproved: true, ctx: gCtx, cancel: gCancel,
+			}
+			if aws.IsPermission(item.pair.Permission) {
+				g.awsLease = aws.NewLease(item.pair.Target.AWS, item.awsSourceIP)
+			}
+			s.grants[gid] = g
+			s.grantOrder = append(s.grantOrder, gid)
+			c.indexGrantLocked(s, g)
+			c.scheduleGrantExpiryLocked(g, now)
+			c.queueInfoLocked("grant_auto_approved", append(append([]any{"session", s.id, "grant", gid, "client", s.client}, g.termLogArgs()...), g.capabilityLogArgs()...)...)
+			if t := item.pair.Target; t.Kind == grants.TargetStoredSecret {
+				// Who an approval-free rule shared what with; never the
+				// description or value. The agent triggers it, so it goes to
+				// the client's own log ring, not the operator ring.
+				owner := ""
+				if stored := c.stored[t.Secret]; stored != nil {
+					owner = stored.creatorID
+				}
+				c.queueInfoLocked("stored_secret_auto_shared", "session", s.id, "grant", gid,
+					"permission", item.pair.Permission, "ref", t.Secret, "owner", owner,
+					"principal_id", s.principal.ID(), "actor", "policy:none", "client", s.client)
+			}
 		}
-		if aws.IsPermission(item.pair.Permission) {
-			g.awsLease = aws.NewLease(item.pair.Target.AWS, item.awsSourceIP)
-		}
-		s.grants[gid] = g
-		s.grantOrder = append(s.grantOrder, gid)
-		c.indexGrantLocked(s, g)
-		c.scheduleGrantExpiryLocked(g, now)
 
 		entries[i].grantID = gid
 		if j == 0 {
@@ -1318,15 +1482,6 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		res.Refresh = res.Refresh && g.refreshable
 		res.ExpiresAt = earliestDeadline(res.ExpiresAt, g.expiry())
 		res.AutoGrantedPairs = append(res.AutoGrantedPairs, item.pair)
-		c.queueInfoLocked("grant_auto_approved", append(append([]any{"session", s.id, "grant", gid, "client", s.client}, g.termLogArgs()...), g.capabilityLogArgs()...)...)
-		if t := item.pair.Target; t.Kind == grants.TargetStoredSecret {
-			// Who an approval-free rule shared what with; never the
-			// description or value. The agent triggers it, so it goes to
-			// the client's own log ring, not the operator ring.
-			c.queueInfoLocked("stored_secret_auto_shared", "session", s.id, "grant", gid,
-				"permission", item.pair.Permission, "ref", t.Secret, "owner", c.stored[t.Secret].creatorID,
-				"principal_id", s.principal.ID(), "actor", "policy:none", "client", s.client)
-		}
 	}
 	if len(manual) == 0 {
 		c.cleanupEvictedIDLocked(recID, now)

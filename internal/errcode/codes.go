@@ -29,6 +29,7 @@ var (
 	GrantNotFound             = define("grant_not_found")
 	HeadChanged               = define("head_changed")
 	IdentityInactive          = define("identity_inactive")
+	IntentNotFound            = define("intent_not_found")
 	InternalError             = define("internal_error")
 	InvalidAudience           = define("invalid_audience")
 	InvalidCSR                = define("invalid_csr")

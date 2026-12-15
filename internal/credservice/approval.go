@@ -274,10 +274,10 @@ func defaultBranchBindingsForSpecs(bindings map[string]repoBinding, specs []pair
 }
 
 func (c *memoryCore) ApprovePageView(ctx context.Context, requestID string) (*ApprovePageView, error) {
-	return c.approvePageView(ctx, requestID, nil)
+	return c.approvePageView(ctx, requestID, "", nil, nil)
 }
 
-func (c *memoryCore) approvePageView(ctx context.Context, requestID string, checkAccess func([]pairWithSpec) error) (*ApprovePageView, error) {
+func (c *memoryCore) approvePageView(ctx context.Context, requestID, actor string, groups []string, checkAccess func(*pendingRequest) ([]string, error)) (*ApprovePageView, error) {
 	c.mu.Lock()
 	if c.closed {
 		c.unlock()
@@ -296,10 +296,16 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, chec
 		}
 	}
 	if checkAccess != nil {
-		if err := checkAccess(pr.pairSpecs); err != nil {
+		liveGroups, err := checkAccess(pr)
+		if err != nil {
 			c.unlock()
 			return nil, err
 		}
+		groups = liveGroups
+	}
+	if pr.intent != nil {
+		defer c.unlock()
+		return c.intentApprovePageViewLocked(pr, actor, groups, now), nil
 	}
 	needed := defaultBranchBindingsForSpecs(pr.repoBindings, pr.pairSpecs)
 	resolver := c.repoResolver
@@ -331,7 +337,7 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, chec
 			}
 		}
 		if checkAccess != nil {
-			if err := checkAccess(pr.pairSpecs); err != nil {
+			if _, err := checkAccess(pr); err != nil {
 				c.unlock()
 				return nil, err
 			}
@@ -491,6 +497,9 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	if !ok || !c.pruneSessionLocked(s, now) {
 		c.markPendingTerminalLocked(pr, RequestExpired, reasonIdentityAuthorityEnded, now)
 		return nil, ErrInvalidSession
+	}
+	if pr.intent != nil {
+		return c.approveIntentRequestLocked(ctx, pr, s, actorUsername, actorGroups, actorIssuer, actorSub)
 	}
 	// Recheck provider bindings without holding the core lock. Appending pairs
 	// to a pending request replaces pr.pairSpecs and pr.repoBindings with fresh
@@ -722,7 +731,12 @@ func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsernam
 	if pr.state != RequestPending {
 		return ErrRequestNotPending
 	}
-	if !c.canApproveAllPairs(actorUsername, actorGroups, pr.pairSpecs) {
+	if pr.intent != nil {
+		if !c.cfg.CanApproveIntent(actorUsername, actorGroups, pr.identity.Client) {
+			c.queueWarnLocked("approval_decline_denied", "request", pr.id, "actor", actorUsername)
+			return ErrNotAuthorized
+		}
+	} else if !c.canApproveAllPairs(actorUsername, actorGroups, pr.pairSpecs) {
 		c.queueWarnLocked("approval_decline_denied", "request", pr.id, "actor", actorUsername)
 		return ErrNotAuthorized
 	}

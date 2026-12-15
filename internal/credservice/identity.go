@@ -371,6 +371,7 @@ func (c *memoryCore) endSlotLocked(s *sessionState, reason terminalReason, now t
 		s.expiryTimer.Stop()
 	}
 	c.cancelSessionPendingLocked(s, reason, now)
+	c.revokeAllSessionIntentsLocked(s)
 	for _, g := range s.grants {
 		c.revokeGrantLocked(g)
 	}

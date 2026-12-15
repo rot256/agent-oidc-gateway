@@ -196,11 +196,15 @@ type grantAction struct {
 	// RevokeText is the visible text of the touch swipe button; it says
 	// "Revoke Grant" when the grant holds more than one permission, since
 	// revoking any of its rows revokes all of them.
-	RevokeText   string
-	Approver     string
-	ApproverName string
-	AutoApproved bool
-	LastUsedAt   string
+	RevokeText     string
+	Approver       string
+	ApproverName   string
+	AutoApproved   bool
+	AutoIntentID   string
+	AutoDecider    string
+	AutoModel      string
+	AutoConfidence string
+	LastUsedAt     string
 }
 
 type rightBadge struct {
@@ -477,9 +481,38 @@ func newPermissionRow(pair grants.Pair, repoName string, scope []grants.Pair) (p
 	return row, true
 }
 
+type intentCeilingRuleView struct {
+	Action             string
+	Raw                string
+	Dangerous          bool
+	RawSecret          bool
+	GitHubToken        bool
+	GitHubTokenWarning string
+	CanApprovePR       bool
+}
+
+type intentApproveView struct {
+	IntentID      string
+	Text          string
+	LineCount     int
+	ByteCount     int
+	Scope         []string
+	LifetimeLabel string
+	Ceiling       []intentCeilingRuleView
+}
+
+func countIntentLines(text string) int {
+	if text == "" {
+		return 0
+	}
+	norm := strings.TrimSuffix(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	return strings.Count(norm, "\n") + 1
+}
+
 type approveViewData struct {
 	pageData
 	View             *credservice.ApprovePageView
+	Intent           *intentApproveView
 	Permissions      permissionListView
 	ExpiresAt        string
 	HasRemaining     bool
@@ -545,6 +578,56 @@ func repoProblemText(err error) string {
 func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalEvidenceError) (approveViewData, string) {
 	data := approveViewData{View: view, AllVerified: true}
 	identity := view.Identity
+	if view.Intent != nil {
+		if view.Intent.IntentID == "" || strings.TrimSpace(view.Intent.Text) == "" ||
+			(view.State == credservice.RequestPending &&
+				(view.Terms == "" || view.RequestNonce == "" || identity.Name == "" || identity.Client == "")) {
+			return data, approvalDetailsMissing
+		}
+		ceiling := make([]intentCeilingRuleView, 0, len(view.Intent.Ceiling))
+		for _, r := range view.Intent.Ceiling {
+			raw := r.Permission
+			if r.Target != "" {
+				raw += " " + r.Target
+			}
+			isDangerous := r.Permission == "hcloud:dangerous" ||
+				r.Permission == "hetzner:storage:dangerous" ||
+				r.Permission == githubpolicy.PermToken
+			if r.Permission == githubpolicy.PermContentsWrite && r.Target != "" {
+				_, ref, hasRef := strings.Cut(r.Target, "@")
+				if !hasRef || !strings.HasPrefix(ref, "agent/{agent}/") {
+					isDangerous = true
+				}
+			}
+			item := intentCeilingRuleView{
+				Action:       permissionAction(r.Permission),
+				Raw:          raw,
+				Dangerous:    isDangerous,
+				RawSecret:    r.Permission == secretpolicy.PermTokenRaw,
+				GitHubToken:  r.Permission == githubpolicy.PermToken,
+				CanApprovePR: r.Permission == githubpolicy.PermPullRequestsWrite,
+			}
+			if item.GitHubToken {
+				item.GitHubTokenWarning = githubpolicy.TokenWarning
+			}
+			ceiling = append(ceiling, item)
+		}
+		lifetimeLabel := view.Lifetime
+		if lifetimeLabel == "" && view.Intent.Lifetime > 0 {
+			lifetimeLabel = grantval.FormatLifetime(view.Intent.Lifetime)
+		}
+		data.Intent = &intentApproveView{
+			IntentID:      view.Intent.IntentID,
+			Text:          view.Intent.Text,
+			LineCount:     countIntentLines(view.Intent.Text),
+			ByteCount:     len(view.Intent.Text),
+			Scope:         slices.Clone(view.Intent.Scope),
+			LifetimeLabel: lifetimeLabel,
+			Ceiling:       ceiling,
+		}
+		data.CanDecide = view.State == credservice.RequestPending
+		return data, ""
+	}
 	if len(view.Pairs) == 0 || !slices.EqualFunc(view.PairViews, view.Pairs, func(p credservice.ApprovePairView, pair grants.Pair) bool {
 		return p.Pair == pair && (p.Lifetime == "never" || p.AccessDuration > 0)
 	}) || (view.State == credservice.RequestPending &&
@@ -623,14 +706,20 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 }
 
 func hasGrantApprover(g *grantAction) bool {
-	return g != nil && (g.AutoApproved || g.Approver != "")
+	return g != nil && (g.AutoApproved || g.AutoIntentID != "" || g.Approver != "")
 }
 
 func sameGrantApprover(a, b *grantAction) bool {
 	if !hasGrantApprover(a) || !hasGrantApprover(b) {
 		return false
 	}
-	return a.AutoApproved == b.AutoApproved && a.Approver == b.Approver && a.ApproverName == b.ApproverName
+	return a.AutoApproved == b.AutoApproved &&
+		a.AutoIntentID == b.AutoIntentID &&
+		a.AutoDecider == b.AutoDecider &&
+		a.AutoModel == b.AutoModel &&
+		a.AutoConfidence == b.AutoConfidence &&
+		a.Approver == b.Approver &&
+		a.ApproverName == b.ApproverName
 }
 
 func sameGrantID(a, b *grantAction) bool {
@@ -1014,20 +1103,38 @@ func (h *Handler) renderApprovePage(ctx context.Context, w http.ResponseWriter, 
 
 func (h *Handler) writeReview(w http.ResponseWriter, r *http.Request, sess *uiSession, status int, data approveViewData) {
 	var title string
-	switch data.View.State {
-	case credservice.RequestPending:
-		title = "Approve Access"
-	case credservice.RequestApproved:
-		title = "Access Approved"
-	case credservice.RequestDeclined:
-		title = "Request Declined"
-	case credservice.RequestExpired:
-		title = "Request Expired"
-	case credservice.RequestCanceled:
-		title = "Request Canceled"
-	default:
-		h.renderError(w, r, sess, http.StatusServiceUnavailable, approvalDetailsMissing)
-		return
+	if data.Intent != nil {
+		switch data.View.State {
+		case credservice.RequestPending:
+			title = "Approve Intent"
+		case credservice.RequestApproved:
+			title = "Intent Approved"
+		case credservice.RequestDeclined:
+			title = "Intent Declined"
+		case credservice.RequestExpired:
+			title = "Intent Expired"
+		case credservice.RequestCanceled:
+			title = "Intent Canceled"
+		default:
+			h.renderError(w, r, sess, http.StatusServiceUnavailable, approvalDetailsMissing)
+			return
+		}
+	} else {
+		switch data.View.State {
+		case credservice.RequestPending:
+			title = "Approve Access"
+		case credservice.RequestApproved:
+			title = "Access Approved"
+		case credservice.RequestDeclined:
+			title = "Request Declined"
+		case credservice.RequestExpired:
+			title = "Request Expired"
+		case credservice.RequestCanceled:
+			title = "Request Canceled"
+		default:
+			h.renderError(w, r, sess, http.StatusServiceUnavailable, approvalDetailsMissing)
+			return
+		}
 	}
 	page, ok := h.authPage(w, r, sess, title)
 	if ok {
@@ -1061,11 +1168,24 @@ func (h *Handler) writeReview(w http.ResponseWriter, r *http.Request, sess *uiSe
 	}
 }
 
+type activeIntentView struct {
+	AuthorityID     string
+	ID              string
+	Text            string
+	Scope           []string
+	Lifetime        string
+	ApprovedBy      string
+	ExpiresAt       string
+	CachedDecisions int
+	CanManage       bool
+}
+
 type activeAgent struct {
 	credservice.SessionView
 	Summary       string
 	ExpirySummary string
 	RiskMarkers   []string
+	ActiveIntents []activeIntentView
 	Permissions   permissionListView
 }
 
@@ -1145,6 +1265,9 @@ func agentSummaryParts(identity credservice.SessionView, entries []permissionEnt
 		}
 	} else {
 		parts = append(parts, "No active grants")
+	}
+	if len(identity.Intents) > 0 {
+		parts = append(parts, countText(len(identity.Intents), "intent", "intents"))
 	}
 	if identity.PendingRequests > 0 {
 		parts = append(parts, countText(identity.PendingRequests, "pending request", "pending requests"))
@@ -1270,13 +1393,21 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 			if grant.Refreshable && grant.Deadline.After(grant.ExpiresAt) {
 				term.EndsBy = displayDate(grant.Deadline)
 			}
+			autoConf := ""
+			if grant.AutoConfidence != nil {
+				autoConf = fmt.Sprintf("%.2f", *grant.AutoConfidence)
+			}
 			baseAction := grantAction{
-				AuthorityID:  identity.ID,
-				GrantID:      grant.ID,
-				CanRevoke:    data.CanRevokeAll || grant.OwnedByActor,
-				Approver:     grant.ApprovedBy,
-				ApproverName: sess.displayNameFor(grant.ApprovedBy),
-				AutoApproved: grant.AutoApproved,
+				AuthorityID:    identity.ID,
+				GrantID:        grant.ID,
+				CanRevoke:      data.CanRevokeAll || grant.OwnedByActor,
+				Approver:       grant.ApprovedBy,
+				ApproverName:   sess.displayNameFor(grant.ApprovedBy),
+				AutoApproved:   grant.AutoApproved,
+				AutoIntentID:   grant.AutoIntentID,
+				AutoDecider:    grant.AutoDecider,
+				AutoModel:      grant.AutoModel,
+				AutoConfidence: autoConf,
 			}
 			if !grant.LastUsedAt.IsZero() {
 				baseAction.LastUsedAt = displayDate(grant.LastUsedAt)
@@ -1371,11 +1502,26 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 			capabilityGroups = append(capabilityGroups, group)
 		}
 		summary, expirySummary := agentSummaryParts(identity, entries, capabilityGroups)
+		activeIntents := make([]activeIntentView, 0, len(identity.Intents))
+		for _, it := range identity.Intents {
+			activeIntents = append(activeIntents, activeIntentView{
+				AuthorityID:     identity.ID,
+				ID:              it.ID,
+				Text:            it.Text,
+				Scope:           slices.Clone(it.Scope),
+				Lifetime:        it.Lifetime,
+				ApprovedBy:      it.ApprovedBy,
+				ExpiresAt:       displayDate(it.ExpiresAt),
+				CachedDecisions: it.CachedDecisions,
+				CanManage:       data.CanRevokeAll || it.OwnedByActor,
+			})
+		}
 		agent := activeAgent{
 			SessionView:   identity,
 			Summary:       summary,
 			ExpirySummary: expirySummary,
 			RiskMarkers:   agentRiskMarkers(inputs),
+			ActiveIntents: activeIntents,
 			Permissions: permissionListView{
 				Capabilities:   capabilityGroups,
 				Entries:        entries,

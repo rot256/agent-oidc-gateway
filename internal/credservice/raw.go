@@ -181,6 +181,15 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 				if g, err = c.addStandingLocked(s, st, repoBinding{}, "", "", now); err != nil {
 					return nil, apiProblem{}, 0, err
 				}
+			} else if s != nil {
+				var err error
+				g, err = c.tryAutoDecideImplicitLocked(ctx, s, pair, repoBinding{}, "", "", now)
+				if err != nil {
+					return nil, apiProblem{}, 0, err
+				}
+				if g != nil {
+					now = c.now().UTC()
+				}
 			}
 		}
 		if g != nil {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
@@ -259,6 +260,28 @@ func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, a
 		var err error
 		if s, g, err = c.standingBearerGrantLocked(identity, s, aud, cloudflareResource, now); err != nil {
 			return nil, 0, false, err
+		}
+	}
+	if g == nil && grantID == "" && s != nil && aud.project == "" && aud.pair.Permission != "" {
+		terms := config.ApprovalPair{
+			Pair:         aud.pair,
+			BranchPrefix: s.principal.BranchPrefix(),
+			AgentName:    s.principal.Name(),
+			Client:       s.client,
+		}
+		ps := pairWithSpec{pair: aud.pair, spec: pairGrantSpec{accessDur: time.Minute}, cloudflareResource: cloudflareResource}
+		if it, _, _, _, _, _ := c.findEligibleIntentLocked(s, terms, ps, now); it != nil {
+			if aud.pair.Target.Kind == grants.TargetCloudflare && cloudflareResource == "" {
+				return nil, 0, false, errCloudflareResolve
+			}
+			var err error
+			g, err = c.tryAutoDecideImplicitLocked(ctx, s, aud.pair, repoBinding{}, "", cloudflareResource, now)
+			if err != nil {
+				return nil, 0, false, err
+			}
+			if g != nil {
+				now = c.now().UTC()
+			}
 		}
 	}
 	if g == nil || (aud.pair.Target.Kind == grants.TargetCloudflare && g.cloudflareResource == "") {

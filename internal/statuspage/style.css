@@ -565,6 +565,32 @@ dt { color: var(--muted); font-size: .75rem; }
 .capability-details[open] > summary::before { transform: rotate(90deg); }
 .capability-pairs { list-style: none; padding: 0; margin: .35rem 0 0; border-inline-start: 2px solid var(--line); }
 .capability-pairs .permission-row { padding-inline: .75rem 0; }
+.intent-text {
+  margin: .5rem 0 .75rem;
+  padding: .75rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+  font-size: .8125rem;
+  line-height: 1.45;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.ceiling-list {
+  margin: .5rem 0 0;
+  padding-inline-start: 1.25rem;
+  font-size: .875rem;
+}
+.ceiling-list li + li { margin-top: .25rem; }
+.agent-intents {
+  padding: .65rem 1.25rem;
+  border-bottom: 1px solid var(--line);
+}
+.intent-list { list-style: none; padding: 0; margin: .35rem 0 0; }
+.intent-item + .intent-item { margin-top: .6rem; padding-top: .6rem; border-top: 1px solid var(--line); }
+.intent-item-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .6rem; }
+.intent-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .4rem; }
 .agent-end-button { min-height: 28px; padding: .15rem .65rem; font-weight: 600; }
 .inventory { border-top: 1px solid var(--line); margin-top: 1.5rem; padding-top: .75rem; }
 .inventory summary { cursor: pointer; font-weight: 600; }

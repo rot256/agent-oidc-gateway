@@ -430,6 +430,14 @@ func (c *memoryCore) awsGrantLocked(ctx context.Context, identity Identity, pair
 		})) {
 			return nil, "", awsSourceIPError(ipErr)
 		}
+		if ipErr == nil && s != nil {
+			if g, err := c.tryAutoDecideImplicitLocked(ctx, s, pair, repoBinding{}, ip, "", now); err != nil {
+				return nil, "", err
+			} else if g != nil {
+				c.holdForOperationLocked(ctx, g)
+				return g, ip, nil
+			}
+		}
 		return nil, ip, ErrAccessDenied
 	}
 	ip, err := c.standingAWSSourceIPLocked(identity, template, sourceIP, peer)

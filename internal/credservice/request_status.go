@@ -25,6 +25,7 @@ var (
 
 type requestView struct {
 	RequestID         string              `json:"request_id"`
+	IntentID          string              `json:"intent_id,omitempty"`
 	PendingID         string              `json:"pending_id,omitempty"`
 	PendingGeneration string              `json:"pending_generation,omitempty"`
 	Status            RequestState        `json:"status"`
@@ -194,6 +195,9 @@ func (c *memoryCore) viewRecordLocked(rec *requestRecord) requestView {
 		pr := rec.pending
 		view.PendingID = pr.id
 		view.PendingGeneration = pr.generation
+		if pr.intent != nil {
+			view.IntentID = pr.intent.intentID
+		}
 		view.Status = pr.state
 		view.ExpiresAt = pr.expiresAt
 		view.TerminalAt = deadlinePointer(pr.terminalAt)
@@ -266,6 +270,9 @@ func (c *memoryCore) viewPendingLocked(pr *pendingRequest) requestView {
 		ExpiresAt:         pr.expiresAt,
 		TerminalAt:        deadlinePointer(pr.terminalAt),
 		TerminalReason:    pr.reason.String(),
+	}
+	if pr.intent != nil {
+		view.IntentID = pr.intent.intentID
 	}
 	if pr.state == RequestPending {
 		view.ApprovalURL = c.approvalURLLocked(pr.id)

@@ -214,7 +214,7 @@ func TestStoredAutoShareLoggedToClientRing(t *testing.T) {
 		t.Fatal("stored_secret_auto_shared is unattributed")
 	}
 	fields, ok := uiLogFields["stored_secret_auto_shared"]
-	if !ok || !slices.Equal(fields, []string{"session", "grant", "principal_id", "actor"}) {
+	if !ok || !slices.Equal(fields, []string{"session", "grant", "principal_id", "actor", "ref", "owner", "intent"}) {
 		t.Fatalf("/log fields = %v, %t", fields, ok)
 	}
 }

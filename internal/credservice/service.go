@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/decider"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
@@ -68,19 +70,21 @@ type memoryCore struct {
 	cfg          *config.Config
 	reloadStatus ReloadStatus
 
-	catalog         *grants.Catalog
-	log             *auditlog.Logger
-	audit           *auditEmitter
-	now             func() time.Time
-	sweeperInterval time.Duration
-	terminalGrace   time.Duration
-	sshCASigner     ssh.Signer
-	signingSigner   ssh.Signer
-	signingPubKey   string
-	repoResolver    githubpolicy.RepoIdentityResolver
-	cf              *cloudflare.Manager // nil unless cloudflare: is configured
-	cfHandoff       cloudflare.Handoff
-	awsVendor       *aws.Vendor
+	catalog           *grants.Catalog
+	log               *auditlog.Logger
+	audit             *auditEmitter
+	now               func() time.Time
+	sweeperInterval   time.Duration
+	terminalGrace     time.Duration
+	sshCASigner       ssh.Signer
+	signingSigner     ssh.Signer
+	signingPubKey     string
+	repoResolver      githubpolicy.RepoIdentityResolver
+	cf                *cloudflare.Manager // nil unless cloudflare: is configured
+	cfHandoff         cloudflare.Handoff
+	awsVendor         *aws.Vendor
+	deciderHTTPClient *http.Client
+	deciders          map[string]decider.Decider
 
 	baseCtx    context.Context
 	cancelBase context.CancelFunc
@@ -163,12 +167,14 @@ type sessionState struct {
 	createdAt  time.Time
 	lastUsedAt activityTime
 
-	ctx        context.Context
-	cancel     context.CancelFunc
-	grants     map[string]*grantState
-	grantOrder []string
-	bearers    map[string]*derivedBearer
-	awsUnion   *awsUnionVend
+	ctx         context.Context
+	cancel      context.CancelFunc
+	grants      map[string]*grantState
+	grantOrder  []string
+	intents     map[string]*intentState
+	intentOrder []string
+	bearers     map[string]*derivedBearer
+	awsUnion    *awsUnionVend
 
 	grantIndex        map[string][]*grantState // O(1) lookup by pairIndexKey
 	pending           map[string]*pendingRequest
@@ -255,9 +261,14 @@ type grantState struct {
 	id                    string
 	sessionID             string
 	approvedBy            string
+	intentApprover        string
 	approverGroups        []string
 	approverIssuer        string
 	approverSub           string
+	autoIntentID          string
+	autoDecider           string
+	autoModel             string
+	autoConfidence        *float64
 	pairs                 []grants.Pair
 	lifetime              string
 	accessDuration        time.Duration
@@ -316,6 +327,7 @@ type pendingRequest struct {
 	sessionID    string
 	pairs        []grants.Pair
 	pairSpecs    []pairWithSpec
+	intent       *pendingIntent
 	lifetime     string
 	refresh      bool
 	privateRead  bool
@@ -386,7 +398,7 @@ type requestRecord struct {
 	identityEntry *list.Element
 }
 
-func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter, nowFn func() time.Time, sweeperInterval, terminalGrace time.Duration, cfOpts []cloudflare.Option, repoResolver githubpolicy.RepoIdentityResolver) *memoryCore {
+func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter, nowFn func() time.Time, sweeperInterval, terminalGrace time.Duration, cfOpts []cloudflare.Option, repoResolver githubpolicy.RepoIdentityResolver, deciderHTTPClient *http.Client) *memoryCore {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
@@ -424,21 +436,23 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter
 	}
 	cfg = &cfgCopy
 	c := &memoryCore{
-		repoResolver:    repoResolver,
-		cfg:             cfg,
-		catalog:         buildCatalog(cfg),
-		log:             log,
-		audit:           audit,
-		now:             nowFn,
-		sweeperInterval: sweeperInterval,
-		terminalGrace:   terminalGrace,
-		sshCASigner:     sshCASigner,
-		signingSigner:   signingSigner,
-		signingPubKey:   signingPubKey,
-		cf:              cf,
-		awsVendor:       aws.NewVendor(cfg.AWS, providerLog, nowFn),
-		baseCtx:         baseCtx,
-		cancelBase:      cancel,
+		repoResolver:      repoResolver,
+		cfg:               cfg,
+		catalog:           buildCatalog(cfg),
+		log:               log,
+		audit:             audit,
+		now:               nowFn,
+		sweeperInterval:   sweeperInterval,
+		terminalGrace:     terminalGrace,
+		sshCASigner:       sshCASigner,
+		signingSigner:     signingSigner,
+		signingPubKey:     signingPubKey,
+		cf:                cf,
+		awsVendor:         aws.NewVendor(cfg.AWS, providerLog, nowFn),
+		deciderHTTPClient: deciderHTTPClient,
+		deciders:          buildDeciders(cfg, deciderHTTPClient),
+		baseCtx:           baseCtx,
+		cancelBase:        cancel,
 
 		bearers:             make(map[[32]byte]*derivedBearer),
 		sessionsByID:        make(map[string]*sessionState),
@@ -1316,8 +1330,9 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 	}
 	s.grantOrder = keptGrants
 
+	c.pruneIntentsLocked(s, now)
 	c.expireSlotRequestsLocked(s, now)
-	if len(s.grants) != 0 || len(s.pending) != 0 || now.Before(s.sshUntil) {
+	if len(s.grants) != 0 || len(s.pending) != 0 || len(s.intents) != 0 || now.Before(s.sshUntil) {
 		return true
 	}
 	c.endSlotLocked(s, reasonNoActiveAuthority, now)
@@ -1839,6 +1854,11 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 				sv.Grants = append(sv.Grants, view)
 			}
 		}
+		for _, id := range s.intentOrder {
+			if it := s.intents[id]; it != nil && it.isLive(now) {
+				sv.Intents = append(sv.Intents, it.view(actor))
+			}
+		}
 		sv.Capabilities = c.capabilityAccessLocked(s.principal, s, now, false)
 		sessions = append(sessions, sv)
 	}
@@ -1871,6 +1891,11 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 }
 
 func grantToView(g *grantState) GrantView {
+	var confCopy *float64
+	if g.autoConfidence != nil {
+		v := *g.autoConfidence
+		confCopy = &v
+	}
 	return GrantView{
 		ID:                    g.id,
 		ApprovedBy:            g.approvedBy,
@@ -1884,6 +1909,10 @@ func grantToView(g *grantState) GrantView {
 		ExpiresAt:             g.expiry(),
 		Refreshable:           g.refreshable,
 		AutoApproved:          g.autoApproved,
+		AutoIntentID:          g.autoIntentID,
+		AutoDecider:           g.autoDecider,
+		AutoModel:             g.autoModel,
+		AutoConfidence:        confCopy,
 		SourceIP:              g.awsSourceIP(),
 		Scope:                 slices.Clone(g.hetznerScope),
 		Capability:            g.capability,
