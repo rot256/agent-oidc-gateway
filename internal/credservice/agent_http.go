@@ -56,16 +56,21 @@ type requestOptions struct {
 }
 
 type requestBody struct {
-	Pairs    []PairInput    `json:"pairs"`
-	Defaults requestOptions `json:"defaults,omitzero"`
+	Pairs    []PairInput        `json:"pairs,omitempty"`
+	Intent   *CreateIntentInput `json:"intent,omitzero"`
+	Defaults requestOptions     `json:"defaults,omitzero"`
 }
 
 type submission struct {
-	Status      RequestState        `json:"status"`
-	Pairs       []RequestPairResult `json:"pairs"`
-	RequestID   string              `json:"request_id,omitempty"`
-	PendingID   string              `json:"pending_id,omitempty"`
-	ApprovalURL string              `json:"approval_url,omitempty"`
+	Status            RequestState        `json:"status"`
+	Pairs             []RequestPairResult `json:"pairs"`
+	RequestID         string              `json:"request_id,omitempty"`
+	PendingID         string              `json:"pending_id,omitempty"`
+	IntentID          string              `json:"intent_id,omitempty"`
+	IntentLifetime    string              `json:"intent_lifetime,omitempty"`
+	IntentMaxLifetime string              `json:"intent_max_lifetime,omitempty"`
+	IntentRefresh     *bool               `json:"intent_refresh,omitzero"`
+	ApprovalURL       string              `json:"approval_url,omitempty"`
 	// ExpiresAt is when the pending request expires undecided; set only
 	// while the request is pending.
 	ExpiresAt time.Time `json:"expires_at,omitzero"`
@@ -331,14 +336,20 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 			ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 			defer cancel()
 			res, err := c.requestAccess(ctx, RequestAccessInput{
-				Identity: identity, Pairs: in.Pairs, Lifetime: in.Defaults.Lifetime, Refresh: in.Defaults.Refresh,
+				Identity: identity, Pairs: in.Pairs, Intent: in.Intent, Lifetime: in.Defaults.Lifetime, Refresh: in.Defaults.Refresh,
 				SourceIP: in.Defaults.SourceIP, MaxRedemptions: in.Defaults.MaxRedemptions, public: true,
 			}, fence)
 			if err != nil {
 				return writeOperationError(w, err)
 			}
 			sub := submission{
-				Status: res.Status, Pairs: res.Outcomes, RequestID: res.RequestID, PendingID: res.PendingID, ApprovalURL: res.ApproveURL,
+				Status: res.Status, Pairs: res.Outcomes, RequestID: res.RequestID, PendingID: res.PendingID, IntentID: res.IntentID, ApprovalURL: res.ApproveURL,
+			}
+			if res.IntentID != "" {
+				sub.IntentLifetime = res.IntentLifetime
+				sub.IntentMaxLifetime = res.IntentMaxLifetime
+				refresh := res.IntentRefresh
+				sub.IntentRefresh = &refresh
 			}
 			if res.Status == RequestPending {
 				sub.ExpiresAt = res.ExpiresAt.UTC()
@@ -504,11 +515,14 @@ func writeControlProblem(w http.ResponseWriter, status int, problem apiProblem) 
 func writeOperationError(w http.ResponseWriter, err error) int {
 	var auth *enroll.APIError
 	var batch *batchError
+	var intentErr *intentValidationError
 	var repoChanged *RepositoryIdentityChangedError
 	var autoRL *AutoDecideRateLimitError
 	switch {
 	case errors.Is(err, gwcompat.ErrUpgradeRequired):
 		return gwcompat.Reject(w)
+	case errors.As(err, &intentErr):
+		return writeControlError(w, intentErr.status, intentErr.code, intentErr.message, nil)
 	case errors.As(err, &auth):
 		if auth.RetryAfter > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(auth.RetryAfter))

@@ -157,8 +157,9 @@ type RequestDefaults struct {
 
 // RequestSubmissionInput is the JSON body sent to POST /gw/v1/requests.
 type RequestSubmissionInput struct {
-	Pairs    []PairInput     `json:"pairs"`
-	Defaults RequestDefaults `json:"defaults,omitzero"`
+	Pairs    []PairInput        `json:"pairs,omitempty"`
+	Defaults RequestDefaults    `json:"defaults,omitzero"`
+	Intent   *CreateIntentInput `json:"intent,omitzero"`
 }
 
 // RequestPairResult describes the effective terms and outcome of a requested or live pair.
@@ -233,7 +234,11 @@ type RequestSubmission struct {
 	PendingID   string              `json:"pending_id,omitempty"`
 	ApprovalURL string              `json:"approval_url,omitempty"`
 	// ExpiresAt is when a pending request expires undecided.
-	ExpiresAt time.Time `json:"expires_at,omitzero"`
+	ExpiresAt         time.Time `json:"expires_at,omitzero"`
+	IntentID          string    `json:"intent_id,omitempty"`
+	IntentLifetime    string    `json:"intent_lifetime,omitempty"`
+	IntentMaxLifetime string    `json:"intent_max_lifetime,omitempty"`
+	IntentRefresh     *bool     `json:"intent_refresh,omitzero"`
 }
 
 // RequestView describes a pending or recent terminal request returned by

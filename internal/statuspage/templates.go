@@ -468,9 +468,9 @@ const approvePageHTML = `
   </div>
   {{if .Notice}}<p class="notice {{.NoticeClass}}" role="alert">{{.Notice}}</p>{{end}}
   {{if eq .View.State "approved"}}
-  <p class="notice success">{{if .CloseTab}}Approved. You can close this tab. {{end}}{{if .Intent}}{{if .View.ApprovedGrantsActive}}This intent is active.{{else}}This intent was approved.{{end}}{{else}}{{if .View.ApprovedGrantsActive}}These grants are active.{{else}}Grants were created for the permissions below.{{end}}{{end}}{{if .CanViewSessions}} <a href="/">View active agents</a>{{end}}</p>
+  <p class="notice success">{{if .CloseTab}}Approved. You can close this tab. {{end}}{{if and .Intent (or .Permissions.Entries .Permissions.Capabilities)}}{{if .View.ApprovedGrantsActive}}This intent and these grants are active.{{else}}This intent and grants were approved.{{end}}{{else if .Intent}}{{if .View.ApprovedGrantsActive}}This intent is active.{{else}}This intent was approved.{{end}}{{else}}{{if .View.ApprovedGrantsActive}}These grants are active.{{else}}Grants were created for the permissions below.{{end}}{{end}}{{if .CanViewSessions}} <a href="/">View active agents</a>{{end}}</p>
   {{else if eq .View.State "declined"}}
-  <p class="notice">{{if .CloseTab}}Declined. You can close this tab. {{end}}{{if .Intent}}No intent was activated.{{else}}No grants were created for the permissions below.{{end}}</p>
+  <p class="notice">{{if .CloseTab}}Declined. You can close this tab. {{end}}{{if and .Intent (or .Permissions.Entries .Permissions.Capabilities)}}No intent or grants were created.{{else if .Intent}}No intent was activated.{{else}}No grants were created for the permissions below.{{end}}</p>
   {{else if eq .View.State "expired"}}
   <p class="notice">Ask the agent to submit a new request if access is still needed.</p>
   {{else if eq .View.State "canceled"}}
@@ -496,7 +496,8 @@ const approvePageHTML = `
     </dl>
   </section>
   {{end}}
-  {{else}}
+  {{end}}
+  {{if or .Permissions.Entries .Permissions.Capabilities}}
   <section aria-labelledby="requested-permissions">
     <div class="section-heading">
       <h2 id="requested-permissions">Requested Permissions</h2>

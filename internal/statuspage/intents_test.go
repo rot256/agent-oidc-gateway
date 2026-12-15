@@ -86,7 +86,7 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 		t.Fatalf("intent text was not HTML-escaped on approval page")
 	}
 	for _, want := range []string{
-		"Approve Intent",
+		"Approve Access",
 		"&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;",
 		created.IntentID,
 		`<span class="pill">3h Idle</span>`,
@@ -115,7 +115,7 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 	}
 	postBodyBytes, _ := io.ReadAll(postResp.Body)
 	postResp.Body.Close()
-	if postResp.StatusCode != http.StatusOK || !strings.Contains(string(postBodyBytes), "Intent Approved") {
+	if postResp.StatusCode != http.StatusOK || !strings.Contains(string(postBodyBytes), "Access Approved") {
 		t.Fatalf("POST approve intent = %d\n%s", postResp.StatusCode, string(postBodyBytes))
 	}
 
@@ -543,5 +543,130 @@ func TestIntentApprovalAndAgentsPageRenderFixedAndIdleWithMax(t *testing.T) {
 	fixedApproveHTML := get("/approve/" + fixedCreated.RequestID)
 	if !strings.Contains(fixedApproveHTML, `<span class="pill">8h Fixed</span>`) || strings.Contains(fixedApproveHTML, "Extends on use") {
 		t.Errorf("fixed intent approval page unexpected lifetime rendering:\n%s", fixedApproveHTML)
+	}
+}
+
+func TestMixedIntentAndPairsApprovalPageUI(t *testing.T) {
+	jevSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.95,"deny":0.05},"confidence":0.95}},"model":"jev-1.14.0"}`)
+	}))
+	defer jevSrv.Close()
+
+	cfg := testStatusConfig()
+	cfg.Lifetimes = config.LifetimesConfig{
+		LifetimeBounds: config.LifetimeBounds{
+			Idle: new(config.Lifetime(4 * time.Hour)),
+			Max:  new(config.Lifetime(24 * time.Hour)),
+		},
+	}
+	cfg.Deciders = map[string]config.DeciderConfig{
+		"jev-main": {
+			Kind:     config.DeciderKindJev,
+			Endpoint: jevSrv.URL + "/v1/systemone",
+			Model:    "jev-latest",
+			APIKey:   secret.New("jev-key"),
+		},
+	}
+	cfg.CredentialGroups["auto-read"] = []string{"github:contents:read acme/*"}
+	cfg.CredentialGroups["manual-issues"] = []string{"github:issues:write acme/*"}
+	cfg.Access["auto-read"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true, Decider: "jev-main"}
+	cfg.Access["manual-issues"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}
+
+	log := auditlog.New(&bytes.Buffer{}, 100)
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log,
+		credservice.WithGitHubRepoResolver(githubrepo.Resolve),
+		credservice.WithDeciderHTTPClient(jevSrv.Client()),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	auth := &stubUIAuth{sub: "approver-1", username: "approver-1"}
+	h := NewHandler(svc, auth, log, "gw1")
+	ts, client := newStatusTLSServer(t, h)
+	cookie := signIn(t, client, ts.URL, auth)
+	id := newUIIdentity(t, svc)
+
+	sub, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
+		Identity: id,
+		Intent: &credservice.CreateIntentInput{
+			Text:     "Triage issues and check CI in acme/app",
+			Lifetime: "2h",
+		},
+		Pairs: []credservice.PairInput{
+			{Permission: "github:issues:write", Target: "acme/app"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RequestAccess mixed: %v", err)
+	}
+	if sub.Status != credservice.RequestPending || sub.IntentID == "" {
+		t.Fatalf("mixed RequestAccess = %+v", sub)
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/approve/"+sub.RequestID, nil)
+	req.AddCookie(cookie)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	body := string(bodyBytes)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET mixed /approve = %d\n%s", resp.StatusCode, body)
+	}
+	for _, want := range []string{
+		"Approve Access",
+		`id="intent-heading"`,
+		"Triage issues and check CI in acme/app",
+		sub.IntentID,
+		`<span class="pill">2h Idle</span>`,
+		`id="requested-permissions"`,
+		"acme/app",
+		`<span class="pill">4h Idle</span>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("mixed approval page missing %q\nbody:\n%s", want, body)
+		}
+	}
+	intentIdx := strings.Index(body, `id="intent-heading"`)
+	permsIdx := strings.Index(body, `id="requested-permissions"`)
+	if intentIdx < 0 || permsIdx < 0 || intentIdx >= permsIdx {
+		t.Fatalf("expected Intent section before Requested Permissions (intentIdx=%d permsIdx=%d)", intentIdx, permsIdx)
+	}
+
+	approveFields := statusform.Approval(t, body)
+	postReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/approve/"+sub.RequestID+"/continue", strings.NewReader(approveFields.Encode()))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postReq.Header.Set("Origin", ts.URL)
+	postReq.AddCookie(cookie)
+	postResp, err := client.Do(postReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postBytes, _ := io.ReadAll(postResp.Body)
+	postResp.Body.Close()
+	postBody := string(postBytes)
+	if postResp.StatusCode != http.StatusOK || !strings.Contains(postBody, "Access Approved") || !strings.Contains(postBody, "This intent and these grants are active.") {
+		t.Fatalf("POST approve mixed = %d\n%s", postResp.StatusCode, postBody)
+	}
+
+	// Verify both the intent and the grant are active on the Agents page.
+	agReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/", nil)
+	agReq.AddCookie(cookie)
+	agResp, err := client.Do(agReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agBytes, _ := io.ReadAll(agResp.Body)
+	agResp.Body.Close()
+	agBody := string(agBytes)
+	for _, want := range []string{"Active Intents", sub.IntentID, "acme/app"} {
+		if !strings.Contains(agBody, want) {
+			t.Errorf("agents page after mixed approval missing %q", want)
+		}
 	}
 }

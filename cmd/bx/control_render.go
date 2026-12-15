@@ -82,6 +82,9 @@ func sanitizeIssueCode(code string) string {
 
 func printRequestSubmission(w io.Writer, res gwclient.RequestSubmission) {
 	fmt.Fprintf(w, "status: %s\n", gwclient.SanitizeDisplayText(string(res.Status)))
+	if res.IntentID != "" {
+		fmt.Fprintf(w, "intent_id: %s\n", gwclient.SanitizeDisplayText(res.IntentID))
+	}
 	if res.RequestID != "" {
 		fmt.Fprintf(w, "request_id: %s\n", gwclient.SanitizeDisplayText(res.RequestID))
 	}
@@ -90,6 +93,17 @@ func printRequestSubmission(w io.Writer, res gwclient.RequestSubmission) {
 	}
 	if res.Status == gwclient.RequestStatePending && res.ApprovalURL != "" {
 		fmt.Fprintf(w, "approval_url: %s\n", gwclient.SanitizeDisplayText(res.ApprovalURL))
+	}
+	if res.IntentID != "" {
+		if res.IntentLifetime != "" {
+			fmt.Fprintf(w, "intent_lifetime: %s\n", gwclient.SanitizeDisplayText(res.IntentLifetime))
+		}
+		if res.IntentRefresh != nil {
+			fmt.Fprintf(w, "intent_refresh: %t\n", *res.IntentRefresh)
+		}
+		if res.IntentMaxLifetime != "" {
+			fmt.Fprintf(w, "intent_max_lifetime: %s\n", gwclient.SanitizeDisplayText(res.IntentMaxLifetime))
+		}
 	}
 	if res.Status == gwclient.RequestStatePending && !res.ExpiresAt.IsZero() {
 		fmt.Fprintf(w, "expires_at: %s\n", res.ExpiresAt.UTC().Format(time.RFC3339))
@@ -250,6 +264,9 @@ func printOverallStatus(w io.Writer, caps gwclient.CapabilitiesResponse, reqs []
 			gwclient.SanitizeDisplayText(string(r.Status)),
 			fmt.Sprintf("pairs=%d", len(r.Pairs)),
 		)
+		if r.IntentID != "" {
+			parts = append(parts, "intent_id="+gwclient.SanitizeDisplayText(r.IntentID))
+		}
 		if !r.CreatedAt.IsZero() {
 			parts = append(parts, "created_at="+r.CreatedAt.UTC().Format(time.RFC3339))
 		}

@@ -665,13 +665,10 @@ func (m *Manager) ReviewRequest(ctx context.Context, requestID, actor string, gr
 		if err != nil {
 			return nil, err
 		}
-		if pr.intent != nil {
-			if !c.cfg.CanApproveIntent(actor, liveGroups, pr.identity.Client) {
-				return nil, ErrNotAuthorized
-			}
-			return liveGroups, nil
+		if pr.intent != nil && !c.cfg.CanApproveIntent(actor, liveGroups, pr.identity.Client) {
+			return nil, ErrNotAuthorized
 		}
-		if !c.canApproveAllPairs(actor, liveGroups, pr.pairSpecs) {
+		if len(pr.pairSpecs) > 0 && !c.canApproveAllPairs(actor, liveGroups, pr.pairSpecs) {
 			return nil, ErrNotAuthorized
 		}
 		return liveGroups, nil

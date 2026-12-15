@@ -314,4 +314,72 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 	if code != exitOK || errOut != "" || !strings.Contains(listAfter, "no active intents") {
 		t.Fatalf("bx intent list after rm: code=%d out=%q err=%q", code, listAfter, errOut)
 	}
+
+	// 7. Mixed `bx add --intent ... <pair>` submits one pending request with both intent and pair,
+	//    and `bx wait` returns both intent_id and approved grant_id once approved.
+	code, mixedOut, errOut := execBX(nil, "add", "--intent", "Fix flaky integration test", "--intent-lifetime", "2h", "github:contents:read=acme/app")
+	if code != exitPending || errOut != "" {
+		t.Fatalf("bx add --intent + pair: code=%d out=%q err=%q", code, mixedOut, errOut)
+	}
+	var mixedIntentID, mixedReqID string
+	for _, line := range strings.Split(mixedOut, "\n") {
+		if v, ok := strings.CutPrefix(line, "intent_id: "); ok {
+			mixedIntentID = strings.TrimSpace(v)
+		}
+		if v, ok := strings.CutPrefix(line, "request_id: "); ok {
+			mixedReqID = strings.TrimSpace(v)
+		}
+	}
+	if !strings.HasPrefix(mixedIntentID, "int_") || mixedReqID == "" || !strings.Contains(mixedOut, "github:contents:read acme/app") {
+		t.Fatalf("unexpected mixed bx add output:\n%s", mixedOut)
+	}
+	mixedView, err := mgr.ReviewRequest(t.Context(), mixedReqID, "alice", nil)
+	if err != nil {
+		t.Fatalf("ReviewRequest mixed: %v", err)
+	}
+	mixedWaitDone := make(chan struct {
+		code   exitCode
+		out    string
+		errOut string
+	}, 1)
+	go func() {
+		c, o, e := execBX(nil, "wait")
+		mixedWaitDone <- struct {
+			code   exitCode
+			out    string
+			errOut string
+		}{c, o, e}
+	}()
+	mixedApproveCtx := credservice.WithActorIdentity(
+		credservice.WithApprovalTerms(credservice.WithRequestNonce(context.Background(), mixedView.RequestNonce), mixedView.Terms),
+		"https://idp.example.com", "alice",
+	)
+	if _, err := mgr.ApproveRequest(mixedApproveCtx, mixedReqID, "alice", nil); err != nil {
+		t.Fatalf("ApproveRequest mixed: %v", err)
+	}
+	mixedWaitRes := <-mixedWaitDone
+	if mixedWaitRes.code != exitOK || !strings.Contains(mixedWaitRes.out, "intent_id: "+mixedIntentID) || !strings.Contains(mixedWaitRes.out, "grant_id=") || !strings.Contains(mixedWaitRes.out, "status: approved") {
+		t.Fatalf("bx wait after mixed approval: %+v", mixedWaitRes)
+	}
+
+	// 8. `bx add --intent-file -` reads intent text from stdin alongside a pair, and `bx clear` cancels it.
+	code, fileOut, errOut := execBX(strings.NewReader("Review docs from stdin\n"), "add", "--intent-file", "-", "github:contents:read=acme/other")
+	if code != exitPending || errOut != "" || !strings.Contains(fileOut, "intent_id: int_") || !strings.Contains(fileOut, "acme/other") {
+		t.Fatalf("bx add --intent-file -: code=%d out=%q err=%q", code, fileOut, errOut)
+	}
+	code, clearOut, errOut := execBX(nil, "clear")
+	if code != exitOK || errOut != "" || !strings.Contains(clearOut, "canceled: ") {
+		t.Fatalf("bx clear mixed pending request: code=%d out=%q err=%q", code, clearOut, errOut)
+	}
+
+	// 9. Usage errors on invalid flag combinations.
+	for _, badArgs := range [][]string{
+		{"add", "--intent", "a", "--intent-file", "-", "github:contents:read=acme/app"},
+		{"add", "--intent-lifetime", "1h", "github:contents:read=acme/app"},
+		{"add", "--json", "-", "--intent", "a"},
+	} {
+		if c, _, _ := execBX(nil, badArgs...); c != exitUsage {
+			t.Errorf("bx %v = %d, want exitUsage (%d)", badArgs, c, exitUsage)
+		}
+	}
 }

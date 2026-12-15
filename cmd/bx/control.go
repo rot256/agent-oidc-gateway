@@ -21,6 +21,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
+	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 )
 
 const maxRequestJSONFileBytes = 256 << 10
@@ -172,10 +173,13 @@ func parsePositionalPairs(pos []string) ([]gwclient.PairInput, error) {
 func printAddUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: bx add <permission>[=<target>]... [options]")
 	fmt.Fprintln(w, "       bx add <capability>[=<target>]... [options]")
+	fmt.Fprintln(w, "       bx add --intent <text> [<permission>[=<target>]...] [options]")
+	fmt.Fprintln(w, "       bx add --intent-file <file|-> [<permission>[=<target>]...] [options]")
 	fmt.Fprintln(w, "       bx add --json <file|->")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Add permissions: granted at once when standing, instant, or approved automatically")
-	fmt.Fprintln(w, "under an intent; otherwise added to the pending access request (created if none is pending).")
+	fmt.Fprintln(w, "Add permissions and/or an intent: concrete pairs are granted at once when standing,")
+	fmt.Fprintln(w, "instant, or approved automatically under an already-approved intent; otherwise they")
+	fmt.Fprintln(w, "(and any submitted intent) are added to the single pending access request.")
 	fmt.Fprintln(w, "Prints the approval link and expires_at, when the request expires undecided")
 	fmt.Fprintln(w, "(the same link and time while that request remains pending).")
 	fmt.Fprintln(w, "If an approval link is printed, send it once to the human as shown below.")
@@ -184,10 +188,14 @@ func printAddUsage(w io.Writer) {
 	fmt.Fprintln(w, "If the request is declined, report it and stop.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Each argument names one pair, split at the first '=', or a capability from")
-	fmt.Fprintln(w, "bx caps, which adds every pair it expands to. All pairs are validated together")
-	fmt.Fprintln(w, "on the server; if any pair is rejected, nothing is changed.")
+	fmt.Fprintln(w, "bx caps, which adds every pair it expands to. All pairs and any intent are validated")
+	fmt.Fprintln(w, "together on the server; if anything is rejected, nothing is changed.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Options:")
+	fmt.Fprintln(w, "  --intent <text>           Include a task intent in the request (approved together with any pairs)")
+	fmt.Fprintln(w, "  --intent-file <file|->    Read intent text from a file or stdin (\"-\")")
+	fmt.Fprintln(w, "  --intent-lifetime <value> Rarely needed: lifetime for the intent (e.g. 30m, 2h, 7d)")
+	fmt.Fprintln(w, "  --intent-refresh[=<bool>] Rarely needed: restart the intent lifetime on each use")
 	fmt.Fprintln(w, "  --lifetime <value>        Rarely needed: lifetime instead of the configured terms:")
 	fmt.Fprintln(w, "                            never, or a duration (e.g. 30m, 2h, 7d) within the maximum lifetime")
 	fmt.Fprintln(w, "  --refresh[=<bool>]        Rarely needed: restart the lifetime on each admitted use")
@@ -200,7 +208,7 @@ func printAddUsage(w io.Writer) {
 func printWaitUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: bx wait")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Wait for the most recent request (access request or intent) if it is pending, or report its")
+	fmt.Fprintln(w, "Wait for the most recent access request if it is pending, or report its")
 	fmt.Fprintln(w, "outcome immediately if it was already decided.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Exits 0 when approved, 11 when declined, 12 when expired, 13 when the")
@@ -354,6 +362,10 @@ func exitCodeForRequestState(st gwclient.RequestState) exitCode {
 }
 
 var addFlagSpecs = []flagSpec{
+	{name: "intent", kind: flagString},
+	{name: "intent-file", kind: flagString},
+	{name: "intent-lifetime", kind: flagString},
+	{name: "intent-refresh", kind: flagBool},
 	{name: "lifetime", kind: flagString},
 	{name: "refresh", kind: flagBool},
 	{name: "source-ip", kind: flagString},
@@ -366,6 +378,8 @@ type addCommand struct {
 	help bool
 	// jsonSource is the --json argument; the request is then read from it.
 	jsonSource string
+	// intentFile is the --intent-file argument; intent text is read from it.
+	intentFile string
 	input      gwclient.RequestSubmissionInput
 	// lookupSourceIP is set when AWS pairs bound to a source IP get the
 	// looked-up public address (--source-ip auto, or no --source-ip).
@@ -382,22 +396,38 @@ func parseAddArgs(args []string) (addCommand, string, bool) {
 	if pf.help {
 		return addCommand{help: true}, "", true
 	}
+	hasIntentText := pf.stringSet["intent"]
+	hasIntentFile := pf.stringSet["intent-file"]
+	hasIntent := hasIntentText || hasIntentFile
 	if pf.stringSet["json"] {
 		jsonSource := pf.strings["json"]
 		if jsonSource == "" {
 			return addCommand{}, "--json requires a file path or \"-\"; run \"bx add --help\" for usage", false
 		}
 		if len(pf.positional) > 0 || pf.stringSet["lifetime"] || pf.boolSet["refresh"] ||
-			pf.stringSet["source-ip"] || pf.stringSet["max-redemptions"] {
-			return addCommand{}, "--json cannot be combined with positional pairs or term flags", false
+			pf.stringSet["source-ip"] || pf.stringSet["max-redemptions"] ||
+			hasIntent || pf.stringSet["intent-lifetime"] || pf.boolSet["intent-refresh"] {
+			return addCommand{}, "--json cannot be combined with positional pairs, intent flags, or term flags", false
 		}
 		return addCommand{jsonSource: jsonSource}, "", true
 	}
-	if len(pf.positional) == 0 {
-		return addCommand{}, "specify at least one permission[=target]; run \"bx add --help\" for usage", false
+	if hasIntentText && hasIntentFile {
+		return addCommand{}, "--intent and --intent-file cannot be used together", false
+	}
+	if !hasIntent && (pf.stringSet["intent-lifetime"] || pf.boolSet["intent-refresh"]) {
+		return addCommand{}, "--intent-lifetime and --intent-refresh require --intent or --intent-file", false
+	}
+	if hasIntentFile && pf.strings["intent-file"] == "" {
+		return addCommand{}, "--intent-file requires a file path or \"-\"; run \"bx add --help\" for usage", false
+	}
+	if len(pf.positional) == 0 && !hasIntent {
+		return addCommand{}, "specify at least one permission[=target] or --intent; run \"bx add --help\" for usage", false
 	}
 	if pf.stringSet["lifetime"] && pf.strings["lifetime"] == "" {
 		return addCommand{}, "--lifetime requires a non-empty value; run \"bx add --help\" for usage", false
+	}
+	if pf.stringSet["intent-lifetime"] && pf.strings["intent-lifetime"] == "" {
+		return addCommand{}, "--intent-lifetime requires a non-empty value; run \"bx add --help\" for usage", false
 	}
 	if pf.stringSet["source-ip"] && pf.strings["source-ip"] == "" {
 		return addCommand{}, "--source-ip requires a non-empty value; run \"bx add --help\" for usage", false
@@ -433,7 +463,8 @@ func parseAddArgs(args []string) (addCommand, string, bool) {
 		return addCommand{}, errMsg, false
 	}
 	lifetime := pf.strings["lifetime"]
-	if !utf8.ValidString(lifetime) || !utf8.ValidString(sourceIP) {
+	intentLifetime := pf.strings["intent-lifetime"]
+	if !utf8.ValidString(lifetime) || !utf8.ValidString(intentLifetime) || !utf8.ValidString(sourceIP) {
 		return addCommand{}, gwclient.ErrInvalidUTF8.Error(), false
 	}
 	for i := range pairs {
@@ -442,9 +473,47 @@ func parseAddArgs(args []string) (addCommand, string, bool) {
 		pairs[i].SourceIP = sourceIP
 		pairs[i].MaxRedemptions = maxRedemptions
 	}
+
+	var intentIn *gwclient.CreateIntentInput
+	intentFile := ""
+	if hasIntent {
+		effLifetime := intentLifetime
+		if effLifetime == "" && len(pairs) == 0 {
+			effLifetime = lifetime
+		}
+		var effRefresh *bool
+		if pf.boolSet["intent-refresh"] {
+			v := pf.bools["intent-refresh"]
+			effRefresh = &v
+		} else if len(pairs) == 0 {
+			effRefresh = refreshPtr
+		}
+		intentIn = &gwclient.CreateIntentInput{
+			Lifetime: effLifetime,
+			Refresh:  effRefresh,
+		}
+		if hasIntentText {
+			text := pf.strings["intent"]
+			if len(text) > gwclient.MaxIntentBytes {
+				return addCommand{}, fmt.Sprintf("intent text exceeds %d-byte (16 KiB) limit", gwclient.MaxIntentBytes), false
+			}
+			if !utf8.ValidString(text) {
+				return addCommand{}, gwclient.ErrInvalidUTF8.Error(), false
+			}
+			normalized, normErr := termtext.NormalizeIntentText(text)
+			if normErr != nil {
+				return addCommand{}, normErr.Error(), false
+			}
+			intentIn.Text = normalized
+		} else {
+			intentFile = pf.strings["intent-file"]
+		}
+	}
+
 	return addCommand{
-		input:          gwclient.RequestSubmissionInput{Pairs: pairs},
-		lookupSourceIP: (flagAutoIP || !pf.stringSet["source-ip"]) && mayNeedAWSAutoIP(pairs),
+		intentFile:     intentFile,
+		input:          gwclient.RequestSubmissionInput{Pairs: pairs, Intent: intentIn},
+		lookupSourceIP: len(pairs) > 0 && (flagAutoIP || !pf.stringSet["source-ip"]) && mayNeedAWSAutoIP(pairs),
 	}, "", true
 }
 
@@ -472,6 +541,12 @@ func runAdd(ctx context.Context, args []string, opts cliOptions) exitCode {
 		useRawJSON = true
 		rawJSON = loadedRaw
 		subInput = loadedIn
+	} else if cmd.intentFile != "" {
+		text, code := readAndValidateIntentFile(ctx, cmd.intentFile, opts)
+		if code != exitOK {
+			return code
+		}
+		subInput.Intent.Text = text
 	}
 	if errMsg := validatePairsNoCatalogPlaceholders(subInput.Pairs); errMsg != "" {
 		fmt.Fprintf(opts.stderr, "bx add: %s\n", errMsg)
@@ -761,6 +836,64 @@ func readAndValidateRequestJSON(ctx context.Context, src string, opts cliOptions
 	}
 	// Forward the exact original bytes unmodified.
 	return raw, in, exitOK
+}
+
+func readAndValidateIntentFile(ctx context.Context, src string, opts cliOptions) (string, exitCode) {
+	var raw []byte
+	if src == "-" {
+		in := opts.stdin
+		if in == nil {
+			in = os.Stdin
+		}
+		if isInteractiveTerminal(in) {
+			fmt.Fprintln(opts.stderr, "bx add: pipe intent text on stdin for --intent-file -")
+			return "", exitUsage
+		}
+		data, err := readWithContext(ctx, in, gwclient.MaxIntentBytes+1)
+		if err != nil {
+			printControlAPIError(opts.stderr, "bx add", fmt.Errorf("read stdin: %w", err), false)
+			return "", exitError
+		}
+		raw = data
+	} else {
+		if err := ctx.Err(); err != nil {
+			printControlAPIError(opts.stderr, "bx add", err, false)
+			return "", exitError
+		}
+		fd, err := syscall.Open(src, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			fmt.Fprintln(opts.stderr, "bx add: cannot open --intent-file")
+			return "", exitError
+		}
+		f := os.NewFile(uintptr(fd), src)
+		defer f.Close()
+		var st syscall.Stat_t
+		if err := syscall.Fstat(fd, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+			fmt.Fprintln(opts.stderr, "bx add: --intent-file path must be a regular file")
+			return "", exitError
+		}
+		data, err := io.ReadAll(io.LimitReader(f, gwclient.MaxIntentBytes+1))
+		if err != nil {
+			fmt.Fprintln(opts.stderr, "bx add: failed to read --intent-file")
+			return "", exitError
+		}
+		raw = data
+	}
+	if len(raw) > gwclient.MaxIntentBytes {
+		fmt.Fprintf(opts.stderr, "bx add: intent text exceeds %d-byte (16 KiB) limit\n", gwclient.MaxIntentBytes)
+		return "", exitUsage
+	}
+	text := string(raw)
+	if !utf8.ValidString(text) {
+		fmt.Fprintf(opts.stderr, "bx add: %s\n", gwclient.ErrInvalidUTF8.Error())
+		return "", exitUsage
+	}
+	normalized, err := termtext.NormalizeIntentText(text)
+	if err != nil {
+		fmt.Fprintf(opts.stderr, "bx add: %s\n", err.Error())
+		return "", exitUsage
+	}
+	return normalized, exitOK
 }
 
 func invalidRedemptionLimit(limit *int) bool {

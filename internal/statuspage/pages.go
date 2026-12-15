@@ -566,14 +566,17 @@ func repoProblemText(err error) string {
 func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalEvidenceError) (approveViewData, string) {
 	data := approveViewData{View: view, AllVerified: true}
 	identity := view.Identity
+	if (view.Intent == nil && len(view.Pairs) == 0) ||
+		(view.State == credservice.RequestPending &&
+			(view.Terms == "" || view.RequestNonce == "" || identity.Name == "" || identity.Client == "")) {
+		return data, approvalDetailsMissing
+	}
 	if view.Intent != nil {
-		if view.Intent.IntentID == "" || strings.TrimSpace(view.Intent.Text) == "" ||
-			(view.State == credservice.RequestPending &&
-				(view.Terms == "" || view.RequestNonce == "" || identity.Name == "" || identity.Client == "")) {
+		if view.Intent.IntentID == "" || strings.TrimSpace(view.Intent.Text) == "" {
 			return data, approvalDetailsMissing
 		}
 		term := grantTerm{
-			Lifetime: grantLifetime(view.Lifetime, view.Intent.Lifetime, view.Intent.Refresh, view.Intent.MaxLifetime),
+			Lifetime: grantLifetime("", view.Intent.Lifetime, view.Intent.Refresh, view.Intent.MaxLifetime),
 		}
 		data.Intent = &intentApproveView{
 			IntentID:  view.Intent.IntentID,
@@ -582,13 +585,14 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 			ByteCount: len(view.Intent.Text),
 			Term:      term,
 		}
+	}
+	if len(view.Pairs) == 0 {
 		data.CanDecide = view.State == credservice.RequestPending
 		return data, ""
 	}
-	if len(view.Pairs) == 0 || !slices.EqualFunc(view.PairViews, view.Pairs, func(p credservice.ApprovePairView, pair grants.Pair) bool {
+	if !slices.EqualFunc(view.PairViews, view.Pairs, func(p credservice.ApprovePairView, pair grants.Pair) bool {
 		return p.Pair == pair && (p.Lifetime == "never" || p.AccessDuration > 0)
-	}) || (view.State == credservice.RequestPending &&
-		(view.Terms == "" || view.RequestNonce == "" || identity.Name == "" || identity.Client == "")) {
+	}) {
 		return data, approvalDetailsMissing
 	}
 	inputs := make([]permissionInput, 0, len(view.PairViews))
@@ -1060,38 +1064,20 @@ func (h *Handler) renderApprovePage(ctx context.Context, w http.ResponseWriter, 
 
 func (h *Handler) writeReview(w http.ResponseWriter, r *http.Request, sess *uiSession, status int, data approveViewData) {
 	var title string
-	if data.Intent != nil {
-		switch data.View.State {
-		case credservice.RequestPending:
-			title = "Approve Intent"
-		case credservice.RequestApproved:
-			title = "Intent Approved"
-		case credservice.RequestDeclined:
-			title = "Intent Declined"
-		case credservice.RequestExpired:
-			title = "Intent Expired"
-		case credservice.RequestCanceled:
-			title = "Intent Canceled"
-		default:
-			h.renderError(w, r, sess, http.StatusServiceUnavailable, approvalDetailsMissing)
-			return
-		}
-	} else {
-		switch data.View.State {
-		case credservice.RequestPending:
-			title = "Approve Access"
-		case credservice.RequestApproved:
-			title = "Access Approved"
-		case credservice.RequestDeclined:
-			title = "Request Declined"
-		case credservice.RequestExpired:
-			title = "Request Expired"
-		case credservice.RequestCanceled:
-			title = "Request Canceled"
-		default:
-			h.renderError(w, r, sess, http.StatusServiceUnavailable, approvalDetailsMissing)
-			return
-		}
+	switch data.View.State {
+	case credservice.RequestPending:
+		title = "Approve Access"
+	case credservice.RequestApproved:
+		title = "Access Approved"
+	case credservice.RequestDeclined:
+		title = "Request Declined"
+	case credservice.RequestExpired:
+		title = "Request Expired"
+	case credservice.RequestCanceled:
+		title = "Request Canceled"
+	default:
+		h.renderError(w, r, sess, http.StatusServiceUnavailable, approvalDetailsMissing)
+		return
 	}
 	page, ok := h.authPage(w, r, sess, title)
 	if ok {

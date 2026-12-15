@@ -15,6 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -422,14 +423,23 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 			}
 		}
 		for _, pr := range s.pending {
-			if pr.state != RequestPending || pr.intent != nil {
+			if pr.state != RequestPending {
 				continue
 			}
 			terms := make([]config.ApprovalPair, 0, len(pr.pairSpecs))
 			for _, ps := range pr.pairSpecs {
 				terms = append(terms, ps.approvalPair())
 			}
-			if !next.HasApprover(terms) || slices.ContainsFunc(pr.pairs, func(p grants.Pair) bool {
+			approverOK := next.HasApprover(terms)
+			intentLifetimeInvalid := false
+			if pr.intent != nil {
+				approverOK = next.HasApproverForIntentAndPairs(s.client, terms)
+				lt := next.IntentLifetime(s.client)
+				if pr.intent.spec.lifetimeLabel != "default" && lt.HasMax() && !lt.Admits(pr.intent.spec.accessDur) {
+					intentLifetimeInvalid = true
+				}
+			}
+			if !approverOK || intentLifetimeInvalid || slices.ContainsFunc(pr.pairs, func(p grants.Pair) bool {
 				return pairBackingChanged(p, old, next)
 			}) || slices.ContainsFunc(pr.pairSpecs, func(ps pairWithSpec) bool {
 				// The maximum is never lowered into an explicit lifetime.
@@ -438,6 +448,16 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 			}) {
 				c.markPendingTerminalLocked(pr, RequestExpired, reasonConfigChanged, now)
 				c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", reasonConfigChanged.String())
+				continue
+			}
+			if pr.intent != nil {
+				if lt := next.IntentLifetime(s.client); lt.Idle > 0 || lt.Max > 0 {
+					pr.intent.spec.resolve(lt)
+					if len(pr.pairSpecs) == 0 {
+						pr.lifetime = grantval.FormatLifetime(pr.intent.spec.accessDur)
+						pr.refresh = pr.intent.spec.refresh
+					}
+				}
 			}
 		}
 		if c.pruneSessionLocked(s, now) {

@@ -41,16 +41,16 @@ bx rm --all                   # release every grant (do this when done)
 
 ## Approval flow
 
-- Each identity has at most one pending access request. `bx add` with pairs
-  that need a human creates it or appends to it and prints `status: pending`,
-  `request_id`, `pending_id`, `approval_url`, `expires_at`, and one line per
-  pair; exit 10. The request expires undecided at `expires_at`, the operator's
-  approval window (24h unless configured) after it was created; appending
-  pairs does not move it. A pending intent is a separate request from the
-  pending access request; submit and wait on `bx intent` before `bx add`.
-  `bx wait` follows only the most recent `bx add` or `bx intent`; if
-  `bx status` still shows the other request pending, re-run its `bx add`
-  (same link) and `bx wait`.
+- Each identity has at most one pending access request, which may contain an
+  intent (at most one) and/or concrete pairs. `bx add` (with pairs and/or
+  `--intent` / `--intent-file`) or `bx intent` creates it or updates it and
+  prints `status: pending`, `request_id`, `pending_id`, `approval_url`,
+  `expires_at`, `intent_id` (if an intent is included), and one line per pair;
+  exit 10. The request expires undecided at `expires_at`, the operator's approval
+  window (24h unless configured) after it was created; appending pairs or
+  attaching an intent does not move it. Everything in the pending request is
+  approved or declined together, and `bx wait` follows that single pending
+  request.
 - Pairs that are standing access (`standing` in `bx caps`) need no grant:
   `bx add` prints them as `standing <permission> <target>` and creates
   nothing. They stay usable after `bx rm`; Bxtion checks them on each use.
@@ -85,20 +85,25 @@ bx rm --all                   # release every grant (do this when done)
   a bearer from `bx run` or `bx hcloud` uses it; `limit_reached` only when all 512 are in
   use).
 - **Intents (optional):** when the operator configures automatic decision rules
-  (`approvers` containing `auto`), `bx intent "<text>"` (or a UTF-8 document on
-  stdin up to 16 KiB, plain text without hidden/control characters) submits a
-  task intent for human approval and prints `intent_id` and `approval_url`
-  (exit 10); wait with `bx wait`. Once approved, pairs matching an `auto` rule
-  can be granted automatically when the decider finds they fit the intent
-  (clamped to the intent's expiry). On `bx add`, unapproved decisions escalate to human approval
-  only when the rule has human approvers and `auto-fallback: escalate`; rules
-  with `approvers: auto` alone or `auto-fallback: refuse` refuse immediately,
-  and implicit wrapper calls (`bx gh`, `bx git`, etc.) fail closed with a
-  missing-access error without creating a pending request (run `bx add` to ask
-  the human). Commit and tag signing (`sign:commit`, `sign:tag`) are decided
-  like any other permission under an approved intent (both on `bx add` and
-  implicitly on `git commit -S` or `git tag -s`). `bx add` still works normally
-  without an intent.
+  (`approvers` containing `auto`), include a task intent in `bx add` via
+  `--intent "<text>"` or `--intent-file <file|->` (alone or alongside concrete
+  pairs), or use `bx intent "<text>"` (shorthand for an intent-only request, or
+  a UTF-8 document on stdin up to 16 KiB, plain text without hidden/control
+  characters). When a `bx add` submits a new pending intent alongside pairs,
+  auto-decidable pairs in that same request are not auto-decided (the intent is
+  not approved yet) and go to the human together with the intent. The approval
+  page shows the intent at the top above any requested permissions and approves
+  or declines them together; wait with `bx wait`. Once approved, pairs matching
+  an `auto` rule can be granted automatically when the decider finds they fit
+  the intent (clamped to the intent's expiry). On `bx add`, unapproved
+  decisions escalate to human approval only when the rule has human approvers
+  and `auto-fallback: escalate`; rules with `approvers: auto` alone or
+  `auto-fallback: refuse` refuse immediately, and implicit wrapper calls
+  (`bx gh`, `bx git`, etc.) fail closed with a missing-access error without
+  creating a pending request (run `bx add` to ask the human). Commit and tag
+  signing (`sign:commit`, `sign:tag`) are decided like any other permission
+  under an approved intent (both on `bx add` and implicitly on `git commit -S`
+  or `git tag -s`). `bx add` still works normally without an intent.
 
 ## Terminal reasons
 
@@ -128,8 +133,8 @@ request).
 | --- | --- | --- |
 | `bx init [--replace]` | `--replace` | Optional: any command that needs Bxtion enrolls on its own. Needs `BX_ORIGIN`, `BX_SERVER_CERT`, `BX_CLIENT_TOKEN` or `BX_CLIENT_TOKEN_FILE`. Bxtion chooses the name. Prints `status: enrolled`, `unchanged` (Bxtion accepts the existing identity; nothing changes) or `replaced` (Bxtion rejected it). `--replace` also replaces an enrollment for another origin, or a rejected one in a parent directory: only when the human says so. |
 | `bx migrate-workspace` | | Atomically renames a legacy `.gw` workspace to `.bx` under the workspace lock when no `.bx` exists. |
-| `bx add <permission>[=<target>]...` | `--lifetime <default\|never\|duration>` (rarely needed; e.g. `30m`, `2h`, within the pair's maximum lifetime, shown by bx caps --full, at most 365d), `--refresh[=<bool>]` (rarely needed; defaults on only where an idle timeout applies), `--source-ip <ip\|auto>` (AWS), `--max-redemptions <n>` (`token:raw`, 1 to 2147483647), `--json <file\|->` (exact JSON batch instead of pairs and flags) | Each argument splits at the first `=`. Also accepts `<capability>[=<target>]` from `bx caps`, which expands to ordinary pairs checked together. Quote targets containing `*`, `[`, spaces. |
-| `bx intent <text> \| list \| rm <id>` | `--lifetime <default\|duration>` (rarely needed; within the effective maximum lifetime, at most `365d`; `never` is not allowed), `--refresh[=<bool>]` (rarely needed; defaults on when an idle timeout applies) | Submit an intent (argument or UTF-8 stdin, at most 16 KiB) for automatic-decision rules, list active/pending intents, or revoke/cancel one. Idle intents extend on use up to their hard maximum. `bx add` still works without an intent. |
+| `bx add [--intent <text>\|--intent-file <file\|->] [<permission>[=<target>]...]` | `--intent <text>` (include a task intent in the request), `--intent-file <file\|->` (read intent text from file or stdin), `--intent-lifetime <default\|duration>` (rarely needed; intent lifetime), `--intent-refresh[=<bool>]` (rarely needed; restart intent lifetime on use), `--lifetime <default\|never\|duration>` (rarely needed; e.g. `30m`, `2h`, within the pair's maximum lifetime, shown by bx caps --full, at most 365d), `--refresh[=<bool>]` (rarely needed; defaults on only where an idle timeout applies), `--source-ip <ip\|auto>` (AWS), `--max-redemptions <n>` (`token:raw`, 1 to 2147483647), `--json <file\|->` (exact JSON batch instead of pairs, intent flags, and term flags) | Each positional argument splits at the first `=`. Also accepts `<capability>[=<target>]` from `bx caps`, which expands to ordinary pairs checked together. Quote targets containing `*`, `[`, spaces. |
+| `bx intent <text> \| list \| rm <id>` | `--lifetime <default\|duration>` (rarely needed; within the effective maximum lifetime, at most `365d`; `never` is not allowed), `--refresh[=<bool>]` (rarely needed; defaults on when an idle timeout applies) | Shorthand for an intent-only access request (argument or UTF-8 stdin, at most 16 KiB) for automatic-decision rules, list active/pending intents, or revoke/cancel one. Idle intents extend on use up to their hard maximum. `bx add` still works without an intent. |
 | `bx wait` | | Waits for the newest request to be decided. |
 | `bx clear` | | Cancels the pending request; prints `canceled: <id>` or `no pending request`. |
 | `bx rm <permission>[=<target>]...` | `--grant <grant_id>` (repeatable), `--all`, `--source-ip <ip>` (with pairs, AWS only) | Exactly one selector form. Also accepts `<capability>[=<target>]` to release every pair it expands to. Never touches the pending request. |

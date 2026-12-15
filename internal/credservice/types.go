@@ -254,6 +254,7 @@ type RequestAccessInput struct {
 	Identity Identity
 
 	Pairs          []PairInput
+	Intent         *CreateIntentInput
 	Lifetime       string // default, a positive duration, or never
 	Refresh        *bool  // nil: true where an idle timeout applies (and the lifetime is below the maximum)
 	SourceIP       string
@@ -338,15 +339,19 @@ type RequestAccessResult struct {
 	SessionID        string
 	RequestID        string
 	PendingID        string
+	IntentID         string
 	ApproveURL       string
 	Status           RequestState
 	Pairs            []grants.Pair
 	AutoGrantedPairs []grants.Pair
 
-	Lifetime  string
-	Refresh   bool
-	ExpiresAt time.Time
-	Outcomes  []RequestPairResult
+	Lifetime          string
+	Refresh           bool
+	IntentLifetime    string
+	IntentMaxLifetime string
+	IntentRefresh     bool
+	ExpiresAt         time.Time
+	Outcomes          []RequestPairResult
 }
 
 // ApprovePairView describes one pair on `/approve/<request_id>` with the exact

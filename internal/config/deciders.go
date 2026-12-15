@@ -15,6 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 // DeciderKind identifies the automatic decider backend configured under
@@ -529,6 +530,82 @@ func (c *Config) HasIntentApprover(client string) bool {
 		}
 	}
 	return false
+}
+
+// HasApproverForIntentAndPairs reports whether one user could approve both an
+// intent for client and every pair in pairs together.
+func (c *Config) HasApproverForIntentAndPairs(client string, pairs []ApprovalPair) bool {
+	intentNames := make(map[string]bool)
+	intentGroupAccess := false
+	addPrincipals := func(principals []string) {
+		for _, principal := range principals {
+			if name, ok := strings.CutPrefix(principal, "user:"); ok {
+				intentNames[name] = true
+			} else if strings.HasPrefix(principal, "idp:") {
+				intentGroupAccess = true
+			}
+		}
+	}
+	for _, p := range c.clientPaths(client) {
+		if !p.entry.Auto {
+			continue
+		}
+		if len(p.entry.Principals) > 0 {
+			addPrincipals(p.entry.Principals)
+		} else if rev := c.Access[BuiltinPermRevoke]; rev != nil {
+			addPrincipals(rev.Principals)
+		}
+	}
+	if !intentGroupAccess && len(intentNames) == 0 {
+		return false
+	}
+	if len(pairs) == 0 {
+		return true
+	}
+	var candidates map[string]bool
+	if !intentGroupAccess {
+		candidates = intentNames
+	}
+	for _, terms := range pairs {
+		names := make(map[string]bool)
+		groupAccess := false
+		for _, p := range c.groupPaths() {
+			entry := p.entry
+			if !c.matchesAccess(p, terms) {
+				continue
+			}
+			if entry.None {
+				if terms.Pair.Permission == secretpolicy.PermTokenRaw {
+					continue
+				}
+				groupAccess = true
+				break
+			}
+			for _, principal := range entry.Principals {
+				if name, ok := strings.CutPrefix(principal, "user:"); ok {
+					names[name] = true
+				} else if strings.HasPrefix(principal, "idp:") {
+					groupAccess = true
+				}
+			}
+		}
+		if groupAccess {
+			continue
+		}
+		if candidates == nil {
+			candidates = names
+		} else {
+			for name := range candidates {
+				if !names[name] {
+					delete(candidates, name)
+				}
+			}
+		}
+		if len(candidates) == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // AutoGrantStillAllowed reports whether an auto-issued grant for terms remains

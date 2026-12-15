@@ -908,6 +908,192 @@ func TestIntentIdleExtensionHardMaxAndClamping(t *testing.T) {
 	}
 }
 
+func TestUnifiedPendingIntentAndPairs(t *testing.T) {
+	var jevCalls atomic.Int32
+	jevSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		jevCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.95,"deny":0.05},"confidence":0.95}},"model":"jev-1.14.0"}`)
+	}))
+	defer jevSrv.Close()
+
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	var nowMu sync.Mutex
+	nowFn := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		nowMu.Lock()
+		now = now.Add(d)
+		nowMu.Unlock()
+	}
+
+	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "")
+	cfg.CredentialGroups["manual-actions"] = []string{"github:actions:write acme/*"}
+	cfg.Access["manual-actions"] = &config.AccessEntry{Principals: []string{"user:alice"}}
+
+	mgr, _, id := newIntentTestManager(t, cfg, jevSrv.Client(), nowFn)
+	core, err := mgr.getCore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveGrantCount := func() int {
+		t.Helper()
+		caps, err := core.Capabilities(t.Context(), id)
+		if err != nil {
+			t.Fatalf("capabilities: %v", err)
+		}
+		return len(caps.LiveGrants)
+	}
+
+	// 1. Intent-only request via RequestAccess (no pairs), approved via ApproveRequest.
+	onlyRes, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+		Identity: id,
+		Intent:   &CreateIntentInput{Text: "Run routine checks on acme/app"},
+		public:   true,
+	})
+	if err != nil || onlyRes.Status != RequestPending || onlyRes.IntentID == "" || len(onlyRes.Outcomes) != 0 {
+		t.Fatalf("intent-only RequestAccess = %+v err=%v", onlyRes, err)
+	}
+	approveIntentForTest(t, mgr, onlyRes.RequestID, "alice")
+	if l, err := mgr.ListIntents(t.Context(), id); err != nil || len(l.Intents) != 1 || l.Intents[0].ID != onlyRes.IntentID {
+		t.Fatalf("ListIntents after intent-only approval = %+v err=%v", l, err)
+	}
+
+	// 2. Mixed intent + auto-decidable pair + manual pair in ONE request:
+	//    Even though an approved intent already exists above, the auto-decidable pair in this
+	//    request MUST NOT be auto-decided (0 Jev calls) because the request also carries a pending intent.
+	mixedRes, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+		Identity: id,
+		Intent:   &CreateIntentInput{Text: "Ship hotfix for acme/app", Lifetime: "2h"},
+		Pairs: []PairInput{
+			{Permission: "github:contents:read", Target: "acme/app"},
+			{Permission: "github:actions:write", Target: "acme/app"},
+		},
+		public: true,
+	})
+	if err != nil || mixedRes.Status != RequestPending || mixedRes.IntentID == "" || len(mixedRes.Outcomes) != 2 {
+		t.Fatalf("mixed RequestAccess = %+v err=%v", mixedRes, err)
+	}
+	if jevCalls.Load() != 0 {
+		t.Fatalf("auto-decidable pair in mixed request triggered %d decider calls, want 0", jevCalls.Load())
+	}
+	for i, o := range mixedRes.Outcomes {
+		if o.Disposition != DispositionSentForApproval {
+			t.Fatalf("mixed outcome[%d] disposition = %q, want sent_for_approval", i, o.Disposition)
+		}
+	}
+
+	// Conflicting second pending intent is rejected with ConflictingPair.
+	if _, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Different intent"}); err == nil {
+		t.Fatal("expected conflicting second pending intent to be rejected")
+	}
+
+	// Appending another pair to the mixed pending request keeps the same RequestID and updates Terms.
+	viewBefore, err := mgr.ReviewRequest(t.Context(), mixedRes.RequestID, "alice", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendRes, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+		Identity: id,
+		Pairs:    []PairInput{{Permission: "github:actions:write", Target: "acme/other"}},
+		public:   true,
+	})
+	if err != nil || appendRes.PendingID != mixedRes.PendingID || appendRes.ApproveURL != mixedRes.ApproveURL || appendRes.IntentID != mixedRes.IntentID {
+		t.Fatalf("append pair to pending mixed request = %+v err=%v (want PendingID=%s IntentID=%s)", appendRes, err, mixedRes.PendingID, mixedRes.IntentID)
+	}
+	// Stale review terms must fail with ErrApprovalTermsChanged.
+	staleCtx := WithActorIdentity(WithApprovalTerms(WithRequestNonce(t.Context(), viewBefore.RequestNonce), viewBefore.Terms), "https://idp.example.com", "alice")
+	if _, err := mgr.ApproveRequest(staleCtx, mixedRes.RequestID, "alice", nil); !errors.Is(err, ErrApprovalTermsChanged) {
+		t.Fatalf("expected ErrApprovalTermsChanged for stale review after append, got %v", err)
+	}
+
+	// Approving the mixed request atomically activates BOTH the intent and all 3 grants.
+	approveIntentForTest(t, mgr, mixedRes.RequestID, "alice")
+	intentsAfter, err := mgr.ListIntents(t.Context(), id)
+	if err != nil || len(intentsAfter.Intents) != 2 {
+		t.Fatalf("ListIntents after mixed approval = %+v err=%v", intentsAfter, err)
+	}
+	if n := liveGrantCount(); n != 3 {
+		t.Fatalf("LiveGrants after mixed approval = %d, want 3", n)
+	}
+	if _, err := core.release(t.Context(), id, releaseInput{All: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Pending pairs first, then attach an intent via CreateIntent -> merges into ONE pending request.
+	pairFirst, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+		Identity: id,
+		Pairs:    []PairInput{{Permission: "github:actions:write", Target: "acme/app"}},
+		public:   true,
+	})
+	if err != nil || pairFirst.Status != RequestPending {
+		t.Fatalf("pairFirst = %+v err=%v", pairFirst, err)
+	}
+	attached, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Attach intent to pending pairs"})
+	if err != nil || attached.PendingID != pairFirst.PendingID || attached.ApprovalURL != pairFirst.ApproveURL {
+		t.Fatalf("attach intent to pending pairs = %+v err=%v (want PendingID=%s)", attached, err, pairFirst.PendingID)
+	}
+
+	// Deleting the pending intent on a mixed request removes ONLY the intent while keeping pairs pending.
+	delStatus, err := mgr.DeleteIntent(t.Context(), id, attached.IntentID)
+	if err != nil || delStatus.Status != IntentDeleteCanceled {
+		t.Fatalf("DeleteIntent on mixed pending request = %q err=%v", delStatus, err)
+	}
+	viewAfterDel, err := mgr.ReviewRequest(t.Context(), pairFirst.RequestID, "alice", nil)
+	if err != nil || viewAfterDel.State != RequestPending || viewAfterDel.Intent != nil || len(viewAfterDel.Pairs) != 1 {
+		t.Fatalf("ReviewRequest after deleting intent from mixed request = %+v err=%v", viewAfterDel, err)
+	}
+
+	// Re-attach an intent and decline the unified request -> neither intent nor grant is created.
+	reattached, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Decline together"})
+	if err != nil || reattached.PendingID != pairFirst.PendingID {
+		t.Fatalf("reattach intent = %+v err=%v", reattached, err)
+	}
+	viewDecl, err := mgr.ReviewRequest(t.Context(), pairFirst.RequestID, "alice", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	declCtx := WithActorIdentity(WithRequestNonce(t.Context(), viewDecl.RequestNonce), "https://idp.example.com", "alice")
+	if err := mgr.DeclineRequest(declCtx, pairFirst.RequestID, "alice", nil); err != nil {
+		t.Fatalf("DeclineRequest mixed: %v", err)
+	}
+	if n := liveGrantCount(); n != 0 {
+		t.Fatalf("expected 0 grants after mixed decline, got %d", n)
+	}
+	if l, _ := mgr.ListIntents(t.Context(), id); len(l.Intents) != 2 {
+		t.Fatalf("expected declined intent not added (want 2 active), got %d", len(l.Intents))
+	}
+
+	// 4. Expiry expires both intent and pairs together.
+	expRes, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+		Identity: id,
+		Intent:   &CreateIntentInput{Text: "Will expire undecided"},
+		Pairs:    []PairInput{{Permission: "github:actions:write", Target: "acme/app"}},
+		public:   true,
+	})
+	if err != nil || expRes.Status != RequestPending {
+		t.Fatalf("expRes = %+v err=%v", expRes, err)
+	}
+	advance(25 * time.Hour)
+	expView, err := mgr.ReviewRequest(t.Context(), expRes.RequestID, "alice", nil)
+	if err != nil || expView.State != RequestExpired {
+		t.Fatalf("expired mixed request review = %+v err=%v", expView, err)
+	}
+
+	// 5. ClearPending cancels an intent-only pending request.
+	clrRes, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Will be cleared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	canceled, err := core.clearPending(t.Context(), id)
+	if err != nil || len(canceled.CanceledRequestIDs) != 1 || canceled.CanceledRequestIDs[0] != clrRes.RequestID {
+		t.Fatalf("clearPending intent-only = %+v err=%v (want [%s])", canceled, err, clrRes.RequestID)
+	}
+}
+
 func combinedTLSClient(servers ...*httptest.Server) *http.Client {
 	pool := servers[0].Client().Transport.(*http.Transport).TLSClientConfig.RootCAs.Clone()
 	for _, s := range servers[1:] {

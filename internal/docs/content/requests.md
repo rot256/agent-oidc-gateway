@@ -187,10 +187,16 @@ a single configured secret.
 ## Intents and automatic decisions
 
 When Bxtion is configured with `deciders:` and access rules whose `approvers:`
-include `auto`, you can submit an intent describing your task once and ask a
-human to approve it:
+include `auto`, you can submit an intent describing your task either alongside
+concrete pairs with `bx add --intent` / `--intent-file` or as an intent-only
+shorthand with `bx intent`:
 
 ```sh
+# intent alongside concrete pairs in one request (approved or declined together):
+bx add --intent "Fix unit tests in OWNER/REPO" github:issues:read=OWNER/REPO
+# or read the intent from a file or stdin ("-"):
+bx add --intent-file plan.md github:issues:read=OWNER/REPO
+# intent-only shorthand:
 bx intent --lifetime 2h "Fix unit tests in OWNER/REPO"
 # fixed lifetime (disable idle extension on use):
 bx intent --lifetime 2h --refresh=false "Fix unit tests in OWNER/REPO"
@@ -200,6 +206,13 @@ bx wait
 bx intent list
 bx intent rm <intent_id>
 ```
+
+Each agent has at most one pending request at a time, which may hold an intent
+(at most one) together with any concrete pairs. When a `bx add` includes a new
+pending intent alongside pairs, auto-decidable pairs in that same request are
+not auto-decided (the intent is not approved yet) and go to the human together
+with the intent. The approval page shows the intent at the top above any
+requested permissions, and approving or declining applies to the whole request.
 
 Intents use the same lifetime model as grants: a fixed lifetime, or an idle
 lifetime that extends each time the intent is used (an automatic decision,

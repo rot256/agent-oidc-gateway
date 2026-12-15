@@ -81,14 +81,16 @@ Rules of thumb:
 
 - Prefer a configured capability from `bx caps` (`bx add <name>=OWNER/REPO` or
   `bx add <name>`) when one fits; `bx rm <name>[=<target>]` releases it.
-- If the operator configured automatic decision rules, you can submit a task
-  intent with `bx intent "<text>"` (or on stdin), send its `approval_url` with
-  the same `Please approve <approval_url>` message, and wait with `bx wait`;
-  Bxtion can then auto-approve pairs within that intent and the configured
-  rule ceiling (auto grants never outlive the intent). If an implicit wrapper
-  command (`bx gh`, `bx git`, etc.) is not auto-approved it fails closed
-  without creating a request—run `bx add` explicitly when human approval is
-  needed. `bx add` still works normally without an intent.
+- If the operator configured automatic decision rules, you can include a task
+  intent in your access request with `bx add --intent "<text>" <pair>...` (or
+  `--intent-file <file|->`) or submit an intent-only request with
+  `bx intent "<text>"` (or on stdin), send its `approval_url` with the same
+  `Please approve <approval_url>` message, and wait with `bx wait`; Bxtion can
+  then auto-approve pairs within that intent and the configured rule ceiling
+  (auto grants never outlive the intent). If an implicit wrapper command
+  (`bx gh`, `bx git`, etc.) is not auto-approved it fails closed without
+  creating a request—run `bx add` explicitly when human approval is needed.
+  `bx add` still works normally without an intent.
 - Standing access needs no `bx add`: just use it. `bx add` of a standing pair
   prints `standing` and creates nothing; `bx rm` does not remove it.
 - Use `bx git` for the SSH relay and Bxtion signing. `bx run gh` also works
@@ -110,13 +112,12 @@ Rules of thumb:
   deletes, tags, unconfigured raw secrets (secrets not marked `raw=true` and
   covered by policy), Hetzner Storage Boxes and DNS, and `hcloud:write` on
   `staging`.
-- One pending access request per agent. Later `bx add` calls append to it and
-  print the same link and `expires_at` (when it expires undecided). Once it is
-  decided or expired, the next `bx add` starts a new request with a new link.
-  A pending intent is a separate request from the pending access request;
-  submit and wait on `bx intent` before `bx add`. `bx wait` follows only the
-  most recent `bx add` or `bx intent`; if `bx status` still shows the other
-  request pending, re-run its `bx add` (same link) and `bx wait`.
+- One pending access request per agent (which may hold an intent and/or
+  concrete pairs, approved or declined together). Later `bx add` or `bx intent`
+  calls update it and print the same link and `expires_at` (when it expires
+  undecided), and `bx wait` follows that single pending request. Once it is
+  decided, expired, or canceled with `bx clear`, the next `bx add` or
+  `bx intent` starts a new request with a new link.
 - When a command fails for a missing grant it prints the exact
   `run: bx add ...` to fix it. When policy refuses, it says so and names an
   allowed alternative with its `bx add` (or says it is standing access) if

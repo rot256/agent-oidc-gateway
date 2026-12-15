@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/requestid"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -738,7 +740,7 @@ func (c *memoryCore) activePendingLocked(s *sessionState, now time.Time) *pendin
 		return nil
 	}
 	for _, pr := range s.pending {
-		if pr.intent == nil && pr.state == RequestPending && now.Before(pr.expiresAt) {
+		if pr.state == RequestPending && now.Before(pr.expiresAt) {
 			return pr
 		}
 	}
@@ -863,7 +865,7 @@ func (c *memoryCore) checkRepoBindingsLocked(s *sessionState, existing *pendingR
 	return nil
 }
 
-func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming []requestPair, bad *batchError) ([]pairWithSpec, []requestPair, error) {
+func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming []requestPair, withIntent bool, client string, bad *batchError) ([]pairWithSpec, []requestPair, error) {
 	existingByPair := make(map[grants.Pair]pairWithSpec, len(existing.pairSpecs))
 	for _, ps := range existing.pairSpecs {
 		existingByPair[ps.pair] = ps
@@ -903,7 +905,20 @@ func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming []
 	for _, ps := range merged {
 		approvalPairs = append(approvalPairs, ps.approvalPair())
 	}
-	if !cfg.HasApprover(approvalPairs) {
+	approverOK := false
+	if withIntent {
+		approverOK = cfg.HasApproverForIntentAndPairs(client, approvalPairs)
+	} else {
+		approverOK = cfg.HasApprover(approvalPairs)
+	}
+	if !approverOK {
+		if len(incoming) == 0 {
+			return nil, nil, &intentValidationError{
+				code:    errcode.NoBatchApprover,
+				status:  http.StatusForbidden,
+				message: "No one can approve both the intent and the pending pairs in this request. Clear the pending request with \"bx clear\" first.",
+			}
+		}
 		for _, item := range incoming {
 			bad.addFor(item.index, item.pair.Permission, item.from, errcode.NoBatchApprover, "No one can approve all the pairs in this request.", "Clear the pending request with \"bx clear\" or ask Bxtion owner to update access.")
 		}
@@ -928,7 +943,7 @@ func (c *memoryCore) recordAddLocked(identity Identity, recID string, entries []
 	return rec
 }
 
-func checkBatchApprover(cfg *config.Config, manual []requestPair, bad *batchError) {
+func checkBatchApprover(cfg *config.Config, manual []requestPair, withIntent bool, client string, bad *batchError) {
 	if len(manual) == 0 {
 		return
 	}
@@ -936,7 +951,13 @@ func checkBatchApprover(cfg *config.Config, manual []requestPair, bad *batchErro
 	for _, item := range manual {
 		pairs = append(pairs, item.approvalPair())
 	}
-	if !cfg.HasApprover(pairs) {
+	approverOK := false
+	if withIntent {
+		approverOK = cfg.HasApproverForIntentAndPairs(client, pairs)
+	} else {
+		approverOK = cfg.HasApprover(pairs)
+	}
+	if !approverOK {
 		for _, item := range manual {
 			bad.addFor(item.index, item.pair.Permission, item.from, errcode.NoBatchApprover, "No one can approve all the pairs in this batch.", "Request these pairs separately or ask Bxtion owner to update access.")
 		}
@@ -974,11 +995,30 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	signingConfigured := c.signingPubKey != ""
 	c.mu.Unlock()
 
-	if len(req.Pairs) == 0 {
+	if len(req.Pairs) == 0 && req.Intent == nil {
 		return nil, errEmptyRequest
 	}
 	if len(req.Pairs) > maxPairsPerRequest {
 		return nil, ErrTooManyPairs
+	}
+	var normalizedIntentText string
+	var intentSpec pairGrantSpec
+	if req.Intent != nil {
+		if len(req.Intent.Text) > MaxIntentBytes {
+			return nil, &intentValidationError{code: errcode.InvalidInput, status: http.StatusBadRequest, message: fmt.Sprintf("Intent text must be at most %d bytes (16 KiB).", MaxIntentBytes)}
+		}
+		var err error
+		normalizedIntentText, err = termtext.NormalizeIntentText(req.Intent.Text)
+		if err != nil {
+			return nil, &intentValidationError{code: errcode.InvalidInput, status: http.StatusBadRequest, message: err.Error() + "."}
+		}
+		if !cfg.HasIntentApprover(req.Identity.Client()) {
+			return nil, &intentValidationError{code: errcode.PermissionDenied, status: http.StatusForbidden, message: "No auto-approval rules are configured for this client."}
+		}
+		intentSpec, err = parseIntentSpec(req.Intent.Lifetime, req.Intent.Refresh, cfg.IntentLifetime(req.Identity.Client()))
+		if err != nil {
+			return nil, &intentValidationError{code: errcode.InvalidLifetime, status: http.StatusBadRequest, message: err.Error()}
+		}
 	}
 	if req.Lifetime != "" && !validLifetime(req.Lifetime) {
 		return nil, errInvalidDefaultLifetime
@@ -1017,6 +1057,23 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			s = nil
 		}
 		existing := c.activePendingLocked(s, now)
+		if req.Intent != nil {
+			if existing != nil && existing.intent != nil {
+				if existing.intent.text != normalizedIntentText || !sameIntentTerms(existing.intent.spec, intentSpec) {
+					return nil, &intentValidationError{
+						code:    errcode.ConflictingPair,
+						status:  http.StatusConflict,
+						message: "This pending request already includes a different intent. Clear the pending request with \"bx clear\" first.",
+					}
+				}
+			} else if c.countSessionIntentsLocked(s, now) >= MaxIntentsPerIdentity {
+				return nil, &intentValidationError{
+					code:    errcode.LimitReached,
+					status:  http.StatusTooManyRequests,
+					message: "Too many active or pending intents for this identity.",
+				}
+			}
+		}
 		// Preflight Hetzner scope check avoids provider evidence lookups for
 		// doomed adds; the commit-time check under the lock is authoritative.
 		combinedScopePairs := c.projectHetznerScopesLocked(s, existing, specs, now)
@@ -1036,8 +1093,12 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			if cfg.IsAutoApproved(item.approvalPair()) {
 				continue
 			}
-			if it, _, _, _, _ := c.findEligibleIntentLocked(s, item.approvalPair(), item.pairWithSpec, now); it != nil {
-				continue
+			// Rule 158: pairs submitted alongside a pending intent are NOT
+			// auto-decided; they go to the human together with the intent.
+			if req.Intent == nil {
+				if it, _, _, _, _ := c.findEligibleIntentLocked(s, item.approvalPair(), item.pairWithSpec, now); it != nil {
+					continue
+				}
 			}
 			if !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
 				bad.addFor(item.index, item.pair.Permission, item.from, errcode.PermissionDenied,
@@ -1048,14 +1109,15 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			manual = append(manual, item)
 		}
 		checkCombinedScopeConflicts(existing, specs, heldFlags, combinedScopePairs, bad)
+		withIntent := req.Intent != nil || (existing != nil && existing.intent != nil)
 		if len(bad.issues) == 0 {
 			if len(manual) > 0 && existing != nil {
-				if _, _, err := mergePendingSpecs(cfg, existing, manual, bad); err != nil {
+				if _, _, err := mergePendingSpecs(cfg, existing, manual, withIntent, req.Identity.Client(), bad); err != nil {
 					c.unlock()
 					return nil, err
 				}
 			} else {
-				checkBatchApprover(cfg, manual, bad)
+				checkBatchApprover(cfg, manual, withIntent, req.Identity.Client(), bad)
 			}
 		}
 		c.unlock()
@@ -1085,6 +1147,23 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		s = nil
 	}
 	existing := c.activePendingLocked(s, now)
+	if req.Intent != nil {
+		if existing != nil && existing.intent != nil {
+			if existing.intent.text != normalizedIntentText || !sameIntentTerms(existing.intent.spec, intentSpec) {
+				return nil, &intentValidationError{
+					code:    errcode.ConflictingPair,
+					status:  http.StatusConflict,
+					message: "This pending request already includes a different intent. Clear the pending request with \"bx clear\" first.",
+				}
+			}
+		} else if c.countSessionIntentsLocked(s, now) >= MaxIntentsPerIdentity {
+			return nil, &intentValidationError{
+				code:    errcode.LimitReached,
+				status:  http.StatusTooManyRequests,
+				message: "Too many active or pending intents for this identity.",
+			}
+		}
+	}
 	heldGrants := make([]*grantState, len(specs))
 	heldFlags := make([]bool, len(specs))
 	outcomes := make([]PairOutcome, len(specs))
@@ -1149,6 +1228,16 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		didUnlock := false
 		for i, item := range specs {
 			if item.standing || heldGrants[i] != nil || cfg.IsAutoApproved(item.approvalPair()) {
+				continue
+			}
+			// Rule 158: pairs in the same request as a pending intent are NOT
+			// auto-decided; they go to the human with the intent.
+			if req.Intent != nil {
+				if !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
+					bad.addFor(item.index, item.pair.Permission, item.from, errcode.PermissionDenied,
+						"This pair uses automatic approval and requires an active approved intent.",
+						"Create and get an intent approved with \"bx intent\", or ask the human for access.")
+				}
 				continue
 			}
 			oc, err := c.decideExplicitPairLocked(ctx, req.Identity, fence, cfg, &s, item.pairWithSpec, bindings[repoSlug(item.pair)], &now)
@@ -1312,7 +1401,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			}
 		}
 	}
-	if len(auto) == 0 && len(manual) == 0 {
+	if len(auto) == 0 && len(manual) == 0 && req.Intent == nil {
 		if err := gwcompat.Check(ctx); err != nil {
 			return nil, err
 		}
@@ -1345,16 +1434,17 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		approvalPairs = append(approvalPairs, specs[i].pair)
 		manualItems = append(manualItems, specs[i])
 	}
+	hasPendingIntent := req.Intent != nil || (existing != nil && existing.intent != nil)
 	var mergedSpecs []pairWithSpec
 	var addedManual []requestPair
-	if len(manual) > 0 && existing != nil {
+	if (len(manual) > 0 || req.Intent != nil) && existing != nil {
 		var err error
-		mergedSpecs, addedManual, err = mergePendingSpecs(cfg, existing, manualItems, bad)
+		mergedSpecs, addedManual, err = mergePendingSpecs(cfg, existing, manualItems, hasPendingIntent, req.Identity.Client(), bad)
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		checkBatchApprover(cfg, manualItems, bad)
+		checkBatchApprover(cfg, manualItems, hasPendingIntent, req.Identity.Client(), bad)
 	}
 	if len(bad.issues) != 0 {
 		return nil, bad
@@ -1379,12 +1469,20 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		}
 		grantIDs[i] = gid
 	}
+	var newIntentID string
+	if req.Intent != nil && (existing == nil || existing.intent == nil) {
+		var err error
+		newIntentID, err = generateRandomID("int_")
+		if err != nil {
+			return nil, err
+		}
+	}
 	recID, err := c.allocateRequestIDLocked(id, now)
 	if err != nil {
 		return nil, err
 	}
 	var reqNonce, pendingGeneration string
-	if existing == nil && len(manual) > 0 {
+	if existing == nil && (len(manual) > 0 || req.Intent != nil) {
 		reqNonce, err = generateRandomID("")
 		if err != nil {
 			return nil, err
@@ -1482,7 +1580,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		res.ExpiresAt = earliestDeadline(res.ExpiresAt, g.expiry())
 		res.AutoGrantedPairs = append(res.AutoGrantedPairs, item.pair)
 	}
-	if len(manual) == 0 {
+	if len(manual) == 0 && req.Intent == nil {
 		c.cleanupEvictedIDLocked(recID, now)
 		rec := c.recordAddLocked(req.Identity, recID, entries, nil, now)
 		res.RequestID = rec.id
@@ -1490,6 +1588,18 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		res.Pairs = res.AutoGrantedPairs
 		res.Outcomes = c.recordPairResultsLocked(s, rec, now)
 		return res, nil
+	}
+
+	setIntentResult := func(pi *pendingIntent) {
+		if pi == nil {
+			return
+		}
+		res.IntentID = pi.intentID
+		res.IntentLifetime = grantval.FormatLifetime(pi.spec.accessDur)
+		if pi.spec.maxDur > 0 {
+			res.IntentMaxLifetime = grantval.FormatLifetime(pi.spec.maxDur)
+		}
+		res.IntentRefresh = pi.spec.refresh
 	}
 
 	if existing != nil {
@@ -1507,15 +1617,35 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		}
 
 		nextPairs := make([]grants.Pair, len(mergedSpecs))
-		lifetime := mergedSpecs[0].spec.lifetimeLabel
+		var lifetime string
 		refresh := false
 		privateRead := false
-		for i, ps := range mergedSpecs {
-			nextPairs[i] = ps.pair
-			privateRead = privateRead || githubpolicy.IsPrivateRead(ps.pair.Permission)
-			refresh = refresh || ps.spec.refresh
-			if lifetime != ps.spec.lifetimeLabel {
-				lifetime = "mixed"
+		if len(mergedSpecs) > 0 {
+			lifetime = mergedSpecs[0].spec.lifetimeLabel
+			for i, ps := range mergedSpecs {
+				nextPairs[i] = ps.pair
+				privateRead = privateRead || githubpolicy.IsPrivateRead(ps.pair.Permission)
+				refresh = refresh || ps.spec.refresh
+				if lifetime != ps.spec.lifetimeLabel {
+					lifetime = "mixed"
+				}
+			}
+		} else if existing.intent != nil {
+			lifetime = grantval.FormatLifetime(existing.intent.spec.accessDur)
+			refresh = existing.intent.spec.refresh
+		}
+
+		addedIntent := false
+		if req.Intent != nil && existing.intent == nil {
+			existing.intent = &pendingIntent{
+				intentID: newIntentID,
+				text:     normalizedIntentText,
+				spec:     intentSpec,
+			}
+			addedIntent = true
+			if len(mergedSpecs) == 0 {
+				lifetime = grantval.FormatLifetime(intentSpec.accessDur)
+				refresh = intentSpec.refresh
 			}
 		}
 
@@ -1526,7 +1656,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		existing.refresh = refresh
 		existing.privateRead = privateRead
 
-		if len(addedManual) > 0 {
+		if len(addedManual) > 0 || addedIntent {
 			c.queueInfoLocked("request_updated", "session", s.id, "request", existing.id)
 		}
 		c.cleanupEvictedIDLocked(recID, now)
@@ -1534,11 +1664,29 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		res.Status, res.RequestID, res.PendingID = RequestPending, rec.id, existing.id
 		res.ApproveURL = c.approvalURLLocked(existing.id)
 		res.Pairs, res.Lifetime, res.Refresh, res.ExpiresAt = existing.pairs, existing.lifetime, existing.refresh, existing.expiresAt
+		setIntentResult(existing.intent)
 		res.Outcomes = c.recordPairResultsLocked(s, rec, now)
 		return res, nil
 	}
 
 	principal := req.Identity.principal()
+	var pendingIt *pendingIntent
+	if req.Intent != nil {
+		pendingIt = &pendingIntent{
+			intentID: newIntentID,
+			text:     normalizedIntentText,
+			spec:     intentSpec,
+		}
+	}
+	var prLifetime string
+	var prRefresh bool
+	if len(manual) > 0 {
+		prLifetime = specs[manual[0]].spec.lifetimeLabel
+	} else if pendingIt != nil {
+		prLifetime = grantval.FormatLifetime(pendingIt.spec.accessDur)
+		prRefresh = pendingIt.spec.refresh
+	}
+	reqExpiry := earliestDeadline(now.Add(c.cfg.Requests.EffectiveExpiry()), s.deadline)
 	pr := &pendingRequest{
 		identity:     enrollmentView(principal, principal.NotAfter(), c.identityDeadlineLocked(principal, now)),
 		id:           recID,
@@ -1546,12 +1694,13 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		generation:   pendingGeneration,
 		principalID:  id,
 		sessionID:    s.id,
+		intent:       pendingIt,
 		repoBindings: bindingsForPairs(bindings, approvalPairs), pairs: approvalPairs,
-		lifetime: specs[manual[0]].spec.lifetimeLabel, state: RequestPending,
+		lifetime: prLifetime, refresh: prRefresh, state: RequestPending,
 		// The approval window is fixed when the request is created: later
 		// adds and reloads do not move it, so the expires_at gw printed
 		// stays true.
-		createdAt: now, expiresAt: now.Add(c.cfg.Requests.EffectiveExpiry()), done: make(chan struct{}),
+		createdAt: now, expiresAt: reqExpiry, done: make(chan struct{}),
 	}
 	for _, i := range manual {
 		item := specs[i]
@@ -1566,12 +1715,18 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	c.scheduleRequestExpiryLocked(s, pr, now)
 	s.pending[recID], c.pendingByID[recID] = pr, pr
 	s.nextPendingExpiry = earliestDeadline(s.nextPendingExpiry, pr.expiresAt)
+	c.scheduleSlotExpiryLocked(s, now)
 	rec := c.recordAddLocked(req.Identity, recID, entries, pr, now)
 
-	c.queueInfoLocked("request_created", "session", s.id, "request", recID)
+	if pendingIt != nil {
+		c.queueInfoLocked("request_created", "session", s.id, "request", recID, "intent", pendingIt.intentID, "client", s.client)
+	} else {
+		c.queueInfoLocked("request_created", "session", s.id, "request", recID)
+	}
 	res.Status, res.RequestID, res.PendingID = RequestPending, rec.id, pr.id
 	res.ApproveURL = c.approvalURLLocked(pr.id)
 	res.Pairs, res.Lifetime, res.Refresh, res.ExpiresAt = pr.pairs, pr.lifetime, pr.refresh, pr.expiresAt
+	setIntentResult(pr.intent)
 	res.Outcomes = c.recordPairResultsLocked(s, rec, now)
 	return res, nil
 }

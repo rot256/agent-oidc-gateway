@@ -123,7 +123,7 @@ access:
 	pageBytes, _ := io.ReadAll(respGet.Body)
 	respGet.Body.Close()
 	pageHTML := string(pageBytes)
-	for _, want := range []string{"Approve Intent", "Review service endpoints for release check", intentID} {
+	for _, want := range []string{"Approve Access", "Review service endpoints for release check", intentID} {
 		if !strings.Contains(pageHTML, want) {
 			t.Fatalf("intent approval page missing %q", want)
 		}
@@ -140,8 +140,8 @@ access:
 	}()
 	approveForm := loadForm(t, ui, approveURL, "/approve/"+reqID+"/continue")
 	approveBody := submitForm(t, ui, f.uiOrigin, approveForm, http.StatusOK)
-	if !strings.Contains(approveBody, "Intent Approved") {
-		t.Fatalf("expected Intent Approved confirmation page")
+	if !strings.Contains(approveBody, "Access Approved") {
+		t.Fatalf("expected Access Approved confirmation page")
 	}
 	waitRes := <-waitCh
 	if waitRes.code != 0 || !strings.Contains(waitRes.out, "intent_id: "+intentID) || !strings.Contains(waitRes.out, "status: approved") {
@@ -609,6 +609,42 @@ clients:
 	submitForm(t, ui, f.uiOrigin, approveForm, http.StatusOK)
 	if waitRes := <-waitCh; waitRes.code != 0 {
 		t.Fatalf("bx wait after intent approval: %+v", waitRes)
+	}
+
+	// 0. Mixed intent + concrete pair in a single `bx add --intent ... <pair>` request:
+	//    intent appears at the top of the approval page above Requested Permissions,
+	//    and approving grants both the intent and the concrete pair together.
+	mixedRes := runB("", nil, "add", "--intent", "Check stored secret and run smoke check", "--intent-lifetime", "1h", "token:redeem="+ref1)
+	if mixedRes.code != 10 {
+		t.Fatalf("agent B mixed bx add --intent: %+v", mixedRes)
+	}
+	mixedIntentID := extractCLIField(t, mixedRes.out, "intent_id: ")
+	mixedReqID := extractCLIField(t, mixedRes.out, "request_id: ")
+	mixedApproveURL := extractCLIField(t, mixedRes.out, "approval_url: ")
+	// Verify auto-decidable pair in the mixed request was NOT auto-decided (0 Jev calls).
+	jevMu.Lock()
+	if len(jevBodies) != 0 {
+		t.Fatalf("expected 0 jev calls for mixed request with pending intent, got %d", len(jevBodies))
+	}
+	jevMu.Unlock()
+	mixedGetReq, _ := http.NewRequest(http.MethodGet, mixedApproveURL, nil)
+	mixedGetResp, err := ui.Do(mixedGetReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixedPageBytes, _ := io.ReadAll(mixedGetResp.Body)
+	mixedGetResp.Body.Close()
+	mixedPageHTML := string(mixedPageBytes)
+	if !strings.Contains(mixedPageHTML, "Approve Access") || !strings.Contains(mixedPageHTML, mixedIntentID) {
+		t.Fatalf("mixed approval page missing expected content:\n%s", mixedPageHTML)
+	}
+	if iIdx, pIdx := strings.Index(mixedPageHTML, `id="intent-heading"`), strings.Index(mixedPageHTML, `id="requested-permissions"`); iIdx < 0 || pIdx < 0 || iIdx >= pIdx {
+		t.Fatalf("expected Intent before Requested Permissions on mixed approval page (iIdx=%d pIdx=%d)", iIdx, pIdx)
+	}
+	// Cancel the mixed pending request via bx clear so the remaining implicit-redemption checks below start clean.
+	clearRes := runB("", nil, "clear")
+	if clearRes.code != 0 || !strings.Contains(clearRes.out, "canceled: "+mixedReqID) {
+		t.Fatalf("bx clear mixed pending request: %+v", clearRes)
 	}
 
 	// 1. Implicit redemption on bx run auto-decides token:redeem and delivers secret1.

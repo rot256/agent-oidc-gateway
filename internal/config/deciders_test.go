@@ -694,3 +694,53 @@ access:
 		})
 	}
 }
+
+func TestHasApproverForIntentAndPairs(t *testing.T) {
+	cfg, err := ParseStrict([]byte(deciderBaseYAML(t) + `
+deciders:
+  d1:
+    kind: jev
+    model: jev-latest
+    api-key: secret
+credential-groups:
+  auto-read:
+    - "github:contents:read acme/*"
+  alice-only:
+    - "github:issues:write acme/*"
+  bob-only:
+    - "github:actions:write acme/*"
+access:
+  "gateway:sessions": ["user:alice"]
+  auto-read:
+    approvers: ["user:alice", "auto"]
+    decider: d1
+  alice-only: ["user:alice"]
+  bob-only: ["user:bob"]
+`))
+	if err != nil {
+		t.Fatalf("ParseStrict: %v", err)
+	}
+	alicePair, err := grants.ParsePair("github:issues:write", "acme/app", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobPair, err := grants.ParsePair("github:actions:write", "acme/app", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.HasApproverForIntentAndPairs("dev", nil) {
+		t.Fatal("expected alice to be able to approve intent-only request")
+	}
+	if !cfg.HasApproverForIntentAndPairs("dev", []ApprovalPair{{Pair: alicePair, Client: "dev"}}) {
+		t.Fatal("expected alice to be able to approve intent + alice-only pair")
+	}
+	if cfg.HasApproverForIntentAndPairs("dev", []ApprovalPair{{Pair: bobPair, Client: "dev"}}) {
+		t.Fatal("expected disjoint approvers (alice for intent, bob for pair) to be rejected")
+	}
+	if cfg.HasApproverForIntentAndPairs("dev", []ApprovalPair{
+		{Pair: alicePair, Client: "dev"},
+		{Pair: bobPair, Client: "dev"},
+	}) {
+		t.Fatal("expected mixed alice+bob pairs with intent to be rejected")
+	}
+}

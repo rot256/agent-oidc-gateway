@@ -2,8 +2,6 @@ package credservice
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -19,7 +17,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
-	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 )
 
 const (
@@ -612,109 +609,32 @@ type intentValidationError struct {
 
 func (e *intentValidationError) Error() string { return e.message }
 
+func sameIntentTerms(a, b pairGrantSpec) bool {
+	sameLifetime := (a.lifetimeLabel == "default" && b.lifetimeLabel == "default") ||
+		(a.lifetimeLabel != "default" && b.lifetimeLabel != "default" && a.accessDur == b.accessDur)
+	sameRefresh := a.refreshSet == b.refreshSet && a.askedRefresh == b.askedRefresh
+	return sameLifetime && sameRefresh
+}
+
 func (c *memoryCore) createIntent(ctx context.Context, identity Identity, in CreateIntentInput, fence *requestFence) (*CreateIntentResult, error) {
-	if len(in.Text) > MaxIntentBytes {
-		return nil, &intentValidationError{code: errcode.InvalidInput, status: http.StatusBadRequest, message: fmt.Sprintf("Intent text must be at most %d bytes (16 KiB).", MaxIntentBytes)}
-	}
-	normalizedText, err := termtext.NormalizeIntentText(in.Text)
-	if err != nil {
-		return nil, &intentValidationError{code: errcode.InvalidInput, status: http.StatusBadRequest, message: err.Error() + "."}
-	}
-
-	c.mu.Lock()
-	defer c.unlock()
-	now := c.now().UTC()
-	if err := c.checkIdentityLocked(identity, now); err != nil {
-		return nil, err
-	}
-	if fence != nil && c.operations[identity.ID()] != fence {
-		return nil, errOperationFenced
-	}
-	if err := gwcompat.Check(ctx); err != nil {
-		return nil, err
-	}
-	if !c.cfg.HasIntentApprover(identity.Client()) {
-		return nil, &intentValidationError{code: errcode.PermissionDenied, status: http.StatusForbidden, message: "No auto-approval rules are configured for this client."}
-	}
-	spec, err := parseIntentSpec(in.Lifetime, in.Refresh, c.cfg.IntentLifetime(identity.Client()))
-	if err != nil {
-		return nil, &intentValidationError{code: errcode.InvalidLifetime, status: http.StatusBadRequest, message: err.Error()}
-	}
-
-	s := c.active[identity.ID()]
-	if s != nil && !c.pruneSessionLocked(s, now) {
-		s = nil
-	}
-	if c.countSessionIntentsLocked(s, now) >= MaxIntentsPerIdentity {
-		return nil, &intentValidationError{code: errcode.LimitReached, status: http.StatusTooManyRequests, message: "Too many active or pending intents for this identity."}
-	}
-
-	intentID, err := generateRandomID("int_")
+	res, err := c.requestAccess(ctx, RequestAccessInput{
+		Identity: identity,
+		Intent:   &in,
+		public:   true,
+	}, fence)
 	if err != nil {
 		return nil, err
 	}
-	recID, err := c.allocateRequestIDLocked(identity.ID(), now)
-	if err != nil {
-		return nil, err
-	}
-	reqNonce, err := generateRandomID("")
-	if err != nil {
-		return nil, err
-	}
-	pendingGeneration, err := generateRandomID("")
-	if err != nil {
-		return nil, err
-	}
-	if s == nil {
-		s, err = c.startSlotLocked(identity, now, slotForPending)
-		if err != nil {
-			return nil, err
-		}
-	}
-	c.cleanupEvictedIDLocked(recID, now)
-
-	reqExpiry := earliestDeadline(now.Add(c.cfg.Requests.EffectiveExpiry()), s.deadline)
-	formattedLifetime := grantval.FormatLifetime(spec.accessDur)
-	var formattedMax string
-	if spec.maxDur > 0 {
-		formattedMax = grantval.FormatLifetime(spec.maxDur)
-	}
-	pr := &pendingRequest{
-		identity:    enrollmentView(s.principal, s.maxLeafExpiry, c.identityDeadlineLocked(s.principal, now)),
-		principalID: identity.ID(),
-		id:          recID,
-		nonce:       reqNonce,
-		generation:  pendingGeneration,
-		sessionID:   s.id,
-		intent: &pendingIntent{
-			intentID: intentID,
-			text:     normalizedText,
-			spec:     spec,
-		},
-		lifetime:  formattedLifetime,
-		refresh:   spec.refresh,
-		createdAt: now,
-		expiresAt: reqExpiry,
-		state:     RequestPending,
-		done:      make(chan struct{}),
-	}
-	s.pending[pr.id] = pr
-	c.pendingByID[pr.id] = pr
-	c.scheduleRequestExpiryLocked(s, pr, now)
-	c.scheduleSlotExpiryLocked(s, now)
-	c.recordAddLocked(identity, recID, nil, pr, now)
-	c.queueInfoLocked("request_created", "session", s.id, "request", pr.id, "intent", intentID, "client", s.client)
-
 	return &CreateIntentResult{
-		IntentID:    intentID,
-		RequestID:   pr.id,
-		PendingID:   pr.id,
-		ApprovalURL: c.approvalURLLocked(pr.id),
-		Status:      RequestPending,
-		Lifetime:    formattedLifetime,
-		MaxLifetime: formattedMax,
-		Refresh:     spec.refresh,
-		ExpiresAt:   reqExpiry.UTC(),
+		IntentID:    res.IntentID,
+		RequestID:   res.RequestID,
+		PendingID:   res.PendingID,
+		ApprovalURL: res.ApproveURL,
+		Status:      res.Status,
+		Lifetime:    res.IntentLifetime,
+		MaxLifetime: res.IntentMaxLifetime,
+		Refresh:     res.IntentRefresh,
+		ExpiresAt:   res.ExpiresAt.UTC(),
 	}, nil
 }
 
@@ -800,9 +720,14 @@ func (c *memoryCore) DeleteIntent(ctx context.Context, identity Identity, intent
 	}
 	for _, pr := range s.pending {
 		if pr.intent != nil && pr.intent.intentID == intentID && pr.state == RequestPending {
-			c.markPendingTerminalLocked(pr, RequestCanceled, reasonClearedByIdentity, now)
-			c.pruneSessionLocked(s, now)
-			c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", reasonClearedByIdentity.String())
+			if len(pr.pairSpecs) == 0 {
+				c.markPendingTerminalLocked(pr, RequestCanceled, reasonClearedByIdentity, now)
+				c.pruneSessionLocked(s, now)
+				c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", reasonClearedByIdentity.String())
+			} else {
+				pr.intent = nil
+				c.queueInfoLocked("request_updated", "session", s.id, "request", pr.id)
+			}
 			return &DeleteIntentResult{ID: intentID, Status: IntentDeleteCanceled}, nil
 		}
 	}
@@ -976,105 +901,7 @@ func (c *memoryCore) ClearIntentCache(ctx context.Context, sessionID, intentID, 
 	return cleared, nil
 }
 
-// intentReviewTermsLocked computes the terms digest binding an intent approval
-// page to the intent text, lifetime, identity, and the approver's exact auto
-// rule ceiling.
-func (c *memoryCore) intentReviewTermsLocked(pr *pendingRequest, ceiling []config.RuleSummary, enrollmentExpires time.Time) string {
-	digest := sha256.New()
-	fmt.Fprintf(digest, "intent %q %q %q %q %d\n", pr.id, pr.principalID, pr.identity.Client, pr.identity.Name, enrollmentExpires.UnixNano())
-	fmt.Fprintf(digest, "%q %d %t %d %q\n", pr.intent.intentID, pr.intent.spec.accessDur, pr.intent.spec.refresh, pr.intent.spec.maxDur, pr.intent.text)
-	for _, r := range ceiling {
-		fmt.Fprintf(digest, "ceiling %q %q\n", r.Permission, r.Target)
-	}
-	return hex.EncodeToString(digest.Sum(nil))
-}
-
-func (c *memoryCore) intentApprovePageViewLocked(pr *pendingRequest, actorUsername string, actorGroups []string, now time.Time) *ApprovePageView {
-	identity := pr.identity
-	active := c.active[pr.principalID]
-	if active != nil && !c.pruneSessionLocked(active, now) {
-		active = nil
-	}
-	if s := c.sessionsByID[pr.sessionID]; s != nil && pr.state == RequestPending {
-		identity.EnrollmentExpires = c.identityDeadlineLocked(s.principal, now)
-	}
-	ceiling := pr.intent.ceiling
-	if pr.state == RequestPending {
-		if actorUsername != "" {
-			ceiling = c.cfg.AutoCeilingForApprover(pr.identity.Client, actorUsername, actorGroups)
-		} else {
-			ceiling = c.cfg.AutoCeiling(pr.identity.Client)
-		}
-	}
-	approvedActive := pr.state == RequestApproved && active != nil && active.intents[pr.intent.intentID] != nil
-	return &ApprovePageView{
-		Identity:             identity,
-		ApprovedGrantsActive: approvedActive,
-		Terms:                c.intentReviewTermsLocked(pr, ceiling, identity.EnrollmentExpires),
-		Instance:             c.cfg.Instance,
-		RequestID:            pr.id,
-		RequestNonce:         pr.nonce,
-		ShortID:              shortID(pr.id),
-		State:                pr.state,
-		SessionID:            pr.sessionID,
-		SessionShort:         shortID(pr.sessionID),
-		Intent: &ApproveIntentView{
-			IntentID:    pr.intent.intentID,
-			Text:        pr.intent.text,
-			Lifetime:    pr.intent.spec.accessDur,
-			MaxLifetime: pr.intent.spec.maxDur,
-			Refresh:     pr.intent.spec.refresh,
-			Ceiling:     slices.Clone(ceiling),
-		},
-		Lifetime:  pr.lifetime,
-		Refresh:   pr.intent.spec.refresh,
-		CreatedAt: pr.createdAt,
-		ExpiresAt: pr.expiresAt,
-		ExpiresIn: max(0, pr.expiresAt.Sub(now)),
-	}
-}
-
-func (c *memoryCore) approveIntentRequestLocked(ctx context.Context, pr *pendingRequest, s *sessionState, actorUsername string, actorGroups []string, actorIssuer, actorSub string) (*ApproveRequestResult, error) {
-	liveGroups, releaseSession, err := acquireActorSession(ctx, actorGroups)
-	if err != nil {
-		return nil, err
-	}
-	defer releaseSession()
-	actorGroups = liveGroups
-
-	if !c.cfg.CanApproveIntent(actorUsername, actorGroups, pr.identity.Client) {
-		c.queueWarnLocked("approval_denied", "session", pr.sessionID, "request", pr.id, "actor", actorUsername)
-		return &ApproveRequestResult{
-			RequestID: pr.id,
-			IntentID:  pr.intent.intentID,
-			Status:    pr.state,
-			Reason:    "not_authorized",
-		}, ErrNotAuthorized
-	}
-	submitted, _ := ctx.Value(approvalTermsCtxKey{}).(string)
-	if submitted == "" {
-		return nil, ErrApprovalTermsChanged
-	}
-
-	now := c.now().UTC()
-	c.expirePendingIfDueLocked(pr, now)
-	if pr.state != RequestPending {
-		return &ApproveRequestResult{
-			RequestID: pr.id,
-			IntentID:  pr.intent.intentID,
-			Status:    pr.state,
-			Reason:    pr.reason.String(),
-		}, ErrRequestNotPending
-	}
-	if !c.pruneSessionLocked(s, now) {
-		return nil, ErrInvalidSession
-	}
-
-	ceiling := c.cfg.AutoCeilingForApprover(pr.identity.Client, actorUsername, actorGroups)
-	if submitted != c.intentReviewTermsLocked(pr, ceiling, c.identityDeadlineLocked(s.principal, now)) {
-		return nil, ErrApprovalTermsChanged
-	}
-
+func (c *memoryCore) installApprovedIntentLocked(s *sessionState, pr *pendingRequest, ceiling []config.RuleSummary, actorUsername string, actorGroups []string, actorIssuer, actorSub string, now time.Time) *intentState {
 	itCtx, itCancel := context.WithCancel(s.ctx)
 	it := &intentState{
 		id:              pr.intent.intentID,
@@ -1110,9 +937,7 @@ func (c *memoryCore) approveIntentRequestLocked(ctx context.Context, pr *pending
 	s.intents[it.id] = it
 	s.intentOrder = append(s.intentOrder, it.id)
 	c.scheduleIntentExpiryLocked(s, it, now)
-	s.lastUsedAt.record(now)
 	pr.intent.ceiling = slices.Clone(ceiling)
-	c.markPendingTerminalLocked(pr, RequestApproved, terminalReason{}, now)
 
 	auditArgs := []any{
 		"session", s.id,
@@ -1131,13 +956,7 @@ func (c *memoryCore) approveIntentRequestLocked(ctx context.Context, pr *pending
 		)
 	}
 	c.queueInfoLocked("intent_approved", auditArgs...)
-
-	return &ApproveRequestResult{
-		RequestID: pr.id,
-		IntentID:  it.id,
-		Status:    RequestApproved,
-		ExpiresAt: expiresAt,
-	}, nil
+	return it
 }
 
 // autoPolicyForIntentLocked returns the effective auto policy for terms under
@@ -2171,21 +1990,6 @@ func (c *memoryCore) reconcileIntentsLocked(old, next *config.Config, now time.T
 			}
 			if changed {
 				it.cacheGen++
-			}
-		}
-		for _, pr := range s.pending {
-			if pr.state != RequestPending || pr.intent == nil {
-				continue
-			}
-			lt := next.IntentLifetime(s.client)
-			if !next.HasIntentApprover(s.client) ||
-				(pr.intent.spec.lifetimeLabel != "default" && lt.HasMax() && !lt.Admits(pr.intent.spec.accessDur)) {
-				c.markPendingTerminalLocked(pr, RequestExpired, reasonConfigChanged, now)
-				c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", reasonConfigChanged.String())
-			} else if lt.Idle > 0 || lt.Max > 0 {
-				pr.intent.spec.resolve(lt)
-				pr.lifetime = grantval.FormatLifetime(pr.intent.spec.accessDur)
-				pr.refresh = pr.intent.spec.refresh
 			}
 		}
 	}
