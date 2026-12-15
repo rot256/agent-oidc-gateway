@@ -147,7 +147,9 @@ func newHCloudOracleGateway(t *testing.T, settings ...func(*config.Config)) *hcl
 		Instance:  "hcloud-oracle",
 		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}, DerivedTTL: &ttl},
 		Hetzner: hetznerpolicy.HetznerConfig{Projects: map[string]hetznerpolicy.HetznerProjectConfig{
-			"fixture": {Token: secret.New(testProjectSecret)}, "other": {Token: secret.New("unused-project-token")},
+			"fixture":   {Token: secret.New(testProjectSecret)},
+			"other":     {Token: secret.New("unused-project-token")},
+			"ungranted": {Token: secret.New("ungranted-project-token")},
 		}},
 		CredentialGroups: map[string][]string{"hetzner": {"hcloud:read *", "hetzner:storage:read *"}},
 		Access: map[string]*config.AccessEntry{

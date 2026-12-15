@@ -90,8 +90,7 @@ func hcloudGrantMissing(project string, projects []HetznerProjectCapability) err
 	if i := slices.IndexFunc(projects, func(p HetznerProjectCapability) bool { return p.Name == project }); i >= 0 {
 		return safeSentinel(ErrHCloudGrant, "; "+hcloudProjectAdvice(projects[i]))
 	}
-	return safeSentinel(ErrHCloudGrant, "; "+hcloudAddHint(hetznerpolicy.PermHCloudRead, project)+
-		" or "+hcloudAddHint(hetznerpolicy.PermHetznerStorageRead, project))
+	return safeSentinel(ErrHCloudGrant, "; Bastion policy does not allow a Hetzner grant on "+EscapeDisplayName(project)+": ask the human")
 }
 
 // hcloudProjectAdvice says what to do without a grant on the project p:

@@ -1562,13 +1562,15 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 		"deploy-role source_ip_from_agent=true source_ips=93.184.216.0/24",
 		"unbound-role source_ip_from_agent=false",
 		"boxes: 1",
-		"secrets: 1",
 		"hetzner_projects: 1",
 		"live_grants: 0",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("bx caps --full missing %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "svc-api") {
+		t.Fatalf("bx caps --full leaked unruled secret svc-api:\n%s", out)
 	}
 
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "caps", "--full", "--json")
