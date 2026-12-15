@@ -1108,7 +1108,17 @@ func (w *Workspace) hasValidLockFile() (bool, error) {
 // isCurrentTempName reports whether name matches a private temporary file
 // created by writeFileAtomicAt for `current` (.tmp.current.<16hex>).
 func isCurrentTempName(name string) bool {
-	prefix := atomicTempPrefix + currentFilename + "."
+	return isAtomicTempName(name, currentFilename)
+}
+
+// isRecordTempName reports whether name matches a private temporary file
+// created by writeFileAtomicAt for `record.json` (.tmp.record.json.<16hex>).
+func isRecordTempName(name string) bool {
+	return isAtomicTempName(name, recordFilename)
+}
+
+func isAtomicTempName(name, target string) bool {
+	prefix := atomicTempPrefix + target + "."
 	if !strings.HasPrefix(name, prefix) {
 		return false
 	}
@@ -1123,6 +1133,36 @@ func isCurrentTempName(name string) bool {
 		}
 	}
 	return true
+}
+
+// cleanupStaleRecordTempsLocked best-effort removes strictly matched private
+// `.tmp.record.json.<16hex>` files left inside genFD by a previously killed
+// record rewrite. Caller must hold LockExclusive.
+func cleanupStaleRecordTempsLocked(genFD int) {
+	names, err := listDirNamesAt(genFD)
+	if err != nil {
+		return
+	}
+	euid := uint32(os.Geteuid())
+	removed := false
+	for _, name := range names {
+		if !isRecordTempName(name) {
+			continue
+		}
+		var st unix.Stat_t
+		if err := fstatatFunc(genFD, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			continue
+		}
+		if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Uid != euid || uint32(st.Mode)&0o077 != 0 {
+			continue
+		}
+		if err := unlinkatFunc(genFD, name, 0); err == nil {
+			removed = true
+		}
+	}
+	if removed {
+		_ = fsyncDirFunc(genFD)
+	}
 }
 
 // GenerationRecord is the single atomic JSON file storing one generation's
@@ -1186,7 +1226,12 @@ func newGenerationID() (string, error) {
 // afterOpenCurrentBeforeStatHook is a test hook invoked in CurrentGenerationID
 // right after opening `current` and before fstat, allowing deterministic
 // testing of an atomic `current` replacement occurring mid-read.
-var afterOpenCurrentBeforeStatHook func()
+var (
+	afterOpenCurrentBeforeStatHook func()
+	readCurrentFileFunc            = func(f *os.File) ([]byte, error) {
+		return io.ReadAll(io.LimitReader(f, 129))
+	}
+)
 
 // CurrentGenerationID returns the active generation ID, or ErrNotEnrolled if
 // no generation has been published yet. If a concurrent atomic replacement
@@ -1228,7 +1273,7 @@ func (w *Workspace) CurrentGenerationID() (string, error) {
 			return "", err
 		}
 		f := os.NewFile(uintptr(fd), currentFilename)
-		raw, err := io.ReadAll(io.LimitReader(f, 129))
+		raw, err := readCurrentFileFunc(f)
 		_ = f.Close()
 		if err != nil {
 			return "", fmt.Errorf("read %s: %w", currentFilename, err)
@@ -1962,6 +2007,7 @@ func (w *Workspace) updateGenerationRecordLocked(genID string, privKey *mldsa.Pr
 	if err := writeFileAtomicAt(genFD, recordFilename, recJSON); err != nil {
 		return nil, fmt.Errorf("update generation record: %w", err)
 	}
+	cleanupStaleRecordTempsLocked(genFD)
 	return loaded, nil
 }
 

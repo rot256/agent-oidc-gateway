@@ -46,11 +46,29 @@ type MigrateResult struct {
 	ExplicitSelector bool
 }
 
+// isMissingOrEmptyDir reports whether path does not exist or is a validated
+// empty private directory.
+func isMissingOrEmptyDir(path string) bool {
+	fd, _, err := openDirNoFollow(path, true)
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	ws := &Workspace{Path: path, dirFD: fd}
+	empty, emptyErr := ws.isEmptyDir()
+	_ = ws.Close()
+	return emptyErr == nil && empty
+}
+
 // checkExplicitMigratedSibling checks whether an explicit BX_DIR/GW_DIR path
-// that does not exist names a legacy .gw directory whose sibling .bx already
-// holds a valid enrolled workspace. Returning workspaceMigratedError prevents
-// commands and auto-enrollment from silently enrolling a second identity at
-// the stale .gw path after migration.
+// naming a missing or empty legacy .gw directory has a sibling .bx workspace.
+// If the sibling .bx holds an enrolled identity, it returns
+// workspaceMigratedError so commands and auto-enrollment never enroll a second
+// identity at the stale .gw path. Any access, I/O, or invalid-layout error
+// inspecting sibling .bx is propagated rather than treated as permission to
+// enroll.
 func checkExplicitMigratedSibling(envDir string) error {
 	if filepath.Base(envDir) != LegacyStateDirName {
 		return nil
@@ -58,14 +76,32 @@ func checkExplicitMigratedSibling(envDir string) error {
 	siblingBX := filepath.Join(filepath.Dir(envDir), DefaultStateDirName)
 	ws, err := openValidatedExistingWorkspace(siblingBX)
 	if err != nil {
-		return nil
+		if errors.Is(err, ErrWorkspaceNotFound) {
+			return nil
+		}
+		if errors.Is(err, ErrNotEnrolled) {
+			// openValidatedExistingWorkspace returns ErrNotEnrolled for an
+			// empty directory; an empty sibling .bx holds no migrated identity.
+			return nil
+		}
+		return fmt.Errorf("inspect sibling workspace %s: %w", siblingBX, err)
 	}
+	defer func() { _ = ws.Close() }()
 	enrolled, enrollErr := ws.hasEnrolledLayout()
-	_ = ws.Close()
-	if enrollErr != nil || !enrolled {
-		return nil
+	if enrollErr != nil {
+		return fmt.Errorf("inspect sibling workspace %s: %w", siblingBX, enrollErr)
 	}
-	return &workspaceMigratedError{oldPath: envDir, newPath: siblingBX}
+	if enrolled {
+		return &workspaceMigratedError{oldPath: envDir, newPath: siblingBX}
+	}
+	empty, emptyErr := ws.isEmptyDir()
+	if emptyErr != nil {
+		return fmt.Errorf("inspect sibling workspace %s: %w", siblingBX, emptyErr)
+	}
+	if !empty {
+		return fmt.Errorf("inspect sibling workspace %s: %w", siblingBX, ws.rejectNonWorkspaceDirError())
+	}
+	return nil
 }
 
 // MigrateWorkspace atomically renames a legacy .gw workspace directory to .bx

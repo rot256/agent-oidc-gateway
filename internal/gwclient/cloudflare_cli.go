@@ -252,6 +252,9 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 	switch {
 	case errors.Is(err, ErrForwardGrant):
 		// The grant ended after the capabilities were read.
+		if w.caFile, err = s.refreshServiceCA(ctx, caBundle, w.caFile); err != nil {
+			return CloudflareWiring{}, err
+		}
 		return w, nil
 	case selected != "" && errors.As(err, &remote):
 		if reason, ok := remote.invalidTarget(); ok {
@@ -263,6 +266,9 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, err)
 	case err != nil:
 		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, err)
+	}
+	if w.caFile, err = s.refreshServiceCA(ctx, caBundle, w.caFile); err != nil {
+		return CloudflareWiring{}, err
 	}
 	w.token = b.Token
 	return w, nil

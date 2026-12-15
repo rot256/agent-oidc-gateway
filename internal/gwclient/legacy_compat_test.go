@@ -6,14 +6,18 @@ import (
 	"crypto/mldsa"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"golang.org/x/sys/unix"
 )
 
@@ -1006,5 +1010,655 @@ func TestExplicitSelectorRefusesAutoEnrollAfterMigration(t *testing.T) {
 				t.Fatalf("reused name = %q, want %q", sess.Generation.Record.Name, res.Name)
 			}
 		})
+	}
+}
+
+func TestDiscoveryConcurrentMigrationKeepsNestedIdentity(t *testing.T) {
+	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+
+	makeLegacyAt := func(t *testing.T, dir string) InitResult {
+		t.Helper()
+		gw.Advance(time.Second)
+		res, err := Init(t.Context(), InitOptions{
+			Cwd:    dir,
+			Getenv: gw.wrapperEnv(true, map[string]string{EnvCeilingDirs: filepath.Dir(dir)}),
+			Now:    gw.Now,
+		})
+		if err != nil {
+			t.Fatalf("Init(%s): %v", dir, err)
+		}
+		bxPath := filepath.Join(dir, ".bx")
+		gwPath := filepath.Join(dir, ".gw")
+		if err := os.Rename(bxPath, gwPath); err != nil {
+			t.Fatal(err)
+		}
+		recPath := filepath.Join(gwPath, "gens", res.Generation, "record.json")
+		rawRec, err := os.ReadFile(recPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rec GenerationRecord
+		if err := json.Unmarshal(rawRec, &rec); err != nil {
+			t.Fatal(err)
+		}
+		rec.WorkspacePath = gwPath
+		updatedRec, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(recPath, updatedRec, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	t.Run("migration_between_bx_miss_and_gw_check", func(t *testing.T) {
+		root := t.TempDir()
+		parentDir := filepath.Join(root, "parent")
+		nestedDir := filepath.Join(parentDir, "nested")
+		if err := os.MkdirAll(nestedDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// Enroll distinct identities in parent (.bx) and nested (.gw).
+		gw.Advance(time.Second)
+		parentRes, err := Init(t.Context(), InitOptions{
+			Cwd:    parentDir,
+			Getenv: gw.wrapperEnv(true, map[string]string{EnvCeilingDirs: root}),
+			Now:    gw.Now,
+		})
+		if err != nil {
+			t.Fatalf("parent Init: %v", err)
+		}
+		nestedRes := makeLegacyAt(t, nestedDir)
+		if nestedRes.Generation == parentRes.Generation {
+			t.Fatal("expected distinct generations for parent and nested workspaces")
+		}
+
+		var migrated atomic.Bool
+		origHook := afterDiscoverBXMissHook
+		afterDiscoverBXMissHook = func(dir string) {
+			if dir != nestedDir || !migrated.CompareAndSwap(false, true) {
+				return
+			}
+			if _, merr := MigrateWorkspace(t.Context(), nestedDir, gw.wrapperEnv(false, map[string]string{EnvCeilingDirs: parentDir})); merr != nil {
+				t.Errorf("concurrent MigrateWorkspace(nested): %v", merr)
+			}
+		}
+		t.Cleanup(func() { afterDiscoverBXMissHook = origHook })
+
+		sess, err := OpenGatewaySession(t.Context(), SessionOptions{
+			Cwd:    nestedDir,
+			Getenv: gw.wrapperEnv(false, map[string]string{EnvCeilingDirs: root}),
+			Now:    gw.Now,
+		})
+		if err != nil {
+			t.Fatalf("OpenGatewaySession(nested): %v", err)
+		}
+		defer sess.Close()
+		if !migrated.Load() {
+			t.Fatal("afterDiscoverBXMissHook did not trigger")
+		}
+		wantPath := filepath.Join(nestedDir, ".bx")
+		if sess.Workspace.Path != wantPath || sess.Workspace.Inherited || sess.Generation.ID != nestedRes.Generation || sess.Generation.Record.Name != nestedRes.Name {
+			t.Fatalf("selected workspace = (path=%s inherited=%v gen=%s name=%s), want nested (path=%s inherited=false gen=%s name=%s)",
+				sess.Workspace.Path, sess.Workspace.Inherited, sess.Generation.ID, sess.Generation.Record.Name,
+				wantPath, nestedRes.Generation, nestedRes.Name)
+		}
+	})
+
+	t.Run("migration_after_gw_found_before_open", func(t *testing.T) {
+		root := t.TempDir()
+		parentDir := filepath.Join(root, "parent")
+		nestedDir := filepath.Join(parentDir, "nested")
+		if err := os.MkdirAll(nestedDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		gw.Advance(time.Second)
+		if _, err := Init(t.Context(), InitOptions{
+			Cwd:    parentDir,
+			Getenv: gw.wrapperEnv(true, map[string]string{EnvCeilingDirs: root}),
+			Now:    gw.Now,
+		}); err != nil {
+			t.Fatalf("parent Init: %v", err)
+		}
+		nestedRes := makeLegacyAt(t, nestedDir)
+		nestedGW := filepath.Join(nestedDir, ".gw")
+		nestedBX := filepath.Join(nestedDir, ".bx")
+
+		var migrated atomic.Bool
+		origHook := afterDiscoverCandidateHook
+		afterDiscoverCandidateHook = func(cand string) {
+			if cand != nestedGW || !migrated.CompareAndSwap(false, true) {
+				return
+			}
+			if _, merr := MigrateWorkspace(t.Context(), nestedDir, gw.wrapperEnv(false, map[string]string{EnvCeilingDirs: parentDir})); merr != nil {
+				t.Errorf("concurrent MigrateWorkspace(nested): %v", merr)
+			}
+		}
+		t.Cleanup(func() { afterDiscoverCandidateHook = origHook })
+
+		sess, err := OpenGatewaySession(t.Context(), SessionOptions{
+			Cwd:    nestedDir,
+			Getenv: gw.wrapperEnv(false, map[string]string{EnvCeilingDirs: root}),
+			Now:    gw.Now,
+		})
+		if err != nil {
+			t.Fatalf("OpenGatewaySession(nested) after .gw->.bx before open: %v", err)
+		}
+		defer sess.Close()
+		if !migrated.Load() {
+			t.Fatal("afterDiscoverCandidateHook did not trigger")
+		}
+		if sess.Workspace.Path != nestedBX || sess.Workspace.Inherited || sess.Generation.ID != nestedRes.Generation {
+			t.Fatalf("selected workspace = (path=%s inherited=%v gen=%s), want nested (path=%s inherited=false gen=%s)",
+				sess.Workspace.Path, sess.Workspace.Inherited, sess.Generation.ID, nestedBX, nestedRes.Generation)
+		}
+	})
+
+	t.Run("cancelled_context_stops_retry", func(t *testing.T) {
+		root := t.TempDir()
+		nestedDir := filepath.Join(root, "nested")
+		if err := os.MkdirAll(nestedDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_ = makeLegacyAt(t, nestedDir)
+		nestedGW := filepath.Join(nestedDir, ".gw")
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		origHook := afterDiscoverCandidateHook
+		afterDiscoverCandidateHook = func(cand string) {
+			if cand == nestedGW {
+				if _, merr := MigrateWorkspace(t.Context(), nestedDir, gw.wrapperEnv(false, map[string]string{EnvCeilingDirs: root})); merr != nil {
+					t.Errorf("concurrent MigrateWorkspace: %v", merr)
+				}
+				cancel()
+			}
+		}
+		t.Cleanup(func() { afterDiscoverCandidateHook = origHook })
+
+		_, err := DiscoverExisting(ctx, nestedDir, gw.wrapperEnv(false, map[string]string{EnvCeilingDirs: root}))
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("DiscoverExisting with cancelled ctx = %v, want context.Canceled", err)
+		}
+	})
+}
+
+func TestPrepareRunMigrationDuringCapabilitiesAndBearers(t *testing.T) {
+	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+
+	makeLegacyGW := func(t *testing.T, work string) InitResult {
+		t.Helper()
+		gw.Advance(time.Second)
+		res, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bxPath := filepath.Join(work, ".bx")
+		gwPath := filepath.Join(work, ".gw")
+		if err := os.Rename(bxPath, gwPath); err != nil {
+			t.Fatal(err)
+		}
+		recPath := filepath.Join(gwPath, "gens", res.Generation, "record.json")
+		rawRec, err := os.ReadFile(recPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rec GenerationRecord
+		if err := json.Unmarshal(rawRec, &rec); err != nil {
+			t.Fatal(err)
+		}
+		rec.WorkspacePath = gwPath
+		updatedRec, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(recPath, updatedRec, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	t.Run("migration_during_capabilities_aws_no_bearer", func(t *testing.T) {
+		work := t.TempDir()
+		res := makeLegacyGW(t, work)
+		gwPath := filepath.Join(work, ".gw")
+		bxPath := filepath.Join(work, ".bx")
+
+		origHandler := gw.server.Handler
+		t.Cleanup(func() { gw.server.Handler = origHandler })
+
+		var capsCalls atomic.Int32
+		var migrated atomic.Bool
+		gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != RouteCapabilities {
+				origHandler.ServeHTTP(w, r)
+				return
+			}
+			capsCalls.Add(1)
+			rec := httptest.NewRecorder()
+			origHandler.ServeHTTP(rec, r)
+			var caps CapabilitiesResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &caps); err != nil {
+				t.Errorf("unmarshal capabilities: %v", err)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			caps.Standing = append(caps.Standing, RuleSummary{
+				Permission: "aws:assume",
+				Target:     "qa",
+			})
+			// Confirm the initial .gw aws-config exists before migrating mid-request.
+			if migrated.CompareAndSwap(false, true) {
+				oldCfg := filepath.Join(gwPath, "gens", res.Generation, "cfg", "aws-config")
+				if _, err := os.Stat(oldCfg); err != nil {
+					t.Errorf("expected initial aws-config at %s before migration: %v", oldCfg, err)
+				}
+				if _, err := MigrateWorkspace(t.Context(), work, gw.wrapperEnv(false, nil)); err != nil {
+					t.Errorf("MigrateWorkspace during capabilities: %v", err)
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(rec.Code)
+			_ = json.NewEncoder(w).Encode(caps)
+		})
+
+		env, err := PrepareRun(
+			t.Context(),
+			SessionOptions{
+				Cwd:    work,
+				Getenv: gw.wrapperEnv(false, map[string]string{EnvAWSTarget: "qa"}),
+				Now:    gw.Now,
+			},
+			"/usr/bin/aws",
+			[]string{"aws", "sts", "get-caller-identity"},
+			[]string{"PATH=/usr/bin:/bin"},
+		)
+		if err != nil {
+			t.Fatalf("PrepareRun during capabilities migration failed: %v", err)
+		}
+		if !migrated.Load() {
+			t.Fatal("capabilities handler did not trigger migration")
+		}
+		if got := capsCalls.Load(); got != 1 {
+			t.Fatalf("capabilities calls = %d, want 1", got)
+		}
+		var cfgPath, homePath string
+		for _, kv := range env {
+			if v, ok := strings.CutPrefix(kv, "AWS_CONFIG_FILE="); ok {
+				cfgPath = v
+			}
+			if v, ok := strings.CutPrefix(kv, "HOME="); ok {
+				homePath = v
+			}
+		}
+		if !strings.HasPrefix(cfgPath, bxPath+string(os.PathSeparator)) {
+			t.Fatalf("AWS_CONFIG_FILE = %q, want under %s", cfgPath, bxPath)
+		}
+		if !strings.HasPrefix(homePath, bxPath+string(os.PathSeparator)) {
+			t.Fatalf("HOME = %q, want under %s", homePath, bxPath)
+		}
+		rawCfg, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatalf("AWS_CONFIG_FILE %q does not exist: %v", cfgPath, err)
+		}
+		if !strings.Contains(string(rawCfg), bxPath) || strings.Contains(string(rawCfg), gwPath) {
+			t.Fatalf("aws-config does not reference migrated .bx path: %q", string(rawCfg))
+		}
+		if _, err := os.Stat(homePath); err != nil {
+			t.Fatalf("HOME %q does not exist: %v", homePath, err)
+		}
+	})
+
+	t.Run("migration_during_bearer_acquisition_refreshes_paths_without_repeating_redemption", func(t *testing.T) {
+		work := t.TempDir()
+		_ = makeLegacyGW(t, work)
+		bxPath := filepath.Join(work, ".bx")
+
+		caFile := gw.pinFile
+
+		origHandler := gw.server.Handler
+		t.Cleanup(func() { gw.server.Handler = origHandler })
+
+		var bearerCalls atomic.Int32
+		var migrated atomic.Bool
+		gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case RouteCapabilities:
+				rec := httptest.NewRecorder()
+				origHandler.ServeHTTP(rec, r)
+				var caps CapabilitiesResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &caps); err != nil {
+					t.Errorf("unmarshal capabilities: %v", err)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				exp := gw.Now().Add(time.Hour)
+				caps.HetznerProjects = []HetznerProjectCapability{{Name: "prod"}}
+				caps.LiveGrants = []RequestPairResult{{
+					Permission: "hcloud:read",
+					Target:     "prod",
+					ExpiresAt:  &exp,
+				}}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(rec.Code)
+				_ = json.NewEncoder(w).Encode(caps)
+				return
+			case fixedBearerRoute:
+				bearerCalls.Add(1)
+				if migrated.CompareAndSwap(false, true) {
+					if _, err := MigrateWorkspace(t.Context(), work, gw.wrapperEnv(false, nil)); err != nil {
+						t.Errorf("MigrateWorkspace during bearer acquisition: %v", err)
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id":         strings.Repeat("a", 64),
+					"token":      bearer.HetznerPrefix + strings.Repeat("b", bearer.HetznerLength-len(bearer.HetznerPrefix)),
+					"expires_at": gw.Now().Add(time.Hour).Format(time.RFC3339Nano),
+				})
+				return
+			default:
+				origHandler.ServeHTTP(w, r)
+			}
+		})
+
+		env, err := PrepareRun(
+			t.Context(),
+			SessionOptions{
+				Cwd: work,
+				Getenv: gw.wrapperEnv(false, map[string]string{
+					EnvHCloudProject: "prod",
+					EnvServiceCAFile: caFile,
+				}),
+				Now: gw.Now,
+			},
+			"/usr/bin/aws",
+			[]string{"aws", "sts", "get-caller-identity"},
+			[]string{"PATH=/usr/bin:/bin"},
+		)
+		if err != nil {
+			t.Fatalf("PrepareRun during bearer migration failed: %v", err)
+		}
+		if !migrated.Load() {
+			t.Fatal("bearer handler did not trigger migration")
+		}
+		if got := bearerCalls.Load(); got != 1 {
+			t.Fatalf("bearer redemption calls = %d, want 1", got)
+		}
+		var cfgPath, homePath, sslCertFile string
+		for _, kv := range env {
+			if v, ok := strings.CutPrefix(kv, "AWS_CONFIG_FILE="); ok {
+				cfgPath = v
+			}
+			if v, ok := strings.CutPrefix(kv, "HOME="); ok {
+				homePath = v
+			}
+			if v, ok := strings.CutPrefix(kv, "SSL_CERT_FILE="); ok {
+				sslCertFile = v
+			}
+		}
+		for label, p := range map[string]string{
+			"AWS_CONFIG_FILE": cfgPath,
+			"HOME":            homePath,
+			"SSL_CERT_FILE":   sslCertFile,
+		} {
+			if !strings.HasPrefix(p, bxPath+string(os.PathSeparator)) {
+				t.Fatalf("%s = %q, want under %s", label, p, bxPath)
+			}
+			if _, err := os.Stat(p); err != nil {
+				t.Fatalf("%s path %q does not exist: %v", label, p, err)
+			}
+		}
+	})
+}
+
+func TestExplicitSelectorGuardsEmptyLegacyAndSiblingErrors(t *testing.T) {
+	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+
+	makeSelectorEnv := func(envName, path string, withToken bool) GetenvFunc {
+		extra := map[string]string{envName: path}
+		var warn bytes.Buffer
+		raw := gw.wrapperEnv(withToken, extra)
+		return WrapLegacyEnv(raw, func(k string) (string, bool) {
+			v := raw(k)
+			return v, v != ""
+		}, NewLegacyWarner(&warn))
+	}
+
+	t.Run("empty_legacy_gw_with_healthy_sibling_bx", func(t *testing.T) {
+		for _, envName := range []string{"GW_DIR", "BX_DIR"} {
+			t.Run(envName, func(t *testing.T) {
+				work := t.TempDir()
+				gw.Advance(time.Second)
+				gwPath := filepath.Join(work, ".gw")
+				bxPath := filepath.Join(work, ".bx")
+
+				if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: makeSelectorEnv(envName, gwPath, true), Now: gw.Now}); err != nil {
+					t.Fatalf("initial Init: %v", err)
+				}
+				if _, err := MigrateWorkspace(t.Context(), work, makeSelectorEnv(envName, gwPath, false)); err != nil {
+					t.Fatalf("MigrateWorkspace: %v", err)
+				}
+				// Recreate empty 0700 .gw directory as a launcher might.
+				if err := os.Mkdir(gwPath, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				enrollsBefore := gw.enrollHits.Load()
+				wantHint := "set BX_DIR=" + bxPath + " and unset GW_DIR, or unset both to use discovery"
+				checkRefused := func(label string, err error) {
+					t.Helper()
+					if !errors.Is(err, ErrWorkspaceMigrated) {
+						t.Fatalf("%s: err = %v, want ErrWorkspaceMigrated", label, err)
+					}
+					if msg := FormatClientError(err); !strings.Contains(msg, wantHint) {
+						t.Fatalf("%s: formatted %q missing %q", label, msg, wantHint)
+					}
+				}
+
+				_, err := DiscoverExisting(t.Context(), work, makeSelectorEnv(envName, gwPath, true))
+				checkRefused("DiscoverExisting", err)
+
+				_, err = OpenGatewaySession(t.Context(), SessionOptions{Cwd: work, Getenv: makeSelectorEnv(envName, gwPath, true), Now: gw.Now})
+				checkRefused("OpenGatewaySession", err)
+
+				_, err = Init(t.Context(), InitOptions{Cwd: work, Getenv: makeSelectorEnv(envName, gwPath, true), Now: gw.Now})
+				checkRefused("Init", err)
+
+				_, err = PrepareAWSExec(t.Context(), SessionOptions{Cwd: work, Getenv: makeSelectorEnv(envName, gwPath, true), Now: gw.Now})
+				checkRefused("PrepareAWSExec", err)
+
+				_, err = PrepareRun(t.Context(), SessionOptions{Cwd: work, Getenv: makeSelectorEnv(envName, gwPath, true), Now: gw.Now},
+					"/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
+				checkRefused("PrepareRun", err)
+
+				if got := gw.enrollHits.Load(); got != enrollsBefore {
+					t.Fatalf("empty .gw with healthy .bx triggered %d enrollment POST(s)", got-enrollsBefore)
+				}
+			})
+		}
+	})
+
+	t.Run("sibling_current_read_EIO_propagates_no_post", func(t *testing.T) {
+		work := t.TempDir()
+		gw.Advance(time.Second)
+		gwPath := filepath.Join(work, ".gw")
+		if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: makeSelectorEnv("GW_DIR", gwPath, true), Now: gw.Now}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := MigrateWorkspace(t.Context(), work, makeSelectorEnv("GW_DIR", gwPath, false)); err != nil {
+			t.Fatal(err)
+		}
+
+		enrollsBefore := gw.enrollHits.Load()
+		origRead := readCurrentFileFunc
+		readCurrentFileFunc = func(*os.File) ([]byte, error) { return nil, syscall.EIO }
+		t.Cleanup(func() { readCurrentFileFunc = origRead })
+
+		for _, tc := range []struct {
+			name string
+			fn   func() error
+		}{
+			{"DiscoverExisting", func() error {
+				_, err := DiscoverExisting(t.Context(), work, makeSelectorEnv("GW_DIR", gwPath, true))
+				return err
+			}},
+			{"OpenGatewaySession", func() error {
+				_, err := OpenGatewaySession(t.Context(), SessionOptions{Cwd: work, Getenv: makeSelectorEnv("GW_DIR", gwPath, true), Now: gw.Now})
+				return err
+			}},
+			{"Init", func() error {
+				_, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: makeSelectorEnv("GW_DIR", gwPath, true), Now: gw.Now})
+				return err
+			}},
+		} {
+			err := tc.fn()
+			if !errors.Is(err, syscall.EIO) {
+				t.Fatalf("%s with sibling EIO = %v, want syscall.EIO", tc.name, err)
+			}
+		}
+		if got := gw.enrollHits.Load(); got != enrollsBefore {
+			t.Fatalf("sibling EIO triggered %d enrollment POST(s)", got-enrollsBefore)
+		}
+	})
+
+	t.Run("sibling_bx_unreadable_bad_mode_or_truncated_current_no_post", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			mutate func(t *testing.T, bxPath string)
+		}{
+			{
+				name: "unreadable_bx_dir",
+				mutate: func(t *testing.T, bxPath string) {
+					if err := os.Chmod(bxPath, 0o000); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = os.Chmod(bxPath, 0o700) })
+				},
+			},
+			{
+				name: "bad_mode_current",
+				mutate: func(t *testing.T, bxPath string) {
+					cur := filepath.Join(bxPath, "current")
+					if err := os.Chmod(cur, 0o644); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = os.Chmod(cur, 0o600) })
+				},
+			},
+			{
+				name: "truncated_current",
+				mutate: func(t *testing.T, bxPath string) {
+					cur := filepath.Join(bxPath, "current")
+					if err := os.WriteFile(cur, nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				work := t.TempDir()
+				gw.Advance(time.Second)
+				gwPath := filepath.Join(work, ".gw")
+				bxPath := filepath.Join(work, ".bx")
+				if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: makeSelectorEnv("GW_DIR", gwPath, true), Now: gw.Now}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := MigrateWorkspace(t.Context(), work, makeSelectorEnv("GW_DIR", gwPath, false)); err != nil {
+					t.Fatal(err)
+				}
+				tc.mutate(t, bxPath)
+				enrollsBefore := gw.enrollHits.Load()
+
+				if _, err := OpenGatewaySession(t.Context(), SessionOptions{Cwd: work, Getenv: makeSelectorEnv("GW_DIR", gwPath, true), Now: gw.Now}); err == nil {
+					t.Fatalf("OpenGatewaySession unexpectedly succeeded for %s", tc.name)
+				}
+				if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: makeSelectorEnv("GW_DIR", gwPath, true), Now: gw.Now}); err == nil {
+					t.Fatalf("Init unexpectedly succeeded for %s", tc.name)
+				}
+				if got := gw.enrollHits.Load(); got != enrollsBefore {
+					t.Fatalf("%s triggered %d enrollment POST(s)", tc.name, got-enrollsBefore)
+				}
+				if _, err := os.Lstat(gwPath); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("%s recreated .gw: %v", tc.name, err)
+				}
+			})
+		}
+	})
+
+	t.Run("explicit_enrolled_legacy_gw_keeps_working_beside_bx", func(t *testing.T) {
+		work := t.TempDir()
+		gwPath := filepath.Join(work, ".gw")
+		bxPath := filepath.Join(work, ".bx")
+
+		gw.Advance(time.Second)
+		gwRes, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: makeSelectorEnv("GW_DIR", gwPath, true), Now: gw.Now})
+		if err != nil {
+			t.Fatalf("Init .gw: %v", err)
+		}
+		gw.Advance(time.Second)
+		bxRes, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: makeSelectorEnv("BX_DIR", bxPath, true), Now: gw.Now})
+		if err != nil {
+			t.Fatalf("Init .bx: %v", err)
+		}
+		if gwRes.Generation == bxRes.Generation {
+			t.Fatal("expected distinct generations")
+		}
+
+		for _, envName := range []string{"GW_DIR", "BX_DIR"} {
+			sess, err := OpenGatewaySession(t.Context(), SessionOptions{Cwd: work, Getenv: makeSelectorEnv(envName, gwPath, false), Now: gw.Now})
+			if err != nil {
+				t.Fatalf("OpenGatewaySession(%s=%s): %v", envName, gwPath, err)
+			}
+			if sess.Workspace.Path != gwPath || sess.Generation.ID != gwRes.Generation {
+				sess.Close()
+				t.Fatalf("loaded (%s, %s), want (%s, %s)", sess.Workspace.Path, sess.Generation.ID, gwPath, gwRes.Generation)
+			}
+			sess.Close()
+		}
+	})
+}
+
+func TestStaleRecordTempCleanedOnNextRecordWrite(t *testing.T) {
+	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	work := t.TempDir()
+	res, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	genDir := filepath.Join(work, ".bx", "gens", res.Generation)
+	staleTmp := filepath.Join(genDir, ".tmp.record.json.0123456789abcdef")
+	unrelated := filepath.Join(genDir, "keep-me")
+	if err := os.WriteFile(staleTmp, []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unrelated, []byte("user"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ws, err := openValidatedExistingWorkspace(filepath.Join(work, ".bx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	lock, err := ws.LockExclusive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Unlock()
+	loaded, err := ws.loadGenerationFilesLocked(res.Generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.updateGenerationRecordLocked(res.Generation, loaded.PrivateKey, loaded.Record); err != nil {
+		t.Fatalf("updateGenerationRecordLocked: %v", err)
+	}
+	if _, err := os.Lstat(staleTmp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale %s was not cleaned up: %v", staleTmp, err)
+	}
+	if raw, err := os.ReadFile(unrelated); err != nil || string(raw) != "user" {
+		t.Fatalf("unrelated file was disturbed: %q, %v", raw, err)
 	}
 }

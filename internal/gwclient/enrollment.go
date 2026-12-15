@@ -525,6 +525,9 @@ func initNewWorkspace(
 			return InitResult{}, rejectErr
 		}
 		_ = ws.Close()
+		if migratedErr := checkExplicitMigratedSibling(stateDir); migratedErr != nil {
+			return InitResult{}, migratedErr
+		}
 		replaceEmpty = true
 	} else if !errors.Is(openErr, os.ErrNotExist) {
 		return InitResult{}, openErr
@@ -1093,7 +1096,7 @@ func resolveInitTarget(ctx context.Context, cwd string, getenv GetenvFunc) (*Wor
 		}
 		ws, lock, existing, createDir, err := inspectDirect(envDir)
 		if err == nil && createDir != "" {
-			if _, statErr := os.Lstat(envDir); errors.Is(statErr, os.ErrNotExist) {
+			if isMissingOrEmptyDir(envDir) {
 				if migratedErr := checkExplicitMigratedSibling(envDir); migratedErr != nil {
 					return nil, nil, nil, "", migratedErr
 				}
@@ -1119,37 +1122,54 @@ func resolveInitTarget(ctx context.Context, cwd string, getenv GetenvFunc) (*Wor
 		return nil, nil, nil, "", err
 	}
 	own := filepath.Join(startDir, DefaultStateDirName)
-	if !found {
-		return nil, nil, nil, own, nil
-	}
-	if cand == own {
-		return inspectDirect(own)
-	}
+	const maxLegacyMigrationRetries = 3
+	for attempt := 0; attempt < maxLegacyMigrationRetries; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, "", err
+		}
+		if !found {
+			return nil, nil, nil, own, nil
+		}
+		if cand == own {
+			return inspectDirect(own)
+		}
 
-	// Candidate in a parent directory (or legacy .gw in cwd): inspect read-only
-	// without modifying it. Empty directories are passed over so new enrollments
-	// create <cwd>/.bx without touching a legacy .gw.
-	ws, err := openInheritedWorkspace(cand)
-	if errors.Is(err, errNoInheritedWorkspace) {
-		return nil, nil, nil, own, nil
-	}
-	if err != nil {
-		return nil, nil, nil, "", err
-	}
-	ws.Inherited = filepath.Dir(cand) != startDir
-	ws.LegacyStateDir = legacy
-	lock, existing, err := lockAndLoadEnrollment(ctx, ws)
-	if err != nil {
+		// Candidate in a parent directory (or legacy .gw in cwd): inspect read-only
+		// without modifying it. Empty directories are passed over so new enrollments
+		// create <cwd>/.bx without touching a legacy .gw.
+		ws, err := openInheritedWorkspace(cand)
+		if errors.Is(err, errNoInheritedWorkspace) {
+			if legacy && attempt+1 < maxLegacyMigrationRetries {
+				nextCand, nextLegacy, nextFound, levelErr := inspectStateDirAtLevel(filepath.Dir(cand))
+				if levelErr != nil {
+					return nil, nil, nil, "", levelErr
+				}
+				if nextFound && nextCand != cand {
+					cand, legacy = nextCand, nextLegacy
+					continue
+				}
+			}
+			return nil, nil, nil, own, nil
+		}
+		if err != nil {
+			return nil, nil, nil, "", err
+		}
+		ws.Inherited = filepath.Dir(cand) != startDir
+		ws.LegacyStateDir = legacy
+		lock, existing, err := lockAndLoadEnrollment(ctx, ws)
+		if err != nil {
+			_ = ws.Close()
+			return nil, nil, nil, "", err
+		}
+		if existing != nil {
+			return ws, lock, existing, "", nil
+		}
+		rejectErr := ws.rejectNonWorkspaceDirError()
+		_ = lock.Unlock()
 		_ = ws.Close()
-		return nil, nil, nil, "", err
+		return nil, nil, nil, "", rejectErr
 	}
-	if existing != nil {
-		return ws, lock, existing, "", nil
-	}
-	rejectErr := ws.rejectNonWorkspaceDirError()
-	_ = lock.Unlock()
-	_ = ws.Close()
-	return nil, nil, nil, "", rejectErr
+	return nil, nil, nil, own, nil
 }
 
 func lockAndLoadEnrollment(ctx context.Context, ws *Workspace) (*WorkspaceLock, *LoadedGeneration, error) {

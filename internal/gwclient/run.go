@@ -330,8 +330,51 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			return nil, err
 		}
 	}
+	var caBundle []byte
+	var caFile string
+	refreshSessionPaths := func() error {
+		if err := s.Workspace.verifyPathMatchesOpenFDLocked(); err == nil {
+			if s.Workspace.Path == wiredWSPath {
+				return nil
+			}
+		} else if !errors.Is(err, ErrWorkspaceRelocated) {
+			return err
+		} else {
+			if rerr := s.rediscoverMigratedWorkspace(ctx); rerr != nil {
+				return rerr
+			}
+		}
+		var werr error
+		wiredWSPath, werr = wireSessionAWS()
+		if werr != nil {
+			return werr
+		}
+		if caFile != "" && caBundle != nil {
+			newCA, cerr := s.publishServiceCA(ctx, caBundle)
+			if cerr != nil {
+				return cerr
+			}
+			if newCA != caFile {
+				oldCA := caFile
+				for i, entry := range env {
+					k, v, ok := strings.Cut(entry, "=")
+					if !ok || v != oldCA {
+						continue
+					}
+					if k == "SSL_CERT_FILE" || strings.HasSuffix(k, ForwardCAFileSuffix) || strings.HasSuffix(k, LegacyForwardCAFileSuffix) {
+						env[i] = k + "=" + newCA
+					}
+				}
+				caFile = newCA
+			}
+		}
+		return nil
+	}
 	useBearers := wantHCloudBearer || len(refs) != 0
 	if !useBearers && len(rawRefs) == 0 {
+		if err := refreshSessionPaths(); err != nil {
+			return nil, err
+		}
 		if err = checkExecSize(path, argv, env); err != nil {
 			return nil, err
 		}
@@ -341,9 +384,9 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		return nil, err
 	}
 
-	var caFile string
 	if useBearers {
-		caBundle, err := serviceCABundle(getenv)
+		var err error
+		caBundle, err = serviceCABundle(getenv)
 		if err != nil {
 			return nil, err
 		}
@@ -352,7 +395,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			return nil, err
 		}
 		if s.Workspace.Path != wiredWSPath {
-			if _, err := wireSessionAWS(); err != nil {
+			if wiredWSPath, err = wireSessionAWS(); err != nil {
 				return nil, err
 			}
 		}
@@ -434,6 +477,9 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			}
 			return nil, err
 		}
+	}
+	if err := refreshSessionPaths(); err != nil {
+		return nil, err
 	}
 	return env, nil
 }

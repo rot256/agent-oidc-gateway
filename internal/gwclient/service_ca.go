@@ -42,6 +42,21 @@ func (s *GatewaySession) publishServiceCA(ctx context.Context, bundle []byte) (s
 	return path, err
 }
 
+// refreshServiceCA checks whether s.Workspace.Path still matches the open
+// directory descriptor after a subsequent network wait and republishes the CA
+// bundle under the migrated .bx path if needed.
+func (s *GatewaySession) refreshServiceCA(ctx context.Context, bundle []byte, currentPath string) (string, error) {
+	if bundle == nil || currentPath == "" {
+		return currentPath, nil
+	}
+	if err := s.Workspace.verifyPathMatchesOpenFDLocked(); err == nil {
+		return currentPath, nil
+	} else if !errors.Is(err, ErrWorkspaceRelocated) {
+		return "", err
+	}
+	return s.publishServiceCA(ctx, bundle)
+}
+
 // readServiceCA reads the certificates of GW_CA_FILE; nil for "system".
 func readServiceCA(getenv GetenvFunc) ([]byte, error) {
 	servicePath := getenv(EnvServiceCAFile)

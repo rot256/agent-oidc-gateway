@@ -71,6 +71,43 @@ func resolveWorkingDir(cwd string) (string, error) {
 	return cwd, nil
 }
 
+// inspectStateDirAtLevel checks a single directory for DefaultStateDirName
+// (.bx) or LegacyStateDirName (.gw). If neither is seen, it rechecks .bx once
+// at the same level before reporting absence so a concurrent .gw -> .bx
+// migration between the two probes never causes callers to ascend into a
+// parent workspace.
+func inspectStateDirAtLevel(dir string) (candidate string, legacy bool, found bool, err error) {
+	bxCand := filepath.Join(dir, DefaultStateDirName)
+	_, lerr := os.Lstat(bxCand)
+	if lerr == nil {
+		return bxCand, false, true, nil
+	}
+	if !errors.Is(lerr, os.ErrNotExist) {
+		return "", false, false, rejectPath("inspect %s: %v", bxCand, lerr)
+	}
+	if afterDiscoverBXMissHook != nil {
+		afterDiscoverBXMissHook(dir)
+	}
+	gwCand := filepath.Join(dir, LegacyStateDirName)
+	_, lerr = os.Lstat(gwCand)
+	if lerr == nil {
+		return gwCand, true, true, nil
+	}
+	if !errors.Is(lerr, os.ErrNotExist) {
+		return "", false, false, rejectPath("inspect %s: %v", gwCand, lerr)
+	}
+	// Recheck .bx at the same level in case a concurrent migration renamed
+	// .gw -> .bx between the initial .bx check and the .gw check.
+	_, lerr = os.Lstat(bxCand)
+	if lerr == nil {
+		return bxCand, false, true, nil
+	}
+	if !errors.Is(lerr, os.ErrNotExist) {
+		return "", false, false, rejectPath("inspect %s: %v", bxCand, lerr)
+	}
+	return "", false, false, nil
+}
+
 // walkForStateDir walks upward from startDir looking for DefaultStateDirName
 // (.bx), falling back to LegacyStateDirName (.gw) at each level when .bx is
 // absent. Directories listed in ceilings are never searched (neither when
@@ -84,21 +121,9 @@ func walkForStateDir(startDir string, ceilings map[string]bool) (candidate strin
 		if ceilings[dir] {
 			return "", false, false, nil
 		}
-		bxCand := filepath.Join(dir, DefaultStateDirName)
-		_, lerr := os.Lstat(bxCand)
-		if lerr == nil {
-			return bxCand, false, true, nil
-		}
-		if !errors.Is(lerr, os.ErrNotExist) {
-			return "", false, false, rejectPath("inspect %s: %v", bxCand, lerr)
-		}
-		gwCand := filepath.Join(dir, LegacyStateDirName)
-		_, lerr = os.Lstat(gwCand)
-		if lerr == nil {
-			return gwCand, true, true, nil
-		}
-		if !errors.Is(lerr, os.ErrNotExist) {
-			return "", false, false, rejectPath("inspect %s: %v", gwCand, lerr)
+		cand, legacy, found, err := inspectStateDirAtLevel(dir)
+		if err != nil || found {
+			return cand, legacy, found, err
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -111,7 +136,10 @@ func walkForStateDir(startDir string, ceilings map[string]bool) (candidate strin
 // afterDiscoverCandidateHook is a package-internal test hook invoked after
 // walkForStateDir locates a candidate .gw path and before opening it, allowing
 // deterministic testing of candidate-disappearance races.
-var afterDiscoverCandidateHook func(cand string)
+var (
+	afterDiscoverBXMissHook    func(dir string)
+	afterDiscoverCandidateHook func(cand string)
+)
 
 // DiscoverExisting locates and strictly validates an existing gw workspace
 // without ever falling back to $HOME or XDG directories.
@@ -133,7 +161,7 @@ func DiscoverExisting(ctx context.Context, cwd string, getenv GetenvFunc) (*Work
 			return nil, safeWrap(fmt.Sprintf("%s must be a clean absolute path", EnvDir), err)
 		}
 		ws, err := openValidatedExistingWorkspace(envDir)
-		if errors.Is(err, ErrWorkspaceNotFound) {
+		if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
 			if migratedErr := checkExplicitMigratedSibling(envDir); migratedErr != nil {
 				return nil, migratedErr
 			}
@@ -157,19 +185,39 @@ func DiscoverExisting(ctx context.Context, cwd string, getenv GetenvFunc) (*Work
 	if !found {
 		return nil, ErrWorkspaceNotFound
 	}
-	if afterDiscoverCandidateHook != nil {
-		afterDiscoverCandidateHook(cand)
-	}
-	ws, err := openValidatedExistingWorkspace(cand)
-	if err != nil {
+	const maxLegacyMigrationRetries = 3
+	for attempt := 0; attempt < maxLegacyMigrationRetries; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if afterDiscoverCandidateHook != nil {
+			afterDiscoverCandidateHook(cand)
+		}
+		ws, err := openValidatedExistingWorkspace(cand)
+		if err == nil {
+			ws.Inherited = filepath.Dir(cand) != startDir
+			ws.LegacyStateDir = legacy
+			return ws, nil
+		}
 		if errors.Is(err, ErrWorkspaceNotFound) {
+			if legacy && attempt+1 < maxLegacyMigrationRetries {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				nextCand, nextLegacy, nextFound, levelErr := inspectStateDirAtLevel(filepath.Dir(cand))
+				if levelErr != nil {
+					return nil, levelErr
+				}
+				if nextFound {
+					cand, legacy = nextCand, nextLegacy
+					continue
+				}
+			}
 			return nil, &workspaceDisappearedError{path: cand}
 		}
 		return nil, err
 	}
-	ws.Inherited = filepath.Dir(cand) != startDir
-	ws.LegacyStateDir = legacy
-	return ws, nil
+	return nil, &workspaceDisappearedError{path: cand}
 }
 
 // ResolveForInit locates an existing gw workspace (using GW_DIR or upward .gw
@@ -189,7 +237,7 @@ func ResolveForInit(ctx context.Context, cwd string, getenv GetenvFunc) (*Worksp
 		if err := validateCleanAbsPath(envDir); err != nil {
 			return nil, safeWrap(fmt.Sprintf("%s must be a clean absolute path", EnvDir), err)
 		}
-		if _, statErr := os.Lstat(envDir); errors.Is(statErr, os.ErrNotExist) {
+		if isMissingOrEmptyDir(envDir) {
 			if migratedErr := checkExplicitMigratedSibling(envDir); migratedErr != nil {
 				return nil, migratedErr
 			}
@@ -214,18 +262,35 @@ func ResolveForInit(ctx context.Context, cwd string, getenv GetenvFunc) (*Worksp
 		return nil, err
 	}
 	own := filepath.Join(startDir, DefaultStateDirName)
-	if !found || cand == own {
-		return openOrInitWorkspace(ctx, own)
+	const maxLegacyMigrationRetries = 3
+	for attempt := 0; attempt < maxLegacyMigrationRetries; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !found || cand == own {
+			return openOrInitWorkspace(ctx, own)
+		}
+		ws, err := openInheritedWorkspace(cand)
+		if errors.Is(err, errNoInheritedWorkspace) {
+			if legacy && attempt+1 < maxLegacyMigrationRetries {
+				nextCand, nextLegacy, nextFound, levelErr := inspectStateDirAtLevel(filepath.Dir(cand))
+				if levelErr != nil {
+					return nil, levelErr
+				}
+				if nextFound && nextCand != cand {
+					cand, legacy = nextCand, nextLegacy
+					continue
+				}
+			}
+			return openOrInitWorkspace(ctx, own)
+		}
+		if err == nil {
+			ws.Inherited = filepath.Dir(cand) != startDir
+			ws.LegacyStateDir = legacy
+		}
+		return ws, err
 	}
-	ws, err := openInheritedWorkspace(cand)
-	if errors.Is(err, errNoInheritedWorkspace) {
-		return openOrInitWorkspace(ctx, own)
-	}
-	if err == nil {
-		ws.Inherited = filepath.Dir(cand) != startDir
-		ws.LegacyStateDir = legacy
-	}
-	return ws, err
+	return openOrInitWorkspace(ctx, own)
 }
 
 // errNoInheritedWorkspace: the .gw found in a parent directory is gone, or
