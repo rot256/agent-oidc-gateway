@@ -127,7 +127,7 @@ func TestPendingReleaseSetsVersionFloor(t *testing.T) {
 }
 
 func TestCheckPullRequestValidatesTagAndAssetName(t *testing.T) {
-	const longestTag = 255 - len("bastion_.sigstore.json")
+	const longestTag = 255 - len("bxtion_.sigstore.json")
 	for _, tc := range []struct {
 		name, tag string
 		wantErr   string

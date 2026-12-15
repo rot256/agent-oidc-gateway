@@ -92,7 +92,7 @@ func waitStandingLog(t *testing.T, log *auditlog.Logger, grant, group, rule stri
 }
 
 // standingSSHSession returns the session ID of an SSH certificate issued to
-// identity, as the SSH Bastion sees it.
+// identity, as the SSH Bxtion sees it.
 func standingSSHSession(t *testing.T, mgr *Manager, identity Identity) string {
 	t.Helper()
 	res, err := mgr.IssueSSHCertificate(t.Context(), identity, concUserPubKey(t))

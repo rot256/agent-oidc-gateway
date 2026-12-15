@@ -60,7 +60,7 @@ type NativeGitHubProxy struct {
 	sessionErr atomic.Pointer[error]
 }
 
-// SessionError returns the error opening the Bastion session, if attempted.
+// SessionError returns the error opening the Bxtion session, if attempted.
 func (p *NativeGitHubProxy) SessionError() error {
 	if err := p.sessionErr.Load(); err != nil {
 		return *err
@@ -69,7 +69,7 @@ func (p *NativeGitHubProxy) SessionError() error {
 }
 
 // StartNativeGitHubProxy opens the enrollment on the first GitHub request.
-// Native commands that never use the listener need no Bastion session.
+// Native commands that never use the listener need no Bxtion session.
 func StartNativeGitHubProxy(ctx context.Context, opts SessionOptions, scopedReads bool) (*NativeGitHubProxy, error) {
 	opts.Mode = CallModeWrapper
 	ctx, cancel := context.WithCancel(ctx)
@@ -107,7 +107,7 @@ func StartNativeGitHubProxy(ctx context.Context, opts SessionOptions, scopedRead
 func (s *GatewaySession) StartGitHubProxy(ctx context.Context, scopedReads bool) (*ghproxy.Invocation, error) {
 	gen := s.generation()
 	if gen == nil {
-		return nil, errors.New("GitHub proxy requires an enrolled Bastion session")
+		return nil, errors.New("GitHub proxy requires an enrolled Bxtion session")
 	}
 	return ghproxy.Start(ctx, gen.NotAfter, s.githubRelay(scopedReads))
 }
@@ -241,7 +241,7 @@ func WrapGitHubProxyBrowserEnv(origEnv, proxyEnv []string, selfExe, rawProxyURL 
 	return out
 }
 
-// CleanGitHubProxyBrowserEnv strips Bastion's per-invocation GitHub proxy
+// CleanGitHubProxyBrowserEnv strips Bxtion's per-invocation GitHub proxy
 // environment variables and URL-scoped git proxy config entries, restores the
 // caller's saved browser, proxy, and TLS environment variables, and resolves
 // the browser command selected by which ("gh" or "env"). For "gh", resolution

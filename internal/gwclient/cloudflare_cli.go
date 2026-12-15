@@ -25,7 +25,7 @@ const (
 )
 
 // envCFTelemetry turns cf's usage telemetry (sent to sparrow.cloudflare.com,
-// not through Bastion) on or off. gw cf turns it off unless the agent
+// not through Bxtion) on or off. gw cf turns it off unless the agent
 // chose a setting.
 const envCFTelemetry = "CF_SEND_TELEMETRY"
 
@@ -35,13 +35,13 @@ const envCFAPIHeaders = "CLOUDFLARE_API_HEADERS"
 
 var (
 	ErrCloudflareUsage   = errors.New("invalid Cloudflare selection")
-	ErrCloudflareOffline = errors.New("could not load Cloudflare settings from Bastion; enroll with \"bx init\" and set BX_CA_FILE")
+	ErrCloudflareOffline = errors.New("could not load Cloudflare settings from Bxtion; enroll with \"bx init\" and set BX_CA_FILE")
 )
 
 // CloudflareGatewayError reports that gw cf could not reach or use the
-// Bastion: the session could not be opened, or the capabilities or bearer
-// request failed (Bastion down, locked, bearer limit, network errors). cf
-// still runs, like without a Bastion route; only its API calls fail.
+// Bxtion: the session could not be opened, or the capabilities or bearer
+// request failed (Bxtion down, locked, bearer limit, network errors). cf
+// still runs, like without a Bxtion route; only its API calls fail.
 type CloudflareGatewayError struct {
 	Err error
 }
@@ -68,13 +68,13 @@ func (g cloudflareGrant) String() string { return g.scope + "@" + g.target }
 
 // CloudflareNoGrantToken is cf's API token when no Cloudflare grant is
 // selectable: no live grant, several without GW_CLOUDFLARE_GRANT, or a
-// selection that names no live grant. It is not a credential. Bastion
+// selection that names no live grant. It is not a credential. Bxtion
 // answers it on the Cloudflare forwarding route with a Cloudflare API error
 // saying how to get a grant, so cf prints that and commands that do not
 // call the API work unchanged.
 const CloudflareNoGrantToken = "bx-no-cloudflare-grant"
 
-// cloudflareNoRouteURL is cf's API base when there is no Bastion route for
+// cloudflareNoRouteURL is cf's API base when there is no Bxtion route for
 // it (ErrCloudflareOffline, ErrCloudflareNotConfigured): a reserved .invalid
 // name, so API calls fail without reaching Cloudflare.
 const cloudflareNoRouteURL = "https://no-gateway.invalid/client/v4"
@@ -92,7 +92,7 @@ func parseCloudflareGrant(raw string) (cloudflareGrant, error) {
 }
 
 // invalidCloudflareSelection reports a GW_CLOUDFLARE_GRANT selection the
-// Bastion refused as a target its scope cannot use, with Bastion's
+// Bxtion refused as a target its scope cannot use, with Bxtion's
 // reason.
 func invalidCloudflareSelection(grant cloudflareGrant, reason string) error {
 	msg := fmt.Sprintf(": %s=%s", EnvCloudflareGrant, grant)
@@ -116,7 +116,7 @@ func selectCloudflareGrant(selected string, live []RequestPairResult, standing [
 		}
 		pair, err := grants.ParsePair(grant.Permission, grant.Target, nil)
 		if err != nil || pair.Target.Kind != grants.TargetCloudflare {
-			return cloudflareGrant{}, false, errors.New("invalid Cloudflare grant in Bastion response")
+			return cloudflareGrant{}, false, errors.New("invalid Cloudflare grant in Bxtion response")
 		}
 		matches[cloudflareGrant{scope: scope, target: pair.Target.String()}] = struct{}{}
 	}
@@ -127,7 +127,7 @@ func selectCloudflareGrant(selected string, live []RequestPairResult, standing [
 		}
 		r, err := cloudflare.ParseRule(rule.Permission, rule.Target)
 		if err != nil {
-			return cloudflareGrant{}, false, errors.New("invalid Cloudflare standing rule in Bastion response")
+			return cloudflareGrant{}, false, errors.New("invalid Cloudflare standing rule in Bxtion response")
 		}
 		rules = append(rules, r)
 		if r.Scope == "*" || r.Target == "*" {
@@ -136,7 +136,7 @@ func selectCloudflareGrant(selected string, live []RequestPairResult, standing [
 		}
 		g, err := parseCloudflareGrant(r.Scope + "@" + r.Target)
 		if err != nil {
-			return cloudflareGrant{}, false, errors.New("invalid Cloudflare standing rule in Bastion response")
+			return cloudflareGrant{}, false, errors.New("invalid Cloudflare standing rule in Bxtion response")
 		}
 		matches[g] = struct{}{}
 	}
@@ -161,8 +161,8 @@ func selectCloudflareGrant(selected string, live []RequestPairResult, standing [
 }
 
 // CloudflareWiring is the environment of a cf CLI that reaches the Cloudflare
-// API only through Bastion: the API base URL is Bastion's forwarding
-// URL and the API token is a Bastion bearer, which Bastion replaces with
+// API only through Bxtion: the API base URL is Bxtion's forwarding
+// URL and the API token is a Bxtion bearer, which Bxtion replaces with
 // the minted Cloudflare token, or CloudflareNoGrantToken. The minted token
 // never reaches the child.
 type CloudflareWiring struct {
@@ -171,8 +171,8 @@ type CloudflareWiring struct {
 	caFile  string
 }
 
-// CloudflareNoRoute is the cf environment without a usable Bastion route
-// (not enrolled, no GW_CA_FILE, a Bastion instance without Cloudflare access, or a
+// CloudflareNoRoute is the cf environment without a usable Bxtion route
+// (not enrolled, no GW_CA_FILE, a Bxtion instance without Cloudflare access, or a
 // CloudflareGatewayError): cf runs, and its API calls fail without reaching
 // Cloudflare.
 func CloudflareNoRoute() CloudflareWiring {
@@ -180,15 +180,15 @@ func CloudflareNoRoute() CloudflareWiring {
 }
 
 // PrepareCloudflare returns the cf environment for every cf invocation: the
-// Bastion's forwarding URL as the API base and, when a Cloudflare grant or
+// Bxtion's forwarding URL as the API base and, when a Cloudflare grant or
 // standing access is selectable, its forwarding bearer as the API token. Without one the token
-// is CloudflareNoGrantToken. Without a Bastion route for cf it fails with
-// ErrCloudflareOffline or ErrCloudflareNotConfigured, and when Bastion
+// is CloudflareNoGrantToken. Without a Bxtion route for cf it fails with
+// ErrCloudflareOffline or ErrCloudflareNotConfigured, and when Bxtion
 // cannot be reached or used with a *CloudflareGatewayError. A malformed
 // GW_CLOUDFLARE_GRANT, NODE_EXTRA_CA_CERTS or GW_CA_FILE and failures to
 // write the CA file are local errors and are returned as they are. A
-// GW_CLOUDFLARE_GRANT Bastion refuses as a target for its scope is an
-// ErrCloudflareUsage error with Bastion's reason.
+// GW_CLOUDFLARE_GRANT Bxtion refuses as a target for its scope is an
+// ErrCloudflareUsage error with Bxtion's reason.
 func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiring, error) {
 	getenv := defaultGetenv(opts.Getenv)
 	selected := getenv(EnvCloudflareGrant)
@@ -245,7 +245,7 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 	}
 	sel, err := parseForwardSelector("cloudflare", grant.String())
 	if err != nil {
-		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, errors.New("invalid Cloudflare grant in Bastion response"))
+		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, errors.New("invalid Cloudflare grant in Bxtion response"))
 	}
 	b, err := s.acquireFixedBearer(ctx, sel.bearerRequest())
 	var remote *RemoteAPIError
@@ -259,7 +259,7 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 	case selected != "" && errors.As(err, &remote):
 		if reason, ok := remote.invalidTarget(); ok {
 			// A wildcard standing rule covers the selection, but the
-			// Bastion cannot use it (no such zone, or the scope does
+			// Bxtion cannot use it (no such zone, or the scope does
 			// not fit the target): the agent's selection is wrong.
 			return CloudflareWiring{}, invalidCloudflareSelection(grant, reason)
 		}
@@ -274,7 +274,7 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 	return w, nil
 }
 
-// Environ replaces cf's API token and base URL (and, with a Bastion CA file,
+// Environ replaces cf's API token and base URL (and, with a Bxtion CA file,
 // Node's extra CA file), drops cf's extra API headers, turns cf's telemetry
 // off unless the parent sets it, and keeps every other setting of the parent.
 func (w CloudflareWiring) Environ(parent []string) []string {

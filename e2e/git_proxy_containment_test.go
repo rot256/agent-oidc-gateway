@@ -3,7 +3,7 @@
 package e2e_test
 
 // TestGitProxyContainment checks where the per-invocation proxy credential,
-// the per-invocation CA and Bastion's GitHub token can travel when the
+// the per-invocation CA and Bxtion's GitHub token can travel when the
 // caller's Git configuration tries to route around `bx run git`.
 //
 // It must run inside an isolated network namespace (only "lo"), so that no

@@ -79,7 +79,7 @@ func startReloadFixture(t *testing.T, watch bool, edits ...func(*gatewayOptions,
 		t.Fatal(err)
 	}
 	if watch {
-		f.path = filepath.Join(dir, "bastion.sops.yaml")
+		f.path = filepath.Join(dir, "bxtion.sops.yaml")
 		if err := os.WriteFile(f.path, raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -147,11 +147,11 @@ func TestReloadAfterHybridPassphraseUnlock(t *testing.T) {
 	blob := agekey.ArmorWithPassphrase(t, id.String(), pass)
 	var plain string
 	raw, _ := makeGatewayFixture(t, "https://idp.example.com", groups, 0, nil, func(input []byte) []byte {
-		plain = string(input) + "# bastion-bootstrap\nage-identity: |\n  " + strings.ReplaceAll(strings.TrimSuffix(blob, "\n"), "\n", "\n  ") + "\n"
+		plain = string(input) + "# bxtion-bootstrap\nage-identity: |\n  " + strings.ReplaceAll(strings.TrimSuffix(blob, "\n"), "\n", "\n  ") + "\n"
 		return []byte(plain)
 	})
 	dir := t.TempDir()
-	path := filepath.Join(dir, "bastion.sops.yaml")
+	path := filepath.Join(dir, "bxtion.sops.yaml")
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -177,9 +177,9 @@ func TestReloadAfterHybridPassphraseUnlock(t *testing.T) {
 	}
 	waitForReload(t, func() bool { return gw.svc.Config().GitHub.Token.Reveal() == "rotated-test-value" })
 	// Reloading an interactive-unlock config that accidentally encrypted agent-identity.ca-cert must fail.
-	noCAMarker := strings.Replace(next, "  # bastion-bootstrap\n  ca-cert:", "  ca-cert:", 1)
+	noCAMarker := strings.Replace(next, "  # bxtion-bootstrap\n  ca-cert:", "  ca-cert:", 1)
 	if noCAMarker == next {
-		t.Fatal("fixture missing # bastion-bootstrap above ca-cert")
+		t.Fatal("fixture missing # bxtion-bootstrap above ca-cert")
 	}
 	encryptedCA := encryptGatewayFixture(t, []byte(noCAMarker), groups, 0, nil)
 	expectReloadError(t, gw, encryptedCA, "agent-identity.ca-cert must be unencrypted")
@@ -201,13 +201,13 @@ func expectReloadError(t *testing.T, gw *runningGateway, raw []byte, diagnostic 
 
 func TestReloadChecksBootstrapAndReportsSafeDiagnostics(t *testing.T) {
 	f := startReloadFixture(t, false)
-	noStatusMarker := strings.Replace(f.plaintext, "# bastion-bootstrap\nstatus-page:", "status-page:", 1)
+	noStatusMarker := strings.Replace(f.plaintext, "# bxtion-bootstrap\nstatus-page:", "status-page:", 1)
 	if noStatusMarker == f.plaintext {
-		t.Fatal("fixture missing # bastion-bootstrap above status-page")
+		t.Fatal("fixture missing # bxtion-bootstrap above status-page")
 	}
 	raw := encryptGatewayFixture(t, []byte(noStatusMarker), f.groups, 0, nil)
 	expectReloadError(t, f.gateway, raw, "status-page.addr must be unencrypted")
-	misplacedAI := strings.Replace(f.plaintext, "\nagent-identity:\n", "\n# bastion-bootstrap\nagent-identity:\n", 1)
+	misplacedAI := strings.Replace(f.plaintext, "\nagent-identity:\n", "\n# bxtion-bootstrap\nagent-identity:\n", 1)
 	if misplacedAI == f.plaintext {
 		t.Fatal("fixture missing agent-identity section")
 	}
@@ -423,7 +423,7 @@ func TestReloadRequiresUnlockPrincipalsWithVaultAndNoUnattendedAgeIdentity(t *te
 	recipient := agekey.NewX25519(t).Recipient().String()
 	var plaintext string
 	_, _ = makeGatewayFixture(t, "https://idp.example.com", [][]string{{recipient}}, 0, nil, func(plain []byte) []byte {
-		plaintext = strings.Replace(string(plain), "# bastion-bootstrap\nunlock:\n  - \"user:approver-1\"\n", "", 1)
+		plaintext = strings.Replace(string(plain), "# bxtion-bootstrap\nunlock:\n  - \"user:approver-1\"\n", "", 1)
 		return []byte(plaintext)
 	})
 	opts := gatewayOptions{

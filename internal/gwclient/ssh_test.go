@@ -67,11 +67,11 @@ func TestClassifySSHArgs(t *testing.T) {
 			{name: "-Q detached", env: baseEnv, args: []string{"-Q", "kex"}},
 			{name: "-Q attached", env: baseEnv, args: []string{"-Qkex"}},
 			{name: "-G foreign", env: baseEnv, args: []string{"-G", "other.example.com"}},
-			{name: "-G Bastion dest", env: baseEnv, args: []string{"-G", "prod+ops@gw.example.com"}},
-			{name: "-p then -G Bastion dest", env: baseEnv, args: []string{"-p", "2222", "-G", "prod+ops@gw.example.com"}},
+			{name: "-G Bxtion dest", env: baseEnv, args: []string{"-G", "prod+ops@gw.example.com"}},
+			{name: "-p then -G Bxtion dest", env: baseEnv, args: []string{"-p", "2222", "-G", "prod+ops@gw.example.com"}},
 			{name: "post-host -V", env: baseEnv, args: []string{"prod+ops@gw.example.com", "-V"}},
 			{name: "post-host -G", env: baseEnv, args: []string{"prod+ops@gw.example.com", "-G"}},
-			{name: "-Z Bastion dest", env: baseEnv, args: []string{"-Z", "prod+ops@gw.example.com"}},
+			{name: "-Z Bxtion dest", env: baseEnv, args: []string{"-Z", "prod+ops@gw.example.com"}},
 			{name: "post-host -Z", env: baseEnv, args: []string{"prod+ops@gw.example.com", "-Z"}},
 			{name: "clustered post-host -TZ", env: baseEnv, args: []string{"prod+ops@gw.example.com", "-TZ", "uname"}},
 			{name: "foreign host", env: baseEnv, args: []string{"prod+ops@other.example.com", "uname"}},
@@ -81,11 +81,11 @@ func TestClassifySSHArgs(t *testing.T) {
 			{name: "foreign user with bad BX_SSH_HOST", env: map[string]string{gwclient.EnvSSHHost: "https://bad:22"}, args: []string{"root@other.example.com", "uname"}},
 			{name: "bare alias with bad BX_SSH_HOST", env: map[string]string{gwclient.EnvSSHHost: "https://bad:22"}, args: []string{"myalias", "uname"}},
 			{name: "bare gw host no user", env: baseEnv, args: []string{"gw.example.com", "uname"}},
-			{name: "-l foreign user on Bastion host", env: baseEnv, args: []string{"-l", "root", "gw.example.com", "uname"}},
+			{name: "-l foreign user on Bxtion host", env: baseEnv, args: []string{"-l", "root", "gw.example.com", "uname"}},
 			{name: "-l foreign user beats destination user", env: baseEnv, args: []string{"-l", "root", "prod+ops@gw.example.com", "uname"}},
-			{name: "-l Bastion user on another host", env: baseEnv, args: []string{"-l", "prod+ops", "other.example.com", "uname"}},
+			{name: "-l Bxtion user on another host", env: baseEnv, args: []string{"-l", "prod+ops", "other.example.com", "uname"}},
 			{name: "first -l foreign user wins", env: baseEnv, args: []string{"-l", "root", "-l", "prod+ops", "gw.example.com", "uname"}},
-			{name: "foreign user with post-host -l Bastion user", env: baseEnv, args: []string{"root@gw.example.com", "-l", "prod+ops", "uname"}},
+			{name: "foreign user with post-host -l Bxtion user", env: baseEnv, args: []string{"root@gw.example.com", "-l", "prod+ops", "uname"}},
 			{name: "indirect -o User= on bare gw host", env: baseEnv, args: []string{"-o", "User=prod+ops", "gw.example.com", "uname"}},
 			{name: "indirect -o Hostname= on alias", env: baseEnv, args: []string{"-o", "Hostname=gw.example.com", "prod+ops@myalias", "uname"}},
 			{name: "literal plus in ssh URI decodes to space (OpenSSH semantics)", env: baseEnv, args: []string{"ssh://prod+ops@gw.example.com:2222", "uname"}},
@@ -108,7 +108,7 @@ func TestClassifySSHArgs(t *testing.T) {
 		}
 	})
 
-	t.Run("valid Bastion invocations", func(t *testing.T) {
+	t.Run("valid Bxtion invocations", func(t *testing.T) {
 		ipv6Env := map[string]string{
 			gwclient.EnvOrigin:  "https://127.0.0.1:8443",
 			gwclient.EnvSSHHost: "::1",
@@ -138,7 +138,7 @@ func TestClassifySSHArgs(t *testing.T) {
 				wantCmd:  "echo hello world",
 			},
 			{
-				name:     "-l Bastion user on Bastion host",
+				name:     "-l Bxtion user on Bxtion host",
 				env:      baseEnv,
 				args:     []string{"-l", "prod+ops", "gw.example.com", "uname"},
 				wantUser: "prod+ops",
@@ -175,7 +175,7 @@ func TestClassifySSHArgs(t *testing.T) {
 				wantCmd:  "uname",
 			},
 			{
-				name:     "first -l Bastion user wins",
+				name:     "first -l Bxtion user wins",
 				env:      baseEnv,
 				args:     []string{"-l", "prod+ops", "-l", "root", "root@gw.example.com", "uname"},
 				wantUser: "prod+ops",
@@ -403,7 +403,7 @@ func TestClassifySSHArgs(t *testing.T) {
 		}
 	})
 
-	t.Run("invalid Bastion invocations return SSHActionError", func(t *testing.T) {
+	t.Run("invalid Bxtion invocations return SSHActionError", func(t *testing.T) {
 		cases := []struct {
 			name string
 			env  map[string]string
@@ -420,14 +420,14 @@ func TestClassifySSHArgs(t *testing.T) {
 			{name: "-A agent forward", env: baseEnv, args: []string{"-A", "prod+ops@gw.example.com", "uname"}},
 			{name: "-F config", env: baseEnv, args: []string{"-F", "/dev/null", "prod+ops@gw.example.com", "uname"}},
 			{name: "-i identity", env: baseEnv, args: []string{"-i", "/tmp/id", "prod+ops@gw.example.com", "uname"}},
-			{name: "-J jump", env: baseEnv, args: []string{"-J", "bastion", "prod+ops@gw.example.com", "uname"}},
+			{name: "-J jump", env: baseEnv, args: []string{"-J", "bxtion", "prod+ops@gw.example.com", "uname"}},
 			{name: "-L local forward", env: baseEnv, args: []string{"-L", "8080:127.0.0.1:80", "prod+ops@gw.example.com", "uname"}},
 			{name: "-R remote forward", env: baseEnv, args: []string{"-R", "8080:127.0.0.1:80", "prod+ops@gw.example.com", "uname"}},
 			{name: "-D dynamic forward", env: baseEnv, args: []string{"-D", "1080", "prod+ops@gw.example.com", "uname"}},
 			{name: "-W stdio forward", env: baseEnv, args: []string{"-W", "host:22", "prod+ops@gw.example.com"}},
 			{name: "-o User= override on literal gw dest", env: baseEnv, args: []string{"-o", "User=root", "prod+ops@gw.example.com", "uname"}},
 			{name: "-o Hostname= override on literal gw dest", env: baseEnv, args: []string{"-o", "Hostname=other.internal", "prod+ops@gw.example.com", "uname"}},
-			{name: "-o ProxyJump on literal gw dest", env: baseEnv, args: []string{"-o", "ProxyJump=bastion", "prod+ops@gw.example.com", "uname"}},
+			{name: "-o ProxyJump on literal gw dest", env: baseEnv, args: []string{"-o", "ProxyJump=bxtion", "prod+ops@gw.example.com", "uname"}},
 			{name: "-o ProxyCommand on literal gw dest", env: baseEnv, args: []string{"-o", "ProxyCommand=nc %h %p", "prod+ops@gw.example.com", "uname"}},
 			{name: "-o ForwardAgent", env: baseEnv, args: []string{"-o", "ForwardAgent=yes", "prod+ops@gw.example.com", "uname"}},
 			{name: "-o SendEnv on box user", env: baseEnv, args: []string{"-o", "SendEnv=GIT_PROTOCOL", "prod+ops@gw.example.com", "uname"}},
@@ -648,9 +648,9 @@ func TestLoadKnownHostsCallback(t *testing.T) {
 			t.Fatal("revoked-only target should fail LoadKnownHostsCallback")
 		}
 
-		// @cert-authority targeting Bastion host is explicitly rejected.
+		// @cert-authority targeting Bxtion host is explicitly rejected.
 		if _, _, err := gwclient.LoadKnownHostsCallback(kh, "other.example.com", 2222); err == nil || !strings.Contains(err.Error(), "@cert-authority") {
-			t.Fatalf("@cert-authority for Bastion target: err=%v, want rejection", err)
+			t.Fatalf("@cert-authority for Bxtion target: err=%v, want rejection", err)
 		}
 
 		// A revoked key alongside a matching line is still rejected.
@@ -758,7 +758,7 @@ func TestResolveSSHEndpoint(t *testing.T) {
 }
 
 // testHarness wraps an enrolled workspace talking to a customizable HTTPS
-// Bastion (real enroll.Service + custom /capabilities and /gw/v1/ssh/cert) and
+// Bxtion (real enroll.Service + custom /capabilities and /gw/v1/ssh/cert) and
 // a programmable SSH server.
 type sshTestHarness struct {
 	t        *testing.T
@@ -1596,7 +1596,7 @@ func TestDialGatewaySSHAndRunExec(t *testing.T) {
 		}
 	})
 
-	t.Run("HTTP CONNECT proxy works and checks Bastion pin not proxy addr", func(t *testing.T) {
+	t.Run("HTTP CONNECT proxy works and checks Bxtion pin not proxy addr", func(t *testing.T) {
 		proxyH := startMiniGatewayForSSH(t, now, "ssh.gw.test", sshPort, hostKey, hostPub, caKey)
 		proxyAddr, connectCount := startHTTPConnectProxy(t, nil, map[string]string{
 			net.JoinHostPort("ssh.gw.test", strconv.Itoa(sshPort)): net.JoinHostPort(sshHost, strconv.Itoa(sshPort)),
@@ -1767,7 +1767,7 @@ func startHTTPConnectProxy(t *testing.T, tlsCfg *tls.Config, rewrite map[string]
 				}
 				up, err := net.DialTimeout("tcp", dialTarget, 5*time.Second)
 				if err != nil {
-					_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Bastion\r\n\r\n")
+					_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Bxtion\r\n\r\n")
 					return
 				}
 				defer up.Close()
@@ -2000,7 +2000,7 @@ func TestGatewaySSHInProcessE2E(t *testing.T) {
 		boxWG.Wait()
 	})
 
-	// Reserve Bastion SSH listener.
+	// Reserve Bxtion SSH listener.
 	sshLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -2277,8 +2277,8 @@ func TestClassifySSHArgsSCP(t *testing.T) {
 		t.Fatalf("scp (SFTP) call: %+v, want ErrSSHSubsystemRefused", sftp)
 	}
 	legacy := gwclient.ClassifySSHArgs(append(slices.Clone(scpOpts), "--", "gw.example.com", "scp -t dst"), getenv)
-	if legacy.Action != gwclient.SSHActionError || legacy.Err == nil || legacy.Err.Error() != "unsupported Bastion flag -x" {
-		t.Fatalf("scp -O call: %+v, want unsupported Bastion flag -x", legacy)
+	if legacy.Action != gwclient.SSHActionError || legacy.Err == nil || legacy.Err.Error() != "unsupported Bxtion flag -x" {
+		t.Fatalf("scp -O call: %+v, want unsupported Bxtion flag -x", legacy)
 	}
 }
 
@@ -2677,7 +2677,7 @@ func TestClassifySSHArgsDisplayHost(t *testing.T) {
 
 // TestRunSSHExecConnectionClosedWhileStarting checks a connection the
 // server closes while a request to start the command is unanswered, as the
-// Bastion does when the grant ends while GitHub or the box is still
+// Bxtion does when the grant ends while GitHub or the box is still
 // accepting the command: RunSSHExec reports the closed connection (exit
 // 255), as OpenSSH does, not a failed request. A refused exec stays a
 // refusal.

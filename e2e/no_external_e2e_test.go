@@ -48,7 +48,7 @@ func TestLocalE2EZeroExternalConnections(t *testing.T) {
 	keyPath := filepath.Join(root, "identity.age")
 	enrolled.WritePrivateFile(t, keyPath, []byte(identity.String()+"\n"))
 	recipient := identity.Recipient().String()
-	cfgPath := filepath.Join(root, "bastion.yaml")
+	cfgPath := filepath.Join(root, "bxtion.yaml")
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
 
 	proc := startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
@@ -56,7 +56,7 @@ func TestLocalE2EZeroExternalConnections(t *testing.T) {
 
 	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(proc.logs.String(), `"msg":"github_token_scopes`); time.Sleep(50 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("Bastion logged no token scope check:\n%s", proc.logs.String())
+			t.Fatalf("Bxtion logged no token scope check:\n%s", proc.logs.String())
 		}
 	}
 

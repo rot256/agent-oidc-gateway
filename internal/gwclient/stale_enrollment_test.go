@@ -13,12 +13,12 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 )
 
-// TestRotatedClientCAReportsRejectedEnrollment: after Bastion's client
+// TestRotatedClientCAReportsRejectedEnrollment: after Bxtion's client
 // CA is rotated over real TLS, under the same subject name (the default) or
-// a new one, a request with the old enrollment is refused by Bastion,
+// a new one, a request with the old enrollment is refused by Bxtion,
 // and gw says the enrollment is no longer accepted and to run bx init: not
-// "could not reach Bastion", and not the bootstrap-token message of a 401
-// Bastion sends when no client certificate arrives. bx init then
+// "could not reach Bxtion", and not the bootstrap-token message of a 401
+// Bxtion sends when no client certificate arrives. bx init then
 // replaces it.
 func TestRotatedClientCAReportsRejectedEnrollment(t *testing.T) {
 	for _, caName := range []string{"test-gw client CA", "rotated client CA"} {
@@ -44,7 +44,7 @@ func TestRotatedClientCAReportsRejectedEnrollment(t *testing.T) {
 			}
 			_, err = sess.GetCapabilities(context.Background())
 			sess.Close()
-			const want = `Bastion no longer accepts this workspace's enrollment (tls: unknown certificate authority); run "bx init" to enroll again`
+			const want = `Bxtion no longer accepts this workspace's enrollment (tls: unknown certificate authority); run "bx init" to enroll again`
 			if !errors.Is(err, ErrEnrollmentRejected) || !IsAuthenticationError(err) || FormatClientError(err) != want {
 				t.Fatalf("capabilities with a rotated client CA: %v, shown as %q", err, FormatClientError(err))
 			}
@@ -98,15 +98,15 @@ func TestUnreadableEnrollmentIsReportedAndPreserved(t *testing.T) {
 }
 
 // TestUnexpectedFailuresStaySpecific: local state failures other than an
-// unreadable enrollment are not reported as Bastion failures.
+// unreadable enrollment are not reported as Bxtion failures.
 func TestUnexpectedFailuresStaySpecific(t *testing.T) {
 	err := &UnreadableEnrollmentError{Err: errors.New("generation leaf SPKI digest mismatch")}
-	if got := FormatClientError(err); strings.Contains(got, "Bastion operation failed") {
+	if got := FormatClientError(err); strings.Contains(got, "Bxtion operation failed") {
 		t.Fatalf("FormatClientError = %q", got)
 	}
 }
 
-// a Bastion instance that rejects the enrollment while bx wait polls (its client CA
+// a Bxtion instance that rejects the enrollment while bx wait polls (its client CA
 // rotated) is not an outage: bx wait says to run bx init at once instead
 // of retrying for its outage budget.
 func TestWaitReportsRejectedEnrollmentAtOnce(t *testing.T) {
@@ -138,7 +138,7 @@ func TestWaitReportsRejectedEnrollmentAtOnce(t *testing.T) {
 			start := time.Now()
 			_, err = sess.waitStatusWithPolicy(t.Context(), RoutePendingRequests, "aaaaaaaa", strings.Repeat("a", 64), MaxWaitPollSeconds, policy)
 			elapsed := time.Since(start)
-			const want = `Bastion no longer accepts this workspace's enrollment (tls: unknown certificate authority); run "bx init" to enroll again`
+			const want = `Bxtion no longer accepts this workspace's enrollment (tls: unknown certificate authority); run "bx init" to enroll again`
 			if !errors.Is(err, ErrEnrollmentRejected) || FormatClientError(err) != want || elapsed > time.Second {
 				t.Fatalf("wait = %v (shown as %q) after %v, want the rejected enrollment at once, not after the %v outage budget",
 					err, FormatClientError(err), elapsed, policy.maxOutageBudget)

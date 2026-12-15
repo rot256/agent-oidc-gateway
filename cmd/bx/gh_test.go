@@ -776,7 +776,7 @@ const fakeLogStorageHost = "productionresultssa0.blob.core.windows.net"
 
 // redirectToLogStorage redirects a log download to path on GitHub's log
 // storage: for gh (which reaches the fake through its CONNECT proxy), on
-// the storage host; for the in-process Bastion, which has only the API
+// the storage host; for the in-process Bxtion, which has only the API
 // server's address, on that server.
 func redirectToLogStorage(w http.ResponseWriter, r *http.Request, path string) {
 	if r.Host == "api.github.com" {
@@ -2341,7 +2341,7 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 		"autoMergeRequest":     autoMergeVal,
 		"reactionGroups":       reactionsVal,
 		"milestone":            milestoneVal,
-		// Both gh-native field names and Bastion connection aliases:
+		// Both gh-native field names and Bxtion connection aliases:
 		"assignees":      assigneesConn,
 		"assigneePage":   assigneesConn,
 		"labels":         labelsConn,
@@ -2656,7 +2656,7 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 
 // forbidStatusCheckRollup nulls every commit's statusCheckRollup field in a
 // projected response and returns the FORBIDDEN errors GitHub sends for them,
-// each at its actual response path (repository.item.checks... for Bastion,
+// each at its actual response path (repository.item.checks... for Bxtion,
 // repository.pullRequest.statusCheckRollup... for gh).
 func forbidStatusCheckRollup(v any, path []any) []any {
 	var errs []any
@@ -2689,7 +2689,7 @@ func forbidStatusCheckRollup(v any, path []any) []any {
 }
 
 // forbidProjectItems nulls every project item node in a projected response
-// (under projectItems, Bastion's projectPage alias, or page when
+// (under projectItems, Bxtion's projectPage alias, or page when
 // includePageAlias is true) and returns the FORBIDDEN errors GitHub sends for
 // them, each at its response path.
 func forbidProjectItems(v any, path []any, includePageAlias bool) []any {
@@ -2969,7 +2969,7 @@ func installPoisonGH(t *testing.T, binDir string) string {
 
 // TestGHOfflineAndDispatchGroup1 covers §8 Group 1 across all four workspace
 // states (no state, stale valid leaf with renewal offline, expired leaf, and
-// healthy enrolled workspace), verifying offline nested help, zero Bastion
+// healthy enrolled workspace), verifying offline nested help, zero Bxtion
 // requests on parse/unsupported/validation errors, poison `gh` PATH immunity,
 // literal `gw` verb operands, and wrapper-mode warning suppression.
 func TestGHOfflineAndDispatchGroup1(t *testing.T) {
@@ -3102,7 +3102,7 @@ func TestGHOfflineAndDispatchGroup1(t *testing.T) {
 		{"gh", "help", "repo", "view"},
 	}
 
-	// Bastion-only local bounds (never touch Bastion or native PATH gh).
+	// Bxtion-only local bounds (never touch Bxtion or native PATH gh).
 	offlineLocalRejects := [][]string{
 		{"gh", "run", "watch", "100", "--interval", "0"},
 		{"gh", "run", "watch", "100", "--interval", "-2"},
@@ -3111,7 +3111,7 @@ func TestGHOfflineAndDispatchGroup1(t *testing.T) {
 
 	// CLI syntax, flag, or argument combinations that pflag or gh 2.107.0 rejects
 	// before its credential check, or that need GitHub: these delegate unchanged
-	// to native gh with zero Bastion hits across all four workspace states
+	// to native gh with zero Bxtion hits across all four workspace states
 	// (including unenrolled, offline-renewal, and expired-leaf).
 	nativeDelegatedRejects := [][]string{
 		{"gh", "pr", "view", "42", "--json"},
@@ -3136,7 +3136,7 @@ func TestGHOfflineAndDispatchGroup1(t *testing.T) {
 	}
 	// Flag combinations gh 2.107.0 rejects only after requiring credentials:
 	// bx gh refuses them itself (checkGHUsage), without native gh, with
-	// zero Bastion hits across all four workspace states.
+	// zero Bxtion hits across all four workspace states.
 	localUsageRejects := [][]string{
 		{"gh", "pr", "view", "42", "--json", "bogusField"},
 		{"gh", "pr", "list", "--json", "bogusField"},
@@ -3204,7 +3204,7 @@ func TestGHOfflineAndDispatchGroup1(t *testing.T) {
 					t.Fatalf("offline local reject %v in %s: code=%d out=%q err=%q", argv, ws.name, code, out, errOut)
 				}
 			}
-			// Removed `gw ci-log` command exits 2 as an unknown command without contacting Bastion.
+			// Removed `gw ci-log` command exits 2 as an unknown command without contacting Bxtion.
 			for _, argv := range [][]string{
 				{"ci-log"},
 				{"ci-log", "--help"},
@@ -3247,7 +3247,7 @@ func TestGHOfflineAndDispatchGroup1(t *testing.T) {
 	}
 
 	if healthyGW.gatewayHits.Load() != healthyBaseline || expiredGW.gatewayHits.Load() != expiredBaseline {
-		t.Fatalf("offline/rejected paths contacted Bastion: healthy=%d->%d expired=%d->%d",
+		t.Fatalf("offline/rejected paths contacted Bxtion: healthy=%d->%d expired=%d->%d",
 			healthyBaseline, healthyGW.gatewayHits.Load(), expiredBaseline, expiredGW.gatewayHits.Load())
 	}
 
@@ -3377,7 +3377,7 @@ exit 23
 	}
 	// Anti-steering: adding a github.com pushurl or gh-resolved marker onto a
 	// non-github.com fetch remote must still delegate to native `gh` rather than
-	// steering Bastion calls to github.com/Acme/widgets.
+	// steering Bxtion calls to github.com/Acme/widgets.
 	if out, err := exec.Command("git", "-C", gheRepoDir, "config", "--add", "remote.origin.pushurl", "https://github.com/Acme/widgets.git").CombinedOutput(); err != nil {
 		t.Fatalf("git config pushurl gheRepoDir: %v (%s)", err, out)
 	}
@@ -3625,12 +3625,12 @@ exit 23
 		})
 	}
 	if h.gatewayHits.Load() != gwHitsBefore {
-		t.Fatalf("native passthrough contacted Bastion: %d -> %d", gwHitsBefore, h.gatewayHits.Load())
+		t.Fatalf("native passthrough contacted Bxtion: %d -> %d", gwHitsBefore, h.gatewayHits.Load())
 	}
 
 	// Interactive PTY omitted-ID/flag passthrough and TTY rendering passthrough
 	// (TTY pr/issue/repo view and color-TTY --json) must also delegate to native
-	// `gh` without contacting Bastion.
+	// `gh` without contacting Bxtion.
 	ptyPassthroughArgs := [][]string{
 		{"run", "view"},
 		{"run", "rerun"},
@@ -3685,13 +3685,13 @@ exit 23
 		})
 	}
 	if h.gatewayHits.Load() != gwHitsBefore {
-		t.Fatalf("PTY native passthrough contacted Bastion: %d -> %d", gwHitsBefore, h.gatewayHits.Load())
+		t.Fatalf("PTY native passthrough contacted Bxtion: %d -> %d", gwHitsBefore, h.gatewayHits.Load())
 	}
 
-	// Any Bastion-routed command targeting a host other than github.com (via
+	// Any Bxtion-routed command targeting a host other than github.com (via
 	// GH_HOST, -R host/owner/repo, URLs, or non-github.com-only git remotes)
 	// fails with exitGHUnsupportedHost without executing native gh or contacting
-	// Bastion.
+	// Bxtion.
 	nonGitHubHostCases := []struct {
 		name     string
 		dir      string
@@ -3892,7 +3892,7 @@ exit 23
 			}
 			caseEnv := slices.Concat(env, tc.extraEnv)
 			cap := runCapturedSubprocess(t, runDir, caseEnv, tc.stdin, gwBin, append([]string{"gh"}, tc.args...)...)
-			wantErr := fmt.Sprintf("bx gh: Bastion supports github.com only; run gh directly for %s\n", tc.wantHost)
+			wantErr := fmt.Sprintf("bx gh: Bxtion supports github.com only; run gh directly for %s\n", tc.wantHost)
 			if cap.code != exitGHUnsupportedHost || len(cap.stdout) != 0 || string(cap.stderr) != wantErr {
 				t.Fatalf("code=%d out=%q err=%q, want code=%d out=\"\" err=%q",
 					cap.code, cap.stdout, cap.stderr, exitGHUnsupportedHost, wantErr)
@@ -3903,11 +3903,11 @@ exit 23
 		})
 	}
 	if h.gatewayHits.Load() != gwHitsBefore {
-		t.Fatalf("non-github.com host rejection contacted Bastion: %d -> %d", gwHitsBefore, h.gatewayHits.Load())
+		t.Fatalf("non-github.com host rejection contacted Bxtion: %d -> %d", gwHitsBefore, h.gatewayHits.Load())
 	}
 
 	// Existing ~/.config/gh/hosts.yml and config.yml never change routing:
-	// unqualified github.com targets still go through Bastion.
+	// unqualified github.com targets still go through Bxtion.
 	h.grantPairs(t, wsDir,
 		"github:contents:read=Acme/widgets",
 		"github:pull-requests:read=Acme/widgets",
@@ -3950,7 +3950,7 @@ exit 23
 	}
 
 	// Explicit `github.com/OWNER/REPO` (and normalized `www.github.com`) overrides
-	// `GH_HOST=ghe.example.com` and routes through Bastion (never executing native `gh`).
+	// `GH_HOST=ghe.example.com` and routes through Bxtion (never executing native `gh`).
 	ghHostOverrideEnv := slices.Concat(env, []string{"GH_HOST=ghe.example.com"})
 	for _, gwArgv := range [][]string{
 		{"gh", "-R", "github.com/Acme/widgets", "pr", "view", "42"},
@@ -3964,7 +3964,7 @@ exit 23
 			t.Fatalf("explicit github.com override %v with GH_HOST: code=%d out=%q err=%q", gwArgv, code, out, errOut)
 		}
 	}
-	// Normalized GH_HOST=www.github.com routes through Bastion as github.com.
+	// Normalized GH_HOST=www.github.com routes through Bxtion as github.com.
 	wwwGHHostEnv := slices.Concat(env, []string{"GH_HOST=www.github.com"})
 	if code, out, errOut := runSubprocess(t, wsDir, wwwGHHostEnv, nil, gwBin, "gh", "pr", "view", "42", "-R", "Acme/widgets"); code != 0 || len(out) == 0 || len(errOut) != 0 {
 		t.Fatalf("GH_HOST=www.github.com: code=%d out=%q err=%q", code, out, errOut)
@@ -4109,7 +4109,7 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 
 	code, out, _ = runCLI(t.Context(), exactEscapedBody+"x", nil, "gh", "issue", "create", "-t", "CapTest", "-F", "-")
 	if code != 1 || out != "" || h.gatewayHits.Load() != gwBefore || st.writes.Load() != 0 {
-		t.Fatalf("oversized escaped JSON was not rejected before Bastion call: code=%d gwHits=%d->%d writes=%d",
+		t.Fatalf("oversized escaped JSON was not rejected before Bxtion call: code=%d gwHits=%d->%d writes=%d",
 			code, gwBefore, h.gatewayHits.Load(), st.writes.Load())
 	}
 
@@ -4134,7 +4134,7 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 		t.Fatalf("unexpected pr create payload: head=%q draft=%v title=%q body=%q", gotHead, gotDraft, gotTitle, gotBody)
 	}
 
-	// Non-default base branch rejected by Bastion policy (exit 1).
+	// Non-default base branch rejected by Bxtion policy (exit 1).
 	code, _, _ = runCLI(t.Context(), "", nil, "gh", "pr", "create", "-t", "Bad base", "-b", "", "-B", "develop")
 	if code != 1 {
 		t.Fatalf("expected non-default --base to fail with exit 1, got %d", code)
@@ -4198,7 +4198,7 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 	if code != 0 || errOut != "" || !strings.Contains(out, "external/cla\tpass\t0\thttps://cla.example.com/42/new\tCLA signed\n") {
 		t.Fatalf("pr checks duplicate StatusContext dedup: code=%d out=%q err=%q", code, out, errOut)
 	}
-	// a Bastion credential that cannot read checks fails reads that select
+	// a Bxtion credential that cannot read checks fails reads that select
 	// statusCheckRollup (pr view text/-c, pr checks, --json statusCheckRollup)
 	// with checks_forbidden, matching gh 2.107.0; --json reads without
 	// statusCheckRollup keep working.
@@ -4258,7 +4258,7 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 	st.runsMode = "populated"
 	st.mu.Unlock()
 
-	// 8. `issue comment` on PR #42 rejected by Bastion (`ErrPolicyDenied` -> exit 1).
+	// 8. `issue comment` on PR #42 rejected by Bxtion (`ErrPolicyDenied` -> exit 1).
 	code, out, _ = runCLI(t.Context(), "", nil, "gh", "issue", "comment", "42", "-b", "wrong kind")
 	if code != 1 || out != "" {
 		t.Fatalf("issue comment on PR #42: code=%d out=%q (want 1)", code, out)
@@ -4512,7 +4512,7 @@ func TestGHRunViewLogsEndToEndGroup6(t *testing.T) {
 
 	// Truncated run log (run 102 -> archive exceeds 256 KiB excerpt cap) -> exit 0 + one-line stderr notice!
 	code, out, errOut = runLog("102", "--log-failed", "-R", "Acme/widgets")
-	if code != 0 || !strings.Contains(out, "archive-build\tBuild\t") || !strings.Contains(out, "assertion failed in TestWidget") || errOut != "bx gh: log output truncated to 256 KiB Bastion limit\n" {
+	if code != 0 || !strings.Contains(out, "archive-build\tBuild\t") || !strings.Contains(out, "assertion failed in TestWidget") || errOut != "bx gh: log output truncated to 256 KiB Bxtion limit\n" {
 		t.Fatalf("run view --log-failed truncated: code=%d out_len=%d err=%q", code, len(out), errOut)
 	}
 
@@ -4780,14 +4780,14 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 		wantWrites      int64
 		wantCloseReason string
 		wantRunsBranch  string
-		wantLocalErr    bool // assert zero Bastion requests on local parse/validation/repo errors
+		wantLocalErr    bool // assert zero Bxtion requests on local parse/validation/repo errors
 		compareErrs     bool // true when stderr string itself is identical (not just non-empty on exit 1)
 		// ghFlagErr: bx gh prints the message of gh's flag error, which gh
 		// follows with a blank line and usage (or full help under an
 		// agent); see checkGHUsage.
 		ghFlagErr bool
 		// When the messages differ by design (gh prints GitHub's GraphQL
-		// error, bx gh Bastion's refusal), each side's stderr must
+		// error, bx gh Bxtion's refusal), each side's stderr must
 		// contain these.
 		oracleErrHas, gwErrHas string
 	}
@@ -4945,9 +4945,9 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 		// fails with the typed refusal naming read:org. pr checks, pr merge
 		// and other --json reads leave review requests out, as gh does.
 		{name: "pr_view_no_org_scope", prMode: "populated", projectsMode: "repo_workflow", args: []string{"pr", "view", "42"}, wantCode: 1,
-			oracleErrHas: "GraphQL: Your token has not been granted the required scopes to execute this query.", gwErrHas: "(403 upstream_forbidden): GitHub refused the query: Bastion's GitHub token lacks the read:org scope that this read needs."},
+			oracleErrHas: "GraphQL: Your token has not been granted the required scopes to execute this query.", gwErrHas: "(403 upstream_forbidden): GitHub refused the query: Bxtion's GitHub token lacks the read:org scope that this read needs."},
 		{name: "pr_view_json_review_requests_no_org_scope", prMode: "populated", projectsMode: "repo_workflow", args: []string{"pr", "view", "42", "--json", "number,reviewRequests"}, wantCode: 1,
-			oracleErrHas: "GraphQL: Your token has not been granted the required scopes to execute this query.", gwErrHas: "(403 upstream_forbidden): GitHub refused the query: Bastion's GitHub token lacks the read:org scope that this read needs."},
+			oracleErrHas: "GraphQL: Your token has not been granted the required scopes to execute this query.", gwErrHas: "(403 upstream_forbidden): GitHub refused the query: Bxtion's GitHub token lacks the read:org scope that this read needs."},
 		{name: "pr_view_json_no_org_scope", prMode: "populated", projectsMode: "repo_workflow", args: []string{"pr", "view", "42", "--json", "number,title,headRefOid,reviews,projectItems"}, wantCode: 0, compareErrs: true},
 		{name: "pr_checks_no_org_scope", prMode: "populated", checksMode: "all_pass", projectsMode: "repo_workflow", args: []string{"pr", "checks", "42"}, wantCode: 0, compareErrs: true},
 		{name: "pr_merge_auto_head_no_org_scope", prMode: "populated", projectsMode: "repo_workflow", args: []string{"pr", "merge", "42", "--squash", "-R", "Acme/widgets"}, wantCode: 0, wantWrites: 1, compareErrs: true},
@@ -4999,7 +4999,7 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 		{name: "issue_comment_inline", issueMode: "populated", args: []string{"issue", "comment", "7", "--body", "Reproduced on Linux"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		// gh sends an empty or blank comment body and GitHub refuses it;
 		// bx gh sends it too (one refused write each). The messages differ:
-		// gh prints GitHub's GraphQL error, bx gh Bastion's 422.
+		// gh prints GitHub's GraphQL error, bx gh Bxtion's 422.
 		{name: "issue_comment_empty_body_refused_by_github", issueMode: "populated", args: []string{"issue", "comment", "7", "--body", ""}, wantCode: 1, wantWrites: 1,
 			oracleErrHas: "GraphQL: Body cannot be blank (addComment)\n", gwErrHas: "(422 upstream_rejected)"},
 		{name: "pr_comment_whitespace_body_refused_by_github", prMode: "populated", args: []string{"pr", "comment", "42", "-b", "  "}, wantCode: 1, wantWrites: 1,
@@ -5196,7 +5196,7 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 		{name: "run_watch_repeated_overflow_then_valid_interval", runsMode: "populated", args: []string{"run", "watch", "105", "-i=9223372037", "-i=1"}, wantCode: 0, compareErrs: true},
 		{name: "run_watch_repeated_exit_status_true_then_false", runsMode: "populated", args: []string{"run", "watch", "100", "--exit-status", "--exit-status=false"}, wantCode: 0, compareErrs: true},
 
-		// Exact gh-accepted github.com repository selector spellings stay Bastion-routed.
+		// Exact gh-accepted github.com repository selector spellings stay Bxtion-routed.
 		{name: "selector_gateway_upper_host_flag", prMode: "populated", args: []string{"pr", "view", "42", "-R", "GITHUB.COM/Acme/widgets"}, wantCode: 0, compareErrs: true},
 		{name: "selector_gateway_upper_host_https", prMode: "populated", args: []string{"pr", "view", "42", "-R", "https://GITHUB.COM/Acme/widgets"}, wantCode: 0, compareErrs: true},
 		{name: "selector_gateway_https_trailing_slash", prMode: "populated", args: []string{"pr", "view", "42", "-R", "https://github.com/Acme/widgets/"}, wantCode: 0, compareErrs: true},
@@ -5205,7 +5205,7 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 		{name: "selector_gateway_ssh_port_git", prMode: "populated", args: []string{"pr", "view", "42", "-R", "ssh://git@github.com:22/Acme/widgets.git"}, wantCode: 0, compareErrs: true},
 		{name: "selector_gateway_repo_view_https_slash", repoMode: "populated", args: []string{"repo", "view", "https://GITHUB.COM/Acme/widgets/"}, wantCode: 0, compareErrs: true},
 
-		// TTY-only paging/color/styling env vars have no effect in pipe mode and stay Bastion-routed.
+		// TTY-only paging/color/styling env vars have no effect in pipe mode and stay Bxtion-routed.
 		{name: "pipe_env_pager_cat", prMode: "populated", extraEnv: []string{"PAGER=cat"}, args: []string{"pr", "list"}, wantCode: 0, compareErrs: true},
 		{name: "pipe_env_pager_less", prMode: "populated", extraEnv: []string{"PAGER=less", "GH_PAGER=less"}, args: []string{"pr", "list"}, wantCode: 0, compareErrs: true},
 		{name: "pipe_env_no_color_1", prMode: "populated", extraEnv: []string{"NO_COLOR=1"}, args: []string{"pr", "list"}, wantCode: 0, compareErrs: true},
@@ -5224,7 +5224,7 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 			"GH_NO_UPDATE_NOTIFIER=1", "FORCE_COLOR=1",
 		}, args: []string{"pr", "view", "42"}, wantCode: 0, compareErrs: true},
 
-		// Offline local repo-discovery failures: both exit 1 with empty stdout, non-empty stderr, 0 writes, and 0 Bastion hits.
+		// Offline local repo-discovery failures: both exit 1 with empty stdout, non-empty stderr, 0 writes, and 0 Bxtion hits.
 		{
 			name:       "err_repo_local_path_only_with_gh_resolved",
 			remoteName: "origin", remoteURL: "../local-backup",
@@ -5312,10 +5312,10 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 				t.Fatalf("unexpected signal termination: oracle=%v gw=%v", oracleRes.signaled, gwRes.signaled)
 			}
 			if tc.wantLocalErr && gwHitsDelta != 0 {
-				t.Fatalf("expected 0 Bastion requests on local error, got %d", gwHitsDelta)
+				t.Fatalf("expected 0 Bxtion requests on local error, got %d", gwHitsDelta)
 			}
 			if !tc.wantLocalErr && gwHitsDelta == 0 {
-				t.Fatalf("expected Bastion request, got 0")
+				t.Fatalf("expected Bxtion request, got 0")
 			}
 			if oracleRes.code != tc.wantCode || gwRes.code != oracleRes.code {
 				t.Fatalf("exit code mismatch: got gw=%d, oracle=%d, want=%d\ngw stderr: %q\noracle stderr: %q",
@@ -5376,7 +5376,7 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 	}
 
 	// Controlling PTY with GH_PROMPT_DISABLED=1 on a non-prompting command:
-	// GH_PROMPT_DISABLED does not change behaviour, so it stays Bastion-routed
+	// GH_PROMPT_DISABLED does not change behaviour, so it stays Bxtion-routed
 	// without invoking PATH/gh.
 	t.Run("controlling_pty_prompt_disabled_non_prompting", func(t *testing.T) {
 		resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", false, nil)
@@ -5742,7 +5742,7 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 
 		// Paired oracle checks verifying local gh config files (`hosts.yml` /
 		// `config.yml`, including `null` YAML and unopened FIFOs) do not alter
-		// Bastion routing, non-github.com hosts fail with exitGHUnsupportedHost,
+		// Bxtion routing, non-github.com hosts fail with exitGHUnsupportedHost,
 		// shared list/branch/milestone filter fallbacks, terminal-override env
 		// combinations, and independently attached TTY/pipe descriptors.
 		t.Run("paired_enterprise_hosts_filters_and_tty_overrides", func(t *testing.T) {
@@ -5792,7 +5792,7 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 
 			// Local gh config files (enterprise hosts.yml, config.yml, null hosts.yml,
 			// or unopened FIFO hosts.yml) never alter routing or get opened: both
-			// unqualified and explicit github.com commands route through Bastion.
+			// unqualified and explicit github.com commands route through Bxtion.
 			for _, tc := range []struct {
 				name       string
 				cfgDir     string
@@ -5893,7 +5893,7 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 						t.Fatalf("%s failed or blocked: %v (err=%q)", tc.name, err, errBuf.String())
 					}
 					if h.gatewayHits.Load() <= hitsBefore {
-						t.Fatalf("%s did not route through Bastion: hitsDelta=%d out=%q err=%q",
+						t.Fatalf("%s did not route through Bxtion: hitsDelta=%d out=%q err=%q",
 							tc.name, h.gatewayHits.Load()-hitsBefore, outBuf.String(), errBuf.String())
 					}
 					if st.writes.Load() != tc.wantWrites {
@@ -5902,7 +5902,7 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 				})
 			}
 
-			// Non-github.com hosts fail with exitGHUnsupportedHost (0 Bastion hits, 0 writes, never invoking native gh).
+			// Non-github.com hosts fail with exitGHUnsupportedHost (0 Bxtion hits, 0 writes, never invoking native gh).
 			for _, tc := range []struct {
 				name      string
 				remoteURL string
@@ -5927,7 +5927,7 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 					st.resetCounters()
 					hitsBefore := h.gatewayHits.Load()
 					gRes := runCapturedSubprocess(t, twinPath, gwWithOracleEnv(tc.extraEnv...), nil, gwBin, append([]string{"gh"}, tc.args...)...)
-					wantErr := fmt.Sprintf("bx gh: Bastion supports github.com only; run gh directly for %s\n", tc.wantHost)
+					wantErr := fmt.Sprintf("bx gh: Bxtion supports github.com only; run gh directly for %s\n", tc.wantHost)
 					if gRes.code != exitGHUnsupportedHost || len(gRes.stdout) != 0 || string(gRes.stderr) != wantErr {
 						t.Fatalf("%s: got (%d, out=%q, err=%q), want (%d, \"\", %q)",
 							tc.name, gRes.code, gRes.stdout, gRes.stderr, exitGHUnsupportedHost, wantErr)
@@ -5983,7 +5983,7 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 				{name: "sel_reject_repo_view_extra_segment", args: []string{"repo", "view", "https://github.com/Acme/widgets/tree/main"}, wantFail: true},
 				{name: "sel_reject_gh_repo_env_upper_https_issue_close", extraEnv: []string{"GH_REPO=HTTPS://github.com/Acme/widgets"}, args: []string{"issue", "close", "7"}, wantFail: true},
 
-				// pflag and gh 2.107.0 flag/arg rejections (including repeated flags and enum/case variants): 0 Bastion hits, 0 writes. Those gh raises before its credential check delegate to native gh (byte-identical stderr + Usage); the rest bx gh refuses itself (ghFlagErr).
+				// pflag and gh 2.107.0 flag/arg rejections (including repeated flags and enum/case variants): 0 Bxtion hits, 0 writes. Those gh raises before its credential check delegate to native gh (byte-identical stderr + Usage); the rest bx gh refuses itself (ghFlagErr).
 				{name: "err_issue_create_title_only_in_pipe", args: []string{"issue", "create", "--title", "NoBody"}, wantFail: true, ghFlagErr: true},
 				{name: "err_pr_create_title_only_in_pipe", args: []string{"pr", "create", "--title", "NoBody"}, wantFail: true, ghFlagErr: true},
 				{name: "err_pr_view_json_no_fields", args: []string{"pr", "view", "42", "--json"}, wantFail: true},
@@ -6066,7 +6066,7 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 					gRes := runCapturedSubprocess(t, twinPath, gwWithOracleEnv(tc.extraEnv...), nil, gwBin, append([]string{"gh"}, tc.args...)...)
 					gwWrites := st.writes.Load()
 					if h.gatewayHits.Load() != hitsBefore {
-						t.Fatalf("%s unexpectedly contacted Bastion", tc.name)
+						t.Fatalf("%s unexpectedly contacted Bxtion", tc.name)
 					}
 					if oracleWrites != 0 || gwWrites != 0 {
 						t.Fatalf("%s unexpected writes: gw=%d oracle=%d", tc.name, gwWrites, oracleWrites)
@@ -6089,7 +6089,7 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 				})
 			}
 
-			// TTY-only env overrides (NO_COLOR, CLICOLOR, PAGER, GH_PAGER, COLORTERM, TERM=dumb) and GH_PROMPT_DISABLED on PTY commands delegate to native gh with 0 Bastion hits.
+			// TTY-only env overrides (NO_COLOR, CLICOLOR, PAGER, GH_PAGER, COLORTERM, TERM=dumb) and GH_PROMPT_DISABLED on PTY commands delegate to native gh with 0 Bxtion hits.
 			for _, tc := range []struct {
 				name     string
 				prMode   string
@@ -6133,7 +6133,7 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 					hitsBefore := h.gatewayHits.Load()
 					gCode, gOut, gErr := runOnPTY(twinPath, gwWithOracleEnv(tc.extraEnv...), gwBin, append([]string{"gh"}, tc.args...)...)
 					if h.gatewayHits.Load() != hitsBefore {
-						t.Fatalf("%s unexpectedly contacted Bastion", tc.name)
+						t.Fatalf("%s unexpectedly contacted Bxtion", tc.name)
 					}
 					if tc.ghFlagErr && oCode == tc.wantCode && gCode == oCode && len(gOut) == 0 {
 						requireGHFlagErrMessage(t, gErr, oErr)
@@ -6188,13 +6188,13 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 					return code, outBuf.Bytes(), errBuf.Bytes()
 				}
 
-				// 1. Without GH_FORCE_TTY: neither prompts; bx gh refuses locally (0 Bastion hits)
+				// 1. Without GH_FORCE_TTY: neither prompts; bx gh refuses locally (0 Bxtion hits)
 				// with gh's message, which gh follows with Cobra Usage; both exit 1 with empty stdout.
 				oCode, oOut, oErr := runTTYStdinPipeStdout(oracleEnv(), ghOracle, "run", "view")
 				hitsBefore1 := h.gatewayHits.Load()
 				gCode, gOut, gErr := runTTYStdinPipeStdout(gwWithOracleEnv(), gwBin, "gh", "run", "view")
 				if h.gatewayHits.Load() != hitsBefore1 {
-					t.Fatalf("tty-stdin/pipe-stdout run view unexpectedly contacted Bastion")
+					t.Fatalf("tty-stdin/pipe-stdout run view unexpectedly contacted Bxtion")
 				}
 				if oCode == 1 && gCode == 1 && len(gOut) == 0 && len(oOut) == 0 {
 					requireGHFlagErrMessage(t, gErr, oErr)
@@ -6204,13 +6204,13 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 				}
 
 				// 2. With GH_FORCE_TTY=80: gh attempts to load runs for the picker (exiting 1
-				// on empty runs with "no runs found"); gw routes to native gh (0 Bastion hits).
+				// on empty runs with "no runs found"); gw routes to native gh (0 Bxtion hits).
 				forceExtra := []string{"GH_FORCE_TTY=80", "TERM=xterm-256color"}
 				oCode2, oOut2, oErr2 := runTTYStdinPipeStdout(oracleEnv(forceExtra...), ghOracle, "run", "view")
 				hitsBefore := h.gatewayHits.Load()
 				gCode2, gOut2, gErr2 := runTTYStdinPipeStdout(gwWithOracleEnv(forceExtra...), gwBin, "gh", "run", "view")
 				if h.gatewayHits.Load() != hitsBefore {
-					t.Fatalf("GH_FORCE_TTY=80 unexpectedly contacted Bastion")
+					t.Fatalf("GH_FORCE_TTY=80 unexpectedly contacted Bxtion")
 				}
 				if gCode2 != oCode2 || !bytes.Equal(gOut2, oOut2) || !bytes.Equal(gErr2, oErr2) {
 					t.Fatalf("tty-stdin/pipe-stdout with GH_FORCE_TTY=80 mismatch:\n  gw=(%d, out=%q, err=%q)\n  oracle=(%d, out=%q, err=%q)",
@@ -6258,7 +6258,7 @@ func TestGHAndCILogVersionCheck426(t *testing.T) {
 		}
 	}
 	if h.gatewayHits.Load() != gwHitsBefore {
-		t.Fatal("offline help on outdated gw contacted Bastion")
+		t.Fatal("offline help on outdated gw contacted Bxtion")
 	}
 
 	// Without a grant, outdated gw receives 403 grant_missing (exit 1) without disclosing 426.
@@ -6297,7 +6297,7 @@ func TestGHAndCILogVersionCheck426(t *testing.T) {
 // TestGHCommentBlankBody pins that bx gh pr comment and issue comment send
 // an empty or whitespace-only body to GitHub, as gh 2.107.0 does (its
 // commentable.go has no blank check), and report GitHub's refusal as the
-// Bastion's 422 upstream_rejected.
+// Bxtion's 422 upstream_rejected.
 func TestGHCommentBlankBody(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	h := startGHGatewayHarness(t, now, 7*24*time.Hour, 30*24*time.Hour)

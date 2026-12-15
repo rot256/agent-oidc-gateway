@@ -2,7 +2,7 @@
 
 ## Using `bx git`
 
-Use `bx git <args>` for Git operations on GitHub repositories managed by Bastion
+Use `bx git <args>` for Git operations on GitHub repositories managed by Bxtion
 (including `bx git clone`, partial clones, lazy blob fetches, pushes, and
 submodules):
 
@@ -15,7 +15,7 @@ bx git -C REPO commit -S -m "fix: handle empty response"
 bx git -C REPO push -u origin HEAD
 ```
 
-- `bx git` adds transient Bastion routing for GitHub URLs in the child process
+- `bx git` adds transient Bxtion routing for GitHub URLs in the child process
   environment and never writes routing config or credentials into a repository.
   Push scope is governed by `github:contents:write` grants naming branch
   patterns (`OWNER/REPO@agent/<your-name>/*`, `OWNER/REPO@release/*`), bare
@@ -27,10 +27,10 @@ bx git -C REPO push -u origin HEAD
   force pushes or protecting `.github/workflows/` paths—which
   `github:contents:write` can otherwise modify over SSH Git) are enforced by
   GitHub repository rulesets.
-- Plain `git` on a cloned repository has no Bastion routing or Bastion
+- Plain `git` on a cloned repository has no Bxtion routing or Bxtion
   credentials; it uses Git's normal transport and your own credentials (so
   public repositories can still be read anonymously, and private operations use
-  whatever local Git credentials are configured, never Bastion ones).
+  whatever local Git credentials are configured, never Bxtion ones).
 
 ### Behavior and precedence
 
@@ -45,17 +45,17 @@ bx git -C REPO push -u origin HEAD
   `GIT_CONFIG_COUNT`, or command-line `-c`). On an equal-length prefix tie,
   Git picks the first-read rule: config-file and caller `GIT_CONFIG_COUNT`
   rules are read before `bx` and take precedence (rewrites to GitHub SSH still
-  route through Bastion, while rewrites to HTTPS or another host go
+  route through Bxtion, while rewrites to HTTPS or another host go
   directly using your own credentials), whereas command-line `-c` rules are
   read after `bx`'s environment entries so `bx` wins an equal-length tie
   against `-c` (use a longer matching prefix with `-c` to override `bx`).
 - Remotes configured with both GitHub and non-GitHub URLs push to all
-  configured destinations (routing GitHub URLs through Bastion and
+  configured destinations (routing GitHub URLs through Bxtion and
   non-GitHub URLs via your SSH launcher) and fetch from the first URL as
   native Git does.
-- Bastion access errors are reported at connection time.
+- Bxtion access errors are reported at connection time.
 - When the grant ends during a fetch or push (revoked, released with `bx rm`,
-  or expired) or the session ends, Bastion closes the connection before
+  or expired) or the session ends, Bxtion closes the connection before
   the GitHub one. The SSH command `bx git` runs for git prints OpenSSH's
   `Connection to github.com closed by remote host.` and exits 255, as `ssh`
   does. What git then reports depends on how far it got, as when GitHub
@@ -82,7 +82,7 @@ See [Git and signing](/gw/v1/docs/git) (`bx docs git`) for commit and tag signin
 
 ## Using `bx ssh`
 
-Run remote exec commands on configured SSH boxes through Bastion:
+Run remote exec commands on configured SSH boxes through Bxtion:
 
 ```sh
 bx add ssh:<box>:<account>:exec
@@ -91,7 +91,7 @@ bx ssh <box>+<account>@<host> <command> [arg ...]
 bx ssh -o SendEnv=GIT_PROTOCOL git@<host> <git-command>
 ```
 
-Bastion mode applies only when the destination host literally matches
+Bxtion mode applies only when the destination host literally matches
 `BX_SSH_HOST` (or the `BX_ORIGIN` host if `BX_SSH_HOST` is unset) in plain
 `<user>@<host>` or `ssh://<user>@<host>[:<port>]` form with user
 `<box>+<account>`, `git`, or `sign`. In `ssh://` URIs, OpenSSH decodes literal
@@ -103,7 +103,7 @@ The user can also be given with `-l <user>` and a destination without user
 `-l` before the destination, the destination's user, and a `-l` after the
 destination is used; a `-l` value is taken literally (no `%2B` decoding).
 
-Supported Bastion options are `-4`, `-6`, `-T`, `-l <user>`, numeric
+Supported Bxtion options are `-4`, `-6`, `-T`, `-l <user>`, numeric
 `-p <port>` (1–65535; service names are not resolved), and
 `-o SendEnv=GIT_PROTOCOL` for `git@`. Other flags that alter host, routing,
 PTY, subsystem, or forwarding (`-F`, `-J`, `-t`, `-s`, `-L`, unsupported `-o`,
@@ -112,19 +112,19 @@ certificate or dialing.
 
 The remote command's output and exit status are passed through. A missing
 grant writes the required `bx add` command to stderr and exits 1. A box or
-account Bastion does not have fails like OpenSSH authentication:
+account Bxtion does not have fails like OpenSSH authentication:
 `<box>+<account>@<host>: Permission denied (publickey).` and exit 255. When
-the grant ends during a command (revoked, released, or expired), Bastion
+the grant ends during a command (revoked, released, or expired), Bxtion
 closes the connection and `bx ssh` prints OpenSSH's
 `Connection to <host> closed by remote host.` and exits 255. When the
-Bastion cannot reach or log in to the box, the command does not run: the
-Bastion writes the reason and a log id to stderr and the command exits 255,
+Bxtion cannot reach or log in to the box, the command does not run: the
+Bxtion writes the reason and a log id to stderr and the command exits 255,
 as ssh does when it cannot connect. The reason is one of
-`Bastion: could not connect to box <box>: the box is unreachable (log <id>)`,
-`Bastion: could not connect to box <box>: its host key does not match the
-Bastion's configuration (log <id>)`, `Bastion: could not connect to box <box>:
+`Bxtion: could not connect to box <box>: the box is unreachable (log <id>)`,
+`Bxtion: could not connect to box <box>: its host key does not match the
+Bxtion's configuration (log <id>)`, `Bxtion: could not connect to box <box>:
 the box refused the login as <account> (log <id>)`, or
-`Bastion: could not run the command on box <box> (log <id>)`. Bastion log
+`Bxtion: could not run the command on box <box> (log <id>)`. Bxtion log
 line with that `log_id` (`bx logs`) records the underlying error. A connection
 closed during login prints OpenSSH's `Connection closed by <address> port
 <port>`, naming the address connected to; through `HTTPS_PROXY` that is
@@ -143,20 +143,20 @@ tar -cf - ./site | bx ssh <box>+<account>@<host> tar -xf - -C /srv
 
 rsync runs `bx ssh -l <box>+<account> <host> rsync --server ...`, so all of
 rsync's options work as with native `ssh`. `scp` and `sftp` do not work: the
-Bastion runs commands only. Plain `scp` and `sftp` run the system `ssh`
+Bxtion runs commands only. Plain `scp` and `sftp` run the system `ssh`
 (`/usr/bin/ssh`), not bx, even with bx's `ssh` link first on `PATH`, so they
 fail without bx printing anything. When directed through bx with `-S` and
 bx's `ssh` link, scp's default SFTP mode (and `sftp`) fails with
 `bx ssh: subsystems such as sftp (used by scp and sftp) are not supported
-through Bastion; copy files with rsync -e 'bx ssh' or tar over bx ssh`,
-and `scp -O` with `bx ssh: unsupported Bastion flag -x`; scp then exits
+through Bxtion; copy files with rsync -e 'bx ssh' or tar over bx ssh`,
+and `scp -O` with `bx ssh: unsupported Bxtion flag -x`; scp then exits
 nonzero. Either way, use `rsync -e 'bx ssh'` or `tar` over `bx ssh`.
 
-Set `BX_KNOWN_HOSTS_FILE` if Bastion does not advertise a `known_hosts`
-path, and set `BX_SSH_HOST` when Bastion SSH hostname differs from
+Set `BX_KNOWN_HOSTS_FILE` if Bxtion does not advertise a `known_hosts`
+path, and set `BX_SSH_HOST` when Bxtion SSH hostname differs from
 `BX_ORIGIN`. Foreign destinations, indirect SSH config aliases, and `-V`,
 `-Q`, and `-G` queries run native `ssh` unchanged; indirect aliases pointing
-at Bastion fail authentication without a Bastion certificate.
+at Bxtion fail authentication without a Bxtion certificate.
 
 ## HTTP and SSH protocol
 
@@ -173,7 +173,7 @@ enrollment deadlines, and bound to this identity's active authority generation.
 Releasing all access or revoking the identity's authority invalidates earlier
 SSH certificates even if new grants are requested afterward.
 
-Connections to Bastion's SSH listener use `mlkem768x25519-sha256` key
+Connections to Bxtion's SSH listener use `mlkem768x25519-sha256` key
 exchange and a pinned host key:
 
 - `git@<host>` serves `git-upload-pack` (`github:contents:read`) and `git-receive-pack`
@@ -181,7 +181,7 @@ exchange and a pinned host key:
   `--filter` partial clones (which require `SendEnv GIT_PROTOCOL`; protocol
   v0/v1 connections receive complete clones). Pushes cap the buffered
   receive-pack command list and push options at 64 MiB before forwarding, while
-  pack data and fetches stream without a Bastion size limit.
+  pack data and fetches stream without a Bxtion size limit.
 - `sign@<host>` serves `exec sign` (`sign:commit`) for commits and
   `exec sign-tag` (`sign:tag`) for annotated tags matching the configured
   `commit_identity`.

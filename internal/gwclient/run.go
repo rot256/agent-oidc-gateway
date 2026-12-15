@@ -18,7 +18,7 @@ import (
 var ErrRunUsage = errors.New("invalid launch environment")
 
 // afterPrepareRunWireAWSHook is a package-internal test hook invoked right
-// after PrepareRun's initial AWS wiring and before opening Bastion
+// after PrepareRun's initial AWS wiring and before opening Bxtion
 // session, allowing deterministic tests of generation-change interleavings.
 var afterPrepareRunWireAWSHook func()
 
@@ -34,7 +34,7 @@ type forwardReference struct {
 	legacy   bool
 }
 
-// parseRunReferences validates references before any Bastion use.
+// parseRunReferences validates references before any Bxtion use.
 func parseRunReferences(env []string) ([]forwardReference, []rawReference, bool, error) {
 	names := make(map[string]int, len(env))
 	var refs []forwardReference
@@ -158,7 +158,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			wantHCloudBearer = false
 		}
 	} else if missingOrUnenrolled {
-		// The command needs Bastion: enroll first when a token is set.
+		// The command needs Bxtion: enroll first when a token is set.
 		if ws, err = discoverOrEnroll(ctx, opts); err != nil {
 			return nil, err
 		}
@@ -174,7 +174,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	warnLegacyWorkspaceOnce(ws, opts.LegacyWarner, firstNonNilWriter(opts.Warnings, opts.Notices))
 
 	// Always isolate ambient AWS credentials and wire the lazy credential_process
-	// without consulting Bastion capabilities; only direct AWS CLI invocations
+	// without consulting Bxtion capabilities; only direct AWS CLI invocations
 	// replace HOME or fail on unsupported workspace/binary path characters.
 	// wireAWS returns the generation the wiring names ("" for none).
 	wireAWS := func(w *Workspace) (string, error) {
@@ -204,7 +204,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		}
 	}
 	if !explicitAWS && !wantHCloudBearer && noRefs {
-		// No Bastion session will be opened, so the AWS credential_process
+		// No Bxtion session will be opened, so the AWS credential_process
 		// wired below runs without the bootstrap token. Replace an expired
 		// identity (or enroll an empty workspace, unless hcloud is staying
 		// native) before writing aws-config; on failure warn and fall back to
@@ -310,7 +310,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		}
 		_, err := matchAWSSelection(awsSelection, caps.LiveGrants, caps.AWSTemplates, caps.Standing, s.now())
 		if errors.Is(err, ErrAWSGrant) && standingAWSTarget(caps.Standing, awsSelection.Target) {
-			// Standing access covers the target; Bastion binds the
+			// Standing access covers the target; Bxtion binds the
 			// source IP when the helper fetches credentials.
 			return nil
 		}

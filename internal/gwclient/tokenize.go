@@ -24,7 +24,7 @@ const (
 	maxTokenizeResponseBytes = 16 << 10
 )
 
-// TokenizeResult holds Bastion-issued reference for a stored secret and
+// TokenizeResult holds Bxtion-issued reference for a stored secret and
 // the grants the storing agent got on it.
 type TokenizeResult struct {
 	Ref            string    `json:"ref"`
@@ -63,7 +63,7 @@ func ParseStoredReference(input string) (string, error) {
 	return secretpolicy.ParseStoredRef(input)
 }
 
-// Tokenize stores value in Bastion memory with an optional display-only
+// Tokenize stores value in Bxtion memory with an optional display-only
 // description and returns its gwref:stored/<id> reference. The request uses
 // a single-use HTTP/1.1 connection without retries.
 func (s *GatewaySession) Tokenize(ctx context.Context, value, description string) (TokenizeResult, error) {
@@ -124,7 +124,7 @@ func (s *GatewaySession) Tokenize(ctx context.Context, value, description string
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenizeResponseBytes+1))
 	if err != nil {
-		return TokenizeResult{}, errors.New("could not read Bastion response")
+		return TokenizeResult{}, errors.New("could not read Bxtion response")
 	}
 	if len(body) > maxTokenizeResponseBytes {
 		return TokenizeResult{}, errResponseTooLarge
@@ -135,10 +135,10 @@ func (s *GatewaySession) Tokenize(ctx context.Context, value, description string
 
 	var out TokenizeResult
 	if err := strictjson.Unmarshal(body, &out); err != nil {
-		return TokenizeResult{}, errors.New("invalid tokenize response from Bastion")
+		return TokenizeResult{}, errors.New("invalid tokenize response from Bxtion")
 	}
 	if _, err := secretpolicy.ParseStoredRef(out.Ref); err != nil {
-		return TokenizeResult{}, errors.New("invalid secret reference returned by Bastion")
+		return TokenizeResult{}, errors.New("invalid secret reference returned by Bxtion")
 	}
 	return out, nil
 }
@@ -161,7 +161,7 @@ func (s *GatewaySession) ListTokenized(ctx context.Context) ([]StoredSecret, err
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxControlResponseBytes+1))
 	if err != nil {
-		return nil, errors.New("could not read Bastion response")
+		return nil, errors.New("could not read Bxtion response")
 	}
 	if len(body) > maxControlResponseBytes {
 		return nil, errResponseTooLarge
@@ -173,11 +173,11 @@ func (s *GatewaySession) ListTokenized(ctx context.Context) ([]StoredSecret, err
 		Secrets []StoredSecret `json:"secrets"`
 	}
 	if err := strictjson.Unmarshal(body, &out); err != nil {
-		return nil, errors.New("invalid stored secret list returned by Bastion")
+		return nil, errors.New("invalid stored secret list returned by Bxtion")
 	}
 	for _, sec := range out.Secrets {
 		if _, err := secretpolicy.ParseStoredRef(sec.Ref); err != nil {
-			return nil, errors.New("invalid secret reference returned by Bastion")
+			return nil, errors.New("invalid secret reference returned by Bxtion")
 		}
 	}
 	return out.Secrets, nil
@@ -223,7 +223,7 @@ func (s *GatewaySession) deleteTokenizedURL(ctx context.Context, targetURL strin
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxControlResponseBytes+1))
 	if err != nil {
-		return errors.New("could not read Bastion response")
+		return errors.New("could not read Bxtion response")
 	}
 	if len(body) > maxControlResponseBytes {
 		return errResponseTooLarge

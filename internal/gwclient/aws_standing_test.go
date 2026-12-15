@@ -18,7 +18,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
-// standingAWSGateway answers AWS credential requests like a Bastion instance whose
+// standingAWSGateway answers AWS credential requests like a Bxtion instance whose
 // standing AWS access binds credentials to the identity's source IP: with no
 // stored address and none reported it asks for one (source_ip_required).
 type standingAWSGateway struct {
@@ -177,7 +177,7 @@ func TestAWSStandingSourceIPExchange(t *testing.T) {
 	if ip, ok := bound.recorded(t); !ok || ip != "93.184.216.34" {
 		t.Fatalf("reported source IP not recorded: %q %t", ip, ok)
 	}
-	// Bastion keeps the address: later commands neither ask nor look up.
+	// Bxtion keeps the address: later commands neither ask nor look up.
 	if _, err := bound.vend(t, ""); err != nil || bound.lookups.Load() != 1 || len(bound.gateway.trace()) != 3 {
 		t.Fatalf("second vend: %v lookups=%d requests=%+v", err, bound.lookups.Load(), bound.gateway.trace())
 	}
@@ -225,7 +225,7 @@ func TestAWSStandingSourceIPRecheck(t *testing.T) {
 	stored := f.gateway.stored
 	f.gateway.mu.Unlock()
 	if stored != moved {
-		t.Fatalf("Bastion kept %q", stored)
+		t.Fatalf("Bxtion kept %q", stored)
 	}
 	// An explicit BX_AWS_SOURCE_IP is the agent's choice: no recheck.
 	explicit := f.options("93.184.216.99")
@@ -254,7 +254,7 @@ func TestAWSStandingSourceIPRecheck(t *testing.T) {
 }
 
 // gw records the bound address per selection, from every response, not
-// only after an exchange: a target first used after Bastion already
+// only after an exchange: a target first used after Bxtion already
 // stored an address is rechecked too, and only selections whose
 // credentials are bound to a reported address are.
 func TestAWSStandingSourceIPRecordedPerTarget(t *testing.T) {
@@ -266,7 +266,7 @@ func TestAWSStandingSourceIPRecordedPerTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	if f.lookups.Load() != 0 {
-		t.Fatal("looked up an address Bastion already had")
+		t.Fatal("looked up an address Bxtion already had")
 	}
 	if ip, ok := f.recorded(t); !ok || ip != "93.184.216.34" {
 		t.Fatalf("bound address not recorded without an exchange: %q %t", ip, ok)

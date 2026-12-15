@@ -38,7 +38,7 @@ var errUpstreamHostKeyMismatch = errors.New("upstream ssh host key mismatch")
 // githubConnectMessage is the agent's message for a failure to connect to
 // GitHub: fixed text and the log id of the line that records the error.
 func githubConnectMessage(e *sshgw.UpstreamConnectError) string {
-	return "Bastion: could not connect to GitHub (log " + e.LogID + ")"
+	return "Bxtion: could not connect to GitHub (log " + e.LogID + ")"
 }
 
 func parsePinnedHostKeys(raw []string) ([]ssh.PublicKey, []string, error) {

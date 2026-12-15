@@ -19,7 +19,7 @@ var (
 	// input, output or error.
 	ErrStdioListenerFD = errors.New("inherited listener fd is standard input, output or error")
 	// ErrDuplicateListenerFD reports one fd passed for two listeners. The
-	// Bastion owns and closes each inherited descriptor, so sharing one would
+	// Bxtion owns and closes each inherited descriptor, so sharing one would
 	// close a live listener underneath the other.
 	ErrDuplicateListenerFD = errors.New("inherited listener fd is given for two listeners")
 	// ErrUnusedListenerFD reports an inherited listener the configuration
@@ -29,7 +29,7 @@ var (
 
 // InheritedAddrError reports an inherited listener bound to a different
 // address than the configuration names for it. The configuration stays the
-// source of truth for addresses Bastion advertises, so a mismatch is a
+// source of truth for addresses Bxtion advertises, so a mismatch is a
 // startup error rather than a silent override.
 type InheritedAddrError struct {
 	Listener   string
@@ -42,9 +42,9 @@ func (e *InheritedAddrError) Error() string {
 }
 
 // inheritedListeners holds TCP listeners passed in by the process that
-// started Bastion (a service manager or a test harness), so the socket is
-// bound before Bastion runs and nothing else can take its port in
-// between. A nil field means Bastion binds that address itself.
+// started Bxtion (a service manager or a test harness), so the socket is
+// bound before Bxtion runs and nothing else can take its port in
+// between. A nil field means Bxtion binds that address itself.
 type inheritedListeners struct {
 	status net.Listener
 	agent  net.Listener

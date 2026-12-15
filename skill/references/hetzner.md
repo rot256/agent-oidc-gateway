@@ -1,6 +1,6 @@
 # Hetzner
 
-`bx hcloud` runs the native `hcloud` CLI against Bastion for one project.
+`bx hcloud` runs the native `hcloud` CLI against Bxtion for one project.
 `bx run` gives the same access to Terraform and other tools.
 
 ## Examples
@@ -88,8 +88,8 @@ Quote targets with `[...]` in the shell.
 - `bx hcloud` uses an empty config and isolated home and clears `HCLOUD_*` and
   `HETZNER_*`; plain `hcloud` keeps your own contexts. Help and version run
   offline.
-- `BX_CA_FILE` must be set (Bastion CA PEM path, or `system`).
-- The bearer is reused across runs and is valid for Bastion's
+- `BX_CA_FILE` must be set (Bxtion CA PEM path, or `system`).
+- The bearer is reused across runs and is valid for Bxtion's
   `derived-ttl` (default 2 hours) from the last run, or until the grant ends;
   API calls do not extend it, re-running does. It only works from the same
   egress IP.
@@ -105,11 +105,11 @@ names the pair, for example
 `write operation requires hcloud:write grant; run: bx add 'hcloud:write=<project>'`
 (`hetzner:storage:read`, `hetzner:storage:write` or `hetzner:storage:dangerous` for Storage Box calls,
 `hcloud:dns=<project>/<zone>` for a zone named in the path). When policy would
-refuse that pair the message ends `Bastion policy does not allow it: ask the human`
+refuse that pair the message ends `Bxtion policy does not allow it: ask the human`
 instead. Other policy refusals are `permission_denied`: a request no grant can
-allow (a body field outside the reviewed allowlist, a resource type Bastion
-does not support, an operation Bastion refuses) ends with
-`Bastion policy does not allow it: ask the human`; a resource outside your
+allow (a body field outside the reviewed allowlist, a resource type Bxtion
+does not support, an operation Bxtion refuses) ends with
+`Bxtion policy does not allow it: ask the human`; a resource outside your
 grant's scope (another label, another zone named by ID) only says so: use a
 resource in scope or `bx add` a pair that covers it. Invalid requests are
 `invalid_request`.
@@ -120,7 +120,7 @@ on the selected project that policy allows, naming the one it refuses. When
 it refuses both, the message says so and lists what policy allows on the
 project instead (for example
 `it allows hcloud:dns=<project>/example.com (run: bx add ...)`); only when
-it allows nothing there does it say `Bastion policy does not allow a Hetzner
+it allows nothing there does it say `Bxtion policy does not allow a Hetzner
 grant on <project>: ask the human`. With no project selected it names the
 projects policy allows a grant on (set `BX_HCLOUD_PROJECT` to one of them),
 or says there are none. Failures of Hetzner itself
@@ -136,13 +136,13 @@ plain-text message, so `hcloud` retries a 502 as it would retry Hetzner's.
 | 403 | `project mismatch` | The bearer is for another project. Set `BX_HCLOUD_PROJECT`. |
 | 403 | `access denied` | No live grant covers the call. `bx add` the permission for the project. |
 | 403 | `access denied: the grant ended; check bx status and add it again` (`grant_missing`) | The grant ended during the call. `bx add` it again. |
-| 403 | `route not allowed: Bastion does not support this Hetzner API operation` (`permission_denied`) | Not supported through Bastion; no grant or approval changes that. Do it another way or tell the human. |
+| 403 | `route not allowed: Bxtion does not support this Hetzner API operation` (`permission_denied`) | Not supported through Bxtion; no grant or approval changes that. Do it another way or tell the human. |
 | 403 | `destination address is not public` | The configured endpoint resolves to a private address. Tell the human. |
 | 403 | `write operation requires hcloud:write grant`, `dangerous operation requires hcloud:dangerous grant matching write scope`, `grant does not permit read operations` (each ending `run: bx add ...`) | Run the printed `bx add`. |
 | 403 | `DNS operation requires hcloud:dns grant` and other `... requires <permission>` messages | `bx add` the named permission for the same project and scope. |
 | 403 | `... is outside grant scope`, `resource does not carry required grant label`, `... under a label-scoped grant`, `... cannot be proven inside grant scope` | The call reaches resources your scope does not cover. Use resources with your label, or request an unscoped grant. |
-| 403 | `action is not in the reviewed policy allowlist`, `operation is refused by Bastion policy`, `route class is not permitted`, `body field "<field>" is not allowed for this route`, `unsupported ...` | Bastion does not allow this call or field. Ask the human. |
+| 403 | `action is not in the reviewed policy allowlist`, `operation is refused by Bxtion policy`, `route class is not permitted`, `body field "<field>" is not allowed for this route`, `unsupported ...` | Bxtion does not allow this call or field. Ask the human. |
 | 400 | `... requires a JSON body`, `invalid JSON request body`, `request body is not allowed for this method`, `invalid DNS record name in body` | Fix the request. |
 | 413 | `request body exceeds size limit` | Bodies are limited to 64 MiB. |
-| 500 | `upstream configuration error` | Bastion misconfiguration. Tell the human. |
-| 502 | `upstream request failed`, `upstream response exceeds size limit`, `upstream returned an invalid zone response`, `unexpected protocol upgrade from upstream`, `upstream ... returned invalid ...`, `failed to verify target resource scope` | Hetzner failed or answered something Bastion cannot check. Retry; tell the human if it repeats. |
+| 500 | `upstream configuration error` | Bxtion misconfiguration. Tell the human. |
+| 502 | `upstream request failed`, `upstream response exceeds size limit`, `upstream returned an invalid zone response`, `unexpected protocol upgrade from upstream`, `upstream ... returned invalid ...`, `failed to verify target resource scope` | Hetzner failed or answered something Bxtion cannot check. Retry; tell the human if it repeats. |

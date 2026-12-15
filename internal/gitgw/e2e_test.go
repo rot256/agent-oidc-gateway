@@ -500,7 +500,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 			t.Fatalf("push with replaced repo: %v\n%s", err, out)
 		}
 		// OpenSSH can discard channel stderr when the exec request is
-		// refused. Verify the policy reason in Bastion audit log.
+		// refused. Verify the policy reason in Bxtion audit log.
 		if got := strings.Count(logBuf.String(), reason) - priorDenials; got != 2 {
 			t.Fatalf("got %d identity denials for fetch and push, want 2", got)
 		}
@@ -734,7 +734,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected clone with mismatched upstream host key to fail, got:\n%s", out)
 		}
-		if !strings.Contains(out, "Bastion: could not connect to GitHub (log ") {
+		if !strings.Contains(out, "Bxtion: could not connect to GitHub (log ") {
 			t.Fatalf("expected upstream connect error with log id, got:\n%s", out)
 		}
 	})

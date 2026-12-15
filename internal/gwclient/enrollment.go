@@ -20,20 +20,20 @@ import (
 )
 
 var (
-	// ErrIdentityRejected reports that Bastion no longer accepts the
+	// ErrIdentityRejected reports that Bxtion no longer accepts the
 	// workspace identity: the enrollment expired, its client was cut off or
 	// removed, or its certificate expired or was issued by a client CA the
-	// Bastion has since rotated. gw init (and automatic enrollment) replace
+	// Bxtion has since rotated. gw init (and automatic enrollment) replace
 	// such an identity.
-	ErrIdentityRejected = errors.New("this identity is no longer accepted by Bastion")
+	ErrIdentityRejected = errors.New("this identity is no longer accepted by Bxtion")
 
-	// ErrIssuerRotated reports that Bastion's client CA differs from the
+	// ErrIssuerRotated reports that Bxtion's client CA differs from the
 	// one that issued the workspace identity.
-	ErrIssuerRotated = errors.New("the Bastion client CA changed")
+	ErrIssuerRotated = errors.New("the Bxtion client CA changed")
 
 	// ErrReplaceRequired reports an enrollment that gw init replaces only
-	// with --replace: one for another Bastion origin, or one found in a
-	// parent directory that Bastion rejects.
+	// with --replace: one for another Bxtion origin, or one found in a
+	// parent directory that Bxtion rejects.
 	ErrReplaceRequired = errors.New("enrollment needs an explicit replace")
 
 	// ErrDurabilityUncertain reports that a new workspace or generation was
@@ -41,13 +41,13 @@ var (
 	// so crash durability is uncertain. The published state is kept intact.
 	ErrDurabilityUncertain = errors.New("workspace published but directory sync failed (durability uncertain)")
 
-	// ErrLocalCommit indicates Bastion accepted enrollment, but committing
+	// ErrLocalCommit indicates Bxtion accepted enrollment, but committing
 	// or syncing the workspace state locally failed.
-	ErrLocalCommit = errors.New("local workspace commit failed after Bastion accepted enrollment")
+	ErrLocalCommit = errors.New("local workspace commit failed after Bxtion accepted enrollment")
 )
 
 // LocalCommitError describes a local filesystem commit or sync failure that
-// occurred after Bastion already accepted enrollment. It names the
+// occurred after Bxtion already accepted enrollment. It names the
 // operation and workspace path, states whether anything was published, reports
 // any retained temporary path if cleanup failed, and gives recovery steps.
 type LocalCommitError struct {
@@ -78,7 +78,7 @@ func (e *LocalCommitError) Error() string {
 	if recovery == "" {
 		recovery = localCommitRecovery(e.WorkspacePath, e.Published, detail, e.Err)
 	}
-	return fmt.Sprintf("Bastion accepted enrollment, but %s for %s failed (%s); %s; %s",
+	return fmt.Sprintf("Bxtion accepted enrollment, but %s for %s failed (%s); %s; %s",
 		op, e.WorkspacePath, detail, pubState, recovery)
 }
 
@@ -192,7 +192,7 @@ var (
 type ReplaceReason int
 
 const (
-	// ReplaceOtherOrigin: the enrollment is for a different Bastion origin.
+	// ReplaceOtherOrigin: the enrollment is for a different Bxtion origin.
 	ReplaceOtherOrigin ReplaceReason = iota + 1
 	// ReplaceInherited: the enrollment was found in a parent directory.
 	ReplaceInherited
@@ -206,7 +206,7 @@ type ReplaceRequiredError struct {
 	Name          string
 	Origin        string // the enrollment's origin
 	Configured    string // GW_ORIGIN
-	Rejection     error  // why Bastion rejects it (ReplaceInherited only)
+	Rejection     error  // why Bxtion rejects it (ReplaceInherited only)
 }
 
 func (e *ReplaceRequiredError) Error() string {
@@ -215,7 +215,7 @@ func (e *ReplaceRequiredError) Error() string {
 		return fmt.Sprintf("%s holds the enrollment %s for %s, not for %s (%s); run \"bx init --replace\" to replace it, or set %s to a different directory to keep it",
 			e.WorkspacePath, e.Name, e.Origin, e.Configured, EnvOrigin, EnvDir)
 	default:
-		return fmt.Sprintf("Bastion no longer accepts %s (%s), and its enrollment is in the parent directory %s; run \"bx init --replace\" to replace it there, or set %s to a different directory",
+		return fmt.Sprintf("Bxtion no longer accepts %s (%s), and its enrollment is in the parent directory %s; run \"bx init --replace\" to replace it there, or set %s to a different directory",
 			e.Name, rejectionText(e.Rejection), e.WorkspacePath, EnvDir)
 	}
 }
@@ -223,7 +223,7 @@ func (e *ReplaceRequiredError) Error() string {
 func (e *ReplaceRequiredError) Unwrap() error            { return ErrReplaceRequired }
 func (e *ReplaceRequiredError) hasRemediationHint() bool { return true }
 
-// identityRejectedError carries the reason Bastion rejected an identity.
+// identityRejectedError carries the reason Bxtion rejected an identity.
 type identityRejectedError struct {
 	reason error
 }
@@ -234,7 +234,7 @@ func (e *identityRejectedError) Error() string {
 
 func (e *identityRejectedError) Unwrap() []error { return []error{ErrIdentityRejected, e.reason} }
 
-// rejectionText renders why Bastion rejects an identity as a short,
+// rejectionText renders why Bxtion rejects an identity as a short,
 // gw-authored phrase.
 func rejectionText(reason error) string {
 	var apiErr *RemoteAPIError
@@ -242,22 +242,22 @@ func rejectionText(reason error) string {
 	case errors.Is(reason, ErrCertificateExpired):
 		return "its certificate expired"
 	case errors.Is(reason, ErrIssuerRotated):
-		return "Bastion's client CA changed"
+		return "Bxtion's client CA changed"
 	case errors.As(reason, &apiErr) && apiErr.Code == "client_disabled":
 		return "its client was cut off or removed"
 	case errors.As(reason, &apiErr) && apiErr.Code == "enrollment_expired":
 		return "its enrollment expired"
 	case errors.As(reason, &apiErr) && apiErr.Code == "issuer_changed":
-		return "Bastion's client CA changed"
+		return "Bxtion's client CA changed"
 	case errors.As(reason, &apiErr) && apiErr.Code == "certificate_expired":
 		return "its certificate expired"
 	default:
-		return "rejected by Bastion"
+		return "rejected by Bxtion"
 	}
 }
 
 // needsEnrollment reports whether a session failed because the workspace has
-// no enrollment or Bastion rejects it, which enrolling repairs.
+// no enrollment or Bxtion rejects it, which enrolling repairs.
 func needsEnrollment(err error) bool {
 	return errors.Is(err, ErrNotEnrolled) ||
 		errors.Is(err, ErrCertificateExpired) ||
@@ -267,19 +267,19 @@ func needsEnrollment(err error) bool {
 // InitOptions configures Init (gw init [--replace]) and automatic enrollment.
 type InitOptions struct {
 	Cwd string
-	// Replace allows replacing an enrollment for another Bastion origin, or
-	// one in a parent directory that Bastion rejects. An identity the
-	// Bastion accepts is never replaced.
+	// Replace allows replacing an enrollment for another Bxtion origin, or
+	// one in a parent directory that Bxtion rejects. An identity the
+	// Bxtion accepts is never replaced.
 	Replace          bool
 	Getenv           GetenvFunc
 	Now              func() time.Time
 	Warnings         io.Writer     // optional destination for cleanup warnings
 	LeftoverReported *atomic.Bool  // optional per-invocation guard so leftovers are scanned at most once
 	LegacyWarner     *LegacyWarner // optional deduplicator for legacy alias warnings
-	// keepLocalUsable skips Bastion liveness probe when an existing
+	// keepLocalUsable skips Bxtion liveness probe when an existing
 	// same-origin leaf is already locally unexpired. Used only by pre-exec
 	// enrollment so processes losing a first-use lock race reuse the winner's
-	// identity with zero Bastion requests.
+	// identity with zero Bxtion requests.
 	keepLocalUsable bool
 }
 
@@ -289,7 +289,7 @@ type InitOutcome int
 const (
 	// InitEnrolled: the workspace had no enrollment and now has one.
 	InitEnrolled InitOutcome = iota + 1
-	// InitKept: Bastion accepts the existing identity; nothing changed.
+	// InitKept: Bxtion accepts the existing identity; nothing changed.
 	InitKept
 	// InitReplaced: a rejected (or, with Replace, foreign) identity was
 	// replaced by a new one.
@@ -317,12 +317,12 @@ type InitResult struct {
 	ReplacedBecause error
 }
 
-// Init makes sure the workspace is enrolled with the configured Bastion,
-// which chooses the agent's name. It never replaces an identity Bastion
+// Init makes sure the workspace is enrolled with the configured Bxtion,
+// which chooses the agent's name. It never replaces an identity Bxtion
 // accepts: then it reports that identity and changes nothing (InitKept).
 //
 // With no enrollment, it enrolls with the bootstrap token (InitEnrolled). An
-// enrollment Bastion rejects is replaced (InitReplaced) when the
+// enrollment Bxtion rejects is replaced (InitReplaced) when the
 // rejection is authoritative:
 //   - its signed leaf certificate is locally expired,
 //   - a pinned mTLS probe returns an authoritative server disable/expiry
@@ -336,7 +336,7 @@ type InitResult struct {
 //     echoed as expected_issuer_spki).
 //
 // Two enrollments are only replaced with opts.Replace and otherwise fail with
-// a *ReplaceRequiredError: one for a different Bastion origin, and a rejected
+// a *ReplaceRequiredError: one for a different Bxtion origin, and a rejected
 // one found in a parent directory (Workspace.Inherited).
 func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	getenv := defaultGetenv(opts.Getenv)
@@ -416,7 +416,7 @@ func enrollWithGateway(
 		},
 	)
 	if err != nil {
-		return nil, GenerationRecord{}, time.Time{}, fmt.Errorf("create pinned Bastion client: %w", err)
+		return nil, GenerationRecord{}, time.Time{}, fmt.Errorf("create pinned Bxtion client: %w", err)
 	}
 	defer bootstrapClient.CloseIdleConnections()
 
@@ -443,7 +443,7 @@ func enrollWithGateway(
 //     stateDir is a non-empty incomplete directory, refuse without writing.
 //  2. Generate keys and perform POST /gw/v1/enroll entirely in memory (no
 //     staging directory exists on disk during any network or lock wait).
-//  3. After Bastion accepts, build the full workspace in a private sibling
+//  3. After Bxtion accepts, build the full workspace in a private sibling
 //     stage and atomically rename it into place (RENAME_NOREPLACE / RENAME_EXCL
 //     for a missing destination; plain renameat(2) onto an empty directory),
 //     sync the parent, release the parent lock, and verify via normal discovery.
@@ -868,9 +868,9 @@ func initExistingWorkspace(
 		}
 	}
 
-	// Read-only check before contacting Bastion: refuse if prior cleanup
+	// Read-only check before contacting Bxtion: refuse if prior cleanup
 	// still cannot remove retired generations, without deleting anything until
-	// after Bastion accepts and the new generation is published.
+	// after Bxtion accepts and the new generation is published.
 	if err := ws.checkPrunableGenerationsLocked(); err != nil {
 		return InitResult{}, safeWrap(fmt.Sprintf("cannot enroll until old workspace identities are cleaned up: %s. Unmount anything mounted there and remove leftover generations manually", SanitizeDisplayText(err.Error())), err)
 	}
@@ -1189,7 +1189,7 @@ func lockAndLoadEnrollment(ctx context.Context, ws *Workspace) (*WorkspaceLock, 
 	}
 }
 
-// identityStatus is what the configured Bastion says about an existing
+// identityStatus is what the configured Bxtion says about an existing
 // same-origin identity: it accepts it, or it authoritatively rejects it
 // (rejected wraps ErrIdentityRejected).
 type identityStatus struct {
@@ -1199,7 +1199,7 @@ type identityStatus struct {
 	expectedIssuerSPKI  string // rejected after a client CA rotation
 }
 
-// checkExistingIdentityLocked asks Bastion whether it still accepts an
+// checkExistingIdentityLocked asks Bxtion whether it still accepts an
 // installed same-origin identity. It returns an error, and the caller keeps
 // the identity, whenever the answer is not authoritative.
 //
@@ -1248,7 +1248,7 @@ func checkExistingIdentityLocked(
 		case apiErr.Status == http.StatusServiceUnavailable:
 			// Locked, store_fenced, unavailable, issuer_unavailable, or 503
 			// certificate_expired are NEVER proof that the existing identity is dead.
-			return identityStatus{}, fmt.Errorf("cannot verify existing enrollment while Bastion is unavailable (%w); keeping current workspace state", apiErr)
+			return identityStatus{}, fmt.Errorf("cannot verify existing enrollment while Bxtion is unavailable (%w); keeping current workspace state", apiErr)
 		default:
 			return identityStatus{}, fmt.Errorf("cannot verify existing enrollment (%w); keeping current workspace state", apiErr)
 		}
@@ -1256,7 +1256,7 @@ func checkExistingIdentityLocked(
 
 	// Non-HTTP error: server-certificate verification failures, local proxy
 	// configuration errors, and caller cancellation/timeouts never enter the
-	// server-only issuer check. Any other mTLS failure queries Bastion's
+	// server-only issuer check. Any other mTLS failure queries Bxtion's
 	// current client issuer SPKI over a separate server-only pinned connection
 	// and permits replacement only on a verified issuer mismatch.
 	if isServerCertError(probeErr) ||
@@ -1306,7 +1306,7 @@ func runIssuerRotationBootstrapCheck(
 	nowFn func() time.Time,
 ) (identityStatus, error) {
 	if tokenErr != nil {
-		return identityStatus{}, fmt.Errorf("cannot check whether Bastion's client CA changed: %w; keeping current workspace state", tokenErr)
+		return identityStatus{}, fmt.Errorf("cannot check whether Bxtion's client CA changed: %w; keeping current workspace state", tokenErr)
 	}
 	// Distinct server-only pinned HTTPS connection (never sends client cert).
 	checkClient, err := tlsutil.NewPinnedGatewayHTTPClient(
@@ -1336,7 +1336,7 @@ func runIssuerRotationBootstrapCheck(
 		return identityStatus{}, errors.New("bootstrap issuer check returned malformed issuer SPKI; keeping current workspace state")
 	}
 	if agentpki.EqualSPKIDigest(checkResp.IssuerSPKI, existing.Record.IssuerSPKI) {
-		return identityStatus{}, fmt.Errorf("workspace identity (%s) uses the current Bastion issuer and cannot be replaced; keeping current workspace state", existing.Record.Name)
+		return identityStatus{}, fmt.Errorf("workspace identity (%s) uses the current Bxtion issuer and cannot be replaced; keeping current workspace state", existing.Record.Name)
 	}
 	return identityStatus{
 		rejected:           &identityRejectedError{reason: ErrIssuerRotated},
@@ -1351,8 +1351,8 @@ func runIssuerRotationBootstrapCheck(
 // autoEnroll) only when GW_ORIGIN and a bootstrap token are set and the
 // local state shows no usable enrollment: none at all, or a certificate that
 // expired. With whenNone false it leaves a working tree without any
-// workspace alone. It does not contact Bastion otherwise, so a usable
-// identity costs nothing. A rejection only Bastion can report (client
+// workspace alone. It does not contact Bxtion otherwise, so a usable
+// identity costs nothing. A rejection only Bxtion can report (client
 // cut off, client CA rotated) is reported by the helper that meets it, with
 // the remedy gw init.
 func enrollBeforeExec(ctx context.Context, opts SessionOptions, whenNone bool) (bool, error) {
@@ -1371,7 +1371,7 @@ func enrollBeforeExec(ctx context.Context, opts SessionOptions, whenNone bool) (
 }
 
 // enrollBeforeExecOrWarn is enrollBeforeExec for a command that works
-// without Bastion: a failure only prints a warning on opts.Notices
+// without Bxtion: a failure only prints a warning on opts.Notices
 // (stderr by default). It returns whether an enrollment was attempted,
 // whether enrollment failed without producing a usable workspace on disk
 // (so callers fall back to offline wiring instead of mutating an expired
@@ -1398,7 +1398,7 @@ func enrollBeforeExecOrWarn(ctx context.Context, opts SessionOptions, whenNone b
 		// the published workspace is usable for wiring.
 		return attempted, !errors.Is(err, ErrDurabilityUncertain), nil
 	}
-	fmt.Fprintf(notices, "bx: warning: could not enroll with Bastion (%s)\n", FormatClientError(err))
+	fmt.Fprintf(notices, "bx: warning: could not enroll with Bxtion (%s)\n", FormatClientError(err))
 	return attempted, true, nil
 }
 
@@ -1437,7 +1437,7 @@ func localEnrollmentProblem(ctx context.Context, opts SessionOptions) error {
 	return nil
 }
 
-// discoverOrEnroll finds the workspace for a command that needs Bastion,
+// discoverOrEnroll finds the workspace for a command that needs Bxtion,
 // enrolling first (see autoEnroll) when there is none.
 func discoverOrEnroll(ctx context.Context, opts SessionOptions) (*Workspace, error) {
 	ws, _, err := discoverOrEnrollTracked(ctx, opts)
@@ -1456,11 +1456,11 @@ func discoverOrEnrollTracked(ctx context.Context, opts SessionOptions) (*Workspa
 	return ws, err == nil, err
 }
 
-// autoEnroll runs Init for a command that needs Bastion and found no
-// usable enrollment (cause): none at all, or one Bastion rejects. It
+// autoEnroll runs Init for a command that needs Bxtion and found no
+// usable enrollment (cause): none at all, or one Bxtion rejects. It
 // needs a bootstrap token; without one it returns cause unchanged. It
 // prints one line on opts.Notices (stderr by default) naming the identity
-// Bastion assigned, and nothing when Init kept an identity (another gw
+// Bxtion assigned, and nothing when Init kept an identity (another gw
 // process enrolled meanwhile). Init's rules apply: an enrollment for another
 // origin or a rejected one in a parent directory is never replaced here.
 func autoEnroll(ctx context.Context, opts SessionOptions, cause error) error {
@@ -1506,14 +1506,14 @@ func EnrollmentNotice(res InitResult) string {
 	name := SanitizeDisplayText(res.Name)
 	switch res.Outcome {
 	case InitEnrolled:
-		return fmt.Sprintf("bx: enrolled with Bastion as %s", name)
+		return fmt.Sprintf("bx: enrolled with Bxtion as %s", name)
 	case InitReplaced:
 		prev := SanitizeDisplayText(res.PreviousName)
 		if errors.Is(res.ReplacedBecause, ErrOriginMismatch) {
-			return fmt.Sprintf("bx: replaced %s (enrolled with %s); enrolled with Bastion as %s",
+			return fmt.Sprintf("bx: replaced %s (enrolled with %s); enrolled with Bxtion as %s",
 				prev, SanitizeDisplayText(res.PreviousOrigin), name)
 		}
-		return fmt.Sprintf("bx: Bastion no longer accepts %s (%s); enrolled as %s",
+		return fmt.Sprintf("bx: Bxtion no longer accepts %s (%s); enrolled as %s",
 			prev, rejectionText(res.ReplacedBecause), name)
 	default:
 		return ""

@@ -200,7 +200,7 @@ var (
 	}
 )
 
-// ghKnownJSONFields returns gh 2.107.0's --json fields for a Bastion-routed
+// ghKnownJSONFields returns gh 2.107.0's --json fields for a Bxtion-routed
 // command, or nil when the command has no --json flag.
 func ghKnownJSONFields(group, canonSub string) []string {
 	switch group + " " + canonSub {

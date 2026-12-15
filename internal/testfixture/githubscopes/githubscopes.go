@@ -27,7 +27,7 @@ import (
 // Scope lists of the classic tokens the tests model.
 var (
 	// RepoWorkflow models a classic token with only the repo and workflow
-	// scopes (no project or organization scopes), as a production Bastion
+	// scopes (no project or organization scopes), as a production Bxtion
 	// token may have.
 	RepoWorkflow = []string{"repo", "workflow"}
 	// NoProject are gh's login scopes (repo, read:org) and workflow,

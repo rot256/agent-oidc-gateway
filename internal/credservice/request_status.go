@@ -40,7 +40,7 @@ type requestView struct {
 // terminalReason says why a request or identity session ended. It is the
 // terminal_reason that gw status shows for a request that stopped pending
 // without approval. Values exist only as the definitions below, so every
-// reason Bastion sets is listed by TerminalReasons.
+// reason Bxtion sets is listed by TerminalReasons.
 type terminalReason struct{ name string }
 
 // String returns the reason as gw status shows it ("" for none).
@@ -71,7 +71,7 @@ var (
 	reasonRevokedByOwner           = defineTerminalReason("revoked_by_owner")
 )
 
-// TerminalReasons returns every terminal_reason Bastion can report for a
+// TerminalReasons returns every terminal_reason Bxtion can report for a
 // request, in definition order, for the agent skill's drift test.
 func TerminalReasons() []string {
 	out := make([]string, len(terminalReasons))
@@ -410,7 +410,7 @@ func (c *memoryCore) pendingStatus(ctx context.Context, identity Identity, id, g
 	}
 	pr := c.findPendingUnitLocked(owner, id, now)
 	if pr == nil {
-		// Not a request this Bastion knows: pending requests live in
+		// Not a request this Bxtion knows: pending requests live in
 		// memory, and this one was lost (a restart) or is long gone.
 		return requestView{}, ErrRequestNotFound
 	}

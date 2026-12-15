@@ -36,7 +36,7 @@ func (c *Capability) PermissionCapabilities() []grantval.PermissionCapability {
 	for _, s := range c.Scopes {
 		desc := s.Description
 		if desc == "" {
-			desc = "Cloudflare API access through a token Bastion mints for this scope"
+			desc = "Cloudflare API access through a token Bxtion mints for this scope"
 		}
 		perms = append(perms, grantval.PermissionCapability{
 			Permission:   PermissionPrefix + s.Name,

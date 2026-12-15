@@ -691,7 +691,7 @@ func TestHetznerUseKeepsOlderIssuingCertificateCeiling(t *testing.T) {
 		m.AgentHandler().ServeHTTP(w, renew)
 		response := controlResult[enrollproto.RenewResponse](t, w, http.StatusOK)
 		if !response.Renewed {
-			t.Fatal("Bastion did not renew the certificate")
+			t.Fatal("Bxtion did not renew the certificate")
 		}
 		leaf := enrolled.Certificate(t, response.Certificate)
 		roots := x509.NewCertPool()

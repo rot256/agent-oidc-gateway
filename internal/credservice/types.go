@@ -22,7 +22,7 @@ import (
 )
 
 var (
-	// ErrLocked is returned by every operation while Bastion is waiting for
+	// ErrLocked is returned by every operation while Bxtion is waiting for
 	// the owner's unlock passphrase (§10b, §12a).
 	ErrLocked = errors.New("locked")
 	// ErrStoreFenced is returned when the namespace store is fenced pending
@@ -149,8 +149,8 @@ type Service interface {
 	Close() error
 }
 
-// LifetimesCapability describes Bastion's grant lifetimes: the
-// Bastion-wide idle timeout and maximum lifetime, and the rules whose
+// LifetimesCapability describes Bxtion's grant lifetimes: the
+// Bxtion-wide idle timeout and maximum lifetime, and the rules whose
 // access entries set their own. Idle is empty when grants are fixed to the
 // maximum lifetime. When several rules cover a pair, the smallest maximum
 // applies with its rule's idle timeout.
@@ -178,7 +178,7 @@ type AgentCapability struct {
 	// SSHHost and SSHPort locate the direct SSH listener.
 	SSHHost string `json:"ssh_host,omitempty"`
 	SSHPort int    `json:"ssh_port,omitzero"`
-	// KnownHostsPath pins Bastion SSH host key on the agent machine.
+	// KnownHostsPath pins Bxtion SSH host key on the agent machine.
 	KnownHostsPath string `json:"known_hosts_path,omitempty"`
 }
 
@@ -207,14 +207,14 @@ type CapabilitiesResult struct {
 	Standing         []config.RuleSummary `json:"standing,omitempty"`
 	Instant          []config.RuleSummary `json:"instant,omitempty"`
 	SigningPublicKey string               `json:"signing_public_key,omitempty"`
-	// SignCommitRefused is set when Bastion policy refuses the agent a
+	// SignCommitRefused is set when Bxtion policy refuses the agent a
 	// request for sign:commit.
 	SignCommitRefused bool `json:"sign_commit_refused,omitempty"`
-	// SignTagRefused is set when Bastion policy refuses the agent a
+	// SignTagRefused is set when Bxtion policy refuses the agent a
 	// request for sign:tag.
 	SignTagRefused bool `json:"sign_tag_refused,omitempty"`
 	// CommitIdentity is the author and committer identity of commits the
-	// Bastion signs (github.identity). Present only when signing is configured.
+	// Bxtion signs (github.identity). Present only when signing is configured.
 	CommitIdentity *sshpolicy.CommitIdentityCapability `json:"commit_identity,omitzero"`
 	Lifetimes      LifetimesCapability                 `json:"lifetimes"`
 	Agent          *AgentCapability                    `json:"agent,omitzero"`
@@ -326,7 +326,7 @@ type IdentityView struct {
 	EnrollmentExpires  time.Time
 }
 
-// DefaultBranchEvidence reports what Bastion confirmed about whether an
+// DefaultBranchEvidence reports what Bxtion confirmed about whether an
 // outside-agent-prefix github:write branch matches the repository's default branch.
 type DefaultBranchEvidence uint8
 

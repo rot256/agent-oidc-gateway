@@ -19,7 +19,7 @@ import (
 
 var (
 	// ErrGitHubRequestTooLarge indicates the JSON-encoded request body exceeds
-	// Bastion's 256 KiB limit (including JSON escaping).
+	// Bxtion's 256 KiB limit (including JSON escaping).
 	ErrGitHubRequestTooLarge = errors.New("encoded request exceeds 256 KiB limit")
 	// ErrInvalidUTF8 indicates a JSON request payload contains invalid UTF-8 bytes.
 	ErrInvalidUTF8 = errors.New("request contains invalid UTF-8")
@@ -45,10 +45,10 @@ type NonGitHubHostError struct {
 func (e *NonGitHubHostError) Error() string {
 	if e != nil {
 		if host := SanitizeDisplayText(e.Host); host != "" {
-			return fmt.Sprintf("Bastion supports github.com only; run gh directly for %s", host)
+			return fmt.Sprintf("Bxtion supports github.com only; run gh directly for %s", host)
 		}
 	}
-	return "Bastion supports github.com only; run gh directly for other hosts"
+	return "Bxtion supports github.com only; run gh directly for other hosts"
 }
 
 // IsAuthenticationError reports whether err indicates missing, expired, or
@@ -95,7 +95,7 @@ func FormatGitHubAPIError(err error) string {
 	if errors.As(err, &apiErr) {
 		msg := apiErr.Error() // safe by construction
 		if apiErr.Status == http.StatusNotFound && apiErr.Code == "not_found" {
-			msg = "Bastion error (404 not_found): GitHub target not found"
+			msg = "Bxtion error (404 not_found): GitHub target not found"
 		}
 		if apiErr.Status == http.StatusTooManyRequests && apiErr.RetryAfter > 0 {
 			msg = fmt.Sprintf("%s (retry after %ds)", msg, apiErr.RetryAfter)

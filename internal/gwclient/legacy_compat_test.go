@@ -75,13 +75,13 @@ func TestLegacyEnvVarFallbackAndPrecedence(t *testing.T) {
 	w := NewLegacyWarner(&warn)
 	base := func(k string) string {
 		if k == "GW_ORIGIN" {
-			return "https://bastion.example"
+			return "https://bxtion.example"
 		}
 		return ""
 	}
 	wrappedOnce := WrapLegacyEnv(base, nil, w)
 	wrappedTwice := WrapLegacyEnv(wrappedOnce, nil, w)
-	if got := wrappedTwice(EnvOrigin); got != "https://bastion.example" {
+	if got := wrappedTwice(EnvOrigin); got != "https://bxtion.example" {
 		t.Fatalf("double-wrapped getenv = %q", got)
 	}
 	if strings.Count(warn.String(), "GW_ORIGIN") != 1 {
@@ -296,8 +296,8 @@ func TestLegacySecretRefCompat(t *testing.T) {
 }
 
 func TestLegacySigningKeySentinelCompat(t *testing.T) {
-	if isGW, legacy := classifyGatewaySigningKey("bx:bastion"); !isGW || legacy {
-		t.Fatalf("classify(bx:bastion) = (%v, %v), want (true, false)", isGW, legacy)
+	if isGW, legacy := classifyGatewaySigningKey("bx:bxtion"); !isGW || legacy {
+		t.Fatalf("classify(bx:bxtion) = (%v, %v), want (true, false)", isGW, legacy)
 	}
 	if isGW, legacy := classifyGatewaySigningKey("gw:gateway"); !isGW || !legacy {
 		t.Fatalf("classify(gw:gateway) = (%v, %v), want (true, true)", isGW, legacy)
@@ -313,8 +313,8 @@ func TestLegacySigningKeySentinelCompat(t *testing.T) {
 	if isGW, legacy := classifyGatewaySigningKey("./gw:gateway"); isGW || legacy {
 		t.Fatalf("classify(./gw:gateway) = (%v, %v), want (false, false)", isGW, legacy)
 	}
-	if ok, legacy := IsSigningKeySentinel("bx:bastion"); !ok || legacy {
-		t.Fatalf("IsSigningKeySentinel(bx:bastion) = (%v, %v), want (true, false)", ok, legacy)
+	if ok, legacy := IsSigningKeySentinel("bx:bxtion"); !ok || legacy {
+		t.Fatalf("IsSigningKeySentinel(bx:bxtion) = (%v, %v), want (true, false)", ok, legacy)
 	}
 	if ok, legacy := IsSigningKeySentinel("gw:gateway"); !ok || !legacy {
 		t.Fatalf("IsSigningKeySentinel(gw:gateway) = (%v, %v), want (true, true)", ok, legacy)

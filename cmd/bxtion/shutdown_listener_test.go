@@ -19,7 +19,7 @@ import (
 )
 
 // TestShutdownReleasesSSHListener starts the SSH listener and shuts the
-// Bastion down at once: shutdown must release the listener before it
+// Bxtion down at once: shutdown must release the listener before it
 // returns (the address can be bound again), and the SSH server stopping
 // must not be reported as a listener failure.
 func TestShutdownReleasesSSHListener(t *testing.T) {
@@ -59,7 +59,7 @@ func TestShutdownReleasesSSHListener(t *testing.T) {
 	}
 }
 
-// TestLockedShutdownReleasesListeners shuts down a Bastion instance that is still
+// TestLockedShutdownReleasesListeners shuts down a Bxtion instance that is still
 // locked and was given an inherited SSH listener (-ssh-fd), with the
 // agent listener's key as a file path or a cleartext inline PEM: every
 // address it holds, the SSH one included, can be bound again once
@@ -97,7 +97,7 @@ func TestLockedShutdownReleasesListeners(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !gw.svc.IsLocked() {
-				t.Fatal("Bastion started unlocked")
+				t.Fatal("Bxtion started unlocked")
 			}
 			if err := gw.shutdown(t.Context()); err != nil {
 				t.Fatal(err)

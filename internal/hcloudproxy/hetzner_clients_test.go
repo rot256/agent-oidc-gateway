@@ -38,7 +38,7 @@ var hetznerErrorCodes = []string{
 	"dns_zone_not_found", "dns_zone_is_secondary_zone",
 }
 
-// wireNeed is a need entry as Bastion sends it.
+// wireNeed is a need entry as Bxtion sends it.
 type wireNeed struct {
 	Permission string `json:"permission"`
 	Target     string `json:"target"`
@@ -73,7 +73,7 @@ func hcloudGoRetries(rec *httptest.ResponseRecorder) bool {
 	return rec.Code == http.StatusBadGateway || rec.Code == http.StatusGatewayTimeout
 }
 
-// Bastion denials carry Bastion's own codes. A Hetzner code would send
+// Bxtion denials carry Bxtion's own codes. A Hetzner code would send
 // Hetzner clients down a path meant for Hetzner's own errors: Terraform's
 // provider panics reading the details of an invalid_input error that has
 // none, and hcloud-go retries the transient codes.
@@ -106,7 +106,7 @@ func TestDenialCodesAreNotHetznerCodes(t *testing.T) {
 func TestUpstreamDenialRetriedLikeHetzner(t *testing.T) {
 	h := newTestHarness(t)
 	tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"})
-	// Legacy server and modern assignee disagree: Bastion fails closed.
+	// Legacy server and modern assignee disagree: Bxtion fails closed.
 	h.api.seed("staging", "/volumes", 25, "dev-vol-conflict", map[string]string{"env": "dev"}, map[string]any{
 		"server":   int64(10),
 		"assignee": map[string]any{"id": int64(12), "type": "server"},
@@ -157,7 +157,7 @@ func TestRefusedHetznerGrantSaysAskTheHuman(t *testing.T) {
 	if got.Error.Code != "grant_missing" || len(got.Error.Need) != 1 || got.Error.Need[0] != want {
 		t.Fatalf("error = %+v, want grant_missing with need %+v", got.Error, want)
 	}
-	if !strings.HasSuffix(got.Error.Message, "Bastion policy does not allow it: ask the human") ||
+	if !strings.HasSuffix(got.Error.Message, "Bxtion policy does not allow it: ask the human") ||
 		strings.Contains(got.Error.Message, "bx add") {
 		t.Fatalf("message = %q, want ask the human and no bx add", got.Error.Message)
 	}

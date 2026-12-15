@@ -1,23 +1,23 @@
 # Setting up `bx` on an agent host
 
 This guide covers the agent side: installing `bx`, the environment it reads,
-the wrapper symlinks, and enrolling a workspace. To deploy Bastion itself,
+the wrapper symlinks, and enrolling a workspace. To deploy Bxtion itself,
 see [deploy.md](deploy.md). For the architecture, see [design.md](design.md).
-Bastion serves per-topic reference docs through `bx docs <topic>`
+Bxtion serves per-topic reference docs through `bx docs <topic>`
 (`bx docs` shows the overview and topic list); they are fetched from the
-Bastion, so they work once the workspace is enrolled.
+Bxtion, so they work once the workspace is enrolled.
 
 ## 1. What you need
 
-Ask the Bastion operator for the following.
+Ask the Bxtion operator for the following.
 
 | Item | Used as | Notes |
 | --- | --- | --- |
 | Agent HTTPS origin | `BX_ORIGIN` | `https://host[:port]` of the agent listener (example port `8443`), not the owner UI. |
-| Pinned server leaf certificate (PEM) | `BX_SERVER_CERT` | `bx` pins this certificate's public key; it does not use the system trust store for Bastion. |
-| Bootstrap token | `BX_CLIENT_TOKEN_FILE` or `BX_CLIENT_TOKEN` | 47 characters, `gwc_` prefix. One per client; used only to enroll (by `bx init`, or by the first command that needs Bastion). See [deploy.md §2](deploy.md#2-generate-keys-and-client-tokens). |
-| Bastion SSH host-key pin (`known_hosts`) | `BX_KNOWN_HOSTS_FILE` or Bastion-advertised path | OpenSSH `known_hosts` file pinning the Bastion SSH host key directly (no `@cert-authority`). Required on the agent host for Bastion SSH connections: `bx git` to GitHub remotes through Bastion, Bastion commit signing, and `bx ssh` to configured boxes (not needed for foreign Git remotes, local/file remotes, or native `ssh`). `bx` reads `BX_KNOWN_HOSTS_FILE`, falling back to `known_hosts_path` advertised in `bx caps --full`. Without a readable file matching Bastion host and port, those Bastion SSH operations fail before connecting. |
-| Bastion service CA (optional) | `BX_CA_FILE` | Only for bearer tools (`bx hcloud`, bearers in `bx run`). |
+| Pinned server leaf certificate (PEM) | `BX_SERVER_CERT` | `bx` pins this certificate's public key; it does not use the system trust store for Bxtion. |
+| Bootstrap token | `BX_CLIENT_TOKEN_FILE` or `BX_CLIENT_TOKEN` | 47 characters, `gwc_` prefix. One per client; used only to enroll (by `bx init`, or by the first command that needs Bxtion). See [deploy.md §2](deploy.md#2-generate-keys-and-client-tokens). |
+| Bxtion SSH host-key pin (`known_hosts`) | `BX_KNOWN_HOSTS_FILE` or Bxtion-advertised path | OpenSSH `known_hosts` file pinning the Bxtion SSH host key directly (no `@cert-authority`). Required on the agent host for Bxtion SSH connections: `bx git` to GitHub remotes through Bxtion, Bxtion commit signing, and `bx ssh` to configured boxes (not needed for foreign Git remotes, local/file remotes, or native `ssh`). `bx` reads `BX_KNOWN_HOSTS_FILE`, falling back to `known_hosts_path` advertised in `bx caps --full`. Without a readable file matching Bxtion host and port, those Bxtion SSH operations fail before connecting. |
+| Bxtion service CA (optional) | `BX_CA_FILE` | Only for bearer tools (`bx hcloud`, bearers in `bx run`). |
 
 And the `bx` binary with its agent skill. `bx` builds and runs on Linux
 (`amd64`, `arm64`) and macOS (`amd64`, `arm64`):
@@ -27,7 +27,7 @@ And the `bx` binary with its agent skill. `bx` builds and runs on Linux
 GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bx ./cmd/bx
 install -m 0755 bx /usr/local/bin/bx
 # Omit if you do not need the deprecated gw alias; use ln -sfn only when
-# replacing a confirmed older Bastion gw binary:
+# replacing a confirmed older Bxtion gw binary:
 ln -s bx /usr/local/bin/gw
 bx --version
 gw --version
@@ -86,7 +86,7 @@ that check its signature and install or update all of them on Linux and macOS.
 ## 2. Environment variables
 
 `bx` reads its configuration from the environment on every invocation; there
-are no equivalent flags. Only the canonical Bastion origin is persisted in the
+are no equivalent flags. Only the canonical Bxtion origin is persisted in the
 workspace enrollment record when `bx` enrolls (and checked against `BX_ORIGIN`
 on later commands).
 
@@ -94,9 +94,9 @@ on later commands).
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `BX_ORIGIN` | yes | — | Bastion agent origin, `https://host[:port]`. |
+| `BX_ORIGIN` | yes | — | Bxtion agent origin, `https://host[:port]`. |
 | `BX_SERVER_CERT` | yes | — | Clean absolute path to the pinned server leaf certificate PEM. |
-| `BX_CLIENT_TOKEN` | to enroll | — | Bootstrap token inline. Set exactly one of this or `BX_CLIENT_TOKEN_FILE`. With either set, `bx` enrolls on its own when a command needs Bastion. |
+| `BX_CLIENT_TOKEN` | to enroll | — | Bootstrap token inline. Set exactly one of this or `BX_CLIENT_TOKEN_FILE`. With either set, `bx` enrolls on its own when a command needs Bxtion. |
 | `BX_CLIENT_TOKEN_FILE` | to enroll | — | Path to a regular file holding the bootstrap token (one trailing newline is stripped). |
 | `BX_DIR` | no | upward `.bx` search | Clean absolute path of the state directory, used exactly (no search, no fallback to `.bx`). Set-but-empty is an error. |
 | `BX_CEILING_DIRECTORIES` | no | — | Colon-separated clean absolute paths that stop the upward `.bx` search. As with `GIT_CEILING_DIRECTORIES`, an entry cannot contain `:`; use `BX_DIR` for a workspace below such a path. |
@@ -108,17 +108,17 @@ from every child process it starts.
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `HTTPS_PROXY` / `https_proxy` | no | — | HTTP/HTTPS CONNECT proxy for Bastion connections. |
+| `HTTPS_PROXY` / `https_proxy` | no | — | HTTP/HTTPS CONNECT proxy for Bxtion connections. |
 | `NO_PROXY` / `no_proxy` | no | — | Proxy exclusions. |
-| `BX_PROXY_CA_FILE` | no | — | CA bundle for an outer HTTPS proxy. Not for Bastion itself (that is `BX_SERVER_CERT`). |
-| `BX_CA_FILE` | for bearer tools | — | Bastion service CA PEM (clean absolute path), or `system` if the tools already trust Bastion. Needed by `bx hcloud` and bearer use in `bx run`. |
+| `BX_PROXY_CA_FILE` | no | — | CA bundle for an outer HTTPS proxy. Not for Bxtion itself (that is `BX_SERVER_CERT`). |
+| `BX_CA_FILE` | for bearer tools | — | Bxtion service CA PEM (clean absolute path), or `system` if the tools already trust Bxtion. Needed by `bx hcloud` and bearer use in `bx run`. |
 
 ### Tool-specific
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `BX_SSH_HOST` | host of `BX_ORIGIN` | Bastion SSH hostname, when it differs from the origin host. |
-| `BX_KNOWN_HOSTS_FILE` | `known_hosts_path` advertised by Bastion | Absolute path to the pinned Bastion `known_hosts` file (needed for Bastion SSH connections: `bx git` to GitHub through Bastion, Bastion signing, and `bx ssh` to configured boxes; not needed for foreign or file Git remotes). |
+| `BX_SSH_HOST` | host of `BX_ORIGIN` | Bxtion SSH hostname, when it differs from the origin host. |
+| `BX_KNOWN_HOSTS_FILE` | `known_hosts_path` advertised by Bxtion | Absolute path to the pinned Bxtion `known_hosts` file (needed for Bxtion SSH connections: `bx git` to GitHub through Bxtion, Bxtion signing, and `bx ssh` to configured boxes; not needed for foreign or file Git remotes). |
 | `BX_AWS_TARGET` | — | Select an AWS template or `template@arn` when several grants match. |
 | `BX_AWS_SOURCE_IP` | — | Source IP of the AWS grant to use; for standing AWS access, the public IP to report instead of looking it up. |
 | `BX_HCLOUD_PROJECT` | — | Select a Hetzner project when several are available. |
@@ -131,12 +131,12 @@ from every child process it starts.
 Typical shell profile for an agent:
 
 ```sh
-export BX_ORIGIN=https://bastion.internal:8443
-export BX_SERVER_CERT=/etc/bastion/tls/bastion.crt
+export BX_ORIGIN=https://bxtion.internal:8443
+export BX_SERVER_CERT=/etc/bxtion/tls/bxtion.crt
 export BX_DIR=/var/lib/agents/$USER/bx      # private, outside the workspace
 export PATH=/usr/local/lib/bx/bin:$PATH     # wrapper symlinks, see below
-# export BX_KNOWN_HOSTS_FILE=/etc/bastion/known_hosts  # if not at Bastion-advertised path
-# export BX_CA_FILE=/etc/bastion/ca.crt     # only for hcloud / cf / bearer tools
+# export BX_KNOWN_HOSTS_FILE=/etc/bxtion/known_hosts  # if not at Bxtion-advertised path
+# export BX_CA_FILE=/etc/bxtion/ca.crt     # only for hcloud / cf / bearer tools
 ```
 
 ## 3. Wrapper symlinks
@@ -146,7 +146,7 @@ When `bx` is invoked through a symlink whose basename is `aws`, `cf`, `gh`,
 help: invoking the `gh` symlink with no arguments, `-h`/`--help`, or `help`
 (including group/subcommand help) forwards to native `gh` and exits `127` when
 native `gh` is absent, whereas `bx gh --help` (and bare `bx gh` / `bx gh help`
-for Bastion-supported commands) prints `bx`'s built-in help without needing
+for Bxtion-supported commands) prints `bx`'s built-in help without needing
 native `gh`. No other names are recognised. Put the links in a dedicated
 directory that comes before the native tools in `PATH`, and use plain `ln -s`
 (no `-f`) so native binaries are never overwritten:
@@ -180,26 +180,26 @@ link comes first in `PATH`, so it would hide Cloud Foundry's `cf`.
 
 ```sh
 export BX_CLIENT_TOKEN_FILE=/run/secrets/bx_token
-bx init     # optional: the first command that needs Bastion enrolls too
+bx init     # optional: the first command that needs Bxtion enrolls too
 bx caps     # capabilities, live grants and standing access (use --full for full catalog)
 bx status   # grants and requests
 ```
 
-- **Names.** Bastion names every agent; no one picks a name. It hands out
-  an adjective-noun pair from word lists built into Bastion (for example
+- **Names.** Bxtion names every agent; no one picks a name. It hands out
+  an adjective-noun pair from word lists built into Bxtion (for example
   `brisk-otter`), with a numeric suffix (`brisk-otter-2`) only when it cannot
   find an unused pair, and never hands out a name twice. The name identifies
   the agent in the audit log and on the approval and Agents pages, and gives
   it the branch namespace `agent/<name>/`.
 - **Automatic enrollment.** With a bootstrap token set, any `bx` command that
-  needs Bastion and finds no enrollment enrolls first, prints
-  `bx: enrolled with Bastion as <name>` once on stderr, and continues.
+  needs Bxtion and finds no enrollment enrolls first, prints
+  `bx: enrolled with Bxtion as <name>` once on stderr, and continues.
   Without a token it fails with the usual "not enrolled" error.
 - `bx init` generates an ML-DSA-65 key locally, enrolls, and stores the key,
   recorded origin, and a short-lived client certificate in the state directory.
   Later commands use mutual TLS and renew the certificate on demand until
   `enrollment_expires_at` (shown by `bx caps --full` and `bx status`). Renewal only
-  runs when `bx` contacts Bastion, so an idle workspace whose certificate
+  runs when `bx` contacts Bxtion, so an idle workspace whose certificate
   passes `not_after` without being renewed cannot authenticate; its next
   command enrolls a new identity (with a bootstrap token set) even before
   `enrollment_expires_at`.
@@ -215,8 +215,8 @@ bx status   # grants and requests
   tracking. Prefer `BX_DIR` outside the workspace; otherwise add `.bx/` to
   your ignore file. Sandboxed or shared setups should always use `BX_DIR`
   (see [deploy.md](deploy.md#sandboxed-agents)).
-- **Never replaced while valid.** `bx init` on an identity Bastion accepts
-  reports it (`status: unchanged`) and changes nothing. An identity Bastion
+- **Never replaced while valid.** `bx init` on an identity Bxtion accepts
+  reports it (`status: unchanged`) and changes nothing. An identity Bxtion
   rejects (expired, client CA rotated, client cut off or removed) is replaced
   by `bx init`, or by the next command when its certificate expired or its
   renewal is refused. An enrollment for a different origin, or a rejected one
@@ -224,22 +224,22 @@ bx status   # grants and requests
 
 ## 5. Git
 
-**Bastion signing and commit identity (opt-in, once).** To sign commits or
-annotated tags with Bastion key, configure SSH signing and set `user.name`
+**Bxtion signing and commit identity (opt-in, once).** To sign commits or
+annotated tags with Bxtion key, configure SSH signing and set `user.name`
 and `user.email` to match the `commit_identity` printed by `bx caps --full`:
 
 ```sh
 git config --global gpg.format ssh
-git config --global user.signingKey bx:bastion
-git config --global user.name "Bastion Bot"      # match commit_identity in bx caps --full
+git config --global user.signingKey bx:bxtion
+git config --global user.name "Bxtion Bot"      # match commit_identity in bx caps --full
 git config --global user.email "bot@example.com" # match commit_identity in bx caps --full
 git config --global commit.gpgSign true          # optional: sign every commit
 git config --global tag.gpgSign true             # optional: sign every annotated tag
 ```
 
 Commit signing needs a `sign:commit` grant, tag signing needs a separate
-`sign:tag` grant (neither implies the other), and both need Bastion SSH
-host-key pin file (`known_hosts`). With `user.signingKey bx:bastion`, native
+`sign:tag` grant (neither implies the other), and both need Bxtion SSH
+host-key pin file (`known_hosts`). With `user.signingKey bx:bxtion`, native
 `git` outside `bx`'s environment fails to sign rather than signing locally.
 Signed pushes are not supported.
 
@@ -263,20 +263,20 @@ bx git -C REPO push -u origin HEAD
 `--allow-empty`.)
 
 **What `bx git` changes.** No git configuration on disk (when an invocation
-contacts Bastion, `bx` may still renew the workspace certificate and update
+contacts Bxtion, `bx` may still renew the workspace certificate and update
 its enrollment record in the state directory). For each invocation it adds
 transient environment settings (`GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/
 `GIT_CONFIG_VALUE_n` and `GIT_SSH_COMMAND`): a `url.ssh://git@bx.invalid/.insteadOf`
-rewrite for GitHub URLs, Bastion SSH transport, and `gpg.ssh.program` pointing
+rewrite for GitHub URLs, Bxtion SSH transport, and `gpg.ssh.program` pointing
 to `bx`. It never sets `gpg.format`, `user.signingKey`, `user.name`,
 `user.email` or `*.gpgSign`. When `BX_ORIGIN` and a bootstrap token are set and the workspace has no usable
 enrollment, `bx git` enrolls once before starting `git` (warning and continuing
 on failure); once enrolled, local commands that neither sign nor contact a
-remote never contact Bastion. Native `git` run outside `bx`'s environment
-never uses Bastion credentials for GitHub or signing (with the wrapper symlink
+remote never contact Bxtion. Native `git` run outside `bx`'s environment
+never uses Bxtion credentials for GitHub or signing (with the wrapper symlink
 on `PATH`, bare `git` invokes `bx git`, and a native `git` started inside a
 wrapped `bx git` inherits its routing environment). With the `ssh` symlink on
-`PATH`, any `git` that talks SSH to Bastion host, `/usr/bin/git` included,
+`PATH`, any `git` that talks SSH to Bxtion host, `/usr/bin/git` included,
 goes through `bx ssh`.
 
 **Pushing.** A push needs a `github:contents:write` grant covering each ref:
@@ -292,7 +292,7 @@ SSH *signing* key, or to `gpg.ssh.allowedSignersFile` as
 
 **Signing with your own key.** Leave `user.signingKey` pointing at your own key
 (or use `gpg.format=openpgp`/`x509`). `bx git` passes these through unchanged
-and makes no Bastion calls for signing.
+and makes no Bxtion calls for signing.
 
 Details: `bx docs git`, `bx docs ssh`.
 
@@ -342,7 +342,7 @@ access:
     auto-fallback: escalate     # escalate (default) or refuse
 ```
 
-- **Answering model matching (`model:` and `accept-models:`):** Bastion accepts an answering `model` only when it matches `model:` (or an entry in `accept-models:`) by exact match, dated snapshot suffix (`-YYYY-MM-DD` or `-YYYYMMDD`, e.g., `gpt-5` matches `gpt-5-2025-08-07`), dotted version under a versioned family (`jev-1` matches `jev-1.14.0`, never `jev-10.0`), or a `-latest` family alias (`jev-latest` matches `jev-1.14.0` and `jev-2026-12-01`). Sibling models (such as `gpt-5-mini` when `gpt-5` is configured) are rejected with `model_mismatch`.
+- **Answering model matching (`model:` and `accept-models:`):** Bxtion accepts an answering `model` only when it matches `model:` (or an entry in `accept-models:`) by exact match, dated snapshot suffix (`-YYYY-MM-DD` or `-YYYYMMDD`, e.g., `gpt-5` matches `gpt-5-2025-08-07`), dotted version under a versioned family (`jev-1` matches `jev-1.14.0`, never `jev-10.0`), or a `-latest` family alias (`jev-latest` matches `jev-1.14.0` and `jev-2026-12-01`). Sibling models (such as `gpt-5-mini` when `gpt-5` is configured) are rejected with `model_mismatch`.
 - `approvers: [user:alice, auto]` lets `alice` approve intents covering that group, and escalates denied/uncertain `bx add` requests to human approval unless `auto-fallback: refuse` is set.
 - `approvers: auto` alone (no human principals) can be activated only by an intent approved by a `gateway:revoke` principal, and any request that is not auto-approved is refused immediately rather than escalated.
 - Auto-issued grants are clamped to the intent's remaining lifetime (never `never`, never refreshing past intent expiry). Config reloads can only narrow an already-approved intent's ceiling and never widen it.
@@ -351,11 +351,11 @@ access:
 
 | Command | What it does | Docs |
 | --- | --- | --- |
-| `bx gh ...` | GitHub CLI operations (PRs, issues, runs) via Bastion, or native `gh`. | `bx docs github` |
-| `bx aws ...` | Native AWS CLI with an isolated home and Bastion credentials. | `bx docs aws` |
-| `bx hcloud ...` | Native `hcloud` with Bastion credentials; needs `BX_CA_FILE`. | `bx docs hcloud` |
-| `bx cf ...` | Native Cloudflare `cf` with its API requests sent through Bastion; needs `BX_CA_FILE`. | `bx docs cloudflare` |
-| `bx ssh <box>+<account>@<host> <cmd>` | Remote exec on configured boxes through Bastion SSH listener; other destinations run native `ssh`. | `bx docs ssh` |
+| `bx gh ...` | GitHub CLI operations (PRs, issues, runs) via Bxtion, or native `gh`. | `bx docs github` |
+| `bx aws ...` | Native AWS CLI with an isolated home and Bxtion credentials. | `bx docs aws` |
+| `bx hcloud ...` | Native `hcloud` with Bxtion credentials; needs `BX_CA_FILE`. | `bx docs hcloud` |
+| `bx cf ...` | Native Cloudflare `cf` with its API requests sent through Bxtion; needs `BX_CA_FILE`. | `bx docs cloudflare` |
+| `bx ssh <box>+<account>@<host> <cmd>` | Remote exec on configured boxes through Bxtion SSH listener; other destinations run native `ssh`. | `bx docs ssh` |
 | `bx run PROG [ARGS...]` | Run a program with AWS/Hetzner access, forwarding bearers, raw or stored secrets. | `bx docs run`, `bearers`, `raw`, `tokenize` |
 
 ## 8. Troubleshooting
@@ -368,13 +368,13 @@ access:
 | `BX_DIR is set but empty; ...` | Unset `BX_DIR` or give it an absolute path. |
 | `workspace not found; run "bx init" to enroll` | No bootstrap token is set and the explicitly set `BX_DIR` does not exist yet, or (when `BX_DIR` is unset) no `.bx` exists above the working directory. Set the bootstrap token (then any command enrolls), or point `BX_DIR` at the existing state directory. |
 | `client certificate expired; ...` / `enrollment has expired; run "bx init" ...` / `enrollment is disabled; ...` / `client certificate issuer changed; ...` | Run `bx init` (needs the bootstrap token) to replace the identity; the new identity has a new name and no grants. |
-| `... holds the enrollment <name> for <origin>, not for <BX_ORIGIN> ...` / `Bastion no longer accepts <name> (...), and its enrollment is in the parent directory ...` | `bx` does not replace these on its own. Run `bx init --replace` to replace that enrollment, or set `BX_DIR` to a different directory to keep it. |
-| `the Bastion server is locked; an operator must unlock it before agents can use it` | Ask the operator to unlock Bastion. Offline `bx git` commands still work. |
-| `bx <version> is too old. Upgrade bx to <min> or later.` | Install a newer `bx` (Bastion returned HTTP 426). |
+| `... holds the enrollment <name> for <origin>, not for <BX_ORIGIN> ...` / `Bxtion no longer accepts <name> (...), and its enrollment is in the parent directory ...` | `bx` does not replace these on its own. Run `bx init --replace` to replace that enrollment, or set `BX_DIR` to a different directory to keep it. |
+| `the Bxtion server is locked; an operator must unlock it before agents can use it` | Ask the operator to unlock Bxtion. Offline `bx git` commands still work. |
+| `bx <version> is too old. Upgrade bx to <min> or later.` | Install a newer `bx` (Bxtion returned HTTP 426). |
 | `missing sign:commit grant` | `bx add sign:commit` then `bx wait`, or commit with `--no-gpg-sign`. |
 | `missing sign:tag grant` | `bx add sign:tag` then `bx wait`, or tag with `git tag --no-sign` (or `tag.gpgSign=false`). |
 | `bx <tool>: <tool> not found in PATH` | Install the native tool; the wrapper directory alone is not enough. |
 | `wrapper nesting limit exceeded (max 16); check PATH for duplicate bx binaries` | Remove duplicate `bx` installs or wrapper directories from `PATH`. |
-| `no SSH known_hosts file configured; set BX_KNOWN_HOSTS_FILE` | Set `BX_KNOWN_HOSTS_FILE` to Bastion's pinned `known_hosts` file (needed for Bastion SSH connections: `bx git` to GitHub through Bastion, Bastion signing, and `bx ssh` to configured boxes; not needed for foreign or file Git remotes). |
-| `SSH destination host does not match Bastion SSH host; ...` | Use the Bastion SSH hostname in the destination and in `BX_SSH_HOST`. |
-| `invalid Bastion service CA: set BX_CA_FILE ...` | Set `BX_CA_FILE` to the service CA PEM or `system`. |
+| `no SSH known_hosts file configured; set BX_KNOWN_HOSTS_FILE` | Set `BX_KNOWN_HOSTS_FILE` to Bxtion's pinned `known_hosts` file (needed for Bxtion SSH connections: `bx git` to GitHub through Bxtion, Bxtion signing, and `bx ssh` to configured boxes; not needed for foreign or file Git remotes). |
+| `SSH destination host does not match Bxtion SSH host; ...` | Use the Bxtion SSH hostname in the destination and in `BX_SSH_HOST`. |
+| `invalid Bxtion service CA: set BX_CA_FILE ...` | Set `BX_CA_FILE` to the service CA PEM or `system`. |

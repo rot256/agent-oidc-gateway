@@ -16,10 +16,10 @@ import (
 )
 
 // AgentConfig holds optional connection facts that capabilities() reports to
-// agents. They describe how the agent machine reaches Bastion, which can
+// agents. They describe how the agent machine reaches Bxtion, which can
 // differ from the listener bind addresses (NAT, DNS names, proxies), so the
 // operator sets them explicitly. None of them is a secret, and none is needed
-// for Bastion to run.
+// for Bxtion to run.
 type AgentConfig struct {
 	// HTTPSOrigin is the canonical https://host[:port] origin for enrollment.
 	HTTPSOrigin string `yaml:"https-origin,omitempty"`
@@ -31,7 +31,7 @@ type AgentConfig struct {
 	// integer from 1 to 65535 is accepted.
 	SSHPort AgentPort `yaml:"ssh-port,omitempty"`
 	// KnownHostsPath is the absolute path, on the agent machine, of the
-	// known_hosts file that pins Bastion's SSH host key. It requires the
+	// known_hosts file that pins Bxtion's SSH host key. It requires the
 	// ssh section.
 	KnownHostsPath string `yaml:"known-hosts-path,omitempty"`
 }

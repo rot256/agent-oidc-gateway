@@ -10,7 +10,7 @@ import (
 )
 
 // The skill's upstream_forbidden row says what gw prints for it: each
-// possible cause, hedged as gw hedges it (Bastion cannot tell a
+// possible cause, hedged as gw hedges it (Bxtion cannot tell a
 // refusal from a secondary rate limit without headers), and that an
 // immediate retry will not help.
 func TestSkillUpstreamForbiddenMatchesGW(t *testing.T) {

@@ -138,7 +138,7 @@ func runGatewaySSHExec(addr string, hostPub ssh.PublicKey, cred *agentSSHCred, u
 
 // waitForSSHListener waits until an SSH server sends its version banner on
 // addr. A TCP connect alone is not enough: the test holds the listening socket
-// Bastion inherits, so connects succeed before Bastion serves.
+// Bxtion inherits, so connects succeed before Bxtion serves.
 func waitForSSHListener(t *testing.T, addr string) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
@@ -372,11 +372,11 @@ func runIntegrationSSHGitSignBox(t *testing.T, bin string, pki *e2ePKI, issuer s
 	allowedSigners := filepath.Join(t.TempDir(), "allowed_signers")
 	enrolled.WritePrivateFile(t, allowedSigners, []byte("owner@example.com "+signKey.pubAuth+"\n"))
 
-	plainYAML := fmt.Sprintf(`# bastion-bootstrap
+	plainYAML := fmt.Sprintf(`# bxtion-bootstrap
 instance: ssh-git-e2e
-# bastion-bootstrap
+# bxtion-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
-# bastion-bootstrap
+# bxtion-bootstrap
 status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent:
   https-origin: %q
@@ -404,7 +404,7 @@ boxes:
     accounts:
       %s:
         key: %q
-# bastion-bootstrap
+# bxtion-bootstrap
 idp:
   issuer: %q
   client-id: gateway-enrollment
@@ -426,7 +426,7 @@ access:
   "gateway:sessions": ["idp:ops"]
   "gateway:revoke": ["idp:ops"]
   ssh-all: ["idp:ops"]
-# bastion-bootstrap
+# bxtion-bootstrap
 unlock: ["idp:ops"]
 clients:
   test-agent:
@@ -445,7 +445,7 @@ clients:
 	if _, err := config.ParseStrict([]byte(plainYAML)); err != nil {
 		t.Fatalf("ParseStrict integration SSH config: %v", err)
 	}
-	cfgPath := filepath.Join(t.TempDir(), "bastion.sops.yaml")
+	cfgPath := filepath.Join(t.TempDir(), "bxtion.sops.yaml")
 	encrypted := encryptSOPSConfig(t, []byte(plainYAML), []string{testSymRecipient},
 		map[string]string{testSymRecipient: lifecyclePassphrase})
 	enrolled.WritePrivateFile(t, cfgPath, encrypted)
@@ -680,11 +680,11 @@ clients:
 		t.Fatalf("new SSH cert2 box exec failed: err=%v stdout=%q", err, stdout)
 	}
 
-	// Restart Bastion with the same durable namespace and config.
+	// Restart Bxtion with the same durable namespace and config.
 	proc1.stop()
 	for _, secret := range secrets {
 		if strings.Contains(proc1.logs.String(), secret) {
-			t.Fatal("Bastion run1 logs leaked a secret")
+			t.Fatal("Bxtion run1 logs leaked a secret")
 		}
 	}
 
@@ -729,7 +729,7 @@ clients:
 	proc2.stop()
 	for _, secret := range secrets {
 		if strings.Contains(proc2.logs.String(), secret) {
-			t.Fatal("Bastion run2 logs leaked a secret")
+			t.Fatal("Bxtion run2 logs leaked a secret")
 		}
 	}
 }
@@ -764,11 +764,11 @@ func TestIntegrationGWGitLazySigning(t *testing.T) {
 	allowedSigners := filepath.Join(root, "allowed_signers")
 	enrolled.WritePrivateFile(t, allowedSigners, []byte("owner@example.com "+signKey.pubAuth+"\n"))
 
-	plainYAML := fmt.Sprintf(`# bastion-bootstrap
+	plainYAML := fmt.Sprintf(`# bxtion-bootstrap
 instance: lazy-sign-e2e
-# bastion-bootstrap
+# bxtion-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
-# bastion-bootstrap
+# bxtion-bootstrap
 status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent:
   https-origin: %q
@@ -788,7 +788,7 @@ github:
   ssh-key: %q
   ssh-upstream-addr: "127.0.0.1:1"
   identity: {name: Fixture Owner, email: owner@example.com}
-# bastion-bootstrap
+# bxtion-bootstrap
 idp:
   issuer: %q
   client-id: gateway-enrollment
@@ -806,7 +806,7 @@ access:
   "gateway:revoke": ["idp:ops"]
   sign-only: ["idp:ops"]
   sign-tag-only: ["idp:ops"]
-# bastion-bootstrap
+# bxtion-bootstrap
 unlock: ["idp:ops"]
 clients:
   test-agent:
@@ -823,7 +823,7 @@ clients:
 	if _, err := config.ParseStrict([]byte(plainYAML)); err != nil {
 		t.Fatalf("ParseStrict lazy sign config: %v", err)
 	}
-	cfgPath := filepath.Join(root, "bastion.sops.yaml")
+	cfgPath := filepath.Join(root, "bxtion.sops.yaml")
 	encrypted := encryptSOPSConfig(t, []byte(plainYAML), []string{testSymRecipient},
 		map[string]string{testSymRecipient: lifecyclePassphrase})
 	enrolled.WritePrivateFile(t, cfgPath, encrypted)
@@ -890,7 +890,7 @@ clients:
 	gwSignEnv := makeEnv(gwSignCfg)
 	mismatchSignEnv := makeEnv(mismatchSignCfg)
 
-	// 1. Start and unlock Bastion, enroll workspace via real `bx init`.
+	// 1. Start and unlock Bxtion, enroll workspace via real `bx init`.
 	proc1 := startProc("run1")
 	f.wait(t)
 	unlockGatewayUI(t, f, lifecyclePassphrase)
@@ -908,7 +908,7 @@ clients:
 	mustIntegrationGit(t, repoDir, nil, "add", "a.txt")
 
 	// 2. Without sign:commit:
-	//    - unsigned commit (commit.gpgSign unset) makes zero Bastion calls and
+	//    - unsigned commit (commit.gpgSign unset) makes zero Bxtion calls and
 	//      preserves the user's own git identity unchanged.
 	//    - explicit `-S` or `commit.gpgSign=true` fails with descriptive error
 	//      naming the operation, `bx add sign:commit`, and `--no-gpg-sign`.
@@ -918,7 +918,7 @@ clients:
 		t.Fatalf("unsigned bx git commit failed: code=%d out=%q err=%q", res.code, res.out, res.err)
 	}
 	if delta := proc1.logs.String()[len(logsBeforeUnsigned):]; strings.Contains(delta, "/gw/v1/") {
-		t.Fatalf("unsigned commit unexpectedly contacted Bastion:\n%s", delta)
+		t.Fatalf("unsigned commit unexpectedly contacted Bxtion:\n%s", delta)
 	}
 	if raw := mustIntegrationGit(t, repoDir, nil, "cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig ") {
 		t.Fatalf("commit unexpectedly signed when commit.gpgSign unset:\n%s", raw)
@@ -945,9 +945,9 @@ clients:
 		}
 	}
 
-	// 3. Restart Bastion in LOCKED state (do NOT unlock):
+	// 3. Restart Bxtion in LOCKED state (do NOT unlock):
 	//    - status, diff, log, and unsigned commits MUST work while locked with
-	//      zero Bastion calls and user's own identity unchanged.
+	//      zero Bxtion calls and user's own identity unchanged.
 	//    - signing MUST fail closed reporting locked.
 	proc1.stop()
 	proc2 := startProc("locked")
@@ -966,7 +966,7 @@ clients:
 	} {
 		r := runCommand(t, repoDir, tc.env, gwBin, tc.args...)
 		if r.code != 0 {
-			t.Fatalf("gw %v failed while Bastion locked: code=%d out=%q err=%q", tc.args, r.code, r.out, r.err)
+			t.Fatalf("gw %v failed while Bxtion locked: code=%d out=%q err=%q", tc.args, r.code, r.out, r.err)
 		}
 	}
 	lockedSign := runCommand(t, repoDir, baseEnv, gwBin, "git", "commit", "-S", "--allow-empty", "-m", "sign while locked")
@@ -974,7 +974,7 @@ clients:
 		t.Fatalf("bx git commit -S while locked: code=%d err=%q", lockedSign.code, lockedSign.err)
 	}
 
-	// 4. Unlock Bastion, request sign:commit, and verify signing respects config
+	// 4. Unlock Bxtion, request sign:commit, and verify signing respects config
 	//    and never injects user.name/user.email.
 	ui := unlockGatewayUI(t, f, lifecyclePassphrase)
 	waitForSSHListener(t, sshAddr)
@@ -992,14 +992,14 @@ clients:
 	}
 
 	// No signing config (even with sign:commit held): unsigned commit makes no
-	// Bastion call and keeps the user's own identity unchanged.
+	// Bxtion call and keeps the user's own identity unchanged.
 	logsBeforeNoSign := proc2.logs.String()
 	res = runCommand(t, repoDir, localIdentEnv, gwBin, "git", "commit", "--allow-empty", "-m", "unsigned with grant")
 	if res.code != 0 {
 		t.Fatalf("unsigned commit with grant failed: code=%d out=%q err=%q", res.code, res.out, res.err)
 	}
 	if delta := proc2.logs.String()[len(logsBeforeNoSign):]; strings.Contains(delta, "/gw/v1/") {
-		t.Fatalf("unsigned commit with grant contacted Bastion:\n%s", delta)
+		t.Fatalf("unsigned commit with grant contacted Bxtion:\n%s", delta)
 	}
 	if raw := mustIntegrationGit(t, repoDir, nil, "cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig ") {
 		t.Fatalf("commit unexpectedly signed when commit.gpgSign unset:\n%s", raw)
@@ -1015,9 +1015,9 @@ clients:
 		}
 	}
 
-	// commit.gpgSign=true with user.signingKey=bx:bastion signs via Bastion,
+	// commit.gpgSign=true with user.signingKey=bx:bxtion signs via Bxtion,
 	// keeps user's identity unchanged, and writes nothing into .git/config.
-	res = runCommand(t, repoDir, gwSignEnv, gwBin, "git", "commit", "--allow-empty", "-m", "signed via bx:bastion")
+	res = runCommand(t, repoDir, gwSignEnv, gwBin, "git", "commit", "--allow-empty", "-m", "signed via bx:bxtion")
 	if res.code != 0 {
 		t.Fatalf("signed bx git commit failed: code=%d out=%q err=%q", res.code, res.out, res.err)
 	}
@@ -1031,15 +1031,15 @@ clients:
 		}
 	}
 
-	// commit.gpgSign=false + -S signs with user.signingKey=bx:bastion.
+	// commit.gpgSign=false + -S signs with user.signingKey=bx:bxtion.
 	res = runCommand(t, repoDir, baseEnv, gwBin, "git", "-c", "commit.gpgSign=false", "commit", "-S", "--allow-empty", "-m", "signed via -S")
 	if res.code != 0 {
 		t.Fatalf("bx git commit -S failed: code=%d out=%q err=%q", res.code, res.out, res.err)
 	}
 	mustIntegrationGit(t, repoDir, nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
 
-	// Explicit user.signingKey=bx:bastion and user.signingKey=key::bx:bastion
-	// both sign via Bastion; plain git fails to sign with either sentinel.
+	// Explicit user.signingKey=bx:bxtion and user.signingKey=key::bx:bxtion
+	// both sign via Bxtion; plain git fails to sign with either sentinel.
 	for _, sentinelVal := range []string{gwclient.GitSigningKeySentinel, "key::" + gwclient.GitSigningKeySentinel} {
 		sRes := runCommand(t, repoDir, gwSignEnv, gwBin, "git", "-c", "user.signingKey="+sentinelVal, "commit", "--allow-empty", "-m", "signed via "+sentinelVal)
 		if sRes.code != 0 {
@@ -1080,7 +1080,7 @@ clients:
 	}
 
 	// Request and approve sign:tag, then verify tag -s and tag.gpgSign=true
-	// produce Bastion signatures verified by plain git verify-tag.
+	// produce Bxtion signatures verified by plain git verify-tag.
 	tagReqRes := runCommand(t, wsDir, baseEnv, gwBin, "add", "sign:tag")
 	_, tagRest, _ := strings.Cut(tagReqRes.out, "request_id: ")
 	tagReqID, _, _ := strings.Cut(tagRest, "\n")
@@ -1109,7 +1109,7 @@ clients:
 		t.Fatal("tag -s with mismatched tagger unexpectedly succeeded")
 	}
 	for _, want := range []string{
-		"tagger does not match Bastion commit identity",
+		"tagger does not match Bxtion commit identity",
 		"tagger must be Fixture Owner <owner@example.com>",
 		`git config user.name "Fixture Owner"`,
 		`git config user.email "owner@example.com"`,
@@ -1175,7 +1175,7 @@ clients:
 			t.Fatalf("%s unexpectedly succeeded", tc.name)
 		}
 		for _, want := range []string{
-			"does not match Bastion commit identity",
+			"does not match Bxtion commit identity",
 			"both author and committer must be Fixture Owner <owner@example.com>",
 			`git config user.name "Fixture Owner"`,
 			`git config user.email "owner@example.com"`,
@@ -1191,7 +1191,7 @@ clients:
 
 	// Personal key passthrough (key file and ssh-agent) under bx git signs
 	// with the personal key exactly as plain git does (verified with
-	// ssh-keygen -Y verify) and makes ZERO Bastion calls.
+	// ssh-keygen -Y verify) and makes ZERO Bxtion calls.
 	personalKey := makeSSHKeyPair(t)
 	personalKeyPath := filepath.Join(root, "personal_ed25519")
 	enrolled.WritePrivateFile(t, personalKeyPath, []byte(personalKey.privPEM))
@@ -1210,7 +1210,7 @@ clients:
 		t.Fatalf("personal key file commit failed: code=%d out=%q err=%q", personalCommit.code, personalCommit.out, personalCommit.err)
 	}
 	if delta := proc2.logs.String()[len(logsBeforePersonal):]; strings.Contains(delta, "/gw/v1/") {
-		t.Fatalf("personal key file commit contacted Bastion:\n%s", delta)
+		t.Fatalf("personal key file commit contacted Bxtion:\n%s", delta)
 	}
 	verifyCommitWithSSHKeygen(t, repoDir, personalAllowed, "local@example.com")
 
@@ -1232,14 +1232,14 @@ clients:
 			t.Fatalf("personal ssh-agent commit failed: code=%d out=%q err=%q", agentCommit.code, agentCommit.out, agentCommit.err)
 		}
 		if delta := proc2.logs.String()[len(logsBeforeAgent):]; strings.Contains(delta, "/gw/v1/") {
-			t.Fatalf("personal ssh-agent commit contacted Bastion:\n%s", delta)
+			t.Fatalf("personal ssh-agent commit contacted Bxtion:\n%s", delta)
 		}
 		verifyCommitWithSSHKeygen(t, repoDir, agentAllowed, "agent@example.com")
 	})
 
 	// User's own gpg.ssh.program (in repo-local config, via `git -C <repo>` from
 	// another cwd, and via `git -c`), gpg.ssh.defaultKeyCommand, and
-	// gpg.format=openpgp/x509 are preserved with ZERO Bastion calls.
+	// gpg.format=openpgp/x509 are preserved with ZERO Bxtion calls.
 	t.Run("user-signing-config-preserved", func(t *testing.T) {
 		logsBefore := proc2.logs.String()
 
@@ -1319,7 +1319,7 @@ clients:
 		}
 
 		if delta := proc2.logs.String()[len(logsBefore):]; strings.Contains(delta, "/gw/v1/") {
-			t.Fatalf("user signing config paths contacted Bastion:\n%s", delta)
+			t.Fatalf("user signing config paths contacted Bxtion:\n%s", delta)
 		}
 	})
 
@@ -1338,9 +1338,9 @@ clients:
 		}
 	}
 
-	// Missing capabilities cache while Bastion is locked or stopped/unreachable:
+	// Missing capabilities cache while Bxtion is locked or stopped/unreachable:
 	// status, diff, log, unsigned commits, and personal-key signed commits all
-	// succeed with ZERO Bastion calls and without writing capabilities.json.
+	// succeed with ZERO Bxtion calls and without writing capabilities.json.
 	curGenBytes, err := os.ReadFile(filepath.Join(wsDir, ".bx", "current"))
 	if err != nil {
 		t.Fatal(err)
@@ -1369,7 +1369,7 @@ clients:
 		}
 	}
 	if delta := proc3.logs.String()[len(logsBeforeLocked):]; strings.Contains(delta, "/gw/v1/") {
-		t.Fatalf("missing cache while locked contacted Bastion:\n%s", delta)
+		t.Fatalf("missing cache while locked contacted Bxtion:\n%s", delta)
 	}
 	if _, statErr := os.Stat(cacheFile); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("offline bx git unexpectedly wrote capabilities.json (statErr=%v)", statErr)
@@ -1388,12 +1388,12 @@ clients:
 	} {
 		r := runCommand(t, repoDir, tc.env, gwBin, tc.args...)
 		if r.code != 0 {
-			t.Fatalf("missing cache with unreachable Bastion `gw %v` failed: code=%d err=%q", tc.args, r.code, r.err)
+			t.Fatalf("missing cache with unreachable Bxtion `gw %v` failed: code=%d err=%q", tc.args, r.code, r.err)
 		}
 	}
 	for _, secret := range secrets {
 		if strings.Contains(proc1.logs.String(), secret) || strings.Contains(proc2.logs.String(), secret) || strings.Contains(proc3.logs.String(), secret) {
-			t.Fatal("Bastion logs leaked a secret")
+			t.Fatal("Bxtion logs leaked a secret")
 		}
 	}
 }

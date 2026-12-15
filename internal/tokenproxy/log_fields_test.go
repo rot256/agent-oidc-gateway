@@ -32,7 +32,7 @@ func TestForwardAuditLogsOnlyKnownMethods(t *testing.T) {
 }
 
 // Requests refused before they present a valid bearer are written to the
-// output stream but kept out of Bastion log window, so anyone who can
+// output stream but kept out of Bxtion log window, so anyone who can
 // reach the listener cannot push out its entries.
 func TestForwardUnauthenticatedDenialsStayOutOfWindow(t *testing.T) {
 	var out bytes.Buffer

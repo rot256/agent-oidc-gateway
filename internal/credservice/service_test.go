@@ -231,7 +231,7 @@ signing:
 		Metadata: sops.Metadata{
 			KeyGroups:               []sops.KeyGroup{{mk1}, {mk2}},
 			ShamirThreshold:         2,
-			UnencryptedCommentRegex: `^\s*bastion-bootstrap\s*$`,
+			UnencryptedCommentRegex: `^\s*bxtion-bootstrap\s*$`,
 			LastModified:            time.Now().UTC(),
 			Version:                 "3.13.3",
 		},
@@ -292,7 +292,7 @@ func (f lockedTestFixture) encryptYAML(t *testing.T, plainYAML []byte) []byte {
 		Metadata: sops.Metadata{
 			KeyGroups:               []sops.KeyGroup{{mk1}, {mk2}},
 			ShamirThreshold:         2,
-			UnencryptedCommentRegex: `^\s*bastion-bootstrap\s*$`,
+			UnencryptedCommentRegex: `^\s*bxtion-bootstrap\s*$`,
 			LastModified:            time.Now().UTC(),
 			Version:                 "3.13.3",
 		},

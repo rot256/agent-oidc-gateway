@@ -617,7 +617,7 @@ func startTestConnectProxyServer(t *testing.T, network, addr string, tlsCfg *tls
 				}
 				connects.Add(1)
 				if reject {
-					_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Bastion\r\n\r\n")
+					_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Bxtion\r\n\r\n")
 					return
 				}
 				target := req.Host
@@ -626,7 +626,7 @@ func startTestConnectProxyServer(t *testing.T, network, addr string, tlsCfg *tls
 				}
 				up, err := net.DialTimeout("tcp", target, 5*time.Second)
 				if err != nil {
-					_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Bastion\r\n\r\n")
+					_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Bxtion\r\n\r\n")
 					return
 				}
 				defer up.Close()

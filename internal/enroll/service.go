@@ -36,7 +36,7 @@ var (
 	ErrRestartRequired     = errors.New("enroll: agent-identity name-state-dir and namespace-id changes require restart")
 	ErrLocked              = errors.New("enrollment is locked")
 	ErrConfigRetired       = errors.New("enroll: activation retired while reload was in flight")
-	ErrAlreadyUnlocked     = errors.New("enroll: Bastion is already unlocked")
+	ErrAlreadyUnlocked     = errors.New("enroll: Bxtion is already unlocked")
 	ErrBootstrapCAMismatch = errors.New("enroll: decrypted client CA does not match bootstrap client CA")
 )
 
@@ -48,7 +48,7 @@ type RuntimeConfig struct {
 	AdvertisedOrigin string
 }
 
-// RuntimeConfigFromConfig extracts a RuntimeConfig from a parsed Bastion Config.
+// RuntimeConfigFromConfig extracts a RuntimeConfig from a parsed Bxtion Config.
 func RuntimeConfigFromConfig(cfg *config.Config) RuntimeConfig {
 	if cfg == nil {
 		return RuntimeConfig{}
@@ -369,15 +369,15 @@ func (s *Service) PublishedFenced() bool {
 func (s *Service) availabilityError() *APIError {
 	pub := s.published.Load()
 	if pub == nil {
-		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "Bastion is locked"}
+		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "Bxtion is locked"}
 	}
 	switch {
 	case pub.closed:
-		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "Bastion is shutting down"}
+		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "Bxtion is shutting down"}
 	case pub.fenced:
 		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.StoreFenced, Message: "namespace store is fenced pending operator verification"}
 	case !pub.live:
-		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "Bastion is locked"}
+		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "Bxtion is locked"}
 	default:
 		return nil
 	}
@@ -745,7 +745,7 @@ func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.S
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusServiceUnavailable,
 			Code:    errcode.ShuttingDown,
-			Message: "Bastion is shutting down",
+			Message: "Bxtion is shutting down",
 		}
 	}
 	if s.fencedLocked() {
@@ -759,7 +759,7 @@ func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.S
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusServiceUnavailable,
 			Code:    errcode.Locked,
-			Message: "Bastion is locked",
+			Message: "Bxtion is locked",
 		}
 	}
 	if s.state.ca == nil {

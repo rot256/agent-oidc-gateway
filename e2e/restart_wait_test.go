@@ -17,8 +17,8 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
-// Pending requests live in Bastion's memory, so a restart loses them.
-// bx wait says so, and says to run bx add again, whether Bastion
+// Pending requests live in Bxtion's memory, so a restart loses them.
+// bx wait says so, and says to run bx add again, whether Bxtion
 // restarted while bx wait was waiting or before it ran.
 func TestIntegrationWaitAcrossGatewayRestart(t *testing.T) {
 	root := t.TempDir()
@@ -42,7 +42,7 @@ func TestIntegrationWaitAcrossGatewayRestart(t *testing.T) {
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatal(err)
 	}
-	cfgPath := filepath.Join(root, "bastion.yaml")
+	cfgPath := filepath.Join(root, "bxtion.yaml")
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
 	start := func() *gatewayProc {
 		p := startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
@@ -66,7 +66,7 @@ func TestIntegrationWaitAcrossGatewayRestart(t *testing.T) {
 		}
 	}
 
-	// Bastion restarts while bx wait waits.
+	// Bxtion restarts while bx wait waits.
 	add()
 	var stdout, stderr bytes.Buffer
 	wait := exec.CommandContext(t.Context(), gwBin, "wait")
@@ -79,8 +79,8 @@ func TestIntegrationWaitAcrossGatewayRestart(t *testing.T) {
 		_ = wait.Wait()
 		close(done)
 	}()
-	// Let bx wait reach its long poll before Bastion goes away: the
-	// Bastion logs bx wait's listing of requests when it has answered it,
+	// Let bx wait reach its long poll before Bxtion goes away: the
+	// Bxtion logs bx wait's listing of requests when it has answered it,
 	// and bx wait starts the long poll next. (The poll itself is logged
 	// only when it ends.)
 	deadline := time.Now().Add(10 * time.Second)
@@ -99,18 +99,18 @@ func TestIntegrationWaitAcrossGatewayRestart(t *testing.T) {
 	case <-time.After(60 * time.Second):
 		_ = wait.Process.Kill()
 		<-done
-		t.Fatal("bx wait still running a minute after Bastion restarted")
+		t.Fatal("bx wait still running a minute after Bxtion restarted")
 	}
-	const lost = "bx wait: request no longer exists on Bastion: pending requests do not survive a restart; run \"bx add\" again\n"
+	const lost = "bx wait: request no longer exists on Bxtion: pending requests do not survive a restart; run \"bx add\" again\n"
 	if code := wait.ProcessState.ExitCode(); code != 1 || stdout.Len() != 0 || stderr.String() != lost {
 		t.Fatalf("bx wait across a restart: exit %d, stdout %q, stderr %q; want exit 1 and %q", code, stdout.String(), stderr.String(), lost)
 	}
 
-	// Bastion restarted before bx wait ran.
+	// Bxtion restarted before bx wait ran.
 	add()
 	proc.stop()
 	start()
-	const none = "bx wait: no pending request (pending requests do not survive a Bastion restart); run \"bx add\" to request access\n"
+	const none = "bx wait: no pending request (pending requests do not survive a Bxtion restart); run \"bx add\" to request access\n"
 	if got := runGW(nil, "wait"); got.code != 1 || got.out != "" || got.err != none {
 		t.Fatalf("bx wait after a restart: %+v, want exit 1 and %q", got, none)
 	}

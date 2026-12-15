@@ -68,7 +68,7 @@ func loadFilledExampleWithArmoredAgeIdentity(t *testing.T, id testAgeKey, passph
   REPLACE_ME_PASSPHRASE_ENCRYPTED_AGE_IDENTITY
   -----END AGE ENCRYPTED FILE-----`, indentBlock(blob, "  "), 1)
 	if replaced == string(filled) {
-		t.Fatal("examples/bastion.yaml missing age-identity placeholder")
+		t.Fatal("examples/bxtion.yaml missing age-identity placeholder")
 	}
 	return []byte(replaced)
 }
@@ -79,13 +79,13 @@ func loadExampleBootstrapRule(t *testing.T, recipient string) sops.Metadata {
 	if err != nil {
 		t.Fatalf("read examples/.sops.yaml: %v", err)
 	}
-	sopsYAML := strings.Replace(string(rawSOPS), "age1REPLACE_ME_BASTION_AGE_PUBLIC_KEY", recipient, 1)
+	sopsYAML := strings.Replace(string(rawSOPS), "age1REPLACE_ME_BXTION_AGE_PUBLIC_KEY", recipient, 1)
 	tmpDir := t.TempDir()
 	sopsConfPath := filepath.Join(tmpDir, ".sops.yaml")
 	if err := os.WriteFile(sopsConfPath, []byte(sopsYAML), 0o600); err != nil {
 		t.Fatalf("write temp .sops.yaml: %v", err)
 	}
-	rule, err := sopsconfig.LoadCreationRuleForFile(sopsConfPath, filepath.Join(tmpDir, "bastion.sops.yaml"), nil)
+	rule, err := sopsconfig.LoadCreationRuleForFile(sopsConfPath, filepath.Join(tmpDir, "bxtion.sops.yaml"), nil)
 	if err != nil {
 		t.Fatalf("LoadCreationRuleForFile: %v", err)
 	}
@@ -99,7 +99,7 @@ func loadExampleBootstrapRule(t *testing.T, recipient string) sops.Metadata {
 
 // cleartextPolicyRegex leaves policy, the agent identity CA key and the
 // bootstrap sections unencrypted: SOPS encrypts only what an operator asks
-// it to, and Bastion forces nothing (rule 80).
+// it to, and Bxtion forces nothing (rule 80).
 const cleartextPolicyRegex = "^(instance|listen|status-page|idp|unlock|age-identity|ca-cert|lifetimes|access|credential-groups|ca-key)$"
 
 // TestCleartextConfigLoads loads a SOPS config whose lifetimes, access,
@@ -111,7 +111,7 @@ func TestCleartextConfigLoads(t *testing.T) {
 }
 
 // TestMACOnlyEncryptedConfigLoads is TestCleartextConfigLoads with SOPS's
-// mac_only_encrypted, which Bastion supports (rule 81): the MAC then
+// mac_only_encrypted, which Bxtion supports (rule 81): the MAC then
 // covers only the encrypted values.
 func TestMACOnlyEncryptedConfigLoads(t *testing.T) {
 	testCleartextConfigLoads(t, sops.Metadata{UnencryptedRegex: cleartextPolicyRegex, MACOnlyEncrypted: true})
@@ -188,7 +188,7 @@ func TestSOPSRuleVariantsLoad(t *testing.T) {
 		encryptsUnlock bool
 	}{
 		{"bootstrap comments, mac_only_encrypted", string(basePlain), sops.Metadata{UnencryptedCommentRegex: bootstrapRegex, MACOnlyEncrypted: true}, false},
-		{"secrets section cleartext", strings.Replace(string(basePlain), "\nsecrets:\n", "\n# bastion-bootstrap\nsecrets:\n", 1), sops.Metadata{UnencryptedCommentRegex: bootstrapRegex}, false},
+		{"secrets section cleartext", strings.Replace(string(basePlain), "\nsecrets:\n", "\n# bxtion-bootstrap\nsecrets:\n", 1), sops.Metadata{UnencryptedCommentRegex: bootstrapRegex}, false},
 		{"unencrypted_suffix", strings.Replace(string(basePlain), "  example-api:\n", "  example-api_unencrypted:\n", 1), sops.Metadata{UnencryptedSuffix: "_unencrypted"}, true},
 		{"encrypted_regex for a few keys", string(basePlain), sops.Metadata{EncryptedRegex: "^(token|ca-key|value)$"}, false},
 		{"encrypted_regex for everything", string(basePlain), sops.Metadata{EncryptedRegex: ".*"}, true},

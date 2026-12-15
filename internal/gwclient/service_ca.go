@@ -14,7 +14,7 @@ import (
 
 const EnvServiceCAFile = "BX_CA_FILE"
 
-var ErrServiceCAUsage = errors.New("invalid Bastion service CA")
+var ErrServiceCAUsage = errors.New("invalid Bxtion service CA")
 
 // Go on Linux reads the first available default CA file and then its CA
 // directories. Only the file is replaced. SSL_CERT_DIR is inherited unchanged.
@@ -75,7 +75,7 @@ func readServiceCA(getenv GetenvFunc) ([]byte, error) {
 
 // nodeExtraCABundle returns the file for Node's NODE_EXTRA_CA_CERTS, which
 // Node adds to its own roots: the certificates of the agent's
-// NODE_EXTRA_CA_CERTS file, if set, then Bastion service CA. nil for
+// NODE_EXTRA_CA_CERTS file, if set, then Bxtion service CA. nil for
 // GW_CA_FILE=system, which leaves the agent's setting alone.
 func nodeExtraCABundle(getenv GetenvFunc) ([]byte, error) {
 	service, err := readServiceCA(getenv)

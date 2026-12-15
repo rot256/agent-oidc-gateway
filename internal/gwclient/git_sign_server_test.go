@@ -33,7 +33,7 @@ func testUnsignedTagPayload(name, email string) []byte {
 }
 
 // TestRunSignHelperServerDecidedSigning verifies that RunSignHelper defers
-// signing authorization to Bastion's SSH sign endpoint even when no local grant
+// signing authorization to Bxtion's SSH sign endpoint even when no local grant
 // or standing rule is present in capabilities, returns the verified signature
 // when the server approves (e.g., via an intent), maps server refusals to the
 // expected typed errors / rate-limit messages, and makes no extra round trips
@@ -261,7 +261,7 @@ func TestRunSignHelperServerDecidedSigning(t *testing.T) {
 	// 2. No grant -> server refuses missing grant -> mapped to *MissingSignCommitGrantError.
 	t.Run("no-grant-server-missing-grant", func(t *testing.T) {
 		setHandler(func(cmd string, payload []byte) (string, string, uint32) {
-			return "", "Bastion: access denied: missing sign:commit; run: bx add sign:commit, or commit without signing with \"git commit --no-gpg-sign\" (or set commit.gpgSign=false)\n", 1
+			return "", "Bxtion: access denied: missing sign:commit; run: bx add sign:commit, or commit without signing with \"git commit --no-gpg-sign\" (or set commit.gpgSign=false)\n", 1
 		})
 		buf := writeBuf("missing-commit", testUnsignedCommitPayload("Signer One", "one@example.com"))
 		_, err := RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, buf}, SignHelperOptions{
@@ -287,7 +287,7 @@ func TestRunSignHelperServerDecidedSigning(t *testing.T) {
 	// 3. Auto-only with no live intent -> mapped to *MissingSignCommitGrantError{RequiresIntent: true}.
 	t.Run("no-grant-server-requires-intent", func(t *testing.T) {
 		setHandler(func(cmd string, payload []byte) (string, string, uint32) {
-			return "", "Bastion: access denied: missing sign:commit; submit an intent with bx intent \"...\" first, then run: bx add sign:commit, or commit without signing with \"git commit --no-gpg-sign\" (or set commit.gpgSign=false)\n", 1
+			return "", "Bxtion: access denied: missing sign:commit; submit an intent with bx intent \"...\" first, then run: bx add sign:commit, or commit without signing with \"git commit --no-gpg-sign\" (or set commit.gpgSign=false)\n", 1
 		})
 		buf := writeBuf("requires-intent", testUnsignedCommitPayload("Signer One", "one@example.com"))
 		_, err := RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, buf}, SignHelperOptions{
@@ -316,7 +316,7 @@ func TestRunSignHelperServerDecidedSigning(t *testing.T) {
 			gw.mu.Unlock()
 		}()
 		setHandler(func(cmd string, payload []byte) (string, string, uint32) {
-			return "", "Bastion: access denied: missing sign:tag; Bastion policy does not allow it: ask the human, or tag without signing with \"git tag --no-sign\" (or set tag.gpgSign=false)\n", 1
+			return "", "Bxtion: access denied: missing sign:tag; Bxtion policy does not allow it: ask the human, or tag without signing with \"git tag --no-sign\" (or set tag.gpgSign=false)\n", 1
 		})
 		buf := writeBuf("refused-tag", testUnsignedTagPayload("Signer One", "one@example.com"))
 		_, err := RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, buf}, SignHelperOptions{
@@ -329,7 +329,7 @@ func TestRunSignHelperServerDecidedSigning(t *testing.T) {
 		if !errors.As(err, &missingErr) || !errors.Is(err, ErrMissingSignTagGrant) || !missingErr.Refused {
 			t.Fatalf("err = %v (%+v), want MissingSignTagGrantError{Refused:true}", err, missingErr)
 		}
-		if strings.Contains(err.Error(), "bx add") || !strings.Contains(err.Error(), "Bastion policy does not allow it: ask the human") {
+		if strings.Contains(err.Error(), "bx add") || !strings.Contains(err.Error(), "Bxtion policy does not allow it: ask the human") {
 			t.Fatalf("unexpected refused tag error: %q", err.Error())
 		}
 	})
@@ -337,7 +337,7 @@ func TestRunSignHelperServerDecidedSigning(t *testing.T) {
 	// 5. Rate-limit refusal from auto-decider -> preserved verbatim, not masked as missing grant.
 	t.Run("no-grant-server-rate-limited", func(t *testing.T) {
 		setHandler(func(cmd string, payload []byte) (string, string, uint32) {
-			return "", "Bastion: automatic decider is rate limited, retry after 12 s\n", 1
+			return "", "Bxtion: automatic decider is rate limited, retry after 12 s\n", 1
 		})
 		buf := writeBuf("rate-limited", testUnsignedCommitPayload("Signer One", "one@example.com"))
 		var stderr bytes.Buffer

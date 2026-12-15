@@ -25,8 +25,8 @@ const (
 )
 
 // reportGHProjectTitleError prints err as gh 2.107.0 does when it is the
-// Bastion's project_not_found refusal naming one of the titles the agent
-// sent ('%s' not found, api/queries_repo.go), and as any Bastion error
+// Bxtion's project_not_found refusal naming one of the titles the agent
+// sent ('%s' not found, api/queries_repo.go), and as any Bxtion error
 // otherwise.
 func reportGHProjectTitleError(stderr io.Writer, err error, sent []string, where ghProjectTitleContext) int {
 	var apiErr *gwclient.RemoteAPIError

@@ -11,7 +11,7 @@ import (
 )
 
 // CanonicalOrigin is a strictly validated and canonicalized https://host[:port]
-// Bastion origin (lowercase DNS without trailing dot, normalized IP literal,
+// Bxtion origin (lowercase DNS without trailing dot, normalized IP literal,
 // default port 443 omitted from Canonical).
 type CanonicalOrigin struct {
 	Canonical string

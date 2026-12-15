@@ -21,11 +21,11 @@ const (
 var (
 	ErrHCloudUsage   = errors.New("invalid Hetzner selection")
 	ErrHCloudGrant   = errors.New("no matching Hetzner grant")
-	ErrHCloudOffline = errors.New("could not load Hetzner settings from Bastion; enroll with \"bx init\" and set BX_CA_FILE")
+	ErrHCloudOffline = errors.New("could not load Hetzner settings from Bxtion; enroll with \"bx init\" and set BX_CA_FILE")
 )
 
 // HCloudLocalCommand recognizes exact top-level local hcloud invocations that
-// never require Bastion credentials. It never rewrites arguments.
+// never require Bxtion credentials. It never rewrites arguments.
 func HCloudLocalCommand(args []string) bool {
 	if len(args) == 0 {
 		return true
@@ -78,9 +78,9 @@ func hcloudGrantMissing(project string, projects []HetznerProjectCapability) err
 		}
 		switch {
 		case len(projects) == 0:
-			return safeSentinel(ErrHCloudGrant, "; Bastion policy allows no Hetzner grant, or no Hetzner projects are configured")
+			return safeSentinel(ErrHCloudGrant, "; Bxtion policy allows no Hetzner grant, or no Hetzner projects are configured")
 		case len(allowed) == 0:
-			return safeSentinel(ErrHCloudGrant, "; Bastion policy does not allow a Hetzner grant: ask the human")
+			return safeSentinel(ErrHCloudGrant, "; Bxtion policy does not allow a Hetzner grant: ask the human")
 		case len(allowed) > 1:
 			return safeSentinel(ErrHCloudGrant, "; set BX_HCLOUD_PROJECT to one of the projects "+
 				EscapeDisplayName(strings.Join(allowed, ", "))+" to see the grant to add")
@@ -90,7 +90,7 @@ func hcloudGrantMissing(project string, projects []HetznerProjectCapability) err
 	if i := slices.IndexFunc(projects, func(p HetznerProjectCapability) bool { return p.Name == project }); i >= 0 {
 		return safeSentinel(ErrHCloudGrant, "; "+hcloudProjectAdvice(projects[i]))
 	}
-	return safeSentinel(ErrHCloudGrant, "; Bastion policy does not allow a Hetzner grant on "+EscapeDisplayName(project)+": ask the human")
+	return safeSentinel(ErrHCloudGrant, "; Bxtion policy does not allow a Hetzner grant on "+EscapeDisplayName(project)+": ask the human")
 }
 
 // hcloudProjectAdvice says what to do without a grant on the project p:
@@ -111,7 +111,7 @@ func hcloudProjectAdvice(p HetznerProjectCapability) string {
 	if len(add) > 0 {
 		msg := strings.Join(add, " or ")
 		if len(refused) > 0 {
-			msg += " (Bastion policy refuses " + strings.Join(refused, ", ") + " on " + name + ")"
+			msg += " (Bxtion policy refuses " + strings.Join(refused, ", ") + " on " + name + ")"
 		}
 		return msg
 	}
@@ -129,9 +129,9 @@ func hcloudProjectAdvice(p HetznerProjectCapability) string {
 		allowed = append(allowed, entry)
 	}
 	if len(allowed) == 0 {
-		return "Bastion policy does not allow a Hetzner grant on " + name + ": ask the human"
+		return "Bxtion policy does not allow a Hetzner grant on " + name + ": ask the human"
 	}
-	return "Bastion policy refuses " + strings.Join(hcloudReads, " and ") + " on " + name + "; it allows " + strings.Join(allowed, ", ")
+	return "Bxtion policy refuses " + strings.Join(hcloudReads, " and ") + " on " + name + "; it allows " + strings.Join(allowed, ", ")
 }
 
 func hcloudAddHint(permission, target string) string {
@@ -151,7 +151,7 @@ func matchHCloudProject(project string, grants []RequestPairResult, projects []H
 		}
 		pair, err := hetznerpolicy.ParsePair(grant.Permission, grant.Target, nil)
 		if err != nil {
-			return "", errors.New("invalid Hetzner grant in Bastion response")
+			return "", errors.New("invalid Hetzner grant in Bxtion response")
 		}
 		matches[pair.Target.Project] = struct{}{}
 	}

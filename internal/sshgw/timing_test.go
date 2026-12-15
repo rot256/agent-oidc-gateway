@@ -23,7 +23,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 )
 
-// pipeListener is an in-memory net.Listener (of memConns) so Bastion can run inside a
+// pipeListener is an in-memory net.Listener (of memConns) so Bxtion can run inside a
 // synctest bubble, where real sockets would never count as durably blocked.
 type pipeListener struct {
 	conns     chan net.Conn
@@ -135,7 +135,7 @@ func (pipeAddr) Network() string { return "pipe" }
 func (pipeAddr) String() string  { return "pipe" }
 
 // startPipeBox serves a minimal in-memory upstream SSH target over pipeListener
-// so active bastion exec sessions can run deterministically inside synctest.
+// so active bxtion exec sessions can run deterministically inside synctest.
 func startPipeBox(t *testing.T, hostPrivPEM, acctPubAuth string) (*pipeListener, <-chan struct{}, <-chan struct{}, func()) {
 	t.Helper()
 	hostSigner, err := ssh.ParsePrivateKey([]byte(hostPrivPEM))
@@ -495,7 +495,7 @@ func TestTimingGrantExpiryClosesBoxConnection(t *testing.T) {
 						select {
 						case <-execEnded:
 						default:
-							t.Fatal("upstream bastion command channel still open once the grant expired")
+							t.Fatal("upstream bxtion command channel still open once the grant expired")
 						}
 					}
 				}

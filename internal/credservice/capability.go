@@ -126,7 +126,7 @@ func describeVisibleCapabilities(visible []config.VisibleCapability) []Capabilit
 	return out
 }
 
-// filterInventoryForClientLocked filters Bastion's configured repository
+// filterInventoryForClientLocked filters Bxtion's configured repository
 // policies, SSH boxes, secrets, AWS templates, and Hetzner projects so an
 // agent only sees inventory entries reachable through its client's policy
 // rules, visible capabilities, or live held grants. Callers hold c.mu.

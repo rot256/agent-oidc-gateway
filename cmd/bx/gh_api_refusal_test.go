@@ -7,7 +7,7 @@ import (
 )
 
 // TestGHAPIRefused verifies rule 97's no-fallback refusal for `bx gh api`
-// (and the `gh` symlink): it exits 1 with empty stdout and exact Bastion
+// (and the `gh` symlink): it exits 1 with empty stdout and exact Bxtion
 // guidance without invoking a native `gh` binary on PATH, while preserving
 // exit 3 for a foreign GH_HOST.
 func TestGHAPIRefused(t *testing.T) {
@@ -35,7 +35,7 @@ func TestGHAPIRefused(t *testing.T) {
 		"HOME=" + root,
 		"BX_DIR=" + filepath.Join(root, "gw-state"),
 	}
-	const wantErr = "bx gh: gh api is not supported through Bastion; \"bx gh --help\" lists the commands bx gh serves\n"
+	const wantErr = "bx gh: gh api is not supported through Bxtion; \"bx gh --help\" lists the commands bx gh serves\n"
 
 	for _, tc := range []struct {
 		name string
@@ -58,7 +58,7 @@ func TestGHAPIRefused(t *testing.T) {
 
 	// Non-github.com GH_HOST still takes precedence with exit 3.
 	code, out, errOut := runSubprocess(t, wsDir, append(env, "GH_HOST=ghe.example.com"), nil, gwBin, "gh", "api", "/user")
-	const wantHostErr = "bx gh: Bastion supports github.com only; run gh directly for ghe.example.com\n"
+	const wantHostErr = "bx gh: Bxtion supports github.com only; run gh directly for ghe.example.com\n"
 	if code != exitGHUnsupportedHost || len(out) != 0 || string(errOut) != wantHostErr {
 		t.Fatalf("foreign GH_HOST: got code=%d out=%q err=%q, want code=%d out=\"\" err=%q",
 			code, out, errOut, exitGHUnsupportedHost, wantHostErr)

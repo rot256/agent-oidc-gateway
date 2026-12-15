@@ -13,7 +13,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 )
 
-// The audit log names GitHub's error types and the paths of Bastion's
+// The audit log names GitHub's error types and the paths of Bxtion's
 // own query, and nothing else from the error: no message, and no path
 // element the query does not contain.
 func TestGraphQLErrorAuditLog(t *testing.T) {

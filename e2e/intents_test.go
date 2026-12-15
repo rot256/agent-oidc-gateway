@@ -81,7 +81,7 @@ access:
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatalf("ParseStrict e2e intent config: %v\n%s", err, plain)
 	}
-	cfgPath := filepath.Join(root, "bastion.yaml")
+	cfgPath := filepath.Join(root, "bxtion.yaml")
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
 	startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
 	f.wait(t)
@@ -195,7 +195,7 @@ access:
 }
 
 // TestIntegrationIntentAutoDecisionSigning verifies end-to-end that `bx git commit -S`
-// and `bx git tag -s` with `user.signingKey = bx:bastion` and `approvers: auto`-only
+// and `bx git tag -s` with `user.signingKey = bx:bxtion` and `approvers: auto`-only
 // sign:commit / sign:tag rules fail closed with an intent hint before an intent is
 // approved, and automatically decide and sign without a prior `bx add` once an
 // intent is approved.
@@ -248,11 +248,11 @@ func TestIntegrationIntentAutoDecisionSigning(t *testing.T) {
 	allowedSigners := filepath.Join(root, "allowed_signers")
 	enrolled.WritePrivateFile(t, allowedSigners, []byte("owner@example.com "+signKey.pubAuth+"\n"))
 
-	plain := fmt.Sprintf(`# bastion-bootstrap
+	plain := fmt.Sprintf(`# bxtion-bootstrap
 instance: intent-sign-e2e
-# bastion-bootstrap
+# bxtion-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
-# bastion-bootstrap
+# bxtion-bootstrap
 status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent:
   https-origin: %q
@@ -272,7 +272,7 @@ github:
   ssh-key: %q
   ssh-upstream-addr: "127.0.0.1:1"
   identity: {name: Fixture Owner, email: owner@example.com}
-# bastion-bootstrap
+# bxtion-bootstrap
 idp:
   issuer: %q
   client-id: gateway-enrollment
@@ -297,7 +297,7 @@ access:
     approvers: auto
     decider: jev-e2e
     auto-min-confidence: 0.85
-# bastion-bootstrap
+# bxtion-bootstrap
 unlock: ["idp:ops"]
 clients:
   test-agent:
@@ -315,7 +315,7 @@ clients:
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatalf("ParseStrict intent sign config: %v\n%s", err, plain)
 	}
-	cfgPath := filepath.Join(root, "bastion.yaml")
+	cfgPath := filepath.Join(root, "bxtion.yaml")
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
 	startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
 	f.wait(t)
@@ -340,13 +340,13 @@ clients:
 		t.Fatalf("bx init: %+v", got)
 	}
 
-	// Initialize a git repo configured to sign via bx:bastion.
+	// Initialize a git repo configured to sign via bx:bxtion.
 	for _, args := range [][]string{
 		{"init", "-b", "main"},
 		{"config", "user.name", "Fixture Owner"},
 		{"config", "user.email", "owner@example.com"},
 		{"config", "gpg.format", "ssh"},
-		{"config", "user.signingKey", "bx:bastion"},
+		{"config", "user.signingKey", "bx:bxtion"},
 		{"config", "gpg.ssh.allowedSignersFile", allowedSigners},
 	} {
 		if got := runCommand(t, repoDir, env, "git", args...); got.code != 0 {

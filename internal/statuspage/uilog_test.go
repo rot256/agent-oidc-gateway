@@ -1064,7 +1064,7 @@ func evalStringLiteralOrConcat(expr ast.Expr, pkgConsts map[string]string) (stri
 func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 	repoRoot := filepath.Clean("../..")
 	scanDirs := []string{
-		filepath.Join(repoRoot, "cmd", "bastion"),
+		filepath.Join(repoRoot, "cmd", "bxtion"),
 		filepath.Join(repoRoot, "internal"),
 	}
 
@@ -1187,7 +1187,7 @@ func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 			t.Errorf("allowlisted audit event %q has nil field slice (must be explicit, e.g. []string{})", name)
 		}
 		if _, seen := emitted[name]; !seen {
-			t.Errorf("allowlisted audit event %q is never emitted anywhere in cmd/bastion or internal", name)
+			t.Errorf("allowlisted audit event %q is never emitted anywhere in cmd/bxtion or internal", name)
 		}
 		for _, f := range fields {
 			if _, ok := safeFieldSet[f]; !ok {
@@ -1233,7 +1233,7 @@ func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 			t.Errorf("excluded audit event %q must document a non-empty exclusion reason", name)
 		}
 		if _, seen := emitted[name]; !seen {
-			t.Errorf("excluded audit event %q is never emitted anywhere in cmd/bastion or internal", name)
+			t.Errorf("excluded audit event %q is never emitted anywhere in cmd/bxtion or internal", name)
 		}
 	}
 
@@ -1805,7 +1805,7 @@ signing:
 
 	// 2. Real reload failures carrying filesystem paths (watcher read error and
 	// namestore snapshot write failure when NameStateDir is offline).
-	const secretConfigPath = "/var/lib/bastion/secret-config-dir/bastion.sops.yaml"
+	const secretConfigPath = "/var/lib/bxtion/secret-config-dir/bxtion.sops.yaml"
 	if err := svc.ReloadReadResult(nil, errors.New("open "+secretConfigPath+": permission denied")); err == nil {
 		t.Fatal("expected ReloadReadResult error")
 	}
@@ -2083,11 +2083,11 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 		}
 	}
 
-	// Denied sign-ins come from people Bastion has not authenticated, so
-	// they stay out of Bastion log window.
+	// Denied sign-ins come from people Bxtion has not authenticated, so
+	// they stay out of Bxtion log window.
 	for _, line := range log.Window().Lines {
 		if strings.Contains(string(line), `"msg":"ui_login_not_authorized"`) {
-			t.Fatalf("a denied sign-in entered Bastion log window: %s", line)
+			t.Fatalf("a denied sign-in entered Bxtion log window: %s", line)
 		}
 	}
 
@@ -2529,7 +2529,7 @@ func TestUILogSSHPreProofRejectionsDoNotEnterClientRing(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 	if err := sess.RequestPty("xterm", 24, 80, nil); err == nil {
-		t.Fatal("expected pty-req refusal on bastion session")
+		t.Fatal("expected pty-req refusal on box session")
 	}
 	_ = sess.Close()
 	_ = authedClient.Close()

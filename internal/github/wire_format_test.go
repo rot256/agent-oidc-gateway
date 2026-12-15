@@ -17,7 +17,7 @@ import (
 )
 
 // TestWireFormatGoldenV2 verifies exact JSON v2 wire encodings for the main
-// request/response payloads: gw->Bastion request, gateway->gw response,
+// request/response payloads: gw->Bxtion request, gateway->gw response,
 // GitHub REST request body, and GitHub GraphQL variables payload.
 func TestWireFormatGoldenV2(t *testing.T) {
 	t.Run("gw_to_gateway_request", func(t *testing.T) {

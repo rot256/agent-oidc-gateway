@@ -1,7 +1,7 @@
 # AWS
 
 `aws:assume` gives a configured role template. `bx aws` runs the native AWS
-CLI with Bastion credentials; `bx run` gives the same credentials to SDKs and
+CLI with Bxtion credentials; `bx run` gives the same credentials to SDKs and
 tools such as Terraform.
 
 ## Examples
@@ -27,7 +27,7 @@ bx add aws:assume=<template>@arn:aws:s3:::example-bucket/report.csv   # standing
 When the template says `source_ip_from_agent=true`, credentials are bound to
 your public IP. For a grant, `bx add` looks it up at `checkip.amazonaws.com`
 (`--source-ip <ip>` overrides). For standing access bx sends it when the
-Bastion asks, and again when an AWS command fails with an AWS error after your
+Bxtion asks, and again when an AWS command fails with an AWS error after your
 address changed, so the next command gets credentials for the new address (the
 failed one is not rerun); you never see this. Set `BX_AWS_SOURCE_IP=<ip>` when
 AWS sees a different address than `checkip.amazonaws.com` reports.
@@ -66,7 +66,7 @@ BX_AWS_TARGET=<template> BX_AWS_SOURCE_IP=<ip> bx run terraform plan
   `--region`, `--endpoint-url`, `AWS_REGION`, `AWS_DEFAULT_REGION` and
   `AWS_ENDPOINT_URL*` pass through.
 - `bx run` strips ambient AWS credentials and points `AWS_CONFIG_FILE` at a
-  profile backed by Bastion; it keeps `HOME` (only `bx aws` and `bx run aws`
+  profile backed by Bxtion; it keeps `HOME` (only `bx aws` and `bx run aws`
   isolate it). Do not keep AWS credentials in your home directory.
 - Avoid `aws ... login` commands (for example `aws codeartifact login`): they
   write tokens to disk.
@@ -75,10 +75,10 @@ BX_AWS_TARGET=<template> BX_AWS_SOURCE_IP=<ip> bx run terraform plan
   mean you must set `BX_AWS_TARGET`.
 - A missing grant prints `no matching AWS grant; run: bx add 'aws:assume=<template>' --source-ip '<ip>'`
   for the selected target and source IP (exit 4); for a template policy
-  refuses it says `Bastion policy does not allow ...: ask the human`, and
+  refuses it says `Bxtion policy does not allow ...: ask the human`, and
   names a resource-restricted target policy allows on it if there is one.
   With no target selected and no grant it names the templates policy allows
   (`add aws:assume for one of the templates ...`) and the targets it allows
   only with a resource restriction (`only with a resource restriction: ...`),
-  says to ask the human when there are none, or that Bastion has no AWS
+  says to ask the human when there are none, or that Bxtion has no AWS
   templates configured.

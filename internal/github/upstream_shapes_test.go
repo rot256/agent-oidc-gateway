@@ -15,7 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubscopes"
 )
 
-// These tests answer Bastion with responses shaped as GitHub sends
+// These tests answer Bxtion with responses shaped as GitHub sends
 // them in situations the other fixtures never produce: rate limits (REST
 // and GraphQL), a transferred issue, offset pages that shift while they
 // are read, and project items the credential may not read.
@@ -98,7 +98,7 @@ func TestGitHubRateLimitsCarryGitHubsWait(t *testing.T) {
 }
 
 // GitHub answers 301 for an issue transferred to another repository. The
-// Bastion does not follow it into a repository the grant does not name; the
+// Bxtion does not follow it into a repository the grant does not name; the
 // agent learns the issue moved, and nothing is written.
 func TestTransferredIssueIsTyped(t *testing.T) {
 	repoID := githubrepo.ID("acme/widgets")
@@ -168,7 +168,7 @@ func TestRedirectsThatAreNoTransfer(t *testing.T) {
 
 // GitHub pages runs, workflows and jobs by offset. An item created while
 // the pages are read shifts the list, so the next page repeats the last
-// item of the one before. gh tolerates that; so does Bastion, listing
+// item of the one before. gh tolerates that; so does Bxtion, listing
 // each item once.
 func TestOffsetPagesThatShift(t *testing.T) {
 	repoID := githubrepo.ID("acme/widgets")
@@ -278,7 +278,7 @@ func TestOffsetPagesThatShift(t *testing.T) {
 // A credential without access to a project (a fine-grained token or GitHub
 // App without the Projects permission) gets a FORBIDDEN error for the
 // issue's project items, with the rest of the data. gh shows the issue
-// without its projects; so does Bastion.
+// without its projects; so does Bxtion.
 func TestViewWithForbiddenProjectItems(t *testing.T) {
 	repoID := githubrepo.ID("acme/widgets")
 	var queries atomic.Int32
@@ -605,7 +605,7 @@ func TestViewWithForbiddenProjectItemsOnSecondPage(t *testing.T) {
 // project selection (githubscopes.ProjectRefusal). gh reads project items
 // with a query of its own and ignores that refusal, so pr view, issue view
 // and the views behind pr checks and pr merge show the item without its
-// projects; so does Bastion.
+// projects; so does Bxtion.
 func TestViewWithoutProjectScope(t *testing.T) {
 	repoID := githubrepo.ID("acme/widgets")
 	for _, tc := range []struct {
@@ -684,7 +684,7 @@ func TestViewWithOtherScopeMissing(t *testing.T) {
 // A classic token with neither read:project nor read:org (scopes repo and
 // workflow) gets a pull request view refused for both: the project items
 // and the team reviewers of the review requests. gh selects review requests
-// for pr view and fails; Bastion fails too, naming the read:org scope
+// for pr view and fails; Bxtion fails too, naming the read:org scope
 // from where GitHub's errors point in its own query. Reads that leave
 // review requests out (pr checks, pr merge, pr view --json without
 // reviewRequests) work, as in gh, without projects.
@@ -718,7 +718,7 @@ func TestViewWithoutOrgScope(t *testing.T) {
 			}
 			switch tc.wantStatus {
 			case http.StatusForbidden:
-				if got.code != "upstream_forbidden" || !strings.Contains(got.body, "Bastion's GitHub token lacks the read:org scope that this read needs") {
+				if got.code != "upstream_forbidden" || !strings.Contains(got.body, "Bxtion's GitHub token lacks the read:org scope that this read needs") {
 					t.Fatalf("HTTP %d %s, want upstream_forbidden naming read:org", got.status, got.body)
 				}
 			case http.StatusOK:

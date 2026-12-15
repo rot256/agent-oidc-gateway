@@ -19,7 +19,7 @@ type fixedBearerRequest struct {
 	audience string
 	prefix   string
 	// missingGrant returns the error for a missing grant, given the
-	// missing pairs Bastion named with its policy advice (if any).
+	// missing pairs Bxtion named with its policy advice (if any).
 	missingGrant func(needs []GrantNeed) error
 }
 
@@ -29,9 +29,9 @@ type fixedBearer struct {
 	ExpiresAt time.Time     `json:"expires_at"`
 }
 
-// acquireFixedBearer asks Bastion for an existing reusable bearer for the
+// acquireFixedBearer asks Bxtion for an existing reusable bearer for the
 // requested audience and caller peer, or mints a new one if none exists.
-// Bearers are owned by Bastion and expire on their own; callers do not
+// Bearers are owned by Bxtion and expire on their own; callers do not
 // delete them when a wrapped process finishes.
 func (s *GatewaySession) acquireFixedBearer(ctx context.Context, req fixedBearerRequest) (fixedBearer, error) {
 	var result fixedBearer
@@ -55,7 +55,7 @@ func (s *GatewaySession) acquireFixedBearer(ctx context.Context, req fixedBearer
 		return fixedBearer{}, err
 	}
 	if !validFixedBearerID(result.ID) || !validFixedBearerToken(result.Token.Reveal(), req.prefix) || !s.now().Before(result.ExpiresAt) {
-		return fixedBearer{}, safeError("Bastion returned an invalid or expired bearer")
+		return fixedBearer{}, safeError("Bxtion returned an invalid or expired bearer")
 	}
 	return result, nil
 }

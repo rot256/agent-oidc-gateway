@@ -153,7 +153,7 @@ func (w *Workspace) ensureAWSHome(ctx context.Context, g *LoadedGeneration) (str
 // workspace directory and generation ID. Workspace discovery never inspects or
 // falls back to the helper's inherited cwd or ambient GW_DIR. One overall
 // deadline created at entry bounds every workspace lock wait (discovery,
-// generation load, renewal, and vend recheck) as well as Bastion fetch,
+// generation load, renewal, and vend recheck) as well as Bxtion fetch,
 // while holding the workspace shared lock across generation revalidation and
 // vending so concurrent re-enrollment or pruning cannot retire it mid-vend.
 func ReadAWSCredentialProcess(ctx context.Context, workspaceDir, genID string, opts SessionOptions) (AWSCredentialProcess, error) {
@@ -183,9 +183,9 @@ func ReadAWSCredentialProcess(ctx context.Context, workspaceDir, genID string, o
 		if errors.Is(err, context.DeadlineExceeded) {
 			switch stage {
 			case "fetch":
-				return fmt.Errorf("timed out fetching AWS credentials (%w); check Bastion connectivity and retry", context.DeadlineExceeded)
+				return fmt.Errorf("timed out fetching AWS credentials (%w); check Bxtion connectivity and retry", context.DeadlineExceeded)
 			case "renew":
-				return fmt.Errorf("timed out renewing client certificate (%w); check Bastion connectivity and retry", context.DeadlineExceeded)
+				return fmt.Errorf("timed out renewing client certificate (%w); check Bxtion connectivity and retry", context.DeadlineExceeded)
 			default:
 				return fmt.Errorf("timed out waiting for workspace lock (%w); wait for any concurrent bx command to finish and retry", context.DeadlineExceeded)
 			}

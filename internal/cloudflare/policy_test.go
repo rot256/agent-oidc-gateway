@@ -72,7 +72,7 @@ func TestCapabilityRendering(t *testing.T) {
 	want := []grantval.PermissionCapability{
 		{
 			Permission:   "cloudflare:dns",
-			Description:  "Cloudflare API access through a token Bastion mints for this scope",
+			Description:  "Cloudflare API access through a token Bxtion mints for this scope",
 			TargetFormat: `zone name (e.g. example.com) or "account", depending on the scope`,
 		},
 		{

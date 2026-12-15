@@ -55,7 +55,7 @@ func (e *ProxyConnectRefusedError) Error() string {
 	return fmt.Sprintf("tlsutil: proxy CONNECT rejected with status %d", e.StatusCode)
 }
 
-// ProxyConfig configures explicit HTTP/HTTPS CONNECT proxying for Bastion HTTPS
+// ProxyConfig configures explicit HTTP/HTTPS CONNECT proxying for Bxtion HTTPS
 // and SSH connections.
 type ProxyConfig struct {
 	HTTPSProxy   string
@@ -78,7 +78,7 @@ type resolvedProxy struct {
 // Proxy URL and GW_PROXY_CA_FILE validation runs lazily when a non-bypassed
 // dial needs the proxy. For an HTTPS proxy, the outer TLS handshake uses
 // proxy-only roots (system roots or GW_PROXY_CA_FILE) and never presents
-// Bastion pins or enrollment client certificates.
+// Bxtion pins or enrollment client certificates.
 type ProxyDialer struct {
 	hasProxy    bool
 	proxySelect func(*url.URL) (*url.URL, error)
@@ -269,7 +269,7 @@ func (d *ProxyDialer) DialContext(ctx context.Context, network, targetAddr strin
 	if proxyCfg.scheme == "https" {
 		// Distinct outer TLS handshake for the HTTPS proxy ONLY:
 		// verifies proxy hostname against proxy roots (system or GW_PROXY_CA_FILE),
-		// never sends Bastion pin or enrollment client cert.
+		// never sends Bxtion pin or enrollment client cert.
 		proxyTLS := &tls.Config{
 			MinVersion:             tls.VersionTLS12,
 			ServerName:             proxyCfg.host,
@@ -421,19 +421,19 @@ func (t *originBoundTransport) RoundTrip(req *http.Request) (*http.Response, err
 		return nil, errors.New("tlsutil: request URL is required")
 	}
 	if req.URL.Scheme != "https" {
-		return nil, errors.New("tlsutil: pinned Bastion client requires lowercase https scheme")
+		return nil, errors.New("tlsutil: pinned Bxtion client requires lowercase https scheme")
 	}
 	if req.URL.User != nil {
 		return nil, errors.New("tlsutil: request URL must not include credentials")
 	}
 	reqOrigin, err := CanonicalizeOrigin("https://" + req.URL.Host)
 	if err != nil || reqOrigin.Canonical != t.origin.Canonical {
-		return nil, errors.New("tlsutil: request origin does not match pinned Bastion origin")
+		return nil, errors.New("tlsutil: request origin does not match pinned Bxtion origin")
 	}
 	if req.Host != "" {
 		hostOrigin, err := CanonicalizeOrigin("https://" + req.Host)
 		if err != nil || hostOrigin.Canonical != t.origin.Canonical {
-			return nil, errors.New("tlsutil: request Host header does not match pinned Bastion origin")
+			return nil, errors.New("tlsutil: request Host header does not match pinned Bxtion origin")
 		}
 	}
 	resp, err := t.base.RoundTrip(req)
@@ -504,9 +504,9 @@ func NewPinnedGatewayHTTPClient(origin CanonicalOrigin, pins []PinnedSPKI, proxy
 		return innerTLS, nil
 	}
 	base := &http.Transport{
-		Proxy: nil, // never reuse Bastion TLS config for HTTPS proxies
+		Proxy: nil, // never reuse Bxtion TLS config for HTTPS proxies
 		DialContext: func(context.Context, string, string) (net.Conn, error) {
-			return nil, errors.New("tlsutil: plaintext HTTP dials are forbidden on pinned Bastion client")
+			return nil, errors.New("tlsutil: plaintext HTTP dials are forbidden on pinned Bxtion client")
 		},
 		DialTLSContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return dialTLS(ctx, network)
@@ -526,13 +526,13 @@ func NewPinnedGatewayHTTPClient(origin CanonicalOrigin, pins []PinnedSPKI, proxy
 		Transport: transport,
 		Timeout:   requestTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return errors.New("tlsutil: redirects are disallowed for Bastion requests")
+			return errors.New("tlsutil: redirects are disallowed for Bxtion requests")
 		},
 	}, nil
 }
 
-// ClientCertProbeError reports a request that failed because Bastion
-// does not accept the client certificate: Alert is the alert Bastion
+// ClientCertProbeError reports a request that failed because Bxtion
+// does not accept the client certificate: Alert is the alert Bxtion
 // sent on a probe connection, Err the request's own failure.
 type ClientCertProbeError struct {
 	Alert error

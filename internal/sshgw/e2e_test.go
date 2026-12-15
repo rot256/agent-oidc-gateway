@@ -136,7 +136,7 @@ func (c *miniSFTP) readPacket() (byte, []byte, error) {
 	return buf[0], buf[1:], nil
 }
 
-func TestSSHBastionEndToEnd(t *testing.T) {
+func TestSSHBoxEndToEnd(t *testing.T) {
 	target := sshtest.TargetBox(t)
 
 	gwHostPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
@@ -487,8 +487,8 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			user     string
 			wantHint string
 		}{
-			{"box2+" + target.User, "missing ssh:box2:" + target.User + ":exec box2; Bastion policy does not allow it: ask the human\n"},
-			{"box1+other", "missing ssh:box1:other:exec box1; Bastion policy does not allow it: ask the human\n"},
+			{"box2+" + target.User, "missing ssh:box2:" + target.User + ":exec box2; Bxtion policy does not allow it: ask the human\n"},
+			{"box1+other", "missing ssh:box1:other:exec box1; Bxtion policy does not allow it: ask the human\n"},
 		} {
 			c, err := dialGateway(tc.user, nil, nil)
 			if err != nil {

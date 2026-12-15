@@ -46,9 +46,9 @@ func proxyGrantRefusal(w http.ResponseWriter, err error) int {
 	var autoRL *credservice.AutoDecideRateLimitError
 	switch {
 	case errors.Is(err, credservice.ErrLocked):
-		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.Locked, "Bastion is locked.")
+		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.Locked, "Bxtion is locked.")
 	case errors.Is(err, credservice.ErrClosed):
-		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.ShuttingDown, "Bastion is shutting down.")
+		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.ShuttingDown, "Bxtion is shutting down.")
 	case errors.Is(err, credservice.ErrStoreFenced):
 		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.StoreFenced, "The namespace store is fenced pending operator verification.")
 	case errors.Is(err, credservice.ErrCertificateExpired):
@@ -75,7 +75,7 @@ func proxyGrantRefusal(w http.ResponseWriter, err error) int {
 		w.Header().Set(wire.TokenGrantMissingHeader, "1")
 		return proxyRefusal(w, http.StatusForbidden, errcode.GrantMissing, wire.TokenGrantMissingMessage+" "+wire.TokenGrantAdvice)
 	default:
-		return proxyRefusal(w, http.StatusInternalServerError, errcode.InternalError, "Bastion could not authorize the GitHub proxy request.")
+		return proxyRefusal(w, http.StatusInternalServerError, errcode.InternalError, "Bxtion could not authorize the GitHub proxy request.")
 	}
 }
 
@@ -188,7 +188,7 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity cr
 	_ = controller.SetWriteDeadline(time.Time{})
 	if r.ProtoMajor == 1 && r.ContentLength != 0 {
 		if err := controller.EnableFullDuplex(); err != nil {
-			return proxyRefusal(w, http.StatusInternalServerError, errcode.InternalError, "Bastion could not open the request stream.")
+			return proxyRefusal(w, http.StatusInternalServerError, errcode.InternalError, "Bxtion could not open the request stream.")
 		}
 	}
 	base := "https://" + host
@@ -343,7 +343,7 @@ func (s *Service) proxyRoundTrip(request *http.Request, host string) (*http.Resp
 		if !inStorage && (wire.AllowedHost(next.Hostname()) || (host == wire.GitHost && !storage)) {
 			// Git follows repository redirects through its proxy. The
 			// listener refuses CONNECT for foreign hosts before any
-			// upstream request can be made through Bastion.
+			// upstream request can be made through Bxtion.
 			return resp, nil
 		}
 		_ = resp.Body.Close()

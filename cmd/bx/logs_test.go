@@ -63,15 +63,15 @@ func TestCLILogs(t *testing.T) {
 }
 
 // bx logs escapes terminal controls and invisible format characters in the
-// Bastion's lines, keeps one JSON line per entry, and says on stderr, not in
-// the output, when Bastion dropped the oldest entries.
+// Bxtion's lines, keeps one JSON line per entry, and says on stderr, not in
+// the output, when Bxtion dropped the oldest entries.
 func TestCLILogsEscapesAndNotesTruncation(t *testing.T) {
 	cg := startCLIRealGateway(t, time.Now(), 30*24*time.Hour)
 	dir := t.TempDir()
 	if code, _, errOut := cg.execCLI(t, context.Background(), dir, true, "", "init"); code != exitOK {
 		t.Fatalf("bx init: code=%d err=%q", code, errOut)
 	}
-	// Raw runes Bastion's JSON encoder leaves unescaped: a BiDi
+	// Raw runes Bxtion's JSON encoder leaves unescaped: a BiDi
 	// override, a C1 control (CSI) and DEL.
 	body := "{\"msg\":\"first\",\"ref\":\"a\u202eb\"}\n{\"msg\":\"second\",\"x\":\"\u009b31m\u007f\"}\n"
 	const want = `{"msg":"first","ref":"a\u202eb"}` + "\n" + `{"msg":"second","x":"\u009b31m\u007f"}` + "\n"
@@ -93,7 +93,7 @@ func TestCLILogsEscapesAndNotesTruncation(t *testing.T) {
 				t.Fatalf("escaped line decodes to %q, want the original value", entry["ref"])
 			}
 		}
-		const note = "bx logs: the oldest entries of the last 24 hours were dropped by Bastion's size limit\n"
+		const note = "bx logs: the oldest entries of the last 24 hours were dropped by Bxtion's size limit\n"
 		if truncated && errOut != note || !truncated && errOut != "" {
 			t.Fatalf("bx logs (truncated=%v) stderr = %q", truncated, errOut)
 		}

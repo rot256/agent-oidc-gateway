@@ -977,7 +977,7 @@ func (s *syncLockableService) StatusSnapshot(context.Context) (*credservice.Stat
 }
 
 // TestConcurrencyUnlockRace submits correct and wrong passphrases at once
-// while other requests keep loading pages. Bastion must unlock exactly
+// while other requests keep loading pages. Bxtion must unlock exactly
 // once, every response must be one the handler defines for its timing, and
 // the unlocked UI must be served afterwards.
 func TestConcurrencyUnlockRace(t *testing.T) {

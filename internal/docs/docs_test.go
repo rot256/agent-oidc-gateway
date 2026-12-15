@@ -76,7 +76,7 @@ func TestGitTopicCoversSigningSetupAndCaveats(t *testing.T) {
 	for _, want := range []string{
 		"never writes any Git config file",
 		"git config --global gpg.format ssh",
-		"git config --global user.signingKey bx:bastion",
+		"git config --global user.signingKey bx:bxtion",
 		"commit.gpgSign true",
 		"bx caps",
 		"allowedSignersFile",
@@ -86,7 +86,7 @@ func TestGitTopicCoversSigningSetupAndCaveats(t *testing.T) {
 		"commit_identity",
 		"tag signing",
 		"signed pushes",
-		"./bx:bastion",
+		"./bx:bxtion",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("docs topic git missing %q", want)
@@ -101,7 +101,7 @@ func TestGitTopicCoversSigningSetupAndCaveats(t *testing.T) {
 	}
 	for _, optIn := range []string{
 		"git config --global gpg.format ssh",
-		"git config --global user.signingKey bx:bastion",
+		"git config --global user.signingKey bx:bxtion",
 	} {
 		if idx := strings.Index(text, optIn); idx < 0 || idx > commitIdx {
 			t.Errorf("docs topic git must show %q before commit -S example (optIn=%d commit=%d)", optIn, idx, commitIdx)

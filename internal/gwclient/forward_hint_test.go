@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// A Cloudflare selector on a Bastion instance without Cloudflare says so: no grant
+// A Cloudflare selector on a Bxtion instance without Cloudflare says so: no grant
 // would help, so gw prints no command.
 func TestCloudflareNotConfiguredNamesNoCommand(t *testing.T) {
 	sel, err := parseForwardSelector("cloudflare", "dns@example.com")

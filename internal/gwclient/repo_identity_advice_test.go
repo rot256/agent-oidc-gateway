@@ -8,7 +8,7 @@ import (
 
 // A repository whose identity changed is fixed by releasing what binds it:
 // a live grant with bx rm, the pending request with bx clear. gw names
-// the one Bastion reported, never a grant that does not exist.
+// the one Bxtion reported, never a grant that does not exist.
 func TestRepositoryIdentityChangedAdvice(t *testing.T) {
 	for _, tc := range []struct {
 		code, want, not string

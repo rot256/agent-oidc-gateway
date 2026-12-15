@@ -67,7 +67,7 @@ func provisionPocketID(t *testing.T, pki *e2ePKI, backendHTTP, proxyAddr, apiKey
 	// 2. Register one plain OIDC login client (public PKCE, no API/PAR/scopes).
 	clientPayload, _ := json.Marshal(map[string]any{
 		"id":           "gateway-e2e",
-		"name":         "Bastion E2E",
+		"name":         "Bxtion E2E",
 		"callbackURLs": callbackURLs,
 		"isPublic":     true,
 		"pkceEnabled":  true,
@@ -139,7 +139,7 @@ func provisionPocketID(t *testing.T, pki *e2ePKI, backendHTTP, proxyAddr, apiKey
 			t.Fatalf("passkey enrollment did not persist for %s; body: %.800s", username, body)
 		}
 
-		// Clear Pocket ID cookies so subsequent Bastion logins perform real passkey auth!
+		// Clear Pocket ID cookies so subsequent Bxtion logins perform real passkey auth!
 		clearBrowserCookies(t, ctx)
 		return ctx
 	}
@@ -179,7 +179,7 @@ func signUpPocketID(ctx context.Context, signup pocketIDSignup) (int, error) {
 	})()`, body), chromedp.EvalAwaitPromise))
 }
 
-// signInViaPocketID completes Bastion /login -> Pocket ID WebAuthn passkey -> /login/callback.
+// signInViaPocketID completes Bxtion /login -> Pocket ID WebAuthn passkey -> /login/callback.
 func signInViaPocketID(t *testing.T, ctx context.Context, startURL, uiBaseURL string, allowed bool) {
 	t.Helper()
 	if err := chromedp.Do(ctx, chromedp.Navigate(startURL)); err != nil {
@@ -216,7 +216,7 @@ func signInViaPocketID(t *testing.T, ctx context.Context, startURL, uiBaseURL st
 	}
 	loc, _ := chromedp.Run(ctx, chromedp.Location())
 	body, _ := chromedp.Run(ctx, chromedp.OuterHTML(chromedp.CSS("body")))
-	t.Fatalf("Pocket ID passkey login did not return to Bastion %s (last=%q)\nbody: %.800s", uiBaseURL, loc, body)
+	t.Fatalf("Pocket ID passkey login did not return to Bxtion %s (last=%q)\nbody: %.800s", uiBaseURL, loc, body)
 }
 
 type keycloakSetup struct {
@@ -272,7 +272,7 @@ func provisionKeycloak(t *testing.T, pki *e2ePKI, backendHTTP, proxyAddr, adminU
 		"Authorization": "Bearer " + tokResp.AccessToken,
 	}
 
-	// Create realm "Bastion" with group "ops", client "gateway-kc" (PKCE S256 + groups mapper), and user "kc-alice".
+	// Create realm "Bxtion" with group "ops", client "gateway-kc" (PKCE S256 + groups mapper), and user "kc-alice".
 	realmPayload, _ := json.Marshal(map[string]any{
 		"realm":   "gateway",
 		"enabled": true,
@@ -333,7 +333,7 @@ func provisionKeycloak(t *testing.T, pki *e2ePKI, backendHTTP, proxyAddr, adminU
 	}
 
 	issuerURL := baseURL + "/realms/gateway"
-	// Verify Bastion realm discovery works.
+	// Verify Bxtion realm discovery works.
 	st, discBody := httpJSON(t, hc, http.MethodGet, issuerURL+"/.well-known/openid-configuration", nil, nil)
 	if st != http.StatusOK || !strings.Contains(string(discBody), `"S256"`) {
 		t.Fatalf("Keycloak realm discovery failed: status=%d body=%s", st, string(discBody))

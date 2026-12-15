@@ -20,17 +20,17 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
-// TestIntegrationGWGHCLI runs the gw binary's gh commands against a Bastion
+// TestIntegrationGWGHCLI runs the gw binary's gh commands against a Bxtion
 // process and the typed fake GitHub: the agent-facing CLI path end to end
-// (bx gh -> Bastion HTTP API -> GitHub REST/GraphQL), reads and writes. A
+// (bx gh -> Bxtion HTTP API -> GitHub REST/GraphQL), reads and writes. A
 // stub gh first on PATH makes any fallback to native gh fail the test.
 // staleHeadMergeErr is what bx gh pr merge --match-head-commit prints when
 // the pull request head is not the given commit.
-const staleHeadMergeErr = "bx gh: Bastion error (409 head_changed): pull request head changed; review the current tip before merging\n"
+const staleHeadMergeErr = "bx gh: Bxtion error (409 head_changed): pull request head changed; review the current tip before merging\n"
 
 // ghChecksRefusal is the exact line bx gh prints when GitHub refuses
-// check results to Bastion's credential (such as a fine-grained token).
-const ghChecksRefusal = "bx gh: Bastion error (502 checks_forbidden): GitHub does not let Bastion's credential read checks; it needs Checks and Commit statuses read access\n"
+// check results to Bxtion's credential (such as a fine-grained token).
+const ghChecksRefusal = "bx gh: Bxtion error (502 checks_forbidden): GitHub does not let Bxtion's credential read checks; it needs Checks and Commit statuses read access\n"
 
 func TestIntegrationGWGHCLI(t *testing.T) {
 	root := t.TempDir()
@@ -58,16 +58,16 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 	keyPath := filepath.Join(root, "identity.age")
 	enrolled.WritePrivateFile(t, keyPath, []byte(identity.String()+"\n"))
 	recipient := identity.Recipient().String()
-	cfgPath := filepath.Join(root, "bastion.yaml")
+	cfgPath := filepath.Join(root, "bxtion.yaml")
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
 	proc := startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
 	f.wait(t)
 
-	// At startup Bastion reads its GitHub token's scopes and warns
+	// At startup Bxtion reads its GitHub token's scopes and warns
 	// about the documented ones it lacks, naming what degrades.
 	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(proc.logs.String(), `"msg":"github_token_scopes"`); time.Sleep(50 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("Bastion logged no token scope check:\n%s", proc.logs.String())
+			t.Fatalf("Bxtion logged no token scope check:\n%s", proc.logs.String())
 		}
 	}
 	scopeLog := proc.logs.String()
@@ -77,7 +77,7 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 		`"msg":"github_token_scopes","credential":"github_token","config_generation":1,"classic":true,"scopes":"repo,workflow"`,
 	} {
 		if !strings.Contains(scopeLog, want) {
-			t.Fatalf("Bastion log lacks %s:\n%s", want, scopeLog)
+			t.Fatalf("Bxtion log lacks %s:\n%s", want, scopeLog)
 		}
 	}
 
@@ -97,7 +97,7 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 		t.Helper()
 		res := runGW(t, nil, append([]string{"gh"}, args...)...)
 		if res.code == nativeGHStubExit {
-			t.Fatalf("bx gh %v ran native gh instead of Bastion\nstderr:\n%s", args, res.err)
+			t.Fatalf("bx gh %v ran native gh instead of Bxtion\nstderr:\n%s", args, res.err)
 		}
 		if res.code != 0 {
 			t.Fatalf("bx gh %v failed (exit %d)\nstdout:\n%s\nstderr:\n%s", args, res.code, res.out, res.err)
@@ -170,7 +170,7 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 	})
 
 	// A classic token without the read:project scope, like the production
-	// Bastion's: GitHub refuses every query selecting project items. bx gh
+	// Bxtion's: GitHub refuses every query selecting project items. bx gh
 	// shows views and checks and merges as gh does, without the projects,
 	// never as an unavailable upstream.
 	t.Run("classic token without read:project", func(t *testing.T) {
@@ -222,7 +222,7 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 		gh.noOrgScope.Store(true)
 		defer gh.noProjectScope.Store(false)
 		defer gh.noOrgScope.Store(false)
-		const refused = "bx gh: Bastion error (403 upstream_forbidden): GitHub refused the query: Bastion's GitHub token lacks the read:org scope that this read needs. Retrying will not help.\n"
+		const refused = "bx gh: Bxtion error (403 upstream_forbidden): GitHub refused the query: Bxtion's GitHub token lacks the read:org scope that this read needs. Retrying will not help.\n"
 		for _, args := range [][]string{
 			{"pr", "view", "42", "-R", githubRepo},
 			{"pr", "view", "42", "-R", githubRepo, "--json", "number,reviewRequests"},
@@ -383,7 +383,7 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 		}
 		mustGH(t, "pr", "close", "42", "-R", githubRepo)
 		mustGH(t, "pr", "reopen", "42", "-R", githubRepo)
-		// A stale --match-head-commit is refused by Bastion's own head
+		// A stale --match-head-commit is refused by Bxtion's own head
 		// check (typed head_changed) before any merge write.
 		written := gh.writes.Load()
 		if res := runGW(t, nil, "gh", "pr", "merge", "42", "-R", githubRepo, "--squash", "--match-head-commit", strings.Repeat("f", 40)); res.code != 1 || res.out != "" || res.err != staleHeadMergeErr || gh.writes.Load() != written {

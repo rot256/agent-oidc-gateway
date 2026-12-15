@@ -1,4 +1,4 @@
-// Package examplegateway loads examples/bastion.yaml for tests, with its
+// Package examplegateway loads examples/bxtion.yaml for tests, with its
 // REPLACE_ME key and certificate placeholders filled by fresh test values.
 package examplegateway
 
@@ -22,13 +22,13 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 )
 
-// Filled returns examples/bastion.yaml with every key and certificate
+// Filled returns examples/bxtion.yaml with every key and certificate
 // placeholder replaced. root is the path to the repository root.
 func Filled(t testing.TB, root string) []byte {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(root, "examples", "bastion.yaml"))
+	raw, err := os.ReadFile(filepath.Join(root, "examples", "bxtion.yaml"))
 	if err != nil {
-		t.Fatalf("read examples/bastion.yaml: %v", err)
+		t.Fatalf("read examples/bxtion.yaml: %v", err)
 	}
 	clientCA, err := agentpki.GenerateCA("example client CA", time.Now(), agentpki.DefaultCAValidity)
 	if err != nil {
@@ -50,7 +50,7 @@ func Filled(t testing.TB, root string) []byte {
 	filled := string(raw)
 	for _, r := range replacements {
 		if !strings.Contains(filled, r.placeholder) {
-			t.Fatalf("examples/bastion.yaml missing expected placeholder %q", strings.TrimSpace(r.placeholder))
+			t.Fatalf("examples/bxtion.yaml missing expected placeholder %q", strings.TrimSpace(r.placeholder))
 		}
 		filled = strings.Replace(filled, r.placeholder, r.value, 1)
 	}

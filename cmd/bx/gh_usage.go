@@ -18,7 +18,7 @@ import (
 // CLI, please run: gh auth login" (exit 4) instead of the usage error, and
 // an agent using bx gh usually has no gh credentials of its own. So bx gh
 // refuses these combinations itself, before handing anything to native gh
-// or contacting Bastion, with gh's message and exit status 1.
+// or contacting Bxtion, with gh's message and exit status 1.
 //
 // gh follows the message of a flag error (cmdutil.FlagError) with a blank
 // line and the command's usage, or its full help when it detects an
@@ -119,7 +119,7 @@ func bodyFileReadable(pf *ghCommandFlags, opts cliOptions) bool {
 	return pf.bodyFile == "" || pf.bodyFile == "-" || peekGHBody(pf, opts) != ghBodyUnknown
 }
 
-// checkGHUsage refuses, with gh 2.107.0's message, a Bastion-routed command
+// checkGHUsage refuses, with gh 2.107.0's message, a Bxtion-routed command
 // that gh would refuse in PreRunE or RunE before any request. It reports
 // handled == false when gh would accept the flags or when bx gh cannot tell
 // (gh may prompt, or must first read input), so routing continues as before.

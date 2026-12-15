@@ -28,12 +28,12 @@ func TestHCloudGrantMissingFollowsPolicy(t *testing.T) {
 		projects      []HetznerProjectCapability
 		want          string
 	}{
-		{"refused", "prod", projects, "no matching Hetzner grant; Bastion policy does not allow a Hetzner grant on prod: ask the human"},
-		{"filtered_out", "hidden", projects, "no matching Hetzner grant; Bastion policy does not allow a Hetzner grant on hidden: ask the human"},
+		{"refused", "prod", projects, "no matching Hetzner grant; Bxtion policy does not allow a Hetzner grant on prod: ask the human"},
+		{"filtered_out", "hidden", projects, "no matching Hetzner grant; Bxtion policy does not allow a Hetzner grant on hidden: ask the human"},
 		{"choose", "", projects, "no matching Hetzner grant; set BX_HCLOUD_PROJECT to one of the projects staging, test to see the grant to add"},
 		{"one_allowed", "", projects[:2], "no matching Hetzner grant; run: bx add 'hcloud:read=staging' or run: bx add 'hetzner:storage:read=staging'"},
-		{"all_refused", "", projects[:1], "no matching Hetzner grant; Bastion policy does not allow a Hetzner grant: ask the human"},
-		{"none_visible", "", nil, "no matching Hetzner grant; Bastion policy allows no Hetzner grant, or no Hetzner projects are configured"},
+		{"all_refused", "", projects[:1], "no matching Hetzner grant; Bxtion policy does not allow a Hetzner grant: ask the human"},
+		{"none_visible", "", nil, "no matching Hetzner grant; Bxtion policy allows no Hetzner grant, or no Hetzner projects are configured"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := matchHCloudProject(tc.project, nil, tc.projects, time.Now())

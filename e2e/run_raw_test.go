@@ -55,7 +55,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		if !slices.Equal(events, want) {
-			t.Fatalf("Bastion actions = %v, want %v", events, want)
+			t.Fatalf("Bxtion actions = %v, want %v", events, want)
 		}
 		events = nil
 	}
@@ -281,11 +281,11 @@ func TestIntegrationRunRaw(t *testing.T) {
 	fail(2, "BX_ALLOW_MISSING must be 0 or 1", []string{"RAW_PRIMARY=" + ref, "BX_ALLOW_MISSING=true"}, target...)
 	fail(127, "program not found", []string{"RAW_PRIMARY=" + ref}, "./missing")
 	requireEvents()
-	fail(4, `raw grant is missing or exhausted for "RAW_MISSING"; Bastion policy does not allow token:raw=missing: ask the human`,
+	fail(4, `raw grant is missing or exhausted for "RAW_MISSING"; Bxtion policy does not allow token:raw=missing: ask the human`,
 		[]string{"RAW_PRIMARY=" + ref, "RAW_MISSING=bxref:raw/missing"}, target...)
 	requireEvents("raw 2")
 	longName := strings.Repeat("X", 32*os.Getpagesize()-len(ref)-2)
-	fail(1, "raw values exceed the environment or Bastion response size limit",
+	fail(1, "raw values exceed the environment or Bxtion response size limit",
 		[]string{longName + "=" + ref, "BX_ALLOW_MISSING=1"}, target...)
 	requireEvents("raw 1")
 	replyStatus.Store(http.StatusTooManyRequests)
@@ -351,7 +351,7 @@ exit 42
 	for _, helpArg := range []string{"--help", "--help=false"} {
 		got := run([]string{"RAW_PRIMARY=" + pinned}, "run", fakeHCloud, "server", "ssh", helpArg)
 		if got.code != 2 || got.out != "" || !strings.Contains(got.err, "fixture, other") ||
-			!strings.Contains(got.err, "for help, run plain `hcloud <args>` (no Bastion needed)") {
+			!strings.Contains(got.err, "for help, run plain `hcloud <args>` (no Bxtion needed)") {
 			t.Fatalf("mixed run with ambiguous Hetzner projects and %s: %d %q", helpArg, got.code, got.err)
 		}
 	}
@@ -398,7 +398,7 @@ printf 'mixed launch\n'
 	requireEvents("raw 1")
 	requireBudget(0)
 	if strings.Contains(f.log.String(), marker) {
-		t.Fatal("Bastion logs exposed the raw credential")
+		t.Fatal("Bxtion logs exposed the raw credential")
 	}
 	assertNoRunCredentialsOnDisk(t, work, marker, shortValue)
 }

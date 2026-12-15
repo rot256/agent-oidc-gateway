@@ -446,7 +446,7 @@ func TestLifetimeRefusalNamesAFixedLifetime(t *testing.T) {
 	}
 }
 
-// A rule with only a maximum below Bastion-wide idle timeout gives a
+// A rule with only a maximum below Bxtion-wide idle timeout gives a
 // fixed grant: the idle timeout would reach the maximum, so refreshing
 // could never extend the grant. Every surface says so: the add outcome,
 // the agent's capabilities, the refusal advice and the audit log; and a

@@ -37,7 +37,7 @@ func (b *blockingBody) Close() error { return nil }
 // GitHub's failures end the logs as gh's apiLogFetcher would, with the logs
 // before it printed: a download the agent abandons, or one the operation
 // deadline cuts off, fails the whole request as an upstream error, and a log
-// over Bastion's own size limit fails it as Bastion's limit.
+// over Bxtion's own size limit fails it as Bxtion's limit.
 func TestCIStepLogJobFetchFailuresThatAreNotGitHubs(t *testing.T) {
 	const repo = "acme/widgets"
 	mgr := newLiveManager(t)
@@ -82,7 +82,7 @@ func TestCIStepLogJobFetchFailuresThatAreNotGitHubs(t *testing.T) {
 			wantStatus: http.StatusBadGateway, wantCode: "upstream_unavailable",
 		},
 		{
-			name: "job log over Bastion's compressed limit",
+			name: "job log over Bxtion's compressed limit",
 			jobLog: func(r *http.Request, _ context.CancelFunc) *http.Response {
 				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/plain"}},
 					Body: io.NopCloser(strings.NewReader(strings.Repeat("x", 4096))), Request: r}

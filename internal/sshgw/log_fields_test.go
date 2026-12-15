@@ -31,15 +31,15 @@ func TestSSHAuthRejectedInvalidUsernameOmitsRawUser(t *testing.T) {
 		t.Fatalf("SSH username refusal audit = %s", got)
 	}
 	// The peer has not authenticated, so the refusal stays out of the
-	// Bastion log window.
+	// Bxtion log window.
 	if lines := log.Window().Lines; len(lines) != 0 {
 		t.Fatalf("SSH username refusal entered the log window: %q", lines)
 	}
 }
 
 // SSH connections refused for lacking a valid certificate, whether for
-// git, a bastion target or signing, are written to the output stream but
-// kept out of Bastion log window: anyone who can reach the listener
+// git, a bxtion target or signing, are written to the output stream but
+// kept out of Bxtion log window: anyone who can reach the listener
 // can cause them.
 func TestSSHInvalidCertificateStaysOutOfWindow(t *testing.T) {
 	for _, user := range []string{"git", "box+account", "sign"} {
@@ -61,7 +61,7 @@ func TestSSHInvalidCertificateStaysOutOfWindow(t *testing.T) {
 	}
 }
 
-// nopGitHandler stands in for the git Bastion, so the git user is served.
+// nopGitHandler stands in for the git Bxtion, so the git user is served.
 type nopGitHandler struct{}
 
 func (nopGitHandler) HandleExec(context.Context, GitExecRequest) {}
@@ -106,7 +106,7 @@ func makeTestSSHKeyPEM(t *testing.T) (string, ssh.Signer, string) {
 	return pemStr, signer, pubLine
 }
 
-func TestBastionUpstreamConnectStages(t *testing.T) {
+func TestBoxUpstreamConnectStages(t *testing.T) {
 	acctPEM, _, _ := makeTestSSHKeyPEM(t)
 	_, hostSigner, hostPubLine := makeTestSSHKeyPEM(t)
 	_, _, wrongHostPubLine := makeTestSSHKeyPEM(t)

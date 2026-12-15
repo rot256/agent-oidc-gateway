@@ -1,28 +1,28 @@
-# Hardened systemd unit for Bastion. See docs/deploy.md, section 5.
-# Install as /etc/systemd/system/bastion.service and replace the REPLACE_ME_*
-# recipients. Check it with: systemd-analyze security bastion.service
+# Hardened systemd unit for Bxtion. See docs/deploy.md, section 5.
+# Install as /etc/systemd/system/bxtion.service and replace the REPLACE_ME_*
+# recipients. Check it with: systemd-analyze security bxtion.service
 
 [Unit]
-Description=Bastion
+Description=Bxtion
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-# Dedicated system user; /etc/bastion/bastion.sops.yaml and the TLS files
-# under /etc/bastion/tls/ are owned by root:bastion with mode 0640.
-User=bastion
-Group=bastion
-# /etc/bastion is read-only. Initialize the durable namespace below /var/lib/bastion.
-ConfigurationDirectory=bastion
+# Dedicated system user; /etc/bxtion/bxtion.sops.yaml and the TLS files
+# under /etc/bxtion/tls/ are owned by root:bxtion with mode 0640.
+User=bxtion
+Group=bxtion
+# /etc/bxtion is read-only. Initialize the durable namespace below /var/lib/bxtion.
+ConfigurationDirectory=bxtion
 ConfigurationDirectoryMode=0755
-StateDirectory=bastion
+StateDirectory=bxtion
 StateDirectoryMode=0700
 UMask=0077
 # Unlock in the owner UI using the passphrase for age-identity.
-ExecStart=/usr/local/bin/bastion \
-  -config /etc/bastion/bastion.sops.yaml \
-  -allowed-recipients age1REPLACE_ME_BASTION_AGE_PUBLIC_KEY
+ExecStart=/usr/local/bin/bxtion \
+  -config /etc/bxtion/bxtion.sops.yaml \
+  -allowed-recipients age1REPLACE_ME_BXTION_AGE_PUBLIC_KEY
 # Reloads the encrypted config and the TLS certificate files.
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
@@ -62,7 +62,7 @@ RemoveIPC=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RestrictNamespaces=yes
 LockPersonality=yes
-# Bastion does not need writable executable memory.
+# Bxtion does not need writable executable memory.
 MemoryDenyWriteExecute=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes

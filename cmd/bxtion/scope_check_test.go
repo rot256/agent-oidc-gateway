@@ -23,7 +23,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// stubGitHubHTTPClient intercepts GitHub API calls in Bastion tests so no
+// stubGitHubHTTPClient intercepts GitHub API calls in Bxtion tests so no
 // fixture ever attempts to contact real https://api.github.com.
 func stubGitHubHTTPClient(t *testing.T) *http.Client {
 	t.Helper()
@@ -37,7 +37,7 @@ func stubGitHubHTTPClient(t *testing.T) *http.Client {
 					Request:    r,
 				}, nil
 			}
-			t.Errorf("unexpected outbound GitHub API call in Bastion test: %s %s", r.Method, r.URL.String())
+			t.Errorf("unexpected outbound GitHub API call in Bxtion test: %s %s", r.Method, r.URL.String())
 			return &http.Response{
 				StatusCode: http.StatusNotFound,
 				Header:     http.Header{"Content-Type": []string{"application/json"}},
@@ -65,7 +65,7 @@ func (b *syncBuf) String() string {
 	return b.buf.String()
 }
 
-// TestGatewayTokenScopeCheckLifecycle verifies that Bastion performs zero
+// TestGatewayTokenScopeCheckLifecycle verifies that Bxtion performs zero
 // scope checks while locked, on failed reloads, or on unchanged reloads; runs
 // exactly one check on unlock and one per published config reload; and cancels
 // an in-flight check on shutdown.
@@ -230,7 +230,7 @@ func TestGatewayTokenScopeCheckLifecycle(t *testing.T) {
 	}
 }
 
-// Bastion shutdown must stop token scope checks at most once (never paying the
+// Bxtion shutdown must stop token scope checks at most once (never paying the
 // 2s stop budget twice) and honor a tighter shutdown context deadline.
 func TestGatewayShutdownStopsScopeChecksOnceWithinContext(t *testing.T) {
 	const pass = "scope-shutdown-budget-passphrase"

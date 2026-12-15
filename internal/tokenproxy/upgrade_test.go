@@ -88,7 +88,7 @@ func testSSHKeyPEM(t *testing.T) string {
 }
 
 // certReloader writes cert to a temporary directory and loads it the way the
-// Bastion loads its served certificates.
+// Bxtion loads its served certificates.
 func certReloader(t *testing.T, cert tls.Certificate) *tlsutil.CertReloader {
 	t.Helper()
 	keyDER, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey)

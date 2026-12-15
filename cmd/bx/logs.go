@@ -9,7 +9,7 @@ import (
 func printLogsUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: bx logs")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Print Bastion's log of the last 24 hours, one JSON object per line,")
+	fmt.Fprintln(w, "Print Bxtion's log of the last 24 hours, one JSON object per line,")
 	fmt.Fprintln(w, "oldest first, for all agents and repositories. Filter it yourself, for")
 	fmt.Fprintln(w, "example: bx logs | grep <log id>")
 	fmt.Fprintln(w, "")
@@ -47,7 +47,7 @@ func runLogs(ctx context.Context, args []string, opts cliOptions) int {
 		return exitError
 	}
 	if log.Truncated {
-		fmt.Fprintln(opts.stderr, "bx logs: the oldest entries of the last 24 hours were dropped by Bastion's size limit")
+		fmt.Fprintln(opts.stderr, "bx logs: the oldest entries of the last 24 hours were dropped by Bxtion's size limit")
 	}
 	return exitOK
 }

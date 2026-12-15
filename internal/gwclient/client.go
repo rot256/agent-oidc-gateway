@@ -48,10 +48,10 @@ const (
 	CallModeWrapper
 )
 
-// GrantNeed names a missing grant returned by Bastion when safe to
+// GrantNeed names a missing grant returned by Bxtion when safe to
 // disclose. SourceIP is set for an AWS grant bound to a source address,
 // MaxRedemptions for a raw secret's redemption budget. Refused is set when
-// Bastion policy refuses a request for the pair, so the agent must ask the
+// Bxtion policy refuses a request for the pair, so the agent must ask the
 // human; Alternative is then an allowed pair serving the same purpose, if
 // there is one. Standing is set on an alternative that standing access
 // covers, so the agent uses it without gw add.
@@ -75,15 +75,15 @@ var ErrCertificateExpired = errors.New("client certificate expired")
 // NotBefore is in the future.
 var ErrCertificateNotYetValid = errors.New("client certificate is not valid")
 
-// ErrGatewayLocked is matched by errors.Is when Bastion responds with
+// ErrGatewayLocked is matched by errors.Is when Bxtion responds with
 // HTTP 503 and error code "locked".
-var ErrGatewayLocked = errors.New("the Bastion server is locked; an operator must unlock it before agents can use it")
+var ErrGatewayLocked = errors.New("the Bxtion server is locked; an operator must unlock it before agents can use it")
 
-// ErrGatewayShuttingDown is matched by errors.Is when Bastion responds with
+// ErrGatewayShuttingDown is matched by errors.Is when Bxtion responds with
 // HTTP 503 and error code "shutting_down".
-var ErrGatewayShuttingDown = errors.New("the Bastion server is shutting down")
+var ErrGatewayShuttingDown = errors.New("the Bxtion server is shutting down")
 
-// ErrOriginMismatch indicates the workspace is enrolled for a different Bastion
+// ErrOriginMismatch indicates the workspace is enrolled for a different Bxtion
 // origin than GW_ORIGIN.
 var ErrOriginMismatch = errors.New("workspace origin mismatch")
 
@@ -131,7 +131,7 @@ func hasRemediationHint(err error) bool {
 		errors.Is(err, ErrGatewayLocked)
 }
 
-// RemoteAPIError represents a structured JSON error returned by Bastion
+// RemoteAPIError represents a structured JSON error returned by Bxtion
 // over a verified pinned HTTPS connection.
 type RemoteAPIError struct {
 	Status       int
@@ -145,13 +145,13 @@ type RemoteAPIError struct {
 	// edited, if any.
 	ProjectTitle string
 	ItemURL      string
-	// policyMessage is Bastion's explanation of a permission_denied
+	// policyMessage is Bxtion's explanation of a permission_denied
 	// refusal: what to do instead, or to ask the human.
 	policyMessage string
-	// targetMessage is Bastion's explanation of an invalid_target
+	// targetMessage is Bxtion's explanation of an invalid_target
 	// refusal: why the named target does not fit the permission.
 	targetMessage string
-	// reasonMessage is Bastion's own description of an error whose
+	// reasonMessage is Bxtion's own description of an error whose
 	// code it sends for several causes (gatewayReasonCodes), shown
 	// instead of the code's fixed description.
 	reasonMessage        string
@@ -162,10 +162,10 @@ type RemoteAPIError struct {
 // ErrPendingRequestGone indicates that a selected pending request is no longer available.
 var ErrPendingRequestGone = errors.New("this pending request is no longer available; run \"bx wait\" to check the latest request")
 
-// ErrPendingRequestLost indicates that Bastion no longer knows the
+// ErrPendingRequestLost indicates that Bxtion no longer knows the
 // pending request bx was waiting on: pending requests do not survive a
-// Bastion restart.
-var ErrPendingRequestLost = errors.New("request no longer exists on Bastion: pending requests do not survive a restart; run \"bx add\" again")
+// Bxtion restart.
+var ErrPendingRequestLost = errors.New("request no longer exists on Bxtion: pending requests do not survive a restart; run \"bx add\" again")
 
 func (e *RemoteAPIError) isPendingRequestGone() bool {
 	return e != nil && e.Status == http.StatusGone && e.Code == codePendingRequestGone
@@ -175,7 +175,7 @@ func (e *RemoteAPIError) isLocked() bool {
 	return e != nil && e.Status == http.StatusServiceUnavailable && e.Code == codeLocked
 }
 
-// invalidTarget reports whether Bastion refused the target as not
+// invalidTarget reports whether Bxtion refused the target as not
 // fitting the permission (HTTP 400 "invalid_target"), with its explanation.
 func (e *RemoteAPIError) invalidTarget() (string, bool) {
 	if e == nil || e.Status != http.StatusBadRequest || e.Code != codeInvalidTarget {
@@ -189,7 +189,7 @@ func (e *RemoteAPIError) isShuttingDown() bool {
 }
 
 // Error formats a safe diagnostic mapped from Status and Code without echoing
-// untrusted remote message bodies. Unknown Bastion codes are still shown
+// untrusted remote message bodies. Unknown Bxtion codes are still shown
 // (sanitized and bounded) so operators and agents can identify them.
 func (e *RemoteAPIError) Error() string {
 	if e == nil {
@@ -205,24 +205,24 @@ func (e *RemoteAPIError) Error() string {
 		if e.minGWVersion != "" {
 			return fmt.Sprintf("bx %s is too old. Upgrade bx to %s or later.", buildinfo.Version, e.minGWVersion)
 		}
-		return fmt.Sprintf("Bastion rejected bx %s. Upgrade bx.", buildinfo.Version)
+		return fmt.Sprintf("Bxtion rejected bx %s. Upgrade bx.", buildinfo.Version)
 	}
 	if desc, _, ok := safeRemoteErrorInfo(e.Status, e.Code); ok {
 		if e.reasonMessage != "" {
-			return fmt.Sprintf("Bastion error (%d %s): %s", e.Status, e.Code, e.reasonMessage)
+			return fmt.Sprintf("Bxtion error (%d %s): %s", e.Status, e.Code, e.reasonMessage)
 		}
 		if e.policyMessage != "" {
-			return fmt.Sprintf("Bastion error (%d %s): %s: %s", e.Status, e.Code, desc, e.policyMessage)
+			return fmt.Sprintf("Bxtion error (%d %s): %s: %s", e.Status, e.Code, desc, e.policyMessage)
 		}
-		return fmt.Sprintf("Bastion error (%d %s): %s", e.Status, e.Code, desc)
+		return fmt.Sprintf("Bxtion error (%d %s): %s", e.Status, e.Code, desc)
 	}
 	if code := SanitizeDisplayText(strings.TrimSpace(e.Code)); code != "" {
 		if len(code) > 64 {
 			code = code[:64]
 		}
-		return fmt.Sprintf("Bastion error (%d %s)", e.Status, code)
+		return fmt.Sprintf("Bxtion error (%d %s)", e.Status, code)
 	}
-	return fmt.Sprintf("Bastion error (HTTP %d)", e.Status)
+	return fmt.Sprintf("Bxtion error (HTTP %d)", e.Status)
 }
 
 func (e *RemoteAPIError) hasRemediationHint() bool {
@@ -239,7 +239,7 @@ func (e *RemoteAPIError) hasRemediationHint() bool {
 // Unwrap exposes ErrPendingRequestGone when the pending request a wait was
 // bound to has been replaced or removed, ErrGatewayLocked for HTTP 503
 // "locked" responses, ErrGatewayShuttingDown for HTTP 503 "shutting_down"
-// responses, and ErrIdentityRejected when Bastion no longer accepts the
+// responses, and ErrIdentityRejected when Bxtion no longer accepts the
 // identity (see rejectsIdentity).
 func (e *RemoteAPIError) Unwrap() error {
 	if e == nil {
@@ -260,10 +260,10 @@ func (e *RemoteAPIError) Unwrap() error {
 	return nil
 }
 
-// rejectsIdentity reports whether Bastion answered that it no longer
+// rejectsIdentity reports whether Bxtion answered that it no longer
 // accepts the presented identity: the enrollment expired, its client was
 // cut off or removed, or its certificate expired or comes from a rotated
-// client CA. A 503 certificate_expired (Bastion could not publish a
+// client CA. A 503 certificate_expired (Bxtion could not publish a
 // certificate) and 403 identity_inactive are not rejections.
 func (e *RemoteAPIError) rejectsIdentity() bool {
 	switch {
@@ -276,7 +276,7 @@ func (e *RemoteAPIError) rejectsIdentity() bool {
 	}
 }
 
-// remoteErrorInfo describes one Bastion error code gw explains.
+// remoteErrorInfo describes one Bxtion error code gw explains.
 type remoteErrorInfo struct {
 	status  int
 	code    string
@@ -284,7 +284,7 @@ type remoteErrorInfo struct {
 	hasHint bool
 }
 
-// remoteErrors lists Bastion error codes gw recognizes, with the
+// remoteErrors lists Bxtion error codes gw recognizes, with the
 // diagnostic it prints for each. The agent skill drift test checks every
 // code against skill/ (see RemoteErrorCodes).
 var remoteErrors = []remoteErrorInfo{
@@ -295,32 +295,32 @@ var remoteErrors = []remoteErrorInfo{
 	{http.StatusForbidden, "client_disabled", "enrollment is disabled; run \"bx init\" to replace this identity", true},
 	{http.StatusForbidden, "enrollment_expired", "enrollment has expired; run \"bx init\" to replace this identity", true},
 	{http.StatusForbidden, "identity_inactive", "this identity no longer has active access", false},
-	{http.StatusForbidden, "permission_denied", "request denied by Bastion policy", false},
+	{http.StatusForbidden, "permission_denied", "request denied by Bxtion policy", false},
 	{http.StatusForbidden, "grant_missing", "a matching grant is required", false},
-	{http.StatusForbidden, "cutoff_active", "the Bastion clock has not passed the client cutoff", false},
+	{http.StatusForbidden, "cutoff_active", "the Bxtion clock has not passed the client cutoff", false},
 	{http.StatusBadRequest, "invalid_input", "invalid operation input", false},
 	{http.StatusBadRequest, "label_not_found", "a supplied label does not exist in this repository", false},
-	{http.StatusNotFound, "project_owner_unknown", "the project owner is neither a user nor an organization Bastion's GitHub credential can see", false},
-	{http.StatusNotFound, "project_resource_not_found", "the URL names no issue or pull request Bastion's GitHub credential can see", false},
+	{http.StatusNotFound, "project_owner_unknown", "the project owner is neither a user nor an organization Bxtion's GitHub credential can see", false},
+	{http.StatusNotFound, "project_resource_not_found", "the URL names no issue or pull request Bxtion's GitHub credential can see", false},
 	{http.StatusNotFound, "project_item_not_found", "the item ID names no project item GitHub can resolve", false},
 	{http.StatusNotFound, "project_draft_not_found", "the draft issue ID names no draft issue GitHub can resolve", false},
 	{http.StatusNotFound, "project_id_not_found", "the project ID names no project GitHub can resolve", false},
-	{http.StatusNotFound, "org_project_not_found", "the organization has no project with this number, or none Bastion's GitHub credential can see", false},
-	{http.StatusNotFound, "user_project_not_found", "the user has no project with this number, or none Bastion's GitHub credential can see", false},
+	{http.StatusNotFound, "org_project_not_found", "the organization has no project with this number, or none Bxtion's GitHub credential can see", false},
+	{http.StatusNotFound, "user_project_not_found", "the user has no project with this number, or none Bxtion's GitHub credential can see", false},
 	{http.StatusBadRequest, "project_not_found", "a project title matches no open project linked to the repository or owned by its organization", false},
 	{http.StatusBadRequest, "upstream_rejected", "GitHub rejected the request; check the target and supplied fields", true},
 	{http.StatusUnprocessableEntity, "upstream_rejected", "GitHub rejected the request; check the target and supplied fields", true},
-	{http.StatusBadRequest, "origin_mismatch", "request origin does not match Bastion origin", false},
+	{http.StatusBadRequest, "origin_mismatch", "request origin does not match Bxtion origin", false},
 	{http.StatusBadRequest, "invalid_csr", "invalid enrollment CSR", false},
 	{http.StatusBadRequest, "invalid_json", "invalid JSON request body", false},
 	{http.StatusBadRequest, "invalid_query", "invalid request query parameters", false},
 	{http.StatusBadRequest, "invalid_request", "invalid request parameters", false},
 	{http.StatusBadRequest, "invalid_pairs", "one or more pairs in the request are invalid", false},
 	{http.StatusBadRequest, "too_many_pairs", "too many pairs in batch (maximum 128)", false},
-	{http.StatusBadRequest, "invalid_public_key", "Bastion rejected the SSH public key", false},
-	{http.StatusNotFound, "not_found", "Bastion route not found", false},
-	{http.StatusNotFound, "ssh_not_configured", "SSH is not configured on this Bastion", false},
-	{http.StatusNotFound, "github_not_configured", "GitHub is not configured on this Bastion", false},
+	{http.StatusBadRequest, "invalid_public_key", "Bxtion rejected the SSH public key", false},
+	{http.StatusNotFound, "not_found", "Bxtion route not found", false},
+	{http.StatusNotFound, "ssh_not_configured", "SSH is not configured on this Bxtion", false},
+	{http.StatusNotFound, "github_not_configured", "GitHub is not configured on this Bxtion", false},
 	{http.StatusNotFound, "repository_moved", "GitHub reports that the repository was renamed or transferred; use its current name", true},
 	{http.StatusNotFound, "issue_transferred", "GitHub reports that the issue was transferred to another repository", false},
 	{http.StatusNotFound, "topic_not_found", "documentation topic not found; run \"bx docs\" for overview", true},
@@ -328,15 +328,15 @@ var remoteErrors = []remoteErrorInfo{
 	{http.StatusNotFound, "grant_not_found", "no live grant matches the specified ID", false},
 	{http.StatusNotFound, "stored_missing", "no stored secret matches this reference", false},
 	{http.StatusMethodNotAllowed, "method_not_allowed", "HTTP method not allowed", false},
-	{http.StatusConflict, "issuer_mismatch", "Bastion client issuer changed during enrollment; retry \"bx init\"", true},
-	{http.StatusConflict, "config_changed", "Bastion configuration changed during request; retry", true},
+	{http.StatusConflict, "issuer_mismatch", "Bxtion client issuer changed during enrollment; retry \"bx init\"", true},
+	{http.StatusConflict, "config_changed", "Bxtion configuration changed during request; retry", true},
 	{http.StatusConflict, "access_changed", "access changed during the request; retry", true},
-	{http.StatusConflict, "quota_exceeded", "Bastion cannot enroll more agents for now; wait for old enrollments to expire or ask the Bastion owner", true},
+	{http.StatusConflict, "quota_exceeded", "Bxtion cannot enroll more agents for now; wait for old enrollments to expire or ask the Bxtion owner", true},
 	{http.StatusConflict, "head_changed", "pull request head changed; review the current tip before merging", true},
 	{http.StatusConflict, "base_changed", "pull request base branch changed before merging; retry after checking the target branch", true},
 	{http.StatusConflict, "merge_queue", "pull request uses a merge queue; merge it on GitHub", true},
 	{http.StatusConflict, "merge_refused", "GitHub refused to merge this pull request", false},
-	{http.StatusNotFound, "repo_not_found", "GitHub repository not found, or Bastion's GitHub credential cannot access it; check OWNER/REPO", true},
+	{http.StatusNotFound, "repo_not_found", "GitHub repository not found, or Bxtion's GitHub credential cannot access it; check OWNER/REPO", true},
 	{http.StatusConflict, "repository_identity_changed", "the repository is no longer the one the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with \"bx rm\" and request it again with \"bx add\"", true},
 	{http.StatusConflict, "pending_repository_identity_changed", "the repository is no longer the one the pending request named (deleted and recreated, or another repository took its name); clear the pending request with \"bx clear\" and run \"bx add\" again", true},
 	{http.StatusConflict, "workflow_ambiguous", "more than one workflow matches; use its ID or file name", true},
@@ -345,42 +345,42 @@ var remoteErrors = []remoteErrorInfo{
 	{http.StatusConflict, "issues_disabled", "issues are disabled for this repository", false},
 	{http.StatusConflict, "run_in_progress", "workflow run is still in progress; logs will be available when it is complete", true},
 	{http.StatusConflict, "job_in_progress", "workflow job is still in progress; logs will be available when it is complete", true},
-	{http.StatusForbidden, "upstream_forbidden", "GitHub refused the request; Bastion's GitHub credential may lack the permission, GitHub may not allow this action on the target, or GitHub may be applying a secondary rate limit; retrying immediately will not help", false},
+	{http.StatusForbidden, "upstream_forbidden", "GitHub refused the request; Bxtion's GitHub credential may lack the permission, GitHub may not allow this action on the target, or GitHub may be applying a secondary rate limit; retrying immediately will not help", false},
 	{http.StatusGone, "upstream_gone", "GitHub no longer has these logs, for example because they are past their retention period", false},
 	{http.StatusUnprocessableEntity, "too_many_job_logs", "more than 25 jobs need their logs downloaded one by one; select one job with --job", true},
 	{http.StatusRequestEntityTooLarge, "body_too_large", "request body exceeds size limit", false},
 	{http.StatusRequestEntityTooLarge, "value_too_large", "secret exceeds 64 KiB limit", false},
 	{http.StatusTooManyRequests, "tokenize_limit", "this identity already has 64 stored secrets; delete unused secrets with \"bx tokenize --delete\" and try again", true},
-	{http.StatusTooManyRequests, "tokenize_capacity", "Bastion stored secret memory limit reached; delete unused secrets with \"bx tokenize --delete\" and try again", true},
+	{http.StatusTooManyRequests, "tokenize_capacity", "Bxtion stored secret memory limit reached; delete unused secrets with \"bx tokenize --delete\" and try again", true},
 	{http.StatusTooManyRequests, "rate_limited", "rate limit exceeded; retry later", true},
-	{http.StatusTooManyRequests, "limit_reached", "Bastion limit reached for this identity or client; retry or release unused access", true},
-	{http.StatusBadGateway, "upstream_unavailable", "Bastion could not verify target with upstream service; retry", true},
-	{http.StatusBadGateway, "request_interrupted", "Bastion could not finish checking this request; retry", true},
+	{http.StatusTooManyRequests, "limit_reached", "Bxtion limit reached for this identity or client; retry or release unused access", true},
+	{http.StatusBadGateway, "upstream_unavailable", "Bxtion could not verify target with upstream service; retry", true},
+	{http.StatusBadGateway, "request_interrupted", "Bxtion could not finish checking this request; retry", true},
 	{http.StatusBadGateway, "labels_refused", "GitHub did not accept the requested issue labels", false},
-	{http.StatusBadGateway, "checks_forbidden", "GitHub does not let Bastion's credential read checks; it needs Checks and Commit statuses read access", false},
-	{http.StatusBadGateway, "result_too_large", "complete GitHub result exceeds Bastion limit", false},
-	{http.StatusServiceUnavailable, "shutting_down", "Bastion is shutting down", false},
-	{http.StatusServiceUnavailable, "store_fenced", "Bastion namespace store is fenced pending operator verification", false},
-	{http.StatusServiceUnavailable, "store_unavailable", "Bastion namespace store is unavailable", false},
-	{http.StatusServiceUnavailable, "issuer_unavailable", "Bastion client issuer is unavailable", false},
-	{http.StatusServiceUnavailable, "clock_not_advanced", "the Bastion clock is not ready for enrollment", false},
-	{http.StatusServiceUnavailable, "certificate_expired", "Bastion could not publish a valid certificate; retry", true},
-	{http.StatusInternalServerError, "internal_error", "Bastion could not complete the request", false},
+	{http.StatusBadGateway, "checks_forbidden", "GitHub does not let Bxtion's credential read checks; it needs Checks and Commit statuses read access", false},
+	{http.StatusBadGateway, "result_too_large", "complete GitHub result exceeds Bxtion limit", false},
+	{http.StatusServiceUnavailable, "shutting_down", "Bxtion is shutting down", false},
+	{http.StatusServiceUnavailable, "store_fenced", "Bxtion namespace store is fenced pending operator verification", false},
+	{http.StatusServiceUnavailable, "store_unavailable", "Bxtion namespace store is unavailable", false},
+	{http.StatusServiceUnavailable, "issuer_unavailable", "Bxtion client issuer is unavailable", false},
+	{http.StatusServiceUnavailable, "clock_not_advanced", "the Bxtion clock is not ready for enrollment", false},
+	{http.StatusServiceUnavailable, "certificate_expired", "Bxtion could not publish a valid certificate; retry", true},
+	{http.StatusInternalServerError, "internal_error", "Bxtion could not complete the request", false},
 	{http.StatusInternalServerError, "invalid_raw_value", "the raw secret cannot be delivered as an environment value", false},
 }
 
-// gatewayReasonCodes are the codes Bastion sends for several causes,
+// gatewayReasonCodes are the codes Bxtion sends for several causes,
 // each with its own message: upstream_unavailable for an unavailable GitHub,
 // a failed repository lookup, GitHub's log storage, AWS or a Cloudflare
 // lookup; upstream_forbidden for a refused request, a refused repository
 // lookup or a token without a scope; upstream_gone and result_too_large
 // for GitHub results and logs; tokenize_capacity for an identity's or the
-// Bastion's limit. The fixed description cannot say which cause it was,
-// so gw shows Bastion's message (written by Bastion, never
+// Bxtion's limit. The fixed description cannot say which cause it was,
+// so gw shows Bxtion's message (written by Bxtion, never
 // GitHub's) and keeps the code.
 var gatewayReasonCodes = []string{"upstream_unavailable", "upstream_forbidden", "upstream_gone", "result_too_large", "tokenize_capacity"}
 
-// Bastion error codes gw handles where they occur rather than through
+// Bxtion error codes gw handles where they occur rather than through
 // remoteErrors.
 const (
 	codePendingRequestGone = "pending_request_gone"
@@ -395,7 +395,7 @@ const (
 	codeInvalidTarget      = "invalid_target"
 )
 
-// RemoteErrorCodes returns every Bastion error code gw recognizes, in table
+// RemoteErrorCodes returns every Bxtion error code gw recognizes, in table
 // order followed by the codes handled where they occur.
 func RemoteErrorCodes() []string {
 	var codes []string
@@ -454,7 +454,7 @@ type SessionOptions struct {
 	checkWorkspace func(*Workspace) error
 	// nativeWhenNotEnrolled marks a wrapper that runs the native tool when
 	// nothing is enrolled, so it never makes a first enrollment. It still
-	// replaces an enrolled identity Bastion rejects.
+	// replaces an enrolled identity Bxtion rejects.
 	nativeWhenNotEnrolled bool
 }
 
@@ -591,7 +591,7 @@ func (s *GatewaySession) longPollHTTPClient(waitDur time.Duration) (*http.Client
 }
 
 // logsHTTPClient returns a client for GET /gw/v1/logs. The response can be
-// 32 MiB, so the whole exchange may take up to Bastion's
+// 32 MiB, so the whole exchange may take up to Bxtion's
 // enrollproto.LogsTransferTimeout rather than the usual control timeout;
 // the response headers must still arrive within the control timeout.
 func (s *GatewaySession) logsHTTPClient() (*http.Client, error) {
@@ -645,7 +645,7 @@ func emitEnrollmentExpiryWarning(w io.Writer, exp, now time.Time) bool {
 	switch {
 	case rem <= 0:
 		msg := fmt.Sprintf(
-			"bx: warning: enrollment deadline (%s) has passed; if Bastion rejects this identity, run \"bx init\"",
+			"bx: warning: enrollment deadline (%s) has passed; if Bxtion rejects this identity, run \"bx init\"",
 			exp.UTC().Format(time.RFC3339),
 		)
 		fmt.Fprintln(w, SanitizeDisplayText(msg))
@@ -673,7 +673,7 @@ func (s *GatewaySession) now() time.Time {
 
 // NeedsRenewal reports whether gen should request a daily renewal at now:
 // after 24h since issuance, or sooner if an unexpired leaf has <=24h left.
-// Bastion itself decides whether the leaf can be extended against its
+// Bxtion itself decides whether the leaf can be extended against its
 // enrollment deadline.
 func NeedsRenewal(gen *LoadedGeneration, now time.Time) bool {
 	if gen == nil {
@@ -735,7 +735,7 @@ func OpenGatewaySession(ctx context.Context, opts SessionOptions) (*GatewaySessi
 }
 
 // openGatewaySession takes ownership of an already validated workspace. When
-// the workspace has no enrollment, or Bastion no longer accepts it, it
+// the workspace has no enrollment, or Bxtion no longer accepts it, it
 // enrolls (see autoEnroll) and opens the session on the new identity.
 func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace) (*GatewaySession, error) {
 	if opts.LeftoverReported == nil {
@@ -1028,33 +1028,33 @@ func verifyAndBuildEnrollRecord(
 	now time.Time,
 ) (GenerationRecord, time.Time, error) {
 	if resp.Origin != expectedOrigin {
-		return GenerationRecord{}, time.Time{}, errors.New("origin returned by Bastion does not match the request")
+		return GenerationRecord{}, time.Time{}, errors.New("origin returned by Bxtion does not match the request")
 	}
 	if expectedIssuerSPKI != "" && !agentpki.EqualSPKIDigest(resp.IssuerSPKI, expectedIssuerSPKI) {
-		return GenerationRecord{}, time.Time{}, errors.New("unexpected issuer SPKI returned by Bastion")
+		return GenerationRecord{}, time.Time{}, errors.New("unexpected issuer SPKI returned by Bxtion")
 	}
 	nonce, err := agentpki.ParseNonceHex(resp.Nonce)
 	if err != nil {
-		return GenerationRecord{}, time.Time{}, errors.New("invalid nonce returned by Bastion")
+		return GenerationRecord{}, time.Time{}, errors.New("invalid nonce returned by Bxtion")
 	}
 	enrolledAt, err := time.Parse(time.RFC3339Nano, resp.EnrolledAt)
 	if err != nil {
-		return GenerationRecord{}, time.Time{}, errors.New("invalid enrolled_at returned by Bastion")
+		return GenerationRecord{}, time.Time{}, errors.New("invalid enrolled_at returned by Bxtion")
 	}
 	notBefore, err := time.Parse(time.RFC3339Nano, resp.NotBefore)
 	if err != nil {
-		return GenerationRecord{}, time.Time{}, errors.New("invalid not_before returned by Bastion")
+		return GenerationRecord{}, time.Time{}, errors.New("invalid not_before returned by Bxtion")
 	}
 	notAfter, err := time.Parse(time.RFC3339Nano, resp.NotAfter)
 	if err != nil {
-		return GenerationRecord{}, time.Time{}, errors.New("invalid not_after returned by Bastion")
+		return GenerationRecord{}, time.Time{}, errors.New("invalid not_after returned by Bxtion")
 	}
 	enrollmentExpiresAt, err := time.Parse(time.RFC3339Nano, resp.EnrollmentExpiresAt)
 	if err != nil {
-		return GenerationRecord{}, time.Time{}, errors.New("invalid enrollment_expires_at returned by Bastion")
+		return GenerationRecord{}, time.Time{}, errors.New("invalid enrollment_expires_at returned by Bxtion")
 	}
 	if !now.Before(enrollmentExpiresAt) {
-		return GenerationRecord{}, time.Time{}, errors.New("expired enrollment_expires_at returned by Bastion")
+		return GenerationRecord{}, time.Time{}, errors.New("expired enrollment_expires_at returned by Bxtion")
 	}
 
 	claims := agentpki.IdentityClaims{
@@ -1076,7 +1076,7 @@ func verifyAndBuildEnrollRecord(
 		return GenerationRecord{}, time.Time{}, fmt.Errorf("verify enrolled certificate: %w", err)
 	}
 	if !principal.NotBefore().Equal(notBefore.UTC()) || !principal.NotAfter().Equal(notAfter.UTC()) {
-		return GenerationRecord{}, time.Time{}, errors.New("validity timestamps from Bastion do not match the signed certificate")
+		return GenerationRecord{}, time.Time{}, errors.New("validity timestamps from Bxtion do not match the signed certificate")
 	}
 
 	return GenerationRecord{
@@ -1103,21 +1103,21 @@ func verifyAndBuildRenewRecord(
 	now time.Time,
 ) (GenerationRecord, time.Time, error) {
 	if resp.Name != existing.Record.Name || resp.Client != existing.Record.Client || resp.PrincipalID != existing.Record.PrincipalID {
-		return GenerationRecord{}, time.Time{}, errors.New("renewal response from Bastion does not match the enrolled identity")
+		return GenerationRecord{}, time.Time{}, errors.New("renewal response from Bxtion does not match the enrolled identity")
 	}
 	if !agentpki.EqualSPKIDigest(resp.IssuerSPKI, existing.Record.IssuerSPKI) {
-		return GenerationRecord{}, time.Time{}, errors.New("issuer SPKI changed in the renewal response from Bastion")
+		return GenerationRecord{}, time.Time{}, errors.New("issuer SPKI changed in the renewal response from Bxtion")
 	}
 	issuerCert, err := agentpki.ParseAndValidateCACert([]byte(resp.IssuerCert))
 	if err != nil {
-		return GenerationRecord{}, time.Time{}, fmt.Errorf("invalid issuer certificate in the renewal response from Bastion: %w", err)
+		return GenerationRecord{}, time.Time{}, fmt.Errorf("invalid issuer certificate in the renewal response from Bxtion: %w", err)
 	}
 	if !agentpki.EqualSPKIDigest(agentpki.SPKIDigest(issuerCert.RawSubjectPublicKeyInfo), existing.Record.IssuerSPKI) {
-		return GenerationRecord{}, time.Time{}, errors.New("issuer certificate SPKI mismatch in the renewal response from Bastion")
+		return GenerationRecord{}, time.Time{}, errors.New("issuer certificate SPKI mismatch in the renewal response from Bxtion")
 	}
 	enrollmentExpiresAt, err := time.Parse(time.RFC3339Nano, resp.EnrollmentExpiresAt)
 	if err != nil {
-		return GenerationRecord{}, time.Time{}, errors.New("invalid enrollment_expires_at in the renewal response from Bastion")
+		return GenerationRecord{}, time.Time{}, errors.New("invalid enrollment_expires_at in the renewal response from Bxtion")
 	}
 
 	rec := existing.Record
@@ -1129,15 +1129,15 @@ func verifyAndBuildRenewRecord(
 	}
 
 	if resp.Certificate == "" || resp.NotBefore == "" || resp.NotAfter == "" {
-		return GenerationRecord{}, time.Time{}, errors.New("missing renewed certificate in the response from Bastion")
+		return GenerationRecord{}, time.Time{}, errors.New("missing renewed certificate in the response from Bxtion")
 	}
 	notBefore, err := time.Parse(time.RFC3339Nano, resp.NotBefore)
 	if err != nil {
-		return GenerationRecord{}, time.Time{}, errors.New("invalid not_before in the renewal response from Bastion")
+		return GenerationRecord{}, time.Time{}, errors.New("invalid not_before in the renewal response from Bxtion")
 	}
 	notAfter, err := time.Parse(time.RFC3339Nano, resp.NotAfter)
 	if err != nil {
-		return GenerationRecord{}, time.Time{}, errors.New("invalid not_after in the renewal response from Bastion")
+		return GenerationRecord{}, time.Time{}, errors.New("invalid not_after in the renewal response from Bxtion")
 	}
 
 	claims := agentpki.IdentityClaims{
@@ -1160,7 +1160,7 @@ func verifyAndBuildRenewRecord(
 		return GenerationRecord{}, time.Time{}, fmt.Errorf("verify renewed certificate: %w", err)
 	}
 	if !principal.NotBefore().Equal(notBefore.UTC()) || !principal.NotAfter().Equal(notAfter.UTC()) {
-		return GenerationRecord{}, time.Time{}, errors.New("renewal timestamps from Bastion do not match the signed certificate")
+		return GenerationRecord{}, time.Time{}, errors.New("renewal timestamps from Bxtion do not match the signed certificate")
 	}
 
 	rec.CertificatePEM = resp.Certificate

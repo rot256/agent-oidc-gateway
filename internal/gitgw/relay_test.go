@@ -93,7 +93,7 @@ func TestRelayFetchClonePushAndStaleRef(t *testing.T) {
 		}
 	})
 
-	// 3. Refused pushes show native `[remote rejected] ... (Bastion: ...)` to real git
+	// 3. Refused pushes show native `[remote rejected] ... (Bxtion: ...)` to real git
 	//    and never touch upstream.
 	t.Run("refused_push_native_ng_output", func(t *testing.T) {
 		ownRef := concRef("alice", "feature")
@@ -108,27 +108,27 @@ func TestRelayFetchClonePushAndStaleRef(t *testing.T) {
 			{
 				name:       "branch_delete",
 				args:       []string{"push", e.url(), ":" + ownRef},
-				wantSubstr: "(Bastion: access denied: missing github:contents:write test-owner/test-repo@agent/alice/feature delete",
+				wantSubstr: "(Bxtion: access denied: missing github:contents:write test-owner/test-repo@agent/alice/feature delete",
 			},
 			{
 				name:       "tag_push",
 				args:       []string{"push", e.url(), e.mainOID + ":refs/tags/v2.0.0"},
-				wantSubstr: "(Bastion: access denied: missing github:contents:write test-owner/test-repo@tag:v2.0.0",
+				wantSubstr: "(Bxtion: access denied: missing github:contents:write test-owner/test-repo@tag:v2.0.0",
 			},
 			{
 				name:       "tag_update",
 				args:       []string{"push", "--force", e.url(), e.mainOID + ":refs/tags/v1.0.0"},
-				wantSubstr: "(Bastion: access denied: missing github:contents:write test-owner/test-repo@tag:v1.0.0 update",
+				wantSubstr: "(Bxtion: access denied: missing github:contents:write test-owner/test-repo@tag:v1.0.0 update",
 			},
 			{
 				name:       "foreign_agent_prefix",
 				args:       []string{"push", e.url(), e.mainOID + ":refs/heads/agent/bob/x"},
-				wantSubstr: "(Bastion: access denied: missing github:contents:write test-owner/test-repo@agent/bob/x",
+				wantSubstr: "(Bxtion: access denied: missing github:contents:write test-owner/test-repo@agent/bob/x",
 			},
 			{
 				name:       "notes_namespace",
 				args:       []string{"push", e.url(), e.mainOID + ":refs/notes/commits"},
-				wantSubstr: "(Bastion: ref \"refs/notes/commits\" is not under refs/heads/ or refs/tags/)",
+				wantSubstr: "(Bxtion: ref \"refs/notes/commits\" is not under refs/heads/ or refs/tags/)",
 			},
 		}
 
@@ -297,7 +297,7 @@ func TestRefusalDrainSlowPackNoTimeout(t *testing.T) {
 	env := append(e.clientEnv("alice"), testEnvBridgeDelayPackMS+"=2300")
 
 	// Build a commit with a 512 KiB incompressible blob so git's pack exceeds
-	// OS pipe buffers and must be drained by Bastion to avoid SIGPIPE.
+	// OS pipe buffers and must be drained by Bxtion to avoid SIGPIPE.
 	raw := make([]byte, 512*1024)
 	if _, err := rand.Read(raw); err != nil {
 		t.Fatal(err)
@@ -348,8 +348,8 @@ func concGitMustWithStdin(t testing.TB, dir, stdin string, args ...string) strin
 }
 
 // TestRefusalDrainCancelsOnDisconnectRevocationAndShutdown verifies that a
-// stalled client refusing to send EOF after a Bastion refusal unblocks promptly
-// on disconnect, grant revocation, or Bastion shutdown.
+// stalled client refusing to send EOF after a Bxtion refusal unblocks promptly
+// on disconnect, grant revocation, or Bxtion shutdown.
 func TestRefusalDrainCancelsOnDisconnectRevocationAndShutdown(t *testing.T) {
 	for _, cause := range []string{"disconnect", "revoke", "shutdown"} {
 		t.Run(cause, func(t *testing.T) {
@@ -416,7 +416,7 @@ func TestRefusalDrainCancelsOnDisconnectRevocationAndShutdown(t *testing.T) {
 			select {
 			case <-ngSeen:
 			case <-time.After(5 * time.Second):
-				t.Fatal("timed out waiting for Bastion ng report-status")
+				t.Fatal("timed out waiting for Bxtion ng report-status")
 			}
 
 			// Audit entry must already be logged before the stalled client's stream drains.
@@ -565,7 +565,7 @@ func TestRefusedPushLogsBeforeStreamDrains(t *testing.T) {
 			select {
 			case <-replySeen:
 			case <-time.After(5 * time.Second):
-				t.Fatal("timed out waiting for Bastion refusal reply")
+				t.Fatal("timed out waiting for Bxtion refusal reply")
 			}
 
 			// Handler must still be blocked draining client stdin while audit
@@ -761,7 +761,7 @@ func TestRefusedPushLogsBeforeStderrWait(t *testing.T) {
 // reading stdout/stderr after sending its pack and EOF cannot withhold or
 // falsify the push audit entry: the truthful per-ref ok/ng audit entry is
 // emitted as soon as upstream finishes while the connection is still open, and
-// a subsequent client disconnect or Bastion shutdown/restart neither alters nor
+// a subsequent client disconnect or Bxtion shutdown/restart neither alters nor
 // duplicates it.
 func TestForwardedPushLogsWhenAgentStopsReading(t *testing.T) {
 	makePack := func(t *testing.T, e *concEnv, oid string) []byte {
@@ -981,24 +981,24 @@ func TestForwardedPushLogsWhenAgentStopsReading(t *testing.T) {
 			t.Fatalf("ref_status = %v, want [ok %s]", g.AllRefStatus, refOK)
 		}
 
-		// Simulate Bastion shutdown/restart while the stalled connection is still open.
+		// Simulate Bxtion shutdown/restart while the stalled connection is still open.
 		if err := e.h.Close(); err != nil {
 			t.Fatalf("Handler.Close: %v", err)
 		}
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
-			t.Fatal("HandleExec did not exit after Bastion Close")
+			t.Fatal("HandleExec did not exit after Bxtion Close")
 		}
 		// The shutdown callback can finish after Close returns.
 		select {
 		case <-hookDone:
 		case <-time.After(5 * time.Second):
-			t.Fatal("beforeCancelOp hook did not finish during Bastion Close")
+			t.Fatal("beforeCancelOp hook did not finish during Bxtion Close")
 		}
 
 		if e.logBuf.String() != beforeCloseLog {
-			t.Fatalf("audit log changed after Bastion Close:\nbefore: %s\nafter:  %s", beforeCloseLog, e.logBuf.String())
+			t.Fatalf("audit log changed after Bxtion Close:\nbefore: %s\nafter:  %s", beforeCloseLog, e.logBuf.String())
 		}
 		if all := parseGitOpLogs(t, e.logBuf.String()); len(all) != 1 {
 			t.Fatalf("expected 1 git_op entry total, got %d", len(all))
@@ -1073,7 +1073,7 @@ func TestForwardedPushLogsWhenAgentStopsReading(t *testing.T) {
 			t.Fatalf("pre-revoke audit = %+v, want ok/exit=0/unpack=ok/ok_count=1", g.Main)
 		}
 
-		// Revoke the grant while the stalled connection is still open: Bastion
+		// Revoke the grant while the stalled connection is still open: Bxtion
 		// closes the operation and must leave the recorded git_op audit unchanged.
 		e.auth.Revoke("alice")
 		select {
@@ -1239,7 +1239,7 @@ func TestPushCommandListByteCap(t *testing.T) {
 		if ch.exit != 1 {
 			t.Fatalf("over-cap push exit = %d, want 1", ch.exit)
 		}
-		if !strings.Contains(ch.stderr.String(), "Bastion: push command list exceeds size limit") {
+		if !strings.Contains(ch.stderr.String(), "Bxtion: push command list exceeds size limit") {
 			t.Fatalf("over-cap stderr = %q, want size-limit refusal", ch.stderr.String())
 		}
 		if readN := ch.readN.Load(); readN > int64(limit+1) {
@@ -1271,8 +1271,8 @@ func TestPushCommandListByteCap(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected oversized git push to fail, got success:\n%s", out)
 		}
-		if !strings.Contains(out, "Bastion: push command list exceeds size limit") {
-			t.Fatalf("git push output missing Bastion size limit message:\n%s", out)
+		if !strings.Contains(out, "Bxtion: push command list exceeds size limit") {
+			t.Fatalf("git push output missing Bxtion size limit message:\n%s", out)
 		}
 		if got := len(e.upstreamPushLog()); got != beforeLog {
 			t.Fatalf("oversized git push reached upstream: log len %d, want %d", got, beforeLog)

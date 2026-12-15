@@ -106,7 +106,7 @@ const (
 )
 
 // DiscoveryMetadata holds the OpenID Connect Discovery 1.0 metadata fields
-// required by Bastion (§5.6). All endpoints come from discovery rather than
+// required by Bxtion (§5.6). All endpoints come from discovery rather than
 // hardcoded provider paths.
 type DiscoveryMetadata struct {
 	Issuer                        string   `json:"issuer"`

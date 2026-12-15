@@ -14,7 +14,7 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 )
 
-// These tests verify how the Go SDK trusts a private Bastion CA
+// These tests verify how the Go SDK trusts a private Bxtion CA
 // for container credentials. AWS_CA_BUNDLE does not apply to the container
 // credentials fetch and that a credential_process that calls curl --cacert
 // works, with environment keys outranking the profile.
@@ -97,17 +97,17 @@ func TestGoSDKCredentialProcessWithCurlCACert(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfgPath := filepath.Join(dir, "aws-config")
-	if err := os.WriteFile(cfgPath, []byte("[profile Bastion]\ncredential_process = "+scriptPath+"\nregion = us-east-1\n"), 0o600); err != nil {
+	if err := os.WriteFile(cfgPath, []byte("[profile Bxtion]\ncredential_process = "+scriptPath+"\nregion = us-east-1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out := runTrustChild(t, "AWS_CONFIG_FILE="+cfgPath, "AWS_PROFILE=Bastion",
+	out := runTrustChild(t, "AWS_CONFIG_FILE="+cfgPath, "AWS_PROFILE=Bxtion",
 		"AWS_ACCESS_KEY_ID=competing", "AWS_SECRET_ACCESS_KEY=competing") // set below, then check precedence
 	// Environment access keys take precedence over a credentials profile.
 	if !strings.Contains(out, "RETRIEVED competing") {
 		t.Errorf("environment keys should take precedence over the profile (docs say to unset them):\n%s", out)
 	}
-	out = runTrustChild(t, "AWS_CONFIG_FILE="+cfgPath, "AWS_PROFILE=Bastion")
+	out = runTrustChild(t, "AWS_CONFIG_FILE="+cfgPath, "AWS_PROFILE=Bxtion")
 	if !strings.Contains(out, "RETRIEVED AKTEST") {
-		t.Errorf("credential_process with curl --cacert did not yield Bastion credentials:\n%s", out)
+		t.Errorf("credential_process with curl --cacert did not yield Bxtion credentials:\n%s", out)
 	}
 }

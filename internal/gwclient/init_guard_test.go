@@ -13,7 +13,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/wsguard"
 )
 
-// envNoDir is gw's environment for Bastion with BX_DIR unset, so gw
+// envNoDir is gw's environment for Bxtion with BX_DIR unset, so gw
 // finds the workspace from the working directory. The search stops just
 // above workspace, the test's own directory: discovery from it or below it
 // never reaches a workspace of the caller's.
@@ -32,7 +32,7 @@ func currentGeneration(t *testing.T, gwDir string) string {
 }
 
 // TestInitKeepsValidEnrollment: bx init in a workspace already validly
-// enrolled with this Bastion (checked over real mTLS) changes nothing and
+// enrolled with this Bxtion (checked over real mTLS) changes nothing and
 // reports the existing identity, with or without --replace.
 func TestInitKeepsValidEnrollment(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
@@ -56,8 +56,8 @@ func TestInitKeepsValidEnrollment(t *testing.T) {
 }
 
 // TestInitRefusesOtherGatewayEnrollment reproduces how a bx init aimed at a
-// test Bastion replaced a workspace's real enrollment: an enrollment with
-// another Bastion is kept unless bx init --replace asks for it.
+// test Bxtion replaced a workspace's real enrollment: an enrollment with
+// another Bxtion is kept unless bx init --replace asks for it.
 func TestInitRefusesOtherGatewayEnrollment(t *testing.T) {
 	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	prod, test := startTestGateway(t, base), startTestGateway(t, base)
@@ -71,7 +71,7 @@ func TestInitRefusesOtherGatewayEnrollment(t *testing.T) {
 	var replace *ReplaceRequiredError
 	if !errors.As(err, &replace) || replace.Reason != ReplaceOtherOrigin || replace.Origin != prod.origin ||
 		replace.Name != first.Name || replace.Configured != test.origin || !strings.Contains(FormatClientError(err), `bx init --replace`) {
-		t.Fatalf("bx init for another Bastion: %v, shown as %q", err, FormatClientError(err))
+		t.Fatalf("bx init for another Bxtion: %v, shown as %q", err, FormatClientError(err))
 	}
 	if test.enrollHits.Load() != 0 || currentGeneration(t, gwDir) != first.Generation {
 		t.Fatal("the refused bx init changed the workspace or enrolled")
@@ -83,14 +83,14 @@ func TestInitRefusesOtherGatewayEnrollment(t *testing.T) {
 
 	replaced, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: test.envNoDir(t, workDir), Now: test.Now, Replace: true})
 	if err != nil || replaced.Outcome != InitReplaced || replaced.Origin != test.origin || currentGeneration(t, gwDir) != replaced.Generation {
-		t.Fatalf("bx init --replace for another Bastion: %+v, %v", replaced, err)
+		t.Fatalf("bx init --replace for another Bxtion: %+v, %v", replaced, err)
 	}
 }
 
 // TestInitRefusesParentDirectoryWorkspace: bx init run in a subdirectory
-// finds the enclosing workspace. A valid enrollment with this Bastion is
+// finds the enclosing workspace. A valid enrollment with this Bxtion is
 // reported unchanged; anything bx init would write there (replacing a
-// rejected enrollment, or one with another Bastion) needs --replace.
+// rejected enrollment, or one with another Bxtion) needs --replace.
 func TestInitRefusesParentDirectoryWorkspace(t *testing.T) {
 	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, base)
@@ -108,7 +108,7 @@ func TestInitRefusesParentDirectoryWorkspace(t *testing.T) {
 		t.Fatalf("bx init in a subdirectory of a validly enrolled workspace: %+v, %v", again, err)
 	}
 
-	// Bastion rotates its client CA: the enrollment is rejected, but it
+	// Bxtion rotates its client CA: the enrollment is rejected, but it
 	// is the parent directory's.
 	freshCA, err := agentpki.GenerateCA("test-gw client CA", gw.Now(), 365*24*time.Hour)
 	if err != nil {

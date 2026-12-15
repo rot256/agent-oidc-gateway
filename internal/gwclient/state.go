@@ -1850,7 +1850,7 @@ func stageGenerationTracked(
 // checkPrunableGenerationsLocked inspects retired generations read-only without
 // deleting or modifying anything. It mirrors pruneGenerationsLocked's safety
 // checks so Init can refuse unprunable leftover generations before contacting
-// Bastion without mutating the filesystem before acceptance.
+// Bxtion without mutating the filesystem before acceptance.
 func (w *Workspace) checkPrunableGenerationsLocked() error {
 	current, err := w.CurrentGenerationID()
 	if err != nil && !errors.Is(err, ErrNotEnrolled) {

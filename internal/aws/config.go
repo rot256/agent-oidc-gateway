@@ -42,7 +42,7 @@ func IsPermission(p string) bool {
 }
 
 // SourceIPPeer makes standing AWS access bind credentials to the address
-// Bastion sees for the agent's mTLS connection, instead of the public
+// Bxtion sees for the agent's mTLS connection, instead of the public
 // address gw detects (aws.source-ip: peer).
 const SourceIPPeer = "peer"
 
@@ -374,7 +374,7 @@ type TemplateDescription struct {
 	SourceIPFromAgent bool     `json:"source_ip_from_agent"`
 	// AllowedRegions lists the AWS Regions the template permits (all when empty).
 	AllowedRegions []string `json:"allowed_regions,omitempty"`
-	// Refused is set when Bastion policy refuses the agent a request for
+	// Refused is set when Bxtion policy refuses the agent a request for
 	// the template without a resource restriction.
 	Refused bool `json:"refused,omitempty"`
 	// AllowedTargets lists, sorted, the resource-restricted targets

@@ -161,7 +161,7 @@ func (g *grantState) termLogArgs() []any {
 
 // lifetimesCapability describes cfg's grant lifetimes for agents: the idle
 // timeout (empty for fixed grants) and the maximum lifetime (the 365d limit
-// when none is set), Bastion-wide and per rule that sets its own.
+// when none is set), Bxtion-wide and per rule that sets its own.
 func lifetimesCapability(cfg *config.Config, client string) LifetimesCapability {
 	idle := func(d time.Duration) string {
 		if d == 0 {

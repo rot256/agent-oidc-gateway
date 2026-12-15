@@ -13,7 +13,7 @@ import (
 
 // TestCertificateExpiryCancelsAtOnce lets the agent's certificate expire
 // during a git exec and a box exec while the agent is slow to close its
-// side after Bastion's end of file. The operation must be cancelled
+// side after Bxtion's end of file. The operation must be cancelled
 // when the certificate expires; only the socket's drain may wait for the
 // agent.
 func TestCertificateExpiryCancelsAtOnce(t *testing.T) {
@@ -90,7 +90,7 @@ func TestCertificateExpiryCancelsAtOnce(t *testing.T) {
 			select {
 			case <-stall.eof:
 			case <-time.After(10 * time.Second):
-				t.Fatal("Bastion did not close the connection when the certificate expired")
+				t.Fatal("Bxtion did not close the connection when the certificate expired")
 			}
 			// The agent still has not closed its side.
 			waitFor(t, "the operation to be cancelled", func() bool { return active() == 0 })

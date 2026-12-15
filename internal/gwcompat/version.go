@@ -1,4 +1,4 @@
-// Package gwcompat checks Bastion's minimum supported gw version.
+// Package gwcompat checks Bxtion's minimum supported gw version.
 package gwcompat
 
 import (

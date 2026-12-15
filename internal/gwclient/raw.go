@@ -109,7 +109,7 @@ func preflightRawRequest(refs []rawReference, getenv GetenvFunc) (rawRedeemReque
 }
 
 // Reserve the names, equals signs, NULs, and pointers for every raw variable.
-// Bastion checks the remaining space before spending any grant.
+// Bxtion checks the remaining space before spending any grant.
 func planRawEnvironment(path string, argv, env []string, refs []rawReference, in *rawRedeemRequest) error {
 	if len(refs) == 0 {
 		return checkExecSize(path, argv, env)
@@ -136,7 +136,7 @@ func (in *rawRedeemRequest) encode() error {
 		return errors.New("could not encode raw references")
 	}
 	if len(payload) > maxRawRequestBytes {
-		return safeSentinel(ErrRunUsage, ": raw references exceed Bastion's batch size limit")
+		return safeSentinel(ErrRunUsage, ": raw references exceed Bxtion's batch size limit")
 	}
 	in.payload = payload
 	return nil
@@ -206,7 +206,7 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 			}
 			return nil, ErrStoredMissing
 		case remote.Status == http.StatusRequestEntityTooLarge && remote.Code == codeRawSizeLimit:
-			return nil, safeError("raw values exceed the environment or Bastion response size limit")
+			return nil, safeError("raw values exceed the environment or Bxtion response size limit")
 		case remote.Status == http.StatusTooManyRequests && remote.RetryAfter > 0:
 			return nil, safeWrap(fmt.Sprintf("raw redemption failed: %s. Retry in %s", remote.Error(), time.Duration(remote.RetryAfter)*time.Second), remote)
 		default:

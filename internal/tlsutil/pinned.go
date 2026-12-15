@@ -26,11 +26,11 @@ const (
 
 var oidExtensionExtKeyUsage = asn1.ObjectIdentifier{2, 5, 29, 37}
 
-// ErrServerCertVerification indicates Bastion's TLS certificate failed
+// ErrServerCertVerification indicates Bxtion's TLS certificate failed
 // pin, validity, hostname, or key-usage verification.
-var ErrServerCertVerification = errors.New("could not verify the Bastion server certificate")
+var ErrServerCertVerification = errors.New("could not verify the Bxtion server certificate")
 
-// PinnedSPKI represents one pinned Bastion server leaf SubjectPublicKeyInfo.
+// PinnedSPKI represents one pinned Bxtion server leaf SubjectPublicKeyInfo.
 type PinnedSPKI struct {
 	Raw    []byte
 	SHA256 [32]byte
@@ -97,7 +97,7 @@ type PinnedTLSOptions struct {
 }
 
 // PinnedGatewayTLSConfig returns a TLS 1.3 + X25519MLKEM768 client config that
-// authenticates Bastion solely by pinned leaf SPKI, leaf time validity,
+// authenticates Bxtion solely by pinned leaf SPKI, leaf time validity,
 // SAN VerifyHostname against origin, and EKU OID 2.5.29.37 ServerAuth check
 // via a mandatory VerifyConnection callback. No system roots, CA chain
 // verification, CN fallback, session tickets, or insecure bypass are used.
@@ -128,10 +128,10 @@ func PinnedGatewayTLSConfig(origin CanonicalOrigin, pins []PinnedSPKI, opts Pinn
 		},
 	}
 	if opts.ClientCert != nil {
-		// Present the enrollment's certificate whenever Bastion asks
-		// for one, even when its issuer is not among the CAs Bastion
+		// Present the enrollment's certificate whenever Bxtion asks
+		// for one, even when its issuer is not among the CAs Bxtion
 		// lists (a rotated client CA under a new name). Selecting from
-		// Certificates would send none then, and Bastion would answer
+		// Certificates would send none then, and Bxtion would answer
 		// as for a caller without any enrollment; presented, it is refused
 		// with a certificate alert gw reports as a stale enrollment.
 		cert := *opts.ClientCert

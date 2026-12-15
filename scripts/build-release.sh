@@ -72,7 +72,7 @@ if [[ "$mode" == "checksums" ]]; then
   [[ -z "$arch" ]] || usage
   (
     cd "$out_dir"
-    bx_srv="bastion_${tag}_linux"
+    bx_srv="bxtion_${tag}_linux"
     bx_linux="bx_${tag}_linux"
     bx_darwin="bx_${tag}_darwin"
     sha256sum \
@@ -115,7 +115,7 @@ mkdir -p "$out_dir"
 
 # bx ships as bx_<tag>_<os>_<arch>.tar.gz: the bx binary, a gw compatibility
 # link pointing at bx, and the agent skill (skill/SKILL.md and
-# skill/references/), staged here first. Bastion itself ships for Linux only.
+# skill/references/), staged here first. Bxtion itself ships for Linux only.
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 
@@ -127,8 +127,8 @@ CGO_ENABLED=0 GOOS="${target_os}" GOARCH="${arch}" go build -trimpath -buildvcs=
 ln -s bx "${stage}/gw"
 
 if [[ "${target_os}" == "linux" ]]; then
-  srv_bin="${out_dir}/bastion_${tag}_linux_${arch}"
-  CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "${ldflags}" -o "${srv_bin}" ./cmd/bastion
+  srv_bin="${out_dir}/bxtion_${tag}_linux_${arch}"
+  CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "${ldflags}" -o "${srv_bin}" ./cmd/bxtion
   for bin in "${srv_bin}" "${cli_bin}"; do
     if [[ ! -x "${bin}" ]]; then
       echo "expected executable binary at ${bin}" >&2
@@ -156,7 +156,7 @@ if [[ "${target_os}" == "linux" ]]; then
     fi
     got_srv="$("${srv_bin}" -version)"
     if [[ "${got_srv}" != "${tag}" ]]; then
-      echo "unexpected bastion -version output: got '${got_srv}', want '${tag}'" >&2
+      echo "unexpected bxtion -version output: got '${got_srv}', want '${tag}'" >&2
       exit 1
     fi
   fi

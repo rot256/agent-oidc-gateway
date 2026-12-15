@@ -30,25 +30,25 @@ import (
 )
 
 // The agent skill says, for every `gw add` it shows, what the usual policy
-// (examples/bastion.yaml) does with it. Each `gw add` line in a code block
+// (examples/bxtion.yaml) does with it. Each `gw add` line in a code block
 // ends with a claim comment, read by TestSkillAddClaims:
 //
 //	gw add sign:commit                  # needs approval
 //	gw add hcloud:read=<project>        # staging: standing; prod: needs approval
 //
 // A note may follow: "(exit N)", the status gw add exits with, as in
-// "# needs approval (exit 10)", or after "refused" Bastion's error code,
+// "# needs approval (exit 10)", or after "refused" Bxtion's error code,
 // as in "# refused (invalid_pairs)"; a refusal without one is
 // permission_denied.
 // The claims are "standing" (every pair is standing access, so the gw add is
 // not needed at all), "no approval" (nothing waits and at least one pair is
 // granted at once), "needs approval" (the request waits for a human) and
-// "refused" (Bastion rejects the request). A line naming <project> has
+// "refused" (Bxtion rejects the request). A line naming <project> has
 // one claim for every configured Hetzner project, or a single claim that
 // holds for all of them.
 //
 // The test runs each line as gw does: gw add's own argument parser, then the
-// request it sends, answered by a Bastion instance running examples/bastion.yaml.
+// request it sends, answered by a Bxtion instance running examples/bxtion.yaml.
 
 type skillClaim string
 
@@ -69,7 +69,7 @@ const (
 	skillAgentPublicIP = "1.2.3.4"
 )
 
-// skillPlaceholders are replaced by names from examples/bastion.yaml.
+// skillPlaceholders are replaced by names from examples/bxtion.yaml.
 var skillPlaceholders = strings.NewReplacer(
 	"OWNER/REPO", "acme/widgets",
 	"OWNER/NUMBER", "acme/7",
@@ -187,7 +187,7 @@ func shellWords(command string) (words []string, ok bool) {
 }
 
 // claimNote is the optional note after the claims: "(exit N)", the status gw
-// add exits with, or, after "refused", Bastion's error code, as in
+// add exits with, or, after "refused", Bxtion's error code, as in
 // "# refused (invalid_pairs)". A refusal without a code note is a policy
 // refusal, permission_denied.
 var claimNote = regexp.MustCompile(`\s*\((?:exit ([0-9]+)|([a-z_]+))\)$`)
@@ -244,7 +244,7 @@ func parseSkillClaims(comment string) (map[string]skillClaim, skillClaimNote, bo
 	return out, note, true
 }
 
-// skillGateway is a Bastion instance running examples/bastion.yaml with one enrolled
+// skillGateway is a Bxtion instance running examples/bxtion.yaml with one enrolled
 // agent with nothing granted or pending.
 type skillGateway struct {
 	mgr       *credservice.Manager
@@ -257,7 +257,7 @@ func newSkillGateway(t *testing.T, exampleYAML []byte, cf *cffake.Fake) *skillGa
 	t.Helper()
 	cfg, err := config.ParseStrict(exampleYAML)
 	if err != nil {
-		t.Fatalf("examples/bastion.yaml: %v", err)
+		t.Fatalf("examples/bxtion.yaml: %v", err)
 	}
 	enrolled.Config(t, cfg, time.Now())
 	cfg.Agent.HTTPSOrigin = enrolled.Origin
@@ -267,7 +267,7 @@ func newSkillGateway(t *testing.T, exampleYAML []byte, cf *cffake.Fake) *skillGa
 		credservice.WithCloudflareOptions(cloudflare.WithBaseURL(cf.BaseURL()), cloudflare.WithUpstreamCA(cf.CAPEM)),
 	)
 	if err != nil {
-		t.Fatalf("NewUnlocked(examples/bastion.yaml): %v", err)
+		t.Fatalf("NewUnlocked(examples/bxtion.yaml): %v", err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
 	// Another agent stores a secret, whose reference stands for
@@ -294,8 +294,8 @@ func (g *skillGateway) call(t *testing.T, method, route string, body []byte) *ht
 	return out
 }
 
-// skillOutcome is what Bastion did with a gw add: the claim it bears
-// out, the status gw add exits with, and for a refusal Bastion's error
+// skillOutcome is what Bxtion did with a gw add: the claim it bears
+// out, the status gw add exits with, and for a refusal Bxtion's error
 // code and response.
 type skillOutcome struct {
 	claim skillClaim
@@ -304,7 +304,7 @@ type skillOutcome struct {
 	why   string
 }
 
-// add sends what gw add sends for cmd and says what Bastion did with it.
+// add sends what gw add sends for cmd and says what Bxtion did with it.
 func (g *skillGateway) add(t *testing.T, cmd addCommand) skillOutcome {
 	t.Helper()
 	in := cmd.input
@@ -377,7 +377,7 @@ func checkSkillAddClaims(t *testing.T, dir string, errorf func(format string, ar
 		}
 	})
 	if len(projects) == 0 {
-		t.Fatal("examples/bastion.yaml configures no Hetzner project")
+		t.Fatal("examples/bxtion.yaml configures no Hetzner project")
 	}
 	cf := cffake.New(t, false)
 
@@ -474,7 +474,7 @@ func checkSkillAddClaims(t *testing.T, dir string, errorf func(format string, ar
 }
 
 // TestSkillAddClaims checks the approval claim on every `gw add` the skill
-// shows against examples/bastion.yaml.
+// shows against examples/bxtion.yaml.
 func TestSkillAddClaims(t *testing.T) {
 	t.Parallel()
 	checkSkillAddClaims(t, skillDir, t.Errorf)

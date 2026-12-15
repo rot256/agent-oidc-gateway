@@ -1,5 +1,5 @@
 // Package decider implements automatic permission deciders (Jev and OpenAI)
-// that judge whether a requested Bastion permission fits an owner-approved
+// that judge whether a requested Bxtion permission fits an owner-approved
 // intent.
 package decider
 

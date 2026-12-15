@@ -39,7 +39,7 @@ func (u *e2eUIAuth) LoginAuthorizeURL(_ context.Context, redirectURI, state, non
 	u.lastChallenge = codeChallenge
 	u.lastRedirect = redirectURI
 	u.mu.Unlock()
-	return "https://idp.example.com/authorize?client_id=bastion-gw1-ui&state=" + url.QueryEscape(state), nil
+	return "https://idp.example.com/authorize?client_id=bxtion-gw1-ui&state=" + url.QueryEscape(state), nil
 }
 
 func (u *e2eUIAuth) ExchangeAndVerifyUser(_ context.Context, code, redirectURI, codeVerifier, expectedNonce string) (idp.User, error) {

@@ -208,7 +208,7 @@ func WrapLegacyEnv(getenv GetenvFunc, lookup func(string) (string, bool), warner
 	}
 }
 
-// IsSigningKeySentinel reports whether key is either the canonical bx:bastion
+// IsSigningKeySentinel reports whether key is either the canonical bx:bxtion
 // sentinel or the deprecated gw:gateway sentinel.
 func IsSigningKeySentinel(key string) (sentinel bool, legacy bool) {
 	switch key {

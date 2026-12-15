@@ -228,7 +228,7 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 			t.Fatalf("stdout missing %q:\n%s", want, outStr)
 		}
 	}
-	// A second workspace gets its own name; Bastion proposes the same
+	// A second workspace gets its own name; Bxtion proposes the same
 	// slug, so it gets demo-app-2.
 	workDir2 := filepath.Join(dir, "workspace2")
 	if err := os.Mkdir(workDir2, 0o755); err != nil {
@@ -264,7 +264,7 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 	code = run(context.Background(), []string{"init", "--replace"}, sub, getenv, &stdout, &stderr, nowFn)
 	if code != exitOK || !strings.HasPrefix(stdout.String(), "status: replaced\nname: demo-app-3\n") ||
 		!strings.Contains(stdout.String(), "workspace: "+filepath.Join(workDir, ".bx")+"\n") ||
-		stderr.String() != "bx: Bastion no longer accepts demo-app (its certificate expired); enrolled as demo-app-3\n" {
+		stderr.String() != "bx: Bxtion no longer accepts demo-app (its certificate expired); enrolled as demo-app-3\n" {
 		t.Fatalf("bx init --replace: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 	curNow = curNow.Add(time.Second)
@@ -272,7 +272,7 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 	stderr.Reset()
 	code = run(context.Background(), []string{"init"}, workDir2, getenvIn(workDir2), &stdout, &stderr, nowFn)
 	if code != exitOK || !strings.HasPrefix(stdout.String(), "status: replaced\nname: demo-app-4\n") ||
-		stderr.String() != "bx: Bastion no longer accepts demo-app-2 (its certificate expired); enrolled as demo-app-4\n" {
+		stderr.String() != "bx: Bxtion no longer accepts demo-app-2 (its certificate expired); enrolled as demo-app-4\n" {
 		t.Fatalf("bx init over an expired enrollment: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 
@@ -409,7 +409,7 @@ func TestCLIInitInvalidProxyGuidance(t *testing.T) {
 				"HTTPS_PROXY":           "http://user:proxy-secret-canary@bad host:8080",
 			},
 			want:   "bx init: invalid HTTPS_PROXY (use http://host[:port] or https://host[:port])",
-			forbid: []string{"could not reach Bastion", "proxy-secret-canary", "bad host"},
+			forbid: []string{"could not reach Bxtion", "proxy-secret-canary", "bad host"},
 		},
 		{
 			name: "bare_host_port",
@@ -420,7 +420,7 @@ func TestCLIInitInvalidProxyGuidance(t *testing.T) {
 				"HTTPS_PROXY":           "proxy.internal:3128",
 			},
 			want:   "bx init: invalid HTTPS_PROXY (use http://host[:port] or https://host[:port])",
-			forbid: []string{"could not reach Bastion", "proxy.internal"},
+			forbid: []string{"could not reach Bxtion", "proxy.internal"},
 		},
 		{
 			name: "unsupported_scheme",
@@ -431,7 +431,7 @@ func TestCLIInitInvalidProxyGuidance(t *testing.T) {
 				"HTTPS_PROXY":           "socks5://user:proxy-secret-canary@127.0.0.1:1080",
 			},
 			want:   "bx init: invalid HTTPS_PROXY (use http://host[:port] or https://host[:port])",
-			forbid: []string{"could not reach Bastion", "proxy-secret-canary", "socks5"},
+			forbid: []string{"could not reach Bxtion", "proxy-secret-canary", "socks5"},
 		},
 		{
 			name: "out_of_range_port",
@@ -442,7 +442,7 @@ func TestCLIInitInvalidProxyGuidance(t *testing.T) {
 				"HTTPS_PROXY":           "http://127.0.0.1:65536",
 			},
 			want:   "bx init: invalid HTTPS_PROXY (use http://host[:port] or https://host[:port])",
-			forbid: []string{"could not reach Bastion", "65536"},
+			forbid: []string{"could not reach Bxtion", "65536"},
 		},
 		{
 			name: "missing_proxy_ca_file",
@@ -454,7 +454,7 @@ func TestCLIInitInvalidProxyGuidance(t *testing.T) {
 				gwclient.EnvProxyCAFile: filepath.Join(dir, "missing-ca-canary.pem"),
 			},
 			want:   "bx init: invalid or unreadable BX_PROXY_CA_FILE",
-			forbid: []string{"could not reach Bastion", "missing-ca-canary.pem"},
+			forbid: []string{"could not reach Bxtion", "missing-ca-canary.pem"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

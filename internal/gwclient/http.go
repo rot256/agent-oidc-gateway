@@ -52,15 +52,15 @@ func doJSONPost(ctx context.Context, client *http.Client, urlStr, bearerToken st
 
 const maxParsedRetryAfterSeconds = 365 * 24 * 3600
 
-// ErrInvalidResponse indicates a malformed or non-UTF-8 Bastion JSON response.
-var ErrInvalidResponse = errors.New("malformed Bastion JSON response")
+// ErrInvalidResponse indicates a malformed or non-UTF-8 Bxtion JSON response.
+var ErrInvalidResponse = errors.New("malformed Bxtion JSON response")
 
-var errResponseTooLarge = errors.New("response from Bastion exceeds the size limit")
+var errResponseTooLarge = errors.New("response from Bxtion exceeds the size limit")
 
 type rawJSONBody []byte
 
 // TransportError classifies a local HTTP transport or serialization failure
-// when talking to Bastion so agent diagnostics never print raw Go
+// when talking to Bxtion so agent diagnostics never print raw Go
 // url/net/TLS error strings.
 type TransportError struct {
 	message string
@@ -78,35 +78,35 @@ func wrapTransportError(fallback string, err error) error {
 		return err
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return &TransportError{message: "Bastion request timed out", cause: err}
+		return &TransportError{message: "Bxtion request timed out", cause: err}
 	}
 	if isServerCertError(err) {
-		return &TransportError{message: "Bastion server certificate verification failed", cause: err}
+		return &TransportError{message: "Bxtion server certificate verification failed", cause: err}
 	}
 	if msg, ok := proxyConfigErrorMessage(err); ok {
 		return &TransportError{message: msg, cause: err}
 	}
 	if alert, ok := tlsutil.PeerAlert(err); ok {
-		// Bastion answered, and refused the connection.
+		// Bxtion answered, and refused the connection.
 		if tlsutil.IsClientCertificateAlert(alert) {
 			return &TransportError{
-				message: "Bastion no longer accepts this workspace's enrollment (" + alert.Error() + "); run \"bx init\" to enroll again",
+				message: "Bxtion no longer accepts this workspace's enrollment (" + alert.Error() + "); run \"bx init\" to enroll again",
 				cause:   fmt.Errorf("%w: %w", ErrEnrollmentRejected, err),
 			}
 		}
-		return &TransportError{message: "Bastion refused the TLS connection (" + alert.Error() + ")", cause: err}
+		return &TransportError{message: "Bxtion refused the TLS connection (" + alert.Error() + ")", cause: err}
 	}
 	return &TransportError{message: fallback, cause: err}
 }
 
-// ErrEnrollmentRejected marks a Bastion instance that refuses the workspace's client
+// ErrEnrollmentRejected marks a Bxtion instance that refuses the workspace's client
 // certificate during the TLS handshake, as after its client CA was rotated.
-var ErrEnrollmentRejected = errors.New("the workspace's client certificate was rejected by Bastion")
+var ErrEnrollmentRejected = errors.New("the workspace's client certificate was rejected by Bxtion")
 
 func readBoundedGatewayResponse(resp *http.Response, maxBytes int64) ([]byte, error) {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return nil, wrapTransportError("could not read Bastion response", err)
+		return nil, wrapTransportError("could not read Bxtion response", err)
 	}
 	if int64(len(raw)) > maxBytes {
 		return nil, errResponseTooLarge
@@ -227,14 +227,14 @@ func doJSONRequestWithObserver(ctx context.Context, client *http.Client, method,
 				if errors.Is(err, ErrInvalidUTF8) || errors.Is(err, ErrInvalidJSON) {
 					return err
 				}
-				return wrapTransportError("could not encode Bastion request", err)
+				return wrapTransportError("could not encode Bxtion request", err)
 			}
 			bodyReader = bytes.NewReader(payload)
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, method, urlStr, bodyReader)
 	if err != nil {
-		return wrapTransportError("could not build Bastion request", err)
+		return wrapTransportError("could not build Bxtion request", err)
 	}
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -264,7 +264,7 @@ func doJSONRequestWithObserver(ctx context.Context, client *http.Client, method,
 		return ErrInvalidResponse
 	}
 	// Do not pass RejectUnknownMembers on server responses so additive fields
-	// in newer Bastion releases remain forward-compatible with installed gw
+	// in newer Bxtion releases remain forward-compatible with installed gw
 	// binaries.
 	if err := strictjson.Unmarshal(trimmed, dst); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidResponse, err)
@@ -279,7 +279,7 @@ func doTextGet(ctx context.Context, client *http.Client, urlStr string, maxBytes
 func doTextGetWithObserver(ctx context.Context, client *http.Client, urlStr string, maxBytes int64, observe func(*http.Response)) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
 	if err != nil {
-		return "", wrapTransportError("could not build Bastion request", err)
+		return "", wrapTransportError("could not build Bxtion request", err)
 	}
 	req.Header.Set("Accept", "text/markdown, application/json;q=0.9")
 
@@ -297,7 +297,7 @@ func doTextGetWithObserver(ctx context.Context, client *http.Client, urlStr stri
 		return "", err
 	}
 	if !utf8.Valid(raw) {
-		return "", errors.New("the documentation response from Bastion is not valid UTF-8")
+		return "", errors.New("the documentation response from Bxtion is not valid UTF-8")
 	}
 	return string(raw), nil
 }
@@ -306,7 +306,7 @@ func doGatewayRequest(client *http.Client, req *http.Request) (*http.Response, e
 	req.Header.Set("User-Agent", BinaryName+"/"+buildinfo.Version)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, wrapTransportError("could not reach Bastion", err)
+		return nil, wrapTransportError("could not reach Bxtion", err)
 	}
 	return resp, nil
 }
@@ -361,10 +361,10 @@ func parseRemoteAPIError(resp *http.Response, body []byte) *RemoteAPIError {
 	return apiErr
 }
 
-// maxPolicyMessage bounds Bastion explanation gw prints for a refusal.
+// maxPolicyMessage bounds Bxtion explanation gw prints for a refusal.
 const maxPolicyMessage = 512
 
-// boundedPolicyMessage returns Bastion's refusal explanation sanitized
+// boundedPolicyMessage returns Bxtion's refusal explanation sanitized
 // for display (so every sink of Error is safe) and cut at maxPolicyMessage
 // bytes on a rune boundary.
 func boundedPolicyMessage(msg string) string {

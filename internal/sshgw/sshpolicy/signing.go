@@ -16,7 +16,7 @@ import (
 )
 
 var (
-	// ErrSigningNotConfigured indicates Bastion has no SSH signing key configured.
+	// ErrSigningNotConfigured indicates Bxtion has no SSH signing key configured.
 	ErrSigningNotConfigured = errors.New("commit signing is not configured")
 	// ErrPayloadTooLarge indicates a signing payload exceeded MaxSignPayloadBytes.
 	ErrPayloadTooLarge = errors.New("signing payload exceeds maximum size")

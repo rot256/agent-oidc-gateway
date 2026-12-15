@@ -245,7 +245,7 @@ func printCapsUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: bx caps [--full] [--json]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Show the capabilities this workspace identity can request (named sets of")
-	fmt.Fprintln(w, "permissions Bastion owner defined, requested with bx add <name>[=OWNER/REPO]),")
+	fmt.Fprintln(w, "permissions Bxtion owner defined, requested with bx add <name>[=OWNER/REPO]),")
 	fmt.Fprintln(w, "its live grants and its standing access.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Options:")
@@ -257,7 +257,7 @@ func printCapsUsage(w io.Writer) {
 func printDocsUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: bx docs [<topic>]")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Show Bastion documentation for a topic (default: overview).")
+	fmt.Fprintln(w, "Show Bxtion documentation for a topic (default: overview).")
 }
 
 func resolveAutoSourceIP(ctx context.Context, opts cliOptions) (string, error) {
@@ -545,9 +545,9 @@ func runAdd(ctx context.Context, args []string, opts cliOptions) int {
 		fmt.Fprintf(&subBuf, "source_ip: %s\n", gwclient.SanitizeDisplayText(resolvedIP))
 	}
 	printRequestSubmission(&subBuf, res)
-	committedNote := "request was committed on Bastion"
+	committedNote := "request was committed on Bxtion"
 	if res.RequestID != "" {
-		committedNote = fmt.Sprintf("request %s was committed on Bastion", gwclient.SanitizeDisplayText(res.RequestID))
+		committedNote = fmt.Sprintf("request %s was committed on Bxtion", gwclient.SanitizeDisplayText(res.RequestID))
 	}
 	if !writeCheckedOutput(opts.stdout, opts.stderr, "bx add", subBuf.Bytes(), committedNote) {
 		return exitError
@@ -584,7 +584,7 @@ func runWait(ctx context.Context, args []string, opts cliOptions) int {
 		return exitError
 	}
 	if len(page.Requests) == 0 {
-		fmt.Fprintln(opts.stderr, "bx wait: no pending request (pending requests do not survive a Bastion restart); run \"bx add\" to request access")
+		fmt.Fprintln(opts.stderr, "bx wait: no pending request (pending requests do not survive a Bxtion restart); run \"bx add\" to request access")
 		return exitError
 	}
 	view := page.Requests[0]
@@ -600,7 +600,7 @@ func runWait(ctx context.Context, args []string, opts cliOptions) int {
 	}
 	var outBuf bytes.Buffer
 	printRequestView(&outBuf, view, true)
-	waitNote := fmt.Sprintf("request %s reached status %s on Bastion",
+	waitNote := fmt.Sprintf("request %s reached status %s on Bxtion",
 		gwclient.SanitizeDisplayText(view.RequestID),
 		gwclient.SanitizeDisplayText(string(view.Status)),
 	)
@@ -643,7 +643,7 @@ func runClear(ctx context.Context, args []string, opts cliOptions) int {
 	if len(res.CanceledRequestIDs) == 0 {
 		fmt.Fprintln(&outBuf, "no pending request")
 	} else {
-		committedNote = "pending request was canceled on Bastion"
+		committedNote = "pending request was canceled on Bxtion"
 		for _, id := range res.CanceledRequestIDs {
 			fmt.Fprintf(&outBuf, "canceled: %s\n", gwclient.SanitizeDisplayText(id))
 		}
@@ -956,7 +956,7 @@ func runRm(ctx context.Context, args []string, opts cliOptions) int {
 
 	var outBuf bytes.Buffer
 	printReleaseResponse(&outBuf, res)
-	if !writeCheckedOutput(opts.stdout, opts.stderr, "bx rm", outBuf.Bytes(), "release was committed on Bastion") {
+	if !writeCheckedOutput(opts.stdout, opts.stderr, "bx rm", outBuf.Bytes(), "release was committed on Bxtion") {
 		return exitError
 	}
 	return exitOK

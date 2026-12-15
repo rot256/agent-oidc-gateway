@@ -19,7 +19,7 @@ func testNativeGitProxyContainment(t *testing.T, env []string, work, gw, repoURL
 			got := runCommand(t, work, append(append([]string(nil), env...), extraEnv...),
 				gw, "run", "git", "ls-remote", remote, "HEAD")
 			if strings.Contains(got.out+got.err, proxyFixtureToken) {
-				t.Fatal("Bastion credential reached native Git output")
+				t.Fatal("Bxtion credential reached native Git output")
 			}
 			return got
 		}
@@ -62,7 +62,7 @@ func testNativeGitProxyContainment(t *testing.T, env []string, work, gw, repoURL
 			got := run(t, nil, "https://github.com/Acme/redirect-same.git")
 			// Git protocol v2 can issue a separate ls-refs after discovery.
 			if got.code != 0 || !strings.Contains(got.out, "\tHEAD") || upstreamCalls.Load()-before < 2 {
-				t.Errorf("Git did not follow the redirect through Bastion: exit %d, requests %d", got.code, upstreamCalls.Load()-before)
+				t.Errorf("Git did not follow the redirect through Bxtion: exit %d, requests %d", got.code, upstreamCalls.Load()-before)
 			}
 		})
 		t.Run("off host redirect", func(t *testing.T) {
@@ -151,7 +151,7 @@ exit "$status"`)
 					tmpDir = path("tmpdir")
 				}
 				// The native reference sees the same PATH, including the
-				// caller's git -> gw links. The comparison needs no Bastion grant.
+				// caller's git -> gw links. The comparison needs no Bxtion grant.
 				pathEnv := path("preferred") + ":" + tc.lookup
 				childEnv := append(append([]string(nil), env...),
 					"PATH="+pathEnv,

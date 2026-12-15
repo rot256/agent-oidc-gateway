@@ -45,7 +45,7 @@ func newLogsServer(t *testing.T, windowBytes int, http2 bool) *logsServer {
 	ls.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() { ls.returned <- struct{}{} }()
 		// The listener is the test's own; present the reader's verified
-		// client certificate as Bastion's TLS listener would.
+		// client certificate as Bxtion's TLS listener would.
 		r.TLS = reader.TLS
 		h.ServeHTTP(w, r)
 	}))
@@ -98,7 +98,7 @@ func (ls *logsServer) waitReturned(t *testing.T, what string) {
 }
 
 // An HTTP/2 client that closes the stream mid-transfer must not crash the
-// Bastion: the handler waits for its grant watcher before net/http releases
+// Bxtion: the handler waits for its grant watcher before net/http releases
 // the response writer.
 func TestAgentLogsHTTP2ClientAbort(t *testing.T) {
 	ls := newLogsServer(t, 8<<20, true)
@@ -118,7 +118,7 @@ func TestAgentLogsHTTP2ClientAbort(t *testing.T) {
 }
 
 // Ending the grant while an HTTP/2 client reads gives the client a failed
-// transfer, and Bastion survives the grant watcher firing at any point.
+// transfer, and Bxtion survives the grant watcher firing at any point.
 func TestAgentLogsHTTP2GrantEndsMidStream(t *testing.T) {
 	for _, end := range []string{"revoke", "release"} {
 		t.Run(end, func(t *testing.T) {

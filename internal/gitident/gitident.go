@@ -1,6 +1,6 @@
 // Package gitident holds the syntax rules for the Git author and committer
-// identity Bastion signs commits for (github.identity). Config loading,
-// the commit signer and capabilities discovery share it, so Bastion never
+// identity Bxtion signs commits for (github.identity). Config loading,
+// the commit signer and capabilities discovery share it, so Bxtion never
 // advertises an identity it would refuse to sign.
 package gitident
 

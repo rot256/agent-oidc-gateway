@@ -23,7 +23,7 @@ func SigningPermissionCapabilities() []grantval.PermissionCapability {
 	}
 }
 
-// CommitIdentityCapability is the identity Bastion requires on both the
+// CommitIdentityCapability is the identity Bxtion requires on both the
 // author and the committer of every commit it signs (github.identity, §7).
 // It is a deployment fact, not a secret: it ends up in every signed commit.
 type CommitIdentityCapability struct {

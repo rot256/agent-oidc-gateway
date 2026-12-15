@@ -1,4 +1,4 @@
-// Package docs serves Bastion's embedded agent documentation.
+// Package docs serves Bxtion's embedded agent documentation.
 package docs
 
 import "embed"

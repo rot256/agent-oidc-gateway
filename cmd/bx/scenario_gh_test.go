@@ -6,7 +6,7 @@ import (
 )
 
 // runScenarioPRLifecycle runs the gw binary's `gh pr create`, `gh pr view`
-// and `gh pr merge --match-head-commit` against the in-process Bastion and
+// and `gh pr merge --match-head-commit` against the in-process Bxtion and
 // its fake GitHub API: a stale head SHA is refused and the exact one merges.
 func runScenarioPRLifecycle(t *testing.T, sc scenarioContext) {
 	t.Helper()

@@ -119,7 +119,7 @@ func safePostcheckID(id string) string {
 // raises an audit alert when it no longer satisfies the scope the request was
 // authorized under (Astra 8). An alert, or its absence, describes the state
 // observed at the time of the re-read only. The provider offers no conditional writes, so a
-// writer outside Bastion can still relabel or reattach a resource between
+// writer outside Bxtion can still relabel or reattach a resource between
 // the last pre-flight read and dispatch. This turns that race into an alert;
 // it cannot undo the mutation.
 func (h *Handler) verifyAfterDispatch(

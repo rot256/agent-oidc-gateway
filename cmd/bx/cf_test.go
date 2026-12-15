@@ -78,14 +78,14 @@ func TestCFRunsWithoutGateway(t *testing.T) {
 	if got, want := stdout.String(), "native --version bx-no-cloudflare-grant https://no-gateway.invalid/client/v4\n"; got != want {
 		t.Fatalf("stdout = %q, want %q", got, want)
 	}
-	if got, want := stderr.String(), "bx cf: could not load Cloudflare settings from Bastion; enroll with \"bx init\" and set BX_CA_FILE; cf commands that call the Cloudflare API will fail\n"; got != want {
+	if got, want := stderr.String(), "bx cf: could not load Cloudflare settings from Bxtion; enroll with \"bx init\" and set BX_CA_FILE; cf commands that call the Cloudflare API will fail\n"; got != want {
 		t.Fatalf("stderr = %q, want %q", got, want)
 	}
 }
 
-// TestCFOnGatewayWithoutCloudflare runs bx cf against a Bastion instance without
+// TestCFOnGatewayWithoutCloudflare runs bx cf against a Bxtion instance without
 // Cloudflare: it reports the same ErrCloudflareNotConfigured message as
-// bx run's Cloudflare selector, and cf still runs without a Bastion route.
+// bx run's Cloudflare selector, and cf still runs without a Bxtion route.
 func TestCFOnGatewayWithoutCloudflare(t *testing.T) {
 	gateway := startCLIRealGateway(t, time.Now(), 30*24*time.Hour)
 	dir := t.TempDir()

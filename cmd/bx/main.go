@@ -40,7 +40,7 @@ type cliOptions struct {
 	resolveAutoIP func(context.Context, gwclient.GetenvFunc) (string, error)
 	invokedAs     string
 	legacyWarner  *gwclient.LegacyWarner
-	// ghTheme is set by bx gh for Bastion-routed commands on a color
+	// ghTheme is set by bx gh for Bxtion-routed commands on a color
 	// terminal; see ghThemeProbe.
 	ghTheme *ghThemeProbe
 }
@@ -345,9 +345,9 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 		fmt.Fprintln(w, runUsage)
 		fmt.Fprintln(w, "  BX_ALLOW_MISSING=1  Omit environment variables whose raw grants or stored secrets are unavailable")
 		fmt.Fprintln(w, "")
-		fmt.Fprintln(w, "Running \"bx run gh\" or \"bx run git\" starts Bastion's local HTTPS GitHub proxy")
+		fmt.Fprintln(w, "Running \"bx run gh\" or \"bx run git\" starts Bxtion's local HTTPS GitHub proxy")
 		fmt.Fprintln(w, "(scoped read grants work for supported gh views; other operations need github:token).")
-		fmt.Fprintln(w, "Explicit AWS or Hetzner selectors require Bastion, even for version checks.")
+		fmt.Fprintln(w, "Explicit AWS or Hetzner selectors require Bxtion, even for version checks.")
 		fmt.Fprintln(w, "Local commands work offline with provider selectors and references unset.")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "Raw references are redeemed before exec. A child failure still spends the use,")
@@ -356,18 +356,18 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 		return true
 	case "aws":
 		fmt.Fprintln(w, "Usage: bx aws [<aws args>]")
-		fmt.Fprintln(w, "Run the native AWS CLI with an isolated home and Bastion credentials.")
+		fmt.Fprintln(w, "Run the native AWS CLI with an isolated home and Bxtion credentials.")
 		return true
 	case "ssh":
 		printSSHUsage(w)
 		return true
 	case "hcloud":
 		fmt.Fprintln(w, "Usage: bx hcloud [<hcloud args>]")
-		fmt.Fprintln(w, "Run the native hcloud CLI with Bastion credentials and isolated config.")
+		fmt.Fprintln(w, "Run the native hcloud CLI with Bxtion credentials and isolated config.")
 		return true
 	case "cf":
 		fmt.Fprintln(w, "Usage: bx cf [<cf args>]")
-		fmt.Fprintln(w, "Run the Cloudflare cf CLI with its API requests sent through Bastion.")
+		fmt.Fprintln(w, "Run the Cloudflare cf CLI with its API requests sent through Bxtion.")
 		fmt.Fprintln(w, "  BX_CLOUDFLARE_GRANT=<scope>@<zone>|<scope>@account  Grant to use when several are live")
 		return true
 	case "git":
@@ -395,19 +395,19 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "                                         Release active grants")
 	fmt.Fprintln(w, "  status [--full | <request_id>]         List grants and requests, or check one request")
 	fmt.Fprintln(w, "  caps [--full] [--json]                 Show workspace identity, catalog, and live grants")
-	fmt.Fprintln(w, "  docs [<topic>]                         Show Bastion documentation (default: overview)")
-	fmt.Fprintln(w, "  logs                                   Print Bastion's log of the last 24 hours (needs gateway:logs)")
+	fmt.Fprintln(w, "  docs [<topic>]                         Show Bxtion documentation (default: overview)")
+	fmt.Fprintln(w, "  logs                                   Print Bxtion's log of the last 24 hours (needs gateway:logs)")
 	fmt.Fprintln(w, "  tokenize [--description <text>]        Store a secret from stdin and print its bxref:stored/<id>")
 	fmt.Fprintln(w, "  tokenize --list                        List stored secrets you stored or hold a grant on")
 	fmt.Fprintln(w, "  tokenize --delete <ref>... | --all     Delete stored secrets (needs token:delete)")
-	fmt.Fprintln(w, "  run PROG [ARGS...]                     Run a program with Bastion access")
+	fmt.Fprintln(w, "  run PROG [ARGS...]                     Run a program with Bxtion access")
 	fmt.Fprintln(w, "  skill [install <dir>]                  Print the bx agent skill, or install it as <dir>")
-	fmt.Fprintln(w, "  aws [<aws args>]                       Run the AWS CLI with Bastion credentials")
-	fmt.Fprintln(w, "  ssh [<ssh args>]                       Run SSH exec via Bastion or native ssh")
-	fmt.Fprintln(w, "  hcloud [<hcloud args>]                 Run the hcloud CLI with Bastion credentials")
-	fmt.Fprintln(w, "  cf [<cf args>]                         Run the Cloudflare cf CLI with Bastion credentials")
-	fmt.Fprintln(w, "  git [<git args>]                       Run git with Bastion routing for GitHub remotes")
-	fmt.Fprintln(w, "  gh [<gh args>]                         Run GitHub CLI commands via Bastion or native gh")
+	fmt.Fprintln(w, "  aws [<aws args>]                       Run the AWS CLI with Bxtion credentials")
+	fmt.Fprintln(w, "  ssh [<ssh args>]                       Run SSH exec via Bxtion or native ssh")
+	fmt.Fprintln(w, "  hcloud [<hcloud args>]                 Run the hcloud CLI with Bxtion credentials")
+	fmt.Fprintln(w, "  cf [<cf args>]                         Run the Cloudflare cf CLI with Bxtion credentials")
+	fmt.Fprintln(w, "  git [<git args>]                       Run git with Bxtion routing for GitHub remotes")
+	fmt.Fprintln(w, "  gh [<gh args>]                         Run GitHub CLI commands via Bxtion or native gh")
 	fmt.Fprintln(w, "  help <command>                         Show usage for a command (use \"bx help run\" for bx run)")
 	fmt.Fprintln(w, "  --help                                 Show this usage text")
 	fmt.Fprintln(w, "  --version                              Show version")
@@ -424,7 +424,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  13  Pending request is no longer available (run bx wait again)")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Environment:")
-	fmt.Fprintln(w, "  BX_ORIGIN               Bastion origin (https://host[:port])")
+	fmt.Fprintln(w, "  BX_ORIGIN               Bxtion origin (https://host[:port])")
 	fmt.Fprintln(w, "  BX_SERVER_CERT          Absolute path to pinned server leaf certificate PEM")
 	fmt.Fprintln(w, "  BX_CLIENT_TOKEN         Bootstrap token for enrolling (exclusive with BX_CLIENT_TOKEN_FILE)")
 	fmt.Fprintln(w, "  BX_CLIENT_TOKEN_FILE    Path to bootstrap token file for enrolling")
@@ -434,10 +434,10 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  BX_AWS_SOURCE_IP        Source IP bound to the AWS grant")
 	fmt.Fprintln(w, "  BX_HCLOUD_PROJECT       Select a Hetzner project")
 	fmt.Fprintln(w, "  BX_CLOUDFLARE_GRANT     Select a Cloudflare grant for bx cf (<scope>@<zone> or <scope>@account)")
-	fmt.Fprintln(w, "  BX_CA_FILE              Bastion service CA file or system for bearer tools")
+	fmt.Fprintln(w, "  BX_CA_FILE              Bxtion service CA file or system for bearer tools")
 	fmt.Fprintln(w, "  BX_ALLOW_MISSING        Set to 1 to omit variables with unavailable raw grants or stored secrets (bx run)")
-	fmt.Fprintln(w, "  BX_SSH_HOST             Optional Bastion SSH host when distinct from BX_ORIGIN")
-	fmt.Fprintln(w, "  BX_KNOWN_HOSTS_FILE     Optional absolute path to pinned Bastion known_hosts file")
+	fmt.Fprintln(w, "  BX_SSH_HOST             Optional Bxtion SSH host when distinct from BX_ORIGIN")
+	fmt.Fprintln(w, "  BX_KNOWN_HOSTS_FILE     Optional absolute path to pinned Bxtion known_hosts file")
 	fmt.Fprintln(w, "  HTTPS_PROXY / NO_PROXY  Optional HTTP/HTTPS CONNECT proxy settings")
 	fmt.Fprintln(w, "  BX_PROXY_CA_FILE        Optional CA bundle for an HTTPS CONNECT proxy")
 }
@@ -445,17 +445,17 @@ func printUsage(w io.Writer) {
 func printInitUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: bx init [--replace]")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Enroll with Bastion using BX_ORIGIN, BX_SERVER_CERT, and either")
-	fmt.Fprintln(w, "BX_CLIENT_TOKEN or BX_CLIENT_TOKEN_FILE. Bastion chooses the agent's")
-	fmt.Fprintln(w, "name. Any bx command that needs Bastion enrolls the same way on first")
+	fmt.Fprintln(w, "Enroll with Bxtion using BX_ORIGIN, BX_SERVER_CERT, and either")
+	fmt.Fprintln(w, "BX_CLIENT_TOKEN or BX_CLIENT_TOKEN_FILE. Bxtion chooses the agent's")
+	fmt.Fprintln(w, "name. Any bx command that needs Bxtion enrolls the same way on first")
 	fmt.Fprintln(w, "use, so bx init is optional. The state goes to BX_DIR, or .bx in the current")
 	fmt.Fprintln(w, "directory.")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "An identity Bastion accepts is kept (status: unchanged). One Bastion")
+	fmt.Fprintln(w, "An identity Bxtion accepts is kept (status: unchanged). One Bxtion")
 	fmt.Fprintln(w, "rejects (expired, client CA rotated, client cut off or removed) is replaced.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Options:")
-	fmt.Fprintln(w, "  --replace   Also replace an enrollment for another Bastion origin, or a")
+	fmt.Fprintln(w, "  --replace   Also replace an enrollment for another Bxtion origin, or a")
 	fmt.Fprintln(w, "              rejected one found in a parent directory")
 }
 

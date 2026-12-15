@@ -31,7 +31,7 @@ func TestMissingGrantHintAllProviders(t *testing.T) {
 			err := parseRemoteAPIError(&http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header)},
 				[]byte(`{"error":{"code":"grant_missing","message":"x","need":[`+tc.need+`]}}`))
 			got := FormatClientError(err)
-			if !strings.HasPrefix(got, "Bastion error (403 grant_missing): ") || !strings.HasSuffix(got, tc.want) {
+			if !strings.HasPrefix(got, "Bxtion error (403 grant_missing): ") || !strings.HasSuffix(got, tc.want) {
 				t.Fatalf("FormatClientError = %q, want suffix %q", got, tc.want)
 			}
 		})
@@ -83,14 +83,14 @@ func TestMissingGrantErrorKeepsQuoting(t *testing.T) {
 	}
 }
 
-// A policy refusal prints Bastion's explanation, which names what to do
+// A policy refusal prints Bxtion's explanation, which names what to do
 // instead (or to ask the human); before, gw printed only a fixed phrase.
 func TestPermissionDeniedPrintsGatewayMessage(t *testing.T) {
 	parse := func(body string) error {
 		return parseRemoteAPIError(&http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header)}, []byte(body))
 	}
 	err := parse(`{"error":{"code":"permission_denied","message":"#7 is a pull request, not an issue. Use bx gh pr comment 7.\u001b[31m"}}`)
-	want := `Bastion error (403 permission_denied): request denied by Bastion policy: #7 is a pull request, not an issue. Use bx gh pr comment 7.`
+	want := `Bxtion error (403 permission_denied): request denied by Bxtion policy: #7 is a pull request, not an issue. Use bx gh pr comment 7.`
 	if got := FormatClientError(err); !strings.HasPrefix(got, want) || strings.ContainsRune(got, 0x1b) || strings.ContainsRune(err.Error(), 0x1b) {
 		t.Fatalf("FormatClientError = %q, want prefix %q and no raw escape", got, want)
 	}
@@ -107,13 +107,13 @@ func TestAWSSelectionStandingAlternative(t *testing.T) {
 	templates := []AWSTemplateCapability{{Name: "deploy", Refused: true, AllowedTargets: []string{"deploy@arn:aws:s3:::bucket"}}}
 	standing := []RuleSummary{{Permission: "aws:assume", Target: "deploy@arn:aws:s3:::bucket"}}
 	_, err := matchAWSSelection(AWSSelection{Target: "deploy"}, nil, templates, standing, time.Now())
-	want := "no matching AWS grant; Bastion policy does not allow aws:assume=deploy: ask the human, " +
+	want := "no matching AWS grant; Bxtion policy does not allow aws:assume=deploy: ask the human, " +
 		"or use aws:assume=deploy@arn:aws:s3:::bucket instead (standing access: no bx add needed)"
 	if got := FormatClientError(err); got != want {
 		t.Fatalf("FormatClientError = %q, want %q", got, want)
 	}
 	_, err = matchAWSSelection(AWSSelection{}, nil, templates, standing, time.Now())
-	want = "no matching AWS grant; Bastion policy allows aws:assume only with a resource restriction: " +
+	want = "no matching AWS grant; Bxtion policy allows aws:assume only with a resource restriction: " +
 		"aws:assume=deploy@arn:aws:s3:::bucket (standing access: no bx add needed)"
 	if got := FormatClientError(err); got != want {
 		t.Fatalf("FormatClientError = %q, want %q", got, want)
@@ -125,7 +125,7 @@ func TestAWSSelectionStandingAlternative(t *testing.T) {
 func TestAWSSelectionRefusedTemplate(t *testing.T) {
 	templates := []AWSTemplateCapability{{Name: "deploy", Refused: true}}
 	_, err := matchAWSSelection(AWSSelection{Target: "deploy"}, nil, templates, nil, time.Now())
-	want := "no matching AWS grant; Bastion policy does not allow aws:assume=deploy: ask the human"
+	want := "no matching AWS grant; Bxtion policy does not allow aws:assume=deploy: ask the human"
 	if got := FormatClientError(err); got != want {
 		t.Fatalf("FormatClientError = %q, want %q", got, want)
 	}

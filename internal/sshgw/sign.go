@@ -153,9 +153,9 @@ func (bc *boxConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Request,
 			replyRequest(req, true)
 			if errors.Is(err, sshpolicy.ErrSigningNotConfigured) {
 				if pair.Permission == sshpolicy.PermSignTag {
-					finishChannelError(ch, "Bastion: tag signing is not configured\n")
+					finishChannelError(ch, "Bxtion: tag signing is not configured\n")
 				} else {
-					finishChannelError(ch, "Bastion: commit signing is not configured\n")
+					finishChannelError(ch, "Bxtion: commit signing is not configured\n")
 				}
 				return
 			}
@@ -249,9 +249,9 @@ func (bc *boxConn) executeSign(opCtx context.Context, ch ssh.Channel, pair grant
 		case errors.Is(err, sshpolicy.ErrTagIdentityMismatch):
 			finishChannelError(ch, identityMismatchStderr(true, bc.srv.svc.CommitIdentity()))
 		case errors.Is(err, sshpolicy.ErrInvalidCommit):
-			finishChannelError(ch, "Bastion: commit signing refused: invalid unsigned git commit payload\n")
+			finishChannelError(ch, "Bxtion: commit signing refused: invalid unsigned git commit payload\n")
 		case errors.Is(err, sshpolicy.ErrInvalidTag):
-			finishChannelError(ch, "Bastion: tag signing refused: invalid unsigned git tag payload\n")
+			finishChannelError(ch, "Bxtion: tag signing refused: invalid unsigned git tag payload\n")
 		case isAuthFailure(err):
 			msg, _ := authFailureStderr(err, pair)
 			finishChannelError(ch, msg)
@@ -361,21 +361,21 @@ func identityMismatchStderr(tag bool, ident *sshpolicy.CommitIdentityCapability)
 			name := termtext.EscapeDisplayName(ident.Name)
 			email := termtext.EscapeDisplayName(ident.Email)
 			return fmt.Sprintf(
-				"Bastion: tagger does not match configured commit identity: tagger must be %s <%s>; set git config user.name %q and git config user.email %q (or -c user.name=... -c user.email=..., remove GIT_COMMITTER_* overrides), or tag unsigned with --no-sign\n",
+				"Bxtion: tagger does not match configured commit identity: tagger must be %s <%s>; set git config user.name %q and git config user.email %q (or -c user.name=... -c user.email=..., remove GIT_COMMITTER_* overrides), or tag unsigned with --no-sign\n",
 				name, email, name, email,
 			)
 		}
-		return "Bastion: tagger does not match configured commit identity; set git config user.name and git config user.email to Bastion commit identity, or tag unsigned with --no-sign\n"
+		return "Bxtion: tagger does not match configured commit identity; set git config user.name and git config user.email to Bxtion commit identity, or tag unsigned with --no-sign\n"
 	}
 	if ident != nil {
 		name := termtext.EscapeDisplayName(ident.Name)
 		email := termtext.EscapeDisplayName(ident.Email)
 		return fmt.Sprintf(
-			"Bastion: commit author/committer does not match configured commit identity: both author and committer must be %s <%s>; set git config user.name %q and git config user.email %q (or -c user.name=... -c user.email=..., remove --author / GIT_AUTHOR_* overrides, or pass --reset-author when cherry-picking/rebasing/amending others' commits), or commit unsigned with --no-gpg-sign\n",
+			"Bxtion: commit author/committer does not match configured commit identity: both author and committer must be %s <%s>; set git config user.name %q and git config user.email %q (or -c user.name=... -c user.email=..., remove --author / GIT_AUTHOR_* overrides, or pass --reset-author when cherry-picking/rebasing/amending others' commits), or commit unsigned with --no-gpg-sign\n",
 			name, email, name, email,
 		)
 	}
-	return "Bastion: commit author/committer does not match configured commit identity; set git config user.name and git config user.email to Bastion commit identity, or commit unsigned with --no-gpg-sign\n"
+	return "Bxtion: commit author/committer does not match configured commit identity; set git config user.name and git config user.email to Bxtion commit identity, or commit unsigned with --no-gpg-sign\n"
 }
 
 // isAuthFailure reports whether err is an authorization outcome that
@@ -398,21 +398,21 @@ func authFailureStderr(err error, pair grants.Pair) (string, bool) {
 	var autoRL *credservice.AutoDecideRateLimitError
 	switch {
 	case errors.Is(err, credservice.ErrInvalidSession), errors.Is(err, credservice.ErrClosed):
-		return "Bastion: session ended\n", true
+		return "Bxtion: session ended\n", true
 	case errors.As(err, &autoRL):
-		return "Bastion: " + autoRL.Error() + "\n", false
+		return "Bxtion: " + autoRL.Error() + "\n", false
 	case errors.Is(err, credservice.ErrStandingLimit):
-		return "Bastion: standing access limit reached: every standing access record of this identity is in use; retry when one of its operations or bearers ends\n", false
+		return "Bxtion: standing access limit reached: every standing access record of this identity is in use; retry when one of its operations or bearers ends\n", false
 	case errors.Is(err, credservice.ErrActiveIdentityLimit):
-		return "Bastion: this client has too many active identities; release unused access and retry\n", false
+		return "Bxtion: this client has too many active identities; release unused access and retry\n", false
 	case errors.Is(err, credservice.ErrConfigChanged):
-		return "Bastion: configuration changed; retry\n", false
+		return "Bxtion: configuration changed; retry\n", false
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return "Bastion: access check interrupted; retry\n", false
+		return "Bxtion: access check interrupted; retry\n", false
 	case errors.As(err, &missing), errors.Is(err, credservice.ErrAccessDenied):
 		return missingGrantStderr(pair, err), false
 	default:
-		return "Bastion: could not check access; retry\n", false
+		return "Bxtion: could not check access; retry\n", false
 	}
 }
 

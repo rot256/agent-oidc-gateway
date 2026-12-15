@@ -440,7 +440,7 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 	}
 	gwDir := filepath.Join(workDir, ".bx")
 
-	// 1. bx init: Bastion chooses the name.
+	// 1. bx init: Bxtion chooses the name.
 	initRes, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Getenv: gw.env(gwDir),
@@ -464,7 +464,7 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 		t.Fatalf("key.pem mode = %04o, want 0600", keyInfo.Mode().Perm())
 	}
 
-	// 2. Changed BX_ORIGIN is refused when opening a Bastion session.
+	// 2. Changed BX_ORIGIN is refused when opening a Bxtion session.
 	_, err = OpenGatewaySession(context.Background(), SessionOptions{
 		Cwd:  workDir,
 		Mode: CallModeControl,
@@ -673,7 +673,7 @@ func TestE2EAdvisoryRenewalFailureSilencedForWrapperWarnedForControl(t *testing.
 		t.Fatalf("Init: %v", err)
 	}
 
-	// Advance +25h so renewal is due, then lock Bastion so /gw/v1/renew fails
+	// Advance +25h so renewal is due, then lock Bxtion so /gw/v1/renew fails
 	// with 503 locked / TLS error while local leaf is still valid.
 	gw.Advance(25 * time.Hour)
 	gw.svc.Lock()
@@ -768,14 +768,14 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 		t.Fatalf("Init after same-key CA renewal = %+v, %v; want the identity kept", res, err)
 	}
 
-	// 3. Locked Bastion: Init refuses replacement and preserves active generation.
+	// 3. Locked Bxtion: Init refuses replacement and preserves active generation.
 	gw.svc.Lock()
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err == nil {
-		t.Fatal("expected Init to refuse replacement while Bastion is locked")
+		t.Fatal("expected Init to refuse replacement while Bxtion is locked")
 	}
 	// Unlock with the same CA again.
 	if err := gw.svc.Unlock(gw.runtimeConfig(nil, 7*24*time.Hour, 30*24*time.Hour)); err != nil {
@@ -1082,7 +1082,7 @@ func TestE2EEnrollmentPrunesGenerations(t *testing.T) {
 		t.Fatalf("AWS home setup for retired generation = %v, want ErrGenerationRetired", err)
 	}
 	// An unexpired same-origin identity would normally trigger a capabilities
-	// probe. Cleanup refusal must happen before any Bastion request.
+	// probe. Cleanup refusal must happen before any Bxtion request.
 	if !gw.Now().Before(third.NotAfter) {
 		t.Fatal("expected an unexpired identity for the blocked enrollment")
 	}
@@ -1090,7 +1090,7 @@ func TestE2EEnrollmentPrunesGenerations(t *testing.T) {
 	warnings.Reset()
 	_, err = Init(t.Context(), opts)
 	if got := gw.requestHits.Load() - hits; got != 0 {
-		t.Fatalf("blocked enrollment sent %d Bastion requests", got)
+		t.Fatalf("blocked enrollment sent %d Bxtion requests", got)
 	}
 	if err == nil || !strings.Contains(err.Error(), retiredDir) ||
 		!strings.Contains(err.Error(), "remove leftover generations manually") ||
@@ -1269,7 +1269,7 @@ func TestE2ELoweredMaxAgeAndDifferentOriginReplacement(t *testing.T) {
 		t.Fatalf("refusal does not name bx init --replace: %q", FormatClientError(err))
 	}
 	if gwB.enrollHits.Load() != 0 || gwB.checkHits.Load() != 0 {
-		t.Fatal("refused Init contacted the other Bastion")
+		t.Fatal("refused Init contacted the other Bxtion")
 	}
 	if id, err := currentGenerationID(t, workDir, gwB.envNoToken(gwDir)); err != nil || id != first.Generation {
 		t.Fatalf("refused Init changed the current generation: %q, %v", id, err)
@@ -1334,12 +1334,12 @@ func TestE2ERaisedMaxAgeRestoresRenewalWithoutStaleDeadline(t *testing.T) {
 	}
 	_ = s1.Close()
 
-	// Restore 30d max_identity_age on Bastion, then advance past day 4
+	// Restore 30d max_identity_age on Bxtion, then advance past day 4
 	// (day 5) while the original 7-day signed leaf is still valid.
 	gw.reload(nil, nil, 7*24*time.Hour, 30*24*time.Hour)
 	gw.Advance(4 * 24 * time.Hour) // now at baseNow + 5d 1h (< 7d leaf expiry)
 
-	// Without a cached enrollment_expires_at, OpenGatewaySession asks Bastion,
+	// Without a cached enrollment_expires_at, OpenGatewaySession asks Bxtion,
 	// renews cleanly, and emits no stale expiry warning.
 	var warnBuf bytes.Buffer
 	s2, err := OpenGatewaySession(context.Background(), SessionOptions{
@@ -1353,7 +1353,7 @@ func TestE2ERaisedMaxAgeRestoresRenewalWithoutStaleDeadline(t *testing.T) {
 		t.Fatalf("OpenGatewaySession after restored max-identity-age: %v", err)
 	}
 	if !s2.Renewed {
-		t.Fatal("expected leaf renewal once Bastion restored 30d max_identity_age")
+		t.Fatal("expected leaf renewal once Bxtion restored 30d max_identity_age")
 	}
 	if warnBuf.Len() != 0 {
 		t.Fatalf("unexpected warning after restored 30d max-identity-age: %q", warnBuf.String())
@@ -1368,7 +1368,7 @@ func TestE2ERaisedMaxAgeRestoresRenewalWithoutStaleDeadline(t *testing.T) {
 	}
 	_ = s2.Close()
 
-	// bx init MUST probe Bastion and REFUSE replacing this live identity.
+	// bx init MUST probe Bxtion and REFUSE replacing this live identity.
 	if res, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Getenv: gw.env(gwDir),
@@ -1532,7 +1532,7 @@ func TestWorkspaceLockContextCancellation(t *testing.T) {
 	}
 }
 
-// envAt is Bastion environment for a working directory without BX_DIR,
+// envAt is Bxtion environment for a working directory without BX_DIR,
 // so gw discovers .gw from cwd upward. tokenOK selects whether a bootstrap
 // token is set.
 func (g *testGateway) envAt(tokenOK bool) GetenvFunc {
@@ -1624,7 +1624,7 @@ func TestE2EInitParentDirectoryEnrollmentNeedsReplace(t *testing.T) {
 		!errors.Is(again.ReplacedBecause, ErrCertificateExpired) {
 		t.Fatalf("Init over a rejected enrollment in cwd = %+v, %v; want it replaced", again, err)
 	}
-	if want := "bx: Bastion no longer accepts " + replaced.Name + " (its certificate expired); enrolled as " + again.Name; EnrollmentNotice(again) != want {
+	if want := "bx: Bxtion no longer accepts " + replaced.Name + " (its certificate expired); enrolled as " + again.Name; EnrollmentNotice(again) != want {
 		t.Fatalf("notice = %q, want %q", EnrollmentNotice(again), want)
 	}
 }
@@ -1664,7 +1664,7 @@ func TestE2EAutoEnrollOnFirstUse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetCapabilities after automatic enrollment: %v", err)
 	}
-	if want := "bx: enrolled with Bastion as " + caps.Name + "\n"; notices.String() != want {
+	if want := "bx: enrolled with Bxtion as " + caps.Name + "\n"; notices.String() != want {
 		t.Fatalf("notices = %q, want %q", notices.String(), want)
 	}
 	if sess.Workspace.Path != gwDir {
@@ -1691,7 +1691,7 @@ func TestE2EAutoEnrollOnFirstUse(t *testing.T) {
 	}
 	_ = sess.Close()
 
-	// An identity Bastion rejects at session open (here: the leaf
+	// An identity Bxtion rejects at session open (here: the leaf
 	// expired) is replaced, with a notice naming both identities.
 	gw.Advance(8 * 24 * time.Hour)
 	if _, err := OpenGatewaySession(context.Background(), SessionOptions{Cwd: bare, Getenv: gw.envNoToken(gwDir), Now: gw.Now}); !errors.Is(err, ErrCertificateExpired) {
@@ -1704,7 +1704,7 @@ func TestE2EAutoEnrollOnFirstUse(t *testing.T) {
 	}
 	newName := sess.Generation.Record.Name
 	_ = sess.Close()
-	if want := "bx: Bastion no longer accepts " + caps.Name + " (its certificate expired); enrolled as " + newName + "\n"; newName == caps.Name || notices.String() != want {
+	if want := "bx: Bxtion no longer accepts " + caps.Name + " (its certificate expired); enrolled as " + newName + "\n"; newName == caps.Name || notices.String() != want {
 		t.Fatalf("notices = %q, want %q", notices.String(), want)
 	}
 }
@@ -1807,7 +1807,7 @@ func TestE2ELockedGatewayMTLSAndRawRedemption(t *testing.T) {
 		t.Fatalf("Init: %v", err)
 	}
 
-	// 1. Lock Bastion: client CA pool stays trusted, so mTLS completes and
+	// 1. Lock Bxtion: client CA pool stays trusted, so mTLS completes and
 	// routes return explicit HTTP 503 "locked", mapped directly to ErrGatewayLocked.
 	gw.svc.Lock()
 
@@ -1827,11 +1827,11 @@ func TestE2ELockedGatewayMTLSAndRawRedemption(t *testing.T) {
 		t.Fatalf("GetCapabilities while locked err = %v, want ErrGatewayLocked", err)
 	}
 	if IsAuthenticationError(err) {
-		t.Fatalf("locked Bastion error must not be classified as an authentication error: %v", err)
+		t.Fatalf("locked Bxtion error must not be classified as an authentication error: %v", err)
 	}
 	var remote *RemoteAPIError
 	if !errors.As(err, &remote) || remote.Status != http.StatusServiceUnavailable || remote.Code != "locked" {
-		t.Fatalf("locked Bastion error = %T %v, want RemoteAPIError 503 locked", err, err)
+		t.Fatalf("locked Bxtion error = %T %v, want RemoteAPIError 503 locked", err, err)
 	}
 
 	// Explicit 503 locked on POST /gw/v1/raw/redeem maps to ErrGatewayLocked (request was not spent).
@@ -1916,15 +1916,15 @@ func TestE2ELockedGatewayMTLSAndRawRedemption(t *testing.T) {
 }
 
 func TestRemoteAPIErrorUnknownCodeShown(t *testing.T) {
-	if got := (&RemoteAPIError{Status: http.StatusTeapot, Code: "custom_future_code"}).Error(); got != "Bastion error (418 custom_future_code)" {
-		t.Fatalf("unknown code diagnostic = %q, want %q", got, "Bastion error (418 custom_future_code)")
+	if got := (&RemoteAPIError{Status: http.StatusTeapot, Code: "custom_future_code"}).Error(); got != "Bxtion error (418 custom_future_code)" {
+		t.Fatalf("unknown code diagnostic = %q, want %q", got, "Bxtion error (418 custom_future_code)")
 	}
-	if got := (&RemoteAPIError{Status: http.StatusTeapot, Code: ""}).Error(); got != "Bastion error (HTTP 418)" {
-		t.Fatalf("empty code diagnostic = %q, want %q", got, "Bastion error (HTTP 418)")
+	if got := (&RemoteAPIError{Status: http.StatusTeapot, Code: ""}).Error(); got != "Bxtion error (HTTP 418)" {
+		t.Fatalf("empty code diagnostic = %q, want %q", got, "Bxtion error (HTTP 418)")
 	}
 	longCode := strings.Repeat("a", 80) + "\x1b[31m"
 	got := (&RemoteAPIError{Status: http.StatusBadRequest, Code: longCode}).Error()
-	if strings.Contains(got, "\x1b") || len(got) > len("Bastion error (400 )")+64 {
+	if strings.Contains(got, "\x1b") || len(got) > len("Bxtion error (400 )")+64 {
 		t.Fatalf("unknown code was not sanitized and bounded: %q", got)
 	}
 }

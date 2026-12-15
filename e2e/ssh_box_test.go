@@ -109,7 +109,7 @@ func (r *sshBoxRun) wait(t *testing.T, within time.Duration) commandResult {
 
 // TestIntegrationGWSSHBox drives the compiled gw binary as an agent would
 // (bx init, bx add ssh:<box>:<account>:exec, approval, bx wait, then
-// bx ssh <box>+<account>@<host> <command>) through the real Bastion process
+// bx ssh <box>+<account>@<host> <command>) through the real Bxtion process
 // to a real OpenSSH server: the box CI starts as a container
 // (SSHGW_E2E_HOST), or a local sshd elsewhere. The box is a real sshd, so
 // native OpenSSH logged in directly as the same account is the oracle for
@@ -160,11 +160,11 @@ func TestIntegrationGWSSHBox(t *testing.T) {
 	// never granted; moved pins a host key the server does not have, as
 	// after the box's host key changed; down has nothing listening, and the
 	// box has no account stranger.
-	plain := fmt.Sprintf(`# bastion-bootstrap
+	plain := fmt.Sprintf(`# bxtion-bootstrap
 instance: ssh-box-e2e
-# bastion-bootstrap
+# bxtion-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
-# bastion-bootstrap
+# bxtion-bootstrap
 status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent:
   https-origin: %q
@@ -205,7 +205,7 @@ boxes:
     host-key: %[15]q
     accounts:
       %[16]q: {key: %[17]q}
-# bastion-bootstrap
+# bxtion-bootstrap
 idp:
   issuer: %[19]q
   client-id: gateway-enrollment
@@ -237,7 +237,7 @@ clients:
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatalf("ParseStrict: %v", err)
 	}
-	cfgPath := filepath.Join(root, "bastion.yaml")
+	cfgPath := filepath.Join(root, "bxtion.yaml")
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
 	gateway := startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
 	f.wait(t)
@@ -323,7 +323,7 @@ clients:
 	}
 
 	missing := func(perm, target string) string {
-		return "Bastion: access denied: missing " + perm + " " + target + "; run: bx add '" + perm + "=" + target + "'\n"
+		return "Bxtion: access denied: missing " + perm + " " + target + "; run: bx add '" + perm + "=" + target + "'\n"
 	}
 	boxPerm := "ssh:box:" + acct + ":exec"
 
@@ -361,7 +361,7 @@ clients:
 
 	t.Run("rsync without a grant names the bx add to run", func(t *testing.T) {
 		got := rsync(gwRsh, "-a", work+"/", gwRemote(remoteBase+"/nogrant/"))
-		// bx ssh exits 1 with Bastion's message; rsync then reports its
+		// bx ssh exits 1 with Bxtion's message; rsync then reports its
 		// protocol stream error (12).
 		if got.code != 12 || got.out != "" || !strings.HasPrefix(got.err, missing(boxPerm, "box")+"rsync: connection unexpectedly closed") {
 			t.Fatalf("rsync without grant: %+v", got)
@@ -483,7 +483,7 @@ clients:
 		push(t, "push with deletes")
 		pull(t, "pull with deletes")
 
-		// An explicit Bastion port through the remote shell command.
+		// An explicit Bxtion port through the remote shell command.
 		if err := os.WriteFile(filepath.Join(src, "port.txt"), []byte("port\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -552,7 +552,7 @@ clients:
 		}{
 			{"SFTP upload", []string{"-S", sshLink, file, gwRemote(remoteBase + "/scp")}, commandResult{err: subsystem + scpBin + ": Connection closed\r\n", code: 255}},
 			{"SFTP download", []string{"-S", sshLink, gwRemote("/etc/hostname"), file + ".back"}, commandResult{err: subsystem + scpBin + ": Connection closed\r\n", code: 255}},
-			{"scp protocol", []string{"-O", "-S", sshLink, file, gwRemote(remoteBase + "/scp")}, commandResult{err: "bx ssh: unsupported Bastion flag -x\nlost connection\n", code: 1}},
+			{"scp protocol", []string{"-O", "-S", sshLink, file, gwRemote(remoteBase + "/scp")}, commandResult{err: "bx ssh: unsupported Bxtion flag -x\nlost connection\n", code: 1}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				requireCommandResult(t, scp(tc.args...), tc.want)
@@ -590,13 +590,13 @@ clients:
 			args []string
 			want string
 		}{
-			{"PTY", []string{"-t", gwDest, "true"}, "bx ssh: unsupported Bastion flag -t\n"},
-			{"forced PTY", []string{"-tt", gwDest, "true"}, "bx ssh: unsupported Bastion flag -t\n"},
-			{"local forwarding", []string{"-L", "8080:localhost:80", gwDest, "true"}, "bx ssh: unsupported Bastion flag -L\n"},
-			{"remote forwarding", []string{"-R", "8080:localhost:80", gwDest, "true"}, "bx ssh: unsupported Bastion flag -R\n"},
-			{"dynamic forwarding", []string{"-D", "1080", gwDest, "true"}, "bx ssh: unsupported Bastion flag -D\n"},
-			{"shell", []string{gwDest}, "bx ssh: a remote command is required for SSH through Bastion (interactive shells are not supported)\n"},
-			{"other port", []string{"-p", "1", gwDest, "true"}, fmt.Sprintf("bx ssh: requested port 1 does not match Bastion SSH port %d\n", sshPort)},
+			{"PTY", []string{"-t", gwDest, "true"}, "bx ssh: unsupported Bxtion flag -t\n"},
+			{"forced PTY", []string{"-tt", gwDest, "true"}, "bx ssh: unsupported Bxtion flag -t\n"},
+			{"local forwarding", []string{"-L", "8080:localhost:80", gwDest, "true"}, "bx ssh: unsupported Bxtion flag -L\n"},
+			{"remote forwarding", []string{"-R", "8080:localhost:80", gwDest, "true"}, "bx ssh: unsupported Bxtion flag -R\n"},
+			{"dynamic forwarding", []string{"-D", "1080", gwDest, "true"}, "bx ssh: unsupported Bxtion flag -D\n"},
+			{"shell", []string{gwDest}, "bx ssh: a remote command is required for SSH through Bxtion (interactive shells are not supported)\n"},
+			{"other port", []string{"-p", "1", gwDest, "true"}, fmt.Sprintf("bx ssh: requested port 1 does not match Bxtion SSH port %d\n", sshPort)},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				requireCommandResult(t, gwSSH(nil, tc.args...), commandResult{err: tc.want, code: 255})
@@ -620,9 +620,9 @@ clients:
 				"bx ssh: check the destination and account (<box>+<account>@<host>; run \"bx caps --full\" to list boxes)\n"
 			requireCommandResult(t, got, commandResult{err: want, code: 255})
 		})
-		// Bastion cannot reach or log in to the box: the command does
+		// Bxtion cannot reach or log in to the box: the command does
 		// not run, stderr names the reason and a log id, and the exit
-		// status is 255, as ssh's own connection errors. Bastion log
+		// status is 255, as ssh's own connection errors. Bxtion log
 		// line with that id keeps the underlying error.
 		upstreamFailure := func(t *testing.T, got commandResult, want, stage string) {
 			t.Helper()
@@ -630,7 +630,7 @@ clients:
 			if got.code != 255 || got.out != "" || m == nil || m[1] != want {
 				t.Fatalf("got %+v, want stderr %q (log <id>) and exit 255", got, want)
 			}
-			// os/exec copies Bastion's logs asynchronously. Wait for
+			// os/exec copies Bxtion's logs asynchronously. Wait for
 			// the complete line that matches the log ID seen by the agent.
 			logID := `"log_id":"` + m[2] + `"`
 			deadline := time.Now().Add(5 * time.Second)
@@ -648,23 +648,23 @@ clients:
 				time.Sleep(10 * time.Millisecond)
 			}
 			if !strings.Contains(line, `"msg":"ssh_upstream_failed"`) || !strings.Contains(line, `"stage":"`+stage+`"`) || !strings.Contains(line, `"error":"`) {
-				t.Fatalf("Bastion log line for log id %s: %q", m[2], line)
+				t.Fatalf("Bxtion log line for log id %s: %q", m[2], line)
 			}
 		}
 		t.Run("changed box host key", func(t *testing.T) {
 			got := gwSSH(nil, "moved+"+acct+"@127.0.0.1", "touch moved-ran")
-			upstreamFailure(t, got, "Bastion: could not connect to box moved: its host key does not match Bastion's configuration", "hostkey_mismatch")
+			upstreamFailure(t, got, "Bxtion: could not connect to box moved: its host key does not match Bxtion's configuration", "hostkey_mismatch")
 		})
 		t.Run("box down", func(t *testing.T) {
 			got := gwSSH(nil, "down+"+acct+"@127.0.0.1", "true")
-			upstreamFailure(t, got, "Bastion: could not connect to box down: the box is unreachable", "dial")
+			upstreamFailure(t, got, "Bxtion: could not connect to box down: the box is unreachable", "dial")
 		})
 		t.Run("box refuses the login", func(t *testing.T) {
 			got := gwSSH(nil, "box+stranger@127.0.0.1", "true")
-			upstreamFailure(t, got, "Bastion: could not connect to box box: the box refused the login as stranger", "auth")
+			upstreamFailure(t, got, "Bxtion: could not connect to box box: the box refused the login as stranger", "auth")
 		})
 		t.Run("rsync to a box cannot reach", func(t *testing.T) {
-			// rsync shows Bastion's line where, over native ssh to a
+			// rsync shows Bxtion's line where, over native ssh to a
 			// host that is down, it shows ssh's; the rest is rsync's own
 			// report of its remote shell exiting 255, either way.
 			got := rsync(gwRsh, "-a", work+"/", "down+"+acct+"@127.0.0.1:"+remoteBase+"/down/")
@@ -675,11 +675,11 @@ clients:
 			nativeFirst, nativeRest, _ := strings.Cut(want.err, "\n")
 			if got.out != "" || want.out != "" || !rsyncShellFailedReport(rest, got.code) || !rsyncShellFailedReport(nativeRest, want.code) ||
 				nativeFirst != "ssh: connect to host 127.0.0.1 port 1: Connection refused\r" ||
-				!regexp.MustCompile(`^Bastion: could not connect to box down: the box is unreachable \(log [0-9a-f]{8}\)$`).MatchString(first) {
+				!regexp.MustCompile(`^Bxtion: could not connect to box down: the box is unreachable \(log [0-9a-f]{8}\)$`).MatchString(first) {
 				t.Fatalf("rsync to a box that is down: %+v\nover native ssh: %+v", got, want)
 			}
 		})
-		t.Run("Bastion host key not pinned", func(t *testing.T) {
+		t.Run("Bxtion host key not pinned", func(t *testing.T) {
 			got := runSSHBoxCommand(t, work, append(slices.Clone(env), "BX_KNOWN_HOSTS_FILE="+wrongKnownHosts), nil, gwBin, "ssh", gwDest, "true")
 			requireCommandResult(t, got, commandResult{err: "bx ssh: SSH host key mismatch against known_hosts\n", code: 255})
 		})
@@ -737,7 +737,7 @@ clients:
 	}
 	// When the server closes the connection, OpenSSH says so and exits 255.
 	// The relay closes it cleanly (end of file, never a reset), so this is
-	// OpenSSH's wording for exactly the event Bastion causes.
+	// OpenSSH's wording for exactly the event Bxtion causes.
 	nativeLoop, _ := newLoop(t)
 	nativeRun := startSSHBoxRun(t, work, nativeEnv, nativeSSH, append(slices.Clone(nativePrefix), "-p", relayPort, acct+"@127.0.0.1", nativeLoop)...)
 	nativeRun.ready(t)
@@ -753,7 +753,7 @@ clients:
 		requireCommandResult(t, gwSSH(nil, gwDest, "true"), commandResult{err: missing(boxPerm, "box"), code: 1})
 	}
 
-	// The same while the client keeps uploading: Bastion must still
+	// The same while the client keeps uploading: Bxtion must still
 	// end the connection as a server closing it does (end of file), not
 	// with a reset from closing a socket with unread data. Native ssh
 	// uploading through dropRelay's twin shows OpenSSH's report.
@@ -1112,7 +1112,7 @@ var rsyncReceiverErrorEnd = regexp.MustCompile(`^rsync error: error in file IO \
 // rsyncReceiverReport returns the stderr lines of rsync whose remote
 // receiver failed with firstLine, and whether stderr is that report or as
 // much of it as arrived: the whole report, its first line, or nothing.
-// Anything else, a gw or Bastion line in particular, is not such a report.
+// Anything else, a gw or Bxtion line in particular, is not such a report.
 func rsyncReceiverReport(stderr, firstLine string) ([]string, bool) {
 	lines := strings.SplitAfter(stderr, "\n")
 	if lines[len(lines)-1] != "" {
@@ -1164,7 +1164,7 @@ func TestRsyncShellFailedReport(t *testing.T) {
 		{closed + stream, 255, false},
 		{shell, 255, false},
 		{closed, 255, false},
-		{closed + shell + "Bastion: more\n", 255, false},
+		{closed + shell + "Bxtion: more\n", 255, false},
 		{closed + "rsync error: error in file IO (code 11) at main.c(808) [sender=3.5.0]\n", 11, false},
 		{brokenPipe + "rsync error: unexplained error (code 255) at io.c(387) [sender=3.5.0]\n", 255, true},
 		{brokenPipe + "rsync error: unexplained error (code 255) at io.c(387) [sender=3.5.0]\n", 12, false},
@@ -1215,10 +1215,10 @@ func TestSameRsyncFailure(t *testing.T) {
 		"another status":                {full, {err: full.err, code: 12}},
 		"another message":               {full, {err: "rsync: [Receiver] mkdir \"/y\" failed: No such file or directory (2)\n", code: 11}},
 		"more records":                  {full, {err: full.err, out: ">f+++++++++ a\n", code: 11}},
-		"a Bastion line after a report": {full, {err: full.err + "Bastion: access denied\n", code: 11}},
+		"a Bxtion line after a report":  {full, {err: full.err + "Bxtion: access denied\n", code: 11}},
 		"a gw line after the first":     {full, {err: first + "bx ssh: connection closed by remote host\n", code: 11}},
 		"a gw line before the report":   {full, {err: "bx ssh: warning\n" + full.err, code: 11}},
-		"a gw line where none arrived":  {empty, {err: "bx ssh: could not reach Bastion\n", code: 11}},
+		"a gw line where none arrived":  {empty, {err: "bx ssh: could not reach Bxtion\n", code: 11}},
 		"an unrelated line":             {empty, {err: "Connection to 127.0.0.1 closed by remote host.\r\n", code: 11}},
 		"an rsync line of another kind": {empty, {err: "rsync: connection unexpectedly closed (0 bytes received so far) [sender]\n", code: 11}},
 		"two different report ends":     {full, {err: first + "rsync error: error in file IO (code 11) at main.c(809) [Receiver=3.5.0]\n", code: 11}},

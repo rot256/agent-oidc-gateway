@@ -146,7 +146,7 @@ func TestLaunchAndTokenizeErrorsNeverEchoRawTransportText(t *testing.T) {
 
 	var stderr bytes.Buffer
 	printTokenizeError(&stderr, rawTransport)
-	if strings.Contains(stderr.String(), secretCanary) || !strings.Contains(stderr.String(), "could not reach Bastion") {
+	if strings.Contains(stderr.String(), secretCanary) || !strings.Contains(stderr.String(), "could not reach Bxtion") {
 		t.Fatalf("printTokenizeError = %q, want fixed transport message without canary", stderr.String())
 	}
 
@@ -500,12 +500,12 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 		t.Fatalf("bx tokenize error diagnostic unsafe: code=%d stderr=%q", code, scrubErr.String())
 	}
 
-	// Bastion logs and the audit tail never hold the value or the
+	// Bxtion logs and the audit tail never hold the value or the
 	// description (agent-supplied, display-only); the reference is logged
 	// on purpose, with its owner.
 	for _, forbidden := range []string{secretCanary, "TokenizeE2ECanary", descriptionCanary, "DescriptionCanary"} {
 		if strings.Contains(logBuf.String(), forbidden) {
-			t.Fatalf("Bastion log leaked %q:\n%s", forbidden, logBuf.String())
+			t.Fatalf("Bxtion log leaked %q:\n%s", forbidden, logBuf.String())
 		}
 	}
 	for _, entry := range audit.Tail() {
@@ -516,6 +516,6 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 		}
 	}
 	if !strings.Contains(logBuf.String(), `"msg":"secret_stored"`) || !strings.Contains(logBuf.String(), `"ref":"`+storedID+`"`) {
-		t.Fatalf("Bastion log lacks the stored secret's reference:\n%s", logBuf.String())
+		t.Fatalf("Bxtion log lacks the stored secret's reference:\n%s", logBuf.String())
 	}
 }

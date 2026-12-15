@@ -16,7 +16,7 @@ func CopySanitizedResponseHeaders(dst, src http.Header) {
 	copySanitizedResponseHeaders(dst, src)
 }
 
-// NewOutboundTransport builds an HTTPS transport using Bastion's outbound TLS
+// NewOutboundTransport builds an HTTPS transport using Bxtion's outbound TLS
 // policy, public-IP dial guard (unless a custom test/private CA is supplied), and
 // disabled auto-decompression so upstream responses and Content-Encoding pass
 // through unchanged. Callers invoke RoundTrip directly so redirects are never

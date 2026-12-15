@@ -1,7 +1,7 @@
 // Package githubrepo provides fixture GitHub repositories for tests that
-// exercise Bastion behavior without a GitHub API server of their own.
+// exercise Bxtion behavior without a GitHub API server of their own.
 //
-// Resolve runs Bastion's real repository resolver against an in-process
+// Resolve runs Bxtion's real repository resolver against an in-process
 // GitHub that behaves like GitHub's GET /repos/{owner}/{repo}: names match
 // case-insensitively, the answer carries GitHub's canonical spelling (which
 // differs from the lowercase spelling of grant targets), and repositories
@@ -31,7 +31,7 @@ func ID(slug string) int64 {
 
 // Canonical is GitHub's spelling of a fixture repository: each of owner and
 // name starts with a capital, so it never equals the lowercase spelling the
-// Bastion uses for grant targets.
+// Bxtion uses for grant targets.
 func Canonical(slug string) string {
 	owner, repo, _ := strings.Cut(strings.ToLower(slug), "/")
 	return capitalize(owner) + "/" + capitalize(repo)
@@ -84,7 +84,7 @@ var resolve = githubpolicy.NewRepoIdentityResolverTransport(githubpolicy.GitHubC
 	APIBaseURL: "https://api.github.invalid",
 }, Transport, nil)
 
-// Resolve resolves a fixture repository with Bastion's real resolver.
+// Resolve resolves a fixture repository with Bxtion's real resolver.
 func Resolve(ctx context.Context, slug string) (int64, error) {
 	id, err := resolve(ctx, slug)
 	return id.ID, err

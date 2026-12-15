@@ -252,7 +252,7 @@ func TestInvocationConnectBoundaries(t *testing.T) {
 	}
 }
 
-func TestInvocationPreservesGatewayErrorHeaderOnBastionRefusals(t *testing.T) {
+func TestInvocationPreservesGatewayErrorHeaderOnBxtionRefusals(t *testing.T) {
 	cases := []struct {
 		name        string
 		status      int

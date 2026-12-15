@@ -24,7 +24,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
-// fakeProjects answers Bastion's project queries for the organization
+// fakeProjects answers Bxtion's project queries for the organization
 // acme (project 1 and 2) and the user octo (project 5).
 type fakeProjects struct {
 	mu    sync.Mutex
@@ -650,7 +650,7 @@ func TestProjectItemArchiveRedactsResult(t *testing.T) {
 }
 
 // TestProjectItemEditAuthorizesNodeProject: an edit names the project only
-// by node ID; Bastion resolves it to owner/number and needs write
+// by node ID; Bxtion resolves it to owner/number and needs write
 // there. Without any project write it does not look the node up.
 func TestProjectItemEditAuthorizesNodeProject(t *testing.T) {
 	text := "hello"
@@ -736,7 +736,7 @@ func TestIssueProjectItemsKeepReadableProjects(t *testing.T) {
 	}
 }
 
-// fakeItemProjects answers Bastion's --project queries and the REST
+// fakeItemProjects answers Bxtion's --project queries and the REST
 // issue and pull request routes they run with, for acme/widgets.
 type fakeItemProjects struct {
 	mu               sync.Mutex

@@ -162,7 +162,7 @@ const (
 )
 
 // NormalizeIntentText validates agent-supplied intent text for both the CLI and
-// Bastion and trims any trailing blank lines so the exact text reviewed by the
+// Bxtion and trims any trailing blank lines so the exact text reviewed by the
 // human is sent to the decider without hidden characters or vertical/horizontal
 // padding.
 func NormalizeIntentText(s string) (string, error) {
@@ -227,7 +227,7 @@ func NormalizeIntentText(s string) (string, error) {
 }
 
 // ValidateIntentText validates agent-supplied intent text for both the CLI and
-// Bastion so the exact text reviewed by the human is sent to the decider
+// Bxtion so the exact text reviewed by the human is sent to the decider
 // without hidden characters or whitespace/blank-line padding.
 func ValidateIntentText(s string) error {
 	_, err := NormalizeIntentText(s)

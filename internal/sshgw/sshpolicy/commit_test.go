@@ -125,7 +125,7 @@ func TestParseUnsignedCommit(t *testing.T) {
 	}
 }
 
-// The identity Bastion advertises and the identity the parser accepts must
+// The identity Bxtion advertises and the identity the parser accepts must
 // agree: an advertised identity always signs, and a rejected one is never
 // advertised.
 func TestCommitIdentityValidationMatchesParser(t *testing.T) {

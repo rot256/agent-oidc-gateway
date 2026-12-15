@@ -144,7 +144,7 @@ func (h *Handler) currentTransportGen() uint64 {
 }
 
 func writeLockedError(w http.ResponseWriter) {
-	writeServiceUnavailableJSON(w, errcode.Body(errcode.Locked, "Bastion is locked."))
+	writeServiceUnavailableJSON(w, errcode.Body(errcode.Locked, "Bxtion is locked."))
 }
 
 func writeStoreFencedError(w http.ResponseWriter) {
@@ -152,12 +152,12 @@ func writeStoreFencedError(w http.ResponseWriter) {
 }
 
 func writeShuttingDownError(w http.ResponseWriter) {
-	writeServiceUnavailableJSON(w, errcode.Body(errcode.ShuttingDown, "Bastion is shutting down."))
+	writeServiceUnavailableJSON(w, errcode.Body(errcode.ShuttingDown, "Bxtion is shutting down."))
 }
 
 // cloudflareNoGrantBody is a Cloudflare API error (the envelope cf and other
 // Cloudflare clients print) for a request on the Cloudflare route without a
-// live Bastion bearer: gw cf's placeholder token when no grant is
+// live Bxtion bearer: gw cf's placeholder token when no grant is
 // selectable, or an unknown or expired bearer. Its message says how to get
 // a grant.
 const cloudflareNoGrantBody = `{"success":false,"errors":[{"code":10000,"message":` +
@@ -979,7 +979,7 @@ func (h *Handler) logWarn(client, msg string, args ...any) {
 }
 
 // logUnauthenticatedDenial logs a request refused before it presented a valid
-// bearer. Such lines stay out of Bastion log window
+// bearer. Such lines stay out of Bxtion log window
 // (auditlog.Unauthenticated).
 func (h *Handler) logUnauthenticatedDenial(args ...any) {
 	h.logWarn("", "token_proxy_denied", append(args, auditlog.Unauthenticated())...)

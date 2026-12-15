@@ -26,15 +26,15 @@ import (
 )
 
 // ghProjectFixture is a GitHub Projects (v2) GraphQL model that answers
-// both gh 2.107.0's project queries and Bastion's, projecting one data
+// both gh 2.107.0's project queries and Bxtion's, projecting one data
 // model onto whatever each selects (projectTestGQL). The organization Acme
 // owns projects 1 (with items), 2 (closed, empty) and 3 (with an item from
 // the repository Acme/secret); the user octo owns project 5.
 //
 // GitHub leaves out the content of items its viewer may not see. The
-// Bastion's token sees everything; the oracle's token does not see
+// Bxtion's token sees everything; the oracle's token does not see
 // Acme/secret, so gh shows that item as GitHub redacts it: content null and
-// no field value derived from the content. Bastion must redact the item
+// no field value derived from the content. Bxtion must redact the item
 // the same way for an agent without read on Acme/secret.
 type ghProjectFixture struct {
 	mu        sync.Mutex
@@ -683,7 +683,7 @@ func ghProjectPTY(t *testing.T, dir string, env []string, bin string, args ...st
 }
 
 // ghProjectEnv is the gh oracle and bx gh, each in its own environment,
-// against one Bastion harness whose fake GitHub models projects.
+// against one Bxtion harness whose fake GitHub models projects.
 type ghProjectEnv struct {
 	h          *ghGatewayHarness
 	fixture    *ghProjectFixture
@@ -791,7 +791,7 @@ type ghProjectCase struct {
 	emptyItems bool
 	wantCode   int
 	wantWrites int64
-	// native: bx gh hands the command to native gh (no Bastion call).
+	// native: bx gh hands the command to native gh (no Bxtion call).
 	native bool
 	// tty runs both on a terminal.
 	tty bool
@@ -876,7 +876,7 @@ func (e *ghProjectEnv) runCase(t *testing.T, tc ghProjectCase) {
 	gWrites := e.fixture.writes.Load()
 	contacted := e.h.gatewayHits.Load() != hits
 	if tc.native && contacted {
-		t.Fatalf("native case contacted Bastion")
+		t.Fatalf("native case contacted Bxtion")
 	}
 	if (tc.wantCode >= 0 && oCode != tc.wantCode) || gCode != oCode {
 		t.Fatalf("exit codes: gw=%d oracle=%d want=%d\n  gw out=%q err=%q\n  oracle out=%q err=%q", gCode, oCode, tc.wantCode, gOut, gErr, oOut, oErr)
@@ -1194,7 +1194,7 @@ func TestGHItemProjectFlagsOracle(t *testing.T) {
 			g := runCapturedSubprocess(t, e.dir, e.gwEnv(), nil, e.gw, append([]string{"gh"}, tc.args...)...)
 			gAdded, gRemoved, gIssueWrites := sorted(e.fixture.added), sorted(e.fixture.removed), st.writes.Load()
 			if e.h.gatewayHits.Load() == hits {
-				t.Fatal("bx gh did not use Bastion")
+				t.Fatal("bx gh did not use Bxtion")
 			}
 			if o.code != tc.wantCode || g.code != o.code {
 				t.Fatalf("exit codes: gw=%d oracle=%d want=%d\n  gw err=%q\n  oracle err=%q", g.code, o.code, tc.wantCode, g.stderr, o.stderr)

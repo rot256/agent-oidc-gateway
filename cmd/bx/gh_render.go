@@ -19,7 +19,7 @@ import (
 
 const zeroTimeISO = "0001-01-01T00:00:00Z"
 
-// Explicit allowlists of the native `gh 2.107.0` `--json` fields Bastion
+// Explicit allowlists of the native `gh 2.107.0` `--json` fields Bxtion
 // routes serve (§5.1). They are subsets of gh's fields; a request naming any
 // other valid field delegates to native gh.
 var (

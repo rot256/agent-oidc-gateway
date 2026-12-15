@@ -128,7 +128,7 @@ func (p RawIdentityProvider) Identities(_ UnlockInput) ([]age.Identity, error) {
 }
 
 // symWipeIdentity pairs a *sym.Identity with its underlying *sym.Passphrase so
-// the buffer can be wiped when Bastion no longer needs it (§12a).
+// the buffer can be wiped when Bxtion no longer needs it (§12a).
 type symWipeIdentity struct {
 	*sym.Identity
 	pass *sym.Passphrase
@@ -201,7 +201,7 @@ type LoadPolicy struct {
 
 // LoadOptions controls SOPS decryption and metadata verification.
 type LoadOptions struct {
-	// AutoSymRecipient enables Bastion's passphrase provider when the
+	// AutoSymRecipient enables Bxtion's passphrase provider when the
 	// document declares an age-plugin-sym recipient.
 	AutoSymRecipient bool
 	Policy           LoadPolicy
@@ -248,7 +248,7 @@ func (o LoadOptions) allProviders() []IdentityProvider {
 
 // HasInteractiveProvider reports whether opts includes any key provider that
 // can be entered in the owner UI (passphrase or pasted age key). When false,
-// Bastion has no locked state and no /unlock page.
+// Bxtion has no locked state and no /unlock page.
 func (o LoadOptions) HasInteractiveProvider() bool {
 	for _, p := range o.allProviders() {
 		if p.NeedsInteractive() {
@@ -392,7 +392,7 @@ func loadNonInteractiveIdentities(opts LoadOptions) (ids []age.Identity, skipped
 // memory via the SOPS Go library, and strictly parses the decrypted YAML.
 //
 // When an interactive provider is configured, a missing or unreadable
-// non-interactive identity file contributes zero identities so Bastion can
+// non-interactive identity file contributes zero identities so Bxtion can
 // start locked and fall back to passphrase/UI unlock (§12a).
 func DecryptAndLoad(encryptedYAML []byte, opts LoadOptions) (*Config, error) {
 	if err := ValidateSOPSMetadata(encryptedYAML, opts.Policy); err != nil {
@@ -717,7 +717,7 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 		if idpClientID != "" {
 			uiClientID = idpClientID
 		} else if instance != "" {
-			uiClientID = "bastion-" + instance + "-ui"
+			uiClientID = "bxtion-" + instance + "-ui"
 		}
 	}
 
@@ -802,8 +802,8 @@ func ParseBootstrapClientCACert(encryptedYAML []byte) (*x509.Certificate, error)
 	}
 
 	const (
-		missingMsg   = `bootstrap yaml: agent-identity.ca-cert is required in cleartext for locked startup (place "# bastion-bootstrap" directly above ca-cert under agent-identity and re-encrypt with SOPS)`
-		encryptedMsg = `bootstrap yaml: agent-identity.ca-cert must be unencrypted for locked startup (place "# bastion-bootstrap" directly above ca-cert under agent-identity and re-encrypt with SOPS)`
+		missingMsg   = `bootstrap yaml: agent-identity.ca-cert is required in cleartext for locked startup (place "# bxtion-bootstrap" directly above ca-cert under agent-identity and re-encrypt with SOPS)`
+		encryptedMsg = `bootstrap yaml: agent-identity.ca-cert must be unencrypted for locked startup (place "# bxtion-bootstrap" directly above ca-cert under agent-identity and re-encrypt with SOPS)`
 	)
 
 	aiNode := findMappingValue(root, "agent-identity")

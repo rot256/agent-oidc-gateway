@@ -5,11 +5,11 @@ description: "Credentials and remote access via `bx`: GitHub repos, PRs, issues 
 
 # Using `bx`
 
-You hold no credentials. Bastion holds them. Some access is standing: the
-Bastion's policy allows it whenever you use it, with no request and no grant
+You hold no credentials. Bxtion holds them. Some access is standing: the
+Bxtion's policy allows it whenever you use it, with no request and no grant
 (under the usual policy this includes, for example, reading repositories and
 pushing your own `agent/<name>/*` branches; see `standing:` in `bx caps` for
-your Bastion's full list). Access not covered by standing rules needs a grant.
+your Bxtion's full list). Access not covered by standing rules needs a grant.
 
 ## Asking the human to approve
 
@@ -52,28 +52,28 @@ bx gh pr create -R OWNER/REPO --title "fix: correct typo" --body "Fixes a typo."
 bx rm --all
 ```
 
-Add `sign:commit` when the task or repository requires commits signed by Bastion,
-or when your git config already opts in to `user.signingKey bx:bastion` with
+Add `sign:commit` when the task or repository requires commits signed by Bxtion,
+or when your git config already opts in to `user.signingKey bx:bxtion` with
 `commit.gpgSign true`; then follow [Commit signing](references/signing.md)
-(`gpg.format ssh`, `user.signingKey bx:bastion`, and matching `user.name`/
+(`gpg.format ssh`, `user.signingKey bx:bxtion`, and matching `user.name`/
 `user.email`, either in git config or per command with `bx git -c ... commit -S`).
-Without the `bx:bastion` opt-in, `bx git` follows your local git signing
-settings unchanged without contacting Bastion.
+Without the `bx:bxtion` opt-in, `bx git` follows your local git signing
+settings unchanged without contacting Bxtion.
 
-Bastion chooses your name the first time a command needs enrollment.
-`bx` prints `bx: enrolled with Bastion as <name>` on stderr. `bx caps`
+Bxtion chooses your name the first time a command needs enrollment.
+`bx` prints `bx: enrolled with Bxtion as <name>` on stderr. `bx caps`
 prints the name and `bx caps --full` prints `branch_prefix:`. If `git`, `gh`, `ssh`, `aws`, `cf` or `hcloud` are
 links to `bx` earlier in `PATH`, the bare command is the same as the `bx` form,
 except explicit `bx ssh` appends one hint line to stderr after OpenSSH's
 `Permission denied (publickey).` on a `<box>+<account>` refusal. Use
-`bx help ssh` for Bastion SSH usage (`--help` and `-h` on `bx ssh`
+`bx help ssh` for Bxtion SSH usage (`--help` and `-h` on `bx ssh`
 pass through to native `ssh`).
 
 Each `bx add` in these pages ends with what the usual policy does with it:
 `# standing` (no `bx add` needed), `# no approval` (granted at once),
 `# needs approval` or `# refused`, sometimes with the exit status, as in
 `(exit 10)`, or the refusal code when it is not `permission_denied`, as in
-`(invalid_pairs)`. Your Bastion's policy may differ; `bx caps` lists its
+`(invalid_pairs)`. Your Bxtion's policy may differ; `bx caps` lists its
 capabilities and `standing` rules, and `bx caps --full` lists its `instant`
 rules and full catalog.
 
@@ -84,14 +84,14 @@ Rules of thumb:
 - If the operator configured automatic decision rules, you can submit a task
   intent with `bx intent "<text>"` (or on stdin), send its `approval_url` with
   the same `Please approve <approval_url>` message, and wait with `bx wait`;
-  Bastion can then auto-approve pairs within that intent and the configured
+  Bxtion can then auto-approve pairs within that intent and the configured
   rule ceiling (auto grants never outlive the intent). If an implicit wrapper
   command (`bx gh`, `bx git`, etc.) is not auto-approved it fails closed
   without creating a request—run `bx add` explicitly when human approval is
   needed. `bx add` still works normally without an intent.
 - Standing access needs no `bx add`: just use it. `bx add` of a standing pair
   prints `standing` and creates nothing; `bx rm` does not remove it.
-- Use `bx git` for the SSH relay and Bastion signing. `bx run gh` also works
+- Use `bx git` for the SSH relay and Bxtion signing. `bx run gh` also works
   without `github:token` for supported read-only views (repository and README
   views, issue and pull request views and lists, Actions and release metadata)
   when you hold the matching scoped read grant, for example
@@ -124,7 +124,7 @@ Rules of thumb:
 - `bx rm --all` also ends your grants on secrets you stored with
   `bx tokenize`; the secrets stay, and using them again needs a new grant
   (usually a human's approval). Delete secrets you no longer need first (`bx tokenize --delete`).
-- Never print, copy or commit Bastion state directory (`BX_DIR` or `.bx/`),
+- Never print, copy or commit Bxtion state directory (`BX_DIR` or `.bx/`),
   bearer values or raw secret values.
 
 ## This skill
@@ -140,7 +140,7 @@ different versions: `bx skill` matches the bx you run.
 Read the page for the area you need; each starts with copy-paste examples.
 
 - [GitHub and git](references/github.md): clone, branch, push, PRs, issues, CI.
-- [Commit and tag signing](references/signing.md): signed commits and annotated tags through Bastion.
+- [Commit and tag signing](references/signing.md): signed commits and annotated tags through Bxtion.
 - [SSH](references/ssh.md): run commands on a configured box.
 - [Secrets and `bx run`](references/secrets.md): raw secrets, stored secrets, forwarded API tokens.
 - [AWS](references/aws.md): `aws:assume`, `bx aws`, SDKs and Terraform.

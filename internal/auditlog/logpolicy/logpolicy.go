@@ -1,5 +1,5 @@
 // Package logpolicy defines the gateway:logs permission, which lets an agent
-// read Bastion's log of the last 24 hours.
+// read Bxtion's log of the last 24 hours.
 package logpolicy
 
 import (
@@ -8,7 +8,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 )
 
-// PermLogs is the permission to read Bastion's log of the last 24 hours:
+// PermLogs is the permission to read Bxtion's log of the last 24 hours:
 // every entry, for all agents and repositories. It takes no target and is
 // never standing access: reading needs a grant even where an approval-free
 // rule covers the permission (see grants.ClassifyStanding).
@@ -23,7 +23,7 @@ func Pair() grantval.Pair {
 // permission list. Each call returns a new slice.
 func PermissionCapabilities() []grantval.PermissionCapability {
 	return []grantval.PermissionCapability{
-		{Permission: PermLogs, Description: "Read Bastion's log of the last 24 hours (all agents and repositories) with bx logs", TargetFormat: `"" (empty)`},
+		{Permission: PermLogs, Description: "Read Bxtion's log of the last 24 hours (all agents and repositories) with bx logs", TargetFormat: `"" (empty)`},
 	}
 }
 

@@ -56,7 +56,7 @@ var validGHRunStatuses = []string{
 	"timed_out",
 }
 
-const ghSupportedCommandsSummary = `Bastion-routed "bx gh" commands:
+const ghSupportedCommandsSummary = `Bxtion-routed "bx gh" commands:
   pr create (alias: new)   --title <t> (--body <b> | --body-file <f|->) [--draft] [--head <h>] [--base <b>] [--project <title>...] [-R <owner/repo>]
   pr list (alias: ls)      [--state <s>] [--head <h>] [--base <b>] [--author <a>] [--assignee <a>] [--label <l>...] [--draft] [--search <q>] [--limit <n>] [--json <fields>] [-R <owner/repo>]
   pr view <number>         [--comments] [--json <fields>] [-R <owner/repo>]
@@ -335,7 +335,7 @@ func execNativeGH(rawArgs []string, opts cliOptions) int {
 func printGHRootHelp(w io.Writer) {
 	fmt.Fprintln(w, "Usage: bx gh <command> <subcommand> [flags]")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Run GitHub CLI operations through Bastion or native gh.")
+	fmt.Fprintln(w, "Run GitHub CLI operations through Bxtion or native gh.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, ghSupportedCommandsSummary)
 }
@@ -343,12 +343,12 @@ func printGHRootHelp(w io.Writer) {
 func printGHGroupHelp(w io.Writer, group string) bool {
 	switch group {
 	case "project":
-		fmt.Fprintln(w, "Work with GitHub Projects through Bastion.")
+		fmt.Fprintln(w, "Work with GitHub Projects through Bxtion.")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "USAGE")
 		fmt.Fprintln(w, "  bx gh project <command> [flags]")
 		fmt.Fprintln(w, "")
-		fmt.Fprintln(w, "COMMANDS ROUTED THROUGH BASTION")
+		fmt.Fprintln(w, "COMMANDS ROUTED THROUGH BXTION")
 		fmt.Fprintln(w, "  list (ls):     List the projects of an owner that you may read")
 		fmt.Fprintln(w, "  view:          View a project")
 		fmt.Fprintln(w, "  field-list:    List the fields of a project")
@@ -369,12 +369,12 @@ func printGHGroupHelp(w io.Writer, group string) bool {
 		fmt.Fprintln(w, "Any other subcommand or flag combination runs native gh unchanged.")
 		return true
 	case "pr":
-		fmt.Fprintln(w, "Work with GitHub pull requests through Bastion.")
+		fmt.Fprintln(w, "Work with GitHub pull requests through Bxtion.")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "USAGE")
 		fmt.Fprintln(w, "  bx gh pr <command> [flags]")
 		fmt.Fprintln(w, "")
-		fmt.Fprintln(w, "COMMANDS ROUTED THROUGH BASTION")
+		fmt.Fprintln(w, "COMMANDS ROUTED THROUGH BXTION")
 		fmt.Fprintln(w, "  create (new):  Create a pull request")
 		fmt.Fprintln(w, "  list (ls):     List pull requests in a repository")
 		fmt.Fprintln(w, "  view:          View a pull request by number")
@@ -395,12 +395,12 @@ func printGHGroupHelp(w io.Writer, group string) bool {
 		fmt.Fprintln(w, "Any other subcommand or flag combination runs native gh unchanged.")
 		return true
 	case "issue":
-		fmt.Fprintln(w, "Work with GitHub issues through Bastion.")
+		fmt.Fprintln(w, "Work with GitHub issues through Bxtion.")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "USAGE")
 		fmt.Fprintln(w, "  bx gh issue <command> [flags]")
 		fmt.Fprintln(w, "")
-		fmt.Fprintln(w, "COMMANDS ROUTED THROUGH BASTION")
+		fmt.Fprintln(w, "COMMANDS ROUTED THROUGH BXTION")
 		fmt.Fprintln(w, "  create (new):  Create a new issue")
 		fmt.Fprintln(w, "  list (ls):     List issues in a repository")
 		fmt.Fprintln(w, "  view:          View an issue by number")
@@ -416,12 +416,12 @@ func printGHGroupHelp(w io.Writer, group string) bool {
 		fmt.Fprintln(w, "Any other subcommand or flag combination runs native gh unchanged.")
 		return true
 	case "run":
-		fmt.Fprintln(w, "View, watch, list, and rerun GitHub Actions workflow runs through Bastion.")
+		fmt.Fprintln(w, "View, watch, list, and rerun GitHub Actions workflow runs through Bxtion.")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "USAGE")
 		fmt.Fprintln(w, "  bx gh run <command> [flags]")
 		fmt.Fprintln(w, "")
-		fmt.Fprintln(w, "COMMANDS ROUTED THROUGH BASTION")
+		fmt.Fprintln(w, "COMMANDS ROUTED THROUGH BXTION")
 		fmt.Fprintln(w, "  list (ls):     List recent workflow runs")
 		fmt.Fprintln(w, "  view:          View a workflow run summary, jobs, or bounded step logs")
 		fmt.Fprintln(w, "  rerun:         Rerun a workflow run (or failed jobs) by ID")
@@ -434,12 +434,12 @@ func printGHGroupHelp(w io.Writer, group string) bool {
 		fmt.Fprintln(w, "Any other subcommand or flag combination runs native gh unchanged.")
 		return true
 	case "repo":
-		fmt.Fprintln(w, "Work with GitHub repositories through Bastion.")
+		fmt.Fprintln(w, "Work with GitHub repositories through Bxtion.")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "USAGE")
 		fmt.Fprintln(w, "  bx gh repo <command> [flags]")
 		fmt.Fprintln(w, "")
-		fmt.Fprintln(w, "COMMANDS ROUTED THROUGH BASTION")
+		fmt.Fprintln(w, "COMMANDS ROUTED THROUGH BXTION")
 		fmt.Fprintln(w, "  view:          View repository metadata and README")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "FLAGS")
@@ -452,7 +452,7 @@ func printGHGroupHelp(w io.Writer, group string) bool {
 	}
 }
 
-// ghRoutedSubcommands maps each gh command group to its Bastion-routed
+// ghRoutedSubcommands maps each gh command group to its Bxtion-routed
 // subcommands, keyed by every accepted spelling (aliases included) and
 // valued by the canonical name. Everything else runs native gh.
 var ghRoutedSubcommands = map[string]map[string]string{
@@ -534,8 +534,8 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "  -H, --head string              Filter by head branch")
 		fmt.Fprintln(w, "      --json fields              Output JSON with the specified comma-separated fields")
 		fmt.Fprintln(w, "  -l, --label string             Filter by label (repeatable or comma-separated)")
-		fmt.Fprintln(w, "  -L, --limit int                Maximum number of items to fetch (1-100 via Bastion; >100 via native gh)")
-		fmt.Fprintln(w, "  -S, --search query             Search pull requests (plain keywords via Bastion; qualifiers via native gh)")
+		fmt.Fprintln(w, "  -L, --limit int                Maximum number of items to fetch (1-100 via Bxtion; >100 via native gh)")
+		fmt.Fprintln(w, "  -S, --search query             Search pull requests (plain keywords via Bxtion; qualifiers via native gh)")
 		fmt.Fprintln(w, "  -s, --state string             Filter by state: {open|closed|merged|all} (default \"open\")")
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
@@ -686,10 +686,10 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "  -A, --author string            Filter by author login (@me delegates to native gh)")
 		fmt.Fprintln(w, "      --json fields              Output JSON with the specified comma-separated fields")
 		fmt.Fprintln(w, "  -l, --label string             Filter by label (repeatable or comma-separated)")
-		fmt.Fprintln(w, "  -L, --limit int                Maximum number of issues to fetch (1-100 via Bastion; >100 via native gh)")
+		fmt.Fprintln(w, "  -L, --limit int                Maximum number of issues to fetch (1-100 via Bxtion; >100 via native gh)")
 		fmt.Fprintln(w, "      --mention string           Filter by mentioned login (@me delegates to native gh)")
 		fmt.Fprintln(w, "  -m, --milestone number|title   Filter by milestone number or title")
-		fmt.Fprintln(w, "  -S, --search query             Search issues (plain keywords via Bastion; qualifiers via native gh)")
+		fmt.Fprintln(w, "  -S, --search query             Search issues (plain keywords via Bxtion; qualifiers via native gh)")
 		fmt.Fprintln(w, "  -s, --state string             Filter by state: {open|closed|all} (default \"open\")")
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
@@ -772,7 +772,7 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "      --created date             Filter runs by creation date expression")
 		fmt.Fprintln(w, "  -e, --event event              Filter runs by triggering event")
 		fmt.Fprintln(w, "      --json fields              Output JSON with the specified comma-separated fields")
-		fmt.Fprintln(w, "  -L, --limit int                Maximum number of runs to fetch (1-100 via Bastion; >100 via native gh)")
+		fmt.Fprintln(w, "  -L, --limit int                Maximum number of runs to fetch (1-100 via Bxtion; >100 via native gh)")
 		fmt.Fprintln(w, "  -s, --status string            Filter runs by status or conclusion")
 		fmt.Fprintln(w, "  -u, --user string              Filter runs by triggering actor")
 		fmt.Fprintln(w, "  -w, --workflow string          Filter runs by workflow name, ID, or file name")
@@ -872,7 +872,7 @@ type ghUnsupportedError struct {
 }
 
 func (e *ghUnsupportedError) Error() string {
-	return e.What + " is not supported through Bastion; " + e.Instead
+	return e.What + " is not supported through Bxtion; " + e.Instead
 }
 
 const ghListCommandsHint = `"bx gh --help" lists the commands bx gh serves`
@@ -1038,7 +1038,7 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 
 	// Upfront routing decision using argv, environment, TTY state, and
 	// read-only git remote checks before reading stdin/--body-file or running
-	// Bastion-only validation. Capture the target resolution once so handlers
+	// Bxtion-only validation. Capture the target resolution once so handlers
 	// reuse the same decision without TOCTOU re-probing.
 	pf.target = probeGHTarget(ctx, group, canonSub, pf, opts)
 	var hostErr *gwclient.NonGitHubHostError
@@ -1077,7 +1077,7 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 	}
 
 	// gh 2.107.0 asks a color terminal for its theme at startup; bx asks
-	// once it commits to Bastion (callGHGatewayErr) or first writes.
+	// once it commits to Bxtion (callGHGatewayErr) or first writes.
 	nativeOpts, routedOpts := opts, opts
 	if ioState.cs.enabled {
 		if f, ok := opts.stdout.(fdProvider); ok {
@@ -1153,7 +1153,7 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 	return code
 }
 
-// newGHSubcommandFlagSet registers Bastion-routed flags using the exact names,
+// newGHSubcommandFlagSet registers Bxtion-routed flags using the exact names,
 // shorthands, types, defaults, and enum validators from cli/cli v2.107.0.
 func newGHSubcommandFlagSet(group, canonSub string) *ghCommandFlags {
 	fs := newSilentGHFlagSet(group + " " + canonSub)
@@ -1193,7 +1193,7 @@ func newGHSubcommandFlagSet(group, canonSub string) *ghCommandFlags {
 		fs.BoolVarP(&pf.comments, "comments", "c", false, "")
 		fs.StringSliceVar(&pf.jsonFields, "json", nil, "")
 	case "pr checks", "pr close", "pr reopen", "issue reopen":
-		// cli/cli v2.107.0 pkg/cmd/pr/{checks,close,reopen} & pkg/cmd/issue/reopen (no Bastion-routed local flags)
+		// cli/cli v2.107.0 pkg/cmd/pr/{checks,close,reopen} & pkg/cmd/issue/reopen (no Bxtion-routed local flags)
 	case "pr diff":
 		// cli/cli v2.107.0 pkg/cmd/pr/diff/diff.go#L116-L122
 		ghStringEnumFlag(fs, &pf.color, "color", "", "auto", []string{"always", "never", "auto"})
@@ -1434,7 +1434,7 @@ func readGHBodyInput(ctx context.Context, pf *ghCommandFlags, opts cliOptions) (
 	}
 
 	if len(raw) > githubapi.MaxRequestBytes {
-		fmt.Fprintln(opts.stderr, "bx gh: body exceeds 256 KiB Bastion request limit")
+		fmt.Fprintln(opts.stderr, "bx gh: body exceeds 256 KiB Bxtion request limit")
 		return "", false, exitGHError
 	}
 	if !utf8.Valid(raw) {
@@ -1626,10 +1626,10 @@ func resolveGHRepoOrFail(ctx context.Context, pf *ghCommandFlags, opts cliOption
 	return repo, exitOK
 }
 
-// openGHGatewaySession opens Bastion session for a Bastion-routed gh
+// openGHGatewaySession opens Bxtion session for a Bxtion-routed gh
 // command. gh 2.107.0 builds its color scheme, and so asks a color terminal
 // for its theme, at startup (internal/ghcmd/cmd.go printAuthWarnings) before
-// any API request; bx commits to Bastion here, so it asks now.
+// any API request; bx commits to Bxtion here, so it asks now.
 func openGHGatewaySession(ctx context.Context, opts cliOptions) (*gwclient.GatewaySession, error) {
 	opts.ghTheme.resolve()
 	return gwclient.OpenGatewaySession(ctx, gwclient.SessionOptions{
@@ -2503,7 +2503,7 @@ func execGHPRMerge(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 	}
 
 	// When --match-head-commit is omitted, fetch the PR's current headRefOid
-	// immediately before merging on the same Bastion session so GitHub's atomic
+	// immediately before merging on the same Bxtion session so GitHub's atomic
 	// head check still guards against concurrent pushes after that read.
 	viewPayload, err := gwclient.EncodeGitHubRequest(githubapi.ViewInput{
 		Repo:               repo,
@@ -2768,7 +2768,7 @@ func ghLogStopMessage(stop *githubapi.CILogStop) string {
 		// cli/cli v2.107.0 pkg/cmd/run/view/logs.go apiLogFetcher.GetLog
 		return fmt.Sprintf("log not found: %d", stop.JobID)
 	default:
-		return "bx gh: Bastion could not read the rest of the log"
+		return "bx gh: Bxtion could not read the rest of the log"
 	}
 }
 
@@ -2879,7 +2879,7 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 			return reportGHError(opts.stderr, err)
 		}
 
-		// Bastion formats the lines exactly as gh 2.107.0 prints them
+		// Bxtion formats the lines exactly as gh 2.107.0 prints them
 		// (pkg/cmd/run/view/view.go copyLogWithLinePrefix): each log read
 		// through go-gh's ASCII sanitizer, up to an invalid UTF-8 byte, and
 		// job and step names as gh's sanitizing API transport reads them,
@@ -2892,7 +2892,7 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 			return exitGHError
 		}
 		if res.Truncated {
-			fmt.Fprintln(opts.stderr, "bx gh: log output truncated to 256 KiB Bastion limit")
+			fmt.Fprintln(opts.stderr, "bx gh: log output truncated to 256 KiB Bxtion limit")
 		}
 		if res.Stop != nil {
 			if res.Stop.Reason == githubapi.CILogStopGatewayError {

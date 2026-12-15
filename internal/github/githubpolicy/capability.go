@@ -13,7 +13,7 @@ const Scope = "any repository the owner can reach (exact owner/name; trailing * 
 
 const (
 	TokenLabel   = "GitHub:Token"
-	TokenWarning = "Gives full access to everything Bastion’s GitHub token can reach, as that account."
+	TokenWarning = "Gives full access to everything Bxtion’s GitHub token can reach, as that account."
 )
 
 // PermissionCapabilities describes the GitHub permissions for

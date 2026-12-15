@@ -1,7 +1,7 @@
 // Package wsguard keeps tests away from the gw state and Git repositories of
 // whoever runs them.
 //
-// Tests that run gw against a test Bastion must use a temporary GW_DIR or
+// Tests that run gw against a test Bxtion must use a temporary GW_DIR or
 // working directory. One that forgets can find the caller's own .gw by the
 // upward search, or inherit the caller's GW_DIR, and replace a real
 // enrollment. Tests that run git can likewise inherit GIT_DIR and friends,

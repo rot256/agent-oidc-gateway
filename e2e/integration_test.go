@@ -88,7 +88,7 @@ func startLocalGitHubAPI(t *testing.T, pki *e2ePKI) string {
 	return srv.URL
 }
 
-// sshPort holds a listener for Bastion's ssh.addr (127.0.0.1) and
+// sshPort holds a listener for Bxtion's ssh.addr (127.0.0.1) and
 // returns its port; gateways started for f inherit it.
 func (f lifecycle) sshPort(t *testing.T) int {
 	t.Helper()
@@ -112,13 +112,13 @@ func (f lifecycle) yaml(issuer, clientID, groupsScope, acl, unlock string, ca *c
 		githubAPILine = fmt.Sprintf("  api-base-url: %q\n", f.githubOrigin)
 	}
 	if unlock != "" {
-		unlock = "# bastion-bootstrap\n" + unlock
+		unlock = "# bxtion-bootstrap\n" + unlock
 	}
-	return fmt.Sprintf(`# bastion-bootstrap
+	return fmt.Sprintf(`# bxtion-bootstrap
 instance: enroll-e2e
-# bastion-bootstrap
+# bxtion-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
-# bastion-bootstrap
+# bxtion-bootstrap
 status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent: {https-origin: %q}
 lifetimes: {idle: 1h}
@@ -126,7 +126,7 @@ github:
   token: ghp_enrollment_fixture
 %s  ssh-key: enrollment-fixture
   identity: {name: Fixture Owner, email: owner@example.com}
-# bastion-bootstrap
+# bxtion-bootstrap
 idp:
   issuer: %q
   client-id: %q
@@ -285,7 +285,7 @@ func TestIntegration(t *testing.T) {
 		return f.yaml(issuer, "gateway-enrollment", "groups", "idp:ops", "unlock: [\"idp:ops\"]\n", identity, bearer, cutoff)
 	}
 	dir := t.TempDir()
-	path := filepath.Join(dir, "bastion.yaml")
+	path := filepath.Join(dir, "bxtion.yaml")
 	write := func(source string) {
 		t.Helper()
 		if _, err := config.ParseStrict([]byte(source)); err != nil {
@@ -304,7 +304,7 @@ func TestIntegration(t *testing.T) {
 	bootstrap := f.agent(t, nil)
 	check := enrollproto.CheckRequest{Origin: f.agentOrigin}
 	f.expect(t, bootstrap, enroll.RouteEnrollCheck, token, check, http.StatusServiceUnavailable, nil)
-	// Renewal needs a client certificate; without one the locked Bastion
+	// Renewal needs a client certificate; without one the locked Bxtion
 	// answers 401, and 503 locked only to authenticated agents.
 	f.expect(t, bootstrap, enroll.RouteRenew, "", enrollproto.RenewRequest{}, http.StatusUnauthorized, nil)
 
@@ -474,7 +474,7 @@ func TestIntegration(t *testing.T) {
 	}
 	for _, secret := range []string{token, replacementBearer, finalBearer, lifecyclePassphrase, "BEGIN PRIVATE KEY", awsCreds.AccessKeyID, awsCreds.SecretAccessKey.Reveal(), awsCreds.Token.Reveal(), "test-only-raw-secret"} {
 		if strings.Contains(proc.logs.String(), secret) {
-			t.Fatal("Bastion log exposed a credential")
+			t.Fatal("Bxtion log exposed a credential")
 		}
 	}
 	proc.stop()
@@ -501,7 +501,7 @@ func TestIntegration(t *testing.T) {
 	t.Run("SSH git sign and box", func(t *testing.T) {
 		runIntegrationSSHGitSignBox(t, bin, pki, issuer)
 	})
-	t.Run("Bastion ports held before start", func(t *testing.T) {
+	t.Run("Bxtion ports held before start", func(t *testing.T) {
 		runIntegrationGatewayPortsHeld(t, bin, pki, issuer)
 	})
 }
