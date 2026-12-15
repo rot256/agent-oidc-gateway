@@ -2,7 +2,6 @@ package sshgw
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +13,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
 	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 )
 
@@ -295,7 +295,7 @@ func (bc *boxConn) executeSign(opCtx context.Context, ch ssh.Channel, pair grant
 	unguard()
 	unguard = nil
 	stopWatch()
-	_, _ = ch.SendRequest("exit-status", false, exitStatusPayload(uint32(sshpolicy.SignExitOK)))
+	_, _ = sshwire.SendExitStatus(ch, sshwire.ExitStatus(sshpolicy.SignExitOK))
 }
 
 func (bc *boxConn) logWarn(event string, args ...any) {
@@ -305,7 +305,7 @@ func (bc *boxConn) logWarn(event string, args ...any) {
 func logSSHRequestType(reqType string) string {
 	switch reqType {
 	case "exec", "shell", "pty-req", "subsystem", "env", "window-change",
-		"signal", "exit-status", "exit-signal", "break", "xon-xoff",
+		"signal", string(sshwire.ReqExitStatus), string(sshwire.ReqExitSignal), "break", "xon-xoff",
 		"auth-agent-req@openssh.com", "x11-req",
 		"tcpip-forward", "cancel-tcpip-forward",
 		"keepalive@openssh.com", "no-more-sessions@openssh.com", "eow@openssh.com":
@@ -428,13 +428,13 @@ func authFailureStderr(err error, pair grants.Pair) (string, bool) {
 func finishChannelError(ch ssh.Channel, stderrMsg string) {
 	_, _ = io.WriteString(ch.Stderr(), stderrMsg)
 	_ = ch.CloseWrite()
-	_, _ = ch.SendRequest("exit-status", false, exitStatusPayload(1))
+	_, _ = sshwire.SendExitStatus(ch, sshwire.ExitError)
 }
 
 func finishSignChannelError(ch ssh.Channel, code sshpolicy.SignExit, stderrMsg string) {
 	_, _ = io.WriteString(ch.Stderr(), stderrMsg)
 	_ = ch.CloseWrite()
-	_, _ = ch.SendRequest("exit-status", false, exitStatusPayload(uint32(code)))
+	_, _ = sshwire.SendExitStatus(ch, sshwire.ExitStatus(code))
 }
 
 func signExitCode(err error) sshpolicy.SignExit {
@@ -454,12 +454,6 @@ func signExitCode(err error) sshpolicy.SignExit {
 	default:
 		return sshpolicy.SignExitRefused
 	}
-}
-
-func exitStatusPayload(code uint32) []byte {
-	var buf [4]byte
-	binary.BigEndian.PutUint32(buf[:], code)
-	return buf[:]
 }
 
 func signErrorReason(err error) string {

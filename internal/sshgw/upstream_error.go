@@ -89,10 +89,6 @@ func newLogID() string {
 	return hex.EncodeToString(buf[:])
 }
 
-// sshExitConnectFailed is the status for a box command whose result the
-// Bxtion cannot obtain: 255, as ssh itself reports a connection failure.
-const sshExitConnectFailed = 255
-
 // boxConnectMessage is the agent's message for a box setup failure.
 // It names only the box and account (validated against the
 // Bxtion's configuration when the agent logged in) and the log id; never

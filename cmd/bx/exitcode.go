@@ -1,6 +1,10 @@
 package main
 
-import "syscall"
+import (
+	"syscall"
+
+	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
+)
 
 // exitCode is a process exit status produced by bx or propagated from a
 // wrapped child process.
@@ -20,7 +24,7 @@ const (
 	exitNotExecutable     exitCode = 126
 	exitNotFound          exitCode = 127
 	exitSignalBase        exitCode = 128
-	exitSSHError          exitCode = 255
+	exitSSHError          exitCode = exitCode(sshwire.ExitTransportError)
 
 	// Explicit gh-CLI aliases for shared exit statuses.
 	exitGHError  exitCode = exitError

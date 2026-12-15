@@ -2,7 +2,6 @@ package gitgw
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
 )
 
 const (
@@ -282,7 +282,7 @@ func failExec(req sshgw.GitExecRequest, msg string) {
 	replySSHRequest(req.Request, true)
 	writeChannelStderr(req.Channel, msg)
 	_ = req.Channel.CloseWrite()
-	sendExitStatus(req.Channel, 1)
+	_, _ = sshwire.SendExitStatus(req.Channel, sshwire.ExitError)
 }
 
 // authorityEnded reports whether the grant the operation was admitted
@@ -774,9 +774,9 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 			dropAgent()
 		}
 		useReportStatus := len(decisions) > 0 && caps.supportsReportStatus()
-		exitCode := uint32(1)
+		exitCode := sshwire.ExitError
 		if useReportStatus {
-			exitCode = 0
+			exitCode = sshwire.ExitOK
 		}
 
 		// Outcome and exit status are already decided; emit the audit entries
@@ -827,13 +827,13 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 			writeErr = writeRelayBytes(req.Channel.Stderr(), []byte(fallbackMsg+"\n"))
 		}
 		if writeErr != nil || !stderrRelay.delivered.Load() {
-			exitCode = 255
+			exitCode = sshwire.ExitTransportError
 			if ctx.Err() == nil && !agentDropped.Load() {
-				h.reportRelayFailure(req, DirectionPush, verifiedRepo, auth.GrantID, failedRelay(relayOutputIncomplete))
+				h.reportRelayFailure(req, DirectionPush, verifiedRepo, auth.GrantID, failedRelay(sshgw.RelayFailureOutputIncomplete))
 			}
 		}
 		_ = req.Channel.CloseWrite()
-		sendExitStatus(req.Channel, exitCode)
+		_, _ = sshwire.SendExitStatus(req.Channel, exitCode)
 
 		if drainDone != nil {
 			select {
@@ -977,7 +977,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		s := statusParser.Summary()
 		statusSummary = &s
 	}
-	outcome := classifyPushOutcomeCommands(pushCtx.Err() != nil && ctx.Err() == nil, completion.status, parsedPush, statusSummary)
+	outcome := classifyPushOutcomeCommands(pushCtx.Err() != nil && ctx.Err() == nil, uint32(completion.status), parsedPush, statusSummary)
 
 	// Emit the audit entry as soon as the upstream outcome is known, before
 	// waiting for the agent to drain stdout/stderr or close the channel.
@@ -1006,7 +1006,7 @@ func deliveredResult(res relayResult, relays ...*asyncRelay) relayResult {
 	for _, r := range relays {
 		<-r.deliverDone
 		if !r.delivered.Load() {
-			res = failedRelay(relayOutputIncomplete)
+			res = failedRelay(sshgw.RelayFailureOutputIncomplete)
 		}
 	}
 	return res
@@ -1014,14 +1014,14 @@ func deliveredResult(res relayResult, relays ...*asyncRelay) relayResult {
 
 func (h *Handler) finishRelay(ctx context.Context, agentDropped *atomic.Bool, req sshgw.GitExecRequest, parsed ParsedCommand, grantID string, res relayResult) {
 	defer req.Channel.Close()
-	if ctx.Err() != nil || (agentDropped != nil && agentDropped.Load()) || res.reason == relayCancelled {
+	if ctx.Err() != nil || (agentDropped != nil && agentDropped.Load()) || res.reason == sshgw.RelayFailureCancelled {
 		return
 	}
 	if res.reason != "" {
 		h.reportRelayFailure(req, parsed.Direction, parsed.RepoSlug(), grantID, res)
 	}
 	_ = req.Channel.CloseWrite()
-	sendExitStatus(req.Channel, res.status)
+	_, _ = sshwire.SendExitStatus(req.Channel, res.status)
 }
 
 // reportRelayFailure records what reached the agent separately from the
@@ -1033,7 +1033,7 @@ func (h *Handler) reportRelayFailure(req sshgw.GitExecRequest, direction, verifi
 		"grant", grantID,
 		"direction", direction,
 		"exit_status", int(res.status),
-		"reason", res.reason,
+		"reason", string(res.reason),
 		"log_id", logID,
 	}
 	if verifiedRepo != "" {
@@ -1043,14 +1043,14 @@ func (h *Handler) reportRelayFailure(req sshgw.GitExecRequest, direction, verifi
 	writeChannelStderr(req.Channel, gitRelayFailureMessage(res.reason, logID))
 }
 
-func gitRelayFailureMessage(reason, logID string) string {
+func gitRelayFailureMessage(reason sshgw.RelayFailure, logID string) string {
 	var what string
 	switch reason {
-	case relayOutputIncomplete:
+	case sshgw.RelayFailureOutputIncomplete:
 		what = "the Git response could not be relayed in full"
-	case relayWindowFailed:
+	case sshgw.RelayFailureWindowFailed:
 		what = "the SSH connection failed while relaying GitHub's output"
-	case relayNoExitStatus:
+	case sshgw.RelayFailureNoExitStatus:
 		what = "GitHub did not report one exit status for the command"
 	default:
 		what = "Bxtion could not confirm the command's result with GitHub"
@@ -1436,10 +1436,4 @@ func replySSHRequest(req *ssh.Request, ok bool) {
 
 func writeChannelStderr(ch ssh.Channel, msg string) {
 	_, _ = io.WriteString(ch.Stderr(), msg)
-}
-
-func sendExitStatus(ch ssh.Channel, code uint32) {
-	var payload [4]byte
-	binary.BigEndian.PutUint32(payload[:], code)
-	_, _ = ch.SendRequest("exit-status", false, payload[:])
 }

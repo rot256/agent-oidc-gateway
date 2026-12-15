@@ -17,6 +17,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
 )
 
 const (
@@ -228,20 +229,12 @@ func (h *Handler) openUpstreamExec(ctx context.Context, cmd, gitProtocol string)
 }
 
 type relayResult struct {
-	status uint32
-	reason string
+	status sshwire.ExitStatus
+	reason sshgw.RelayFailure
 }
 
-const (
-	relayOutputIncomplete = "output_incomplete"
-	relayWindowFailed     = "upstream_window_failed"
-	relayNoExitStatus     = "no_exit_status"
-	relayUnconfirmed      = "upstream_unconfirmed"
-	relayCancelled        = "cancelled"
-)
-
-func failedRelay(reason string) relayResult {
-	return relayResult{status: 255, reason: reason}
+func failedRelay(reason sshgw.RelayFailure) relayResult {
+	return relayResult{status: sshwire.ExitTransportError, reason: reason}
 }
 
 // WaitExit confirms the upstream result once both output streams have been
@@ -256,32 +249,32 @@ func (s *upstreamSession) WaitExit(ctx context.Context, cleanOutputs bool) relay
 
 func (s *upstreamSession) confirmExit(ctx context.Context, cleanOutputs bool) relayResult {
 	if ctx.Err() != nil {
-		return failedRelay(relayCancelled)
+		return failedRelay(sshgw.RelayFailureCancelled)
 	}
 	if !cleanOutputs {
-		return failedRelay(relayOutputIncomplete)
+		return failedRelay(sshgw.RelayFailureOutputIncomplete)
 	}
 	if s.windowFailed.Load() {
-		return failedRelay(relayWindowFailed)
+		return failedRelay(sshgw.RelayFailureWindowFailed)
 	}
 	select {
 	case <-s.exit.Known():
 	case <-ctx.Done():
-		return failedRelay(relayCancelled)
+		return failedRelay(sshgw.RelayFailureCancelled)
 	}
-	if s.exit.Result().Type != "exit-status" {
-		return failedRelay(relayNoExitStatus)
+	if s.exit.Result().Type != sshwire.ReqExitStatus {
+		return failedRelay(sshgw.RelayFailureNoExitStatus)
 	}
 	res, err := s.exit.ConfirmAndResult(ctx, s.client, sshgw.UpstreamKeepaliveTimeout)
 	switch {
 	case ctx.Err() != nil:
-		return failedRelay(relayCancelled)
+		return failedRelay(sshgw.RelayFailureCancelled)
 	case err != nil:
-		return failedRelay(relayUnconfirmed)
-	case res.Type != "exit-status":
-		return failedRelay(relayNoExitStatus)
+		return failedRelay(sshgw.RelayFailureUnconfirmed)
+	case res.Type != sshwire.ReqExitStatus:
+		return failedRelay(sshgw.RelayFailureNoExitStatus)
 	default:
-		return relayResult{status: min(res.Status, 255)}
+		return relayResult{status: min(res.Status, sshwire.ExitStatusMax)}
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -28,7 +29,7 @@ const (
 	RouteSSHCert = "/gw/v1/ssh/cert"
 
 	defaultSSHHandshakeTimeout = 15 * time.Second
-	sshExitTransportError      = 255
+	sshExitTransportError      = int(sshwire.ExitTransportError)
 )
 
 // ErrSSHExecRejected is returned when the remote SSH server replies false to
@@ -585,8 +586,8 @@ func runSSHSession(ctx context.Context, conn *sshTransportConn, ch ssh.Channel, 
 	go func() {
 		defer outWG.Done()
 		for r := range chReqs {
-			switch r.Type {
-			case "exit-status":
+			switch sshwire.ChannelRequestType(r.Type) {
+			case sshwire.ReqExitStatus:
 				if len(r.Payload) == 4 {
 					code := binary.BigEndian.Uint32(r.Payload)
 					exitStatus = int(code & 0xff)
@@ -595,7 +596,7 @@ func runSSHSession(ctx context.Context, conn *sshTransportConn, ch ssh.Channel, 
 				if r.WantReply {
 					_ = r.Reply(true, nil)
 				}
-			case "exit-signal":
+			case sshwire.ReqExitSignal:
 				// OpenSSH returns 255 on exit-signal without exit-status;
 				// never synthesize 128+signal.
 				if r.WantReply {

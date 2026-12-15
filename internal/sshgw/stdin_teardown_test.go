@@ -16,6 +16,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/relaygrid"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 )
@@ -225,7 +226,7 @@ func playStdinTeardownBox(conn *sshtest.MemPipe, cfg *ssh.ServerConfig, siblingE
 				}
 			}
 			_, _ = io.WriteString(ch, exec.Command+" done\n")
-			_, _ = ch.SendRequest("exit-status", false, exitStatusPayload(0))
+			_, _ = sshwire.SendExitStatus(ch, sshwire.ExitOK)
 			_ = ch.CloseWrite()
 			if boxCloses {
 				_ = ch.Close()

@@ -26,6 +26,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
 )
 
 const (
@@ -1518,13 +1519,13 @@ func (bc *boxConn) channelAuditFields(grantID, mode, command string) []any {
 func (bc *boxConn) failUpstream(ch ssh.Channel, req *ssh.Request, grantID, mode, command string, connectErr *UpstreamConnectError) {
 	fields := append(bc.channelAuditFields(grantID, mode, command), connectErr.LogFields()...)
 	if connectErr.Stage == ConnectStageExecReply {
-		fields = append(fields, "result", "unknown", "exit_status", sshExitConnectFailed)
+		fields = append(fields, "result", "unknown", "exit_status", int(sshwire.ExitTransportError))
 	}
 	bc.srv.log.Warn("ssh_upstream_failed", fields...)
 	replyRequest(req, true)
 	_, _ = io.WriteString(ch.Stderr(), boxConnectMessage(bc.box, bc.account, connectErr))
 	_ = ch.CloseWrite()
-	_, _ = ch.SendRequest("exit-status", false, exitStatusPayload(sshExitConnectFailed))
+	_, _ = sshwire.SendExitStatus(ch, sshwire.ExitTransportError)
 }
 
 func (bc *boxConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs <-chan *ssh.Request, grantID, mode, command string, releaseSlot func()) {
@@ -1616,12 +1617,12 @@ func (bc *boxConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs <-ch
 	exit := NewExitRequests(upReqs)
 
 	outWG.Wait()
-	reason := ""
+	var reason RelayFailure
 	switch {
 	case !outClean.Load() || !errClean.Load():
-		reason = boxReasonOutputIncomplete
+		reason = RelayFailureOutputIncomplete
 	case windowFailed.Load():
-		reason = boxReasonWindowFailed
+		reason = RelayFailureWindowFailed
 	default:
 		select {
 		case <-exit.Known():
@@ -1631,10 +1632,10 @@ func (bc *boxConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs <-ch
 	var res ExitResult
 	switch {
 	case bc.ctx.Err() != nil:
-		reason = boxReasonCancelled
+		reason = RelayFailureCancelled
 	case reason != "":
 	case !exit.Result().Valid():
-		reason = boxReasonNoExitStatus
+		reason = RelayFailureNoExitStatus
 	default:
 		// The completion rule (rule 93, design.md "SSH box exec"): the
 		// box reported its result and both streams ended; a keepalive
@@ -1646,13 +1647,13 @@ func (bc *boxConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs <-ch
 		res, err = exit.ConfirmAndResult(bc.ctx, upClient, UpstreamKeepaliveTimeout)
 		switch {
 		case bc.ctx.Err() != nil:
-			reason = boxReasonCancelled
+			reason = RelayFailureCancelled
 		case err != nil:
-			reason = boxReasonUnconfirmed
+			reason = RelayFailureUnconfirmed
 			// A stalled keepalive write can hold up the channel close.
 			resetTransport()
 		case !res.Valid():
-			reason = boxReasonNoExitStatus
+			reason = RelayFailureNoExitStatus
 		}
 	}
 
@@ -1661,21 +1662,21 @@ func (bc *boxConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs <-ch
 	// 255, as ssh reports a lost connection, with a message naming the
 	// reason and the log id.
 	reqType, payload := res.Type, res.Payload
-	status := -1
+	status := sshwire.ExitStatusNone
 	if reason != "" {
-		status = sshExitConnectFailed
-	} else if reqType == "exit-status" {
-		status = int(res.Status)
+		status = sshwire.AuditExitStatus(sshwire.ExitTransportError)
+	} else if reqType == sshwire.ReqExitStatus {
+		status = sshwire.AuditExitStatus(res.Status)
 	}
-	fields := append(bc.channelAuditFields(grantID, mode, command), "exit_status", status)
+	fields := append(bc.channelAuditFields(grantID, mode, command), "exit_status", int(status))
 	var diagnostic string
 	if reason != "" {
 		logID := newLogID()
-		fields = append(fields, "reason", reason, "log_id", logID)
-		if reason != boxReasonCancelled {
+		fields = append(fields, "reason", string(reason), "log_id", logID)
+		if reason != RelayFailureCancelled {
 			diagnostic = boxIncompleteMessage(bc.box, reason, logID)
 		}
-		reqType, payload = "exit-status", exitStatusPayload(sshExitConnectFailed)
+		reqType, payload = sshwire.ReqExitStatus, sshwire.ExitStatusPayload(sshwire.ExitTransportError)
 	}
 	bc.srv.log.Info("ssh_box_channel", fields...)
 
@@ -1684,7 +1685,7 @@ func (bc *boxConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs <-ch
 	}
 	_ = ch.CloseWrite()
 	if bc.ctx.Err() == nil {
-		_, _ = ch.SendRequest(reqType, false, payload)
+		_, _ = ch.SendRequest(string(reqType), false, payload)
 	}
 	writesDone := stdin.Stop()
 	// Release the slot before the client observes the channel close.
@@ -1728,26 +1729,28 @@ func (bc *boxConn) closeExecChannel(ch ssh.Channel, resetTransport func()) {
 	}
 }
 
-// The reasons a box command's result is reported as 255, in the
-// ssh_box_channel audit entry.
+// RelayFailure classifies why an SSH or Git relay could not confirm or deliver
+// an upstream command result (reported as exit 255 and logged as "reason").
+type RelayFailure string
+
 const (
-	boxReasonOutputIncomplete = "output_incomplete"      // delivering output failed
-	boxReasonWindowFailed     = "upstream_window_failed" // an SSH window adjustment failed
-	boxReasonNoExitStatus     = "no_exit_status"         // the box sent no exit request, or contradictory ones
-	boxReasonUnconfirmed      = "upstream_unconfirmed"   // the box did not answer the keepalive
-	boxReasonCancelled        = "cancelled"              // the grant, session or Bxtion ended
+	RelayFailureOutputIncomplete RelayFailure = "output_incomplete"      // delivering output failed
+	RelayFailureWindowFailed     RelayFailure = "upstream_window_failed" // an SSH window adjustment failed
+	RelayFailureNoExitStatus     RelayFailure = "no_exit_status"         // upstream sent no exit request, or contradictory ones
+	RelayFailureUnconfirmed      RelayFailure = "upstream_unconfirmed"   // upstream did not answer the keepalive
+	RelayFailureCancelled        RelayFailure = "cancelled"              // the grant, session or Bxtion ended
 )
 
 // boxIncompleteMessage is the agent's stderr line when Bxtion reports
 // a box command's result as 255: what went wrong and the log id.
-func boxIncompleteMessage(box, reason, logID string) string {
+func boxIncompleteMessage(box string, reason RelayFailure, logID string) string {
 	var what string
 	switch reason {
-	case boxReasonOutputIncomplete:
+	case RelayFailureOutputIncomplete:
 		what = "the command's output could not be relayed in full"
-	case boxReasonWindowFailed:
+	case RelayFailureWindowFailed:
 		what = "the SSH connection failed while relaying the command's output"
-	case boxReasonNoExitStatus:
+	case RelayFailureNoExitStatus:
 		what = "the box did not report one exit status for the command"
 	default:
 		what = "Bxtion could not confirm the command's result with the box"

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
 )
 
 // UpstreamKeepaliveTimeout bounds the wait for the reply to the keepalive
@@ -88,13 +90,13 @@ func (u upstreamOutput) Read(p []byte) (int, error) {
 
 // ExitResult is what an upstream exec reported about its end.
 type ExitResult struct {
-	// Type is "exit-status" or "exit-signal", or empty when the exec sent
-	// neither or its requests contradict each other.
-	Type string
+	// Type is sshwire.ReqExitStatus or sshwire.ReqExitSignal, or empty when
+	// the exec sent neither or its requests contradict each other.
+	Type sshwire.ChannelRequestType
 	// Payload is the request's payload, to forward unchanged.
 	Payload []byte
-	// Status is the exit status when Type is "exit-status".
-	Status uint32
+	// Status is the exit status when Type is sshwire.ReqExitStatus.
+	Status sshwire.ExitStatus
 }
 
 // Valid reports whether the exec sent exactly one well-formed exit request.
@@ -172,7 +174,8 @@ func (e *ExitRequests) markKnown() {
 
 // handle records the exit before acknowledging it over the transport.
 func (e *ExitRequests) handle(r *ssh.Request) {
-	isExit := r.Type == "exit-status" || r.Type == "exit-signal"
+	reqType := sshwire.ChannelRequestType(r.Type)
+	isExit := reqType == sshwire.ReqExitStatus || reqType == sshwire.ReqExitSignal
 	if isExit {
 		e.mu.Lock()
 		switch {
@@ -182,9 +185,9 @@ func (e *ExitRequests) handle(r *ssh.Request) {
 			e.conflict = true
 		default:
 			e.got = true
-			e.result = ExitResult{Type: r.Type, Payload: append([]byte(nil), r.Payload...)}
-			if r.Type == "exit-status" {
-				e.result.Status = binary.BigEndian.Uint32(r.Payload)
+			e.result = ExitResult{Type: reqType, Payload: append([]byte(nil), r.Payload...)}
+			if reqType == sshwire.ReqExitStatus {
+				e.result.Status = sshwire.ExitStatus(binary.BigEndian.Uint32(r.Payload))
 			}
 		}
 		e.mu.Unlock()
@@ -196,7 +199,7 @@ func (e *ExitRequests) handle(r *ssh.Request) {
 }
 
 func validExitRequest(r *ssh.Request) bool {
-	if r.Type == "exit-status" {
+	if sshwire.ChannelRequestType(r.Type) == sshwire.ReqExitStatus {
 		return len(r.Payload) == 4
 	}
 	var signal struct {
