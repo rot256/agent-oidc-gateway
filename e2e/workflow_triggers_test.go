@@ -1,9 +1,7 @@
 package e2e_test
 
 import (
-	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -480,136 +478,7 @@ func TestIntegrationWorkflowBudget(t *testing.T) {
 	}
 }
 
-// TestMacOSCIAndReleaseWiring checks that ci.yml runs unit and bx client tests
-// on macos-latest with bounded steps, and that release.yml builds and attests
-// both darwin amd64 and arm64 bx tarballs alongside the Linux assets.
-func TestMacOSCIAndReleaseWiring(t *testing.T) {
-	rawCI, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ci struct {
-		Jobs struct {
-			MacOS struct {
-				RunsOn         string `yaml:"runs-on"`
-				TimeoutMinutes int    `yaml:"timeout-minutes"`
-				Steps          []struct {
-					Name           string `yaml:"name"`
-					TimeoutMinutes int    `yaml:"timeout-minutes"`
-					Run            string `yaml:"run"`
-				} `yaml:"steps"`
-			} `yaml:"macos"`
-		} `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal(rawCI, &ci); err != nil {
-		t.Fatalf("parse ci.yml: %v", err)
-	}
-	mac := ci.Jobs.MacOS
-	if mac.RunsOn != "macos-latest" {
-		t.Errorf("ci.yml jobs.macos.runs-on = %q, want macos-latest", mac.RunsOn)
-	}
-	var totalStepTimeouts int
-	foundVet, foundTest := false, false
-	for _, step := range mac.Steps {
-		if step.TimeoutMinutes <= 0 {
-			t.Errorf("ci.yml jobs.macos step %q must bound its own timeout-minutes", step.Name)
-		}
-		totalStepTimeouts += step.TimeoutMinutes
-		if strings.Contains(step.Run, "go vet -tags=e2e ./...") {
-			foundVet = true
-		}
-		if strings.Contains(step.Run, "go test -json -race") && strings.Contains(step.Run, "./...") {
-			foundTest = true
-			for _, want := range []string{
-				"/private/tmp/bxci.",
-				"export TMPDIR=",
-				"unset GOTMPDIR",
-				"scripts/check-test-json.py",
-				"TestPlatformIsolatedOfflineHomeAndExecLimits",
-				"TestWaitChildSingleOwnerPreservesExitAndRelaysStop/stops_on_SIGSTOP_then_exits_23",
-				"TestExecKillSignalMatchesNativeTermination",
-				"TestRunProcess/terminal_stop_and_resume",
-				"TestAWSHelperSDKAndRun",
-				"TestInheritedListenerRejectsNonListeningTCPSocket",
-			} {
-				if !strings.Contains(step.Run, want) {
-					t.Errorf("ci.yml jobs.macos test step missing %q", want)
-				}
-			}
-			if strings.Contains(step.Run, "export GOTMPDIR=") {
-				t.Errorf("ci.yml jobs.macos test step must not export GOTMPDIR (would bypass wsguard TMPDIR containment)")
-			}
-		}
-	}
-	if !foundVet {
-		t.Error("ci.yml jobs.macos missing `go vet -tags=e2e ./...` step")
-	}
-	if !foundTest {
-		t.Error("ci.yml jobs.macos missing `go test -json -race ... ./...` step")
-	}
-	if mac.TimeoutMinutes < totalStepTimeouts {
-		t.Errorf("ci.yml jobs.macos.timeout-minutes (%d) < sum of step timeouts (%d)", mac.TimeoutMinutes, totalStepTimeouts)
-	}
-
-	// Unit-test scripts/check-test-json.py against synthetic go test -json streams.
-	script := filepath.Join("..", "scripts", "check-test-json.py")
-	runCheck := func(t *testing.T, content string, specs ...string) (int, string) {
-		t.Helper()
-		logPath := filepath.Join(t.TempDir(), "test.json")
-		if err := os.WriteFile(logPath, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		args := append([]string{script, logPath}, specs...)
-		cmd := exec.CommandContext(t.Context(), "python3", args...)
-		out, err := cmd.CombinedOutput()
-		if err == nil {
-			return 0, string(out)
-		}
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			return ee.ExitCode(), string(out)
-		}
-		t.Fatalf("run check-test-json.py: %v", err)
-		return -1, ""
-	}
-	t.Run("check-test-json/passes_when_required_pass", func(t *testing.T) {
-		stream := "{\"Action\":\"pass\",\"Package\":\"p/a\",\"Test\":\"TestOne\"}\n{\"Action\":\"pass\",\"Package\":\"p/a\"}\n"
-		if code, out := runCheck(t, stream, "p/a:TestOne"); code != 0 {
-			t.Fatalf("want exit 0, got %d: %s", code, out)
-		}
-	})
-	t.Run("check-test-json/fails_when_filtered_empty", func(t *testing.T) {
-		stream := "{\"Action\":\"pass\",\"Package\":\"p/a\"}\n"
-		if code, out := runCheck(t, stream, "p/a:TestOne"); code == 0 || !strings.Contains(out, "MISSING pass event") {
-			t.Fatalf("want nonzero missing error, got %d: %s", code, out)
-		}
-	})
-	t.Run("check-test-json/fails_when_required_skipped", func(t *testing.T) {
-		stream := "{\"Action\":\"skip\",\"Package\":\"p/a\",\"Test\":\"TestOne\"}\n{\"Action\":\"pass\",\"Package\":\"p/a\"}\n"
-		if code, out := runCheck(t, stream, "p/a:TestOne"); code == 0 || !strings.Contains(out, "SKIPPED required test") {
-			t.Fatalf("want nonzero skipped error, got %d: %s", code, out)
-		}
-	})
-	t.Run("check-test-json/fails_when_other_test_failed", func(t *testing.T) {
-		stream := "{\"Action\":\"pass\",\"Package\":\"p/a\",\"Test\":\"TestOne\"}\n{\"Action\":\"fail\",\"Package\":\"p/a\",\"Test\":\"TestOther\"}\n{\"Action\":\"fail\",\"Package\":\"p/a\"}\n"
-		if code, out := runCheck(t, stream, "p/a:TestOne"); code == 0 || !strings.Contains(out, "reported failures") {
-			t.Fatalf("want nonzero failure error, got %d: %s", code, out)
-		}
-	})
-	t.Run("check-test-json/echoes_build_output_on_build_fail", func(t *testing.T) {
-		stream := strings.Join([]string{
-			`{"Action":"build-output","ImportPath":"p/broken","Output":"# p/broken\n"}`,
-			`{"Action":"build-output","ImportPath":"p/broken","Output":"broken.go:12:5: undefined: nope\n"}`,
-			`{"Action":"build-fail","ImportPath":"p/broken"}`,
-			`{"Action":"fail","Package":"p/broken","FailedBuild":"p/broken"}`,
-			"",
-		}, "\n")
-		code, out := runCheck(t, stream, "p/a:TestOne")
-		if code == 0 || !strings.Contains(out, "broken.go:12:5: undefined: nope") || !strings.Contains(out, "reported failures") {
-			t.Fatalf("want nonzero exit echoing compiler diagnostic, got %d: %s", code, out)
-		}
-	})
-
+func TestMacOSReleaseWiring(t *testing.T) {
 	rawRel, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
 	if err != nil {
 		t.Fatal(err)

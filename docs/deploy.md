@@ -424,5 +424,6 @@ Per-client active session limits (`clients.<name>.max-sessions`, default 128) re
 
 ## Upgrading to v0.4.0
 
-- **Full migration notes.** See `release-notes/v0.4.0.md` for the complete upgrade: the Bxtion rename (unit, user, paths), kebab-case config keys, the `gw` → `bx` client and workspace migration, and the `clients:` restriction on `gateway:sessions`/`gateway:revoke` groups.
+- Enroll each agent in a fresh `.bx` workspace with `bx init`. See the
+  [v0.4.0 release notes](../release-notes/v0.4.0.md) for all upgrade steps.
 - **Built-in GitHub read shorthand removed.** The old combined GitHub read shorthand is no longer a built-in permission. Any config still using it in `credential-groups:` fails validation at startup or reload. Replace each shorthand rule with the four explicit read rules (`github:contents:read`, `github:pull-requests:read`, `github:issues:read`, `github:actions:read`), and define a `github-read` capability under `capabilities:` (see `examples/bxtion.yaml`) so agents can request all four reads with one name (`bx add github-read=OWNER/REPO`).

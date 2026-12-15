@@ -72,15 +72,8 @@ to verify the download and install `bx` and the selected skill.
     (built with Go 1.27 or later, where `x509sslcertoverrideplatform=1` is the
     default on darwin); older `gh` builds ignore `SSL_CERT_FILE`/`SSL_CERT_DIR`
     and reject the local proxy CA.
-- **Verification status:** macOS builds (`darwin/arm64`, `darwin/amd64`),
-  cross-compiled `go vet -tags=e2e ./...`, reproducible darwin release tarballs,
-  and pure-Go unit tests for the darwin exec-limit, wait-status decoding, and
-  signal-replay helpers are verified locally on Linux. The `macos-latest` CI job
-  runs `go vet -tags=e2e ./...` and the untagged `-race` test suite on real
-  macOS hardware; behaviors that depend on live macOS host configuration or
-  external tools (such as SIP-protected `/var/empty` permissions with real `aws`
-  or `hcloud` CLIs, APFS crash behavior, and executing the shipped Mach-O
-  release binaries) are only proven when exercised directly on macOS.
+- Linux CI cross-compiles and vets both macOS targets and checks release
+  archive reproducibility. It does not run the binaries on macOS.
 
 ## 2. Environment variables
 
