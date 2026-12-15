@@ -32,10 +32,11 @@ func (e *ghProjectFlagErr) Error() string { return e.msg }
 func printGHProjectError(opts cliOptions, cs ghColorScheme, sub string, pf *ghProjectFlags, err error) {
 	w := opts.stderr
 	fmt.Fprintln(w, err)
-	if _, ok := err.(*ghProjectFlagErr); !ok {
+	fe, ok := err.(*ghProjectFlagErr)
+	if !ok {
 		return
 	}
-	if !strings.HasSuffix(err.Error(), "\n") {
+	if !strings.HasSuffix(fe.msg, "\n") {
 		fmt.Fprintln(w)
 	}
 	if ghAgentDetected(opts.getenv) {

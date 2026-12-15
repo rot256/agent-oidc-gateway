@@ -209,11 +209,8 @@ func (p *Invocation) serve(w http.ResponseWriter, req *http.Request, host string
 		if e.Error.Message == "" {
 			e.Error.Message = strings.TrimSpace(string(raw))
 		}
-		// Older gateways send the same error without the explicit marker.
 		// Leave the advice to the launcher so the invocation prints it once.
-		if code == errcode.GrantMissing.String() &&
-			(resp.Header.Get(wire.TokenGrantMissingHeader) == "1" ||
-				e.Error.Message == wire.TokenGrantMissingMessage+" "+wire.TokenGrantAdvice) {
+		if code == errcode.GrantMissing.String() && resp.Header.Get(wire.TokenGrantMissingHeader) == "1" {
 			p.tokenGrantMissing.Store(true)
 			e.Error.Message = wire.TokenGrantMissingMessage
 		}

@@ -349,3 +349,113 @@ func TestInvocationPreservesGatewayErrorHeaderOnBxtionRefusals(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalProxyTokenGrantMissingUsesStructuredHeaderOnly(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name           string
+		headerVal      string
+		code           errcode.Code
+		bodyMsg        string
+		wantFlag       bool
+		wantOutMessage string
+	}{
+		{
+			name:           "header_and_errcode_with_unrelated_body",
+			headerVal:      "1",
+			code:           errcode.GrantMissing,
+			bodyMsg:        "unrelated server text",
+			wantFlag:       true,
+			wantOutMessage: wire.TokenGrantMissingMessage,
+		},
+		{
+			name:           "matching_prose_without_header_is_not_matched",
+			headerVal:      "",
+			code:           errcode.GrantMissing,
+			bodyMsg:        wire.TokenGrantMissingMessage + " " + wire.TokenGrantAdvice,
+			wantFlag:       false,
+			wantOutMessage: wire.TokenGrantMissingMessage + " " + wire.TokenGrantAdvice,
+		},
+		{
+			name:           "header_with_wrong_errcode_is_not_matched",
+			headerVal:      "1",
+			code:           errcode.PermissionDenied,
+			bodyMsg:        "policy denied",
+			wantFlag:       false,
+			wantOutMessage: "policy denied",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			relay := func(_ context.Context, _ string, _ *http.Request) (*http.Response, error) {
+				raw, err := json.Marshal(map[string]any{
+					"error": map[string]any{
+						"code":    tc.code.String(),
+						"message": tc.bodyMsg,
+					},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				hdr := http.Header{
+					"Content-Type":   {"application/json"},
+					wire.ErrorHeader: {tc.code.String()},
+				}
+				if tc.headerVal != "" {
+					hdr.Set(wire.TokenGrantMissingHeader, tc.headerVal)
+				}
+				return &http.Response{
+					StatusCode: http.StatusForbidden,
+					Header:     hdr,
+					Body:       io.NopCloser(strings.NewReader(string(raw))),
+				}, nil
+			}
+
+			p, err := Start(t.Context(), time.Now().Add(time.Hour), relay)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = p.Close() }()
+
+			caPEM, err := os.ReadFile(p.CAPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(caPEM) {
+				t.Fatal("failed to parse proxy CA")
+			}
+			u, err := url.Parse(p.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := &http.Client{
+				Transport: &http.Transport{
+					Proxy:           http.ProxyURL(u),
+					TLSClientConfig: &tls.Config{RootCAs: pool},
+				},
+			}
+			resp, err := client.Get("https://" + wire.APIHost + "/user")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+
+			var decoded struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if p.TokenGrantMissing() != tc.wantFlag {
+				t.Fatalf("TokenGrantMissing() = %v, want %v", p.TokenGrantMissing(), tc.wantFlag)
+			}
+			if decoded.Code != tc.code.String() || decoded.Message != tc.wantOutMessage {
+				t.Fatalf("decoded = %+v, want code=%q message=%q", decoded, tc.code, tc.wantOutMessage)
+			}
+		})
+	}
+}
