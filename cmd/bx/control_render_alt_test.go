@@ -19,6 +19,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
@@ -32,13 +33,13 @@ import (
 func TestRejectedPairPrintsAlternative(t *testing.T) {
 	var stderr bytes.Buffer
 	printControlAPIError(&stderr, "bx add", &gwclient.RemoteAPIError{
-		Status: 403, Code: "permission_denied",
+		Status: 403, Code: errcode.PermissionDenied,
 		Pairs: []gwclient.PairIssue{{
-			Index: 0, Code: "permission_denied", Message: "Bxtion policy does not allow this pair.",
+			Index: 0, Code: errcode.PermissionDenied, Message: "Bxtion policy does not allow this pair.",
 			Suggestion:  "Ask the human for it, or request the alternative instead.",
 			Alternative: &gwclient.GrantNeed{Permission: "github:contents:write", Target: "acme/app@agent/bob/*"},
 		}, {
-			Index: 1, Code: "permission_denied", Message: "Bxtion policy does not allow this pair.",
+			Index: 1, Code: errcode.PermissionDenied, Message: "Bxtion policy does not allow this pair.",
 			Alternative: &gwclient.GrantNeed{Permission: "github:contents:write", Target: "acme/app@bad..branch"},
 		}},
 	}, true)

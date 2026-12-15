@@ -2239,7 +2239,7 @@ func execGHPRReady(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 	}, &res)
 	if err != nil {
 		var apiErr *gwclient.RemoteAPIError
-		if errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict && apiErr.Code == errcode.PRClosed.String() {
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict && apiErr.Code == errcode.PRClosed {
 			fmt.Fprintf(opts.stderr, "%s Pull request %s#%d is closed. Only draft pull requests can be marked as \"ready for review\"\n",
 				ioState.cs.failureIcon(), cleanRepo, num)
 			return exitGHError
@@ -2850,16 +2850,16 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 		if err != nil {
 			var apiErr *gwclient.RemoteAPIError
 			if errors.As(err, &apiErr) {
-				if apiErr.Code == errcode.TooManyJobLogs.String() {
+				if apiErr.Code == errcode.TooManyJobLogs {
 					// cli/cli v2.107.0 pkg/cmd/run/view/view.go#L349-L354
 					fmt.Fprintln(opts.stderr, "too many API requests needed to fetch logs; try narrowing down to a specific job with the `--job` option")
 					return exitGHError
 				}
-				if apiErr.Code == errcode.JobInProgress.String() && jobID > 0 {
+				if apiErr.Code == errcode.JobInProgress && jobID > 0 {
 					fmt.Fprintf(opts.stderr, "job %d is still in progress; logs will be available when it is complete\n", jobID)
 					return exitGHError
 				}
-				if apiErr.Code == errcode.RunInProgress.String() {
+				if apiErr.Code == errcode.RunInProgress {
 					msgRunID := runID
 					if msgRunID == 0 && jobID > 0 {
 						var meta githubapi.CIRunViewResult
@@ -2897,7 +2897,7 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 		}
 		if res.Stop != nil {
 			if res.Stop.Reason == githubapi.CILogStopGatewayError {
-				return reportGHError(opts.stderr, &gwclient.RemoteAPIError{Status: res.Stop.Status, Code: res.Stop.Code, RetryAfter: max(res.Stop.RetryAfter, 0)})
+				return reportGHError(opts.stderr, &gwclient.RemoteAPIError{Status: res.Stop.Status, Code: res.Stop.Code, RawCode: res.Stop.RawCode, RetryAfter: max(res.Stop.RetryAfter, 0)})
 			}
 			fmt.Fprintln(opts.stderr, ghLogStopMessage(res.Stop))
 			return exitGHError

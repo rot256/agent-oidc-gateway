@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 )
 
@@ -73,7 +74,7 @@ func TestBoundedGatewayResponses(t *testing.T) {
 		var dst map[string]any
 		err := doJSONRequest(t.Context(), newClient(http.StatusForbidden, io.NopCloser(strings.NewReader(body))), http.MethodGet, "https://gw.example/test", "", nil, 128, &dst)
 		var apiErr *RemoteAPIError
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || apiErr.Code != "access_denied" {
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || !apiErr.Code.IsZero() || apiErr.RawCode != "access_denied" {
 			t.Fatalf("doJSONRequest err = %v, want 403 access_denied", err)
 		}
 	})
@@ -105,7 +106,7 @@ func TestBoundedGatewayResponses(t *testing.T) {
 		body := `{"error":{"code":"not_found"}}`
 		_, err := doTextGet(t.Context(), newClient(http.StatusNotFound, io.NopCloser(strings.NewReader(body))), "https://gw.example/docs", 128)
 		var apiErr *RemoteAPIError
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Code != "not_found" {
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Code != errcode.NotFound {
 			t.Fatalf("doTextGet err = %v, want 404 not_found", err)
 		}
 	})
@@ -136,7 +137,7 @@ func TestRemoteAPIErrorLockedMapping(t *testing.T) {
 		t.Fatalf("503 locked must not be classified as an authentication error: %v", err)
 	}
 	var remote *RemoteAPIError
-	if !errors.As(err, &remote) || remote.Status != http.StatusServiceUnavailable || remote.Code != "locked" {
+	if !errors.As(err, &remote) || remote.Status != http.StatusServiceUnavailable || remote.Code != errcode.Locked {
 		t.Fatalf("503 locked err = %T %v, want RemoteAPIError 503 locked", err, err)
 	}
 

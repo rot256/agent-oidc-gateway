@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
@@ -672,12 +673,12 @@ func TestHasRemediationHintTyped(t *testing.T) {
 		{name: "ErrWorkspaceRelocated", err: &workspaceRelocatedError{createdAt: "/a", openedAt: "/b"}, want: true},
 		{name: "bare ErrCertificateExpired without hint", err: ErrCertificateExpired, want: false},
 		{name: "wrapped ErrCertificateExpired with hint", err: withHint(fmt.Errorf("%w at now; run bx init", ErrCertificateExpired)), want: true},
-		{name: "RemoteAPIError locked", err: &RemoteAPIError{Status: http.StatusServiceUnavailable, Code: "locked"}, want: true},
+		{name: "RemoteAPIError locked", err: &RemoteAPIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked}, want: true},
 		{name: "RemoteAPIError upgrade required with version", err: &RemoteAPIError{Status: http.StatusUpgradeRequired, minGWVersion: "v1.2.3"}, want: true},
 		{name: "RemoteAPIError upgrade required without version", err: &RemoteAPIError{Status: http.StatusUpgradeRequired}, want: true},
-		{name: "RemoteAPIError certificate_expired", err: &RemoteAPIError{Status: http.StatusUnauthorized, Code: "certificate_expired"}, want: true},
-		{name: "RemoteAPIError unauthorized", err: &RemoteAPIError{Status: http.StatusUnauthorized, Code: "unauthorized"}, want: false},
-		{name: "RemoteAPIError unknown", err: &RemoteAPIError{Status: http.StatusInternalServerError, Code: "unknown"}, want: false},
+		{name: "RemoteAPIError certificate_expired", err: &RemoteAPIError{Status: http.StatusUnauthorized, Code: errcode.CertificateExpired}, want: true},
+		{name: "RemoteAPIError unauthorized", err: &RemoteAPIError{Status: http.StatusUnauthorized, Code: errcode.Unauthorized}, want: false},
+		{name: "RemoteAPIError unknown", err: &RemoteAPIError{Status: http.StatusInternalServerError, RawCode: "unknown"}, want: false},
 		{name: "MissingSignCommitGrantError", err: &MissingSignCommitGrantError{Operation: "commit signing"}, want: true},
 		{name: "MissingSignTagGrantError", err: &MissingSignTagGrantError{Operation: "tag signing"}, want: true},
 		{name: "UnsupportedSignPayloadError invalid tag", err: &UnsupportedSignPayloadError{Kind: SignPayloadInvalidTag}, want: false},

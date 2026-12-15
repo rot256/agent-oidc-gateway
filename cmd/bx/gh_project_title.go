@@ -31,7 +31,7 @@ const (
 // otherwise.
 func reportGHProjectTitleError(stderr io.Writer, err error, sent []string, where ghProjectTitleContext) int {
 	var apiErr *gwclient.RemoteAPIError
-	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != errcode.ProjectNotFound.String() ||
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != errcode.ProjectNotFound ||
 		!slices.Contains(sent, apiErr.ProjectTitle) {
 		return reportGHError(stderr, err)
 	}

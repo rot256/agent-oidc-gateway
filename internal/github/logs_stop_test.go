@@ -130,11 +130,11 @@ func TestStepLogStopsAtFailedJobLog(t *testing.T) {
 		// gh follows the redirect to the log storage: its 404 is GitHub's.
 		{"not found in storage", errLogStorageNotFound, api.CILogStop{Reason: api.CILogStopLogNotFound, JobID: 2}},
 		{"gone from storage", errLogStorageMissing,
-			api.CILogStop{Reason: api.CILogStopGatewayError, JobID: 2, Status: http.StatusGone, Code: errcode.UpstreamGone.String()}},
+			api.CILogStop{Reason: api.CILogStopGatewayError, JobID: 2, Status: http.StatusGone, Code: errcode.UpstreamGone}},
 		{"server error", &APIError{StatusCode: http.StatusInternalServerError},
-			api.CILogStop{Reason: api.CILogStopGatewayError, JobID: 2, Status: http.StatusBadGateway, Code: errcode.UpstreamUnavailable.String()}},
+			api.CILogStop{Reason: api.CILogStopGatewayError, JobID: 2, Status: http.StatusBadGateway, Code: errcode.UpstreamUnavailable}},
 		{"rate limited", &APIError{StatusCode: http.StatusForbidden, RateLimited: true, RetryAfter: 42 * time.Second},
-			api.CILogStop{Reason: api.CILogStopGatewayError, JobID: 2, Status: http.StatusTooManyRequests, Code: errcode.RateLimited.String(), RetryAfter: 42}},
+			api.CILogStop{Reason: api.CILogStopGatewayError, JobID: 2, Status: http.StatusTooManyRequests, Code: errcode.RateLimited, RetryAfter: 42}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, truncated, stop, err := extractStepLogExcerpt(archive, jobs, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes,

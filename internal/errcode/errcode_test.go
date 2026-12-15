@@ -54,6 +54,27 @@ func TestTextRoundTrip(t *testing.T) {
 	}
 }
 
+func TestParseAndIsZero(t *testing.T) {
+	var zero Code
+	if !zero.IsZero() {
+		t.Fatal("zero Code.IsZero() = false, want true")
+	}
+	if GrantMissing.IsZero() {
+		t.Fatal("GrantMissing.IsZero() = true, want false")
+	}
+	for _, name := range All() {
+		got, ok := Parse(name)
+		if !ok || got.String() != name || got.IsZero() {
+			t.Fatalf("Parse(%q) = (%v, %v), want registered code", name, got, ok)
+		}
+	}
+	for _, bad := range []string{"", "no_such_code", "GRANT_MISSING"} {
+		if got, ok := Parse(bad); ok || !got.IsZero() {
+			t.Fatalf("Parse(%q) = (%v, %v), want (zero, false)", bad, got, ok)
+		}
+	}
+}
+
 func TestBody(t *testing.T) {
 	got := Body(Locked, `Bxtion is "locked".`)
 	want := `{"error":{"code":"locked","message":"Bxtion is \"locked\"."}}`

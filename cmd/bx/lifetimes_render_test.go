@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
 
@@ -41,9 +42,9 @@ func TestGrantLineShowsMaximumLifetime(t *testing.T) {
 func TestLifetimeRefusalPrintsPlainAdd(t *testing.T) {
 	var stderr bytes.Buffer
 	printControlAPIError(&stderr, "bx add", &gwclient.RemoteAPIError{
-		Status: 400, Code: "invalid_pairs",
+		Status: 400, Code: errcode.InvalidPairs,
 		Pairs: []gwclient.PairIssue{{
-			Index: 0, Code: "lifetime_exceeds_maximum",
+			Index: 0, Code: errcode.LifetimeExceedsMaximum,
 			Message:     "The requested lifetime exceeds this pair's maximum lifetime of 1h.",
 			Suggestion:  "Add the pair without --lifetime to get the idle timeout of 15m.",
 			Alternative: &gwclient.GrantNeed{Permission: "aws:assume", Target: "admin"},

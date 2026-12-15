@@ -33,7 +33,7 @@ func printControlAPIError(stderr io.Writer, prefix string, err error, isRequestS
 			if msg == "" {
 				msg = "rejected by Bxtion"
 			}
-			code := sanitizeIssueCode(issue.Code)
+			code := sanitizeIssueCode(issue.DisplayCode())
 			if code != "" {
 				fmt.Fprintf(stderr, "pair[%d] (%s): %s\n", issue.Index, code, msg)
 			} else {

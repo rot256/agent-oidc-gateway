@@ -630,7 +630,7 @@ func jobLogStop(jobID int64, err error) (*api.CILogStop, bool) {
 		return &api.CILogStop{Reason: api.CILogStopLogNotFound, JobID: jobID}, true
 	case errors.As(err, &apiErr), errors.Is(err, ErrUpstream), errors.Is(err, errLogStorage), errors.Is(err, errLogStorageMissing), errors.Is(err, errLogsExpired), errors.Is(err, ErrRedirectBlocked):
 		p := githubProblem(err, "", "", "")
-		return &api.CILogStop{Reason: api.CILogStopGatewayError, JobID: jobID, Status: p.Status, Code: p.Code.String(),
+		return &api.CILogStop{Reason: api.CILogStopGatewayError, JobID: jobID, Status: p.Status, Code: p.Code,
 			RetryAfter: int((p.RetryAfter + time.Second - 1) / time.Second)}, true
 	default:
 		return nil, false

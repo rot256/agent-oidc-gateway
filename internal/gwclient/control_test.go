@@ -36,6 +36,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
@@ -263,11 +264,11 @@ func TestGetRequestStatusRejectsOldAndMalformedIDs(t *testing.T) {
 	for _, id := range badIDs {
 		_, err := s.GetRequestStatus(context.Background(), id, 0)
 		var apiErr *RemoteAPIError
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Code != "request_not_found" {
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Code != errcode.RequestNotFound {
 			t.Errorf("GetRequestStatus(%q) err = %v, want 404 request_not_found", id, err)
 		}
 		_, err = s.WaitRequestStatus(context.Background(), id, 60)
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Code != "request_not_found" {
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Code != errcode.RequestNotFound {
 			t.Errorf("WaitRequestStatus(%q) err = %v, want 404 request_not_found", id, err)
 		}
 	}
@@ -1032,7 +1033,7 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	for _, badTopic := range []string{"unknown-topic", "../enroll", ".."} {
 		_, err := sess.GetDocs(context.Background(), badTopic)
 		var apiErr *RemoteAPIError
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Code != "topic_not_found" {
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Code != errcode.TopicNotFound {
 			t.Fatalf("GetDocs(%q) err = %v, want 404 topic_not_found", badTopic, err)
 		}
 	}
@@ -1046,7 +1047,7 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	} {
 		_, rawErr := sess.SubmitRequestRaw(context.Background(), []byte(badRaw))
 		var apiErr *RemoteAPIError
-		if !errors.As(rawErr, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != "invalid_json" {
+		if !errors.As(rawErr, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != errcode.InvalidJSON {
 			t.Fatalf("SubmitRequestRaw(%s) err = %v, want 400 invalid_json", badRaw, rawErr)
 		}
 	}
@@ -1389,7 +1390,7 @@ func TestWaitPendingMissingIDIsProtocolError(t *testing.T) {
 }
 
 func TestRemovedDiffCredentialCodeUsesGenericError(t *testing.T) {
-	err := &RemoteAPIError{Status: http.StatusUnprocessableEntity, Code: "diff_contains_credentials"}
+	err := &RemoteAPIError{Status: http.StatusUnprocessableEntity, RawCode: "diff_contains_credentials"}
 	if got := err.Error(); got != "Bxtion error (422 diff_contains_credentials)" {
 		t.Fatalf("unknown diff error = %q, want the generic unknown-code form", got)
 	}

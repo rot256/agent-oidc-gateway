@@ -44,9 +44,9 @@ func (s *GatewaySession) acquireFixedBearer(ctx context.Context, req fixedBearer
 		var remote *RemoteAPIError
 		if errors.As(err, &remote) {
 			switch {
-			case remote.Status == http.StatusForbidden && remote.Code == errcode.GrantMissing.String():
+			case remote.Status == http.StatusForbidden && remote.Code == errcode.GrantMissing:
 				return fixedBearer{}, req.missingGrant(remote.Need)
-			case remote.Status == http.StatusTooManyRequests && remote.Code == errcode.BearerLimit.String():
+			case remote.Status == http.StatusTooManyRequests && remote.Code == errcode.BearerLimit:
 				if remote.RetryAfter > 0 {
 					return fixedBearer{}, safeError(fmt.Sprintf("live bearer limit reached; retry in %s", time.Duration(remote.RetryAfter)*time.Second))
 				}

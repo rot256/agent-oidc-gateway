@@ -491,29 +491,29 @@ func (p *ghProjectRun) call(ctx context.Context, op string, in, out any) int {
 // GitHub does not resolve, with the values the agent supplied. GraphQL
 // errors print as cli/cli api.GraphQLError does ("GraphQL: " message
 // " (" path ")"), with GitHub's own message and the field gh queried.
-func (p *ghProjectRun) notFoundMessage(code string) (string, bool) {
+func (p *ghProjectRun) notFoundMessage(code errcode.Code) (string, bool) {
 	pf := p.pf
 	unresolvedNode := func(id, path string) string {
 		return fmt.Sprintf("GraphQL: Could not resolve to a node with the global id of '%s' (%s)", id, path)
 	}
 	switch code {
-	case errcode.OrgProjectNotFound.String(), errcode.UserProjectNotFound.String():
+	case errcode.OrgProjectNotFound, errcode.UserProjectNotFound:
 		field := "organization"
-		if code == errcode.UserProjectNotFound.String() {
+		if code == errcode.UserProjectNotFound {
 			field = "user"
 		}
 		return fmt.Sprintf("GraphQL: Could not resolve to a ProjectV2 with the number %d. (%s.projectV2)", p.projectNumber(), field), true
-	case errcode.ProjectOwnerUnknown.String():
+	case errcode.ProjectOwnerUnknown:
 		// pkg/cmd/project/shared/queries Client.OwnerIDAndType.
 		return "unknown owner type", true
-	case errcode.ProjectResourceNotFound.String():
+	case errcode.ProjectResourceNotFound:
 		// queries Client.IssueOrPullRequestID (item-add) and
 		// Client.ProjectItemIDByURL (item-edit --url).
 		if p.sub == "item-edit" {
 			return "resource not found, please check the URL: " + pf.url, true
 		}
 		return "resource not found, please check the URL", true
-	case errcode.ProjectItemNotFound.String():
+	case errcode.ProjectItemNotFound:
 		switch {
 		case p.sub == "item-archive" && pf.undo:
 			return unresolvedNode(pf.itemID, "unarchiveProjectV2Item"), true
@@ -522,10 +522,10 @@ func (p *ghProjectRun) notFoundMessage(code string) (string, bool) {
 		case p.sub == "item-delete":
 			return unresolvedNode(pf.itemID, "deleteProjectV2Item"), true
 		}
-	case errcode.ProjectDraftNotFound.String():
+	case errcode.ProjectDraftNotFound:
 		// item-edit reads the draft issue (node) before updating it.
 		return unresolvedNode(pf.itemID, "node"), true
-	case errcode.ProjectIDNotFound.String():
+	case errcode.ProjectIDNotFound:
 		if pf.clear {
 			return unresolvedNode(pf.projectID, "clearProjectV2ItemFieldValue"), true
 		}

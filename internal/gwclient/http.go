@@ -333,28 +333,43 @@ func parseRemoteAPIError(resp *http.Response, body []byte) *RemoteAPIError {
 	var env apiErrorEnvelope
 	if strictjson.Unmarshal(body, &env) == nil {
 		if env.Error.Code != "" {
-			apiErr.Code = env.Error.Code
+			apiErr.Code, _ = errcode.Parse(env.Error.Code)
+			apiErr.RawCode = env.Error.Code
 		}
 		if len(env.Error.Pairs) > 0 {
-			apiErr.Pairs = env.Error.Pairs
+			apiErr.Pairs = make([]PairIssue, len(env.Error.Pairs))
+			for i, wp := range env.Error.Pairs {
+				parsed, _ := errcode.Parse(wp.Code)
+				apiErr.Pairs[i] = PairIssue{
+					Index:       wp.Index,
+					Code:        parsed,
+					RawCode:     wp.Code,
+					Message:     wp.Message,
+					Usage:       wp.Usage,
+					Suggestion:  wp.Suggestion,
+					Alternative: wp.Alternative,
+					Capability:  wp.Capability,
+					Pair:        wp.Pair,
+				}
+			}
 		}
 		if len(env.Error.Need) > 0 {
 			apiErr.Need = sanitizeGrantNeeds(env.Error.Need)
 		}
-		if apiErr.Status == http.StatusForbidden && apiErr.Code == errcode.PermissionDenied.String() && len(env.Error.Pairs) == 0 {
+		if apiErr.Status == http.StatusForbidden && apiErr.Code == errcode.PermissionDenied && len(env.Error.Pairs) == 0 {
 			apiErr.policyMessage = boundedPolicyMessage(env.Error.Message)
 		}
-		if apiErr.Status == http.StatusBadRequest && apiErr.Code == errcode.InvalidTarget.String() {
+		if apiErr.Status == http.StatusBadRequest && apiErr.Code == errcode.InvalidTarget {
 			apiErr.targetMessage = boundedPolicyMessage(env.Error.Message)
 		}
-		if apiErr.Status == http.StatusBadRequest && apiErr.Code == errcode.ProjectNotFound.String() {
+		if apiErr.Status == http.StatusBadRequest && apiErr.Code == errcode.ProjectNotFound {
 			apiErr.ProjectTitle = env.Error.ProjectTitle
 			apiErr.ItemURL = SanitizeDisplayText(env.Error.ItemURL)
 		}
 		if _, _, known := safeRemoteErrorInfo(apiErr.Status, apiErr.Code); known && slices.Contains(gatewayReasonCodes, apiErr.Code) {
 			apiErr.reasonMessage = boundedPolicyMessage(env.Error.Message)
 		}
-		if apiErr.Code == errcode.AWSTargetRequired.String() || apiErr.Code == errcode.AWSPolicyTooLarge.String() {
+		if apiErr.Code == errcode.AWSTargetRequired || apiErr.Code == errcode.AWSPolicyTooLarge {
 			_ = strictjson.Unmarshal(env.Error.AWSCandidates, &apiErr.awsCandidates)
 			apiErr.awsOmittedCandidates = max(0, env.Error.AWSOmittedCandidates)
 		}

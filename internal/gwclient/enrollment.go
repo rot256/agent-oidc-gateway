@@ -302,13 +302,13 @@ func rejectionText(reason error) string {
 		return "its certificate expired"
 	case errors.Is(reason, ErrIssuerRotated):
 		return "Bxtion's client CA changed"
-	case errors.As(reason, &apiErr) && apiErr.Code == errcode.ClientDisabled.String():
+	case errors.As(reason, &apiErr) && apiErr.Code == errcode.ClientDisabled:
 		return "its client was cut off or removed"
-	case errors.As(reason, &apiErr) && apiErr.Code == errcode.EnrollmentExpired.String():
+	case errors.As(reason, &apiErr) && apiErr.Code == errcode.EnrollmentExpired:
 		return "its enrollment expired"
-	case errors.As(reason, &apiErr) && apiErr.Code == errcode.IssuerChanged.String():
+	case errors.As(reason, &apiErr) && apiErr.Code == errcode.IssuerChanged:
 		return "Bxtion's client CA changed"
-	case errors.As(reason, &apiErr) && apiErr.Code == errcode.CertificateExpired.String():
+	case errors.As(reason, &apiErr) && apiErr.Code == errcode.CertificateExpired:
 		return "its certificate expired"
 	default:
 		return "rejected by Bxtion"
@@ -1293,7 +1293,7 @@ func checkExistingIdentityLocked(
 	var apiErr *RemoteAPIError
 	if errors.As(probeErr, &apiErr) {
 		switch {
-		case apiErr.Status == http.StatusUnauthorized && (apiErr.Code == errcode.Unauthorized.String() || apiErr.Code == errcode.IssuerChanged.String()):
+		case apiErr.Status == http.StatusUnauthorized && (apiErr.Code == errcode.Unauthorized || apiErr.Code == errcode.IssuerChanged):
 			// Pinned 401 (no acceptable client cert requested or issuer
 			// changed): only the separate bootstrap issuer check can tell.
 			return runIssuerRotationBootstrapCheck(ctx, existing, endpoint, bootstrapToken, tokenErr, nowFn)

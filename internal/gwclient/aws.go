@@ -241,11 +241,11 @@ func (s *GatewaySession) fetchAWSCredentials(ctx context.Context, sel AWSSelecti
 				return AWSCredentialProcess{}, newMissingGrantError(ErrAWSGrant, "", remote.Need)
 			case remote.isMissingGrant():
 				return AWSCredentialProcess{}, errAWSNoGrant
-			case remote.Status == http.StatusConflict && remote.Code == errcode.GrantExpiring.String():
+			case remote.Status == http.StatusConflict && remote.Code == errcode.GrantExpiring:
 				return AWSCredentialProcess{}, safeError("the AWS grant expires too soon; request a longer grant")
-			case remote.Status == http.StatusConflict && (remote.Code == errcode.AWSTargetRequired.String() || remote.Code == errcode.AWSPolicyTooLarge.String()):
+			case remote.Status == http.StatusConflict && (remote.Code == errcode.AWSTargetRequired || remote.Code == errcode.AWSPolicyTooLarge):
 				return AWSCredentialProcess{}, awsTargetConflict(remote)
-			case remote.Status == http.StatusBadRequest && remote.Code == errcode.SourceIPRequired.String():
+			case remote.Status == http.StatusBadRequest && remote.Code == errcode.SourceIPRequired:
 				return AWSCredentialProcess{}, errAWSSourceIPRequired
 			default:
 				return AWSCredentialProcess{}, remote
@@ -408,7 +408,7 @@ func RecheckAWSSourceIP(ctx context.Context, opts SessionOptions, recorded strin
 
 func awsTargetConflict(remote *RemoteAPIError) error {
 	message := "The live AWS grants cannot be combined."
-	if remote.Code == errcode.AWSPolicyTooLarge.String() {
+	if remote.Code == errcode.AWSPolicyTooLarge {
 		message = "The combined AWS policy exceeds the STS size limit."
 	}
 	var options []string

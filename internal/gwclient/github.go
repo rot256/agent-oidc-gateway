@@ -78,7 +78,7 @@ func IsAuthenticationError(err error) bool {
 		}
 		if apiErr.Status == http.StatusForbidden {
 			switch apiErr.Code {
-			case errcode.ClientDisabled.String(), errcode.EnrollmentExpired.String(), errcode.IdentityInactive.String(), errcode.CutoffActive.String():
+			case errcode.ClientDisabled, errcode.EnrollmentExpired, errcode.IdentityInactive, errcode.CutoffActive:
 				return true
 			}
 		}
@@ -95,7 +95,7 @@ func FormatGitHubAPIError(err error) string {
 	var apiErr *RemoteAPIError
 	if errors.As(err, &apiErr) {
 		msg := apiErr.Error() // safe by construction
-		if apiErr.Status == http.StatusNotFound && apiErr.Code == errcode.NotFound.String() {
+		if apiErr.Status == http.StatusNotFound && apiErr.Code == errcode.NotFound {
 			msg = "Bxtion error (404 not_found): GitHub target not found"
 		}
 		if apiErr.Status == http.StatusTooManyRequests && apiErr.RetryAfter > 0 {
@@ -131,7 +131,7 @@ func (s *GatewaySession) CallGitHubRaw(ctx context.Context, operation string, pa
 		return err
 	}
 	if !isSafeSinglePathSegment(operation) {
-		return &RemoteAPIError{Status: http.StatusNotFound, Code: errcode.NotFound.String()}
+		return &RemoteAPIError{Status: http.StatusNotFound, Code: errcode.NotFound}
 	}
 	if len(payload) > githubapi.MaxRequestBytes {
 		return ErrGitHubRequestTooLarge

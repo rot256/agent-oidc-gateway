@@ -104,7 +104,7 @@ func (s *GatewaySession) DeleteIntent(ctx context.Context, intentID string) (Del
 	}
 	intentID = strings.TrimSpace(intentID)
 	if intentID == "" || strings.Contains(intentID, "/") {
-		return DeleteIntentResult{}, &RemoteAPIError{Status: http.StatusNotFound, Code: errcode.IntentNotFound.String()}
+		return DeleteIntentResult{}, &RemoteAPIError{Status: http.StatusNotFound, Code: errcode.IntentNotFound}
 	}
 	var out DeleteIntentResult
 	targetURL := s.Endpoint.Origin.Canonical + RouteIntents + "/" + url.PathEscape(intentID)

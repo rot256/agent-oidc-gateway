@@ -133,7 +133,7 @@ func formatGrantHintNeeds(needs []GrantNeed) string {
 
 // isMissingGrant reports whether e is a Bxtion 403 grant_missing denial.
 func (e *RemoteAPIError) isMissingGrant() bool {
-	return e != nil && e.Status == http.StatusForbidden && e.Code == errcode.GrantMissing.String()
+	return e != nil && e.Status == http.StatusForbidden && e.Code == errcode.GrantMissing
 }
 
 // grantHint returns the `gw add` command for the pairs a grant_missing

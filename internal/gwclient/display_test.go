@@ -129,7 +129,7 @@ func TestFormatClientErrorClassifiesProxyConfigFailures(t *testing.T) {
 }
 
 func TestFormatClientErrorShowsUnknownGatewayCode(t *testing.T) {
-	apiErr := &RemoteAPIError{Status: http.StatusForbidden, Code: "future_gateway_code"}
+	apiErr := &RemoteAPIError{Status: http.StatusForbidden, RawCode: "future_gateway_code"}
 	if got := FormatClientError(apiErr); got != "Bxtion error (403 future_gateway_code)" {
 		t.Fatalf("FormatClientError(unknown code) = %q, want %q", got, "Bxtion error (403 future_gateway_code)")
 	}

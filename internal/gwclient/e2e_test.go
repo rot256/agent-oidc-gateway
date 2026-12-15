@@ -28,6 +28,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -1836,7 +1837,7 @@ func TestE2ELockedGatewayMTLSAndRawRedemption(t *testing.T) {
 		t.Fatalf("locked Bxtion error must not be classified as an authentication error: %v", err)
 	}
 	var remote *RemoteAPIError
-	if !errors.As(err, &remote) || remote.Status != http.StatusServiceUnavailable || remote.Code != "locked" {
+	if !errors.As(err, &remote) || remote.Status != http.StatusServiceUnavailable || remote.Code != errcode.Locked {
 		t.Fatalf("locked Bxtion error = %T %v, want RemoteAPIError 503 locked", err, err)
 	}
 
@@ -1922,14 +1923,14 @@ func TestE2ELockedGatewayMTLSAndRawRedemption(t *testing.T) {
 }
 
 func TestRemoteAPIErrorUnknownCodeShown(t *testing.T) {
-	if got := (&RemoteAPIError{Status: http.StatusTeapot, Code: "custom_future_code"}).Error(); got != "Bxtion error (418 custom_future_code)" {
+	if got := (&RemoteAPIError{Status: http.StatusTeapot, RawCode: "custom_future_code"}).Error(); got != "Bxtion error (418 custom_future_code)" {
 		t.Fatalf("unknown code diagnostic = %q, want %q", got, "Bxtion error (418 custom_future_code)")
 	}
-	if got := (&RemoteAPIError{Status: http.StatusTeapot, Code: ""}).Error(); got != "Bxtion error (HTTP 418)" {
+	if got := (&RemoteAPIError{Status: http.StatusTeapot}).Error(); got != "Bxtion error (HTTP 418)" {
 		t.Fatalf("empty code diagnostic = %q, want %q", got, "Bxtion error (HTTP 418)")
 	}
 	longCode := strings.Repeat("a", 80) + "\x1b[31m"
-	got := (&RemoteAPIError{Status: http.StatusBadRequest, Code: longCode}).Error()
+	got := (&RemoteAPIError{Status: http.StatusBadRequest, RawCode: longCode}).Error()
 	if strings.Contains(got, "\x1b") || len(got) > len("Bxtion error (400 )")+64 {
 		t.Fatalf("unknown code was not sanitized and bounded: %q", got)
 	}

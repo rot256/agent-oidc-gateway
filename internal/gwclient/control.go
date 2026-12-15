@@ -74,16 +74,27 @@ const (
 // PairIssue describes one rejected pair in a batch error response, identified
 // by its zero-based position in the submitted batch.
 type PairIssue struct {
-	Index       int        `json:"index"`
-	Code        string     `json:"code"`
-	Message     string     `json:"message"`
-	Usage       string     `json:"usage"`
-	Suggestion  string     `json:"suggestion"`
-	Alternative *GrantNeed `json:"alternative"`
+	Index       int          `json:"index"`
+	Code        errcode.Code `json:"code"`
+	RawCode     string       `json:"-"`
+	Message     string       `json:"message"`
+	Usage       string       `json:"usage"`
+	Suggestion  string       `json:"suggestion"`
+	Alternative *GrantNeed   `json:"alternative"`
 	// Capability names the capability the refused input requested, and
 	// Pair the expanded pair the issue is about.
 	Capability string `json:"capability"`
 	Pair       string `json:"pair"`
+}
+
+// DisplayCode returns the wire error code for display, preferring the
+// registered Code and falling back to RawCode for unrecognized codes from a
+// newer server.
+func (p PairIssue) DisplayCode() string {
+	if !p.Code.IsZero() {
+		return p.Code.String()
+	}
+	return p.RawCode
 }
 
 // AlternativeHint returns the `gw add` command for the allowed pair the
@@ -444,7 +455,7 @@ func (s *GatewaySession) GetDocs(ctx context.Context, topic string) (string, err
 		topic = DefaultDocsTopic
 	}
 	if !isSafeSinglePathSegment(topic) {
-		return "", &RemoteAPIError{Status: http.StatusNotFound, Code: errcode.TopicNotFound.String()}
+		return "", &RemoteAPIError{Status: http.StatusNotFound, Code: errcode.TopicNotFound}
 	}
 	targetURL, err := s.buildPathURL(RouteDocsPrefix+topic, nil)
 	if err != nil {
@@ -594,7 +605,7 @@ func (s *GatewaySession) getStatusPath(ctx context.Context, baseRoute, id, gener
 		return RequestView{}, &ProtocolError{Problem: "pending request is missing pending_id"}
 	}
 	if !requestid.Valid(id) {
-		return RequestView{}, &RemoteAPIError{Status: http.StatusNotFound, Code: errcode.RequestNotFound.String()}
+		return RequestView{}, &RemoteAPIError{Status: http.StatusNotFound, Code: errcode.RequestNotFound}
 	}
 	if waitSeconds < 0 {
 		waitSeconds = 0
@@ -805,12 +816,12 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 			// Pending requests live in Bxtion's memory: one it no
 			// longer knows, while gw waits on it, was lost when the
 			// Bxtion restarted.
-			if baseRoute == RoutePendingRequests && apiErr.Status == http.StatusNotFound && apiErr.Code == errcode.RequestNotFound.String() {
+			if baseRoute == RoutePendingRequests && apiErr.Status == http.StatusNotFound && apiErr.Code == errcode.RequestNotFound {
 				return RequestView{}, ErrPendingRequestLost
 			}
 			// An unrelated server config reload wakes active long-polls with
 			// 409 access_changed; back off briefly and re-poll under the new version.
-			if apiErr.Status == http.StatusConflict && apiErr.Code == errcode.AccessChanged.String() && consecutiveConflicts < maxConsecutiveWaitConflicts {
+			if apiErr.Status == http.StatusConflict && apiErr.Code == errcode.AccessChanged && consecutiveConflicts < maxConsecutiveWaitConflicts {
 				consecutiveConflicts++
 				if sErr := sleepContext(ctx, conflictBackoff); sErr != nil {
 					return RequestView{}, sErr
@@ -822,7 +833,7 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 			// Two concurrent long-polls per identity return 429 limit_reached.
 			// Compare RetryAfter as an integer before converting to time.Duration.
 			if apiErr.Status == http.StatusTooManyRequests &&
-				(apiErr.Code == errcode.LimitReached.String() || apiErr.Code == errcode.RateLimited.String()) &&
+				(apiErr.Code == errcode.LimitReached || apiErr.Code == errcode.RateLimited) &&
 				consecutiveRateLimits < maxConsecutiveWaitRateLimits {
 				var delay time.Duration
 				if apiErr.RetryAfter > 0 {

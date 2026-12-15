@@ -199,7 +199,7 @@ func (p *Invocation) serve(w http.ResponseWriter, req *http.Request, host string
 		return
 	}
 	defer resp.Body.Close()
-	if code := resp.Header.Get(wire.ErrorHeader); code != "" {
+	if rawCode := resp.Header.Get(wire.ErrorHeader); rawCode != "" {
 		// Native gh prints the top-level message on HTTP failures.
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 		var e struct {
@@ -210,14 +210,15 @@ func (p *Invocation) serve(w http.ResponseWriter, req *http.Request, host string
 			e.Error.Message = strings.TrimSpace(string(raw))
 		}
 		// Leave the advice to the launcher so the invocation prints it once.
-		if code == errcode.GrantMissing.String() && resp.Header.Get(wire.TokenGrantMissingHeader) == "1" {
+		code, _ := errcode.Parse(rawCode)
+		if code == errcode.GrantMissing && resp.Header.Get(wire.TokenGrantMissingHeader) == "1" {
 			p.tokenGrantMissing.Store(true)
 			e.Error.Message = wire.TokenGrantMissingMessage
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set(wire.ErrorHeader, code)
+		w.Header().Set(wire.ErrorHeader, rawCode)
 		w.WriteHeader(resp.StatusCode)
-		_ = json.NewEncoder(w).Encode(map[string]string{"message": e.Error.Message, "code": code})
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": e.Error.Message, "code": rawCode})
 		return
 	}
 

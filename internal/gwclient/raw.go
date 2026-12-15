@@ -198,7 +198,7 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 				}
 			}
 			return nil, newMissingGrantError(ErrRawGrant, "", remote.Need)
-		case remote.Status == http.StatusNotFound && remote.Code == errcode.StoredMissing.String():
+		case remote.Status == http.StatusNotFound && remote.Code == errcode.StoredMissing:
 			if len(remote.Pairs) == 1 {
 				i := remote.Pairs[0].Index
 				if i >= 0 && i < len(refs) {
@@ -206,7 +206,7 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 				}
 			}
 			return nil, ErrStoredMissing
-		case remote.Status == http.StatusRequestEntityTooLarge && remote.Code == errcode.RawSizeLimit.String():
+		case remote.Status == http.StatusRequestEntityTooLarge && remote.Code == errcode.RawSizeLimit:
 			return nil, safeError("raw values exceed the environment or Bxtion response size limit")
 		case remote.Status == http.StatusTooManyRequests && remote.RetryAfter > 0:
 			return nil, safeWrap(fmt.Sprintf("raw redemption failed: %s. Retry in %s", remote.Error(), time.Duration(remote.RetryAfter)*time.Second), remote)
@@ -246,8 +246,11 @@ func decodeRawValues(in rawRedeemRequest, body []byte) ([]*string, error) {
 		if result.Value == nil {
 			// A stored secret is missing when it is gone or when no
 			// token:redeem grant covers it.
-			if !in.AllowMissing || result.Error == nil || result.Error.Code != errcode.GrantMissing.String() &&
-				(in.Items[i].Stored == "" || result.Error.Code != errcode.StoredMissing.String()) {
+			if !in.AllowMissing || result.Error == nil {
+				return nil, errRawReply
+			}
+			code, _ := errcode.Parse(result.Error.Code)
+			if code != errcode.GrantMissing && (in.Items[i].Stored == "" || code != errcode.StoredMissing) {
 				return nil, errRawReply
 			}
 			continue

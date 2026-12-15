@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
 
@@ -24,7 +25,7 @@ func TestSkillUpstreamForbiddenMatchesGW(t *testing.T) {
 	if row == "" {
 		t.Fatal("requests.md has no upstream_forbidden row")
 	}
-	printed := (&gwclient.RemoteAPIError{Status: http.StatusForbidden, Code: "upstream_forbidden"}).Error()
+	printed := (&gwclient.RemoteAPIError{Status: http.StatusForbidden, Code: errcode.UpstreamForbidden}).Error()
 	_, desc, ok := strings.Cut(printed, "): ")
 	if !ok {
 		t.Fatalf("gw prints %q, without a description", printed)

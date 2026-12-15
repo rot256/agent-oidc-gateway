@@ -16,6 +16,7 @@ import (
 	"testing"
 	"unicode"
 
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
@@ -577,7 +578,7 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 		t.Fatalf("/bin/sh evaluated args = %q, want %q", string(shOut), wantSh)
 	}
 
-	policyErr := &RemoteAPIError{Status: http.StatusForbidden, Code: "permission_denied"}
+	policyErr := &RemoteAPIError{Status: http.StatusForbidden, Code: errcode.PermissionDenied}
 	if IsAuthenticationError(policyErr) {
 		t.Fatal("permission_denied must not be classified as authentication error")
 	}
@@ -607,9 +608,9 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 		ErrWorkspaceNotFound,
 		ErrNotEnrolled,
 		ErrCertificateExpired,
-		&RemoteAPIError{Status: http.StatusUnauthorized, Code: "unauthorized"},
-		&RemoteAPIError{Status: http.StatusForbidden, Code: "enrollment_expired"},
-		&RemoteAPIError{Status: http.StatusForbidden, Code: "client_disabled"},
+		&RemoteAPIError{Status: http.StatusUnauthorized, Code: errcode.Unauthorized},
+		&RemoteAPIError{Status: http.StatusForbidden, Code: errcode.EnrollmentExpired},
+		&RemoteAPIError{Status: http.StatusForbidden, Code: errcode.ClientDisabled},
 	} {
 		if !IsAuthenticationError(authErr) {
 			t.Fatalf("expected IsAuthenticationError true for %v", authErr)

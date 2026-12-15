@@ -1,6 +1,11 @@
 // Package githubapi defines the typed agent GitHub wire contract.
 package githubapi
 
+import (
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
+)
+
 const (
 	Prefix          = "/gw/v1/github/"
 	PRCreate        = "pr-create"
@@ -233,11 +238,39 @@ type CILogStop struct {
 	// and CILogStopGatewayError.
 	JobID int64 `json:"job_id,omitzero"`
 	// Status and Code are Bxtion error for CILogStopGatewayError.
-	Status int    `json:"status,omitzero"`
-	Code   string `json:"code,omitempty"`
+	Status int          `json:"status,omitzero"`
+	Code   errcode.Code `json:"code,omitzero"`
+	// RawCode preserves an unrecognized wire code from a newer server for
+	// display when Code is zero.
+	RawCode string `json:"-"`
 	// RetryAfter is the wait in seconds GitHub asked for, for a
 	// CILogStopGatewayError that is a rate limit.
 	RetryAfter int `json:"retry_after,omitzero"`
+}
+
+// UnmarshalJSON decodes CILogStop leniently with respect to Code so an
+// unrecognized error code from a newer server does not fail log decoding.
+func (s *CILogStop) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Reason     string `json:"reason"`
+		JobID      int64  `json:"job_id,omitzero"`
+		Status     int    `json:"status,omitzero"`
+		Code       string `json:"code,omitempty"`
+		RetryAfter int    `json:"retry_after,omitzero"`
+	}
+	if err := strictjson.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	parsed, _ := errcode.Parse(wire.Code)
+	*s = CILogStop{
+		Reason:     wire.Reason,
+		JobID:      wire.JobID,
+		Status:     wire.Status,
+		Code:       parsed,
+		RawCode:    wire.Code,
+		RetryAfter: wire.RetryAfter,
+	}
+	return nil
 }
 
 // CILogStop reasons.
