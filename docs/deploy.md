@@ -92,6 +92,7 @@ updates both, after checking the download (with `REPO_URL`, `REPO`, `TAG` and
 
 ```sh
 SKILL_DIR="$HOME/.claude/skills/bx-github-ssh-cloud-access"
+BIN_DIR="/usr/local/bin"
 (
   set -eu
   tgz="bx_${TAG}_linux_${ARCH}.tar.gz"
@@ -106,9 +107,11 @@ SKILL_DIR="$HOME/.claude/skills/bx-github-ssh-cloud-access"
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     --type slsaprovenance1 "$tmp/$sums"
   (cd "$tmp" && sha256sum -c --strict --ignore-missing "$sums")
-  tar -xzf "$tmp/$tgz" -C "$tmp" bx
-  install -m 0755 "$tmp/bx" /usr/local/bin/bx
-  /usr/local/bin/bx skill install "$SKILL_DIR"
+  tar -xzf "$tmp/$tgz" -C "$tmp" bx gw
+  install -m 0755 "$tmp/bx" "$BIN_DIR/bx"
+  cp -P "$tmp/gw" "$BIN_DIR/.gw.tmp.$$"
+  mv -Tf "$BIN_DIR/.gw.tmp.$$" "$BIN_DIR/gw"
+  "$BIN_DIR/bx" skill install "$SKILL_DIR"
 )
 ```
 
@@ -118,6 +121,8 @@ SKILL_DIR="$HOME/.claude/skills/bx-github-ssh-cloud-access"
   confirms it is the tarball for `$ARCH`.
 - Nothing is installed unless both checks pass, and the commands exit non-zero
   on any failure, so they can run unattended.
+- `cp -P` and `mv -Tf` install the archive's `gw -> bx` compatibility symlink
+  atomically and replace any previously installed `gw` binary in `BIN_DIR`.
 - `bx skill install` replaces `SKILL_DIR` in one step: the new skill is written
   next to it and swapped in, so no file of an older version remains. It
   refuses a directory that is neither empty nor an earlier skill install (one
@@ -127,15 +132,25 @@ SKILL_DIR="$HOME/.claude/skills/bx-github-ssh-cloud-access"
 Run the same commands with a newer `TAG` to update. Releases before v0.4.0
 ship a bare `gw_<tag>_linux_<arch>` binary without the skill and are not signed.
 
-From source, build `bx` and install its skill the same way:
+From source, build `bx`, link `gw`, and install its skill the same way:
 
 ```sh
 GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bx ./cmd/bx
 install -m 0755 bx /usr/local/bin/bx
+ln -sfn bx /usr/local/bin/gw
 /usr/local/bin/bx skill install "$HOME/.claude/skills/bx-github-ssh-cloud-access"
 ```
 
-Check the installed build with `bx --version`.
+Verify that both names resolve to the new client (and that no older `gw` binary
+remains earlier in `PATH`):
+
+```sh
+bx --version
+gw --version
+```
+
+Both commands print `bx <TAG>` (for example `bx v0.4.0`) on stdout; `gw --version`
+also prints its one-line deprecation warning on stderr.
 
 When `bx` is invoked through a symlink whose basename is one of the wrapped tool subcommands (`aws`, `cf`, `gh`, `git`, `hcloud`, or `ssh`), it behaves identically to `bx <tool> <args...>`. Create those links during global installation in a dedicated wrapper directory placed earlier in `PATH` than the native tool directories, using plain `ln -s` (without `-f`) so existing native binaries in `/usr/local/bin` or `/usr/bin` are never overwritten:
 

@@ -25,7 +25,9 @@ And the `bx` binary with its agent skill. `bx` builds and runs on Linux only
 ```sh
 GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bx ./cmd/bx
 install -m 0755 bx /usr/local/bin/bx
+ln -sfn bx /usr/local/bin/gw
 bx --version
+gw --version
 bx skill install "$HOME/.claude/skills/bx-github-ssh-cloud-access"
 ```
 
@@ -33,8 +35,8 @@ bx skill install "$HOME/.claude/skills/bx-github-ssh-cloud-access"
 tells agents how to use `bx` as the directory `<dir>`, wherever your agents read
 skills, replacing an earlier copy completely; `bx skill` prints `SKILL.md`.
 From v0.4.0 each release ships `bx_<tag>_linux_<arch>.tar.gz` with the `bx`
-binary and the skill; [deploy.md](deploy.md#install-the-bx-cli-and-wrapper-symlinks)
-has the command that checks its signature and installs or updates both.
+binary, the `gw -> bx` compatibility symlink, and the skill; [deploy.md](deploy.md#install-the-bx-cli-and-wrapper-symlinks)
+has the command that checks its signature and installs or updates all of them.
 
 ## 2. Environment variables
 
