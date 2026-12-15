@@ -641,6 +641,34 @@ func TestViewWithoutProjectScope(t *testing.T) {
 	}
 }
 
+func TestViewUnlocatedScopeRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name, operation, permission, body string
+		want                              int
+	}{
+		{"issue", api.IssueView, "github:issues:read", `{"repo":"acme/widgets","number":7}`, http.StatusOK},
+		{"pr without team reviewers", api.PRView, "github:pull-requests:read", `{"repo":"acme/widgets","number":7,"omit_review_requests":true}`, http.StatusOK},
+		{"required field", api.IssueView, "github:issues:read", `{"repo":"acme/widgets","number":7}`, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			got := callAgent(t, func(r *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				req := testGraphRequest(r)
+				if strings.Contains(req.Query, "projectItems") || tc.want == http.StatusForbidden {
+					return jsonResponse(r, http.StatusOK, map[string]any{
+						"errors": []any{map[string]any{"type": "INSUFFICIENT_SCOPES"}},
+					}), nil
+				}
+				return jsonResponse(r, http.StatusOK, graphViewResponse(req, githubrepo.ID("acme/widgets"))), nil
+			}, tc.operation, tc.body, [2]string{tc.permission, "acme/widgets"})
+			if got.status != tc.want || calls.Load() != 2 {
+				t.Fatalf("HTTP %d after %d queries, want %d after 2", got.status, calls.Load(), tc.want)
+			}
+		})
+	}
+}
+
 // A scope refusal can name the required scope even when its location
 // doesn't identify a field. Only a project-only refusal permits a retry.
 func TestViewScopeDiagnostic(t *testing.T) {

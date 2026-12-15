@@ -482,26 +482,18 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 	out, err := viewGraph[viewQuery](r, fields, "")
 	readProjects := true
 	if gqlErr := (*GraphQLError)(nil); errors.As(err, &gqlErr) {
-		if remaining, ignored := gqlErr.withoutIgnorableProjectErrors("repository", "item", "projectPage"); ignored {
-			// GitHub refuses project items to a credential that may not read
-			// the projects. A fine-grained token or GitHub App without the
-			// Projects permission gets FORBIDDEN errors under them with the
-			// rest of the data; a classic token without the read:project
-			// scope gets the whole query refused, with INSUFFICIENT_SCOPES
-			// pointing into them. gh reads project items with a query of
-			// their own, ignores both refusals and shows the rest (cli/cli
-			// v2.107.0 api.ProjectsV2IgnorableError). When only ignorable
-			// project errors were returned, read the view again without
-			// project items; when other errors were also returned (such as
-			// statusCheckRollup FORBIDDEN or a missing read:org scope),
-			// classify the remaining first-response errors directly so a
-			// second query cannot replace them with a different outcome.
-			if len(remaining) == 0 {
-				readProjects = false
-				out, err = viewGraph[viewQuery](r, strings.Replace(fields, projects, "", 1), "")
-			} else {
-				err = (&GraphQLError{Errors: remaining, rateLimitWait: gqlErr.rateLimitWait}).classify()
-			}
+		remaining, ignored := gqlErr.withoutIgnorableProjectErrors("repository", "item", "projectPage")
+		// Native gh reads optional projects separately. Without team
+		// reviewers, projects are the only selection requiring a scope
+		// beyond repo. For an ambiguous scope refusal, try once without
+		// projects and use only the fresh response, including any error.
+		projectsOnly := (!pr || in.OmitReviewRequests) && errors.Is(err, errInsufficientScopes)
+		switch {
+		case ignored && len(remaining) == 0, projectsOnly:
+			readProjects = false
+			out, err = viewGraph[viewQuery](r, strings.Replace(fields, projects, "", 1), "")
+		case ignored:
+			err = (&GraphQLError{Errors: remaining, rateLimitWait: gqlErr.rateLimitWait}).classify()
 		}
 	}
 	if err != nil {
