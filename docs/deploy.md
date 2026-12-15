@@ -84,17 +84,14 @@ binary (`linux/amd64`, `linux/arm64`).
 `bx` carries its agent skill (`SKILL.md` and `references/`, the instructions an
 agent reads to use `bx`): `bx skill` prints it and `bx skill install <dir>`
 writes it as the directory `<dir>`. Install the skill where your agents read
-skills, for example in `~/.claude/skills/bx-github-ssh-cloud-access`. The
-following commands install or update `bx` and the skill together.
+skills, for example in `~/.claude/skills/bx-github-ssh-cloud-access`.
 
 Each release from v0.4.0 on ships `bx` as `bx_<tag>_<os>_<arch>.tar.gz`
-(`linux` or `darwin`; `amd64` or `arm64`), which holds the `bx` binary, a `gw`
-compatibility link pointing to `bx` (to be removed in a later release), the
-default skill in `skill/`, and the alternative intent-first skill in
-`skill-intent-first/`. This installs or updates both, after checking the
-download (with `REPO_URL`, `REPO`, `TAG`, `OS` (`linux` or `darwin`), and
-`ARCH` (`amd64` or `arm64`) set for the target host, and `SKILL_DIR` the skill
-directory):
+(`linux` or `darwin`; `amd64` or `arm64`), which holds the `bx` binary,
+the default skill in `skill/` and the alternative intent-first skill in
+`skill-intent-first/`. The commands below verify the download and install
+`bx` and the selected skill. Set `REPO_URL`, `REPO` and `TAG` as above, choose
+`OS` and `ARCH` for the target host, and set `SKILL_DIR` to the skill directory.
 
 ```sh
 OS=linux # or darwin on macOS
@@ -120,7 +117,7 @@ BIN_DIR="/usr/local/bin"
     # macOS ships shasum instead of GNU sha256sum.
     (cd "$tmp" && awk -v f="$tgz" '$2 == f' "$sums" | shasum -a 256 -c -)
   fi
-  tar -xzf "$tmp/$tgz" -C "$tmp" bx gw
+  tar -xzf "$tmp/$tgz" -C "$tmp" bx
   install -m 0755 "$tmp/bx" "$BIN_DIR/bx"
   "$BIN_DIR/bx" skill install "$SKILL_DIR"
   # Or for the alternative intent-first skill:
@@ -134,17 +131,8 @@ BIN_DIR="/usr/local/bin"
   also confirms it is the tarball for `$OS`/`$ARCH`.
 - Nothing is installed unless both checks pass, and the commands exit non-zero
   on any failure, so they can run unattended.
-- The archive also contains a `gw -> bx` compatibility symlink. The snippet
-  above leaves `$BIN_DIR/gw` untouched so it never overwrites an unrelated `gw`
-  command on the host. If you need the `gw` alias on a fresh host, create it
-  without clobbering existing files using `ln -s bx "$BIN_DIR/gw"` (which
-  fails if `$BIN_DIR/gw` already exists) or place it in a dedicated directory
-  earlier in `PATH`. On an existing Bxtion host where you have confirmed
-  `$BIN_DIR/gw` is an older Bxtion `gw` binary, replace it explicitly with
-  `ln -sfn bx "$BIN_DIR/gw"` (or, on Linux, run
-  `cp -P "$tmp/gw" "$BIN_DIR/.gw.tmp.$$" && mv -Tf "$BIN_DIR/.gw.tmp.$$" "$BIN_DIR/gw"`
-  inside the download subshell above, before its `EXIT` trap removes `"$tmp"`,
-  for an atomic swap).
+- When upgrading from `gw`, update scripts and wrapper links to use `bx`.
+  The installer leaves any existing `gw` executable untouched.
 - `bx skill install` replaces `SKILL_DIR` in one step: the new skill is written
   next to it and swapped in, so no file of an older version remains. Pass
   `--intent-first` (`bx skill install --intent-first "$SKILL_DIR"`) to install
@@ -159,28 +147,16 @@ BIN_DIR="/usr/local/bin"
 Run the same commands with a newer `TAG` to update. Releases before v0.4.0
 ship a bare `gw_<tag>_linux_<arch>` binary without the skill and are not signed.
 
-From source, build `bx`, optionally link `gw`, and install its skill the same way:
+From source, build `bx` and install its skill the same way:
 
 ```sh
 # Use GOOS=darwin on macOS:
 GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bx ./cmd/bx
 install -m 0755 bx /usr/local/bin/bx
-# Omit if you do not need the deprecated gw alias; use ln -sfn only when
-# replacing a confirmed older Bxtion gw binary:
-ln -s bx /usr/local/bin/gw
 /usr/local/bin/bx skill install "$HOME/.claude/skills/bx-github-ssh-cloud-access"
 ```
 
-Verify that both names resolve to the new client (and that no older `gw` binary
-remains earlier in `PATH`):
-
-```sh
-bx --version
-gw --version
-```
-
-Both commands print `bx <TAG>` (for example `bx v0.4.0`) on stdout; `gw --version`
-also prints its one-line deprecation warning on stderr.
+Run `bx --version` to verify the installed version (for example `bx v0.4.0`).
 
 When `bx` is invoked through a symlink whose basename is one of the wrapped tool subcommands (`aws`, `cf`, `gh`, `git`, `hcloud`, or `ssh`), it behaves identically to `bx <tool> <args...>`. Create those links during global installation in a dedicated wrapper directory placed earlier in `PATH` than the native tool directories, using plain `ln -s` (without `-f`) so existing native binaries in `/usr/local/bin` or `/usr/bin` are never overwritten:
 

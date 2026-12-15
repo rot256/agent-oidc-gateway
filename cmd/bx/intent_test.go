@@ -270,15 +270,10 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 		t.Fatalf("bx wait after intent approve: %+v", waitRes)
 	}
 
-	// 3. bx intent list (and legacy gw argv0 alias) shows the active intent (without scope).
+	// 3. bx intent list shows the active intent (without scope).
 	code, listOut, errOut := execBX(nil, "intent", "list")
 	if code != exitOK || errOut != "" || !strings.Contains(listOut, intentID) || !strings.Contains(listOut, "lifetime=2h") || !strings.Contains(listOut, "refresh=true") || strings.Contains(listOut, "scope=") {
 		t.Fatalf("bx intent list: code=%d out=%q err=%q", code, listOut, errOut)
-	}
-	var gwAliasOut, gwAliasErr bytes.Buffer
-	aliasCode := runMain(t.Context(), []string{"gw", "intent", "list"}, work, getenv, &gwAliasOut, &gwAliasErr, time.Now)
-	if aliasCode != exitOK || !strings.Contains(gwAliasOut.String(), intentID) || !strings.Contains(gwAliasErr.String(), `use "bx" instead`) {
-		t.Fatalf("gw intent list alias: code=%d out=%q err=%q", aliasCode, gwAliasOut.String(), gwAliasErr.String())
 	}
 
 	// 4. bx add is auto-approved immediately by fake Jev under the active intent!

@@ -111,8 +111,8 @@ esac
 
 mkdir -p "$out_dir"
 
-# bx ships as bx_<tag>_<os>_<arch>.tar.gz: the bx binary, a gw compatibility
-# link pointing at bx, the default agent skill (skill/SKILL.md and
+# bx ships as bx_<tag>_<os>_<arch>.tar.gz: the bx binary,
+# the default agent skill (skill/SKILL.md and
 # skill/references/), and the alternative intent-first skill
 # (skill-intent-first/SKILL.md and skill-intent-first/references/), staged here
 # first. Bxtion itself ships for Linux only.
@@ -124,7 +124,6 @@ cli_bin="${stage}/bx"
 cli_tgz="${out_dir}/bx_${tag}_${target_os}_${arch}.tar.gz"
 
 CGO_ENABLED=0 GOOS="${target_os}" GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "${ldflags}" -o "${cli_bin}" ./cmd/bx
-ln -s bx "${stage}/gw"
 
 if [[ "${target_os}" == "linux" ]]; then
   srv_bin="${out_dir}/bxtion_${tag}_linux_${arch}"
@@ -140,11 +139,6 @@ if [[ "${target_os}" == "linux" ]]; then
     got_cli="$("${cli_bin}" --version)"
     if [[ "${got_cli}" != "bx ${tag}" ]]; then
       echo "unexpected bx --version output: got '${got_cli}', want 'bx ${tag}'" >&2
-      exit 1
-    fi
-    got_compat="$("${stage}/gw" --version 2>/dev/null)"
-    if [[ "${got_compat}" != "bx ${tag}" ]]; then
-      echo "unexpected gw --version output: got '${got_compat}', want 'bx ${tag}'" >&2
       exit 1
     fi
     got_srv="$("${srv_bin}" -version)"
@@ -169,11 +163,6 @@ else
       echo "unexpected bx --version output: got '${got_cli}', want 'bx ${tag}'" >&2
       exit 1
     fi
-    got_compat="$("${stage}/gw" --version 2>/dev/null)"
-    if [[ "${got_compat}" != "bx ${tag}" ]]; then
-      echo "unexpected gw --version output: got '${got_compat}', want 'bx ${tag}'" >&2
-      exit 1
-    fi
   fi
 fi
 
@@ -188,4 +177,4 @@ find "${stage}/skill" "${stage}/skill-intent-first" -type f -exec chmod 0644 {} 
 # Reproducible: entries sorted by name, fixed mtime, owner and modes, and a
 # gzip header without name or timestamp.
 tar --sort=name --format=gnu --owner=0 --group=0 --numeric-owner --mtime=@0 \
-  -C "${stage}" -cf - bx gw skill skill-intent-first | gzip -n -9 > "${cli_tgz}"
+  -C "${stage}" -cf - bx skill skill-intent-first | gzip -n -9 > "${cli_tgz}"

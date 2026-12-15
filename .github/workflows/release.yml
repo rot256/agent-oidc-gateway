@@ -119,8 +119,8 @@ jobs:
 
   # Release builds target Linux amd64/arm64 for Bxtion and both Linux and
   # macOS (darwin) amd64/arm64 for the bx client. Each arch job yields the
-  # Linux Bxtion binary plus bx_<tag>_{linux,darwin}_<arch>.tar.gz (bx, gw
-  # compatibility link, and its agent skill).
+  # Linux Bxtion binary plus bx_<tag>_{linux,darwin}_<arch>.tar.gz (bx and
+  # both agent skills).
   build:
     needs: [real-github, oracle-latest, create]
     strategy:

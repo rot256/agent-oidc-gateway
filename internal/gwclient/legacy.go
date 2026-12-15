@@ -13,8 +13,6 @@ import (
 const (
 	// BinaryName is the canonical client binary name.
 	BinaryName = "bx"
-	// LegacyBinaryName is the deprecated client binary alias.
-	LegacyBinaryName = "gw"
 
 	// LegacyStateDirName is the deprecated workspace directory name (.gw).
 	LegacyStateDirName = ".gw"
@@ -119,16 +117,6 @@ func (l *LegacyWarner) WarnOnce(key, msg string) {
 	w := l.w
 	l.mu.Unlock()
 	_, _ = fmt.Fprintln(w, msg)
-}
-
-// WarnLegacyBinary emits the deprecation warning for invoking bx via the
-// legacy "gw" binary name.
-func WarnLegacyBinary(w io.Writer) {
-	if w == nil {
-		return
-	}
-	fmt.Fprintf(w, "bx: warning: %q is deprecated and will be removed in a later release; use %q instead\n",
-		LegacyBinaryName, BinaryName)
 }
 
 // WarnLegacyWorkspace emits a one-line warning when falling back to a legacy

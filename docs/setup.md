@@ -26,11 +26,7 @@ And the `bx` binary with its agent skill. `bx` builds and runs on Linux
 # Linux (set GOOS=darwin on macOS):
 GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bx ./cmd/bx
 install -m 0755 bx /usr/local/bin/bx
-# Omit if you do not need the deprecated gw alias; use ln -sfn only when
-# replacing a confirmed older Bxtion gw binary:
-ln -s bx /usr/local/bin/gw
 bx --version
-gw --version
 bx skill install "$HOME/.claude/skills/bx-github-ssh-cloud-access"
 ```
 
@@ -42,10 +38,9 @@ install the alternative intent-first skill instead (switching replaces the
 other copy so an agent never has both). `bx skill` (or `bx skill --intent-first`)
 prints `SKILL.md`.
 From v0.4.0 each release ships `bx_<tag>_linux_<arch>.tar.gz` and
-`bx_<tag>_darwin_<arch>.tar.gz` with the `bx` binary, the `gw -> bx`
-compatibility symlink, and the skill;
-[deploy.md](deploy.md#install-the-bx-cli-and-wrapper-symlinks) has the commands
-that check its signature and install or update all of them on Linux and macOS.
+`bx_<tag>_darwin_<arch>.tar.gz` with the `bx` binary and both skill variants.
+[deploy.md](deploy.md#install-the-bx-cli-and-wrapper-symlinks) shows how
+to verify the download and install `bx` and the selected skill.
 
 ### macOS notes
 

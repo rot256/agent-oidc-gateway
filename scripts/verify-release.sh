@@ -5,8 +5,8 @@ set -euo pipefail
 #
 # DIR must hold every asset of release <tag>: Bxtion binaries
 # bxtion_<tag>_linux_{amd64,arm64}, the bx tarballs
-# bx_<tag>_{linux,darwin}_{amd64,arm64}.tar.gz (bx, gw compatibility link, and
-# its agent skill), SHA256SUMS, bx_<tag>_SHA256SUMS and the Sigstore bundle
+# bx_<tag>_{linux,darwin}_{amd64,arm64}.tar.gz (bx and both
+# agent skills), SHA256SUMS, bx_<tag>_SHA256SUMS and the Sigstore bundle
 # bxtion_<tag>.sigstore.json. Any missing asset fails. Then:
 #   1. each checksum file lists exactly its expected assets, and every
 #      listed checksum matches (sha256sum -c --strict);

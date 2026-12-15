@@ -15,48 +15,21 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestLegacyGWArgv0CompatibilityAndNativeParity(t *testing.T) {
+func TestBXNativeToolParity(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	bxBin := buildAWSFixtureGW(t, root)
 
-	// Create a `gw` compatibility symlink pointing at `bx`.
-	gwLink := filepath.Join(root, "gw")
-	if err := os.Symlink(bxBin, gwLink); err != nil {
-		t.Fatal(err)
-	}
-
 	env := awsFixtureEnv(root, "/usr/bin:/bin")
-
-	// 1. `gw --version` matches `bx --version` stdout and exit code, with one
-	// deprecation line on stderr.
 	bxVer := runAWSFixture(t, bxBin, root, env, []string{"--version"}, "")
-	gwVer := runAWSFixture(t, gwLink, root, env, []string{"--version"}, "")
 	if exitCode(bxVer.code) != exitOK || bxVer.stderr != "" || !strings.HasPrefix(bxVer.stdout, "bx ") {
 		t.Fatalf("bx --version = %+v", bxVer)
 	}
-	if gwVer.code != bxVer.code || gwVer.stdout != bxVer.stdout {
-		t.Fatalf("gw --version mismatch: gw=%+v bx=%+v", gwVer, bxVer)
-	}
-	if count := strings.Count(gwVer.stderr, `"gw" is deprecated`); count != 1 {
-		t.Fatalf("gw --version stderr = %q (count %d), want 1 deprecation line", gwVer.stderr, count)
-	}
-	if !strings.Contains(gwVer.stderr, "will be removed in a later release") {
-		t.Fatalf("gw --version stderr missing removal text: %q", gwVer.stderr)
-	}
-
-	// 2. `gw` propagates non-zero exit codes unchanged (e.g. usage error exit 2).
 	bxBad := runAWSFixture(t, bxBin, root, env, []string{"nonexistent-subcmd"}, "")
-	gwBad := runAWSFixture(t, gwLink, root, env, []string{"nonexistent-subcmd"}, "")
-	if exitCode(bxBad.code) != exitUsage || gwBad.code != bxBad.code || gwBad.stdout != bxBad.stdout {
-		t.Fatalf("usage exit mismatch: gw=%+v bx=%+v", gwBad, bxBad)
-	}
-	if count := strings.Count(gwBad.stderr, `"gw" is deprecated`); count != 1 {
-		t.Fatalf("gw bad cmd stderr = %q", gwBad.stderr)
+	if exitCode(bxBad.code) != exitUsage {
+		t.Fatalf("unexpected usage exit: %+v", bxBad)
 	}
 
-	// 3. Native-tool parity: `git`, `ssh`, `gh` symlinks pointing to `bx`
-	// emit ZERO deprecation warnings and preserve stdout/exit status.
 	linkDir := filepath.Join(root, "links")
 	realDir := filepath.Join(root, "real")
 	for _, d := range []string{linkDir, realDir} {
@@ -84,14 +57,9 @@ func TestLegacyGWArgv0CompatibilityAndNativeParity(t *testing.T) {
 		if wrapped.code != native.code || wrapped.stdout != native.stdout || wrapped.stderr != native.stderr {
 			t.Fatalf("%s symlink parity mismatch:\nwrapped=%+v\nnative=%+v", tc.tool, wrapped, native)
 		}
-		// Explicit `gw <tool> ...` keeps identical stdout and exit status,
-		// adding only the single deprecation line to stderr.
-		gwTool := runAWSFixture(t, gwLink, root, toolEnv, append([]string{tc.tool}, tc.args...), "")
-		if gwTool.code != native.code || gwTool.stdout != native.stdout {
-			t.Fatalf("gw %s mismatch:\ngw=%+v\nnative=%+v", tc.tool, gwTool, native)
-		}
-		if strings.Count(gwTool.stderr, `"gw" is deprecated`) != 1 {
-			t.Fatalf("gw %s stderr = %q", tc.tool, gwTool.stderr)
+		explicit := runAWSFixture(t, bxBin, root, toolEnv, append([]string{tc.tool}, tc.args...), "")
+		if explicit != native {
+			t.Fatalf("bx %s mismatch: bx=%+v native=%+v", tc.tool, explicit, native)
 		}
 	}
 }

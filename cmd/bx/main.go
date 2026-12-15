@@ -122,9 +122,6 @@ func runMainWithLookup(
 	var base string
 	if len(argv) > 0 {
 		base = filepath.Base(argv[0])
-		if base == gwclient.LegacyBinaryName {
-			gwclient.WarnLegacyBinary(stderr)
-		}
 	}
 	if err := checkGWDirSet(lookupEnv); err != nil {
 		fmt.Fprintf(stderr, "bx: %s\n", err.Error())
