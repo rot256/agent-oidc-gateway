@@ -9,11 +9,14 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 // capabilityDefinitionID computes a stable identity for an issued or
@@ -107,8 +110,12 @@ type CapabilityAccessPair struct {
 // agentName sees, respecting provider availability such as signing and any
 // live grant pairs already held by the session.
 func describeCapabilities(cfg *config.Config, client, agentName string, signingConfigured bool, held []grants.Pair) []CapabilityDescription {
+	return describeVisibleCapabilities(cfg.VisibleCapabilitiesForSession(client, agentName, signingConfigured, held))
+}
+
+func describeVisibleCapabilities(visible []config.VisibleCapability) []CapabilityDescription {
 	out := []CapabilityDescription{}
-	for _, vc := range cfg.VisibleCapabilitiesForSession(client, agentName, signingConfigured, held) {
+	for _, vc := range visible {
 		desc := CapabilityDescription{
 			Name:                   vc.Name,
 			Description:            vc.Description,
@@ -121,6 +128,166 @@ func describeCapabilities(cfg *config.Config, client, agentName string, signingC
 		out = append(out, desc)
 	}
 	return out
+}
+
+// filterInventoryForClientLocked filters Bastion's configured repository
+// policies, SSH boxes, secrets, AWS templates, and Hetzner projects so an
+// agent only sees inventory entries reachable through its client's policy
+// rules, visible capabilities, or live held grants. Callers hold c.mu.
+func (c *memoryCore) filterInventoryForClientLocked(
+	p agentpki.SealedPrincipal,
+	visibleCaps []config.VisibleCapability,
+	heldPairs []grants.Pair,
+) (
+	[]githubpolicy.RepoPolicyCapability,
+	[]sshpolicy.BoxCapability,
+	[]secretpolicy.SecretCapability,
+	[]aws.TemplateDescription,
+	[]hetznerpolicy.HetznerProjectCapability,
+) {
+	rules := c.cfg.PolicyRules(p.Client())
+	signingConfigured := c.signingPubKey != ""
+
+	// Collect live held pairs and static (non-{repo}) pairs from visible
+	// capabilities so inventory entries reachable only via a capability or
+	// held grant stay visible.
+	extraPairs := append([]grants.Pair(nil), heldPairs...)
+	var repoCaps []config.VisibleCapability
+	for _, vc := range visibleCaps {
+		if vc.UsesRepo {
+			repoCaps = append(repoCaps, vc)
+			for i, expanded := range vc.Expand("owner/repo", p.Name()) {
+				if strings.Contains(vc.Pairs[i].Target, config.RepoPlaceholder) {
+					continue
+				}
+				if pair, err := grants.ParsePair(expanded.Permission, expanded.Target, c.catalog); err == nil {
+					extraPairs = append(extraPairs, pair)
+				}
+			}
+			continue
+		}
+		extraPairs = append(extraPairs, expandedPairs(c.cfg, vc.Capability, "", p.Name())...)
+	}
+
+	hasGitHubToken := slices.ContainsFunc(rules, func(r config.CredentialRule) bool {
+		return r.Permission == githubpolicy.PermToken
+	}) || slices.ContainsFunc(extraPairs, func(pair grants.Pair) bool {
+		return pair.Permission == githubpolicy.PermToken
+	})
+
+	repoAllowed := func(slug string) bool {
+		if hasGitHubToken {
+			return true
+		}
+		lower := strings.ToLower(slug)
+		for _, pair := range extraPairs {
+			if pair.Target.Owner != "" && pair.Target.Repo != "" &&
+				strings.EqualFold(pair.Target.Owner+"/"+pair.Target.Repo, slug) {
+				return true
+			}
+		}
+		for _, r := range rules {
+			if !strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix) ||
+				githubpolicy.IsProjectPermission(r.Permission) || r.Permission == githubpolicy.PermToken {
+				continue
+			}
+			if r.RepoRule.RepoPattern == "" || r.RepoRule.RepoPattern == "*" ||
+				grantval.MatchGlobNoSep(r.RepoRule.RepoPattern, lower) {
+				return true
+			}
+		}
+		for _, vc := range repoCaps {
+			if _, ok := c.cfg.CapabilityForRequest(vc.Name, p.Client(), p.Name(), slug, signingConfigured); ok {
+				return true
+			}
+		}
+		return false
+	}
+
+	allRepoPolicies := githubpolicy.Capabilities(c.cfg.GitHub.Repos)
+	repoPolicies := make([]githubpolicy.RepoPolicyCapability, 0, len(allRepoPolicies))
+	for _, rp := range allRepoPolicies {
+		if repoAllowed(rp.Repo) {
+			repoPolicies = append(repoPolicies, rp)
+		}
+	}
+
+	allBoxes := sshpolicy.BoxCapabilities(c.cfg.Boxes)
+	boxes := make([]sshpolicy.BoxCapability, 0, len(allBoxes))
+	for _, b := range allBoxes {
+		var kept []string
+		for _, acct := range b.Accounts {
+			shellPerm := "ssh:" + b.Name + ":" + acct
+			execPerm := shellPerm + ":exec"
+			allowed := !c.refusedLocked(p, shellPerm, b.Name) ||
+				!c.refusedLocked(p, execPerm, b.Name) ||
+				slices.ContainsFunc(extraPairs, func(pair grants.Pair) bool {
+					return (pair.Permission == shellPerm || pair.Permission == execPerm) &&
+						pair.Target.Box == b.Name
+				})
+			if allowed {
+				kept = append(kept, acct)
+			}
+		}
+		if len(kept) > 0 {
+			b.Accounts = kept
+			boxes = append(boxes, b)
+		}
+	}
+
+	allSecrets := secretpolicy.Capabilities(c.cfg.Secrets)
+	secrets := make([]secretpolicy.SecretCapability, 0, len(allSecrets))
+	for _, sec := range allSecrets {
+		rawAllowed := sec.Raw && (!c.refusedLocked(p, secretpolicy.PermTokenRaw, sec.Name) ||
+			slices.ContainsFunc(extraPairs, func(pair grants.Pair) bool {
+				return pair.Permission == secretpolicy.PermTokenRaw && pair.Target.Secret == sec.Name
+			}))
+		var keptDests []string
+		for _, dest := range sec.Destinations {
+			allowed := !c.refusedLocked(p, secretpolicy.PermTokenUse, sec.Name+"@"+dest) ||
+				slices.ContainsFunc(extraPairs, func(pair grants.Pair) bool {
+					return pair.Permission == secretpolicy.PermTokenUse &&
+						pair.Target.Secret == sec.Name && pair.Target.Destination == dest
+				})
+			if allowed {
+				keptDests = append(keptDests, dest)
+			}
+		}
+		if rawAllowed || len(keptDests) > 0 {
+			sec.Raw = rawAllowed
+			sec.Destinations = keptDests
+			secrets = append(secrets, sec)
+		}
+	}
+
+	allAWS := c.cfg.AWS.DescribeTemplates()
+	awsTemplates := make([]aws.TemplateDescription, 0, len(allAWS))
+	for _, tmpl := range allAWS {
+		if tmpl.Refused = c.refusedLocked(p, aws.Permission, tmpl.Name); tmpl.Refused {
+			tmpl.AllowedTargets = c.awsAllowedTargetsLocked(p, tmpl.Name)
+		}
+		hasExtra := slices.ContainsFunc(extraPairs, func(pair grants.Pair) bool {
+			return aws.IsPermission(pair.Permission) && pair.Target.AWS.Template == tmpl.Name
+		})
+		if !tmpl.Refused || len(tmpl.AllowedTargets) > 0 || hasExtra {
+			awsTemplates = append(awsTemplates, tmpl)
+		}
+	}
+
+	allHetzner := hetznerpolicy.Capabilities(c.cfg.Hetzner.Projects)
+	totalHetznerPerms := len(hetznerpolicy.ProjectPermissions())
+	hetznerProjects := make([]hetznerpolicy.HetznerProjectCapability, 0, len(allHetzner))
+	for _, hp := range allHetzner {
+		hp.RefusedPermissions, hp.AllowedGrants = c.hetznerMarksLocked(p, hp.Name)
+		hasExtra := slices.ContainsFunc(extraPairs, func(pair grants.Pair) bool {
+			return hetznerpolicy.IsPermission(pair.Permission) && pair.Target.Project == hp.Name
+		})
+		if len(hp.RefusedPermissions) < totalHetznerPerms || len(hp.AllowedGrants) > 0 || hasExtra {
+			hetznerProjects = append(hetznerProjects, hp)
+		}
+	}
+
+	return repoPolicies, boxes, secrets, awsTemplates, hetznerProjects
 }
 
 // expandedPairs returns the pairs capability expands to for target and

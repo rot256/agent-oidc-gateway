@@ -1498,23 +1498,21 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 	if err := gwcompat.Check(ctx); err != nil {
 		return nil, err
 	}
-	repoPolicies := githubpolicy.Capabilities(c.cfg.GitHub.Repos)
-
-	boxes := sshpolicy.BoxCapabilities(c.cfg.Boxes)
-
-	secrets := secretpolicy.Capabilities(c.cfg.Secrets)
-
 	p := identity.principal()
-	hetznerProjects := hetznerpolicy.Capabilities(c.cfg.Hetzner.Projects)
-	for i, hp := range hetznerProjects {
-		hetznerProjects[i].RefusedPermissions, hetznerProjects[i].AllowedGrants = c.hetznerMarksLocked(p, hp.Name)
+	s := c.active[identity.ID()]
+	if s != nil && !c.pruneSessionLocked(s, now) {
+		s = nil
 	}
-	awsTemplates := c.cfg.AWS.DescribeTemplates()
-	for i, t := range awsTemplates {
-		if awsTemplates[i].Refused = c.refusedLocked(p, aws.Permission, t.Name); awsTemplates[i].Refused {
-			awsTemplates[i].AllowedTargets = c.awsAllowedTargetsLocked(p, t.Name)
+	var heldPairs []grants.Pair
+	if s != nil {
+		for _, gid := range s.grantOrder {
+			if g, ok := s.grants[gid]; ok && !g.isStanding() && !g.revoked && c.isGrantLiveLocked(g, now) {
+				heldPairs = append(heldPairs, g.pairs...)
+			}
 		}
 	}
+	visibleCaps := c.cfg.VisibleCapabilitiesForSession(p.Client(), p.Name(), c.signingPubKey != "", heldPairs)
+	repoPolicies, boxes, secrets, awsTemplates, hetznerProjects := c.filterInventoryForClientLocked(p, visibleCaps, heldPairs)
 
 	res := &CapabilitiesResult{
 		GatewayVersion:      buildinfo.Version,
@@ -1553,21 +1551,9 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 	if c.cf != nil {
 		res.Cloudflare = c.cf.Capability()
 	}
-	res.Permissions = PermissionCapabilities(len(c.cfg.AWS.Templates) != 0, res.Cloudflare)
+	res.Permissions = PermissionCapabilities(len(res.AWSTemplates) != 0, res.Cloudflare)
 	res.BranchPrefix = identity.principal().BranchPrefix().String()
-	s := c.active[identity.ID()]
-	if s != nil && !c.pruneSessionLocked(s, now) {
-		s = nil
-	}
-	var heldPairs []grants.Pair
-	if s != nil {
-		for _, gid := range s.grantOrder {
-			if g, ok := s.grants[gid]; ok && !g.isStanding() && !g.revoked && c.isGrantLiveLocked(g, now) {
-				heldPairs = append(heldPairs, g.pairs...)
-			}
-		}
-	}
-	res.Capabilities = describeCapabilities(c.cfg, p.Client(), p.Name(), c.signingPubKey != "", heldPairs)
+	res.Capabilities = describeVisibleCapabilities(visibleCaps)
 	res.CapabilityAccess = c.capabilityAccessLocked(p, s, now, true)
 	if res.CapabilityAccess == nil {
 		res.CapabilityAccess = []CapabilityAccess{}
