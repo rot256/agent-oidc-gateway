@@ -2,9 +2,12 @@ package github
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -23,6 +26,7 @@ type proxyTestAuthority struct {
 	Authorizer
 	grant   context.Context
 	apiBase string
+	authErr error
 }
 
 func (a proxyTestAuthority) IsLocked() bool { return false }
@@ -34,6 +38,9 @@ func (a proxyTestAuthority) Config() *config.Config {
 }
 
 func (a proxyTestAuthority) Authorize(context.Context, credservice.Identity, grants.Pair) (*credservice.AuthorizationResult, error) {
+	if a.authErr != nil {
+		return nil, a.authErr
+	}
 	return &credservice.AuthorizationResult{Ctx: a.grant, Done: a.grant.Done()}, nil
 }
 
@@ -65,10 +72,147 @@ func TestGitHubProxyRefusesNonPublicInstallation(t *testing.T) {
 			t.Fatalf("scoped proxy refusal = %d, %s", status, w.Body)
 		}
 	})
-	w := httptest.NewRecorder()
-	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, wire.Route, nil)
-	if status := service.checkProxy(w, r, credservice.Identity{}); status != http.StatusServiceUnavailable {
-		t.Fatalf("proxy check = %d, %s", status, w.Body)
+}
+
+func TestGitHubProxyAuthorizationFailureReasons(t *testing.T) {
+	tokenPair := grants.Pair{Permission: githubpolicy.PermToken}
+	cases := []struct {
+		name               string
+		err                error
+		wantStatus         int
+		wantCode           errcode.Code
+		wantGrantMissingHd bool
+		wantBodyContains   string
+		forbidBodyContains string
+	}{
+		{
+			name:               "locked",
+			err:                credservice.ErrLocked,
+			wantStatus:         http.StatusServiceUnavailable,
+			wantCode:           errcode.Locked,
+			wantBodyContains:   "Bastion is locked.",
+			forbidBodyContains: "Missing GitHub token grant",
+		},
+		{
+			name:               "shutting_down",
+			err:                credservice.ErrClosed,
+			wantStatus:         http.StatusServiceUnavailable,
+			wantCode:           errcode.ShuttingDown,
+			wantBodyContains:   "shutting down",
+			forbidBodyContains: "Missing GitHub token grant",
+		},
+		{
+			name:               "store_fenced",
+			err:                credservice.ErrStoreFenced,
+			wantStatus:         http.StatusServiceUnavailable,
+			wantCode:           errcode.StoreFenced,
+			wantBodyContains:   "fenced",
+			forbidBodyContains: "Missing GitHub token grant",
+		},
+		{
+			name:               "identity_inactive",
+			err:                credservice.ErrInvalidSession,
+			wantStatus:         http.StatusForbidden,
+			wantCode:           errcode.IdentityInactive,
+			wantBodyContains:   "no longer has access",
+			forbidBodyContains: "Missing GitHub token grant",
+		},
+		{
+			name:               "standing_limit",
+			err:                credservice.ErrStandingLimit,
+			wantStatus:         http.StatusTooManyRequests,
+			wantCode:           errcode.LimitReached,
+			wantBodyContains:   "Standing access limit",
+			forbidBodyContains: "Missing GitHub token grant",
+		},
+		{
+			name:               "active_identity_limit",
+			err:                credservice.ErrActiveIdentityLimit,
+			wantStatus:         http.StatusTooManyRequests,
+			wantCode:           errcode.LimitReached,
+			wantBodyContains:   "too many active identities",
+			forbidBodyContains: "Missing GitHub token grant",
+		},
+		{
+			name:               "config_changed",
+			err:                credservice.ErrConfigChanged,
+			wantStatus:         http.StatusConflict,
+			wantCode:           errcode.AccessChanged,
+			wantBodyContains:   "Access changed",
+			forbidBodyContains: "Missing GitHub token grant",
+		},
+		{
+			name: "missing_grant_refused_by_policy",
+			err: &credservice.MissingGrantError{
+				Pair:   tokenPair,
+				Pairs:  []grants.Pair{tokenPair},
+				Advice: []credservice.PairAdvice{{Refused: true}},
+			},
+			wantStatus:         http.StatusForbidden,
+			wantCode:           errcode.PermissionDenied,
+			wantGrantMissingHd: false,
+			forbidBodyContains: wire.TokenGrantAdvice,
+		},
+		{
+			name: "missing_grant_requestable",
+			err: &credservice.MissingGrantError{
+				Pair:   tokenPair,
+				Pairs:  []grants.Pair{tokenPair},
+				Advice: []credservice.PairAdvice{{Refused: false}},
+			},
+			wantStatus:         http.StatusForbidden,
+			wantCode:           errcode.GrantMissing,
+			wantGrantMissingHd: true,
+			wantBodyContains:   wire.TokenGrantAdvice,
+		},
+		{
+			name:               "unexpected_error",
+			err:                errors.New("boom"),
+			wantStatus:         http.StatusInternalServerError,
+			wantCode:           errcode.InternalError,
+			wantBodyContains:   "could not authorize",
+			forbidBodyContains: "Missing GitHub token grant",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			service := NewService(proxyTestAuthority{grant: t.Context(), authErr: tc.err}, auditlog.New(io.Discard, 10))
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, wire.Route, nil)
+			r.Header.Set(wire.HostHeader, wire.APIHost)
+			r.Header.Set(wire.MethodHeader, http.MethodGet)
+			r.Header.Set(wire.TargetHeader, "/user")
+			w := httptest.NewRecorder()
+			status := service.serveProxy(w, r, credservice.Identity{})
+			if status != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body=%s)", status, tc.wantStatus, w.Body.String())
+			}
+			if got := w.Header().Get(wire.ErrorHeader); got != tc.wantCode.String() {
+				t.Fatalf("%s = %q, want %q", wire.ErrorHeader, got, tc.wantCode.String())
+			}
+			gotMissingHdr := w.Header().Get(wire.TokenGrantMissingHeader) == "1"
+			if gotMissingHdr != tc.wantGrantMissingHd {
+				t.Fatalf("%s present = %v, want %v", wire.TokenGrantMissingHeader, gotMissingHdr, tc.wantGrantMissingHd)
+			}
+			var decoded struct {
+				Error struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &decoded); err != nil {
+				t.Fatalf("decode body %q: %v", w.Body.String(), err)
+			}
+			if decoded.Error.Code != tc.wantCode.String() {
+				t.Fatalf("error.code = %q, want %q", decoded.Error.Code, tc.wantCode.String())
+			}
+			if tc.wantBodyContains != "" && !strings.Contains(decoded.Error.Message, tc.wantBodyContains) {
+				t.Fatalf("message %q does not contain %q", decoded.Error.Message, tc.wantBodyContains)
+			}
+			if tc.forbidBodyContains != "" && strings.Contains(decoded.Error.Message, tc.forbidBodyContains) {
+				t.Fatalf("message %q must not contain %q", decoded.Error.Message, tc.forbidBodyContains)
+			}
+		})
 	}
 }
 

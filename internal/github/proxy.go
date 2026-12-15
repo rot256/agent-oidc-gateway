@@ -29,23 +29,6 @@ func (s *Service) proxyAuthorization(ctx context.Context, identity credservice.I
 	return s.auth.Authorize(ctx, identity, grants.Pair{Permission: githubpolicy.PermToken})
 }
 
-func (s *Service) checkProxy(w http.ResponseWriter, r *http.Request, identity credservice.Identity) int {
-	if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
-		return proxyRefusal(w, http.StatusBadRequest, errcode.InvalidRequest, "The GitHub proxy check takes no body.")
-	}
-	if _, err := s.proxyAuthorization(credservice.WithoutGrantActivity(r.Context()), identity); err != nil && !tryScopedProxy(r, err) {
-		return proxyGrantRefusal(w, err)
-	}
-	if gwcompat.Check(r.Context()) != nil {
-		return gwcompat.Reject(w)
-	}
-	if _, status := s.proxyConfig(w); status != 0 {
-		return status
-	}
-	w.WriteHeader(http.StatusNoContent)
-	return http.StatusNoContent
-}
-
 func tryScopedProxy(r *http.Request, err error) bool {
 	var missing *credservice.MissingGrantError
 	modes := r.Header.Values(wire.ModeHeader)
@@ -58,11 +41,35 @@ func proxyRefusal(w http.ResponseWriter, status int, code errcode.Code, message 
 }
 
 func proxyGrantRefusal(w http.ResponseWriter, err error) int {
-	if errors.Is(err, credservice.ErrLocked) {
+	var missing *credservice.MissingGrantError
+	switch {
+	case errors.Is(err, credservice.ErrLocked):
 		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.Locked, "Bastion is locked.")
+	case errors.Is(err, credservice.ErrClosed):
+		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.ShuttingDown, "Bastion is shutting down.")
+	case errors.Is(err, credservice.ErrStoreFenced):
+		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.StoreFenced, "The namespace store is fenced pending operator verification.")
+	case errors.Is(err, credservice.ErrInvalidSession):
+		return proxyRefusal(w, http.StatusForbidden, errcode.IdentityInactive, "This identity no longer has access.")
+	case errors.Is(err, credservice.ErrStandingLimit):
+		return proxyRefusal(w, http.StatusTooManyRequests, errcode.LimitReached, "Standing access limit reached: all 512 of this identity's standing access records are in use by running operations or bearers. Try again when one ends.")
+	case errors.Is(err, credservice.ErrActiveIdentityLimit):
+		return proxyRefusal(w, http.StatusTooManyRequests, errcode.LimitReached, "This client has too many active identities. Release unused access and try again.")
+	case errors.Is(err, credservice.ErrConfigChanged):
+		return proxyRefusal(w, http.StatusConflict, errcode.AccessChanged, "Access changed during the request. Check capabilities and try again.")
+	case errors.As(err, &missing):
+		advice := missing.AdviceFor(0)
+		if advice.Refused {
+			return proxyRefusal(w, http.StatusForbidden, errcode.PermissionDenied, credservice.MissingGrantMessage(missing.Pair, advice))
+		}
+		w.Header().Set(wire.TokenGrantMissingHeader, "1")
+		return proxyRefusal(w, http.StatusForbidden, errcode.GrantMissing, wire.TokenGrantMissingMessage+" "+wire.TokenGrantAdvice)
+	case errors.Is(err, credservice.ErrAccessDenied):
+		w.Header().Set(wire.TokenGrantMissingHeader, "1")
+		return proxyRefusal(w, http.StatusForbidden, errcode.GrantMissing, wire.TokenGrantMissingMessage+" "+wire.TokenGrantAdvice)
+	default:
+		return proxyRefusal(w, http.StatusInternalServerError, errcode.InternalError, "Bastion could not authorize the GitHub proxy request.")
 	}
-	w.Header().Set(wire.TokenGrantMissingHeader, "1")
-	return proxyRefusal(w, http.StatusForbidden, errcode.GrantMissing, wire.TokenGrantMissingMessage+" "+wire.TokenGrantAdvice)
 }
 
 func (s *Service) proxyConfig(w http.ResponseWriter) (*githubpolicy.GitHubConfig, int) {

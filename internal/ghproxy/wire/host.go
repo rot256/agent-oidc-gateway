@@ -11,7 +11,6 @@ import (
 )
 
 const Route = "/gw/v1/github/proxy"
-const CheckRoute = Route + "/check"
 
 const (
 	HostHeader              = "X-Gateway-Github-Host"
@@ -36,9 +35,8 @@ const (
 )
 
 var (
-	ErrHost      = errors.New("GitHub proxy only serves github.com, api.github.com and uploads.github.com on port 443")
-	ErrConnect   = errors.New("GitHub proxy requires an HTTP/1.1 CONNECT request with an authority and no body")
-	ErrNotMapped = errors.New("GitHub proxy operation is not enabled")
+	ErrHost    = errors.New("GitHub proxy only serves github.com, api.github.com and uploads.github.com on port 443")
+	ErrConnect = errors.New("GitHub proxy requires an HTTP/1.1 CONNECT request with an authority and no body")
 )
 
 var hosts = []string{APIHost, GitHost, UploadHost}

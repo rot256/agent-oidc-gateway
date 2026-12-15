@@ -430,7 +430,7 @@ func TestNativeGitHubProxy(t *testing.T) {
 	if !marksToken {
 		t.Error("capabilities JSON omits the GitHub token warning")
 	}
-	fixture.gateway.expect(t, fixture.plain, wire.CheckRoute, "", nil, http.StatusUnauthorized, nil)
+	fixture.gateway.expect(t, fixture.plain, wire.Route+"/check", "", nil, http.StatusNotFound, nil)
 	fixture.gateway.expect(t, fixture.plain, wire.Route, "", nil, http.StatusUnauthorized, nil)
 
 	opened, err := gwclient.OpenGatewaySession(t.Context(), gwclient.SessionOptions{Cwd: work, Getenv: func(key string) string {

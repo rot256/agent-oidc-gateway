@@ -24,8 +24,7 @@ import (
 // supplied only by the agent listener, never deserialized from a request.
 func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 	return map[string]credservice.AgentOperation{
-		wire.Route:      s.serveProxy,
-		wire.CheckRoute: s.checkProxy,
+		wire.Route: s.serveProxy,
 		api.Prefix + api.PRCreate: agentOperation(githubpolicy.PermPullRequestsWrite, "Supply a title, body, and valid head branch.",
 			func(i api.PRCreateInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.PRCreateInput) (*api.PRMutationResult, error) {
