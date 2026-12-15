@@ -254,15 +254,15 @@ func startPipeBox(t *testing.T, hostPrivPEM, acctPubAuth string) (*pipeListener,
 	return ln, execStarted, execEnded, closeBox
 }
 
-// TestTimingGrantExpiryClosesBastionConnection checks the per-connection and
-// active-exec grant watchers on fake time for idle bastion (`box+acct@`),
-// active bastion exec (`box+acct@` running a blocking remote command), and
+// TestTimingGrantExpiryClosesBoxConnection checks the per-connection and
+// active-exec grant watchers on fake time for idle box (`box+acct@`),
+// active box exec (`box+acct@` running a blocking remote command), and
 // commit-signing / tag-signing (`sign@`) connections: periodic rechecks keep an
 // open connection or running command alive for the grant's whole lifetime,
 // expiry closes the connection and interrupts the running command at the exact
 // instant the grant expires (not a recheck interval later), and a subsequent
 // sign request after expiry is refused with the request hint.
-func TestTimingGrantExpiryClosesBastionConnection(t *testing.T) {
+func TestTimingGrantExpiryClosesBoxConnection(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		user    string
@@ -270,8 +270,8 @@ func TestTimingGrantExpiryClosesBastionConnection(t *testing.T) {
 		sign    bool
 		signTag bool
 	}{
-		{name: "bastion_idle", user: concBox + "+" + concAccount},
-		{name: "bastion_exec", user: concBox + "+" + concAccount, exec: true},
+		{name: "box_idle", user: concBox + "+" + concAccount},
+		{name: "box_exec", user: concBox + "+" + concAccount, exec: true},
 		{name: "sign", user: "sign", sign: true},
 		{name: "sign_tag", user: "sign", sign: true, signTag: true},
 	} {
