@@ -504,6 +504,13 @@ esac
 	if err := checkNativeChecksDenied(commandResult{code: 1, err: "GraphQL: Resource not accessible by personal access token (repository.pullRequests.nodes.0.statusCheckRollup.nodes.0.commit.statusCheckRollup), Resource not accessible by personal access token (repository.pullRequests.nodes.1.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n"}, listSpec2); err != nil {
 		t.Errorf("checkNativeChecksDenied rejected valid 2-item pr-list refusal for expectedCount=2: %v", err)
 	}
+	nodeDenied := commandResult{code: 1, err: "GraphQL: Resource not accessible by personal access token (node.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n"}
+	if err := checkNativeChecksDenied(nodeDenied, checksSpec); err != nil {
+		t.Errorf("pr checks rejected node denial: %v", err)
+	}
+	if checkNativeChecksDenied(nodeDenied, viewSpec) == nil {
+		t.Error("pr view accepted a pr checks node denial")
+	}
 	if err := checkNativeChecksDenied(commandResult{code: 1, err: "HTTP 403: Resource not accessible by personal access token (https://api.github.com/repos/o/r/commits/" + probeHeadSHA + "/check-runs)\n"}, checksSpec); err != nil {
 		t.Errorf("checkNativeChecksDenied rejected valid exact REST check-runs 403: %v", err)
 	}
