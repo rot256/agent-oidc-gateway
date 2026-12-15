@@ -245,19 +245,22 @@ func TestTagNameMatchesRealGit(t *testing.T) {
 		mktag.Dir = repo
 		mktag.Env = append(mktag.Environ(), baseEnv...)
 		mktag.Stdin = bytes.NewReader(synthetic)
-		if out, err := mktag.CombinedOutput(); err != nil {
-			t.Errorf("git mktag rejected valid tag %q: %v: %s", name, err, out)
+		objectID, err := mktag.Output()
+		if err != nil {
+			t.Fatalf("git mktag rejected valid tag %q: %v", name, err)
 		}
 
-		// git tag CLI refuses names starting with '-'; all other valid refnames
-		// must round-trip through real git tag -a and git cat-file tag.
-		if strings.HasPrefix(name, "-") {
-			continue
+		// The porcelain rejects leading dashes and newer Git also reserves
+		// HEAD. Read those valid tag objects directly so they still exercise
+		// validation, signing and verification.
+		ref := strings.TrimSpace(string(objectID))
+		if name != "HEAD" && !strings.HasPrefix(name, "-") {
+			if out, err := runGit("tag", "-a", "-f", "-m", "release notes", "--", name, commitID); err != nil {
+				t.Fatalf("git tag -a %q: %v: %s", name, err, out)
+			}
+			ref = "refs/tags/" + name
 		}
-		if out, err := runGit("tag", "-a", "-f", "-m", "release notes", "--", name, commitID); err != nil {
-			t.Fatalf("git tag -a %q: %v: %s", name, err, out)
-		}
-		rawTag, err := runGit("cat-file", "tag", "refs/tags/"+name)
+		rawTag, err := runGit("cat-file", "tag", ref)
 		if err != nil {
 			t.Fatalf("git cat-file tag %q: %v: %s", name, err, rawTag)
 		}
