@@ -52,9 +52,12 @@ type Input struct {
 }
 
 // RequestInfo is the structured permission request being evaluated.
+// For stored-secret targets Target is omitted (the stored reference stays
+// internal) and Description carries the credential's description as plain text.
 type RequestInfo struct {
 	Permission         string `json:"permission"`
 	Target             string `json:"target,omitempty"`
+	Description        string `json:"description,omitempty"`
 	AgentID            string `json:"agent_id"`
 	Lifetime           string `json:"lifetime,omitempty"`
 	Refresh            bool   `json:"refresh,omitempty"`

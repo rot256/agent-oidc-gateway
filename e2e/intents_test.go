@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -423,5 +424,246 @@ clients:
 	}
 	if verify := runCommand(t, repoDir, env, "git", "verify-tag", "v0.4.0-test"); verify.code != 0 {
 		t.Fatalf("git verify-tag: %+v", verify)
+	}
+}
+
+func TestIntegrationIntentAutoDecisionStoredSecret(t *testing.T) {
+	root := t.TempDir()
+	wsA := filepath.Join(root, "ws-a")
+	wsB := filepath.Join(root, "ws-b")
+	for _, d := range []string{wsA, wsB} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pki := newE2EPKI(t, t.TempDir())
+	f := newLifecycle(t, pki)
+	issuer := integrationIssuer(t, pki)
+	gwBin := buildRunGW(t, root)
+	gatewayBin := buildGatewayBinary(t)
+
+	var (
+		jevMu     sync.Mutex
+		jevBodies [][]byte
+	)
+	fakeJevBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req map[string]any
+		if err := json.Unmarshal(body, &req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		jevMu.Lock()
+		jevBodies = append(jevBodies, append([]byte(nil), body...))
+		jevMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.96,"deny":0.04},"confidence":0.96}},"model":"jev-1.14.0"}`)
+	}))
+	defer fakeJevBackend.Close()
+	jevEndpoint := startTLSProxy(t, pki, "127.0.0.1:0", fakeJevBackend.URL) + "/v1/systemone"
+
+	ca := enrolled.Namespace(t, time.Now())
+	ca.MaxIdentityAge = config.Duration(30 * 24 * time.Hour)
+	identity := agekey.NewX25519(t)
+	keyPath := filepath.Join(root, "identity.age")
+	enrolled.WritePrivateFile(t, keyPath, []byte(identity.String()+"\n"))
+	recipient := identity.Recipient().String()
+	ghSSHKey := makeSSHKeyPair(t)
+
+	plain := fmt.Sprintf(`# bxtion-bootstrap
+instance: intent-stored-e2e
+# bxtion-bootstrap
+listen: {addr: %q, cert: %q, key: %q}
+# bxtion-bootstrap
+status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
+agent:
+  https-origin: %q
+lifetimes: {idle: 1h}
+github:
+  token: "ghp_intent_stored_e2e"
+  api-base-url: %q
+  ssh-key: %q
+  identity: {name: Fixture Owner, email: owner@example.com}
+# bxtion-bootstrap
+idp:
+  issuer: %q
+  client-id: gateway-enrollment
+  groups-claim: groups
+  groups-scope: groups
+  username-claim: preferred_username
+  username-claim-unique: true
+deciders:
+  jev-e2e:
+    kind: jev
+    endpoint: %q
+    model: jev-latest
+    api-key: e2e-jev-secret
+credential-groups:
+  auto-stored:
+    - "token:redeem"
+    - "token:delete"
+access:
+  "gateway:sessions": ["idp:ops"]
+  "gateway:revoke": ["idp:ops"]
+  auto-stored:
+    approvers: ["idp:ops", "auto"]
+    decider: jev-e2e
+    auto-min-confidence: 0.85
+# bxtion-bootstrap
+unlock: ["idp:ops"]
+clients:
+  test-agent:
+    token-hash: %q
+`, strings.TrimPrefix(f.agentOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn,
+		strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin,
+		f.agentOrigin,
+		f.githubOrigin,
+		ghSSHKey.privPEM,
+		issuer,
+		jevEndpoint,
+		config.HashClientToken(enrolled.Token)) + enrolled.YAML(ca)
+
+	if _, err := config.ParseStrict([]byte(plain)); err != nil {
+		t.Fatalf("ParseStrict intent stored config: %v\n%s", err, plain)
+	}
+	cfgPath := filepath.Join(root, "bxtion.yaml")
+	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
+	startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
+	f.wait(t)
+
+	ui := pki.httpClient(t, "localhost")
+	ui.Jar, _ = cookiejar.New(nil)
+	login := loadForm(t, ui, f.uiOrigin+"/", "/login")
+	submitForm(t, ui, f.uiOrigin, login, http.StatusOK)
+
+	baseEnv := runTestEnv(root, f)
+	runA := func(stdin string, extra []string, args ...string) commandResult {
+		t.Helper()
+		env := append(slices.Clone(baseEnv), "BX_DIR="+filepath.Join(wsA, ".bx"))
+		env = append(env, extra...)
+		return runCommandInput(t, wsA, env, stdin, gwBin, args...)
+	}
+	runB := func(stdin string, extra []string, args ...string) commandResult {
+		t.Helper()
+		env := append(slices.Clone(baseEnv), "BX_DIR="+filepath.Join(wsB, ".bx"))
+		env = append(env, extra...)
+		return runCommandInput(t, wsB, env, stdin, gwBin, args...)
+	}
+
+	if got := runA("", []string{"BX_CLIENT_TOKEN=" + enrolled.Token}, "init"); got.code != 0 || got.err != "" {
+		t.Fatalf("agent A bx init: %+v", got)
+	}
+	if got := runB("", []string{"BX_CLIENT_TOKEN=" + enrolled.Token}, "init"); got.code != 0 || got.err != "" {
+		t.Fatalf("agent B bx init: %+v", got)
+	}
+
+	// Agent A stores two secrets; invalid hidden-character description is rejected at store time.
+	if bad := runA("bad-val\n", nil, "tokenize", "--description", "staging\u2800hidden"); bad.code == 0 {
+		t.Fatalf("expected tokenize to reject U+2800 description, got %+v", bad)
+	}
+
+	const (
+		secret1 = "e2e-stored-canary-42"
+		desc1   = "Staging API token for release check"
+		secret2 = "e2e-stored-canary-99"
+		desc2   = "Temporary cleanup token"
+	)
+	tok1 := runA(secret1+"\n", nil, "tokenize", "--description", desc1)
+	if tok1.code != 0 {
+		t.Fatalf("agent A tokenize 1: %+v", tok1)
+	}
+	ref1 := strings.TrimSpace(tok1.out)
+	id1 := strings.TrimPrefix(ref1, "bxref:stored/")
+
+	tok2 := runA(secret2+"\n", nil, "tokenize", "--description", desc2)
+	if tok2.code != 0 {
+		t.Fatalf("agent A tokenize 2: %+v", tok2)
+	}
+	ref2 := strings.TrimSpace(tok2.out)
+	id2 := strings.TrimPrefix(ref2, "bxref:stored/")
+
+	// Before any intent, agent B cannot redeem ref1 via bx run (0 decider calls).
+	pre := runB("", []string{"TOKEN=" + ref1}, "run", "sh", "-c", `printf %s "$TOKEN"`)
+	if pre.code != 4 {
+		t.Fatalf("pre-intent bx run code = %d, want 4; %+v", pre.code, pre)
+	}
+	jevMu.Lock()
+	if len(jevBodies) != 0 {
+		t.Fatalf("expected 0 jev calls before intent, got %d", len(jevBodies))
+	}
+	jevMu.Unlock()
+
+	// Agent B submits and gets an intent approved.
+	intentRes := runB("", nil, "intent", "--lifetime", "2h", "Verify staging API token and clean up temporary secret")
+	if intentRes.code != 10 {
+		t.Fatalf("agent B bx intent: %+v", intentRes)
+	}
+	reqID := extractCLIField(t, intentRes.out, "request_id: ")
+	approveURL := extractCLIField(t, intentRes.out, "approval_url: ")
+
+	waitCh := make(chan commandResult, 1)
+	go func() {
+		waitCh <- runB("", nil, "wait")
+	}()
+	approveForm := loadForm(t, ui, approveURL, "/approve/"+reqID+"/continue")
+	submitForm(t, ui, f.uiOrigin, approveForm, http.StatusOK)
+	if waitRes := <-waitCh; waitRes.code != 0 {
+		t.Fatalf("bx wait after intent approval: %+v", waitRes)
+	}
+
+	// 1. Implicit redemption on bx run auto-decides token:redeem and delivers secret1.
+	got1 := runB("", []string{"TOKEN=" + ref1}, "run", "sh", "-c", `printf %s "$TOKEN"`)
+	if got1.code != 0 || got1.out != secret1 {
+		t.Fatalf("implicit bx run stored secret = %+v, want stdout=%q", got1, secret1)
+	}
+
+	// 2. Explicit bx add on ref2 auto-approves immediately, then bx run reuses the grant.
+	add2 := runB("", nil, "add", "token:redeem="+ref2)
+	if add2.code != 0 {
+		t.Fatalf("explicit bx add token:redeem: %+v", add2)
+	}
+	got2 := runB("", []string{"TOKEN=" + ref2}, "run", "sh", "-c", `printf %s "$TOKEN"`)
+	if got2.code != 0 || got2.out != secret2 {
+		t.Fatalf("explicit-then-run stored secret = %+v, want stdout=%q", got2, secret2)
+	}
+
+	// 3. Implicit bx tokenize --delete on ref2 auto-decides token:delete.
+	del2 := runB("", nil, "tokenize", "--delete", ref2)
+	if del2.code != 0 {
+		t.Fatalf("implicit bx tokenize --delete: %+v", del2)
+	}
+
+	// Verify all 3 Jev payloads had description and omitted target/stored ref.
+	jevMu.Lock()
+	bodies := append([][]byte(nil), jevBodies...)
+	jevMu.Unlock()
+	if len(bodies) != 3 {
+		t.Fatalf("jev call count = %d, want 3", len(bodies))
+	}
+	wantPerms := []string{"token:redeem", "token:redeem", "token:delete"}
+	wantDescs := []string{desc1, desc2, desc2}
+	for i, b := range bodies {
+		var env struct {
+			State struct {
+				Request map[string]any `json:"request"`
+			} `json:"state"`
+		}
+		if err := json.Unmarshal(b, &env); err != nil {
+			t.Fatalf("unmarshal jev body %d: %v", i, err)
+		}
+		if env.State.Request["permission"] != wantPerms[i] {
+			t.Errorf("call %d permission = %v, want %q", i, env.State.Request["permission"], wantPerms[i])
+		}
+		if env.State.Request["description"] != wantDescs[i] {
+			t.Errorf("call %d description = %v, want %q", i, env.State.Request["description"], wantDescs[i])
+		}
+		for _, forbidden := range []string{"target", "ref", "stored_by", "description_source", "credential"} {
+			if _, exists := env.State.Request[forbidden]; exists {
+				t.Errorf("call %d must not include %q: %+v", i, forbidden, env.State.Request)
+			}
+		}
+		if strings.Contains(string(b), id1) || strings.Contains(string(b), id2) {
+			t.Errorf("call %d leaked stored secret id into decider payload: %s", i, string(b))
+		}
 	}
 }

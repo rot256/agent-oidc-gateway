@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 )
 
 // PermTokenRedeem is the permission to receive the value of a secret stored
@@ -98,6 +99,7 @@ const (
 	DescriptionTooLong      DescriptionReason = "too_long"
 	DescriptionInvalidUTF8  DescriptionReason = "invalid_utf8"
 	DescriptionNotPrintable DescriptionReason = "not_printable"
+	DescriptionPadding      DescriptionReason = "padding"
 )
 
 // ErrInvalidDescription is unwrapped by every *DescriptionError.
@@ -114,6 +116,8 @@ func (e *DescriptionError) Error() string {
 		return fmt.Sprintf("the description exceeds %d bytes", MaxStoredDescriptionBytes)
 	case DescriptionInvalidUTF8:
 		return "the description must be valid UTF-8"
+	case DescriptionPadding:
+		return fmt.Sprintf("the description must not have leading/trailing spaces or runs of more than %d spaces", termtext.MaxIntentWhitespaceRun)
 	default:
 		return "the description may contain only printable characters and spaces"
 	}
@@ -123,10 +127,11 @@ func (e *DescriptionError) Unwrap() error { return ErrInvalidDescription }
 
 // ValidateDescription checks an agent-supplied description of a stored
 // secret: at most MaxStoredDescriptionBytes of valid UTF-8, printable
-// characters and the ASCII space only (no control, format or bidi
-// characters, no other whitespace). The empty description is valid. A
-// description is display-only: it is never a handle, need not be unique,
-// and is never logged.
+// single-line characters and the ASCII space only (rejecting hidden, control,
+// format, bidi, tag, unassigned, noncharacter, and Braille-blank runes as in
+// intent text, as well as leading/trailing spaces or long whitespace runs).
+// The empty description is valid. A description is never a handle and is never
+// logged.
 func ValidateDescription(s string) error {
 	if len(s) > MaxStoredDescriptionBytes {
 		return &DescriptionError{Reason: DescriptionTooLong}
@@ -134,10 +139,28 @@ func ValidateDescription(s string) error {
 	if !utf8.ValidString(s) {
 		return &DescriptionError{Reason: DescriptionInvalidUTF8}
 	}
+	if s == "" {
+		return nil
+	}
+	if termtext.ContainsDisallowedIntentRune(s) {
+		return &DescriptionError{Reason: DescriptionNotPrintable}
+	}
+	wsRun := 0
 	for _, r := range s {
-		if !unicode.IsPrint(r) {
+		if !unicode.IsPrint(r) || (unicode.IsSpace(r) && r != ' ') {
 			return &DescriptionError{Reason: DescriptionNotPrintable}
 		}
+		if r == ' ' {
+			wsRun++
+			if wsRun > termtext.MaxIntentWhitespaceRun {
+				return &DescriptionError{Reason: DescriptionPadding}
+			}
+		} else {
+			wsRun = 0
+		}
+	}
+	if strings.TrimSpace(s) != s {
+		return &DescriptionError{Reason: DescriptionPadding}
 	}
 	return nil
 }

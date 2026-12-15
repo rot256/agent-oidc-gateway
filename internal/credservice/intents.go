@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/decider"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
@@ -53,8 +54,51 @@ func (e *AutoDecideRateLimitError) Error() string {
 }
 
 type decisionCacheKey struct {
-	permission string
-	target     string
+	permission  string
+	target      string
+	description string
+}
+
+// credentialDescriptionLocked returns the description attached to the target
+// credential (a stored secret's agent-provided description, or an operator-
+// configured description on a secret, SSH box, AWS template, Hetzner project,
+// or Cloudflare scope), or "" when none is configured. Callers hold c.mu.
+func (c *memoryCore) credentialDescriptionLocked(pair grants.Pair) string {
+	switch pair.Target.Kind {
+	case grants.TargetStoredSecret:
+		if sec := c.stored[pair.Target.Secret]; sec != nil {
+			return sec.description
+		}
+		return ""
+	case grants.TargetRawSecret, grants.TargetDestination:
+		if pair.Target.Secret != "" {
+			return c.cfg.Secrets[pair.Target.Secret].Description
+		}
+		return ""
+	case grants.TargetBox:
+		return c.cfg.Boxes[pair.Target.Box].Description
+	case grants.TargetAWS:
+		return c.cfg.AWS.Templates[pair.Target.AWS.Template].Description
+	case grants.TargetHetznerProject, grants.TargetHCloudDNS:
+		return c.cfg.Hetzner.Projects[pair.Target.Project].Description
+	case grants.TargetCloudflare:
+		if c.cfg.Cloudflare != nil {
+			if scope, ok := strings.CutPrefix(pair.Permission, cloudflare.PermissionPrefix); ok {
+				return c.cfg.Cloudflare.Scopes[scope].Description
+			}
+		}
+		return ""
+	default:
+		return ""
+	}
+}
+
+func (c *memoryCore) decisionCacheKeyLocked(pair grants.Pair) decisionCacheKey {
+	return decisionCacheKey{
+		permission:  pair.Permission,
+		target:      pair.Target.String(),
+		description: c.credentialDescriptionLocked(pair),
+	}
 }
 
 type cachedDecisionTerms struct {
@@ -376,8 +420,13 @@ func (c *memoryCore) invalidateAutoGrantCacheOnOwnerRevokeLocked(s *sessionState
 		return
 	}
 	for _, pair := range g.pairs {
-		key := decisionCacheKey{permission: pair.Permission, target: pair.Target.String()}
-		delete(it.cache, key)
+		perm := pair.Permission
+		target := pair.Target.String()
+		for k := range it.cache {
+			if k.permission == perm && k.target == target {
+				delete(it.cache, k)
+			}
+		}
 	}
 	it.cacheGen++
 }
@@ -1089,7 +1138,7 @@ func (c *memoryCore) findEligibleIntentLocked(s *sessionState, terms config.Appr
 	if s == nil || len(s.intentOrder) == 0 {
 		return nil, config.AutoPolicy{}, "", pairGrantSpec{}, false, nil
 	}
-	key := decisionCacheKey{permission: terms.Pair.Permission, target: terms.Pair.Target.String()}
+	key := c.decisionCacheKeyLocked(terms.Pair)
 	var firstIt *intentState
 	var firstPol config.AutoPolicy
 	var firstFP string
@@ -1140,9 +1189,14 @@ func (c *memoryCore) findEligibleIntentLocked(s *sessionState, terms config.Appr
 // (never widened) rule ceiling.
 func (c *memoryCore) buildDeciderInputLocked(it *intentState, ps pairWithSpec, agentName string) decider.Input {
 	ceiling := formatRuleSummaries(it.ceiling)
+	target := ps.pair.Target.String()
+	if ps.pair.Target.Kind == grants.TargetStoredSecret {
+		target = ""
+	}
 	reqInfo := decider.RequestInfo{
 		Permission:         ps.pair.Permission,
-		Target:             ps.pair.Target.String(),
+		Target:             target,
+		Description:        c.credentialDescriptionLocked(ps.pair),
 		AgentID:            agentName,
 		Lifetime:           ps.spec.lifetimeLabel,
 		Refresh:            ps.spec.refresh,
@@ -1399,7 +1453,6 @@ func (c *memoryCore) decideExplicitPairLocked(
 	nowPtr *time.Time,
 ) (autoEvalOutcome, error) {
 	id := identity.ID()
-	key := decisionCacheKey{permission: ps.pair.Permission, target: ps.pair.Target.String()}
 	unlocked := false
 	for {
 		now := *nowPtr
@@ -1407,6 +1460,10 @@ func (c *memoryCore) decideExplicitPairLocked(
 		if s == nil || len(s.intentOrder) == 0 {
 			return autoEvalOutcome{kind: autoOutcomeNoIntent, unlocked: unlocked}, nil
 		}
+		if ps.pair.Target.Kind == grants.TargetStoredSecret && c.stored[ps.pair.Target.Secret] == nil {
+			return autoEvalOutcome{kind: autoOutcomeStale, unlocked: unlocked}, nil
+		}
+		key := c.decisionCacheKeyLocked(ps.pair)
 		if unlocked {
 			if held, _ := c.requestCoverageLocked(s, ps, now, binding.id); held != nil {
 				return autoEvalOutcome{kind: autoOutcomeHeld, grant: held, unlocked: true}, nil
@@ -1605,6 +1662,10 @@ func (c *memoryCore) decideExplicitPairLocked(
 			releaseFlight()
 			return autoEvalOutcome{kind: autoOutcomeStale, policy: pol, unlocked: true}, nil
 		}
+		if ps.pair.Target.Kind == grants.TargetStoredSecret && c.stored[ps.pair.Target.Secret] == nil {
+			releaseFlight()
+			return autoEvalOutcome{kind: autoOutcomeStale, policy: pol, unlocked: true}, nil
+		}
 		reclampedSpec, reIsClamped, ok := clampAutoGrantSpec(ps.spec, itNow.expiresAt, now)
 		if !ok {
 			releaseFlight()
@@ -1717,8 +1778,11 @@ func (c *memoryCore) validateAutoBatchLocked(s *sessionState, specs []requestPai
 		clampedPS := item.pairWithSpec
 		clampedPS.spec = cs
 		reqTerms := termsForPairWithSpec(clampedPS, isClamped)
+		if item.pair.Target.Kind == grants.TargetStoredSecret && c.stored[item.pair.Target.Secret] == nil {
+			return false
+		}
 		if meta.fromCache {
-			key := decisionCacheKey{permission: item.pair.Permission, target: item.pair.Target.String()}
+			key := c.decisionCacheKeyLocked(item.pair)
 			entry, hit := it.cache[key]
 			if !hit || entry.isExpired(now) || entry.fingerprint != meta.fingerprint || !entry.terms.covers(reqTerms) {
 				return false
@@ -1741,7 +1805,6 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 	}
 	cfg := c.cfg
 	sessionID := s.id
-	key := decisionCacheKey{permission: pair.Permission, target: pair.Target.String()}
 	unlocked := false
 	for {
 		if unlocked {
@@ -1756,10 +1819,14 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			if sNow != s || !c.pruneSessionLocked(s, now) {
 				return nil, ErrInvalidSession
 			}
+			if pair.Target.Kind == grants.TargetStoredSecret && c.stored[pair.Target.Secret] == nil {
+				return nil, nil
+			}
 			if existing := c.findImplicitLiveGrantLocked(s, pair, binding.id, awsSourceIP, cloudflareResource, now); existing != nil {
 				return existing, nil
 			}
 		}
+		key := c.decisionCacheKeyLocked(pair)
 		terms := config.ApprovalPair{
 			Pair:         pair,
 			BranchPrefix: s.principal.BranchPrefix(),
@@ -1925,6 +1992,10 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		if c.autoRuleFingerprintLocked(itNow, terms) != fp {
 			releaseFlight()
 			return nil, ErrConfigChanged
+		}
+		if pair.Target.Kind == grants.TargetStoredSecret && c.stored[pair.Target.Secret] == nil {
+			releaseFlight()
+			return nil, nil
 		}
 		reclampedSpec, reIsClamped, ok := clampAutoGrantSpec(spec, itNow.expiresAt, now)
 		if !ok {

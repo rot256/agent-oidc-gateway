@@ -88,6 +88,13 @@ func TestValidateDescription(t *testing.T) {
 		{"nbsp\u00a0space", DescriptionNotPrintable},
 		{"private \ue000 use", DescriptionNotPrintable},
 		{"nul\x00", DescriptionNotPrintable},
+		{"braille\u2800blank", DescriptionNotPrintable},
+		{"tag" + string(rune(0xE0041)) + "hidden", DescriptionNotPrintable},
+		{"var\ufe0fselector", DescriptionNotPrintable},
+		{"nonchar\ufdd0end", DescriptionNotPrintable},
+		{" leading space", DescriptionPadding},
+		{"trailing space ", DescriptionPadding},
+		{"a" + strings.Repeat(" ", 65) + "b", DescriptionPadding},
 	} {
 		err := ValidateDescription(tc.in)
 		var de *DescriptionError

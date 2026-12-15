@@ -27,10 +27,12 @@ at once, without approval. Their terms are Bxtion's `tokenize.lifetimes`
 Bxtion-wide maximum lifetime). `bx status` and `bx tokenize --list` show
 them.
 
-`--description` is optional: up to 200 bytes of printable characters and
-spaces. It is shown to the people who approve access to the secret, labelled
-as written by you. It is not a handle, need not be unique, and is never
-logged.
+`--description` is optional: a single line of up to 200 bytes of printable
+characters and ASCII spaces (no hidden, control, bidi, or tag Unicode
+characters, no leading/trailing spaces, and no whitespace padding runs over 64
+characters). It is shown to the people who approve access to the secret,
+labelled as written by you, and passed to automatic deciders as unverified data.
+It is not a handle, need not be unique, and is never logged.
 
 Each value may be up to 64 KiB, and an identity may have stored at most 64
 secrets that are not yet deleted (subject to Bxtion's total memory
@@ -46,7 +48,9 @@ DB_PASS="$REF" bx run ./migrate
 ```
 
 Each redemption needs a live `token:redeem` grant on the reference and restarts
-its idle timeout. Without one, `bx run` exits 4 and prints the `bx add` that asks
+its idle timeout. If you hold an approved intent covered by an `auto` rule for
+`token:redeem`, `bx run` can obtain the grant automatically on demand; otherwise,
+without one, `bx run` exits 4 and prints the `bx add` that asks
 for it. Stored secrets share the same pre-launch redemption batch and
 environment size limits as [raw grants](/gw/v1/docs/raw). Set
 `BX_ALLOW_MISSING=1` to omit variables whose stored secrets are missing or not
@@ -55,7 +59,8 @@ granted.
 ## Share a secret, or get access back
 
 Another agent can redeem a stored secret only by presenting its reference with
-`bx add` and getting a grant on it. Usually a human approves it; a Bxtion
+`bx add` (or implicitly via `bx run` under an approved intent when policy allows
+`auto`) and getting a grant on it. Usually a human approves it; a Bxtion
 whose policy makes `token:redeem` approval-free grants it at once (`bx caps`
 lists such rules under `instant`; they are never standing access, since only
 a request can name the reference):

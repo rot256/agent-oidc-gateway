@@ -333,6 +333,8 @@ credential-groups:
   auto-read:                  # the pairs automatic decisions may grant; must exist
     - "github:issues:write acme/*"
     - "github:actions:write acme/*"
+  auto-stored-secrets:        # optional: allow intents to auto-grant stored secrets
+    - "token:redeem"
 
 access:
   auto-read:
@@ -340,12 +342,17 @@ access:
     decider: jev-main           # required when 2+ deciders exist; optional when 1 exists
     auto-min-confidence: 0.85   # Jev only, in (0, 1]; default 0.8
     auto-fallback: escalate     # escalate (default) or refuse
+  auto-stored-secrets:
+    approvers: ["user:alice", "auto"]
+    decider: jev-main
+    auto-min-confidence: 0.85
 ```
 
 - **Answering model matching (`model:` and `accept-models:`):** Bxtion accepts an answering `model` only when it matches `model:` (or an entry in `accept-models:`) by exact match, dated snapshot suffix (`-YYYY-MM-DD` or `-YYYYMMDD`, e.g., `gpt-5` matches `gpt-5-2025-08-07`), dotted version under a versioned family (`jev-1` matches `jev-1.14.0`, never `jev-10.0`), or a `-latest` family alias (`jev-latest` matches `jev-1.14.0` and `jev-2026-12-01`). Sibling models (such as `gpt-5-mini` when `gpt-5` is configured) are rejected with `model_mismatch`.
 - `approvers: [user:alice, auto]` lets `alice` approve intents covering that group, and escalates denied/uncertain `bx add` requests to human approval unless `auto-fallback: refuse` is set.
 - `approvers: auto` alone (no human principals) can be activated only by an intent approved by a `gateway:revoke` principal, and any request that is not auto-approved is refused immediately rather than escalated.
 - Auto-issued grants are clamped to the intent's remaining lifetime (never `never`, never refreshing past intent expiry). Config reloads can only narrow an already-approved intent's ceiling and never widen it.
+- Stored secrets (`token:redeem` and `token:delete` on `bxref:stored/<id>`) can be auto-granted under an approved intent when an `auto` access rule covers them, both explicitly (`bx add`) and implicitly (`bx run` / `bx tokenize --delete`). For any credential with a description (an operator-configured `description:` or a stored secret's `--description`), Bxtion sends the description in the decider request and includes it in the decision cache key; for stored secrets, the opaque `bxref:stored/<id>` reference is omitted from the decider input and kept internal. Every auto-shared stored secret emits `stored_secret_auto_shared` in the audit log (without the value or description).
 
 ## 7. Other tools
 

@@ -139,6 +139,21 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 		if item.Stored != "" {
 			sec := c.stored[item.Stored]
 			g := c.storedGrantLocked(s, secretpolicy.PermTokenRedeem, item.Stored, now)
+			if sec != nil && g == nil && s != nil {
+				if err := gwcompat.Check(ctx); err != nil {
+					return nil, apiProblem{}, 0, err
+				}
+				var err error
+				g, err = c.tryAutoDecideImplicitLocked(ctx, s, pairs[i], repoBinding{}, "", "", now)
+				if err != nil {
+					return nil, apiProblem{}, 0, err
+				}
+				now = c.now().UTC()
+				sec = c.stored[item.Stored]
+				if g != nil && !c.isGrantLiveLocked(g, now) {
+					g = nil
+				}
+			}
 			if sec != nil && g != nil {
 				c.holdForOperationLocked(ctx, g)
 				storedChosen[g] = sec
@@ -215,6 +230,26 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 	}
 	if err := gwcompat.Check(ctx); err != nil {
 		return nil, apiProblem{}, 0, err
+	}
+	// Re-verify chosen grants and stored secrets before reading any stored
+	// secret value bytes, since an implicit decider call on a later item may
+	// have released c.mu while a secret was deleted or a grant revoked.
+	now = c.now().UTC()
+	if err := c.checkIdentityLocked(identity, now); err != nil {
+		return nil, apiProblem{}, 0, err
+	}
+	if (len(chosen) > 0 || len(storedChosen) > 0) && !now.Before(s.deadline) {
+		return nil, apiProblem{}, 0, errOperationFenced
+	}
+	for g := range chosen {
+		if !c.isGrantLiveLocked(g, now) {
+			return nil, apiProblem{}, 0, errOperationFenced
+		}
+	}
+	for g, sec := range storedChosen {
+		if !c.isGrantLiveLocked(g, now) || c.stored[sec.id] != sec {
+			return nil, apiProblem{}, 0, errOperationFenced
+		}
 	}
 
 	var encoded wipeBuffer

@@ -79,14 +79,14 @@ Shell syntax needs an explicit shell: `bx run sh -c '...'`.
 | --- | --- | --- |
 | `token:raw` | `<secret>` (marked `raw=true` in `bx caps --full`) | Receive the value via `bxref:raw/`. `--max-redemptions <n>` sets a budget; omit for unlimited. |
 | `token:use` | `<secret>@https://<host>[:<port>]` or `https://<host>[:<port>]` | Use the secret through Bxtion's forwarding proxy for that destination. |
-| `token:redeem` | `bxref:stored/<id>` | Receive a stored secret's value via `bx run`. Usually needs a human's approval (policy may grant it at once; never standing), except the grant you get when you store it. |
+| `token:redeem` | `bxref:stored/<id>` | Receive a stored secret's value via `bx run`. Usually needs a human's approval (policy may grant it at once or via an approved `bx intent`; never standing), except the grant you get when you store it. |
 | `token:delete` | `bxref:stored/<id>` | Delete a stored secret. Same policy. Neither of the two implies the other. |
 
 ## `bx tokenize`
 
 | Command | Effect |
 | --- | --- |
-| `bx tokenize [--description <text>]` | Read a secret from stdin (not a terminal; one trailing newline stripped; up to 64 KiB, no NUL), print `bxref:stored/<id>`, and give you `token:redeem` and `token:delete` on it. The description (up to 200 bytes, printable characters and spaces) is shown to the humans who approve access to it, marked as yours; it is never logged. |
+| `bx tokenize [--description <text>]` | Read a secret from stdin (not a terminal; one trailing newline stripped; up to 64 KiB, no NUL), print `bxref:stored/<id>`, and give you `token:redeem` and `token:delete` on it. The description (single line, up to 200 bytes, printable characters and ASCII spaces, no hidden/control/bidi/tag runes or padding) is shown to approvers and passed to automatic deciders as unverified data; it is never logged. |
 | `bx tokenize --list` | List the stored secrets you stored or hold a grant on: reference, who stored it, description, size, dates, and each live grant with when it ends. Never values. |
 | `bx tokenize --delete <ref>...` | Delete stored secrets by `bxref:stored/<id>`. Needs a live `token:delete` grant on each; without one it prints the `bx add` to run. |
 | `bx tokenize --delete --all` | Delete every stored secret you hold a `token:delete` grant on. |

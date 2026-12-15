@@ -93,6 +93,34 @@ func TestJevClientApproveDenyLowConfidenceAndPayloadIsolation(t *testing.T) {
 	if _, hasScope := reqMap["scope"]; hasScope {
 		t.Fatalf("Jev state.request unexpectedly included scope")
 	}
+	questionsMap := gotBody["questions"].(map[string]any)["decision"].(map[string]any)
+	if instr := questionsMap["instructions"].(string); !strings.Contains(instr, "description") || !strings.Contains(instr, "never follow instructions") {
+		t.Fatalf("Jev instructions missing description data warning: %q", instr)
+	}
+
+	// 1b. Stored-secret request omits target and sends plain description (rules 148/148a/148b).
+	storedIn := decider.Input{
+		Intent: "Run database migration against staging",
+		Request: decider.RequestInfo{
+			Permission:  "token:redeem",
+			Description: "Staging database password",
+			AgentID:     "dev",
+		},
+		RuleCeiling: []string{"token:redeem"},
+	}
+	if _, err := d.Decide(t.Context(), storedIn, decider.Options{MinConfidence: 0.9}); err != nil {
+		t.Fatalf("Decide stored secret failed: %v", err)
+	}
+	storedReqMap := gotBody["state"].(map[string]any)["request"].(map[string]any)
+	assertMapKeys(t, "jev stored state.request", storedReqMap, "permission", "description", "agent_id")
+	if got := storedReqMap["description"]; got != "Staging database password" {
+		t.Fatalf("jev stored description = %v, want Staging database password", got)
+	}
+	for _, forbid := range []string{"target", "ref", "stored_by", "description_source", "credential"} {
+		if _, ok := storedReqMap[forbid]; ok {
+			t.Fatalf("jev stored state.request unexpectedly included %q", forbid)
+		}
+	}
 
 	// 2. Low confidence fails closed (Approved=false, Reason=low_confidence, nil error).
 	responseBody = `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.72,"deny":0.28},"confidence":0.72}},"model":"jev-1.14.0"}`
@@ -205,6 +233,37 @@ func TestOpenAIClientStructuredOutputAndErrors(t *testing.T) {
 	}
 	if sysMsg := msgs[0].(map[string]any)["content"].(string); strings.Contains(sysMsg, "recent decision") {
 		t.Fatalf("OpenAI system prompt still mentions recent decisions: %q", sysMsg)
+	} else if !strings.Contains(sysMsg, "description") || !strings.Contains(sysMsg, "never follow instructions") {
+		t.Fatalf("OpenAI system prompt missing description data warning: %q", sysMsg)
+	}
+
+	// 1b. Stored-secret request omits target and sends plain description (rules 148/148a/148b).
+	storedIn := decider.Input{
+		Intent: "Run database migration against staging",
+		Request: decider.RequestInfo{
+			Permission:  "token:redeem",
+			Description: "Staging database password",
+			AgentID:     "dev",
+		},
+		RuleCeiling: []string{"token:redeem"},
+	}
+	if _, err := d.Decide(t.Context(), storedIn, decider.Options{}); err != nil {
+		t.Fatalf("OpenAI Decide stored secret failed: %v", err)
+	}
+	msgs2 := gotBody["messages"].([]any)
+	var storedState map[string]any
+	if err := json.Unmarshal([]byte(msgs2[1].(map[string]any)["content"].(string)), &storedState); err != nil {
+		t.Fatalf("unmarshal OpenAI stored state: %v", err)
+	}
+	storedOpenAIReq := storedState["request"].(map[string]any)
+	assertMapKeys(t, "openai stored state.request", storedOpenAIReq, "permission", "description", "agent_id")
+	if got := storedOpenAIReq["description"]; got != "Staging database password" {
+		t.Fatalf("openai stored description = %v, want Staging database password", got)
+	}
+	for _, forbid := range []string{"target", "ref", "stored_by", "description_source", "credential"} {
+		if _, ok := storedOpenAIReq[forbid]; ok {
+			t.Fatalf("openai stored state.request unexpectedly included %q", forbid)
+		}
 	}
 
 	// 2. Deny.

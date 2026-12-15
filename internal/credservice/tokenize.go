@@ -182,6 +182,21 @@ func (c *memoryCore) removeStoredLocked(sec *storedSecret, now time.Time) {
 	clear(sec.value[:cap(sec.value)])
 	sec.value = nil
 	c.endStoredGrantsLocked(sec.id, now)
+	target := grantval.StoredRefPrefix + sec.id
+	for _, s := range c.sessionsByID {
+		for _, it := range s.intents {
+			for k := range it.cache {
+				if k.target == target {
+					delete(it.cache, k)
+				}
+			}
+			for k := range it.denyCache {
+				if k.target == target {
+					delete(it.denyCache, k)
+				}
+			}
+		}
+	}
 }
 
 // clearAllStoredLocked wipes every stored secret when Bxtion locks or
@@ -410,6 +425,21 @@ func (c *memoryCore) serveDeleteTokenize(w http.ResponseWriter, r *http.Request,
 	s := c.active[identity.ID()]
 	if s != nil && !c.pruneSessionLocked(s, now) {
 		s = nil
+	}
+	if s != nil && c.stored[id] != nil && c.storedGrantLocked(s, secretpolicy.PermTokenDelete, id, now) == nil {
+		if _, err := c.tryAutoDecideImplicitLocked(r.Context(), s, secretpolicy.StoredPair(secretpolicy.PermTokenDelete, id), repoBinding{}, "", "", now); err != nil {
+			c.unlock()
+			return writeOperationError(w, err)
+		}
+		now = c.now().UTC()
+		if err := c.checkIdentityLocked(identity, now); err != nil {
+			c.unlock()
+			return writeOperationError(w, err)
+		}
+		s = c.active[identity.ID()]
+		if s != nil && !c.pruneSessionLocked(s, now) {
+			s = nil
+		}
 	}
 	problem, status := c.deleteStoredLocked(identity, s, id, now)
 	c.unlock()
