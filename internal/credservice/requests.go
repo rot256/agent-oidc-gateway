@@ -1659,7 +1659,7 @@ func (c *memoryCore) clearPending(ctx context.Context, identity Identity) (clear
 	}
 	for _, pr := range s.pending {
 		c.markPendingTerminalLocked(pr, RequestCanceled, reasonClearedByIdentity, now)
-		c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", "cleared_by_identity")
+		c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", reasonClearedByIdentity.String())
 		res.CanceledRequestIDs = append(res.CanceledRequestIDs, pr.id)
 	}
 	slices.Sort(res.CanceledRequestIDs)

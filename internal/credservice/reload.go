@@ -418,7 +418,7 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 		for _, g := range s.grants {
 			if !grantStillAllowed(next, g) || pairBackingChanged(g.pairs[0], old, next) {
 				c.revokeGrantLocked(g)
-				c.queueWarnLocked("grant_revoked_policy_change", "session", s.id, "grant", g.id, "client", s.client, "reason", "config_reload")
+				c.queueWarnLocked("grant_revoked_policy_change", "session", s.id, "grant", g.id, "client", s.client, "reason", reasonConfigChanged.String())
 			}
 		}
 		for _, pr := range s.pending {
@@ -437,7 +437,7 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 					!next.GrantLifetime(ps.approvalPair()).Admits(ps.spec.accessDur)
 			}) {
 				c.markPendingTerminalLocked(pr, RequestExpired, reasonConfigChanged, now)
-				c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", "config_reload")
+				c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", reasonConfigChanged.String())
 			}
 		}
 		if c.pruneSessionLocked(s, now) {

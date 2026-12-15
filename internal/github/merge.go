@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -144,7 +145,7 @@ func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*api.PRMergeRes
 		return nil, credservice.ErrAccessDenied
 	}
 	if fresh.BaseRef != initial.BaseRef {
-		s.logWarn(contentsAuth.Client, "github_tool_denied", "session", contentsAuth.SessionID, "grant", contentsAuth.GrantID, "tool", "pr_merge", "reason", "base_changed")
+		s.logWarn(contentsAuth.Client, "github_tool_denied", "session", contentsAuth.SessionID, "grant", contentsAuth.GrantID, "tool", "pr_merge", "reason", auditlog.DenialBaseChanged)
 		return nil, errBaseChanged
 	}
 	if err := s.checkPRBaseAllowed(contentsAuth, "pr_merge", canonRepo, fresh.BaseRef); err != nil {

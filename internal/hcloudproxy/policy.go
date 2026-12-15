@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 )
@@ -18,7 +19,7 @@ import (
 // denied or failed policy decision.
 type policyError struct {
 	status     int
-	reason     string
+	reason     auditlog.DenialCode
 	resourceID string
 	message    string
 	// grant is the permission the agent lacks for this route, if the
@@ -92,7 +93,7 @@ func (e *policyError) missingPair(api APIGroup, project string) (grantval.Pair, 
 }
 
 func (e *policyError) Error() string {
-	return e.reason + ": " + e.message
+	return e.reason.String() + ": " + e.message
 }
 
 var (
@@ -258,7 +259,7 @@ func evaluatePolicyWithResolver(
 func validateForwardBody(rt Route, out []byte) (*collectedRefs, *policyError) {
 	rejected := &policyError{
 		status:  http.StatusForbidden,
-		reason:  "forward_body_rejected",
+		reason:  auditlog.DenialForwardBodyRejected,
 		message: "rewritten request body does not match the route allowlist",
 	}
 	schema, registered := bodySchemaForRoute(rt)
@@ -290,7 +291,7 @@ func decidePolicy(
 	if rt.Class == ClassRefused {
 		return nil, &policyError{
 			status:  http.StatusForbidden,
-			reason:  "refused_operation",
+			reason:  auditlog.DenialRefusedOperation,
 			refused: true,
 			message: "operation is refused by Bxtion policy",
 		}
@@ -302,7 +303,7 @@ func decidePolicy(
 	if (rt.Method == http.MethodGet || rt.Method == http.MethodDelete) && !isJSONContentEmpty(rawBody) {
 		return nil, &policyError{
 			status:  http.StatusBadRequest,
-			reason:  "unexpected_body",
+			reason:  auditlog.DenialUnexpectedBody,
 			message: "request body is not allowed for this method",
 		}
 	}
@@ -330,7 +331,7 @@ func decidePolicy(
 	default:
 		return nil, &policyError{
 			status:  http.StatusForbidden,
-			reason:  "unclassified_route",
+			reason:  auditlog.DenialUnclassifiedRoute,
 			refused: true,
 			message: "route class is not permitted",
 		}
@@ -342,7 +343,7 @@ func decodeAndValidateRouteBody(rt Route, rawBody []byte) (bodyObj map[string]an
 	if !registered {
 		return nil, false, nil, &policyError{
 			status:  http.StatusForbidden,
-			reason:  "unclassified_body_schema",
+			reason:  auditlog.DenialUnclassifiedBodySchema,
 			refused: true,
 			message: "route has no registered request body allowlist",
 		}
@@ -354,7 +355,7 @@ func decodeAndValidateRouteBody(rt Route, rawBody []byte) (bodyObj map[string]an
 		if err != nil {
 			return nil, false, nil, &policyError{
 				status:  http.StatusBadRequest,
-				reason:  "invalid_json",
+				reason:  auditlog.DenialInvalidJSON,
 				message: "invalid JSON request body",
 			}
 		}
@@ -378,7 +379,7 @@ func evaluateDangerous(
 	if !hasDanger {
 		return nil, &policyError{
 			status:  http.StatusForbidden,
-			reason:  "dangerous_not_granted",
+			reason:  auditlog.DenialDangerousNotGranted,
 			grant:   grantDangerous,
 			message: "dangerous operation requires " + grantDangerous.permission(matched.Route.API) + " grant matching write scope",
 		}
@@ -416,21 +417,21 @@ func evaluateDangerous(
 		if rt.Method != http.MethodPost || !rt.HasLabels {
 			return nil, &policyError{
 				status:  http.StatusForbidden,
-				reason:  "label_scope_unsupported",
+				reason:  auditlog.DenialLabelScopeUnsupported,
 				message: "operation cannot be scoped by label",
 			}
 		}
 		if bodyObj == nil {
 			return nil, &policyError{
 				status:  http.StatusBadRequest,
-				reason:  "missing_body",
+				reason:  auditlog.DenialMissingBody,
 				message: "create operation requires a JSON body",
 			}
 		}
 		if err := applyCreateOwnershipLabel(bodyObj, dangerLabels, agentLabelKeys); err != nil {
 			return nil, &policyError{
 				status:  http.StatusForbidden,
-				reason:  "label_conflict",
+				reason:  auditlog.DenialLabelConflict,
 				message: err.Error(),
 			}
 		}
@@ -442,7 +443,7 @@ func evaluateDangerous(
 		if rt.ResourcePath == "" || rt.WrapperKey == "" {
 			return nil, &policyError{
 				status:  http.StatusForbidden,
-				reason:  "label_scope_unsupported",
+				reason:  auditlog.DenialLabelScopeUnsupported,
 				message: "operation cannot be scoped by label",
 			}
 		}
@@ -460,7 +461,7 @@ func evaluateDangerous(
 				} else {
 					return nil, &policyError{
 						status:  http.StatusBadRequest,
-						reason:  "missing_body",
+						reason:  auditlog.DenialMissingBody,
 						message: "create operation requires a JSON body",
 					}
 				}
@@ -468,7 +469,7 @@ func evaluateDangerous(
 			if err := applyCreateOwnershipLabel(bodyObj, dangerLabels, agentLabelKeys); err != nil {
 				return nil, &policyError{
 					status:  http.StatusForbidden,
-					reason:  "label_conflict",
+					reason:  auditlog.DenialLabelConflict,
 					message: err.Error(),
 				}
 			}
@@ -493,7 +494,7 @@ func evaluateWrite(
 	if !caps.writeAll && len(caps.writeLabels) == 0 {
 		return nil, &policyError{
 			status:  http.StatusForbidden,
-			reason:  "write_not_granted",
+			reason:  auditlog.DenialWriteNotGranted,
 			grant:   grantWrite,
 			message: "write operation requires " + grantWrite.permission(matched.Route.API) + " grant",
 		}
@@ -515,7 +516,7 @@ func evaluateWrite(
 	if col.hasVSwitch && !dangerAll {
 		return nil, &policyError{
 			status:  http.StatusForbidden,
-			reason:  "vswitch_dangerous",
+			reason:  auditlog.DenialVSwitchDangerous,
 			message: "vSwitch subnets and expose_routes_to_vswitch require unscoped hcloud:dangerous grant",
 		}
 	}
@@ -531,7 +532,7 @@ func evaluateWrite(
 	if rt.ResourceType == "certificate" && rt.Action == "retry" {
 		certObj, err := resolver.getSingle(ctx, "/certificates", matched.PrimaryID, "certificate")
 		if err != nil {
-			return nil, mapUpstreamFetchError(err, "resource_not_in_scope", "certificate not found or outside grant scope")
+			return nil, mapUpstreamFetchError(err, auditlog.DenialResourceNotInScope, "certificate not found or outside grant scope")
 		}
 		certType, _, _ := extractOptionalString(certObj, "type")
 		if certType != "uploaded" {
@@ -539,7 +540,7 @@ func evaluateWrite(
 			if err != nil {
 				return nil, &policyError{
 					status:  http.StatusBadGateway,
-					reason:  "preflight_invalid_resource",
+					reason:  auditlog.DenialPreflightInvalidResource,
 					message: "upstream certificate returned invalid domain_names",
 				}
 			}
@@ -554,7 +555,7 @@ func evaluateWrite(
 	if rt.ResourceType == "network" && rt.Class == ClassModify && col.exposeRoutesSet && !dangerAll {
 		netObj, err := resolver.getSingle(ctx, "/networks", matched.PrimaryID, "network")
 		if err != nil {
-			return nil, mapUpstreamFetchError(err, "resource_not_in_scope", "network not found or outside grant scope")
+			return nil, mapUpstreamFetchError(err, auditlog.DenialResourceNotInScope, "network not found or outside grant scope")
 		}
 		hasVSwitch, pErr := networkHasVSwitch(netObj)
 		if pErr != nil {
@@ -563,7 +564,7 @@ func evaluateWrite(
 		if hasVSwitch {
 			return nil, &policyError{
 				status:  http.StatusForbidden,
-				reason:  "vswitch_dangerous",
+				reason:  auditlog.DenialVSwitchDangerous,
 				message: "changing expose_routes_to_vswitch on a vSwitch network requires unscoped hcloud:dangerous grant",
 			}
 		}
@@ -600,7 +601,7 @@ func evaluateWrite(
 		if !rt.HasLabels {
 			return nil, &policyError{
 				status:  http.StatusForbidden,
-				reason:  "label_scope_unsupported",
+				reason:  auditlog.DenialLabelScopeUnsupported,
 				message: "resource cannot be created under a label-scoped grant",
 			}
 		}
@@ -617,7 +618,7 @@ func evaluateWrite(
 			} else {
 				return nil, &policyError{
 					status:  http.StatusBadRequest,
-					reason:  "missing_body",
+					reason:  auditlog.DenialMissingBody,
 					message: "create operation requires a JSON body",
 				}
 			}
@@ -625,7 +626,7 @@ func evaluateWrite(
 		if err := applyCreateOwnershipLabel(bodyObj, granted, agentLabelKeys); err != nil {
 			return nil, &policyError{
 				status:  http.StatusForbidden,
-				reason:  "label_conflict",
+				reason:  auditlog.DenialLabelConflict,
 				message: err.Error(),
 			}
 		}
@@ -638,14 +639,14 @@ func evaluateWrite(
 		if !rt.HasLabels || rt.ResourcePath == "" || rt.WrapperKey == "" || matched.PrimaryID == "" {
 			return nil, &policyError{
 				status:  http.StatusForbidden,
-				reason:  "label_scope_unsupported",
+				reason:  auditlog.DenialLabelScopeUnsupported,
 				message: "resource cannot be modified under a label-scoped grant",
 			}
 		}
 		if bodyObj == nil {
 			return nil, &policyError{
 				status:  http.StatusBadRequest,
-				reason:  "missing_body",
+				reason:  auditlog.DenialMissingBody,
 				message: "modify operation requires a JSON body",
 			}
 		}
@@ -666,7 +667,7 @@ func evaluateWrite(
 		if err := checkLabelUpdate(bodyObj, existingLabels, granted, agentLabelKeys, requireOwnership); err != nil {
 			return nil, &policyError{
 				status:  http.StatusForbidden,
-				reason:  "label_immutable",
+				reason:  auditlog.DenialLabelImmutable,
 				message: err.Error(),
 			}
 		}
@@ -679,7 +680,7 @@ func evaluateWrite(
 		if !rt.HasLabels || rt.ResourcePath == "" || rt.WrapperKey == "" || matched.PrimaryID == "" {
 			return nil, &policyError{
 				status:  http.StatusForbidden,
-				reason:  "label_scope_unsupported",
+				reason:  auditlog.DenialLabelScopeUnsupported,
 				message: "resource cannot be deleted under a label-scoped grant",
 			}
 		}
@@ -696,7 +697,7 @@ func evaluateWrite(
 		if !rt.HasLabels || rt.ResourcePath == "" || rt.WrapperKey == "" || matched.PrimaryID == "" {
 			return nil, &policyError{
 				status:  http.StatusForbidden,
-				reason:  "label_scope_unsupported",
+				reason:  auditlog.DenialLabelScopeUnsupported,
 				message: "action cannot be run under a label-scoped grant",
 			}
 		}
@@ -715,7 +716,7 @@ func evaluateWrite(
 
 	return nil, &policyError{
 		status:  http.StatusForbidden,
-		reason:  "access_denied",
+		reason:  auditlog.DenialAccessDenied,
 		message: "operation not permitted",
 	}
 }
@@ -724,14 +725,14 @@ func checkManagedCertificateDNS(ctx context.Context, caps grantCapabilities, res
 	if len(domains) == 0 {
 		return &policyError{
 			status:  http.StatusBadRequest,
-			reason:  "invalid_body",
+			reason:  auditlog.DenialInvalidBody,
 			message: "managed certificate requires non-empty domain_names",
 		}
 	}
 	if !caps.hasAnyDNS() {
 		return &policyError{
 			status:  http.StatusForbidden,
-			reason:  "dns_not_granted",
+			reason:  auditlog.DenialDNSNotGranted,
 			grant:   grantDNS,
 			message: "managed certificate requires hcloud:dns grant covering every domain name",
 		}
@@ -747,7 +748,7 @@ func checkManagedCertificateDNS(ctx context.Context, caps grantCapabilities, res
 		if !caps.coversCertificateDomain(d, zones) {
 			return &policyError{
 				status:  http.StatusForbidden,
-				reason:  "dns_zone_denied",
+				reason:  auditlog.DenialDNSZoneDenied,
 				message: fmt.Sprintf("managed certificate domain %q is outside hcloud:dns grant scope", d),
 			}
 		}
@@ -769,7 +770,7 @@ func verifyCollectedRefs(
 	if col.hasIPTarget {
 		return &policyError{
 			status:  http.StatusForbidden,
-			reason:  "cross_resource_denied",
+			reason:  auditlog.DenialCrossResourceDenied,
 			message: "load balancer IP targets are not permitted under a label-scoped grant",
 		}
 	}
@@ -779,7 +780,7 @@ func verifyCollectedRefs(
 		if !ProveSelectorInScope(sel, granted) {
 			return &policyError{
 				status:  http.StatusForbidden,
-				reason:  "label_selector_unproven",
+				reason:  auditlog.DenialLabelSelectorUnproven,
 				message: "label selector cannot be proven inside grant scope",
 			}
 		}
@@ -902,7 +903,7 @@ func checkActionScope(
 	if !reviewedCloudActions[rt.ResourceType+":"+rt.Action] {
 		return &policyError{
 			status:  http.StatusForbidden,
-			reason:  "unclassified_action",
+			reason:  auditlog.DenialUnclassifiedAction,
 			refused: true,
 			message: "action is not in the reviewed policy allowlist",
 		}
@@ -917,7 +918,7 @@ func checkActionScope(
 		if body == nil {
 			return &policyError{
 				status:  http.StatusBadRequest,
-				reason:  "missing_body",
+				reason:  auditlog.DenialMissingBody,
 				message: "action requires a JSON body",
 			}
 		}
@@ -1005,7 +1006,7 @@ func checkActionScope(
 			if err != nil || !hasType || aType != "server" {
 				return &policyError{
 					status:  http.StatusForbidden,
-					reason:  "cross_resource_denied",
+					reason:  auditlog.DenialCrossResourceDenied,
 					message: "primary_ip assign requires assignee_type=server",
 				}
 			}
@@ -1128,7 +1129,7 @@ func checkExistingAttachments(
 			if err != nil || (aType != "" && aType != "server") {
 				return &policyError{
 					status:  http.StatusForbidden,
-					reason:  "cross_resource_denied",
+					reason:  auditlog.DenialCrossResourceDenied,
 					refused: true,
 					message: "primary_ip is assigned to unsupported resource type",
 				}
@@ -1152,7 +1153,7 @@ func checkExistingAttachments(
 		if hasVSwitch {
 			return &policyError{
 				status:  http.StatusForbidden,
-				reason:  "cross_resource_denied",
+				reason:  auditlog.DenialCrossResourceDenied,
 				message: "network attached to a Robot vSwitch cannot be modified or deleted under a label-scoped grant",
 			}
 		}
@@ -1213,7 +1214,7 @@ func checkExistingAttachments(
 			if uType != "load_balancer" {
 				return &policyError{
 					status:  http.StatusForbidden,
-					reason:  "cross_resource_denied",
+					reason:  auditlog.DenialCrossResourceDenied,
 					refused: true,
 					message: fmt.Sprintf("certificate is used by unsupported resource type %q", uType),
 				}
@@ -1264,7 +1265,7 @@ func checkVolumeExistingAttachment(
 		if aType != "server" {
 			return &policyError{
 				status:  http.StatusForbidden,
-				reason:  "cross_resource_denied",
+				reason:  auditlog.DenialCrossResourceDenied,
 				refused: true,
 				message: fmt.Sprintf("volume is attached to unsupported assignee type %q", aType),
 			}
@@ -1280,7 +1281,7 @@ func checkVolumeExistingAttachment(
 	if hasServer && hasAssignee && srvID != assigneeID {
 		return &policyError{
 			status:  http.StatusBadGateway,
-			reason:  "preflight_invalid_resource",
+			reason:  auditlog.DenialPreflightInvalidResource,
 			message: "upstream volume server and assignee fields disagree",
 		}
 	}
@@ -1332,14 +1333,14 @@ func checkFetchedFirewallAppliedTo(
 			if err != nil || !hasSel || !ProveSelectorInScope(selStr, granted) {
 				return &policyError{
 					status:  http.StatusForbidden,
-					reason:  "label_selector_unproven",
+					reason:  auditlog.DenialLabelSelectorUnproven,
 					message: "firewall applied_to selector cannot be proven inside grant scope",
 				}
 			}
 		default:
 			return &policyError{
 				status:  http.StatusForbidden,
-				reason:  "cross_resource_denied",
+				reason:  auditlog.DenialCrossResourceDenied,
 				refused: true,
 				message: "firewall applied_to contains unsupported resource type",
 			}
@@ -1385,20 +1386,20 @@ func checkFetchedLoadBalancerTargets(
 			if err != nil || !hasSel || !ProveSelectorInScope(selStr, granted) {
 				return &policyError{
 					status:  http.StatusForbidden,
-					reason:  "label_selector_unproven",
+					reason:  auditlog.DenialLabelSelectorUnproven,
 					message: "load balancer existing label selector target cannot be proven inside grant scope",
 				}
 			}
 		case "ip":
 			return &policyError{
 				status:  http.StatusForbidden,
-				reason:  "cross_resource_denied",
+				reason:  auditlog.DenialCrossResourceDenied,
 				message: "load balancer with IP targets cannot be changed under a label-scoped grant",
 			}
 		default:
 			return &policyError{
 				status:  http.StatusForbidden,
-				reason:  "cross_resource_denied",
+				reason:  auditlog.DenialCrossResourceDenied,
 				refused: true,
 				message: "load balancer contains unsupported target type",
 			}
@@ -1519,7 +1520,7 @@ func marshalCanonicalBody(bodyObj map[string]any) ([]byte, *policyError) {
 	if err != nil {
 		return nil, &policyError{
 			status:  http.StatusBadRequest,
-			reason:  "invalid_json",
+			reason:  auditlog.DenialInvalidJSON,
 			message: "failed to serialize request body",
 		}
 	}
@@ -1529,7 +1530,7 @@ func marshalCanonicalBody(bodyObj map[string]any) ([]byte, *policyError) {
 func badCrossResourceBody(err error) *policyError {
 	return &policyError{
 		status:  http.StatusBadRequest,
-		reason:  "invalid_body",
+		reason:  auditlog.DenialInvalidBody,
 		message: err.Error(),
 	}
 }
@@ -1561,7 +1562,7 @@ func storageBoxChild(matched *MatchedRoute) (storageChildRef, bool) {
 func (r *scopeResolver) fetchStorageBoxChildLabels(ctx context.Context, child storageChildRef) (map[string]string, *policyError) {
 	obj, err := r.getSingle(ctx, child.collection, child.id, child.wrapperKey)
 	if err != nil {
-		return nil, mapUpstreamFetchError(err, "resource_not_in_scope", "storage box "+child.wrapperKey+" not found under the given storage box")
+		return nil, mapUpstreamFetchError(err, auditlog.DenialResourceNotInScope, "storage box "+child.wrapperKey+" not found under the given storage box")
 	}
 	if _, ok := obj["labels"].(map[string]any); !ok {
 		return nil, invalidUpstreamResource(child.wrapperKey, "labels")
@@ -1570,7 +1571,7 @@ func (r *scopeResolver) fetchStorageBoxChildLabels(ctx context.Context, child st
 	if err != nil {
 		return nil, &policyError{
 			status:  http.StatusBadGateway,
-			reason:  "preflight_invalid_labels",
+			reason:  auditlog.DenialPreflightInvalidLabels,
 			message: "upstream " + child.wrapperKey + " returned invalid labels",
 		}
 	}
@@ -1582,7 +1583,7 @@ func (r *scopeResolver) fetchStorageBoxChildLabels(ctx context.Context, child st
 func (r *scopeResolver) verifyStorageBoxChild(ctx context.Context, child storageChildRef, boxID string) (map[string]any, *policyError) {
 	obj, err := r.getSingle(ctx, child.collection, child.id, child.wrapperKey)
 	if err != nil {
-		return nil, mapUpstreamFetchError(err, "resource_not_in_scope", "storage box "+child.wrapperKey+" not found under the given storage box")
+		return nil, mapUpstreamFetchError(err, auditlog.DenialResourceNotInScope, "storage box "+child.wrapperKey+" not found under the given storage box")
 	}
 	box, ok, err := extractOptionalPositiveInt(obj, "storage_box")
 	if err != nil || !ok {
@@ -1591,7 +1592,7 @@ func (r *scopeResolver) verifyStorageBoxChild(ctx context.Context, child storage
 	if strconv.FormatInt(box, 10) != boxID {
 		return nil, &policyError{
 			status:  http.StatusForbidden,
-			reason:  "cross_resource_denied",
+			reason:  auditlog.DenialCrossResourceDenied,
 			message: "storage box " + child.wrapperKey + " belongs to another storage box",
 		}
 	}

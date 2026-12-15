@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -208,7 +209,7 @@ func (s *Service) resolveItemProjects(ctx context.Context, identity credservice.
 				out = append(out, *found)
 			}
 		case firstMissing != nil:
-			s.logWarn(identity.Client(), "github_tool_denied", "tool", tool, "reason", "access_denied")
+			s.logWarn(identity.Client(), "github_tool_denied", "tool", tool, "reason", auditlog.DenialAccessDenied)
 			return nil, firstMissing
 		default:
 			return nil, &projectTitleNotFoundError{Title: title}

@@ -3,6 +3,7 @@ package hcloudproxy
 import (
 	"context"
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"net/http"
 	"strconv"
 )
@@ -130,7 +131,7 @@ func serverDeleteDenied(pErr *policyError, resType string) *policyError {
 	}
 	return &policyError{
 		status:  http.StatusForbidden,
-		reason:  "cross_resource_denied",
+		reason:  auditlog.DenialCrossResourceDenied,
 		refused: pErr.refused,
 		message: fmt.Sprintf("server has an attached %s outside grant scope; deleting it would detach or delete that resource", resType),
 	}
@@ -152,13 +153,13 @@ func checkForeignServerHolder(
 	meta := cloudResourceMeta[resType]
 	obj, err := resolver.getSingle(ctx, meta.collectionPath, strconv.FormatInt(holderID, 10), meta.wrapperKey)
 	if err != nil {
-		return mapUpstreamFetchError(err, "cross_resource_denied", fmt.Sprintf("attached %s %d not found", resType, holderID))
+		return mapUpstreamFetchError(err, auditlog.DenialCrossResourceDenied, fmt.Sprintf("attached %s %d not found", resType, holderID))
 	}
 	labels, err := extractLabelsMap(obj["labels"])
 	if err != nil {
 		return &policyError{
 			status:  http.StatusBadGateway,
-			reason:  "preflight_invalid_labels",
+			reason:  auditlog.DenialPreflightInvalidLabels,
 			message: "upstream resource returned invalid labels",
 		}
 	}
@@ -192,7 +193,7 @@ func checkForeignServerHolder(
 			if id == serverID {
 				return &policyError{
 					status:  http.StatusForbidden,
-					reason:  "cross_resource_denied",
+					reason:  auditlog.DenialCrossResourceDenied,
 					message: fmt.Sprintf("server is a direct member of %s %d outside grant scope; deleting it would change that resource", resType, holderID),
 				}
 			}
@@ -221,7 +222,7 @@ func checkForeignServerHolder(
 	if !selected {
 		return &policyError{
 			status:  http.StatusForbidden,
-			reason:  "cross_resource_denied",
+			reason:  auditlog.DenialCrossResourceDenied,
 			message: fmt.Sprintf("server lists %s %d outside grant scope, but none of its label selectors matches the server", resType, holderID),
 		}
 	}
@@ -243,7 +244,7 @@ func checkBackupDestruction(
 	denied := func(what string) *policyError {
 		return &policyError{
 			status:  http.StatusForbidden,
-			reason:  "dangerous_not_granted",
+			reason:  auditlog.DenialDangerousNotGranted,
 			grant:   grantDangerous,
 			message: what + " destroys backups and requires hcloud:dangerous",
 		}
@@ -252,7 +253,7 @@ func checkBackupDestruction(
 	case "server":
 		srv, err := resolver.getSingle(ctx, "/servers", matched.PrimaryID, "server")
 		if err != nil {
-			return mapUpstreamFetchError(err, "resource_not_in_scope", "target resource not found or outside grant scope")
+			return mapUpstreamFetchError(err, auditlog.DenialResourceNotInScope, "target resource not found or outside grant scope")
 		}
 		if pErr := requireUpstreamKey(srv, "backup_window", "server"); pErr != nil {
 			return pErr
@@ -280,7 +281,7 @@ func checkBackupDestruction(
 		if err != nil {
 			return &policyError{
 				status:  http.StatusBadGateway,
-				reason:  "preflight_invalid_labels",
+				reason:  auditlog.DenialPreflightInvalidLabels,
 				message: "upstream resource returned invalid labels",
 			}
 		}
@@ -292,7 +293,7 @@ func checkBackupDestruction(
 	case "image":
 		img, err := resolver.getSingle(ctx, "/images", matched.PrimaryID, "image")
 		if err != nil {
-			return mapUpstreamFetchError(err, "resource_not_in_scope", "target resource not found or outside grant scope")
+			return mapUpstreamFetchError(err, auditlog.DenialResourceNotInScope, "target resource not found or outside grant scope")
 		}
 		imgType, _, err := extractOptionalString(img, "type")
 		if err != nil {
@@ -339,7 +340,7 @@ func checkImageDiskAccess(
 		if !ok {
 			return &policyError{
 				status:  http.StatusForbidden,
-				reason:  "dangerous_not_granted",
+				reason:  auditlog.DenialDangerousNotGranted,
 				grant:   grantDangerous,
 				message: "creating a server from a snapshot or backup image requires hcloud:dangerous",
 			}

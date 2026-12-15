@@ -833,7 +833,7 @@ func TestRequestBodyByteCap(t *testing.T) {
 			`"project":"staging"`,
 			`"route":"/servers"`,
 			`"decision":"deny"`,
-			`"reason":"` + DecisionReasonBodyTooLarge + `"`,
+			`"reason":"` + DecisionReasonBodyTooLarge.String() + `"`,
 			`"status":413`,
 		} {
 			if !strings.Contains(logs, want) {
@@ -960,7 +960,7 @@ func TestProjectedZoneResponseByteCap(t *testing.T) {
 			`"msg":"hcloud_proxy_denied"`,
 			authRes.SessionID,
 			authRes.GrantID,
-			`"reason":"` + DecisionReasonResponseTooLarge + `"`,
+			`"reason":"` + DecisionReasonResponseTooLarge.String() + `"`,
 			`"status":502`,
 		} {
 			if !strings.Contains(logs, want) {
@@ -1079,7 +1079,7 @@ func TestPolicyLookupResponseByteCap(t *testing.T) {
 			`"msg":"hcloud_proxy_denied"`,
 			sessID,
 			grantID,
-			`"reason":"` + DecisionReasonResponseTooLarge + `"`,
+			`"reason":"` + DecisionReasonResponseTooLarge.String() + `"`,
 			`"status":502`,
 		} {
 			if !strings.Contains(logs, want) {
@@ -1311,7 +1311,7 @@ func TestPreflightAndDeferredVerificationShareBudget(t *testing.T) {
 		}
 		logs := h.logBuf.String()
 		if !strings.Contains(logs, `"msg":"hcloud_post_dispatch_scope_mismatch"`) ||
-			!strings.Contains(logs, `"reason":"`+DecisionReasonResponseTooLarge+`"`) {
+			!strings.Contains(logs, `"reason":"`+DecisionReasonResponseTooLarge.String()+`"`) {
 			t.Fatalf("expected post-dispatch scope mismatch with reason %q when shared budget is exceeded; logs:\n%s", DecisionReasonResponseTooLarge, logs)
 		}
 	})

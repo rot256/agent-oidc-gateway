@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
@@ -395,7 +396,7 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 	var lookup *cloudflareLookupError
 	switch {
 	case errors.Is(err, ErrAccessDenied):
-		c.queueWarnLocked("bearer_issue_denied", "reason", "grant_missing", "principal_id", identity.ID(), "client", identity.principal().Client())
+		c.queueWarnLocked("bearer_issue_denied", "reason", auditlog.DenialGrantMissing, "principal_id", identity.ID(), "client", identity.principal().Client())
 	case errors.As(err, &lookup):
 		c.queueWarnLocked("bearer_issue_denied", "reason", lookup.reason(), "principal_id", identity.ID(), "client", identity.principal().Client())
 	case err == nil && retry == 0:
@@ -459,11 +460,11 @@ func (e *cloudflareLookupError) public() string {
 
 func (e *cloudflareLookupError) scope() bool { return errors.Is(e.err, cloudflare.ErrScope) }
 
-func (e *cloudflareLookupError) reason() string {
+func (e *cloudflareLookupError) reason() auditlog.DenialCode {
 	if e.scope() {
-		return "cloudflare_scope"
+		return auditlog.DenialCloudflareScope
 	}
-	return "cloudflare_lookup"
+	return auditlog.DenialCloudflareLookup
 }
 
 func (c *memoryCore) bearerGrantMissing(identity Identity, aud bearerAudience, grantID string) apiProblem {

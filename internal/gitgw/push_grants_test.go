@@ -331,7 +331,7 @@ func TestOwnPrefixReservedSuffixesRejected(t *testing.T) {
 		_, decisions, reason, ok := evaluatePushUpdates(
 			[]RefUpdate{{OldOID: zeroOID, NewOID: oid, Ref: badRef}},
 		)
-		if ok || reason != "disallowed_ref" || len(decisions) != 1 || !errors.Is(decisions[0].Err, githubpolicy.ErrInvalidRefName) {
+		if ok || reason != auditlog.DenialDisallowedRef || len(decisions) != 1 || !errors.Is(decisions[0].Err, githubpolicy.ErrInvalidRefName) {
 			t.Fatalf("evaluatePushUpdates(%q) = (ok=%v, reason=%q, decisions=%+v), want false/disallowed_ref with ErrInvalidRefName", badRef, ok, reason, decisions)
 		}
 	}

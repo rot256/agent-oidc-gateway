@@ -1252,7 +1252,7 @@ func TestPushCommandListByteCap(t *testing.T) {
 			t.Fatalf("upstream refs changed: got %v, want %v", after, beforeRefs)
 		}
 		rec := lastPushLog(t, e.logBuf.String())
-		if rec.Result != "rejected" || rec.Reason != PushReasonCommandListTooLarge || rec.ExitStatus != 1 {
+		if rec.Result != "rejected" || rec.Reason != PushReasonCommandListTooLarge.String() || rec.ExitStatus != 1 {
 			t.Fatalf("over-cap audit log = %+v, want rejected/%s/1", rec, PushReasonCommandListTooLarge)
 		}
 	})
@@ -1282,7 +1282,7 @@ func TestPushCommandListByteCap(t *testing.T) {
 		}
 		e.assertHandlersReturned()
 		rec := lastPushLog(t, e.logBuf.String())
-		if rec.Result != "rejected" || rec.Reason != PushReasonCommandListTooLarge || rec.ExitStatus != 1 {
+		if rec.Result != "rejected" || rec.Reason != PushReasonCommandListTooLarge.String() || rec.ExitStatus != 1 {
 			t.Fatalf("real git over-cap audit log = %+v, want rejected/%s/1", rec, PushReasonCommandListTooLarge)
 		}
 	})

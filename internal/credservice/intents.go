@@ -771,7 +771,7 @@ func (c *memoryCore) DeleteIntent(ctx context.Context, identity Identity, intent
 		if pr.intent != nil && pr.intent.intentID == intentID && pr.state == RequestPending {
 			c.markPendingTerminalLocked(pr, RequestCanceled, reasonClearedByIdentity, now)
 			c.pruneSessionLocked(s, now)
-			c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", "cleared_by_identity")
+			c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", reasonClearedByIdentity.String())
 			return &DeleteIntentResult{ID: intentID, Status: IntentDeleteCanceled}, nil
 		}
 	}
@@ -2102,7 +2102,7 @@ func (c *memoryCore) reconcileIntentsLocked(old, next *config.Config, now time.T
 			effective := config.IntersectAutoCeilings(it.approvedCfg, next, s.client, it.approvedBy, it.approverGroups)
 			if len(effective) == 0 {
 				c.revokeIntentLocked(s, it)
-				c.queueWarnLocked("intent_revoked_policy_change", "session", s.id, "intent", id, "client", s.client, "reason", "config_reload")
+				c.queueWarnLocked("intent_revoked_policy_change", "session", s.id, "intent", id, "client", s.client, "reason", reasonConfigChanged.String())
 				continue
 			}
 			it.ceiling = effective
@@ -2138,7 +2138,7 @@ func (c *memoryCore) reconcileIntentsLocked(old, next *config.Config, now time.T
 			}
 			if !next.HasIntentApprover(s.client) {
 				c.markPendingTerminalLocked(pr, RequestExpired, reasonConfigChanged, now)
-				c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", "config_reload")
+				c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", reasonConfigChanged.String())
 			}
 		}
 	}

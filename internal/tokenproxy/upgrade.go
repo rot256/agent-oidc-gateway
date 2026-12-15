@@ -107,7 +107,7 @@ func (h *Handler) handleUpgradeResponse(
 	logMethod := auditlog.HTTPMethod(r.Method)
 	if !isWebSocketUpgrade(resp.Header) {
 		h.logWarn(authRes.Client, "token_proxy_denied",
-			"reason", "invalid_upstream_upgrade",
+			"reason", auditlog.DenialInvalidUpstreamUpgrade,
 			"session", authRes.SessionID,
 			"grant", authRes.GrantID,
 			"secret_name", authRes.SecretName,
@@ -122,7 +122,7 @@ func (h *Handler) handleUpgradeResponse(
 	backConn, ok := resp.Body.(io.ReadWriteCloser)
 	if !ok {
 		h.logWarn(authRes.Client, "token_proxy_denied",
-			"reason", "invalid_upstream_upgrade",
+			"reason", auditlog.DenialInvalidUpstreamUpgrade,
 			"session", authRes.SessionID,
 			"grant", authRes.GrantID,
 			"secret_name", authRes.SecretName,
@@ -137,7 +137,7 @@ func (h *Handler) handleUpgradeResponse(
 
 	if ended() {
 		h.logWarn(authRes.Client, "token_proxy_denied",
-			"reason", "grant_ended",
+			"reason", auditlog.DenialGrantEnded,
 			"session", authRes.SessionID,
 			"grant", authRes.GrantID,
 			"secret_name", authRes.SecretName,
@@ -154,7 +154,7 @@ func (h *Handler) handleUpgradeResponse(
 	clientConn, brw, err := rc.Hijack()
 	if err != nil {
 		h.logWarn(authRes.Client, "token_proxy_denied",
-			"reason", "hijack_failed",
+			"reason", auditlog.DenialHijackFailed,
 			"session", authRes.SessionID,
 			"grant", authRes.GrantID,
 			"secret_name", authRes.SecretName,
@@ -220,7 +220,7 @@ func (h *Handler) handleUpgradeResponse(
 		Header:     outHdr,
 	}
 	if authRes.RecordUse != nil && authRes.RecordUse(r.Context()) != nil {
-		h.logWarn(authRes.Client, "token_proxy_denied", "reason", "grant_ended", "session", authRes.SessionID, "grant", authRes.GrantID,
+		h.logWarn(authRes.Client, "token_proxy_denied", "reason", auditlog.DenialGrantEnded, "session", authRes.SessionID, "grant", authRes.GrantID,
 			"secret_name", authRes.SecretName, "destination", authRes.Destination, "method", logMethod, "protocol", webSocketProtocol)
 		return
 	}

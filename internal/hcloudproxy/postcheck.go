@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
@@ -15,9 +16,9 @@ import (
 // fixed enums and numeric resource IDs so upstream or agent-supplied text is
 // never written to the audit log.
 type postDispatchProblem struct {
-	ResourceType string `json:"resource_type"`
-	ID           string `json:"id,omitempty"`
-	Reason       string `json:"reason"`
+	ResourceType string              `json:"resource_type"`
+	ID           string              `json:"id,omitempty"`
+	Reason       auditlog.DenialCode `json:"reason"`
 }
 
 func safePostcheckResourceType(resType string) string {
@@ -67,44 +68,44 @@ func safePostcheckResourceType(resType string) string {
 	}
 }
 
-func safePostcheckReason(reason string) string {
+func safePostcheckReason(reason auditlog.DenialCode) auditlog.DenialCode {
 	switch reason {
-	case "access_denied",
-		"cross_resource_denied",
-		"dangerous_not_granted",
-		"dns_not_granted",
-		"dns_record_denied",
-		"dns_rrtype_denied",
-		"dns_zone_denied",
-		"forward_body_rejected",
-		"grant_ended",
-		"invalid_body",
-		"invalid_dns_record",
-		"invalid_dns_zone",
-		"invalid_json",
-		"label_conflict",
-		"label_immutable",
-		"label_mismatch",
-		"label_scope_unsupported",
-		"label_selector_unproven",
-		"missing_body",
-		"preflight_fetch_failed",
-		"preflight_invalid_labels",
-		"preflight_invalid_resource",
-		"read_not_granted",
-		"refused_operation",
+	case auditlog.DenialAccessDenied,
+		auditlog.DenialCrossResourceDenied,
+		auditlog.DenialDangerousNotGranted,
+		auditlog.DenialDNSNotGranted,
+		auditlog.DenialDNSRecordDenied,
+		auditlog.DenialDNSRRTypeDenied,
+		auditlog.DenialDNSZoneDenied,
+		auditlog.DenialForwardBodyRejected,
+		auditlog.DenialGrantEnded,
+		auditlog.DenialInvalidBody,
+		auditlog.DenialInvalidDNSRecord,
+		auditlog.DenialInvalidDNSZone,
+		auditlog.DenialInvalidJSON,
+		auditlog.DenialLabelConflict,
+		auditlog.DenialLabelImmutable,
+		auditlog.DenialLabelMismatch,
+		auditlog.DenialLabelScopeUnsupported,
+		auditlog.DenialLabelSelectorUnproven,
+		auditlog.DenialMissingBody,
+		auditlog.DenialPreflightFetchFailed,
+		auditlog.DenialPreflightInvalidLabels,
+		auditlog.DenialPreflightInvalidResource,
+		auditlog.DenialReadNotGranted,
+		auditlog.DenialRefusedOperation,
 		DecisionReasonResponseTooLarge,
-		"scope_label_denied",
-		"unclassified_action",
-		"unclassified_body_schema",
-		"unclassified_route",
-		"unexpected_body",
-		"unknown_body_field",
-		"vswitch_dangerous",
-		"write_not_granted":
+		auditlog.DenialScopeLabelDenied,
+		auditlog.DenialUnclassifiedAction,
+		auditlog.DenialUnclassifiedBodySchema,
+		auditlog.DenialUnclassifiedRoute,
+		auditlog.DenialUnexpectedBody,
+		auditlog.DenialUnknownBodyField,
+		auditlog.DenialVSwitchDangerous,
+		auditlog.DenialWriteNotGranted:
 		return reason
 	default:
-		return "other"
+		return auditlog.DenialOther
 	}
 }
 
@@ -175,7 +176,7 @@ func postDispatchScopeCheck(
 			primaryID = segs[2]
 		}
 	}
-	add := func(resType, id, reason string) {
+	add := func(resType, id string, reason auditlog.DenialCode) {
 		problems = append(problems, postDispatchProblem{
 			ResourceType: safePostcheckResourceType(resType),
 			ID:           safePostcheckID(id),
@@ -209,7 +210,7 @@ func postDispatchScopeCheck(
 	schema, _ := bodySchemaForRoute(rt)
 	body, err := DecodeStrictJSONObject(forwardBody)
 	if err != nil {
-		add("body", "", "invalid_json")
+		add("body", "", auditlog.DenialInvalidJSON)
 		return problems
 	}
 	col, pErr := validateAndCollectBody(schema, body)

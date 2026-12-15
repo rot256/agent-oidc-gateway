@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 )
 
@@ -197,7 +198,7 @@ func (s *Service) CheckTokenScopes(ctx context.Context) (*TokenScopeReport, erro
 		s.logWarn("", "github_token_scopes_unchecked",
 			"credential", githubTokenCredentialName,
 			"config_generation", gen,
-			"reason", "transport",
+			"reason", auditlog.DenialTransport,
 		)
 		return nil, errScopeLookup
 	}
@@ -211,7 +212,7 @@ func (s *Service) CheckTokenScopes(ctx context.Context) (*TokenScopeReport, erro
 		s.logWarn("", "github_token_scopes_unchecked",
 			"credential", githubTokenCredentialName,
 			"config_generation", gen,
-			"reason", "status",
+			"reason", auditlog.DenialStatus,
 			"status", resp.StatusCode,
 		)
 		return nil, errScopeLookup

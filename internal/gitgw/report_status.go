@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/logtext"
 )
 
@@ -53,7 +54,7 @@ func pushRefusalReasons(decisions []pushRefDecision) []string {
 	var out []string
 	for _, d := range decisions {
 		if !d.Allowed {
-			out = append(out, d.Reason)
+			out = append(out, d.Reason.String())
 		}
 	}
 	return out
@@ -88,7 +89,7 @@ type pushAuditEntry struct {
 	RefCount         int
 	Decisions        []pushRefDecision
 	Result           string
-	Reason           string
+	Reason           auditlog.DenialCode
 	ExitStatus       int
 	Unpack           string
 	RefStatusOKCount int
@@ -135,7 +136,7 @@ func (h *Handler) logPushAudit(entry pushAuditEntry) {
 		"result", entry.Result,
 		"exit_status", entry.ExitStatus,
 	)
-	if entry.Reason != "" {
+	if !entry.Reason.IsZero() {
 		fields = append(fields, "reason", entry.Reason)
 	}
 	if entry.Unpack != "" {
@@ -394,7 +395,7 @@ func (s *reportStatusParser) Summary() reportStatusSummary {
 
 type pushAuditOutcome struct {
 	Result           string
-	Reason           string
+	Reason           auditlog.DenialCode
 	Unpack           string
 	RefStatusOKCount int
 	RefStatus        []string
@@ -510,22 +511,22 @@ func classifyPushOutcomeIter(
 
 		if grantEnded {
 			out.Result = "denied"
-			out.Reason = "grant_ended"
+			out.Reason = auditlog.DenialGrantEnded
 			return out
 		}
 		if status.UnpackSeen && !status.UnpackOK {
 			out.Result = "rejected_upstream"
-			out.Reason = "unpack_failed"
+			out.Reason = auditlog.DenialUnpackFailed
 			return out
 		}
 		if anyNG {
 			out.Result = "rejected_upstream"
-			out.Reason = "ref_rejected"
+			out.Reason = auditlog.DenialRefRejected
 			return out
 		}
 		if status.SideBandErrSeen {
 			out.Result = "error"
-			out.Reason = "sideband_error"
+			out.Reason = auditlog.DenialSidebandError
 			return out
 		}
 		if exitCode != 0 {
@@ -534,12 +535,12 @@ func classifyPushOutcomeIter(
 		}
 		if status.Malformed || duplicate {
 			out.Result = "error"
-			out.Reason = "malformed_report_status"
+			out.Reason = auditlog.DenialMalformedReportStatus
 			return out
 		}
 		if !status.Complete || !status.UnpackSeen || !status.UnpackOK || anyMissing {
 			out.Result = "error"
-			out.Reason = "incomplete_report_status"
+			out.Reason = auditlog.DenialIncompleteReportStatus
 			return out
 		}
 		out.Result = "ok"
@@ -548,7 +549,7 @@ func classifyPushOutcomeIter(
 
 	if grantEnded {
 		out.Result = "denied"
-		out.Reason = "grant_ended"
+		out.Reason = auditlog.DenialGrantEnded
 		return out
 	}
 	if exitCode != 0 {

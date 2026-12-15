@@ -36,7 +36,7 @@ func TestGitExecDenialsOmitUnconfirmedRepo(t *testing.T) {
 		{name: "invalid protocol", session: session, repo: unknownRepo, protocol: "invalid protocol", reason: "invalid_git_protocol"},
 		{name: "ended session", session: "ended", repo: unknownRepo, reason: "session_not_live"},
 		{name: "missing grant", session: session, repo: unknownRepo, reason: "access_denied"},
-		{name: "repository identity changed", session: session, repo: concOwner + "/" + concRepo, reason: "repo_identity_changed", replaced: true},
+		{name: "repository identity changed", session: session, repo: concOwner + "/" + concRepo, reason: "repository_identity_changed", replaced: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			auth := newConcAuth(t, session)
@@ -81,7 +81,7 @@ func TestGitPushAuditOmitsUnreportedRefName(t *testing.T) {
 	const ref = "refs/heads/caller-unreported-ref"
 	sum := reportStatusSummary{UnpackSeen: true, UnpackOK: true, Complete: true}
 	got := classifyPushOutcome(false, 0, []RefUpdate{{Ref: ref}}, &sum)
-	if got.Reason != "incomplete_report_status" || len(got.RefStatus) != 1 || got.RefStatus[0] != "missing" {
+	if got.Reason != auditlog.DenialIncompleteReportStatus || len(got.RefStatus) != 1 || got.RefStatus[0] != "missing" {
 		t.Fatalf("missing upstream status audit = %+v", got)
 	}
 }
@@ -98,14 +98,14 @@ func TestGitRepoRecheckDenialOmitsUnconfirmedRepo(t *testing.T) {
 		t.Fatal("repo recheck unexpectedly succeeded")
 	}
 	if got := out.String(); strings.Contains(got, `"repo"`) ||
-		!strings.Contains(got, `"reason":"repo_identity_changed"`) {
+		!strings.Contains(got, `"reason":"repository_identity_changed"`) {
 		t.Fatalf("repository recheck audit = %s", got)
 	}
 }
 
 func TestGitPushRepoReplacedAfterAdvertisementOmitsRepo(t *testing.T) {
 	const session = "alice"
-	const reason = "repo_identity_changed"
+	const reason = "repository_identity_changed"
 	const refCount = 2*maxLoggedRefs + 1
 	e := newConcEnv(t, session)
 
@@ -156,7 +156,7 @@ func TestGitRepoChangedDuringOperationAdvice(t *testing.T) {
 		t.Fatalf("fetch recheck stderr = %q, want the change named without grant advice", got)
 	}
 	reason, _, msg := gitPushAuthFailure(nil, concOwner, concRepo, false, []RefUpdate{{Ref: "refs/heads/main"}})
-	if reason != "repo_identity_changed" || !strings.Contains(msg, "changed during this operation") || strings.Contains(msg, notGrant) {
+	if reason != auditlog.DenialRepositoryIdentityChanged || !strings.Contains(msg, "changed during this operation") || strings.Contains(msg, notGrant) {
 		t.Fatalf("push recheck = %s %q, want the change named without grant advice", reason, msg)
 	}
 }

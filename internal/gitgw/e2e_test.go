@@ -484,7 +484,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 
 	t.Run("replacement_repository_denied_under_existing_grant", func(t *testing.T) {
 		before := snapshotRefs(t, widgetsBare)
-		const reason = `"reason":"repo_identity_changed"`
+		const reason = `"reason":"repository_identity_changed"`
 		priorDenials := strings.Count(logBuf.String(), reason)
 		original := widgetsID.Load()
 		widgetsID.Store(original + 1)

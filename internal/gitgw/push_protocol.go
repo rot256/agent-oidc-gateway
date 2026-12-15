@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
@@ -27,7 +28,7 @@ var pushCommandByteLimit = maxPushCommandBytes
 
 // PushReasonCommandListTooLarge is the audit reason recorded when a push's
 // receive-pack command list plus push options exceeds maxPushCommandBytes.
-const PushReasonCommandListTooLarge = "push_command_list_too_large"
+var PushReasonCommandListTooLarge = auditlog.DenialPushCommandListTooLarge
 
 func parsePktLineLen(b []byte) (int, bool) {
 	if len(b) != 4 {
@@ -533,7 +534,7 @@ func ValidateTagRef(ref string) (string, error) {
 type pushRefDecision struct {
 	Ref     string
 	Allowed bool
-	Reason  string
+	Reason  auditlog.DenialCode
 	Message string
 	Err     error
 }
@@ -543,9 +544,9 @@ type pushRefDecision struct {
 // only fields present in the receive-pack command list (ref namespace and ref
 // name syntax) and builds the required github:contents:write targets (branch
 // or tag, plus delete/update options). Per-ref grant authorization runs next.
-func evaluatePushCommandList(cmds *pushCommandList) (targets []grants.Target, decisions []pushRefDecision, firstReason string, allAllowed bool) {
+func evaluatePushCommandList(cmds *pushCommandList) (targets []grants.Target, decisions []pushRefDecision, firstReason auditlog.DenialCode, allAllowed bool) {
 	allAllowed = true
-	deny := func(i int, ref, reason, msg string) {
+	deny := func(i int, ref string, reason auditlog.DenialCode, msg string) {
 		if decisions == nil {
 			decisions = make([]pushRefDecision, cmds.UpdateCount())
 			cmds.ForEachUpdate(func(j int, _, _, prevRef []byte) bool {
@@ -574,7 +575,7 @@ func evaluatePushCommandList(cmds *pushCommandList) (targets []grants.Target, de
 		case bytes.HasPrefix(refBytes, []byte("refs/heads/")):
 			branch, err := ValidateBranchRef(ref)
 			if err != nil {
-				deny(i, ref, "disallowed_ref", "Bxtion: "+err.Error())
+				deny(i, ref, auditlog.DenialDisallowedRef, "Bxtion: "+err.Error())
 				return true
 			}
 			if decisions != nil {
@@ -589,7 +590,7 @@ func evaluatePushCommandList(cmds *pushCommandList) (targets []grants.Target, de
 		case bytes.HasPrefix(refBytes, []byte("refs/tags/")):
 			tag, err := ValidateTagRef(ref)
 			if err != nil {
-				deny(i, ref, "disallowed_ref", "Bxtion: "+err.Error())
+				deny(i, ref, auditlog.DenialDisallowedRef, "Bxtion: "+err.Error())
 				return true
 			}
 			if decisions != nil {
@@ -603,7 +604,7 @@ func evaluatePushCommandList(cmds *pushCommandList) (targets []grants.Target, de
 			})
 
 		default:
-			deny(i, ref, "disallowed_ref", fmt.Sprintf("Bxtion: ref %q is not under refs/heads/ or refs/tags/", ref))
+			deny(i, ref, auditlog.DenialDisallowedRef, fmt.Sprintf("Bxtion: ref %q is not under refs/heads/ or refs/tags/", ref))
 		}
 		return true
 	})
@@ -615,11 +616,11 @@ func evaluatePushCommandList(cmds *pushCommandList) (targets []grants.Target, de
 // receive-pack command list (ref namespace and ref name syntax) and builds the
 // required github:contents:write targets (branch or tag, plus delete/update
 // options). Per-ref grant authorization runs next.
-func evaluatePushUpdates(updates []RefUpdate) (targets []grants.Target, decisions []pushRefDecision, firstReason string, allAllowed bool) {
+func evaluatePushUpdates(updates []RefUpdate) (targets []grants.Target, decisions []pushRefDecision, firstReason auditlog.DenialCode, allAllowed bool) {
 	decisions = make([]pushRefDecision, len(updates))
 	allAllowed = true
 
-	deny := func(i int, ref, reason, msg string, err error) {
+	deny := func(i int, ref string, reason auditlog.DenialCode, msg string, err error) {
 		decisions[i] = pushRefDecision{
 			Ref:     ref,
 			Allowed: false,
@@ -638,7 +639,7 @@ func evaluatePushUpdates(updates []RefUpdate) (targets []grants.Target, decision
 		case strings.HasPrefix(u.Ref, "refs/heads/"):
 			branch, err := ValidateBranchRef(u.Ref)
 			if err != nil {
-				deny(i, u.Ref, "disallowed_ref", "Bxtion: "+err.Error(), err)
+				deny(i, u.Ref, auditlog.DenialDisallowedRef, "Bxtion: "+err.Error(), err)
 				continue
 			}
 			decisions[i] = pushRefDecision{Ref: u.Ref, Allowed: true}
@@ -651,7 +652,7 @@ func evaluatePushUpdates(updates []RefUpdate) (targets []grants.Target, decision
 		case strings.HasPrefix(u.Ref, "refs/tags/"):
 			tag, err := ValidateTagRef(u.Ref)
 			if err != nil {
-				deny(i, u.Ref, "disallowed_ref", "Bxtion: "+err.Error(), err)
+				deny(i, u.Ref, auditlog.DenialDisallowedRef, "Bxtion: "+err.Error(), err)
 				continue
 			}
 			decisions[i] = pushRefDecision{Ref: u.Ref, Allowed: true}
@@ -664,7 +665,7 @@ func evaluatePushUpdates(updates []RefUpdate) (targets []grants.Target, decision
 
 		default:
 			err := fmt.Errorf("ref %q is not under refs/heads/ or refs/tags/: %w", u.Ref, ErrDisallowedRefNamespace)
-			deny(i, u.Ref, "disallowed_ref", fmt.Sprintf("Bxtion: ref %q is not under refs/heads/ or refs/tags/", u.Ref), err)
+			deny(i, u.Ref, auditlog.DenialDisallowedRef, fmt.Sprintf("Bxtion: ref %q is not under refs/heads/ or refs/tags/", u.Ref), err)
 		}
 	}
 

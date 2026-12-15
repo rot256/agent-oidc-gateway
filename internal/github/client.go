@@ -520,7 +520,7 @@ func (s *Service) doAPI(
 				"session", auth.SessionID,
 				"grant", auth.GrantID,
 				"tool", tool,
-				"reason", "grant_revoked",
+				"reason", auditlog.DenialGrantRevoked,
 			)
 			return 0, credservice.ErrAccessDenied
 		}
@@ -549,7 +549,7 @@ func (s *Service) doAPI(
 				"session", auth.SessionID,
 				"grant", auth.GrantID,
 				"tool", tool,
-				"reason", "grant_revoked",
+				"reason", auditlog.DenialGrantRevoked,
 			)
 			return 0, credservice.ErrAccessDenied
 		}
@@ -572,7 +572,7 @@ func (s *Service) doAPI(
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
 			"tool", tool,
-			"reason", "grant_revoked",
+			"reason", auditlog.DenialGrantRevoked,
 		)
 		return 0, credservice.ErrAccessDenied
 	}
@@ -699,7 +699,7 @@ func (s *Service) fetchLogBytes(
 				"session", auth.SessionID,
 				"grant", auth.GrantID,
 				"tool", tool,
-				"reason", "grant_revoked",
+				"reason", auditlog.DenialGrantRevoked,
 			)
 			return nil, credservice.ErrAccessDenied
 		}
@@ -776,7 +776,7 @@ func (s *Service) fetchLogBytes(
 					"session", auth.SessionID,
 					"grant", auth.GrantID,
 					"tool", tool,
-					"reason", "grant_revoked",
+					"reason", auditlog.DenialGrantRevoked,
 				)
 				return nil, credservice.ErrAccessDenied
 			}

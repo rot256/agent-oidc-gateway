@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"io"
 	"net/http"
 	"strconv"
@@ -119,7 +120,7 @@ func (r *scopeResolver) projectZoneNames(ctx context.Context) ([]string, *policy
 	}
 	items, err := r.client.ListResources(ctx, "/zones", "zones", nil)
 	if err != nil {
-		return nil, mapUpstreamFetchError(err, "dns_zone_denied", "failed to list DNS zones")
+		return nil, mapUpstreamFetchError(err, auditlog.DenialDNSZoneDenied, "failed to list DNS zones")
 	}
 	names := make([]string, 0, len(items))
 	for _, item := range items {
@@ -291,7 +292,7 @@ func evaluateDNSRead(
 	if !caps.hasAnyDNS() {
 		return &policyError{
 			status:  http.StatusForbidden,
-			reason:  "read_not_granted",
+			reason:  auditlog.DenialReadNotGranted,
 			grant:   grantRead,
 			message: "grant does not permit read operations",
 		}
@@ -325,7 +326,7 @@ func evaluateDNSRead(
 		if hasASCIIUpper(matched.Params["rr_name"]) {
 			return &policyError{
 				status:  http.StatusBadRequest,
-				reason:  "invalid_dns_record",
+				reason:  auditlog.DenialInvalidDNSRecord,
 				message: "DNS record name must be lowercase",
 			}
 		}
@@ -338,7 +339,7 @@ func evaluateDNSRead(
 		if !caps.allowsDNSRecord(zoneName, rrName) {
 			return &policyError{
 				status:  http.StatusForbidden,
-				reason:  "dns_record_denied",
+				reason:  auditlog.DenialDNSRecordDenied,
 				message: "DNS record name is outside grant scope",
 			}
 		}
@@ -346,7 +347,7 @@ func evaluateDNSRead(
 	default:
 		return &policyError{
 			status:  http.StatusForbidden,
-			reason:  "read_not_granted",
+			reason:  auditlog.DenialReadNotGranted,
 			grant:   grantRead,
 			message: "grant does not permit read operations",
 		}
@@ -376,7 +377,7 @@ func evaluateDNSWrite(
 	if !caps.hasAnyDNS() {
 		return nil, &policyError{
 			status:  http.StatusForbidden,
-			reason:  "dns_not_granted",
+			reason:  auditlog.DenialDNSNotGranted,
 			grant:   grantDNS,
 			dnsZone: pathZoneName(matched),
 			message: "DNS operation requires hcloud:dns grant",
@@ -393,7 +394,7 @@ func evaluateDNSWrite(
 		if !hasDanger {
 			return nil, &policyError{
 				status:  http.StatusForbidden,
-				reason:  "dangerous_not_granted",
+				reason:  auditlog.DenialDangerousNotGranted,
 				grant:   grantDangerous,
 				message: "dangerous DNS operation requires hcloud:dangerous grant matching write and DNS scope",
 			}
@@ -411,7 +412,7 @@ func evaluateDNSWrite(
 		if bodyObj == nil {
 			return nil, &policyError{
 				status:  http.StatusBadRequest,
-				reason:  "missing_body",
+				reason:  auditlog.DenialMissingBody,
 				message: "create zone requires a JSON body",
 			}
 		}
@@ -419,14 +420,14 @@ func evaluateDNSWrite(
 		if err != nil || !ok {
 			return nil, &policyError{
 				status:  http.StatusBadRequest,
-				reason:  "invalid_dns_zone",
+				reason:  auditlog.DenialInvalidDNSZone,
 				message: "create zone requires string name",
 			}
 		}
 		if hasASCIIUpper(rawName) {
 			return nil, &policyError{
 				status:  http.StatusBadRequest,
-				reason:  "invalid_dns_zone",
+				reason:  auditlog.DenialInvalidDNSZone,
 				message: "DNS zone name must be lowercase",
 			}
 		}
@@ -434,7 +435,7 @@ func evaluateDNSWrite(
 		if err != nil {
 			return nil, &policyError{
 				status:  http.StatusForbidden,
-				reason:  "invalid_dns_zone",
+				reason:  auditlog.DenialInvalidDNSZone,
 				message: "invalid DNS zone name in body",
 			}
 		}
@@ -446,7 +447,7 @@ func evaluateDNSWrite(
 			if !ok {
 				return nil, &policyError{
 					status:  http.StatusBadRequest,
-					reason:  "invalid_dns_record",
+					reason:  auditlog.DenialInvalidDNSRecord,
 					message: "zone rrsets must be an array",
 				}
 			}
@@ -455,7 +456,7 @@ func evaluateDNSWrite(
 				if !ok {
 					return nil, &policyError{
 						status:  http.StatusBadRequest,
-						reason:  "invalid_dns_record",
+						reason:  auditlog.DenialInvalidDNSRecord,
 						message: "zone rrset entry must be an object",
 					}
 				}
@@ -463,21 +464,21 @@ func evaluateDNSWrite(
 				if err != nil || !ok {
 					return nil, &policyError{
 						status:  http.StatusBadRequest,
-						reason:  "invalid_dns_record",
+						reason:  auditlog.DenialInvalidDNSRecord,
 						message: "zone rrset requires string name",
 					}
 				}
 				if hasASCIIUpper(rawRRName) {
 					return nil, &policyError{
 						status:  http.StatusBadRequest,
-						reason:  "invalid_dns_record",
+						reason:  auditlog.DenialInvalidDNSRecord,
 						message: "DNS record name must be lowercase",
 					}
 				}
 				if !isValidRRNameParam(rawRRName) {
 					return nil, &policyError{
 						status:  http.StatusBadRequest,
-						reason:  "invalid_dns_record",
+						reason:  auditlog.DenialInvalidDNSRecord,
 						message: "invalid DNS record name in body",
 					}
 				}
@@ -487,7 +488,7 @@ func evaluateDNSWrite(
 			if err := applyCreateOwnershipLabel(bodyObj, dangerLabels, agentLabelKeys); err != nil {
 				return nil, &policyError{
 					status:  http.StatusForbidden,
-					reason:  "label_conflict",
+					reason:  auditlog.DenialLabelConflict,
 					message: err.Error(),
 				}
 			}
@@ -495,7 +496,7 @@ func evaluateDNSWrite(
 			// Caller-chosen zone labels need the same authority as changing them.
 			return nil, &policyError{
 				status:  http.StatusForbidden,
-				reason:  "write_not_granted",
+				reason:  auditlog.DenialWriteNotGranted,
 				grant:   grantWrite,
 				message: "setting zone labels requires hcloud:write",
 			}
@@ -528,7 +529,7 @@ func evaluateDNSWrite(
 		if bodyObj == nil {
 			return nil, &policyError{
 				status:  http.StatusBadRequest,
-				reason:  "missing_body",
+				reason:  auditlog.DenialMissingBody,
 				message: "create RRSet requires a JSON body",
 			}
 		}
@@ -543,14 +544,14 @@ func evaluateDNSWrite(
 		if err != nil || !ok {
 			return nil, &policyError{
 				status:  http.StatusBadRequest,
-				reason:  "invalid_dns_record",
+				reason:  auditlog.DenialInvalidDNSRecord,
 				message: "create RRSet requires string name",
 			}
 		}
 		if hasASCIIUpper(rawRRName) {
 			return nil, &policyError{
 				status:  http.StatusBadRequest,
-				reason:  "invalid_dns_record",
+				reason:  auditlog.DenialInvalidDNSRecord,
 				message: "DNS record name must be lowercase",
 			}
 		}
@@ -559,14 +560,14 @@ func evaluateDNSWrite(
 			if err != nil {
 				return nil, &policyError{
 					status:  http.StatusForbidden,
-					reason:  "dns_record_denied",
+					reason:  auditlog.DenialDNSRecordDenied,
 					message: "invalid DNS record name in body",
 				}
 			}
 			if !caps.allowsDNSRecord(zoneName, recName) {
 				return nil, &policyError{
 					status:  http.StatusForbidden,
-					reason:  "dns_record_denied",
+					reason:  auditlog.DenialDNSRecordDenied,
 					message: "DNS record name in body is outside grant scope",
 				}
 			}
@@ -574,14 +575,14 @@ func evaluateDNSWrite(
 			if err != nil || !hasType || strings.TrimSpace(rawRRType) == "" {
 				return nil, &policyError{
 					status:  http.StatusBadRequest,
-					reason:  "invalid_dns_record",
+					reason:  auditlog.DenialInvalidDNSRecord,
 					message: "create RRSet requires string type",
 				}
 			}
 			if isForbiddenRecordScopedRRType(rawRRType) {
 				return nil, &policyError{
 					status:  http.StatusForbidden,
-					reason:  "dns_rrtype_denied",
+					reason:  auditlog.DenialDNSRRTypeDenied,
 					message: "record-scoped DNS grant may not create NS, SOA, or DS records",
 				}
 			}
@@ -590,7 +591,7 @@ func evaluateDNSWrite(
 			if !isValidRRNameParam(rawRRName) {
 				return nil, &policyError{
 					status:  http.StatusBadRequest,
-					reason:  "invalid_dns_record",
+					reason:  auditlog.DenialInvalidDNSRecord,
 					message: "invalid DNS record name in body",
 				}
 			}
@@ -607,7 +608,7 @@ func evaluateDNSWrite(
 		if hasASCIIUpper(pathRRName) {
 			return nil, &policyError{
 				status:  http.StatusBadRequest,
-				reason:  "invalid_dns_record",
+				reason:  auditlog.DenialInvalidDNSRecord,
 				message: "DNS record name must be lowercase",
 			}
 		}
@@ -621,21 +622,21 @@ func evaluateDNSWrite(
 			if err != nil {
 				return nil, &policyError{
 					status:  http.StatusForbidden,
-					reason:  "dns_record_denied",
+					reason:  auditlog.DenialDNSRecordDenied,
 					message: "invalid DNS record name in path",
 				}
 			}
 			if !caps.allowsDNSRecord(zoneName, recName) {
 				return nil, &policyError{
 					status:  http.StatusForbidden,
-					reason:  "dns_record_denied",
+					reason:  auditlog.DenialDNSRecordDenied,
 					message: "DNS record name is outside grant scope",
 				}
 			}
 			if isForbiddenRecordScopedRRType(pathRRType) {
 				return nil, &policyError{
 					status:  http.StatusForbidden,
-					reason:  "dns_rrtype_denied",
+					reason:  auditlog.DenialDNSRRTypeDenied,
 					message: "record-scoped DNS grant may not modify or delete NS, SOA, or DS records",
 				}
 			}
@@ -652,7 +653,7 @@ func evaluateDNSWrite(
 	default:
 		return nil, &policyError{
 			status:  http.StatusForbidden,
-			reason:  "dns_not_granted",
+			reason:  auditlog.DenialDNSNotGranted,
 			message: "DNS route not permitted",
 		}
 	}
@@ -676,7 +677,7 @@ func evaluateZoneLabelUpdate(
 	if !caps.writeAll && len(caps.writeLabels) == 0 {
 		return nil, &policyError{
 			status:  http.StatusForbidden,
-			reason:  "write_not_granted",
+			reason:  auditlog.DenialWriteNotGranted,
 			grant:   grantWrite,
 			message: "changing zone labels requires hcloud:write",
 		}
@@ -688,7 +689,7 @@ func evaluateZoneLabelUpdate(
 	if bodyObj == nil {
 		return nil, &policyError{
 			status:  http.StatusBadRequest,
-			reason:  "missing_body",
+			reason:  auditlog.DenialMissingBody,
 			message: "modify operation requires a JSON body",
 		}
 	}
@@ -696,34 +697,34 @@ func evaluateZoneLabelUpdate(
 	if !isPositiveInt64(idOrName) && hasASCIIUpper(idOrName) {
 		return nil, &policyError{
 			status:  http.StatusBadRequest,
-			reason:  "invalid_dns_zone",
+			reason:  auditlog.DenialInvalidDNSZone,
 			message: "DNS zone name must be lowercase",
 		}
 	}
 	zoneObj, err := resolver.getSingle(ctx, "/zones", idOrName, "zone")
 	if err != nil {
-		return nil, mapUpstreamFetchError(err, "resource_not_in_scope", "DNS zone not found or outside grant scope")
+		return nil, mapUpstreamFetchError(err, auditlog.DenialResourceNotInScope, "DNS zone not found or outside grant scope")
 	}
 	if !caps.writeAll {
 		existing, err := extractLabelsMap(zoneObj["labels"])
 		if err != nil {
 			return nil, &policyError{
 				status:  http.StatusBadGateway,
-				reason:  "preflight_invalid_labels",
+				reason:  auditlog.DenialPreflightInvalidLabels,
 				message: "upstream zone returned invalid labels",
 			}
 		}
 		if !labelsMatchGranted(existing, caps.writeLabels) {
 			return nil, &policyError{
 				status:  http.StatusForbidden,
-				reason:  "label_mismatch",
+				reason:  auditlog.DenialLabelMismatch,
 				message: "zone does not carry required grant label",
 			}
 		}
 		if err := checkModifyOwnershipLabels(bodyObj, existing, caps.writeLabels, agentLabelKeys); err != nil {
 			return nil, &policyError{
 				status:  http.StatusForbidden,
-				reason:  "label_immutable",
+				reason:  auditlog.DenialLabelImmutable,
 				message: err.Error(),
 			}
 		}
@@ -759,14 +760,14 @@ func verifyZoneObjectLabels(zoneObj map[string]any, granted []LabelRequirement) 
 	if err != nil {
 		return &policyError{
 			status:  http.StatusBadGateway,
-			reason:  "preflight_invalid_labels",
+			reason:  auditlog.DenialPreflightInvalidLabels,
 			message: "upstream zone returned invalid labels",
 		}
 	}
 	if !labelsMatchGranted(labels, granted) {
 		return &policyError{
 			status:  http.StatusForbidden,
-			reason:  "label_mismatch",
+			reason:  auditlog.DenialLabelMismatch,
 			message: "zone does not carry required grant label",
 		}
 	}
@@ -779,7 +780,7 @@ func verifyZoneObjectLabels(zoneObj map[string]any, granted []LabelRequirement) 
 // or invalid) leaves the denial without a pair, so a zone name the agent did
 // not give is never sent back to it.
 func dnsZoneDenied(zone, message string) *policyError {
-	e := &policyError{status: http.StatusForbidden, reason: "dns_zone_denied", message: message}
+	e := &policyError{status: http.StatusForbidden, reason: auditlog.DenialDNSZoneDenied, message: message}
 	if zone != "" {
 		e.grant, e.dnsZone = grantDNS, zone
 	}
@@ -812,7 +813,7 @@ func resolveCanonicalZone(
 	if idOrName == "" {
 		return "", nil, &policyError{
 			status:  http.StatusBadRequest,
-			reason:  "invalid_dns_zone",
+			reason:  auditlog.DenialInvalidDNSZone,
 			message: "missing DNS zone identifier",
 		}
 	}
@@ -821,7 +822,7 @@ func resolveCanonicalZone(
 		if hasASCIIUpper(idOrName) {
 			return "", nil, &policyError{
 				status:  http.StatusBadRequest,
-				reason:  "invalid_dns_zone",
+				reason:  auditlog.DenialInvalidDNSZone,
 				message: "DNS zone name must be lowercase",
 			}
 		}
@@ -836,13 +837,13 @@ func resolveCanonicalZone(
 
 	zoneObj, err := resolver.getSingle(ctx, "/zones", idOrName, "zone")
 	if err != nil {
-		return "", nil, mapUpstreamFetchError(err, "dns_zone_denied", "DNS zone not found or outside grant scope")
+		return "", nil, mapUpstreamFetchError(err, auditlog.DenialDNSZoneDenied, "DNS zone not found or outside grant scope")
 	}
 	rawName, ok, err := extractOptionalString(zoneObj, "name")
 	if err != nil || !ok {
 		return "", nil, &policyError{
 			status:  http.StatusBadGateway,
-			reason:  "preflight_invalid_resource",
+			reason:  auditlog.DenialPreflightInvalidResource,
 			message: "upstream zone response missing name",
 		}
 	}
@@ -850,7 +851,7 @@ func resolveCanonicalZone(
 	if err != nil {
 		return "", nil, &policyError{
 			status:  http.StatusBadGateway,
-			reason:  "preflight_invalid_resource",
+			reason:  auditlog.DenialPreflightInvalidResource,
 			message: "upstream zone returned invalid name",
 		}
 	}

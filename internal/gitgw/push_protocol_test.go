@@ -11,6 +11,7 @@ import (
 	"testing"
 	"testing/iotest"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
@@ -506,7 +507,7 @@ func TestEvaluatePushUpdates(t *testing.T) {
 				}
 				return
 			}
-			if reason != tc.wantReason {
+			if reason.String() != tc.wantReason {
 				t.Fatalf("reason = %q, want %q", reason, tc.wantReason)
 			}
 			found := false
@@ -535,7 +536,7 @@ func TestEvaluatePushUpdates(t *testing.T) {
 func TestWriteReportStatus(t *testing.T) {
 	decisions := []pushRefDecision{
 		{Ref: "refs/heads/agent/a/ok", Allowed: true},
-		{Ref: "refs/heads/main", Allowed: false, Reason: "access_denied", Message: "Bxtion: missing grant\nnext line"},
+		{Ref: "refs/heads/main", Allowed: false, Reason: auditlog.DenialAccessDenied, Message: "Bxtion: missing grant\nnext line"},
 	}
 
 	t.Run("plain_report_status", func(t *testing.T) {

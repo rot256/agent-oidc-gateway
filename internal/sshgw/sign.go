@@ -456,32 +456,32 @@ func signExitCode(err error) sshpolicy.SignExit {
 	}
 }
 
-func signErrorReason(err error) string {
+func signErrorReason(err error) auditlog.DenialCode {
 	var autoRL *credservice.AutoDecideRateLimitError
 	switch {
 	case errors.Is(err, sshpolicy.ErrSigningNotConfigured):
-		return "signing_not_configured"
+		return auditlog.DenialSigningNotConfigured
 	case errors.Is(err, sshpolicy.ErrPayloadTooLarge):
-		return "payload_too_large"
+		return auditlog.DenialPayloadTooLarge
 	case errors.Is(err, sshpolicy.ErrInvalidCommit):
-		return "invalid_commit"
+		return auditlog.DenialInvalidCommit
 	case errors.Is(err, sshpolicy.ErrInvalidTag):
-		return "invalid_tag"
+		return auditlog.DenialInvalidTag
 	case errors.Is(err, sshpolicy.ErrCommitIdentityMismatch):
-		return "commit_identity_mismatch"
+		return auditlog.DenialCommitIdentityMismatch
 	case errors.Is(err, sshpolicy.ErrTagIdentityMismatch):
-		return "tag_identity_mismatch"
+		return auditlog.DenialTagIdentityMismatch
 	case errors.Is(err, credservice.ErrInvalidSession):
-		return "session_not_live"
+		return auditlog.DenialSessionNotLive
 	case errors.As(err, &autoRL), errors.Is(err, credservice.ErrStandingLimit), errors.Is(err, credservice.ErrActiveIdentityLimit):
-		return "limit_reached"
+		return auditlog.DenialLimitReached
 	case errors.Is(err, credservice.ErrConfigChanged):
-		return "config_changed"
+		return auditlog.DenialConfigChanged
 	case errors.Is(err, credservice.ErrAccessDenied),
 		errors.Is(err, credservice.ErrRequestExpired),
 		errors.Is(err, credservice.ErrRequestDeclined):
-		return "access_denied"
+		return auditlog.DenialAccessDenied
 	default:
-		return "signing_failed"
+		return auditlog.DenialSigningFailed
 	}
 }

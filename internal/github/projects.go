@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -483,7 +484,7 @@ func (s *Service) authorizeProject(ctx context.Context, identity credservice.Ide
 	}
 	auth, err := s.auth.Authorize(ctx, identity, githubpolicy.ProjectPair(perm, owner, number))
 	if err != nil {
-		s.logWarn(identity.Client(), "github_tool_denied", "tool", tool, "reason", "access_denied")
+		s.logWarn(identity.Client(), "github_tool_denied", "tool", tool, "reason", auditlog.DenialAccessDenied)
 		return nil, err
 	}
 	return auth, nil
@@ -852,7 +853,7 @@ func (s *Service) ProjectList(ctx context.Context, identity credservice.Identity
 		return nil, err
 	}
 	if !covered {
-		s.logWarn(identity.Client(), "github_tool_denied", "tool", tool, "reason", "access_denied")
+		s.logWarn(identity.Client(), "github_tool_denied", "tool", tool, "reason", auditlog.DenialAccessDenied)
 		return nil, errProjectNoCoverage
 	}
 
@@ -1514,7 +1515,7 @@ func (s *Service) authorizeProjectNode(ctx context.Context, identity credservice
 		return nil, nil, err
 	}
 	if !covered {
-		s.logWarn(identity.Client(), "github_tool_denied", "tool", tool, "reason", "access_denied")
+		s.logWarn(identity.Client(), "github_tool_denied", "tool", tool, "reason", auditlog.DenialAccessDenied)
 		return nil, nil, errProjectNoCoverage
 	}
 	query := `query GatewayProjectNode($id: ID!) { node(id: $id) { __typename

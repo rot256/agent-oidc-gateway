@@ -532,23 +532,23 @@ func (s *Server) authenticateUser(user string, pubKey ssh.PublicKey) (*ssh.Permi
 
 	box, account, ok := parseBoxUser(user)
 	if !ok {
-		s.log.Warn("ssh_auth_rejected", "reason", auditlog.DenialCode("invalid_username"), auditlog.Unauthenticated())
+		s.log.Warn("ssh_auth_rejected", "reason", auditlog.DenialInvalidUsername, auditlog.Unauthenticated())
 		return nil, errors.New("username not permitted")
 	}
 
 	sessionID, err := s.verifySessionCert(pubKey)
 	if err != nil {
-		s.log.Warn("ssh_auth_rejected", "reason", auditlog.DenialCode("invalid_certificate"), auditlog.Unauthenticated())
+		s.log.Warn("ssh_auth_rejected", "reason", auditlog.DenialInvalidCertificate, auditlog.Unauthenticated())
 		return nil, errors.New("invalid certificate")
 	}
 
 	if _, live := s.svc.SessionLive(sessionID); !live {
-		s.log.Warn("ssh_auth_rejected", "session", sessionID, "reason", auditlog.DenialCode("session_not_live"))
+		s.log.Warn("ssh_auth_rejected", "session", sessionID, "reason", auditlog.DenialSessionNotLive)
 		return nil, errors.New("session is not live")
 	}
 
 	if _, err := s.svc.BoxCredentials(box, account); err != nil {
-		s.log.Warn("ssh_auth_rejected", "session", sessionID, "reason", auditlog.DenialCode("unknown_box_or_account"))
+		s.log.Warn("ssh_auth_rejected", "session", sessionID, "reason", auditlog.DenialUnknownBoxOrAccount)
 		return nil, errors.New("box or account not configured")
 	}
 
