@@ -16,7 +16,7 @@ import (
 )
 
 func TestAWSClockSkew(t *testing.T) {
-	t.Run("Bxtion behind AWS vends short grants and last 15 minutes", func(t *testing.T) {
+	t.Run("Bxtion behind AWS vends short grants and refreshes within a longer grant", func(t *testing.T) {
 		for _, skew := range []time.Duration{7 * time.Second, 30 * time.Second, 2 * time.Minute} {
 			t.Run(skew.String(), func(t *testing.T) {
 				start := time.Now().UTC().Truncate(time.Second)
@@ -37,7 +37,7 @@ func TestAWSClockSkew(t *testing.T) {
 				}
 				vendor := aws.NewVendor(cfg, auditlog.New(&audit, 100), gwClock)
 
-				// 1. Grant shorter than 15 minutes (10m).
+				// 1. Vend with the default scope window on a 10m grant.
 				shortLease := aws.NewLease(aws.Target{Template: "a"}, "")
 				shortDeadline := start.Add(10 * time.Minute)
 				var got aws.Credentials
