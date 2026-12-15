@@ -1116,6 +1116,9 @@ func classifyDecisionAuditLabel(res decider.Result, err error) string {
 				return "error"
 			}
 		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "timeout"
+		}
 		return "error"
 	}
 	if res.Approved {
@@ -1125,6 +1128,33 @@ func classifyDecisionAuditLabel(res decider.Result, err error) string {
 		return "low_confidence"
 	}
 	return "deny"
+}
+
+const (
+	// explicitDeciderRequestReserve leaves headroom before a bounded HTTP
+	// request deadline (such as POST /gw/v1/requests's 25s timeout) so
+	// post-unlock validation, fallback/pending-request creation, and writing
+	// the HTTP response finish before the request context expires.
+	explicitDeciderRequestReserve = 3 * time.Second
+
+	// minExplicitDeciderBudget is the minimum remaining budget (after
+	// subtracting explicitDeciderRequestReserve) needed to start a decider
+	// call or wait on an in-flight call on the explicit bx add path. When less
+	// remains, the decider is skipped and the pair goes directly to fallback.
+	minExplicitDeciderBudget = 1 * time.Second
+)
+
+func explicitDeciderCallContext(ctx context.Context) (context.Context, context.CancelFunc, bool) {
+	dl, hasDeadline := ctx.Deadline()
+	if !hasDeadline {
+		return ctx, func() {}, true
+	}
+	budgetDeadline := dl.Add(-explicitDeciderRequestReserve)
+	if time.Until(budgetDeadline) < minExplicitDeciderBudget {
+		return nil, nil, false
+	}
+	callCtx, cancel := context.WithDeadline(ctx, budgetDeadline)
+	return callCtx, cancel, true
 }
 
 type autoDecisionGrantMeta struct {
@@ -1317,34 +1347,68 @@ func (c *memoryCore) decideExplicitPairLocked(
 			return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
 		}
 		if flight := it.inflight[key]; flight != nil && flight.fingerprint == fp {
+			waitCtx, cancelWait, hasBudget := explicitDeciderCallContext(ctx)
+			if !hasBudget {
+				c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "budget", "timeout", "", nil, pol.Fallback)
+				return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
+			}
 			waitCh := flight.done
+			intentID := it.id
 			unlocked = true
 			c.unlock()
+			waitTimedOut := false
 			select {
 			case <-waitCh:
-			case <-ctx.Done():
-				c.mu.Lock()
-				return autoEvalOutcome{unlocked: true}, ctx.Err()
+			case <-waitCtx.Done():
+				waitTimedOut = true
 			}
+			cancelWait()
 			c.mu.Lock()
 			if err := c.refreshExplicitAfterUnlockLocked(ctx, identity, fence, cfg, id, sPtr, nowPtr); err != nil {
 				return autoEvalOutcome{unlocked: true}, err
+			}
+			if waitTimedOut {
+				now = *nowPtr
+				s = *sPtr
+				if s != nil {
+					if itNow := s.intents[intentID]; itNow.isLive(now) {
+						c.auditAutoDecisionLocked(s.id, s.client, itNow.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "budget", "timeout", "", nil, pol.Fallback)
+					}
+				}
+				return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: true}, nil
 			}
 			continue
 		}
 		if it.callActive {
+			waitCtx, cancelWait, hasBudget := explicitDeciderCallContext(ctx)
+			if !hasBudget {
+				c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "budget", "timeout", "", nil, pol.Fallback)
+				return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
+			}
 			waitCh := it.callDone
+			intentID := it.id
 			unlocked = true
 			c.unlock()
+			waitTimedOut := false
 			select {
 			case <-waitCh:
-			case <-ctx.Done():
-				c.mu.Lock()
-				return autoEvalOutcome{unlocked: true}, ctx.Err()
+			case <-waitCtx.Done():
+				waitTimedOut = true
 			}
+			cancelWait()
 			c.mu.Lock()
 			if err := c.refreshExplicitAfterUnlockLocked(ctx, identity, fence, cfg, id, sPtr, nowPtr); err != nil {
 				return autoEvalOutcome{unlocked: true}, err
+			}
+			if waitTimedOut {
+				now = *nowPtr
+				s = *sPtr
+				if s != nil {
+					if itNow := s.intents[intentID]; itNow.isLive(now) {
+						c.auditAutoDecisionLocked(s.id, s.client, itNow.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "budget", "timeout", "", nil, pol.Fallback)
+					}
+				}
+				return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: true}, nil
 			}
 			continue
 		}
@@ -1355,6 +1419,14 @@ func (c *memoryCore) decideExplicitPairLocked(
 		decClient := c.deciders[pol.Decider]
 		if decClient == nil {
 			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "decider", "error", "", nil, pol.Fallback)
+			return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return autoEvalOutcome{unlocked: unlocked}, err
+		}
+		callCtx, cancelCall, hasBudget := explicitDeciderCallContext(ctx)
+		if !hasBudget {
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "budget", "timeout", "", nil, pol.Fallback)
 			return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
 		}
 
@@ -1369,18 +1441,16 @@ func (c *memoryCore) decideExplicitPairLocked(
 		}
 		it.inflight[key] = flight
 		cacheGenBefore := it.cacheGen
+		sessionID := s.id
+		sessionClient := s.client
 		intentID := it.id
 		input := c.buildDeciderInputLocked(it, clampedPS, identity.principal().Name())
 		unlocked = true
 		c.unlock()
 
-		var res decider.Result
-		var callErr error
-		if ctx.Err() != nil {
-			callErr = ctx.Err()
-		} else {
-			res, callErr = decClient.Decide(ctx, input, decider.Options{MinConfidence: pol.MinConfidence})
-		}
+		res, callErr := decClient.Decide(callCtx, input, decider.Options{MinConfidence: pol.MinConfidence})
+		callCtxErr := callCtx.Err()
+		cancelCall()
 
 		c.mu.Lock()
 		releaseFlight := func() {
@@ -1394,6 +1464,27 @@ func (c *memoryCore) decideExplicitPairLocked(
 			}
 			close(callDone)
 		}
+		if callErr != nil && errors.Is(callCtxErr, context.DeadlineExceeded) && ctx.Err() == nil {
+			var ce *decider.CallError
+			if !errors.As(callErr, &ce) || ce.Kind != decider.ErrKindTimeout {
+				callErr = &decider.CallError{Kind: decider.ErrKindTimeout, Err: callErr}
+			}
+		}
+		label := classifyDecisionAuditLabel(res, callErr)
+		var confCopy *float64
+		if res.Confidence != nil {
+			v := *res.Confidence
+			confCopy = &v
+		}
+		auditFallback := pol.Fallback
+		if callErr == nil && res.Approved {
+			auditFallback = ""
+		}
+		// Audit the completed decider call before post-unlock refresh/stale
+		// checks can return an error (including reload, fence, or parent
+		// context cancellation).
+		c.auditAutoDecisionLocked(sessionID, sessionClient, intentID, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "decider", label, res.Model, confCopy, auditFallback)
+
 		if err := c.refreshExplicitAfterUnlockLocked(ctx, identity, fence, cfg, id, sPtr, nowPtr); err != nil {
 			releaseFlight()
 			return autoEvalOutcome{unlocked: true}, err
@@ -1416,13 +1507,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 		clampedPS.spec = reclampedSpec
 		reqTerms = termsForPairWithSpec(clampedPS, reIsClamped)
 
-		label := classifyDecisionAuditLabel(res, callErr)
 		if callErr == nil && res.Approved {
-			var confCopy *float64
-			if res.Confidence != nil {
-				v := *res.Confidence
-				confCopy = &v
-			}
 			itNow.cache[key] = cachedDecision{
 				pair:        ps.pair,
 				terms:       reqTerms,
@@ -1434,7 +1519,6 @@ func (c *memoryCore) decideExplicitPairLocked(
 			}
 			delete(itNow.denyCache, key)
 			appendRecentDecision(itNow, ps.pair, decider.ChoiceApprove, now)
-			c.auditAutoDecisionLocked(s.id, s.client, itNow.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "decider", "approve", res.Model, confCopy, "")
 			meta := autoDecisionGrantMeta{
 				intentID:       itNow.id,
 				intentApprover: itNow.approvedBy,
@@ -1452,13 +1536,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 		}
 
 		appendRecentDecision(itNow, ps.pair, label, now)
-		c.auditAutoDecisionLocked(s.id, s.client, itNow.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "decider", label, res.Model, res.Confidence, pol.Fallback)
 		if label == "deny" || label == "low_confidence" || label == "refusal" {
-			var confCopy *float64
-			if res.Confidence != nil {
-				v := *res.Confidence
-				confCopy = &v
-			}
 			if itNow.denyCache == nil {
 				itNow.denyCache = make(map[decisionCacheKey]cachedDenial)
 			}
@@ -1694,6 +1772,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		}
 		it.inflight[key] = flight
 		cacheGenBefore := it.cacheGen
+		sessionClient := s.client
 		intentID := it.id
 		input := c.buildDeciderInputLocked(it, ps, s.principal.Name())
 		unlocked = true
@@ -1717,6 +1796,18 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			releaseFlight()
 			return nil, ErrClosed
 		}
+		label := classifyDecisionAuditLabel(res, callErr)
+		var confCopy *float64
+		if res.Confidence != nil {
+			v := *res.Confidence
+			confCopy = &v
+		}
+		auditFallback := pol.Fallback
+		if callErr == nil && res.Approved {
+			auditFallback = ""
+		}
+		c.auditAutoDecisionLocked(sessionID, sessionClient, intentID, pair.Permission, pair.Target.String(), pol.Decider, "decider", label, res.Model, confCopy, auditFallback)
+
 		if cfg != c.cfg {
 			releaseFlight()
 			return nil, ErrConfigChanged
@@ -1744,16 +1835,9 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		ps.spec = reclampedSpec
 		reqTerms = termsForPairWithSpec(ps, reIsClamped)
 
-		label := classifyDecisionAuditLabel(res, callErr)
 		if callErr != nil || !res.Approved {
 			appendRecentDecision(itNow, pair, label, now)
-			c.auditAutoDecisionLocked(s.id, s.client, itNow.id, pair.Permission, pair.Target.String(), pol.Decider, "decider", label, res.Model, res.Confidence, pol.Fallback)
 			if label == "deny" || label == "low_confidence" || label == "refusal" {
-				var confCopy *float64
-				if res.Confidence != nil {
-					v := *res.Confidence
-					confCopy = &v
-				}
 				if itNow.denyCache == nil {
 					itNow.denyCache = make(map[decisionCacheKey]cachedDenial)
 				}
@@ -1786,11 +1870,6 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			releaseFlight()
 			return nil, errLiveGrantLimit
 		}
-		var confCopy *float64
-		if res.Confidence != nil {
-			v := *res.Confidence
-			confCopy = &v
-		}
 		itNow.cache[key] = cachedDecision{
 			pair:        pair,
 			terms:       reqTerms,
@@ -1802,7 +1881,6 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		}
 		delete(itNow.denyCache, key)
 		appendRecentDecision(itNow, pair, decider.ChoiceApprove, now)
-		c.auditAutoDecisionLocked(s.id, s.client, itNow.id, pair.Permission, pair.Target.String(), pol.Decider, "decider", "approve", res.Model, confCopy, "")
 		meta := autoDecisionGrantMeta{
 			intentID:       itNow.id,
 			intentApprover: itNow.approvedBy,
