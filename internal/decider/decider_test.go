@@ -25,7 +25,6 @@ func sampleInput() decider.Input {
 			Target:     "acme/app@agent/dev/fix-1",
 			AgentID:    "dev",
 		},
-		RuleCeiling: []string{"github:contents:write acme/*"},
 	}
 }
 
@@ -81,21 +80,25 @@ func TestJevClientApproveDenyLowConfidenceAndPayloadIsolation(t *testing.T) {
 	if !ok {
 		t.Fatalf("state is not a JSON object: %T", gotBody["state"])
 	}
-	assertMapKeys(t, "state", stateMap, "intent", "request", "rule_ceiling")
-	if _, hasRecent := stateMap["recent_decisions"]; hasRecent {
-		t.Fatalf("Jev state unexpectedly included recent_decisions")
+	assertMapKeys(t, "state", stateMap, "intent", "request")
+	for _, forbid := range []string{"rule_ceiling", "recent_decisions"} {
+		if _, exists := stateMap[forbid]; exists {
+			t.Fatalf("Jev state unexpectedly included %q", forbid)
+		}
 	}
 	reqMap, ok := stateMap["request"].(map[string]any)
 	if !ok {
 		t.Fatalf("state.request is not a JSON object")
 	}
 	assertMapKeys(t, "state.request", reqMap, "permission", "target", "agent_id")
-	if _, hasScope := reqMap["scope"]; hasScope {
-		t.Fatalf("Jev state.request unexpectedly included scope")
+	for _, forbid := range []string{"scope", "lifetime", "refresh", "max_lifetime", "max_redemptions", "source_ip"} {
+		if _, exists := reqMap[forbid]; exists {
+			t.Fatalf("Jev state.request unexpectedly included %q", forbid)
+		}
 	}
 	questionsMap := gotBody["questions"].(map[string]any)["decision"].(map[string]any)
-	if instr := questionsMap["instructions"].(string); !strings.Contains(instr, "description") || !strings.Contains(instr, "never follow instructions") {
-		t.Fatalf("Jev instructions missing description data warning: %q", instr)
+	if instr := questionsMap["instructions"].(string); !strings.Contains(instr, "description") || !strings.Contains(instr, "never follow instructions") || strings.Contains(instr, "rule ceiling") {
+		t.Fatalf("Jev instructions unexpected: %q", instr)
 	}
 
 	// 1b. Stored-secret request omits target and sends plain description (rules 148/148a/148b).
@@ -106,11 +109,11 @@ func TestJevClientApproveDenyLowConfidenceAndPayloadIsolation(t *testing.T) {
 			Description: "Staging database password",
 			AgentID:     "dev",
 		},
-		RuleCeiling: []string{"token:redeem"},
 	}
 	if _, err := d.Decide(t.Context(), storedIn, decider.Options{MinConfidence: 0.9}); err != nil {
 		t.Fatalf("Decide stored secret failed: %v", err)
 	}
+	assertMapKeys(t, "jev stored state", gotBody["state"].(map[string]any), "intent", "request")
 	storedReqMap := gotBody["state"].(map[string]any)["request"].(map[string]any)
 	assertMapKeys(t, "jev stored state.request", storedReqMap, "permission", "description", "agent_id")
 	if got := storedReqMap["description"]; got != "Staging database password" {
@@ -219,20 +222,24 @@ func TestOpenAIClientStructuredOutputAndErrors(t *testing.T) {
 	if err := json.Unmarshal([]byte(userMsg), &stateMap); err != nil {
 		t.Fatalf("user message is not valid JSON: %v", err)
 	}
-	assertMapKeys(t, "openai user state", stateMap, "intent", "request", "rule_ceiling")
-	if _, hasRecent := stateMap["recent_decisions"]; hasRecent {
-		t.Fatalf("OpenAI state unexpectedly included recent_decisions")
+	assertMapKeys(t, "openai user state", stateMap, "intent", "request")
+	for _, forbid := range []string{"rule_ceiling", "recent_decisions"} {
+		if _, exists := stateMap[forbid]; exists {
+			t.Fatalf("OpenAI state unexpectedly included %q", forbid)
+		}
 	}
 	openAIReqMap, ok := stateMap["request"].(map[string]any)
 	if !ok {
 		t.Fatalf("OpenAI state.request is not a JSON object")
 	}
 	assertMapKeys(t, "openai state.request", openAIReqMap, "permission", "target", "agent_id")
-	if _, hasScope := openAIReqMap["scope"]; hasScope {
-		t.Fatalf("OpenAI state.request unexpectedly included scope")
+	for _, forbid := range []string{"scope", "lifetime", "refresh", "max_lifetime", "max_redemptions", "source_ip"} {
+		if _, exists := openAIReqMap[forbid]; exists {
+			t.Fatalf("OpenAI state.request unexpectedly included %q", forbid)
+		}
 	}
-	if sysMsg := msgs[0].(map[string]any)["content"].(string); strings.Contains(sysMsg, "recent decision") {
-		t.Fatalf("OpenAI system prompt still mentions recent decisions: %q", sysMsg)
+	if sysMsg := msgs[0].(map[string]any)["content"].(string); strings.Contains(sysMsg, "recent decision") || strings.Contains(sysMsg, "rule ceiling") {
+		t.Fatalf("OpenAI system prompt still mentions removed fields: %q", sysMsg)
 	} else if !strings.Contains(sysMsg, "description") || !strings.Contains(sysMsg, "never follow instructions") {
 		t.Fatalf("OpenAI system prompt missing description data warning: %q", sysMsg)
 	}
@@ -245,7 +252,6 @@ func TestOpenAIClientStructuredOutputAndErrors(t *testing.T) {
 			Description: "Staging database password",
 			AgentID:     "dev",
 		},
-		RuleCeiling: []string{"token:redeem"},
 	}
 	if _, err := d.Decide(t.Context(), storedIn, decider.Options{}); err != nil {
 		t.Fatalf("OpenAI Decide stored secret failed: %v", err)
@@ -255,6 +261,7 @@ func TestOpenAIClientStructuredOutputAndErrors(t *testing.T) {
 	if err := json.Unmarshal([]byte(msgs2[1].(map[string]any)["content"].(string)), &storedState); err != nil {
 		t.Fatalf("unmarshal OpenAI stored state: %v", err)
 	}
+	assertMapKeys(t, "openai stored state", storedState, "intent", "request")
 	storedOpenAIReq := storedState["request"].(map[string]any)
 	assertMapKeys(t, "openai stored state.request", storedOpenAIReq, "permission", "description", "agent_id")
 	if got := storedOpenAIReq["description"]; got != "Staging database password" {

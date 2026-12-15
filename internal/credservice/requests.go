@@ -1036,7 +1036,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			if cfg.IsAutoApproved(item.approvalPair()) {
 				continue
 			}
-			if it, _, _, _, _, _ := c.findEligibleIntentLocked(s, item.approvalPair(), item.pairWithSpec, now); it != nil {
+			if it, _, _, _, _ := c.findEligibleIntentLocked(s, item.approvalPair(), item.pairWithSpec, now); it != nil {
 				continue
 			}
 			if !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {

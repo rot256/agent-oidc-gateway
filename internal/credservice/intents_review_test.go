@@ -222,10 +222,16 @@ func TestIntentB3AutoGrantClampedToIntentLifetimeAndDeciderSeesTerms(t *testing.
 	if res.Lifetime != "10m" || res.Refresh {
 		t.Fatalf("expected clamped lifetime=10m refresh=false, got lifetime=%q refresh=%v", res.Lifetime, res.Refresh)
 	}
-	// Verify decider received the effective clamped lifetime in state.request.
-	reqMap := jevState.payload()["state"].(map[string]any)["request"].(map[string]any)
-	if reqMap["lifetime"] != "10m" {
-		t.Fatalf("decider state.request.lifetime = %v, want 10m", reqMap["lifetime"])
+	// Verify decider received minimal state.request (no timing/quantity terms or rule_ceiling).
+	stateMap := jevState.payload()["state"].(map[string]any)
+	if _, hasCeiling := stateMap["rule_ceiling"]; hasCeiling {
+		t.Fatalf("decider state unexpectedly included rule_ceiling: %+v", stateMap)
+	}
+	reqMap := stateMap["request"].(map[string]any)
+	for _, forbid := range []string{"lifetime", "refresh", "max_lifetime", "max_redemptions", "source_ip"} {
+		if _, exists := reqMap[forbid]; exists {
+			t.Fatalf("decider state.request unexpectedly included %q: %+v", forbid, reqMap)
+		}
 	}
 
 	// 2. Request for --lifetime never under 10m intent -> clamped, never "never".
@@ -284,7 +290,7 @@ func TestIntentB3AutoGrantClampedToIntentLifetimeAndDeciderSeesTerms(t *testing.
 		t.Fatal(err)
 	}
 
-	// Narrower request (5m fixed) hits the 10m fixed cache -> 0 new calls.
+	// Narrower request (5m fixed) hits cache -> 0 new calls, and Bxtion applies the 5m fixed terms.
 	rNarrow, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
 		Identity: id,
 		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
@@ -296,13 +302,17 @@ func TestIntentB3AutoGrantClampedToIntentLifetimeAndDeciderSeesTerms(t *testing.
 		t.Fatalf("5m request: %+v %v", rNarrow, err)
 	}
 	if jevState.callCount() != callsBefore+1 {
-		t.Fatalf("narrower 5m request should hit cache, got calls=%d", jevState.callCount()-callsBefore)
+		t.Fatalf("5m request should hit cache, got calls=%d", jevState.callCount()-callsBefore)
+	}
+	if rNarrow.Lifetime != "5m" || rNarrow.Refresh {
+		t.Fatalf("cached 5m grant terms = lifetime=%q refresh=%v, want 5m/false", rNarrow.Lifetime, rNarrow.Refresh)
 	}
 	if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{rNarrow.GrantID}}); err != nil {
 		t.Fatal(err)
 	}
 
-	// Broader request (2h refresh) MUST miss cache and call decider with lifetime=2h, refresh=true, max_lifetime=4h.
+	// Different timing terms (2h refresh) ALSO hit cache (rule 153: decider does not see timing terms),
+	// while Bxtion still applies and clamps the 2h refresh grant to the 4h intent expiry.
 	rBroad, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
 		Identity: id,
 		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
@@ -313,12 +323,11 @@ func TestIntentB3AutoGrantClampedToIntentLifetimeAndDeciderSeesTerms(t *testing.
 	if err != nil || !rBroad.GrantedImmediately {
 		t.Fatalf("2h refresh request: %+v %v", rBroad, err)
 	}
-	if jevState.callCount() != callsBefore+2 {
-		t.Fatalf("broader 2h refresh request must miss 10m cache, got calls=%d", jevState.callCount()-callsBefore)
+	if jevState.callCount() != callsBefore+1 {
+		t.Fatalf("2h refresh request should hit cache (decider does not see timing terms), got calls=%d", jevState.callCount()-callsBefore)
 	}
-	reqMap2 := jevState.payload()["state"].(map[string]any)["request"].(map[string]any)
-	if reqMap2["lifetime"] != "2h" || reqMap2["refresh"] != true || reqMap2["max_lifetime"] != "4h" {
-		t.Fatalf("unexpected decider state.request for 2h refresh: %+v", reqMap2)
+	if rBroad.Lifetime != "2h" || !rBroad.Refresh {
+		t.Fatalf("cached 2h refresh grant terms = lifetime=%q refresh=%v, want 2h/true", rBroad.Lifetime, rBroad.Refresh)
 	}
 	// Repeatedly use grant at +1h30m, +3h, then verify it STILL expires after 4h (cannot refresh past intent expiry).
 	advance(90 * time.Minute)
@@ -384,7 +393,7 @@ func TestIntentB4ReloadCannotWidenApprovedCeiling(t *testing.T) {
 		t.Fatalf("expected 0 decider calls for rule outside approved ceiling, got %d", jevState.callCount())
 	}
 
-	// Original rule still works, and the ceiling sent to the decider must NOT include new-prw.
+	// Original rule still works, and decider state stays minimal (no rule_ceiling field).
 	resOrig, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
 		Identity: id,
 		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
@@ -393,11 +402,9 @@ func TestIntentB4ReloadCannotWidenApprovedCeiling(t *testing.T) {
 	if err != nil || !resOrig.GrantedImmediately {
 		t.Fatalf("original rule should still auto-approve: res=%+v err=%v", resOrig, err)
 	}
-	ceiling := jevState.payload()["state"].(map[string]any)["rule_ceiling"].([]any)
-	for _, r := range ceiling {
-		if strings.Contains(r.(string), "pull-requests:write") {
-			t.Fatalf("decider received widened ceiling containing pull-requests:write: %v", ceiling)
-		}
+	stateObj := jevState.payload()["state"].(map[string]any)
+	if _, hasCeiling := stateObj["rule_ceiling"]; hasCeiling {
+		t.Fatalf("decider state unexpectedly included rule_ceiling: %+v", stateObj)
 	}
 }
 

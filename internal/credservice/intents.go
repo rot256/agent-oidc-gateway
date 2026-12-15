@@ -54,9 +54,11 @@ func (e *AutoDecideRateLimitError) Error() string {
 }
 
 type decisionCacheKey struct {
-	permission  string
-	target      string
-	description string
+	permission         string
+	target             string
+	description        string
+	hetznerScope       string
+	cloudflareResource string
 }
 
 // credentialDescriptionLocked returns the description attached to the target
@@ -93,37 +95,11 @@ func (c *memoryCore) credentialDescriptionLocked(pair grants.Pair) string {
 	}
 }
 
-func (c *memoryCore) decisionCacheKeyLocked(pair grants.Pair) decisionCacheKey {
+func (c *memoryCore) decisionCacheKeyLocked(ps pairWithSpec) decisionCacheKey {
 	return decisionCacheKey{
-		permission:  pair.Permission,
-		target:      pair.Target.String(),
-		description: c.credentialDescriptionLocked(pair),
-	}
-}
-
-type cachedDecisionTerms struct {
-	accessDur          time.Duration
-	maxDur             time.Duration
-	clampedToIntent    bool
-	refresh            bool
-	maxRedemptions     int
-	sourceIP           string
-	hetznerScope       string
-	cloudflareResource string
-}
-
-func termsForPairWithSpec(ps pairWithSpec, clampedToIntent bool) cachedDecisionTerms {
-	maxDur := ps.spec.maxDur
-	if !ps.spec.refresh || maxDur <= 0 {
-		maxDur = ps.spec.accessDur
-	}
-	return cachedDecisionTerms{
-		accessDur:          ps.spec.accessDur,
-		maxDur:             maxDur,
-		clampedToIntent:    clampedToIntent,
-		refresh:            ps.spec.refresh,
-		maxRedemptions:     ps.maxRedemptions,
-		sourceIP:           ps.awsSourceIP,
+		permission:         ps.pair.Permission,
+		target:             ps.pair.Target.String(),
+		description:        c.credentialDescriptionLocked(ps.pair),
 		hetznerScope:       formatScopeList(ps.scope),
 		cloudflareResource: ps.cloudflareResource,
 	}
@@ -141,42 +117,15 @@ func formatScopeList(scope []grants.Pair) string {
 	return strings.Join(parts, ",")
 }
 
-// covers reports whether an approved decision for approved terms also covers
-// req without granting broader duration, refresh, redemption budget, or scope.
-func (approved cachedDecisionTerms) covers(req cachedDecisionTerms) bool {
-	if !approved.clampedToIntent && (req.clampedToIntent || req.accessDur > approved.accessDur) {
-		return false
-	}
-	if req.refresh && !approved.refresh {
-		return false
-	}
-	if req.refresh && !approved.clampedToIntent && req.maxDur > approved.maxDur {
-		return false
-	}
-	if approved.maxRedemptions > 0 {
-		if req.maxRedemptions <= 0 || req.maxRedemptions > approved.maxRedemptions {
-			return false
-		}
-	}
-	if req.sourceIP != approved.sourceIP ||
-		req.hetznerScope != approved.hetznerScope ||
-		req.cloudflareResource != approved.cloudflareResource {
-		return false
-	}
-	return true
-}
-
-func clampAutoGrantSpec(spec pairGrantSpec, intentExpiry, now time.Time) (pairGrantSpec, bool, bool) {
+func clampAutoGrantSpec(spec pairGrantSpec, intentExpiry, now time.Time) (pairGrantSpec, bool) {
 	remaining := intentExpiry.Sub(now)
 	if remaining <= 0 {
-		return pairGrantSpec{}, false, false
+		return pairGrantSpec{}, false
 	}
 	out := spec
-	clamped := false
 	if out.lifetimeLabel == "never" || out.accessDur <= 0 || out.accessDur >= remaining {
 		out.accessDur = remaining
 		out.lifetimeLabel = grantval.FormatLifetime(remaining)
-		clamped = true
 	}
 	if out.maxDur <= 0 || out.maxDur >= remaining {
 		out.maxDur = remaining
@@ -184,9 +133,8 @@ func clampAutoGrantSpec(spec pairGrantSpec, intentExpiry, now time.Time) (pairGr
 	if out.accessDur >= remaining {
 		out.refresh = false
 		out.maxDur = out.accessDur
-		clamped = true
 	}
-	return out, clamped, true
+	return out, true
 }
 
 const (
@@ -197,7 +145,6 @@ const (
 
 type cachedDecision struct {
 	pair        grants.Pair
-	terms       cachedDecisionTerms
 	decider     string
 	model       string
 	confidence  *float64
@@ -251,7 +198,6 @@ func (l AutoDecisionLabel) cacheable() bool {
 }
 
 type cachedDenial struct {
-	terms       cachedDecisionTerms
 	fingerprint string
 	reason      AutoDecisionLabel
 	decider     string
@@ -348,7 +294,7 @@ func (it *intentState) putCacheLocked(key decisionCacheKey, entry cachedDecision
 	it.cache[key] = entry
 }
 
-func (it *intentState) lookupDenyCacheLocked(key decisionCacheKey, fp string, reqTerms cachedDecisionTerms, now time.Time) (cachedDenial, bool) {
+func (it *intentState) lookupDenyCacheLocked(key decisionCacheKey, fp string, now time.Time) (cachedDenial, bool) {
 	denied, hit := it.denyCache[key]
 	if !hit {
 		return cachedDenial{}, false
@@ -357,7 +303,7 @@ func (it *intentState) lookupDenyCacheLocked(key decisionCacheKey, fp string, re
 		delete(it.denyCache, key)
 		return cachedDenial{}, false
 	}
-	if denied.fingerprint == fp && reqTerms.covers(denied.terms) {
+	if denied.fingerprint == fp {
 		return denied, true
 	}
 	return cachedDenial{}, false
@@ -535,18 +481,6 @@ func parseIntentLifetime(raw string) (time.Duration, error) {
 		return 0, errors.New("lifetime must be a positive duration up to 365d")
 	}
 	return d, nil
-}
-
-func formatRuleSummaries(rules []config.RuleSummary) []string {
-	out := make([]string, 0, len(rules))
-	for _, r := range rules {
-		if r.Target != "" {
-			out = append(out, r.Permission+" "+r.Target)
-		} else {
-			out = append(out, r.Permission)
-		}
-	}
-	return out
 }
 
 func (c *memoryCore) countSessionIntentsLocked(s *sessionState, now time.Time) int {
@@ -1132,18 +1066,17 @@ func (c *memoryCore) findIntentForGitPushAdmissionLocked(s *sessionState, owner,
 // findEligibleIntentLocked finds an active approved intent on s whose approver
 // activates an auto rule covering terms under both the approved snapshot and
 // the live config. If any eligible intent already has a valid approval cache
-// hit whose approved terms cover the clamped requested terms, that intent is
-// preferred; otherwise the most recently approved eligible intent is returned.
-func (c *memoryCore) findEligibleIntentLocked(s *sessionState, terms config.ApprovalPair, ps pairWithSpec, now time.Time) (it *intentState, pol config.AutoPolicy, fp string, clamped pairGrantSpec, clampedToIntent bool, cached *cachedDecision) {
+// hit for the request key, that intent is preferred; otherwise the most
+// recently approved eligible intent is returned.
+func (c *memoryCore) findEligibleIntentLocked(s *sessionState, terms config.ApprovalPair, ps pairWithSpec, now time.Time) (it *intentState, pol config.AutoPolicy, fp string, clamped pairGrantSpec, cached *cachedDecision) {
 	if s == nil || len(s.intentOrder) == 0 {
-		return nil, config.AutoPolicy{}, "", pairGrantSpec{}, false, nil
+		return nil, config.AutoPolicy{}, "", pairGrantSpec{}, nil
 	}
-	key := c.decisionCacheKeyLocked(terms.Pair)
+	key := c.decisionCacheKeyLocked(ps)
 	var firstIt *intentState
 	var firstPol config.AutoPolicy
 	var firstFP string
 	var firstClamped pairGrantSpec
-	var firstClampedFlag bool
 	for i := len(s.intentOrder) - 1; i >= 0; i-- {
 		cand := s.intents[s.intentOrder[i]]
 		if !cand.isLive(now) {
@@ -1153,7 +1086,7 @@ func (c *memoryCore) findEligibleIntentLocked(s *sessionState, terms config.Appr
 		if !ok {
 			continue
 		}
-		cs, isClamped, ok := clampAutoGrantSpec(ps.spec, cand.expiresAt, now)
+		cs, ok := clampAutoGrantSpec(ps.spec, cand.expiresAt, now)
 		if !ok {
 			continue
 		}
@@ -1161,57 +1094,46 @@ func (c *memoryCore) findEligibleIntentLocked(s *sessionState, terms config.Appr
 		if fingerprint == "" {
 			continue
 		}
-		clampedPS := ps
-		clampedPS.spec = cs
-		reqTerms := termsForPairWithSpec(clampedPS, isClamped)
 		if entry, hit := cand.cache[key]; hit {
 			if entry.isExpired(now) {
 				delete(cand.cache, key)
-			} else if entry.fingerprint == fingerprint && entry.terms.covers(reqTerms) {
+			} else if entry.fingerprint == fingerprint {
 				cand.cacheSeq++
 				entry.lastUsedAt = now
 				entry.seq = cand.cacheSeq
 				cand.cache[key] = entry
 				cp := entry
-				return cand, p, fingerprint, cs, isClamped, &cp
+				return cand, p, fingerprint, cs, &cp
 			}
 		}
 		if firstIt == nil {
-			firstIt, firstPol, firstFP, firstClamped, firstClampedFlag = cand, p, fingerprint, cs, isClamped
+			firstIt, firstPol, firstFP, firstClamped = cand, p, fingerprint, cs
 		}
 	}
-	return firstIt, firstPol, firstFP, firstClamped, firstClampedFlag, nil
+	return firstIt, firstPol, firstFP, firstClamped, nil
 }
 
-// buildDeciderInputLocked constructs the strictly structured decider input
-// containing ONLY the approved intent text, structured request fields (with
-// clamped lifetime, refresh, budget, and scope terms), and the effective
-// (never widened) rule ceiling.
+// buildDeciderInputLocked constructs the minimal structured decider input:
+// only the approved intent text, the permission and canonical target (omitted
+// for stored secrets), the requesting agent's gateway-allocated ID, any
+// credential description, and resource qualifiers (Hetzner scope, Cloudflare
+// resource). Bxtion enforces the rule ceiling and all lifetime, refresh,
+// redemption-budget, and AWS source-IP constraints itself.
 func (c *memoryCore) buildDeciderInputLocked(it *intentState, ps pairWithSpec, agentName string) decider.Input {
-	ceiling := formatRuleSummaries(it.ceiling)
 	target := ps.pair.Target.String()
 	if ps.pair.Target.Kind == grants.TargetStoredSecret {
 		target = ""
 	}
-	reqInfo := decider.RequestInfo{
-		Permission:         ps.pair.Permission,
-		Target:             target,
-		Description:        c.credentialDescriptionLocked(ps.pair),
-		AgentID:            agentName,
-		Lifetime:           ps.spec.lifetimeLabel,
-		Refresh:            ps.spec.refresh,
-		MaxRedemptions:     ps.maxRedemptions,
-		SourceIP:           ps.awsSourceIP,
-		HetznerScope:       formatScopeList(ps.scope),
-		CloudflareResource: ps.cloudflareResource,
-	}
-	if ps.spec.refresh && ps.spec.maxDur > 0 {
-		reqInfo.MaxLifetime = grantval.FormatLifetime(ps.spec.maxDur)
-	}
 	return decider.Input{
-		Intent:      it.text,
-		Request:     reqInfo,
-		RuleCeiling: ceiling,
+		Intent: it.text,
+		Request: decider.RequestInfo{
+			Permission:         ps.pair.Permission,
+			Target:             target,
+			Description:        c.credentialDescriptionLocked(ps.pair),
+			AgentID:            agentName,
+			HetznerScope:       formatScopeList(ps.scope),
+			CloudflareResource: ps.cloudflareResource,
+		},
 	}
 }
 
@@ -1323,7 +1245,7 @@ func (c *memoryCore) installAutoIntentGrantLocked(s *sessionState, ps pairWithSp
 	// Defense-in-depth: clamp grant lifetime to the intent's expiry so an
 	// auto-issued grant can never outlive the intent or hold lifetime "never".
 	if it := s.intents[meta.intentID]; it != nil {
-		if clamped, _, ok := clampAutoGrantSpec(ps.spec, it.expiresAt, now); ok {
+		if clamped, ok := clampAutoGrantSpec(ps.spec, it.expiresAt, now); ok {
 			ps.spec = clamped
 		}
 	}
@@ -1463,20 +1385,19 @@ func (c *memoryCore) decideExplicitPairLocked(
 		if ps.pair.Target.Kind == grants.TargetStoredSecret && c.stored[ps.pair.Target.Secret] == nil {
 			return autoEvalOutcome{kind: autoOutcomeStale, unlocked: unlocked}, nil
 		}
-		key := c.decisionCacheKeyLocked(ps.pair)
+		key := c.decisionCacheKeyLocked(ps)
 		if unlocked {
 			if held, _ := c.requestCoverageLocked(s, ps, now, binding.id); held != nil {
 				return autoEvalOutcome{kind: autoOutcomeHeld, grant: held, unlocked: true}, nil
 			}
 		}
 		terms := ps.approvalPair()
-		it, pol, fp, clampedSpec, isClamped, cached := c.findEligibleIntentLocked(s, terms, ps, now)
+		it, pol, fp, clampedSpec, cached := c.findEligibleIntentLocked(s, terms, ps, now)
 		if it == nil {
 			return autoEvalOutcome{kind: autoOutcomeNoIntent, unlocked: unlocked}, nil
 		}
 		clampedPS := ps
 		clampedPS.spec = clampedSpec
-		reqTerms := termsForPairWithSpec(clampedPS, isClamped)
 		if cached != nil {
 			meta := autoDecisionGrantMeta{
 				intentID:       it.id,
@@ -1493,7 +1414,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 			}
 			return autoEvalOutcome{kind: autoOutcomeApproved, meta: meta, clampedSpec: clampedSpec, policy: pol, unlocked: unlocked}, nil
 		}
-		if denied, hit := it.lookupDenyCacheLocked(key, fp, reqTerms, now); hit {
+		if denied, hit := it.lookupDenyCacheLocked(key, fp, now); hit {
 			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, DecidedByCache, denied.reason, denied.model, denied.confidence, pol.Fallback)
 			return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
 		}
@@ -1666,18 +1587,15 @@ func (c *memoryCore) decideExplicitPairLocked(
 			releaseFlight()
 			return autoEvalOutcome{kind: autoOutcomeStale, policy: pol, unlocked: true}, nil
 		}
-		reclampedSpec, reIsClamped, ok := clampAutoGrantSpec(ps.spec, itNow.expiresAt, now)
+		reclampedSpec, ok := clampAutoGrantSpec(ps.spec, itNow.expiresAt, now)
 		if !ok {
 			releaseFlight()
 			return autoEvalOutcome{kind: autoOutcomeStale, policy: pol, unlocked: true}, nil
 		}
-		clampedPS.spec = reclampedSpec
-		reqTerms = termsForPairWithSpec(clampedPS, reIsClamped)
 
 		if callErr == nil && res.Approved {
 			itNow.putCacheLocked(key, cachedDecision{
 				pair:        ps.pair,
-				terms:       reqTerms,
 				decider:     pol.Decider,
 				model:       res.Model,
 				confidence:  confCopy,
@@ -1704,7 +1622,6 @@ func (c *memoryCore) decideExplicitPairLocked(
 
 		if label.cacheable() {
 			itNow.putDenyCacheLocked(key, cachedDenial{
-				terms:       reqTerms,
 				fingerprint: fp,
 				reason:      label,
 				decider:     pol.Decider,
@@ -1771,20 +1688,17 @@ func (c *memoryCore) validateAutoBatchLocked(s *sessionState, specs []requestPai
 		if c.autoRuleFingerprintLocked(it, terms) != meta.fingerprint {
 			return false
 		}
-		cs, isClamped, ok := clampAutoGrantSpec(item.spec, it.expiresAt, now)
+		cs, ok := clampAutoGrantSpec(item.spec, it.expiresAt, now)
 		if !ok {
 			return false
 		}
-		clampedPS := item.pairWithSpec
-		clampedPS.spec = cs
-		reqTerms := termsForPairWithSpec(clampedPS, isClamped)
 		if item.pair.Target.Kind == grants.TargetStoredSecret && c.stored[item.pair.Target.Secret] == nil {
 			return false
 		}
 		if meta.fromCache {
-			key := c.decisionCacheKeyLocked(item.pair)
+			key := c.decisionCacheKeyLocked(item.pairWithSpec)
 			entry, hit := it.cache[key]
-			if !hit || entry.isExpired(now) || entry.fingerprint != meta.fingerprint || !entry.terms.covers(reqTerms) {
+			if !hit || entry.isExpired(now) || entry.fingerprint != meta.fingerprint {
 				return false
 			}
 		}
@@ -1826,7 +1740,6 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 				return existing, nil
 			}
 		}
-		key := c.decisionCacheKeyLocked(pair)
 		terms := config.ApprovalPair{
 			Pair:         pair,
 			BranchPrefix: s.principal.BranchPrefix(),
@@ -1848,13 +1761,13 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			cloudflareResource: cloudflareResource,
 		}
 		ps.awsSourceIPs, ps.rawDeliverable = derivedPairTerms(c.cfg, pair)
+		key := c.decisionCacheKeyLocked(ps)
 
-		it, pol, fp, clampedSpec, isClamped, cached := c.findEligibleIntentLocked(s, terms, ps, now)
+		it, pol, fp, clampedSpec, cached := c.findEligibleIntentLocked(s, terms, ps, now)
 		if it == nil {
 			return nil, nil
 		}
 		ps.spec = clampedSpec
-		reqTerms := termsForPairWithSpec(ps, isClamped)
 
 		if cached != nil {
 			if s.grantCount()+1 > maxLiveGrantsPerIdentity {
@@ -1881,7 +1794,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			return c.installAutoIntentGrantLocked(s, ps, binding, grantID, meta, now), nil
 		}
 
-		if denied, hit := it.lookupDenyCacheLocked(key, fp, reqTerms, now); hit {
+		if denied, hit := it.lookupDenyCacheLocked(key, fp, now); hit {
 			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByCache, denied.reason, denied.model, denied.confidence, pol.Fallback)
 			return nil, nil
 		}
@@ -1997,18 +1910,16 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			releaseFlight()
 			return nil, nil
 		}
-		reclampedSpec, reIsClamped, ok := clampAutoGrantSpec(spec, itNow.expiresAt, now)
+		reclampedSpec, ok := clampAutoGrantSpec(spec, itNow.expiresAt, now)
 		if !ok {
 			releaseFlight()
 			return nil, nil
 		}
 		ps.spec = reclampedSpec
-		reqTerms = termsForPairWithSpec(ps, reIsClamped)
 
 		if callErr != nil || !res.Approved {
 			if label.cacheable() {
 				itNow.putDenyCacheLocked(key, cachedDenial{
-					terms:       reqTerms,
 					fingerprint: fp,
 					reason:      label,
 					decider:     pol.Decider,
@@ -2038,7 +1949,6 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		}
 		itNow.putCacheLocked(key, cachedDecision{
 			pair:        pair,
-			terms:       reqTerms,
 			decider:     pol.Decider,
 			model:       res.Model,
 			confidence:  confCopy,

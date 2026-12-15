@@ -200,15 +200,17 @@ bx intent rm <intent_id>
 ```
 
 Once an intent is approved, requests (`bx add` or implicit wrapper calls) whose
-policy rule includes `auto` are evaluated automatically against the approved
-intent, structured request (including clamped duration, refresh, and budget
-terms), and snapshotted rule ceiling. Auto-issued grants never outlive the intent (no `never`, no refresh
-past intent expiry). Approved `(permission, target)` pairs are cached per
-intent (for the intent's lifetime by default, or the decider's configured
-`approval-cache` duration) and reused when subsequent terms are no broader;
-denied `(permission, target)` pairs are cached per intent (for the intent's
-lifetime by default, or the decider's configured `denial-cache` duration) and
-reused when subsequent terms are no narrower. On `bx add`, denied, low-confidence, rate-limited, or failed decisions
+policy rule includes `auto` are evaluated automatically within the snapshotted
+rule ceiling against the approved intent, minimal structured request (permission,
+target, requesting `agent_id`, Hetzner/Cloudflare resource qualifiers, and any
+credential description; Bxtion enforces lifetimes, refresh, redemption budgets,
+and AWS source-IP bindings itself). Auto-issued grants never outlive the intent
+(no `never`, no refresh past intent expiry). Approved decisions are cached per
+intent by `(permission, target, description, qualifiers)` (for the intent's
+lifetime by default, or the decider's configured `approval-cache` duration), and
+grants issued from cache still receive Bxtion's clamped terms; denied decisions
+are cached per intent (for the intent's lifetime by default, or the decider's
+configured `denial-cache` duration). On `bx add`, denied, low-confidence, rate-limited, or failed decisions
 escalate to normal human approval only when the rule lists human approvers and
 `auto-fallback` is `escalate`; rules with `approvers: auto` alone or
 `auto-fallback: refuse` refuse immediately. On `bx add`, Bxtion's 25s request

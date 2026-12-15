@@ -116,7 +116,7 @@ func TestIntentStoredSecretAutoRedeemAndDelete(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = m.Close() })
 
-			pA, _ := enrollTestPeer(t, m)
+			pA, idA := enrollTestPeer(t, m)
 			pB, idB := enrollTestPeer(t, m)
 			const desc1 = "Staging API token for release smoke check"
 			const desc2 = "Temporary webhook secret for cleanup"
@@ -180,13 +180,20 @@ func TestIntentStoredSecretAutoRedeemAndDelete(t *testing.T) {
 				if reqMap["description"] != wantDescs[i] {
 					t.Errorf("call %d description = %v, want %q", i, reqMap["description"], wantDescs[i])
 				}
-				for _, forbidden := range []string{"target", "ref", "stored_by", "description_source", "credential"} {
+				for _, forbidden := range []string{"target", "ref", "stored_by", "description_source", "credential", "lifetime", "refresh", "max_lifetime", "max_redemptions", "source_ip"} {
 					if _, exists := reqMap[forbidden]; exists {
 						t.Errorf("call %d must not include %q in decider request: %+v", i, forbidden, reqMap)
 					}
 				}
-				if strings.Contains(string(b), ref1) || strings.Contains(string(b), ref2) {
-					t.Errorf("call %d leaked stored secret ref into decider body: %s", i, string(b))
+				rawStr := string(b)
+				if strings.Contains(rawStr, ref1) || strings.Contains(rawStr, ref2) {
+					t.Errorf("call %d leaked stored secret ref into decider body: %s", i, rawStr)
+				}
+				if strings.Contains(rawStr, idA.principal().Name()) || strings.Contains(rawStr, idA.ID()) {
+					t.Errorf("call %d leaked storing agent identity into decider body: %s", i, rawStr)
+				}
+				if strings.Contains(rawStr, idB.principal().Client()) {
+					t.Errorf("call %d leaked client name %q into decider body: %s", i, idB.principal().Client(), rawStr)
 				}
 			}
 
@@ -572,5 +579,139 @@ func TestIntentImplicitStoredRedeemConcurrentDelete(t *testing.T) {
 	}
 	if grants := storedGrantTerms(t, m, pB); len(grants) != 0 {
 		t.Fatalf("expected zero grants installed for deleted secret, got %+v", grants)
+	}
+}
+
+func TestIntentMinimalPayloadAndQualifierCacheKeys(t *testing.T) {
+	for _, kind := range []config.DeciderKind{config.DeciderKindJev, config.DeciderKindOpenAI} {
+		t.Run(string(kind), func(t *testing.T) {
+			var (
+				bodyMu sync.Mutex
+				bodies [][]byte
+			)
+			srv, st := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
+				bodyMu.Lock()
+				bodies = append(bodies, append([]byte(nil), body...))
+				bodyMu.Unlock()
+				if kind == config.DeciderKindJev {
+					return http.StatusOK, jevApproveJSON(0.95, "m1")
+				}
+				return http.StatusOK, openAIApproveJSON("gpt-4o-mini-2026-12-14")
+			})
+
+			endpoint := srv.URL + "/v1/systemone"
+			model := "m1"
+			if kind == config.DeciderKindOpenAI {
+				endpoint = srv.URL + "/v1/chat/completions"
+				model = "gpt-4o-mini"
+			}
+			cfg := &config.Config{
+				Agent: config.AgentConfig{HTTPSOrigin: enrolled.Origin},
+				Deciders: map[string]config.DeciderConfig{
+					"dec": {Kind: kind, Endpoint: endpoint, Model: model, APIKey: secret.New("k")},
+				},
+				AWS: aws.Config{
+					Region:          "us-east-1",
+					AccessKeyID:     "AKIAEXAMPLE123456789",
+					SecretAccessKey: secret.New("aws-secret-key"),
+					Templates: map[string]aws.Template{
+						"ci-read": {
+							RoleARN:       "arn:aws:iam::123456789012:role/ci-read",
+							SessionPolicy: `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}`,
+							Description:   "Read-only CI AWS role",
+						},
+					},
+				},
+				CredentialGroups: map[string][]string{
+					"aws-ci": {"aws:assume ci-read"},
+				},
+				Access: map[string]*config.AccessEntry{
+					"aws-ci": {Principals: []string{"user:alice"}, Auto: true, Decider: "dec"},
+				},
+				Clients: map[string]config.ClientConfig{},
+			}
+			m, err := newTestManager(t, enrolled.Config(t, cfg, time.Now()), nil, WithDeciderHTTPClient(srv.Client()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = m.Close() })
+
+			_, id := enrollTestPeer(t, m)
+			created, err := m.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Read CI artifacts from S3", Lifetime: "1h"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			approveIntentForTest(t, m, created.RequestID, "alice")
+
+			// Request AWS role with explicit source_ip and lifetime; decider must NOT see source_ip, lifetime, or rule_ceiling.
+			res1, err := m.RequestAccess(t.Context(), RequestAccessInput{
+				Identity: id,
+				Pairs:    []PairInput{{Permission: "aws:assume", Target: "ci-read", SourceIP: awsTestIPv4}},
+				Lifetime: "15m",
+				public:   true,
+			})
+			if err != nil || !res1.GrantedImmediately || st.callCount() != 1 {
+				t.Fatalf("aws request 1: res=%+v err=%v calls=%d", res1, err, st.callCount())
+			}
+
+			// Second request for a different source_ip reuses cached decision (0 new calls),
+			// while Bxtion still issues a separate grant bound to the new source IP and clamped lifetime.
+			res2, err := m.RequestAccess(t.Context(), RequestAccessInput{
+				Identity: id,
+				Pairs:    []PairInput{{Permission: "aws:assume", Target: "ci-read", SourceIP: awsTestIPv6}},
+				Lifetime: "30m",
+				public:   true,
+			})
+			if err != nil || !res2.GrantedImmediately || st.callCount() != 1 {
+				t.Fatalf("aws request 2 should hit cache: res=%+v err=%v calls=%d", res2, err, st.callCount())
+			}
+			if res2.Lifetime != "30m" {
+				t.Fatalf("cached aws grant lifetime = %q, want 30m", res2.Lifetime)
+			}
+
+			bodyMu.Lock()
+			gotBodies := append([][]byte(nil), bodies...)
+			bodyMu.Unlock()
+			if len(gotBodies) != 1 {
+				t.Fatalf("captured %d bodies, want 1", len(gotBodies))
+			}
+			reqMap := extractDeciderRequestMap(t, kind, gotBodies[0])
+			wantKeys := map[string]bool{"permission": true, "target": true, "description": true, "agent_id": true}
+			if len(reqMap) != len(wantKeys) {
+				t.Fatalf("decider request keys = %+v, want exact keys %v", reqMap, wantKeys)
+			}
+			for k := range wantKeys {
+				if _, ok := reqMap[k]; !ok {
+					t.Fatalf("decider request missing %q: %+v", k, reqMap)
+				}
+			}
+			if strings.Contains(string(gotBodies[0]), awsTestIPv4) || strings.Contains(string(gotBodies[0]), "rule_ceiling") || strings.Contains(string(gotBodies[0]), id.principal().Client()) {
+				t.Fatalf("decider body leaked forbidden field/value: %s", string(gotBodies[0]))
+			}
+		})
+	}
+
+	// Verify decisionCacheKeyLocked distinguishes Hetzner scope and Cloudflare resource qualifiers.
+	m, err := newTestManager(t, enrolled.Config(t, storedConfig(), time.Now()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	m.core.mu.Lock()
+	hPair := grants.Pair{Permission: "hcloud:write", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "staging"}}
+	scopeA := []grants.Pair{{Permission: "hcloud:write", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "staging", HasLabel: true, LabelKey: "env", LabelValue: "a"}}}
+	scopeB := []grants.Pair{{Permission: "hcloud:write", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "staging", HasLabel: true, LabelKey: "env", LabelValue: "b"}}}
+	kH1 := m.core.decisionCacheKeyLocked(pairWithSpec{pair: hPair, scope: scopeA})
+	kH2 := m.core.decisionCacheKeyLocked(pairWithSpec{pair: hPair, scope: scopeB})
+	if kH1 == kH2 {
+		m.core.mu.Unlock()
+		t.Fatalf("distinct Hetzner scopes produced identical cache key: %+v", kH1)
+	}
+	cfPair := grants.Pair{Permission: "cloudflare:dns", Target: grants.Target{Kind: grants.TargetCloudflare, Cloudflare: "example.com"}}
+	kCF1 := m.core.decisionCacheKeyLocked(pairWithSpec{pair: cfPair, cloudflareResource: "zone:aaa"})
+	kCF2 := m.core.decisionCacheKeyLocked(pairWithSpec{pair: cfPair, cloudflareResource: "zone:bbb"})
+	m.core.mu.Unlock()
+	if kCF1 == kCF2 {
+		t.Fatalf("distinct Cloudflare resources produced identical cache key: %+v", kCF1)
 	}
 }

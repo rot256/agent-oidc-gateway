@@ -430,7 +430,7 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 					Client:       s.client,
 				}
 				ps := pairWithSpec{pair: pair, spec: pairGrantSpec{accessDur: time.Minute}}
-				it, _, _, _, _, _ := c.findEligibleIntentLocked(s, terms, ps, now)
+				it, _, _, _, _ := c.findEligibleIntentLocked(s, terms, ps, now)
 				intentEligible = it != nil
 			}
 		}

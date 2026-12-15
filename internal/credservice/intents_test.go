@@ -342,7 +342,7 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected state object in Jev payload: %+v", payload)
 	}
-	wantStateKeys := map[string]bool{"intent": true, "request": true, "rule_ceiling": true}
+	wantStateKeys := map[string]bool{"intent": true, "request": true}
 	gotStateKeys := make(map[string]bool, len(stateObj))
 	for k := range stateObj {
 		gotStateKeys[k] = true
@@ -351,7 +351,7 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 		t.Fatalf("Jev state keys = %v, want %v", gotStateKeys, wantStateKeys)
 	}
 	reqObj := stateObj["request"].(map[string]any)
-	wantReqKeys := map[string]bool{"permission": true, "target": true, "agent_id": true, "lifetime": true}
+	wantReqKeys := map[string]bool{"permission": true, "target": true, "agent_id": true}
 	gotReqKeys := make(map[string]bool, len(reqObj))
 	for k := range reqObj {
 		gotReqKeys[k] = true
@@ -359,8 +359,9 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 	if !reflect.DeepEqual(gotReqKeys, wantReqKeys) {
 		t.Fatalf("Jev state.request keys = %v, want %v", gotReqKeys, wantReqKeys)
 	}
-	if _, hasScope := reqObj["scope"]; hasScope {
-		t.Fatalf("Jev state.request unexpectedly included scope")
+	rawPayload, _ := json.Marshal(payload)
+	if strings.Contains(string(rawPayload), id.principal().Client()) {
+		t.Fatalf("Jev payload leaked client name %q: %s", id.principal().Client(), string(rawPayload))
 	}
 
 	// Verify grant metadata in StatusSnapshot.

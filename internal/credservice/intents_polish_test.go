@@ -275,7 +275,7 @@ func TestIntentCacheAndDenyCacheBoundedAndPruned(t *testing.T) {
 		reason:      AutoDecisionDeny,
 		expiresAt:   base.Add(30 * time.Second),
 	}, base)
-	if _, hit := it.lookupDenyCacheLocked(expiredKey, "fp", cachedDecisionTerms{}, base.Add(31*time.Second)); hit {
+	if _, hit := it.lookupDenyCacheLocked(expiredKey, "fp", base.Add(31*time.Second)); hit {
 		t.Fatalf("expired deny entry should not hit")
 	}
 	if _, stillPresent := it.denyCache[expiredKey]; stillPresent {

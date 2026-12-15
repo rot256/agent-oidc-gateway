@@ -41,17 +41,16 @@ const (
 	maxReasonBytes   = 256
 )
 
-// Input is the complete, strictly structured state sent to a decider.
-// Only the owner-approved intent text, structured request fields, and the rule
-// ceiling are included; no other agent-controlled data is ever accepted or
-// forwarded.
+// Input is the complete, minimal structured state sent to a decider.
+// Only the owner-approved intent text and minimal structured request fields
+// are included; Bxtion enforces the rule ceiling and all lifetime, refresh,
+// redemption-budget, and AWS source-IP constraints itself.
 type Input struct {
-	Intent      string      `json:"intent"`
-	Request     RequestInfo `json:"request"`
-	RuleCeiling []string    `json:"rule_ceiling"`
+	Intent  string      `json:"intent"`
+	Request RequestInfo `json:"request"`
 }
 
-// RequestInfo is the structured permission request being evaluated.
+// RequestInfo is the minimal structured permission request being evaluated.
 // For stored-secret targets Target is omitted (the stored reference stays
 // internal) and Description carries the credential's description as plain text.
 type RequestInfo struct {
@@ -59,11 +58,6 @@ type RequestInfo struct {
 	Target             string `json:"target,omitempty"`
 	Description        string `json:"description,omitempty"`
 	AgentID            string `json:"agent_id"`
-	Lifetime           string `json:"lifetime,omitempty"`
-	Refresh            bool   `json:"refresh,omitempty"`
-	MaxLifetime        string `json:"max_lifetime,omitempty"`
-	MaxRedemptions     int    `json:"max_redemptions,omitempty"`
-	SourceIP           string `json:"source_ip,omitempty"`
 	HetznerScope       string `json:"hetzner_scope,omitempty"`
 	CloudflareResource string `json:"cloudflare_resource,omitempty"`
 }
@@ -320,16 +314,6 @@ func sanitizeReason(raw string) Reason {
 		}
 	}
 	return Reason(strings.TrimSpace(b.String()))
-}
-
-// normalizedInput returns a copy of in with non-nil slices so JSON encoding
-// always produces deterministic JSON arrays instead of null.
-func normalizedInput(in Input) Input {
-	out := in
-	if out.RuleCeiling == nil {
-		out.RuleCeiling = []string{}
-	}
-	return out
 }
 
 func setAuthHeader(req *http.Request, key secret.String) {

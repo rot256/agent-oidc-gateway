@@ -271,7 +271,7 @@ func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, a
 			Client:       s.client,
 		}
 		ps := pairWithSpec{pair: aud.pair, spec: pairGrantSpec{accessDur: time.Minute}, cloudflareResource: cloudflareResource}
-		if it, _, _, _, _, _ := c.findEligibleIntentLocked(s, terms, ps, now); it != nil {
+		if it, _, _, _, _ := c.findEligibleIntentLocked(s, terms, ps, now); it != nil {
 			if aud.pair.Target.Kind == grants.TargetCloudflare && cloudflareResource == "" {
 				return nil, 0, false, errCloudflareResolve
 			}
