@@ -81,6 +81,14 @@ Rules of thumb:
 
 - Prefer a configured capability from `bx caps` (`bx add <name>=OWNER/REPO` or
   `bx add <name>`) when one fits; `bx rm <name>[=<target>]` releases it.
+- If the operator configured automatic decision rules, you can submit a task
+  intent with `bx intent "<text>"` (or on stdin), ask the human to approve its
+  `approval_url`, and wait with `bx wait`; Bastion can then auto-approve pairs
+  within that intent and the configured rule ceiling (auto grants never outlive
+  the intent). If an implicit wrapper command (`bx gh`, `bx git`, etc.) is not
+  auto-approved it fails closed without creating a request—run `bx add`
+  explicitly when human approval is needed. `bx add` still works normally
+  without an intent.
 - Standing access needs no `bx add`: just use it. `bx add` of a standing pair
   prints `standing` and creates nothing; `bx rm` does not remove it.
 - Use `bx git` for the SSH relay and Bastion signing. With a `github:token`
@@ -129,4 +137,4 @@ Read the page for the area you need; each starts with copy-paste examples.
 - [AWS](references/aws.md): `aws:assume`, `bx aws`, SDKs and Terraform.
 - [Cloudflare](references/cloudflare.md): `bx cf` and scoped Cloudflare API tokens.
 - [Hetzner](references/hetzner.md): `hcloud`, Storage Boxes, DNS, Terraform.
-- [Requests and refusals](references/requests.md): `bx add`, `wait`, `clear`, `rm`, `status`, `caps`, exit codes, refusal codes.
+- [Requests and refusals](references/requests.md): `bx add`, `intent`, `wait`, `clear`, `rm`, `status`, `caps`, exit codes, refusal codes.

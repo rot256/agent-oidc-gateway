@@ -256,6 +256,7 @@ Details: `bx docs git`, `bx docs ssh`.
 | `bx caps [--full] [--json]` | Capabilities, live grants and standing access (`--full` adds the permission catalog, `standing` and `instant` rules, and each pair of every capability and grant). |
 | `bx add <perm>[=<target>]...` | Add permissions. Pairs with standing access are reported as `standing` and need no grant; pairs matching an `instant` rule (or a standing pair given `--lifetime`/`--refresh`) are granted at once; others are added to the pending request (created if none is pending). Options: `--lifetime`, `--refresh`, `--source-ip`, `--max-redemptions`. |
 | `bx add --json <file\|->` | Submit a raw JSON request from a file or stdin. Separate form: rejects positional pairs and term flags (`--lifetime`, `--refresh`, `--source-ip`, `--max-redemptions`). |
+| `bx intent "<text>" \| list \| rm <id>` | Optional: submit a task intent (argument or UTF-8 stdin up to 16 KiB) with `--scope <owner/repo>` and `--lifetime <duration>` for rules whose `approvers:` include `auto`, list intents, or revoke one. `bx add` still works without an intent. |
 | `bx wait` | Wait for the most recent request to be decided. |
 | `bx status [--full] \| <request_id>` | List live grants and requests (`--full` expands capability groups into their pairs), or inspect one request. |
 | `bx clear` | Cancel the pending request without touching active grants. |
@@ -263,6 +264,34 @@ Details: `bx docs git`, `bx docs ssh`.
 
 Exit codes: `0` approved/done, `10` pending approval, `11` declined, `12`
 expired, `13` pending request gone, `4` no matching provider grant. Details: `bx docs requests`.
+
+### Operator configuration for automatic deciders (`deciders:`)
+
+To enable intents and automatic permission decisions, add top-level `deciders:` entries and opt specific `access:` rules in by adding `auto` to `approvers:`:
+
+```yaml
+deciders:
+  jev-main:
+    kind: jev                   # or openai
+    model: jev-latest           # pin e.g. jev-1.14.0 or jev-1 once chosen
+    # accept-models: []         # optional extra answering models/families to accept
+    api-key: "<secret>"         # cleartext or SOPS-encrypted
+    # endpoint: https://...     # optional; defaults to the provider's HTTPS endpoint
+    # timeout: 30s              # optional; default 30s, max 120s
+    # max-calls-per-minute: 20  # optional per-intent rate limit; default 20, max 1000
+
+access:
+  auto-read:
+    approvers: ["user:alice", "auto"]
+    decider: jev-main           # required when 2+ deciders exist; optional when 1 exists
+    auto-min-confidence: 0.85   # Jev only, in (0, 1]; default 0.8
+    auto-fallback: escalate     # escalate (default) or refuse
+```
+
+- **Answering model matching (`model:` and `accept-models:`):** Bastion accepts an answering `model` only when it matches `model:` (or an entry in `accept-models:`) by exact match, dated snapshot suffix (`-YYYY-MM-DD` or `-YYYYMMDD`, e.g., `gpt-5` matches `gpt-5-2025-08-07`), dotted version under a versioned family (`jev-1` matches `jev-1.14.0`, never `jev-10.0`), or a `-latest` family alias (`jev-latest` matches `jev-1.14.0` and `jev-2026-12-01`). Sibling models (such as `gpt-5-mini` when `gpt-5` is configured) are rejected with `model_mismatch`.
+- `approvers: [user:alice, auto]` lets `alice` approve intents covering that group, and escalates denied/uncertain `bx add` requests to human approval unless `auto-fallback: refuse` is set.
+- `approvers: auto` alone (no human principals) can be activated only by an intent approved by a `gateway:revoke` principal, and any request that is not auto-approved is refused immediately rather than escalated.
+- Auto-issued grants are clamped to the intent's remaining lifetime (never `never`, never refreshing past intent expiry). Config reloads can only narrow an already-approved intent's ceiling and never widen it.
 
 ## 7. Other tools
 

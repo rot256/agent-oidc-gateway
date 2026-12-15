@@ -80,6 +80,18 @@ bx rm --all                   # release every grant (do this when done)
   used one not in use; a target is in use while an operation runs under it or
   a bearer from `bx run` or `bx hcloud` uses it; `limit_reached` only when all 512 are in
   use).
+- **Intents (optional):** when the operator configures automatic decision rules
+  (`approvers` containing `auto`), `bx intent "<text>"` (or a UTF-8 document on
+  stdin up to 16 KiB, plain text without hidden/control characters) submits a
+  task intent for human approval and prints `intent_id` and `approval_url`
+  (exit 10); wait with `bx wait`. Once approved, pairs matching an `auto` rule
+  within the intent's scope can be granted automatically (clamped to the
+  intent's expiry). On `bx add`, unapproved decisions escalate to human approval
+  only when the rule has human approvers and `auto-fallback: escalate`; rules
+  with `approvers: auto` alone or `auto-fallback: refuse` refuse immediately,
+  and implicit wrapper calls (`bx gh`, `bx git`, etc.) fail closed with a
+  missing-access error without creating a pending request (run `bx add` to ask
+  the human). `bx add` still works normally without an intent.
 
 ## Terminal reasons
 
@@ -110,6 +122,7 @@ request).
 | `bx init [--replace]` | `--replace` | Optional: any command that needs Bastion enrolls on its own. Needs `BX_ORIGIN`, `BX_SERVER_CERT`, `BX_CLIENT_TOKEN` or `BX_CLIENT_TOKEN_FILE`. Bastion chooses the name. Prints `status: enrolled`, `unchanged` (Bastion accepts the existing identity; nothing changes) or `replaced` (Bastion rejected it). `--replace` also replaces an enrollment for another origin, or a rejected one in a parent directory: only when the human says so. |
 | `bx migrate-workspace` | | Atomically renames a legacy `.gw` workspace to `.bx` under the workspace lock when no `.bx` exists. |
 | `bx add <permission>[=<target>]...` | `--lifetime <default\|never\|duration>` (rarely needed; e.g. `30m`, `2h`, within the pair's maximum lifetime, shown by bx caps --full, at most 365d), `--refresh[=<bool>]` (rarely needed; defaults on only where an idle timeout applies), `--source-ip <ip\|auto>` (AWS), `--max-redemptions <n>` (`token:raw`, 1 to 2147483647), `--json <file\|->` (exact JSON batch instead of pairs and flags) | Each argument splits at the first `=`. Also accepts `<capability>[=<target>]` from `bx caps`, which expands to ordinary pairs checked together. Quote targets containing `*`, `[`, spaces. |
+| `bx intent <text> \| list \| rm <id>` | `--scope <owner/repo>` (repeatable), `--lifetime <duration>` (default `4h`, up to `365d`) | Submit an intent (argument or UTF-8 stdin, at most 16 KiB) for automatic-decision rules, list active/pending intents, or revoke/cancel one. `bx add` still works without an intent. |
 | `bx wait` | | Waits for the newest request to be decided. |
 | `bx clear` | | Cancels the pending request; prints `canceled: <id>` or `no pending request`. |
 | `bx rm <permission>[=<target>]...` | `--grant <grant_id>` (repeatable), `--all`, `--source-ip <ip>` (with pairs, AWS only) | Exactly one selector form. Also accepts `<capability>[=<target>]` to release every pair it expands to. Never touches the pending request. |
@@ -208,6 +221,7 @@ command rather than guess one. Examples:
 | `pending_request_gone` | The request `bx wait` was on was replaced or removed. Run `bx wait` again. |
 | `request_not_found` | Unknown request ID. Check `bx status`. Pending requests do not survive a Bastion restart: when `bx wait` says Bastion no longer has the request, run `bx add` again. |
 | `grant_not_found` | No live grant with that ID. Check `bx status`. |
+| `intent_not_found` | No active or pending intent with that ID. Check `bx intent list`. |
 | `invalid_pairs`, `too_many_pairs` | Fix the pairs; at most 128 per request. |
 | `locked` | Bastion is locked. Ask the operator to unlock it, then retry. |
 | `unauthorized`, `certificate_invalid` | Workspace is not enrolled or the certificate is wrong. Ask the human; `bx init` if told to. |

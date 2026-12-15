@@ -184,6 +184,36 @@ releases all active grants without revoking the workspace client certificate.
 For token forwarding targets, pass `NAME@https://HOST` unless the origin selects
 a single configured secret.
 
+## Intents and automatic decisions
+
+When Bastion is configured with `deciders:` and access rules whose `approvers:`
+include `auto`, you can submit an intent describing your task once and ask a
+human to approve it:
+
+```sh
+bx intent --scope OWNER/REPO --lifetime 2h "Fix unit tests in OWNER/REPO"
+# or read a UTF-8 plan document (at most 16 KiB) from stdin:
+bx intent --scope OWNER/REPO < plan.md
+bx wait
+bx intent list
+bx intent rm <intent_id>
+```
+
+Once an intent is approved, requests (`bx add` or implicit wrapper calls) whose
+policy rule includes `auto` and which stay within the intent's scope are
+evaluated automatically against the approved intent, structured request
+(including clamped duration, refresh, and budget terms), snapshotted rule
+ceiling, and recent decisions. Auto-issued grants never outlive the intent
+(no `never`, no refresh past intent expiry). Approved `(permission, target)`
+pairs are cached for the lifetime of that intent when subsequent terms are no
+broader. On `bx add`, denied, low-confidence, rate-limited, or failed decisions
+escalate to normal human approval only when the rule lists human approvers and
+`auto-fallback` is `escalate`; rules with `approvers: auto` alone or
+`auto-fallback: refuse` refuse immediately. Implicit wrapper calls (`bx gh`,
+`bx git`, etc.) that are not auto-approved fail closed with a missing-access
+error without creating a pending request; run `bx add` to request human
+approval. `bx add` still works normally without an intent.
+
 ## HTTP API
 
 `POST /gw/v1/requests` accepts a JSON batch:
