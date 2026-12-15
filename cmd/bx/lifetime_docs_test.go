@@ -50,8 +50,10 @@ func TestLifetimeDocsDescribeRuleLifetimes(t *testing.T) {
 			name: "skill requests reference",
 			text: file(skillDir + "/references/requests.md"),
 			want: []string{
-				"within the pair's maximum lifetime, shown by bx caps --full,",
-				"`--refresh[=<bool>]` (rarely needed; defaults on only where an idle timeout applies)",
+				"applies to every entry including any intent",
+				"within the entry's maximum lifetime",
+				"`bx caps --full` shows",
+				"`--refresh[=<bool>]` (rarely needed; applies to every entry; defaults on only where an idle timeout applies)",
 				"an idle timeout reaching the maximum makes the grant fixed",
 			},
 			notWant: []string{"default true", "finite grants extend on use", "`7d`, max 365d)"},
@@ -65,7 +67,7 @@ func TestLifetimeDocsDescribeRuleLifetimes(t *testing.T) {
 		{
 			name: "bx add help",
 			text: help.String(),
-			want: []string{"within the maximum lifetime", "(default: true when the pair has an idle timeout)"},
+			want: []string{"lifetime for every entry (pairs and any intent)", "within the maximum", "(default: true when an idle timeout applies)"},
 		},
 		{
 			name: "example bxtion.yaml",
