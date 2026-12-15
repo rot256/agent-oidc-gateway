@@ -30,6 +30,59 @@ var (
 	ErrTagIdentityMismatch = errors.New("tagger identity does not match configured identity")
 )
 
+// SignExit is the SSH channel exit-status sent by Bxtion's sign@ endpoint.
+// The client maps these codes directly to typed errors without parsing stderr;
+// human-readable stderr is for display only.
+//
+// Structured refusal codes start at 64 (sysexits range) so generic failures
+// (exit 1) and shell conventions (126/127/128+) remain distinct.
+type SignExit uint32
+
+const (
+	// SignExitOK indicates signing succeeded and stdout holds the SSHSIG armor.
+	SignExitOK SignExit = 0
+	// SignExitRefused indicates signing failed for a reason without a narrower
+	// structured exit code (for example session ended, config changed, or I/O error).
+	SignExitRefused SignExit = 1
+	// SignExitGrantMissing indicates the session lacks the required sign:commit
+	// or sign:tag grant (including policy refusal, missing intent, or non-approved
+	// implicit auto-decision).
+	SignExitGrantMissing SignExit = 64
+	// SignExitRateLimited indicates the automatic decider rate limit was reached
+	// while evaluating the signing request.
+	SignExitRateLimited SignExit = 65
+	// SignExitIdentityMismatch indicates the commit author/committer or tagger
+	// does not match Bxtion's configured commit identity.
+	SignExitIdentityMismatch SignExit = 66
+	// SignExitNotConfigured indicates Bxtion has no SSH signing key configured.
+	SignExitNotConfigured SignExit = 67
+	// SignExitInvalidPayload indicates the signing payload is malformed,
+	// already signed, or exceeds MaxSignPayloadBytes.
+	SignExitInvalidPayload SignExit = 68
+)
+
+// String returns a short stable name for the sign@ exit status.
+func (e SignExit) String() string {
+	switch e {
+	case SignExitOK:
+		return "ok"
+	case SignExitRefused:
+		return "refused"
+	case SignExitGrantMissing:
+		return "grant_missing"
+	case SignExitRateLimited:
+		return "rate_limited"
+	case SignExitIdentityMismatch:
+		return "identity_mismatch"
+	case SignExitNotConfigured:
+		return "not_configured"
+	case SignExitInvalidPayload:
+		return "invalid_payload"
+	default:
+		return fmt.Sprintf("unknown(%d)", uint32(e))
+	}
+}
+
 // SignedCommit holds an armored SSHSIG signature and bounded audit metadata (§7).
 type SignedCommit struct {
 	Signature     string

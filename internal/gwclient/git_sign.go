@@ -18,7 +18,6 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
 
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/gitident"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
@@ -40,6 +39,10 @@ var (
 	// ErrMissingSignTagGrant indicates Git asked to sign a tag but the
 	// active workspace does not hold a live sign:tag grant.
 	ErrMissingSignTagGrant = errors.New("missing sign:tag grant")
+
+	// ErrSignRateLimited indicates Bxtion's automatic decider rate limit was
+	// reached while evaluating a signing request.
+	ErrSignRateLimited = errors.New("signing automatic decider rate limited")
 
 	// ErrInvalidGatewaySigningKey indicates Bxtion advertised a signing
 	// public key that failed to parse.
@@ -215,6 +218,31 @@ func (e *MissingSignTagGrantError) Error() string {
 func (e *MissingSignTagGrantError) Unwrap() error            { return ErrMissingSignTagGrant }
 func (e *MissingSignTagGrantError) hasRemediationHint() bool { return true }
 
+// SignRateLimitedError is returned when Bxtion's sign@ endpoint reports that
+// automatic decision rate limits prevented evaluating a signing request.
+type SignRateLimitedError struct {
+	Tag bool
+	// Detail carries optional sanitized server stderr for display only.
+	Detail string
+}
+
+func (e *SignRateLimitedError) Error() string {
+	detail := strings.TrimRight(strings.TrimSpace(SanitizeDisplayText(e.Detail)), ".")
+	op := "commit signing"
+	unsignedHint := `commit without signing with "git commit --no-gpg-sign" (or set commit.gpgSign=false)`
+	if e.Tag {
+		op = "tag signing"
+		unsignedHint = `tag without signing with "git tag --no-sign" (or set tag.gpgSign=false)`
+	}
+	if detail != "" {
+		return fmt.Sprintf("%s failed: %s; retry later or %s", op, detail, unsignedHint)
+	}
+	return fmt.Sprintf("%s failed: automatic decider is rate limited; retry later or %s", op, unsignedHint)
+}
+
+func (e *SignRateLimitedError) Unwrap() error            { return ErrSignRateLimited }
+func (e *SignRateLimitedError) hasRemediationHint() bool { return true }
+
 // CommitIdentityMismatchError is returned when a commit's author or committer
 // differs from Bxtion's configured commit identity.
 type CommitIdentityMismatchError struct {
@@ -225,6 +253,9 @@ type CommitIdentityMismatchError struct {
 func (e *CommitIdentityMismatchError) Error() string {
 	name := SanitizeDisplayText(e.WantName)
 	email := SanitizeDisplayText(e.WantEmail)
+	if name == "" && email == "" {
+		return "commit author/committer does not match Bxtion commit identity; set git config user.name and git config user.email to Bxtion commit identity, or commit unsigned with --no-gpg-sign"
+	}
 	return fmt.Sprintf(
 		"commit author/committer does not match Bxtion commit identity: both author and committer must be %s <%s>; set git config user.name %q and git config user.email %q (or -c user.name=... -c user.email=..., remove --author / GIT_AUTHOR_* overrides, or pass --reset-author when cherry-picking/rebasing/amending others' commits), or commit unsigned with --no-gpg-sign",
 		name, email, name, email,
@@ -244,6 +275,9 @@ type TagIdentityMismatchError struct {
 func (e *TagIdentityMismatchError) Error() string {
 	name := SanitizeDisplayText(e.WantName)
 	email := SanitizeDisplayText(e.WantEmail)
+	if name == "" && email == "" {
+		return "tagger does not match Bxtion commit identity; set git config user.name and git config user.email to Bxtion commit identity, or tag unsigned with --no-sign"
+	}
 	return fmt.Sprintf(
 		"tagger does not match Bxtion commit identity: tagger must be %s <%s>; set git config user.name %q and git config user.email %q (or -c user.name=... -c user.email=..., remove GIT_COMMITTER_* overrides), or tag unsigned with --no-sign",
 		name, email, name, email,
@@ -866,10 +900,12 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	signPerm := sshpolicy.PermSignCommit
 	signCmd := "sign"
 	signRefused := caps.SignCommitRefused
+	signRequiresIntent := caps.SignCommitRequiresIntent
 	if parsed.isTag {
 		signPerm = sshpolicy.PermSignTag
 		signCmd = "sign-tag"
 		signRefused = caps.SignTagRefused
+		signRequiresIntent = caps.SignTagRequiresIntent
 	}
 
 	_, grantErr := inspectSignGrant(caps.LiveGrants, signPerm)
@@ -929,8 +965,14 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	if err != nil {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
 	}
-	if code != 0 {
-		return mapSignServerFailure(code, parsed.isTag, signPerm, signRefused, errOut.String(), opts.Stderr)
+	if code != int(sshpolicy.SignExitOK) {
+		return mapSignServerFailure(code, signFailureContext{
+			isTag:          parsed.isTag,
+			refused:        signRefused,
+			requiresIntent: signRequiresIntent,
+			wantName:       wantName,
+			wantEmail:      wantEmail,
+		}, errOut.String(), opts.Stderr)
 	}
 	if sigOut.overflow {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
@@ -949,27 +991,68 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	return SignHelperResult{Action: SignHelperActionDone, ExitCode: 0}, nil
 }
 
-func mapSignServerFailure(code int, isTag bool, signPerm string, signRefused bool, rawStderr string, stderr io.Writer) (SignHelperResult, error) {
-	msg := strings.TrimSpace(rawStderr)
-	if strings.HasPrefix(msg, errcode.AccessDeniedMissingPrefix+signPerm) {
-		refused := strings.Contains(msg, errcode.PolicyRefusedText) ||
-			(signRefused && !strings.Contains(msg, "bx add") && !strings.Contains(msg, "bx intent"))
-		requiresIntent := !refused && strings.Contains(msg, "bx intent")
-		if isTag {
+type signFailureContext struct {
+	isTag          bool
+	refused        bool
+	requiresIntent bool
+	wantName       string
+	wantEmail      string
+}
+
+func mapSignServerFailure(code int, fctx signFailureContext, rawStderr string, stderr io.Writer) (SignHelperResult, error) {
+	if code < 0 {
+		return fallbackSignServerFailure(code, fctx.isTag, rawStderr, stderr)
+	}
+	switch sshpolicy.SignExit(uint32(code)) {
+	case sshpolicy.SignExitGrantMissing:
+		if fctx.isTag {
 			return SignHelperResult{Action: SignHelperActionDone, ExitCode: code},
-				&MissingSignTagGrantError{Operation: "tag signing", Refused: refused, RequiresIntent: requiresIntent}
+				&MissingSignTagGrantError{
+					Operation:      "tag signing",
+					Refused:        fctx.refused,
+					RequiresIntent: fctx.requiresIntent,
+				}
 		}
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: code},
-			&MissingSignCommitGrantError{Operation: "commit signing", Refused: refused, RequiresIntent: requiresIntent}
-	}
-	if msg != "" {
-		if strings.Contains(strings.ToLower(msg), "rate limit") {
-			if isTag && !strings.Contains(msg, "--no-sign") {
-				msg = strings.TrimRight(msg, ".") + `; retry later or tag without signing with "git tag --no-sign" (or set tag.gpgSign=false)`
-			} else if !isTag && !strings.Contains(msg, "--no-gpg-sign") {
-				msg = strings.TrimRight(msg, ".") + `; retry later or commit without signing with "git commit --no-gpg-sign" (or set commit.gpgSign=false)`
+			&MissingSignCommitGrantError{
+				Operation:      "commit signing",
+				Refused:        fctx.refused,
+				RequiresIntent: fctx.requiresIntent,
 			}
+	case sshpolicy.SignExitRateLimited:
+		return SignHelperResult{Action: SignHelperActionDone, ExitCode: code},
+			&SignRateLimitedError{
+				Tag:    fctx.isTag,
+				Detail: rawStderr,
+			}
+	case sshpolicy.SignExitIdentityMismatch:
+		if fctx.isTag {
+			return SignHelperResult{Action: SignHelperActionDone, ExitCode: code},
+				&TagIdentityMismatchError{WantName: fctx.wantName, WantEmail: fctx.wantEmail}
 		}
+		return SignHelperResult{Action: SignHelperActionDone, ExitCode: code},
+			&CommitIdentityMismatchError{WantName: fctx.wantName, WantEmail: fctx.wantEmail}
+	case sshpolicy.SignExitNotConfigured:
+		return SignHelperResult{Action: SignHelperActionDone, ExitCode: code},
+			&SigningNotConfiguredError{Tag: fctx.isTag}
+	case sshpolicy.SignExitInvalidPayload:
+		kind := SignPayloadInvalid
+		if fctx.isTag {
+			kind = SignPayloadInvalidTag
+		}
+		return SignHelperResult{Action: SignHelperActionDone, ExitCode: code},
+			&UnsupportedSignPayloadError{Kind: kind}
+	case sshpolicy.SignExitRefused:
+		return fallbackSignServerFailure(code, fctx.isTag, rawStderr, stderr)
+	default:
+		// Unknown exit status (older or newer server): fall back to displaying sanitized stderr.
+		return fallbackSignServerFailure(code, fctx.isTag, rawStderr, stderr)
+	}
+}
+
+func fallbackSignServerFailure(code int, isTag bool, rawStderr string, stderr io.Writer) (SignHelperResult, error) {
+	msg := strings.TrimSpace(rawStderr)
+	if msg != "" {
 		if stderr != nil {
 			for line := range strings.SplitSeq(msg, "\n") {
 				fmt.Fprintln(stderr, SanitizeDisplayText(line))

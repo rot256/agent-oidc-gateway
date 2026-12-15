@@ -153,14 +153,14 @@ func (bc *boxConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Request,
 			replyRequest(req, true)
 			if errors.Is(err, sshpolicy.ErrSigningNotConfigured) {
 				if pair.Permission == sshpolicy.PermSignTag {
-					finishChannelError(ch, "Bxtion: tag signing is not configured\n")
+					finishSignChannelError(ch, sshpolicy.SignExitNotConfigured, "Bxtion: tag signing is not configured\n")
 				} else {
-					finishChannelError(ch, "Bxtion: commit signing is not configured\n")
+					finishSignChannelError(ch, sshpolicy.SignExitNotConfigured, "Bxtion: commit signing is not configured\n")
 				}
 				return
 			}
 			msg, ended := authFailureStderr(err, pair)
-			finishChannelError(ch, msg)
+			finishSignChannelError(ch, signExitCode(err), msg)
 			if ended {
 				bc.closeAll()
 			}
@@ -198,7 +198,7 @@ func (bc *boxConn) executeSign(opCtx context.Context, ch ssh.Channel, pair grant
 		return
 	}
 	if err != nil {
-		finishChannelError(ch, "failed to read signing payload\n")
+		finishSignChannelError(ch, sshpolicy.SignExitRefused, "failed to read signing payload\n")
 		return
 	}
 	if len(data) > sshpolicy.MaxSignPayloadBytes {
@@ -207,7 +207,7 @@ func (bc *boxConn) executeSign(opCtx context.Context, ch ssh.Channel, pair grant
 			"reason", "payload_too_large",
 			"max_bytes", sshpolicy.MaxSignPayloadBytes,
 		)
-		finishChannelError(ch, "signing payload exceeds maximum size\n")
+		finishSignChannelError(ch, sshpolicy.SignExitInvalidPayload, "signing payload exceeds maximum size\n")
 		return
 	}
 
@@ -236,30 +236,39 @@ func (bc *boxConn) executeSign(opCtx context.Context, ch ssh.Channel, pair grant
 			"session", bc.sessionID,
 			"reason", signErrorReason(err),
 		)
+		code := signExitCode(err)
 		switch {
 		case errors.Is(err, credservice.ErrInvalidSession) || errors.Is(err, credservice.ErrClosed):
 			msg, _ := authFailureStderr(err, pair)
-			finishChannelError(ch, msg)
+			finishSignChannelError(ch, code, msg)
 			bc.closeAll()
+		case errors.Is(err, sshpolicy.ErrSigningNotConfigured):
+			if pair.Permission == sshpolicy.PermSignTag {
+				finishSignChannelError(ch, code, "Bxtion: tag signing is not configured\n")
+			} else {
+				finishSignChannelError(ch, code, "Bxtion: commit signing is not configured\n")
+			}
 		case errors.Is(err, credservice.ErrAccessDenied):
 			msg, _ := authFailureStderr(err, pair)
-			finishChannelError(ch, msg)
+			finishSignChannelError(ch, code, msg)
 		case errors.Is(err, sshpolicy.ErrCommitIdentityMismatch):
-			finishChannelError(ch, identityMismatchStderr(false, bc.srv.svc.CommitIdentity()))
+			finishSignChannelError(ch, code, identityMismatchStderr(false, bc.srv.svc.CommitIdentity()))
 		case errors.Is(err, sshpolicy.ErrTagIdentityMismatch):
-			finishChannelError(ch, identityMismatchStderr(true, bc.srv.svc.CommitIdentity()))
+			finishSignChannelError(ch, code, identityMismatchStderr(true, bc.srv.svc.CommitIdentity()))
 		case errors.Is(err, sshpolicy.ErrInvalidCommit):
-			finishChannelError(ch, "Bxtion: commit signing refused: invalid unsigned git commit payload\n")
+			finishSignChannelError(ch, code, "Bxtion: commit signing refused: invalid unsigned git commit payload\n")
 		case errors.Is(err, sshpolicy.ErrInvalidTag):
-			finishChannelError(ch, "Bxtion: tag signing refused: invalid unsigned git tag payload\n")
+			finishSignChannelError(ch, code, "Bxtion: tag signing refused: invalid unsigned git tag payload\n")
+		case errors.Is(err, sshpolicy.ErrPayloadTooLarge):
+			finishSignChannelError(ch, code, "signing payload exceeds maximum size\n")
 		case isAuthFailure(err):
 			msg, _ := authFailureStderr(err, pair)
-			finishChannelError(ch, msg)
+			finishSignChannelError(ch, code, msg)
 		default:
 			if pair.Permission == sshpolicy.PermSignTag {
-				finishChannelError(ch, "tag signing refused\n")
+				finishSignChannelError(ch, code, "tag signing refused\n")
 			} else {
-				finishChannelError(ch, "commit signing refused\n")
+				finishSignChannelError(ch, code, "commit signing refused\n")
 			}
 		}
 		return
@@ -286,7 +295,7 @@ func (bc *boxConn) executeSign(opCtx context.Context, ch ssh.Channel, pair grant
 	unguard()
 	unguard = nil
 	stopWatch()
-	_, _ = ch.SendRequest("exit-status", false, exitStatusPayload(0))
+	_, _ = ch.SendRequest("exit-status", false, exitStatusPayload(uint32(sshpolicy.SignExitOK)))
 }
 
 func (bc *boxConn) logWarn(event string, args ...any) {
@@ -420,6 +429,31 @@ func finishChannelError(ch ssh.Channel, stderrMsg string) {
 	_, _ = io.WriteString(ch.Stderr(), stderrMsg)
 	_ = ch.CloseWrite()
 	_, _ = ch.SendRequest("exit-status", false, exitStatusPayload(1))
+}
+
+func finishSignChannelError(ch ssh.Channel, code sshpolicy.SignExit, stderrMsg string) {
+	_, _ = io.WriteString(ch.Stderr(), stderrMsg)
+	_ = ch.CloseWrite()
+	_, _ = ch.SendRequest("exit-status", false, exitStatusPayload(uint32(code)))
+}
+
+func signExitCode(err error) sshpolicy.SignExit {
+	var missing *credservice.MissingGrantError
+	var autoRL *credservice.AutoDecideRateLimitError
+	switch {
+	case errors.Is(err, sshpolicy.ErrSigningNotConfigured):
+		return sshpolicy.SignExitNotConfigured
+	case errors.As(err, &autoRL):
+		return sshpolicy.SignExitRateLimited
+	case errors.As(err, &missing), errors.Is(err, credservice.ErrAccessDenied):
+		return sshpolicy.SignExitGrantMissing
+	case errors.Is(err, sshpolicy.ErrCommitIdentityMismatch), errors.Is(err, sshpolicy.ErrTagIdentityMismatch):
+		return sshpolicy.SignExitIdentityMismatch
+	case errors.Is(err, sshpolicy.ErrInvalidCommit), errors.Is(err, sshpolicy.ErrInvalidTag), errors.Is(err, sshpolicy.ErrPayloadTooLarge):
+		return sshpolicy.SignExitInvalidPayload
+	default:
+		return sshpolicy.SignExitRefused
+	}
 }
 
 func exitStatusPayload(code uint32) []byte {

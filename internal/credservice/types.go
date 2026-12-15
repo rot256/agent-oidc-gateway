@@ -213,6 +213,14 @@ type CapabilitiesResult struct {
 	// SignTagRefused is set when Bxtion policy refuses the agent a
 	// request for sign:tag.
 	SignTagRefused bool `json:"sign_tag_refused,omitempty"`
+	// SignCommitRequiresIntent is set when sign:commit is reachable only
+	// through an approvers: auto rule and the session has no live approved
+	// intent covering it.
+	SignCommitRequiresIntent bool `json:"sign_commit_requires_intent,omitempty"`
+	// SignTagRequiresIntent is set when sign:tag is reachable only through
+	// an approvers: auto rule and the session has no live approved intent
+	// covering it.
+	SignTagRequiresIntent bool `json:"sign_tag_requires_intent,omitempty"`
 	// CommitIdentity is the author and committer identity of commits the
 	// Bxtion signs (github.identity). Present only when signing is configured.
 	CommitIdentity *sshpolicy.CommitIdentityCapability `json:"commit_identity,omitzero"`

@@ -98,6 +98,12 @@ func TestAutoOnlyPairsAreRequestableAndInventoried(t *testing.T) {
 	if caps.SignTagRefused {
 		t.Errorf("SignTagRefused set for an auto-only sign:tag rule")
 	}
+	if !caps.SignTagRequiresIntent {
+		t.Errorf("SignTagRequiresIntent = false for auto-only sign:tag without live intent, want true")
+	}
+	if caps.SignCommitRequiresIntent {
+		t.Errorf("SignCommitRequiresIntent = true for human-approvable sign:commit, want false")
+	}
 }
 
 // TestAutoOnlyGrantableMatchesDiscoveryAndAdvice verifies end-to-end that with
@@ -129,6 +135,9 @@ func TestAutoOnlyGrantableMatchesDiscoveryAndAdvice(t *testing.T) {
 	}
 	boxHidden := !slices.ContainsFunc(caps.Boxes, func(b sshpolicy.BoxCapability) bool { return b.Name == "box1" })
 	signTagRefused := caps.SignTagRefused
+	if caps.SignTagRequiresIntent {
+		t.Errorf("SignTagRequiresIntent = true after live intent approved, want false")
+	}
 
 	boxPair, err := grants.ParsePair("ssh:box1:agent", "box1", nil)
 	if err != nil {

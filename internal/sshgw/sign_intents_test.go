@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -31,6 +32,24 @@ import (
 type signIntentRT func(*http.Request) (*http.Response, error)
 
 func (f signIntentRT) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func assertSignExit(t *testing.T, err error, want sshpolicy.SignExit) {
+	t.Helper()
+	if want == sshpolicy.SignExitOK {
+		if err != nil {
+			t.Fatalf("sign exit err = %v, want %s (%d)", err, want, uint32(want))
+		}
+		return
+	}
+	var exitErr *ssh.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("sign err = %v (%T), want *ssh.ExitError with status %s (%d)", err, err, want, uint32(want))
+	}
+	got := sshpolicy.SignExit(uint32(exitErr.ExitStatus()))
+	if got != want {
+		t.Fatalf("sign exit status = %s (%d), want %s (%d)", got, uint32(got), want, uint32(want))
+	}
+}
 
 func runSSHSignExec(t *testing.T, addr string, certSigner ssh.Signer, hostPub ssh.PublicKey, cmd string, payload []byte) (stdout, stderr string, exitErr error) {
 	t.Helper()
@@ -227,9 +246,10 @@ func TestSSHSignImplicitAutoDecideUnderIntent(t *testing.T) {
 	commitPayload := []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Alice Example <alice@example.com> 1700000000 +0000\ncommitter Alice Example <alice@example.com> 1700000000 +0000\n\nauto-signed commit\n")
 	tagPayload := []byte("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\ntype commit\ntag v1.0.0\ntagger Alice Example <alice@example.com> 1700000000 +0000\n\nauto-signed tag\n")
 
-	// 1. Before any intent: sign:commit fails closed with bx intent hint, 0 decider calls.
+	// 1. Before any intent: sign:commit fails closed with SignExitGrantMissing, 0 decider calls.
 	_, errOut, err := runSSHSignExec(t, ln.Addr().String(), certSigner, gwHostPub, "sign", commitPayload)
-	if err == nil || !strings.Contains(errOut, "missing sign:commit") || !strings.Contains(errOut, "bx intent") {
+	assertSignExit(t, err, sshpolicy.SignExitGrantMissing)
+	if !strings.Contains(errOut, "missing sign:commit") || !strings.Contains(errOut, "bx intent") {
 		t.Fatalf("before intent sign: err=%v stderr=%q", err, errOut)
 	}
 	if deciderCalls.Load() != 0 {
@@ -248,7 +268,8 @@ func TestSSHSignImplicitAutoDecideUnderIntent(t *testing.T) {
 	aliceCtx := credservice.WithActorIdentity(t.Context(), "https://idp.example.com", "alice")
 	approveIntentSSHTest(t, svc, scopedIntent.RequestID, "alice")
 	_, errOut, err = runSSHSignExec(t, ln.Addr().String(), certSigner, gwHostPub, "sign", commitPayload)
-	if err == nil || !strings.Contains(errOut, "missing sign:commit") {
+	assertSignExit(t, err, sshpolicy.SignExitGrantMissing)
+	if !strings.Contains(errOut, "missing sign:commit") {
 		t.Fatalf("scoped intent should not cover targetless sign:commit: err=%v stderr=%q", err, errOut)
 	}
 	if deciderCalls.Load() != 0 {
@@ -266,7 +287,8 @@ func TestSSHSignImplicitAutoDecideUnderIntent(t *testing.T) {
 	approveIntentSSHTest(t, svc, bobIntent.RequestID, "bob")
 	// sign:commit is outside bob's ceiling -> must NOT call decider.
 	_, errOut, err = runSSHSignExec(t, ln.Addr().String(), certSigner, gwHostPub, "sign", commitPayload)
-	if err == nil || !strings.Contains(errOut, "missing sign:commit") {
+	assertSignExit(t, err, sshpolicy.SignExitGrantMissing)
+	if !strings.Contains(errOut, "missing sign:commit") {
 		t.Fatalf("sign:commit outside bob ceiling: err=%v stderr=%q", err, errOut)
 	}
 	if deciderCalls.Load() != 0 {
@@ -358,10 +380,11 @@ func TestSSHSignImplicitAutoDecideUnderIntent(t *testing.T) {
 			}
 		}
 	}
-	// Call #3 on aliceIntent exceeds max-calls-per-minute=2 -> rate limited!
+	// Call #3 on aliceIntent exceeds max-calls-per-minute=2 -> SignExitRateLimited!
 	_, errOut, err = runSSHSignExec(t, ln.Addr().String(), certSigner, gwHostPub, "sign", commitPayload)
-	if err == nil || !strings.Contains(errOut, "rate limited") {
-		t.Fatalf("expected rate-limit failure on 3rd uncached sign: err=%v stderr=%q", err, errOut)
+	assertSignExit(t, err, sshpolicy.SignExitRateLimited)
+	if !strings.Contains(errOut, "rate limited") {
+		t.Fatalf("expected rate-limit stderr on 3rd uncached sign: err=%v stderr=%q", err, errOut)
 	}
 
 	// Verify audit trail captured auto_decision, grant_auto_approved, and limit_reached.
@@ -371,4 +394,198 @@ func TestSSHSignImplicitAutoDecideUnderIntent(t *testing.T) {
 			t.Errorf("audit log missing %s", want)
 		}
 	}
+}
+
+type toggleSigningAuthority struct {
+	*credservice.Manager
+	hideKey atomic.Bool
+}
+
+func (a *toggleSigningAuthority) SigningPublicKey() string {
+	if a.hideKey.Load() {
+		return ""
+	}
+	return a.Manager.SigningPublicKey()
+}
+
+// TestSSHSignExitStatusContract verifies that Bxtion's sign@ endpoint sends
+// the exact documented sshpolicy.SignExit status for every refusal class
+// (grant missing, identity mismatch, invalid payload, not configured) and
+// SignExitOK on success.
+func TestSSHSignExitStatusContract(t *testing.T) {
+	gwHostPrivPEM, gwHostPubAuth := sshtest.GenerateEd25519KeyPair(t)
+	gwCAPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	gwHostPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(gwHostPubAuth))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, signPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signBlock, err := ssh.MarshalPrivateKey(signPriv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	signPrivPEM := string(pem.EncodeToMemory(signBlock))
+
+	cfg := &config.Config{
+		Instance: "sign-exit-test",
+		StatusPage: config.StatusPageConfig{
+			Addr:    "127.0.0.1:8444",
+			Cert:    "/tmp/status.crt",
+			Key:     "/tmp/status.key",
+			BaseURL: "https://ui.example.internal",
+		},
+		IDP: config.IDPConfig{
+			Issuer:   "https://idp.example.com",
+			ClientID: "bxtion-sign-exit-test",
+		},
+		SSH: sshpolicy.SSHConfig{
+			Addr:    "127.0.0.1:0",
+			HostKey: secret.New(gwHostPrivPEM),
+			CAKey:   secret.New(gwCAPrivPEM),
+		},
+		GitHub: githubpolicy.GitHubConfig{
+			Identity: githubpolicy.GitIdentity{
+				Name:  "Alice Example",
+				Email: "alice@example.com",
+			},
+		},
+		Signing: sshpolicy.SigningConfig{Key: secret.New(signPrivPEM)},
+		Clients: map[string]config.ClientConfig{
+			"default": {TokenHash: config.HashClientToken("gwc_sshgw_sign_exit_token_0123456789abcd")},
+		},
+		CredentialGroups: map[string][]string{
+			"signing-all": {sshpolicy.PermSignCommit, sshpolicy.PermSignTag},
+		},
+		Access: map[string]*config.AccessEntry{
+			config.BuiltinPermSessions: {Principals: []string{"user:alice"}},
+			config.BuiltinPermRevoke:   {Principals: []string{"user:alice"}},
+			"signing-all":              {Principals: []string{"user:alice"}},
+		},
+		Lifetimes: config.LifetimesConfig{
+			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(12 * time.Hour))},
+		},
+		LoadedAt: time.Now().UTC(),
+	}
+
+	var logBuf sshtest.SyncBuffer
+	audit := auditlog.New(&logBuf, 256)
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), audit, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatalf("NewUnlocked: %v", err)
+	}
+	defer svc.Close()
+
+	authWrap := &toggleSigningAuthority{Manager: svc}
+	sshSrv, err := sshgw.NewServer(sshgw.Config{
+		HostKeyPEM: gwHostPrivPEM,
+		CAKeyPEM:   gwCAPrivPEM,
+	}, authWrap, audit)
+	if err != nil {
+		t.Fatalf("sshgw.NewServer: %v", err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = sshSrv.Serve(ln) }()
+	defer sshSrv.Close()
+
+	id := newEnrolledIdentity(t, svc)
+	_, clientKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientSigner, err := ssh.NewSignerFromKey(clientKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certRes, err := svc.IssueSSHCertificate(t.Context(), id, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(clientSigner.PublicKey()))))
+	if err != nil {
+		t.Fatalf("IssueSSHCertificate: %v", err)
+	}
+	certPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(certRes.Certificate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	certSigner, err := ssh.NewCertSigner(certPub.(*ssh.Certificate), clientSigner)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	validCommit := []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Alice Example <alice@example.com> 1700000000 +0000\ncommitter Alice Example <alice@example.com> 1700000000 +0000\n\nok\n")
+	wrongCommit := []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Other Person <other@example.com> 1700000000 +0000\ncommitter Other Person <other@example.com> 1700000000 +0000\n\nwrong\n")
+	validTag := []byte("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\ntype commit\ntag v1.0.0\ntagger Alice Example <alice@example.com> 1700000000 +0000\n\nok\n")
+	wrongTag := []byte("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\ntype commit\ntag v1.0.0\ntagger Other Person <other@example.com> 1700000000 +0000\n\nwrong\n")
+
+	// 1. Grant missing (commit and tag).
+	_, _, err = runSSHSignExec(t, ln.Addr().String(), certSigner, gwHostPub, "sign", validCommit)
+	assertSignExit(t, err, sshpolicy.SignExitGrantMissing)
+	_, _, err = runSSHSignExec(t, ln.Addr().String(), certSigner, gwHostPub, "sign-tag", validTag)
+	assertSignExit(t, err, sshpolicy.SignExitGrantMissing)
+
+	// Approve sign:commit and sign:tag grants so payload/identity checks run.
+	reqRes, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
+		Identity: id,
+		Pairs: []credservice.PairInput{
+			{Permission: sshpolicy.PermSignCommit},
+			{Permission: sshpolicy.PermSignTag},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RequestAccess: %v", err)
+	}
+	aliceCtx := credservice.WithActorIdentity(t.Context(), "https://idp.example.com", "alice")
+	view, err := svc.ReviewRequest(aliceCtx, reqRes.RequestID, "alice", nil)
+	if err != nil {
+		t.Fatalf("ReviewRequest: %v", err)
+	}
+	if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(credservice.WithRequestNonce(aliceCtx, view.RequestNonce), view.Terms), reqRes.RequestID, "alice", nil); err != nil {
+		t.Fatalf("ApproveRequest: %v", err)
+	}
+
+	// 2. Success -> SignExitOK.
+	_, _, err = runSSHSignExec(t, ln.Addr().String(), certSigner, gwHostPub, "sign", validCommit)
+	assertSignExit(t, err, sshpolicy.SignExitOK)
+	_, _, err = runSSHSignExec(t, ln.Addr().String(), certSigner, gwHostPub, "sign-tag", validTag)
+	assertSignExit(t, err, sshpolicy.SignExitOK)
+
+	// 3. Identity mismatch -> SignExitIdentityMismatch (commit and tag).
+	_, _, err = runSSHSignExec(t, ln.Addr().String(), certSigner, gwHostPub, "sign", wrongCommit)
+	assertSignExit(t, err, sshpolicy.SignExitIdentityMismatch)
+	_, _, err = runSSHSignExec(t, ln.Addr().String(), certSigner, gwHostPub, "sign-tag", wrongTag)
+	assertSignExit(t, err, sshpolicy.SignExitIdentityMismatch)
+
+	// 4. Invalid payload & oversized payload -> SignExitInvalidPayload.
+	_, _, err = runSSHSignExec(t, ln.Addr().String(), certSigner, gwHostPub, "sign", []byte("not a git commit"))
+	assertSignExit(t, err, sshpolicy.SignExitInvalidPayload)
+	_, _, err = runSSHSignExec(t, ln.Addr().String(), certSigner, gwHostPub, "sign-tag", []byte("not a git tag"))
+	assertSignExit(t, err, sshpolicy.SignExitInvalidPayload)
+	_, _, err = runSSHSignExec(t, ln.Addr().String(), certSigner, gwHostPub, "sign", bytes.Repeat([]byte("x"), sshpolicy.MaxSignPayloadBytes+1))
+	assertSignExit(t, err, sshpolicy.SignExitInvalidPayload)
+
+	// 5. Signing key removed on an already-authenticated sign@ connection -> SignExitNotConfigured.
+	client, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
+		Config:          ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
+		User:            "sign",
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
+		HostKeyCallback: ssh.FixedHostKey(gwHostPub),
+		Timeout:         10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("ssh.Dial(sign): %v", err)
+	}
+	defer client.Close()
+
+	authWrap.hideKey.Store(true)
+	sess, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	sess.Stdin = bytes.NewReader(validCommit)
+	err = sess.Run("sign")
+	_ = sess.Close()
+	assertSignExit(t, err, sshpolicy.SignExitNotConfigured)
 }
