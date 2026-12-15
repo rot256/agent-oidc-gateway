@@ -905,6 +905,22 @@ func TestForwardedPushLogsWhenAgentStopsReading(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 
+		// Pause endOp between closeAgent() and cancelOp() until handlePush
+		// returns, so pushCtx.Err() is guaranteed to be nil when finishRelay
+		// checks whether the dropped agent pipe should log git_relay_failed.
+		var hookOnce sync.Once
+		var hookRan atomic.Bool
+		e.h.beforeCancelOp = func(opDone <-chan struct{}) {
+			hookOnce.Do(func() {
+				hookRan.Store(true)
+				select {
+				case <-opDone:
+				case <-time.After(5 * time.Second):
+					t.Error("handlePush did not return after closeAgent while opCtx remained active")
+				}
+			})
+		}
+
 		server, client := net.Pipe()
 		defer client.Close()
 
@@ -973,6 +989,9 @@ func TestForwardedPushLogsWhenAgentStopsReading(t *testing.T) {
 		case <-done:
 		case <-time.After(5 * time.Second):
 			t.Fatal("HandleExec did not exit after Bastion Close")
+		}
+		if !hookRan.Load() {
+			t.Fatal("beforeCancelOp hook did not run during Bastion Close")
 		}
 
 		if e.logBuf.String() != beforeCloseLog {
@@ -1052,8 +1071,7 @@ func TestForwardedPushLogsWhenAgentStopsReading(t *testing.T) {
 		}
 
 		// Revoke the grant while the stalled connection is still open: Bastion
-		// drops the agent connection deliberately and must not log a spurious
-		// git_relay_failed output_incomplete.
+		// closes the operation and must leave the recorded git_op audit unchanged.
 		e.auth.Revoke("alice")
 		select {
 		case <-done:

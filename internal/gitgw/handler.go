@@ -65,6 +65,11 @@ type Handler struct {
 
 	// dialContext, when set by tests, replaces dialing the upstream.
 	dialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+	// beforeCancelOp, when set by tests, runs inside endOp after closeAgent
+	// and before cancelOp, receiving the channel closed once handlePush or
+	// handleFetch returns so tests can deterministically exercise the window
+	// where the agent connection is closed while opCtx is still active.
+	beforeCancelOp func(opDone <-chan struct{})
 
 	ownerSigner  ssh.Signer
 	upstreamAddr string
@@ -339,8 +344,16 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		agentDropped.Store(true)
 		rawCloseAgent()
 	}
+	watchDone := make(chan struct{})
+	var closeWatchDone sync.Once
+	finishWatch := func() { closeWatchDone.Do(func() { close(watchDone) }) }
+	defer finishWatch()
+	beforeCancelOp := h.beforeCancelOp
 	endOp := func() {
 		closeAgent()
+		if beforeCancelOp != nil {
+			beforeCancelOp(watchDone)
+		}
 		cancelOp()
 	}
 	stopBase := context.AfterFunc(h.baseCtx, endOp)
@@ -484,7 +497,6 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		return
 	default:
 	}
-	watchDone := make(chan struct{})
 	var watchWG sync.WaitGroup
 	watchWG.Add(1)
 	go func() {
@@ -492,7 +504,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		h.watchAuthorization(opCtx, watchDone, endOp, req.SessionID, pair, authRes, sessDone)
 	}()
 	defer func() {
-		close(watchDone)
+		finishWatch()
 		watchWG.Wait()
 	}()
 

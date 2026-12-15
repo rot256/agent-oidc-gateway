@@ -434,14 +434,14 @@ func TestIntegrationWorkflowBudget(t *testing.T) {
 	}
 	timeoutFlagRe := regexp.MustCompile(`-timeout\s+(\S+)`)
 	var totalStepTimeouts int
-	foundTestStep := false
+	foundBroadStep := false
+	foundContainmentStep := false
 	for _, step := range job.Steps {
 		if step.TimeoutMinutes <= 0 {
 			t.Errorf("ci.yml jobs.integration step %q must bound its own timeout-minutes", step.Name)
 		}
 		totalStepTimeouts += step.TimeoutMinutes
 		if strings.Contains(step.Run, "go test") && strings.Contains(step.Run, "./e2e") {
-			foundTestStep = true
 			m := timeoutFlagRe.FindStringSubmatch(step.Run)
 			if len(m) != 2 {
 				t.Fatalf("ci.yml integration test step %q missing -timeout flag: %q", step.Name, step.Run)
@@ -450,17 +450,28 @@ func TestIntegrationWorkflowBudget(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ci.yml integration test step -timeout %q: %v", m[1], err)
 			}
-			if goTimeout < 15*time.Minute {
-				t.Errorf("ci.yml integration go test -timeout = %v, want >= 15m headroom over ~10m broad selector", goTimeout)
-			}
 			stepDur := time.Duration(step.TimeoutMinutes) * time.Minute
 			if stepDur <= goTimeout {
-				t.Errorf("ci.yml integration test step timeout-minutes (%v) must exceed go test -timeout (%v)", stepDur, goTimeout)
+				t.Errorf("ci.yml integration test step %q timeout-minutes (%v) must exceed go test -timeout (%v)", step.Name, stepDur, goTimeout)
+			}
+			if strings.Contains(step.Run, "TestGitProxyContainment") && strings.Contains(step.Run, "-run ") {
+				foundContainmentStep = true
+				if goTimeout < 3*time.Minute {
+					t.Errorf("ci.yml containment go test -timeout = %v, want >= 3m", goTimeout)
+				}
+			} else {
+				foundBroadStep = true
+				if goTimeout < 15*time.Minute {
+					t.Errorf("ci.yml integration go test -timeout = %v, want >= 15m headroom over ~10m broad selector", goTimeout)
+				}
 			}
 		}
 	}
-	if !foundTestStep {
-		t.Fatal("ci.yml jobs.integration test step running ./e2e not found")
+	if !foundBroadStep {
+		t.Fatal("ci.yml jobs.integration broad test step running ./e2e not found")
+	}
+	if !foundContainmentStep {
+		t.Fatal("ci.yml jobs.integration containment test step running TestGitProxyContainment not found")
 	}
 	if job.TimeoutMinutes < totalStepTimeouts {
 		t.Errorf("ci.yml jobs.integration.timeout-minutes (%d) is smaller than sum of step timeouts (%d)", job.TimeoutMinutes, totalStepTimeouts)

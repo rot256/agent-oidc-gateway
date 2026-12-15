@@ -247,7 +247,7 @@ jobs:
   integration:
     if: github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 32
+    timeout-minutes: 38
     permissions:
       contents: read
     steps:
@@ -314,12 +314,25 @@ jobs:
       # Every e2e test that needs no IdP containers, oracle tools or real
       # GitHub runs here; the other jobs and workflows run the rest.
       # e2e/ci_selector_test.go checks that every e2e test runs somewhere,
-      # and that the tests needing the OpenSSH box run where it is started.
+      # that tests needing the OpenSSH box run where it is started, and that
+      # netns-only tests run inside an isolated network namespace.
       - name: Run integration e2e tests
         timeout-minutes: 20
         env:
           E2E_LOG_DIR: ${{ runner.temp }}/integration-logs
-        run: go test -race -v -tags e2e -skip '^Test(E2E|TLSProxy|HCloudOracle$|RunProviderOracle$|CFOracle|RealGitHubE2E$|IntegrationRun(Forwarding|Raw)$)' -timeout 18m ./e2e
+        run: go test -race -v -tags e2e -skip '^Test(E2E|TLSProxy|HCloudOracle$|RunProviderOracle$|CFOracle|RealGitHubE2E$|GitProxyContainment$|IntegrationRun(Forwarding|Raw)$)' -timeout 18m ./e2e
+
+      - name: Run git proxy containment e2e in isolated netns
+        timeout-minutes: 6
+        run: |
+          sudo --preserve-env=PATH,GOPATH,GOCACHE,GOMODCACHE,HOME,RUNNER_TEMP \
+            unshare -n -- sh -eu -s -- "$(id -un)" <<'EOF'
+          PATH="/usr/sbin:/sbin:$PATH"
+          ip link set lo up
+          printf '80\n' > /proc/sys/net/ipv4/ip_unprivileged_port_start
+          exec runuser -m -u "$1" -- env BX_CONTAINMENT_REQUIRED=1 \
+            go test -race -v -count=1 -tags e2e -run '^TestGitProxyContainment$' -timeout 5m ./e2e
+          EOF
 
       - name: Upload failure logs
         if: failure()

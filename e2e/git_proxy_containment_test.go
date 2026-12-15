@@ -120,13 +120,21 @@ type containResult struct {
 }
 
 func TestGitProxyContainment(t *testing.T) {
+	required := os.Getenv("BX_CONTAINMENT_REQUIRED") == "1"
+	skipOrFail := func(format string, args ...any) {
+		t.Helper()
+		if required {
+			t.Fatalf(format, args...)
+		}
+		t.Skipf(format, args...)
+	}
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, i := range ifaces {
 		if i.Name != "lo" {
-			t.Skipf("run inside an isolated network namespace (found interface %s)", i.Name)
+			skipOrFail("run inside an isolated network namespace (found interface %s)", i.Name)
 		}
 	}
 	git, err := exec.LookPath("git")
@@ -222,7 +230,7 @@ if [ "$1" = get ]; then printf 'username=helper-user\npassword=helper-dummy-secr
 		t.Helper()
 		ln, err := net.Listen("tcp4", addr)
 		if err != nil {
-			t.Skipf("cannot bind %s (need an isolated network namespace): %v", addr, err)
+			skipOrFail("cannot bind %s (need an isolated network namespace): %v", addr, err)
 		}
 		if tlsConf != nil {
 			ln = tls.NewListener(ln, tlsConf)
@@ -551,6 +559,14 @@ if [ "$1" = get ]; then printf 'username=helper-user\npassword=helper-dummy-secr
 			results = append(results, res)
 
 			// Invariants.
+			if sc.name == "s0-baseline" {
+				if got.code != 0 {
+					t.Errorf("%s %v: baseline command exited %d, want 0 (stderr=%q)", sc.name, args, got.code, res.StderrTail)
+				}
+				if len(res.FakeGitHub) == 0 {
+					t.Errorf("%s %v: baseline command recorded 0 fake-github hits, want >= 1", sc.name, args)
+				}
+			}
 			for _, h := range res.TokenAt {
 				t.Errorf("%s %v: GitHub token reached %s", sc.name, args, h)
 			}
