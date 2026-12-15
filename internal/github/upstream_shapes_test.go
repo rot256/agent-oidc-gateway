@@ -641,8 +641,49 @@ func TestViewWithoutProjectScope(t *testing.T) {
 	}
 }
 
-// A refusal for a scope that fields outside the project selection need
-// (INSUFFICIENT_SCOPES located elsewhere, or without a location) is not
+// A scope refusal can name the required scope even when its location
+// doesn't identify a field. Only a project-only refusal permits a retry.
+func TestViewScopeDiagnostic(t *testing.T) {
+	for _, tc := range []struct {
+		name, operation, permission string
+		wantStatus, wantCalls       int
+	}{
+		{"issue", api.IssueView, "github:issues:read", http.StatusOK, 2},
+		{"pull request with team reviewers", api.PRView, "github:pull-requests:read", http.StatusForbidden, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			got := callAgent(t, func(r *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				req := testGraphRequest(r)
+				if answer, refused := githubscopes.Refusal(req.Query, githubscopes.RepoWorkflow...); refused {
+					for _, entry := range answer["errors"].([]any) {
+						delete(entry.(map[string]any), "locations")
+					}
+					return jsonResponse(r, http.StatusOK, answer), nil
+				}
+				return jsonResponse(r, http.StatusOK, graphViewResponse(req, githubrepo.ID("acme/widgets"))), nil
+			}, tc.operation, `{"repo":"acme/widgets","number":7}`, [2]string{tc.permission, "acme/widgets"})
+			if got.status != tc.wantStatus || int(calls.Load()) != tc.wantCalls {
+				t.Fatalf("HTTP %d after %d queries, want %d after %d", got.status, calls.Load(), tc.wantStatus, tc.wantCalls)
+			}
+			if tc.wantStatus == http.StatusOK {
+				var out struct {
+					Title    string            `json:"title"`
+					Projects []json.RawMessage `json:"projectItems"`
+				}
+				if json.Unmarshal([]byte(got.body), &out) != nil || out.Title != "title" || out.Projects == nil || len(out.Projects) != 0 {
+					t.Fatalf("want issue with empty projects, got %s", got.body)
+				}
+			} else if !strings.Contains(got.body, "lacks the read:org scope") {
+				t.Fatalf("want missing read:org, got %s", got.body)
+			}
+		})
+	}
+}
+
+// A refusal located outside the project selection, or with neither a
+// usable location nor a recognized scope diagnostic, is not
 // retried: like gh, the view fails, as a typed refusal that a retry will
 // not fix rather than an unavailable upstream.
 func TestViewWithOtherScopeMissing(t *testing.T) {

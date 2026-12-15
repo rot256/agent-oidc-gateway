@@ -643,9 +643,10 @@ func ensureCanaryIssue(ctx context.Context, client *http.Client, apiBaseURL, tok
 // runs: a branch under the canary agent's prefix holding a probe file and a
 // push-triggered workflow, and one open pull request from it.
 const (
-	realGitHubProbeBranch       = expectedCanaryBranchPrefix + "probe"
-	realGitHubProbeFile         = "gw-canary-probe.md"
-	realGitHubProbeFileBody     = "gw-canary probe file, read through bx gh pr diff\n"
+	realGitHubProbeBranch = expectedCanaryBranchPrefix + "probe"
+	realGitHubProbeFile   = "gw-canary-probe.md"
+	// The persistent probe branch predates the bx rename. Match its committed bytes.
+	realGitHubProbeFileBody     = "gw-canary probe file, read through gw gh pr diff\n"
 	realGitHubProbeWorkflowPath = ".github/workflows/gw-canary-probe.yml"
 	realGitHubProbeWorkflowName = "gw canary probe"
 	realGitHubProbeJobName      = "probe"

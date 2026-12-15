@@ -123,6 +123,7 @@ func (s *Service) graphQLWith(client, session, grant, tool, query string, vars m
 		Data   any `json:"data"`
 		Errors []struct {
 			Type      string            `json:"type"`
+			Message   string            `json:"message"`
 			Path      []json.RawMessage `json:"path"`
 			Locations []GraphQLLocation `json:"locations"`
 		} `json:"errors"`
@@ -143,7 +144,16 @@ func (s *Service) graphQLWith(client, session, grant, tool, query string, vars m
 			rateLimitWait: wait,
 		}
 		for _, e := range envelope.Errors {
-			gqlErr.Errors = append(gqlErr.Errors, GraphQLErrorEntry{Type: graphQLErrorType(e.Type), Path: graphQLErrorPath(e.Path, names), Scope: errorScope(query, e.Locations)})
+			var scope string
+			if e.Type == "INSUFFICIENT_SCOPES" {
+				scope = errorScope(query, e.Locations)
+				if scope == "" && len(e.Locations) == 0 {
+					scope = diagnosticScope(query, e.Message)
+				}
+			}
+			gqlErr.Errors = append(gqlErr.Errors, GraphQLErrorEntry{
+				Type: graphQLErrorType(e.Type), Path: graphQLErrorPath(e.Path, names), Scope: scope,
+			})
 		}
 		if gqlErr.allOfType("NOT_FOUND") {
 			return gqlErr, nil
