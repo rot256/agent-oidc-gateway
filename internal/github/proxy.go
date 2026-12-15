@@ -49,6 +49,13 @@ func proxyGrantRefusal(w http.ResponseWriter, err error) int {
 		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.ShuttingDown, "Bastion is shutting down.")
 	case errors.Is(err, credservice.ErrStoreFenced):
 		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.StoreFenced, "The namespace store is fenced pending operator verification.")
+	case errors.As(err, &missing):
+		advice := missing.AdviceFor(0)
+		if advice.Refused {
+			return proxyRefusal(w, http.StatusForbidden, errcode.PermissionDenied, credservice.MissingGrantMessage(missing.Pair, advice))
+		}
+		w.Header().Set(wire.TokenGrantMissingHeader, "1")
+		return proxyRefusal(w, http.StatusForbidden, errcode.GrantMissing, wire.TokenGrantMissingMessage+" "+wire.TokenGrantAdvice)
 	case errors.Is(err, credservice.ErrInvalidSession):
 		return proxyRefusal(w, http.StatusForbidden, errcode.IdentityInactive, "This identity no longer has access.")
 	case errors.Is(err, credservice.ErrStandingLimit):
@@ -57,13 +64,6 @@ func proxyGrantRefusal(w http.ResponseWriter, err error) int {
 		return proxyRefusal(w, http.StatusTooManyRequests, errcode.LimitReached, "This client has too many active identities. Release unused access and try again.")
 	case errors.Is(err, credservice.ErrConfigChanged):
 		return proxyRefusal(w, http.StatusConflict, errcode.AccessChanged, "Access changed during the request. Check capabilities and try again.")
-	case errors.As(err, &missing):
-		advice := missing.AdviceFor(0)
-		if advice.Refused {
-			return proxyRefusal(w, http.StatusForbidden, errcode.PermissionDenied, credservice.MissingGrantMessage(missing.Pair, advice))
-		}
-		w.Header().Set(wire.TokenGrantMissingHeader, "1")
-		return proxyRefusal(w, http.StatusForbidden, errcode.GrantMissing, wire.TokenGrantMissingMessage+" "+wire.TokenGrantAdvice)
 	case errors.Is(err, credservice.ErrAccessDenied):
 		w.Header().Set(wire.TokenGrantMissingHeader, "1")
 		return proxyRefusal(w, http.StatusForbidden, errcode.GrantMissing, wire.TokenGrantMissingMessage+" "+wire.TokenGrantAdvice)

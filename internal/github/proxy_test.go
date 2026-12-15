@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -140,6 +141,30 @@ func TestGitHubProxyAuthorizationFailureReasons(t *testing.T) {
 			wantCode:           errcode.AccessChanged,
 			wantBodyContains:   "Access changed",
 			forbidBodyContains: "Missing GitHub token grant",
+		},
+		{
+			name: "no_slot_wrapped_missing_grant_refused",
+			err: fmt.Errorf("%w: %w", credservice.ErrInvalidSession, &credservice.MissingGrantError{
+				Pair:   tokenPair,
+				Pairs:  []grants.Pair{tokenPair},
+				Advice: []credservice.PairAdvice{{Refused: true}},
+			}),
+			wantStatus:         http.StatusForbidden,
+			wantCode:           errcode.PermissionDenied,
+			wantGrantMissingHd: false,
+			forbidBodyContains: wire.TokenGrantAdvice,
+		},
+		{
+			name: "no_slot_wrapped_missing_grant_requestable",
+			err: fmt.Errorf("%w: %w", credservice.ErrInvalidSession, &credservice.MissingGrantError{
+				Pair:   tokenPair,
+				Pairs:  []grants.Pair{tokenPair},
+				Advice: []credservice.PairAdvice{{Refused: false}},
+			}),
+			wantStatus:         http.StatusForbidden,
+			wantCode:           errcode.GrantMissing,
+			wantGrantMissingHd: true,
+			wantBodyContains:   wire.TokenGrantAdvice,
 		},
 		{
 			name: "missing_grant_refused_by_policy",
