@@ -577,12 +577,6 @@ dt { color: var(--muted); font-size: .75rem; }
   border: 1px solid var(--line);
   border-radius: 4px;
 }
-.ceiling-list {
-  margin: .5rem 0 0;
-  padding-inline-start: 1.25rem;
-  font-size: .875rem;
-}
-.ceiling-list li + li { margin-top: .25rem; }
 .agent-intents {
   padding: .65rem 1.25rem;
   border-bottom: 1px solid var(--line);

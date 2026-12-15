@@ -122,9 +122,14 @@ access:
 	pageBytes, _ := io.ReadAll(respGet.Body)
 	respGet.Body.Close()
 	pageHTML := string(pageBytes)
-	for _, want := range []string{"Approve Intent", "Review service endpoints for release check", intentID, "Automatic Rule Ceiling", "token:use review@https://review.example.com"} {
+	for _, want := range []string{"Approve Intent", "Review service endpoints for release check", intentID} {
 		if !strings.Contains(pageHTML, want) {
 			t.Fatalf("intent approval page missing %q", want)
+		}
+	}
+	for _, forbid := range []string{"Automatic Rule Ceiling", "ceiling-list", "token:use review@https://review.example.com"} {
+		if strings.Contains(pageHTML, forbid) {
+			t.Fatalf("intent approval page must not render %q", forbid)
 		}
 	}
 

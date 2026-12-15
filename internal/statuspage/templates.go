@@ -493,16 +493,8 @@ const approvePageHTML = `
     <dl class="identity-details">
       <div><dt>Intent ID</dt><dd><code>{{.IntentID}}</code></dd></div>
       <div><dt>Lifetime</dt><dd>{{.LifetimeLabel}}</dd></div>
-      <div><dt>Scope</dt><dd>{{if .Scope}}{{range $i, $r := .Scope}}{{if $i}}, {{end}}<code><bdi>{{$r}}</bdi></code>{{end}}{{else}}Any target within the rules below{{end}}</dd></div>
+      <div><dt>Scope</dt><dd>{{if .Scope}}{{range $i, $r := .Scope}}{{if $i}}, {{end}}<code><bdi>{{$r}}</bdi></code>{{end}}{{else}}Any target within configured auto rules{{end}}</dd></div>
     </dl>
-  </section>
-
-  <section class="card panel" aria-labelledby="intent-ceiling">
-    <h2 id="intent-ceiling">Automatic Rule Ceiling</h2>
-    <p class="muted">Approving this intent lets automatic deciders grant permissions only within these rules:</p>
-    <ul class="ceiling-list">
-      {{range .Ceiling}}<li>{{if .Action}}<strong>{{.Action}}</strong> {{end}}<code><bdi>{{.Raw}}</bdi></code>{{if .RawSecret}} <span class="pill danger">Unsafe</span>{{else if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}{{if .CanApprovePR}} <span class="term warning-text">Can approve pull requests.</span>{{end}}{{if .GitHubTokenWarning}} <span class="term warning-text">{{.GitHubTokenWarning}}</span>{{end}}</li>{{end}}
-    </ul>
   </section>
   {{end}}
   {{else}}

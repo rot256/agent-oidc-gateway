@@ -481,16 +481,6 @@ func newPermissionRow(pair grants.Pair, repoName string, scope []grants.Pair) (p
 	return row, true
 }
 
-type intentCeilingRuleView struct {
-	Action             string
-	Raw                string
-	Dangerous          bool
-	RawSecret          bool
-	GitHubToken        bool
-	GitHubTokenWarning string
-	CanApprovePR       bool
-}
-
 type intentApproveView struct {
 	IntentID      string
 	Text          string
@@ -498,7 +488,6 @@ type intentApproveView struct {
 	ByteCount     int
 	Scope         []string
 	LifetimeLabel string
-	Ceiling       []intentCeilingRuleView
 }
 
 func countIntentLines(text string) int {
@@ -584,34 +573,6 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 				(view.Terms == "" || view.RequestNonce == "" || identity.Name == "" || identity.Client == "")) {
 			return data, approvalDetailsMissing
 		}
-		ceiling := make([]intentCeilingRuleView, 0, len(view.Intent.Ceiling))
-		for _, r := range view.Intent.Ceiling {
-			raw := r.Permission
-			if r.Target != "" {
-				raw += " " + r.Target
-			}
-			isDangerous := r.Permission == "hcloud:dangerous" ||
-				r.Permission == "hetzner:storage:dangerous" ||
-				r.Permission == githubpolicy.PermToken
-			if r.Permission == githubpolicy.PermContentsWrite && r.Target != "" {
-				_, ref, hasRef := strings.Cut(r.Target, "@")
-				if !hasRef || !strings.HasPrefix(ref, "agent/{agent}/") {
-					isDangerous = true
-				}
-			}
-			item := intentCeilingRuleView{
-				Action:       permissionAction(r.Permission),
-				Raw:          raw,
-				Dangerous:    isDangerous,
-				RawSecret:    r.Permission == secretpolicy.PermTokenRaw,
-				GitHubToken:  r.Permission == githubpolicy.PermToken,
-				CanApprovePR: r.Permission == githubpolicy.PermPullRequestsWrite,
-			}
-			if item.GitHubToken {
-				item.GitHubTokenWarning = githubpolicy.TokenWarning
-			}
-			ceiling = append(ceiling, item)
-		}
 		lifetimeLabel := view.Lifetime
 		if lifetimeLabel == "" && view.Intent.Lifetime > 0 {
 			lifetimeLabel = grantval.FormatLifetime(view.Intent.Lifetime)
@@ -623,7 +584,6 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 			ByteCount:     len(view.Intent.Text),
 			Scope:         slices.Clone(view.Intent.Scope),
 			LifetimeLabel: lifetimeLabel,
-			Ceiling:       ceiling,
 		}
 		data.CanDecide = view.State == credservice.RequestPending
 		return data, ""

@@ -70,7 +70,7 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 		t.Fatalf("CreateIntent: %v", err)
 	}
 
-	// 1. GET /approve/<id> renders intent text escaped, agent ID, scope, lifetime, and ceiling.
+	// 1. GET /approve/<id> renders intent text escaped, agent ID, scope, and lifetime (without the rule ceiling).
 	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/approve/"+created.RequestID, nil)
 	req.AddCookie(cookie)
 	resp, err := client.Do(req)
@@ -92,12 +92,15 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 		created.IntentID,
 		"acme/app",
 		"3h",
-		"Automatic Rule Ceiling",
-		"github:contents:read acme/*",
 		id.Client(),
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("approval page missing %q\nbody:\n%s", want, body)
+		}
+	}
+	for _, forbid := range []string{"Automatic Rule Ceiling", "ceiling-list", "github:contents:read acme/*"} {
+		if strings.Contains(body, forbid) {
+			t.Errorf("approval page must not render %q\nbody:\n%s", forbid, body)
 		}
 	}
 
@@ -204,7 +207,7 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 	}
 }
 
-func TestIntentApprovalCeilingWarningsAndAuthz(t *testing.T) {
+func TestIntentApprovalHidesCeilingAndChecksAuthz(t *testing.T) {
 	jevSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
@@ -275,14 +278,21 @@ func TestIntentApprovalCeilingWarningsAndAuthz(t *testing.T) {
 		return resp.StatusCode, string(b)
 	}
 
-	// Approval page shows rule labels and warnings (PR:Write, Can approve pull requests, Dangerous for github:token).
+	// Approval page omits the automatic rule ceiling section (the ceiling stays enforced and sent to deciders).
 	st, body := get("/approve/"+created.RequestID, cookie)
 	if st != http.StatusOK {
 		t.Fatalf("GET approve = %d", st)
 	}
-	for _, want := range []string{"GitHub PR:Write", "Can approve pull requests.", "Dangerous", "GitHub:Token"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("intent approval ceiling missing %q\n%s", want, body)
+	for _, forbid := range []string{
+		"Automatic Rule Ceiling",
+		"ceiling-list",
+		"GitHub PR:Write",
+		"Can approve pull requests.",
+		"GitHub:Token",
+		"github:contents:read acme/*",
+	} {
+		if strings.Contains(body, forbid) {
+			t.Errorf("intent approval page must not display %q\n%s", forbid, body)
 		}
 	}
 
