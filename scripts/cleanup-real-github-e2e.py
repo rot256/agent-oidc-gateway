@@ -98,9 +98,11 @@ def repo_path(repo_slug: str) -> str:
 
 
 # Unified strict validators for cleanup API responses (identical rules in
-# Python here and Go in e2e/real_github_oracle_test.go). Every API response
-# MUST pass its object validator before any field is read; any failure is
-# treated as ambiguous, keeping the object and any linked refs pending.
+# Python here and Go in e2e/real_github_oracle_test.go). Every API object read
+# to make a cleanup decision MUST pass its object validator before any field is
+# used (PATCH calls check HTTP 200, and the independent post-PATCH numbered GET
+# readback confirms identity and closure). Any validation failure is treated as
+# ambiguous, keeping the object and any linked refs pending.
 
 
 def is_valid_git_sha(value) -> bool:

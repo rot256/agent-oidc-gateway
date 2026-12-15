@@ -2014,7 +2014,8 @@ print("ok")
 		expectNoHTTP  bool
 		expectNoPatch bool
 		draftEntry    manifestProjectDraftEntry
-		itemListRaw   string // for Go cleanupProjectDraftByTitle item-list validation
+		itemListRaw   string // for Go cleanupProjectDraftByTitle item-list validation (Go-only)
+		goOnly        bool
 		handler       func(w http.ResponseWriter, r *http.Request, getCount int)
 	}
 
@@ -2306,6 +2307,7 @@ print("ok")
 			name:         "project-draft-null-item-list",
 			kind:         "project_draft",
 			expectNoHTTP: true,
+			goOnly:       true,
 			draftEntry:   manifestProjectDraftEntry{Owner: author, ProjectNumber: 1, TokenKind: tokenKindClassicBroad, DraftTitle: "gw draft"},
 			itemListRaw:  `{"items":null,"totalCount":0}`,
 		},
@@ -2313,6 +2315,7 @@ print("ok")
 			name:         "project-draft-missing-item-id",
 			kind:         "project_draft",
 			expectNoHTTP: true,
+			goOnly:       true,
 			draftEntry:   manifestProjectDraftEntry{Owner: author, ProjectNumber: 1, TokenKind: tokenKindClassicBroad, DraftTitle: "gw draft"},
 			itemListRaw:  `{"items":[{"title":"gw draft"}],"totalCount":1}`,
 		},
@@ -2473,8 +2476,52 @@ print("ok")
 
 	for _, tc := range cases {
 		t.Run("go/"+tc.name, func(t *testing.T) { runCase(t, tc, false) })
-		t.Run("python/"+tc.name, func(t *testing.T) { runCase(t, tc, true) })
+		if !tc.goOnly {
+			t.Run("python/"+tc.name, func(t *testing.T) { runCase(t, tc, true) })
+		}
 	}
+
+	// The Python REST fallback never deletes ProjectV2 draft items; verify
+	// separately that a valid unretired draft fails with the pending-draft
+	// message and preserves the exact record in the saved manifest.
+	t.Run("python/project-draft-valid-kept-pending", func(t *testing.T) {
+		mp := filepath.Join(t.TempDir(), "draft-pending.json")
+		m, err := newCanaryCleanupManifest(mp, "710a1", "https://api.github.com")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantEntry := manifestProjectDraftEntry{
+			Owner:         author,
+			ProjectNumber: 1,
+			TokenKind:     tokenKindClassicBroad,
+			DraftTitle:    "gw draft pending",
+		}
+		m.recordProjectDraft(t, wantEntry)
+		cmd := exec.Command("python3", filepath.Join("..", "scripts", "cleanup-real-github-e2e.py"), "--manifest", mp)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GW_E2E_GITHUB_PAT=" + token}
+		out, runErr := cmd.CombinedOutput()
+		if runErr == nil {
+			t.Fatalf("python valid pending draft unexpectedly exited 0:\n%s", out)
+		}
+		if !strings.Contains(string(out), "pending unretired project draft") || !strings.Contains(string(out), "not confirmed deleted; preserving manifest") {
+			t.Fatalf("python valid pending draft missing expected message:\n%s", out)
+		}
+		raw, err := os.ReadFile(mp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var persisted canaryCleanupManifestData
+		if err := json.Unmarshal(raw, &persisted); err != nil {
+			t.Fatal(err)
+		}
+		if len(persisted.ProjectDrafts) != 1 || persisted.ProjectDrafts[0].Retired {
+			t.Fatalf("expected 1 unretired project draft preserved, got %+v", persisted.ProjectDrafts)
+		}
+		got := persisted.ProjectDrafts[0]
+		if got.Owner != wantEntry.Owner || got.ProjectNumber != wantEntry.ProjectNumber || got.DraftTitle != wantEntry.DraftTitle || got.TokenKind != wantEntry.TokenKind {
+			t.Fatalf("preserved draft = %+v, want %+v", got, wantEntry)
+		}
+	})
 }
 
 // TestAttemptDisposableRefusedPush verifies expected refusal succeeds without

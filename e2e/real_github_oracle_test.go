@@ -1774,9 +1774,12 @@ func (c canaryCleaner) repoOwner() string {
 }
 
 // Unified strict validators for cleanup API responses (identical rules in
-// Go here and Python in scripts/cleanup-real-github-e2e.py). Every API response
-// MUST pass its object validator before any field is read; any failure is
-// treated as ambiguous, keeping the object and any linked refs pending.
+// Go here and Python in scripts/cleanup-real-github-e2e.py). Every API object
+// read to make a cleanup decision MUST pass its object validator before any
+// field is used (PATCH calls check the HTTP status code, and the independent
+// post-PATCH numbered GET readback confirms identity and closure). Any
+// validation failure is treated as ambiguous, keeping the object and any
+// linked refs pending.
 
 func isValidGitSHA(s string) bool {
 	if len(s) != 40 {
@@ -2152,13 +2155,15 @@ func (pr restPRIdentity) matchesNumbered(wantNum int, headBranch, baseBranch, ti
 
 // cleanupPREntry closes and verifies owned open pull requests matching e (head,
 // recorded base, author, and title prefix) before any associated branches may
-// be deleted. Every API response passes validatePRResponse before any field is
-// used. Rechecks full PR identity (including exact positive PR number)
-// immediately before closing and again when confirming closure. A 404 on a
-// recorded PR, a negative recorded PR number, any malformed or ambiguous PR
-// payload, or a failed verification fails loudly and keeps both linked refs
-// pending. Only a matching PR confirmed with merged=true contributes a
-// validated merge_commit_sha, which is persisted BEFORE retiring the PR.
+// be deleted. Every PR object read to make a cleanup decision passes
+// validatePRResponse before any field is used (PATCH checks status 200 and
+// the independent post-PATCH numbered GET confirms closure). Rechecks full PR
+// identity (including exact positive PR number) immediately before closing and
+// again when confirming closure. A 404 on a recorded PR, a negative recorded PR
+// number, any malformed or ambiguous PR payload, or a failed verification fails
+// loudly and keeps both linked refs pending. Only a matching PR confirmed with
+// merged=true contributes a validated merge_commit_sha, which is persisted
+// BEFORE retiring the PR.
 func (c canaryCleaner) cleanupPREntry(ctx context.Context, e manifestPREntry) (closed []int, mergeSHAs []string, err error) {
 	if !isValidBranchName(e.HeadBranch) {
 		return nil, nil, fmt.Errorf("PR %s %q has invalid recorded head_branch; keeping linked refs pending", c.repoSlug, e.HeadBranch)
@@ -2408,10 +2413,12 @@ func (is restIssueIdentity) matches(title, bodyMarker, author string) bool {
 
 // cleanupIssueEntry verifies exact non-PR identity (title, unique bodyMarker,
 // author, exact positive number, and valid open/closed state) before and after
-// closing an owned issue. Every API response passes validateIssueResponse
-// before any field is read. When number == 0, it collects all matching
-// candidates from a stable paginated listing before closing any and returns an
-// error if pagination is incomplete or any item/page is malformed.
+// closing an owned issue. Every issue object read to make a cleanup decision
+// passes validateIssueResponse before any field is read (PATCH checks status
+// 200 and the independent post-PATCH numbered GET confirms closure). When
+// number == 0, it collects all matching candidates from a stable paginated
+// listing before closing any and returns an error if pagination is incomplete
+// or any item/page is malformed.
 func (c canaryCleaner) cleanupIssueEntry(ctx context.Context, e manifestIssueEntry) ([]int, error) {
 	if e.Number < 0 {
 		return nil, fmt.Errorf("issue %s %q has invalid negative recorded number %d; keeping pending", c.repoSlug, e.Title, e.Number)
