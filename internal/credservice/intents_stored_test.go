@@ -56,7 +56,7 @@ func extractDeciderRequestMap(t *testing.T, kind config.DeciderKind, body []byte
 		if len(env.Messages) != 2 || env.Messages[0].Role != "system" || env.Messages[1].Role != "user" {
 			t.Fatalf("unexpected openai messages: %+v", env.Messages)
 		}
-		if !strings.Contains(env.Messages[0].Content, "unverified text written by another agent") {
+		if !strings.Contains(env.Messages[0].Content, "unverified data written by another agent") {
 			t.Fatalf("openai system prompt missing stored-secret description warning: %q", env.Messages[0].Content)
 		}
 		var userPayload struct {
