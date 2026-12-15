@@ -482,11 +482,15 @@ func newPermissionRow(pair grants.Pair, repoName string, scope []grants.Pair) (p
 }
 
 type intentApproveView struct {
-	IntentID  string
-	Text      string
-	LineCount int
-	ByteCount int
-	Term      grantTerm
+	IntentID         string
+	Text             string
+	ReplacesIntentID string
+	ReplacesText     string
+	CurrentLines     []intentDiffLine
+	ProposedLines    []intentDiffLine
+	LineCount        int
+	ByteCount        int
+	Term             grantTerm
 }
 
 func countIntentLines(text string) int {
@@ -578,13 +582,19 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 		term := grantTerm{
 			Lifetime: grantLifetime("", view.Intent.Lifetime, view.Intent.Refresh, view.Intent.MaxLifetime),
 		}
-		data.Intent = &intentApproveView{
-			IntentID:  view.Intent.IntentID,
-			Text:      view.Intent.Text,
-			LineCount: countIntentLines(view.Intent.Text),
-			ByteCount: len(view.Intent.Text),
-			Term:      term,
+		iv := &intentApproveView{
+			IntentID:         view.Intent.IntentID,
+			Text:             view.Intent.Text,
+			ReplacesIntentID: view.Intent.ReplacesIntentID,
+			ReplacesText:     view.Intent.ReplacesText,
+			LineCount:        countIntentLines(view.Intent.Text),
+			ByteCount:        len(view.Intent.Text),
+			Term:             term,
 		}
+		if view.Intent.ReplacesIntentID != "" {
+			iv.CurrentLines, iv.ProposedLines = computeIntentSideDiff(view.Intent.ReplacesText, view.Intent.Text)
+		}
+		data.Intent = iv
 	}
 	if len(view.Pairs) == 0 {
 		data.CanDecide = view.State == credservice.RequestPending

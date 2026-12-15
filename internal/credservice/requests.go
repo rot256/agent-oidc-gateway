@@ -1057,20 +1057,12 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			s = nil
 		}
 		existing := c.activePendingLocked(s, now)
-		if req.Intent != nil {
-			if existing != nil && existing.intent != nil {
-				if existing.intent.text != normalizedIntentText || !sameIntentTerms(existing.intent.spec, intentSpec) {
-					return nil, &intentValidationError{
-						code:    errcode.ConflictingPair,
-						status:  http.StatusConflict,
-						message: "This pending request already includes a different intent. Clear the pending request with \"bx clear\" first.",
-					}
-				}
-			} else if c.countSessionIntentsLocked(s, now) >= MaxIntentsPerIdentity {
+		if req.Intent != nil && existing != nil && existing.intent != nil {
+			if existing.intent.text != normalizedIntentText || !sameIntentTerms(existing.intent.spec, intentSpec) {
 				return nil, &intentValidationError{
-					code:    errcode.LimitReached,
-					status:  http.StatusTooManyRequests,
-					message: "Too many active or pending intents for this identity.",
+					code:    errcode.ConflictingPair,
+					status:  http.StatusConflict,
+					message: "This pending request already includes a different intent. Clear the pending request with \"bx clear\" first.",
 				}
 			}
 		}
@@ -1147,20 +1139,12 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		s = nil
 	}
 	existing := c.activePendingLocked(s, now)
-	if req.Intent != nil {
-		if existing != nil && existing.intent != nil {
-			if existing.intent.text != normalizedIntentText || !sameIntentTerms(existing.intent.spec, intentSpec) {
-				return nil, &intentValidationError{
-					code:    errcode.ConflictingPair,
-					status:  http.StatusConflict,
-					message: "This pending request already includes a different intent. Clear the pending request with \"bx clear\" first.",
-				}
-			}
-		} else if c.countSessionIntentsLocked(s, now) >= MaxIntentsPerIdentity {
+	if req.Intent != nil && existing != nil && existing.intent != nil {
+		if existing.intent.text != normalizedIntentText || !sameIntentTerms(existing.intent.spec, intentSpec) {
 			return nil, &intentValidationError{
-				code:    errcode.LimitReached,
-				status:  http.StatusTooManyRequests,
-				message: "Too many active or pending intents for this identity.",
+				code:    errcode.ConflictingPair,
+				status:  http.StatusConflict,
+				message: "This pending request already includes a different intent. Clear the pending request with \"bx clear\" first.",
 			}
 		}
 	}

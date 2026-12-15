@@ -142,6 +142,12 @@ func eventLabel(event string) string {
 		return "Automatic Decision"
 	case "intent_approved":
 		return "Intent Approved"
+	case "intent_replaced":
+		return "Intent Replaced"
+	case "replaces":
+		return "Replaces"
+	case "replaced_by":
+		return "Replaced By"
 	case "intent_expired":
 		return "Intent Expired"
 	case "intent_revoked":
@@ -486,12 +492,27 @@ const approvePageHTML = `
   {{with .Intent}}
   <section class="card panel" aria-labelledby="intent-heading">
     <div class="section-heading">
-      <h2 id="intent-heading">Intent</h2>
+      <h2 id="intent-heading">{{if .ReplacesIntentID}}Replace Intent{{else}}Intent{{end}}</h2>
       <span class="muted">{{.LineCount}} {{if eq .LineCount 1}}line{{else}}lines{{end}} · {{.ByteCount}} {{if eq .ByteCount 1}}byte{{else}}bytes{{end}}</span>
     </div>
+    {{if .ReplacesIntentID}}
+    <p class="muted">Replaces active intent <code>{{.ReplacesIntentID}}</code>. Approving ends the current intent and starts this intent with a fresh lifetime and empty decision cache.</p>
+    <div class="intent-compare">
+      <div class="intent-compare-pane">
+        <h3>Current Intent</h3>
+        <pre class="intent-text intent-diff">{{range .CurrentLines}}<span class="diff-line diff-{{.Kind}}"><span class="diff-prefix" aria-hidden="true">{{.Prefix}}</span><bdi>{{.Text}}</bdi></span>{{end}}</pre>
+      </div>
+      <div class="intent-compare-pane">
+        <h3>Proposed Intent</h3>
+        <pre class="intent-text intent-diff">{{range .ProposedLines}}<span class="diff-line diff-{{.Kind}}"><span class="diff-prefix" aria-hidden="true">{{.Prefix}}</span><bdi>{{.Text}}</bdi></span>{{end}}</pre>
+      </div>
+    </div>
+    {{else}}
     <pre class="intent-text"><bdi>{{.Text}}</bdi></pre>
+    {{end}}
     <dl class="identity-details">
       <div><dt>Intent ID</dt><dd><code>{{.IntentID}}</code></dd></div>
+      {{if .ReplacesIntentID}}<div><dt>Replaces</dt><dd><code>{{.ReplacesIntentID}}</code></dd></div>{{end}}
       <div><dt>Lifetime</dt><dd><div class="shared-lifetime">{{template "lifetime" .Term.Lifetime}}{{if .Term.Lifetime.Note}}<span class="term-inline">{{.Term.Lifetime.Note}}</span>{{end}}</div></dd></div>
     </dl>
   </section>

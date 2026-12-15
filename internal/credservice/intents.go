@@ -26,8 +26,10 @@ const (
 	MaxIntentBytes = 16 << 10
 	// DefaultIntentLifetime is the lifetime of an approved intent when omitted.
 	DefaultIntentLifetime = 4 * time.Hour
-	// MaxIntentsPerIdentity bounds active + pending intents per enrolled agent.
-	MaxIntentsPerIdentity = 16
+	// MaxActiveIntentsPerIdentity is the maximum number of live approved
+	// intents held by an enrolled agent at one time (rule 165). Submitting a
+	// new intent while one is active creates a replacement request.
+	MaxActiveIntentsPerIdentity = 1
 )
 
 // AutoDecideRateLimitError reports that an active intent's per-minute decider
@@ -228,10 +230,12 @@ type inflightDecision struct {
 }
 
 type pendingIntent struct {
-	intentID string
-	text     string
-	spec     pairGrantSpec
-	ceiling  []config.RuleSummary
+	intentID         string
+	text             string
+	replacesIntentID string
+	replacesText     string
+	spec             pairGrantSpec
+	ceiling          []config.RuleSummary
 }
 
 type intentState struct {
@@ -567,22 +571,62 @@ func parseIntentSpec(raw string, refresh *bool, lt config.GrantLifetime) (pairGr
 	return spec, nil
 }
 
-func (c *memoryCore) countSessionIntentsLocked(s *sessionState, now time.Time) int {
+func (c *memoryCore) activeIntentLocked(s *sessionState, now time.Time) *intentState {
 	if s == nil {
-		return 0
+		return nil
 	}
-	n := 0
-	for _, it := range s.intents {
-		if it.isLive(now) {
-			n++
+	for i := len(s.intentOrder) - 1; i >= 0; i-- {
+		if it := s.intents[s.intentOrder[i]]; it != nil && it.isLive(now) {
+			return it
 		}
 	}
-	for _, pr := range s.pending {
-		if pr.intent != nil && pr.state == RequestPending && now.Before(pr.expiresAt) {
-			n++
+	return nil
+}
+
+// clampGrantsToReplacedIntentLocked ensures every live grant issued under old
+// stays bounded by old's hard maximum (or expiry when no maxLifetime is set)
+// and can never outlive it or be extended by a replacement intent.
+func (c *memoryCore) clampGrantsToReplacedIntentLocked(s *sessionState, old *intentState, now time.Time) {
+	capTime := old.hardDeadline()
+	if capTime.IsZero() {
+		capTime = old.expiry()
+	}
+	if capTime.IsZero() {
+		return
+	}
+	for _, g := range s.grants {
+		if g == nil || g.revoked || g.autoIntentID != old.id {
+			continue
+		}
+		if !now.Before(capTime) {
+			c.revokeGrantLocked(g)
+			continue
+		}
+		maxFromApproval := capTime.Sub(g.approvedAt)
+		if maxFromApproval <= 0 {
+			c.revokeGrantLocked(g)
+			continue
+		}
+		changed := false
+		if g.maxLifetime == 0 || g.maxLifetime > maxFromApproval {
+			g.maxLifetime = maxFromApproval
+			changed = true
+		}
+		if g.accessDuration > maxFromApproval {
+			g.accessDuration = maxFromApproval
+			g.refreshable = false
+			changed = true
+		}
+		if g.expiry().After(capTime) {
+			g.refreshable = false
+			g.accessDuration = maxFromApproval
+			g.maxLifetime = maxFromApproval
+			changed = true
+		}
+		if changed {
+			c.scheduleGrantExpiryLocked(g, now)
 		}
 	}
-	return n
 }
 
 func (c *memoryCore) CreateIntent(ctx context.Context, identity Identity, in CreateIntentInput) (*CreateIntentResult, error) {
@@ -902,6 +946,39 @@ func (c *memoryCore) ClearIntentCache(ctx context.Context, sessionID, intentID, 
 }
 
 func (c *memoryCore) installApprovedIntentLocked(s *sessionState, pr *pendingRequest, ceiling []config.RuleSummary, actorUsername string, actorGroups []string, actorIssuer, actorSub string, now time.Time) *intentState {
+	var replacedID, replacedText string
+	for _, oldID := range slices.Clone(s.intentOrder) {
+		old := s.intents[oldID]
+		if old == nil || old.id == pr.intent.intentID {
+			continue
+		}
+		wasLive := old.isLive(now)
+		if wasLive {
+			replacedID = old.id
+			replacedText = old.text
+			c.clampGrantsToReplacedIntentLocked(s, old, now)
+		}
+		if old.expiryTimer != nil {
+			old.expiryTimer.Stop()
+			old.expiryTimer = nil
+		}
+		old.cancel()
+		old.cacheGen++
+		clear(old.cache)
+		clear(old.denyCache)
+		delete(s.intents, old.id)
+		if wasLive {
+			c.queueInfoLocked("intent_replaced",
+				"session", s.id,
+				"intent", old.id,
+				"replaced_by", pr.intent.intentID,
+				"request", pr.id,
+				"actor", actorUsername,
+			)
+		}
+	}
+	s.intentOrder = nil
+
 	itCtx, itCancel := context.WithCancel(s.ctx)
 	it := &intentState{
 		id:              pr.intent.intentID,
@@ -935,9 +1012,11 @@ func (c *memoryCore) installApprovedIntentLocked(s *sessionState, pr *pendingReq
 		s.intents = make(map[string]*intentState)
 	}
 	s.intents[it.id] = it
-	s.intentOrder = append(s.intentOrder, it.id)
+	s.intentOrder = []string{it.id}
 	c.scheduleIntentExpiryLocked(s, it, now)
 	pr.intent.ceiling = slices.Clone(ceiling)
+	pr.intent.replacesIntentID = replacedID
+	pr.intent.replacesText = replacedText
 
 	auditArgs := []any{
 		"session", s.id,
@@ -948,6 +1027,9 @@ func (c *memoryCore) installApprovedIntentLocked(s *sessionState, pr *pendingReq
 		"lifetime", grantval.FormatLifetime(it.accessDuration),
 		"refresh", it.refreshable,
 		"expires_at", expiresAt.UTC().Format(time.RFC3339Nano),
+	}
+	if replacedID != "" {
+		auditArgs = append(auditArgs, "replaces", replacedID)
 	}
 	if it.maxLifetime > 0 {
 		auditArgs = append(auditArgs,

@@ -172,9 +172,9 @@ func approvalTerms(requestID string, specs []pairWithSpec) string {
 }
 
 // reviewTermsLocked binds the displayed pair terms, optional intent terms and
-// auto ceiling, and provider evidence to the requesting enrollment and the
-// configuration under which they were reviewed.
-func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec, coverage []reviewCoverage, enrollmentExpires time.Time, defaultBranches map[string]string, intentCeiling []config.RuleSummary) string {
+// auto ceiling (plus any active intent being replaced), and provider evidence
+// to the requesting enrollment and the configuration under which they were reviewed.
+func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec, coverage []reviewCoverage, enrollmentExpires time.Time, defaultBranches map[string]string, intentCeiling []config.RuleSummary, replacesIntentID, replacesText string) string {
 	digest := sha256.New()
 	fmt.Fprintf(digest, "%q %q %q %q %d\n", approvalTerms(pr.id, specs), pr.principalID, pr.identity.Client, pr.identity.Name, enrollmentExpires.UnixNano())
 	for i, ps := range specs {
@@ -194,7 +194,7 @@ func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec,
 		fmt.Fprintln(digest)
 	}
 	if pr.intent != nil {
-		fmt.Fprintf(digest, "intent %q %d %t %d %q\n", pr.intent.intentID, pr.intent.spec.accessDur, pr.intent.spec.refresh, pr.intent.spec.maxDur, pr.intent.text)
+		fmt.Fprintf(digest, "intent %q %d %t %d %q %q %q\n", pr.intent.intentID, pr.intent.spec.accessDur, pr.intent.spec.refresh, pr.intent.spec.maxDur, pr.intent.text, replacesIntentID, replacesText)
 		for _, r := range intentCeiling {
 			fmt.Fprintf(digest, "ceiling %q %q\n", r.Permission, r.Target)
 		}
@@ -440,6 +440,7 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID, actor strin
 
 	var intentView *ApproveIntentView
 	var intentCeiling []config.RuleSummary
+	var replacesID, replacesText string
 	if pr.intent != nil {
 		intentCeiling = pr.intent.ceiling
 		if pr.state == RequestPending {
@@ -448,22 +449,29 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID, actor strin
 			} else {
 				intentCeiling = c.cfg.AutoCeiling(pr.identity.Client)
 			}
+			if cur := c.activeIntentLocked(active, now); cur != nil {
+				replacesID, replacesText = cur.id, cur.text
+			}
+		} else {
+			replacesID, replacesText = pr.intent.replacesIntentID, pr.intent.replacesText
 		}
 		approvedGrantsActive = approvedGrantsActive && active.intents[pr.intent.intentID] != nil
 		intentView = &ApproveIntentView{
-			IntentID:    pr.intent.intentID,
-			Text:        pr.intent.text,
-			Lifetime:    pr.intent.spec.accessDur,
-			MaxLifetime: pr.intent.spec.maxDur,
-			Refresh:     pr.intent.spec.refresh,
-			Ceiling:     slices.Clone(intentCeiling),
+			IntentID:         pr.intent.intentID,
+			Text:             pr.intent.text,
+			ReplacesIntentID: replacesID,
+			ReplacesText:     replacesText,
+			Lifetime:         pr.intent.spec.accessDur,
+			MaxLifetime:      pr.intent.spec.maxDur,
+			Refresh:          pr.intent.spec.refresh,
+			Ceiling:          slices.Clone(intentCeiling),
 		}
 	}
 
 	return &ApprovePageView{
 		Identity:             identity,
 		ApprovedGrantsActive: approvedGrantsActive,
-		Terms:                c.reviewTermsLocked(pr, specs, coverage, identity.EnrollmentExpires, defaultBranches, intentCeiling),
+		Terms:                c.reviewTermsLocked(pr, specs, coverage, identity.EnrollmentExpires, defaultBranches, intentCeiling, replacesID, replacesText),
 		Instance:             c.cfg.Instance,
 		RequestID:            pr.id,
 		RequestNonce:         pr.nonce,
@@ -669,11 +677,15 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	}
 
 	var intentCeiling []config.RuleSummary
+	var replacesID, replacesText string
 	if pr.intent != nil {
 		intentCeiling = c.cfg.AutoCeilingForApprover(pr.identity.Client, actorUsername, actorGroups)
+		if cur := c.activeIntentLocked(s, now); cur != nil {
+			replacesID, replacesText = cur.id, cur.text
+		}
 	}
 	coverage := c.reviewCoverageLocked(pr, specs, s, now)
-	if submitted != c.reviewTermsLocked(pr, specs, coverage, c.identityDeadlineLocked(s.principal, now), defaultBranches, intentCeiling) {
+	if submitted != c.reviewTermsLocked(pr, specs, coverage, c.identityDeadlineLocked(s.principal, now), defaultBranches, intentCeiling, replacesID, replacesText) {
 		return nil, ErrApprovalTermsChanged
 	}
 	for _, item := range specs {
@@ -813,6 +825,13 @@ func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsernam
 	c.expirePendingIfDueLocked(pr, now)
 	declined := pr.state == RequestPending
 	if declined {
+		if pr.intent != nil {
+			if active := c.active[pr.principalID]; active != nil && c.pruneSessionLocked(active, now) {
+				if cur := c.activeIntentLocked(active, now); cur != nil {
+					pr.intent.replacesIntentID, pr.intent.replacesText = cur.id, cur.text
+				}
+			}
+		}
 		c.markPendingTerminalLocked(pr, RequestDeclined, reasonRequestDeclined, now)
 	}
 	if s := c.sessionsByID[pr.sessionID]; s != nil {

@@ -61,8 +61,9 @@ The same goes for `bx run gh`, `bx ssh`, `bx aws`, `bx cf`, `bx hcloud` and
 
 - The refusal prints the exact `bx add ...` to ask a human for it. Run it,
   send its `approval_url` with the same message, and `bx wait`.
-- If your task has changed, describe the new task with a new `bx intent`
-  instead of asking for permissions one by one.
+- If your task has changed or expanded, run `bx intent` again with the whole
+  updated task instead of asking for permissions one by one; once approved, it
+  replaces your current intent.
 - "Rate limited, retry after N s": wait that long and retry.
 - If policy refuses outright, it says so; ask the human.
 

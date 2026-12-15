@@ -670,3 +670,120 @@ func TestMixedIntentAndPairsApprovalPageUI(t *testing.T) {
 		}
 	}
 }
+
+func TestIntentReplacementDiffApprovalPageUI(t *testing.T) {
+	jevSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.95,"deny":0.05},"confidence":0.95}},"model":"jev-1.14.0"}`)
+	}))
+	defer jevSrv.Close()
+
+	cfg := testStatusConfig()
+	cfg.Deciders = map[string]config.DeciderConfig{
+		"jev-main": {
+			Kind:     config.DeciderKindJev,
+			Endpoint: jevSrv.URL + "/v1/systemone",
+			Model:    "jev-latest",
+			APIKey:   secret.New("jev-key"),
+		},
+	}
+	cfg.CredentialGroups["auto-read"] = []string{"github:contents:read acme/*"}
+	cfg.Access["auto-read"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true, Decider: "jev-main"}
+
+	log := auditlog.New(&bytes.Buffer{}, 200)
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log,
+		credservice.WithGitHubRepoResolver(githubrepo.Resolve),
+		credservice.WithDeciderHTTPClient(jevSrv.Client()),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	auth := &stubUIAuth{sub: "approver-1", username: "approver-1"}
+	h := NewHandler(svc, auth, log, "gw1")
+	ts, client := newStatusTLSServer(t, h)
+	cookie := signIn(t, client, ts.URL, auth)
+	id := newUIIdentity(t, svc)
+
+	get := func(path string) string {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+		req.AddCookie(cookie)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d\n%s", path, resp.StatusCode, string(b))
+		}
+		return string(b)
+	}
+	approve := func(reqID string) string {
+		t.Helper()
+		html := get("/approve/" + reqID)
+		fields := statusform.Approval(t, html)
+		postReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/approve/"+reqID+"/continue", strings.NewReader(fields.Encode()))
+		postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		postReq.Header.Set("Origin", ts.URL)
+		postReq.AddCookie(cookie)
+		resp, err := client.Do(postReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST approve %s = %d\n%s", reqID, resp.StatusCode, string(b))
+		}
+		return string(b)
+	}
+
+	// 1. Approve initial intent.
+	it1, err := svc.CreateIntent(t.Context(), id, credservice.CreateIntentInput{
+		Text: "Read acme/app\nFix unit test\nOpen PR",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approve(it1.RequestID)
+
+	// 2. Submit replacement intent and inspect the side-by-side diff on /approve/<id>.
+	it2, err := svc.CreateIntent(t.Context(), id, credservice.CreateIntentInput{
+		Text: "Read acme/app\nFix unit and e2e tests\nOpen PR\nCheck CI",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repHTML := get("/approve/" + it2.RequestID)
+	for _, want := range []string{
+		"Replace Intent",
+		"Current Intent",
+		"Proposed Intent",
+		it1.IntentID,
+		it2.IntentID,
+		`<span class="diff-line diff-removed"><span class="diff-prefix" aria-hidden="true">-</span><bdi>Fix unit test</bdi></span>`,
+		`<span class="diff-line diff-added"><span class="diff-prefix" aria-hidden="true">&#43;</span><bdi>Fix unit and e2e tests</bdi></span>`,
+		`<span class="diff-line diff-added"><span class="diff-prefix" aria-hidden="true">&#43;</span><bdi>Check CI</bdi></span>`,
+		`<span class="diff-line diff-context"><span class="diff-prefix" aria-hidden="true"> </span><bdi>Read acme/app</bdi></span>`,
+	} {
+		if !strings.Contains(repHTML, want) {
+			t.Errorf("replacement approval page missing %q\n%s", want, repHTML)
+		}
+	}
+
+	// 3. Approve replacement -> Active Agents shows ONLY it2, and /log shows Intent Replaced.
+	approve(it2.RequestID)
+	agentsHTML := get("/")
+	if !strings.Contains(agentsHTML, it2.IntentID) || strings.Contains(agentsHTML, it1.IntentID) {
+		t.Fatalf("agents page must show only replacement intent %s (not %s)\n%s", it2.IntentID, it1.IntentID, agentsHTML)
+	}
+	logHTML := get("/log")
+	for _, want := range []string{"Intent Replaced", it1.IntentID, it2.IntentID} {
+		if !strings.Contains(logHTML, want) {
+			t.Errorf("/log missing %q\n%s", want, logHTML)
+		}
+	}
+}

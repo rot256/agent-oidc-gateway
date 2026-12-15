@@ -208,7 +208,14 @@ bx intent rm <intent_id>
 ```
 
 Each agent has at most one pending request at a time, which may hold an intent
-(at most one) together with any concrete pairs. When a `bx add` includes a new
+(at most one) together with any concrete pairs, and at most one active approved
+intent at a time. Submitting a new intent while one is already active creates a
+replacement request: the approval page shows the current approved text next to
+the proposed text with line-level differences highlighted. Approving activates
+the new intent with a fresh lifetime and empty decision cache and ends the old
+intent (`intent_replaced`), while grants already issued under the old intent
+keep running until their own expiry (bounded by the old intent's hard maximum);
+declining leaves the current intent unchanged. When a `bx add` includes a new
 pending intent alongside pairs, auto-decidable pairs in that same request are
 not auto-decided (the intent is not approved yet) and go to the human together
 with the intent. The approval page shows the intent at the top above any

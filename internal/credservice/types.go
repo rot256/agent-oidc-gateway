@@ -453,12 +453,14 @@ type ApprovePairView struct {
 // ApproveIntentView holds the intent details rendered on `/approve/<request_id>`
 // for an intent approval request.
 type ApproveIntentView struct {
-	IntentID    string
-	Text        string
-	Lifetime    time.Duration
-	MaxLifetime time.Duration
-	Refresh     bool
-	Ceiling     []config.RuleSummary
+	IntentID         string
+	Text             string
+	ReplacesIntentID string
+	ReplacesText     string
+	Lifetime         time.Duration
+	MaxLifetime      time.Duration
+	Refresh          bool
+	Ceiling          []config.RuleSummary
 }
 
 // ApprovePageView holds all non-secret details rendered on `/approve/<request_id>` (§5.2 step 4).

@@ -577,6 +577,46 @@ dt { color: var(--muted); font-size: .75rem; }
   border: 1px solid var(--line);
   border-radius: 4px;
 }
+.intent-compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: .75rem;
+  margin: .5rem 0 .75rem;
+}
+.intent-compare-pane h3 {
+  margin: 0 0 .35rem;
+  font-size: .8125rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.intent-compare-pane .intent-text {
+  margin: 0;
+  padding: .4rem 0;
+}
+.intent-diff .diff-line {
+  display: block;
+  padding: .05rem .65rem;
+}
+.intent-diff .diff-prefix {
+  display: inline-block;
+  width: 1.25em;
+  user-select: none;
+  color: var(--muted);
+}
+.intent-diff .diff-removed {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+.intent-diff .diff-removed .diff-prefix {
+  color: var(--danger);
+}
+.intent-diff .diff-added {
+  background: var(--badge-ci-bg);
+  color: var(--badge-ci-fg);
+}
+.intent-diff .diff-added .diff-prefix {
+  color: var(--badge-ci-fg);
+}
 .agent-intents {
   padding: .65rem 1.25rem;
   border-bottom: 1px solid var(--line);

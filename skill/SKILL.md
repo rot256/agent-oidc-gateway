@@ -88,7 +88,9 @@ Rules of thumb:
   `bx intent "<text>"` (or on stdin), send its `approval_url` with the same
   `Please approve <approval_url>` message, and wait with `bx wait`; Bxtion can
   then auto-approve pairs within that intent and the configured rule ceiling
-  (auto grants never outlive the intent). If an implicit wrapper command
+  (auto grants never outlive the intent). At most one active intent per agent:
+  if the task changes or expands, run `bx intent` again with the whole updated
+  task, which replaces the current intent once approved. If an implicit wrapper command
   (`bx gh`, `bx git`, etc.) is not auto-approved it fails closed without
   creating a request—run `bx add` explicitly when human approval is needed.
   `bx add` still works normally without an intent.

@@ -103,7 +103,12 @@ bx rm --all                   # release every grant
   creating a pending request (run `bx add` to ask the human). Commit and tag
   signing (`sign:commit`, `sign:tag`) are decided like any other permission
   under an approved intent (both on `bx add` and implicitly on `git commit -S`
-  or `git tag -s`). `bx add` still works normally without an intent.
+  or `git tag -s`). Each agent has at most one active intent at a time: if your
+  task changes or expands, submit a new `bx intent` (or `bx add --intent`) with
+  the whole updated task; approving it replaces the current intent (ending the
+  old one with a fresh lifetime and cleared decision cache while keeping already
+  issued grants alive until their own expiry), and declining leaves the current
+  intent unchanged. `bx add` still works normally without an intent.
 
 ## Terminal reasons
 

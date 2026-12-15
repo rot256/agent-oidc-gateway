@@ -190,8 +190,37 @@ access:
 		t.Fatalf("agents page must not render intent Scope")
 	}
 
-	// 6. Revoking intent via bx intent rm stops further automatic grants.
-	if rmIntent := runGW(nil, "intent", "rm", intentID); rmIntent.code != 0 || !strings.Contains(rmIntent.out, "status: revoked") {
+	// 6. Submit a replacement intent while intentID is active: approval page renders
+	//    Current Intent vs Proposed Intent diff; approving replaces intentID cleanly.
+	repIntentRes := runGW(nil, "intent", "--lifetime", "2h", "Review service endpoints for release check\nAlso inspect deployment status")
+	if repIntentRes.code != 10 || repIntentRes.err != "" {
+		t.Fatalf("bx intent replacement: %+v", repIntentRes)
+	}
+	repIntentID := extractCLIField(t, repIntentRes.out, "intent_id: ")
+	repReqID := extractCLIField(t, repIntentRes.out, "request_id: ")
+	repApproveURL := extractCLIField(t, repIntentRes.out, "approval_url: ")
+	repGetReq, _ := http.NewRequest(http.MethodGet, repApproveURL, nil)
+	repGetResp, err := ui.Do(repGetReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repPageBytes, _ := io.ReadAll(repGetResp.Body)
+	repGetResp.Body.Close()
+	repPageHTML := string(repPageBytes)
+	for _, want := range []string{"Replace Intent", "Current Intent", "Proposed Intent", intentID, repIntentID, "diff-added", "Also inspect deployment status"} {
+		if !strings.Contains(repPageHTML, want) {
+			t.Fatalf("replacement approval page missing %q", want)
+		}
+	}
+	repForm := loadForm(t, ui, repApproveURL, "/approve/"+repReqID+"/continue")
+	submitForm(t, ui, f.uiOrigin, repForm, http.StatusOK)
+	listRep := runGW(nil, "intent", "list")
+	if listRep.code != 0 || !strings.Contains(listRep.out, repIntentID) || strings.Contains(listRep.out, intentID) || !strings.Contains(listRep.out, "cached=0") {
+		t.Fatalf("bx intent list after replacement = %+v (want only %s with cached=0)", listRep, repIntentID)
+	}
+
+	// 7. Revoking active replacement intent via bx intent rm stops further automatic grants.
+	if rmIntent := runGW(nil, "intent", "rm", repIntentID); rmIntent.code != 0 || !strings.Contains(rmIntent.out, "status: revoked") {
 		t.Fatalf("bx intent rm: %+v", rmIntent)
 	}
 	if rmGrant := runGW(nil, "rm", "token:use=review@https://review.example.com"); rmGrant.code != 0 {

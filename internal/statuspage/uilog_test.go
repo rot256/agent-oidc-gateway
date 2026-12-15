@@ -1168,6 +1168,8 @@ func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 		"reason":           {},
 		"ref":              {},
 		"refresh":          {},
+		"replaced_by":      {},
+		"replaces":         {},
 		"result":           {},
 		"session":          {},
 		"sessions_revoked": {},
