@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 )
@@ -77,7 +78,7 @@ func IsAuthenticationError(err error) bool {
 		}
 		if apiErr.Status == http.StatusForbidden {
 			switch apiErr.Code {
-			case "client_disabled", "enrollment_expired", "identity_inactive", "cutoff_active":
+			case errcode.ClientDisabled.String(), errcode.EnrollmentExpired.String(), errcode.IdentityInactive.String(), errcode.CutoffActive.String():
 				return true
 			}
 		}
@@ -94,7 +95,7 @@ func FormatGitHubAPIError(err error) string {
 	var apiErr *RemoteAPIError
 	if errors.As(err, &apiErr) {
 		msg := apiErr.Error() // safe by construction
-		if apiErr.Status == http.StatusNotFound && apiErr.Code == "not_found" {
+		if apiErr.Status == http.StatusNotFound && apiErr.Code == errcode.NotFound.String() {
 			msg = "Bxtion error (404 not_found): GitHub target not found"
 		}
 		if apiErr.Status == http.StatusTooManyRequests && apiErr.RetryAfter > 0 {
@@ -130,7 +131,7 @@ func (s *GatewaySession) CallGitHubRaw(ctx context.Context, operation string, pa
 		return err
 	}
 	if !isSafeSinglePathSegment(operation) {
-		return &RemoteAPIError{Status: http.StatusNotFound, Code: "not_found"}
+		return &RemoteAPIError{Status: http.StatusNotFound, Code: errcode.NotFound.String()}
 	}
 	if len(payload) > githubapi.MaxRequestBytes {
 		return ErrGitHubRequestTooLarge

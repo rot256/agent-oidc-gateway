@@ -15,6 +15,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"golang.org/x/sys/unix"
 )
@@ -301,13 +302,13 @@ func rejectionText(reason error) string {
 		return "its certificate expired"
 	case errors.Is(reason, ErrIssuerRotated):
 		return "Bxtion's client CA changed"
-	case errors.As(reason, &apiErr) && apiErr.Code == "client_disabled":
+	case errors.As(reason, &apiErr) && apiErr.Code == errcode.ClientDisabled.String():
 		return "its client was cut off or removed"
-	case errors.As(reason, &apiErr) && apiErr.Code == "enrollment_expired":
+	case errors.As(reason, &apiErr) && apiErr.Code == errcode.EnrollmentExpired.String():
 		return "its enrollment expired"
-	case errors.As(reason, &apiErr) && apiErr.Code == "issuer_changed":
+	case errors.As(reason, &apiErr) && apiErr.Code == errcode.IssuerChanged.String():
 		return "Bxtion's client CA changed"
-	case errors.As(reason, &apiErr) && apiErr.Code == "certificate_expired":
+	case errors.As(reason, &apiErr) && apiErr.Code == errcode.CertificateExpired.String():
 		return "its certificate expired"
 	default:
 		return "rejected by Bxtion"
@@ -1292,7 +1293,7 @@ func checkExistingIdentityLocked(
 	var apiErr *RemoteAPIError
 	if errors.As(probeErr, &apiErr) {
 		switch {
-		case apiErr.Status == http.StatusUnauthorized && (apiErr.Code == "unauthorized" || apiErr.Code == "issuer_changed"):
+		case apiErr.Status == http.StatusUnauthorized && (apiErr.Code == errcode.Unauthorized.String() || apiErr.Code == errcode.IssuerChanged.String()):
 			// Pinned 401 (no acceptable client cert requested or issuer
 			// changed): only the separate bootstrap issuer check can tell.
 			return runIssuerRotationBootstrapCheck(ctx, existing, endpoint, bootstrapToken, tokenErr, nowFn)

@@ -17,6 +17,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
@@ -340,20 +341,20 @@ func parseRemoteAPIError(resp *http.Response, body []byte) *RemoteAPIError {
 		if len(env.Error.Need) > 0 {
 			apiErr.Need = sanitizeGrantNeeds(env.Error.Need)
 		}
-		if apiErr.Status == http.StatusForbidden && apiErr.Code == "permission_denied" && len(env.Error.Pairs) == 0 {
+		if apiErr.Status == http.StatusForbidden && apiErr.Code == errcode.PermissionDenied.String() && len(env.Error.Pairs) == 0 {
 			apiErr.policyMessage = boundedPolicyMessage(env.Error.Message)
 		}
-		if apiErr.Status == http.StatusBadRequest && apiErr.Code == codeInvalidTarget {
+		if apiErr.Status == http.StatusBadRequest && apiErr.Code == errcode.InvalidTarget.String() {
 			apiErr.targetMessage = boundedPolicyMessage(env.Error.Message)
 		}
-		if apiErr.Status == http.StatusBadRequest && apiErr.Code == "project_not_found" {
+		if apiErr.Status == http.StatusBadRequest && apiErr.Code == errcode.ProjectNotFound.String() {
 			apiErr.ProjectTitle = env.Error.ProjectTitle
 			apiErr.ItemURL = SanitizeDisplayText(env.Error.ItemURL)
 		}
 		if _, _, known := safeRemoteErrorInfo(apiErr.Status, apiErr.Code); known && slices.Contains(gatewayReasonCodes, apiErr.Code) {
 			apiErr.reasonMessage = boundedPolicyMessage(env.Error.Message)
 		}
-		if apiErr.Code == codeAWSTargetRequired || apiErr.Code == codeAWSPolicyTooLarge {
+		if apiErr.Code == errcode.AWSTargetRequired.String() || apiErr.Code == errcode.AWSPolicyTooLarge.String() {
 			_ = strictjson.Unmarshal(env.Error.AWSCandidates, &apiErr.awsCandidates)
 			apiErr.awsOmittedCandidates = max(0, env.Error.AWSOmittedCandidates)
 		}

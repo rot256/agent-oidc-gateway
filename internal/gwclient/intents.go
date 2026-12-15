@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 )
 
 const (
@@ -102,7 +104,7 @@ func (s *GatewaySession) DeleteIntent(ctx context.Context, intentID string) (Del
 	}
 	intentID = strings.TrimSpace(intentID)
 	if intentID == "" || strings.Contains(intentID, "/") {
-		return DeleteIntentResult{}, &RemoteAPIError{Status: http.StatusNotFound, Code: "intent_not_found"}
+		return DeleteIntentResult{}, &RemoteAPIError{Status: http.StatusNotFound, Code: errcode.IntentNotFound.String()}
 	}
 	var out DeleteIntentResult
 	targetURL := s.Endpoint.Origin.Canonical + RouteIntents + "/" + url.PathEscape(intentID)

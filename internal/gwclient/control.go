@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/requestid"
 )
@@ -443,7 +444,7 @@ func (s *GatewaySession) GetDocs(ctx context.Context, topic string) (string, err
 		topic = DefaultDocsTopic
 	}
 	if !isSafeSinglePathSegment(topic) {
-		return "", &RemoteAPIError{Status: http.StatusNotFound, Code: "topic_not_found"}
+		return "", &RemoteAPIError{Status: http.StatusNotFound, Code: errcode.TopicNotFound.String()}
 	}
 	targetURL, err := s.buildPathURL(RouteDocsPrefix+topic, nil)
 	if err != nil {
@@ -593,7 +594,7 @@ func (s *GatewaySession) getStatusPath(ctx context.Context, baseRoute, id, gener
 		return RequestView{}, &ProtocolError{Problem: "pending request is missing pending_id"}
 	}
 	if !requestid.Valid(id) {
-		return RequestView{}, &RemoteAPIError{Status: http.StatusNotFound, Code: "request_not_found"}
+		return RequestView{}, &RemoteAPIError{Status: http.StatusNotFound, Code: errcode.RequestNotFound.String()}
 	}
 	if waitSeconds < 0 {
 		waitSeconds = 0
@@ -804,12 +805,12 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 			// Pending requests live in Bxtion's memory: one it no
 			// longer knows, while gw waits on it, was lost when the
 			// Bxtion restarted.
-			if baseRoute == RoutePendingRequests && apiErr.Status == http.StatusNotFound && apiErr.Code == "request_not_found" {
+			if baseRoute == RoutePendingRequests && apiErr.Status == http.StatusNotFound && apiErr.Code == errcode.RequestNotFound.String() {
 				return RequestView{}, ErrPendingRequestLost
 			}
 			// An unrelated server config reload wakes active long-polls with
 			// 409 access_changed; back off briefly and re-poll under the new version.
-			if apiErr.Status == http.StatusConflict && apiErr.Code == "access_changed" && consecutiveConflicts < maxConsecutiveWaitConflicts {
+			if apiErr.Status == http.StatusConflict && apiErr.Code == errcode.AccessChanged.String() && consecutiveConflicts < maxConsecutiveWaitConflicts {
 				consecutiveConflicts++
 				if sErr := sleepContext(ctx, conflictBackoff); sErr != nil {
 					return RequestView{}, sErr
@@ -821,7 +822,7 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 			// Two concurrent long-polls per identity return 429 limit_reached.
 			// Compare RetryAfter as an integer before converting to time.Duration.
 			if apiErr.Status == http.StatusTooManyRequests &&
-				(apiErr.Code == "limit_reached" || apiErr.Code == "rate_limited") &&
+				(apiErr.Code == errcode.LimitReached.String() || apiErr.Code == errcode.RateLimited.String()) &&
 				consecutiveRateLimits < maxConsecutiveWaitRateLimits {
 				var delay time.Duration
 				if apiErr.RetryAfter > 0 {

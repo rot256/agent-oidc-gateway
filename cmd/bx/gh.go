@@ -19,6 +19,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/ghtext"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -2238,7 +2239,7 @@ func execGHPRReady(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 	}, &res)
 	if err != nil {
 		var apiErr *gwclient.RemoteAPIError
-		if errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict && apiErr.Code == "pr_closed" {
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict && apiErr.Code == errcode.PRClosed.String() {
 			fmt.Fprintf(opts.stderr, "%s Pull request %s#%d is closed. Only draft pull requests can be marked as \"ready for review\"\n",
 				ioState.cs.failureIcon(), cleanRepo, num)
 			return exitGHError
@@ -2849,16 +2850,16 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 		if err != nil {
 			var apiErr *gwclient.RemoteAPIError
 			if errors.As(err, &apiErr) {
-				if apiErr.Code == "too_many_job_logs" {
+				if apiErr.Code == errcode.TooManyJobLogs.String() {
 					// cli/cli v2.107.0 pkg/cmd/run/view/view.go#L349-L354
 					fmt.Fprintln(opts.stderr, "too many API requests needed to fetch logs; try narrowing down to a specific job with the `--job` option")
 					return exitGHError
 				}
-				if apiErr.Code == "job_in_progress" && jobID > 0 {
+				if apiErr.Code == errcode.JobInProgress.String() && jobID > 0 {
 					fmt.Fprintf(opts.stderr, "job %d is still in progress; logs will be available when it is complete\n", jobID)
 					return exitGHError
 				}
-				if apiErr.Code == "run_in_progress" {
+				if apiErr.Code == errcode.RunInProgress.String() {
 					msgRunID := runID
 					if msgRunID == 0 && jobID > 0 {
 						var meta githubapi.CIRunViewResult

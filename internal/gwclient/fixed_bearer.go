@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
@@ -43,9 +44,9 @@ func (s *GatewaySession) acquireFixedBearer(ctx context.Context, req fixedBearer
 		var remote *RemoteAPIError
 		if errors.As(err, &remote) {
 			switch {
-			case remote.Status == http.StatusForbidden && remote.Code == "grant_missing":
+			case remote.Status == http.StatusForbidden && remote.Code == errcode.GrantMissing.String():
 				return fixedBearer{}, req.missingGrant(remote.Need)
-			case remote.Status == http.StatusTooManyRequests && remote.Code == codeBearerLimit:
+			case remote.Status == http.StatusTooManyRequests && remote.Code == errcode.BearerLimit.String():
 				if remote.RetryAfter > 0 {
 					return fixedBearer{}, safeError(fmt.Sprintf("live bearer limit reached; retry in %s", time.Duration(remote.RetryAfter)*time.Second))
 				}

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -197,7 +198,7 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 				}
 			}
 			return nil, newMissingGrantError(ErrRawGrant, "", remote.Need)
-		case remote.Status == http.StatusNotFound && remote.Code == codeStoredMissing:
+		case remote.Status == http.StatusNotFound && remote.Code == errcode.StoredMissing.String():
 			if len(remote.Pairs) == 1 {
 				i := remote.Pairs[0].Index
 				if i >= 0 && i < len(refs) {
@@ -205,7 +206,7 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 				}
 			}
 			return nil, ErrStoredMissing
-		case remote.Status == http.StatusRequestEntityTooLarge && remote.Code == codeRawSizeLimit:
+		case remote.Status == http.StatusRequestEntityTooLarge && remote.Code == errcode.RawSizeLimit.String():
 			return nil, safeError("raw values exceed the environment or Bxtion response size limit")
 		case remote.Status == http.StatusTooManyRequests && remote.RetryAfter > 0:
 			return nil, safeWrap(fmt.Sprintf("raw redemption failed: %s. Retry in %s", remote.Error(), time.Duration(remote.RetryAfter)*time.Second), remote)
@@ -245,8 +246,8 @@ func decodeRawValues(in rawRedeemRequest, body []byte) ([]*string, error) {
 		if result.Value == nil {
 			// A stored secret is missing when it is gone or when no
 			// token:redeem grant covers it.
-			if !in.AllowMissing || result.Error == nil || result.Error.Code != "grant_missing" &&
-				(in.Items[i].Stored == "" || result.Error.Code != codeStoredMissing) {
+			if !in.AllowMissing || result.Error == nil || result.Error.Code != errcode.GrantMissing.String() &&
+				(in.Items[i].Stored == "" || result.Error.Code != errcode.StoredMissing.String()) {
 				return nil, errRawReply
 			}
 			continue

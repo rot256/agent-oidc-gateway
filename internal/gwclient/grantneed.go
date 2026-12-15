@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
@@ -132,7 +133,7 @@ func formatGrantHintNeeds(needs []GrantNeed) string {
 
 // isMissingGrant reports whether e is a Bxtion 403 grant_missing denial.
 func (e *RemoteAPIError) isMissingGrant() bool {
-	return e != nil && e.Status == http.StatusForbidden && e.Code == "grant_missing"
+	return e != nil && e.Status == http.StatusForbidden && e.Code == errcode.GrantMissing.String()
 }
 
 // grantHint returns the `gw add` command for the pairs a grant_missing

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
@@ -240,11 +241,11 @@ func (s *GatewaySession) fetchAWSCredentials(ctx context.Context, sel AWSSelecti
 				return AWSCredentialProcess{}, newMissingGrantError(ErrAWSGrant, "", remote.Need)
 			case remote.isMissingGrant():
 				return AWSCredentialProcess{}, errAWSNoGrant
-			case remote.Status == http.StatusConflict && remote.Code == codeGrantExpiring:
+			case remote.Status == http.StatusConflict && remote.Code == errcode.GrantExpiring.String():
 				return AWSCredentialProcess{}, safeError("the AWS grant expires too soon; request a longer grant")
-			case remote.Status == http.StatusConflict && (remote.Code == codeAWSTargetRequired || remote.Code == codeAWSPolicyTooLarge):
+			case remote.Status == http.StatusConflict && (remote.Code == errcode.AWSTargetRequired.String() || remote.Code == errcode.AWSPolicyTooLarge.String()):
 				return AWSCredentialProcess{}, awsTargetConflict(remote)
-			case remote.Status == http.StatusBadRequest && remote.Code == codeSourceIPRequired:
+			case remote.Status == http.StatusBadRequest && remote.Code == errcode.SourceIPRequired.String():
 				return AWSCredentialProcess{}, errAWSSourceIPRequired
 			default:
 				return AWSCredentialProcess{}, remote
@@ -407,7 +408,7 @@ func RecheckAWSSourceIP(ctx context.Context, opts SessionOptions, recorded strin
 
 func awsTargetConflict(remote *RemoteAPIError) error {
 	message := "The live AWS grants cannot be combined."
-	if remote.Code == codeAWSPolicyTooLarge {
+	if remote.Code == errcode.AWSPolicyTooLarge.String() {
 		message = "The combined AWS policy exceeds the STS size limit."
 	}
 	var options []string

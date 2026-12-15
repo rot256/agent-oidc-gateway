@@ -20,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -168,24 +169,24 @@ var ErrPendingRequestGone = errors.New("this pending request is no longer availa
 var ErrPendingRequestLost = errors.New("request no longer exists on Bxtion: pending requests do not survive a restart; run \"bx add\" again")
 
 func (e *RemoteAPIError) isPendingRequestGone() bool {
-	return e != nil && e.Status == http.StatusGone && e.Code == codePendingRequestGone
+	return e != nil && e.Status == http.StatusGone && e.Code == errcode.PendingRequestGone.String()
 }
 
 func (e *RemoteAPIError) isLocked() bool {
-	return e != nil && e.Status == http.StatusServiceUnavailable && e.Code == codeLocked
+	return e != nil && e.Status == http.StatusServiceUnavailable && e.Code == errcode.Locked.String()
 }
 
 // invalidTarget reports whether Bxtion refused the target as not
 // fitting the permission (HTTP 400 "invalid_target"), with its explanation.
 func (e *RemoteAPIError) invalidTarget() (string, bool) {
-	if e == nil || e.Status != http.StatusBadRequest || e.Code != codeInvalidTarget {
+	if e == nil || e.Status != http.StatusBadRequest || e.Code != errcode.InvalidTarget.String() {
 		return "", false
 	}
 	return e.targetMessage, true
 }
 
 func (e *RemoteAPIError) isShuttingDown() bool {
-	return e != nil && e.Status == http.StatusServiceUnavailable && e.Code == "shutting_down"
+	return e != nil && e.Status == http.StatusServiceUnavailable && e.Code == errcode.ShuttingDown.String()
 }
 
 // Error formats a safe diagnostic mapped from Status and Code without echoing
@@ -267,9 +268,9 @@ func (e *RemoteAPIError) Unwrap() error {
 // certificate) and 403 identity_inactive are not rejections.
 func (e *RemoteAPIError) rejectsIdentity() bool {
 	switch {
-	case e.Status == http.StatusForbidden && (e.Code == "client_disabled" || e.Code == "enrollment_expired"):
+	case e.Status == http.StatusForbidden && (e.Code == errcode.ClientDisabled.String() || e.Code == errcode.EnrollmentExpired.String()):
 		return true
-	case e.Status == http.StatusUnauthorized && (e.Code == "certificate_expired" || e.Code == "issuer_changed"):
+	case e.Status == http.StatusUnauthorized && (e.Code == errcode.CertificateExpired.String() || e.Code == errcode.IssuerChanged.String()):
 		return true
 	default:
 		return false
@@ -288,85 +289,85 @@ type remoteErrorInfo struct {
 // diagnostic it prints for each. The agent skill drift test checks every
 // code against skill/ (see RemoteErrorCodes).
 var remoteErrors = []remoteErrorInfo{
-	{http.StatusUnauthorized, "unauthorized", "authentication required or bootstrap token rejected", false},
-	{http.StatusUnauthorized, "certificate_expired", "client certificate expired; run \"bx init\" to replace this identity", true},
-	{http.StatusUnauthorized, "issuer_changed", "client certificate issuer changed; run \"bx init\" to replace this identity", true},
-	{http.StatusUnauthorized, "certificate_invalid", "client certificate does not match active enrollment", false},
-	{http.StatusForbidden, "client_disabled", "enrollment is disabled; run \"bx init\" to replace this identity", true},
-	{http.StatusForbidden, "enrollment_expired", "enrollment has expired; run \"bx init\" to replace this identity", true},
-	{http.StatusForbidden, "identity_inactive", "this identity no longer has active access", false},
-	{http.StatusForbidden, "permission_denied", "request denied by Bxtion policy", false},
-	{http.StatusForbidden, "grant_missing", "a matching grant is required", false},
-	{http.StatusForbidden, "cutoff_active", "the Bxtion clock has not passed the client cutoff", false},
-	{http.StatusBadRequest, "invalid_input", "invalid operation input", false},
-	{http.StatusBadRequest, "label_not_found", "a supplied label does not exist in this repository", false},
-	{http.StatusNotFound, "project_owner_unknown", "the project owner is neither a user nor an organization Bxtion's GitHub credential can see", false},
-	{http.StatusNotFound, "project_resource_not_found", "the URL names no issue or pull request Bxtion's GitHub credential can see", false},
-	{http.StatusNotFound, "project_item_not_found", "the item ID names no project item GitHub can resolve", false},
-	{http.StatusNotFound, "project_draft_not_found", "the draft issue ID names no draft issue GitHub can resolve", false},
-	{http.StatusNotFound, "project_id_not_found", "the project ID names no project GitHub can resolve", false},
-	{http.StatusNotFound, "org_project_not_found", "the organization has no project with this number, or none Bxtion's GitHub credential can see", false},
-	{http.StatusNotFound, "user_project_not_found", "the user has no project with this number, or none Bxtion's GitHub credential can see", false},
-	{http.StatusBadRequest, "project_not_found", "a project title matches no open project linked to the repository or owned by its organization", false},
-	{http.StatusBadRequest, "upstream_rejected", "GitHub rejected the request; check the target and supplied fields", true},
-	{http.StatusUnprocessableEntity, "upstream_rejected", "GitHub rejected the request; check the target and supplied fields", true},
-	{http.StatusBadRequest, "origin_mismatch", "request origin does not match Bxtion origin", false},
-	{http.StatusBadRequest, "invalid_csr", "invalid enrollment CSR", false},
-	{http.StatusBadRequest, "invalid_json", "invalid JSON request body", false},
-	{http.StatusBadRequest, "invalid_query", "invalid request query parameters", false},
-	{http.StatusBadRequest, "invalid_request", "invalid request parameters", false},
-	{http.StatusBadRequest, "invalid_pairs", "one or more pairs in the request are invalid", false},
-	{http.StatusBadRequest, "too_many_pairs", "too many pairs in batch (maximum 128)", false},
-	{http.StatusBadRequest, "invalid_public_key", "Bxtion rejected the SSH public key", false},
-	{http.StatusNotFound, "not_found", "Bxtion route not found", false},
-	{http.StatusNotFound, "ssh_not_configured", "SSH is not configured on this Bxtion", false},
-	{http.StatusNotFound, "github_not_configured", "GitHub is not configured on this Bxtion", false},
-	{http.StatusNotFound, "repository_moved", "GitHub reports that the repository was renamed or transferred; use its current name", true},
-	{http.StatusNotFound, "issue_transferred", "GitHub reports that the issue was transferred to another repository", false},
-	{http.StatusNotFound, "topic_not_found", "documentation topic not found; run \"bx docs\" for overview", true},
-	{http.StatusNotFound, "request_not_found", "request not found", false},
-	{http.StatusNotFound, "grant_not_found", "no live grant matches the specified ID", false},
-	{http.StatusNotFound, "stored_missing", "no stored secret matches this reference", false},
-	{http.StatusMethodNotAllowed, "method_not_allowed", "HTTP method not allowed", false},
-	{http.StatusConflict, "issuer_mismatch", "Bxtion client issuer changed during enrollment; retry \"bx init\"", true},
-	{http.StatusConflict, "config_changed", "Bxtion configuration changed during request; retry", true},
-	{http.StatusConflict, "access_changed", "access changed during the request; retry", true},
-	{http.StatusConflict, "quota_exceeded", "Bxtion cannot enroll more agents for now; wait for old enrollments to expire or ask the Bxtion owner", true},
-	{http.StatusConflict, "head_changed", "pull request head changed; review the current tip before merging", true},
-	{http.StatusConflict, "base_changed", "pull request base branch changed before merging; retry after checking the target branch", true},
-	{http.StatusConflict, "merge_queue", "pull request uses a merge queue; merge it on GitHub", true},
-	{http.StatusConflict, "merge_refused", "GitHub refused to merge this pull request", false},
-	{http.StatusNotFound, "repo_not_found", "GitHub repository not found, or Bxtion's GitHub credential cannot access it; check OWNER/REPO", true},
-	{http.StatusConflict, "repository_identity_changed", "the repository is no longer the one the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with \"bx rm\" and request it again with \"bx add\"", true},
-	{http.StatusConflict, "pending_repository_identity_changed", "the repository is no longer the one the pending request named (deleted and recreated, or another repository took its name); clear the pending request with \"bx clear\" and run \"bx add\" again", true},
-	{http.StatusConflict, "workflow_ambiguous", "more than one workflow matches; use its ID or file name", true},
-	{http.StatusConflict, "pr_closed", "the pull request is closed", false},
-	{http.StatusConflict, "pr_revision_changed", "the pull request changed while loading the result; retry the request", true},
-	{http.StatusConflict, "issues_disabled", "issues are disabled for this repository", false},
-	{http.StatusConflict, "run_in_progress", "workflow run is still in progress; logs will be available when it is complete", true},
-	{http.StatusConflict, "job_in_progress", "workflow job is still in progress; logs will be available when it is complete", true},
-	{http.StatusForbidden, "upstream_forbidden", "GitHub refused the request; Bxtion's GitHub credential may lack the permission, GitHub may not allow this action on the target, or GitHub may be applying a secondary rate limit; retrying immediately will not help", false},
-	{http.StatusGone, "upstream_gone", "GitHub no longer has these logs, for example because they are past their retention period", false},
-	{http.StatusUnprocessableEntity, "too_many_job_logs", "more than 25 jobs need their logs downloaded one by one; select one job with --job", true},
-	{http.StatusRequestEntityTooLarge, "body_too_large", "request body exceeds size limit", false},
-	{http.StatusRequestEntityTooLarge, "value_too_large", "secret exceeds 64 KiB limit", false},
-	{http.StatusTooManyRequests, "tokenize_limit", "this identity already has 64 stored secrets; delete unused secrets with \"bx tokenize --delete\" and try again", true},
-	{http.StatusTooManyRequests, "tokenize_capacity", "Bxtion stored secret memory limit reached; delete unused secrets with \"bx tokenize --delete\" and try again", true},
-	{http.StatusTooManyRequests, "rate_limited", "rate limit exceeded; retry later", true},
-	{http.StatusTooManyRequests, "limit_reached", "Bxtion limit reached for this identity or client; retry or release unused access", true},
-	{http.StatusBadGateway, "upstream_unavailable", "Bxtion could not verify target with upstream service; retry", true},
-	{http.StatusBadGateway, "request_interrupted", "Bxtion could not finish checking this request; retry", true},
-	{http.StatusBadGateway, "labels_refused", "GitHub did not accept the requested issue labels", false},
-	{http.StatusBadGateway, "checks_forbidden", "GitHub does not let Bxtion's credential read checks; it needs Checks and Commit statuses read access", false},
-	{http.StatusBadGateway, "result_too_large", "complete GitHub result exceeds Bxtion limit", false},
-	{http.StatusServiceUnavailable, "shutting_down", "Bxtion is shutting down", false},
-	{http.StatusServiceUnavailable, "store_fenced", "Bxtion namespace store is fenced pending operator verification", false},
-	{http.StatusServiceUnavailable, "store_unavailable", "Bxtion namespace store is unavailable", false},
-	{http.StatusServiceUnavailable, "issuer_unavailable", "Bxtion client issuer is unavailable", false},
-	{http.StatusServiceUnavailable, "clock_not_advanced", "the Bxtion clock is not ready for enrollment", false},
-	{http.StatusServiceUnavailable, "certificate_expired", "Bxtion could not publish a valid certificate; retry", true},
-	{http.StatusInternalServerError, "internal_error", "Bxtion could not complete the request", false},
-	{http.StatusInternalServerError, "invalid_raw_value", "the raw secret cannot be delivered as an environment value", false},
+	{http.StatusUnauthorized, errcode.Unauthorized.String(), "authentication required or bootstrap token rejected", false},
+	{http.StatusUnauthorized, errcode.CertificateExpired.String(), "client certificate expired; run \"bx init\" to replace this identity", true},
+	{http.StatusUnauthorized, errcode.IssuerChanged.String(), "client certificate issuer changed; run \"bx init\" to replace this identity", true},
+	{http.StatusUnauthorized, errcode.CertificateInvalid.String(), "client certificate does not match active enrollment", false},
+	{http.StatusForbidden, errcode.ClientDisabled.String(), "enrollment is disabled; run \"bx init\" to replace this identity", true},
+	{http.StatusForbidden, errcode.EnrollmentExpired.String(), "enrollment has expired; run \"bx init\" to replace this identity", true},
+	{http.StatusForbidden, errcode.IdentityInactive.String(), "this identity no longer has active access", false},
+	{http.StatusForbidden, errcode.PermissionDenied.String(), "request denied by Bxtion policy", false},
+	{http.StatusForbidden, errcode.GrantMissing.String(), "a matching grant is required", false},
+	{http.StatusForbidden, errcode.CutoffActive.String(), "the Bxtion clock has not passed the client cutoff", false},
+	{http.StatusBadRequest, errcode.InvalidInput.String(), "invalid operation input", false},
+	{http.StatusBadRequest, errcode.LabelNotFound.String(), "a supplied label does not exist in this repository", false},
+	{http.StatusNotFound, errcode.ProjectOwnerUnknown.String(), "the project owner is neither a user nor an organization Bxtion's GitHub credential can see", false},
+	{http.StatusNotFound, errcode.ProjectResourceNotFound.String(), "the URL names no issue or pull request Bxtion's GitHub credential can see", false},
+	{http.StatusNotFound, errcode.ProjectItemNotFound.String(), "the item ID names no project item GitHub can resolve", false},
+	{http.StatusNotFound, errcode.ProjectDraftNotFound.String(), "the draft issue ID names no draft issue GitHub can resolve", false},
+	{http.StatusNotFound, errcode.ProjectIDNotFound.String(), "the project ID names no project GitHub can resolve", false},
+	{http.StatusNotFound, errcode.OrgProjectNotFound.String(), "the organization has no project with this number, or none Bxtion's GitHub credential can see", false},
+	{http.StatusNotFound, errcode.UserProjectNotFound.String(), "the user has no project with this number, or none Bxtion's GitHub credential can see", false},
+	{http.StatusBadRequest, errcode.ProjectNotFound.String(), "a project title matches no open project linked to the repository or owned by its organization", false},
+	{http.StatusBadRequest, errcode.UpstreamRejected.String(), "GitHub rejected the request; check the target and supplied fields", true},
+	{http.StatusUnprocessableEntity, errcode.UpstreamRejected.String(), "GitHub rejected the request; check the target and supplied fields", true},
+	{http.StatusBadRequest, errcode.OriginMismatch.String(), "request origin does not match Bxtion origin", false},
+	{http.StatusBadRequest, errcode.InvalidCSR.String(), "invalid enrollment CSR", false},
+	{http.StatusBadRequest, errcode.InvalidJSON.String(), "invalid JSON request body", false},
+	{http.StatusBadRequest, errcode.InvalidQuery.String(), "invalid request query parameters", false},
+	{http.StatusBadRequest, errcode.InvalidRequest.String(), "invalid request parameters", false},
+	{http.StatusBadRequest, errcode.InvalidPairs.String(), "one or more pairs in the request are invalid", false},
+	{http.StatusBadRequest, errcode.TooManyPairs.String(), "too many pairs in batch (maximum 128)", false},
+	{http.StatusBadRequest, errcode.InvalidPublicKey.String(), "Bxtion rejected the SSH public key", false},
+	{http.StatusNotFound, errcode.NotFound.String(), "Bxtion route not found", false},
+	{http.StatusNotFound, errcode.SSHNotConfigured.String(), "SSH is not configured on this Bxtion", false},
+	{http.StatusNotFound, errcode.GithubNotConfigured.String(), "GitHub is not configured on this Bxtion", false},
+	{http.StatusNotFound, errcode.RepositoryMoved.String(), "GitHub reports that the repository was renamed or transferred; use its current name", true},
+	{http.StatusNotFound, errcode.IssueTransferred.String(), "GitHub reports that the issue was transferred to another repository", false},
+	{http.StatusNotFound, errcode.TopicNotFound.String(), "documentation topic not found; run \"bx docs\" for overview", true},
+	{http.StatusNotFound, errcode.RequestNotFound.String(), "request not found", false},
+	{http.StatusNotFound, errcode.GrantNotFound.String(), "no live grant matches the specified ID", false},
+	{http.StatusNotFound, errcode.StoredMissing.String(), "no stored secret matches this reference", false},
+	{http.StatusMethodNotAllowed, errcode.MethodNotAllowed.String(), "HTTP method not allowed", false},
+	{http.StatusConflict, errcode.IssuerMismatch.String(), "Bxtion client issuer changed during enrollment; retry \"bx init\"", true},
+	{http.StatusConflict, errcode.ConfigChanged.String(), "Bxtion configuration changed during request; retry", true},
+	{http.StatusConflict, errcode.AccessChanged.String(), "access changed during the request; retry", true},
+	{http.StatusConflict, errcode.QuotaExceeded.String(), "Bxtion cannot enroll more agents for now; wait for old enrollments to expire or ask the Bxtion owner", true},
+	{http.StatusConflict, errcode.HeadChanged.String(), "pull request head changed; review the current tip before merging", true},
+	{http.StatusConflict, errcode.BaseChanged.String(), "pull request base branch changed before merging; retry after checking the target branch", true},
+	{http.StatusConflict, errcode.MergeQueue.String(), "pull request uses a merge queue; merge it on GitHub", true},
+	{http.StatusConflict, errcode.MergeRefused.String(), "GitHub refused to merge this pull request", false},
+	{http.StatusNotFound, errcode.RepoNotFound.String(), "GitHub repository not found, or Bxtion's GitHub credential cannot access it; check OWNER/REPO", true},
+	{http.StatusConflict, errcode.RepositoryIdentityChanged.String(), "the repository is no longer the one the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with \"bx rm\" and request it again with \"bx add\"", true},
+	{http.StatusConflict, errcode.PendingRepoChanged.String(), "the repository is no longer the one the pending request named (deleted and recreated, or another repository took its name); clear the pending request with \"bx clear\" and run \"bx add\" again", true},
+	{http.StatusConflict, errcode.WorkflowAmbiguous.String(), "more than one workflow matches; use its ID or file name", true},
+	{http.StatusConflict, errcode.PRClosed.String(), "the pull request is closed", false},
+	{http.StatusConflict, errcode.PRRevisionChanged.String(), "the pull request changed while loading the result; retry the request", true},
+	{http.StatusConflict, errcode.IssuesDisabled.String(), "issues are disabled for this repository", false},
+	{http.StatusConflict, errcode.RunInProgress.String(), "workflow run is still in progress; logs will be available when it is complete", true},
+	{http.StatusConflict, errcode.JobInProgress.String(), "workflow job is still in progress; logs will be available when it is complete", true},
+	{http.StatusForbidden, errcode.UpstreamForbidden.String(), "GitHub refused the request; Bxtion's GitHub credential may lack the permission, GitHub may not allow this action on the target, or GitHub may be applying a secondary rate limit; retrying immediately will not help", false},
+	{http.StatusGone, errcode.UpstreamGone.String(), "GitHub no longer has these logs, for example because they are past their retention period", false},
+	{http.StatusUnprocessableEntity, errcode.TooManyJobLogs.String(), "more than 25 jobs need their logs downloaded one by one; select one job with --job", true},
+	{http.StatusRequestEntityTooLarge, errcode.BodyTooLarge.String(), "request body exceeds size limit", false},
+	{http.StatusRequestEntityTooLarge, errcode.ValueTooLarge.String(), "secret exceeds 64 KiB limit", false},
+	{http.StatusTooManyRequests, errcode.TokenizeLimit.String(), "this identity already has 64 stored secrets; delete unused secrets with \"bx tokenize --delete\" and try again", true},
+	{http.StatusTooManyRequests, errcode.TokenizeCapacity.String(), "Bxtion stored secret memory limit reached; delete unused secrets with \"bx tokenize --delete\" and try again", true},
+	{http.StatusTooManyRequests, errcode.RateLimited.String(), "rate limit exceeded; retry later", true},
+	{http.StatusTooManyRequests, errcode.LimitReached.String(), "Bxtion limit reached for this identity or client; retry or release unused access", true},
+	{http.StatusBadGateway, errcode.UpstreamUnavailable.String(), "Bxtion could not verify target with upstream service; retry", true},
+	{http.StatusBadGateway, errcode.RequestInterrupted.String(), "Bxtion could not finish checking this request; retry", true},
+	{http.StatusBadGateway, errcode.LabelsRefused.String(), "GitHub did not accept the requested issue labels", false},
+	{http.StatusBadGateway, errcode.ChecksForbidden.String(), "GitHub does not let Bxtion's credential read checks; it needs Checks and Commit statuses read access", false},
+	{http.StatusBadGateway, errcode.ResultTooLarge.String(), "complete GitHub result exceeds Bxtion limit", false},
+	{http.StatusServiceUnavailable, errcode.ShuttingDown.String(), "Bxtion is shutting down", false},
+	{http.StatusServiceUnavailable, errcode.StoreFenced.String(), "Bxtion namespace store is fenced pending operator verification", false},
+	{http.StatusServiceUnavailable, errcode.StoreUnavailable.String(), "Bxtion namespace store is unavailable", false},
+	{http.StatusServiceUnavailable, errcode.IssuerUnavailable.String(), "Bxtion client issuer is unavailable", false},
+	{http.StatusServiceUnavailable, errcode.ClockNotAdvanced.String(), "the Bxtion clock is not ready for enrollment", false},
+	{http.StatusServiceUnavailable, errcode.CertificateExpired.String(), "Bxtion could not publish a valid certificate; retry", true},
+	{http.StatusInternalServerError, errcode.InternalError.String(), "Bxtion could not complete the request", false},
+	{http.StatusInternalServerError, errcode.InvalidRawValue.String(), "the raw secret cannot be delivered as an environment value", false},
 }
 
 // gatewayReasonCodes are the codes Bxtion sends for several causes,
@@ -378,22 +379,13 @@ var remoteErrors = []remoteErrorInfo{
 // Bxtion's limit. The fixed description cannot say which cause it was,
 // so gw shows Bxtion's message (written by Bxtion, never
 // GitHub's) and keeps the code.
-var gatewayReasonCodes = []string{"upstream_unavailable", "upstream_forbidden", "upstream_gone", "result_too_large", "tokenize_capacity"}
-
-// Bxtion error codes gw handles where they occur rather than through
-// remoteErrors.
-const (
-	codePendingRequestGone = "pending_request_gone"
-	codeLocked             = "locked"
-	codeRawSizeLimit       = "raw_size_limit"
-	codeStoredMissing      = "stored_missing"
-	codeGrantExpiring      = "grant_expiring"
-	codeBearerLimit        = "bearer_limit"
-	codeAWSTargetRequired  = "aws_target_required"
-	codeAWSPolicyTooLarge  = "aws_policy_too_large"
-	codeSourceIPRequired   = "source_ip_required"
-	codeInvalidTarget      = "invalid_target"
-)
+var gatewayReasonCodes = []string{
+	errcode.UpstreamUnavailable.String(),
+	errcode.UpstreamForbidden.String(),
+	errcode.UpstreamGone.String(),
+	errcode.ResultTooLarge.String(),
+	errcode.TokenizeCapacity.String(),
+}
 
 // RemoteErrorCodes returns every Bxtion error code gw recognizes, in table
 // order followed by the codes handled where they occur.
@@ -404,8 +396,16 @@ func RemoteErrorCodes() []string {
 			codes = append(codes, e.code)
 		}
 	}
-	return append(codes, codePendingRequestGone, codeLocked, codeRawSizeLimit, codeGrantExpiring, codeBearerLimit,
-		codeAWSTargetRequired, codeAWSPolicyTooLarge, codeInvalidTarget)
+	return append(codes,
+		errcode.PendingRequestGone.String(),
+		errcode.Locked.String(),
+		errcode.RawSizeLimit.String(),
+		errcode.GrantExpiring.String(),
+		errcode.BearerLimit.String(),
+		errcode.AWSTargetRequired.String(),
+		errcode.AWSPolicyTooLarge.String(),
+		errcode.InvalidTarget.String(),
+	)
 }
 
 func safeRemoteErrorInfo(status int, code string) (desc string, hasHint bool, ok bool) {

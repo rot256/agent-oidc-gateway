@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/pflag"
 	"golang.org/x/sys/unix"
 
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/ghtext"
 	ghsvc "github.com/rot256/agent-oidc-gateway/internal/github"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
@@ -496,23 +497,23 @@ func (p *ghProjectRun) notFoundMessage(code string) (string, bool) {
 		return fmt.Sprintf("GraphQL: Could not resolve to a node with the global id of '%s' (%s)", id, path)
 	}
 	switch code {
-	case "org_project_not_found", "user_project_not_found":
+	case errcode.OrgProjectNotFound.String(), errcode.UserProjectNotFound.String():
 		field := "organization"
-		if code == "user_project_not_found" {
+		if code == errcode.UserProjectNotFound.String() {
 			field = "user"
 		}
 		return fmt.Sprintf("GraphQL: Could not resolve to a ProjectV2 with the number %d. (%s.projectV2)", p.projectNumber(), field), true
-	case "project_owner_unknown":
+	case errcode.ProjectOwnerUnknown.String():
 		// pkg/cmd/project/shared/queries Client.OwnerIDAndType.
 		return "unknown owner type", true
-	case "project_resource_not_found":
+	case errcode.ProjectResourceNotFound.String():
 		// queries Client.IssueOrPullRequestID (item-add) and
 		// Client.ProjectItemIDByURL (item-edit --url).
 		if p.sub == "item-edit" {
 			return "resource not found, please check the URL: " + pf.url, true
 		}
 		return "resource not found, please check the URL", true
-	case "project_item_not_found":
+	case errcode.ProjectItemNotFound.String():
 		switch {
 		case p.sub == "item-archive" && pf.undo:
 			return unresolvedNode(pf.itemID, "unarchiveProjectV2Item"), true
@@ -521,10 +522,10 @@ func (p *ghProjectRun) notFoundMessage(code string) (string, bool) {
 		case p.sub == "item-delete":
 			return unresolvedNode(pf.itemID, "deleteProjectV2Item"), true
 		}
-	case "project_draft_not_found":
+	case errcode.ProjectDraftNotFound.String():
 		// item-edit reads the draft issue (node) before updating it.
 		return unresolvedNode(pf.itemID, "node"), true
-	case "project_id_not_found":
+	case errcode.ProjectIDNotFound.String():
 		if pf.clear {
 			return unresolvedNode(pf.projectID, "clearProjectV2ItemFieldValue"), true
 		}

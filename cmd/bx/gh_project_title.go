@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
 
@@ -30,7 +31,7 @@ const (
 // otherwise.
 func reportGHProjectTitleError(stderr io.Writer, err error, sent []string, where ghProjectTitleContext) int {
 	var apiErr *gwclient.RemoteAPIError
-	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != "project_not_found" ||
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != errcode.ProjectNotFound.String() ||
 		!slices.Contains(sent, apiErr.ProjectTitle) {
 		return reportGHError(stderr, err)
 	}
