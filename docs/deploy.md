@@ -65,10 +65,10 @@ without reading configuration.
 To verify every asset, check a whole release with
 [scripts/verify-release.sh](../scripts/verify-release.sh) from a checkout of
 this repository. It needs every asset of the release: the two Linux Bxtion
-binaries, the four `bx` tarballs (Linux and macOS, `amd64` and `arm64`), both
+binaries, the two `bx` tarballs (Linux `amd64` and `arm64`), both
 checksum files and the bundle, and fails if any is missing. It checks that each
 checksum file lists exactly its assets and that every checksum matches, then
-runs both attestation checks on all eight subjects. The release workflow runs
+runs both attestation checks on all six subjects. The release workflow runs
 the same script before it publishes a release.
 
 ```sh
@@ -78,29 +78,26 @@ gh release download "$TAG" --repo "$REPO" --dir "release-$TAG"
 
 ### Install the `bx` CLI and wrapper symlinks
 
-The `bx` client builds and runs on Linux (`linux/amd64`, `linux/arm64`) and
-macOS (`darwin/amd64`, `darwin/arm64`). Bxtion itself ships as a static Linux
-binary (`linux/amd64`, `linux/arm64`).
+Releases ship both binaries for Linux on `amd64` and `arm64`.
 `bx` carries its agent skill (`SKILL.md` and `references/`, the instructions an
 agent reads to use `bx`): `bx skill` prints it and `bx skill install <dir>`
 writes it as the directory `<dir>`. Install the skill where your agents read
 skills, for example in `~/.claude/skills/bx-github-ssh-cloud-access`.
 
-Each release from v0.4.0 on ships `bx` as `bx_<tag>_<os>_<arch>.tar.gz`
-(`linux` or `darwin`; `amd64` or `arm64`), which holds the `bx` binary,
+Each release from v0.4.0 on ships `bx` as `bx_<tag>_linux_<arch>.tar.gz`
+(`amd64` or `arm64`), which holds the `bx` binary,
 the default skill in `skill/` and the alternative intent-first skill in
 `skill-intent-first/`. The commands below verify the download and install
 `bx` and the selected skill. Set `REPO_URL`, `REPO` and `TAG` as above, choose
-`OS` and `ARCH` for the target host, and set `SKILL_DIR` to the skill directory.
+`ARCH` for the target host, and set `SKILL_DIR` to the skill directory.
 
 ```sh
-OS=linux # or darwin on macOS
-ARCH=amd64 # or arm64 (Apple Silicon)
+ARCH=amd64 # or arm64
 SKILL_DIR="$HOME/.claude/skills/bx-github-ssh-cloud-access"
 BIN_DIR="/usr/local/bin"
 (
   set -eu
-  tgz="bx_${TAG}_${OS}_${ARCH}.tar.gz"
+  tgz="bx_${TAG}_linux_${ARCH}.tar.gz"
   sums="bx_${TAG}_SHA256SUMS"
   bundle="bxtion_${TAG}.sigstore.json"
   tmp="$(mktemp -d)"
@@ -111,12 +108,7 @@ BIN_DIR="/usr/local/bin"
     --certificate-identity "$REPO_URL/.github/workflows/release.yml@refs/tags/$TAG" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     --type slsaprovenance1 "$tmp/$sums"
-  if command -v sha256sum >/dev/null 2>&1; then
-    (cd "$tmp" && sha256sum -c --strict --ignore-missing "$sums")
-  else
-    # macOS ships shasum instead of GNU sha256sum.
-    (cd "$tmp" && awk -v f="$tgz" '$2 == f' "$sums" | shasum -a 256 -c -)
-  fi
+  (cd "$tmp" && sha256sum -c --strict --ignore-missing "$sums")
   tar -xzf "$tmp/$tgz" -C "$tmp" bx
   install -m 0755 "$tmp/bx" "$BIN_DIR/bx"
   "$BIN_DIR/bx" skill install "$SKILL_DIR"
@@ -128,7 +120,7 @@ BIN_DIR="/usr/local/bin"
 - `cosign` checks that `bx_<tag>_SHA256SUMS` was signed by this repository's
   release workflow for `$TAG` (see [Verify a release download](#verify-a-release-download)).
   The checksum check then verifies the tarball against that signed list, which
-  also confirms it is the tarball for `$OS`/`$ARCH`.
+  also confirms it is the tarball for Linux on `$ARCH`.
 - Nothing is installed unless both checks pass, and the commands exit non-zero
   on any failure, so they can run unattended.
 - When upgrading from `gw`, update scripts and wrapper links to use `bx`.

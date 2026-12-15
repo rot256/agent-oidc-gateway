@@ -58,12 +58,9 @@ jobs:
           fi
 
       - name: Run go vet
-        run: |
-          go vet -tags=e2e ./...
-          GOOS=darwin GOARCH=arm64 go vet -tags=e2e ./...
-          GOOS=darwin GOARCH=amd64 go vet -tags=e2e ./...
+        run: go vet -tags=e2e ./...
 
-      - name: Build and verify reproducible release binaries (linux and darwin amd64/arm64)
+      - name: Build and verify reproducible Linux release binaries (amd64/arm64)
         env:
           TAG: v0.1.1-ci
         run: |
@@ -77,10 +74,8 @@ jobs:
           out_b="${RUNNER_TEMP}/release-check"
           rm -rf "${out_a}" "${out_b}"
           for dir in "${out_a}" "${out_b}"; do
-            for target_os in linux darwin; do
-              for target_arch in amd64 arm64; do
-                ./scripts/build-release.sh --tag "$TAG" --os "$target_os" --arch "$target_arch" --out-dir "${dir}"
-              done
+            for target_arch in amd64 arm64; do
+              ./scripts/build-release.sh --tag "$TAG" --arch "$target_arch" --out-dir "${dir}"
             done
             ./scripts/build-release.sh --checksums --tag "$TAG" --out-dir "${dir}"
           done

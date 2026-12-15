@@ -37,18 +37,14 @@ completely; pass `--intent-first` (`bx skill install --intent-first <dir>`) to
 install the alternative intent-first skill instead (switching replaces the
 other copy so an agent never has both). `bx skill` (or `bx skill --intent-first`)
 prints `SKILL.md`.
-From v0.4.0 each release ships `bx_<tag>_linux_<arch>.tar.gz` and
-`bx_<tag>_darwin_<arch>.tar.gz` with the `bx` binary and both skill variants.
+Linux releases ship `bx_<tag>_linux_<arch>.tar.gz` with the `bx` binary and both skill variants.
 [deploy.md](deploy.md#install-the-bx-cli-and-wrapper-symlinks) shows how
 to verify the download and install `bx` and the selected skill.
 
 ### macOS notes
 
-- **Release tarballs:** download `bx_<tag>_darwin_arm64.tar.gz` (Apple Silicon)
-  or `bx_<tag>_darwin_amd64.tar.gz` (Intel). macOS ships `shasum -a 256` rather
-  than GNU `sha256sum`; see
-  [deploy.md](deploy.md#install-the-bx-cli-and-wrapper-symlinks) for the exact
-  verification and install snippet.
+Build the macOS client from source using the command above with `GOOS=darwin`.
+
 - **Runtime differences from Linux:**
   - **No kernel parent-death signal:** macOS has no `PR_SET_PDEATHSIG`
     equivalent. When `bx aws` supervises `aws`, a group-wide `SIGKILL` (for
@@ -72,8 +68,6 @@ to verify the download and install `bx` and the selected skill.
     (built with Go 1.27 or later, where `x509sslcertoverrideplatform=1` is the
     default on darwin); older `gh` builds ignore `SSL_CERT_FILE`/`SSL_CERT_DIR`
     and reject the local proxy CA.
-- Linux CI cross-compiles and vets both macOS targets and checks release
-  archive reproducibility. It does not run the binaries on macOS.
 
 ## 2. Environment variables
 
