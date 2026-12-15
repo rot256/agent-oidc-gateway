@@ -1,10 +1,12 @@
 package credservice
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 )
 
 // Every permission in the catalog has an explicit standing decision, so a
@@ -62,6 +64,29 @@ func TestStandingCatalogDecided(t *testing.T) {
 	for perm := range want {
 		if !seen[perm] {
 			t.Errorf("%s is listed here but not in the permission catalog", perm)
+		}
+	}
+}
+
+// Every permission in the catalog must populate structured TargetKind /
+// TargetSyntax fields so clients render `bx caps` without parsing TargetFormat.
+func TestPermissionCatalogStructuredTargets(t *testing.T) {
+	cf := &cloudflare.Capability{Scopes: []cloudflare.ScopeInfo{{Name: "dns-edit"}}}
+	for _, row := range PermissionCapabilities(true, cf) {
+		switch row.TargetKind {
+		case grantval.CapabilityTargetKindNone:
+			if row.TargetSyntax != "" {
+				t.Errorf("%s: TargetKind=none must have empty TargetSyntax, got %q", row.Permission, row.TargetSyntax)
+			}
+		case grantval.CapabilityTargetKindRequired:
+			if row.TargetSyntax == "" {
+				t.Errorf("%s: TargetKind=required must set TargetSyntax", row.Permission)
+			}
+			if strings.Contains(row.TargetNote, "e.g.") {
+				t.Errorf("%s: TargetNote %q must not embed prose examples (use TargetExamples)", row.Permission, row.TargetNote)
+			}
+		default:
+			t.Errorf("%s: unexpected TargetKind %q", row.Permission, row.TargetKind)
 		}
 	}
 }

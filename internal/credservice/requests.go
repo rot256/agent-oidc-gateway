@@ -49,7 +49,12 @@ var (
 var ErrActiveIdentityLimit = errors.New("client active identity limit reached")
 
 var awsPermission = grantval.PermissionCapability{
-	Permission: "aws:assume", TargetFormat: "TEMPLATE[@EXACT-RESOURCE-ARN]", Description: "Assume a configured AWS role.",
+	Permission:   "aws:assume",
+	TargetFormat: "TEMPLATE[@EXACT-RESOURCE-ARN]",
+	TargetKind:   grantval.CapabilityTargetKindRequired,
+	TargetSyntax: "<template>",
+	TargetNote:   "TEMPLATE[@EXACT-RESOURCE-ARN]",
+	Description:  "Assume a configured AWS role.",
 }
 
 // PairIssue identifies a rejected input by its zero-based position. It does not
@@ -268,14 +273,8 @@ func pairUsage(permission string) string {
 	case cloudflare.IsPermission(permission):
 		return "cloudflare:SCOPE=ZONE or cloudflare:SCOPE=account"
 	case hetznerpolicy.IsPermission(permission):
-		for _, row := range hetznerpolicy.PermissionCapabilities() {
-			if row.Permission == permission {
-				alts := strings.Split(row.TargetFormat, " or ")
-				for i, alt := range alts {
-					alts[i] = row.Permission + "=" + alt
-				}
-				return strings.Join(alts, " or ")
-			}
+		if usage := hetznerpolicy.Usage(permission); usage != "" {
+			return usage
 		}
 	}
 	return "permission=target from GET /gw/v1/capabilities"

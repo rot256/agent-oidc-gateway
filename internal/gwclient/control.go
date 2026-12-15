@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/requestid"
 )
 
@@ -251,11 +252,15 @@ type ReleaseResponse struct {
 
 // PermissionCapability describes one requestable permission in the catalog.
 type PermissionCapability struct {
-	Permission   string `json:"permission"`
-	Description  string `json:"description"`
-	TargetFormat string `json:"target_format"`
-	Label        string `json:"label,omitempty"`
-	Dangerous    bool   `json:"dangerous,omitempty"`
+	Permission     string                        `json:"permission"`
+	Description    string                        `json:"description"`
+	TargetFormat   string                        `json:"target_format"`
+	TargetKind     grantval.CapabilityTargetKind `json:"target_kind,omitempty"`
+	TargetSyntax   string                        `json:"target_syntax,omitempty"`
+	TargetNote     string                        `json:"target_note,omitempty"`
+	TargetExamples []string                      `json:"target_examples,omitempty"`
+	Label          string                        `json:"label,omitempty"`
+	Dangerous      bool                          `json:"dangerous,omitempty"`
 }
 
 // RepoPolicyCapability describes configured GitHub repository constraints.
@@ -941,6 +946,17 @@ func copyStringSlice(in []string) []string {
 	return out
 }
 
+func sanitizeDisplaySlice(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	out := make([]string, len(in))
+	for i, s := range in {
+		out[i] = SanitizeDisplayText(s)
+	}
+	return out
+}
+
 func sanitizePairResult(p RequestPairResult) RequestPairResult {
 	p.Permission = SanitizeDisplayText(p.Permission)
 	p.RepoFullName = SanitizeDisplayText(p.RepoFullName)
@@ -1005,11 +1021,15 @@ func SanitizeCapabilities(caps CapabilitiesResponse) CapabilitiesResponse {
 		perms := make([]PermissionCapability, len(caps.Permissions))
 		for i, p := range caps.Permissions {
 			perms[i] = PermissionCapability{
-				Permission:   SanitizeDisplayText(p.Permission),
-				Description:  SanitizeDisplayText(p.Description),
-				TargetFormat: SanitizeDisplayText(p.TargetFormat),
-				Label:        SanitizeDisplayText(p.Label),
-				Dangerous:    p.Dangerous,
+				Permission:     SanitizeDisplayText(p.Permission),
+				Description:    SanitizeDisplayText(p.Description),
+				TargetFormat:   SanitizeDisplayText(p.TargetFormat),
+				TargetKind:     grantval.CapabilityTargetKind(SanitizeDisplayText(string(p.TargetKind))),
+				TargetSyntax:   SanitizeDisplayText(p.TargetSyntax),
+				TargetNote:     SanitizeDisplayText(p.TargetNote),
+				TargetExamples: sanitizeDisplaySlice(p.TargetExamples),
+				Label:          SanitizeDisplayText(p.Label),
+				Dangerous:      p.Dangerous,
 			}
 		}
 		caps.Permissions = perms

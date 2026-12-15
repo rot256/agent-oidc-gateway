@@ -9,7 +9,13 @@ import (
 // for the capabilities permission list. Each call returns a new slice.
 func BoxPermissionCapabilities() []grantval.PermissionCapability {
 	return []grantval.PermissionCapability{
-		{Permission: "ssh:<box>:<account>", Description: "Run a command on a configured box as that account. The :exec form restricts the grant to command execution.", TargetFormat: "<box>"},
+		{
+			Permission:   "ssh:<box>:<account>",
+			Description:  "Run a command on a configured box as that account. The :exec form restricts the grant to command execution.",
+			TargetFormat: "<box>",
+			TargetKind:   grantval.CapabilityTargetKindRequired,
+			TargetSyntax: "<box>",
+		},
 	}
 }
 
@@ -18,8 +24,20 @@ func BoxPermissionCapabilities() []grantval.PermissionCapability {
 // slice.
 func SigningPermissionCapabilities() []grantval.PermissionCapability {
 	return []grantval.PermissionCapability{
-		{Permission: PermSignCommit, Description: "Sign git commits as the owner", TargetFormat: `"" (empty)`},
-		{Permission: PermSignTag, Description: "Sign git tags as the owner", TargetFormat: `"" (empty)`},
+		{
+			Permission:   PermSignCommit,
+			Description:  "Sign git commits as the owner",
+			TargetFormat: `"" (empty)`,
+			TargetKind:   grantval.CapabilityTargetKindNone,
+			TargetNote:   "no target",
+		},
+		{
+			Permission:   PermSignTag,
+			Description:  "Sign git tags as the owner",
+			TargetFormat: `"" (empty)`,
+			TargetKind:   grantval.CapabilityTargetKindNone,
+			TargetNote:   "no target",
+		},
 	}
 }
 

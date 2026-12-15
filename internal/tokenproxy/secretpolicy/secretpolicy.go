@@ -27,17 +27,26 @@ func PermissionCapabilities() []grantval.PermissionCapability {
 		Permission:   PermTokenUse,
 		Description:  "Use a registered tokenized secret bound to an approved destination",
 		TargetFormat: "https://host[:port] or <secret>@https://host[:port]",
+		TargetKind:   grantval.CapabilityTargetKindRequired,
+		TargetSyntax: "<secret>@https://<host>",
+		TargetNote:   "https://host[:port] or <secret>@https://host[:port]",
 	}, {
 		Permission:   PermTokenRaw,
 		Description:  "Receive a raw-enabled secret value.",
 		TargetFormat: "SECRET",
+		TargetKind:   grantval.CapabilityTargetKindRequired,
+		TargetSyntax: "<secret>",
 	}, {
 		Permission:   PermTokenRedeem,
 		Description:  "Receive the value of a secret stored with bx tokenize.",
 		TargetFormat: "bxref:stored/<id>",
+		TargetKind:   grantval.CapabilityTargetKindRequired,
+		TargetSyntax: "bxref:stored/<stored-secret-id>",
 	}, {
 		Permission:   PermTokenDelete,
 		Description:  "Delete a secret stored with bx tokenize.",
 		TargetFormat: "bxref:stored/<id>",
+		TargetKind:   grantval.CapabilityTargetKindRequired,
+		TargetSyntax: "bxref:stored/<stored-secret-id>",
 	}}
 }

@@ -11,10 +11,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/gitident"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 func printControlAPIError(stderr io.Writer, prefix string, err error, isRequestSubmission bool) {
@@ -564,10 +563,7 @@ func isSafeShellIdentity(s string) bool {
 // targetless permissions), keeping any extra target grammar and description
 // separate. Concrete working targets live in `standing:` rather than here.
 func formatPermissionCapability(p gwclient.PermissionCapability) string {
-	perm := gwclient.SanitizeDisplayText(p.Permission)
-	tf := gwclient.SanitizeDisplayText(p.TargetFormat)
-
-	spec, note := permissionCapabilitySyntax(perm, tf)
+	spec, note := permissionCapabilitySyntax(p)
 	line := spec
 	if note != "" {
 		line += " (" + note + ")"
@@ -638,71 +634,27 @@ func validatePairsNoCatalogPlaceholders(pairs []gwclient.PairInput) string {
 	return ""
 }
 
-// stripTargetExample removes parenthetical "(e.g. ...)" examples from a
-// server-supplied TargetFormat note so `bx caps` permissions rows never show
-// concrete example targets alongside placeholders.
-func stripTargetExample(tf string) string {
-	for {
-		idx := strings.Index(tf, "(e.g.")
-		if idx < 0 {
-			return strings.TrimSpace(tf)
+func permissionCapabilitySyntax(p gwclient.PermissionCapability) (spec, note string) {
+	perm := gwclient.SanitizeDisplayText(p.Permission)
+	switch p.TargetKind {
+	case grantval.CapabilityTargetKindNone:
+		return perm, gwclient.SanitizeDisplayText(p.TargetNote)
+	case grantval.CapabilityTargetKindRequired:
+		syntax := gwclient.SanitizeDisplayText(p.TargetSyntax)
+		if syntax == "" {
+			syntax = "<target>"
 		}
-		end := strings.IndexByte(tf[idx:], ')')
-		if end < 0 {
-			return strings.TrimSpace(tf)
+		var outNote string
+		if n := gwclient.SanitizeDisplayText(p.TargetNote); n != "" {
+			outNote = "target: " + n
 		}
-		start := idx
-		if start > 0 && tf[start-1] == ' ' {
-			start--
-		}
-		tf = tf[:start] + tf[idx+end+1:]
-	}
-}
-
-func permissionCapabilitySyntax(perm, tf string) (spec, note string) {
-	if tf == "" {
-		return perm, ""
-	}
-	if tf == `"" (empty)` {
-		return perm, "no target"
-	}
-	targetNote := func() string {
-		cleaned := stripTargetExample(tf)
-		if cleaned == "" {
-			return ""
-		}
-		return "target: " + cleaned
-	}
-	switch {
-	case perm == "github:contents:write":
-		return perm + "=<owner>/<repo>@<branch-pattern>", targetNote()
-	case githubpolicy.IsProjectPermission(perm):
-		return perm + "=<owner>/<project-number>", ""
-	case strings.HasPrefix(perm, "github:"):
-		return perm + "=<owner>/<repo>", ""
-	case perm == "token:use":
-		return perm + "=<secret>@https://<host>", targetNote()
-	case perm == "token:raw":
-		return perm + "=<secret>", ""
-	case secretpolicy.IsStoredPermission(perm):
-		return perm + "=bxref:stored/<stored-secret-id>", ""
-	case perm == "ssh:<box>:<account>":
-		return "ssh:<box>:<account>=<box>", ""
-	case perm == "hcloud:dns":
-		return perm + "=<project>/<zone>", targetNote()
-	case perm == "hcloud:read", perm == "hetzner:storage:read":
-		return perm + "=<project>", ""
-	case strings.HasPrefix(perm, "hcloud:"), strings.HasPrefix(perm, "hetzner:storage:"):
-		return perm + "=<project>", targetNote()
-	case perm == "aws:assume":
-		return perm + "=<template>", targetNote()
-	case strings.HasPrefix(perm, "cloudflare:"):
-		return perm + "=<zone or account>", targetNote()
-	case strings.ContainsAny(tf, " \t"):
-		return perm + "=<target>", targetNote()
-	case strings.ContainsAny(tf, "<>"):
-		return perm + "=" + tf, ""
+		return perm + "=" + syntax, outNote
 	default:
-		return perm + "=<" + tf + ">", ""
+		// Fallback for older servers or hand-crafted fixtures that omit
+		// TargetKind: display TargetFormat verbatim without parsing its prose.
+		if tf := gwclient.SanitizeDisplayText(p.TargetFormat); tf != "" {
+			return perm + "=<target>", "target: " + tf
+		}
+		return perm, ""
 	}
 }

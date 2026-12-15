@@ -39,9 +39,13 @@ func (c *Capability) PermissionCapabilities() []grantval.PermissionCapability {
 			desc = "Cloudflare API access through a token Bxtion mints for this scope"
 		}
 		perms = append(perms, grantval.PermissionCapability{
-			Permission:   PermissionPrefix + s.Name,
-			Description:  desc,
-			TargetFormat: `zone name (e.g. example.com) or "account", depending on the scope`,
+			Permission:     PermissionPrefix + s.Name,
+			Description:    desc,
+			TargetFormat:   `zone name (e.g. example.com) or "account", depending on the scope`,
+			TargetKind:     grantval.CapabilityTargetKindRequired,
+			TargetSyntax:   "<zone or account>",
+			TargetNote:     `zone name or "account", depending on the scope`,
+			TargetExamples: []string{"example.com", "account"},
 		})
 	}
 	return perms

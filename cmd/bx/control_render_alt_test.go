@@ -20,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/examplegateway"
@@ -58,9 +59,9 @@ func TestCapabilitiesRenderBoxDestinationAndSigningOneshot(t *testing.T) {
 		SigningPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAtest",
 		RepoPolicies:     []gwclient.RepoPolicyCapability{{Repo: "acme/widgets"}},
 		Permissions: []gwclient.PermissionCapability{
-			{Permission: "github:contents:read", TargetFormat: "owner/name", Description: "Read repo"},
-			{Permission: "ssh:<box>:<account>", TargetFormat: "<box>", Description: "Run a command"},
-			{Permission: "sign:commit", TargetFormat: `"" (empty)`, Description: "Sign git commits"},
+			{Permission: "github:contents:read", TargetFormat: "owner/name", TargetKind: grantval.CapabilityTargetKindRequired, TargetSyntax: "<owner>/<repo>", Description: "Read repo"},
+			{Permission: "ssh:<box>:<account>", TargetFormat: "<box>", TargetKind: grantval.CapabilityTargetKindRequired, TargetSyntax: "<box>", Description: "Run a command"},
+			{Permission: "sign:commit", TargetFormat: `"" (empty)`, TargetKind: grantval.CapabilityTargetKindNone, TargetNote: "no target", Description: "Sign git commits"},
 		},
 		Boxes: []gwclient.BoxCapability{{
 			Name:     "build1",
@@ -451,7 +452,7 @@ func TestCapabilitiesRenderRealFixtureCatalogPlaceholdersAndSyntax(t *testing.T)
 
 		// Targetless permissions are bare; all others must use permission=<...>
 		// and be refused verbatim by parseAddArgs until placeholders are replaced.
-		if row.TargetFormat == "" || row.TargetFormat == `"" (empty)` {
+		if row.TargetKind == grantval.CapabilityTargetKindNone {
 			if strings.ContainsAny(spec, "=<>") {
 				t.Fatalf("row %d (%s): targetless spec %q must be bare", i, row.Permission, spec)
 			}
@@ -560,9 +561,13 @@ func TestCapabilitiesRenderRealFixtureCatalogPlaceholdersAndSyntax(t *testing.T)
 	conv := make([]gwclient.PermissionCapability, len(rawPerms))
 	for i, row := range rawPerms {
 		conv[i] = gwclient.PermissionCapability{
-			Permission:   row.Permission,
-			Description:  row.Description,
-			TargetFormat: row.TargetFormat,
+			Permission:     row.Permission,
+			Description:    row.Description,
+			TargetFormat:   row.TargetFormat,
+			TargetKind:     row.TargetKind,
+			TargetSyntax:   row.TargetSyntax,
+			TargetNote:     row.TargetNote,
+			TargetExamples: row.TargetExamples,
 		}
 	}
 	printCapabilities(&emptyOut, gwclient.CapabilitiesResponse{Name: "empty", Permissions: conv})
@@ -725,5 +730,68 @@ func TestAddRefusesCatalogPlaceholdersBeforeGateway(t *testing.T) {
 	}
 	if ipHits.Load() != 0 {
 		t.Fatalf("auto source-IP lookup was called %d times for placeholder arguments, want 0", ipHits.Load())
+	}
+}
+
+func TestFormatPermissionCapabilityUsesStructuredTargetFields(t *testing.T) {
+	cases := []struct {
+		name string
+		perm gwclient.PermissionCapability
+		want string
+	}{
+		{
+			name: "none_with_note_ignores_misleading_target_format",
+			perm: gwclient.PermissionCapability{
+				Permission:   "sign:commit",
+				Description:  "Sign commits",
+				TargetFormat: "<wrong> (e.g. leak.example)",
+				TargetKind:   grantval.CapabilityTargetKindNone,
+				TargetNote:   "no target",
+			},
+			want: "sign:commit (no target) - Sign commits",
+		},
+		{
+			name: "none_without_note_ignores_target_format",
+			perm: gwclient.PermissionCapability{
+				Permission:   "github:token",
+				Label:        "GitHub:Token",
+				Dangerous:    true,
+				Description:  "Full token",
+				TargetFormat: "anything with spaces <ignored>",
+				TargetKind:   grantval.CapabilityTargetKindNone,
+			},
+			want: "github:token — GitHub:Token (Dangerous) - Full token",
+		},
+		{
+			name: "required_uses_syntax_and_note_not_target_format_prose",
+			perm: gwclient.PermissionCapability{
+				Permission:     "custom:scope",
+				Description:    "Custom access",
+				TargetFormat:   `"" (empty) (e.g. secret.example.com)`,
+				TargetKind:     grantval.CapabilityTargetKindRequired,
+				TargetSyntax:   "<zone or account>",
+				TargetNote:     `zone name or "account"`,
+				TargetExamples: []string{"example.com", "account"},
+			},
+			want: `custom:scope=<zone or account> (target: zone name or "account") - Custom access`,
+		},
+		{
+			name: "required_empty_syntax_defaults_to_target_placeholder",
+			perm: gwclient.PermissionCapability{
+				Permission:   "custom:other",
+				Description:  "Other access",
+				TargetFormat: `"" (empty)`,
+				TargetKind:   grantval.CapabilityTargetKindRequired,
+			},
+			want: "custom:other=<target> - Other access",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatPermissionCapability(tc.perm); got != tc.want {
+				t.Fatalf("formatPermissionCapability = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

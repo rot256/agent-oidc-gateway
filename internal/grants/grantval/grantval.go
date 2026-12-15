@@ -187,13 +187,30 @@ func (p Pair) RequestHint() string {
 	}})
 }
 
+// CapabilityTargetKind classifies whether a permission in the capabilities
+// catalog takes a target, so clients render syntax without parsing TargetFormat.
+type CapabilityTargetKind string
+
+const (
+	// CapabilityTargetKindNone indicates the permission takes no target
+	// (bare permission name, e.g. github:token, sign:commit, gateway:logs).
+	CapabilityTargetKindNone CapabilityTargetKind = "none"
+	// CapabilityTargetKindRequired indicates the permission requires a target
+	// described by TargetSyntax (and optional TargetNote / TargetExamples).
+	CapabilityTargetKindRequired CapabilityTargetKind = "required"
+)
+
 // PermissionCapability describes one grantable permission class (§5.1a).
 type PermissionCapability struct {
-	Permission   string `json:"permission"`
-	Description  string `json:"description"`
-	TargetFormat string `json:"target_format"`
-	Label        string `json:"label,omitempty"`
-	Dangerous    bool   `json:"dangerous,omitempty"`
+	Permission     string               `json:"permission"`
+	Description    string               `json:"description"`
+	TargetFormat   string               `json:"target_format"`
+	TargetKind     CapabilityTargetKind `json:"target_kind,omitempty"`
+	TargetSyntax   string               `json:"target_syntax,omitempty"`
+	TargetNote     string               `json:"target_note,omitempty"`
+	TargetExamples []string             `json:"target_examples,omitempty"`
+	Label          string               `json:"label,omitempty"`
+	Dangerous      bool                 `json:"dangerous,omitempty"`
 }
 
 // Catalog supplies configured boxes and tokenized secrets so permissions and

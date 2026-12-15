@@ -97,9 +97,13 @@ func TestSanitizeDisplayAndMultilineAndCapabilities(t *testing.T) {
 		Name:           "app\u202e",
 		Client:         "dev\rclient",
 		Permissions: []PermissionCapability{{
-			Permission:   "token:use",
-			Description:  "Forward\u009b31m",
-			TargetFormat: "NAME@https://HOST\r",
+			Permission:     "token:use",
+			Description:    "Forward\u009b31m",
+			TargetFormat:   "NAME@https://HOST\r",
+			TargetKind:     "required\r",
+			TargetSyntax:   "<secret>@https://<host>\x1b[31m",
+			TargetNote:     "note\u202e",
+			TargetExamples: []string{"example.com\x07"},
 		}},
 		CommitIdentity: &CommitIdentityCapability{
 			Name:  "Signer\u202e",
