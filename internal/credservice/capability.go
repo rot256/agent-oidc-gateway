@@ -106,13 +106,8 @@ type CapabilityAccessPair struct {
 	GrantID    string `json:"grant_id,omitempty"`
 }
 
-// describeCapabilities lists the capabilities an agent of client with
-// agentName sees, respecting provider availability such as signing and any
-// live grant pairs already held by the session.
-func describeCapabilities(cfg *config.Config, client, agentName string, signingConfigured bool, held []grants.Pair) []CapabilityDescription {
-	return describeVisibleCapabilities(cfg.VisibleCapabilitiesForSession(client, agentName, signingConfigured, held))
-}
-
+// describeVisibleCapabilities converts resolved visible capabilities for a
+// client session into API capability descriptions.
 func describeVisibleCapabilities(visible []config.VisibleCapability) []CapabilityDescription {
 	out := []CapabilityDescription{}
 	for _, vc := range visible {
