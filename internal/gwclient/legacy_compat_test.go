@@ -3,11 +3,14 @@ package gwclient
 import (
 	"bytes"
 	"context"
+	"crypto/mldsa"
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -457,4 +460,551 @@ func TestMigrateWorkspace(t *testing.T) {
 			t.Fatalf("MigrateWorkspace without .gw = %v, want ErrWorkspaceNotFound", err)
 		}
 	})
+}
+
+func TestMigrateWorkspaceFailureAndCrashSafety(t *testing.T) {
+	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+
+	makeLegacyGW := func(t *testing.T, work string) InitResult {
+		t.Helper()
+		gw.Advance(time.Second)
+		res, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bxPath := filepath.Join(work, ".bx")
+		gwPath := filepath.Join(work, ".gw")
+		if err := os.Rename(bxPath, gwPath); err != nil {
+			t.Fatal(err)
+		}
+		recPath := filepath.Join(gwPath, "gens", res.Generation, "record.json")
+		rawRec, err := os.ReadFile(recPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rec GenerationRecord
+		if err := json.Unmarshal(rawRec, &rec); err != nil {
+			t.Fatal(err)
+		}
+		rec.WorkspacePath = gwPath
+		updatedRec, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(recPath, updatedRec, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	t.Run("parent_sync_EIO_leaves_usable_bx", func(t *testing.T) {
+		work := t.TempDir()
+		res := makeLegacyGW(t, work)
+
+		origSync := fsyncParentDirFunc
+		fsyncParentDirFunc = func(int) error { return syscall.EIO }
+		t.Cleanup(func() { fsyncParentDirFunc = origSync })
+
+		_, err := MigrateWorkspace(t.Context(), work, gw.wrapperEnv(false, nil))
+		if !errors.Is(err, ErrDurabilityUncertain) {
+			t.Fatalf("MigrateWorkspace with parent EIO = %v, want ErrDurabilityUncertain", err)
+		}
+		formatted := FormatClientError(err)
+		if !strings.Contains(formatted, "durability uncertain") || !strings.Contains(formatted, filepath.Join(work, ".bx")) {
+			t.Fatalf("FormatClientError(parent EIO) = %q, want durability uncertain naming .bx", formatted)
+		}
+		fsyncParentDirFunc = origSync
+
+		// Identity MUST load cleanly at .bx despite the EIO during parent sync.
+		sess, err := OpenGatewaySession(t.Context(), SessionOptions{
+			Cwd:    work,
+			Getenv: gw.wrapperEnv(false, nil),
+			Now:    gw.Now,
+		})
+		if err != nil {
+			t.Fatalf("OpenGatewaySession after parent EIO failed: %v", err)
+		}
+		defer sess.Close()
+		if sess.Generation.Record.Name != res.Name || sess.Workspace.Path != filepath.Join(work, ".bx") {
+			t.Fatalf("loaded = (%s, %s), want (%s, %s)", sess.Generation.Record.Name, sess.Workspace.Path, res.Name, filepath.Join(work, ".bx"))
+		}
+
+		// Second migrate-workspace must report already migrated.
+		_, err = MigrateWorkspace(t.Context(), work, gw.wrapperEnv(false, nil))
+		if !errors.Is(err, ErrAlreadyMigrated) || !strings.Contains(err.Error(), "already migrated") {
+			t.Fatalf("second MigrateWorkspace = %v, want ErrAlreadyMigrated", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"record_write_ENOSPC_harmless", syscall.ENOSPC},
+		{"record_write_EIO_harmless", syscall.EIO},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			res := makeLegacyGW(t, work)
+			bxPath := filepath.Join(work, ".bx")
+			gwPath := filepath.Join(work, ".gw")
+
+			origUpdate := migrateUpdateRecordHook
+			migrateUpdateRecordHook = func(*Workspace, string, *mldsa.PrivateKey, GenerationRecord) (*LoadedGeneration, error) {
+				return nil, tc.err
+			}
+			t.Cleanup(func() { migrateUpdateRecordHook = origUpdate })
+
+			migrated, err := MigrateWorkspace(t.Context(), work, gw.wrapperEnv(false, nil))
+			if err != nil {
+				t.Fatalf("MigrateWorkspace should treat record rewrite %v as harmless, got: %v", tc.err, err)
+			}
+			if migrated.ToPath != bxPath {
+				t.Fatalf("migrated.ToPath = %s, want %s", migrated.ToPath, bxPath)
+			}
+			migrateUpdateRecordHook = origUpdate
+
+			// Confirm record.json still has the old .gw path on disk.
+			recPath := filepath.Join(bxPath, "gens", res.Generation, "record.json")
+			raw, err := os.ReadFile(recPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(raw), gwPath) {
+				t.Fatalf("expected stale .gw path in record.json before lazy rewrite, got %s", raw)
+			}
+
+			// Identity must load cleanly at .bx.
+			sess, err := OpenGatewaySession(t.Context(), SessionOptions{
+				Cwd:    work,
+				Getenv: gw.wrapperEnv(false, nil),
+				Now:    gw.Now,
+			})
+			if err != nil {
+				t.Fatalf("OpenGatewaySession after record rewrite failure: %v", err)
+			}
+			if sess.Generation.Record.Name != res.Name || sess.Workspace.Path != bxPath {
+				sess.Close()
+				t.Fatalf("loaded = (%s, %s), want (%s, %s)", sess.Generation.Record.Name, sess.Workspace.Path, res.Name, bxPath)
+			}
+			sess.Close()
+
+			// Second migrate-workspace reports already migrated.
+			_, err = MigrateWorkspace(t.Context(), work, gw.wrapperEnv(false, nil))
+			if !errors.Is(err, ErrAlreadyMigrated) || !strings.Contains(err.Error(), "already migrated") {
+				t.Fatalf("second MigrateWorkspace = %v, want ErrAlreadyMigrated", err)
+			}
+
+			// A later exclusive-lock write lazily rewrites record.json to .bx.
+			if _, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: work, Getenv: gw.wrapperEnv(false, nil), Now: gw.Now}); err != nil {
+				t.Fatalf("PrepareAWSExec lazy rewrite: %v", err)
+			}
+			rawAfter, err := os.ReadFile(recPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var recAfter GenerationRecord
+			if err := json.Unmarshal(rawAfter, &recAfter); err != nil {
+				t.Fatal(err)
+			}
+			if recAfter.WorkspacePath != bxPath {
+				t.Fatalf("lazy rewrite did not update workspace_path: got %q, want %q", recAfter.WorkspacePath, bxPath)
+			}
+		})
+	}
+
+	t.Run("ws_dir_sync_EIO_harmless", func(t *testing.T) {
+		work := t.TempDir()
+		res := makeLegacyGW(t, work)
+		bxPath := filepath.Join(work, ".bx")
+
+		origDirSync := fsyncDirFunc
+		fsyncDirFunc = func(int) error { return syscall.EIO }
+		t.Cleanup(func() { fsyncDirFunc = origDirSync })
+
+		if _, err := MigrateWorkspace(t.Context(), work, gw.wrapperEnv(false, nil)); err != nil {
+			t.Fatalf("MigrateWorkspace with post-rename dir sync EIO = %v, want nil", err)
+		}
+		fsyncDirFunc = origDirSync
+
+		sess, err := OpenGatewaySession(t.Context(), SessionOptions{Cwd: work, Getenv: gw.wrapperEnv(false, nil), Now: gw.Now})
+		if err != nil {
+			t.Fatalf("OpenGatewaySession after dir sync EIO: %v", err)
+		}
+		defer sess.Close()
+		if sess.Generation.Record.Name != res.Name || sess.Workspace.Path != bxPath {
+			t.Fatalf("loaded = (%s, %s), want (%s, %s)", sess.Generation.Record.Name, sess.Workspace.Path, res.Name, bxPath)
+		}
+	})
+
+	t.Run("process_killed_between_rename_and_record_rewrite", func(t *testing.T) {
+		work := t.TempDir()
+		res := makeLegacyGW(t, work)
+		gwPath := filepath.Join(work, ".gw")
+		bxPath := filepath.Join(work, ".bx")
+
+		// Seed a stale aws-config pointing at .gw to confirm post-crash runs
+		// regenerate it to .bx.
+		cfgDir := filepath.Join(gwPath, "gens", res.Generation, "cfg")
+		if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cfgDir, "aws-config"), []byte("[default]\ncredential_process = stale .gw\n"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestMigrateWorkspaceKillHelper$")
+		cmd.Env = append(os.Environ(),
+			"BX_TEST_KILL_MIGRATE_WORK="+work,
+			"BX_CEILING_DIRECTORIES="+filepath.Dir(work),
+		)
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("expected child process to be killed by SIGKILL, but it exited 0: %s", out)
+		}
+
+		// .gw is gone, .bx exists with stale record.json naming .gw.
+		if _, err := os.Lstat(gwPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf(".gw still present after killed migration: %v", err)
+		}
+		recPath := filepath.Join(bxPath, "gens", res.Generation, "record.json")
+		rawRec, err := os.ReadFile(recPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(rawRec), gwPath) {
+			t.Fatalf("expected record.json to still reference .gw after SIGKILL, got %s", rawRec)
+		}
+
+		// Identity loads cleanly at .bx.
+		sess, err := OpenGatewaySession(t.Context(), SessionOptions{Cwd: work, Getenv: gw.wrapperEnv(false, nil), Now: gw.Now})
+		if err != nil {
+			t.Fatalf("OpenGatewaySession after SIGKILL migration failed: %v", err)
+		}
+		if sess.Generation.Record.Name != res.Name || sess.Workspace.Path != bxPath {
+			sess.Close()
+			t.Fatalf("loaded = (%s, %s), want (%s, %s)", sess.Generation.Record.Name, sess.Workspace.Path, res.Name, bxPath)
+		}
+		sess.Close()
+
+		// PrepareAWSExec regenerates aws-config for .bx and lazily updates record.json.
+		wiring, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: work, Getenv: gw.wrapperEnv(false, nil), Now: gw.Now})
+		if err != nil {
+			t.Fatalf("PrepareAWSExec after SIGKILL migration failed: %v", err)
+		}
+		cfgBytes, err := os.ReadFile(wiring.configPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(cfgBytes), bxPath) || strings.Contains(string(cfgBytes), gwPath) {
+			t.Fatalf("aws-config not regenerated for .bx: %q", string(cfgBytes))
+		}
+
+		// Second migrate-workspace reports already migrated.
+		_, err = MigrateWorkspace(t.Context(), work, gw.wrapperEnv(false, nil))
+		if !errors.Is(err, ErrAlreadyMigrated) || !strings.Contains(err.Error(), "already migrated") {
+			t.Fatalf("second MigrateWorkspace after SIGKILL = %v, want ErrAlreadyMigrated", err)
+		}
+	})
+
+	t.Run("copied_dot_gw_next_to_original_still_rejected", func(t *testing.T) {
+		work := t.TempDir()
+		res := makeLegacyGW(t, work)
+		gwPath := filepath.Join(work, ".gw")
+		bxPath := filepath.Join(work, ".bx")
+
+		// Copy .gw to .bx leaving original .gw in place with a different inode.
+		if out, err := exec.Command("cp", "-a", gwPath, bxPath).CombinedOutput(); err != nil {
+			t.Fatalf("cp -a: %v (%s)", err, out)
+		}
+		ws, err := openValidatedExistingWorkspace(bxPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ws.Close()
+		if _, err := ws.LoadCurrentGeneration(); !errors.Is(err, ErrWorkspaceRelocated) {
+			t.Fatalf("LoadCurrentGeneration on copied .bx alongside .gw = %v, want ErrWorkspaceRelocated (gen %s)", err, res.Generation)
+		}
+	})
+}
+
+// TestMigrateWorkspaceKillHelper is invoked as a subprocess by
+// TestMigrateWorkspaceFailureAndCrashSafety to SIGKILL itself immediately
+// after renameNoReplaceAt(.gw -> .bx) before parent sync or record rewrite.
+func TestMigrateWorkspaceKillHelper(t *testing.T) {
+	work := os.Getenv("BX_TEST_KILL_MIGRATE_WORK")
+	if work == "" {
+		return
+	}
+	origHook := migrateAfterRenameHook
+	migrateAfterRenameHook = func() {
+		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+	}
+	defer func() { migrateAfterRenameHook = origHook }()
+
+	_, _ = MigrateWorkspace(context.Background(), work, func(k string) string {
+		if k == EnvCeilingDirs {
+			return filepath.Dir(work)
+		}
+		return ""
+	})
+	t.Fatal("expected SIGKILL inside migrateAfterRenameHook")
+}
+
+func TestPrepareRunConcurrentMigration(t *testing.T) {
+	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+
+	makeLegacyGW := func(t *testing.T, work string) InitResult {
+		t.Helper()
+		gw.Advance(time.Second)
+		res, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bxPath := filepath.Join(work, ".bx")
+		gwPath := filepath.Join(work, ".gw")
+		if err := os.Rename(bxPath, gwPath); err != nil {
+			t.Fatal(err)
+		}
+		recPath := filepath.Join(gwPath, "gens", res.Generation, "record.json")
+		rawRec, err := os.ReadFile(recPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rec GenerationRecord
+		if err := json.Unmarshal(rawRec, &rec); err != nil {
+			t.Fatal(err)
+		}
+		rec.WorkspacePath = gwPath
+		updatedRec, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(recPath, updatedRec, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	t.Run("PrepareRun_aws_paused_after_load", func(t *testing.T) {
+		work := t.TempDir()
+		_ = makeLegacyGW(t, work)
+		bxPath := filepath.Join(work, ".bx")
+
+		migratedOnce := false
+		origHook := afterLoadCurrentForAWSPrepHook
+		afterLoadCurrentForAWSPrepHook = func() {
+			if migratedOnce {
+				return
+			}
+			migratedOnce = true
+			if _, merr := MigrateWorkspace(t.Context(), work, gw.wrapperEnv(false, nil)); merr != nil {
+				t.Errorf("concurrent MigrateWorkspace failed: %v", merr)
+			}
+		}
+		t.Cleanup(func() { afterLoadCurrentForAWSPrepHook = origHook })
+
+		env, err := PrepareRun(
+			t.Context(),
+			SessionOptions{Cwd: work, Getenv: gw.wrapperEnv(false, nil), Now: gw.Now},
+			"/usr/bin/aws",
+			[]string{"aws", "--version"},
+			[]string{"PATH=/usr/bin:/bin"},
+		)
+		if err != nil {
+			t.Fatalf("PrepareRun during concurrent migration failed: %v", err)
+		}
+		if !migratedOnce {
+			t.Fatal("test hook did not fire")
+		}
+		var cfgPath, homePath string
+		for _, kv := range env {
+			if v, ok := strings.CutPrefix(kv, "AWS_CONFIG_FILE="); ok {
+				cfgPath = v
+			}
+			if v, ok := strings.CutPrefix(kv, "HOME="); ok {
+				homePath = v
+			}
+		}
+		if !strings.HasPrefix(cfgPath, bxPath+string(os.PathSeparator)) {
+			t.Fatalf("AWS_CONFIG_FILE = %q, want under %s", cfgPath, bxPath)
+		}
+		if !strings.HasPrefix(homePath, bxPath+string(os.PathSeparator)) {
+			t.Fatalf("HOME = %q, want under %s", homePath, bxPath)
+		}
+		rawCfg, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatalf("AWS_CONFIG_FILE %q does not exist: %v", cfgPath, err)
+		}
+		if !strings.Contains(string(rawCfg), bxPath) {
+			t.Fatalf("aws-config does not reference migrated .bx path: %q", string(rawCfg))
+		}
+	})
+
+	t.Run("PrepareAWSExec_paused_after_load", func(t *testing.T) {
+		work := t.TempDir()
+		_ = makeLegacyGW(t, work)
+		bxPath := filepath.Join(work, ".bx")
+
+		migratedOnce := false
+		origHook := afterLoadCurrentForAWSPrepHook
+		afterLoadCurrentForAWSPrepHook = func() {
+			if migratedOnce {
+				return
+			}
+			migratedOnce = true
+			if _, merr := MigrateWorkspace(t.Context(), work, gw.wrapperEnv(false, nil)); merr != nil {
+				t.Errorf("concurrent MigrateWorkspace failed: %v", merr)
+			}
+		}
+		t.Cleanup(func() { afterLoadCurrentForAWSPrepHook = origHook })
+
+		wiring, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: work, Getenv: gw.wrapperEnv(false, nil), Now: gw.Now})
+		if err != nil {
+			t.Fatalf("PrepareAWSExec during concurrent migration failed: %v", err)
+		}
+		if !migratedOnce {
+			t.Fatal("test hook did not fire")
+		}
+		if !strings.HasPrefix(wiring.configPath, bxPath+string(os.PathSeparator)) ||
+			!strings.HasPrefix(wiring.home, bxPath+string(os.PathSeparator)) {
+			t.Fatalf("wiring paths = (%q, %q), want under %s", wiring.configPath, wiring.home, bxPath)
+		}
+		rawCfg, err := os.ReadFile(wiring.configPath)
+		if err != nil {
+			t.Fatalf("configPath %q does not exist: %v", wiring.configPath, err)
+		}
+		if !strings.Contains(string(rawCfg), bxPath) {
+			t.Fatalf("aws-config does not reference migrated .bx path: %q", string(rawCfg))
+		}
+	})
+
+	t.Run("publishServiceCA_concurrent_migration", func(t *testing.T) {
+		work := t.TempDir()
+		_ = makeLegacyGW(t, work)
+		bxPath := filepath.Join(work, ".bx")
+
+		sess, err := OpenGatewaySession(t.Context(), SessionOptions{Cwd: work, Getenv: gw.wrapperEnv(false, nil), Now: gw.Now})
+		if err != nil {
+			t.Fatalf("OpenGatewaySession: %v", err)
+		}
+		defer sess.Close()
+		if sess.Workspace.Path != filepath.Join(work, ".gw") {
+			t.Fatalf("initial session workspace = %s, want .gw", sess.Workspace.Path)
+		}
+
+		// Migrate while the session is open, before publishServiceCA runs.
+		if _, err := MigrateWorkspace(t.Context(), work, gw.wrapperEnv(false, nil)); err != nil {
+			t.Fatalf("MigrateWorkspace: %v", err)
+		}
+
+		caPath, err := sess.publishServiceCA(t.Context(), []byte("-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n"))
+		if err != nil {
+			t.Fatalf("publishServiceCA after concurrent migration failed: %v", err)
+		}
+		if !strings.HasPrefix(caPath, bxPath+string(os.PathSeparator)) {
+			t.Fatalf("caPath = %q, want under %s", caPath, bxPath)
+		}
+		if _, err := os.Stat(caPath); err != nil {
+			t.Fatalf("published CA bundle %q does not exist: %v", caPath, err)
+		}
+	})
+}
+
+func TestExplicitSelectorRefusesAutoEnrollAfterMigration(t *testing.T) {
+	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+
+	for _, envName := range []string{"GW_DIR", "BX_DIR"} {
+		t.Run(envName, func(t *testing.T) {
+			work := t.TempDir()
+			gw.Advance(time.Second)
+			gwPath := filepath.Join(work, ".gw")
+			bxPath := filepath.Join(work, ".bx")
+
+			// Enroll initially into <work>/.gw using explicit selector.
+			baseEnv := func(withToken bool) GetenvFunc {
+				extra := map[string]string{envName: gwPath}
+				var warn bytes.Buffer
+				raw := gw.wrapperEnv(withToken, extra)
+				return WrapLegacyEnv(raw, func(k string) (string, bool) {
+					v := raw(k)
+					return v, v != ""
+				}, NewLegacyWarner(&warn))
+			}
+
+			res, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: baseEnv(true), Now: gw.Now})
+			if err != nil {
+				t.Fatalf("initial Init(%s=%s): %v", envName, gwPath, err)
+			}
+			enrollsBefore := gw.enrollHits.Load()
+
+			// Migrate using the explicit selector.
+			migrated, err := MigrateWorkspace(t.Context(), work, baseEnv(false))
+			if err != nil {
+				t.Fatalf("MigrateWorkspace: %v", err)
+			}
+			if !migrated.ExplicitSelector || migrated.FromPath != gwPath || migrated.ToPath != bxPath {
+				t.Fatalf("MigrateWorkspace = %+v, want ExplicitSelector=true %s -> %s", migrated, gwPath, bxPath)
+			}
+
+			// With stale explicit selector and bootstrap token set, NO command
+			// may auto-enroll a second identity at .gw; all must refuse with
+			// ErrWorkspaceMigrated and the exact selector update hint.
+			checkRefused := func(label string, err error) {
+				t.Helper()
+				if !errors.Is(err, ErrWorkspaceMigrated) {
+					t.Fatalf("%s: err = %v, want ErrWorkspaceMigrated", label, err)
+				}
+				msg := FormatClientError(err)
+				wantHint := "set BX_DIR=" + bxPath + " and unset GW_DIR, or unset both to use discovery"
+				if !strings.Contains(msg, wantHint) {
+					t.Fatalf("%s: formatted error %q missing %q", label, msg, wantHint)
+				}
+			}
+
+			_, err = DiscoverExisting(t.Context(), work, baseEnv(true))
+			checkRefused("DiscoverExisting", err)
+
+			_, err = OpenGatewaySession(t.Context(), SessionOptions{Cwd: work, Getenv: baseEnv(true), Now: gw.Now})
+			checkRefused("OpenGatewaySession", err)
+
+			_, err = Init(t.Context(), InitOptions{Cwd: work, Getenv: baseEnv(true), Now: gw.Now})
+			checkRefused("Init", err)
+
+			_, err = PrepareAWSExec(t.Context(), SessionOptions{Cwd: work, Getenv: baseEnv(true), Now: gw.Now})
+			checkRefused("PrepareAWSExec", err)
+
+			_, err = PrepareRun(t.Context(), SessionOptions{Cwd: work, Getenv: baseEnv(true), Now: gw.Now},
+				"/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
+			checkRefused("PrepareRun", err)
+
+			// Second MigrateWorkspace with stale selector reports already migrated + hint.
+			_, err = MigrateWorkspace(t.Context(), work, baseEnv(false))
+			if !errors.Is(err, ErrAlreadyMigrated) || !strings.Contains(FormatClientError(err), "BX_DIR="+bxPath) {
+				t.Fatalf("second MigrateWorkspace with stale %s = %v", envName, err)
+			}
+
+			if got := gw.enrollHits.Load(); got != enrollsBefore {
+				t.Fatalf("stale explicit selector triggered %d extra enrollment POST(s)", got-enrollsBefore)
+			}
+			if _, err := os.Lstat(gwPath); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("stale explicit selector recreated .gw: %v", err)
+			}
+
+			// Updating selector to BX_DIR=<bxPath> (without GW_DIR) reuses the original identity.
+			updatedEnv := gw.wrapperEnv(true, map[string]string{"BX_DIR": bxPath})
+			sess, err := OpenGatewaySession(t.Context(), SessionOptions{Cwd: work, Getenv: updatedEnv, Now: gw.Now})
+			if err != nil {
+				t.Fatalf("OpenGatewaySession with updated BX_DIR: %v", err)
+			}
+			defer sess.Close()
+			if sess.Generation.Record.Name != res.Name {
+				t.Fatalf("reused name = %q, want %q", sess.Generation.Record.Name, res.Name)
+			}
+		})
+	}
 }

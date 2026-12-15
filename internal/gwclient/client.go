@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
@@ -468,6 +469,8 @@ type GatewaySession struct {
 	renewPosted bool
 
 	genMu            sync.RWMutex
+	cwd              string
+	getenv           GetenvFunc
 	mode             CallMode
 	warnings         io.Writer
 	warnMu           sync.Mutex
@@ -476,6 +479,40 @@ type GatewaySession struct {
 
 	pollMu      sync.Mutex
 	pollClients map[time.Duration]*http.Client
+}
+
+// rediscoverMigratedWorkspace re-runs workspace discovery after a concurrent
+// .gw -> .bx migration invalidated s.Workspace.Path, swapping s.Workspace only
+// when the rediscovered path resolves to the exact same directory inode.
+func (s *GatewaySession) rediscoverMigratedWorkspace(ctx context.Context) error {
+	if s == nil || s.Workspace == nil || s.Workspace.dirFD < 0 {
+		return ErrWorkspaceRelocated
+	}
+	var oldSt syscall.Stat_t
+	if err := syscall.Fstat(s.Workspace.dirFD, &oldSt); err != nil {
+		return fmt.Errorf("stat open workspace descriptor: %w", err)
+	}
+	fresh, err := DiscoverExisting(ctx, s.cwd, s.getenv)
+	if err != nil {
+		return err
+	}
+	var newSt syscall.Stat_t
+	if err := syscall.Fstat(fresh.dirFD, &newSt); err != nil {
+		_ = fresh.Close()
+		return fmt.Errorf("stat rediscovered workspace descriptor: %w", err)
+	}
+	if !sameFileIdentity(oldSt, newSt) {
+		_ = fresh.Close()
+		return ErrWorkspaceRelocated
+	}
+	s.genMu.Lock()
+	oldWS := s.Workspace
+	s.Workspace = fresh
+	s.genMu.Unlock()
+	if oldWS != nil {
+		_ = oldWS.Close()
+	}
+	return nil
 }
 
 func (s *GatewaySession) generation() *LoadedGeneration {
@@ -836,6 +873,8 @@ func openGatewaySessionOnce(ctx context.Context, opts SessionOptions, ws *Worksp
 		Renewed:          renewed,
 		nowFn:            nowFn,
 		renewPosted:      renewPosted,
+		cwd:              opts.Cwd,
+		getenv:           getenv,
 		mode:             opts.Mode,
 		warnings:         opts.Warnings,
 		warnedExpiry:     warnedExpiry,

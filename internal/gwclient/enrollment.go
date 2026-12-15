@@ -528,6 +528,8 @@ func initNewWorkspace(
 		replaceEmpty = true
 	} else if !errors.Is(openErr, os.ErrNotExist) {
 		return InitResult{}, openErr
+	} else if migratedErr := checkExplicitMigratedSibling(stateDir); migratedErr != nil {
+		return InitResult{}, migratedErr
 	}
 
 	// Report any abandoned staging directories from a previously killed
@@ -1089,7 +1091,15 @@ func resolveInitTarget(ctx context.Context, cwd string, getenv GetenvFunc) (*Wor
 		if err := validateCleanAbsPath(envDir); err != nil {
 			return nil, nil, nil, "", safeWrap(fmt.Sprintf("%s must be a clean absolute path", EnvDir), err)
 		}
-		return inspectDirect(envDir)
+		ws, lock, existing, createDir, err := inspectDirect(envDir)
+		if err == nil && createDir != "" {
+			if _, statErr := os.Lstat(envDir); errors.Is(statErr, os.ErrNotExist) {
+				if migratedErr := checkExplicitMigratedSibling(envDir); migratedErr != nil {
+					return nil, nil, nil, "", migratedErr
+				}
+			}
+		}
+		return ws, lock, existing, createDir, err
 	}
 
 	ceilings, err := ParseCeilingDirs(getenv(EnvCeilingDirs))

@@ -292,6 +292,10 @@ var safeClientSentinels = []error{
 	ErrNotEnrolled,
 	ErrGenerationRetired,
 	ErrWorkspaceRelocated,
+	ErrWorkspaceMigrated,
+	ErrAlreadyMigrated,
+	ErrMigrationTargetExists,
+	ErrWorkspaceBusy,
 	ErrWorkspaceNotFound,
 	ErrWorkspaceDisappeared,
 	ErrCertificateExpired,
@@ -405,6 +409,10 @@ func safeGatewayAuthoredMessage(err error) (string, bool) {
 	var relErr *workspaceRelocatedError
 	if errors.As(err, &relErr) {
 		return relErr.Error(), true
+	}
+	var migErr *workspaceMigratedError
+	if errors.As(err, &migErr) {
+		return migErr.Error(), true
 	}
 	var awsPathErr awsConfigPathError
 	if errors.As(err, &awsPathErr) {

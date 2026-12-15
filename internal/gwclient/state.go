@@ -52,11 +52,119 @@ var (
 	// ErrWorkspaceRelocated indicates the workspace state record was created at
 	// a different directory path than where it is being opened.
 	ErrWorkspaceRelocated = errors.New("workspace state path mismatch")
+	// ErrWorkspaceMigrated indicates an explicit BX_DIR/GW_DIR pointed at a
+	// missing .gw path while a sibling .bx workspace already holds the migrated
+	// identity.
+	ErrWorkspaceMigrated = errors.New("workspace was migrated to .bx")
 
 	// errMissingFormatMarker distinguishes a missing format file from a
 	// corrupt, unreadable, or non-regular format entry.
 	errMissingFormatMarker = errors.New("missing format marker")
 )
+
+type workspaceMigratedError struct {
+	oldPath string
+	newPath string
+}
+
+func (e *workspaceMigratedError) Error() string {
+	return fmt.Sprintf("workspace %s was migrated to %s; set %s=%s and unset GW_DIR, or unset both to use discovery",
+		e.oldPath, e.newPath, EnvDir, e.newPath)
+}
+
+func (e *workspaceMigratedError) Unwrap() error            { return ErrWorkspaceMigrated }
+func (e *workspaceMigratedError) hasRemediationHint() bool { return true }
+
+func isSiblingLegacyMigrationPath(recordedPath, openedPath string) bool {
+	if recordedPath == "" || openedPath == "" || recordedPath == openedPath {
+		return false
+	}
+	if filepath.Dir(recordedPath) != filepath.Dir(openedPath) {
+		return false
+	}
+	recBase := filepath.Base(recordedPath)
+	openBase := filepath.Base(openedPath)
+	return (recBase == LegacyStateDirName && openBase == DefaultStateDirName) ||
+		(recBase == DefaultStateDirName && openBase == LegacyStateDirName)
+}
+
+// verifyPathMatchesOpenFDLocked verifies that w.Path on disk still resolves to
+// the exact same directory inode (dev:ino) as w.dirFD.
+func (w *Workspace) verifyPathMatchesOpenFDLocked() error {
+	if w == nil || w.dirFD < 0 {
+		return errors.New("workspace is closed")
+	}
+	var openSt syscall.Stat_t
+	if err := syscall.Fstat(w.dirFD, &openSt); err != nil {
+		return fmt.Errorf("stat open workspace descriptor: %w", err)
+	}
+	return verifyDirPathMatchesStat(w.Path, true, openSt, true)
+}
+
+// verifySiblingMigrationPathLocked checks whether a generation recorded at
+// recordedPath may be loaded at w.Path as an atomic sibling .gw <-> .bx
+// migration: same parent directory, w.Path resolves to w.dirFD's exact (dev,
+// ino), and recordedPath does not exist as a different directory inode (so a
+// copy next to the original is still rejected).
+func (w *Workspace) verifySiblingMigrationPathLocked(recordedPath string) error {
+	if !isSiblingLegacyMigrationPath(recordedPath, w.Path) {
+		return &workspaceRelocatedError{createdAt: recordedPath, openedAt: w.Path}
+	}
+	var openSt syscall.Stat_t
+	if err := syscall.Fstat(w.dirFD, &openSt); err != nil {
+		return fmt.Errorf("stat open workspace descriptor: %w", err)
+	}
+	if err := verifyDirPathMatchesStat(w.Path, true, openSt, true); err != nil {
+		return &workspaceRelocatedError{createdAt: recordedPath, openedAt: w.Path}
+	}
+	oldFD, oldSt, oldErr := openDirNoFollow(recordedPath, true)
+	switch {
+	case errors.Is(oldErr, os.ErrNotExist):
+		return nil
+	case oldErr == nil:
+		_ = syscall.Close(oldFD)
+		if sameFileIdentity(openSt, oldSt) {
+			return nil
+		}
+		return &workspaceRelocatedError{createdAt: recordedPath, openedAt: w.Path}
+	default:
+		return &workspaceRelocatedError{createdAt: recordedPath, openedAt: w.Path}
+	}
+}
+
+// maybeRewriteMigratedRecordLocked lazily updates a migrated generation's
+// recorded workspace_path to w.Path under the caller's exclusive workspace
+// lock. Any error is treated as harmless because the loader accepts the
+// verified sibling .gw -> .bx path swap directly.
+func (w *Workspace) maybeRewriteMigratedRecordLocked(genID string) {
+	if w == nil || w.dirFD < 0 || filepath.Base(w.Path) != DefaultStateDirName {
+		return
+	}
+	genFD, err := w.openGenerationDir(genID)
+	if err != nil {
+		return
+	}
+	recBytes, err := readPrivateFileAt(genFD, recordFilename, maxMetadataBytes)
+	if err != nil {
+		_ = syscall.Close(genFD)
+		return
+	}
+	rec, err := decodeGenerationRecord(recBytes)
+	if err != nil || rec.WorkspacePath == w.Path || !isSiblingLegacyMigrationPath(rec.WorkspacePath, w.Path) {
+		_ = syscall.Close(genFD)
+		return
+	}
+	keyPEM, err := readPrivateFileAt(genFD, keyFilename, maxKeyFileBytes)
+	_ = syscall.Close(genFD)
+	if err != nil {
+		return
+	}
+	privKey, err := parseMLDSA65PrivateKeyPEM(keyPEM)
+	if err != nil {
+		return
+	}
+	_, _ = w.updateGenerationRecordLocked(genID, privKey, rec)
+}
 
 type workspaceRelocatedError struct {
 	createdAt string
@@ -1231,7 +1339,15 @@ func (w *Workspace) loadGenerationFilesLocked(genID string) (*LoadedGeneration, 
 		return nil, &UnreadableEnrollmentError{Err: err}
 	}
 
-	gen, err := validateLoadedGeneration(w.Path, genID, privKey, rec)
+	allowSiblingPath := false
+	if rec.WorkspacePath != w.Path {
+		if err := w.verifySiblingMigrationPathLocked(rec.WorkspacePath); err != nil {
+			return nil, err
+		}
+		allowSiblingPath = true
+	}
+
+	gen, err := validateLoadedGenerationWithMigration(w.Path, genID, privKey, rec, allowSiblingPath)
 	var relocated *workspaceRelocatedError
 	if err != nil && !errors.As(err, &relocated) {
 		return nil, &UnreadableEnrollmentError{Err: err}
@@ -1261,13 +1377,17 @@ func decodeGenerationRecord(data []byte) (GenerationRecord, error) {
 }
 
 func validateLoadedGeneration(wsPath, genID string, privKey *mldsa.PrivateKey, rec GenerationRecord) (*LoadedGeneration, error) {
+	return validateLoadedGenerationWithMigration(wsPath, genID, privKey, rec, false)
+}
+
+func validateLoadedGenerationWithMigration(wsPath, genID string, privKey *mldsa.PrivateKey, rec GenerationRecord, allowSiblingMigration bool) (*LoadedGeneration, error) {
 	if rec.Version != recordSchemaVersion {
 		return nil, fmt.Errorf("unsupported generation record version %d", rec.Version)
 	}
 	if rec.Generation != genID {
 		return nil, fmt.Errorf("generation record ID %q does not match directory %q", rec.Generation, genID)
 	}
-	if rec.WorkspacePath != wsPath {
+	if rec.WorkspacePath != wsPath && !(allowSiblingMigration && isSiblingLegacyMigrationPath(rec.WorkspacePath, wsPath)) {
 		return nil, &workspaceRelocatedError{createdAt: rec.WorkspacePath, openedAt: wsPath}
 	}
 	canonOrigin, err := tlsutil.CanonicalizeOrigin(rec.Origin)

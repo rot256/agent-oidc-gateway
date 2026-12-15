@@ -288,6 +288,91 @@ func TestCLIMigrateWorkspaceAndDotGWCompat(t *testing.T) {
 	if code != exitOK || stderr != "" {
 		t.Fatalf("bx status after migration = code %d out=%q err=%q", code, out, stderr)
 	}
+
+	// Second `bx migrate-workspace` reports already migrated.
+	code, _, stderr = runDiscovery(false, "migrate-workspace")
+	if code != exitError || !strings.Contains(stderr, "already migrated") {
+		t.Fatalf("second migrate-workspace = code %d err=%q, want already migrated", code, stderr)
+	}
+}
+
+func TestCLIMigrateWorkspaceExplicitSelectorHintAndGuard(t *testing.T) {
+	t.Parallel()
+
+	for _, envName := range []string{"GW_DIR", "BX_DIR"} {
+		t.Run(envName, func(t *testing.T) {
+			gateway := startCLIRealGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC), 30*24*time.Hour)
+			work := t.TempDir()
+			gwPath := filepath.Join(work, ".gw")
+			bxPath := filepath.Join(work, ".bx")
+
+			runEnv := func(env map[string]string, argv ...string) (int, string, string) {
+				var out, errOut bytes.Buffer
+				c := runMainWithLookup(
+					t.Context(),
+					append([]string{"bx"}, argv...),
+					work,
+					func(k string) string { return env[k] },
+					func(k string) (string, bool) { v, ok := env[k]; return v, ok },
+					&out,
+					&errOut,
+					func() time.Time { return gateway.now },
+				)
+				return c, out.String(), errOut.String()
+			}
+
+			// Enroll initially at explicit <work>/.gw.
+			initEnv := map[string]string{
+				"BX_ORIGIN":       gateway.origin,
+				"BX_SERVER_CERT":  gateway.pinFile,
+				"BX_CLIENT_TOKEN": gateway.token,
+				envName:           gwPath,
+			}
+			code, _, stderr := runEnv(initEnv, "init")
+			if code != exitOK {
+				t.Fatalf("init(%s=%s): code=%d err=%q", envName, gwPath, code, stderr)
+			}
+
+			// Migrate with explicit selector: stdout prints exact update hint.
+			migEnv := map[string]string{
+				"BX_ORIGIN":      gateway.origin,
+				"BX_SERVER_CERT": gateway.pinFile,
+				envName:          gwPath,
+			}
+			code, out, stderr := runEnv(migEnv, "migrate-workspace")
+			wantHint := "set BX_DIR=" + bxPath + " and unset GW_DIR, or unset both to use discovery"
+			if code != exitOK || !strings.Contains(out, "migrated: ") || !strings.Contains(out, wantHint) {
+				t.Fatalf("migrate-workspace(%s): code=%d out=%q err=%q, want hint %q", envName, code, out, stderr, wantHint)
+			}
+
+			// Unchanged shell with bootstrap token enabled MUST refuse status
+			// instead of silently enrolling a second identity at .gw.
+			code, _, stderr = runEnv(initEnv, "status")
+			if code != exitError || !strings.Contains(stderr, wantHint) {
+				t.Fatalf("status with stale %s + bootstrap token: code=%d err=%q, want error with %q", envName, code, stderr, wantHint)
+			}
+			if _, err := os.Lstat(gwPath); !os.IsNotExist(err) {
+				t.Fatalf("status with stale %s recreated .gw: %v", envName, err)
+			}
+
+			// Second migrate-workspace with stale selector reports already migrated + hint.
+			code, _, stderr = runEnv(migEnv, "migrate-workspace")
+			if code != exitError || !strings.Contains(stderr, "already migrated") || !strings.Contains(stderr, wantHint) {
+				t.Fatalf("second migrate-workspace(%s): code=%d err=%q", envName, code, stderr)
+			}
+
+			// Updating to BX_DIR=<bxPath> (and unsetting GW_DIR) reuses the identity cleanly.
+			updatedEnv := map[string]string{
+				"BX_ORIGIN":      gateway.origin,
+				"BX_SERVER_CERT": gateway.pinFile,
+				"BX_DIR":         bxPath,
+			}
+			code, out, stderr = runEnv(updatedEnv, "status")
+			if code != exitOK || stderr != "" {
+				t.Fatalf("status with updated BX_DIR: code=%d out=%q err=%q", code, out, stderr)
+			}
+		})
+	}
 }
 
 func TestCLILegacyGWRefStoredSecretCommands(t *testing.T) {

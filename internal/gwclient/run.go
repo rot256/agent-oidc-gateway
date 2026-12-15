@@ -234,8 +234,28 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		if enrollFailed {
 			wireTarget = nil
 		}
-		if _, err := wireAWS(wireTarget); err != nil {
-			return nil, err
+		const maxRediscover = 3
+		for attempt := 0; attempt < maxRediscover; attempt++ {
+			_, wireErr := wireAWS(wireTarget)
+			if wireErr == nil {
+				break
+			}
+			if wireTarget != nil && errors.Is(wireErr, ErrWorkspaceRelocated) && attempt+1 < maxRediscover {
+				_ = ws.Close()
+				ws = nil
+				wireTarget = nil
+				rediscovered, derr := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
+				if errors.Is(derr, ErrWorkspaceNotFound) || errors.Is(derr, ErrNotEnrolled) {
+					continue
+				}
+				if derr != nil {
+					return nil, derr
+				}
+				ws = rediscovered
+				wireTarget = ws
+				continue
+			}
+			return nil, wireErr
 		}
 		if err = checkExecSize(path, argv, env); err != nil {
 			return nil, err
@@ -255,8 +275,27 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	defer func() { _ = s.Close() }()
 	// Defer on-disk AWS wiring until openGatewaySession has selected a usable
 	// generation so an expired generation is never modified before replacement
-	// acceptance or after rejection.
-	if _, err := wireAWS(s.Workspace); err != nil {
+	// acceptance or after rejection. If a concurrent migration moved .gw -> .bx,
+	// rediscover the workspace and rebuild the AWS wiring before launching.
+	wireSessionAWS := func() (string, error) {
+		for attempt := 0; attempt < 3; attempt++ {
+			wsPath := s.Workspace.Path
+			_, werr := wireAWS(s.Workspace)
+			if werr == nil {
+				return wsPath, nil
+			}
+			if errors.Is(werr, ErrWorkspaceRelocated) && attempt < 2 {
+				if rerr := s.rediscoverMigratedWorkspace(ctx); rerr != nil {
+					return "", rerr
+				}
+				continue
+			}
+			return "", werr
+		}
+		return "", ErrWorkspaceRelocated
+	}
+	wiredWSPath, err := wireSessionAWS()
+	if err != nil {
 		return nil, err
 	}
 
@@ -311,6 +350,11 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		caFile, err = s.publishServiceCA(ctx, caBundle)
 		if err != nil {
 			return nil, err
+		}
+		if s.Workspace.Path != wiredWSPath {
+			if _, err := wireSessionAWS(); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if wantHCloudBearer {

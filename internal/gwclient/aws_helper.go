@@ -122,6 +122,9 @@ func (w *Workspace) ensureAWSHome(ctx context.Context, g *LoadedGeneration) (str
 		return "", err
 	}
 	defer lock.Unlock()
+	if err := w.verifyPathMatchesOpenFDLocked(); err != nil {
+		return "", err
+	}
 	current, err := w.CurrentGenerationID()
 	if err != nil {
 		return "", err
@@ -129,6 +132,7 @@ func (w *Workspace) ensureAWSHome(ctx context.Context, g *LoadedGeneration) (str
 	if current != g.ID {
 		return "", ErrGenerationRetired
 	}
+	w.maybeRewriteMigratedRecordLocked(g.ID)
 	genFD, err := w.openGenerationDir(g.ID)
 	if err != nil {
 		return "", fmt.Errorf("could not prepare isolated AWS home: %w", err)
@@ -142,7 +146,7 @@ func (w *Workspace) ensureAWSHome(ctx context.Context, g *LoadedGeneration) (str
 	if err := syscall.Fsync(genFD); err != nil {
 		return "", fmt.Errorf("could not prepare isolated AWS home: %w", err)
 	}
-	return filepath.Join(g.Dir, awsHomeDir), nil
+	return filepath.Join(w.Path, gensDirName, g.ID, awsHomeDir), nil
 }
 
 // ReadAWSCredentialProcess vends AWS credentials bound strictly to the explicit

@@ -483,6 +483,10 @@ func runMigrateWorkspace(ctx context.Context, args []string, opts cliOptions) in
 	if res.Generation != "" {
 		fmt.Fprintf(&outBuf, "generation: %s\n", gwclient.SanitizeDisplayText(res.Generation))
 	}
+	if res.ExplicitSelector {
+		fmt.Fprintf(&outBuf, "next: set %s=%s and unset GW_DIR, or unset both to use discovery\n",
+			gwclient.EnvDir, gwclient.SanitizeDisplayText(res.ToPath))
+	}
 	if !writeCheckedOutput(opts.stdout, opts.stderr, "bx migrate-workspace", outBuf.Bytes(), "workspace was migrated") {
 		return exitError
 	}

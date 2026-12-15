@@ -94,16 +94,30 @@ func PrepareAWSExec(ctx context.Context, opts SessionOptions) (AWSWiring, error)
 		// generation.
 		return offlineAWSWiring(true), nil
 	}
-	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
-	if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
-		return offlineAWSWiring(true), nil
-	}
-	if err != nil {
+	const maxRediscover = 3
+	var lastErr error
+	for attempt := 0; attempt < maxRediscover; attempt++ {
+		ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
+		if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
+			return offlineAWSWiring(true), nil
+		}
+		if err != nil {
+			return AWSWiring{}, err
+		}
+		wiring, err := ws.prepareAWSExec(ctx, true)
+		if err == nil {
+			warnLegacyWorkspaceOnce(ws, opts.LegacyWarner, firstNonNilWriter(opts.Warnings, opts.Notices))
+			_ = ws.Close()
+			return wiring, nil
+		}
+		_ = ws.Close()
+		if errors.Is(err, ErrWorkspaceRelocated) {
+			lastErr = err
+			continue
+		}
 		return AWSWiring{}, err
 	}
-	defer ws.Close()
-	warnLegacyWorkspaceOnce(ws, opts.LegacyWarner, firstNonNilWriter(opts.Warnings, opts.Notices))
-	return ws.prepareAWSExec(ctx, true)
+	return AWSWiring{}, lastErr
 }
 
 func offlineAWSWiring(isolateHome bool) AWSWiring {

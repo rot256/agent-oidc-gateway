@@ -31,7 +31,15 @@ func (s *GatewaySession) publishServiceCA(ctx context.Context, bundle []byte) (s
 	if bundle == nil {
 		return "", nil
 	}
-	return s.Workspace.writeGeneratedConfig(ctx, s.generation().ID, caBundleFilename(bundle), bundle)
+	name := caBundleFilename(bundle)
+	path, err := s.Workspace.writeGeneratedConfig(ctx, s.generation().ID, name, bundle)
+	if err != nil && errors.Is(err, ErrWorkspaceRelocated) {
+		if rerr := s.rediscoverMigratedWorkspace(ctx); rerr != nil {
+			return "", rerr
+		}
+		return s.Workspace.writeGeneratedConfig(ctx, s.generation().ID, name, bundle)
+	}
+	return path, err
 }
 
 // readServiceCA reads the certificates of GW_CA_FILE; nil for "system".

@@ -2,8 +2,10 @@ package gwclient
 
 import (
 	"context"
+	"crypto/mldsa"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"syscall"
 	"time"
@@ -13,8 +15,12 @@ import (
 
 var (
 	// ErrMigrationTargetExists reports that a .bx workspace already exists at
-	// the migration destination so bx migrate-workspace refused to overwrite it.
+	// the migration destination alongside .gw so bx migrate-workspace refused
+	// to overwrite it.
 	ErrMigrationTargetExists = errors.New("target .bx workspace already exists")
+	// ErrAlreadyMigrated reports that the workspace is already at .bx (with no
+	// legacy .gw remaining).
+	ErrAlreadyMigrated = errors.New("workspace is already migrated")
 	// ErrWorkspaceBusy reports that the workspace lock is held by another
 	// process and could not be acquired within migrateLockTimeout.
 	ErrWorkspaceBusy = errors.New("workspace is locked by another process")
@@ -24,18 +30,53 @@ var (
 // exclusive lock before failing with ErrWorkspaceBusy. Overridable in tests.
 var migrateLockTimeout = 250 * time.Millisecond
 
+// Test hooks for exercising migration crash/failure interleavings.
+var (
+	migrateAfterRenameHook  func()
+	migrateUpdateRecordHook = func(w *Workspace, genID string, privKey *mldsa.PrivateKey, rec GenerationRecord) (*LoadedGeneration, error) {
+		return w.updateGenerationRecordLocked(genID, privKey, rec)
+	}
+)
+
 // MigrateResult describes a completed .gw -> .bx workspace migration.
 type MigrateResult struct {
-	FromPath   string
-	ToPath     string
-	Generation string
+	FromPath         string
+	ToPath           string
+	Generation       string
+	ExplicitSelector bool
+}
+
+// checkExplicitMigratedSibling checks whether an explicit BX_DIR/GW_DIR path
+// that does not exist names a legacy .gw directory whose sibling .bx already
+// holds a valid enrolled workspace. Returning workspaceMigratedError prevents
+// commands and auto-enrollment from silently enrolling a second identity at
+// the stale .gw path after migration.
+func checkExplicitMigratedSibling(envDir string) error {
+	if filepath.Base(envDir) != LegacyStateDirName {
+		return nil
+	}
+	siblingBX := filepath.Join(filepath.Dir(envDir), DefaultStateDirName)
+	ws, err := openValidatedExistingWorkspace(siblingBX)
+	if err != nil {
+		return nil
+	}
+	enrolled, enrollErr := ws.hasEnrolledLayout()
+	_ = ws.Close()
+	if enrollErr != nil || !enrolled {
+		return nil
+	}
+	return &workspaceMigratedError{oldPath: envDir, newPath: siblingBX}
 }
 
 // MigrateWorkspace atomically renames a legacy .gw workspace directory to .bx
 // under the parent directory lock and workspace exclusive lock, refusing if
-// .bx already exists or if another process holds the workspace lock. It updates
-// the active generation record's workspace_path so the migrated workspace loads
-// without re-enrolling.
+// .bx already exists or if another process holds the workspace lock.
+//
+// The no-replace rename is the single atomic commit point: because the
+// workspace loader accepts the verified sibling .gw -> .bx path swap directly,
+// updating record.json and removing stale cached aws-config after the rename
+// are best-effort optimizations whose failure cannot make the identity
+// unusable.
 func MigrateWorkspace(ctx context.Context, cwd string, getenv GetenvFunc) (MigrateResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -46,9 +87,20 @@ func MigrateWorkspace(ctx context.Context, cwd string, getenv GetenvFunc) (Migra
 	getenv = defaultGetenv(getenv)
 
 	var src, dst string
+	explicit := false
 	if envDir := getenv(EnvDir); envDir != "" {
+		explicit = true
 		if err := validateCleanAbsPath(envDir); err != nil {
 			return MigrateResult{}, safeWrap(fmt.Sprintf("%s must be a clean absolute path", EnvDir), err)
+		}
+		if filepath.Base(envDir) == DefaultStateDirName {
+			if ws, err := openValidatedExistingWorkspace(envDir); err == nil {
+				_ = ws.Close()
+				return MigrateResult{}, withHint(safeWrap(
+					fmt.Sprintf("workspace at %s is already migrated", envDir),
+					ErrAlreadyMigrated,
+				))
+			}
 		}
 		if filepath.Base(envDir) != LegacyStateDirName {
 			return MigrateResult{}, safeWrap(
@@ -79,10 +131,17 @@ func MigrateWorkspace(ctx context.Context, cwd string, getenv GetenvFunc) (Migra
 			)
 		}
 		if !legacy {
-			return MigrateResult{}, safeWrap(
-				fmt.Sprintf("workspace is already at %s; nothing to migrate", cand),
-				ErrMigrationTargetExists,
-			)
+			siblingGW := filepath.Join(filepath.Dir(cand), LegacyStateDirName)
+			if _, lerr := os.Lstat(siblingGW); lerr == nil {
+				return MigrateResult{}, safeWrap(
+					fmt.Sprintf("cannot migrate %s: %s already exists", siblingGW, cand),
+					ErrMigrationTargetExists,
+				)
+			}
+			return MigrateResult{}, withHint(safeWrap(
+				fmt.Sprintf("workspace at %s is already migrated", cand),
+				ErrAlreadyMigrated,
+			))
 		}
 		src = cand
 		dst = filepath.Join(filepath.Dir(cand), DefaultStateDirName)
@@ -105,14 +164,33 @@ func MigrateWorkspace(ctx context.Context, cwd string, getenv GetenvFunc) (Migra
 		return MigrateResult{}, err
 	}
 
+	var srcSt unix.Stat_t
+	srcStatErr := fstatatFunc(parentFD, LegacyStateDirName, &srcSt, unix.AT_SYMLINK_NOFOLLOW)
 	var dstSt unix.Stat_t
-	if statErr := fstatatFunc(parentFD, DefaultStateDirName, &dstSt, unix.AT_SYMLINK_NOFOLLOW); statErr == nil {
+	dstStatErr := fstatatFunc(parentFD, DefaultStateDirName, &dstSt, unix.AT_SYMLINK_NOFOLLOW)
+
+	if errors.Is(srcStatErr, syscall.ENOENT) && dstStatErr == nil {
+		if existing, oerr := openValidatedExistingWorkspace(dst); oerr == nil {
+			_ = existing.Close()
+			msg := fmt.Sprintf("workspace at %s is already migrated", dst)
+			if explicit {
+				msg = fmt.Sprintf("workspace at %s is already migrated; set %s=%s and unset GW_DIR, or unset both to use discovery", dst, EnvDir, dst)
+			}
+			return MigrateResult{}, withHint(safeWrap(msg, ErrAlreadyMigrated))
+		}
+		return MigrateResult{}, safeWrap(
+			fmt.Sprintf("no legacy %s workspace at %s", LegacyStateDirName, src),
+			ErrWorkspaceNotFound,
+		)
+	}
+	if dstStatErr == nil {
 		return MigrateResult{}, safeWrap(
 			fmt.Sprintf("cannot migrate %s: %s already exists", src, dst),
 			ErrMigrationTargetExists,
 		)
-	} else if !errors.Is(statErr, syscall.ENOENT) {
-		return MigrateResult{}, fmt.Errorf("inspect %s: %w", dst, statErr)
+	}
+	if !errors.Is(dstStatErr, syscall.ENOENT) {
+		return MigrateResult{}, fmt.Errorf("inspect %s: %w", dst, dstStatErr)
 	}
 
 	ws, err := openValidatedExistingWorkspace(src)
@@ -161,18 +239,19 @@ func MigrateWorkspace(ctx context.Context, cwd string, getenv GetenvFunc) (Migra
 		}
 		return MigrateResult{}, fmt.Errorf("rename %s to %s: %w", src, dst, err)
 	}
-	if err := fsyncParentDirFunc(parentFD); err != nil {
-		return MigrateResult{}, fmt.Errorf("sync parent directory %s: %w", parentDir, err)
+	if migrateAfterRenameHook != nil {
+		migrateAfterRenameHook()
 	}
 
+	parentSyncErr := fsyncParentDirFunc(parentFD)
+
+	// From this point on, the workspace is already at dst and fully usable:
+	// rewriting record.json, dropping stale aws-config, and syncing ws.dirFD
+	// are purely best-effort optimizations; failures here are harmless.
 	ws.Path = dst
 	ws.LegacyStateDir = false
 	if loaded != nil {
-		if _, err := ws.updateGenerationRecordLocked(loaded.ID, loaded.PrivateKey, loaded.Record); err != nil {
-			return MigrateResult{}, fmt.Errorf("update migrated workspace record at %s: %w", dst, err)
-		}
-		// Drop any cached aws-config that referenced the old .gw path so the
-		// next bx aws / bx run regenerates it for .bx.
+		_, _ = migrateUpdateRecordHook(ws, loaded.ID, loaded.PrivateKey, loaded.Record)
 		if genFD, gerr := ws.openGenerationDir(loaded.ID); gerr == nil {
 			if cfgFD, cerr := openPrivateSubdir(genFD, cfgDirName); cerr == nil {
 				_ = unix.Unlinkat(cfgFD, awsConfigFilename, 0)
@@ -182,13 +261,20 @@ func MigrateWorkspace(ctx context.Context, cwd string, getenv GetenvFunc) (Migra
 			_ = syscall.Close(genFD)
 		}
 	}
-	if err := fsyncDirFunc(ws.dirFD); err != nil {
-		return MigrateResult{}, fmt.Errorf("sync migrated workspace %s: %w", dst, err)
-	}
+	_ = fsyncDirFunc(ws.dirFD)
 
-	return MigrateResult{
-		FromPath:   src,
-		ToPath:     dst,
-		Generation: curID,
-	}, nil
+	res := MigrateResult{
+		FromPath:         src,
+		ToPath:           dst,
+		Generation:       curID,
+		ExplicitSelector: explicit,
+	}
+	if parentSyncErr != nil {
+		msg := fmt.Sprintf("workspace migrated from %s to %s, but syncing parent directory %s failed (durability uncertain); verify with \"bx status\"", src, dst, parentDir)
+		if explicit {
+			msg += fmt.Sprintf("; set %s=%s and unset GW_DIR, or unset both to use discovery", EnvDir, dst)
+		}
+		return res, withHint(safeWrap(msg, fmt.Errorf("%w: %w", ErrDurabilityUncertain, parentSyncErr)))
+	}
+	return res, nil
 }

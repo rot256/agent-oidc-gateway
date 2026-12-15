@@ -132,7 +132,13 @@ func DiscoverExisting(ctx context.Context, cwd string, getenv GetenvFunc) (*Work
 		if err := validateCleanAbsPath(envDir); err != nil {
 			return nil, safeWrap(fmt.Sprintf("%s must be a clean absolute path", EnvDir), err)
 		}
-		return openValidatedExistingWorkspace(envDir)
+		ws, err := openValidatedExistingWorkspace(envDir)
+		if errors.Is(err, ErrWorkspaceNotFound) {
+			if migratedErr := checkExplicitMigratedSibling(envDir); migratedErr != nil {
+				return nil, migratedErr
+			}
+		}
+		return ws, err
 	}
 
 	ceilings, err := ParseCeilingDirs(getenv(EnvCeilingDirs))
@@ -182,6 +188,11 @@ func ResolveForInit(ctx context.Context, cwd string, getenv GetenvFunc) (*Worksp
 	if envDir := getenv(EnvDir); envDir != "" {
 		if err := validateCleanAbsPath(envDir); err != nil {
 			return nil, safeWrap(fmt.Sprintf("%s must be a clean absolute path", EnvDir), err)
+		}
+		if _, statErr := os.Lstat(envDir); errors.Is(statErr, os.ErrNotExist) {
+			if migratedErr := checkExplicitMigratedSibling(envDir); migratedErr != nil {
+				return nil, migratedErr
+			}
 		}
 		return openOrInitWorkspace(ctx, envDir)
 	}

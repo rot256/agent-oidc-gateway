@@ -88,6 +88,9 @@ func (w *Workspace) writeGeneratedConfig(ctx context.Context, genID, name string
 	}
 	defer lock.Unlock()
 
+	if err := w.verifyPathMatchesOpenFDLocked(); err != nil {
+		return "", err
+	}
 	current, err := w.CurrentGenerationID()
 	if err != nil {
 		return "", err
@@ -95,6 +98,7 @@ func (w *Workspace) writeGeneratedConfig(ctx context.Context, genID, name string
 	if current != genID {
 		return "", ErrGenerationRetired
 	}
+	w.maybeRewriteMigratedRecordLocked(genID)
 	genFD, err := w.openGenerationDir(genID)
 	if err != nil {
 		return "", fmt.Errorf("open generation directory for %s: %w", name, err)
