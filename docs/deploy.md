@@ -89,8 +89,9 @@ following commands install or update `bx` and the skill together.
 
 Each release from v0.4.0 on ships `bx` as `bx_<tag>_<os>_<arch>.tar.gz`
 (`linux` or `darwin`; `amd64` or `arm64`), which holds the `bx` binary, a `gw`
-compatibility link pointing to `bx` (to be removed in a later release), and the
-same skill in `skill/`. This installs or updates both, after checking the
+compatibility link pointing to `bx` (to be removed in a later release), the
+default skill in `skill/`, and the alternative intent-first skill in
+`skill-intent-first/`. This installs or updates both, after checking the
 download (with `REPO_URL`, `REPO`, `TAG`, `OS` (`linux` or `darwin`), and
 `ARCH` (`amd64` or `arm64`) set for the target host, and `SKILL_DIR` the skill
 directory):
@@ -122,6 +123,8 @@ BIN_DIR="/usr/local/bin"
   tar -xzf "$tmp/$tgz" -C "$tmp" bx gw
   install -m 0755 "$tmp/bx" "$BIN_DIR/bx"
   "$BIN_DIR/bx" skill install "$SKILL_DIR"
+  # Or for the alternative intent-first skill:
+  # "$BIN_DIR/bx" skill install --intent-first "$SKILL_DIR"
 )
 ```
 
@@ -148,8 +151,8 @@ BIN_DIR="/usr/local/bin"
   the alternative intent-first skill instead of the default
   permission-by-permission skill; installing one replaces the other. It refuses
   a directory that is neither empty nor an earlier skill install (one with a
-  `SKILL.md`). The tarball's `skill/` holds the default skill files, for hosts
-  that copy them with their own tooling.
+  `SKILL.md`). The tarball's `skill/` and `skill-intent-first/` hold the same
+  two skill variants, for hosts that copy them with their own tooling.
 - See [setup.md](setup.md#macos-notes) for macOS runtime differences and
   verification scope.
 

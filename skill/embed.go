@@ -1,9 +1,9 @@
 // Package skill holds the bx agent skills: the default SKILL.md, the
 // alternative intent-first/SKILL.md, and the shared reference pages under
 // references/. bx embeds exactly these files ("bx skill" and
-// "bx skill --intent-first"), and the release tarball ships the default skill
-// from this directory, so there is one copy. Go source here is not part of the
-// skill.
+// "bx skill --intent-first"), and the release tarball ships both variants
+// (skill/ and skill-intent-first/) from this directory, so there is one copy.
+// Go source here is not part of the skill.
 package skill
 
 import (

@@ -112,8 +112,10 @@ esac
 mkdir -p "$out_dir"
 
 # bx ships as bx_<tag>_<os>_<arch>.tar.gz: the bx binary, a gw compatibility
-# link pointing at bx, and the agent skill (skill/SKILL.md and
-# skill/references/), staged here first. Bxtion itself ships for Linux only.
+# link pointing at bx, the default agent skill (skill/SKILL.md and
+# skill/references/), and the alternative intent-first skill
+# (skill-intent-first/SKILL.md and skill-intent-first/references/), staged here
+# first. Bxtion itself ships for Linux only.
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 
@@ -176,13 +178,14 @@ else
 fi
 
 # The skill files are the ones package skill embeds into bx, written by bx
-# itself (built for this host), so the tarball and bx skill ship the same set.
+# itself (built for this host), so the tarball and bx skill ship the same sets.
 CGO_ENABLED=0 GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" go run ./cmd/bx skill install "${stage}/skill"
+CGO_ENABLED=0 GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" go run ./cmd/bx skill install --intent-first "${stage}/skill-intent-first"
 chmod 0755 "${cli_bin}"
-find "${stage}/skill" -type d -exec chmod 0755 {} +
-find "${stage}/skill" -type f -exec chmod 0644 {} +
+find "${stage}/skill" "${stage}/skill-intent-first" -type d -exec chmod 0755 {} +
+find "${stage}/skill" "${stage}/skill-intent-first" -type f -exec chmod 0644 {} +
 
 # Reproducible: entries sorted by name, fixed mtime, owner and modes, and a
 # gzip header without name or timestamp.
 tar --sort=name --format=gnu --owner=0 --group=0 --numeric-owner --mtime=@0 \
-  -C "${stage}" -cf - bx gw skill | gzip -n -9 > "${cli_tgz}"
+  -C "${stage}" -cf - bx gw skill skill-intent-first | gzip -n -9 > "${cli_tgz}"
