@@ -336,6 +336,8 @@ def verify_tool_version(tool: dict, bin_dir: Path) -> str:
         timeout=30,
     )
     output = proc.stdout or proc.stderr
+    # External-tool exception: most oracle CLIs (git, ssh, gh, aws, node, hcloud, cf)
+    # provide no machine-readable version output, so we verify the first banner line.
     first_line = output.splitlines()[0] if output else ""
     pattern = tool["version_regex"]
     if re.search(pattern, first_line) is None:

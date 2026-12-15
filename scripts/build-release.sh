@@ -95,13 +95,11 @@ esac
 
 case "$arch" in
   amd64)
-    want_elf_machine="Advanced Micro Devices X86-64"
     want_macho_hdr="cffaedfe07000001"
     host_linux_arch="x86_64"
     host_darwin_arch="x86_64"
     ;;
   arm64)
-    want_elf_machine="AArch64"
     want_macho_hdr="cffaedfe0c000001"
     host_linux_arch="aarch64"
     host_darwin_arch="arm64"
@@ -134,15 +132,8 @@ if [[ "${target_os}" == "linux" ]]; then
       echo "expected executable binary at ${bin}" >&2
       exit 1
     fi
-    if readelf -l "${bin}" | grep -q 'INTERP'; then
-      echo "binary ${bin} has an ELF interpreter (expected static build)" >&2
-      exit 1
-    fi
-    if ! readelf -h "${bin}" | grep -q "Machine:.*${want_elf_machine}"; then
-      echo "binary ${bin} does not match expected ELF machine ${want_elf_machine}" >&2
-      exit 1
-    fi
   done
+  CGO_ENABLED=0 GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" go run ./internal/buildinfo/cmd check-elf "${arch}" "${srv_bin}" "${cli_bin}"
   if [[ "$(uname -s)" == "Linux" && "$(uname -m)" == "${host_linux_arch}" ]]; then
     got_cli="$("${cli_bin}" --version)"
     if [[ "${got_cli}" != "bx ${tag}" ]]; then
