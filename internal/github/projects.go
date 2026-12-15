@@ -337,7 +337,7 @@ func (r *projectReader) mayRead(perm, repo string) (bool, error) {
 		r.readable[key] = false
 		return false, nil
 	}
-	_, err = r.service.auth.Authorize(r.ctx, r.identity, grants.Pair{Permission: perm,
+	_, err = r.service.auth.Authorize(credservice.WithoutAutoDecide(r.ctx), r.identity, grants.Pair{Permission: perm,
 		Target: grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: name}})
 	var missing *credservice.MissingGrantError
 	switch {
@@ -364,7 +364,7 @@ func (r *projectReader) keepReadableProjects(items []api.ProjectItem) ([]api.Pro
 		key := "project\x00" + strings.ToLower(login) + "/" + strconv.Itoa(it.Project.Number)
 		ok, seen := r.readable[key]
 		if !seen {
-			_, err := r.service.auth.Authorize(r.ctx, r.identity, githubpolicy.ProjectPair(githubpolicy.PermProjectsRead, login, it.Project.Number))
+			_, err := r.service.auth.Authorize(credservice.WithoutAutoDecide(r.ctx), r.identity, githubpolicy.ProjectPair(githubpolicy.PermProjectsRead, login, it.Project.Number))
 			var missing *credservice.MissingGrantError
 			switch {
 			case err == nil:

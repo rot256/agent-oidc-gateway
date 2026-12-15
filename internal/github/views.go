@@ -606,7 +606,7 @@ func (s *Service) keepReadableLinks(ctx context.Context, identity credservice.Id
 		}
 		pair := grants.Pair{Permission: githubpolicy.PermIssuesRead,
 			Target: grants.Target{Kind: grants.TargetRepo, Owner: linkOwner, Repo: linkRepo}}
-		_, err = s.auth.Authorize(ctx, identity, pair)
+		_, err = s.auth.Authorize(credservice.WithoutAutoDecide(ctx), identity, pair)
 		var missing *credservice.MissingGrantError
 		switch {
 		case err == nil:

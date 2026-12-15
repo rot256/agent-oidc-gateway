@@ -116,6 +116,20 @@ func countsAsUse(ctx context.Context) bool {
 	return !recheck
 }
 
+type withoutAutoDecideKey struct{}
+
+// WithoutAutoDecide marks a passive companion or redaction check that must not
+// invoke an automatic decider or mint a new auto-approved grant, while still
+// counting as activity on any grant the caller already holds.
+func WithoutAutoDecide(ctx context.Context) context.Context {
+	return context.WithValue(ctx, withoutAutoDecideKey{}, true)
+}
+
+func allowsAutoDecide(ctx context.Context) bool {
+	skip, _ := ctx.Value(withoutAutoDecideKey{}).(bool)
+	return !skip
+}
+
 // termLogArgs are the audit log fields of g's term, from config and fixed
 // values only (an agent-chosen duration is never logged): the default
 // lifetime's duration, "requested" for a duration the agent chose within

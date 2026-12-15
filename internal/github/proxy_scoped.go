@@ -138,7 +138,7 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 		if len(checked) >= maxRelatedRepositories {
 			return false, nil
 		}
-		companion, err := s.auth.Authorize(ctx, identity, pair)
+		companion, err := s.auth.Authorize(credservice.WithoutAutoDecide(ctx), identity, pair)
 		var missing *credservice.MissingGrantError
 		var identityChange *credservice.RepositoryError
 		if errors.As(err, &missing) || errors.As(err, &identityChange) {
