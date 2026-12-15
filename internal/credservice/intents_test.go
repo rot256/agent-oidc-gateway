@@ -359,6 +359,9 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 	if !reflect.DeepEqual(gotReqKeys, wantReqKeys) {
 		t.Fatalf("Jev state.request keys = %v, want %v", gotReqKeys, wantReqKeys)
 	}
+	if reqObj["agent_id"] != id.principal().Name() {
+		t.Fatalf("Jev state.request.agent_id = %v, want %q", reqObj["agent_id"], id.principal().Name())
+	}
 	rawPayload, _ := json.Marshal(payload)
 	if strings.Contains(string(rawPayload), id.principal().Client()) {
 		t.Fatalf("Jev payload leaked client name %q: %s", id.principal().Client(), string(rawPayload))

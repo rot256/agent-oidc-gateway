@@ -22,6 +22,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/examplegateway"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -179,6 +180,9 @@ func TestIntentStoredSecretAutoRedeemAndDelete(t *testing.T) {
 				}
 				if reqMap["description"] != wantDescs[i] {
 					t.Errorf("call %d description = %v, want %q", i, reqMap["description"], wantDescs[i])
+				}
+				if reqMap["agent_id"] != idB.principal().Name() {
+					t.Errorf("call %d agent_id = %v, want %q", i, reqMap["agent_id"], idB.principal().Name())
 				}
 				for _, forbidden := range []string{"target", "ref", "stored_by", "description_source", "credential", "lifetime", "refresh", "max_lifetime", "max_redemptions", "source_ip"} {
 					if _, exists := reqMap[forbidden]; exists {
@@ -623,14 +627,16 @@ func TestIntentMinimalPayloadAndQualifierCacheKeys(t *testing.T) {
 					},
 				},
 				CredentialGroups: map[string][]string{
-					"aws-ci": {"aws:assume ci-read"},
+					"aws-ci":      {"aws:assume ci-read"},
+					"agent-write": {"github:contents:write acme/*@agent/{agent}/*"},
 				},
 				Access: map[string]*config.AccessEntry{
-					"aws-ci": {Principals: []string{"user:alice"}, Auto: true, Decider: "dec"},
+					"aws-ci":      {Principals: []string{"user:alice"}, Auto: true, Decider: "dec"},
+					"agent-write": {Principals: []string{"user:alice"}, Auto: true, Decider: "dec"},
 				},
 				Clients: map[string]config.ClientConfig{},
 			}
-			m, err := newTestManager(t, enrolled.Config(t, cfg, time.Now()), nil, WithDeciderHTTPClient(srv.Client()))
+			m, err := newTestManager(t, enrolled.Config(t, cfg, time.Now()), nil, WithGitHubRepoResolver(githubrepo.Resolve), WithDeciderHTTPClient(srv.Client()))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -669,11 +675,23 @@ func TestIntentMinimalPayloadAndQualifierCacheKeys(t *testing.T) {
 				t.Fatalf("cached aws grant lifetime = %q, want 30m", res2.Lifetime)
 			}
 
+			// Request own-branch GitHub write target: must arrive unchanged with real agent ID (rule 152a).
+			wantBranchTarget := "acme/widgets@agent/" + id.principal().Name() + "/fix"
+			resBranch, err := m.RequestAccess(t.Context(), RequestAccessInput{
+				Identity: id,
+				Pairs:    []PairInput{{Permission: "github:contents:write", Target: wantBranchTarget}},
+				Lifetime: "15m",
+				public:   true,
+			})
+			if err != nil || !resBranch.GrantedImmediately || st.callCount() != 2 {
+				t.Fatalf("branch write request (%q): res=%+v err=%#v calls=%d", wantBranchTarget, resBranch, err, st.callCount())
+			}
+
 			bodyMu.Lock()
 			gotBodies := append([][]byte(nil), bodies...)
 			bodyMu.Unlock()
-			if len(gotBodies) != 1 {
-				t.Fatalf("captured %d bodies, want 1", len(gotBodies))
+			if len(gotBodies) != 2 {
+				t.Fatalf("captured %d bodies, want 2", len(gotBodies))
 			}
 			reqMap := extractDeciderRequestMap(t, kind, gotBodies[0])
 			wantKeys := map[string]bool{"permission": true, "target": true, "description": true, "agent_id": true}
@@ -685,8 +703,21 @@ func TestIntentMinimalPayloadAndQualifierCacheKeys(t *testing.T) {
 					t.Fatalf("decider request missing %q: %+v", k, reqMap)
 				}
 			}
+			if reqMap["agent_id"] != id.principal().Name() {
+				t.Fatalf("decider request agent_id = %v, want %q", reqMap["agent_id"], id.principal().Name())
+			}
 			if strings.Contains(string(gotBodies[0]), awsTestIPv4) || strings.Contains(string(gotBodies[0]), "rule_ceiling") || strings.Contains(string(gotBodies[0]), id.principal().Client()) {
 				t.Fatalf("decider body leaked forbidden field/value: %s", string(gotBodies[0]))
+			}
+			branchReqMap := extractDeciderRequestMap(t, kind, gotBodies[1])
+			if branchReqMap["target"] != wantBranchTarget {
+				t.Fatalf("branch write target = %v, want unchanged %q", branchReqMap["target"], wantBranchTarget)
+			}
+			if branchReqMap["agent_id"] != id.principal().Name() {
+				t.Fatalf("branch write agent_id = %v, want %q", branchReqMap["agent_id"], id.principal().Name())
+			}
+			if strings.Contains(string(gotBodies[1]), "{agent}") || strings.Contains(string(gotBodies[1]), id.principal().Client()) {
+				t.Fatalf("branch write body leaked placeholder or client name: %s", string(gotBodies[1]))
 			}
 		})
 	}
