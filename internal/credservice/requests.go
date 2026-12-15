@@ -1015,7 +1015,15 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		if !cfg.HasIntentApprover(req.Identity.Client()) {
 			return nil, &intentValidationError{code: errcode.PermissionDenied, status: http.StatusForbidden, message: "No auto-approval rules are configured for this client."}
 		}
-		intentSpec, err = parseIntentSpec(req.Intent.Lifetime, req.Intent.Refresh, cfg.IntentLifetime(req.Identity.Client()))
+		intentLifetime := req.Intent.Lifetime
+		if intentLifetime == "" {
+			intentLifetime = req.Lifetime
+		}
+		intentRefresh := req.Intent.Refresh
+		if intentRefresh == nil {
+			intentRefresh = req.Refresh
+		}
+		intentSpec, err = parseIntentSpec(intentLifetime, intentRefresh, cfg.IntentLifetime(req.Identity.Client()))
 		if err != nil {
 			return nil, &intentValidationError{code: errcode.InvalidLifetime, status: http.StatusBadRequest, message: err.Error()}
 		}

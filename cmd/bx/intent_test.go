@@ -316,9 +316,10 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 	}
 
 	// 7. Mixed `bx add --intent ... <pair>` submits one pending request with both intent and pair,
-	//    and `bx wait` returns both intent_id and approved grant_id once approved.
-	code, mixedOut, errOut := execBX(nil, "add", "--intent", "Fix flaky integration test", "--intent-lifetime", "2h", "github:contents:read=acme/app")
-	if code != exitPending || errOut != "" {
+	//    applying --lifetime / --refresh to every entry (intent and pairs), and `bx wait` returns
+	//    both intent_id and approved grant_id once approved.
+	code, mixedOut, errOut := execBX(nil, "add", "--intent", "Fix flaky integration test", "--lifetime", "2h", "github:contents:read=acme/app")
+	if code != exitPending || errOut != "" || !strings.Contains(mixedOut, "intent_lifetime: 2h") || !strings.Contains(mixedOut, "lifetime=2h") {
 		t.Fatalf("bx add --intent + pair: code=%d out=%q err=%q", code, mixedOut, errOut)
 	}
 	var mixedIntentID, mixedReqID string
@@ -372,10 +373,21 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 		t.Fatalf("bx clear mixed pending request: code=%d out=%q err=%q", code, clearOut, errOut)
 	}
 
-	// 9. Usage errors on invalid flag combinations.
+	// 8b. `bx add --json -` supports per-entry lifetime/refresh differences between intent and pairs.
+	jsonPayload := `{"intent":{"text":"Per-entry JSON terms","lifetime":"3h","refresh":false},"pairs":[{"permission":"github:contents:read","target":"acme/other","lifetime":"30m"}]}`
+	code, jsonOut, errOut := execBX(strings.NewReader(jsonPayload), "add", "--json", "-")
+	if code != exitPending || errOut != "" || !strings.Contains(jsonOut, "intent_lifetime: 3h") || !strings.Contains(jsonOut, "intent_refresh: false") || !strings.Contains(jsonOut, "lifetime=30m") {
+		t.Fatalf("bx add --json mixed per-entry terms: code=%d out=%q err=%q", code, jsonOut, errOut)
+	}
+	if c, _, e := execBX(nil, "clear"); c != exitOK || e != "" {
+		t.Fatalf("bx clear after --json: code=%d err=%q", c, e)
+	}
+
+	// 9. Usage errors on invalid flag combinations (incl. removed --intent-lifetime / --intent-refresh).
 	for _, badArgs := range [][]string{
 		{"add", "--intent", "a", "--intent-file", "-", "github:contents:read=acme/app"},
-		{"add", "--intent-lifetime", "1h", "github:contents:read=acme/app"},
+		{"add", "--intent", "a", "--intent-lifetime", "1h", "github:contents:read=acme/app"},
+		{"add", "--intent", "a", "--intent-refresh=false", "github:contents:read=acme/app"},
 		{"add", "--json", "-", "--intent", "a"},
 	} {
 		if c, _, _ := execBX(nil, badArgs...); c != exitUsage {

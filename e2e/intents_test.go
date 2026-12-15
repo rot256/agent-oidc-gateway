@@ -643,7 +643,7 @@ clients:
 	// 0. Mixed intent + concrete pair in a single `bx add --intent ... <pair>` request:
 	//    intent appears at the top of the approval page above Requested Permissions,
 	//    and approving grants both the intent and the concrete pair together.
-	mixedRes := runB("", nil, "add", "--intent", "Check stored secret and run smoke check", "--intent-lifetime", "1h", "token:redeem="+ref1)
+	mixedRes := runB("", nil, "add", "--intent", "Check stored secret and run smoke check", "--lifetime", "1h", "token:redeem="+ref1)
 	if mixedRes.code != 10 {
 		t.Fatalf("agent B mixed bx add --intent: %+v", mixedRes)
 	}

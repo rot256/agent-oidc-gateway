@@ -194,15 +194,13 @@ func printAddUsage(w io.Writer) {
 	fmt.Fprintln(w, "Options:")
 	fmt.Fprintln(w, "  --intent <text>           Include a task intent in the request (approved together with any pairs)")
 	fmt.Fprintln(w, "  --intent-file <file|->    Read intent text from a file or stdin (\"-\")")
-	fmt.Fprintln(w, "  --intent-lifetime <value> Rarely needed: lifetime for the intent (e.g. 30m, 2h, 7d)")
-	fmt.Fprintln(w, "  --intent-refresh[=<bool>] Rarely needed: restart the intent lifetime on each use")
-	fmt.Fprintln(w, "  --lifetime <value>        Rarely needed: lifetime instead of the configured terms:")
-	fmt.Fprintln(w, "                            never, or a duration (e.g. 30m, 2h, 7d) within the maximum lifetime")
-	fmt.Fprintln(w, "  --refresh[=<bool>]        Rarely needed: restart the lifetime on each admitted use")
-	fmt.Fprintln(w, "                            (default: true when the pair has an idle timeout)")
+	fmt.Fprintln(w, "  --lifetime <value>        Rarely needed: lifetime for every entry (pairs and any intent):")
+	fmt.Fprintln(w, "                            never (pairs only), or a duration (e.g. 30m, 2h, 7d) within the maximum")
+	fmt.Fprintln(w, "  --refresh[=<bool>]        Rarely needed: restart the lifetime on each use for every entry")
+	fmt.Fprintln(w, "                            (default: true when an idle timeout applies)")
 	fmt.Fprintln(w, "  --source-ip <ip|auto>     AWS source IP binding (default: auto via checkip.amazonaws.com for bound templates)")
 	fmt.Fprintln(w, "  --max-redemptions <n>     Requested raw grant redemption budget")
-	fmt.Fprintln(w, "  --json <file|->           Read exact JSON request payload from file or stdin")
+	fmt.Fprintln(w, "  --json <file|->           Read exact JSON request payload from file or stdin (supports per-entry terms)")
 }
 
 func printWaitUsage(w io.Writer) {
@@ -364,8 +362,6 @@ func exitCodeForRequestState(st gwclient.RequestState) exitCode {
 var addFlagSpecs = []flagSpec{
 	{name: "intent", kind: flagString},
 	{name: "intent-file", kind: flagString},
-	{name: "intent-lifetime", kind: flagString},
-	{name: "intent-refresh", kind: flagBool},
 	{name: "lifetime", kind: flagString},
 	{name: "refresh", kind: flagBool},
 	{name: "source-ip", kind: flagString},
@@ -405,17 +401,13 @@ func parseAddArgs(args []string) (addCommand, string, bool) {
 			return addCommand{}, "--json requires a file path or \"-\"; run \"bx add --help\" for usage", false
 		}
 		if len(pf.positional) > 0 || pf.stringSet["lifetime"] || pf.boolSet["refresh"] ||
-			pf.stringSet["source-ip"] || pf.stringSet["max-redemptions"] ||
-			hasIntent || pf.stringSet["intent-lifetime"] || pf.boolSet["intent-refresh"] {
+			pf.stringSet["source-ip"] || pf.stringSet["max-redemptions"] || hasIntent {
 			return addCommand{}, "--json cannot be combined with positional pairs, intent flags, or term flags", false
 		}
 		return addCommand{jsonSource: jsonSource}, "", true
 	}
 	if hasIntentText && hasIntentFile {
 		return addCommand{}, "--intent and --intent-file cannot be used together", false
-	}
-	if !hasIntent && (pf.stringSet["intent-lifetime"] || pf.boolSet["intent-refresh"]) {
-		return addCommand{}, "--intent-lifetime and --intent-refresh require --intent or --intent-file", false
 	}
 	if hasIntentFile && pf.strings["intent-file"] == "" {
 		return addCommand{}, "--intent-file requires a file path or \"-\"; run \"bx add --help\" for usage", false
@@ -425,9 +417,6 @@ func parseAddArgs(args []string) (addCommand, string, bool) {
 	}
 	if pf.stringSet["lifetime"] && pf.strings["lifetime"] == "" {
 		return addCommand{}, "--lifetime requires a non-empty value; run \"bx add --help\" for usage", false
-	}
-	if pf.stringSet["intent-lifetime"] && pf.strings["intent-lifetime"] == "" {
-		return addCommand{}, "--intent-lifetime requires a non-empty value; run \"bx add --help\" for usage", false
 	}
 	if pf.stringSet["source-ip"] && pf.strings["source-ip"] == "" {
 		return addCommand{}, "--source-ip requires a non-empty value; run \"bx add --help\" for usage", false
@@ -463,8 +452,7 @@ func parseAddArgs(args []string) (addCommand, string, bool) {
 		return addCommand{}, errMsg, false
 	}
 	lifetime := pf.strings["lifetime"]
-	intentLifetime := pf.strings["intent-lifetime"]
-	if !utf8.ValidString(lifetime) || !utf8.ValidString(intentLifetime) || !utf8.ValidString(sourceIP) {
+	if !utf8.ValidString(lifetime) || !utf8.ValidString(sourceIP) {
 		return addCommand{}, gwclient.ErrInvalidUTF8.Error(), false
 	}
 	for i := range pairs {
@@ -477,20 +465,9 @@ func parseAddArgs(args []string) (addCommand, string, bool) {
 	var intentIn *gwclient.CreateIntentInput
 	intentFile := ""
 	if hasIntent {
-		effLifetime := intentLifetime
-		if effLifetime == "" && len(pairs) == 0 {
-			effLifetime = lifetime
-		}
-		var effRefresh *bool
-		if pf.boolSet["intent-refresh"] {
-			v := pf.bools["intent-refresh"]
-			effRefresh = &v
-		} else if len(pairs) == 0 {
-			effRefresh = refreshPtr
-		}
 		intentIn = &gwclient.CreateIntentInput{
-			Lifetime: effLifetime,
-			Refresh:  effRefresh,
+			Lifetime: lifetime,
+			Refresh:  refreshPtr,
 		}
 		if hasIntentText {
 			text := pf.strings["intent"]
