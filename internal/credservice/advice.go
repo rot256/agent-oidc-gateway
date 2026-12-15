@@ -3,6 +3,7 @@ package credservice
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
@@ -20,6 +21,10 @@ type PairAdvice struct {
 	// Refused is set when Bastion policy would refuse a request for the
 	// pair: no rule approves it automatically and no approver may approve it.
 	Refused bool
+	// RequiresIntent is set when the pair is reachable only through an
+	// approvers: auto rule (no standing access, no approval-free rule, no
+	// human approver) and the session has no live approved intent covering it.
+	RequiresIntent bool
 	// MaxRedemptions is the redemption budget to request a raw secret
 	// with: zero (no budget) unless only access entries that configure
 	// max-redemptions would grant it, then one of their caps.
@@ -102,11 +107,45 @@ func (e *MissingGrantError) Needs() []GrantNeed {
 // the current config. Callers hold c.mu.
 func (c *memoryCore) adviseLocked(p agentpki.SealedPrincipal, pair grants.Pair) PairAdvice {
 	terms := config.ApprovalPair{Pair: pair, AgentName: p.Name(), BranchPrefix: p.BranchPrefix(), Client: p.Client()}
+	var advice PairAdvice
 	if pair.Permission == secretpolicy.PermTokenRaw && c.cfg != nil {
 		budget, ok := rawBudget(c.cfg, terms)
-		return PairAdvice{Refused: !ok, MaxRedemptions: budget}
+		advice = PairAdvice{Refused: !ok, MaxRedemptions: budget}
+		terms.MaxRedemptions = budget
+	} else {
+		advice = advisePair(c.cfg, terms)
 	}
-	return advisePair(c.cfg, terms)
+	if !advice.Refused && c.cfg != nil && isAutoOnlyTerms(c.cfg, terms) && !c.hasLiveIntentForPairLocked(p.ID(), terms, c.now().UTC()) {
+		advice.RequiresIntent = true
+	}
+	return advice
+}
+
+func isAutoOnlyTerms(cfg *config.Config, terms config.ApprovalPair) bool {
+	if _, ok := cfg.StandingAccess(terms); ok {
+		return false
+	}
+	if cfg.IsAutoApproved(terms) || cfg.HasApprover([]config.ApprovalPair{terms}) {
+		return false
+	}
+	return cfg.HasAutoPolicy(terms)
+}
+
+func (c *memoryCore) hasLiveIntentForPairLocked(principalID string, terms config.ApprovalPair, now time.Time) bool {
+	s := c.active[principalID]
+	if s == nil || len(s.intentOrder) == 0 {
+		return false
+	}
+	for _, id := range s.intentOrder {
+		it := s.intents[id]
+		if !it.isLive(now) || !intentCoversPair(it.scope, terms.Pair) {
+			continue
+		}
+		if _, ok := c.autoPolicyForIntentLocked(it, terms); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // rawBudget returns the redemption budget a request for the raw secret in
@@ -121,7 +160,9 @@ func rawBudget(cfg *config.Config, terms config.ApprovalPair) (budget int, ok bo
 		admits       func(config.ApprovalPair) bool
 	}{
 		{true, cfg.IsAutoApproved},
-		{false, func(t config.ApprovalPair) bool { return cfg.HasApprover([]config.ApprovalPair{t}) }},
+		{false, func(t config.ApprovalPair) bool {
+			return cfg.HasApprover([]config.ApprovalPair{t}) || cfg.HasAutoPolicy(t)
+		}},
 	} {
 		for _, n := range append([]int{0}, cfg.RawRedemptionCaps(terms, path.approvalFree)...) {
 			terms.MaxRedemptions = n
@@ -253,12 +294,13 @@ func advisePair(cfg *config.Config, terms config.ApprovalPair) PairAdvice {
 }
 
 // requestable reports whether the agent can have terms: by standing access,
-// at once by an approval-free rule or by some approver.
+// at once by an approval-free rule, by some approver, or by an automatic
+// decision policy.
 func requestable(cfg *config.Config, terms config.ApprovalPair) bool {
 	if _, ok := cfg.StandingAccess(terms); ok {
 		return true
 	}
-	return cfg.IsAutoApproved(terms) || cfg.HasApprover([]config.ApprovalPair{terms})
+	return cfg.IsAutoApproved(terms) || cfg.HasApprover([]config.ApprovalPair{terms}) || cfg.HasAutoPolicy(terms)
 }
 
 // ownBranchPair returns Contents write on the agent's own branches of the
@@ -288,6 +330,8 @@ func ownBranchPair(pair grants.Pair, prefix agentpki.BranchPrefix) (grants.Pair,
 func MissingGrantMessage(pair grants.Pair, advice PairAdvice) string {
 	msg := "Bastion: access denied: missing " + termtext.EscapeDisplayName(pair.String())
 	switch {
+	case !advice.Refused && advice.RequiresIntent:
+		return msg + "; submit an intent with bx intent \"...\" first, then " + pair.RequestHint()
 	case !advice.Refused:
 		return msg + "; " + pair.RequestHint()
 	case advice.HasAlternative():

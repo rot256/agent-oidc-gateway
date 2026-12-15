@@ -75,8 +75,8 @@ func TestIntentB1CachedPairNotGrantedAfterRevokeExpireOrClearDuringDeciderCall(t
 			}
 			approveIntentForTest(t, mgr, created.RequestID, "alice")
 
-			// Warm cache for acme/app, then revoke that grant so a second request
-			// relies on the intent cache.
+			// Warm cache for acme/app, then release that grant via agent bx rm
+			// so a second request relies on the intent cache.
 			first, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
 				Identity: id,
 				Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
@@ -86,7 +86,11 @@ func TestIntentB1CachedPairNotGrantedAfterRevokeExpireOrClearDuringDeciderCall(t
 				t.Fatalf("warm cache request: res=%+v err=%v", first, err)
 			}
 			actx := WithActorIdentity(t.Context(), "https://idp.example.com", "alice")
-			if err := mgr.RevokeGrant(actx, first.SessionID, first.GrantID, "alice", nil); err != nil {
+			core, err := mgr.getCore()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{first.GrantID}}); err != nil {
 				t.Fatal(err)
 			}
 
@@ -272,8 +276,11 @@ func TestIntentB3AutoGrantClampedToIntentLifetimeAndDeciderSeesTerms(t *testing.
 	if jevState.callCount() != callsBefore+1 {
 		t.Fatalf("expected 1 new decider call, got %d", jevState.callCount()-callsBefore)
 	}
-	actx := WithActorIdentity(t.Context(), "https://idp.example.com", "alice")
-	if err := mgr.RevokeGrant(actx, r1.SessionID, r1.GrantID, "alice", nil); err != nil {
+	core, err := mgr.getCore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{r1.GrantID}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -291,7 +298,7 @@ func TestIntentB3AutoGrantClampedToIntentLifetimeAndDeciderSeesTerms(t *testing.
 	if jevState.callCount() != callsBefore+1 {
 		t.Fatalf("narrower 5m request should hit cache, got calls=%d", jevState.callCount()-callsBefore)
 	}
-	if err := mgr.RevokeGrant(actx, rNarrow.SessionID, rNarrow.GrantID, "alice", nil); err != nil {
+	if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{rNarrow.GrantID}}); err != nil {
 		t.Fatal(err)
 	}
 

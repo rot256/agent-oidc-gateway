@@ -1713,6 +1713,7 @@ func (c *memoryCore) RevokeGrant(ctx context.Context, sessionID, grantID, actorU
 		return ErrNotAuthorized
 	}
 	c.fenceRequestsLocked(s.principal.ID())
+	c.invalidateAutoGrantCacheOnOwnerRevokeLocked(s, g)
 	c.revokeGrantLocked(g)
 	c.pruneSessionLocked(s, c.now().UTC())
 	c.queueInfoLocked("grant_revoked", "session", sessionID, "grant", grantID, "actor", actorUsername)

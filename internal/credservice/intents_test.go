@@ -379,9 +379,13 @@ func TestIntentLifecycleCeilingScopeCacheAndAudit(t *testing.T) {
 		t.Fatalf("unexpected session intents in snapshot: %+v", snap.Sessions[0].Intents)
 	}
 
-	// 2. Cache hit: release grant, request exact same pair -> must NOT call Jev again!
-	if err := mgr.RevokeGrant(WithActorIdentity(t.Context(), "https://idp.example.com", "alice"), snap.Sessions[0].ID, gv.ID, "alice", nil); err != nil {
-		t.Fatalf("RevokeGrant: %v", err)
+	// 2. Cache hit: agent releases grant (bx rm), requests exact same pair -> must NOT call Jev again!
+	core, err := mgr.getCore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{gv.ID}}); err != nil {
+		t.Fatalf("release: %v", err)
 	}
 	reqRes2, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
 		Identity: id,
@@ -406,8 +410,8 @@ func TestIntentLifecycleCeilingScopeCacheAndAudit(t *testing.T) {
 	if err != nil || cleared != 1 {
 		t.Fatalf("ClearIntentCache = (%d, %v), want (1, nil)", cleared, err)
 	}
-	if err := mgr.RevokeGrant(WithActorIdentity(t.Context(), "https://idp.example.com", "alice"), snap.Sessions[0].ID, reqRes2.GrantID, "alice", nil); err != nil {
-		t.Fatalf("RevokeGrant 2: %v", err)
+	if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{reqRes2.GrantID}}); err != nil {
+		t.Fatalf("release 2: %v", err)
 	}
 	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
 		Identity: id,
@@ -629,12 +633,8 @@ func TestConfigReloadInvalidatesIntentCacheOnCeilingChange(t *testing.T) {
 	core.reconcileLocked(oldCfg, nextCfg, core.now().UTC())
 	core.unlock()
 
-	// Revoke first grant and request again: cache MUST have been invalidated on reload!
-	snap, err := mgr.StatusSnapshot(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.RevokeGrant(WithActorIdentity(t.Context(), "https://idp.example.com", "alice"), snap.Sessions[0].ID, res1.GrantID, "alice", nil); err != nil {
+	// Release first grant via agent bx rm and request again: cache MUST have been invalidated by reload!
+	if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{res1.GrantID}}); err != nil {
 		t.Fatal(err)
 	}
 	res2, err := mgr.RequestAccess(t.Context(), RequestAccessInput{

@@ -577,3 +577,19 @@ access:
 		})
 	}
 }
+
+func TestACLUnknownGroupDiagnostic(t *testing.T) {
+	filled := string(loadFilledExampleGatewayYAML(t))
+	filled = strings.Replace(filled, "\naccess:\n", "\naccess:\n  missing-group:\n    approvers: [\"user:alice\"]\n", 1)
+	_, err := ParseStrict([]byte(filled))
+	if err == nil {
+		t.Fatal("expected error for unknown credential group, got nil")
+	}
+	var aclErr *ACLError
+	if !errors.As(err, &aclErr) || aclErr.Reason != ACLUnknownGroup {
+		t.Fatalf("error = %v, want ACLError with ACLUnknownGroup", err)
+	}
+	if got := aclDiagnostic(err); got != "access entry names an unknown credential group" {
+		t.Fatalf("aclDiagnostic(err) = %q, want %q", got, "access entry names an unknown credential group")
+	}
+}

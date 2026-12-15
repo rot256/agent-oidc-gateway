@@ -417,6 +417,8 @@ func aclDiagnostic(err error) string {
 	var aclErr *ACLError
 	if errors.As(err, &aclErr) {
 		switch aclErr.Reason {
+		case ACLUnknownGroup:
+			return "access entry names an unknown credential group"
 		case ACLUnknownClient:
 			return "unknown client in access configuration"
 		case ACLOverlappingMappings:

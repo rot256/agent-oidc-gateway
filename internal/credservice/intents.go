@@ -154,6 +154,12 @@ func clampAutoGrantSpec(spec pairGrantSpec, intentExpiry, now time.Time) (pairGr
 	return out, clamped, true
 }
 
+const (
+	// maxIntentCacheEntries caps both the approval cache and the denial cache
+	// per intent so long-lived intents cannot accumulate unbounded entries.
+	maxIntentCacheEntries = 1024
+)
+
 type cachedDecision struct {
 	pair        grants.Pair
 	terms       cachedDecisionTerms
@@ -162,6 +168,8 @@ type cachedDecision struct {
 	confidence  *float64
 	fingerprint string
 	decidedAt   time.Time
+	lastUsedAt  time.Time
+	seq         uint64
 }
 
 type cachedDenial struct {
@@ -172,6 +180,7 @@ type cachedDenial struct {
 	model       string
 	confidence  *float64
 	expiresAt   time.Time
+	seq         uint64
 }
 
 type inflightDecision struct {
@@ -207,6 +216,7 @@ type intentState struct {
 	approvedCeiling []config.RuleSummary
 	ceiling         []config.RuleSummary
 	cacheGen        uint64
+	cacheSeq        uint64
 	cache           map[decisionCacheKey]cachedDecision
 	denyCache       map[decisionCacheKey]cachedDenial
 	inflight        map[decisionCacheKey]*inflightDecision
@@ -218,6 +228,96 @@ type intentState struct {
 	expiryTimer     *time.Timer
 	ctx             context.Context
 	cancel          context.CancelFunc
+}
+
+func (it *intentState) putCacheLocked(key decisionCacheKey, entry cachedDecision, now time.Time) {
+	if it.cache == nil {
+		it.cache = make(map[decisionCacheKey]cachedDecision)
+	}
+	if _, exists := it.cache[key]; !exists && len(it.cache) >= maxIntentCacheEntries {
+		var victimKey decisionCacheKey
+		var victim cachedDecision
+		first := true
+		for k, v := range it.cache {
+			if first || v.lastUsedAt.Before(victim.lastUsedAt) || (v.lastUsedAt.Equal(victim.lastUsedAt) && v.seq < victim.seq) {
+				victimKey = k
+				victim = v
+				first = false
+			}
+		}
+		if !first {
+			delete(it.cache, victimKey)
+		}
+	}
+	it.cacheSeq++
+	entry.lastUsedAt = now
+	entry.seq = it.cacheSeq
+	it.cache[key] = entry
+}
+
+func (it *intentState) lookupDenyCacheLocked(key decisionCacheKey, fp string, reqTerms cachedDecisionTerms, now time.Time) (cachedDenial, bool) {
+	denied, hit := it.denyCache[key]
+	if !hit {
+		return cachedDenial{}, false
+	}
+	if !now.Before(denied.expiresAt) {
+		delete(it.denyCache, key)
+		return cachedDenial{}, false
+	}
+	if denied.fingerprint == fp && reqTerms.covers(denied.terms) {
+		return denied, true
+	}
+	return cachedDenial{}, false
+}
+
+func (it *intentState) putDenyCacheLocked(key decisionCacheKey, entry cachedDenial, now time.Time) {
+	if it.denyCache == nil {
+		it.denyCache = make(map[decisionCacheKey]cachedDenial)
+	}
+	if len(it.denyCache) >= maxIntentCacheEntries {
+		for k, v := range it.denyCache {
+			if !now.Before(v.expiresAt) {
+				delete(it.denyCache, k)
+			}
+		}
+	}
+	if _, exists := it.denyCache[key]; !exists && len(it.denyCache) >= maxIntentCacheEntries {
+		var victimKey decisionCacheKey
+		var victim cachedDenial
+		first := true
+		for k, v := range it.denyCache {
+			if first || v.expiresAt.Before(victim.expiresAt) || (v.expiresAt.Equal(victim.expiresAt) && v.seq < victim.seq) {
+				victimKey = k
+				victim = v
+				first = false
+			}
+		}
+		if !first {
+			delete(it.denyCache, victimKey)
+		}
+	}
+	it.cacheSeq++
+	entry.seq = it.cacheSeq
+	it.denyCache[key] = entry
+}
+
+// invalidateAutoGrantCacheOnOwnerRevokeLocked drops the revoked auto-issued
+// grant's pair(s) from its owning intent's approval cache and bumps cacheGen
+// so an owner revoke sticks rather than being immediately re-granted from cache
+// or a racing in-flight decision. Callers hold c.mu.
+func (c *memoryCore) invalidateAutoGrantCacheOnOwnerRevokeLocked(s *sessionState, g *grantState) {
+	if s == nil || g == nil || g.autoIntentID == "" {
+		return
+	}
+	it := s.intents[g.autoIntentID]
+	if it == nil {
+		return
+	}
+	for _, pair := range g.pairs {
+		key := decisionCacheKey{permission: pair.Permission, target: pair.Target.String()}
+		delete(it.cache, key)
+	}
+	it.cacheGen++
 }
 
 func (it *intentState) allowDeciderCallLocked(now time.Time, limit int) (bool, time.Duration) {
@@ -1020,6 +1120,10 @@ func (c *memoryCore) findEligibleIntentLocked(s *sessionState, terms config.Appr
 		clampedPS.spec = cs
 		reqTerms := termsForPairWithSpec(clampedPS, isClamped)
 		if entry, hit := cand.cache[key]; hit && entry.fingerprint == fingerprint && entry.terms.covers(reqTerms) {
+			cand.cacheSeq++
+			entry.lastUsedAt = now
+			entry.seq = cand.cacheSeq
+			cand.cache[key] = entry
 			cp := entry
 			return cand, p, fingerprint, cs, isClamped, &cp
 		}
@@ -1342,7 +1446,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 			}
 			return autoEvalOutcome{kind: autoOutcomeApproved, meta: meta, clampedSpec: clampedSpec, policy: pol, unlocked: unlocked}, nil
 		}
-		if denied, hit := it.denyCache[key]; hit && now.Before(denied.expiresAt) && denied.fingerprint == fp && reqTerms.covers(denied.terms) {
+		if denied, hit := it.lookupDenyCacheLocked(key, fp, reqTerms, now); hit {
 			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "deny_cache", denied.reason, denied.model, denied.confidence, pol.Fallback)
 			return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
 		}
@@ -1508,7 +1612,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 		reqTerms = termsForPairWithSpec(clampedPS, reIsClamped)
 
 		if callErr == nil && res.Approved {
-			itNow.cache[key] = cachedDecision{
+			itNow.putCacheLocked(key, cachedDecision{
 				pair:        ps.pair,
 				terms:       reqTerms,
 				decider:     pol.Decider,
@@ -1516,7 +1620,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 				confidence:  confCopy,
 				fingerprint: fp,
 				decidedAt:   now,
-			}
+			}, now)
 			delete(itNow.denyCache, key)
 			appendRecentDecision(itNow, ps.pair, decider.ChoiceApprove, now)
 			meta := autoDecisionGrantMeta{
@@ -1537,10 +1641,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 
 		appendRecentDecision(itNow, ps.pair, label, now)
 		if label == "deny" || label == "low_confidence" || label == "refusal" {
-			if itNow.denyCache == nil {
-				itNow.denyCache = make(map[decisionCacheKey]cachedDenial)
-			}
-			itNow.denyCache[key] = cachedDenial{
+			itNow.putDenyCacheLocked(key, cachedDenial{
 				terms:       reqTerms,
 				fingerprint: fp,
 				reason:      label,
@@ -1548,7 +1649,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 				model:       res.Model,
 				confidence:  confCopy,
 				expiresAt:   now.Add(defaultDenialCacheTTL),
-			}
+			}, now)
 		}
 		releaseFlight()
 		return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: true}, nil
@@ -1715,7 +1816,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			return c.installAutoIntentGrantLocked(s, ps, binding, grantID, meta, now), nil
 		}
 
-		if denied, hit := it.denyCache[key]; hit && now.Before(denied.expiresAt) && denied.fingerprint == fp && reqTerms.covers(denied.terms) {
+		if denied, hit := it.lookupDenyCacheLocked(key, fp, reqTerms, now); hit {
 			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, "deny_cache", denied.reason, denied.model, denied.confidence, pol.Fallback)
 			return nil, nil
 		}
@@ -1838,10 +1939,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		if callErr != nil || !res.Approved {
 			appendRecentDecision(itNow, pair, label, now)
 			if label == "deny" || label == "low_confidence" || label == "refusal" {
-				if itNow.denyCache == nil {
-					itNow.denyCache = make(map[decisionCacheKey]cachedDenial)
-				}
-				itNow.denyCache[key] = cachedDenial{
+				itNow.putDenyCacheLocked(key, cachedDenial{
 					terms:       reqTerms,
 					fingerprint: fp,
 					reason:      label,
@@ -1849,7 +1947,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 					model:       res.Model,
 					confidence:  confCopy,
 					expiresAt:   now.Add(defaultDenialCacheTTL),
-				}
+				}, now)
 			}
 			releaseFlight()
 			return nil, nil
@@ -1870,7 +1968,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			releaseFlight()
 			return nil, errLiveGrantLimit
 		}
-		itNow.cache[key] = cachedDecision{
+		itNow.putCacheLocked(key, cachedDecision{
 			pair:        pair,
 			terms:       reqTerms,
 			decider:     pol.Decider,
@@ -1878,7 +1976,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			confidence:  confCopy,
 			fingerprint: fp,
 			decidedAt:   now,
-		}
+		}, now)
 		delete(itNow.denyCache, key)
 		appendRecentDecision(itNow, pair, decider.ChoiceApprove, now)
 		meta := autoDecisionGrantMeta{
