@@ -982,6 +982,92 @@ func TestForwardedPushLogsWhenAgentStopsReading(t *testing.T) {
 			t.Fatalf("expected 1 git_op entry total, got %d", len(all))
 		}
 	})
+
+	t.Run("ok_push_logged_while_open_and_unchanged_on_grant_revocation", func(t *testing.T) {
+		e := newConcEnv(t, "alice")
+		c1 := e.commit(e.mainOID, "stalled reader revoke push")
+		packBytes := makePack(t, e, c1)
+		e.up.setReceiveStderrBanner("remote: banner\n")
+
+		refOK := concRef("alice", "stalled-revoke-ok")
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		server, client := net.Pipe()
+		defer client.Close()
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			e.h.HandleExec(ctx, sshgw.GitExecRequest{
+				SessionID: "alice",
+				Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+				Channel:   &frameChannel{conn: server},
+				Transport: server,
+			})
+		}()
+
+		var advBuf bytes.Buffer
+		for !bytes.HasSuffix(advBuf.Bytes(), []byte("0000")) {
+			typ, payload, err := readFrame(client)
+			if err != nil {
+				t.Fatalf("read advertisement frame: %v", err)
+			}
+			if typ == frameStdout {
+				advBuf.Write(payload)
+			}
+		}
+
+		var push bytes.Buffer
+		push.WriteString(testPktLine(fmt.Sprintf("%s %s %s\x00report-status side-band-64k\n", zeroOID, c1, refOK)))
+		push.WriteString("0000")
+		push.Write(packBytes)
+
+		if err := writeFrame(client, frameStdin, push.Bytes()); err != nil {
+			t.Fatalf("write push payload: %v", err)
+		}
+		if err := writeFrame(client, frameStdinEOF, nil); err != nil {
+			t.Fatalf("write stdin EOF: %v", err)
+		}
+
+		deadline := time.Now().Add(5 * time.Second)
+		for !strings.Contains(e.logBuf.String(), `"msg":"git_op"`) {
+			if time.Now().After(deadline) {
+				t.Fatalf("push audit log did not appear while agent stopped reading; logBuf=%q", e.logBuf.String())
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		select {
+		case <-done:
+			t.Fatal("HandleExec returned while agent was still open and not reading stdout")
+		default:
+		}
+
+		beforeRevokeLog := e.logBuf.String()
+		g := collectPushAuditGroup(t, beforeRevokeLog)
+		if g.Main.Result != "ok" || g.Main.ExitStatus != 0 || g.Main.Unpack != "ok" || g.Main.RefStatusOKCount != 1 {
+			t.Fatalf("pre-revoke audit = %+v, want ok/exit=0/unpack=ok/ok_count=1", g.Main)
+		}
+
+		// Revoke the grant while the stalled connection is still open: Bastion
+		// drops the agent connection deliberately and must not log a spurious
+		// git_relay_failed output_incomplete.
+		e.auth.Revoke("alice")
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("HandleExec did not exit after grant revocation")
+		}
+
+		if e.logBuf.String() != beforeRevokeLog {
+			t.Fatalf("audit log changed after grant revocation:\nbefore: %s\nafter:  %s", beforeRevokeLog, e.logBuf.String())
+		}
+		if all := parseGitOpLogs(t, e.logBuf.String()); len(all) != 1 {
+			t.Fatalf("expected 1 git_op entry total, got %d", len(all))
+		}
+	})
 }
 
 type countingPushChannel struct {

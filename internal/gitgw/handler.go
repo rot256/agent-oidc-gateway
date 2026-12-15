@@ -333,7 +333,12 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 	// lets the relay end the agent's session with an exit status over a
 	// connection that is still open, which an SSH client takes for the
 	// command ending instead of the connection being dropped.
-	closeAgent := agentCloser(req)
+	var agentDropped atomic.Bool
+	rawCloseAgent := agentCloser(req)
+	closeAgent := func() {
+		agentDropped.Store(true)
+		rawCloseAgent()
+	}
 	endOp := func() {
 		closeAgent()
 		cancelOp()
@@ -493,9 +498,9 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 
 	switch parsed.Direction {
 	case DirectionFetch:
-		op.handleFetch(opCtx, req, parsed, authRes)
+		op.handleFetch(opCtx, req, parsed, authRes, &agentDropped)
 	case DirectionPush:
-		op.handlePush(opCtx, req, parsed, authRes)
+		op.handlePush(opCtx, req, parsed, authRes, closeAgent, &agentDropped)
 	}
 }
 
@@ -653,7 +658,7 @@ func (h *Handler) handleUpstreamConnectFailure(req sshgw.GitExecRequest, parsed 
 	h.failOp(req, auth, githubConnectMessage(connectErr)+"\n")
 }
 
-func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult) {
+func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult, agentDropped *atomic.Bool) {
 	repoSlug := parsed.RepoSlug()
 	if !h.verifyRepoIdentity(ctx, req, parsed, auth) {
 		return
@@ -687,7 +692,7 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 		"result", result,
 		"exit_status", int(completion.status),
 	)
-	h.finishRelay(ctx, req, parsed, auth.GrantID, completion)
+	h.finishRelay(ctx, agentDropped, req, parsed, auth.GrantID, completion)
 }
 
 func (h *Handler) pushCommandLimit() int {
@@ -697,7 +702,7 @@ func (h *Handler) pushCommandLimit() int {
 	return pushCommandByteLimit
 }
 
-func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult) {
+func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult, closeAgent func(), agentDropped *atomic.Bool) {
 	repoSlug := parsed.RepoSlug()
 	if !h.verifyRepoIdentity(ctx, req, parsed, auth) {
 		return
@@ -738,17 +743,14 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 			"exit_status", int(completion.status),
 		)
 		completion = deliveredResult(completion, stderrRelay)
-		h.finishRelay(ctx, req, parsed, auth.GrantID, completion)
+		h.finishRelay(ctx, agentDropped, req, parsed, auth.GrantID, completion)
 		return
 	}
 
 	parsedPush, parseErr := parsePushCommandsWithLimit(req.Channel, h.pushCommandLimit())
 
-	closeAgent := agentCloser(req)
-	agentDropped := false
 	dropAgent := func() {
-		if !agentDropped {
-			agentDropped = true
+		if !agentDropped.Load() {
 			closeAgent()
 		}
 	}
@@ -789,7 +791,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		up.Close()
 		<-stderrRelay.readDone
 		<-stderrRelay.deliverDone
-		if agentDropped {
+		if agentDropped.Load() {
 			return
 		}
 
@@ -814,7 +816,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		}
 		if writeErr != nil || !stderrRelay.delivered.Load() {
 			exitCode = 255
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && !agentDropped.Load() {
 				h.reportRelayFailure(req, DirectionPush, verifiedRepo, auth.GrantID, failedRelay(relayOutputIncomplete))
 			}
 		}
@@ -865,7 +867,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		)
 
 		completion = deliveredResult(completion, stdoutRelay, stderrRelay)
-		h.finishRelay(ctx, req, parsed, auth.GrantID, completion)
+		h.finishRelay(ctx, agentDropped, req, parsed, auth.GrantID, completion)
 		return
 	}
 
@@ -983,7 +985,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	})
 
 	completion = deliveredResult(completion, stdoutRelay, stderrRelay)
-	h.finishRelay(pushCtx, req, parsed, pushAuth.GrantID, completion)
+	h.finishRelay(pushCtx, agentDropped, req, parsed, pushAuth.GrantID, completion)
 }
 
 // deliveredResult waits for all writers before deciding what status the
@@ -998,9 +1000,9 @@ func deliveredResult(res relayResult, relays ...*asyncRelay) relayResult {
 	return res
 }
 
-func (h *Handler) finishRelay(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, grantID string, res relayResult) {
+func (h *Handler) finishRelay(ctx context.Context, agentDropped *atomic.Bool, req sshgw.GitExecRequest, parsed ParsedCommand, grantID string, res relayResult) {
 	defer req.Channel.Close()
-	if ctx.Err() != nil || res.reason == relayCancelled {
+	if ctx.Err() != nil || (agentDropped != nil && agentDropped.Load()) || res.reason == relayCancelled {
 		return
 	}
 	if res.reason != "" {
