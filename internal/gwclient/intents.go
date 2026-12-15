@@ -60,8 +60,8 @@ type ListIntentsResult struct {
 
 // DeleteIntentResult is the JSON response returned by DELETE /gw/v1/intents/{id}.
 type DeleteIntentResult struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
+	ID     string             `json:"id"`
+	Status IntentDeleteStatus `json:"status"`
 }
 
 // CreateIntent submits POST /gw/v1/intents over pinned mTLS.

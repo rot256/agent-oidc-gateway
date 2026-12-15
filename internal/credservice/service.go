@@ -362,19 +362,23 @@ const (
 	pairEntryStanding
 )
 
-func (k pairEntryKind) String() string {
+func (k pairEntryKind) Disposition() Disposition {
 	switch k {
 	case pairEntryAuto:
-		return "granted_now"
+		return DispositionGrantedNow
 	case pairEntryHeld:
-		return "held"
+		return DispositionHeld
 	case pairEntryPending:
-		return "sent_for_approval"
+		return DispositionSentForApproval
 	case pairEntryStanding:
-		return "standing"
+		return DispositionStanding
 	default:
 		return ""
 	}
+}
+
+func (k pairEntryKind) String() string {
+	return string(k.Disposition())
 }
 
 type recordPairEntry struct {

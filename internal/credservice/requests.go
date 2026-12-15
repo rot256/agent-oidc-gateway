@@ -102,7 +102,7 @@ type RequestPairResult struct {
 	// Capability names the capability the pair was requested through.
 	Capability  *CapabilityRefView `json:"capability,omitzero"`
 	Scope       *[]string          `json:"scope,omitzero"`
-	Disposition string             `json:"disposition,omitempty"`
+	Disposition Disposition        `json:"disposition,omitempty"`
 	Outcome     string             `json:"outcome,omitempty"`
 	GrantID     string             `json:"grant_id,omitempty"`
 	ExpiresAt   *time.Time         `json:"expires_at,omitzero"`

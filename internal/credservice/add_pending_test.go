@@ -1827,11 +1827,12 @@ func TestApprovedMixedHistoryExposesPairDisposition(t *testing.T) {
 			t.Fatalf("approved mixed view = %+v", view)
 		}
 		want := []struct {
-			perm, outcome, disposition string
+			perm, outcome string
+			disposition   Disposition
 		}{
-			{"github:contents:read", "held", "held"},
-			{"token:raw", "new", "granted_now"},
-			{"github:contents:read", "new", "sent_for_approval"},
+			{"github:contents:read", "held", DispositionHeld},
+			{"token:raw", "new", DispositionGrantedNow},
+			{"github:contents:read", "new", DispositionSentForApproval},
 		}
 		for i, w := range want {
 			got := view.Pairs[i]

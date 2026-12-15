@@ -443,8 +443,8 @@ type ListIntentsResult struct {
 
 // DeleteIntentResult is the JSON response for DELETE /gw/v1/intents/{id}.
 type DeleteIntentResult struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
+	ID     string             `json:"id"`
+	Status IntentDeleteStatus `json:"status"`
 }
 
 func parseIntentScope(raw []string) ([]string, error) {
@@ -727,14 +727,14 @@ func (c *memoryCore) DeleteIntent(ctx context.Context, identity Identity, intent
 		c.revokeIntentLocked(s, it)
 		c.pruneSessionLocked(s, now)
 		c.queueInfoLocked("intent_released", "principal_id", s.principal.ID(), "intent", intentID, "client", s.client)
-		return &DeleteIntentResult{ID: intentID, Status: "revoked"}, nil
+		return &DeleteIntentResult{ID: intentID, Status: IntentDeleteRevoked}, nil
 	}
 	for _, pr := range s.pending {
 		if pr.intent != nil && pr.intent.intentID == intentID && pr.state == RequestPending {
 			c.markPendingTerminalLocked(pr, RequestCanceled, reasonClearedByIdentity, now)
 			c.pruneSessionLocked(s, now)
 			c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", "cleared_by_identity")
-			return &DeleteIntentResult{ID: intentID, Status: "canceled"}, nil
+			return &DeleteIntentResult{ID: intentID, Status: IntentDeleteCanceled}, nil
 		}
 	}
 	return nil, ErrIntentNotFound

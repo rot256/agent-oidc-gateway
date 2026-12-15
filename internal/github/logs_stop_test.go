@@ -24,7 +24,7 @@ func TestStepLogStopsAtInvalidUTF8(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, after string
-		want        string
+		want        api.CILogStopReason
 	}{
 		{"short remainder", "after\n", api.CILogStopInvalidUTF8},
 		// The remainder counts from the invalid byte on. This deflated
@@ -78,7 +78,7 @@ func TestStepLogInvalidUTF8RemainderBySource(t *testing.T) {
 		rest      int
 		stored    bool
 		apiJobLog bool
-		want      string
+		want      api.CILogStopReason
 	}{
 		{"deflated", 9000, 4096, false, false, api.CILogStopInvalidUTF8},
 		{"deflated, window multiple", 32768, 4096, false, false, api.CILogStopShortSource},

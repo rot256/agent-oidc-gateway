@@ -56,3 +56,28 @@ func TestCILogStopJSONRoundTripAndLenientCode(t *testing.T) {
 		t.Fatalf("future = %+v, want zero Code and RawCode=future_log_code", future)
 	}
 }
+
+func TestCILogStopReasonTypedConstants(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		reason CILogStopReason
+		wire   string
+	}{
+		{CILogStopInvalidUTF8, "invalid_utf8"},
+		{CILogStopShortSource, "short_source_buffer"},
+		{CILogStopLogNotFound, "log_not_found"},
+		{CILogStopGatewayError, "gateway_error"},
+	} {
+		if string(tc.reason) != tc.wire {
+			t.Errorf("%v = %q, want %q", tc.reason, string(tc.reason), tc.wire)
+		}
+		var got CILogStop
+		if err := strictjson.Unmarshal([]byte(`{"reason":"`+tc.wire+`"}`), &got); err != nil {
+			t.Fatalf("Unmarshal(%q) = %v", tc.wire, err)
+		}
+		if got.Reason != tc.reason {
+			t.Errorf("Unmarshal(%q).Reason = %q, want %q", tc.wire, got.Reason, tc.reason)
+		}
+	}
+}

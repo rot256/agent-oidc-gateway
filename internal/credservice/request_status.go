@@ -108,7 +108,7 @@ func (c *memoryCore) recordPairResultsLocked(s *sessionState, rec *requestRecord
 
 	out := make([]RequestPairResult, len(rec.entries))
 	for i, entry := range rec.entries {
-		disposition := entry.kind.String()
+		disposition := entry.kind.Disposition()
 		outcome := entry.outcome
 		if outcome == "" {
 			outcome = "new"
@@ -217,7 +217,7 @@ func (c *memoryCore) pendingPairResultsLocked(s *sessionState, pr *pendingReques
 	} else {
 		specs = pr.pairSpecs
 	}
-	disposition := pairEntryPending.String()
+	disposition := pairEntryPending.Disposition()
 	out := make([]RequestPairResult, len(specs))
 	for i, ps := range specs {
 		outcome := ps.approvedOutcome

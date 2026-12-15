@@ -262,14 +262,32 @@ type RequestAccessInput struct {
 }
 
 // RequestState represents the lifecycle state of a pending approval request (§5.2).
-type RequestState string
+type RequestState = grantval.RequestState
 
 const (
-	RequestPending  RequestState = "pending"
-	RequestApproved RequestState = "approved"
-	RequestDeclined RequestState = "declined"
-	RequestExpired  RequestState = "expired"
-	RequestCanceled RequestState = "canceled"
+	RequestPending  RequestState = grantval.RequestStatePending
+	RequestApproved RequestState = grantval.RequestStateApproved
+	RequestDeclined RequestState = grantval.RequestStateDeclined
+	RequestExpired  RequestState = grantval.RequestStateExpired
+	RequestCanceled RequestState = grantval.RequestStateCanceled
+)
+
+// Disposition describes how a submitted pair was handled in a request batch.
+type Disposition = grantval.Disposition
+
+const (
+	DispositionGrantedNow      Disposition = grantval.DispositionGrantedNow
+	DispositionHeld            Disposition = grantval.DispositionHeld
+	DispositionSentForApproval Disposition = grantval.DispositionSentForApproval
+	DispositionStanding        Disposition = grantval.DispositionStanding
+)
+
+// IntentDeleteStatus is the status returned by DELETE /gw/v1/intents/{id}.
+type IntentDeleteStatus = grantval.IntentDeleteStatus
+
+const (
+	IntentDeleteRevoked  IntentDeleteStatus = grantval.IntentDeleteRevoked
+	IntentDeleteCanceled IntentDeleteStatus = grantval.IntentDeleteCanceled
 )
 
 // TokenAuthResult holds the authorized secret configuration for one forwarded

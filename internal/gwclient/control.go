@@ -61,14 +61,34 @@ const (
 )
 
 // RequestState represents the lifecycle state of a grant request.
-type RequestState string
+type RequestState = grantval.RequestState
 
 const (
-	RequestStatePending  RequestState = "pending"
-	RequestStateApproved RequestState = "approved"
-	RequestStateDeclined RequestState = "declined"
-	RequestStateExpired  RequestState = "expired"
-	RequestStateCanceled RequestState = "canceled"
+	RequestStatePending  RequestState = grantval.RequestStatePending
+	RequestStateApproved RequestState = grantval.RequestStateApproved
+	RequestStateDeclined RequestState = grantval.RequestStateDeclined
+	RequestStateExpired  RequestState = grantval.RequestStateExpired
+	RequestStateCanceled RequestState = grantval.RequestStateCanceled
+)
+
+// Disposition describes how a submitted pair was handled in a request batch.
+type Disposition = grantval.Disposition
+
+const (
+	DispositionGrantedNow      Disposition = grantval.DispositionGrantedNow
+	DispositionHeld            Disposition = grantval.DispositionHeld
+	DispositionSentForApproval Disposition = grantval.DispositionSentForApproval
+	// DispositionStanding marks an added pair that is standing access: an
+	// approval-free rule covers it at use time, so it needs no grant (§5.1a).
+	DispositionStanding Disposition = grantval.DispositionStanding
+)
+
+// IntentDeleteStatus is the status returned by DELETE /gw/v1/intents/{id}.
+type IntentDeleteStatus = grantval.IntentDeleteStatus
+
+const (
+	IntentDeleteRevoked  IntentDeleteStatus = grantval.IntentDeleteRevoked
+	IntentDeleteCanceled IntentDeleteStatus = grantval.IntentDeleteCanceled
 )
 
 // PairIssue describes one rejected pair in a batch error response, identified
@@ -131,25 +151,21 @@ type RequestSubmissionInput struct {
 	Defaults RequestDefaults `json:"defaults,omitzero"`
 }
 
-// DispositionStanding marks an added pair that is standing access: an
-// approval-free rule covers it at use time, so it needs no grant (§5.1a).
-const DispositionStanding = "standing"
-
 // RequestPairResult describes the effective terms and outcome of a requested or live pair.
 type RequestPairResult struct {
-	Permission           string     `json:"permission"`
-	Target               string     `json:"target"`
-	RepoFullName         string     `json:"repo_full_name,omitempty"`
-	RepoID               int64      `json:"repo_id,omitzero"`
-	SourceIP             string     `json:"source_ip,omitempty"`
-	SourceIPs            []string   `json:"source_ips,omitempty"`
-	RawDeliverable       bool       `json:"raw_deliverable,omitempty"`
-	Lifetime             string     `json:"lifetime"`
-	AccessDuration       string     `json:"access_duration,omitempty"`
-	MaxLifetime          string     `json:"max_lifetime,omitempty"`
-	Refresh              bool       `json:"refresh"`
-	Scope                *[]string  `json:"scope,omitzero"`
-	Disposition          string     `json:"disposition,omitempty"`
+	Permission           string      `json:"permission"`
+	Target               string      `json:"target"`
+	RepoFullName         string      `json:"repo_full_name,omitempty"`
+	RepoID               int64       `json:"repo_id,omitzero"`
+	SourceIP             string      `json:"source_ip,omitempty"`
+	SourceIPs            []string    `json:"source_ips,omitempty"`
+	RawDeliverable       bool        `json:"raw_deliverable,omitempty"`
+	Lifetime             string      `json:"lifetime"`
+	AccessDuration       string      `json:"access_duration,omitempty"`
+	MaxLifetime          string      `json:"max_lifetime,omitempty"`
+	Refresh              bool        `json:"refresh"`
+	Scope                *[]string   `json:"scope,omitzero"`
+	Disposition          Disposition `json:"disposition,omitempty"`
 	Outcome              string     `json:"outcome,omitempty"`
 	GrantID              string     `json:"grant_id,omitempty"`
 	ExpiresAt            *time.Time `json:"expires_at,omitzero"`
@@ -977,7 +993,7 @@ func sanitizePairResult(p RequestPairResult) RequestPairResult {
 	p.Lifetime = SanitizeDisplayText(p.Lifetime)
 	p.AccessDuration = SanitizeDisplayText(p.AccessDuration)
 	p.MaxLifetime = SanitizeDisplayText(p.MaxLifetime)
-	p.Disposition = SanitizeDisplayText(p.Disposition)
+	p.Disposition = Disposition(SanitizeDisplayText(string(p.Disposition)))
 	p.Outcome = SanitizeDisplayText(p.Outcome)
 	p.GrantID = SanitizeDisplayText(p.GrantID)
 	if p.Scope != nil {

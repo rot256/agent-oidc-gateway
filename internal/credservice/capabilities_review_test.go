@@ -418,7 +418,7 @@ func TestCapabilitiesReviewDecisionMatrix(t *testing.T) {
 				t.Fatal(r.Outcomes)
 			}
 			for j, o := range r.Outcomes {
-				if o.Permission != x.perms[j] || o.Target != x.repo || o.Disposition != x.want[j] {
+				if o.Permission != x.perms[j] || o.Target != x.repo || string(o.Disposition) != x.want[j] {
 					t.Errorf("got %s %s %s want %s %s %s", o.Permission, o.Target, o.Disposition, x.perms[j], x.repo, x.want[j])
 				}
 			}

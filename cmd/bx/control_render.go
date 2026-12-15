@@ -133,7 +133,7 @@ func printRequestView(w io.Writer, view gwclient.RequestView, includeID bool) {
 func formatPairOutcomeLine(p gwclient.RequestPairResult, reqStatus gwclient.RequestState) string {
 	if p.Disposition == gwclient.DispositionStanding {
 		// Standing access has no grant, so no grant terms.
-		return strings.Join(appendGrantDescriptor([]string{gwclient.DispositionStanding}, p), " ")
+		return strings.Join(appendGrantDescriptor([]string{string(gwclient.DispositionStanding)}, p), " ")
 	}
 	outcome := gwclient.SanitizeDisplayText(p.Outcome)
 	if outcome == "" {
@@ -146,7 +146,7 @@ func formatPairOutcomeLine(p gwclient.RequestPairResult, reqStatus gwclient.Requ
 		parts = append(parts, "pending")
 	}
 	if p.Disposition != "" {
-		parts = append(parts, "disposition="+gwclient.SanitizeDisplayText(p.Disposition))
+		parts = append(parts, "disposition="+gwclient.SanitizeDisplayText(string(p.Disposition)))
 	}
 	return strings.Join(appendGrantTerms(parts, p), " ")
 }
