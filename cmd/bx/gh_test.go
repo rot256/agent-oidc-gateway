@@ -1464,7 +1464,7 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 			"run_started_at":   "2024-02-01T00:01:00Z",
 			"updated_at":       "2024-02-01T00:03:35Z",
 			"repository":       baseRepo, "head_repository": baseRepo,
-			"pull_requests": []any{restPR(42)},
+			"pull_requests": []any{},
 		})
 
 	case r.Method == http.MethodPost && (strings.EqualFold(subPath, "/actions/runs/100/rerun") ||
@@ -2058,7 +2058,7 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 			"status": "COMPLETED", "conclusion": "SUCCESS",
 			"startedAt": "2024-02-01T00:01:00Z", "completedAt": "2024-02-01T00:02:00Z",
 			"detailsUrl": "https://github.com/Acme/widgets/actions/runs/100/job/202",
-			"checkSuite": map[string]any{"workflowRun": map[string]any{"workflow": map[string]any{"name": "CI Build"}}},
+			"checkSuite": map[string]any{"workflowRun": map[string]any{"event": "push", "workflow": map[string]any{"name": "CI Build"}}},
 		},
 		map[string]any{
 			"id": "CHK_2", "__typename": "CheckRun", "name": "pending-lint",
@@ -2081,14 +2081,14 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 				"status": "COMPLETED", "conclusion": "SUCCESS",
 				"startedAt": "2024-02-01T00:01:00Z", "completedAt": "2024-02-01T00:02:00Z",
 				"detailsUrl": "https://github.com/Acme/widgets/actions/runs/100/job/202",
-				"checkSuite": map[string]any{"workflowRun": map[string]any{"workflow": map[string]any{"name": "CI Build"}}},
+				"checkSuite": map[string]any{"workflowRun": map[string]any{"event": "push", "workflow": map[string]any{"name": "CI Build"}}},
 			},
 			map[string]any{
 				"id": "CHK_2", "__typename": "CheckRun", "name": "optional-bench",
 				"status": "COMPLETED", "conclusion": "SKIPPED",
 				"startedAt": "2024-02-01T00:01:05Z", "completedAt": "2024-02-01T00:01:06Z",
 				"detailsUrl": "https://github.com/Acme/widgets/actions/runs/100/job/203",
-				"checkSuite": map[string]any{"workflowRun": map[string]any{"workflow": map[string]any{"name": "CI Build"}}},
+				"checkSuite": map[string]any{"workflowRun": map[string]any{"event": "push", "workflow": map[string]any{"name": "CI Build"}}},
 			},
 			map[string]any{
 				"id": "CHK_3", "__typename": "StatusContext", "context": "external/cla",
@@ -2104,14 +2104,14 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 				"status": "COMPLETED", "conclusion": "SUCCESS",
 				"startedAt": "2024-02-01T00:00:10Z", "completedAt": "2024-02-01T00:00:30Z",
 				"detailsUrl": "https://github.com/Acme/widgets/actions/runs/99/job/199",
-				"checkSuite": map[string]any{"workflowRun": map[string]any{"workflow": map[string]any{"name": "CI Build"}}},
+				"checkSuite": map[string]any{"workflowRun": map[string]any{"event": "push", "workflow": map[string]any{"name": "CI Build"}}},
 			},
 			map[string]any{
 				"id": "CHK_1", "__typename": "CheckRun", "name": "unit-tests",
 				"status": "COMPLETED", "conclusion": "FAILURE",
 				"startedAt": "2024-02-01T00:01:00Z", "completedAt": "2024-02-01T00:01:45Z",
 				"detailsUrl": "https://github.com/Acme/widgets/actions/runs/100/job/202",
-				"checkSuite": map[string]any{"workflowRun": map[string]any{"workflow": map[string]any{"name": "CI Build"}}},
+				"checkSuite": map[string]any{"workflowRun": map[string]any{"event": "push", "workflow": map[string]any{"name": "CI Build"}}},
 			},
 			map[string]any{
 				"id": "CHK_2", "__typename": "CheckRun", "name": "pending-lint",
@@ -2625,7 +2625,7 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 			map[string]any{"name": "isInMergeQueue"},
 		}},
 		"StatusCheckRollupContextConnection": map[string]any{"fields": []any{map[string]any{"name": "checkRunCount"}}},
-		"WorkflowRun":                        map[string]any{"fields": []any{map[string]any{"name": "url"}}},
+		"WorkflowRun":                        map[string]any{"fields": []any{map[string]any{"name": "url"}, map[string]any{"name": "event"}}},
 		"createPullRequest":                  map[string]any{"pullRequest": prObj},
 		"updatePullRequest":                  map[string]any{"__typename": "UpdatePullRequestPayload", "pullRequest": prObj},
 		"closePullRequest":                   map[string]any{"pullRequest": prObj},
