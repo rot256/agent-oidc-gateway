@@ -1083,7 +1083,10 @@ func TestAWSOracle(t *testing.T) {
 			env, args     []string
 		}{
 			{name: "enrolled", program: gw, env: safeEnv, args: []string{"aws", "sso", "logout"}},
-			{name: "unenrolled", program: gw, env: append(slices.Clone(safeEnv), "BX_DIR="+filepath.Join(root, "no-workspace")), args: []string{"aws", "sso", "logout"}},
+			// A missing workspace alone would trigger automatic enrollment.
+			{name: "unenrolled", program: gw, env: append(slices.Clone(safeEnv),
+				"BX_DIR="+filepath.Join(root, "no-workspace"), "BX_ORIGIN=", "BX_SERVER_CERT=", "BX_CLIENT_TOKEN="),
+				args: []string{"aws", "sso", "logout"}},
 			{name: "bx run", program: gw, env: safeEnv, args: []string{"run", oracle, "sso", "logout"}},
 		} {
 			t.Run(c.name, func(t *testing.T) {
