@@ -492,6 +492,7 @@ const (
 	PairPolicyStanding
 	PairPolicyAutoApproved
 	PairPolicyManual
+	PairPolicyAutoOnly
 )
 
 // CheckPairPolicy evaluates policy and provider availability for terms.
@@ -507,6 +508,9 @@ func (c *Config) CheckPairPolicy(terms ApprovalPair, signingConfigured bool) Pai
 	}
 	if c.HasApprover([]ApprovalPair{terms}) {
 		return PairPolicyManual
+	}
+	if c.HasAutoPolicy(terms) {
+		return PairPolicyAutoOnly
 	}
 	return PairPolicyDenied
 }
@@ -674,7 +678,7 @@ func effectiveAgentName(agentName string) string {
 func (c *Config) activeClientPaths(client string) []accessPath {
 	var out []accessPath
 	for _, p := range c.clientPaths(client) {
-		if p.entry.None || len(p.entry.Principals) > 0 {
+		if p.entry.None || p.entry.Auto || len(p.entry.Principals) > 0 {
 			out = append(out, p)
 		}
 	}
@@ -704,7 +708,7 @@ func (c *Config) capabilityRequestableForTarget(capability Capability, client, a
 			terms.MaxRedemptions = 1
 		}
 		switch c.CheckPairPolicy(terms, signingConfigured) {
-		case PairPolicyStanding, PairPolicyAutoApproved:
+		case PairPolicyStanding, PairPolicyAutoApproved, PairPolicyAutoOnly:
 			continue
 		case PairPolicyManual:
 			manual = append(manual, terms)
@@ -773,7 +777,7 @@ func (c *Config) capabilityIndividuallyAllowedWithHeld(capability Capability, cl
 			terms.MaxRedemptions = 1
 		}
 		switch c.CheckPairPolicy(terms, signingConfigured) {
-		case PairPolicyStanding, PairPolicyAutoApproved, PairPolicyManual:
+		case PairPolicyStanding, PairPolicyAutoApproved, PairPolicyManual, PairPolicyAutoOnly:
 		default:
 			return false, false
 		}
