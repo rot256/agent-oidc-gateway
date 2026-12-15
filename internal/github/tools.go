@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -25,6 +26,8 @@ type IssueViewInput struct {
 	IncludeComments bool
 	// IncludeChecks reads the head commit's checks (pull requests only).
 	IncludeChecks bool
+	// OmitReviewRequests leaves review requests out (pull requests only).
+	OmitReviewRequests bool
 }
 
 // CIRunsInput are the arguments for ci_runs (github:actions:read).
@@ -67,6 +70,9 @@ type IssueCreateInput struct {
 	Title    string
 	Body     string
 	Labels   []string
+	// Projects are titles of projects to add the issue to (each needs
+	// github:projects:write).
+	Projects []string
 }
 
 // IssueSetStateInput are the arguments for issue_set_state (github:issues:write).
@@ -87,17 +93,22 @@ type PRCreateInput struct {
 	Head     string
 	Base     string
 	Draft    bool
+	// Projects are titles of projects to add the pull request to (each
+	// needs github:projects:write).
+	Projects []string
 }
 
 // PREditInput are the arguments for pr_edit (github:pull-requests:write).
 type PREditInput struct {
-	Identity credservice.Identity
-	Repo     string
-	Number   int
-	Title    *string
-	Body     *string
-	State    string
-	Draft    *bool
+	Identity       credservice.Identity
+	Repo           string
+	Number         int
+	Title          *string
+	Body           *string
+	State          string
+	Draft          *bool
+	AddProjects    []string
+	RemoveProjects []string
 }
 
 // PRCommentInput are the arguments for pr_comment (github:pull-requests:write).
@@ -319,14 +330,14 @@ func (s *Service) authorizePair(ctx context.Context, identity credservice.Identi
 func (s *Service) authorizeToolPair(ctx context.Context, identity credservice.Identity, tool string, pair grants.Pair, choice targetChoice) (*credservice.AuthorizationResult, error) {
 	auth, err := s.authorizeForTool(ctx, identity, pair, choice)
 	if err != nil {
-		s.logWarn(identity.Client(), "github_tool_denied", "tool", tool, "reason", "access_denied")
+		s.logWarn(identity.Client(), "github_tool_denied", "tool", tool, "reason", auditlog.DenialAccessDenied)
 		return nil, err
 	}
 	return auth, nil
 }
 
 // IssueComment posts a comment on a GitHub issue, refusing pull requests (requires github:issues:write).
-// The body goes to GitHub as given, as gh sends it: GitHub, not the gateway,
+// The body goes to GitHub as given, as gh sends it: GitHub, not Bxtion,
 // refuses an empty or blank one.
 func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*api.CommentResult, error) {
 	ctx, endOperation := credservice.WithOperation(ctx)
@@ -362,7 +373,7 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*api.
 		return nil, ErrUpstream
 	}
 	if existing.isPullRequest() {
-		s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "issue_comment", "reason", "target_is_pull_request")
+		s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "issue_comment", "reason", auditlog.DenialTargetIsPullRequest)
 		return nil, pullRequestNotIssue(in.Number, owner, repo, "comment")
 	}
 
@@ -454,27 +465,42 @@ func (s *Service) IssueCreate(ctx context.Context, in IssueCreateInput) (*api.Is
 	if err := credservice.AdmitAgentOperation(ctx, auth); err != nil {
 		return nil, err
 	}
-	if len(in.Labels) != 0 {
-		return s.createLabeledIssue(ctx, auth, owner, repo, in)
-	}
-	payload := struct {
-		Title string `json:"title"`
-		Body  string `json:"body"`
-	}{Title: in.Title, Body: in.Body}
-
-	var created ghIssue
-	_, err = s.doJSON(ctx, auth, "issue_create", owner, repo, http.MethodPost,
-		append(repositoryPath(auth.RepoID), "issues"), nil, payload, &created)
+	projects, err := s.resolveItemProjects(ctx, in.Identity, auth, "issue_create", owner, repo, in.Projects)
 	if err != nil {
-		return nil, s.issueCallError(ctx, auth, "issue_create", owner, repo, err)
+		return nil, err
 	}
-	return &api.IssueMutationResult{
-		Number:      created.Number,
-		Title:       created.Title,
-		State:       created.State,
-		StateReason: created.StateReason,
-		HTMLURL:     created.HTMLURL,
-	}, nil
+	var out *api.IssueMutationResult
+	if len(in.Labels) != 0 {
+		out, err = s.createLabeledIssue(ctx, auth, owner, repo, in)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		payload := struct {
+			Title string `json:"title"`
+			Body  string `json:"body"`
+		}{Title: in.Title, Body: in.Body}
+
+		var created ghIssue
+		_, err = s.doJSON(ctx, auth, "issue_create", owner, repo, http.MethodPost,
+			append(repositoryPath(auth.RepoID), "issues"), nil, payload, &created)
+		if err != nil {
+			return nil, s.issueCallError(ctx, auth, "issue_create", owner, repo, err)
+		}
+		out = &api.IssueMutationResult{
+			Number:      created.Number,
+			Title:       created.Title,
+			State:       created.State,
+			StateReason: created.StateReason,
+			HTMLURL:     created.HTMLURL,
+		}
+	}
+	if len(projects) > 0 {
+		if err := s.editItemProjects(ctx, auth, "issue_create", owner, repo, "issue", out.Number, projects, nil); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // IssueSetState opens or closes a GitHub issue, refusing pull requests (requires github:issues:write).
@@ -519,7 +545,7 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*ap
 		return nil, ErrUpstream
 	}
 	if existing.isPullRequest() {
-		s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "issue_set_state", "reason", "target_is_pull_request")
+		s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "issue_set_state", "reason", auditlog.DenialTargetIsPullRequest)
 		command := "close"
 		if in.State == "open" {
 			command = "reopen"
@@ -630,6 +656,10 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*api.PRMutati
 	if err := credservice.AdmitAgentOperation(ctx, auth); err != nil {
 		return nil, err
 	}
+	projects, err := s.resolveItemProjects(ctx, in.Identity, auth, "pr_create", owner, repo, in.Projects)
+	if err != nil {
+		return nil, err
+	}
 	payload := struct {
 		Title string `json:"title"`
 		Head  string `json:"head"`
@@ -649,6 +679,11 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*api.PRMutati
 		append(repositoryPath(auth.RepoID), "pulls"), nil, payload, &created)
 	if err != nil {
 		return nil, err
+	}
+	if len(projects) > 0 {
+		if err := s.editItemProjects(ctx, auth, "pr_create", owner, repo, "pullRequest", created.Number, projects, nil); err != nil {
+			return nil, err
+		}
 	}
 
 	return &api.PRMutationResult{
@@ -670,7 +705,7 @@ func (s *Service) checkPRBaseAllowed(auth *credservice.AuthorizationResult, tool
 	}
 	if rp, ok := ghCfg.Repos[canonRepo]; ok && rp.AllowedBases != nil {
 		if !slices.Contains(rp.AllowedBases, base) {
-			s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "reason", "base_not_allowed")
+			s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "reason", auditlog.DenialBaseNotAllowed)
 			return &PolicyDeniedError{Message: fmt.Sprintf(
 				"Base branch %q is not allowed for %s; allowed bases: %s. Ask the human to allow another base.",
 				base, canonRepo, strings.Join(rp.AllowedBases, ", "))}
@@ -723,8 +758,10 @@ func (s *Service) PREdit(ctx context.Context, in PREditInput) (*api.PRMutationRe
 	if in.Number <= 0 {
 		return nil, fmt.Errorf("%w: pull request number must be a positive integer", ErrInvalidInput)
 	}
-	if in.Draft != nil && (in.Title != nil || in.Body != nil || in.State != "") ||
-		in.Title == nil && in.Body == nil && in.State == "" && in.Draft == nil {
+	editProjects := len(in.AddProjects)+len(in.RemoveProjects) > 0
+	if in.Draft != nil && (in.Title != nil || in.Body != nil || in.State != "" || editProjects) ||
+		in.State != "" && editProjects ||
+		in.Title == nil && in.Body == nil && in.State == "" && in.Draft == nil && !editProjects {
 		return nil, ErrInvalidInput
 	}
 	if in.State != "" && in.State != "open" && in.State != "closed" {
@@ -740,6 +777,23 @@ func (s *Service) PREdit(ctx context.Context, in PREditInput) (*api.PRMutationRe
 	}
 	if in.Draft != nil {
 		return s.setPRDraft(ctx, auth, owner, repo, pr, *in.Draft)
+	}
+	var addProjects, removeProjects []itemProject
+	if editProjects {
+		if addProjects, err = s.resolveItemProjects(ctx, in.Identity, auth, "pr_edit", owner, repo, in.AddProjects); err != nil {
+			return nil, err
+		}
+		if removeProjects, err = s.resolveItemProjects(ctx, in.Identity, auth, "pr_edit", owner, repo, in.RemoveProjects); err != nil {
+			return nil, err
+		}
+		if in.Title == nil && in.Body == nil {
+			if err := s.editItemProjects(ctx, auth, "pr_edit", owner, repo, "pullRequest", in.Number, addProjects, removeProjects); err != nil {
+				return nil, err
+			}
+			return &api.PRMutationResult{Number: in.Number, Title: pr.Title, State: pr.State,
+				Draft: pr.Draft, HeadRef: pr.Head.Ref, HeadSHA: pr.Head.SHA,
+				BaseRef: pr.Base.Ref, HTMLURL: pr.HTMLURL}, nil
+		}
 	}
 	if in.State != "" && (pr.Merged || pr.State == in.State) {
 		outcome := api.StateUnchanged
@@ -782,6 +836,11 @@ func (s *Service) PREdit(ctx context.Context, in PREditInput) (*api.PRMutationRe
 	}
 	if in.State != "" {
 		res.Outcome = api.StateChanged
+	}
+	if editProjects {
+		if err := s.editItemProjects(ctx, auth, "pr_edit", owner, repo, "pullRequest", in.Number, addProjects, removeProjects); err != nil {
+			return nil, err
+		}
 	}
 	return res, nil
 }

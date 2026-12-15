@@ -12,8 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
@@ -84,7 +86,7 @@ type bearerStatus struct {
 type derivedBearer struct {
 	id        string
 	hash      [32]byte
-	token     secret.String // retained only in gateway memory for owner retrieval
+	token     secret.String // retained only in Bxtion memory for owner retrieval
 	slot      *sessionState
 	grant     *grantState // nil for a project-wide Hetzner bearer
 	cfUse     *cloudflareUse
@@ -261,6 +263,28 @@ func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, a
 			return nil, 0, false, err
 		}
 	}
+	if g == nil && grantID == "" && s != nil && aud.project == "" && aud.pair.Permission != "" {
+		terms := config.ApprovalPair{
+			Pair:         aud.pair,
+			BranchPrefix: s.principal.BranchPrefix(),
+			AgentName:    s.principal.Name(),
+			Client:       s.client,
+		}
+		ps := pairWithSpec{pair: aud.pair, spec: pairGrantSpec{accessDur: time.Minute}, cloudflareResource: cloudflareResource}
+		if it, _, _, _, _ := c.findEligibleIntentLocked(s, terms, ps, now); it != nil {
+			if aud.pair.Target.Kind == grants.TargetCloudflare && cloudflareResource == "" {
+				return nil, 0, false, errCloudflareResolve
+			}
+			var err error
+			g, err = c.tryAutoDecideImplicitLocked(ctx, s, aud.pair, repoBinding{}, "", cloudflareResource, now)
+			if err != nil {
+				return nil, 0, false, err
+			}
+			if g != nil {
+				now = c.now().UTC()
+			}
+		}
+	}
 	if g == nil || (aud.pair.Target.Kind == grants.TargetCloudflare && g.cloudflareResource == "") {
 		return nil, 0, false, ErrAccessDenied
 	}
@@ -372,7 +396,7 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 	var lookup *cloudflareLookupError
 	switch {
 	case errors.Is(err, ErrAccessDenied):
-		c.queueWarnLocked("bearer_issue_denied", "reason", "grant_missing", "principal_id", identity.ID(), "client", identity.principal().Client())
+		c.queueWarnLocked("bearer_issue_denied", "reason", auditlog.DenialGrantMissing, "principal_id", identity.ID(), "client", identity.principal().Client())
 	case errors.As(err, &lookup):
 		c.queueWarnLocked("bearer_issue_denied", "reason", lookup.reason(), "principal_id", identity.ID(), "client", identity.principal().Client())
 	case err == nil && retry == 0:
@@ -402,7 +426,7 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 	case errors.As(err, &lookup) && lookup.scope():
 		return writeControlError(w, http.StatusBadRequest, errcode.InvalidTarget, "The Cloudflare scope does not fit this target: "+lookup.public()+". Check the scope and whether it takes a zone or account target.", nil)
 	case errors.As(err, &lookup):
-		return writeControlError(w, http.StatusBadGateway, errcode.UpstreamUnavailable, "The gateway could not look up the Cloudflare target: "+lookup.public()+". Try again later.", nil)
+		return writeControlError(w, http.StatusBadGateway, errcode.UpstreamUnavailable, "Bxtion could not look up the Cloudflare target: "+lookup.public()+". Try again later.", nil)
 	case err != nil:
 		return writeOperationError(w, err)
 	case retry > 0:
@@ -419,13 +443,13 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 // cloudflareLookupError reports that standing Cloudflare access could not be
 // used because the target could not be resolved: a scope that does not fit
 // it (cloudflare.ErrScope) or a failed Cloudflare API lookup. err is a
-// *cloudflare.Error, whose message is written by the gateway.
+// *cloudflare.Error, whose message is written by Bxtion.
 type cloudflareLookupError struct{ err error }
 
 func (e *cloudflareLookupError) Error() string { return "cloudflare target lookup: " + e.public() }
 func (e *cloudflareLookupError) Unwrap() error { return e.err }
 
-// public returns the gateway-written message of the lookup failure.
+// public returns Bxtion-written message of the lookup failure.
 func (e *cloudflareLookupError) public() string {
 	var cfErr *cloudflare.Error
 	if errors.As(e.err, &cfErr) {
@@ -436,11 +460,11 @@ func (e *cloudflareLookupError) public() string {
 
 func (e *cloudflareLookupError) scope() bool { return errors.Is(e.err, cloudflare.ErrScope) }
 
-func (e *cloudflareLookupError) reason() string {
+func (e *cloudflareLookupError) reason() auditlog.DenialCode {
 	if e.scope() {
-		return "cloudflare_scope"
+		return auditlog.DenialCloudflareScope
 	}
-	return "cloudflare_lookup"
+	return auditlog.DenialCloudflareLookup
 }
 
 func (c *memoryCore) bearerGrantMissing(identity Identity, aud bearerAudience, grantID string) apiProblem {

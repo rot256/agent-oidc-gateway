@@ -107,7 +107,7 @@ func newConfiguredAWSFixture(t *testing.T, before func(*http.Request, stsfake.Ca
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.m.Close() })
-	f.peer, _ = enrolled.Request(t, f.m.AgentHandler(), enrolled.Origin, enrolled.Token, "aws")
+	f.peer, _ = enrolled.Request(t, f.m.AgentHandler(), enrolled.Origin, enrolled.Token)
 	return f
 }
 
@@ -179,19 +179,19 @@ func (f *awsFixture) assertChain(t *testing.T, vend int, grantID string, end tim
 		t.Fatal("final policy was not applied to the template-scoped credentials")
 	}
 	duration, err := strconv.Atoi(grant.Form.Get("DurationSeconds"))
-	// In the fake both parent and base last 900s. The final request must
-	// subtract five seconds from the tighter deadline before truncation.
+	// The default scope is 300s, inside the fake parent and base's 900s
+	// lifetime. The final request leaves five seconds of STS headroom.
 	now := f.now()
-	bound := end.Truncate(time.Second)
-	if parentEnd := now.Add(900 * time.Second).Truncate(time.Second); parentEnd.Before(bound) {
-		bound = parentEnd
+	cutoff := end.Truncate(time.Second)
+	if scopeEnd := now.Add(300 * time.Second).Truncate(time.Second); scopeEnd.Before(cutoff) {
+		cutoff = scopeEnd
 	}
-	seconds := int(bound.Add(-5*time.Second).Sub(now) / time.Second)
+	seconds := int(cutoff.Add(-5*time.Second).Sub(now) / time.Second)
 	if err != nil || duration != seconds || duration < 1 {
 		t.Fatalf("final STS duration %d (%v), want %d", duration, err, seconds)
 	}
 	policy := grant.Form.Get("Policy")
-	restrictions = append(restrictions, `"DateGreaterThanEquals":{"aws:CurrentTime":["`+end.UTC().Format(time.RFC3339)+`"]}`,
+	restrictions = append(restrictions, `"DateGreaterThanEquals":{"aws:CurrentTime":["`+cutoff.UTC().Format(time.RFC3339)+`"]}`,
 		`"Effect":"Deny","Action":"sts:*"`, `"StringNotEquals":{"aws:RequestedRegion":["us-east-1"]}`,
 		`"Null":{"aws:SourceIp":"true"}`, `"BoolIfExists":{"aws:ViaAWSService":"false"}`)
 	for _, want := range restrictions {
@@ -209,6 +209,39 @@ func (f *awsFixture) callCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.calls)
+}
+
+func TestAgentAWSVendAssumeRoleDurationRefusal(t *testing.T) {
+	var calls atomic.Int32
+	sts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		duration, err := strconv.Atoi(r.FormValue("DurationSeconds"))
+		if r.FormValue("Action") != "AssumeRole" || err != nil || duration <= 3600 || duration > 7200 {
+			t.Error("STS did not receive a long AssumeRole request")
+		}
+		w.Header().Set("Content-Type", "text/xml")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `<ErrorResponse><Error><Code>ValidationError</Code><Message>private STS detail</Message></Error></ErrorResponse>`)
+	}))
+	defer sts.Close()
+	f := newConfiguredAWSFixture(t, nil, io.Discard, func(cfg *config.Config) {
+		cfg.AWS.STSEndpointURL = sts.URL
+		template := cfg.AWS.Templates[awsFixed]
+		template.ScopeSeconds, template.MaxDurationSeconds = new(int64(7200)), 7200
+		cfg.AWS.Templates[awsFixed] = template
+	})
+	f.grant(t, f.peer, awsFixed, "", "3h")
+	for range 2 {
+		rec := f.vend(f.peer, awsFixed, "")
+		p := controlProblem(t, rec, http.StatusBadGateway)
+		if p.Code != errcode.UpstreamUnavailable || !strings.Contains(p.Message, "MaxSessionDuration") ||
+			strings.Contains(p.Message, "private STS detail") || rec.Header().Get("Retry-After") != "5" {
+			t.Fatalf("unexpected duration refusal: %s", rec.Body.String())
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("AssumeRole calls during backoff = %d, want 1", got)
+	}
 }
 
 func TestAgentAWSVendExactTargetAndIP(t *testing.T) {
@@ -246,7 +279,7 @@ func TestAgentAWSVendExactTargetAndIP(t *testing.T) {
 		t.Fatalf("unscoped grant used for scoped target: %+v", p)
 	}
 	f.elapsed.Add(1)
-	second, _ := enrolled.Request(t, f.m.AgentHandler(), enrolled.Origin, enrolled.Token, "second")
+	second, _ := enrolled.Request(t, f.m.AgentHandler(), enrolled.Origin, enrolled.Token)
 	otherGrant := f.grant(t, second, scoped, "", "5m")
 	controlProblem(t, f.vend(second, awsFixed, ""), http.StatusForbidden)
 	controlProblem(t, f.vend(second, scoped+"-sibling", ""), http.StatusForbidden)
@@ -427,7 +460,7 @@ func TestAgentAWSVendUnionConflicts(t *testing.T) {
 			f.grant(t, f.peer, tc.a.Target, tc.a.SourceIP, "5m")
 			p := controlProblem(t, f.vend(f.peer, "", ""), http.StatusConflict)
 			if p.Code != errcode.AWSTargetRequired || !strings.Contains(p.Message, tc.message) ||
-				!strings.Contains(p.Message, "GW_AWS_TARGET") ||
+				!strings.Contains(p.Message, "BX_AWS_TARGET") ||
 				!slices.Equal(p.Candidates, []awsCredentialsInput{tc.a, tc.b}) || f.callCount() != 0 {
 				t.Fatalf("expected ordered conflict with selectors and no STS calls: %+v", p)
 			}
@@ -508,7 +541,7 @@ func TestAgentAWSConflictBoundsChoices(t *testing.T) {
 	p := out.Error
 	if rec.Body.Len() > 256<<10 || len(p.Candidates) != 64 || p.OmittedCandidates != 448 ||
 		!strings.HasSuffix(p.Candidates[0].Target, "000") || !strings.HasSuffix(p.Candidates[63].Target, "063") ||
-		!strings.Contains(p.Message, "gw caps") {
+		!strings.Contains(p.Message, "bx caps") {
 		t.Fatalf("candidate list was not bounded: bytes=%d candidates=%d omitted=%d", rec.Body.Len(), len(p.Candidates), p.OmittedCandidates)
 	}
 }
@@ -520,7 +553,7 @@ func TestAgentAWSVendUnionPolicyLimit(t *testing.T) {
 	}
 	p := controlProblem(t, f.vend(f.peer, "", ""), http.StatusConflict)
 	if p.Code != errcode.AWSPolicyTooLarge || !strings.Contains(p.Message, "2,048") ||
-		!strings.Contains(p.Message, "GW_AWS_TARGET") || len(p.Candidates) != 5 || f.callCount() != 0 {
+		!strings.Contains(p.Message, "BX_AWS_TARGET") || len(p.Candidates) != 5 || f.callCount() != 0 {
 		t.Fatalf("expected local policy size rejection: %+v", p)
 	}
 }
@@ -576,7 +609,7 @@ func TestAgentAWSVendLeafAndEnrollmentCacheBound(t *testing.T) {
 	f := newAWSFixture(t, nil)
 	held := f.grant(t, f.peer, awsFixed, "", "never")
 	older := f.peer.TLS.PeerCertificates[0]
-	f.elapsed.Store(int64(48*time.Hour - 5*time.Minute))
+	f.elapsed.Store(int64(48*time.Hour - 4*time.Minute))
 	renew := controlResult[enrollproto.RenewResponse](t,
 		control(f.m, t.Context(), f.peer, http.MethodPost, enroll.RouteRenew, `{}`), http.StatusOK)
 	leaf := enrolled.Certificate(t, renew.Certificate)
@@ -926,7 +959,7 @@ func TestAgentAWSVendWithClockSkew(t *testing.T) {
 	f.m.core.awsVendor = aws.NewVendor(cfg, f.m.core.log, f.now)
 	f.m.core.mu.Unlock()
 
-	// Gateway clock 15 seconds behind AWS: a 10-minute grant still vends.
+	// Bxtion clock 15 seconds behind AWS: a 10-minute grant still vends.
 	skew.Store(int64(15 * time.Second))
 	short := f.grant(t, f.peer, awsFixed, "", "10m")
 	creds := controlResult[aws.Credentials](t, f.vend(f.peer, awsFixed, ""), http.StatusOK)
@@ -934,11 +967,11 @@ func TestAgentAWSVendWithClockSkew(t *testing.T) {
 		t.Fatalf("unexpected expiration %s for 10m grant ending %s with +15s skew", creds.Expiration, short.ExpiresAt)
 	}
 
-	// Gateway clock 2 minutes behind AWS on a 1-minute grant: unmeetable skew
+	// Bxtion clock 2 minutes behind AWS on a 1-minute grant: unmeetable skew
 	// returns 409 grant_expiring mentioning clock skew instead of 502.
 	skew.Store(int64(2 * time.Minute))
 	f.elapsed.Add(1)
-	second, _ := enrolled.Request(t, f.m.AgentHandler(), enrolled.Origin, enrolled.Token, "aws-skew")
+	second, _ := enrolled.Request(t, f.m.AgentHandler(), enrolled.Origin, enrolled.Token)
 	f.grant(t, second, awsFixed, "", "1m")
 	p := controlProblem(t, f.vend(second, awsFixed, ""), http.StatusConflict)
 	if p.Code != errcode.GrantExpiring || !strings.Contains(p.Message, "clock") {

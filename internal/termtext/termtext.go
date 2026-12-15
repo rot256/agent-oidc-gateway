@@ -2,6 +2,7 @@
 package termtext
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"unicode"
@@ -117,6 +118,120 @@ func skipControlStringBody(s string, i int) int {
 func IsFormatOrIgnorable(r rune) bool {
 	return unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r) ||
 		unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r)
+}
+
+// ContainsDisallowedIntentRune reports whether s is invalid UTF-8 or contains
+// control (Cc other than '\n', '\r', '\t'), format, bidi, tag (U+E0000..U+E007F),
+// default-ignorable, variation-selector, Braille pattern blank (U+2800),
+// surrogate (Cs), private-use (Co), unassigned (Cn), noncharacter, or Unicode
+// line/paragraph separator (Zl/Zp) runes that could hide or reorder
+// instructions between human review and an automatic decider.
+func ContainsDisallowedIntentRune(s string) bool {
+	if !utf8.ValidString(s) {
+		return true
+	}
+	for _, r := range s {
+		if r == '\n' || r == '\r' || r == '\t' {
+			continue
+		}
+		if r == '\u2800' ||
+			unicode.Is(unicode.Cc, r) ||
+			unicode.Is(unicode.Cs, r) ||
+			unicode.Is(unicode.Co, r) ||
+			unicode.Is(unicode.Zl, r) ||
+			unicode.Is(unicode.Zp, r) ||
+			unicode.Is(unicode.Bidi_Control, r) ||
+			unicode.Is(unicode.Noncharacter_Code_Point, r) ||
+			IsFormatOrIgnorable(r) ||
+			(r >= 0xE0000 && r <= 0xE007F) ||
+			!unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.S, unicode.Zs) {
+			return true
+		}
+	}
+	return false
+}
+
+const (
+	// MaxIntentConsecutiveBlankLines bounds consecutive blank lines in intent
+	// text so padding cannot push instructions out of the human reviewer's view.
+	MaxIntentConsecutiveBlankLines = 2
+	// MaxIntentWhitespaceRun bounds contiguous whitespace characters within a
+	// single line of intent text (reset at line breaks so indented markdown,
+	// YAML, and aligned tables are accepted).
+	MaxIntentWhitespaceRun = 64
+)
+
+// NormalizeIntentText validates agent-supplied intent text for both the CLI and
+// Bxtion and trims any trailing blank lines so the exact text reviewed by the
+// human is sent to the decider without hidden characters or vertical/horizontal
+// padding.
+func NormalizeIntentText(s string) (string, error) {
+	if !utf8.ValidString(s) {
+		return "", errors.New("intent text must be valid UTF-8")
+	}
+	if ContainsDisallowedIntentRune(s) {
+		return "", errors.New("intent text must not contain control, format, bidi, tag, unassigned, noncharacter, or invisible characters")
+	}
+	if strings.TrimSpace(s) == "" {
+		return "", errors.New("intent text must not be empty")
+	}
+	// Reject bare CR (not part of CRLF) and runs of >64 whitespace characters
+	// within a single line (counter resets at line breaks; newlines do not count).
+	wsRun := 0
+	for i := 0; i < len(s); {
+		r, w := utf8.DecodeRuneInString(s[i:])
+		if r == '\r' {
+			if i+w >= len(s) || s[i+w] != '\n' {
+				return "", errors.New("intent text must not contain bare carriage returns")
+			}
+			i += w
+			continue
+		}
+		if r == '\n' {
+			wsRun = 0
+			i += w
+			continue
+		}
+		if unicode.IsSpace(r) {
+			wsRun++
+			if wsRun > MaxIntentWhitespaceRun {
+				return "", fmt.Errorf("intent text must not contain runs of more than %d whitespace characters on a line", MaxIntentWhitespaceRun)
+			}
+		} else {
+			wsRun = 0
+		}
+		i += w
+	}
+	normalized := strings.ReplaceAll(s, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) == "" {
+		return "", errors.New("intent text must not start with a blank line")
+	}
+	// Trim trailing blank lines rather than rejecting piped markdown/documents
+	// that end with extra blank lines.
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
+	}
+	consecBlank := 0
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			consecBlank++
+			if consecBlank > MaxIntentConsecutiveBlankLines {
+				return "", fmt.Errorf("intent text must not contain more than %d consecutive blank lines", MaxIntentConsecutiveBlankLines)
+			}
+		} else {
+			consecBlank = 0
+		}
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+// ValidateIntentText validates agent-supplied intent text for both the CLI and
+// Bxtion so the exact text reviewed by the human is sent to the decider
+// without hidden characters or whitespace/blank-line padding.
+func ValidateIntentText(s string) error {
+	_, err := NormalizeIntentText(s)
+	return err
 }
 
 func isInvisibleOrControlDisplayRune(r rune) bool {

@@ -43,9 +43,9 @@ var (
 	// git upload-pack or receive-pack.
 	ErrUnsupportedCommand = errors.New("unsupported git command")
 	// ErrLFSUnsupported is returned for the SSH commands git-lfs runs
-	// (git-lfs-authenticate, git-lfs-transfer): the gateway relays git
+	// (git-lfs-authenticate, git-lfs-transfer): Bxtion relays git
 	// objects only, never Git LFS objects.
-	ErrLFSUnsupported = errors.New("git LFS is not supported by the gateway")
+	ErrLFSUnsupported = errors.New("git LFS is not supported by Bxtion")
 	// ErrInvalidRepositoryPath is returned for a git upload-pack or
 	// receive-pack command whose repository argument is not a GitHub
 	// owner/repo path.

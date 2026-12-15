@@ -81,7 +81,7 @@ func concUserPubKey(t *testing.T) string {
 }
 
 // concConfig extends testConfig with an SSH CA, a commit-signing key, a
-// tokenized secret, and an approval-free github:read target.
+// tokenized secret, and an approval-free github:contents:read target.
 func concConfig(t *testing.T) *config.Config {
 	t.Helper()
 	cfg := testConfig()
@@ -94,7 +94,7 @@ func concConfig(t *testing.T) *config.Config {
 		Destinations: []string{concSecretDest},
 		Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 	}
-	cfg.CredentialGroups["auto-read"] = []string{"github:read " + concAutoRepo, "github:contents:write " + concAutoRepo + "@*"}
+	cfg.CredentialGroups["auto-read"] = []string{"github:contents:read " + concAutoRepo, "github:contents:write " + concAutoRepo + "@*"}
 	cfg.Access["auto-read"] = &config.AccessEntry{None: true}
 	return cfg
 }

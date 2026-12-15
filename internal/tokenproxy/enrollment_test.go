@@ -26,7 +26,7 @@ type fixtureAuthority struct {
 
 func (a *fixtureAuthority) admit(t *testing.T) credservice.Identity {
 	t.Helper()
-	req, _ := enrolled.Request(t, a.svc.AgentHandler(), enrolled.Origin, enrolled.Token, "proxy")
+	req, _ := enrolled.Request(t, a.svc.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := a.svc.Admit(req)
 	if err != nil {
 		t.Fatal(err)

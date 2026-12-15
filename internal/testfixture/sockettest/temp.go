@@ -15,7 +15,7 @@ func shortTempDir() (string, func(), error) {
 		return "", nil, err
 	}
 	if len(tmp) <= 60 {
-		return "", nil, nil
+		return tmp, nil, nil
 	}
 
 	dir, err := os.MkdirTemp("/tmp", "gw-sock-")
@@ -38,7 +38,7 @@ func Run(m *testing.M) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	if short == "" {
+	if cleanup == nil {
 		return m.Run()
 	}
 	defer cleanup()
@@ -49,16 +49,15 @@ func Run(m *testing.M) int {
 	return m.Run()
 }
 
-// Use keeps socket paths short in a non-parallel test. Create workspaces that
-// check for symlinks before calling Use so they keep their original paths.
-func Use(t *testing.T) {
+// Use returns a temporary base directory for sockets without changing TMPDIR.
+func Use(t *testing.T) string {
 	t.Helper()
 	short, cleanup, err := shortTempDir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if short != "" {
+	if cleanup != nil {
 		t.Cleanup(cleanup)
-		t.Setenv("TMPDIR", short)
 	}
+	return short
 }

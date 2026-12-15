@@ -294,8 +294,8 @@ func TestSwipeRevokeInheritsUpdatedAriaLabels(t *testing.T) {
 	}
 
 	// Each data-swipe-revoke row carries the updated aria-label on its revoke submit button.
-	wantMulti := `Revoke grant: GitHub Contents Read acme/app (ID 1), GitHub Pull Requests Read acme/app (ID 1) for worker-01`
-	wantRecreated := `Revoke GitHub Contents Read acme/app (ID 2) for worker-01`
+	wantMulti := `Revoke grant: GitHub Contents:Read acme/app (ID 1), GitHub PR:Read acme/app (ID 1) for worker-01`
+	wantRecreated := `Revoke GitHub Contents:Read acme/app (ID 2) for worker-01`
 	wantUnavail := `Revoke Permission Details Unavailable (gr_deadbeef) for worker-01`
 	expectPage(t, page, http.StatusOK, []string{
 		`<li class="repo-right-chip" data-swipe-revoke="Revoke Grant">`,

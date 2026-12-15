@@ -68,7 +68,7 @@ func loadFilledExampleWithArmoredAgeIdentity(t *testing.T, id testAgeKey, passph
   REPLACE_ME_PASSPHRASE_ENCRYPTED_AGE_IDENTITY
   -----END AGE ENCRYPTED FILE-----`, indentBlock(blob, "  "), 1)
 	if replaced == string(filled) {
-		t.Fatal("examples/gateway.yaml missing age_identity placeholder")
+		t.Fatal("examples/bxtion.yaml missing age-identity placeholder")
 	}
 	return []byte(replaced)
 }
@@ -79,13 +79,13 @@ func loadExampleBootstrapRule(t *testing.T, recipient string) sops.Metadata {
 	if err != nil {
 		t.Fatalf("read examples/.sops.yaml: %v", err)
 	}
-	sopsYAML := strings.Replace(string(rawSOPS), "age1REPLACE_ME_GATEWAY_AGE_PUBLIC_KEY", recipient, 1)
+	sopsYAML := strings.Replace(string(rawSOPS), "age1REPLACE_ME_BXTION_AGE_PUBLIC_KEY", recipient, 1)
 	tmpDir := t.TempDir()
 	sopsConfPath := filepath.Join(tmpDir, ".sops.yaml")
 	if err := os.WriteFile(sopsConfPath, []byte(sopsYAML), 0o600); err != nil {
 		t.Fatalf("write temp .sops.yaml: %v", err)
 	}
-	rule, err := sopsconfig.LoadCreationRuleForFile(sopsConfPath, filepath.Join(tmpDir, "gateway.sops.yaml"), nil)
+	rule, err := sopsconfig.LoadCreationRuleForFile(sopsConfPath, filepath.Join(tmpDir, "bxtion.sops.yaml"), nil)
 	if err != nil {
 		t.Fatalf("LoadCreationRuleForFile: %v", err)
 	}
@@ -99,11 +99,11 @@ func loadExampleBootstrapRule(t *testing.T, recipient string) sops.Metadata {
 
 // cleartextPolicyRegex leaves policy, the agent identity CA key and the
 // bootstrap sections unencrypted: SOPS encrypts only what an operator asks
-// it to, and the gateway forces nothing (rule 80).
-const cleartextPolicyRegex = "^(instance|listen|status_page|idp|unlock|age_identity|ca_cert|lifetimes|access|credential_groups|ca_key)$"
+// it to, and Bxtion forces nothing (rule 80).
+const cleartextPolicyRegex = "^(instance|listen|status-page|idp|unlock|age-identity|ca-cert|lifetimes|access|credential-groups|ca-key)$"
 
 // TestCleartextConfigLoads loads a SOPS config whose lifetimes, access,
-// credential_groups and agent_identity.ca_key are cleartext on every path
+// credential-groups and agent-identity.ca-key are cleartext on every path
 // that reads it: locked startup (metadata and bootstrap parsing),
 // unattended load, and reload.
 func TestCleartextConfigLoads(t *testing.T) {
@@ -111,7 +111,7 @@ func TestCleartextConfigLoads(t *testing.T) {
 }
 
 // TestMACOnlyEncryptedConfigLoads is TestCleartextConfigLoads with SOPS's
-// mac_only_encrypted, which the gateway supports (rule 81): the MAC then
+// mac_only_encrypted, which Bxtion supports (rule 81): the MAC then
 // covers only the encrypted values.
 func TestMACOnlyEncryptedConfigLoads(t *testing.T) {
 	testCleartextConfigLoads(t, sops.Metadata{UnencryptedRegex: cleartextPolicyRegex, MACOnlyEncrypted: true})
@@ -126,7 +126,7 @@ func testCleartextConfigLoads(t *testing.T, meta sops.Metadata) {
 	if meta.MACOnlyEncrypted && !bytes.Contains(enc, []byte("mac_only_encrypted: true")) {
 		t.Fatal("encrypted config does not set mac_only_encrypted")
 	}
-	for _, cleartext := range []string{"\nlifetimes:\n", "\naccess:\n", "\ncredential_groups:\n", "  ca_key: |"} {
+	for _, cleartext := range []string{"\nlifetimes:\n", "\naccess:\n", "\ncredential-groups:\n", "  ca-key: |"} {
 		i := bytes.Index(enc, []byte(cleartext))
 		if i < 0 {
 			t.Fatalf("encrypted config has no cleartext %q", cleartext)
@@ -152,7 +152,7 @@ func testCleartextConfigLoads(t *testing.T, meta sops.Metadata) {
 		t.Fatalf("DecryptAndLoad: %v", err)
 	}
 	if cfg.AgentIdentity == nil || cfg.AgentIdentity.CAKey == "" {
-		t.Fatal("DecryptAndLoad lost agent_identity.ca_key")
+		t.Fatal("DecryptAndLoad lost agent-identity.ca-key")
 	}
 	// Reload.
 	_, retained, err := DecryptForReload(enc, opts)
@@ -177,8 +177,8 @@ func TestSOPSRuleVariantsLoad(t *testing.T) {
 	basePlain := loadFilledExampleWithArmoredAgeIdentity(t, k, "variant-pass")
 	bootstrapRegex := loadExampleBootstrapRule(t, k.recipient).UnencryptedCommentRegex
 	marked := strings.Replace(string(basePlain), "  token: ghp_REPLACE_ME_GITHUB_TOKEN", "  # encrypt-me\n  token: ghp_REPLACE_ME_GITHUB_TOKEN", 1)
-	// Variants that also encrypt age_identity pass the metadata checks but
-	// cannot load with it: the unlock page needs age_identity readable while
+	// Variants that also encrypt age-identity pass the metadata checks but
+	// cannot load with it: the unlock page needs age-identity readable while
 	// the config is locked (a readability requirement, not forced
 	// encryption).
 	for _, tc := range []struct {
@@ -188,11 +188,11 @@ func TestSOPSRuleVariantsLoad(t *testing.T) {
 		encryptsUnlock bool
 	}{
 		{"bootstrap comments, mac_only_encrypted", string(basePlain), sops.Metadata{UnencryptedCommentRegex: bootstrapRegex, MACOnlyEncrypted: true}, false},
-		{"secrets section cleartext", strings.Replace(string(basePlain), "\nsecrets:\n", "\n# gateway-bootstrap\nsecrets:\n", 1), sops.Metadata{UnencryptedCommentRegex: bootstrapRegex}, false},
+		{"secrets section cleartext", strings.Replace(string(basePlain), "\nsecrets:\n", "\n# bxtion-bootstrap\nsecrets:\n", 1), sops.Metadata{UnencryptedCommentRegex: bootstrapRegex}, false},
 		{"unencrypted_suffix", strings.Replace(string(basePlain), "  example-api:\n", "  example-api_unencrypted:\n", 1), sops.Metadata{UnencryptedSuffix: "_unencrypted"}, true},
-		{"encrypted_regex for a few keys", string(basePlain), sops.Metadata{EncryptedRegex: "^(token|ca_key|value)$"}, false},
+		{"encrypted_regex for a few keys", string(basePlain), sops.Metadata{EncryptedRegex: "^(token|ca-key|value)$"}, false},
 		{"encrypted_regex for everything", string(basePlain), sops.Metadata{EncryptedRegex: ".*"}, true},
-		{"unencrypted_regex", string(basePlain), sops.Metadata{UnencryptedRegex: "^(instance|ca_cert|age_identity)$"}, false},
+		{"unencrypted_regex", string(basePlain), sops.Metadata{UnencryptedRegex: "^(instance|ca-cert|age-identity)$"}, false},
 		{"encrypted_comment_regex for one key", marked, sops.Metadata{EncryptedCommentRegex: `^\s*encrypt-me\s*$`}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -210,15 +210,15 @@ func TestSOPSRuleVariantsLoad(t *testing.T) {
 	}
 }
 
-// TestAgeIdentityMustBeArmoredAgeFile checks age_identity's format: the
+// TestAgeIdentityMustBeArmoredAgeFile checks age-identity's format: the
 // unlock page decrypts it with the passphrase while the config is locked,
 // so it must be a readable armored age file; anything else cannot be used
 // and is refused with that format error.
 func TestAgeIdentityMustBeArmoredAgeFile(t *testing.T) {
 	for _, value := range []string{"not an age file", "-----BEGIN AGE ENCRYPTED FILE-----\n-----END AGE ENCRYPTED FILE-----"} {
-		raw := []byte("instance: gw1\nage_identity: |\n  " + strings.ReplaceAll(value, "\n", "\n  ") + "\n")
+		raw := []byte("instance: gw1\nage-identity: |\n  " + strings.ReplaceAll(value, "\n", "\n  ") + "\n")
 		if _, err := readEncryptedAgeIdentity(raw); err == nil || !strings.Contains(err.Error(), "armored age file") {
-			t.Errorf("age_identity %q: %v, want the armored age file error", value, err)
+			t.Errorf("age-identity %q: %v, want the armored age file error", value, err)
 		}
 	}
 }
@@ -250,32 +250,32 @@ func TestSOPSYAMLReferencesRejected(t *testing.T) {
 		wantKind string
 	}{
 		{
-			name: "top-level anchor and alias for agent_identity",
-			doc: "instance: gw1\nstatus_page:\n  addr: 127.0.0.1:8444\n  cert: /tmp/c\n  key: /tmp/k\n" +
-				"x: &ai\n  ca_key: " + secretCanary + "\nagent_identity: *ai\n" + sopsBlock,
+			name: "top-level anchor and alias for agent-identity",
+			doc: "instance: gw1\nstatus-page:\n  addr: 127.0.0.1:8444\n  cert: /tmp/c\n  key: /tmp/k\n" +
+				"x: &ai\n  ca-key: " + secretCanary + "\nagent-identity: *ai\n" + sopsBlock,
 			wantKind: "anchor",
 		},
 		{
-			name: "merge key with alias inside agent_identity",
-			doc: "instance: gw1\nstatus_page:\n  addr: 127.0.0.1:8444\n  cert: /tmp/c\n  key: /tmp/k\n" +
-				"base: &b\n  ca_key: " + secretCanary + "\nagent_identity:\n  <<: *b\n" + sopsBlock,
+			name: "merge key with alias inside agent-identity",
+			doc: "instance: gw1\nstatus-page:\n  addr: 127.0.0.1:8444\n  cert: /tmp/c\n  key: /tmp/k\n" +
+				"base: &b\n  ca-key: " + secretCanary + "\nagent-identity:\n  <<: *b\n" + sopsBlock,
 			wantKind: "anchor",
 		},
 		{
 			name: "merge key with inline mapping (no anchor)",
-			doc: "instance: gw1\nstatus_page:\n  addr: 127.0.0.1:8444\n  cert: /tmp/c\n  key: /tmp/k\n" +
-				"agent_identity:\n  <<:\n    ca_key: " + secretCanary + "\n" + sopsBlock,
+			doc: "instance: gw1\nstatus-page:\n  addr: 127.0.0.1:8444\n  cert: /tmp/c\n  key: /tmp/k\n" +
+				"agent-identity:\n  <<:\n    ca-key: " + secretCanary + "\n" + sopsBlock,
 			wantKind: "merge key",
 		},
 		{
 			name: "aliased mapping key name",
-			doc: "instance: &k ca_key\nstatus_page:\n  addr: 127.0.0.1:8444\n  cert: /tmp/c\n  key: /tmp/k\n" +
-				"agent_identity:\n  *k: " + secretCanary + "\n" + sopsBlock,
+			doc: "instance: &k ca-key\nstatus-page:\n  addr: 127.0.0.1:8444\n  cert: /tmp/c\n  key: /tmp/k\n" +
+				"agent-identity:\n  *k: " + secretCanary + "\n" + sopsBlock,
 			wantKind: "anchor",
 		},
 		{
 			name:     "unreferenced anchor in bootstrap section",
-			doc:      "instance: &inst gw1\nstatus_page:\n  addr: 127.0.0.1:8444\n  cert: /tmp/c\n  key: /tmp/k\n" + sopsBlock,
+			doc:      "instance: &inst gw1\nstatus-page:\n  addr: 127.0.0.1:8444\n  cert: /tmp/c\n  key: /tmp/k\n" + sopsBlock,
 			wantKind: "anchor",
 		},
 		{

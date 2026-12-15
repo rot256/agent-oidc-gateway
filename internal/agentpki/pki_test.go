@@ -16,44 +16,12 @@ import (
 	"math/big"
 	"net"
 	"net/url"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestSlugAndNameGrammar(t *testing.T) {
-	normCases := []struct {
-		in   string
-		want string
-	}{
-		{"", "agent"},
-		{"---___...", "agent"},
-		{"My_Repo.Name", "my-repo-name"},
-		{"  Hello   WORLD!! ", "hello-world"},
-		{"alpha--beta---gamma", "alpha-beta-gamma"},
-		{"café/repo", "caf-repo"},
-		{strings.Repeat("a", 40) + "-extra", strings.Repeat("a", 40)},
-		{strings.Repeat("a", 35) + "-" + strings.Repeat("b", 10), strings.Repeat("a", 35)},
-		{strings.Repeat("x", 50), strings.Repeat("x", 40)},
-		{"one-two-three-four-five-six-seven-eight-nine-ten", "one-two-three-four-five-six-seven-eight"},
-		{"my-project-2", "my-project"},
-		{"foo-1-2", "foo"},
-		{"2026-12-04", "2026"},
-		{"repo_123", "repo"},
-		{"001", "001"},
-		{strings.Repeat("a", 30) + "-123-" + strings.Repeat("b", 20), strings.Repeat("a", 30)},
-	}
-	for _, tc := range normCases {
-		got := NormalizeSlug(tc.in)
-		if got != tc.want {
-			t.Errorf("NormalizeSlug(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-		if err := ValidateSlug(got); err != nil {
-			t.Errorf("NormalizeSlug(%q) = %q failed ValidateSlug: %v", tc.in, got, err)
-		}
-	}
-
 	for _, s := range []string{"a", "0", "a-b", "foo2", "a-1b", "a-2-b", strings.Repeat("a", 40)} {
 		if err := ValidateSlug(s); err != nil {
 			t.Errorf("ValidateSlug(%q) unexpected error: %v", s, err)
@@ -127,9 +95,6 @@ func TestSlugAndNameGrammar(t *testing.T) {
 		if _, _, err := ValidateName(bad); !errors.Is(err, ErrInvalidName) {
 			t.Errorf("ValidateName(%q) = %v, want ErrInvalidName", bad, err)
 		}
-	}
-	if !strings.Contains(SlugFormatHint, strconv.Itoa(MaxSlugLen)) {
-		t.Errorf("SlugFormatHint %q does not state MaxSlugLen (%d)", SlugFormatHint, MaxSlugLen)
 	}
 }
 
@@ -396,7 +361,7 @@ func TestLeafIssuanceAndX509Probes(t *testing.T) {
 	}
 
 	// VerifyEnrolledLeaf succeeds with matching claims; mismatched leaf SPKI fails.
-	if _, err := VerifyEnrolledLeaf(leafPEM, ca.CertPEM, leafPriv.PublicKey(), claims, "workspace", principal.ID(), now); err != nil {
+	if _, err := VerifyEnrolledLeaf(leafPEM, ca.CertPEM, leafPriv.PublicKey(), claims, principal.ID(), now); err != nil {
 		t.Fatalf("VerifyEnrolledLeaf: %v", err)
 	}
 	badSPKIClaims := claims

@@ -6,6 +6,7 @@
 package grantval
 
 import (
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -20,6 +21,9 @@ const (
 	MaxTargetLength = 512
 	// MaxPermissionLength bounds any permission/scope string.
 	MaxPermissionLength = 128
+	// StoredRefPrefix starts the reference of a secret stored with bx
+	// tokenize: bxref:stored/<id>.
+	StoredRefPrefix = "bxref:stored/"
 )
 
 // ContainsDisallowedRune reports whether s is invalid UTF-8 or contains any
@@ -54,6 +58,11 @@ const (
 	TargetHetznerProject
 	TargetHCloudDNS
 	TargetRawSecret
+	// TargetStoredSecret is a secret stored with bx tokenize, named by its
+	// Bxtion-issued bxref:stored/<id> reference.
+	TargetStoredSecret
+	// TargetProject is a GitHub Projects (v2) project: Owner and ProjectNumber.
+	TargetProject
 	// TargetKindCount is the number of canonical target kinds.
 	TargetKindCount
 )
@@ -70,12 +79,17 @@ type Target struct {
 	AllowDelete bool
 	AllowUpdate bool
 
+	// ProjectNumber is the number of a GitHub project (owner/number), with
+	// Owner holding the project's owner login.
+	ProjectNumber int
+
 	// Box target field (boxes.<name>).
 	Box string
 
 	AWS aws.Target
 
-	// Secret target fields (token:raw and token:use).
+	// Secret target fields (token:raw and token:use). For a stored
+	// secret (token:redeem, token:delete) Secret is the reference's id.
 	Secret      string // optional registered secret name
 	Destination string // canonical https://host[:port]
 
@@ -114,12 +128,16 @@ func (t Target) String() string {
 			s += " update"
 		}
 		return s
+	case TargetProject:
+		return t.Owner + "/" + strconv.Itoa(t.ProjectNumber)
 	case TargetBox:
 		return t.Box
 	case TargetAWS:
 		return t.AWS.String()
 	case TargetRawSecret:
 		return t.Secret
+	case TargetStoredSecret:
+		return StoredRefPrefix + t.Secret
 	case TargetDestination:
 		if t.Secret != "" {
 			return t.Secret + "@" + t.Destination
@@ -165,11 +183,30 @@ func (p Pair) RequestHint() string {
 	}})
 }
 
+// CapabilityTargetKind classifies whether a permission in the capabilities
+// catalog takes a target, so clients render syntax without parsing TargetFormat.
+type CapabilityTargetKind string
+
+const (
+	// CapabilityTargetKindNone indicates the permission takes no target
+	// (bare permission name, e.g. github:token, sign:commit, gateway:logs).
+	CapabilityTargetKindNone CapabilityTargetKind = "none"
+	// CapabilityTargetKindRequired indicates the permission requires a target
+	// described by TargetSyntax (and optional TargetNote / TargetExamples).
+	CapabilityTargetKindRequired CapabilityTargetKind = "required"
+)
+
 // PermissionCapability describes one grantable permission class (§5.1a).
 type PermissionCapability struct {
-	Permission   string `json:"permission"`
-	Description  string `json:"description"`
-	TargetFormat string `json:"target_format"`
+	Permission     string               `json:"permission"`
+	Description    string               `json:"description"`
+	TargetFormat   string               `json:"target_format"`
+	TargetKind     CapabilityTargetKind `json:"target_kind,omitempty"`
+	TargetSyntax   string               `json:"target_syntax,omitempty"`
+	TargetNote     string               `json:"target_note,omitempty"`
+	TargetExamples []string             `json:"target_examples,omitempty"`
+	Label          string               `json:"label,omitempty"`
+	Dangerous      bool                 `json:"dangerous,omitempty"`
 }
 
 // Catalog supplies configured boxes and tokenized secrets so permissions and

@@ -2,6 +2,7 @@
 package agenthttp
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -33,7 +34,13 @@ func (a agentProxyAuth) IsLocked() bool {
 }
 
 func New(svc *credservice.Manager, log *auditlog.Logger, hetznerOptions ...hcloudproxy.Option) *Handler {
-	gh := github.NewService(svc, log)
+	return NewWithGitHubOptions(svc, log, nil, hetznerOptions...)
+}
+
+// NewWithGitHubOptions constructs an agent HTTP handler with optional GitHub
+// service options (used by Bxtion tests to inject a local HTTP client).
+func NewWithGitHubOptions(svc *credservice.Manager, log *auditlog.Logger, ghOpts []github.Option, hetznerOptions ...hcloudproxy.Option) *Handler {
+	gh := github.NewService(svc, log, ghOpts...)
 	proxyAuth := agentProxyAuth{Manager: svc}
 	h := &Handler{
 		svc:     svc,
@@ -45,8 +52,25 @@ func New(svc *credservice.Manager, log *auditlog.Logger, hetznerOptions ...hclou
 	}
 	if svc != nil {
 		svc.OnReload(h.ResetTransports)
+		svc.OnReload(h.CheckGitHubToken)
 	}
 	return h
+}
+
+// CheckGitHubToken starts an asynchronous check of the active GitHub token's
+// scopes (see github.Service.StartTokenScopeCheck), canceling any superseded
+// check. Bxtion calls it when it starts or is unlocked with a config, and
+// after each published reload.
+func (h *Handler) CheckGitHubToken() {
+	h.github.StartTokenScopeCheck()
+}
+
+// StopTokenScopeChecks cancels any in-flight GitHub token scope check and
+// prevents new background checks from starting during shutdown, waiting at
+// most until ctx ends or the scope-check stop bound expires. Subsequent calls
+// are no-ops.
+func (h *Handler) StopTokenScopeChecks(ctx context.Context) {
+	h.github.StopTokenScopeChecksContext(ctx)
 }
 
 // NewServer applies the production defaults for the agent listener. Authorized
@@ -75,7 +99,7 @@ func (h *Handler) writeProxyUnavailable(w http.ResponseWriter) bool {
 	case h.svc.IsClosing():
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = io.WriteString(w, errcode.Body(errcode.ShuttingDown, "The gateway is shutting down.")+"\n")
+		_, _ = io.WriteString(w, errcode.Body(errcode.ShuttingDown, "Bxtion is shutting down.")+"\n")
 		return true
 	case h.svc.IsAgentFenced():
 		w.Header().Set("Content-Type", "application/json")

@@ -34,10 +34,13 @@ func TestRefusedPairNamesAllowedAlternative(t *testing.T) {
 		t.Fatalf("refused pairs: %+v", p)
 	}
 	// The own-branch rule is standing access: the alternative says so, so
-	// gw prints no gw add for it.
+	// gw prints no bx add for it.
 	wantAlt := `"alternative":{"permission":"github:contents:write","target":"` + own + `","standing":true}`
 	if !strings.Contains(body, wantAlt) || strings.Count(body, `"alternative"`) != 1 {
 		t.Fatalf("body %s\nwant one %s", body, wantAlt)
+	}
+	if !strings.Contains(p.Pairs[0].Suggestion, "standing alternative") || strings.Contains(p.Pairs[0].Suggestion, "request the alternative") {
+		t.Fatalf("standing alternative suggestion contradicts itself: %q", p.Pairs[0].Suggestion)
 	}
 	if !strings.Contains(p.Pairs[0].Suggestion, "Ask the human") || !strings.Contains(p.Pairs[1].Suggestion, "Ask the human") {
 		t.Fatalf("refusals do not say to ask the human: %+v", p.Pairs)
@@ -45,7 +48,7 @@ func TestRefusedPairNamesAllowedAlternative(t *testing.T) {
 }
 
 // Where a person approves the agent's own branches, the alternative is not
-// standing access and keeps its gw add command.
+// standing access and keeps its bx add command.
 func TestRefusedPairNamesRequestableAlternative(t *testing.T) {
 	cfg := concConfig(t)
 	cfg.CredentialGroups = map[string][]string{"own": {"github:contents:write example/*@agent/{agent}/*"}}
@@ -56,27 +59,30 @@ func TestRefusedPairNamesRequestableAlternative(t *testing.T) {
 	r := control(m, t.Context(), peer, http.MethodPost, routeRequests,
 		`{"pairs":[{"permission":"github:contents:write","target":"`+concRepo+`@main"}]}`)
 	body := r.Body.String()
-	controlProblem(t, r, http.StatusForbidden)
+	p := controlProblem(t, r, http.StatusForbidden)
 	if want := `"alternative":{"permission":"github:contents:write","target":"` + own + `"}`; !strings.Contains(body, want) {
 		t.Fatalf("body %s\nwant %s", body, want)
+	}
+	if !strings.Contains(p.Pairs[0].Suggestion, "request the alternative") {
+		t.Fatalf("requestable alternative suggestion = %q, want request the alternative", p.Pairs[0].Suggestion)
 	}
 }
 
 // A refusal on an SSH channel (git push, signing) names a standing
-// alternative without a gw add command.
+// alternative without a bx add command.
 func TestMissingGrantMessageStandingAlternative(t *testing.T) {
 	pair := grants.Pair{Permission: githubpolicy.PermContentsWrite, Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "o", Repo: "r", Branch: "main"}}
 	alt := pair
 	alt.Target.Branch = "agent/a/*"
 	got := MissingGrantMessage(pair, PairAdvice{Refused: true, Alternative: alt, AlternativeStanding: true})
-	want := "gateway: access denied: missing github:contents:write o/r@main; gateway policy does not allow it: ask the human, " +
-		"or use github:contents:write o/r@agent/a/* instead (standing access: no gw add needed)"
+	want := "Bxtion: access denied: missing github:contents:write o/r@main; Bxtion policy does not allow it: ask the human, " +
+		"or use github:contents:write o/r@agent/a/* instead (standing access: no bx add needed)"
 	if got != want {
 		t.Fatalf("MissingGrantMessage = %q\nwant %q", got, want)
 	}
 	n := NeedFor(pair, PairAdvice{Refused: true, Alternative: alt, AlternativeStanding: true})
-	if text := n.AdviceText(); strings.Contains(text, "gw add '") || !strings.HasSuffix(text, "(standing access: no gw add needed)") {
-		t.Fatalf("AdviceText = %q, want the standing alternative without gw add", text)
+	if text := n.AdviceText(); strings.Contains(text, "bx add '") || !strings.HasSuffix(text, "(standing access: no bx add needed)") {
+		t.Fatalf("AdviceText = %q, want the standing alternative without bx add", text)
 	}
 }
 
@@ -115,5 +121,30 @@ func TestAdviceStandingReadNotRefused(t *testing.T) {
 	}
 	if advice := advisePair(cfg, config.ApprovalPair{Pair: pair, AgentName: "a"}); advice.Refused {
 		t.Fatalf("advisePair(%s) = %+v, want not refused under standing access", pair, advice)
+	}
+}
+
+func TestPairUsageUsesEqualsSyntax(t *testing.T) {
+	cases := []struct {
+		perm string
+		want string
+	}{
+		{"github:contents:read", "github:contents:read=OWNER/REPO"},
+		{"github:contents:write", "github:contents:write=OWNER/REPO@<branch-pattern>[ delete] or github:contents:write=OWNER/REPO@tag:<tag-pattern>[ delete][ update]"},
+		{"aws:assume", "aws:assume=TEMPLATE[@EXACT-RESOURCE-ARN]"},
+		{"sign:commit", "sign:commit (no target)"},
+		{"gateway:logs", "gateway:logs (no target)"},
+		{"ssh:box1:deploy", "ssh:BOX:ACCOUNT[:exec][=BOX]"},
+		{"token:raw", "token:raw=SECRET"},
+		{"token:use", "token:use=https://HOST[:PORT] or token:use=NAME@https://HOST[:PORT]"},
+		{"cloudflare:dns-edit", "cloudflare:SCOPE=ZONE or cloudflare:SCOPE=account"},
+		{"hcloud:read", "hcloud:read=<project>"},
+		{"hcloud:write", "hcloud:write=<project> or hcloud:write=<project>[<label>=<value>]"},
+		{"hcloud:dns", "hcloud:dns=<project>/<zone> or hcloud:dns=<project>/<zone>/<record-name>"},
+	}
+	for _, tc := range cases {
+		if got := pairUsage(tc.perm); got != tc.want {
+			t.Errorf("pairUsage(%q) = %q, want %q", tc.perm, got, tc.want)
+		}
 	}
 }

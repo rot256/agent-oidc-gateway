@@ -47,21 +47,48 @@ type lifecycle struct {
 	pki                   *e2ePKI
 	uiOrigin, agentOrigin string
 	stsOrigin             string
+	githubOrigin          string
 	listeners             *gatewayListeners
 }
 
 func newLifecycle(t *testing.T, pki *e2ePKI) lifecycle {
 	t.Helper()
 	l := &gatewayListeners{status: holdTCPListener(t), agent: holdTCPListener(t)}
+	githubOrigin := ""
+	if pki != nil {
+		githubOrigin = startLocalGitHubAPI(t, pki)
+	}
 	return lifecycle{
-		pki:         pki,
-		uiOrigin:    fmt.Sprintf("https://localhost:%d", l.status.Addr().(*net.TCPAddr).Port),
-		agentOrigin: "https://" + l.agent.Addr().String(),
-		listeners:   l,
+		pki:          pki,
+		uiOrigin:     fmt.Sprintf("https://localhost:%d", l.status.Addr().(*net.TCPAddr).Port),
+		agentOrigin:  "https://" + l.agent.Addr().String(),
+		githubOrigin: githubOrigin,
+		listeners:    l,
 	}
 }
 
-// sshPort holds a listener for the gateway's ssh.addr (127.0.0.1) and
+// startLocalGitHubAPI starts a local TLS stub for GitHub API requests that
+// answers GET /rate_limit (the startup/reload token scope check) and fails
+// the test on any other request, keeping local e2e fixtures from contacting
+// api.github.com.
+func startLocalGitHubAPI(t *testing.T, pki *e2ePKI) string {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/rate_limit" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"resources":{}}`)
+			return
+		}
+		t.Errorf("unexpected GitHub API call in local fixture: %s %s", r.Method, r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{pki.leafCert}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// sshPort holds a listener for Bxtion's ssh.addr (127.0.0.1) and
 // returns its port; gateways started for f inherit it.
 func (f lifecycle) sshPort(t *testing.T) int {
 	t.Helper()
@@ -74,50 +101,54 @@ func (f lifecycle) sshPort(t *testing.T) int {
 func (f lifecycle) yaml(issuer, clientID, groupsScope, acl, unlock string, ca *config.AgentIdentityConfig, bearer, cutoff string) string {
 	extra := ""
 	if cutoff != "" {
-		extra = fmt.Sprintf("    identities_not_before: %q\n", cutoff)
+		extra = fmt.Sprintf("    identities-not-before: %q\n", cutoff)
 	}
 	stsLine := ""
 	if f.stsOrigin != "" {
-		stsLine = fmt.Sprintf("  sts_endpoint_url: %q\n", f.stsOrigin)
+		stsLine = fmt.Sprintf("  sts-endpoint-url: %q\n", f.stsOrigin)
+	}
+	githubAPILine := ""
+	if f.githubOrigin != "" {
+		githubAPILine = fmt.Sprintf("  api-base-url: %q\n", f.githubOrigin)
 	}
 	if unlock != "" {
-		unlock = "# gateway-bootstrap\n" + unlock
+		unlock = "# bxtion-bootstrap\n" + unlock
 	}
-	return fmt.Sprintf(`# gateway-bootstrap
+	return fmt.Sprintf(`# bxtion-bootstrap
 instance: enroll-e2e
-# gateway-bootstrap
+# bxtion-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
-# gateway-bootstrap
-status_page: {addr: %q, cert: %q, key: %q, base_url: %q}
-agent: {https_origin: %q}
+# bxtion-bootstrap
+status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
+agent: {https-origin: %q}
 lifetimes: {idle: 1h}
 github:
   token: ghp_enrollment_fixture
-  ssh_key: enrollment-fixture
+%s  ssh-key: enrollment-fixture
   identity: {name: Fixture Owner, email: owner@example.com}
-# gateway-bootstrap
+# bxtion-bootstrap
 idp:
   issuer: %q
-  client_id: %q
-  groups_claim: groups
-  groups_scope: %q
-  username_claim: preferred_username
-  username_claim_unique: true
-credential_groups:
+  client-id: %q
+  groups-claim: groups
+  groups-scope: %q
+  username-claim: preferred_username
+  username-claim-unique: true
+credential-groups:
   fixture-access: ["token:use fixture@https://api.example.com"]
   review-access: ["token:use review@https://review.example.com"]
   fixture-aws: ["aws:assume fixture"]
   fixture-raw: ["token:raw raw-fixture"]
 aws:
   region: us-east-1
-%s  access_key_id: integration-sts-key
-  secret_access_key: integration-sts-secret
+%s  access-key-id: integration-sts-key
+  secret-access-key: integration-sts-secret
   templates:
     fixture:
-      role_arn: arn:aws:iam::123456789012:role/fixture
-      source_ips: ["93.184.216.0/24", "2606:2800:220::/48"]
-      source_ip_from_agent: false
-      session_policy: '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","sts:GetScopedCredentials"],"Resource":"*"}]}'
+      role-arn: arn:aws:iam::123456789012:role/fixture
+      source-ips: ["93.184.216.0/24", "2606:2800:220::/48"]
+      source-ip-from-agent: false
+      session-policy: '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","sts:GetScopedCredentials"],"Resource":"*"}]}'
 secrets:
   raw-fixture:
     raw: true
@@ -136,12 +167,13 @@ access:
   fixture-access: none
   fixture-aws: none
   review-access: [%q]
-  fixture-raw: {approvers: [%q], max_redemptions: 1}
+  fixture-raw: {approvers: [%q], max-redemptions: 1}
 clients:
   test-agent:
-    token_hash: %q
+    token-hash: %q
 %s`, strings.TrimPrefix(f.agentOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn,
 		strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin, f.agentOrigin,
+		githubAPILine,
 		issuer, clientID, groupsScope, stsLine, acl, acl, acl, acl, config.HashClientToken(bearer), extra) + unlock + enrolled.YAML(ca)
 }
 
@@ -221,7 +253,7 @@ func (f lifecycle) enroll(t *testing.T, bootstrap *http.Client, bearer string) (
 	t.Helper()
 	key, csr := enrolled.CSR(t)
 	var issued enrollproto.EnrollResponse
-	resp := f.expect(t, bootstrap, enroll.RouteEnroll, bearer, enrollproto.EnrollRequest{Origin: f.agentOrigin, Slug: "workspace", CSR: csr}, http.StatusOK, &issued)
+	resp := f.expect(t, bootstrap, enroll.RouteEnroll, bearer, enrollproto.EnrollRequest{Origin: f.agentOrigin, CSR: csr}, http.StatusOK, &issued)
 	if resp.TLS.Version != tls.VersionTLS13 || resp.TLS.CurveID != tls.X25519MLKEM768 || resp.TLS.DidResume {
 		t.Fatal("unexpected enrollment TLS profile")
 	}
@@ -253,7 +285,7 @@ func TestIntegration(t *testing.T) {
 		return f.yaml(issuer, "gateway-enrollment", "groups", "idp:ops", "unlock: [\"idp:ops\"]\n", identity, bearer, cutoff)
 	}
 	dir := t.TempDir()
-	path := filepath.Join(dir, "gateway.yaml")
+	path := filepath.Join(dir, "bxtion.yaml")
 	write := func(source string) {
 		t.Helper()
 		if _, err := config.ParseStrict([]byte(source)); err != nil {
@@ -272,7 +304,7 @@ func TestIntegration(t *testing.T) {
 	bootstrap := f.agent(t, nil)
 	check := enrollproto.CheckRequest{Origin: f.agentOrigin}
 	f.expect(t, bootstrap, enroll.RouteEnrollCheck, token, check, http.StatusServiceUnavailable, nil)
-	// Renewal needs a client certificate; without one the locked gateway
+	// Renewal needs a client certificate; without one the locked Bxtion
 	// answers 401, and 503 locked only to authenticated agents.
 	f.expect(t, bootstrap, enroll.RouteRenew, "", enrollproto.RenewRequest{}, http.StatusUnauthorized, nil)
 
@@ -302,7 +334,7 @@ func TestIntegration(t *testing.T) {
 
 	f.expect(t, bootstrap, "/gw/v1/requests", token, struct{}{}, http.StatusUnauthorized, nil)
 	initial, cert := f.enroll(t, bootstrap, token)
-	if initial.Name != "workspace" || initial.IssuerSPKI != checked.IssuerSPKI || initial.Client != checked.Client {
+	if initial.Name == "" || initial.IssuerSPKI != checked.IssuerSPKI || initial.Client != checked.Client {
 		t.Fatal("bootstrap check allocated a name or differed from enrollment")
 	}
 	authenticated := f.agent(t, cert)
@@ -437,12 +469,12 @@ func TestIntegration(t *testing.T) {
 		t.Fatal("fresh TLS connection accepted a retired issuer")
 	}
 	replacement, _ := f.enroll(t, bootstrap, finalBearer)
-	if replacement.Name != "workspace-2" || replacement.PrincipalID == initial.PrincipalID {
+	if replacement.Name == initial.Name || replacement.PrincipalID == initial.PrincipalID {
 		t.Fatal("issuer retirement reused enrollment authority")
 	}
 	for _, secret := range []string{token, replacementBearer, finalBearer, lifecyclePassphrase, "BEGIN PRIVATE KEY", awsCreds.AccessKeyID, awsCreds.SecretAccessKey.Reveal(), awsCreds.Token.Reveal(), "test-only-raw-secret"} {
 		if strings.Contains(proc.logs.String(), secret) {
-			t.Fatal("gateway log exposed a credential")
+			t.Fatal("Bxtion log exposed a credential")
 		}
 	}
 	proc.stop()
@@ -458,8 +490,8 @@ func TestIntegration(t *testing.T) {
 	unlock.Fields.Set("passphrase", lifecyclePassphrase)
 	submitForm(t, ui, f.uiOrigin, unlock, http.StatusOK)
 	afterRecovery, _ := f.enroll(t, f.agent(t, nil), finalBearer)
-	if afterRecovery.Name != "workspace-3" {
-		t.Fatal("restart after namespace recovery did not preserve the allocation sequence")
+	if afterRecovery.Name == initial.Name || afterRecovery.Name == replacement.Name {
+		t.Fatal("restart after namespace recovery reissued an allocated name")
 	}
 	restarted.stop()
 
@@ -469,7 +501,7 @@ func TestIntegration(t *testing.T) {
 	t.Run("SSH git sign and box", func(t *testing.T) {
 		runIntegrationSSHGitSignBox(t, bin, pki, issuer)
 	})
-	t.Run("gateway ports held before start", func(t *testing.T) {
+	t.Run("Bxtion ports held before start", func(t *testing.T) {
 		runIntegrationGatewayPortsHeld(t, bin, pki, issuer)
 	})
 }
@@ -594,7 +626,7 @@ func assertIntegrationAWS(t *testing.T, f lifecycle, ui, bootstrap, agent *http.
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("active agents returned %d: %v", resp.StatusCode, err)
 	}
-	for _, term := range []string{"AWS Role", target, "Allowed IPs <code>93.184.216.0/24, 2606:2800:220::/48</code>"} {
+	for _, term := range []string{"AWS:Assume", target, "Allowed IPs <code>93.184.216.0/24, 2606:2800:220::/48</code>"} {
 		if !bytes.Contains(page, []byte(term)) {
 			t.Errorf("active AWS grant is missing %q", term)
 		}

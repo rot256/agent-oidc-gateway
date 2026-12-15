@@ -16,21 +16,86 @@ import (
 )
 
 var (
-	// ErrSigningNotConfigured indicates the gateway has no SSH commit-signing key configured.
+	// ErrSigningNotConfigured indicates Bxtion has no SSH signing key configured.
 	ErrSigningNotConfigured = errors.New("commit signing is not configured")
-	// ErrPayloadTooLarge indicates a commit-signing payload exceeded MaxSignPayloadBytes.
+	// ErrPayloadTooLarge indicates a signing payload exceeded MaxSignPayloadBytes.
 	ErrPayloadTooLarge = errors.New("signing payload exceeds maximum size")
 	// ErrInvalidCommit is deliberately independent of the rejected payload bytes.
 	ErrInvalidCommit = errors.New("invalid unsigned git commit payload")
 	// ErrCommitIdentityMismatch means the author or committer differs from the configured identity.
 	ErrCommitIdentityMismatch = errors.New("commit identity does not match configured identity")
+	// ErrInvalidTag is deliberately independent of the rejected payload bytes.
+	ErrInvalidTag = errors.New("invalid unsigned git tag payload")
+	// ErrTagIdentityMismatch means the tagger differs from the configured identity.
+	ErrTagIdentityMismatch = errors.New("tagger identity does not match configured identity")
 )
+
+// SignExit is the SSH channel exit-status sent by Bxtion's sign@ endpoint.
+// The client maps these codes directly to typed errors without parsing stderr;
+// human-readable stderr is for display only.
+//
+// Structured refusal codes start at 64 (sysexits range) so generic failures
+// (exit 1) and shell conventions (126/127/128+) remain distinct.
+type SignExit uint32
+
+const (
+	// SignExitOK indicates signing succeeded and stdout holds the SSHSIG armor.
+	SignExitOK SignExit = 0
+	// SignExitRefused indicates signing failed for a reason without a narrower
+	// structured exit code (for example session ended, config changed, or I/O error).
+	SignExitRefused SignExit = 1
+	// SignExitGrantMissing indicates the session lacks the required sign:commit
+	// or sign:tag grant (including policy refusal, missing intent, or non-approved
+	// implicit auto-decision).
+	SignExitGrantMissing SignExit = 64
+	// SignExitRateLimited indicates the automatic decider rate limit was reached
+	// while evaluating the signing request.
+	SignExitRateLimited SignExit = 65
+	// SignExitIdentityMismatch indicates the commit author/committer or tagger
+	// does not match Bxtion's configured commit identity.
+	SignExitIdentityMismatch SignExit = 66
+	// SignExitNotConfigured indicates Bxtion has no SSH signing key configured.
+	SignExitNotConfigured SignExit = 67
+	// SignExitInvalidPayload indicates the signing payload is malformed,
+	// already signed, or exceeds MaxSignPayloadBytes.
+	SignExitInvalidPayload SignExit = 68
+)
+
+// String returns a short stable name for the sign@ exit status.
+func (e SignExit) String() string {
+	switch e {
+	case SignExitOK:
+		return "ok"
+	case SignExitRefused:
+		return "refused"
+	case SignExitGrantMissing:
+		return "grant_missing"
+	case SignExitRateLimited:
+		return "rate_limited"
+	case SignExitIdentityMismatch:
+		return "identity_mismatch"
+	case SignExitNotConfigured:
+		return "not_configured"
+	case SignExitInvalidPayload:
+		return "invalid_payload"
+	default:
+		return fmt.Sprintf("unknown(%d)", uint32(e))
+	}
+}
 
 // SignedCommit holds an armored SSHSIG signature and bounded audit metadata (§7).
 type SignedCommit struct {
 	Signature     string
 	PayloadSHA256 string
 	ParentCount   int
+}
+
+// SignedTag holds an armored SSHSIG signature and bounded audit metadata for an
+// annotated Git tag. ObjectType is one of "commit", "tree", "blob", or "tag".
+type SignedTag struct {
+	Signature     string
+	PayloadSHA256 string
+	ObjectType    string
 }
 
 // ParseSigningKey returns the configured signer and its authorized-key line.
@@ -154,10 +219,10 @@ func signingKeyAlgorithm(pub ssh.PublicKey) (string, error) {
 	}
 }
 
-// CheckSignCommit reports ErrSigningNotConfigured without a signing key and
+// CheckSignPayload reports ErrSigningNotConfigured without a signing key and
 // ErrPayloadTooLarge for a payload over MaxSignPayloadBytes; credservice
 // checks these before authorizing the session.
-func CheckSignCommit(signer ssh.Signer, payload []byte) error {
+func CheckSignPayload(signer ssh.Signer, payload []byte) error {
 	if signer == nil {
 		return ErrSigningNotConfigured
 	}
@@ -170,7 +235,7 @@ func CheckSignCommit(signer ssh.Signer, payload []byte) error {
 // SignCommit validates and signs the exact unsigned commit bytes in the SSHSIG
 // "git" namespace. It never signs tag objects or rewrites any payload bytes.
 func SignCommit(signer ssh.Signer, name, email string, payload []byte) (*SignedCommit, error) {
-	if err := CheckSignCommit(signer, payload); err != nil {
+	if err := CheckSignPayload(signer, payload); err != nil {
 		return nil, err
 	}
 	parentCount, err := parseCommit(payload, name, email)
@@ -187,5 +252,29 @@ func SignCommit(signer ssh.Signer, name, email string, payload []byte) (*SignedC
 		Signature:     sig,
 		PayloadSHA256: hex.EncodeToString(sum[:]),
 		ParentCount:   parentCount,
+	}, nil
+}
+
+// SignTag validates and signs the exact unsigned annotated tag bytes in the
+// SSHSIG "git" namespace. It never signs commit objects or rewrites any payload
+// bytes.
+func SignTag(signer ssh.Signer, name, email string, payload []byte) (*SignedTag, error) {
+	if err := CheckSignPayload(signer, payload); err != nil {
+		return nil, err
+	}
+	objectType, err := parseTag(payload, name, email)
+	if err != nil {
+		return nil, err
+	}
+	sig, err := SignSSHSIG(signer, sshSigNamespaceGit, payload)
+	if err != nil {
+		return nil, err
+	}
+
+	sum := sha256.Sum256(payload)
+	return &SignedTag{
+		Signature:     sig,
+		PayloadSHA256: hex.EncodeToString(sum[:]),
+		ObjectType:    objectType,
 	}, nil
 }

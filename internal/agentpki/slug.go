@@ -8,72 +8,19 @@ import (
 )
 
 const (
-	// MaxSlugLen is the maximum length of an agent workspace slug in ASCII bytes.
+	// MaxSlugLen is the maximum length of an enrollment name's slug in ASCII bytes.
 	MaxSlugLen = 40
 	// MaxNameSeq is the highest 0-based counter value allocated per slug
 	// (up to 100,000,000 enrollments: bare slug, then slug-2 through slug-100000000).
 	MaxNameSeq uint32 = 99_999_999
-	// DefaultSlug is used when normalization produces an empty string.
-	DefaultSlug = "agent"
-	// SlugFormatHint describes the exact workspace slug grammar for CLI and API diagnostics.
-	SlugFormatHint = "lowercase letters and digits in nonempty segments separated by single hyphens, max 40 chars, cannot end in -<digits>"
 )
 
 var (
-	// ErrInvalidSlug reports a workspace slug that violates length, character, or suffix rules.
+	// ErrInvalidSlug reports a slug that violates length, character, or suffix rules.
 	ErrInvalidSlug = errors.New("agentpki: invalid slug")
 	// ErrInvalidName reports an enrollment name that does not match the canonical grammar.
 	ErrInvalidName = errors.New("agentpki: invalid enrollment name")
 )
-
-// NormalizeSlug maps an arbitrary workspace basename to a valid slug:
-// ASCII letters are lowercased, non-[a-z0-9] bytes become hyphens, repeated
-// hyphens are collapsed, leading/trailing hyphens are trimmed, names over
-// 40 bytes prefer the last segment boundary at or before 40 bytes (otherwise
-// cut at 40 and trimmed), and trailing -<digits> segments are stripped. An
-// empty result becomes "agent".
-func NormalizeSlug(raw string) string {
-	var b strings.Builder
-	b.Grow(len(raw))
-	prevHyphen := true // suppresses leading hyphens
-	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		switch {
-		case c >= 'A' && c <= 'Z':
-			b.WriteByte(c - 'A' + 'a')
-			prevHyphen = false
-		case (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'):
-			b.WriteByte(c)
-			prevHyphen = false
-		default:
-			if !prevHyphen {
-				b.WriteByte('-')
-				prevHyphen = true
-			}
-		}
-	}
-	s := strings.Trim(b.String(), "-")
-	if len(s) > MaxSlugLen {
-		if s[MaxSlugLen] == '-' {
-			s = s[:MaxSlugLen]
-		} else if idx := strings.LastIndexByte(s[:MaxSlugLen], '-'); idx > 0 {
-			s = s[:idx]
-		} else {
-			s = strings.TrimRight(s[:MaxSlugLen], "-")
-		}
-	}
-	for {
-		prefix, _, ok := splitDigitSuffix(s)
-		if !ok {
-			break
-		}
-		s = prefix
-	}
-	if s == "" {
-		return DefaultSlug
-	}
-	return s
-}
 
 func splitDigitSuffix(s string) (prefix, digits string, ok bool) {
 	idx := strings.LastIndexByte(s, '-')

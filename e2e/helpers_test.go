@@ -231,10 +231,10 @@ func TestTLSProxyPreservesForwardedOrigin(t *testing.T) {
 }
 
 // gatewayListeners are TCP sockets the test binds once and holds for its whole
-// lifetime. Every gateway process the test starts inherits them (-listen-fd,
+// lifetime. Every Bxtion process the test starts inherits them (-listen-fd,
 // -status-page-fd, -ssh-fd) instead of binding the configured addresses
 // itself, so no other process can take a port between the test choosing it
-// and the gateway serving on it, including across gateway restarts.
+// and Bxtion serving on it, including across Bxtion restarts.
 type gatewayListeners struct {
 	status, agent, ssh *net.TCPListener
 }
@@ -249,7 +249,7 @@ func holdTCPListener(t *testing.T) *net.TCPListener {
 	return ln
 }
 
-// inherit returns the gateway flags and the files to pass as cmd.ExtraFiles
+// inherit returns Bxtion flags and the files to pass as cmd.ExtraFiles
 // (descriptor 3 onwards). The caller closes the files once the process started.
 func (l *gatewayListeners) inherit(t *testing.T) ([]string, []*os.File) {
 	t.Helper()
@@ -281,9 +281,9 @@ func buildGatewayBinary(t *testing.T, buildFlags ...string) string {
 	t.Helper()
 	binPath := filepath.Join(t.TempDir(), "gateway")
 	args := append([]string{"build", "-race", "-o", binPath}, buildFlags...)
-	cmd := exec.Command("go", append(args, "../cmd/gateway")...)
+	cmd := exec.Command("go", append(args, "../cmd/bxtion")...)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build gateway binary: %v\n%s", err, string(out))
+		t.Fatalf("build Bxtion binary: %v\n%s", err, string(out))
 	}
 	return binPath
 }
@@ -313,7 +313,7 @@ func (s *symEncryptKS) Encrypt(ctx context.Context, req *keyservice.EncryptReque
 	return s.Server.Encrypt(ctx, req)
 }
 
-const e2eBootstrapCommentRegex = `^\s*gateway-bootstrap\s*$`
+const e2eBootstrapCommentRegex = `^\s*bxtion-bootstrap\s*$`
 
 func encryptSOPSConfig(t *testing.T, plainYAML []byte, recipients []string, symPass map[string]string) []byte {
 	t.Helper()
@@ -437,7 +437,7 @@ func runGatewayProcess(t *testing.T, binPath string, f lifecycle, args []string,
 		_ = file.Close()
 	}
 	if err != nil {
-		t.Fatalf("start gateway: %v", err)
+		t.Fatalf("start Bxtion: %v", err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -446,15 +446,15 @@ func runGatewayProcess(t *testing.T, binPath string, f lifecycle, args []string,
 		select {
 		case err := <-done:
 			if err != nil {
-				t.Errorf("gateway exited unsuccessfully: %v", err)
+				t.Errorf("Bxtion exited unsuccessfully: %v", err)
 			}
 		case <-time.After(15 * time.Second):
 			_ = cmd.Process.Kill()
 			<-done
-			t.Error("gateway did not shut down after SIGINT")
+			t.Error("Bxtion did not shut down after SIGINT")
 		}
 		if strings.Contains(logs.String(), "WARNING: DATA RACE") {
-			t.Error("gateway reported a data race")
+			t.Error("Bxtion reported a data race")
 		}
 	})
 	t.Cleanup(func() {
@@ -476,7 +476,7 @@ func waitForTLSListener(t *testing.T, pki *e2ePKI, addr, serverName string) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	t.Fatalf("gateway listener %s did not become ready in time", addr)
+	t.Fatalf("Bxtion listener %s did not become ready in time", addr)
 }
 
 func newHeadlessBrowser(t *testing.T, pki *e2ePKI) (context.Context, context.CancelFunc) {

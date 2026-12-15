@@ -465,7 +465,7 @@ func proxyGoroutines() []string {
 // revoked streams, client-closed and revoked upgrades through a proxy, shuts
 // everything down, and checks that no goroutine running proxy code remains
 // and the goroutine count returns to its (settled) baseline. Upgraded
-// connections outlive the front server's Close; like cmd/gateway, which
+// connections outlive the front server's Close; like cmd/bxtion, which
 // cancels every grant on shutdown, the test ends the last ones by revoking
 // their grant after Close.
 func TestConcurrencyNoGoroutineLeakAfterShutdown(t *testing.T) {

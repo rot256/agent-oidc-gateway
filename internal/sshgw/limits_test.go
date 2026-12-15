@@ -1,10 +1,13 @@
 package sshgw_test
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -292,7 +295,7 @@ func TestSSHPerIdentityConnectionLimit(t *testing.T) {
 		t.Fatalf("sessA admitted %d and disconnected %d, want 2 admitted and 1 disconnected", len(admitted), len(refused))
 	}
 
-	// The transport carries no limit-specific SSH error. Match the gateway's
+	// The transport carries no limit-specific SSH error. Match Bxtion's
 	// structured limit event to the identity and mode that disconnected.
 	limitRefusals := 0
 	for _, e := range env.audit.Tail() {
@@ -386,4 +389,140 @@ func TestSSHListenerConnectionCap(t *testing.T) {
 	if _, err := io.ReadFull(raw3, buf); err != nil {
 		t.Fatalf("raw3 did not receive banner after raw1 closed: %v", err)
 	}
+}
+
+type delayedAuditWriter struct {
+	needle []byte
+	delay  time.Duration
+}
+
+func (w delayedAuditWriter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, w.needle) {
+		time.Sleep(w.delay)
+	}
+	return len(p), nil
+}
+
+// TestSSHChannelSlotReleasedBeforeClientClose verifies that the server records
+// the channel audit event and releases the per-connection channel slot before
+// sending SSH_MSG_CHANNEL_CLOSE to the client. Otherwise, a client opening the
+// next channel immediately upon observing channel close can hit "channel limit
+// reached" whenever post-close logging or cleanup is delayed (the root cause of
+// Bxtion churn flake).
+func TestSSHChannelSlotReleasedBeforeClientClose(t *testing.T) {
+	newDelayedEnv := func(t *testing.T, maxChPerConn int, gateOnly bool, delay time.Duration) *concEnv {
+		t.Helper()
+		target := startFakeTarget(t)
+		gwHostPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+		gwCAPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+		signPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+		log := auditlog.New(delayedAuditWriter{
+			needle: []byte(`"msg":"ssh_box_channel"`),
+			delay:  delay,
+		}, 100)
+		cfg := concConfig(gwHostPrivPEM, gwCAPrivPEM, signPrivPEM, target.addr(), target.hostKeyAuth, target.acctPrivPEM, time.Hour)
+		svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = svc.Close() })
+
+		var auth sshgw.Authority = svc
+		if gateOnly {
+			auth = gateOnlyService{svc}
+		}
+		srv, err := sshgw.NewServer(sshgw.Config{
+			HostKeyPEM:         gwHostPrivPEM,
+			CAKeyPEM:           gwCAPrivPEM,
+			MaxChannelsPerConn: maxChPerConn,
+		}, auth, log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := &concEnv{caKeyPEM: gwCAPrivPEM, target: target, svc: svc, srv: srv, ln: ln}
+		t.Cleanup(func() {
+			_ = srv.Close()
+			_ = ln.Close()
+			if env.serveDone != nil {
+				<-env.serveDone
+			}
+		})
+		env.serve()
+		return env
+	}
+
+	t.Run("box_single_slot_delayed_audit", func(t *testing.T) {
+		env := newDelayedEnv(t, 1, false, 80*time.Millisecond)
+		sess := env.newSession(t)
+		base := takeGoroutineBaseline()
+
+		client := env.dialBox(t, sess)
+		for i := range 4 {
+			if err := runCat(client, fmt.Appendf(nil, "seq-%d", i)); err != nil {
+				t.Fatalf("sequential exec %d with MaxChannelsPerConn=1 failed: %v", i, err)
+			}
+		}
+		_ = client.Close()
+		waitFor(t, "upstream execs torn down", func() bool { return env.target.activeExecs.Load() == 0 })
+		waitFor(t, "upstream connections closed", func() bool { return env.target.activeConns.Load() == 0 })
+		waitGoroutines(t, base)
+	})
+
+	t.Run("box_churn_delayed_audit", func(t *testing.T) {
+		env := newDelayedEnv(t, 16, true, 120*time.Millisecond)
+		sess := env.newSession(t)
+		base := takeGoroutineBaseline()
+
+		const (
+			nConns    = 2
+			nWorkers  = 4
+			warmIters = 5
+		)
+		clients := make([]*ssh.Client, nConns)
+		for i := range clients {
+			clients[i] = env.dialBox(t, sess)
+		}
+
+		ch := startChurn(t, env, clients, nWorkers, warmIters)
+		ch.revokeStarted.Store(true)
+		revoke(t, env, "session", sess)
+		ch.revokeReturned.Store(true)
+		ch.wait(t)
+
+		if n := ch.lateSuccesses.Load(); n != 0 {
+			t.Errorf("%d execs started after revoke returned succeeded", n)
+		}
+		if ch.successes.Load() < int64(nConns*nWorkers*warmIters) {
+			t.Errorf("only %d successful execs before revoke", ch.successes.Load())
+		}
+		for _, c := range clients {
+			_ = c.Close()
+		}
+		waitFor(t, "upstream execs torn down", func() bool { return env.target.activeExecs.Load() == 0 })
+		waitFor(t, "upstream connections closed", func() bool { return env.target.activeConns.Load() == 0 })
+		waitGoroutines(t, base)
+	})
+
+	t.Run("sign_single_slot_sequential", func(t *testing.T) {
+		env := newDelayedEnv(t, 1, false, 0)
+		sess := env.newSession(t)
+		base := takeGoroutineBaseline()
+
+		client, err := env.dialAs("sign", sess)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range 4 {
+			sig, err := runSign(client, fmt.Appendf([]byte(concSignCommit), "iter %d\n", i))
+			if err != nil || !strings.HasPrefix(sig, sshSigPrefix) {
+				t.Fatalf("sequential sign %d with MaxChannelsPerConn=1 failed: err=%v sig=%q", i, err, sig)
+			}
+		}
+		_ = client.Close()
+		waitGoroutines(t, base)
+	})
 }

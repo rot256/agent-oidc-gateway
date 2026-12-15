@@ -144,7 +144,7 @@ func (h *Handler) currentTransportGen() uint64 {
 }
 
 func writeLockedError(w http.ResponseWriter) {
-	writeServiceUnavailableJSON(w, errcode.Body(errcode.Locked, "The gateway is locked."))
+	writeServiceUnavailableJSON(w, errcode.Body(errcode.Locked, "Bxtion is locked."))
 }
 
 func writeStoreFencedError(w http.ResponseWriter) {
@@ -152,19 +152,19 @@ func writeStoreFencedError(w http.ResponseWriter) {
 }
 
 func writeShuttingDownError(w http.ResponseWriter) {
-	writeServiceUnavailableJSON(w, errcode.Body(errcode.ShuttingDown, "The gateway is shutting down."))
+	writeServiceUnavailableJSON(w, errcode.Body(errcode.ShuttingDown, "Bxtion is shutting down."))
 }
 
 // cloudflareNoGrantBody is a Cloudflare API error (the envelope cf and other
 // Cloudflare clients print) for a request on the Cloudflare route without a
-// live gateway bearer: gw cf's placeholder token when no grant is
+// live Bxtion bearer: gw cf's placeholder token when no grant is
 // selectable, or an unknown or expired bearer. Its message says how to get
 // a grant.
 const cloudflareNoGrantBody = `{"success":false,"errors":[{"code":10000,"message":` +
-	`"No Cloudflare grant for this request. Run \"gw caps\" to see the Cloudflare scopes, ` +
-	`then \"gw add cloudflare:<scope>=<zone>\" or \"gw add cloudflare:<scope>=account\". ` +
-	`With several Cloudflare grants, or when \"gw add\" prints \"standing\" for the zone, ` +
-	`set GW_CLOUDFLARE_GRANT=<scope>@<zone>."}],` +
+	`"No Cloudflare grant for this request. Run \"bx caps --full\" to see the Cloudflare scopes, ` +
+	`then \"bx add cloudflare:<scope>=<zone>\" or \"bx add cloudflare:<scope>=account\". ` +
+	`With several Cloudflare grants, or when \"bx add\" prints \"standing\" for the zone, ` +
+	`set BX_CLOUDFLARE_GRANT=<scope>@<zone>."}],` +
 	`"messages":[],"result":null}` + "\n"
 
 func writeCloudflareNoGrant(w http.ResponseWriter) {
@@ -239,7 +239,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.EqualFold(r.Method, http.MethodTrace) || strings.EqualFold(r.Method, http.MethodConnect) {
 		prepareEarlyError()
 		h.logUnauthenticatedDenial(
-			"reason", auditlog.DenialCode("method_not_allowed"),
+			"reason", auditlog.DenialMethodNotAllowed,
 			"method", logMethod,
 			"status", http.StatusMethodNotAllowed,
 		)
@@ -251,7 +251,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		prepareEarlyError()
 		h.logUnauthenticatedDenial(
-			"reason", auditlog.DenialCode("invalid_path"),
+			"reason", auditlog.DenialInvalidPath,
 			"method", logMethod,
 			"status", http.StatusBadRequest,
 		)
@@ -262,7 +262,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.ContainsRune(r.URL.RawQuery, ';') {
 		prepareEarlyError()
 		h.logUnauthenticatedDenial(
-			"reason", auditlog.DenialCode("invalid_query"),
+			"reason", auditlog.DenialInvalidQuery,
 			"method", logMethod,
 			"status", http.StatusBadRequest,
 		)
@@ -272,7 +272,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
 		prepareEarlyError()
 		h.logUnauthenticatedDenial(
-			"reason", auditlog.DenialCode("invalid_query"),
+			"reason", auditlog.DenialInvalidQuery,
 			"method", logMethod,
 			"status", http.StatusBadRequest,
 		)
@@ -282,7 +282,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if !bearer.PeerIP(r.Context()).IsValid() {
 		prepareEarlyError()
-		h.logUnauthenticatedDenial("reason", auditlog.DenialCode("tls_peer_required"), "method", logMethod, "status", http.StatusUnauthorized)
+		h.logUnauthenticatedDenial("reason", auditlog.DenialTLSPeerRequired, "method", logMethod, "status", http.StatusUnauthorized)
 		http.Error(w, "TLS peer required", http.StatusUnauthorized)
 		return
 	}
@@ -290,20 +290,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rawToken, err := bearer.ExtractForwardHeader(r, h.auth.InjectionHeaders())
 	if err != nil {
 		prepareEarlyError()
-		reason := "token_misplaced"
+		reason := auditlog.DenialTokenMisplaced
 		status := http.StatusForbidden
 		switch {
 		case errors.Is(err, bearer.ErrMissingToken) && cloudflareRoute:
-			h.logWarn("", "token_proxy_denied", "reason", auditlog.DenialCode("missing_token"), "method", logMethod, "status", http.StatusForbidden)
+			h.logWarn("", "token_proxy_denied", "reason", auditlog.DenialMissingToken, "method", logMethod, "status", http.StatusForbidden)
 			writeCloudflareNoGrant(w)
 			return
 		case errors.Is(err, bearer.ErrMissingToken):
-			reason = "missing_token"
+			reason = auditlog.DenialMissingToken
 			status = http.StatusUnauthorized
 		case errors.Is(err, bearer.ErrMultipleTokens):
-			reason = "multiple_tokens"
+			reason = auditlog.DenialMultipleTokens
 		}
-		h.logUnauthenticatedDenial("reason", auditlog.DenialCode(reason), "method", logMethod, "status", status)
+		h.logUnauthenticatedDenial("reason", reason, "method", logMethod, "status", status)
 		http.Error(w, "token placement rejected", status)
 		return
 	}
@@ -320,7 +320,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, credservice.ErrDestinationMismatch):
 			h.logAlert(authRes.Client, "token_destination_mismatch",
 				"alert", true,
-				"reason", auditlog.DenialCode("destination_mismatch"),
+				"reason", auditlog.DenialDestinationMismatch,
 				"session", authRes.SessionID,
 				"grant", authRes.GrantID,
 				"secret_name", authRes.SecretName,
@@ -331,14 +331,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "destination mismatch", http.StatusForbidden)
 		case errors.Is(err, credservice.ErrInvalidToken) && cloudflareRoute:
 			h.logWarn("", "token_proxy_denied",
-				"reason", auditlog.DenialCode("invalid_token"),
+				"reason", auditlog.DenialInvalidToken,
 				"method", logMethod,
 				"status", http.StatusForbidden,
 			)
 			writeCloudflareNoGrant(w)
 		case errors.Is(err, credservice.ErrInvalidToken):
 			h.logUnauthenticatedDenial(
-				"reason", auditlog.DenialCode("invalid_token"),
+				"reason", auditlog.DenialInvalidToken,
 				"method", logMethod,
 				"status", http.StatusUnauthorized,
 			)
@@ -346,7 +346,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			client := ""
 			args := []any{
-				"reason", auditlog.DenialCode("access_denied"),
+				"reason", auditlog.DenialAccessDenied,
 				"method", logMethod,
 				"status", http.StatusForbidden,
 			}
@@ -364,7 +364,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	deny := func(reason string, status int, message string) {
+	deny := func(reason auditlog.DenialCode, status int, message string) {
 		prepareEarlyError()
 		h.logWarn(authRes.Client, "token_proxy_denied", "reason", reason, "session", authRes.SessionID, "grant", authRes.GrantID,
 			"secret_name", authRes.SecretName, "destination", authRes.Destination, "method", logMethod, "status", status)
@@ -373,7 +373,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Verify the token is in the exact declared inject header.
 	_, _, reason := substituteCredential(r, rawToken, authRes)
-	if reason != "" {
+	if !reason.IsZero() {
 		deny(reason, http.StatusForbidden, "token placement rejected")
 		return
 	}
@@ -452,22 +452,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if isUpgrade {
 		if !authRes.Upgrade {
-			deny("upgrade_not_allowed", http.StatusForbidden, "upgrade not permitted")
+			deny(auditlog.DenialUpgradeNotAllowed, http.StatusForbidden, "upgrade not permitted")
 			return
 		}
 		if !isWebSocketUpgrade(r.Header) {
-			deny("invalid_upgrade", http.StatusBadRequest, "only WebSocket upgrades are supported")
+			deny(auditlog.DenialInvalidUpgrade, http.StatusBadRequest, "only WebSocket upgrades are supported")
 			return
 		}
 		if r.ProtoMajor != 1 {
-			deny("upgrade_requires_http1", http.StatusHTTPVersionNotSupported, "upgrade requires HTTP/1.1")
+			deny(auditlog.DenialUpgradeRequiresHTTP1, http.StatusHTTPVersionNotSupported, "upgrade requires HTTP/1.1")
 			return
 		}
 		// A WebSocket handshake has no body (RFC 6455 section 4.1). Refusing
 		// one here means a 101 never hands the connection to the bridge while
 		// the upload reader still reads it.
 		if hasBody {
-			deny("upgrade_with_body", http.StatusBadRequest, "upgrade request must not have a body")
+			deny(auditlog.DenialUpgradeWithBody, http.StatusBadRequest, "upgrade request must not have a body")
 			return
 		}
 	}
@@ -475,7 +475,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if upload != nil {
 		if r.ProtoMajor == 1 && !isUpgrade {
 			if err := rc.EnableFullDuplex(); err != nil {
-				deny("full_duplex_unavailable", http.StatusInternalServerError, "streaming unavailable")
+				deny(auditlog.DenialFullDuplexUnavailable, http.StatusInternalServerError, "streaming unavailable")
 				return
 			}
 		}
@@ -495,20 +495,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			prepareEarlyError()
 			writeLockedError(w)
 		case errors.Is(recheckErr, credservice.ErrInvalidToken):
-			deny("invalid_token", http.StatusUnauthorized, "invalid token")
+			deny(auditlog.DenialInvalidToken, http.StatusUnauthorized, "invalid token")
 		default:
-			deny("grant_ended", http.StatusForbidden, "access denied")
+			deny(auditlog.DenialGrantEnded, http.StatusForbidden, "access denied")
 		}
 		return
 	}
 	if grantRevoked.Load() || !sameBacking(authRes, recheckRes) {
-		deny("grant_ended", http.StatusForbidden, "access denied")
+		deny(auditlog.DenialGrantEnded, http.StatusForbidden, "access denied")
 		return
 	}
 	if isUpgrade && !recheckRes.Upgrade {
 		prepareEarlyError()
 		h.logWarn(authRes.Client, "token_proxy_denied",
-			"reason", "upgrade_not_allowed",
+			"reason", auditlog.DenialUpgradeNotAllowed,
 			"session", authRes.SessionID,
 			"grant", authRes.GrantID,
 			"secret_name", authRes.SecretName,
@@ -523,7 +523,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Everything sent upstream comes from this final snapshot.
 	authRes = recheckRes
 	injectedHeaderKey, injectedHeaderVal, reason := substituteCredential(r, rawToken, authRes)
-	if reason != "" {
+	if !reason.IsZero() {
 		deny(reason, http.StatusForbidden, "token placement rejected")
 		return
 	}
@@ -540,7 +540,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	outReq, err := http.NewRequestWithContext(upstreamCtx, r.Method, outURL.String(), outBody)
 	if err != nil {
-		deny("invalid_request", http.StatusBadRequest, "invalid upstream request")
+		deny(auditlog.DenialInvalidRequest, http.StatusBadRequest, "invalid upstream request")
 		return
 	}
 	outReq.URL = outURL
@@ -560,23 +560,23 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	tr, err := h.transportForCAWithGen(authRes.UpstreamCA, isUpgrade, transportGen)
 	if err != nil {
-		deny("invalid_upstream_ca", http.StatusInternalServerError, "upstream configuration error")
+		deny(auditlog.DenialInvalidUpstreamCA, http.StatusInternalServerError, "upstream configuration error")
 		return
 	}
 
 	if ended() {
-		deny("grant_ended", http.StatusForbidden, "access denied")
+		deny(auditlog.DenialGrantEnded, http.StatusForbidden, "access denied")
 		return
 	}
 	if authRes.LoadSecret != nil {
 		value, onStatus, err := authRes.LoadSecret(upstreamCtx)
 		if err != nil {
 			if ended() {
-				deny("grant_ended", http.StatusForbidden, "access denied")
+				deny(auditlog.DenialGrantEnded, http.StatusForbidden, "access denied")
 			} else if errors.Is(err, credservice.ErrBearerUpstream) {
-				deny("credential_unavailable", http.StatusBadGateway, "upstream credential unavailable")
+				deny(auditlog.DenialCredentialUnavailable, http.StatusBadGateway, "upstream credential unavailable")
 			} else {
-				deny("credential_denied", http.StatusForbidden, "access denied")
+				deny(auditlog.DenialCredentialDenied, http.StatusForbidden, "access denied")
 			}
 			return
 		}
@@ -584,7 +584,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		final.SecretValue, final.OnUpstreamStatus = secret.New(value), onStatus
 		authRes = &final
 		injectedHeaderKey, injectedHeaderVal, reason = substituteCredential(r, rawToken, authRes)
-		if reason != "" {
+		if !reason.IsZero() {
 			deny(reason, http.StatusForbidden, "token placement rejected")
 			return
 		}
@@ -593,7 +593,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if authRes.ConfirmUse != nil {
 		end, err := authRes.ConfirmUse(upstreamCtx)
 		if err != nil {
-			deny("confirm_use_denied", http.StatusForbidden, "access denied")
+			deny(auditlog.DenialConfirmUseDenied, http.StatusForbidden, "access denied")
 			return
 		}
 		final := *authRes
@@ -604,7 +604,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	startWatch(authRes, isUpgrade)
 	if ended() {
-		deny("grant_ended", http.StatusForbidden, "access denied")
+		deny(auditlog.DenialGrantEnded, http.StatusForbidden, "access denied")
 		return
 	}
 	// RoundTrip never follows redirects; 3xx responses are returned as-is.
@@ -612,11 +612,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		cancelUpstream()
 		if errors.Is(err, errPrivateAddress) {
-			deny("private_address", http.StatusForbidden, "destination address is not public")
+			deny(auditlog.DenialPrivateAddress, http.StatusForbidden, "destination address is not public")
 			return
 		}
 		if ended() {
-			deny("grant_ended", http.StatusForbidden, "access denied")
+			deny(auditlog.DenialGrantEnded, http.StatusForbidden, "access denied")
 			return
 		}
 		if r.Context().Err() != nil {
@@ -624,7 +624,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// Never log raw err.Error() since *url.Error includes outReq.URL, which
 		// may carry sensitive request query values.
-		deny("upstream_error", http.StatusBadGateway, "upstream request failed")
+		deny(auditlog.DenialUpstreamError, http.StatusBadGateway, "upstream request failed")
 		return
 	}
 	defer func() {
@@ -637,13 +637,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if ended() {
-		deny("grant_ended", http.StatusForbidden, "access denied")
+		deny(auditlog.DenialGrantEnded, http.StatusForbidden, "access denied")
 		return
 	}
 
 	if resp.StatusCode == http.StatusSwitchingProtocols {
 		if !isUpgrade {
-			deny("unexpected_upgrade", http.StatusBadGateway, "unexpected protocol upgrade from upstream")
+			deny(auditlog.DenialUnexpectedUpgrade, http.StatusBadGateway, "unexpected protocol upgrade from upstream")
 			return
 		}
 		hijacked = h.handleUpgradeResponse(w, r, resp, authRes, liveAuth.Load, ended, setOnRevoke)
@@ -687,7 +687,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err := authRes.RecordUse(upstreamCtx); err != nil || ended() {
 			clear(w.Header())
 			w.Header().Set("Cache-Control", "no-store")
-			deny("grant_ended", http.StatusForbidden, "access denied")
+			deny(auditlog.DenialGrantEnded, http.StatusForbidden, "access denied")
 			return
 		}
 	}
@@ -699,7 +699,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	logStreamAborted := func() {
 		h.logWarn(authRes.Client, "token_proxy_stream_aborted",
-			"reason", "grant_ended",
+			"reason", auditlog.DenialGrantEnded,
 			"session", authRes.SessionID,
 			"grant", authRes.GrantID,
 			"secret_name", authRes.SecretName,
@@ -798,22 +798,22 @@ func parseForwardPath(u *url.URL) (destOrigin, destHost, upstreamPath, rawUpstre
 	return destOrigin, destHost, upstreamPath, rawUpstreamPath, nil
 }
 
-func substituteCredential(r *http.Request, rawToken string, auth *credservice.TokenAuthResult) (headerKey, headerVal, denyReason string) {
+func substituteCredential(r *http.Request, rawToken string, auth *credservice.TokenAuthResult) (headerKey, headerVal string, denyReason auditlog.DenialCode) {
 	canonKey, format, err := secretpolicy.ParseInjectHeader(auth.Inject.Header)
 	if err != nil {
-		return "", "", "invalid_inject_format"
+		return "", "", auditlog.DenialInvalidInjectFormat
 	}
 	prefix, suffix, ok := strings.Cut(format, "{}")
 	if !ok {
-		return "", "", "invalid_inject_format"
+		return "", "", auditlog.DenialInvalidInjectFormat
 	}
 	expectedVal := prefix + rawToken + suffix
 	realVal := prefix + auth.SecretValue.Reveal() + suffix
 
 	if !bearer.CheckPlacement(r, canonKey, expectedVal) {
-		return "", "", "token_misplaced"
+		return "", "", auditlog.DenialTokenMisplaced
 	}
-	return canonKey, realVal, ""
+	return canonKey, realVal, auditlog.DenialCode{}
 }
 
 func (h *Handler) transportForCA(caPEM string, forceHTTP1 bool) (*http.Transport, error) {
@@ -979,7 +979,7 @@ func (h *Handler) logWarn(client, msg string, args ...any) {
 }
 
 // logUnauthenticatedDenial logs a request refused before it presented a valid
-// bearer. Such lines stay out of the gateway log window
+// bearer. Such lines stay out of Bxtion log window
 // (auditlog.Unauthenticated).
 func (h *Handler) logUnauthenticatedDenial(args ...any) {
 	h.logWarn("", "token_proxy_denied", append(args, auditlog.Unauthenticated())...)

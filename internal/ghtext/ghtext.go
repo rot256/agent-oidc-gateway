@@ -1,6 +1,6 @@
 // Package ghtext reproduces how gh 2.107.0 sanitizes text it prints: go-gh
 // v2.17.1 pkg/asciisanitizer behind golang.org/x/text/transform readers and
-// writers. gw and the gateway both use it, so gh's output can be matched
+// writers. gw and Bxtion both use it, so gh's output can be matched
 // byte for byte wherever it is produced.
 package ghtext
 

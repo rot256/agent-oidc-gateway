@@ -29,7 +29,7 @@ const maxKnownHostsBytes = 256 << 10
 //
 // It requires at least one non-revoked direct host public key matching
 // targetHost:targetPort before returning, rejects @cert-authority lines
-// targeting the gateway (and never trusts @cert-authority or @revoked lines as
+// targeting Bxtion (and never trusts @cert-authority or @revoked lines as
 // pins), matches DNS hostnames case-insensitively and IP literals canonically,
 // and ignores the underlying net.Conn RemoteAddr so CONNECT proxies cannot
 // substitute host keys.
@@ -103,12 +103,12 @@ func parseKnownHostsBytes(raw []byte, canonHost string, targetPort int) (ssh.Hos
 			revokedKeys[string(pubKey.Marshal())] = struct{}{}
 		case "cert-authority":
 			if matchKnownHostPatterns(hosts, canonHost, targetPort) {
-				return nil, nil, safeError("@cert-authority entries are not permitted for the gateway host; pin the gateway host key directly")
+				return nil, nil, safeError("@cert-authority entries are not permitted for the Bxtion host; pin its host key directly")
 			}
 		case "":
 			if _, isCert := pubKey.(*ssh.Certificate); isCert {
 				if matchKnownHostPatterns(hosts, canonHost, targetPort) {
-					return nil, nil, safeError("SSH certificate entries are not permitted as gateway host pins")
+					return nil, nil, safeError("SSH certificate entries are not permitted as Bxtion host pins")
 				}
 				continue
 			}
@@ -156,7 +156,7 @@ func parseKnownHostsBytes(raw []byte, canonHost string, targetPort int) (ssh.Hos
 			return safeError("SSH server presented no host key")
 		}
 		if _, isCert := key.(*ssh.Certificate); isCert {
-			return safeError("SSH host certificates are not accepted for pinned gateway hosts")
+			return safeError("SSH host certificates are not accepted for pinned Bxtion hosts")
 		}
 		presented := key.Marshal()
 		if _, revoked := revokedKeys[string(presented)]; revoked {

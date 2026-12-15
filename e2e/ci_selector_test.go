@@ -382,3 +382,129 @@ func TestCIBoxStartNeedsLogin(t *testing.T) {
 		}
 	}
 }
+
+// netnsE2ETests returns the e2e tests that inspect net.Interfaces() to require
+// an isolated network namespace.
+func netnsE2ETests(t *testing.T, dir string) []string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	var names []string
+	for _, p := range paths {
+		if tagged, err := e2eTagged(dir, filepath.Base(p)); err != nil || !tagged {
+			if err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		f, err := parser.ParseFile(fset, p, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") || fn.Body == nil {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				sel, ok := n.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "net" && sel.Sel.Name == "Interfaces" {
+					names = append(names, fn.Name.Name)
+					return false
+				}
+				return true
+			})
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+var unshareNetFlagRE = regexp.MustCompile(`\bunshare\b[^\n]*(?:-[A-Za-z]*n\b|--net\b)`)
+
+func isNetnsWrappedStep(run string) bool {
+	return unshareNetFlagRE.MatchString(run) && strings.Contains(run, "ip link set lo up")
+}
+
+// TestCINetnsTestsRunInNetns checks that every e2e test requiring an isolated
+// network namespace is wrapped by unshare + loopback setup in CI and is not
+// silently selected by an unwrapped integration step where it would skip.
+func TestCINetnsTestsRunInNetns(t *testing.T) {
+	netnsTests := netnsE2ETests(t, ".")
+	if !slices.Contains(netnsTests, "TestGitProxyContainment") {
+		t.Fatalf("netns tests = %v, want TestGitProxyContainment among them", netnsTests)
+	}
+	files, err := filepath.Glob(filepath.Join("..", ".github", "workflows", "*.yml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("glob workflows: %v (%d files)", err, len(files))
+	}
+	covered := make(map[string]bool, len(netnsTests))
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wf struct {
+			Jobs map[string]struct {
+				Steps []struct {
+					Name string `yaml:"name"`
+					Run  string `yaml:"run"`
+				} `yaml:"steps"`
+			} `yaml:"jobs"`
+		}
+		if err := yaml.Unmarshal(raw, &wf); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		for job, j := range wf.Jobs {
+			for _, st := range j.Steps {
+				wrapped := isNetnsWrappedStep(st.Run)
+				for _, line := range goTestE2ELine.FindAllString(st.Run, -1) {
+					sel := workflowE2ESelector{}
+					if m := goTestRunFlag.FindStringSubmatch(line); m != nil {
+						sel.run = regexp.MustCompile(m[1])
+					}
+					if m := goTestSkip.FindStringSubmatch(line); m != nil {
+						sel.skip = regexp.MustCompile(m[1])
+					}
+					for _, name := range netnsTests {
+						if !sel.selects(name) {
+							continue
+						}
+						if !wrapped {
+							t.Errorf("%s job %s step %q selects %s without an isolated netns wrapper (unshare -n + ip link set lo up)",
+								filepath.Base(f), job, st.Name, name)
+							continue
+						}
+						covered[name] = true
+					}
+				}
+			}
+		}
+	}
+	for _, name := range netnsTests {
+		if !covered[name] {
+			t.Errorf("no netns-wrapped workflow step runs %s", name)
+		}
+	}
+}
+
+func TestNetnsStepWrapperCheck(t *testing.T) {
+	if isNetnsWrappedStep("go test -tags e2e -run '^TestGitProxyContainment$' ./e2e") {
+		t.Fatal("unwrapped go test should not pass isNetnsWrappedStep")
+	}
+	if isNetnsWrappedStep("unshare -n -- go test -tags e2e ./e2e") {
+		t.Fatal("unshare without loopback up should not pass isNetnsWrappedStep")
+	}
+	if !isNetnsWrappedStep("sudo unshare -n -- sh -c 'ip link set lo up && go test -tags e2e ./e2e'") {
+		t.Fatal("sudo unshare -n with loopback up should pass isNetnsWrappedStep")
+	}
+	if !isNetnsWrappedStep("unshare -Urn sh -c 'ip link set lo up && go test -tags e2e ./e2e'") {
+		t.Fatal("unshare -Urn with loopback up should pass isNetnsWrappedStep")
+	}
+}

@@ -73,7 +73,7 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 		if errors.Is(err, errAWSStandingTarget) {
 			// No live grant or record: the one target that standing
 			// access names, if there is exactly one.
-			pair, all = grants.Pair{Permission: aws.Permission, Target: grants.Target{Kind: grants.TargetAWS, AWS: c.standingAWSTargetLocked()}}, false
+			pair, all = grants.Pair{Permission: aws.Permission, Target: grants.Target{Kind: grants.TargetAWS, AWS: c.standingAWSTargetLocked(identity.Client())}}, false
 			in.Target, err = pair.Target.AWS.String(), nil
 		}
 	}
@@ -185,6 +185,7 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 // exact grant a missing-grant error lacks, when the agent selected one.
 func writeAWSError(w http.ResponseWriter, need *GrantNeed, members []*grantState, err error) int {
 	var unavailable *aws.Unavailable
+	var durationErr *aws.AssumeRoleDurationError
 	if errors.As(err, &unavailable) && unavailable.RetryAfter > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(unavailable.RetryAfter))
 	}
@@ -205,13 +206,15 @@ func writeAWSError(w http.ResponseWriter, need *GrantNeed, members []*grantState
 			Need: []GrantNeed{*need},
 		})
 	case errors.Is(err, aws.ErrClockSkew):
-		return writeControlError(w, http.StatusConflict, errcode.GrantExpiring, "Not enough time remains to issue AWS credentials because the gateway clock is skewed relative to AWS. Check the gateway clock or request a longer grant.", nil)
+		return writeControlError(w, http.StatusConflict, errcode.GrantExpiring, "Not enough time remains to issue AWS credentials because the Bxtion clock is skewed relative to AWS. Check the Bxtion clock or request a longer grant.", nil)
 	case errors.Is(err, aws.ErrGrantExpiring):
 		return writeControlError(w, http.StatusConflict, errcode.GrantExpiring, "Not enough time remains to issue AWS credentials. Request a longer grant or check your certificate and enrollment expiry.", nil)
 	case errors.Is(err, aws.ErrUnionTemplate), errors.Is(err, aws.ErrUnionSourceIP):
 		return writeAWSConflict(w, errcode.AWSTargetRequired, err.Error()+".", members)
 	case errors.Is(err, aws.ErrUnionPolicySize):
 		return writeAWSConflict(w, errcode.AWSPolicyTooLarge, "The combined AWS policy exceeds the STS policy size limit (2,048 characters or AWS's packed limit).", members)
+	case errors.As(err, &durationErr):
+		return writeControlError(w, http.StatusBadGateway, errcode.UpstreamUnavailable, durationErr.Error()+".", nil)
 	case unavailable != nil:
 		return writeControlError(w, http.StatusBadGateway, errcode.UpstreamUnavailable, "AWS did not issue credentials. Try again later.", nil)
 	default:
@@ -240,13 +243,13 @@ func writeAWSConflict(w http.ResponseWriter, code errcode.Code, message string, 
 	for _, sel := range candidates {
 		option := sel.Target
 		if sel.SourceIP != "" {
-			option += " (GW_AWS_SOURCE_IP=" + sel.SourceIP + ")"
+			option += " (BX_AWS_SOURCE_IP=" + sel.SourceIP + ")"
 		}
 		options = append(options, option)
 	}
-	message += " Set GW_AWS_TARGET to one of " + strings.Join(options, ", ") + "."
+	message += " Set BX_AWS_TARGET to one of " + strings.Join(options, ", ") + "."
 	if omitted > 0 {
-		message += fmt.Sprintf(" Run gw caps to see all live grants (%d more choices).", omitted)
+		message += fmt.Sprintf(" Run bx caps --full to see all live grants (%d more choices).", omitted)
 	}
 	return writeControlProblem(w, http.StatusConflict, apiProblem{Code: code, Candidates: candidates, OmittedCandidates: omitted, Message: message})
 }
@@ -271,7 +274,7 @@ func (c *memoryCore) awsUnionLocked(ctx context.Context, identity Identity, sour
 	// source IP sent without a target is for the one target standing
 	// access names, or for the records the selection combines.
 	if len(members) == 0 || sourceIP != "" && !slices.ContainsFunc(members, isBoundStandingAWS) {
-		if (c.standingAWSTargetLocked() != aws.Target{}) {
+		if (c.standingAWSTargetLocked(identity.Client()) != aws.Target{}) {
 			return nil, nil, errAWSStandingTarget
 		}
 		if len(members) != 0 {
@@ -430,6 +433,14 @@ func (c *memoryCore) awsGrantLocked(ctx context.Context, identity Identity, pair
 		})) {
 			return nil, "", awsSourceIPError(ipErr)
 		}
+		if ipErr == nil && s != nil {
+			if g, err := c.tryAutoDecideImplicitLocked(ctx, s, pair, repoBinding{}, ip, "", now); err != nil {
+				return nil, "", err
+			} else if g != nil {
+				c.holdForOperationLocked(ctx, g)
+				return g, ip, nil
+			}
+		}
 		return nil, ip, ErrAccessDenied
 	}
 	ip, err := c.standingAWSSourceIPLocked(identity, template, sourceIP, peer)
@@ -543,9 +554,9 @@ func (c *memoryCore) adoptAWSSourceIPLocked(identity Identity, ip string) {
 
 // standingAWSTargetLocked returns the one AWS target that approval-free
 // rules name exactly, or the zero target when they name none or several.
-func (c *memoryCore) standingAWSTargetLocked() aws.Target {
+func (c *memoryCore) standingAWSTargetLocked(client string) aws.Target {
 	var found aws.Target
-	for _, rule := range c.cfg.StandingAWSTargets() {
+	for _, rule := range c.cfg.StandingAWSTargets(client) {
 		target, err := aws.ParseTarget(rule)
 		if err != nil {
 			continue

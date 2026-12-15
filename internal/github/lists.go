@@ -174,7 +174,19 @@ func (s *Service) readList(ctx context.Context, identity credservice.Identity, s
 			return nil, 0, ErrUpstream
 		}
 	}
-	return r.listPages(f, states, fields, search, pr)
+	rows, total, err := r.listPages(f, states, fields, search, pr)
+	if err != nil {
+		return nil, 0, err
+	}
+	if fields.fields["projectItems"] {
+		reader := s.newProjectReader(ctx, identity)
+		for _, row := range rows {
+			if row.ProjectItems, err = reader.keepReadableProjects(row.ProjectItems); err != nil {
+				return nil, 0, err
+			}
+		}
+	}
+	return rows, total, nil
 }
 
 func (r *viewReader) milestoneTitle(number int) (string, error) {
@@ -417,6 +429,16 @@ func (r *viewReader) completeListItem(row *listItem, fields map[string]bool) err
 	}
 	if err := r.completeCollections(&row.viewQuery, fields); err != nil {
 		return err
+	}
+	if fields["projectItems"] {
+		// List queries match gh: return only the first 100 project items from
+		// the list response without following the cursor or applying the
+		// view-only ignorable-project fallback.
+		items, err := firstPage(r, row.ProjectPage, projectItemKey)
+		if err != nil {
+			return err
+		}
+		row.ProjectItems = items
 	}
 	if fields["files"] {
 		if err := validateFileCount(row.ChangedFiles, row.FilePage.Total); err != nil {

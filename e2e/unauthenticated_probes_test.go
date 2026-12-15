@@ -17,7 +17,7 @@ import (
 
 var probeCSRFPattern = regexp.MustCompile(`name="csrf_token" value="([^"]+)"`)
 
-// runUnauthenticatedProbes exercises the deployed gateway over its real
+// runUnauthenticatedProbes exercises the deployed Bxtion over its real
 // TLS listeners. It intentionally stays black-box: all assertions are made on
 // network responses, not on handler internals.
 func runUnauthenticatedProbes(t *testing.T, f lifecycle, bearer string, secrets []string) {

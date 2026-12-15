@@ -9,6 +9,8 @@ import (
 	"net/netip"
 	"net/textproto"
 	"strings"
+
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 )
 
 var (
@@ -59,19 +61,19 @@ func isTokenSuffix(s string) bool {
 
 // ExtractAuthorizationBearer returns the bearer token from a single
 // "Authorization: Bearer <token>" header.
-func ExtractAuthorizationBearer(r *http.Request) (token, reason string) {
+func ExtractAuthorizationBearer(r *http.Request) (token string, reason auditlog.DenialCode) {
 	vals := r.Header["Authorization"]
 	if len(vals) == 0 {
-		return "", "missing_token"
+		return "", auditlog.DenialMissingToken
 	}
 	if len(vals) != 1 {
-		return "", "token_misplaced"
+		return "", auditlog.DenialTokenMisplaced
 	}
 	tok, ok := strings.CutPrefix(vals[0], "Bearer ")
 	if !ok || tok == "" {
-		return "", "missing_token"
+		return "", auditlog.DenialMissingToken
 	}
-	return tok, ""
+	return tok, auditlog.DenialCode{}
 }
 
 // HeaderTemplate describes one configured secret-injection header:

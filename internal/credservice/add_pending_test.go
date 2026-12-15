@@ -132,7 +132,7 @@ func TestAddToPendingAppendsAtomicallyAndChangesTermsDigest(t *testing.T) {
 		t.Fatalf("Authorize(sign:commit): %v", err)
 	}
 	if _, err := m.Authorize(ctx, identity, grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "example", Repo: "test-repo"}}); err != nil {
-		t.Fatalf("Authorize(github:read): %v", err)
+		t.Fatalf("Authorize(github:contents:read): %v", err)
 	}
 }
 
@@ -1071,12 +1071,12 @@ func TestAppendRefusesChangedGitHubRepoID(t *testing.T) {
 	}
 
 	// HTTP API refuses with 409 pending_repository_identity_changed (the
-	// binding is the pending request's: gw clear releases it, there is no
+	// binding is the pending request's: bx clear releases it, there is no
 	// grant to remove) and installs no auto-grants from the same batch.
 	problem := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests,
 		`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"},{"permission":"github:contents:write","target":"`+concRepo+`"}]}`), http.StatusConflict)
-	if problem.Code != errcode.PendingRepoChanged || !strings.Contains(problem.Message, `"gw clear"`) || strings.Contains(problem.Message, `"gw rm"`) {
-		t.Fatalf("HTTP error = %q %q, want pending_repository_identity_changed advising gw clear", problem.Code, problem.Message)
+	if problem.Code != errcode.PendingRepoChanged || !strings.Contains(problem.Message, `"bx clear"`) || strings.Contains(problem.Message, `"bx rm"`) {
+		t.Fatalf("HTTP error = %q %q, want pending_repository_identity_changed advising bx clear", problem.Code, problem.Message)
 	}
 
 	// Pending request remains untouched and no auto-grant was installed.
@@ -1412,7 +1412,7 @@ func TestHeldHistoryPreservesEffectiveTermsAfterRelease(t *testing.T) {
 
 	assertHeldHistory("before release")
 
-	// Release all live grants (gw rm --all): history must still report the effective terms that satisfied the add.
+	// Release all live grants (bx rm --all): history must still report the effective terms that satisfied the add.
 	controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease, `{"all":true}`), http.StatusOK)
 
 	assertHeldHistory("after release")
@@ -1450,18 +1450,18 @@ func TestPreExistingPendingHetznerConflictDoesNotBlameUnrelatedPairs(t *testing.
 	controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease,
 		`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
 
-	// Unrelated auto github:read must succeed without conflicting_scope.
+	// Unrelated auto github:contents:read must succeed without conflicting_scope.
 	autoGH := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
 		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
 	if autoGH.Status != RequestApproved || len(autoGH.Pairs) != 1 || autoGH.Pairs[0].GrantID == "" {
-		t.Fatalf("auto github:read under pre-existing Hetzner conflict = %+v", autoGH)
+		t.Fatalf("auto github:contents:read under pre-existing Hetzner conflict = %+v", autoGH)
 	}
 
-	// Unrelated manual github:read, hcloud:read, and write on another project must succeed.
+	// Unrelated manual github:contents:read, hcloud:read, and write on another project must succeed.
 	manualGH := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
 		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"`+concRepo+`"}]}`), http.StatusOK)
 	if manualGH.Status != RequestPending {
-		t.Fatalf("manual github:read under pre-existing Hetzner conflict = %+v", manualGH)
+		t.Fatalf("manual github:contents:read under pre-existing Hetzner conflict = %+v", manualGH)
 	}
 	readHC := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
 		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:read","target":"staging"}]}`), http.StatusOK)
@@ -1474,7 +1474,7 @@ func TestPreExistingPendingHetznerConflictDoesNotBlameUnrelatedPairs(t *testing.
 		t.Fatalf("other project hcloud:write under pre-existing Hetzner conflict = %+v", otherWrite)
 	}
 
-	// Mixed batch with github:read + conflicting hcloud:write on staging blames only index 1.
+	// Mixed batch with github:contents:read + conflicting hcloud:write on staging blames only index 1.
 	mixedConflict := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests,
 		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"},{"permission":"hcloud:write","target":"staging[env=qa]"}]}`), http.StatusBadRequest)
 	if len(mixedConflict.Pairs) != 1 || mixedConflict.Pairs[0].Index != 1 || mixedConflict.Pairs[0].Code != errcode.ConflictingScope {
@@ -1609,7 +1609,11 @@ func TestPendingExtensionOutcomePreservedOnTerminalTransitions(t *testing.T) {
 	for _, action := range []string{"clear", "decline", "expire"} {
 		t.Run(action, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				m := newConcManager(t, concConfig(t))
+				// The request must expire while the extended grant is live.
+				cfg := concConfig(t)
+				window := config.Lifetime(15 * time.Minute)
+				cfg.Requests.Expiry = &window
+				m := newConcManager(t, cfg)
 				peer, _ := enrollTestPeer(t, m)
 				ctx := t.Context()
 
@@ -1636,7 +1640,7 @@ func TestPendingExtensionOutcomePreservedOnTerminalTransitions(t *testing.T) {
 					}
 				case "expire":
 					wantState = RequestExpired
-					time.Sleep(requestExpiryDuration + time.Second)
+					time.Sleep(window.Std() + time.Second)
 					synctest.Wait()
 				}
 
@@ -1722,7 +1726,7 @@ func TestNewestRecordNotEvictedByGraceOrCapacity(t *testing.T) {
 		time.Sleep(defaultTerminalRequestGrace + time.Second)
 		synctest.Wait()
 
-		// limit=1 (used by gw wait) must still select the newest auto record, not the older pending add.
+		// limit=1 (used by bx wait) must still select the newest auto record, not the older pending add.
 		page := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests+"?limit=1", ""), http.StatusOK)
 		if len(page.Requests) != 1 || page.Requests[0].RequestID != auto.RequestID || page.Requests[0].Status != RequestApproved {
 			t.Fatalf("after grace: limit=1 = %+v, want newest approved %s (not older pending %s)", page, auto.RequestID, pend.RequestID)
@@ -1785,7 +1789,7 @@ func TestHeldHetznerWriteAllowedWithPreExistingPendingConflict(t *testing.T) {
 		mixedHeld := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
 			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"staging[env=prod]"},{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
 		if mixedHeld.Status != RequestApproved || len(mixedHeld.Pairs) != 2 || mixedHeld.Pairs[0].Outcome != "held" || mixedHeld.Pairs[0].GrantID != prodGrantID {
-			t.Fatalf("mixed held prod write + github:read = %+v, want approved with held %s", mixedHeld, prodGrantID)
+			t.Fatalf("mixed held prod write + github:contents:read = %+v, want approved with held %s", mixedHeld, prodGrantID)
 		}
 	})
 }
@@ -1800,7 +1804,7 @@ func TestApprovedMixedHistoryExposesPairDisposition(t *testing.T) {
 		peer, _ := enrollTestPeer(t, m)
 		ctx := t.Context()
 
-		// Hold github:read concAutoRepo first so it is classified as "held" in the mixed add.
+		// Hold github:contents:read concAutoRepo first so it is classified as "held" in the mixed add.
 		seed := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
 			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
 		if seed.Status != RequestApproved || len(seed.Pairs) != 1 || seed.Pairs[0].Disposition != "granted_now" {
@@ -1823,11 +1827,13 @@ func TestApprovedMixedHistoryExposesPairDisposition(t *testing.T) {
 			t.Fatalf("approved mixed view = %+v", view)
 		}
 		want := []struct {
-			perm, outcome, disposition string
+			perm        string
+			outcome     PairOutcome
+			disposition Disposition
 		}{
-			{"github:contents:read", "held", "held"},
-			{"token:raw", "new", "granted_now"},
-			{"github:contents:read", "new", "sent_for_approval"},
+			{"github:contents:read", PairOutcomeHeld, DispositionHeld},
+			{"token:raw", PairOutcomeNew, DispositionGrantedNow},
+			{"github:contents:read", PairOutcomeNew, DispositionSentForApproval},
 		}
 		for i, w := range want {
 			got := view.Pairs[i]
@@ -2086,7 +2092,7 @@ func TestLatestAndPendingSurviveGlobalIdentityPressure(t *testing.T) {
 			t.Fatalf("history FIFO len = %d, want hard cap %d", fifoLen, maxTerminalRequests)
 		}
 
-		// Original identity's newest record (used by gw wait) and pending unit must survive.
+		// Original identity's newest record (used by bx wait) and pending unit must survive.
 		page := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests+"?limit=1", ""), http.StatusOK)
 		if len(page.Requests) != 1 || page.Requests[0].RequestID != pend.RequestID || page.Requests[0].PendingID != pend.PendingID || page.Requests[0].Status != RequestPending {
 			t.Fatalf("limit=1 after global identity pressure = %+v, want pending %s", page, pend.RequestID)

@@ -73,8 +73,7 @@ func TestSearchOnlyAncestorAllowsInitDiscoveryAndPathOpen(t *testing.T) {
 
 	// Full Init through the search-only ancestor.
 	res, err := Init(context.Background(), InitOptions{
-		Cwd:  work,
-		Slug: "hidden-parent",
+		Cwd: work,
 		Getenv: makeMapGetenv(map[string]string{
 			EnvOrigin:      gw.origin,
 			EnvServerCert:  gw.pinFile,
@@ -265,7 +264,7 @@ func TestStateDirWorksWithDotGitAndWithoutGit(t *testing.T) {
 	}
 	_ = wsBroken.Close()
 
-	// 4. gw git preparation in a non-repo with placeholder .git and no .gw succeeds without invoking git.
+	// 4. bx git preparation in a non-repo with placeholder .git and no .bx succeeds without invoking git.
 	plainDir := filepath.Join(anc, "plain")
 	if err := os.MkdirAll(plainDir, 0o755); err != nil {
 		t.Fatal(err)

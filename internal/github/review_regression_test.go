@@ -27,7 +27,7 @@ import (
 
 func reviewAgent(t *testing.T, mgr *credservice.Manager) (*http.Request, credservice.Identity) {
 	t.Helper()
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "github")
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	id, err := mgr.Admit(peer)
 	if err != nil {
 		t.Fatal(err)
@@ -452,7 +452,7 @@ func TestPRViewCheckPages(t *testing.T) {
 
 func TestGitHubCapabilityTargetForms(t *testing.T) {
 	want := map[string]string{
-		"github:read":                "owner/name",
+		"github:token":               "",
 		"github:contents:read":       "owner/name",
 		"github:contents:write":      "owner/name[@<branch-pattern>][ delete] or owner/name@tag:<tag-pattern>[ delete][ update]",
 		"github:pull-requests:read":  "owner/name",
@@ -461,6 +461,8 @@ func TestGitHubCapabilityTargetForms(t *testing.T) {
 		"github:issues:write":        "owner/name",
 		"github:actions:read":        "owner/name",
 		"github:actions:write":       "owner/name",
+		"github:projects:read":       "owner/number",
+		"github:projects:write":      "owner/number",
 	}
 	seen := make(map[string]bool)
 	for _, cap := range githubpolicy.PermissionCapabilities() {

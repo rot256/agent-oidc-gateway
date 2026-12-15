@@ -33,7 +33,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 		marker     = "RawCredentialCanary7fa931"
 		secret     = marker + " with =, 'quotes', a newline\nand unicode λ\n"
 		shortValue = "could not execute"
-		ref        = "gwref:raw/deploy-key"
+		ref        = "bxref:raw/deploy-key"
 		maxUses    = 5
 	)
 	root := t.TempDir()
@@ -55,7 +55,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		if !slices.Equal(events, want) {
-			t.Fatalf("gateway actions = %v, want %v", events, want)
+			t.Fatalf("Bxtion actions = %v, want %v", events, want)
 		}
 		events = nil
 	}
@@ -70,7 +70,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 		cfg.Access["raw"] = &config.AccessEntry{None: true, MaxRedemptions: new(int32(maxUses))}
 		cfg.CredentialGroups["aws"] = []string{"aws:assume fixture"}
 		cfg.Access["aws"] = &config.AccessEntry{None: true}
-		// Standing access to both projects; gw add with a lifetime grants
+		// Standing access to both projects; bx add with a lifetime grants
 		// a pair on "other" instead.
 		cfg.CredentialGroups["hetzner"] = []string{"hcloud:read fixture", "hcloud:* other"}
 		cfg.Access["hetzner"] = &config.AccessEntry{None: true}
@@ -195,17 +195,17 @@ func TestIntegrationRunRaw(t *testing.T) {
 	target := []string{"/bin/sh", "-c", "echo launched"}
 	var oversized []string
 	for i := range 128 {
-		oversized = append(oversized, fmt.Sprintf("RAW_%d=gwref:raw/%s#gr_%s", i, strings.Repeat("a", 30), strings.Repeat("a", 64)))
+		oversized = append(oversized, fmt.Sprintf("RAW_%d=bxref:raw/%s#gr_%s", i, strings.Repeat("a", 30), strings.Repeat("a", 64)))
 	}
 	fail(2, "batch size limit", oversized, target...)
-	fail(1, "workspace", []string{"GW_HCLOUD_PROJECT=fixture"}, target...)
-	fail(1, "workspace", []string{"GW_AWS_TARGET=fixture"}, target...)
-	fail(2, "invalid Hetzner selection", []string{"RAW_PRIMARY=" + ref, "GW_HCLOUD_PROJECT=bad!"}, target...)
-	fail(2, "invalid AWS selection", []string{"RAW_PRIMARY=" + ref, "GW_AWS_TARGET=bad!"}, target...)
-	fail(2, "invalid AWS selection", []string{"RAW_PRIMARY=" + ref, "GW_AWS_SOURCE_IP=not-an-ip"}, target...)
+	fail(1, "workspace", []string{"BX_HCLOUD_PROJECT=fixture"}, target...)
+	fail(1, "workspace", []string{"BX_AWS_TARGET=fixture"}, target...)
+	fail(2, "invalid Hetzner selection", []string{"RAW_PRIMARY=" + ref, "BX_HCLOUD_PROJECT=bad!"}, target...)
+	fail(2, "invalid AWS selection", []string{"RAW_PRIMARY=" + ref, "BX_AWS_TARGET=bad!"}, target...)
+	fail(2, "invalid AWS selection", []string{"RAW_PRIMARY=" + ref, "BX_AWS_SOURCE_IP=not-an-ip"}, target...)
 	requireEvents()
 
-	must([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "raw-run")
+	must([]string{"BX_CLIENT_TOKEN=" + enrolled.Token}, "init")
 	for _, invalid := range []string{"0", "-1", "2147483648"} {
 		result := run(nil, "add", "token:raw=deploy-key", "--max-redemptions="+invalid)
 		if result.code != 2 || result.out != "" || !strings.Contains(result.err, "1 to 2147483647") {
@@ -219,7 +219,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 	requireBudget := func(want int) string {
 		t.Helper()
 		var caps gwclient.CapabilitiesResponse
-		if err := json.Unmarshal([]byte(must(nil, "caps", "--json")), &caps); err != nil {
+		if err := json.Unmarshal([]byte(must(nil, "caps", "--full", "--json")), &caps); err != nil {
 			t.Fatal(err)
 		}
 		if !slices.ContainsFunc(caps.Secrets, func(sec gwclient.SecretCapability) bool {
@@ -238,7 +238,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 			if status := must(nil, "status"); !strings.Contains(status, terms) {
 				t.Fatal("status omitted the live budget")
 			}
-			if text := must(nil, "caps"); !strings.Contains(text, terms) || !strings.Contains(text, "deploy-key raw=true") {
+			if text := must(nil, "caps", "--full"); !strings.Contains(text, terms) || !strings.Contains(text, "deploy-key raw=true") {
 				t.Fatal("caps omitted the live budget or raw capability")
 			}
 			return grant.GrantID
@@ -260,33 +260,33 @@ func TestIntegrationRunRaw(t *testing.T) {
 	if text := must(nil, "add", "--json", requestJSON); !strings.Contains(text, "max_redemptions=1 remaining_redemptions=1") {
 		t.Fatal("JSON defaults did not request a finite budget")
 	}
-	peer := []string{"GW_DIR=" + filepath.Join(root, "peer", ".gw")}
+	peer := []string{"BX_DIR=" + filepath.Join(root, "peer", ".bx")}
 	if err := os.Mkdir(filepath.Join(root, "peer"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	must(append(slices.Clone(peer), "GW_CLIENT_TOKEN="+enrolled.Token), "init", "--name", "raw-peer")
+	must(append(slices.Clone(peer), "BX_CLIENT_TOKEN="+enrolled.Token), "init")
 	writeHCloudOracleFile(t, requestJSON, `{"pairs":[{"permission":"token:raw","target":"deploy-key","max_redemptions":2}]}`, 0o600)
 	if text := must(peer, "add", "--json", requestJSON); !strings.Contains(text, "max_redemptions=2 remaining_redemptions=2") {
 		t.Fatal("JSON pair did not request a finite budget")
 	}
 	// The hint carries the budget the approval-free rule configures.
-	fail(4, fmt.Sprintf(`raw grant is missing or exhausted for "RAW_PRIMARY"; run: gw add 'token:raw=deploy-key' --max-redemptions %d`, maxUses), append(slices.Clone(peer), "RAW_PRIMARY="+pinned), target...)
+	fail(4, fmt.Sprintf(`raw grant is missing or exhausted for "RAW_PRIMARY"; run: bx add 'token:raw=deploy-key' --max-redemptions %d`, maxUses), append(slices.Clone(peer), "RAW_PRIMARY="+pinned), target...)
 	requireEvents("raw 1")
 	if text := must(peer, "status"); !strings.Contains(text, "remaining_redemptions=2") {
 		t.Fatal("a foreign pin spent the peer's own grant")
 	}
 
-	fail(2, `malformed reference in "RAW_PRIMARY"`, []string{"RAW_PRIMARY=gwref:raw/invalid#pin"}, target...)
+	fail(2, `malformed reference in "RAW_PRIMARY"`, []string{"RAW_PRIMARY=bxref:raw/invalid#pin"}, target...)
 	fail(2, "empty variable name", []string{"=" + ref}, target...)
-	fail(2, "GW_ALLOW_MISSING must be 0 or 1", []string{"RAW_PRIMARY=" + ref, "GW_ALLOW_MISSING=true"}, target...)
+	fail(2, "BX_ALLOW_MISSING must be 0 or 1", []string{"RAW_PRIMARY=" + ref, "BX_ALLOW_MISSING=true"}, target...)
 	fail(127, "program not found", []string{"RAW_PRIMARY=" + ref}, "./missing")
 	requireEvents()
-	fail(4, `raw grant is missing or exhausted for "RAW_MISSING"; gateway policy does not allow token:raw=missing: ask the human`,
-		[]string{"RAW_PRIMARY=" + ref, "RAW_MISSING=gwref:raw/missing"}, target...)
+	fail(4, `raw grant is missing or exhausted for "RAW_MISSING"; Bxtion policy does not allow token:raw=missing: ask the human`,
+		[]string{"RAW_PRIMARY=" + ref, "RAW_MISSING=bxref:raw/missing"}, target...)
 	requireEvents("raw 2")
 	longName := strings.Repeat("X", 32*os.Getpagesize()-len(ref)-2)
-	fail(1, "raw values exceed the environment or gateway response size limit",
-		[]string{longName + "=" + ref, "GW_ALLOW_MISSING=1"}, target...)
+	fail(1, "raw values exceed the environment or Bxtion response size limit",
+		[]string{longName + "=" + ref, "BX_ALLOW_MISSING=1"}, target...)
 	requireEvents("raw 1")
 	replyStatus.Store(http.StatusTooManyRequests)
 	fail(1, "Retry in 7s", []string{"RAW_PRIMARY=" + pinned}, target...)
@@ -300,28 +300,28 @@ func TestIntegrationRunRaw(t *testing.T) {
 test "$(printf %s "$RAW_PRIMARY" | sha256sum)" = "$RAW_DIGEST  -" &&
 test "$RAW_PRIMARY" = "$RAW_ALIAS" &&
 test "${RAW_MISSING-unset}" = unset &&
-test "${GW_CLIENT_TOKEN-unset}" = unset &&
+test "${BX_CLIENT_TOKEN-unset}" = unset &&
 test "$RAW_LITERAL" = "prefix $1" &&
-test "$1" = gwref:raw/deploy-key || exit 99
+test "$1" = bxref:raw/deploy-key || exit 99
 printf 'native stdout\n'
 printf 'native stderr\n' >&2
 exit 42
 `
 	args := []string{"/bin/sh", "-c", nativeCommand, "sh", ref}
 	digest := fmt.Sprintf("RAW_DIGEST=%x", sha256.Sum256([]byte(secret)))
-	common := []string{"GW_ALLOW_MISSING=1", digest,
-		"RAW_LITERAL=prefix " + ref, "GW_CA_FILE=/missing-service-ca"}
+	common := []string{"BX_ALLOW_MISSING=1", digest,
+		"RAW_LITERAL=prefix " + ref, "BX_CA_FILE=/missing-service-ca"}
 	direct := append(append(slices.Clone(base), common...), "RAW_PRIMARY="+secret, "RAW_ALIAS="+secret)
 	want := runCommand(t, work, direct, args[0], args[1:]...)
-	referenceEnv := append(slices.Clone(common), "RAW_PRIMARY="+ref, "RAW_ALIAS="+pinned, "RAW_MISSING=gwref:raw/missing",
-		"GW_CLIENT_TOKEN="+enrolled.Token)
+	referenceEnv := append(slices.Clone(common), "RAW_PRIMARY="+ref, "RAW_ALIAS="+pinned, "RAW_MISSING=bxref:raw/missing",
+		"BX_CLIENT_TOKEN="+enrolled.Token)
 	got := run(referenceEnv, append([]string{"run"}, args...)...)
 	if want.code != 42 {
 		t.Fatal("native comparison failed to validate its input")
 	}
 	requireCommandResult(t, got, want)
 	requireEvents("raw 3")
-	want = runCommandTTY(t, work, append(slices.Clone(direct), "GW_DIR="+filepath.Join(root, "peer", ".gw")), args[0], args[1:]...)
+	want = runCommandTTY(t, work, append(slices.Clone(direct), "BX_DIR="+filepath.Join(root, "peer", ".bx")), args[0], args[1:]...)
 	ptyEnv := append(append(slices.Clone(base), referenceEnv...), peer...)
 	ptyEnv = append(ptyEnv, "RAW_ALIAS="+ref)
 	got = runCommandTTY(t, work, ptyEnv, gw, append([]string{"run"}, args...)...)
@@ -334,16 +334,16 @@ exit 42
 
 	// A loss after debit spends one use. The single request is never replayed.
 	loseReply.Store(true)
-	fail(1, `Check remaining redemptions with "gw status"`, []string{"RAW_PRIMARY=" + pinned}, target...)
+	fail(1, `Check remaining redemptions with "bx status"`, []string{"RAW_PRIMARY=" + pinned}, target...)
 	requireEvents("raw 1")
 	requireBudget(maxUses - 2)
 
 	forwardTarget := "fixture@" + f.upstream.URL
 	must(nil, "add", "aws:assume=fixture", "hcloud:read=fixture", "token:use="+forwardTarget)
-	providers := []string{"GW_AWS_TARGET=fixture", "GW_HCLOUD_PROJECT=fixture"}
-	mixed := append(slices.Clone(providers), "RAW_PRIMARY="+pinned, "FWD=gwref:token/"+forwardTarget)
-	fail(4, "no matching Hetzner grant", []string{"RAW_PRIMARY=" + pinned, "GW_HCLOUD_PROJECT=missing"}, target...)
-	fail(2, "use a public IPv4 or IPv6 source address", []string{"RAW_PRIMARY=" + pinned, "GW_AWS_TARGET=fixture", "GW_AWS_SOURCE_IP=not-an-ip"}, target...)
+	providers := []string{"BX_AWS_TARGET=fixture", "BX_HCLOUD_PROJECT=fixture"}
+	mixed := append(slices.Clone(providers), "RAW_PRIMARY="+pinned, "FWD=bxref:token/"+forwardTarget)
+	fail(4, "no matching Hetzner grant", []string{"RAW_PRIMARY=" + pinned, "BX_HCLOUD_PROJECT=missing"}, target...)
+	fail(2, "use a public IPv4 or IPv6 source address", []string{"RAW_PRIMARY=" + pinned, "BX_AWS_TARGET=fixture", "BX_AWS_SOURCE_IP=not-an-ip"}, target...)
 	requireEvents()
 	fakeHCloud := filepath.Join(work, "hcloud")
 	writeHCloudOracleFile(t, fakeHCloud, "#!/bin/sh\necho unexpected-hcloud-exec\nexit 99\n", 0o700)
@@ -351,29 +351,29 @@ exit 42
 	for _, helpArg := range []string{"--help", "--help=false"} {
 		got := run([]string{"RAW_PRIMARY=" + pinned}, "run", fakeHCloud, "server", "ssh", helpArg)
 		if got.code != 2 || got.out != "" || !strings.Contains(got.err, "fixture, other") ||
-			!strings.Contains(got.err, "for help, run plain `hcloud <args>` (no gateway needed)") {
+			!strings.Contains(got.err, "for help, run plain `hcloud <args>` (no Bxtion needed)") {
 			t.Fatalf("mixed run with ambiguous Hetzner projects and %s: %d %q", helpArg, got.code, got.err)
 		}
 	}
 	requireEvents()
 	requireBudget(maxUses - 2)
 	must(nil, "rm", "hcloud:read=other")
-	fail(4, "no matching forwarding grant", []string{"RAW_PRIMARY=" + pinned, "FWD=gwref:token/fixture@https://other.invalid"}, target...)
+	fail(4, "no matching forwarding grant", []string{"RAW_PRIMARY=" + pinned, "FWD=bxref:token/fixture@https://other.invalid"}, target...)
 	requireEvents("mint")
 	fail(2, `service wiring also sets or clears "AWS_CONFIG_FILE"`, append(slices.Clone(providers), "AWS_CONFIG_FILE="+pinned), target...)
 	requireEvents()
-	fail(4, "raw grant is missing or exhausted", append(slices.Clone(mixed), "RAW_MISSING=gwref:raw/missing"), target...)
+	fail(4, "raw grant is missing or exhausted", append(slices.Clone(mixed), "RAW_MISSING=bxref:raw/missing"), target...)
 	requireEvents("mint", "mint", "raw 2")
 	requireBudget(maxUses - 2)
 
 	delayReply.Store(true)
-	fail(1, "could not confirm raw redemption", []string{"RAW_PRIMARY=" + pinned, "FWD=gwref:token/" + forwardTarget}, target...)
+	fail(1, "could not confirm raw redemption", []string{"RAW_PRIMARY=" + pinned, "FWD=bxref:token/" + forwardTarget}, target...)
 	requireEvents("mint", "raw 1")
 	requireBudget(maxUses - 3)
 
 	badProgram := filepath.Join(work, "not-an-executable-format")
 	writeHCloudOracleFile(t, badProgram, "no executable header\n", 0o700)
-	postDebit := append(slices.Clone(mixed), "RAW_SHORT=gwref:raw/short")
+	postDebit := append(slices.Clone(mixed), "RAW_SHORT=bxref:raw/short")
 	fail(126, "could not execute program", postDebit, badProgram)
 	requireEvents("mint", "mint", "raw 2")
 	requireBudget(maxUses - 4)
@@ -382,11 +382,11 @@ exit 42
 test "$(printf %s "$RAW_PRIMARY" | sha256sum)" = "$RAW_DIGEST  -" &&
 test -r "$AWS_CONFIG_FILE" && grep -q '^credential_process = ' "$AWS_CONFIG_FILE" &&
 test "${AWS_ACCESS_KEY_ID-unset}" = unset &&
-test "$HCLOUD_ENDPOINT" = "$GW_ORIGIN/hcloud/fixture/v1" &&
-test "$HETZNER_ENDPOINT" = "$GW_ORIGIN/hetzner/fixture/v1" &&
+test "$HCLOUD_ENDPOINT" = "$BX_ORIGIN/hcloud/fixture/v1" &&
+test "$HETZNER_ENDPOINT" = "$BX_ORIGIN/hetzner/fixture/v1" &&
 test "${#HCLOUD_TOKEN}" -eq 64 &&
-test "${FWD#gwd_}" != "$FWD" && test -r "$FWD_GW_CA_FILE" &&
-test "$FWD_GW_URL" = "$GW_ORIGIN/fwd/https/$FORWARD_HOST" &&
+test "${FWD#gwd_}" != "$FWD" && test -r "$FWD_BX_CA_FILE" &&
+test "$FWD_BX_URL" = "$BX_ORIGIN/fwd/https/$FORWARD_HOST" &&
 printf 'mixed launch\n'
 `
 	got = run(append(slices.Clone(mixed), digest, "AWS_ACCESS_KEY_ID=ambient",
@@ -398,7 +398,7 @@ printf 'mixed launch\n'
 	requireEvents("raw 1")
 	requireBudget(0)
 	if strings.Contains(f.log.String(), marker) {
-		t.Fatal("gateway logs exposed the raw credential")
+		t.Fatal("Bxtion logs exposed the raw credential")
 	}
 	assertNoRunCredentialsOnDisk(t, work, marker, shortValue)
 }

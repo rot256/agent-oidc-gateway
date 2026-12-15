@@ -40,7 +40,7 @@ const (
 // Option customizes a Manager.
 type Option func(*Manager)
 
-// WithInstance sets the gateway instance name used in token names, so that
+// WithInstance sets the Bxtion instance name used in token names, so that
 // gateways sharing an account only ever sweep their own tokens.
 func WithInstance(name string) Option { return func(m *Manager) { m.instance = name } }
 
@@ -93,6 +93,7 @@ type token struct {
 	value      secret.String
 	client     string
 	expiresOn  time.Time
+	span       time.Duration
 	req        tokenRequest
 	released   bool
 	done       chan struct{}
@@ -160,11 +161,12 @@ type Manager struct {
 	mintReady   <-chan struct{} // predecessor sweeps have stopped
 	sweepReady  <-chan struct{} // predecessor managers have retired
 
-	mu      sync.Mutex
-	closed  bool
-	tokens  map[key]*token
-	locks   map[key]*keyLock
-	pending map[string]int // names of tokens being created
+	mu            sync.Mutex
+	closed        bool
+	tokenLifetime time.Duration
+	tokens        map[key]*token
+	locks         map[key]*keyLock
+	pending       map[string]int // names of tokens being created
 }
 
 var (
@@ -191,6 +193,10 @@ func New(cfg *Config, log *auditlog.Logger, opts ...Option) (*Manager, error) {
 	if log == nil {
 		log = auditlog.New(nil, 200)
 	}
+	lifetime := cfg.EffectiveTokenLifetime()
+	if lifetime < MinTokenLifetime || lifetime > MaxTokenLifetime {
+		return nil, ErrInvalidTokenLifetime
+	}
 	m := &Manager{
 		cfg:           cfg,
 		log:           log,
@@ -200,6 +206,7 @@ func New(cfg *Config, log *auditlog.Logger, opts ...Option) (*Manager, error) {
 		sweepEvery:    defaultSweepInterval,
 		retryBase:     defaultRetryBase,
 		retryAttempts: defaultRetryAttempts,
+		tokenLifetime: lifetime,
 		tokens:        make(map[key]*token),
 		locks:         make(map[key]*keyLock),
 		pending:       make(map[string]int),
@@ -262,7 +269,7 @@ func New(cfg *Config, log *auditlog.Logger, opts ...Option) (*Manager, error) {
 }
 
 // Start validates configured scopes once and deletes leftover tokens of this
-// instance now and periodically. The gateway keeps no state across restarts,
+// instance now and periodically. Bxtion keeps no state across restarts,
 // so every token named for this instance that this process did not mint is an
 // orphan. Start runs when the config is decrypted, i.e. after unlock or reload.
 func (m *Manager) Start() {
@@ -374,6 +381,39 @@ func (m *Manager) Origin() string { return m.origin }
 // UpstreamCA is the pinned CA for forwarding, empty for the public API.
 func (m *Manager) UpstreamCA() string { return m.upstreamCA }
 
+// SetTokenLifetime updates the lifetime cap applied to subsequent token mints
+// and extensions.
+func (m *Manager) SetTokenLifetime(d time.Duration) error {
+	if d < MinTokenLifetime || d > MaxTokenLifetime {
+		return ErrInvalidTokenLifetime
+	}
+	m.mu.Lock()
+	m.tokenLifetime = d
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *Manager) currentTokenLifetime() time.Duration {
+	m.mu.Lock()
+	d := m.tokenLifetime
+	m.mu.Unlock()
+	return d
+}
+
+func targetExpiry(now, end time.Time, lifetime time.Duration, hasLease bool) time.Time {
+	cap := now.Add(lifetime)
+	if end.IsZero() || end.After(cap) {
+		end = cap
+	}
+	need := floorSecond(end)
+	// Cloudflare accepts whole seconds. A bearer with less than one
+	// second left still needs a credential, which its lease will delete.
+	if hasLease && !need.After(now) && end.After(now) {
+		need = need.Add(time.Second)
+	}
+	return need
+}
+
 func (m *Manager) lockKey(k key) func() {
 	m.mu.Lock()
 	l := m.locks[k]
@@ -419,8 +459,8 @@ func checkTargetLevel(scope, target string, info scopeInfo) error {
 }
 
 // Token returns a valid Cloudflare token for (grantID, scope, target).
-// It mints or renews up to end, capped at 12 hours from now. grantCtx is the grant's lifetime: once it ends the
-// token is deleted.
+// It mints or extends up to min(end, now + token_lifetime). grantCtx is the
+// grant's lifetime: once it ends the token is deleted.
 func (m *Manager) Token(ctx, grantCtx context.Context, grantID, scope, target string, end time.Time) (string, error) {
 	return m.token(ctx, grantCtx, key{grant: grantID, scope: scope, target: target}, "", end)
 }
@@ -445,22 +485,12 @@ func (m *Manager) token(ctx, grantCtx context.Context, k key, resource string, e
 		}
 	}
 	now := m.now()
-	// Use a stable cap within each hour to avoid extending an upstream token
-	// on every request under a long-running grant.
-	cap := now.Truncate(time.Hour).Add(12 * time.Hour)
-	if end.IsZero() || end.After(cap) {
-		end = cap
-	}
-	need := floorSecond(end)
-	// Cloudflare accepts whole seconds. A bearer with less than one
-	// second left still needs a credential, which its lease will delete.
-	if k.lease != "" && !need.After(now) && end.After(now) {
-		need = need.Add(time.Second)
-	}
+	lifetime := m.currentTokenLifetime()
+	need := targetExpiry(now, end, lifetime, k.lease != "")
 	if grantCtx.Err() != nil {
 		return "", ErrGrantEnded
 	}
-	if v, ok := m.cached(grantCtx, k, now, need); ok {
+	if v, ok := m.cached(grantCtx, k, now, need, lifetime); ok {
 		return v, nil
 	}
 	if !need.After(m.now()) {
@@ -469,8 +499,13 @@ func (m *Manager) token(ctx, grantCtx context.Context, k key, resource string, e
 	unlock := m.lockKey(k)
 	defer unlock()
 	now = m.now()
-	if v, ok := m.cached(grantCtx, k, now, need); ok {
+	lifetime = m.currentTokenLifetime()
+	need = targetExpiry(now, end, lifetime, k.lease != "")
+	if v, ok := m.cached(grantCtx, k, now, need, lifetime); ok {
 		return v, nil
+	}
+	if !need.After(now) {
+		return "", scopeError("the grant ends too soon for a Cloudflare token")
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -491,41 +526,60 @@ func (m *Manager) token(ctx, grantCtx context.Context, k key, resource string, e
 	if closed || grantCtx.Err() != nil {
 		return "", ErrGrantEnded
 	}
-	// Only extend a token that is still live (within expirySkew of its
-	// deadline); once expired, mint a fresh token instead of extending it.
+	// Extend a token that is still live; once expired, mint a fresh token
+	// instead of extending it.
 	if cur != nil && m.now().Before(curExpires) {
-		if err := m.extend(callCtx, k, cur, need); err == nil {
-			m.mu.Lock()
-			live := !m.closed && !cur.released && grantCtx.Err() == nil
-			m.mu.Unlock()
-			if !live {
-				return "", ErrGrantEnded
-			}
+		err := m.extend(callCtx, k, cur, now, need)
+		m.mu.Lock()
+		closedNow := m.closed
+		stillHeld := m.tokens[k] == cur && !cur.released
+		expiresOn := cur.expiresOn
+		m.mu.Unlock()
+		if closedNow || grantCtx.Err() != nil {
+			return "", ErrGrantEnded
+		}
+		if err == nil && stillHeld && m.now().Before(expiresOn) {
 			return cur.value.Reveal(), nil
 		}
-		// Fall through: replace the token with a fresh one.
+		// Keep serving a live token after a failed extension so a transient
+		// update error never replaces or breaks an active token before expiry;
+		// later requests retry the extension. Mint early only if Cloudflare
+		// confirmed the token is gone (404), it was invalidated, or it expired
+		// while the update was in flight.
+		if err != nil && stillHeld && !isNotFound(err) && m.now().Before(expiresOn) {
+			return cur.value.Reveal(), nil
+		}
+		// Recompute the target expiry after the obsolete/failed update before
+		// minting a replacement.
+		now = m.now()
+		lifetime = m.currentTokenLifetime()
+		need = targetExpiry(now, end, lifetime, k.lease != "")
+		if !need.After(now) {
+			return "", scopeError("the grant ends too soon for a Cloudflare token")
+		}
 	}
-	return m.mint(callCtx, grantCtx, k, resource, need)
+	return m.mint(callCtx, grantCtx, k, resource, now, need)
 }
 
-// cached serves a still-valid token until its expiry (treating it as expired
-// expirySkew early on demand when a longer deadline is available so an active
-// token is refreshed before Cloudflare rejects it). Tokens are never renewed
-// in the background.
-func (m *Manager) cached(grantCtx context.Context, k key, now, need time.Time) (string, bool) {
+// cached serves a still-valid token until at most half of min(token span,
+// token_lifetime) (at least expirySkew) remains when a longer deadline is
+// available, so active use extends before expiry without updating on every
+// request. Tokens are never renewed in the background.
+func (m *Manager) cached(grantCtx context.Context, k key, now, need time.Time, lifetime time.Duration) (string, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	t := m.tokens[k]
 	if m.closed || t == nil || t.released || !now.Before(t.expiresOn) || !now.Before(need) || grantCtx.Err() != nil {
 		return "", false
 	}
-	if need.After(t.expiresOn) && !now.Add(expirySkew).Before(t.expiresOn) {
+	threshold := max(min(t.span, lifetime)/2, expirySkew)
+	if need.After(t.expiresOn) && !now.Add(threshold).Before(t.expiresOn) {
 		return "", false
 	}
 	return t.value.Reveal(), true
 }
 
-func (m *Manager) extend(ctx context.Context, k key, t *token, need time.Time) error {
+func (m *Manager) extend(ctx context.Context, k key, t *token, now, need time.Time) error {
 	req := t.req
 	req.ExpiresOn = formatTime(need)
 	if err := m.api.updateToken(ctx, t.id, req); err != nil {
@@ -537,6 +591,7 @@ func (m *Manager) extend(ctx context.Context, k key, t *token, need time.Time) e
 	m.mu.Lock()
 	t.req = req
 	t.expiresOn = need
+	t.span = need.Sub(floorSecond(now))
 	m.mu.Unlock()
 	m.log.Info("cloudflare_token_extended",
 		appendClientAttr(t.client, "grant", k.grant, "scope", k.scope, "target", k.target,
@@ -619,7 +674,7 @@ func (m *Manager) retry(ctx context.Context, op string, k key, fn func() error) 
 	return err
 }
 
-func (m *Manager) mint(ctx, grantCtx context.Context, k key, resource string, need time.Time) (string, error) {
+func (m *Manager) mint(ctx, grantCtx context.Context, k key, resource string, now, need time.Time) (string, error) {
 	auditClient := auditClientFromContext(ctx)
 	req, err := m.buildRequest(ctx, k, resource, need)
 	if err != nil {
@@ -653,7 +708,7 @@ func (m *Manager) mint(ctx, grantCtx context.Context, k key, resource string, ne
 			appendClientAttr(auditClient, "grant", k.grant, "scope", k.scope, "target", k.target, "error", auditError(err))...)
 		return "", apiFailure("create the token", err)
 	}
-	t := &token{id: info.ID, value: info.Value, client: auditClient, expiresOn: need, req: req, done: make(chan struct{})}
+	t := &token{id: info.ID, value: info.Value, client: auditClient, expiresOn: need, span: need.Sub(floorSecond(now)), req: req, done: make(chan struct{})}
 	if !sameCondition(info.Condition, req.Condition) {
 		// Never use a token whose IP condition Cloudflare did not confirm.
 		t.released = true

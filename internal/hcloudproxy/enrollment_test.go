@@ -28,7 +28,7 @@ type testAuthorizer struct {
 
 func (a *testAuthorizer) admit(t testing.TB) credservice.Identity {
 	t.Helper()
-	req, _ := enrolled.Request(t, a.svc.AgentHandler(), enrolled.Origin, enrolled.Token, "hetzner")
+	req, _ := enrolled.Request(t, a.svc.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := a.svc.Admit(req)
 	if err != nil {
 		t.Fatal(err)

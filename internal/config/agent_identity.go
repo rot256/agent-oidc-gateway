@@ -28,20 +28,20 @@ const (
 // and enrollment/renewal lifetime policy. All methods are read-only and safe
 // for concurrent use without mutating the config struct.
 type AgentIdentityConfig struct {
-	CACert       string   `yaml:"ca_cert"`
-	CAKey        string   `yaml:"ca_key"`
-	NameStateDir string   `yaml:"name_state_dir"`
-	NamespaceID  string   `yaml:"namespace_id"`
-	CertLifetime Duration `yaml:"cert_lifetime,omitempty"`
+	CACert       string   `yaml:"ca-cert"`
+	CAKey        string   `yaml:"ca-key"`
+	NameStateDir string   `yaml:"name-state-dir"`
+	NamespaceID  string   `yaml:"namespace-id"`
+	CertLifetime Duration `yaml:"cert-lifetime,omitempty"`
 	// MaxIdentityAge bounds how long an enrolled identity remains valid
 	// (default 30d, maximum 365d). Lowering MaxIdentityAge permanently retires
 	// identities older than the new limit once namestore compaction runs;
 	// raising it later does not restore compacted identities.
-	MaxIdentityAge  Duration `yaml:"max_identity_age,omitempty"`
-	EnrollRateLimit int      `yaml:"enroll_rate_limit,omitempty"`
+	MaxIdentityAge  Duration `yaml:"max-identity-age,omitempty"`
+	EnrollRateLimit int      `yaml:"enroll-rate-limit,omitempty"`
 }
 
-// EffectiveCertLifetime returns cert_lifetime or the 7d default.
+// EffectiveCertLifetime returns cert-lifetime or the 7d default.
 func (a *AgentIdentityConfig) EffectiveCertLifetime() time.Duration {
 	if a == nil || a.CertLifetime == 0 {
 		return DefaultLeafCertLifetime
@@ -49,7 +49,7 @@ func (a *AgentIdentityConfig) EffectiveCertLifetime() time.Duration {
 	return a.CertLifetime.Std()
 }
 
-// EffectiveMaxIdentityAge returns max_identity_age or the 30d default.
+// EffectiveMaxIdentityAge returns max-identity-age or the 30d default.
 func (a *AgentIdentityConfig) EffectiveMaxIdentityAge() time.Duration {
 	if a == nil || a.MaxIdentityAge == 0 {
 		return DefaultMaxIdentityAge
@@ -57,7 +57,7 @@ func (a *AgentIdentityConfig) EffectiveMaxIdentityAge() time.Duration {
 	return a.MaxIdentityAge.Std()
 }
 
-// EffectiveEnrollRateLimit returns enroll_rate_limit or the 10/min default.
+// EffectiveEnrollRateLimit returns enroll-rate-limit or the 10/min default.
 func (a *AgentIdentityConfig) EffectiveEnrollRateLimit() int {
 	if a == nil || a.EnrollRateLimit == 0 {
 		return DefaultEnrollRateLimit
@@ -78,45 +78,45 @@ func (a *AgentIdentityConfig) SPKIDigest() string {
 	return agentpki.SPKIDigest(cert.RawSubjectPublicKeyInfo)
 }
 
-// ValidateAndParseCA strictly validates the full agent_identity block without
+// ValidateAndParseCA strictly validates the full agent-identity block without
 // mutating the receiver and returns the parsed immutable ML-DSA-65 client CA.
 func (a *AgentIdentityConfig) ValidateAndParseCA() (*agentpki.CA, error) {
 	if a == nil {
-		return nil, errors.New("config: agent_identity is required")
+		return nil, errors.New("config: agent-identity is required")
 	}
 	if strings.TrimSpace(a.CACert) == "" {
-		return nil, errors.New("config: agent_identity.ca_cert is required")
+		return nil, errors.New("config: agent-identity.ca-cert is required")
 	}
 	if strings.TrimSpace(a.CAKey) == "" {
-		return nil, errors.New("config: agent_identity.ca_key is required")
+		return nil, errors.New("config: agent-identity.ca-key is required")
 	}
 	ca, err := agentpki.ParseAndValidateCA([]byte(a.CACert), []byte(a.CAKey))
 	if err != nil {
-		return nil, fmt.Errorf("config: agent_identity: %w", err)
+		return nil, fmt.Errorf("config: agent-identity: %w", err)
 	}
 
 	dir := a.NameStateDir
 	if dir == "" || strings.TrimSpace(dir) != dir || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/" {
-		return nil, fmt.Errorf("config: agent_identity.name_state_dir must be a clean absolute path (got %q)", dir)
+		return nil, fmt.Errorf("config: agent-identity.name-state-dir must be a clean absolute path (got %q)", dir)
 	}
 	if err := namestore.ValidateNamespaceID(a.NamespaceID); err != nil {
-		return nil, fmt.Errorf("config: agent_identity.namespace_id: %w", err)
+		return nil, fmt.Errorf("config: agent-identity.namespace-id: %w", err)
 	}
 
 	if a.CertLifetime != 0 {
 		d := a.CertLifetime.Std()
 		if d < MinLeafCertLifetime || d > MaxLeafCertLifetime {
-			return nil, fmt.Errorf("config: agent_identity.cert_lifetime must be between 48h (2d) and 8760h (365d) (got %s)", d)
+			return nil, fmt.Errorf("config: agent-identity.cert-lifetime must be between 48h (2d) and 8760h (365d) (got %s)", d)
 		}
 	}
 	if a.MaxIdentityAge != 0 {
 		d := a.MaxIdentityAge.Std()
 		if d <= 0 || d > MaxGrantDuration {
-			return nil, fmt.Errorf("config: agent_identity.max_identity_age must be positive and at most 365d (got %s)", d)
+			return nil, fmt.Errorf("config: agent-identity.max-identity-age must be positive and at most 365d (got %s)", d)
 		}
 	}
 	if a.EnrollRateLimit < 0 {
-		return nil, errors.New("config: agent_identity.enroll_rate_limit must not be negative")
+		return nil, errors.New("config: agent-identity.enroll-rate-limit must not be negative")
 	}
 	return ca, nil
 }

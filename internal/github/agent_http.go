@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -12,22 +14,27 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
+	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
 
-// AgentOperations is the gateway's exact GitHub route allowlist. Identity is
+// AgentOperations is Bxtion's exact GitHub route allowlist. Identity is
 // supplied only by the agent listener, never deserialized from a request.
 func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 	return map[string]credservice.AgentOperation{
+		wire.Route: s.serveProxy,
 		api.Prefix + api.PRCreate: agentOperation(githubpolicy.PermPullRequestsWrite, "Supply a title, body, and valid head branch.",
 			func(i api.PRCreateInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.PRCreateInput) (*api.PRMutationResult, error) {
 				if i.Body == nil || !validTitle(i.Title) {
 					return nil, ErrInvalidInput
 				}
-				out, err := s.PRCreate(ctx, PRCreateInput{Identity: id, Repo: i.Repo, Title: i.Title, Body: *i.Body, Head: i.Head, Base: i.Base, Draft: i.Draft})
+				if !validProjectTitles(i.Projects) {
+					return nil, ErrInvalidInput
+				}
+				out, err := s.PRCreate(ctx, PRCreateInput{Identity: id, Repo: i.Repo, Title: i.Title, Body: *i.Body, Head: i.Head, Base: i.Base, Draft: i.Draft, Projects: i.Projects})
 				if err == nil && (out.Number <= 0 || out.HTMLURL == "") {
 					return nil, ErrUpstream
 				}
@@ -36,7 +43,7 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 		api.Prefix + api.PRView: agentOperation(githubpolicy.PermPullRequestsRead, "Supply a repository and a positive pull request number.",
 			func(i api.ViewInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.ViewInput) (*api.PRViewResult, error) {
-				return s.PRView(ctx, IssueViewInput{Identity: id, Repo: i.Repo, Number: i.Number, IncludeComments: i.IncludeComments, IncludeChecks: i.IncludeChecks})
+				return s.PRView(ctx, IssueViewInput{Identity: id, Repo: i.Repo, Number: i.Number, IncludeComments: i.IncludeComments, IncludeChecks: i.IncludeChecks, OmitReviewRequests: i.OmitReviewRequests})
 			}),
 		api.Prefix + api.PRList: agentOperation(githubpolicy.PermPullRequestsRead, "Supply a repository, valid pull request filters and a limit of at most 100.",
 			func(i api.PRListInput) string { return i.Repo }, s.PRList),
@@ -48,7 +55,11 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 				if i.Title != nil && !validTitle(*i.Title) || i.State != "" && (i.Title != nil || i.Body != nil) || !validNumber(i.Number) {
 					return nil, ErrInvalidInput
 				}
-				out, err := s.PREdit(ctx, PREditInput{Identity: id, Repo: i.Repo, Number: i.Number, Title: i.Title, Body: i.Body, State: i.State, Draft: i.Draft})
+				if !validProjectTitles(i.AddProjects) || !validProjectTitles(i.RemoveProjects) {
+					return nil, ErrInvalidInput
+				}
+				out, err := s.PREdit(ctx, PREditInput{Identity: id, Repo: i.Repo, Number: i.Number, Title: i.Title, Body: i.Body, State: i.State, Draft: i.Draft,
+					AddProjects: i.AddProjects, RemoveProjects: i.RemoveProjects})
 				if err == nil && out.State == "" {
 					return nil, ErrUpstream
 				}
@@ -78,7 +89,7 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 		api.Prefix + api.IssueView: agentOperation(githubpolicy.PermIssuesRead, "Supply a repository and a positive issue number.",
 			func(i api.ViewInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.ViewInput) (*api.IssueViewResult, error) {
-				return s.IssueView(ctx, IssueViewInput{Identity: id, Repo: i.Repo, Number: i.Number, IncludeComments: i.IncludeComments, IncludeChecks: i.IncludeChecks})
+				return s.IssueView(ctx, IssueViewInput{Identity: id, Repo: i.Repo, Number: i.Number, IncludeComments: i.IncludeComments, IncludeChecks: i.IncludeChecks, OmitReviewRequests: i.OmitReviewRequests})
 			}),
 		api.Prefix + api.IssueList: agentOperation(githubpolicy.PermIssuesRead, "Supply a repository, valid issue filters and a limit of at most 100.",
 			func(i api.IssueListInput) string { return i.Repo }, s.IssueList),
@@ -95,11 +106,23 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 						return nil, ErrInvalidInput
 					}
 				}
-				out, err := s.IssueCreate(ctx, IssueCreateInput{Identity: id, Repo: i.Repo, Title: i.Title, Body: *i.Body, Labels: i.Labels})
+				if !validProjectTitles(i.Projects) {
+					return nil, ErrInvalidInput
+				}
+				out, err := s.IssueCreate(ctx, IssueCreateInput{Identity: id, Repo: i.Repo, Title: i.Title, Body: *i.Body, Labels: i.Labels, Projects: i.Projects})
 				if err == nil && (out.Number <= 0 || out.HTMLURL == "") {
 					return nil, ErrUpstream
 				}
 				return out, err
+			}),
+		api.Prefix + api.IssueEdit: agentOperation(githubpolicy.PermIssuesWrite, "Supply an issue number and project titles to add or remove.",
+			func(i api.IssueEditInput) string { return i.Repo },
+			func(ctx context.Context, id credservice.Identity, i api.IssueEditInput) (*api.IssueMutationResult, error) {
+				if !validNumber(i.Number) || len(i.AddProjects)+len(i.RemoveProjects) == 0 ||
+					!validProjectTitles(i.AddProjects) || !validProjectTitles(i.RemoveProjects) {
+					return nil, ErrInvalidInput
+				}
+				return s.IssueEdit(ctx, id, i)
 			}),
 		api.Prefix + api.IssueComment: agentOperation(githubpolicy.PermIssuesWrite, "Supply an issue number and a nonempty comment body.",
 			func(i api.CommentInput) string { return i.Repo },
@@ -142,12 +165,40 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 					StepLogs:   i.StepLogs,
 				})
 			}),
+		api.Prefix + api.ProjectList: agentOperation(githubpolicy.PermProjectsRead, "Supply an owner login and a limit of 1 to 1000.",
+			func(i api.ProjectListInput) string { return i.Owner }, s.ProjectList),
+		api.Prefix + api.ProjectView: agentOperation(githubpolicy.PermProjectsRead, "Supply an owner login and a project number.",
+			func(i api.ProjectViewInput) string { return projectTarget(i.Owner, i.Number) }, s.ProjectView),
+		api.Prefix + api.ProjectFieldList: agentOperation(githubpolicy.PermProjectsRead, "Supply an owner login, a project number and a limit of 1 to 1000.",
+			func(i api.ProjectListPageInput) string { return projectTarget(i.Owner, i.Number) }, s.ProjectFieldList),
+		api.Prefix + api.ProjectItemList: agentOperation(githubpolicy.PermProjectsRead, "Supply an owner login, a project number and a limit of 1 to 1000.",
+			func(i api.ProjectListPageInput) string { return projectTarget(i.Owner, i.Number) }, s.ProjectItemList),
+		api.Prefix + api.ProjectItemFind: agentOperation(githubpolicy.PermProjectsRead, "Supply an owner login, a project number and an issue or pull request URL of the form https://github.com/OWNER/REPO/issues/N or /pull/N.",
+			func(i api.ProjectItemFindInput) string { return projectTarget(i.Owner, i.Number) }, s.ProjectItemFind),
+		api.Prefix + api.ProjectItemAdd: agentOperation(githubpolicy.PermProjectsWrite, "Supply an owner login, a project number and an issue or pull request URL of the form https://github.com/OWNER/REPO/issues/N or /pull/N.",
+			func(i api.ProjectItemAddInput) string { return projectTarget(i.Owner, i.Number) }, s.ProjectItemAdd),
+		api.Prefix + api.ProjectItemCreate: agentOperation(githubpolicy.PermProjectsWrite, "Supply an owner login, a project number and a title.",
+			func(i api.ProjectItemCreateInput) string { return projectTarget(i.Owner, i.Number) }, s.ProjectItemCreate),
+		api.Prefix + api.ProjectItemArchive: agentOperation(githubpolicy.PermProjectsWrite, "Supply an owner login, a project number and an item ID.",
+			func(i api.ProjectItemInput) string { return projectTarget(i.Owner, i.Number) }, s.ProjectItemArchive),
+		api.Prefix + api.ProjectItemDelete: agentOperation(githubpolicy.PermProjectsWrite, "Supply an owner login, a project number and an item ID.",
+			func(i api.ProjectItemInput) string { return projectTarget(i.Owner, i.Number) }, s.ProjectItemDelete),
+		api.Prefix + api.ProjectItemEdit: agentOperation(githubpolicy.PermProjectsWrite, "Supply project, item and field IDs and exactly one value (text, number, YYYY-MM-DD date, option or iteration ID), or clear.",
+			func(i api.ProjectItemEditInput) string { return "" }, s.ProjectItemEdit),
+		api.Prefix + api.ProjectDraftEdit: agentOperation(githubpolicy.PermProjectsWrite, "Supply a draft issue ID (DI_...) and a title or body.",
+			func(i api.ProjectDraftEditInput) string { return "" }, s.ProjectDraftEdit),
+		api.Prefix + api.ProjectEdit: agentOperation(githubpolicy.PermProjectsWrite, "Supply an owner login, a project number and a change: a nonempty title, description or readme, a visibility, or a closed state.",
+			func(i api.ProjectEditInput) string { return projectTarget(i.Owner, i.Number) }, s.ProjectEdit),
 		api.Prefix + api.CIRerun: agentOperation(githubpolicy.PermActionsWrite, "Supply a repository and a positive run ID.",
 			func(i api.CIRerunInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.CIRerunInput) (*api.CIRerunResult, error) {
 				return s.CIRerun(ctx, CIRerunInput{Identity: id, Repo: i.Repo, RunID: i.RunID, FailedOnly: i.FailedOnly})
 			}),
 	}
+}
+
+func projectTarget(owner string, number int) string {
+	return owner + "/" + strconv.Itoa(number)
 }
 
 func validNumber(n int) bool { return n > 0 && n <= 2147483647 }
@@ -191,8 +242,26 @@ func upstreamForbiddenProblem() credservice.AgentProblem {
 	return credservice.AgentProblem{
 		Status:  http.StatusForbidden,
 		Code:    errcode.UpstreamForbidden,
-		Message: "GitHub refused the request: the gateway's GitHub credential may lack the permission, GitHub may not allow this action on the target, or GitHub may be applying a secondary rate limit. Retrying immediately will not help.",
+		Message: "GitHub refused the request: Bxtion's GitHub credential may lack the permission, GitHub may not allow this action on the target, or GitHub may be applying a secondary rate limit. Retrying immediately will not help.",
 	}
+}
+
+// insufficientScopesProblem answers a query GitHub refused because the
+// Bxtion's classic token lacks a scope. The scopes named are the ones the
+// Bxtion's own query needs where GitHub's errors point (scopeSelections),
+// never taken from GitHub's messages; when an error points elsewhere the
+// answer names none.
+func insufficientScopesProblem(err error) credservice.AgentProblem {
+	msg := "GitHub refused the query: Bxtion's GitHub token lacks an OAuth scope that this read needs. Retrying will not help."
+	var gqlErr *GraphQLError
+	if errors.As(err, &gqlErr) {
+		if scopes := gqlErr.missingScopes(); len(scopes) == 1 {
+			msg = "GitHub refused the query: Bxtion's GitHub token lacks the " + scopes[0] + " scope that this read needs. Retrying will not help."
+		} else if len(scopes) > 1 {
+			msg = "GitHub refused the query: Bxtion's GitHub token lacks the " + strings.Join(scopes, " and ") + " scopes that this read needs. Retrying will not help."
+		}
+	}
+	return credservice.AgentProblem{Status: http.StatusForbidden, Code: errcode.UpstreamForbidden, Message: msg}
 }
 
 // rateLimitedProblem answers a request GitHub refused for a rate limit,
@@ -201,20 +270,20 @@ func rateLimitedProblem(wait time.Duration) credservice.AgentProblem {
 	return credservice.AgentProblem{
 		Status:     http.StatusTooManyRequests,
 		Code:       errcode.RateLimited,
-		Message:    "GitHub is rate limiting the gateway's GitHub credential. Retry after the time in Retry-After.",
+		Message:    "GitHub is rate limiting Bxtion's GitHub credential. Retry after the time in Retry-After.",
 		RetryAfter: wait,
 	}
 }
 
-// repositoryProblem answers a repository the gateway could not use.
+// repositoryProblem answers a repository Bxtion could not use.
 func repositoryProblem(e *credservice.RepositoryError) credservice.AgentProblem {
 	switch e.Cause {
 	case credservice.RepositoryNotFound:
 		return credservice.AgentProblem{Status: http.StatusNotFound, Code: errcode.RepoNotFound,
-			Message: "GitHub repository " + e.Repository + " was not found, or the gateway's GitHub credential cannot access it."}
+			Message: "GitHub repository " + e.Repository + " was not found, or Bxtion's GitHub credential cannot access it."}
 	case credservice.RepositoryLookupFailed:
 		return credservice.AgentProblem{Status: http.StatusBadGateway, Code: errcode.UpstreamUnavailable,
-			Message: "The gateway could not check GitHub repository " + e.Repository + " with GitHub. Try again."}
+			Message: "Bxtion could not check GitHub repository " + e.Repository + " with GitHub. Try again."}
 	case credservice.RepositoryRateLimited:
 		// GitHub refused the lookup that precedes every operation for a
 		// rate limit, not because it is unavailable.
@@ -233,7 +302,7 @@ func repositoryProblem(e *credservice.RepositoryError) credservice.AgentProblem 
 		return upstreamForbiddenProblem()
 	default:
 		return credservice.AgentProblem{Status: http.StatusConflict, Code: errcode.RepositoryIdentityChanged,
-			Message: "GitHub repository " + e.Repository + " is no longer the repository the grant was approved for: it was deleted and recreated, or another repository took its name. Remove the grant with gw rm and request it again with gw add."}
+			Message: "GitHub repository " + e.Repository + " is no longer the repository the grant was approved for: it was deleted and recreated, or another repository took its name. Remove the grant with bx rm and request it again with bx add."}
 	}
 }
 
@@ -271,12 +340,44 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return problem(http.StatusBadRequest, errcode.LabelNotFound, "A supplied label does not exist in this repository.")
 	case errors.Is(err, errIssueLabelsRefused):
 		return problem(http.StatusBadGateway, errcode.LabelsRefused, "GitHub did not accept the requested issue labels.")
+	case errors.As(err, new(*projectTitleNotFoundError)):
+		var nf *projectTitleNotFoundError
+		errors.As(err, &nf)
+		p := problem(http.StatusBadRequest, errcode.ProjectNotFound, fmt.Sprintf("'%s' not found among the open projects linked to the repository or owned by its organization.", nf.Title))
+		p.ProjectTitle, p.ItemURL = nf.Title, nf.ItemURL
+		return p
+	case errors.As(err, new(*projectNumberNotFoundError)):
+		var nf *projectNumberNotFoundError
+		errors.As(err, &nf)
+		code := errcode.OrgProjectNotFound
+		if nf.ownerType == projectOwnerUser {
+			code = errcode.UserProjectNotFound
+		}
+		return problem(http.StatusNotFound, code, "GitHub has no project with this number for the owner, or none Bxtion's GitHub credential can see.")
+	case errors.Is(err, errProjectOwnerMissing):
+		return problem(http.StatusNotFound, errcode.ProjectOwnerUnknown, "The project owner is neither a GitHub user nor an organization Bxtion's GitHub credential can see.")
+	case errors.Is(err, errProjectResourceMissing):
+		return problem(http.StatusNotFound, errcode.ProjectResourceNotFound, "The URL names no issue or pull request Bxtion's GitHub credential can see.")
+	case errors.Is(err, errProjectItemMissing):
+		return problem(http.StatusNotFound, errcode.ProjectItemNotFound, "The item ID names no item GitHub can resolve.")
+	case errors.Is(err, errProjectDraftMissing):
+		return problem(http.StatusNotFound, errcode.ProjectDraftNotFound, "The draft issue ID names no draft issue GitHub can resolve.")
+	case errors.Is(err, errProjectIDMissing):
+		return problem(http.StatusNotFound, errcode.ProjectIDNotFound, "The project ID names no project GitHub can resolve.")
+	case errors.Is(err, errProjectsNoneReadable):
+		return problem(http.StatusForbidden, errcode.PermissionDenied, "bx gh project list shows only projects you may read, and you may read none of this owner's projects. Ask the human for the project number and add github:projects:read=OWNER/NUMBER.")
+	case errors.Is(err, errProjectNoCoverage):
+		return problem(http.StatusForbidden, errcode.PermissionDenied, "You hold no GitHub project grant that covers this. Ask the human for the project's owner and number and add github:projects:read=OWNER/NUMBER (or github:projects:write=OWNER/NUMBER to change it).")
+	case errors.Is(err, errProjectOwnerUnknown):
+		return problem(http.StatusBadGateway, errcode.UpstreamUnavailable, "GitHub could not complete the request.")
 	case errors.Is(err, errWorkflowAmbiguous):
 		return problem(http.StatusConflict, errcode.WorkflowAmbiguous, "More than one workflow matches. Use its ID or file name.")
 	case errors.Is(err, errChecksForbidden):
-		return problem(http.StatusBadGateway, errcode.ChecksForbidden, "GitHub does not let the gateway's credential read checks. The credential needs Checks and Commit statuses read access.")
+		return problem(http.StatusBadGateway, errcode.ChecksForbidden, "GitHub does not let Bxtion's credential read checks. The credential needs Checks and Commit statuses read access.")
 	case errors.Is(err, errUpstreamForbidden):
 		return upstreamForbiddenProblem()
+	case errors.Is(err, errInsufficientScopes):
+		return insufficientScopesProblem(err)
 	case errors.Is(err, errLogsExpired):
 		return problem(http.StatusGone, errcode.UpstreamGone, "GitHub no longer has these logs: they are past their retention period.")
 	case errors.Is(err, errLogStorageMissing):
@@ -284,11 +385,11 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 	case errors.Is(err, errLogStorage):
 		return problem(http.StatusBadGateway, errcode.UpstreamUnavailable, "GitHub's log storage did not return the log archive. Try again.")
 	case errors.Is(err, errLogTooLarge):
-		return problem(http.StatusBadGateway, errcode.ResultTooLarge, "The logs exceed the gateway's size limit.")
+		return problem(http.StatusBadGateway, errcode.ResultTooLarge, "The logs exceed Bxtion's size limit.")
 	case errors.Is(err, errResultLimit):
-		return problem(http.StatusBadGateway, errcode.ResultTooLarge, "The complete GitHub result exceeds the gateway limit.")
+		return problem(http.StatusBadGateway, errcode.ResultTooLarge, "The complete GitHub result exceeds Bxtion limit.")
 	case errors.Is(err, ErrNotConfigured):
-		return problem(http.StatusNotFound, errcode.GithubNotConfigured, "GitHub is not configured on this gateway.")
+		return problem(http.StatusNotFound, errcode.GithubNotConfigured, "GitHub is not configured on this Bxtion.")
 	case errors.As(err, &repoErr):
 		return repositoryProblem(repoErr)
 	case errors.Is(err, errIssueTransferred):

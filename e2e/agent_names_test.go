@@ -26,7 +26,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
-func TestE2EAgentNames(t *testing.T) {
+func TestE2EGatewayChosenNamesAndAutoEnroll(t *testing.T) {
 	root := t.TempDir()
 	gwBin := buildRunGW(t, root)
 	bin := buildGatewayBinary(t)
@@ -41,7 +41,7 @@ func TestE2EAgentNames(t *testing.T) {
 
 	const token = enrolled.Token
 	plain := f.yaml(issuer, "gateway", "groups", "idp:ops", "", ca, token, "")
-	cfgPath := filepath.Join(root, "gateway.yaml")
+	cfgPath := filepath.Join(root, "bxtion.yaml")
 	recipient := identity.Recipient().String()
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
 
@@ -54,7 +54,7 @@ func TestE2EAgentNames(t *testing.T) {
 
 	proc := startProc()
 
-	baseEnv := append(runTestEnv(root, f), "GW_CLIENT_TOKEN="+token)
+	baseEnv := append(runTestEnv(root, f), "BX_CLIENT_TOKEN="+token)
 	mkWork := func(name string) string {
 		t.Helper()
 		dir := filepath.Join(root, name)
@@ -64,16 +64,37 @@ func TestE2EAgentNames(t *testing.T) {
 		return dir
 	}
 
-	// 1. Digit-suffixed slug refused by gw init --name before contacting the gateway.
-	wsBad := mkWork("ws-bad")
-	for _, bad := range []string{"topic-0", "topic-2", "topic-00000000"} {
-		res := runCommand(t, wsBad, baseEnv, gwBin, "init", "--name", bad)
-		if res.code != 2 || res.out != "" || !strings.Contains(res.err, "-<digits>") {
-			t.Fatalf("gw init --name %s: code=%d out=%q err=%q, want exit 2 explaining -<digits>", bad, res.code, res.out, res.err)
+	initName := func(out string) string {
+		t.Helper()
+		for line := range strings.SplitSeq(out, "\n") {
+			if name, ok := strings.CutPrefix(line, "name: "); ok {
+				return strings.TrimSpace(name)
+			}
+		}
+		t.Fatalf("bx init output names no agent: %q", out)
+		return ""
+	}
+	unsuffixed := func(name string) {
+		t.Helper()
+		if slug, seq, err := agentpki.ValidateName(name); err != nil || slug != name || seq != 0 || !strings.Contains(name, "-") {
+			t.Fatalf("name %q is not a gateway-chosen adjective-noun name", name)
 		}
 	}
+	readCaps := func(dir string) gwclient.CapabilitiesResponse {
+		t.Helper()
+		res := runCommand(t, dir, runTestEnv(root, f), gwBin, "caps", "--full", "--json")
+		if res.code != 0 {
+			t.Fatalf("bx caps in %s: code=%d err=%q", dir, res.code, res.err)
+		}
+		var caps gwclient.CapabilitiesResponse
+		if err := json.Unmarshal([]byte(res.out), &caps); err != nil {
+			t.Fatalf("decode caps: %v", err)
+		}
+		return caps
+	}
 
-	// 2. Digit-suffixed slug also refused by the gateway directly via invalid_slug.
+	// 1. The enroll API takes no name: a request proposing one is refused
+	//    like any other unknown field.
 	bootstrap := f.agent(t, nil)
 	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
@@ -89,19 +110,18 @@ func TestE2EAgentNames(t *testing.T) {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	f.expect(t, bootstrap, enroll.RouteEnroll, token, enrollproto.EnrollRequest{
-		Origin: f.agentOrigin,
-		Slug:   "topic-2",
-		CSR:    string(csr),
+	f.expect(t, bootstrap, enroll.RouteEnroll, token, map[string]string{
+		"origin": f.agentOrigin,
+		"slug":   "topic",
+		"csr":    string(csr),
 	}, http.StatusBadRequest, &errEnv)
-	if errEnv.Error.Code != "invalid_slug" || !strings.Contains(errEnv.Error.Message, "-<digits>") {
-		t.Fatalf("gateway digit-suffixed slug error = (%q, %q), want code invalid_slug mentioning -<digits>", errEnv.Error.Code, errEnv.Error.Message)
+	if errEnv.Error.Code != "invalid_json" {
+		t.Fatalf("enroll with a slug = %q (%q), want invalid_json", errEnv.Error.Code, errEnv.Error.Message)
 	}
 
-	// 2b. Old gw (v0.2.3) is rejected with HTTP 426 before reserving "topic".
+	// 1b. Old gw (v0.2.3) is rejected with HTTP 426 before reserving a name.
 	oldBody, err := json.Marshal(enrollproto.EnrollRequest{
 		Origin: f.agentOrigin,
-		Slug:   "topic",
 		CSR:    string(csr),
 	})
 	if err != nil {
@@ -125,60 +145,96 @@ func TestE2EAgentNames(t *testing.T) {
 			oldResp.StatusCode, oldResp.Header, string(oldRaw), gwcompat.MinimumHeader, gwcompat.Minimum)
 	}
 
-	// 3. First enrollment gets bare slug and agent/<slug>/ branch prefix (old gw did not burn it).
-	ws1 := mkWork("ws1")
-	res1 := runCommand(t, ws1, baseEnv, gwBin, "init", "--name", "topic")
-	if res1.code != 0 || !strings.Contains(res1.out, "name: topic\n") {
-		t.Fatalf("first gw init: code=%d out=%q err=%q", res1.code, res1.out, res1.err)
+	// 2. Without a bootstrap token, a command that needs Bxtion fails
+	//    as not enrolled and writes no state.
+	ws0 := mkWork("ws0")
+	if res := runCommand(t, ws0, runTestEnv(root, f), gwBin, "status"); res.code != 1 || !strings.Contains(res.err, "workspace not found") {
+		t.Fatalf("bx status without enrollment or token: code=%d out=%q err=%q", res.code, res.out, res.err)
 	}
-	caps1Res := runCommand(t, ws1, runTestEnv(root, f), gwBin, "caps", "--json")
-	if caps1Res.code != 0 {
-		t.Fatalf("caps 1: code=%d err=%q", caps1Res.code, caps1Res.err)
+	if _, err := os.Lstat(filepath.Join(ws0, ".bx")); !os.IsNotExist(err) {
+		t.Fatalf("bx status without a token created state: %v", err)
+	}
+
+	// 3. With a token, the first command enrolls on its own, says so once on
+	//    stderr, and carries on; Bxtion chose the name.
+	ws1 := mkWork("ws1")
+	auto := runCommand(t, ws1, baseEnv, gwBin, "caps", "--full", "--json")
+	if auto.code != 0 {
+		t.Fatalf("first bx caps: code=%d err=%q", auto.code, auto.err)
 	}
 	var caps1 gwclient.CapabilitiesResponse
-	if err := json.Unmarshal([]byte(caps1Res.out), &caps1); err != nil {
+	if err := json.Unmarshal([]byte(auto.out), &caps1); err != nil {
 		t.Fatalf("decode caps 1: %v", err)
 	}
-	if caps1.Name != "topic" || caps1.BranchPrefix != "agent/topic/" {
-		t.Fatalf("caps 1 = (name=%q, branch_prefix=%q), want (topic, agent/topic/)", caps1.Name, caps1.BranchPrefix)
+	unsuffixed(caps1.Name)
+	if want := "bx: enrolled with Bxtion as " + caps1.Name + "\n"; auto.err != want {
+		t.Fatalf("first bx caps stderr = %q, want %q", auto.err, want)
+	}
+	if caps1.BranchPrefix != "agent/"+caps1.Name+"/" {
+		t.Fatalf("branch prefix = %q for %q", caps1.BranchPrefix, caps1.Name)
+	}
+	if _, err := os.Stat(filepath.Join(ws1, ".bx", "current")); err != nil {
+		t.Fatalf("automatic enrollment did not go to .gw in the working directory: %v", err)
+	}
+	if res := runCommand(t, ws1, baseEnv, gwBin, "status"); res.code != 0 || res.err != "" {
+		t.Fatalf("second command re-enrolled or warned: code=%d err=%q", res.code, res.err)
 	}
 
-	// Verify embedded enrollment docs reflect the new naming rule.
+	// 4. bx init on an accepted identity keeps it, here and from a
+	//    subdirectory (the parent's .gw).
+	sub := filepath.Join(ws1, "sub")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{ws1, sub} {
+		res := runCommand(t, dir, baseEnv, gwBin, "init")
+		if res.code != 0 || res.err != "" || !strings.Contains(res.out, "status: unchanged\n") || initName(res.out) != caps1.Name ||
+			!strings.Contains(res.out, "workspace: "+filepath.Join(ws1, ".bx")+"\n") {
+			t.Fatalf("bx init over the accepted identity in %s: code=%d out=%q err=%q", dir, res.code, res.out, res.err)
+		}
+	}
+	if caps := readCaps(ws1); caps.PrincipalID != caps1.PrincipalID {
+		t.Fatalf("bx init changed the identity: %s -> %s", caps1.PrincipalID, caps.PrincipalID)
+	}
+
+	// Verify embedded enrollment docs tell agents they never pick a name.
 	docsRes := runCommand(t, ws1, runTestEnv(root, f), gwBin, "docs", "enrollment")
-	if docsRes.code != 0 || !strings.Contains(docsRes.out, "<slug>-2") || !strings.Contains(docsRes.out, "-<digits>") {
-		t.Fatalf("gw docs enrollment missing updated naming docs: code=%d out=%q err=%q", docsRes.code, docsRes.out, docsRes.err)
+	if docsRes.code != 0 || !strings.Contains(docsRes.out, "You never pick a name") || strings.Contains(docsRes.out, "--name") {
+		t.Fatalf("bx docs enrollment missing updated naming docs: code=%d out=%q err=%q", docsRes.code, docsRes.out, docsRes.err)
 	}
 
-	// 4. Second enrollment of same slug gets topic-2 and agent/topic-2/ branch prefix.
+	// 5. bx init in another workspace enrolls a distinct identity.
 	ws2 := mkWork("ws2")
-	res2 := runCommand(t, ws2, baseEnv, gwBin, "init", "--name", "topic")
-	if res2.code != 0 || !strings.Contains(res2.out, "name: topic-2\n") {
-		t.Fatalf("second gw init: code=%d out=%q err=%q", res2.code, res2.out, res2.err)
+	res2 := runCommand(t, ws2, baseEnv, gwBin, "init")
+	if res2.code != 0 || res2.err != "" || !strings.Contains(res2.out, "status: enrolled\n") {
+		t.Fatalf("second bx init: code=%d out=%q err=%q", res2.code, res2.out, res2.err)
 	}
-	caps2Res := runCommand(t, ws2, runTestEnv(root, f), gwBin, "caps", "--json")
-	if caps2Res.code != 0 {
-		t.Fatalf("caps 2: code=%d err=%q", caps2Res.code, caps2Res.err)
+	caps2 := readCaps(ws2)
+	if caps2.Name != initName(res2.out) || caps2.Name == caps1.Name || caps2.PrincipalID == caps1.PrincipalID {
+		t.Fatalf("caps 2 = (%+v), want a distinct gateway-chosen name and principal", caps2)
 	}
-	var caps2 gwclient.CapabilitiesResponse
-	if err := json.Unmarshal([]byte(caps2Res.out), &caps2); err != nil {
-		t.Fatalf("decode caps 2: %v", err)
-	}
-	if caps2.Name != "topic-2" || caps2.BranchPrefix != "agent/topic-2/" || caps2.PrincipalID == caps1.PrincipalID {
-		t.Fatalf("caps 2 = (%+v), want name=topic-2 branch_prefix=agent/topic-2/ distinct principal", caps2)
-	}
+	seen := map[string]bool{caps1.Name: true, caps2.Name: true}
 
-	// 5. Gateway restart preserves counters and never reuses names.
+	// 6. a Bxtion restart keeps every name allocated.
 	proc.stop()
 	proc2 := startProc()
 	defer proc2.stop()
 
 	ws3 := mkWork("ws3")
-	res3 := runCommand(t, ws3, baseEnv, gwBin, "init", "--name", "topic")
-	if res3.code != 0 || !strings.Contains(res3.out, "name: topic-3\n") {
-		t.Fatalf("post-restart gw init: code=%d out=%q err=%q", res3.code, res3.out, res3.err)
+	res3 := runCommand(t, ws3, baseEnv, gwBin, "init")
+	if res3.code != 0 {
+		t.Fatalf("post-restart bx init: code=%d out=%q err=%q", res3.code, res3.out, res3.err)
+	}
+	if name := initName(res3.out); seen[name] {
+		t.Fatalf("post-restart bx init reused %q", name)
+	} else {
+		seen[name] = true
+	}
+	if caps := readCaps(ws1); caps.PrincipalID != caps1.PrincipalID {
+		t.Fatalf("restart changed the first identity: %+v", caps)
 	}
 
-	// 6. Concurrent enrollments of the same slug get distinct names (race, race-2, ..., race-N).
+	// 7. Concurrent enrollments get distinct names.
 	const workers = 6
 	var wg sync.WaitGroup
 	gotNames := make([]string, workers)
@@ -188,7 +244,7 @@ func TestE2EAgentNames(t *testing.T) {
 		wg.Add(1)
 		go func(idx int, dir string) {
 			defer wg.Done()
-			res := runCommand(t, dir, slices.Clone(baseEnv), gwBin, "init", "--name", "race")
+			res := runCommand(t, dir, slices.Clone(baseEnv), gwBin, "init")
 			if res.code != 0 {
 				gotErrs[idx] = fmt.Errorf("worker %d exit %d: %s", idx, res.code, res.err)
 				return
@@ -204,23 +260,13 @@ func TestE2EAgentNames(t *testing.T) {
 	}
 	wg.Wait()
 
-	seen := make(map[string]struct{}, workers)
 	for i, err := range gotErrs {
 		if err != nil {
 			t.Fatalf("concurrent enrollment %d failed: %v", i, err)
 		}
-		if _, dup := seen[gotNames[i]]; dup {
-			t.Fatalf("duplicate concurrent enrollment name %q in %v", gotNames[i], gotNames)
+		if seen[gotNames[i]] {
+			t.Fatalf("duplicate enrollment name %q in %v", gotNames[i], gotNames)
 		}
-		seen[gotNames[i]] = struct{}{}
-	}
-	if _, ok := seen["race"]; !ok {
-		t.Fatalf("concurrent enrollments missing bare slug \"race\": %v", gotNames)
-	}
-	for i := 2; i <= workers; i++ {
-		want := fmt.Sprintf("race-%d", i)
-		if _, ok := seen[want]; !ok {
-			t.Fatalf("concurrent enrollments missing %q: %v", want, gotNames)
-		}
+		seen[gotNames[i]] = true
 	}
 }

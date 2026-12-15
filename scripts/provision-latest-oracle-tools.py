@@ -69,6 +69,8 @@ def first_line(argv: list[str], env: dict) -> str:
     return out.splitlines()[0] if out else ""
 
 
+# External-tool exception: most oracle CLIs (git, ssh, gh, aws, node, hcloud, cf)
+# provide no machine-readable version output, so we match the first banner line.
 # Each tool's version line: the pattern that extracts the version, and the
 # prefix and suffix around it in the version_regex the tests match.
 VERSION_FORMS = {

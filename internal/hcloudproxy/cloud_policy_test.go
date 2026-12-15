@@ -493,7 +493,7 @@ func TestSelectorMatches(t *testing.T) {
 
 // A hung upstream mutation holds its project's lock without a gateway-added
 // dispatch timeout and releases the lock promptly when the request ends via
-// client disconnect, grant revocation, or gateway shutdown.
+// client disconnect, grant revocation, or Bxtion shutdown.
 func TestMutationReleasesProjectLockOnEnd(t *testing.T) {
 	for _, endBy := range []string{"client_disconnect", "grant_revocation", "gateway_shutdown"} {
 		t.Run(endBy, func(t *testing.T) {
@@ -556,7 +556,7 @@ func TestMutationReleasesProjectLockOnEnd(t *testing.T) {
 			switch endBy {
 			case "client_disconnect":
 				if rec.Code == http.StatusGatewayTimeout {
-					t.Fatalf("unexpected gateway timeout 504 on client disconnect")
+					t.Fatalf("unexpected Bxtion timeout 504 on client disconnect")
 				}
 			case "grant_revocation", "gateway_shutdown":
 				if rec.Code != http.StatusForbidden {
@@ -570,7 +570,7 @@ func TestMutationReleasesProjectLockOnEnd(t *testing.T) {
 				defer cancelLock()
 				unlock, err := proxy.lockProject(lockCtx, "staging")
 				if err != nil {
-					t.Fatalf("project lock still held after gateway shutdown: %v", err)
+					t.Fatalf("project lock still held after Bxtion shutdown: %v", err)
 				}
 				unlock()
 				return
@@ -604,7 +604,7 @@ func (h *testHarness) doCtx(ctx context.Context, method, path, token, body strin
 
 // One session whose dispatch hangs upstream blocks every other session's
 // mutation in the project (reads pass) until its client disconnects, its grant
-// ends, or the gateway shuts down. Other projects are unaffected, and a waiter
+// ends, or Bxtion shuts down. Other projects are unaffected, and a waiter
 // leaves when its own client cancels.
 func TestProjectLockBlocksConcurrentMutations(t *testing.T) {
 	h := newTestHarness(t)

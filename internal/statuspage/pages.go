@@ -30,7 +30,7 @@ const (
 	messageForbidden       = "Your account cannot view this page."
 	messageNotFound        = "This page could not be found."
 	messageMethod          = "This action is unavailable from this page."
-	messageUnavailable     = "The gateway could not complete the request. Try again."
+	messageUnavailable     = "Bxtion could not complete the request. Try again."
 	messageFormExpired     = "Form expired. Go back, reload the page, and try again."
 	messageInvalidForm     = "The form could not be read. Reload the page and try again."
 	approvalTargetError    = "This request contains a target that cannot be displayed safely, so it cannot be approved."
@@ -116,7 +116,7 @@ func renderPage(w http.ResponseWriter, status int, tmpl *template.Template, data
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := tmpl.Execute(&body, data); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte("<!doctype html><html lang=\"en\"><title>Gateway</title><h1>Page Unavailable</h1><p>Reload the page to try again.</p></html>"))
+		_, _ = w.Write([]byte("<!doctype html><html lang=\"en\"><title>Bxtion</title><h1>Page Unavailable</h1><p>Reload the page to try again.</p></html>"))
 		return
 	}
 	w.WriteHeader(status)
@@ -196,11 +196,15 @@ type grantAction struct {
 	// RevokeText is the visible text of the touch swipe button; it says
 	// "Revoke Grant" when the grant holds more than one permission, since
 	// revoking any of its rows revokes all of them.
-	RevokeText   string
-	Approver     string
-	ApproverName string
-	AutoApproved bool
-	LastUsedAt   string
+	RevokeText     string
+	Approver       string
+	ApproverName   string
+	AutoApproved   bool
+	AutoIntentID   string
+	AutoDecider    string
+	AutoModel      string
+	AutoConfidence string
+	LastUsedAt     string
 }
 
 type rightBadge struct {
@@ -213,11 +217,13 @@ type permissionRow struct {
 	EvidenceKind         string
 	CloudflareResource   string
 	HideVerifiedID       bool
-	UnsafeTipID          string
+	WarningTipID         string
 	Action               string
 	Target               string
 	EscapedTarget        string
 	Dangerous            bool
+	GitHubToken          bool
+	GitHubTokenWarning   string
 	DefaultBranch        credservice.DefaultBranchEvidence
 	DefaultBranchPattern bool
 	DefaultBranchName    string
@@ -230,13 +236,19 @@ type permissionRow struct {
 	// RepoProblem says why a repository failed its decision-time check.
 	RepoProblem string
 	// Unavailable marks a grant the page cannot describe.
-	Unavailable          bool
-	RepoID               int64
-	IPRestricted         bool
-	AllowedIPs           string
-	ReportedIP           string
-	Raw                  bool
-	RawDeliverable       bool
+	Unavailable    bool
+	RepoID         int64
+	IPRestricted   bool
+	AllowedIPs     string
+	ReportedIP     string
+	Raw            bool
+	RawDeliverable bool
+	// Stored secret pairs: who stored it, the description that agent
+	// supplied (shown as unverified) and whether it is deleted.
+	StoredRedeem         bool
+	StoredBy             string
+	StoredDescription    string
+	StoredGone           bool
 	MaxRedemptions       int
 	RemainingRedemptions *int
 	Scoped               bool
@@ -244,6 +256,10 @@ type permissionRow struct {
 	Extension            bool
 	Term                 grantTerm
 	Grant                *grantAction
+}
+
+func (r permissionRow) Warnings() []permissionWarning {
+	return pairWarnings(r)
 }
 
 type repoRightItem struct {
@@ -326,6 +342,9 @@ type revokeContext struct {
 }
 
 type permissionListView struct {
+	// Capabilities are the sets of pairs requested through a capability,
+	// listed before Entries.
+	Capabilities   []capabilityGroupView
 	Entries        []permissionEntry
 	SharedTerm     *grantTerm
 	SharedApprover *grantAction
@@ -366,14 +385,14 @@ func (v permissionListView) Revoke(grant *grantAction) revokeContext {
 }
 
 var repoPermissionBadges = map[string]rightBadge{
-	githubpolicy.PermContentsRead:      {Label: "Contents Read", Class: "right-read"},
-	githubpolicy.PermContentsWrite:     {Label: "Contents Write", Class: "right-write"},
-	githubpolicy.PermPullRequestsRead:  {Label: "Pull Requests Read", Class: "right-pr"},
-	githubpolicy.PermPullRequestsWrite: {Label: "Pull Requests Write", Class: "right-pr"},
-	githubpolicy.PermIssuesRead:        {Label: "Issues Read", Class: "right-issue"},
-	githubpolicy.PermIssuesWrite:       {Label: "Issues Write", Class: "right-issue"},
-	githubpolicy.PermActionsRead:       {Label: "Actions Read", Class: "right-read"},
-	githubpolicy.PermActionsWrite:      {Label: "Actions Write", Class: "right-ci-rerun"},
+	githubpolicy.PermContentsRead:      {Label: "Contents:Read", Class: "right-read"},
+	githubpolicy.PermContentsWrite:     {Label: "Contents:Write", Class: "right-write"},
+	githubpolicy.PermPullRequestsRead:  {Label: "PR:Read", Class: "right-pr"},
+	githubpolicy.PermPullRequestsWrite: {Label: "PR:Write", Class: "right-pr"},
+	githubpolicy.PermIssuesRead:        {Label: "Issues:Read", Class: "right-issue"},
+	githubpolicy.PermIssuesWrite:       {Label: "Issues:Write", Class: "right-issue"},
+	githubpolicy.PermActionsRead:       {Label: "Actions:Read", Class: "right-read"},
+	githubpolicy.PermActionsWrite:      {Label: "Actions:Write", Class: "right-ci-rerun"},
 }
 
 func repoPermissionBadge(permission, fallback string) rightBadge {
@@ -384,26 +403,32 @@ func repoPermissionBadge(permission, fallback string) rightBadge {
 }
 
 var permissionActions = map[string]string{
-	githubpolicy.PermContentsRead:      "GitHub Contents Read",
-	githubpolicy.PermContentsWrite:     "GitHub Contents Write",
-	githubpolicy.PermPullRequestsRead:  "GitHub Pull Requests Read",
-	githubpolicy.PermPullRequestsWrite: "GitHub Pull Requests Write",
-	githubpolicy.PermIssuesRead:        "GitHub Issues Read",
-	githubpolicy.PermIssuesWrite:       "GitHub Issues Write",
-	githubpolicy.PermActionsRead:       "GitHub Actions Read",
-	githubpolicy.PermActionsWrite:      "GitHub Actions Write",
-	"aws:assume":                       "AWS Role",
-	"hcloud:read":                      "Hetzner Cloud Read",
-	"hcloud:write":                     "Hetzner Cloud Write",
-	"hcloud:dangerous":                 "Hetzner Cloud Dangerous Actions",
-	"hcloud:dns":                       "Hetzner Cloud DNS",
-	"hetzner:storage:read":             "Hetzner Storage Read",
-	"hetzner:storage:write":            "Hetzner Storage Write",
-	"hetzner:storage:dangerous":        "Hetzner Storage Dangerous Actions",
-	secretpolicy.PermTokenUse:          "API Secret",
-	secretpolicy.PermTokenRaw:          "Raw Secret",
-	"sign:commit":                      "Sign Commits",
-	logpolicy.PermLogs:                 "Read Gateway Logs",
+	githubpolicy.PermToken:             githubpolicy.TokenLabel,
+	githubpolicy.PermContentsRead:      "GitHub Contents:Read",
+	githubpolicy.PermContentsWrite:     "GitHub Contents:Write",
+	githubpolicy.PermPullRequestsRead:  "GitHub PR:Read",
+	githubpolicy.PermPullRequestsWrite: "GitHub PR:Write",
+	githubpolicy.PermIssuesRead:        "GitHub Issues:Read",
+	githubpolicy.PermIssuesWrite:       "GitHub Issues:Write",
+	githubpolicy.PermActionsRead:       "GitHub Actions:Read",
+	githubpolicy.PermActionsWrite:      "GitHub Actions:Write",
+	githubpolicy.PermProjectsRead:      "GitHub Projects:Read",
+	githubpolicy.PermProjectsWrite:     "GitHub Projects:Write",
+	"aws:assume":                       "AWS:Assume",
+	"hcloud:read":                      "Hetzner Cloud:Read",
+	"hcloud:write":                     "Hetzner Cloud:Write",
+	"hcloud:dangerous":                 "Hetzner Cloud:Dangerous",
+	"hcloud:dns":                       "Hetzner Cloud:DNS",
+	"hetzner:storage:read":             "Hetzner Storage:Read",
+	"hetzner:storage:write":            "Hetzner Storage:Write",
+	"hetzner:storage:dangerous":        "Hetzner Storage:Dangerous",
+	secretpolicy.PermTokenUse:          "Secret:Use",
+	secretpolicy.PermTokenRaw:          "Secret:Raw",
+	secretpolicy.PermTokenRedeem:       "Secret:Redeem",
+	secretpolicy.PermTokenDelete:       "Secret:Delete",
+	sshpolicy.PermSignCommit:           "Signing:Commit",
+	sshpolicy.PermSignTag:              "Signing:Tag",
+	logpolicy.PermLogs:                 "Gateway Logs:Read",
 }
 
 func permissionAction(permission string) string {
@@ -411,16 +436,16 @@ func permissionAction(permission string) string {
 		return action
 	}
 	if scope, ok := strings.CutPrefix(permission, cloudflare.PermissionPrefix); ok && scope != "" {
-		return "Cloudflare (" + scope + ")"
+		return "Cloudflare:" + scope
 	}
 	if strings.HasPrefix(permission, sshpolicy.PermissionPrefix) {
 		box, account, mode, err := sshpolicy.ParsePermission(permission, nil)
 		if err == nil && box != "" {
 			switch mode {
 			case "exec":
-				return "SSH Exec as " + account
+				return "SSH:Exec as " + account
 			default:
-				return "SSH as " + account
+				return "SSH:Shell as " + account
 			}
 		}
 	}
@@ -431,11 +456,15 @@ func newPermissionRow(pair grants.Pair, repoName string, scope []grants.Pair) (p
 	row := permissionRow{
 		IconKind: permissionIconKind(pair.Permission),
 		Action:   permissionAction(pair.Permission), Target: pair.Target.String(),
-		Dangerous: pair.Permission == "hcloud:dangerous" || pair.Permission == "hetzner:storage:dangerous",
-		Scoped:    scope != nil,
+		Dangerous:   pair.Permission == "hcloud:dangerous" || pair.Permission == "hetzner:storage:dangerous" || pair.Permission == githubpolicy.PermToken,
+		GitHubToken: pair.Permission == githubpolicy.PermToken,
+		Scoped:      scope != nil,
+	}
+	if row.GitHubToken {
+		row.GitHubTokenWarning = githubpolicy.TokenWarning
 	}
 	if row.Action == "" || pair.Target.Kind < grants.TargetNone || pair.Target.Kind >= grantval.TargetKindCount ||
-		(pair.Target.Kind == grants.TargetNone && pair.Permission != sshpolicy.PermSignCommit && pair.Permission != logpolicy.PermLogs) ||
+		(pair.Target.Kind == grants.TargetNone && !sshpolicy.IsSignPermission(pair.Permission) && pair.Permission != logpolicy.PermLogs && pair.Permission != githubpolicy.PermToken) ||
 		(pair.Target.Kind != grants.TargetNone && strings.TrimSpace(row.Target) == "") {
 		return row, false
 	}
@@ -452,9 +481,30 @@ func newPermissionRow(pair grants.Pair, repoName string, scope []grants.Pair) (p
 	return row, true
 }
 
+type intentApproveView struct {
+	IntentID         string
+	Text             string
+	ReplacesIntentID string
+	ReplacesText     string
+	CurrentLines     []intentDiffLine
+	ProposedLines    []intentDiffLine
+	LineCount        int
+	ByteCount        int
+	Term             grantTerm
+}
+
+func countIntentLines(text string) int {
+	if text == "" {
+		return 0
+	}
+	norm := strings.TrimSuffix(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	return strings.Count(norm, "\n") + 1
+}
+
 type approveViewData struct {
 	pageData
 	View             *credservice.ApprovePageView
+	Intent           *intentApproveView
 	Permissions      permissionListView
 	ExpiresAt        string
 	HasRemaining     bool
@@ -496,11 +546,11 @@ func repoProblemText(err error) string {
 	}
 	switch cause {
 	case credservice.RepositoryNotFound:
-		return "GitHub does not show this repository to the gateway's GitHub credential any more. It was deleted, renamed, or made inaccessible."
+		return "GitHub does not show this repository to Bxtion's GitHub credential any more. It was deleted, renamed, or made inaccessible."
 	case credservice.RepositoryLookupFailed:
-		return "The gateway could not check this repository with GitHub. Try again."
+		return "Bxtion could not check this repository with GitHub. Try again."
 	case credservice.RepositoryRateLimited:
-		msg := "GitHub is rate limiting the gateway's GitHub credential, so the gateway could not check this repository."
+		msg := "GitHub is rate limiting Bxtion's GitHub credential, so Bxtion could not check this repository."
 		var limited *githubpolicy.RateLimitError
 		if errors.As(err, &limited) {
 			return msg + " Try again after " + limited.RetryAfter.String() + "."
@@ -509,21 +559,50 @@ func repoProblemText(err error) string {
 	case credservice.RepositoryMoved:
 		return "GitHub reports that this repository was renamed or transferred. The agent must request it under its current name."
 	case credservice.RepositoryLookupRefused:
-		return "GitHub refused the gateway's lookup of this repository: the gateway's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit. Retrying immediately will not help."
+		return "GitHub refused Bxtion's lookup of this repository: Bxtion's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit. Retrying immediately will not help."
 	case credservice.RepositoryIdentityChanged:
 		return "This name now leads to a different repository than the one requested. It was deleted and recreated, or another repository took its name."
 	default:
-		return "The gateway could not check this repository with GitHub."
+		return "Bxtion could not check this repository with GitHub."
 	}
 }
 
 func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalEvidenceError) (approveViewData, string) {
 	data := approveViewData{View: view, AllVerified: true}
 	identity := view.Identity
-	if len(view.Pairs) == 0 || !slices.EqualFunc(view.PairViews, view.Pairs, func(p credservice.ApprovePairView, pair grants.Pair) bool {
+	if (view.Intent == nil && len(view.Pairs) == 0) ||
+		(view.State == credservice.RequestPending &&
+			(view.Terms == "" || view.RequestNonce == "" || identity.Name == "" || identity.Client == "")) {
+		return data, approvalDetailsMissing
+	}
+	if view.Intent != nil {
+		if view.Intent.IntentID == "" || strings.TrimSpace(view.Intent.Text) == "" {
+			return data, approvalDetailsMissing
+		}
+		term := grantTerm{
+			Lifetime: grantLifetime("", view.Intent.Lifetime, view.Intent.Refresh, view.Intent.MaxLifetime),
+		}
+		iv := &intentApproveView{
+			IntentID:         view.Intent.IntentID,
+			Text:             view.Intent.Text,
+			ReplacesIntentID: view.Intent.ReplacesIntentID,
+			ReplacesText:     view.Intent.ReplacesText,
+			LineCount:        countIntentLines(view.Intent.Text),
+			ByteCount:        len(view.Intent.Text),
+			Term:             term,
+		}
+		if view.Intent.ReplacesIntentID != "" {
+			iv.CurrentLines, iv.ProposedLines = computeIntentSideDiff(view.Intent.ReplacesText, view.Intent.Text)
+		}
+		data.Intent = iv
+	}
+	if len(view.Pairs) == 0 {
+		data.CanDecide = view.State == credservice.RequestPending
+		return data, ""
+	}
+	if !slices.EqualFunc(view.PairViews, view.Pairs, func(p credservice.ApprovePairView, pair grants.Pair) bool {
 		return p.Pair == pair && (p.Lifetime == "never" || p.AccessDuration > 0)
-	}) || (view.State == credservice.RequestPending &&
-		(view.Terms == "" || view.RequestNonce == "" || identity.Name == "" || identity.Client == "")) {
+	}) {
 		return data, approvalDetailsMissing
 	}
 	inputs := make([]permissionInput, 0, len(view.PairViews))
@@ -534,7 +613,9 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 		}
 		row.HideVerifiedID = true
 		if row.Raw {
-			row.UnsafeTipID = fmt.Sprintf("unsafe-tip-%d", i)
+			row.WarningTipID = fmt.Sprintf("unsafe-tip-%d", i)
+		} else if row.GitHubToken {
+			row.WarningTipID = fmt.Sprintf("github-token-tip-%d", i)
 		}
 		row.Term = grantTerm{Lifetime: grantLifetime(pv.Lifetime, pv.AccessDuration, pv.Refresh, pv.MaxLifetime)}
 		row.Extension = pv.Extension
@@ -545,7 +626,14 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 		data.AllVerified = data.AllVerified && !row.Unverified
 		inputs = append(inputs, permissionInput{PairView: pv, Row: row})
 	}
-	entries, sharedTerm, _, ok := buildPermissionEntries(inputs, collidingRepoNames(view.PairViews))
+	colliding := collidingRepoNames(view.PairViews)
+	keys := make([]capabilityGroupKey, len(view.PairViews))
+	for i, pv := range view.PairViews {
+		keys[i] = capabilityGroupKey{Ref: pv.Capability, DefID: pv.CapabilityDefID}
+	}
+	groups, grouped, rest := splitCapabilityInputs(inputs, keys)
+	sharedTerm, _ := sharedTermAndApprover(inputs)
+	entries, ok := buildPermissionEntriesWith(rest, colliding, sharedTerm, nil)
 	if !ok {
 		return data, approvalTargetError
 	}
@@ -554,19 +642,55 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 		SharedTerm: sharedTerm,
 		CardClass:  "card permissions",
 	}
+	for _, key := range groups {
+		groupInputs := grouped[key]
+		description := ""
+		for _, in := range groupInputs {
+			if in.PairView.CapabilityDescription != "" {
+				description = in.PairView.CapabilityDescription
+				break
+			}
+		}
+		if description == "" {
+			for _, d := range view.Capabilities {
+				if d.Name == key.Ref.Name {
+					description = d.Description
+					break
+				}
+			}
+		}
+		groupShared, _ := sharedTermAndApprover(groupInputs)
+		if sharedTerm != nil {
+			groupShared = sharedTerm
+		}
+		group, ok := buildCapabilityGroup(key.Ref, description, groupInputs, colliding, permissionListView{SharedTerm: groupShared})
+		if !ok {
+			return data, approvalTargetError
+		}
+		if sharedTerm == nil && groupShared != nil {
+			group.SharedTerm = groupShared
+		}
+		data.Permissions.Capabilities = append(data.Permissions.Capabilities, group)
+	}
 	data.CanDecide = view.State == credservice.RequestPending
 	return data, ""
 }
 
 func hasGrantApprover(g *grantAction) bool {
-	return g != nil && (g.AutoApproved || g.Approver != "")
+	return g != nil && (g.AutoApproved || g.AutoIntentID != "" || g.Approver != "")
 }
 
 func sameGrantApprover(a, b *grantAction) bool {
 	if !hasGrantApprover(a) || !hasGrantApprover(b) {
 		return false
 	}
-	return a.AutoApproved == b.AutoApproved && a.Approver == b.Approver && a.ApproverName == b.ApproverName
+	return a.AutoApproved == b.AutoApproved &&
+		a.AutoIntentID == b.AutoIntentID &&
+		a.AutoDecider == b.AutoDecider &&
+		a.AutoModel == b.AutoModel &&
+		a.AutoConfidence == b.AutoConfidence &&
+		a.Approver == b.Approver &&
+		a.ApproverName == b.ApproverName
 }
 
 func sameGrantID(a, b *grantAction) bool {
@@ -624,7 +748,9 @@ func collidingRepoNames(pvs []credservice.ApprovePairView) map[string]bool {
 	return colliding
 }
 
-func buildPermissionEntries(inputs []permissionInput, colliding map[string]bool) ([]permissionEntry, *grantTerm, *grantAction, bool) {
+// sharedTermAndApprover returns the term and the approver every input
+// shares, or nil for each that differs.
+func sharedTermAndApprover(inputs []permissionInput) (*grantTerm, *grantAction) {
 	var sharedTerm *grantTerm
 	if len(inputs) > 0 {
 		first := inputs[0].Row.Term
@@ -655,7 +781,12 @@ func buildPermissionEntries(inputs []permissionInput, colliding map[string]bool)
 			sharedApprover = &cp
 		}
 	}
+	return sharedTerm, sharedApprover
+}
 
+// buildPermissionEntriesWith builds the rows of inputs for a list whose
+// shared term and approver are sharedTerm and sharedApprover.
+func buildPermissionEntriesWith(inputs []permissionInput, colliding map[string]bool, sharedTerm *grantTerm, sharedApprover *grantAction) ([]permissionEntry, bool) {
 	repoEntries := make([]permissionEntry, 0, len(inputs))
 	repoBranches := make([][]repoSubtargetRow, 0, len(inputs))
 	otherEntries := make([]permissionEntry, 0, len(inputs))
@@ -725,7 +856,7 @@ func buildPermissionEntries(inputs []permissionInput, colliding map[string]bool)
 			}
 			repoBranches[idx] = appendRepoSubtarget(repoBranches[idx], target, badge, isWrite, row)
 		default:
-			return nil, nil, nil, false
+			return nil, false
 		}
 	}
 	for i, branches := range repoBranches {
@@ -738,7 +869,7 @@ func buildPermissionEntries(inputs []permissionInput, colliding map[string]bool)
 			}
 		}
 	}
-	return append(repoEntries, otherEntries...), sharedTerm, sharedApprover, true
+	return append(repoEntries, otherEntries...), true
 }
 
 func appendRepoSubtarget(list []repoSubtargetRow, target string, badge rightBadge, isWrite bool, row permissionRow) []repoSubtargetRow {
@@ -823,6 +954,8 @@ func reviewPermission(pv credservice.ApprovePairView) (permissionRow, bool) {
 	row.ReportedIP = pv.AWSSourceIP
 	row.Raw = pv.Pair.Permission == secretpolicy.PermTokenRaw
 	row.RawDeliverable = pv.RawDeliverable
+	row.StoredRedeem = pv.Pair.Permission == secretpolicy.PermTokenRedeem
+	row.StoredBy, row.StoredDescription, row.StoredGone = pv.StoredBy, pv.StoredDescription, pv.StoredGone
 	row.MaxRedemptions = pv.MaxRedemptions
 	row.RemainingRedemptions = pv.RemainingRedemptions
 	row.RepoID = pv.RepoID
@@ -837,6 +970,11 @@ func reviewPermission(pv credservice.ApprovePairView) (permissionRow, bool) {
 			row.EvidenceKind = "Cloudflare account"
 		}
 		row.Unverified = pv.CloudflareResource == ""
+	case secretpolicy.IsStoredPermission(pv.Pair.Permission):
+		// A deleted stored secret cannot be approved: block the Approve
+		// button as for any target that no longer checks out.
+		row.EvidenceKind = "Stored secret"
+		row.Unverified = pv.StoredGone
 	}
 	return row, ok
 }
@@ -898,6 +1036,8 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	case errors.Is(err, credservice.ErrApprovalTermsChanged):
 		h.renderApprove(ctx, w, r, sess, id, http.StatusConflict, approvalTermsChanged, "warning", nil)
+	case errors.Is(err, credservice.ErrStoredSecretGone):
+		h.renderApprove(ctx, w, r, sess, id, http.StatusConflict, "A stored secret in this request has been deleted, so it cannot be approved. Decline it; the agent can ask again if the secret is stored again.", "warning", nil)
 	case errors.Is(err, credservice.ErrRequestNotPending), errors.Is(err, credservice.ErrInvalidSession):
 		h.renderApprove(ctx, w, r, sess, id, http.StatusConflict, "", "", nil)
 	case errors.Is(err, credservice.ErrNotAuthorized):
@@ -905,7 +1045,7 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 	case errors.Is(err, credservice.ErrRequestNotFound):
 		h.renderError(w, r, sess, http.StatusNotFound, messageNotFound)
 	default:
-		h.renderApprove(ctx, w, r, sess, id, http.StatusServiceUnavailable, "The gateway could not save your decision. Review the request and try again.", "danger", nil)
+		h.renderApprove(ctx, w, r, sess, id, http.StatusServiceUnavailable, "Bxtion could not save your decision. Review the request and try again.", "danger", nil)
 	}
 }
 
@@ -981,11 +1121,24 @@ func (h *Handler) writeReview(w http.ResponseWriter, r *http.Request, sess *uiSe
 	}
 }
 
+type activeIntentView struct {
+	AuthorityID     string
+	ID              string
+	Text            string
+	Lifetime        string
+	Term            grantTerm
+	ApprovedBy      string
+	ExpiresAt       string
+	CachedDecisions int
+	CanManage       bool
+}
+
 type activeAgent struct {
 	credservice.SessionView
 	Summary       string
 	ExpirySummary string
 	RiskMarkers   []string
+	ActiveIntents []activeIntentView
 	Permissions   permissionListView
 }
 
@@ -1043,27 +1196,37 @@ func agentRiskMarkers(inputs []permissionInput) []string {
 	return markers
 }
 
-func agentSummaryParts(identity credservice.SessionView, entries []permissionEntry) (string, string) {
+func agentSummaryParts(identity credservice.SessionView, entries []permissionEntry, capabilityGroups []capabilityGroupView) (string, string) {
 	var parts []string
 	if len(identity.Grants) > 0 {
 		parts = append(parts, countText(len(identity.Grants), "grant", "grants"))
-		repos := 0
+		repos := make(map[string]struct{})
 		for _, entry := range entries {
 			if entry.Repo != nil {
-				repos++
+				repos[entry.Repo.Name] = struct{}{}
 			}
 		}
-		if repos > 0 {
-			parts = append(parts, countText(repos, "repository", "repositories"))
+		for _, group := range capabilityGroups {
+			for _, entry := range group.List.Entries {
+				if entry.Repo != nil {
+					repos[entry.Repo.Name] = struct{}{}
+				}
+			}
+		}
+		if len(repos) > 0 {
+			parts = append(parts, countText(len(repos), "repository", "repositories"))
 		}
 	} else {
 		parts = append(parts, "No active grants")
 	}
+	if len(identity.Intents) > 0 {
+		parts = append(parts, countText(len(identity.Intents), "intent", "intents"))
+	}
 	if identity.PendingRequests > 0 {
 		parts = append(parts, countText(identity.PendingRequests, "pending request", "pending requests"))
 	}
-	if identity.TokenizedSecrets > 0 {
-		parts = append(parts, countText(identity.TokenizedSecrets, "tokenized secret", "tokenized secrets"))
+	if identity.StoredSecrets > 0 {
+		parts = append(parts, countText(identity.StoredSecrets, "stored secret", "stored secrets"))
 	}
 	if identity.HasSSHCertificate {
 		parts = append(parts, "Live SSH certificate")
@@ -1172,8 +1335,10 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 	colliding := collidingRepoNames(allPairs)
 	for agentIdx, identity := range snap.Sessions {
 		inputs := make([]permissionInput, 0, len(identity.Grants))
+		var keys []capabilityGroupKey
 		itemIdx := 0
 		for _, grant := range identity.Grants {
+			groupKey := capabilityGroupKey{Ref: grant.Capability, DefID: grant.CapabilityDefID}
 			term := grantTerm{Lifetime: grantLifetime(grant.Lifetime, grant.AccessDuration, grant.Refreshable, grant.MaxLifetime)}
 			if !grant.ExpiresAt.IsZero() {
 				term.ExpiresAt = displayDate(grant.ExpiresAt)
@@ -1181,13 +1346,21 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 			if grant.Refreshable && grant.Deadline.After(grant.ExpiresAt) {
 				term.EndsBy = displayDate(grant.Deadline)
 			}
+			autoConf := ""
+			if grant.AutoConfidence != nil {
+				autoConf = fmt.Sprintf("%.2f", *grant.AutoConfidence)
+			}
 			baseAction := grantAction{
-				AuthorityID:  identity.ID,
-				GrantID:      grant.ID,
-				CanRevoke:    data.CanRevokeAll || grant.OwnedByActor,
-				Approver:     grant.ApprovedBy,
-				ApproverName: sess.displayNameFor(grant.ApprovedBy),
-				AutoApproved: grant.AutoApproved,
+				AuthorityID:    identity.ID,
+				GrantID:        grant.ID,
+				CanRevoke:      data.CanRevokeAll || grant.OwnedByActor,
+				Approver:       grant.ApprovedBy,
+				ApproverName:   sess.displayNameFor(grant.ApprovedBy),
+				AutoApproved:   grant.AutoApproved,
+				AutoIntentID:   grant.AutoIntentID,
+				AutoDecider:    grant.AutoDecider,
+				AutoModel:      grant.AutoModel,
+				AutoConfidence: autoConf,
 			}
 			if !grant.LastUsedAt.IsZero() {
 				baseAction.LastUsedAt = displayDate(grant.LastUsedAt)
@@ -1206,6 +1379,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 				action.RevokeText = grantRevokeText(1)
 				row.Grant = &action
 				inputs = append(inputs, permissionInput{Row: row})
+				keys = append(keys, groupKey)
 				itemIdx++
 				continue
 			}
@@ -1221,7 +1395,9 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 				}
 				row.HideVerifiedID = true
 				if row.Raw {
-					row.UnsafeTipID = fmt.Sprintf("unsafe-tip-%d-%d", agentIdx, itemIdx)
+					row.WarningTipID = fmt.Sprintf("unsafe-tip-%d-%d", agentIdx, itemIdx)
+				} else if row.GitHubToken {
+					row.WarningTipID = fmt.Sprintf("github-token-tip-%d-%d", agentIdx, itemIdx)
 				}
 				row.Term = term
 				_, repoName := repoGroupKeyAndName(pv)
@@ -1238,22 +1414,76 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 				grantInputs[i].Row.Grant = &action
 			}
 			inputs = append(inputs, grantInputs...)
-		}
-		entries, sharedTerm, sharedApprover, ok := buildPermissionEntries(inputs, colliding)
-		if !ok {
-			entries = make([]permissionEntry, 0, len(inputs))
-			for _, in := range inputs {
-				r := in.Row
-				entries = append(entries, permissionEntry{Row: &r})
+			for range grantInputs {
+				keys = append(keys, groupKey)
 			}
 		}
-		summary, expirySummary := agentSummaryParts(identity, entries)
+		groups, grouped, rest := splitCapabilityInputs(inputs, keys)
+		sharedTerm, sharedApprover := sharedTermAndApprover(inputs)
+		entries, ok := buildPermissionEntriesWith(rest, colliding, sharedTerm, sharedApprover)
+		if !ok {
+			entries = plainEntries(rest)
+		}
+		var capabilityGroups []capabilityGroupView
+		for _, key := range groups {
+			groupInputs := grouped[key]
+			access := sessionCapability(identity, key, groupInputs)
+			description := access.Description
+			if description == "" {
+				for _, in := range groupInputs {
+					if in.PairView.CapabilityDescription != "" {
+						description = in.PairView.CapabilityDescription
+						break
+					}
+				}
+			}
+			list := permissionListView{SharedTerm: sharedTerm, SharedApprover: sharedApprover, CSRFToken: page.CSRFToken}
+			group, ok := buildCapabilityGroup(key.Ref, description, groupInputs, colliding, list)
+			if !ok {
+				group = capabilityGroupView{Name: key.Ref.Name, Target: key.Ref.Target, Description: description, List: list}
+				group.List.Entries, group.List.CardClass = plainEntries(groupInputs), "capability-pairs"
+			}
+			group.Partial = access.Partial
+			for _, pair := range access.Pairs {
+				if !pair.Live {
+					group.Ended = append(group.Ended, strings.TrimSpace(pair.Permission+" "+pair.Target))
+				}
+			}
+			if access.ExpiresAt != nil {
+				group.Term = "Expires " + displayDate(*access.ExpiresAt)
+			}
+			capabilityGroups = append(capabilityGroups, group)
+		}
+		summary, expirySummary := agentSummaryParts(identity, entries, capabilityGroups)
+		activeIntents := make([]activeIntentView, 0, len(identity.Intents))
+		for _, it := range identity.Intents {
+			term := grantTerm{
+				Lifetime:  grantLifetime(it.Lifetime, it.AccessDuration, it.Refreshable, it.MaxDuration),
+				ExpiresAt: displayDate(it.ExpiresAt),
+			}
+			if it.Refreshable && it.Deadline.After(it.ExpiresAt) {
+				term.EndsBy = displayDate(it.Deadline)
+			}
+			activeIntents = append(activeIntents, activeIntentView{
+				AuthorityID:     identity.ID,
+				ID:              it.ID,
+				Text:            it.Text,
+				Lifetime:        it.Lifetime,
+				Term:            term,
+				ApprovedBy:      it.ApprovedBy,
+				ExpiresAt:       displayDate(it.ExpiresAt),
+				CachedDecisions: it.CachedDecisions,
+				CanManage:       data.CanRevokeAll || it.OwnedByActor,
+			})
+		}
 		agent := activeAgent{
 			SessionView:   identity,
 			Summary:       summary,
 			ExpirySummary: expirySummary,
 			RiskMarkers:   agentRiskMarkers(inputs),
+			ActiveIntents: activeIntents,
 			Permissions: permissionListView{
+				Capabilities:   capabilityGroups,
 				Entries:        entries,
 				SharedTerm:     sharedTerm,
 				SharedApprover: sharedApprover,

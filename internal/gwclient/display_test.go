@@ -55,7 +55,7 @@ func TestFormatClientErrorSentinelDoesNotLeakWrappedChain(t *testing.T) {
 
 func TestFormatClientErrorDistinguishesServerCertFailures(t *testing.T) {
 	const canary = "cert-detail-canary-9922"
-	const wantCert = "gateway server certificate verification failed"
+	const wantCert = "Bxtion server certificate verification failed"
 
 	certCases := []struct {
 		name string
@@ -63,7 +63,7 @@ func TestFormatClientErrorDistinguishesServerCertFailures(t *testing.T) {
 	}{
 		{"pinned_sentinel", fmt.Errorf("%w: %s", tlsutil.ErrServerCertVerification, canary)},
 		{"url_wrapped_pinned", &url.Error{Op: "Get", URL: "https://gw/" + canary, Err: fmt.Errorf("%w: pin mismatch", tlsutil.ErrServerCertVerification)}},
-		{"transport_wrapped_pinned", wrapTransportError("could not reach gateway", &url.Error{Op: "Get", URL: "https://gw", Err: tlsutil.ErrServerCertVerification})},
+		{"transport_wrapped_pinned", wrapTransportError("could not reach Bxtion", &url.Error{Op: "Get", URL: "https://gw", Err: tlsutil.ErrServerCertVerification})},
 		{"unknown_authority", &url.Error{Op: "Get", URL: "https://gw/" + canary, Err: x509.UnknownAuthorityError{}}},
 		{"hostname_error", &url.Error{Op: "Get", URL: "https://gw/" + canary, Err: x509.HostnameError{Host: canary}}},
 		{"tls_cert_verification_error", &url.Error{Op: "Get", URL: "https://gw/" + canary, Err: &tls.CertificateVerificationError{Err: errors.New(canary)}}},
@@ -81,10 +81,10 @@ func TestFormatClientErrorDistinguishesServerCertFailures(t *testing.T) {
 		})
 	}
 
-	// Non-certificate transport errors still report "could not reach gateway".
+	// Non-certificate transport errors still report "could not reach Bxtion".
 	netErr := &url.Error{Op: "Get", URL: "https://gw/" + canary, Err: errors.New("connection refused " + canary)}
-	if got := FormatClientError(netErr); got != "could not reach gateway" {
-		t.Fatalf("FormatClientError(netErr) = %q, want %q", got, "could not reach gateway")
+	if got := FormatClientError(netErr); got != "could not reach Bxtion" {
+		t.Fatalf("FormatClientError(netErr) = %q, want %q", got, "could not reach Bxtion")
 	}
 }
 
@@ -102,17 +102,17 @@ func TestFormatClientErrorClassifiesProxyConfigFailures(t *testing.T) {
 		},
 		{
 			name: "transport_wrapped_invalid_proxy",
-			err:  wrapTransportError("could not reach gateway", &url.Error{Op: "Post", URL: "https://gw/" + canary, Err: tlsutil.ErrInvalidProxyURL}),
+			err:  wrapTransportError("could not reach Bxtion", &url.Error{Op: "Post", URL: "https://gw/" + canary, Err: tlsutil.ErrInvalidProxyURL}),
 			want: tlsutil.ErrInvalidProxyURL.Error(),
 		},
 		{
 			name: "ssh_dial_wrapped_invalid_proxy",
-			err:  fmt.Errorf("dial gateway SSH: %w", fmt.Errorf("tlsutil: %w", tlsutil.ErrInvalidProxyURL)),
+			err:  fmt.Errorf("dial Bxtion SSH: %w", fmt.Errorf("tlsutil: %w", tlsutil.ErrInvalidProxyURL)),
 			want: tlsutil.ErrInvalidProxyURL.Error(),
 		},
 		{
 			name: "transport_wrapped_invalid_proxy_ca",
-			err:  wrapTransportError("could not reach gateway", &url.Error{Op: "Post", URL: "https://gw/" + canary, Err: fmt.Errorf("tlsutil: %w: %s", tlsutil.ErrInvalidProxyCAFile, canary)}),
+			err:  wrapTransportError("could not reach Bxtion", &url.Error{Op: "Post", URL: "https://gw/" + canary, Err: fmt.Errorf("tlsutil: %w: %s", tlsutil.ErrInvalidProxyCAFile, canary)}),
 			want: tlsutil.ErrInvalidProxyCAFile.Error(),
 		},
 	} {
@@ -129,9 +129,9 @@ func TestFormatClientErrorClassifiesProxyConfigFailures(t *testing.T) {
 }
 
 func TestFormatClientErrorShowsUnknownGatewayCode(t *testing.T) {
-	apiErr := &RemoteAPIError{Status: http.StatusForbidden, Code: "future_gateway_code"}
-	if got := FormatClientError(apiErr); got != "gateway error (403 future_gateway_code)" {
-		t.Fatalf("FormatClientError(unknown code) = %q, want %q", got, "gateway error (403 future_gateway_code)")
+	apiErr := &RemoteAPIError{Status: http.StatusForbidden, RawCode: "future_gateway_code"}
+	if got := FormatClientError(apiErr); got != "Bxtion error (403 future_gateway_code)" {
+		t.Fatalf("FormatClientError(unknown code) = %q, want %q", got, "Bxtion error (403 future_gateway_code)")
 	}
 }
 
@@ -151,7 +151,7 @@ func TestFormatClientErrorPreservesConfigAndEnvGuidance(t *testing.T) {
 		{
 			name:    "bootstrap_token_unset",
 			err:     func() error { _, err := LoadBootstrapToken(emptyEnv); return err },
-			wantSub: "set GW_CLIENT_TOKEN or GW_CLIENT_TOKEN_FILE to enroll",
+			wantSub: "set BX_CLIENT_TOKEN or BX_CLIENT_TOKEN_FILE to enroll",
 		},
 		{
 			name: "bootstrap_token_both_set",
@@ -162,7 +162,7 @@ func TestFormatClientErrorPreservesConfigAndEnvGuidance(t *testing.T) {
 				}))
 				return err
 			},
-			wantSub: "set only one of GW_CLIENT_TOKEN or GW_CLIENT_TOKEN_FILE, not both",
+			wantSub: "set only one of BX_CLIENT_TOKEN or BX_CLIENT_TOKEN_FILE, not both",
 		},
 		{
 			name: "bootstrap_token_invalid",
@@ -179,7 +179,7 @@ func TestFormatClientErrorPreservesConfigAndEnvGuidance(t *testing.T) {
 				_, err := LoadBootstrapToken(envMap(map[string]string{EnvClientTokenFile: missingFile}))
 				return err
 			},
-			wantSub:   "could not open GW_CLIENT_TOKEN_FILE",
+			wantSub:   "could not open BX_CLIENT_TOKEN_FILE",
 			forbidSub: "does-not-exist-canary",
 		},
 		{
@@ -191,13 +191,13 @@ func TestFormatClientErrorPreservesConfigAndEnvGuidance(t *testing.T) {
 				}))
 				return err
 			},
-			wantSub:   "invalid or unreadable GW_SERVER_CERT",
+			wantSub:   "invalid or unreadable BX_SERVER_CERT",
 			forbidSub: "does-not-exist-canary",
 		},
 		{
 			name:    "ceiling_dirs_relative",
 			err:     func() error { _, err := ParseCeilingDirs("relative/path"); return err },
-			wantSub: "GW_CEILING_DIRECTORIES entries must be clean absolute paths",
+			wantSub: "BX_CEILING_DIRECTORIES entries must be clean absolute paths",
 		},
 		{
 			name: "gw_dir_relative",
@@ -205,7 +205,7 @@ func TestFormatClientErrorPreservesConfigAndEnvGuidance(t *testing.T) {
 				_, err := DiscoverExisting(context.Background(), t.TempDir(), envMap(map[string]string{EnvDir: "relative/gw"}))
 				return err
 			},
-			wantSub:   "GW_DIR must be a clean absolute path",
+			wantSub:   "BX_DIR must be a clean absolute path",
 			forbidSub: "relative/gw",
 		},
 		{
@@ -214,7 +214,7 @@ func TestFormatClientErrorPreservesConfigAndEnvGuidance(t *testing.T) {
 				_, err := gatewaySSHHostSelector(envMap(map[string]string{EnvSSHHost: "bad host name"}))
 				return err
 			},
-			wantSub:   "GW_SSH_HOST is invalid",
+			wantSub:   "BX_SSH_HOST is invalid",
 			forbidSub: "bad host name",
 		},
 		{
@@ -225,7 +225,7 @@ func TestFormatClientErrorPreservesConfigAndEnvGuidance(t *testing.T) {
 				}, "", 0, emptyEnv)
 				return err
 			},
-			wantSub: "no SSH known_hosts file configured; set GW_KNOWN_HOSTS_FILE",
+			wantSub: "no SSH known_hosts file configured; set BX_KNOWN_HOSTS_FILE",
 		},
 		{
 			name: "ssh_host_mismatch",
@@ -235,7 +235,7 @@ func TestFormatClientErrorPreservesConfigAndEnvGuidance(t *testing.T) {
 				}, "other.example", 0, emptyEnv)
 				return err
 			},
-			wantSub: "GW_SSH_HOST",
+			wantSub: "BX_SSH_HOST",
 		},
 	}
 

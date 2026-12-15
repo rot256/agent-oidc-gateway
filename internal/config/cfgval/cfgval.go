@@ -2,7 +2,7 @@
 // the core configuration and the backend configuration packages, and
 // CredentialSummary, the status-page credential row type that config and the
 // backends' credential summaries return, with SSHKeyFingerprint for its
-// fingerprint column. It imports no other gateway package.
+// fingerprint column. It imports no other Bxtion package.
 package cfgval
 
 import (
@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"strings"
@@ -39,19 +40,35 @@ func SSHKeyFingerprint(rawPrivateKey string) string {
 	return ssh.FingerprintSHA256(signer.PublicKey())
 }
 
-// Duration is a time.Duration parsed from YAML strings like "12h" or "60m".
+// Duration is a time.Duration parsed from a Go duration string or a number
+// of 24-hour days, such as "12h", "60m" or "30d".
 type Duration time.Duration
 
 func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
 	if value.Kind != yaml.ScalarNode {
 		return Check("duration must be a string scalar", errors.New("duration must be a string scalar"))
 	}
-	parsed, err := time.ParseDuration(strings.TrimSpace(value.Value))
+	parsed, err := parseDuration(strings.TrimSpace(value.Value))
 	if err != nil {
 		return Check("invalid duration", err)
 	}
 	*d = Duration(parsed)
 	return nil
+}
+
+func parseDuration(s string) (time.Duration, error) {
+	days, ok := strings.CutSuffix(s, "d")
+	if !ok || strings.ContainsAny(days, "hmsuµμn") {
+		return time.ParseDuration(s)
+	}
+	d, err := time.ParseDuration(days + "h")
+	if err != nil {
+		return 0, err
+	}
+	if d < math.MinInt64/24 || d > math.MaxInt64/24 {
+		return 0, errors.New("day duration overflows time.Duration")
+	}
+	return d * 24, nil
 }
 
 func (d Duration) Std() time.Duration {

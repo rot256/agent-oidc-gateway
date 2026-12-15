@@ -9,19 +9,39 @@ import (
 // for the capabilities permission list. Each call returns a new slice.
 func BoxPermissionCapabilities() []grantval.PermissionCapability {
 	return []grantval.PermissionCapability{
-		{Permission: "ssh:<box>:<account>", Description: "Run a command on a configured box as that account. The :exec form restricts the grant to command execution.", TargetFormat: "<box>"},
+		{
+			Permission:   "ssh:<box>:<account>",
+			Description:  "Run a command on a configured box as that account. The :exec form restricts the grant to command execution.",
+			TargetFormat: "<box>",
+			TargetKind:   grantval.CapabilityTargetKindRequired,
+			TargetSyntax: "<box>",
+		},
 	}
 }
 
-// SigningPermissionCapabilities describes the sign:commit permission for
-// the capabilities permission list. Each call returns a new slice.
+// SigningPermissionCapabilities describes the sign:commit and sign:tag
+// permissions for the capabilities permission list. Each call returns a new
+// slice.
 func SigningPermissionCapabilities() []grantval.PermissionCapability {
 	return []grantval.PermissionCapability{
-		{Permission: "sign:commit", Description: "Sign git commits as the owner", TargetFormat: `"" (empty)`},
+		{
+			Permission:   PermSignCommit,
+			Description:  "Sign git commits as the owner",
+			TargetFormat: `"" (empty)`,
+			TargetKind:   grantval.CapabilityTargetKindNone,
+			TargetNote:   "no target",
+		},
+		{
+			Permission:   PermSignTag,
+			Description:  "Sign git tags as the owner",
+			TargetFormat: `"" (empty)`,
+			TargetKind:   grantval.CapabilityTargetKindNone,
+			TargetNote:   "no target",
+		},
 	}
 }
 
-// CommitIdentityCapability is the identity the gateway requires on both the
+// CommitIdentityCapability is the identity Bxtion requires on both the
 // author and the committer of every commit it signs (github.identity, §7).
 // It is a deployment fact, not a secret: it ends up in every signed commit.
 type CommitIdentityCapability struct {

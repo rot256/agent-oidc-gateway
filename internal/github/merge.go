@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -77,7 +78,7 @@ func (s *Service) readMergeGuard(ctx context.Context, auth *credservice.Authoriz
 }
 
 // PRMerge requires github:pull-requests:write on the repository, an allowed
-// base branch (listed in allowed_bases when configured, otherwise any valid
+// base branch (listed in allowed-bases when configured, otherwise any valid
 // branch), and github:contents:write covering that base branch. The PR is
 // re-read immediately before merging and refused if the base changed. The
 // caller's SHA is checked against the freshly read tip and sent unchanged as
@@ -144,7 +145,7 @@ func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*api.PRMergeRes
 		return nil, credservice.ErrAccessDenied
 	}
 	if fresh.BaseRef != initial.BaseRef {
-		s.logWarn(contentsAuth.Client, "github_tool_denied", "session", contentsAuth.SessionID, "grant", contentsAuth.GrantID, "tool", "pr_merge", "reason", "base_changed")
+		s.logWarn(contentsAuth.Client, "github_tool_denied", "session", contentsAuth.SessionID, "grant", contentsAuth.GrantID, "tool", "pr_merge", "reason", auditlog.DenialBaseChanged)
 		return nil, errBaseChanged
 	}
 	if err := s.checkPRBaseAllowed(contentsAuth, "pr_merge", canonRepo, fresh.BaseRef); err != nil {

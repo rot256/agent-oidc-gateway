@@ -336,6 +336,8 @@ def verify_tool_version(tool: dict, bin_dir: Path) -> str:
         timeout=30,
     )
     output = proc.stdout or proc.stderr
+    # External-tool exception: most oracle CLIs (git, ssh, gh, aws, node, hcloud, cf)
+    # provide no machine-readable version output, so we verify the first banner line.
     first_line = output.splitlines()[0] if output else ""
     pattern = tool["version_regex"]
     if re.search(pattern, first_line) is None:
@@ -353,6 +355,12 @@ def main() -> int:
         "--cache-dir",
         help="Optional archive cache directory (re-verified by SHA-256 before extraction)",
     )
+    parser.add_argument(
+        "--tool",
+        action="append",
+        dest="tools",
+        help="Install only the named tool(s) from the manifest (repeatable; default: all)",
+    )
     args = parser.parse_args()
 
     manifest_path = Path(args.manifest).resolve()
@@ -366,6 +374,19 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
+
+    selected_tools = manifest["tools"]
+    if args.tools:
+        requested = set(args.tools)
+        known = {t["name"] for t in manifest["tools"]}
+        unknown = sorted(requested - known)
+        if unknown:
+            print(
+                f"unknown --tool name(s) not in {manifest_path.name}: {', '.join(unknown)}",
+                file=sys.stderr,
+            )
+            return 1
+        selected_tools = [t for t in manifest["tools"] if t["name"] in requested]
 
     dest_root = Path(args.dest).resolve()
     if dest_root.exists():
@@ -382,7 +403,7 @@ def main() -> int:
         cache_dir = Path(temp_cache.name)
 
     try:
-        for tool in manifest["tools"]:
+        for tool in selected_tools:
             if tool["platform"] != want_platform:
                 raise RuntimeError(
                     f"tool {tool['name']} platform {tool['platform']} != {want_platform}"

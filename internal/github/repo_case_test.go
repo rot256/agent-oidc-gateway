@@ -51,8 +51,8 @@ func mixedCaseGitHub(t *testing.T) http.RoundTripper {
 	})
 }
 
-// TestMixedCaseRepository runs gw gh reads against a repository with
-// capitals in its owner and name, resolved by the gateway's real repository
+// TestMixedCaseRepository runs bx gh reads against a repository with
+// capitals in its owner and name, resolved by Bxtion's real repository
 // resolver against a GitHub that answers in its canonical spelling, under a
 // grant approved for the canonical spelling and under standing access, with
 // the agent spelling the repository either way.
@@ -71,7 +71,7 @@ func TestMixedCaseRepository(t *testing.T) {
 			}
 			cfg := &config.Config{
 				Instance:         "gw1",
-				CredentialGroups: map[string][]string{"reads": {"github:read " + mixedCaseRepo}},
+				CredentialGroups: map[string][]string{"reads": {"github:contents:read " + mixedCaseRepo, "github:pull-requests:read " + mixedCaseRepo, "github:issues:read " + mixedCaseRepo, "github:actions:read " + mixedCaseRepo}},
 				Access: map[string]*config.AccessEntry{
 					config.BuiltinPermRevoke: {Principals: []string{"user:" + liveApprover}},
 					"reads":                  access,
@@ -88,7 +88,7 @@ func TestMixedCaseRepository(t *testing.T) {
 			t.Cleanup(func() { _ = mgr.Close() })
 			identity := enrollGitHub(t, mgr)
 			if !standing {
-				grantLive(t, mgr, identity, [2]string{"github:read", mixedCaseRepo})
+				grantLive(t, mgr, identity, readPairs(mixedCaseRepo)...)
 			}
 			svc := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithHTTPClient(&http.Client{Transport: upstream}))
 			for _, spelling := range []string{mixedCaseRepo, strings.ToLower(mixedCaseRepo), "ACME/widgets"} {

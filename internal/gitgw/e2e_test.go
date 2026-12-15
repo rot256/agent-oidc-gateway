@@ -265,7 +265,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		},
 		CredentialGroups: map[string][]string{
 			"github": {
-				"github:read acme/*",
+				"github:contents:read acme/*",
 				"github:contents:write acme/*@agent/{agent}/*",
 				"github:contents:write acme/widgets@main",
 				"github:issues:write acme/*",
@@ -338,7 +338,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	uiCookie := statusui.SignIn(t, httpClient, statusTS.URL, uiAuth, idp.User{Sub: "approver-1", Username: "approver-1"})
 
-	request, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token, "git")
+	request, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := svc.Admit(request)
 	if err != nil {
 		t.Fatal(err)
@@ -382,24 +382,24 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		fmt.Sprintf("GIT_SSH_COMMAND=ssh -F %s", sshCfgPath),
 	}
 
-	// 1. Clone without github:contents:read grant must be refused with exact gw add hint.
+	// 1. Clone without github:contents:read grant must be refused with exact bx add hint.
 	t.Run("clone_without_read_grant_refused", func(t *testing.T) {
 		cloneDir := filepath.Join(t.TempDir(), "no-read")
 		out, err := runGit("", gitSSHEnv, "clone", "git@gateway.internal:acme/widgets.git", cloneDir)
 		if err == nil {
 			t.Fatalf("expected clone without github:contents:read to fail, got:\n%s", out)
 		}
-		if !strings.Contains(out, "gw add 'github:contents:read=acme/widgets'") {
+		if !strings.Contains(out, "bx add 'github:contents:read=acme/widgets'") {
 			t.Errorf("clone without grant missing hint, got:\n%s", out)
 		}
 	})
 
-	// Grant github:read (expands to all 4 read permissions including github:contents:read) on acme/widgets.
+	// Grant github:contents:read (expands to all 4 read permissions including github:contents:read) on acme/widgets.
 	requestAndApprove(t, []credservice.PairInput{
-		{Permission: "github:read", Target: "acme/widgets"},
+		{Permission: "github:contents:read", Target: "acme/widgets"},
 	})
 
-	// 2. Clone with github:read grant works directly against upstream.
+	// 2. Clone with github:contents:read grant works directly against upstream.
 	cloneDir := filepath.Join(t.TempDir(), "widgets")
 	t.Run("clone_with_read_grant_succeeds", func(t *testing.T) {
 		runGitMust(t, "", gitSSHEnv, "clone", "git@gateway.internal:acme/widgets.git", cloneDir)
@@ -445,7 +445,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected push without github:contents:write to fail, got:\n%s", out)
 		}
-		if !strings.Contains(out, "gw add 'github:contents:write=acme/widgets@agent/") {
+		if !strings.Contains(out, "bx add 'github:contents:write=acme/widgets@agent/") {
 			t.Errorf("push without grant missing hint, got:\n%s", out)
 		}
 		if after := snapshotRefs(t, widgetsBare); after != before {
@@ -484,7 +484,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 
 	t.Run("replacement_repository_denied_under_existing_grant", func(t *testing.T) {
 		before := snapshotRefs(t, widgetsBare)
-		const reason = `"reason":"repo_identity_changed"`
+		const reason = `"reason":"repository_identity_changed"`
 		priorDenials := strings.Count(logBuf.String(), reason)
 		original := widgetsID.Load()
 		widgetsID.Store(original + 1)
@@ -500,7 +500,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 			t.Fatalf("push with replaced repo: %v\n%s", err, out)
 		}
 		// OpenSSH can discard channel stderr when the exec request is
-		// refused. Verify the policy reason in the gateway audit log.
+		// refused. Verify the policy reason in Bxtion audit log.
 		if got := strings.Count(logBuf.String(), reason) - priorDenials; got != 2 {
 			t.Fatalf("got %d identity denials for fetch and push, want 2", got)
 		}
@@ -519,7 +519,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		// Push to main under own-pattern write only is refused with exact-branch request hint.
 		if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "HEAD:refs/heads/main"); err == nil ||
 			!strings.Contains(out, "[remote rejected]") ||
-			!strings.Contains(out, "gw add 'github:contents:write=acme/widgets@main'") {
+			!strings.Contains(out, "bx add 'github:contents:write=acme/widgets@main'") {
 			t.Fatalf("expected push to main without exact grant to fail with hint, got err=%v:\n%s", err, out)
 		}
 
@@ -723,9 +723,9 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		go func() { _ = badSSHSrv.Serve(badLn) }()
 		defer badSSHSrv.Close()
 
-		// Re-grant github:read so auth passes and upstream host key check is reached.
+		// Re-grant github:contents:read so auth passes and upstream host key check is reached.
 		requestAndApprove(t, []credservice.PairInput{
-			{Permission: "github:read", Target: "acme/widgets"},
+			{Permission: "github:contents:read", Target: "acme/widgets"},
 		})
 
 		badCfgPath := writeAgentSSHConfig(t, badLn.Addr().String(), badSSHSrv.HostPublicKey(), agentPrivPEM, certOut.Certificate)
@@ -734,7 +734,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected clone with mismatched upstream host key to fail, got:\n%s", out)
 		}
-		if !strings.Contains(out, "gateway: could not connect to GitHub (log ") {
+		if !strings.Contains(out, "Bxtion: could not connect to GitHub (log ") {
 			t.Fatalf("expected upstream connect error with log id, got:\n%s", out)
 		}
 	})

@@ -69,7 +69,7 @@ func TestValidateGitHubEmptyAllowedBases(t *testing.T) {
 	err := ValidateGitHub(&cfg)
 	var emptyErr *EmptyAllowedBasesError
 	if !errors.As(err, &emptyErr) {
-		t.Fatalf("ValidateGitHub(empty allowed_bases) = %v, want *EmptyAllowedBasesError", err)
+		t.Fatalf("ValidateGitHub(empty allowed-bases) = %v, want *EmptyAllowedBasesError", err)
 	}
 	if emptyErr.Repo != "acme/widgets" {
 		t.Fatalf("EmptyAllowedBasesError.Repo = %q, want %q", emptyErr.Repo, "acme/widgets")
@@ -80,13 +80,13 @@ func TestValidateGitHubEmptyAllowedBases(t *testing.T) {
 		"Acme/Widgets": {},
 	})
 	if err := ValidateGitHub(&cfgUnset); err != nil {
-		t.Fatalf("ValidateGitHub(unset allowed_bases) = %v, want nil", err)
+		t.Fatalf("ValidateGitHub(unset allowed-bases) = %v, want nil", err)
 	}
 	cfgNonEmpty := baseCfg(map[string]RepoPolicy{
 		"Acme/Widgets": {AllowedBases: []string{"main"}},
 	})
 	if err := ValidateGitHub(&cfgNonEmpty); err != nil {
-		t.Fatalf("ValidateGitHub(non-empty allowed_bases) = %v, want nil", err)
+		t.Fatalf("ValidateGitHub(non-empty allowed-bases) = %v, want nil", err)
 	}
 }
 

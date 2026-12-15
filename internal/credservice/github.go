@@ -12,20 +12,21 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
-// RepositoryCause is the closed set of reasons the gateway cannot use a
+// RepositoryCause is the closed set of reasons Bxtion cannot use a
 // GitHub repository. Its values are safe to log.
 type RepositoryCause string
 
 const (
 	// RepositoryNotFound: GitHub does not show the repository under the
-	// name to the gateway's credential. It does not exist, the credential
+	// name to Bxtion's credential. It does not exist, the credential
 	// cannot see it, or it moved to another name.
 	RepositoryNotFound RepositoryCause = "not_found"
-	// RepositoryLookupFailed: the gateway could not ask GitHub (transport
+	// RepositoryLookupFailed: Bxtion could not ask GitHub (transport
 	// failure, unexpected status or response). Retrying may help.
 	RepositoryLookupFailed RepositoryCause = "lookup_failed"
 	// RepositoryIdentityChanged: the name now leads to a different
@@ -48,7 +49,7 @@ const (
 
 func (c RepositoryCause) LogValue() slog.Value { return slog.StringValue(string(c)) }
 
-// RepositoryError reports why the gateway could not use a GitHub repository.
+// RepositoryError reports why Bxtion could not use a GitHub repository.
 type RepositoryError struct {
 	Repository string // owner/repository as it was named
 	Cause      RepositoryCause
@@ -266,7 +267,7 @@ func (c *memoryCore) queueRepoCheckFailedLocked(principal agentpki.SealedPrincip
 	cause, _ := RepositoryCauseOf(err)
 	kind, status := githubpolicy.LookupFailure(err)
 	c.queueWarnLocked("github_repo_check_failed", "principal_id", principal.ID(), "client", principal.Client(),
-		"reason", cause, "upstream", kind, "upstream_status", status)
+		"reason", cause, "upstream", string(kind), "upstream_status", status)
 }
 
 func bindingsForPairs(bindings map[string]repoBinding, pairs []grants.Pair) map[string]repoBinding {
@@ -400,11 +401,40 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 		_, standing := c.cfg.StandingAccess(standingTerms(principal, pair))
 		standing = standing && !aws.IsPermission(pair.Permission)
 		if !checkRepo {
+			if candidate == nil && !standing && s != nil && !aws.IsPermission(pair.Permission) && countsAsUse(ctx) && allowsAutoDecide(ctx) {
+				autoGrant, autoErr := c.tryAutoDecideImplicitLocked(ctx, s, pair, repoBinding{}, "", "", now)
+				if autoErr != nil {
+					c.unlock()
+					return nil, autoErr
+				}
+				if autoGrant != nil {
+					now = c.now().UTC()
+					candidate = autoGrant
+				}
+			}
 			res, err := c.authorizeStandingLocked(ctx, src, s, pair, now, candidate, standing, slotErr)
 			c.unlock()
 			return res, err
 		}
-		if candidate == nil && !standing {
+		intentEligible := false
+		if candidate == nil && !standing && s != nil {
+			// Push admission never calls a decider, so passive rechecks of an
+			// intent-admitted receive-pack stream must still find the intent.
+			if admitPush {
+				intentEligible = c.findIntentForGitPushAdmissionLocked(s, pair.Target.Owner, pair.Target.Repo, now) != nil
+			} else if countsAsUse(ctx) && allowsAutoDecide(ctx) {
+				terms := config.ApprovalPair{
+					Pair:         pair,
+					BranchPrefix: s.principal.BranchPrefix(),
+					AgentName:    s.principal.Name(),
+					Client:       s.client,
+				}
+				ps := pairWithSpec{pair: pair, spec: pairGrantSpec{accessDur: time.Minute}}
+				it, _, _, _, _ := c.findEligibleIntentLocked(s, terms, ps, now)
+				intentEligible = it != nil
+			}
+		}
+		if candidate == nil && !standing && !intentEligible {
 			missingPre = append(missingPre, missingPushPair(pair, admitPush, principal.Name()))
 		}
 		needSlot = needSlot || candidate == nil
@@ -458,6 +488,35 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 			}
 			if matched, err = c.standingGrantLocked(s, pair, repoBinding{slug: slug, id: id}, now); err != nil {
 				return nil, err
+			}
+			if matched == nil && admitPush {
+				if it := c.findIntentForGitPushAdmissionLocked(s, pair.Target.Owner, pair.Target.Repo, now); it != nil {
+					// Admit the SSH receive-pack stream without issuing a repo-wide grant
+					// or calling the decider before the pushed ref list is known; per-ref
+					// authorization runs against each concrete branch/tag target next.
+					return &AuthorizationResult{
+						core:         c,
+						SessionID:    s.id,
+						Client:       s.client,
+						BranchPrefix: s.principal.BranchPrefix(),
+						RepoID:       id,
+						ExpiresAt:    earliestDeadline(s.deadline, it.expiry()),
+						Ctx:          it.ctx,
+						Done:         it.ctx.Done(),
+						GrantDone:    []<-chan struct{}{it.ctx.Done()},
+						grantCtxs:    []context.Context{it.ctx},
+					}, nil
+				}
+			}
+			if matched == nil && !admitPush && countsAsUse(ctx) && allowsAutoDecide(ctx) {
+				autoGrant, autoErr := c.tryAutoDecideImplicitLocked(ctx, s, pair, repoBinding{slug: slug, id: id}, "", "", now)
+				if autoErr != nil {
+					return nil, autoErr
+				}
+				if autoGrant != nil {
+					now = c.now().UTC()
+					matched = autoGrant
+				}
 			}
 		}
 		if matched == nil {

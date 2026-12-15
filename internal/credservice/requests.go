@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/requestid"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -49,7 +51,12 @@ var (
 var ErrActiveIdentityLimit = errors.New("client active identity limit reached")
 
 var awsPermission = grantval.PermissionCapability{
-	Permission: "aws:assume", TargetFormat: "TEMPLATE[@EXACT-RESOURCE-ARN]", Description: "Assume a configured AWS role.",
+	Permission:   "aws:assume",
+	TargetFormat: "TEMPLATE[@EXACT-RESOURCE-ARN]",
+	TargetKind:   grantval.CapabilityTargetKindRequired,
+	TargetSyntax: "<template>",
+	TargetNote:   "TEMPLATE[@EXACT-RESOURCE-ARN]",
+	Description:  "Assume a configured AWS role.",
 }
 
 // PairIssue identifies a rejected input by its zero-based position. It does not
@@ -63,6 +70,11 @@ type PairIssue struct {
 	// Alternative is an allowed pair to request instead of a pair policy
 	// refuses, when one exists.
 	Alternative *GrantNeed `json:"alternative,omitempty"`
+	// Capability names the capability the input at Index requested and
+	// Pair the expanded pair the issue is about. Both come from config and
+	// the validated target, never echoing unvalidated input.
+	Capability string `json:"capability,omitempty"`
+	Pair       string `json:"pair,omitempty"`
 }
 
 type batchError struct {
@@ -76,24 +88,26 @@ func (e *batchError) Error() string { return "The batch was rejected. See the li
 
 // RequestPairResult describes the terms of a requested or live pair.
 type RequestPairResult struct {
-	Permission           string     `json:"permission"`
-	Target               string     `json:"target"`
-	RepoFullName         string     `json:"repo_full_name,omitempty"`
-	RepoID               int64      `json:"repo_id,omitzero"`
-	SourceIP             string     `json:"source_ip,omitempty"`
-	SourceIPs            []string   `json:"source_ips,omitempty"`
-	RawDeliverable       bool       `json:"raw_deliverable,omitempty"`
-	MaxRedemptions       int        `json:"max_redemptions,omitzero"`
-	RemainingRedemptions *int       `json:"remaining_redemptions,omitzero"`
-	Lifetime             string     `json:"lifetime"`
-	AccessDuration       string     `json:"access_duration,omitempty"`
-	MaxLifetime          string     `json:"max_lifetime,omitempty"`
-	Refresh              bool       `json:"refresh"`
-	Scope                *[]string  `json:"scope,omitzero"`
-	Disposition          string     `json:"disposition,omitempty"`
-	Outcome              string     `json:"outcome,omitempty"`
-	GrantID              string     `json:"grant_id,omitempty"`
-	ExpiresAt            *time.Time `json:"expires_at,omitzero"`
+	Permission           string   `json:"permission"`
+	Target               string   `json:"target"`
+	RepoFullName         string   `json:"repo_full_name,omitempty"`
+	RepoID               int64    `json:"repo_id,omitzero"`
+	SourceIP             string   `json:"source_ip,omitempty"`
+	SourceIPs            []string `json:"source_ips,omitempty"`
+	RawDeliverable       bool     `json:"raw_deliverable,omitempty"`
+	MaxRedemptions       int      `json:"max_redemptions,omitzero"`
+	RemainingRedemptions *int     `json:"remaining_redemptions,omitzero"`
+	Lifetime             string   `json:"lifetime"`
+	AccessDuration       string   `json:"access_duration,omitempty"`
+	MaxLifetime          string   `json:"max_lifetime,omitempty"`
+	Refresh              bool     `json:"refresh"`
+	// Capability names the capability the pair was requested through.
+	Capability  *CapabilityRefView `json:"capability,omitzero"`
+	Scope       *[]string          `json:"scope,omitzero"`
+	Disposition Disposition        `json:"disposition,omitempty"`
+	Outcome     PairOutcome        `json:"outcome,omitempty"`
+	GrantID     string             `json:"grant_id,omitempty"`
+	ExpiresAt   *time.Time         `json:"expires_at,omitzero"`
 	// Deadline is when a live grant ends at the latest, however it
 	// refreshes: approval plus its maximum lifetime.
 	Deadline *time.Time `json:"deadline,omitzero"`
@@ -125,6 +139,7 @@ func pairResult(ps pairWithSpec) RequestPairResult {
 		SourceIP: ps.awsSourceIP, SourceIPs: slices.Clone(ps.awsSourceIPs),
 		RawDeliverable: ps.rawDeliverable, MaxRedemptions: ps.maxRedemptions,
 		Lifetime: ps.spec.lifetimeLabel, Refresh: ps.spec.refresh,
+		Capability: capabilityRefView(ps.capability),
 	}
 	if ps.spec.accessDur != 0 {
 		res.AccessDuration = grantval.FormatLifetime(ps.spec.accessDur)
@@ -149,6 +164,9 @@ func (c *memoryCore) effectiveGrantSpecLocked(g *grantState, pair grants.Pair) p
 		spec:               pairGrantSpec{lifetimeLabel: g.lifetime, accessDur: g.accessDuration, refresh: g.refreshable, maxDur: g.maxLifetime},
 		scope:              slices.Clone(g.hetznerScope),
 		branchPrefix:       g.branchPrefix,
+		agentName:          g.agentName,
+		client:             g.client,
+		capability:         g.capability,
 		awsSourceIP:        g.awsSourceIP(),
 		awsSourceIPs:       awsSourceIPs,
 		cloudflareResource: g.cloudflareResource,
@@ -219,7 +237,9 @@ func (c *memoryCore) dropRequestFence(id string, fence *requestFence, countSubmi
 type requestPair struct {
 	pairWithSpec
 	index int
-	slug  string
+	// from is set on a pair expanded from a capability.
+	from *capabilityOrigin
+	slug string
 	// standing marks a pair that an approval-free rule covers at use time
 	// and that names no request-time terms: gw add records it, but no
 	// grant or approval is involved (§5.1a).
@@ -229,45 +249,189 @@ type requestPair struct {
 func pairUsage(permission string) string {
 	switch {
 	case permission == githubpolicy.PermContentsWrite:
-		return permission + " OWNER/REPO@<branch-pattern>[ delete] | OWNER/REPO@tag:<tag-pattern>[ delete][ update]"
+		return permission + "=OWNER/REPO@<branch-pattern>[ delete] or " + permission + "=OWNER/REPO@tag:<tag-pattern>[ delete][ update]"
 	case githubpolicy.IsPermission(permission):
-		return permission + " OWNER/REPO"
+		return permission + "=OWNER/REPO"
+	case githubpolicy.IsProjectPermission(permission):
+		return permission + "=OWNER/NUMBER"
 	case aws.IsPermission(permission):
-		return "aws:assume TEMPLATE[@EXACT-RESOURCE-ARN]"
+		return "aws:assume=TEMPLATE[@EXACT-RESOURCE-ARN]"
 	case permission == sshpolicy.PermSignCommit:
-		return "sign:commit (empty target)"
+		return "sign:commit (no target)"
+	case permission == sshpolicy.PermSignTag:
+		return "sign:tag (no target)"
+	case permission == githubpolicy.PermToken:
+		return "github:token (no target)"
 	case permission == logpolicy.PermLogs:
-		return "gateway:logs (empty target)"
+		return "gateway:logs (no target)"
 	case strings.HasPrefix(permission, "ssh:"):
-		return "ssh:BOX:ACCOUNT[:exec] [BOX]"
+		return "ssh:BOX:ACCOUNT[:exec][=BOX]"
 	case permission == secretpolicy.PermTokenRaw:
-		return "token:raw SECRET"
+		return "token:raw=SECRET"
 	case permission == secretpolicy.PermTokenUse:
-		return "token:use NAME@https://HOST[:PORT]"
+		return "token:use=https://HOST[:PORT] or token:use=NAME@https://HOST[:PORT]"
+	case secretpolicy.IsStoredPermission(permission):
+		return permission + "=bxref:stored/<id>"
 	case cloudflare.IsPermission(permission):
-		return "cloudflare:SCOPE ZONE|account"
+		return "cloudflare:SCOPE=ZONE or cloudflare:SCOPE=account"
 	case hetznerpolicy.IsPermission(permission):
-		for _, row := range hetznerpolicy.PermissionCapabilities() {
-			if row.Permission == permission {
-				return row.Permission + " " + row.TargetFormat
-			}
+		if usage := hetznerpolicy.Usage(permission); usage != "" {
+			return usage
 		}
 	}
-	return "permission and target from GET /gw/v1/capabilities"
+	return "permission=target from GET /gw/v1/capabilities"
 }
 
 // add records an issue for the pair at index, once per code. It returns the
 // recorded issue, or nil when that pair already has an issue with this code.
 func (e *batchError) add(index int, permission string, code errcode.Code, message, suggestion string) *PairIssue {
-	for _, issue := range e.issues {
-		if issue.Index == index && issue.Code == code {
+	return e.addFor(index, permission, nil, code, message, suggestion)
+}
+
+// addFor records an issue like add, for an expanded pair of a capability
+// when from is set: each expanded pair gets its own issue naming the
+// capability and the pair.
+func (e *batchError) addFor(index int, permission string, from *capabilityOrigin, code errcode.Code, message, suggestion string) *PairIssue {
+	issue := PairIssue{Index: index, Code: code, Message: message, Usage: pairUsage(permission), Suggestion: suggestion}
+	if from != nil {
+		issue.Capability, issue.Pair = from.ref.Name, from.pair
+	}
+	for _, existing := range e.issues {
+		if existing.Index == index && existing.Code == code && existing.Pair == issue.Pair {
 			return nil
 		}
 	}
-	e.issues = append(e.issues, PairIssue{
-		Index: index, Code: code, Message: message, Usage: pairUsage(permission), Suggestion: suggestion,
-	})
+	e.issues = append(e.issues, issue)
 	return &e.issues[len(e.issues)-1]
+}
+
+// capabilityMeta is shared across all pairs expanded from one capability
+// input: its reference, description, expanded membership, and which
+// provider-specific terms at least one member consumes.
+type capabilityMeta struct {
+	ref              config.CapabilityRef
+	description      string
+	pairs            []grants.Pair
+	defID            string
+	hasAWS           bool
+	hasAgentSourceIP bool
+	hasRaw           bool
+}
+
+// capabilityOrigin is the capability an expanded pair came from and the
+// pair as expanded ("<permission>[=<target>]").
+type capabilityOrigin struct {
+	ref  config.CapabilityRef
+	pair string
+	meta *capabilityMeta
+}
+
+func (o *capabilityOrigin) capabilityRef() config.CapabilityRef {
+	if o == nil {
+		return config.CapabilityRef{}
+	}
+	return o.ref
+}
+
+func (o *capabilityOrigin) capabilityDescription() string {
+	if o == nil || o.meta == nil {
+		return ""
+	}
+	return o.meta.description
+}
+
+func (o *capabilityOrigin) capabilityPairs() []grants.Pair {
+	if o == nil || o.meta == nil {
+		return nil
+	}
+	return slices.Clone(o.meta.pairs)
+}
+
+func (o *capabilityOrigin) capabilityDefID() string {
+	if o == nil || o.meta == nil {
+		return ""
+	}
+	return o.meta.defID
+}
+
+// expandedInput is one pair of a request: as given, or expanded from the
+// capability the input at index names.
+type expandedInput struct {
+	index int
+	input PairInput
+	from  *capabilityOrigin
+}
+
+// expandCapabilities replaces each input naming a capability that applies
+// to client by the capability's pairs, with the input's terms. A name no
+// capability for client has stays as given: it is refused as an unknown
+// permission, as for a name no capability has. It returns the pairs and
+// how many there are.
+func expandCapabilities(inputs []PairInput, cfg *config.Config, catalog *grants.Catalog, client, agentName string, signingConfigured bool, bad *batchError) ([]expandedInput, int) {
+	expanded := make([]expandedInput, 0, len(inputs))
+	for i, input := range inputs {
+		capability, ok := cfg.CapabilityForRequest(input.Permission, client, agentName, input.Target, signingConfigured)
+		if !ok {
+			expanded = append(expanded, expandedInput{index: i, input: input})
+			continue
+		}
+		target, err := capability.ParseTarget(input.Target)
+		if err != nil {
+			usage := capability.Name
+			if capability.UsesRepo {
+				usage += "=OWNER/REPO"
+			}
+			bad.issues = append(bad.issues, PairIssue{
+				Index: i, Code: errcode.InvalidPair, Capability: capability.Name, Usage: usage,
+				Message:    "The target does not match the capability.",
+				Suggestion: "Use the target format shown by bx caps.",
+			})
+			continue
+		}
+		ref := config.CapabilityRef{Name: capability.Name, Target: target}
+		meta := &capabilityMeta{
+			ref:         ref,
+			description: capability.Description,
+		}
+		// The target as given expands: its spelling is checked against
+		// GitHub like any repository named directly. Actual collisions
+		// between distinct templates (e.g. "{repo}" and "acme/app" when
+		// requesting "acme/app") are deduplicated here.
+		type member struct {
+			cp PairInput
+			p  config.CapabilityPair
+		}
+		var members []member
+		for _, p := range capability.Expand(input.Target, agentName) {
+			if pair, err := grants.ParsePair(p.Permission, p.Target, catalog); err == nil {
+				if slices.Contains(meta.pairs, pair) {
+					continue
+				}
+				meta.pairs = append(meta.pairs, pair)
+				if pair.Permission == secretpolicy.PermTokenRaw {
+					meta.hasRaw = true
+				}
+				if aws.IsPermission(pair.Permission) {
+					meta.hasAWS = true
+					if tmpl, ok := cfg.AWS.Templates[pair.Target.AWS.Template]; ok && tmpl.EffectiveSourceIPFromAgent() {
+						meta.hasAgentSourceIP = true
+					}
+				}
+			}
+			cp := input
+			cp.Permission, cp.Target = p.Permission, p.Target
+			members = append(members, member{cp: cp, p: p})
+		}
+		meta.defID = capabilityDefinitionID(meta.description, meta.pairs)
+		for _, m := range members {
+			expanded = append(expanded, expandedInput{
+				index: i,
+				input: m.cp,
+				from:  &capabilityOrigin{ref: ref, pair: m.p.String(), meta: meta},
+			})
+		}
+	}
+	return expanded, len(expanded)
 }
 
 func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.Catalog, signingConfigured bool) ([]requestPair, *batchError) {
@@ -278,45 +442,41 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 	agentName := req.Identity.principal().Name()
 	branchPrefix := req.Identity.principal().BranchPrefix()
 
-	type expandedInput struct {
-		index int
-		input PairInput
-	}
-	expanded := make([]expandedInput, 0, len(req.Pairs))
-	for i, input := range req.Pairs {
-		if input.Permission == githubpolicy.PermRead {
-			if _, err := grants.ParsePair(githubpolicy.PermRead, input.Target, catalog); err != nil {
-				bad.add(i, input.Permission, errcode.InvalidPair, "The permission or target does not match the catalog.", "Use the permission and target format shown in capabilities.")
-				continue
-			}
-			for _, readPerm := range githubpolicy.ReadPermissions() {
-				cp := input
-				cp.Permission = readPerm
-				expanded = append(expanded, expandedInput{index: i, input: cp})
-			}
-			continue
-		}
-		expanded = append(expanded, expandedInput{index: i, input: input})
+	client := req.Identity.Client()
+	effectiveSigning := !req.public || signingConfigured
+	expanded, total := expandCapabilities(req.Pairs, cfg, catalog, client, agentName, effectiveSigning, bad)
+	if total > maxPairsPerRequest {
+		bad.add(0, "", errcode.InvalidPair, "The request expands to more than 128 pairs.", "Request fewer capabilities or pairs at once.")
+		return nil, bad
 	}
 
 	for _, entry := range expanded {
-		i, input := entry.index, entry.input
+		i, input, from := entry.index, entry.input, entry.from
+		add := func(permission string, code errcode.Code, message, suggestion string) *PairIssue {
+			return bad.addFor(i, permission, from, code, message, suggestion)
+		}
 		pair, err := grants.ParsePair(input.Permission, input.Target, catalog)
 		if err != nil {
-			bad.add(i, input.Permission, errcode.InvalidPair, "The permission or target does not match the catalog.", "Use the permission and target format shown in capabilities.")
-			continue
-		}
-		if req.public && pair.Permission == sshpolicy.PermSignCommit && !signingConfigured {
-			bad.add(i, pair.Permission, errcode.PermissionDenied, "Commit signing is not configured.", "Ask the human to configure commit signing, or commit without signing.")
+			if errors.Is(err, grants.ErrUnknownPermission) {
+				add(input.Permission, errcode.InvalidPair, "This is not a permission or capability Bxtion knows.", "Run \"bx caps\" to see the capabilities and \"bx caps --full\" to see every permission you can request.")
+			} else {
+				add(input.Permission, errcode.InvalidPair, "The permission or target does not match the catalog.", "Use the permission and target format shown in capabilities.")
+			}
 			continue
 		}
 		item := requestPair{
 			pairWithSpec: pairWithSpec{
-				pair:         pair,
-				branchPrefix: branchPrefix,
-				agentName:    agentName,
+				pair:                  pair,
+				branchPrefix:          branchPrefix,
+				agentName:             agentName,
+				client:                client,
+				capability:            from.capabilityRef(),
+				capabilityDescription: from.capabilityDescription(),
+				capabilityPairs:       from.capabilityPairs(),
+				capabilityDefID:       from.capabilityDefID(),
 			},
 			index: i,
+			from:  from,
 		}
 		budget := input.MaxRedemptions
 		if budget == nil {
@@ -325,23 +485,37 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		if pair.Permission == secretpolicy.PermTokenRaw {
 			if budget != nil {
 				if *budget <= 0 || *budget > math.MaxInt32 {
-					bad.add(i, pair.Permission, errcode.InvalidMaxRedemptions, "The redemption limit must be a positive integer up to 2147483647.", "Omit max_redemptions to request unlimited redemptions.")
+					add(pair.Permission, errcode.InvalidMaxRedemptions, "The redemption limit must be a positive integer up to 2147483647.", "Omit max_redemptions to request unlimited redemptions.")
 					continue
 				}
 				item.maxRedemptions = *budget
 			}
-		} else if budget != nil {
-			bad.add(i, pair.Permission, errcode.InvalidMaxRedemptions, "Only token:raw supports max_redemptions.", "Remove max_redemptions from this pair and its defaults.")
+		} else if budget != nil && (from == nil || from.meta == nil || !from.meta.hasRaw) {
+			add(pair.Permission, errcode.InvalidMaxRedemptions, "Only token:raw supports max_redemptions.", "Remove max_redemptions from this pair and its defaults.")
 			continue
 		}
-		_, standing := cfg.StandingAccess(item.approvalPair())
-		if !standing && !cfg.IsAutoApproved(item.approvalPair()) && !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
+		policyStatus := cfg.CheckPairPolicy(item.approvalPair(), effectiveSigning)
+		if policyStatus == config.PairPolicySigningUnconfigured {
+			if pair.Permission == sshpolicy.PermSignTag {
+				add(pair.Permission, errcode.PermissionDenied, "Tag signing is not configured.", "Ask the human to configure tag signing, or tag without signing.")
+				continue
+			}
+			add(pair.Permission, errcode.PermissionDenied, "Commit signing is not configured.", "Ask the human to configure commit signing, or commit without signing.")
+			continue
+		}
+		standing := policyStatus == config.PairPolicyStanding
+		if policyStatus == config.PairPolicyDenied {
 			if advice := advisePair(cfg, item.approvalPair()); advice.HasAlternative() {
-				if issue := bad.add(i, pair.Permission, errcode.PermissionDenied, "Gateway policy does not allow this pair.", "Ask the human for it, or request the alternative instead."); issue != nil {
-					issue.Alternative = NeedFor(pair, advice).Alternative
+				alt := NeedFor(pair, advice).Alternative
+				suggestion := "Ask the human for it, or request the alternative instead."
+				if alt != nil && alt.Standing {
+					suggestion = "Ask the human for it, or use the standing alternative below (no bx add needed)."
+				}
+				if issue := add(pair.Permission, errcode.PermissionDenied, "Bxtion policy does not allow this pair.", suggestion); issue != nil {
+					issue.Alternative = alt
 				}
 			} else {
-				bad.add(i, pair.Permission, errcode.PermissionDenied, "Gateway policy does not allow this pair.", "Ask the human for it; no allowed pair serves the same purpose.")
+				add(pair.Permission, errcode.PermissionDenied, "Bxtion policy does not allow this pair.", "Ask the human for it; no allowed pair serves the same purpose.")
 			}
 			continue
 		}
@@ -351,17 +525,21 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		}
 		if aws.IsPermission(pair.Permission) {
 			tmpl := cfg.AWS.Templates[pair.Target.AWS.Template]
-			item.awsSourceIP, err = tmpl.ValidateAgentSourceIP(sourceIP)
+			effectiveIP := sourceIP
+			if from != nil && from.meta != nil && from.meta.hasAgentSourceIP && !tmpl.EffectiveSourceIPFromAgent() {
+				effectiveIP = ""
+			}
+			item.awsSourceIP, err = tmpl.ValidateAgentSourceIP(effectiveIP)
 			if err != nil {
 				if errors.Is(err, aws.ErrSourceIPRequired) {
-					bad.add(i, pair.Permission, errcode.SourceIPRequired, "This AWS template requires source_ip.", "Pass --source-ip <ip> or supply source_ip in the request.")
+					add(pair.Permission, errcode.SourceIPRequired, "This AWS template requires source_ip.", "Pass --source-ip <ip> or supply source_ip in the request.")
 				} else {
-					bad.add(i, pair.Permission, errcode.InvalidSourceIP, "This source_ip does not match the AWS template's requirements.", "Check the template's source_ip_from_agent and source_ips fields in capabilities.")
+					add(pair.Permission, errcode.InvalidSourceIP, "This source_ip does not match the AWS template's requirements.", "Check the template's source_ip_from_agent and source_ips fields in capabilities.")
 				}
 				continue
 			}
-		} else if sourceIP != "" {
-			bad.add(i, pair.Permission, errcode.InvalidSourceIP, "Only aws:assume supports source_ip.", "Remove source_ip from this pair and its defaults.")
+		} else if sourceIP != "" && (from == nil || from.meta == nil || !from.meta.hasAWS) {
+			add(pair.Permission, errcode.InvalidSourceIP, "Only aws:assume supports source_ip.", "Remove source_ip from this pair and its defaults.")
 			continue
 		}
 		item.awsSourceIPs, item.rawDeliverable = derivedPairTerms(cfg, pair)
@@ -375,34 +553,73 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		lt := cfg.GrantLifetime(item.approvalPair())
 		item.spec, err = parseGrantSpec(lifetime, refresh, lt)
 		if errors.Is(err, errLifetimeExceedsMax) {
-			if issue := bad.add(i, pair.Permission, errcode.LifetimeExceedsMaximum,
+			suggestion := "Add the pair without --lifetime to get " + defaultTermText(lt) + "."
+			if from != nil {
+				suggestion = "Add the capability without --lifetime to get " + defaultTermText(lt) + "."
+			}
+			if issue := add(pair.Permission, errcode.LifetimeExceedsMaximum,
 				"The requested lifetime exceeds this pair's maximum lifetime of "+grantval.FormatLifetime(lt.Max)+".",
-				"Add the pair without --lifetime to get "+defaultTermText(lt)+"."); issue != nil {
-				_, plainStanding := cfg.StandingAccess(item.approvalPair())
-				// The same pair as asked for: github:read stays the
-				// shorthand rather than its first expansion.
-				issue.Alternative = &GrantNeed{
-					Permission: req.Pairs[i].Permission, Target: pair.Target.String(),
-					MaxRedemptions: item.maxRedemptions,
-					Standing:       plainStanding && item.maxRedemptions == 0,
+				suggestion); issue != nil {
+				if from != nil && from.meta != nil {
+					alt := &GrantNeed{
+						Permission: from.meta.ref.Name,
+						Target:     from.meta.ref.Target,
+						Capability: true,
+					}
+					if from.meta.hasRaw && budget != nil && *budget > 0 && *budget <= math.MaxInt32 {
+						alt.MaxRedemptions = *budget
+					}
+					if from.meta.hasAgentSourceIP && sourceIP != "" {
+						if addr, ipErr := aws.ParseAgentSourceIP(sourceIP); ipErr == nil {
+							alt.SourceIP = addr.String()
+						}
+					}
+					if alt.MaxRedemptions == 0 && alt.SourceIP == "" && len(from.meta.pairs) > 0 {
+						allStanding := true
+						for _, mp := range from.meta.pairs {
+							ap := config.ApprovalPair{
+								Pair:         mp,
+								BranchPrefix: branchPrefix,
+								AgentName:    agentName,
+								Client:       client,
+								Capability:   from.meta.ref,
+							}
+							if _, ok := cfg.StandingAccess(ap); !ok {
+								allStanding = false
+								break
+							}
+						}
+						alt.Standing = allStanding
+					}
+					issue.Alternative = alt
+				} else {
+					_, plainStanding := cfg.StandingAccess(item.approvalPair())
+					// The same pair as asked for.
+					issue.Alternative = &GrantNeed{
+						Permission:     pair.Permission,
+						Target:         pair.Target.String(),
+						SourceIP:       item.awsSourceIP,
+						MaxRedemptions: item.maxRedemptions,
+						Standing:       plainStanding && item.maxRedemptions == 0 && item.awsSourceIP == "",
+					}
 				}
 			}
 			continue
 		}
 		if err != nil {
-			bad.add(i, pair.Permission, errcode.InvalidLifetime, "The lifetime is invalid.", "Use default, never, or a positive duration up to 365d.")
+			add(pair.Permission, errcode.InvalidLifetime, "The lifetime is invalid.", "Use default, never, or a positive duration up to 365d.")
 			continue
 		}
 		// A lifetime, refresh or redemption limit asks for a grant with
 		// those terms.
 		item.standing = standing && lifetime == "" && refresh == nil && item.maxRedemptions == 0
-		if standing && !item.standing && !cfg.IsAutoApproved(item.approvalPair()) && !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
+		if standing && !item.standing && !cfg.IsAutoApproved(item.approvalPair()) && !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) && !cfg.HasAutoPolicy(item.approvalPair()) {
 			// An approval-free rule covers the pair only at use time (a
 			// write rule covering the read); the terms ask for a grant,
 			// and no rule with an approver can give one.
-			bad.add(i, pair.Permission, errcode.PermissionDenied,
+			add(pair.Permission, errcode.PermissionDenied,
 				"Standing access covers this pair, but no rule with an approver covers it with --lifetime, --refresh or --max-redemptions.",
-				"Use it without gw add (it is standing), or ask the human for it.")
+				"Use it without bx add (it is standing), or ask the human for it.")
 			continue
 		}
 		if githubpolicy.IsPermission(pair.Permission) {
@@ -413,7 +630,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			key := repoSlug(pair)
 			if other, ok := repos[key]; ok && other.slug != item.slug {
 				for _, conflict := range []requestPair{other, item} {
-					bad.add(conflict.index, conflict.pair.Permission, errcode.ConflictingRepo, "The batch spells this repository more than one way.", "Use the exact GitHub repository name in every pair.")
+					bad.addFor(conflict.index, conflict.pair.Permission, conflict.from, errcode.ConflictingRepo, "The batch spells this repository more than one way.", "Use the exact GitHub repository name in every pair.")
 				}
 			} else {
 				repos[key] = item
@@ -422,7 +639,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		if old, duplicate := seen[pair]; duplicate {
 			if !samePairTerms(old.pairWithSpec, item.pairWithSpec) {
 				for _, conflict := range []requestPair{old, item} {
-					bad.add(conflict.index, pair.Permission, errcode.ConflictingPair, "This pair has conflicting terms in the batch.", "Submit the canonical pair once with one set of terms.")
+					bad.addFor(conflict.index, pair.Permission, conflict.from, errcode.ConflictingPair, "This pair has conflicting terms in the batch.", "Submit the canonical pair once with one set of terms.")
 				}
 			}
 			continue
@@ -458,24 +675,24 @@ func (c *memoryCore) requestEvidence(ctx context.Context, specs []requestPair, c
 				case RepositoryRateLimited:
 					// GitHub refused the lookup for a rate limit:
 					// the name may well be right.
-					hint := "Run the same gw add again later."
+					hint := "Run the same bx add again later."
 					if errors.As(failure, &limited) {
-						hint = fmt.Sprintf("Run the same gw add again after %s.", limited.RetryAfter)
+						hint = fmt.Sprintf("Run the same bx add again after %s.", limited.RetryAfter)
 						bad.retryAfter = max(bad.retryAfter, limited.RetryAfter)
 					}
-					bad.add(item.index, item.pair.Permission, errcode.RateLimited, "GitHub is rate limiting the gateway's GitHub credential, so the gateway could not verify the repository.", hint)
+					bad.addFor(item.index, item.pair.Permission, item.from, errcode.RateLimited, "GitHub is rate limiting Bxtion's GitHub credential, so Bxtion could not verify the repository.", hint)
 				case RepositoryMoved:
-					bad.add(item.index, item.pair.Permission, errcode.RepositoryMoved, "GitHub reports that this repository was renamed or transferred.", "Request the repository under its current name.")
+					bad.addFor(item.index, item.pair.Permission, item.from, errcode.RepositoryMoved, "GitHub reports that this repository was renamed or transferred.", "Request the repository under its current name.")
 				case RepositoryNotFound:
-					bad.add(item.index, item.pair.Permission, errcode.RepoNotFound,
-						"GitHub repository "+b.slug+" was not found, or the gateway's GitHub credential cannot access it.",
-						"Check the exact owner and repository name; for a private repository, ask the human whether the gateway's GitHub credential has access.")
+					bad.addFor(item.index, item.pair.Permission, item.from, errcode.RepoNotFound,
+						"GitHub repository "+b.slug+" was not found, or Bxtion's GitHub credential cannot access it.",
+						"Check the exact owner and repository name; for a private repository, ask the human whether Bxtion's GitHub credential has access.")
 				case RepositoryLookupRefused:
-					bad.add(item.index, item.pair.Permission, errcode.UpstreamForbidden, "GitHub refused the gateway's lookup of the repository: the gateway's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit.",
+					bad.addFor(item.index, item.pair.Permission, item.from, errcode.UpstreamForbidden, "GitHub refused Bxtion's lookup of the repository: Bxtion's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit.",
 						"Retrying immediately will not help. Wait a few minutes and retry once; if GitHub refuses again, ask the human.")
 				default:
-					bad.add(item.index, item.pair.Permission, errcode.UpstreamUnavailable,
-						"The gateway could not check GitHub repository "+b.slug+" with GitHub.", "Try again.")
+					bad.addFor(item.index, item.pair.Permission, item.from, errcode.UpstreamUnavailable,
+						"Bxtion could not check GitHub repository "+b.slug+" with GitHub.", "Try again.")
 				}
 			}
 		case item.pair.Target.Kind == grants.TargetCloudflare:
@@ -485,7 +702,7 @@ func (c *memoryCore) requestEvidence(ctx context.Context, specs []requestPair, c
 				if errors.Is(err, cloudflare.ErrScope) {
 					code = errcode.InvalidPair
 				}
-				bad.add(item.index, item.pair.Permission, code, "The gateway could not verify the Cloudflare scope and target.", "Check the scope and whether it takes a zone or account target.")
+				bad.addFor(item.index, item.pair.Permission, item.from, code, "Bxtion could not verify the Cloudflare scope and target.", "Check the scope and whether it takes a zone or account target.")
 			} else {
 				specs[i].cloudflareResource = resource
 			}
@@ -594,7 +811,7 @@ func checkCombinedScopeConflicts(existing *pendingRequest, specs []requestPair, 
 			continue
 		}
 		if specs[i].scope != nil && len(specs[i].scope) == 0 {
-			bad.add(specs[i].index, specs[i].pair.Permission, errcode.ConflictingScope, "This dangerous permission does not overlap the write scope.", "Use the same project and scope label for the write and dangerous permissions.")
+			bad.addFor(specs[i].index, specs[i].pair.Permission, specs[i].from, errcode.ConflictingScope, "This dangerous permission does not overlap the write scope.", "Use the same project and scope label for the write and dangerous permissions.")
 		}
 	}
 	if existing == nil {
@@ -611,7 +828,7 @@ func checkCombinedScopeConflicts(existing *pendingRequest, specs []requestPair, 
 					continue
 				}
 				if item.pair.Permission == writePerm && item.pair.Target.Project == ps.pair.Target.Project && item.pair.Target.HasLabel {
-					bad.add(item.index, item.pair.Permission, errcode.ConflictingScope, "This write scope does not overlap a pending dangerous permission.", "Use the same project and scope label for the write and dangerous permissions.")
+					bad.addFor(item.index, item.pair.Permission, item.from, errcode.ConflictingScope, "This write scope does not overlap a pending dangerous permission.", "Use the same project and scope label for the write and dangerous permissions.")
 				}
 			}
 		}
@@ -648,7 +865,7 @@ func (c *memoryCore) checkRepoBindingsLocked(s *sessionState, existing *pendingR
 	return nil
 }
 
-func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming []requestPair, bad *batchError) ([]pairWithSpec, []requestPair, error) {
+func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming []requestPair, withIntent bool, client string, bad *batchError) ([]pairWithSpec, []requestPair, error) {
 	existingByPair := make(map[grants.Pair]pairWithSpec, len(existing.pairSpecs))
 	for _, ps := range existing.pairSpecs {
 		existingByPair[ps.pair] = ps
@@ -656,7 +873,7 @@ func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming []
 	for _, item := range incoming {
 		if item.slug != "" {
 			if prev, ok := existing.repoBindings[repoSlug(item.pair)]; ok && prev.slug != "" && prev.slug != item.slug {
-				bad.add(item.index, item.pair.Permission, errcode.ConflictingRepo, "The request spells this repository more than one way.", "Use the exact GitHub repository name in every pair.")
+				bad.addFor(item.index, item.pair.Permission, item.from, errcode.ConflictingRepo, "The request spells this repository more than one way.", "Use the exact GitHub repository name in every pair.")
 			}
 		}
 	}
@@ -666,7 +883,7 @@ func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming []
 			// Compared as asked: the pending terms were resolved under the
 			// config at their add, which a reload may have changed.
 			if !samePairTerms(old, item.pairWithSpec) || (old.cloudflareResource != "" && item.cloudflareResource != "" && old.cloudflareResource != item.cloudflareResource) {
-				bad.add(item.index, item.pair.Permission, errcode.ConflictingPair, "This pair conflicts with a pending pair in the current request.", "Clear the pending request with \"gw clear\" or match the pending pair's terms.")
+				bad.addFor(item.index, item.pair.Permission, item.from, errcode.ConflictingPair, "This pair conflicts with a pending pair in the current request.", "Clear the pending request with \"bx clear\" or match the pending pair's terms.")
 			}
 			continue
 		}
@@ -688,9 +905,22 @@ func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming []
 	for _, ps := range merged {
 		approvalPairs = append(approvalPairs, ps.approvalPair())
 	}
-	if !cfg.HasApprover(approvalPairs) {
+	approverOK := false
+	if withIntent {
+		approverOK = cfg.HasApproverForIntentAndPairs(client, approvalPairs)
+	} else {
+		approverOK = cfg.HasApprover(approvalPairs)
+	}
+	if !approverOK {
+		if len(incoming) == 0 {
+			return nil, nil, &intentValidationError{
+				code:    errcode.NoBatchApprover,
+				status:  http.StatusForbidden,
+				message: "No one can approve both the intent and the pending pairs in this request. Clear the pending request with \"bx clear\" first.",
+			}
+		}
 		for _, item := range incoming {
-			bad.add(item.index, item.pair.Permission, errcode.NoBatchApprover, "No one can approve all the pairs in this request.", "Clear the pending request with \"gw clear\" or ask the gateway owner to update access.")
+			bad.addFor(item.index, item.pair.Permission, item.from, errcode.NoBatchApprover, "No one can approve all the pairs in this request.", "Clear the pending request with \"bx clear\" or ask Bxtion owner to update access.")
 		}
 		return nil, nil, nil
 	}
@@ -713,7 +943,7 @@ func (c *memoryCore) recordAddLocked(identity Identity, recID string, entries []
 	return rec
 }
 
-func checkBatchApprover(cfg *config.Config, manual []requestPair, bad *batchError) {
+func checkBatchApprover(cfg *config.Config, manual []requestPair, withIntent bool, client string, bad *batchError) {
 	if len(manual) == 0 {
 		return
 	}
@@ -721,9 +951,15 @@ func checkBatchApprover(cfg *config.Config, manual []requestPair, bad *batchErro
 	for _, item := range manual {
 		pairs = append(pairs, item.approvalPair())
 	}
-	if !cfg.HasApprover(pairs) {
+	approverOK := false
+	if withIntent {
+		approverOK = cfg.HasApproverForIntentAndPairs(client, pairs)
+	} else {
+		approverOK = cfg.HasApprover(pairs)
+	}
+	if !approverOK {
 		for _, item := range manual {
-			bad.add(item.index, item.pair.Permission, errcode.NoBatchApprover, "No one can approve all the pairs in this batch.", "Request these pairs separately or ask the gateway owner to update access.")
+			bad.addFor(item.index, item.pair.Permission, item.from, errcode.NoBatchApprover, "No one can approve all the pairs in this batch.", "Request these pairs separately or ask Bxtion owner to update access.")
 		}
 	}
 }
@@ -759,11 +995,38 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	signingConfigured := c.signingPubKey != ""
 	c.mu.Unlock()
 
-	if len(req.Pairs) == 0 {
+	if len(req.Pairs) == 0 && req.Intent == nil {
 		return nil, errEmptyRequest
 	}
 	if len(req.Pairs) > maxPairsPerRequest {
 		return nil, ErrTooManyPairs
+	}
+	var normalizedIntentText string
+	var intentSpec pairGrantSpec
+	if req.Intent != nil {
+		if len(req.Intent.Text) > MaxIntentBytes {
+			return nil, &intentValidationError{code: errcode.InvalidInput, status: http.StatusBadRequest, message: fmt.Sprintf("Intent text must be at most %d bytes (16 KiB).", MaxIntentBytes)}
+		}
+		var err error
+		normalizedIntentText, err = termtext.NormalizeIntentText(req.Intent.Text)
+		if err != nil {
+			return nil, &intentValidationError{code: errcode.InvalidInput, status: http.StatusBadRequest, message: err.Error() + "."}
+		}
+		if !cfg.HasIntentApprover(req.Identity.Client()) {
+			return nil, &intentValidationError{code: errcode.PermissionDenied, status: http.StatusForbidden, message: "No auto-approval rules are configured for this client."}
+		}
+		intentLifetime := req.Intent.Lifetime
+		if intentLifetime == "" {
+			intentLifetime = req.Lifetime
+		}
+		intentRefresh := req.Intent.Refresh
+		if intentRefresh == nil {
+			intentRefresh = req.Refresh
+		}
+		intentSpec, err = parseIntentSpec(intentLifetime, intentRefresh, cfg.IntentLifetime(req.Identity.Client()))
+		if err != nil {
+			return nil, &intentValidationError{code: errcode.InvalidLifetime, status: http.StatusBadRequest, message: err.Error()}
+		}
 	}
 	if req.Lifetime != "" && !validLifetime(req.Lifetime) {
 		return nil, errInvalidDefaultLifetime
@@ -802,6 +1065,15 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			s = nil
 		}
 		existing := c.activePendingLocked(s, now)
+		if req.Intent != nil && existing != nil && existing.intent != nil {
+			if existing.intent.text != normalizedIntentText || !sameIntentTerms(existing.intent.spec, intentSpec) {
+				return nil, &intentValidationError{
+					code:    errcode.ConflictingPair,
+					status:  http.StatusConflict,
+					message: "This pending request already includes a different intent. Clear the pending request with \"bx clear\" first.",
+				}
+			}
+		}
 		// Preflight Hetzner scope check avoids provider evidence lookups for
 		// doomed adds; the commit-time check under the lock is authoritative.
 		combinedScopePairs := c.projectHetznerScopesLocked(s, existing, specs, now)
@@ -821,17 +1093,31 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			if cfg.IsAutoApproved(item.approvalPair()) {
 				continue
 			}
+			// Rule 158: pairs submitted alongside a pending intent are NOT
+			// auto-decided; they go to the human together with the intent.
+			if req.Intent == nil {
+				if it, _, _, _, _ := c.findEligibleIntentLocked(s, item.approvalPair(), item.pairWithSpec, now); it != nil {
+					continue
+				}
+			}
+			if !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
+				bad.addFor(item.index, item.pair.Permission, item.from, errcode.PermissionDenied,
+					"This pair uses automatic approval and requires an active approved intent.",
+					"Create and get an intent approved with \"bx intent\", or ask the human for access.")
+				continue
+			}
 			manual = append(manual, item)
 		}
 		checkCombinedScopeConflicts(existing, specs, heldFlags, combinedScopePairs, bad)
+		withIntent := req.Intent != nil || (existing != nil && existing.intent != nil)
 		if len(bad.issues) == 0 {
 			if len(manual) > 0 && existing != nil {
-				if _, _, err := mergePendingSpecs(cfg, existing, manual, bad); err != nil {
+				if _, _, err := mergePendingSpecs(cfg, existing, manual, withIntent, req.Identity.Client(), bad); err != nil {
 					c.unlock()
 					return nil, err
 				}
 			} else {
-				checkBatchApprover(cfg, manual, bad)
+				checkBatchApprover(cfg, manual, withIntent, req.Identity.Client(), bad)
 			}
 		}
 		c.unlock()
@@ -861,45 +1147,208 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		s = nil
 	}
 	existing := c.activePendingLocked(s, now)
-	if err := c.checkRepoBindingsLocked(s, existing, specs, bindings, now); err != nil {
-		return nil, err
-	}
-	// Authoritative commit-time Hetzner scope check under the lock (re-runs
-	// after any evidence lookup that released c.mu).
-	combinedScopePairs := c.projectHetznerScopesLocked(s, existing, specs, now)
-	heldGrants := make([]*grantState, len(specs))
-	heldFlags := make([]bool, len(specs))
-	outcomes := make([]string, len(specs))
-	for i, item := range specs {
-		binding := bindings[repoSlug(item.pair)]
-		outcomes[i] = "new"
-		if item.standing {
-			heldFlags[i] = true
-			outcomes[i] = pairEntryStanding.String()
-			continue
-		}
-		if s != nil {
-			if held, extends := c.requestCoverageLocked(s, item.pairWithSpec, now, binding.id); held != nil {
-				heldGrants[i] = held
-				heldFlags[i] = true
-				outcomes[i] = "held"
-			} else if extends != nil {
-				outcomes[i] = "extension"
+	if req.Intent != nil && existing != nil && existing.intent != nil {
+		if existing.intent.text != normalizedIntentText || !sameIntentTerms(existing.intent.spec, intentSpec) {
+			return nil, &intentValidationError{
+				code:    errcode.ConflictingPair,
+				status:  http.StatusConflict,
+				message: "This pending request already includes a different intent. Clear the pending request with \"bx clear\" first.",
 			}
 		}
 	}
-	checkCombinedScopeConflicts(existing, specs, heldFlags, combinedScopePairs, bad)
-	if len(bad.issues) != 0 {
-		return nil, bad
+	heldGrants := make([]*grantState, len(specs))
+	heldFlags := make([]bool, len(specs))
+	outcomes := make([]PairOutcome, len(specs))
+	refreshPrechecks := func() error {
+		// A pair on a stored secret needs the secret to exist: the reference
+		// is the only thing the agent can present. The refusal says nothing
+		// else about it.
+		for _, item := range specs {
+			if item.pair.Target.Kind == grants.TargetStoredSecret && c.stored[item.pair.Target.Secret] == nil {
+				bad.add(item.index, item.pair.Permission, errcode.StoredMissing, "No stored secret matches this reference.", "Check the reference with the agent that stored the secret.")
+			}
+		}
+		if len(bad.issues) != 0 {
+			return bad
+		}
+		if err := c.checkRepoBindingsLocked(s, existing, specs, bindings, now); err != nil {
+			return err
+		}
+		// Authoritative commit-time Hetzner scope check under the lock (re-runs
+		// after any evidence or decider lookup that released c.mu).
+		combinedScopePairs := c.projectHetznerScopesLocked(s, existing, specs, now)
+		for i, item := range specs {
+			heldGrants[i] = nil
+			heldFlags[i] = false
+			binding := bindings[repoSlug(item.pair)]
+			outcomes[i] = PairOutcomeNew
+			if item.standing {
+				heldFlags[i] = true
+				outcomes[i] = PairOutcomeStanding
+				continue
+			}
+			if s != nil {
+				if held, extends := c.requestCoverageLocked(s, item.pairWithSpec, now, binding.id); held != nil {
+					heldGrants[i] = held
+					heldFlags[i] = true
+					outcomes[i] = PairOutcomeHeld
+				} else if extends != nil {
+					outcomes[i] = PairOutcomeExtension
+				}
+			}
+		}
+		checkCombinedScopeConflicts(existing, specs, heldFlags, combinedScopePairs, bad)
+		if len(bad.issues) != 0 {
+			return bad
+		}
+		return nil
+	}
+	if err := refreshPrechecks(); err != nil {
+		return nil, err
 	}
 
 	res := &RequestAccessResult{Status: RequestApproved, Outcomes: make([]RequestPairResult, len(specs))}
 	entries := make([]recordPairEntry, len(specs))
+	autoIntentMeta := make(map[int]autoDecisionGrantMeta)
+	clampedSpecs := make(map[int]pairGrantSpec)
+	for attempt := 0; attempt < 2; attempt++ {
+		bad.issues = nil
+		clear(autoIntentMeta)
+		clear(clampedSpecs)
+		prevHeld := slices.Clone(heldFlags)
+		needReeval := false
+		didUnlock := false
+		for i, item := range specs {
+			if item.standing || heldGrants[i] != nil || cfg.IsAutoApproved(item.approvalPair()) {
+				continue
+			}
+			// Rule 158: pairs in the same request as a pending intent are NOT
+			// auto-decided; they go to the human with the intent.
+			if req.Intent != nil {
+				if !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
+					bad.addFor(item.index, item.pair.Permission, item.from, errcode.PermissionDenied,
+						"This pair uses automatic approval and requires an active approved intent.",
+						"Create and get an intent approved with \"bx intent\", or ask the human for access.")
+				}
+				continue
+			}
+			oc, err := c.decideExplicitPairLocked(ctx, req.Identity, fence, cfg, &s, item.pairWithSpec, bindings[repoSlug(item.pair)], &now)
+			if err != nil {
+				return nil, err
+			}
+			if oc.unlocked {
+				didUnlock = true
+			}
+			switch oc.kind {
+			case autoOutcomeHeld:
+				heldGrants[i] = oc.grant
+				heldFlags[i] = true
+				outcomes[i] = PairOutcomeHeld
+			case autoOutcomeApproved:
+				autoIntentMeta[i] = oc.meta
+				clampedSpecs[i] = oc.clampedSpec
+			case autoOutcomeStale:
+				needReeval = true
+			case autoOutcomeNoIntent:
+				if !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
+					bad.addFor(item.index, item.pair.Permission, item.from, errcode.PermissionDenied,
+						"This pair uses automatic approval and requires an active approved intent.",
+						"Create and get an intent approved with \"bx intent\", or ask the human for access.")
+				}
+			case autoOutcomeDenied:
+				if oc.policy.Fallback == config.AutoFallbackRefuse || !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
+					if oc.rateLimited {
+						secs := max(1, int((oc.retryAfter+time.Second-1)/time.Second))
+						bad.addFor(item.index, item.pair.Permission, item.from, errcode.LimitReached,
+							fmt.Sprintf("Automatic decider is rate limited, retry after %d s.", secs),
+							"Wait and retry, or ask the human to approve manually.")
+					} else {
+						bad.addFor(item.index, item.pair.Permission, item.from, errcode.PermissionDenied,
+							"Automatic decision did not approve this pair and policy does not allow human escalation.",
+							"Ask the human to review your intent or approve the pair manually.")
+					}
+				}
+			}
+			if needReeval {
+				break
+			}
+		}
+		if didUnlock {
+			existing = c.activePendingLocked(s, now)
+			// L1 & L2: re-run stored-secret existence, repo bindings, Hetzner
+			// scope projection/conflicts, and held coverage after any unlock.
+			preBad := &batchError{}
+			origBad := bad
+			bad = preBad
+			preErr := refreshPrechecks()
+			bad = origBad
+			if preErr != nil {
+				if preErr == preBad {
+					bad.issues = append(preBad.issues, bad.issues...)
+					return nil, bad
+				}
+				return nil, preErr
+			}
+			for i, item := range specs {
+				if heldGrants[i] != nil {
+					delete(autoIntentMeta, i)
+					delete(clampedSpecs, i)
+				} else if prevHeld[i] && !item.standing && !cfg.IsAutoApproved(item.approvalPair()) {
+					// A previously-held grant ended while c.mu was unlocked;
+					// re-evaluate so this pair is decided cleanly.
+					needReeval = true
+				}
+			}
+		}
+		// B1: right before issuing any grants, re-verify EVERY auto-approved
+		// pair (cached and freshly decided) under the single lock acquisition.
+		if !needReeval && !c.validateAutoBatchLocked(s, specs, autoIntentMeta, clampedSpecs, now) {
+			needReeval = true
+		}
+		if needReeval {
+			clear(autoIntentMeta)
+			clear(clampedSpecs)
+			if attempt == 0 {
+				continue
+			}
+			return nil, ErrConfigChanged
+		}
+		// Rule 101: a capability is granted as one atomic set. If any non-standing,
+		// non-held member of a capability was not auto-approved, demote every
+		// auto-intent member of that capability so it escalates together (or fails
+		// together if any member cannot escalate).
+		capIncomplete := make(map[*capabilityMeta]bool)
+		for i, item := range specs {
+			if item.from == nil || item.from.meta == nil || item.standing || heldGrants[i] != nil {
+				continue
+			}
+			_, intentAuto := autoIntentMeta[i]
+			if !cfg.IsAutoApproved(item.approvalPair()) && !intentAuto {
+				capIncomplete[item.from.meta] = true
+			}
+		}
+		if len(capIncomplete) > 0 {
+			for i, item := range specs {
+				if item.from != nil && capIncomplete[item.from.meta] {
+					delete(autoIntentMeta, i)
+					delete(clampedSpecs, i)
+				}
+			}
+		}
+		if len(bad.issues) != 0 {
+			return nil, bad
+		}
+		for i, cs := range clampedSpecs {
+			specs[i].spec = cs
+		}
+		break
+	}
+
 	var auto, manual []int
 	for i, item := range specs {
 		binding := bindings[repoSlug(item.pair)]
 		if item.standing {
-			entries[i] = recordPairEntry{kind: pairEntryStanding, spec: item.pairWithSpec, repoBinding: binding, outcome: outcomes[i]}
+			entries[i] = recordPairEntry{kind: DispositionStanding, spec: item.pairWithSpec, repoBinding: binding, outcome: outcomes[i]}
 			continue
 		}
 		if held := heldGrants[i]; held != nil {
@@ -909,10 +1358,10 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 				heldBinding = held.repoBindings[repoSlug(item.pair)]
 			}
 			entries[i] = recordPairEntry{
-				kind:        pairEntryHeld,
+				kind:        DispositionHeld,
 				spec:        specs[i].pairWithSpec,
 				repoBinding: heldBinding,
-				outcome:     "held",
+				outcome:     PairOutcomeHeld,
 				grantID:     held.id,
 			}
 			if res.Lifetime == "" {
@@ -925,10 +1374,11 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			res.Pairs = append(res.Pairs, item.pair)
 			continue
 		}
-		if cfg.IsAutoApproved(item.approvalPair()) {
+		_, intentAuto := autoIntentMeta[i]
+		if cfg.IsAutoApproved(item.approvalPair()) || intentAuto {
 			auto = append(auto, i)
 			entries[i] = recordPairEntry{
-				kind:        pairEntryAuto,
+				kind:        DispositionGrantedNow,
 				spec:        item.pairWithSpec,
 				repoBinding: binding,
 				outcome:     outcomes[i],
@@ -936,14 +1386,14 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		} else {
 			manual = append(manual, i)
 			entries[i] = recordPairEntry{
-				kind:        pairEntryPending,
+				kind:        DispositionSentForApproval,
 				spec:        item.pairWithSpec,
 				repoBinding: binding,
 				outcome:     outcomes[i],
 			}
 		}
 	}
-	if len(auto) == 0 && len(manual) == 0 {
+	if len(auto) == 0 && len(manual) == 0 && req.Intent == nil {
 		if err := gwcompat.Check(ctx); err != nil {
 			return nil, err
 		}
@@ -976,16 +1426,17 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		approvalPairs = append(approvalPairs, specs[i].pair)
 		manualItems = append(manualItems, specs[i])
 	}
+	hasPendingIntent := req.Intent != nil || (existing != nil && existing.intent != nil)
 	var mergedSpecs []pairWithSpec
 	var addedManual []requestPair
-	if len(manual) > 0 && existing != nil {
+	if (len(manual) > 0 || req.Intent != nil) && existing != nil {
 		var err error
-		mergedSpecs, addedManual, err = mergePendingSpecs(cfg, existing, manualItems, bad)
+		mergedSpecs, addedManual, err = mergePendingSpecs(cfg, existing, manualItems, hasPendingIntent, req.Identity.Client(), bad)
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		checkBatchApprover(cfg, manualItems, bad)
+		checkBatchApprover(cfg, manualItems, hasPendingIntent, req.Identity.Client(), bad)
 	}
 	if len(bad.issues) != 0 {
 		return nil, bad
@@ -1010,12 +1461,20 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		}
 		grantIDs[i] = gid
 	}
+	var newIntentID string
+	if req.Intent != nil && (existing == nil || existing.intent == nil) {
+		var err error
+		newIntentID, err = generateRandomID("int_")
+		if err != nil {
+			return nil, err
+		}
+	}
 	recID, err := c.allocateRequestIDLocked(id, now)
 	if err != nil {
 		return nil, err
 	}
 	var reqNonce, pendingGeneration string
-	if existing == nil && len(manual) > 0 {
+	if existing == nil && (len(manual) > 0 || req.Intent != nil) {
 		reqNonce, err = generateRandomID("")
 		if err != nil {
 			return nil, err
@@ -1058,24 +1517,50 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	for j, i := range auto {
 		item := specs[i]
 		gid := grantIDs[j]
-		gCtx, gCancel := context.WithCancel(s.ctx)
-		g := &grantState{
-			id: gid, repoBindings: bindingsForPairs(bindings, []grants.Pair{item.pair}),
-			branchPrefix: s.principal.BranchPrefix(),
-			agentName:    s.principal.Name(),
-			sessionID:    s.id, pairs: []grants.Pair{item.pair}, approvedBy: "policy:none",
-			hetznerScope: item.scope, cloudflareResource: item.cloudflareResource,
-			lifetime: item.spec.lifetimeLabel, accessDuration: item.spec.accessDur, maxLifetime: item.spec.maxDur,
-			maxRedemptions: item.maxRedemptions, rawRemaining: item.maxRedemptions,
-			approvedAt: now, refreshable: item.spec.refresh, autoApproved: true, ctx: gCtx, cancel: gCancel,
+		var g *grantState
+		if meta, isIntent := autoIntentMeta[i]; isIntent {
+			if meta.fromCache {
+				c.auditAutoDecisionLocked(s.id, s.client, meta.intentID, item.pair.Permission, item.pair.Target.String(), meta.deciderName, DecidedByCache, AutoDecisionApprove, meta.model, meta.confidence, "")
+			}
+			g = c.installAutoIntentGrantLocked(s, item.pairWithSpec, bindings[repoSlug(item.pair)], gid, meta, now)
+		} else {
+			gCtx, gCancel := context.WithCancel(s.ctx)
+			g = &grantState{
+				id: gid, repoBindings: bindingsForPairs(bindings, []grants.Pair{item.pair}),
+				branchPrefix:          s.principal.BranchPrefix(),
+				agentName:             s.principal.Name(),
+				client:                s.client,
+				capability:            item.capability,
+				capabilityDescription: item.capabilityDescription,
+				capabilityPairs:       slices.Clone(item.capabilityPairs),
+				capabilityDefID:       item.capabilityDefID,
+				sessionID:             s.id, pairs: []grants.Pair{item.pair}, approvedBy: "policy:none",
+				hetznerScope: item.scope, cloudflareResource: item.cloudflareResource,
+				lifetime: item.spec.lifetimeLabel, accessDuration: item.spec.accessDur, maxLifetime: item.spec.maxDur,
+				maxRedemptions: item.maxRedemptions, rawRemaining: item.maxRedemptions,
+				approvedAt: now, refreshable: item.spec.refresh, autoApproved: true, ctx: gCtx, cancel: gCancel,
+			}
+			if aws.IsPermission(item.pair.Permission) {
+				g.awsLease = aws.NewLease(item.pair.Target.AWS, item.awsSourceIP)
+			}
+			s.grants[gid] = g
+			s.grantOrder = append(s.grantOrder, gid)
+			c.indexGrantLocked(s, g)
+			c.scheduleGrantExpiryLocked(g, now)
+			c.queueInfoLocked("grant_auto_approved", append(append([]any{"session", s.id, "grant", gid, "client", s.client}, g.termLogArgs()...), g.capabilityLogArgs()...)...)
+			if t := item.pair.Target; t.Kind == grants.TargetStoredSecret {
+				// Who an approval-free rule shared what with; never the
+				// description or value. The agent triggers it, so it goes to
+				// the client's own log ring, not the operator ring.
+				owner := ""
+				if stored := c.stored[t.Secret]; stored != nil {
+					owner = stored.creatorID
+				}
+				c.queueInfoLocked("stored_secret_auto_shared", "session", s.id, "grant", gid,
+					"permission", item.pair.Permission, "ref", t.Secret, "owner", owner,
+					"principal_id", s.principal.ID(), "actor", "policy:none", "client", s.client)
+			}
 		}
-		if aws.IsPermission(item.pair.Permission) {
-			g.awsLease = aws.NewLease(item.pair.Target.AWS, item.awsSourceIP)
-		}
-		s.grants[gid] = g
-		s.grantOrder = append(s.grantOrder, gid)
-		c.indexGrantLocked(s, g)
-		c.scheduleGrantExpiryLocked(g, now)
 
 		entries[i].grantID = gid
 		if j == 0 {
@@ -1086,9 +1571,8 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		res.Refresh = res.Refresh && g.refreshable
 		res.ExpiresAt = earliestDeadline(res.ExpiresAt, g.expiry())
 		res.AutoGrantedPairs = append(res.AutoGrantedPairs, item.pair)
-		c.queueInfoLocked("grant_auto_approved", append([]any{"session", s.id, "grant", gid, "client", s.client}, g.termLogArgs()...)...)
 	}
-	if len(manual) == 0 {
+	if len(manual) == 0 && req.Intent == nil {
 		c.cleanupEvictedIDLocked(recID, now)
 		rec := c.recordAddLocked(req.Identity, recID, entries, nil, now)
 		res.RequestID = rec.id
@@ -1096,6 +1580,18 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		res.Pairs = res.AutoGrantedPairs
 		res.Outcomes = c.recordPairResultsLocked(s, rec, now)
 		return res, nil
+	}
+
+	setIntentResult := func(pi *pendingIntent) {
+		if pi == nil {
+			return
+		}
+		res.IntentID = pi.intentID
+		res.IntentLifetime = grantval.FormatLifetime(pi.spec.accessDur)
+		if pi.spec.maxDur > 0 {
+			res.IntentMaxLifetime = grantval.FormatLifetime(pi.spec.maxDur)
+		}
+		res.IntentRefresh = pi.spec.refresh
 	}
 
 	if existing != nil {
@@ -1113,15 +1609,35 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		}
 
 		nextPairs := make([]grants.Pair, len(mergedSpecs))
-		lifetime := mergedSpecs[0].spec.lifetimeLabel
+		var lifetime string
 		refresh := false
 		privateRead := false
-		for i, ps := range mergedSpecs {
-			nextPairs[i] = ps.pair
-			privateRead = privateRead || githubpolicy.IsPrivateRead(ps.pair.Permission)
-			refresh = refresh || ps.spec.refresh
-			if lifetime != ps.spec.lifetimeLabel {
-				lifetime = "mixed"
+		if len(mergedSpecs) > 0 {
+			lifetime = mergedSpecs[0].spec.lifetimeLabel
+			for i, ps := range mergedSpecs {
+				nextPairs[i] = ps.pair
+				privateRead = privateRead || githubpolicy.IsPrivateRead(ps.pair.Permission)
+				refresh = refresh || ps.spec.refresh
+				if lifetime != ps.spec.lifetimeLabel {
+					lifetime = "mixed"
+				}
+			}
+		} else if existing.intent != nil {
+			lifetime = grantval.FormatLifetime(existing.intent.spec.accessDur)
+			refresh = existing.intent.spec.refresh
+		}
+
+		addedIntent := false
+		if req.Intent != nil && existing.intent == nil {
+			existing.intent = &pendingIntent{
+				intentID: newIntentID,
+				text:     normalizedIntentText,
+				spec:     intentSpec,
+			}
+			addedIntent = true
+			if len(mergedSpecs) == 0 {
+				lifetime = grantval.FormatLifetime(intentSpec.accessDur)
+				refresh = intentSpec.refresh
 			}
 		}
 
@@ -1132,7 +1648,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		existing.refresh = refresh
 		existing.privateRead = privateRead
 
-		if len(addedManual) > 0 {
+		if len(addedManual) > 0 || addedIntent {
 			c.queueInfoLocked("request_updated", "session", s.id, "request", existing.id)
 		}
 		c.cleanupEvictedIDLocked(recID, now)
@@ -1140,11 +1656,29 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		res.Status, res.RequestID, res.PendingID = RequestPending, rec.id, existing.id
 		res.ApproveURL = c.approvalURLLocked(existing.id)
 		res.Pairs, res.Lifetime, res.Refresh, res.ExpiresAt = existing.pairs, existing.lifetime, existing.refresh, existing.expiresAt
+		setIntentResult(existing.intent)
 		res.Outcomes = c.recordPairResultsLocked(s, rec, now)
 		return res, nil
 	}
 
 	principal := req.Identity.principal()
+	var pendingIt *pendingIntent
+	if req.Intent != nil {
+		pendingIt = &pendingIntent{
+			intentID: newIntentID,
+			text:     normalizedIntentText,
+			spec:     intentSpec,
+		}
+	}
+	var prLifetime string
+	var prRefresh bool
+	if len(manual) > 0 {
+		prLifetime = specs[manual[0]].spec.lifetimeLabel
+	} else if pendingIt != nil {
+		prLifetime = grantval.FormatLifetime(pendingIt.spec.accessDur)
+		prRefresh = pendingIt.spec.refresh
+	}
+	reqExpiry := earliestDeadline(now.Add(c.cfg.Requests.EffectiveExpiry()), s.deadline)
 	pr := &pendingRequest{
 		identity:     enrollmentView(principal, principal.NotAfter(), c.identityDeadlineLocked(principal, now)),
 		id:           recID,
@@ -1152,9 +1686,13 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		generation:   pendingGeneration,
 		principalID:  id,
 		sessionID:    s.id,
+		intent:       pendingIt,
 		repoBindings: bindingsForPairs(bindings, approvalPairs), pairs: approvalPairs,
-		lifetime: specs[manual[0]].spec.lifetimeLabel, state: RequestPending,
-		createdAt: now, expiresAt: now.Add(requestExpiryDuration), done: make(chan struct{}),
+		lifetime: prLifetime, refresh: prRefresh, state: RequestPending,
+		// The approval window is fixed when the request is created: later
+		// adds and reloads do not move it, so the expires_at gw printed
+		// stays true.
+		createdAt: now, expiresAt: reqExpiry, done: make(chan struct{}),
 	}
 	for _, i := range manual {
 		item := specs[i]
@@ -1169,12 +1707,18 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	c.scheduleRequestExpiryLocked(s, pr, now)
 	s.pending[recID], c.pendingByID[recID] = pr, pr
 	s.nextPendingExpiry = earliestDeadline(s.nextPendingExpiry, pr.expiresAt)
+	c.scheduleSlotExpiryLocked(s, now)
 	rec := c.recordAddLocked(req.Identity, recID, entries, pr, now)
 
-	c.queueInfoLocked("request_created", "session", s.id, "request", recID)
+	if pendingIt != nil {
+		c.queueInfoLocked("request_created", "session", s.id, "request", recID, "intent", pendingIt.intentID, "client", s.client)
+	} else {
+		c.queueInfoLocked("request_created", "session", s.id, "request", recID)
+	}
 	res.Status, res.RequestID, res.PendingID = RequestPending, rec.id, pr.id
 	res.ApproveURL = c.approvalURLLocked(pr.id)
 	res.Pairs, res.Lifetime, res.Refresh, res.ExpiresAt = pr.pairs, pr.lifetime, pr.refresh, pr.expiresAt
+	setIntentResult(pr.intent)
 	res.Outcomes = c.recordPairResultsLocked(s, rec, now)
 	return res, nil
 }
@@ -1262,7 +1806,7 @@ func (c *memoryCore) clearPending(ctx context.Context, identity Identity) (clear
 	}
 	for _, pr := range s.pending {
 		c.markPendingTerminalLocked(pr, RequestCanceled, reasonClearedByIdentity, now)
-		c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", "cleared_by_identity")
+		c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", reasonClearedByIdentity.String())
 		res.CanceledRequestIDs = append(res.CanceledRequestIDs, pr.id)
 	}
 	slices.Sort(res.CanceledRequestIDs)

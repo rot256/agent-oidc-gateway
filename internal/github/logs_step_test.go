@@ -67,12 +67,12 @@ func buildStepZip(t *testing.T, entries map[string]string) []byte {
 func TestCIStepLogsAndJobRunView(t *testing.T) {
 	const repo = "acme/widgets"
 	mgr := newLiveManager(t)
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "steplog")
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(peer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	grantLive(t, mgr, identity, [2]string{"github:read", repo})
+	grantLive(t, mgr, identity, readPairs(repo)...)
 	id := githubrepo.ID(repo)
 
 	zipAttempt1 := buildStepZip(t, map[string]string{

@@ -56,12 +56,12 @@ jobs:
           GW_AWS_ORACLE="${TOOLS}/aws" \
           GW_AWS_PYTHON_ORACLE="${RUNNER_TEMP}/gw-oracle-latest/python/bin/python" \
           GW_REQUIRE_AWS_ORACLE=1 \
-          go test -race -v -run '^TestAWS' ./cmd/gw
+          go test -race -v -run '^TestAWS' ./cmd/bx
 
       - name: Run OpenSSH conformance tests
         run: |
           GW_SSH_ORACLE="${TOOLS}/ssh" GW_REQUIRE_SSH_ORACLE=1 \
-          go test -race -v -run '^TestSSH' ./cmd/gw
+          go test -race -v -run '^TestSSH' ./cmd/bx
 
       - name: Run hcloud and Terraform conformance tests
         run: |
@@ -85,15 +85,15 @@ jobs:
         run: |
           GW_GIT_ORACLE="${TOOLS}/git" GW_REQUIRE_GIT_ORACLE=1 \
           GW_SSH_ORACLE="${TOOLS}/ssh" GW_REQUIRE_SSH_ORACLE=1 \
-          go test -race -v -run '^TestGit' ./cmd/gw
+          go test -race -v -run '^TestGit' ./cmd/bx
 
       - name: Run gh conformance tests
         run: |
           GW_GH_ORACLE="${TOOLS}/gh" GW_REQUIRE_GH_ORACLE=1 \
-          go test -race -v -timeout 8m -run '^TestGH' ./cmd/gw
+          go test -race -v -timeout 8m -run '^TestGH' ./cmd/bx
 
       - name: Run cf conformance tests
         run: |
           export GW_CF_ORACLE="${TOOLS}/cf" GW_REQUIRE_CF_ORACLE=1
           go test -race -v -tags=e2e -run '^TestCFOracle(UnusableGateway)?$' ./e2e
-          go test -race -v -run '^TestCFExamplesDryRun$' ./cmd/gw
+          go test -race -v -run '^TestCFExamplesDryRun$' ./cmd/bx

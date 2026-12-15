@@ -41,8 +41,8 @@ func (c *readRecordingConn) readFailed() bool {
 	return c.failed
 }
 
-// heldCloseConn is the gateway's connection to the box. Closing it closes
-// the connection, then waits until hold is closed: whatever the gateway does
+// heldCloseConn is Bxtion's connection to the box. Closing it closes
+// the connection, then waits until hold is closed: whatever Bxtion does
 // before its next step happens first.
 type heldCloseConn struct {
 	net.Conn
@@ -59,9 +59,9 @@ func (c *heldCloseConn) Close() error {
 // during a box session, the agent's connection is closed before the box
 // connection is, so the agent sees the connection drop (OpenSSH prints
 // "Connection to <host> closed by remote host.") and never a session
-// channel the gateway closed after the box went away (OpenSSH stays silent).
+// channel Bxtion closed after the box went away (OpenSSH stays silent).
 // The box connection's close is held until the agent's session has ended,
-// so a gateway that closes the box connection first ends the session over a
+// so a Bxtion instance that closes the box connection first ends the session over a
 // still-open agent connection.
 func TestGrantEndDropsAgentConnectionFirst(t *testing.T) {
 	for _, tc := range []struct {
@@ -137,7 +137,7 @@ func TestGrantEndDropsAgentConnectionFirst(t *testing.T) {
 				t.Fatalf("exec: ok=%v err=%v", ok, err)
 			}
 			<-execStarted
-			// The session ends when the gateway closes the channel or the
+			// The session ends when Bxtion closes the channel or the
 			// connection; note whether the connection had failed by then.
 			droppedFirst := make(chan bool, 1)
 			go func() {
@@ -158,7 +158,7 @@ func TestGrantEndDropsAgentConnectionFirst(t *testing.T) {
 			select {
 			case dropped := <-droppedFirst:
 				if !dropped {
-					t.Fatal("the gateway closed the agent's session over a live connection; want the connection dropped first")
+					t.Fatal("Bxtion closed the agent's session over a live connection; want the connection dropped first")
 				}
 			case <-time.After(10 * time.Second):
 				t.Fatal("the agent's session did not end after the grant ended")
@@ -196,7 +196,7 @@ func (h *cancelReportingGitHandler) cancelled() bool {
 	return h.ctx != nil && h.ctx.Err() != nil
 }
 
-// lateCloseConn is the gateway's side of the agent's connection. A close
+// lateCloseConn is Bxtion's side of the agent's connection. A close
 // after the git operation was cancelled (the order the test rejects) is
 // held until the agent's session has ended, so whatever the cancelled
 // relay sends meanwhile reaches the agent; a close that comes first goes
@@ -246,7 +246,7 @@ func (l wrappingListener) Accept() (net.Conn, error) {
 }
 
 // TestGitSessionEndDropsAgentConnectionFirst checks that when the session
-// ends or the server shuts down during a git exec, the gateway closes the agent's connection before
+// ends or the server shuts down during a git exec, Bxtion closes the agent's connection before
 // it cancels the git operation, as for box sessions: a cancelled relay
 // would otherwise end the agent's session with an exit status over a live
 // connection, which git's SSH client takes for the command ending instead
@@ -355,7 +355,7 @@ func testGitEndDropsAgentConnectionFirst(t *testing.T, end func(*credservice.Man
 	select {
 	case dropped := <-droppedFirst:
 		if !dropped {
-			t.Fatal("the gateway ended the agent's git session over a live connection; want the connection dropped first")
+			t.Fatal("Bxtion ended the agent's git session over a live connection; want the connection dropped first")
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the agent's git session did not end after the session ended")
@@ -389,10 +389,10 @@ func (c *firstReadErrConn) firstErr() error {
 
 // TestGrantEndWhileUploadingEndsWithEOF revokes the grant of a box session
 // while the agent keeps uploading stdin, so data keeps arriving at the
-// gateway's socket when the connection is closed.
+// Bxtion's socket when the connection is closed.
 // The agent must read end of file, as from a server closing the
 // connection, not a reset: an SSH client reports a reset as failing to
-// reach the server (OpenSSH and gw ssh print "Connection to <host> closed
+// reach the server (OpenSSH and bx ssh print "Connection to <host> closed
 // by remote host." only for the end of file).
 //
 // The same holds for git connections (a push uploading its pack) when the
@@ -412,7 +412,7 @@ func testUploadEndsWithEOF(t *testing.T, git bool) {
 	}
 	conn := &firstReadErrConn{Conn: raw}
 	// The box's "cat", and the git handler, read stdin as it comes, so
-	// the upload keeps streaming into the gateway until it closes.
+	// the upload keeps streaming into Bxtion until it closes.
 	user, command := concBox+"+"+concAccount, "cat"
 	if git {
 		user, command = "git", "git-receive-pack 'test-repo.git'"
@@ -513,7 +513,7 @@ func (c *heldConn) closed() bool {
 
 // TestServerCloseWaitsForCloseInProgress calls Server.Close while another
 // Close is still closing an agent's connection: the second call must not
-// return before that close has finished, so its caller (the gateway
+// return before that close has finished, so its caller (Bxtion
 // shutting down) never goes on while connections are still open.
 func TestServerCloseWaitsForCloseInProgress(t *testing.T) {
 	hostPEM, _ := sshtest.GenerateEd25519KeyPair(t)

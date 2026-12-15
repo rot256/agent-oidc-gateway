@@ -34,35 +34,35 @@ func TestLifetimesConfigValidation(t *testing.T) {
 		strictFail   bool
 		check        func(*Config) error
 	}{
-		{name: "gateway-wide idle only", raw: base, check: func(c *Config) error {
+		{name: "Bxtion-wide idle only", raw: base, check: func(c *Config) error {
 			if c.Lifetimes.Idle.Std() != 12*time.Hour || c.Lifetimes.Max != nil {
 				return errors.New("want idle 12h and no max")
 			}
 			return nil
 		}},
-		{name: "gateway-wide idle and max in days", raw: global("lifetimes:\n  idle: 1d\n  max: 7d\n"), check: func(c *Config) error {
+		{name: "Bxtion-wide idle and max in days", raw: global("lifetimes:\n  idle: 1d\n  max: 7d\n"), check: func(c *Config) error {
 			if c.Lifetimes.Idle.Std() != day || c.Lifetimes.Max.Std() != 7*day {
 				return errors.New("want idle 1d and max 7d")
 			}
 			return nil
 		}},
-		{name: "gateway-wide max only gives fixed grants", raw: global("lifetimes:\n  max: 7d\n"), check: func(c *Config) error {
+		{name: "Bxtion-wide max only gives fixed grants", raw: global("lifetimes:\n  max: 7d\n"), check: func(c *Config) error {
 			if lt := c.GatewayLifetime(); lt != (GrantLifetime{Max: 7 * day}) {
 				return errors.New("want a fixed 7d grant")
 			}
 			return nil
 		}},
-		{name: "gateway-wide idle equal to max", raw: global("lifetimes:\n  idle: 2h\n  max: 2h\n")},
-		{name: "derived_ttl beside idle and max", raw: global("lifetimes:\n  idle: 2h\n  max: 2h\n  derived_ttl: 1h\n")},
+		{name: "Bxtion-wide idle equal to max", raw: global("lifetimes:\n  idle: 2h\n  max: 2h\n")},
+		{name: "derived-ttl beside idle and max", raw: global("lifetimes:\n  idle: 2h\n  max: 2h\n  derived-ttl: 1h\n")},
 		{name: "old access key is unknown", raw: global("lifetimes:\n  access: 12h\n"), strictFail: true},
 		{name: "default key is unknown", raw: global("lifetimes:\n  default: 12h\n"), strictFail: true},
-		{name: "neither idle nor max", raw: global("lifetimes:\n  derived_ttl: 1h\n"), reason: LifetimesMissingIdleOrMax, path: "lifetimes"},
-		{name: "gateway-wide idle above max", raw: global("lifetimes:\n  idle: 12h\n  max: 1h\n"), reason: LifetimesIdleExceedsMax, path: "lifetimes"},
-		{name: "gateway-wide max zero", raw: global("lifetimes:\n  idle: 12h\n  max: 0s\n"), invalidValue: true},
-		{name: "gateway-wide max beyond 365d", raw: global("lifetimes:\n  idle: 12h\n  max: 366d\n"), invalidValue: true},
-		{name: "gateway-wide idle negative", raw: global("lifetimes:\n  idle: -1h\n"), invalidValue: true},
-		{name: "gateway-wide max not a duration", raw: global("lifetimes:\n  idle: 12h\n  max: soon\n"), invalidValue: true},
-		{name: "gateway-wide max an integer", raw: global("lifetimes:\n  idle: 12h\n  max: 5\n"), invalidValue: true},
+		{name: "neither idle nor max", raw: global("lifetimes:\n  derived-ttl: 1h\n"), reason: LifetimesMissingIdleOrMax, path: "lifetimes"},
+		{name: "Bxtion-wide idle above max", raw: global("lifetimes:\n  idle: 12h\n  max: 1h\n"), reason: LifetimesIdleExceedsMax, path: "lifetimes"},
+		{name: "Bxtion-wide max zero", raw: global("lifetimes:\n  idle: 12h\n  max: 0s\n"), invalidValue: true},
+		{name: "Bxtion-wide max beyond 365d", raw: global("lifetimes:\n  idle: 12h\n  max: 366d\n"), invalidValue: true},
+		{name: "Bxtion-wide idle negative", raw: global("lifetimes:\n  idle: -1h\n"), invalidValue: true},
+		{name: "Bxtion-wide max not a duration", raw: global("lifetimes:\n  idle: 12h\n  max: soon\n"), invalidValue: true},
+		{name: "Bxtion-wide max an integer", raw: global("lifetimes:\n  idle: 12h\n  max: 5\n"), invalidValue: true},
 
 		{name: "rule idle and max", raw: boxes(`{approvers: ["user:alice"], lifetimes: {idle: 15m, max: 1h}}`), check: func(c *Config) error {
 			lt := c.Access["boxes"].Lifetimes
@@ -72,13 +72,13 @@ func TestLifetimesConfigValidation(t *testing.T) {
 			return nil
 		}},
 		{name: "rule max only", raw: boxes(`{approvers: ["user:alice"], lifetimes: {max: 1h}}`)},
-		{name: "rule idle above the gateway-wide idle", raw: boxes(`{approvers: ["user:alice"], lifetimes: {idle: 30d}}`)},
-		{name: "rule idle above the gateway-wide max", raw: strings.Replace(global("lifetimes:\n  idle: 1h\n  max: 2h\n"), boxesEntry,
+		{name: "rule idle above Bxtion-wide idle", raw: boxes(`{approvers: ["user:alice"], lifetimes: {idle: 30d}}`)},
+		{name: "rule idle above Bxtion-wide max", raw: strings.Replace(global("lifetimes:\n  idle: 1h\n  max: 2h\n"), boxesEntry,
 			"  boxes: {approvers: [\"user:alice\"], lifetimes: {idle: 30d}}\n", 1)},
 		{name: "approval-free rule with lifetimes", raw: boxes(`{approvers: none, lifetimes: {idle: 10m, max: 1h}}`)},
-		{name: "rule with max_redemptions and lifetimes", raw: strings.Replace(base, "  inference: [\"user:alice\"]\n", "  inference: {approvers: [\"user:alice\"], lifetimes: {max: 1h}}\n", 1)},
+		{name: "rule with max-redemptions and lifetimes", raw: strings.Replace(base, "  inference: [\"user:alice\"]\n", "  inference: {approvers: [\"user:alice\"], lifetimes: {max: 1h}}\n", 1)},
 		{name: "rule empty lifetimes", raw: boxes(`{approvers: ["user:alice"], lifetimes: {}}`)},
-		{name: "rule derived_ttl", raw: boxes(`{approvers: ["user:alice"], lifetimes: {derived_ttl: 1h}}`), reason: LifetimesUnknownField, path: ruleLifetimesPath},
+		{name: "rule derived-ttl", raw: boxes(`{approvers: ["user:alice"], lifetimes: {derived-ttl: 1h}}`), reason: LifetimesUnknownField, path: ruleLifetimesPath},
 		{name: "rule default key", raw: boxes(`{approvers: ["user:alice"], lifetimes: {default: 1h}}`), reason: LifetimesUnknownField, path: ruleLifetimesPath},
 		{name: "rule lifetime outside lifetimes", raw: boxes(`{approvers: ["user:alice"], max_lifetime: 1h}`), strictFail: true},
 		{name: "rule idle above rule max", raw: boxes(`{approvers: ["user:alice"], lifetimes: {idle: 2h, max: 1h}}`), reason: LifetimesIdleExceedsMax, path: "access.boxes.lifetimes"},
@@ -89,7 +89,7 @@ func TestLifetimesConfigValidation(t *testing.T) {
 			reason: LifetimesOnBuiltinPermission, path: "access.gateway:sessions.lifetimes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.raw == base && tc.name != "gateway-wide idle only" {
+			if tc.raw == base && tc.name != "Bxtion-wide idle only" {
 				t.Fatal("replacement did not apply")
 			}
 			cfg, err := ParseStrict([]byte(tc.raw))
@@ -159,19 +159,19 @@ func TestGrantLifetimeCombination(t *testing.T) {
 		want       GrantLifetime
 	}{
 		{
-			name: "no covering entry uses the gateway-wide values", globalIdle: 12 * h,
+			name: "no covering entry uses Bxtion-wide values", globalIdle: 12 * h,
 			groups: map[string][]string{"other": {"aws:assume dev"}},
 			access: map[string]*AccessEntry{"other": approvers(bounds(30*m, h))},
 			want:   GrantLifetime{Idle: 12 * h},
 		},
 		{
-			name: "entry without lifetimes uses the gateway-wide values", globalIdle: 12 * h, globalMax: 7 * dd,
+			name: "entry without lifetimes uses Bxtion-wide values", globalIdle: 12 * h, globalMax: 7 * dd,
 			groups: map[string][]string{"admin": {"aws:assume admin"}},
 			access: map[string]*AccessEntry{"admin": approvers(LifetimeBounds{})},
 			want:   GrantLifetime{Idle: 12 * h, Max: 7 * dd},
 		},
 		{
-			name: "rule values override the gateway-wide ones", globalIdle: 12 * h, globalMax: 7 * dd,
+			name: "rule values override Bxtion-wide ones", globalIdle: 12 * h, globalMax: 7 * dd,
 			groups: map[string][]string{"admin": {"aws:assume admin"}},
 			access: map[string]*AccessEntry{"admin": approvers(bounds(15*m, h))},
 			want:   GrantLifetime{Idle: 15 * m, Max: h},
@@ -179,13 +179,13 @@ func TestGrantLifetimeCombination(t *testing.T) {
 		{
 			// An idle timeout reaching the maximum could never end the
 			// grant before it: the grant is fixed.
-			name: "rule max below the gateway-wide idle gives a fixed grant", globalIdle: 12 * h,
+			name: "rule max below Bxtion-wide idle gives a fixed grant", globalIdle: 12 * h,
 			groups: map[string][]string{"admin": {"aws:assume admin"}},
 			access: map[string]*AccessEntry{"admin": approvers(bounds(0, h))},
 			want:   GrantLifetime{Max: h},
 		},
 		{
-			name: "rule idle above the gateway-wide max gives a fixed grant", globalIdle: h, globalMax: dd,
+			name: "rule idle above Bxtion-wide max gives a fixed grant", globalIdle: h, globalMax: dd,
 			groups: map[string][]string{"admin": {"aws:assume admin"}},
 			access: map[string]*AccessEntry{"admin": approvers(bounds(3*dd, 0))},
 			want:   GrantLifetime{Max: dd},
@@ -290,7 +290,7 @@ func TestRuleLifetimes(t *testing.T) {
 		CredentialGroups: map[string][]string{
 			"admin": {"aws:assume admin", "aws:assume billing"},
 			"dup":   {"aws:assume admin"},
-			"plain": {"github:read acme/*"},
+			"plain": {"github:contents:read acme/*"},
 		},
 		Access: map[string]*AccessEntry{
 			"admin": {Principals: []string{"user:alice"}, Lifetimes: LifetimeBounds{Max: new(Lifetime(h))}},
@@ -299,7 +299,7 @@ func TestRuleLifetimes(t *testing.T) {
 		},
 	}
 	cfg.Lifetimes.Idle = new(Lifetime(12 * h))
-	got := cfg.RuleLifetimes()
+	got := cfg.RuleLifetimes("")
 	want := []RuleLifetime{
 		{Permission: "aws:assume", Target: "admin", Max: h},
 		{Permission: "aws:assume", Target: "admin", Idle: 10 * time.Minute, Max: 4 * h},
@@ -325,5 +325,39 @@ func TestStandingIdle(t *testing.T) {
 	l.Idle = nil
 	if got := l.StandingIdle(); got != 2*time.Hour {
 		t.Fatalf("StandingIdle with max only = %v", got)
+	}
+}
+
+func TestIntentLifetime(t *testing.T) {
+	h := time.Hour
+	cfg := &Config{
+		Lifetimes: LifetimesConfig{
+			LifetimeBounds: LifetimeBounds{Idle: new(Lifetime(8 * h)), Max: new(Lifetime(24 * h))},
+		},
+		CredentialGroups: map[string][]string{
+			"auto-broad":   {"github:contents:read acme/*"},
+			"auto-tight":   {"github:contents:write acme/*"},
+			"human-tight":  {"aws:assume prod"},
+			"other-client": {"github:contents:read other/*"},
+		},
+		Access: map[string]*AccessEntry{
+			"auto-broad":   {Principals: []string{"user:alice"}, Auto: true, Decider: "d"},
+			"auto-tight":   {Principals: []string{"user:alice"}, Auto: true, Decider: "d", Clients: []string{"c1"}, Lifetimes: LifetimeBounds{Idle: new(Lifetime(2 * h)), Max: new(Lifetime(6 * h))}},
+			"human-tight":  {Principals: []string{"user:alice"}, Lifetimes: LifetimeBounds{Max: new(Lifetime(15 * time.Minute))}},
+			"other-client": {Principals: []string{"user:alice"}, Auto: true, Decider: "d", Clients: []string{"c2"}, Lifetimes: LifetimeBounds{Max: new(Lifetime(time.Hour))}},
+		},
+	}
+
+	// c1 sees auto-broad (8h idle / 24h max) and auto-tight (2h idle / 6h max); human-tight and other-client are ignored.
+	if got, want := cfg.IntentLifetime("c1"), (GrantLifetime{Idle: 2 * h, Max: 6 * h}); got != want {
+		t.Errorf("IntentLifetime(c1) = %+v, want %+v", got, want)
+	}
+	// c2 sees auto-broad (8h/24h) and other-client (fixed 1h max); 1h fixed is tighter than 24h max.
+	if got, want := cfg.IntentLifetime("c2"), (GrantLifetime{Max: h}); got != want {
+		t.Errorf("IntentLifetime(c2) = %+v, want %+v", got, want)
+	}
+	// c3 sees only auto-broad -> inherits Bxtion-wide bounds (8h idle / 24h max).
+	if got, want := cfg.IntentLifetime("c3"), (GrantLifetime{Idle: 8 * h, Max: 24 * h}); got != want {
+		t.Errorf("IntentLifetime(c3) = %+v, want %+v", got, want)
 	}
 }

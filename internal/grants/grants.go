@@ -35,14 +35,19 @@ const (
 	TargetRepoTag        = grantval.TargetRepoTag
 	TargetBox            = grantval.TargetBox
 	TargetRawSecret      = grantval.TargetRawSecret
+	TargetStoredSecret   = grantval.TargetStoredSecret
 	TargetDestination    = grantval.TargetDestination
 	TargetAWS            = grantval.TargetAWS
 	TargetCloudflare     = grantval.TargetCloudflare
 	TargetHetznerProject = grantval.TargetHetznerProject
 	TargetHCloudDNS      = grantval.TargetHCloudDNS
+	TargetProject        = grantval.TargetProject
 )
 
-// Forbidden OIDC/identity scopes that the gateway must never accept or forward (§5.2).
+// ErrUnknownPermission reports a permission name Bxtion does not know.
+var ErrUnknownPermission = errors.New("unknown permission")
+
+// Forbidden OIDC/identity scopes that Bxtion must never accept or forward (§5.2).
 var forbiddenPermissions = map[string]struct{}{
 	"openid":         {},
 	"profile":        {},
@@ -51,7 +56,7 @@ var forbiddenPermissions = map[string]struct{}{
 	"offline_access": {},
 }
 
-// ValidateScope validates a gateway permission name.
+// ValidateScope validates a Bxtion permission name.
 func ValidateScope(scope string, cat *Catalog) error {
 	if scope == "" || len(scope) > grantval.MaxPermissionLength || grantval.ContainsDisallowedRune(scope) {
 		return fmt.Errorf("invalid scope %q", scope)
@@ -59,14 +64,15 @@ func ValidateScope(scope string, cat *Catalog) error {
 	if _, bad := forbiddenPermissions[scope]; bad {
 		return fmt.Errorf("scope %q is forbidden", scope)
 	}
-	if githubpolicy.IsPermission(scope) {
+	if githubpolicy.IsPermission(scope) || githubpolicy.IsProjectPermission(scope) {
 		return nil
 	}
 	if aws.IsPermission(scope) {
 		return nil
 	}
 	switch scope {
-	case sshpolicy.PermSignCommit, secretpolicy.PermTokenUse, secretpolicy.PermTokenRaw, logpolicy.PermLogs:
+	case githubpolicy.PermToken, sshpolicy.PermSignCommit, sshpolicy.PermSignTag, secretpolicy.PermTokenUse, secretpolicy.PermTokenRaw,
+		secretpolicy.PermTokenRedeem, secretpolicy.PermTokenDelete, logpolicy.PermLogs:
 		return nil
 	}
 	if hetznerpolicy.IsPermission(scope) {
@@ -79,7 +85,7 @@ func ValidateScope(scope string, cat *Catalog) error {
 	if cloudflare.IsPermission(scope) {
 		return cloudflare.ValidateScope(scope, cat)
 	}
-	return fmt.Errorf("unknown permission %q", scope)
+	return fmt.Errorf("%w %q", ErrUnknownPermission, scope)
 }
 
 // ParsePair strictly validates a (permission, target) pair and returns its
@@ -92,7 +98,7 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 		return Pair{}, fmt.Errorf("permission %q is forbidden", permission)
 	}
 
-	if githubpolicy.IsPermission(permission) {
+	if githubpolicy.IsPermission(permission) || githubpolicy.IsProjectPermission(permission) {
 		target, err := githubpolicy.ParsePairTarget(permission, rawTarget)
 		if err != nil {
 			return Pair{}, fmt.Errorf("permission %q: %w", permission, err)
@@ -108,8 +114,15 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 		return Pair{}, fmt.Errorf("target contains disallowed control or format characters")
 	}
 
-	if permission == sshpolicy.PermSignCommit {
-		return sshpolicy.ParseSignCommitPair(permission, rawTarget)
+	if sshpolicy.IsSignPermission(permission) {
+		return sshpolicy.ParseSignPair(permission, rawTarget)
+	}
+
+	if permission == githubpolicy.PermToken {
+		if rawTarget != "" {
+			return Pair{}, fmt.Errorf("%s takes no target", permission)
+		}
+		return Pair{Permission: permission}, nil
 	}
 
 	if permission == logpolicy.PermLogs {
@@ -126,6 +139,14 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 
 	if permission == secretpolicy.PermTokenRaw {
 		target, err := secretpolicy.ParseRawTarget(rawTarget, cat)
+		if err != nil {
+			return Pair{}, err
+		}
+		return Pair{Permission: permission, Target: target}, nil
+	}
+
+	if secretpolicy.IsStoredPermission(permission) {
+		target, err := secretpolicy.ParseStoredTarget(permission, rawTarget)
 		if err != nil {
 			return Pair{}, err
 		}
@@ -152,7 +173,7 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 		return cloudflare.ParsePair(permission, rawTarget, cat)
 	}
 
-	return Pair{}, fmt.Errorf("unknown permission %q", permission)
+	return Pair{}, fmt.Errorf("%w %q", ErrUnknownPermission, permission)
 }
 
 // awsTemplates returns the configured AWS templates, or nil (syntax only)

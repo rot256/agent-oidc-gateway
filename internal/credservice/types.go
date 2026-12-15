@@ -22,7 +22,7 @@ import (
 )
 
 var (
-	// ErrLocked is returned by every operation while the gateway is waiting for
+	// ErrLocked is returned by every operation while Bxtion is waiting for
 	// the owner's unlock passphrase (§10b, §12a).
 	ErrLocked = errors.New("locked")
 	// ErrStoreFenced is returned when the namespace store is fenced pending
@@ -44,6 +44,8 @@ var (
 	ErrRequestReplaced = errors.New("request ID now names a different request")
 	// ErrGrantNotFound indicates the target grant or session was not found.
 	ErrGrantNotFound = errors.New("grant or session not found")
+	// ErrIntentNotFound indicates the target intent was not found.
+	ErrIntentNotFound = errors.New("intent not found")
 	// ErrAccessDenied indicates the session lacks a valid live grant for the requested pair.
 	ErrAccessDenied = errors.New("access denied")
 	// ErrRequestExpired indicates the pending approval request expired.
@@ -133,16 +135,22 @@ type Service interface {
 	// Revocation and read-only status operations governed by gateway:sessions,
 	// gateway:revoke, and self-revoke (§5.7, §10b).
 	RevokeGrant(ctx context.Context, sessionID, grantID, actorUsername string, actorGroups []string) error
+	RevokeIntent(ctx context.Context, sessionID, intentID, actorUsername string, actorGroups []string) error
+	ClearIntentCache(ctx context.Context, sessionID, intentID, actorUsername string, actorGroups []string) (int, error)
 	RevokeSession(ctx context.Context, sessionID, actorUsername string, actorGroups []string) error
 	RevokeIdentity(ctx context.Context, principalID, actorUsername string, actorGroups []string) error
 	RevokeAll(ctx context.Context, actorUsername string, actorGroups []string) (int, error)
 	StatusSnapshot(ctx context.Context) (*StatusSnapshot, error)
+	// Stored secrets page: StoredSecrets needs gateway:sessions (checked
+	// by the caller), DeleteStoredSecrets gateway:revoke.
+	StoredSecrets(ctx context.Context) ([]StoredSecretView, error)
+	DeleteStoredSecrets(ctx context.Context, creatorID, id, actorUsername string, actorGroups []string) (int, error)
 
 	Close() error
 }
 
-// LifetimesCapability describes the gateway's grant lifetimes: the
-// gateway-wide idle timeout and maximum lifetime, and the rules whose
+// LifetimesCapability describes Bxtion's grant lifetimes: the
+// Bxtion-wide idle timeout and maximum lifetime, and the rules whose
 // access entries set their own. Idle is empty when grants are fixed to the
 // maximum lifetime. When several rules cover a pair, the smallest maximum
 // applies with its rule's idle timeout.
@@ -170,7 +178,7 @@ type AgentCapability struct {
 	// SSHHost and SSHPort locate the direct SSH listener.
 	SSHHost string `json:"ssh_host,omitempty"`
 	SSHPort int    `json:"ssh_port,omitzero"`
-	// KnownHostsPath pins the gateway SSH host key on the agent machine.
+	// KnownHostsPath pins Bxtion SSH host key on the agent machine.
 	KnownHostsPath string `json:"known_hosts_path,omitempty"`
 }
 
@@ -199,11 +207,25 @@ type CapabilitiesResult struct {
 	Standing         []config.RuleSummary `json:"standing,omitempty"`
 	Instant          []config.RuleSummary `json:"instant,omitempty"`
 	SigningPublicKey string               `json:"signing_public_key,omitempty"`
-	// SignCommitRefused is set when gateway policy refuses the agent a
+	// SignCommitRefused is set when Bxtion policy refuses the agent a
 	// request for sign:commit.
 	SignCommitRefused bool `json:"sign_commit_refused,omitempty"`
+	// SignTagRefused is set when Bxtion policy refuses the agent a
+	// request for sign:tag.
+	SignTagRefused bool `json:"sign_tag_refused,omitempty"`
+	// SignCommitRequiresIntent is set when sign:commit is reachable only
+	// through an approvers: auto rule and the session has no live approved
+	// intent covering it.
+	SignCommitRequiresIntent bool `json:"sign_commit_requires_intent,omitempty"`
+	// SignTagRequiresIntent is set when sign:tag is reachable only through
+	// an approvers: auto rule and the session has no live approved intent
+	// covering it.
+	SignTagRequiresIntent bool `json:"sign_tag_requires_intent,omitempty"`
+	// HasAutoRules reports whether at least one approvable "auto" access
+	// rule applies to the requesting client.
+	HasAutoRules bool `json:"has_auto_rules,omitempty"`
 	// CommitIdentity is the author and committer identity of commits the
-	// gateway signs (github.identity). Present only when signing is configured.
+	// Bxtion signs (github.identity). Present only when signing is configured.
 	CommitIdentity *sshpolicy.CommitIdentityCapability `json:"commit_identity,omitzero"`
 	Lifetimes      LifetimesCapability                 `json:"lifetimes"`
 	Agent          *AgentCapability                    `json:"agent,omitzero"`
@@ -213,6 +235,11 @@ type CapabilitiesResult struct {
 	LiveGrants             []GrantView            `json:"-"`
 	LiveGrantTerms         []RequestPairResult    `json:"live_grants"`
 	Cloudflare             *cloudflare.Capability `json:"cloudflare,omitzero"`
+	// Capabilities lists the capabilities the agent's client sees.
+	// CapabilityAccess groups the agent's grants requested through a
+	// capability, and the capabilities standing access fully covers.
+	Capabilities     []CapabilityDescription `json:"capabilities"`
+	CapabilityAccess []CapabilityAccess      `json:"capability_access"`
 }
 
 // PairInput is an unparsed (permission, target) pair submitted by an agent.
@@ -230,6 +257,7 @@ type RequestAccessInput struct {
 	Identity Identity
 
 	Pairs          []PairInput
+	Intent         *CreateIntentInput
 	Lifetime       string // default, a positive duration, or never
 	Refresh        *bool  // nil: true where an idle timeout applies (and the lifetime is below the maximum)
 	SourceIP       string
@@ -238,14 +266,42 @@ type RequestAccessInput struct {
 }
 
 // RequestState represents the lifecycle state of a pending approval request (§5.2).
-type RequestState string
+type RequestState = grantval.RequestState
 
 const (
-	RequestPending  RequestState = "pending"
-	RequestApproved RequestState = "approved"
-	RequestDeclined RequestState = "declined"
-	RequestExpired  RequestState = "expired"
-	RequestCanceled RequestState = "canceled"
+	RequestPending  RequestState = grantval.RequestStatePending
+	RequestApproved RequestState = grantval.RequestStateApproved
+	RequestDeclined RequestState = grantval.RequestStateDeclined
+	RequestExpired  RequestState = grantval.RequestStateExpired
+	RequestCanceled RequestState = grantval.RequestStateCanceled
+)
+
+// Disposition describes how a submitted pair was handled in a request batch.
+type Disposition = grantval.Disposition
+
+const (
+	DispositionGrantedNow      Disposition = grantval.DispositionGrantedNow
+	DispositionHeld            Disposition = grantval.DispositionHeld
+	DispositionSentForApproval Disposition = grantval.DispositionSentForApproval
+	DispositionStanding        Disposition = grantval.DispositionStanding
+)
+
+// PairOutcome describes the effect of a requested pair relative to existing grants.
+type PairOutcome = grantval.PairOutcome
+
+const (
+	PairOutcomeNew       PairOutcome = grantval.PairOutcomeNew
+	PairOutcomeExtension PairOutcome = grantval.PairOutcomeExtension
+	PairOutcomeHeld      PairOutcome = grantval.PairOutcomeHeld
+	PairOutcomeStanding  PairOutcome = grantval.PairOutcomeStanding
+)
+
+// IntentDeleteStatus is the status returned by DELETE /gw/v1/intents/{id}.
+type IntentDeleteStatus = grantval.IntentDeleteStatus
+
+const (
+	IntentDeleteRevoked  IntentDeleteStatus = grantval.IntentDeleteRevoked
+	IntentDeleteCanceled IntentDeleteStatus = grantval.IntentDeleteCanceled
 )
 
 // TokenAuthResult holds the authorized secret configuration for one forwarded
@@ -286,15 +342,19 @@ type RequestAccessResult struct {
 	SessionID        string
 	RequestID        string
 	PendingID        string
+	IntentID         string
 	ApproveURL       string
 	Status           RequestState
 	Pairs            []grants.Pair
 	AutoGrantedPairs []grants.Pair
 
-	Lifetime  string
-	Refresh   bool
-	ExpiresAt time.Time
-	Outcomes  []RequestPairResult
+	Lifetime          string
+	Refresh           bool
+	IntentLifetime    string
+	IntentMaxLifetime string
+	IntentRefresh     bool
+	ExpiresAt         time.Time
+	Outcomes          []RequestPairResult
 }
 
 // ApprovePairView describes one pair on `/approve/<request_id>` with the exact
@@ -310,7 +370,7 @@ type IdentityView struct {
 	EnrollmentExpires  time.Time
 }
 
-// DefaultBranchEvidence reports what the gateway confirmed about whether an
+// DefaultBranchEvidence reports what Bxtion confirmed about whether an
 // outside-agent-prefix github:write branch matches the repository's default branch.
 type DefaultBranchEvidence uint8
 
@@ -375,6 +435,32 @@ type ApprovePairView struct {
 	BranchOwner          string
 	AllowDelete          bool
 	AllowUpdate          bool
+	// StoredBy names the agent that stored the secret a token:redeem or
+	// token:delete pair targets, and StoredDescription is the description
+	// that agent supplied (display-only, unverified). StoredGone is set
+	// when the secret has been deleted since the request was made.
+	StoredBy          string
+	StoredDescription string
+	StoredGone        bool
+
+	// Capability names the capability the pair was requested through, along
+	// with the description and definition identity recorded at request time.
+	Capability            config.CapabilityRef
+	CapabilityDescription string
+	CapabilityDefID       string
+}
+
+// ApproveIntentView holds the intent details rendered on `/approve/<request_id>`
+// for an intent approval request.
+type ApproveIntentView struct {
+	IntentID         string
+	Text             string
+	ReplacesIntentID string
+	ReplacesText     string
+	Lifetime         time.Duration
+	MaxLifetime      time.Duration
+	Refresh          bool
+	Ceiling          []config.RuleSummary
 }
 
 // ApprovePageView holds all non-secret details rendered on `/approve/<request_id>` (§5.2 step 4).
@@ -391,17 +477,23 @@ type ApprovePageView struct {
 	SessionShort         string
 	Pairs                []grants.Pair
 	PairViews            []ApprovePairView
-	Lifetime             string
-	Refresh              bool
-	PrivateRead          bool
-	CreatedAt            time.Time
-	ExpiresAt            time.Time
-	ExpiresIn            time.Duration
+	// Capabilities describes the capabilities named by PairViews, as
+	// configured now; a capability no longer configured is left out.
+	Capabilities []CapabilityDescription
+	// Intent is non-nil when this approval request is for an agent intent.
+	Intent      *ApproveIntentView
+	Lifetime    string
+	Refresh     bool
+	PrivateRead bool
+	CreatedAt   time.Time
+	ExpiresAt   time.Time
+	ExpiresIn   time.Duration
 }
 
 // ApproveRequestResult summarizes the outcome of approving a pending request (§5.2, §5.6).
 type ApproveRequestResult struct {
 	RequestID string
+	IntentID  string
 	Status    RequestState
 	GrantID   string
 	GrantIDs  []string
@@ -437,12 +529,15 @@ type AuthorizationResult struct {
 // grant backing r ends or is revoked. When r was produced by the credential
 // service, cancellation runs synchronously before the revoking call returns.
 // The returned cancel function releases all watchers and waits for any
-// channel-based fallback watchers to exit.
+// channel-based fallback watchers to exit. If authorization ends first,
+// context.Cause reports ErrAccessDenied. A canceled parent keeps its own cause.
 func (r *AuthorizationResult) BindContext(parent context.Context) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancelCause := context.WithCancelCause(parent)
+	cancel := func() { cancelCause(nil) }
 	if r == nil {
 		return ctx, cancel
 	}
+	cancelGrant := context.CancelFunc(func() { cancelCause(ErrAccessDenied) })
 	if r.core != nil {
 		c := r.core
 		c.mu.Lock()
@@ -466,16 +561,16 @@ func (r *AuthorizationResult) BindContext(parent context.Context) (context.Conte
 				if g.requestCancels == nil {
 					g.requestCancels = make(map[*context.CancelFunc]struct{})
 				}
-				g.requestCancels[&cancel] = struct{}{}
+				g.requestCancels[&cancelGrant] = struct{}{}
 				registered = append(registered, g)
 			}
 		}
 		if !live {
 			for _, g := range registered {
-				delete(g.requestCancels, &cancel)
+				delete(g.requestCancels, &cancelGrant)
 			}
 			c.mu.Unlock()
-			cancel()
+			cancelGrant()
 			return ctx, cancel
 		}
 		c.mu.Unlock()
@@ -483,7 +578,7 @@ func (r *AuthorizationResult) BindContext(parent context.Context) (context.Conte
 			cancel()
 			c.mu.Lock()
 			for _, g := range registered {
-				delete(g.requestCancels, &cancel)
+				delete(g.requestCancels, &cancelGrant)
 			}
 			c.mu.Unlock()
 		}
@@ -495,7 +590,7 @@ func (r *AuthorizationResult) BindContext(parent context.Context) (context.Conte
 			return
 		}
 		if gc.Err() != nil {
-			cancel()
+			cancelGrant()
 			return
 		}
 		if ch := gc.Done(); ch != nil {
@@ -504,7 +599,7 @@ func (r *AuthorizationResult) BindContext(parent context.Context) (context.Conte
 			}
 			bound[ch] = struct{}{}
 		}
-		stops = append(stops, context.AfterFunc(gc, cancel))
+		stops = append(stops, context.AfterFunc(gc, cancelGrant))
 	}
 	bindCtx(r.Ctx)
 	for _, gc := range r.grantCtxs {
@@ -521,7 +616,7 @@ func (r *AuthorizationResult) BindContext(parent context.Context) (context.Conte
 		bound[ch] = struct{}{}
 		select {
 		case <-ch:
-			cancel()
+			cancelGrant()
 			return
 		default:
 		}
@@ -538,7 +633,7 @@ func (r *AuthorizationResult) BindContext(parent context.Context) (context.Conte
 			defer wg.Done()
 			select {
 			case <-done:
-				cancel()
+				cancelGrant()
 			case <-ctx.Done():
 			}
 		}(ch)
@@ -569,7 +664,7 @@ type StatusSnapshot struct {
 // SessionView is a non-secret view of one live session.
 type SessionView struct {
 	PendingRequests   int
-	TokenizedSecrets  int
+	StoredSecrets     int // stored with gw tokenize and not yet deleted
 	HasSSHCertificate bool
 	Identity          IdentityView
 	AuthorityExpires  time.Time
@@ -581,6 +676,32 @@ type SessionView struct {
 	LastUsedAt        time.Time
 	IdleFor           time.Duration
 	Grants            []GrantView
+	// Intents lists active approved intents for this session.
+	Intents []IntentView
+	// Capabilities groups the grants requested through a capability.
+	Capabilities []CapabilityAccess
+}
+
+// IntentView is a non-secret view of one active or pending intent.
+type IntentView struct {
+	ID              string               `json:"id"`
+	RequestID       string               `json:"request_id,omitempty"`
+	Status          RequestState         `json:"status"`
+	Text            string               `json:"text"`
+	Lifetime        string               `json:"lifetime"`
+	AccessDuration  time.Duration        `json:"-"`
+	MaxLifetime     string               `json:"max_lifetime,omitempty"`
+	MaxDuration     time.Duration        `json:"-"`
+	Refreshable     bool                 `json:"refresh"`
+	Deadline        time.Time            `json:"deadline,omitzero"`
+	LastUsedAt      time.Time            `json:"last_used_at,omitzero"`
+	ApprovedBy      string               `json:"approved_by,omitempty"`
+	CreatedAt       time.Time            `json:"created_at"`
+	ApprovedAt      time.Time            `json:"approved_at,omitzero"`
+	ExpiresAt       time.Time            `json:"expires_at"`
+	CachedDecisions int                  `json:"cached_decisions"`
+	Ceiling         []config.RuleSummary `json:"-"`
+	OwnedByActor    bool                 `json:"-"`
 }
 
 // GrantView is a non-secret view of one grant.
@@ -600,7 +721,18 @@ type GrantView struct {
 	Deadline     time.Time
 	Refreshable  bool
 	AutoApproved bool
-	SourceIP     string        `json:"source_ip,omitempty"`
-	Scope        []grants.Pair `json:"-"` // Additional restrictions shown in the owner UI.
-	OwnedByActor bool          `json:"-"` // Set only on status snapshots for a verified actor.
+	// AutoIntentID, AutoDecider, AutoModel, and AutoConfidence are populated on
+	// grants issued automatically under an approved intent.
+	AutoIntentID   string        `json:"auto_intent_id,omitempty"`
+	AutoDecider    string        `json:"auto_decider,omitempty"`
+	AutoModel      string        `json:"auto_model,omitempty"`
+	AutoConfidence *float64      `json:"auto_confidence,omitempty"`
+	SourceIP       string        `json:"source_ip,omitempty"`
+	Scope          []grants.Pair `json:"-"` // Additional restrictions shown in the owner UI.
+	OwnedByActor   bool          `json:"-"` // Set only on status snapshots for a verified actor.
+	// Capability names the capability the grant was requested through,
+	// along with its recorded description and definition identity.
+	Capability            config.CapabilityRef
+	CapabilityDescription string
+	CapabilityDefID       string `json:"-"`
 }

@@ -16,18 +16,18 @@ import (
 // 403 that carries GitHub's rate limit headers is rate_limited, not
 // upstream_forbidden. A failure of the storage GitHub redirects the
 // download to (an expired signed URL answers 403) is not GitHub refusing
-// the gateway's credential: it is a retryable upstream_unavailable, except
+// Bxtion's credential: it is a retryable upstream_unavailable, except
 // that a storage 404 or 410 says the log is not there, which a retry does
 // not change: upstream_gone.
 func TestCILogDownloadRefusalsAreTyped(t *testing.T) {
 	const repo = "acme/widgets"
 	mgr := newLiveManager(t)
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "logdownload")
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(peer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	grantLive(t, mgr, identity, [2]string{"github:read", repo})
+	grantLive(t, mgr, identity, readPairs(repo)...)
 	repoJSON := map[string]any{"id": githubrepo.ID(repo), "full_name": repo}
 	refusal := map[string]any{"message": "refused"}
 

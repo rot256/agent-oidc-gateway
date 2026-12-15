@@ -16,7 +16,7 @@ import (
 )
 
 func TestAWSClockSkew(t *testing.T) {
-	t.Run("gateway behind AWS vends short grants and last 15 minutes", func(t *testing.T) {
+	t.Run("Bxtion behind AWS vends short grants and refreshes within a longer grant", func(t *testing.T) {
 		for _, skew := range []time.Duration{7 * time.Second, 30 * time.Second, 2 * time.Minute} {
 			t.Run(skew.String(), func(t *testing.T) {
 				start := time.Now().UTC().Truncate(time.Second)
@@ -37,7 +37,7 @@ func TestAWSClockSkew(t *testing.T) {
 				}
 				vendor := aws.NewVendor(cfg, auditlog.New(&audit, 100), gwClock)
 
-				// 1. Grant shorter than 15 minutes (10m).
+				// 1. Vend with the default scope window on a 10m grant.
 				shortLease := aws.NewLease(aws.Target{Template: "a"}, "")
 				shortDeadline := start.Add(10 * time.Minute)
 				var got aws.Credentials
@@ -123,7 +123,7 @@ func TestAWSClockSkew(t *testing.T) {
 		}
 
 		// Move local clock to 5 seconds past AWS expiry (still 40s before
-		// Expiration in the gateway's slow local clock).
+		// Expiration in Bxtion's slow local clock).
 		elapsed.Store(int64(first.Expiration.Sub(start) - skew + 5*time.Second))
 		var second aws.Credentials
 		if _, err := vendor.Vend(t.Context(), lease, "gr_"+strings.Repeat("3", 64), func(c *aws.Credentials, _ time.Time) (time.Time, error) {
@@ -139,7 +139,7 @@ func TestAWSClockSkew(t *testing.T) {
 		}
 	})
 
-	t.Run("gateway ahead of AWS vends safely", func(t *testing.T) {
+	t.Run("Bxtion ahead of AWS vends safely", func(t *testing.T) {
 		start := time.Now().UTC().Truncate(time.Second)
 		skew := -15 * time.Second
 		gwClock := func() time.Time { return start }
@@ -170,9 +170,9 @@ func TestAWSClockSkew(t *testing.T) {
 		if got.Expiration.After(deadline) || !gwClock().Before(got.Expiration) {
 			t.Fatalf("negative skew expiration %s outside (%s, %s]", got.Expiration, gwClock(), deadline)
 		}
-		// AWS validity duration must never exceed the remaining gateway grant.
+		// AWS validity duration must never exceed the remaining Bxtion grant.
 		if awsValidity, grantRemaining := got.Expiration.Sub(stsClock()), deadline.Sub(gwClock()); awsValidity > grantRemaining {
-			t.Fatalf("AWS validity %s exceeds remaining gateway grant %s", awsValidity, grantRemaining)
+			t.Fatalf("AWS validity %s exceeds remaining Bxtion grant %s", awsValidity, grantRemaining)
 		}
 	})
 
@@ -275,7 +275,7 @@ func TestAWSClockSkew(t *testing.T) {
 		}
 		vendor := aws.NewVendor(cfg, auditlog.New(&audit, 100), gwClock)
 		lease := aws.NewLease(aws.Target{Template: "a"}, "")
-		// Grant has 1m left in gateway time, but AWS clock is 2m ahead, so
+		// Grant has 1m left in Bxtion time, but AWS clock is 2m ahead, so
 		// aws:CurrentTime is already past the grant deadline.
 		deadline := start.Add(time.Minute)
 

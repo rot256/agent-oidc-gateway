@@ -16,24 +16,24 @@ import (
 )
 
 // AgentConfig holds optional connection facts that capabilities() reports to
-// agents. They describe how the agent machine reaches the gateway, which can
+// agents. They describe how the agent machine reaches Bxtion, which can
 // differ from the listener bind addresses (NAT, DNS names, proxies), so the
 // operator sets them explicitly. None of them is a secret, and none is needed
-// for the gateway to run.
+// for Bxtion to run.
 type AgentConfig struct {
 	// HTTPSOrigin is the canonical https://host[:port] origin for enrollment.
-	HTTPSOrigin string `yaml:"https_origin,omitempty"`
+	HTTPSOrigin string `yaml:"https-origin,omitempty"`
 	// SSHHost is the host name or IP address agents use for the direct SSH
 	// listener. It requires the ssh section.
-	SSHHost string `yaml:"ssh_host,omitempty"`
+	SSHHost string `yaml:"ssh-host,omitempty"`
 	// SSHPort is the port agents use for the direct SSH listener. It defaults
 	// to the port of ssh.addr when SSHHost is set. Only a literal decimal
 	// integer from 1 to 65535 is accepted.
-	SSHPort AgentPort `yaml:"ssh_port,omitempty"`
+	SSHPort AgentPort `yaml:"ssh-port,omitempty"`
 	// KnownHostsPath is the absolute path, on the agent machine, of the
-	// known_hosts file that pins the gateway's SSH host key. It requires the
+	// known_hosts file that pins Bxtion's SSH host key. It requires the
 	// ssh section.
-	KnownHostsPath string `yaml:"known_hosts_path,omitempty"`
+	KnownHostsPath string `yaml:"known-hosts-path,omitempty"`
 }
 
 // AgentPort is a TCP port from the configuration. Zero means "not set"; the
@@ -46,12 +46,12 @@ var decimalPort = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
 // UnmarshalYAML implements yaml.Unmarshaler.
 func (p *AgentPort) UnmarshalYAML(value *yaml.Node) error {
 	if value.Kind != yaml.ScalarNode || value.Tag != "!!int" || !decimalPort.MatchString(value.Value) {
-		msg := "config: agent.ssh_port must be a decimal integer between 1 and 65535"
+		msg := "config: agent.ssh-port must be a decimal integer between 1 and 65535"
 		return cfgval.Check(msg, errors.New(msg))
 	}
 	n, _ := strconv.Atoi(value.Value)
 	if n > 65535 {
-		msg := "config: agent.ssh_port must be between 1 and 65535"
+		msg := "config: agent.ssh-port must be between 1 and 65535"
 		return cfgval.Check(msg, errors.New(msg))
 	}
 	*p = AgentPort(n)
@@ -63,8 +63,8 @@ func (a AgentConfig) IsZero() bool {
 	return a == AgentConfig{}
 }
 
-// EffectiveSSHPort returns agent.ssh_port, or the port of sshAddr (the
-// ssh.addr bind address) when agent.ssh_host is set and ssh_port is omitted.
+// EffectiveSSHPort returns agent.ssh-port, or the port of sshAddr (the
+// ssh.addr bind address) when agent.ssh-host is set and ssh-port is omitted.
 // It returns 0 when there is no SSH host or no usable port.
 func (a AgentConfig) EffectiveSSHPort(sshAddr string) int {
 	if a.SSHHost == "" {
@@ -166,28 +166,28 @@ func validateAgentPath(field, p string) error {
 // sshConfigured reports whether the ssh section is present.
 func (a AgentConfig) Validate(sshConfigured bool) error {
 	if a.HTTPSOrigin != "" {
-		if err := validateAgentOrigin("agent.https_origin", a.HTTPSOrigin); err != nil {
+		if err := validateAgentOrigin("agent.https-origin", a.HTTPSOrigin); err != nil {
 			return err
 		}
 	}
 	if a.SSHHost != "" {
 		if !sshConfigured {
-			return fmt.Errorf("config: agent.ssh_host requires the ssh section")
+			return fmt.Errorf("config: agent.ssh-host requires the ssh section")
 		}
-		if err := validateAgentHost("agent.ssh_host", a.SSHHost); err != nil {
+		if err := validateAgentHost("agent.ssh-host", a.SSHHost); err != nil {
 			return err
 		}
 	}
 	if a.SSHPort != 0 {
 		if a.SSHHost == "" {
-			return fmt.Errorf("config: agent.ssh_port requires agent.ssh_host")
+			return fmt.Errorf("config: agent.ssh-port requires agent.ssh-host")
 		}
 		if a.SSHPort < 1 || a.SSHPort > 65535 {
-			return fmt.Errorf("config: agent.ssh_port must be between 1 and 65535 (got %d)", a.SSHPort)
+			return fmt.Errorf("config: agent.ssh-port must be between 1 and 65535 (got %d)", a.SSHPort)
 		}
 	}
 	if a.KnownHostsPath != "" && !sshConfigured {
-		return fmt.Errorf("config: agent.known_hosts_path requires the ssh section")
+		return fmt.Errorf("config: agent.known-hosts-path requires the ssh section")
 	}
-	return validateAgentPath("agent.known_hosts_path", a.KnownHostsPath)
+	return validateAgentPath("agent.known-hosts-path", a.KnownHostsPath)
 }

@@ -1,28 +1,84 @@
 name: Release
 
+# Publishes the release for a v* tag, with release-notes/<tag>.md as its
+# notes. Merging a release pull request into main starts it: ci.yml's release
+# job tags the commit and dispatches this workflow on the tag
+# (scripts/tag-release.sh). Pushing a v* tag by hand starts it too. Either
+# way it runs on refs/tags/<tag>, so the Sigstore signing identity is
+# release.yml@refs/tags/<tag>. Tags are not signed; the release assets are.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Commit the release tag must point to
+        type: string
+        required: true
 
 permissions:
   contents: read
 
+# One run per tag at a time; a second run for the same tag waits.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  check-release:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      published: ${{ steps.release.outputs.published }}
+    steps:
+      - name: Check dispatched release commit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          if [[ -z "$EXPECTED_SHA" || "$GITHUB_SHA" != "$EXPECTED_SHA" ]]; then
+            echo "Tag commit ${GITHUB_SHA} does not match the expected release commit ${EXPECTED_SHA}." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check whether the release is published
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          status="$(./scripts/release-status.sh "$TAG")"
+          if [[ "$status" == published ]]; then
+            echo "published=true" >>"$GITHUB_OUTPUT"
+            echo "Release ${TAG} is already published."
+          else
+            echo "published=false" >>"$GITHUB_OUTPUT"
+          fi
+
   # The real-GitHub test runs on the tagged commit; nothing is created,
   # built or published unless it passes.
   real-github:
-    uses: ./.github/workflows/real-github.yml
+    needs: check-release
+    if: needs.check-release.outputs.published == 'false'
+    uses: $/.github/workflows/real-github.yml
     permissions:
       contents: read
     secrets:
       GW_E2E_GITHUB_SSH_KEY: ${{ secrets.GW_E2E_GITHUB_SSH_KEY }}
       GW_E2E_SIGNING_KEY: ${{ secrets.GW_E2E_SIGNING_KEY }}
       GW_E2E_GITHUB_TOKEN: ${{ secrets.GW_E2E_GITHUB_TOKEN }}
+      GW_E2E_GITHUB_PAT: ${{ secrets.GW_E2E_GITHUB_PAT }}
+      GW_E2E_GITHUB_PAT_NOPROJECT: ${{ secrets.GW_E2E_GITHUB_PAT_NOPROJECT }}
 
   # The oracle conformance suites run against the newest tools on the
   # tagged commit; nothing is released unless they pass either.
   oracle-latest:
-    uses: ./.github/workflows/oracle-latest.yml
+    needs: check-release
+    if: needs.check-release.outputs.published == 'false'
+    uses: $/.github/workflows/oracle-latest.yml
     permissions:
       contents: read
 
@@ -45,10 +101,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          status="$(./scripts/release-status.sh "$TAG")"
           ./scripts/build-release.sh --check-tag --tag "$TAG"
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --notes ""
+          notes="$(go run ./internal/releasenotes/cmd notes "$TAG")"
+          prerelease="$(go run ./internal/releasenotes/cmd prerelease "$TAG")"
+          case "$status" in
+            draft)
+              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease="$prerelease" --notes-file "$notes"
+              ;;
+            published)
+              echo "Release ${TAG} is already published."
+              ;;
+            *)
+              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --notes-file "$notes" --prerelease="$prerelease"
+              ;;
+          esac
 
-  # Release binaries target Linux amd64 and arm64 only; the gw client is Linux-only.
+  # Release builds target Linux amd64/arm64 for Bxtion and both Linux and
+  # macOS (darwin) amd64/arm64 for the bx client. Each arch job yields the
+  # Linux Bxtion binary plus bx_<tag>_{linux,darwin}_<arch>.tar.gz (bx and
+  # both agent skills).
   build:
     needs: [real-github, oracle-latest, create]
     strategy:
@@ -63,51 +135,139 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Partial reruns can keep earlier jobs' outputs. Read the release
+      # state inside this job before it can modify any release assets.
+      - name: Check for a draft release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          draft="$(./scripts/release-status.sh --draft "$TAG")"
+          echo "draft=$draft" >>"$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.release.outputs.draft == 'true'
         with:
           go-version-file: go.mod
           cache: false
       - name: Build and verify static release binaries
+        if: steps.release.outputs.draft == 'true'
         env:
           TARGET_ARCH: ${{ matrix.goarch }}
           TAG: ${{ github.ref_name }}
-        run: ./scripts/build-release.sh --tag "$TAG" --arch "$TARGET_ARCH" --out-dir "${RUNNER_TEMP}/dist"
+        run: |
+          ./scripts/build-release.sh --tag "$TAG" --os linux --arch "$TARGET_ARCH" --out-dir "${RUNNER_TEMP}/dist"
+          ./scripts/build-release.sh --tag "$TAG" --os darwin --arch "$TARGET_ARCH" --out-dir "${RUNNER_TEMP}/dist"
+      # Replace an earlier attempt's assets in the draft.
       - name: Upload
+        if: steps.release.outputs.draft == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "${RUNNER_TEMP}/dist/"*
+        run: gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${RUNNER_TEMP}/dist/"*
 
+  # Signs the release before publishing it: one build provenance
+  # attestation covers the two Linux Bxtion binaries, the four bx tarballs
+  # (Linux and macOS, amd64 and arm64) and both checksum files, signed with a
+  # short-lived Sigstore certificate for this workflow's OIDC identity at the
+  # tag and recorded in the Rekor transparency log. The Sigstore bundle is
+  # uploaded as a release asset, then the uploaded assets are downloaded again
+  # and checked with scripts/verify-release.sh (through GitHub's attestation
+  # API and offline with cosign), which fails unless all Bxtion binaries, all
+  # bx tarballs, both checksum files and the bundle are present and verify. If
+  # any check fails, the release stays a draft.
   publish:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
-      contents: write
+      contents: write # download and upload release assets, publish the release
+      id-token: write # OIDC token for the Sigstore signing certificate
+      attestations: write # store the attestation in GitHub's attestation API
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Partial reruns can keep earlier jobs' outputs. Read the release
+      # state inside this job before it can modify any release assets.
+      - name: Check for a draft release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          draft="$(./scripts/release-status.sh --draft "$TAG")"
+          echo "draft=$draft" >>"$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.release.outputs.draft == 'true'
         with:
           go-version-file: go.mod
           cache: false
+      # On retry, rebuild the checksums and bundle from the draft's
+      # binaries. Verify the resulting set before publishing.
       - name: Upload checksums
+        if: steps.release.outputs.draft == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           dist_dir="${RUNNER_TEMP}/dist"
           mkdir -p "${dist_dir}"
-          gw_srv="agent-oidc-gateway_${TAG}_linux"
-          gw_cli="gw_${TAG}_linux"
+          bx_srv="bxtion_${TAG}_linux"
+          bx_linux="bx_${TAG}_linux"
+          bx_darwin="bx_${TAG}_darwin"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "${dist_dir}" \
-            -p "${gw_srv}_amd64" -p "${gw_srv}_arm64" \
-            -p "${gw_cli}_amd64" -p "${gw_cli}_arm64"
+            -p "${bx_srv}_amd64" -p "${bx_srv}_arm64" \
+            -p "${bx_linux}_amd64.tar.gz" -p "${bx_linux}_arm64.tar.gz" \
+            -p "${bx_darwin}_amd64.tar.gz" -p "${bx_darwin}_arm64.tar.gz"
           ./scripts/build-release.sh --checksums --tag "$TAG" --out-dir "${dist_dir}"
-          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "${dist_dir}/SHA256SUMS" "${dist_dir}/gw_${TAG}_SHA256SUMS"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${dist_dir}/SHA256SUMS" "${dist_dir}/bx_${TAG}_SHA256SUMS"
+
+      - name: Attest build provenance
+        if: steps.release.outputs.draft == 'true'
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/dist/bxtion_${{ github.ref_name }}_linux_amd64
+            ${{ runner.temp }}/dist/bxtion_${{ github.ref_name }}_linux_arm64
+            ${{ runner.temp }}/dist/bx_${{ github.ref_name }}_linux_amd64.tar.gz
+            ${{ runner.temp }}/dist/bx_${{ github.ref_name }}_linux_arm64.tar.gz
+            ${{ runner.temp }}/dist/bx_${{ github.ref_name }}_darwin_amd64.tar.gz
+            ${{ runner.temp }}/dist/bx_${{ github.ref_name }}_darwin_arm64.tar.gz
+            ${{ runner.temp }}/dist/SHA256SUMS
+            ${{ runner.temp }}/dist/bx_${{ github.ref_name }}_SHA256SUMS
+          create-storage-record: false
+
+      - name: Upload Sigstore bundle
+        if: steps.release.outputs.draft == 'true'
+        env:
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          bundle="${RUNNER_TEMP}/bxtion_${TAG}.sigstore.json"
+          cp "${BUNDLE_PATH}" "${bundle}"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${bundle}"
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: steps.release.outputs.draft == 'true'
+        with:
+          cosign-release: v3.1.6
+
+      - name: Verify the uploaded release assets
+        if: steps.release.outputs.draft == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          verify_dir="${RUNNER_TEMP}/verify"
+          mkdir -p "${verify_dir}"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "${verify_dir}"
+          ./scripts/verify-release.sh "$TAG" "${verify_dir}"
 
       - name: Publish the release
+        if: steps.release.outputs.draft == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}

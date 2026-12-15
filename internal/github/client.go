@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -48,7 +49,7 @@ var (
 	ErrInvalidUTF8 = errors.New("request contains invalid UTF-8")
 	// ErrInvalidJSON indicates an outgoing GitHub API request could not be encoded as valid JSON.
 	ErrInvalidJSON = errors.New("request contains invalid JSON")
-	// ErrPolicyDenied indicates a request violates gateway GitHub policy (wrong prefix,
+	// ErrPolicyDenied indicates a request violates Bxtion GitHub policy (wrong prefix,
 	// non-default base, unowned PR, or disallowed CI trigger).
 	ErrPolicyDenied = errors.New("policy denied")
 	// ErrRedirectBlocked indicates an unexpected HTTP redirect from the
@@ -69,9 +70,9 @@ var (
 	// reports for a job log as it does GitHub's own 404.
 	errLogStorageNotFound = fmt.Errorf("%w: not found", errLogStorageMissing)
 	// errLogTooLarge: a log download, or the logs it expands to, exceed the
-	// gateway's own size limits (WithLogLimits). The limit is the gateway's,
+	// Bxtion's own size limits (WithLogLimits). The limit is Bxtion's,
 	// not a failure of GitHub's.
-	errLogTooLarge = errors.New("github: logs exceed the gateway's size limit")
+	errLogTooLarge = errors.New("github: logs exceed Bxtion's size limit")
 	// errLogDownloadInterrupted: a log download stopped because the
 	// operation ended (the agent went away or the operation deadline
 	// passed), not because of GitHub. It fails the request as the upstream
@@ -109,7 +110,7 @@ func (e *APIError) Error() string {
 }
 
 // RedirectError is a GitHub REST answer redirecting the request, which
-// the gateway does not follow. It matches ErrRedirectBlocked.
+// Bxtion does not follow. It matches ErrRedirectBlocked.
 type RedirectError struct {
 	StatusCode int
 }
@@ -134,7 +135,7 @@ type Authorizer interface {
 	Capabilities(ctx context.Context, identity credservice.Identity) (*credservice.CapabilitiesResult, error)
 }
 
-// ConfigProvider returns the active decrypted gateway Config once unlocked.
+// ConfigProvider returns the active decrypted Bxtion Config once unlocked.
 type ConfigProvider interface {
 	Config() *config.Config
 }
@@ -169,12 +170,13 @@ func WithLogLimits(compressed, expanded int64, excerpt int) Option {
 	}
 }
 
-// Service implements the gateway's typed GitHub REST tools (§6.4, §6.5).
+// Service implements Bxtion's typed GitHub REST tools (§6.4, §6.5).
 type Service struct {
 	auth                   Authorizer
 	cfgProvider            ConfigProvider
 	log                    *auditlog.Logger
 	baseURLOverride        string
+	proxyOrigins           map[string]string
 	baseHTTPClient         *http.Client
 	apiClient              *http.Client
 	logRedirectClient      *http.Client
@@ -183,6 +185,13 @@ type Service struct {
 	maxLogExcerptBytes     int
 	maxStepLogExcerptBytes int
 	logSlots               chan struct{}
+
+	scopeMu      sync.Mutex
+	scopeClosed  bool
+	scopeRunning bool
+	scopePending bool
+	scopeCancel  context.CancelFunc
+	scopeDone    chan struct{}
 }
 
 // NewService constructs a typed GitHub REST tool service backed by auth.
@@ -265,31 +274,36 @@ func (s *Service) logWarn(client, msg string, args ...any) {
 }
 
 func (s *Service) githubConfig() (*githubpolicy.GitHubConfig, string, error) {
+	ghCfg, baseURL, _, err := s.githubConfigWithGeneration()
+	return ghCfg, baseURL, err
+}
+
+func (s *Service) githubConfigWithGeneration() (*githubpolicy.GitHubConfig, string, uint64, error) {
 	if s.auth == nil {
-		return nil, "", ErrNotConfigured
+		return nil, "", 0, ErrNotConfigured
 	}
 	if s.auth.IsLocked() {
-		return nil, "", credservice.ErrLocked
+		return nil, "", 0, credservice.ErrLocked
 	}
 	if s.cfgProvider == nil {
-		return nil, "", ErrNotConfigured
+		return nil, "", 0, ErrNotConfigured
 	}
 	cfg := s.cfgProvider.Config()
 	if cfg == nil {
-		return nil, "", credservice.ErrLocked
+		return nil, "", 0, credservice.ErrLocked
 	}
 	token := strings.TrimSpace(cfg.GitHub.Token.Reveal())
 	if token == "" {
-		return nil, "", ErrNotConfigured
+		return nil, "", 0, ErrNotConfigured
 	}
 	baseURL := cfg.GitHub.EffectiveAPIBaseURL()
 	if s.baseURLOverride != "" {
 		baseURL = s.baseURLOverride
 	}
 	if err := s.validateBaseURL(baseURL); err != nil {
-		return nil, "", err
+		return nil, "", 0, err
 	}
-	return &cfg.GitHub, baseURL, nil
+	return &cfg.GitHub, baseURL, cfg.Generation, nil
 }
 
 func (s *Service) validateBaseURL(raw string) error {
@@ -506,7 +520,7 @@ func (s *Service) doAPI(
 				"session", auth.SessionID,
 				"grant", auth.GrantID,
 				"tool", tool,
-				"reason", "grant_revoked",
+				"reason", auditlog.DenialGrantRevoked,
 			)
 			return 0, credservice.ErrAccessDenied
 		}
@@ -535,7 +549,7 @@ func (s *Service) doAPI(
 				"session", auth.SessionID,
 				"grant", auth.GrantID,
 				"tool", tool,
-				"reason", "grant_revoked",
+				"reason", auditlog.DenialGrantRevoked,
 			)
 			return 0, credservice.ErrAccessDenied
 		}
@@ -558,7 +572,7 @@ func (s *Service) doAPI(
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
 			"tool", tool,
-			"reason", "grant_revoked",
+			"reason", auditlog.DenialGrantRevoked,
 		)
 		return 0, credservice.ErrAccessDenied
 	}
@@ -601,16 +615,21 @@ func (s *Service) doAPI(
 		}
 	}
 	if more != nil {
-		// Use only the relation, never the URL supplied by the upstream.
-		for _, header := range resp.Header.Values("Link") {
-			for link := range strings.SplitSeq(header, ",") {
-				if strings.Contains(link, `; rel="next"`) {
-					*more = true
-				}
+		*more = hasNextPage(resp.Header)
+	}
+	return resp.StatusCode, nil
+}
+
+// Use only the relation, never the URL supplied by the upstream.
+func hasNextPage(header http.Header) bool {
+	for _, line := range header.Values("Link") {
+		for link := range strings.SplitSeq(line, ",") {
+			if strings.Contains(link, `; rel="next"`) {
+				return true
 			}
 		}
 	}
-	return resp.StatusCode, nil
+	return false
 }
 
 // newGitHubAPIError is the error for a GitHub REST error response whose
@@ -680,7 +699,7 @@ func (s *Service) fetchLogBytes(
 				"session", auth.SessionID,
 				"grant", auth.GrantID,
 				"tool", tool,
-				"reason", "grant_revoked",
+				"reason", auditlog.DenialGrantRevoked,
 			)
 			return nil, credservice.ErrAccessDenied
 		}
@@ -757,7 +776,7 @@ func (s *Service) fetchLogBytes(
 					"session", auth.SessionID,
 					"grant", auth.GrantID,
 					"tool", tool,
-					"reason", "grant_revoked",
+					"reason", auditlog.DenialGrantRevoked,
 				)
 				return nil, credservice.ErrAccessDenied
 			}
@@ -777,7 +796,7 @@ func (s *Service) fetchLogBytes(
 		if redirResp.StatusCode != http.StatusOK {
 			// The redirect target is GitHub's log storage, not the API:
 			// its refusal (an expired signed URL answers 403) says nothing
-			// about the gateway's credential.
+			// about Bxtion's credential.
 			s.logWarn(auth.Client, "github_tool_call",
 				"session", auth.SessionID,
 				"grant", auth.GrantID,
@@ -830,7 +849,7 @@ func (s *Service) fetchLogBytes(
 
 // readLogBody reads a log download of at most limit bytes. A read that
 // fails because ctx ended is errLogDownloadInterrupted, any other read
-// failure GitHub's; a longer body is the gateway's limit.
+// failure GitHub's; a longer body is Bxtion's limit.
 func readLogBody(ctx context.Context, r io.Reader, limit int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
@@ -930,7 +949,7 @@ func marshalRequestBody(in any) ([]byte, error) {
 	return b, nil
 }
 
-// PolicyDeniedError is a refusal by gateway GitHub policy whose Message
+// PolicyDeniedError is a refusal by Bxtion GitHub policy whose Message
 // tells the agent what to do instead. It unwraps to ErrPolicyDenied.
 type PolicyDeniedError struct {
 	Message string
@@ -943,6 +962,6 @@ func (e *PolicyDeniedError) Unwrap() error { return ErrPolicyDenied }
 // naming the pull request command that does it and the grant it needs.
 func pullRequestNotIssue(number int, owner, repo, command string) error {
 	return &PolicyDeniedError{Message: fmt.Sprintf(
-		"#%d is a pull request, not an issue. Use gw gh pr %s %d -R %s/%s (needs github:pull-requests:write=%s/%s).",
+		"#%d is a pull request, not an issue. Use bx gh pr %s %d -R %s/%s (needs github:pull-requests:write=%s/%s).",
 		number, command, number, owner, repo, owner, repo)}
 }

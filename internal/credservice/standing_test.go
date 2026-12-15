@@ -40,7 +40,8 @@ func standingConfig(t *testing.T) *config.Config {
 	delete(cfg.Access, "auto-read")
 	cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{"staging": {Token: secret.New("test-key")}}
 	cfg.CredentialGroups["standing"] = []string{
-		"github:read " + standingRepo,
+		"github:contents:read " + standingRepo,
+		"github:issues:read " + standingRepo,
 		"github:contents:write " + standingRepo + "@agent/{agent}/*",
 		"github:contents:write example/push-only@agent/{agent}/*",
 		"ssh:box1:agent",
@@ -91,7 +92,7 @@ func waitStandingLog(t *testing.T, log *auditlog.Logger, grant, group, rule stri
 }
 
 // standingSSHSession returns the session ID of an SSH certificate issued to
-// identity, as the SSH gateway sees it.
+// identity, as the SSH Bxtion sees it.
 func standingSSHSession(t *testing.T, mgr *Manager, identity Identity) string {
 	t.Helper()
 	res, err := mgr.IssueSSHCertificate(t.Context(), identity, concUserPubKey(t))
@@ -120,7 +121,7 @@ func TestStandingAccessGitHubAPI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("approval-free GitHub read without a grant: %v", err)
 	}
-	waitStandingLog(t, log, res.GrantID, "standing", "github:read "+standingRepo)
+	waitStandingLog(t, log, res.GrantID, "standing", "github:issues:read "+standingRepo)
 	noLiveGrants(t, mgr, identity)
 	// As on GitHub, write implies read: a write rule covers reading.
 	if _, err := mgr.Authorize(t.Context(), identity, concPair(t, "github:contents:read", "example/push-only")); err != nil {
@@ -142,7 +143,7 @@ func TestStandingAccessGitAndSSH(t *testing.T) {
 	if err != nil {
 		t.Fatalf("git fetch: %v", err)
 	}
-	waitStandingLog(t, log, fetch.GrantID, "standing", "github:read "+standingRepo)
+	waitStandingLog(t, log, fetch.GrantID, "standing", "github:contents:read "+standingRepo)
 	if _, err := mgr.AuthorizeGitPush(ctx, session, "example", "standing"); err != nil {
 		t.Fatalf("git push admission: %v", err)
 	}
@@ -236,7 +237,7 @@ func TestStandingAccessEndsWithReloadAndIdentity(t *testing.T) {
 	for name, rules := range cfg.CredentialGroups {
 		same.CredentialGroups[name] = slices.Clone(rules)
 	}
-	same.CredentialGroups["unrelated"] = []string{"github:read example/unrelated"}
+	same.CredentialGroups["unrelated"] = []string{"github:contents:read example/unrelated"}
 	same.Access = map[string]*config.AccessEntry{"unrelated": {Principals: []string{"user:" + concApprover}}}
 	for name, entry := range cfg.Access {
 		same.Access[name] = entry
@@ -255,7 +256,7 @@ func TestStandingAccessEndsWithReloadAndIdentity(t *testing.T) {
 		next.CredentialGroups[name] = rules
 	}
 	next.CredentialGroups["standing"] = slices.DeleteFunc(slices.Clone(same.CredentialGroups["standing"]), func(rule string) bool {
-		return rule == "github:read "+standingRepo
+		return rule == "github:contents:read "+standingRepo || rule == "github:issues:read "+standingRepo
 	})
 	if err := mgr.applyConfig(mgr.core, &next, nil); err != nil {
 		t.Fatal(err)
@@ -308,7 +309,7 @@ func TestAddReportsStandingAccess(t *testing.T) {
 
 	caps := controlResult[CapabilitiesResult](t, control(mgr, t.Context(), peer, http.MethodGet, routeCapabilities, ""), http.StatusOK)
 	if !slices.Contains(caps.Standing, config.RuleSummary{Permission: "sign:commit"}) ||
-		!slices.Contains(caps.Standing, config.RuleSummary{Permission: "github:read", Target: standingRepo}) {
+		!slices.Contains(caps.Standing, config.RuleSummary{Permission: "github:contents:read", Target: standingRepo}) {
 		t.Fatalf("capabilities omit standing rules: %+v", caps.Standing)
 	}
 	if len(caps.HetznerProjects) != 1 || !slices.Equal(caps.HetznerProjects[0].Standing, []string{"hcloud:read=staging"}) {
@@ -318,7 +319,7 @@ func TestAddReportsStandingAccess(t *testing.T) {
 
 func TestStandingAccessLimit(t *testing.T) {
 	cfg := standingConfig(t)
-	cfg.CredentialGroups["standing"] = append(cfg.CredentialGroups["standing"], "github:read example/*")
+	cfg.CredentialGroups["standing"] = append(cfg.CredentialGroups["standing"], "github:contents:read example/*")
 	var advance atomic.Int64
 	clock := func() time.Time { return time.Now().Add(time.Duration(advance.Load())) }
 	mgr, _ := newStandingManager(t, cfg, WithClock(clock))
@@ -390,7 +391,7 @@ func TestStandingAccessLimit(t *testing.T) {
 // and the final check does not turn the completed operation into a denial.
 func TestAgentOperationHoldsStandingRecords(t *testing.T) {
 	cfg := standingConfig(t)
-	cfg.CredentialGroups["standing"] = append(cfg.CredentialGroups["standing"], "github:read example/*")
+	cfg.CredentialGroups["standing"] = append(cfg.CredentialGroups["standing"], "github:contents:read example/*")
 	mgr, _ := newStandingManager(t, cfg)
 	const route = "/gw/v1/test/standing-hold"
 	var auth *AuthorizationResult
@@ -410,7 +411,7 @@ func TestAgentOperationHoldsStandingRecords(t *testing.T) {
 		return struct{}{}, nil
 	}, func(struct{}, error) AgentProblem { return AgentProblem{} })
 	handler := mgr.AgentHandler(map[string]AgentOperation{route: op})
-	peer, _ := enrolled.Request(t, handler, enrolled.Origin, enrolled.Token, "hold")
+	peer, _ := enrolled.Request(t, handler, enrolled.Origin, enrolled.Token)
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, enrolled.Origin+route, strings.NewReader("{}"))
 	r.TLS = peer.TLS
 	out := httptest.NewRecorder()

@@ -10,7 +10,7 @@ import (
 )
 
 func TestExecAuditCommandMetadata(t *testing.T) {
-	bc := &bastionConn{sessionID: "test-session", box: "test-box", account: "test-account"}
+	bc := &boxConn{sessionID: "test-session", box: "test-box", account: "test-account"}
 	for _, command := range []string{
 		"/usr/bin/example --password 'secret value'",
 		"PASSWORD='secret value' example",
@@ -20,7 +20,7 @@ func TestExecAuditCommandMetadata(t *testing.T) {
 	} {
 		var out bytes.Buffer
 		log := auditlog.New(&out, 10)
-		log.Info("ssh_bastion_channel", append(bc.channelAuditFields("test-grant", "exec", command), "exit_status", 17)...)
+		log.Info("ssh_box_channel", append(bc.channelAuditFields("test-grant", "exec", command), "exit_status", 17)...)
 		got := out.String()
 		if !strings.Contains(got, `"command_bytes":`+strconv.Itoa(len(command))) || strings.Contains(got, `"program"`) || strings.Contains(got, "secret") || strings.Contains(got, "/usr/bin") {
 			t.Errorf("unexpected command metadata: %s", got)

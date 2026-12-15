@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
@@ -52,7 +53,7 @@ func enrollTestPeer(t testing.TB, mgr *Manager) (*http.Request, Identity) {
 	t.Helper()
 	// Distinct enrollment timestamps in a synctest bubble.
 	time.Sleep(time.Nanosecond)
-	req, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "workspace")
+	req, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	return req, admitTestPeer(t, mgr, req)
 }
 
@@ -103,7 +104,7 @@ func TestActiveSlotsExcludeTerminalRequests(t *testing.T) {
 func TestEnrollmentCutoffRetractsGrantAndPendingAuthority(t *testing.T) {
 	cfg := testConfig()
 	mgr, core := reloadTestCore(t, cfg, WithGitHubRepoResolver(githubrepo.Resolve))
-	req, issued := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "cutoff")
+	req, issued := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(req)
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +152,7 @@ func TestEnrollmentCutoffRetractsGrantAndPendingAuthority(t *testing.T) {
 
 func TestConcurrencyResetFencesRequestAfterRepositoryLookup(t *testing.T) {
 	cfg := testConfig()
-	cfg.CredentialGroups["auto"] = []string{"github:read acme/widgets"}
+	cfg.CredentialGroups["auto"] = []string{"github:contents:read acme/widgets"}
 	cfg.Access["auto"] = &config.AccessEntry{None: true}
 	entered, resume := make(chan struct{}), make(chan struct{})
 	mgr, err := newTestManager(t, cfg, nil, WithGitHubRepoResolver(func(ctx context.Context, _ string) (int64, error) {
@@ -201,7 +202,7 @@ func TestRenewalExtendsActiveAuthorityDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mgr.Close()
-	client, issued := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "renewal")
+	client, issued := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(client)
 	if err != nil {
 		t.Fatal(err)
@@ -1246,102 +1247,94 @@ func TestConcurrentCreateRevokeAuditOrder(t *testing.T) {
 }
 
 func TestStalledAuditSinkDoesNotBlockReload(t *testing.T) {
-	fx := newLockedTestFixture(t)
-	w := newBlockingAuditWriter()
-	mgr, err := NewManager(fx.encYAML, fx.loadOptions(true), auditlog.New(w, 200), WithGitHubRepoResolver(githubrepo.Resolve))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mgr.Close()
-	defer w.unblock()
+	synctest.Test(t, func(t *testing.T) {
+		fx := newLockedTestFixture(t)
+		w := newBlockingAuditWriter()
+		mgr, err := NewManager(fx.encYAML, fx.loadOptions(true), auditlog.New(w, 200), WithGitHubRepoResolver(githubrepo.Resolve))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer mgr.Close()
+		defer w.unblock()
 
-	if err := mgr.Unlock(t.Context(), config.UnlockInput{Passphrase: secret.New(fx.passphrase)}); err != nil {
-		t.Fatalf("Unlock: %v", err)
-	}
-	mgr.audit.wait()
+		if err := mgr.Unlock(t.Context(), config.UnlockInput{Passphrase: secret.New(fx.passphrase)}); err != nil {
+			t.Fatalf("Unlock: %v", err)
+		}
 
-	// Seed a manual grant that reload 1 will revoke by changing the GitHub token.
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, "gwc_locked_transition_token_0123456789________A", "workspace")
-	identity := admitTestPeer(t, mgr, peer)
-	req, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: identity,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: concRepo}},
+		// Seed a manual grant that reload 1 will revoke by changing the GitHub token.
+		peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, "gwc_locked_transition_token_0123456789________A")
+		identity := admitTestPeer(t, mgr, peer)
+		req, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+			Identity: identity,
+			Pairs:    []PairInput{{Permission: "github:contents:read", Target: concRepo}},
+		})
+		if err != nil {
+			t.Fatalf("RequestAccess: %v", err)
+		}
+		approveRequest(t, mgr, req.RequestID)
+		auth, err := mgr.Authorize(t.Context(), identity, concPair(t, "github:contents:read", concRepo))
+		if err != nil {
+			t.Fatalf("Authorize: %v", err)
+		}
+
+		raw1 := fx.encryptYAML(t, []byte(strings.Replace(string(fx.plainYAML), "token: ghp_test", "token: ghp_rotated_1", 1)))
+		raw2 := fx.encryptYAML(t, []byte(strings.Replace(string(fx.plainYAML), "token: ghp_test", "token: ghp_rotated_2", 1)))
+
+		reloadWhileStalled := func(label string, raw []byte) {
+			t.Helper()
+			result := make(chan error, 1)
+			go func() { result <- mgr.Reload(raw) }()
+
+			// Once the reload is quiescent, it must have returned while the
+			// writer is still held by the test.
+			synctest.Wait()
+			select {
+			case err := <-result:
+				if err != nil {
+					t.Fatalf("%s Reload during stalled audit = %v", label, err)
+				}
+			default:
+				t.Fatalf("%s Reload blocked on stalled audit sink", label)
+			}
+		}
+
+		// Drain setup events so that the first reload stalls the writer.
+		mgr.audit.wait()
+		w.armed.Store(true)
+		reloadWhileStalled("first", raw1)
+		if !isClosed(w.entered) {
+			t.Fatal("reload audit drain did not reach stalled sink")
+		}
+		if !isClosed(auth.Done) {
+			t.Fatal("policy change did not revoke the grant while the audit sink was stalled")
+		}
+
+		reloadWhileStalled("second", raw2)
+
+		// Re-admitting peer sees the revoked grant immediately even while sink is stalled.
+		if _, err := mgr.Authorize(t.Context(), admitTestPeer(t, mgr, peer), concPair(t, "github:contents:read", concRepo)); !errors.Is(err, ErrInvalidSession) && !errors.Is(err, ErrAccessDenied) {
+			t.Fatalf("Authorize after policy reload = %v, want ErrInvalidSession or ErrAccessDenied", err)
+		}
+
+		w.unblock()
+		mgr.audit.wait()
+
+		lines := parseAuditLines(t, w.String())
+		var policyRevokeIdx = -1
+		var reloadedIndices []int
+		for i, rec := range lines {
+			switch rec.Msg {
+			case "grant_revoked_policy_change":
+				policyRevokeIdx = i
+			case "config_reloaded":
+				reloadedIndices = append(reloadedIndices, i)
+			}
+		}
+		if policyRevokeIdx < 0 || len(reloadedIndices) != 2 || !(policyRevokeIdx < reloadedIndices[0] && reloadedIndices[0] < reloadedIndices[1]) {
+			t.Fatalf("unexpected reload audit sequence: policyRevoke=%d reloaded=%v\n%s",
+				policyRevokeIdx, reloadedIndices, w.String())
+		}
 	})
-	if err != nil {
-		t.Fatalf("RequestAccess: %v", err)
-	}
-	approveRequest(t, mgr, req.RequestID)
-	auth, err := mgr.Authorize(t.Context(), identity, concPair(t, "github:contents:read", concRepo))
-	if err != nil {
-		t.Fatalf("Authorize: %v", err)
-	}
-
-	raw1 := fx.encryptYAML(t, []byte(strings.Replace(string(fx.plainYAML), "token: ghp_test", "token: ghp_rotated_1", 1)))
-	raw2 := fx.encryptYAML(t, []byte(strings.Replace(string(fx.plainYAML), "token: ghp_test", "token: ghp_rotated_2", 1)))
-
-	// Stall the audit sink before reload 1 so reload 1 is the first writer to hit
-	// the stalled sink, then run reload 2 while the sink is still stalled.
-	w.armed.Store(true)
-	reload1Ch := make(chan error, 1)
-	go func() {
-		reload1Ch <- mgr.Reload(raw1)
-	}()
-	select {
-	case err := <-reload1Ch:
-		if err != nil {
-			t.Fatalf("first Reload during stalled audit = %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("first Reload blocked on stalled audit sink")
-	}
-	select {
-	case <-w.entered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("reload audit drain did not reach stalled sink")
-	}
-	select {
-	case <-auth.Done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("policy change grant revocation did not take effect immediately during stalled audit")
-	}
-
-	// Second reload must also complete immediately without waiting on emitMu or the sink.
-	reload2Ch := make(chan error, 1)
-	go func() {
-		reload2Ch <- mgr.Reload(raw2)
-	}()
-	select {
-	case err := <-reload2Ch:
-		if err != nil {
-			t.Fatalf("second Reload during stalled audit = %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("second Reload blocked while audit sink was stalled")
-	}
-
-	// Re-admitting peer sees the revoked grant immediately even while sink is stalled.
-	if _, err := mgr.Authorize(t.Context(), admitTestPeer(t, mgr, peer), concPair(t, "github:contents:read", concRepo)); !errors.Is(err, ErrInvalidSession) && !errors.Is(err, ErrAccessDenied) {
-		t.Fatalf("Authorize after policy reload = %v, want ErrInvalidSession or ErrAccessDenied", err)
-	}
-
-	w.unblock()
-	mgr.audit.wait()
-
-	lines := parseAuditLines(t, w.String())
-	var policyRevokeIdx = -1
-	var reloadedIndices []int
-	for i, rec := range lines {
-		switch rec.Msg {
-		case "grant_revoked_policy_change":
-			policyRevokeIdx = i
-		case "config_reloaded":
-			reloadedIndices = append(reloadedIndices, i)
-		}
-	}
-	if policyRevokeIdx < 0 || len(reloadedIndices) != 2 || !(policyRevokeIdx < reloadedIndices[0] && reloadedIndices[0] < reloadedIndices[1]) {
-		t.Fatalf("unexpected reload audit sequence: policyRevoke=%d reloaded=%v\n%s",
-			policyRevokeIdx, reloadedIndices, w.String())
-	}
 }
 
 func TestAuditOverflowReportsDroppedEventsAndStatus(t *testing.T) {
@@ -1761,7 +1754,7 @@ func TestCloseReportsEnrollmentSinkWriteFailure(t *testing.T) {
 	}
 
 	// Only perform an enrollment (no core operations) against a failing sink.
-	enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "enroll-fail-sink")
+	enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 
 	snap, err := mgr.StatusSnapshot(t.Context())
 	if err != nil {
@@ -1801,7 +1794,7 @@ func TestReloadProviderWarningDoesNotBlockCloseOnStalledSink(t *testing.T) {
 	// session_policy (> 2048 chars), causing aws.NewVendor to emit
 	// aws_template_policy_size_warning during applyReload while reloadMu is held.
 	oversizedPolicy := `{"Version":"2012-10-17","Statement":[{"Sid":"` + strings.Repeat("a", 2100) + `","Effect":"Allow","Action":"sts:GetCallerIdentity","Resource":"*"}]}`
-	awsBlock := "\naws:\n  region: us-east-1\n  access_key_id: AKIAIOSFODNN7EXAMPLE\n  secret_access_key: test-aws-secret\n  templates:\n    oversized:\n      role_arn: arn:aws:iam::123456789012:role/test\n      source_ip_from_agent: false\n      session_policy: '" + oversizedPolicy + "'\n"
+	awsBlock := "\naws:\n  region: us-east-1\n  access-key-id: AKIAIOSFODNN7EXAMPLE\n  secret-access-key: test-aws-secret\n  templates:\n    oversized:\n      role-arn: arn:aws:iam::123456789012:role/test\n      source-ip-from-agent: false\n      session-policy: '" + oversizedPolicy + "'\n"
 	rawWithAWS := fx.encryptYAML(t, append(append([]byte(nil), fx.plainYAML...), []byte(awsBlock)...))
 
 	// Stall the audit sink before reloading with the warning-emitting AWS config.
@@ -1894,7 +1887,6 @@ func TestCloseHonorsDeadlineWhenEnrollmentHoldsLock(t *testing.T) {
 		defer close(enrollDone)
 		body, _ := json.Marshal(enrollproto.EnrollRequest{
 			Origin: enrolled.Origin,
-			Slug:   "lock-hold",
 			CSR:    string(csrPEM),
 		})
 		req := httptest.NewRequest(http.MethodPost, enrolled.Origin+enroll.RouteEnroll, strings.NewReader(string(body)))

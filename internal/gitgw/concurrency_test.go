@@ -597,7 +597,7 @@ func (f *fakeUpstream) serveSession(sc *ssh.ServerConn, ch ssh.Channel, reqs <-c
 
 func (f *fakeUpstream) runGit(sc *ssh.ServerConn, ch ssh.Channel, sub, repoPath, gitProtocol string) {
 	// leave runs as soon as git exits, before the exit status is sent: the
-	// gateway may start the next receive-pack once it has seen the status.
+	// Bxtion may start the next receive-pack once it has seen the status.
 	leave := func() {}
 	if sub == "receive-pack" {
 		f.receivePacks.Add(1)
@@ -693,7 +693,7 @@ func (f *fakeUpstream) Close() {
 }
 
 // ---------------------------------------------------------------------------
-// Client bridge: the gateway's own SSH shim (the test binary, via TestMain)
+// Client bridge: Bxtion's own SSH shim (the test binary, via TestMain)
 // is used as GIT_SSH for client git; the bridge turns each shim connection
 // into a sshgw.GitExecRequest. The shim token carries the session ID.
 
@@ -934,7 +934,7 @@ func newConcEnvWithAuthorizer(t testing.TB, auth Authorizer, customize ...func(*
 	tree := concGitMust(t, local, "mktree")
 	mainOID := concGitMust(t, local, "commit-tree", tree, "-m", "initial")
 	concGitMust(t, local, "push", "--quiet", upRepo, mainOID+":refs/heads/main")
-	// Seeding must not count as a gateway push.
+	// Seeding must not count as a Bxtion push.
 	_ = os.Remove(filepath.Join(upRepo, "push.log"))
 
 	cfg := Config{
@@ -990,12 +990,12 @@ func (e *concEnv) commit(parent, msg string) string {
 	return concGitMust(e.t, e.local, "commit-tree", parent+"^{tree}", "-p", parent, "-m", msg)
 }
 
-// push pushes oid to ref through the gateway as sessionID.
+// push pushes oid to ref through Bxtion as sessionID.
 func (e *concEnv) push(sessionID, oid, ref string) (string, error) {
 	return concGit(e.local, e.clientEnv(sessionID), "push", "--quiet", e.url(), oid+":"+ref)
 }
 
-// lsRemote lists refs through the gateway (a full fetch-direction op).
+// lsRemote lists refs through Bxtion (a full fetch-direction op).
 func (e *concEnv) lsRemote(sessionID string) (string, error) {
 	return concGit("", e.clientEnv(sessionID), "ls-remote", e.url())
 }

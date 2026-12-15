@@ -19,9 +19,9 @@ import (
 	stsfake "github.com/rot256/agent-oidc-gateway/internal/testfixture/sts"
 )
 
-// Standing AWS access through the real gw and gateway: an approval-free AWS
-// rule needs no gw add. The template binds credentials to the agent's
-// source IP; the gateway keeps the IP gw reports, so a later command with
+// Standing AWS access through the real gw and Bxtion: an approval-free AWS
+// rule needs no bx add. The template binds credentials to the agent's
+// source IP; Bxtion keeps the IP gw reports, so a later command with
 // no IP set gets credentials bound to it, and the output of the credential
 // helper is the same either way.
 func TestIntegrationStandingAWS(t *testing.T) {
@@ -59,16 +59,16 @@ func TestIntegrationStandingAWS(t *testing.T) {
 		t.Helper()
 		return runCommand(t, work, append(slices.Clone(base), extra...), gw, args...)
 	}
-	if got := run([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "aws-standing"); got.code != 0 {
-		t.Fatalf("gw init: %+v", got)
+	if got := run([]string{"BX_CLIENT_TOKEN=" + enrolled.Token}, "init"); got.code != 0 {
+		t.Fatalf("bx init: %+v", got)
 	}
 	// The credential helper's stdout is the AWS credential_process document.
 	helper := []string{"run", "/bin/sh", "-c", `exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"`}
-	first := run([]string{"GW_AWS_TARGET=bound", "GW_AWS_SOURCE_IP=93.184.216.34"}, helper...)
+	first := run([]string{"BX_AWS_TARGET=bound", "BX_AWS_SOURCE_IP=93.184.216.34"}, helper...)
 	if first.code != 0 || first.err != "" || !strings.Contains(first.out, `"AccessKeyId"`) {
 		t.Fatalf("standing AWS with a reported source IP: %+v", first)
 	}
-	second := run([]string{"GW_AWS_TARGET=bound"}, helper...)
+	second := run([]string{"BX_AWS_TARGET=bound"}, helper...)
 	if second.code != 0 || second.err != "" || second.out != first.out {
 		t.Fatalf("standing AWS with the stored source IP: %+v, first %+v", second, first)
 	}
@@ -79,7 +79,7 @@ func TestIntegrationStandingAWS(t *testing.T) {
 		t.Fatalf("credentials were not bound once to the reported IP: %q", bound)
 	}
 	// A disallowed address is an ordinary refusal.
-	refused := run([]string{"GW_AWS_TARGET=bound", "GW_AWS_SOURCE_IP=1.1.1.1"}, helper...)
+	refused := run([]string{"BX_AWS_TARGET=bound", "BX_AWS_SOURCE_IP=1.1.1.1"}, helper...)
 	if refused.code == 0 || refused.out != "" || !strings.Contains(refused.err, "source_ip") {
 		t.Fatalf("disallowed source IP: %+v", refused)
 	}

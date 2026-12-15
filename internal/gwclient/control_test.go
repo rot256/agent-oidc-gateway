@@ -37,6 +37,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
@@ -97,9 +98,13 @@ func TestSanitizeDisplayAndMultilineAndCapabilities(t *testing.T) {
 		Name:           "app\u202e",
 		Client:         "dev\rclient",
 		Permissions: []PermissionCapability{{
-			Permission:   "token:use",
-			Description:  "Forward\u009b31m",
-			TargetFormat: "NAME@https://HOST\r",
+			Permission:     "token:use",
+			Description:    "Forward\u009b31m",
+			TargetFormat:   "NAME@https://HOST\r",
+			TargetKind:     "required\r",
+			TargetSyntax:   "<secret>@https://<host>\x1b[31m",
+			TargetNote:     "note\u202e",
+			TargetExamples: []string{"example.com\x07"},
 		}},
 		CommitIdentity: &CommitIdentityCapability{
 			Name:  "Signer\u202e",
@@ -259,11 +264,11 @@ func TestGetRequestStatusRejectsOldAndMalformedIDs(t *testing.T) {
 	for _, id := range badIDs {
 		_, err := s.GetRequestStatus(context.Background(), id, 0)
 		var apiErr *RemoteAPIError
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Code != "request_not_found" {
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Code != errcode.RequestNotFound {
 			t.Errorf("GetRequestStatus(%q) err = %v, want 404 request_not_found", id, err)
 		}
 		_, err = s.WaitRequestStatus(context.Background(), id, 60)
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Code != "request_not_found" {
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Code != errcode.RequestNotFound {
 			t.Errorf("WaitRequestStatus(%q) err = %v, want 404 request_not_found", id, err)
 		}
 	}
@@ -331,10 +336,9 @@ func TestForwardCompatibleServerJSONDecoding(t *testing.T) {
 	})
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "fwd",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err != nil {
@@ -343,10 +347,9 @@ func TestForwardCompatibleServerJSONDecoding(t *testing.T) {
 	// Duplicate Init exercises probeActiveIdentityMTLS decoding CapabilitiesResponse with unknown fields.
 	if res, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "fwd",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
-	}); err != nil || !res.Unchanged {
+	}); err != nil || res.Outcome != InitKept {
 		t.Fatalf("duplicate Init failed to decode forward-compatible capabilities: %v", err)
 	}
 
@@ -450,10 +453,9 @@ func TestListAllRequestsPaginationCycleAndMaxPages(t *testing.T) {
 	})
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "paging",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err != nil {
@@ -578,10 +580,9 @@ func TestWaitRequestStatusRapidPendingBackoff409AndRetryAfter(t *testing.T) {
 	})
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "wait-retry",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err != nil {
@@ -721,7 +722,7 @@ func startRealAPITestServer(t *testing.T, baseNow time.Time) *realAPITestServer 
 }
 
 // startRealAPITestServerWith is startRealAPITestServer with policy changed
-// by configure (when not nil) before the gateway starts.
+// by configure (when not nil) before Bxtion starts.
 func startRealAPITestServerWith(t *testing.T, baseNow time.Time, configure func(*config.Config)) *realAPITestServer {
 	t.Helper()
 
@@ -809,7 +810,7 @@ func startRealAPITestServerWith(t *testing.T, baseNow time.Time, configure func(
 		},
 		GitHub: githubpolicy.GitHubConfig{
 			Identity: githubpolicy.GitIdentity{
-				Name:  "Gateway Signer",
+				Name:  "Bxtion Signer",
 				Email: "signer@example.com",
 			},
 			Repos: map[string]githubpolicy.RepoPolicy{
@@ -850,10 +851,10 @@ func startRealAPITestServerWith(t *testing.T, baseNow time.Time, configure func(
 			},
 		},
 		CredentialGroups: map[string][]string{
-			"auto-read":   {"github:read example/auto-repo", "github:read example/missing", "github:contents:write example/auto-repo@*"},
+			"auto-read":   {"github:contents:read example/auto-repo", "github:contents:read example/missing", "github:contents:write example/auto-repo@*"},
 			"auto-aws":    {"aws:assume ip-role"},
 			"auto-hcloud": {"hcloud:write staging*", "hcloud:dangerous staging*"},
-			"manual-gh":   {"github:contents:write example/*@*", "github:read example/manual-repo", "sign:commit"},
+			"manual-gh":   {"github:contents:write example/*@*", "github:contents:read example/manual-repo", "sign:commit"},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:" + approver}},
@@ -976,13 +977,12 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	rt := startRealAPITestServer(t, baseNow)
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 
 	// 1. Enroll workspace and verify duplicate Init probes GET /gw/v1/capabilities
 	// on the real credservice.AgentHandler() and refuses replacement.
 	initRes, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "ctrl",
 		Getenv: rt.env(gwDir),
 		Now:    rt.Now,
 	})
@@ -991,10 +991,9 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	}
 	if res, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "ctrl",
 		Getenv: rt.env(gwDir),
 		Now:    rt.Now,
-	}); err != nil || !res.Unchanged {
+	}); err != nil || res.Outcome != InitKept {
 		t.Fatalf("expected duplicate Init to refuse via real GET /gw/v1/capabilities, got %v", err)
 	}
 
@@ -1034,7 +1033,7 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	for _, badTopic := range []string{"unknown-topic", "../enroll", ".."} {
 		_, err := sess.GetDocs(context.Background(), badTopic)
 		var apiErr *RemoteAPIError
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Code != "topic_not_found" {
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Code != errcode.TopicNotFound {
 			t.Fatalf("GetDocs(%q) err = %v, want 404 topic_not_found", badTopic, err)
 		}
 	}
@@ -1043,12 +1042,12 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	// duplicate keys and mis-cased keys are rejected with 400 invalid_json and
 	// create zero grants.
 	for _, badRaw := range []string{
-		`{"pairs":[{"permission":"github:read","target":"example/auto-repo","lifetime":"1h","lifetime":"2h"}]}`,
-		`{"Pairs":[{"permission":"github:read","target":"example/auto-repo"}]}`,
+		`{"pairs":[{"permission":"github:contents:read","target":"example/auto-repo","lifetime":"1h","lifetime":"2h"}]}`,
+		`{"Pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}]}`,
 	} {
 		_, rawErr := sess.SubmitRequestRaw(context.Background(), []byte(badRaw))
 		var apiErr *RemoteAPIError
-		if !errors.As(rawErr, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != "invalid_json" {
+		if !errors.As(rawErr, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != errcode.InvalidJSON {
 			t.Fatalf("SubmitRequestRaw(%s) err = %v, want 400 invalid_json", badRaw, rawErr)
 		}
 	}
@@ -1057,9 +1056,9 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	// commits nothing and returns structured PairIssues without echoing secrets.
 	_, err = sess.SubmitRequest(context.Background(), RequestSubmissionInput{
 		Pairs: []PairInput{
-			{Permission: "github:read", Target: "example/auto-repo"},
+			{Permission: "github:contents:read", Target: "example/auto-repo"},
 			{Permission: "gwc_pasted_secret_9999", Target: "foo"},
-			{Permission: "github:read", Target: "example/auto-repo", Lifetime: "0s"},
+			{Permission: "github:contents:read", Target: "example/auto-repo", Lifetime: "0s"},
 			{Permission: "token:use", Target: "api-token@https://api.example.com"},
 		},
 	})
@@ -1281,7 +1280,7 @@ func TestSubmitRequestAndReleaseRejectInvalidUTF8Target(t *testing.T) {
 	rt := startRealAPITestServer(t, baseNow)
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Getenv: rt.env(gwDir),
@@ -1349,28 +1348,26 @@ func TestInitTransportProbeErrorPreservesTypedCause(t *testing.T) {
 		EnvOrigin:      gw.origin,
 		EnvServerCert:  gw.pinFile,
 		EnvClientToken: gw.token,
-		EnvDir:         filepath.Join(workDir, ".gw"),
+		EnvDir:         filepath.Join(workDir, ".bx"),
 	}
 	if _, err := Init(t.Context(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "probe-wrap",
 		Getenv: makeMapGetenv(env),
 		Now:    gw.Now,
 	}); err != nil {
 		t.Fatalf("first Init: %v", err)
 	}
 
-	// Shut down the gateway so re-Init's mTLS probe fails with a transport dial error (ECONNREFUSED).
+	// Shut down Bxtion so re-Init's mTLS probe fails with a transport dial error (ECONNREFUSED).
 	gw.server.Close()
 
 	_, err := Init(t.Context(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "probe-wrap",
 		Getenv: makeMapGetenv(env),
 		Now:    gw.Now,
 	})
 	if err == nil {
-		t.Fatal("re-Init with stopped gateway succeeded, want transport probe error")
+		t.Fatal("re-Init with stopped Bxtion succeeded, want transport probe error")
 	}
 	if !errors.Is(err, syscall.ECONNREFUSED) {
 		t.Fatalf("re-Init transport probe error = %v; errors.Is(err, syscall.ECONNREFUSED) = false, want true", err)
@@ -1393,14 +1390,14 @@ func TestWaitPendingMissingIDIsProtocolError(t *testing.T) {
 }
 
 func TestRemovedDiffCredentialCodeUsesGenericError(t *testing.T) {
-	err := &RemoteAPIError{Status: http.StatusUnprocessableEntity, Code: "diff_contains_credentials"}
-	if got := err.Error(); got != "gateway error (422 diff_contains_credentials)" {
+	err := &RemoteAPIError{Status: http.StatusUnprocessableEntity, RawCode: "diff_contains_credentials"}
+	if got := err.Error(); got != "Bxtion error (422 diff_contains_credentials)" {
 		t.Fatalf("unknown diff error = %q, want the generic unknown-code form", got)
 	}
 }
 
 // GET /gw/v1/logs can return 32 MiB, which needs more than the 30-second
-// control timeout on a slow link; its client allows the gateway's transfer
+// control timeout on a slow link; its client allows Bxtion's transfer
 // timeout, and no more than a bounded margin beyond it.
 func TestGetLogsAllowsLongTransfer(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC))
@@ -1415,8 +1412,8 @@ func TestGetLogsAllowsLongTransfer(t *testing.T) {
 		origHandler.ServeHTTP(w, r)
 	})
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
-	if _, err := Init(context.Background(), InitOptions{Cwd: workDir, Slug: "logs", Getenv: gw.env(gwDir), Now: gw.Now}); err != nil {
+	gwDir := filepath.Join(workDir, ".bx")
+	if _, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: gw.env(gwDir), Now: gw.Now}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 	sess, err := OpenGatewaySession(context.Background(), SessionOptions{Cwd: workDir, Mode: CallModeControl, Getenv: gw.envNoToken(gwDir), Now: gw.Now})
@@ -1430,7 +1427,7 @@ func TestGetLogsAllowsLongTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 	if client.Timeout < enrollproto.LogsTransferTimeout || client.Timeout > enrollproto.LogsTransferTimeout+time.Minute {
-		t.Fatalf("logs client timeout = %v, want at least the gateway's %v and at most a minute more", client.Timeout, enrollproto.LogsTransferTimeout)
+		t.Fatalf("logs client timeout = %v, want at least Bxtion's %v and at most a minute more", client.Timeout, enrollproto.LogsTransferTimeout)
 	}
 	if sess.HTTPClient.Timeout >= enrollproto.LogsTransferTimeout {
 		t.Fatalf("control client timeout = %v; only the logs client may wait that long", sess.HTTPClient.Timeout)
@@ -1446,26 +1443,32 @@ func TestGetLogsAllowsLongTransfer(t *testing.T) {
 // the session's control client gives up on the same response.
 func TestGetLogsOutlastsControlTimeout(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC))
-	const delay = 3 * time.Second
+	const (
+		delay = 3 * time.Second
+		first = "{\"msg\":\"a\"}\n"
+		last  = "{\"msg\":\"b\"}\n"
+		want  = first + last
+	)
 	origHandler := gw.server.Handler
 	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == RouteLogs {
 			w.Header().Set("Content-Type", "application/x-ndjson")
-			_, _ = io.WriteString(w, "{\"msg\":\"a\"}\n")
+			w.Header().Set("Content-Length", strconv.Itoa(len(want)))
+			_, _ = io.WriteString(w, first)
 			_ = http.NewResponseController(w).Flush()
 			select {
 			case <-time.After(delay):
 			case <-r.Context().Done():
 				return
 			}
-			_, _ = io.WriteString(w, "{\"msg\":\"b\"}\n")
+			_, _ = io.WriteString(w, last)
 			return
 		}
 		origHandler.ServeHTTP(w, r)
 	})
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
-	if _, err := Init(context.Background(), InitOptions{Cwd: workDir, Slug: "logs", Getenv: gw.env(gwDir), Now: gw.Now}); err != nil {
+	gwDir := filepath.Join(workDir, ".bx")
+	if _, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: gw.env(gwDir), Now: gw.Now}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 	saved := defaultControlTimeout
@@ -1481,15 +1484,23 @@ func TestGetLogsOutlastsControlTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp, err := sess.HTTPClient.Do(req); err == nil {
-		_, err = io.ReadAll(resp.Body)
+	started := time.Now()
+	if resp, err := sess.HTTPClient.Do(req); err != nil {
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("control logs request after %v: no response, read 0/%d bytes: %v", time.Since(started), len(want), err)
+		}
+	} else {
+		body, readErr := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if err == nil {
-			t.Fatalf("the control client read a body that took %v, past its %v timeout; the test cannot tell the clients apart", delay, defaultControlTimeout)
+		if resp.StatusCode != http.StatusOK || resp.ContentLength != int64(len(want)) ||
+			len(body) == len(want) || !bytes.HasPrefix([]byte(want), body) ||
+			!(errors.Is(readErr, context.DeadlineExceeded) || errors.Is(readErr, io.ErrUnexpectedEOF)) {
+			t.Errorf("control logs response after %v (timeout %v): status %d, Content-Length %d, read %d/%d bytes %q, error %v; want an interrupted HTTP 200 response", time.Since(started), defaultControlTimeout, resp.StatusCode, resp.ContentLength, len(body), len(want), body, readErr)
 		}
 	}
+	started = time.Now()
 	got, err := sess.GetLogs(context.Background())
-	if err != nil || string(got.Lines) != "{\"msg\":\"a\"}\n{\"msg\":\"b\"}\n" {
-		t.Fatalf("GetLogs of a body slower than the control timeout = %+v, %v", got, err)
+	if err != nil || string(got.Lines) != want {
+		t.Fatalf("GetLogs after %v: read %d/%d bytes %q, error %v; want both records", time.Since(started), len(got.Lines), len(want), got.Lines, err)
 	}
 }

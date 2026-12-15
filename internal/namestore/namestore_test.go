@@ -12,19 +12,27 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/agentname"
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 )
 
-// WithLimits overrides the default slug caps (for fast quota tests).
-func WithLimits(maxGlobalSlugs, maxClientSlugs int) Option {
-	return func(s *Store) {
-		if maxGlobalSlugs > 0 {
-			s.maxGlobalSlugs = maxGlobalSlugs
-		}
-		if maxClientSlugs > 0 {
-			s.maxClientSlugs = maxClientSlugs
-		}
-	}
+// WithMaxGlobalSlugs overrides the namespace slug cap (for fast tests).
+func WithMaxGlobalSlugs(maxGlobalSlugs int) Option {
+	return func(s *Store) { s.maxGlobalSlugs = maxGlobalSlugs }
+}
+
+// pickMu serializes reserveSlug so concurrent callers cannot swap each
+// other's picker between setting it and reserving.
+var pickMu sync.Mutex
+
+// reserveSlug reserves with a picker that always proposes slug, so the
+// result is slug when it was never allocated and the next slug-<n>
+// otherwise.
+func reserveSlug(s *Store, p ReserveParams, slug string, now func() time.Time) (Reservation, error) {
+	pickMu.Lock()
+	defer pickMu.Unlock()
+	s.pickName = func() (string, error) { return slug, nil }
+	return s.Reserve(p, now)
 }
 
 // WithMaxSnapshotBytes overrides the 16 MiB snapshot size limit (for tests).
@@ -46,11 +54,10 @@ func initTestDir(t *testing.T) (string, VerificationReport) {
 	return dir, rep
 }
 
-func testReserveParams(client, slug string) ReserveParams {
+func testReserveParams(client string) ReserveParams {
 	nonce, _ := agentpki.RandomNonce()
 	return ReserveParams{
 		Client:     client,
-		Slug:       slug,
 		LeafSPKI:   "sha256:" + strings.Repeat("a", 64),
 		IssuerSPKI: "sha256:" + strings.Repeat("b", 64),
 		Nonce:      nonce,
@@ -254,11 +261,11 @@ func TestRejectsMissingLockCorruptSchemaAndBadPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	preEpoch := time.Date(1960, 1, 1, 0, 0, 0, 0, time.UTC)
-	if _, err := sEpoch.Reserve(testReserveParams("client-a", "preepoch"), func() time.Time { return preEpoch }); err != nil {
+	if _, err := reserveSlug(sEpoch, testReserveParams("client-a"), "preepoch", func() time.Time { return preEpoch }); err != nil {
 		t.Fatalf("Reserve at 1960 failed: %v", err)
 	}
 	epochZero := time.Unix(0, 0).UTC()
-	if _, err := sEpoch.Reserve(testReserveParams("client-a", "epoch"), func() time.Time { return epochZero }); err != nil {
+	if _, err := reserveSlug(sEpoch, testReserveParams("client-a"), "epoch", func() time.Time { return epochZero }); err != nil {
 		t.Fatalf("Reserve at Unix epoch zero failed: %v", err)
 	}
 	if err := sEpoch.Close(); err != nil {
@@ -306,30 +313,31 @@ func TestConcurrentReservationRacesAndEnrollmentLookup(t *testing.T) {
 	}
 
 	const goroutines = 20
+	s.pickName = func() (string, error) { return "shared-slug", nil }
 	var wg sync.WaitGroup
 	names := make(chan string, goroutines*2)
 	errCh := make(chan error, goroutines*2)
 
-	for i := range goroutines {
+	for range goroutines {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			res, err := s.Reserve(testReserveParams("client-a", "shared-slug"), clock)
+			res, err := s.Reserve(testReserveParams("client-a"), clock)
 			if err != nil {
 				errCh <- err
 				return
 			}
 			names <- res.Name
 		}()
-		go func(idx int) {
+		go func() {
 			defer wg.Done()
-			res, err := s.Reserve(testReserveParams("client-b", fmt.Sprintf("distinct%d", idx)), clock)
+			res, err := s.Reserve(testReserveParams("client-b"), clock)
 			if err != nil {
 				errCh <- err
 				return
 			}
 			names <- res.Name
-		}(i)
+		}()
 	}
 	wg.Wait()
 	close(names)
@@ -348,11 +356,11 @@ func TestConcurrentReservationRacesAndEnrollmentLookup(t *testing.T) {
 	if len(seen) != goroutines*2 {
 		t.Fatalf("got %d unique names, want %d", len(seen), goroutines*2)
 	}
-	// Verify the exact set of allocated names for shared-slug: bare slug, then -2..-N.
+	// Verify the exact set of allocated names: bare slug, then -2..-N.
 	if _, ok := seen["shared-slug"]; !ok {
 		t.Fatalf("missing bare first enrollment shared-slug in %v", seen)
 	}
-	for i := 2; i <= goroutines; i++ {
+	for i := 2; i <= goroutines*2; i++ {
 		want := fmt.Sprintf("shared-slug-%d", i)
 		if _, ok := seen[want]; !ok {
 			t.Fatalf("missing concurrent enrollment %q", want)
@@ -361,7 +369,7 @@ func TestConcurrentReservationRacesAndEnrollmentLookup(t *testing.T) {
 
 	// Verify enrollment lookup survives restart with identical key/issuer/nonce claims.
 	enr, ok := s.LookupEnrollment("shared-slug")
-	if !ok || enr.Client != "client-a" || enr.Name != "shared-slug" {
+	if !ok || enr.Name != "shared-slug" {
 		t.Fatalf("LookupEnrollment = (%+v, %v)", enr, ok)
 	}
 
@@ -379,61 +387,104 @@ func TestConcurrentReservationRacesAndEnrollmentLookup(t *testing.T) {
 		t.Fatalf("post-restart LookupEnrollment = (%+v, %v), want %+v", enr2, ok, enr)
 	}
 	// Post-restart reservation continues monotonically without reusing numbers.
-	afterRestart, err := s2.Reserve(testReserveParams("client-a", "shared-slug"), clock)
-	wantNext := fmt.Sprintf("shared-slug-%d", goroutines+1)
+	afterRestart, err := reserveSlug(s2, testReserveParams("client-a"), "shared-slug", clock)
+	wantNext := fmt.Sprintf("shared-slug-%d", goroutines*2+1)
 	if err != nil || afterRestart.Name != wantNext {
 		t.Fatalf("post-restart Reserve = (%+v, %v), want %q", afterRestart, err, wantNext)
 	}
 }
 
-func TestDurableClientSlugQuotaSurvivesRestartAndIncludesBurned(t *testing.T) {
+func TestReservePrefersFreshNamesAndNeverRepeatsAcrossRestart(t *testing.T) {
 	dir, rep := initTestDir(t)
-	const limit = 64
-	s, err := Open(dir, rep.NamespaceID, WithLimits(DefaultMaxGlobalSlugs, limit))
+	s, err := Open(dir, rep.NamespaceID)
 	if err != nil {
 		t.Fatal(err)
 	}
-
 	nowNs := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC).UnixNano()
 	clock := func() time.Time {
 		nowNs += 100
 		return time.Unix(0, nowNs).UTC()
 	}
-
-	for i := range limit {
-		res, err := s.Reserve(testReserveParams("client-a", fmt.Sprintf("slug%d", i)), clock)
-		if err != nil {
-			t.Fatalf("Reserve slug%d: %v", i, err)
-		}
-		if res.Seq != 0 {
-			t.Fatalf("slug%d seq = %d, want 0", i, res.Seq)
+	script := func(slugs ...string) {
+		i := 0
+		s.pickName = func() (string, error) {
+			slug := slugs[i%len(slugs)]
+			i++
+			return slug, nil
 		}
 	}
-	if _, err := s.Reserve(testReserveParams("client-a", "slug-new"), clock); !errors.Is(err, ErrClientSlugCap) {
-		t.Fatalf("65th new slug = %v, want ErrClientSlugCap", err)
-	}
-	if res, err := s.Reserve(testReserveParams("client-a", "slug0"), clock); err != nil || res.Name != "slug0-2" {
-		t.Fatalf("reuse existing slug at cap = (%+v, %v)", res, err)
-	}
 
+	script("calm-otter")
+	if res, err := s.Reserve(testReserveParams("client-a"), clock); err != nil || res.Name != "calm-otter" {
+		t.Fatalf("first Reserve = (%+v, %v), want calm-otter", res, err)
+	}
+	// A used pick is passed over while a later pick is fresh.
+	script("calm-otter", "bold-fox")
+	if res, err := s.Reserve(testReserveParams("client-b"), clock); err != nil || res.Name != "bold-fox" {
+		t.Fatalf("second Reserve = (%+v, %v), want bold-fox", res, err)
+	}
+	// Every pick used: the first used pick gets the next suffix.
+	script("calm-otter", "bold-fox")
+	if res, err := s.Reserve(testReserveParams("client-a"), clock); err != nil || res.Name != "calm-otter-2" {
+		t.Fatalf("third Reserve = (%+v, %v), want calm-otter-2", res, err)
+	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s2, err := Open(dir, rep.NamespaceID, WithLimits(DefaultMaxGlobalSlugs, limit))
+
+	s2, err := Open(dir, rep.NamespaceID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s2.Close()
+	s2.pickName = func() (string, error) { return "calm-otter", nil }
+	if res, err := s2.Reserve(testReserveParams("client-b"), clock); err != nil || res.Name != "calm-otter-3" {
+		t.Fatalf("Reserve after restart = (%+v, %v), want calm-otter-3", res, err)
+	}
 
-	if _, err := s2.Reserve(testReserveParams("client-a", "slug-after-restart"), clock); !errors.Is(err, ErrClientSlugCap) {
-		t.Fatalf("new slug after restart = %v, want ErrClientSlugCap", err)
+	// The default picker hands out valid, distinct, unsuffixed names, and a
+	// restart never makes it repeat one.
+	s2.pickName = agentname.Random
+	seen := map[string]bool{"calm-otter": true, "bold-fox": true, "calm-otter-2": true, "calm-otter-3": true}
+	for round := range 2 {
+		for range 100 {
+			res, err := s2.Reserve(testReserveParams("client-a"), clock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if seen[res.Name] {
+				t.Fatalf("name %q handed out twice", res.Name)
+			}
+			seen[res.Name] = true
+			if slug, seq, err := agentpki.ValidateName(res.Name); err != nil || slug != res.Name || seq != 0 {
+				t.Fatalf("default picker gave %q (slug %q, seq %d, err %v), want an unsuffixed name", res.Name, slug, seq, err)
+			}
+		}
+		if round == 0 {
+			if err := s2.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if s2, err = Open(dir, rep.NamespaceID); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	lastSlug := fmt.Sprintf("slug%d", limit-1)
-	if res, err := s2.Reserve(testReserveParams("client-a", lastSlug), clock); err != nil || res.Name != lastSlug+"-2" {
-		t.Fatalf("reuse burned slug after restart = (%+v, %v)", res, err)
+}
+
+func TestReserveRejectsPickerErrors(t *testing.T) {
+	dir, rep := initTestDir(t)
+	pickErr := errors.New("no randomness")
+	s, err := Open(dir, rep.NamespaceID, WithNamePicker(func() (string, error) { return "", pickErr }))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := s2.Reserve(testReserveParams("client-b", "client-b-slug"), clock); err != nil {
-		t.Fatalf("other client should still introduce slugs: %v", err)
+	defer s.Close()
+	clock := func() time.Time { return time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC) }
+	if _, err := s.Reserve(testReserveParams("client-a"), clock); !errors.Is(err, pickErr) {
+		t.Fatalf("Reserve = %v, want the picker error", err)
+	}
+	if got := s.Inspect(); got.Revision != 0 {
+		t.Fatalf("failed pick mutated store: %+v", got)
 	}
 }
 
@@ -450,7 +501,7 @@ func TestSnapshotSizeBoundRejectsBeforeWriteWithoutFencing(t *testing.T) {
 	}
 
 	// First reservation fits cleanly.
-	if _, err := s.Reserve(testReserveParams("client-a", "one"), clock); err != nil {
+	if _, err := reserveSlug(s, testReserveParams("client-a"), "one", clock); err != nil {
 		t.Fatalf("first reserve: %v", err)
 	}
 
@@ -458,7 +509,7 @@ func TestSnapshotSizeBoundRejectsBeforeWriteWithoutFencing(t *testing.T) {
 	// without fencing the store!
 	hitCap := false
 	for i := range 20 {
-		_, err := s.Reserve(testReserveParams("client-a", fmt.Sprintf("slug%d", i)), clock)
+		_, err := reserveSlug(s, testReserveParams("client-a"), fmt.Sprintf("slug%d", i), clock)
 		if errors.Is(err, ErrSnapshotTooLarge) {
 			hitCap = true
 			break
@@ -493,7 +544,7 @@ func TestCutoffNeverUsedClientRemovalAndClockRange(t *testing.T) {
 
 	// Out-of-range clock sample (year 2500) refused before mutation.
 	farFuture := func() time.Time { return time.Date(2500, 1, 1, 0, 0, 0, 0, time.UTC) }
-	if _, err := s.Reserve(testReserveParams("client-a", "work"), farFuture); !errors.Is(err, ErrClockOutOfRange) {
+	if _, err := reserveSlug(s, testReserveParams("client-a"), "work", farFuture); !errors.Is(err, ErrClockOutOfRange) {
 		t.Fatalf("far-future clock = %v, want ErrClockOutOfRange", err)
 	}
 
@@ -551,7 +602,7 @@ func TestUncertainIOFenceSurvivesRestartUntilOpenRecovered(t *testing.T) {
 			}
 
 			clock := func() time.Time { return time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC) }
-			if _, err := s.Reserve(testReserveParams("client-a", "work"), clock); !errors.Is(err, ErrFenced) {
+			if _, err := reserveSlug(s, testReserveParams("client-a"), "work", clock); !errors.Is(err, ErrFenced) {
 				t.Fatalf("Reserve on %s failure = %v, want ErrFenced", stage, err)
 			}
 			if !s.IsFenced() {
@@ -599,7 +650,7 @@ func TestUncertainIOFenceSurvivesRestartUntilOpenRecovered(t *testing.T) {
 				t.Fatal("recovered store still fenced")
 			}
 			clockLater := func() time.Time { return time.Date(2026, 6, 1, 12, 0, 1, 0, time.UTC) }
-			if _, err := sRec.Reserve(testReserveParams("client-a", "after-rec"), clockLater); err != nil {
+			if _, err := reserveSlug(sRec, testReserveParams("client-a"), "after-rec", clockLater); err != nil {
 				t.Fatalf("Reserve after OpenRecovered: %v", err)
 			}
 			_ = sRec.Close()
@@ -619,14 +670,14 @@ func TestRestoreRecoveryRejectsStaleSnapshot(t *testing.T) {
 		return time.Unix(0, nowNs).UTC()
 	}
 
-	if _, err := s.Reserve(testReserveParams("client-a", "app"), clock); err != nil {
+	if _, err := reserveSlug(s, testReserveParams("client-a"), "app", clock); err != nil {
 		t.Fatal(err)
 	}
 	staleSnap, err := os.ReadFile(filepath.Join(dir, SnapshotFilename))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Reserve(testReserveParams("client-a", "app"), clock); err != nil {
+	if _, err := reserveSlug(s, testReserveParams("client-a"), "app", clock); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.Close()
@@ -651,9 +702,9 @@ func TestRestoreRecoveryRejectsStaleSnapshot(t *testing.T) {
 	}
 }
 
-func TestGlobalSlugCapAndSlugExhaustion(t *testing.T) {
+func TestGlobalSlugCapReusesKnownSlugsUntilNamesRunOut(t *testing.T) {
 	dir, rep := initTestDir(t)
-	s, err := Open(dir, rep.NamespaceID, WithLimits(2, 10))
+	s, err := Open(dir, rep.NamespaceID, WithMaxGlobalSlugs(2))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -665,28 +716,36 @@ func TestGlobalSlugCapAndSlugExhaustion(t *testing.T) {
 		return time.Unix(0, nowNs).UTC()
 	}
 
-	if _, err := s.Reserve(testReserveParams("client-a", "s1"), clock); err != nil {
+	if _, err := reserveSlug(s, testReserveParams("client-a"), "s2", clock); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Reserve(testReserveParams("client-b", "s2"), clock); err != nil {
+	if _, err := reserveSlug(s, testReserveParams("client-b"), "s1", clock); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Reserve(testReserveParams("client-c", "s3"), clock); !errors.Is(err, ErrNamespaceSlugCap) {
-		t.Fatalf("3rd distinct slug = %v, want ErrNamespaceSlugCap", err)
+	// The cap is reached and no pick is a known slug: the first known slug
+	// in sorted order gets the next suffix.
+	if res, err := reserveSlug(s, testReserveParams("client-c"), "s3", clock); err != nil || res.Name != "s1-2" {
+		t.Fatalf("Reserve at slug cap = (%+v, %v), want s1-2", res, err)
 	}
 
-	// Simulate a slug at MaxNameSeq (99999999): allocates final name, then next fails with ErrSlugExhausted.
+	// Simulate s1 at MaxNameSeq (99999999): it allocates its final name,
+	// then s2 takes over, and with both exhausted no name is left.
 	s.mu.Lock()
 	s.snap.Slugs["s1"] = agentpki.MaxNameSeq
-	s.snap.Revision = uint64(agentpki.MaxNameSeq) + 10
+	s.snap.Revision = uint64(agentpki.MaxNameSeq) * 3
 	s.mu.Unlock()
-
-	last, err := s.Reserve(testReserveParams("client-a", "s1"), clock)
+	last, err := reserveSlug(s, testReserveParams("client-a"), "s1", clock)
 	if err != nil || last.Name != "s1-100000000" {
 		t.Fatalf("final seq Reserve = (%+v, %v), want s1-100000000", last, err)
 	}
-	if _, err := s.Reserve(testReserveParams("client-a", "s1"), clock); !errors.Is(err, ErrSlugExhausted) {
-		t.Fatalf("exhausted slug Reserve = %v, want ErrSlugExhausted", err)
+	if res, err := reserveSlug(s, testReserveParams("client-a"), "s1", clock); err != nil || res.Name != "s2-2" {
+		t.Fatalf("Reserve after s1 ran out = (%+v, %v), want s2-2", res, err)
+	}
+	s.mu.Lock()
+	s.snap.Slugs["s2"] = agentpki.MaxNameSeq + 1
+	s.mu.Unlock()
+	if _, err := reserveSlug(s, testReserveParams("client-a"), "s1", clock); !errors.Is(err, ErrNamesExhausted) {
+		t.Fatalf("Reserve with every slug exhausted = %v, want ErrNamesExhausted", err)
 	}
 }
 
@@ -746,7 +805,7 @@ func TestWriteAheadFenceAndRetainedHandleRecovery(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(d, FencedFilename), []byte("dirty\n"), 0o600)
 		return errors.New("injected writeFence fsync failure")
 	}
-	if _, err := s1.Reserve(testReserveParams("client-a", "work"), clock); !errors.Is(err, ErrFenced) {
+	if _, err := reserveSlug(s1, testReserveParams("client-a"), "work", clock); !errors.Is(err, ErrFenced) {
 		t.Fatalf("Reserve on post-create writeFence failure = %v, want ErrFenced", err)
 	}
 	if !s1.IsFenced() {
@@ -775,7 +834,7 @@ func TestWriteAheadFenceAndRetainedHandleRecovery(t *testing.T) {
 
 	origRemove := s2.ops.removeFence
 	s2.ops.removeFence = func(string) error { return errors.New("injected removeFence failure") }
-	if _, err := s2.Reserve(testReserveParams("client-a", "work"), clock); !errors.Is(err, ErrFenced) {
+	if _, err := reserveSlug(s2, testReserveParams("client-a"), "work", clock); !errors.Is(err, ErrFenced) {
 		t.Fatalf("Reserve on removeFence failure = %v, want ErrFenced", err)
 	}
 	if !s2.IsFenced() {
@@ -827,7 +886,7 @@ func TestWriteAheadFenceAndRetainedHandleRecovery(t *testing.T) {
 	if fencedOnDisk, err := hasFencedMarker(dir2); err != nil || fencedOnDisk {
 		t.Fatalf("expected fenced marker cleared, got (%v, %v)", fencedOnDisk, err)
 	}
-	if _, err := s2.Reserve(testReserveParams("client-a", "work"), func() time.Time { return clock().Add(time.Second) }); err != nil {
+	if _, err := reserveSlug(s2, testReserveParams("client-a"), "work", func() time.Time { return clock().Add(time.Second) }); err != nil {
 		t.Fatalf("Reserve after RecoverWithCheckpoint: %v", err)
 	}
 
@@ -927,7 +986,7 @@ func TestEnrollmentCapacityPreservesCutoffHeadroomWithoutPruning(t *testing.T) {
 	allocated := 0
 	var firstName string
 	for range 30 {
-		res, err := s.Reserve(testReserveParams("client-a", "shared"), clock)
+		res, err := reserveSlug(s, testReserveParams("client-a"), "shared", clock)
 		if err != nil {
 			if errors.Is(err, ErrSnapshotTooLarge) {
 				hitCap = true
@@ -1034,9 +1093,9 @@ func TestEnrollmentFairShareAndCompactionWithoutNameReuse(t *testing.T) {
 	}
 	seenNames := make(map[string]struct{})
 	reserve := func(client, slug string) (Reservation, error) {
-		p := testReserveParams(client, slug)
+		p := testReserveParams(client)
 		p.MaxIdentityAge = maxAge
-		return s.Reserve(p, clock)
+		return reserveSlug(s, p, slug, clock)
 	}
 
 	// Exhaustion scenario: client-a loops enrollments until hitting its fair share.
@@ -1159,9 +1218,9 @@ func TestEnrollmentFairShareAndCompactionWithoutNameReuse(t *testing.T) {
 		t.Fatalf("Open after compaction: %v", err)
 	}
 	defer s2.Close()
-	p := testReserveParams("client-a", "shared")
+	p := testReserveParams("client-a")
 	p.MaxIdentityAge = maxAge
-	afterRestart, err := s2.Reserve(p, clock)
+	afterRestart, err := reserveSlug(s2, p, "shared", clock)
 	if err != nil {
 		t.Fatalf("Reserve after restart: %v", err)
 	}
@@ -1188,9 +1247,9 @@ func TestCompactionCrashRecoveryAndFencing(t *testing.T) {
 			}
 			var allocated []string
 			for range 20 {
-				p := testReserveParams("client-a", "work")
+				p := testReserveParams("client-a")
 				p.MaxIdentityAge = maxAge
-				res, err := s.Reserve(p, clock)
+				res, err := reserveSlug(s, p, "work", clock)
 				if errors.Is(err, ErrSnapshotTooLarge) {
 					break
 				}
@@ -1219,9 +1278,9 @@ func TestCompactionCrashRecoveryAndFencing(t *testing.T) {
 				s.ops.removeFence = func(string) error { return injectedErr }
 			}
 
-			p := testReserveParams("client-a", "work")
+			p := testReserveParams("client-a")
 			p.MaxIdentityAge = maxAge
-			if _, err := s.Reserve(p, clock); !errors.Is(err, ErrFenced) {
+			if _, err := reserveSlug(s, p, "work", clock); !errors.Is(err, ErrFenced) {
 				t.Fatalf("compacting Reserve on %s failure = %v, want ErrFenced", stage, err)
 			}
 			if !s.IsFenced() {
@@ -1258,9 +1317,9 @@ func TestCompactionCrashRecoveryAndFencing(t *testing.T) {
 			}
 			defer sRec.Close()
 
-			pAfter := testReserveParams("client-a", "work")
+			pAfter := testReserveParams("client-a")
 			pAfter.MaxIdentityAge = maxAge
-			resAfter, err := sRec.Reserve(pAfter, clock)
+			resAfter, err := reserveSlug(sRec, pAfter, "work", clock)
 			if err != nil {
 				t.Fatalf("Reserve after recovery: %v", err)
 			}
@@ -1270,105 +1329,6 @@ func TestCompactionCrashRecoveryAndFencing(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestLiveSlugQuotaReclaimsExpiredSlugsAndProtectsGlobalCap(t *testing.T) {
-	if DefaultMaxClientLiveSlugs < 1024 {
-		t.Fatalf("DefaultMaxClientLiveSlugs = %d, want >= 1024 for per-task workspaces", DefaultMaxClientLiveSlugs)
-	}
-
-	dir, rep := initTestDir(t)
-	// Global cap 10 across 2 active clients (5 global slugs each), live-slug cap 3 per client.
-	s, err := Open(dir, rep.NamespaceID, WithLimits(10, 3))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if err := s.CommitConfigState(map[string]ClientCutoffSpec{
-		"client-a": {},
-		"client-b": {},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	const maxAge = 30 * 24 * time.Hour
-	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	clock := func() time.Time {
-		now = now.Add(time.Second)
-		return now
-	}
-	reserve := func(client, slug string) (Reservation, error) {
-		p := testReserveParams(client, slug)
-		p.MaxIdentityAge = maxAge
-		return s.Reserve(p, clock)
-	}
-
-	// Fill client-a's 3 live slugs; 4th new slug fails with ErrClientSlugCap.
-	for i := range 3 {
-		if _, err := reserve("client-a", fmt.Sprintf("task-a%d", i)); err != nil {
-			t.Fatalf("reserve task-a%d: %v", i, err)
-		}
-	}
-	if _, err := reserve("client-a", "task-a-overflow"); !errors.Is(err, ErrClientSlugCap) {
-		t.Fatalf("4th live slug = %v, want ErrClientSlugCap", err)
-	}
-	// Existing live slug for client-a still allocates cleanly at the live-slug cap.
-	if res, err := reserve("client-a", "task-a0"); err != nil || res.Name != "task-a0-2" {
-		t.Fatalf("existing live slug at live cap = (%+v, %v)", res, err)
-	}
-	// Another client's existing global slug must NOT bypass client-a's live-slug cap.
-	if _, err := reserve("client-b", "task-b0"); err != nil {
-		t.Fatalf("reserve client-b task-b0: %v", err)
-	}
-	if _, err := reserve("client-a", "task-b0"); !errors.Is(err, ErrClientSlugCap) {
-		t.Fatalf("client-a reusing client-b global slug at live cap = %v, want ErrClientSlugCap", err)
-	}
-
-	// Advance past maxAge: expired slugs compact out of live count, letting client-a
-	// introduce fresh per-task slugs up to its global fair share (5 of 10).
-	now = now.Add(maxAge + time.Minute)
-	if res, err := reserve("client-a", "task-a3"); err != nil || res.Name != "task-a3" {
-		t.Fatalf("new slug after expiry = (%+v, %v)", res, err)
-	}
-	if res, err := reserve("client-a", "task-a4"); err != nil || res.Name != "task-a4" {
-		t.Fatalf("5th lifetime slug = (%+v, %v)", res, err)
-	}
-	// Historical expired slug MUST keep its monotonic counter and never reissue bare slug or -2.
-	if res, err := reserve("client-a", "task-a0"); err != nil || res.Name != "task-a0-3" {
-		t.Fatalf("reused historical slug after compaction = (%+v, %v), want task-a0-3", res, err)
-	}
-	// Now client-a has 3 live slugs again (task-a3, task-a4, task-a0).
-	// Re-enrolling under an expired historical slug (task-a1) must NOT bypass the live-slug cap.
-	if _, err := reserve("client-a", "task-a1"); !errors.Is(err, ErrClientSlugCap) {
-		t.Fatalf("client-a reusing expired historical slug at live cap = %v, want ErrClientSlugCap", err)
-	}
-	// Same-client reuse of an already-live slug still succeeds at the live-slug cap.
-	if res, err := reserve("client-a", "task-a0"); err != nil || res.Name != "task-a0-4" {
-		t.Fatalf("same-client reuse of live slug = (%+v, %v), want task-a0-4", res, err)
-	}
-
-	// Even after another maxAge expiry, client-a cannot exceed its fair share (5) of maxGlobalSlugs (10).
-	now = now.Add(maxAge + time.Minute)
-	if _, err := reserve("client-a", "task-a5"); !errors.Is(err, ErrClientLifetimeSlugCap) {
-		t.Fatalf("6th lifetime slug beyond global fair share = %v, want ErrClientLifetimeSlugCap", err)
-	}
-
-	// client-b still gets all 5 of its global slugs (task-b0 already introduced above).
-	for i := 1; i < 4; i++ {
-		if _, err := reserve("client-b", fmt.Sprintf("task-b%d", i)); err != nil {
-			t.Fatalf("client-b slug %d: %v", i, err)
-		}
-	}
-	now = now.Add(maxAge + time.Minute)
-	if _, err := reserve("client-b", "task-b4"); err != nil {
-		t.Fatalf("client-b slug 4 after expiry: %v", err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Verify(dir); err != nil {
-		t.Fatalf("Verify after live-slug reclamation: %v", err)
 	}
 }
 
@@ -1387,7 +1347,7 @@ func TestReserveRefusesDigitSuffixedSlugAndPreservesCounters(t *testing.T) {
 
 	// Digit-suffixed slugs are refused with ErrInvalidSlug without mutating state.
 	for _, bad := range []string{"topic-0", "topic-1", "topic-2", "topic-00000000", "a-b-99"} {
-		if _, err := s.Reserve(testReserveParams("client-a", bad), clock); !errors.Is(err, agentpki.ErrInvalidSlug) {
+		if _, err := reserveSlug(s, testReserveParams("client-a"), bad, clock); !errors.Is(err, agentpki.ErrInvalidSlug) {
 			t.Fatalf("Reserve(%q) = %v, want agentpki.ErrInvalidSlug", bad, err)
 		}
 	}
@@ -1396,11 +1356,11 @@ func TestReserveRefusesDigitSuffixedSlugAndPreservesCounters(t *testing.T) {
 	}
 
 	// First enrollment gets bare slug; second gets -2; restart and compaction never reuse numbers.
-	r1, err := s.Reserve(testReserveParams("client-a", "topic"), clock)
+	r1, err := reserveSlug(s, testReserveParams("client-a"), "topic", clock)
 	if err != nil || r1.Name != "topic" {
 		t.Fatalf("1st Reserve = (%+v, %v), want topic", r1, err)
 	}
-	r2, err := s.Reserve(testReserveParams("client-a", "topic"), clock)
+	r2, err := reserveSlug(s, testReserveParams("client-a"), "topic", clock)
 	if err != nil || r2.Name != "topic-2" {
 		t.Fatalf("2nd Reserve = (%+v, %v), want topic-2", r2, err)
 	}
@@ -1415,9 +1375,9 @@ func TestReserveRefusesDigitSuffixedSlugAndPreservesCounters(t *testing.T) {
 	}
 	// Advance past maxPossibleIdentityAge (365d) so earlier enrollments compact away.
 	nowNs += int64(366 * 24 * time.Hour)
-	p3 := testReserveParams("client-a", "topic")
+	p3 := testReserveParams("client-a")
 	p3.MaxIdentityAge = 30 * 24 * time.Hour
-	r3, err := s2.Reserve(p3, clock)
+	r3, err := reserveSlug(s2, p3, "topic", clock)
 	if err != nil || r3.Name != "topic-3" {
 		t.Fatalf("3rd Reserve after restart+compaction = (%+v, %v), want topic-3", r3, err)
 	}
@@ -1506,5 +1466,22 @@ func TestReserveRefusesDigitSuffixedSlugAndPreservesCounters(t *testing.T) {
 				t.Fatalf("Open(%s) succeeded, want rejection", tc.name)
 			}
 		})
+	}
+}
+
+func TestNilNamePickerKeepsTheDefault(t *testing.T) {
+	dir, rep := initTestDir(t)
+	s, err := Open(dir, rep.NamespaceID, WithNamePicker(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	clock := func() time.Time { return time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC) }
+	res, err := s.Reserve(testReserveParams("client-a"), clock)
+	if err != nil {
+		t.Fatalf("Reserve with WithNamePicker(nil): %v", err)
+	}
+	if _, _, err := agentpki.ValidateName(res.Name); err != nil {
+		t.Fatalf("name %q: %v", res.Name, err)
 	}
 }

@@ -22,6 +22,8 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
@@ -103,7 +105,7 @@ func TestReloadRejectsSSHListenerAndGitUpstreamChanges(t *testing.T) {
 	}{
 		{"SSH listener", func(next *config.Config) { next.SSH.Addr = "127.0.0.1:2223" }},
 		{"SSH listener", func(next *config.Config) { next.SSH.CAKey = secret.New("changed") }},
-		{"github.ssh_upstream_addr", func(next *config.Config) { next.GitHub.SSHUpstreamAddr = "example.net:22" }},
+		{"github.ssh-upstream-addr", func(next *config.Config) { next.GitHub.SSHUpstreamAddr = "example.net:22" }},
 	} {
 		next := *cfg
 		tc.edit(&next)
@@ -228,7 +230,7 @@ func TestAWSAgentSourceIPApprovalTermsDigest(t *testing.T) {
 }
 
 // An approval-free AWS rule is standing access even when its template takes
-// the agent's source IP and sets no source_ips: the operator decided.
+// the agent's source IP and sets no source-ips: the operator decided.
 func TestAWSApprovalFreeWithoutCeilingIsStanding(t *testing.T) {
 	cfg := testConfig()
 	cfg.CredentialGroups = map[string][]string{"aws-auto": {"aws:assume agent-only"}}
@@ -241,10 +243,10 @@ func TestAWSApprovalFreeWithoutCeilingIsStanding(t *testing.T) {
 	res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: identity,
 		Pairs: []PairInput{{Permission: "aws:assume", Target: "agent-only", SourceIP: "93.184.216.34"}},
 	})
-	if err != nil || len(res.Outcomes) != 1 || res.Outcomes[0].Outcome != pairEntryStanding.String() {
+	if err != nil || len(res.Outcomes) != 1 || res.Outcomes[0].Outcome != PairOutcomeStanding {
 		t.Fatalf("approval-free AWS without a source_ips limit: %+v, %v", res, err)
 	}
-	if standing, _ := mgr.Config().StandingRules(); !slices.Contains(standing, config.RuleSummary{Permission: "aws:assume", Target: "agent-only"}) {
+	if standing, _ := mgr.Config().StandingRules(""); !slices.Contains(standing, config.RuleSummary{Permission: "aws:assume", Target: "agent-only"}) {
 		t.Fatalf("approval-free AWS rule not listed as standing: %+v", standing)
 	}
 }
@@ -470,6 +472,131 @@ func TestCloudflareReloadRetiresManagerAndKeepsUnchangedScope(t *testing.T) {
 	}
 }
 
+func TestCloudflareReloadTokenLifetimeAppliesToNextMintAndExtension(t *testing.T) {
+	fake := cffake.New(t, false)
+	start := time.Now().UTC().Truncate(time.Second)
+	var offset atomic.Int64
+	clock := func() time.Time { return start.Add(time.Duration(offset.Load())) }
+	fake.SetClock(clock)
+
+	cfg := testConfig()
+	cfg.CredentialGroups = map[string][]string{"cf": {"cloudflare:workers account", "cloudflare:dns *"}}
+	cfg.Access = map[string]*config.AccessEntry{"cf": {None: true}}
+	cfg.Cloudflare = &cloudflare.Config{
+		AccountID: cffake.AccountID, APIToken: secret.New(cffake.AdminToken), EgressIPs: []string{"127.0.0.1"},
+		Scopes: map[string]cloudflare.Scope{
+			"workers": {PermissionGroups: []string{cffake.WorkersID}},
+			"dns":     {PermissionGroups: []string{cffake.DNSWriteID}},
+		},
+	}
+	mgr, core := reloadTestCore(t, cfg,
+		WithClock(clock),
+		WithCloudflareOptions(
+			cloudflare.WithBaseURL(fake.BaseURL()),
+			cloudflare.WithUpstreamCA(fake.CAPEM),
+			cloudflare.WithClock(clock),
+		),
+	)
+	peer, identity := enrollTestPeer(t, mgr)
+	ctx := t.Context()
+	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: []PairInput{
+		{Permission: "cloudflare:workers", Target: "account"},
+		{Permission: "cloudflare:dns", Target: "example.com"},
+	}})
+	if err != nil || !res.GrantedImmediately {
+		t.Fatalf("Cloudflare grant: %+v, %v", res, err)
+	}
+	workersAuth, err := mgr.Authorize(ctx, identity, res.Pairs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldManager := core.cf
+	tok1, err := oldManager.Token(ctx, workersAuth.Ctx, workersAuth.GrantID, "workers", "account", start.Add(2*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := fake.Snapshot(); len(s) != 1 || !s[0].ExpiresOn.Equal(start.Add(10*time.Minute)) {
+		t.Fatalf("initial default cap snapshot = %+v, want expires_on=%v", s, start.Add(10*time.Minute))
+	}
+
+	// Aborted reload with a different token_lifetime must not change the active cap.
+	aborted := *core.cfg
+	abortedCF := *cfg.Cloudflare
+	twoMin := cfgval.Duration(2 * time.Minute)
+	abortedCF.TokenLifetime = &twoMin
+	aborted.Cloudflare = &abortedCF
+	invalidIdentity := *aborted.AgentIdentity
+	invalidIdentity.CAKey = ""
+	aborted.AgentIdentity = &invalidIdentity
+	if err := mgr.applyConfig(core, &aborted, nil); err == nil {
+		t.Fatal("aborted reload unexpectedly succeeded")
+	}
+	// A fresh mint after the aborted reload must still use the active 10m cap.
+	if _, err := core.cf.Token(ctx, workersAuth.Ctx, "gr_after_abort", "dns", "example.org", start.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if s := fake.Snapshot(); len(s) != 2 || !s[1].ExpiresOn.Equal(start.Add(10*time.Minute)) {
+		t.Fatalf("mint after aborted reload = %+v, want expires_on=%v", s, start.Add(10*time.Minute))
+	}
+
+	// Reload changing only cloudflare.token_lifetime to 4m keeps the live manager
+	// and grant without deleting live tokens, and applies to the next mint and extension.
+	next := *core.cfg
+	cloud := *cfg.Cloudflare
+	fourMin := cfgval.Duration(4 * time.Minute)
+	cloud.TokenLifetime = &fourMin
+	next.Cloudflare = &cloud
+	if err := mgr.applyConfig(core, &next, nil); err != nil {
+		t.Fatalf("reload token_lifetime=4m: %v", err)
+	}
+	if core.cf != oldManager {
+		t.Fatal("token_lifetime-only reload needlessly replaced Cloudflare manager")
+	}
+	if deletes, _ := fake.Counts(); deletes != 0 {
+		t.Fatalf("token_lifetime-only reload deleted %d live tokens", deletes)
+	}
+
+	// Next mint uses the reloaded 4m cap.
+	dnsAuth, err := mgr.Authorize(ctx, admitTestPeer(t, mgr, peer), res.Pairs[1])
+	if err != nil {
+		t.Fatalf("DNS grant did not survive token_lifetime reload: %v", err)
+	}
+	if _, err := core.cf.Token(ctx, dnsAuth.Ctx, dnsAuth.GrantID, "dns", "example.com", start.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if s := fake.Snapshot(); len(s) != 3 || !s[2].ExpiresOn.Equal(start.Add(4*time.Minute)) {
+		t.Fatalf("next mint after reload = %+v, want expires_on=%v", s, start.Add(4*time.Minute))
+	}
+
+	// Next extension of the already-live workers token uses the reloaded 4m cap.
+	offset.Store(int64(8 * time.Minute))
+	got, err := core.cf.Token(ctx, workersAuth.Ctx, workersAuth.GrantID, "workers", "account", start.Add(2*time.Hour))
+	if err != nil || got != tok1 {
+		t.Fatalf("extend live token after reload: got=%q want=%q err=%v", got, tok1, err)
+	}
+	if s := fake.Snapshot(); !s[0].ExpiresOn.Equal(start.Add(12 * time.Minute)) {
+		t.Fatalf("extended token expires_on = %v, want %v", s[0].ExpiresOn, start.Add(12*time.Minute))
+	}
+
+	// Reload raising token_lifetime to 30m applies on the next extension.
+	raised := *core.cfg
+	cloud2 := *core.cfg.Cloudflare
+	thirtyMin := cfgval.Duration(30 * time.Minute)
+	cloud2.TokenLifetime = &thirtyMin
+	raised.Cloudflare = &cloud2
+	if err := mgr.applyConfig(core, &raised, nil); err != nil {
+		t.Fatalf("reload token_lifetime=30m: %v", err)
+	}
+	offset.Store(int64(10 * time.Minute))
+	got, err = core.cf.Token(ctx, workersAuth.Ctx, workersAuth.GrantID, "workers", "account", start.Add(2*time.Hour))
+	if err != nil || got != tok1 {
+		t.Fatalf("extend live token after raising lifetime: got=%q want=%q err=%v", got, tok1, err)
+	}
+	if s := fake.Snapshot(); !s[0].ExpiresOn.Equal(start.Add(40 * time.Minute)) {
+		t.Fatalf("extended token expires_on = %v, want %v", s[0].ExpiresOn, start.Add(40*time.Minute))
+	}
+}
+
 func TestReloadForwardingChangeRequiresFreshHumanApproval(t *testing.T) {
 	cfg := testConfig()
 	mgr, core := reloadTestCore(t, cfg)
@@ -619,7 +746,7 @@ func TestReloadRebuildsGitHubRepoResolverOnAPIBaseURLChange(t *testing.T) {
 	next := *core.cfg
 	next.GitHub.APIBaseURL = urlB
 	if err := mgr.applyConfig(core, &next, nil); err != nil {
-		t.Fatalf("applyConfig changing only github.api_base_url: %v", err)
+		t.Fatalf("applyConfig changing only github.api-base-url: %v", err)
 	}
 
 	core.mu.RLock()
@@ -636,6 +763,63 @@ func TestReloadRebuildsGitHubRepoResolverOnAPIBaseURLChange(t *testing.T) {
 	}
 	if !pairBackingChanged(pair, cfg, &next) {
 		t.Fatal("pairBackingChanged did not flag github.api_base_url change")
+	}
+}
+
+func TestReloadRevokesGitHubTokenAuthority(t *testing.T) {
+	for _, change := range []struct {
+		name string
+		edit func(*githubpolicy.GitHubConfig)
+	}{
+		{"token", func(g *githubpolicy.GitHubConfig) { g.Token = secret.New("replacement") }},
+		{"API base", func(g *githubpolicy.GitHubConfig) { g.APIBaseURL = "https://api.example.invalid" }},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			for _, kind := range []string{"grant", "standing"} {
+				t.Run(kind, func(t *testing.T) {
+					cfg := testConfig()
+					cfg.GitHub.Token = secret.New("original")
+					cfg.CredentialGroups = map[string][]string{"native": {githubpolicy.PermToken}}
+					access := &config.AccessEntry{Principals: []string{"user:approver-1"}}
+					if kind == "standing" {
+						access = &config.AccessEntry{None: true}
+					}
+					cfg.Access = map[string]*config.AccessEntry{"native": access}
+					mgr, core := reloadTestCore(t, cfg)
+					peer, identity := enrollTestPeer(t, mgr)
+					ctx := t.Context()
+					pair := grants.Pair{Permission: githubpolicy.PermToken}
+					if kind == "grant" {
+						pending, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: pair.Permission}}})
+						if err != nil || pending.RequestID == "" {
+							t.Fatalf("request GitHub token: %+v, %v", pending, err)
+						}
+						approveRequest(t, mgr, pending.RequestID)
+					}
+					use, err := mgr.Authorize(ctx, identity, pair)
+					if err != nil {
+						t.Fatal(err)
+					}
+					next := *cfg
+					change.edit(&next.GitHub)
+					if err := mgr.applyConfig(core, &next, nil); err != nil {
+						t.Fatal(err)
+					}
+					if !isClosed(use.Done) {
+						t.Fatal("GitHub token authority did not end after reload")
+					}
+					fresh := admitTestPeer(t, mgr, peer)
+					after, err := mgr.Authorize(ctx, fresh, pair)
+					if kind == "grant" {
+						if !errors.Is(err, ErrAccessDenied) {
+							t.Fatalf("old approval still usable after reload: %+v, %v", after, err)
+						}
+					} else if err != nil || after.GrantID == use.GrantID {
+						t.Fatalf("standing rule did not create a fresh record: %+v, %v", after, err)
+					}
+				})
+			}
+		})
 	}
 }
 

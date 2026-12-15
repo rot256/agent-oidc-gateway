@@ -15,17 +15,17 @@ import (
 )
 
 const (
-	EnvHCloudProject = "GW_HCLOUD_PROJECT"
+	EnvHCloudProject = "BX_HCLOUD_PROJECT"
 )
 
 var (
 	ErrHCloudUsage   = errors.New("invalid Hetzner selection")
 	ErrHCloudGrant   = errors.New("no matching Hetzner grant")
-	ErrHCloudOffline = errors.New("gateway settings for Hetzner are unavailable; enroll with \"gw init\" and set GW_CA_FILE")
+	ErrHCloudOffline = errors.New("could not load Hetzner settings from Bxtion; enroll with \"bx init\" and set BX_CA_FILE")
 )
 
 // HCloudLocalCommand recognizes exact top-level local hcloud invocations that
-// never require gateway credentials. It never rewrites arguments.
+// never require Bxtion credentials. It never rewrites arguments.
 func HCloudLocalCommand(args []string) bool {
 	if len(args) == 0 {
 		return true
@@ -78,11 +78,11 @@ func hcloudGrantMissing(project string, projects []HetznerProjectCapability) err
 		}
 		switch {
 		case len(projects) == 0:
-			return safeSentinel(ErrHCloudGrant, "; the gateway has no Hetzner projects configured")
+			return safeSentinel(ErrHCloudGrant, "; Bxtion policy allows no Hetzner grant, or no Hetzner projects are configured")
 		case len(allowed) == 0:
-			return safeSentinel(ErrHCloudGrant, "; gateway policy does not allow a Hetzner grant: ask the human")
+			return safeSentinel(ErrHCloudGrant, "; Bxtion policy does not allow a Hetzner grant: ask the human")
 		case len(allowed) > 1:
-			return safeSentinel(ErrHCloudGrant, "; set GW_HCLOUD_PROJECT to one of the projects "+
+			return safeSentinel(ErrHCloudGrant, "; set BX_HCLOUD_PROJECT to one of the projects "+
 				EscapeDisplayName(strings.Join(allowed, ", "))+" to see the grant to add")
 		}
 		project = allowed[0]
@@ -90,8 +90,7 @@ func hcloudGrantMissing(project string, projects []HetznerProjectCapability) err
 	if i := slices.IndexFunc(projects, func(p HetznerProjectCapability) bool { return p.Name == project }); i >= 0 {
 		return safeSentinel(ErrHCloudGrant, "; "+hcloudProjectAdvice(projects[i]))
 	}
-	return safeSentinel(ErrHCloudGrant, "; "+hcloudAddHint(hetznerpolicy.PermHCloudRead, project)+
-		" or "+hcloudAddHint(hetznerpolicy.PermHetznerStorageRead, project))
+	return safeSentinel(ErrHCloudGrant, "; Bxtion policy does not allow a Hetzner grant on "+EscapeDisplayName(project)+": ask the human")
 }
 
 // hcloudProjectAdvice says what to do without a grant on the project p:
@@ -112,7 +111,7 @@ func hcloudProjectAdvice(p HetznerProjectCapability) string {
 	if len(add) > 0 {
 		msg := strings.Join(add, " or ")
 		if len(refused) > 0 {
-			msg += " (gateway policy refuses " + strings.Join(refused, ", ") + " on " + name + ")"
+			msg += " (Bxtion policy refuses " + strings.Join(refused, ", ") + " on " + name + ")"
 		}
 		return msg
 	}
@@ -130,9 +129,9 @@ func hcloudProjectAdvice(p HetznerProjectCapability) string {
 		allowed = append(allowed, entry)
 	}
 	if len(allowed) == 0 {
-		return "gateway policy does not allow a Hetzner grant on " + name + ": ask the human"
+		return "Bxtion policy does not allow a Hetzner grant on " + name + ": ask the human"
 	}
-	return "gateway policy refuses " + strings.Join(hcloudReads, " and ") + " on " + name + "; it allows " + strings.Join(allowed, ", ")
+	return "Bxtion policy refuses " + strings.Join(hcloudReads, " and ") + " on " + name + "; it allows " + strings.Join(allowed, ", ")
 }
 
 func hcloudAddHint(permission, target string) string {
@@ -152,7 +151,7 @@ func matchHCloudProject(project string, grants []RequestPairResult, projects []H
 		}
 		pair, err := hetznerpolicy.ParsePair(grant.Permission, grant.Target, nil)
 		if err != nil {
-			return "", errors.New("invalid Hetzner grant in gateway response")
+			return "", errors.New("invalid Hetzner grant in Bxtion response")
 		}
 		matches[pair.Target.Project] = struct{}{}
 	}
@@ -170,7 +169,7 @@ func matchHCloudProject(project string, grants []RequestPairResult, projects []H
 				projects = append(projects, name)
 			}
 			slices.Sort(projects)
-			return "", safeSentinel(ErrHCloudUsage, fmt.Sprintf(": set GW_HCLOUD_PROJECT (%s)", strings.Join(projects, ", ")))
+			return "", safeSentinel(ErrHCloudUsage, fmt.Sprintf(": set BX_HCLOUD_PROJECT (%s)", strings.Join(projects, ", ")))
 		}
 	}
 	if _, ok := matches[project]; !ok {
@@ -199,6 +198,7 @@ func PrepareHCloud(ctx context.Context, opts SessionOptions) (HCloudWiring, erro
 		}
 	}
 	opts.Mode = CallModeWrapper
+	opts.nativeWhenNotEnrolled = project == ""
 	opts.checkWorkspace = func(w *Workspace) error {
 		if _, err := w.CurrentGenerationID(); err != nil {
 			return err
@@ -234,6 +234,9 @@ func PrepareHCloud(ctx context.Context, opts SessionOptions) (HCloudWiring, erro
 	}
 	wiring := newHCloudWiring(s.Endpoint.Origin.Canonical, project, caFile)
 	if err := wiring.prepareBearer(ctx, s, project, caps.HetznerProjects); err != nil {
+		return HCloudWiring{}, err
+	}
+	if err := s.Workspace.verifyPathMatchesOpenFDLocked(); err != nil {
 		return HCloudWiring{}, err
 	}
 	return wiring, nil

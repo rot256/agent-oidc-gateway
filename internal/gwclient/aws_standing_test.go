@@ -1,6 +1,7 @@
 package gwclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,7 +18,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
-// standingAWSGateway answers AWS credential requests like a gateway whose
+// standingAWSGateway answers AWS credential requests like a Bxtion instance whose
 // standing AWS access binds credentials to the identity's source IP: with no
 // stored address and none reported it asks for one (source_ip_required).
 type standingAWSGateway struct {
@@ -68,11 +69,11 @@ func (g *standingAWSGateway) trace() []AWSSelection {
 
 type standingAWSFixture struct {
 	gw        *testGateway
-	work      string // the workspace directory; its .gw is GW_DIR
+	work      string // the workspace directory; its .gw is BX_DIR
 	gateway   *standingAWSGateway
 	workspace string
 	gen       string
-	target    string // GW_AWS_TARGET
+	target    string // BX_AWS_TARGET
 	detected  atomic.Pointer[string]
 	lookups   atomic.Int32
 }
@@ -89,7 +90,7 @@ func newStandingAWSFixture(t *testing.T, bind bool) *standingAWSFixture {
 		t.Fatal(err)
 	}
 	f.work = work
-	res, err := Init(t.Context(), InitOptions{Cwd: work, Slug: "aws-standing", Getenv: f.env(""), Now: f.gw.Now})
+	res, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: f.env(""), Now: f.gw.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +177,7 @@ func TestAWSStandingSourceIPExchange(t *testing.T) {
 	if ip, ok := bound.recorded(t); !ok || ip != "93.184.216.34" {
 		t.Fatalf("reported source IP not recorded: %q %t", ip, ok)
 	}
-	// The gateway keeps the address: later commands neither ask nor look up.
+	// Bxtion keeps the address: later commands neither ask nor look up.
 	if _, err := bound.vend(t, ""); err != nil || bound.lookups.Load() != 1 || len(bound.gateway.trace()) != 3 {
 		t.Fatalf("second vend: %v lookups=%d requests=%+v", err, bound.lookups.Load(), bound.gateway.trace())
 	}
@@ -190,7 +191,7 @@ func TestAWSStandingSourceIPLookupFailure(t *testing.T) {
 	if _, err := f.vend(t, ""); !errors.Is(err, ErrAWSSourceIPLookup) {
 		t.Fatalf("failed lookup: %v", err)
 	}
-	// GW_AWS_SOURCE_IP is reported as is, without a lookup.
+	// BX_AWS_SOURCE_IP is reported as is, without a lookup.
 	if _, err := f.vend(t, "93.184.216.99"); err != nil || f.lookups.Load() != 1 {
 		t.Fatalf("explicit source IP: %v lookups=%d", err, f.lookups.Load())
 	}
@@ -224,9 +225,9 @@ func TestAWSStandingSourceIPRecheck(t *testing.T) {
 	stored := f.gateway.stored
 	f.gateway.mu.Unlock()
 	if stored != moved {
-		t.Fatalf("gateway kept %q", stored)
+		t.Fatalf("Bxtion kept %q", stored)
 	}
-	// An explicit GW_AWS_SOURCE_IP is the agent's choice: no recheck.
+	// An explicit BX_AWS_SOURCE_IP is the agent's choice: no recheck.
 	explicit := f.options("93.184.216.99")
 	explicit.Cwd = f.workspace
 	lookups := f.lookups.Load()
@@ -234,10 +235,26 @@ func TestAWSStandingSourceIPRecheck(t *testing.T) {
 	if f.lookups.Load() != lookups {
 		t.Fatal("explicit source IP was rechecked")
 	}
+
+	// Even when the leaf certificate expired while the AWS command was
+	// running and OpenGatewaySession replaces it, RecheckAWSSourceIP prints
+	// nothing to Notices or Warnings.
+	f.gw.Advance(8 * 24 * time.Hour)
+	again := "93.184.216.88"
+	f.detected.Store(&again)
+	var notices, warnings bytes.Buffer
+	quiet := f.options("")
+	quiet.Cwd = filepath.Dir(f.workspace)
+	quiet.Notices = &notices
+	quiet.Warnings = &warnings
+	RecheckAWSSourceIP(t.Context(), quiet, moved)
+	if notices.Len() != 0 || warnings.Len() != 0 {
+		t.Fatalf("RecheckAWSSourceIP printed output: notices=%q warnings=%q", notices.String(), warnings.String())
+	}
 }
 
 // gw records the bound address per selection, from every response, not
-// only after an exchange: a target first used after the gateway already
+// only after an exchange: a target first used after Bxtion already
 // stored an address is rechecked too, and only selections whose
 // credentials are bound to a reported address are.
 func TestAWSStandingSourceIPRecordedPerTarget(t *testing.T) {
@@ -249,7 +266,7 @@ func TestAWSStandingSourceIPRecordedPerTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	if f.lookups.Load() != 0 {
-		t.Fatal("looked up an address the gateway already had")
+		t.Fatal("looked up an address Bxtion already had")
 	}
 	if ip, ok := f.recorded(t); !ok || ip != "93.184.216.34" {
 		t.Fatalf("bound address not recorded without an exchange: %q %t", ip, ok)

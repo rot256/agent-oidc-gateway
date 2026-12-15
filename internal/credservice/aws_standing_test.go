@@ -49,7 +49,7 @@ func (f *awsFixture) storedSourceIP(t *testing.T) (string, bool) {
 	return st.ip, ok
 }
 
-// Standing AWS access with IP binding: the gateway asks for the source IP
+// Standing AWS access with IP binding: Bxtion asks for the source IP
 // once, binds credentials to it, keeps it and replaces it only when gw
 // reports another allowed address.
 func TestStandingAWSBindsStoredSourceIP(t *testing.T) {
@@ -94,7 +94,7 @@ func TestStandingAWSBindsStoredSourceIP(t *testing.T) {
 	}
 }
 
-// Without IP binding no source IP is involved: the gateway never asks, and
+// Without IP binding no source IP is involved: Bxtion never asks, and
 // a reported one is refused.
 func TestStandingAWSWithoutBindingNeverAsks(t *testing.T) {
 	f := newStandingAWSFixture(t, nil)
@@ -107,7 +107,7 @@ func TestStandingAWSWithoutBindingNeverAsks(t *testing.T) {
 	}
 }
 
-// aws.source_ip: peer binds credentials to the mTLS peer address.
+// aws.source-ip: peer binds credentials to the mTLS peer address.
 func TestStandingAWSPeerSourceIP(t *testing.T) {
 	f := newStandingAWSFixture(t, func(cfg *config.Config) { cfg.AWS.SourceIP = aws.SourceIPPeer })
 	vendFrom := func(remote string) *httptest.ResponseRecorder {
@@ -123,7 +123,7 @@ func TestStandingAWSPeerSourceIP(t *testing.T) {
 		t.Fatalf("credentials not bound to the peer address: %s", policy)
 	}
 	if p := controlProblem(t, vendFrom("8.8.8.8:4444"), http.StatusBadRequest); p.Code != errcode.InvalidSourceIP {
-		t.Fatalf("peer address outside the template's source_ips: %+v", p)
+		t.Fatalf("peer address outside the template's source-ips: %+v", p)
 	}
 }
 
@@ -166,7 +166,7 @@ func (f *awsFixture) vendFrom(remote, target, ip string) *httptest.ResponseRecor
 	return w
 }
 
-// With aws.source_ip: peer, every use binds to the current peer address,
+// With aws.source-ip: peer, every use binds to the current peer address,
 // also without a target: records bound to an earlier address are replaced,
 // an address the template refuses is refused, and addresses never pile up
 // into a choice between IP variants of one target.
@@ -185,7 +185,7 @@ func TestStandingAWSPeerTargetlessFollowsPeer(t *testing.T) {
 	}
 	calls := f.callCount()
 	if p := controlProblem(t, f.vendFrom("8.8.8.8:4444", "", ""), http.StatusBadRequest); p.Code != errcode.InvalidSourceIP {
-		t.Fatalf("peer outside source_ips: %+v", p)
+		t.Fatalf("peer outside source-ips: %+v", p)
 	}
 	if f.callCount() != calls {
 		t.Fatal("STS was called for a refused peer address")

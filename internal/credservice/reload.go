@@ -15,12 +15,13 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 // ReloadFailure classifies why a configuration reload failed so both audit logs
-// and the owner UI status banner use fixed gateway constants instead of raw
+// and the owner UI status banner use fixed Bxtion constants instead of raw
 // error strings.
 type ReloadFailure string
 
@@ -50,7 +51,7 @@ func (f ReloadFailure) Message() string {
 	case ReloadFailureValidation:
 		return "configuration validation failed"
 	case ReloadFailureRestartRequired:
-		return "configuration change requires gateway restart"
+		return "configuration change requires Bxtion restart"
 	case ReloadFailureCloudflare:
 		return "could not initialize Cloudflare credentials"
 	case ReloadFailureEnrollment:
@@ -93,7 +94,7 @@ func classifyReloadFailure(err error) ReloadFailure {
 }
 
 // ReloadStatus describes the last completed attempt. Error contains only
-// gateway-written constant messages suitable for the owner UI and audit log.
+// Bxtion-written constant messages suitable for the owner UI and audit log.
 type ReloadStatus struct {
 	At    time.Time
 	Error string
@@ -184,6 +185,7 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 
 	previous, candidate := *old, *cfg
 	previous.LoadedAt, candidate.LoadedAt = time.Time{}, time.Time{}
+	previous.Generation, candidate.Generation = 0, 0
 	if reflect.DeepEqual(previous, candidate) {
 		// A failed namespace write can lock enrollment without changing c.cfg.
 		if m.enrollment.IsLocked() {
@@ -194,12 +196,12 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 
 	catalog := buildCatalog(cfg)
 	providerLog := c.audit.asyncLogger()
-	if m.opts.repoResolver == nil &&
-		(!old.GitHub.Token.Equal(cfg.GitHub.Token) || old.GitHub.EffectiveAPIBaseURL() != cfg.GitHub.EffectiveAPIBaseURL()) {
+	if m.opts.repoResolver == nil && githubBackingChanged(old, cfg) {
 		resolver = githubpolicy.NewRepoIdentityResolver(cfg.GitHub, providerLog)
 	}
-	cfChanged := !reflect.DeepEqual(old.Cloudflare, cfg.Cloudflare)
+	cfChanged := cloudflareManagerChanged(old.Cloudflare, cfg.Cloudflare)
 	nextCF := oldCF
+	var nextCFLifetime time.Duration
 	if cfChanged {
 		nextCF = nil
 		if cfg.Cloudflare != nil {
@@ -209,6 +211,11 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 			if err != nil {
 				return fmt.Errorf("%w: could not initialize Cloudflare credentials", errReloadCloudflare)
 			}
+		}
+	} else if cfg.Cloudflare != nil {
+		nextCFLifetime = cfg.Cloudflare.EffectiveTokenLifetime()
+		if nextCFLifetime < cloudflare.MinTokenLifetime || nextCFLifetime > cloudflare.MaxTokenLifetime {
+			return fmt.Errorf("%w: %w", errReloadCloudflare, cloudflare.ErrInvalidTokenLifetime)
 		}
 	}
 	if !reflect.DeepEqual(old.AWS, cfg.AWS) {
@@ -227,6 +234,9 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 		}
 		now := m.opts.now().UTC()
 		c.pruneAllLocked(now)
+		cfgCopy := *cfg
+		cfgCopy.Generation = old.Generation + 1
+		cfg = &cfgCopy
 		c.cfg, c.catalog, c.repoResolver = cfg, catalog, resolver
 		c.issuer = issuer
 		c.resetAdmissionsLocked()
@@ -236,6 +246,8 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 		if cfChanged {
 			c.cfHandoff.Replace(oldCF, nextCF)
 			c.cf = nextCF
+		} else if c.cf != nil && nextCFLifetime > 0 {
+			_ = c.cf.SetTokenLifetime(nextCFLifetime)
 		}
 		published = true
 	})
@@ -260,22 +272,31 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 	return nil
 }
 
+func cloudflareManagerChanged(old, next *cloudflare.Config) bool {
+	if old == nil || next == nil {
+		return old != next
+	}
+	a, b := *old, *next
+	a.TokenLifetime, b.TokenLifetime = nil, nil
+	return !reflect.DeepEqual(a, b)
+}
+
 func checkRestartFields(old, next *config.Config) error {
 	switch {
 	case old.Instance != next.Instance:
 		return errors.New("instance change requires restart")
 	case !reflect.DeepEqual(old.Listen, next.Listen):
 		return errors.New("listen address or TLS configuration change requires restart")
-	case !reflect.DeepEqual(old.StatusPage, next.StatusPage):
-		return errors.New("status_page configuration change requires restart")
+	case !reflect.DeepEqual(statusPageListener(old.StatusPage), statusPageListener(next.StatusPage)):
+		return errors.New("status-page configuration change requires restart")
 	case !reflect.DeepEqual(old.IDP, next.IDP):
 		return errors.New("idp configuration change requires restart")
 	case !reflect.DeepEqual(old.SSH, next.SSH):
 		return errors.New("SSH listener address or host/CA key change requires restart")
 	case old.AgeIdentity != next.AgeIdentity:
-		return errors.New("age_identity change requires restart")
+		return errors.New("age-identity change requires restart")
 	case old.SSH.Addr != "" && old.GitHub.SSHUpstreamAddr != next.GitHub.SSHUpstreamAddr:
-		return errors.New("github.ssh_upstream_addr change requires restart")
+		return errors.New("github.ssh-upstream-addr change requires restart")
 	case old.SSH.Addr != "" && (strings.TrimSpace(old.GitHub.SSHKey.Reveal()) != "") != (strings.TrimSpace(next.GitHub.SSHKey.Reveal()) != ""):
 		return errors.New("enabling or disabling Git SSH requires restart")
 	case !slices.Equal(old.Unlock, next.Unlock):
@@ -284,11 +305,23 @@ func checkRestartFields(old, next *config.Config) error {
 	return nil
 }
 
+// statusPageListener is s without the UI sign-in session lifetime, which the
+// owner UI applies on reload; every other status-page field needs a restart.
+func statusPageListener(s config.StatusPageConfig) config.StatusPageConfig {
+	s.Session = config.UISessionConfig{}
+	return s
+}
+
+func githubBackingChanged(old, next *config.Config) bool {
+	before, after := old.GitHub, next.GitHub
+	return !before.Token.Equal(after.Token) || before.EffectiveAPIBaseURL() != after.EffectiveAPIBaseURL()
+}
+
 func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 	switch pair.Target.Kind {
 	case grants.TargetRepo, grants.TargetRepoBranch, grants.TargetRepoTag:
 		before, after := old.GitHub, next.GitHub
-		if !before.Token.Equal(after.Token) || before.EffectiveAPIBaseURL() != after.EffectiveAPIBaseURL() {
+		if githubBackingChanged(old, next) {
 			return true
 		}
 		repo := repoSlug(pair)
@@ -299,8 +332,13 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 			return !slices.Equal(before.Repos[repo].AllowedBases, after.Repos[repo].AllowedBases)
 		}
 		return false
+	case grants.TargetProject:
+		return githubBackingChanged(old, next)
 	case grants.TargetNone:
-		return pair.Permission == sshpolicy.PermSignCommit &&
+		if pair.Permission == githubpolicy.PermToken {
+			return githubBackingChanged(old, next)
+		}
+		return sshpolicy.IsSignPermission(pair.Permission) &&
 			(!reflect.DeepEqual(old.Signing, next.Signing) || old.GitHub.Identity != next.GitHub.Identity)
 	case grants.TargetBox:
 		box, account, _, err := sshpolicy.ParsePermission(pair.Permission, nil)
@@ -309,6 +347,9 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 			before.HostKey != after.HostKey || !reflect.DeepEqual(before.Accounts[account], after.Accounts[account])
 	case grants.TargetRawSecret:
 		return secretpolicy.RawBackingChanged(old.Secrets, next.Secrets, pair.Target.Secret)
+	case grants.TargetStoredSecret:
+		// The secret is stored in Bxtion, not configured.
+		return false
 	case grants.TargetDestination:
 		return secretpolicy.ForwardingChanged(old.Secrets, next.Secrets, pair.Target.Secret, pair.Target.Destination)
 	case grants.TargetAWS:
@@ -344,10 +385,18 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 }
 
 func grantStillAllowed(next *config.Config, g *grantState) bool {
+	if g.storedCreator {
+		// gw tokenize gave it to the agent that stored the secret; no
+		// access rule is involved.
+		return true
+	}
 	if g.standing != nil {
 		return next.StandingStillAllowed(*g.standing, config.ApprovalPair{
-			Pair: g.pairs[0], BranchPrefix: g.branchPrefix, AgentName: g.agentName,
+			Pair: g.pairs[0], BranchPrefix: g.branchPrefix, AgentName: g.agentName, Client: g.client,
 		})
+	}
+	if g.autoIntentID != "" {
+		return next.AutoGrantStillAllowed(g.approval().terms, g.intentApprover, g.approverGroups)
 	}
 	return approvalStillAllowed(next, g.approval())
 }
@@ -370,7 +419,7 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 		for _, g := range s.grants {
 			if !grantStillAllowed(next, g) || pairBackingChanged(g.pairs[0], old, next) {
 				c.revokeGrantLocked(g)
-				c.queueWarnLocked("grant_revoked_policy_change", "session", s.id, "grant", g.id, "client", s.client, "reason", "config_reload")
+				c.queueWarnLocked("grant_revoked_policy_change", "session", s.id, "grant", g.id, "client", s.client, "reason", reasonConfigChanged.String())
 			}
 		}
 		for _, pr := range s.pending {
@@ -381,7 +430,16 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 			for _, ps := range pr.pairSpecs {
 				terms = append(terms, ps.approvalPair())
 			}
-			if !next.HasApprover(terms) || slices.ContainsFunc(pr.pairs, func(p grants.Pair) bool {
+			approverOK := next.HasApprover(terms)
+			intentLifetimeInvalid := false
+			if pr.intent != nil {
+				approverOK = next.HasApproverForIntentAndPairs(s.client, terms)
+				lt := next.IntentLifetime(s.client)
+				if pr.intent.spec.lifetimeLabel != "default" && lt.HasMax() && !lt.Admits(pr.intent.spec.accessDur) {
+					intentLifetimeInvalid = true
+				}
+			}
+			if !approverOK || intentLifetimeInvalid || slices.ContainsFunc(pr.pairs, func(p grants.Pair) bool {
 				return pairBackingChanged(p, old, next)
 			}) || slices.ContainsFunc(pr.pairSpecs, func(ps pairWithSpec) bool {
 				// The maximum is never lowered into an explicit lifetime.
@@ -389,14 +447,29 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 					!next.GrantLifetime(ps.approvalPair()).Admits(ps.spec.accessDur)
 			}) {
 				c.markPendingTerminalLocked(pr, RequestExpired, reasonConfigChanged, now)
-				c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", "config_reload")
+				c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", reasonConfigChanged.String())
+				continue
+			}
+			if pr.intent != nil {
+				if lt := next.IntentLifetime(s.client); lt.Idle > 0 || lt.Max > 0 {
+					pr.intent.spec.resolve(lt)
+					if len(pr.pairSpecs) == 0 {
+						pr.lifetime = grantval.FormatLifetime(pr.intent.spec.accessDur)
+						pr.refresh = pr.intent.spec.refresh
+					}
+				}
 			}
 		}
 		if c.pruneSessionLocked(s, now) {
 			c.scheduleSlotExpiryLocked(s, now)
 		}
 	}
-	c.reconcileOwnTokensLocked(now)
+	c.reconcileIntentsLocked(old, next, now)
+	for _, s := range c.sessionsByID {
+		if c.pruneSessionLocked(s, now) {
+			c.scheduleSlotExpiryLocked(s, now)
+		}
+	}
 	c.pruneObservedLeavesLocked(now)
 	c.pruneExpiredIdentitiesLocked(now)
 }

@@ -46,7 +46,7 @@ func (a *opCtxAuth) cancelled() bool {
 	return a.ctx != nil && a.ctx.Err() != nil
 }
 
-// lateCloseConn is the gateway's side of the agent's connection. A close
+// lateCloseConn is Bxtion's side of the agent's connection. A close
 // that comes after the operation was cancelled (the order this test
 // rejects) is held until the agent's session has ended, so whatever the
 // cancelled relay sends meanwhile reaches the agent. A close that comes
@@ -119,7 +119,7 @@ func (c *agentReadConn) readFailed() bool {
 }
 
 // TestGitGrantEndDropsAgentConnectionFirst checks that when the grant or the
-// session ends during a git fetch over the gateway's SSH listener, the
+// session ends during a git fetch over Bxtion's SSH listener, the
 // agent's connection is closed before the operation is cancelled. Cancelling
 // first lets the relay end the agent's session with an exit status over a
 // connection that is still open, which an SSH client takes for the command
@@ -195,7 +195,7 @@ func TestGitGrantEndDropsAgentConnectionFirst(t *testing.T) {
 			})
 
 			ctx := t.Context()
-			request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
+			request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 			identity, err := mgr.Admit(request)
 			if err != nil {
 				t.Fatal(err)
@@ -276,7 +276,7 @@ func TestGitGrantEndDropsAgentConnectionFirst(t *testing.T) {
 			}()
 			waitOrFatal(t, advertised, "ref advertisement")
 
-			// The session ends when the gateway closes the channel or the
+			// The session ends when Bxtion closes the channel or the
 			// connection; note whether the connection had failed by then.
 			droppedFirst := make(chan bool, 1)
 			go func() {
@@ -297,7 +297,7 @@ func TestGitGrantEndDropsAgentConnectionFirst(t *testing.T) {
 			select {
 			case dropped := <-droppedFirst:
 				if !dropped {
-					t.Fatal("the gateway ended the agent's git session over a live connection; want the connection dropped first")
+					t.Fatal("Bxtion ended the agent's git session over a live connection; want the connection dropped first")
 				}
 			case <-time.After(10 * time.Second):
 				t.Fatal("the agent's git session did not end after the grant ended")
@@ -308,9 +308,9 @@ func TestGitGrantEndDropsAgentConnectionFirst(t *testing.T) {
 }
 
 // TestGitWatcherDropsAgentConnectionFirst checks the relay itself: when the
-// grant or the session ends during a fetch, or the gateway shuts down, it
+// grant or the session ends during a fetch, or Bxtion shuts down, it
 // closes the agent's transport before cancelling the operation, so the agent
-// never receives an exit status for an operation the gateway ended.
+// never receives an exit status for an operation Bxtion ended.
 func TestGitWatcherDropsAgentConnectionFirst(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -318,7 +318,7 @@ func TestGitWatcherDropsAgentConnectionFirst(t *testing.T) {
 	}{
 		{"grant revoked", func(a *concAuth, _ *Handler) { a.Revoke("alice") }},
 		{"session ended", func(a *concAuth, _ *Handler) { a.EndSession("alice") }},
-		{"gateway shutting down", func(_ *concAuth, h *Handler) { go func() { _ = h.Close() }() }},
+		{"Bxtion shutting down", func(_ *concAuth, h *Handler) { go func() { _ = h.Close() }() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := newConcAuth(t, "alice")
@@ -368,7 +368,7 @@ func TestGitWatcherDropsAgentConnectionFirst(t *testing.T) {
 			select {
 			case exited := <-gotExit:
 				if exited {
-					t.Fatal("the agent received an exit status for a fetch the gateway ended; want its transport closed first")
+					t.Fatal("the agent received an exit status for a fetch Bxtion ended; want its transport closed first")
 				}
 			case <-time.After(10 * time.Second):
 				t.Fatal("the agent's fetch did not end after the grant ended")

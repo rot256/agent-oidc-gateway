@@ -19,8 +19,8 @@ type HetznerConfig struct {
 type HetznerProjectConfig struct {
 	Token          secret.String `yaml:"token"`
 	Description    string        `yaml:"description,omitempty"`
-	AgentLabelKeys []string      `yaml:"agent_label_keys,omitempty"`
-	ScopeLabelKeys []string      `yaml:"scope_label_keys,omitempty"`
+	AgentLabelKeys []string      `yaml:"agent-label-keys,omitempty"`
+	ScopeLabelKeys []string      `yaml:"scope-label-keys,omitempty"`
 }
 
 // ValidateHetzner validates the `hetzner` configuration: project names,
@@ -40,21 +40,21 @@ func ValidateHetzner(c HetznerConfig) error {
 		seenScopeKeys := make(map[string]struct{}, len(proj.ScopeLabelKeys))
 		for _, k := range proj.ScopeLabelKeys {
 			if !ValidHetznerLabelKey(k) {
-				return fmt.Errorf("config: hetzner.projects.%s.scope_label_keys contains invalid label key %q", projName, k)
+				return fmt.Errorf("config: hetzner.projects.%s.scope-label-keys contains invalid label key %q", projName, k)
 			}
 			folded := strings.ToLower(k)
 			if _, dup := seenScopeKeys[folded]; dup {
-				return fmt.Errorf("config: hetzner.projects.%s.scope_label_keys contains duplicate label key %q", projName, k)
+				return fmt.Errorf("config: hetzner.projects.%s.scope-label-keys contains duplicate label key %q", projName, k)
 			}
 			seenScopeKeys[folded] = struct{}{}
 		}
 		seenLabelKeys := make(map[string]struct{}, len(proj.AgentLabelKeys))
 		for _, k := range proj.AgentLabelKeys {
 			if !ValidHetznerLabelKey(k) {
-				return fmt.Errorf("config: hetzner.projects.%s.agent_label_keys contains invalid label key %q", projName, k)
+				return fmt.Errorf("config: hetzner.projects.%s.agent-label-keys contains invalid label key %q", projName, k)
 			}
 			if _, dup := seenLabelKeys[k]; dup {
-				return fmt.Errorf("config: hetzner.projects.%s.agent_label_keys contains duplicate key %q", projName, k)
+				return fmt.Errorf("config: hetzner.projects.%s.agent-label-keys contains duplicate key %q", projName, k)
 			}
 			seenLabelKeys[k] = struct{}{}
 		}

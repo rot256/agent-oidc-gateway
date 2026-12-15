@@ -20,13 +20,17 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
-// TestIntegrationGWGHCLI runs the gw binary's gh commands against a gateway
+// TestIntegrationGWGHCLI runs the gw binary's gh commands against a Bxtion
 // process and the typed fake GitHub: the agent-facing CLI path end to end
-// (gw gh -> gateway HTTP API -> GitHub REST/GraphQL), reads and writes. A
+// (bx gh -> Bxtion HTTP API -> GitHub REST/GraphQL), reads and writes. A
 // stub gh first on PATH makes any fallback to native gh fail the test.
-// staleHeadMergeErr is what gw gh pr merge --match-head-commit prints when
+// staleHeadMergeErr is what bx gh pr merge --match-head-commit prints when
 // the pull request head is not the given commit.
-const staleHeadMergeErr = "gw gh: gateway error (409 head_changed): pull request head changed; review the current tip before merging\n"
+const staleHeadMergeErr = "bx gh: Bxtion error (409 head_changed): pull request head changed; review the current tip before merging\n"
+
+// ghChecksRefusal is the exact line bx gh prints when GitHub refuses
+// check results to Bxtion's credential (such as a fine-grained token).
+const ghChecksRefusal = "bx gh: Bxtion error (502 checks_forbidden): GitHub does not let Bxtion's credential read checks; it needs Checks and Commit statuses read access\n"
 
 func TestIntegrationGWGHCLI(t *testing.T) {
 	root := t.TempDir()
@@ -40,10 +44,11 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 	gwBin := buildRunGW(t, root)
 	gatewayBin := buildGatewayBinary(t)
 	gh, origin := startTypedGitHub(t, pki)
+	f.githubOrigin = origin
 
 	plain := f.yaml(issuer, "gateway-enrollment", "groups", "idp:ops", "", enrolled.Namespace(t, time.Now()), enrolled.Token, "")
-	plain = strings.Replace(plain, "  token: ghp_enrollment_fixture\n  ssh_key: enrollment-fixture", fmt.Sprintf("  token: %q\n  api_base_url: %q\n  ssh_key: enrollment-fixture", githubToken, origin), 1)
-	plain = strings.Replace(plain, "credential_groups:\n", "credential_groups:\n  fixture-github: [\"github:* acme/widgets\", \"github:contents:write acme/widgets@main\"]\n", 1)
+	plain = strings.Replace(plain, "  token: ghp_enrollment_fixture", fmt.Sprintf("  token: %q", githubToken), 1)
+	plain = strings.Replace(plain, "credential-groups:\n", "credential-groups:\n  fixture-github: [\"github:* acme/widgets\", \"github:contents:write acme/widgets@main\"]\n", 1)
 	// Standing access: the CLI path, not approvals, is under test here.
 	plain = strings.Replace(plain, "access:\n", "access:\n  fixture-github: none\n", 1)
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
@@ -53,10 +58,28 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 	keyPath := filepath.Join(root, "identity.age")
 	enrolled.WritePrivateFile(t, keyPath, []byte(identity.String()+"\n"))
 	recipient := identity.Recipient().String()
-	cfgPath := filepath.Join(root, "gateway.yaml")
+	cfgPath := filepath.Join(root, "bxtion.yaml")
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
-	startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
+	proc := startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
 	f.wait(t)
+
+	// At startup Bxtion reads its GitHub token's scopes and warns
+	// about the documented ones it lacks, naming what degrades.
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(proc.logs.String(), `"msg":"github_token_scopes"`); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("Bxtion logged no token scope check:\n%s", proc.logs.String())
+		}
+	}
+	scopeLog := proc.logs.String()
+	for _, want := range []string{
+		`"level":"WARN","msg":"github_token_scope_missing","credential":"github_token","config_generation":1,"scope":"read:org","effect":"bx gh pr view and pr view --json reviewRequests fail: GitHub refuses the team reviewers of review requests"`,
+		`"msg":"github_token_scope_missing","credential":"github_token","config_generation":1,"scope":"read:project","optional":true`,
+		`"msg":"github_token_scopes","credential":"github_token","config_generation":1,"classic":true,"scopes":"repo,workflow"`,
+	} {
+		if !strings.Contains(scopeLog, want) {
+			t.Fatalf("Bxtion log lacks %s:\n%s", want, scopeLog)
+		}
+	}
 
 	stubDir := filepath.Join(root, "native-stub")
 	writeNativeGHStub(t, stubDir)
@@ -74,15 +97,15 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 		t.Helper()
 		res := runGW(t, nil, append([]string{"gh"}, args...)...)
 		if res.code == nativeGHStubExit {
-			t.Fatalf("gw gh %v ran native gh instead of the gateway\nstderr:\n%s", args, res.err)
+			t.Fatalf("bx gh %v ran native gh instead of Bxtion\nstderr:\n%s", args, res.err)
 		}
 		if res.code != 0 {
-			t.Fatalf("gw gh %v failed (exit %d)\nstdout:\n%s\nstderr:\n%s", args, res.code, res.out, res.err)
+			t.Fatalf("bx gh %v failed (exit %d)\nstdout:\n%s\nstderr:\n%s", args, res.code, res.out, res.err)
 		}
 		return res
 	}
-	if got := runGW(t, []string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "workspace"); got.code != 0 {
-		t.Fatalf("gw init: %+v", got)
+	if got := runGW(t, []string{"BX_CLIENT_TOKEN=" + enrolled.Token}, "init"); got.code != 0 {
+		t.Fatalf("bx init: %+v", got)
 	}
 
 	t.Run("reads", func(t *testing.T) {
@@ -117,22 +140,106 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 	})
 
 	// A fine-grained token (the kind the real-GitHub canary uses) cannot
-	// read checks: gw gh refuses the reads that need them with
+	// read checks: bx gh refuses the reads that need them with
 	// checks_forbidden and, like gh, notes refused annotations.
 	t.Run("fine-grained token", func(t *testing.T) {
 		gh.noChecksRead.Store(true)
 		defer gh.noChecksRead.Store(false)
 		for _, args := range [][]string{
+			{"gh", "pr", "view", "42", "-R", githubRepo},
+			{"gh", "pr", "view", "42", "-R", githubRepo, "-c"},
 			{"gh", "pr", "checks", "42", "-R", githubRepo},
 			{"gh", "pr", "view", "42", "-R", githubRepo, "--json", "statusCheckRollup"},
+			{"gh", "pr", "list", "-R", githubRepo, "--head", githubHead, "--json", "number,statusCheckRollup"},
+			{"gh", "pr", "list", "-R", githubRepo, "--head", githubHead, "--search", "topic", "--limit", "1", "--json", "number,statusCheckRollup"},
 		} {
-			if res := runGW(t, nil, args...); res.code != 1 || res.out != "" || !strings.Contains(res.err, "(502 checks_forbidden)") {
-				t.Fatalf("gw %v: %+v, want exit 1 and checks_forbidden", args, res)
+			if res := runGW(t, nil, args...); res.code != 1 || res.out != "" || res.err != ghChecksRefusal {
+				t.Fatalf("gw %v: %+v, want exit 1 and %q", args, res, ghChecksRefusal)
 			}
+		}
+		if res := mustGH(t, "pr", "view", "42", "-R", githubRepo, "--json", "number,title"); !strings.Contains(res.out, `"number":42`) {
+			t.Fatalf("pr view --json without checks with a fine-grained token:\n%s", res.out)
+		}
+		if res := mustGH(t, "pr", "list", "-R", githubRepo, "--head", githubHead, "--json", "number"); !strings.Contains(res.out, `"number":42`) {
+			t.Fatalf("pr list --json without checks with a fine-grained token:\n%s", res.out)
 		}
 		res := mustGH(t, "run", "view", "100", "-R", githubRepo)
 		if !strings.Contains(res.out, "\nANNOTATIONS\nrequesting annotations returned 403 Forbidden as the token does not have sufficient permissions.") {
 			t.Fatalf("run view with a fine-grained token lacks the annotations note:\n%s", res.out)
+		}
+	})
+
+	// A classic token without the read:project scope, like the production
+	// Bxtion's: GitHub refuses every query selecting project items. bx gh
+	// shows views and checks and merges as gh does, without the projects,
+	// never as an unavailable upstream.
+	t.Run("classic token without read:project", func(t *testing.T) {
+		reads := [][]string{
+			{"pr", "view", "42", "-R", githubRepo},
+			{"pr", "view", "42", "-R", githubRepo, "-c"},
+			{"pr", "view", "42", "-R", githubRepo, "--json", "number,title,headRefOid,projectItems"},
+			{"pr", "checks", "42", "-R", githubRepo},
+			{"issue", "view", "7", "-R", githubRepo},
+			{"issue", "view", "7", "-R", githubRepo, "--json", "number,title,projectItems"},
+		}
+		var want []commandResult
+		for _, args := range reads {
+			want = append(want, runGW(t, nil, append([]string{"gh"}, args...)...))
+		}
+		gh.noProjectScope.Store(true)
+		defer gh.noProjectScope.Store(false)
+		// The answers are those with the scope, without the projects (the
+		// gh oracle tests compare them with gh's byte for byte).
+		for i, args := range reads {
+			got := runGW(t, nil, append([]string{"gh"}, args...)...)
+			withoutProjects := regexp.MustCompile(`(?m)^projects:\t.*$`).ReplaceAllString(want[i].out, "projects:\t")
+			withoutProjects = regexp.MustCompile(`"projectItems":\[[^\]]*\]`).ReplaceAllString(withoutProjects, `"projectItems":[]`)
+			if got.code == nativeGHStubExit || strings.Contains(got.err, "(502 ") || got.code != want[i].code || got.err != want[i].err ||
+				got.out != withoutProjects {
+				t.Errorf("bx gh %v without read:project: %+v, want what it shows with the scope, without projects:\n%s", args, got, withoutProjects)
+			}
+		}
+		written := gh.writes.Load()
+		if res := runGW(t, nil, "gh", "pr", "merge", "42", "-R", githubRepo, "--squash"); res.code != 0 || res.out != "" || gh.writes.Load() != written+1 {
+			t.Errorf("pr merge without read:project: %+v, %d writes, want one merge", res, gh.writes.Load()-written)
+		}
+		// gh selects project items in a list query itself and fails; so
+		// does bx gh, with the typed refusal.
+		if res := runGW(t, nil, "gh", "pr", "list", "-R", githubRepo, "--json", "number,projectItems"); res.code != 1 || res.out != "" ||
+			!strings.Contains(res.err, "(403 upstream_forbidden)") {
+			t.Errorf("pr list --json projectItems without read:project: %+v, want the typed refusal", res)
+		}
+	})
+
+	// A classic token with scopes repo and workflow only, without read:org
+	// either: GitHub also refuses the team reviewers of review requests.
+	// gh selects them for pr view and fails; bx gh fails with the typed
+	// refusal naming read:org. pr checks, pr merge and --json reads without
+	// reviewRequests leave them out and work, as in gh.
+	t.Run("classic token without read:org", func(t *testing.T) {
+		checks := runGW(t, nil, "gh", "pr", "checks", "42", "-R", githubRepo)
+		gh.noProjectScope.Store(true)
+		gh.noOrgScope.Store(true)
+		defer gh.noProjectScope.Store(false)
+		defer gh.noOrgScope.Store(false)
+		const refused = "bx gh: Bxtion error (403 upstream_forbidden): GitHub refused the query: Bxtion's GitHub token lacks the read:org scope that this read needs. Retrying will not help.\n"
+		for _, args := range [][]string{
+			{"pr", "view", "42", "-R", githubRepo},
+			{"pr", "view", "42", "-R", githubRepo, "--json", "number,reviewRequests"},
+		} {
+			if res := runGW(t, nil, append([]string{"gh"}, args...)...); res.code != 1 || res.out != "" || res.err != refused {
+				t.Errorf("bx gh %v without read:org: %+v, want exit 1 and %q", args, res, refused)
+			}
+		}
+		if res := runGW(t, nil, "gh", "pr", "checks", "42", "-R", githubRepo); res != checks {
+			t.Errorf("pr checks without read:org: %+v, want what it shows with the scope: %+v", res, checks)
+		}
+		if res := mustGH(t, "pr", "view", "42", "-R", githubRepo, "--json", "number,headRefOid"); !strings.Contains(res.out, `"headRefOid":"`+githubSHA+`"`) {
+			t.Errorf("pr view --json number,headRefOid without read:org:\n%s", res.out)
+		}
+		written := gh.writes.Load()
+		if res := runGW(t, nil, "gh", "pr", "merge", "42", "-R", githubRepo, "--squash"); res.code != 0 || res.out != "" || gh.writes.Load() != written+1 {
+			t.Errorf("pr merge without read:org: %+v, %d writes, want one merge", res, gh.writes.Load()-written)
 		}
 	})
 
@@ -234,17 +341,17 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 				written := gh.writes.Load()
 				res := runGW(t, nil, append([]string{"gh"}, tc.args...)...)
 				if res.code != 1 || res.out != "" || !strings.Contains(res.err, tc.want) || gh.writes.Load() != written {
-					t.Fatalf("gw gh %v: %+v, want exit 1 with %q and no write", tc.args, res, tc.want)
+					t.Fatalf("bx gh %v: %+v, want exit 1 with %q and no write", tc.args, res, tc.want)
 				}
 				if tc.maxWait == 0 {
 					return
 				}
 				m := retryAfter.FindStringSubmatch(res.err)
 				if m == nil {
-					t.Fatalf("gw gh %v: %q names no retry time", tc.args, res.err)
+					t.Fatalf("bx gh %v: %q names no retry time", tc.args, res.err)
 				}
 				if wait, _ := strconv.Atoi(m[1]); wait < tc.minWait || wait > tc.maxWait {
-					t.Fatalf("gw gh %v: retry after %ds, want GitHub's %d to %ds", tc.args, wait, tc.minWait, tc.maxWait)
+					t.Fatalf("bx gh %v: retry after %ds, want GitHub's %d to %ds", tc.args, wait, tc.minWait, tc.maxWait)
 				}
 			})
 		}
@@ -270,13 +377,13 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 			}
 		}
 		mustGH(t, "pr", "review", "43", "-R", githubRepo, "--comment", "-b", "noted")
-		// gh and gw gh send a whitespace review body; GitHub refuses it.
+		// gh and bx gh send a whitespace review body; GitHub refuses it.
 		if res := runGW(t, nil, "gh", "pr", "review", "42", "-R", githubRepo, "--comment", "-b", "  "); res.code != 1 || res.out != "" || !strings.Contains(res.err, "(422 upstream_rejected)") {
 			t.Fatalf("whitespace comment review: %+v, want exit 1 and GitHub's 422", res)
 		}
 		mustGH(t, "pr", "close", "42", "-R", githubRepo)
 		mustGH(t, "pr", "reopen", "42", "-R", githubRepo)
-		// A stale --match-head-commit is refused by the gateway's own head
+		// A stale --match-head-commit is refused by Bxtion's own head
 		// check (typed head_changed) before any merge write.
 		written := gh.writes.Load()
 		if res := runGW(t, nil, "gh", "pr", "merge", "42", "-R", githubRepo, "--squash", "--match-head-commit", strings.Repeat("f", 40)); res.code != 1 || res.out != "" || res.err != staleHeadMergeErr || gh.writes.Load() != written {
@@ -287,7 +394,7 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 			t.Fatalf("issue create:\n%s", res.out)
 		}
 		mustGH(t, "issue", "comment", "7", "-R", githubRepo, "--body", "hello")
-		// As gh, gw gh sends an empty or blank comment body to GitHub,
+		// As gh, bx gh sends an empty or blank comment body to GitHub,
 		// which refuses it.
 		for _, args := range [][]string{{"issue", "comment", "7", "--body", ""}, {"pr", "comment", "42", "--body", " \n "}} {
 			written := gh.writes.Load()
@@ -308,7 +415,7 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 		}
 		gh.rerunExpired.Store(false)
 		if gh.writes.Load() == before {
-			t.Fatal("gw gh writes reached no GitHub mutation")
+			t.Fatal("bx gh writes reached no GitHub mutation")
 		}
 	})
 }

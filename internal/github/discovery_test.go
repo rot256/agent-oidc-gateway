@@ -45,12 +45,12 @@ func TestScopedListSearch(t *testing.T) {
 func TestGitHubDiscoveryRejectsWrongPagesAndOversizedDiff(t *testing.T) {
 	const repo = "acme/widgets"
 	mgr := newLiveManager(t)
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "discover")
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(peer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	grantLive(t, mgr, identity, [2]string{"github:read", repo})
+	grantLive(t, mgr, identity, readPairs(repo)...)
 	id := githubrepo.ID(repo)
 
 	for _, tc := range []struct {
@@ -202,7 +202,7 @@ func TestPRListProjectsOnlyRequestedFields(t *testing.T) {
 func TestPRListSkipsOutgoingAndReplacedRepositoryItems(t *testing.T) {
 	const repo, head = "acme/widgets", "feature/fix"
 	mgr := newLiveManager(t)
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "discover")
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(peer)
 	if err != nil {
 		t.Fatal(err)

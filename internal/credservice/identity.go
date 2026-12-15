@@ -31,7 +31,11 @@ type Identity struct {
 	enrollmentExpiresAt time.Time
 }
 
-var errCertificateValidity = fmt.Errorf("%w: certificate outside its validity period", ErrInvalidSession)
+// ErrCertificateExpired reports that the presented client certificate is
+// outside its validity period. It wraps ErrInvalidSession.
+var ErrCertificateExpired = fmt.Errorf("%w: certificate outside its validity period", ErrInvalidSession)
+
+var errCertificateValidity = ErrCertificateExpired
 
 // errNoAuthoritySlot reports that a current identity holds no authority slot
 // yet. Only this error, never another ErrInvalidSession, lets standing access
@@ -173,7 +177,6 @@ func (c *memoryCore) observeLeafLocked(p agentpki.SealedPrincipal, notBefore, no
 		if s := c.active[id]; s != nil {
 			c.endSlotLocked(s, reasonIdentityAuthorityExpired, now)
 		}
-		c.clearOwnBucketLocked(id)
 		c.clearIdentityHistoryLocked(id)
 		return
 	}
@@ -194,7 +197,6 @@ func (c *memoryCore) observeLeafLocked(p agentpki.SealedPrincipal, notBefore, no
 	}
 	c.observedLeaves[id] = obs
 
-	c.observeOwnLeafLocked(id, obs.minStart, obs.maxExpiry, deadline, now)
 	s := c.active[id]
 	if s == nil || !c.pruneSessionLocked(s, now) {
 		return
@@ -288,12 +290,12 @@ func (c *memoryCore) checkSlotCapacityLocked(client string, purpose slotPurpose,
 	switch purpose {
 	case slotForSSHOnly:
 		// Zero-grant SSH-only slots have their own bounded pool so they never
-		// consume max_sessions capacity reserved for grants and pending requests.
+		// consume max-sessions capacity reserved for grants and pending requests.
 		if sshOnly >= limit {
 			return ErrActiveIdentityLimit
 		}
 	case slotForPending:
-		// Reserve at least half of max_sessions (when limit >= 2) exclusively
+		// Reserve at least half of max-sessions (when limit >= 2) exclusively
 		// for identities with approved grants.
 		if counted >= limit || pendingOnly >= pendingSlotCap(limit) {
 			return ErrActiveIdentityLimit
@@ -369,6 +371,7 @@ func (c *memoryCore) endSlotLocked(s *sessionState, reason terminalReason, now t
 		s.expiryTimer.Stop()
 	}
 	c.cancelSessionPendingLocked(s, reason, now)
+	c.revokeAllSessionIntentsLocked(s)
 	for _, g := range s.grants {
 		c.revokeGrantLocked(g)
 	}
@@ -392,9 +395,6 @@ func (c *memoryCore) principalPeerLocked(id string) (enroll.Peer, bool) {
 	if s := c.active[id]; s != nil {
 		return s.peer, true
 	}
-	if b := c.ownTokens[id]; b != nil {
-		return b.peer, true
-	}
 	if f := c.operations[id]; f != nil {
 		return f.peer, true
 	}
@@ -405,13 +405,13 @@ func (c *memoryCore) principalPeerLocked(id string) (enroll.Peer, bool) {
 }
 
 // revokePrincipalLocked ends every live session, grant, pending request, SSH
-// authority, own token, and add history for id under the same admission fence.
+// authority and add history for id under the same admission fence. What
+// the identity stored with gw tokenize stays stored.
 func (c *memoryCore) revokePrincipalLocked(id string, peer enroll.Peer, reason terminalReason, now time.Time) {
 	c.resetPrincipalAdmissionsLocked(id, peer)
 	if s := c.active[id]; s != nil {
 		c.endSlotLocked(s, reason, now)
 	}
-	c.clearOwnBucketLocked(id)
 	c.clearIdentityHistoryLocked(id)
 	delete(c.observedLeaves, id)
 }
@@ -426,14 +426,22 @@ func (c *memoryCore) resetAdmissionsLocked() {
 	}
 }
 
-func (c *memoryCore) retireAllLocked(reason terminalReason, now time.Time) {
+// revokeEveryoneLocked ends every identity's authority (Revoke All). What
+// agents stored with gw tokenize stays stored.
+func (c *memoryCore) revokeEveryoneLocked(reason terminalReason, now time.Time) {
 	c.resetAdmissionsLocked()
 	for _, s := range c.active {
 		c.endSlotLocked(s, reason, now)
 	}
-	c.clearAllOwnTokensLocked()
 	c.clearAllHistoryLocked()
 	clear(c.observedLeaves)
+}
+
+// retireAllLocked ends every identity's authority and wipes the stored
+// secrets, which live in memory only, when Bxtion locks or stops.
+func (c *memoryCore) retireAllLocked(reason terminalReason, now time.Time) {
+	c.revokeEveryoneLocked(reason, now)
+	c.clearAllStoredLocked()
 }
 
 func (c *memoryCore) expireSlotRequestsLocked(s *sessionState, now time.Time) {
@@ -457,9 +465,6 @@ func (c *memoryCore) pruneAllLocked(now time.Time) {
 	}
 	for _, s := range c.active {
 		c.pruneSessionLocked(s, now)
-	}
-	for _, b := range c.ownTokens {
-		c.pruneOwnBucketLocked(b, now)
 	}
 	c.pruneObservedLeavesLocked(now)
 	c.pruneExpiredIdentitiesLocked(now)

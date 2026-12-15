@@ -1,10 +1,8 @@
 package gwclient
 
 import (
-	"os"
 	"strconv"
 	"strings"
-	"sync"
 )
 
 // userNamespace describes how the current process's user namespace maps uids.
@@ -15,24 +13,6 @@ type userNamespace struct {
 
 // userNamespaceOf is replaced in tests.
 var userNamespaceOf = func() userNamespace { return currentUserNamespace() }
-
-// currentUserNamespace is read once from /proc. Any read or parse failure
-// leaves rootUnmapped false, so ownership checks fail closed.
-var currentUserNamespace = sync.OnceValue(func() userNamespace {
-	uidMap, err := os.ReadFile("/proc/self/uid_map")
-	if err != nil {
-		return userNamespace{}
-	}
-	overflow, err := os.ReadFile("/proc/sys/kernel/overflowuid")
-	if err != nil {
-		return userNamespace{}
-	}
-	uid, err := strconv.ParseUint(strings.TrimSpace(string(overflow)), 10, 32)
-	if err != nil {
-		return userNamespace{}
-	}
-	return parseUserNamespace(string(uidMap), uint32(uid))
-})
 
 // parseUserNamespace reports root as unmapped unless the parent's root is
 // mapped straight through as uid 0 or the overflow uid is itself mapped. The

@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// TestTimingRequestExpiryClockStepBack steps the gateway's wall clock back
+// TestTimingRequestExpiryClockStepBack steps Bxtion's wall clock back
 // while a request is pending. The request expiry AfterFunc runs on the
 // monotonic clock, so it fires while the wall clock is still short of
 // expiresAt. It must re-arm for the remaining wall-clock time (as
@@ -32,11 +32,11 @@ func TestTimingRequestExpiryClockStepBack(t *testing.T) {
 
 		sleepUntil(t, t0.Add(requestExpiryDuration-time.Minute))
 
-		// The wall clock steps back; from now on the gateway sees
+		// The wall clock steps back; from now on Bxtion sees
 		// bubble time minus step.
 		skew.Store(int64(-step))
 
-		// The monotonic timer fires at bubble t0+15m, wall expiresAt-step.
+		// The monotonic timer fires at bubble t0+requestExpiryDuration, wall expiresAt-step.
 		sleepUntil(t, t0.Add(requestExpiryDuration))
 		if st, _ := pendingState(t, mgr, r.RequestID); st != RequestPending {
 			t.Fatalf("request state %q while the wall clock is short of expiresAt", st)

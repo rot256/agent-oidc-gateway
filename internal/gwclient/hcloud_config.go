@@ -37,7 +37,7 @@ func (w HCloudWiring) environ(parent []string, isolateHome bool) []string {
 	// An empty config that also discards native config writes. Set it
 	// explicitly because hcloud can resolve its default home via os/user.
 	if isolateHome {
-		child = append(child, "HOME=/proc/self/fd", "XDG_CONFIG_HOME=/proc/self/fd")
+		child = append(child, "HOME="+isolatedOfflineHome, "XDG_CONFIG_HOME="+isolatedOfflineHome)
 	}
 	return append(child, w.settings()...)
 }

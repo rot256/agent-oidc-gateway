@@ -24,7 +24,7 @@ func TestParsePair_ValidAndCanonical(t *testing.T) {
 		target string
 		want   string
 	}{
-		{"github:read", "Acme/Infra", "github:read acme/infra"},
+		{"github:contents:read", "Acme/Infra", "github:contents:read acme/infra"},
 		{"github:contents:read", "Acme/Infra", "github:contents:read acme/infra"},
 		{"github:contents:write", "Acme/Infra", "github:contents:write acme/infra@*"},
 		{"github:contents:write", "Acme/Infra delete", "github:contents:write acme/infra@* delete"},
@@ -75,12 +75,12 @@ func TestParsePair_InvalidRejected(t *testing.T) {
 		{"gateway:refresh", ""},
 		{"gateway:lifetime:3d", ""},
 		{"unknown:perm", "acme/infra"},
-		{"github:read", ""},
-		{"github:read", "acme"},
-		{"github:read", "acme/infra/extra"},
-		{"github:read", "acme/.."},
-		{"github:read", "acme/infra.git"},
-		{"github:read", "acme/infra@main"},
+		{"github:contents:read", ""},
+		{"github:contents:read", "acme"},
+		{"github:contents:read", "acme/infra/extra"},
+		{"github:contents:read", "acme/.."},
+		{"github:contents:read", "acme/infra.git"},
+		{"github:contents:read", "acme/infra@main"},
 		{"github:contents:read", "acme/infra@main"},
 		{"github:pull-requests:write", "acme/infra#41"},
 		{"github:pull-requests:write", "acme/infra@main"},
@@ -279,5 +279,34 @@ func TestCloudflarePairs(t *testing.T) {
 	}
 	if err := ValidateScope("cloudflare:dns-edit", cat); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestSignTagPairAndSeparation(t *testing.T) {
+	if err := ValidateScope("sign:tag", nil); err != nil {
+		t.Fatalf("ValidateScope(sign:tag): %v", err)
+	}
+	commitPair, err := ParsePair("sign:commit", "", nil)
+	if err != nil {
+		t.Fatalf("ParsePair(sign:commit): %v", err)
+	}
+	tagPair, err := ParsePair("sign:tag", "", nil)
+	if err != nil {
+		t.Fatalf("ParsePair(sign:tag): %v", err)
+	}
+	if tagPair.Target.Kind != TargetNone || tagPair.String() != "sign:tag" {
+		t.Fatalf("tagPair = %+v (%q)", tagPair, tagPair.String())
+	}
+	if _, err := ParsePair("sign:tag", "v1.0.0", nil); err == nil {
+		t.Fatal("ParsePair(sign:tag, v1.0.0) unexpectedly succeeded")
+	}
+	if Covers(commitPair, tagPair) {
+		t.Fatal("sign:commit must never cover sign:tag")
+	}
+	if Covers(tagPair, commitPair) {
+		t.Fatal("sign:tag must never cover sign:commit")
+	}
+	if !Covers(tagPair, tagPair) {
+		t.Fatal("sign:tag must cover sign:tag")
 	}
 }

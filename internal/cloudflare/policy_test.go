@@ -5,7 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"slices"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -71,18 +71,26 @@ func TestCapabilityRendering(t *testing.T) {
 	caps := &Capability{Scopes: []ScopeInfo{{Name: "dns"}, {Name: "workers", Description: "Deploy workers"}}}
 	want := []grantval.PermissionCapability{
 		{
-			Permission:   "cloudflare:dns",
-			Description:  "Cloudflare API access through a token the gateway mints for this scope",
-			TargetFormat: `zone name (e.g. example.com) or "account", depending on the scope`,
+			Permission:     "cloudflare:dns",
+			Description:    "Cloudflare API access through a token Bxtion mints for this scope",
+			TargetFormat:   `zone name (e.g. example.com) or "account", depending on the scope`,
+			TargetKind:     grantval.CapabilityTargetKindRequired,
+			TargetSyntax:   "<zone or account>",
+			TargetNote:     `zone name or "account", depending on the scope`,
+			TargetExamples: []string{"example.com", "account"},
 		},
 		{
-			Permission:   "cloudflare:workers",
-			Description:  "Deploy workers",
-			TargetFormat: `zone name (e.g. example.com) or "account", depending on the scope`,
+			Permission:     "cloudflare:workers",
+			Description:    "Deploy workers",
+			TargetFormat:   `zone name (e.g. example.com) or "account", depending on the scope`,
+			TargetKind:     grantval.CapabilityTargetKindRequired,
+			TargetSyntax:   "<zone or account>",
+			TargetNote:     `zone name or "account", depending on the scope`,
+			TargetExamples: []string{"example.com", "account"},
 		},
 	}
-	if got := caps.PermissionCapabilities(); !slices.Equal(got, want) {
-		t.Fatalf("permission capabilities = %#v", got)
+	if got := caps.PermissionCapabilities(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("permission capabilities = %#v, want %#v", got, want)
 	}
 	if got := ApproveRow(grantval.Target{Kind: grantval.TargetCloudflare, Cloudflare: "account"}); got != "account" {
 		t.Fatalf("approve row = %q", got)

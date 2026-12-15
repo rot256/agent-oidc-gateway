@@ -20,10 +20,10 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
-// TestCFOracle runs the pinned Cloudflare cf CLI through `gw cf` and the
-// plain `cf` argv0 link against a real gateway and the Cloudflare fake.
-// Every invocation runs with the gateway as cf's API base; without a
-// selectable grant, commands that call the API print the gateway's answer.
+// TestCFOracle runs the pinned Cloudflare cf CLI through `bx cf` and the
+// plain `cf` argv0 link against a real Bxtion and the Cloudflare fake.
+// Every invocation runs with Bxtion as cf's API base; without a
+// selectable grant, commands that call the API print Bxtion's answer.
 func TestCFOracle(t *testing.T) {
 	cf := cfOracle(t)
 	root := t.TempDir()
@@ -47,7 +47,7 @@ func TestCFOracle(t *testing.T) {
 		"#!/bin/sh\nenv > '"+envDump+"'\nexec '"+cf+"' \"$@\"\n", 0o700)
 
 	f := newBearerFixture(t, time.Hour)
-	// The agent's own extra CA file stays trusted next to the gateway CA.
+	// The agent's own extra CA file stays trusted next to Bxtion CA.
 	agentCA := newE2EPKI(t, t.TempDir()).caPEM
 	agentCAFile := filepath.Join(root, "agent-ca.pem")
 	writeHCloudOracleFile(t, agentCAFile, string(agentCA), 0o600)
@@ -62,7 +62,7 @@ func TestCFOracle(t *testing.T) {
 		t.Helper()
 		return runCommand(t, work, append(slices.Clone(env), extra...), name, args...)
 	}
-	if got := run([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, gw, "init", "--name", "cf"); got.code != 0 {
+	if got := run([]string{"BX_CLIENT_TOKEN=" + enrolled.Token}, gw, "init"); got.code != 0 {
 		t.Fatalf("init: %+v", got)
 	}
 
@@ -85,7 +85,7 @@ func TestCFOracle(t *testing.T) {
 		return string(dump), vars
 	}
 	// noGrant checks that an API command without a selectable grant prints
-	// the gateway's answer and fails, without reaching Cloudflare.
+	// Bxtion's answer and fails, without reaching Cloudflare.
 	noGrant := func(extra []string, name string, args ...string) {
 		t.Helper()
 		got := run(extra, name, args...)
@@ -109,7 +109,7 @@ func TestCFOracle(t *testing.T) {
 			t.Fatalf("cf --help: %+v", got)
 		}
 		if got := run(nil, gw, "cf", "dns", "records", "list", "--help"); got.code != 0 || !strings.Contains(got.out, "--zone") {
-			t.Fatalf("gw cf help: %+v", got)
+			t.Fatalf("bx cf help: %+v", got)
 		}
 		if got := run(nil, link, append(slices.Clone(list), "--dry-run")...); got.code != 0 || !strings.Contains(got.out, `"method": "GET"`) {
 			t.Fatalf("cf dry run: %+v", got)
@@ -128,7 +128,7 @@ func TestCFOracle(t *testing.T) {
 		}
 	}
 
-	// An API command without a grant prints the gateway's answer.
+	// An API command without a grant prints Bxtion's answer.
 	noGrant(nil, link, list...)
 	noGrant(nil, gw, append([]string{"cf"}, list...)...)
 
@@ -137,17 +137,17 @@ func TestCFOracle(t *testing.T) {
 	// A selection that names no live grant gets the same answer; a malformed
 	// one is refused before cf starts.
 	{
-		noGrant([]string{"GW_CLOUDFLARE_GRANT=workers@account"}, link, list...)
-		got := run([]string{"GW_CLOUDFLARE_GRANT=dns"}, link, list...)
+		noGrant([]string{"BX_CLOUDFLARE_GRANT=workers@account"}, link, list...)
+		got := run([]string{"BX_CLOUDFLARE_GRANT=dns"}, link, list...)
 		if got.code != 2 || !strings.Contains(got.err, "invalid Cloudflare selection") {
 			t.Fatalf("malformed selection: %+v", got)
 		}
 	}
 
-	// Read through the gateway.
+	// Read through Bxtion.
 	{
 		for _, argv := range [][]string{append([]string{link}, list...), append([]string{gw, "cf"}, list...)} {
-			got := run([]string{"GW_CLOUDFLARE_GRANT=dns@example.com"}, argv[0], argv[1:]...)
+			got := run([]string{"BX_CLOUDFLARE_GRANT=dns@example.com"}, argv[0], argv[1:]...)
 			if got.code != 0 || !strings.Contains(got.out, `"rec1"`) {
 				t.Fatalf("%v: %+v", argv, got)
 			}
@@ -171,7 +171,7 @@ func TestCFOracle(t *testing.T) {
 		}
 		dump, vars := cfEnv()
 		if tok := vars["CLOUDFLARE_API_TOKEN"]; !strings.HasPrefix(tok, bearer.ForwardPrefix) || len(tok) != bearer.ForwardLength {
-			t.Fatal("cf did not get a gateway bearer as its API token")
+			t.Fatal("cf did not get a Bxtion bearer as its API token")
 		}
 		if got, want := vars["CLOUDFLARE_API_BASE_URL"], f.gateway.agentOrigin+"/fwd/https/"+strings.TrimPrefix(f.cf.BaseURL(), "https://"); got != want {
 			t.Fatalf("API base URL = %q, want %q", got, want)
@@ -224,7 +224,7 @@ func TestCFOracle(t *testing.T) {
 		}
 	}
 
-	// Several live grants without a selection get the gateway's answer.
+	// Several live grants without a selection get Bxtion's answer.
 	f.approveAdd(t, run(nil, gw, "add", "cloudflare:workers=account"))
 	before := len(f.cf.SeenProtectedAuth())
 	got := run(nil, link, list...)
@@ -233,7 +233,7 @@ func TestCFOracle(t *testing.T) {
 	}
 
 	// An approval-free Cloudflare rule is standing access: cf works with no
-	// gw add, through a gateway bearer.
+	// bx add, through a Bxtion bearer.
 	t.Run("standing", func(t *testing.T) {
 		f := newConfiguredBearerFixture(t, time.Hour, func(cfg *config.Config) {
 			cfg.CredentialGroups["cloudflare-standing"] = []string{"cloudflare:dns example.com"}
@@ -248,29 +248,29 @@ func TestCFOracle(t *testing.T) {
 			t.Helper()
 			return runCommand(t, work, append(slices.Clone(env), extra...), name, args...)
 		}
-		if got := run([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, gw, "init", "--name", "cf-standing"); got.code != 0 {
+		if got := run([]string{"BX_CLIENT_TOKEN=" + enrolled.Token}, gw, "init"); got.code != 0 {
 			t.Fatalf("init: %+v", got)
 		}
 		if got := run(nil, gw, "caps"); got.code != 0 || !strings.Contains(got.out, "cloudflare:dns example.com") {
-			t.Fatalf("gw caps does not list the standing rule: %+v", got)
+			t.Fatalf("bx caps does not list the standing rule: %+v", got)
 		}
 		list := []string{"dns", "records", "list", "--zone", f.cf.ZoneID("example.com")}
-		for _, extra := range [][]string{nil, {"GW_CLOUDFLARE_GRANT=dns@example.com"}} {
+		for _, extra := range [][]string{nil, {"BX_CLOUDFLARE_GRANT=dns@example.com"}} {
 			if got := run(extra, link, list...); got.code != 0 || !strings.Contains(got.out, `"rec1"`) {
 				t.Fatalf("cf with standing access %q: %+v", extra, got)
 			}
 			if _, vars := cfEnv(); !strings.HasPrefix(vars["CLOUDFLARE_API_TOKEN"], bearer.ForwardPrefix) {
-				t.Fatal("cf did not get a gateway bearer for standing access")
+				t.Fatal("cf did not get a Bxtion bearer for standing access")
 			}
 		}
-		if got := run(nil, gw, "status"); got.code != 0 || !strings.Contains(got.out, "live_grants: 0\n") {
+		if got := run(nil, gw, "status", "--full"); got.code != 0 || !strings.Contains(got.out, "live_grants: 0\n") {
 			t.Fatalf("standing access shows as a grant: %+v", got)
 		}
 		if seen := f.cf.SeenProtectedAuth(); len(seen) != 2 {
 			t.Fatalf("expected two Cloudflare calls, got %d", len(seen))
 		}
-		// A selection standing access does not cover gets the gateway's answer.
-		got := run([]string{"GW_CLOUDFLARE_GRANT=dns@example.org"}, link, "dns", "records", "list", "--zone", f.cf.ZoneID("example.org"))
+		// A selection standing access does not cover gets Bxtion's answer.
+		got := run([]string{"BX_CLOUDFLARE_GRANT=dns@example.org"}, link, "dns", "records", "list", "--zone", f.cf.ZoneID("example.org"))
 		if got.code == 0 || !strings.Contains(got.err, cfNoGrantMessage) || len(f.cf.SeenProtectedAuth()) != 2 {
 			t.Fatalf("selection outside standing access: %+v", got)
 		}
@@ -291,7 +291,7 @@ func cfOracle(t *testing.T) string {
 }
 
 // TestCFOracleUnusableGateway runs the pinned cf CLI for an enrolled agent
-// with Cloudflare grants whose gateway cannot be used: at the live bearer
+// with Cloudflare grants whose Bxtion cannot be used: at the live bearer
 // limit, locked, and stopped. cf still runs, pointed at an API base that
 // reaches nothing, after one note on stderr; a malformed selection is still
 // refused before cf starts.
@@ -321,23 +321,23 @@ func TestCFOracleUnusableGateway(t *testing.T) {
 		server = s
 		next := s.Handler
 		s.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// A locked gateway still authenticates agents and answers
+			// a locked Bxtion instance still authenticates agents and answers
 			// "locked" on its control API.
 			if locked.Load() && strings.HasPrefix(r.URL.Path, "/gw/v1/") {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = io.WriteString(w, `{"error":{"code":"locked","message":"The gateway is locked."}}`+"\n")
+				_, _ = io.WriteString(w, `{"error":{"code":"locked","message":"Bxtion is locked."}}`+"\n")
 				return
 			}
 			next.ServeHTTP(w, r)
 		})
 	})
-	env := append(runTestEnv(home, f.gateway), "PATH="+links+":"+native+":/usr/bin:/bin", "GW_CLOUDFLARE_GRANT=dns@example.com")
+	env := append(runTestEnv(home, f.gateway), "PATH="+links+":"+native+":/usr/bin:/bin", "BX_CLOUDFLARE_GRANT=dns@example.com")
 	run := func(t *testing.T, extra []string, name string, args ...string) commandResult {
 		t.Helper()
 		return runCommand(t, work, append(slices.Clone(env), extra...), name, args...)
 	}
-	if got := run(t, []string{"GW_CLIENT_TOKEN=" + enrolled.Token}, gw, "init", "--name", "cf"); got.code != 0 {
+	if got := run(t, []string{"BX_CLIENT_TOKEN=" + enrolled.Token}, gw, "init"); got.code != 0 {
 		t.Fatalf("init: %+v", got)
 	}
 	for _, pair := range []string{"cloudflare:dns=example.com", "cloudflare:workers=account"} {
@@ -350,13 +350,13 @@ func TestCFOracleUnusableGateway(t *testing.T) {
 	// reaches nothing.
 	local := func(t *testing.T, reason string) {
 		t.Helper()
-		note := "gw cf: " + reason
+		note := "bx cf: " + reason
 		if got := run(t, nil, link, "--version"); got.code != 0 || got.out != "1.1.0\n" || !strings.HasPrefix(got.err, note) ||
 			!strings.HasSuffix(got.err, "; cf commands that call the Cloudflare API will fail\n") || strings.Count(got.err, "\n") != 1 {
 			t.Fatalf("cf --version: %+v", got)
 		}
 		if got := run(t, nil, gw, "cf", "--help"); got.code != 0 || !strings.Contains(got.out, "dns") || !strings.HasPrefix(got.err, note) {
-			t.Fatalf("gw cf --help: %+v", got)
+			t.Fatalf("bx cf --help: %+v", got)
 		}
 		if got := run(t, nil, link, "dns", "records", "list", "--zone", f.cf.ZoneID("example.com"), "--dry-run"); got.code != 0 ||
 			!strings.Contains(got.out, `"method": "GET"`) || !strings.HasPrefix(got.err, note) {
@@ -371,8 +371,8 @@ func TestCFOracleUnusableGateway(t *testing.T) {
 				t.Fatalf("cf environment lacks %q", want)
 			}
 		}
-		// A malformed selection is a local error and still stops gw cf.
-		if got := run(t, []string{"GW_CLOUDFLARE_GRANT=dns"}, link, "--version"); got.code != 2 || got.out != "" ||
+		// A malformed selection is a local error and still stops bx cf.
+		if got := run(t, []string{"BX_CLOUDFLARE_GRANT=dns"}, link, "--version"); got.code != 2 || got.out != "" ||
 			!strings.Contains(got.err, "invalid Cloudflare selection") {
 			t.Fatalf("malformed selection: %+v", got)
 		}
@@ -402,20 +402,20 @@ func TestCFOracleUnusableGateway(t *testing.T) {
 	t.Run("locked", func(t *testing.T) {
 		locked.Store(true)
 		defer locked.Store(false)
-		local(t, "the gateway is locked; an operator must unlock it before agents can use it")
+		local(t, "the Bxtion server is locked; an operator must unlock it before agents can use it")
 	})
 	t.Run("stopped", func(t *testing.T) {
 		if err := server.Close(); err != nil {
 			t.Fatal(err)
 		}
-		local(t, "could not reach gateway")
+		local(t, "could not reach Bxtion")
 	})
 	if len(f.cf.SeenProtectedAuth()) != 0 {
-		t.Fatal("cf reached Cloudflare without a usable gateway")
+		t.Fatal("cf reached Cloudflare without a usable Bxtion")
 	}
 }
 
-// approveAdd approves the request a gw add sent for approval (the
+// approveAdd approves the request a bx add sent for approval (the
 // fixture's rules need an approver, so they give grants, not standing
 // access).
 func (f *bearerFixture) approveAdd(t *testing.T, add commandResult) {
@@ -423,13 +423,13 @@ func (f *bearerFixture) approveAdd(t *testing.T, add commandResult) {
 	_, rest, ok := strings.Cut(add.out, "request_id: ")
 	id, _, _ := strings.Cut(rest, "\n")
 	if add.code != 10 || !ok || id == "" {
-		t.Fatalf("gw add did not send a request for approval: %+v", add)
+		t.Fatalf("bx add did not send a request for approval: %+v", add)
 	}
 	f.approve(t, id)
 }
 
-// cfNoGrantMessage is the gateway's answer to cf without a grant, as cf
+// cfNoGrantMessage is Bxtion's answer to cf without a grant, as cf
 // prints it.
-const cfNoGrantMessage = `[10000] No Cloudflare grant for this request. Run "gw caps" to see the Cloudflare scopes, ` +
-	`then "gw add cloudflare:<scope>=<zone>" or "gw add cloudflare:<scope>=account". ` +
-	`With several Cloudflare grants, or when "gw add" prints "standing" for the zone, set GW_CLOUDFLARE_GRANT=<scope>@<zone>.`
+const cfNoGrantMessage = `[10000] No Cloudflare grant for this request. Run "bx caps --full" to see the Cloudflare scopes, ` +
+	`then "bx add cloudflare:<scope>=<zone>" or "bx add cloudflare:<scope>=account". ` +
+	`With several Cloudflare grants, or when "bx add" prints "standing" for the zone, set BX_CLOUDFLARE_GRANT=<scope>@<zone>.`

@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// A Cloudflare selector on a gateway without Cloudflare says so: no grant
+// A Cloudflare selector on a Bxtion instance without Cloudflare says so: no grant
 // would help, so gw prints no command.
 func TestCloudflareNotConfiguredNamesNoCommand(t *testing.T) {
 	sel, err := parseForwardSelector("cloudflare", "dns@example.com")
@@ -13,8 +13,8 @@ func TestCloudflareNotConfiguredNamesNoCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = sel.baseURL("https://gw.example", nil)
-	if got := FormatClientError(err); got != "the gateway has no Cloudflare configured" {
-		t.Fatalf("FormatClientError = %q, want that Cloudflare is not configured", got)
+	if got := FormatClientError(err); got != "no Cloudflare scopes available to this client" {
+		t.Fatalf("FormatClientError = %q, want that no Cloudflare scopes are available", got)
 	}
 }
 
@@ -25,7 +25,7 @@ func TestForwardMissingGrantWithoutNeedNamesNoCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := FormatClientError(sel.missingGrant(nil)); got != "no matching forwarding grant" || strings.Contains(got, "gw add") {
+	if got := FormatClientError(sel.missingGrant(nil)); got != "no matching forwarding grant" || strings.Contains(got, "bx add") {
 		t.Fatalf("FormatClientError = %q, want no command", got)
 	}
 }

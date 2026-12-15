@@ -37,33 +37,50 @@ var ErrRepoLookupUnconfigured = errors.New("GitHub repository lookup is not conf
 // repository lookup.
 var ErrRepoLookupFailed = errors.New("GitHub repository lookup failed")
 
+// LookupFailureKind classifies a GitHub repository lookup failure for audit
+// logs without exposing requested names or response bodies.
+type LookupFailureKind string
+
+const (
+	LookupFailureNone            LookupFailureKind = "none"
+	LookupFailureRateLimited     LookupFailureKind = "rate_limited"
+	LookupFailureMoved           LookupFailureKind = "moved"
+	LookupFailureNotFound        LookupFailureKind = "not_found"
+	LookupFailureStatus          LookupFailureKind = "status"
+	LookupFailureUnconfigured    LookupFailureKind = "unconfigured"
+	LookupFailureInvalidResponse LookupFailureKind = "invalid_response"
+	LookupFailureTransport       LookupFailureKind = "transport"
+	LookupFailureInterrupted     LookupFailureKind = "interrupted"
+	LookupFailureOther           LookupFailureKind = "other"
+)
+
 // LookupFailure classifies a repository lookup failure for logs: a closed
 // kind and, for an unexpected HTTP status, the status. Nothing of the
 // requested name or of the response body is returned.
-func LookupFailure(err error) (kind string, status int) {
+func LookupFailure(err error) (kind LookupFailureKind, status int) {
 	var statusErr *RepoLookupStatusError
 	var limited *RateLimitError
 	switch {
 	case err == nil:
-		return "none", 0
+		return LookupFailureNone, 0
 	case errors.As(err, &limited):
-		return "rate_limited", 0
+		return LookupFailureRateLimited, 0
 	case errors.Is(err, ErrRepoMoved):
-		return "moved", 0
+		return LookupFailureMoved, 0
 	case errors.Is(err, ErrRepoNotFound):
-		return "not_found", 0
+		return LookupFailureNotFound, 0
 	case errors.As(err, &statusErr):
-		return "status", statusErr.StatusCode
+		return LookupFailureStatus, statusErr.StatusCode
 	case errors.Is(err, ErrRepoLookupUnconfigured):
-		return "unconfigured", 0
+		return LookupFailureUnconfigured, 0
 	case errors.Is(err, ErrInvalidRepoResponse):
-		return "invalid_response", 0
+		return LookupFailureInvalidResponse, 0
 	case errors.Is(err, ErrRepoLookupFailed):
-		return "transport", 0
+		return LookupFailureTransport, 0
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return "interrupted", 0
+		return LookupFailureInterrupted, 0
 	default:
-		return "other", 0
+		return LookupFailureOther, 0
 	}
 }
 
@@ -82,7 +99,7 @@ func (e *RepoLookupStatusError) Unwrap() error {
 }
 
 // ErrRepoLookupRefused marks a repository lookup GitHub refused with 403
-// for a reason other than a rate limit: the gateway's credential lacks
+// for a reason other than a rate limit: Bxtion's credential lacks
 // access, or GitHub applies a secondary limit it signals without headers.
 // Retrying at once does not help. A RepoLookupStatusError for status 403
 // matches it.
@@ -106,7 +123,7 @@ type RepoIdentity struct {
 // GitHub does, to its immutable ID and optional default branch name.
 type RepoIdentityResolver func(context.Context, string) (RepoIdentity, error)
 
-// NewRepoResolver uses the gateway's GitHub REST credentials and never follows
+// NewRepoResolver uses Bxtion's GitHub REST credentials and never follows
 // redirects. A moved repository is not the requested resource.
 func NewRepoResolver(cfg GitHubConfig) RepoResolver {
 	resolve := NewRepoIdentityResolver(cfg, nil)
@@ -152,7 +169,7 @@ func NewRepoIdentityResolverTransport(cfg GitHubConfig, transport http.RoundTrip
 		if target.Kind != grantval.TargetRepo {
 			return RepoIdentity{}, &TargetError{Reason: TargetReasonInvalid, Value: slug}
 		}
-		if token == "" || cfgval.ValidateHTTPSOrigin("github.api_base_url", baseURL) != nil {
+		if token == "" || cfgval.ValidateHTTPSOrigin("github.api-base-url", baseURL) != nil {
 			return RepoIdentity{}, ErrRepoLookupUnconfigured
 		}
 		owner, repo, _ := strings.Cut(slug, "/")

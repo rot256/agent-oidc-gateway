@@ -2,7 +2,9 @@ name: CI
 
 # CI runs on pushes to main and on pull requests into main (a change lands
 # through a pull request from dev into main). It does not run on other
-# branches. Dependabot opens its version updates into dev
+# branches. A release pull request adds release-notes/vX.Y.Z.md (the
+# release-notes job checks it); once that commit is on main and every other
+# job has passed, the release job tags it and starts release.yml. Dependabot opens its version updates into dev
 # (.github/dependabot.yml); its security updates, which always target the
 # default branch, start no jobs here: they land through dev like any other
 # change.
@@ -16,9 +18,10 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same PR or branch cancels the older run.
+# Main pushes can each add a release. Keep a separate group for every push
+# so a newer push displaces neither a running nor a pending main run.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -55,9 +58,12 @@ jobs:
           fi
 
       - name: Run go vet
-        run: go vet -tags=e2e ./...
+        run: |
+          go vet -tags=e2e ./...
+          GOOS=darwin GOARCH=arm64 go vet -tags=e2e ./...
+          GOOS=darwin GOARCH=amd64 go vet -tags=e2e ./...
 
-      - name: Build and verify reproducible static release binaries (linux amd64 and arm64)
+      - name: Build and verify reproducible release binaries (linux and darwin amd64/arm64)
         env:
           TAG: v0.1.1-ci
         run: |
@@ -71,15 +77,15 @@ jobs:
           out_b="${RUNNER_TEMP}/release-check"
           rm -rf "${out_a}" "${out_b}"
           for dir in "${out_a}" "${out_b}"; do
-            for target_arch in amd64 arm64; do
-              export TARGET_ARCH="${target_arch}"
-              ./scripts/build-release.sh --tag "$TAG" --arch "$TARGET_ARCH" --out-dir "${dir}"
+            for target_os in linux darwin; do
+              for target_arch in amd64 arm64; do
+                ./scripts/build-release.sh --tag "$TAG" --os "$target_os" --arch "$target_arch" --out-dir "${dir}"
+              done
             done
-            unset TARGET_ARCH
             ./scripts/build-release.sh --checksums --tag "$TAG" --out-dir "${dir}"
           done
           diff -u "${out_a}/SHA256SUMS" "${out_b}/SHA256SUMS"
-          diff -u "${out_a}/gw_${TAG}_SHA256SUMS" "${out_b}/gw_${TAG}_SHA256SUMS"
+          diff -u "${out_a}/bx_${TAG}_SHA256SUMS" "${out_b}/bx_${TAG}_SHA256SUMS"
           rm -rf "${out_a}" "${out_b}"
 
       - name: Vet opt-in AWS test harnesses
@@ -228,7 +234,7 @@ jobs:
           E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
         run: go test -v -tags e2e -run '^Test(E2E|TLSProxy)' -timeout 10m ./e2e
 
-      - name: Upload gateway failure logs
+      - name: Upload Bxtion failure logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -244,21 +250,24 @@ jobs:
   integration:
     if: github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 38
     permissions:
       contents: read
     steps:
       - name: Checkout
+        timeout-minutes: 2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Go
+        timeout-minutes: 3
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
       - name: Start target OpenSSH server for tests
+        timeout-minutes: 3
         run: |
           set -euo pipefail
           key_dir="$RUNNER_TEMP/ssh-e2e"
@@ -302,20 +311,35 @@ jobs:
             echo "SSHGW_E2E_REMOTE_DIR=/tmp"
           } >> "$GITHUB_ENV"
 
-          # TestIntegrationGWSSHBox copies files with rsync over gw ssh.
+          # TestIntegrationGWSSHBox copies files with rsync over bx ssh.
           docker exec ssh-e2e-box apk add --no-cache rsync >/dev/null
 
       # Every e2e test that needs no IdP containers, oracle tools or real
       # GitHub runs here; the other jobs and workflows run the rest.
       # e2e/ci_selector_test.go checks that every e2e test runs somewhere,
-      # and that the tests needing the OpenSSH box run where it is started.
+      # that tests needing the OpenSSH box run where it is started, and that
+      # netns-only tests run inside an isolated network namespace.
       - name: Run integration e2e tests
+        timeout-minutes: 20
         env:
           E2E_LOG_DIR: ${{ runner.temp }}/integration-logs
-        run: go test -race -v -tags e2e -skip '^Test(E2E|TLSProxy|HCloudOracle$|RunProviderOracle$|CFOracle|RealGitHubE2E$|IntegrationRun(Forwarding|Raw)$)' -timeout 10m ./e2e
+        run: go test -race -v -tags e2e -skip '^Test(E2E|TLSProxy|HCloudOracle$|RunProviderOracle$|CFOracle|RealGitHubE2E$|GitProxyContainment$|IntegrationRun(Forwarding|Raw)$)' -timeout 18m ./e2e
+
+      - name: Run git proxy containment e2e in isolated netns
+        timeout-minutes: 6
+        run: |
+          sudo --preserve-env=PATH,GOPATH,GOCACHE,GOMODCACHE,HOME,RUNNER_TEMP \
+            unshare -n -- sh -eu -s -- "$(id -un)" <<'EOF'
+          PATH="/usr/sbin:/sbin:$PATH"
+          ip link set lo up
+          printf '80\n' > /proc/sys/net/ipv4/ip_unprivileged_port_start
+          exec runuser -m -u "$1" -- env BX_CONTAINMENT_REQUIRED=1 \
+            go test -race -v -count=1 -tags e2e -run '^TestGitProxyContainment$' -timeout 5m ./e2e
+          EOF
 
       - name: Upload failure logs
         if: failure()
+        timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: integration-failure-logs
@@ -324,6 +348,7 @@ jobs:
 
       - name: Stop target OpenSSH server
         if: always()
+        timeout-minutes: 1
         run: docker rm -f ssh-e2e-box >/dev/null 2>&1 || true
 
   oracle-tools:
@@ -367,13 +392,13 @@ jobs:
           GW_AWS_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/aws
           GW_AWS_PYTHON_ORACLE: ${{ runner.temp }}/gw-aws-python/bin/python
           GW_REQUIRE_AWS_ORACLE: "1"
-        run: go test -race -v -run '^TestAWS' ./cmd/gw
+        run: go test -race -v -run '^TestAWS' ./cmd/bx
 
       - name: Run OpenSSH 10.6p2 conformance tests
         env:
           GW_SSH_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/ssh
           GW_REQUIRE_SSH_ORACLE: "1"
-        run: go test -race -v -run '^TestSSH' ./cmd/gw
+        run: go test -race -v -run '^TestSSH' ./cmd/bx
 
       - name: Run hcloud and Terraform conformance tests
         env:
@@ -399,13 +424,16 @@ jobs:
           GW_REQUIRE_GIT_ORACLE: "1"
           GW_SSH_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/ssh
           GW_REQUIRE_SSH_ORACLE: "1"
-        run: go test -race -v -run '^TestGit' ./cmd/gw
+        run: go test -race -v -run '^TestGit' ./cmd/bx
 
       - name: Run gh 2.107.0 conformance tests
         env:
           GW_GH_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/gh
           GW_REQUIRE_GH_ORACLE: "1"
-        run: go test -race -v -timeout 8m -run '^TestGH' ./cmd/gw
+        run: |
+          go test -race -v -timeout 8m -run '^TestGH' ./cmd/bx
+          go test -race -v -timeout 4m -tags=e2e -run '^TestNativeGitHubProxy$' ./e2e
+          go test -race -v -timeout 4m -tags=e2e -run '^TestNativeGitHub(ReadPolicyParity|ScopedReads)$' ./e2e
 
       - name: Run cf 1.1.0 conformance tests
         env:
@@ -413,4 +441,61 @@ jobs:
           GW_REQUIRE_CF_ORACLE: "1"
         run: |
           go test -race -v -tags=e2e -run '^TestCFOracle(UnusableGateway)?$' ./e2e
-          go test -race -v -run '^TestCFExamplesDryRun$' ./cmd/gw
+          go test -race -v -run '^TestCFExamplesDryRun$' ./cmd/bx
+
+  # A pull request into main adds no release notes, or exactly one
+  # release-notes/vX.Y.Z.md: a valid version above the latest v* tag, with
+  # non-empty notes.
+  release-notes:
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Check release notes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: go run ./internal/releasenotes/cmd check "$BASE_SHA"
+
+  # On a push to main, after every other job passed for this commit: if
+  # the push added release notes, tag its commit and start release.yml on
+  # the tag. A retry uses the same push range and commit.
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [verify, concurrency, e2e, integration, oracle-tools]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the release tag
+      actions: write # start release.yml on the tag
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Tag the release and start release.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          PUSH_FORCED: ${{ github.event.forced }}
+        run: ./scripts/tag-release.sh

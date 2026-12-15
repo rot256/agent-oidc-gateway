@@ -11,7 +11,7 @@ import (
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
 )
 
-// Standing access records nothing for a bearer the gateway cannot serve: an
+// Standing access records nothing for a bearer Bxtion cannot serve: an
 // unconfigured Hetzner project under a wildcard-project rule, or a secret
 // with no configured destination under a wildcard rule. The refusal leaves
 // the identity without an authority slot or record.
@@ -42,7 +42,7 @@ func TestStandingBearerRecordsOnlyServable(t *testing.T) {
 }
 
 // A failed Cloudflare lookup for standing access is reported as a lookup
-// failure, not as a missing grant: no gw add would help.
+// failure, not as a missing grant: no bx add would help.
 func TestStandingCloudflareLookupFailure(t *testing.T) {
 	fake := cffake.New(t, false)
 	cfg := testConfig()

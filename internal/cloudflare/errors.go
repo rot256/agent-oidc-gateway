@@ -16,7 +16,7 @@ var (
 	ErrMint = errors.New("cloudflare token unavailable")
 )
 
-// Error carries a message written by the gateway, safe to show agents, and
+// Error carries a message written by Bxtion, safe to show agents, and
 // the underlying cause, which only goes to the audit log via errSummary.
 // Error() returns the safe message only.
 type Error struct {

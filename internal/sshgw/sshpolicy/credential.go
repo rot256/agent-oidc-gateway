@@ -18,7 +18,7 @@ import (
 const maxSSHPublicKeyBytes = 16 << 10
 
 var (
-	// ErrSSHNotConfigured indicates the gateway has no SSH listener/CA configured.
+	// ErrSSHNotConfigured indicates Bxtion has no SSH listener/CA configured.
 	ErrSSHNotConfigured = errors.New("ssh is not configured")
 	// ErrInvalidPublicKey indicates an invalid or unsupported SSH public key.
 	ErrInvalidPublicKey = errors.New("invalid ssh public key")
