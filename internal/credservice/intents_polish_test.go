@@ -1,6 +1,7 @@
 package credservice
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/decider"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -270,7 +272,7 @@ func TestIntentCacheAndDenyCacheBoundedAndPruned(t *testing.T) {
 	expiredKey := decisionCacheKey{permission: "github:contents:read", target: "acme/expired"}
 	it.putDenyCacheLocked(expiredKey, cachedDenial{
 		fingerprint: "fp",
-		reason:      "deny",
+		reason:      AutoDecisionDeny,
 		expiresAt:   base.Add(30 * time.Second),
 	}, base)
 	if _, hit := it.lookupDenyCacheLocked(expiredKey, "fp", cachedDecisionTerms{}, base.Add(31*time.Second)); hit {
@@ -285,7 +287,7 @@ func TestIntentCacheAndDenyCacheBoundedAndPruned(t *testing.T) {
 		k := decisionCacheKey{permission: "github:contents:read", target: fmt.Sprintf("acme/deny-%04d", i)}
 		it.putDenyCacheLocked(k, cachedDenial{
 			fingerprint: "fp",
-			reason:      "deny",
+			reason:      AutoDecisionDeny,
 			expiresAt:   base.Add(time.Duration(60+i) * time.Second),
 		}, base)
 	}
@@ -297,7 +299,7 @@ func TestIntentCacheAndDenyCacheBoundedAndPruned(t *testing.T) {
 	freshKey := decisionCacheKey{permission: "github:contents:read", target: "acme/fresh"}
 	it.putDenyCacheLocked(freshKey, cachedDenial{
 		fingerprint: "fp",
-		reason:      "deny",
+		reason:      AutoDecisionDeny,
 		expiresAt:   later.Add(time.Minute),
 	}, later)
 	if len(it.denyCache) != 1 {
@@ -489,4 +491,89 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 			t.Fatalf("at +11m expected cache expiry and fresh decider call: res=%+v err=%v calls=%d", res3, err, jevState.callCount())
 		}
 	})
+}
+
+func TestAutoDecisionLabelClassifyAndCacheable(t *testing.T) {
+	tests := []struct {
+		name          string
+		res           decider.Result
+		err           error
+		want          AutoDecisionLabel
+		wantCacheable bool
+	}{
+		{
+			name:          "approved",
+			res:           decider.Result{Approved: true, Choice: decider.ChoiceApprove},
+			want:          AutoDecisionApprove,
+			wantCacheable: false,
+		},
+		{
+			name:          "denied",
+			res:           decider.Result{Approved: false, Choice: decider.ChoiceDeny, Reason: decider.ReasonDenied},
+			want:          AutoDecisionDeny,
+			wantCacheable: true,
+		},
+		{
+			name:          "low_confidence",
+			res:           decider.Result{Approved: false, Choice: decider.ChoiceApprove, Reason: decider.ReasonLowConfidence},
+			want:          AutoDecisionLowConfidence,
+			wantCacheable: true,
+		},
+		{
+			name:          "refusal",
+			err:           &decider.CallError{Kind: decider.ErrKindRefusal},
+			want:          AutoDecisionRefusal,
+			wantCacheable: true,
+		},
+		{
+			name:          "timeout_call_error",
+			err:           &decider.CallError{Kind: decider.ErrKindTimeout},
+			want:          AutoDecisionTimeout,
+			wantCacheable: false,
+		},
+		{
+			name:          "timeout_deadline",
+			err:           context.DeadlineExceeded,
+			want:          AutoDecisionTimeout,
+			wantCacheable: false,
+		},
+		{
+			name:          "invalid_response",
+			err:           &decider.CallError{Kind: decider.ErrKindInvalidResponse},
+			want:          AutoDecisionInvalidResponse,
+			wantCacheable: false,
+		},
+		{
+			name:          "model_mismatch",
+			err:           &decider.CallError{Kind: decider.ErrKindModelMismatch},
+			want:          AutoDecisionModelMismatch,
+			wantCacheable: false,
+		},
+		{
+			name:          "transport_error",
+			err:           &decider.CallError{Kind: decider.ErrKindTransport},
+			want:          AutoDecisionError,
+			wantCacheable: false,
+		},
+		{
+			name:          "generic_error",
+			err:           errors.New("boom"),
+			want:          AutoDecisionError,
+			wantCacheable: false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyDecisionAuditLabel(tc.res, tc.err)
+			if got != tc.want {
+				t.Fatalf("classifyDecisionAuditLabel = %q, want %q", got, tc.want)
+			}
+			if got.cacheable() != tc.wantCacheable {
+				t.Fatalf("%q.cacheable() = %v, want %v", got, got.cacheable(), tc.wantCacheable)
+			}
+		})
+	}
+	if AutoDecisionRateLimited.cacheable() {
+		t.Fatalf("%q.cacheable() = true, want false", AutoDecisionRateLimited)
+	}
 }

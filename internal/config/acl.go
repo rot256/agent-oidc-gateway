@@ -43,7 +43,7 @@ type AccessEntry struct {
 	Principals        []string
 	Decider           string
 	AutoMinConfidence *float64
-	AutoFallback      string
+	AutoFallback      AutoFallback
 	MaxRedemptions    *int32
 	// Lifetimes overrides Bxtion-wide default and maximum grant
 	// lifetime for the pairs this entry's rules cover.
@@ -355,10 +355,11 @@ func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 				if haveAutoFallback {
 					return &AccessEntryError{Reason: AccessEntryDuplicateAutoFallback}
 				}
-				if node.Kind != yaml.ScalarNode || node.Tag != "!!str" || (node.Value != AutoFallbackEscalate && node.Value != AutoFallbackRefuse) {
+				fallback := AutoFallback(node.Value)
+				if node.Kind != yaml.ScalarNode || node.Tag != "!!str" || (fallback != AutoFallbackEscalate && fallback != AutoFallbackRefuse) {
 					return &AccessEntryError{Reason: AccessEntryInvalidAutoFallback}
 				}
-				entry.AutoFallback, haveAutoFallback = node.Value, true
+				entry.AutoFallback, haveAutoFallback = fallback, true
 			case "max-redemptions":
 				if entry.MaxRedemptions != nil {
 					return &AccessEntryError{Reason: AccessEntryDuplicateMaxRedemptions}

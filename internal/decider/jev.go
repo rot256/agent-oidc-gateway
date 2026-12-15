@@ -33,7 +33,7 @@ type JevClient struct {
 }
 
 // Kind returns config.DeciderKindJev.
-func (c *JevClient) Kind() string { return config.DeciderKindJev }
+func (c *JevClient) Kind() config.DeciderKind { return config.DeciderKindJev }
 
 type jevRequest struct {
 	Model     string                 `json:"model"`
@@ -44,7 +44,7 @@ type jevRequest struct {
 type jevQuestion struct {
 	Type         string            `json:"type"`
 	Instructions string            `json:"instructions"`
-	Criteria     map[string]string `json:"criteria"`
+	Criteria     map[Choice]string `json:"criteria"`
 }
 
 type jevResponse struct {
@@ -53,7 +53,7 @@ type jevResponse struct {
 }
 
 type jevAnswer struct {
-	Choice        string             `json:"choice"`
+	Choice        Choice             `json:"choice"`
 	Probabilities map[string]float64 `json:"probabilities"`
 	Confidence    *float64           `json:"confidence"`
 }
@@ -91,7 +91,7 @@ func (c *JevClient) Decide(ctx context.Context, in Input, opts Options) (Result,
 			"decision": {
 				Type:         "choice",
 				Instructions: jevDecisionInstructions,
-				Criteria: map[string]string{
+				Criteria: map[Choice]string{
 					ChoiceApprove: jevApproveCriteria,
 					ChoiceDeny:    jevDenyCriteria,
 				},
@@ -167,7 +167,7 @@ func (c *JevClient) Decide(ctx context.Context, in Input, opts Options) (Result,
 		probs[k] = v
 	}
 	if len(probs) > 0 {
-		chosenProb, hasChosen := probs[ans.Choice]
+		chosenProb, hasChosen := probs[string(ans.Choice)]
 		if !hasChosen {
 			return Result{}, &CallError{Kind: ErrKindInvalidResponse}
 		}

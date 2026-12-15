@@ -17,12 +17,20 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
+// DeciderKind identifies the automatic decider backend configured under
+// top-level `deciders:`.
+type DeciderKind string
+
+// AutoFallback identifies what happens when an automatic decider does not
+// approve a request.
+type AutoFallback string
+
 const (
 	// DeciderKindJev selects the Jev (SystemOne) HTTP decision API.
-	DeciderKindJev = "jev"
+	DeciderKindJev DeciderKind = "jev"
 	// DeciderKindOpenAI selects an OpenAI-compatible chat completions API
 	// with structured JSON schema output.
-	DeciderKindOpenAI = "openai"
+	DeciderKindOpenAI DeciderKind = "openai"
 
 	// DefaultJevEndpoint is used when a Jev decider omits endpoint:.
 	DefaultJevEndpoint = "https://api.typesafe.ai/v1/systemone"
@@ -53,10 +61,10 @@ const (
 
 	// AutoFallbackEscalate escalates non-approved auto decisions to human
 	// approval when a human approver is configured for the rule.
-	AutoFallbackEscalate = "escalate"
+	AutoFallbackEscalate AutoFallback = "escalate"
 	// AutoFallbackRefuse refuses the request immediately when an auto
 	// decision does not approve.
-	AutoFallbackRefuse = "refuse"
+	AutoFallbackRefuse AutoFallback = "refuse"
 
 	maxDeciderNameLength   = 64
 	maxDeciderModelLength  = 128
@@ -102,7 +110,7 @@ func (c *DeciderCacheTTL) UnmarshalYAML(value *yaml.Node) error {
 
 // DeciderConfig configures one named automatic decider under top-level `deciders:`.
 type DeciderConfig struct {
-	Kind              string           `yaml:"kind"`
+	Kind              DeciderKind      `yaml:"kind"`
 	Endpoint          string           `yaml:"endpoint,omitempty"`
 	Model             string           `yaml:"model"`
 	AcceptModels      []string         `yaml:"accept-models,omitempty"`
@@ -333,9 +341,9 @@ type AutoPolicy struct {
 	Group             string
 	Rule              string
 	Decider           string
-	DeciderKind       string
+	DeciderKind       DeciderKind
 	MinConfidence     float64
-	Fallback          string
+	Fallback          AutoFallback
 	MaxCallsPerMinute int
 	ApprovalCache     DeciderCacheTTL
 	DenialCache       DeciderCacheTTL

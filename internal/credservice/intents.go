@@ -172,10 +172,48 @@ func (d cachedDecision) isExpired(now time.Time) bool {
 	return !d.expiresAt.IsZero() && !now.Before(d.expiresAt)
 }
 
+// DecidedBy identifies which subsystem produced an auto_decision audit entry.
+type DecidedBy string
+
+const (
+	DecidedByCache     DecidedBy = "cache"
+	DecidedByBudget    DecidedBy = "budget"
+	DecidedByRateLimit DecidedBy = "rate_limit"
+	DecidedByDecider   DecidedBy = "decider"
+)
+
+// AutoDecisionLabel classifies the outcome recorded on an auto_decision audit
+// entry and in the per-intent denial cache.
+type AutoDecisionLabel string
+
+const (
+	AutoDecisionApprove         AutoDecisionLabel = "approve"
+	AutoDecisionDeny            AutoDecisionLabel = "deny"
+	AutoDecisionLowConfidence   AutoDecisionLabel = "low_confidence"
+	AutoDecisionRefusal         AutoDecisionLabel = "refusal"
+	AutoDecisionTimeout         AutoDecisionLabel = "timeout"
+	AutoDecisionInvalidResponse AutoDecisionLabel = "invalid_response"
+	AutoDecisionModelMismatch   AutoDecisionLabel = "model_mismatch"
+	AutoDecisionRateLimited     AutoDecisionLabel = "rate_limited"
+	AutoDecisionError           AutoDecisionLabel = "error"
+)
+
+// cacheable reports whether an automatic non-approval should be placed in the
+// per-intent denial cache. Transient failures (timeouts, transport errors,
+// invalid responses, model mismatches, rate limits) are not cached.
+func (l AutoDecisionLabel) cacheable() bool {
+	switch l {
+	case AutoDecisionDeny, AutoDecisionLowConfidence, AutoDecisionRefusal:
+		return true
+	default:
+		return false
+	}
+}
+
 type cachedDenial struct {
 	terms       cachedDecisionTerms
 	fingerprint string
-	reason      string
+	reason      AutoDecisionLabel
 	decider     string
 	model       string
 	confidence  *float64
@@ -1196,15 +1234,15 @@ func (c *memoryCore) buildDeciderInputLocked(it *intentState, ps pairWithSpec, a
 	}
 }
 
-func (c *memoryCore) auditAutoDecisionLocked(sessionID, client, intentID, permission, target, deciderName, decidedBy, decision, model string, confidence *float64, fallback string) {
+func (c *memoryCore) auditAutoDecisionLocked(sessionID, client, intentID, permission, target, deciderName string, decidedBy DecidedBy, decision AutoDecisionLabel, model string, confidence *float64, fallback config.AutoFallback) {
 	args := []any{
 		"session", sessionID,
 		"client", client,
 		"intent", intentID,
 		"permission", permission,
 		"decider", deciderName,
-		"decided_by", decidedBy,
-		"decision", decision,
+		"decided_by", string(decidedBy),
+		"decision", string(decision),
 	}
 	if target != "" {
 		args = append(args, "target", target)
@@ -1216,40 +1254,40 @@ func (c *memoryCore) auditAutoDecisionLocked(sessionID, client, intentID, permis
 		args = append(args, "confidence", *confidence)
 	}
 	if fallback != "" {
-		args = append(args, "fallback", fallback)
+		args = append(args, "fallback", string(fallback))
 	}
 	c.queueInfoLocked("auto_decision", args...)
 }
 
-func classifyDecisionAuditLabel(res decider.Result, err error) string {
+func classifyDecisionAuditLabel(res decider.Result, err error) AutoDecisionLabel {
 	if err != nil {
 		var ce *decider.CallError
 		if errors.As(err, &ce) {
 			switch ce.Kind {
 			case decider.ErrKindTimeout:
-				return "timeout"
+				return AutoDecisionTimeout
 			case decider.ErrKindInvalidResponse:
-				return "invalid_response"
+				return AutoDecisionInvalidResponse
 			case decider.ErrKindModelMismatch:
-				return "model_mismatch"
+				return AutoDecisionModelMismatch
 			case decider.ErrKindRefusal:
-				return "refusal"
+				return AutoDecisionRefusal
 			default:
-				return "error"
+				return AutoDecisionError
 			}
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return "timeout"
+			return AutoDecisionTimeout
 		}
-		return "error"
+		return AutoDecisionError
 	}
 	if res.Approved {
-		return "approve"
+		return AutoDecisionApprove
 	}
 	if res.Reason == decider.ReasonLowConfidence {
-		return "low_confidence"
+		return AutoDecisionLowConfidence
 	}
-	return "deny"
+	return AutoDecisionDeny
 }
 
 const (
@@ -1472,7 +1510,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 			return autoEvalOutcome{kind: autoOutcomeApproved, meta: meta, clampedSpec: clampedSpec, policy: pol, unlocked: unlocked}, nil
 		}
 		if denied, hit := it.lookupDenyCacheLocked(key, fp, reqTerms, now); hit {
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "cache", denied.reason, denied.model, denied.confidence, pol.Fallback)
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, DecidedByCache, denied.reason, denied.model, denied.confidence, pol.Fallback)
 			return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
 		}
 		deciderTimeout := config.DefaultDeciderTimeout
@@ -1482,7 +1520,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 		if flight := it.inflight[key]; flight != nil && flight.fingerprint == fp {
 			waitCtx, cancelWait, hasBudget := explicitDeciderCallContext(ctx, deciderTimeout)
 			if !hasBudget {
-				c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "budget", "timeout", "", nil, pol.Fallback)
+				c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, DecidedByBudget, AutoDecisionTimeout, "", nil, pol.Fallback)
 				return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
 			}
 			waitCh := flight.done
@@ -1509,7 +1547,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 				s = *sPtr
 				if s != nil {
 					if itNow := s.intents[intentID]; itNow.isLive(now) {
-						c.auditAutoDecisionLocked(s.id, s.client, itNow.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "budget", "timeout", "", nil, pol.Fallback)
+						c.auditAutoDecisionLocked(s.id, s.client, itNow.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, DecidedByBudget, AutoDecisionTimeout, "", nil, pol.Fallback)
 					}
 				}
 				return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: true}, nil
@@ -1519,7 +1557,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 		if it.callActive {
 			waitCtx, cancelWait, hasBudget := explicitDeciderCallContext(ctx, deciderTimeout)
 			if !hasBudget {
-				c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "budget", "timeout", "", nil, pol.Fallback)
+				c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, DecidedByBudget, AutoDecisionTimeout, "", nil, pol.Fallback)
 				return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
 			}
 			waitCh := it.callDone
@@ -1546,7 +1584,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 				s = *sPtr
 				if s != nil {
 					if itNow := s.intents[intentID]; itNow.isLive(now) {
-						c.auditAutoDecisionLocked(s.id, s.client, itNow.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "budget", "timeout", "", nil, pol.Fallback)
+						c.auditAutoDecisionLocked(s.id, s.client, itNow.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, DecidedByBudget, AutoDecisionTimeout, "", nil, pol.Fallback)
 					}
 				}
 				return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: true}, nil
@@ -1554,12 +1592,12 @@ func (c *memoryCore) decideExplicitPairLocked(
 			continue
 		}
 		if ok, retryAfter := it.allowDeciderCallLocked(now, pol.MaxCallsPerMinute); !ok {
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "rate_limit", "rate_limited", "", nil, pol.Fallback)
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, DecidedByRateLimit, AutoDecisionRateLimited, "", nil, pol.Fallback)
 			return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked, rateLimited: true, retryAfter: retryAfter}, nil
 		}
 		decClient := c.deciders[pol.Decider]
 		if decClient == nil {
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "decider", "error", "", nil, pol.Fallback)
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, DecidedByDecider, AutoDecisionError, "", nil, pol.Fallback)
 			return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
 		}
 		if err := ctx.Err(); err != nil {
@@ -1567,7 +1605,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 		}
 		callCtx, cancelCall, hasBudget := explicitDeciderCallContext(ctx, deciderTimeout)
 		if !hasBudget {
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "budget", "timeout", "", nil, pol.Fallback)
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, DecidedByBudget, AutoDecisionTimeout, "", nil, pol.Fallback)
 			return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
 		}
 
@@ -1624,7 +1662,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 		// Audit the completed decider call before post-unlock refresh/stale
 		// checks can return an error (including reload, fence, or parent
 		// context cancellation).
-		c.auditAutoDecisionLocked(sessionID, sessionClient, intentID, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "decider", label, res.Model, confCopy, auditFallback)
+		c.auditAutoDecisionLocked(sessionID, sessionClient, intentID, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, DecidedByDecider, label, res.Model, confCopy, auditFallback)
 
 		if err := c.refreshExplicitAfterUnlockLocked(ctx, identity, fence, cfg, id, sPtr, nowPtr); err != nil {
 			releaseFlight()
@@ -1676,7 +1714,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 			return autoEvalOutcome{kind: autoOutcomeApproved, meta: meta, clampedSpec: reclampedSpec, policy: pol, unlocked: true}, nil
 		}
 
-		if label == "deny" || label == "low_confidence" || label == "refusal" {
+		if label.cacheable() {
 			itNow.putDenyCacheLocked(key, cachedDenial{
 				terms:       reqTerms,
 				fingerprint: fp,
@@ -1848,12 +1886,12 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 				cacheGen:       it.cacheGen,
 				fromCache:      true,
 			}
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), cached.decider, "cache", "approve", cached.model, cached.confidence, "")
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), cached.decider, DecidedByCache, AutoDecisionApprove, cached.model, cached.confidence, "")
 			return c.installAutoIntentGrantLocked(s, ps, binding, grantID, meta, now), nil
 		}
 
 		if denied, hit := it.lookupDenyCacheLocked(key, fp, reqTerms, now); hit {
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, "cache", denied.reason, denied.model, denied.confidence, pol.Fallback)
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByCache, denied.reason, denied.model, denied.confidence, pol.Fallback)
 			return nil, nil
 		}
 
@@ -1886,13 +1924,13 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		}
 
 		if ok, retryAfter := it.allowDeciderCallLocked(now, pol.MaxCallsPerMinute); !ok {
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, "rate_limit", "rate_limited", "", nil, pol.Fallback)
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByRateLimit, AutoDecisionRateLimited, "", nil, pol.Fallback)
 			return nil, &AutoDecideRateLimitError{RetryAfter: retryAfter}
 		}
 
 		decClient := c.deciders[pol.Decider]
 		if decClient == nil {
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, "decider", "error", "", nil, pol.Fallback)
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByDecider, AutoDecisionError, "", nil, pol.Fallback)
 			return nil, nil
 		}
 		if s.grantCount()+1 > maxLiveGrantsPerIdentity {
@@ -1943,7 +1981,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		if callErr == nil && res.Approved {
 			auditFallback = ""
 		}
-		c.auditAutoDecisionLocked(sessionID, sessionClient, intentID, pair.Permission, pair.Target.String(), pol.Decider, "decider", label, res.Model, confCopy, auditFallback)
+		c.auditAutoDecisionLocked(sessionID, sessionClient, intentID, pair.Permission, pair.Target.String(), pol.Decider, DecidedByDecider, label, res.Model, confCopy, auditFallback)
 
 		if cfg != c.cfg {
 			releaseFlight()
@@ -1973,7 +2011,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		reqTerms = termsForPairWithSpec(ps, reIsClamped)
 
 		if callErr != nil || !res.Approved {
-			if label == "deny" || label == "low_confidence" || label == "refusal" {
+			if label.cacheable() {
 				itNow.putDenyCacheLocked(key, cachedDenial{
 					terms:       reqTerms,
 					fingerprint: fp,

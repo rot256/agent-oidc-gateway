@@ -1430,7 +1430,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		var g *grantState
 		if meta, isIntent := autoIntentMeta[i]; isIntent {
 			if meta.fromCache {
-				c.auditAutoDecisionLocked(s.id, s.client, meta.intentID, item.pair.Permission, item.pair.Target.String(), meta.deciderName, "cache", "approve", meta.model, meta.confidence, "")
+				c.auditAutoDecisionLocked(s.id, s.client, meta.intentID, item.pair.Permission, item.pair.Target.String(), meta.deciderName, DecidedByCache, AutoDecisionApprove, meta.model, meta.confidence, "")
 			}
 			g = c.installAutoIntentGrantLocked(s, item.pairWithSpec, bindings[repoSlug(item.pair)], gid, meta, now)
 		} else {

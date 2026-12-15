@@ -18,15 +18,23 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
+// Choice is the binary decision returned by a decider backend.
+type Choice string
+
+// Reason describes why a decider did not approve a request. Known
+// machine-classified reasons are defined below; OpenAI deciders may also return
+// a sanitized freeform explanation.
+type Reason string
+
 const (
 	// ChoiceApprove and ChoiceDeny are the two valid decider outcomes.
-	ChoiceApprove = "approve"
-	ChoiceDeny    = "deny"
+	ChoiceApprove Choice = "approve"
+	ChoiceDeny    Choice = "deny"
 
 	// ReasonLowConfidence is set when Jev chose "approve" below threshold.
-	ReasonLowConfidence = "low_confidence"
+	ReasonLowConfidence Reason = "low_confidence"
 	// ReasonDenied is set when the decider chose "deny".
-	ReasonDenied = "denied"
+	ReasonDenied Reason = "denied"
 
 	maxResponseBytes = 256 << 10
 	maxModelBytes    = 128
@@ -66,11 +74,11 @@ type Options struct {
 // Result is the structured outcome returned by a decider call.
 type Result struct {
 	Approved      bool
-	Choice        string
+	Choice        Choice
 	Confidence    *float64
 	Probabilities map[string]float64
 	Model         string
-	Reason        string
+	Reason        Reason
 }
 
 // ErrorKind classifies a decider call failure.
@@ -121,7 +129,7 @@ func (e *CallError) Unwrap() error { return ErrDeciderFailed }
 
 // Decider evaluates whether a structured request fits an approved intent.
 type Decider interface {
-	Kind() string
+	Kind() config.DeciderKind
 	Decide(ctx context.Context, in Input, opts Options) (Result, error)
 }
 
@@ -293,7 +301,7 @@ func endsWithVersionSegment(pattern string) bool {
 	return isVersionSuffix(pattern[idx+1:])
 }
 
-func sanitizeReason(raw string) string {
+func sanitizeReason(raw string) Reason {
 	s := strings.TrimSpace(raw)
 	if s == "" || !utf8.ValidString(s) {
 		return ""
@@ -309,7 +317,7 @@ func sanitizeReason(raw string) string {
 			break
 		}
 	}
-	return strings.TrimSpace(b.String())
+	return Reason(strings.TrimSpace(b.String()))
 }
 
 // normalizedInput returns a copy of in with non-nil slices so JSON encoding

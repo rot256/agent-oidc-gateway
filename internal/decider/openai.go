@@ -29,7 +29,7 @@ type OpenAIClient struct {
 }
 
 // Kind returns config.DeciderKindOpenAI.
-func (c *OpenAIClient) Kind() string { return config.DeciderKindOpenAI }
+func (c *OpenAIClient) Kind() config.DeciderKind { return config.DeciderKindOpenAI }
 
 type openAIRequest struct {
 	Model          string               `json:"model"`
@@ -65,7 +65,7 @@ type openAIResponse struct {
 }
 
 type openAIDecisionPayload struct {
-	Decision string `json:"decision"`
+	Decision Choice `json:"decision"`
 	Reason   string `json:"reason"`
 }
 
@@ -74,7 +74,7 @@ var openAIDecisionSchema = map[string]any{
 	"properties": map[string]any{
 		"decision": map[string]any{
 			"type": "string",
-			"enum": []string{ChoiceApprove, ChoiceDeny},
+			"enum": []Choice{ChoiceApprove, ChoiceDeny},
 		},
 		"reason": map[string]any{
 			"type": "string",

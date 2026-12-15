@@ -429,7 +429,7 @@ func TestModelMatchingPolicyMatrix(t *testing.T) {
 	}
 	suites := []struct {
 		name         string
-		kind         string
+		kind         config.DeciderKind
 		configured   string
 		acceptModels []string
 		checks       []check
