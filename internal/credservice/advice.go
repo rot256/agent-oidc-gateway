@@ -8,6 +8,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
@@ -337,7 +338,7 @@ func ownBranchPair(pair grants.Pair, prefix agentpki.BranchPrefix) (grants.Pair,
 // gw add command, or, when policy refuses the pair, that the agent must ask
 // the human and the allowed alternative if there is one.
 func MissingGrantMessage(pair grants.Pair, advice PairAdvice) string {
-	msg := "Bxtion: access denied: missing " + termtext.EscapeDisplayName(pair.String())
+	msg := errcode.AccessDeniedMissingPrefix + termtext.EscapeDisplayName(pair.String())
 	switch {
 	case !advice.Refused && advice.RequiresIntent:
 		return msg + "; submit an intent with bx intent \"...\" first, then " + pair.RequestHint()
@@ -349,10 +350,10 @@ func MissingGrantMessage(pair grants.Pair, advice PairAdvice) string {
 		if advice.AlternativeStanding {
 			use = standingUseText
 		}
-		return msg + "; Bxtion policy does not allow it: ask the human, or use " +
+		return msg + "; " + errcode.PolicyRefusedText + ": ask the human, or use " +
 			termtext.EscapeDisplayName(alt.String()) + " instead (" + use + ")"
 	default:
-		return msg + "; Bxtion policy does not allow it: ask the human"
+		return msg + "; " + errcode.PolicyRefusedText + ": ask the human"
 	}
 }
 

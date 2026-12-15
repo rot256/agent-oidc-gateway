@@ -18,6 +18,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
 
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/gitident"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
@@ -950,8 +951,8 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 
 func mapSignServerFailure(code int, isTag bool, signPerm string, signRefused bool, rawStderr string, stderr io.Writer) (SignHelperResult, error) {
 	msg := strings.TrimSpace(rawStderr)
-	if strings.HasPrefix(msg, "Bxtion: access denied: missing "+signPerm) {
-		refused := strings.Contains(msg, "Bxtion policy does not allow it") ||
+	if strings.HasPrefix(msg, errcode.AccessDeniedMissingPrefix+signPerm) {
+		refused := strings.Contains(msg, errcode.PolicyRefusedText) ||
 			(signRefused && !strings.Contains(msg, "bx add") && !strings.Contains(msg, "bx intent"))
 		requiresIntent := !refused && strings.Contains(msg, "bx intent")
 		if isTag {
@@ -962,6 +963,13 @@ func mapSignServerFailure(code int, isTag bool, signPerm string, signRefused boo
 			&MissingSignCommitGrantError{Operation: "commit signing", Refused: refused, RequiresIntent: requiresIntent}
 	}
 	if msg != "" {
+		if strings.Contains(strings.ToLower(msg), "rate limit") {
+			if isTag && !strings.Contains(msg, "--no-sign") {
+				msg = strings.TrimRight(msg, ".") + `; retry later or tag without signing with "git tag --no-sign" (or set tag.gpgSign=false)`
+			} else if !isTag && !strings.Contains(msg, "--no-gpg-sign") {
+				msg = strings.TrimRight(msg, ".") + `; retry later or commit without signing with "git commit --no-gpg-sign" (or set commit.gpgSign=false)`
+			}
+		}
 		if stderr != nil {
 			for line := range strings.SplitSeq(msg, "\n") {
 				fmt.Fprintln(stderr, SanitizeDisplayText(line))

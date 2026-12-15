@@ -72,3 +72,14 @@ func All() []string {
 	}
 	return out
 }
+
+const (
+	// AccessDeniedMissingPrefix is the wire stderr prefix Bxtion writes on SSH
+	// channels when an operation lacks a required grant. Shared between
+	// credservice.MissingGrantMessage and gwclient's signing failure mapper so
+	// both sides cannot drift.
+	AccessDeniedMissingPrefix = "Bxtion: access denied: missing "
+	// PolicyRefusedText is the phrase Bxtion writes in SSH missing-grant stderr
+	// when policy forbids the agent from requesting the permission.
+	PolicyRefusedText = "Bxtion policy does not allow it"
+)

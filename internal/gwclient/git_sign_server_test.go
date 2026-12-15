@@ -22,6 +22,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
@@ -334,10 +336,10 @@ func TestRunSignHelperServerDecidedSigning(t *testing.T) {
 		}
 	})
 
-	// 5. Rate-limit refusal from auto-decider -> preserved verbatim, not masked as missing grant.
+	// 5. Rate-limit refusal from auto-decider -> preserved with unsigned-commit/tag hint, not masked as missing grant.
 	t.Run("no-grant-server-rate-limited", func(t *testing.T) {
 		setHandler(func(cmd string, payload []byte) (string, string, uint32) {
-			return "", "Bxtion: automatic decider is rate limited, retry after 12 s\n", 1
+			return "", "Bxtion: automatic decider is rate limited, retry after 12 s.\n", 1
 		})
 		buf := writeBuf("rate-limited", testUnsignedCommitPayload("Signer One", "one@example.com"))
 		var stderr bytes.Buffer
@@ -351,8 +353,25 @@ func TestRunSignHelperServerDecidedSigning(t *testing.T) {
 		if err != nil || res.ExitCode != 1 {
 			t.Fatalf("RunSignHelper = (%+v, %v), want exit 1 nil (stderr written)", res, err)
 		}
-		if !strings.Contains(stderr.String(), "rate limited, retry after 12 s") {
-			t.Fatalf("stderr = %q, want rate limit message", stderr.String())
+		if !strings.Contains(stderr.String(), "rate limited, retry after 12 s") || !strings.Contains(stderr.String(), "--no-gpg-sign") {
+			t.Fatalf("stderr = %q, want rate limit message with --no-gpg-sign hint", stderr.String())
+		}
+
+		// Tag signing rate limit mentions --no-sign.
+		tagBuf := writeBuf("rate-limited-tag", testUnsignedTagPayload("Signer One", "one@example.com"))
+		var tagStderr bytes.Buffer
+		res, err = RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, tagBuf}, SignHelperOptions{
+			Cwd:     workDir,
+			Getenv:  getenv,
+			Environ: env,
+			Now:     gw.Now,
+			Stderr:  &tagStderr,
+		})
+		if err != nil || res.ExitCode != 1 {
+			t.Fatalf("RunSignHelper tag = (%+v, %v), want exit 1 nil (stderr written)", res, err)
+		}
+		if !strings.Contains(tagStderr.String(), "rate limited, retry after 12 s") || !strings.Contains(tagStderr.String(), "--no-sign") {
+			t.Fatalf("tag stderr = %q, want rate limit message with --no-sign hint", tagStderr.String())
 		}
 	})
 
@@ -389,4 +408,52 @@ func TestRunSignHelperServerDecidedSigning(t *testing.T) {
 			t.Fatalf("capsHits=%d sshCalls=%d, want 1/1", gw.capsHits.Load(), sshCalls.Load())
 		}
 	})
+}
+
+// TestMapSignServerFailureMatchesCredserviceMissingGrantMessage ensures
+// mapSignServerFailure stays in sync with credservice.MissingGrantMessage via
+// the shared errcode wire constants across commit and tag signing.
+func TestMapSignServerFailureMatchesCredserviceMissingGrantMessage(t *testing.T) {
+	cases := []struct {
+		name          string
+		isTag         bool
+		perm          string
+		advice        credservice.PairAdvice
+		wantRefused   bool
+		wantReqIntent bool
+	}{
+		{"commit_missing", false, sshpolicy.PermSignCommit, credservice.PairAdvice{}, false, false},
+		{"commit_requires_intent", false, sshpolicy.PermSignCommit, credservice.PairAdvice{RequiresIntent: true}, false, true},
+		{"commit_refused", false, sshpolicy.PermSignCommit, credservice.PairAdvice{Refused: true}, true, false},
+		{"tag_missing", true, sshpolicy.PermSignTag, credservice.PairAdvice{}, false, false},
+		{"tag_requires_intent", true, sshpolicy.PermSignTag, credservice.PairAdvice{RequiresIntent: true}, false, true},
+		{"tag_refused", true, sshpolicy.PermSignTag, credservice.PairAdvice{Refused: true}, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pair := grants.Pair{Permission: tc.perm}
+			wireMsg := credservice.MissingGrantMessage(pair, tc.advice) + "\n"
+			res, err := mapSignServerFailure(1, tc.isTag, tc.perm, tc.advice.Refused, wireMsg, nil)
+			if res.ExitCode != 1 {
+				t.Fatalf("ExitCode = %d, want 1", res.ExitCode)
+			}
+			if tc.isTag {
+				var tagErr *MissingSignTagGrantError
+				if !errors.As(err, &tagErr) || !errors.Is(err, ErrMissingSignTagGrant) {
+					t.Fatalf("err = %T (%v), want *MissingSignTagGrantError", err, err)
+				}
+				if tagErr.Refused != tc.wantRefused || tagErr.RequiresIntent != tc.wantReqIntent {
+					t.Fatalf("tagErr = %+v, want Refused=%v RequiresIntent=%v", tagErr, tc.wantRefused, tc.wantReqIntent)
+				}
+				return
+			}
+			var commitErr *MissingSignCommitGrantError
+			if !errors.As(err, &commitErr) || !errors.Is(err, ErrMissingSignCommitGrant) {
+				t.Fatalf("err = %T (%v), want *MissingSignCommitGrantError", err, err)
+			}
+			if commitErr.Refused != tc.wantRefused || commitErr.RequiresIntent != tc.wantReqIntent {
+				t.Fatalf("commitErr = %+v, want Refused=%v RequiresIntent=%v", commitErr, tc.wantRefused, tc.wantReqIntent)
+			}
+		})
+	}
 }
