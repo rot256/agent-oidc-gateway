@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync/atomic"
 	"syscall"
@@ -390,6 +391,22 @@ func TestWaitChildSingleOwnerPreservesExitAndRelaysStop(t *testing.T) {
 	})
 }
 
+// linuxPipedCorePattern reports whether this Linux kernel pipes core dumps
+// to a user-space helper (e.g. apport/systemd-coredump). On Linux, execve(2)
+// resets PR_SET_DUMPABLE=1 and a piped core_pattern ignores RLIMIT_CORE=0 and
+// still sets WCOREDUMP on the exec'd /bin/kill process, even though bx's
+// address space was already wiped by execve and no core file is written.
+// Production Linux supervision uses native_linux.go (PR_SET_DUMPABLE=0 without
+// execve); execKillSignal is the darwin production path, where RLIMIT_CORE=0
+// unconditionally prevents WCOREDUMP.
+func linuxPipedCorePattern() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	pat, err := os.ReadFile("/proc/sys/kernel/core_pattern")
+	return err == nil && bytes.HasPrefix(bytes.TrimSpace(pat), []byte("|"))
+}
+
 // TestExecKillSignalMatchesNativeTermination exercises the darwin signal-replay
 // path (execKillSignal: RLIMIT_CORE=0 + exec /bin/kill) in real child processes
 // for both normal fatal signals (SIGTERM, SIGHUP including inherited SIG_IGN)
@@ -400,6 +417,7 @@ func TestExecKillSignalMatchesNativeTermination(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	pipedCore := linuxPipedCorePattern()
 	for _, sig := range []syscall.Signal{
 		syscall.SIGTERM,
 		syscall.SIGHUP,
@@ -408,8 +426,10 @@ func TestExecKillSignalMatchesNativeTermination(t *testing.T) {
 		syscall.SIGSEGV,
 	} {
 		t.Run(unix.SignalName(sig), func(t *testing.T) {
+			work := t.TempDir()
 			var stderr bytes.Buffer
 			cmd := exec.Command(exe)
+			cmd.Dir = work
 			cmd.Env = append(os.Environ(), "GW_TEST_EXEC_KILL_SIGNAL="+strconv.Itoa(int(sig)))
 			cmd.Stderr = &stderr
 			_ = cmd.Run()
@@ -420,9 +440,12 @@ func TestExecKillSignalMatchesNativeTermination(t *testing.T) {
 			if !ok {
 				t.Fatalf("signal %v: non-unix WaitStatus", sig)
 			}
-			if !ws.Signaled() || ws.Signal() != sig || ws.CoreDump() {
-				t.Fatalf("signal %v: signaled=%v gotSig=%v coreDump=%v exitCode=%d stderr=%q",
-					sig, ws.Signaled(), ws.Signal(), ws.CoreDump(), ws.ExitStatus(), stderr.String())
+			if !ws.Signaled() || ws.Signal() != sig || (!pipedCore && ws.CoreDump()) {
+				t.Fatalf("signal %v: signaled=%v gotSig=%v coreDump=%v (pipedCore=%v) exitCode=%d stderr=%q",
+					sig, ws.Signaled(), ws.Signal(), ws.CoreDump(), pipedCore, ws.ExitStatus(), stderr.String())
+			}
+			if entries, err := os.ReadDir(work); err != nil || len(entries) != 0 {
+				t.Fatalf("signal %v: unexpected files in work dir (core dump?): entries=%v err=%v", sig, entries, err)
 			}
 			if stderr.Len() != 0 {
 				t.Fatalf("signal %v: unexpected stderr (Go stack trace?): %q", sig, stderr.String())
