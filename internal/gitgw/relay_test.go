@@ -909,10 +909,10 @@ func TestForwardedPushLogsWhenAgentStopsReading(t *testing.T) {
 		// returns, so pushCtx.Err() is guaranteed to be nil when finishRelay
 		// checks whether the dropped agent pipe should log git_relay_failed.
 		var hookOnce sync.Once
-		var hookRan atomic.Bool
+		hookDone := make(chan struct{})
 		e.h.beforeCancelOp = func(opDone <-chan struct{}) {
 			hookOnce.Do(func() {
-				hookRan.Store(true)
+				defer close(hookDone)
 				select {
 				case <-opDone:
 				case <-time.After(5 * time.Second):
@@ -990,8 +990,11 @@ func TestForwardedPushLogsWhenAgentStopsReading(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("HandleExec did not exit after Bastion Close")
 		}
-		if !hookRan.Load() {
-			t.Fatal("beforeCancelOp hook did not run during Bastion Close")
+		// The shutdown callback can finish after Close returns.
+		select {
+		case <-hookDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("beforeCancelOp hook did not finish during Bastion Close")
 		}
 
 		if e.logBuf.String() != beforeCloseLog {
