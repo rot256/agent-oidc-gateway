@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
 )
 
@@ -247,5 +249,103 @@ func TestInvocationConnectBoundaries(t *testing.T) {
 	if err == nil {
 		_ = conn.Close()
 		t.Fatal("proxy listener remained after exit")
+	}
+}
+
+func TestInvocationPreservesGatewayErrorHeaderOnBastionRefusals(t *testing.T) {
+	cases := []struct {
+		name        string
+		status      int
+		code        errcode.Code
+		contentType string
+		body        string
+		wantMessage string
+	}{
+		{
+			name:        "401_unauthorized_json",
+			status:      http.StatusUnauthorized,
+			code:        errcode.Unauthorized,
+			contentType: "application/json",
+			body:        errcode.Body(errcode.Unauthorized, "Client certificate required."),
+			wantMessage: "Client certificate required.",
+		},
+		{
+			name:        "426_upgrade_required_plain_text",
+			status:      http.StatusUpgradeRequired,
+			code:        errcode.UpgradeRequired,
+			contentType: "text/plain; charset=utf-8",
+			body:        "Upgrade bx to v0.4.0 or later.\n",
+			wantMessage: "Upgrade bx to v0.4.0 or later.",
+		},
+		{
+			name:        "429_limit_reached_json",
+			status:      http.StatusTooManyRequests,
+			code:        errcode.LimitReached,
+			contentType: "application/json",
+			body:        errcode.Body(errcode.LimitReached, "This client has too many active identities."),
+			wantMessage: "This client has too many active identities.",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := Start(t.Context(), time.Now().Add(time.Hour), func(context.Context, string, *http.Request) (*http.Response, error) {
+				h := make(http.Header)
+				h.Set("Content-Type", tc.contentType)
+				h.Set(wire.ErrorHeader, tc.code.String())
+				return &http.Response{
+					StatusCode: tc.status,
+					Header:     h,
+					Body:       io.NopCloser(strings.NewReader(tc.body)),
+				}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = p.Close() }()
+
+			caPEM, err := os.ReadFile(p.CAPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(caPEM) {
+				t.Fatal("failed to parse proxy CA")
+			}
+			u, err := url.Parse(p.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := &http.Client{
+				Transport: &http.Transport{
+					Proxy:           http.ProxyURL(u),
+					TLSClientConfig: &tls.Config{RootCAs: pool},
+				},
+			}
+			resp, err := client.Get("https://" + wire.APIHost + "/user")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != tc.status {
+				t.Fatalf("status = %d, want %d", resp.StatusCode, tc.status)
+			}
+			if got := resp.Header.Get(wire.ErrorHeader); got != tc.code.String() {
+				t.Fatalf("%s = %q, want %q", wire.ErrorHeader, got, tc.code.String())
+			}
+			var decoded struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if decoded.Code != tc.code.String() || decoded.Message != tc.wantMessage {
+				t.Fatalf("decoded = %+v, want code=%q message=%q", decoded, tc.code, tc.wantMessage)
+			}
+			if p.TokenGrantMissing() {
+				t.Fatal("unexpected TokenGrantMissing=true for non-grant refusal")
+			}
+		})
 	}
 }

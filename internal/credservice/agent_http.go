@@ -477,6 +477,9 @@ func writeControlError(w http.ResponseWriter, status int, code errcode.Code, mes
 }
 
 func writeControlProblem(w http.ResponseWriter, status int, problem apiProblem) int {
+	if problem.Code.String() != "" {
+		w.Header().Set(wire.ErrorHeader, problem.Code.String())
+	}
 	return jsonResponse(w, status, struct {
 		Error apiProblem `json:"error"`
 	}{problem})

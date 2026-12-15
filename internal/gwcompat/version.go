@@ -10,6 +10,7 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 )
 
 // v0.4.0 is the first client release that enrolls without sending a slug.
@@ -53,6 +54,7 @@ func Check(ctx context.Context) error {
 
 func Reject(w http.ResponseWriter) int {
 	w.Header().Set(MinimumHeader, Minimum)
+	w.Header().Set("X-Gateway-Error", errcode.UpgradeRequired.String())
 	http.Error(w, "Upgrade bx to "+Minimum+" or later.", http.StatusUpgradeRequired)
 	return http.StatusUpgradeRequired
 }

@@ -103,8 +103,10 @@ func TestAgentGWVersion(t *testing.T) {
 			if tc.rejected {
 				want := "Upgrade bx to " + gwcompat.Minimum + " or later.\n"
 				if out.Code != http.StatusUpgradeRequired || out.Body.String() != want ||
-					out.Header().Get("X-Min-Gw-Version") != gwcompat.Minimum || !strings.HasPrefix(out.Header().Get("Content-Type"), "text/plain") {
-					t.Fatalf("got HTTP %d %v %q, want 426 and %q", out.Code, out.Header(), out.Body.String(), want)
+					out.Header().Get("X-Min-Gw-Version") != gwcompat.Minimum ||
+					out.Header().Get("X-Gateway-Error") != errcode.UpgradeRequired.String() ||
+					!strings.HasPrefix(out.Header().Get("Content-Type"), "text/plain") {
+					t.Fatalf("got HTTP %d %v %q, want 426 with X-Gateway-Error=%s and %q", out.Code, out.Header(), out.Body.String(), errcode.UpgradeRequired, want)
 				}
 				return
 			}

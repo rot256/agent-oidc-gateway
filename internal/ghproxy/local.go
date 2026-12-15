@@ -201,10 +201,14 @@ func (p *Invocation) serve(w http.ResponseWriter, req *http.Request, host string
 	defer resp.Body.Close()
 	if code := resp.Header.Get(wire.ErrorHeader); code != "" {
 		// Native gh prints the top-level message on HTTP failures.
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 		var e struct {
 			Error struct{ Message string }
 		}
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&e)
+		_ = json.Unmarshal(raw, &e)
+		if e.Error.Message == "" {
+			e.Error.Message = strings.TrimSpace(string(raw))
+		}
 		// Older gateways send the same error without the explicit marker.
 		// Leave the advice to the launcher so the invocation prints it once.
 		if code == errcode.GrantMissing.String() &&
