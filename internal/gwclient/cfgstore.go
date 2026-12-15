@@ -111,7 +111,7 @@ func (w *Workspace) writeGeneratedConfig(ctx context.Context, genID, name string
 	}
 	defer syscall.Close(cfgFD)
 	if err := syscall.Fsync(genFD); err != nil {
-		return "", fmt.Errorf("fsync generation directory for %s: %w", name, err)
+		return "", wrapCommitStep(commitStepSyncGenDir, fmt.Errorf("fsync generation directory for %s: %w", name, err))
 	}
 
 	mode := uint32(fileModePrivate)

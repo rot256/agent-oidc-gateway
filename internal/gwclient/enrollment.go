@@ -44,6 +44,11 @@ var (
 	// ErrLocalCommit indicates Bxtion accepted enrollment, but committing
 	// or syncing the workspace state locally failed.
 	ErrLocalCommit = errors.New("local workspace commit failed after Bxtion accepted enrollment")
+
+	// ErrCreatedDirNotOwnerReadable indicates a newly created private
+	// workspace directory could not be opened by its owner (typically due to
+	// a restrictive umask stripping owner read/execute bits).
+	ErrCreatedDirNotOwnerReadable = errors.New("newly created directory is not readable by owner")
 )
 
 // LocalCommitError describes a local filesystem commit or sync failure that
@@ -76,7 +81,7 @@ func (e *LocalCommitError) Error() string {
 	}
 	recovery := e.Recovery
 	if recovery == "" {
-		recovery = localCommitRecovery(e.WorkspacePath, e.Published, detail, e.Err)
+		recovery = localCommitRecovery(e.WorkspacePath, e.Published, e.Err)
 	}
 	return fmt.Sprintf("Bxtion accepted enrollment, but %s for %s failed (%s); %s; %s",
 		op, e.WorkspacePath, detail, pubState, recovery)
@@ -111,12 +116,12 @@ func localCommitCauseDetail(err error) string {
 	}
 }
 
-func localCommitRecovery(wsPath string, published bool, detail string, err error) string {
+func localCommitRecovery(wsPath string, published bool, err error) string {
 	if published {
 		return "verify with \"bx status\""
 	}
 	switch {
-	case strings.Contains(detail, "umask"):
+	case errors.Is(err, ErrCreatedDirNotOwnerReadable):
 		return "fix umask (mode 0700/0600 required) and re-run \"bx init\""
 	case errors.Is(err, syscall.EEXIST), errors.Is(err, syscall.ENOTEMPTY):
 		return fmt.Sprintf("inspect %s and re-run \"bx init\" or set %s to a different directory", wsPath, EnvDir)
@@ -129,33 +134,86 @@ func localCommitRecovery(wsPath string, published bool, detail string, err error
 	}
 }
 
+type commitStep int
+
+const (
+	commitStepNone commitStep = iota
+	commitStepWriteGenRecord
+	commitStepWriteGenKey
+	commitStepCreateGenDir
+	commitStepCreateGensDir
+	commitStepCreateWorkspaceLock
+	commitStepWriteFormatMarker
+	commitStepSyncGenDir
+	commitStepSyncGensDir
+	commitStepPublishCurrentPointer
+)
+
+func (s commitStep) String() string {
+	switch s {
+	case commitStepWriteGenRecord:
+		return "write generation record"
+	case commitStepWriteGenKey:
+		return "write generation key"
+	case commitStepCreateGenDir:
+		return "create generation directory"
+	case commitStepCreateGensDir:
+		return "create gens directory"
+	case commitStepCreateWorkspaceLock:
+		return "create workspace lock"
+	case commitStepWriteFormatMarker:
+		return "write workspace format marker"
+	case commitStepSyncGenDir:
+		return "sync generation directory"
+	case commitStepSyncGensDir:
+		return "sync gens directory"
+	case commitStepPublishCurrentPointer:
+		return "publish current pointer"
+	default:
+		return ""
+	}
+}
+
+type commitStepError struct {
+	Step commitStep
+	Err  error
+}
+
+func (e *commitStepError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return e.Step.String()
+}
+
+func (e *commitStepError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+func wrapCommitStep(step commitStep, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &commitStepError{Step: step, Err: err}
+}
+
 func commitOpFromErr(err error, fallback string) string {
 	if err == nil {
 		return fallback
 	}
-	msg := err.Error()
-	switch {
-	case strings.Contains(msg, "write generation record"):
-		return "write generation record"
-	case strings.Contains(msg, "write generation key"):
-		return "write generation key"
-	case strings.Contains(msg, "create generation directory"):
-		return "create generation directory"
-	case strings.Contains(msg, "create gens directory"):
-		return "create gens directory"
-	case strings.Contains(msg, "create workspace lock"):
-		return "create workspace lock"
-	case strings.Contains(msg, "create workspace format marker"):
-		return "write workspace format marker"
-	case strings.Contains(msg, "fsync generation directory"):
-		return "sync generation directory"
-	case strings.Contains(msg, "fsync gens directory"):
-		return "sync gens directory"
-	case strings.Contains(msg, "publish current generation"):
-		return "publish current pointer"
-	default:
-		return fallback
+	var stepErr *commitStepError
+	if errors.As(err, &stepErr) {
+		if op := stepErr.Step.String(); op != "" {
+			return op
+		}
 	}
+	return fallback
 }
 
 func postPublishDurabilityError(op, wsPath, genID, name string, cause error) error {

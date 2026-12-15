@@ -1615,7 +1615,7 @@ func (w *Workspace) stageAndPublishGenerationCheckedLocked(
 			return nil, false, "", err
 		}
 	} else {
-		return nil, false, "", fmt.Errorf("create gens directory: %w", err)
+		return nil, false, "", wrapCommitStep(commitStepCreateGensDir, fmt.Errorf("create gens directory: %w", err))
 	}
 	defer syscall.Close(gensFD)
 
@@ -1632,7 +1632,7 @@ func (w *Workspace) stageAndPublishGenerationCheckedLocked(
 				ret = gensPath
 			}
 		}
-		return nil, false, ret, fmt.Errorf("create generation directory %s: %w", genID, err)
+		return nil, false, ret, wrapCommitStep(commitStepCreateGenDir, fmt.Errorf("create generation directory %s: %w", genID, err))
 	}
 	var genFiles []trackedEntry
 	cleanupGen := func(extraErr error) string {
@@ -1698,7 +1698,7 @@ func (w *Workspace) stageAndPublishGenerationCheckedLocked(
 		genFiles = append(genFiles, newTrackedEntry(keyFilename, keySt))
 	}
 	if err != nil {
-		return nil, false, cleanupGen(err), fmt.Errorf("write generation key: %w", err)
+		return nil, false, cleanupGen(err), wrapCommitStep(commitStepWriteGenKey, fmt.Errorf("write generation key: %w", err))
 	}
 
 	recJSON, err := strictjson.Marshal(rec, jsontext.WithIndent("  "))
@@ -1711,14 +1711,14 @@ func (w *Workspace) stageAndPublishGenerationCheckedLocked(
 		genFiles = append(genFiles, newTrackedEntry(recordFilename, recSt))
 	}
 	if err != nil {
-		return nil, false, cleanupGen(err), fmt.Errorf("write generation record: %w", err)
+		return nil, false, cleanupGen(err), wrapCommitStep(commitStepWriteGenRecord, fmt.Errorf("write generation record: %w", err))
 	}
 
 	if err := fsyncDirFunc(genFD); err != nil {
-		return nil, false, cleanupGen(nil), fmt.Errorf("fsync generation directory: %w", err)
+		return nil, false, cleanupGen(nil), wrapCommitStep(commitStepSyncGenDir, fmt.Errorf("fsync generation directory: %w", err))
 	}
 	if err := fsyncDirFunc(gensFD); err != nil {
-		return nil, false, cleanupGen(nil), fmt.Errorf("fsync gens directory: %w", err)
+		return nil, false, cleanupGen(nil), wrapCommitStep(commitStepSyncGensDir, fmt.Errorf("fsync gens directory: %w", err))
 	}
 
 	if !expect.replace {
@@ -1732,7 +1732,7 @@ func (w *Workspace) stageAndPublishGenerationCheckedLocked(
 			if errors.Is(pubErr, syscall.EEXIST) {
 				return nil, false, ret, safeWrap("workspace current pointer already exists unexpectedly; leaving it intact", ErrPathRejected)
 			}
-			return nil, false, ret, fmt.Errorf("publish current generation: %w", pubErr)
+			return nil, false, ret, wrapCommitStep(commitStepPublishCurrentPointer, fmt.Errorf("publish current generation: %w", pubErr))
 		}
 		return loaded, true, "", nil
 	}
@@ -1768,7 +1768,7 @@ func (w *Workspace) stageAndPublishGenerationCheckedLocked(
 			// Replacement pointer is already visible: NEVER delete its target generation.
 			return loaded, true, "", pubErr
 		}
-		return nil, false, cleanupGen(pubErr), fmt.Errorf("publish current generation: %w", pubErr)
+		return nil, false, cleanupGen(pubErr), wrapCommitStep(commitStepPublishCurrentPointer, fmt.Errorf("publish current generation: %w", pubErr))
 	}
 
 	return loaded, true, "", nil
@@ -1802,7 +1802,7 @@ func stageGenerationTracked(
 
 	genFD, genSt, err := createPrivateSubdirExclusive(st.gensFD, filepath.Join(stageDir, gensDirName), genID)
 	if err != nil {
-		return nil, fmt.Errorf("create generation directory %s: %w", genID, err)
+		return nil, wrapCommitStep(commitStepCreateGenDir, fmt.Errorf("create generation directory %s: %w", genID, err))
 	}
 	st.genName = genID
 	st.genFD = genFD
@@ -1814,7 +1814,7 @@ func stageGenerationTracked(
 		st.genFiles = append(st.genFiles, newTrackedEntry(keyFilename, keySt))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("write generation key: %w", err)
+		return nil, wrapCommitStep(commitStepWriteGenKey, fmt.Errorf("write generation key: %w", err))
 	}
 
 	recJSON, err := strictjson.Marshal(rec, jsontext.WithIndent("  "))
@@ -1827,14 +1827,14 @@ func stageGenerationTracked(
 		st.genFiles = append(st.genFiles, newTrackedEntry(recordFilename, recSt))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("write generation record: %w", err)
+		return nil, wrapCommitStep(commitStepWriteGenRecord, fmt.Errorf("write generation record: %w", err))
 	}
 
 	if err := fsyncDirFunc(genFD); err != nil {
-		return nil, fmt.Errorf("fsync generation directory: %w", err)
+		return nil, wrapCommitStep(commitStepSyncGenDir, fmt.Errorf("fsync generation directory: %w", err))
 	}
 	if err := fsyncDirFunc(st.gensFD); err != nil {
-		return nil, fmt.Errorf("fsync gens directory: %w", err)
+		return nil, wrapCommitStep(commitStepSyncGensDir, fmt.Errorf("fsync gens directory: %w", err))
 	}
 
 	curSt, curCreated, err := writeFileNoReplaceAtomicSplitSyncAt(st.stageFD, currentFilename, []byte(genID+"\n"))
@@ -1842,7 +1842,7 @@ func stageGenerationTracked(
 		st.rootFiles = append(st.rootFiles, newTrackedEntry(currentFilename, curSt))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("publish current generation: %w", err)
+		return nil, wrapCommitStep(commitStepPublishCurrentPointer, fmt.Errorf("publish current generation: %w", err))
 	}
 	return loaded, nil
 }

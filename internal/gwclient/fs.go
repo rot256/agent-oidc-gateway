@@ -334,7 +334,7 @@ func createPrivateSubdirExclusive(parentFD int, parentDir, name string) (int, sy
 		if isOpenPermErr {
 			return -1, syscall.Stat_t{}, safeWrap(
 				fmt.Sprintf("newly created directory %s is not readable by owner (check umask; mode 0700 is required)", fullName),
-				openOrValErr,
+				fmt.Errorf("%w: %w", ErrCreatedDirNotOwnerReadable, openOrValErr),
 			)
 		}
 		return -1, syscall.Stat_t{}, openOrValErr

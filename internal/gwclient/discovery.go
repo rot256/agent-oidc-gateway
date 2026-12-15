@@ -490,12 +490,12 @@ func initStageLayoutTracked(st *stagedTree, stageDir string) error {
 		st.rootFiles = append(st.rootFiles, newTrackedEntry(lockFilename, lockSt))
 	}
 	if err != nil {
-		return fmt.Errorf("create workspace lock: %w", err)
+		return wrapCommitStep(commitStepCreateWorkspaceLock, fmt.Errorf("create workspace lock: %w", err))
 	}
 
 	gensFD, gensSt, err := createPrivateSubdirExclusive(st.stageFD, stageDir, gensDirName)
 	if err != nil {
-		return fmt.Errorf("create gens directory: %w", err)
+		return wrapCommitStep(commitStepCreateGensDir, fmt.Errorf("create gens directory: %w", err))
 	}
 	st.gensFD = gensFD
 	st.gensSt = gensSt
@@ -509,7 +509,7 @@ func initStageLayoutTracked(st *stagedTree, stageDir string) error {
 		st.rootFiles = append(st.rootFiles, newTrackedEntry(formatFilename, formatSt))
 	}
 	if err != nil {
-		return fmt.Errorf("create workspace format marker: %w", err)
+		return wrapCommitStep(commitStepWriteFormatMarker, fmt.Errorf("create workspace format marker: %w", err))
 	}
 	return fsyncDirFunc(st.stageFD)
 }
