@@ -92,14 +92,18 @@ interactive prompt, or terminal rendering mode outside the Bastion subset below
 executes native `gh` unchanged with `bx`'s bootstrap environment variables
 removed.
 
-`bx gh api` is refused. Use `bx run gh api` with an approved
-`github:token` grant and a Bastion configured for the public GitHub API,
-or run native `gh api` directly with your own GitHub credential. Under
-`bx run gh`, `GH_BROWSER`/`BROWSER` launches are stripped of Bastion's
-proxy credentials and environment before executing the browser; other
-child processes spawned by `gh` (such as `gh` extensions) inherit the
-per-invocation proxy environment scoped to allowed GitHub hosts for the
-lifetime of the command.
+`bx gh api` is refused. `bx run gh` also works without `github:token` for
+supported read-only views (repository and README views, issue and pull request
+views and lists, Actions and release metadata) when you hold the matching scoped
+read grant, for example `github:issues:read=OWNER/REPO`. Try that first; ask for
+`github:token` only for operations outside that set. For `bx run gh api` and
+other operations outside that set, use an approved `github:token` grant and a
+Bastion configured for the public GitHub API, or run native `gh api` directly
+with your own GitHub credential. Under `bx run gh`, `GH_BROWSER`/`BROWSER`
+launches are stripped of Bastion's proxy credentials and environment before
+executing the browser; other child processes spawned by `gh` (such as `gh`
+extensions) inherit the per-invocation proxy environment scoped to allowed
+GitHub hosts for the lifetime of the command.
 
 ## Bastion-routed `bx gh` commands
 

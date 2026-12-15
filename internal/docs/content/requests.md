@@ -209,10 +209,15 @@ pairs are cached for the lifetime of that intent when subsequent terms are no
 broader. On `bx add`, denied, low-confidence, rate-limited, or failed decisions
 escalate to normal human approval only when the rule lists human approvers and
 `auto-fallback` is `escalate`; rules with `approvers: auto` alone or
-`auto-fallback: refuse` refuse immediately. Implicit wrapper calls (`bx gh`,
-`bx git`, etc.) that are not auto-approved fail closed with a missing-access
-error without creating a pending request; run `bx add` to request human
-approval. `bx add` still works normally without an intent.
+`auto-fallback: refuse` refuse immediately. On `bx add`, Bastion's 25s request
+budget caps the effective decider timeout and batch call budget; timed-out or
+budget-exhausted pairs still audit and apply `auto-fallback`. Implicit wrapper
+calls (`bx gh`, `bx git`, etc.) that are not auto-approved fail closed with a
+missing-access error without creating a pending request; run `bx add` to request
+human approval. Commit and tag signing (`sign:commit`, `sign:tag`) are not
+auto-decided implicitly on `git commit -S` or `git tag -s`; request them
+explicitly with `bx add sign:commit` or `bx add sign:tag`. `bx add` still works
+normally without an intent.
 
 ## HTTP API
 

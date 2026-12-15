@@ -82,17 +82,22 @@ Rules of thumb:
 - Prefer a configured capability from `bx caps` (`bx add <name>=OWNER/REPO` or
   `bx add <name>`) when one fits; `bx rm <name>[=<target>]` releases it.
 - If the operator configured automatic decision rules, you can submit a task
-  intent with `bx intent "<text>"` (or on stdin), ask the human to approve its
-  `approval_url`, and wait with `bx wait`; Bastion can then auto-approve pairs
-  within that intent and the configured rule ceiling (auto grants never outlive
-  the intent). If an implicit wrapper command (`bx gh`, `bx git`, etc.) is not
-  auto-approved it fails closed without creating a request—run `bx add`
-  explicitly when human approval is needed. `bx add` still works normally
-  without an intent.
+  intent with `bx intent "<text>"` (or on stdin), send its `approval_url` with
+  the same `Please approve <approval_url>` message, and wait with `bx wait`;
+  Bastion can then auto-approve pairs within that intent and the configured
+  rule ceiling (auto grants never outlive the intent). If an implicit wrapper
+  command (`bx gh`, `bx git`, etc.) is not auto-approved it fails closed
+  without creating a request—run `bx add` explicitly when human approval is
+  needed. `bx add` still works normally without an intent.
 - Standing access needs no `bx add`: just use it. `bx add` of a standing pair
   prints `standing` and creates nothing; `bx rm` does not remove it.
-- Use `bx git` for the SSH relay and Bastion signing. With a `github:token`
-  grant, `bx run git` runs native Git over HTTPS. See [GitHub](references/github.md).
+- Use `bx git` for the SSH relay and Bastion signing. `bx run gh` also works
+  without `github:token` for supported read-only views (repository and README
+  views, issue and pull request views and lists, Actions and release metadata)
+  when you hold the matching scoped read grant, for example
+  `github:issues:read=OWNER/REPO`. Try that first; ask for `github:token` only
+  for operations outside that set. With a `github:token` grant, `bx run git`
+  runs native Git over HTTPS. See [GitHub](references/github.md).
 - Configured SSH boxes (build or deploy machines) are listed in `bx caps --full` and
   reached through `bx ssh <box>+<account>@<ssh_host> <command>`, not DNS or
   `~/.ssh/config` (see [SSH](references/ssh.md)).
@@ -105,9 +110,12 @@ Rules of thumb:
   deletes, tags, unconfigured raw secrets (secrets not marked `raw=true` and
   covered by policy), Hetzner Storage Boxes and DNS, and `hcloud:write` on
   `staging`.
-- One pending request per agent. Later `bx add` calls append to it and print
-  the same link and `expires_at` (when it expires undecided). Once it is
+- One pending access request per agent. Later `bx add` calls append to it and
+  print the same link and `expires_at` (when it expires undecided). Once it is
   decided or expired, the next `bx add` starts a new request with a new link.
+  A pending intent is a separate request from the pending access request.
+  `bx wait` waits on the newest one, so run `bx wait` once per request, or
+  check `bx status`.
 - When a command fails for a missing grant it prints the exact
   `run: bx add ...` to fix it. When policy refuses, it says so and names an
   allowed alternative with its `bx add` (or says it is standing access) if

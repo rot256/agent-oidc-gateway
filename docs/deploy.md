@@ -388,10 +388,11 @@ journalctl -u bastion.service -f
 | Approvers / Operators | Bastion `status-page.addr` | TCP `8444` (example; HTTPS, TLS 1.3) | Web UI (`/`, `/unlock`, `/approve/<id>`, `/log`) |
 | Approvers / Operators | IdP `idp.issuer` | TCP `443` (HTTPS) | Browser OIDC sign-in |
 | Bastion | IdP `idp.issuer` | TCP `443` (HTTPS) | OIDC discovery, JWKS, and code exchange |
-| Bastion | GitHub (`api.github.com`, `github.com`) | TCP `443` (HTTPS), TCP `22` (SSH) | GitHub API operations and upstream Git SSH fetch/push relay |
+| Bastion | GitHub (`api.github.com`, `github.com`, `uploads.github.com`) | TCP `443` (HTTPS), TCP `22` (SSH) | GitHub API operations and upstream Git SSH fetch/push relay |
 | Bastion | AWS STS | TCP `443` (HTTPS) | `AssumeRole` and `GetScopedCredentials` vending |
 | Bastion | Cloudflare API | TCP `443` (HTTPS) | Per-grant token minting and cleanup |
 | Bastion | Hetzner API | TCP `443` (HTTPS) | Proxied Hetzner Cloud/Storage operations |
+| Bastion | Configured `deciders.*.endpoint` (defaults: `api.typesafe.ai`, `api.openai.com`) | TCP `443` (HTTPS) | Automatic decisions for rules whose `approvers` include `auto` |
 | Bastion | Configured `secrets.*.destinations` | TCP `443` (HTTPS) | Forwarded secret requests (`/fwd/`) |
 | Bastion | Configured `boxes.*.host` | TCP `22` (or configured `port`, SSH) | SSH box `exec` sessions |
 
@@ -441,4 +442,5 @@ Per-client active session limits (`clients.<name>.max-sessions`, default 128) re
 
 ## Upgrading to v0.4.0
 
+- **Full migration notes.** See `release-notes/v0.4.0.md` for the complete upgrade: the Bastion rename (unit, user, paths), kebab-case config keys, the `gw` → `bx` client and workspace migration, and the `clients:` restriction on `gateway:sessions`/`gateway:revoke` groups.
 - **Built-in GitHub read shorthand removed.** The old combined GitHub read shorthand is no longer a built-in permission. Any config still using it in `credential-groups:` fails validation at startup or reload. Replace each shorthand rule with the four explicit read rules (`github:contents:read`, `github:pull-requests:read`, `github:issues:read`, `github:actions:read`), and define a `github-read` capability under `capabilities:` (see `examples/bastion.yaml`) so agents can request all four reads with one name (`bx add github-read=OWNER/REPO`).

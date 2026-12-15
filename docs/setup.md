@@ -69,6 +69,10 @@ that check its signature and install or update all of them on Linux and macOS.
     (Linux uses `/proc/self/fd`). For `bx run` argument/environment sizing,
     macOS reads `sysctl kern.argmax` and reserves a conservative 4 KiB margin
     (Linux uses `RLIMIT_STACK/4` and 32-page strings).
+  - **Native `bx run gh` proxy CA:** on macOS, `bx run gh` requires `gh >= 2.107.0`
+    (built with Go 1.27 or later, where `x509sslcertoverrideplatform=1` is the
+    default on darwin); older `gh` builds ignore `SSL_CERT_FILE`/`SSL_CERT_DIR`
+    and reject the local proxy CA.
 - **Verification status:** macOS builds (`darwin/arm64`, `darwin/amd64`),
   cross-compiled `go vet -tags=e2e ./...`, reproducible darwin release tarballs,
   and pure-Go unit tests for the darwin exec-limit, wait-status decoding, and
@@ -94,7 +98,7 @@ on later commands).
 | `BX_SERVER_CERT` | yes | — | Clean absolute path to the pinned server leaf certificate PEM. |
 | `BX_CLIENT_TOKEN` | to enroll | — | Bootstrap token inline. Set exactly one of this or `BX_CLIENT_TOKEN_FILE`. With either set, `bx` enrolls on its own when a command needs Bastion. |
 | `BX_CLIENT_TOKEN_FILE` | to enroll | — | Path to a regular file holding the bootstrap token (one trailing newline is stripped). |
-| `BX_DIR` | no | upward `.bx` search | Clean absolute path of the state directory, used exactly (no search, no fallback to `.bx`). Set-but-empty is an error. |
+| `BX_DIR` | no | upward `.bx` search | Clean absolute path of the state directory, used exactly (no search, no fallback to `.bx`). Set-but-empty is an error. An existing `.gw` workspace is still found (with a deprecation warning); run `bx migrate-workspace` to rename it to `.bx`. |
 | `BX_CEILING_DIRECTORIES` | no | — | Colon-separated clean absolute paths that stop the upward `.bx` search. As with `GIT_CEILING_DIRECTORIES`, an entry cannot contain `:`; use `BX_DIR` for a workspace below such a path. |
 
 `bx` strips `BX_CLIENT_TOKEN`, `BX_CLIENT_TOKEN_FILE` and `GATEWAY_MCP_TOKEN`
@@ -118,6 +122,7 @@ from every child process it starts.
 | `BX_AWS_TARGET` | — | Select an AWS template or `template@arn` when several grants match. |
 | `BX_AWS_SOURCE_IP` | — | Source IP of the AWS grant to use; for standing AWS access, the public IP to report instead of looking it up. |
 | `BX_HCLOUD_PROJECT` | — | Select a Hetzner project when several are available. |
+| `BX_CLOUDFLARE_GRANT` | — | Select a Cloudflare grant for `bx cf` (`<scope>@<zone>` or `<scope>@account`). |
 | `BX_ALLOW_MISSING` | unset | `1`: `bx run` omits variables whose raw grants or stored secrets are unavailable. |
 | `BX_WRAP_DEPTH` | internal, managed by `bx` | Internal wrapper nesting counter (max 16). Do not set it yourself; omitted from `bx --help`. |
 
@@ -204,7 +209,8 @@ bx status   # grants and requests
   `BX_DIR` unset, `bx` searches upward from the working directory for `.bx`
   (stopping at `BX_CEILING_DIRECTORIES`) and uses the nearest `.bx` it finds.
   A new enrollment always goes to `.bx` in the current directory, never into
-  an ancestor `.bx` that holds none.
+  an ancestor `.bx` that holds none. An existing `.gw` workspace is still found
+  (with a deprecation warning); run `bx migrate-workspace` to rename it to `.bx`.
 - **Do not commit `.bx`.** `bx` does not write `.gitignore` files or check Git
   tracking. Prefer `BX_DIR` outside the workspace; otherwise add `.bx/` to
   your ignore file. Sandboxed or shared setups should always use `BX_DIR`
@@ -295,7 +301,7 @@ Details: `bx docs git`, `bx docs ssh`.
 | Command | Purpose |
 | --- | --- |
 | `bx caps [--full] [--json]` | Capabilities, live grants and standing access (`--full` adds the permission catalog, `standing` and `instant` rules, and each pair of every capability and grant). |
-| `bx add <perm>[=<target>]...` | Add permissions. Pairs with standing access are reported as `standing` and need no grant; pairs matching an `instant` rule (or a standing pair given `--lifetime`/`--refresh`) are granted at once; others are added to the pending request (created if none is pending). Options: `--lifetime`, `--refresh`, `--source-ip`, `--max-redemptions`. |
+| `bx add <perm>[=<target>]...` | Add permissions. Pairs with standing access are reported as `standing` and need no grant; pairs matching an `instant` rule (or a standing pair given `--lifetime`/`--refresh`) are granted at once; pairs whose rule lists `auto` in `approvers:` are decided by the configured decider when an approved intent (`bx intent`) covers them: approved pairs are granted at once, limited to the intent's remaining lifetime. Denied, low-confidence, rate-limited or failed decisions go to human approval when the rule also lists human approvers and `auto-fallback` is `escalate` (the default); otherwise the whole `bx add` is refused (`permission_denied`, or `limit_reached` when the decider is rate limited; exit 1, nothing changes). A pair whose rule is `approvers: auto` alone, with no approved intent covering it, is refused (`permission_denied`). All other pairs are added to the pending request (created if none is pending; exit 10). Options: `--lifetime`, `--refresh`, `--source-ip`, `--max-redemptions`. |
 | `bx add --json <file\|->` | Submit a raw JSON request from a file or stdin. Separate form: rejects positional pairs and term flags (`--lifetime`, `--refresh`, `--source-ip`, `--max-redemptions`). |
 | `bx intent "<text>" \| list \| rm <id>` | Optional: submit a task intent (argument or UTF-8 stdin up to 16 KiB) with `--scope <owner/repo>` and `--lifetime <duration>` for rules whose `approvers:` include `auto`, list intents, or revoke one. `bx add` still works without an intent. |
 | `bx wait` | Wait for the most recent request to be decided. |
@@ -303,12 +309,12 @@ Details: `bx docs git`, `bx docs ssh`.
 | `bx clear` | Cancel the pending request without touching active grants. |
 | `bx rm <perm>[=<target>]... \| --grant <id> [--grant <id> ...] \| --all` | Release active grants (repeat `--grant` for each grant ID). |
 
-Exit codes: `0` approved/done, `10` pending approval, `11` declined, `12`
+Exit codes: `0` approved/done (including pairs approved automatically under an intent), `1` refused, `10` pending approval, `11` declined, `12`
 expired, `13` pending request gone, `4` no matching provider grant. Details: `bx docs requests`.
 
 ### Operator configuration for automatic deciders (`deciders:`)
 
-To enable intents and automatic permission decisions, add top-level `deciders:` entries and opt specific `access:` rules in by adding `auto` to `approvers:`:
+To enable intents and automatic permission decisions, add top-level `deciders:` entries and opt specific `access:` entries in by adding `auto` to `approvers:`. Each `access:` key must name a credential group that exists under `credential-groups:` (built-in `gateway:*` permissions cannot use `auto`). Merge these entries into your existing `credential-groups:` and `access:` maps; do not add second copies of those keys.
 
 ```yaml
 deciders:
@@ -318,8 +324,13 @@ deciders:
     # accept-models: []         # optional extra answering models/families to accept
     api-key: "<secret>"         # cleartext or SOPS-encrypted
     # endpoint: https://...     # optional; defaults to the provider's HTTPS endpoint
-    # timeout: 30s              # optional; default 30s, max 120s
+    # timeout: 30s              # optional; default 30s, max 120s (capped by the 25s bx add budget)
     # max-calls-per-minute: 20  # optional per-intent rate limit; default 20, max 1000
+
+credential-groups:
+  auto-read:                  # the pairs automatic decisions may grant; must exist
+    - "github:issues:write acme/*"
+    - "github:actions:write acme/*"
 
 access:
   auto-read:

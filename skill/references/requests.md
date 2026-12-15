@@ -41,12 +41,14 @@ bx rm --all                   # release every grant (do this when done)
 
 ## Approval flow
 
-- Each identity has at most one pending request. `bx add` with pairs that need
-  a human creates it or appends to it and prints `status: pending`,
+- Each identity has at most one pending access request. `bx add` with pairs
+  that need a human creates it or appends to it and prints `status: pending`,
   `request_id`, `pending_id`, `approval_url`, `expires_at`, and one line per
   pair; exit 10. The request expires undecided at `expires_at`, the operator's
   approval window (24h unless configured) after it was created; appending
-  pairs does not move it.
+  pairs does not move it. A pending intent is a separate request from the
+  pending access request. `bx wait` waits on the newest one, so run `bx wait`
+  once per request, or check `bx status`.
 - Pairs that are standing access (`standing` in `bx caps`) need no grant:
   `bx add` prints them as `standing <permission> <target>` and creates
   nothing. They stay usable after `bx rm`; Bastion checks them on each use.
@@ -91,7 +93,10 @@ bx rm --all                   # release every grant (do this when done)
   with `approvers: auto` alone or `auto-fallback: refuse` refuse immediately,
   and implicit wrapper calls (`bx gh`, `bx git`, etc.) fail closed with a
   missing-access error without creating a pending request (run `bx add` to ask
-  the human). `bx add` still works normally without an intent.
+  the human). Commit and tag signing (`sign:commit`, `sign:tag`) require an
+  explicit `bx add sign:commit` or `bx add sign:tag` under an approved intent
+  rather than implicit auto-decide. `bx add` still works normally without an
+  intent.
 
 ## Terminal reasons
 
@@ -138,7 +143,7 @@ request).
 | `bx hcloud` | native | See [Hetzner](hetzner.md). |
 | `bx --version`, `bx --help`, `bx help <command>` | | |
 
-`bx help <command>` prints any command's usage; bx's own commands also take `-h`/`--help`.
+`bx help <command>` prints any command's usage. bx's own commands also take `-h`/`--help`, except `bx run`, where `--help` would be taken as the program name: use `bx help run`.
 
 ## Exit codes
 

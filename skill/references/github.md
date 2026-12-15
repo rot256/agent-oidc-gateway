@@ -244,6 +244,8 @@ for example `#7 is a pull request, not an issue. Use bx gh pr comment 7 (needs g
 
 ## Native GitHub tools
 
+`bx run gh` also works without `github:token` for supported read-only views (repository and README views, issue and pull request views and lists, Actions and release metadata) when you hold the matching scoped read grant, for example `github:issues:read=OWNER/REPO`. Try that first; ask for `github:token` only for operations outside that set.
+
 With an approved `github:token` grant, use `bx run gh` for native GitHub CLI
 commands and `bx run git` for HTTPS clone, fetch, ls-remote and push.
 Bastion's native proxy requires the public GitHub API. The grant
