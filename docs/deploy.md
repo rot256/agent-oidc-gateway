@@ -131,27 +131,36 @@ BIN_DIR="/usr/local/bin"
   also confirms it is the tarball for `$OS`/`$ARCH`.
 - Nothing is installed unless both checks pass, and the commands exit non-zero
   on any failure, so they can run unattended.
-- `cp -P` and `mv -Tf` install the archive's `gw -> bx` compatibility symlink
-  atomically and replace any previously installed `gw` binary in `BIN_DIR`.
+- The archive also contains a `gw -> bx` compatibility symlink. The snippet
+  above leaves `$BIN_DIR/gw` untouched so it never overwrites an unrelated `gw`
+  command on the host. If you need the `gw` alias on a fresh host, create it
+  without clobbering existing files using `ln -s bx "$BIN_DIR/gw"` (which
+  fails if `$BIN_DIR/gw` already exists) or place it in a dedicated directory
+  earlier in `PATH`. On an existing Bastion host where you have confirmed
+  `$BIN_DIR/gw` is an older Bastion `gw` binary, replace it explicitly with
+  `ln -sfn bx "$BIN_DIR/gw"` (or, on Linux,
+  `cp -P "$tmp/gw" "$BIN_DIR/.gw.tmp.$$" && mv -Tf "$BIN_DIR/.gw.tmp.$$" "$BIN_DIR/gw"`
+  for an atomic swap).
 - `bx skill install` replaces `SKILL_DIR` in one step: the new skill is written
   next to it and swapped in, so no file of an older version remains. It
   refuses a directory that is neither empty nor an earlier skill install (one
   with a `SKILL.md`). The tarball's `skill/` holds the same files, for hosts
   that copy them with their own tooling.
-- See [setup.md](setup.md#macos-notes) for macOS runtime differences and what
-  is verified only by cross-compilation until the `macos-latest` CI job runs on
-  real macOS hardware.
+- See [setup.md](setup.md#macos-notes) for macOS runtime differences and
+  verification scope.
 
 Run the same commands with a newer `TAG` to update. Releases before v0.4.0
 ship a bare `gw_<tag>_linux_<arch>` binary without the skill and are not signed.
 
-From source, build `bx`, link `gw`, and install its skill the same way:
+From source, build `bx`, optionally link `gw`, and install its skill the same way:
 
 ```sh
 # Use GOOS=darwin on macOS:
 GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bx ./cmd/bx
 install -m 0755 bx /usr/local/bin/bx
-ln -sfn bx /usr/local/bin/gw
+# Omit if you do not need the deprecated gw alias; use ln -sfn only when
+# replacing a confirmed older Bastion gw binary:
+ln -s bx /usr/local/bin/gw
 /usr/local/bin/bx skill install "$HOME/.claude/skills/bx-github-ssh-cloud-access"
 ```
 

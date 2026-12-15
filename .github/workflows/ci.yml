@@ -468,7 +468,36 @@ jobs:
 
       - name: Run unit and bx client tests
         timeout-minutes: 12
-        run: go test -race -count=1 -timeout 10m ./...
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d /private/tmp/bxci.XXXXXX)"
+          trap 'rm -rf "$tmp"' EXIT
+          export TMPDIR="$tmp"
+          export GOTMPDIR="$tmp"
+          log="$tmp/go-test.json"
+          go_status=0
+          go test -json -race -count=1 -timeout 10m ./... >"$log" || go_status=$?
+          check_status=0
+          python3 scripts/check-test-json.py "$log" \
+            github.com/rot256/agent-oidc-gateway/internal/gwclient:TestPlatformIsolatedOfflineHomeAndExecLimits \
+            github.com/rot256/agent-oidc-gateway/internal/gwclient:TestDarwinExecLimits \
+            github.com/rot256/agent-oidc-gateway/internal/gwclient:TestDiscoveryWalkUpAndCeilingsAndNoHomeFallback \
+            github.com/rot256/agent-oidc-gateway/cmd/bx:TestWaitChildSingleOwnerPreservesExitAndRelaysStop \
+            github.com/rot256/agent-oidc-gateway/cmd/bx:TestWaitChildSingleOwnerPreservesExitAndRelaysStop/stops_on_SIGSTOP_then_exits_23 \
+            github.com/rot256/agent-oidc-gateway/cmd/bx:TestWaitChildSingleOwnerPreservesExitAndRelaysStop/stops_on_SIGTSTP_then_exits_23 \
+            github.com/rot256/agent-oidc-gateway/cmd/bx:TestExecKillSignalMatchesNativeTermination \
+            github.com/rot256/agent-oidc-gateway/cmd/bx:TestRunProcess \
+            github.com/rot256/agent-oidc-gateway/cmd/bx:TestRunProcess/inherits_ignored_signals \
+            github.com/rot256/agent-oidc-gateway/cmd/bx:TestRunProcess/pipe \
+            github.com/rot256/agent-oidc-gateway/cmd/bx:TestRunProcess/PID_and_group_signals \
+            github.com/rot256/agent-oidc-gateway/cmd/bx:TestRunProcess/terminal_stop_and_resume \
+            github.com/rot256/agent-oidc-gateway/cmd/bx:TestRunProcess/controlling_terminal \
+            github.com/rot256/agent-oidc-gateway/cmd/bx:TestAWSHelperSDKAndRun \
+            github.com/rot256/agent-oidc-gateway/cmd/bastion:TestInheritedListenerRejectsNonListeningTCPSocket || check_status=$?
+          if [ "$go_status" -ne 0 ]; then
+            exit "$go_status"
+          fi
+          exit "$check_status"
 
   # A pull request into main adds no release notes, or exactly one
   # release-notes/vX.Y.Z.md: a valid version above the latest v* tag, with
