@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"bytes"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,10 @@ func TestIntegrationGWSkill(t *testing.T) {
 	root := t.TempDir()
 	gw := buildRunGW(t, root)
 	want := repoSkillFiles(t)
+	intentText := want["intent-first/SKILL.md"]
+	delete(want, "intent-first/SKILL.md")
+	intentFiles := maps.Clone(want)
+	intentFiles["SKILL.md"] = intentText
 	env := []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=" + filepath.Join(root, "home"), "BX_DIR=" + filepath.Join(root, "gw-state")}
 
 	run := func(t *testing.T, dir string, args ...string) (int, string, string) {
@@ -37,7 +42,7 @@ func TestIntegrationGWSkill(t *testing.T) {
 		}
 		return code, out.String(), errOut.String()
 	}
-	installed := func(t *testing.T, dir string) {
+	installed := func(t *testing.T, dir string, want map[string]string) {
 		t.Helper()
 		got := treeFiles(t, dir)
 		if len(got) != len(want) {
@@ -81,7 +86,23 @@ func TestIntegrationGWSkill(t *testing.T) {
 		if code, out, errOut := run(t, base, "skill", "install", filepath.Join("skills", installedSkillName)); code != 0 || out != "" || errOut != "" {
 			t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errOut)
 		}
-		installed(t, filepath.Join(base, "skills", installedSkillName))
+		installed(t, filepath.Join(base, "skills", installedSkillName), want)
+	})
+	t.Run("switch between skill variants", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), installedSkillName)
+		for _, tc := range []struct {
+			args  []string
+			files map[string]string
+		}{
+			{[]string{"skill", "install", dir}, want},
+			{[]string{"skill", "install", "--intent-first", dir}, intentFiles},
+			{[]string{"skill", "install", dir}, want},
+		} {
+			if code, out, errOut := run(t, root, tc.args...); code != 0 || out != "" || errOut != "" {
+				t.Fatalf("%v: exit %d, stdout %q, stderr %q", tc.args, code, out, errOut)
+			}
+			installed(t, dir, tc.files)
+		}
 	})
 	t.Run("update an earlier install", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), installedSkillName)
@@ -89,7 +110,7 @@ func TestIntegrationGWSkill(t *testing.T) {
 		if code, _, errOut := run(t, root, "skill", "install", dir); code != 0 || errOut != "" {
 			t.Fatalf("exit %d, stderr %q", code, errOut)
 		}
-		installed(t, dir)
+		installed(t, dir, want)
 	})
 	t.Run("current empty directory", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), installedSkillName)
@@ -100,7 +121,7 @@ func TestIntegrationGWSkill(t *testing.T) {
 		if code != 0 || out != "" || errOut != "bx skill install: installed; your current directory was the old copy, so run: cd '"+dir+"'\n" {
 			t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errOut)
 		}
-		installed(t, dir)
+		installed(t, dir, want)
 	})
 	t.Run("current earlier install", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), installedSkillName)
@@ -108,7 +129,7 @@ func TestIntegrationGWSkill(t *testing.T) {
 		if code, _, errOut := run(t, dir, "skill", "install", "."); code != 0 || !strings.Contains(errOut, "your current directory was the old copy") {
 			t.Fatalf("exit %d, stderr %q", code, errOut)
 		}
-		installed(t, dir)
+		installed(t, dir, want)
 	})
 	t.Run("read-only old copy", func(t *testing.T) {
 		base := t.TempDir()
@@ -127,7 +148,7 @@ func TestIntegrationGWSkill(t *testing.T) {
 		if code, _, errOut := run(t, root, "skill", "install", dir); code != 0 || errOut != "" {
 			t.Fatalf("exit %d, stderr %q", code, errOut)
 		}
-		installed(t, dir)
+		installed(t, dir, want)
 		_ = filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
 			if err == nil && d.Name() == "obsolete.md" {
 				t.Errorf("stale file remains at %s", p)
