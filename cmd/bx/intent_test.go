@@ -1,0 +1,312 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+)
+
+func TestBXIntentCLIWorkflow(t *testing.T) {
+	jevSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.96,"deny":0.04},"confidence":0.96}},"model":"jev-1.14.0"}`)
+	}))
+	defer jevSrv.Close()
+
+	baseNow := time.Now().UTC().Truncate(time.Second)
+	dir := t.TempDir()
+	nsDir := filepath.Join(dir, "ns")
+	if err := os.Mkdir(nsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := namestore.Init(nsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := agentpki.GenerateCA("intent-cli-test CA", baseNow, 365*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(77),
+		Subject:      pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:    baseNow.Add(-time.Hour),
+		NotAfter:     baseNow.Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	srvDER, err := x509.CreateCertificate(rand.Reader, srvTmpl, srvTmpl, srvKey.Public(), srvKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCertPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srvDER})
+	keyDER, err := x509.MarshalECPrivateKey(srvKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	srvTLSCert, err := tls.X509KeyPair(srvCertPEM, srvKeyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinFile := filepath.Join(dir, "server.crt")
+	if err := os.WriteFile(pinFile, srvCertPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := "https://" + rawLn.Addr().String()
+	token := enrolled.Token
+	minConf := 0.85
+	cfg := &config.Config{
+		Instance: "gw1",
+		StatusPage: config.StatusPageConfig{
+			Addr:    "127.0.0.1:8444",
+			BaseURL: "https://ui.example.internal",
+		},
+		IDP: config.IDPConfig{
+			Issuer:   "https://idp.example.com",
+			ClientID: "gateway-gw1",
+		},
+		Lifetimes: config.LifetimesConfig{
+			LifetimeBounds: config.LifetimeBounds{
+				Idle: new(config.Lifetime(1 * time.Hour)),
+				Max:  new(config.Lifetime(8 * time.Hour)),
+			},
+		},
+		Deciders: map[string]config.DeciderConfig{
+			"jev": {
+				Kind:     config.DeciderKindJev,
+				Endpoint: jevSrv.URL + "/v1/systemone",
+				Model:    "jev-latest",
+				APIKey:   secret.New("jev-key"),
+			},
+		},
+		CredentialGroups: map[string][]string{
+			"auto-gh": {"github:contents:read acme/*"},
+		},
+		Access: map[string]*config.AccessEntry{
+			config.BuiltinPermSessions: {Principals: []string{"user:alice"}},
+			config.BuiltinPermRevoke:   {Principals: []string{"user:alice"}},
+			"auto-gh": {
+				Principals:        []string{"user:alice"},
+				Auto:              true,
+				Decider:           "jev",
+				AutoMinConfidence: &minConf,
+			},
+		},
+		Clients: map[string]config.ClientConfig{
+			"cli-client": {TokenHash: config.HashClientToken(token)},
+		},
+		AgentIdentity: &config.AgentIdentityConfig{
+			NameStateDir:    nsDir,
+			NamespaceID:     rep.NamespaceID,
+			CACert:          string(ca.CertPEM),
+			CAKey:           string(ca.KeyPEM),
+			CertLifetime:    config.Duration(7 * 24 * time.Hour),
+			MaxIdentityAge:  config.Duration(30 * 24 * time.Hour),
+			EnrollRateLimit: 100,
+		},
+	}
+
+	mgr, err := credservice.NewUnlocked(
+		cfg,
+		auditlog.New(io.Discard, 50),
+		credservice.WithGitHubRepoResolver(githubrepo.Resolve),
+		credservice.WithDeciderHTTPClient(jevSrv.Client()),
+	)
+	if err != nil {
+		_ = rawLn.Close()
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	tlsCfg, err := tlsutil.AgentServerConfig(srvTLSCert, mgr.AgentTLSOptions())
+	if err != nil {
+		_ = rawLn.Close()
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: mgr.AgentHandler()}
+	go func() { _ = srv.Serve(tls.NewListener(rawLn, tlsCfg)) }()
+	defer srv.Close()
+
+	work := t.TempDir()
+	envMap := map[string]string{
+		gwclient.EnvOrigin:      origin,
+		gwclient.EnvServerCert:  pinFile,
+		gwclient.EnvClientToken: token,
+	}
+	getenv := func(k string) string { return envMap[k] }
+	execBX := func(stdin io.Reader, args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := runWithOptions(t.Context(), args, cliOptions{
+			cwd:    work,
+			getenv: getenv,
+			stdin:  stdin,
+			stdout: &out,
+			stderr: &errBuf,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	// Local validation errors before network call.
+	if code, _, _ := execBX(strings.NewReader(""), "intent"); code != exitUsage {
+		t.Fatalf("empty stdin intent code = %d, want %d", code, exitUsage)
+	}
+	if code, _, errOut := execBX(strings.NewReader(strings.Repeat("x", gwclient.MaxIntentBytes+1)), "intent"); code != exitUsage || !strings.Contains(errOut, "16 KiB") {
+		t.Fatalf("oversized stdin intent code=%d err=%q, want exitUsage with 16 KiB", code, errOut)
+	}
+	// Oversized multibyte input split across the 16 KiB boundary must report the
+	// size limit rather than invalid UTF-8.
+	if code, _, errOut := execBX(strings.NewReader(strings.Repeat("é", gwclient.MaxIntentBytes)), "intent"); code != exitUsage || !strings.Contains(errOut, "16 KiB") {
+		t.Fatalf("oversized multibyte stdin intent code=%d err=%q, want exitUsage with 16 KiB", code, errOut)
+	}
+	// Hidden Unicode TAG and bidi characters must be rejected locally.
+	hiddenText := "Fix tests" + string(rune(0xE0041)) + "\u202eetirw\u202c"
+	if code, _, errOut := execBX(nil, "intent", hiddenText); code != exitUsage || !strings.Contains(errOut, "invisible") {
+		t.Fatalf("hidden-char intent code=%d err=%q, want exitUsage with invisible error", code, errOut)
+	}
+	// Whitespace/blank-line padding and U+2800 braille blank must be rejected locally (M1).
+	if code, _, errOut := execBX(nil, "intent", "Fix tests"+strings.Repeat("\n", 4)+"hidden"); code != exitUsage || !strings.Contains(errOut, "blank lines") {
+		t.Fatalf("blank-line-padded intent code=%d err=%q, want exitUsage", code, errOut)
+	}
+	if code, _, errOut := execBX(nil, "intent", "Fix tests"+strings.Repeat(" ", 65)+"hidden"); code != exitUsage || !strings.Contains(errOut, "whitespace") {
+		t.Fatalf("whitespace-padded intent code=%d err=%q, want exitUsage", code, errOut)
+	}
+	if code, _, errOut := execBX(nil, "intent", "Fix tests\u2800hidden"); code != exitUsage || !strings.Contains(errOut, "invisible") {
+		t.Fatalf("braille-blank intent code=%d err=%q, want exitUsage", code, errOut)
+	}
+
+	// Enroll workspace into .bx.
+	if code, _, errOut := execBX(nil, "init"); code != exitOK {
+		t.Fatalf("bx init failed (%d): %s", code, errOut)
+	}
+
+	// 1. Submit intent with positional text, --scope, --lifetime.
+	code, out, errOut := execBX(nil, "intent", "--scope", "acme/app", "--lifetime", "2h", "Read acme/app files to fix bug")
+	if code != exitPending || errOut != "" {
+		t.Fatalf("bx intent: code=%d out=%q err=%q", code, out, errOut)
+	}
+	var intentID, reqID string
+	for _, line := range strings.Split(out, "\n") {
+		if v, ok := strings.CutPrefix(line, "intent_id: "); ok {
+			intentID = strings.TrimSpace(v)
+		}
+		if v, ok := strings.CutPrefix(line, "request_id: "); ok {
+			reqID = strings.TrimSpace(v)
+		}
+	}
+	if !strings.HasPrefix(intentID, "int_") || reqID == "" || !strings.Contains(out, "approval_url: https://ui.example.internal/approve/"+reqID) {
+		t.Fatalf("unexpected bx intent output:\n%s", out)
+	}
+
+	// 2. Approve intent on manager while bx wait waits for decision.
+	view, err := mgr.ReviewRequest(t.Context(), reqID, "alice", nil)
+	if err != nil {
+		t.Fatalf("ReviewRequest: %v", err)
+	}
+	waitDone := make(chan struct {
+		code   int
+		out    string
+		errOut string
+	}, 1)
+	go func() {
+		c, o, e := execBX(nil, "wait")
+		waitDone <- struct {
+			code   int
+			out    string
+			errOut string
+		}{c, o, e}
+	}()
+	approveCtx := credservice.WithActorIdentity(
+		credservice.WithApprovalTerms(credservice.WithRequestNonce(context.Background(), view.RequestNonce), view.Terms),
+		"https://idp.example.com", "alice",
+	)
+	if _, err := mgr.ApproveRequest(approveCtx, reqID, "alice", nil); err != nil {
+		t.Fatalf("ApproveRequest: %v", err)
+	}
+	waitRes := <-waitDone
+	if waitRes.code != exitOK || !strings.Contains(waitRes.out, "intent_id: "+intentID) || !strings.Contains(waitRes.out, "status: approved") {
+		t.Fatalf("bx wait after intent approve: %+v", waitRes)
+	}
+
+	// 3. bx intent list (and legacy gw argv0 alias) shows the active intent.
+	code, listOut, errOut := execBX(nil, "intent", "list")
+	if code != exitOK || errOut != "" || !strings.Contains(listOut, intentID) || !strings.Contains(listOut, "scope=acme/app") {
+		t.Fatalf("bx intent list: code=%d out=%q err=%q", code, listOut, errOut)
+	}
+	var gwAliasOut, gwAliasErr bytes.Buffer
+	aliasCode := runMain(t.Context(), []string{"gw", "intent", "list"}, work, getenv, &gwAliasOut, &gwAliasErr, time.Now)
+	if aliasCode != exitOK || !strings.Contains(gwAliasOut.String(), intentID) || !strings.Contains(gwAliasErr.String(), `use "bx" instead`) {
+		t.Fatalf("gw intent list alias: code=%d out=%q err=%q", aliasCode, gwAliasOut.String(), gwAliasErr.String())
+	}
+
+	// 4. bx add is auto-approved immediately by fake Jev under the active intent!
+	code, addOut, errOut := execBX(nil, "add", "github:contents:read=acme/app")
+	if code != exitOK || errOut != "" || !strings.Contains(addOut, "status: approved") {
+		t.Fatalf("bx add under active intent: code=%d out=%q err=%q", code, addOut, errOut)
+	}
+
+	// 5. Submit a second intent from stdin (markdown plan with indented block & trailing blank lines)
+	//    and then cancel it with bx intent rm.
+	mdPlan := "Plan:\n\n| Step | Command                       |\n| ---- | ----------------------------- |\n| 1    | go test ./...                 |\n\n"
+	code, stdinOut, errOut := execBX(strings.NewReader(mdPlan), "intent", "--lifetime", "1h")
+	if code != exitPending || errOut != "" {
+		t.Fatalf("bx intent stdin markdown: code=%d out=%q err=%q", code, stdinOut, errOut)
+	}
+	var intentID2 string
+	for _, line := range strings.Split(stdinOut, "\n") {
+		if v, ok := strings.CutPrefix(line, "intent_id: "); ok {
+			intentID2 = strings.TrimSpace(v)
+		}
+	}
+	code, rm2Out, errOut := execBX(nil, "intent", "rm", intentID2)
+	if code != exitOK || errOut != "" || !strings.Contains(rm2Out, "status: canceled") {
+		t.Fatalf("bx intent rm pending: code=%d out=%q err=%q", code, rm2Out, errOut)
+	}
+
+	// 6. Revoke the active intent with bx intent rm.
+	code, rmOut, errOut := execBX(nil, "intent", "rm", intentID)
+	if code != exitOK || errOut != "" || !strings.Contains(rmOut, "status: revoked") {
+		t.Fatalf("bx intent rm active: code=%d out=%q err=%q", code, rmOut, errOut)
+	}
+	code, listAfter, errOut := execBX(nil, "intent", "list")
+	if code != exitOK || errOut != "" || !strings.Contains(listAfter, "no active intents") {
+		t.Fatalf("bx intent list after rm: code=%d out=%q err=%q", code, listAfter, errOut)
+	}
+}

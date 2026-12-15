@@ -104,6 +104,9 @@ func printRequestView(w io.Writer, view gwclient.RequestView, includeID bool) {
 	if includeID {
 		fmt.Fprintf(w, "request_id: %s\n", gwclient.SanitizeDisplayText(view.RequestID))
 	}
+	if view.IntentID != "" {
+		fmt.Fprintf(w, "intent_id: %s\n", gwclient.SanitizeDisplayText(view.IntentID))
+	}
 	if view.PendingID != "" {
 		fmt.Fprintf(w, "pending_id: %s\n", gwclient.SanitizeDisplayText(view.PendingID))
 	}

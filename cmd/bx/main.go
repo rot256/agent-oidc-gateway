@@ -275,6 +275,7 @@ var gwCommands = map[string]gwCommand{
 	"init":              {run: runInitCommand, flags: initFlagNames()},
 	"migrate-workspace": {run: runMigrateWorkspace},
 	"add":               {run: runAdd, flags: flagSpecNames(addFlagSpecs)},
+	"intent":            {run: runIntent, flags: flagSpecNames(intentFlagSpecs)},
 	"wait":              {run: runWait},
 	"clear":             {run: runClear},
 	"status":            {run: runStatus, flags: flagSpecNames(statusFlagSpecs)},
@@ -309,6 +310,9 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 		return true
 	case "add":
 		printAddUsage(w)
+		return true
+	case "intent":
+		printIntentUsage(w)
 		return true
 	case "wait":
 		printWaitUsage(w)
@@ -382,6 +386,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  init [--replace]                       Enroll this workspace (commands also enroll on first use)")
 	fmt.Fprintln(w, "  migrate-workspace                      Rename a legacy .gw workspace to .bx atomically")
 	fmt.Fprintln(w, "  add <permission>[=<target>]...         Add permissions to the pending request (or start one)")
+	fmt.Fprintln(w, "  intent <text> | list | rm <id>         Submit, list, or revoke an automatic-decision intent")
 	fmt.Fprintln(w, "  wait                                   Wait for the pending request to be decided")
 	fmt.Fprintln(w, "  clear                                  Cancel the pending request (grants untouched)")
 	fmt.Fprintln(w, "  rm <permission>[=<target>]... | --grant <id> [--grant <id> ...] | --all")

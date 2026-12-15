@@ -201,6 +201,7 @@ type RequestSubmission struct {
 // GET /gw/v1/requests, GET /gw/v1/requests/{id}, and GET /gw/v1/requests/pending/{id}.
 type RequestView struct {
 	RequestID         string              `json:"request_id"`
+	IntentID          string              `json:"intent_id,omitempty"`
 	PendingID         string              `json:"pending_id,omitempty"`
 	PendingGeneration string              `json:"pending_generation,omitempty"`
 	Status            RequestState        `json:"status"`
