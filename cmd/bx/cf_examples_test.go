@@ -102,7 +102,7 @@ func cfInvocation(words []string) ([]string, bool) {
 		words = words[1:]
 	}
 	switch {
-	case len(words) >= 2 && words[0] == "gw" && words[1] == "cf":
+	case len(words) >= 2 && words[0] == "bx" && words[1] == "cf":
 		return words[2:], true
 	case len(words) >= 1 && words[0] == "cf":
 		return words[1:], true
