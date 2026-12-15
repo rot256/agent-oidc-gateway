@@ -20,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/examplegateway"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
@@ -238,6 +239,7 @@ func TestIntentOperatorCredentialDescriptionsInDeciderInput(t *testing.T) {
 				endpoint = srv.URL + "/v1/chat/completions"
 				model = "gpt-4o-mini"
 			}
+			cfFake := cffake.New(t, false)
 			cfg := &config.Config{
 				Agent: config.AgentConfig{HTTPSOrigin: enrolled.Origin},
 				Deciders: map[string]config.DeciderConfig{
@@ -254,13 +256,24 @@ func TestIntentOperatorCredentialDescriptionsInDeciderInput(t *testing.T) {
 				},
 				Boxes: map[string]sshpolicy.BoxConfig{
 					"staging": {
-						Host:        "staging.example.com",
+						Host:        "staging.example.com:22",
+						HostKey:     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderHostKeyForTests000000000000000",
 						Description: "Staging deployment bastion",
+						Accounts: map[string]sshpolicy.BoxAccountConfig{
+							"deploy": {Key: secret.New("test-key")},
+						},
 					},
 				},
 				AWS: aws.Config{
+					Region:          "us-east-1",
+					AccessKeyID:     "AKIAEXAMPLE123456789",
+					SecretAccessKey: secret.New("aws-secret-key"),
 					Templates: map[string]aws.Template{
-						"ci-read": {Description: "Read-only CI AWS role"},
+						"ci-read": {
+							RoleARN:       "arn:aws:iam::123456789012:role/ci-read",
+							SessionPolicy: `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}`,
+							Description:   "Read-only CI AWS role",
+						},
 					},
 				},
 				Hetzner: hetznerpolicy.HetznerConfig{
@@ -268,104 +281,174 @@ func TestIntentOperatorCredentialDescriptionsInDeciderInput(t *testing.T) {
 						"staging": {Token: secret.New("hcloud-tok"), Description: "Staging Hetzner project"},
 					},
 				},
+				Cloudflare: &cloudflare.Config{
+					AccountID: cffake.AccountID,
+					APIToken:  secret.New(cffake.AdminToken),
+					EgressIPs: []string{"127.0.0.1"},
+					Scopes: map[string]cloudflare.Scope{
+						"dns": {
+							PermissionGroups: []string{cffake.DNSWriteID},
+							Description:      "DNS record management scope",
+						},
+					},
+				},
+				Capabilities: map[string]config.CapabilityConfig{
+					"repo-read": {
+						Description: "Read repository contents for code review",
+						Pairs:       []string{"github:contents:read={repo}"},
+					},
+					"deploy-staging": {
+						Description: "Deploy release artifacts to staging",
+						Pairs:       []string{"ssh:staging:deploy"},
+					},
+				},
 				CredentialGroups: map[string][]string{
-					"ops": {"token:raw api-tok", "token:use api-tok@https://api.example.com"},
+					"ops": {
+						"token:raw api-tok",
+						"token:use api-tok@https://api.example.com",
+						"ssh:staging:deploy",
+						"aws:assume ci-read",
+						"hcloud:read staging",
+						"cloudflare:dns *",
+						"github:contents:read acme/*",
+						"github:issues:read acme/*",
+					},
 				},
 				Access: map[string]*config.AccessEntry{
 					"ops": {Principals: []string{"user:alice"}, Auto: true, Decider: "dec"},
 				},
 			}
 			cfg.Clients = map[string]config.ClientConfig{}
-			m, err := newTestManager(t, enrolled.Config(t, cfg, time.Now()), nil, WithDeciderHTTPClient(srv.Client()))
+			m, err := newTestManager(t, enrolled.Config(t, cfg, time.Now()), nil,
+				WithGitHubRepoResolver(githubrepo.Resolve),
+				WithDeciderHTTPClient(srv.Client()),
+				WithCloudflareOptions(cloudflare.WithBaseURL(cfFake.BaseURL()), cloudflare.WithUpstreamCA(cfFake.CAPEM)),
+			)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = m.Close() })
 
-			// Direct check of credentialDescriptionLocked across all operator credential types.
-			m.core.mu.Lock()
-			m.core.cfg.Cloudflare = &cloudflare.Config{
-				Scopes: map[string]cloudflare.Scope{
-					"dns": {Description: "DNS record management scope"},
-				},
-			}
-			cases := []struct {
-				pair grants.Pair
-				want string
-			}{
-				{
-					pair: grants.Pair{Permission: "token:raw", Target: grants.Target{Kind: grants.TargetRawSecret, Secret: "api-tok"}},
-					want: "Operator API key for staging",
-				},
-				{
-					pair: grants.Pair{Permission: "token:use", Target: grants.Target{Kind: grants.TargetDestination, Secret: "api-tok", Destination: "https://api.example.com"}},
-					want: "Operator API key for staging",
-				},
-				{
-					pair: grants.Pair{Permission: "ssh:staging:deploy", Target: grants.Target{Kind: grants.TargetBox, Box: "staging"}},
-					want: "Staging deployment bastion",
-				},
-				{
-					pair: grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "ci-read"}}},
-					want: "Read-only CI AWS role",
-				},
-				{
-					pair: grants.Pair{Permission: "hcloud:read", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "staging"}},
-					want: "Staging Hetzner project",
-				},
-				{
-					pair: grants.Pair{Permission: "hcloud:dns", Target: grants.Target{Kind: grants.TargetHCloudDNS, Project: "staging", Zone: "example.com"}},
-					want: "Staging Hetzner project",
-				},
-				{
-					pair: grants.Pair{Permission: "cloudflare:dns", Target: grants.Target{Kind: grants.TargetCloudflare, Cloudflare: "example.com"}},
-					want: "DNS record management scope",
-				},
-			}
-			for _, tc := range cases {
-				if got := m.core.credentialDescriptionLocked(tc.pair); got != tc.want {
-					m.core.mu.Unlock()
-					t.Fatalf("credentialDescriptionLocked(%s) = %q, want %q", tc.pair, got, tc.want)
-				}
-			}
-			m.core.cfg.Cloudflare = nil
-			m.core.mu.Unlock()
-
-			// End-to-end explicit bx add through fake decider server checks both target and description.
+			// End-to-end explicit requests through the fake decider server verify
+			// operator descriptions for every configured resource kind + capabilities,
+			// and verify omission when empty.
 			p, id := enrollTestPeer(t, m)
-			created, err := m.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Query staging API"})
+			created, err := m.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Run staging deployment and checks", Lifetime: "1h"})
 			if err != nil {
 				t.Fatal(err)
 			}
 			approveIntentForTest(t, m, created.RequestID, "alice")
 
-			sub := rawRequest(t, m, p, `{"permission":"token:raw","target":"api-tok","lifetime":"5m"}`, http.StatusOK)
-			if sub.Status != RequestApproved {
-				t.Fatalf("expected approved, got %+v", sub)
+			requests := []struct {
+				name       string
+				payload    string
+				wantPerm   string
+				wantTarget string
+				wantDesc   string // empty means description key must be omitted
+			}{
+				{
+					name:       "configured secret raw",
+					payload:    `{"permission":"token:raw","target":"api-tok","lifetime":"5m"}`,
+					wantPerm:   "token:raw",
+					wantTarget: "api-tok",
+					wantDesc:   "Operator API key for staging",
+				},
+				{
+					name:       "configured secret use",
+					payload:    `{"permission":"token:use","target":"api-tok@https://api.example.com","lifetime":"5m"}`,
+					wantPerm:   "token:use",
+					wantTarget: "api-tok@https://api.example.com",
+					wantDesc:   "Operator API key for staging",
+				},
+				{
+					name:       "ssh box",
+					payload:    `{"permission":"ssh:staging:deploy","lifetime":"5m"}`,
+					wantPerm:   "ssh:staging:deploy",
+					wantTarget: "staging",
+					wantDesc:   "Staging deployment bastion",
+				},
+				{
+					name:       "aws template",
+					payload:    fmt.Sprintf(`{"permission":"aws:assume","target":"ci-read","source_ip":%q,"lifetime":"5m"}`, awsTestIPv4),
+					wantPerm:   "aws:assume",
+					wantTarget: "ci-read",
+					wantDesc:   "Read-only CI AWS role",
+				},
+				{
+					name:       "hetzner project",
+					payload:    `{"permission":"hcloud:read","target":"staging","lifetime":"5m"}`,
+					wantPerm:   "hcloud:read",
+					wantTarget: "staging",
+					wantDesc:   "Staging Hetzner project",
+				},
+				{
+					name:       "cloudflare scope",
+					payload:    `{"permission":"cloudflare:dns","target":"example.com","lifetime":"5m"}`,
+					wantPerm:   "cloudflare:dns",
+					wantTarget: "example.com",
+					wantDesc:   "DNS record management scope",
+				},
+				{
+					name:       "named capability",
+					payload:    `{"permission":"repo-read","target":"acme/app","lifetime":"5m"}`,
+					wantPerm:   "github:contents:read",
+					wantTarget: "acme/app",
+					wantDesc:   "Read repository contents for code review",
+				},
+				{
+					name:       "named capability over described box",
+					payload:    `{"permission":"deploy-staging","lifetime":"5m"}`,
+					wantPerm:   "ssh:staging:deploy",
+					wantTarget: "staging",
+					wantDesc:   "Deploy release artifacts to staging\nStaging deployment bastion",
+				},
+				{
+					name:       "empty description omitted",
+					payload:    `{"permission":"github:issues:read","target":"acme/app","lifetime":"5m"}`,
+					wantPerm:   "github:issues:read",
+					wantTarget: "acme/app",
+					wantDesc:   "",
+				},
 			}
-			sub2 := rawRequest(t, m, p, `{"permission":"token:use","target":"api-tok@https://api.example.com","lifetime":"5m"}`, http.StatusOK)
-			if sub2.Status != RequestApproved {
-				t.Fatalf("expected approved for token:use, got %+v", sub2)
+
+			for _, tc := range requests {
+				sub := rawRequest(t, m, p, tc.payload, http.StatusOK)
+				if sub.Status != RequestApproved {
+					t.Fatalf("%s: expected approved, got %+v", tc.name, sub)
+				}
 			}
 
 			bodyMu.Lock()
 			gotBodies := append([][]byte(nil), bodies...)
 			bodyMu.Unlock()
-			if len(gotBodies) != 2 {
-				t.Fatalf("captured %d bodies, want 2", len(gotBodies))
+			if len(gotBodies) != len(requests) {
+				t.Fatalf("captured %d bodies, want %d", len(gotBodies), len(requests))
 			}
-			wantTargets := []string{"api-tok", "api-tok@https://api.example.com"}
-			for i, b := range gotBodies {
-				reqMap := extractDeciderRequestMap(t, kind, b)
-				if reqMap["target"] != wantTargets[i] {
-					t.Errorf("call %d target = %v, want %q", i, reqMap["target"], wantTargets[i])
+			for i, tc := range requests {
+				reqMap := extractDeciderRequestMap(t, kind, gotBodies[i])
+				if reqMap["permission"] != tc.wantPerm {
+					t.Errorf("%s: permission = %v, want %q", tc.name, reqMap["permission"], tc.wantPerm)
 				}
-				if reqMap["description"] != "Operator API key for staging" {
-					t.Errorf("call %d description = %v, want operator description", i, reqMap["description"])
+				if tc.wantTarget == "" {
+					if _, exists := reqMap["target"]; exists {
+						t.Errorf("%s: target unexpectedly present: %v", tc.name, reqMap["target"])
+					}
+				} else if reqMap["target"] != tc.wantTarget {
+					t.Errorf("%s: target = %v, want %q", tc.name, reqMap["target"], tc.wantTarget)
+				}
+				if tc.wantDesc == "" {
+					if _, exists := reqMap["description"]; exists {
+						t.Errorf("%s: empty description must be omitted, got %v", tc.name, reqMap["description"])
+					}
+				} else if reqMap["description"] != tc.wantDesc {
+					t.Errorf("%s: description = %q, want %q", tc.name, reqMap["description"], tc.wantDesc)
+				}
+				if reqMap["agent_id"] != id.principal().Name() {
+					t.Errorf("%s: agent_id = %v, want %q", tc.name, reqMap["agent_id"], id.principal().Name())
 				}
 				for _, forbidden := range []string{"description_source", "credential", "stored_by", "ref"} {
 					if _, exists := reqMap[forbidden]; exists {
-						t.Errorf("call %d must not include %q: %+v", i, forbidden, reqMap)
+						t.Errorf("%s: must not include %q: %+v", tc.name, forbidden, reqMap)
 					}
 				}
 			}

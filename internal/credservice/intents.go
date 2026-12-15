@@ -64,34 +64,41 @@ type decisionCacheKey struct {
 // credentialDescriptionLocked returns the description attached to the target
 // credential (a stored secret's agent-provided description, or an operator-
 // configured description on a secret, SSH box, AWS template, Hetzner project,
-// or Cloudflare scope), or "" when none is configured. Callers hold c.mu.
-func (c *memoryCore) credentialDescriptionLocked(pair grants.Pair) string {
-	switch pair.Target.Kind {
+// Cloudflare scope, or named capability), or "" when none is configured.
+// Callers hold c.mu.
+func (c *memoryCore) credentialDescriptionLocked(ps pairWithSpec) string {
+	var resDesc string
+	switch ps.pair.Target.Kind {
 	case grants.TargetStoredSecret:
-		if sec := c.stored[pair.Target.Secret]; sec != nil {
-			return sec.description
+		if sec := c.stored[ps.pair.Target.Secret]; sec != nil {
+			resDesc = sec.description
 		}
-		return ""
 	case grants.TargetRawSecret, grants.TargetDestination:
-		if pair.Target.Secret != "" {
-			return c.cfg.Secrets[pair.Target.Secret].Description
+		if ps.pair.Target.Secret != "" {
+			resDesc = c.cfg.Secrets[ps.pair.Target.Secret].Description
 		}
-		return ""
 	case grants.TargetBox:
-		return c.cfg.Boxes[pair.Target.Box].Description
+		resDesc = c.cfg.Boxes[ps.pair.Target.Box].Description
 	case grants.TargetAWS:
-		return c.cfg.AWS.Templates[pair.Target.AWS.Template].Description
+		resDesc = c.cfg.AWS.Templates[ps.pair.Target.AWS.Template].Description
 	case grants.TargetHetznerProject, grants.TargetHCloudDNS:
-		return c.cfg.Hetzner.Projects[pair.Target.Project].Description
+		resDesc = c.cfg.Hetzner.Projects[ps.pair.Target.Project].Description
 	case grants.TargetCloudflare:
 		if c.cfg.Cloudflare != nil {
-			if scope, ok := strings.CutPrefix(pair.Permission, cloudflare.PermissionPrefix); ok {
-				return c.cfg.Cloudflare.Scopes[scope].Description
+			if scope, ok := strings.CutPrefix(ps.pair.Permission, cloudflare.PermissionPrefix); ok {
+				resDesc = c.cfg.Cloudflare.Scopes[scope].Description
 			}
 		}
-		return ""
+	}
+	resDesc = strings.TrimSpace(resDesc)
+	capDesc := strings.TrimSpace(ps.capabilityDescription)
+	switch {
+	case capDesc == "":
+		return resDesc
+	case resDesc == "" || resDesc == capDesc:
+		return capDesc
 	default:
-		return ""
+		return capDesc + "\n" + resDesc
 	}
 }
 
@@ -99,7 +106,7 @@ func (c *memoryCore) decisionCacheKeyLocked(ps pairWithSpec) decisionCacheKey {
 	return decisionCacheKey{
 		permission:         ps.pair.Permission,
 		target:             ps.pair.Target.String(),
-		description:        c.credentialDescriptionLocked(ps.pair),
+		description:        c.credentialDescriptionLocked(ps),
 		hetznerScope:       formatScopeList(ps.scope),
 		cloudflareResource: ps.cloudflareResource,
 	}
@@ -1129,7 +1136,7 @@ func (c *memoryCore) buildDeciderInputLocked(it *intentState, ps pairWithSpec, a
 		Request: decider.RequestInfo{
 			Permission:         ps.pair.Permission,
 			Target:             target,
-			Description:        c.credentialDescriptionLocked(ps.pair),
+			Description:        c.credentialDescriptionLocked(ps),
 			AgentID:            agentName,
 			HetznerScope:       formatScopeList(ps.scope),
 			CloudflareResource: ps.cloudflareResource,
