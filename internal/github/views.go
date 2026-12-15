@@ -150,6 +150,14 @@ func (s *Service) graphQLWith(client, session, grant, tool, query string, vars m
 				if scope == "" && len(e.Locations) == 0 {
 					scope = diagnosticScope(query, e.Message)
 				}
+				// For team reviewers the response's classic-token scopes
+				// can confirm a missing requirement even when GitHub gives
+				// no usable field location. Never infer it from absent headers.
+				if scope == "" && strings.Contains(query, "... on Team {") {
+					if values, ok := header[http.CanonicalHeaderKey("X-OAuth-Scopes")]; ok && !githubpolicy.ClassicTokenCoversTeamReviewers(githubpolicy.ParseClassicScopesHeader(values)) {
+						scope = "read:org"
+					}
+				}
 			}
 			gqlErr.Errors = append(gqlErr.Errors, GraphQLErrorEntry{
 				Type: graphQLErrorType(e.Type), Path: graphQLErrorPath(e.Path, names), Scope: scope,

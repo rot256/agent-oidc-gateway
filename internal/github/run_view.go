@@ -87,7 +87,7 @@ func (s *Service) CIRunView(ctx context.Context, identity credservice.Identity, 
 
 	if selectedJob != nil && in.IncludeDetails {
 		out.Jobs = []api.CIJob{*selectedJob}
-		out.Details, err = r.runDetails(base, raw, out.Jobs, false)
+		out.Details, err = r.runDetails(identity, base, raw, out.Jobs, false)
 		if err != nil {
 			return nil, err
 		}
@@ -102,7 +102,7 @@ func (s *Service) CIRunView(ctx context.Context, identity credservice.Identity, 
 		return nil, err
 	}
 	if in.IncludeDetails {
-		out.Details, err = r.runDetails(base, raw, out.Jobs, !in.ExcludeArtifacts)
+		out.Details, err = r.runDetails(identity, base, raw, out.Jobs, !in.ExcludeArtifacts)
 		if err != nil {
 			return nil, err
 		}

@@ -1170,6 +1170,7 @@ type ghAggregatedCheck struct {
 	link        string
 	bucket      string
 	workflow    string
+	event       string
 	description string
 	isContext   bool
 }
@@ -1188,6 +1189,7 @@ func aggregateGHPRChecks(contexts []githubapi.CheckContext) ([]ghAggregatedCheck
 		name        string
 		contextName string
 		workflow    string
+		event       string
 		status      string
 		conclusion  string
 		state       string
@@ -1215,6 +1217,7 @@ func aggregateGHPRChecks(contexts []githubapi.CheckContext) ([]ghAggregatedCheck
 			raw = append(raw, rawCheck{
 				name:        gwclient.SanitizeDisplayText(derefStr(c.CheckRun.Name)),
 				workflow:    gwclient.SanitizeDisplayText(derefStr(c.CheckRun.WorkflowName)),
+				event:       gwclient.SanitizeDisplayText(c.CheckRun.WorkflowEvent),
 				status:      gwclient.SanitizeDisplayText(derefStr(c.CheckRun.Status)),
 				conclusion:  gwclient.SanitizeDisplayText(derefStr(c.CheckRun.Conclusion)),
 				startedAt:   started,
@@ -1263,7 +1266,7 @@ func aggregateGHPRChecks(contexts []githubapi.CheckContext) ([]ghAggregatedCheck
 			}
 			seenContexts[rc.contextName] = struct{}{}
 		} else {
-			key := rc.name + "/" + rc.workflow + "/"
+			key := rc.name + "/" + rc.workflow + "/" + rc.event
 			if _, ok := seenChecks[key]; ok {
 				continue
 			}
@@ -1286,6 +1289,7 @@ func aggregateGHPRChecks(contexts []githubapi.CheckContext) ([]ghAggregatedCheck
 			completedAt: rc.completedAt,
 			link:        rc.link,
 			workflow:    rc.workflow,
+			event:       rc.event,
 			description: rc.description,
 			isContext:   rc.isContext,
 		}
@@ -1381,6 +1385,9 @@ func renderPRChecksOutput(checks []ghAggregatedCheck, counts ghCheckCounts, ioSt
 			name := o.name
 			if o.workflow != "" {
 				name = o.workflow + "/" + name
+			}
+			if o.event != "" {
+				name += " (" + o.event + ")"
 			}
 			tbl.addField(mark, markColor)
 			tbl.addField(name, nil)

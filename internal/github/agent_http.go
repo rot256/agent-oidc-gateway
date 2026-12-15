@@ -246,11 +246,8 @@ func upstreamForbiddenProblem() credservice.AgentProblem {
 	}
 }
 
-// insufficientScopesProblem answers a query GitHub refused because the
-// Bxtion's classic token lacks a scope. The scopes named are the ones the
-// Bxtion's own query needs where GitHub's errors point (scopeSelections),
-// never taken from GitHub's messages; when an error points elsewhere the
-// answer names none.
+// Name only known scopes required by the query and confirmed by
+// locations, recognized diagnostics or the response's OAuth headers.
 func insufficientScopesProblem(err error) credservice.AgentProblem {
 	msg := "GitHub refused the query: Bxtion's GitHub token lacks an OAuth scope that this read needs. Retrying will not help."
 	var gqlErr *GraphQLError

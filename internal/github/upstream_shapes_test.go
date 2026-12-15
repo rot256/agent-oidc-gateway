@@ -710,6 +710,23 @@ func TestViewScopeDiagnostic(t *testing.T) {
 	}
 }
 
+func TestTeamScopeFromResponseHeader(t *testing.T) {
+	for _, scopes := range []string{"repo, workflow", "repo, read:org", "repo, read:discussion"} {
+		t.Run(scopes, func(t *testing.T) {
+			got := callAgent(t, func(r *http.Request) (*http.Response, error) {
+				resp := jsonResponse(r, http.StatusOK, map[string]any{
+					"errors": []any{map[string]any{"type": "INSUFFICIENT_SCOPES"}},
+				})
+				resp.Header.Set("X-OAuth-Scopes", scopes)
+				return resp, nil
+			}, api.PRView, `{"repo":"acme/widgets","number":7}`, [2]string{"github:pull-requests:read", "acme/widgets"})
+			if got.status != http.StatusForbidden || strings.Contains(got.body, "lacks the read:org scope") != (scopes == "repo, workflow") {
+				t.Fatalf("unexpected scope diagnosis: HTTP %d %s", got.status, got.body)
+			}
+		})
+	}
+}
+
 // A refusal located outside the project selection, or with neither a
 // usable location nor a recognized scope diagnostic, is not
 // retried: like gh, the view fails, as a typed refusal that a retry will

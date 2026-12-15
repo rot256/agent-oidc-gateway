@@ -242,13 +242,14 @@ type CheckContext struct {
 }
 
 type CheckRun struct {
-	Name         *string `json:"name"`
-	WorkflowName *string `json:"workflowName"`
-	Status       *string `json:"status"`
-	Conclusion   *string `json:"conclusion"`
-	StartedAt    *string `json:"startedAt"`
-	CompletedAt  *string `json:"completedAt"`
-	DetailsURL   *string `json:"detailsUrl"`
+	Name          *string `json:"name"`
+	WorkflowName  *string `json:"workflowName"`
+	WorkflowEvent string  `json:"workflowEvent,omitempty"`
+	Status        *string `json:"status"`
+	Conclusion    *string `json:"conclusion"`
+	StartedAt     *string `json:"startedAt"`
+	CompletedAt   *string `json:"completedAt"`
+	DetailsURL    *string `json:"detailsUrl"`
 }
 
 type StatusContext struct {
