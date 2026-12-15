@@ -56,10 +56,16 @@ type testGateway struct {
 	capsHits    atomic.Int64
 	awsHits     atomic.Int64
 
-	liveGrants       []RequestPairResult
-	signingPublicKey string
-	commitIdentity   *CommitIdentityCapability
-	renewHandler     http.HandlerFunc
+	liveGrants        []RequestPairResult
+	signingPublicKey  string
+	commitIdentity    *CommitIdentityCapability
+	sshHost           string
+	sshPort           int
+	knownHostsPath    string
+	signCommitRefused bool
+	signTagRefused    bool
+	sshCertHandler    http.HandlerFunc
+	renewHandler      http.HandlerFunc
 	awsHandler       http.HandlerFunc
 	rawHandler       http.HandlerFunc
 
@@ -245,12 +251,25 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 		grants := make([]RequestPairResult, len(gw.liveGrants))
 		copy(grants, gw.liveGrants)
 		signPub := gw.signingPublicKey
+		sshHost := gw.sshHost
+		sshPort := gw.sshPort
+		knownHosts := gw.knownHostsPath
+		signCommitRefused := gw.signCommitRefused
+		signTagRefused := gw.signTagRefused
 		var commitIdent *CommitIdentityCapability
 		if gw.commitIdentity != nil {
 			cp := *gw.commitIdentity
 			commitIdent = &cp
 		}
 		gw.mu.Unlock()
+		var agentCap *AgentCapability
+		if sshHost != "" || sshPort != 0 || knownHosts != "" {
+			agentCap = &AgentCapability{
+				SSHHost:        sshHost,
+				SSHPort:        sshPort,
+				KnownHostsPath: knownHosts,
+			}
+		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -262,12 +281,15 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 			NotBefore:           p.NotBefore(),
 			NotAfter:            p.NotAfter(),
 			EnrollmentExpiresAt: exp,
+			Agent:               agentCap,
 			Permissions:         []PermissionCapability{},
 			RepoPolicies:        []RepoPolicyCapability{},
 			Boxes:               []BoxCapability{},
 			Secrets:             []SecretCapability{},
 			SigningPublicKey:    signPub,
 			CommitIdentity:      commitIdent,
+			SignCommitRefused:   signCommitRefused,
+			SignTagRefused:      signTagRefused,
 			Lifetimes: LifetimesCapability{
 				Idle: "1h",
 				Max:  "365d",
@@ -275,6 +297,16 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 			BranchPrefix: p.BranchPrefix().String(),
 			LiveGrants:   grants,
 		})
+	})
+	mux.HandleFunc(RouteSSHCert, func(w http.ResponseWriter, r *http.Request) {
+		gw.mu.Lock()
+		h := gw.sshCertHandler
+		gw.mu.Unlock()
+		if h == nil {
+			http.NotFound(w, r)
+			return
+		}
+		h(w, r)
 	})
 	mux.HandleFunc("/gw/v1/aws/credentials", func(w http.ResponseWriter, r *http.Request) {
 		gw.awsHits.Add(1)

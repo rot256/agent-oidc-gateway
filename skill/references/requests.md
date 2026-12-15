@@ -93,10 +93,10 @@ bx rm --all                   # release every grant (do this when done)
   with `approvers: auto` alone or `auto-fallback: refuse` refuse immediately,
   and implicit wrapper calls (`bx gh`, `bx git`, etc.) fail closed with a
   missing-access error without creating a pending request (run `bx add` to ask
-  the human). Commit and tag signing (`sign:commit`, `sign:tag`) require an
-  explicit `bx add sign:commit` or `bx add sign:tag` under an approved intent
-  rather than implicit auto-decide. `bx add` still works normally without an
-  intent.
+  the human). Commit and tag signing (`sign:commit`, `sign:tag`) are decided
+  like any other permission under an approved intent (both on `bx add` and
+  implicitly on `git commit -S` or `git tag -s`). `bx add` still works normally
+  without an intent.
 
 ## Terminal reasons
 

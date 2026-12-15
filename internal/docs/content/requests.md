@@ -214,9 +214,9 @@ budget caps the effective decider timeout and batch call budget; timed-out or
 budget-exhausted pairs still audit and apply `auto-fallback`. Implicit wrapper
 calls (`bx gh`, `bx git`, etc.) that are not auto-approved fail closed with a
 missing-access error without creating a pending request; run `bx add` to request
-human approval. Commit and tag signing (`sign:commit`, `sign:tag`) are not
-auto-decided implicitly on `git commit -S` or `git tag -s`; request them
-explicitly with `bx add sign:commit` or `bx add sign:tag`. `bx add` still works
+human approval. Commit and tag signing (`sign:commit`, `sign:tag`) are decided
+like any other permission under an approved intent (both on `bx add` and
+implicitly on `git commit -S` or `git tag -s`). `bx add` still works
 normally without an intent.
 
 ## HTTP API

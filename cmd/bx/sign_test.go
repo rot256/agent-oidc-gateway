@@ -544,8 +544,8 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	if got := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD")); got != headNoGrant {
 		t.Fatalf("HEAD moved on missing sign:commit failure: got %s, want %s", got, headNoGrant)
 	}
-	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("missing sign:commit minted cert or dialed SSH: mints=%d dials=%d",
+	if sg.mintHits.Load() != 2 || sg.sshAccepts.Load() != 2 {
+		t.Fatalf("missing sign:commit should defer grant decision to Bastion SSH sign endpoint: mints=%d dials=%d, want 2/2",
 			sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
@@ -738,15 +738,15 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("local ops contacted Bastion: caps=%d mints=%d dials=%d",
 			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
-	// tag.gpgSign=true without sign:tag (even while sign:commit is held) fails with missing sign:tag grant
-	// (policy refuses sign:tag here, so it must not suggest `bx add sign:tag`), without minting a ticket or dialing SSH.
+	// tag.gpgSign=true without sign:tag (even while sign:commit is held) asks Bastion's sign endpoint
+	// and maps the refusal to missing sign:tag grant (policy refuses sign:tag here, so it must not suggest `bx add sign:tag`).
 	if code, _, errOut := runSubprocess(t, repo, tagSignEnv, nil, gwBin, "git", "tag", "-a", "v1.2", "-m", "signed tag"); code == 0 {
 		t.Fatal("bx git tag -a with tag.gpgSign=true unexpectedly succeeded without sign:tag")
 	} else if !strings.Contains(string(errOut), "missing sign:tag grant") || !strings.Contains(string(errOut), "Bastion policy does not allow it: ask the human") || !strings.Contains(string(errOut), "--no-sign") || !strings.Contains(string(errOut), "tag.gpgSign=false") || strings.Contains(string(errOut), "bx add sign:tag") {
 		t.Fatalf("tag.gpgSign=true failure missing clear diagnostic:\n%s", errOut)
 	}
-	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("missing sign:tag grant minted ticket or dialed SSH: caps=%d mints=%d dials=%d",
+	if sg.mintHits.Load() != 1 || sg.sshAccepts.Load() != 1 {
+		t.Fatalf("missing sign:tag grant should ask Bastion SSH sign endpoint: caps=%d mints=%d dials=%d, want 1/1",
 			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
@@ -2792,8 +2792,8 @@ func TestGitTagSigningConformance(t *testing.T) {
 		!strings.Contains(string(errOut), "git tag --no-sign") || !strings.Contains(string(errOut), "tag.gpgSign=false") {
 		t.Fatalf("refused sign:tag stderr = %q", errOut)
 	}
-	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("refused sign:tag should not mint cert or dial SSH: mint=%d ssh=%d", sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.mintHits.Load() != 1 || sg.sshAccepts.Load() != 1 {
+		t.Fatalf("refused sign:tag should defer decision to Bastion SSH sign endpoint: mint=%d ssh=%d, want 1/1", sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
 	// 2. Enable manual sign:tag rule in policy.
@@ -2839,8 +2839,8 @@ func TestGitTagSigningConformance(t *testing.T) {
 			t.Errorf("missing sign:tag stderr = %q, want %q", errOut, want)
 		}
 	}
-	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("missing sign:tag should fail before cert mint / SSH: mint=%d ssh=%d", sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.mintHits.Load() != 1 || sg.sshAccepts.Load() != 1 {
+		t.Fatalf("missing sign:tag should defer grant decision to Bastion SSH sign endpoint: mint=%d ssh=%d, want 1/1", sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
 	// Release sign:commit and grant ONLY sign:tag.
@@ -2858,8 +2858,8 @@ func TestGitTagSigningConformance(t *testing.T) {
 	if !strings.Contains(string(errOut), "bx add sign:commit") {
 		t.Fatalf("commit -S with only sign:tag stderr = %q, want bx add sign:commit", errOut)
 	}
-	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("commit -S with only sign:tag should not mint cert / dial SSH: mint=%d ssh=%d", sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.mintHits.Load() != 1 || sg.sshAccepts.Load() != 1 {
+		t.Fatalf("commit -S with only sign:tag should defer decision to Bastion SSH sign endpoint: mint=%d ssh=%d, want 1/1", sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
 	// 6. Mismatched tagger fails naming required user.name / user.email and --no-sign.

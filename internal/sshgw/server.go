@@ -884,7 +884,11 @@ func (bc *boxConn) checkGrant(mode string, use bool) (*credservice.Authorization
 }
 
 func (bc *boxConn) checkGrantCtx(parentCtx context.Context, mode string, use bool) (*credservice.AuthorizationResult, error) {
-	ctx, cancel := context.WithTimeout(parentCtx, bc.srv.handshakeTimeout)
+	timeout := bc.srv.handshakeTimeout
+	if use && bc.mode == connModeSign && bc.srv.signTimeout > timeout {
+		timeout = bc.srv.signTimeout
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 	if !use {
 		ctx = credservice.WithoutGrantActivity(ctx)

@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -154,12 +153,15 @@ func (e *UnsupportedSignPayloadError) hasRemediationHint() bool {
 }
 
 // MissingSignCommitGrantError is returned when Git requests commit signing and
-// the workspace does not hold a live sign:commit grant.
+// Bastion reports that the workspace lacks a live sign:commit grant.
 type MissingSignCommitGrantError struct {
 	Operation string
 	// Refused is set when Bastion policy refuses the agent sign:commit, so
-	// the message says to ask the human instead of naming gw add.
+	// the message says to ask the human instead of naming bx add.
 	Refused bool
+	// RequiresIntent is set when sign:commit is reachable only through an
+	// approvers: auto rule and the session has no live approved intent.
+	RequiresIntent bool
 }
 
 func (e *MissingSignCommitGrantError) Error() string {
@@ -168,8 +170,11 @@ func (e *MissingSignCommitGrantError) Error() string {
 		op = "commit signing"
 	}
 	request := fmt.Sprintf("run \"bx add %s\" to request it", sshpolicy.PermSignCommit)
-	if e.Refused {
+	switch {
+	case e.Refused:
 		request = "Bastion policy does not allow it: ask the human"
+	case e.RequiresIntent:
+		request = fmt.Sprintf("submit an intent with \"bx intent\" first, then run \"bx add %s\"", sshpolicy.PermSignCommit)
 	}
 	return fmt.Sprintf("%s failed: missing %s grant; %s, or commit without signing with \"git commit --no-gpg-sign\" (or set commit.gpgSign=false)",
 		op, sshpolicy.PermSignCommit, request)
@@ -179,12 +184,15 @@ func (e *MissingSignCommitGrantError) Unwrap() error            { return ErrMiss
 func (e *MissingSignCommitGrantError) hasRemediationHint() bool { return true }
 
 // MissingSignTagGrantError is returned when Git requests tag signing and
-// the workspace does not hold a live sign:tag grant.
+// Bastion reports that the workspace lacks a live sign:tag grant.
 type MissingSignTagGrantError struct {
 	Operation string
 	// Refused is set when Bastion policy refuses the agent sign:tag, so
-	// the message says to ask the human instead of naming gw add.
+	// the message says to ask the human instead of naming bx add.
 	Refused bool
+	// RequiresIntent is set when sign:tag is reachable only through an
+	// approvers: auto rule and the session has no live approved intent.
+	RequiresIntent bool
 }
 
 func (e *MissingSignTagGrantError) Error() string {
@@ -193,8 +201,11 @@ func (e *MissingSignTagGrantError) Error() string {
 		op = "tag signing"
 	}
 	request := fmt.Sprintf("run \"bx add %s\" to request it", sshpolicy.PermSignTag)
-	if e.Refused {
+	switch {
+	case e.Refused:
 		request = "Bastion policy does not allow it: ask the human"
+	case e.RequiresIntent:
+		request = fmt.Sprintf("submit an intent with \"bx intent\" first, then run \"bx add %s\"", sshpolicy.PermSignTag)
 	}
 	return fmt.Sprintf("%s failed: missing %s grant; %s, or tag without signing with \"git tag --no-sign\" (or set tag.gpgSign=false)",
 		op, sshpolicy.PermSignTag, request)
@@ -860,10 +871,7 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 		signRefused = caps.SignTagRefused
 	}
 
-	hasSign, grantErr := inspectSignGrant(caps.LiveGrants, signPerm)
-	hasSign = hasSign || slices.ContainsFunc(caps.Standing, func(r RuleSummary) bool {
-		return r.Permission == signPerm
-	})
+	_, grantErr := inspectSignGrant(caps.LiveGrants, signPerm)
 	if caps.SigningPublicKey == "" {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, &SigningNotConfiguredError{Tag: parsed.isTag}
 	}
@@ -878,14 +886,6 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	}
 	if grantErr != nil {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, grantErr
-	}
-	if !hasSign {
-		if parsed.isTag {
-			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-				&MissingSignTagGrantError{Operation: "tag signing", Refused: signRefused}
-		}
-		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			&MissingSignCommitGrantError{Operation: "commit signing", Refused: signRefused}
 	}
 
 	wantName := caps.CommitIdentity.Name
@@ -929,18 +929,7 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
 	}
 	if code != 0 {
-		if msg := strings.TrimSpace(errOut.String()); msg != "" && opts.Stderr != nil {
-			for line := range strings.SplitSeq(msg, "\n") {
-				fmt.Fprintln(opts.Stderr, SanitizeDisplayText(line))
-			}
-			return SignHelperResult{Action: SignHelperActionDone, ExitCode: code}, nil
-		}
-		if parsed.isTag {
-			return SignHelperResult{Action: SignHelperActionDone, ExitCode: code},
-				safeError("Bastion refused tag signing")
-		}
-		return SignHelperResult{Action: SignHelperActionDone, ExitCode: code},
-			safeError("Bastion refused commit signing")
+		return mapSignServerFailure(code, parsed.isTag, signPerm, signRefused, errOut.String(), opts.Stderr)
 	}
 	if sigOut.overflow {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
@@ -957,6 +946,37 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
 	}
 	return SignHelperResult{Action: SignHelperActionDone, ExitCode: 0}, nil
+}
+
+func mapSignServerFailure(code int, isTag bool, signPerm string, signRefused bool, rawStderr string, stderr io.Writer) (SignHelperResult, error) {
+	msg := strings.TrimSpace(rawStderr)
+	if strings.HasPrefix(msg, "Bastion: access denied: missing "+signPerm) {
+		refused := strings.Contains(msg, "Bastion policy does not allow it") ||
+			(signRefused && !strings.Contains(msg, "bx add") && !strings.Contains(msg, "bx intent"))
+		requiresIntent := !refused && strings.Contains(msg, "bx intent")
+		if isTag {
+			return SignHelperResult{Action: SignHelperActionDone, ExitCode: code},
+				&MissingSignTagGrantError{Operation: "tag signing", Refused: refused, RequiresIntent: requiresIntent}
+		}
+		return SignHelperResult{Action: SignHelperActionDone, ExitCode: code},
+			&MissingSignCommitGrantError{Operation: "commit signing", Refused: refused, RequiresIntent: requiresIntent}
+	}
+	if msg != "" {
+		if stderr != nil {
+			for line := range strings.SplitSeq(msg, "\n") {
+				fmt.Fprintln(stderr, SanitizeDisplayText(line))
+			}
+			return SignHelperResult{Action: SignHelperActionDone, ExitCode: code}, nil
+		}
+		return SignHelperResult{Action: SignHelperActionDone, ExitCode: code},
+			safeError(SanitizeDisplayText(msg))
+	}
+	if isTag {
+		return SignHelperResult{Action: SignHelperActionDone, ExitCode: code},
+			safeError("Bastion refused tag signing")
+	}
+	return SignHelperResult{Action: SignHelperActionDone, ExitCode: code},
+		safeError("Bastion refused commit signing")
 }
 
 func resolveSignSessionOptions(opts SignHelperOptions) SessionOptions {

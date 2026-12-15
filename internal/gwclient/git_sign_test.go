@@ -1097,7 +1097,9 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 		t.Fatalf("gw.svc.Unlock: %v", err)
 	}
 
-	// 2. Missing sign:commit grant via both sentinel forms -> typed ErrMissingSignCommitGrant.
+	// 2. Missing sign:commit grant via both sentinel forms does NOT refuse locally:
+	//    it defers authorization to Bastion's SSH sign endpoint (here unconfigured on
+	//    the HTTP-only testGateway, so it reaches SSH endpoint resolution).
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -1112,14 +1114,11 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 				Environ: env,
 				Now:     gw.Now,
 			})
-			var missingGrantErr *MissingSignCommitGrantError
-			if !errors.As(err, &missingGrantErr) || !errors.Is(err, ErrMissingSignCommitGrant) {
-				t.Fatalf("missing grant err = %v, want *MissingSignCommitGrantError", err)
+			if err == nil {
+				t.Fatal("RunSignHelper unexpectedly succeeded without an SSH endpoint")
 			}
-			for _, want := range []string{"commit signing", "bx add sign:commit", "git commit --no-gpg-sign", "commit.gpgSign=false"} {
-				if !strings.Contains(err.Error(), want) {
-					t.Fatalf("missing grant message %q missing %q", err.Error(), want)
-				}
+			if errors.Is(err, ErrMissingSignCommitGrant) || errors.Is(err, sshpolicy.ErrSigningNotConfigured) || errors.Is(err, sshpolicy.ErrCommitIdentityMismatch) {
+				t.Fatalf("RunSignHelper refused locally before contacting sign endpoint: %v", err)
 			}
 		})
 	}
