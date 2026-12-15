@@ -593,3 +593,104 @@ func TestACLUnknownGroupDiagnostic(t *testing.T) {
 		t.Fatalf("aclDiagnostic(err) = %q, want %q", got, "access entry names an unknown credential group")
 	}
 }
+
+func TestDeciderCacheTTLConfigParsingAndValidation(t *testing.T) {
+	base := deciderBaseYAML(t) + `
+credential-groups:
+  repo-read:
+    - "github:contents:read acme/*"
+`
+
+	// 1. Default when omitted: both approval-cache and denial-cache default to "intent".
+	cfgDefault, err := ParseStrict([]byte(base + `
+deciders:
+  d1:
+    kind: jev
+    model: jev-latest
+    api-key: secret
+access:
+  "gateway:sessions": ["user:alice"]
+  repo-read: ["user:alice", "auto"]
+`))
+	if err != nil {
+		t.Fatalf("ParseStrict default cache TTL: %v", err)
+	}
+	d1 := cfgDefault.Deciders["d1"]
+	if !d1.EffectiveApprovalCache().IntentLifetime || !d1.EffectiveDenialCache().IntentLifetime {
+		t.Fatalf("default caches = (approval=%+v, denial=%+v), want both intent lifetime", d1.EffectiveApprovalCache(), d1.EffectiveDenialCache())
+	}
+
+	// 2. Explicit "intent" and explicit Go durations parse cleanly.
+	cfgExplicit, err := ParseStrict([]byte(base + `
+deciders:
+  d1:
+    kind: jev
+    model: jev-latest
+    api-key: secret
+    approval-cache: intent
+    denial-cache: 30s
+  d2:
+    kind: openai
+    model: gpt-5
+    api-key: secret
+    approval-cache: 10m
+    denial-cache: intent
+access:
+  "gateway:sessions": ["user:alice"]
+  repo-read:
+    approvers: ["user:alice", "auto"]
+    decider: d1
+`))
+	if err != nil {
+		t.Fatalf("ParseStrict explicit cache TTLs: %v", err)
+	}
+	if !cfgExplicit.Deciders["d1"].EffectiveApprovalCache().IntentLifetime {
+		t.Fatalf("d1 approval-cache = %+v, want intent", cfgExplicit.Deciders["d1"].EffectiveApprovalCache())
+	}
+	if got := cfgExplicit.Deciders["d1"].EffectiveDenialCache(); got.IntentLifetime || got.Duration != 30*time.Second {
+		t.Fatalf("d1 denial-cache = %+v, want 30s", got)
+	}
+	if got := cfgExplicit.Deciders["d2"].EffectiveApprovalCache(); got.IntentLifetime || got.Duration != 10*time.Minute {
+		t.Fatalf("d2 approval-cache = %+v, want 10m", got)
+	}
+	if !cfgExplicit.Deciders["d2"].EffectiveDenialCache().IntentLifetime {
+		t.Fatalf("d2 denial-cache = %+v, want intent", cfgExplicit.Deciders["d2"].EffectiveDenialCache())
+	}
+
+	// 3. Invalid values and snake_case keys are rejected.
+	invalidCases := []struct {
+		name      string
+		extra     string
+		wantStyle bool
+	}{
+		{"invalid approval-cache string", "    approval-cache: forever\n", false},
+		{"invalid denial-cache string", "    denial-cache: bogus\n", false},
+		{"zero approval-cache", "    approval-cache: 0s\n", false},
+		{"negative denial-cache", "    denial-cache: -5s\n", false},
+		{"approval-cache above max", "    approval-cache: 8761h\n", false},
+		{"denial-cache above max", "    denial-cache: 400d\n", false},
+		{"empty approval-cache", "    approval-cache: \"\"\n", false},
+		{"non-scalar denial-cache", "    denial-cache: [30s]\n", false},
+		{"snake_case approval_cache", "    approval_cache: 10m\n", true},
+		{"snake_case denial_cache", "    denial_cache: 30s\n", true},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := base + "\ndeciders:\n  d1:\n    kind: jev\n    model: jev-latest\n    api-key: secret\n" + tc.extra + "access:\n  \"gateway:sessions\": [\"user:alice\"]\n"
+			_, err := ParseStrict([]byte(raw))
+			if err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+			if tc.wantStyle {
+				var styleErr *YAMLKeyStyleError
+				if !errors.As(err, &styleErr) {
+					t.Fatalf("expected *YAMLKeyStyleError, got %T: %v", err, err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrInvalidDecider) {
+				t.Fatalf("error = %v, want errors.Is(ErrInvalidDecider)", err)
+			}
+		})
+	}
+}

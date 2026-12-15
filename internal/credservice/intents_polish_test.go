@@ -295,3 +295,189 @@ func TestIntentCacheAndDenyCacheBoundedAndPruned(t *testing.T) {
 		t.Fatalf("len(it.denyCache) after pruning expired on insert = %d, want 1", len(it.denyCache))
 	}
 }
+
+// TestDeciderCacheTTLIntentAndDuration verifies rule 142:
+//   - denial-cache: intent (default) caches denials for the intent's lifetime on
+//     both explicit and implicit paths, applying auto-fallback and auditing with
+//     decided_by="cache" without calling the decider again.
+//   - denial-cache: <duration> expires after the configured duration.
+//   - approval-cache: <duration> expires after the configured duration.
+func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
+	t.Run("denial_cache_intent_lifetime_explicit_and_implicit", func(t *testing.T) {
+		var curNow time.Time
+		baseNow := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+		curNow = baseNow
+		nowFn := func() time.Time { return curNow }
+
+		jevSrv, jevState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
+			if strings.Contains(string(body), "recent_decisions") {
+				t.Errorf("decider payload unexpectedly contained recent_decisions: %s", string(body))
+			}
+			return http.StatusOK, `{"answers":{"decision":{"choice":"deny","probabilities":{"approve":0.05,"deny":0.95},"confidence":0.95}},"model":"systemone-v1-2026-12-14"}`
+		})
+		cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "https://openai.invalid/v1/chat/completions")
+		mgr, abuf, id := newIntentTestManager(t, cfg, jevSrv.Client(), nowFn)
+
+		created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Read acme/app", Lifetime: "4h"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		approveIntentForTest(t, mgr, created.RequestID, "alice")
+
+		// 1st explicit bx add: calls decider (deny) -> escalates to pending.
+		res1, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+			Identity: id,
+			Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
+			public:   true,
+		})
+		if err != nil || res1.GrantedImmediately || res1.Status != RequestPending {
+			t.Fatalf("first denied add = (%+v, %v), want pending", res1, err)
+		}
+		if jevState.callCount() != 1 {
+			t.Fatalf("callCount = %d, want 1", jevState.callCount())
+		}
+
+		// Advance clock 1 hour (still inside 4h intent lifetime) -> cached denial hits!
+		curNow = curNow.Add(1 * time.Hour)
+		res2, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+			Identity: id,
+			Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
+			public:   true,
+		})
+		if err != nil || res2.GrantedImmediately || res2.Status != RequestPending {
+			t.Fatalf("cached denied add = (%+v, %v), want pending", res2, err)
+		}
+		if jevState.callCount() != 1 {
+			t.Fatalf("expected 0 extra decider calls under denial-cache=intent, got %d", jevState.callCount())
+		}
+
+		// Implicit Authorize path also hits the cached denial with 0 decider calls.
+		pair, _ := grants.ParsePair("github:contents:read", "acme/app", nil)
+		if _, err := mgr.Authorize(t.Context(), id, pair); err == nil {
+			t.Fatal("implicit Authorize unexpectedly succeeded on cached denial")
+		}
+		if jevState.callCount() != 1 {
+			t.Fatalf("implicit Authorize made extra decider call: %d, want 1", jevState.callCount())
+		}
+
+		auditText := abuf.String()
+		if !strings.Contains(auditText, `"decided_by":"cache"`) || !strings.Contains(auditText, `"decision":"deny"`) {
+			t.Fatalf("expected cached denial audited with decided_by=cache, got:\n%s", auditText)
+		}
+	})
+
+	t.Run("denial_cache_duration_expires", func(t *testing.T) {
+		curNow := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+		nowFn := func() time.Time { return curNow }
+
+		jevSrv, jevState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
+			return http.StatusOK, `{"answers":{"decision":{"choice":"deny","probabilities":{"approve":0.05,"deny":0.95},"confidence":0.95}},"model":"systemone-v1-2026-12-14"}`
+		})
+		cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "https://openai.invalid/v1/chat/completions")
+		d := cfg.Deciders["jev-main"]
+		d.DenialCache = &config.DeciderCacheTTL{Duration: 30 * time.Second}
+		cfg.Deciders["jev-main"] = d
+		cfg.Access["auto-read"].AutoFallback = config.AutoFallbackRefuse
+		mgr, _, id := newIntentTestManager(t, cfg, jevSrv.Client(), nowFn)
+
+		created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Read acme/app", Lifetime: "4h"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		approveIntentForTest(t, mgr, created.RequestID, "alice")
+
+		if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+			Identity: id,
+			Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
+			public:   true,
+		}); err == nil {
+			t.Fatal("expected refuse fallback error on denied add")
+		}
+		if jevState.callCount() != 1 {
+			t.Fatalf("callCount = %d, want 1", jevState.callCount())
+		}
+		// At +20s: still cached -> 0 new calls, still refused.
+		curNow = curNow.Add(20 * time.Second)
+		if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+			Identity: id,
+			Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
+			public:   true,
+		}); err == nil {
+			t.Fatal("expected refuse fallback error on cached denial")
+		}
+		if jevState.callCount() != 1 {
+			t.Fatalf("at +20s callCount = %d, want 1", jevState.callCount())
+		}
+		// At +31s: denial cache expired -> decider called again.
+		curNow = curNow.Add(11 * time.Second)
+		if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+			Identity: id,
+			Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
+			public:   true,
+		}); err == nil {
+			t.Fatal("expected refuse fallback error after denial cache expiry")
+		}
+		if jevState.callCount() != 2 {
+			t.Fatalf("at +31s callCount = %d, want 2", jevState.callCount())
+		}
+	})
+
+	t.Run("approval_cache_duration_expires", func(t *testing.T) {
+		curNow := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+		nowFn := func() time.Time { return curNow }
+
+		jevSrv, jevState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
+			return http.StatusOK, jevApproveJSON(0.95, "systemone-v1-2026-12-14")
+		})
+		cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "https://openai.invalid/v1/chat/completions")
+		d := cfg.Deciders["jev-main"]
+		d.ApprovalCache = &config.DeciderCacheTTL{Duration: 10 * time.Minute}
+		cfg.Deciders["jev-main"] = d
+		mgr, _, id := newIntentTestManager(t, cfg, jevSrv.Client(), nowFn)
+
+		created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Read acme/app", Lifetime: "4h"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		approveIntentForTest(t, mgr, created.RequestID, "alice")
+
+		res1, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+			Identity: id,
+			Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
+			public:   true,
+		})
+		if err != nil || !res1.GrantedImmediately || jevState.callCount() != 1 {
+			t.Fatalf("first approve = (%+v, %v) calls=%d", res1, err, jevState.callCount())
+		}
+		core, err := mgr.getCore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Release at +5m -> still inside 10m approval-cache -> cache hit (0 new calls).
+		curNow = curNow.Add(5 * time.Minute)
+		if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{res1.GrantID}}); err != nil {
+			t.Fatal(err)
+		}
+		res2, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+			Identity: id,
+			Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
+			public:   true,
+		})
+		if err != nil || !res2.GrantedImmediately || jevState.callCount() != 1 {
+			t.Fatalf("at +5m expected cache hit: res=%+v err=%v calls=%d", res2, err, jevState.callCount())
+		}
+		// Release at +11m -> approval-cache expired -> fresh decider call!
+		curNow = curNow.Add(6 * time.Minute)
+		if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{res2.GrantID}}); err != nil {
+			t.Fatal(err)
+		}
+		res3, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+			Identity: id,
+			Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
+			public:   true,
+		})
+		if err != nil || !res3.GrantedImmediately || jevState.callCount() != 2 {
+			t.Fatalf("at +11m expected cache expiry and fresh decider call: res=%+v err=%v calls=%d", res3, err, jevState.callCount())
+		}
+	})
+}

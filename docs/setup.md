@@ -326,6 +326,8 @@ deciders:
     # endpoint: https://...     # optional; defaults to the provider's HTTPS endpoint
     # timeout: 30s              # optional; default 30s, max 120s (effective cap ~22s on bx add: 25s budget minus 3s reserve)
     # max-calls-per-minute: 20  # optional per-intent rate limit; default 20, max 1000
+    # approval-cache: intent    # optional; "intent" (default) or duration (e.g. 10m, max 365d)
+    # denial-cache: intent      # optional; "intent" (default) or duration (e.g. 30s, max 365d)
 
 credential-groups:
   auto-read:                  # the pairs automatic decisions may grant; must exist

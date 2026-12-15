@@ -9,6 +9,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.yaml.in/yaml/v3"
+
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
@@ -38,6 +40,13 @@ const (
 	// MaxDeciderCallsPerMinute bounds a configured per-intent decider rate limit.
 	MaxDeciderCallsPerMinute = 1000
 
+	// DeciderCacheIntent keeps cached approval/denial decisions for the
+	// lifetime of the approved intent (the default when unset).
+	DeciderCacheIntent = "intent"
+	// MaxDeciderCacheTTL bounds an explicit duration on approval-cache or
+	// denial-cache.
+	MaxDeciderCacheTTL = 365 * 24 * time.Hour
+
 	// DefaultAutoMinConfidence is the default Jev confidence threshold when
 	// auto-min-confidence is omitted on an access rule.
 	DefaultAutoMinConfidence = 0.8
@@ -54,15 +63,54 @@ const (
 	maxDeciderAcceptModels = 32
 )
 
+// DeciderCacheTTL configures how long cached approval or denial decisions live
+// under an intent: either for the intent's lifetime ("intent", the default) or
+// for an explicit positive duration up to MaxDeciderCacheTTL.
+type DeciderCacheTTL struct {
+	IntentLifetime bool
+	Duration       time.Duration
+}
+
+// String returns "intent" or the configured duration string.
+func (c DeciderCacheTTL) String() string {
+	if c.IntentLifetime {
+		return DeciderCacheIntent
+	}
+	return c.Duration.String()
+}
+
+// UnmarshalYAML parses "intent" or a duration scalar (e.g. "30s", "10m", "2h").
+func (c *DeciderCacheTTL) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind != yaml.ScalarNode || value.Tag == "!!null" {
+		return cfgval.Check("invalid decider cache TTL", fmt.Errorf("%w: cache TTL must be %q or a duration string", ErrInvalidDecider, DeciderCacheIntent))
+	}
+	raw := strings.TrimSpace(value.Value)
+	if raw == "" {
+		return cfgval.Check("invalid decider cache TTL", fmt.Errorf("%w: cache TTL must be %q or a duration string", ErrInvalidDecider, DeciderCacheIntent))
+	}
+	if raw == DeciderCacheIntent {
+		*c = DeciderCacheTTL{IntentLifetime: true}
+		return nil
+	}
+	var d Duration
+	if err := d.UnmarshalYAML(value); err != nil {
+		return cfgval.Check("invalid decider cache TTL", fmt.Errorf("%w: %v", ErrInvalidDecider, err))
+	}
+	*c = DeciderCacheTTL{Duration: d.Std()}
+	return nil
+}
+
 // DeciderConfig configures one named automatic decider under top-level `deciders:`.
 type DeciderConfig struct {
-	Kind              string        `yaml:"kind"`
-	Endpoint          string        `yaml:"endpoint,omitempty"`
-	Model             string        `yaml:"model"`
-	AcceptModels      []string      `yaml:"accept-models,omitempty"`
-	APIKey            secret.String `yaml:"api-key"`
-	Timeout           *Duration     `yaml:"timeout,omitempty"`
-	MaxCallsPerMinute *int          `yaml:"max-calls-per-minute,omitempty"`
+	Kind              string           `yaml:"kind"`
+	Endpoint          string           `yaml:"endpoint,omitempty"`
+	Model             string           `yaml:"model"`
+	AcceptModels      []string         `yaml:"accept-models,omitempty"`
+	APIKey            secret.String    `yaml:"api-key"`
+	Timeout           *Duration        `yaml:"timeout,omitempty"`
+	MaxCallsPerMinute *int             `yaml:"max-calls-per-minute,omitempty"`
+	ApprovalCache     *DeciderCacheTTL `yaml:"approval-cache,omitempty"`
+	DenialCache       *DeciderCacheTTL `yaml:"denial-cache,omitempty"`
 }
 
 // EffectiveEndpoint returns the configured endpoint or the default for Kind.
@@ -97,6 +145,24 @@ func (d DeciderConfig) EffectiveMaxCallsPerMinute() int {
 	return DefaultDeciderMaxCallsPerMinute
 }
 
+// EffectiveApprovalCache returns the configured approval cache TTL or intent
+// lifetime by default.
+func (d DeciderConfig) EffectiveApprovalCache() DeciderCacheTTL {
+	if d.ApprovalCache != nil {
+		return *d.ApprovalCache
+	}
+	return DeciderCacheTTL{IntentLifetime: true}
+}
+
+// EffectiveDenialCache returns the configured denial cache TTL or intent
+// lifetime by default.
+func (d DeciderConfig) EffectiveDenialCache() DeciderCacheTTL {
+	if d.DenialCache != nil {
+		return *d.DenialCache
+	}
+	return DeciderCacheTTL{IntentLifetime: true}
+}
+
 // EqualConfig reports whether two DeciderConfigs have identical effective settings.
 func (d DeciderConfig) EqualConfig(other DeciderConfig) bool {
 	return d.Kind == other.Kind &&
@@ -105,22 +171,26 @@ func (d DeciderConfig) EqualConfig(other DeciderConfig) bool {
 		slices.Equal(d.AcceptModels, other.AcceptModels) &&
 		d.APIKey.Equal(other.APIKey) &&
 		d.EffectiveTimeout() == other.EffectiveTimeout() &&
-		d.EffectiveMaxCallsPerMinute() == other.EffectiveMaxCallsPerMinute()
+		d.EffectiveMaxCallsPerMinute() == other.EffectiveMaxCallsPerMinute() &&
+		d.EffectiveApprovalCache() == other.EffectiveApprovalCache() &&
+		d.EffectiveDenialCache() == other.EffectiveDenialCache()
 }
 
 // DeciderReason classifies why a `deciders:` entry failed validation.
 type DeciderReason string
 
 const (
-	DeciderInvalidName         DeciderReason = "invalid_name"
-	DeciderInvalidKind         DeciderReason = "invalid_kind"
-	DeciderInvalidEndpoint     DeciderReason = "invalid_endpoint"
-	DeciderMissingModel        DeciderReason = "missing_model"
-	DeciderInvalidModel        DeciderReason = "invalid_model"
-	DeciderInvalidAcceptModels DeciderReason = "invalid_accept_models"
-	DeciderMissingAPIKey       DeciderReason = "missing_api_key"
-	DeciderInvalidTimeout      DeciderReason = "invalid_timeout"
-	DeciderInvalidRateLimit    DeciderReason = "invalid_rate_limit"
+	DeciderInvalidName          DeciderReason = "invalid_name"
+	DeciderInvalidKind          DeciderReason = "invalid_kind"
+	DeciderInvalidEndpoint      DeciderReason = "invalid_endpoint"
+	DeciderMissingModel         DeciderReason = "missing_model"
+	DeciderInvalidModel         DeciderReason = "invalid_model"
+	DeciderInvalidAcceptModels  DeciderReason = "invalid_accept_models"
+	DeciderMissingAPIKey        DeciderReason = "missing_api_key"
+	DeciderInvalidTimeout       DeciderReason = "invalid_timeout"
+	DeciderInvalidRateLimit     DeciderReason = "invalid_rate_limit"
+	DeciderInvalidApprovalCache DeciderReason = "invalid_approval_cache"
+	DeciderInvalidDenialCache   DeciderReason = "invalid_denial_cache"
 )
 
 // ErrInvalidDecider is unwrapped by all *DeciderError failures.
@@ -152,6 +222,10 @@ func (e *DeciderError) Error() string {
 		return fmt.Sprintf("config: deciders.%s.timeout must be > 0 and <= %s", e.Name, MaxDeciderTimeout)
 	case DeciderInvalidRateLimit:
 		return fmt.Sprintf("config: deciders.%s.max-calls-per-minute must be > 0 and <= %d", e.Name, MaxDeciderCallsPerMinute)
+	case DeciderInvalidApprovalCache:
+		return fmt.Sprintf("config: deciders.%s.approval-cache must be %q or a duration > 0 and <= %s", e.Name, DeciderCacheIntent, MaxDeciderCacheTTL)
+	case DeciderInvalidDenialCache:
+		return fmt.Sprintf("config: deciders.%s.denial-cache must be %q or a duration > 0 and <= %s", e.Name, DeciderCacheIntent, MaxDeciderCacheTTL)
 	default:
 		return ErrInvalidDecider.Error()
 	}
@@ -237,6 +311,18 @@ func (c *Config) validateDeciders() error {
 				return cfgval.Check(err.Error(), err)
 			}
 		}
+		if d.ApprovalCache != nil && !d.ApprovalCache.IntentLifetime {
+			if d.ApprovalCache.Duration <= 0 || d.ApprovalCache.Duration > MaxDeciderCacheTTL {
+				err := &DeciderError{Reason: DeciderInvalidApprovalCache, Name: name}
+				return cfgval.Check(err.Error(), err)
+			}
+		}
+		if d.DenialCache != nil && !d.DenialCache.IntentLifetime {
+			if d.DenialCache.Duration <= 0 || d.DenialCache.Duration > MaxDeciderCacheTTL {
+				err := &DeciderError{Reason: DeciderInvalidDenialCache, Name: name}
+				return cfgval.Check(err.Error(), err)
+			}
+		}
 	}
 	return nil
 }
@@ -251,6 +337,8 @@ type AutoPolicy struct {
 	MinConfidence     float64
 	Fallback          string
 	MaxCallsPerMinute int
+	ApprovalCache     DeciderCacheTTL
+	DenialCache       DeciderCacheTTL
 }
 
 func (c *Config) approverCoversAutoEntry(entry *AccessEntry, username string, groups []string) bool {
@@ -333,6 +421,8 @@ func (c *Config) AutoPolicyForApprover(terms ApprovalPair, username string, grou
 			MinConfidence:     minConf,
 			Fallback:          fallback,
 			MaxCallsPerMinute: dCfg.EffectiveMaxCallsPerMinute(),
+			ApprovalCache:     dCfg.EffectiveApprovalCache(),
+			DenialCache:       dCfg.EffectiveDenialCache(),
 		}, true
 	}
 	return AutoPolicy{}, false
@@ -366,8 +456,8 @@ func (c *Config) AutoRuleFingerprint(terms ApprovalPair, username string, groups
 		}
 		for _, r := range c.rulesForGroup(p.group) {
 			if c.ruleMatches(r, terms) {
-				parts = append(parts, fmt.Sprintf("%q|%q|%q|%q|%q|%q|%q|%.6f|%q",
-					p.group, r.Raw, deciderName, dCfg.Kind, dCfg.EffectiveEndpoint(), dCfg.Model, strings.Join(dCfg.AcceptModels, ","), minConf, fallback))
+				parts = append(parts, fmt.Sprintf("%q|%q|%q|%q|%q|%q|%q|%.6f|%q|%q|%q",
+					p.group, r.Raw, deciderName, dCfg.Kind, dCfg.EffectiveEndpoint(), dCfg.Model, strings.Join(dCfg.AcceptModels, ","), minConf, fallback, dCfg.EffectiveApprovalCache().String(), dCfg.EffectiveDenialCache().String()))
 			}
 		}
 	}

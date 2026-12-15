@@ -138,11 +138,11 @@ func TestSSHSignImplicitAutoDecideUnderIntent(t *testing.T) {
 		},
 		Deciders: map[string]config.DeciderConfig{
 			"jev-main": {
-				Kind:               config.DeciderKindJev,
-				Endpoint:           "https://jev.invalid/v1/systemone",
-				Model:              "systemone-v1",
-				APIKey:             secret.New("test-secret"),
-				MaxCallsPerMinute:  &rateLimit,
+				Kind:              config.DeciderKindJev,
+				Endpoint:          "https://jev.invalid/v1/systemone",
+				Model:             "systemone-v1",
+				APIKey:            secret.New("test-secret"),
+				MaxCallsPerMinute: &rateLimit,
 			},
 		},
 		CredentialGroups: map[string][]string{

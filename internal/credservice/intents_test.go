@@ -346,7 +346,7 @@ func TestIntentLifecycleCeilingScopeCacheAndAudit(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected state object in Jev payload: %+v", payload)
 	}
-	wantStateKeys := map[string]bool{"intent": true, "request": true, "rule_ceiling": true, "recent_decisions": true}
+	wantStateKeys := map[string]bool{"intent": true, "request": true, "rule_ceiling": true}
 	gotStateKeys := make(map[string]bool, len(stateObj))
 	for k := range stateObj {
 		gotStateKeys[k] = true

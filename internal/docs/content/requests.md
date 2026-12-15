@@ -202,11 +202,12 @@ bx intent rm <intent_id>
 Once an intent is approved, requests (`bx add` or implicit wrapper calls) whose
 policy rule includes `auto` and which stay within the intent's scope are
 evaluated automatically against the approved intent, structured request
-(including clamped duration, refresh, and budget terms), snapshotted rule
-ceiling, and recent decisions. Auto-issued grants never outlive the intent
-(no `never`, no refresh past intent expiry). Approved `(permission, target)`
-pairs are cached for the lifetime of that intent when subsequent terms are no
-broader. On `bx add`, denied, low-confidence, rate-limited, or failed decisions
+(including clamped duration, refresh, and budget terms), and snapshotted rule
+ceiling. Auto-issued grants never outlive the intent (no `never`, no refresh
+past intent expiry). Approved and denied `(permission, target)` pairs are
+cached per intent (for the intent's lifetime by default, or the decider's
+configured `approval-cache` / `denial-cache` duration) when subsequent terms
+are no broader. On `bx add`, denied, low-confidence, rate-limited, or failed decisions
 escalate to normal human approval only when the rule lists human approvers and
 `auto-fallback` is `escalate`; rules with `approvers: auto` alone or
 `auto-fallback: refuse` refuse immediately. On `bx add`, Bastion's 25s request

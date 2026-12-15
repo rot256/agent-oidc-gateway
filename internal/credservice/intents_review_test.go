@@ -403,7 +403,7 @@ func TestIntentB4ReloadCannotWidenApprovedCeiling(t *testing.T) {
 
 // B5: limit decider calls via concurrency=1 per intent, singleflight
 // deduplication (never two grants for the same decision), per-intent rate
-// limit, and short denial cache.
+// limit, and denial cache.
 func TestIntentB5DeciderFloodLimitsSingleflightAndDenialCache(t *testing.T) {
 	t.Run("denial_cache", func(t *testing.T) {
 		jevSrv, st := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {

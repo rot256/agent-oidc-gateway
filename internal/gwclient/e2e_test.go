@@ -66,8 +66,8 @@ type testGateway struct {
 	signTagRefused    bool
 	sshCertHandler    http.HandlerFunc
 	renewHandler      http.HandlerFunc
-	awsHandler       http.HandlerFunc
-	rawHandler       http.HandlerFunc
+	awsHandler        http.HandlerFunc
+	rawHandler        http.HandlerFunc
 
 	onClientHello func(*tls.ClientHelloInfo) error
 	onVerifyConn  func(tls.ConnectionState) error

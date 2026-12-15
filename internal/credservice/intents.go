@@ -34,11 +34,6 @@ const (
 	MaxIntentsPerIdentity = 16
 	// MaxIntentScopeEntries bounds --scope repo entries on one intent.
 	MaxIntentScopeEntries = 32
-	// MaxRecentDecisions bounds the recent-decisions window sent to deciders.
-	MaxRecentDecisions = 20
-	// defaultDenialCacheTTL caches explicit automatic denials briefly to stop
-	// retry storms from making repeated LLM decider calls.
-	defaultDenialCacheTTL = 30 * time.Second
 )
 
 // AutoDecideRateLimitError reports that an active intent's per-minute decider
@@ -168,8 +163,13 @@ type cachedDecision struct {
 	confidence  *float64
 	fingerprint string
 	decidedAt   time.Time
+	expiresAt   time.Time // zero means lives for the intent's lifetime
 	lastUsedAt  time.Time
 	seq         uint64
+}
+
+func (d cachedDecision) isExpired(now time.Time) bool {
+	return !d.expiresAt.IsZero() && !now.Before(d.expiresAt)
 }
 
 type cachedDenial struct {
@@ -179,8 +179,19 @@ type cachedDenial struct {
 	decider     string
 	model       string
 	confidence  *float64
-	expiresAt   time.Time
+	expiresAt   time.Time // zero means lives for the intent's lifetime
 	seq         uint64
+}
+
+func (d cachedDenial) isExpired(now time.Time) bool {
+	return !d.expiresAt.IsZero() && !now.Before(d.expiresAt)
+}
+
+func cacheExpiry(ttl config.DeciderCacheTTL, now time.Time) time.Time {
+	if ttl.IntentLifetime || ttl.Duration <= 0 {
+		return time.Time{}
+	}
+	return now.Add(ttl.Duration)
 }
 
 type inflightDecision struct {
@@ -223,7 +234,6 @@ type intentState struct {
 	callActive      bool
 	callDone        chan struct{}
 	callTimes       []time.Time
-	recent          []decider.RecentDecision
 	revoked         bool
 	expiryTimer     *time.Timer
 	ctx             context.Context
@@ -233,6 +243,13 @@ type intentState struct {
 func (it *intentState) putCacheLocked(key decisionCacheKey, entry cachedDecision, now time.Time) {
 	if it.cache == nil {
 		it.cache = make(map[decisionCacheKey]cachedDecision)
+	}
+	if len(it.cache) >= maxIntentCacheEntries {
+		for k, v := range it.cache {
+			if v.isExpired(now) {
+				delete(it.cache, k)
+			}
+		}
 	}
 	if _, exists := it.cache[key]; !exists && len(it.cache) >= maxIntentCacheEntries {
 		var victimKey decisionCacheKey
@@ -260,7 +277,7 @@ func (it *intentState) lookupDenyCacheLocked(key decisionCacheKey, fp string, re
 	if !hit {
 		return cachedDenial{}, false
 	}
-	if !now.Before(denied.expiresAt) {
+	if denied.isExpired(now) {
 		delete(it.denyCache, key)
 		return cachedDenial{}, false
 	}
@@ -276,7 +293,7 @@ func (it *intentState) putDenyCacheLocked(key decisionCacheKey, entry cachedDeni
 	}
 	if len(it.denyCache) >= maxIntentCacheEntries {
 		for k, v := range it.denyCache {
-			if !now.Before(v.expiresAt) {
+			if v.isExpired(now) {
 				delete(it.denyCache, k)
 			}
 		}
@@ -286,7 +303,20 @@ func (it *intentState) putDenyCacheLocked(key decisionCacheKey, entry cachedDeni
 		var victim cachedDenial
 		first := true
 		for k, v := range it.denyCache {
-			if first || v.expiresAt.Before(victim.expiresAt) || (v.expiresAt.Equal(victim.expiresAt) && v.seq < victim.seq) {
+			evictV := first
+			if !first {
+				switch {
+				case !v.expiresAt.IsZero() && !victim.expiresAt.IsZero():
+					evictV = v.expiresAt.Before(victim.expiresAt) || (v.expiresAt.Equal(victim.expiresAt) && v.seq < victim.seq)
+				case !v.expiresAt.IsZero():
+					evictV = true
+				case !victim.expiresAt.IsZero():
+					evictV = false
+				default:
+					evictV = v.seq < victim.seq
+				}
+			}
+			if evictV {
 				victimKey = k
 				victim = v
 				first = false
@@ -1119,13 +1149,17 @@ func (c *memoryCore) findEligibleIntentLocked(s *sessionState, terms config.Appr
 		clampedPS := ps
 		clampedPS.spec = cs
 		reqTerms := termsForPairWithSpec(clampedPS, isClamped)
-		if entry, hit := cand.cache[key]; hit && entry.fingerprint == fingerprint && entry.terms.covers(reqTerms) {
-			cand.cacheSeq++
-			entry.lastUsedAt = now
-			entry.seq = cand.cacheSeq
-			cand.cache[key] = entry
-			cp := entry
-			return cand, p, fingerprint, cs, isClamped, &cp
+		if entry, hit := cand.cache[key]; hit {
+			if entry.isExpired(now) {
+				delete(cand.cache, key)
+			} else if entry.fingerprint == fingerprint && entry.terms.covers(reqTerms) {
+				cand.cacheSeq++
+				entry.lastUsedAt = now
+				entry.seq = cand.cacheSeq
+				cand.cache[key] = entry
+				cp := entry
+				return cand, p, fingerprint, cs, isClamped, &cp
+			}
 		}
 		if firstIt == nil {
 			firstIt, firstPol, firstFP, firstClamped, firstClampedFlag = cand, p, fingerprint, cs, isClamped
@@ -1136,12 +1170,10 @@ func (c *memoryCore) findEligibleIntentLocked(s *sessionState, terms config.Appr
 
 // buildDeciderInputLocked constructs the strictly structured decider input
 // containing ONLY the approved intent text, structured request fields (with
-// clamped lifetime, refresh, budget, and scope terms), the effective (never
-// widened) rule ceiling, and structured recent decisions under this intent.
+// clamped lifetime, refresh, budget, and scope terms), and the effective
+// (never widened) rule ceiling.
 func (c *memoryCore) buildDeciderInputLocked(it *intentState, ps pairWithSpec, agentName string) decider.Input {
 	ceiling := formatRuleSummaries(it.ceiling)
-	recent := make([]decider.RecentDecision, len(it.recent))
-	copy(recent, it.recent)
 	reqInfo := decider.RequestInfo{
 		Permission:         ps.pair.Permission,
 		Target:             ps.pair.Target.String(),
@@ -1158,23 +1190,9 @@ func (c *memoryCore) buildDeciderInputLocked(it *intentState, ps pairWithSpec, a
 		reqInfo.MaxLifetime = grantval.FormatLifetime(ps.spec.maxDur)
 	}
 	return decider.Input{
-		Intent:          it.text,
-		Request:         reqInfo,
-		RuleCeiling:     ceiling,
-		RecentDecisions: recent,
-	}
-}
-
-func appendRecentDecision(it *intentState, pair grants.Pair, decision string, now time.Time) {
-	entry := decider.RecentDecision{
-		Permission: pair.Permission,
-		Target:     pair.Target.String(),
-		Decision:   decision,
-		At:         now.UTC().Format(time.RFC3339),
-	}
-	it.recent = append(it.recent, entry)
-	if len(it.recent) > MaxRecentDecisions {
-		it.recent = it.recent[len(it.recent)-MaxRecentDecisions:]
+		Intent:      it.text,
+		Request:     reqInfo,
+		RuleCeiling: ceiling,
 	}
 }
 
@@ -1403,7 +1421,7 @@ type autoEvalOutcome struct {
 // decideExplicitPairLocked evaluates one explicit bx add pair under an active
 // approved intent, enforcing B3 (lifetime clamping & terms), B4 (non-widening
 // ceiling intersection), and B5 (singleflight, concurrency=1 per intent,
-// per-intent rate limit, and short denial cache). Must be called with c.mu
+// per-intent rate limit, and denial cache). Must be called with c.mu
 // held; may release and reacquire c.mu while waiting or calling the decider.
 func (c *memoryCore) decideExplicitPairLocked(
 	ctx context.Context,
@@ -1454,7 +1472,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 			return autoEvalOutcome{kind: autoOutcomeApproved, meta: meta, clampedSpec: clampedSpec, policy: pol, unlocked: unlocked}, nil
 		}
 		if denied, hit := it.lookupDenyCacheLocked(key, fp, reqTerms, now); hit {
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "deny_cache", denied.reason, denied.model, denied.confidence, pol.Fallback)
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "cache", denied.reason, denied.model, denied.confidence, pol.Fallback)
 			return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
 		}
 		deciderTimeout := config.DefaultDeciderTimeout
@@ -1639,9 +1657,9 @@ func (c *memoryCore) decideExplicitPairLocked(
 				confidence:  confCopy,
 				fingerprint: fp,
 				decidedAt:   now,
+				expiresAt:   cacheExpiry(pol.ApprovalCache, now),
 			}, now)
 			delete(itNow.denyCache, key)
-			appendRecentDecision(itNow, ps.pair, decider.ChoiceApprove, now)
 			meta := autoDecisionGrantMeta{
 				intentID:       itNow.id,
 				intentApprover: itNow.approvedBy,
@@ -1658,7 +1676,6 @@ func (c *memoryCore) decideExplicitPairLocked(
 			return autoEvalOutcome{kind: autoOutcomeApproved, meta: meta, clampedSpec: reclampedSpec, policy: pol, unlocked: true}, nil
 		}
 
-		appendRecentDecision(itNow, ps.pair, label, now)
 		if label == "deny" || label == "low_confidence" || label == "refusal" {
 			itNow.putDenyCacheLocked(key, cachedDenial{
 				terms:       reqTerms,
@@ -1667,7 +1684,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 				decider:     pol.Decider,
 				model:       res.Model,
 				confidence:  confCopy,
-				expiresAt:   now.Add(defaultDenialCacheTTL),
+				expiresAt:   cacheExpiry(pol.DenialCache, now),
 			}, now)
 		}
 		releaseFlight()
@@ -1741,7 +1758,7 @@ func (c *memoryCore) validateAutoBatchLocked(s *sessionState, specs []requestPai
 		if meta.fromCache {
 			key := decisionCacheKey{permission: item.pair.Permission, target: item.pair.Target.String()}
 			entry, hit := it.cache[key]
-			if !hit || entry.fingerprint != meta.fingerprint || !entry.terms.covers(reqTerms) {
+			if !hit || entry.isExpired(now) || entry.fingerprint != meta.fingerprint || !entry.terms.covers(reqTerms) {
 				return false
 			}
 		}
@@ -1836,7 +1853,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		}
 
 		if denied, hit := it.lookupDenyCacheLocked(key, fp, reqTerms, now); hit {
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, "deny_cache", denied.reason, denied.model, denied.confidence, pol.Fallback)
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, "cache", denied.reason, denied.model, denied.confidence, pol.Fallback)
 			return nil, nil
 		}
 
@@ -1956,7 +1973,6 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		reqTerms = termsForPairWithSpec(ps, reIsClamped)
 
 		if callErr != nil || !res.Approved {
-			appendRecentDecision(itNow, pair, label, now)
 			if label == "deny" || label == "low_confidence" || label == "refusal" {
 				itNow.putDenyCacheLocked(key, cachedDenial{
 					terms:       reqTerms,
@@ -1965,7 +1981,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 					decider:     pol.Decider,
 					model:       res.Model,
 					confidence:  confCopy,
-					expiresAt:   now.Add(defaultDenialCacheTTL),
+					expiresAt:   cacheExpiry(pol.DenialCache, now),
 				}, now)
 			}
 			releaseFlight()
@@ -1995,9 +2011,9 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			confidence:  confCopy,
 			fingerprint: fp,
 			decidedAt:   now,
+			expiresAt:   cacheExpiry(pol.ApprovalCache, now),
 		}, now)
 		delete(itNow.denyCache, key)
-		appendRecentDecision(itNow, pair, decider.ChoiceApprove, now)
 		meta := autoDecisionGrantMeta{
 			intentID:       itNow.id,
 			intentApprover: itNow.approvedBy,

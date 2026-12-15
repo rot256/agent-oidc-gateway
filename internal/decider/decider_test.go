@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,14 +27,6 @@ func sampleInput() decider.Input {
 			AgentID:    "dev",
 		},
 		RuleCeiling: []string{"github:contents:write acme/*"},
-		RecentDecisions: []decider.RecentDecision{
-			{
-				Permission: "github:contents:read",
-				Target:     "acme/app",
-				Decision:   decider.ChoiceApprove,
-				At:         "2026-12-14T20:00:00Z",
-			},
-		},
 	}
 }
 
@@ -89,7 +82,10 @@ func TestJevClientApproveDenyLowConfidenceAndPayloadIsolation(t *testing.T) {
 	if !ok {
 		t.Fatalf("state is not a JSON object: %T", gotBody["state"])
 	}
-	assertMapKeys(t, "state", stateMap, "intent", "request", "rule_ceiling", "recent_decisions")
+	assertMapKeys(t, "state", stateMap, "intent", "request", "rule_ceiling")
+	if _, hasRecent := stateMap["recent_decisions"]; hasRecent {
+		t.Fatalf("Jev state unexpectedly included recent_decisions")
+	}
 	reqMap, ok := stateMap["request"].(map[string]any)
 	if !ok {
 		t.Fatalf("state.request is not a JSON object")
@@ -193,7 +189,13 @@ func TestOpenAIClientStructuredOutputAndErrors(t *testing.T) {
 	if err := json.Unmarshal([]byte(userMsg), &stateMap); err != nil {
 		t.Fatalf("user message is not valid JSON: %v", err)
 	}
-	assertMapKeys(t, "openai user state", stateMap, "intent", "request", "rule_ceiling", "recent_decisions")
+	assertMapKeys(t, "openai user state", stateMap, "intent", "request", "rule_ceiling")
+	if _, hasRecent := stateMap["recent_decisions"]; hasRecent {
+		t.Fatalf("OpenAI state unexpectedly included recent_decisions")
+	}
+	if sysMsg := msgs[0].(map[string]any)["content"].(string); strings.Contains(sysMsg, "recent decision") {
+		t.Fatalf("OpenAI system prompt still mentions recent decisions: %q", sysMsg)
+	}
 
 	// 2. Deny.
 	responseBody = `{"model":"gpt-4o-mini","choices":[{"message":{"content":"{\"decision\":\"deny\",\"reason\":\"out of scope\"}"}}]}`

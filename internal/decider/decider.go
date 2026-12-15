@@ -34,14 +34,13 @@ const (
 )
 
 // Input is the complete, strictly structured state sent to a decider.
-// Only the owner-approved intent text, structured request fields, the rule
-// ceiling, and structured recent decisions under this intent are included;
-// no other agent-controlled data is ever accepted or forwarded.
+// Only the owner-approved intent text, structured request fields, and the rule
+// ceiling are included; no other agent-controlled data is ever accepted or
+// forwarded.
 type Input struct {
-	Intent          string           `json:"intent"`
-	Request         RequestInfo      `json:"request"`
-	RuleCeiling     []string         `json:"rule_ceiling"`
-	RecentDecisions []RecentDecision `json:"recent_decisions"`
+	Intent      string      `json:"intent"`
+	Request     RequestInfo `json:"request"`
+	RuleCeiling []string    `json:"rule_ceiling"`
 }
 
 // RequestInfo is the structured permission request being evaluated.
@@ -57,14 +56,6 @@ type RequestInfo struct {
 	SourceIP           string   `json:"source_ip,omitempty"`
 	HetznerScope       string   `json:"hetzner_scope,omitempty"`
 	CloudflareResource string   `json:"cloudflare_resource,omitempty"`
-}
-
-// RecentDecision is a structured record of a prior decision under the same intent.
-type RecentDecision struct {
-	Permission string `json:"permission"`
-	Target     string `json:"target,omitempty"`
-	Decision   string `json:"decision"`
-	At         string `json:"at"`
 }
 
 // Options carries per-rule decision options such as the Jev confidence threshold.
@@ -327,9 +318,6 @@ func normalizedInput(in Input) Input {
 	out := in
 	if out.RuleCeiling == nil {
 		out.RuleCeiling = []string{}
-	}
-	if out.RecentDecisions == nil {
-		out.RecentDecisions = []RecentDecision{}
 	}
 	return out
 }
