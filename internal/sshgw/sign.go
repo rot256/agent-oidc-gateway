@@ -382,7 +382,9 @@ func identityMismatchStderr(tag bool, ident *sshpolicy.CommitIdentityCapability)
 // authFailureStderr has its own message for.
 func isAuthFailure(err error) bool {
 	var missing *credservice.MissingGrantError
+	var autoRL *credservice.AutoDecideRateLimitError
 	return errors.As(err, &missing) ||
+		errors.As(err, &autoRL) ||
 		errors.Is(err, credservice.ErrStandingLimit) ||
 		errors.Is(err, credservice.ErrActiveIdentityLimit) ||
 		errors.Is(err, credservice.ErrConfigChanged)
@@ -393,9 +395,12 @@ func isAuthFailure(err error) bool {
 // missing or ended grant names the pair to add.
 func authFailureStderr(err error, pair grants.Pair) (string, bool) {
 	var missing *credservice.MissingGrantError
+	var autoRL *credservice.AutoDecideRateLimitError
 	switch {
 	case errors.Is(err, credservice.ErrInvalidSession), errors.Is(err, credservice.ErrClosed):
 		return "Bastion: session ended\n", true
+	case errors.As(err, &autoRL):
+		return "Bastion: " + autoRL.Error() + "\n", false
 	case errors.Is(err, credservice.ErrStandingLimit):
 		return "Bastion: standing access limit reached: every standing access record of this identity is in use; retry when one of its operations or bearers ends\n", false
 	case errors.Is(err, credservice.ErrActiveIdentityLimit):
@@ -424,6 +429,7 @@ func exitStatusPayload(code uint32) []byte {
 }
 
 func signErrorReason(err error) string {
+	var autoRL *credservice.AutoDecideRateLimitError
 	switch {
 	case errors.Is(err, sshpolicy.ErrSigningNotConfigured):
 		return "signing_not_configured"
@@ -439,7 +445,7 @@ func signErrorReason(err error) string {
 		return "tag_identity_mismatch"
 	case errors.Is(err, credservice.ErrInvalidSession):
 		return "session_not_live"
-	case errors.Is(err, credservice.ErrStandingLimit), errors.Is(err, credservice.ErrActiveIdentityLimit):
+	case errors.As(err, &autoRL), errors.Is(err, credservice.ErrStandingLimit), errors.Is(err, credservice.ErrActiveIdentityLimit):
 		return "limit_reached"
 	case errors.Is(err, credservice.ErrConfigChanged):
 		return "config_changed"

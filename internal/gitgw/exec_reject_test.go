@@ -376,6 +376,20 @@ func TestExecRejectionPaths(t *testing.T) {
 			wantStderr: "Bastion: standing access limit reached: every standing access record of this identity is in use; retry when one of its operations or bearers ends",
 		},
 		{
+			name: "auto_decide_rate_limit",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.readErr = &credservice.AutoDecideRateLimitError{RetryAfter: 12 * time.Second}
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "Bastion: Automatic decider is rate limited, retry after 12 s.",
+		},
+		{
 			name: "standing_limit_push_admission",
 			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
 				auth := newLiveAuth()

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
@@ -35,6 +36,7 @@ func TestSSHAuthorizationRefusalsAreTyped(t *testing.T) {
 		want string
 	}{
 		{"standing limit", credservice.ErrStandingLimit, "Bastion: standing access limit reached"},
+		{"auto decide rate limit", &credservice.AutoDecideRateLimitError{RetryAfter: 15 * time.Second}, "Bastion: Automatic decider is rate limited, retry after 15 s."},
 		{"max sessions", credservice.ErrActiveIdentityLimit, "Bastion: this client has too many active identities"},
 		{"config changed", credservice.ErrConfigChanged, "Bastion: configuration changed; retry"},
 		{"interrupted", context.DeadlineExceeded, "Bastion: access check interrupted; retry"},

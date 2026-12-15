@@ -182,6 +182,9 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 					return nil, apiProblem{}, 0, err
 				}
 			} else if s != nil {
+				if err := gwcompat.Check(ctx); err != nil {
+					return nil, apiProblem{}, 0, err
+				}
 				var err error
 				g, err = c.tryAutoDecideImplicitLocked(ctx, s, pair, repoBinding{}, "", "", now)
 				if err != nil {

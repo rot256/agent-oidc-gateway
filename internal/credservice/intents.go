@@ -41,6 +41,26 @@ const (
 	defaultDenialCacheTTL = 30 * time.Second
 )
 
+// AutoDecideRateLimitError reports that an active intent's per-minute decider
+// budget is exhausted during an implicit authorization check.
+type AutoDecideRateLimitError struct {
+	RetryAfter time.Duration
+}
+
+// RetryAfterSeconds returns the positive whole-second wait until the next
+// automatic decider call is allowed.
+func (e *AutoDecideRateLimitError) RetryAfterSeconds() int {
+	secs := int((e.RetryAfter + time.Second - 1) / time.Second)
+	if secs < 1 {
+		return 1
+	}
+	return secs
+}
+
+func (e *AutoDecideRateLimitError) Error() string {
+	return fmt.Sprintf("Automatic decider is rate limited, retry after %d s.", e.RetryAfterSeconds())
+}
+
 type decisionCacheKey struct {
 	permission string
 	target     string
@@ -1650,9 +1670,9 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			continue
 		}
 
-		if ok, _ := it.allowDeciderCallLocked(now, pol.MaxCallsPerMinute); !ok {
+		if ok, retryAfter := it.allowDeciderCallLocked(now, pol.MaxCallsPerMinute); !ok {
 			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, "rate_limit", "rate_limited", "", nil, pol.Fallback)
-			return nil, nil
+			return nil, &AutoDecideRateLimitError{RetryAfter: retryAfter}
 		}
 
 		decClient := c.deciders[pol.Decider]

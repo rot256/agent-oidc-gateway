@@ -1274,7 +1274,10 @@ func denyAllUpdates(updates []RefUpdate, reason, msg string) []pushRefDecision {
 // repository identity mismatch to the reason logged and the message the
 // agent sees. Only a missing grant names a pair to add.
 func authFailure(err error) (auditlog.DenialCode, string) {
+	var autoRL *credservice.AutoDecideRateLimitError
 	switch {
+	case errors.As(err, &autoRL):
+		return "limit_reached", "Bastion: " + autoRL.Error()
 	case errors.Is(err, credservice.ErrStandingLimit):
 		return "limit_reached", "Bastion: standing access limit reached: every standing access record of this identity is in use; retry when one of its operations or bearers ends"
 	case errors.Is(err, credservice.ErrActiveIdentityLimit):

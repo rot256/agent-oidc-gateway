@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,6 +43,7 @@ func proxyRefusal(w http.ResponseWriter, status int, code errcode.Code, message 
 
 func proxyGrantRefusal(w http.ResponseWriter, err error) int {
 	var missing *credservice.MissingGrantError
+	var autoRL *credservice.AutoDecideRateLimitError
 	switch {
 	case errors.Is(err, credservice.ErrLocked):
 		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.Locked, "Bastion is locked.")
@@ -60,6 +62,9 @@ func proxyGrantRefusal(w http.ResponseWriter, err error) int {
 		return proxyRefusal(w, http.StatusForbidden, errcode.GrantMissing, wire.TokenGrantMissingMessage+" "+wire.TokenGrantAdvice)
 	case errors.Is(err, credservice.ErrInvalidSession):
 		return proxyRefusal(w, http.StatusForbidden, errcode.IdentityInactive, "This identity no longer has access.")
+	case errors.As(err, &autoRL):
+		w.Header().Set("Retry-After", strconv.Itoa(autoRL.RetryAfterSeconds()))
+		return proxyRefusal(w, http.StatusTooManyRequests, errcode.LimitReached, autoRL.Error())
 	case errors.Is(err, credservice.ErrStandingLimit):
 		return proxyRefusal(w, http.StatusTooManyRequests, errcode.LimitReached, "Standing access limit reached: all 512 of this identity's standing access records are in use by running operations or bearers. Try again when one ends.")
 	case errors.Is(err, credservice.ErrActiveIdentityLimit):

@@ -505,6 +505,7 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 	var auth *enroll.APIError
 	var batch *batchError
 	var repoChanged *RepositoryIdentityChangedError
+	var autoRL *AutoDecideRateLimitError
 	switch {
 	case errors.Is(err, gwcompat.ErrUpgradeRequired):
 		return gwcompat.Reject(w)
@@ -572,6 +573,9 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "This identity is already reading Bastion log. Wait for that transfer to finish.", nil)
 	case errors.Is(err, errSubmissionLimit):
 		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "This identity already has four submissions in progress. Try again when one finishes.", nil)
+	case errors.As(err, &autoRL):
+		w.Header().Set("Retry-After", strconv.Itoa(autoRL.RetryAfterSeconds()))
+		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, autoRL.Error(), nil)
 	case errors.Is(err, ErrStandingLimit):
 		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "Standing access limit reached: all 512 of this identity's standing access records are in use by running operations or bearers. Try again when one ends.", nil)
 	case errors.Is(err, errLiveGrantLimit):

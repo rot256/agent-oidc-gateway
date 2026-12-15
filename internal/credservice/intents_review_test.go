@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/examplegateway"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 func reviewTestClock() (func() time.Time, func(time.Duration)) {
@@ -1064,5 +1066,65 @@ func TestIntentAutoOnlyInventoryAndCapabilitiesPerClient(t *testing.T) {
 	}
 	if capsOther.Cloudflare != nil {
 		t.Fatalf("client-other cloudflare = %+v, want nil", capsOther.Cloudflare)
+	}
+}
+
+// Low (2): /gw/v1/raw/redeem must check gwcompat before invoking automatic
+// deciders so an outdated client receives 426 without calling the decider or
+// minting a grant.
+func TestIntentRawRedeemChecksClientVersionBeforeAutoDecide(t *testing.T) {
+	jevSrv, st := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
+		return http.StatusOK, jevApproveJSON(0.95, "jev-1.14.0")
+	})
+	cfg := enrolled.Config(t, testConfig(), time.Now())
+	cfg.Deciders = map[string]config.DeciderConfig{
+		"jev-main": {Kind: config.DeciderKindJev, Endpoint: jevSrv.URL + "/v1/systemone", Model: "jev-latest", APIKey: secret.New("k")},
+	}
+	cfg.Secrets = map[string]secretpolicy.SecretConfig{
+		"raw-secret": {Value: secret.New("super-secret-value"), Raw: true},
+	}
+	cfg.CredentialGroups = map[string][]string{
+		"auto-raw": {"token:raw raw-secret"},
+	}
+	cfg.Access = map[string]*config.AccessEntry{
+		config.BuiltinPermRevoke: {Principals: []string{"user:alice"}},
+		"auto-raw":               {Principals: []string{"user:alice"}, Auto: true, Decider: "jev-main"},
+	}
+
+	m, err := newTestManager(t, cfg, auditlog.New(&lockedAuditBuffer{}, 50),
+		WithDeciderHTTPClient(jevSrv.Client()), WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+
+	peer, id := enrollTestPeer(t, m)
+	created, err := m.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Redeem raw-secret for deploy check."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approveIntentForTest(t, m, created.RequestID, "alice")
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, routeRawRedeem,
+		strings.NewReader(`{"items":[{"secret":"raw-secret","max_value_bytes":64}],"available_value_bytes":64}`))
+	req.TLS = peer.TLS
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "bx/v0.1.0")
+	rec := httptest.NewRecorder()
+	m.AgentHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUpgradeRequired {
+		t.Fatalf("outdated client /gw/v1/raw/redeem = HTTP %d %s, want 426", rec.Code, rec.Body.String())
+	}
+	if st.callCount() != 0 {
+		t.Fatalf("outdated client triggered %d decider calls, want 0", st.callCount())
+	}
+	snap, err := m.StatusSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range snap.Sessions {
+		if len(s.Grants) != 0 {
+			t.Fatalf("outdated client minted grants: %+v", s.Grants)
+		}
 	}
 }
