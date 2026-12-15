@@ -26,10 +26,12 @@ var (
 )
 
 const (
-	Permission         = "aws:assume"
-	minDurationSeconds = 900
-	// The default credential chain may use a role, which limits chaining to an hour.
-	maxDurationSeconds = 3600
+	Permission                   = "aws:assume"
+	minDurationSeconds     int   = 900
+	maxDurationSeconds     int   = 43200
+	roleChainingMaxSeconds int   = 3600
+	defaultScopeSeconds    int64 = 300
+	minScopeSeconds        int64 = 60
 	// AWS STS AssumeRole and GetScopedCredentials limit each inline Policy string to 2,048 characters.
 	maxInlinePolicyLength = 2048
 	// Matches grantval.MaxTargetLength so Validate bounds worst-case grantPolicy size.
@@ -65,6 +67,7 @@ type Template struct {
 	SourceIPs          []string `yaml:"source-ips,omitempty"`
 	SourceIPFromAgent  *bool    `yaml:"source-ip-from-agent,omitempty"`
 	MaxDurationSeconds int      `yaml:"max-duration-seconds,omitempty"`
+	ScopeSeconds       *int64   `yaml:"scope-seconds,omitempty"`
 	Description        string   `yaml:"description,omitempty"`
 }
 
@@ -101,7 +104,12 @@ func (c Config) Validate() error {
 		}
 		if template.MaxDurationSeconds != 0 &&
 			(template.MaxDurationSeconds < minDurationSeconds || template.MaxDurationSeconds > maxDurationSeconds) {
-			return cfgval.Check("aws.templates.*.max-duration-seconds must be between 900 and 3600", fmt.Errorf("aws: template %q max-duration-seconds must be between %d and %d", name, minDurationSeconds, maxDurationSeconds))
+			requirement := fmt.Sprintf("max-duration-seconds must be between %d and %d", minDurationSeconds, maxDurationSeconds)
+			return cfgval.Check("aws.templates.*."+requirement, fmt.Errorf("aws: template %q %s", name, requirement))
+		}
+		if template.ScopeSeconds != nil && *template.ScopeSeconds < minScopeSeconds {
+			requirement := fmt.Sprintf("scope-seconds must be at least %d", minScopeSeconds)
+			return cfgval.Check("aws.templates.*."+requirement, fmt.Errorf("aws: template %q %s", name, requirement))
 		}
 		if !strings.HasPrefix(strings.TrimSpace(template.SessionPolicy), "{") || !json.Valid([]byte(template.SessionPolicy)) {
 			return cfgval.Check("aws.templates.*.session-policy must be a JSON object", fmt.Errorf("aws: template %q session-policy must be a JSON object", name))
@@ -364,6 +372,19 @@ func (t Template) durationLimit() int {
 		return minDurationSeconds
 	}
 	return t.MaxDurationSeconds
+}
+
+// scopeDeadline clamps the policy window to the grant deadline before doing
+// time arithmetic, so large configured windows do not overflow time.Duration.
+func (t Template) scopeDeadline(now, grantDeadline time.Time) time.Time {
+	seconds := defaultScopeSeconds
+	if t.ScopeSeconds != nil {
+		seconds = *t.ScopeSeconds
+	}
+	if seconds >= grantDeadline.Unix()-now.Unix() {
+		return grantDeadline
+	}
+	return time.Unix(now.Unix()+seconds, 0).UTC()
 }
 
 // TemplateDescription is the public inventory of a role template.

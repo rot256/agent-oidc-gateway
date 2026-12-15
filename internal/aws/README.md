@@ -61,7 +61,7 @@ duration in seconds, and a public description.
 
 Bxtion sends the template JSON unchanged to AssumeRole and again as the
 first scope-down layer. AWS validates it. The second scope-down layer adds
-explicit denies at the authority deadline, any resource restriction, Regions
+explicit denies at the scoped deadline, any resource restriction, Regions
 outside the allowlist, source-IP lock restrictions when configured, and all STS
 actions requiring authorization. The first scope-down layer makes the template
 apply even to permissions granted directly to the role session by a resource
@@ -98,16 +98,16 @@ resource ARN covers only that ARN on that template. Normal approval and
 `access: none` both use these rules.
 
 AssumeRole requires at least 900 seconds. The adapter requests the remaining
-grant time clamped to 900 seconds and the template's `max-duration-seconds`
-(900–3600, default 900). Keep the default. A higher value extends the parent
-session, which Bxtion discards after issuance, and adds no time to the
-15-minute cap on vended credentials.
+scoped time clamped to 900 seconds and the template's `max-duration-seconds`
+(900–43,200, default 900). AWS enforces the role's `MaxSessionDuration` and
+the one-hour limit when chaining roles.
 
-The final scope-down requests an STS lifetime of at most 15 minutes and
-shortens it to fit the earliest grant, calling certificate, or enrollment
-deadline. Bxtion discards any credentials whose STS expiration exceeds
-that deadline and returns the expiration reported by STS. The inline policy
-also denies AWS actions requiring authorization at the captured deadline.
+The final scope-down policy denies AWS actions at the template's
+`scope-seconds` cutoff (default 300 seconds, minimum 60), or sooner if the
+grant, calling certificate, or enrollment expires first. The STS request
+leaves five seconds of headroom under the earliest policy or parent
+credential deadline. Bxtion validates the STS response and returns its
+expiration to the credential helper so SDKs refresh in time.
 Releasing a grant stops future vending but does not recall credentials issued
 before the release.
 

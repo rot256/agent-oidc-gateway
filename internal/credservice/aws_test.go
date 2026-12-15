@@ -179,19 +179,19 @@ func (f *awsFixture) assertChain(t *testing.T, vend int, grantID string, end tim
 		t.Fatal("final policy was not applied to the template-scoped credentials")
 	}
 	duration, err := strconv.Atoi(grant.Form.Get("DurationSeconds"))
-	// In the fake both parent and base last 900s. The final request must
-	// subtract five seconds from the tighter deadline before truncation.
+	// The default scope is 300s, inside the fake parent and base's 900s
+	// lifetime. The final request leaves five seconds of STS headroom.
 	now := f.now()
-	bound := end.Truncate(time.Second)
-	if parentEnd := now.Add(900 * time.Second).Truncate(time.Second); parentEnd.Before(bound) {
-		bound = parentEnd
+	cutoff := end.Truncate(time.Second)
+	if scopeEnd := now.Add(300 * time.Second).Truncate(time.Second); scopeEnd.Before(cutoff) {
+		cutoff = scopeEnd
 	}
-	seconds := int(bound.Add(-5*time.Second).Sub(now) / time.Second)
+	seconds := int(cutoff.Add(-5*time.Second).Sub(now) / time.Second)
 	if err != nil || duration != seconds || duration < 1 {
 		t.Fatalf("final STS duration %d (%v), want %d", duration, err, seconds)
 	}
 	policy := grant.Form.Get("Policy")
-	restrictions = append(restrictions, `"DateGreaterThanEquals":{"aws:CurrentTime":["`+end.UTC().Format(time.RFC3339)+`"]}`,
+	restrictions = append(restrictions, `"DateGreaterThanEquals":{"aws:CurrentTime":["`+cutoff.UTC().Format(time.RFC3339)+`"]}`,
 		`"Effect":"Deny","Action":"sts:*"`, `"StringNotEquals":{"aws:RequestedRegion":["us-east-1"]}`,
 		`"Null":{"aws:SourceIp":"true"}`, `"BoolIfExists":{"aws:ViaAWSService":"false"}`)
 	for _, want := range restrictions {
@@ -209,6 +209,39 @@ func (f *awsFixture) callCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.calls)
+}
+
+func TestAgentAWSVendAssumeRoleDurationRefusal(t *testing.T) {
+	var calls atomic.Int32
+	sts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		duration, err := strconv.Atoi(r.FormValue("DurationSeconds"))
+		if r.FormValue("Action") != "AssumeRole" || err != nil || duration <= 3600 || duration > 7200 {
+			t.Error("STS did not receive a long AssumeRole request")
+		}
+		w.Header().Set("Content-Type", "text/xml")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `<ErrorResponse><Error><Code>ValidationError</Code><Message>private STS detail</Message></Error></ErrorResponse>`)
+	}))
+	defer sts.Close()
+	f := newConfiguredAWSFixture(t, nil, io.Discard, func(cfg *config.Config) {
+		cfg.AWS.STSEndpointURL = sts.URL
+		template := cfg.AWS.Templates[awsFixed]
+		template.ScopeSeconds, template.MaxDurationSeconds = new(int64(7200)), 7200
+		cfg.AWS.Templates[awsFixed] = template
+	})
+	f.grant(t, f.peer, awsFixed, "", "3h")
+	for range 2 {
+		rec := f.vend(f.peer, awsFixed, "")
+		p := controlProblem(t, rec, http.StatusBadGateway)
+		if p.Code != errcode.UpstreamUnavailable || !strings.Contains(p.Message, "MaxSessionDuration") ||
+			strings.Contains(p.Message, "private STS detail") || rec.Header().Get("Retry-After") != "5" {
+			t.Fatalf("unexpected duration refusal: %s", rec.Body.String())
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("AssumeRole calls during backoff = %d, want 1", got)
+	}
 }
 
 func TestAgentAWSVendExactTargetAndIP(t *testing.T) {
@@ -576,7 +609,7 @@ func TestAgentAWSVendLeafAndEnrollmentCacheBound(t *testing.T) {
 	f := newAWSFixture(t, nil)
 	held := f.grant(t, f.peer, awsFixed, "", "never")
 	older := f.peer.TLS.PeerCertificates[0]
-	f.elapsed.Store(int64(48*time.Hour - 5*time.Minute))
+	f.elapsed.Store(int64(48*time.Hour - 4*time.Minute))
 	renew := controlResult[enrollproto.RenewResponse](t,
 		control(f.m, t.Context(), f.peer, http.MethodPost, enroll.RouteRenew, `{}`), http.StatusOK)
 	leaf := enrolled.Certificate(t, renew.Certificate)

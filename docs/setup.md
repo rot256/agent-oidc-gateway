@@ -358,6 +358,21 @@ access:
 | `bx ssh <box>+<account>@<host> <cmd>` | Remote exec on configured boxes through Bxtion SSH listener; other destinations run native `ssh`. | `bx docs ssh` |
 | `bx run PROG [ARGS...]` | Run a program with AWS/Hetzner access, forwarding bearers, raw or stored secrets. | `bx docs run`, `bearers`, `raw`, `tokenize` |
 
+### AWS credential lifetime
+
+Each AWS template can set `scope-seconds` under `aws.templates`. It defaults
+to 300 seconds (5 minutes) and accepts values of at least 60 seconds. The
+credential helper reports the earlier of the scoped deadline and STS expiry
+so SDKs can refresh while the grant is live. A grant that ends sooner also
+shortens the scoped deadline.
+
+To allow a two-hour window, set `scope-seconds: 7200` and
+`max-duration-seconds: 7200` on the template. The latter is the
+`AssumeRole` duration limit and accepts 900–43,200 seconds, with a default of
+900. The role's `MaxSessionDuration`, AWS's one-hour role-chaining limit,
+and any scope-down limits in your IAM policies still apply.
+[AWS AssumeRole duration limits](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html)
+
 ## 8. Troubleshooting
 
 | Message | Fix |

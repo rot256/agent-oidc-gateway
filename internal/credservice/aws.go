@@ -185,6 +185,7 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 // exact grant a missing-grant error lacks, when the agent selected one.
 func writeAWSError(w http.ResponseWriter, need *GrantNeed, members []*grantState, err error) int {
 	var unavailable *aws.Unavailable
+	var durationErr *aws.AssumeRoleDurationError
 	if errors.As(err, &unavailable) && unavailable.RetryAfter > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(unavailable.RetryAfter))
 	}
@@ -212,6 +213,8 @@ func writeAWSError(w http.ResponseWriter, need *GrantNeed, members []*grantState
 		return writeAWSConflict(w, errcode.AWSTargetRequired, err.Error()+".", members)
 	case errors.Is(err, aws.ErrUnionPolicySize):
 		return writeAWSConflict(w, errcode.AWSPolicyTooLarge, "The combined AWS policy exceeds the STS policy size limit (2,048 characters or AWS's packed limit).", members)
+	case errors.As(err, &durationErr):
+		return writeControlError(w, http.StatusBadGateway, errcode.UpstreamUnavailable, durationErr.Error()+".", nil)
 	case unavailable != nil:
 		return writeControlError(w, http.StatusBadGateway, errcode.UpstreamUnavailable, "AWS did not issue credentials. Try again later.", nil)
 	default:

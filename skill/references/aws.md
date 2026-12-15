@@ -59,7 +59,7 @@ BX_AWS_TARGET=<template> BX_AWS_SOURCE_IP=<ip> bx run terraform plan
 | `BX_AWS_TARGET` | Select one grant or standing target: `<template>` or `<template>@<arn>` |
 | `BX_AWS_SOURCE_IP` | Source IP of the selected grant; for standing access, the address to report instead of looking it up |
 | Refusals | `invalid_source_ip`: the template does not allow your address (ask the operator). "could not find your public IP": set `BX_AWS_SOURCE_IP`. |
-| Credentials | At most 15 minutes, fetched on first use; compatible grants are combined |
+| Credentials | Scoped for 5 minutes by default, capped by STS and the grant. Fetched on first use. Compatible grants are combined. |
 
 - `bx aws` uses an isolated home and a read-only default profile: your
   `~/.aws` config, credentials and SSO cache are never read or changed.
