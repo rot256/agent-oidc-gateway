@@ -887,6 +887,16 @@ func refuseGHCommand(stderr io.Writer, words ...string) int {
 }
 
 func runGH(ctx context.Context, args []string, opts cliOptions) int {
+	// A bare gh started inside `bx run gh` (for example by a shell alias or
+	// gh extension running `gh api`) already inherits the outer invocation's
+	// HTTPS proxy and CA settings. Pass straight through to native gh; the
+	// outer proxy still authenticates and authorizes every request.
+	if opts.invokedAs == "gh" && opts.getenv != nil && opts.getenv(envNativeGH) == "1" {
+		if err := ctx.Err(); err != nil {
+			return launchFailure(opts.stderr, "bx gh", err)
+		}
+		return execNativeGH(args, opts)
+	}
 	if len(args) == 0 {
 		if opts.invokedAs == "gh" {
 			return execNativeGH(args, opts)

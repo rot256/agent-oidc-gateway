@@ -248,6 +248,9 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 	case gwclient.AWSCredentialProcessInternalFlag, gwclient.LegacyAWSCredentialProcessInternalFlag:
 		return runAWSHelper(ctx, args[1:], opts)
 
+	case gwclient.GitHubProxyBrowserInternalFlag:
+		return runGHBrowserHelper(args[1:], opts)
+
 	default:
 		cmd, ok := gwCommands[args[0]]
 		if !ok {
