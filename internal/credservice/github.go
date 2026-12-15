@@ -267,7 +267,7 @@ func (c *memoryCore) queueRepoCheckFailedLocked(principal agentpki.SealedPrincip
 	cause, _ := RepositoryCauseOf(err)
 	kind, status := githubpolicy.LookupFailure(err)
 	c.queueWarnLocked("github_repo_check_failed", "principal_id", principal.ID(), "client", principal.Client(),
-		"reason", cause, "upstream", kind, "upstream_status", status)
+		"reason", cause, "upstream", string(kind), "upstream_status", status)
 }
 
 func bindingsForPairs(bindings map[string]repoBinding, pairs []grants.Pair) map[string]repoBinding {

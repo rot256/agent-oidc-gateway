@@ -83,6 +83,16 @@ const (
 	DispositionStanding Disposition = grantval.DispositionStanding
 )
 
+// PairOutcome describes the effect of a requested pair relative to existing grants.
+type PairOutcome = grantval.PairOutcome
+
+const (
+	PairOutcomeNew       PairOutcome = grantval.PairOutcomeNew
+	PairOutcomeExtension PairOutcome = grantval.PairOutcomeExtension
+	PairOutcomeHeld      PairOutcome = grantval.PairOutcomeHeld
+	PairOutcomeStanding  PairOutcome = grantval.PairOutcomeStanding
+)
+
 // IntentDeleteStatus is the status returned by DELETE /gw/v1/intents/{id}.
 type IntentDeleteStatus = grantval.IntentDeleteStatus
 
@@ -166,12 +176,12 @@ type RequestPairResult struct {
 	Refresh              bool        `json:"refresh"`
 	Scope                *[]string   `json:"scope,omitzero"`
 	Disposition          Disposition `json:"disposition,omitempty"`
-	Outcome              string     `json:"outcome,omitempty"`
-	GrantID              string     `json:"grant_id,omitempty"`
-	ExpiresAt            *time.Time `json:"expires_at,omitzero"`
-	Deadline             *time.Time `json:"deadline,omitzero"`
-	MaxRedemptions       int        `json:"max_redemptions,omitzero"`
-	RemainingRedemptions *int       `json:"remaining_redemptions,omitzero"`
+	Outcome              PairOutcome `json:"outcome,omitempty"`
+	GrantID              string      `json:"grant_id,omitempty"`
+	ExpiresAt            *time.Time  `json:"expires_at,omitzero"`
+	Deadline             *time.Time  `json:"deadline,omitzero"`
+	MaxRedemptions       int         `json:"max_redemptions,omitzero"`
+	RemainingRedemptions *int        `json:"remaining_redemptions,omitzero"`
 	// Capability names the capability the pair was requested through.
 	Capability *CapabilityRef `json:"capability,omitzero"`
 }
@@ -994,7 +1004,7 @@ func sanitizePairResult(p RequestPairResult) RequestPairResult {
 	p.AccessDuration = SanitizeDisplayText(p.AccessDuration)
 	p.MaxLifetime = SanitizeDisplayText(p.MaxLifetime)
 	p.Disposition = Disposition(SanitizeDisplayText(string(p.Disposition)))
-	p.Outcome = SanitizeDisplayText(p.Outcome)
+	p.Outcome = PairOutcome(SanitizeDisplayText(string(p.Outcome)))
 	p.GrantID = SanitizeDisplayText(p.GrantID)
 	if p.Scope != nil {
 		sc := sanitizeStringSlice(*p.Scope)

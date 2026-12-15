@@ -20,7 +20,7 @@ func TestStandingRawWithoutBudget(t *testing.T) {
 	m := newConcManager(t, cfg)
 	p, _ := enrollTestPeer(t, m)
 	add := rawRequest(t, m, p, `{"permission":"token:raw","target":"deploy"}`, http.StatusOK)
-	if len(add.Pairs) != 1 || add.Pairs[0].Outcome != pairEntryStanding.String() || add.Pairs[0].GrantID != "" {
+	if len(add.Pairs) != 1 || add.Pairs[0].Outcome != PairOutcomeStanding || add.Pairs[0].GrantID != "" {
 		t.Fatalf("bx add of a budget-less approval-free raw pair: %+v", add)
 	}
 	for range 3 {

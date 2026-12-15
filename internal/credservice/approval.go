@@ -364,7 +364,7 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID, actor strin
 	for i, ps := range specs {
 		approvedGrantsActive = approvedGrantsActive && ps.approvedGrantID != "" && active.grants[ps.approvedGrantID] != nil
 		if pr.state != RequestPending {
-			coverage[i].extension = ps.approvedOutcome == "extension"
+			coverage[i].extension = ps.approvedOutcome == PairOutcomeExtension
 		}
 		pv := ApprovePairView{
 			CloudflareResource: ps.cloudflareResource,
@@ -685,9 +685,9 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	s.lastUsedAt.record(now)
 	for i := range specs {
 		specs[i].approvedGrantID = grantIDs[i]
-		specs[i].approvedOutcome = "new"
+		specs[i].approvedOutcome = PairOutcomeNew
 		if coverage[i].extension {
-			specs[i].approvedOutcome = "extension"
+			specs[i].approvedOutcome = PairOutcomeExtension
 		}
 	}
 	pr.pairSpecs = specs

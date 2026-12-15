@@ -21,6 +21,17 @@ const (
 	DispositionStanding        Disposition = "standing"
 )
 
+// PairOutcome describes the effect of a requested pair relative to the
+// identity's existing grants.
+type PairOutcome string
+
+const (
+	PairOutcomeNew       PairOutcome = "new"
+	PairOutcomeExtension PairOutcome = "extension"
+	PairOutcomeHeld      PairOutcome = "held"
+	PairOutcomeStanding  PairOutcome = "standing"
+)
+
 // IntentDeleteStatus is the status returned by DELETE /gw/v1/intents/{id}.
 type IntentDeleteStatus string
 

@@ -282,6 +282,16 @@ const (
 	DispositionStanding        Disposition = grantval.DispositionStanding
 )
 
+// PairOutcome describes the effect of a requested pair relative to existing grants.
+type PairOutcome = grantval.PairOutcome
+
+const (
+	PairOutcomeNew       PairOutcome = grantval.PairOutcomeNew
+	PairOutcomeExtension PairOutcome = grantval.PairOutcomeExtension
+	PairOutcomeHeld      PairOutcome = grantval.PairOutcomeHeld
+	PairOutcomeStanding  PairOutcome = grantval.PairOutcomeStanding
+)
+
 // IntentDeleteStatus is the status returned by DELETE /gw/v1/intents/{id}.
 type IntentDeleteStatus = grantval.IntentDeleteStatus
 

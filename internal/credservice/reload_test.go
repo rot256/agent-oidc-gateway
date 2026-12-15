@@ -243,7 +243,7 @@ func TestAWSApprovalFreeWithoutCeilingIsStanding(t *testing.T) {
 	res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: identity,
 		Pairs: []PairInput{{Permission: "aws:assume", Target: "agent-only", SourceIP: "93.184.216.34"}},
 	})
-	if err != nil || len(res.Outcomes) != 1 || res.Outcomes[0].Outcome != pairEntryStanding.String() {
+	if err != nil || len(res.Outcomes) != 1 || res.Outcomes[0].Outcome != PairOutcomeStanding {
 		t.Fatalf("approval-free AWS without a source_ips limit: %+v, %v", res, err)
 	}
 	if standing, _ := mgr.Config().StandingRules(""); !slices.Contains(standing, config.RuleSummary{Permission: "aws:assume", Target: "agent-only"}) {

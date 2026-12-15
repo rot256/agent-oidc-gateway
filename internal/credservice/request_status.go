@@ -108,13 +108,13 @@ func (c *memoryCore) recordPairResultsLocked(s *sessionState, rec *requestRecord
 
 	out := make([]RequestPairResult, len(rec.entries))
 	for i, entry := range rec.entries {
-		disposition := entry.kind.Disposition()
+		disposition := entry.kind
 		outcome := entry.outcome
 		if outcome == "" {
-			outcome = "new"
+			outcome = PairOutcomeNew
 		}
 		switch entry.kind {
-		case pairEntryStanding:
+		case DispositionStanding:
 			res := pairResult(entry.spec)
 			res.RepoFullName, res.RepoID = entry.repoBinding.slug, entry.repoBinding.id
 			res.Lifetime, res.AccessDuration, res.Refresh = "", "", false
@@ -122,7 +122,7 @@ func (c *memoryCore) recordPairResultsLocked(s *sessionState, rec *requestRecord
 			res.Outcome = outcome
 			out[i] = res
 
-		case pairEntryAuto, pairEntryHeld:
+		case DispositionGrantedNow, DispositionHeld:
 			if entry.grantID != "" && s != nil {
 				if g := s.grants[entry.grantID]; g != nil && c.isGrantLiveLocked(g, now) {
 					res := c.liveGrantResultLocked(s, g, entry.spec.pair)
@@ -139,7 +139,7 @@ func (c *memoryCore) recordPairResultsLocked(s *sessionState, rec *requestRecord
 			res.GrantID = entry.grantID
 			out[i] = res
 
-		case pairEntryPending:
+		case DispositionSentForApproval:
 			ps := entry.spec
 			if linked, ok := findPendingSpec(entry.spec.pair); ok {
 				ps = linked
@@ -217,15 +217,15 @@ func (c *memoryCore) pendingPairResultsLocked(s *sessionState, pr *pendingReques
 	} else {
 		specs = pr.pairSpecs
 	}
-	disposition := pairEntryPending.Disposition()
+	disposition := DispositionSentForApproval
 	out := make([]RequestPairResult, len(specs))
 	for i, ps := range specs {
 		outcome := ps.approvedOutcome
 		if outcome == "" {
-			outcome = "new"
+			outcome = PairOutcomeNew
 			if pr.state == RequestPending && s != nil {
 				if held, shortfall := c.requestCoverageLocked(s, ps, now, pr.repoBindings[repoSlug(ps.pair)].id); held != nil || shortfall != nil {
-					outcome = "extension"
+					outcome = PairOutcomeExtension
 				}
 			}
 		}

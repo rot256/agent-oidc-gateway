@@ -224,7 +224,7 @@ type pairWithSpec struct {
 	maxRedemptions        int
 	rawDeliverable        bool
 	approvedGrantID       string
-	approvedOutcome       string
+	approvedOutcome       PairOutcome
 }
 
 func (ps pairWithSpec) approvalPair() config.ApprovalPair {
@@ -353,40 +353,12 @@ func classifyCloudflareInitError(err error) string {
 	}
 }
 
-type pairEntryKind uint8
-
-const (
-	pairEntryAuto pairEntryKind = iota
-	pairEntryHeld
-	pairEntryPending
-	pairEntryStanding
-)
-
-func (k pairEntryKind) Disposition() Disposition {
-	switch k {
-	case pairEntryAuto:
-		return DispositionGrantedNow
-	case pairEntryHeld:
-		return DispositionHeld
-	case pairEntryPending:
-		return DispositionSentForApproval
-	case pairEntryStanding:
-		return DispositionStanding
-	default:
-		return ""
-	}
-}
-
-func (k pairEntryKind) String() string {
-	return string(k.Disposition())
-}
-
 type recordPairEntry struct {
-	kind        pairEntryKind
+	kind        Disposition
 	spec        pairWithSpec
 	repoBinding repoBinding
-	outcome     string // fixed at add time: "new", "extension", or "held"
-	grantID     string // set at add time for pairEntryAuto and pairEntryHeld
+	outcome     PairOutcome // fixed at add time: new, extension, held, or standing
+	grantID     string      // set at add time for DispositionGrantedNow and DispositionHeld
 }
 
 type requestRecord struct {
@@ -1201,9 +1173,9 @@ func (c *memoryCore) markPendingTerminalLocked(pr *pendingRequest, state Request
 			coverage := c.reviewCoverageLocked(pr, specs, s, now)
 			for i := range specs {
 				if coverage[i].extension {
-					specs[i].approvedOutcome = "extension"
+					specs[i].approvedOutcome = PairOutcomeExtension
 				} else {
-					specs[i].approvedOutcome = "new"
+					specs[i].approvedOutcome = PairOutcomeNew
 				}
 			}
 			pr.pairSpecs = specs

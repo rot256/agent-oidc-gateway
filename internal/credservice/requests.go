@@ -103,7 +103,7 @@ type RequestPairResult struct {
 	Capability  *CapabilityRefView `json:"capability,omitzero"`
 	Scope       *[]string          `json:"scope,omitzero"`
 	Disposition Disposition        `json:"disposition,omitempty"`
-	Outcome     string             `json:"outcome,omitempty"`
+	Outcome     PairOutcome        `json:"outcome,omitempty"`
 	GrantID     string             `json:"grant_id,omitempty"`
 	ExpiresAt   *time.Time         `json:"expires_at,omitzero"`
 	// Deadline is when a live grant ends at the latest, however it
@@ -1087,7 +1087,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	existing := c.activePendingLocked(s, now)
 	heldGrants := make([]*grantState, len(specs))
 	heldFlags := make([]bool, len(specs))
-	outcomes := make([]string, len(specs))
+	outcomes := make([]PairOutcome, len(specs))
 	refreshPrechecks := func() error {
 		// A pair on a stored secret needs the secret to exist: the reference
 		// is the only thing the agent can present. The refusal says nothing
@@ -1110,19 +1110,19 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			heldGrants[i] = nil
 			heldFlags[i] = false
 			binding := bindings[repoSlug(item.pair)]
-			outcomes[i] = "new"
+			outcomes[i] = PairOutcomeNew
 			if item.standing {
 				heldFlags[i] = true
-				outcomes[i] = pairEntryStanding.String()
+				outcomes[i] = PairOutcomeStanding
 				continue
 			}
 			if s != nil {
 				if held, extends := c.requestCoverageLocked(s, item.pairWithSpec, now, binding.id); held != nil {
 					heldGrants[i] = held
 					heldFlags[i] = true
-					outcomes[i] = "held"
+					outcomes[i] = PairOutcomeHeld
 				} else if extends != nil {
-					outcomes[i] = "extension"
+					outcomes[i] = PairOutcomeExtension
 				}
 			}
 		}
@@ -1162,7 +1162,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			case autoOutcomeHeld:
 				heldGrants[i] = oc.grant
 				heldFlags[i] = true
-				outcomes[i] = "held"
+				outcomes[i] = PairOutcomeHeld
 			case autoOutcomeApproved:
 				autoIntentMeta[i] = oc.meta
 				clampedSpecs[i] = oc.clampedSpec
@@ -1267,7 +1267,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	for i, item := range specs {
 		binding := bindings[repoSlug(item.pair)]
 		if item.standing {
-			entries[i] = recordPairEntry{kind: pairEntryStanding, spec: item.pairWithSpec, repoBinding: binding, outcome: outcomes[i]}
+			entries[i] = recordPairEntry{kind: DispositionStanding, spec: item.pairWithSpec, repoBinding: binding, outcome: outcomes[i]}
 			continue
 		}
 		if held := heldGrants[i]; held != nil {
@@ -1277,10 +1277,10 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 				heldBinding = held.repoBindings[repoSlug(item.pair)]
 			}
 			entries[i] = recordPairEntry{
-				kind:        pairEntryHeld,
+				kind:        DispositionHeld,
 				spec:        specs[i].pairWithSpec,
 				repoBinding: heldBinding,
-				outcome:     "held",
+				outcome:     PairOutcomeHeld,
 				grantID:     held.id,
 			}
 			if res.Lifetime == "" {
@@ -1297,7 +1297,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		if cfg.IsAutoApproved(item.approvalPair()) || intentAuto {
 			auto = append(auto, i)
 			entries[i] = recordPairEntry{
-				kind:        pairEntryAuto,
+				kind:        DispositionGrantedNow,
 				spec:        item.pairWithSpec,
 				repoBinding: binding,
 				outcome:     outcomes[i],
@@ -1305,7 +1305,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		} else {
 			manual = append(manual, i)
 			entries[i] = recordPairEntry{
-				kind:        pairEntryPending,
+				kind:        DispositionSentForApproval,
 				spec:        item.pairWithSpec,
 				repoBinding: binding,
 				outcome:     outcomes[i],

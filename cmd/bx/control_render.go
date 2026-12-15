@@ -135,7 +135,7 @@ func formatPairOutcomeLine(p gwclient.RequestPairResult, reqStatus gwclient.Requ
 		// Standing access has no grant, so no grant terms.
 		return strings.Join(appendGrantDescriptor([]string{string(gwclient.DispositionStanding)}, p), " ")
 	}
-	outcome := gwclient.SanitizeDisplayText(p.Outcome)
+	outcome := gwclient.SanitizeDisplayText(string(p.Outcome))
 	if outcome == "" {
 		outcome = "grant"
 	}
