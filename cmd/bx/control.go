@@ -578,14 +578,27 @@ func runAdd(ctx context.Context, args []string, opts cliOptions) exitCode {
 	resolvedIP := ""
 	if !useRawJSON {
 		var autoIPIndices []int
+		var caps gwclient.CapabilitiesResponse
+		var capsFetched bool
+		needCaps := cmd.lookupSourceIP || subInput.Intent != nil
+		if needCaps {
+			var capErr error
+			caps, capErr = sess.GetCapabilities(ctx)
+			if capErr != nil {
+				if cmd.lookupSourceIP {
+					printControlAPIError(opts.stderr, "bx add", capErr, false)
+					return exitError
+				}
+			} else {
+				capsFetched = true
+			}
+		}
+		if capsFetched && subInput.Intent != nil && !caps.HasAutoRules {
+			fmt.Fprintln(opts.stderr, `bx add: notice: no automatic access rules apply to this client; this intent will not grant anything automatically — use "bx add" to request each permission`)
+		}
 		// --source-ip auto and an omitted --source-ip both fill in the looked-up
 		// address only for AWS pairs whose template is bound to a source IP.
 		if cmd.lookupSourceIP {
-			caps, capErr := sess.GetCapabilities(ctx)
-			if capErr != nil {
-				printControlAPIError(opts.stderr, "bx add", capErr, false)
-				return exitError
-			}
 			autoIPIndices = awsAutoSourceIPIndicesForAgent(subInput.Pairs, caps.AWSTemplates, caps.Capabilities, caps.Name)
 		}
 		if len(autoIPIndices) > 0 {

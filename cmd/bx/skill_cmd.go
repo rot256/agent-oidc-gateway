@@ -21,21 +21,31 @@ var (
 	errSkillTargetNotSkill = errors.New("is not empty and has no SKILL.md; not replacing it")
 )
 
+var skillFlagSpecs = []flagSpec{
+	{name: "intent-first", kind: flagBool},
+}
+
 func printSkillUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: bx skill")
-	fmt.Fprintln(w, "       bx skill install <dir>")
+	fmt.Fprintln(w, "Usage: bx skill [--intent-first]")
+	fmt.Fprintln(w, "       bx skill install [--intent-first] <dir>")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Print the bx agent skill (SKILL.md) built into this bx, or install the whole")
 	fmt.Fprintln(w, "skill (SKILL.md and references/) into <dir>. For example, use")
 	fmt.Fprintln(w, "~/.claude/skills/bx-github-ssh-cloud-access.")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Options:")
+	fmt.Fprintln(w, "  --intent-first  Use the alternative intent-first skill instead of the")
+	fmt.Fprintln(w, "                  default permission-by-permission skill")
+	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "An existing <dir> must be empty or contain SKILL.md. The new copy")
-	fmt.Fprintln(w, "replaces it in one step. Missing parent directories are created.")
+	fmt.Fprintln(w, "replaces it in one step (so switching between default and --intent-first")
+	fmt.Fprintln(w, "replaces the other). Missing parent directories are created.")
 	fmt.Fprintln(w, "To install into the current directory, run bx skill install . and")
 	fmt.Fprintln(w, "then cd into the directory again.")
 }
 
 func runSkill(_ context.Context, args []string, opts cliOptions) exitCode {
-	pf, errMsg, ok := parseInterspersedFlags(args, nil)
+	pf, errMsg, ok := parseInterspersedFlags(args, skillFlagSpecs)
 	if !ok {
 		fmt.Fprintf(opts.stderr, "bx skill: %s; run \"bx skill --help\" for usage\n", errMsg)
 		return exitUsage
@@ -44,9 +54,13 @@ func runSkill(_ context.Context, args []string, opts cliOptions) exitCode {
 		printSkillUsage(opts.stdout)
 		return exitOK
 	}
+	srcFS := gwskill.FS()
+	if pf.bools["intent-first"] {
+		srcFS = gwskill.IntentFirstFS()
+	}
 	switch {
 	case len(pf.positional) == 0:
-		text, err := fs.ReadFile(gwskill.FS(), "SKILL.md")
+		text, err := fs.ReadFile(srcFS, "SKILL.md")
 		if err != nil {
 			fmt.Fprintf(opts.stderr, "bx skill: %v\n", err)
 			return exitError
@@ -65,7 +79,7 @@ func runSkill(_ context.Context, args []string, opts cliOptions) exitCode {
 		// A shell whose working directory is the replaced directory (or is
 		// inside it) still sits in the old copy, which is now deleted.
 		inside := cwdWithin(dir)
-		if err := installSkill(gwskill.FS(), dir); err != nil {
+		if err := installSkill(srcFS, dir); err != nil {
 			fmt.Fprintf(opts.stderr, "bx skill install: %v\n", err)
 			return exitError
 		}

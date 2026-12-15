@@ -213,6 +213,12 @@ pending intent alongside pairs, auto-decidable pairs in that same request are
 not auto-decided (the intent is not approved yet) and go to the human together
 with the intent. The approval page shows the intent at the top above any
 requested permissions, and approving or declining applies to the whole request.
+When no `auto` access rules apply to your client (`has_auto_rules` is false in
+capabilities), `bx intent` (and `bx add --intent`) still submits but prints a
+notice that the intent will not grant anything automatically and that `bx add`
+is needed for each permission. For an intent-first workflow (submitting an
+intent at the start of a task, running `bx wait`, and then using tools directly),
+install the alternative skill with `bx skill install --intent-first <dir>`.
 
 Intents use the same lifetime model as grants: a fixed lifetime, or an idle
 lifetime that extends each time the intent is used (an automatic decision,

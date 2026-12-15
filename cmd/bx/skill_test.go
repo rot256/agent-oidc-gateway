@@ -50,10 +50,19 @@ var errSkillMarkdown = errors.New("unsupported Markdown")
 func readSkill(dir string) ([]skillPage, error) {
 	var paths []string
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".md") {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == "intent-first" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(p, ".md") {
 			paths = append(paths, p)
 		}
-		return err
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -914,5 +923,50 @@ func TestReadSkillReadsEveryPage(t *testing.T) {
 	want := []string{"SKILL.md", "notes.md", "references/more/deep.md", "references/page.md"}
 	if !slices.Equal(names, want) {
 		t.Errorf("read pages %q, want %q", names, want)
+	}
+}
+
+func TestIntentFirstSkillAndNoReleaseAdvice(t *testing.T) {
+	mainBytes, err := os.ReadFile(filepath.Join(skillDir, "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	altBytes, err := os.ReadFile(filepath.Join(skillDir, "intent-first", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	altPage, err := parseSkillPage("intent-first/SKILL.md", string(altBytes))
+	if err != nil {
+		t.Fatalf("parseSkillPage(intent-first/SKILL.md): %v", err)
+	}
+
+	// Both skills must keep the exact approval link template and must not tell
+	// agents to release access with bx rm / bx rm --all (rule 164).
+	for name, text := range map[string]string{
+		"SKILL.md":              string(mainBytes),
+		"intent-first/SKILL.md": altPage.text,
+	} {
+		if !strings.HasPrefix(text, "---\nname: "+installedSkillName+"\n") {
+			t.Errorf("%s frontmatter must name %q", name, installedSkillName)
+		}
+		if !strings.Contains(text, "Please approve <approval_url>") {
+			t.Errorf("%s missing exact approval template", name)
+		}
+		if strings.Contains(text, "bx rm") {
+			t.Errorf("%s must not instruct agents to run bx rm (rule 164)", name)
+		}
+	}
+
+	// The intent-first skill must teach the intent-first workflow and fallback.
+	for _, want := range []string{
+		"bx intent",
+		"bx wait",
+		"bx add",
+		"no automatic access rules apply",
+		"bx skill install --intent-first",
+	} {
+		if !strings.Contains(altPage.text, want) {
+			t.Errorf("intent-first/SKILL.md missing %q", want)
+		}
 	}
 }

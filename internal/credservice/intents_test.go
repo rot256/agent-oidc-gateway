@@ -949,6 +949,13 @@ func TestUnifiedPendingIntentAndPairs(t *testing.T) {
 	}
 
 	// 1. Intent-only request via RequestAccess (no pairs), approved via ApproveRequest.
+	capsBefore, err := core.Capabilities(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !capsBefore.HasAutoRules {
+		t.Fatal("Capabilities.HasAutoRules = false for client with auto rules, want true")
+	}
 	onlyRes, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
 		Identity: id,
 		Intent:   &CreateIntentInput{Text: "Run routine checks on acme/app"},

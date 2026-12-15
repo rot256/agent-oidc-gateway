@@ -143,9 +143,12 @@ BIN_DIR="/usr/local/bin"
   inside the download subshell above, before its `EXIT` trap removes `"$tmp"`,
   for an atomic swap).
 - `bx skill install` replaces `SKILL_DIR` in one step: the new skill is written
-  next to it and swapped in, so no file of an older version remains. It
-  refuses a directory that is neither empty nor an earlier skill install (one
-  with a `SKILL.md`). The tarball's `skill/` holds the same files, for hosts
+  next to it and swapped in, so no file of an older version remains. Pass
+  `--intent-first` (`bx skill install --intent-first "$SKILL_DIR"`) to install
+  the alternative intent-first skill instead of the default
+  permission-by-permission skill; installing one replaces the other. It refuses
+  a directory that is neither empty nor an earlier skill install (one with a
+  `SKILL.md`). The tarball's `skill/` holds the default skill files, for hosts
   that copy them with their own tooling.
 - See [setup.md](setup.md#macos-notes) for macOS runtime differences and
   verification scope.

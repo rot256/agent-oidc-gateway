@@ -1530,6 +1530,7 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 		SignTagRefused:           signTagAdvice.Refused,
 		SignCommitRequiresIntent: signCommitAdvice.RequiresIntent,
 		SignTagRequiresIntent:    signTagAdvice.RequiresIntent,
+		HasAutoRules:             len(c.cfg.AutoCeiling(p.Client())) > 0 && c.cfg.HasIntentApprover(p.Client()),
 		CommitIdentity: sshpolicy.NewCommitIdentityCapability(
 			c.signingPubKey, c.cfg.GitHub.Identity.Name, c.cfg.GitHub.Identity.Email),
 		Lifetimes: lifetimesCapability(c.cfg, p.Client()),

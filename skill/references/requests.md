@@ -36,7 +36,7 @@ bx status <request_id>        # one request; exit 0/10/11/12/1 like bx wait
 bx clear                      # cancel the pending request; grants stay
 bx rm github:contents:read=OWNER/REPO
 bx rm --grant <grant_id>
-bx rm --all                   # release every grant (do this when done)
+bx rm --all                   # release every grant
 ```
 
 ## Approval flow
@@ -134,7 +134,7 @@ request).
 | `bx init [--replace]` | `--replace` | Optional: any command that needs Bxtion enrolls on its own. Needs `BX_ORIGIN`, `BX_SERVER_CERT`, `BX_CLIENT_TOKEN` or `BX_CLIENT_TOKEN_FILE`. Bxtion chooses the name. Prints `status: enrolled`, `unchanged` (Bxtion accepts the existing identity; nothing changes) or `replaced` (Bxtion rejected it). `--replace` also replaces an enrollment for another origin, or a rejected one in a parent directory: only when the human says so. |
 | `bx migrate-workspace` | | Atomically renames a legacy `.gw` workspace to `.bx` under the workspace lock when no `.bx` exists. |
 | `bx add [--intent <text>\|--intent-file <file\|->] [<permission>[=<target>]...]` | `--intent <text>` (include a task intent in the request), `--intent-file <file\|->` (read intent text from file or stdin), `--intent-lifetime <default\|duration>` (rarely needed; intent lifetime), `--intent-refresh[=<bool>]` (rarely needed; restart intent lifetime on use), `--lifetime <default\|never\|duration>` (rarely needed; e.g. `30m`, `2h`, within the pair's maximum lifetime, shown by bx caps --full, at most 365d), `--refresh[=<bool>]` (rarely needed; defaults on only where an idle timeout applies), `--source-ip <ip\|auto>` (AWS), `--max-redemptions <n>` (`token:raw`, 1 to 2147483647), `--json <file\|->` (exact JSON batch instead of pairs, intent flags, and term flags) | Each positional argument splits at the first `=`. Also accepts `<capability>[=<target>]` from `bx caps`, which expands to ordinary pairs checked together. Quote targets containing `*`, `[`, spaces. |
-| `bx intent <text> \| list \| rm <id>` | `--lifetime <default\|duration>` (rarely needed; within the effective maximum lifetime, at most `365d`; `never` is not allowed), `--refresh[=<bool>]` (rarely needed; defaults on when an idle timeout applies) | Shorthand for an intent-only access request (argument or UTF-8 stdin, at most 16 KiB) for automatic-decision rules, list active/pending intents, or revoke/cancel one. Idle intents extend on use up to their hard maximum. `bx add` still works without an intent. |
+| `bx intent <text> \| list \| rm <id>` | `--lifetime <default\|duration>` (rarely needed; within the effective maximum lifetime, at most `365d`; `never` is not allowed), `--refresh[=<bool>]` (rarely needed; defaults on when an idle timeout applies) | Shorthand for an intent-only access request (argument or UTF-8 stdin, at most 16 KiB) for automatic-decision rules, list active/pending intents, or revoke/cancel one. Prints a notice when no automatic rules apply to this client (use `bx add` instead). Idle intents extend on use up to their hard maximum. `bx add` still works without an intent. |
 | `bx wait` | | Waits for the newest request to be decided. |
 | `bx clear` | | Cancels the pending request; prints `canceled: <id>` or `no pending request`. |
 | `bx rm <permission>[=<target>]...` | `--grant <grant_id>` (repeatable), `--all`, `--source-ip <ip>` (with pairs, AWS only) | Exactly one selector form. Also accepts `<capability>[=<target>]` to release every pair it expands to. Never touches the pending request. |

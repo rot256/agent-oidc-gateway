@@ -34,9 +34,13 @@ gw --version
 bx skill install "$HOME/.claude/skills/bx-github-ssh-cloud-access"
 ```
 
-`bx skill install <dir>` writes the skill (`SKILL.md` and `references/`) that
-tells agents how to use `bx` as the directory `<dir>`, wherever your agents read
-skills, replacing an earlier copy completely; `bx skill` prints `SKILL.md`.
+`bx skill install <dir>` writes the default permission-by-permission skill
+(`SKILL.md` and `references/`) that tells agents how to use `bx` as the
+directory `<dir>`, wherever your agents read skills, replacing an earlier copy
+completely; pass `--intent-first` (`bx skill install --intent-first <dir>`) to
+install the alternative intent-first skill instead (switching replaces the
+other copy so an agent never has both). `bx skill` (or `bx skill --intent-first`)
+prints `SKILL.md`.
 From v0.4.0 each release ships `bx_<tag>_linux_<arch>.tar.gz` and
 `bx_<tag>_darwin_<arch>.tar.gz` with the `bx` binary, the `gw -> bx`
 compatibility symlink, and the skill;

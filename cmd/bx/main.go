@@ -274,7 +274,7 @@ var gwCommands = map[string]gwCommand{
 	"logs":              {run: runLogs},
 	"tokenize":          {run: runTokenize, flags: tokenizeFlagNames},
 	"run":               {run: runProgram},
-	"skill":             {run: runSkill},
+	"skill":             {run: runSkill, flags: flagSpecNames(skillFlagSpecs)},
 	"aws": {run: func(ctx context.Context, args []string, opts cliOptions) exitCode {
 		return runAWS(ctx, args, opts.sessionOptions(), opts.stderr)
 	}},

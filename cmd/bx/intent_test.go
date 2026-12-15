@@ -383,3 +383,131 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 		}
 	}
 }
+
+func TestBXIntentNoAutoRulesNotice(t *testing.T) {
+	baseNow := time.Now().UTC().Truncate(time.Second)
+	dir := t.TempDir()
+	srvKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(78),
+		Subject:      pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:    baseNow.Add(-time.Hour),
+		NotAfter:     baseNow.Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	srvDER, err := x509.CreateCertificate(rand.Reader, srvTmpl, srvTmpl, srvKey.Public(), srvKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCertPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srvDER})
+	keyDER, err := x509.MarshalECPrivateKey(srvKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	srvTLSCert, err := tls.X509KeyPair(srvCertPEM, srvKeyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinFile := filepath.Join(dir, "server.crt")
+	if err := os.WriteFile(pinFile, srvCertPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Server with NO auto rules configured for this client:
+	// Capabilities reports has_auto_rules=false, bx intent prints the clear no-auto notice
+	// and still attempts submission (which the server rejects with permission_denied).
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := "https://" + rawLn.Addr().String()
+	cfg := &config.Config{
+		Instance: "gw1",
+		StatusPage: config.StatusPageConfig{
+			Addr:    "127.0.0.1:8444",
+			BaseURL: "https://ui.example.internal",
+		},
+		IDP: config.IDPConfig{
+			Issuer:   "https://idp.example.com",
+			ClientID: "gateway-gw1",
+		},
+		CredentialGroups: map[string][]string{
+			"manual-read": {"github:contents:read acme/*"},
+		},
+		Access: map[string]*config.AccessEntry{
+			config.BuiltinPermSessions: {Principals: []string{"user:alice"}},
+			"manual-read":              {Principals: []string{"user:alice"}},
+		},
+		Agent: config.AgentConfig{HTTPSOrigin: origin},
+	}
+	cfg = enrolled.Config(t, cfg, baseNow)
+	log := auditlog.New(&bytes.Buffer{}, 100)
+	mgr, err := credservice.NewUnlocked(cfg, log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		_ = rawLn.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	tlsCfg, err := tlsutil.AgentServerConfig(srvTLSCert, mgr.AgentTLSOptions())
+	if err != nil {
+		_ = rawLn.Close()
+		t.Fatal(err)
+	}
+	agentHandler := mgr.AgentHandler()
+	var postIntentCalls int
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/gw/v1/intents" && r.Method == http.MethodPost {
+			postIntentCalls++
+		}
+		agentHandler.ServeHTTP(w, r)
+	})
+	server := &http.Server{Handler: mux}
+	go func() { _ = server.Serve(tls.NewListener(rawLn, tlsCfg)) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	work := filepath.Join(dir, "work")
+	if err := os.Mkdir(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	envMap := map[string]string{
+		gwclient.EnvOrigin:      origin,
+		gwclient.EnvServerCert:  pinFile,
+		gwclient.EnvClientToken: enrolled.Token,
+	}
+	getenv := func(k string) string { return envMap[k] }
+	execBX := func(args ...string) (exitCode, string, string) {
+		var out, errOut bytes.Buffer
+		code := runWithOptions(t.Context(), args, cliOptions{
+			cwd:    work,
+			getenv: getenv,
+			stdout: &out,
+			stderr: &errOut,
+		})
+		return code, out.String(), errOut.String()
+	}
+
+	if code, _, errOut := execBX("init"); code != exitOK {
+		t.Fatalf("bx init: code=%d err=%q", code, errOut)
+	}
+	code, out, errOut := execBX("intent", "Fix unit tests in acme/app")
+	if postIntentCalls != 1 {
+		t.Fatalf("POST /gw/v1/intents calls = %d, want 1 (bx intent must still submit)", postIntentCalls)
+	}
+	if code != exitError {
+		t.Fatalf("bx intent without auto rules: code=%d out=%q err=%q, want exitError", code, out, errOut)
+	}
+	if !strings.Contains(errOut, "no automatic access rules apply to this client") || !strings.Contains(errOut, "bx add") {
+		t.Fatalf("expected clear no-auto notice mentioning bx add on stderr, got %q", errOut)
+	}
+	if strings.Contains(out, "Then run: bx wait") || strings.Contains(errOut, "Then run: bx wait") {
+		t.Fatalf("bx intent must not print 'Then run: bx wait' (rule 163b): out=%q err=%q", out, errOut)
+	}
+}

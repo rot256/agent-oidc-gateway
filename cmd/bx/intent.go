@@ -125,6 +125,10 @@ func runIntent(ctx context.Context, args []string, opts cliOptions) exitCode {
 	}
 	defer sess.Close()
 
+	if caps, capErr := sess.GetCapabilities(ctx); capErr == nil && !caps.HasAutoRules {
+		fmt.Fprintln(opts.stderr, `bx intent: notice: no automatic access rules apply to this client; this intent will not grant anything automatically — use "bx add" to request each permission`)
+	}
+
 	res, err := sess.CreateIntent(ctx, gwclient.CreateIntentInput{
 		Text:     text,
 		Lifetime: lifetime,

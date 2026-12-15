@@ -38,7 +38,6 @@ edits before or while waiting.
 2. If it prints an `approval_url` (exit 10), follow
    [Asking the human to approve](#asking-the-human-to-approve).
 3. Do the work with `bx git`, `bx gh`, `bx ssh`, `bx aws`, `bx cf`, `bx hcloud` or `bx run`.
-4. Release what you hold with `bx rm --all`.
 
 ```sh
 bx add github:pull-requests:write=OWNER/REPO   # needs approval (exit 10)
@@ -49,7 +48,6 @@ bx git checkout -b agent/<name>/fix-typo
 bx git commit -am "fix: correct typo"
 bx git push -u origin HEAD
 bx gh pr create -R OWNER/REPO --title "fix: correct typo" --body "Fixes a typo."
-bx rm --all
 ```
 
 Add `sign:commit` when the task or repository requires commits signed by Bxtion,
@@ -80,7 +78,7 @@ rules and full catalog.
 Rules of thumb:
 
 - Prefer a configured capability from `bx caps` (`bx add <name>=OWNER/REPO` or
-  `bx add <name>`) when one fits; `bx rm <name>[=<target>]` releases it.
+  `bx add <name>`) when one fits.
 - If the operator configured automatic decision rules, you can include a task
   intent in your access request with `bx add --intent "<text>" <pair>...` (or
   `--intent-file <file|->`) or submit an intent-only request with
@@ -92,7 +90,7 @@ Rules of thumb:
   creating a request—run `bx add` explicitly when human approval is needed.
   `bx add` still works normally without an intent.
 - Standing access needs no `bx add`: just use it. `bx add` of a standing pair
-  prints `standing` and creates nothing; `bx rm` does not remove it.
+  prints `standing` and creates nothing.
 - Use `bx git` for the SSH relay and Bxtion signing. `bx run gh` also works
   without `github:token` for supported read-only views (repository and README
   views, issue and pull request views and lists, Actions and release metadata)
@@ -122,9 +120,8 @@ Rules of thumb:
   `run: bx add ...` to fix it. When policy refuses, it says so and names an
   allowed alternative with its `bx add` (or says it is standing access) if
   there is one; otherwise ask the human.
-- `bx rm --all` also ends your grants on secrets you stored with
-  `bx tokenize`; the secrets stay, and using them again needs a new grant
-  (usually a human's approval). Delete secrets you no longer need first (`bx tokenize --delete`).
+- Delete secrets you stored with `bx tokenize` once you no longer need them
+  (`bx tokenize --delete`).
 - Never print, copy or commit Bxtion state directory (`BX_DIR` or `.bx/`),
   bearer values or raw secret values.
 
@@ -132,7 +129,9 @@ Rules of thumb:
 
 This skill ships with bx. `bx skill` prints this page as built into the
 installed bx; `bx skill install <dir>` writes the whole skill (this page and
-`references/`) as `<dir>`, replacing an earlier copy completely. If this copy
+`references/`) as `<dir>`, replacing an earlier copy completely (use
+`bx skill --intent-first` or `bx skill install --intent-first <dir>` for the
+alternative intent-first skill). If this copy
 differs from what `bx skill` prints, the skill and bx on this host are from
 different versions: `bx skill` matches the bx you run.
 

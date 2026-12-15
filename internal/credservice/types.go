@@ -221,6 +221,9 @@ type CapabilitiesResult struct {
 	// an approvers: auto rule and the session has no live approved intent
 	// covering it.
 	SignTagRequiresIntent bool `json:"sign_tag_requires_intent,omitempty"`
+	// HasAutoRules reports whether at least one approvable "auto" access
+	// rule applies to the requesting client.
+	HasAutoRules bool `json:"has_auto_rules,omitempty"`
 	// CommitIdentity is the author and committer identity of commits the
 	// Bxtion signs (github.identity). Present only when signing is configured.
 	CommitIdentity *sshpolicy.CommitIdentityCapability `json:"commit_identity,omitzero"`

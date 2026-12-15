@@ -9,7 +9,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
+
+	gwskill "github.com/rot256/agent-oidc-gateway/skill"
 )
 
 const installedSkillName = "bx-github-ssh-cloud-access"
@@ -32,14 +35,24 @@ var skillDirAbs = func() string {
 	return dir
 }()
 
-// diskSkillFiles maps each skill file in the repository (every file under
-// skill/ except Go source) to its contents.
+// diskSkillFiles maps each default skill file in the repository (SKILL.md and
+// references/*.md under skill/, excluding Go source and intent-first/) to its
+// contents.
 func diskSkillFiles(t *testing.T) map[string]string {
 	t.Helper()
 	files := map[string]string{}
 	err := filepath.WalkDir(skillDirAbs, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || strings.HasSuffix(p, ".go") {
+		if err != nil {
 			return err
+		}
+		if d.IsDir() {
+			if d.Name() == "intent-first" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(p, ".go") {
+			return nil
 		}
 		raw, err := os.ReadFile(p)
 		if err != nil {
@@ -52,6 +65,17 @@ func diskSkillFiles(t *testing.T) map[string]string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return files
+}
+
+func diskIntentFirstSkillFiles(t *testing.T) map[string]string {
+	t.Helper()
+	files := diskSkillFiles(t)
+	raw, err := os.ReadFile(filepath.Join(skillDirAbs, "intent-first", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files["SKILL.md"] = string(raw)
 	return files
 }
 
@@ -84,13 +108,23 @@ func installedFiles(t *testing.T, dir string) map[string]string {
 
 func assertSkillInstalled(t *testing.T, dir string) {
 	t.Helper()
-	got, want := installedFiles(t, dir), diskSkillFiles(t)
+	assertSkillFilesMatch(t, dir, diskSkillFiles(t))
+}
+
+func assertIntentFirstSkillInstalled(t *testing.T, dir string) {
+	t.Helper()
+	assertSkillFilesMatch(t, dir, diskIntentFirstSkillFiles(t))
+}
+
+func assertSkillFilesMatch(t *testing.T, dir string, want map[string]string) {
+	t.Helper()
+	got := installedFiles(t, dir)
 	if len(got) != len(want) {
 		t.Errorf("installed %d files %q, want the %d skill files", len(got), keys(got), len(want))
 	}
 	for name, text := range want {
 		if got[name] != text {
-			t.Errorf("installed %s differs from skill/%s", name, name)
+			t.Errorf("installed %s differs from expected skill/%s", name, name)
 		}
 	}
 }
@@ -131,6 +165,40 @@ func TestSkillPrintsSKILLMD(t *testing.T) {
 	if code != exitOK || out != string(want) || errOut != "" {
 		t.Fatalf("gw skill: exit %d, stderr %q, stdout equal to SKILL.md: %v", code, errOut, out == string(want))
 	}
+}
+
+func TestSkillIntentFirstPrintAndInstall(t *testing.T) {
+	if err := fstest.TestFS(gwskill.IntentFirstFS(), "SKILL.md", "references/requests.md"); err != nil {
+		t.Fatalf("IntentFirstFS failed fstest.TestFS: %v", err)
+	}
+	wantAlt, err := os.ReadFile(filepath.Join(skillDir, "intent-first", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runSkillCLI(t, t.TempDir(), "--intent-first")
+	if code != exitOK || out != string(wantAlt) || errOut != "" {
+		t.Fatalf("bx skill --intent-first: exit %d, stderr %q, matches: %v", code, errOut, out == string(wantAlt))
+	}
+
+	root := t.TempDir()
+	dir := filepath.Join(root, installedSkillName)
+	// Install default first, then replace with --intent-first, then replace back with default.
+	if code, _, errOut := runSkillCLI(t, root, "install", dir); code != exitOK {
+		t.Fatalf("install default: exit %d stderr %q", code, errOut)
+	}
+	assertSkillInstalled(t, dir)
+
+	if code, _, errOut := runSkillCLI(t, root, "install", "--intent-first", dir); code != exitOK {
+		t.Fatalf("install --intent-first over default: exit %d stderr %q", code, errOut)
+	}
+	assertIntentFirstSkillInstalled(t, dir)
+	assertNoTempDirs(t, root)
+
+	if code, _, errOut := runSkillCLI(t, root, "install", dir); code != exitOK {
+		t.Fatalf("install default over --intent-first: exit %d stderr %q", code, errOut)
+	}
+	assertSkillInstalled(t, dir)
+	assertNoTempDirs(t, root)
 }
 
 func TestSkillInstallNewDirectory(t *testing.T) {
@@ -273,7 +341,7 @@ func TestSkillUsage(t *testing.T) {
 	for _, args := range [][]string{{"skill", "--help"}, {"help", "skill"}} {
 		var out, errOut bytes.Buffer
 		code := run(context.Background(), args, t.TempDir(), func(string) string { return "" }, &out, &errOut, time.Now)
-		if code != exitOK || !strings.HasPrefix(out.String(), "Usage: bx skill\n       bx skill install <dir>\n") || !strings.Contains(out.String(), "~/.claude/skills/"+installedSkillName) || errOut.Len() != 0 {
+		if code != exitOK || !strings.HasPrefix(out.String(), "Usage: bx skill [--intent-first]\n       bx skill install [--intent-first] <dir>\n") || !strings.Contains(out.String(), "~/.claude/skills/"+installedSkillName) || errOut.Len() != 0 {
 			t.Errorf("bx %q: exit %d, stdout %q, stderr %q", args, code, out.String(), errOut.String())
 		}
 	}
