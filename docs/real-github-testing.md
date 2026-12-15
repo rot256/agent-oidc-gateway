@@ -177,7 +177,7 @@ upload window.
    open, and `run list` in JSON, pipe, and TTY modes) plus a signed run-owned
    throwaway branch push, `repo view --branch`, signature verification, and
    branch delete against a private repository owned by another account
-   (`GW_E2E_GITHUB_COLLAB_REPO`, value `rot256/GW-Canary-Private`) where
+   (`GW_E2E_GITHUB_COLLAB_REPO`, value `canary-owner/GW-Canary-Private`) where
    `gw-test-user` is a push collaborator. Preflight verifies the collaborator
    repository is private and owned by a distinct account before writes begin.
    The fine-grained token skips this repository explicitly (primary-only).
@@ -197,12 +197,12 @@ them fails the workflow immediately rather than skipping.
 
 | Kind | Name | Value / scope |
 | --- | --- | --- |
-| Secret | `GW_E2E_GITHUB_SSH_KEY` | Unencrypted SSH private key registered as an **account-level authentication key** on `gw-test-user` (migrated from the earlier single-repo `gw-e2e-deploy` deploy key on `gw-test-user/GW-Canary` so one key can push/clone both `gw-test-user/GW-Canary` and `rot256/GW-Canary-Private`). |
+| Secret | `GW_E2E_GITHUB_SSH_KEY` | Unencrypted SSH private key registered as an **account-level authentication key** on `gw-test-user` (migrated from the earlier single-repo `gw-e2e-deploy` deploy key on `gw-test-user/GW-Canary` so one key can push/clone both `gw-test-user/GW-Canary` and `canary-owner/GW-Canary-Private`). |
 | Secret | `GW_E2E_SIGNING_KEY` | Unencrypted SSH private key registered as a **signing key** on `gw-test-user`. |
 | Secret | `GW_E2E_GITHUB_TOKEN` | Fine-grained PAT on `gw-test-user`, scoped only to `gw-test-user/GW-Canary`, with read/write on Actions, Contents, Issues, and Pull requests. |
 | Secret | `GW_E2E_GITHUB_PAT` | Classic PAT on `gw-test-user` with `repo`, `workflow`, `project` (write), and `read:org`. |
 | Secret | `GW_E2E_GITHUB_PAT_NOPROJECT` | Classic PAT on `gw-test-user` with exact scopes `repo` and `workflow` only (no project scopes, no org scopes, no extra scopes). |
-| Variable | `GW_E2E_GITHUB_COLLAB_REPO` | Private repository owned by another account where `gw-test-user` is a push collaborator: `rot256/GW-Canary-Private`. No default. |
+| Variable | `GW_E2E_GITHUB_COLLAB_REPO` | Private repository owned by another account where `gw-test-user` is a push collaborator: `canary-owner/GW-Canary-Private`. No default. |
 | Variable (optional) | `GW_E2E_GITHUB_REPO` | Canary repository slug. Defaults to `gw-test-user/GW-Canary`. |
 
 ## Setting up from scratch
@@ -212,8 +212,8 @@ them fails the workflow immediately rather than skipping.
 2. **Create the private canary repository** `gw-test-user/GW-Canary` (mixed
    case on purpose so case-insensitive repository handling stays exercised)
    with an initial commit on `main` and GitHub Actions enabled.
-3. **Create the private collaborator repository** `rot256/GW-Canary-Private`
-   under a different account (`rot256`) with an initial commit on `main`.
+3. **Create the private collaborator repository** `canary-owner/GW-Canary-Private`
+   under a different account (replace `canary-owner` throughout with that account) with an initial commit on `main`.
    Invite `gw-test-user` as a collaborator with Write/Push access, and accept
    the invitation as `gw-test-user`.
 4. **Generate two unencrypted Ed25519 SSH keypairs** (one for Git transport,
@@ -225,7 +225,7 @@ them fails the workflow immediately rather than skipping.
    On `gw-test-user` (Settings -> SSH and GPG keys):
    - Add `gw-e2e-ssh.pub` as an **Authentication Key** (replacing any earlier
      single-repo deploy key `gw-e2e-deploy` on `gw-test-user/GW-Canary`,
-     because GitHub forbids reusing a deploy key on `rot256/GW-Canary-Private`;
+     because GitHub forbids reusing a deploy key on `canary-owner/GW-Canary-Private`;
      remove the old deploy key first if reusing the same keypair).
    - Add `gw-e2e-signing.pub` as a **Signing Key**.
 5. **Create the three GitHub tokens** as `gw-test-user`:
@@ -236,11 +236,11 @@ them fails the workflow immediately rather than skipping.
      `project`, `read:org`.
    - Classic PAT (`GW_E2E_GITHUB_PAT_NOPROJECT`): scopes = `repo`, `workflow`
      only.
-6. **Configure Actions secrets and variables** on `rot256/agent-oidc-gateway`:
+6. **Configure Actions secrets and variables** on the gateway repository:
    - Secrets: `GW_E2E_GITHUB_SSH_KEY` (`gw-e2e-ssh`), `GW_E2E_SIGNING_KEY`
      (`gw-e2e-signing`), `GW_E2E_GITHUB_TOKEN`, `GW_E2E_GITHUB_PAT`,
      `GW_E2E_GITHUB_PAT_NOPROJECT`.
-   - Repository variable: `GW_E2E_GITHUB_COLLAB_REPO=rot256/GW-Canary-Private`.
+   - Repository variable: `GW_E2E_GITHUB_COLLAB_REPO=canary-owner/GW-Canary-Private`.
 
 ## Running locally
 
@@ -254,7 +254,7 @@ python3 scripts/provision-oracle-tools.py \
 
 GW_E2E_REAL_GITHUB=1 \
 GW_GH_ORACLE="$PWD/.oracle-gh/bin/gh" \
-GW_E2E_GITHUB_COLLAB_REPO="rot256/GW-Canary-Private" \
+GW_E2E_GITHUB_COLLAB_REPO="canary-owner/GW-Canary-Private" \
 GW_E2E_GITHUB_SSH_KEY="$(cat /path/to/gw-e2e-ssh)" \
 GW_E2E_SIGNING_KEY="$(cat /path/to/gw-e2e-signing)" \
 GW_E2E_GITHUB_TOKEN="github_pat_..." \

@@ -34,7 +34,7 @@ package e2e_test
 //                                    scopes, matching production Bxtion tokens).
 //   - GW_E2E_GITHUB_COLLAB_REPO      Private repository owned by another
 //                                    account where gw-test-user is a push
-//                                    collaborator (e.g. rot256/GW-Canary-Private).
+//                                    collaborator (e.g. canary-owner/GW-Canary-Private).
 //                                    Required; no default.
 //   - GW_GH_ORACLE                   Absolute path to the pinned native gh
 //                                    2.107.0 binary from scripts/oracle-tools.json.
@@ -55,7 +55,7 @@ package e2e_test
 //	  --manifest scripts/oracle-tools.json --tool gh --dest "$PWD/.oracle-gh"
 //	GW_E2E_REAL_GITHUB=1 \
 //	GW_GH_ORACLE="$PWD/.oracle-gh/bin/gh" \
-//	GW_E2E_GITHUB_COLLAB_REPO="rot256/GW-Canary-Private" \
+//	GW_E2E_GITHUB_COLLAB_REPO="canary-owner/GW-Canary-Private" \
 //	GW_E2E_GITHUB_SSH_KEY="$(cat /path/to/ssh_key)" \
 //	GW_E2E_SIGNING_KEY="$(cat /path/to/signing_key)" \
 //	GW_E2E_GITHUB_TOKEN="github_pat_..." \
@@ -1236,7 +1236,7 @@ func TestRealGitHubConfigHelper(t *testing.T) {
 		commitName:     "gw-test-user",
 		commitEmail:    "12345+gw-test-user@users.noreply.github.com",
 		repoSlug:       defaultRealGitHubRepo,
-		collabRepoSlug: "rot256/GW-Canary-Private",
+		collabRepoSlug: "canary-owner/GW-Canary-Private",
 		issuerURL:      "https://issuer.example.test",
 		clientToken:    enrolled.Token,
 		ca:             ca,
@@ -1257,7 +1257,7 @@ func TestRealGitHubConfigHelper(t *testing.T) {
 	// New Bxtion-assigned agent names must not change the fixed canary namespaces.
 	if !strings.Contains(plainYAML, defaultRealGitHubRepo+"@"+expectedCanaryBranchPrefix+"*") ||
 		!strings.Contains(plainYAML, defaultRealGitHubRepo+"@"+canaryWriteBranchPrefix+"* delete") ||
-		!strings.Contains(plainYAML, "rot256/GW-Canary-Private@"+canaryWriteBranchPrefix+"* delete") {
+		!strings.Contains(plainYAML, "canary-owner/GW-Canary-Private@"+canaryWriteBranchPrefix+"* delete") {
 		t.Fatalf("rendered Bxtion config did not use literal canary branch patterns:\n%s", plainYAML)
 	}
 
@@ -1378,7 +1378,7 @@ func TestRealGitHubEnvValidation(t *testing.T) {
 			"GW_E2E_GITHUB_TOKEN":         "github_pat_unit",
 			"GW_E2E_GITHUB_PAT":           "ghp_broad_unit",
 			"GW_E2E_GITHUB_PAT_NOPROJECT": "ghp_noproject_unit",
-			"GW_E2E_GITHUB_COLLAB_REPO":   "rot256/GW-Canary-Private",
+			"GW_E2E_GITHUB_COLLAB_REPO":   "canary-owner/GW-Canary-Private",
 			"GW_GH_ORACLE":                "/usr/local/bin/gh",
 		}
 	}
@@ -1442,7 +1442,7 @@ func TestRealGitHubEnvValidation(t *testing.T) {
 	base["GW_E2E_CLEANUP_MANIFEST"] = "/tmp/canary-cleanup.json"
 	cfg, optedIn, err := loadRealGitHubEnv(mapEnv(base))
 	if !optedIn || err != nil || cfg.repoSlug != defaultRealGitHubRepo || cfg.repoOwner != "gw-test-user" ||
-		cfg.collabRepoSlug != "rot256/GW-Canary-Private" || cfg.collabRepoOwner != "rot256" ||
+		cfg.collabRepoSlug != "canary-owner/GW-Canary-Private" || cfg.collabRepoOwner != "canary-owner" ||
 		cfg.cleanupManifestPath != "/tmp/canary-cleanup.json" {
 		t.Fatalf("valid default env = (%+v, %v, %v)", cfg, optedIn, err)
 	}
@@ -1626,7 +1626,7 @@ func canaryTestConfig(t *testing.T) *config.Config {
 		commitName:     "gw-test-user",
 		commitEmail:    "12345+gw-test-user@users.noreply.github.com",
 		repoSlug:       defaultRealGitHubRepo,
-		collabRepoSlug: "rot256/GW-Canary-Private",
+		collabRepoSlug: "canary-owner/GW-Canary-Private",
 		issuerURL:      "https://issuer.example.test",
 		clientToken:    enrolled.Token,
 		ca:             enrolled.Namespace(t, time.Now()),
@@ -1694,11 +1694,11 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 		"github:pull-requests:write=" + defaultRealGitHubRepo,
 		"github:issues:write=" + defaultRealGitHubRepo,
 		"github:actions:write=" + defaultRealGitHubRepo,
-		"github:contents:read=rot256/GW-Canary-Private",
-		"github:contents:write=rot256/GW-Canary-Private@" + canaryWriteBranchPrefix + "* delete",
-		"github:pull-requests:read=rot256/GW-Canary-Private",
-		"github:issues:read=rot256/GW-Canary-Private",
-		"github:actions:read=rot256/GW-Canary-Private",
+		"github:contents:read=canary-owner/GW-Canary-Private",
+		"github:contents:write=canary-owner/GW-Canary-Private@" + canaryWriteBranchPrefix + "* delete",
+		"github:pull-requests:read=canary-owner/GW-Canary-Private",
+		"github:issues:read=canary-owner/GW-Canary-Private",
+		"github:actions:read=canary-owner/GW-Canary-Private",
 		"sign:commit",
 		"sign:tag",
 	} {
@@ -1719,10 +1719,10 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 		"github:contents:write=" + defaultRealGitHubRepo + "@" + realGitHubProbeBranch + " delete",
 		"github:contents:write=" + defaultRealGitHubRepo + "@" + canarySubmoduleBranch + " delete",
 		"github:contents:write=" + defaultRealGitHubRepo + "@" + expectedCanaryBranchPrefix + "other delete",
-		"github:contents:write=rot256/GW-Canary-Private@main",
-		"github:pull-requests:write=rot256/GW-Canary-Private",
-		"github:issues:write=rot256/GW-Canary-Private",
-		"github:actions:write=rot256/GW-Canary-Private",
+		"github:contents:write=canary-owner/GW-Canary-Private@main",
+		"github:pull-requests:write=canary-owner/GW-Canary-Private",
+		"github:issues:write=canary-owner/GW-Canary-Private",
+		"github:actions:write=canary-owner/GW-Canary-Private",
 	} {
 		perm, target, _ := strings.Cut(s, "=")
 		pair, err := grants.ParsePair(perm, target, nil)

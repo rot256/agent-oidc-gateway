@@ -2756,14 +2756,14 @@ func TestCheckBlankReviewRefusalNoExtraWrite(t *testing.T) {
 
 func TestValidateCollabPreflightRepo(t *testing.T) {
 	valid := githubRepoPreflight{
-		FullName:      "rot256/GW-Canary-Private",
+		FullName:      "canary-owner/GW-Canary-Private",
 		Private:       true,
 		DefaultBranch: "main",
 		Owner: struct {
 			Login string `json:"login"`
 			ID    int64  `json:"id"`
 			Type  string `json:"type"`
-		}{Login: "rot256", ID: 1, Type: "User"},
+		}{Login: "canary-owner", ID: 1, Type: "User"},
 	}
 	if err := validateCollabPreflightRepo(valid, "gw-test-user", expectedCanaryBranchPrefix, expectedCanaryHeartbeatBranch); err != nil {
 		t.Fatalf("valid collab repo rejected: %v", err)
@@ -2829,7 +2829,7 @@ func TestRecordedGraphQLScopeParityOnCombinedTree(t *testing.T) {
 		commitName:      "gw-test-user",
 		commitEmail:     "12345+gw-test-user@users.noreply.github.com",
 		repoSlug:        githubRepo,
-		collabRepoSlug:  "rot256/GW-Canary-Private",
+		collabRepoSlug:  "canary-owner/GW-Canary-Private",
 		issuerURL:       issuer,
 		clientToken:     enrolled.Token,
 		ca:              ca,

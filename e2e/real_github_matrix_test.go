@@ -822,7 +822,7 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 	}
 
 	// Step 13d: Collaborator repository (owned by another account, e.g.
-	// rot256/GW-Canary-Private). GitHub fine-grained personal access tokens
+	// canary-owner/GW-Canary-Private). GitHub fine-grained personal access tokens
 	// can only be scoped to repositories owned by the token's account or an
 	// organization, never another personal user's repository where
 	// gw-test-user is only a collaborator, so the fine-grained pass skips it.
@@ -1073,7 +1073,7 @@ func TestRealGitHubSetupDryRun(t *testing.T) {
 		commitName:      "gw-test-user",
 		commitEmail:     "12345+gw-test-user@users.noreply.github.com",
 		repoSlug:        githubRepo,
-		collabRepoSlug:  "rot256/GW-Canary-Private",
+		collabRepoSlug:  "canary-owner/GW-Canary-Private",
 		issuerURL:       issuer,
 		clientToken:     enrolled.Token,
 		ca:              ca,
