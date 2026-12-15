@@ -587,6 +587,7 @@ func formatPermissionCapability(p gwclient.PermissionCapability) string {
 // filled placeholder (such as acme/widgets@<branch-pattern>) cannot be sent
 // to Bastion as a literal target.
 var catalogPlaceholderTokens = []string{
+	"<name>",
 	"<owner>",
 	"<repo>",
 	"<project-number>",

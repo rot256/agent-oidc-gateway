@@ -594,6 +594,8 @@ func TestAddRefusesCatalogPlaceholdersBeforeGateway(t *testing.T) {
 		args []string
 		want string
 	}{
+		{name: "capability_name", args: []string{"<name>=OWNER/REPO"}, want: "<name>"},
+		{name: "capability_name_bare", args: []string{"<name>"}, want: "<name>"},
 		{name: "owner", args: []string{"github:contents:read=<owner>/widgets"}, want: "<owner>"},
 		{name: "repo", args: []string{"github:contents:read=acme/<repo>"}, want: "<repo>"},
 		{name: "project_number", args: []string{"github:projects:read=acme/<project-number>"}, want: "<project-number>"},
