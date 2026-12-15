@@ -166,3 +166,14 @@ func TestCapabilityAlternativeHintRendered(t *testing.T) {
 		t.Fatalf("invalid capability AlternativeHint() = %q, want empty", got)
 	}
 }
+
+func TestGrantNeedRequiresIntentHint(t *testing.T) {
+	got := formatGrantHintNeeds([]GrantNeed{{
+		Permission:     "ssh:box1:agent",
+		Target:         "box1",
+		RequiresIntent: true,
+	}})
+	if !strings.Contains(got, "bx intent") || !strings.Contains(got, "bx add") {
+		t.Fatalf("formatGrantHintNeeds(RequiresIntent) = %q, want bx intent + bx add", got)
+	}
+}

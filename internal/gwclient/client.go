@@ -62,6 +62,7 @@ type GrantNeed struct {
 	SourceIP       string     `json:"source_ip,omitempty"`
 	MaxRedemptions int        `json:"max_redemptions,omitzero"`
 	Refused        bool       `json:"refused,omitzero"`
+	RequiresIntent bool       `json:"requires_intent,omitzero"`
 	Standing       bool       `json:"standing,omitzero"`
 	Alternative    *GrantNeed `json:"alternative,omitempty"`
 }

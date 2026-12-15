@@ -93,6 +93,7 @@ const standingUseText = "standing access: no bx add needed"
 // terminal-safe and must not be sanitized again.
 func formatGrantHintNeeds(needs []GrantNeed) string {
 	var add []grantval.HintPair
+	var intentAdd []grantval.HintPair
 	var parts []string
 	for _, n := range needs {
 		switch {
@@ -102,6 +103,9 @@ func formatGrantHintNeeds(needs []GrantNeed) string {
 				label += "=" + n.Target
 			}
 			parts = append(parts, EscapeDisplayName(label)+" ("+standingUseText+")")
+			continue
+		case !n.Refused && n.RequiresIntent:
+			intentAdd = append(intentAdd, n.hintPair())
 			continue
 		case !n.Refused:
 			add = append(add, n.hintPair())
@@ -116,6 +120,9 @@ func formatGrantHintNeeds(needs []GrantNeed) string {
 			msg += ", or use " + EscapeDisplayName(alt.Permission+"="+alt.Target) + " instead (" + use + ")"
 		}
 		parts = append(parts, msg)
+	}
+	if len(intentAdd) > 0 {
+		parts = append([]string{"submit an intent with bx intent \"...\" first, then " + grantval.FormatRequestHint(intentAdd)}, parts...)
 	}
 	if len(add) > 0 {
 		parts = append([]string{grantval.FormatRequestHint(add)}, parts...)

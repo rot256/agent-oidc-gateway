@@ -98,7 +98,7 @@ on later commands).
 | `BX_SERVER_CERT` | yes | — | Clean absolute path to the pinned server leaf certificate PEM. |
 | `BX_CLIENT_TOKEN` | to enroll | — | Bootstrap token inline. Set exactly one of this or `BX_CLIENT_TOKEN_FILE`. With either set, `bx` enrolls on its own when a command needs Bastion. |
 | `BX_CLIENT_TOKEN_FILE` | to enroll | — | Path to a regular file holding the bootstrap token (one trailing newline is stripped). |
-| `BX_DIR` | no | upward `.bx` search | Clean absolute path of the state directory, used exactly (no search, no fallback to `.bx`). Set-but-empty is an error. An existing `.gw` workspace is still found (with a deprecation warning); run `bx migrate-workspace` to rename it to `.bx`. |
+| `BX_DIR` | no | upward `.bx` search | Clean absolute path of the state directory, used exactly (no search, no fallback to `.bx`). Set-but-empty is an error. |
 | `BX_CEILING_DIRECTORIES` | no | — | Colon-separated clean absolute paths that stop the upward `.bx` search. As with `GIT_CEILING_DIRECTORIES`, an entry cannot contain `:`; use `BX_DIR` for a workspace below such a path. |
 
 `bx` strips `BX_CLIENT_TOKEN`, `BX_CLIENT_TOKEN_FILE` and `GATEWAY_MCP_TOKEN`
@@ -324,7 +324,7 @@ deciders:
     # accept-models: []         # optional extra answering models/families to accept
     api-key: "<secret>"         # cleartext or SOPS-encrypted
     # endpoint: https://...     # optional; defaults to the provider's HTTPS endpoint
-    # timeout: 30s              # optional; default 30s, max 120s (capped by the 25s bx add budget)
+    # timeout: 30s              # optional; default 30s, max 120s (effective cap ~22s on bx add: 25s budget minus 3s reserve)
     # max-calls-per-minute: 20  # optional per-intent rate limit; default 20, max 1000
 
 credential-groups:

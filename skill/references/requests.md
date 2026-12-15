@@ -47,8 +47,10 @@ bx rm --all                   # release every grant (do this when done)
   pair; exit 10. The request expires undecided at `expires_at`, the operator's
   approval window (24h unless configured) after it was created; appending
   pairs does not move it. A pending intent is a separate request from the
-  pending access request. `bx wait` waits on the newest one, so run `bx wait`
-  once per request, or check `bx status`.
+  pending access request; submit and wait on `bx intent` before `bx add`.
+  `bx wait` follows only the most recent `bx add` or `bx intent`; if
+  `bx status` still shows the other request pending, re-run its `bx add`
+  (same link) and `bx wait`.
 - Pairs that are standing access (`standing` in `bx caps`) need no grant:
   `bx add` prints them as `standing <permission> <target>` and creates
   nothing. They stay usable after `bx rm`; Bastion checks them on each use.
@@ -176,7 +178,10 @@ A missing grant names the exact pair (the error's `need` field) and ends with
 Retry the operation once the grant is available. The command carries the
 terms the pair needs, including `--source-ip '<ip>'` for AWS and
 `--max-redemptions <n>` for a raw secret whose access rule sets a
-redemption cap (`<n>` is that cap). When policy would refuse that pair
+redemption cap (`<n>` is that cap). When a pair is reachable only through an
+`approvers: auto` rule and no approved intent covers it (`requires_intent` in
+`need`), the message says
+`submit an intent with bx intent "..." first, then run: bx add ...`. When policy would refuse that pair
 (`refused` in `need`), there is no `bx add` command: the message says
 `Bastion policy does not allow ...: ask the human`, and names an allowed
 `alternative` with its `bx add` command when one exists:

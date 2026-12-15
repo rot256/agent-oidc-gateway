@@ -78,6 +78,9 @@ func TestAutoOnlyPairsAreRequestableAndInventoried(t *testing.T) {
 	if msg := MissingGrantMessage(prPair, advice); !strings.Contains(msg, "bx intent") {
 		t.Errorf("MissingGrantMessage without live intent = %q, want mention of bx intent", msg)
 	}
+	if need := NeedFor(prPair, advice); !need.RequiresIntent || !strings.Contains(need.AdviceText(), "bx intent") {
+		t.Errorf("NeedFor/AdviceText without live intent = %+v (%q), want RequiresIntent + bx intent", need, need.AdviceText())
+	}
 	if rawAdvice.Refused || rawAdvice.MaxRedemptions != 3 {
 		t.Errorf("rawAdvice = %+v, want Refused=false MaxRedemptions=3", rawAdvice)
 	}

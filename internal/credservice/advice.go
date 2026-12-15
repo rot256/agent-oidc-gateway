@@ -50,7 +50,13 @@ func (a PairAdvice) HasAlternative() bool { return a.Alternative.Permission != "
 // must ask the human and the allowed alternative if there is one. A raw
 // secret is named with the redemption budget the configured rule needs.
 func NeedFor(pair grants.Pair, advice PairAdvice) GrantNeed {
-	need := GrantNeed{Permission: pair.Permission, Target: pair.Target.String(), Refused: advice.Refused, MaxRedemptions: advice.MaxRedemptions}
+	need := GrantNeed{
+		Permission:     pair.Permission,
+		Target:         pair.Target.String(),
+		Refused:        advice.Refused,
+		RequiresIntent: advice.RequiresIntent,
+		MaxRedemptions: advice.MaxRedemptions,
+	}
 	if advice.Refused && advice.HasAlternative() {
 		alt := advice.Alternative
 		need.Alternative = &GrantNeed{
@@ -68,6 +74,9 @@ func NeedFor(pair grants.Pair, advice PairAdvice) GrantNeed {
 // human and the allowed alternative if there is one.
 func (n GrantNeed) AdviceText() string {
 	if !n.Refused {
+		if n.RequiresIntent {
+			return "submit an intent with bx intent \"...\" first, then " + grantval.FormatRequestHint([]grantval.HintPair{n.hintPair()})
+		}
 		return grantval.FormatRequestHint([]grantval.HintPair{n.hintPair()})
 	}
 	msg := "Bastion policy does not allow it: ask the human"

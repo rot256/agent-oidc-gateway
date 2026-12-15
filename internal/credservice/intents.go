@@ -1241,20 +1241,27 @@ const (
 	// the HTTP response finish before the request context expires.
 	explicitDeciderRequestReserve = 3 * time.Second
 
-	// minExplicitDeciderBudget is the minimum remaining budget (after
+	// minExplicitDeciderBudget is the floor on remaining budget (after
 	// subtracting explicitDeciderRequestReserve) needed to start a decider
-	// call or wait on an in-flight call on the explicit bx add path. When less
-	// remains, the decider is skipped and the pair goes directly to fallback.
-	minExplicitDeciderBudget = 1 * time.Second
+	// call or wait on an in-flight call on the explicit bx add path. Effective
+	// minimum is max(3s, min(5s, deciderTimeout/4)) so calls do not start and
+	// burn a rate-limit slot with only ~1s left, while still allowing long
+	// configured timeouts (up to 120s) to run inside the 22s effective budget.
+	minExplicitDeciderBudget    = 3 * time.Second
+	maxMinExplicitDeciderBudget = 5 * time.Second
 )
 
-func explicitDeciderCallContext(ctx context.Context) (context.Context, context.CancelFunc, bool) {
+func explicitDeciderCallContext(ctx context.Context, deciderTimeout time.Duration) (context.Context, context.CancelFunc, bool) {
 	dl, hasDeadline := ctx.Deadline()
 	if !hasDeadline {
 		return ctx, func() {}, true
 	}
+	minBudget := minExplicitDeciderBudget
+	if frac := deciderTimeout / 4; frac > minBudget {
+		minBudget = min(frac, maxMinExplicitDeciderBudget)
+	}
 	budgetDeadline := dl.Add(-explicitDeciderRequestReserve)
-	if time.Until(budgetDeadline) < minExplicitDeciderBudget {
+	if time.Until(budgetDeadline) < minBudget {
 		return nil, nil, false
 	}
 	callCtx, cancel := context.WithDeadline(ctx, budgetDeadline)
@@ -1450,8 +1457,12 @@ func (c *memoryCore) decideExplicitPairLocked(
 			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "deny_cache", denied.reason, denied.model, denied.confidence, pol.Fallback)
 			return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
 		}
+		deciderTimeout := config.DefaultDeciderTimeout
+		if dCfg, ok := c.cfg.Deciders[pol.Decider]; ok {
+			deciderTimeout = dCfg.EffectiveTimeout()
+		}
 		if flight := it.inflight[key]; flight != nil && flight.fingerprint == fp {
-			waitCtx, cancelWait, hasBudget := explicitDeciderCallContext(ctx)
+			waitCtx, cancelWait, hasBudget := explicitDeciderCallContext(ctx, deciderTimeout)
 			if !hasBudget {
 				c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "budget", "timeout", "", nil, pol.Fallback)
 				return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
@@ -1464,7 +1475,11 @@ func (c *memoryCore) decideExplicitPairLocked(
 			select {
 			case <-waitCh:
 			case <-waitCtx.Done():
-				waitTimedOut = true
+				select {
+				case <-waitCh:
+				default:
+					waitTimedOut = true
+				}
 			}
 			cancelWait()
 			c.mu.Lock()
@@ -1484,7 +1499,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 			continue
 		}
 		if it.callActive {
-			waitCtx, cancelWait, hasBudget := explicitDeciderCallContext(ctx)
+			waitCtx, cancelWait, hasBudget := explicitDeciderCallContext(ctx, deciderTimeout)
 			if !hasBudget {
 				c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "budget", "timeout", "", nil, pol.Fallback)
 				return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
@@ -1497,7 +1512,11 @@ func (c *memoryCore) decideExplicitPairLocked(
 			select {
 			case <-waitCh:
 			case <-waitCtx.Done():
-				waitTimedOut = true
+				select {
+				case <-waitCh:
+				default:
+					waitTimedOut = true
+				}
 			}
 			cancelWait()
 			c.mu.Lock()
@@ -1528,7 +1547,7 @@ func (c *memoryCore) decideExplicitPairLocked(
 		if err := ctx.Err(); err != nil {
 			return autoEvalOutcome{unlocked: unlocked}, err
 		}
-		callCtx, cancelCall, hasBudget := explicitDeciderCallContext(ctx)
+		callCtx, cancelCall, hasBudget := explicitDeciderCallContext(ctx, deciderTimeout)
 		if !hasBudget {
 			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, "budget", "timeout", "", nil, pol.Fallback)
 			return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil

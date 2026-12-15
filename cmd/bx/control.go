@@ -200,7 +200,7 @@ func printAddUsage(w io.Writer) {
 func printWaitUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: bx wait")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Wait for the most recent access request if it is pending, or report its")
+	fmt.Fprintln(w, "Wait for the most recent request (access request or intent) if it is pending, or report its")
 	fmt.Fprintln(w, "outcome immediately if it was already decided.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Exits 0 when approved, 11 when declined, 12 when expired, 13 when the")

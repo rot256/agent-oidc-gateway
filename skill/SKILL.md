@@ -113,9 +113,10 @@ Rules of thumb:
 - One pending access request per agent. Later `bx add` calls append to it and
   print the same link and `expires_at` (when it expires undecided). Once it is
   decided or expired, the next `bx add` starts a new request with a new link.
-  A pending intent is a separate request from the pending access request.
-  `bx wait` waits on the newest one, so run `bx wait` once per request, or
-  check `bx status`.
+  A pending intent is a separate request from the pending access request;
+  submit and wait on `bx intent` before `bx add`. `bx wait` follows only the
+  most recent `bx add` or `bx intent`; if `bx status` still shows the other
+  request pending, re-run its `bx add` (same link) and `bx wait`.
 - When a command fails for a missing grant it prints the exact
   `run: bx add ...` to fix it. When policy refuses, it says so and names an
   allowed alternative with its `bx add` (or says it is standing access) if

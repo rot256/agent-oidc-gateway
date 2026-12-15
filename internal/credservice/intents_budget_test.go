@@ -80,8 +80,8 @@ func TestExplicitAddDeciderBudget(t *testing.T) {
 		if elapsed >= 25*time.Second {
 			t.Fatalf("elapsed = %s, want < 25s request budget", elapsed)
 		}
-		if calls.Load() != 4 || canceled.Load() != 1 {
-			t.Fatalf("calls=%d canceled=%d, want 4 calls (3 approved + 1 timed out) and 2 budget-skipped", calls.Load(), canceled.Load())
+		if calls.Load() != 3 || canceled.Load() != 0 {
+			t.Fatalf("calls=%d canceled=%d, want 3 calls (3 approved; remaining 3 skipped once <5s budget left)", calls.Load(), canceled.Load())
 		}
 		auditText := abuf.String()
 		if got := strings.Count(auditText, `"msg":"auto_decision"`); got != 6 {
