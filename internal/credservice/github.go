@@ -417,10 +417,12 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 			return res, err
 		}
 		intentEligible := false
-		if candidate == nil && !standing && s != nil && countsAsUse(ctx) && allowsAutoDecide(ctx) {
+		if candidate == nil && !standing && s != nil {
+			// Push admission never calls a decider, so passive rechecks of an
+			// intent-admitted receive-pack stream must still find the intent.
 			if admitPush {
 				intentEligible = c.findIntentForGitPushAdmissionLocked(s, pair.Target.Owner, pair.Target.Repo, now) != nil
-			} else {
+			} else if countsAsUse(ctx) && allowsAutoDecide(ctx) {
 				terms := config.ApprovalPair{
 					Pair:         pair,
 					BranchPrefix: s.principal.BranchPrefix(),

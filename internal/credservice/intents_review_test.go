@@ -657,6 +657,14 @@ func TestIntentGitPushAdmissionAndPerRefDecision(t *testing.T) {
 			if len(snap.Sessions[0].Grants) != 0 {
 				t.Fatalf("push admission must not install a repo-wide grant; grants=%d", len(snap.Sessions[0].Grants))
 			}
+			// The relay's periodic recheck of an admitted push is passive; it must
+			// still be admitted by the intent, without calling the decider.
+			if _, err := mgr.AuthorizeGitPush(WithoutGrantActivity(t.Context()), sid, "acme", "app"); err != nil {
+				t.Fatalf("passive recheck of intent-admitted push: %v", err)
+			}
+			if jevState.callCount() != 0 {
+				t.Fatalf("passive push recheck must not call decider; calls=%d", jevState.callCount())
+			}
 
 			// 2. Concrete own branch ref calls decider once and succeeds.
 			ownRef := grants.Target{Kind: grants.TargetRepoBranch, Branch: "agent/" + id.principal().Name() + "/fix"}
