@@ -1,130 +1,133 @@
 package main
 
 import (
-	"bytes"
-	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
 
+func buildBXForProxyTest(t *testing.T) string {
+	t.Helper()
+	bxBin := filepath.Join(t.TempDir(), "bx")
+	build := exec.Command("go", "build", "-o", bxBin, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build bx: %v\n%s", err, out)
+	}
+	return bxBin
+}
+
 func TestRunGitHubNativeExitCodes(t *testing.T) {
-	t.Run("signal_exit_128_plus_n", func(t *testing.T) {
+	bxBin := buildBXForProxyTest(t)
+
+	t.Run("signal_exit_terminates_with_same_signal", func(t *testing.T) {
 		binDir := t.TempDir()
 		script := filepath.Join(binDir, "gh")
 		if err := os.WriteFile(script, []byte("#!/bin/sh\nkill -KILL $$\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		var stdout, stderr bytes.Buffer
-		opts := cliOptions{
-			cwd: t.TempDir(),
-			getenv: func(k string) string {
-				if k == "PATH" {
-					return binDir + ":/usr/bin:/bin"
-				}
-				return ""
-			},
-			stdin:  strings.NewReader(""),
-			stdout: &stdout,
-			stderr: &stderr,
-			nowFn:  time.Now,
+		cmd := exec.Command(bxBin, "run", "gh")
+		cmd.Env = []string{"PATH=" + binDir + ":/usr/bin:/bin"}
+		out, err := cmd.CombinedOutput()
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("bx run gh = (%v, %q), want ExitError", err, out)
 		}
-		code := runGitHubNative(t.Context(), []string{"gh"}, opts)
-		want := 128 + int(syscall.SIGKILL)
-		if code != want {
-			t.Fatalf("exit code = %d, want %d (stderr=%q)", code, want, stderr.String())
+		ws, ok := exitErr.Sys().(syscall.WaitStatus)
+		if !ok || !ws.Signaled() || ws.Signal() != syscall.SIGKILL {
+			t.Fatalf("wait status = %#v (exit=%d, out=%q), want signaled SIGKILL", ws, exitErr.ExitCode(), out)
 		}
 	})
 
-	t.Run("ctx_cancel_sends_sigterm_not_sigkill", func(t *testing.T) {
-		binDir := t.TempDir()
-		readyFile := filepath.Join(t.TempDir(), "ready")
-		script := filepath.Join(binDir, "git")
-		// Trap SIGTERM, reap the sleeper so stdout/stderr pipes close, and exit 42
-		// to prove the child receives SIGTERM rather than SIGKILL.
-		body := "#!/bin/sh\ntrap 'kill $pid 2>/dev/null; exit 42' TERM\ntouch '" + readyFile + "'\nsleep 30 </dev/null >/dev/null 2>&1 &\npid=$!\nwait $pid\n"
-		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
+	for _, tc := range []struct {
+		name     string
+		sig      syscall.Signal
+		trapName string
+		wantCode int
+	}{
+		{name: "sigterm_forwarded_to_child", sig: syscall.SIGTERM, trapName: "TERM", wantCode: 42},
+		{name: "sigusr1_forwarded_to_child", sig: syscall.SIGUSR1, trapName: "USR1", wantCode: 43},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binDir := t.TempDir()
+			readyFile := filepath.Join(t.TempDir(), "ready")
+			script := filepath.Join(binDir, "git")
+			// Trap the signal, reap the sleeper so stdout/stderr pipes close, and exit
+			// with a sentinel code to prove superviseChild forwards the signal.
+			body := "#!/bin/sh\ntrap 'kill $pid 2>/dev/null; exit " +
+				string(rune('0'+tc.wantCode/10)) + string(rune('0'+tc.wantCode%10)) +
+				"' " + tc.trapName + "\ntouch '" + readyFile + "'\nsleep 30 </dev/null >/dev/null 2>&1 &\npid=$!\nwait $pid\n"
+			if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
 
-		var stdout, stderr bytes.Buffer
-		opts := cliOptions{
-			cwd: t.TempDir(),
-			getenv: func(k string) string {
-				if k == "PATH" {
-					return binDir + ":/usr/bin:/bin"
+			cmd := exec.Command(bxBin, "run", "git")
+			cmd.Env = []string{"PATH=" + binDir + ":/usr/bin:/bin"}
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("start bx: %v", err)
+			}
+
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				if _, err := os.Stat(readyFile); err == nil {
+					break
 				}
-				return ""
-			},
-			stdin:  strings.NewReader(""),
-			stdout: &stdout,
-			stderr: &stderr,
-			nowFn:  time.Now,
-		}
-		codeCh := make(chan int, 1)
-		go func() {
-			codeCh <- runGitHubNative(ctx, []string{"git"}, opts)
-		}()
-
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			if _, err := os.Stat(readyFile); err == nil {
-				break
+				if time.Now().After(deadline) {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+					t.Fatal("child script did not become ready")
+				}
+				time.Sleep(10 * time.Millisecond)
 			}
-			if time.Now().After(deadline) {
-				t.Fatal("child script did not become ready")
+			// Give the shell a brief moment to enter wait after touching readyFile.
+			time.Sleep(25 * time.Millisecond)
+			if err := cmd.Process.Signal(tc.sig); err != nil {
+				t.Fatalf("signal bx (%v): %v", tc.sig, err)
 			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		cancel()
 
-		select {
-		case code := <-codeCh:
-			if code != 42 {
-				t.Fatalf("exit code = %d, want 42 (child trapped SIGTERM); stderr=%q", code, stderr.String())
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			select {
+			case err := <-done:
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) || exitErr.ExitCode() != tc.wantCode {
+					t.Fatalf("bx exit = %v, want code %d", err, tc.wantCode)
+				}
+			case <-time.After(5 * time.Second):
+				_ = cmd.Process.Kill()
+				t.Fatalf("bx did not exit after %v", tc.sig)
 			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("runGitHubNative did not exit after cancel")
-		}
-	})
+		})
+	}
 
-	t.Run("exec_failure_returns_126", func(t *testing.T) {
+	t.Run("exec_failure_exit_codes", func(t *testing.T) {
 		for _, tc := range []struct {
-			name    string
-			content []byte
+			name     string
+			content  []byte
+			mode     os.FileMode
+			wantCode int
 		}{
-			{name: "bad_interpreter", content: []byte("#!/nonexistent/interpreter/for/bx-test\n")},
-			{name: "enoexec_binary", content: []byte("\x7fELFnot-a-valid-binary")},
+			{name: "enoexec_binary", content: []byte("\x7fELFnot-a-valid-binary"), mode: 0o755, wantCode: 126},
+			{name: "not_executable", content: []byte("#!/bin/sh\n"), mode: 0o644, wantCode: 126},
+			{name: "bad_interpreter", content: []byte("#!/nonexistent/interpreter/for/bx-test\n"), mode: 0o755, wantCode: 127},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				binDir := t.TempDir()
 				script := filepath.Join(binDir, "gh")
-				if err := os.WriteFile(script, tc.content, 0o755); err != nil {
+				if err := os.WriteFile(script, tc.content, tc.mode); err != nil {
 					t.Fatal(err)
 				}
-				var stdout, stderr bytes.Buffer
-				opts := cliOptions{
-					cwd: t.TempDir(),
-					getenv: func(k string) string {
-						if k == "PATH" {
-							return binDir
-						}
-						return ""
-					},
-					stdin:  strings.NewReader(""),
-					stdout: &stdout,
-					stderr: &stderr,
-					nowFn:  time.Now,
-				}
-				code := runGitHubNative(t.Context(), []string{"gh"}, opts)
-				if code != 126 {
-					t.Fatalf("exit code = %d, want 126 (stderr=%q)", code, stderr.String())
+				cmd := exec.Command(bxBin, "run", "gh")
+				cmd.Env = []string{"PATH=" + binDir}
+				out, err := cmd.CombinedOutput()
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) || exitErr.ExitCode() != tc.wantCode {
+					t.Fatalf("exit = (%v, %q), want code %d", err, out, tc.wantCode)
 				}
 			})
 		}
@@ -132,11 +135,7 @@ func TestRunGitHubNativeExitCodes(t *testing.T) {
 }
 
 func TestRunGHNestedMarkerPassesThroughAPI(t *testing.T) {
-	bxBin := filepath.Join(t.TempDir(), "bx")
-	build := exec.Command("go", "build", "-o", bxBin, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build bx: %v\n%s", err, out)
-	}
+	bxBin := buildBXForProxyTest(t)
 
 	wrapperDir := filepath.Join(t.TempDir(), "wrap")
 	nativeDir := filepath.Join(t.TempDir(), "native")
@@ -188,66 +187,186 @@ printf 'NATIVE_GH args=%s has_proxy=%s\n' "$*" "${HTTPS_PROXY:+yes}"
 }
 
 func TestRunGitHubNativeBrowserDoesNotReceiveProxyCredentials(t *testing.T) {
-	bxBin := filepath.Join(t.TempDir(), "bx")
-	build := exec.Command("go", "build", "-o", bxBin, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build bx: %v\n%s", err, out)
-	}
+	bxBin := buildBXForProxyTest(t)
 
-	binDir := t.TempDir()
-	browserBin := filepath.Join(binDir, "dump-browser")
-	browserScript := `#!/bin/sh
+	const dumpBrowserScript = `#!/bin/sh
 printf 'ARGS=%s\n' "$*"
 printf 'HTTPS_PROXY=%s\n' "$HTTPS_PROXY"
 printf 'HTTP_PROXY=%s\n' "$HTTP_PROXY"
+printf 'NO_PROXY=%s\n' "$NO_PROXY"
 printf 'GH_TOKEN=%s\n' "$GH_TOKEN"
 printf 'SSL_CERT_FILE=%s\n' "$SSL_CERT_FILE"
 printf 'GIT_CONFIG_COUNT=%s\n' "$GIT_CONFIG_COUNT"
 printf 'GH_BROWSER=%s\n' "$GH_BROWSER"
 printf 'BROWSER=%s\n' "$BROWSER"
 `
-	if err := os.WriteFile(browserBin, []byte(browserScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
 
-	// Native gh stand-in invokes $GH_BROWSER and $BROWSER just like gh browse / --web.
-	ghScript := `#!/bin/sh
+	t.Run("explicit_env_and_user_proxy_restored", func(t *testing.T) {
+		binDir := t.TempDir()
+		browserBin := filepath.Join(binDir, "dump-browser")
+		if err := os.WriteFile(browserBin, []byte(dumpBrowserScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		ghScript := `#!/bin/sh
 echo "=== GH_BROWSER ==="
 eval "$GH_BROWSER https://github.com/acme/widgets"
 echo "=== BROWSER ==="
 eval "$BROWSER https://github.com/acme/other"
 `
-	if err := os.WriteFile(filepath.Join(binDir, "gh"), []byte(ghScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	cmd := exec.Command(bxBin, "run", "gh", "browse")
-	cmd.Env = []string{
-		"PATH=" + binDir + ":/usr/bin:/bin",
-		"GH_BROWSER=" + browserBin + " --gh-flag",
-		"BROWSER=" + browserBin + " --env-flag",
-	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("bx run gh browse failed: %v\n%s", err, out)
-	}
-	text := string(out)
-	for _, want := range []string{
-		"ARGS=--gh-flag https://github.com/acme/widgets\n",
-		"ARGS=--env-flag https://github.com/acme/other\n",
-		"HTTPS_PROXY=\n",
-		"HTTP_PROXY=\n",
-		"GH_TOKEN=\n",
-		"SSL_CERT_FILE=\n",
-		"GIT_CONFIG_COUNT=\n",
-		"GH_BROWSER=" + browserBin + " --gh-flag\n",
-		"BROWSER=" + browserBin + " --env-flag\n",
-	} {
-		if !strings.Contains(text, want) {
-			t.Errorf("browser output missing %q:\n%s", want, text)
+		if err := os.WriteFile(filepath.Join(binDir, "gh"), []byte(ghScript), 0o755); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if strings.Contains(text, "127.0.0.1:") {
-		t.Errorf("browser output leaked loopback proxy URL:\n%s", text)
-	}
+
+		cmd := exec.Command(bxBin, "run", "gh", "browse")
+		cmd.Env = []string{
+			"PATH=" + binDir + ":/usr/bin:/bin",
+			"GH_BROWSER=" + browserBin + " --gh-flag",
+			"BROWSER=" + browserBin + " --env-flag",
+			"HTTPS_PROXY=http://corp-proxy:8080",
+			"NO_PROXY=corp.internal",
+			"SSL_CERT_FILE=/etc/corp/ca.pem",
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("bx run gh browse failed: %v\n%s", err, out)
+		}
+		text := string(out)
+		for _, want := range []string{
+			"ARGS=--gh-flag https://github.com/acme/widgets\n",
+			"ARGS=--env-flag https://github.com/acme/other\n",
+			"HTTPS_PROXY=http://corp-proxy:8080\n",
+			"HTTP_PROXY=\n",
+			"NO_PROXY=corp.internal\n",
+			"GH_TOKEN=\n",
+			"SSL_CERT_FILE=/etc/corp/ca.pem\n",
+			"GIT_CONFIG_COUNT=\n",
+			"GH_BROWSER=" + browserBin + " --gh-flag\n",
+			"BROWSER=" + browserBin + " --env-flag\n",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("browser output missing %q:\n%s", want, text)
+			}
+		}
+		if strings.Contains(text, "127.0.0.1:") {
+			t.Errorf("browser output leaked loopback proxy URL:\n%s", text)
+		}
+	})
+
+	t.Run("gh_config_browser_when_env_unset", func(t *testing.T) {
+		binDir := t.TempDir()
+		cfgDir := t.TempDir()
+		browserBin := filepath.Join(binDir, "dump-browser")
+		if err := os.WriteFile(browserBin, []byte(dumpBrowserScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cfgDir, "config.yml"), []byte("browser: "+browserBin+" --cfg-flag\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ghScript := "#!/bin/sh\neval \"$GH_BROWSER https://github.com/acme/cfg\"\n"
+		if err := os.WriteFile(filepath.Join(binDir, "gh"), []byte(ghScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		cmd := exec.Command(bxBin, "run", "gh", "browse")
+		cmd.Env = []string{
+			"PATH=" + binDir + ":/usr/bin:/bin",
+			"GH_CONFIG_DIR=" + cfgDir,
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("bx run gh browse failed: %v\n%s", err, out)
+		}
+		text := string(out)
+		for _, want := range []string{
+			"ARGS=--cfg-flag https://github.com/acme/cfg\n",
+			"HTTPS_PROXY=\n",
+			"GH_TOKEN=\n",
+			"GH_BROWSER=\n",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("browser output missing %q:\n%s", want, text)
+			}
+		}
+		if strings.Contains(text, "127.0.0.1:") {
+			t.Errorf("browser output leaked loopback proxy URL:\n%s", text)
+		}
+	})
+
+	t.Run("platform_default_when_all_unset", func(t *testing.T) {
+		binDir := t.TempDir()
+		cfgDir := t.TempDir()
+		defaultName := "xdg-open"
+		if runtime.GOOS == "darwin" {
+			defaultName = "open"
+		}
+		if err := os.WriteFile(filepath.Join(binDir, defaultName), []byte(dumpBrowserScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		ghScript := "#!/bin/sh\neval \"$GH_BROWSER https://github.com/acme/default\"\n"
+		if err := os.WriteFile(filepath.Join(binDir, "gh"), []byte(ghScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		cmd := exec.Command(bxBin, "run", "gh", "browse")
+		cmd.Env = []string{
+			"PATH=" + binDir + ":/usr/bin:/bin",
+			"GH_CONFIG_DIR=" + cfgDir,
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("bx run gh browse failed: %v\n%s", err, out)
+		}
+		text := string(out)
+		for _, want := range []string{
+			"ARGS=https://github.com/acme/default\n",
+			"HTTPS_PROXY=\n",
+			"GH_TOKEN=\n",
+			"GH_BROWSER=\n",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("browser output missing %q:\n%s", want, text)
+			}
+		}
+		if strings.Contains(text, "127.0.0.1:") {
+			t.Errorf("browser output leaked loopback proxy URL:\n%s", text)
+		}
+	})
+
+	t.Run("nested_bx_run_gh_preserves_original_browser_and_proxy", func(t *testing.T) {
+		binDir := t.TempDir()
+		browserBin := filepath.Join(binDir, "dump-browser")
+		if err := os.WriteFile(browserBin, []byte(dumpBrowserScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		ghScript := "#!/bin/sh\nif [ \"$1\" = \"outer\" ]; then\n  exec \"" + bxBin + "\" run gh inner\nfi\neval \"$GH_BROWSER https://github.com/acme/nested\"\n"
+		if err := os.WriteFile(filepath.Join(binDir, "gh"), []byte(ghScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		cmd := exec.Command(bxBin, "run", "gh", "outer")
+		cmd.Env = []string{
+			"PATH=" + binDir + ":/usr/bin:/bin",
+			"GH_BROWSER=" + browserBin + " --orig",
+			"HTTPS_PROXY=http://orig-corp:8080",
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("nested bx run gh failed: %v\n%s", err, out)
+		}
+		text := string(out)
+		for _, want := range []string{
+			"ARGS=--orig https://github.com/acme/nested\n",
+			"HTTPS_PROXY=http://orig-corp:8080\n",
+			"GH_TOKEN=\n",
+			"GIT_CONFIG_COUNT=\n",
+			"GH_BROWSER=" + browserBin + " --orig\n",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("nested browser output missing %q:\n%s", want, text)
+			}
+		}
+		if strings.Contains(text, "127.0.0.1:") {
+			t.Errorf("nested browser output leaked loopback proxy URL:\n%s", text)
+		}
+	})
 }

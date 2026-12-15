@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -92,6 +93,13 @@ func TestWrapAndCleanGitHubProxyBrowserEnv(t *testing.T) {
 		"PATH=/usr/bin:/bin",
 		"GH_BROWSER=/opt/my browser/open --new-tab",
 		"BROWSER=firefox --private",
+		"HTTPS_PROXY=http://corp-proxy.internal:8080",
+		"HTTP_PROXY=http://corp-proxy.internal:8081",
+		"https_proxy=http://lower-proxy.internal:8082",
+		"NO_PROXY=corp.internal,.local",
+		"SSL_CERT_FILE=/etc/ssl/corp-ca.pem",
+		"SSL_CERT_DIR=/etc/ssl/corp-certs",
+		"GIT_HTTP_PROXY_AUTHMETHOD=negotiate",
 		"GIT_CONFIG_COUNT=1",
 		"GIT_CONFIG_KEY_0=user.name",
 		"GIT_CONFIG_VALUE_0=Tester",
@@ -125,10 +133,10 @@ func TestWrapAndCleanGitHubProxyBrowserEnv(t *testing.T) {
 				t.Fatalf("CleanGitHubProxyBrowserEnv(%q) = (%q, %v), want (%q, true)", tc.which, spec, ok, tc.wantSpec)
 			}
 			for _, forbidden := range []string{
-				"HTTPS_PROXY", "HTTP_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
-				"GH_TOKEN", "GIT_HTTP_PROXY_AUTHMETHOD",
+				"GH_TOKEN",
 				"BX_INTERNAL_NATIVE_GH_GIT", "BX_INTERNAL_NATIVE_GH",
-				envOrigGHBrowser, envOrigBrowser, envProxyHost,
+				envOrigSaved, envOrigGHBrowser, envOrigBrowser, envProxyHost,
+				"BX_INTERNAL_ORIG_HTTPS_PROXY", "BX_INTERNAL_ORIG_NO_PROXY", "BX_INTERNAL_ORIG_SSL_CERT_FILE",
 			} {
 				if val, present := lookupEnvSlice(clean, forbidden); present {
 					t.Errorf("cleaned browser env still contains %s=%q", forbidden, val)
@@ -139,23 +147,155 @@ func TestWrapAndCleanGitHubProxyBrowserEnv(t *testing.T) {
 					t.Errorf("cleaned browser env leaked proxy material: %q", kv)
 				}
 			}
-			if got, _ := lookupEnvSlice(clean, "GH_BROWSER"); got != "/opt/my browser/open --new-tab" {
-				t.Errorf("restored GH_BROWSER = %q", got)
-			}
-			if got, _ := lookupEnvSlice(clean, "BROWSER"); got != "firefox --private" {
-				t.Errorf("restored BROWSER = %q", got)
-			}
-			// Caller's own GIT_CONFIG entry must survive; proxy entries must be stripped.
-			if got, _ := lookupEnvSlice(clean, "GIT_CONFIG_COUNT"); got != "1" {
-				t.Errorf("GIT_CONFIG_COUNT = %q, want 1", got)
-			}
-			if got, _ := lookupEnvSlice(clean, "GIT_CONFIG_KEY_0"); got != "user.name" {
-				t.Errorf("GIT_CONFIG_KEY_0 = %q, want user.name", got)
-			}
-			if got, _ := lookupEnvSlice(clean, "GIT_CONFIG_VALUE_0"); got != "Tester" {
-				t.Errorf("GIT_CONFIG_VALUE_0 = %q, want Tester", got)
+			for key, want := range map[string]string{
+				"GH_BROWSER":                "/opt/my browser/open --new-tab",
+				"BROWSER":                   "firefox --private",
+				"HTTPS_PROXY":               "http://corp-proxy.internal:8080",
+				"HTTP_PROXY":                "http://corp-proxy.internal:8081",
+				"https_proxy":               "http://lower-proxy.internal:8082",
+				"NO_PROXY":                  "corp.internal,.local",
+				"SSL_CERT_FILE":             "/etc/ssl/corp-ca.pem",
+				"SSL_CERT_DIR":              "/etc/ssl/corp-certs",
+				"GIT_HTTP_PROXY_AUTHMETHOD": "negotiate",
+				"GIT_CONFIG_COUNT":          "1",
+				"GIT_CONFIG_KEY_0":          "user.name",
+				"GIT_CONFIG_VALUE_0":        "Tester",
+			} {
+				if got, present := lookupEnvSlice(clean, key); !present || got != want {
+					t.Errorf("%s = (%q, %v), want (%q, true)", key, got, present, want)
+				}
 			}
 		})
+	}
+}
+
+func TestWrapGitHubProxyBrowserEnvPrecedenceAndDefault(t *testing.T) {
+	proxy := &ghproxy.Invocation{
+		URL:    "http://gw:secret-pass@127.0.0.1:4321",
+		Token:  "standin",
+		Dir:    "/tmp/proxy-dir",
+		CAPath: "/tmp/proxy-dir/root.pem",
+	}
+
+	t.Run("always_wraps_gh_browser_and_uses_gh_config", func(t *testing.T) {
+		cfgDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(cfgDir, "config.yml"), []byte("browser: /opt/cfg-browser --profile work\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		orig := []string{
+			"PATH=/usr/bin:/bin",
+			"GH_CONFIG_DIR=" + cfgDir,
+			"BROWSER=/opt/env-browser",
+		}
+		proxyEnv, err := GitHubProxyEnvironment(proxy, "gh", orig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrapped := WrapGitHubProxyBrowserEnv(orig, proxyEnv, "/usr/local/bin/bx", proxy.URL)
+		if ghB, ok := lookupEnvSlice(wrapped, "GH_BROWSER"); !ok || !strings.Contains(ghB, GitHubProxyBrowserInternalFlag+" gh") {
+			t.Fatalf("GH_BROWSER = (%q, %v), want wrapper even when GH_BROWSER was unset", ghB, ok)
+		}
+		spec, clean, ok := CleanGitHubProxyBrowserEnv(wrapped, "gh")
+		if !ok || spec != "/opt/cfg-browser --profile work" {
+			t.Fatalf("CleanGitHubProxyBrowserEnv(gh) = (%q, %v), want gh config browser", spec, ok)
+		}
+		if val, present := lookupEnvSlice(clean, "GH_BROWSER"); present {
+			t.Errorf("GH_BROWSER should stay unset in cleaned env, got %q", val)
+		}
+		if val, present := lookupEnvSlice(clean, "HTTPS_PROXY"); present {
+			t.Errorf("HTTPS_PROXY should be unset when caller had none, got %q", val)
+		}
+	})
+
+	t.Run("falls_back_to_browser_then_platform_default", func(t *testing.T) {
+		emptyCfg := t.TempDir()
+		binDir := t.TempDir()
+		defaultName := "xdg-open"
+		if runtime.GOOS == "darwin" {
+			defaultName = "open"
+		}
+		if err := os.WriteFile(filepath.Join(binDir, defaultName), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		orig := []string{
+			"PATH=" + binDir,
+			"GH_CONFIG_DIR=" + emptyCfg,
+		}
+		proxyEnv, err := GitHubProxyEnvironment(proxy, "gh", orig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrapped := WrapGitHubProxyBrowserEnv(orig, proxyEnv, "/usr/local/bin/bx", proxy.URL)
+		if _, hasBrowser := lookupEnvSlice(wrapped, "BROWSER"); hasBrowser {
+			t.Error("BROWSER should stay unset when caller had none")
+		}
+		spec, clean, ok := CleanGitHubProxyBrowserEnv(wrapped, "gh")
+		if !ok || spec != defaultName {
+			t.Fatalf("CleanGitHubProxyBrowserEnv(gh) = (%q, %v), want %q", spec, ok, defaultName)
+		}
+		if _, present := lookupEnvSlice(clean, "GH_BROWSER"); present {
+			t.Error("GH_BROWSER should stay unset in cleaned env")
+		}
+	})
+}
+
+func TestWrapGitHubProxyBrowserEnvNestedPreservesOriginals(t *testing.T) {
+	outerProxy := &ghproxy.Invocation{
+		URL:    "http://gw:outer-secret@127.0.0.1:4321",
+		Token:  "outer-token",
+		Dir:    "/tmp/outer",
+		CAPath: "/tmp/outer/root.pem",
+	}
+	innerProxy := &ghproxy.Invocation{
+		URL:    "http://gw:inner-secret@127.0.0.1:5678",
+		Token:  "inner-token",
+		Dir:    "/tmp/inner",
+		CAPath: "/tmp/inner/root.pem",
+	}
+	orig := []string{
+		"PATH=/usr/bin:/bin",
+		"GH_BROWSER=/usr/bin/orig-browser --tab",
+		"HTTPS_PROXY=http://user-proxy:3128",
+		"NO_PROXY=internal.example",
+		"SSL_CERT_FILE=/etc/user-ca.pem",
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=user.email",
+		"GIT_CONFIG_VALUE_0=a@example.com",
+	}
+	outerEnv, err := GitHubProxyEnvironment(outerProxy, "gh", orig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outerWrapped := WrapGitHubProxyBrowserEnv(orig, outerEnv, "/usr/local/bin/bx", outerProxy.URL)
+
+	// Second (nested) wrap must preserve the original user env and accumulate both proxy hosts.
+	innerEnv, err := GitHubProxyEnvironment(innerProxy, "gh", outerWrapped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	innerWrapped := WrapGitHubProxyBrowserEnv(outerWrapped, innerEnv, "/usr/local/bin/bx", innerProxy.URL)
+
+	spec, clean, ok := CleanGitHubProxyBrowserEnv(innerWrapped, "gh")
+	if !ok || spec != "/usr/bin/orig-browser --tab" {
+		t.Fatalf("nested CleanGitHubProxyBrowserEnv(gh) = (%q, %v), want original browser", spec, ok)
+	}
+	for _, kv := range clean {
+		if strings.Contains(kv, "outer-secret") || strings.Contains(kv, "inner-secret") ||
+			strings.Contains(kv, "127.0.0.1:4321") || strings.Contains(kv, "127.0.0.1:5678") {
+			t.Errorf("nested clean env leaked proxy material: %q", kv)
+		}
+	}
+	if got, _ := lookupEnvSlice(clean, "HTTPS_PROXY"); got != "http://user-proxy:3128" {
+		t.Errorf("HTTPS_PROXY = %q, want original user proxy", got)
+	}
+	if got, _ := lookupEnvSlice(clean, "NO_PROXY"); got != "internal.example" {
+		t.Errorf("NO_PROXY = %q, want original NO_PROXY", got)
+	}
+	if got, _ := lookupEnvSlice(clean, "SSL_CERT_FILE"); got != "/etc/user-ca.pem" {
+		t.Errorf("SSL_CERT_FILE = %q, want original SSL_CERT_FILE", got)
+	}
+	if got, _ := lookupEnvSlice(clean, "GIT_CONFIG_COUNT"); got != "1" {
+		t.Errorf("GIT_CONFIG_COUNT = %q, want 1 (both proxy helpers stripped)", got)
 	}
 }
 

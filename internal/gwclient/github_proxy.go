@@ -7,6 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +19,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
+	"go.yaml.in/yaml/v3"
 )
 
 // GitHubProxyBrowserInternalFlag is the internal bx subcommand used to wrap
@@ -23,10 +28,32 @@ import (
 const GitHubProxyBrowserInternalFlag = "__gh-browser"
 
 const (
+	envOrigSaved     = "BX_INTERNAL_ORIG_SAVED"
 	envOrigGHBrowser = "BX_INTERNAL_ORIG_GH_BROWSER"
 	envOrigBrowser   = "BX_INTERNAL_ORIG_BROWSER"
 	envProxyHost     = "BX_INTERNAL_PROXY_HOST"
 )
+
+type savedBrowserEnvVar struct {
+	orig  string
+	saved string
+}
+
+var browserRestoreVars = []savedBrowserEnvVar{
+	{orig: "GH_BROWSER", saved: envOrigGHBrowser},
+	{orig: "BROWSER", saved: envOrigBrowser},
+	{orig: "HTTPS_PROXY", saved: "BX_INTERNAL_ORIG_HTTPS_PROXY"},
+	{orig: "HTTP_PROXY", saved: "BX_INTERNAL_ORIG_HTTP_PROXY"},
+	{orig: "https_proxy", saved: "BX_INTERNAL_ORIG_LOWER_HTTPS_PROXY"},
+	{orig: "http_proxy", saved: "BX_INTERNAL_ORIG_LOWER_HTTP_PROXY"},
+	{orig: "ALL_PROXY", saved: "BX_INTERNAL_ORIG_ALL_PROXY"},
+	{orig: "all_proxy", saved: "BX_INTERNAL_ORIG_LOWER_ALL_PROXY"},
+	{orig: "NO_PROXY", saved: "BX_INTERNAL_ORIG_NO_PROXY"},
+	{orig: "no_proxy", saved: "BX_INTERNAL_ORIG_LOWER_NO_PROXY"},
+	{orig: "SSL_CERT_FILE", saved: "BX_INTERNAL_ORIG_SSL_CERT_FILE"},
+	{orig: "SSL_CERT_DIR", saved: "BX_INTERNAL_ORIG_SSL_CERT_DIR"},
+	{orig: "GIT_HTTP_PROXY_AUTHMETHOD", saved: "BX_INTERNAL_ORIG_GIT_HTTP_PROXY_AUTHMETHOD"},
+}
 
 type NativeGitHubProxy struct {
 	*ghproxy.Invocation
@@ -167,80 +194,168 @@ func shlexQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// WrapGitHubProxyBrowserEnv rewrites non-empty GH_BROWSER / BROWSER variables
+func appendProxyHost(existing, host string) string {
+	if host == "" {
+		return existing
+	}
+	if existing == "" {
+		return host
+	}
+	parts := strings.Split(existing, ",")
+	if slices.Contains(parts, host) {
+		return existing
+	}
+	return existing + "," + host
+}
+
+// WrapGitHubProxyBrowserEnv rewrites GH_BROWSER (always) and non-empty BROWSER
 // in proxyEnv to run through bx's internal browser wrapper so browser children
-// launched by native gh do not inherit the proxy URL, stand-in token, or CA.
+// launched by native gh — whether from GH_BROWSER, gh's browser config, BROWSER,
+// or the platform default — do not inherit the proxy URL, stand-in token, or CA.
+// The caller's original browser, proxy, and TLS environment variables are saved
+// once and preserved across nested bx run gh invocations.
 func WrapGitHubProxyBrowserEnv(origEnv, proxyEnv []string, selfExe, rawProxyURL string) []string {
 	if selfExe == "" {
 		return proxyEnv
 	}
-	ghBrowser, hasGH := envLookup(origEnv, "GH_BROWSER")
-	browser, hasEnv := envLookup(origEnv, "BROWSER")
-	if (!hasGH || strings.TrimSpace(ghBrowser) == "") && (!hasEnv || strings.TrimSpace(browser) == "") {
-		return proxyEnv
-	}
 	out := proxyEnv
 	if u, err := url.Parse(rawProxyURL); err == nil && u.Host != "" {
-		out = setEnvVar(out, envProxyHost, u.Host)
+		existing, _ := envLookup(origEnv, envProxyHost)
+		out = setEnvVar(out, envProxyHost, appendProxyHost(existing, u.Host))
+	}
+	if _, alreadySaved := envLookup(origEnv, envOrigSaved); !alreadySaved {
+		out = setEnvVar(out, envOrigSaved, "1")
+		for _, v := range browserRestoreVars {
+			if val, ok := envLookup(origEnv, v.orig); ok {
+				out = setEnvVar(out, v.saved, val)
+			} else {
+				out = unsetEnvVars(out, v.saved)
+			}
+		}
 	}
 	quotedSelf := shlexQuote(selfExe)
-	if hasGH && strings.TrimSpace(ghBrowser) != "" {
-		out = setEnvVar(out, envOrigGHBrowser, ghBrowser)
-		out = setEnvVar(out, "GH_BROWSER", quotedSelf+" "+GitHubProxyBrowserInternalFlag+" gh")
-	}
-	if hasEnv && strings.TrimSpace(browser) != "" {
-		out = setEnvVar(out, envOrigBrowser, browser)
+	out = setEnvVar(out, "GH_BROWSER", quotedSelf+" "+GitHubProxyBrowserInternalFlag+" gh")
+	if origBrowser, hasBrowser := envLookup(out, envOrigBrowser); hasBrowser && strings.TrimSpace(origBrowser) != "" {
 		out = setEnvVar(out, "BROWSER", quotedSelf+" "+GitHubProxyBrowserInternalFlag+" env")
 	}
 	return out
 }
 
 // CleanGitHubProxyBrowserEnv strips Bastion's per-invocation GitHub proxy
-// environment variables and URL-scoped git proxy config entries, restores
-// GH_BROWSER / BROWSER to their original values, and returns the original
-// browser command string selected by which ("gh" or "env").
+// environment variables and URL-scoped git proxy config entries, restores the
+// caller's saved browser, proxy, and TLS environment variables, and resolves
+// the browser command selected by which ("gh" or "env"). For "gh", resolution
+// follows gh's precedence: saved GH_BROWSER, gh config.yml browser, saved
+// BROWSER, then the platform default launcher.
 func CleanGitHubProxyBrowserEnv(env []string, which string) (string, []string, bool) {
-	origGH, hasGH := envLookup(env, envOrigGHBrowser)
-	origEnv, hasEnv := envLookup(env, envOrigBrowser)
-	proxyHost, _ := envLookup(env, envProxyHost)
+	if which != "gh" && which != "env" {
+		return "", nil, false
+	}
+	savedValues := make(map[string]string, len(browserRestoreVars))
+	for _, v := range browserRestoreVars {
+		if val, ok := envLookup(env, v.saved); ok {
+			savedValues[v.orig] = val
+		}
+	}
+	proxyHosts, _ := envLookup(env, envProxyHost)
 
-	var spec string
+	unsetKeys := make([]string, 0, len(browserRestoreVars)*2+6)
+	unsetKeys = append(unsetKeys,
+		"GH_TOKEN",
+		"BX_INTERNAL_NATIVE_GH_GIT", "BX_INTERNAL_NATIVE_GH",
+		envOrigSaved, envProxyHost,
+	)
+	for _, v := range browserRestoreVars {
+		unsetKeys = append(unsetKeys, v.orig, v.saved)
+	}
+	out := unsetEnvVars(env, unsetKeys...)
+	out = stripProxyGitConfigEnv(out, proxyHosts)
+	for _, v := range browserRestoreVars {
+		if val, ok := savedValues[v.orig]; ok {
+			out = setEnvVar(out, v.orig, val)
+		}
+	}
+
+	origGH := savedValues["GH_BROWSER"]
+	origBrowser := savedValues["BROWSER"]
+
 	switch which {
 	case "gh":
-		if !hasGH || strings.TrimSpace(origGH) == "" {
-			return "", nil, false
+		if strings.TrimSpace(origGH) != "" {
+			return origGH, out, true
 		}
-		spec = origGH
+		if cfgBrowser := ghConfigBrowser(out); cfgBrowser != "" {
+			return cfgBrowser, out, true
+		}
+		if strings.TrimSpace(origBrowser) != "" {
+			return origBrowser, out, true
+		}
+		return defaultPlatformBrowser(out), out, true
 	case "env":
-		if !hasEnv || strings.TrimSpace(origEnv) == "" {
+		if strings.TrimSpace(origBrowser) == "" {
 			return "", nil, false
 		}
-		spec = origEnv
+		return origBrowser, out, true
 	default:
 		return "", nil, false
 	}
-
-	out := unsetEnvVars(env,
-		"HTTPS_PROXY", "HTTP_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
-		"GH_TOKEN", "GIT_HTTP_PROXY_AUTHMETHOD",
-		"BX_INTERNAL_NATIVE_GH_GIT", "BX_INTERNAL_NATIVE_GH",
-		envOrigGHBrowser, envOrigBrowser, envProxyHost,
-	)
-	out = stripProxyGitConfigEnv(out, proxyHost)
-	if hasGH {
-		out = setEnvVar(out, "GH_BROWSER", origGH)
-	} else {
-		out = unsetEnvVars(out, "GH_BROWSER")
-	}
-	if hasEnv {
-		out = setEnvVar(out, "BROWSER", origEnv)
-	} else {
-		out = unsetEnvVars(out, "BROWSER")
-	}
-	return spec, out, true
 }
 
-func stripProxyGitConfigEnv(env []string, proxyHost string) []string {
+func ghConfigBrowser(env []string) string {
+	var dir string
+	if v, ok := envLookup(env, "GH_CONFIG_DIR"); ok && v != "" {
+		dir = v
+	} else if v, ok := envLookup(env, "XDG_CONFIG_HOME"); ok && v != "" {
+		dir = filepath.Join(v, "gh")
+	} else if v, ok := envLookup(env, "HOME"); ok && v != "" {
+		dir = filepath.Join(v, ".config", "gh")
+	}
+	if dir == "" {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "config.yml"))
+	if err != nil {
+		return ""
+	}
+	var cfg struct {
+		Browser string `yaml:"browser"`
+	}
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.Browser)
+}
+
+func defaultPlatformBrowser(env []string) string {
+	if runtime.GOOS == "darwin" {
+		return "open"
+	}
+	pathEnv, hasPath := envLookup(env, "PATH")
+	if !hasPath {
+		pathEnv = "/bin:/usr/bin"
+	}
+	for _, name := range []string{"xdg-open", "x-www-browser", "www-browser"} {
+		if executableInPath(name, pathEnv) {
+			return name
+		}
+	}
+	return "xdg-open"
+}
+
+func executableInPath(name, pathEnv string) bool {
+	for dir := range strings.SplitSeq(pathEnv, ":") {
+		if dir == "" {
+			dir = "."
+		}
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func stripProxyGitConfigEnv(env []string, proxyHosts string) []string {
 	rawCount, hasCount := envLookup(env, "GIT_CONFIG_COUNT")
 	if !hasCount {
 		return env
@@ -249,9 +364,12 @@ func stripProxyGitConfigEnv(env []string, proxyHost string) []string {
 	if err != nil || count <= 0 {
 		return env
 	}
-	helperKey := ""
-	if proxyHost != "" {
-		helperKey = "credential.http://" + proxyHost + ".helper"
+	helperKeys := make(map[string]struct{})
+	for host := range strings.SplitSeq(proxyHosts, ",") {
+		host = strings.TrimSpace(host)
+		if host != "" {
+			helperKeys["credential.http://"+host+".helper"] = struct{}{}
+		}
 	}
 	isProxyKey := func(k string) bool {
 		switch k {
@@ -260,7 +378,8 @@ func stripProxyGitConfigEnv(env []string, proxyHost string) []string {
 			"http.https://github.com/.sslCAInfo":
 			return true
 		}
-		return helperKey != "" && k == helperKey
+		_, ok := helperKeys[k]
+		return ok
 	}
 	var kept []GitConfigEntry
 	for i := range count {

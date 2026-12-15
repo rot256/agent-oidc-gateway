@@ -2,11 +2,8 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
-	"os/exec"
-	"syscall"
 
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
@@ -29,11 +26,25 @@ func runGitHubNative(ctx context.Context, argv []string, opts cliOptions) int {
 		fmt.Fprintf(opts.stderr, "bx run: %s\n", err)
 		return exitError
 	}
-	proxy, err := gwclient.StartNativeGitHubProxy(ctx, opts.sessionOptions(), argv[0] == "gh")
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return launchFailure(opts.stderr, "bx run", err)
 	}
-	defer func() {
+	// Keep the local proxy alive while the supervised child handles forwarded
+	// signals (e.g. SIGTERM cleanup); superviseChild owns signal forwarding and
+	// cleanupProxy tears the proxy down explicitly once the child returns.
+	proxyCtx, cancelProxy := context.WithCancel(context.WithoutCancel(ctx))
+	proxy, err := gwclient.StartNativeGitHubProxy(proxyCtx, opts.sessionOptions(), argv[0] == "gh")
+	if err != nil {
+		cancelProxy()
+		return launchFailure(opts.stderr, "bx run", err)
+	}
+	cleaned := false
+	cleanupProxy := func() {
+		if cleaned {
+			return
+		}
+		cleaned = true
+		cancelProxy()
 		_ = proxy.Close()
 		if err := proxy.SessionError(); err != nil {
 			fmt.Fprintf(opts.stderr, "bx run: %s\n", gwclient.FormatClientError(err))
@@ -41,7 +52,8 @@ func runGitHubNative(ctx context.Context, argv []string, opts cliOptions) int {
 		if proxy.TokenGrantMissing() {
 			fmt.Fprintln(opts.stderr, "bx run: "+wire.TokenGrantAdvice)
 		}
-	}()
+	}
+	defer cleanupProxy()
 
 	env, err := gwclient.GitHubProxyEnvironment(proxy.Invocation, argv[0], parent)
 	if err != nil {
@@ -56,52 +68,15 @@ func runGitHubNative(ctx context.Context, argv []string, opts cliOptions) int {
 	if err := ctx.Err(); err != nil {
 		return launchFailure(opts.stderr, "bx run", err)
 	}
-	for _, path := range paths {
-		cmd := exec.Command(path, argv[1:]...)
-		cmd.Dir, cmd.Env = opts.cwd, env
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = opts.stdin, opts.stdout, opts.stderr
-		if err := cmd.Start(); err != nil {
-			switch {
-			case errors.Is(err, os.ErrNotExist):
-				// ENOENT on an existing file means a missing #! interpreter or
-				// dynamic loader rather than a vanished PATH entry.
-				if _, statErr := os.Stat(path); statErr == nil {
-					return runExecFailure(opts.stderr, 126)
-				}
-				continue
-			case errors.Is(err, syscall.ENOTDIR),
-				errors.Is(err, syscall.ESTALE), errors.Is(err, syscall.ENODEV), errors.Is(err, syscall.ETIMEDOUT):
-				continue
-			case errors.Is(err, syscall.EACCES):
-				status = 126
-				continue
-			default:
-				return runExecFailure(opts.stderr, 126)
-			}
-		}
-		stopCancel := context.AfterFunc(ctx, func() {
-			if cmd.Process != nil {
-				_ = cmd.Process.Signal(syscall.SIGTERM)
-			}
-		})
-		waitErr := cmd.Wait()
-		stopCancel()
-		if waitErr == nil {
-			return 0
-		}
-		var exit *exec.ExitError
-		if errors.As(waitErr, &exit) {
-			if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-				return 128 + int(ws.Signal())
-			}
-			if exit.ExitCode() < 0 {
-				return exitError
-			}
-			return exit.ExitCode()
-		}
-		return exitError
+	code, sig, started := superviseChild(paths, status, argv, env)
+	cleanupProxy()
+	if !started {
+		return runExecFailure(opts.stderr, code)
 	}
-	return runExecFailure(opts.stderr, status)
+	if sig != 0 {
+		dieBySignal(sig)
+	}
+	return code
 }
 
 func runGHBrowserHelper(args []string, opts cliOptions) int {
