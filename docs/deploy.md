@@ -64,11 +64,12 @@ without reading configuration.
 
 To verify every asset, check a whole release with
 [scripts/verify-release.sh](../scripts/verify-release.sh) from a checkout of
-this repository. It needs every asset of the release: the two Bastion binaries,
-the two `bx` tarballs, both checksum files and the bundle, and fails if any is
-missing. It checks that each checksum file lists exactly its assets and that
-every checksum matches, then runs both attestation checks on all six subjects. The release workflow runs the same script
-before it publishes a release.
+this repository. It needs every asset of the release: the two Linux Bastion
+binaries, the four `bx` tarballs (Linux and macOS, `amd64` and `arm64`), both
+checksum files and the bundle, and fails if any is missing. It checks that each
+checksum file lists exactly its assets and that every checksum matches, then
+runs both attestation checks on all eight subjects. The release workflow runs
+the same script before it publishes a release.
 
 ```sh
 gh release download "$TAG" --repo "$REPO" --dir "release-$TAG"
@@ -77,25 +78,31 @@ gh release download "$TAG" --repo "$REPO" --dir "release-$TAG"
 
 ### Install the `bx` CLI and wrapper symlinks
 
-The `bx` client builds and runs on Linux only (`linux/amd64` and `linux/arm64`).
+The `bx` client builds and runs on Linux (`linux/amd64`, `linux/arm64`) and
+macOS (`darwin/amd64`, `darwin/arm64`). Bastion itself ships as a static Linux
+binary (`linux/amd64`, `linux/arm64`).
 `bx` carries its agent skill (`SKILL.md` and `references/`, the instructions an
 agent reads to use `bx`): `bx skill` prints it and `bx skill install <dir>`
 writes it as the directory `<dir>`. Install the skill where your agents read
 skills, for example in `~/.claude/skills/bx-github-ssh-cloud-access`. The
 following commands install or update `bx` and the skill together.
 
-Each release from v0.4.0 on ships `bx` as `bx_<tag>_linux_<arch>.tar.gz`, which
-holds the `bx` binary, a `gw` compatibility link pointing to `bx` (to be
-removed in a later release), and the same skill in `skill/`. This installs or
-updates both, after checking the download (with `REPO_URL`, `REPO`, `TAG` and
-`ARCH` set as for the server, and `SKILL_DIR` the skill directory):
+Each release from v0.4.0 on ships `bx` as `bx_<tag>_<os>_<arch>.tar.gz`
+(`linux` or `darwin`; `amd64` or `arm64`), which holds the `bx` binary, a `gw`
+compatibility link pointing to `bx` (to be removed in a later release), and the
+same skill in `skill/`. This installs or updates both, after checking the
+download (with `REPO_URL`, `REPO`, `TAG`, `OS` (`linux` or `darwin`), and
+`ARCH` (`amd64` or `arm64`) set for the target host, and `SKILL_DIR` the skill
+directory):
 
 ```sh
+OS=linux # or darwin on macOS
+ARCH=amd64 # or arm64 (Apple Silicon)
 SKILL_DIR="$HOME/.claude/skills/bx-github-ssh-cloud-access"
 BIN_DIR="/usr/local/bin"
 (
   set -eu
-  tgz="bx_${TAG}_linux_${ARCH}.tar.gz"
+  tgz="bx_${TAG}_${OS}_${ARCH}.tar.gz"
   sums="bx_${TAG}_SHA256SUMS"
   bundle="bastion_${TAG}.sigstore.json"
   tmp="$(mktemp -d)"
@@ -106,19 +113,22 @@ BIN_DIR="/usr/local/bin"
     --certificate-identity "$REPO_URL/.github/workflows/release.yml@refs/tags/$TAG" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     --type slsaprovenance1 "$tmp/$sums"
-  (cd "$tmp" && sha256sum -c --strict --ignore-missing "$sums")
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd "$tmp" && sha256sum -c --strict --ignore-missing "$sums")
+  else
+    # macOS ships shasum instead of GNU sha256sum.
+    (cd "$tmp" && awk -v f="$tgz" '$2 == f' "$sums" | shasum -a 256 -c -)
+  fi
   tar -xzf "$tmp/$tgz" -C "$tmp" bx gw
   install -m 0755 "$tmp/bx" "$BIN_DIR/bx"
-  cp -P "$tmp/gw" "$BIN_DIR/.gw.tmp.$$"
-  mv -Tf "$BIN_DIR/.gw.tmp.$$" "$BIN_DIR/gw"
   "$BIN_DIR/bx" skill install "$SKILL_DIR"
 )
 ```
 
 - `cosign` checks that `bx_<tag>_SHA256SUMS` was signed by this repository's
   release workflow for `$TAG` (see [Verify a release download](#verify-a-release-download)).
-  `sha256sum -c` then checks the tarball against that signed list, which also
-  confirms it is the tarball for `$ARCH`.
+  The checksum check then verifies the tarball against that signed list, which
+  also confirms it is the tarball for `$OS`/`$ARCH`.
 - Nothing is installed unless both checks pass, and the commands exit non-zero
   on any failure, so they can run unattended.
 - `cp -P` and `mv -Tf` install the archive's `gw -> bx` compatibility symlink
@@ -128,6 +138,9 @@ BIN_DIR="/usr/local/bin"
   refuses a directory that is neither empty nor an earlier skill install (one
   with a `SKILL.md`). The tarball's `skill/` holds the same files, for hosts
   that copy them with their own tooling.
+- See [setup.md](setup.md#macos-notes) for macOS runtime differences and what
+  is verified only by cross-compilation until the `macos-latest` CI job runs on
+  real macOS hardware.
 
 Run the same commands with a newer `TAG` to update. Releases before v0.4.0
 ship a bare `gw_<tag>_linux_<arch>` binary without the skill and are not signed.
@@ -135,6 +148,7 @@ ship a bare `gw_<tag>_linux_<arch>` binary without the skill and are not signed.
 From source, build `bx`, link `gw`, and install its skill the same way:
 
 ```sh
+# Use GOOS=darwin on macOS:
 GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bx ./cmd/bx
 install -m 0755 bx /usr/local/bin/bx
 ln -sfn bx /usr/local/bin/gw

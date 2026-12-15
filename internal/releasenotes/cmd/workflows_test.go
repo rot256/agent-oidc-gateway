@@ -421,6 +421,7 @@ func TestRetryAfterBundleUpload(t *testing.T) {
 	for _, arch := range []string{"amd64", "arm64"} {
 		writeFile(t, filepath.Join(assets, "bastion_"+tag+"_linux_"+arch), arch)
 		writeFile(t, filepath.Join(assets, "bx_"+tag+"_linux_"+arch+".tar.gz"), arch)
+		writeFile(t, filepath.Join(assets, "bx_"+tag+"_darwin_"+arch+".tar.gz"), arch)
 	}
 
 	for _, attempt := range []string{"first run", "retry after uploading bundle"} {
@@ -468,6 +469,7 @@ func TestPartialReleaseRerunsReadLiveState(t *testing.T) {
 			for _, arch := range []string{"amd64", "arm64"} {
 				writeFile(t, filepath.Join(assets, "bastion_"+tag+"_linux_"+arch), arch)
 				writeFile(t, filepath.Join(assets, "bx_"+tag+"_linux_"+arch+".tar.gz"), arch)
+				writeFile(t, filepath.Join(assets, "bx_"+tag+"_darwin_"+arch+".tar.gz"), arch)
 			}
 			for _, status := range []struct {
 				name, response string

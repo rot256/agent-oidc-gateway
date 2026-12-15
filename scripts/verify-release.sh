@@ -5,8 +5,8 @@ set -euo pipefail
 #
 # DIR must hold every asset of release <tag>: Bastion binaries
 # bastion_<tag>_linux_{amd64,arm64}, the bx tarballs
-# bx_<tag>_linux_{amd64,arm64}.tar.gz (bx, gw compatibility link, and its agent
-# skill), SHA256SUMS, bx_<tag>_SHA256SUMS and the Sigstore bundle
+# bx_<tag>_{linux,darwin}_{amd64,arm64}.tar.gz (bx, gw compatibility link, and
+# its agent skill), SHA256SUMS, bx_<tag>_SHA256SUMS and the Sigstore bundle
 # bastion_<tag>.sigstore.json. Any missing asset fails. Then:
 #   1. each checksum file lists exactly its expected assets, and every
 #      listed checksum matches (sha256sum -c --strict);
@@ -50,8 +50,12 @@ bundle="bastion_${tag}.sigstore.json"
 bx_sums="bx_${tag}_SHA256SUMS"
 
 srv="bastion_${tag}_linux"
-tgz="bx_${tag}_linux"
-bx_assets=("${tgz}_amd64.tar.gz" "${tgz}_arm64.tar.gz")
+bx_assets=(
+  "bx_${tag}_linux_amd64.tar.gz"
+  "bx_${tag}_linux_arm64.tar.gz"
+  "bx_${tag}_darwin_amd64.tar.gz"
+  "bx_${tag}_darwin_arm64.tar.gz"
+)
 assets=("${srv}_amd64" "${srv}_arm64" "${bx_assets[@]}")
 subjects=("${assets[@]}" SHA256SUMS "$bx_sums")
 

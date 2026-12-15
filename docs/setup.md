@@ -19,10 +19,11 @@ Ask the Bastion operator for the following.
 | Bastion SSH host-key pin (`known_hosts`) | `BX_KNOWN_HOSTS_FILE` or Bastion-advertised path | OpenSSH `known_hosts` file pinning the Bastion SSH host key directly (no `@cert-authority`). Required on the agent host for Bastion SSH connections: `bx git` to GitHub remotes through Bastion, Bastion commit signing, and `bx ssh` to configured boxes (not needed for foreign Git remotes, local/file remotes, or native `ssh`). `bx` reads `BX_KNOWN_HOSTS_FILE`, falling back to `known_hosts_path` advertised in `bx caps --full`. Without a readable file matching Bastion host and port, those Bastion SSH operations fail before connecting. |
 | Bastion service CA (optional) | `BX_CA_FILE` | Only for bearer tools (`bx hcloud`, bearers in `bx run`). |
 
-And the `bx` binary with its agent skill. `bx` builds and runs on Linux only
-(`amd64`, `arm64`):
+And the `bx` binary with its agent skill. `bx` builds and runs on Linux
+(`amd64`, `arm64`) and macOS (`amd64`, `arm64`):
 
 ```sh
+# Linux (set GOOS=darwin on macOS):
 GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bx ./cmd/bx
 install -m 0755 bx /usr/local/bin/bx
 ln -sfn bx /usr/local/bin/gw
@@ -34,9 +35,47 @@ bx skill install "$HOME/.claude/skills/bx-github-ssh-cloud-access"
 `bx skill install <dir>` writes the skill (`SKILL.md` and `references/`) that
 tells agents how to use `bx` as the directory `<dir>`, wherever your agents read
 skills, replacing an earlier copy completely; `bx skill` prints `SKILL.md`.
-From v0.4.0 each release ships `bx_<tag>_linux_<arch>.tar.gz` with the `bx`
-binary, the `gw -> bx` compatibility symlink, and the skill; [deploy.md](deploy.md#install-the-bx-cli-and-wrapper-symlinks)
-has the command that checks its signature and installs or updates all of them.
+From v0.4.0 each release ships `bx_<tag>_linux_<arch>.tar.gz` and
+`bx_<tag>_darwin_<arch>.tar.gz` with the `bx` binary, the `gw -> bx`
+compatibility symlink, and the skill;
+[deploy.md](deploy.md#install-the-bx-cli-and-wrapper-symlinks) has the commands
+that check its signature and install or update all of them on Linux and macOS.
+
+### macOS notes
+
+- **Release tarballs:** download `bx_<tag>_darwin_arm64.tar.gz` (Apple Silicon)
+  or `bx_<tag>_darwin_amd64.tar.gz` (Intel). macOS ships `shasum -a 256` rather
+  than GNU `sha256sum`; see
+  [deploy.md](deploy.md#install-the-bx-cli-and-wrapper-symlinks) for the exact
+  verification and install snippet.
+- **Runtime differences from Linux:**
+  - **No kernel parent-death signal:** macOS has no `PR_SET_PDEATHSIG`
+    equivalent. When `bx aws` supervises `aws`, a group-wide `SIGKILL` (for
+    example from a terminal or `kill -9 -<pgid>`) still kills both `bx` and
+    `aws` because they share a process group, but a `SIGKILL` sent to `bx`'s
+    PID alone leaves the child running until it exits on its own.
+  - **Core dumps and signal replay:** macOS has no per-process `PR_SET_DUMPABLE`
+    flag that resets across `exec`. Before replaying a terminating signal from a
+    supervised child, `bx` zeroes `RLIMIT_CORE` and replaces itself via
+    `execve` (`/bin/kill`) so its address space (holding client keys) is
+    discarded and Go's runtime handlers are reset to `SIG_DFL` before the
+    signal fires. macOS also disables core dumps by default unless `ulimit -c`
+    is raised and `/cores` is writable.
+  - **Offline isolation and exec limits:** for offline isolation on macOS,
+    `bx aws` sets `HOME` to `/var/empty` (with null AWS config/credential paths)
+    and `bx hcloud` sets both `HOME` and `XDG_CONFIG_HOME` to `/var/empty`
+    (Linux uses `/proc/self/fd`). For `bx run` argument/environment sizing,
+    macOS reads `sysctl kern.argmax` and reserves a conservative 4 KiB margin
+    (Linux uses `RLIMIT_STACK/4` and 32-page strings).
+- **Verification status:** macOS builds (`darwin/arm64`, `darwin/amd64`),
+  cross-compiled `go vet -tags=e2e ./...`, reproducible darwin release tarballs,
+  and pure-Go unit tests for the darwin exec-limit, wait-status decoding, and
+  signal-replay helpers are verified locally on Linux. The `macos-latest` CI job
+  runs `go vet -tags=e2e ./...` and the untagged `-race` test suite on real
+  macOS hardware; behaviors that depend on live macOS host configuration or
+  external tools (such as SIP-protected `/var/empty` permissions with real `aws`
+  or `hcloud` CLIs, APFS crash behavior, and executing the shipped Mach-O
+  release binaries) are only proven when exercised directly on macOS.
 
 ## 2. Environment variables
 

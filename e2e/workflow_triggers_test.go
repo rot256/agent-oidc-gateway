@@ -477,3 +477,71 @@ func TestIntegrationWorkflowBudget(t *testing.T) {
 		t.Errorf("ci.yml jobs.integration.timeout-minutes (%d) is smaller than sum of step timeouts (%d)", job.TimeoutMinutes, totalStepTimeouts)
 	}
 }
+
+// TestMacOSCIAndReleaseWiring checks that ci.yml runs unit and bx client tests
+// on macos-latest with bounded steps, and that release.yml builds and attests
+// both darwin amd64 and arm64 bx tarballs alongside the Linux assets.
+func TestMacOSCIAndReleaseWiring(t *testing.T) {
+	rawCI, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ci struct {
+		Jobs struct {
+			MacOS struct {
+				RunsOn         string `yaml:"runs-on"`
+				TimeoutMinutes int    `yaml:"timeout-minutes"`
+				Steps          []struct {
+					Name           string `yaml:"name"`
+					TimeoutMinutes int    `yaml:"timeout-minutes"`
+					Run            string `yaml:"run"`
+				} `yaml:"steps"`
+			} `yaml:"macos"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(rawCI, &ci); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	mac := ci.Jobs.MacOS
+	if mac.RunsOn != "macos-latest" {
+		t.Errorf("ci.yml jobs.macos.runs-on = %q, want macos-latest", mac.RunsOn)
+	}
+	var totalStepTimeouts int
+	foundVet, foundTest := false, false
+	for _, step := range mac.Steps {
+		if step.TimeoutMinutes <= 0 {
+			t.Errorf("ci.yml jobs.macos step %q must bound its own timeout-minutes", step.Name)
+		}
+		totalStepTimeouts += step.TimeoutMinutes
+		if strings.Contains(step.Run, "go vet -tags=e2e ./...") {
+			foundVet = true
+		}
+		if strings.Contains(step.Run, "go test -race") && strings.Contains(step.Run, "./...") {
+			foundTest = true
+		}
+	}
+	if !foundVet {
+		t.Error("ci.yml jobs.macos missing `go vet -tags=e2e ./...` step")
+	}
+	if !foundTest {
+		t.Error("ci.yml jobs.macos missing `go test -race ... ./...` step")
+	}
+	if mac.TimeoutMinutes < totalStepTimeouts {
+		t.Errorf("ci.yml jobs.macos.timeout-minutes (%d) < sum of step timeouts (%d)", mac.TimeoutMinutes, totalStepTimeouts)
+	}
+
+	rawRel, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	relText := string(rawRel)
+	for _, want := range []string{
+		"--os darwin",
+		"bx_${{ github.ref_name }}_darwin_amd64.tar.gz",
+		"bx_${{ github.ref_name }}_darwin_arm64.tar.gz",
+	} {
+		if !strings.Contains(relText, want) {
+			t.Errorf("release.yml missing %q", want)
+		}
+	}
+}

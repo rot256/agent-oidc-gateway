@@ -58,9 +58,12 @@ jobs:
           fi
 
       - name: Run go vet
-        run: go vet -tags=e2e ./...
+        run: |
+          go vet -tags=e2e ./...
+          GOOS=darwin GOARCH=arm64 go vet -tags=e2e ./...
+          GOOS=darwin GOARCH=amd64 go vet -tags=e2e ./...
 
-      - name: Build and verify reproducible static release binaries (linux amd64 and arm64)
+      - name: Build and verify reproducible release binaries (linux and darwin amd64/arm64)
         env:
           TAG: v0.1.1-ci
         run: |
@@ -74,11 +77,11 @@ jobs:
           out_b="${RUNNER_TEMP}/release-check"
           rm -rf "${out_a}" "${out_b}"
           for dir in "${out_a}" "${out_b}"; do
-            for target_arch in amd64 arm64; do
-              export TARGET_ARCH="${target_arch}"
-              ./scripts/build-release.sh --tag "$TAG" --arch "$TARGET_ARCH" --out-dir "${dir}"
+            for target_os in linux darwin; do
+              for target_arch in amd64 arm64; do
+                ./scripts/build-release.sh --tag "$TAG" --os "$target_os" --arch "$target_arch" --out-dir "${dir}"
+              done
             done
-            unset TARGET_ARCH
             ./scripts/build-release.sh --checksums --tag "$TAG" --out-dir "${dir}"
           done
           diff -u "${out_a}/SHA256SUMS" "${out_b}/SHA256SUMS"
@@ -440,6 +443,33 @@ jobs:
           go test -race -v -tags=e2e -run '^TestCFOracle(UnusableGateway)?$' ./e2e
           go test -race -v -run '^TestCFExamplesDryRun$' ./cmd/bx
 
+  macos:
+    if: github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        timeout-minutes: 2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        timeout-minutes: 3
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Run go vet
+        timeout-minutes: 3
+        run: go vet -tags=e2e ./...
+
+      - name: Run unit and bx client tests
+        timeout-minutes: 12
+        run: go test -race -count=1 -timeout 10m ./...
+
   # A pull request into main adds no release notes, or exactly one
   # release-notes/vX.Y.Z.md: a valid version above the latest v* tag, with
   # non-empty notes.
@@ -471,7 +501,7 @@ jobs:
   # the tag. A retry uses the same push range and commit.
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [verify, concurrency, e2e, integration, oracle-tools]
+    needs: [verify, concurrency, e2e, integration, oracle-tools, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
