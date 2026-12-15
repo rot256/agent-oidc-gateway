@@ -305,10 +305,10 @@ func (w *blockingScopeLogWriter) String() string {
 }
 
 // A slow or blocked log sink must never stall config reload
-// (StartTokenScopeCheck). The replacement check runs immediately and logs with
-// config_generation 2; when the blocked writer resumes, the canceled old check
-// stops before emitting further lines and its in-flight warning carries
-// config_generation 1.
+// (StartTokenScopeCheck). The replacement check is scheduled immediately
+// without waiting on the blocked writer, and logs with config_generation 2
+// once the writer resumes; the canceled old check stops before emitting
+// further lines and its in-flight warning carries config_generation 1.
 func TestStartTokenScopeCheckReloadDoesNotWaitOnSlowWriter(t *testing.T) {
 	const oldToken = "ghp_slow_writer_old"
 	const newToken = "ghp_slow_writer_new"
@@ -797,5 +797,76 @@ func TestStartTokenScopeCheckCoalesces128StartsOnSlowWriter(t *testing.T) {
 		if rec.ConfigGeneration != 1 && rec.ConfigGeneration != 128 {
 			t.Fatalf("superseded intermediate generation %d was not skipped: %s", rec.ConfigGeneration, line)
 		}
+	}
+}
+
+type blockingConfigAuth struct {
+	stubAuth
+	entered chan struct{}
+	release chan struct{}
+	locked  bool
+}
+
+func (a *blockingConfigAuth) Config() *config.Config {
+	close(a.entered)
+	<-a.release
+	if a.locked {
+		return nil
+	}
+	return a.stubAuth.Config()
+}
+
+// If ctx is canceled while CheckTokenScopes is reading the config snapshot,
+// it must return ctx.Err() without dispatching an HTTP request or reporting
+// ErrLocked.
+func TestCheckTokenScopesCanceledDuringConfigLookup(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		locked bool
+	}{
+		{name: "unlocked_config", locked: false},
+		{name: "locked_nil_config", locked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			auth := &blockingConfigAuth{
+				stubAuth: stubAuth{cfg: &config.Config{
+					Generation: 1,
+					GitHub:     githubpolicy.GitHubConfig{Token: secret.New("ghp_cancel_lookup")},
+				}},
+				entered: make(chan struct{}),
+				release: make(chan struct{}),
+				locked:  tc.locked,
+			}
+			var httpCalls atomic.Int32
+			var logBuf bytes.Buffer
+			svc := NewService(auth, auditlog.New(&logBuf, 20), WithHTTPClient(&http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					httpCalls.Add(1)
+					return jsonResponse(r, http.StatusOK, map[string]any{"resources": map[string]any{}}), nil
+				}),
+			}))
+
+			ctx, cancel := context.WithCancel(context.Background())
+			errCh := make(chan error, 1)
+			go func() {
+				_, err := svc.CheckTokenScopes(ctx)
+				errCh <- err
+			}()
+
+			<-auth.entered
+			cancel()
+			close(auth.release)
+
+			err := <-errCh
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("CheckTokenScopes err = %v, want context.Canceled", err)
+			}
+			if got := httpCalls.Load(); got != 0 {
+				t.Fatalf("httpCalls = %d, want 0", got)
+			}
+			if logBuf.Len() != 0 {
+				t.Fatalf("unexpected log output:\n%s", logBuf.String())
+			}
+		})
 	}
 }

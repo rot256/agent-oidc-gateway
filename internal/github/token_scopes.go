@@ -60,12 +60,11 @@ var errScopeLookup = errors.New("github: token scope lookup failed")
 
 // StartTokenScopeCheck schedules an asynchronous classic-token scope check for
 // the active GitHub config on a single coalescing background worker, canceling
-// any older in-flight check. At most one background check goroutine ever
-// exists: calls while a check is already running only mark the latest
-// generation pending so intermediate superseded generations are skipped, and
-// reloads always return immediately without waiting on HTTP or log I/O. Does
-// nothing after StopTokenScopeChecks / StopTokenScopeChecksContext has been
-// called.
+// any older in-flight check. At most one background check runs at a time:
+// calls while a check is already running only mark the latest generation
+// pending so intermediate superseded generations are skipped, and reloads
+// always return immediately without waiting on HTTP or log I/O. Does nothing
+// after StopTokenScopeChecks / StopTokenScopeChecksContext has been called.
 func (s *Service) StartTokenScopeCheck() {
 	s.scopeMu.Lock()
 	if s.scopeClosed {
@@ -169,6 +168,9 @@ func (s *Service) CheckTokenScopes(ctx context.Context) (*TokenScopeReport, erro
 		return nil, err
 	}
 	ghCfg, baseURL, gen, err := s.githubConfigWithGeneration()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if err != nil {
 		return nil, err
 	}
