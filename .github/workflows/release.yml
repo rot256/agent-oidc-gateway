@@ -117,10 +117,7 @@ jobs:
               ;;
           esac
 
-  # Release builds target Linux amd64/arm64 for Bxtion and both Linux and
-  # macOS (darwin) amd64/arm64 for the bx client. Each arch job yields the
-  # Linux Bxtion binary plus bx_<tag>_{linux,darwin}_<arch>.tar.gz (bx and
-  # both agent skills).
+  # Each Linux architecture ships the server and a client archive with both skills.
   build:
     needs: [real-github, oracle-latest, create]
     strategy:
@@ -156,8 +153,7 @@ jobs:
           TARGET_ARCH: ${{ matrix.goarch }}
           TAG: ${{ github.ref_name }}
         run: |
-          ./scripts/build-release.sh --tag "$TAG" --os linux --arch "$TARGET_ARCH" --out-dir "${RUNNER_TEMP}/dist"
-          ./scripts/build-release.sh --tag "$TAG" --os darwin --arch "$TARGET_ARCH" --out-dir "${RUNNER_TEMP}/dist"
+          ./scripts/build-release.sh --tag "$TAG" --arch "$TARGET_ARCH" --out-dir "${RUNNER_TEMP}/dist"
       # Replace an earlier attempt's assets in the draft.
       - name: Upload
         if: steps.release.outputs.draft == 'true'
@@ -167,8 +163,8 @@ jobs:
         run: gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${RUNNER_TEMP}/dist/"*
 
   # Signs the release before publishing it: one build provenance
-  # attestation covers the two Linux Bxtion binaries, the four bx tarballs
-  # (Linux and macOS, amd64 and arm64) and both checksum files, signed with a
+  # attestation covers the two Linux Bxtion binaries, the two bx tarballs
+  # (Linux amd64 and arm64) and both checksum files, signed with a
   # short-lived Sigstore certificate for this workflow's OIDC identity at the
   # tag and recorded in the Rekor transparency log. The Sigstore bundle is
   # uploaded as a release asset, then the uploaded assets are downloaded again
@@ -215,11 +211,9 @@ jobs:
           mkdir -p "${dist_dir}"
           bx_srv="bxtion_${TAG}_linux"
           bx_linux="bx_${TAG}_linux"
-          bx_darwin="bx_${TAG}_darwin"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "${dist_dir}" \
             -p "${bx_srv}_amd64" -p "${bx_srv}_arm64" \
-            -p "${bx_linux}_amd64.tar.gz" -p "${bx_linux}_arm64.tar.gz" \
-            -p "${bx_darwin}_amd64.tar.gz" -p "${bx_darwin}_arm64.tar.gz"
+            -p "${bx_linux}_amd64.tar.gz" -p "${bx_linux}_arm64.tar.gz"
           ./scripts/build-release.sh --checksums --tag "$TAG" --out-dir "${dist_dir}"
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${dist_dir}/SHA256SUMS" "${dist_dir}/bx_${TAG}_SHA256SUMS"
 
@@ -233,8 +227,6 @@ jobs:
             ${{ runner.temp }}/dist/bxtion_${{ github.ref_name }}_linux_arm64
             ${{ runner.temp }}/dist/bx_${{ github.ref_name }}_linux_amd64.tar.gz
             ${{ runner.temp }}/dist/bx_${{ github.ref_name }}_linux_arm64.tar.gz
-            ${{ runner.temp }}/dist/bx_${{ github.ref_name }}_darwin_amd64.tar.gz
-            ${{ runner.temp }}/dist/bx_${{ github.ref_name }}_darwin_arm64.tar.gz
             ${{ runner.temp }}/dist/SHA256SUMS
             ${{ runner.temp }}/dist/bx_${{ github.ref_name }}_SHA256SUMS
           create-storage-record: false
