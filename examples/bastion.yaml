@@ -507,9 +507,10 @@ aws:
       # agent-reported source-ip per aws:assume pair (set source-ip-from-agent: false
       # explicitly to disable). Optionally set source-ips to strict globally routable
       # public unicast CIDRs to bound what agents may claim (or enforce fixed CIDRs
-      # when source-ip-from-agent is false); replace these example ranges with
-      # your real egress CIDRs.
-      # source-ips: ["93.184.216.0/24", "2606:2800:220::/48"]
+      # when source-ip-from-agent is false). The commented CIDRs below are
+      # placeholders (example.com prefixes, which pass strict public-unicast
+      # validation); replace them with your real egress CIDRs before uncommenting.
+      # source-ips: ["93.184.216.0/24", "2606:2800:220::/48"] # placeholder; replace with your egress CIDRs
       # source-ip-from-agent: false
       # Non-secret description of allowed actions and resource ARN patterns.
       description: >-
