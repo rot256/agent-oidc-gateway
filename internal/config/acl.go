@@ -261,7 +261,7 @@ func (e *ACLError) Error() string {
 	case ACLUnknownClient:
 		return fmt.Sprintf("config: access.%s names unknown client %q; clients must be configured under clients:", e.Group, e.Client)
 	case ACLClientsOnBuiltin:
-		return fmt.Sprintf("config: access.%s is a built-in Bastion permission and takes one mapping without clients", e.Group)
+		return fmt.Sprintf("config: access.%s covers a built-in Bastion permission and takes one mapping without clients", e.Group)
 	case ACLOverlappingMappings:
 		return fmt.Sprintf("config: access.%s has two mappings for the same clients; merge them into one mapping", e.Group)
 	default:
@@ -763,7 +763,7 @@ func (c *Config) validateACL() error {
 				return &ACLError{Reason: ACLUnknownGroup, Group: groupName}
 			}
 		}
-		if isBuiltin && (len(group.Mappings) != 0 || len(group.Clients) != 0) {
+		if (isBuiltin || groupHasBuiltin[groupName]) && (len(group.Mappings) != 0 || len(group.Clients) != 0) {
 			return &ACLError{Reason: ACLClientsOnBuiltin, Group: groupName}
 		}
 		var clientSets []string

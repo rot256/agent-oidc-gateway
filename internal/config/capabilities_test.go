@@ -550,6 +550,38 @@ func TestPerClientAccessValidationErrorsAndPartialOverlap(t *testing.T) {
 		}
 	})
 
+	t.Run("clients on group containing builtin permission refused", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			entry *AccessEntry
+		}{
+			{
+				name:  "single mapping with clients",
+				entry: &AccessEntry{Clients: []string{"hermes"}, Principals: []string{"user:alice"}},
+			},
+			{
+				name: "multi-mapping list",
+				entry: &AccessEntry{Mappings: []AccessEntry{
+					{Clients: []string{"hermes"}, Principals: []string{"user:alice"}},
+					{Clients: []string{"t3"}, Principals: []string{"user:bob"}},
+				}},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg := &Config{
+					Clients:          testClientsMap("hermes", "t3"),
+					CredentialGroups: map[string][]string{"ops": {BuiltinPermSessions, "github:contents:read acme/*"}},
+					Access:           map[string]*AccessEntry{"ops": tc.entry},
+				}
+				err := cfg.validateACL()
+				var aclErr *ACLError
+				if !errors.As(err, &aclErr) || aclErr.Reason != ACLClientsOnBuiltin {
+					t.Fatalf("err = %v, want ACLClientsOnBuiltin", err)
+				}
+			})
+		}
+	})
+
 	t.Run("mixed list in YAML refused", func(t *testing.T) {
 		raw := `
 access:
