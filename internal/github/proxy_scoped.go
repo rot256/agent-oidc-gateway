@@ -287,7 +287,7 @@ func scopedGrantRefusal(w http.ResponseWriter, err error, pair grants.Pair) int 
 	case errors.As(err, &repoProblem):
 		return proxyRefusal(w, http.StatusForbidden, errcode.RepositoryIdentityChanged, "The GitHub repository could not be verified.")
 	case errors.As(err, &missing):
-		return proxyRefusal(w, http.StatusForbidden, errcode.GrantMissing, fmt.Sprintf("Missing GitHub grant. Run gw add %s=%s", pair.Permission, pair.Target.String()))
+		return proxyRefusal(w, http.StatusForbidden, errcode.GrantMissing, fmt.Sprintf("Missing GitHub grant. Run bx add %s=%s", pair.Permission, pair.Target.String()))
 	default:
 		return proxyRefusal(w, http.StatusForbidden, errcode.PermissionDenied, "GitHub repository access was refused.")
 	}

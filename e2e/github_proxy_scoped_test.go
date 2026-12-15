@@ -228,7 +228,7 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 	t.Cleanup(fake.Close)
 	fixture := newProxyGateway(t, fake, false)
 	env := append(runTestEnv(home, fixture.gateway), "PATH="+native+":/usr/bin:/bin", "TMPDIR="+root, "HTTPS_PROXY=http://127.0.0.1:1")
-	if got := runCommand(t, work, append(env, "GW_CLIENT_TOKEN="+enrolled.Token), gw, "init"); got.code != 0 {
+	if got := runCommand(t, work, append(env, "BX_CLIENT_TOKEN="+enrolled.Token), gw, "init"); got.code != 0 {
 		t.Fatalf("enrollment failed: %s", got.err)
 	}
 	getenv := make(map[string]string, len(env))
@@ -250,7 +250,7 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 		}
 		return got
 	}
-	if got := run("issue", "view", "7", "-R", slug); got.code == 0 || !strings.Contains(got.err, "gw add github:issues:read=acme/widgets") || calls.Load() != 0 {
+	if got := run("issue", "view", "7", "-R", slug); got.code == 0 || !strings.Contains(got.err, "bx add github:issues:read=acme/widgets") || calls.Load() != 0 {
 		t.Fatalf("missing root grant: %+v", got)
 	}
 	issueGrant := fixture.grant(t, githubpolicy.PermIssuesRead, slug)
@@ -269,7 +269,7 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 		}
 	}
 	transferredIssue.Store(false)
-	if got := run("pr", "view", "42", "-R", slug); got.code == 0 || !strings.Contains(got.err, "gw add github:pull-requests:read=acme/widgets") {
+	if got := run("pr", "view", "42", "-R", slug); got.code == 0 || !strings.Contains(got.err, "bx add github:pull-requests:read=acme/widgets") {
 		t.Fatalf("PR access was implied by Issues read: %+v", got)
 	}
 	fixture.grant(t, githubpolicy.PermPullRequestsWrite, slug)
@@ -279,16 +279,16 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 	if got := run("pr", "list", "-R", slug); got.code != 0 || !strings.Contains(got.out, "Second fixture pull request") {
 		t.Fatalf("scoped PR pagination: %+v", got)
 	}
-	if got := run("release", "view", "-R", slug); got.code == 0 || !strings.Contains(got.err, "gw add github:contents:read=acme/widgets") {
+	if got := run("release", "view", "-R", slug); got.code == 0 || !strings.Contains(got.err, "bx add github:contents:read=acme/widgets") {
 		t.Fatalf("release view without Contents read: %+v", got)
 	}
-	if got := run("run", "list", "-R", slug); got.code == 0 || !strings.Contains(got.err, "gw add github:actions:read=acme/widgets") {
+	if got := run("run", "list", "-R", slug); got.code == 0 || !strings.Contains(got.err, "bx add github:actions:read=acme/widgets") {
 		t.Fatalf("run list without Actions read: %+v", got)
 	}
 	fixture.grant(t, githubpolicy.PermContentsRead, slug)
 	beforeGit := calls.Load()
 	if got := runCommand(t, work, env, gw, "run", "git", "ls-remote", "https://github.com/"+slug+".git"); got.code == 0 ||
-		!strings.Contains(got.err, "gw add github:token") || calls.Load() != beforeGit {
+		!strings.Contains(got.err, "bx add github:token") || calls.Load() != beforeGit {
 		t.Fatalf("repository grant admitted a blanket Git request: %+v", got)
 	}
 	if got := run("repo", "view", slug); got.code != 0 || !strings.Contains(got.out, "Fixture readme") || !strings.Contains(got.out, "[redacted]") {
