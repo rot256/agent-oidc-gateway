@@ -563,21 +563,21 @@ func linuxExecLimits(stackCur uint64, pageSize int) (total uint64, maxStr int) {
 }
 
 // darwinExecLimits computes macOS's execve(2) aggregate and per-string limits
-// from sysctl kern.argmax (sysconf(_SC_ARG_MAX)). XNU reserves space from
-// ARG_MAX for apple[] strings (executable_path, ptr_munge, stack metadata) and
-// imposes no separate 32-page per-string limit beyond the aggregate budget.
-// When argMax is unavailable (0), a conservative 256 KiB fallback is used.
+// from sysctl kern.argmax (sysconf(_SC_ARG_MAX)). XNU imposes no separate
+// 32-page per-string limit beyond the aggregate budget; we subtract a
+// conservative 4 KiB policy margin below kern.argmax (and fall back to
+// 256 KiB before the margin when argMax is unavailable).
 func darwinExecLimits(argMax uint32) (total uint64, maxStr int) {
 	const (
-		defaultArgMax = 256 << 10
-		appleOverhead = 4 << 10
+		defaultArgMax      = 256 << 10
+		conservativeMargin = 4 << 10
 	)
 	raw := uint64(argMax)
 	if raw == 0 {
 		raw = defaultArgMax
 	}
-	if raw > appleOverhead {
-		total = raw - appleOverhead
+	if raw > conservativeMargin {
+		total = raw - conservativeMargin
 	} else {
 		total = raw
 	}

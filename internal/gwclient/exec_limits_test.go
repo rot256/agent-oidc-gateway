@@ -1,6 +1,7 @@
 package gwclient
 
 import (
+	"os"
 	"runtime"
 	"testing"
 )
@@ -60,6 +61,10 @@ func TestPlatformIsolatedOfflineHomeAndExecLimits(t *testing.T) {
 	case "darwin":
 		if home != "/var/empty" {
 			t.Fatalf("IsolatedOfflineHome() on darwin = %q, want /var/empty", home)
+		}
+		info, err := os.Stat(home)
+		if err != nil || !info.IsDir() {
+			t.Fatalf("stat %q on darwin: info=%v err=%v", home, info, err)
 		}
 	}
 	total, maxStr := platformExecLimits()

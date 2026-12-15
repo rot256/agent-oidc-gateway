@@ -339,6 +339,26 @@ func superviseChild(paths []string, status int, argv, environ []string) (code in
 	return ws.ExitStatus(), 0, true
 }
 
+// waitStatusStopped reports whether ws represents a stopped child (WIFSTOPPED)
+// and returns its stopping signal.
+//
+// We decode the raw POSIX/BSD wait status directly instead of calling
+// ws.Stopped() because Go's BSD syscall.WaitStatus.Stopped() excludes
+// SIGSTOP (17) rather than SIGCONT (19), misclassifying a SIGSTOP'd child on
+// darwin (0x117f) as non-stopped. Linux WIFCONTINUED (0xffff, stop byte 0xff)
+// and BSD/XNU WIFCONTINUED ((SIGCONT<<8)|0x7f, 0x137f on darwin) are not
+// treated as stop events.
+func waitStatusStopped(ws syscall.WaitStatus, sigCont syscall.Signal) (syscall.Signal, bool) {
+	if ws&0x7f != 0x7f {
+		return 0, false
+	}
+	sig := syscall.Signal((ws >> 8) & 0xff)
+	if sig == 0 || sig == 0xff || sig == sigCont {
+		return 0, false
+	}
+	return sig, true
+}
+
 // waitChildSingleOwner waits for pid as the sole owner of its wait status,
 // relaying WIFSTOPPED events to onStop and continuing until the child exits
 // or terminates by signal. Because no second waiter ever calls wait4 on pid,
@@ -346,6 +366,15 @@ func superviseChild(paths []string, status int, argv, environ []string) (code in
 func waitChildSingleOwner(
 	pid int,
 	wait4 func(int, *syscall.WaitStatus, int, *syscall.Rusage) (int, error),
+	onStop func(),
+) (syscall.WaitStatus, error) {
+	return waitChildSingleOwnerWith(pid, wait4, syscall.SIGCONT, onStop)
+}
+
+func waitChildSingleOwnerWith(
+	pid int,
+	wait4 func(int, *syscall.WaitStatus, int, *syscall.Rusage) (int, error),
+	sigCont syscall.Signal,
 	onStop func(),
 ) (syscall.WaitStatus, error) {
 	for {
@@ -357,13 +386,12 @@ func waitChildSingleOwner(
 		if err != nil {
 			return 0, err
 		}
-		if ws.Stopped() {
-			if onStop != nil {
-				onStop()
-			}
-			continue
+		if ws.Exited() || ws.Signaled() {
+			return ws, nil
 		}
-		return ws, nil
+		if _, stopped := waitStatusStopped(ws, sigCont); stopped && onStop != nil {
+			onStop()
+		}
 	}
 }
 

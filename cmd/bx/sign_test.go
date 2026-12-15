@@ -2321,7 +2321,7 @@ func TestStartTestSSHAgentEarlyExitDoesNotHang(t *testing.T) {
 	go func() {
 		defer close(done)
 		t.Run("early_exit", func(t *testing.T) {
-			startTestSSHAgent(t, fakeAgent, "/bin/true", "")
+			startTestSSHAgent(t, fakeAgent, testTrueBin(t), "")
 			t.Fatal("startTestSSHAgent should have skipped when the agent exited early")
 		})
 	}()
@@ -2343,7 +2343,7 @@ func TestStartTestSSHAgentTimeoutNoRace(t *testing.T) {
 	go func() {
 		defer close(done)
 		t.Run("timeout_without_socket", func(t *testing.T) {
-			startTestSSHAgent(t, fakeAgent, "/bin/true", "")
+			startTestSSHAgent(t, fakeAgent, testTrueBin(t), "")
 			t.Fatal("startTestSSHAgent should have skipped when the socket was never created")
 		})
 	}()

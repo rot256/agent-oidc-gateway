@@ -265,6 +265,129 @@ func TestWaitChildSingleOwnerPreservesExitAndRelaysStop(t *testing.T) {
 			t.Fatalf("wait status = (exited=%v, code=%d), want (true, 23)", ws.Exited(), ws.ExitStatus())
 		}
 	})
+
+	t.Run("stops_on_SIGSTOP_then_exits_23", func(t *testing.T) {
+		dir := t.TempDir()
+		script := filepath.Join(dir, "sigstop_then_23")
+		ready := filepath.Join(dir, "ready")
+		resumed := filepath.Join(dir, "resumed")
+		body := "#!/bin/sh\nprintf ok > \"$1\"\nwhile [ ! -f \"$2\" ]; do sleep 0.02; done\nexit 23\n"
+		if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		child, err := os.StartProcess(script, []string{script, ready, resumed}, &os.ProcAttr{
+			Env:   os.Environ(),
+			Files: []*os.File{os.Stdin, os.Stdout, os.Stderr},
+			Sys:   &syscall.SysProcAttr{Setpgid: true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer child.Release()
+
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(ready); err == nil {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if err := child.Signal(syscall.SIGSTOP); err != nil {
+			t.Fatalf("signal SIGSTOP: %v", err)
+		}
+
+		var stopCount atomic.Int32
+		ws, err := waitChildSingleOwner(child.Pid, syscall.Wait4, func() {
+			stopCount.Add(1)
+			_ = os.WriteFile(resumed, []byte("go"), 0o600)
+			_ = child.Signal(syscall.SIGCONT)
+		})
+		if err != nil {
+			t.Fatalf("waitChildSingleOwner: %v", err)
+		}
+		if stopCount.Load() < 1 {
+			t.Fatalf("onStop called %d times, want >= 1", stopCount.Load())
+		}
+		if !ws.Exited() || ws.ExitStatus() != 23 {
+			t.Fatalf("wait status = (exited=%v, code=%d), want (true, 23)", ws.Exited(), ws.ExitStatus())
+		}
+	})
+
+	t.Run("darwin_status_encodings", func(t *testing.T) {
+		// Darwin/XNU signal numbers: SIGSTOP=17 (0x11), SIGTSTP=18 (0x12), SIGCONT=19 (0x13).
+		// Go's BSD WaitStatus.Stopped() erroneously excludes SIGSTOP (0x117f);
+		// verify waitChildSingleOwnerWith decodes raw status and loops until Exited/Signaled.
+		const (
+			darwinSIGSTOP   = syscall.Signal(17)
+			darwinSIGTSTP   = syscall.Signal(18)
+			darwinSIGCONT   = syscall.Signal(19)
+			wsDarwinSIGSTOP = syscall.WaitStatus(0x117f) // W_STOPCODE(17)
+			wsDarwinSIGTSTP = syscall.WaitStatus(0x127f) // W_STOPCODE(18)
+			wsDarwinWCONT   = syscall.WaitStatus(0x137f) // XNU WIFCONTINUED
+			wsExit23        = syscall.WaitStatus(23 << 8)
+			wsSigKill       = syscall.WaitStatus(9)
+		)
+		if sig, ok := waitStatusStopped(wsDarwinSIGSTOP, darwinSIGCONT); !ok || sig != darwinSIGSTOP {
+			t.Fatalf("waitStatusStopped(0x117f, 19) = (%d, %v), want (%d, true)", sig, ok, darwinSIGSTOP)
+		}
+		if sig, ok := waitStatusStopped(wsDarwinSIGTSTP, darwinSIGCONT); !ok || sig != darwinSIGTSTP {
+			t.Fatalf("waitStatusStopped(0x127f, 19) = (%d, %v), want (%d, true)", sig, ok, darwinSIGTSTP)
+		}
+		if sig, ok := waitStatusStopped(wsDarwinWCONT, darwinSIGCONT); ok {
+			t.Fatalf("waitStatusStopped(0x137f, 19) = (%d, true), want false", sig)
+		}
+
+		for _, tc := range []struct {
+			name       string
+			statuses   []syscall.WaitStatus
+			wantStops  int
+			wantExited bool
+			wantCode   int
+			wantSig    syscall.Signal
+		}{
+			{"SIGSTOP_then_exit_23", []syscall.WaitStatus{wsDarwinSIGSTOP, wsExit23}, 1, true, 23, 0},
+			{"SIGTSTP_then_exit_23", []syscall.WaitStatus{wsDarwinSIGTSTP, wsExit23}, 1, true, 23, 0},
+			{"WCONTINUED_then_exit_23", []syscall.WaitStatus{wsDarwinWCONT, wsExit23}, 0, true, 23, 0},
+			{"SIGSTOP_then_SIGKILL", []syscall.WaitStatus{wsDarwinSIGSTOP, wsSigKill}, 1, false, -1, syscall.Signal(9)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				idx := 0
+				waitCalls := 0
+				stops := 0
+				fakeWait := func(pid int, ws *syscall.WaitStatus, options int, _ *syscall.Rusage) (int, error) {
+					waitCalls++
+					if options != syscall.WUNTRACED {
+						t.Fatalf("wait4 options = %#x, want WUNTRACED (%#x)", options, syscall.WUNTRACED)
+					}
+					if idx >= len(tc.statuses) {
+						t.Fatalf("unexpected extra wait4 call #%d", waitCalls)
+					}
+					*ws = tc.statuses[idx]
+					idx++
+					return pid, nil
+				}
+				ws, err := waitChildSingleOwnerWith(4242, fakeWait, darwinSIGCONT, func() { stops++ })
+				if err != nil {
+					t.Fatalf("waitChildSingleOwnerWith: %v", err)
+				}
+				if waitCalls != len(tc.statuses) {
+					t.Fatalf("waitCalls = %d, want %d", waitCalls, len(tc.statuses))
+				}
+				if stops != tc.wantStops {
+					t.Fatalf("stops = %d, want %d", stops, tc.wantStops)
+				}
+				if tc.wantExited {
+					if !ws.Exited() || ws.ExitStatus() != tc.wantCode {
+						t.Fatalf("ws = (exited=%v, code=%d), want (true, %d)", ws.Exited(), ws.ExitStatus(), tc.wantCode)
+					}
+				} else {
+					if !ws.Signaled() || ws.Signal() != tc.wantSig {
+						t.Fatalf("ws = (signaled=%v, sig=%d), want (true, %d)", ws.Signaled(), ws.Signal(), tc.wantSig)
+					}
+				}
+			})
+		}
+	})
 }
 
 // TestExecKillSignalMatchesNativeTermination exercises the darwin signal-replay

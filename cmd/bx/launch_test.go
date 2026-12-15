@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -165,20 +164,32 @@ func TestRunProcess(t *testing.T) {
 		// These are the inherited ignored signals Go 1.27 preserves
 		// before main. Default dispositions are covered separately.
 		for _, sig := range []string{"INT", "HUP"} {
-			flags := []string{"--ignore-signal=" + sig, "--"}
+			flags := []string{"--gw-test-signal-exec", "--ignore=" + sig, "--"}
 			args := []string{"/bin/sh", "-c", `kill -s "$1" "$$"; exit 42`, "sh", sig}
-			want := runAWSFixture(t, "/usr/bin/env", root, baseEnv, append(slices.Clone(flags), args...), "")
-			got := runAWSFixture(t, "/usr/bin/env", root, baseEnv, append(append(slices.Clone(flags), gw, "run"), args...), "")
+			want := runAWSFixture(t, executable, root, baseEnv, append(slices.Clone(flags), args...), "")
+			got := runAWSFixture(t, executable, root, baseEnv, append(append(slices.Clone(flags), gw, "run"), args...), "")
 			if got != want || got.code != 42 {
 				t.Fatalf("ignored %s: wrapped %+v, direct %+v", sig, got, want)
 			}
 		}
+		// Verify our portable --default=INT helper overrides an inherited SIG_IGN.
+		resetCheck := runAWSFixture(t, executable, root, baseEnv, []string{
+			"--gw-test-signal-exec", "--ignore=INT", "--",
+			executable, "--gw-test-signal-exec", "--default=INT", "--",
+			"/bin/sh", "-c", `kill -s INT "$$"; exit 42`,
+		}, "")
+		if resetCheck.code == 42 || resetCheck.code == 0 {
+			t.Fatalf("signal-exec --default=INT did not restore default disposition over inherited SIG_IGN: %+v", resetCheck)
+		}
 	})
 
 	t.Run("pipe", func(t *testing.T) {
-		const yes = "/usr/bin/yes"
-		native, nativeErr := runAWSClosedStdout(t, "/usr/bin/env", root, baseEnv, []string{"--default-signal=PIPE", yes})
-		wrapped, wrappedErr := runAWSClosedStdout(t, "/usr/bin/env", root, baseEnv, []string{"--default-signal=PIPE", gw, "run", yes})
+		yes, err := exec.LookPath("yes")
+		if err != nil {
+			t.Fatalf("look up yes binary: %v", err)
+		}
+		native, nativeErr := runAWSClosedStdout(t, executable, root, baseEnv, []string{"--gw-test-signal-exec", "--default=PIPE", "--", yes})
+		wrapped, wrappedErr := runAWSClosedStdout(t, executable, root, baseEnv, []string{"--gw-test-signal-exec", "--default=PIPE", "--", gw, "run", yes})
 		if native.Signal() != syscall.SIGPIPE || wrapped != native || wrappedErr != nativeErr {
 			t.Fatalf("SIGPIPE mismatch: %v %q, direct %v %q", wrapped, wrappedErr, native, nativeErr)
 		}
@@ -226,8 +237,9 @@ func TestRunProcess(t *testing.T) {
 	t.Run("terminal stop and resume", func(t *testing.T) {
 		want := runTerminalJob(t, root, baseEnv, []string{"/bin/bash"})
 		got := runTerminalJob(t, root, baseEnv, []string{gw, "run", "/bin/bash"})
-		if !slices.Equal(got, want) || !slices.Equal(want, []string{"stopped:148", "resumed", "interrupted", "done:37"}) {
-			t.Fatalf("job-control events = %v, direct = %v", got, want)
+		wantStopped := fmt.Sprintf("stopped:%d", 128+int(syscall.SIGTSTP))
+		if !slices.Equal(got, want) || !slices.Equal(want, []string{wantStopped, "resumed", "interrupted", "done:37"}) {
+			t.Fatalf("job-control events = %v, direct = %v (want %s)", got, want, wantStopped)
 		}
 	})
 
@@ -267,8 +279,8 @@ func runSignaledProcess(t *testing.T, root string, env []string, program string,
 	if group {
 		script = `trap 'exit 37' TERM; sleep 60 & printf 'ready\n'; wait`
 	}
-	args := append([]string{"--default-signal=HUP,INT,QUIT,TERM,PIPE,USR1,USR2", "--", program}, prefix...)
-	cmd := exec.CommandContext(ctx, "/usr/bin/env", append(args, "-c", script)...)
+	args := append([]string{"--gw-test-signal-exec", "--default=HUP,INT,QUIT,TERM,PIPE,USR1,USR2", "--", program}, prefix...)
+	cmd := exec.CommandContext(ctx, testExePath(t), append(args, "-c", script)...)
 	cmd.Dir, cmd.Env = root, env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := cmd.StdoutPipe()
@@ -307,8 +319,8 @@ func runTerminalInterrupt(t *testing.T, root string, env []string, program strin
 	}
 	defer master.Close()
 	defer slave.Close()
-	args := append([]string{"--default-signal=INT", program}, prefix...)
-	cmd := exec.CommandContext(ctx, "/usr/bin/env", append(args, "-c", `printf 'ready\n'; read -r line`)...)
+	args := append([]string{"--gw-test-signal-exec", "--default=INT", "--", program}, prefix...)
+	cmd := exec.CommandContext(ctx, testExePath(t), append(args, "-c", `printf 'ready\n'; read -r line`)...)
 	cmd.Dir, cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = root, env, slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	var output io.Reader = master
@@ -367,14 +379,8 @@ trap 'printf "interrupted\n"; exit 37' INT
 printf 'ready\n'
 while :; do :; done
 `
-	var cmd *exec.Cmd
-	if runtime.GOOS == "linux" {
-		args := append([]string{"--default-signal=INT", "/bin/bash", "-c", driver, "driver"}, program...)
-		cmd = exec.CommandContext(ctx, "/usr/bin/env", append(args, "-c", child)...)
-	} else {
-		args := append([]string{"-c", driver, "driver"}, program...)
-		cmd = exec.CommandContext(ctx, "/bin/bash", append(args, "-c", child)...)
-	}
+	args := append([]string{"--gw-test-signal-exec", "--default=INT", "--", "/bin/bash", "-c", driver, "driver"}, program...)
+	cmd := exec.CommandContext(ctx, testExePath(t), append(args, "-c", child)...)
 	cmd.Dir, cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = root, env, slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	if err := cmd.Start(); err != nil {

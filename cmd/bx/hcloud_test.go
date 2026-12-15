@@ -228,8 +228,9 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 		}
 		return getenv(key)
 	}
+	trueBin := testTrueBin(t)
 	child, err := gwclient.PrepareRun(t.Context(), gwclient.SessionOptions{Cwd: dir, Getenv: env, Now: gateway.Now},
-		"/bin/true", []string{"/bin/true"}, []string{"KEEP=value", "HOME=/caller/home", "AWS_ACCESS_KEY_ID=ambient"})
+		trueBin, []string{trueBin}, []string{"KEEP=value", "HOME=/caller/home", "AWS_ACCESS_KEY_ID=ambient"})
 	if err != nil || !slices.Contains(child, "KEEP=value") ||
 		!slices.Contains(child, "HOME=/caller/home") || !slices.Contains(child, "AWS_SHARED_CREDENTIALS_FILE=/dev/null") ||
 		slices.Contains(child, "AWS_ACCESS_KEY_ID=ambient") {
@@ -248,7 +249,7 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 	if info, err := os.Lstat(awsCfg); err != nil || info.Mode().Perm() != 0o400 {
 		t.Fatalf("aws-config stat = %v (err=%v), want 0400", info, err)
 	}
-	for _, args := range [][]string{{"hcloud", "server", "list"}, {"run", "/bin/true"}} {
+	for _, args := range [][]string{{"hcloud", "server", "list"}, {"run", trueBin}} {
 		var stdout, stderr bytes.Buffer
 		if code := run(t.Context(), args, dir, getenv, &stdout, &stderr, gateway.Now); code != 1 || stdout.Len() != 0 ||
 			!strings.Contains(stderr.String(), "client certificate expired") {

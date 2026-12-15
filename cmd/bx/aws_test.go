@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -53,7 +54,144 @@ const (
 	awsFixtureToken  = "gateway-session-fixture"
 )
 
+func testExePath(t *testing.T) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	return exe
+}
+
+func testTrueBin(t *testing.T) string {
+	t.Helper()
+	p, err := exec.LookPath("true")
+	if err != nil {
+		t.Fatalf("look up true binary: %v", err)
+	}
+	return p
+}
+
+func parseSignalName(name string) (syscall.Signal, bool) {
+	switch strings.ToUpper(strings.TrimSpace(name)) {
+	case "HUP", "SIGHUP":
+		return syscall.SIGHUP, true
+	case "INT", "SIGINT":
+		return syscall.SIGINT, true
+	case "QUIT", "SIGQUIT":
+		return syscall.SIGQUIT, true
+	case "TERM", "SIGTERM":
+		return syscall.SIGTERM, true
+	case "PIPE", "SIGPIPE":
+		return syscall.SIGPIPE, true
+	case "USR1", "SIGUSR1":
+		return syscall.SIGUSR1, true
+	case "USR2", "SIGUSR2":
+		return syscall.SIGUSR2, true
+	case "TSTP", "SIGTSTP":
+		return syscall.SIGTSTP, true
+	case "CONT", "SIGCONT":
+		return syscall.SIGCONT, true
+	default:
+		return 0, false
+	}
+}
+
+func runSignalExecHelper(args []string) {
+	var ignoreSigs, defaultSigs []os.Signal
+	idx := 0
+	for idx < len(args) {
+		arg := args[idx]
+		if arg == "--" {
+			idx++
+			break
+		}
+		if raw, ok := strings.CutPrefix(arg, "--ignore="); ok {
+			for name := range strings.SplitSeq(raw, ",") {
+				sig, ok := parseSignalName(name)
+				if !ok {
+					fmt.Fprintf(os.Stderr, "signal-exec: unknown signal %q\n", name)
+					os.Exit(125)
+				}
+				ignoreSigs = append(ignoreSigs, sig)
+			}
+			idx++
+			continue
+		}
+		if raw, ok := strings.CutPrefix(arg, "--default="); ok {
+			for name := range strings.SplitSeq(raw, ",") {
+				sig, ok := parseSignalName(name)
+				if !ok {
+					fmt.Fprintf(os.Stderr, "signal-exec: unknown signal %q\n", name)
+					os.Exit(125)
+				}
+				defaultSigs = append(defaultSigs, sig)
+			}
+			idx++
+			continue
+		}
+		break
+	}
+	if idx >= len(args) {
+		fmt.Fprintln(os.Stderr, "signal-exec: missing command")
+		os.Exit(125)
+	}
+	cmdArgs := args[idx:]
+	if len(defaultSigs) > 0 {
+		// Install caught Go signal handlers so execve(2) resets every listed
+		// signal to SIG_DFL even when inherited as SIG_IGN.
+		ch := make(chan os.Signal, len(defaultSigs))
+		signal.Notify(ch, defaultSigs...)
+	}
+	if len(ignoreSigs) > 0 {
+		// Set SIG_IGN at the kernel level, which execve(2) preserves.
+		signal.Ignore(ignoreSigs...)
+	}
+	target := cmdArgs[0]
+	if !strings.ContainsRune(target, '/') {
+		resolved, err := exec.LookPath(target)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "signal-exec: %v\n", err)
+			os.Exit(127)
+		}
+		target = resolved
+	}
+	if err := syscall.Exec(target, cmdArgs, os.Environ()); err != nil {
+		fmt.Fprintf(os.Stderr, "signal-exec: exec %s: %v\n", target, err)
+		os.Exit(126)
+	}
+}
+
 func TestMain(m *testing.M) {
+	if len(os.Args) >= 2 {
+		switch os.Args[1] {
+		case "--gw-test-dump-env":
+			for _, kv := range os.Environ() {
+				fmt.Fprintf(os.Stdout, "%s\x00", kv)
+			}
+			os.Exit(0)
+		case "--gw-test-stat-mode":
+			target := os.Getenv("AWS_CONFIG_FILE")
+			if len(os.Args) >= 3 && os.Args[2] != "" {
+				target = os.Args[2]
+			}
+			info, err := os.Stat(target)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "stat %s: %v\n", target, err)
+				os.Exit(1)
+			}
+			data, err := os.ReadFile(target)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "read %s: %v\n", target, err)
+				os.Exit(1)
+			}
+			fmt.Fprintf(os.Stdout, "%s\n%o\n", target, info.Mode().Perm())
+			_, _ = os.Stdout.Write(data)
+			os.Exit(0)
+		case "--gw-test-signal-exec":
+			runSignalExecHelper(os.Args[2:])
+		}
+	}
 	if os.Getenv("GW_TEST_RUN_EXEC") == "1" {
 		recordRunChild()
 	}
@@ -1038,7 +1176,7 @@ func TestAWSOracle(t *testing.T) {
 		} {
 			_ = runAWSFixture(t, gw, work, gwEnv, args, "")
 			// The next invocation regenerates the fixed config file cleanly.
-			regen := runAWSFixture(t, gw, work, gwEnv, []string{"run", "/bin/true"}, "")
+			regen := runAWSFixture(t, gw, work, gwEnv, []string{"run", testTrueBin(t)}, "")
 			if regen.code != 0 {
 				t.Fatalf("regen after %v failed: %+v", args, regen)
 			}
@@ -1275,7 +1413,7 @@ exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"
 
 		// Verify Go AWS SDK with the child env keeps caller HOME (with ambient
 		// ~/.aws/credentials) yet retrieves only Bastion credentials.
-		probeEnvRes := runAWSFixture(t, gw, work, ambientEnv, []string{"run", "/bin/sh", "-c", "/usr/bin/env -0"}, "")
+		probeEnvRes := runAWSFixture(t, gw, work, ambientEnv, []string{"run", testExePath(t), "--gw-test-dump-env"}, "")
 		if probeEnvRes.code != 0 || probeEnvRes.stderr != "" {
 			t.Fatalf("targetless env probe: %+v", probeEnvRes)
 		}
@@ -1458,7 +1596,7 @@ exec aws eks get-token
 	sourced := runAWSFixture(t, gw, work, append(slices.Clone(env), "AWS_ACCESS_KEY_ID=hostile", "AWS_CA_BUNDLE=service-ca", "AWS_BEARER_TOKEN_BEDROCK=ambient-bedrock-key",
 		"AWS_BEARER_TOKEN_FUTURE=ambient-bearer", "AWS_API_KEY_FUTURE=ambient-key", "AWS_PROFILE=ambient",
 		"UNRELATED=keep\nAWS_API_KEY_FUTURE=fake-variable", "AWS_DEFAULT_REGION=us-east-2", "AWS_ENDPOINT_URL_STS=https://example.invalid"),
-		[]string{"run", "/bin/sh", "-c", "/usr/bin/env -0"}, "")
+		[]string{"run", testExePath(t), "--gw-test-dump-env"}, "")
 	if sourced.code != 0 || strings.Contains(sourced.stdout, "AWS_ACCESS_KEY_ID=") ||
 		strings.Contains(sourced.stdout, "BX_CLIENT_TOKEN=") || strings.Contains(sourced.stdout, "ambient-") ||
 		strings.Contains(sourced.stdout, "AWS_PROFILE=") || !strings.Contains(sourced.stdout, "AWS_CA_BUNDLE=service-ca\x00") ||
@@ -1527,8 +1665,7 @@ exec aws eks get-token
 	}
 	// Inspect the fixed generated config: mode 0400 (read-only), same fixed path per run,
 	// valid credential_process targeting the workspace with spaces.
-	liveProbe := runAWSFixture(t, gw, work, env, []string{"run", "/bin/sh", "-c",
-		`printf '%s\n' "$AWS_CONFIG_FILE"; stat -c '%a' "$AWS_CONFIG_FILE"; cat "$AWS_CONFIG_FILE"`}, "")
+	liveProbe := runAWSFixture(t, gw, work, env, []string{"run", testExePath(t), "--gw-test-stat-mode"}, "")
 	if liveProbe.code != 0 || liveProbe.stderr != "" {
 		t.Fatalf("live config probe: %+v", liveProbe)
 	}
@@ -1722,7 +1859,7 @@ assert creds.get_frozen_credentials().access_key.endswith("FIXTURE")
 		if got := runAWSFixture(t, specialGW, specialWork, withGWDir(env, specialWork), []string{"init"}, ""); got.code != 0 {
 			t.Fatalf("enroll special workspace: %+v", got)
 		}
-		specialSourced := runAWSFixture(t, specialGW, specialWork, env, []string{"run", "/bin/sh", "-c", "/usr/bin/env -0"}, "")
+		specialSourced := runAWSFixture(t, specialGW, specialWork, env, []string{"run", testExePath(t), "--gw-test-dump-env"}, "")
 		if specialSourced.code != 0 {
 			t.Fatalf("bx run on special workspace: %+v", specialSourced)
 		}
@@ -1811,10 +1948,10 @@ assert c.access_key == "` + awsFixtureKey + `"
 				"AWS_CONFIG_FILE=/ambient/sentinel",
 				"AWS_CREDENTIAL_PROFILES_FILE=/ambient/java-creds",
 			)
-			if got := runAWSFixture(t, gw, badWork, targetlessBadEnv, []string{"run", "/bin/true"}, ""); got != (awsCLIResult{}) {
-				t.Fatalf("%s generic bx run /bin/true failed: %+v", tc.dirName, got)
+			if got := runAWSFixture(t, gw, badWork, targetlessBadEnv, []string{"run", testTrueBin(t)}, ""); got != (awsCLIResult{}) {
+				t.Fatalf("%s generic bx run true failed: %+v", tc.dirName, got)
 			}
-			envProbe := runAWSFixture(t, gw, badWork, targetlessBadEnv, []string{"run", "/bin/sh", "-c", "/usr/bin/env -0"}, "")
+			envProbe := runAWSFixture(t, gw, badWork, targetlessBadEnv, []string{"run", testExePath(t), "--gw-test-dump-env"}, "")
 			if envProbe.code != 0 || envProbe.stderr != "" {
 				t.Fatalf("%s generic bx run env probe failed: %+v", tc.dirName, envProbe)
 			}
