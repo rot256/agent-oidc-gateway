@@ -67,6 +67,8 @@ const (
 	RunList          Operation = "run.list"
 	RunView          Operation = "run.view"
 	RunJobs          Operation = "run.jobs"
+	RunJob           Operation = "run.job"
+	RunAnnotations   Operation = "run.annotations"
 	RunArtifacts     Operation = "run.artifacts"
 	WorkflowView     Operation = "workflow.view"
 	WorkflowList     Operation = "workflow.list"

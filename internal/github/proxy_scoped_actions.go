@@ -6,6 +6,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/policy"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
+	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
@@ -104,6 +105,21 @@ func projectScopedActions(body []byte, plan policy.REST, id int64, authorize pol
 				return nil, err
 			}
 		}
+		// A filter on source metadata must never identify a redacted head.
+		if plan.Query.Has("branch") || plan.Query.Has("head_sha") {
+			visible := result.WorkflowRuns[:0]
+			for _, run := range result.WorkflowRuns {
+				if run.HeadRepository == nil {
+					continue
+				}
+				if plan.Query.Has("branch") && plan.Query.Get("branch") != run.HeadBranch || plan.Query.Has("head_sha") && !strings.EqualFold(plan.Query.Get("head_sha"), run.HeadSHA) {
+					return nil, policy.ErrUpstreamResponse
+				}
+				visible = append(visible, run)
+			}
+			result.WorkflowRuns = visible
+			result.TotalCount = len(visible)
+		}
 		return strictjson.Marshal(result)
 	case policy.RunView:
 		var run scopedRun
@@ -114,6 +130,27 @@ func projectScopedActions(body []byte, plan policy.REST, id int64, authorize pol
 			return nil, err
 		}
 		return strictjson.Marshal(run)
+	case policy.RunAnnotations:
+		var entries []api.CIAnnotation
+		if strictjson.Unmarshal(body, &entries) != nil || entries == nil || len(entries) > 100 {
+			return nil, policy.ErrUpstreamResponse
+		}
+		for i := range entries {
+			if entries[i].Path == "" || entries[i].Level == "" || entries[i].StartLine < 0 {
+				return nil, policy.ErrUpstreamResponse
+			}
+			entries[i].JobID = plan.ID
+		}
+		return strictjson.Marshal(entries)
+	case policy.RunJob:
+		var job scopedJob
+		if strictjson.Unmarshal(body, &job) != nil || job.ID != plan.ID || job.RunID <= 0 {
+			return nil, policy.ErrUpstreamResponse
+		}
+		if err := job.project(slug, id); err != nil {
+			return nil, err
+		}
+		return strictjson.Marshal(job)
 	case policy.RunJobs:
 		var result struct {
 			TotalCount int         `json:"total_count"`
@@ -127,11 +164,9 @@ func projectScopedActions(body []byte, plan policy.REST, id int64, authorize pol
 			if job.ID <= 0 || job.RunID != plan.ID {
 				return nil, policy.ErrUpstreamResponse
 			}
-			if !matchesScopedResourceURL(job.RunURL, slug, id, fmt.Sprintf("/actions/runs/%d", job.RunID)) {
-				return nil, policy.ErrRepositoryChanged
+			if err := job.project(slug, id); err != nil {
+				return nil, err
 			}
-			job.RunURL = ""
-			job.HTMLURL = fmt.Sprintf("https://%s/%s/actions/runs/%d/job/%d", wire.GitHost, slug, job.RunID, job.ID)
 		}
 		return strictjson.Marshal(result)
 	case policy.WorkflowView:
@@ -232,5 +267,14 @@ func (r *scopedRun) project(slug string, id int64, authorize policy.RelatedAutho
 	r.Repository = nil
 	r.HTMLURL = fmt.Sprintf("https://%s/%s/actions/runs/%d", wire.GitHost, slug, r.ID)
 	r.JobsURL = fmt.Sprintf("https://%s/repos/%s/actions/runs/%d/jobs", wire.APIHost, slug, r.ID)
+	return nil
+}
+
+func (job *scopedJob) project(slug string, id int64) error {
+	if !matchesScopedResourceURL(job.RunURL, slug, id, fmt.Sprintf("/actions/runs/%d", job.RunID)) {
+		return policy.ErrRepositoryChanged
+	}
+	job.RunURL = ""
+	job.HTMLURL = fmt.Sprintf("https://%s/%s/actions/runs/%d/job/%d", wire.GitHost, slug, job.RunID, job.ID)
 	return nil
 }

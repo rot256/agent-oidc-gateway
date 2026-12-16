@@ -390,7 +390,7 @@ func (s *Service) scopedExchange(ctx context.Context, base, token, method string
 
 func projectScopedREST(body []byte, read policy.REST, id int64, redactor wire.Redactor, authorize policy.RelatedAuthorizer) ([]byte, error) {
 	switch read.Operation {
-	case policy.RunList, policy.RunView, policy.RunJobs, policy.RunArtifacts, policy.WorkflowView, policy.WorkflowList:
+	case policy.RunList, policy.RunView, policy.RunJobs, policy.RunAnnotations, policy.RunJob, policy.RunArtifacts, policy.WorkflowView, policy.WorkflowList:
 		return projectScopedActions(body, read, id, authorize)
 	case policy.ReleaseView:
 		return projectScopedRelease(body, read, id)

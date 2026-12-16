@@ -416,3 +416,29 @@ func TestScopedGrantRefusal(t *testing.T) {
 		})
 	}
 }
+
+func TestScopedRunListSourceFilters(t *testing.T) {
+	const page = `{"total_count":1,"workflow_runs":[{"id":43,"workflow_id":45,"run_number":2,
+		"created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z",
+		"repository":{"id":11,"full_name":"acme/widgets"},"head_repository":%s,
+		"head_branch":"main","head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}`
+	for _, query := range []string{"branch=dev", "head_sha=" + strings.Repeat("a", 40)} {
+		plan, err := policy.PlanREST(http.MethodGet, "/repos/acme/widgets/actions/runs", query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		local := fmt.Sprintf(page, `{"id":11,"full_name":"acme/widgets"}`)
+		if _, err := projectScopedActions([]byte(local), plan, 11, nil); !errors.Is(err, policy.ErrUpstreamResponse) {
+			t.Errorf("%s mismatched run returned %v", query, err)
+		}
+		fork := fmt.Sprintf(page, `{"id":12,"full_name":"other/widgets"}`)
+		got, err := projectScopedActions([]byte(fork), plan, 11, nil)
+		var result struct {
+			Total int         `json:"total_count"`
+			Runs  []scopedRun `json:"workflow_runs"`
+		}
+		if err != nil || json.Unmarshal(got, &result) != nil || result.Total != 0 || result.Runs == nil || len(result.Runs) != 0 {
+			t.Errorf("%s expected empty page for hidden source, got %s, %v", query, got, err)
+		}
+	}
+}

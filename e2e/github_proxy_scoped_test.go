@@ -123,6 +123,13 @@ func TestNativeGitHubScopedCommands(t *testing.T) {
 					"repository": map[string]any{"id": id, "full_name": slug}, "head_repository": map[string]any{"id": sourceID, "full_name": source},
 					"jobs_url": "https://api.github.com/repos/Unrelated/unknown/actions/runs/43/jobs",
 				}
+				if q := r.URL.Query(); q.Has("branch") || q.Has("head_sha") {
+					run["head_repository"] = run["repository"]
+					run["head_branch"], run["head_sha"] = "main", strings.Repeat("b", 40)
+					if q.Has("branch") && q.Get("branch") != "main" || q.Has("head_sha") && q.Get("head_sha") != strings.Repeat("b", 40) {
+						t.Error("wrong run filter")
+					}
+				}
 				if r.URL.Query().Get("exclude_pull_requests") != "true" {
 					t.Error("pinned workflow run request lost the pull request filter")
 				}
@@ -164,6 +171,10 @@ func TestNativeGitHubScopedCommands(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "workflows": []map[string]any{{
 					"id": 45, "path": ".github/workflows/checks.yml", "name": "Fixture workflow", "state": "active", "url": repoAPI + "/actions/workflows/45",
 				}}})
+			case pinned + "/check-runs/46/annotations":
+				fmt.Fprint(w, `[{"annotation_level":"warning","message":"Fixture annotation","path":"main.go","start_line":7,"end_line":7}]`)
+			case pinned + "/actions/jobs/46":
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": 46, "run_id": 43, "name": "Fixture job", "status": "completed", "conclusion": "success", "run_url": repoAPI + "/actions/runs/43", "steps": []map[string]any{{"name": "Fixture step", "number": 1}}})
 			case pinned + "/actions/runs/43/jobs":
 				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []map[string]any{{
 					"id": 46, "run_id": 43, "name": "Fixture job", "status": "completed", "conclusion": "success", "run_url": repoAPI + "/actions/runs/43",
@@ -471,7 +482,7 @@ func TestNativeGitHubScopedCommands(t *testing.T) {
 		t.Fatalf("scoped run view without source repository grant: %+v", got)
 	}
 	if got := run("run", "view", "43", "-R", slug); got.code != 0 ||
-		!strings.Contains(got.out, "Fixture job") || !strings.Contains(got.out, "Fixture artifact") || strings.Contains(got.out, "sensitive-url") {
+		!strings.Contains(got.out, "Fixture job") || !strings.Contains(got.out, "Fixture artifact") || !strings.Contains(got.out, "Fixture annotation") || strings.Contains(got.out, "sensitive-url") {
 		t.Fatalf("default scoped run view: %+v", got)
 	}
 	scopedCommandMatrix(t, run, &trace)

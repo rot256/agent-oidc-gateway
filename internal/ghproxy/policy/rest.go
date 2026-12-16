@@ -14,6 +14,8 @@ import (
 
 const maxRESTPage = 10
 
+var fullCommitSHA = regexp.MustCompile(`^[a-fA-F0-9]{40}$`)
+
 var workflowFilename = regexp.MustCompile(`^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*[.]ya?ml$`)
 
 var pathEscapeSequence = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
@@ -80,6 +82,12 @@ func PlanREST(method, escapedPath, rawQuery string) (REST, error) {
 
 func (p *REST) registerActions() bool {
 	switch {
+	case restPath(p.Suffix, "check-runs", ":id", "annotations"):
+		p.Operation = RunAnnotations
+		p.ID, _ = strconv.ParseInt(p.Suffix[1], 10, 64)
+		return true
+	case restPath(p.Suffix, "actions", "jobs", ":id"):
+		p.Operation = RunJob
 	case restPath(p.Suffix, "actions", "runs"):
 		p.Operation = RunList
 	case restPath(p.Suffix, "actions", "runs", ":id"):
@@ -151,6 +159,13 @@ func (p *REST) setQuery(raw string) error {
 			if (p.Operation != RunList && p.Operation != RunView) || entries[0] != "true" {
 				return ErrUnmapped
 			}
+		case "branch", "head_sha":
+			if p.Operation != RunList {
+				return ErrUnmapped
+			}
+			if key == "branch" && githubpolicy.ValidateUTF8BranchName(entries[0]) != nil || key == "head_sha" && !fullCommitSHA.MatchString(entries[0]) {
+				return ErrInvalid
+			}
 		case "event", "status", "actor", "created":
 			if p.Operation != RunList {
 				return ErrUnmapped
@@ -206,7 +221,7 @@ func (p REST) NextQuery() (string, error) {
 
 func (p REST) paged() bool {
 	switch p.Operation {
-	case RunList, RunJobs, RunArtifacts, WorkflowList:
+	case RunList, RunJobs, RunAnnotations, RunArtifacts, WorkflowList:
 		return true
 	default:
 		return false
