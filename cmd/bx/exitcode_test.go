@@ -14,7 +14,7 @@ func TestExitCodeHelpTextMatchesConstants(t *testing.T) {
 	t.Parallel()
 
 	var root bytes.Buffer
-	printUsage(&root)
+	printUsage(&root, nil)
 	rootText := root.String()
 	for _, tc := range []struct {
 		code exitCode

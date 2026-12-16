@@ -346,7 +346,7 @@ func TestSkillUsage(t *testing.T) {
 		}
 	}
 	var out bytes.Buffer
-	printUsage(&out)
+	printUsage(&out, nil)
 	if !strings.Contains(out.String(), "  skill [install <dir>]") {
 		t.Errorf("gw --help does not list gw skill:\n%s", out.String())
 	}
@@ -354,7 +354,7 @@ func TestSkillUsage(t *testing.T) {
 
 func TestUsageDocumentsCapsFullAndExitCode13(t *testing.T) {
 	var out bytes.Buffer
-	printUsage(&out)
+	printUsage(&out, nil)
 	text := out.String()
 	for _, want := range []string{
 		"  caps [--full] [--json]",
