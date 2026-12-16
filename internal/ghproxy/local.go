@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
+	"github.com/rot256/agent-oidc-gateway/internal/localproxy"
 )
 
 type Relay func(context.Context, string, *http.Request) (*http.Response, error)
@@ -29,11 +29,10 @@ const PlaceholderToken = "baxter-placeholder"
 
 // Invocation owns all intercepting TLS material and the loopback listener.
 type Invocation struct {
-	URL    string
-	CAPath string
+	URL string
+	localproxy.Trust
 
 	server            *http.Server
-	trustFile         *os.File
 	ctx               context.Context
 	cancel            context.CancelFunc
 	once              sync.Once
@@ -54,7 +53,7 @@ func Start(ctx context.Context, until time.Time, relay Relay) (*Invocation, erro
 			_ = p.Close()
 		}
 	}()
-	if err := p.setupTrust(pem); err != nil {
+	if err := p.Trust.Setup(pem); err != nil {
 		return nil, err
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -109,9 +108,7 @@ func (p *Invocation) Close() error {
 		if p.server != nil {
 			_ = p.server.Close()
 		}
-		if p.trustFile != nil {
-			p.err = p.trustFile.Close()
-		}
+		p.err = p.Trust.Close()
 	})
 	return p.err
 }

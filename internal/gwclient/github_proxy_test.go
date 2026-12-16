@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy"
+	"github.com/rot256/agent-oidc-gateway/internal/localproxy"
 )
 
 func TestGitHubProxyEnvironmentPreservesGHSettings(t *testing.T) {
@@ -35,7 +36,7 @@ func TestGitHubProxyEnvironmentPreservesGHSettings(t *testing.T) {
 	}
 	for _, entry := range append(settings,
 		"HTTPS_PROXY="+proxy.URL, "HTTP_PROXY="+proxy.URL,
-		"SSL_CERT_FILE="+ghproxy.ChildCAPath, "SSL_CERT_DIR="+os.DevNull, "GH_TOKEN="+ghproxy.PlaceholderToken,
+		"SSL_CERT_FILE="+localproxy.ChildCAPath, "SSL_CERT_DIR="+os.DevNull, "GH_TOKEN="+ghproxy.PlaceholderToken,
 	) {
 		key, want, _ := strings.Cut(entry, "=")
 		if value, ok := lookupEnvSlice(got, key); !ok || value != want {
@@ -69,7 +70,7 @@ func TestGitHubProxyEnvironmentScopesGitConfig(t *testing.T) {
 				"GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "cache",
 				"GIT_CONFIG_KEY_1": "http.https://github.com/.proxy", "GIT_CONFIG_VALUE_1": proxy.URL,
 				"GIT_CONFIG_KEY_2": "http.https://github.com/.proxyAuthMethod", "GIT_CONFIG_VALUE_2": "basic",
-				"GIT_CONFIG_KEY_3": "http.https://github.com/.sslCAInfo", "GIT_CONFIG_VALUE_3": ghproxy.ChildCAPath,
+				"GIT_CONFIG_KEY_3": "http.https://github.com/.sslCAInfo", "GIT_CONFIG_VALUE_3": localproxy.ChildCAPath,
 				"GIT_CONFIG_KEY_4": "credential.http://127.0.0.1:1234.helper", "GIT_CONFIG_VALUE_4": "",
 			} {
 				if value, ok := lookupEnvSlice(got, key); !ok || value != expected {
