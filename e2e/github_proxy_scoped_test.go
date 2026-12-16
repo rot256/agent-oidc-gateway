@@ -64,6 +64,8 @@ func TestNativeGitHubScopedCommands(t *testing.T) {
 	var calls, slashReleaseCalls atomic.Int32
 	var wrongMetadata, wrongRoot, wrongFork, transferredIssue, pauseRead atomic.Bool
 	var graphCalls, writes atomic.Int32
+	var createdIssue, createdPR, issueComment, prComment atomic.Bool
+	var attempt atomic.Int32
 	var mismatch atomic.Bool
 	var trace ghTrace
 	readStarted, readStopped := make(chan struct{}), make(chan struct{})
@@ -117,7 +119,7 @@ func TestNativeGitHubScopedCommands(t *testing.T) {
 				}
 				slashReleaseCalls.Add(1)
 				_ = json.NewEncoder(w).Encode(slashRelease)
-			case pinned + "/actions/runs", pinned + "/actions/runs/43":
+			case pinned + "/actions/runs", pinned + "/actions/runs/43", pinned + "/actions/runs/88", pinned + "/actions/workflows/45/runs":
 				run := map[string]any{
 					"id": 43, "name": "build", "display_title": "Fixture run", "workflow_id": 45, "run_number": 2, "run_attempt": 1,
 					"created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:06Z",
@@ -125,6 +127,19 @@ func TestNativeGitHubScopedCommands(t *testing.T) {
 					"head_branch": "source-branch", "head_sha": strings.Repeat("a", 40), "head_commit": map[string]any{"message": "source-commit"},
 					"repository": map[string]any{"id": id, "full_name": slug}, "head_repository": map[string]any{"id": sourceID, "full_name": source},
 					"jobs_url": "https://api.github.com/repos/Unrelated/unknown/actions/runs/43/jobs",
+				}
+				if n := attempt.Load(); n != 0 && (r.URL.Path == pinned+"/actions/runs/88" || r.URL.Path == pinned+"/actions/workflows/45/runs") {
+					run["id"], run["jobs_url"] = 88, repoAPI+"/actions/runs/88/jobs"
+					run["event"], run["display_title"], run["run_attempt"] = "workflow_dispatch", "bxtion-smoke", n
+					run["head_repository"], run["head_branch"] = run["repository"], "dev"
+				}
+				if r.URL.Path == pinned+"/actions/workflows/45/runs" {
+					rows := []any{}
+					if attempt.Load() > 0 || r.URL.Query().Get("event") == "" {
+						rows = append(rows, run)
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(rows), "workflow_runs": rows})
+					return
 				}
 				if q := r.URL.Query(); q.Has("branch") || q.Has("head_sha") {
 					run["head_repository"] = run["repository"]
@@ -136,7 +151,7 @@ func TestNativeGitHubScopedCommands(t *testing.T) {
 				if r.URL.Query().Get("exclude_pull_requests") != "true" {
 					t.Error("pinned workflow run request lost the pull request filter")
 				}
-				if r.URL.Path == pinned+"/actions/runs/43" {
+				if r.URL.Path != pinned+"/actions/runs" {
 					_ = json.NewEncoder(w).Encode(run)
 					return
 				}
@@ -161,8 +176,6 @@ func TestNativeGitHubScopedCommands(t *testing.T) {
 				} else {
 					fmt.Fprint(w, `{"number":42,"node_id":"PR42","pull_request":{"url":"fixture"}}`)
 				}
-			case pinned + "/actions/workflows/45/runs":
-				fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
 			case pinned + "/actions/workflows/45", pinned + "/actions/workflows/checks.yml":
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"id": 45, "path": ".github/workflows/checks.yml", "name": "Fixture workflow", "state": "active", "url": repoAPI + "/actions/workflows/45",
@@ -174,15 +187,24 @@ func TestNativeGitHubScopedCommands(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "workflows": []map[string]any{{
 					"id": 45, "path": ".github/workflows/checks.yml", "name": "Fixture workflow", "state": "active", "url": repoAPI + "/actions/workflows/45",
 				}}})
-			case pinned + "/check-runs/46/annotations":
+			case pinned + "/check-runs/46/annotations", pinned + "/check-runs/89/annotations":
 				fmt.Fprint(w, `[{"annotation_level":"warning","message":"Fixture annotation","path":"main.go","start_line":7,"end_line":7}]`)
-			case pinned + "/actions/jobs/46":
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": 46, "run_id": 43, "name": "Fixture job", "status": "completed", "conclusion": "success", "run_url": repoAPI + "/actions/runs/43", "steps": []map[string]any{{"name": "Fixture step", "number": 1}}})
-			case pinned + "/actions/runs/43/jobs":
-				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []map[string]any{{
-					"id": 46, "run_id": 43, "name": "Fixture job", "status": "completed", "conclusion": "success", "run_url": repoAPI + "/actions/runs/43",
+			case pinned + "/actions/jobs/46", pinned + "/actions/jobs/89", pinned + "/actions/runs/43/jobs", pinned + "/actions/runs/88/jobs":
+				runID, jobID := 43, 46
+				if r.URL.Path == pinned+"/actions/jobs/89" || r.URL.Path == pinned+"/actions/runs/88/jobs" {
+					runID, jobID = 88, 89
+				}
+				job := map[string]any{
+					"id": jobID, "run_id": runID, "name": "Fixture job", "status": "completed", "conclusion": "success", "run_url": fmt.Sprintf("%s/actions/runs/%d", repoAPI, runID),
 					"steps": []map[string]any{{"name": "Fixture step", "number": 1}},
-				}}})
+				}
+				if strings.HasSuffix(r.URL.Path, "/jobs") {
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []any{job}})
+				} else {
+					_ = json.NewEncoder(w).Encode(job)
+				}
+			case pinned + "/actions/runs/88/artifacts":
+				fmt.Fprint(w, `{"total_count":0,"artifacts":[]}`)
 			case pinned + "/actions/runs/43/artifacts":
 				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []map[string]any{{
 					"id": 47, "name": "Fixture artifact", "size_in_bytes": 64, "archive_download_url": "https://uploads.github.com/sensitive-url",
@@ -198,9 +220,12 @@ func TestNativeGitHubScopedCommands(t *testing.T) {
 			writes.Add(1)
 			b, _ := io.ReadAll(r.Body)
 			switch r.URL.Path {
-			case pinned + "/actions/runs/43/rerun", pinned + "/actions/runs/43/rerun-failed-jobs":
+			case pinned + "/actions/runs/43/rerun", pinned + "/actions/runs/43/rerun-failed-jobs", pinned + "/actions/runs/88/rerun":
 				if len(b) != 0 {
 					t.Error("unexpected rerun options")
+				}
+				if r.URL.Path == pinned+"/actions/runs/88/rerun" {
+					attempt.Add(1)
 				}
 				w.WriteHeader(201)
 			case pinned + "/actions/workflows/45/dispatches":
@@ -208,6 +233,7 @@ func TestNativeGitHubScopedCommands(t *testing.T) {
 				if json.Unmarshal(b, &in) != nil || !reflect.DeepEqual(in, map[string]any{"ref": "dev", "inputs": map[string]any{"suite": "smoke"}, "return_run_details": true}) {
 					t.Error("wrong workflow inputs")
 				}
+				attempt.Store(1)
 				fmt.Fprint(w, `{"workflow_run_id":88,"run_url":"https://api.github.com/repos/Acme/widgets/actions/runs/88","html_url":"https://github.com/Acme/widgets/actions/runs/88"}`)
 			case pinned + "/issues/7/comments", pinned + "/issues/42/comments":
 				if string(b) != `{"body":"Text"}` {
@@ -215,8 +241,10 @@ func TestNativeGitHubScopedCommands(t *testing.T) {
 				}
 				w.WriteHeader(201)
 				if strings.Contains(r.URL.Path, "/7/") {
+					issueComment.Store(true)
 					fmt.Fprint(w, `{"html_url":"https://github.com/Acme/widgets/issues/7#issuecomment-1"}`)
 				} else {
+					prComment.Store(true)
 					fmt.Fprint(w, `{"html_url":"https://github.com/Acme/widgets/pull/42#issuecomment-2"}`)
 				}
 			default:
@@ -245,9 +273,11 @@ func TestNativeGitHubScopedCommands(t *testing.T) {
 				if in["baseRefName"] != "main" || in["headRefName"] != "topic" {
 					t.Error("wrong PR refs")
 				}
-				fmt.Fprint(w, `{"data":{"createPullRequest":{"pullRequest":{"id":"PR43","url":"https://github.com/Acme/widgets/pull/43"}}}}`)
+				createdPR.Store(true)
+				fmt.Fprint(w, `{"data":{"createPullRequest":{"pullRequest":{"id":"PR42","url":"https://github.com/Acme/widgets/pull/42"}}}}`)
 			} else if strings.Contains(request.Query, "createIssue") {
-				fmt.Fprint(w, `{"data":{"createIssue":{"issue":{"id":"I8","url":"https://github.com/Acme/widgets/issues/8"}}}}`)
+				createdIssue.Store(true)
+				fmt.Fprint(w, `{"data":{"createIssue":{"issue":{"id":"I7","url":"https://github.com/Acme/widgets/issues/7"}}}}`)
 			} else {
 				t.Error("unregistered mutation")
 			}
@@ -270,6 +300,19 @@ func TestNativeGitHubScopedCommands(t *testing.T) {
 		}
 		data := readPolicyFixture(request.Variables["endCursor"] == "page2")
 		repo := data["repository"].(map[string]any)
+		if request.Variables["endCursor"] != "page2" {
+			applyWrites := func(key string, created, commented bool) {
+				item := repo[key].(map[string]any)
+				if created {
+					item["title"], item["body"] = "Hello", "Text"
+				}
+				if commented {
+					item["comments"] = map[string]any{"totalCount": 1, "nodes": []any{map[string]any{"id": "C1", "body": "Text", "author": item["author"]}}}
+				}
+			}
+			applyWrites("issue", createdIssue.Load(), issueComment.Load())
+			applyWrites("pullRequest", createdPR.Load(), prComment.Load())
+		}
 		data["node"] = repo
 		repo["id"], repo["databaseId"], repo["viewerPermission"] = repositoryNode, 123, "ADMIN"
 		if mismatch.Load() {
@@ -291,6 +334,10 @@ func TestNativeGitHubScopedCommands(t *testing.T) {
 		issue := repo["issue"].(map[string]any)
 		if request.Variables["number"] == float64(9) {
 			issue["number"], issue["state"], issue["id"] = 9, "CLOSED", "I9"
+		}
+		if request.Variables["pr_number"] == float64(44) {
+			pr := repo["pullRequest"].(map[string]any)
+			pr["number"], pr["state"], pr["closed"], pr["id"], pr["url"] = 44, "CLOSED", true, "PR44", "https://github.com/"+slug+"/pull/44"
 		}
 		issue["repository"] = itemRepo
 		repo["pullRequest"].(map[string]any)["repository"] = itemRepo
@@ -493,9 +540,18 @@ func TestNativeGitHubScopedCommands(t *testing.T) {
 	scopedRefusals(t, run, &trace, &writes, []string{"run rerun 43", "workflow run checks.yml --ref dev -f suite=smoke"}, "github:actions:write=acme/widgets")
 	iw := fixture.grant(t, githubpolicy.PermIssuesWrite, slug)
 	aw := fixture.grant(t, githubpolicy.PermActionsWrite, slug)
+	t.Run("shared", func(t *testing.T) {
+		scopedGitHubScenario{
+			run: run, repo: slug, readmeRef: "dev", readmeMarker: "dev", releaseTag: "draft",
+			head: "topic", base: "main", title: "Hello", body: "Text",
+			workflowFile: "checks.yml", workflowID: 45, workflowName: "Fixture workflow",
+			ref: "dev", suite: "smoke", job: "Fixture job", annotation: "Fixture annotation",
+		}.exercise(t)
+	})
 	scopedWrites(t, run, &trace, &writes)
 	scopedRefusals(t, run, &trace, &writes, []string{
-		"issue close 7", "issue reopen 9", "pr review 42 --approve", "pr create --base dev --head topic -t Hello -b Text",
+		"issue close 7", "issue reopen 9", "pr review 42 --approve", "pr review 42 --comment -b Text", "pr review 42 --request-changes -b Text",
+		"pr close 42", "pr reopen 44", "pr diff 42", "pr checks 42", "pr create --base dev --head topic -t Hello -b Text",
 		"workflow run checks.yml --ref main -f suite=smoke", "workflow run checks.yml --ref dev -f suite=other", "workflow run 45 --ref dev -f suite=smoke -f extra=true",
 		"run rerun 43 --debug", "run cancel 43", "run delete 43", "workflow disable checks.yml", "workflow enable checks.yml",
 	}, "not supported with scoped grants")

@@ -159,6 +159,8 @@ func scopedCommandMatrix(t *testing.T, run func(...string) commandResult, trace 
 		{"run list --limit 2 --branch main", "/actions/runs?branch", "Second fixture run"},
 		{"run list --limit 2 --commit " + strings.Repeat("b", 40), "/actions/runs?head_sha", "Second fixture run"},
 		{"run list --limit 2 --event push", "/actions/runs?event", "Fixture run"},
+		{"run list --limit 2 --workflow checks.yml", "/actions/workflows/45/runs", "Fixture run"},
+		{"run list --limit 2 --created 2026-01-02", "/actions/runs?created", "Fixture run"},
 		{"run list --limit 2 --status completed", "/actions/runs?status", "Fixture run"},
 		{"run list --limit 2 --user octo", "/actions/runs?actor", "Fixture run"},
 		{"run list --limit 2 --json databaseId,displayTitle", "/actions/runs?per_page", "Fixture run"},
@@ -183,11 +185,11 @@ func scopedCommandMatrix(t *testing.T, run func(...string) commandResult, trace 
 
 func scopedWrites(t *testing.T, run func(...string) commandResult, trace *ghTrace, writes *atomic.Int32) {
 	for _, tc := range []struct{ cmd, request, reply string }{
-		{"issue create -t Hello -b Text", "IssueCreate", "/issues/8"},
+		{"issue create -t Hello -b Text", "IssueCreate", "/issues/7"},
 		{"issue comment 7 -b Text", "CommentCreate", "#issuecomment-1"},
 		{"pr comment 42 -b Text", "CommentCreate", "#issuecomment-2"},
-		{"pr create --head topic --base main -t Hello -b Text", "PullRequestCreate", "/pull/43"},
-		{"pr create --head topic --base main -t Hello -b Text --draft", "PullRequestCreate", "/pull/43"},
+		{"pr create --head topic --base main -t Hello -b Text", "PullRequestCreate", "/pull/42"},
+		{"pr create --head topic --base main -t Hello -b Text --draft", "PullRequestCreate", "/pull/42"},
 		{"run rerun 43", "/actions/runs/43/rerun", ""},
 		{"run rerun 43 --failed", "/actions/runs/43/rerun-failed-jobs", ""},
 		{"workflow run checks.yml --ref dev -f suite=smoke", "/actions/workflows/45/dispatches", ""},
