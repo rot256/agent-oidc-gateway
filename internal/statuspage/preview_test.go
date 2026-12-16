@@ -288,6 +288,13 @@ func TestGenerateOperatorPreviews(t *testing.T) {
 	intent := &credservice.ApproveIntentView{IntentID: "int_hidden", Text: "Fix the flaky tests in acme/widgets. Read the CI logs and open a pull request.", Lifetime: 8 * time.Hour, Refresh: true}
 	svc.view.Intent = intent
 	get("Intent", path)
+	svc.view.State = credservice.RequestApproved
+	svc.view.ApprovedGrantsActive = true
+	get("Approved", path)
+	svc.view.State = credservice.RequestDeclined
+	svc.view.ApprovedGrantsActive = false
+	get("Declined", path)
+	svc.view.State = credservice.RequestPending
 	for _, p := range []grants.Pair{{Permission: "github:contents:read", Target: repo}, {Permission: "github:pull-requests:write", Target: repo}, {Permission: "github:contents:write", Target: branch}} {
 		svc.view.Pairs = append(svc.view.Pairs, p)
 		svc.view.PairViews = append(svc.view.PairViews, credservice.ApprovePairView{Pair: p, RepoFullName: "acme/widgets", RepoID: 101, AccessDuration: 12 * time.Hour, Refresh: true})

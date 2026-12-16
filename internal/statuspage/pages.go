@@ -49,6 +49,7 @@ type pageData struct {
 	CanViewSessions bool
 	Navigation      string
 	Script          string
+	ResultIcon      string
 }
 
 type errorViewData struct {
@@ -1120,8 +1121,11 @@ func (h *Handler) writeReview(w http.ResponseWriter, r *http.Request, sess *uiSe
 					data.RemainingSeconds = int((remaining + time.Second - 1) / time.Second)
 				}
 			}
-		} else if data.CloseTab {
-			page.Script = countdownAssetURL
+		} else if data.View.State == credservice.RequestApproved || data.View.State == credservice.RequestDeclined {
+			page.ResultIcon = string(data.View.State)
+			if data.CloseTab {
+				page.Script = countdownAssetURL
+			}
 		}
 		if op, ok := h.svc.(operatorService); ok {
 			data.Permissions.applyLabels(op)

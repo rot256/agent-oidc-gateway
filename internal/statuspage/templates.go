@@ -70,14 +70,18 @@ func themeIcon(icon []byte, black, white string) []byte {
 
 // staticAssets are served without a session, like the sign-in page.
 var staticAssets = map[string]staticAsset{
-	"/static/local-time.js":   {"text/javascript; charset=utf-8", localTimeJS},
-	"/static/style.css":       {"text/css; charset=utf-8", []byte(statusCSS)},
-	"/static/countdown.js":    {"text/javascript; charset=utf-8", countdownJS},
-	"/static/swipe-revoke.js": {"text/javascript; charset=utf-8", swipeRevokeJS},
-	"/static/icon.svg":        {"image/svg+xml", themeIcon(resources.LogoSVG, "#3c3c3c", "#fcfcfc")},
-	"/static/icon-dark.svg":   {"image/svg+xml", themeIcon(resources.LogoDarkSVG, "#161616", "#e6e6e6")},
-	"/favicon.ico":            {"image/x-icon", faviconICO},
-	"/apple-touch-icon.png":   {"image/png", appleTouchIconPNG},
+	"/static/local-time.js":     {"text/javascript; charset=utf-8", localTimeJS},
+	"/static/style.css":         {"text/css; charset=utf-8", []byte(statusCSS)},
+	"/static/countdown.js":      {"text/javascript; charset=utf-8", countdownJS},
+	"/static/swipe-revoke.js":   {"text/javascript; charset=utf-8", swipeRevokeJS},
+	"/static/icon.svg":          {"image/svg+xml", themeIcon(resources.LogoSVG, "#3c3c3c", "#fcfcfc")},
+	"/static/icon-dark.svg":     {"image/svg+xml", themeIcon(resources.LogoDarkSVG, "#161616", "#e6e6e6")},
+	"/static/approved.svg":      {"image/svg+xml", themeIcon(resources.ApprovedSVG, "#3c3c3c", "#fcfcfc")},
+	"/static/approved-dark.svg": {"image/svg+xml", themeIcon(resources.ApprovedDarkSVG, "#161616", "#e6e6e6")},
+	"/static/declined.svg":      {"image/svg+xml", themeIcon(resources.DeclinedSVG, "#3c3c3c", "#fcfcfc")},
+	"/static/declined-dark.svg": {"image/svg+xml", themeIcon(resources.DeclinedDarkSVG, "#161616", "#e6e6e6")},
+	"/favicon.ico":              {"image/x-icon", faviconICO},
+	"/apple-touch-icon.png":     {"image/png", appleTouchIconPNG},
 }
 
 func assetVersion(data []byte) string {
@@ -224,6 +228,12 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
  <img src="{{asset "/static/icon.svg"}}" alt="Baxter" width="32" height="32">
 </picture>
 {{- end -}}
+{{- define "resultLogo" -}}
+<picture>
+ {{if ne .Theme "light"}}<source {{if ne .Theme "dark"}}media="(prefers-color-scheme: dark)" {{end}}srcset="{{asset (printf "/static/%s-dark.svg" .ResultIcon)}}">{{end}}
+ <img src="{{asset (printf "/static/%s.svg" .ResultIcon)}}" alt="Baxter" width="96" height="96">
+</picture>
+{{- end -}}
 {{- define "navigation" -}}
   {{if .CanViewSessions}}
   <nav aria-label="Baxter">
@@ -263,7 +273,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
   </div>
   <details class="wrap mobile-menu">
     <summary>
-      <span class="brand">{{template "logo" .}}</span>
+      <span class="brand">{{if .ResultIcon}}{{template "resultLogo" .}}{{else}}{{template "logo" .}}{{end}}</span>
       <span class="sr-only">Menu</span>
       {{if .Actor}}<bdi title="{{.Principal}}">{{.Actor}}</bdi>{{end}}
     </summary>
@@ -539,16 +549,27 @@ const approvePageHTML = `
 {{template "head" .}}
 {{template "bar" .}}
 <main class="wrap review"{{if .CloseTab}} data-close-tab{{end}}>
-  <div class="page-heading{{if eq .View.State "approved"}} approved{{end}}">
-    <h1>{{.Title}}</h1>
+  {{if .ResultIcon}}
+  <div class="decision {{.ResultIcon}}">
+    <div class="decision-mark" aria-hidden="true">{{template "resultLogo" .}}</div>
+    <div>
+      <div class="page-heading"><h1>{{.Title}}</h1></div>
+      {{if .CloseTab}}<p>{{if eq .View.State "approved"}}Approved.{{else}}Declined.{{end}} You can close this tab.</p>{{end}}
+      {{if or .Permissions.Entries .Permissions.Capabilities}}
+        {{if eq .View.State "approved"}}
+          <p>{{if .Intent}}{{if .View.ApprovedGrantsActive}}This intent and these grants are active.{{else}}This intent and grants were approved.{{end}}{{else if .View.ApprovedGrantsActive}}These grants are active.{{else}}Grants were created for the permissions below.{{end}}</p>
+        {{else}}
+          <p>{{if .Intent}}No intent or grants were created.{{else}}No grants were created for the permissions below.{{end}}</p>
+        {{end}}
+      {{end}}
+    </div>
   </div>
+  {{else}}
+  <div class="page-heading"><h1>{{.Title}}</h1></div>
+  {{end}}
   {{if .HasRemaining}}<span hidden data-remaining-seconds="{{.RemainingSeconds}}" data-refresh-url="{{.RefreshURL}}"><time class="countdown-clock" datetime="{{.ExpiresAt}}">{{remaining .View.ExpiresIn}}</time></span>{{end}}
   {{if .Notice}}<p class="notice {{.NoticeClass}}" role="alert">{{.Notice}}</p>{{end}}
-  {{if eq .View.State "approved"}}
-  <p class="notice success">{{if .CloseTab}}Approved. You can close this tab. {{end}}{{if and .Intent (or .Permissions.Entries .Permissions.Capabilities)}}{{if .View.ApprovedGrantsActive}}This intent and these grants are active.{{else}}This intent and grants were approved.{{end}}{{else if .Intent}}{{if .View.ApprovedGrantsActive}}This intent is active.{{else}}This intent was approved.{{end}}{{else}}{{if .View.ApprovedGrantsActive}}These grants are active.{{else}}Grants were created for the permissions below.{{end}}{{end}}{{if .CanViewSessions}} <a href="/">View active agents</a>{{end}}</p>
-  {{else if eq .View.State "declined"}}
-  <p class="notice">{{if .CloseTab}}Declined. You can close this tab. {{end}}{{if and .Intent (or .Permissions.Entries .Permissions.Capabilities)}}No intent or grants were created.{{else if .Intent}}No intent was activated.{{else}}No grants were created for the permissions below.{{end}}</p>
-  {{else if eq .View.State "expired"}}
+  {{if eq .View.State "expired"}}
   <p class="notice">Ask the agent to submit a new request if access is still needed.</p>
   {{else if eq .View.State "canceled"}}
   <p class="notice">The agent canceled the request before approval.</p>

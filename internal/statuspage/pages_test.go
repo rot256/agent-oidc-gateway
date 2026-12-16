@@ -244,7 +244,7 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 		state credservice.RequestState
 		copy  string
 	}{
-		{credservice.RequestApproved, "View active agents"},
+		{credservice.RequestApproved, "Access Approved"},
 		{credservice.RequestDeclined, "No grants were created"},
 		{credservice.RequestExpired, "Ask the agent to submit a new request"},
 		{credservice.RequestCanceled, "The agent canceled the request"},

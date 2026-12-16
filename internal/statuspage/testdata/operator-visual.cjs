@@ -7,7 +7,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { chromium } = require("playwright-core");
 const { DESIGN_DIR, BASE_CSS, CHROMIUM } = process.env;
-const pages = ["Main", "Intent", "Intent-permissions", "Replace", "agents-collapsed",
+const pages = ["Main", "Intent", "Intent-permissions", "Replace", "Approved", "Declined", "agents-collapsed",
   "agents-expanded", "Credentials", "Log", "Login"];
 const widths = [1280, 390, 360];
 
@@ -82,6 +82,14 @@ async function run(browser, scheme, js) {
       await page.setViewportSize({width, height: 940});
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + " " + width);
       if (!js) await page.screenshot({path: ["actual", name, scheme, width].join("-") + ".png"});
+      if (name === "Approved" || name === "Declined") {
+        const mark = page.locator(width <= 600 ? ".mobile-menu summary img" : ".decision-mark img");
+        const file = name.toLowerCase() + (scheme === "dark" ? "-dark.svg" : ".svg");
+        assert.ok(await mark.isVisible());
+        assert.ok(await mark.evaluate((img, file) =>
+          img.naturalWidth > 0 && new URL(img.currentSrc).pathname === "/static/" + file, file));
+        assert.equal(await page.locator(".decision-mark:visible").count(), width <= 600 ? 0 : 1);
+      }
       if (name === "Main") {
         const actions = page.locator("main .button");
         const sizes = await actions.evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().width));
