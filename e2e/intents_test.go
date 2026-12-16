@@ -207,7 +207,7 @@ access:
 	repPageBytes, _ := io.ReadAll(repGetResp.Body)
 	repGetResp.Body.Close()
 	repPageHTML := string(repPageBytes)
-	for _, want := range []string{"Replace Intent", "Current Intent", "Proposed Intent", "diff-added", "Also inspect deployment status"} {
+	for _, want := range []string{"Replace Intent", "Current Intent", "Review service endpoints for release check", "Also inspect deployment status"} {
 		if !strings.Contains(repPageHTML, want) {
 			t.Fatalf("replacement approval page missing %q", want)
 		}
