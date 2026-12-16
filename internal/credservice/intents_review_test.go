@@ -358,6 +358,35 @@ func TestIntentB6StoredSecretAutoShareAudited(t *testing.T) {
 	}
 }
 
+func TestIntentSignsCommitWithoutSeparateGrant(t *testing.T) {
+	srv, decisions := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) {
+		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1")
+	})
+	cfg := intentTestConfig(t, srv.URL+"/v1/systemone", srv.URL+"/v1/chat/completions")
+	cfg.GitHub.Identity.Name, cfg.GitHub.Identity.Email = "Example Owner", "owner@example.com"
+	mgr, _, id := newIntentTestManager(t, cfg, srv.Client(), nil)
+	created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Sign the commit fixing HMAC in acme/app."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approveIntentForTest(t, mgr, created.RequestID, "alice")
+	snap, err := mgr.StatusSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := mgr.SignCommit(t.Context(), snap.Sessions[0].ID, []byte(concCommit))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Signature) == 0 {
+		t.Fatal("no commit signature")
+	}
+	req := decisions.payload()["state"].(map[string]any)["request"].(map[string]any)
+	if req["permission"] != "sign:commit" || req["target"] != nil {
+		t.Fatalf("unexpected signing decision input: %v", req)
+	}
+}
+
 func TestGitIntentFetchBeforePush(t *testing.T) {
 	srv, decisions := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) {
 		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1")
