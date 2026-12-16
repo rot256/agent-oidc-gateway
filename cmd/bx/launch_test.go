@@ -247,6 +247,59 @@ func TestRunProcess(t *testing.T) {
 		}
 	})
 
+	t.Run("resume by pid", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, testExePath(t), "--gw-test-signal-exec", "--default=TSTP,CONT", "--",
+			gw, "run", "/bin/bash", "-c", `
+count=0
+trap '(( ++count == 2 )) && exit 0; echo resumed' CONT
+echo ready
+while :; do :; done`)
+		cmd.Dir, cmd.Env = root, baseEnv
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if cmd.ProcessState == nil {
+				cancel()
+				_ = cmd.Wait()
+			}
+		}()
+		reader := bufio.NewReader(stdout)
+		// Target bx alone twice. A stale event from the first resume
+		// must not suppress the second one.
+		for _, want := range []string{"ready\n", "resumed\n"} {
+			if line, err := reader.ReadString('\n'); err != nil || line != want {
+				t.Fatalf("child said %q, want %q: %v", line, want, err)
+			}
+			if err := cmd.Process.Signal(syscall.SIGTSTP); err != nil {
+				t.Fatal(err)
+			}
+			var ws syscall.WaitStatus
+			for {
+				_, err = syscall.Wait4(cmd.Process.Pid, &ws, syscall.WUNTRACED, nil)
+				if !errors.Is(err, syscall.EINTR) {
+					break
+				}
+			}
+			if _, stopped := waitStatusStopped(ws, syscall.SIGCONT); err != nil || !stopped {
+				t.Fatalf("bx did not stop with the child: %v, %v", ws, err)
+			}
+			if err := cmd.Process.Signal(syscall.SIGCONT); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("child did not resume twice: %v", err)
+		}
+	})
+
 	t.Run("terminal stop and resume", func(t *testing.T) {
 		want := runTerminalJob(t, root, baseEnv, []string{"/bin/bash"})
 		got := runTerminalJob(t, root, baseEnv, []string{gw, "run", "/bin/bash"})

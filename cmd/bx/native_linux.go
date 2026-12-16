@@ -20,8 +20,10 @@ func isPlatformNonFatalSignal(syscall.Signal) bool {
 	return false
 }
 
-// cldStopped is the siginfo code of a child stopped by a signal.
-const cldStopped = 5
+const (
+	cldStopped   = 5
+	cldContinued = 6
+)
 
 func onChildTSTP(pid int) {
 	go stopWithChild(pid)
@@ -40,16 +42,29 @@ func waitSupervisedChild(child *os.Process) (syscall.WaitStatus, bool, error) {
 // process would be stopped. If the child ends instead, or has been reaped,
 // bx keeps running.
 func stopWithChild(pid int) {
+	if childEvent(pid, unix.WSTOPPED|unix.WEXITED|unix.WNOWAIT) == cldStopped {
+		_ = syscall.Kill(os.Getpid(), syscall.SIGSTOP)
+	}
+}
+
+// A shell's fg resumes the entire process group. Consume only the child's
+// continue notification so we don't run its CONT handler twice. A SIGCONT
+// sent to bx alone leaves the child stopped and still needs forwarding.
+func childAlreadyResumed(pid int) bool {
+	return childEvent(pid, unix.WCONTINUED|unix.WNOHANG) == cldContinued
+}
+
+func childEvent(pid, options int) int32 {
 	var info unix.Siginfo
 	for {
-		err := unix.Waitid(unix.P_PID, pid, &info, unix.WSTOPPED|unix.WEXITED|unix.WNOWAIT, nil)
+		err := unix.Waitid(unix.P_PID, pid, &info, options, nil)
 		if errors.Is(err, unix.EINTR) {
 			continue
 		}
-		if err == nil && info.Code == cldStopped {
-			_ = syscall.Kill(os.Getpid(), syscall.SIGSTOP)
+		if err != nil {
+			return 0
 		}
-		return
+		return info.Code
 	}
 }
 
