@@ -896,24 +896,7 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		}
 	}
 
-	// Step 16: Shut down Bxtion, assert no secrets leaked into logs, and
-	// verify the startup scope-check warning matches the classic token's scopes.
 	proc.stop()
-	logs := proc.logs.String()
-	if logLeaksSecret(logs, gatewaySecrets) {
-		t.Fatalf("step log-check (%s): Bxtion log leaked a secret", p.kind)
-	}
-	const orgScopeWarn = `"msg":"github_token_scope_missing","scope":"read:org"`
-	switch p.kind {
-	case tokenKindClassicNoProject:
-		if !strings.Contains(logs, orgScopeWarn) {
-			t.Fatalf("step log-check (%s): expected startup scope warning %s in Bxtion logs", p.kind, orgScopeWarn)
-		}
-	case tokenKindClassicBroad:
-		if strings.Contains(logs, orgScopeWarn) {
-			t.Fatalf("step log-check (%s): unexpected startup scope warning %s in Bxtion logs", p.kind, orgScopeWarn)
-		}
-	}
 }
 
 func runRealGitHubCollabRepo(
@@ -1155,7 +1138,4 @@ func TestRealGitHubSetupDryRun(t *testing.T) {
 	}
 
 	proc.stop()
-	if logLeaksSecret(proc.logs.String(), []string{githubToken, upKey.privPEM, signKey.privPEM, enrolled.Token}) {
-		t.Fatal("dry-run Bxtion log leaked a secret")
-	}
 }

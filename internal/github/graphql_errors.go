@@ -36,9 +36,8 @@ type GraphQLErrorEntry struct {
 	Type string
 	Path []string
 	// Scope is, for an INSUFFICIENT_SCOPES error, the classic-token scope
-	// the part of Bxtion's own query it points at needs
-	// (scopeSelections), or "" when it points elsewhere. GitHub gives
-	// such errors locations in the query and no path.
+	// identified by a query location or a recognized required-scope
+	// diagnostic. Empty when neither identifies a known selection.
 	Scope string
 }
 
@@ -178,6 +177,7 @@ func (e *GraphQLError) withoutIgnorableProjectErrors(prefix ...string) (remainin
 // admin variants). Each starts at its marker and ends with the selection
 // set that follows it.
 var scopeSelections = []struct{ marker, scope string }{
+	{"projectPage: projectItems", "read:project"},
 	{"projectItems", "read:project"},
 	{"... on Team {", "read:org"},
 }
@@ -239,8 +239,33 @@ func errorScope(query string, locations []GraphQLLocation) string {
 	return scope
 }
 
+// diagnosticScope handles refusals with no query locations. Match
+// only the required scopes, never the list of scopes the token already has.
+// Retain only a known scope for a selection present in our own query.
+func diagnosticScope(query, message string) string {
+	_, rest, ok := strings.Cut(message, "' field requires one of the following scopes: [")
+	if !ok {
+		return ""
+	}
+	required, _, ok := strings.Cut(rest, "], but your token has only been granted the:")
+	if !ok {
+		return ""
+	}
+	switch required {
+	case "'read:project'":
+		if strings.Contains(query, "projectItems") {
+			return "read:project"
+		}
+	case "'read:org'", "'read:org', 'read:discussion'":
+		if strings.Contains(query, "... on Team {") {
+			return "read:org"
+		}
+	}
+	return ""
+}
+
 // missingScopes returns the scopes GitHub refused the query for, sorted,
-// when every error is INSUFFICIENT_SCOPES pointing into scopeSelections;
+// when every error is INSUFFICIENT_SCOPES with a recognized scope;
 // otherwise nil.
 func (e *GraphQLError) missingScopes() []string {
 	if len(e.Errors) == 0 || !e.allOfType("INSUFFICIENT_SCOPES") {

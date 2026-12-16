@@ -261,6 +261,7 @@ func TestGHReadOracleHarness(t *testing.T) {
 		return p
 	}
 	body := `
+[ "$GH_PROMPT_DISABLED" = 1 ] || exit 2
 if [ "$1" = "gh" ]; then shift; fi
 if [ -t 1 ]; then
   stty raw -echo 2>/dev/null || true
@@ -504,6 +505,13 @@ esac
 	if err := checkNativeChecksDenied(commandResult{code: 1, err: "GraphQL: Resource not accessible by personal access token (repository.pullRequests.nodes.0.statusCheckRollup.nodes.0.commit.statusCheckRollup), Resource not accessible by personal access token (repository.pullRequests.nodes.1.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n"}, listSpec2); err != nil {
 		t.Errorf("checkNativeChecksDenied rejected valid 2-item pr-list refusal for expectedCount=2: %v", err)
 	}
+	nodeDenied := commandResult{code: 1, err: "GraphQL: Resource not accessible by personal access token (node.statusCheckRollup.nodes.0.commit.statusCheckRollup)\n"}
+	if err := checkNativeChecksDenied(nodeDenied, checksSpec); err != nil {
+		t.Errorf("pr checks rejected node denial: %v", err)
+	}
+	if checkNativeChecksDenied(nodeDenied, viewSpec) == nil {
+		t.Error("pr view accepted a pr checks node denial")
+	}
 	if err := checkNativeChecksDenied(commandResult{code: 1, err: "HTTP 403: Resource not accessible by personal access token (https://api.github.com/repos/o/r/commits/" + probeHeadSHA + "/check-runs)\n"}, checksSpec); err != nil {
 		t.Errorf("checkNativeChecksDenied rejected valid exact REST check-runs 403: %v", err)
 	}
@@ -532,6 +540,16 @@ esac
 	}
 	if err := checkNativeOrgDenied(commandResult{code: 1, err: "GraphQL: Your token has not been granted the required scopes to execute this query. The 'slug' field requires one of the following scopes: ['read:org', 'read:discussion'], but your token has only been granted the: ['repo', 'workflow'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens.\n"}); err != nil {
 		t.Errorf("checkNativeOrgDenied rejected genuine read:org error: %v", err)
+	}
+	// gh also selects the team organization's login, which requires
+	// read:org even when the two Team fields allow read:discussion.
+	clause := func(field, scopes string) string {
+		return "Your token has not been granted the required scopes to execute this query. The '" + field + "' field requires one of the following scopes: [" + scopes + "], but your token has only been granted the: ['repo', 'workflow'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens."
+	}
+	const teamScopes = "'read:org', 'read:discussion'"
+	denial := "GraphQL: " + clause("login", "'read:org'") + ", " + clause("name", teamScopes) + ", " + clause("slug", teamScopes) + "\n"
+	if err := checkNativeOrgDenied(commandResult{code: 1, err: denial}); err != nil {
+		t.Errorf("rejected team organization denial: %v", err)
 	}
 }
 

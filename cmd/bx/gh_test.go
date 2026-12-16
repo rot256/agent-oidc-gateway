@@ -1464,7 +1464,7 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 			"run_started_at":   "2024-02-01T00:01:00Z",
 			"updated_at":       "2024-02-01T00:03:35Z",
 			"repository":       baseRepo, "head_repository": baseRepo,
-			"pull_requests": []any{restPR(42)},
+			"pull_requests": []any{},
 		})
 
 	case r.Method == http.MethodPost && (strings.EqualFold(subPath, "/actions/runs/100/rerun") ||
@@ -2058,7 +2058,7 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 			"status": "COMPLETED", "conclusion": "SUCCESS",
 			"startedAt": "2024-02-01T00:01:00Z", "completedAt": "2024-02-01T00:02:00Z",
 			"detailsUrl": "https://github.com/Acme/widgets/actions/runs/100/job/202",
-			"checkSuite": map[string]any{"workflowRun": map[string]any{"workflow": map[string]any{"name": "CI Build"}}},
+			"checkSuite": map[string]any{"workflowRun": map[string]any{"event": "push", "workflow": map[string]any{"name": "CI Build"}}},
 		},
 		map[string]any{
 			"id": "CHK_2", "__typename": "CheckRun", "name": "pending-lint",
@@ -2081,14 +2081,14 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 				"status": "COMPLETED", "conclusion": "SUCCESS",
 				"startedAt": "2024-02-01T00:01:00Z", "completedAt": "2024-02-01T00:02:00Z",
 				"detailsUrl": "https://github.com/Acme/widgets/actions/runs/100/job/202",
-				"checkSuite": map[string]any{"workflowRun": map[string]any{"workflow": map[string]any{"name": "CI Build"}}},
+				"checkSuite": map[string]any{"workflowRun": map[string]any{"event": "push", "workflow": map[string]any{"name": "CI Build"}}},
 			},
 			map[string]any{
 				"id": "CHK_2", "__typename": "CheckRun", "name": "optional-bench",
 				"status": "COMPLETED", "conclusion": "SKIPPED",
 				"startedAt": "2024-02-01T00:01:05Z", "completedAt": "2024-02-01T00:01:06Z",
 				"detailsUrl": "https://github.com/Acme/widgets/actions/runs/100/job/203",
-				"checkSuite": map[string]any{"workflowRun": map[string]any{"workflow": map[string]any{"name": "CI Build"}}},
+				"checkSuite": map[string]any{"workflowRun": map[string]any{"event": "push", "workflow": map[string]any{"name": "CI Build"}}},
 			},
 			map[string]any{
 				"id": "CHK_3", "__typename": "StatusContext", "context": "external/cla",
@@ -2104,14 +2104,14 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 				"status": "COMPLETED", "conclusion": "SUCCESS",
 				"startedAt": "2024-02-01T00:00:10Z", "completedAt": "2024-02-01T00:00:30Z",
 				"detailsUrl": "https://github.com/Acme/widgets/actions/runs/99/job/199",
-				"checkSuite": map[string]any{"workflowRun": map[string]any{"workflow": map[string]any{"name": "CI Build"}}},
+				"checkSuite": map[string]any{"workflowRun": map[string]any{"event": "push", "workflow": map[string]any{"name": "CI Build"}}},
 			},
 			map[string]any{
 				"id": "CHK_1", "__typename": "CheckRun", "name": "unit-tests",
 				"status": "COMPLETED", "conclusion": "FAILURE",
 				"startedAt": "2024-02-01T00:01:00Z", "completedAt": "2024-02-01T00:01:45Z",
 				"detailsUrl": "https://github.com/Acme/widgets/actions/runs/100/job/202",
-				"checkSuite": map[string]any{"workflowRun": map[string]any{"workflow": map[string]any{"name": "CI Build"}}},
+				"checkSuite": map[string]any{"workflowRun": map[string]any{"event": "push", "workflow": map[string]any{"name": "CI Build"}}},
 			},
 			map[string]any{
 				"id": "CHK_2", "__typename": "CheckRun", "name": "pending-lint",
@@ -2241,7 +2241,10 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 			map[string]any{"id": "REQ_4", "requestedReviewer": map[string]any{"__typename": "EnterpriseTeam", "name": "Ent Core", "slug": "ent-core"}},
 		)
 	}
-	reactionsVal := []any{map[string]any{"content": "THUMBS_UP", "users": map[string]any{"totalCount": 3}}}
+	reactionsVal := []any{
+		map[string]any{"content": "THUMBS_UP", "users": map[string]any{"totalCount": 3}},
+		map[string]any{"content": "HEART", "users": map[string]any{"totalCount": 0}},
+	}
 	reviewDecision := any("APPROVED")
 	autoMergeVal := any(map[string]any{
 		"authorEmail": "enabler@example.com", "commitBody": nil, "commitHeadline": "Merge #42",
@@ -2289,7 +2292,7 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 		reviewsConn = page(0, "")
 		latestReviewsConn = page(0, "")
 		requestsConn = page(0, "")
-		reactionsVal = []any{}
+		reactionsVal = []any{map[string]any{"content": "HEART", "users": map[string]any{"totalCount": 0}}}
 		checksNodes = []any{}
 		filesConn = page(0, "")
 		prChangedFiles = 0
@@ -2622,7 +2625,7 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 			map[string]any{"name": "isInMergeQueue"},
 		}},
 		"StatusCheckRollupContextConnection": map[string]any{"fields": []any{map[string]any{"name": "checkRunCount"}}},
-		"WorkflowRun":                        map[string]any{"fields": []any{map[string]any{"name": "url"}}},
+		"WorkflowRun":                        map[string]any{"fields": []any{map[string]any{"name": "url"}, map[string]any{"name": "event"}}},
 		"createPullRequest":                  map[string]any{"pullRequest": prObj},
 		"updatePullRequest":                  map[string]any{"__typename": "UpdatePullRequestPayload", "pullRequest": prObj},
 		"closePullRequest":                   map[string]any{"pullRequest": prObj},
@@ -5534,6 +5537,7 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 			{name: "run_view_verbose_tty_color", runsMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"run", "view", "100", "--verbose"}, wantCode: 0},
 			{name: "run_view_job_tty_color", runsMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"run", "view", "--job", "202"}, wantCode: 0},
 			{name: "run_view_both_run_and_job_tty_color", runsMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"run", "view", "100", "--job", "202"}, wantCode: 0},
+			{name: "run_view_both_run_and_job_tty_no_prompt", runsMode: "populated", extraEnv: []string{"TERM=xterm-256color", "GH_PROMPT_DISABLED=1"}, args: []string{"run", "view", "100", "--job", "202"}, wantCode: 0},
 			{name: "run_rerun_tty_color", runsMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"run", "rerun", "100"}, wantCode: 0},
 			{name: "run_rerun_failed_tty_color", runsMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"run", "rerun", "100", "--failed"}, wantCode: 0},
 			{name: "run_watch_completed_tty_color", runsMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"run", "watch", "100"}, wantCode: 0},

@@ -657,14 +657,15 @@ func (o ghReadOracle) envWithTerm(base []string, tty bool) []string {
 	if tty {
 		term = "xterm-256color"
 	}
-	out := make([]string, 0, len(base)+2)
+	// Both clients must agree on CanPrompt even with a controlling PTY.
+	out := make([]string, 0, len(base)+3)
 	for _, kv := range base {
-		if strings.HasPrefix(kv, "TERM=") || strings.HasPrefix(kv, "COLUMNS=") {
+		if strings.HasPrefix(kv, "TERM=") || strings.HasPrefix(kv, "COLUMNS=") || strings.HasPrefix(kv, "GH_PROMPT_DISABLED=") {
 			continue
 		}
 		out = append(out, kv)
 	}
-	return append(out, "TERM="+term, "COLUMNS="+strconv.Itoa(realGitHubPTYCols))
+	return append(out, "GH_PROMPT_DISABLED=1", "TERM="+term, "COLUMNS="+strconv.Itoa(realGitHubPTYCols))
 }
 
 func (o ghReadOracle) runBoth(t *testing.T, step, dir string, tty bool, args ...string) (gwRes, nativeRes commandResult) {
@@ -867,7 +868,8 @@ func checkNativeChecksDenied(res commandResult, spec nativeChecksDenialSpec) err
 		return fmt.Errorf("native gh checks denial (pr-view): stderr %q does not match pinned pr-view GraphQL checks denial", truncateForDiff(line))
 
 	case nativeChecksDenialPRChecks:
-		if slices.Contains(prViewExactLines, line) {
+		if line == "GraphQL: Resource not accessible by personal access token (node.statusCheckRollup.nodes.0.commit.statusCheckRollup)" ||
+			slices.Contains(prViewExactLines, line) {
 			return nil
 		}
 		if spec.repoSlug != "" && spec.headSHA != "" {
@@ -915,7 +917,7 @@ func checkNativeChecksDenied(res commandResult, spec nativeChecksDenialSpec) err
 // checkNativeOrgDenied validates that native gh 2.107.0 failed with the exact
 // complete pinned GraphQL INSUFFICIENT_SCOPES diagnostic for the limited
 // classic PAT (documented granted scopes repo and workflow only — never
-// read:org) on Team 'slug'/'name' fields, preserving line boundaries,
+// read:org) on Team name, slug and organization login, preserving line boundaries,
 // whitespace, and field multiplicity (at most once per field).
 func checkNativeOrgDenied(res commandResult) error {
 	if res.code != 1 || res.out != "" {
@@ -939,6 +941,7 @@ func checkNativeOrgDenied(res commandResult) error {
 	grantedVariants := []string{"'repo', 'workflow'", "'workflow', 'repo'"}
 	for _, req := range reqVariants {
 		for _, granted := range grantedVariants {
+			loginC := clauseFor("login", "'read:org'", granted)
 			slugC := clauseFor("slug", req, granted)
 			nameC := clauseFor("name", req, granted)
 			for _, exact := range []string{
@@ -946,6 +949,8 @@ func checkNativeOrgDenied(res commandResult) error {
 				"GraphQL: " + nameC,
 				"GraphQL: " + slugC + ", " + nameC,
 				"GraphQL: " + nameC + ", " + slugC,
+				"GraphQL: " + loginC + ", " + nameC + ", " + slugC,
+				"GraphQL: " + loginC + ", " + slugC + ", " + nameC,
 			} {
 				if line == exact {
 					return nil

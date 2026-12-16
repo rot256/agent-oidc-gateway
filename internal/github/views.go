@@ -123,6 +123,7 @@ func (s *Service) graphQLWith(client, session, grant, tool, query string, vars m
 		Data   any `json:"data"`
 		Errors []struct {
 			Type      string            `json:"type"`
+			Message   string            `json:"message"`
 			Path      []json.RawMessage `json:"path"`
 			Locations []GraphQLLocation `json:"locations"`
 		} `json:"errors"`
@@ -143,7 +144,24 @@ func (s *Service) graphQLWith(client, session, grant, tool, query string, vars m
 			rateLimitWait: wait,
 		}
 		for _, e := range envelope.Errors {
-			gqlErr.Errors = append(gqlErr.Errors, GraphQLErrorEntry{Type: graphQLErrorType(e.Type), Path: graphQLErrorPath(e.Path, names), Scope: errorScope(query, e.Locations)})
+			var scope string
+			if e.Type == "INSUFFICIENT_SCOPES" {
+				scope = errorScope(query, e.Locations)
+				if scope == "" && len(e.Locations) == 0 {
+					scope = diagnosticScope(query, e.Message)
+				}
+				// For team reviewers the response's classic-token scopes
+				// can confirm a missing requirement even when GitHub gives
+				// no usable field location. Never infer it from absent headers.
+				if scope == "" && strings.Contains(query, "... on Team {") {
+					if values, ok := header[http.CanonicalHeaderKey("X-OAuth-Scopes")]; ok && !githubpolicy.ClassicTokenCoversTeamReviewers(githubpolicy.ParseClassicScopesHeader(values)) {
+						scope = "read:org"
+					}
+				}
+			}
+			gqlErr.Errors = append(gqlErr.Errors, GraphQLErrorEntry{
+				Type: graphQLErrorType(e.Type), Path: graphQLErrorPath(e.Path, names), Scope: scope,
+			})
 		}
 		if gqlErr.allOfType("NOT_FOUND") {
 			return gqlErr, nil
@@ -472,26 +490,18 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 	out, err := viewGraph[viewQuery](r, fields, "")
 	readProjects := true
 	if gqlErr := (*GraphQLError)(nil); errors.As(err, &gqlErr) {
-		if remaining, ignored := gqlErr.withoutIgnorableProjectErrors("repository", "item", "projectPage"); ignored {
-			// GitHub refuses project items to a credential that may not read
-			// the projects. A fine-grained token or GitHub App without the
-			// Projects permission gets FORBIDDEN errors under them with the
-			// rest of the data; a classic token without the read:project
-			// scope gets the whole query refused, with INSUFFICIENT_SCOPES
-			// pointing into them. gh reads project items with a query of
-			// their own, ignores both refusals and shows the rest (cli/cli
-			// v2.107.0 api.ProjectsV2IgnorableError). When only ignorable
-			// project errors were returned, read the view again without
-			// project items; when other errors were also returned (such as
-			// statusCheckRollup FORBIDDEN or a missing read:org scope),
-			// classify the remaining first-response errors directly so a
-			// second query cannot replace them with a different outcome.
-			if len(remaining) == 0 {
-				readProjects = false
-				out, err = viewGraph[viewQuery](r, strings.Replace(fields, projects, "", 1), "")
-			} else {
-				err = (&GraphQLError{Errors: remaining, rateLimitWait: gqlErr.rateLimitWait}).classify()
-			}
+		remaining, ignored := gqlErr.withoutIgnorableProjectErrors("repository", "item", "projectPage")
+		// Native gh reads optional projects separately. Without team
+		// reviewers, projects are the only selection requiring a scope
+		// beyond repo. For an ambiguous scope refusal, try once without
+		// projects and use only the fresh response, including any error.
+		projectsOnly := (!pr || in.OmitReviewRequests) && errors.Is(err, errInsufficientScopes)
+		switch {
+		case ignored && len(remaining) == 0, projectsOnly:
+			readProjects = false
+			out, err = viewGraph[viewQuery](r, strings.Replace(fields, projects, "", 1), "")
+		case ignored:
+			err = (&GraphQLError{Errors: remaining, rateLimitWait: gqlErr.rateLimitWait}).classify()
 		}
 	}
 	if err != nil {

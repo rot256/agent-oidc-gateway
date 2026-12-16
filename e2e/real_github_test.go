@@ -87,6 +87,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -104,6 +105,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -643,9 +645,10 @@ func ensureCanaryIssue(ctx context.Context, client *http.Client, apiBaseURL, tok
 // runs: a branch under the canary agent's prefix holding a probe file and a
 // push-triggered workflow, and one open pull request from it.
 const (
-	realGitHubProbeBranch       = expectedCanaryBranchPrefix + "probe"
-	realGitHubProbeFile         = "gw-canary-probe.md"
-	realGitHubProbeFileBody     = "gw-canary probe file, read through bx gh pr diff\n"
+	realGitHubProbeBranch = expectedCanaryBranchPrefix + "probe"
+	realGitHubProbeFile   = "gw-canary-probe.md"
+	// The persistent probe branch predates the bx rename. Match its committed bytes.
+	realGitHubProbeFileBody     = "gw-canary probe file, read through gw gh pr diff\n"
 	realGitHubProbeWorkflowPath = ".github/workflows/gw-canary-probe.yml"
 	realGitHubProbeWorkflowName = "gw canary probe"
 	realGitHubProbeJobName      = "probe"
@@ -1008,6 +1011,48 @@ func validatePreflightRepo(pre githubRepoPreflight, expectedPrefix, expectedHear
 	return nil
 }
 
+// GitHub can report a default branch name before any commit exists.
+// Only initialize an empty, private collaborator fixture. Existing refs
+// and files are never replaced, and this permanent seed is not cleaned up.
+func ensureCollabBranch(ctx context.Context, client *http.Client, apiURL, token string, pre githubRepoPreflight, canaryOwner string) error {
+	if err := validateCollabPreflightRepo(pre, canaryOwner, expectedCanaryBranchPrefix, expectedCanaryHeartbeatBranch); err != nil {
+		return err
+	}
+	owner, repo, _ := strings.Cut(pre.FullName, "/")
+	const query = `query($owner:String!, $repo:String!) {
+		repository(owner:$owner, name:$repo) { nameWithOwner isPrivate isEmpty defaultBranchRef { name } }
+	}`
+	var result struct {
+		Repository struct {
+			NameWithOwner      string
+			IsPrivate, IsEmpty bool
+			DefaultBranchRef   *struct{ Name string }
+		}
+	}
+	if err := githubGraphQL(ctx, client, apiURL, token, query, map[string]any{"owner": owner, "repo": repo}, &result); err != nil {
+		return err
+	}
+	r := result.Repository
+	if !r.IsPrivate || !strings.EqualFold(r.NameWithOwner, pre.FullName) {
+		return fmt.Errorf("collaborator repository %s changed during preflight", pre.FullName)
+	}
+	if r.DefaultBranchRef != nil && r.DefaultBranchRef.Name == pre.DefaultBranch {
+		return nil
+	}
+	if !r.IsEmpty || r.DefaultBranchRef != nil || pre.DefaultBranch != "main" {
+		return fmt.Errorf("collaborator repository %s has no matching default branch %q", pre.FullName, pre.DefaultBranch)
+	}
+	path := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/contents/README.md"
+	body := map[string]string{
+		"message": "Initialize Bxtion collaborator test repository",
+		"content": base64.StdEncoding.EncodeToString([]byte("# Bxtion collaborator test repository\n")),
+	}
+	if _, err := githubAPIJSON(ctx, client, http.MethodPut, apiURL, token, path, body, http.StatusCreated, nil); err != nil {
+		return fmt.Errorf("initialize %s on main: %w", pre.FullName, err)
+	}
+	return nil
+}
+
 type githubCommitVerificationResp struct {
 	SHA    string `json:"sha"`
 	Commit struct {
@@ -1120,19 +1165,10 @@ func (r canaryRefusal) message() string {
 	return credservice.MissingGrantMessage(r.pair, r.advice)
 }
 
-// canaryRefusedBranchWrite is Contents write on a branch outside the canary
-// agent's prefix: policy refuses it and offers the agent's own branches,
-// which the canary rule makes standing access.
+// The canary has a literal agent/canary/* rule. Its random enrollment
+// name has no matching agent/<name>/* rule to suggest as an alternative.
 func canaryRefusedBranchWrite(repoSlug, branch string) (canaryRefusal, error) {
-	pair, err := grants.ParsePair(githubpolicy.PermContentsWrite, repoSlug+"@"+branch, nil)
-	if err != nil {
-		return canaryRefusal{}, err
-	}
-	alt, err := grants.ParsePair(githubpolicy.PermContentsWrite, repoSlug+"@"+expectedCanaryBranchPrefix+"*", nil)
-	if err != nil {
-		return canaryRefusal{}, err
-	}
-	return spelledRefusal(repoSlug, pair, credservice.PairAdvice{Refused: true, Alternative: alt, AlternativeStanding: true}), nil
+	return canaryRefusedPair(githubpolicy.PermContentsWrite, repoSlug+"@"+branch)
 }
 
 // spelledRefusal names the repository as the agent spelled it (target is
@@ -1145,8 +1181,8 @@ func spelledRefusal(target string, pair grants.Pair, advice credservice.PairAdvi
 	return canaryRefusal{pair: pair, advice: advice}
 }
 
-// canaryRefusedPair is a pair policy refuses with no alternative: a tag
-// write, or a read of a repository the canary rule does not name.
+// canaryRefusedPair is a pair policy refuses with no alternative: a branch
+// or tag write, or a read outside the configured repositories.
 func canaryRefusedPair(permission, target string) (canaryRefusal, error) {
 	pair, err := grants.ParsePair(permission, target, nil)
 	if err != nil {
@@ -1460,6 +1496,50 @@ func TestRealGitHubEnvValidation(t *testing.T) {
 	}
 }
 
+func TestEnsureCollabBranch(t *testing.T) {
+	const slug = "other/GW-Canary-Private"
+	pre := githubRepoPreflight{FullName: slug, Private: true, DefaultBranch: "main"}
+	pre.Owner.Login = "other"
+	for _, tc := range []struct {
+		name                       string
+		empty, existing, wantError bool
+		wantWrites                 int
+	}{
+		{"empty", true, false, false, 1},
+		{"initialized", false, true, false, 0},
+		{"missing default", false, false, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodPost && r.URL.Path == "/graphql":
+					repo := map[string]any{"nameWithOwner": slug, "isPrivate": true, "isEmpty": tc.empty}
+					if tc.existing {
+						repo["defaultBranchRef"] = map[string]string{"name": "main"}
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": repo}})
+				case r.Method == http.MethodPut && r.URL.Path == "/repos/"+slug+"/contents/README.md":
+					writes.Add(1)
+					var body map[string]string
+					if json.NewDecoder(r.Body).Decode(&body) != nil || body["content"] == "" || body["sha"] != "" || body["branch"] != "" {
+						t.Error("expected a create-only README on the default branch")
+					}
+					w.WriteHeader(http.StatusCreated)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			err := ensureCollabBranch(t.Context(), srv.Client(), srv.URL, "fixture", pre, "gw-test-user")
+			if (err != nil) != tc.wantError || int(writes.Load()) != tc.wantWrites {
+				t.Fatalf("writes=%d error=%v", writes.Load(), err)
+			}
+		})
+	}
+}
+
 func TestRealGitHubAPIVerifiers(t *testing.T) {
 	const (
 		token = "ghp_secret_unit_test_token_do_not_echo"
@@ -1651,7 +1731,7 @@ func canaryTestConfig(t *testing.T) *config.Config {
 
 // TestCanaryRefusalAdvice checks the advice each expected refusal carries
 // against the canary Bxtion config: the pair is neither standing access,
-// approval-free nor approvable, and an alternative is standing access.
+// approval-free nor approvable, and has no agent-specific alternative.
 func TestCanaryRefusalAdvice(t *testing.T) {
 	cfg := canaryTestConfig(t)
 	terms := func(p grants.Pair) config.ApprovalPair {
@@ -1670,9 +1750,9 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 		want    string
 	}{
 		{"default_branch", mustRefusal(canaryRefusedBranchWrite(defaultRealGitHubRepo, "main")),
-			"Bxtion: access denied: missing github:contents:write gw-test-user/GW-Canary@main; Bxtion policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no bx add needed)"},
+			"Bxtion: access denied: missing github:contents:write gw-test-user/GW-Canary@main; Bxtion policy does not allow it: ask the human"},
 		{"foreign_branch", mustRefusal(canaryRefusedBranchWrite(defaultRealGitHubRepo, "agent/other/heartbeat")),
-			"Bxtion: access denied: missing github:contents:write gw-test-user/GW-Canary@agent/other/heartbeat; Bxtion policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no bx add needed)"},
+			"Bxtion: access denied: missing github:contents:write gw-test-user/GW-Canary@agent/other/heartbeat; Bxtion policy does not allow it: ask the human"},
 		{"tag", mustRefusal(canaryRefusedPair(githubpolicy.PermContentsWrite, defaultRealGitHubRepo+"@tag:canary-refused-abcd")),
 			"Bxtion: access denied: missing github:contents:write gw-test-user/GW-Canary@tag:canary-refused-abcd; Bxtion policy does not allow it: ask the human"},
 		{"unconfigured_repo_read", mustRefusal(canaryRefusedPair(githubpolicy.PermContentsRead, canaryUnconfiguredRepo(defaultRealGitHubRepo))),
@@ -1687,9 +1767,7 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 				t.Fatal("advice does not mark the pair refused")
 			}
 			if tc.refusal.advice.HasAlternative() {
-				if _, standing := cfg.StandingAccess(terms(tc.refusal.advice.Alternative)); standing != tc.refusal.advice.AlternativeStanding {
-					t.Fatalf("alternative %s standing = %v, advice says %v", tc.refusal.advice.Alternative, standing, tc.refusal.advice.AlternativeStanding)
-				}
+				t.Fatal("unexpected alternative for literal canary rules")
 			}
 			if got := tc.refusal.message(); got != tc.want {
 				t.Fatalf("message = %q\nwant      %q", got, tc.want)
@@ -1749,7 +1827,7 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 
 func TestMatchRemoteRejectedLine(t *testing.T) {
 	const mainOID = "0123456789abcdef0123456789abcdef01234567"
-	const mainReason = "Bxtion: access denied: missing github:contents:write gw-test-user/GW-Canary@main; Bxtion policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no bx add needed)"
+	const mainReason = "Bxtion: access denied: missing github:contents:write gw-test-user/GW-Canary@main; Bxtion policy does not allow it: ask the human"
 	mainOut := "To ssh://git@bx.invalid/gw-test-user/GW-Canary.git\n" +
 		" ! [remote rejected] " + mainOID + " -> main (" + mainReason + ")\n" +
 		"error: failed to push some refs\n"
@@ -1853,7 +1931,7 @@ func TestRealGitHubE2E(t *testing.T) {
 	if err != nil {
 		t.Fatalf("step preflight: inspect collaborator repo %s on GitHub: %v", envCfg.collabRepoSlug, err)
 	}
-	if err := validateCollabPreflightRepo(collabPre, envCfg.repoOwner, expectedCanaryBranchPrefix, expectedCanaryHeartbeatBranch); err != nil {
+	if err := ensureCollabBranch(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubPAT, collabPre, envCfg.repoOwner); err != nil {
 		t.Fatalf("step preflight: %v", err)
 	}
 
