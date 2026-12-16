@@ -1509,7 +1509,7 @@ func TestLoginCSRFFaviconAndReuseHardening(t *testing.T) {
 	}
 
 	// Browser icon fetches are served without a session and set no cookies.
-	for _, p := range []string{"/favicon.ico", "/apple-touch-icon.png", "/static/icon.svg"} {
+	for _, p := range []string{"/favicon.ico", "/apple-touch-icon.png", "/static/icon.svg", "/static/icon-dark.svg"} {
 		resp, err := client.Get(ts.URL + p)
 		if err != nil {
 			t.Fatalf("GET %s: %v", p, err)

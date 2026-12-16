@@ -33,3 +33,19 @@ Checked against vendor documentation and, where the docs are silent, vendor sour
 |---|---|---|---|---|
 | Works | yes | yes | yes, on the free org authorization server | yes (no groups claim) |
 | Groups claim | `groups` scope | Group Membership mapper (claim name configurable) | ID-token groups claim (filter or expression) | none (Workspace groups are not in the ID token) |
+
+### Pocket ID client icons
+
+Include these fields in the Pocket ID client registration or update. Replace
+`<ref>` with the deployed release tag or commit SHA.
+
+```json
+{
+  "logoUrl": "https://raw.githubusercontent.com/rot256/agent-oidc-gateway/<ref>/internal/statuspage/icon.svg",
+  "darkLogoUrl": "https://raw.githubusercontent.com/rot256/agent-oidc-gateway/<ref>/internal/statuspage/icon-dark.svg"
+}
+```
+
+[Pocket ID downloads the icons](https://github.com/pocket-id/pocket-id/blob/v2.19.3/backend/internal/service/oidc_service.go#L266-L278)
+when the client is saved and serves its own copies at sign-in. Pocket ID only
+needs outbound access to GitHub during provisioning. The gateway can stay private.

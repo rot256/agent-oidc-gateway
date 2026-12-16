@@ -26,6 +26,9 @@ var swipeRevokeJS []byte
 //go:embed icon.svg
 var iconSVG []byte
 
+//go:embed icon-dark.svg
+var iconDarkSVG []byte
+
 // favicon.ico and apple-touch-icon.png are rasterized from icon.svg.
 //
 //go:embed favicon.ico
@@ -45,6 +48,7 @@ var staticAssets = map[string]staticAsset{
 	"/static/countdown.js":    {"text/javascript; charset=utf-8", countdownJS},
 	"/static/swipe-revoke.js": {"text/javascript; charset=utf-8", swipeRevokeJS},
 	"/static/icon.svg":        {"image/svg+xml", iconSVG},
+	"/static/icon-dark.svg":   {"image/svg+xml", iconDarkSVG},
 	"/favicon.ico":            {"image/x-icon", faviconICO},
 	"/apple-touch-icon.png":   {"image/png", appleTouchIconPNG},
 }
@@ -188,6 +192,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
   <title>{{.Title}} · Bxtion</title>
   <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="/static/icon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="stylesheet" href="{{styleURL}}">
   {{if .Script}}<script defer src="{{.Script}}"></script>{{end}}
@@ -197,7 +202,13 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{- define "csrf" -}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
 {{- define "bar" -}}
 <header class="bar">
-  <div class="brand"><img src="/static/icon.svg" alt="" width="20" height="20">{{if .CanViewSessions}}<a href="/">Bxtion</a>{{else}}Bxtion{{end}}</div>
+  <div class="brand">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="/static/icon-dark.svg">
+      <img src="/static/icon.svg" alt="" width="28" height="28">
+    </picture>
+    {{if .CanViewSessions}}<a href="/">Bxtion</a>{{else}}Bxtion{{end}}
+  </div>
   {{if .Navigation}}
   <nav aria-label="Bxtion">
     <a href="/"{{if eq .Navigation "agents"}} aria-current="page"{{end}}>Agents</a>

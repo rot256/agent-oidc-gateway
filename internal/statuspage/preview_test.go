@@ -194,13 +194,16 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 	}
 
 	iconDataURI := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(iconSVG)
+	iconDarkDataURI := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(iconDarkSVG)
 	html := rec.Body.String()
 	html = strings.ReplaceAll(html, `  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">`+"\n", "")
 	html = strings.ReplaceAll(html, `  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">`+"\n", "")
+	html = strings.ReplaceAll(html, `  <link rel="icon" href="/static/icon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">`+"\n", "")
 	html = strings.ReplaceAll(html, `  <link rel="apple-touch-icon" href="/apple-touch-icon.png">`+"\n", "")
 	html = strings.Replace(html, `<link rel="stylesheet" href="`+styleAssetURL+`">`, "<style>\n"+statusCSS+"\n</style>", 1)
 	html = strings.Replace(html, `<script defer src="`+swipeRevokeAssetURL+`"></script>`, "", 1)
 	html = strings.ReplaceAll(html, `src="/static/icon.svg"`, `src="`+iconDataURI+`"`)
+	html = strings.ReplaceAll(html, `srcset="/static/icon-dark.svg"`, `srcset="`+iconDarkDataURI+`"`)
 
 	expanded := strings.ReplaceAll(html, `<details class="card agent">`, `<details class="card agent" open>`)
 

@@ -549,7 +549,10 @@ func TestBarShowsDisplayNameAndIcon(t *testing.T) {
 	page := httptest.NewRecorder()
 	h.ServeHTTP(page, r)
 	expectPage(t, page, http.StatusOK,
-		[]string{`Signed in as <bdi title="approver-1">Alice</bdi>`, `<dd><bdi title="approver-1">Alice</bdi></dd>`, "Bxtion Unlocked", `<link rel="icon" href="/favicon.ico"`, `<link rel="icon" href="/static/icon.svg"`, `<link rel="apple-touch-icon"`, `<img src="/static/icon.svg"`},
+		[]string{`Signed in as <bdi title="approver-1">Alice</bdi>`, `<dd><bdi title="approver-1">Alice</bdi></dd>`, "Bxtion Unlocked",
+			`<link rel="icon" href="/favicon.ico"`, `<link rel="icon" href="/static/icon.svg"`, `<link rel="apple-touch-icon"`, `<img src="/static/icon.svg"`,
+			`<link rel="icon" href="/static/icon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">`,
+			`<source media="(prefers-color-scheme: dark)" srcset="/static/icon-dark.svg">`},
 		[]string{"7003c520", "test Bxtion"})
 
 	w = httptest.NewRecorder()
@@ -564,6 +567,7 @@ func TestBarShowsDisplayNameAndIcon(t *testing.T) {
 
 	for path, want := range map[string]struct{ contentType, prefix string }{
 		"/static/icon.svg":      {"image/svg+xml", "<svg"},
+		"/static/icon-dark.svg": {"image/svg+xml", "<svg"},
 		"/favicon.ico":          {"image/x-icon", "\x00\x00\x01\x00"},
 		"/apple-touch-icon.png": {"image/png", "\x89PNG"},
 	} {
