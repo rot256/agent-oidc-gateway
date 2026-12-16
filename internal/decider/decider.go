@@ -12,17 +12,19 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 )
 
 // Choice is the binary decision returned by a decider backend.
 type Choice string
 
-// Reason describes why a decider did not approve a request. Known
+// Reason describes a decider's answer. Known
 // machine-classified reasons are defined below; OpenAI deciders may also return
 // a sanitized freeform explanation.
 type Reason string
@@ -323,23 +325,28 @@ func endsWithVersionSegment(pattern string) bool {
 	return isVersionSuffix(pattern[idx+1:])
 }
 
-func sanitizeReason(raw string) Reason {
-	s := strings.TrimSpace(raw)
-	if s == "" || !utf8.ValidString(s) {
+// Only this bounded, single-line explanation may enter the audit log.
+func sanitizeReason(raw string, sensitive ...string) Reason {
+	if !utf8.ValidString(raw) {
 		return ""
+	}
+	s := termtext.StripTerminalEscapes(raw)
+	for _, value := range sensitive {
+		if value != "" && strings.Contains(s, value) {
+			return "[redacted]"
+		}
 	}
 	var b strings.Builder
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
-			b.WriteByte(' ')
-		} else {
-			b.WriteRune(r)
+		if !unicode.IsPrint(r) || termtext.IsFormatOrIgnorable(r) {
+			r = ' '
 		}
-		if b.Len() >= maxReasonBytes {
+		if b.Len()+utf8.RuneLen(r) > maxReasonBytes {
 			break
 		}
+		b.WriteRune(r)
 	}
-	return Reason(strings.TrimSpace(b.String()))
+	return Reason(strings.Join(strings.Fields(b.String()), " "))
 }
 
 func setAuthHeader(req *http.Request, key secret.String) {

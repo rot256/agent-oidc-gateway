@@ -227,6 +227,8 @@ can trigger a decision for `github:pull-requests:read=OWNER/REPO`. Baxter
 selects the narrowest supported permission for each request within the rules
 approved for the intent. The decider sees the operation, permission, authority,
 agent ID, target and applicable qualifiers. Baxter omits stored secret references.
+The operator log and `bx logs` include the decider's short explanation, when
+available, in the `reason` field of `auto_decision`. Cached decisions retain it.
 A decision can issue a grant that covers later requests. A workflow dispatch
 decision only covers the same repository, workflow ID, ref and inputs.
 

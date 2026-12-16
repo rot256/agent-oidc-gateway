@@ -171,11 +171,16 @@ const (
 	maxIntentCacheEntries = 1024
 )
 
-type cachedDecision struct {
-	pair        grants.Pair
-	decider     string
+type decisionDetails struct {
 	model       string
 	confidence  *float64
+	explanation decider.Reason
+}
+
+type cachedDecision struct {
+	decisionDetails
+	pair        grants.Pair
+	decider     string
 	fingerprint string
 	decidedAt   time.Time
 	expiresAt   time.Time // zero means lives for the intent's lifetime
@@ -226,11 +231,10 @@ func (l AutoDecisionLabel) cacheable() bool {
 }
 
 type cachedDenial struct {
+	decisionDetails
 	fingerprint string
 	reason      AutoDecisionLabel
 	decider     string
-	model       string
-	confidence  *float64
 	expiresAt   time.Time // zero means lives for the intent's lifetime
 	seq         uint64
 }
@@ -1216,7 +1220,7 @@ func (c *memoryCore) buildDeciderInputLocked(it *intentState, ps pairWithSpec, a
 	}
 }
 
-func (c *memoryCore) auditAutoDecisionLocked(sessionID, client, intentID, permission, target, deciderName string, decidedBy DecidedBy, decision AutoDecisionLabel, model string, confidence *float64, fallback config.AutoFallback) {
+func (c *memoryCore) auditAutoDecisionLocked(sessionID, client, intentID, permission, target, deciderName string, decidedBy DecidedBy, decision AutoDecisionLabel, details decisionDetails, fallback config.AutoFallback) {
 	args := []any{
 		"session", sessionID,
 		"client", client,
@@ -1229,11 +1233,14 @@ func (c *memoryCore) auditAutoDecisionLocked(sessionID, client, intentID, permis
 	if target != "" {
 		args = append(args, "target", target)
 	}
-	if model != "" {
-		args = append(args, "model", model)
+	if details.explanation != "" {
+		args = append(args, "reason", string(details.explanation))
 	}
-	if confidence != nil {
-		args = append(args, "confidence", *confidence)
+	if details.model != "" {
+		args = append(args, "model", details.model)
+	}
+	if details.confidence != nil {
+		args = append(args, "confidence", *details.confidence)
 	}
 	if fallback != "" {
 		args = append(args, "fallback", string(fallback))
@@ -1468,13 +1475,13 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 				model:          cached.model,
 				confidence:     cached.confidence,
 			}
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), cached.decider, DecidedByCache, AutoDecisionApprove, cached.model, cached.confidence, "")
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), cached.decider, DecidedByCache, AutoDecisionApprove, cached.decisionDetails, "")
 			return c.installAutoIntentGrantLocked(s, ps, binding, grantID, meta, now), nil
 		}
 
 		if denied, hit := it.lookupDenyCacheLocked(key, fp, now); hit {
 			it.use(s, now)
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByCache, denied.reason, denied.model, denied.confidence, pol.Fallback)
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByCache, denied.reason, denied.decisionDetails, pol.Fallback)
 			return nil, nil
 		}
 
@@ -1507,13 +1514,13 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		}
 
 		if ok, retryAfter := it.allowDeciderCallLocked(now, pol.MaxCallsPerMinute); !ok {
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByRateLimit, AutoDecisionRateLimited, "", nil, pol.Fallback)
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByRateLimit, AutoDecisionRateLimited, decisionDetails{}, pol.Fallback)
 			return nil, &AutoDecideRateLimitError{RetryAfter: retryAfter}
 		}
 
 		decClient := c.deciders[pol.Decider]
 		if decClient == nil {
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByDecider, AutoDecisionError, "", nil, pol.Fallback)
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByDecider, AutoDecisionError, decisionDetails{}, pol.Fallback)
 			return nil, nil
 		}
 		if s.grantCount()+1 > maxLiveGrantsPerIdentity {
@@ -1560,11 +1567,12 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			v := *res.Confidence
 			confCopy = &v
 		}
+		details := decisionDetails{model: res.Model, confidence: confCopy, explanation: res.Reason}
 		auditFallback := pol.Fallback
 		if callErr == nil && res.Approved {
 			auditFallback = ""
 		}
-		c.auditAutoDecisionLocked(sessionID, sessionClient, intentID, pair.Permission, pair.Target.String(), pol.Decider, DecidedByDecider, label, res.Model, confCopy, auditFallback)
+		c.auditAutoDecisionLocked(sessionID, sessionClient, intentID, pair.Permission, pair.Target.String(), pol.Decider, DecidedByDecider, label, details, auditFallback)
 
 		if cfg != c.cfg {
 			releaseFlight()
@@ -1600,12 +1608,11 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		if callErr != nil || !res.Approved {
 			if label.cacheable() {
 				itNow.putDenyCacheLocked(key, cachedDenial{
-					fingerprint: fp,
-					reason:      label,
-					decider:     pol.Decider,
-					model:       res.Model,
-					confidence:  confCopy,
-					expiresAt:   cacheExpiry(pol.DenialCache, now),
+					fingerprint:     fp,
+					reason:          label,
+					decider:         pol.Decider,
+					decisionDetails: details,
+					expiresAt:       cacheExpiry(pol.DenialCache, now),
 				}, now)
 			}
 			releaseFlight()
@@ -1628,13 +1635,12 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			return nil, errLiveGrantLimit
 		}
 		itNow.putCacheLocked(key, cachedDecision{
-			pair:        pair,
-			decider:     pol.Decider,
-			model:       res.Model,
-			confidence:  confCopy,
-			fingerprint: fp,
-			decidedAt:   now,
-			expiresAt:   cacheExpiry(pol.ApprovalCache, now),
+			pair:            pair,
+			decider:         pol.Decider,
+			decisionDetails: details,
+			fingerprint:     fp,
+			decidedAt:       now,
+			expiresAt:       cacheExpiry(pol.ApprovalCache, now),
 		}, now)
 		delete(itNow.denyCache, key)
 		meta := autoDecisionGrantMeta{
