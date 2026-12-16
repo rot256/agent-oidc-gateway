@@ -87,7 +87,7 @@ func (s *GatewaySession) RunGitStream(ctx context.Context, opts SSHExecOptions) 
 		return sshExitTransportError, err
 	}
 	if result.Type != string(sshwire.ReqExitStatus) {
-		return sshExitTransportError, errors.New("Git process terminated by signal")
+		return sshExitTransportError, errors.New("remote Git process terminated by signal")
 	}
 	n := binary.BigEndian.Uint32(result.Payload)
 	if n > 255 {

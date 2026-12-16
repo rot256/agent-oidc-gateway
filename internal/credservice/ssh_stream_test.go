@@ -76,7 +76,7 @@ func TestSSHStreamAuthority(t *testing.T) {
 		if _, ok := m.SessionLive(replacement.SessionID); ok {
 			t.Fatal("empty session survived final release")
 		}
-		time.Sleep(b.TLS.PeerCertificates[0].NotAfter.Sub(time.Now()))
+		time.Sleep(time.Until(b.TLS.PeerCertificates[0].NotAfter))
 		synctest.Wait()
 		if other.Context.Err() == nil {
 			t.Fatal("stream survived leaf expiration")

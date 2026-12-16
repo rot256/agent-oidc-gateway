@@ -210,7 +210,7 @@ func (c *Client) Receive(stdout, stderr io.Writer, started func() error) (Messag
 		}
 	}
 	if err != nil {
-		return Message{}, fmt.Errorf("Baxter SSH session ended before completion: %w", err)
+		return Message{}, fmt.Errorf("SSH session with Baxter ended before completion: %w", err)
 	}
 	return result, nil
 }
