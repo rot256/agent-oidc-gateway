@@ -587,16 +587,15 @@ const approvePageHTML = `
       <div class="shared-lifetime">{{template "lifetime" .Term.Lifetime}}{{with .Term.Lifetime.Note}}<span class="term-inline">{{.}}</span>{{end}}</div>
     </div>
     {{if .ReplacesIntentID}}
-    <p class="muted">Approving ends the current intent and starts this intent with a fresh lifetime and empty decision cache.</p>
     <div class="intent-compare">
-      <div class="intent-compare-pane">
-        <h3>Current Intent</h3>
-        <pre class="intent-text intent-diff">{{range .CurrentLines}}<span class="diff-line diff-{{.Kind}}"><span class="diff-prefix" aria-hidden="true">{{.Prefix}}</span><bdi>{{.Text}}</bdi></span>{{end}}</pre>
-      </div>
-      <div class="intent-compare-pane">
+      <div>
         <h3>Proposed Intent</h3>
         <pre class="intent-text intent-diff">{{range .ProposedLines}}<span class="diff-line diff-{{.Kind}}"><span class="diff-prefix" aria-hidden="true">{{.Prefix}}</span><bdi>{{.Text}}</bdi></span>{{end}}</pre>
       </div>
+      <details class="current-intent">
+        <summary>Current Intent</summary>
+        <pre class="intent-text intent-diff">{{range .CurrentLines}}<span class="diff-line diff-{{.Kind}}"><span class="diff-prefix" aria-hidden="true">{{.Prefix}}</span><bdi>{{.Text}}</bdi></span>{{end}}</pre>
+      </details>
     </div>
     {{else}}
     <blockquote class="intent-quote"><pre class="intent-text"><bdi>{{.Text}}</bdi></pre></blockquote>

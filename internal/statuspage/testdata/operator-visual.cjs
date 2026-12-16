@@ -82,6 +82,18 @@ async function run(browser, scheme, js) {
       await page.setViewportSize({width, height: 940});
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + " " + width);
       if (!js) await page.screenshot({path: ["actual", name, scheme, width].join("-") + ".png"});
+      if (name === "Replace") {
+        const old = page.locator(".current-intent");
+        const toggle = old.locator("summary");
+        const proposal = page.locator(".intent-compare > div pre");
+        assert.ok(await proposal.isVisible());
+        assert.ok(await old.locator("pre").isHidden());
+        const box = await proposal.boundingBox();
+        assert.ok((await toggle.boundingBox()).y >= box.y + box.height);
+        await toggle.click();
+        assert.ok(await old.locator("pre").isVisible());
+        await toggle.click();
+      }
       if (name === "Approved" || name === "Declined") {
         const mark = page.locator(width <= 600 ? ".mobile-menu summary img" : ".decision-mark img");
         const file = name.toLowerCase() + (scheme === "dark" ? "-dark.svg" : ".svg");

@@ -424,7 +424,7 @@ dt { color: var(--muted); font-size: .75rem; }
   background: var(--soft);
 }
 .agent-details { flex: 1 1 16rem; min-width: 0; }
-.agent-details > summary {
+:is(.agent-details, .capability-details, .current-intent) > summary {
   list-style: none;
   cursor: pointer;
   display: inline-flex;
@@ -435,38 +435,18 @@ dt { color: var(--muted); font-size: .75rem; }
   font-weight: 550;
   color: var(--muted);
 }
-.agent-details > summary::-webkit-details-marker { display: none; }
-.agent-details > summary:hover { color: var(--fg); }
-.agent-details > summary::before {
+:is(.agent-details, .capability-details, .current-intent) > summary::-webkit-details-marker { display: none; }
+:is(.agent-details, .capability-details, .current-intent) > summary:hover { color: var(--fg); }
+:is(.agent-details, .capability-details, .current-intent) > summary::before {
   content: "▸";
   display: inline-block;
   width: .75em;
   transition: transform .12s ease;
 }
-.agent-details[open] > summary::before { transform: rotate(90deg); }
+:is(.agent-details, .capability-details, .current-intent)[open] > summary::before { transform: rotate(90deg); }
 .agent-details .identity-details { margin-top: .45rem; }
 .agent-end-form { margin-inline-start: auto; }
 .capability-details { margin-top: .35rem; }
-.capability-details > summary {
-  list-style: none;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: .35rem;
-  min-height: 28px;
-  font-size: .8125rem;
-  font-weight: 550;
-  color: var(--muted);
-}
-.capability-details > summary::-webkit-details-marker { display: none; }
-.capability-details > summary:hover { color: var(--fg); }
-.capability-details > summary::before {
-  content: "▸";
-  display: inline-block;
-  width: .75em;
-  transition: transform .12s ease;
-}
-.capability-details[open] > summary::before { transform: rotate(90deg); }
 .capability-pairs { list-style: none; padding: 0; margin: .35rem 0 0; border-inline-start: 2px solid var(--line); }
 .capability-pairs .permission-row { padding-inline: .75rem 0; }
 .intent-text {
@@ -482,17 +462,17 @@ dt { color: var(--muted); font-size: .75rem; }
 }
 .intent-compare {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
-  gap: .75rem;
-  margin: .5rem 0 .75rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .5rem;
+  margin: .5rem 0 0;
 }
-.intent-compare-pane h3 {
+.intent-compare h3 {
   margin: 0 0 .35rem;
   font-size: .8125rem;
   font-weight: 600;
   color: var(--muted);
 }
-.intent-compare-pane .intent-text {
+.intent-compare .intent-text {
   margin: 0;
   padding: .4rem 0;
 }
