@@ -53,7 +53,13 @@ func TestAgentQUIC(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer socket.Close()
+	pending := make(chan struct{})
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/pending" {
+			close(pending)
+			<-r.Context().Done()
+			return
+		}
 		name := "bootstrap"
 		if len(r.TLS.VerifiedChains) > 0 {
 			name = r.TLS.PeerCertificates[0].Subject.CommonName
@@ -143,7 +149,39 @@ func TestAgentQUIC(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+	client, err := NewPinnedHTTP3Client(origin, pins, PinnedHTTPClientOptions{ClientCert: &clientCert})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseIdleConnections()
+	reply := make(chan error, 1)
+	go func() {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, origin.Canonical+"/pending", nil)
+		resp, err := client.Do(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		reply <- err
+	}()
+	select {
+	case <-pending:
+	case <-ctx.Done():
+		t.Fatal("HTTP/3 request never reached handler")
+	}
 	server.Close()
+	select {
+	case err := <-reply:
+		if err == nil {
+			t.Fatal("incomplete HTTP/3 request reported success at shutdown")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("HTTP/3 client received no close notification")
+	}
+	select {
+	case <-c.Context().Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("SSH client received no close notification")
+	}
 	select {
 	case err := <-done:
 		if err != nil {

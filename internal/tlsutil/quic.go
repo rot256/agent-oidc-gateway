@@ -24,7 +24,9 @@ type AgentQUIC struct {
 	ln        *quic.Listener
 	api       *http3.Server
 	ssh       func(*quic.Conn)
-	slots     chan struct{}
+	limit     int
+	mu        sync.Mutex
+	active    map[*quic.Conn]struct{}
 	closeOnce sync.Once
 }
 
@@ -68,8 +70,19 @@ func ListenQUIC(socket net.PacketConn, cfg *tls.Config, h http.Handler, ssh func
 		_ = tr.Close()
 		return nil, err
 	}
-	api := &http3.Server{Handler: h, MaxHeaderBytes: 64 << 10, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
-	return &AgentQUIC{transport: tr, ln: ln, api: api, ssh: ssh, slots: make(chan struct{}, limit)}, nil
+	api := &http3.Server{
+		MaxHeaderBytes: 64 << 10, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Limit each control stream independently. Authorized data routes
+			// replace these deadlines with those of the matching grant.
+			rc := http.NewResponseController(w)
+			until := time.Now().Add(30 * time.Second)
+			_ = rc.SetReadDeadline(until)
+			_ = rc.SetWriteDeadline(until)
+			h.ServeHTTP(w, r)
+		}),
+	}
+	return &AgentQUIC{transport: tr, ln: ln, api: api, ssh: ssh, limit: limit, active: make(map[*quic.Conn]struct{})}, nil
 }
 
 func (s *AgentQUIC) Addr() net.Addr { return s.ln.Addr() }
@@ -86,14 +99,20 @@ func (s *AgentQUIC) Serve() error {
 			}
 			return err
 		}
-		select {
-		case s.slots <- struct{}{}:
-		default:
+		s.mu.Lock()
+		if s.active == nil || len(s.active) >= s.limit {
+			s.mu.Unlock()
 			_ = c.CloseWithError(1, "connection limit")
 			continue
 		}
+		s.active[c] = struct{}{}
+		s.mu.Unlock()
 		workers.Go(func() {
-			defer func() { <-s.slots }()
+			defer func() {
+				s.mu.Lock()
+				delete(s.active, c)
+				s.mu.Unlock()
+			}()
 			defer c.CloseWithError(0, "")
 			state := c.ConnectionState().TLS
 			switch state.NegotiatedProtocol {
@@ -114,6 +133,15 @@ func (s *AgentQUIC) Serve() error {
 func (s *AgentQUIC) Close() error {
 	s.closeOnce.Do(func() {
 		_ = s.ln.Close()
+		// Transport.Close silently discards its connections. Send a close
+		// frame first so a long poll can reconnect without an idle timeout.
+		s.mu.Lock()
+		active := s.active
+		s.active = nil
+		s.mu.Unlock()
+		for c := range active {
+			_ = c.CloseWithError(0, "server shutting down")
+		}
 		_ = s.transport.Close()
 		_ = s.transport.Conn.Close()
 	})
