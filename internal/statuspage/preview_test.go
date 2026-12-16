@@ -18,6 +18,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 // TestGenerateAgentsPreviews writes standalone collapsed and expanded HTML
@@ -261,6 +262,7 @@ func TestGenerateOperatorPreviews(t *testing.T) {
 	svc := &reviewRenderService{view: view}
 	svc.snapshot.Clients = []config.ClientSummary{{Name: "test-agent"}}
 	svc.snapshot.Credentials = []cfgval.CredentialSummary{{Name: "GitHub", Type: "App key"}}
+	svc.snapshot.Secrets = []secretpolicy.SecretSummary{{Name: "example-service", Destinations: []string{"https://api.example.com"}}}
 	svc.snapshot.Boxes = []sshpolicy.BoxSummary{{Name: "build", Host: "build.example.net", Accounts: []string{"agent"}}}
 	svc.stored = []credservice.StoredSecretView{{Ref: "bxref:stored/0123456789abcdef0123456789abcdef", Description: "Development API key", CreatorID: "sha256:example"}}
 	log := auditlog.New(io.Discard, 20)

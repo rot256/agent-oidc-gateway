@@ -793,7 +793,7 @@ const storedPageHTML = `{{define "usage"}}{{if .IsZero}}Not recorded{{else}}{{da
     <thead><tr><th>Name</th><th>Type</th><th>Last Used</th></tr></thead>
     <tbody>{{range .Credentials}}<tr><th scope="row"><code>{{.Name}}</code></th><td data-label="Type">{{.Type}}</td><td data-label="Last Used">{{template "usage" (index $.Snapshot.CredentialUsage .Name)}}</td></tr>{{end}}</tbody>
   </table>{{end}}
-  {{if .Secrets}}<table><caption>Secrets</caption>
+  {{if .Secrets}}<table><caption>Configured Secrets</caption>
     <thead><tr><th>Name</th><th>Delivery</th><th>Last Used</th></tr></thead>
     <tbody>{{range .Secrets}}<tr><th scope="row"><code>{{.Name}}</code></th><td data-label="Delivery">{{if .Raw}}Raw delivery{{if .Destinations}} and proxy{{end}}{{else}}Proxy{{end}}</td><td data-label="Last Used">{{template "usage" (index $.Snapshot.CredentialUsage (printf "secret:%s" .Name))}}</td></tr>{{end}}</tbody>
   </table>{{end}}
@@ -809,7 +809,7 @@ const storedPageHTML = `{{define "usage"}}{{if .IsZero}}Not recorded{{else}}{{da
     <thead><tr><th>Name</th><th>Latest Enrollment</th></tr></thead>
     <tbody>{{range .Clients}}<tr><th scope="row"><code>{{.Name}}</code>{{if .Blocked}} Blocked{{end}}</th><td data-label="Latest Enrollment">{{date .LatestEnrollment}}</td></tr>{{end}}</tbody>
   </table>{{end}}
-  <h2>Tokenized</h2>
+  <h2>Tokenized by Agents</h2>
   {{if .Tokenized}}
   <p class="muted">Values are never shown. Agent descriptions are not checked. Deleting a secret ends every grant on it.</p>
   <table><thead><tr><th>Description</th><th>Reference</th><th>Last Used</th>{{if .CanDelete}}<th>Action</th>{{end}}</tr></thead>
@@ -823,7 +823,7 @@ const storedPageHTML = `{{define "usage"}}{{if .IsZero}}Not recorded{{else}}{{da
       </form></td>{{end}}
     </tr>
   {{end}}</tbody></table>
-  {{else}}<p class="muted">No stored secrets.</p>{{end}}
+  {{else}}<p class="muted">No secrets have been added with <code>bx tokenize</code>.</p>{{end}}
 </main>
 </body>
 </html>
