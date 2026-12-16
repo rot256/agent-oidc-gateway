@@ -213,7 +213,10 @@ them fails the workflow immediately rather than skipping.
    case on purpose so case-insensitive repository handling stays exercised)
    with an initial commit on `main` and GitHub Actions enabled.
 3. **Create the private collaborator repository** `canary-owner/GW-Canary-Private`
-   under a different account (replace `canary-owner` throughout with that account) with an initial commit on `main`.
+   under a different account (replace `canary-owner` throughout with that account).
+   For an empty repository with default branch `main`, preflight creates a
+   permanent initial README commit. Existing repositories must have a valid
+   default branch. The test never force-pushes the default branch.
    Invite `gw-test-user` as a collaborator with Write/Push access, and accept
    the invitation as `gw-test-user`.
 4. **Generate two unencrypted Ed25519 SSH keypairs** (one for Git transport,
