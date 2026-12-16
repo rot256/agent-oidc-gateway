@@ -66,17 +66,7 @@ type integrationGitHub struct {
 	// rerunExpired re-runs run 100 more than 30 days after it was
 	// created, which GitHub refuses (see githubactions.RerunRefusal).
 	rerunExpired atomic.Bool
-	// fault, when set, answers the requests it matches as GitHub does in
-	// a situation the fixture does not model by default (a rate limit, a
-	// renamed repository, a transferred issue).
-	fault   atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
-	archive []byte
-}
-
-// setFault answers matching requests with respond until the test ends.
-func (gh *integrationGitHub) setFault(t *testing.T, respond func(http.ResponseWriter, *http.Request) bool) {
-	gh.fault.Store(&respond)
-	t.Cleanup(func() { gh.fault.Store(nil) })
+	archive      []byte
 }
 
 func startTypedGitHub(t *testing.T, pki *e2ePKI) (*integrationGitHub, string) {
@@ -131,9 +121,6 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write := func(v any) { w.Header().Set("Content-Type", "application/json"); _ = json.NewEncoder(w).Encode(v) }
-	if fault := gh.fault.Load(); fault != nil && (*fault)(w, r) {
-		return
-	}
 	if gh.noChecksRead.Load() && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/check-runs/") {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)

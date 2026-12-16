@@ -43,14 +43,14 @@ edits before or while waiting.
 3. Do the work with `bx git`, `bx gh`, `bx ssh`, `bx aws`, `bx cf`, `bx hcloud` or `bx run`.
 
 ```sh
-bx add github:pull-requests:write=OWNER/REPO   # needs approval (exit 10)
+bx add github:contents:read=OWNER/REPO github:pull-requests:read=OWNER/REPO   # standing
 bx wait
 bx git clone https://github.com/OWNER/REPO.git && cd REPO
 bx git checkout -b agent/<name>/fix-typo
 # edit, then:
 bx git commit -am "fix: correct typo"
 bx git push -u origin HEAD
-bx gh pr create -R OWNER/REPO --title "fix: correct typo" --body "Fixes a typo."
+bx gh pr list -R OWNER/REPO
 ```
 
 Add `sign:commit` when the task or repository requires commits signed by Bxtion,
@@ -96,13 +96,9 @@ Rules of thumb:
   `bx add` still works normally without an intent.
 - Standing access needs no `bx add`: just use it. `bx add` of a standing pair
   prints `standing` and creates nothing.
-- Use `bx git` for the SSH relay and Bxtion signing. `bx run gh` also works
-  without `github:token` for supported read-only views (repository and README
-  views, issue and pull request views and lists, Actions and release metadata)
-  when you hold the matching scoped read grant, for example
-  `github:issues:read=OWNER/REPO`. Try that first; ask for `github:token` only
-  for operations outside that set. With a `github:token` grant, `bx run git`
-  runs native Git over HTTPS. See [GitHub](references/github.md).
+- Use `bx git` for scoped pushes and signing. Native `bx gh` supports scoped
+  reads, issue and PR creation, comments, reruns and operator-approved workflow
+  dispatches. See [GitHub](references/github.md) for permissions and limits.
 - Configured SSH boxes (build or deploy machines) are listed in `bx caps --full` and
   reached through `bx ssh <box>+<account>@<ssh_host> <command>`, not DNS or
   `~/.ssh/config` (see [SSH](references/ssh.md)).

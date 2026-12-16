@@ -148,11 +148,14 @@ access:
 		t.Fatalf("bx wait after intent approval: %+v", waitRes)
 	}
 
-	// 3. Request access covered by the auto rule -> granted immediately via fake Jev!
-	add1 := runGW(nil, "add", "token:use=review@https://review.example.com")
-	if add1.code != 0 || add1.err != "" || !strings.Contains(add1.out, "status: approved") {
-		t.Fatalf("bx add under approved intent: %+v", add1)
+	// Implicit use asks the decider. No external service is contacted.
+	use := func() {
+		result := runGW([]string{"REVIEW=bxref:token/review@https://review.example.com"}, "run", "sh", "-c", `test -n "$REVIEW"`)
+		if result.code != 0 {
+			t.Fatalf("implicit use: %+v", result)
+		}
 	}
+	use()
 	if got := jevCalls.Load(); got != 1 {
 		t.Fatalf("fake Jev call count = %d, want 1", got)
 	}
@@ -164,10 +167,7 @@ access:
 	if rmRes := runGW(nil, "rm", "token:use=review@https://review.example.com"); rmRes.code != 0 {
 		t.Fatalf("bx rm: %+v", rmRes)
 	}
-	add2 := runGW(nil, "add", "token:use=review@https://review.example.com")
-	if add2.code != 0 || add2.err != "" || !strings.Contains(add2.out, "status: approved") {
-		t.Fatalf("bx add cached: %+v", add2)
-	}
+	use()
 	if got := jevCalls.Load(); got != 1 {
 		t.Fatalf("expected decision cache hit (calls=1), got %d", got)
 	}
@@ -682,9 +682,9 @@ clients:
 		t.Fatalf("implicit bx run stored secret = %+v, want stdout=%q", got1, secret1)
 	}
 
-	// 2. Explicit bx add on ref2 auto-approves immediately, then bx run reuses the grant.
+	// 2. Explicit bx add waits for a human. Independent tool use can still auto-decide.
 	add2 := runB("", nil, "add", "token:redeem="+ref2)
-	if add2.code != 0 {
+	if add2.code != 10 {
 		t.Fatalf("explicit bx add token:redeem: %+v", add2)
 	}
 	got2 := runB("", []string{"TOKEN=" + ref2}, "run", "sh", "-c", `printf %s "$TOKEN"`)

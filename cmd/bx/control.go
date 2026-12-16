@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
@@ -1162,4 +1164,26 @@ func runDocs(ctx context.Context, args []string, opts cliOptions) exitCode {
 		return exitError
 	}
 	return exitOK
+}
+
+func escapeJSONTerminalRunes(raw []byte, keepNewline bool) []byte {
+	var escaped strings.Builder
+	escaped.Grow(len(raw))
+	for _, r := range string(raw) {
+		if keepNewline && r == '\n' {
+			escaped.WriteByte('\n')
+			continue
+		}
+		if r == 0x7f || !unicode.IsPrint(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r) || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) {
+			if r <= 0xFFFF {
+				fmt.Fprintf(&escaped, "\\u%04x", r)
+			} else {
+				r1, r2 := utf16.EncodeRune(r)
+				fmt.Fprintf(&escaped, "\\u%04x\\u%04x", r1, r2)
+			}
+			continue
+		}
+		escaped.WriteRune(r)
+	}
+	return []byte(escaped.String())
 }

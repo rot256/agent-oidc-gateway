@@ -226,9 +226,6 @@ credential-groups:
 	if waited := runGW(sigmaWork, nil, "wait"); waited.code != 0 || waited.err != "" {
 		t.Fatalf("sigma bx wait after approval: %+v", waited)
 	}
-	if prView := runGW(sigmaWork, nil, "gh", "pr", "view", "42", "-R", githubRepo); prView.code != 0 || !strings.Contains(prView.out, "Fixture title") {
-		t.Fatalf("sigma bx gh pr view after capability approval: %+v", prView)
-	}
 
 	// Agents page shows sigma client and grouped repo-dev capability.
 	agentsResp, err := ui.Get(f.uiOrigin + "/")

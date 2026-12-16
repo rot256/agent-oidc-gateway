@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 )
 
@@ -167,70 +166,6 @@ func TestSelfExecutableAndLookPathExcludingSelf(t *testing.T) {
 	}
 	if got, err := lookPathExcludingSelf("git", func(string) string { return "" }); !errors.Is(err, exec.ErrNotFound) {
 		t.Fatalf("lookPathExcludingSelf(empty PATH, self ./git) = (%q, %v), want ErrNotFound", got, err)
-	}
-}
-
-func TestGitHubHelpersSkipSelfSymlink(t *testing.T) {
-	realGit, err := lookPathExcludingSelf("git", nil)
-	if err != nil {
-		t.Skip("git binary unavailable in PATH")
-	}
-	selfExe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	dir := t.TempDir()
-	selfDir := filepath.Join(dir, "self-bin")
-	if err := os.Mkdir(selfDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(selfExe, filepath.Join(selfDir, "git")); err != nil {
-		t.Fatal(err)
-	}
-
-	repoDir := filepath.Join(dir, "repo")
-	if err := os.Mkdir(repoDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	runGit := func(args ...string) {
-		t.Helper()
-		cmd := exec.Command(realGit, append([]string{"-C", repoDir}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v (%s)", args, err, out)
-		}
-	}
-	runGit("init", "-b", "agent/demo/fix")
-	runGit("remote", "add", "origin", "https://github.com/Acme/widgets.git")
-
-	// PATH containing only a symlink to gw itself -> fails with "git not found in PATH".
-	selfOnlyEnv := func(k string) string {
-		if k == "PATH" {
-			return selfDir
-		}
-		return ""
-	}
-	if _, err := ResolveGitHubRepo(t.Context(), repoDir, "", false, selfOnlyEnv); err == nil || !strings.Contains(err.Error(), "git not found in PATH") {
-		t.Fatalf("ResolveGitHubRepo(self only) err = %v, want error containing %q", err, "git not found in PATH")
-	}
-	if _, err := CurrentGitBranch(t.Context(), repoDir, selfOnlyEnv); err == nil || !strings.Contains(err.Error(), "git not found in PATH") {
-		t.Fatalf("CurrentGitBranch(self only) err = %v, want error containing %q", err, "git not found in PATH")
-	}
-
-	// Self symlink ahead of real git -> skips self and uses real git.
-	mixedEnv := func(k string) string {
-		if k == "PATH" {
-			return selfDir + ":" + filepath.Dir(realGit)
-		}
-		return ""
-	}
-	gotRepo, err := ResolveGitHubRepo(t.Context(), repoDir, "", false, mixedEnv)
-	if err != nil || gotRepo != "Acme/widgets" {
-		t.Fatalf("ResolveGitHubRepo(self then real) = (%q, %v), want (%q, nil)", gotRepo, err, "Acme/widgets")
-	}
-	gotBranch, err := CurrentGitBranch(t.Context(), repoDir, mixedEnv)
-	if err != nil || gotBranch != "agent/demo/fix" {
-		t.Fatalf("CurrentGitBranch(self then real) = (%q, %v), want (%q, nil)", gotBranch, err, "agent/demo/fix")
 	}
 }
 

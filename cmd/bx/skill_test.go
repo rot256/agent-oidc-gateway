@@ -17,7 +17,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
-	"github.com/spf13/pflag"
 )
 
 // The agent skill in skill/ must name every command, flag,
@@ -398,18 +397,6 @@ func longFlags(tokens []string) []string {
 	return out
 }
 
-func ghFlagNames(group, canon string) []string {
-	var names []string
-	fs := newGHSubcommandFlagSet(group, canon).fs
-	if group == "project" {
-		fs = newGHProjectFlagSet(canon).fs
-	}
-	fs.VisitAll(func(f *pflag.Flag) {
-		names = append(names, f.Name)
-	})
-	return names
-}
-
 func TestSkillCommandsAndFlags(t *testing.T) {
 	checkSkillCommandsAndFlags(t, loadSkill(t), t.Errorf)
 }
@@ -477,11 +464,9 @@ func checkSkillCommandsAndFlags(t *testing.T, pages []skillPage, errorf func(for
 				continue
 			}
 			switch name {
-			case "gh":
-				checkSkillGHInvocation(errorf, inv[1:], u)
 			case "ssh":
 				checkSkillSSHInvocation(errorf, inv[1:], u)
-			case "run", "aws", "cf", "hcloud", "git":
+			case "gh", "run", "aws", "cf", "hcloud", "git":
 				// Native tool flags.
 			default:
 				for _, f := range longFlags(inv[1:]) {
@@ -490,66 +475,6 @@ func checkSkillCommandsAndFlags(t *testing.T, pages []skillPage, errorf func(for
 					}
 				}
 			}
-		}
-	}
-}
-
-func checkSkillGHInvocation(errorf func(format string, args ...any), args []string, unit string) {
-	if len(args) < 2 {
-		return
-	}
-	group, sub := args[0], args[1]
-	routes, ok := ghRoutedSubcommands[group]
-	if !ok {
-		errorf("skill shows `bx gh %s`, which is not Bxtion-routed, in %q", group, unit)
-		return
-	}
-	canon, ok := routes[sub]
-	if !ok {
-		errorf("skill shows `bx gh %s %s`, which is not Bxtion-routed, in %q", group, sub, unit)
-		return
-	}
-	known := ghFlagNames(group, canon)
-	for _, f := range longFlags(args[2:]) {
-		if !slices.Contains(known, f) {
-			errorf("skill shows unknown flag `bx gh %s %s --%s` in %q", group, sub, f, unit)
-		}
-	}
-}
-
-func TestSkillGHRoutes(t *testing.T) {
-	page := skillPageNamed(t, loadSkill(t), "references/github.md")
-	for group, routes := range ghRoutedSubcommands {
-		for alias, canon := range routes {
-			prefix := "bx gh " + group + " " + canon
-			var row string
-			for _, u := range page.rows {
-				if u == prefix || strings.HasPrefix(u, prefix+" ") {
-					row = u
-					break
-				}
-			}
-			if row == "" {
-				t.Errorf("github.md has no row starting with `%s`", prefix)
-				continue
-			}
-			words := strings.Fields(row)
-			if alias != canon && !slices.Contains(words, alias) {
-				t.Errorf("github.md row for `%s` does not name alias `%s`", prefix, alias)
-			}
-			for _, f := range ghFlagNames(group, canon) {
-				if f == "help" || f == "repo" {
-					continue
-				}
-				if !slices.Contains(longFlags(words), f) {
-					t.Errorf("github.md row for `%s` does not name `--%s`", prefix, f)
-				}
-			}
-		}
-	}
-	for _, f := range []string{"--repo", "--help"} {
-		if !strings.Contains(page.text, f) {
-			t.Errorf("github.md does not name the routed persistent flag %s", f)
 		}
 	}
 }

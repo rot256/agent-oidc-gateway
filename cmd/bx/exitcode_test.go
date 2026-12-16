@@ -23,8 +23,7 @@ func TestExitCodeHelpTextMatchesConstants(t *testing.T) {
 		{exitOK, fmt.Sprintf("  %d   Approved or command completed", exitOK)},
 		{exitError, fmt.Sprintf("  %d   Operational, policy, or canceled-request error", exitError)},
 		{exitUsage, fmt.Sprintf("  %d   Invalid command or flag usage", exitUsage)},
-		{exitGHUnsupportedHost, fmt.Sprintf("  %d   Unsupported host for bx gh (github.com only)", exitGHUnsupportedHost)},
-		{exitMissingGrant, fmt.Sprintf("  %d   No matching provider grant (or authentication required for bx gh)", exitMissingGrant)},
+		{exitMissingGrant, fmt.Sprintf("  %d   No matching provider grant", exitMissingGrant)},
 		{exitPending, fmt.Sprintf("  %d  Request is pending human approval", exitPending)},
 		{exitDeclined, fmt.Sprintf("  %d  Request was declined", exitDeclined)},
 		{exitExpired, fmt.Sprintf("  %d  Request expired", exitExpired)},
@@ -52,18 +51,9 @@ func TestExitCodeHelpTextMatchesConstants(t *testing.T) {
 	}
 }
 
-func TestExitCodeAliasesAndSignalHelper(t *testing.T) {
+func TestExitCodeSignalHelper(t *testing.T) {
 	t.Parallel()
 
-	if exitGHError != exitError {
-		t.Errorf("exitGHError = %d, want exitError (%d)", exitGHError, exitError)
-	}
-	if exitGHCancel != exitUsage {
-		t.Errorf("exitGHCancel = %d, want exitUsage (%d)", exitGHCancel, exitUsage)
-	}
-	if exitGHAuth != exitMissingGrant {
-		t.Errorf("exitGHAuth = %d, want exitMissingGrant (%d)", exitGHAuth, exitMissingGrant)
-	}
 	if got := exitForSignal(syscall.SIGTERM); got != exitSignalBase+exitCode(syscall.SIGTERM) {
 		t.Errorf("exitForSignal(SIGTERM) = %d, want %d", got, 128+int(syscall.SIGTERM))
 	}

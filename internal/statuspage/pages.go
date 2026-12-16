@@ -403,7 +403,7 @@ func repoPermissionBadge(permission, fallback string) rightBadge {
 }
 
 var permissionActions = map[string]string{
-	githubpolicy.PermToken:             githubpolicy.TokenLabel,
+	githubpolicy.PermFull:              githubpolicy.TokenLabel,
 	githubpolicy.PermContentsRead:      "GitHub Contents:Read",
 	githubpolicy.PermContentsWrite:     "GitHub Contents:Write",
 	githubpolicy.PermPullRequestsRead:  "GitHub PR:Read",
@@ -456,15 +456,15 @@ func newPermissionRow(pair grants.Pair, repoName string, scope []grants.Pair) (p
 	row := permissionRow{
 		IconKind: permissionIconKind(pair.Permission),
 		Action:   permissionAction(pair.Permission), Target: pair.Target.String(),
-		Dangerous:   pair.Permission == "hcloud:dangerous" || pair.Permission == "hetzner:storage:dangerous" || pair.Permission == githubpolicy.PermToken,
-		GitHubToken: pair.Permission == githubpolicy.PermToken,
+		Dangerous:   pair.Permission == "hcloud:dangerous" || pair.Permission == "hetzner:storage:dangerous" || pair.Permission == githubpolicy.PermFull,
+		GitHubToken: pair.Permission == githubpolicy.PermFull,
 		Scoped:      scope != nil,
 	}
 	if row.GitHubToken {
 		row.GitHubTokenWarning = githubpolicy.TokenWarning
 	}
 	if row.Action == "" || pair.Target.Kind < grants.TargetNone || pair.Target.Kind >= grantval.TargetKindCount ||
-		(pair.Target.Kind == grants.TargetNone && !sshpolicy.IsSignPermission(pair.Permission) && pair.Permission != logpolicy.PermLogs && pair.Permission != githubpolicy.PermToken) ||
+		(pair.Target.Kind == grants.TargetNone && !sshpolicy.IsSignPermission(pair.Permission) && pair.Permission != logpolicy.PermLogs && pair.Permission != githubpolicy.PermFull) ||
 		(pair.Target.Kind != grants.TargetNone && strings.TrimSpace(row.Target) == "") {
 		return row, false
 	}

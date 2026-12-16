@@ -45,52 +45,9 @@ const (
 	scenarioRepoSlug = "Octo/Widgets"
 	scenarioRepoID   = int64(123)
 	scenarioGHToken  = "ghp_scenario_fixture_token_0123456789"
-	scenarioDate     = "2026-12-07T00:00:00Z"
 )
 
-type scenarioPR struct {
-	Number  int
-	Title   string
-	Body    string
-	HeadRef string
-	HeadSHA string
-	BaseRef string
-	State   string
-	Merged  bool
-}
-
-type scenarioFakeGitHubAPI struct {
-	t      *testing.T
-	gitBin string
-	upBare string
-
-	mu  sync.Mutex
-	prs map[int]*scenarioPR
-}
-
-func startScenarioFakeGitHubAPI(t *testing.T, gitBin, upBare string) (*scenarioFakeGitHubAPI, *httptest.Server) {
-	t.Helper()
-	api := &scenarioFakeGitHubAPI{
-		t:      t,
-		gitBin: gitBin,
-		upBare: upBare,
-		prs:    make(map[int]*scenarioPR),
-	}
-	srv := httptest.NewTLSServer(api)
-	t.Cleanup(srv.Close)
-	return api, srv
-}
-
-func (f *scenarioFakeGitHubAPI) refSHA(ref string) string {
-	env := []string{"PATH=" + filepath.Dir(f.gitBin) + ":/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C"}
-	code, out, _ := runSubprocess(f.t, f.upBare, env, nil, f.gitBin, "rev-parse", "refs/heads/"+ref)
-	if code != 0 {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
-}
-
-func (f *scenarioFakeGitHubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func scenarioRepository(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Authorization") != "Bearer "+scenarioGHToken {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -111,227 +68,10 @@ func (f *scenarioFakeGitHubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request
 	case r.Method == http.MethodGet && (strings.EqualFold(r.URL.Path, "/repos/"+scenarioRepoSlug) || r.URL.Path == idPrefix):
 		writeJSON(http.StatusOK, repoObj)
 
-	case r.Method == http.MethodPost && r.URL.Path == idPrefix+"/pulls":
-		var in struct {
-			Title string `json:"title"`
-			Body  string `json:"body"`
-			Head  string `json:"head"`
-			Base  string `json:"base"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			http.Error(w, "bad json", http.StatusBadRequest)
-			return
-		}
-		headSHA := f.refSHA(in.Head)
-		if headSHA == "" {
-			http.Error(w, "head branch not found", http.StatusUnprocessableEntity)
-			return
-		}
-		f.mu.Lock()
-		num := len(f.prs) + 1
-		pr := &scenarioPR{
-			Number:  num,
-			Title:   in.Title,
-			Body:    in.Body,
-			HeadRef: in.Head,
-			HeadSHA: headSHA,
-			BaseRef: in.Base,
-			State:   "open",
-		}
-		f.prs[num] = pr
-		f.mu.Unlock()
-		writeJSON(http.StatusCreated, f.restPR(pr, repoObj))
-
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, idPrefix+"/pulls/"):
-		rest := strings.TrimPrefix(r.URL.Path, idPrefix+"/pulls/")
-		if strings.HasSuffix(rest, "/comments") {
-			writeJSON(http.StatusOK, []any{})
-			return
-		}
-		num, err := strconv.Atoi(rest)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		f.mu.Lock()
-		pr := f.prs[num]
-		f.mu.Unlock()
-		if pr == nil {
-			http.NotFound(w, r)
-			return
-		}
-		writeJSON(http.StatusOK, f.restPR(pr, repoObj))
-
-	case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, idPrefix+"/pulls/") && strings.HasSuffix(r.URL.Path, "/merge"):
-		numStr := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, idPrefix+"/pulls/"), "/merge")
-		num, err := strconv.Atoi(numStr)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		var in struct {
-			SHA    string `json:"sha"`
-			Method string `json:"merge_method"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			http.Error(w, "bad json", http.StatusBadRequest)
-			return
-		}
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		pr := f.prs[num]
-		if pr == nil {
-			http.NotFound(w, r)
-			return
-		}
-		if in.SHA != pr.HeadSHA {
-			writeJSON(http.StatusConflict, map[string]any{"message": "Head branch was modified"})
-			return
-		}
-		pr.Merged = true
-		pr.State = "closed"
-		writeJSON(http.StatusOK, map[string]any{"merged": true, "sha": pr.HeadSHA})
-
-	case r.Method == http.MethodPost && r.URL.Path == "/graphql":
-		writeJSON(http.StatusOK, f.handleGraphQL(r))
-
 	default:
-		f.t.Errorf("unexpected fake GitHub API call: %s %s", r.Method, r.URL.Path)
+		t.Errorf("unexpected fake GitHub API call: %s %s", r.Method, r.URL.Path)
 		http.NotFound(w, r)
 	}
-}
-
-func (f *scenarioFakeGitHubAPI) restPR(pr *scenarioPR, repoObj map[string]any) map[string]any {
-	baseSHA := f.refSHA(pr.BaseRef)
-	return map[string]any{
-		"number":   pr.Number,
-		"node_id":  fmt.Sprintf("PR%d", pr.Number),
-		"title":    pr.Title,
-		"body":     pr.Body,
-		"state":    pr.State,
-		"draft":    false,
-		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", scenarioRepoSlug, pr.Number),
-		"head":     map[string]any{"ref": pr.HeadRef, "sha": pr.HeadSHA, "repo": repoObj},
-		"base":     map[string]any{"ref": pr.BaseRef, "sha": baseSHA, "repo": repoObj},
-	}
-}
-
-func (f *scenarioFakeGitHubAPI) handleGraphQL(r *http.Request) map[string]any {
-	var in struct {
-		Query     string `json:"query"`
-		Variables struct {
-			Number int `json:"number"`
-		} `json:"variables"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		f.t.Errorf("decode graphql: %v", err)
-		return nil
-	}
-	f.mu.Lock()
-	pr := f.prs[in.Variables.Number]
-	var prCopy scenarioPR
-	if pr != nil {
-		prCopy = *pr
-	}
-	f.mu.Unlock()
-	if pr == nil {
-		return map[string]any{"data": map[string]any{"repository": map[string]any{
-			"databaseId": strconv.FormatInt(scenarioRepoID, 10), "nameWithOwner": scenarioRepoSlug, "item": nil,
-		}}}
-	}
-
-	emptyPage := map[string]any{
-		"nodes":      []any{},
-		"totalCount": 0,
-		"pageInfo":   map[string]any{"hasNextPage": false, "endCursor": ""},
-	}
-	state := "OPEN"
-	if prCopy.Merged {
-		state = "MERGED"
-	} else if prCopy.State == "closed" {
-		state = "CLOSED"
-	}
-	repoIDStr := strconv.FormatInt(scenarioRepoID, 10)
-	repoRef := map[string]any{"databaseId": repoIDStr}
-
-	if strings.Contains(in.Query, "GatewayMergeGuard") {
-		return map[string]any{"data": map[string]any{"repository": map[string]any{
-			"databaseId":       repoIDStr,
-			"nameWithOwner":    scenarioRepoSlug,
-			"defaultBranchRef": map[string]any{"name": "main"},
-			"item": map[string]any{
-				"number":              prCopy.Number,
-				"baseRefName":         prCopy.BaseRef,
-				"headRefName":         prCopy.HeadRef,
-				"headRefOid":          prCopy.HeadSHA,
-				"isInMergeQueue":      false,
-				"isMergeQueueEnabled": false,
-				"baseRepository":      repoRef,
-				"headRepository":      repoRef,
-			},
-		}}}
-	}
-
-	baseSHA := f.refSHA(prCopy.BaseRef)
-	item := map[string]any{
-		"id":                  fmt.Sprintf("PR%d", prCopy.Number),
-		"number":              prCopy.Number,
-		"title":               prCopy.Title,
-		"body":                prCopy.Body,
-		"state":               state,
-		"url":                 fmt.Sprintf("https://github.com/%s/pull/%d", scenarioRepoSlug, prCopy.Number),
-		"closed":              prCopy.State == "closed",
-		"authorAssociation":   "OWNER",
-		"createdAt":           scenarioDate,
-		"updatedAt":           scenarioDate,
-		"reactionGroups":      []any{},
-		"changedFiles":        1,
-		"isDraft":             false,
-		"merged":              prCopy.Merged,
-		"isCrossRepository":   false,
-		"maintainerCanModify": false,
-		"baseRefName":         prCopy.BaseRef,
-		"baseRefOid":          baseSHA,
-		"headRefName":         prCopy.HeadRef,
-		"headRefOid":          prCopy.HeadSHA,
-		"mergeable":           "MERGEABLE",
-		"mergeStateStatus":    "CLEAN",
-		"checks":              map[string]any{"nodes": []any{}},
-		"assigneePage":        emptyPage,
-		"labelPage":           emptyPage,
-		"projectPage":         emptyPage,
-		"milestone":           nil,
-		"commentPage":         emptyPage,
-		"additions":           1,
-		"deletions":           0,
-		"reviewDecision":      "APPROVED",
-		"reviewPage":          emptyPage,
-		"requestPage":         emptyPage,
-		"filesPage":           emptyPage,
-		"repository":          map[string]any{"databaseId": scenarioRepoID, "nameWithOwner": scenarioRepoSlug},
-	}
-	repo := map[string]any{
-		"databaseId":       repoIDStr,
-		"nameWithOwner":    scenarioRepoSlug,
-		"hasIssuesEnabled": true,
-		"item":             item,
-	}
-	if strings.Contains(in.Query, "scope:pullRequest") {
-		repo["scope"] = map[string]any{
-			"id":          fmt.Sprintf("PR%d", prCopy.Number),
-			"headRefName": prCopy.HeadRef,
-			"scope":       map[string]any{"databaseId": scenarioRepoID, "nameWithOwner": scenarioRepoSlug},
-		}
-	}
-	return map[string]any{"data": map[string]any{"repository": repo}}
-}
-
-type scenarioContext struct {
-	gwBin      string
-	cloneDir   string
-	env        []string
-	branchName string
-	headSHA    string
 }
 
 // TestGitScenarioEndToEnd runs a full offline agent workflow against an
@@ -339,7 +79,7 @@ type scenarioContext struct {
 // fake GitHub API: init -> auto-approved request -> clone -> signed commit +
 // git verify-commit -> push under agent/<name>/ -> refused pushes (outside
 // prefix, force push, branch delete) and wrong-author commit -> upstream change
-// + fetch/pull -> PR create/view/merge with expected head SHA -> mid-session
+// + fetch/pull -> mid-session
 // grant revocation causing subsequent push and signing to fail with bx add hints.
 func TestGitScenarioEndToEnd(t *testing.T) {
 	t.Parallel()
@@ -429,7 +169,8 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	})
 
 	// Fake GitHub REST + GraphQL API backed by the local bare repo.
-	_, fakeGH := startScenarioFakeGitHubAPI(t, gitBin, upBare)
+	fakeGH := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { scenarioRepository(t, w, r) }))
+	t.Cleanup(fakeGH.Close)
 
 	gwHostSigner, gwHostPEM, _ := sshTestKeyPair(t)
 	_, gwCAPEM, _ := sshTestKeyPair(t)
@@ -753,8 +494,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	// Bxtion's git relay (not a recording server).
 	runScenarioRelayCloneShapes(t, gitBin, gwBin, wsDir, env, upBare, upMainOID, "agent/"+agentName+"/submodule", cloneDir)
 
-	// 8. PR create / view / merge with expected head SHA (merge into main
-	// requires contents:write on main, which an operator approves).
+	// 8. Approve a main branch grant before testing revocation.
 	code, mainOut, errOut := runSubprocess(t, wsDir, env, nil, gwBin, "add",
 		"github:contents:write="+scenarioRepoSlug+"@main",
 	)
@@ -771,14 +511,6 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	if _, err := unlocked.ApproveRequest(approveCtx, mainRequest, "operator", nil); err != nil {
 		t.Fatalf("approve @main: %v", err)
 	}
-	runScenarioPRLifecycle(t, scenarioContext{
-		gwBin:      gwBin,
-		cloneDir:   cloneDir,
-		env:        env,
-		branchName: ownBranch,
-		headSHA:    featOID,
-	})
-
 	// 9. Revoke grants mid-session: the approved main grant ends, so the next
 	// push to main fails with a bx add hint, while standing access (signing
 	// and the agent's own branches) is not a grant and keeps working.

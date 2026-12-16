@@ -153,16 +153,9 @@ func TestAutoOnlyGrantableMatchesDiscoveryAndAdvice(t *testing.T) {
 		}
 	}
 
-	res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "ssh:box1:agent", Target: "box1"}, {Permission: "sign:tag"}},
-		public:   true,
-	})
-	if err != nil {
-		t.Fatalf("RequestAccess auto-only box+sign:tag under intent: %v", err)
-	}
-	if res.Status != RequestApproved || !res.GrantedImmediately || jevState.callCount() != 2 {
-		t.Fatalf("bx add result: status=%v immediate=%v decider_calls=%d", res.Status, res.GrantedImmediately, jevState.callCount())
+	before := jevState.callCount()
+	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: id, Pairs: []PairInput{{Permission: "ssh:box1:agent", Target: "box1"}, {Permission: "sign:tag"}}, public: true}); err == nil || jevState.callCount() != before {
+		t.Fatal("explicit auto-only request should fail without a decision")
 	}
 	if boxHidden || signTagRefused || implicitAdvice.Refused || implicitAdvice.RequiresIntent {
 		t.Errorf("inconsistent discovery/advice with live intent: boxHidden=%v signTagRefused=%v advice=%+v",
@@ -192,12 +185,8 @@ func TestOwnerRevokeAutoGrantInvalidatesIntentCache(t *testing.T) {
 	}
 	approveIntentForTest(t, mgr, created.RequestID, "alice")
 
-	res1, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		public:   true,
-	})
-	if err != nil || !res1.GrantedImmediately || jevState.callCount() != 1 {
+	res1, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+	if err != nil || res1 == nil || jevState.callCount() != 1 {
 		t.Fatalf("initial auto-approve: res=%+v err=%v calls=%d", res1, err, jevState.callCount())
 	}
 
@@ -230,20 +219,14 @@ func TestOwnerRevokeAutoGrantInvalidatesIntentCache(t *testing.T) {
 
 	// Next request must consult the decider again (now denying -> escalates to pending).
 	approve.Store(false)
-	res2, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		public:   true,
-	})
-	if err != nil {
-		t.Fatalf("RequestAccess after owner revoke: %v", err)
+	res2, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+	if err == nil || res2 != nil {
+		t.Fatal("denial granted")
 	}
 	if jevState.callCount() != 2 {
 		t.Fatalf("decider callCount = %d, want 2 (must not hit cache after owner revoke)", jevState.callCount())
 	}
-	if res2.GrantedImmediately || res2.Status != RequestPending {
-		t.Fatalf("want escalation to pending after owner revoke + decider deny, got %+v", res2)
-	}
+
 }
 
 // TestIntentCacheAndDenyCacheBoundedAndPruned verifies L7: both per-intent
@@ -336,13 +319,9 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 		approveIntentForTest(t, mgr, created.RequestID, "alice")
 
 		// 1st explicit bx add: calls decider (deny) -> escalates to pending.
-		res1, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-			Identity: id,
-			Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-			public:   true,
-		})
-		if err != nil || res1.GrantedImmediately || res1.Status != RequestPending {
-			t.Fatalf("first denied add = (%+v, %v), want pending", res1, err)
+		res1, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+		if err == nil || res1 != nil {
+			t.Fatal("denial granted")
 		}
 		if jevState.callCount() != 1 {
 			t.Fatalf("callCount = %d, want 1", jevState.callCount())
@@ -350,13 +329,9 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 
 		// Advance clock 1 hour (still inside 4h intent lifetime) -> cached denial hits!
 		curNow = curNow.Add(1 * time.Hour)
-		res2, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-			Identity: id,
-			Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-			public:   true,
-		})
-		if err != nil || res2.GrantedImmediately || res2.Status != RequestPending {
-			t.Fatalf("cached denied add = (%+v, %v), want pending", res2, err)
+		res2, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+		if err == nil || res2 != nil {
+			t.Fatal("cached denial granted")
 		}
 		if jevState.callCount() != 1 {
 			t.Fatalf("expected 0 extra decider calls under denial-cache=intent, got %d", jevState.callCount())
@@ -397,11 +372,7 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 		}
 		approveIntentForTest(t, mgr, created.RequestID, "alice")
 
-		if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-			Identity: id,
-			Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-			public:   true,
-		}); err == nil {
+		if _, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app"); err == nil {
 			t.Fatal("expected refuse fallback error on denied add")
 		}
 		if jevState.callCount() != 1 {
@@ -409,11 +380,7 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 		}
 		// At +20s: still cached -> 0 new calls, still refused.
 		curNow = curNow.Add(20 * time.Second)
-		if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-			Identity: id,
-			Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-			public:   true,
-		}); err == nil {
+		if _, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app"); err == nil {
 			t.Fatal("expected refuse fallback error on cached denial")
 		}
 		if jevState.callCount() != 1 {
@@ -421,11 +388,7 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 		}
 		// At +31s: denial cache expired -> decider called again.
 		curNow = curNow.Add(11 * time.Second)
-		if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-			Identity: id,
-			Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-			public:   true,
-		}); err == nil {
+		if _, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app"); err == nil {
 			t.Fatal("expected refuse fallback error after denial cache expiry")
 		}
 		if jevState.callCount() != 2 {
@@ -452,12 +415,8 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 		}
 		approveIntentForTest(t, mgr, created.RequestID, "alice")
 
-		res1, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-			Identity: id,
-			Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-			public:   true,
-		})
-		if err != nil || !res1.GrantedImmediately || jevState.callCount() != 1 {
+		res1, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+		if err != nil || res1 == nil || jevState.callCount() != 1 {
 			t.Fatalf("first approve = (%+v, %v) calls=%d", res1, err, jevState.callCount())
 		}
 		core, err := mgr.getCore()
@@ -469,12 +428,8 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 		if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{res1.GrantID}}); err != nil {
 			t.Fatal(err)
 		}
-		res2, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-			Identity: id,
-			Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-			public:   true,
-		})
-		if err != nil || !res2.GrantedImmediately || jevState.callCount() != 1 {
+		res2, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+		if err != nil || res2 == nil || jevState.callCount() != 1 {
 			t.Fatalf("at +5m expected cache hit: res=%+v err=%v calls=%d", res2, err, jevState.callCount())
 		}
 		// Release at +11m -> approval-cache expired -> fresh decider call!
@@ -482,12 +437,8 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 		if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{res2.GrantID}}); err != nil {
 			t.Fatal(err)
 		}
-		res3, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-			Identity: id,
-			Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-			public:   true,
-		})
-		if err != nil || !res3.GrantedImmediately || jevState.callCount() != 2 {
+		res3, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+		if err != nil || res3 == nil || jevState.callCount() != 2 {
 			t.Fatalf("at +11m expected cache expiry and fresh decider call: res=%+v err=%v calls=%d", res3, err, jevState.callCount())
 		}
 	})

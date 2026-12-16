@@ -189,7 +189,7 @@ type CapabilityTargetKind string
 
 const (
 	// CapabilityTargetKindNone indicates the permission takes no target
-	// (bare permission name, e.g. github:token, sign:commit, gateway:logs).
+	// (bare permission name, e.g. github:full, sign:commit, gateway:logs).
 	CapabilityTargetKindNone CapabilityTargetKind = "none"
 	// CapabilityTargetKindRequired indicates the permission requires a target
 	// described by TargetSyntax (and optional TargetNote / TargetExamples).

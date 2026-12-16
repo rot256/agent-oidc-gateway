@@ -678,7 +678,7 @@ func effectiveAgentName(agentName string) string {
 func (c *Config) activeClientPaths(client string) []accessPath {
 	var out []accessPath
 	for _, p := range c.clientPaths(client) {
-		if p.entry.None || p.entry.Auto || len(p.entry.Principals) > 0 {
+		if p.entry.None || (c.intentsAllowed() && p.entry.Auto) || len(p.entry.Principals) > 0 {
 			out = append(out, p)
 		}
 	}

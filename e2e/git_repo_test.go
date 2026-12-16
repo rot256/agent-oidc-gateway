@@ -264,9 +264,6 @@ func TestIntegrationGWGitMissingRepository(t *testing.T) {
 		t.Fatalf("fetch %+v, push %+v: want exit 128", fetch, push)
 	}
 
-	view := g.gw(t, "gh", "issue", "view", "1", "-R", missing)
-	requireCommandResult(t, view, commandResult{code: 1,
-		err: "bx gh: Bxtion error (404 repo_not_found): GitHub repository not found, or Bxtion's GitHub credential cannot access it; check OWNER/REPO\n"})
 	if logs := g.gwLogs(); !strings.Contains(logs, `"reason":"repo_not_found"`) || !strings.Contains(logs, `"msg":"github_repo_check_failed"`) {
 		t.Fatalf("Bxtion log lacks the repo_not_found cause:\n%s", logs)
 	}
@@ -436,8 +433,6 @@ func TestIntegrationGWStaleEnrollment(t *testing.T) {
 			for _, cmd := range []string{"caps", "status", "docs"} {
 				requireCommandResult(t, g.gw(t, cmd), commandResult{code: 1, err: "bx " + cmd + ": " + tc.want + "\n"})
 			}
-			// bx gh exits as gh does for an authentication failure.
-			requireCommandResult(t, g.gw(t, "gh", "issue", "view", "1", "-R", "acme/widgets"), commandResult{code: 4, err: "bx gh: " + tc.want + "\n"})
 			if got := g.gw(t, "git", "ls-remote", "git@github.com:acme/widgets.git"); got.code == 0 || !strings.Contains(got.err, tc.want) {
 				t.Fatalf("bx git over the stale enrollment: %+v", got)
 			}

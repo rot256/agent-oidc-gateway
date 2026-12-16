@@ -68,6 +68,7 @@ type scopedJob struct {
 }
 
 type scopedWorkflow struct {
+	Path string `json:"path,omitempty"`
 	workflow
 	APIURL string `json:"url,omitempty"`
 }
@@ -96,6 +97,9 @@ func projectScopedActions(body []byte, plan policy.REST, id int64, authorize pol
 			return nil, policy.ErrUpstreamResponse
 		}
 		for i := range result.WorkflowRuns {
+			if plan.ID != 0 && result.WorkflowRuns[i].WorkflowID != plan.ID {
+				return nil, policy.ErrRepositoryChanged
+			}
 			if err := result.WorkflowRuns[i].project(slug, id, authorize); err != nil {
 				return nil, err
 			}
@@ -132,7 +136,7 @@ func projectScopedActions(body []byte, plan policy.REST, id int64, authorize pol
 		return strictjson.Marshal(result)
 	case policy.WorkflowView:
 		var result scopedWorkflow
-		if strictjson.Unmarshal(body, &result) != nil || result.ID != plan.ID {
+		if strictjson.Unmarshal(body, &result) != nil || (plan.ID != 0 && result.ID != plan.ID) || (plan.ID == 0 && result.Path != ".github/workflows/"+plan.Suffix[2]) {
 			return nil, policy.ErrUpstreamResponse
 		}
 		if err := result.project(slug, id); err != nil {

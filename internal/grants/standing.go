@@ -38,7 +38,7 @@ const (
 // time by the writes the identity holds then. Reading Bxtion’s log
 // always needs a grant.
 var standingClasses = map[string]StandingClass{
-	githubpolicy.PermToken:             StandingAllowed,
+	githubpolicy.PermFull:              StandingAllowed,
 	githubpolicy.PermContentsRead:      StandingAllowed,
 	githubpolicy.PermContentsWrite:     StandingAllowed,
 	githubpolicy.PermPullRequestsRead:  StandingAllowed,

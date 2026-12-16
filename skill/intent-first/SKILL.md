@@ -51,10 +51,12 @@ bx git checkout -b agent/<name>/fix-flaky-relay-test
 # edit, then:
 bx git commit -am "test: make relay completion grid deterministic"
 bx git push -u origin HEAD
-bx gh pr create -R acme/widgets --title "..." --body "..."
+bx gh pr list -R acme/widgets
 ```
 
-The same goes for `bx run gh`, `bx ssh`, `bx aws`, `bx cf`, `bx hcloud` and
+Native `gh` supports scoped issue and PR creation, comments and reruns.
+Workflow dispatch requires an operator rule and standing or manual access.
+The same intent flow applies to `bx ssh`, `bx aws`, `bx cf`, `bx hcloud` and
 `bx run` with secrets.
 
 ## When something is refused

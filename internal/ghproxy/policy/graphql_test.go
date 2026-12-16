@@ -106,7 +106,9 @@ func TestRESTReadRegistration(t *testing.T) {
 	}
 	for _, request := range []struct{ method, path, query string }{
 		{http.MethodPost, "/repos/Acme/Widgets/readme", ""},
-		{http.MethodGet, "/repos/Acme/Widgets/readme", "ref=main"},
+		{http.MethodGet, "/repos/Acme/Widgets", "ref=main"},
+		{http.MethodGet, "/repos/Acme/Widgets/readme", "ref=bad..branch"},
+		{http.MethodGet, "/repos/Acme/Widgets/readme", "ref=main&ref=other"},
 		{http.MethodGet, "/repos/Acme/Widgets/readme/extra", ""},
 		{http.MethodGet, "/repos/Acme%2fother/Widgets/readme", ""},
 	} {

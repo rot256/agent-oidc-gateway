@@ -308,6 +308,7 @@ func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities, emit
 		ids.Close()
 		return nil, err
 	}
+	core.restoreApprovals(m.enrollment)
 	if core.cf != nil && cfg.AgentIdentity != nil {
 		core.cf.Start()
 	}

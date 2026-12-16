@@ -694,6 +694,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		}
 	}
 
+	c.approvalsDirty.Store(true)
 	var firstGrantID string
 	if len(grantIDs) > 0 {
 		firstGrantID = grantIDs[0]

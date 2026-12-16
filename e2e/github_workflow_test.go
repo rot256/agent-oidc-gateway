@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,19 +28,14 @@ import (
 
 // workflowGitHub models the GitHub REST API the skill's workflow reaches
 // as GitHub behaves: repository names match case-insensitively and answer
-// with the canonical name, unknown repositories are 404, and a pull request
-// needs its head branch to exist in the repository (the upstream git
-// server's bare repository). fault, when set, answers matching requests
-// first, as GitHub does in a situation such as a rate limit.
+// with the canonical name and unknown repositories return 404.
 type workflowGitHub struct {
 	t         *testing.T
 	token     string
 	canonical string // owner/repo as GitHub spells it
 	id        int64
-	bare      string
-	fault     atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
-	mu        sync.Mutex
-	pulls     []map[string]any
+
+	fault atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
 }
 
 func (gh *workflowGitHub) setFault(t *testing.T, respond func(http.ResponseWriter, *http.Request) bool) {
@@ -73,30 +67,6 @@ func (gh *workflowGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(http.StatusNotFound, map[string]any{"message": "Not Found", "documentation_url": "https://docs.github.com/rest/repos/repos#get-a-repository"})
 	case r.Method == http.MethodGet && r.URL.Path == byID:
 		reply(http.StatusOK, repo)
-	case r.Method == http.MethodPost && r.URL.Path == byID+"/pulls":
-		var in struct {
-			Title, Head, Base, Body string
-			Draft                   bool
-		}
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			reply(http.StatusBadRequest, map[string]any{"message": "Problems parsing JSON"})
-			return
-		}
-		tip, err := exec.Command("git", "-C", gh.bare, "rev-parse", "--verify", "refs/heads/"+in.Head).Output()
-		if err != nil {
-			reply(http.StatusUnprocessableEntity, map[string]any{"message": "Validation Failed",
-				"errors": []any{map[string]any{"resource": "PullRequest", "field": "head", "code": "invalid"}}})
-			return
-		}
-		gh.mu.Lock()
-		defer gh.mu.Unlock()
-		n := len(gh.pulls) + 1
-		pr := map[string]any{"number": n, "title": in.Title, "body": in.Body, "state": "open", "draft": in.Draft,
-			"html_url": "https://github.com/" + gh.canonical + "/pull/" + strconv.Itoa(n),
-			"head":     map[string]any{"ref": in.Head, "sha": strings.TrimSpace(string(tip)), "repo": repo},
-			"base":     map[string]any{"ref": in.Base, "repo": repo}}
-		gh.pulls = append(gh.pulls, pr)
-		reply(http.StatusCreated, pr)
 	case r.Method == http.MethodGet && r.URL.Path == "/rate_limit":
 		// Bxtion's token scope check at startup and reload; a
 		// fine-grained token gets no X-OAuth-Scopes header.
@@ -111,7 +81,7 @@ func (gh *workflowGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // (skill/SKILL.md) through the real Bxtion process, the gw
 // binary and models of GitHub's API and git server: bx add for pull
 // requests and signing, human approval in the browser form, bx wait, clone,
-// an own branch, a signed commit, push, bx gh pr create and bx rm --all.
+// an own branch, a signed commit, push and bx rm --all.
 // Reading and pushing the agent's own branches is standing access, as under
 // the usual policy. GitHub spells the repository Acme/Widgets while the
 // agent names it in lowercase throughout (bx add, the clone's remote, gw
@@ -147,7 +117,7 @@ func TestIntegrationSkillWorkflow(t *testing.T) {
 	gwBin := buildRunGW(t, root)
 	gatewayBin := buildGatewayBinary(t)
 	upGit := startIntegrationUpstreamGit(t, owner, repo)
-	gh := &workflowGitHub{t: t, token: ghToken, canonical: canonical, id: repoID, bare: upGit.bare}
+	gh := &workflowGitHub{t: t, token: ghToken, canonical: canonical, id: repoID}
 	srv := httptest.NewUnstartedServer(gh)
 	srv.TLS = &tls.Config{Certificates: []tls.Certificate{pki.leafCert}}
 	srv.StartTLS()
@@ -321,16 +291,6 @@ clients:
 	if commit := mustIntegrationGit(t, upGit.bare, nil, "cat-file", "commit", head); !strings.Contains(commit, "\ngpgsig -----BEGIN SSH SIGNATURE-----\n") {
 		t.Fatalf("pushed commit is not signed:\n%s", commit)
 	}
-	pr := must(t, clone, "gh", "pr", "create", "-R", slug, "--title", "fix: correct typo", "--body", "Fixes a typo.")
-	if !strings.Contains(pr.out, "https://github.com/"+canonical+"/pull/1") {
-		t.Fatalf("bx gh pr create:\n%s", pr.out)
-	}
-	gh.mu.Lock()
-	if len(gh.pulls) != 1 || gh.pulls[0]["head"].(map[string]any)["ref"] != branch || gh.pulls[0]["head"].(map[string]any)["sha"] != head ||
-		gh.pulls[0]["base"].(map[string]any)["ref"] != "main" {
-		t.Errorf("pull requests on GitHub: %v, want one from %s at %s into main", gh.pulls, branch, head)
-	}
-	gh.mu.Unlock()
 	must(t, work, "rm", "--all")
 
 	// 3. GitHub rate limits the repository lookup that precedes every
@@ -368,9 +328,6 @@ clients:
 		} else if wait, _ := strconv.Atoi(m[1]); wait < 140 || wait > 151 {
 			t.Fatalf("bx add: retry after %ds, want GitHub's reset in about 150s", wait)
 		}
-		if got := gw(t, clone, "gh", "repo", "view", slug); got.code != 1 || !strings.Contains(got.err, "(429 rate_limited)") || !strings.Contains(got.err, "(retry after ") {
-			t.Fatalf("bx gh repo view: %+v, want 429 rate_limited with GitHub's retry time", got)
-		}
 	})
 
 	// 4. GitHub refuses the lookup outright (403 with requests left: the
@@ -394,9 +351,6 @@ clients:
 		if got := gw(t, work, "add", "github:pull-requests:write="+slug); got.code == 0 || !strings.Contains(got.err, "pair[0] (upstream_forbidden): GitHub refused Bxtion's lookup of the repository") {
 			t.Fatalf("bx add: %+v, want the pair refused as upstream_forbidden", got)
 		}
-		if got := gw(t, clone, "gh", "repo", "view", slug); got.code != 1 || !strings.Contains(got.err, "(403 upstream_forbidden)") {
-			t.Fatalf("bx gh repo view: %+v, want 403 upstream_forbidden", got)
-		}
 	})
 
 	// 5. The repository was renamed or transferred: GitHub redirects the
@@ -418,9 +372,6 @@ clients:
 		}
 		if got := gw(t, work, "add", "github:pull-requests:write="+slug); got.code == 0 || !strings.Contains(got.out+got.err, "(repository_moved): GitHub reports that this repository was renamed or transferred.") {
 			t.Fatalf("bx add: %+v, want the pair refused as moved", got)
-		}
-		if got := gw(t, clone, "gh", "repo", "view", slug); got.code != 1 || !strings.Contains(got.err, "(404 repository_moved)") {
-			t.Fatalf("bx gh repo view: %+v, want 404 repository_moved", got)
 		}
 	})
 

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	_ "embed"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -97,6 +98,7 @@ type GraphQL struct {
 	Read
 	Request         Request
 	restoreTeamName bool
+	ItemNumber      string
 }
 
 const maxGraphPageSize = 100
@@ -169,6 +171,11 @@ func PlanGraphQL(request Request) (*GraphQL, error) {
 	if err != nil {
 		return nil, ErrInvalid
 	}
+	// Native PR creation shares the repository fragment with its parent.
+	// Expand only the root spread so the projection can check both separately.
+	if spread, ok := repo.SelectionSet[0].(*ast.FragmentSpread); ok && len(repo.SelectionSet) > 1 && len(spread.Directives) == 0 && len(spread.Definition.Directives) == 0 && spread.Definition.TypeCondition == "Repository" {
+		repo.SelectionSet = append(slices.Clone(spread.Definition.SelectionSet), repo.SelectionSet[1:]...)
+	}
 	if err := plan.register(schema, repo.SelectionSet, vars); err != nil {
 		return nil, err
 	}
@@ -225,6 +232,7 @@ func (p *GraphQL) register(schema *ast.Schema, fields ast.SelectionSet, vars map
 			if !positiveGraphInt(f.ArgumentMap(vars)["number"], math.MaxInt32) {
 				return ErrInvalid
 			}
+			p.ItemNumber = fmt.Sprint(f.ArgumentMap(vars)["number"])
 			item = IssueView
 			if f.Name == "pullRequest" {
 				item = PullRequestView
@@ -247,6 +255,13 @@ func (p *GraphQL) register(schema *ast.Schema, fields ast.SelectionSet, vars map
 				return ErrInvalid
 			}
 			item = ReleaseView
+		case "defaultBranchRef":
+			if operation == PullRequestList && len(f.SelectionSet) == 1 {
+				if name, ok := f.SelectionSet[0].(*ast.Field); ok && name.Name == "name" {
+					continue
+				}
+			}
+			item = RepositoryView
 		case "hasIssuesEnabled":
 			issueSetting = true
 			continue

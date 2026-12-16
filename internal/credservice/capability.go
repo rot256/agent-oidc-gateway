@@ -167,9 +167,9 @@ func (c *memoryCore) filterInventoryForClientLocked(
 	}
 
 	hasGitHubToken := slices.ContainsFunc(rules, func(r config.CredentialRule) bool {
-		return r.Permission == githubpolicy.PermToken
+		return r.Permission == githubpolicy.PermFull
 	}) || slices.ContainsFunc(extraPairs, func(pair grants.Pair) bool {
-		return pair.Permission == githubpolicy.PermToken
+		return pair.Permission == githubpolicy.PermFull
 	})
 
 	repoAllowed := func(slug string) bool {
@@ -185,7 +185,7 @@ func (c *memoryCore) filterInventoryForClientLocked(
 		}
 		for _, r := range rules {
 			if !strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix) ||
-				githubpolicy.IsProjectPermission(r.Permission) || r.Permission == githubpolicy.PermToken {
+				githubpolicy.IsProjectPermission(r.Permission) || r.Permission == githubpolicy.PermFull {
 				continue
 			}
 			if r.RepoRule.RepoPattern == "" || r.RepoRule.RepoPattern == "*" ||

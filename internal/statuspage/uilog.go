@@ -39,6 +39,11 @@ var operatorUILogEvents = map[string]struct{}{
 	"cloudflare_egress_unrestricted": {},
 	"config_reload_failed":           {},
 	"config_reloaded":                {},
+
+	"approval_snapshot_write_failed":   {},
+	"approval_snapshot_removal_failed": {},
+	"approval_snapshot_rejected":       {},
+
 	"gateway_locked":                 {},
 	"gateway_shutting_down":          {},
 	"gateway_unlocked":               {},

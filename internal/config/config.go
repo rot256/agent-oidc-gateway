@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -31,6 +32,8 @@ var ErrInvalidDerivedTTL = errors.New("config: lifetimes.derived-ttl (how long a
 
 // Config is the decrypted Bxtion instance configuration (§12a).
 type Config struct {
+	sourceDigest [32]byte
+
 	Instance         string                               `yaml:"instance"`
 	Listen           ListenConfig                         `yaml:"listen"`
 	SSH              sshpolicy.SSHConfig                  `yaml:"ssh,omitempty"`
@@ -43,6 +46,7 @@ type Config struct {
 	Unlock           []string                             `yaml:"unlock,omitempty"`
 	CredentialGroups map[string][]string                  `yaml:"credential-groups,omitempty"`
 	Capabilities     map[string]CapabilityConfig          `yaml:"capabilities,omitempty"`
+	Intents          *bool                                `yaml:"intents,omitempty"`
 	Deciders         map[string]DeciderConfig             `yaml:"deciders,omitempty"`
 	Access           map[string]*AccessEntry              `yaml:"access,omitempty"`
 	Lifetimes        LifetimesConfig                      `yaml:"lifetimes"`
@@ -200,6 +204,7 @@ func ParseStrict(plaintext []byte) (*Config, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	cfg.sourceDigest = sha256.Sum256(plaintext)
 	cfg.LoadedAt = time.Now().UTC()
 	return &cfg, nil
 }
@@ -484,3 +489,6 @@ func (c *Config) CredentialSummaries() []cfgval.CredentialSummary {
 	})
 	return out
 }
+
+// SourceDigest binds durable approvals to the configuration that issued them.
+func (c *Config) SourceDigest() [32]byte { return c.sourceDigest }

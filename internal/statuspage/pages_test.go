@@ -1985,7 +1985,7 @@ func TestReviewGitHubPermissionWarningsAndOptions(t *testing.T) {
 			"github:contents:write acme/*@* delete",
 			"github:contents:write acme/*@tag:* delete update",
 			"github:pull-requests:write acme/*",
-			"github:token",
+			"github:full",
 		}
 		svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 10), withDefaultMain)
 		if err != nil {
@@ -2036,8 +2036,8 @@ func TestReviewGitHubPermissionWarningsAndOptions(t *testing.T) {
 		)
 	})
 	t.Run("GitHub token exposes a keyboard-accessible danger warning", func(t *testing.T) {
-		want := []string{"GitHub:Token", `tabindex="0" aria-describedby="github-token-tip-`, `role="tooltip" id="github-token-tip-`, "Gives full access to everything Bxtion’s GitHub token can reach, as that account."}
-		runCase(t, []credservice.PairInput{{Permission: "github:token"}}, want, nil, want, nil)
+		want := []string{"GitHub:Full", `tabindex="0" aria-describedby="github-token-tip-`, `role="tooltip" id="github-token-tip-`, "Gives full access to everything Bxtion’s GitHub token can reach, as that account."}
+		runCase(t, []credservice.PairInput{{Permission: "github:full"}}, want, nil, want, nil)
 	})
 
 	t.Run("wildcard reaching default branch names default branch", func(t *testing.T) {

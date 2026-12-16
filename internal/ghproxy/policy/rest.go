@@ -14,6 +14,8 @@ import (
 
 const maxRESTPage = 10
 
+var workflowFilename = regexp.MustCompile(`^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*[.]ya?ml$`)
+
 var pathEscapeSequence = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 
 // REST binds a response projection to a validated repository-relative route.
@@ -86,7 +88,9 @@ func (p *REST) registerActions() bool {
 		p.Operation = RunJobs
 	case restPath(p.Suffix, "actions", "runs", ":id", "artifacts"):
 		p.Operation = RunArtifacts
-	case restPath(p.Suffix, "actions", "workflows", ":id"):
+	case restPath(p.Suffix, "actions", "workflows", ":id", "runs"):
+		p.Operation = RunList
+	case restPath(p.Suffix, "actions", "workflows", ":id"), len(p.Suffix) == 3 && restPath(p.Suffix[:2], "actions", "workflows") && len(p.Suffix[2]) <= 255 && workflowFilename.MatchString(p.Suffix[2]):
 		p.Operation = WorkflowView
 	case restPath(p.Suffix, "actions", "workflows"):
 		p.Operation = WorkflowList
@@ -132,6 +136,13 @@ func (p *REST) setQuery(raw string) error {
 			return ErrInvalid
 		}
 		switch key {
+		case "ref":
+			if p.Operation != RepositoryREADME {
+				return ErrUnmapped
+			}
+			if githubpolicy.ValidateUTF8BranchName(entries[0]) != nil {
+				return ErrInvalid
+			}
 		case "per_page", "page":
 			if !p.paged() {
 				return ErrUnmapped

@@ -47,11 +47,11 @@ func TestStandingAccessRules(t *testing.T) {
 		name, perm, target string
 		want               string // the standing pair, or "" for none
 	}{
-		{"own branch push", "github:contents:write", "acme/app@agent/bot/topic", "github:contents:write acme/app@agent/bot/*"},
+		{"own branch push", "github:contents:write", "acme/app@agent/bot/topic", "github:contents:write acme/app@agent/bot/topic"},
 		{"push admission", "github:contents:write", "acme/app@*", ""},
 		{"other agent's branch", "github:contents:write", "acme/app@agent/other/topic", ""},
-		{"write implies read", "github:contents:read", "acme/app", "github:contents:write acme/app@agent/bot/*"},
-		{"PR write implies PR read", "github:pull-requests:read", "acme/app", "github:pull-requests:write acme/app"},
+		{"write implies read", "github:contents:read", "acme/app", "github:contents:read acme/app"},
+		{"PR write implies PR read", "github:pull-requests:read", "acme/app", "github:pull-requests:read acme/app"},
 		{"not covered", "github:issues:read", "acme/app", ""},
 		{"exact label", "hcloud:write", "staging[env=dev]", "hcloud:write staging[env=dev]"},
 		{"label pattern names no pair", "hcloud:write", "prod[env=dev]", ""},

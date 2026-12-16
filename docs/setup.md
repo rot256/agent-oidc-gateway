@@ -19,11 +19,10 @@ Ask the Bxtion operator for the following.
 | Bxtion SSH host-key pin (`known_hosts`) | `BX_KNOWN_HOSTS_FILE` or Bxtion-advertised path | OpenSSH `known_hosts` file pinning the Bxtion SSH host key directly (no `@cert-authority`). Required on the agent host for Bxtion SSH connections: `bx git` to GitHub remotes through Bxtion, Bxtion commit signing, and `bx ssh` to configured boxes (not needed for foreign Git remotes, local/file remotes, or native `ssh`). `bx` reads `BX_KNOWN_HOSTS_FILE`, falling back to `known_hosts_path` advertised in `bx caps --full`. Without a readable file matching Bxtion host and port, those Bxtion SSH operations fail before connecting. |
 | Bxtion service CA (optional) | `BX_CA_FILE` | Only for bearer tools (`bx hcloud`, bearers in `bx run`). |
 
-And the `bx` binary with its agent skill. `bx` builds and runs on Linux
-(`amd64`, `arm64`) and macOS (`amd64`, `arm64`):
+Install `bx` and its agent skill on Linux (`amd64` or `arm64`).
+The native GitHub proxy requires procfs and memfd sealing.
 
 ```sh
-# Linux (set GOOS=darwin on macOS):
 GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bx ./cmd/bx
 install -m 0755 bx /usr/local/bin/bx
 bx --version
@@ -40,34 +39,6 @@ prints `SKILL.md`.
 Linux releases ship `bx_<tag>_linux_<arch>.tar.gz` with the `bx` binary and both skill variants.
 [deploy.md](deploy.md#install-the-bx-cli-and-wrapper-symlinks) shows how
 to verify the download and install `bx` and the selected skill.
-
-### macOS notes
-
-Build the macOS client from source using the command above with `GOOS=darwin`.
-
-- **Runtime differences from Linux:**
-  - **No kernel parent-death signal:** macOS has no `PR_SET_PDEATHSIG`
-    equivalent. When `bx aws` supervises `aws`, a group-wide `SIGKILL` (for
-    example from a terminal or `kill -9 -<pgid>`) still kills both `bx` and
-    `aws` because they share a process group, but a `SIGKILL` sent to `bx`'s
-    PID alone leaves the child running until it exits on its own.
-  - **Core dumps and signal replay:** macOS has no per-process `PR_SET_DUMPABLE`
-    flag that resets across `exec`. Before replaying a terminating signal from a
-    supervised child, `bx` zeroes `RLIMIT_CORE` and replaces itself via
-    `execve` (`/bin/kill`) so its address space (holding client keys) is
-    discarded and Go's runtime handlers are reset to `SIG_DFL` before the
-    signal fires. macOS also disables core dumps by default unless `ulimit -c`
-    is raised and `/cores` is writable.
-  - **Offline isolation and exec limits:** for offline isolation on macOS,
-    `bx aws` sets `HOME` to `/var/empty` (with null AWS config/credential paths)
-    and `bx hcloud` sets both `HOME` and `XDG_CONFIG_HOME` to `/var/empty`
-    (Linux uses `/proc/self/fd`). For `bx run` argument/environment sizing,
-    macOS reads `sysctl kern.argmax` and reserves a conservative 4 KiB margin
-    (Linux uses `RLIMIT_STACK/4` and 32-page strings).
-  - **Native `bx run gh` proxy CA:** on macOS, `bx run gh` requires `gh >= 2.107.0`
-    (built with Go 1.27 or later, where `x509sslcertoverrideplatform=1` is the
-    default on darwin); older `gh` builds ignore `SSL_CERT_FILE`/`SSL_CERT_DIR`
-    and reject the local proxy CA.
 
 ## 2. Environment variables
 
@@ -128,12 +99,7 @@ export PATH=/usr/local/lib/bx/bin:$PATH     # wrapper symlinks, see below
 ## 3. Wrapper symlinks
 
 When `bx` is invoked through a symlink whose basename is `aws`, `cf`, `gh`,
-`git`, `hcloud` or `ssh`, it runs `bx <tool> <args...>`, with one exception for `gh`
-help: invoking the `gh` symlink with no arguments, `-h`/`--help`, or `help`
-(including group/subcommand help) forwards to native `gh` and exits `127` when
-native `gh` is absent, whereas `bx gh --help` (and bare `bx gh` / `bx gh help`
-for Bxtion-supported commands) prints `bx`'s built-in help without needing
-native `gh`. No other names are recognised. Put the links in a dedicated
+`git`, `hcloud` or `ssh`, it runs `bx <tool> <args...>`. Both `gh` and `bx gh` require native `gh` later on `PATH`, including for help. Use `bx help gh` for wrapper help. No other names are recognised. Put the links in a dedicated
 directory that comes before the native tools in `PATH`, and use plain `ln -s`
 (no `-f`) so native binaries are never overwritten:
 
@@ -286,7 +252,7 @@ Details: `bx docs git`, `bx docs ssh`.
 | Command | Purpose |
 | --- | --- |
 | `bx caps [--full] [--json]` | Capabilities, live grants and standing access (`--full` adds the permission catalog, `standing` and `instant` rules, and each pair of every capability and grant). |
-| `bx add [--intent <text>\|--intent-file <file\|->] [<perm>[=<target>]...]` | Add permissions and/or a task intent. Pairs with standing access are reported as `standing` and need no grant; pairs matching an `instant` rule (or a standing pair given `--lifetime`/`--refresh`) are granted at once; pairs whose rule lists `auto` in `approvers:` are decided by the configured decider when an already-approved intent covers them (unless the same `bx add` also submits a new pending intent, in which case they go to the human together with the intent): approved pairs are granted at once, limited to the intent's remaining lifetime. Denied, low-confidence, rate-limited or failed decisions go to human approval when the rule also lists human approvers and `auto-fallback` is `escalate` (the default); otherwise the whole `bx add` is refused (`permission_denied`, or `limit_reached` when the decider is rate limited; exit 1, nothing changes). A pair whose rule is `approvers: auto` alone, with no approved intent covering it, is refused (`permission_denied`). All other pairs and any submitted intent are added to the single pending request (created if none is pending; exit 10) and approved or declined together. Options: `--intent`, `--intent-file`, `--lifetime`, `--refresh`, `--source-ip`, `--max-redemptions` (`--lifetime` and `--refresh` apply to every entry including any intent; use `--json` for per-entry terms). |
+| `bx add [--intent <text>\|--intent-file <file\|->] [<perm>[=<target>]...]` | Request human approval for the selected permissions and any intent together. Standing access, approval-free rules and sufficient existing manual grants still apply immediately. Explicit requests skip automatic decisions and their caches. For an auto-only rule, use the tool under an approved intent. A pending request exits with code 10. Options: `--intent`, `--intent-file`, `--lifetime`, `--refresh`, `--source-ip`, `--max-redemptions` (`--lifetime` and `--refresh` apply to every entry including any intent; use `--json` for per-entry terms). |
 | `bx add --json <file\|->` | Submit a raw JSON request from a file or stdin (supports per-entry terms on pairs and any `intent` entry). Separate form: rejects positional pairs, intent flags, and term flags (`--intent`, `--intent-file`, `--lifetime`, `--refresh`, `--source-ip`, `--max-redemptions`). |
 | `bx intent "<text>" \| list \| rm <id>` | Shorthand for an intent-only request (`bx add --intent`), reading the argument or UTF-8 stdin up to 16 KiB with optional `--lifetime <duration>` and `--refresh[=<bool>]` for rules whose `approvers:` include `auto`, or list/revoke intents. `bx add` still works without an intent. |
 | `bx wait` | Wait for the most recent request to be decided. |
@@ -334,17 +300,18 @@ access:
 ```
 
 - **Answering model matching (`model:` and `accept-models:`):** Bxtion accepts an answering `model` only when it matches `model:` (or an entry in `accept-models:`) by exact match, dated snapshot suffix (`-YYYY-MM-DD` or `-YYYYMMDD`, e.g., `gpt-5` matches `gpt-5-2025-08-07`), dotted version under a versioned family (`jev-1` matches `jev-1.14.0`, never `jev-10.0`), or a `-latest` family alias (`jev-latest` matches `jev-1.14.0` and `jev-2026-12-01`). Sibling models (such as `gpt-5-mini` when `gpt-5` is configured) are rejected with `model_mismatch`.
-- `approvers: [user:alice, auto]` lets `alice` approve intents covering that group, and escalates denied/uncertain `bx add` requests to human approval unless `auto-fallback: refuse` is set.
-- `approvers: auto` alone (no human principals) can be activated only by an intent approved by a `gateway:revoke` principal, and any request that is not auto-approved is refused immediately rather than escalated.
+- Bxtion enables intents per client when an applicable rule uses `auto` and a human can approve the intent. Set top-level `intents: false` to disable them globally. Removing the last applicable rule or disabling intents cancels affected intents, including pending requests.
+- With `approvers: [user:alice, auto]`, Alice can approve a task intent or individual permissions. With `approvers: auto` alone, a `gateway:revoke` principal must approve the intent. Use the actual tool to request automatic access.
+- On restart Bxtion restores valid human approvals from the encrypted `approvals.v1` file in the namespace directory. A changed configuration at startup invalidates the snapshot. Automatic grants and decision caches start empty. A restored intent can support a new decision.
 - **Intent lifetimes:** Intents use the same lifetime model as grants (fixed lifetime, or an idle lifetime extended on each use — automatic decisions, cache hits, or grants issued under the intent — up to a hard maximum; `never` is not allowed). Effective intent lifetime bounds come from the tightest `lifetimes:` among the `auto` access rules available to the client (smallest `max`, and shortest `idle` among equal maximums), falling back to Bxtion-wide `lifetimes:`. Agents can override with `--lifetime` / `--refresh` on `bx intent` or `bx add` (or per-entry in `bx add --json`) within those bounds. An intent is submitted as part of the agent's single pending access request (alone or alongside concrete pairs), shown at the top of the approval page and approved or declined together with any requested pairs. Each agent holds at most one active intent at a time: submitting a new intent while one is active creates a replacement request showing the current and proposed text side by side with line-level differences; approving ends the old intent (`intent_replaced`), starts the new intent with a fresh lifetime and empty decision cache, and lets already-issued grants finish within the old intent's hard maximum, while declining leaves the old intent unchanged.
-- Auto-issued grants are clamped to the intent's current remaining lifetime (never `never`, never refreshing past the intent's current expiry or hard maximum). Config reloads can only narrow an already-approved intent's ceiling and never widen it. Deciders receive only the approved intent text, permission, canonical target (omitted for stored secrets), requesting `agent_id`, resource qualifiers (`hetzner_scope`, `cloudflare_resource`), and any credential `description`; Bxtion enforces the rule ceiling and all lifetime, refresh, redemption-budget, and AWS source-IP constraints itself.
-- Stored secrets (`token:redeem` and `token:delete` on `bxref:stored/<id>`) can be auto-granted under an approved intent when an `auto` access rule covers them, both explicitly (`bx add`) and implicitly (`bx run` / `bx tokenize --delete`). For any credential or resource with a description (operator-configured `description:` on secrets, SSH boxes, AWS templates, Hetzner projects, Cloudflare scopes, and named capabilities, or a stored secret's `--description`), Bxtion sends the description in the decider request and includes it in the decision cache key (omitted when empty); operator-written descriptions are shown to the decider, so operators should describe what each resource is for. For stored secrets, the opaque `bxref:stored/<id>` reference is omitted from the decider input and kept internal. Every auto-shared stored secret emits `stored_secret_auto_shared` in the audit log (without the value or description).
+- Auto-issued grants are clamped to the intent's current remaining lifetime (never `never`, never refreshing past the intent's current expiry or hard maximum). Config reloads can only narrow an already-approved intent's ceiling and never widen it. Deciders receive the approved intent text, operation, permission, authority, canonical target (omitted for stored secrets), requesting `agent_id`, resource qualifiers (including the workflow ID, ref and exact inputs for a dispatch), and any credential `description`; Bxtion enforces the rule ceiling and all lifetime, refresh, redemption-budget, and AWS source-IP constraints itself.
+- Stored secrets (`token:redeem` and `token:delete` on `bxref:stored/<id>`) can be auto-granted under an approved intent when an `auto` access rule covers them, through `bx run` or `bx tokenize --delete`. For any credential or resource with a description (operator-configured `description:` on secrets, SSH boxes, AWS templates, Hetzner projects, Cloudflare scopes, and named capabilities, or a stored secret's `--description`), Bxtion sends the description in the decider request and includes it in the decision cache key (omitted when empty); operator-written descriptions are shown to the decider, so operators should describe what each resource is for. For stored secrets, the opaque `bxref:stored/<id>` reference is omitted from the decider input and kept internal. Every auto-shared stored secret emits `stored_secret_auto_shared` in the audit log (without the value or description).
 
 ## 7. Other tools
 
 | Command | What it does | Docs |
 | --- | --- | --- |
-| `bx gh ...` | GitHub CLI operations (PRs, issues, runs) via Bxtion, or native `gh`. | `bx docs github` |
+| `bx gh ...` | Run native `gh` through the Bxtion proxy. | `bx docs github` |
 | `bx aws ...` | Native AWS CLI with an isolated home and Bxtion credentials. | `bx docs aws` |
 | `bx hcloud ...` | Native `hcloud` with Bxtion credentials; needs `BX_CA_FILE`. | `bx docs hcloud` |
 | `bx cf ...` | Native Cloudflare `cf` with its API requests sent through Bxtion; needs `BX_CA_FILE`. | `bx docs cloudflare` |

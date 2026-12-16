@@ -641,7 +641,7 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		}
 		return CredentialRule{Raw: raw, Permission: perm}, nil
 
-	case perm == logpolicy.PermLogs, perm == githubpolicy.PermToken, secretpolicy.IsStoredPermission(perm):
+	case perm == logpolicy.PermLogs, perm == githubpolicy.PermFull, secretpolicy.IsStoredPermission(perm):
 		// Stored secrets are named by random references nobody can know
 		// in advance, so a token:redeem or token:delete rule covers every
 		// stored secret: it says who may approve sharing one, or with
@@ -718,8 +718,8 @@ func (r CredentialRule) MatchesApprovalPair(terms ApprovalPair) bool {
 	case sshpolicy.IsSignPermission(r.Permission):
 		return pair.Permission == r.Permission
 
-	case r.Permission == githubpolicy.PermToken:
-		return pair.Permission == githubpolicy.PermToken && pair.Target.Kind == grants.TargetNone
+	case r.Permission == githubpolicy.PermFull:
+		return pair.Permission == githubpolicy.PermFull && pair.Target.Kind == grants.TargetNone
 
 	case r.Permission == logpolicy.PermLogs:
 		return pair.Permission == logpolicy.PermLogs
@@ -1082,7 +1082,7 @@ func (c *Config) ruleMatches(rule CredentialRule, terms ApprovalPair) bool {
 func (c *Config) PolicyRules(client string) []CredentialRule {
 	var out []CredentialRule
 	for _, p := range c.clientPaths(client) {
-		if !p.entry.None && !p.entry.Auto && len(p.entry.Principals) == 0 {
+		if !p.entry.None && (!p.entry.Auto || !c.intentsAllowed()) && len(p.entry.Principals) == 0 {
 			continue
 		}
 		for _, r := range c.rulesForGroup(p.group) {
@@ -1185,10 +1185,15 @@ func (c *Config) standingPair(entry *AccessEntry, r CredentialRule, terms Approv
 	var standing grants.Pair
 	var ok bool
 	switch {
-	case r.Permission == githubpolicy.PermToken:
+	case r.Permission == githubpolicy.PermFull:
 		standing, ok = pair, r.MatchesApprovalPair(terms)
 	case strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix):
 		standing, ok = r.RepoRule.StandingPair(r.Permission, terms.agentName(), pair)
+		// The rule is a ceiling. Materialize only the requested read or ref.
+		// Receive-pack admission precedes per-ref checks and needs the pattern.
+		if ok && (pair.Permission != githubpolicy.PermContentsWrite || pair.Target.Kind != grants.TargetRepo) {
+			standing = pair
+		}
 	case hetznerpolicy.IsRulePermission(r.Permission):
 		for _, candidate := range r.ProjectRule.StandingPairs(r.Permission, r.Target, pair.Target.Project) {
 			if grants.Covers(candidate, pair) {

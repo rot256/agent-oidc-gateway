@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/decider"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/policy"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
@@ -42,7 +43,7 @@ type scopedRelatedAudit struct {
 	Grant  string `json:"grant"`
 }
 
-func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, identity credservice.Identity, host, method string, target *url.URL, audit *scopedAudit) int {
+func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, identity credservice.Identity, host, method string, target *url.URL, audit *scopedAudit, full func(*credservice.AuthorizationResult) int) int {
 	ctx, cancel := context.WithTimeout(r.Context(), defaultHTTPTimeout)
 	defer cancel()
 	ctx, end := credservice.WithOperation(ctx)
@@ -58,52 +59,95 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 	token := strings.TrimSpace(cfg.Token.Reveal())
 	redactor := wire.NewRedactor(token)
 	audit.path = logtext.EscapeHashed(redactor.String(target.EscapedPath()), 512)
+	existingFull := func() *credservice.AuthorizationResult {
+		if full == nil {
+			return nil
+		}
+		auth, _ := s.proxyAuthorization(credservice.WithoutAutoDecide(r.Context()), identity)
+		return auth
+	}
+	planRefusal := func(err error) int {
+		if auth := existingFull(); auth != nil {
+			return full(auth)
+		}
+		return scopedPlanRefusal(w, err)
+	}
 	if host != wire.APIHost || target.ForceQuery {
-		return scopedPlanRefusal(w, policy.ErrUnmapped)
+		return planRefusal(policy.ErrUnmapped)
 	}
 
 	var read policy.Read
 	var graph *policy.ScopedRead
+	var hint string
+	var write *policy.Write
 	var rest policy.REST
 	var err error
-	if method == http.MethodPost && target.Path == "/graphql" {
+	if method == http.MethodPost {
 		if target.RawPath != "" || target.RawQuery != "" {
-			return scopedPlanRefusal(w, policy.ErrUnmapped)
+			return planRefusal(policy.ErrUnmapped)
 		}
 		controller := http.NewResponseController(w)
 		_ = controller.SetReadDeadline(time.Now().Add(defaultHTTPTimeout))
 		defer controller.SetReadDeadline(time.Time{})
 		input, err := io.ReadAll(io.LimitReader(r.Body, maxScopedRequestBytes+1))
-		if err != nil || len(input) > maxScopedRequestBytes {
+		if err != nil {
 			return scopedPlanRefusal(w, policy.ErrInvalid)
 		}
-		var request policy.Request
-		if err := strictjson.Unmarshal(input, &request, jsonv2.RejectUnknownMembers(true)); err != nil {
-			return scopedPlanRefusal(w, policy.ErrInvalid)
+		r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(input), r.Body))
+		if len(input) > maxScopedRequestBytes {
+			return planRefusal(policy.ErrInvalid)
 		}
-		plan, err := policy.PlanGraphQL(request)
+		if target.Path != "/graphql" {
+			write, err = policy.PlanAction(target.EscapedPath(), input, cfg.Repos)
+		} else {
+			var request policy.Request
+			if err := strictjson.Unmarshal(input, &request, jsonv2.RejectUnknownMembers(true)); err != nil {
+				return planRefusal(policy.ErrInvalid)
+			}
+			plan, planErr := policy.PlanGraphQL(request)
+			if planErr == nil {
+				graph, err = plan.Scoped()
+				read = plan.Read
+				hint = fmt.Sprintf("%s:%s:%s", read.Grant.Target.String(), read.Operation, plan.ItemNumber)
+			} else if errors.Is(planErr, policy.ErrUnmapped) && len(r.Header.Values(wire.GraphTargetHeader)) == 1 {
+				write, err = policy.PlanMutation(request, r.Header.Get(wire.GraphTargetHeader))
+			} else {
+				err = planErr
+			}
+		}
 		if err != nil {
-			return scopedPlanRefusal(w, err)
+			return planRefusal(err)
 		}
-		graph, err = plan.Scoped()
-		if err != nil {
-			return scopedPlanRefusal(w, err)
+		if write != nil {
+			if !validWrite(write) {
+				return planRefusal(policy.ErrUnmapped)
+			}
+			read = write.Read
 		}
-		read = plan.Read
 	} else {
 		if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
-			return scopedPlanRefusal(w, policy.ErrUnmapped)
+			return planRefusal(policy.ErrUnmapped)
 		}
 		rest, err = policy.PlanREST(method, target.EscapedPath(), target.RawQuery)
 		if err != nil {
-			return scopedPlanRefusal(w, err)
+			return planRefusal(err)
 		}
 		read = rest.Read
 	}
 	audit.operation = string(read.Operation)
 
-	root, err := s.auth.Authorize(ctx, identity, read.Grant)
+	var workflow *decider.Workflow
+	if read.Operation == policy.WorkflowDispatch {
+		workflow = &decider.Workflow{ID: write.Suffix[2], Ref: write.Dispatch.Ref, Inputs: write.Dispatch.Inputs}
+	}
+	authCtx := credservice.WithGitHubOperation(ctx, string(read.Operation), workflow)
+	root, err := s.auth.Authorize(authCtx, identity, read.Grant)
 	if err != nil {
+		if _, missing := err.(*credservice.MissingGrantError); missing {
+			if auth := existingFull(); auth != nil {
+				return full(auth)
+			}
+		}
 		return scopedGrantRefusal(w, err, read.Grant)
 	}
 	if root.RepoID <= 0 {
@@ -166,6 +210,9 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 	if override := s.proxyOrigins[host]; override != "" {
 		apiBase = override
 	}
+	if write != nil {
+		return s.serveScopedWrite(ctx, w, apiBase, token, root, write, audit)
+	}
 	var data []byte
 	var nextQuery string
 	if graph != nil {
@@ -222,6 +269,9 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 	if nextQuery != "" {
 		next := url.URL{Scheme: "https", Host: wire.APIHost, Path: target.Path, RawQuery: nextQuery}
 		w.Header().Set("Link", redactor.String("<"+next.String()+`>; rel="next"`))
+	}
+	if hint != "" {
+		w.Header().Set(wire.GraphTargetHeader, hint)
 	}
 	audit.status = http.StatusOK
 	w.WriteHeader(audit.status)
@@ -300,6 +350,9 @@ func scopedGrantRefusal(w http.ResponseWriter, err error, pair grants.Pair) int 
 }
 
 func (s *Service) scopedUpstream(ctx context.Context, base, token, method string, segments []string, query url.Values, payload []byte) ([]byte, bool, error) {
+	return s.scopedExchange(ctx, base, token, method, segments, query, payload, http.StatusOK)
+}
+func (s *Service) scopedExchange(ctx context.Context, base, token, method string, segments []string, query url.Values, payload []byte, expected int) ([]byte, bool, error) {
 	endpoint, err := s.buildEndpointURL(base, segments, query)
 	if err != nil {
 		return nil, false, err
@@ -325,7 +378,7 @@ func (s *Service) scopedUpstream(ctx context.Context, base, token, method string
 		return nil, false, policy.ErrNotFound
 	}
 	encoding := strings.TrimSpace(response.Header.Get("Content-Encoding"))
-	if response.StatusCode != http.StatusOK || (encoding != "" && !strings.EqualFold(encoding, "identity")) {
+	if response.StatusCode != expected || (encoding != "" && !strings.EqualFold(encoding, "identity")) {
 		return nil, false, policy.ErrUpstreamResponse
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxAPIResponseBytes+1))

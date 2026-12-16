@@ -9,11 +9,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const (
-	ioctlReadTermios  = unix.TIOCGETA
-	ioctlWriteTermios = unix.TIOCSETA
-)
-
 // childSysProcAttr returns nil on darwin because XNU has no kernel parent-death
 // signal (Linux PR_SET_PDEATHSIG). A group-wide SIGKILL still reaches the child
 // directly because it remains in bx's process group, but a SIGKILL sent only to

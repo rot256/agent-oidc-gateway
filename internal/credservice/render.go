@@ -5,17 +5,22 @@ package credservice
 // their safe, non-target UI attributes. Pending-request events are excluded so
 // /log never acts as a pending-request discovery channel (§5.2, §10b).
 var UILogFields = map[string][]string{
-	"all_revoke_denied":              {"actor"},
-	"all_revoked":                    {"actor", "sessions_revoked"},
-	"auto_decision":                  {"session", "intent", "permission", "target", "decider", "decided_by", "decision", "model", "confidence", "fallback"},
-	"bearer_deleted":                 {"principal_id", "bearer_id"},
-	"bearer_issue_denied":            {"principal_id", "reason"},
-	"bearer_issued":                  {"principal_id", "grant", "bearer_id", "expires_at"},
-	"bearer_peer_mismatch":           {"principal_id", "bearer_id"},
-	"bearer_reused":                  {"principal_id", "grant", "bearer_id", "expires_at"},
-	"bearer_used":                    {"principal_id", "grant", "bearer_id"},
-	"config_reload_failed":           {},
-	"config_reloaded":                {},
+	"all_revoke_denied":    {"actor"},
+	"all_revoked":          {"actor", "sessions_revoked"},
+	"auto_decision":        {"session", "intent", "permission", "target", "decider", "decided_by", "decision", "model", "confidence", "fallback"},
+	"bearer_deleted":       {"principal_id", "bearer_id"},
+	"bearer_issue_denied":  {"principal_id", "reason"},
+	"bearer_issued":        {"principal_id", "grant", "bearer_id", "expires_at"},
+	"bearer_peer_mismatch": {"principal_id", "bearer_id"},
+	"bearer_reused":        {"principal_id", "grant", "bearer_id", "expires_at"},
+	"bearer_used":          {"principal_id", "grant", "bearer_id"},
+	"config_reload_failed": {},
+	"config_reloaded":      {},
+
+	"approval_snapshot_write_failed":   {},
+	"approval_snapshot_removal_failed": {},
+	"approval_snapshot_rejected":       {},
+
 	"gateway_locked":                 {},
 	"gateway_logs_read":              {"principal_id", "grant"},
 	"gateway_unlocked":               {},

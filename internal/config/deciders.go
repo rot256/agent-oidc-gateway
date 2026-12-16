@@ -380,6 +380,9 @@ func (c *Config) hasAnyRevokePrincipal() bool {
 // HasAutoPolicy reports whether any access mapping with approvers containing
 // "auto" covers terms.
 func (c *Config) HasAutoPolicy(terms ApprovalPair) bool {
+	if !c.intentsAllowed() {
+		return false
+	}
 	for _, p := range c.clientPaths(terms.Client) {
 		if p.entry.Auto && c.matchesAccess(p, terms) {
 			return true
@@ -392,6 +395,9 @@ func (c *Config) HasAutoPolicy(terms ApprovalPair) bool {
 // for terms that the intent's approver (username, groups) is authorized to
 // activate.
 func (c *Config) AutoPolicyForApprover(terms ApprovalPair, username string, groups []string) (AutoPolicy, bool) {
+	if !c.intentsAllowed() {
+		return AutoPolicy{}, false
+	}
 	for _, p := range c.clientPaths(terms.Client) {
 		if !p.entry.Auto || !c.approverCoversAutoEntry(p.entry, username, groups) || !c.matchesAccess(p, terms) {
 			continue
@@ -442,6 +448,9 @@ func (c *Config) AutoPolicyForApprover(terms ApprovalPair, username string, grou
 // match. Used to invalidate cached decisions on config reload whenever the
 // rule ceiling or decider configuration for a pair changes.
 func (c *Config) AutoRuleFingerprint(terms ApprovalPair, username string, groups []string) string {
+	if !c.intentsAllowed() {
+		return ""
+	}
 	var parts []string
 	for _, p := range c.clientPaths(terms.Client) {
 		if !p.entry.Auto || !c.approverCoversAutoEntry(p.entry, username, groups) || !c.matchesAccess(p, terms) {
@@ -480,6 +489,9 @@ func (c *Config) AutoRuleFingerprint(terms ApprovalPair, username string, groups
 // AutoCeiling returns the sorted, deduplicated credential rules covered by
 // "auto" access mappings for client.
 func (c *Config) AutoCeiling(client string) []RuleSummary {
+	if !c.intentsAllowed() {
+		return nil
+	}
 	return c.autoCeiling(client, func(*AccessEntry) bool { return true })
 }
 
@@ -487,6 +499,9 @@ func (c *Config) AutoCeiling(client string) []RuleSummary {
 // covered by "auto" access mappings for client that (username, groups) is
 // authorized to activate by approving an intent.
 func (c *Config) AutoCeilingForApprover(client, username string, groups []string) []RuleSummary {
+	if !c.intentsAllowed() {
+		return nil
+	}
 	return c.autoCeiling(client, func(entry *AccessEntry) bool {
 		return c.approverCoversAutoEntry(entry, username, groups)
 	})
@@ -520,6 +535,9 @@ func (c *Config) CanApproveIntent(username string, groups []string, client strin
 // HasIntentApprover reports whether at least one human operator can approve an
 // intent for agents enrolled under client.
 func (c *Config) HasIntentApprover(client string) bool {
+	if !c.intentsAllowed() {
+		return false
+	}
 	hasRevoke := c.hasAnyRevokePrincipal()
 	for _, p := range c.clientPaths(client) {
 		if !p.entry.Auto {
@@ -535,6 +553,9 @@ func (c *Config) HasIntentApprover(client string) bool {
 // HasApproverForIntentAndPairs reports whether one user could approve both an
 // intent for client and every pair in pairs together.
 func (c *Config) HasApproverForIntentAndPairs(client string, pairs []ApprovalPair) bool {
+	if !c.intentsAllowed() {
+		return false
+	}
 	intentNames := make(map[string]bool)
 	intentGroupAccess := false
 	addPrincipals := func(principals []string) {
@@ -621,6 +642,9 @@ func (c *Config) AutoGrantStillAllowed(terms ApprovalPair, approverUser string, 
 // receive-pack stream before the pushed ref list is parsed; actual per-ref
 // authorization runs against each concrete branch/tag target afterwards.
 func (c *Config) AutoCanAdmitGitPush(client, owner, repo, username string, groups []string) bool {
+	if !c.intentsAllowed() {
+		return false
+	}
 	slug := strings.ToLower(owner) + "/" + strings.ToLower(repo)
 	for _, p := range c.clientPaths(client) {
 		if !p.entry.Auto || !c.approverCoversAutoEntry(p.entry, username, groups) {
@@ -705,3 +729,5 @@ func ruleTargetSubsumed(broader, narrower string) bool {
 	}
 	return false
 }
+
+func (c *Config) intentsAllowed() bool { return c.Intents == nil || *c.Intents }

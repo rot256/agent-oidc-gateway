@@ -12,11 +12,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const (
-	e2eIoctlReadTermios  = unix.TIOCGETA
-	e2eIoctlWriteTermios = unix.TIOCSETA
-)
-
 func openE2EPTY(rows, cols uint16) (master, slave *os.File, err error) {
 	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_CLOEXEC, 0)
 	if err != nil {

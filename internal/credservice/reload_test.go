@@ -779,7 +779,7 @@ func TestReloadRevokesGitHubTokenAuthority(t *testing.T) {
 				t.Run(kind, func(t *testing.T) {
 					cfg := testConfig()
 					cfg.GitHub.Token = secret.New("original")
-					cfg.CredentialGroups = map[string][]string{"native": {githubpolicy.PermToken}}
+					cfg.CredentialGroups = map[string][]string{"native": {githubpolicy.PermFull}}
 					access := &config.AccessEntry{Principals: []string{"user:approver-1"}}
 					if kind == "standing" {
 						access = &config.AccessEntry{None: true}
@@ -788,7 +788,7 @@ func TestReloadRevokesGitHubTokenAuthority(t *testing.T) {
 					mgr, core := reloadTestCore(t, cfg)
 					peer, identity := enrollTestPeer(t, mgr)
 					ctx := t.Context()
-					pair := grants.Pair{Permission: githubpolicy.PermToken}
+					pair := grants.Pair{Permission: githubpolicy.PermFull}
 					if kind == "grant" {
 						pending, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: pair.Permission}}})
 						if err != nil || pending.RequestID == "" {

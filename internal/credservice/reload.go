@@ -241,6 +241,7 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 		c.issuer = issuer
 		c.resetAdmissionsLocked()
 		c.reconcileLocked(old, cfg, now)
+		c.approvalsDirty.Store(true)
 		c.signingSigner, c.signingPubKey = signer, signingPubKey
 		c.awsVendor = vendor
 		if cfChanged {
@@ -328,6 +329,8 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 		switch pair.Permission {
 		case githubpolicy.PermContentsWrite, githubpolicy.PermContentsRead:
 			return !before.SSHKey.Equal(after.SSHKey) || !slices.Equal(before.HostKeys, after.HostKeys)
+		case githubpolicy.PermActionsWrite:
+			return !reflect.DeepEqual(before.Repos[repo].Dispatches, after.Repos[repo].Dispatches)
 		case githubpolicy.PermPullRequestsWrite:
 			return !slices.Equal(before.Repos[repo].AllowedBases, after.Repos[repo].AllowedBases)
 		}
@@ -335,7 +338,7 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 	case grants.TargetProject:
 		return githubBackingChanged(old, next)
 	case grants.TargetNone:
-		if pair.Permission == githubpolicy.PermToken {
+		if pair.Permission == githubpolicy.PermFull {
 			return githubBackingChanged(old, next)
 		}
 		return sshpolicy.IsSignPermission(pair.Permission) &&

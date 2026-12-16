@@ -12,7 +12,7 @@ import (
 const Scope = "any repository the owner can reach (exact owner/name; trailing * allowed in github:contents:write branch/tag patterns); projects by owner/number"
 
 const (
-	TokenLabel   = "GitHub:Token"
+	TokenLabel   = "GitHub:Full"
 	TokenWarning = "Gives full access to everything Bxtion’s GitHub token can reach, as that account."
 )
 
@@ -22,7 +22,7 @@ const (
 func PermissionCapabilities() []grantval.PermissionCapability {
 	return []grantval.PermissionCapability{
 		{
-			Permission:  PermToken,
+			Permission:  PermFull,
 			Label:       TokenLabel,
 			Dangerous:   true,
 			Description: TokenWarning,
@@ -80,7 +80,7 @@ func PermissionCapabilities() []grantval.PermissionCapability {
 		},
 		{
 			Permission:   PermActionsWrite,
-			Description:  "Rerun workflow runs and failed jobs; implies actions read",
+			Description:  "Rerun workflows and failed jobs, dispatch operator-approved workflows, and read Actions",
 			TargetFormat: "owner/name",
 			TargetKind:   grantval.CapabilityTargetKindRequired,
 			TargetSyntax: "<owner>/<repo>",

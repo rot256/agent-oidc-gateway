@@ -769,7 +769,30 @@ func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.S
 			Message: "client identity authority is not active",
 		}
 	}
-	leaf := r.TLS.PeerCertificates[0]
+	return s.verifyEnrollmentLocked(r.TLS.PeerCertificates[0], now)
+}
+
+// RestorePeer revalidates the public certificate in a sealed approval record.
+// The caller still requires a fresh mTLS admission for every incoming request.
+func (s *Service) RestorePeer(der []byte) (Peer, bool) {
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		return Peer{}, false
+	}
+	s.mu.Lock()
+	defer s.unlock()
+	if s.state.locked || s.state.ca == nil || s.isClosing() {
+		return Peer{}, false
+	}
+	p, apiErr := s.verifyEnrollmentLocked(leaf, s.now().UTC())
+	if apiErr != nil {
+		return Peer{}, false
+	}
+	return Peer{principal: p, store: s.store, published: &s.published}, true
+}
+
+func (s *Service) verifyEnrollmentLocked(leaf *x509.Certificate, now time.Time) (agentpki.SealedPrincipal, *APIError) {
+
 	if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusUnauthorized,

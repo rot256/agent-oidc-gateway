@@ -39,7 +39,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
@@ -2446,38 +2446,6 @@ func TestCLIDisplayNamesAndLabelsStayDistinct(t *testing.T) {
 		}
 	}
 
-	// Labels: distinct inputs must render distinctly and without raw control/format runes.
-	seenLabels := make(map[string]string, len(names))
-	for _, name := range names {
-		out := formatSortedLabels([]githubapi.Label{{Name: name}})
-		assertNoRawUnsafe(t, "label", out)
-		if prev, dup := seenLabels[out]; dup {
-			t.Fatalf("formatSortedLabels collapsed %q and %q to %q", prev, name, out)
-		}
-		seenLabels[out] = name
-	}
-
-	// PR view titles, authors, and labels.
-	seenPRs := make(map[string]string, len(names))
-	for _, name := range names {
-		pr := &githubapi.PRViewResult{
-			ItemView: githubapi.ItemView{
-				Title:  name,
-				State:  "OPEN",
-				Author: &githubapi.Actor{Login: name},
-				Labels: []githubapi.Label{{Name: name}},
-				Number: 1,
-				URL:    "https://github.com/org/repo/pull/1",
-			},
-		}
-		out := renderPRViewText(pr)
-		assertNoRawUnsafe(t, "renderPRViewText", out)
-		if prev, dup := seenPRs[out]; dup {
-			t.Fatalf("renderPRViewText collapsed %q and %q", prev, name)
-		}
-		seenPRs[out] = name
-	}
-
 	// Targets in bx add/status submission output.
 	seenTargets := make(map[string]string, len(names))
 	for _, name := range names {
@@ -2707,5 +2675,17 @@ func TestStatusLeftoverStageDiagnosticsOnceAndOnMissingWorkspace(t *testing.T) {
 	}
 	if _, err := os.Stat(abandoned); err != nil {
 		t.Fatalf("abandoned stage directory was unexpectedly removed: %v", err)
+	}
+}
+
+func approvePending(t *testing.T, mgr *credservice.Manager, requestID, approver string) {
+	t.Helper()
+	view, err := mgr.ApprovePageView(t.Context(), requestID)
+	if err != nil {
+		t.Fatalf("ApprovePageView(%s): %v", requestID, err)
+	}
+	ctx := credservice.WithApprovalTerms(credservice.WithRequestNonce(t.Context(), view.RequestNonce), view.Terms)
+	if _, err := mgr.ApproveRequest(ctx, requestID, approver, nil); err != nil {
+		t.Fatalf("ApproveRequest(%s): %v", requestID, err)
 	}
 }

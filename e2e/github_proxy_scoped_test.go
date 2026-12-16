@@ -7,15 +7,19 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/ghproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/policy"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -26,14 +30,8 @@ import (
 	"github.com/vektah/gqlparser/v2/parser"
 )
 
-func TestNativeGitHubScopedReads(t *testing.T) {
-	gh := os.Getenv("GW_GH_ORACLE")
-	if gh == "" {
-		t.Skip("set GW_GH_ORACLE to gh 2.107.0")
-	}
-	if v := runCommand(t, t.TempDir(), nil, gh, "--version"); v.code != 0 || !strings.HasPrefix(v.out, "gh version 2.107.0 ") {
-		t.Fatal("expected pinned gh 2.107.0")
-	}
+func TestNativeGitHubScopedCommands(t *testing.T) {
+	gh := nativeGHBinary(t)
 	root := t.TempDir()
 	gw := buildRunGW(t, root)
 	native, home, work := filepath.Join(root, "native"), filepath.Join(root, "home"), filepath.Join(root, "work")
@@ -62,9 +60,12 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 	pinned := fmt.Sprintf("/repositories/%d", id)
 	var calls, slashReleaseCalls atomic.Int32
 	var wrongMetadata, wrongRoot, wrongFork, transferredIssue, pauseRead atomic.Bool
-	var graphCalls atomic.Int32
+	var graphCalls, writes atomic.Int32
+	var mismatch atomic.Bool
+	var trace ghTrace
 	readStarted, readStopped := make(chan struct{}), make(chan struct{})
 	fake := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		trace.observe(r, false)
 		calls.Add(1)
 		if r.Header.Get("Authorization") != "Bearer "+proxyFixtureToken {
 			t.Error("scoped request did not receive the gateway credential")
@@ -81,10 +82,14 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"id": metadataID, "node_id": repositoryNode, "full_name": slug, "default_branch": defaultBranch, "parent": map[string]any{"full_name": parent}})
 			case pinned + "/readme":
+				content := "Fixture readme"
+				if ref := r.URL.Query().Get("ref"); ref != "" {
+					content = ref
+				}
 				_ = json.NewEncoder(w).Encode(map[string]string{
 					"name": "README.txt", "path": "README.txt", "url": repoAPI + "/contents/README.txt?ref=" + defaultBranch,
 					"html_url": "https://github.com/" + slug + "/blob/" + defaultBranch + "/README.txt",
-					"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte("Fixture readme\n" + proxyFixtureToken)),
+					"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(content + "\n" + proxyFixtureToken)),
 				})
 			case pinned + "/releases/latest", pinned + "/releases/tags/v1", pinned + "/releases/17":
 				tag, name := "v1", "Fixture release"
@@ -140,16 +145,24 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 					t.Error("pinned workflow run request lost its page size")
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "workflow_runs": []any{run}})
-			case pinned + "/actions/workflows/45":
+			case pinned + "/issues/7", pinned + "/issues/42":
+				if strings.HasSuffix(r.URL.Path, "/7") {
+					fmt.Fprint(w, `{"number":7,"node_id":"I7"}`)
+				} else {
+					fmt.Fprint(w, `{"number":42,"node_id":"PR42","pull_request":{"url":"fixture"}}`)
+				}
+			case pinned + "/actions/workflows/45/runs":
+				fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
+			case pinned + "/actions/workflows/45", pinned + "/actions/workflows/checks.yml":
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"id": 45, "name": "Fixture workflow", "state": "active", "url": repoAPI + "/actions/workflows/45",
+					"id": 45, "path": ".github/workflows/checks.yml", "name": "Fixture workflow", "state": "active", "url": repoAPI + "/actions/workflows/45",
 				})
 			case pinned + "/actions/workflows":
 				if r.URL.Query().Get("page") == "10" {
 					w.Header().Set("Link", "<"+repoAPI+"/actions/workflows?page=11>"+`; rel="next"`)
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "workflows": []map[string]any{{
-					"id": 45, "name": "Fixture workflow", "state": "active", "url": repoAPI + "/actions/workflows/45",
+					"id": 45, "path": ".github/workflows/checks.yml", "name": "Fixture workflow", "state": "active", "url": repoAPI + "/actions/workflows/45",
 				}}})
 			case pinned + "/actions/runs/43/jobs":
 				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []map[string]any{{
@@ -167,6 +180,37 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 			}
 			return
 		}
+		if r.Method == http.MethodPost && r.URL.Path != "/graphql" {
+			writes.Add(1)
+			b, _ := io.ReadAll(r.Body)
+			switch r.URL.Path {
+			case pinned + "/actions/runs/43/rerun", pinned + "/actions/runs/43/rerun-failed-jobs":
+				if len(b) != 0 {
+					t.Error("unexpected rerun options")
+				}
+				w.WriteHeader(201)
+			case pinned + "/actions/workflows/45/dispatches":
+				var in map[string]any
+				if json.Unmarshal(b, &in) != nil || !reflect.DeepEqual(in, map[string]any{"ref": "dev", "inputs": map[string]any{"suite": "smoke"}, "return_run_details": true}) {
+					t.Error("wrong workflow inputs")
+				}
+				fmt.Fprint(w, `{"workflow_run_id":88,"run_url":"https://api.github.com/repos/Acme/widgets/actions/runs/88","html_url":"https://github.com/Acme/widgets/actions/runs/88"}`)
+			case pinned + "/issues/7/comments", pinned + "/issues/42/comments":
+				if string(b) != `{"body":"Text"}` {
+					t.Error("wrong comment")
+				}
+				w.WriteHeader(201)
+				if strings.Contains(r.URL.Path, "/7/") {
+					fmt.Fprint(w, `{"html_url":"https://github.com/Acme/widgets/issues/7#issuecomment-1"}`)
+				} else {
+					fmt.Fprint(w, `{"html_url":"https://github.com/Acme/widgets/pull/42#issuecomment-2"}`)
+				}
+			default:
+				t.Errorf("unexpected write %s", r.URL.Path)
+				w.WriteHeader(403)
+			}
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/graphql" {
 			t.Errorf("unregistered operation reached fake GitHub: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusForbidden)
@@ -178,6 +222,23 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 			return
 		}
 		graphCalls.Add(1)
+		if in, ok := request.Variables["input"].(map[string]any); ok {
+			writes.Add(1)
+			if in["repositoryId"] != repositoryNode || in["title"] != "Hello" || in["body"] != "Text" {
+				t.Error("wrong creation input")
+			}
+			if strings.Contains(request.Query, "createPullRequest") {
+				if in["baseRefName"] != "main" || in["headRefName"] != "topic" {
+					t.Error("wrong PR refs")
+				}
+				fmt.Fprint(w, `{"data":{"createPullRequest":{"pullRequest":{"id":"PR43","url":"https://github.com/Acme/widgets/pull/43"}}}}`)
+			} else if strings.Contains(request.Query, "createIssue") {
+				fmt.Fprint(w, `{"data":{"createIssue":{"issue":{"id":"I8","url":"https://github.com/Acme/widgets/issues/8"}}}}`)
+			} else {
+				t.Error("unregistered mutation")
+			}
+			return
+		}
 		if !strings.Contains(request.Query, "repository: node(id: $gwProxyRepositoryNode)") || !strings.Contains(request.Query, "gwProxyRepositoryID: fullDatabaseId") || request.Variables["gwProxyRepositoryNode"] != repositoryNode {
 			t.Error("scoped query arrived without the pinned repository node and evidence")
 		}
@@ -196,9 +257,27 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 		data := readPolicyFixture(request.Variables["endCursor"] == "page2")
 		repo := data["repository"].(map[string]any)
 		data["node"] = repo
+		repo["id"], repo["databaseId"], repo["viewerPermission"] = repositoryNode, 123, "ADMIN"
+		if mismatch.Load() {
+			repo["id"] = "R_other"
+			repo["issue"].(map[string]any)["id"] = "I_other"
+			repo["pullRequest"].(map[string]any)["id"] = "PR_other"
+		}
+		repo["owner"] = map[string]any{"login": "Acme", "__typename": "Organization"}
+		repo["defaultBranchRef"] = map[string]any{"name": "main"}
+		repo["sshUrl"] = "git@github.com:Acme/widgets.git"
+		for _, key := range []string{"hasWikiEnabled", "mergeCommitAllowed", "squashMergeAllowed", "rebaseMergeAllowed"} {
+			repo[key] = true
+		}
+		if request.Variables["headRefName"] == "topic" {
+			repo["pullRequests"] = map[string]any{"nodes": []any{}}
+		}
 		repo["fullDatabaseId"] = id
 		itemRepo := map[string]any{"fullDatabaseId": id, "nameWithOwner": slug}
 		issue := repo["issue"].(map[string]any)
+		if request.Variables["number"] == float64(9) {
+			issue["number"], issue["state"], issue["id"] = 9, "CLOSED", "I9"
+		}
 		issue["repository"] = itemRepo
 		repo["pullRequest"].(map[string]any)["repository"] = itemRepo
 		if transferredIssue.Load() {
@@ -226,7 +305,15 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": projected})
 	}))
 	t.Cleanup(fake.Close)
-	fixture := newProxyGateway(t, fake, false)
+	var nativeReadme atomic.Bool
+	fixture := newObservedProxyGateway(t, fake, false, func(r *http.Request) {
+		trace.observe(r, true)
+		target, err := url.ParseRequestURI(r.Header.Get(wire.TargetHeader))
+		if err == nil && r.Header.Get(wire.HostHeader) == wire.APIHost && r.Header.Get(wire.MethodHeader) == http.MethodGet &&
+			target.Path == "/repos/"+slug+"/readme" && target.Query().Get("ref") == "agent/canary/heartbeat" {
+			nativeReadme.Store(true)
+		}
+	})
 	env := append(runTestEnv(home, fixture.gateway), "PATH="+native+":/usr/bin:/bin", "TMPDIR="+root, "HTTPS_PROXY=http://127.0.0.1:1")
 	if got := runCommand(t, work, append(env, "BX_CLIENT_TOKEN="+enrolled.Token), gw, "init"); got.code != 0 {
 		t.Fatalf("enrollment failed: %s", got.err)
@@ -244,7 +331,7 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 	fixture.owner = session.HTTPClient
 	run := func(args ...string) commandResult {
 		t.Helper()
-		got := runCommand(t, work, env, gw, append([]string{"run", "gh"}, args...)...)
+		got := runCommand(t, work, env, gw, append([]string{"gh"}, args...)...)
 		if strings.Contains(got.out+got.err, proxyFixtureToken) || strings.Contains(got.out+got.err, "gwProxy") {
 			t.Fatal("a scoped GitHub response exposed the credential or identity evidence")
 		}
@@ -288,8 +375,33 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 	fixture.grant(t, githubpolicy.PermContentsRead, slug)
 	beforeGit := calls.Load()
 	if got := runCommand(t, work, env, gw, "run", "git", "ls-remote", "https://github.com/"+slug+".git"); got.code == 0 ||
-		!strings.Contains(got.err, "bx add github:token") || calls.Load() != beforeGit {
+		!strings.Contains(got.err, "bx add github:full") || calls.Load() != beforeGit {
 		t.Fatalf("repository grant admitted a blanket Git request: %+v", got)
+	}
+	// Run the live smoke test's reads through the installed gh symlink.
+	wrapper := filepath.Join(root, "wrapper")
+	if err := os.Mkdir(wrapper, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(wrapper, "gh")
+	if err := os.Symlink(gw, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"repo", "view", slug, "--json", "nameWithOwner,isPrivate"}, slug},
+		{[]string{"repo", "view", slug, "--branch", "agent/canary/heartbeat"}, "agent/canary/heartbeat"},
+	} {
+		args := tc.args
+		got := runCommand(t, work, env, link, args...)
+		if got.code != 0 || !strings.Contains(got.out, tc.want) || strings.Contains(got.out+got.err, proxyFixtureToken) {
+			t.Fatalf("native gh symlink failed for %v (exit %d)", args, got.code)
+		}
+	}
+	if !nativeReadme.Load() {
+		t.Fatal("expected native gh to request the branch README by owner/name before repository ID pinning")
 	}
 	if got := run("repo", "view", slug); got.code != 0 || !strings.Contains(got.out, "Fixture readme") || !strings.Contains(got.out, "[redacted]") {
 		t.Fatalf("scoped README: %+v", got)
@@ -362,6 +474,23 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 		!strings.Contains(got.out, "Fixture job") || !strings.Contains(got.out, "Fixture artifact") || strings.Contains(got.out, "sensitive-url") {
 		t.Fatalf("default scoped run view: %+v", got)
 	}
+	scopedCommandMatrix(t, run, &trace)
+	scopedRefusals(t, run, &trace, &writes, []string{"issue create -t Hello -b Text", "issue comment 7 -b Text"}, "github:issues:write=acme/widgets")
+	scopedRefusals(t, run, &trace, &writes, []string{"run rerun 43", "workflow run checks.yml --ref dev -f suite=smoke"}, "github:actions:write=acme/widgets")
+	iw := fixture.grant(t, githubpolicy.PermIssuesWrite, slug)
+	aw := fixture.grant(t, githubpolicy.PermActionsWrite, slug)
+	scopedWrites(t, run, &trace, &writes)
+	scopedRefusals(t, run, &trace, &writes, []string{
+		"issue close 7", "issue reopen 9", "pr review 42 --approve", "pr create --base dev --head topic -t Hello -b Text",
+		"workflow run checks.yml --ref main -f suite=smoke", "workflow run checks.yml --ref dev -f suite=other", "workflow run 45 --ref dev -f suite=smoke -f extra=true",
+		"run rerun 43 --debug", "run cancel 43", "run delete 43", "workflow disable checks.yml", "workflow enable checks.yml",
+	}, "not supported with scoped grants")
+	mismatch.Store(true)
+	scopedRefusals(t, run, &trace, &writes, []string{"issue comment 7 -b Text", "pr comment 42 -b Text", "issue create -t Hello -b Text", "pr create --base main --head topic -t Hello -b Text"}, "target could not be verified")
+	mismatch.Store(false)
+	fixture.revoke(t, iw)
+	fixture.revoke(t, aw)
+	scopedRefusals(t, run, &trace, &writes, []string{"run rerun 43 --failed"}, "github:actions:write=acme/widgets")
 	sourceGrant := fixture.grant(t, githubpolicy.PermContentsRead, source)
 	if got := viewRun(); got.code != 0 || !strings.Contains(got.out, "source-branch") || strings.Contains(got.out, "Unrelated") {
 		t.Fatalf("scoped run view with source repository grant: %+v", got)
@@ -487,4 +616,64 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("revoked read did not finish")
 	}
+}
+
+// Both workspaces enroll with the same bootstrap client. Each must still
+// have its own agent identity, even when running the same command concurrently.
+func TestNativeGitHubAgentIsolation(t *testing.T) {
+	gh := nativeGHBinary(t)
+	root := t.TempDir()
+	gw := buildRunGW(t, root)
+	if err := os.Symlink(gh, filepath.Join(root, "gh")); err != nil {
+		t.Fatal(err)
+	}
+	repos := [2]string{"acme/widgets", "acme/tools"}
+	var calls [2]atomic.Int32
+	fake := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for i, slug := range repos {
+			id := githubrepo.ID(slug)
+			if r.Method == http.MethodGet && r.URL.Path == fmt.Sprintf("/repositories/%d", id) {
+				calls[i].Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "full_name": slug, "default_branch": "main", "node_id": fmt.Sprintf("R_%d", id)})
+				return
+			}
+		}
+		t.Error("unexpected upstream request")
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(fake.Close)
+	fixture := newProxyGateway(t, fake, false)
+	for i, slug := range repos {
+		work := t.TempDir()
+		env := append(runTestEnv(t.TempDir(), fixture.gateway), "PATH="+root+":/usr/bin:/bin", "HTTPS_PROXY=http://127.0.0.1:1")
+		if got := runCommand(t, work, append(env, "BX_CLIENT_TOKEN="+enrolled.Token), gw, "init"); got.code != 0 {
+			t.Fatal("agent enrollment failed")
+		}
+		fixture.approveAdd(t, runCommand(t, work, env, gw, "add", "github:contents:read="+slug))
+		got := runCommand(t, work, env, gw, "gh", "auth", "token", "--hostname", "github.com")
+		if got.code != 0 || strings.TrimSpace(got.out) != ghproxy.PlaceholderToken {
+			t.Fatal("expected the shared gh placeholder")
+		}
+		t.Run(slug, func(t *testing.T) {
+			t.Parallel()
+			read := func(repo string) commandResult {
+				return runCommand(t, work, env, gw, "gh", "api", "repos/"+repo, "--jq", ".full_name")
+			}
+			if got := read(slug); got.code != 0 || strings.TrimSpace(got.out) != slug {
+				t.Fatalf("own repository read failed: %s", got.err)
+			}
+			other := repos[1-i]
+			if got := read(other); got.code == 0 || !strings.Contains(got.err, "github:contents:read="+other) {
+				t.Fatalf("expected a missing grant for %s: %s", other, got.err)
+			}
+		})
+	}
+	t.Cleanup(func() {
+		for i := range repos {
+			if got := calls[i].Load(); got != 1 {
+				t.Errorf("%s reached upstream %d times, want only its owner's request", repos[i], got)
+			}
+		}
+	})
 }

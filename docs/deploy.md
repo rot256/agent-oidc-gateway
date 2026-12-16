@@ -133,8 +133,6 @@ BIN_DIR="/usr/local/bin"
   a directory that is neither empty nor an earlier skill install (one with a
   `SKILL.md`). The tarball's `skill/` and `skill-intent-first/` hold the same
   two skill variants, for hosts that copy them with their own tooling.
-- See [setup.md](setup.md#macos-notes) for macOS runtime differences and
-  verification scope.
 
 Run the same commands with a newer `TAG` to update. Releases before v0.4.0
 ship a bare `gw_<tag>_linux_<arch>` binary without the skill and are not signed.
@@ -142,7 +140,6 @@ ship a bare `gw_<tag>_linux_<arch>` binary without the skill and are not signed.
 From source, build `bx` and install its skill the same way:
 
 ```sh
-# Use GOOS=darwin on macOS:
 GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bx ./cmd/bx
 install -m 0755 bx /usr/local/bin/bx
 /usr/local/bin/bx skill install "$HOME/.claude/skills/bx-github-ssh-cloud-access"

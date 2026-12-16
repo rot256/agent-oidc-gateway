@@ -39,7 +39,32 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 
 	var deciderCalls atomic.Int32
 	jevSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.ReadAll(r.Body)
+		body, _ := io.ReadAll(r.Body)
+		var decision struct {
+			State struct {
+				Request struct {
+					Operation, Permission, Authority string
+					Workflow                         *struct {
+						ID, Ref string
+						Inputs  map[string]string
+					}
+				}
+			}
+		}
+		if json.Unmarshal(body, &decision) != nil || !bytes.Contains(body, []byte("narrowest permission")) {
+			t.Error("missing decision instructions")
+		}
+		req := decision.State.Request
+		if req.Operation == "" || req.Authority == "" || req.Permission == githubpolicy.PermFull {
+			t.Errorf("unexpected scope: %+v", req)
+		}
+		if req.Operation == "workflow.dispatch" {
+			if req.Workflow == nil || req.Workflow.ID != "45" || req.Workflow.Ref != "dev" {
+				t.Errorf("unexpected workflow: %+v", req.Workflow)
+			}
+		} else if req.Workflow != nil {
+			t.Error("workflow leaked into unrelated decision")
+		}
 		deciderCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.95,"deny":0.05},"confidence":0.95}},"model":"jev-1.14.0"}`)
@@ -58,9 +83,9 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 			},
 		},
 		CredentialGroups: map[string][]string{
-			"auto-issues":   {"github:issues:read acme/widgets"},
+			"auto-issues":   {"github:issues:read acme/widgets", "github:actions:write acme/widgets"},
 			"manual-issues": {"github:issues:read acme/other"},
-			"auto-token":    {githubpolicy.PermToken},
+			"auto-token":    {githubpolicy.PermFull},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermRevoke: {Principals: []string{"user:" + liveApprover}},
@@ -73,7 +98,7 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 			"manual-issues": {
 				Principals: []string{"user:" + liveApprover},
 			},
-			// Include github:token in the auto ceiling too, so we verify passive
+			// Include github:full in the auto ceiling too, so we verify passive
 			// WithoutGrantActivity checks never invoke the decider or mint a grant.
 			"auto-token": {
 				Principals:        []string{"user:" + liveApprover},
@@ -85,7 +110,7 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 		Lifetimes: config.LifetimesConfig{
 			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(12 * time.Hour))},
 		},
-		GitHub:   githubpolicy.GitHubConfig{Token: secret.New(liveGitHubToken)},
+		GitHub:   githubpolicy.GitHubConfig{Token: secret.New(liveGitHubToken), Repos: map[string]githubpolicy.RepoPolicy{slug: {Dispatches: []githubpolicy.DispatchRule{{WorkflowID: 45, Ref: "dev"}, {WorkflowID: 45, Ref: "dev", Inputs: map[string]string{"suite": "unit"}}}}}},
 		LoadedAt: time.Now().UTC(),
 	}
 
@@ -102,7 +127,7 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 
 	identity := enrollGitHub(t, mgr)
 	created, err := mgr.CreateIntent(t.Context(), identity, credservice.CreateIntentInput{
-		Text:     "Read issues in acme/widgets to triage bugs.",
+		Text:     "Read issues in acme/widgets and rerun failed tests.",
 		Lifetime: "1h",
 	})
 	if err != nil {
@@ -121,6 +146,12 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 	}
 
 	svc := NewService(mgr, auditlog.New(io.Discard, 10), WithBaseURL(liveAPIBase), WithHTTPClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == fmt.Sprintf("/repositories/%d/actions/runs/43/rerun", id) && r.Method == http.MethodPost {
+			return jsonResponse(r, http.StatusCreated, map[string]any{}), nil
+		}
+		if strings.HasSuffix(r.URL.Path, "/dispatches") {
+			return jsonResponse(r, http.StatusNoContent, nil), nil
+		}
 		if r.Method == http.MethodGet && r.URL.Path == fmt.Sprintf("/repositories/%d", id) {
 			return jsonResponse(r, http.StatusOK, map[string]any{"id": id, "full_name": slug, "node_id": "R_widgets"}), nil
 		}
@@ -141,10 +172,10 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 	t.Cleanup(svc.CloseIdleConnections)
 
 	// 1. Passive WithoutGrantActivity probe must never invoke the decider or
-	// mint a blanket github:token grant even when github:token is in the auto ceiling.
+	// mint a blanket github:full grant even when github:full is in the auto ceiling.
 	var missing *credservice.MissingGrantError
-	if _, err := mgr.Authorize(credservice.WithoutGrantActivity(t.Context()), identity, grants.Pair{Permission: githubpolicy.PermToken}); !errors.As(err, &missing) {
-		t.Fatalf("WithoutGrantActivity Authorize(github:token) err = %v, want *MissingGrantError", err)
+	if _, err := mgr.Authorize(credservice.WithoutGrantActivity(t.Context()), identity, grants.Pair{Permission: githubpolicy.PermFull}); !errors.As(err, &missing) {
+		t.Fatalf("WithoutGrantActivity Authorize(github:full) err = %v, want *MissingGrantError", err)
 	}
 	if got := deciderCalls.Load(); got != 0 {
 		t.Fatalf("WithoutGrantActivity Authorize invoked decider %d times, want 0", got)
@@ -152,9 +183,6 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 
 	// 2. Scoped GraphQL read for acme/widgets auto-decides github:issues:read
 	// via s.auth.Authorize, serves the in-ceiling node, and hides the unauthorized companion.
-	// (Note: serveProxy probes github:token with WithoutAutoDecide when
-	// ScopedReads is requested, so even with github:token in the auto ceiling
-	// it falls through cleanly to serveScopedProxy.)
 	const query = `{"query":"{repository(owner:\"acme\",name:\"widgets\"){issue(number:1){blockedBy(first:100){totalCount nodes{title}} blocking(first:100){totalCount nodes{title}}}}}"}`
 	const want = `{"data":{"repository":{"issue":{"blockedBy":{"nodes":[],"totalCount":0},"blocking":{"nodes":[{"title":"in scope"}],"totalCount":1}}}}}`
 	runScoped := func(q string) *httptest.ResponseRecorder {
@@ -197,6 +225,33 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 	if got := deciderCalls.Load(); got != 1 {
 		t.Fatalf("deciderCalls after out-of-scope read = %d, want 1", got)
 	}
+	action := func(path, body string) int {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, wire.Route, strings.NewReader(body))
+		req.Header.Set(wire.HostHeader, wire.APIHost)
+		req.Header.Set(wire.MethodHeader, http.MethodPost)
+		req.Header.Set(wire.TargetHeader, "/repos/"+slug+"/actions/"+path)
+		req.Header.Set(wire.ModeHeader, wire.ScopedReads)
+		reply := httptest.NewRecorder()
+		svc.serveProxy(reply, req, identity)
+		return reply.Code
+	}
+	dispatch := func() int { return action("workflows/45/dispatches", `{"ref":"dev","inputs":{}}`) }
+	if dispatch() != http.StatusNoContent || deciderCalls.Load() != 2 {
+		t.Fatal("dispatch did not receive a separate decision")
+	}
+	if got := action("runs/43/rerun", ""); got != http.StatusCreated || deciderCalls.Load() != 3 {
+		t.Fatalf("automatic rerun status %d, decisions %d", got, deciderCalls.Load())
+	}
+	if dispatch() != http.StatusNoContent || deciderCalls.Load() != 3 {
+		t.Fatal("dispatch failed to reuse exact decision")
+	}
+	if got := action("workflows/45/dispatches", `{"ref":"dev","inputs":{"suite":"unit"}}`); got != http.StatusNoContent || deciderCalls.Load() != 4 {
+		t.Fatalf("new input tuple: %d / %d", got, deciderCalls.Load())
+	}
+	if got := action("workflows/45/dispatches", `{"ref":"dev","inputs":{"suite":"other"}}`); got < 400 || deciderCalls.Load() != 4 {
+		t.Fatalf("outside operator ceiling: %d / %d", got, deciderCalls.Load())
+	}
+
 }
 
 // Ported from reviews/intents-r4-verify_companion_test.go.txt plus the 25-sibling
@@ -544,4 +599,39 @@ func TestScopedProxyCompanionRedactionNeverCallsDecider(t *testing.T) {
 			t.Fatalf("unexpected rate-limited response body: %s", body)
 		}
 	})
+}
+
+func TestScopedStandingBeforeFull(t *testing.T) {
+	const slug = "acme/widgets"
+	cfg := &config.Config{
+		Instance:         "gw1",
+		CredentialGroups: map[string][]string{"both": {githubpolicy.PermFull, "github:actions:write " + slug}},
+		Access:           map[string]*config.AccessEntry{"both": {None: true}},
+		GitHub:           githubpolicy.GitHubConfig{Token: secret.New(liveGitHubToken)},
+		Lifetimes:        config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
+	}
+	mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 10), credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	id := enrollGitHub(t, mgr)
+	calls := 0
+	svc := NewService(mgr, auditlog.New(io.Discard, 10), WithBaseURL(liveAPIBase), WithHTTPClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if want := fmt.Sprintf("/repositories/%d/actions/runs/43/rerun", githubrepo.ID(slug)); r.URL.Path != want {
+			t.Errorf("path %q, want scoped path %q", r.URL.Path, want)
+		}
+		return jsonResponse(r, http.StatusCreated, map[string]any{}), nil
+	})}))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, wire.Route, nil)
+	req.Header.Set(wire.HostHeader, wire.APIHost)
+	req.Header.Set(wire.MethodHeader, http.MethodPost)
+	req.Header.Set(wire.TargetHeader, "/repos/"+slug+"/actions/runs/43/rerun")
+	req.Header.Set(wire.ModeHeader, wire.ScopedReads)
+	reply := httptest.NewRecorder()
+	svc.serveProxy(reply, req, id)
+	if reply.Code != http.StatusCreated || calls != 1 {
+		t.Fatalf("status %d calls %d: %s", reply.Code, calls, reply.Body.String())
+	}
 }

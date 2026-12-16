@@ -315,8 +315,6 @@ var safeClientSentinels = []error{
 	ErrStoredGrant,
 	ErrServiceCAUsage,
 	ErrGitHubRequestTooLarge,
-	ErrRepoSelection,
-	ErrNotOnLocalBranch,
 	ErrSSHExecRejected,
 	ErrPendingRequestGone,
 	ErrPendingRequestLost,

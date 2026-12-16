@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -20,8 +19,7 @@ import (
 
 func TestGitHubProxyEnvironmentPreservesGHSettings(t *testing.T) {
 	proxy := &ghproxy.Invocation{
-		URL: "http://gw:proxy-fixture@127.0.0.1:1234", Token: "dummy",
-		Dir: "/invocation", CAPath: "/invocation/root.pem",
+		URL: "http://gw:proxy-fixture@127.0.0.1:1234",
 	}
 	settings := []string{
 		"GH_CONFIG_DIR=/config", "XDG_CONFIG_HOME=/xdg-config",
@@ -37,7 +35,7 @@ func TestGitHubProxyEnvironmentPreservesGHSettings(t *testing.T) {
 	}
 	for _, entry := range append(settings,
 		"HTTPS_PROXY="+proxy.URL, "HTTP_PROXY="+proxy.URL,
-		"SSL_CERT_FILE="+proxy.CAPath, "SSL_CERT_DIR="+proxy.Dir, "GH_TOKEN="+proxy.Token,
+		"SSL_CERT_FILE="+ghproxy.ChildCAPath, "SSL_CERT_DIR="+os.DevNull, "GH_TOKEN="+ghproxy.PlaceholderToken,
 	) {
 		key, want, _ := strings.Cut(entry, "=")
 		if value, ok := lookupEnvSlice(got, key); !ok || value != want {
@@ -55,7 +53,7 @@ func TestGitHubProxyEnvironmentPreservesGHSettings(t *testing.T) {
 }
 
 func TestGitHubProxyEnvironmentScopesGitConfig(t *testing.T) {
-	proxy := &ghproxy.Invocation{URL: "http://gw:fixture@127.0.0.1:1234", CAPath: "/invocation/root.pem"}
+	proxy := &ghproxy.Invocation{URL: "http://gw:fixture@127.0.0.1:1234"}
 	parent := []string{
 		"GIT_HTTP_PROXY_AUTHMETHOD=digest", "GIT_CONFIG_COUNT=1",
 		"GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=cache",
@@ -71,7 +69,7 @@ func TestGitHubProxyEnvironmentScopesGitConfig(t *testing.T) {
 				"GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "cache",
 				"GIT_CONFIG_KEY_1": "http.https://github.com/.proxy", "GIT_CONFIG_VALUE_1": proxy.URL,
 				"GIT_CONFIG_KEY_2": "http.https://github.com/.proxyAuthMethod", "GIT_CONFIG_VALUE_2": "basic",
-				"GIT_CONFIG_KEY_3": "http.https://github.com/.sslCAInfo", "GIT_CONFIG_VALUE_3": proxy.CAPath,
+				"GIT_CONFIG_KEY_3": "http.https://github.com/.sslCAInfo", "GIT_CONFIG_VALUE_3": ghproxy.ChildCAPath,
 				"GIT_CONFIG_KEY_4": "credential.http://127.0.0.1:1234.helper", "GIT_CONFIG_VALUE_4": "",
 			} {
 				if value, ok := lookupEnvSlice(got, key); !ok || value != expected {
@@ -84,10 +82,7 @@ func TestGitHubProxyEnvironmentScopesGitConfig(t *testing.T) {
 
 func TestWrapAndCleanGitHubProxyBrowserEnv(t *testing.T) {
 	proxy := &ghproxy.Invocation{
-		URL:    "http://gw:secret-proxy-pass@127.0.0.1:4321",
-		Token:  "standin-token",
-		Dir:    "/tmp/proxy-dir",
-		CAPath: "/tmp/proxy-dir/root.pem",
+		URL: "http://gw:secret-proxy-pass@127.0.0.1:4321",
 	}
 	orig := []string{
 		"PATH=/usr/bin:/bin",
@@ -143,7 +138,7 @@ func TestWrapAndCleanGitHubProxyBrowserEnv(t *testing.T) {
 				}
 			}
 			for _, kv := range clean {
-				if strings.Contains(kv, "secret-proxy-pass") || strings.Contains(kv, "127.0.0.1:4321") || strings.Contains(kv, "standin-token") {
+				if strings.Contains(kv, "secret-proxy-pass") || strings.Contains(kv, "127.0.0.1:4321") || strings.Contains(kv, ghproxy.PlaceholderToken) {
 					t.Errorf("cleaned browser env leaked proxy material: %q", kv)
 				}
 			}
@@ -171,10 +166,7 @@ func TestWrapAndCleanGitHubProxyBrowserEnv(t *testing.T) {
 
 func TestWrapGitHubProxyBrowserEnvPrecedenceAndDefault(t *testing.T) {
 	proxy := &ghproxy.Invocation{
-		URL:    "http://gw:secret-pass@127.0.0.1:4321",
-		Token:  "standin",
-		Dir:    "/tmp/proxy-dir",
-		CAPath: "/tmp/proxy-dir/root.pem",
+		URL: "http://gw:secret-pass@127.0.0.1:4321",
 	}
 
 	t.Run("always_wraps_gh_browser_and_uses_gh_config", func(t *testing.T) {
@@ -211,9 +203,6 @@ func TestWrapGitHubProxyBrowserEnvPrecedenceAndDefault(t *testing.T) {
 		emptyCfg := t.TempDir()
 		binDir := t.TempDir()
 		defaultName := "xdg-open"
-		if runtime.GOOS == "darwin" {
-			defaultName = "open"
-		}
 		if err := os.WriteFile(filepath.Join(binDir, defaultName), []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -239,9 +228,6 @@ func TestWrapGitHubProxyBrowserEnvPrecedenceAndDefault(t *testing.T) {
 	})
 
 	t.Run("platform_default_includes_wslview_after_www_browser", func(t *testing.T) {
-		if runtime.GOOS == "darwin" {
-			t.Skip("linux fallback list")
-		}
 		binDir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(binDir, "wslview"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
@@ -260,16 +246,10 @@ func TestWrapGitHubProxyBrowserEnvPrecedenceAndDefault(t *testing.T) {
 
 func TestWrapGitHubProxyBrowserEnvNestedPreservesOriginals(t *testing.T) {
 	outerProxy := &ghproxy.Invocation{
-		URL:    "http://gw:outer-secret@127.0.0.1:4321",
-		Token:  "outer-token",
-		Dir:    "/tmp/outer",
-		CAPath: "/tmp/outer/root.pem",
+		URL: "http://gw:outer-secret@127.0.0.1:4321",
 	}
 	innerProxy := &ghproxy.Invocation{
-		URL:    "http://gw:inner-secret@127.0.0.1:5678",
-		Token:  "inner-token",
-		Dir:    "/tmp/inner",
-		CAPath: "/tmp/inner/root.pem",
+		URL: "http://gw:inner-secret@127.0.0.1:5678",
 	}
 	orig := []string{
 		"PATH=/usr/bin:/bin",

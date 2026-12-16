@@ -20,7 +20,7 @@ func runProgram(ctx context.Context, argv []string, opts cliOptions) exitCode {
 		return exitUsage
 	}
 	if argv[0] == "gh" || argv[0] == "git" {
-		return runGitHubNative(ctx, argv, opts)
+		return runGitHubNative(ctx, "bx run", argv, opts)
 	}
 	var paths []string
 	var code exitCode

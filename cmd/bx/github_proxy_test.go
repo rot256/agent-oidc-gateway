@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -165,27 +164,24 @@ printf 'NATIVE_GH args=%s has_proxy=%s\n' "$*" "${HTTPS_PROXY:+yes}"
 
 	pathEnv := wrapperDir + ":" + nativeDir + ":/usr/bin:/bin"
 
-	// 1. Direct `gh api /user` without the marker MUST still be refused (rule 97).
-	direct := exec.Command(filepath.Join(wrapperDir, "gh"), "api", "/user")
-	direct.Env = []string{"PATH=" + pathEnv}
-	directOut, err := direct.CombinedOutput()
-	if err == nil || !strings.Contains(string(directOut), "gh api is not supported") {
-		t.Fatalf("unmarked gh api = (%v, %q), want rule-97 refusal", err, directOut)
-	}
-
-	// 2. Nested `gh api /user` inside `bx run gh outer` passes straight through
+	// Nested `gh api /user` inside `bx run gh outer` passes straight through
 	// to native gh with the outer proxy environment intact.
-	nested := exec.Command(bxBin, "run", "gh", "outer")
-	nested.Env = []string{"PATH=" + pathEnv}
-	nestedOut, err := nested.CombinedOutput()
-	if err != nil {
-		t.Fatalf("nested gh api via bx run gh failed: %v\n%s", err, nestedOut)
+	for _, argv := range [][]string{
+		{bxBin, "run", "gh", "outer"}, {bxBin, "gh", "outer"}, {filepath.Join(wrapperDir, "gh"), "outer"},
+		{bxBin, "gh", "api", "/user"}, {filepath.Join(wrapperDir, "gh"), "api", "/user"},
+	} {
+		nested := exec.Command(argv[0], argv[1:]...)
+		nested.Env = []string{"PATH=" + pathEnv}
+		nestedOut, err := nested.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v failed: %v\n%s", argv, err, nestedOut)
+		}
+		if !strings.Contains(string(nestedOut), "NATIVE_GH args=api /user has_proxy=yes") {
+			t.Fatalf("unexpected nested output: %q", nestedOut)
+		}
 	}
-	if !strings.Contains(string(nestedOut), "NATIVE_GH args=api /user has_proxy=yes") {
-		t.Fatalf("unexpected nested output: %q", nestedOut)
-	}
-}
 
+}
 func TestRunGitHubNativeBrowserDoesNotReceiveProxyCredentials(t *testing.T) {
 	bxBin := buildBXForProxyTest(t)
 
@@ -296,9 +292,6 @@ eval "$BROWSER https://github.com/acme/other"
 		binDir := t.TempDir()
 		cfgDir := t.TempDir()
 		defaultName := "xdg-open"
-		if runtime.GOOS == "darwin" {
-			defaultName = "open"
-		}
 		if err := os.WriteFile(filepath.Join(binDir, defaultName), []byte(dumpBrowserScript), 0o755); err != nil {
 			t.Fatal(err)
 		}

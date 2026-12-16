@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -148,12 +149,15 @@ func TestIntentStoredSecretAutoRedeemAndDelete(t *testing.T) {
 				t.Fatalf("decider calls after second implicit redeem = %d, want 1", st.callCount())
 			}
 
-			// 2. Explicit bx add on stored secret 2 also auto-decides and sends description.
+			// 2. Explicit bx add on stored secret 2 awaits the human. Tool use still requires a decision.
 			sub := rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, ref2), http.StatusOK)
-			if sub.Status != RequestApproved || st.callCount() != 2 {
+			if sub.Status != RequestPending || st.callCount() != 1 {
 				t.Fatalf("explicit token:redeem sub=%+v calls=%d", sub, st.callCount())
 			}
 
+			if redeemStored(t, m, pB, ref2) != "second-secret-value" {
+				t.Fatal("wrong stored value")
+			}
 			// 3. Implicit DELETE /gw/v1/tokenize/{id} auto-decides token:delete.
 			delRec := deleteStored(m, t.Context(), pB, ref2)
 			if delRec.Code != http.StatusNoContent {
@@ -241,7 +245,8 @@ func TestIntentOperatorCredentialDescriptionsInDeciderInput(t *testing.T) {
 			}
 			cfFake := cffake.New(t, false)
 			cfg := &config.Config{
-				Agent: config.AgentConfig{HTTPSOrigin: enrolled.Origin},
+				Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(5 * time.Minute))}},
+				Agent:     config.AgentConfig{HTTPSOrigin: enrolled.Origin},
 				Deciders: map[string]config.DeciderConfig{
 					"dec": {Kind: kind, Endpoint: endpoint, Model: model, APIKey: secret.New("k")},
 				},
@@ -329,10 +334,7 @@ func TestIntentOperatorCredentialDescriptionsInDeciderInput(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = m.Close() })
 
-			// End-to-end explicit requests through the fake decider server verify
-			// operator descriptions for every configured resource kind + capabilities,
-			// and verify omission when empty.
-			p, id := enrollTestPeer(t, m)
+			_, id := enrollTestPeer(t, m)
 			created, err := m.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Run staging deployment and checks", Lifetime: "1h"})
 			if err != nil {
 				t.Fatal(err)
@@ -341,70 +343,48 @@ func TestIntentOperatorCredentialDescriptionsInDeciderInput(t *testing.T) {
 
 			requests := []struct {
 				name       string
-				payload    string
 				wantPerm   string
 				wantTarget string
 				wantDesc   string // empty means description key must be omitted
 			}{
 				{
 					name:       "configured secret raw",
-					payload:    `{"permission":"token:raw","target":"api-tok","lifetime":"5m"}`,
 					wantPerm:   "token:raw",
 					wantTarget: "api-tok",
 					wantDesc:   "Operator API key for staging",
 				},
 				{
 					name:       "configured secret use",
-					payload:    `{"permission":"token:use","target":"api-tok@https://api.example.com","lifetime":"5m"}`,
 					wantPerm:   "token:use",
 					wantTarget: "api-tok@https://api.example.com",
 					wantDesc:   "Operator API key for staging",
 				},
 				{
 					name:       "ssh box",
-					payload:    `{"permission":"ssh:staging:deploy","lifetime":"5m"}`,
 					wantPerm:   "ssh:staging:deploy",
 					wantTarget: "staging",
 					wantDesc:   "Staging deployment bastion",
 				},
 				{
 					name:       "aws template",
-					payload:    fmt.Sprintf(`{"permission":"aws:assume","target":"ci-read","source_ip":%q,"lifetime":"5m"}`, awsTestIPv4),
 					wantPerm:   "aws:assume",
 					wantTarget: "ci-read",
 					wantDesc:   "Read-only CI AWS role",
 				},
 				{
 					name:       "hetzner project",
-					payload:    `{"permission":"hcloud:read","target":"staging","lifetime":"5m"}`,
 					wantPerm:   "hcloud:read",
 					wantTarget: "staging",
 					wantDesc:   "Staging Hetzner project",
 				},
 				{
 					name:       "cloudflare scope",
-					payload:    `{"permission":"cloudflare:dns","target":"example.com","lifetime":"5m"}`,
 					wantPerm:   "cloudflare:dns",
 					wantTarget: "example.com",
 					wantDesc:   "DNS record management scope",
 				},
 				{
-					name:       "named capability",
-					payload:    `{"permission":"repo-read","target":"acme/app","lifetime":"5m"}`,
-					wantPerm:   "github:contents:read",
-					wantTarget: "acme/app",
-					wantDesc:   "Read repository contents for code review",
-				},
-				{
-					name:       "named capability over described box",
-					payload:    `{"permission":"deploy-staging","lifetime":"5m"}`,
-					wantPerm:   "ssh:staging:deploy",
-					wantTarget: "staging",
-					wantDesc:   "Deploy release artifacts to staging\nStaging deployment bastion",
-				},
-				{
 					name:       "empty description omitted",
-					payload:    `{"permission":"github:issues:read","target":"acme/app","lifetime":"5m"}`,
 					wantPerm:   "github:issues:read",
 					wantTarget: "acme/app",
 					wantDesc:   "",
@@ -412,12 +392,21 @@ func TestIntentOperatorCredentialDescriptionsInDeciderInput(t *testing.T) {
 			}
 
 			for _, tc := range requests {
-				sub := rawRequest(t, m, p, tc.payload, http.StatusOK)
-				if sub.Status != RequestApproved {
-					t.Fatalf("%s: expected approved, got %+v", tc.name, sub)
+				pair, err := grants.ParsePair(tc.wantPerm, tc.wantTarget, m.core.catalog)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ip := ""
+				if tc.wantPerm == "aws:assume" {
+					ip = awsTestIPv4
+				}
+				m.core.mu.Lock()
+				g, err := m.core.tryAutoDecideImplicitLocked(t.Context(), m.core.active[id.ID()], pair, repoBinding{}, ip, "", m.core.now())
+				m.core.unlock()
+				if g == nil || err != nil {
+					t.Fatalf("%s: %v", tc.name, err)
 				}
 			}
-
 			bodyMu.Lock()
 			gotBodies := append([][]byte(nil), bodies...)
 			bodyMu.Unlock()
@@ -489,7 +478,8 @@ func TestIntentDecisionCacheKeyIncludesDescription(t *testing.T) {
 
 	makeCfg := func(desc string) *config.Config {
 		cfg := &config.Config{
-			Agent: config.AgentConfig{HTTPSOrigin: enrolled.Origin},
+			Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(5 * time.Minute))}},
+			Agent:     config.AgentConfig{HTTPSOrigin: enrolled.Origin},
 			Deciders: map[string]config.DeciderConfig{
 				"dec": {Kind: config.DeciderKindJev, Endpoint: srv.URL + "/v1/systemone", Model: "m1", APIKey: secret.New("k")},
 			},
@@ -521,25 +511,27 @@ func TestIntentDecisionCacheKeyIncludesDescription(t *testing.T) {
 	t.Cleanup(func() { _ = m.Close() })
 
 	p, id := enrollTestPeer(t, m)
-	created, err := m.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Run staging check"})
+	created, err := m.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Run staging check", Lifetime: "1h"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	approveIntentForTest(t, m, created.RequestID, "alice")
 
-	// Request with short lifetime 5m -> calls decider once with v1 description.
-	sub1 := rawRequest(t, m, p, `{"permission":"token:raw","target":"api-tok","lifetime":"5m"}`, http.StatusOK)
-	if sub1.Status != RequestApproved || st.callCount() != 1 {
-		t.Fatalf("sub1=%+v calls=%d", sub1, st.callCount())
+	redeem := func() {
+		r := control(m, t.Context(), p, http.MethodPost, routeRawRedeem, `{"items":[{"secret":"api-tok","max_value_bytes":1024}],"available_value_bytes":1024}`)
+		if r.Code != 200 {
+			t.Fatalf("redeem %d: %s", r.Code, r.Body.String())
+		}
+		if _, err := m.core.release(t.Context(), admitTestPeer(t, m, p), releaseInput{All: true}); err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	// Expire the 5m grant (intent still live for 4h); same description hits approval cache (0 new calls).
+	redeem()
 	advance(6 * time.Minute)
-	sub2 := rawRequest(t, m, p, `{"permission":"token:raw","target":"api-tok","lifetime":"5m"}`, http.StatusOK)
-	if sub2.Status != RequestApproved || st.callCount() != 1 {
-		t.Fatalf("expected cache hit with unchanged description; sub2=%+v calls=%d", sub2, st.callCount())
+	redeem()
+	if st.callCount() != 1 {
+		t.Fatalf("expected cache hit, got %d calls", st.callCount())
 	}
-
 	// Reload config with changed credential description (same access rule fingerprint and enrollment identity).
 	nextCfg := *baseCfg
 	nextCfg.Secrets = map[string]secretpolicy.SecretConfig{
@@ -555,11 +547,10 @@ func TestIntentDecisionCacheKeyIncludesDescription(t *testing.T) {
 		t.Fatalf("applyConfig: %v", err)
 	}
 	advance(6 * time.Minute)
-	sub3 := rawRequest(t, m, p, `{"permission":"token:raw","target":"api-tok","lifetime":"5m"}`, http.StatusOK)
-	if sub3.Status != RequestApproved || st.callCount() != 2 {
-		t.Fatalf("expected cache miss after description change; sub3=%+v calls=%d", sub3, st.callCount())
+	redeem()
+	if st.callCount() != 2 {
+		t.Fatalf("expected cache miss, got %d calls", st.callCount())
 	}
-
 	bodyMu.Lock()
 	gotDescs := append([]string(nil), descs...)
 	bodyMu.Unlock()
@@ -693,7 +684,8 @@ func TestIntentMinimalPayloadAndQualifierCacheKeys(t *testing.T) {
 				model = "gpt-4o-mini"
 			}
 			cfg := &config.Config{
-				Agent: config.AgentConfig{HTTPSOrigin: enrolled.Origin},
+				Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(5 * time.Minute))}},
+				Agent:     config.AgentConfig{HTTPSOrigin: enrolled.Origin},
 				Deciders: map[string]config.DeciderConfig{
 					"dec": {Kind: kind, Endpoint: endpoint, Model: model, APIKey: secret.New("k")},
 				},
@@ -732,41 +724,23 @@ func TestIntentMinimalPayloadAndQualifierCacheKeys(t *testing.T) {
 			}
 			approveIntentForTest(t, m, created.RequestID, "alice")
 
-			// Request AWS role with explicit source_ip and lifetime; decider must NOT see source_ip, lifetime, or rule_ceiling.
-			res1, err := m.RequestAccess(t.Context(), RequestAccessInput{
-				Identity: id,
-				Pairs:    []PairInput{{Permission: "aws:assume", Target: "ci-read", SourceIP: awsTestIPv4}},
-				Lifetime: "15m",
-				public:   true,
-			})
-			if err != nil || !res1.GrantedImmediately || st.callCount() != 1 {
-				t.Fatalf("aws request 1: res=%+v err=%v calls=%d", res1, err, st.callCount())
+			pair, err := grants.ParsePair("aws:assume", "ci-read", m.core.catalog)
+			if err != nil {
+				t.Fatal(err)
 			}
-
-			// Second request for a different source_ip reuses cached decision (0 new calls),
-			// while Bxtion still issues a separate grant bound to the new source IP and clamped lifetime.
-			res2, err := m.RequestAccess(t.Context(), RequestAccessInput{
-				Identity: id,
-				Pairs:    []PairInput{{Permission: "aws:assume", Target: "ci-read", SourceIP: awsTestIPv6}},
-				Lifetime: "30m",
-				public:   true,
-			})
-			if err != nil || !res2.GrantedImmediately || st.callCount() != 1 {
-				t.Fatalf("aws request 2 should hit cache: res=%+v err=%v calls=%d", res2, err, st.callCount())
-			}
-			if res2.Lifetime != "30m" {
-				t.Fatalf("cached aws grant lifetime = %q, want 30m", res2.Lifetime)
+			for _, ip := range []string{awsTestIPv4, awsTestIPv6} {
+				m.core.mu.Lock()
+				g, _, err := m.core.awsGrantLocked(t.Context(), id, pair, ip, netip.Addr{})
+				m.core.unlock()
+				if err != nil || g == nil || g.awsSourceIP() != ip || st.callCount() != 1 {
+					t.Fatalf("implicit role: %v calls=%d", err, st.callCount())
+				}
 			}
 
 			// Request own-branch GitHub write target: must arrive unchanged with real agent ID (rule 152a).
 			wantBranchTarget := "acme/widgets@agent/" + id.principal().Name() + "/fix"
-			resBranch, err := m.RequestAccess(t.Context(), RequestAccessInput{
-				Identity: id,
-				Pairs:    []PairInput{{Permission: "github:contents:write", Target: wantBranchTarget}},
-				Lifetime: "15m",
-				public:   true,
-			})
-			if err != nil || !resBranch.GrantedImmediately || st.callCount() != 2 {
+			resBranch, err := authorizeTool(t, m, id, "github:contents:write", wantBranchTarget)
+			if err != nil || resBranch == nil || st.callCount() != 2 {
 				t.Fatalf("branch write request (%q): res=%+v err=%#v calls=%d", wantBranchTarget, resBranch, err, st.callCount())
 			}
 
@@ -777,7 +751,7 @@ func TestIntentMinimalPayloadAndQualifierCacheKeys(t *testing.T) {
 				t.Fatalf("captured %d bodies, want 2", len(gotBodies))
 			}
 			reqMap := extractDeciderRequestMap(t, kind, gotBodies[0])
-			wantKeys := map[string]bool{"permission": true, "target": true, "description": true, "agent_id": true}
+			wantKeys := map[string]bool{"operation": true, "authority": true, "permission": true, "target": true, "description": true, "agent_id": true}
 			if len(reqMap) != len(wantKeys) {
 				t.Fatalf("decider request keys = %+v, want exact keys %v", reqMap, wantKeys)
 			}

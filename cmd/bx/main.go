@@ -21,28 +21,12 @@ import (
 type cliOptions struct {
 	cwd           string
 	getenv        gwclient.GetenvFunc
-	lookupEnv     func(string) (string, bool)
 	stdin         io.Reader
 	stdout        io.Writer
 	stderr        io.Writer
 	nowFn         func() time.Time
 	resolveAutoIP func(context.Context, gwclient.GetenvFunc) (string, error)
 	invokedAs     string
-
-	// ghTheme is set by bx gh for Bxtion-routed commands on a color
-	// terminal; see ghThemeProbe.
-	ghTheme *ghThemeProbe
-}
-
-func (o cliOptions) envPresent(key string) bool {
-	if o.lookupEnv != nil {
-		_, ok := o.lookupEnv(key)
-		return ok
-	}
-	if o.getenv != nil {
-		return o.getenv(key) != ""
-	}
-	return false
 }
 
 func main() {
@@ -108,7 +92,6 @@ func runMainWithLookup(
 		return runWithOptions(ctx, args, cliOptions{
 			cwd:       cwd,
 			getenv:    getenv,
-			lookupEnv: lookupEnv,
 			stdin:     os.Stdin,
 			stdout:    stdout,
 			stderr:    stderr,
@@ -315,8 +298,8 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 		fmt.Fprintln(w, runUsage)
 		fmt.Fprintln(w, "  BX_ALLOW_MISSING=1  Omit environment variables whose raw grants or stored secrets are unavailable")
 		fmt.Fprintln(w, "")
-		fmt.Fprintln(w, "Running \"bx run gh\" or \"bx run git\" starts Bxtion's local HTTPS GitHub proxy")
-		fmt.Fprintln(w, "(scoped read grants work for supported gh views; other operations need github:token).")
+		fmt.Fprintln(w, "Running \"bx run gh\" or \"bx run git\" starts Bxtion's local HTTPS GitHub proxy.")
+		fmt.Fprintln(w, "Scoped grants cover supported gh reads and writes. Other operations need github:full.")
 		fmt.Fprintln(w, "Explicit AWS or Hetzner selectors require Bxtion, even for version checks.")
 		fmt.Fprintln(w, "Local commands work offline with provider selectors and references unset.")
 		fmt.Fprintln(w, "")
@@ -344,7 +327,8 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 		printGitUsage(w)
 		return true
 	case "gh":
-		printGHRootHelp(w)
+		fmt.Fprintln(w, "Usage: bx gh [<gh args>]")
+		fmt.Fprintln(w, "Run the native GitHub CLI through Bxtion’s HTTPS proxy.")
 		return true
 	default:
 		return false
@@ -376,7 +360,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  hcloud [<hcloud args>]                 Run the hcloud CLI with Bxtion credentials")
 	fmt.Fprintln(w, "  cf [<cf args>]                         Run the Cloudflare cf CLI with Bxtion credentials")
 	fmt.Fprintln(w, "  git [<git args>]                       Run git with Bxtion routing for GitHub remotes")
-	fmt.Fprintln(w, "  gh [<gh args>]                         Run GitHub CLI commands via Bxtion or native gh")
+	fmt.Fprintln(w, "  gh [<gh args>]                         Run GitHub CLI commands through Bxtion’s HTTPS proxy")
 	fmt.Fprintln(w, "  help <command>                         Show usage for a command (use \"bx help run\" for bx run)")
 	fmt.Fprintln(w, "  --help                                 Show this usage text")
 	fmt.Fprintln(w, "  --version                              Show version")
@@ -385,8 +369,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  0   Approved or command completed")
 	fmt.Fprintln(w, "  1   Operational, policy, or canceled-request error")
 	fmt.Fprintln(w, "  2   Invalid command or flag usage")
-	fmt.Fprintln(w, "  3   Unsupported host for bx gh (github.com only)")
-	fmt.Fprintln(w, "  4   No matching provider grant (or authentication required for bx gh)")
+	fmt.Fprintln(w, "  4   No matching provider grant")
 	fmt.Fprintln(w, "  10  Request is pending human approval")
 	fmt.Fprintln(w, "  11  Request was declined")
 	fmt.Fprintln(w, "  12  Request expired")

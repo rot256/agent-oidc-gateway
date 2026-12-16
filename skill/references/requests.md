@@ -163,7 +163,6 @@ request).
 | 0 | Done, or request approved |
 | 1 | Error, policy refusal, rejected `bx add`, canceled or no request |
 | 2 | Invalid command or flags; `bx gh` canceled (interrupted, or stdin closed while it reads a body) |
-| 3 | `bx gh` aimed at a host other than github.com |
 | 4 | Missing provider grant (`bx run`, `bx aws`, `bx hcloud`); authentication needed (`bx gh`) |
 | 8 | `bx gh pr checks`: checks still pending |
 | 10 | Request pending human approval |
@@ -232,6 +231,8 @@ command rather than guess one. Examples:
 | `invalid_raw_selector` | Malformed `bxref:raw/...` or `bxref:stored/...` value in `bx run`. |
 
 ### Bxtion errors
+
+GitHub operation errors below describe the direct API. Native `gh` prints its own errors.
 
 | Code | What to do |
 | --- | --- |
