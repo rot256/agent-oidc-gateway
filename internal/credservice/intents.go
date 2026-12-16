@@ -55,7 +55,25 @@ func (e *AutoDecideRateLimitError) Error() string {
 }
 
 type toolOperationKey struct{}
-type toolOperation struct{ name, dispatch string }
+type toolOperation struct {
+	name, dispatch string
+	write          bool
+	decider.GitHubTarget
+}
+
+// Only the specific write the decider saw may reuse an automatic approval.
+// Manual and standing grants retain the operator's configured scope.
+func (op toolOperation) grantScope() toolOperation {
+	if op.write || op.dispatch != "" {
+		return op
+	}
+	return toolOperation{}
+}
+
+// WithGitHubWrite binds an automatic grant to the proxy's validated mutation.
+func WithGitHubWrite(ctx context.Context, name string, target decider.GitHubTarget) context.Context {
+	return context.WithValue(ctx, toolOperationKey{}, toolOperation{name: name, write: true, GitHubTarget: target})
+}
 
 // WithGitHubOperation records the proxy's validated plan, never client-supplied metadata.
 func WithGitHubOperation(ctx context.Context, name string, workflow *decider.Workflow) context.Context {
@@ -171,11 +189,16 @@ const (
 	maxIntentCacheEntries = 1024
 )
 
-type cachedDecision struct {
-	pair        grants.Pair
-	decider     string
+type decisionDetails struct {
 	model       string
 	confidence  *float64
+	explanation decider.Reason
+}
+
+type cachedDecision struct {
+	decisionDetails
+	pair        grants.Pair
+	decider     string
 	fingerprint string
 	decidedAt   time.Time
 	expiresAt   time.Time // zero means lives for the intent's lifetime
@@ -226,11 +249,10 @@ func (l AutoDecisionLabel) cacheable() bool {
 }
 
 type cachedDenial struct {
+	decisionDetails
 	fingerprint string
 	reason      AutoDecisionLabel
 	decider     string
-	model       string
-	confidence  *float64
 	expiresAt   time.Time // zero means lives for the intent's lifetime
 	seq         uint64
 }
@@ -1171,9 +1193,15 @@ func (c *memoryCore) findEligibleIntentLocked(s *sessionState, terms config.Appr
 // resource). Baxter enforces the rule ceiling and all lifetime, refresh,
 // redemption-budget, and AWS source-IP constraints itself.
 func (c *memoryCore) buildDeciderInputLocked(it *intentState, ps pairWithSpec, agentName string) decider.Input {
-	target := ps.pair.Target.String()
-	if ps.pair.Target.Kind == grants.TargetStoredSecret {
+	t := ps.pair.Target
+	target := t.String()
+	switch t.Kind {
+	case grants.TargetStoredSecret:
 		target = ""
+	case grants.TargetRepoBranch, grants.TargetRepoTag:
+		target = t.Owner + "/" + t.Repo
+	case grants.TargetAWS:
+		target = t.AWS.Template
 	}
 	operation := ps.operation.name
 	if operation == "" {
@@ -1187,8 +1215,54 @@ func (c *memoryCore) buildDeciderInputLocked(it *intentState, ps pairWithSpec, a
 		}
 	}
 	var workflow json.RawMessage
-	if ps.pair.Permission == githubpolicy.PermActionsWrite {
+	switch operation {
+	case "aws:assume":
+		authority = "Use the configured AWS role with its session permissions."
+		if t.AWS.Resource != "" {
+			authority = "Use the configured AWS role with its session permissions on the specified resource."
+		}
+	case "git.fetch":
+		authority = "Clone or fetch and read the entire repository. Git has no branch-only read permission. Working on a branch normally requires this read, including before a push."
+	case "git.push":
+		switch {
+		case t.AllowDelete && t.Kind == grants.TargetRepoBranch:
+			operation, authority = "git.delete_branch", "Delete this remote branch."
+		case t.AllowDelete:
+			operation, authority = "git.delete_tag", "Delete this remote tag."
+		case t.AllowUpdate:
+			operation, authority = "git.move_tag", "Overwrite an existing remote tag to point to a different commit."
+		case t.Kind == grants.TargetRepoTag:
+			operation, authority = "git.create_tag", "Create this new remote tag."
+		default:
+			authority = "Push commits to this branch. Commits can include merges and workflow files."
+			if agentName != "" && githubpolicy.PatternCovers("agent/"+agentName+"/*", t.Branch) {
+				authority += " This branch is under agent/ in the requesting agent's own namespace."
+			} else if _, ok := githubpolicy.BranchOwnerFromPattern(t.Branch); ok {
+				authority += " This branch is under agent/ outside the requesting agent's namespace."
+			}
+		}
+		authority += " Also read the entire repository."
+	}
+	switch ps.pair.Permission {
+	case githubpolicy.PermPullRequestsRead:
+		authority = "Read pull requests, diffs and checks in this repository. Cannot submit a review or change a PR."
+	case githubpolicy.PermActionsWrite:
 		authority = "Rerun workflows and failed jobs, and read Actions"
+	}
+	if ps.operation.write {
+		switch operation {
+		case "pr.create":
+			authority = "Open a pull request proposing changes from head to base. This writes PR metadata. Review, approval and merge are separate operations."
+		case "pr.comment", "issue.comment":
+			authority = "Post comments only on the numbered item in this repository."
+		case "issue.create":
+			authority = "Open issues in this repository only."
+		case "run.rerun":
+			authority = "Rerun every job in this run, including jobs that already succeeded."
+			if ps.operation.Jobs == "failed" {
+				authority = "Rerun only failed jobs in this run."
+			}
+		}
 	}
 	if ps.operation.dispatch != "" {
 		workflow = json.RawMessage(ps.operation.dispatch)
@@ -1197,6 +1271,12 @@ func (c *memoryCore) buildDeciderInputLocked(it *intentState, ps pairWithSpec, a
 	return decider.Input{
 		Intent: it.text,
 		Request: decider.RequestInfo{
+			GitHubTarget:       ps.operation.GitHubTarget,
+			Branch:             t.Branch,
+			AWSResource:        t.AWS.Resource,
+			Tag:                t.Tag,
+			AllowDelete:        t.AllowDelete,
+			AllowUpdate:        t.AllowUpdate,
 			Operation:          operation,
 			Authority:          authority,
 			Workflow:           workflow,
@@ -1210,7 +1290,7 @@ func (c *memoryCore) buildDeciderInputLocked(it *intentState, ps pairWithSpec, a
 	}
 }
 
-func (c *memoryCore) auditAutoDecisionLocked(sessionID, client, intentID, permission, target, deciderName string, decidedBy DecidedBy, decision AutoDecisionLabel, model string, confidence *float64, fallback config.AutoFallback) {
+func (c *memoryCore) auditAutoDecisionLocked(sessionID, client, intentID, permission, target, deciderName string, decidedBy DecidedBy, decision AutoDecisionLabel, details decisionDetails, fallback config.AutoFallback) {
 	args := []any{
 		"session", sessionID,
 		"client", client,
@@ -1223,11 +1303,14 @@ func (c *memoryCore) auditAutoDecisionLocked(sessionID, client, intentID, permis
 	if target != "" {
 		args = append(args, "target", target)
 	}
-	if model != "" {
-		args = append(args, "model", model)
+	if details.explanation != "" {
+		args = append(args, "reason", string(details.explanation))
 	}
-	if confidence != nil {
-		args = append(args, "confidence", *confidence)
+	if details.model != "" {
+		args = append(args, "model", details.model)
+	}
+	if details.confidence != nil {
+		args = append(args, "confidence", *details.confidence)
 	}
 	if fallback != "" {
 		args = append(args, "fallback", string(fallback))
@@ -1310,7 +1393,7 @@ func (c *memoryCore) installAutoIntentGrantLocked(s *sessionState, ps pairWithSp
 		approverIssuer:        meta.approverIssuer,
 		approverSub:           meta.approverSub,
 		autoIntentID:          meta.intentID,
-		dispatch:              ps.operation.dispatch,
+		operation:             ps.operation.grantScope(),
 		autoDecider:           meta.deciderName,
 		autoModel:             meta.model,
 		autoConfidence:        confCopy,
@@ -1406,7 +1489,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			if pair.Target.Kind == grants.TargetStoredSecret && c.stored[pair.Target.Secret] == nil {
 				return nil, nil
 			}
-			if existing := c.findImplicitLiveGrantLocked(operationFrom(ctx).dispatch, s, pair, binding.id, awsSourceIP, cloudflareResource, now); existing != nil {
+			if existing := c.findImplicitLiveGrantLocked(operationFrom(ctx).grantScope(), s, pair, binding.id, awsSourceIP, cloudflareResource, now); existing != nil {
 				return existing, nil
 			}
 		}
@@ -1462,13 +1545,13 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 				model:          cached.model,
 				confidence:     cached.confidence,
 			}
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), cached.decider, DecidedByCache, AutoDecisionApprove, cached.model, cached.confidence, "")
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), cached.decider, DecidedByCache, AutoDecisionApprove, cached.decisionDetails, "")
 			return c.installAutoIntentGrantLocked(s, ps, binding, grantID, meta, now), nil
 		}
 
 		if denied, hit := it.lookupDenyCacheLocked(key, fp, now); hit {
 			it.use(s, now)
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByCache, denied.reason, denied.model, denied.confidence, pol.Fallback)
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByCache, denied.reason, denied.decisionDetails, pol.Fallback)
 			return nil, nil
 		}
 
@@ -1501,13 +1584,13 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		}
 
 		if ok, retryAfter := it.allowDeciderCallLocked(now, pol.MaxCallsPerMinute); !ok {
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByRateLimit, AutoDecisionRateLimited, "", nil, pol.Fallback)
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByRateLimit, AutoDecisionRateLimited, decisionDetails{}, pol.Fallback)
 			return nil, &AutoDecideRateLimitError{RetryAfter: retryAfter}
 		}
 
 		decClient := c.deciders[pol.Decider]
 		if decClient == nil {
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByDecider, AutoDecisionError, "", nil, pol.Fallback)
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByDecider, AutoDecisionError, decisionDetails{}, pol.Fallback)
 			return nil, nil
 		}
 		if s.grantCount()+1 > maxLiveGrantsPerIdentity {
@@ -1554,11 +1637,12 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			v := *res.Confidence
 			confCopy = &v
 		}
+		details := decisionDetails{model: res.Model, confidence: confCopy, explanation: res.Reason}
 		auditFallback := pol.Fallback
 		if callErr == nil && res.Approved {
 			auditFallback = ""
 		}
-		c.auditAutoDecisionLocked(sessionID, sessionClient, intentID, pair.Permission, pair.Target.String(), pol.Decider, DecidedByDecider, label, res.Model, confCopy, auditFallback)
+		c.auditAutoDecisionLocked(sessionID, sessionClient, intentID, pair.Permission, pair.Target.String(), pol.Decider, DecidedByDecider, label, details, auditFallback)
 
 		if cfg != c.cfg {
 			releaseFlight()
@@ -1594,12 +1678,11 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		if callErr != nil || !res.Approved {
 			if label.cacheable() {
 				itNow.putDenyCacheLocked(key, cachedDenial{
-					fingerprint: fp,
-					reason:      label,
-					decider:     pol.Decider,
-					model:       res.Model,
-					confidence:  confCopy,
-					expiresAt:   cacheExpiry(pol.DenialCache, now),
+					fingerprint:     fp,
+					reason:          label,
+					decider:         pol.Decider,
+					decisionDetails: details,
+					expiresAt:       cacheExpiry(pol.DenialCache, now),
 				}, now)
 			}
 			releaseFlight()
@@ -1607,7 +1690,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		}
 
 		// Re-check for a concurrent live grant before installing a new one.
-		if existing := c.findImplicitLiveGrantLocked(operationFrom(ctx).dispatch, s, pair, binding.id, awsSourceIP, cloudflareResource, now); existing != nil {
+		if existing := c.findImplicitLiveGrantLocked(operationFrom(ctx).grantScope(), s, pair, binding.id, awsSourceIP, cloudflareResource, now); existing != nil {
 			releaseFlight()
 			return existing, nil
 		}
@@ -1622,13 +1705,12 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			return nil, errLiveGrantLimit
 		}
 		itNow.putCacheLocked(key, cachedDecision{
-			pair:        pair,
-			decider:     pol.Decider,
-			model:       res.Model,
-			confidence:  confCopy,
-			fingerprint: fp,
-			decidedAt:   now,
-			expiresAt:   cacheExpiry(pol.ApprovalCache, now),
+			pair:            pair,
+			decider:         pol.Decider,
+			decisionDetails: details,
+			fingerprint:     fp,
+			decidedAt:       now,
+			expiresAt:       cacheExpiry(pol.ApprovalCache, now),
 		}, now)
 		delete(itNow.denyCache, key)
 		meta := autoDecisionGrantMeta{
@@ -1649,10 +1731,10 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 	}
 }
 
-func (c *memoryCore) findImplicitLiveGrantLocked(dispatch string, s *sessionState, pair grants.Pair, repoID int64, awsSourceIP, cloudflareResource string, now time.Time) *grantState {
+func (c *memoryCore) findImplicitLiveGrantLocked(operation toolOperation, s *sessionState, pair grants.Pair, repoID int64, awsSourceIP, cloudflareResource string, now time.Time) *grantState {
 	for _, id := range s.grantOrder {
 		g := s.grants[id]
-		if g == nil || !g.matchesDispatch(dispatch) || !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, pair, repoID) {
+		if g == nil || !g.matchesOperation(operation, pair) || !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, pair, repoID) {
 			continue
 		}
 		if awsSourceIP != "" && g.awsSourceIP() != awsSourceIP {

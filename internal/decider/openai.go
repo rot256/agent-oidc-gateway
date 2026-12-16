@@ -20,7 +20,7 @@ const openAISystemPrompt = "You are a permission decider for Baxter. " +
 	decisionInstructions +
 	" Approve when: " + decisionApproveCriteria +
 	" Deny when: " + decisionDenyCriteria +
-	" Respond with JSON matching the schema."
+	" Give a brief reason under 200 characters. Explain the deciding factor without quoting the intent, inputs or descriptions. Respond with JSON matching the schema."
 
 // OpenAIClient calls an OpenAI-compatible chat completions endpoint using
 // structured JSON schema outputs.
@@ -178,7 +178,7 @@ func (c *OpenAIClient) Decide(ctx context.Context, in Input, _ Options) (Result,
 		Approved: decision.Decision == ChoiceApprove,
 		Choice:   decision.Decision,
 		Model:    answeringModel,
-		Reason:   sanitizeReason(decision.Reason),
+		Reason:   sanitizeReason(decision.Reason, c.apiKey.Reveal(), in.Intent, in.Request.Description),
 	}
 	if !res.Approved && res.Reason == "" {
 		res.Reason = ReasonDenied

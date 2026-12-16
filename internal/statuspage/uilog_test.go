@@ -1398,6 +1398,14 @@ func runAll(ctx context.Context, c *sessionConn) {
 	}
 }
 
+func TestUILogAutoDecisionExplanation(t *testing.T) {
+	log := auditlog.New(io.Discard, 10)
+	log.Info("auto_decision", "decision", "deny", "reason", "Outside <branch>", "prompt", "private-task-text")
+	request := renderTestUI(t, &reviewRenderService{}, log)
+	expectPage(t, request(http.MethodGet, "/log", nil), http.StatusOK,
+		[]string{"Outside &lt;branch&gt;"}, []string{"private-task-text", "Outside <branch>"})
+}
+
 func TestUILogBackendFieldAllowlists(t *testing.T) {
 	log := auditlog.New(io.Discard, 50)
 

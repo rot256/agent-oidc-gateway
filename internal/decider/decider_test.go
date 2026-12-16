@@ -283,6 +283,22 @@ func TestOpenAIClientStructuredOutputAndErrors(t *testing.T) {
 		t.Fatalf("unexpected OpenAI deny result: %+v", res)
 	}
 
+	for _, tc := range []struct{ reason, want string }{
+		{"Review\n\x1b[31moutside\x1b[0m\u202eintent", "Review outside intent"},
+		{strings.Repeat("x", 255) + "é", strings.Repeat("x", 255)},
+		{"echo: sk-test-secret", "[redacted]"},
+		{"echo: " + storedIn.Intent, "[redacted]"},
+		{"echo: " + storedIn.Request.Description, "[redacted]"},
+	} {
+		payload, _ := json.Marshal(map[string]string{"decision": "deny", "reason": tc.reason})
+		content, _ := json.Marshal(string(payload))
+		responseBody = `{"model":"gpt-4o-mini","choices":[{"message":{"content":` + string(content) + `}}]}`
+		res, err := d.Decide(t.Context(), storedIn, decider.Options{})
+		if err != nil || res.Choice != decider.ChoiceDeny || string(res.Reason) != tc.want {
+			t.Errorf("unexpected sanitized reason %q, err=%v", res.Reason, err)
+		}
+	}
+
 	// 3. Refusal fails closed.
 	responseBody = `{"model":"gpt-4o-mini","choices":[{"message":{"refusal":"cannot comply"}}]}`
 	res, err = d.Decide(t.Context(), sampleInput(), decider.Options{})

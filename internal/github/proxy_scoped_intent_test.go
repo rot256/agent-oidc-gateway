@@ -29,8 +29,8 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
-func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
-	const slug = "acme/widgets"
+func newScopedIntentProxy(t *testing.T, slug string) (*Service, *credservice.Manager, credservice.Identity, *atomic.Int32) {
+	t.Helper()
 	const otherSlug = "acme/other"
 	id := githubrepo.ID(slug)
 	binding := func(repo string) map[string]any {
@@ -44,6 +44,7 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 			State struct {
 				Request struct {
 					Operation, Permission, Authority string
+					Head, Base                       string
 					Workflow                         *struct {
 						ID, Ref string
 						Inputs  map[string]string
@@ -73,9 +74,13 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 		}
 		deciderCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
+		if req.Operation == "pr.create" && (req.Head != "feat/hmac" || req.Base != "dev") {
+			_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"deny","probabilities":{"approve":0.05,"deny":0.95},"confidence":0.95}},"model":"jev-1.14.0"}`)
+			return
+		}
 		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.95,"deny":0.05},"confidence":0.95}},"model":"jev-1.14.0"}`)
 	}))
-	defer jevSrv.Close()
+	t.Cleanup(jevSrv.Close)
 
 	minConf := 0.85
 	cfg := &config.Config{
@@ -89,7 +94,7 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 			},
 		},
 		CredentialGroups: map[string][]string{
-			"auto-issues":   {"github:issues:read acme/widgets", "github:actions:write acme/widgets"},
+			"auto-issues":   {"github:issues:read acme/widgets", "github:actions:write acme/widgets", "github:pull-requests:write acme/widgets"},
 			"manual-issues": {"github:issues:read acme/other"},
 			"auto-token":    {githubpolicy.PermFull},
 		},
@@ -133,7 +138,7 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 
 	identity := enrollGitHub(t, mgr)
 	created, err := mgr.CreateIntent(t.Context(), identity, credservice.CreateIntentInput{
-		Text:     "Read issues in acme/widgets and rerun failed tests.",
+		Text:     "Read issues in acme/widgets, rerun failed tests and open a PR from feat/hmac to dev.",
 		Lifetime: "1h",
 	})
 	if err != nil {
@@ -164,6 +169,16 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 		if r.Method == http.MethodGet && r.URL.Path == fmt.Sprintf("/repositories/%d", id) {
 			return jsonResponse(r, http.StatusOK, map[string]any{"id": id, "full_name": slug, "node_id": "R_widgets"}), nil
 		}
+		if r.Method == http.MethodPost && (r.URL.Path == fmt.Sprintf("/repositories/%d/actions/runs/44/rerun", id) ||
+			r.URL.Path == fmt.Sprintf("/repositories/%d/actions/runs/44/rerun-failed-jobs", id)) {
+			return jsonResponse(r, http.StatusCreated, map[string]any{}), nil
+		}
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/graphql") {
+			body, _ := io.ReadAll(r.Body)
+			if bytes.Contains(body, []byte("createPullRequest")) {
+				return jsonResponse(r, http.StatusOK, map[string]any{"data": map[string]any{"createPullRequest": map[string]any{"pullRequest": map[string]string{"id": "PR_1", "url": "https://github.com/acme/widgets/pull/1"}}}}), nil
+			}
+		}
 		repo := binding(slug)
 		repo["issue"] = map[string]any{
 			"gwProxyItemRepository": binding(slug),
@@ -180,6 +195,77 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 	})}))
 	t.Cleanup(svc.CloseIdleConnections)
 
+	return svc, mgr, identity, &deciderCalls
+}
+
+func scopedAction(t *testing.T, svc *Service, identity credservice.Identity, slug string) func(path, body string) int {
+	return func(path, body string) int {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, wire.Route, strings.NewReader(body))
+		req.Header.Set(wire.HostHeader, wire.APIHost)
+		req.Header.Set(wire.MethodHeader, http.MethodPost)
+		req.Header.Set(wire.TargetHeader, "/repos/"+slug+"/actions/"+path)
+		req.Header.Set(wire.ModeHeader, wire.ScopedReads)
+		reply := httptest.NewRecorder()
+		svc.serveProxy(reply, req, identity)
+		return reply.Code
+	}
+}
+
+func TestScopedProxyAutoWrites(t *testing.T) {
+	const slug = "acme/widgets"
+	svc, mgr, identity, deciderCalls := newScopedIntentProxy(t, slug)
+	action := scopedAction(t, svc, identity, slug)
+	if got := action("runs/43/rerun", ""); got != http.StatusCreated || deciderCalls.Load() != 1 {
+		t.Fatalf("first run: %d / %d", got, deciderCalls.Load())
+	}
+	if got := action("runs/44/rerun", ""); got != http.StatusCreated || deciderCalls.Load() != 2 {
+		t.Fatalf("other run: %d / %d", got, deciderCalls.Load())
+	}
+	if got := action("runs/44/rerun-failed-jobs", ""); got != http.StatusCreated || deciderCalls.Load() != 3 {
+		t.Fatalf("failed jobs only: %d / %d", got, deciderCalls.Load())
+	}
+
+	createPR := func(head, base string) int {
+		const mutation = `{"query":"mutation($input: CreatePullRequestInput!) { createPullRequest(input:$input) { pullRequest { id url } } }","variables":{"input":{"repositoryId":"R_widgets","title":"HMAC","headRefName":%q,"baseRefName":%q}}}`
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, wire.Route, strings.NewReader(fmt.Sprintf(mutation, head, base)))
+		req.Header.Set(wire.HostHeader, wire.APIHost)
+		req.Header.Set(wire.MethodHeader, http.MethodPost)
+		req.Header.Set(wire.TargetHeader, "/graphql")
+		req.Header.Set(wire.ModeHeader, wire.ScopedReads)
+		req.Header.Set(wire.GraphTargetHeader, slug+":pr.list:")
+		reply := httptest.NewRecorder()
+		svc.serveProxy(reply, req, identity)
+		return reply.Code
+	}
+	before := deciderCalls.Load()
+	for _, step := range []struct {
+		head, base string
+		status     int
+		calls      int32
+	}{
+		{"feat/hmac", "dev", 200, 1},
+		{"feat/hmac", "main", 403, 2},
+		{"other", "dev", 403, 3},
+		{"feat/hmac", "dev", 200, 3},
+	} {
+		got := createPR(step.head, step.base)
+		if got != step.status || deciderCalls.Load()-before != step.calls {
+			t.Fatalf("PR %s to %s: HTTP %d, decisions %d", step.head, step.base, got, deciderCalls.Load()-before)
+		}
+	}
+	var missing *credservice.MissingGrantError
+	pair, err := grants.ParsePair(githubpolicy.PermPullRequestsWrite, slug, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Authorize(credservice.WithoutGrantActivity(t.Context()), identity, pair); !errors.As(err, &missing) {
+		t.Fatal("automatic PR creation also granted unrelated PR writes")
+	}
+}
+
+func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
+	const slug = "acme/widgets"
+	svc, mgr, identity, deciderCalls := newScopedIntentProxy(t, slug)
 	// 1. Passive WithoutGrantActivity probe must never invoke the decider or
 	// mint a blanket github:full grant even when github:full is in the auto ceiling.
 	var missing *credservice.MissingGrantError
@@ -234,16 +320,7 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 	if got := deciderCalls.Load(); got != 1 {
 		t.Fatalf("deciderCalls after out-of-scope read = %d, want 1", got)
 	}
-	action := func(path, body string) int {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, wire.Route, strings.NewReader(body))
-		req.Header.Set(wire.HostHeader, wire.APIHost)
-		req.Header.Set(wire.MethodHeader, http.MethodPost)
-		req.Header.Set(wire.TargetHeader, "/repos/"+slug+"/actions/"+path)
-		req.Header.Set(wire.ModeHeader, wire.ScopedReads)
-		reply := httptest.NewRecorder()
-		svc.serveProxy(reply, req, identity)
-		return reply.Code
-	}
+	action := scopedAction(t, svc, identity, slug)
 	dispatch := func() int { return action("workflows/45/dispatches", `{"ref":"dev","inputs":{}}`) }
 	if dispatch() != http.StatusNoContent || deciderCalls.Load() != 2 {
 		t.Fatal("dispatch did not receive a separate decision")

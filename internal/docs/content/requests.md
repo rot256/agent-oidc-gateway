@@ -227,8 +227,16 @@ can trigger a decision for `github:pull-requests:read=OWNER/REPO`. Baxter
 selects the narrowest supported permission for each request within the rules
 approved for the intent. The decider sees the operation, permission, authority,
 agent ID, target and applicable qualifiers. Baxter omits stored secret references.
-A decision can issue a grant that covers later requests. A workflow dispatch
-decision only covers the same repository, workflow ID, ref and inputs.
+The operator log and `bx logs` include the decider's short explanation, when
+available, in the `reason` field of `auto_decision`. Cached decisions retain it.
+Baxter evaluates each permission against the approved intent independently.
+An automatic grant for a GitHub write covers that operation in that repository.
+For example, opening a PR from `fix` to `dev` grants no permission to open
+one against `main`, comment on a PR or approve it. A comment grant covers
+one issue or PR, a rerun covers the same run and job selection, and a workflow
+dispatch covers the same workflow ID, ref and inputs. A Git deletion or tag
+replacement only covers that operation on that ref. Manually approved permissions keep their
+full scope.
 
 Explicit `bx add` requests skip the decider and its cache, even with an active
 intent. A human reviews any missing permissions that need approval together
