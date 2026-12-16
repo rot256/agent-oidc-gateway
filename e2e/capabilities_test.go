@@ -132,9 +132,11 @@ credential-groups:
 	if got := runGW(alphaWork, []string{"BX_CLIENT_TOKEN=" + alphaTok}, "init"); got.code != 0 || got.err != "" {
 		t.Fatalf("alpha init: %+v", got)
 	}
-	if got := runGW(sigmaWork, []string{"BX_CLIENT_TOKEN=" + sigmaTok}, "init"); got.code != 0 || got.err != "" {
-		t.Fatalf("sigma init: %+v", got)
+	sigmaInit := runGW(sigmaWork, []string{"BX_CLIENT_TOKEN=" + sigmaTok}, "init")
+	if sigmaInit.code != 0 || sigmaInit.err != "" {
+		t.Fatalf("sigma init: %+v", sigmaInit)
 	}
+	sigmaAgent := extractCLIField(t, sigmaInit.out, "name: ")
 	if got := runGW(otherWork, []string{"BX_CLIENT_TOKEN=" + otherTok}, "init"); got.code != 0 || got.err != "" {
 		t.Fatalf("other init: %+v", got)
 	}
@@ -206,7 +208,7 @@ credential-groups:
 	}
 	beforeDetails := approveHTML[:detailsIdx]
 	for _, want := range []string{
-		`Client <bdi>sigma</bdi>`,
+		sigmaAgent,
 		`<bdi>repo-dev</bdi>`,
 		`<code class="target"><bdi>acme/widgets</bdi></code>`,
 		`Can approve pull requests.`,
