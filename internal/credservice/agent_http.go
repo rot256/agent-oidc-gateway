@@ -157,6 +157,8 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			}
 		case path == routeAWSCredentials:
 			route, method = routeAWSCredentials, http.MethodPost
+		case path == sshpolicy.RouteSignCommit || path == sshpolicy.RouteSignTag:
+			route, method = path, http.MethodPost
 		case path == routeSSHCert:
 			route, method = routeSSHCert, http.MethodPost
 		case providers[path] != nil:
@@ -300,6 +302,8 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 		return c.serveDeleteBearer(w, r, identity)
 	case routeAWSCredentials:
 		return c.serveAWSCredentials(w, r, identity)
+	case sshpolicy.RouteSignCommit, sshpolicy.RouteSignTag:
+		return c.serveSign(w, r, identity, route == sshpolicy.RouteSignTag)
 	case routeLogs:
 		return c.serveLogs(w, r, identity)
 	case routeCapabilities:

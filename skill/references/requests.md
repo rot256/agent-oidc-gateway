@@ -229,6 +229,8 @@ GitHub operation errors below describe the direct API. Native `gh` prints its ow
 
 | Code | What to do |
 | --- | --- |
+| `signing_identity_mismatch` | Check `user.name` and `user.email` against the signing identity from `bx caps --full`. |
+| `signing_not_configured` | Ask the operator to configure signing on Baxter. |
 | `grant_missing` | Run the printed `bx add` hint, then `bx wait`. If it says policy does not allow the pair, ask the human or use the named alternative. |
 | `permission_denied` | Policy refuses this. The text after the description says what to do instead (for example `bx gh pr comment` for a pull request, or the allowed PR bases); otherwise ask the human. Do not retry. |
 | `pending_request_gone` | The request `bx wait` was on was replaced or removed. Run `bx wait` again. |

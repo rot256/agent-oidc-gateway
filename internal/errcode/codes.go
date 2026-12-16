@@ -92,6 +92,8 @@ var (
 	RunInProgress             = define("run_in_progress")
 	ShuttingDown              = define("shutting_down")
 	SigningFailed             = define("signing_failed")
+	SigningIdentityMismatch   = define("signing_identity_mismatch")
+	SigningNotConfigured      = define("signing_not_configured")
 	SourceIPRequired          = define("source_ip_required")
 	SSHNotConfigured          = define("ssh_not_configured")
 	StoreFenced               = define("store_fenced")
