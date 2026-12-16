@@ -410,7 +410,10 @@ type PinnedHTTPClientOptions struct {
 
 type originBoundTransport struct {
 	origin CanonicalOrigin
-	base   *http.Transport
+	base   interface {
+		http.RoundTripper
+		CloseIdleConnections()
+	}
 	// probeClientCert, when set, runs after a request fails: see
 	// probeClientCertificate.
 	probeClientCert func(context.Context) error
