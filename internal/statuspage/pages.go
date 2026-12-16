@@ -50,6 +50,7 @@ type pageData struct {
 	Navigation      string
 	Script          string
 	ResultIcon      string
+	PendingApproval bool
 }
 
 type errorViewData struct {
@@ -1089,6 +1090,7 @@ func (h *Handler) writeReview(w http.ResponseWriter, r *http.Request, sess *uiSe
 	if ok {
 		page.NextPath = h.sanitizeNextPath("/approve/" + data.View.RequestID)
 		if data.View.State == credservice.RequestPending {
+			page.PendingApproval = true
 			page.Script = countdownAssetURL
 			if data.View.RequestID != "" {
 				data.RefreshURL = "/approve/" + url.PathEscape(data.View.RequestID)

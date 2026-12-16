@@ -81,6 +81,8 @@ async function run(browser, scheme, js) {
     for (const width of widths) {
       await page.setViewportSize({width, height: 940});
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + " " + width);
+      const pending = ["Main", "Intent", "Intent-permissions", "Replace"].includes(name);
+      assert.equal(await page.locator(".mobile-menu .request-question").isVisible(), pending && width <= 600);
       if (!js) await page.screenshot({path: ["actual", name, scheme, width].join("-") + ".png"});
       if (name === "Replace") {
         const old = page.locator(".current-intent");

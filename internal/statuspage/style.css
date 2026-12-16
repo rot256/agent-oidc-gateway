@@ -672,6 +672,7 @@ thead th { font-weight: 500; }
   .mobile-menu summary:focus-visible { outline-offset: -2px; border-radius: 6px; }
   .mobile-menu .brand { margin-right: auto; }
   .mobile-menu .brand img { width: 52px; height: 52px; }
+  .request-question { font-size: 2.5rem; line-height: 1; transform: rotate(12deg); }
   .mobile-menu summary bdi { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .mobile-menu[open] summary bdi { overflow-wrap: anywhere; white-space: normal; }
   .mobile-menu summary::after {

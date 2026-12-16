@@ -273,7 +273,10 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
   </div>
   <details class="wrap mobile-menu">
     <summary>
-      <span class="brand">{{if .ResultIcon}}{{template "resultLogo" .}}{{else}}{{template "logo" .}}{{end}}</span>
+      <span class="brand">
+        {{if .ResultIcon}}{{template "resultLogo" .}}{{else}}{{template "logo" .}}{{end}}
+        {{if .PendingApproval}}<span class="request-question" aria-hidden="true">?</span>{{end}}
+      </span>
       <span class="sr-only">Menu</span>
       {{if .Actor}}<bdi title="{{.Principal}}">{{.Actor}}</bdi>{{end}}
     </summary>
