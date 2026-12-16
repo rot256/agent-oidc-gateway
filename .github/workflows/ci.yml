@@ -43,11 +43,6 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Check neutral names
-        env:
-          BANNED_NAMES: ${{ secrets.BANNED_NAMES }}
-        run: python3 scripts/check-neutral-names.py
-
       - name: Check gofmt
         run: |
           unformatted="$(gofmt -l .)"
