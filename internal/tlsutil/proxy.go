@@ -25,8 +25,6 @@ import (
 
 const (
 	defaultHandshakeTimeout       = 10 * time.Second
-	defaultRequestTimeout         = 30 * time.Second
-	defaultIdleConnTimeout        = 60 * time.Second
 	maxConnectResponseHeaderBytes = 64 << 10
 	connectReadBufSize            = 4 << 10
 
@@ -75,9 +73,9 @@ type resolvedProxy struct {
 
 // ProxyDialer dials target addresses directly or through an explicit HTTP or
 // HTTPS CONNECT proxy, honoring standard Go NO_PROXY bypass rules per target.
-// Proxy URL and GW_PROXY_CA_FILE validation runs lazily when a non-bypassed
+// Proxy URL and BX_PROXY_CA_FILE validation runs lazily when a non-bypassed
 // dial needs the proxy. For an HTTPS proxy, the outer TLS handshake uses
-// proxy-only roots (system roots or GW_PROXY_CA_FILE) and never presents
+// proxy-only roots (system roots or BX_PROXY_CA_FILE) and never presents
 // Baxter pins or enrollment client certificates.
 type ProxyDialer struct {
 	hasProxy    bool
@@ -89,7 +87,7 @@ type ProxyDialer struct {
 
 // NewProxyDialer constructs a ProxyDialer for cfg. NO_PROXY matching is
 // evaluated per destination address at dial time, and HTTPS_PROXY /
-// GW_PROXY_CA_FILE validation is deferred until a non-bypassed dial needs the
+// BX_PROXY_CA_FILE validation is deferred until a non-bypassed dial needs the
 // proxy. Error messages never include raw proxy URLs or credentials.
 func NewProxyDialer(cfg ProxyConfig) (*ProxyDialer, error) {
 	timeout := cfg.DialTimeout
@@ -200,7 +198,7 @@ func (d *ProxyDialer) UsesProxy(targetAddr string) bool {
 	return err == nil && selected != nil
 }
 
-// ValidateTarget validates HTTPS_PROXY and GW_PROXY_CA_FILE eagerly when
+// ValidateTarget validates HTTPS_PROXY and BX_PROXY_CA_FILE eagerly when
 // targetAddr ("host:port") routes through the proxy, and returns nil when
 // targetAddr bypasses the proxy.
 func (d *ProxyDialer) ValidateTarget(targetAddr string) error {
@@ -268,7 +266,7 @@ func (d *ProxyDialer) DialContext(ctx context.Context, network, targetAddr strin
 
 	if proxyCfg.scheme == "https" {
 		// Distinct outer TLS handshake for the HTTPS proxy ONLY:
-		// verifies proxy hostname against proxy roots (system or GW_PROXY_CA_FILE),
+		// verifies proxy hostname against proxy roots (system or BX_PROXY_CA_FILE),
 		// never sends Baxter pin or enrollment client cert.
 		proxyTLS := &tls.Config{
 			MinVersion:             tls.VersionTLS12,
@@ -397,185 +395,3 @@ func (c *bufferedConn) Read(p []byte) (int, error) {
 	}
 	return c.Conn.Read(p)
 }
-
-// PinnedHTTPClientOptions configures NewPinnedGatewayHTTPClient.
-type PinnedHTTPClientOptions struct {
-	ClientCert            *tls.Certificate
-	Now                   func() time.Time
-	HandshakeTimeout      time.Duration
-	ResponseHeaderTimeout time.Duration
-	RequestTimeout        time.Duration
-	IdleConnTimeout       time.Duration
-}
-
-type originBoundTransport struct {
-	origin CanonicalOrigin
-	base   interface {
-		http.RoundTripper
-		CloseIdleConnections()
-	}
-	// probeClientCert, when set, runs after a request fails: see
-	// probeClientCertificate.
-	probeClientCert func(context.Context) error
-}
-
-func (t *originBoundTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req == nil || req.URL == nil {
-		return nil, errors.New("tlsutil: request URL is required")
-	}
-	if req.URL.Scheme != "https" {
-		return nil, errors.New("tlsutil: pinned Baxter client requires lowercase https scheme")
-	}
-	if req.URL.User != nil {
-		return nil, errors.New("tlsutil: request URL must not include credentials")
-	}
-	reqOrigin, err := CanonicalizeOrigin("https://" + req.URL.Host)
-	if err != nil || reqOrigin.Canonical != t.origin.Canonical {
-		return nil, errors.New("tlsutil: request origin does not match pinned Baxter origin")
-	}
-	if req.Host != "" {
-		hostOrigin, err := CanonicalizeOrigin("https://" + req.Host)
-		if err != nil || hostOrigin.Canonical != t.origin.Canonical {
-			return nil, errors.New("tlsutil: request Host header does not match pinned Baxter origin")
-		}
-	}
-	resp, err := t.base.RoundTrip(req)
-	if err != nil && t.probeClientCert != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-		if _, ok := PeerAlert(err); !ok {
-			if alertErr := t.probeClientCert(req.Context()); alertErr != nil {
-				return nil, &ClientCertProbeError{Alert: alertErr, Err: err}
-			}
-		}
-	}
-	return resp, err
-}
-
-func (t *originBoundTransport) CloseIdleConnections() {
-	t.base.CloseIdleConnections()
-}
-
-// NewPinnedGatewayHTTPClient builds an *http.Client strictly bound to origin:
-// plaintext http:// URLs, mismatched hosts/ports, and conflicting Host header
-// overrides are rejected before any outbound dial. Allowed HTTPS requests dial
-// origin over proxyDialer (when configured) and perform a separate pinned
-// TLS 1.3 + X25519MLKEM768 handshake inside the channel, with redirects
-// disabled and finite handshake and total request/body deadlines.
-func NewPinnedGatewayHTTPClient(origin CanonicalOrigin, pins []PinnedSPKI, proxyDialer *ProxyDialer, opts PinnedHTTPClientOptions) (*http.Client, error) {
-	tlsCfg, err := PinnedGatewayTLSConfig(origin, pins, PinnedTLSOptions{
-		ClientCert: opts.ClientCert,
-		Now:        opts.Now,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if proxyDialer == nil {
-		proxyDialer, err = NewProxyDialer(ProxyConfig{})
-		if err != nil {
-			return nil, err
-		}
-	}
-	handshakeTimeout := opts.HandshakeTimeout
-	if handshakeTimeout <= 0 {
-		handshakeTimeout = defaultHandshakeTimeout
-	}
-	respHeaderTimeout := opts.ResponseHeaderTimeout
-	if respHeaderTimeout <= 0 {
-		respHeaderTimeout = defaultRequestTimeout
-	}
-	requestTimeout := opts.RequestTimeout
-	if requestTimeout <= 0 {
-		requestTimeout = defaultRequestTimeout
-	}
-	idleTimeout := opts.IdleConnTimeout
-	if idleTimeout <= 0 {
-		idleTimeout = defaultIdleConnTimeout
-	}
-
-	targetAddr := origin.DialAddr()
-	dialTLS := func(ctx context.Context, network string) (*tls.Conn, error) {
-		dialCtx, cancel := capContextDeadline(ctx, handshakeTimeout)
-		defer cancel()
-		rawConn, err := proxyDialer.DialContext(dialCtx, network, targetAddr)
-		if err != nil {
-			return nil, err
-		}
-		innerTLS := tls.Client(rawConn, tlsCfg.Clone())
-		if err := innerTLS.HandshakeContext(dialCtx); err != nil {
-			_ = rawConn.Close()
-			return nil, err
-		}
-		return innerTLS, nil
-	}
-	base := &http.Transport{
-		Proxy: nil, // never reuse Baxter TLS config for HTTPS proxies
-		DialContext: func(context.Context, string, string) (net.Conn, error) {
-			return nil, errors.New("tlsutil: plaintext HTTP dials are forbidden on pinned Baxter client")
-		},
-		DialTLSContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return dialTLS(ctx, network)
-		},
-		TLSHandshakeTimeout:   handshakeTimeout,
-		ResponseHeaderTimeout: respHeaderTimeout,
-		IdleConnTimeout:       idleTimeout,
-	}
-
-	transport := &originBoundTransport{origin: origin, base: base}
-	if opts.ClientCert != nil {
-		transport.probeClientCert = func(ctx context.Context) error {
-			return probeClientCertificate(ctx, func(ctx context.Context) (*tls.Conn, error) { return dialTLS(ctx, "tcp") }, clientCertProbeWait)
-		}
-	}
-	return &http.Client{
-		Transport: transport,
-		Timeout:   requestTimeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return errors.New("tlsutil: redirects are disallowed for Baxter requests")
-		},
-	}, nil
-}
-
-// ClientCertProbeError reports a request that failed because Baxter
-// does not accept the client certificate: Alert is the alert Baxter
-// sent on a probe connection, Err the request's own failure.
-type ClientCertProbeError struct {
-	Alert error
-	Err   error
-}
-
-func (e *ClientCertProbeError) Error() string { return e.Alert.Error() }
-
-func (e *ClientCertProbeError) Unwrap() []error { return []error{e.Alert, e.Err} }
-
-// probeClientCertificate tells a request that failed because the server
-// rejected the client certificate from other failures. In TLS 1.3 the
-// client finishes its handshake before the server checks the certificate,
-// so the server's alert arrives after the request was sent, and a server
-// that closes with the request unread resets the connection, which can
-// discard the alert. The probe completes a handshake and sends nothing, so
-// the alert, if the server sends one, is read intact. It returns that alert
-// as a PeerAlert error, or nil when the server sent none in time.
-func probeClientCertificate(ctx context.Context, dial func(context.Context) (*tls.Conn, error), wait time.Duration) error {
-	conn, err := dial(ctx)
-	if err != nil {
-		if alert, ok := PeerAlert(err); ok && IsClientCertificateAlert(alert) {
-			return err
-		}
-		return nil
-	}
-	defer conn.Close()
-	deadline := time.Now().Add(wait)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
-	}
-	_ = conn.SetReadDeadline(deadline)
-	var b [1]byte
-	_, err = conn.Read(b[:])
-	if alert, ok := PeerAlert(err); ok && IsClientCertificateAlert(alert) {
-		return err
-	}
-	return nil
-}
-
-// clientCertProbeWait bounds how long probeClientCertificate waits for the
-// server's alert; a server that accepted the certificate sends nothing.
-const clientCertProbeWait = 2 * time.Second

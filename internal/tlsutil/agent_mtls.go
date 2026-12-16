@@ -4,17 +4,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"net"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 )
 
-// DefaultMaxAgentConnections is the default concurrent connection cap applied
-// to agent mTLS listeners when AgentTLSOptions.MaxConnections is <= 0.
-const DefaultMaxAgentConnections = 512
-
-// AgentTLSOptions configures the agent-facing mTLS HTTPS listener.
+// AgentTLSOptions configures the agent-facing QUIC listener.
 type AgentTLSOptions struct {
 	// ClientCAs returns the current client CA pool. A nil callback or nil
 	// return value is normalized to an empty non-nil *x509.CertPool so Go
@@ -22,9 +17,6 @@ type AgentTLSOptions struct {
 	ClientCAs func() *x509.CertPool
 	// Time optionally overrides the handshake verification clock (tests).
 	Time func() time.Time
-	// MaxConnections caps simultaneous TCP connections on the listener
-	// (defaults to DefaultMaxAgentConnections when <= 0).
-	MaxConnections int
 }
 
 func nonNilClientCAs(fn func() *x509.CertPool) *x509.CertPool {
@@ -113,31 +105,4 @@ func AgentServerConfigWithReloader(reloader *CertReloader, opts AgentTLSOptions)
 		return nil, errors.New("tlsutil: cert reloader is required")
 	}
 	return buildAgentServerConfig(nil, reloader, opts)
-}
-
-func effectiveAgentMaxConnections(n int) int {
-	if n > 0 {
-		return n
-	}
-	return DefaultMaxAgentConnections
-}
-
-// WrapAgent serves agent mTLS with a static server cert on an already bound
-// TCP listener.
-func WrapAgent(rawLn net.Listener, cert tls.Certificate, opts AgentTLSOptions) (net.Listener, error) {
-	cfg, err := AgentServerConfig(cert, opts)
-	if err != nil {
-		return nil, err
-	}
-	return wrapLimitedTLS(rawLn, cfg, effectiveAgentMaxConnections(opts.MaxConnections)), nil
-}
-
-// WrapAgentWithReloader serves agent mTLS with a reloaded server cert on an
-// already bound TCP listener.
-func WrapAgentWithReloader(rawLn net.Listener, reloader *CertReloader, opts AgentTLSOptions) (net.Listener, error) {
-	cfg, err := AgentServerConfigWithReloader(reloader, opts)
-	if err != nil {
-		return nil, err
-	}
-	return wrapLimitedTLS(rawLn, cfg, effectiveAgentMaxConnections(opts.MaxConnections)), nil
 }

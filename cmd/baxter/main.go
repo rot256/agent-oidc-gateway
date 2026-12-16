@@ -40,7 +40,6 @@ import (
 
 const (
 	defaultMaxStatusConnections = 128
-	defaultMaxAgentConnections  = tlsutil.DefaultMaxAgentConnections
 	defaultMaxSSHConnections    = 256
 )
 
@@ -558,10 +557,6 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		agentTLS      *tls.Config
 	)
 	agentTLSOpts := svc.AgentTLSOptions()
-	agentTLSOpts.MaxConnections = opts.maxAgentConns
-	if agentTLSOpts.MaxConnections <= 0 {
-		agentTLSOpts.MaxConnections = defaultMaxAgentConnections
-	}
 	if tlsutil.IsInlinePEM(statusBS.ListenKey.Reveal()) {
 		keyBytes := []byte(statusBS.ListenKey.Reveal())
 		cert, err := tlsutil.LoadCertFileWithKeyPEM(statusBS.ListenCert, keyBytes)
@@ -658,7 +653,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		errCh:          errCh,
 	}
 
-	gw.agentServer, err = tlsutil.ListenQUIC(udp, agentTLS, agentHandler, gw.serveSSH, agentTLSOpts.MaxConnections)
+	gw.agentServer, err = tlsutil.ListenQUIC(udp, agentTLS, agentHandler, gw.serveSSH, opts.maxAgentConns)
 	if err != nil {
 		agentHandler.CloseIdleConnections()
 		_ = udp.Close()

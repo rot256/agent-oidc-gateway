@@ -28,6 +28,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go/http3"
+
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
@@ -35,7 +37,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -141,7 +143,8 @@ func newEnrollHarness(t *testing.T, baseTime time.Time) *enrollHarness {
 		t.Fatal(err)
 	}
 
-	ln, err := tlsutil.WrapAgent(tcptest.Listen(t), srvPair, tlsutil.AgentTLSOptions{
+	ln := quictest.Listen(t)
+	tlsCfg, err := tlsutil.AgentServerConfig(srvPair, tlsutil.AgentTLSOptions{
 		ClientCAs: svc.ClientCAPool,
 		Time:      clk.Now,
 	})
@@ -165,10 +168,9 @@ func newEnrollHarness(t *testing.T, baseTime time.Time) *enrollHarness {
 		})
 	})
 
-	srv := &http.Server{Handler: mux}
-	go func() { _ = srv.Serve(ln) }()
+	srv := quictest.Serve(t, ln, tlsCfg, mux, nil)
 
-	origin, err := tlsutil.CanonicalizeOrigin("https://" + ln.Addr().String())
+	origin, err := tlsutil.CanonicalizeOrigin("https://" + ln.LocalAddr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,9 +192,23 @@ func newEnrollHarness(t *testing.T, baseTime time.Time) *enrollHarness {
 	return h
 }
 
+// These hooks run once under the service lock. Install and clear them under
+// the same lock, even when a previous HTTP/3 handler is still finishing.
+func (h *enrollHarness) pauseLocked(hook *func(context.Context)) (<-chan struct{}, chan<- struct{}) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	h.svc.mu.Lock()
+	*hook = func(context.Context) {
+		*hook = nil
+		close(entered)
+		<-release
+	}
+	h.svc.mu.Unlock()
+	return entered, release
+}
+
 func (h *enrollHarness) httpClient(cc *tls.Certificate) *http.Client {
 	h.t.Helper()
-	cli, err := tlsutil.NewPinnedGatewayHTTPClient(h.origin, h.pins, nil, tlsutil.PinnedHTTPClientOptions{
+	cli, err := tlsutil.NewPinnedHTTP3Client(h.origin, h.pins, tlsutil.PinnedHTTPClientOptions{
 		ClientCert: cc,
 		Now:        h.clk.Now,
 	})
@@ -573,12 +589,7 @@ func TestRenewThrottleExpiryCrossingLastDayNoOpAndKeyBoundIdentity(t *testing.T)
 	// 2. Signed renewal crossing original leaf expiry AFTER signing MUST fail with 401 and NO cert!
 	gen2NotAfter, _ := time.Parse(time.RFC3339Nano, renewed1.NotAfter)
 	h.clk.Set(gen2NotAfter.Add(-10 * time.Second))
-	expEntered := make(chan struct{})
-	expRelease := make(chan struct{})
-	h.svc.afterSignHook = func(context.Context) {
-		close(expEntered)
-		<-expRelease
-	}
+	expEntered, expRelease := h.pauseLocked(&h.svc.afterSignHook)
 	expCh := make(chan renewResult, 1)
 	go func() {
 		r, b := h.postJSON(cliGen2, RouteRenew, "", nil)
@@ -587,7 +598,6 @@ func TestRenewThrottleExpiryCrossingLastDayNoOpAndKeyBoundIdentity(t *testing.T)
 	<-expEntered
 	// Advance clock PAST gen2NotAfter AFTER signing!
 	h.clk.Set(gen2NotAfter.Add(time.Second))
-	h.svc.afterSignHook = nil
 	close(expRelease)
 	expRes := <-expCh
 	if expRes.status != http.StatusUnauthorized || strings.Contains(string(expRes.body), "BEGIN CERTIFICATE") {
@@ -643,12 +653,7 @@ func TestRenewThrottleExpiryCrossingLastDayNoOpAndKeyBoundIdentity(t *testing.T)
 	// 4. Delayed no-op renewal crossing leaf expiry MUST also fail!
 	lastNotAfter, _ := time.Parse(time.RFC3339Nano, rrNoop.NotAfter)
 	h.clk.Set(lastNotAfter.Add(-5 * time.Second))
-	noopEntered := make(chan struct{})
-	noopRelease := make(chan struct{})
-	h.svc.afterSignHook = func(context.Context) {
-		close(noopEntered)
-		<-noopRelease
-	}
+	noopEntered, noopRelease := h.pauseLocked(&h.svc.afterSignHook)
 	noopCh := make(chan renewResult, 1)
 	go func() {
 		r, b := h.postJSON(cliLastDay, RouteRenew, "", nil)
@@ -656,7 +661,6 @@ func TestRenewThrottleExpiryCrossingLastDayNoOpAndKeyBoundIdentity(t *testing.T)
 	}()
 	<-noopEntered
 	h.clk.Set(lastNotAfter.Add(time.Second))
-	h.svc.afterSignHook = nil
 	close(noopRelease)
 	noopRes := <-noopCh
 	if noopRes.status != http.StatusUnauthorized {
@@ -1132,12 +1136,7 @@ func TestDelayedEnrollFencedAcrossIssuerRetirementAndRestartOnly(t *testing.T) {
 
 	// 2. Enrollment whose issued cert expires during persistence (after Reserve) burns fenced
 	//    and refuses delivery; next enroll gets fenced-2.
-	expEntered := make(chan struct{})
-	expRelease := make(chan struct{})
-	h.svc.afterPersistHook = func(context.Context) {
-		close(expEntered)
-		<-expRelease
-	}
+	expEntered, expRelease := h.pauseLocked(&h.svc.afterPersistHook)
 	ch2 := make(chan resT, 1)
 	go func() {
 		r, b := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrPEM)})
@@ -1145,7 +1144,6 @@ func TestDelayedEnrollFencedAcrossIssuerRetirementAndRestartOnly(t *testing.T) {
 	}()
 	<-expEntered
 	h.clk.Advance(8 * 24 * time.Hour) // past 7-day leaf NotAfter
-	h.svc.afterPersistHook = nil
 	close(expRelease)
 	got2 := <-ch2
 	if got2.status != http.StatusServiceUnavailable || strings.Contains(got2.body, "BEGIN CERTIFICATE") {
@@ -2126,7 +2124,8 @@ func TestBootstrapCACertLockedHandshakeUnlockAndRelock(t *testing.T) {
 	srvPool := x509.NewCertPool()
 	srvPool.AppendCertsFromPEM(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srvDER}))
 
-	ln, err := tlsutil.WrapAgent(tcptest.Listen(t), srvCert, tlsutil.AgentTLSOptions{
+	ln := quictest.Listen(t)
+	tlsCfg, err := tlsutil.AgentServerConfig(srvCert, tlsutil.AgentTLSOptions{
 		ClientCAs: svc.ClientCAPool,
 		Time:      clk.Now,
 	})
@@ -2147,11 +2146,10 @@ func TestBootstrapCACertLockedHandshakeUnlockAndRelock(t *testing.T) {
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"principal_id": p.ID()})
 	})
-	srv := &http.Server{Handler: mux}
-	go func() { _ = srv.Serve(ln) }()
+	srv := quictest.Serve(t, ln, tlsCfg, mux, nil)
 	defer srv.Close()
 
-	origin := "https://" + ln.Addr().String()
+	origin := "https://" + ln.LocalAddr().String()
 	newClient := func(cc *tls.Certificate, forceSend bool) *http.Client {
 		cfg := &tls.Config{
 			MinVersion:       tls.VersionTLS13,
@@ -2171,7 +2169,7 @@ func TestBootstrapCACertLockedHandshakeUnlockAndRelock(t *testing.T) {
 				cfg.Certificates = []tls.Certificate{*cc}
 			}
 		}
-		return &http.Client{Transport: &http.Transport{TLSClientConfig: cfg}}
+		return &http.Client{Transport: &http3.Transport{TLSClientConfig: cfg}}
 	}
 
 	// Issue a valid leaf under the bootstrap CA and an untrusted leaf under otherCA.
@@ -2589,6 +2587,13 @@ func TestEnrollRejectsDigitSuffixAndSerializesConcurrentSameSlug(t *testing.T) {
 	h := newEnrollHarness(t, baseNow)
 	defer h.close()
 
+	// Advance the issue clock for every enrollment, before starting requests.
+	var clockTick atomic.Int64
+	clockTick.Store(baseNow.UnixNano())
+	h.svc.now = func() time.Time {
+		return time.Unix(0, clockTick.Add(int64(time.Millisecond))).UTC()
+	}
+
 	const tok = "gwc_concurrent_slug_test_000000000000000000000A"
 	ai := &config.AgentIdentityConfig{
 		CACert:          string(h.ca.CertPEM),
@@ -2632,12 +2637,6 @@ func TestEnrollRejectsDigitSuffixAndSerializesConcurrentSameSlug(t *testing.T) {
 
 	// Concurrent enrollments of the same slug get distinct names: topic, topic-2, ..., topic-N.
 	const n = 8
-	var clockTick atomic.Int64
-	clockTick.Store(baseNow.UnixNano())
-	h.svc.now = func() time.Time {
-		return time.Unix(0, clockTick.Add(int64(time.Millisecond))).UTC()
-	}
-
 	var wg sync.WaitGroup
 	names := make(chan string, n)
 	errCh := make(chan error, n)

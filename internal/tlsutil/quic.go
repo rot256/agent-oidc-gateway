@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -13,6 +14,9 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 )
+
+// DefaultMaxAgentConnections limits concurrent connections on the UDP listener.
+const DefaultMaxAgentConnections = 512
 
 // SSHProtocol identifies one Baxter SSH session over QUIC.
 const SSHProtocol = "baxter-ssh/1"
@@ -148,6 +152,78 @@ func (s *AgentQUIC) Close() error {
 	return nil
 }
 
+// PinnedHTTPClientOptions configures NewPinnedHTTP3Client.
+type PinnedHTTPClientOptions struct {
+	ClientCert            *tls.Certificate
+	Now                   func() time.Time
+	HandshakeTimeout      time.Duration
+	ResponseHeaderTimeout time.Duration
+	RequestTimeout        time.Duration
+	IdleConnTimeout       time.Duration
+}
+
+type originBoundTransport struct {
+	origin        CanonicalOrigin
+	base          *http3.Transport
+	headerTimeout time.Duration
+}
+
+func (t *originBoundTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req == nil || req.URL == nil {
+		return nil, errors.New("tlsutil: request URL is required")
+	}
+	if req.URL.Scheme != "https" {
+		return nil, errors.New("tlsutil: pinned Baxter client requires lowercase https scheme")
+	}
+	if req.URL.User != nil {
+		return nil, errors.New("tlsutil: request URL must not include credentials")
+	}
+	reqOrigin, err := CanonicalizeOrigin("https://" + req.URL.Host)
+	if err != nil || reqOrigin.Canonical != t.origin.Canonical {
+		return nil, errors.New("tlsutil: request origin does not match pinned Baxter origin")
+	}
+	if req.Host != "" {
+		hostOrigin, err := CanonicalizeOrigin("https://" + req.Host)
+		if err != nil || hostOrigin.Canonical != t.origin.Canonical {
+			return nil, errors.New("tlsutil: request Host header does not match pinned Baxter origin")
+		}
+	}
+	if t.headerTimeout <= 0 {
+		return t.base.RoundTrip(req)
+	}
+	// The long-poll and log clients allow a longer transfer after headers.
+	ctx, cancel := context.WithCancel(req.Context())
+	timer := time.AfterFunc(t.headerTimeout, cancel)
+	resp, err := t.base.RoundTrip(req.WithContext(ctx))
+	if !timer.Stop() {
+		cancel()
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, context.DeadlineExceeded
+	}
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	resp.Body = &cancelBody{ReadCloser: resp.Body, cancel: cancel}
+	return resp, nil
+}
+
+type cancelBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *cancelBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
+}
+
+func (t *originBoundTransport) CloseIdleConnections() {
+	t.base.CloseIdleConnections()
+}
+
 // NewPinnedHTTP3Client dials only the configured origin. Each connection
 // owns its UDP socket so CloseIdleConnections also releases the socket.
 func NewPinnedHTTP3Client(origin CanonicalOrigin, pins []PinnedSPKI, opts PinnedHTTPClientOptions) (*http.Client, error) {
@@ -157,7 +233,7 @@ func NewPinnedHTTP3Client(origin CanonicalOrigin, pins []PinnedSPKI, opts Pinned
 	}
 	timeout := opts.RequestTimeout
 	if timeout <= 0 {
-		timeout = defaultRequestTimeout
+		timeout = 30 * time.Second
 	}
 	tr := &http3.Transport{
 		TLSClientConfig: tc,
@@ -166,7 +242,7 @@ func NewPinnedHTTP3Client(origin CanonicalOrigin, pins []PinnedSPKI, opts Pinned
 			return quic.DialAddr(ctx, origin.DialAddr(), cfg, qcfg)
 		},
 	}
-	return &http.Client{Transport: &originBoundTransport{origin: origin, base: tr}, Timeout: timeout,
+	return &http.Client{Transport: &originBoundTransport{origin: origin, base: tr, headerTimeout: opts.ResponseHeaderTimeout}, Timeout: timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("tlsutil: redirects are disallowed for Baxter requests")
 		}}, nil
