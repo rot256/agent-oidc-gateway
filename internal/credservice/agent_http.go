@@ -33,7 +33,6 @@ const (
 	routeRequests        = "/gw/v1/requests"
 	routePendingRequests = "/gw/v1/requests/pending"
 	routeRelease         = "/gw/v1/release"
-	routeSSHCert         = "/gw/v1/ssh/cert"
 	maxControlBody       = 256 << 10
 )
 
@@ -74,16 +73,6 @@ type submission struct {
 	// ExpiresAt is when the pending request expires undecided; set only
 	// while the request is pending.
 	ExpiresAt time.Time `json:"expires_at,omitzero"`
-}
-
-type sshCertRequest struct {
-	PublicKey string `json:"public_key"`
-}
-
-type sshCertResponse struct {
-	Certificate string    `json:"certificate"`
-	ValidAfter  time.Time `json:"valid_after"`
-	ValidBefore time.Time `json:"valid_before"`
 }
 
 // AgentHandler serves only Baxter's agent control routes.
@@ -159,8 +148,6 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			route, method = routeAWSCredentials, http.MethodPost
 		case path == sshpolicy.RouteSignCommit || path == sshpolicy.RouteSignTag:
 			route, method = path, http.MethodPost
-		case path == routeSSHCert:
-			route, method = routeSSHCert, http.MethodPost
 		case providers[path] != nil:
 			route, method = path, http.MethodPost
 		default:
@@ -193,7 +180,7 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			}
 		}()
 		start := time.Now()
-		wantFence := (route == routeRequests || route == routeIntents || route == routeSSHCert || route == routeTokenize) && r.Method == http.MethodPost
+		wantFence := (route == routeRequests || route == routeIntents || route == routeTokenize) && r.Method == http.MethodPost
 		countSubmission := (route == routeRequests || route == routeIntents) && r.Method == http.MethodPost
 		identity, fence, err := m.admit(r, wantFence, countSubmission)
 		// Every agent call is one operation: the grants it is authorized
@@ -430,20 +417,7 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 			return writeOperationError(w, err)
 		}
 		return jsonResponse(w, http.StatusOK, res)
-	case routeSSHCert:
-		var in sshCertRequest
-		if status := readControlJSON(w, r, &in); status != 0 {
-			return status
-		}
-		res, err := c.issueSSHCertificate(r.Context(), identity, in.PublicKey, fence)
-		if err != nil {
-			return writeOperationError(w, err)
-		}
-		return jsonResponse(w, http.StatusOK, sshCertResponse{
-			Certificate: res.Certificate,
-			ValidAfter:  res.ValidAfter,
-			ValidBefore: res.ValidBefore,
-		})
+
 	}
 	panic("unregistered control route")
 }
@@ -616,10 +590,6 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Use a positive integer up to 2147483647 for defaults.max_redemptions.", nil)
 	case errors.Is(err, errInvalidDefaultIP):
 		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Use a single public IP address for defaults.source_ip.", nil)
-	case errors.Is(err, sshpolicy.ErrSSHNotConfigured):
-		return writeControlError(w, http.StatusNotFound, errcode.SSHNotConfigured, "SSH is not configured on this Baxter.", nil)
-	case errors.Is(err, sshpolicy.ErrInvalidPublicKey):
-		return writeControlError(w, http.StatusBadRequest, errcode.InvalidPublicKey, "Send one OpenSSH public key in authorized_keys format.", nil)
 	case errors.Is(err, ErrTooManyPairs):
 		return writeControlError(w, http.StatusBadRequest, errcode.TooManyPairs, "Submit at most 128 pairs in a batch.", nil)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):

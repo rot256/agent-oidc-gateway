@@ -10,7 +10,6 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
-	"github.com/quic-go/quic-go/http3"
 	"io"
 	"net"
 	"net/http"
@@ -27,6 +26,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/quic-go/quic-go/http3"
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -89,16 +90,6 @@ func startLocalGitHubAPI(t *testing.T, pki *e2ePKI) string {
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	return srv.URL
-}
-
-// sshPort holds a listener for Baxter's ssh.addr (127.0.0.1) and
-// returns its port; gateways started for f inherit it.
-func (f lifecycle) sshPort(t *testing.T) int {
-	t.Helper()
-	if f.listeners.ssh == nil {
-		f.listeners.ssh = holdTCPListener(t)
-	}
-	return f.listeners.ssh.Addr().(*net.TCPAddr).Port
 }
 
 func (f lifecycle) yaml(issuer, clientID, groupsScope, acl, unlock string, ca *config.AgentIdentityConfig, bearer, cutoff string) string {

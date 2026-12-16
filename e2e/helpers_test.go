@@ -234,7 +234,6 @@ func TestTLSProxyPreservesForwardedOrigin(t *testing.T) {
 type gatewayListeners struct {
 	status *net.TCPListener
 	agent  *net.UDPConn
-	ssh    *net.TCPListener // reserve the former SSH address to detect accidental dials
 }
 
 func holdUDP(t *testing.T) *net.UDPConn {

@@ -47,7 +47,7 @@ func (i Identity) openStream(ctx context.Context) (*SSHSession, error) {
 	if err := c.checkIdentityLocked(i, now); err != nil {
 		return nil, err
 	}
-	s, err := c.sshSlotLocked(i, now)
+	s, err := c.streamSlotLocked(i, now)
 	if err != nil {
 		return nil, err
 	}
@@ -73,75 +73,11 @@ func (i Identity) openStream(ctx context.Context) (*SSHSession, error) {
 	}, nil
 }
 
-func (c *memoryCore) sshSlotLocked(i Identity, now time.Time) (*sessionState, error) {
+func (c *memoryCore) streamSlotLocked(i Identity, now time.Time) (*sessionState, error) {
 	if s := c.active[i.ID()]; s != nil && c.pruneSessionLocked(s, now) {
 		return s, nil
 	}
-	return c.startSlotLocked(i, now, slotForSSHOnly)
-}
-
-func (c *memoryCore) IssueSSHCertificate(ctx context.Context, identity Identity, publicKey string) (*sshpolicy.SSHCertificateResult, error) {
-	return c.issueSSHCertificate(ctx, identity, publicKey, nil)
-}
-
-func (c *memoryCore) issueSSHCertificate(ctx context.Context, identity Identity, publicKey string, fence *requestFence) (*sshpolicy.SSHCertificateResult, error) {
-	pub, err := sshpolicy.CheckIssueCertificate(c.sshCASigner, publicKey)
-	if err != nil {
-		return nil, err
-	}
-
-	c.mu.Lock()
-	defer c.unlock()
-	now := c.now().UTC()
-	if err := c.checkIdentityLocked(identity, now); err != nil {
-		return nil, err
-	}
-	if fence != nil && fence.ctx.Err() != nil {
-		return nil, errOperationFenced
-	}
-	if err := gwcompat.Check(ctx); err != nil {
-		return nil, err
-	}
-	s, err := c.sshSlotLocked(identity, now)
-	if err != nil {
-		return nil, err
-	}
-	// The signer is a local key. Publish the certificate and its live slot
-	// together, ordered against configuration changes and authority reset.
-	validAfter := now.Truncate(time.Second)
-	deadline := earliestDeadline(s.deadline, identity.principal().NotAfter())
-	if maxTTL := now.Add(sshCertificateTTL); maxTTL.Before(deadline) {
-		deadline = maxTTL
-	}
-	validBefore := deadline.Truncate(time.Second)
-	if !validBefore.After(validAfter) {
-		c.pruneSessionLocked(s, now)
-		return nil, errCertificateValidity
-	}
-	res, serial, err := sshpolicy.IssueCertificate(c.sshCASigner, pub, s.id, validAfter, validBefore.Sub(validAfter))
-	if err == nil {
-		err = ctx.Err()
-	}
-	if err == nil {
-		err = c.checkIdentityLocked(identity, c.now().UTC())
-	}
-	if err != nil {
-		c.pruneSessionLocked(s, c.now().UTC())
-		return nil, err
-	}
-	if res.ValidBefore.After(s.sshUntil) {
-		s.sshUntil = res.ValidBefore
-	}
-	c.usage.record("ssh_ca_key", now)
-	s.lastUsedAt.record(now)
-	c.scheduleSlotExpiryLocked(s, now)
-	c.queueInfoLocked("ssh_certificate_issued",
-		"session", s.id,
-		"client", s.client,
-		"serial", serial,
-		"valid_before", res.ValidBefore.Format(time.RFC3339),
-	)
-	return res, nil
+	return c.startSlotLocked(i, now, slotForStream)
 }
 
 func (c *memoryCore) BoxCredentials(box, account string) (*sshpolicy.BoxCredentials, error) {

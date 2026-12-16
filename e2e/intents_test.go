@@ -123,12 +123,12 @@ access:
 	pageBytes, _ := io.ReadAll(respGet.Body)
 	respGet.Body.Close()
 	pageHTML := string(pageBytes)
-	for _, want := range []string{"Approve Access", "Review service endpoints for release check", intentID} {
+	for _, want := range []string{"Access Request", "Review service endpoints for release check"} {
 		if !strings.Contains(pageHTML, want) {
 			t.Fatalf("intent approval page missing %q", want)
 		}
 	}
-	for _, forbid := range []string{"<dt>Scope</dt>", "Automatic Rule Ceiling", "ceiling-list", "token:use review@https://review.example.com"} {
+	for _, forbid := range []string{intentID, "<dt>Scope</dt>", "Automatic Rule Ceiling", "ceiling-list", "token:use review@https://review.example.com"} {
 		if strings.Contains(pageHTML, forbid) {
 			t.Fatalf("intent approval page must not render %q", forbid)
 		}
@@ -181,7 +181,7 @@ access:
 	agentsBytes, _ := io.ReadAll(respAgents.Body)
 	respAgents.Body.Close()
 	agentsHTML := string(agentsBytes)
-	for _, want := range []string{"Active Intents", intentID, "auto:" + intentID, "jev-e2e", "jev-1.14.0", "confidence 0.94"} {
+	for _, want := range []string{"Active Intents", "Review service endpoints for release check", `href="/approve/` + reqID + `"`, `href="#intent-`} {
 		if !strings.Contains(agentsHTML, want) {
 			t.Fatalf("agents page missing %q", want)
 		}
@@ -207,7 +207,7 @@ access:
 	repPageBytes, _ := io.ReadAll(repGetResp.Body)
 	repGetResp.Body.Close()
 	repPageHTML := string(repPageBytes)
-	for _, want := range []string{"Replace Intent", "Current Intent", "Proposed Intent", intentID, repIntentID, "diff-added", "Also inspect deployment status"} {
+	for _, want := range []string{"Replace Intent", "Current Intent", "Proposed Intent", "diff-added", "Also inspect deployment status"} {
 		if !strings.Contains(repPageHTML, want) {
 			t.Fatalf("replacement approval page missing %q", want)
 		}
@@ -275,14 +275,8 @@ func TestIntegrationIntentAutoDecisionSigning(t *testing.T) {
 	enrolled.WritePrivateFile(t, keyPath, []byte(identity.String()+"\n"))
 	recipient := identity.Recipient().String()
 
-	gwHost := makeSSHKeyPair(t)
-	gwCA := makeSSHKeyPair(t)
 	signKey := makeSSHKeyPair(t)
-	sshPort := f.sshPort(t)
-	sshAddr := fmt.Sprintf("127.0.0.1:%d", sshPort)
 
-	knownHostsPath := filepath.Join(root, "known_hosts")
-	enrolled.WritePrivateFile(t, knownHostsPath, []byte(fmt.Sprintf("[127.0.0.1]:%d %s\n", sshPort, gwHost.pubAuth)))
 	allowedSigners := filepath.Join(root, "allowed_signers")
 	enrolled.WritePrivateFile(t, allowedSigners, []byte("owner@example.com "+signKey.pubAuth+"\n"))
 
@@ -294,14 +288,7 @@ listen: {addr: %q, cert: %q, key: %q}
 status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent:
   https-origin: %q
-  ssh-host: 127.0.0.1
-  ssh-port: %d
-  known-hosts-path: %q
 lifetimes: {idle: 1h}
-ssh:
-  addr: %q
-  host-key: %q
-  ca-key: %q
 signing:
   key: %q
 github:
@@ -342,10 +329,9 @@ clients:
     token-hash: %q
 `, strings.TrimPrefix(f.agentOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn,
 		strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin,
-		f.agentOrigin, sshPort, knownHostsPath,
-		sshAddr, gwHost.privPEM, gwCA.privPEM,
+		f.agentOrigin,
 		signKey.privPEM,
-		f.githubOrigin, gwHost.privPEM,
+		f.githubOrigin, makeSSHKeyPair(t).privPEM,
 		issuer,
 		jevEndpoint,
 		config.HashClientToken(enrolled.Token)) + enrolled.YAML(ca)
@@ -665,7 +651,7 @@ clients:
 	mixedPageBytes, _ := io.ReadAll(mixedGetResp.Body)
 	mixedGetResp.Body.Close()
 	mixedPageHTML := string(mixedPageBytes)
-	if !strings.Contains(mixedPageHTML, "Approve Access") || !strings.Contains(mixedPageHTML, mixedIntentID) {
+	if !strings.Contains(mixedPageHTML, "Check stored secret and run smoke check") || strings.Contains(mixedPageHTML, mixedIntentID) {
 		t.Fatalf("mixed approval page missing expected content:\n%s", mixedPageHTML)
 	}
 	if iIdx, pIdx := strings.Index(mixedPageHTML, `id="intent-heading"`), strings.Index(mixedPageHTML, `id="requested-permissions"`); iIdx < 0 || pIdx < 0 || iIdx >= pIdx {

@@ -11,6 +11,15 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 )
 
+func openTestStream(t *testing.T, id Identity) (*SSHSession, error) {
+	t.Helper()
+	s, err := id.openStream(t.Context())
+	if err == nil {
+		t.Cleanup(s.Close)
+	}
+	return s, err
+}
+
 func TestSSHStreamAuthority(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m, err := newTestManager(t, concConfig(t), nil)

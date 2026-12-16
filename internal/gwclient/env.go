@@ -38,7 +38,7 @@ const (
 	EnvClientToken = "BX_CLIENT_TOKEN"
 	// EnvClientTokenFile supplies a file containing the bootstrap gwc_ token (init only).
 	EnvClientTokenFile = "BX_CLIENT_TOKEN_FILE"
-	// EnvProxyCAFile optionally supplies a CA bundle for an outer HTTPS proxy.
+	// EnvProxyCAFile supplies a CA for the HTTPS proxy used for AWS IP lookup.
 	EnvProxyCAFile = "BX_PROXY_CA_FILE"
 	// EnvSSHHost optionally selects Baxter SSH hostname when it differs from BX_ORIGIN.
 	EnvSSHHost = "BX_SSH_HOST"
@@ -51,9 +51,8 @@ const (
 // EndpointConfig holds the validated per-invocation Baxter endpoint settings
 // loaded exclusively from environment variables (never persisted, never flags).
 type EndpointConfig struct {
-	Origin      tlsutil.CanonicalOrigin
-	ServerPins  []tlsutil.PinnedSPKI
-	ProxyDialer *tlsutil.ProxyDialer
+	Origin     tlsutil.CanonicalOrigin
+	ServerPins []tlsutil.PinnedSPKI
 }
 
 // GetenvFunc looks up an environment variable value.
@@ -81,7 +80,7 @@ func LoadOrigin(getenv GetenvFunc) (tlsutil.CanonicalOrigin, error) {
 	return origin, nil
 }
 
-// LoadEndpointConfig reads BX_ORIGIN, BX_SERVER_CERT, and proxy settings from
+// LoadEndpointConfig reads BX_ORIGIN and BX_SERVER_CERT from
 // the environment on each invocation. Server pins are never persisted.
 func LoadEndpointConfig(getenv GetenvFunc) (EndpointConfig, error) {
 	getenv = defaultGetenv(getenv)
@@ -101,20 +100,9 @@ func LoadEndpointConfig(getenv GetenvFunc) (EndpointConfig, error) {
 		return EndpointConfig{}, safeWrap(fmt.Sprintf("invalid or unreadable %s", EnvServerCert), err)
 	}
 
-	proxyDialer, err := newProxyDialer(getenv, 0)
-	if err != nil {
-		return EndpointConfig{}, safeWrap("invalid proxy configuration", err)
-	}
-	if err := proxyDialer.ValidateTarget(origin.DialAddr()); err != nil {
-		if msg, ok := proxyConfigErrorMessage(err); ok {
-			return EndpointConfig{}, safeWrap(msg, err)
-		}
-		return EndpointConfig{}, safeWrap("invalid proxy configuration", err)
-	}
 	return EndpointConfig{
-		Origin:      origin,
-		ServerPins:  pins,
-		ProxyDialer: proxyDialer,
+		Origin:     origin,
+		ServerPins: pins,
 	}, nil
 }
 

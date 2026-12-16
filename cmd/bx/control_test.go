@@ -421,8 +421,6 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 		},
 		Agent: config.AgentConfig{
 			HTTPSOrigin: origin,
-			SSHHost:     "ssh.example.internal",
-			SSHPort:     2222,
 		},
 		IDP: config.IDPConfig{
 			Issuer:   "https://idp.example.com",
@@ -439,9 +437,6 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 			Repos: map[string]githubpolicy.RepoPolicy{
 				"example/auto-repo": {AllowedBases: []string{"main"}},
 			},
-		},
-		SSH: sshpolicy.SSHConfig{
-			CAKey: secret.New(cliTestEd25519PEM(t)),
 		},
 		Signing: sshpolicy.SigningConfig{
 			Key: secret.New(cliTestEd25519PEM(t)),

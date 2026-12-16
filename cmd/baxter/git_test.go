@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/pem"
 	"fmt"
-	"net"
 	"strings"
 	"testing"
 	"time"
@@ -41,17 +40,6 @@ func testSSHKeyPair(t *testing.T) (privPEM string, pubAuth string, signer ssh.Si
 	return privPEM, pubAuth, signer
 }
 
-func reserveLoopbackAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
-	return addr
-}
-
 func TestGitRequiresExplicitSSHUpstreamForCustomAPI(t *testing.T) {
 	cfg := &config.Config{GitHub: githubpolicy.GitHubConfig{
 		Token: secret.New("fixture-token"), APIBaseURL: "https://api.example.com",
@@ -65,21 +53,13 @@ func TestGitRequiresExplicitSSHUpstreamForCustomAPI(t *testing.T) {
 }
 
 func TestSSHStartupWithGitDisabledDoesNotPanic(t *testing.T) {
-	hostPEM, _, _ := testSSHKeyPair(t)
-	caPEM, _, _ := testSSHKeyPair(t)
 	signPEM, _, _ := testSSHKeyPair(t)
 	_, boxHostPub, _ := testSSHKeyPair(t)
 	boxAcctPEM, _, _ := testSSHKeyPair(t)
 
-	sshAddr := reserveLoopbackAddr(t)
 	baseCfg := &config.Config{
 		Instance: "gw-test",
-		SSH: sshpolicy.SSHConfig{
-			Addr:    sshAddr,
-			HostKey: secret.New(hostPEM),
-			CAKey:   secret.New(caPEM),
-		},
-		Signing: sshpolicy.SigningConfig{Key: secret.New(signPEM)},
+		Signing:  sshpolicy.SigningConfig{Key: secret.New(signPEM)},
 		Boxes: map[string]sshpolicy.BoxConfig{
 			"box": {
 				Host:    "127.0.0.1:22",
@@ -136,37 +116,24 @@ func TestSSHStartupWithGitDisabledDoesNotPanic(t *testing.T) {
 	if gw.sshServer == nil {
 		t.Fatal("box relay disabled with Git")
 	}
-	// Even configurations that still contain an SSH address must not open
-	// a separate agent-facing TCP socket.
-	if listener, err := net.Listen("tcp", sshAddr); err != nil {
-		t.Fatal(err)
-	} else {
-		_ = listener.Close()
-	}
+
 }
 
 func TestGitSSHKeyRotationReload(t *testing.T) {
-	hostPEM, _, _ := testSSHKeyPair(t)
-	caPEM, _, _ := testSSHKeyPair(t)
 	gitKey1, _, _ := testSSHKeyPair(t)
 	gitKey2, _, _ := testSSHKeyPair(t)
 	_, gitHostPub, _ := testSSHKeyPair(t)
 	_, boxHostPub, _ := testSSHKeyPair(t)
 	boxAcctPEM, _, _ := testSSHKeyPair(t)
 
-	sshAddr := reserveLoopbackAddr(t)
-	sshBlock := fmt.Sprintf(`ssh:
-  addr: %q
-  host-key: %q
-  ca-key: %q
-boxes:
+	sshBlock := fmt.Sprintf(`boxes:
   box:
     host: "127.0.0.1:22"
     host-key: %q
     accounts:
       ops:
         key: %q
-`, sshAddr, hostPEM, caPEM, boxHostPub, boxAcctPEM)
+`, boxHostPub, boxAcctPEM)
 
 	replaceGitHubSection := func(plain, section string) string {
 		start := strings.Index(plain, "\ngithub:\n")

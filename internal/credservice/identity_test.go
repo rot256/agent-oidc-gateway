@@ -268,11 +268,11 @@ func TestIdentityAuthorityRetiresOnPolicyChange(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cert, err := mgr.IssueSSHCertificate(t.Context(), identity, concUserPubKey(t))
+			stream, err := openTestStream(t, identity)
 			if err != nil {
 				t.Fatal(err)
 			}
-			sshDone, live := mgr.SessionLive(cert.Principal)
+			sshDone, live := mgr.SessionLive(stream.SessionID)
 			if !live {
 				t.Fatal("SSH authority was never live")
 			}
@@ -628,11 +628,11 @@ func TestNamespaceFenceCancelsCoreAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert, err := mgr.IssueSSHCertificate(t.Context(), identity, concUserPubKey(t))
+	stream, err := openTestStream(t, identity)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sshDone, live := mgr.SessionLive(cert.Principal)
+	sshDone, live := mgr.SessionLive(stream.SessionID)
 	if !live {
 		t.Fatal("SSH authority was never live")
 	}
@@ -770,7 +770,6 @@ func TestSessionLimitReservesGrantSlotsAndIsolatesSSHOnly(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	pubKey := concUserPubKey(t)
 	newID := func() Identity {
 		t.Helper()
 		time.Sleep(time.Millisecond)
@@ -781,12 +780,12 @@ func TestSessionLimitReservesGrantSlotsAndIsolatesSSHOnly(t *testing.T) {
 	sshOnlyIDs := make([]Identity, 4)
 	for i := range sshOnlyIDs {
 		sshOnlyIDs[i] = newID()
-		if _, err := mgr.IssueSSHCertificate(t.Context(), sshOnlyIDs[i], pubKey); err != nil {
-			t.Fatalf("SSH-only cert #%d failed: %v", i, err)
+		if _, err := openTestStream(t, sshOnlyIDs[i]); err != nil {
+			t.Fatalf("SSH-only stream #%d failed: %v", i, err)
 		}
 	}
-	if _, err := mgr.IssueSSHCertificate(t.Context(), newID(), pubKey); !errors.Is(err, ErrActiveIdentityLimit) {
-		t.Fatalf("5th SSH-only cert = %v, want ErrActiveIdentityLimit", err)
+	if _, err := openTestStream(t, newID()); !errors.Is(err, ErrActiveIdentityLimit) {
+		t.Fatalf("5th SSH-only stream = %v, want ErrActiveIdentityLimit", err)
 	}
 
 	// 2. Pending-only identities can use at most half of max_sessions (2 of 4),
@@ -815,8 +814,8 @@ func TestSessionLimitReservesGrantSlotsAndIsolatesSSHOnly(t *testing.T) {
 		if err != nil || !res.GrantedImmediately {
 			t.Fatalf("reserved grant slot #%d = (%+v, %v)", i, res, err)
 		}
-		// Granted identity can mint an SSH cert on its existing slot even when SSH-only pool is full.
-		if _, err := mgr.IssueSSHCertificate(t.Context(), id, pubKey); err != nil {
+		// Granted identity can open a stream on its existing slot even when SSH-only pool is full.
+		if _, err := openTestStream(t, id); err != nil {
 			t.Fatalf("SSH cert on granted slot #%d failed: %v", i, err)
 		}
 		grantedIDs[i] = id
@@ -828,7 +827,7 @@ func TestSessionLimitReservesGrantSlotsAndIsolatesSSHOnly(t *testing.T) {
 	}
 
 	// 4. Revoking the last grant on a granted+SSH slot leaves it alive for its
-	//    SSH cert, but it must remain in max_sessions and never move into the
+	//    SSH stream, but it must remain in max_sessions and never move into the
 	//    full SSH-only pool.
 	if err := mgr.RevokeGrant(t.Context(), grantedResults[0].SessionID, grantedResults[0].GrantID, concApprover, nil); err != nil {
 		t.Fatalf("RevokeGrant on granted+SSH slot: %v", err)
@@ -847,9 +846,9 @@ func TestSessionLimitReservesGrantSlotsAndIsolatesSSHOnly(t *testing.T) {
 	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: grantedIDs[0], Pairs: manualPair}); !errors.Is(err, ErrActiveIdentityLimit) {
 		t.Fatalf("draining counted slot pending request at pendingCap = %v, want ErrActiveIdentityLimit", err)
 	}
-	// Renewing SSH on the draining slot keeps it in max_sessions without touching sshOnly.
-	if _, err := mgr.IssueSSHCertificate(t.Context(), grantedIDs[0], pubKey); err != nil {
-		t.Fatalf("SSH renewal on draining counted slot: %v", err)
+	// Opening another stream on the draining slot keeps it in max_sessions without touching sshOnly.
+	if _, err := openTestStream(t, grantedIDs[0]); err != nil {
+		t.Fatalf("Parallel stream on draining counted slot: %v", err)
 	}
 	// Releasing the draining slot frees its max_sessions slot while leaving sshOnly intact.
 	if err := mgr.ReleaseAccess(t.Context(), grantedIDs[0]); err != nil {
@@ -980,12 +979,11 @@ func TestStalledAuditSinkDoesNotBlockRevocation(t *testing.T) {
 	defer mgr.Close()
 	defer w.unblock()
 
-	pubKey := concUserPubKey(t)
 	id1 := newTestIdentity(t, mgr)
 	time.Sleep(time.Millisecond)
 	id2 := newTestIdentity(t, mgr)
 
-	// Establish a live grant and SSH certificate on id1 before stalling the audit sink.
+	// Establish a live grant and SSH stream on id1 before stalling the audit sink.
 	autoPair := concPair(t, "github:contents:read", concAutoRepo)
 	granted, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
 		Lifetime: "default",
@@ -999,30 +997,29 @@ func TestStalledAuditSinkDoesNotBlockRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed Authorize: %v", err)
 	}
-	cert1, err := mgr.IssueSSHCertificate(t.Context(), id1, pubKey)
+	stream1, err := openTestStream(t, id1)
 	if err != nil {
-		t.Fatalf("seed IssueSSHCertificate: %v", err)
+		t.Fatalf("seed openStream: %v", err)
 	}
-	sshDone, live := mgr.SessionLive(cert1.Principal)
+	sshDone, live := mgr.SessionLive(stream1.SessionID)
 	if !live {
 		t.Fatal("seed SSH session not live")
 	}
 
-	// Stall the audit sink, then issue an SSH certificate for id2 (creating a new
-	// slot and queueing both identity_authority_started and ssh_certificate_issued).
+	// Opening a stream for id2 starts a new slot and queues an audit event.
 	w.armed.Store(true)
 	sshErrCh := make(chan error, 1)
 	go func() {
-		_, err := mgr.IssueSSHCertificate(t.Context(), id2, pubKey)
+		_, err := openTestStream(t, id2)
 		sshErrCh <- err
 	}()
 	select {
 	case <-w.entered:
 	case <-time.After(5 * time.Second):
-		t.Fatal("IssueSSHCertificate did not reach the stalled audit writer")
+		t.Fatal("openStream did not reach the stalled audit writer")
 	}
 
-	// While IssueSSHCertificate is blocked inside the audit writer, owner revocation
+	// While openStream is blocked inside the audit writer, owner revocation
 	// must complete and return immediately without waiting on emitMu or the sink.
 	revokeErrCh := make(chan error, 1)
 	go func() {
@@ -1053,7 +1050,7 @@ func TestStalledAuditSinkDoesNotBlockRevocation(t *testing.T) {
 	// Unblock the audit sink and verify all events flush in causal order.
 	w.unblock()
 	if err := <-sshErrCh; err != nil {
-		t.Fatalf("IssueSSHCertificate after unblocking audit = %v", err)
+		t.Fatalf("openStream after unblocking audit = %v", err)
 	}
 	mgr.audit.wait()
 
@@ -1070,14 +1067,14 @@ func TestStalledAuditSinkDoesNotBlockRevocation(t *testing.T) {
 	defer w2.unblock()
 
 	id3 := newTestIdentity(t, mgr2)
-	cert3, err := mgr2.IssueSSHCertificate(t.Context(), id3, pubKey)
+	stream3, err := openTestStream(t, id3)
 	if err != nil {
-		t.Fatalf("seed id3 SSH cert: %v", err)
+		t.Fatalf("seed id3 SSH stream: %v", err)
 	}
 	w2.armed.Store(true)
 	firstRevokeCh := make(chan error, 1)
 	go func() {
-		firstRevokeCh <- mgr2.RevokeSession(t.Context(), cert3.Principal, concApprover, nil)
+		firstRevokeCh <- mgr2.RevokeSession(t.Context(), stream3.SessionID, concApprover, nil)
 	}()
 	select {
 	case err := <-firstRevokeCh:
@@ -1117,7 +1114,7 @@ func TestStalledAuditSinkDoesNotBlockRevocation(t *testing.T) {
 	lines2 := parseAuditLines(t, w2.String())
 	var ended2, revoked2 = -1, -1
 	for i, rec := range lines2 {
-		if rec.Session != cert3.Principal {
+		if rec.Session != stream3.SessionID {
 			continue
 		}
 		switch rec.Msg {
@@ -1166,7 +1163,6 @@ func TestConcurrentCreateRevokeAuditOrder(t *testing.T) {
 	defer mgr.Close()
 
 	const count = 24
-	pubKey := concUserPubKey(t)
 	ids := make([]Identity, count)
 	for i := range ids {
 		if i > 0 {
@@ -1181,8 +1177,8 @@ func TestConcurrentCreateRevokeAuditOrder(t *testing.T) {
 		wg.Add(2)
 		go func(id Identity) {
 			defer wg.Done()
-			if _, err := mgr.IssueSSHCertificate(t.Context(), id, pubKey); err != nil && !errors.Is(err, ErrConfigChanged) {
-				errs <- fmt.Errorf("IssueSSHCertificate(%s): %w", id.ID(), err)
+			if _, err := openTestStream(t, id); err != nil && !errors.Is(err, ErrConfigChanged) {
+				errs <- fmt.Errorf("openStream(%s): %w", id.ID(), err)
 			}
 		}(id)
 		go func(id Identity) {
@@ -1210,7 +1206,6 @@ func TestConcurrentCreateRevokeAuditOrder(t *testing.T) {
 	lines := parseAuditLines(t, w.String())
 	sessionOfPrincipal := make(map[string]string, count)
 	startedAt := make(map[string]int, count)
-	issuedAt := make(map[string]int, count)
 	endedAt := make(map[string]int, count)
 	revokedAt := make(map[string]int, count)
 	for i, rec := range lines {
@@ -1218,8 +1213,6 @@ func TestConcurrentCreateRevokeAuditOrder(t *testing.T) {
 		case "identity_authority_started":
 			startedAt[rec.Session] = i
 			sessionOfPrincipal[rec.PrincipalID] = rec.Session
-		case "ssh_certificate_issued":
-			issuedAt[rec.Session] = i
 		case "identity_authority_ended":
 			endedAt[rec.Session] = i
 		case "session_revoked":
@@ -1232,16 +1225,15 @@ func TestConcurrentCreateRevokeAuditOrder(t *testing.T) {
 			t.Fatalf("missing identity_authority_started for principal %s", id.ID())
 		}
 		sIdx, okS := startedAt[sid]
-		iIdx, okI := issuedAt[sid]
 		eIdx, okE := endedAt[sid]
 		rIdx, okR := revokedAt[id.ID()]
-		if !okS || !okI || !okE || !okR {
-			t.Fatalf("incomplete audit events for principal %s (session %s): started=%v issued=%v ended=%v revoked=%v",
-				id.ID(), sid, okS, okI, okE, okR)
+		if !okS || !okE || !okR {
+			t.Fatalf("incomplete audit events for principal %s (session %s): started=%v ended=%v revoked=%v",
+				id.ID(), sid, okS, okE, okR)
 		}
-		if !(sIdx < iIdx && iIdx < eIdx && eIdx < rIdx) {
-			t.Fatalf("out-of-order audit events for principal %s (session %s): started=%d issued=%d ended=%d revoked=%d",
-				id.ID(), sid, sIdx, iIdx, eIdx, rIdx)
+		if !(sIdx < eIdx && eIdx < rIdx) {
+			t.Fatalf("out-of-order audit events for principal %s (session %s): started=%d ended=%d revoked=%d",
+				id.ID(), sid, sIdx, eIdx, rIdx)
 		}
 	}
 }
@@ -1598,8 +1590,8 @@ func TestAuditCloseReportsSinkWriteFailure(t *testing.T) {
 	}
 
 	id := newTestIdentity(t, mgr)
-	if _, err := mgr.IssueSSHCertificate(t.Context(), id, concUserPubKey(t)); err != nil {
-		t.Fatalf("IssueSSHCertificate: %v", err)
+	if _, err := openTestStream(t, id); err != nil {
+		t.Fatalf("openStream: %v", err)
 	}
 	snap, err := mgr.StatusSnapshot(t.Context())
 	if err != nil {

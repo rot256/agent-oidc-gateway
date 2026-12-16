@@ -312,22 +312,8 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 		fmt.Fprintf(w, "enrollment_expires_at: %s\n", caps.EnrollmentExpiresAt.UTC().Format(time.RFC3339))
 	}
 
-	if caps.Agent != nil {
-		if caps.Agent.HTTPSOrigin != "" {
-			fmt.Fprintf(w, "https_origin: %s\n", gwclient.SanitizeDisplayText(caps.Agent.HTTPSOrigin))
-		}
-		if caps.Agent.SSHHost != "" {
-			fmt.Fprintf(w, "ssh_host: %s\n", gwclient.SanitizeDisplayText(caps.Agent.SSHHost))
-		}
-		if caps.Agent.SSHPort > 0 {
-			fmt.Fprintf(w, "ssh_port: %d\n", caps.Agent.SSHPort)
-		}
-		if caps.Agent.KnownHostsPath != "" {
-			fmt.Fprintf(w, "known_hosts_path: %s\n", gwclient.SanitizeDisplayText(caps.Agent.KnownHostsPath))
-		}
-	}
-	if caps.SSHCertificateLifetime != "" {
-		fmt.Fprintf(w, "ssh_certificate_lifetime: %s\n", gwclient.SanitizeDisplayText(caps.SSHCertificateLifetime))
+	if caps.Agent != nil && caps.Agent.HTTPSOrigin != "" {
+		fmt.Fprintf(w, "https_origin: %s\n", gwclient.SanitizeDisplayText(caps.Agent.HTTPSOrigin))
 	}
 	if caps.CommitIdentity != nil {
 		fmt.Fprintf(w, "commit_identity: %s <%s>\n",
@@ -424,13 +410,11 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 			parts = append(parts, boxName)
 			if len(b.Accounts) > 0 {
 				parts = append(parts, "accounts="+gwclient.SanitizeDisplayText(strings.Join(b.Accounts, ",")))
-				if caps.Agent != nil && caps.Agent.SSHHost != "" {
-					dests := make([]string, len(b.Accounts))
-					for i, acct := range b.Accounts {
-						dests[i] = gwclient.SanitizeDisplayText(acct) + "@" + boxName
-					}
-					parts = append(parts, "ssh="+strings.Join(dests, ","))
+				dests := make([]string, len(b.Accounts))
+				for i, acct := range b.Accounts {
+					dests[i] = gwclient.SanitizeDisplayText(acct) + "@" + boxName
 				}
+				parts = append(parts, "ssh="+strings.Join(dests, ","))
 			}
 			if b.Host != "" {
 				parts = append(parts, "host="+gwclient.SanitizeDisplayText(b.Host))

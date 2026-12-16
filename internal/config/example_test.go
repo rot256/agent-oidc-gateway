@@ -45,10 +45,7 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 	if cfg.Instance != "main" {
 		t.Errorf("instance = %q, want main", cfg.Instance)
 	}
-	if cfg.SSH.Addr == "" || cfg.SSH.HostKey.IsEmpty() || cfg.SSH.CAKey.IsEmpty() {
-		t.Errorf("expected ssh section to be populated")
-	}
-	if cfg.Agent.HTTPSOrigin == "" || cfg.Agent.SSHHost == "" || cfg.Agent.KnownHostsPath == "" {
+	if cfg.Agent.HTTPSOrigin == "" {
 		t.Errorf("expected agent section to be populated, got %+v", cfg.Agent)
 	}
 	if len(cfg.Clients) < 2 {

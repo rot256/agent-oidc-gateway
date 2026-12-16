@@ -74,7 +74,7 @@ func (c *memoryCore) addStandingLocked(s *sessionState, st config.Standing, bind
 	// Replace a record only once the new one is certain to be added.
 	if !s.countedSlot {
 		// As for a grant from gw add, standing access promotes a zero-grant
-		// SSH-only slot into max-sessions, within the client's budget.
+		// stream-only slot into max-sessions, within the client's budget.
 		if err := c.checkSlotCapacityLocked(s.client, slotForGrant, now); err != nil {
 			return nil, err
 		}

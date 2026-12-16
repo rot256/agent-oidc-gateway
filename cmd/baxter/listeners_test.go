@@ -148,9 +148,7 @@ func tcpConnFD(t *testing.T, c net.Conn) int {
 	return dupFD(t, f)
 }
 
-// A TCP socket that is not in the listening state must be refused at
-// startup rather than failing the first Accept (or the SSH listener at
-// unlock).
+// Reject a non-listening TCP socket before the status page starts.
 func TestInheritedListenerRejectsNonListeningTCPSocket(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

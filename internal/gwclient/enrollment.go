@@ -387,7 +387,7 @@ type InitResult struct {
 //     ((403, client_disabled), (403, enrollment_expired), or
 //     (401, certificate_expired)), or
 //   - an mTLS handshake/transport failure (other than server-certificate
-//     verification, cancellation/timeout, or local proxy configuration errors)
+//     verification, cancellation or timeout)
 //     or pinned (401, unauthorized/issuer_changed) is followed by a separate
 //     server-only pinned POST /gw/v1/enroll/check whose authenticated
 //     issuer_spki differs from the installed issuer (and that digest is
@@ -1276,17 +1276,13 @@ func checkExistingIdentityLocked(
 		}
 	}
 
-	// Non-HTTP error: server-certificate verification failures, local proxy
-	// configuration errors, and caller cancellation/timeouts never enter the
+	// Server certificate failures, cancellation and timeouts skip the
 	// server-only issuer check. Any other mTLS failure queries Baxter's
 	// current client issuer SPKI over a separate server-only pinned connection
 	// and permits replacement only on a verified issuer mismatch.
 	if isServerCertError(probeErr) ||
 		errors.Is(probeErr, context.Canceled) ||
 		errors.Is(probeErr, context.DeadlineExceeded) {
-		return identityStatus{}, fmt.Errorf("cannot verify existing enrollment: %w; keeping current workspace state", probeErr)
-	}
-	if _, isProxyErr := proxyConfigErrorMessage(probeErr); isProxyErr {
 		return identityStatus{}, fmt.Errorf("cannot verify existing enrollment: %w; keeping current workspace state", probeErr)
 	}
 

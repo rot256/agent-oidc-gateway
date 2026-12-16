@@ -402,12 +402,11 @@ func printUsage(w io.Writer, getenv gwclient.GetenvFunc) {
 	fmt.Fprintln(w, "  BX_AWS_SOURCE_IP        Source IP bound to the AWS grant")
 	fmt.Fprintln(w, "  BX_HCLOUD_PROJECT       Select a Hetzner project")
 	fmt.Fprintln(w, "  BX_CLOUDFLARE_GRANT     Select a Cloudflare grant (<scope>@<zone> or <scope>@account)")
-	fmt.Fprintln(w, "  BX_CA_FILE              Baxter service CA file or system for bearer tools")
+	fmt.Fprintln(w, "  BX_CA_FILE              Optional extra CA bundle for locally relayed tools")
 	fmt.Fprintln(w, "  BX_ALLOW_MISSING        Set to 1 to omit variables with unavailable raw grants or stored secrets (bx run)")
-	fmt.Fprintln(w, "  BX_SSH_HOST             Optional Baxter SSH host when distinct from BX_ORIGIN")
-	fmt.Fprintln(w, "  BX_KNOWN_HOSTS_FILE     Optional absolute path to pinned Baxter known_hosts file")
-	fmt.Fprintln(w, "  HTTPS_PROXY / NO_PROXY  Optional HTTP/HTTPS CONNECT proxy settings")
-	fmt.Fprintln(w, "  BX_PROXY_CA_FILE        Optional CA bundle for an HTTPS CONNECT proxy")
+	fmt.Fprintln(w, "  BX_SSH_HOST             Optional alias for explicit Baxter SSH destinations")
+	fmt.Fprintln(w, "  HTTPS_PROXY / NO_PROXY  Proxy settings for AWS source IP lookup")
+	fmt.Fprintln(w, "  BX_PROXY_CA_FILE        Optional CA bundle for the AWS lookup proxy")
 }
 
 func printInitUsage(w io.Writer) {

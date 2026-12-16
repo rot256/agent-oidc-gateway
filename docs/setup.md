@@ -13,11 +13,9 @@ Ask the Baxter operator for the following.
 
 | Item | Used as | Notes |
 | --- | --- | --- |
-| Agent HTTPS origin | `BX_ORIGIN` | `https://host[:port]` of the agent listener (example port `8443`), not the owner UI. |
+| Agent origin | `BX_ORIGIN` | `https://host[:port]` of the agent QUIC listener. The host must be reachable over UDP (port `8443` in the example). |
 | Pinned server leaf certificate (PEM) | `BX_SERVER_CERT` | `bx` pins this certificate's public key; it does not use the system trust store for Baxter. |
 | Bootstrap token | `BX_CLIENT_TOKEN_FILE` or `BX_CLIENT_TOKEN` | 47 characters, `gwc_` prefix. One per client; used only to enroll (by `bx init`, or by the first command that needs Baxter). See [deploy.md §2](deploy.md#2-generate-keys-and-client-tokens). |
-| Baxter SSH host-key pin (`known_hosts`) | `BX_KNOWN_HOSTS_FILE` or Baxter-advertised path | OpenSSH `known_hosts` file pinning the Baxter SSH host key directly (no `@cert-authority`). Required on the agent host for Baxter SSH connections: `bx git` to GitHub remotes through Baxter, Baxter commit signing, and `bx ssh` to configured boxes (not needed for foreign Git remotes, local/file remotes, or native `ssh`). `bx` reads `BX_KNOWN_HOSTS_FILE`, falling back to `known_hosts_path` advertised in `bx caps --full`. Without a readable file matching Baxter host and port, those Baxter SSH operations fail before connecting. |
-| Baxter service CA (optional) | `BX_CA_FILE` | Only for bearer tools (`bx hcloud`, bearers in `bx run`). |
 
 Install `bx` and its agent skill on Linux (`amd64` or `arm64`).
 The native GitHub proxy requires procfs and memfd sealing.
@@ -65,17 +63,16 @@ from every child process it starts.
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `HTTPS_PROXY` / `https_proxy` | no | — | HTTP/HTTPS CONNECT proxy for Baxter connections. |
-| `NO_PROXY` / `no_proxy` | no | — | Proxy exclusions. |
-| `BX_PROXY_CA_FILE` | no | — | CA bundle for an outer HTTPS proxy. Not for Baxter itself (that is `BX_SERVER_CERT`). |
-| `BX_CA_FILE` | for bearer tools | — | Baxter service CA PEM (clean absolute path), or `system` if the tools already trust Baxter. Needed by `bx hcloud` and bearer use in `bx run`. |
+| `HTTPS_PROXY` / `https_proxy` | no | — | HTTP or HTTPS CONNECT proxy for the AWS public IP lookup. Baxter connections use UDP directly. |
+| `NO_PROXY` / `no_proxy` | no | — | Exclude destinations from that proxy. |
+| `BX_PROXY_CA_FILE` | no | — | Additional trust roots for an HTTPS proxy used in the AWS public IP lookup. |
+| `BX_CA_FILE` | no | — | Optional PEM bundle of extra roots for locally relayed tools. The loopback server's certificate is trusted automatically. |
 
 ### Tool-specific
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `BX_SSH_HOST` | host of `BX_ORIGIN` | Baxter SSH hostname, when it differs from the origin host. |
-| `BX_KNOWN_HOSTS_FILE` | `known_hosts_path` advertised by Baxter | Absolute path to the pinned Baxter `known_hosts` file (needed for Baxter SSH connections: `bx git` to GitHub through Baxter, Baxter signing, and `bx ssh` to configured boxes; not needed for foreign or file Git remotes). |
+| `BX_SSH_HOST` | host of `BX_ORIGIN` | Alias for explicit Baxter SSH destinations. Box names and hostnames come from the catalog. |
 | `BX_AWS_TARGET` | — | Select an AWS template or `template@arn` when several grants match. |
 | `BX_AWS_SOURCE_IP` | — | Source IP of the AWS grant to use; for standing AWS access, the public IP to report instead of looking it up. |
 | `BX_HCLOUD_PROJECT` | — | Select a Hetzner project when several are available. |
@@ -92,20 +89,18 @@ export BX_ORIGIN=https://baxter.internal:8443
 export BX_SERVER_CERT=/etc/baxter/tls/baxter.crt
 export BX_DIR=/var/lib/agents/$USER/bx      # private, outside the workspace
 export PATH=/usr/local/lib/bx/bin:$PATH     # wrapper symlinks, see below
-# export BX_KNOWN_HOSTS_FILE=/etc/baxter/known_hosts  # if not at Baxter-advertised path
-# export BX_CA_FILE=/etc/baxter/ca.crt     # only for hcloud / cf / bearer tools
 ```
 
 ## 3. Wrapper symlinks
 
 When `bx` is invoked through a symlink whose basename is `aws`, `cf`, `gh`,
-`git`, `hcloud` or `ssh`, it runs `bx <tool> <args...>`. Both `gh` and `bx gh` require native `gh` later on `PATH`, including for help. Use `bx help gh` for wrapper help. No other names are recognised. Put the links in a dedicated
+`git`, `hcloud`, `scp` or `ssh`, it runs `bx <tool> <args...>`. Both `gh` and `bx gh` require native `gh` later on `PATH`, including for help. Use `bx help gh` for wrapper help. No other names are recognised. Put the links in a dedicated
 directory that comes before the native tools in `PATH`, and use plain `ln -s`
 (no `-f`) so native binaries are never overwritten:
 
 ```sh
 install -d -m 0755 /usr/local/lib/bx/bin
-for tool in aws cf gh git hcloud ssh; do
+for tool in aws cf gh git hcloud scp ssh; do
   ln -s /usr/local/bin/bx "/usr/local/lib/bx/bin/$tool"
 done
 export PATH="/usr/local/lib/bx/bin:$PATH"
@@ -189,9 +184,9 @@ git config --global tag.gpgSign true             # optional: sign every annotate
 ```
 
 Commit signing needs a `sign:commit` grant, tag signing needs a separate
-`sign:tag` grant (neither implies the other), and both need Baxter SSH
-host-key pin file (`known_hosts`). With `user.signingKey bx:baxter`, native
-`git` outside `bx`'s environment fails to sign rather than signing locally.
+`sign:tag` grant. Both use the enrolled identity and pinned QUIC endpoint.
+With `user.signingKey bx:baxter`, native `git` outside `bx`'s environment
+fails to sign.
 Signed pushes are not supported.
 
 **Walkthrough.** Use `bx git` (or the `git` symlink) for GitHub remotes.
@@ -218,7 +213,7 @@ contacts Baxter, `bx` may still renew the workspace certificate and update
 its enrollment record in the state directory). For each invocation it adds
 transient environment settings (`GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/
 `GIT_CONFIG_VALUE_n` and `GIT_SSH_COMMAND`): a `url.ssh://git@bx.invalid/.insteadOf`
-rewrite for GitHub URLs, Baxter SSH transport, and `gpg.ssh.program` pointing
+rewrite for GitHub URLs, a QUIC transport helper, and `gpg.ssh.program` pointing
 to `bx`. It never sets `gpg.format`, `user.signingKey`, `user.name`,
 `user.email` or `*.gpgSign`. When `BX_ORIGIN` and a bootstrap token are set and the workspace has no usable
 enrollment, `bx git` enrolls once before starting `git` (warning and continuing
@@ -313,9 +308,10 @@ access:
 | --- | --- | --- |
 | `bx gh ...` | Run native `gh` through the Baxter proxy. | `bx docs github` |
 | `bx aws ...` | Native AWS CLI with an isolated home and Baxter credentials. | `bx docs aws` |
-| `bx hcloud ...` | Native `hcloud` with Baxter credentials; needs `BX_CA_FILE`. | `bx docs hcloud` |
-| `bx cf ...` | Native Cloudflare `cf` with its API requests sent through Baxter; needs `BX_CA_FILE`. | `bx docs cloudflare` |
-| `bx ssh <account>@<box> <cmd>` | Run commands on a box by name or hostname. Other hosts use native `ssh`. | `bx docs ssh` |
+| `bx hcloud ...` | Native `hcloud` with Baxter credentials. | `bx docs hcloud` |
+| `bx cf ...` | Native Cloudflare `cf` with its API requests sent through Baxter. | `bx docs cloudflare` |
+| `bx ssh <account>@<box> [cmd]` | Open a shell or run a command by box name or hostname. Other hosts use native `ssh`. | `bx docs ssh` |
+| `bx scp file <account>@<box>:/path` | Copy files over SFTP. Legacy `-O` requires command access. | `bx docs ssh` |
 | `bx run PROG [ARGS...]` | Run a program with AWS/Hetzner access, forwarding bearers, raw or stored secrets. | `bx docs run`, `bearers`, `raw`, `tokenize` |
 
 ### AWS credential lifetime
@@ -350,6 +346,5 @@ and any scope-down limits in your IAM policies still apply.
 | `missing sign:tag grant` | `bx add sign:tag` then `bx wait`, or tag with `git tag --no-sign` (or `tag.gpgSign=false`). |
 | `bx <tool>: <tool> not found in PATH` | Install the native tool; the wrapper directory alone is not enough. |
 | `wrapper nesting limit exceeded (max 16); check PATH for duplicate bx binaries` | Remove duplicate `bx` installs or wrapper directories from `PATH`. |
-| `no SSH known_hosts file configured; set BX_KNOWN_HOSTS_FILE` | Set `BX_KNOWN_HOSTS_FILE` to Baxter's pinned `known_hosts` file (needed for Baxter SSH connections: `bx git` to GitHub through Baxter, Baxter signing, and `bx ssh` to configured boxes; not needed for foreign or file Git remotes). |
 | `SSH destination host does not match Baxter SSH host; ...` | Use the Baxter SSH hostname in the destination and in `BX_SSH_HOST`. |
 | `invalid Baxter service CA: set BX_CA_FILE ...` | Set `BX_CA_FILE` to the service CA PEM or `system`. |

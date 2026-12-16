@@ -62,18 +62,12 @@ func startRepoGateway(t *testing.T, owner, repo, access string, rules ...string)
 	}
 	pki := newE2EPKI(t, t.TempDir())
 	f := newLifecycle(t, pki)
-	sshPort := f.sshPort(t)
-	sshAddr := fmt.Sprintf("127.0.0.1:%d", sshPort)
 	issuer := integrationIssuer(t, pki)
 	gwBin := buildRunGW(t, root)
 	gatewayBin := buildGatewayBinary(t)
 	upGit := startIntegrationUpstreamGit(t, owner, repo)
 	ghAPI := startFakeGitHubAPI(t, pki, ghToken, owner, repo, 4242)
 
-	gwHost := makeSSHKeyPair(t)
-	gwCA := makeSSHKeyPair(t)
-	knownHosts := filepath.Join(root, "known_hosts")
-	enrolled.WritePrivateFile(t, knownHosts, []byte(fmt.Sprintf("[127.0.0.1]:%d %s\n", sshPort, gwHost.pubAuth)))
 	ca := enrolled.Namespace(t, time.Now())
 	identity := agekey.NewX25519(t)
 	keyPath := filepath.Join(root, "identity.age")
@@ -93,14 +87,7 @@ listen: {addr: %q, cert: %q, key: %q}
 status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent:
   https-origin: %q
-  ssh-host: 127.0.0.1
-  ssh-port: %d
-  known-hosts-path: %q
 lifetimes: {idle: 1h}
-ssh:
-  addr: %q
-  host-key: %q
-  ca-key: %q
 github:
   token: %q
   api-base-url: %q
@@ -127,8 +114,7 @@ clients:
     token-hash: %q
 `, strings.TrimPrefix(f.agentOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn,
 			strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin,
-			f.agentOrigin, sshPort, knownHosts,
-			sshAddr, gwHost.privPEM, gwCA.privPEM,
+			f.agentOrigin,
 			ghToken, ghAPI, upGit.owner.privPEM, upGit.addr, upGit.host.pubAuth,
 			issuer, group.String(), access, config.HashClientToken(enrolled.Token)) + enrolled.YAML(ca)
 	}

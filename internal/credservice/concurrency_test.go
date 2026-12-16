@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"runtime"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -67,25 +66,11 @@ func concEd25519PEM(t *testing.T) string {
 	return string(pem.EncodeToMemory(block))
 }
 
-func concUserPubKey(t *testing.T) string {
-	t.Helper()
-	pub, _, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sshPub, err := ssh.NewPublicKey(pub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
-}
-
-// concConfig extends testConfig with an SSH CA, a commit-signing key, a
+// concConfig extends testConfig with a commit-signing key, a
 // tokenized secret, and an approval-free github:contents:read target.
 func concConfig(t *testing.T) *config.Config {
 	t.Helper()
 	cfg := testConfig()
-	cfg.SSH.CAKey = secret.New(concEd25519PEM(t))
 	cfg.Signing.Key = secret.New(concEd25519PEM(t))
 	cfg.GitHub.Identity.Name = "Example Owner"
 	cfg.GitHub.Identity.Email = "owner@example.com"
@@ -193,8 +178,7 @@ func concGrantChecks(mgr *Manager, s concSession, readPair grants.Pair) []concCh
 }
 
 // concSessionChecks are calls that only need s to be a live session.
-func concSessionChecks(mgr *Manager, s concSession, pubKey string) []concCheck {
-	ctx := context.Background()
+func concSessionChecks(mgr *Manager, s concSession) []concCheck {
 	return []concCheck{
 		{"SessionLive", func() (<-chan struct{}, error) {
 			done, ok := mgr.SessionLive(s.id)
@@ -203,9 +187,13 @@ func concSessionChecks(mgr *Manager, s concSession, pubKey string) []concCheck {
 			}
 			return done, nil
 		}},
-		{"IssueSSHCertificate", func() (<-chan struct{}, error) {
-			_, err := mgr.IssueSSHCertificate(ctx, s.identity, pubKey)
-			return nil, err
+		{"openStream", func() (<-chan struct{}, error) {
+			stream, err := s.identity.openStream(context.Background())
+			if err != nil {
+				return nil, err
+			}
+			stream.Close()
+			return nil, nil
 		}},
 	}
 }
@@ -381,7 +369,6 @@ func TestConcurrencyRevokeSessionStopsAuthorization(t *testing.T) {
 	cfg := concConfig(t)
 	mgr := newConcManager(t, cfg, WithClock(time.Now))
 	readPair := concPair(t, "github:contents:read", concRepo)
-	pubKey := concUserPubKey(t)
 	ctx := context.Background()
 
 	for range concN(50, 5) {
@@ -390,7 +377,7 @@ func TestConcurrencyRevokeSessionStopsAuthorization(t *testing.T) {
 		if !ok {
 			t.Fatalf("fresh session not live")
 		}
-		checks := append(concGrantChecks(mgr, s, readPair), concSessionChecks(mgr, s, pubKey)...)
+		checks := append(concGrantChecks(mgr, s, readPair), concSessionChecks(mgr, s)...)
 		runRevocationRace(t, checks, concNoise(mgr, s), func() {
 			if err := mgr.RevokeSession(ctx, s.id, concApprover, nil); err != nil {
 				t.Errorf("RevokeSession: %v", err)
@@ -414,7 +401,6 @@ func TestConcurrencyRevokeAllStopsAuthorization(t *testing.T) {
 	cfg := concConfig(t)
 	mgr := newConcManager(t, cfg, WithClock(time.Now))
 	readPair := concPair(t, "github:contents:read", concRepo)
-	pubKey := concUserPubKey(t)
 	ctx := context.Background()
 	const sessions = 3
 
@@ -432,7 +418,7 @@ func TestConcurrencyRevokeAllStopsAuthorization(t *testing.T) {
 			}
 			dones = append(dones, d)
 			checks = append(checks, concGrantChecks(mgr, s, readPair)[:2]...)
-			checks = append(checks, concSessionChecks(mgr, s, pubKey)[0])
+			checks = append(checks, concSessionChecks(mgr, s)[0])
 			noise = append(noise, concNoise(mgr, s)[0])
 		}
 		runRevocationRace(t, checks, noise, func() {

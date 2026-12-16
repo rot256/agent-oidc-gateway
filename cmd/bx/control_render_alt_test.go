@@ -55,7 +55,6 @@ func TestCapabilitiesRenderBoxDestinationAndSigningOneshot(t *testing.T) {
 	printCapabilities(&out, gwclient.CapabilitiesResponse{
 		Name:             "dev",
 		Client:           "test-agent",
-		Agent:            &gwclient.AgentCapability{SSHHost: "gw.example", SSHPort: 2222},
 		CommitIdentity:   &gwclient.CommitIdentityCapability{Name: "Jane Doe", Email: "jane@example.com"},
 		SigningPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAtest",
 		RepoPolicies:     []gwclient.RepoPolicyCapability{{Repo: "acme/widgets"}},

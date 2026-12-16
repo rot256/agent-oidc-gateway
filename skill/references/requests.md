@@ -280,14 +280,13 @@ GitHub operation errors below describe the direct API. Native `gh` prints its ow
 | `not_found` | Route or GitHub target not found. Check `OWNER/REPO` and the number. |
 | `github_proxy_host` | Use a supported GitHub HTTPS host. |
 | `github_proxy_operation` | Use a supported GitHub operation. |
-| `github_not_configured`, `ssh_not_configured` | Not available on this Baxter. |
+| `github_not_configured` | Not available on this Baxter. |
 | `topic_not_found` | Unknown `bx docs` topic. |
 | `stored_missing` | No stored secret has this reference (deleted, or Baxter restarted). Ask whoever stored it, or store it again with `bx tokenize`. |
 | `tokenize_limit`, `tokenize_capacity` | Too many stored secrets. `bx tokenize --delete` unused ones. |
 | `value_too_large` | Secret over 64 KiB. |
 | `raw_size_limit` | Raw values too large for the environment or response. Use fewer at once. |
 | `invalid_raw_value` | The raw secret cannot be an environment value. Ask the human. |
-| `invalid_public_key` | Baxter refused the SSH key. Retry; report if it repeats. |
 | `origin_mismatch`, `invalid_csr`, `method_not_allowed`, `invalid_audience` | Client and Baxter disagree. Check `BX_ORIGIN` and upgrade `bx`. |
 | `invalid_peer` | Baxter could not read the connection's address. Retry; tell the human if it repeats. |
 | `upstream_error` | `bx hcloud` DNS call that Hetzner failed without an error code of its own. Retry. |

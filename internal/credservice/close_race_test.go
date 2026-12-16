@@ -94,11 +94,11 @@ func TestConcurrencyCloseReleasesGoroutines(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cert, err := mgr.IssueSSHCertificate(t.Context(), held.identity, concUserPubKey(t))
+		stream, err := openTestStream(t, held.identity)
 		if err != nil {
 			t.Fatal(err)
 		}
-		sshDone, live := mgr.SessionLive(cert.Principal)
+		sshDone, live := mgr.SessionLive(stream.SessionID)
 		if !live {
 			t.Fatal("SSH authority was never live")
 		}
@@ -177,20 +177,19 @@ func TestConcurrencyCloseStaleCoreCalls(t *testing.T) {
 	core := mgr.core
 	ctx := approveCtxWithTerms(t.Context(), mgr, pending.RequestID)
 	pair := concPair(t, "github:contents:read", concRepo)
-	pub := concUserPubKey(t)
 	closeWithin(t, mgr)
 
 	_, requestErr := core.RequestAccess(ctx, RequestAccessInput{Identity: held.identity, Pairs: []PairInput{{Permission: "github:contents:read", Target: concAutoRepo}}})
 	_, authErr := core.Authorize(ctx, held.identity, pair)
 	_, generationErr := core.AuthorizeSession(ctx, held.id, pair)
-	_, sshErr := core.IssueSSHCertificate(ctx, held.identity, pub)
+	_, sshErr := held.identity.openStream(ctx)
 	_, signErr := core.SignCommit(ctx, held.id, []byte(concCommit))
 	_, approvalErr := core.ApproveRequest(ctx, pending.RequestID, concApprover, nil)
 	_, viewErr := core.ApprovePageView(ctx, pending.RequestID)
 	releaseErr := core.ReleaseAccess(ctx, held.identity)
 	for name, err := range map[string]error{
 		"request": requestErr, "authorize": authErr, "authorize generation": generationErr,
-		"SSH certificate": sshErr, "sign": signErr, "approve": approvalErr, "approval view": viewErr, "release": releaseErr,
+		"SSH stream": sshErr, "sign": signErr, "approve": approvalErr, "approval view": viewErr, "release": releaseErr,
 	} {
 		if err == nil {
 			t.Errorf("%s on the closed core succeeded", name)

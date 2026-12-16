@@ -327,7 +327,7 @@ For deployments using `age-plugin-sym`, keep the plugin on the operator's SOPS `
 | `-ui-client-id` | | Override `status-page.ui-client-id` / `idp.client-id` at startup |
 | `-idp-issuer` | | Override `idp.issuer` at startup |
 | `-unlock` | | Comma-separated principals (`user:<name>,idp:<group>`) allowed to unlock while locked |
-| `-status-page-fd`, `-listen-fd`, `-ssh-fd` | | Serve `status-page.addr`, `listen.addr` or `ssh.addr` on an inherited TCP listening socket (file descriptor number) instead of binding it; the socket must be listening on the configured address, each flag needs its own fd above 2, and `-ssh-fd` requires `ssh.addr` |
+| `-status-page-fd`, `-listen-fd` | | Inherit the status page TCP listener and the agent UDP socket, respectively. Each socket must match its configured address and have a distinct file descriptor above 2. |
 
 ## 5. Run under systemd
 
@@ -353,8 +353,7 @@ journalctl -u baxter.service -f
 
 | Source | Destination | Port / Protocol | Purpose |
 |---|---|---|---|
-| Agents | Baxter `listen.addr` | TCP `8443` (example; HTTPS, TLS 1.3) | Enrollment, grant control plane, GitHub/AWS/Cloudflare/Hetzner/secret APIs |
-| Agents | Baxter `ssh.addr` | TCP `2222` (example; SSH, ML-KEM-768; disabled when `ssh.addr` is empty) | Git transport (`git@`), SSH box exec (`<box>+<account>@`), and commit signing (`sign@`) |
+| Agents | Baxter `listen.addr` | UDP `8443` (QUIC, TLS 1.3) | Enrollment, approvals, HTTP/3 APIs, SDK relays, SSH, Git and signing |
 | Agents | `checkip.amazonaws.com` | TCP `443` (HTTPS, optional if `--source-ip <ip>` is passed) | Automatic public IPv4 lookup for default source-IP-bound AWS requests |
 | Approvers / Operators | Baxter `status-page.addr` | TCP `8444` (example; HTTPS, TLS 1.3) | Web UI (`/`, `/unlock`, `/approve/<id>`, `/log`) |
 | Approvers / Operators | IdP `idp.issuer` | TCP `443` (HTTPS) | Browser OIDC sign-in |
@@ -399,7 +398,9 @@ export BX_CLIENT_TOKEN_FILE=/run/secrets/bx_token
 bx status   # enrolls first, printing the name Baxter chose
 ```
 
-`bx` authenticates Baxter HTTPS listener using the leaf SPKI pin in `BX_SERVER_CERT` (set `BX_PROXY_CA_FILE` only for an outer HTTPS proxy). When running bearer-using tools through `bx hcloud` or `bx run`, also set `BX_CA_FILE` to Baxter service CA PEM path (or `system` if those tools already trust Baxter certificate).
+`bx` pins the agent listener's public key using `BX_SERVER_CERT`. Allow UDP from agent hosts to `listen.addr`. Clients and Baxter must both support QUIC. A TCP-only HTTPS reverse proxy cannot forward this traffic.
+
+When upgrading from v0.5, remove the top-level `ssh` section and `agent.ssh-host`, `agent.ssh-port` and `agent.known-hosts-path`. Keep the upstream host keys in `boxes` and `github`, and the separate `signing` key. The owner UI still uses HTTPS over TCP.
 
 Enrolling (`bx init`, or the first command that needs Baxter) generates a local ML-DSA-65 workspace keypair, enrolls via `POST /gw/v1/enroll`, and stores the resulting short-lived client certificate in `BX_DIR` (or `.bx/` when `BX_DIR` is unset). Baxter chooses the agent's name. Subsequent commands authenticate over mTLS and renew automatically through `POST /gw/v1/renew`.
 

@@ -792,8 +792,6 @@ func startRealAPITestServerWith(t *testing.T, baseNow time.Time, configure func(
 		},
 		Agent: config.AgentConfig{
 			HTTPSOrigin: origin,
-			SSHHost:     "ssh.example.internal",
-			SSHPort:     2222,
 		},
 		IDP: config.IDPConfig{
 			Issuer:   "https://idp.example.com",
@@ -810,9 +808,6 @@ func startRealAPITestServerWith(t *testing.T, baseNow time.Time, configure func(
 			Repos: map[string]githubpolicy.RepoPolicy{
 				"example/auto-repo": {AllowedBases: []string{"main"}},
 			},
-		},
-		SSH: sshpolicy.SSHConfig{
-			CAKey: secret.New(testEd25519KeyPEM(t)),
 		},
 		Signing: sshpolicy.SigningConfig{
 			Key: secret.New(testEd25519KeyPEM(t)),

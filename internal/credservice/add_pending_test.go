@@ -1233,8 +1233,7 @@ func TestReleaseAllRemovesGrantsOnlyAndLeavesPendingApprovable(t *testing.T) {
 	}
 }
 
-func TestClearPendingDoesNotFenceSSHCertOrTokenize(t *testing.T) {
-	pubKey := concUserPubKey(t)
+func TestClearPendingDoesNotFenceTokenize(t *testing.T) {
 	for _, withPending := range []bool{false, true} {
 		t.Run(fmt.Sprintf("pending=%t", withPending), func(t *testing.T) {
 			m := newConcManager(t, concConfig(t))
@@ -1266,7 +1265,6 @@ func TestClearPendingDoesNotFenceSSHCertOrTokenize(t *testing.T) {
 				return body, rec, done
 			}
 
-			sshBody, sshRec, sshDone := startInFlight(routeSSHCert, fmt.Sprintf(`{"public_key":%q}`, pubKey))
 			tokBody, tokRec, tokDone := startInFlight(routeTokenize, `{"value":"my-secret-value"}`)
 
 			cleared := controlResult[clearPendingResult](t, control(m, ctx, peer, http.MethodDelete, routeRequests, ""), http.StatusOK)
@@ -1278,15 +1276,9 @@ func TestClearPendingDoesNotFenceSSHCertOrTokenize(t *testing.T) {
 				t.Fatalf("clear = %+v, want empty", cleared)
 			}
 
-			close(sshBody.unblock)
 			close(tokBody.unblock)
-			<-sshDone
 			<-tokDone
 
-			certRes := controlResult[sshCertResponse](t, sshRec, http.StatusOK)
-			if certRes.Certificate == "" {
-				t.Fatalf("in-flight SSH cert failed after clear: %+v", certRes)
-			}
 			tokRes := controlResult[tokenizeOutput](t, tokRec, http.StatusOK)
 			if tokRes.Ref == "" {
 				t.Fatalf("in-flight tokenize failed after clear: %+v", tokRes)

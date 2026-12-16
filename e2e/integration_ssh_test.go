@@ -258,11 +258,7 @@ func runIntegrationSSHGitSignBox(t *testing.T, bin string, pki *e2ePKI, issuer s
 	)
 
 	f := newLifecycle(t, pki)
-	sshPort := f.sshPort(t)
-	sshAddr := fmt.Sprintf("127.0.0.1:%d", sshPort)
 
-	gwHost := makeSSHKeyPair(t)
-	gwCA := makeSSHKeyPair(t)
 	signKey := makeSSHKeyPair(t)
 	boxSrv := startFakeBoxServer(t, boxAccount)
 	upGit := startIntegrationUpstreamGit(t, repoOwner, repoName)
@@ -270,8 +266,6 @@ func runIntegrationSSHGitSignBox(t *testing.T, bin string, pki *e2ePKI, issuer s
 
 	ca := enrolled.Namespace(t, time.Now())
 	token := enrolled.Token
-	knownHostsPath := filepath.Join(t.TempDir(), "known_hosts")
-	enrolled.WritePrivateFile(t, knownHostsPath, []byte(fmt.Sprintf("[127.0.0.1]:%d %s\n", sshPort, gwHost.pubAuth)))
 
 	allowedSigners := filepath.Join(t.TempDir(), "allowed_signers")
 	enrolled.WritePrivateFile(t, allowedSigners, []byte("owner@example.com "+signKey.pubAuth+"\n"))
@@ -284,14 +278,7 @@ listen: {addr: %q, cert: %q, key: %q}
 status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent:
   https-origin: %q
-  ssh-host: 127.0.0.1
-  ssh-port: %d
-  known-hosts-path: %q
 lifetimes: {idle: 1h}
-ssh:
-  addr: %q
-  host-key: %q
-  ca-key: %q
 signing:
   key: %q
 github:
@@ -337,8 +324,7 @@ clients:
     token-hash: %q
 `, strings.TrimPrefix(f.agentOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn,
 		strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin,
-		f.agentOrigin, sshPort, knownHostsPath,
-		sshAddr, gwHost.privPEM, gwCA.privPEM,
+		f.agentOrigin,
 		signKey.privPEM,
 		ghToken, ghAPI, upGit.owner.privPEM, upGit.addr, upGit.host.pubAuth,
 		boxSrv.addr, boxSrv.hostKey.pubAuth, boxAccount, boxSrv.acctKey.privPEM,
@@ -556,17 +542,12 @@ func TestIntegrationGWGitLazySigning(t *testing.T) {
 	issuer := integrationIssuer(t, pki)
 	ca := enrolled.Namespace(t, time.Now())
 
-	gwHost := makeSSHKeyPair(t)
-	gwCA := makeSSHKeyPair(t)
 	signKey := makeSSHKeyPair(t)
+	gitKey := makeSSHKeyPair(t)
 
-	sshPort := f.sshPort(t)
-	sshAddr := fmt.Sprintf("127.0.0.1:%d", sshPort)
 	token := enrolled.Token
 	ghToken := "ghp_e2e_lazy_sign_fixture"
 
-	knownHostsPath := filepath.Join(root, "known_hosts")
-	enrolled.WritePrivateFile(t, knownHostsPath, []byte(fmt.Sprintf("[127.0.0.1]:%d %s\n", sshPort, gwHost.pubAuth)))
 	allowedSigners := filepath.Join(root, "allowed_signers")
 	enrolled.WritePrivateFile(t, allowedSigners, []byte("owner@example.com "+signKey.pubAuth+"\n"))
 
@@ -578,14 +559,7 @@ listen: {addr: %q, cert: %q, key: %q}
 status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent:
   https-origin: %q
-  ssh-host: 127.0.0.1
-  ssh-port: %d
-  known-hosts-path: %q
 lifetimes: {idle: 1h}
-ssh:
-  addr: %q
-  host-key: %q
-  ca-key: %q
 signing:
   key: %q
 github:
@@ -619,10 +593,9 @@ clients:
     token-hash: %q
 `, strings.TrimPrefix(f.agentOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn,
 		strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin,
-		f.agentOrigin, sshPort, knownHostsPath,
-		sshAddr, gwHost.privPEM, gwCA.privPEM,
+		f.agentOrigin,
 		signKey.privPEM,
-		ghToken, f.githubOrigin, gwHost.privPEM,
+		ghToken, f.githubOrigin, gitKey.privPEM,
 		issuer,
 		config.HashClientToken(token)) + enrolled.YAML(ca)
 
@@ -634,7 +607,7 @@ clients:
 		map[string]string{testSymRecipient: lifecyclePassphrase})
 	enrolled.WritePrivateFile(t, cfgPath, encrypted)
 
-	secrets := []string{token, lifecyclePassphrase, ghToken, gwHost.privPEM, gwCA.privPEM, signKey.privPEM}
+	secrets := []string{token, lifecyclePassphrase, ghToken, gitKey.privPEM, signKey.privPEM}
 	startProc := func(suffix string) *gatewayProc {
 		t.Helper()
 		return runGatewayProcess(t, gatewayBin, f, []string{

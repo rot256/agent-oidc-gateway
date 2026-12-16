@@ -178,9 +178,9 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 					EnrolledAt:         time.Date(2026, 12, 9, 8, 30, 0, 0, time.UTC),
 					CertificateExpires: time.Date(2026, 12, 16, 8, 30, 0, 0, time.UTC),
 				},
-				PendingRequests:   1,
-				HasSSHCertificate: true,
-				AuthorityExpires:  base.Add(3 * time.Hour),
+				PendingRequests:  1,
+				ActiveStreams:    1,
+				AuthorityExpires: base.Add(3 * time.Hour),
 			},
 		},
 	}}

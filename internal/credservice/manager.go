@@ -550,14 +550,6 @@ func (m *Manager) Authorize(ctx context.Context, identity Identity, pair grants.
 	return c.Authorize(ctx, identity, pair)
 }
 
-func (m *Manager) IssueSSHCertificate(ctx context.Context, identity Identity, publicKey string) (*sshpolicy.SSHCertificateResult, error) {
-	c, err := m.getCore()
-	if err != nil {
-		return nil, err
-	}
-	return c.IssueSSHCertificate(ctx, identity, publicKey)
-}
-
 func (m *Manager) SessionLive(sessionID string) (<-chan struct{}, bool) {
 	c, err := m.getCore()
 	if err != nil {

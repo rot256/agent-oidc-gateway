@@ -266,16 +266,16 @@ type slotPurpose uint8
 const (
 	slotForGrant slotPurpose = iota
 	slotForPending
-	slotForSSHOnly
+	slotForStream
 )
 
-func (c *memoryCore) clientSlotCountsLocked(client string, now time.Time) (counted, pendingOnly, sshOnly int) {
+func (c *memoryCore) clientSlotCountsLocked(client string, now time.Time) (counted, pendingOnly, streamOnly int) {
 	for _, s := range c.active {
 		if s.client != client || !c.pruneSessionLocked(s, now) {
 			continue
 		}
 		if !s.countedSlot {
-			sshOnly++
+			streamOnly++
 			continue
 		}
 		counted++
@@ -283,7 +283,7 @@ func (c *memoryCore) clientSlotCountsLocked(client string, now time.Time) (count
 			pendingOnly++
 		}
 	}
-	return counted, pendingOnly, sshOnly
+	return counted, pendingOnly, streamOnly
 }
 
 func pendingSlotCap(limit int) int {
@@ -295,12 +295,12 @@ func pendingSlotCap(limit int) int {
 
 func (c *memoryCore) checkSlotCapacityLocked(client string, purpose slotPurpose, now time.Time) error {
 	limit := c.cfg.Clients[client].SessionLimit()
-	counted, pendingOnly, sshOnly := c.clientSlotCountsLocked(client, now)
+	counted, pendingOnly, streamOnly := c.clientSlotCountsLocked(client, now)
 	switch purpose {
-	case slotForSSHOnly:
-		// Zero-grant SSH-only slots have their own bounded pool so they never
+	case slotForStream:
+		// Zero-grant stream slots have their own bounded pool so they never
 		// consume max-sessions capacity reserved for grants and pending requests.
-		if sshOnly >= limit {
+		if streamOnly >= limit {
 			return ErrActiveIdentityLimit
 		}
 	case slotForPending:
@@ -340,7 +340,7 @@ func (c *memoryCore) startSlotLocked(i Identity, now time.Time, purpose slotPurp
 	ctx, cancel := context.WithCancel(c.baseCtx)
 	s := &sessionState{
 		approvalsDirty: &c.approvalsDirty, id: generation, principal: p, peer: i.peer, client: client,
-		countedSlot: purpose != slotForSSHOnly, createdAt: now,
+		countedSlot: purpose != slotForStream, createdAt: now,
 		minLeafStart: minLeafStart, maxLeafExpiry: maxLeafExpiry,
 		deadline: earliestDeadline(maxLeafExpiry, c.identityDeadlineLocked(p, now)),
 		ctx:      ctx, cancel: cancel, grants: make(map[string]*grantState),
@@ -358,11 +358,7 @@ func (c *memoryCore) scheduleSlotExpiryLocked(s *sessionState, now time.Time) {
 	if s.expiryTimer != nil {
 		s.expiryTimer.Stop()
 	}
-	deadline := s.deadline
-	if now.Before(s.sshUntil) {
-		deadline = earliestDeadline(deadline, s.sshUntil)
-	}
-	s.expiryTimer = time.AfterFunc(max(0, deadline.Sub(now)), func() {
+	s.expiryTimer = time.AfterFunc(max(0, s.deadline.Sub(now)), func() {
 		c.mu.Lock()
 		defer c.unlock()
 		if c.closed {
@@ -413,9 +409,9 @@ func (c *memoryCore) principalPeerLocked(id string) (enroll.Peer, bool) {
 	return enroll.Peer{}, false
 }
 
-// revokePrincipalLocked ends every live session, grant, pending request, SSH
-// authority and add history for id under the same admission fence. What
-// the identity stored with gw tokenize stays stored.
+// revokePrincipalLocked ends sessions, grants, pending requests and streams
+// and clears add history under the same admission fence. Values stored with
+// bx tokenize remain available to the owner.
 func (c *memoryCore) revokePrincipalLocked(id string, peer enroll.Peer, reason terminalReason, now time.Time) {
 	c.resetPrincipalAdmissionsLocked(id, peer)
 	if s := c.active[id]; s != nil {

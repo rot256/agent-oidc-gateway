@@ -8,12 +8,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
@@ -223,15 +220,9 @@ func TestTimingUseRacesExpiryCallback(t *testing.T) {
 	})
 }
 
-func TestCoveredRequestAndCertificateDoNotKeepUnusedPairAlive(t *testing.T) {
+func TestCoveredRequestAndStreamDoNotKeepUnusedPairAlive(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := testConfig()
-		cfg.SSH.CAKey = secret.New(concEd25519PEM(t))
-		user, err := ssh.ParsePrivateKey([]byte(concEd25519PEM(t)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		userKey := string(ssh.MarshalAuthorizedKey(user.PublicKey()))
 		mgr := newTimingManager(t, cfg)
 		defer mgr.Close()
 		ctx := t.Context()
@@ -249,7 +240,7 @@ func TestCoveredRequestAndCertificateDoNotKeepUnusedPairAlive(t *testing.T) {
 		if err != nil || !covered.AlreadyGranted {
 			t.Fatalf("covered request: %+v, %v", covered, err)
 		}
-		if _, err := mgr.IssueSSHCertificate(ctx, identity, userKey); err != nil {
+		if _, err := openTestStream(t, identity); err != nil {
 			t.Fatal(err)
 		}
 		pair, err := grants.ParsePair(box.Permission, box.Target, nil)

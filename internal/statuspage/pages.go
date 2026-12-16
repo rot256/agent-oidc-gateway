@@ -1243,8 +1243,8 @@ func agentSummary(identity credservice.SessionView, entries []permissionEntry, c
 	if identity.StoredSecrets > 0 {
 		parts = append(parts, countText(identity.StoredSecrets, "stored secret", "stored secrets"))
 	}
-	if identity.HasSSHCertificate {
-		parts = append(parts, "Live SSH certificate")
+	if identity.ActiveStreams > 0 {
+		parts = append(parts, countText(identity.ActiveStreams, "active stream", "active streams"))
 	}
 
 	return strings.Join(parts, " · ")

@@ -36,7 +36,6 @@ type Config struct {
 
 	Instance         string                               `yaml:"instance"`
 	Listen           ListenConfig                         `yaml:"listen"`
-	SSH              sshpolicy.SSHConfig                  `yaml:"ssh,omitempty"`
 	Agent            AgentConfig                          `yaml:"agent,omitempty"`
 	AgentIdentity    *AgentIdentityConfig                 `yaml:"agent-identity,omitempty"`
 	StatusPage       StatusPageConfig                     `yaml:"status-page"`
@@ -285,16 +284,8 @@ func (c *Config) Validate() error {
 		return cfgval.Required("listen.key")
 	}
 
-	if err := sshpolicy.ValidateSSH(c.SSH); err != nil {
-		return cfgval.Check("invalid ssh configuration", err)
-	}
-
-	sshConfigured := strings.TrimSpace(c.SSH.Addr) != ""
-	if err := c.Agent.Validate(sshConfigured); err != nil {
+	if err := c.Agent.Validate(); err != nil {
 		return cfgval.Check("invalid agent configuration", err)
-	}
-	if c.Agent.SSHHost != "" && c.Agent.EffectiveSSHPort(c.SSH.Addr) == 0 {
-		return cfgval.Check("invalid agent configuration", errors.New("config: agent.ssh-port is required because ssh.addr has no usable port"))
 	}
 
 	if err := cfgval.ValidateHostPort("status-page.addr", c.StatusPage.Addr); err != nil {
@@ -472,7 +463,7 @@ func (c *Config) CredentialSummaries() []cfgval.CredentialSummary {
 		})
 	}
 	out = append(out, githubpolicy.CredentialSummaries(c.GitHub, c.LoadedAt)...)
-	out = append(out, sshpolicy.CredentialSummaries(c.Signing, c.SSH, c.Boxes, c.LoadedAt)...)
+	out = append(out, sshpolicy.CredentialSummaries(c.Signing, c.Boxes, c.LoadedAt)...)
 	out = append(out, aws.CredentialSummaries(c.AWS, c.LoadedAt)...)
 	out = append(out, cloudflare.CredentialSummaries(c.Cloudflare, c.LoadedAt)...)
 	out = append(out, secretpolicy.CredentialSummaries(c.Secrets, c.LoadedAt)...)

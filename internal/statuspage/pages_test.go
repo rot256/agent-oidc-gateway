@@ -277,10 +277,10 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 
 	svc.snapshot.Sessions = []credservice.SessionView{
 		{ID: "pending-only", Identity: credservice.IdentityView{Name: "pending-only"}, PendingRequests: 1},
-		{ID: "ssh-only", Identity: credservice.IdentityView{Name: "ssh-only"}, HasSSHCertificate: true},
+		{ID: "ssh-only", Identity: credservice.IdentityView{Name: "ssh-only"}, ActiveStreams: 2},
 	}
 	expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK,
-		[]string{"pending-only", "1 pending request", "ssh-only", "Live SSH certificate", "End Access for pending-only"},
+		[]string{"pending-only", "1 pending request", "ssh-only", "2 active streams", "End Access for pending-only"},
 		[]string{"/revoke/grant"})
 
 	svc.snapshot.Reload.Error = "<configuration error>"
@@ -315,14 +315,14 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 		t.Fatalf("grant expiry or revocation controls are wrong\n%s", page.Body)
 	}
 	log.Info("ui_logout", "sub", "<reviewer>", "reason", "private-reason")
-	log.Info("ssh_certificate_issued", "session", "safe-authority")
+	log.Info("identity_authority_started", "session", "safe-authority")
 	log.Info("github_tool_call", "target", "private-repository")
 	log.Info("config_reloaded")
 	log.Info("session_revoked")
 	log.Warn("config_reload_failed", "reason", "could not read configuration")
 	expectPage(t, request(http.MethodGet, "/log", nil), http.StatusOK,
 		[]string{"Config Reloaded", `Agent Access Revoked</strong>`, `class="warning-text"><span class="event-icon"`, "Config Reload Failed",
-			"UI Logout", "<dt>User</dt><dd><code><bdi>&lt;reviewer&gt;</bdi></code>", "SSH Certificate Issued", "GitHub Tool Call", "<dt>Authority</dt>"},
+			"UI Logout", "<dt>User</dt><dd><code><bdi>&lt;reviewer&gt;</bdi></code>", "Identity Authority Started", "GitHub Tool Call", "<dt>Authority</dt>"},
 		[]string{"private-reason", "private-repository", `class="">`, "<dt>Sub</dt>", "<dt>Session</dt>"})
 }
 

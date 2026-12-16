@@ -14,7 +14,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"github.com/quic-go/quic-go/http3"
 	"io"
 	"math/big"
 	"net"
@@ -27,6 +26,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/quic-go/quic-go/http3"
 
 	"filippo.io/age"
 	"filippo.io/age/armor"
@@ -1199,7 +1200,8 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 		{http.MethodGet, "/gw/v1/bearers/br_00000000000000000000000000000000", ""},
 		{http.MethodDelete, "/gw/v1/bearers/br_00000000000000000000000000000000", ""},
 		{http.MethodPost, "/gw/v1/aws/credentials", `{}`},
-		{http.MethodPost, "/gw/v1/ssh/cert", `{}`},
+		{http.MethodPost, "/gw/v1/sign/commit", ""},
+		{http.MethodPost, "/gw/v1/sign/tag", ""},
 		{http.MethodPost, "/gw/v1/github/pr-list", `{}`},
 		{http.MethodPost, "/gw/v1/github/repo-view", `{}`},
 		{http.MethodGet, "/fwd/https/api.example.com/v1/test", ""},

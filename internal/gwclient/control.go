@@ -396,10 +396,7 @@ type RuleLifetimeTerm struct {
 
 // AgentCapability describes operator-advertised agent connection settings.
 type AgentCapability struct {
-	HTTPSOrigin    string `json:"https_origin,omitempty"`
-	SSHHost        string `json:"ssh_host,omitempty"`
-	SSHPort        int    `json:"ssh_port,omitzero"`
-	KnownHostsPath string `json:"known_hosts_path,omitempty"`
+	HTTPSOrigin string `json:"https_origin,omitempty"`
 }
 
 // CloudflareScopeCapability describes one configured Cloudflare scope.
@@ -444,7 +441,6 @@ type CapabilitiesResponse struct {
 	CommitIdentity           *CommitIdentityCapability  `json:"commit_identity,omitzero"`
 	Lifetimes                LifetimesCapability        `json:"lifetimes"`
 	Agent                    *AgentCapability           `json:"agent,omitzero"`
-	SSHCertificateLifetime   string                     `json:"ssh_certificate_lifetime,omitempty"`
 	BranchPrefix             string                     `json:"branch_prefix,omitempty"`
 	LiveGrants               []RequestPairResult        `json:"live_grants"`
 	Cloudflare               *CloudflareCapability      `json:"cloudflare,omitzero"`
@@ -1030,7 +1026,6 @@ func SanitizeCapabilities(caps CapabilitiesResponse) CapabilitiesResponse {
 	caps.Client = SanitizeDisplayText(caps.Client)
 	caps.GitHubScope = SanitizeDisplayText(caps.GitHubScope)
 	caps.SigningPublicKey = SanitizeDisplayText(caps.SigningPublicKey)
-	caps.SSHCertificateLifetime = SanitizeDisplayText(caps.SSHCertificateLifetime)
 	caps.BranchPrefix = SanitizeDisplayText(caps.BranchPrefix)
 	caps.Standing = sanitizeRuleSummaries(caps.Standing)
 	caps.Instant = sanitizeRuleSummaries(caps.Instant)
@@ -1057,8 +1052,6 @@ func SanitizeCapabilities(caps CapabilitiesResponse) CapabilitiesResponse {
 	if caps.Agent != nil {
 		ag := *caps.Agent
 		ag.HTTPSOrigin = SanitizeDisplayText(ag.HTTPSOrigin)
-		ag.SSHHost = SanitizeDisplayText(ag.SSHHost)
-		ag.KnownHostsPath = SanitizeDisplayText(ag.KnownHostsPath)
 		caps.Agent = &ag
 	}
 	if caps.Permissions != nil {

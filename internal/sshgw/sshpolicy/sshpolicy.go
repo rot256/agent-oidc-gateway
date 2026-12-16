@@ -10,5 +10,5 @@
 // SSHSIG signer, the SSH sentinel errors and result types, and the
 // capability and approval-page descriptions of boxes and signing. The
 // covering and wide-index hooks run under the core lock and perform no I/O.
-// The SSH listener, box relay and signing runtime lives in package sshgw.
+// Package sshgw relays box sessions and dispatches Git over QUIC.
 package sshpolicy

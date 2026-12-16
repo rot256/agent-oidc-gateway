@@ -136,17 +136,11 @@ func TestIntegrationGWSSHBox(t *testing.T) {
 	}
 	pki := newE2EPKI(t, t.TempDir())
 	f := newLifecycle(t, pki)
-	sshPort := f.sshPort(t)
-	sshAddr := fmt.Sprintf("127.0.0.1:%d", sshPort)
 	issuer := integrationIssuer(t, pki)
 	gwBin := buildRunGW(t, root)
 	gatewayBin := buildGatewayBinary(t)
 
-	gwHost := makeSSHKeyPair(t)
-	gwCA := makeSSHKeyPair(t)
 	staleBoxKey := makeSSHKeyPair(t)
-	knownHosts := filepath.Join(root, "known_hosts")
-	enrolled.WritePrivateFile(t, knownHosts, []byte(fmt.Sprintf("[127.0.0.1]:%d %s\n", sshPort, gwHost.pubAuth)))
 
 	ca := enrolled.Namespace(t, time.Now())
 	ca.MaxIdentityAge = config.Duration(30 * 24 * time.Hour)
@@ -167,46 +161,39 @@ listen: {addr: %q, cert: %q, key: %q}
 status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent:
   https-origin: %q
-  ssh-host: 127.0.0.1
-  ssh-port: %d
-  known-hosts-path: %q
 lifetimes: {idle: 1h}
 github:
   token: ghp_ssh_box_fixture
-  api-base-url: %[23]q
-  ssh-key: %[21]q
+  api-base-url: %[18]q
+  ssh-key: %[16]q
   ssh-upstream-addr: "127.0.0.1:1"
   identity: {name: Fixture Owner, email: owner@example.com}
-ssh:
-  addr: %[11]q
-  host-key: %[12]q
-  ca-key: %[13]q
 boxes:
   box:
-    host: %[14]q
-    host-key: %[15]q
+    host: %[9]q
+    host-key: %[10]q
     accounts:
-      %[16]q: {key: %[17]q}
-      other: {key: %[17]q}
-      stranger: {key: %[22]q}
+      %[11]q: {key: %[12]q}
+      other: {key: %[12]q}
+      stranger: {key: %[17]q}
   spare:
-    host: %[14]q
-    host-key: %[15]q
+    host: %[9]q
+    host-key: %[10]q
     accounts:
-      %[16]q: {key: %[17]q}
+      %[11]q: {key: %[12]q}
   moved:
-    host: %[14]q
-    host-key: %[18]q
+    host: %[9]q
+    host-key: %[13]q
     accounts:
-      %[16]q: {key: %[17]q}
+      %[11]q: {key: %[12]q}
   down:
     host: 127.0.0.1:1
-    host-key: %[15]q
+    host-key: %[10]q
     accounts:
-      %[16]q: {key: %[17]q}
+      %[11]q: {key: %[12]q}
 # baxter-bootstrap
 idp:
-  issuer: %[19]q
+  issuer: %[14]q
   client-id: gateway-enrollment
   groups-claim: groups
   groups-scope: groups
@@ -214,12 +201,12 @@ idp:
   username-claim-unique: true
 credential-groups:
   boxes:
-    - "ssh:box:%[16]s:exec"
-    - "ssh:box:%[16]s:sftp"
+    - "ssh:box:%[11]s:exec"
+    - "ssh:box:%[11]s:sftp"
     - "ssh:box:other:exec"
-    - "ssh:spare:%[16]s:exec"
-    - "ssh:moved:%[16]s:exec"
-    - "ssh:down:%[16]s:exec"
+    - "ssh:spare:%[11]s:exec"
+    - "ssh:moved:%[11]s:exec"
+    - "ssh:down:%[11]s:exec"
     - "ssh:box:stranger:exec"
 access:
   "gateway:sessions": ["idp:ops"]
@@ -227,11 +214,10 @@ access:
   boxes: ["idp:ops"]
 clients:
   test-agent:
-    token-hash: %[20]q
+    token-hash: %[15]q
 `, strings.TrimPrefix(f.agentOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn,
 		strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin,
-		f.agentOrigin, sshPort, knownHosts,
-		sshAddr, gwHost.privPEM, gwCA.privPEM,
+		f.agentOrigin,
 		box.Addr, box.HostKey, acct, box.PrivateKey, staleBoxKey.pubAuth,
 		issuer, config.HashClientToken(enrolled.Token), makeSSHKeyPair(t).privPEM, makeSSHKeyPair(t).privPEM, f.githubOrigin) + enrolled.YAML(ca)
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {

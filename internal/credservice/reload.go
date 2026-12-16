@@ -294,13 +294,11 @@ func checkRestartFields(old, next *config.Config) error {
 		return errors.New("status-page configuration change requires restart")
 	case !reflect.DeepEqual(old.IDP, next.IDP):
 		return errors.New("idp configuration change requires restart")
-	case !reflect.DeepEqual(old.SSH, next.SSH):
-		return errors.New("SSH listener address or host/CA key change requires restart")
 	case old.AgeIdentity != next.AgeIdentity:
 		return errors.New("age-identity change requires restart")
-	case old.SSH.Addr != "" && old.GitHub.SSHUpstreamAddr != next.GitHub.SSHUpstreamAddr:
+	case old.GitHub.SSHUpstreamAddr != next.GitHub.SSHUpstreamAddr:
 		return errors.New("github.ssh-upstream-addr change requires restart")
-	case old.SSH.Addr != "" && (strings.TrimSpace(old.GitHub.SSHKey.Reveal()) != "") != (strings.TrimSpace(next.GitHub.SSHKey.Reveal()) != ""):
+	case (strings.TrimSpace(old.GitHub.SSHKey.Reveal()) != "") != (strings.TrimSpace(next.GitHub.SSHKey.Reveal()) != ""):
 		return errors.New("enabling or disabling Git SSH requires restart")
 	case !slices.Equal(old.Unlock, next.Unlock):
 		return errors.New("unlock principals change requires restart")

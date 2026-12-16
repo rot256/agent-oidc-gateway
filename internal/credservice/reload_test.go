@@ -4,10 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
-	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
 	"io"
 	"maps"
 	"net"
@@ -17,6 +13,11 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
 
 	"filippo.io/age"
 
@@ -96,15 +97,12 @@ func reloadTestCore(t *testing.T, cfg *config.Config, opts ...ManagerOption) (*M
 	return mgr, mgr.core
 }
 
-func TestReloadRejectsSSHListenerAndGitUpstreamChanges(t *testing.T) {
+func TestReloadRejectsGitUpstreamChanges(t *testing.T) {
 	cfg := testConfig()
-	cfg.SSH.Addr = "127.0.0.1:2222"
 	for _, tc := range []struct {
 		field string
 		edit  func(*config.Config)
 	}{
-		{"SSH listener", func(next *config.Config) { next.SSH.Addr = "127.0.0.1:2223" }},
-		{"SSH listener", func(next *config.Config) { next.SSH.CAKey = secret.New("changed") }},
 		{"github.ssh-upstream-addr", func(next *config.Config) { next.GitHub.SSHUpstreamAddr = "example.net:22" }},
 	} {
 		next := *cfg

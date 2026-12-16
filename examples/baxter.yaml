@@ -7,7 +7,7 @@
 # baxter-bootstrap
 instance: main
 
-# Primary agent enrollment listener, TLS 1.3 + X25519MLKEM768.
+# Agent listener for HTTP/3 and SSH streams over QUIC (UDP).
 # baxter-bootstrap
 listen:
   # Bind address (host:port) reachable only from agent hosts.
@@ -17,33 +17,13 @@ listen:
   # Path to the ECDSA TLS private key PEM file (kept outside SOPS for locked startup).
   key: /etc/baxter/tls/baxter.key
 
-# Direct SSH listener (example port 2222; omit ssh.addr to disable) for Git transport, box exec, and commit signing.
-ssh:
-  # Bind address (host:port) reachable from agent hosts for direct SSH.
-  addr: 100.64.0.10:2222
-  # Ed25519 SSH host private key PEM presented to connecting agents.
-  host-key: |
-    REPLACE_ME_SSH_HOST_ED25519_PRIVATE_KEY
-  # SSH CA private key PEM used to sign short-lived SSH user certificates.
-  # Baxter closes connections when their certificate expires.
-  ca-key: |
-    REPLACE_ME_SSH_CA_ED25519_PRIVATE_KEY
-
 # Agent connection settings. The advertised HTTPS origin can differ from the
-# bind address (NAT, DNS names, or a proxy).
+# bind address (NAT or a separate DNS name).
 agent:
   # Exact https://host[:port] origin for /gw/v1 enrollment.
   # Lowercase https, a valid host name or IP (IPv6 in brackets) and an optional port 1-65535; no path, query,
   # fragment, user information or trailing slash.
   https-origin: https://baxter.internal:8443
-  # Host name or IP address agents use for the direct SSH listener (requires the ssh section).
-  ssh-host: baxter.internal
-  # Port agents use for the direct SSH listener, a plain decimal integer 1-65535
-  # (defaults to the port of ssh.addr when ssh-host is set).
-  ssh-port: 2222
-  # Absolute path, on the agent machine, of the known_hosts file pinning the SSH host key above (requires the ssh section).
-  # Paths may only contain letters, digits and . _ / + @ - so agents can paste them into shells and ssh_config.
-  known-hosts-path: /etc/baxter/known_hosts
 
 # Owner and approver web UI HTTPS listener (TLS 1.3 + X25519MLKEM768).
 # baxter-bootstrap
@@ -194,7 +174,8 @@ credential-groups:
   #   - "github:contents:write acme/*@tag:v*"
   #   - "github:contents:write acme/*@tag:v* update"
   #   - "sign:tag"
-  # SSH box exec access to box1 as account "agent" (SFTP is not supported).
+  # Commands, shells and SFTP on box1 as "agent". Append :exec or :sftp
+  # to limit this rule to one of the two modes.
   boxes:
     - "ssh:box1:agent"
   # Tokenized API secret for inference calls.
@@ -355,7 +336,7 @@ github:
   # checks_forbidden while `--json` reads without `statusCheckRollup` still work.
   token: ghp_REPLACE_ME_GITHUB_TOKEN
   # Optional GitHub REST API origin override (defaults to https://api.github.com).
-  # With SSH enabled, a custom API origin requires github.ssh-upstream-addr
+  # With a Git SSH key, a custom API origin requires github.ssh-upstream-addr
   # (host:port) for the same GitHub installation. Grants pin numeric repo IDs.
   api-base-url: https://api.github.com
   # SSH private key PEM used for authenticated git transport to GitHub.
@@ -378,13 +359,13 @@ github:
       # Optional exact allowlist of PR base branches for creation and merges (when set, the default branch is not implicitly added; when unset, any valid base branch is allowed).
       allowed-bases: [main]
 
-# Optional dedicated SSH key for git commit and tag signing via sign@.
+# Optional dedicated SSH key for Git commit and tag signing over HTTP/3.
 signing:
   # Private key PEM: Ed25519, ECDSA (P-256/P-384/P-521), or RSA (3072–8192 bits).
   key: |
     REPLACE_ME_SIGNING_PRIVATE_KEY
 
-# Target SSH hosts reachable through Baxter SSH listener as <box>+<account>@.
+# Target SSH hosts reachable with bx ssh <account>@<box>.
 boxes:
   box1:
     # Target hostname or IP (include :port here only when port is omitted).
