@@ -219,9 +219,9 @@ func (relay *ToolRelay) PrepareCloudflare(ctx context.Context, opts SessionOptio
 	return CloudflareWiring{baseURL: origin + path, caFile: localproxy.ChildCAPath, token: local}, nil
 }
 
-// Environ replaces cf's API token and base URL (and, with a Baxter CA file,
-// Node's extra CA file), drops cf's extra API headers, turns cf's telemetry
-// off unless the parent sets it, and keeps every other setting of the parent.
+// Environ configures the API endpoint and local token. An active relay also
+// supplies Node's CA bundle. Drop inherited API headers and default telemetry
+// to off unless the parent explicitly configured it.
 func (w CloudflareWiring) Environ(parent []string) []string {
 	child := make([]string, 0, len(parent)+4)
 	telemetry := false

@@ -40,11 +40,11 @@ With several Cloudflare candidates (live grants or standing rules), choose one:
 BX_CLOUDFLARE_GRANT=workers@account bx cf workers list
 ```
 
-Other programs get the bearer and API base URL from `bx run`:
+For other clients, `bx run` supplies a local token, URL and CA bundle.
 
 ```sh
 CF_API_TOKEN=bxref:cloudflare/dns-edit@example.com bx run sh -c \
-  'curl -H "Authorization: Bearer $CF_API_TOKEN" "$CF_API_TOKEN_BX_URL/zones"'
+  'curl --cacert "$CF_API_TOKEN_BX_CA_FILE" -H "Authorization: Bearer $CF_API_TOKEN" "$CF_API_TOKEN_BX_URL/zones"'
 ```
 
 ## Reference

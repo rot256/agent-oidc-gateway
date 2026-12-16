@@ -410,12 +410,10 @@ func awsFixtureEnv(home, path string) []string {
 
 func TestAWSOfflineHelp(t *testing.T) {
 	env := func(string) string { return "" }
-	for _, verb := range []string{"aws"} {
-		var stdout, stderr bytes.Buffer
-		if code := run(t.Context(), []string{"help", verb}, t.TempDir(), env, &stdout, &stderr, time.Now); code != exitOK ||
-			!strings.Contains(stdout.String(), "Usage: bx "+verb) || stderr.Len() != 0 {
-			t.Fatalf("help %s: exit=%d, stdout=%q, stderr=%q", verb, code, &stdout, &stderr)
-		}
+	var help, errOut bytes.Buffer
+	if code := run(t.Context(), []string{"help", "aws"}, t.TempDir(), env, &help, &errOut, time.Now); code != exitOK ||
+		!strings.Contains(help.String(), "Usage: bx aws") || errOut.Len() != 0 {
+		t.Fatalf("help aws: exit=%d, stdout=%q, stderr=%q", code, &help, &errOut)
 	}
 	for _, removed := range [][]string{{"aws-ip"}, {"help", "aws-ip"}, {"env"}, {"env", "aws"}, {"help", "env"}} {
 		var stdout, stderr bytes.Buffer

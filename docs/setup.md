@@ -303,8 +303,8 @@ access:
 | --- | --- | --- |
 | `bx gh ...` | Run native `gh` through the Baxter proxy. | `bx docs github` |
 | `bx aws ...` | Run the AWS CLI through Baxter's local relay. | `bx docs aws` |
-| `bx hcloud ...` | Native `hcloud` with Baxter credentials. | `bx docs hcloud` |
-| `bx cf ...` | Native Cloudflare `cf` with its API requests sent through Baxter. | `bx docs cloudflare` |
+| `bx hcloud ...` | Run the Hetzner CLI through Baxter's local relay. | `bx docs hcloud` |
+| `bx cf ...` | Run the Cloudflare CLI through Baxter's local relay. | `bx docs cloudflare` |
 | `bx ssh <account>@<box> [cmd]` | Open a shell or run a command by box name or hostname. Other hosts use native `ssh`. | `bx docs ssh` |
 | `bx scp file <account>@<box>:/path` | Copy files over SFTP. Legacy `-O` requires command access. | `bx docs ssh` |
 | `bx run PROG [ARGS...]` | Run a program with AWS/Hetzner access, forwarding bearers, raw or stored secrets. | `bx docs run`, `bearers`, `raw`, `tokenize` |
@@ -338,4 +338,4 @@ See `bx docs aws` for the supported requests.
 | `bx <tool>: <tool> not found in PATH` | Install the native tool; the wrapper directory alone is not enough. |
 | `wrapper nesting limit exceeded (max 16); check PATH for duplicate bx binaries` | Remove duplicate `bx` installs or wrapper directories from `PATH`. |
 | `SSH destination host does not match Baxter SSH host; ...` | Use the Baxter SSH hostname in the destination and in `BX_SSH_HOST`. |
-| `invalid Baxter service CA: set BX_CA_FILE ...` | Set `BX_CA_FILE` to the service CA PEM or `system`. |
+| `invalid Baxter service CA: set BX_CA_FILE ...` | Leave `BX_CA_FILE` unset or supply an absolute path to a PEM file with extra trusted roots. |

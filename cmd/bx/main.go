@@ -322,6 +322,8 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 	case "aws":
 		fmt.Fprintln(w, "Usage: bx aws [<aws args>]")
 		fmt.Fprintln(w, "Run the native AWS CLI through Baxter’s local HTTPS proxy.")
+		fmt.Fprintln(w, "To use plain aws, put an aws symlink to bx before the AWS CLI on PATH.")
+		fmt.Fprintln(w, "For SDKs, launch the program with bx run. See bx docs aws for supported operations.")
 		return true
 	case "ssh":
 		printSSHUsage(w)
@@ -332,7 +334,7 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 		return true
 	case "hcloud":
 		fmt.Fprintln(w, "Usage: bx hcloud [<hcloud args>]")
-		fmt.Fprintln(w, "Run the native hcloud CLI with Baxter credentials and isolated config.")
+		fmt.Fprintln(w, "Run the native hcloud CLI through Baxter’s proxy with isolated config.")
 		return true
 	case "cf":
 		fmt.Fprintln(w, "Usage: bx cf [<cf args>]")
@@ -379,8 +381,8 @@ func printUsage(w io.Writer, getenv gwclient.GetenvFunc) {
 	printNative("aws", "Run the AWS CLI through Baxter’s proxy")
 	printNative("ssh", "Run OpenSSH through Baxter for configured boxes")
 	printNative("scp", "Copy files with OpenSSH scp")
-	printNative("hcloud", "Run the hcloud CLI with Baxter credentials")
-	printNative("cf", "Run the Cloudflare cf CLI with Baxter credentials")
+	printNative("hcloud", "Run the Hetzner CLI through Baxter’s proxy")
+	printNative("cf", "Run the Cloudflare CLI through Baxter’s proxy")
 	printNative("git", "Run git with Baxter routing for GitHub remotes")
 	printNative("gh", "Run GitHub CLI commands through Baxter’s HTTPS proxy")
 	fmt.Fprintln(w, "  help <command>                         Show usage for a command (use \"bx help run\" for bx run)")

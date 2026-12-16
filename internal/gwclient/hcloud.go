@@ -230,7 +230,7 @@ func (relay *ToolRelay) PrepareHCloud(ctx context.Context, opts SessionOptions) 
 	if err != nil {
 		return HCloudWiring{}, err
 	}
-	wiring := newHCloudWiring(localOrigin, project, localproxy.ChildCAPath)
+	wiring := newHCloudWiring(localOrigin, project)
 	if err := wiring.prepareBearer(ctx, s, relay, project, caps.HetznerProjects); err != nil {
 		return HCloudWiring{}, err
 	}
@@ -240,11 +240,11 @@ func (relay *ToolRelay) PrepareHCloud(ctx context.Context, opts SessionOptions) 
 	return wiring, nil
 }
 
-func newHCloudWiring(origin, project, caFile string) HCloudWiring {
+func newHCloudWiring(origin, project string) HCloudWiring {
 	return HCloudWiring{
 		cloudEndpoint:   origin + "/hcloud/" + project + "/v1",
 		storageEndpoint: origin + "/hetzner/" + project + "/v1",
-		caFile:          caFile,
+		caFile:          localproxy.ChildCAPath,
 	}
 }
 

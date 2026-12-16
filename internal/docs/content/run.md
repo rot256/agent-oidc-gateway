@@ -31,10 +31,6 @@ For [Hetzner](/gw/v1/docs/hcloud), `bx run hcloud` selects a sole live
 project when possible. For other programs, set `BX_HCLOUD_PROJECT`.
 An explicit project selection requires access before launch.
 
-Use `bx run` to pass a bearer directly to the program. `bx` does not cache
-bearers on disk; on each launch Baxter reuses the caller's live bearer
-(restarting its `derived-ttl` validity) or mints one if none is live.
-
 ## Forwarding references
 
 Set an environment variable to a whole forwarding reference and run the
@@ -44,25 +40,20 @@ program that needs it:
 bx add token:use=example@https://api.example.com
 bx wait
 EXAMPLE_TOKEN=bxref:token/example@https://api.example.com bx run my-client
-BX_TOKEN=bxref:token/example@https://api.example.com bx run sh -c 'my-client --token "$BX_TOKEN" --url "$BX_TOKEN_BX_URL"'
+EXAMPLE_TOKEN=bxref:token/example@https://api.example.com bx run sh -c \
+  'curl --cacert "$EXAMPLE_TOKEN_BX_CA_FILE" -H "Authorization: Bearer $EXAMPLE_TOKEN" "$EXAMPLE_TOKEN_BX_URL/v1/items"'
 ```
 
-Use any environment variable name the program expects (such as
-`EXAMPLE_TOKEN` or `BX_TOKEN`). The program receives the bearer in that
-variable and the forwarding base URL in `<NAME>_BX_URL`, without writing
-credentials to disk. Leave both companion names `<NAME>_BX_URL` and
-`<NAME>_BX_CA_FILE` unset before launch. Configure the program to send the
-bearer to the supplied URL in the secret's configured header.
+For each reference, the program receives a token for the local relay in
+the original variable, its HTTPS URL in `<NAME>_BX_URL`, and the CA bundle
+path in `<NAME>_BX_CA_FILE`. Leave both companion names unset before launch.
+Use all three values together. The relay accepts the token only for the
+duration of this invocation and the selected destination.
 
-For Cloudflare, use `bxref:cloudflare/SCOPE@ZONE` or
-`bxref:cloudflare/SCOPE@account`, matching the scope and target of the grant.
-Configure your client for the supplied API base URL and use the bearer in the
-`Authorization` header.
-
-Set `BX_CA_FILE` to Baxter service CA PEM path, or to `system` if
-the consuming tool already trusts Baxter. For either forwarding reference,
-the program receives the generated CA bundle path in its `_BX_CA_FILE`
-companion when a PEM path is supplied. Configure the client to use that bundle.
+Send the local token in the configured header. For Cloudflare, use
+`bxref:cloudflare/SCOPE@ZONE` or `bxref:cloudflare/SCOPE@account` with
+the `Authorization` header. The relay supplies its own CA. Set `BX_CA_FILE`
+only to add extra roots from an absolute PEM file path.
 
 ## Raw secret references
 

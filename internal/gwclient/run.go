@@ -170,14 +170,14 @@ func (relay *ToolRelay) PrepareRun(ctx context.Context, opts SessionOptions, pat
 	if err != nil {
 		return nil, err
 	}
-	caFile, localOrigin := localproxy.ChildCAPath, relay.endpoint.Origin
+	localOrigin := relay.endpoint.Origin
 	if wantHCloudBearer {
-		hcloud = newHCloudWiring(localOrigin, project, caFile)
+		hcloud = newHCloudWiring(localOrigin, project)
 		hcloud.token = secret.New(strings.Repeat("x", bearer.HetznerLength))
 		env = hcloud.environ(env, false)
 	}
 
-	env, err = planForwardEnvironment(localOrigin, caps.Cloudflare, caFile, refs, env)
+	env, err = planForwardEnvironment(localOrigin, caps.Cloudflare, refs, env)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +260,7 @@ func hasCloudflareReference(refs []forwardReference) bool {
 }
 
 // Size the final environment with placeholders before issuing any bearers.
-func planForwardEnvironment(origin string, capabilities *CloudflareCapability, caFile string, refs []forwardReference, env []string) ([]string, error) {
+func planForwardEnvironment(origin string, capabilities *CloudflareCapability, refs []forwardReference, env []string) ([]string, error) {
 	if len(refs) == 0 {
 		return env, nil
 	}
@@ -280,11 +280,7 @@ func planForwardEnvironment(origin string, capabilities *CloudflareCapability, c
 			return nil, err
 		}
 		env[ref.envIndex] = ref.name + "=" + strings.Repeat("x", bearer.ForwardLength)
-		env = append(env, ref.name+ForwardURLSuffix+"="+baseURL)
-		if caFile != "" {
-			env = append(env, ref.name+ForwardCAFileSuffix+"="+caFile)
-		}
-
+		env = append(env, ref.name+ForwardURLSuffix+"="+baseURL, ref.name+ForwardCAFileSuffix+"="+localproxy.ChildCAPath)
 	}
 	return env, nil
 }
