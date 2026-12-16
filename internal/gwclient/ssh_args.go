@@ -45,7 +45,7 @@ type SSHInvocation struct {
 }
 
 // ErrSSHSubsystemRefused limits file transfer sessions to SFTP.
-var ErrSSHSubsystemRefused = errors.New("Baxter supports only the sftp subsystem on a configured box")
+var ErrSSHSubsystemRefused = errors.New("only the sftp subsystem is supported on a configured box")
 
 type sshParsedOption struct {
 	flag      byte
@@ -443,7 +443,7 @@ func selectSSHBox(matches []BoxCapability, port int) (string, error) {
 			return "", errors.New("multiple SSH boxes match this host; use a box name")
 		}
 		if !sshpolicy.ValidBoxName(b.Name) {
-			return "", errors.New("Baxter advertised an invalid SSH box name")
+			return "", errors.New("invalid SSH box name advertised by Baxter")
 		}
 		name = b.Name
 	}
