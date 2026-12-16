@@ -1187,6 +1187,12 @@ func (c *memoryCore) buildDeciderInputLocked(it *intentState, ps pairWithSpec, a
 		}
 	}
 	var workflow json.RawMessage
+	switch operation {
+	case "git.fetch":
+		authority = "Clone or fetch and read the entire repository. Git has no branch-only read permission. Working on a branch normally requires this read, including before a push."
+	case "git.push":
+		authority = "Push to the specified target and read the entire repository. A branch grant also permits merges into that branch and changes to workflow files there. Deletes and tag updates require explicit target flags."
+	}
 	if ps.pair.Permission == githubpolicy.PermActionsWrite {
 		authority = "Rerun workflows and failed jobs, and read Actions"
 	}

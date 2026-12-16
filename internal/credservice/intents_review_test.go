@@ -358,6 +358,47 @@ func TestIntentB6StoredSecretAutoShareAudited(t *testing.T) {
 	}
 }
 
+func TestGitIntentFetchBeforePush(t *testing.T) {
+	srv, decisions := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) {
+		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1")
+	})
+	cfg := intentTestConfig(t, srv.URL+"/v1/systemone", srv.URL+"/v1/chat/completions")
+	mgr, _, id := newIntentTestManager(t, cfg, srv.Client(), nil)
+	branch := "agent/" + id.principal().Name() + "/hmac"
+	created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Push a fix to acme/app@" + branch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approveIntentForTest(t, mgr, created.RequestID, "alice")
+	snap, err := mgr.StatusSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := snap.Sessions[0].ID
+	check := func(operation, permission, target string) {
+		t.Helper()
+		state := decisions.payload()["state"].(map[string]any)
+		req := state["request"].(map[string]any)
+		if req["operation"] != operation || req["permission"] != permission || req["target"] != target ||
+			req["agent_id"] != id.principal().Name() || !strings.Contains(req["authority"].(string), "read the entire repository") {
+			t.Fatalf("unexpected %s decision input: %+v", operation, req)
+		}
+	}
+	read := grants.Pair{Permission: githubpolicy.PermContentsRead, Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}
+	if _, err := mgr.AuthorizeSession(t.Context(), sid, read); err != nil {
+		t.Fatal(err)
+	}
+	check("git.fetch", githubpolicy.PermContentsRead, "acme/app")
+	ref := grants.Target{Kind: grants.TargetRepoBranch, Branch: branch}
+	if _, err := mgr.AuthorizeGitPush(t.Context(), sid, "acme", "app", ref); err != nil {
+		t.Fatal(err)
+	}
+	check("git.push", githubpolicy.PermContentsWrite, "acme/app@"+branch)
+	if decisions.callCount() != 2 {
+		t.Fatalf("expected separate read and write decisions, got %d", decisions.callCount())
+	}
+}
+
 // Non-blocking: SSH git push admission (no refs) admits the receive-pack stream
 // without calling the decider or issuing a repo-wide grant; actual per-ref
 // authorization calls the decider for the concrete branch target and blocks

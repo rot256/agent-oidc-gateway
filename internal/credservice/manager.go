@@ -579,6 +579,10 @@ func (m *Manager) AuthorizeSession(ctx context.Context, sessionID string, pair g
 	if err != nil {
 		return nil, err
 	}
+	// Upload-pack requests identify a repository before any ref negotiation.
+	if pair.Permission == githubpolicy.PermContentsRead {
+		ctx = WithGitHubOperation(ctx, "git.fetch", nil)
+	}
 	return c.AuthorizeSession(ctx, sessionID, pair)
 }
 
@@ -602,7 +606,7 @@ func (m *Manager) AuthorizeGitPush(ctx context.Context, sessionID, owner, repo s
 		target.Repo = repo
 		pairs[i] = grants.Pair{Permission: githubpolicy.PermContentsWrite, Target: target}
 	}
-	return c.authorizeSession(ctx, sessionID, pairs, false)
+	return c.authorizeSession(WithGitHubOperation(ctx, "git.push", nil), sessionID, pairs, false)
 }
 
 func (m *Manager) BoxCredentials(box, account string) (*sshpolicy.BoxCredentials, error) {
