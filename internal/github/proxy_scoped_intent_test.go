@@ -55,8 +55,14 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 			t.Error("missing decision instructions")
 		}
 		req := decision.State.Request
-		if req.Operation == "" || req.Authority == "" || req.Permission == githubpolicy.PermFull {
+		if req.Operation == "" || req.Authority == "" {
 			t.Errorf("unexpected scope: %+v", req)
+		}
+		if req.Permission == githubpolicy.PermFull {
+			if req.Operation != "GET api.github.com/user" || req.Authority != githubpolicy.TokenWarning ||
+				bytes.Contains(body, []byte("private-query")) {
+				t.Errorf("unexpected full-access decision: %+v", req)
+			}
 		}
 		if req.Operation == "workflow.dispatch" {
 			if req.Workflow == nil || req.Workflow.ID != "45" || req.Workflow.Ref != "dev" {
@@ -146,6 +152,9 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 	}
 
 	svc := NewService(mgr, auditlog.New(io.Discard, 10), WithBaseURL(liveAPIBase), WithHTTPClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/user" && r.URL.RawQuery == "test=private-query" && r.Method == http.MethodGet {
+			return jsonResponse(r, http.StatusOK, map[string]any{"login": "octocat"}), nil
+		}
 		if r.URL.Path == fmt.Sprintf("/repositories/%d/actions/runs/43/rerun", id) && r.Method == http.MethodPost {
 			return jsonResponse(r, http.StatusCreated, map[string]any{}), nil
 		}
@@ -251,7 +260,25 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 	if got := action("workflows/45/dispatches", `{"ref":"dev","inputs":{"suite":"other"}}`); got < 400 || deciderCalls.Load() != 4 {
 		t.Fatalf("outside operator ceiling: %d / %d", got, deciderCalls.Load())
 	}
-
+	if bad := runScoped("{"); bad.Code != http.StatusBadRequest || deciderCalls.Load() != 4 {
+		t.Fatal("invalid GraphQL triggered a full access decision")
+	}
+	// /user has no scoped permission. Only the operator's auto-token rule
+	// makes it eligible for a full-access decision under this intent.
+	for _, scoped := range []bool{true, false} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, wire.Route, nil)
+		req.Header.Set(wire.HostHeader, wire.APIHost)
+		req.Header.Set(wire.MethodHeader, http.MethodGet)
+		req.Header.Set(wire.TargetHeader, "/user?test=private-query")
+		if scoped {
+			req.Header.Set(wire.ModeHeader, wire.ScopedReads)
+		}
+		reply := httptest.NewRecorder()
+		svc.serveProxy(reply, req, identity)
+		if reply.Code != http.StatusOK || !strings.Contains(reply.Body.String(), "octocat") || deciderCalls.Load() != 5 {
+			t.Fatalf("scoped=%t: full access response %d %s, decisions %d", scoped, reply.Code, reply.Body, deciderCalls.Load())
+		}
+	}
 }
 
 // Ported from reviews/intents-r4-verify_companion_test.go.txt plus the 25-sibling

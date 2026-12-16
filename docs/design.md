@@ -297,7 +297,11 @@ The `gh` symlink, `bx gh` and `bx run gh` all invoke the native GitHub CLI throu
 
 Repository grants cover supported reads of repository metadata, READMEs, issues, pull requests, Actions and releases. For example, `bx gh issue view` uses `github:issues:read=OWNER/REPO`.
 
-The scoped proxy accepts issue and PR creation, comments, reruns and explicitly configured workflow dispatches. For GraphQL mutations that carry only a node ID, the local proxy returns the most recent lookup target as a routing hint. Baxter checks the write grant and compares the node ID with a fresh lookup under the pinned numeric repository. It sends a fixed creation mutation or posts a comment to the numeric repository route after checking the item type. Unsupported operations are refused. An active `github:full` grant takes precedence and allows the entire configured GitHub account, including HTTPS Git through `bx run git`.
+The scoped proxy accepts issue and PR creation, comments, reruns and explicitly configured workflow dispatches. For GraphQL mutations that carry only a node ID, the local proxy returns the most recent lookup target as a routing hint. Baxter checks the write grant and compares the node ID with a fresh lookup under the pinned numeric repository. It sends a fixed creation mutation or posts a comment to the numeric repository route after checking the item type. Baxter tries the scoped permission first.
+
+If the proxy has no scoped operation for a request, it checks `github:full`. That permission covers the entire configured GitHub account, including HTTPS Git through `bx run git`. Operators can make it manual, standing, or eligible for automatic approval under an intent. The decider sees the method, host, bounded path and account-wide authority. Request headers, query strings and bodies are omitted. An approved full grant also covers subsequent requests until it ends.
+
+A missing scoped grant or a dispatch outside the configured rules does not trigger a new full-access decision. An existing full grant or standing access still covers those requests. Explicit `bx add` requests follow the normal manual approval rules.
 
 Workflow dispatch is disabled by default. To enable it, add exact combinations under `github.repos`. Use a trusted ref and consider what code and secrets the workflow can access if that ref moves. Each entry matches the entire input map. Omit `inputs` for no inputs.
 
