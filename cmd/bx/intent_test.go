@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
+
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
@@ -86,11 +88,8 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	origin := "https://" + rawLn.Addr().String()
+	rawLn := quictest.Listen(t)
+	origin := "https://" + rawLn.LocalAddr().String()
 	token := enrolled.Token
 	minConf := 0.85
 	cfg := &config.Config{
@@ -161,9 +160,7 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 		_ = rawLn.Close()
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: mgr.AgentHandler()}
-	go func() { _ = srv.Serve(tls.NewListener(rawLn, tlsCfg)) }()
-	defer srv.Close()
+	quictest.Serve(t, rawLn, tlsCfg, mgr.AgentHandler(), nil)
 
 	work := t.TempDir()
 	envMap := map[string]string{
@@ -432,11 +429,8 @@ func TestBXIntentNoAutoRulesNotice(t *testing.T) {
 	// Server with NO auto rules configured for this client:
 	// Capabilities reports has_auto_rules=false, bx intent prints the clear no-auto notice
 	// and still attempts submission (which the server rejects with permission_denied).
-	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	origin := "https://" + rawLn.Addr().String()
+	rawLn := quictest.Listen(t)
+	origin := "https://" + rawLn.LocalAddr().String()
 	cfg := &config.Config{
 		Instance: "gw1",
 		StatusPage: config.StatusPageConfig{
@@ -479,9 +473,7 @@ func TestBXIntentNoAutoRulesNotice(t *testing.T) {
 		}
 		agentHandler.ServeHTTP(w, r)
 	})
-	server := &http.Server{Handler: mux}
-	go func() { _ = server.Serve(tls.NewListener(rawLn, tlsCfg)) }()
-	t.Cleanup(func() { _ = server.Close() })
+	quictest.Serve(t, rawLn, tlsCfg, mux, nil)
 
 	work := filepath.Join(dir, "work")
 	if err := os.Mkdir(work, 0o700); err != nil {

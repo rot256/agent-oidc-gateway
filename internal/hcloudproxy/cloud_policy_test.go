@@ -501,11 +501,11 @@ func TestMutationReleasesProjectLockOnEnd(t *testing.T) {
 			proxy := NewHandler(h.svc, nil, WithCloudBaseURL(h.api.cloudBaseURL()), WithUpstreamCA(h.api.caPEM))
 			defer proxy.CloseIdleConnections()
 
-			tok, grants := issueRealProjectBearer(t, h.svc, "staging",
+			tok, grants, peer := issueRealProjectBearer(t, h.svc, "staging",
 				pi("hcloud:write", "staging[env=dev]"),
 				pi("hcloud:read", "staging"),
 			)
-			otherTok, _ := issueRealProjectBearer(t, h.svc, "staging", pi("hcloud:write", "staging"))
+			otherTok, _, otherPeer := issueRealProjectBearer(t, h.svc, "staging", pi("hcloud:write", "staging"))
 
 			entered := make(chan struct{})
 			upstreamCanceled := make(chan struct{})
@@ -533,7 +533,7 @@ func TestMutationReleasesProjectLockOnEnd(t *testing.T) {
 				defer close(done)
 				req := httptest.NewRequest(http.MethodPost, enrolled.Origin+cl+"/servers/10/actions/poweroff", nil).WithContext(reqCtx)
 				req.Header.Set("Authorization", "Bearer "+tok)
-				enrolled.WithTLSPeer(proxy).ServeHTTP(rec, req)
+				withForwardingPeer(h.svc, peer, proxy).ServeHTTP(rec, req)
 			}()
 			awaitHetznerFence(t, entered, "mutation dispatch to reach upstream")
 
@@ -582,7 +582,7 @@ func TestMutationReleasesProjectLockOnEnd(t *testing.T) {
 			rec2 := httptest.NewRecorder()
 			req2 := httptest.NewRequest(http.MethodPost, enrolled.Origin+cl+"/servers/10/actions/poweron", nil)
 			req2.Header.Set("Authorization", "Bearer "+otherTok)
-			enrolled.WithTLSPeer(proxy).ServeHTTP(rec2, req2)
+			withForwardingPeer(h.svc, otherPeer, proxy).ServeHTTP(rec2, req2)
 			if rec2.Code != http.StatusCreated {
 				t.Fatalf("project still locked after %s: status=%d body=%q", endBy, rec2.Code, rec2.Body.String())
 			}

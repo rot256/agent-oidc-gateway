@@ -512,6 +512,7 @@ github:
   token: "ghp_intent_stored_e2e"
   api-base-url: %q
   ssh-key: %q
+  ssh-upstream-addr: "127.0.0.1:1"
   identity: {name: Fixture Owner, email: owner@example.com}
 # baxter-bootstrap
 idp:

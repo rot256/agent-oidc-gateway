@@ -12,7 +12,6 @@ var UILogFields = map[string][]string{
 	"ssh_box_channel":               {"session", "grant", "operation", "exit_status", "reason"},
 	"ssh_certificate_issued":        {"session", "valid_before"},
 	"ssh_exec_denied":               {"session", "operation"},
-	"ssh_listener_started":          {},
 	"ssh_channel_denied":            {"session", "operation"},
 	"ssh_sign_command_refused":      {"session", "reason"},
 	"ssh_sign_denied":               {"session", "reason"},

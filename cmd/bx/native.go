@@ -162,12 +162,20 @@ func withIncrementedWrapDepth(environ []string) ([]string, error) {
 }
 
 func execNativeTool(path, tool string, args, environ []string, stderr io.Writer) exitCode {
+	return runNativeWithRelay(path, tool, args, environ, stderr, nil)
+}
+
+func runNativeWithRelay(path, tool string, args, environ []string, stderr io.Writer, relay *gwclient.ToolRelay) exitCode {
 	nextEnv, err := withIncrementedWrapDepth(environ)
 	if err != nil {
 		fmt.Fprintf(stderr, "bx %s: %s\n", tool, err)
 		return exitError
 	}
-	code := execProgram(path, append([]string{tool}, args...), nextEnv)
+	argv := append([]string{tool}, args...)
+	if relay != nil && relay.Active() {
+		return runWithRelay([]string{path}, exitNotFound, argv, nextEnv, stderr, relay)
+	}
+	code := execProgram(path, argv, nextEnv)
 	if code == exitNotFound {
 		fmt.Fprintf(stderr, "bx %s: %s not found\n", tool, tool)
 		return exitNotFound
@@ -261,12 +269,21 @@ func recordInheritedIgnoredSignals() {
 // PR_SET_DUMPABLE equivalent that resets across exec; bx zeroes RLIMIT_CORE
 // and replaces itself via execve before replaying a terminating signal.
 func superviseChild(paths []string, status exitCode, argv, environ []string, extraFiles ...*os.File) (code exitCode, sig syscall.Signal, started bool) {
+	return superviseWithSignals(paths, status, argv, environ, false, extraFiles...)
+}
+
+// A command that previously ran via exec should see interrupts sent to bx itself.
+func superviseWithSignals(paths []string, status exitCode, argv, environ []string, forwardInterrupt bool, extraFiles ...*os.File) (code exitCode, sig syscall.Signal, started bool) {
 	forward := slices.DeleteFunc([]os.Signal{
 		syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGUSR1,
 		syscall.SIGUSR2, syscall.SIGABRT, syscall.SIGALRM, syscall.SIGXCPU,
 		syscall.SIGXFSZ, syscall.SIGWINCH, syscall.SIGCONT, syscall.SIGTSTP,
 	}, isInheritedIgnored)
 	absorb := slices.DeleteFunc([]os.Signal{syscall.SIGINT}, isInheritedIgnored)
+	if forwardInterrupt {
+		forward = append(forward, absorb...)
+		absorb = nil
+	}
 	signals := make(chan os.Signal, 16)
 	signal.Notify(signals, append(slices.Clone(forward), absorb...)...)
 	defer signal.Stop(signals)

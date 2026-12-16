@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
@@ -66,10 +65,9 @@ func TestGitRequiresExplicitSSHUpstreamForCustomAPI(t *testing.T) {
 }
 
 func TestSSHStartupWithGitDisabledDoesNotPanic(t *testing.T) {
-	hostPEM, _, hostSigner := testSSHKeyPair(t)
+	hostPEM, _, _ := testSSHKeyPair(t)
 	caPEM, _, _ := testSSHKeyPair(t)
 	signPEM, _, _ := testSSHKeyPair(t)
-	_, _, userSigner := testSSHKeyPair(t)
 	_, boxHostPub, _ := testSSHKeyPair(t)
 	boxAcctPEM, _, _ := testSSHKeyPair(t)
 
@@ -135,47 +133,15 @@ func TestSSHStartupWithGitDisabledDoesNotPanic(t *testing.T) {
 		t.Fatal("expected nil gitHandler when github.ssh_key is unset")
 	}
 
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
-	identity, err := mgr.Admit(peer)
-	if err != nil {
-		t.Fatalf("Admit: %v", err)
+	if gw.sshServer == nil {
+		t.Fatal("box relay disabled with Git")
 	}
-	userPubAuth := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(userSigner.PublicKey())))
-	certRes, err := mgr.IssueSSHCertificate(context.Background(), identity, userPubAuth)
-	if err != nil {
-		t.Fatalf("IssueSSHCertificate: %v", err)
-	}
-	parsedPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(certRes.Certificate))
-	if err != nil {
-		t.Fatalf("ParseAuthorizedKey: %v", err)
-	}
-	certSigner, err := ssh.NewCertSigner(parsedPub.(*ssh.Certificate), userSigner)
-	if err != nil {
-		t.Fatalf("NewCertSigner: %v", err)
-	}
-
-	dial := func(user string) (*ssh.Client, error) {
-		return ssh.Dial("tcp", sshAddr, &ssh.ClientConfig{
-			User:            user,
-			Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
-			HostKeyCallback: ssh.FixedHostKey(hostSigner.PublicKey()),
-			Config:          ssh.Config{KeyExchanges: []string{"mlkem768x25519-sha256"}},
-			Timeout:         5 * time.Second,
-		})
-	}
-
-	// git@ must be refused cleanly at handshake without panicking on a nil handler.
-	if c, err := dial("git"); err == nil {
-		_ = c.Close()
-		t.Fatal("git@ authenticated even though Git SSH is disabled")
-	}
-	// sign@ and box+ops@ still authenticate cleanly on the same SSH server.
-	for _, user := range []string{"sign", "box+ops"} {
-		c, err := dial(user)
-		if err != nil {
-			t.Fatalf("%s@ failed when Git SSH is disabled: %v", user, err)
-		}
-		_ = c.Close()
+	// Even configurations that still contain an SSH address must not open
+	// a separate agent-facing TCP socket.
+	if listener, err := net.Listen("tcp", sshAddr); err != nil {
+		t.Fatal(err)
+	} else {
+		_ = listener.Close()
 	}
 }
 

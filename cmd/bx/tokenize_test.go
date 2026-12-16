@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -23,6 +22,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
+
 	"github.com/rot256/agent-oidc-gateway/internal/agenthttp"
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
@@ -30,7 +32,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -120,7 +121,7 @@ func TestTokenizeOfflineUsageAndValidation(t *testing.T) {
 }
 
 func TestTokenizeRefusesTTYStdin(t *testing.T) {
-	master, slave, err := openTestPTY()
+	master, slave, err := sshtest.OpenPTY()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,17 +233,16 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	tlsLn, err := tlsutil.WrapAgent(tcptest.Listen(t), tls.Certificate{
+	ln := quictest.Listen(t)
+	tlsCfg, err := tlsutil.AgentServerConfig(tls.Certificate{
 		Certificate: [][]byte{srvDER},
 		PrivateKey:  srvKey,
 	}, mgr.AgentTLSOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	origin := "https://" + tlsLn.Addr().String()
-	srv := agenthttp.NewServer(agenthttp.New(mgr, audit))
-	go func() { _ = srv.Serve(tlsLn) }()
-	defer srv.Shutdown(context.Background())
+	origin := "https://" + ln.LocalAddr().String()
+	quictest.Serve(t, ln, tlsCfg, agenthttp.New(mgr, audit), nil)
 
 	workA := filepath.Join(root, "work-a")
 	workB := filepath.Join(root, "work-b")
@@ -500,6 +500,11 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 		t.Fatalf("bx tokenize error diagnostic unsafe: code=%d stderr=%q", scrubCode, scrubErr.String())
 	}
 
+	// A response can reach the client before the handler finishes logging.
+	// Drain all producers before inspecting the complete audit output.
+	if err := mgr.Close(); err != nil {
+		t.Fatal(err)
+	}
 	// Baxter logs and the audit tail never hold the value or the
 	// description (agent-supplied, display-only); the reference is logged
 	// on purpose, with its owner.

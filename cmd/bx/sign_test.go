@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -20,8 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-	"golang.org/x/crypto/ssh/knownhosts"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
@@ -31,12 +29,10 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/oracletools"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sockettest"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/wsguard"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -91,41 +87,23 @@ func oracleToolPATH(t *testing.T, gitBin, sshKeygen string) string {
 	return binDir + ":/usr/bin:/bin"
 }
 
-type countingListener struct {
-	net.Listener
-	counter *atomic.Int64
-}
-
-func (l *countingListener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
-	if err == nil && l.counter != nil {
-		l.counter.Add(1)
-	}
-	return c, err
-}
-
 type signTestGateway struct {
 	origin       string
 	pinFile      string
 	token        string
-	khFile       string
 	signPub      string
 	signName     string
 	signEmail    string
-	gwHostPEM    string
-	gwCAPEM      string
 	now          time.Time
 	log          *auditlog.Logger
 	mgrMu        sync.RWMutex
 	mgr          *credservice.Manager
-	sshSrv       *sshgw.Server
 	cfg          *config.Config
 	failCaps503  atomic.Bool
 	failLocked   atomic.Bool
 	capsOverride atomic.Value // string; non-empty overrides /gw/v1/capabilities JSON body
 	capsHits     atomic.Int64
-	mintHits     atomic.Int64
-	sshAccepts   atomic.Int64
+	signHits     atomic.Int64
 }
 
 func startSignTestGateway(t *testing.T, root string) *signTestGateway {
@@ -145,36 +123,19 @@ func startSignTestGateway(t *testing.T, root string) *signTestGateway {
 		t.Fatal(err)
 	}
 
-	gwHostSigner, gwHostPEM, _ := sshTestKeyPair(t)
-	_, gwCAPEM, _ := sshTestKeyPair(t)
 	_, signKeyPEM, signPub := sshTestKeyPair(t)
 
-	rawSSHLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sshLn := &countingListener{Listener: rawSSHLn}
-	sshPort := rawSSHLn.Addr().(*net.TCPAddr).Port
-
-	khFile := filepath.Join(root, "sign_known_hosts")
-	khLine := knownhosts.Line([]string{net.JoinHostPort("127.0.0.1", strconv.Itoa(sshPort))}, gwHostSigner.PublicKey()) + "\n"
-	if err := os.WriteFile(khFile, []byte(khLine), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
+	udp := quictest.Listen(t)
 	srvTLSCert, pinFile := sshTestServerCert(t, root, now)
 	sg := &signTestGateway{
 		pinFile:   pinFile,
-		khFile:    khFile,
 		signPub:   signPub,
 		signName:  "Baxter Signer",
 		signEmail: "signer@example.com",
-		gwHostPEM: gwHostPEM,
-		gwCAPEM:   gwCAPEM,
 		now:       now,
 		log:       auditlog.New(io.Discard, 100),
 	}
-	httpsLn, err := tlsutil.WrapAgent(tcptest.Listen(t), srvTLSCert, tlsutil.AgentTLSOptions{
+	tlsCfg, err := tlsutil.AgentServerConfig(srvTLSCert, tlsutil.AgentTLSOptions{
 		ClientCAs: func() *x509.CertPool {
 			sg.mgrMu.RLock()
 			m := sg.mgr
@@ -189,7 +150,7 @@ func startSignTestGateway(t *testing.T, root string) *signTestGateway {
 	if err != nil {
 		t.Fatal(err)
 	}
-	origin := "https://" + httpsLn.Addr().String()
+	origin := "https://" + udp.LocalAddr().String()
 	token := "gwc_sign_conformance_token_0123456789abcdef___A"
 	sg.origin = origin
 	sg.token = token
@@ -197,17 +158,9 @@ func startSignTestGateway(t *testing.T, root string) *signTestGateway {
 	cfg := &config.Config{
 		Instance: "sign-conformance",
 		Agent: config.AgentConfig{
-			HTTPSOrigin:    origin,
-			SSHHost:        "127.0.0.1",
-			SSHPort:        config.AgentPort(sshPort),
-			KnownHostsPath: khFile,
+			HTTPSOrigin: origin,
 		},
 		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
-		SSH: sshpolicy.SSHConfig{
-			Addr:    rawSSHLn.Addr().String(),
-			HostKey: secret.New(gwHostPEM),
-			CAKey:   secret.New(gwCAPEM),
-		},
 		Signing: sshpolicy.SigningConfig{
 			Key: secret.New(signKeyPEM),
 		},
@@ -248,18 +201,7 @@ func startSignTestGateway(t *testing.T, root string) *signTestGateway {
 	sg.mgr = unlocked
 	sg.mgrMu.Unlock()
 
-	sshSrv, err := sshgw.NewServer(sshgw.Config{
-		HostKeyPEM: gwHostPEM,
-		CAKeyPEM:   gwCAPEM,
-		Now:        func() time.Time { return now },
-	}, unlocked, sg.log)
-	if err != nil {
-		t.Fatalf("sshgw.NewServer: %v", err)
-	}
-	sg.sshSrv = sshSrv
-	sshLn.counter = &sg.sshAccepts
-
-	httpSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case gwclient.RouteCapabilities:
 			sg.capsHits.Add(1)
@@ -283,27 +225,19 @@ func startSignTestGateway(t *testing.T, root string) *signTestGateway {
 				_, _ = io.WriteString(w, raw)
 				return
 			}
-		case gwclient.RouteSSHCert:
-			sg.mintHits.Add(1)
+		case sshpolicy.RouteSignCommit, sshpolicy.RouteSignTag:
+			sg.signHits.Add(1)
 		}
 		sg.mgrMu.RLock()
 		h := sg.mgr.AgentHandler()
 		sg.mgrMu.RUnlock()
 		h.ServeHTTP(w, r)
-	})}
-
-	go func() { _ = httpSrv.Serve(httpsLn) }()
-	go func() { _ = sshSrv.Serve(sshLn) }()
+	})
+	quictest.Serve(t, udp, tlsCfg, handler, nil)
 	t.Cleanup(func() {
 		sg.mgrMu.Lock()
-		sSrv := sg.sshSrv
 		m := sg.mgr
 		sg.mgrMu.Unlock()
-		if sSrv != nil {
-			_ = sSrv.Close()
-		}
-		_ = httpSrv.Close()
-		_ = httpsLn.Close()
 		if m != nil {
 			_ = m.Close()
 		}
@@ -313,40 +247,17 @@ func startSignTestGateway(t *testing.T, root string) *signTestGateway {
 
 func (sg *signTestGateway) resetCounts() {
 	sg.capsHits.Store(0)
-	sg.mintHits.Store(0)
-	sg.sshAccepts.Store(0)
+	sg.signHits.Store(0)
 }
 
 func (sg *signTestGateway) restartWithConfig(t *testing.T, mutate func(*config.Config)) {
 	t.Helper()
-	rawSSHLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	newPort := rawSSHLn.Addr().(*net.TCPAddr).Port
-	sshLn := &countingListener{Listener: rawSSHLn, counter: &sg.sshAccepts}
-
-	gwHostSigner, err := ssh.ParsePrivateKey([]byte(sg.gwHostPEM))
-	if err != nil {
-		t.Fatal(err)
-	}
-	khLine := knownhosts.Line([]string{net.JoinHostPort("127.0.0.1", strconv.Itoa(newPort))}, gwHostSigner.PublicKey()) + "\n"
-	if err := os.WriteFile(sg.khFile, []byte(khLine), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
 	sg.mgrMu.Lock()
 	oldMgr := sg.mgr
-	oldSSH := sg.sshSrv
 	nextCfg := *sg.cfg
-	nextCfg.Agent.SSHPort = config.AgentPort(newPort)
-	nextCfg.SSH.Addr = rawSSHLn.Addr().String()
 	mutate(&nextCfg)
 	sg.mgrMu.Unlock()
 
-	if oldSSH != nil {
-		_ = oldSSH.Close()
-	}
 	if oldMgr != nil {
 		_ = oldMgr.Close()
 	}
@@ -358,24 +269,13 @@ func (sg *signTestGateway) restartWithConfig(t *testing.T, mutate func(*config.C
 	if err != nil {
 		t.Fatalf("NewUnlocked after restart: %v", err)
 	}
-	sshSrv, err := sshgw.NewServer(sshgw.Config{
-		HostKeyPEM: sg.gwHostPEM,
-		CAKeyPEM:   sg.gwCAPEM,
-		Now:        func() time.Time { return sg.now },
-	}, unlocked, sg.log)
-	if err != nil {
-		t.Fatalf("sshgw.NewServer after restart: %v", err)
-	}
-
 	sg.mgrMu.Lock()
 	sg.cfg = &nextCfg
 	sg.mgr = unlocked
-	sg.sshSrv = sshSrv
 	sg.signName = nextCfg.GitHub.Identity.Name
 	sg.signEmail = nextCfg.GitHub.Identity.Email
 	sg.mgrMu.Unlock()
 
-	go func() { _ = sshSrv.Serve(sshLn) }()
 }
 
 func (sg *signTestGateway) rotateSigningKey(t *testing.T) string {
@@ -504,9 +404,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(wsDir, ".bx", "bin")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf(".bx/bin should not be created without sign:commit (err=%v)", err)
 	}
-	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("offline git commands and unsigned commit contacted Baxter: caps=%d mints=%d dials=%d",
-			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+		t.Fatalf("offline git commands and unsigned commit contacted Baxter: caps=%d signatures=%d",
+			sg.capsHits.Load(), sg.signHits.Load())
 	}
 
 	// Signing requested without sign:commit (via commit.gpgSign=true or -S)
@@ -544,9 +444,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	if got := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD")); got != headNoGrant {
 		t.Fatalf("HEAD moved on missing sign:commit failure: got %s, want %s", got, headNoGrant)
 	}
-	if sg.mintHits.Load() != 2 || sg.sshAccepts.Load() != 2 {
-		t.Fatalf("missing sign:commit should defer grant decision to Baxter SSH sign endpoint: mints=%d dials=%d, want 2/2",
-			sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.signHits.Load() != 2 {
+		t.Fatalf("missing sign:commit should defer grant decision to Baxter signing endpoint: signatures=%d, want 2",
+			sg.signHits.Load())
 	}
 
 	// Not enrolled and BX_DIR unset: plain git unchanged, including personal SSH signer.
@@ -576,9 +476,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("unenrolled bx git commit with personal signer failed: %s", errOut)
 	}
 	mustRunGitBin(t, gitBin, unenrolledRepo, unenrolledPersonalEnv, "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-commit", "HEAD")
-	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("unenrolled personal signer contacted Baxter: caps=%d mints=%d dials=%d",
-			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+		t.Fatalf("unenrolled personal signer contacted Baxter: caps=%d signatures=%d",
+			sg.capsHits.Load(), sg.signHits.Load())
 	}
 
 	// 2. Request and approve a sign:commit grant -> signing follows user's git
@@ -598,9 +498,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	if raw := mustRunGitBin(t, gitBin, repo, baseEnv, "cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig ") {
 		t.Fatalf("commit was unexpectedly signed when commit.gpgSign was unset:\n%s", raw)
 	}
-	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("unsigned commit with sign:commit held contacted Baxter: caps=%d mints=%d dials=%d",
-			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+		t.Fatalf("unsigned commit with sign:commit held contacted Baxter: caps=%d signatures=%d",
+			sg.capsHits.Load(), sg.signHits.Load())
 	}
 
 	// With commit.gpgSign=true, `bx git commit` signs via Baxter.
@@ -663,7 +563,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 
 	// Under `bx git`, gpg.ssh.program points to gw itself; verify-commit and
 	// log --show-signature must work via `gw -Y` native ssh-keygen pass-through
-	// with ZERO Baxter contact (0 caps, 0 mints, 0 dials).
+	// with ZERO Baxter contact (0 caps, 0 signing requests).
 	sg.resetCounts()
 	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git",
 		"-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD"); code != 0 {
@@ -673,9 +573,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		"-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "log", "-n", "1", "--show-signature"); code != 0 || !strings.Contains(string(logOut), `Good "git" signature`) {
 		t.Fatalf("bx git log --show-signature failed: code=%d out=%q err=%q", code, logOut, errOut)
 	}
-	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("bx git verify-commit / log --show-signature contacted Baxter: caps=%d mints=%d dials=%d",
-			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+		t.Fatalf("bx git verify-commit / log --show-signature contacted Baxter: caps=%d signatures=%d",
+			sg.capsHits.Load(), sg.signHits.Load())
 	}
 
 	// 3. Git alias (`[alias] ci = commit`) signs when commit.gpgSign=true without argv parsing.
@@ -702,7 +602,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	// (with tag.gpgSign=true) succeed locally with ZERO Baxter contact.
 	// `tag.gpgSign=true` is never silently disabled; without a `sign:tag` grant it
 	// fails with a clear error naming `bx add sign:tag` and `--no-sign` / `tag.gpgSign=false`
-	// without minting a signing ticket or dialing SSH.
+	// without requesting a signature.
 	sg.resetCounts()
 	if err := os.WriteFile(filepath.Join(repo, "alias.txt"), []byte("dirty for stash\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -734,9 +634,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	if code, _, errOut := runSubprocess(t, repo, tagSignEnv, nil, gwBin, "git", "tag", "-a", "--no-sign", "v1.1", "-m", "unsigned tag opt-out"); code != 0 {
 		t.Fatalf("bx git tag -a --no-sign with tag.gpgSign=true failed: code=%d err=%s", code, errOut)
 	}
-	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("local ops contacted Baxter: caps=%d mints=%d dials=%d",
-			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+		t.Fatalf("local ops contacted Baxter: caps=%d signatures=%d",
+			sg.capsHits.Load(), sg.signHits.Load())
 	}
 	// tag.gpgSign=true without sign:tag (even while sign:commit is held) asks Baxter's sign endpoint
 	// and maps the refusal to missing sign:tag grant (policy refuses sign:tag here, so it must not suggest `bx add sign:tag`).
@@ -745,9 +645,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	} else if !strings.Contains(string(errOut), "missing sign:tag grant") || !strings.Contains(string(errOut), "Baxter policy does not allow it: ask the human") || !strings.Contains(string(errOut), "--no-sign") || !strings.Contains(string(errOut), "tag.gpgSign=false") || strings.Contains(string(errOut), "bx add sign:tag") {
 		t.Fatalf("tag.gpgSign=true failure missing clear diagnostic:\n%s", errOut)
 	}
-	if sg.mintHits.Load() != 1 || sg.sshAccepts.Load() != 1 {
-		t.Fatalf("missing sign:tag grant should ask Baxter SSH sign endpoint: caps=%d mints=%d dials=%d, want 1/1",
-			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.signHits.Load() != 1 {
+		t.Fatalf("missing sign:tag grant should ask Baxter signing endpoint: caps=%d signatures=%d, want 1",
+			sg.capsHits.Load(), sg.signHits.Load())
 	}
 
 	// 5. Fail closed on locked Baxter, capabilities 503, and missing BX_ORIGIN /
@@ -973,8 +873,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 
 	// Expired client certificate must fail closed with a re-enrollment error and unchanged HEAD.
 	expiredNow := time.Now().UTC().Truncate(time.Second).Add(-10 * 24 * time.Hour)
-	caKey, _, _ := sshTestKeyPair(t)
-	expiredGW := startMiniSSHGateway(t, expiredNow, "127.0.0.1", 22, caKey, caKey, 2*24*time.Hour)
+	expiredGW := startMiniSSHGateway(t, expiredNow, 2*24*time.Hour, nil, nil)
 	expiredWSDir := filepath.Join(root, "ws-expired-sign")
 	if err := os.Mkdir(expiredWSDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -1155,9 +1054,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		!strings.Contains(string(errOut), "unexpected arguments") || !strings.Contains(string(errOut), "-Y sign -n file") {
 		t.Fatalf("sentinel with unexpected args: code=%d err=%q", code, errOut)
 	}
-	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("offline native ssh-keygen pass-through contacted Baxter: caps=%d mints=%d dials=%d",
-			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+		t.Fatalf("offline native ssh-keygen pass-through contacted Baxter: caps=%d signatures=%d",
+			sg.capsHits.Load(), sg.signHits.Load())
 	}
 
 	// 7. Opt-out flags (`--no-gpg-sign` and `-c commit.gpgSign=false`) with
@@ -1183,13 +1082,13 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	if raw := mustRunGitBin(t, gitBin, repo, baseEnv, "cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig ") {
 		t.Fatalf("-c commit.gpgSign=false commit was unexpectedly signed:\n%s", raw)
 	}
-	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("opt-out commits contacted Baxter: caps=%d mints=%d dials=%d",
-			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+		t.Fatalf("opt-out commits contacted Baxter: caps=%d signatures=%d",
+			sg.capsHits.Load(), sg.signHits.Load())
 	}
 
 	// 8. Structurally invalid payloads and preexisting .sig must fail locally with
-	// ZERO HTTPS caps requests, ZERO cert mints, and ZERO SSH dials.
+	// no capability lookups or signing requests.
 	keyFile := filepath.Join(root, "gw-sentinel.key")
 	if err := os.WriteFile(keyFile, []byte(gwclient.GitSigningKeySentinel+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1233,15 +1132,15 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	if got, _ := os.ReadFile(validBuf + ".sig"); string(got) != "EXISTING-SIG\n" {
 		t.Fatalf("preexisting sig was overwritten: %q", got)
 	}
-	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("structurally invalid signing inputs contacted Baxter: caps=%d mints=%d dials=%d",
-			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+		t.Fatalf("structurally invalid signing inputs contacted Baxter: caps=%d signatures=%d",
+			sg.capsHits.Load(), sg.signHits.Load())
 	}
 
 	// 9. Personal keys (key file and ssh-agent) pass through unchanged to real
 	// ssh-keygen with ZERO Baxter calls (even while Baxter is locked);
 	// foreign author/committer under Baxter signing still fails with named
-	// errors and ZERO SSH cert mints or SSH dials.
+	// errors and no signing requests.
 	sg.resetCounts()
 	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("five\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1277,9 +1176,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		"-Y", "verify", "-f", personalAllowed, "-I", "personal@example.com", "-n", "git", "-s", pSigTmp); code != 0 {
 		t.Fatalf("ssh-keygen -Y verify failed on personal key commit: code=%d err=%q", code, errOut)
 	}
-	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("personal key file commit contacted Baxter: caps=%d mints=%d dials=%d",
-			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+		t.Fatalf("personal key file commit contacted Baxter: caps=%d signatures=%d",
+			sg.capsHits.Load(), sg.signHits.Load())
 	}
 
 	// Personal key held ONLY in an ssh-agent (`user.signingKey = key::ssh-ed25519 ...`):
@@ -1321,9 +1220,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 			"-Y", "verify", "-f", agentAllowed, "-I", "agent@example.com", "-n", "git", "-s", aSigTmp); code != 0 {
 			t.Fatalf("ssh-keygen -Y verify failed on ssh-agent commit: code=%d err=%q", code, errOut)
 		}
-		if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-			t.Fatalf("personal ssh-agent commit contacted Baxter: caps=%d mints=%d dials=%d",
-				sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+		if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+			t.Fatalf("personal ssh-agent commit contacted Baxter: caps=%d signatures=%d",
+				sg.capsHits.Load(), sg.signHits.Load())
 		}
 	})
 
@@ -1344,9 +1243,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	if code == 0 || !strings.Contains(string(errOut), "does not match Baxter commit identity") || !strings.Contains(string(errOut), `git config user.email "signer@example.com"`) {
 		t.Fatalf("inherited GIT_AUTHOR_*: code=%d err=%q", code, errOut)
 	}
-	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("wrong identity minted SSH certs or dialed SSH: mints=%d dials=%d",
-			sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.signHits.Load() != 0 {
+		t.Fatalf("wrong identity requested a signature: signatures=%d",
+			sg.signHits.Load())
 	}
 
 	// 10. Merge and revert under `bx git` with commit.gpgSign=true also create signed commits.
@@ -1380,7 +1279,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 
 	// 11. No `.bx/bin` directory is ever created, and if Baxter signing config
 	// disappears between preflight and `gw -Y sign ...`, the helper reports the
-	// operator remedy without minting an SSH cert or dialing sign@.
+	// operator remedy without requesting a signature.
 	if _, err := os.Lstat(filepath.Join(wsDir, ".bx", "bin")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf(".bx/bin unexpectedly exists: err=%v", err)
 	}
@@ -1415,9 +1314,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 			t.Fatalf("%s: code=%d err=%q (want %q and %q)", tc.name, code, errOut, tc.wantErr, tc.wantRemed)
 		}
 	}
-	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("helper config-error paths minted cert or dialed SSH: mints=%d dials=%d",
-			sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.signHits.Load() != 0 {
+		t.Fatalf("helper config-error paths requested a signature: signatures=%d",
+			sg.signHits.Load())
 	}
 
 	// 12. Key rotation succeeds on the first commit (no cache/retry error),
@@ -1534,9 +1433,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		}
 	}
 	sg.failLocked.Store(false)
-	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("missing cache while locked contacted Baxter: caps=%d mints=%d dials=%d",
-			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+		t.Fatalf("missing cache while locked contacted Baxter: caps=%d signatures=%d",
+			sg.capsHits.Load(), sg.signHits.Load())
 	}
 	for _, gitArgs := range [][]string{{"status", "--short"}, {"diff"}} {
 		code, _, errOut = runSubprocess(t, repo, unreachableEnv, nil, gwBin, append([]string{"git"}, gitArgs...)...)
@@ -1677,9 +1576,9 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 		if code, _, errOut := runSubprocess(t, repo, dkcEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "signed via user defaultKeyCommand"); code != 0 {
 			t.Fatalf("bx git commit with user defaultKeyCommand failed: code=%d err=%s", code, errOut)
 		}
-		if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-			t.Fatalf("user defaultKeyCommand contacted Baxter: caps=%d mints=%d dials=%d",
-				sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+		if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+			t.Fatalf("user defaultKeyCommand contacted Baxter: caps=%d signatures=%d",
+				sg.capsHits.Load(), sg.signHits.Load())
 		}
 		mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+agentAllowed, "verify-commit", "HEAD")
 	})
@@ -1734,9 +1633,9 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 			t.Fatalf("verify-commit with custom gpg.ssh.program failed: code=%d err=%s", code, errOut)
 		}
 		sg.failLocked.Store(false)
-		if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-			t.Fatalf("custom gpg.ssh.program contacted Baxter: caps=%d mints=%d dials=%d",
-				sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+		if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+			t.Fatalf("custom gpg.ssh.program contacted Baxter: caps=%d signatures=%d",
+				sg.capsHits.Load(), sg.signHits.Load())
 		}
 		logBytes, err := os.ReadFile(customLog)
 		if err != nil {
@@ -1792,9 +1691,9 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 			t.Fatalf("git -c gpg.ssh.program commit failed: code=%d err=%s", code, errOut)
 		}
 		sg.failLocked.Store(false)
-		if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-			t.Fatalf("repo-local/-C/-c gpg.ssh.program contacted Baxter: caps=%d mints=%d dials=%d",
-				sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+		if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+			t.Fatalf("repo-local/-C/-c gpg.ssh.program contacted Baxter: caps=%d signatures=%d",
+				sg.capsHits.Load(), sg.signHits.Load())
 		}
 		if localData, err := os.ReadFile(localProgLog); err != nil || strings.Count(string(localData), "CALLED:-Y sign -n git -f "+personalKeyPath) != 2 {
 			t.Fatalf("repo-local gpg.ssh.program expected 2 sign calls (cwd + -C), err=%v log:\n%s", err, localData)
@@ -1923,9 +1822,9 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 			if code, _, errOut := runSubprocess(t, repo, fmtEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "signed via "+tc.format); code != 0 {
 				t.Fatalf("bx git commit with gpg.format=%s failed: code=%d err=%s", tc.format, code, errOut)
 			}
-			if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-				t.Fatalf("gpg.format=%s contacted Baxter: caps=%d mints=%d dials=%d",
-					tc.format, sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+			if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+				t.Fatalf("gpg.format=%s contacted Baxter: caps=%d signatures=%d",
+					tc.format, sg.capsHits.Load(), sg.signHits.Load())
 			}
 			raw := mustRunGitBin(t, gitBin, repo, baseEnv, "cat-file", "commit", "HEAD")
 			if !strings.Contains(raw, "gpgsig "+tc.sigHeader) || !strings.Contains(raw, tc.sigBody) {
@@ -2074,9 +1973,9 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 			t.Fatalf("worktree personal commit (-C) failed: code=%d err=%s", code, errOut)
 		}
 		sg.failLocked.Store(false)
-		if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-			t.Fatalf("worktree personal commits contacted Baxter: caps=%d mints=%d dials=%d",
-				sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+		if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+			t.Fatalf("worktree personal commits contacted Baxter: caps=%d signatures=%d",
+				sg.capsHits.Load(), sg.signHits.Load())
 		}
 		mustRunGitBin(t, gitBin, wtDir, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+sshKeygen, "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-commit", "HEAD")
 		if data, err := os.ReadFile(wtLog); err != nil ||
@@ -2131,9 +2030,9 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 			t.Fatalf("submodule personal commit (-C) failed: code=%d err=%s", code, errOut)
 		}
 		sg.failLocked.Store(false)
-		if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-			t.Fatalf("submodule personal commits contacted Baxter: caps=%d mints=%d dials=%d",
-				sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+		if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+			t.Fatalf("submodule personal commits contacted Baxter: caps=%d signatures=%d",
+				sg.capsHits.Load(), sg.signHits.Load())
 		}
 		mustRunGitBin(t, gitBin, subDir, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+sshKeygen, "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-commit", "HEAD")
 		if data, err := os.ReadFile(subLog); err != nil ||
@@ -2188,9 +2087,9 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 			t.Fatalf("includeIf personal commit (-C) failed: code=%d err=%s", code, errOut)
 		}
 		sg.failLocked.Store(false)
-		if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-			t.Fatalf("includeIf personal commits contacted Baxter: caps=%d mints=%d dials=%d",
-				sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+		if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+			t.Fatalf("includeIf personal commits contacted Baxter: caps=%d signatures=%d",
+				sg.capsHits.Load(), sg.signHits.Load())
 		}
 		mustRunGitBin(t, gitBin, incRepo, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-commit", "HEAD")
 		incLogData, err := os.ReadFile(incLog)
@@ -2750,7 +2649,6 @@ func TestGitTagSigningConformance(t *testing.T) {
 	baseEnv := signBaseEnv(home, toolPATH, globalCfg,
 		gwclient.EnvOrigin+"="+sg.origin,
 		gwclient.EnvServerCert+"="+sg.pinFile,
-		gwclient.EnvKnownHostsFile+"="+sg.khFile,
 	)
 	initEnv := append(append([]string(nil), baseEnv...), gwclient.EnvClientToken+"="+sg.token)
 
@@ -2792,8 +2690,8 @@ func TestGitTagSigningConformance(t *testing.T) {
 		!strings.Contains(string(errOut), "git tag --no-sign") || !strings.Contains(string(errOut), "tag.gpgSign=false") {
 		t.Fatalf("refused sign:tag stderr = %q", errOut)
 	}
-	if sg.mintHits.Load() != 1 || sg.sshAccepts.Load() != 1 {
-		t.Fatalf("refused sign:tag should defer decision to Baxter SSH sign endpoint: mint=%d ssh=%d, want 1/1", sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.signHits.Load() != 1 {
+		t.Fatalf("refused sign:tag should defer decision to Baxter signing endpoint: signatures=%d, want 1", sg.signHits.Load())
 	}
 
 	// 2. Enable manual sign:tag rule in policy.
@@ -2823,8 +2721,8 @@ func TestGitTagSigningConformance(t *testing.T) {
 	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "-c", "tag.gpgSign=true", "tag", "--no-sign", "-a", "v-nosign", "-m", "no-sign"); code != 0 {
 		t.Fatalf("tag --no-sign failed: code=%d err=%s", code, errOut)
 	}
-	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("unsigned tags contacted Baxter: caps=%d mint=%d ssh=%d", sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+		t.Fatalf("unsigned tags contacted Baxter: caps=%d signatures=%d", sg.capsHits.Load(), sg.signHits.Load())
 	}
 
 	// 4. Missing sign:tag grant (even when holding sign:commit!) names bx add sign:tag and --no-sign.
@@ -2839,8 +2737,8 @@ func TestGitTagSigningConformance(t *testing.T) {
 			t.Errorf("missing sign:tag stderr = %q, want %q", errOut, want)
 		}
 	}
-	if sg.mintHits.Load() != 1 || sg.sshAccepts.Load() != 1 {
-		t.Fatalf("missing sign:tag should defer grant decision to Baxter SSH sign endpoint: mint=%d ssh=%d, want 1/1", sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.signHits.Load() != 1 {
+		t.Fatalf("missing sign:tag should defer grant decision to Baxter signing endpoint: signatures=%d, want 1", sg.signHits.Load())
 	}
 
 	// Release sign:commit and grant ONLY sign:tag.
@@ -2858,8 +2756,8 @@ func TestGitTagSigningConformance(t *testing.T) {
 	if !strings.Contains(string(errOut), "bx add sign:commit") {
 		t.Fatalf("commit -S with only sign:tag stderr = %q, want bx add sign:commit", errOut)
 	}
-	if sg.mintHits.Load() != 1 || sg.sshAccepts.Load() != 1 {
-		t.Fatalf("commit -S with only sign:tag should defer decision to Baxter SSH sign endpoint: mint=%d ssh=%d, want 1/1", sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.signHits.Load() != 1 {
+		t.Fatalf("commit -S with only sign:tag should defer decision to Baxter signing endpoint: signatures=%d, want 1", sg.signHits.Load())
 	}
 
 	// 6. Mismatched tagger fails naming required user.name / user.email and --no-sign.
@@ -2873,8 +2771,8 @@ func TestGitTagSigningConformance(t *testing.T) {
 			t.Errorf("wrong tagger stderr = %q, want %q", errOut, want)
 		}
 	}
-	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("mismatched tagger should fail before cert mint / SSH: mint=%d ssh=%d", sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.signHits.Load() != 0 {
+		t.Fatalf("mismatched tagger should fail before requesting a signature: signatures=%d", sg.signHits.Load())
 	}
 
 	// 7. bx git tag -s signs through Baxter and verifies with plain git verify-tag and bx git verify-tag.
@@ -2889,8 +2787,8 @@ func TestGitTagSigningConformance(t *testing.T) {
 	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "verify-tag", "v1.0.0"); code != 0 {
 		t.Fatalf("bx git verify-tag failed: code=%d err=%s", code, errOut)
 	}
-	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("bx git verify-tag must run offline: caps=%d mint=%d ssh=%d", sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+		t.Fatalf("bx git verify-tag must run offline: caps=%d signatures=%d", sg.capsHits.Load(), sg.signHits.Load())
 	}
 
 	// 7b. Real git CRLF (--cleanup=verbatim) and Latin-1 (non-UTF-8) release notes
@@ -2959,8 +2857,8 @@ func TestGitTagSigningConformance(t *testing.T) {
 	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "tag", "-u", personalKey, "v1.3.0", "-m", "personal signed"); code != 0 {
 		t.Fatalf("git tag -u personal key failed: code=%d err=%s", code, errOut)
 	}
-	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("git tag -u personal key contacted Baxter: caps=%d mint=%d ssh=%d", sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+		t.Fatalf("git tag -u personal key contacted Baxter: caps=%d signatures=%d", sg.capsHits.Load(), sg.signHits.Load())
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-tag", "v1.3.0")
 
@@ -3078,7 +2976,6 @@ func TestAgentSkillVerifyTagExample(t *testing.T) {
 		gwclient.EnvDir+"="+gwDir,
 		gwclient.EnvOrigin+"="+sg.origin,
 		gwclient.EnvServerCert+"="+sg.pinFile,
-		gwclient.EnvKnownHostsFile+"="+sg.khFile,
 	)
 	initEnv := append(append([]string(nil), setupEnv...), gwclient.EnvClientToken+"="+sg.token)
 	if code, out, errOut := runSubprocess(t, root, initEnv, nil, gwBin, "init"); code != 0 {
@@ -3143,7 +3040,6 @@ func TestAgentSkillVerifyTagExample(t *testing.T) {
 				gwclient.EnvDir+"="+gwDir,
 				gwclient.EnvOrigin+"="+sg.origin,
 				gwclient.EnvServerCert+"="+sg.pinFile,
-				gwclient.EnvKnownHostsFile+"="+sg.khFile,
 			)
 			if tc.populated {
 				if code, _, errOut := runSubprocess(t, repo, env, nil, gwBin, "git", "-c", "gpg.ssh.allowedSignersFile="+signersPath, "verify-tag", "v-existing"); code != 0 {

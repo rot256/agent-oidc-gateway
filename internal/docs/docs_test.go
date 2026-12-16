@@ -109,42 +109,6 @@ func TestGitTopicCoversSigningSetupAndCaveats(t *testing.T) {
 	}
 }
 
-// TestSCPDiagnosticQualified checks that the SSH docs and the agent skill
-// say plain scp and sftp bypass bx, show bx's diagnostic only for scp
-// directed through bx with -S, and point at rsync and tar instead.
-func TestSCPDiagnosticQualified(t *testing.T) {
-	norm := func(b []byte) string { return strings.Join(strings.Fields(string(b)), " ") }
-	topic, ok := docs.Topic("ssh")
-	if !ok {
-		t.Fatal(`Topic("ssh") missing`)
-	}
-	skill, err := os.ReadFile(filepath.Join("..", "..", "skill", "references", "ssh.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, c := range map[string]struct {
-		text string
-		want []string
-	}{
-		"docs topic ssh": {norm(topic), []string{
-			"Plain `scp` and `sftp` run the system `ssh` (`/usr/bin/ssh`), not bx",
-			"When directed through bx with `-S` and bx's `ssh` link",
-			"use `rsync -e 'bx ssh'` or `tar` over `bx ssh`",
-		}},
-		"skill reference ssh.md": {norm(skill), []string{
-			"Plain scp runs the system ssh, not bx",
-			"directed through bx (`-S` with bx's `ssh` link)",
-			"Use `rsync -e 'bx ssh'` or tar over `bx ssh` instead",
-		}},
-	} {
-		for _, w := range c.want {
-			if !strings.Contains(c.text, w) {
-				t.Errorf("%s does not say %q", name, w)
-			}
-		}
-	}
-}
-
 // TestGitDroppedConnectionQualified checks what the SSH docs and the agent
 // skill say about a git fetch or push whose grant ends: the SSH helper's
 // line and exit status, and git's own result only as depending on how far

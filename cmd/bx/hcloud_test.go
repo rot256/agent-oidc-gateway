@@ -14,8 +14,17 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/rot256/agent-oidc-gateway/internal/localproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/wsguard"
+	"golang.org/x/sys/unix"
 )
+
+func testToolRelay(t *testing.T) *gwclient.ToolRelay {
+	t.Helper()
+	p := new(gwclient.ToolRelay)
+	t.Cleanup(p.Close)
+	return p
+}
 
 func TestHCloudNativeEntry(t *testing.T) {
 	root := t.TempDir()
@@ -141,7 +150,7 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 	}
 	prepareToken := func() string {
 		t.Helper()
-		wiring, err := gwclient.PrepareHCloud(t.Context(), gwclient.SessionOptions{Cwd: dir, Getenv: getenv, Now: gateway.Now})
+		wiring, err := testToolRelay(t).PrepareHCloud(t.Context(), gwclient.SessionOptions{Cwd: dir, Getenv: getenv, Now: gateway.Now})
 		if err != nil {
 			t.Fatalf("PrepareHCloud failed: %v", err)
 		}
@@ -156,8 +165,8 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 	gateway.Advance(25 * time.Hour)
 	gateway.renewalOffline.Store(true)
 	first := prepareToken()
-	if second := prepareToken(); first != second {
-		t.Fatal("PrepareHCloud did not reuse the live Baxter bearer")
+	if second := prepareToken(); first == second {
+		t.Fatal("two invocations shared a local authorization value")
 	}
 	if gateway.offlineRenewals.Load() == 0 {
 		t.Fatal("expected a stale but valid leaf to attempt renewal")
@@ -172,53 +181,17 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 	if _, err := os.Stat(bearerCache); !os.IsNotExist(err) {
 		t.Fatalf("unexpected fixed-bearers.json created: err=%v", err)
 	}
-	// Verify service CA is written to a content-addressed path per generation (0700 dir, 0600 file),
-	// and keeps distinct CA bundles separate.
-	wantCADir := filepath.Join(dir, ".bx", "gens", genID, "cfg")
-	caGetenv := func(key string) string {
-		if key == gwclient.EnvServiceCAFile {
-			return gateway.pinFile
-		}
-		return getenv(key)
-	}
-	caWiring, err := gwclient.PrepareHCloud(t.Context(), gwclient.SessionOptions{Cwd: dir, Getenv: caGetenv, Now: gateway.Now})
+	// The local CA must exist only in the inherited, sealed file.
+	relay := testToolRelay(t)
+	wiring, err := relay.PrepareHCloud(t.Context(), gwclient.SessionOptions{Cwd: dir, Getenv: getenv, Now: gateway.Now})
 	if err != nil {
-		t.Fatalf("PrepareHCloud with service CA: %v", err)
+		t.Fatal(err)
 	}
-	var caPath string
-	for _, kv := range caWiring.Environ(nil) {
-		if v, ok := strings.CutPrefix(kv, "SSL_CERT_FILE="); ok {
-			caPath = v
-		}
+	if !slices.Contains(wiring.Environ(nil), "SSL_CERT_FILE="+localproxy.ChildCAPath) || len(relay.ChildFiles()) != 1 {
+		t.Fatal("hcloud CA was not wired to the supervised child")
 	}
-	if filepath.Dir(caPath) != wantCADir || !strings.HasPrefix(filepath.Base(caPath), "ca-bundle-") || !strings.HasSuffix(caPath, ".pem") {
-		t.Fatalf("SSL_CERT_FILE = %q, want %s/ca-bundle-<hash>.pem", caPath, wantCADir)
-	}
-	if info, err := os.Lstat(caPath); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("CA bundle stat = %v (err=%v), want 0600", info, err)
-	}
-	// A different SSL_CERT_FILE input writes a distinct bundle without clobbering the first.
-	caDevNullGetenv := func(key string) string {
-		if key == "SSL_CERT_FILE" {
-			return "/dev/null"
-		}
-		return caGetenv(key)
-	}
-	caWiring2, err := gwclient.PrepareHCloud(t.Context(), gwclient.SessionOptions{Cwd: dir, Getenv: caDevNullGetenv, Now: gateway.Now})
-	if err != nil {
-		t.Fatalf("PrepareHCloud with SSL_CERT_FILE=/dev/null: %v", err)
-	}
-	var caPath2 string
-	for _, kv := range caWiring2.Environ(nil) {
-		if v, ok := strings.CutPrefix(kv, "SSL_CERT_FILE="); ok {
-			caPath2 = v
-		}
-	}
-	if filepath.Dir(caPath2) != wantCADir || !strings.HasPrefix(filepath.Base(caPath2), "ca-bundle-") || !strings.HasSuffix(caPath2, ".pem") {
-		t.Fatalf("second SSL_CERT_FILE = %q, want %s/ca-bundle-<hash>.pem", caPath2, wantCADir)
-	}
-	if _, err := os.Stat(caPath); err != nil {
-		t.Fatalf("first CA bundle disappeared after second run: %v", err)
+	if _, err := relay.ChildFiles()[0].WriteAt([]byte("replace"), 0); !errors.Is(err, unix.EPERM) {
+		t.Fatalf("CA file was not sealed: %v", err)
 	}
 
 	gateway.Advance(7 * 24 * time.Hour)
@@ -229,7 +202,7 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 		return getenv(key)
 	}
 	trueBin := testTrueBin(t)
-	child, err := gwclient.PrepareRun(t.Context(), gwclient.SessionOptions{Cwd: dir, Getenv: env, Now: gateway.Now},
+	child, err := testToolRelay(t).PrepareRun(t.Context(), gwclient.SessionOptions{Cwd: dir, Getenv: env, Now: gateway.Now},
 		trueBin, []string{trueBin}, []string{"KEEP=value", "HOME=/caller/home", "AWS_ACCESS_KEY_ID=ambient"})
 	if err != nil || !slices.Contains(child, "KEEP=value") ||
 		!slices.Contains(child, "HOME=/caller/home") || !slices.Contains(child, "AWS_SHARED_CREDENTIALS_FILE=/dev/null") ||
@@ -272,8 +245,8 @@ func TestExecPreservesSignalDeath(t *testing.T) {
 	}
 	gwBin := buildAWSFixtureGW(t, t.TempDir())
 	binDir := t.TempDir()
-	// Script prints its PID and sleeps so we can verify both exec (same PID)
-	// and signal death (SIGINT kills the process directly instead of exit 130).
+	// With a local relay bx stays alive to serve the child. In both modes
+	// the caller should observe signal death and no child left running.
 	const probeScript = "#!/bin/sh\necho $$\nexec sleep 30\n"
 	for _, name := range []string{"aws", "hcloud", "probe"} {
 		p := filepath.Join(binDir, name)
@@ -322,11 +295,6 @@ func TestExecPreservesSignalDeath(t *testing.T) {
 				_ = cmd.Wait()
 				t.Fatalf("parse child PID %q: %v", string(pidLine[:n]), err)
 			}
-			if childPID != cmd.Process.Pid {
-				_ = cmd.Process.Kill()
-				_ = cmd.Wait()
-				t.Fatalf("expected syscall.Exec (PID %d), got child PID %d", cmd.Process.Pid, childPID)
-			}
 			if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
 				t.Fatal(err)
 			}
@@ -338,6 +306,9 @@ func TestExecPreservesSignalDeath(t *testing.T) {
 			ws, ok := exitErr.Sys().(syscall.WaitStatus)
 			if !ok || !ws.Signaled() || ws.Signal() != syscall.SIGINT {
 				t.Fatalf("expected death by SIGINT, got wait status %v (exit=%d, stderr=%q)", ws, exitErr.ExitCode(), stderr.String())
+			}
+			if err := syscall.Kill(childPID, 0); !errors.Is(err, syscall.ESRCH) {
+				t.Fatalf("tool PID %d still present after SIGINT: %v", childPID, err)
 			}
 		})
 	}

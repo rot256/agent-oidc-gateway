@@ -2,7 +2,6 @@ package gwclient
 
 import (
 	"bytes"
-	"context"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -27,18 +26,10 @@ var systemCAFiles = []string{
 	"/etc/ssl/cert.pem",
 }
 
-func (s *GatewaySession) publishServiceCA(ctx context.Context, bundle []byte) (string, error) {
-	if bundle == nil {
-		return "", nil
-	}
-	name := caBundleFilename(bundle)
-	return s.Workspace.writeGeneratedConfig(ctx, s.generation().ID, name, bundle)
-}
-
 // readServiceCA reads the certificates of BX_CA_FILE; nil for "system".
 func readServiceCA(getenv GetenvFunc) ([]byte, error) {
 	servicePath := getenv(EnvServiceCAFile)
-	if servicePath == "system" {
+	if servicePath == "" || servicePath == "system" {
 		return nil, nil
 	}
 	if validateCleanAbsPath(servicePath) != nil {
@@ -53,11 +44,11 @@ func readServiceCA(getenv GetenvFunc) ([]byte, error) {
 
 // nodeExtraCABundle returns the file for Node's NODE_EXTRA_CA_CERTS, which
 // Node adds to its own roots: the certificates of the agent's
-// NODE_EXTRA_CA_CERTS file, if set, then Baxter service CA. nil for
-// BX_CA_FILE=system, which leaves the agent's setting alone.
+// NODE_EXTRA_CA_CERTS file, if set, then the optional service CA.
+// The relay appends its own certificate even with BX_CA_FILE=system.
 func nodeExtraCABundle(getenv GetenvFunc) ([]byte, error) {
 	service, err := readServiceCA(getenv)
-	if service == nil || err != nil {
+	if err != nil {
 		return nil, err
 	}
 	var extra []byte
@@ -71,7 +62,7 @@ func nodeExtraCABundle(getenv GetenvFunc) ([]byte, error) {
 
 func serviceCABundle(getenv GetenvFunc) ([]byte, error) {
 	service, err := readServiceCA(getenv)
-	if service == nil || err != nil {
+	if err != nil {
 		return nil, err
 	}
 	if getenv("SSL_CERT_FILE") == "/dev/null" {

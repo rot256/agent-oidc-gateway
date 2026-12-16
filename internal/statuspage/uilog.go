@@ -56,7 +56,6 @@ var operatorUILogEvents = map[string]struct{}{
 	"intent_revoked":                 {},
 	"intent_revoked_policy_change":   {},
 	"session_revoked":                {},
-	"ssh_listener_started":           {},
 	"status_cert_reload_failed":      {},
 	"status_cert_reloaded":           {},
 	"status_listener_started":        {},

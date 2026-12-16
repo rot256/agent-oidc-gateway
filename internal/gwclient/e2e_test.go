@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
+
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
@@ -47,8 +49,10 @@ type testGateway struct {
 	maxAge time.Duration
 
 	svc    *enroll.Service
-	server *http.Server
-	ln     net.Listener
+	server struct {
+		*tlsutil.AgentQUIC
+		Handler http.Handler
+	}
 
 	requestHits atomic.Int64
 	enrollHits  atomic.Int64
@@ -60,14 +64,11 @@ type testGateway struct {
 	liveGrants               []RequestPairResult
 	signingPublicKey         string
 	commitIdentity           *CommitIdentityCapability
-	sshHost                  string
-	sshPort                  int
-	knownHostsPath           string
 	signCommitRefused        bool
 	signTagRefused           bool
 	signCommitRequiresIntent bool
 	signTagRequiresIntent    bool
-	sshCertHandler           http.HandlerFunc
+	signHandler              http.HandlerFunc
 	renewHandler             http.HandlerFunc
 	awsHandler               http.HandlerFunc
 	rawHandler               http.HandlerFunc
@@ -179,13 +180,8 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 		}
 		return cfg, nil
 	}
-	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("net.Listen: %v", err)
-	}
-	ln := tls.NewListener(rawLn, tlsCfg)
-	gw.ln = ln
-	gw.origin = "https://" + ln.Addr().String()
+	ln := quictest.Listen(t)
+	gw.origin = "https://" + ln.LocalAddr().String()
 
 	if err := gw.svc.Unlock(gw.runtimeConfig(nil, 7*24*time.Hour, 30*24*time.Hour)); err != nil {
 		_ = ln.Close()
@@ -254,9 +250,6 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 		grants := make([]RequestPairResult, len(gw.liveGrants))
 		copy(grants, gw.liveGrants)
 		signPub := gw.signingPublicKey
-		sshHost := gw.sshHost
-		sshPort := gw.sshPort
-		knownHosts := gw.knownHostsPath
 		signCommitRefused := gw.signCommitRefused
 		signTagRefused := gw.signTagRefused
 		signCommitRequiresIntent := gw.signCommitRequiresIntent
@@ -267,14 +260,6 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 			commitIdent = &cp
 		}
 		gw.mu.Unlock()
-		var agentCap *AgentCapability
-		if sshHost != "" || sshPort != 0 || knownHosts != "" {
-			agentCap = &AgentCapability{
-				SSHHost:        sshHost,
-				SSHPort:        sshPort,
-				KnownHostsPath: knownHosts,
-			}
-		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -286,7 +271,6 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 			NotBefore:                p.NotBefore(),
 			NotAfter:                 p.NotAfter(),
 			EnrollmentExpiresAt:      exp,
-			Agent:                    agentCap,
 			Permissions:              []PermissionCapability{},
 			RepoPolicies:             []RepoPolicyCapability{},
 			Boxes:                    []BoxCapability{},
@@ -305,9 +289,9 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 			LiveGrants:   grants,
 		})
 	})
-	mux.HandleFunc(RouteSSHCert, func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /gw/v1/sign/", func(w http.ResponseWriter, r *http.Request) {
 		gw.mu.Lock()
-		h := gw.sshCertHandler
+		h := gw.signHandler
 		gw.mu.Unlock()
 		if h == nil {
 			http.NotFound(w, r)
@@ -346,13 +330,13 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 		fmt.Fprintf(w, `{"name":%q,"principal_id":%q,"leaf_hex":%q}`, p.Name(), p.ID(), hex.EncodeToString(p.LeafDER()))
 	})
 
-	gw.server = &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gw.requestHits.Add(1)
 		mux.ServeHTTP(w, r)
-	})}
-	go func() {
-		_ = gw.server.Serve(ln)
-	}()
+	})
+	gw.server.AgentQUIC = quictest.Serve(t, ln, tlsCfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gw.server.Handler.ServeHTTP(w, r)
+	}), nil)
 
 	t.Cleanup(func() {
 		_ = gw.server.Close()

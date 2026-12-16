@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,7 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/crypto/ssh"
+	"github.com/quic-go/quic-go"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agenthttp"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
@@ -97,41 +98,26 @@ type runningGateway struct {
 	statusReloader *tlsutil.CertReloader
 	agentReloader  *tlsutil.CertReloader
 	statusServer   *http.Server
-	agentServer    *http.Server
+	agentServer    *tlsutil.AgentQUIC
 	agentHandler   *agenthttp.Handler
 	statusAddr     string
 	agentAddr      string
 	sshMu          sync.Mutex
 	sshClosed      bool
 	sshServer      *sshgw.Server
-	sshListener    net.Listener
 	gitHandler     *gitgw.Handler
-	// statusListener and agentListener are closed by shutdown too, in
-	// case their server's Serve has not taken them over yet.
 	statusListener net.Listener
-	agentListener  net.Listener
 	maxSSHConns    int
-	inheritedSSH   net.Listener
-	// sshBound, set only by tests, runs right after the SSH listener is
-	// bound, before it is published.
-	sshBound func(addr string)
-	doneCh   chan struct{}
-	stopOnce sync.Once
-	reloadCh chan struct{}
-	errCh    chan error
+	doneCh         chan struct{}
+	stopOnce       sync.Once
+	reloadCh       chan struct{}
+	errCh          chan error
 }
 
 func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) error {
 	if cfg == nil {
 		return nil
 	}
-	if strings.TrimSpace(cfg.SSH.Addr) == "" {
-		if g.inheritedSSH != nil {
-			return fmt.Errorf("-ssh-fd without ssh.addr: %w", ErrUnusedListenerFD)
-		}
-		return nil
-	}
-
 	gitHandler, err := g.newGitHandler(cfg, log)
 	if err != nil {
 		return err
@@ -141,21 +127,17 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 	if sshMaxConns <= 0 {
 		sshMaxConns = defaultMaxSSHConnections
 	}
-	sshCfg := sshgw.Config{
-		HostKeyPEM:     cfg.SSH.HostKey.Reveal(),
-		CAKeyPEM:       cfg.SSH.CAKey.Reveal(),
-		MaxConnections: sshMaxConns,
-	}
+	sshCfg := sshgw.Config{MaxConnections: sshMaxConns}
 	if gitHandler != nil {
 		sshCfg.GitHandler = gitHandler
 	}
-	sshSrv, err := sshgw.NewServer(sshCfg, g.svc, log)
+	sshSrv, err := sshgw.NewRelay(sshCfg, g.svc, log)
 	if err != nil {
 		closeGitHandler(gitHandler)
 		return fmt.Errorf("initialize ssh server: %w", err)
 	}
-	// Bind and publish the listener under sshMu, so a shutdown either
-	// runs first (and nothing is bound) or sees the listener and closes it.
+	// Publish the relay only after the unlocked policy is ready. Shutdown
+	// and session handoff are serialized by the same lock.
 	g.sshMu.Lock()
 	if g.sshClosed {
 		g.sshMu.Unlock()
@@ -163,34 +145,21 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 		closeGitHandler(gitHandler)
 		return nil
 	}
-	sshLn, err := bindTCP("ssh", g.inheritedSSH, cfg.SSH.Addr)
-	if err == nil && g.sshBound != nil {
-		g.sshBound(addrString(sshLn))
-	}
-	if err != nil {
-		g.sshMu.Unlock()
-		_ = sshSrv.Close()
-		closeGitHandler(gitHandler)
-		return fmt.Errorf("listen ssh on %s: %w", cfg.SSH.Addr, err)
-	}
 	g.sshServer = sshSrv
-	g.sshListener = sshLn
 	g.gitHandler = gitHandler
-	addr := addrString(sshLn)
 	g.sshMu.Unlock()
-
-	log.Info("ssh_listener_started",
-		"addr", addr,
-		"host_key_fingerprint", ssh.FingerprintSHA256(sshSrv.HostPublicKey()),
-	)
-	go func() {
-		// net.ErrClosed is the server shutting down (Serve called after
-		// Close), not a failure.
-		if err := sshSrv.Serve(sshLn); err != nil && !errors.Is(err, net.ErrClosed) {
-			g.errCh <- fmt.Errorf("ssh listener: %w", err)
-		}
-	}()
 	return nil
+}
+
+func (g *runningGateway) serveSSH(conn *quic.Conn) {
+	g.sshMu.Lock()
+	s := g.sshServer
+	g.sshMu.Unlock()
+	if s == nil {
+		_ = conn.CloseWithError(1, "SSH unavailable")
+		return
+	}
+	s.ServeQUIC(conn)
 }
 
 func classifyCertReloadError(err error) string {
@@ -239,24 +208,15 @@ func (g *runningGateway) shutdown(ctx context.Context) error {
 	g.sshMu.Lock()
 	g.sshClosed = true
 	sshSrv := g.sshServer
-	sshLn := g.sshListener
-	// An inherited SSH listener is owned by Baxter from startup, before
-	// unlock binds the server to it.
-	inheritedSSH := g.inheritedSSH
 	gitHandler := g.gitHandler
 	g.sshServer = nil
-	g.sshListener = nil
 	g.gitHandler = nil
 	g.sshMu.Unlock()
 	if sshSrv != nil {
 		_ = sshSrv.Close()
 	}
-	// Release the listener before returning, also when Serve has not
-	// started yet (and so Close did not close it).
-	for _, ln := range []net.Listener{sshLn, inheritedSSH} {
-		if ln != nil {
-			_ = ln.Close()
-		}
+	if g.agentServer != nil {
+		_ = g.agentServer.Close()
 	}
 	closeGitHandler(gitHandler)
 	var closeErr error
@@ -266,19 +226,14 @@ func (g *runningGateway) shutdown(ctx context.Context) error {
 	if g.statusServer != nil {
 		_ = g.statusServer.Shutdown(ctx)
 	}
-	if g.agentServer != nil {
-		_ = g.agentServer.Shutdown(ctx)
-	}
 	if scopeStopDone != nil {
 		<-scopeStopDone
 	}
 	if g.agentHandler != nil {
 		g.agentHandler.CloseIdleConnections()
 	}
-	for _, ln := range []net.Listener{g.statusListener, g.agentListener} {
-		if ln != nil {
-			_ = ln.Close()
-		}
+	if g.statusListener != nil {
+		_ = g.statusListener.Close()
 	}
 	return closeErr
 }
@@ -314,8 +269,7 @@ func main() {
 		unlockFlag     = flag.String("unlock", "", "optional comma-separated principals (user:<name>,idp:<group>) allowed to unlock while locked")
 		uiAgeRecips    = flag.String("ui-age-recipients", "", "comma-separated age recipients permitted via pasted key on the unlock page")
 		statusFD       = flag.Int("status-page-fd", -1, "optional inherited TCP listener fd for status-page.addr")
-		agentFD        = flag.Int("listen-fd", -1, "optional inherited TCP listener fd for listen.addr")
-		sshFD          = flag.Int("ssh-fd", -1, "optional inherited TCP listener fd for ssh.addr")
+		agentFD        = flag.Int("listen-fd", -1, "optional inherited UDP socket fd for listen.addr")
 		ageKeyFiles    stringSliceFlag
 	)
 	flag.Var(&ageKeyFiles, "age-key-file", "path to a plain age identity file (repeatable)")
@@ -341,7 +295,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	inherited, err := inheritListenerFDs(*statusFD, *agentFD, *sshFD)
+	inherited, err := inheritListenerFDs(*statusFD, *agentFD)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "baxter: %v\n", err)
 		os.Exit(1)
@@ -594,14 +548,14 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		log.LogTLSHandshakeError("status", err)
 	})
 
-	// Bind the agent HTTPS listener immediately when cert/key are available.
+	// Prepare the agent QUIC endpoint as soon as the TLS files are available.
 	// Support both external key file paths (reloadable on SIGHUP, works while
 	// locked) and inline decrypted private key PEM from SOPS without ever
 	// passing key material to os.Stat or echoing it in errors (§3, §12a).
 
 	var (
 		agentReloader *tlsutil.CertReloader
-		agentLn       net.Listener
+		agentTLS      *tls.Config
 	)
 	agentTLSOpts := svc.AgentTLSOptions()
 	agentTLSOpts.MaxConnections = opts.maxAgentConns
@@ -617,35 +571,32 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 			_ = svc.Close()
 			return nil, cfgval.Check("load agent listener inline TLS key pair failed", fmt.Errorf("load agent listener inline TLS key pair: %w", err))
 		}
-		agentLn, err = listenAgent(opts.inherited.agent, statusBS.ListenAddr, func(raw net.Listener) (net.Listener, error) {
-			return tlsutil.WrapAgent(raw, cert, agentTLSOpts)
-		})
+		agentTLS, err = tlsutil.AgentServerConfig(cert, agentTLSOpts)
 		if err != nil {
 			_ = statusLn.Close()
 			_ = svc.Close()
-			return nil, inheritedListenerCheck("listen agent endpoint failed", fmt.Errorf("listen agent endpoint on %s: %w", statusBS.ListenAddr, err))
+			return nil, cfgval.Check("configure agent TLS failed", err)
 		}
 	} else {
-		var err error
 		agentReloader, err = tlsutil.NewCertReloader(statusBS.ListenCert, statusBS.ListenKey.Reveal())
 		if err != nil {
 			_ = statusLn.Close()
 			_ = svc.Close()
 			return nil, cfgval.Check("load agent listener TLS certificate failed", fmt.Errorf("load agent listener TLS certificate: %w", err))
 		}
-		agentLn, err = listenAgent(opts.inherited.agent, statusBS.ListenAddr, func(raw net.Listener) (net.Listener, error) {
-			return tlsutil.WrapAgentWithReloader(raw, agentReloader, agentTLSOpts)
-		})
+		agentTLS, err = tlsutil.AgentServerConfigWithReloader(agentReloader, agentTLSOpts)
 		if err != nil {
 			_ = statusLn.Close()
 			_ = svc.Close()
-			return nil, inheritedListenerCheck("listen agent endpoint failed", fmt.Errorf("listen agent endpoint on %s: %w", statusBS.ListenAddr, err))
+			return nil, cfgval.Check("configure agent TLS failed", err)
 		}
 	}
-	agentLn = tlsutil.WrapHandshakeListener(agentLn, tlsutil.DefaultHandshakeTimeout, func(err error) {
-		log.LogTLSHandshakeError("agent", err)
-	})
-
+	udp, err := bindAgent(opts.inherited.agent, statusBS.ListenAddr)
+	if err != nil {
+		_ = statusLn.Close()
+		_ = svc.Close()
+		return nil, inheritedListenerCheck("listen agent endpoint failed", fmt.Errorf("listen agent endpoint on %s: %w", statusBS.ListenAddr, err))
+	}
 	errCh := make(chan error, 3)
 
 	effectiveBaseURL := statusBS.EffectiveBaseURL()
@@ -653,7 +604,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		effectiveBaseURL = (&url.URL{Scheme: "https", Host: statusLn.Addr().String()}).String()
 	}
 	if err := cfgval.ValidateHTTPSOrigin("status-page.base-url", effectiveBaseURL); err != nil {
-		_ = agentLn.Close()
+		_ = udp.Close()
 		_ = statusLn.Close()
 		_ = svc.Close()
 		return nil, err
@@ -691,24 +642,29 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		ghOpts = append(ghOpts, github.WithHTTPClient(opts.githubHTTPClient))
 	}
 	agentHandler := agenthttp.NewWithGitHubOptions(svc, log, ghOpts)
-	agentSrv := agenthttp.NewServer(agentHandler)
 
 	gw := &runningGateway{
 		svc:            svc,
 		statusReloader: statusReloader,
 		agentReloader:  agentReloader,
 		statusServer:   statusSrv,
-		agentServer:    agentSrv,
 		agentHandler:   agentHandler,
 		statusAddr:     addrString(statusLn),
-		agentAddr:      addrString(agentLn),
+		agentAddr:      udp.LocalAddr().String(),
 		statusListener: statusLn,
-		agentListener:  agentLn,
 		maxSSHConns:    opts.maxSSHConns,
-		inheritedSSH:   opts.inherited.ssh,
 		doneCh:         make(chan struct{}),
 		reloadCh:       make(chan struct{}, 1),
 		errCh:          errCh,
+	}
+
+	gw.agentServer, err = tlsutil.ListenQUIC(udp, agentTLS, agentHandler, gw.serveSSH, agentTLSOpts.MaxConnections)
+	if err != nil {
+		agentHandler.CloseIdleConnections()
+		_ = udp.Close()
+		_ = statusLn.Close()
+		_ = svc.Close()
+		return nil, cfgval.Check("start agent QUIC endpoint failed", err)
 	}
 
 	unlockedAtStartup := false
@@ -719,10 +675,10 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		unlockedAtStartup = true
 		if err := gw.startSSH(cfg, log); err != nil {
 			agentHandler.CloseIdleConnections()
-			_ = agentLn.Close()
+			_ = gw.agentServer.Close()
 			_ = statusLn.Close()
 			_ = svc.Close()
-			return nil, inheritedListenerCheck("start SSH listener failed", err)
+			return nil, inheritedListenerCheck("start SSH relay failed", err)
 		}
 	}
 
@@ -735,7 +691,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 
 	log.Info("agent_listener_started", "addr", gw.agentAddr, "locked", svc.IsLocked(), "version", buildinfo.Version)
 	go func() {
-		if err := agentSrv.Serve(agentLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := gw.agentServer.Serve(); err != nil {
 			errCh <- fmt.Errorf("agent listener: %w", err)
 		}
 	}()
@@ -782,19 +738,6 @@ func recoverHTTPMiddleware(log *auditlog.Logger, server string, next http.Handle
 
 // listenAgent binds (or takes the inherited) agent listener and wraps it in
 // the agent mTLS configuration.
-func listenAgent(inherited net.Listener, addr string, wrap func(net.Listener) (net.Listener, error)) (net.Listener, error) {
-	raw, err := bindTCP("listen", inherited, addr)
-	if err != nil {
-		return nil, err
-	}
-	ln, err := wrap(raw)
-	if err != nil {
-		_ = raw.Close()
-		return nil, err
-	}
-	return ln, nil
-}
-
 func addrString(ln net.Listener) string {
 	if ln == nil || ln.Addr() == nil {
 		return ""

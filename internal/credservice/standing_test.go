@@ -174,7 +174,7 @@ func TestStandingAccessGitAndSSH(t *testing.T) {
 func TestStandingAccessBearers(t *testing.T) {
 	mgr, log := newStandingManager(t, standingConfig(t))
 	peer, identity := enrollTestPeer(t, mgr)
-	ctx := bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil))
+	ctx := forwardingContext(bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil)), identity)
 
 	tok := controlResult[bearerOutput](t, control(mgr, t.Context(), peer, http.MethodPost, routeBearers,
 		`{"audience":"token/`+concSecret+`@`+concSecretDest+`"}`), http.StatusOK)
@@ -207,7 +207,7 @@ func TestStandingAccessCloudflareBearer(t *testing.T) {
 	peer, identity := enrollTestPeer(t, mgr)
 	b := controlResult[bearerOutput](t, control(mgr, t.Context(), peer, http.MethodPost, routeBearers,
 		`{"audience":"cloudflare/dns@example.com"}`), http.StatusOK)
-	ctx := bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil))
+	ctx := forwardingContext(bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil)), identity)
 	auth, err := mgr.AuthorizeToken(ctx, b.Token, fake.Server.URL, nil)
 	if err != nil {
 		t.Fatal(err)

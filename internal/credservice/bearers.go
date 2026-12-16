@@ -358,7 +358,7 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 	if !ok || (input.GrantID != "" && !validGrantID(input.GrantID)) {
 		return writeControlError(w, http.StatusBadRequest, errcode.InvalidAudience, "Specify an exact audience and a grant ID when needed. See /gw/v1/docs/bearers.", nil)
 	}
-	ctx := bearer.RequestContext(r)
+	ctx := forwardingContext(bearer.RequestContext(r), identity)
 	if !bearer.PeerIP(ctx).IsValid() {
 		return writeControlError(w, http.StatusUnauthorized, errcode.InvalidPeer, "A TLS transport peer address is required.", nil)
 	}
@@ -534,7 +534,7 @@ func (c *memoryCore) serveBearerStatus(w http.ResponseWriter, r *http.Request, i
 	if !ok {
 		return writeControlError(w, http.StatusBadRequest, errcode.InvalidAudience, "Specify an exact audience. See /gw/v1/docs/bearers.", nil)
 	}
-	status, err := c.getBearerStatus(bearer.RequestContext(r), identity, id, aud, includeValue)
+	status, err := c.getBearerStatus(forwardingContext(bearer.RequestContext(r), identity), identity, id, aud, includeValue)
 	if errors.Is(err, errBearerNotFound) {
 		return writeControlError(w, http.StatusNotFound, errcode.BearerNotFound, "Bearer not found.", nil)
 	}
@@ -605,12 +605,35 @@ func (c *memoryCore) bearerLiveLocked(b *derivedBearer, now time.Time) bool {
 	return s.grants[b.grant.id] == b.grant
 }
 
+type forwardingIdentityKey struct{}
+
+func forwardingContext(ctx context.Context, identity Identity) context.Context {
+	return context.WithValue(ctx, forwardingIdentityKey{}, identity)
+}
+
+// AdmitForwarding authenticates the QUIC peer before any provider routing.
+// A local tool's forwarding selector never substitutes for the enrolled agent.
+func (m *Manager) AdmitForwarding(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
+	identity, err := m.Admit(r)
+	if err != nil {
+		writeOperationError(w, err)
+		return nil, false
+	}
+	return r.WithContext(forwardingContext(r.Context(), identity)), true
+}
+
+func (c *memoryCore) bearerOwnerLocked(ctx context.Context, b *derivedBearer, now time.Time) bool {
+	identity, ok := ctx.Value(forwardingIdentityKey{}).(Identity)
+	return ok && c.checkIdentityLocked(identity, now) == nil && identity.ID() == b.slot.principal.ID()
+}
+
 func (c *memoryCore) lookupBearerLocked(ctx context.Context, raw string) (*derivedBearer, error) {
 	if c.isClosedLocked() {
 		return nil, ErrClosed
 	}
 	b := c.bearers[sha256.Sum256([]byte(raw))]
-	if !c.bearerLiveLocked(b, c.now().UTC()) {
+	now := c.now().UTC()
+	if !c.bearerLiveLocked(b, now) || !c.bearerOwnerLocked(ctx, b, now) {
 		return nil, ErrInvalidToken
 	}
 	if b.peer != bearer.PeerIP(ctx) {
@@ -621,7 +644,7 @@ func (c *memoryCore) lookupBearerLocked(ctx context.Context, raw string) (*deriv
 }
 
 func (c *memoryCore) canUseBearerLocked(ctx context.Context, b *derivedBearer, now time.Time) bool {
-	return ctx.Err() == nil && !c.isClosedLocked() && b.peer == bearer.PeerIP(ctx) && c.bearerLiveLocked(b, now)
+	return ctx.Err() == nil && !c.isClosedLocked() && b.peer == bearer.PeerIP(ctx) && c.bearerLiveLocked(b, now) && c.bearerOwnerLocked(ctx, b, now)
 }
 
 func (c *memoryCore) recordBearerUseLocked(b *derivedBearer, g *grantState, now time.Time) {

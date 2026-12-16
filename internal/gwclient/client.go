@@ -694,10 +694,9 @@ func newSessionMTLSClient(
 ) (*http.Client, error) {
 	opts.ClientCert = cert
 	opts.Now = nowFn
-	return tlsutil.NewPinnedGatewayHTTPClient(
+	return tlsutil.NewPinnedHTTP3Client(
 		endpoint.Origin,
 		endpoint.ServerPins,
-		endpoint.ProxyDialer,
 		opts,
 	)
 }

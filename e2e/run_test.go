@@ -4,15 +4,19 @@ package e2e_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -46,6 +50,33 @@ func runTestEnv(home string, gateway lifecycle) []string {
 	}
 }
 
+// Count distinct response IDs so reuse is observable without inspecting logs.
+type bearerIssues struct {
+	issued sync.Map
+	unique atomic.Int32
+}
+
+func (b *bearerIssues) count() int { return int(b.unique.Load()) }
+
+func (b *bearerIssues) record(t *testing.T, w http.ResponseWriter, r *http.Request, next http.Handler) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	next.ServeHTTP(rec, r)
+	if rec.Code == http.StatusOK || rec.Code == http.StatusCreated {
+		var result struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || result.ID == "" {
+			t.Error("successful bearer response without ID")
+		} else if _, seen := b.issued.LoadOrStore(result.ID, true); !seen {
+			b.unique.Add(1)
+		}
+	}
+	maps.Copy(w.Header(), rec.Header())
+	w.WriteHeader(rec.Code)
+	_, _ = w.Write(rec.Body.Bytes())
+}
+
 func TestIntegrationRunForwarding(t *testing.T) {
 	root := t.TempDir()
 	gw := buildRunGW(t, root)
@@ -57,11 +88,14 @@ func TestIntegrationRunForwarding(t *testing.T) {
 		}
 	}
 	var mints, deletes atomic.Int32
-	f := newBearerFixture(t, time.Hour, func(s *http.Server) {
-		next := s.Handler
-		s.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var issues bearerIssues
+	issuedBearers := issues.count
+	f := newBearerFixture(t, time.Hour, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodPost && r.URL.Path == bearerRoute {
 				mints.Add(1)
+				issues.record(t, w, r, next)
+				return
 			}
 			if r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, bearerRoute+"/") {
 				deletes.Add(1)
@@ -141,11 +175,6 @@ func TestIntegrationRunForwarding(t *testing.T) {
 
 	grant("token:use="+selector, "cloudflare:dns=example.com", "hcloud:read=fixture")
 
-	// Count actual bearer mints via audit events; gw asks Baxter to reuse
-	// live bearers instead of deleting them after each run.
-	issuedBearers := func() int {
-		return strings.Count(f.log.String(), `"msg":"bearer_issued"`)
-	}
 	got := run([]string{envRef, "Z=bxref:token/fixture@https://other.example"}, "run", "/bin/sh", "-c", "echo launched")
 	if got.code != 4 || got.out != "" || issuedBearers() != 1 || deletes.Load() != 0 {
 		t.Fatalf("later denial: got exit %d, %d issued, %d deletes", got.code, issuedBearers(), deletes.Load())
@@ -171,7 +200,7 @@ func TestIntegrationRunForwarding(t *testing.T) {
 	}
 
 	must([]string{envRef, "BX_CA_FILE=system"}, "run", "/bin/sh", "-c", `
-test -n "$V_BX_URL" && test "${V_BX_CA_FILE-unset}" = unset &&
+test -n "$V_BX_URL" && test -r "$V_BX_CA_FILE" &&
     test "$SSL_CERT_FILE" = /dev/null
 `)
 
@@ -197,8 +226,9 @@ test -n "$V_BX_URL" && test "${V_BX_CA_FILE-unset}" = unset &&
 	if project.code != 0 || !strings.HasPrefix(project.out, bearer.HetznerPrefix) || len(project.out) != bearer.HetznerLength {
 		t.Fatal("bx hcloud did not hand off a project bearer")
 	}
-	// Bearers are retained by Baxter until expiry (no client-side delete).
-	f.request(t, f.plain, http.MethodGet, "/hcloud/fixture/v1/servers", project.out, http.StatusOK)
+	// The value given to the child only works on its invocation's relay.
+	f.request(t, f.owner, http.MethodGet, "/hcloud/fixture/v1/servers", project.out, http.StatusUnauthorized)
+	must([]string{"BX_HCLOUD_PROJECT=fixture", "GW_RUN_TEST_CHILD=hcloud"}, "run", executable, childTest)
 
 	startIssued := issuedBearers()
 	for range 65 {
@@ -269,7 +299,7 @@ test -n "$V_BX_URL" && test "${V_BX_CA_FILE-unset}" = unset &&
 		}
 	})
 	replacement := getTokens()
-	if replacement[0] == initial[0] || replacement[1] != initial[1] || issuedBearers() != startIssued+1 {
+	if replacement[0] == initial[0] || replacement[1] == initial[1] || issuedBearers() != startIssued+1 {
 		t.Fatalf("release and regrant did not replace only the dead audience: issued=%d", issuedBearers()-startIssued)
 	}
 	assertNoRunCredentialsOnDisk(t, work, append(initial, replacement...)...)
@@ -284,6 +314,10 @@ func TestRunForwardConsumer(t *testing.T) {
 	mode := os.Getenv("GW_RUN_TEST_CHILD")
 	if mode == "" {
 		t.Skip("subprocess fixture")
+	}
+	if mode == "hcloud" {
+		checkLocalRequest(t, "hcloud", os.Getenv("HCLOUD_TOKEN"), os.Getenv("HCLOUD_ENDPOINT"), os.Getenv("SSL_CERT_FILE"), "/servers", "")
+		return
 	}
 	name := "V"
 	if mode == "gw_token" {
@@ -306,9 +340,14 @@ func checkRunForwardRequest(t *testing.T, name, path, body string) {
 	t.Helper()
 	token, base, ca := os.Getenv(name), os.Getenv(name+"_BX_URL"), os.Getenv(name+"_BX_CA_FILE")
 	if !strings.HasPrefix(token, bearer.ForwardPrefix) || len(token) != bearer.ForwardLength || !filepath.IsAbs(ca) ||
-		!strings.HasPrefix(base, os.Getenv("GW_RUN_TEST_ORIGIN")+"/fwd/https/") {
+		!strings.HasPrefix(base, "https://127.0.0.1:") || !strings.Contains(base, "/fwd/https/") || strings.HasPrefix(base, os.Getenv("GW_RUN_TEST_ORIGIN")+"/") {
 		t.Fatalf("missing or invalid forwarding wiring for %s", name)
 	}
+	checkLocalRequest(t, name, token, base, ca, path, body)
+}
+
+func checkLocalRequest(t *testing.T, name, token, base, ca, path, body string) {
+	t.Helper()
 	// The consuming client opts in to the supplied CA file.
 	pem, err := os.ReadFile(ca)
 	if err != nil {

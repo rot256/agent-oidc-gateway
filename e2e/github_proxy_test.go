@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
+
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
@@ -35,7 +37,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -1008,12 +1009,13 @@ func newConfiguredProxyGateway(t *testing.T, fake *httptest.Server, opts proxyOp
 	if err != nil {
 		t.Fatal(err)
 	}
-	ln, err := tlsutil.WrapAgent(tcptest.Listen(t), cert, svc.AgentTLSOptions())
+	ln := quictest.Listen(t)
+	tlsCfg, err := tlsutil.AgentServerConfig(cert, svc.AgentTLSOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
 	handler := svc.AgentHandler(s.AgentOperations())
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == wire.Route {
 			for _, key := range []string{"Authorization", "Proxy-Authorization", "Cookie"} {
 				if len(r.Header.Values(key)) != 0 {
@@ -1025,9 +1027,8 @@ func newConfiguredProxyGateway(t *testing.T, fake *httptest.Server, opts proxyOp
 			}
 		}
 		handler.ServeHTTP(w, r)
-	})}
-	t.Cleanup(func() { _ = srv.Close() })
-	go func() { _ = srv.Serve(ln) }()
-	f := lifecycle{pki: pki, agentOrigin: fmt.Sprintf("https://%s", ln.Addr())}
+	})
+	quictest.Serve(t, ln, tlsCfg, observe, nil)
+	f := lifecycle{pki: pki, agentOrigin: fmt.Sprintf("https://%s", ln.LocalAddr())}
 	return &bearerFixture{gateway: f, service: svc, plain: f.agent(t, nil), log: log}
 }

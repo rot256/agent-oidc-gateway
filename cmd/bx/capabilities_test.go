@@ -14,12 +14,13 @@ import (
 	"io"
 	"math/big"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
@@ -70,12 +71,9 @@ func TestCLICapabilitiesAndPerClientPolicy(t *testing.T) {
 	}
 	srvTLSCert := tls.Certificate{Certificate: [][]byte{srvDER}, PrivateKey: srvKey}
 
-	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	rawLn := quictest.Listen(t)
 	t.Cleanup(func() { _ = rawLn.Close() })
-	origin := "https://" + rawLn.Addr().String()
+	origin := "https://" + rawLn.LocalAddr().String()
 
 	const (
 		alphaTok = "gwc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ"
@@ -173,9 +171,7 @@ func TestCLICapabilitiesAndPerClientPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: mgr.AgentHandler()}
-	go func() { _ = srv.Serve(tls.NewListener(rawLn, tlsCfg)) }()
-	t.Cleanup(func() { _ = srv.Close() })
+	quictest.Serve(t, rawLn, tlsCfg, mgr.AgentHandler(), nil)
 
 	execAs := func(workDir, tok string, args ...string) (exitCode, string, string) {
 		t.Helper()

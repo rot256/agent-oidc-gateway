@@ -307,7 +307,7 @@ func TestHetznerSelectedGrantDeadlineStopsPendingWrite(t *testing.T) {
 	result := make(chan any, 1)
 	go func() {
 		defer func() { result <- recover() }()
-		proxy.ServeHTTP(w, r)
+		withForwardingPeer(h.svc, peer, proxy).ServeHTTP(w, r)
 	}()
 	awaitHetznerFence(t, w.flushing, "pending downstream flush")
 	select {
@@ -460,11 +460,20 @@ func awaitHetznerFence(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
-func issueRealProjectBearer(t *testing.T, svc *credservice.Manager, project string, pairs ...credservice.PairInput) (string, []*credservice.RequestAccessResult) {
+func withForwardingPeer(svc *credservice.Manager, peer *http.Request, next http.Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.TLS = peer.TLS
+		if req, ok := svc.AdmitForwarding(w, r); ok {
+			next.ServeHTTP(w, req)
+		}
+	}
+}
+
+func issueRealProjectBearer(t *testing.T, svc *credservice.Manager, project string, pairs ...credservice.PairInput) (string, []*credservice.RequestAccessResult, *http.Request) {
 	return issueRealProjectBearerFrom(t, svc, project, "", pairs...)
 }
 
-func issueRealProjectBearerFrom(t *testing.T, svc *credservice.Manager, project, remoteAddr string, pairs ...credservice.PairInput) (string, []*credservice.RequestAccessResult) {
+func issueRealProjectBearerFrom(t *testing.T, svc *credservice.Manager, project, remoteAddr string, pairs ...credservice.PairInput) (string, []*credservice.RequestAccessResult, *http.Request) {
 	t.Helper()
 	handler := svc.AgentHandler()
 	peer, _ := enrolled.Request(t, handler, enrolled.Origin, enrolled.Token)
@@ -496,7 +505,7 @@ func issueRealProjectBearerFrom(t *testing.T, svc *credservice.Manager, project,
 	if err := json.Unmarshal(out.Body.Bytes(), &issued); err != nil || out.Code != http.StatusOK || issued.Token == "" {
 		t.Fatalf("issue project bearer: status=%d body=%q err=%v", out.Code, out.Body.String(), err)
 	}
-	return issued.Token, results
+	return issued.Token, results, peer
 }
 
 func TestConcurrencyPreflightRevokeCancelsFetchAndReleasesLock(t *testing.T) {
@@ -725,8 +734,8 @@ func TestConcurrencyPreflightRevokeCancelsFetchAndReleasesLock(t *testing.T) {
 			proxy := NewHandler(h.svc, nil, WithCloudBaseURL(h.api.cloudBaseURL()), WithUpstreamCA(h.api.caPEM))
 			defer proxy.CloseIdleConnections()
 
-			tok, grants := issueRealProjectBearer(t, h.svc, "staging", tc.pairs...)
-			otherTok, _ := issueRealProjectBearer(t, h.svc, "staging", credservice.PairInput{Permission: "hcloud:write", Target: "staging"})
+			tok, grants, peer := issueRealProjectBearer(t, h.svc, "staging", tc.pairs...)
+			otherTok, _, otherPeer := issueRealProjectBearer(t, h.svc, "staging", credservice.PairInput{Permission: "hcloud:write", Target: "staging"})
 
 			preflightEntered := make(chan struct{})
 			preflightCanceled := make(chan struct{})
@@ -758,7 +767,7 @@ func TestConcurrencyPreflightRevokeCancelsFetchAndReleasesLock(t *testing.T) {
 				}
 				req := httptest.NewRequest(tc.method, enrolled.Origin+tc.path, bodyReader)
 				req.Header.Set("Authorization", "Bearer "+tok)
-				enrolled.WithTLSPeer(proxy).ServeHTTP(rec, req)
+				withForwardingPeer(h.svc, peer, proxy).ServeHTTP(rec, req)
 			}()
 
 			awaitHetznerFence(t, preflightEntered, "preflight GET to reach upstream")
@@ -797,7 +806,7 @@ func TestConcurrencyPreflightRevokeCancelsFetchAndReleasesLock(t *testing.T) {
 				rec2 := httptest.NewRecorder()
 				req2 := httptest.NewRequest(http.MethodPost, enrolled.Origin+"/hcloud/staging/v1/servers/10/actions/poweron", nil)
 				req2.Header.Set("Authorization", "Bearer "+otherTok)
-				enrolled.WithTLSPeer(proxy).ServeHTTP(rec2, req2)
+				withForwardingPeer(h.svc, otherPeer, proxy).ServeHTTP(rec2, req2)
 				if rec2.Code != http.StatusCreated {
 					t.Fatalf("follow-up mutation after preflight revoke: status=%d body=%q, want 201", rec2.Code, rec2.Body.String())
 				}
@@ -878,7 +887,7 @@ func TestConcurrencyDNSReadConfirmUseOnlyBindsAuthorizingZone(t *testing.T) {
 			proxy := NewHandler(h.svc, nil, WithCloudBaseURL(h.api.cloudBaseURL()), WithUpstreamCA(h.api.caPEM))
 			defer proxy.CloseIdleConnections()
 
-			tok, gs := issueRealProjectBearer(t, h.svc, "staging", tc.pairs...)
+			tok, gs, peer := issueRealProjectBearer(t, h.svc, "staging", tc.pairs...)
 
 			// The first GET /v1/zones/example.com is the policy preflight lookup;
 			// the second is the actual forwarded read after ConfirmUse has bound
@@ -910,7 +919,7 @@ func TestConcurrencyDNSReadConfirmUseOnlyBindsAuthorizingZone(t *testing.T) {
 				defer close(done)
 				req := httptest.NewRequest(http.MethodGet, enrolled.Origin+"/hcloud/staging/v1/zones/example.com", nil)
 				req.Header.Set("Authorization", "Bearer "+tok)
-				enrolled.WithTLSPeer(proxy).ServeHTTP(rec, req)
+				withForwardingPeer(h.svc, peer, proxy).ServeHTTP(rec, req)
 			}()
 
 			awaitHetznerFence(t, forwardedEntered, "forwarded zone read to reach upstream")
@@ -957,7 +966,7 @@ func TestPostDispatchAuditUsesConfirmedPairs(t *testing.T) {
 
 			// Bearer holds two distinct label-scoped write grants; server 10 carries
 			// env=dev during preflight, so ConfirmUse authorizes only env=dev.
-			tok, gs := issueRealProjectBearer(t, h.svc, "staging",
+			tok, gs, peer := issueRealProjectBearer(t, h.svc, "staging",
 				credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"},
 				credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=prod]"},
 			)
@@ -986,7 +995,7 @@ func TestPostDispatchAuditUsesConfirmedPairs(t *testing.T) {
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodPost, enrolled.Origin+"/hcloud/staging/v1/servers/10/actions/poweroff", nil)
 			req.Header.Set("Authorization", "Bearer "+tok)
-			enrolled.WithTLSPeer(proxy).ServeHTTP(rec, req)
+			withForwardingPeer(h.svc, peer, proxy).ServeHTTP(rec, req)
 
 			if rec.Code != http.StatusCreated {
 				t.Fatalf("status = %d, want 201 (body=%q)", rec.Code, rec.Body.String())

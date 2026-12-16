@@ -23,11 +23,13 @@ func runCF(ctx context.Context, args []string, opts gwclient.SessionOptions, std
 		fmt.Fprintf(stderr, "bx cf: %s\n", err)
 		return exitError
 	}
+	var relay gwclient.ToolRelay
+	defer relay.Close()
 	path, code := resolveNativeTool("cf", opts.Getenv, stderr)
 	if code != exitOK {
 		return code
 	}
-	wiring, err := gwclient.PrepareCloudflare(ctx, opts)
+	wiring, err := relay.PrepareCloudflare(ctx, opts)
 	var gatewayErr *gwclient.CloudflareGatewayError
 	switch {
 	case errors.Is(err, gwclient.ErrCloudflareOffline), errors.Is(err, gwclient.ErrCloudflareNotConfigured),
@@ -42,5 +44,5 @@ func runCF(ctx context.Context, args []string, opts gwclient.SessionOptions, std
 	if err := ctx.Err(); err != nil {
 		return launchFailure(stderr, "bx cf", err)
 	}
-	return execNativeTool(path, "cf", args, env, stderr)
+	return runNativeWithRelay(path, "cf", args, env, stderr, &relay)
 }

@@ -42,8 +42,6 @@ const (
 	EnvProxyCAFile = "BX_PROXY_CA_FILE"
 	// EnvSSHHost optionally selects Baxter SSH hostname when it differs from BX_ORIGIN.
 	EnvSSHHost = "BX_SSH_HOST"
-	// EnvKnownHostsFile optionally pins Baxter SSH host key file path.
-	EnvKnownHostsFile = "BX_KNOWN_HOSTS_FILE"
 	// EnvAllowMissing controls whether bx run can omit unavailable raw values.
 	EnvAllowMissing = "BX_ALLOW_MISSING"
 

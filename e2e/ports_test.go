@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"io"
 	"net"
 	"net/url"
 	"path/filepath"
@@ -26,7 +27,12 @@ func runIntegrationGatewayPortsHeld(t *testing.T, bin string, pki *e2ePKI, issue
 			t.Fatal(err)
 		}
 		addr := net.JoinHostPort("127.0.0.1", u.Port())
-		squatter, err := net.Listen("tcp", addr)
+		var squatter io.Closer
+		if origin == f.agentOrigin {
+			squatter, err = net.ListenPacket("udp", addr)
+		} else {
+			squatter, err = net.Listen("tcp", addr)
+		}
 		if err == nil {
 			t.Cleanup(func() { _ = squatter.Close() })
 			t.Errorf("another process bound Baxter address %s before Baxter started", addr)

@@ -712,7 +712,7 @@ func TestAgentSSHCertificateAndGenerationFence(t *testing.T) {
 	if out := control(m, ctx, peer, http.MethodGet, routeSSHCert, ""); out.Code != http.StatusMethodNotAllowed || out.Header().Get("Allow") != http.MethodPost {
 		t.Fatalf("GET %s: status=%d allow=%q", routeSSHCert, out.Code, out.Header().Get("Allow"))
 	}
-	if out := control(m, ctx, peer, http.MethodGet, routeDocs+"ssh", ""); out.Code != http.StatusOK || !strings.Contains(out.Body.String(), routeSSHCert) {
+	if out := control(m, ctx, peer, http.MethodGet, routeDocs+"ssh", ""); out.Code != http.StatusOK || !strings.Contains(out.Body.String(), "baxter-ssh/1") {
 		t.Fatalf("GET %sssh: status=%d", routeDocs, out.Code)
 	}
 

@@ -12,19 +12,19 @@ import (
 	"encoding/pem"
 	"math/big"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
+
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -153,7 +153,8 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 	nowFn := func() time.Time { return curNow }
 	token := "gwc_cli_e2e_super_secret_token_999____________A"
 	svc := enroll.NewService(enroll.WithClock(nowFn), enroll.WithNamePicker(func() (string, error) { return "demo-app", nil }))
-	ln, err := tlsutil.WrapAgent(tcptest.Listen(t), tls.Certificate{
+	ln := quictest.Listen(t)
+	tlsCfg, err := tlsutil.AgentServerConfig(tls.Certificate{
 		Certificate: [][]byte{srvDER},
 		PrivateKey:  srvKey,
 	}, tlsutil.AgentTLSOptions{
@@ -163,7 +164,7 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListenAgent: %v", err)
 	}
-	origin := "https://" + ln.Addr().String()
+	origin := "https://" + ln.LocalAddr().String()
 	if err := svc.Unlock(enroll.RuntimeConfig{
 		AdvertisedOrigin: origin,
 		Clients: map[string]config.ClientConfig{
@@ -178,10 +179,8 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("svc.Unlock: %v", err)
 	}
-	srv := &http.Server{Handler: svc.Handler()}
-	go func() { _ = srv.Serve(ln) }()
+	quictest.Serve(t, ln, tlsCfg, svc.Handler(), nil)
 	t.Cleanup(func() {
-		_ = srv.Close()
 		_ = svc.Close()
 	})
 

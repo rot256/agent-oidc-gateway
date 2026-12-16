@@ -230,13 +230,21 @@ func TestTLSProxyPreservesForwardedOrigin(t *testing.T) {
 	}
 }
 
-// gatewayListeners are TCP sockets the test binds once and holds for its whole
-// lifetime. Every Baxter process the test starts inherits them (-listen-fd,
-// -status-page-fd, -ssh-fd) instead of binding the configured addresses
-// itself, so no other process can take a port between the test choosing it
-// and Baxter serving on it, including across Baxter restarts.
+// Tests hold the UI TCP and agent UDP sockets across process restarts.
 type gatewayListeners struct {
-	status, agent, ssh *net.TCPListener
+	status *net.TCPListener
+	agent  *net.UDPConn
+	ssh    *net.TCPListener // reserve the former SSH address to detect accidental dials
+}
+
+func holdUDP(t *testing.T) *net.UDPConn {
+	t.Helper()
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
 }
 
 func holdTCPListener(t *testing.T) *net.TCPListener {
@@ -260,19 +268,19 @@ func (l *gatewayListeners) inherit(t *testing.T) ([]string, []*os.File) {
 		args  []string
 		files []*os.File
 	)
-	for _, h := range []struct {
-		flag string
-		ln   *net.TCPListener
-	}{{"-status-page-fd", l.status}, {"-listen-fd", l.agent}, {"-ssh-fd", l.ssh}} {
-		if h.ln == nil {
-			continue
-		}
-		f, err := h.ln.File()
+	add := func(flag string, file func() (*os.File, error)) {
+		f, err := file()
 		if err != nil {
 			t.Fatal(err)
 		}
-		args = append(args, h.flag, strconv.Itoa(3+len(files)))
+		args = append(args, flag, strconv.Itoa(3+len(files)))
 		files = append(files, f)
+	}
+	if l.status != nil {
+		add("-status-page-fd", l.status.File)
+	}
+	if l.agent != nil {
+		add("-listen-fd", l.agent.File)
 	}
 	return args, files
 }

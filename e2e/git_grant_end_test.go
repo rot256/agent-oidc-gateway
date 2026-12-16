@@ -118,7 +118,6 @@ clients:
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
 	startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
 	f.wait(t)
-	waitForSSHListener(t, sshAddr)
 
 	ui := pki.httpClient(t, "localhost")
 	ui.Jar, _ = cookiejar.New(nil)

@@ -4,7 +4,6 @@ package e2e_test
 
 import (
 	"bytes"
-	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -20,14 +19,13 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
 // TestIntegrationLogs drives the real gw binary against the real Baxter:
 // bx logs is refused without a gateway:logs grant and names the command to
 // add it, prints every agent's entries as one JSON object per line once the
 // grant is approved by a person or by an approval-free rule, logs each read,
-// and is refused again after bx rm. It also reads the log over HTTP/2 and
+// and is refused again after bx rm. It also reads the log over HTTP/3 and
 // ends transfers mid-stream, which once crashed Baxter.
 func TestIntegrationLogs(t *testing.T) {
 	gwBin := buildRunGW(t, t.TempDir())
@@ -194,10 +192,10 @@ func testGWLogs(t *testing.T, gwBin, gatewayBin, access string) {
 		readerID = id
 	}
 
-	readOverHTTP2(t, f, writer)
+	readOverHTTP3(t, f, writer)
 	n = reads(read())
 	if n[readerID] != 2 || len(n) != 2 {
-		t.Fatalf("bx logs after the HTTP/2 reads shows reads by %v, want two by the reader and the HTTP/2 reader's", n)
+		t.Fatalf("bx logs after the HTTP/3 reads shows reads by %v, want two by the reader and the HTTP/3 reader's", n)
 	}
 
 	if got := reader("rm", "gateway:logs"); got.code != 0 || !strings.Contains(got.out, "released_grants: 1") {
@@ -206,13 +204,14 @@ func testGWLogs(t *testing.T, gwBin, gatewayBin, access string) {
 	refused("after bx rm")
 }
 
-// readOverHTTP2 enrolls a third agent outside gw, gives it gateway:logs and
-// reads the log over HTTP/2: in full, then ending the stream early many
+// readOverHTTP3 enrolls a third agent outside gw, gives it gateway:logs and
+// reads the log over HTTP/3: in full, then ending the stream early many
 // times. Baxter must stay up and keep serving gw.
-func readOverHTTP2(t *testing.T, f lifecycle, alive func(args ...string) commandResult) {
+func readOverHTTP3(t *testing.T, f lifecycle, alive func(args ...string) commandResult) {
 	t.Helper()
 	_, cert := f.enroll(t, f.agent(t, nil), enrolled.Token)
-	client := f.http2Agent(t, cert)
+	client := f.agent(t, cert)
+	client.Timeout = time.Minute
 
 	var sub struct {
 		RequestID string `json:"request_id"`
@@ -228,7 +227,7 @@ func readOverHTTP2(t *testing.T, f lifecycle, alive func(args ...string) command
 		submitForm(t, ui, f.uiOrigin, loadForm(t, ui, f.uiOrigin+"/", "/login"), http.StatusOK)
 		form := loadForm(t, ui, f.uiOrigin+"/approve/"+sub.RequestID, "/approve/"+sub.RequestID+"/continue")
 		if body := submitForm(t, ui, f.uiOrigin, form, http.StatusOK); !strings.Contains(body, "Access Approved") {
-			t.Fatal("approval page did not confirm the HTTP/2 reader's grant")
+			t.Fatal("approval page did not confirm the HTTP/3 reader's grant")
 		}
 	}
 
@@ -268,10 +267,10 @@ func readOverHTTP2(t *testing.T, f lifecycle, alive func(args ...string) command
 			resp.Body.Close()
 			time.Sleep(10 * time.Millisecond)
 		}
-		if resp.StatusCode != http.StatusOK || resp.ProtoMajor != 2 {
+		if resp.StatusCode != http.StatusOK || resp.ProtoMajor != 3 {
 			body, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			t.Fatalf("logs over HTTP/2 = %s %d: %.300s", resp.Proto, resp.StatusCode, body)
+			t.Fatalf("logs over HTTP/3 = %s %d: %.300s", resp.Proto, resp.StatusCode, body)
 		}
 		return resp
 	}
@@ -279,7 +278,7 @@ func readOverHTTP2(t *testing.T, f lifecycle, alive func(args ...string) command
 	body, err := io.ReadAll(full.Body)
 	full.Body.Close()
 	if err != nil || int64(len(body)) != full.ContentLength || !bytes.Contains(body, []byte(`"msg":"gateway_logs_read"`)) {
-		t.Fatalf("full logs read over HTTP/2: %d of %d bytes, %v", len(body), full.ContentLength, err)
+		t.Fatalf("full logs read over HTTP/3: %d of %d bytes, %v", len(body), full.ContentLength, err)
 	}
 	for i := range 100 {
 		resp := get()
@@ -289,28 +288,8 @@ func readOverHTTP2(t *testing.T, f lifecycle, alive func(args ...string) command
 	// Baxter is still up and serving.
 	time.Sleep(200 * time.Millisecond)
 	if got := alive("status"); got.code != 0 {
-		t.Fatalf("bx status after HTTP/2 logs reads: %+v", got)
+		t.Fatalf("bx status after HTTP/3 logs reads: %+v", got)
 	}
-}
-
-// http2Agent is an agent client that speaks HTTP/2 to Baxter.
-func (f lifecycle) http2Agent(t *testing.T, cert *tls.Certificate) *http.Client {
-	t.Helper()
-	origin, err := tlsutil.CanonicalizeOrigin(f.agentOrigin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pins, err := tlsutil.LoadPinnedServerCerts(f.pki.leafCertFn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := tlsutil.PinnedGatewayTLSConfig(origin, pins, tlsutil.PinnedTLSOptions{ClientCert: cert})
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: cfg, ForceAttemptHTTP2: true}, Timeout: time.Minute}
-	t.Cleanup(client.CloseIdleConnections)
-	return client
 }
 
 // expectWith sends a control request and returns its 200 body.

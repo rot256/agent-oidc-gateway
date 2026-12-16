@@ -30,6 +30,8 @@ type cliOptions struct {
 }
 
 func main() {
+	// Routine CLI output must stay clean even on hosts with small UDP buffers.
+	_ = os.Setenv("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING", "true")
 	recordInheritedIgnoredSignals()
 	var sigpipeCh chan os.Signal
 	if !signal.Ignored(syscall.SIGPIPE) {
@@ -61,7 +63,7 @@ func main() {
 // bx, so invoking bx through a symlink with that basename runs `bx <name> ...`.
 func isWrappedToolName(name string) bool {
 	switch name {
-	case "aws", "cf", "gh", "git", "hcloud", "ssh":
+	case "aws", "cf", "gh", "git", "hcloud", "ssh", "scp":
 		return true
 	default:
 		return false
@@ -202,6 +204,9 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) exitCod
 	case gwclient.GitSSHInternalFlag:
 		return runGitSSHHelper(ctx, args[1:], opts)
 
+	case sshBridgeFlag:
+		return runSSHBridge(ctx, args[1:], opts)
+
 	case gwclient.AWSCredentialProcessInternalFlag:
 		return runAWSHelper(ctx, args[1:], opts)
 
@@ -252,6 +257,7 @@ var gwCommands = map[string]gwCommand{
 		return runCF(ctx, args, opts.sessionOptions(), opts.stderr)
 	}},
 	"ssh": {run: runSSH},
+	"scp": {run: runSCP},
 	"git": {run: runGit},
 	"gh":  {run: runGH},
 }
@@ -314,6 +320,10 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 	case "ssh":
 		printSSHUsage(w)
 		return true
+	case "scp":
+		fmt.Fprintln(w, "Usage: bx scp [options] source ... target")
+		fmt.Fprintln(w, "Copy files with OpenSSH scp. Configured boxes use Baxter for SFTP, or command access with -O.")
+		return true
 	case "hcloud":
 		fmt.Fprintln(w, "Usage: bx hcloud [<hcloud args>]")
 		fmt.Fprintln(w, "Run the native hcloud CLI with Baxter credentials and isolated config.")
@@ -356,7 +366,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  run PROG [ARGS...]                     Run a program with Baxter access")
 	fmt.Fprintln(w, "  skill [install <dir>]                  Print the bx agent skill, or install it as <dir>")
 	fmt.Fprintln(w, "  aws [<aws args>]                       Run the AWS CLI with Baxter credentials")
-	fmt.Fprintln(w, "  ssh [<ssh args>]                       Run SSH exec via Baxter or native ssh")
+	fmt.Fprintln(w, "  ssh [<ssh args>]                       Run OpenSSH through Baxter for configured boxes")
+	fmt.Fprintln(w, "  scp [<scp args>]                       Copy files with OpenSSH scp")
 	fmt.Fprintln(w, "  hcloud [<hcloud args>]                 Run the hcloud CLI with Baxter credentials")
 	fmt.Fprintln(w, "  cf [<cf args>]                         Run the Cloudflare cf CLI with Baxter credentials")
 	fmt.Fprintln(w, "  git [<git args>]                       Run git with Baxter routing for GitHub remotes")

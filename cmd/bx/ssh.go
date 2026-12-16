@@ -6,31 +6,26 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
 
-const sshBoxPermissionDeniedHint = "bx ssh: check the destination and account (<box>+<account>@<host>; run \"bx caps --full\" to list boxes)\n"
-
 func printSSHUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: bx ssh [-4 | -6] [-T] [-p <port>] <user>@<host> <command> [arg ...]")
-	fmt.Fprintln(w, "       bx ssh [-4 | -6] [-T] [-p <port>] -l <user> <host> <command> [arg ...]")
-	fmt.Fprintln(w, "       bx ssh [-4 | -6] [-T] [-p <port>] ssh://<user>@<host>[:<port>] <command> [arg ...]")
+	fmt.Fprintln(w, "Usage: bx ssh [-4 | -6] [-t | -T] [-p <port>] <user>@<host> [command ...]")
+	fmt.Fprintln(w, "       bx ssh [-4 | -6] [-t | -T] [-p <port>] -l <user> <host> [command ...]")
+	fmt.Fprintln(w, "       bx ssh [-4 | -6] [-t | -T] [-p <port>] ssh://<user>@<host>[:<port>] [command ...]")
 	fmt.Fprintln(w, "       bx ssh [-o SendEnv=GIT_PROTOCOL] git@<host> <git-command>")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Use an account and box name or hostname from bx caps --full.")
 	fmt.Fprintln(w, "For example, bx ssh ops@build1 uptime. Use -p for the box’s port.")
-	fmt.Fprintln(w, "Copy files with rsync -e 'bx ssh' or tar over bx ssh; scp and sftp do not work.")
+	fmt.Fprintln(w, "Omit the command for a shell. Copy files with bx scp or rsync -e 'bx ssh'.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Other hosts, bare aliases and queries run native ssh unchanged.")
-	fmt.Fprintln(w, "Explicit <box>+<account>@<host>, git@<host> and sign@<host> still use")
-	fmt.Fprintln(w, "the Baxter host and port. Encode '+' as %2B in ssh:// URLs.")
-	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Environment:")
-	fmt.Fprintln(w, "  BX_SSH_HOST          Baxter SSH host when distinct from BX_ORIGIN host")
-	fmt.Fprintln(w, "  BX_KNOWN_HOSTS_FILE  Absolute path to pinned Baxter known_hosts file")
+	fmt.Fprintln(w, "Baxter uses the pinned agent endpoint for Git and box traffic.")
 }
 
 func runSSH(ctx context.Context, args []string, opts cliOptions) exitCode {
@@ -64,59 +59,59 @@ func runSSH(ctx context.Context, args []string, opts cliOptions) exitCode {
 		return exitSSHError
 
 	case gwclient.SSHActionGateway:
+		if inv.Port != 0 {
+			origin, err := gwclient.LoadOrigin(opts.getenv)
+			if err != nil || origin.Port != strconv.Itoa(inv.Port) {
+				fmt.Fprintln(opts.stderr, "bx ssh: requested port does not match the Baxter agent endpoint")
+				return exitSSHError
+			}
+		}
+		if inv.Box != "" || strings.Contains(inv.User, "+") {
+			if sess == nil {
+				var err error
+				sess, caps, err = gwclient.OpenSSHSession(ctx, sessionOpts)
+				if err != nil {
+					return launchFailure(opts.stderr, "bx ssh", err)
+				}
+			}
+			_ = sess.Close()
+			box, account := inv.Box, inv.User
+			if box == "" {
+				box, account, _ = strings.Cut(inv.User, "+")
+			}
+			if !slices.ContainsFunc(caps.Boxes, func(b gwclient.BoxCapability) bool {
+				return b.Name == box && slices.Contains(b.Accounts, account)
+			}) {
+				fmt.Fprintf(opts.stderr, "bx ssh: %s@%s is unavailable. Check the box and account with bx caps --full.\n", account, box)
+				return exitSSHError
+			}
+			return runBoxSSH(ctx, inv, opts)
+		}
 		var sendEnv map[string]string
 		if inv.SendGitProtocol {
 			if val := opts.getenv("GIT_PROTOCOL"); val != "" {
 				sendEnv = map[string]string{"GIT_PROTOCOL": val}
 			}
 		}
-		execOpts := gwclient.SSHExecOptions{
-			SessionOptions: sessionOpts,
-			User:           inv.User,
-			Host:           inv.Host,
-			Port:           inv.Port,
-			Network:        inv.Network,
-			SendEnv:        sendEnv,
-			Command:        inv.Command,
-			Stdin:          opts.stdin,
-			Stdout:         opts.stdout,
-			Stderr:         opts.stderr,
+		sessionOpts.Mode = gwclient.CallModeWrapper
+		s, err := gwclient.OpenGatewaySession(ctx, sessionOpts)
+		if err != nil {
+			return launchFailure(opts.stderr, "bx ssh", err)
 		}
+		defer s.Close()
 		var code int
-		var err error
-		if inv.Box != "" {
-			defer sess.Close()
-			execOpts.User = inv.Box + "+" + inv.User
-			code, err = sess.ExecSSH(ctx, caps, execOpts)
+		if inv.User == "git" {
+			code, err = s.RunGitStream(ctx, gwclient.SSHExecOptions{
+				Network: inv.Network, SendEnv: sendEnv, Command: inv.Command,
+				Stdin: opts.stdin, Stdout: opts.stdout, Stderr: opts.stderr,
+			})
 		} else {
-			code, err = gwclient.ExecGatewaySSH(ctx, execOpts)
+			code, err = s.RunSignCommand(ctx, inv.Command, opts.stdin, opts.stdout, opts.stderr)
 		}
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, syscall.EPIPE) {
-				return exitSSHError
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, syscall.EPIPE) {
+				fmt.Fprintf(opts.stderr, "bx ssh: %s\n", gwclient.FormatClientError(err))
 			}
-			var denied *gwclient.SSHPermissionDeniedError
-			if errors.As(err, &denied) {
-				fmt.Fprintf(opts.stderr, "%s@%s: %s.\r\n", inv.User, inv.DisplayHost, gwclient.SanitizeDisplayText(denied.Error()))
-				if opts.invokedAs == "" && strings.Contains(inv.User, "+") {
-					fmt.Fprint(opts.stderr, sshBoxPermissionDeniedHint)
-				}
-				return exitSSHError
-			}
-			var authClosed *gwclient.SSHAuthConnectionClosedError
-			if errors.As(err, &authClosed) {
-				// OpenSSH's wording for a connection closed during login.
-				fmt.Fprintf(opts.stderr, "%s\r\n", gwclient.SanitizeDisplayText(authClosed.Error()))
-				return exitSSHError
-			}
-			if errors.Is(err, gwclient.ErrSSHConnectionClosed) {
-				// OpenSSH's own wording and exit status (the remote
-				// command's, if it reported one), so callers see what ssh
-				// does.
-				fmt.Fprintf(opts.stderr, "Connection to %s closed by remote host.\r\n", inv.DisplayHost)
-				return exitCode(code)
-			}
-			fmt.Fprintf(opts.stderr, "bx ssh: %s\n", gwclient.FormatClientError(err))
 			return exitSSHError
 		}
 		return exitCode(code)

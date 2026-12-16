@@ -2292,7 +2292,9 @@ func TestUILogDistinctClientsDoNotShareRing(t *testing.T) {
 	destMismatchReq.RemoteAddr = "198.51.100.10:4242"
 	destMismatchReq.Header.Set("Authorization", "Bearer "+eastBearer.Token)
 	destMismatchRec := httptest.NewRecorder()
-	tp.ServeHTTP(destMismatchRec, destMismatchReq)
+	if authenticated, ok := svc.AdmitForwarding(destMismatchRec, destMismatchReq); ok {
+		tp.ServeHTTP(destMismatchRec, authenticated)
+	}
 	if destMismatchRec.Code != http.StatusForbidden {
 		t.Fatalf("tokenproxy destination mismatch = %d, want 403", destMismatchRec.Code)
 	}
@@ -2340,6 +2342,10 @@ func TestUILogDistinctClientsDoNotShareRing(t *testing.T) {
 	eastMismatchReq := httptest.NewRequest(http.MethodGet, "https://api.example.internal/v1", nil)
 	eastMismatchReq.TLS = peerEast.TLS
 	eastMismatchReq.RemoteAddr = "198.51.100.250:9999"
+	eastMismatchReq, ok := svc.AdmitForwarding(httptest.NewRecorder(), eastMismatchReq)
+	if !ok {
+		t.Fatal("admit forwarding client")
+	}
 	if _, err := svc.AuthorizeToken(bearer.RequestContext(eastMismatchReq), eastBearer.Token, "https://api.example.internal", nil); !errors.Is(err, credservice.ErrInvalidToken) {
 		t.Fatalf("AuthorizeToken mismatch = %v, want ErrInvalidToken", err)
 	}

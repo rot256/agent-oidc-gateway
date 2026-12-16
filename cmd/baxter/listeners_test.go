@@ -46,12 +46,12 @@ func TestInheritedListenerHoldsConfiguredAddress(t *testing.T) {
 	defer held.Close()
 	addr := held.Addr().String()
 
-	inherited, err := inheritListenerFDs(listenerFD(t, held), -1, -1)
+	inherited, err := inheritListenerFDs(listenerFD(t, held), -1)
 	if err != nil {
 		t.Fatalf("inheritListenerFDs: %v", err)
 	}
 	defer inherited.close()
-	if inherited.agent != nil || inherited.ssh != nil {
+	if inherited.agent != nil {
 		t.Fatal("listeners without an fd must stay unset")
 	}
 
@@ -114,7 +114,7 @@ func TestInheritedListenerRejectsNonSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	_, err = inheritListenerFDs(-1, -1, dupFD(t, f))
+	_, err = inheritListenerFDs(-1, dupFD(t, f))
 	if !errors.Is(err, ErrInheritedListener) {
 		t.Fatalf("inheritListenerFDs error = %v, want ErrInheritedListener", err)
 	}
@@ -178,7 +178,7 @@ func TestInheritedListenerRejectsNonListeningTCPSocket(t *testing.T) {
 		{"accepted", func() int { return tcpConnFD(t, server) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			inherited, err := inheritListenerFDs(-1, tc.fd(), -1)
+			inherited, err := inheritListenerFDs(tc.fd(), -1)
 			if err == nil {
 				inherited.close()
 			}
@@ -197,31 +197,23 @@ func TestInheritedListenerRejectsDuplicateFD(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	b, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer b.Close()
-	fdA, fdB := listenerFD(t, a), listenerFD(t, b)
+	fdA := listenerFD(t, a)
 
-	inherited, err := inheritListenerFDs(fdA, fdB, fdA)
+	inherited, err := inheritListenerFDs(fdA, fdA)
 	if err == nil {
 		inherited.close()
 	}
 	if !errors.Is(err, ErrDuplicateListenerFD) {
 		t.Fatalf("inheritListenerFDs error = %v, want ErrDuplicateListenerFD", err)
 	}
-	// Rejected up front: neither descriptor was taken over and closed.
-	for _, fd := range []int{fdA, fdB} {
-		if err := syscall.Close(fd); err != nil {
-			t.Fatalf("fd %d was closed by the rejected call: %v", fd, err)
-		}
+	if err := syscall.Close(fdA); err != nil {
+		t.Fatalf("rejected duplicate fd was closed: %v", err)
 	}
 }
 
 func TestInheritedListenerRejectsStdioFD(t *testing.T) {
 	// Standard input: the pre-check must refuse it without closing it.
-	inherited, err := inheritListenerFDs(0, -1, -1)
+	inherited, err := inheritListenerFDs(0, -1)
 	if err == nil {
 		inherited.close()
 	}
@@ -275,50 +267,35 @@ func TestInheritedAddrMismatchReachesOperator(t *testing.T) {
 	}
 }
 
-// An -ssh-fd with no ssh.addr in the configuration is a startup error, not a
-// socket silently held open and never served.
-func TestInheritedSSHListenerWithoutSSHAddr(t *testing.T) {
-	held, err := net.Listen("tcp", "127.0.0.1:0")
+func TestInheritedAgentRequiresUDP(t *testing.T) {
+	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer held.Close()
-
-	gw, err := startInheritedTestGateway(t, inheritedListeners{ssh: held})
-	if err == nil {
-		_ = gw.shutdown(t.Context())
-		t.Fatal("startGateway accepted -ssh-fd without ssh.addr")
+	defer tcp.Close()
+	if l, err := inheritListenerFDs(-1, listenerFD(t, tcp)); !errors.Is(err, ErrInheritedListener) {
+		l.close()
+		t.Fatalf("TCP passed as agent socket: %v", err)
 	}
-	if !errors.Is(err, ErrUnusedListenerFD) {
-		t.Fatalf("startGateway error = %v, want ErrUnusedListenerFD", err)
+	sock, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := cfgval.Diagnostic(err, "Baxter startup failed").Error(); got != err.Error() {
-		t.Fatalf("operator diagnostic = %q, want %q", got, err.Error())
+	defer sock.Close()
+	f, err := sock.File()
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestSameTCPAddr(t *testing.T) {
-	for _, tc := range []struct {
-		want, got string
-		same      bool
-	}{
-		{"127.0.0.1:8443", "127.0.0.1:8443", true},
-		{"127.0.0.1:8443", "127.0.0.1:8444", false},
-		{"127.0.0.1:8443", "127.0.0.2:8443", false},
-		{":8443", "[::]:8443", true},
-		{"0.0.0.0:8443", "[::]:8443", true},
-		{":8443", "127.0.0.1:8443", false},
-	} {
-		want, err := net.ResolveTCPAddr("tcp", tc.want)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := net.ResolveTCPAddr("tcp", tc.got)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if sameTCPAddr(want, got) != tc.same {
-			t.Errorf("sameTCPAddr(%s, %s) = %v, want %v", tc.want, tc.got, !tc.same, tc.same)
-		}
+	defer f.Close()
+	l, err := inheritListenerFDs(-1, dupFD(t, f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.close()
+	if got, err := bindAgent(l.agent, sock.LocalAddr().String()); err != nil || got != l.agent {
+		t.Fatalf("inherited UDP: %v", err)
+	}
+	if _, err := bindAgent(l.agent, "127.0.0.1:0"); err == nil {
+		t.Fatal("mismatched socket address accepted")
 	}
 }

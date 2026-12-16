@@ -43,7 +43,9 @@ func runProgram(ctx context.Context, argv []string, opts cliOptions) exitCode {
 		fmt.Fprintf(opts.stderr, "bx run: %s\n", err)
 		return exitError
 	}
-	env, err := gwclient.PrepareRun(ctx, opts.sessionOptions(), path, argv, parent)
+	var relay gwclient.ToolRelay
+	defer relay.Close()
+	env, err := relay.PrepareRun(ctx, opts.sessionOptions(), path, argv, parent)
 	if err != nil {
 		if filepath.Base(argv[0]) == "hcloud" {
 			return hcloudLaunchFailure(opts.stderr, "bx run", argv[1:], err)
@@ -55,15 +57,30 @@ func runProgram(ctx context.Context, argv []string, opts cliOptions) exitCode {
 	}
 	if filepath.Base(argv[0]) == "aws" {
 		if recorded, bound := gwclient.RecordedAWSSourceIP(ctx, opts.sessionOptions()); bound {
-			code, started := superviseAWS(ctx, paths, code, argv, env, opts.sessionOptions(), recorded)
+			code, started := superviseAWS(ctx, paths, code, argv, env, opts.sessionOptions(), recorded, relay.ChildFiles()...)
 			if !started {
 				return runExecFailure(opts.stderr, code)
 			}
 			return code
 		}
 	}
+	if relay.Active() {
+		return runWithRelay(paths, code, argv, env, opts.stderr, &relay)
+	}
 	code = execProgramPaths(paths, code, argv, env)
 	return runExecFailure(opts.stderr, code)
+}
+
+func runWithRelay(paths []string, status exitCode, argv, env []string, stderr io.Writer, relay *gwclient.ToolRelay) exitCode {
+	code, sig, started := superviseWithSignals(paths, status, argv, env, true, relay.ChildFiles()...)
+	if !started {
+		return runExecFailure(stderr, code)
+	}
+	if sig != 0 {
+		relay.Close()
+		dieBySignal(sig)
+	}
+	return code
 }
 
 func runExecFailure(stderr io.Writer, code exitCode) exitCode {

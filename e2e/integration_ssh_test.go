@@ -66,103 +66,6 @@ func makeSSHKeyPair(t *testing.T) sshKeyPair {
 	}
 }
 
-type agentSSHCred struct {
-	key        sshKeyPair
-	cert       *ssh.Certificate
-	certAuth   string
-	certSigner ssh.Signer
-}
-
-func mintSSHCert(t *testing.T, f lifecycle, client *http.Client) *agentSSHCred {
-	t.Helper()
-	kp := makeSSHKeyPair(t)
-	var out struct {
-		Certificate string    `json:"certificate"`
-		ValidAfter  time.Time `json:"valid_after"`
-		ValidBefore time.Time `json:"valid_before"`
-	}
-	f.expect(t, client, "/gw/v1/ssh/cert", "", map[string]string{"public_key": kp.pubAuth}, http.StatusOK, &out)
-	if dur := out.ValidBefore.Sub(out.ValidAfter); dur <= 0 || dur > 15*time.Minute {
-		t.Fatalf("SSH certificate lifetime = %v, want (0, 15m]", dur)
-	}
-	parsed, _, _, _, err := ssh.ParseAuthorizedKey([]byte(out.Certificate))
-	if err != nil {
-		t.Fatalf("parse minted SSH cert: %v", err)
-	}
-	cert, ok := parsed.(*ssh.Certificate)
-	if !ok {
-		t.Fatalf("minted key is %T, want *ssh.Certificate", parsed)
-	}
-	cs, err := ssh.NewCertSigner(cert, kp.signer)
-	if err != nil {
-		t.Fatalf("NewCertSigner: %v", err)
-	}
-	return &agentSSHCred{
-		key:        kp,
-		cert:       cert,
-		certAuth:   out.Certificate,
-		certSigner: cs,
-	}
-}
-
-func dialGatewaySSH(addr string, hostPub ssh.PublicKey, cred *agentSSHCred, user string) (*ssh.Client, error) {
-	return ssh.Dial("tcp", addr, &ssh.ClientConfig{
-		Config:          ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
-		User:            user,
-		Auth:            []ssh.AuthMethod{ssh.PublicKeys(cred.certSigner)},
-		HostKeyCallback: ssh.FixedHostKey(hostPub),
-		Timeout:         5 * time.Second,
-	})
-}
-
-func runGatewaySSHExec(addr string, hostPub ssh.PublicKey, cred *agentSSHCred, user, command string, stdin []byte) (stdout, stderr string, err error) {
-	c, err := dialGatewaySSH(addr, hostPub, cred, user)
-	if err != nil {
-		return "", "", err
-	}
-	defer c.Close()
-	s, err := c.NewSession()
-	if err != nil {
-		return "", "", err
-	}
-	defer s.Close()
-	var outBuf, errBuf bytes.Buffer
-	s.Stdout = &outBuf
-	s.Stderr = &errBuf
-	if stdin != nil {
-		s.Stdin = bytes.NewReader(stdin)
-	}
-	err = s.Run(command)
-	return outBuf.String(), errBuf.String(), err
-}
-
-// waitForSSHListener waits until an SSH server sends its version banner on
-// addr. A TCP connect alone is not enough: the test holds the listening socket
-// Baxter inherits, so connects succeed before Baxter serves.
-func waitForSSHListener(t *testing.T, addr string) {
-	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		if sshBannerReady(addr) {
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Fatalf("SSH listener %s did not become ready in time", addr)
-}
-
-func sshBannerReady(addr string) bool {
-	c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
-	if err != nil {
-		return false
-	}
-	defer c.Close()
-	_ = c.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-	banner := make([]byte, len("SSH-"))
-	_, err = io.ReadFull(c, banner)
-	return err == nil && string(banner) == "SSH-"
-}
-
 type fakeBoxServer struct {
 	addr    string
 	hostKey sshKeyPair
@@ -319,16 +222,17 @@ func unlockGatewayUI(t *testing.T, f lifecycle, passphrase string) *http.Client 
 	return ui
 }
 
-func assertSignAndVerify(t *testing.T, sshAddr string, hostPub ssh.PublicKey, cred *agentSSHCred, allowedSigners string) {
+func assertSignAndVerify(t *testing.T, run func(string, string, []byte) commandResult, allowedSigners string) {
 	t.Helper()
 	payload := []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
 		"author Fixture Owner <owner@example.com> 1700000000 +0000\n" +
 		"committer Fixture Owner <owner@example.com> 1700000000 +0000\n\n" +
 		"integration signed commit\n")
-	stdout, stderr, err := runGatewaySSHExec(sshAddr, hostPub, cred, "sign", "sign", payload)
-	if err != nil {
-		t.Fatalf("sign@ exec failed: %v (stderr=%q)", err, stderr)
+	got := run("sign@gateway.internal", "sign", payload)
+	if got.code != 0 {
+		t.Fatalf("sign@ failed: %+v", got)
 	}
+	stdout := got.out
 	if !strings.HasPrefix(stdout, "-----BEGIN SSH SIGNATURE-----\n") {
 		t.Fatalf("unexpected SSHSIG output: %q", stdout)
 	}
@@ -450,11 +354,6 @@ clients:
 		map[string]string{testSymRecipient: lifecyclePassphrase})
 	enrolled.WritePrivateFile(t, cfgPath, encrypted)
 
-	secrets := []string{
-		token, lifecyclePassphrase, ghToken,
-		gwHost.privPEM, gwCA.privPEM, signKey.privPEM,
-		upGit.owner.privPEM, boxSrv.acctKey.privPEM, "BEGIN OPENSSH PRIVATE KEY", "BEGIN PRIVATE KEY",
-	}
 	startProc := func(logSuffix string) *gatewayProc {
 		t.Helper()
 		args := []string{
@@ -468,84 +367,62 @@ clients:
 	proc1 := startProc("run1")
 	f.wait(t)
 	ui1 := unlockGatewayUI(t, f, lifecyclePassphrase)
-	waitForSSHListener(t, sshAddr)
 
-	bootstrap := f.agent(t, nil)
-	issued, cert := f.enroll(t, bootstrap, token)
-	if issued.Name == "" {
-		t.Fatal("enrollment returned no name")
+	work := t.TempDir()
+	gwBin := buildRunGW(t, work)
+	state := filepath.Join(work, ".bx")
+	getenv := func(k string) string {
+		return map[string]string{
+			gwclient.EnvDir: state, gwclient.EnvOrigin: f.agentOrigin,
+			gwclient.EnvServerCert: f.pki.leafCertFn, gwclient.EnvClientToken: token,
+		}[k]
 	}
-	agentClient := f.agent(t, cert)
-
-	// Verify capabilities advertise typed branch prefix, SSH facts, and signing identity.
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.agentOrigin+"/gw/v1/capabilities", nil)
+	issued, err := gwclient.Init(t.Context(), gwclient.InitOptions{Cwd: work, Getenv: getenv})
 	if err != nil {
 		t.Fatal(err)
 	}
-	capResp, err := agentClient.Do(req)
+	s, err := gwclient.OpenGatewaySession(t.Context(), gwclient.SessionOptions{Cwd: work, Getenv: getenv})
 	if err != nil {
 		t.Fatal(err)
 	}
-	capBody, err := io.ReadAll(capResp.Body)
-	_ = capResp.Body.Close()
-	if err != nil || capResp.StatusCode != http.StatusOK {
-		t.Fatalf("capabilities: status=%d err=%v body=%s", capResp.StatusCode, err, capBody)
-	}
-	var caps struct {
-		BranchPrefix           string `json:"branch_prefix"`
-		SSHCertificateLifetime string `json:"ssh_certificate_lifetime"`
-		SigningPublicKey       string `json:"signing_public_key"`
-		CommitIdentity         *struct {
-			Name  string `json:"name"`
-			Email string `json:"email"`
-		} `json:"commit_identity"`
-		Agent *struct {
-			SSHHost        string `json:"ssh_host"`
-			SSHPort        int    `json:"ssh_port"`
-			KnownHostsPath string `json:"known_hosts_path"`
-		} `json:"agent"`
-	}
-	if err := json.Unmarshal(capBody, &caps); err != nil {
+	defer s.Close()
+	agentClient := s.HTTPClient
+	caps, err := s.GetCapabilities(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
 	wantPrefix := "agent/" + issued.Name + "/"
-	if caps.BranchPrefix != wantPrefix || caps.SSHCertificateLifetime != "15m0s" ||
+	if issued.Name == "" || caps.BranchPrefix != wantPrefix ||
 		caps.SigningPublicKey != signKey.pubAuth || caps.CommitIdentity == nil ||
-		caps.CommitIdentity.Name != "Fixture Owner" || caps.CommitIdentity.Email != "owner@example.com" ||
-		caps.Agent == nil || caps.Agent.SSHHost != "127.0.0.1" || caps.Agent.SSHPort != sshPort {
+		caps.CommitIdentity.Name != "Fixture Owner" || caps.CommitIdentity.Email != "owner@example.com" {
 		t.Fatalf("unexpected SSH/Git capabilities: %+v", caps)
 	}
 
-	// Mint SSH cert with ZERO grants.
-	cert1 := mintSSHCert(t, f, agentClient)
-	gitEnv1 := integrationGitSSHEnv(t, sshAddr, gwHost.pubAuth, cert1)
-
-	assertNoGrantHints := func(cred *agentSSHCred, gitEnv []string) {
+	gitEnv := append(runTestEnv(work, f), "BX_DIR="+state, "BX_SSH_HOST=gateway.internal",
+		"GIT_SSH_COMMAND="+gwBin+" ssh", "GIT_SSH_VARIANT=ssh")
+	const box = boxAccount + "@box"
+	run := func(target, command string, input []byte) commandResult {
 		t.Helper()
-		// 1. git@ fetch without github:contents:read
+		return runSSHBoxCommand(t, work, gitEnv, input, gwBin, "ssh", target, command)
+	}
+	assertMissing := func(got commandResult, pair string) {
+		t.Helper()
+		if got.code == 0 || got.out != "" || !strings.Contains(got.err, "bx add '"+pair) {
+			t.Fatalf("expected refusal with hint for %q, got %+v", pair, got)
+		}
+	}
+	assertNoGrantHints := func() {
+		t.Helper()
 		out, err := runIntegrationGit("", gitEnv, "-c", "protocol.version=2", "ls-remote", "git@gateway.internal:"+repoSlug+".git")
 		if err == nil || !strings.Contains(out, "bx add 'github:contents:read="+repoSlug+"'") {
 			t.Fatalf("no-grant git fetch: err=%v out=%q", err, out)
 		}
-		// 2. git@ push without github:contents:write (direct git-receive-pack exec)
-		_, stderr, err := runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cred, "git", "git-receive-pack '"+repoSlug+".git'", nil)
-		var exitErr *ssh.ExitError
-		if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 || !strings.Contains(stderr, "bx add 'github:contents:write="+repoSlug+"@agent/") {
-			t.Fatalf("no-grant git push: err=%v stderr=%q", err, stderr)
-		}
-		// 3. sign@ without sign:commit
-		stdout, stderr, err := runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cred, "sign", "sign", []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n"))
-		if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 || stdout != "" || !strings.Contains(stderr, "bx add 'sign:commit'") {
-			t.Fatalf("no-grant sign: err=%v stdout=%q stderr=%q", err, stdout, stderr)
-		}
-		// 4. box+ops@ without ssh:box:ops:exec
-		stdout, stderr, err = runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cred, "box+"+boxAccount, "echo ok", nil)
-		if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 || stdout != "" || !strings.Contains(stderr, "bx add 'ssh:box:"+boxAccount+":exec=box'") {
-			t.Fatalf("no-grant box exec: err=%v stdout=%q stderr=%q", err, stdout, stderr)
-		}
+		assertMissing(run("git@gateway.internal", "git-receive-pack '"+repoSlug+".git'", nil), "github:contents:write="+repoSlug+"@agent/")
+		assertMissing(run("sign@gateway.internal", "sign", []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n")), "sign:commit'")
+		assertMissing(run(box, "echo ok", nil), "ssh:box:"+boxAccount+":exec=box'")
 	}
 
-	assertNoGrantHints(cert1, gitEnv1)
+	assertNoGrantHints()
 
 	// Approved grants, not standing access: the test covers refusals before
 	// each grant exists and after revocation.
@@ -577,136 +454,73 @@ clients:
 	grantAll()
 
 	// Exercise Git protocol v2 + --filter + lazy fetch + typed branch prefix + deleted-ref reachability.
-	cloneDir := verifyIntegrationGit(t, upGit, gitEnv1, repoSlug, wantPrefix, cert1.cert.KeyId)
+	cloneDir := verifyIntegrationGit(t, upGit, gitEnv, repoSlug, wantPrefix, issued.Generation)
 
 	// Exercise policy-driven foreign branch takeover, branch delete, and tag create/update options.
-	verifyIntegrationGitPolicyGrants(t, upGit, gitEnv1, cloneDir, repoSlug, grantPairs)
+	verifyIntegrationGitPolicyGrants(t, upGit, gitEnv, cloneDir, repoSlug, grantPairs)
 
 	// Exercise sign@.
-	assertSignAndVerify(t, sshAddr, gwHost.signer.PublicKey(), cert1, allowedSigners)
+	assertSignAndVerify(t, run, allowedSigners)
 	badCommit := []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
 		"author Fixture Owner <owner@example.com> 1700000000 +0000\n" +
 		"committer Other Person <other@example.com> 1700000000 +0000\n\nwrong committer\n")
-	if stdout, _, err := runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cert1, "sign", "sign", badCommit); err == nil || stdout != "" {
-		t.Fatalf("sign@ accepted mismatched committer: err=%v stdout=%q", err, stdout)
+	if got := run("sign@gateway.internal", "sign", badCommit); got.code == 0 || got.out != "" {
+		t.Fatalf("sign@ accepted mismatched committer: %+v", got)
 	}
 
-	// Exercise box+ops@ exec, nonzero status, and live cancellation on grant release.
-	stdout, stderr, err := runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cert1, "box+"+boxAccount, "echo ok", nil)
-	if err != nil || stdout != "box-ok\n" || stderr != "box-err\n" {
-		t.Fatalf("box exec: err=%v stdout=%q stderr=%q", err, stdout, stderr)
-	}
-	stdout, _, err = runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cert1, "box+"+boxAccount, "exit 42", nil)
-	var exitErr *ssh.ExitError
-	if !errors.As(err, &exitErr) || exitErr.ExitStatus() != 42 || stdout != "failing\n" {
-		t.Fatalf("box exit 42: err=%v stdout=%q", err, stdout)
-	}
-	// Box listener is exec-only: subsystems such as sftp must be refused.
-	if sftpConn, err := dialGatewaySSH(sshAddr, gwHost.signer.PublicKey(), cert1, "box+"+boxAccount); err != nil {
-		t.Fatalf("dial box for sftp refusal check: %v", err)
-	} else {
-		if sess, err := sftpConn.NewSession(); err != nil {
-			_ = sftpConn.Close()
-			t.Fatalf("NewSession for sftp refusal check: %v", err)
-		} else {
-			if err := sess.RequestSubsystem("sftp"); err == nil {
-				_ = sess.Close()
-				_ = sftpConn.Close()
-				t.Fatal("box listener accepted sftp subsystem")
-			}
-			_ = sess.Close()
+	assertBox := func() {
+		t.Helper()
+		if got := run(box, "echo ok", nil); got.code != 0 || got.out != "box-ok\n" || got.err != "box-err\n" {
+			t.Fatalf("box exec: %+v", got)
 		}
-		_ = sftpConn.Close()
+	}
+	assertBox()
+	if got := run(box, "exit 42", nil); got.code != 42 || got.out != "failing\n" {
+		t.Fatalf("box exit 42: %+v", got)
+	}
+	if got := runSSHBoxCommand(t, work, gitEnv, nil, gwBin, "ssh", "-s", box, "sftp"); got.code == 0 || !strings.Contains(got.err, "ssh:box:"+boxAccount+":sftp") {
+		t.Fatalf("SFTP must require a separate grant: %+v", got)
 	}
 
-	liveBox, err := dialGatewaySSH(sshAddr, gwHost.signer.PublicKey(), cert1, "box+"+boxAccount)
-	if err != nil {
-		t.Fatalf("dial live box: %v", err)
-	}
-	defer liveBox.Close()
-	blockSess, err := liveBox.NewSession()
-	if err != nil {
-		t.Fatal(err)
-	}
-	blockOut, err := blockSess.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := blockSess.Start("block"); err != nil {
-		t.Fatal(err)
-	}
-	readyBuf := make([]byte, len("ready\n"))
-	if _, err := io.ReadFull(blockOut, readyBuf); err != nil || string(readyBuf) != "ready\n" {
-		t.Fatalf("live box block did not become ready: %q, %v", readyBuf, err)
-	}
-	blockDone := make(chan error, 1)
-	go func() { blockDone <- blockSess.Wait() }()
-
-	// Release only the box grant: live exec must terminate promptly, and new exec gets hint.
-	f.expect(t, agentClient, "/gw/v1/release", "", map[string]any{
-		"pairs": []map[string]string{{"permission": "ssh:box:" + boxAccount + ":exec", "target": "box"}},
-	}, http.StatusOK, nil)
-	select {
-	case err := <-blockDone:
-		if err == nil {
-			t.Fatal("live box exec exited cleanly after grant release")
+	// Start a command before each change, so the test observes active stream
+	// cancellation as well as a fresh authorization on the next invocation.
+	interrupt := func(change func()) {
+		t.Helper()
+		live := startSSHBoxRun(t, work, gitEnv, gwBin, "ssh", box, "block")
+		live.ready(t)
+		change()
+		if got := live.wait(t, 5*time.Second); got.code == 0 {
+			t.Fatalf("interrupted box exec reported success: %+v", got)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("live box exec survived grant release")
 	}
-	if _, stderr, err := runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cert1, "box+"+boxAccount, "echo ok", nil); err == nil || !strings.Contains(stderr, "bx add 'ssh:box:"+boxAccount+":exec=box'") {
-		t.Fatalf("box exec after release: err=%v stderr=%q", err, stderr)
-	}
+	interrupt(func() {
+		f.expect(t, agentClient, "/gw/v1/release", "", map[string]any{
+			"pairs": []map[string]string{{"permission": "ssh:box:" + boxAccount + ":exec", "target": "box"}},
+		}, http.StatusOK, nil)
+	})
+	assertMissing(run(box, "echo ok", nil), "ssh:box:"+boxAccount+":exec=box'")
+	assertSignAndVerify(t, run, allowedSigners)
 
-	// Release all removes only grants: cert1 remains valid with no-grant hints.
 	f.expect(t, agentClient, "/gw/v1/release", "", map[string]any{"all": true}, http.StatusOK, nil)
-	assertNoGrantHints(cert1, gitEnv1)
-
-	// Generation fence: owner revocation resets authority, re-granting refuses cert1 at SSH handshake.
-	revokeForm := loadForm(t, ui1, f.uiOrigin+"/", "/revoke/identity")
-	submitForm(t, ui1, f.uiOrigin, revokeForm, http.StatusOK)
+	assertNoGrantHints()
 	grantAll()
-	for _, user := range []string{"git", "sign", "box+" + boxAccount} {
-		if c, err := dialGatewaySSH(sshAddr, gwHost.signer.PublicKey(), cert1, user); err == nil {
-			_ = c.Close()
-			t.Fatalf("old SSH cert1 authenticated as %s after owner revoke and recreate", user)
-		}
-	}
-	cert2 := mintSSHCert(t, f, agentClient)
-	if cert2.cert.KeyId == cert1.cert.KeyId {
-		t.Fatal("recreated generation reused SSH cert KeyId")
-	}
-	if stdout, _, err := runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cert2, "box+"+boxAccount, "echo ok", nil); err != nil || stdout != "box-ok\n" {
-		t.Fatalf("new SSH cert2 box exec failed: err=%v stdout=%q", err, stdout)
-	}
+	interrupt(func() {
+		revokeForm := loadForm(t, ui1, f.uiOrigin+"/", "/revoke/identity")
+		submitForm(t, ui1, f.uiOrigin, revokeForm, http.StatusOK)
+	})
+	assertNoGrantHints()
+	grantAll()
+	assertBox()
 
-	// Restart Baxter with the same durable namespace and config.
-	proc1.stop()
-	for _, secret := range secrets {
-		if strings.Contains(proc1.logs.String(), secret) {
-			t.Fatal("Baxter run1 logs leaked a secret")
-		}
-	}
-
+	// A restart drops live streams. The same enrolled agent can still use
+	// its human approvals after unlock.
+	interrupt(proc1.stop)
+	agentClient.CloseIdleConnections()
 	proc2 := startProc("run2")
 	defer proc2.stop()
 	f.wait(t)
-	ui1 = unlockGatewayUI(t, f, lifecyclePassphrase)
-	waitForSSHListener(t, sshAddr)
-
-	// Old SSH cert2 from before restart must be refused at handshake.
-	for _, user := range []string{"git", "sign", "box+" + boxAccount} {
-		if c, err := dialGatewaySSH(sshAddr, gwHost.signer.PublicKey(), cert2, user); err == nil {
-			_ = c.Close()
-			t.Fatalf("pre-restart SSH cert2 authenticated as %s after restart", user)
-		}
-	}
-
-	// A new certificate for the enrolled identity can use its restored
-	// human approvals without another request or approval.
-	cert3 := mintSSHCert(t, f, agentClient)
-	gitEnv3 := integrationGitSSHEnv(t, sshAddr, gwHost.pubAuth, cert3)
-	mustIntegrationGit(t, cloneDir, gitEnv3, "fetch", "origin", "main")
+	unlockGatewayUI(t, f, lifecyclePassphrase)
+	mustIntegrationGit(t, cloneDir, gitEnv, "fetch", "origin", "main")
 
 	restartBranch := wantPrefix + "after-restart"
 	mustIntegrationGit(t, cloneDir, nil, "checkout", "-b", restartBranch, "origin/main")
@@ -716,23 +530,14 @@ clients:
 	mustIntegrationGit(t, cloneDir, nil, "add", "restart.txt")
 	mustIntegrationGit(t, cloneDir, nil, "commit", "-m", "commit after restart")
 	restartOID := strings.TrimSpace(mustIntegrationGit(t, cloneDir, nil, "rev-parse", "HEAD"))
-	mustIntegrationGit(t, cloneDir, gitEnv3, "push", "origin", "HEAD:refs/heads/"+restartBranch)
+	mustIntegrationGit(t, cloneDir, gitEnv, "push", "origin", "HEAD:refs/heads/"+restartBranch)
 	if got := strings.TrimSpace(mustIntegrationGit(t, upGit.bare, nil, "rev-parse", "refs/heads/"+restartBranch)); got != restartOID {
 		t.Fatalf("upstream %s after restart = %q, want %s", restartBranch, got, restartOID)
 	}
-	assertSignAndVerify(t, sshAddr, gwHost.signer.PublicKey(), cert3, allowedSigners)
-	if stdout, _, err := runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cert3, "box+"+boxAccount, "echo ok", nil); err != nil || stdout != "box-ok\n" {
-		t.Fatalf("post-restart box exec failed: err=%v stdout=%q", err, stdout)
-	}
+	assertSignAndVerify(t, run, allowedSigners)
+	assertBox()
 	f.expect(t, agentClient, "/gw/v1/release", "", map[string]any{"all": true}, http.StatusOK, nil)
-	assertNoGrantHints(cert3, gitEnv3)
-
-	proc2.stop()
-	for _, secret := range secrets {
-		if strings.Contains(proc2.logs.String(), secret) {
-			t.Fatal("Baxter run2 logs leaked a secret")
-		}
-	}
+	assertNoGrantHints()
 }
 
 func TestIntegrationGWGitLazySigning(t *testing.T) {
@@ -895,7 +700,6 @@ clients:
 	proc1 := startProc("run1")
 	f.wait(t)
 	unlockGatewayUI(t, f, lifecyclePassphrase)
-	waitForSSHListener(t, sshAddr)
 
 	initRes := runCommand(t, wsDir, append(slices.Clone(baseEnv), "BX_CLIENT_TOKEN="+token), gwBin, "init")
 	if initRes.code != 0 {
@@ -978,7 +782,6 @@ clients:
 	// 4. Unlock Baxter, request sign:commit, and verify signing respects config
 	//    and never injects user.name/user.email.
 	ui := unlockGatewayUI(t, f, lifecyclePassphrase)
-	waitForSSHListener(t, sshAddr)
 
 	// An operator approves the grant: sign:commit is not standing access here.
 	reqRes := runCommand(t, wsDir, baseEnv, gwBin, "add", "sign:commit")

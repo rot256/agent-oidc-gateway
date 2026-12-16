@@ -12,6 +12,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/localproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
@@ -92,8 +93,8 @@ func parseRunReferences(env []string) ([]forwardReference, []rawReference, error
 }
 
 // PrepareRun applies requested provider wiring and whole-value references to a
-// new child environment ready for syscall.Exec.
-func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, parent []string) ([]string, error) {
+// child environment. The caller keeps relay open until the child exits.
+func (relay *ToolRelay) PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, parent []string) ([]string, error) {
 	env := StripBootstrapEnv(parent)
 	if err := checkExecSize(path, argv, env); err != nil {
 		return nil, err
@@ -188,8 +189,6 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			}
 		} else if genErr != nil {
 			return nil, genErr
-		} else if wantHCloudBearer && !explicitHCloud && getenv(EnvServiceCAFile) == "" {
-			wantHCloudBearer = false
 		}
 	}
 	if !explicitAWS && !wantHCloudBearer && noRefs {
@@ -278,7 +277,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			return nil, err
 		}
 	}
-	var caFile string
+	var caFile, localOrigin string
 	useBearers := wantHCloudBearer || len(refs) != 0
 	if !useBearers && len(rawRefs) == 0 {
 		if err := s.Workspace.verifyPathMatchesOpenFDLocked(); err != nil {
@@ -298,18 +297,19 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		if err != nil {
 			return nil, err
 		}
-		caFile, err = s.publishServiceCA(ctx, caBundle)
+		localOrigin, err = relay.start(ctx, s, caBundle)
+		caFile = localproxy.ChildCAPath
 		if err != nil {
 			return nil, err
 		}
 	}
 	if wantHCloudBearer {
-		hcloud = newHCloudWiring(s.Endpoint.Origin.Canonical, project, caFile)
+		hcloud = newHCloudWiring(localOrigin, project, caFile)
 		hcloud.token = secret.New(strings.Repeat("x", bearer.HetznerLength))
 		env = hcloud.environ(env, false)
 	}
 
-	env, err = planForwardEnvironment(s.Endpoint.Origin.Canonical, caps.Cloudflare, caFile, refs, env)
+	env, err = planForwardEnvironment(localOrigin, caps.Cloudflare, caFile, refs, env)
 	if err != nil {
 		return nil, err
 	}
@@ -327,10 +327,14 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			}
 			issued[ref.selector.audience] = b
 		}
-		env[ref.envIndex] = ref.name + "=" + b.Token.Reveal()
+		path, err := ref.selector.baseURL("", caps.Cloudflare)
+		if err != nil {
+			return nil, err
+		}
+		env[ref.envIndex] = ref.name + "=" + relay.bind(b.Token, path).Reveal()
 	}
 	if wantHCloudBearer {
-		if err := hcloud.prepareBearer(ctx, s, project, caps.HetznerProjects); err != nil {
+		if err := hcloud.prepareBearer(ctx, s, relay, project, caps.HetznerProjects); err != nil {
 			return nil, err
 		}
 		for i, entry := range env {

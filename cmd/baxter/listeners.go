@@ -12,9 +12,8 @@ import (
 )
 
 var (
-	// ErrInheritedListener reports an inherited listener file descriptor that
-	// cannot be used: it is not an open TCP socket in the listening state.
-	ErrInheritedListener = errors.New("inherited listener is not a TCP listening socket")
+	// ErrInheritedListener reports a descriptor with the wrong socket type or state.
+	ErrInheritedListener = errors.New("inherited socket has the wrong type or is not bound")
 	// ErrStdioListenerFD reports an inherited listener fd naming standard
 	// input, output or error.
 	ErrStdioListenerFD = errors.New("inherited listener fd is standard input, output or error")
@@ -22,9 +21,6 @@ var (
 	// Baxter owns and closes each inherited descriptor, so sharing one would
 	// close a live listener underneath the other.
 	ErrDuplicateListenerFD = errors.New("inherited listener fd is given for two listeners")
-	// ErrUnusedListenerFD reports an inherited listener the configuration
-	// has no address for.
-	ErrUnusedListenerFD = errors.New("inherited listener fd is given, but the configuration does not set its address")
 )
 
 // InheritedAddrError reports an inherited listener bound to a different
@@ -41,28 +37,25 @@ func (e *InheritedAddrError) Error() string {
 	return fmt.Sprintf("inherited %s listener is bound to %s, but the configuration names %s", e.Listener, e.Bound, e.Configured)
 }
 
-// inheritedListeners holds TCP listeners passed in by the process that
+// inheritedListeners holds the status TCP listener and agent UDP socket passed in by the process that
 // started Baxter (a service manager or a test harness), so the socket is
 // bound before Baxter runs and nothing else can take its port in
 // between. A nil field means Baxter binds that address itself.
 type inheritedListeners struct {
 	status net.Listener
-	agent  net.Listener
-	ssh    net.Listener
+	agent  net.PacketConn
 }
 
 // inheritListenerFDs turns the -*-fd flags into listeners; a negative fd
 // means not inherited.
-func inheritListenerFDs(statusFD, agentFD, sshFD int) (inheritedListeners, error) {
+func inheritListenerFDs(statusFD, agentFD int) (inheritedListeners, error) {
 	var out inheritedListeners
 	fds := []struct {
 		flag string
 		fd   int
-		dst  *net.Listener
 	}{
-		{"status-page-fd", statusFD, &out.status},
-		{"listen-fd", agentFD, &out.agent},
-		{"ssh-fd", sshFD, &out.ssh},
+		{"status-page-fd", statusFD},
+		{"listen-fd", agentFD},
 	}
 	// Validate every fd number before taking ownership of any descriptor.
 	seen := make(map[int]string, len(fds))
@@ -82,14 +75,36 @@ func inheritListenerFDs(statusFD, agentFD, sshFD int) (inheritedListeners, error
 		if l.fd < 0 {
 			continue
 		}
-		ln, err := listenerFromFD(l.fd, l.flag)
+		var err error
+		if l.fd == agentFD {
+			out.agent, err = packetConnFromFD(l.fd, l.flag)
+		} else {
+			out.status, err = listenerFromFD(l.fd, l.flag)
+		}
 		if err != nil {
 			out.close()
 			return inheritedListeners{}, fmt.Errorf("-%s %d: %w", l.flag, l.fd, err)
 		}
-		*l.dst = ln
 	}
 	return out, nil
+}
+
+func packetConnFromFD(fd int, name string) (net.PacketConn, error) {
+	f := os.NewFile(uintptr(fd), name)
+	if f == nil {
+		return nil, ErrInheritedListener
+	}
+	defer f.Close()
+	pc, err := net.FilePacketConn(f)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInheritedListener, err)
+	}
+	udp, ok := pc.(*net.UDPConn)
+	if !ok || udp.RemoteAddr() != nil || udp.LocalAddr().(*net.UDPAddr).Port == 0 {
+		_ = pc.Close()
+		return nil, ErrInheritedListener
+	}
+	return pc, nil
 }
 
 func listenerFromFD(fd int, name string) (net.Listener, error) {
@@ -144,15 +159,16 @@ func isListening(ln *net.TCPListener) (bool, error) {
 }
 
 func (l inheritedListeners) close() {
-	for _, ln := range []net.Listener{l.status, l.agent, l.ssh} {
-		if ln != nil {
-			_ = ln.Close()
-		}
+	if l.status != nil {
+		_ = l.status.Close()
+	}
+	if l.agent != nil {
+		_ = l.agent.Close()
 	}
 }
 
 // inheritedListenerCheck reports a listener startup failure to the operator.
-// A mismatched or unused inherited listener is named in full, since only the
+// A mismatched inherited listener is named in full, since only the
 // operator's service manager or flags can fix it; any other failure keeps
 // the generic message.
 func inheritedListenerCheck(message string, err error) error {
@@ -160,10 +176,25 @@ func inheritedListenerCheck(message string, err error) error {
 	if errors.As(err, &mismatch) {
 		return cfgval.Check(mismatch.Error(), err)
 	}
-	if errors.Is(err, ErrUnusedListenerFD) {
-		return cfgval.Check(err.Error(), err)
-	}
+
 	return cfgval.Check(message, err)
+}
+
+// bindAgent uses UDP for both HTTP/3 and baxter-ssh/1.
+func bindAgent(inherited net.PacketConn, addr string) (net.PacketConn, error) {
+	if inherited == nil {
+		return net.ListenPacket("udp", addr)
+	}
+	want, err := net.ResolveUDPAddr("udp", addr)
+	if err != nil {
+		return nil, err
+	}
+	got, ok := inherited.LocalAddr().(*net.UDPAddr)
+	if !ok || want.Port != got.Port || want.Zone != got.Zone ||
+		(!want.IP.Equal(got.IP) && !((len(want.IP) == 0 || want.IP.IsUnspecified()) && got.IP.IsUnspecified())) {
+		return nil, &InheritedAddrError{Listener: "listen", Configured: addr, Bound: inherited.LocalAddr().String()}
+	}
+	return inherited, nil
 }
 
 // bindTCP returns the inherited listener when there is one, after checking it

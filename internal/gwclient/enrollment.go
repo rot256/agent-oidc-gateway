@@ -464,10 +464,9 @@ func enrollWithGateway(
 	}
 
 	// Server-only pinned HTTPS client (never presents a client cert on bootstrap).
-	bootstrapClient, err := tlsutil.NewPinnedGatewayHTTPClient(
+	bootstrapClient, err := tlsutil.NewPinnedHTTP3Client(
 		endpoint.Origin,
 		endpoint.ServerPins,
-		endpoint.ProxyDialer,
 		tlsutil.PinnedHTTPClientOptions{
 			Now:            nowFn,
 			RequestTimeout: defaultControlTimeout,
@@ -1302,10 +1301,9 @@ func probeActiveIdentityMTLS(
 	endpoint EndpointConfig,
 	nowFn func() time.Time,
 ) (CapabilitiesResponse, error) {
-	mtlsClient, err := tlsutil.NewPinnedGatewayHTTPClient(
+	mtlsClient, err := tlsutil.NewPinnedHTTP3Client(
 		endpoint.Origin,
 		endpoint.ServerPins,
-		endpoint.ProxyDialer,
 		tlsutil.PinnedHTTPClientOptions{
 			ClientCert:     &existing.ClientTLSCert,
 			Now:            nowFn,
@@ -1332,10 +1330,9 @@ func runIssuerRotationBootstrapCheck(
 		return identityStatus{}, fmt.Errorf("cannot check whether Baxter's client CA changed: %w; keeping current workspace state", tokenErr)
 	}
 	// Distinct server-only pinned HTTPS connection (never sends client cert).
-	checkClient, err := tlsutil.NewPinnedGatewayHTTPClient(
+	checkClient, err := tlsutil.NewPinnedHTTP3Client(
 		endpoint.Origin,
 		endpoint.ServerPins,
-		endpoint.ProxyDialer,
 		tlsutil.PinnedHTTPClientOptions{
 			Now:            nowFn,
 			RequestTimeout: defaultControlTimeout,

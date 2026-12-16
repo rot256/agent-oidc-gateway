@@ -87,10 +87,10 @@ func TestTimingDerivedBearerFixedDeadline(t *testing.T) {
 				// The token may only be used by the normalized transport peer.
 				mapped := httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil)
 				mapped.RemoteAddr = "[::ffff:192.0.2.1]:12345"
-				ctx := bearer.RequestContext(mapped)
+				ctx := forwardingContext(bearer.RequestContext(mapped), identity)
 				mapped.RemoteAddr = "[2001:db8::1]:12345"
 				mapped.Header.Set("X-Forwarded-For", "192.0.2.1")
-				if _, err := m.AuthorizeToken(bearer.RequestContext(mapped), b.Token, "https://api.openai.com", nil); !errors.Is(err, ErrInvalidToken) {
+				if _, err := m.AuthorizeToken(forwardingContext(bearer.RequestContext(mapped), identity), b.Token, "https://api.openai.com", nil); !errors.Is(err, ErrInvalidToken) {
 					t.Fatalf("different peer admitted: %v", err)
 				}
 				time.Sleep(test.want - time.Nanosecond)
@@ -162,7 +162,7 @@ func TestCloudflareBearerNearSlidingExpiry(t *testing.T) {
 	if got := view(); !got.ExpiresAt.Equal(before.ExpiresAt) {
 		t.Fatal("checking bearer status refreshed its backing grant")
 	}
-	ctx := bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil))
+	ctx := forwardingContext(bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil)), identity)
 	auth, err := m.AuthorizeToken(ctx, b.Token, fake.Server.URL, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -227,7 +227,7 @@ func TestHetznerProjectBearerSurvivesOnlyWhileGrantsOverlap(t *testing.T) {
 		grant("hetzner:storage:read", "30m")
 		b := controlResult[bearerOutput](t, control(m, t.Context(), peer, http.MethodPost, routeBearers,
 			`{"audience":"hetzner/fixture"}`), http.StatusOK)
-		ctx := bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil))
+		ctx := forwardingContext(bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil)), identity)
 		live, err := m.AuthorizeHetznerToken(ctx, b.Token, "fixture")
 		if err != nil || len(live.Pairs) != 2 || !live.ExpiresAt.After(cloudEnd) {
 			t.Fatalf("expected a project bearer with both grants and a longer deadline: %v", err)
@@ -428,7 +428,7 @@ func TestDerivedBearerReuse(t *testing.T) {
 		}
 		peerReq := httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil)
 		peerReq.RemoteAddr = "192.0.2.1:3456"
-		peerCtx := bearer.RequestContext(peerReq)
+		peerCtx := forwardingContext(bearer.RequestContext(peerReq), identity)
 		auth, err := m.AuthorizeHetznerToken(peerCtx, h1.Token, "fixture")
 		if err != nil || len(auth.Pairs) != 2 {
 			t.Fatalf("reused Hetzner project bearer did not reflect live project grants: auth=%+v err=%v", auth, err)
@@ -630,7 +630,7 @@ func TestHetznerUseKeepsIssueTimeBearerCeiling(t *testing.T) {
 				start := time.Now()
 				b := controlResult[bearerOutput](t, control(m, t.Context(), peer, http.MethodPost, routeBearers,
 					`{"audience":"hetzner/fixture"}`), http.StatusOK)
-				ctx := bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil))
+				ctx := forwardingContext(bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil)), identity)
 				use := func(want time.Time) {
 					t.Helper()
 					live, err := m.AuthorizeHetznerToken(ctx, b.Token, "fixture")
@@ -716,7 +716,7 @@ func TestHetznerUseKeepsOlderIssuingCertificateCeiling(t *testing.T) {
 		b := controlResult[bearerOutput](t, control(m, t.Context(), peer, http.MethodPost, routeBearers,
 			`{"audience":"hetzner/fixture"}`), http.StatusOK)
 		time.Sleep(25 * time.Minute)
-		ctx := bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil))
+		ctx := forwardingContext(bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil)), identity)
 		live, err := m.AuthorizeHetznerToken(ctx, b.Token, "fixture")
 		if err != nil {
 			t.Fatal(err)

@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
@@ -27,10 +28,10 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
+	"golang.org/x/sys/unix"
 )
 
 // sshBoxRun is a bx ssh or native ssh process started in the background,
@@ -146,8 +147,6 @@ func TestIntegrationGWSSHBox(t *testing.T) {
 	staleBoxKey := makeSSHKeyPair(t)
 	knownHosts := filepath.Join(root, "known_hosts")
 	enrolled.WritePrivateFile(t, knownHosts, []byte(fmt.Sprintf("[127.0.0.1]:%d %s\n", sshPort, gwHost.pubAuth)))
-	wrongKnownHosts := filepath.Join(root, "wrong_known_hosts")
-	enrolled.WritePrivateFile(t, wrongKnownHosts, []byte(fmt.Sprintf("[127.0.0.1]:%d %s\n", sshPort, staleBoxKey.pubAuth)))
 
 	ca := enrolled.Namespace(t, time.Now())
 	ca.MaxIdentityAge = config.Duration(30 * 24 * time.Hour)
@@ -216,6 +215,7 @@ idp:
 credential-groups:
   boxes:
     - "ssh:box:%[16]s:exec"
+    - "ssh:box:%[16]s:sftp"
     - "ssh:box:other:exec"
     - "ssh:spare:%[16]s:exec"
     - "ssh:moved:%[16]s:exec"
@@ -239,9 +239,8 @@ clients:
 	}
 	cfgPath := filepath.Join(root, "baxter.yaml")
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
-	gateway := startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
+	startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
 	f.wait(t)
-	waitForSSHListener(t, sshAddr)
 
 	ui := pki.httpClient(t, "localhost")
 	ui.Jar, _ = cookiejar.New(nil)
@@ -315,8 +314,7 @@ clients:
 	nativeArgs := func(remote ...string) []string {
 		return append([]string{"-p", boxPort, acct + "@" + boxHost}, remote...)
 	}
-	gwDest := "box+" + acct + "@127.0.0.1"
-	certsIssued := func() int { return strings.Count(gateway.logs.String(), "ssh_certificate_issued") }
+	gwDest := acct + "@box"
 
 	if got := runSSHBoxCommand(t, work, append(slices.Clone(env), "BX_CLIENT_TOKEN="+enrolled.Token), nil, gwBin, "init"); got.code != 0 || got.err != "" {
 		t.Fatalf("bx init: %+v", got)
@@ -351,7 +349,7 @@ clients:
 		}
 		return runSSHBoxCommand(t, work, e, nil, rsyncBin, append([]string{"-e", rsh}, args...)...)
 	}
-	gwRemote := func(path string) string { return "box+" + acct + "@127.0.0.1:" + path }
+	gwRemote := func(path string) string { return gwDest + ":" + path }
 	nativeRemote := func(path string) string { return acct + "@" + boxHost + ":" + path }
 
 	t.Run("no grant names the bx add to run", func(t *testing.T) {
@@ -409,7 +407,7 @@ clients:
 	})
 
 	t.Run("options and URI forms match native ssh", func(t *testing.T) {
-		gwPort := strconv.Itoa(sshPort)
+		gwPort := boxPort
 		for _, tc := range []struct {
 			name            string
 			gwArgs, natArgs []string
@@ -418,7 +416,7 @@ clients:
 			{"box name", []string{acct + "@box", "id -un"}, []string{"-p", boxPort, acct + "@" + boxHost, "id -un"}},
 			{"-4 -T -p joined", []string{"-4Tp" + gwPort, gwDest, "echo", "four"}, []string{"-4Tp" + boxPort, acct + "@" + boxHost, "echo", "four"}},
 			{"options after destination", []string{gwDest, "-4", "-p", gwPort, "echo", "late"}, []string{acct + "@" + boxHost, "-4", "-p", boxPort, "echo", "late"}},
-			{"ssh URI with port", []string{"ssh://box%2B" + acct + "@127.0.0.1:" + gwPort, "echo", "uri"}, []string{"ssh://" + acct + "@" + boxHost + ":" + boxPort, "echo", "uri"}},
+			{"ssh URI with port", []string{"ssh://" + acct + "@box:" + gwPort, "echo", "uri"}, []string{"ssh://" + acct + "@" + boxHost + ":" + boxPort, "echo", "uri"}},
 			{"double dash", []string{"--", gwDest, "printf", "'%s\\n'", "-p", "1"}, []string{"-p", boxPort, "--", acct + "@" + boxHost, "printf", "'%s\\n'", "-p", "1"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -428,7 +426,6 @@ clients:
 	})
 
 	t.Run("rsync matches rsync over native ssh", func(t *testing.T) {
-		gwRemote := func(path string) string { return acct + "@box:" + path }
 		src := filepath.Join(root, "rsync-src")
 		writeRsyncTree(t, src)
 		pullGW, pullNative := filepath.Join(root, "pull-gw"), filepath.Join(root, "pull-native")
@@ -524,88 +521,118 @@ clients:
 		}
 	})
 
-	t.Run("scp is refused", func(t *testing.T) {
-		// The global install links ssh to gw, which is how scp reaches gw.
-		linkDir := filepath.Join(root, "scp-bin")
-		if err := os.Mkdir(linkDir, 0o700); err != nil {
-			t.Fatal(err)
+	t.Run("native scp uses SFTP or the legacy exec protocol", func(t *testing.T) {
+		file := filepath.Join(root, "local")
+		data := bytes.Repeat([]byte{0, '\n', 0xff, 1}, 65537)
+		enrolled.WritePrivateFile(t, file, data)
+		requireCommandResult(t, native(nil, nativeArgs("mkdir -p "+remoteBase)...), commandResult{})
+		remote := gwRemote(remoteBase + "/upload")
+		perm := "ssh:box:" + acct + ":sftp"
+		denied := gw(nil, "scp", file, remote)
+		if denied.code == 0 || !strings.Contains(denied.err, perm) {
+			t.Fatalf("exec alone must not grant the SFTP subsystem: %+v", denied)
 		}
-		sshLink := filepath.Join(linkDir, "ssh")
-		if err := os.Symlink(gwBin, sshLink); err != nil {
-			t.Fatal(err)
+		approve(t, gw(nil, "add", perm))
+		for _, mode := range [][]string{nil, {"-O"}} {
+			cmd := append([]string{"scp"}, mode...)
+			requireCommandResult(t, gw(nil, append(cmd, file, remote)...), commandResult{})
+			dst := filepath.Join(t.TempDir(), "received")
+			requireCommandResult(t, gw(nil, append(cmd, remote, dst)...), commandResult{})
+			if b, err := os.ReadFile(dst); err != nil || !bytes.Equal(b, data) {
+				t.Fatalf("scp %v returned %d bytes, want %d: %v", mode, len(b), len(data), err)
+			}
 		}
-		scpBin, err := exec.LookPath("scp")
+	})
+	t.Run("forced PTY", func(t *testing.T) {
+		got := gwSSH(nil, "-tt", gwDest, "test -t 0 && test -t 1 && printf 'terminal\\n'")
+		if got.code != 0 || got.out != "terminal\r\n" {
+			t.Fatalf("forced PTY: %+v", got)
+		}
+	})
+	t.Run("terminal resize", func(t *testing.T) {
+		master, slave, err := sshtest.OpenPTY()
 		if err != nil {
-			t.Fatalf("scp: %v", err)
-		}
-		file := filepath.Join(root, "scp-file")
-		if err := os.WriteFile(file, []byte("x\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		scp := func(args ...string) commandResult {
+		defer master.Close()
+		defer slave.Close()
+		resize := func(rows, cols uint16) {
 			t.Helper()
-			return runSSHBoxCommand(t, work, env, nil, scpBin, args...)
-		}
-		subsystem := "bx ssh: " + gwclient.ErrSSHSubsystemRefused.Error() + "\n"
-		for _, tc := range []struct {
-			name string
-			args []string
-			want commandResult
-		}{
-			{"SFTP upload", []string{"-S", sshLink, file, gwRemote(remoteBase + "/scp")}, commandResult{err: subsystem + scpBin + ": Connection closed\r\n", code: 255}},
-			{"SFTP download", []string{"-S", sshLink, gwRemote("/etc/hostname"), file + ".back"}, commandResult{err: subsystem + scpBin + ": Connection closed\r\n", code: 255}},
-			{"scp protocol", []string{"-O", "-S", sshLink, file, gwRemote(remoteBase + "/scp")}, commandResult{err: "bx ssh: unsupported Baxter flag -x\nlost connection\n", code: 1}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				requireCommandResult(t, scp(tc.args...), tc.want)
-			})
-		}
-		// scp runs -S as one program name, so "bx ssh" is not found; scp
-		// then ends one of two ways, depending on which it notices first.
-		t.Run("remote shell given with arguments", func(t *testing.T) {
-			got := scp("-S", "bx ssh", file, gwRemote(remoteBase+"/scp"))
-			notFound := "bx ssh: No such file or directory\n"
-			if got != (commandResult{err: notFound + scpBin + ": Connection closed\r\n", code: 255}) &&
-				got != (commandResult{err: notFound + "lost connection\n", code: 1}) {
-				t.Fatalf("scp -S 'bx ssh': %+v", got)
+			if err := unix.IoctlSetWinsize(int(master.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: rows, Col: cols}); err != nil {
+				t.Fatal(err)
 			}
-		})
-		// Plain scp runs the system ssh by its absolute path, so gw's ssh
-		// link first on PATH does not bring it to gw.
-		t.Run("plain scp does not run gw", func(t *testing.T) {
-			before := certsIssued()
-			linkFirst := append(slices.Clone(env), "PATH="+linkDir+":/usr/bin:/bin")
-			got := runSSHBoxCommand(t, work, linkFirst, nil, scpBin, "-o", "BatchMode=yes", file, gwRemote(remoteBase+"/scp"))
-			if got.code == 0 || strings.Contains(got.err, "bx ssh") || certsIssued() != before {
-				t.Fatalf("plain scp: %+v, %d SSH certificates minted; want a failure without gw", got, certsIssued()-before)
+		}
+		resize(25, 82)
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		// Reading the initial size synchronizes with the remote PTY before
+		// the local terminal driver sends SIGWINCH to its foreground group.
+		cmd := exec.CommandContext(ctx, gwBin, "ssh", "-t", gwDest,
+			`stty size; while [ "$(stty size)" != "39 111" ]; do sleep 0.1; done; stty size; exit 23`)
+		cmd.Dir, cmd.Env = work, env
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			cancel()
+			if cmd.ProcessState == nil {
+				_ = cmd.Wait()
 			}
-		})
-		if got := native(nil, nativeArgs("test ! -e "+remoteBase+"/scp")...); got.code != 0 {
-			t.Fatalf("scp wrote to the box: %+v", got)
+		}()
+		_ = slave.Close()
+		lines := make(chan string, 2)
+		go func() {
+			defer close(lines)
+			scanner := bufio.NewScanner(master)
+			for scanner.Scan() {
+				select {
+				case lines <- scanner.Text():
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		expectSize := func(want string) {
+			t.Helper()
+			select {
+			case got := <-lines:
+				if got != want {
+					t.Fatalf("remote terminal size %q, want %q", got, want)
+				}
+			case <-ctx.Done():
+				t.Fatalf("waiting for remote size %s: %v", want, ctx.Err())
+			}
+		}
+		expectSize("25 82")
+		resize(39, 111)
+		expectSize("39 111")
+		if err := cmd.Wait(); cmd.ProcessState.ExitCode() != 23 {
+			t.Fatalf("exit after resize: %v", err)
+		}
+	})
+	t.Run("login shell", func(t *testing.T) {
+		got := gwSSH([]byte("echo shell-ready\nexit 23\n"), "-T", gwDest)
+		if got.code != 23 || !strings.Contains(got.out, "shell-ready\n") {
+			t.Fatalf("remote shell: %+v", got)
 		}
 	})
 
 	t.Run("refusals", func(t *testing.T) {
-		before := certsIssued()
 		for _, tc := range []struct {
 			name string
 			args []string
 			want string
 		}{
-			{"PTY", []string{"-t", gwDest, "true"}, "bx ssh: unsupported Baxter flag -t\n"},
-			{"forced PTY", []string{"-tt", gwDest, "true"}, "bx ssh: unsupported Baxter flag -t\n"},
 			{"local forwarding", []string{"-L", "8080:localhost:80", gwDest, "true"}, "bx ssh: unsupported Baxter flag -L\n"},
 			{"remote forwarding", []string{"-R", "8080:localhost:80", gwDest, "true"}, "bx ssh: unsupported Baxter flag -R\n"},
 			{"dynamic forwarding", []string{"-D", "1080", gwDest, "true"}, "bx ssh: unsupported Baxter flag -D\n"},
-			{"shell", []string{gwDest}, "bx ssh: a remote command is required for SSH through Baxter (interactive shells are not supported)\n"},
-			{"other port", []string{"-p", "1", gwDest, "true"}, fmt.Sprintf("bx ssh: requested port 1 does not match Baxter SSH port %d\n", sshPort)},
+			{"other port", []string{"-p", "1", gwDest, "true"}, "bx ssh: no configured box matches the requested SSH port\n"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				requireCommandResult(t, gwSSH(nil, tc.args...), commandResult{err: tc.want, code: 255})
 			})
-		}
-		if after := certsIssued(); after != before {
-			t.Fatalf("refused invocations minted %d SSH certificates", after-before)
 		}
 
 		t.Run("ungranted account", func(t *testing.T) {
@@ -618,52 +645,29 @@ clients:
 		})
 		t.Run("unconfigured box", func(t *testing.T) {
 			got := gwSSH(nil, "nowhere+"+acct+"@127.0.0.1", "true")
-			want := "nowhere+" + acct + "@127.0.0.1: Permission denied (publickey).\r\n" +
-				"bx ssh: check the destination and account (<box>+<account>@<host>; run \"bx caps --full\" to list boxes)\n"
+			want := "bx ssh: " + acct + "@nowhere is unavailable. Check the box and account with bx caps --full.\n"
 			requireCommandResult(t, got, commandResult{err: want, code: 255})
 		})
 		// Baxter cannot reach or log in to the box: the command does
 		// not run, stderr names the reason and a log id, and the exit
-		// status is 255, as ssh's own connection errors. Baxter log
-		// line with that id keeps the underlying error.
-		upstreamFailure := func(t *testing.T, got commandResult, want, stage string) {
+		// status is 255, as for ssh's own connection errors.
+		upstreamFailure := func(t *testing.T, got commandResult, want string) {
 			t.Helper()
-			m := regexp.MustCompile(`^(.*) \(log ([0-9a-f]{8})\)\n$`).FindStringSubmatch(got.err)
-			if got.code != 255 || got.out != "" || m == nil || m[1] != want {
+			if got.code != 255 || got.out != "" || !regexp.MustCompile("^"+regexp.QuoteMeta(want)+" \\(log [0-9a-f]{8}\\)\\n$").MatchString(got.err) {
 				t.Fatalf("got %+v, want stderr %q (log <id>) and exit 255", got, want)
-			}
-			// os/exec copies Baxter's logs asynchronously. Wait for
-			// the complete line that matches the log ID seen by the agent.
-			logID := `"log_id":"` + m[2] + `"`
-			deadline := time.Now().Add(5 * time.Second)
-			var line string
-			for {
-				for l := range strings.SplitSeq(gateway.logs.String(), "\n") {
-					if strings.Contains(l, logID) && strings.HasSuffix(l, "}") {
-						line = l
-						break
-					}
-				}
-				if line != "" || !time.Now().Before(deadline) {
-					break
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			if !strings.Contains(line, `"msg":"ssh_upstream_failed"`) || !strings.Contains(line, `"stage":"`+stage+`"`) || !strings.Contains(line, `"error":"`) {
-				t.Fatalf("Baxter log line for log id %s: %q", m[2], line)
 			}
 		}
 		t.Run("changed box host key", func(t *testing.T) {
 			got := gwSSH(nil, "moved+"+acct+"@127.0.0.1", "touch moved-ran")
-			upstreamFailure(t, got, "Baxter: could not connect to box moved: its host key does not match Baxter's configuration", "hostkey_mismatch")
+			upstreamFailure(t, got, "Baxter: could not connect to box moved: its host key does not match Baxter's configuration")
 		})
 		t.Run("box down", func(t *testing.T) {
 			got := gwSSH(nil, "down+"+acct+"@127.0.0.1", "true")
-			upstreamFailure(t, got, "Baxter: could not connect to box down: the box is unreachable", "dial")
+			upstreamFailure(t, got, "Baxter: could not connect to box down: the box is unreachable")
 		})
 		t.Run("box refuses the login", func(t *testing.T) {
 			got := gwSSH(nil, "box+stranger@127.0.0.1", "true")
-			upstreamFailure(t, got, "Baxter: could not connect to box box: the box refused the login as stranger", "auth")
+			upstreamFailure(t, got, "Baxter: could not connect to box box: the box refused the login as stranger")
 		})
 		t.Run("rsync to a box cannot reach", func(t *testing.T) {
 			// rsync shows Baxter's line where, over native ssh to a
@@ -681,9 +685,12 @@ clients:
 				t.Fatalf("rsync to a box that is down: %+v\nover native ssh: %+v", got, want)
 			}
 		})
-		t.Run("Baxter host key not pinned", func(t *testing.T) {
-			got := runSSHBoxCommand(t, work, append(slices.Clone(env), "BX_KNOWN_HOSTS_FILE="+wrongKnownHosts), nil, gwBin, "ssh", gwDest, "true")
-			requireCommandResult(t, got, commandResult{err: "bx ssh: SSH host key mismatch against known_hosts\n", code: 255})
+		t.Run("Baxter TLS pin mismatch", func(t *testing.T) {
+			other := newE2EPKI(t, t.TempDir())
+			got := runSSHBoxCommand(t, work, append(slices.Clone(env), "BX_SERVER_CERT="+other.leafCertFn), nil, gwBin, "ssh", gwDest, "echo reached")
+			if got.code == 0 || got.out != "" || got.err == "" {
+				t.Fatalf("mismatched TLS pin: %+v", got)
+			}
 		})
 	})
 	if got := gw(nil, "rm", "ssh:moved:"+acct+":exec", "ssh:down:"+acct+":exec", "ssh:box:stranger:exec"); got.code != 0 {

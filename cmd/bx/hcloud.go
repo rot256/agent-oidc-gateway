@@ -35,6 +35,8 @@ func runHCloud(ctx context.Context, args []string, opts gwclient.SessionOptions,
 		fmt.Fprintf(stderr, "bx hcloud: %s\n", err)
 		return exitError
 	}
+	var relay gwclient.ToolRelay
+	defer relay.Close()
 	path, code := resolveNativeTool("hcloud", opts.Getenv, stderr)
 	if code != exitOK {
 		return code
@@ -42,7 +44,7 @@ func runHCloud(ctx context.Context, args []string, opts gwclient.SessionOptions,
 	var wiring gwclient.HCloudWiring
 	if !gwclient.HCloudLocalCommand(args) {
 		var err error
-		wiring, err = gwclient.PrepareHCloud(ctx, opts)
+		wiring, err = relay.PrepareHCloud(ctx, opts)
 		if err != nil {
 			getenv := opts.Getenv
 			if getenv == nil {
@@ -57,5 +59,5 @@ func runHCloud(ctx context.Context, args []string, opts gwclient.SessionOptions,
 	if err := ctx.Err(); err != nil {
 		return launchFailure(stderr, "bx hcloud", err)
 	}
-	return execNativeTool(path, "hcloud", args, wiring.Environ(os.Environ()), stderr)
+	return runNativeWithRelay(path, "hcloud", args, wiring.Environ(os.Environ()), stderr, &relay)
 }

@@ -144,7 +144,6 @@ clients:
 	writeConfig(t, ca)
 	proc := startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
 	f.wait(t)
-	waitForSSHListener(t, sshAddr)
 
 	ui := pki.httpClient(t, "localhost")
 	ui.Jar, _ = cookiejar.New(nil)
@@ -174,7 +173,7 @@ clients:
 		if err := proc.signal(syscall.SIGHUP); err != nil {
 			t.Fatal(err)
 		}
-		bootstrap := pki.httpClient(t, "localhost")
+		bootstrap := f.agent(t, nil)
 		waitForCheck(t, f, bootstrap, enrolled.Token, rotated.SPKIDigest())
 		ca = rotated
 	}

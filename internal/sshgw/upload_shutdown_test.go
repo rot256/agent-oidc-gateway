@@ -1,7 +1,6 @@
 package sshgw_test
 
 import (
-	"context"
 	"errors"
 	"io"
 	"net"
@@ -10,95 +9,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
-
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
-
-// uploadingStdin is an endless upload; ready is closed once some of it was
-// read.
-type uploadingStdin struct {
-	ready chan struct{}
-	count int
-}
-
-func (s *uploadingStdin) Read(p []byte) (int, error) {
-	s.count++
-	if s.count == 5 {
-		close(s.ready)
-	}
-	clear(p)
-	return len(p), nil
-}
-
-// TestSessionEndDuringUploadReportsClosed ends an agent's session while gw's
-// SSH client keeps uploading stdin, by shutting the server down, revoking
-// first and then shutting down, or only revoking, for a box exec and a git
-// push. The agent must see the connection closed (ErrSSHConnectionClosed),
-// never a reset: closing a socket that still holds unread agent data sends
-// one, which gw would report as failing to reach Baxter. Resets
-// depend on timing; run with a high -count to see them.
-func TestSessionEndDuringUploadReportsClosed(t *testing.T) {
-	for _, end := range []string{"shutdown", "revoke-then-shutdown", "revoke"} {
-		for _, mode := range []string{"box", "git"} {
-			t.Run(end+"-"+mode, func(t *testing.T) {
-				env := newConcEnv(t)
-				env.serve()
-				sess := env.newSession(t)
-				raw, err := net.Dial("tcp", env.ln.Addr().String())
-				if err != nil {
-					t.Fatal(err)
-				}
-				user, command := concBox+"+"+concAccount, "cat"
-				if mode == "git" {
-					user, command = "git", "git-receive-pack 'test-repo.git'"
-					env.git.drain.Store(true)
-				}
-				c, err := gwclient.NewSSHClient(raw, env.ln.Addr().String(), &ssh.ClientConfig{
-					Config: ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
-					User:   user, Auth: []ssh.AuthMethod{ssh.PublicKeys(sess.signer)},
-					HostKeyCallback: ssh.FixedHostKey(env.srv.HostPublicKey()),
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer c.Close()
-				in := &uploadingStdin{ready: make(chan struct{})}
-				done := make(chan error, 1)
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				go func() {
-					_, err := gwclient.RunSSHExec(ctx, c, gwclient.SSHExecRequest{Command: command, Stdin: in})
-					done <- err
-				}()
-				select {
-				case <-in.ready:
-				case e := <-done:
-					t.Fatalf("before upload: %v", e)
-				case <-ctx.Done():
-					t.Fatal(ctx.Err())
-				}
-				if end != "shutdown" {
-					if mode == "git" {
-						err = env.svc.RevokeSession(ctx, sess.id, "approver-1", nil)
-					} else {
-						err = env.svc.RevokeGrant(ctx, sess.id, sess.grantID, "approver-1", nil)
-					}
-					if err != nil {
-						t.Fatal(err)
-					}
-				}
-				if end != "revoke" {
-					if err := env.srv.Close(); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if err := <-done; !errors.Is(err, gwclient.ErrSSHConnectionClosed) {
-					t.Errorf("gwclient.RunSSHExec got %v (formatted %q), want ErrSSHConnectionClosed", err, gwclient.FormatClientError(err))
-				}
-			})
-		}
-	}
-}
 
 // slowReadConn is Baxter's side of an agent's socket, reading slowly
 // so the agent's upload piles up unread in the socket's buffers.

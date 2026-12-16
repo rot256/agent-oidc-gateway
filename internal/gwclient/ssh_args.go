@@ -7,7 +7,6 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -20,9 +19,9 @@ type SSHAction int
 const (
 	// SSHActionNative passes argv unchanged to the system ssh binary.
 	SSHActionNative SSHAction = iota
-	// SSHActionGateway runs the native Go SSH client against Baxter.
+	// SSHActionGateway routes the selected session through Baxter.
 	SSHActionGateway
-	// SSHActionError rejects a command before minting an SSH certificate.
+	// SSHActionError rejects an invalid managed invocation.
 	SSHActionError
 )
 
@@ -37,15 +36,16 @@ type SSHInvocation struct {
 	// canonical form of an IP address.
 	DisplayHost     string
 	Port            int    // 0 if omitted on CLI; otherwise 1..65535
-	Network         string // "tcp", "tcp4", or "tcp6"
+	Network         string // "ip", "ip4", or "ip6"
 	SendGitProtocol bool
 	Command         string
+	NativeOptions   []string // validated options for the local OpenSSH process
+	Subsystem       bool
 	Err             error
 }
 
-// ErrSSHSubsystemRefused is returned for -s (a subsystem such as sftp, which
-// scp and sftp use) on a Baxter destination: Baxter runs commands only.
-var ErrSSHSubsystemRefused = errors.New("subsystems such as sftp (used by scp and sftp) are not supported through Baxter; copy files with rsync -e 'bx ssh' or tar over bx ssh")
+// ErrSSHSubsystemRefused limits file transfer sessions to SFTP.
+var ErrSSHSubsystemRefused = errors.New("Baxter supports only the sftp subsystem on a configured box")
 
 type sshParsedOption struct {
 	flag      byte
@@ -529,18 +529,25 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc, loadBoxes func() ([]BoxCa
 		}
 	}
 
-	network := "tcp"
+	network := "ip"
 	var effectivePort int
-	var sendGitProtocol bool
+	var sendGitProtocol, subsystem bool
+	var nativeOptions []string
+	boxSession := !explicit || (user != "git" && user != "sign")
 
 	validateOpt := func(opt sshParsedOption) error {
 		switch opt.flag {
 		case '4':
-			network = "tcp4"
+			network = "ip4"
 		case '6':
-			network = "tcp6"
-		case 'T':
-			// Accepted no-op; Baxter mode never allocates a PTY.
+			network = "ip6"
+		case 's':
+			subsystem = true
+		case 't', 'T', 'a', 'x', 'q', 'v', 'C', 'n':
+			if !boxSession && opt.flag != 'T' {
+				return fmt.Errorf("unsupported Baxter flag -%c", opt.flag)
+			}
+			nativeOptions = append(nativeOptions, "-"+string(opt.flag))
 		case 'p':
 			// OpenSSH parses and uses only the first port specified (pre-host
 			// -p beats URI port, URI port beats post-host -p).
@@ -552,8 +559,16 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc, loadBoxes func() ([]BoxCa
 				effectivePort = p
 			}
 		case 'o':
+			if boxSession {
+				// Only the fixed, restrictive options emitted by scp and sftp.
+				switch strings.ToLower(opt.arg) {
+				case "permitlocalcommand=no", "clearallforwardings=yes", "remotecommand=none", "requesttty=no", "controlmaster=no", "forwardagent=no", "batchmode=yes":
+					nativeOptions = append(nativeOptions, "-o", opt.arg)
+					return nil
+				}
+			}
 			if !isSendEnvGitProtocol(opt.arg) {
-				return errors.New("unsupported Baxter -o option (only SendEnv=GIT_PROTOCOL is supported for git@)")
+				return errors.New("unsupported Baxter -o option")
 			}
 			if !explicit || user != "git" {
 				return errors.New("-o SendEnv=GIT_PROTOCOL is only supported for git@")
@@ -567,13 +582,6 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc, loadBoxes func() ([]BoxCa
 		return nil
 	}
 
-	// -s asks for a subsystem, which is how scp and sftp move files. Say
-	// that before any other option scp adds, so the reason is the one shown.
-	for _, opt := range slices.Concat(preOpts, postOpts) {
-		if opt.flag == 's' {
-			return SSHInvocation{Action: SSHActionError, Err: ErrSSHSubsystemRefused}
-		}
-	}
 	for _, opt := range preOpts {
 		if err := validateOpt(opt); err != nil {
 			return SSHInvocation{Action: SSHActionError, Err: err}
@@ -590,11 +598,11 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc, loadBoxes func() ([]BoxCa
 
 	cmdArgs := args[idx:]
 	cmd := strings.Join(cmdArgs, " ")
-	if len(cmdArgs) == 0 || strings.TrimSpace(cmd) == "" {
-		return SSHInvocation{
-			Action: SSHActionError,
-			Err:    errors.New("a remote command is required for SSH through Baxter (interactive shells are not supported)"),
-		}
+	if subsystem && (!boxSession || cmd != "sftp") {
+		return SSHInvocation{Action: SSHActionError, Err: ErrSSHSubsystemRefused}
+	}
+	if strings.TrimSpace(cmd) == "" && (len(cmdArgs) != 0 || !boxSession) {
+		return SSHInvocation{Action: SSHActionError, Err: errors.New("expected a nonempty SSH command")}
 	}
 
 	var box string
@@ -617,5 +625,6 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc, loadBoxes func() ([]BoxCa
 		Network:         network,
 		SendGitProtocol: sendGitProtocol,
 		Command:         cmd,
+		NativeOptions:   nativeOptions, Subsystem: subsystem,
 	}
 }

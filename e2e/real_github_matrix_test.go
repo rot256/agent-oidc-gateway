@@ -193,7 +193,6 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		}
 	})
 	f.wait(t)
-	waitForSSHListener(t, sshAddr)
 
 	if err := wipeAndRemoveFile(ageKeyPath); err != nil {
 		t.Fatalf("step setup: remove age identity file: %v", err)
@@ -609,7 +608,6 @@ func TestRealGitHubSetupDryRun(t *testing.T) {
 		}
 	})
 	f.wait(t)
-	waitForSSHListener(t, sshAddr)
 	if err := wipeAndRemoveFile(ageKeyPath); err != nil {
 		t.Fatal(err)
 	}

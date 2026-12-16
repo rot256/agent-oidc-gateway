@@ -131,7 +131,8 @@ func TestNodeExtraCABundle(t *testing.T) {
 		t.Fatalf("missing NODE_EXTRA_CA_CERTS: %v", err)
 	}
 	env[EnvServiceCAFile] = "system"
-	if got, err := nodeExtraCABundle(getenv); got != nil || err != nil {
+	env["NODE_EXTRA_CA_CERTS"] = ambientPath
+	if got, err := nodeExtraCABundle(getenv); !bytes.Equal(got, ambient) || err != nil {
 		t.Fatalf("system: %q, %v", got, err)
 	}
 }

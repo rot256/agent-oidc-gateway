@@ -30,6 +30,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
+
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
@@ -318,7 +320,6 @@ type cliRealGateway struct {
 	nsDir       string
 	nsID        string
 	mgr         *credservice.Manager
-	srv         *http.Server
 	waitPolls   atomic.Int64
 	waitGone    atomic.Bool
 	capsHits    atomic.Int64
@@ -393,11 +394,8 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 		PrivateKey:  srvKey,
 	}
 
-	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	origin := "https://" + rawLn.Addr().String()
+	rawLn := quictest.Listen(t)
+	origin := "https://" + rawLn.LocalAddr().String()
 	token := "gwc_cli_control_bootstrap_secret_token________A"
 	approver := "reviewer-1"
 
@@ -542,112 +540,105 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 		_ = mgr.Close()
 		t.Fatalf("AgentServerConfig: %v", err)
 	}
-	tlsLn := tls.NewListener(rawLn, tlsCfg)
 
 	agentHandler := mgr.AgentHandler()
-	cg.srv = &http.Server{
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if version, ok := strings.CutPrefix(r.UserAgent(), "bx/"); !ok || version == "" {
-				t.Errorf("%s %s: unexpected User-Agent %q", r.Method, r.URL.Path, r.UserAgent())
-			}
-			if cg.locked.Load() {
-				w.Header().Set("Cache-Control", "no-store")
-				w.Header().Set("Content-Type", "application/json")
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if version, ok := strings.CutPrefix(r.UserAgent(), "bx/"); !ok || version == "" {
+			t.Errorf("%s %s: unexpected User-Agent %q", r.Method, r.URL.Path, r.UserAgent())
+		}
+		if cg.locked.Load() {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":{"code":"locked","message":"Baxter is locked."}}`+"\n")
+			return
+		}
+		if r.URL.Path == enroll.RouteRenew {
+			cg.renewHits.Add(1)
+			if cg.renewalOffline.Load() {
+				cg.offlineRenewals.Add(1)
 				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = io.WriteString(w, `{"error":{"code":"locked","message":"Baxter is locked."}}`+"\n")
 				return
 			}
-			if r.URL.Path == enroll.RouteRenew {
-				cg.renewHits.Add(1)
-				if cg.renewalOffline.Load() {
-					cg.offlineRenewals.Add(1)
-					w.WriteHeader(http.StatusServiceUnavailable)
-					return
-				}
+		}
+		if r.URL.Path == gwclient.RouteCapabilities && r.Method == http.MethodGet {
+			cg.capsHits.Add(1)
+		}
+		if r.URL.Path == gwclient.RouteRequests && r.Method == http.MethodPost {
+			raw, err := io.ReadAll(r.Body)
+			if err == nil {
+				cg.mu.Lock()
+				cg.lastRequestBody = bytes.Clone(raw)
+				cg.mu.Unlock()
+				r.Body = io.NopCloser(bytes.NewReader(raw))
 			}
-			if r.URL.Path == gwclient.RouteCapabilities && r.Method == http.MethodGet {
-				cg.capsHits.Add(1)
-			}
-			if r.URL.Path == gwclient.RouteRequests && r.Method == http.MethodPost {
-				raw, err := io.ReadAll(r.Body)
-				if err == nil {
-					cg.mu.Lock()
-					cg.lastRequestBody = bytes.Clone(raw)
-					cg.mu.Unlock()
-					r.Body = io.NopCloser(bytes.NewReader(raw))
-				}
-			}
+		}
 
+		cg.mu.Lock()
+		docsOverride := cg.overrideDocs
+		capsOverride := bytes.Clone(cg.overrideCapsRaw)
+		requestListOverride := bytes.Clone(cg.overrideRequestListRaw)
+		logsOverride, logsTruncated := bytes.Clone(cg.overrideLogs), cg.overrideLogsTruncated
+		cg.mu.Unlock()
+
+		if len(logsOverride) > 0 && r.URL.Path == gwclient.RouteLogs && r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			if logsTruncated {
+				w.Header().Set(enrollproto.LogsTruncatedHeader, "true")
+			}
+			_, _ = w.Write(logsOverride)
+			return
+		}
+
+		if docsOverride != "" && strings.HasPrefix(r.URL.Path, gwclient.RouteDocsPrefix) && r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, docsOverride)
+			return
+		}
+		if len(capsOverride) > 0 && r.URL.Path == gwclient.RouteCapabilities && r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(capsOverride)
+			return
+		}
+
+		if len(requestListOverride) > 0 && r.URL.Path == gwclient.RouteRequests && r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(requestListOverride)
+			return
+		}
+
+		if reqID, ok := strings.CutPrefix(r.URL.Path, gwclient.RoutePendingRequests+"/"); ok && r.URL.Query().Get("wait") != "" {
+			cg.waitPolls.Add(1)
+			if cg.waitGone.Load() {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusGone)
+				_, _ = io.WriteString(w, `{"error":{"code":"pending_request_gone"}}`)
+				return
+			}
 			cg.mu.Lock()
-			docsOverride := cg.overrideDocs
-			capsOverride := bytes.Clone(cg.overrideCapsRaw)
-			requestListOverride := bytes.Clone(cg.overrideRequestListRaw)
-			logsOverride, logsTruncated := bytes.Clone(cg.overrideLogs), cg.overrideLogsTruncated
+			hook := cg.onFirstWait
+			cg.onFirstWait = nil
 			cg.mu.Unlock()
-
-			if len(logsOverride) > 0 && r.URL.Path == gwclient.RouteLogs && r.Method == http.MethodGet {
-				w.Header().Set("Content-Type", "application/x-ndjson")
-				if logsTruncated {
-					w.Header().Set(enrollproto.LogsTruncatedHeader, "true")
-				}
-				_, _ = w.Write(logsOverride)
-				return
+			if hook != nil {
+				go hook(reqID)
 			}
-
-			if docsOverride != "" && strings.HasPrefix(r.URL.Path, gwclient.RouteDocsPrefix) && r.Method == http.MethodGet {
-				w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-				w.WriteHeader(http.StatusOK)
-				_, _ = io.WriteString(w, docsOverride)
-				return
+		} else if reqID, ok := strings.CutPrefix(r.URL.Path, gwclient.RouteRequests+"/"); ok && r.URL.Query().Get("wait") != "" {
+			cg.waitPolls.Add(1)
+			cg.mu.Lock()
+			hook := cg.onFirstWait
+			cg.onFirstWait = nil
+			cg.mu.Unlock()
+			if hook != nil {
+				go hook(reqID)
 			}
-			if len(capsOverride) > 0 && r.URL.Path == gwclient.RouteCapabilities && r.Method == http.MethodGet {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(capsOverride)
-				return
-			}
+		}
 
-			if len(requestListOverride) > 0 && r.URL.Path == gwclient.RouteRequests && r.Method == http.MethodGet {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write(requestListOverride)
-				return
-			}
-
-			if reqID, ok := strings.CutPrefix(r.URL.Path, gwclient.RoutePendingRequests+"/"); ok && r.URL.Query().Get("wait") != "" {
-				cg.waitPolls.Add(1)
-				if cg.waitGone.Load() {
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusGone)
-					_, _ = io.WriteString(w, `{"error":{"code":"pending_request_gone"}}`)
-					return
-				}
-				cg.mu.Lock()
-				hook := cg.onFirstWait
-				cg.onFirstWait = nil
-				cg.mu.Unlock()
-				if hook != nil {
-					go hook(reqID)
-				}
-			} else if reqID, ok := strings.CutPrefix(r.URL.Path, gwclient.RouteRequests+"/"); ok && r.URL.Query().Get("wait") != "" {
-				cg.waitPolls.Add(1)
-				cg.mu.Lock()
-				hook := cg.onFirstWait
-				cg.onFirstWait = nil
-				cg.mu.Unlock()
-				if hook != nil {
-					go hook(reqID)
-				}
-			}
-
-			agentHandler.ServeHTTP(w, r)
-		}),
-	}
-	go func() { _ = cg.srv.Serve(tlsLn) }()
-
-	t.Cleanup(func() {
-		_ = cg.srv.Close()
-		_ = mgr.Close()
+		agentHandler.ServeHTTP(w, r)
 	})
+	t.Cleanup(func() { _ = mgr.Close() })
+	quictest.Serve(t, rawLn, tlsCfg, handler, nil)
 	return cg
 }
 

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
@@ -15,6 +14,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/quic-go/quic-go/http3"
 	"io"
 	"math/big"
 	"net"
@@ -42,7 +42,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
@@ -209,15 +208,8 @@ func makeGatewayFixture(t *testing.T, issuerURL string, groups [][]string, thres
 		}
 	}
 
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sshBlock, err := ssh.MarshalPrivateKey(priv, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sshIndent := strings.ReplaceAll(strings.TrimRight(string(pem.EncodeToMemory(sshBlock)), "\n"), "\n", "\n    ")
+	privPEM, hostKey, _ := testSSHKeyPair(t)
+	sshIndent := strings.ReplaceAll(strings.TrimRight(privPEM, "\n"), "\n", "\n    ")
 
 	plainYAML := []byte(fmt.Sprintf(`# baxter-bootstrap
 instance: gw1
@@ -256,12 +248,12 @@ github:
   token: ghp_test
   ssh-key: |
     %s
-  host-keys: ["ssh-ed25519 AAAA"]
+  host-keys: ["%s"]
   identity: { name: Owner, email: owner@example.com }
 signing:
   key: |
     %s
-`, agentCertPath, agentKeyPath, statusCertPath, statusKeyPath, issuerURL, config.HashClientToken(testBootstrapToken), sshIndent, sshIndent))
+`, agentCertPath, agentKeyPath, statusCertPath, statusKeyPath, issuerURL, config.HashClientToken(testBootstrapToken), sshIndent, hostKey, sshIndent))
 
 	plainYAML = append(plainYAML, enrolled.YAML(enrolled.Namespace(t, time.Now()))...)
 
@@ -350,7 +342,7 @@ func newAgentHTTPClient(t *testing.T, caPEM []byte) *http.Client {
 	tlsCfg := tlsutil.GatewayClientConfig("gateway.internal", pool)
 	return &http.Client{
 		Transport: testBearerRT{
-			base:  &http.Transport{TLSClientConfig: tlsCfg},
+			base:  &http3.Transport{TLSClientConfig: tlsCfg},
 			token: testBootstrapToken,
 		},
 		Timeout: 5 * time.Second,
@@ -506,15 +498,8 @@ func TestGatewayStartup_InlineEncryptedListenKeyAndNoKeyLeak(t *testing.T) {
 		}
 	}
 
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sshBlock, err := ssh.MarshalPrivateKey(priv, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sshIndent := strings.ReplaceAll(strings.TrimRight(string(pem.EncodeToMemory(sshBlock)), "\n"), "\n", "\n    ")
+	privPEM, hostKey, _ := testSSHKeyPair(t)
+	sshIndent := strings.ReplaceAll(strings.TrimRight(privPEM, "\n"), "\n", "\n    ")
 	agentKeyIndent := strings.ReplaceAll(strings.TrimRight(string(agentKey), "\n"), "\n", "\n    ")
 
 	idpSrv := newTestOIDCDiscoveryServer(t, []string{"S256"})
@@ -558,12 +543,12 @@ github:
   token: ghp_test
   ssh-key: |
     %s
-  host-keys: ["ssh-ed25519 AAAA"]
+  host-keys: ["%s"]
   identity: { name: Owner, email: owner@example.com }
 signing:
   key: |
     %s
-`, agentCertPath, agentKeyIndent, statusCertPath, statusKeyPath, idpSrv.URL, config.HashClientToken(testBootstrapToken), sshIndent, sshIndent))
+`, agentCertPath, agentKeyIndent, statusCertPath, statusKeyPath, idpSrv.URL, config.HashClientToken(testBootstrapToken), sshIndent, hostKey, sshIndent))
 
 	plainYAML = append(plainYAML, enrolled.YAML(enrolled.Namespace(t, time.Now()))...)
 
@@ -910,13 +895,47 @@ func TestGatewayListenerConnectionCaps(t *testing.T) {
 		t.Fatal("append CA")
 	}
 
+	t.Run("agent", func(t *testing.T) {
+		newClient := func() *http.Client {
+			tr := &http3.Transport{TLSClientConfig: tlsutil.GatewayClientConfig("gateway.internal", roots)}
+			t.Cleanup(func() { _ = tr.Close() })
+			return &http.Client{Transport: tr, Timeout: 2 * time.Second}
+		}
+		probe := func(c *http.Client) error {
+			resp, err := c.Get("https://" + gw.agentAddr + "/")
+			if err != nil {
+				return err
+			}
+			resp.Body.Close()
+			return nil
+		}
+		first, second := newClient(), newClient()
+		if err := probe(first); err != nil {
+			t.Fatal(err)
+		}
+		if err := probe(second); err != nil {
+			t.Fatal(err)
+		}
+		if err := probe(newClient()); err == nil {
+			t.Fatal("agent served a third connection past cap=2")
+		}
+		first.CloseIdleConnections()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if err := probe(newClient()); err == nil {
+				break
+			} else if time.Now().After(deadline) {
+				t.Fatalf("agent failed to release first slot: %v", err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
 	for _, tc := range []struct {
 		name       string
 		addr       string
 		serverName string
 	}{
 		{name: "status", addr: gw.statusAddr, serverName: "status.internal"},
-		{name: "agent", addr: gw.agentAddr, serverName: "gateway.internal"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dial := func(timeout time.Duration) (*tls.Conn, error) {
@@ -1152,11 +1171,8 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 			cfg.Certificates = []tls.Certificate{cc}
 		}
 		return &http.Client{
-			Timeout: 5 * time.Second,
-			Transport: &http.Transport{
-				TLSClientConfig:   cfg,
-				ForceAttemptHTTP2: true,
-			},
+			Timeout:   5 * time.Second,
+			Transport: &http3.Transport{TLSClientConfig: cfg},
 		}
 	}
 
@@ -1235,8 +1251,8 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 	if stateResp.TLS == nil {
 		t.Fatal("authenticated agent response is missing TLS state")
 	}
-	if stateResp.ProtoMajor != 2 || stateResp.TLS.NegotiatedProtocol != "h2" {
-		t.Fatalf("authenticated agent response used %s with ALPN %q, want h2", stateResp.Proto, stateResp.TLS.NegotiatedProtocol)
+	if stateResp.ProtoMajor != 3 || stateResp.TLS.NegotiatedProtocol != "h3" {
+		t.Fatalf("authenticated agent response used %s with ALPN %q, want h3", stateResp.Proto, stateResp.TLS.NegotiatedProtocol)
 	}
 	if stateResp.StatusCode != http.StatusNotFound {
 		t.Fatalf("GET /gw/v1/state = %d, want 404", stateResp.StatusCode)
@@ -1425,14 +1441,15 @@ func TestLockedStartupWithoutAgentIdentityUsesEmptyPool(t *testing.T) {
 	mtlsCfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 		return &anyCert, nil
 	}
-	mtlsCli := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: mtlsCfg}}
+	mtlsCli := &http.Client{Timeout: 5 * time.Second, Transport: &http3.Transport{TLSClientConfig: mtlsCfg}}
 	defer mtlsCli.CloseIdleConnections()
 	if resp, err := mtlsCli.Get("https://" + gw.agentAddr + "/gw/v1/capabilities"); err == nil {
 		_ = resp.Body.Close()
 		t.Fatal("client cert completed TLS handshake against empty locked pool")
 	}
 
-	// Without a client cert: mTLS routes return 401, enroll/proxy routes return 503 locked.
+	// Only enrollment accepts anonymous clients. Forwarding requires mTLS
+	// just like the control routes, even when the gateway is locked.
 	anonCli := newAgentHTTPClient(t, srvCAPEM)
 	defer anonCli.CloseIdleConnections()
 	if resp, err := anonCli.Get("https://" + gw.agentAddr + "/gw/v1/capabilities"); err != nil {
@@ -1448,8 +1465,8 @@ func TestLockedStartupWithoutAgentIdentityUsesEmptyPool(t *testing.T) {
 		t.Fatalf("anon GET /fwd/: %v", err)
 	} else {
 		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusServiceUnavailable {
-			t.Fatalf("anon GET /fwd/ = %d, want 503", resp.StatusCode)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("anon GET /fwd/ = %d, want 401", resp.StatusCode)
 		}
 	}
 
@@ -1513,7 +1530,7 @@ func TestKeepAliveConnectionAcrossUnlockRefusesDisabledAndCutoff(t *testing.T) {
 		// Enrollment durably writes the namespace. This keep-alive test
 		// waits for the response independently of that setup cost.
 		anonCli := &http.Client{
-			Transport: &http.Transport{TLSClientConfig: tlsutil.GatewayClientConfig("gateway.internal", srvPool)},
+			Transport: &http3.Transport{TLSClientConfig: tlsutil.GatewayClientConfig("gateway.internal", srvPool)},
 		}
 		defer anonCli.CloseIdleConnections()
 		key, err := mldsa.GenerateKey(mldsa.MLDSA65())
@@ -1595,13 +1612,8 @@ func TestKeepAliveConnectionAcrossUnlockRefusesDisabledAndCutoff(t *testing.T) {
 		cfg := tlsutil.GatewayClientConfig("gateway.internal", srvPool)
 		cfg.Certificates = []tls.Certificate{cc}
 		return &http.Client{
-			Timeout: 5 * time.Second,
-			Transport: &http.Transport{
-				TLSClientConfig:     cfg,
-				DisableKeepAlives:   false,
-				MaxIdleConns:        1,
-				MaxIdleConnsPerHost: 1,
-			},
+			Timeout:   5 * time.Second,
+			Transport: &http3.Transport{TLSClientConfig: cfg},
 		}
 	}
 
