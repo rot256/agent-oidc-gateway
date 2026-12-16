@@ -1237,7 +1237,9 @@ func TestClearPendingDoesNotFenceSSHCertOrTokenize(t *testing.T) {
 	pubKey := concUserPubKey(t)
 	for _, withPending := range []bool{false, true} {
 		t.Run(fmt.Sprintf("pending=%t", withPending), func(t *testing.T) {
-			m := newConcManager(t, concConfig(t))
+			cfg := concConfig(t)
+			cfg.Tokenize.EncryptionKey = enrolled.TokenizeKey
+			m := newConcManager(t, cfg)
 			peer, _ := enrollTestPeer(t, m)
 			ctx := t.Context()
 

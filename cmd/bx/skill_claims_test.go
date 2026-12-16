@@ -260,6 +260,7 @@ func newSkillGateway(t *testing.T, exampleYAML []byte, cf *cffake.Fake) *skillGa
 		t.Fatalf("examples/baxter.yaml: %v", err)
 	}
 	enrolled.Config(t, cfg, time.Now())
+	cfg.Tokenize.EncryptionKey = enrolled.TokenizeKey
 	cfg.Agent.HTTPSOrigin = enrolled.Origin
 	cfg.Cloudflare.APIToken = secret.New(cffake.AdminToken)
 	mgr, err := credservice.NewUnlocked(cfg, auditlog.New(io.Discard, 50),

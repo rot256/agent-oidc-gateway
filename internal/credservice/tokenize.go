@@ -14,7 +14,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
@@ -30,7 +29,7 @@ const (
 	maxStoredPerIdentity      = secretpolicy.MaxStoredPerIdentity
 	maxStoredBytesPerIdentity = 1 << 20
 	maxStoredTotalBytes       = 64 << 20
-	// storedCreatorApprover is the approved_by of the grants gw tokenize
+	// storedCreatorApprover is the approved_by of the grants bx tokenize
 	// gives the storing agent.
 	storedCreatorApprover = "bx tokenize"
 )
@@ -39,14 +38,11 @@ const (
 // token:delete pair names a stored secret deleted since it was made.
 var ErrStoredSecretGone = errors.New("the stored secret in this request has been deleted")
 
-// storedSecret is a secret an agent stored with gw tokenize. It belongs to
-// no identity: it lives until it is deleted under a token:delete grant or
-// on the owner UI (or Baxter restarts or locks), whatever happens to
-// the identity that stored it. Every use goes through a grant on its
-// reference; the creator only gets its first grants without approval.
+// storedSecret survives its creator and grants. The creator name is display
+// metadata, and cannot authorize access after a restart.
 type storedSecret struct {
 	id          string
-	creator     agentpki.SealedPrincipal
+	creatorName string
 	creatorID   string
 	client      string
 	description string // agent-supplied, display-only, never logged
@@ -101,7 +97,7 @@ type StoredGrantView struct {
 	SessionID   string    `json:"-"`
 	GrantID     string    `json:"grant_id,omitempty"`
 	Permission  string    `json:"permission"`
-	Creator     bool      `json:"creator,omitzero"` // given by gw tokenize
+	Creator     bool      `json:"creator,omitzero"` // given by bx tokenize
 	Refresh     bool      `json:"refresh,omitzero"`
 	ExpiresAt   time.Time `json:"expires_at,omitzero"`
 	Deadline    time.Time `json:"deadline,omitzero"`
@@ -199,9 +195,12 @@ func (c *memoryCore) removeStoredLocked(sec *storedSecret, now time.Time) {
 	}
 }
 
-// clearAllStoredLocked wipes every stored secret when Baxter locks or
-// shuts down: they are held in memory only.
+// clearAllStoredLocked wipes the decrypted values and working key on lock.
 func (c *memoryCore) clearAllStoredLocked() {
+	if c.tokenized != nil {
+		clear(c.tokenized.key[:])
+		c.tokenized = nil
+	}
 	for id, sec := range c.stored {
 		clear(sec.value[:cap(sec.value)])
 		sec.value = nil
@@ -298,6 +297,10 @@ func (c *memoryCore) serveTokenize(w http.ResponseWriter, r *http.Request, ident
 		c.mu.Unlock()
 		return writeOperationError(w, err)
 	}
+	if c.tokenized == nil {
+		c.unlock()
+		return writeControlError(w, http.StatusServiceUnavailable, errcode.TokenizeDisabled, "Configure tokenize.encryption-key before storing secrets.", nil)
+	}
 	p := identity.principal()
 	client := p.Client()
 	if c.storedBytes+len(storedValue) > c.maxStoredBytes ||
@@ -329,27 +332,25 @@ func (c *memoryCore) serveTokenize(w http.ResponseWriter, r *http.Request, ident
 		return writeOperationError(w, err)
 	}
 
-	sec := &storedSecret{
-		id: id, creator: p, creatorID: owner, client: client,
-		description: in.Description, value: storedValue, createdAt: now,
-	}
-	c.stored[id] = sec
-	c.storedBytes += len(storedValue)
-	c.storedBytesByClient[client] += len(storedValue)
-	c.storedByCreator[owner] = storedUsage{count: usage.count + 1, bytes: usage.bytes + len(storedValue)}
-	stored = true
-
-	// The creator's grants: approved by gw tokenize itself, under the
-	// tokenize.lifetimes terms. Once they end, the creator asks for new
-	// ones with gw add like anyone else.
 	spec, err := parseGrantSpec("", nil, c.cfg.StoredCreatorLifetime())
 	if err != nil {
-		// The configured terms always parse; never install a grant
-		// without them.
-		c.removeStoredLocked(sec, now)
+		c.pruneSessionLocked(s, now)
 		c.unlock()
 		return writeOperationError(w, err)
 	}
+	sec := &storedSecret{
+		id: id, creatorName: p.Name(), creatorID: owner, client: client,
+		description: in.Description, value: storedValue, createdAt: now,
+	}
+	if err := c.updateStoredLocked(sec, nil, now); err != nil {
+		stored = c.stored[id] != nil
+		c.pruneSessionLocked(s, now)
+		c.unlock()
+		return writeControlError(w, http.StatusServiceUnavailable, errcode.TokenizeUnavailable, err.Error(), nil)
+	}
+	stored = true
+
+	// These initial grants live only in this process.
 	var expiresAt time.Time
 	for i, perm := range []string{secretpolicy.PermTokenRedeem, secretpolicy.PermTokenDelete} {
 		pair := secretpolicy.StoredPair(perm, id)
@@ -387,23 +388,33 @@ func storedMissing() apiProblem {
 	return apiProblem{Code: errcode.StoredMissing, Message: "No stored secret matches this reference."}
 }
 
-// deleteStoredLocked deletes the stored secret id under the caller's live
-// token:delete grant. It returns the refusal when there is none.
-func (c *memoryCore) deleteStoredLocked(identity Identity, s *sessionState, id string, now time.Time) (apiProblem, int) {
-	sec := c.stored[id]
-	g := c.storedGrantLocked(s, secretpolicy.PermTokenDelete, id, now)
-	if sec == nil {
-		return storedMissing(), http.StatusNotFound
+// deleteStoredLocked checks the whole batch and commits one encrypted snapshot.
+func (c *memoryCore) deleteStoredLocked(identity Identity, s *sessionState, ids []string, now time.Time) (apiProblem, int) {
+	doomed := make([]*storedSecret, len(ids))
+	grantIDs := make([]string, len(ids))
+	for i, id := range ids {
+		sec := c.stored[id]
+		if sec == nil {
+			return storedMissing(), http.StatusNotFound
+		}
+		g := c.storedGrantLocked(s, secretpolicy.PermTokenDelete, id, now)
+		if g == nil {
+			pair := secretpolicy.StoredPair(secretpolicy.PermTokenDelete, id)
+			return apiProblem{
+				Code: errcode.GrantMissing, Message: "Deleting this stored secret needs a token:delete grant on it.",
+				Need: []GrantNeed{c.needLocked(identity.principal(), pair)},
+			}, http.StatusForbidden
+		}
+		doomed[i], grantIDs[i] = sec, g.id
 	}
-	if g == nil {
-		pair := secretpolicy.StoredPair(secretpolicy.PermTokenDelete, id)
-		return apiProblem{
-			Code: errcode.GrantMissing, Message: "Deleting this stored secret needs a token:delete grant on it.",
-			Need: []GrantNeed{c.needLocked(identity.principal(), pair)},
-		}, http.StatusForbidden
+	if len(doomed) != 0 {
+		if err := c.updateStoredLocked(nil, doomed, now); err != nil {
+			return apiProblem{Code: errcode.TokenizeUnavailable, Message: err.Error()}, http.StatusServiceUnavailable
+		}
 	}
-	c.queueInfoLocked("stored_secret_deleted", "ref", id, "owner", sec.creatorID, "principal_id", identity.ID(), "grant", g.id, "client", identity.principal().Client())
-	c.removeStoredLocked(sec, now)
+	for i, sec := range doomed {
+		c.queueInfoLocked("stored_secret_deleted", "ref", sec.id, "owner", sec.creatorID, "principal_id", identity.ID(), "grant", grantIDs[i], "client", identity.principal().Client())
+	}
 	return apiProblem{}, http.StatusNoContent
 }
 
@@ -441,7 +452,7 @@ func (c *memoryCore) serveDeleteTokenize(w http.ResponseWriter, r *http.Request,
 			s = nil
 		}
 	}
-	problem, status := c.deleteStoredLocked(identity, s, id, now)
+	problem, status := c.deleteStoredLocked(identity, s, []string{id}, now)
 	c.unlock()
 	if status != http.StatusNoContent {
 		return writeControlProblem(w, status, problem)
@@ -463,22 +474,21 @@ func (c *memoryCore) serveDeleteAllTokenize(w http.ResponseWriter, r *http.Reque
 		c.mu.Unlock()
 		return writeOperationError(w, err)
 	}
-	if s := c.active[identity.ID()]; s != nil && c.pruneSessionLocked(s, now) {
-		var ids []string
+	var ids []string
+	s := c.active[identity.ID()]
+	if s != nil && c.pruneSessionLocked(s, now) {
 		for _, g := range s.grants {
 			if p := g.pairs[0]; p.Permission == secretpolicy.PermTokenDelete && c.isGrantLiveLocked(g, now) {
 				ids = append(ids, p.Target.Secret)
 			}
 		}
 		slices.Sort(ids)
-		for _, id := range slices.Compact(ids) {
-			if c.stored[id] != nil {
-				c.deleteStoredLocked(identity, s, id, now)
-			}
-		}
 	}
+	problem, status := c.deleteStoredLocked(identity, s, slices.Compact(ids), now)
 	c.unlock()
-
+	if status != http.StatusNoContent {
+		return writeControlProblem(w, status, problem)
+	}
 	w.WriteHeader(http.StatusNoContent)
 	return http.StatusNoContent
 }
@@ -518,7 +528,7 @@ func (c *memoryCore) storedGrantViewsLocked(now time.Time) map[string][]StoredGr
 
 func storedView(sec *storedSecret, holders []StoredGrantView) StoredSecretView {
 	return StoredSecretView{
-		Ref: grantval.StoredRefPrefix + sec.id, StoredBy: sec.creator.Name(), CreatorID: sec.creatorID,
+		Ref: grantval.StoredRefPrefix + sec.id, StoredBy: sec.creatorName, CreatorID: sec.creatorID,
 		CreatorClient: sec.client, Description: sec.description, CreatedAt: sec.createdAt,
 		LastUsedAt: sec.lastUsedAt, Size: len(sec.value), Grants: holders,
 	}
@@ -616,10 +626,15 @@ func (c *memoryCore) DeleteStoredSecrets(ctx context.Context, creatorID, id, act
 			doomed = append(doomed, sec)
 		}
 	}
+	if len(doomed) == 0 {
+		return 0, nil
+	}
+	if err := c.updateStoredLocked(nil, doomed, now); err != nil {
+		return 0, err
+	}
 	slices.SortFunc(doomed, func(a, b *storedSecret) int { return cmp.Compare(a.id, b.id) })
 	for _, sec := range doomed {
 		c.queueInfoLocked("stored_secret_deleted_by_owner", "ref", sec.id, "owner", sec.creatorID, "actor", actorUsername)
-		c.removeStoredLocked(sec, now)
 	}
 	return len(doomed), nil
 }

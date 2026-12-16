@@ -314,25 +314,14 @@ func (c *Config) IntentLifetime(client string) GrantLifetime {
 	return best
 }
 
-// DefaultStoredCreatorIdle is the idle timeout of the grants gw tokenize
+// DefaultStoredCreatorIdle is the idle timeout of the grants bx tokenize
 // gives the agent that stores a secret, unless tokenize.lifetimes.idle sets
 // another: long, so a secret an agent keeps using stays usable, and
 // restarted by every redemption, so one it stops using does not keep a
 // grant forever.
 const DefaultStoredCreatorIdle = 30 * 24 * time.Hour
 
-// TokenizeConfig configures gw tokenize. Lifetimes are the terms of the
-// token:redeem and token:delete grants the storing agent gets on its new
-// secret without approval: idle defaults to DefaultStoredCreatorIdle and
-// max to Baxter-wide lifetimes.max (only the 365d limit when that is
-// unset). Every other grant on a stored secret is asked for with gw add and
-// approved under an access entry (by its approvers, or at once when they
-// are "none"), with that entry's lifetimes.
-type TokenizeConfig struct {
-	Lifetimes LifetimeBounds `yaml:"lifetimes,omitempty"`
-}
-
-// StoredCreatorLifetime returns the effective terms of the grants gw
+// StoredCreatorLifetime returns the effective terms of the grants bx
 // tokenize gives the storing agent. An idle timeout at or above the maximum
 // is dropped: the grants are fixed and end at the maximum.
 func (c *Config) StoredCreatorLifetime() GrantLifetime {

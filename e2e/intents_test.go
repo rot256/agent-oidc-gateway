@@ -551,6 +551,7 @@ clients:
 		issuer,
 		jevEndpoint,
 		config.HashClientToken(enrolled.Token)) + enrolled.YAML(ca)
+	plain += "\ntokenize:\n  encryption-key: " + enrolled.TokenizeKey.Reveal() + "\n"
 
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatalf("ParseStrict intent stored config: %v\n%s", err, plain)
@@ -664,7 +665,7 @@ clients:
 	mixedPageBytes, _ := io.ReadAll(mixedGetResp.Body)
 	mixedGetResp.Body.Close()
 	mixedPageHTML := string(mixedPageBytes)
-	if !strings.Contains(mixedPageHTML, "Approve Access") || !strings.Contains(mixedPageHTML, mixedIntentID) {
+	if !strings.Contains(mixedPageHTML, "Check stored secret and run smoke check") || strings.Contains(mixedPageHTML, mixedIntentID) {
 		t.Fatalf("mixed approval page missing expected content:\n%s", mixedPageHTML)
 	}
 	if iIdx, pIdx := strings.Index(mixedPageHTML, `id="intent-heading"`), strings.Index(mixedPageHTML, `id="requested-permissions"`); iIdx < 0 || pIdx < 0 || iIdx >= pIdx {

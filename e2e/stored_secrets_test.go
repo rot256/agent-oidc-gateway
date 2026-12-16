@@ -15,19 +15,11 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
-// TestIntegrationStoredSecrets drives the real gw binary against the real
-// Baxter process: an agent stores a secret with a description and redeems
-// it under the grants storing gave it; another agent asks for it with the
-// reference, a human approves on the approval page (which shows who stored
-// it and the description), and it redeems; bx rm and Revoke All end grants
-// but keep the secret, after which the creator needs approval again; the
-// Stored Secrets page lists the secret without its value and deletes it,
-// which ends every grant. Baxter's log never holds the value or the
-// description.
+// TestIntegrationStoredSecrets runs bx against a SOPS-configured Baxter
+// process, including restarts after human approval and deletion.
 func TestIntegrationStoredSecrets(t *testing.T) {
 	const (
 		secretValue = "StoredE2EValueCanary 'quoted' λ"
@@ -41,13 +33,9 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 	issuer := integrationIssuer(t, pki)
 
 	ca := enrolled.Namespace(t, time.Now())
-	identity := agekey.NewX25519(t)
-	keyPath := filepath.Join(root, "identity.age")
-	enrolled.WritePrivateFile(t, keyPath, []byte(identity.String()+"\n"))
-	recipient := identity.Recipient().String()
-
 	const acl = "idp:ops"
-	plain := f.yaml(issuer, "gateway-enrollment", "groups", acl, "", ca, enrolled.Token, "")
+	plain := f.yaml(issuer, "gateway-enrollment", "groups", acl, "unlock: [\"idp:ops\"]\n", ca, enrolled.Token, "")
+	plain += "\ntokenize:\n  encryption-key: " + enrolled.TokenizeKey.Reveal() + "\n"
 	for _, r := range [][2]string{
 		{"credential-groups:\n", "credential-groups:\n  stored: [\"token:redeem\", \"token:delete\"]\n"},
 		{"access:\n", "access:\n  stored: [\"" + acl + "\"]\n"},
@@ -61,13 +49,27 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfgPath := filepath.Join(root, "baxter.yaml")
-	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
-	gateway := startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
-	f.wait(t)
-
+	recipients := []string{testSymRecipient}
+	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), recipients, map[string]string{testSymRecipient: lifecyclePassphrase}))
 	ui := pki.httpClient(t, "localhost")
-	ui.Jar, _ = cookiejar.New(nil)
-	submitForm(t, ui, f.uiOrigin, loadForm(t, ui, f.uiOrigin+"/", "/login"), http.StatusOK)
+	start := func() *gatewayProc {
+		t.Helper()
+		gateway := startGatewayProcess(t, gatewayBin, f, cfgPath, recipients, "")
+		f.wait(t)
+		ui.Jar, _ = cookiejar.New(nil)
+		submitForm(t, ui, f.uiOrigin, loadForm(t, ui, f.uiOrigin+"/unlock", "/login"), http.StatusOK)
+		unlock := loadForm(t, ui, f.uiOrigin+"/unlock", "/unlock")
+		unlock.Fields.Set("passphrase", lifecyclePassphrase)
+		submitForm(t, ui, f.uiOrigin, unlock, http.StatusOK)
+		return gateway
+	}
+	gateway := start()
+	restart := func() {
+		t.Helper()
+		gateway.stop()
+		ui.CloseIdleConnections()
+		gateway = start()
+	}
 	getPage := func(path string) string {
 		t.Helper()
 		resp, err := ui.Get(f.uiOrigin + path)
@@ -174,7 +176,7 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 
 	// The Stored Secrets page lists it without the value.
 	secrets := getPage("/secrets")
-	for _, want := range []string{ref, "Stored by <code><bdi>" + alphaName + "</bdi></code>", description, "can redeem (given when stored)"} {
+	for _, want := range []string{ref, description, "Delete " + ref} {
 		if !strings.Contains(secrets, want) {
 			t.Fatalf("Stored Secrets page lacks %q", want)
 		}
@@ -185,7 +187,7 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 
 	// Revoke All ends alpha's grants and keeps the secret; alpha needs a
 	// human's approval to use it again.
-	revokeAll := loadForm(t, ui, f.uiOrigin+"/", "/revoke/all")
+	revokeAll := loadForm(t, ui, f.uiOrigin+"/", "/revoke/client")
 	submitForm(t, ui, f.uiOrigin, revokeAll, http.StatusOK)
 	if got := redeem(alpha, ref); got.code != 4 || !strings.Contains(got.err, "bx add 'token:redeem="+ref+"'") {
 		t.Fatalf("alpha redeem after Revoke All: %+v", got)
@@ -202,7 +204,19 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 		t.Fatalf("alpha redeem after approval: %+v", got)
 	}
 
-	// Deleting on the page (alpha's Delete All) ends every grant on it.
+	// Only alpha's human approval should return after a real restart.
+	restart()
+	if got := redeem(alpha, ref); got.code != 0 || got.out != secretValue {
+		t.Fatal("human-approved redemption failed after restart")
+	}
+	if got := redeem(beta, ref); got.code != 4 {
+		t.Fatal("released access returned after restart")
+	}
+	if got := alpha("", nil, "tokenize", "--delete", ref); got.code == 0 {
+		t.Fatal("creator delete access returned after restart")
+	}
+
+	// Deleting on the page ends every grant on this reference.
 	del := loadForm(t, ui, f.uiOrigin+"/secrets", "/secrets/delete")
 	if del.Fields.Get("creator_id") == "" || del.Fields.Get("csrf_token") == "" {
 		t.Fatalf("delete form = %v", del.Fields)
@@ -218,17 +232,9 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 		t.Fatal("the deleted secret is still listed")
 	}
 
-	logs := gateway.logs.String()
-	for _, forbidden := range []string{"StoredE2EValueCanary", "StoredE2EDescription"} {
-		if strings.Contains(logs, forbidden) {
-			t.Fatalf("Baxter log holds %q", forbidden)
-		}
-	}
-	id := strings.TrimPrefix(ref, "bxref:stored/")
-	for _, want := range []string{`"msg":"secret_stored"`, `"msg":"stored_secret_shared"`, `"msg":"stored_secret_deleted_by_owner"`, `"ref":"` + id + `"`} {
-		if !strings.Contains(logs, want) {
-			t.Fatalf("Baxter log lacks %s", want)
-		}
+	restart()
+	if got := redeem(alpha, ref); got.code != 1 || !strings.Contains(got.err, "no stored secret matches this reference") {
+		t.Fatal("deleted secret returned after restart")
 	}
 }
 

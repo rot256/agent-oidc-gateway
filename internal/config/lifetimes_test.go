@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,27 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
+
+func TestTokenizeEncryptionKey(t *testing.T) {
+	gh, _ := testSSHPrivateKeyPEM(t)
+	sign, _ := testSSHPrivateKeyPEM(t)
+	base := string(sampleConfigYAML(t, gh, sign))
+	parse := func(key string) (*Config, error) {
+		return ParseStrict([]byte(base + "\ntokenize:\n  encryption-key: " + key + "\n"))
+	}
+	for _, text := range []string{"", "   ", "a", "  arbitrary  key λ !  ", "trailing newline\n"} {
+		cfg, err := parse(fmt.Sprintf("%q", text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Tokenize.StorageKey().Reveal() != strings.TrimSpace(text) {
+			t.Fatal("only leading and trailing whitespace should be stripped")
+		}
+		if strings.Contains(fmt.Sprintf("%+v", cfg.Tokenize), "arbitrary") {
+			t.Fatal("configuration exposed the encryption key")
+		}
+	}
+}
 
 func TestLifetimesConfigValidation(t *testing.T) {
 	ghKey, _ := testSSHPrivateKeyPEM(t)

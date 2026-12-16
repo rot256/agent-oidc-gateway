@@ -211,6 +211,7 @@ func signIn(t *testing.T, client *http.Client, baseURL string, auth *stubUIAuth)
 func testStatusConfig() *config.Config {
 	return &config.Config{
 		Instance: "gw1",
+		Tokenize: config.TokenizeConfig{EncryptionKey: enrolled.TokenizeKey},
 		StatusPage: config.StatusPageConfig{
 			Addr:    "127.0.0.1:8444",
 			Cert:    "/tmp/status.crt",

@@ -30,6 +30,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -207,6 +208,7 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 
 	cfg := &config.Config{
 		Instance: "tokenize-e2e",
+		Tokenize: config.TokenizeConfig{EncryptionKey: enrolled.TokenizeKey},
 		AgentIdentity: &config.AgentIdentityConfig{
 			CACert:       string(ca.CertPEM),
 			CAKey:        string(ca.KeyPEM),

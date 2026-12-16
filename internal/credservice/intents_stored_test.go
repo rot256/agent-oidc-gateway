@@ -107,6 +107,7 @@ func TestIntentStoredSecretAutoRedeemAndDelete(t *testing.T) {
 			cfg.Deciders = map[string]config.DeciderConfig{
 				"dec-main": {Kind: kind, Endpoint: endpoint, Model: model, APIKey: secret.New("k")},
 			}
+			cfg.Tokenize.EncryptionKey = enrolled.TokenizeKey
 			e := cfg.Access["stored-secrets"]
 			e.Auto = true
 			e.Decider = "dec-main"
@@ -617,6 +618,7 @@ func TestIntentImplicitStoredRedeemConcurrentDelete(t *testing.T) {
 	cfg.Deciders = map[string]config.DeciderConfig{
 		"jev-main": {Kind: config.DeciderKindJev, Endpoint: srv.URL + "/v1/systemone", Model: "m1", APIKey: secret.New("k")},
 	}
+	cfg.Tokenize.EncryptionKey = enrolled.TokenizeKey
 	e := cfg.Access["stored-secrets"]
 	e.Auto = true
 	e.Decider = "jev-main"
