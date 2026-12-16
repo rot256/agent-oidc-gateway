@@ -141,6 +141,21 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 		workflow = &decider.Workflow{ID: write.Suffix[2], Ref: write.Dispatch.Ref, Inputs: write.Dispatch.Inputs}
 	}
 	authCtx := credservice.WithGitHubOperation(ctx, string(read.Operation), workflow)
+	if write != nil && workflow == nil {
+		target := decider.GitHubTarget{Number: write.Number}
+		switch write.Operation {
+		case policy.PullRequestCreate:
+			target.Head = write.Input["headRefName"].(string)
+			target.Base = write.Input["baseRefName"].(string)
+		case policy.RunRerun:
+			target.Number = write.Suffix[2]
+			target.Jobs = "all"
+			if write.Suffix[3] == "rerun-failed-jobs" {
+				target.Jobs = "failed"
+			}
+		}
+		authCtx = credservice.WithGitHubWrite(ctx, string(write.Operation), target)
+	}
 	root, err := s.auth.Authorize(authCtx, identity, read.Grant)
 	if err != nil {
 		if _, missing := err.(*credservice.MissingGrantError); missing {

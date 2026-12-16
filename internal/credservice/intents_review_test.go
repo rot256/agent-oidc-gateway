@@ -387,6 +387,35 @@ func TestIntentSignsCommitWithoutSeparateGrant(t *testing.T) {
 	}
 }
 
+func TestGitIntentDeleteDoesNotApprovePush(t *testing.T) {
+	srv, decisions := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) {
+		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1")
+	})
+	cfg := intentTestConfig(t, srv.URL+"/v1/systemone", srv.URL+"/v1/chat/completions")
+	cfg.CredentialGroups["auto-write"] = []string{"github:contents:write acme/*@agent/{agent}/* delete"}
+	mgr, _, id := newIntentTestManager(t, cfg, srv.Client(), nil)
+	branch := "agent/" + id.principal().Name() + "/test"
+	created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Delete and recreate acme/app@" + branch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approveIntentForTest(t, mgr, created.RequestID, "alice")
+	snap, err := mgr.StatusSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, op := range []string{"git.delete_branch", "git.push"} {
+		ref := grants.Target{Kind: grants.TargetRepoBranch, Branch: branch, AllowDelete: i == 0}
+		if _, err := mgr.AuthorizeGitPush(t.Context(), snap.Sessions[0].ID, "acme", "app", ref); err != nil {
+			t.Fatal(err)
+		}
+		req := decisions.payload()["state"].(map[string]any)["request"].(map[string]any)
+		if req["operation"] != op || decisions.callCount() != i+1 {
+			t.Fatalf("want independent decision for %s, got %v after %d calls", op, req, decisions.callCount())
+		}
+	}
+}
+
 func TestGitIntentFetchBeforePush(t *testing.T) {
 	srv, decisions := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) {
 		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1")
@@ -404,11 +433,11 @@ func TestGitIntentFetchBeforePush(t *testing.T) {
 		t.Fatal(err)
 	}
 	sid := snap.Sessions[0].ID
-	check := func(operation, permission, target string) {
+	check := func(operation, permission string, ref any) {
 		t.Helper()
 		state := decisions.payload()["state"].(map[string]any)
 		req := state["request"].(map[string]any)
-		if req["operation"] != operation || req["permission"] != permission || req["target"] != target ||
+		if req["operation"] != operation || req["permission"] != permission || req["target"] != "acme/app" || req["branch"] != ref ||
 			req["agent_id"] != id.principal().Name() || !strings.Contains(req["authority"].(string), "read the entire repository") {
 			t.Fatalf("unexpected %s decision input: %+v", operation, req)
 		}
@@ -417,12 +446,12 @@ func TestGitIntentFetchBeforePush(t *testing.T) {
 	if _, err := mgr.AuthorizeSession(t.Context(), sid, read); err != nil {
 		t.Fatal(err)
 	}
-	check("git.fetch", githubpolicy.PermContentsRead, "acme/app")
+	check("git.fetch", githubpolicy.PermContentsRead, nil)
 	ref := grants.Target{Kind: grants.TargetRepoBranch, Branch: branch}
 	if _, err := mgr.AuthorizeGitPush(t.Context(), sid, "acme", "app", ref); err != nil {
 		t.Fatal(err)
 	}
-	check("git.push", githubpolicy.PermContentsWrite, "acme/app@"+branch)
+	check("git.push", githubpolicy.PermContentsWrite, branch)
 	if decisions.callCount() != 2 {
 		t.Fatalf("expected separate read and write decisions, got %d", decisions.callCount())
 	}
@@ -493,7 +522,7 @@ func TestIntentGitPushAdmissionAndPerRefDecision(t *testing.T) {
 
 			state, _ := jevState.payload()["state"].(map[string]any)
 			request, _ := state["request"].(map[string]any)
-			if request["permission"] != githubpolicy.PermContentsWrite || request["target"] != "acme/app@"+ownRef.Branch {
+			if request["permission"] != githubpolicy.PermContentsWrite || request["target"] != "acme/app" || request["branch"] != ownRef.Branch {
 				t.Fatalf("expected the exact push destination, got %+v", request)
 			}
 
