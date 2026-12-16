@@ -165,8 +165,8 @@ func TestInvocationPreservesGatewayErrorHeaderOnBxtionRefusals(t *testing.T) {
 			status:      http.StatusUpgradeRequired,
 			code:        errcode.UpgradeRequired,
 			contentType: "text/plain; charset=utf-8",
-			body:        "Upgrade bx to v0.4.0 or later.\n",
-			wantMessage: "Upgrade bx to v0.4.0 or later.",
+			body:        "Upgrade bx to v0.5.0 or later.\n",
+			wantMessage: "Upgrade bx to v0.5.0 or later.",
 		},
 		{
 			name:        "429_limit_reached_json",

@@ -293,7 +293,7 @@ GitHub operation errors below describe the direct API. Native `gh` prints its ow
 
 A `bx` older than Bxtion accepts gets no code: Bxtion answers HTTP
 426, and the command fails with exit 1 and a line such as "bx add: bx v0.2.3 is
-too old. Upgrade bx to v0.4.0 or later." (your version and the minimum). Ask
+too old. Upgrade bx to v0.5.0 or later." (your version and the minimum). Ask
 the human to upgrade `bx`.
 
 ### During `bx init`

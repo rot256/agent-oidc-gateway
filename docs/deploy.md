@@ -15,7 +15,7 @@ install -m 0755 bxtion /usr/local/bin/bxtion
 
 ### Verify a release download
 
-From v0.4.0, releases include a static Linux `amd64` or `arm64` Bxtion
+From v0.5.0, releases include a static Linux `amd64` or `arm64` Bxtion
 binary, SHA-256 checksum files, and a Sigstore bundle. Set `TAG` to the
 published signed release you want. Use a recent GitHub CLI with
 `gh attestation verify`, sign in with `gh auth login`, and install cosign v3
@@ -84,7 +84,7 @@ agent reads to use `bx`): `bx skill` prints it and `bx skill install <dir>`
 writes it as the directory `<dir>`. Install the skill where your agents read
 skills, for example in `~/.claude/skills/bx-github-ssh-cloud-access`.
 
-Each release from v0.4.0 on ships `bx` as `bx_<tag>_linux_<arch>.tar.gz`
+Each release from v0.5.0 on ships `bx` as `bx_<tag>_linux_<arch>.tar.gz`
 (`amd64` or `arm64`), which holds the `bx` binary,
 the default skill in `skill/` and the alternative intent-first skill in
 `skill-intent-first/`. The commands below verify the download and install
@@ -134,7 +134,7 @@ BIN_DIR="/usr/local/bin"
   `SKILL.md`). The tarball's `skill/` and `skill-intent-first/` hold the same
   two skill variants, for hosts that copy them with their own tooling.
 
-Run the same commands with a newer `TAG` to update. Releases before v0.4.0
+Run the same commands with a newer `TAG` to update. Releases before v0.5.0
 ship a bare `gw_<tag>_linux_<arch>` binary without the skill and are not signed.
 
 From source, build `bx` and install its skill the same way:
@@ -145,7 +145,7 @@ install -m 0755 bx /usr/local/bin/bx
 /usr/local/bin/bx skill install "$HOME/.claude/skills/bx-github-ssh-cloud-access"
 ```
 
-Run `bx --version` to verify the installed version (for example `bx v0.4.0`).
+Run `bx --version` to verify the installed version (for example `bx v0.5.0`).
 
 When `bx` is invoked through a symlink whose basename is one of the wrapped tool subcommands (`aws`, `cf`, `gh`, `git`, `hcloud`, or `ssh`), it behaves identically to `bx <tool> <args...>`. Create those links during global installation in a dedicated wrapper directory placed earlier in `PATH` than the native tool directories, using plain `ln -s` (without `-f`) so existing native binaries in `/usr/local/bin` or `/usr/bin` are never overwritten:
 
@@ -411,8 +411,39 @@ Secrets agents store with `bx tokenize` are bounded to 64 MiB globally, with a p
 
 Per-client active session limits (`clients.<name>.max-sessions`, default 128) reserve at least half of each client's slots for identities with approved grants (capping pending-only identities at `max-sessions / 2`) and give zero-grant SSH-only identities a separate bounded pool of `max-sessions`. Once a session enters `max-sessions`, it keeps counting against `max-sessions` until it ends rather than moving into the SSH-only pool.
 
-## Upgrading to v0.4.0
+## Upgrading from v0.3.x
 
-- Enroll each agent in a fresh `.bx` workspace with `bx init`. See the
-  [v0.4.0 release notes](../release-notes/v0.4.0.md) for all upgrade steps.
-- **Built-in GitHub read shorthand removed.** The old combined GitHub read shorthand is no longer a built-in permission. Any config still using it in `credential-groups:` fails validation at startup or reload. Replace each shorthand rule with the four explicit read rules (`github:contents:read`, `github:pull-requests:read`, `github:issues:read`, `github:actions:read`), and define a `github-read` capability under `capabilities:` (see `examples/bxtion.yaml`) so agents can request all four reads with one name (`bx add github-read=OWNER/REPO`).
+Go straight to v0.5.0. Upgrade the server and client together. The v0.4
+tags did not produce a published release.
+
+1. Verify the Linux binaries and client archive as described above. Stop the
+   old service and back up the encrypted configuration, TLS files, SSH keys,
+   agent CA and namespace directory. Preserve the namespace ID and state.
+2. Install `bxtion`, migrate the service account and paths, and update the
+   encrypted configuration. Use the [service migration checklist](../release-notes/v0.4.0.md#move-an-existing-deployment)
+   from step 2 and its [YAML key mapping](../release-notes/v0.4.0.md#migrate-yaml-keys).
+   For the unit, use [bxtion.service](../examples/systemd/bxtion.service)
+   from this release. Keep existing listener origins and registered OIDC
+   client IDs. Check that the service can write the namespace directory.
+3. Replace each `github:read` rule with contents, pull requests, issues and
+   Actions read rules for the same target. See the [github-read capability](../examples/bxtion.yaml)
+   for requesting these together. If testing an earlier build, remove any
+   `github:token` rules. Only use `github:full` for deliberate account-wide
+   access. Scoped rules never imply it.
+4. Switch launchers and tool links to `bx`. Rename `GW_*` settings to
+   `BX_*`, forwarded bearer variables to `<VAR>_BX_URL` and `<VAR>_BX_CA_FILE`,
+   secret references to `bxref:` and the signing sentinel to `bx:bxtion`.
+   Install native `gh` on the agent host. The local proxy uses procfs and
+   sealed memory files on Linux.
+5. Check `bx --version` and run `bx init` without `--name` in a fresh
+   workspace per agent. Bxtion assigns the name. Use a new absolute `BX_DIR`
+   if overriding discovery. A renamed `.gw` directory cannot be reused.
+   Use `bx caps` to check standing access and request fresh grants.
+6. Install the selected skill as described above. Use `--intent-first` if
+   agents should start with a task description. See [setting up intents](setup.md#operator-configuration-for-automatic-deciders-deciders)
+   for the operator configuration.
+
+Bxtion stores human-approved intents and manual grants in an encrypted
+`approvals.v1` file under `agent-identity.name-state-dir`. Changes to the
+decrypted configuration between shutdown and startup, even formatting,
+invalidate the snapshot. Automatic grants and decision caches start empty.

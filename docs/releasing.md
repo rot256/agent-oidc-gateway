@@ -6,7 +6,7 @@ A release is made by merging a release pull request into `main`.
 
 Work lands on `dev`. To release, open the pull request from `dev` into `main`
 and add one file to it: `release-notes/<tag>.md`, for example
-`release-notes/v0.4.0.md`. The file name is the release's tag, a `v` followed
+`release-notes/v0.5.0.md`. The file name is the release's tag, a `v` followed
 by a full semantic version (`vMAJOR.MINOR.PATCH`, optionally with a
 prerelease such as `-rc.1`); its contents are the release notes, in Markdown.
 
@@ -42,7 +42,7 @@ commit, its `release` job ([scripts/tag-release.sh](../scripts/tag-release.sh)):
 the tag, builds the release, signs its files with Sigstore (see
 [Verify a release download](deploy.md#verify-a-release-download)), checks the
 uploaded files, and publishes the release with the release-notes file as its
-notes. A version such as `v0.4.0-rc.1` is published as a prerelease.
+notes. A version such as `v0.5.0-rc.1` is published as a prerelease.
 
 ## Retry a failed release
 
