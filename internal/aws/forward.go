@@ -14,14 +14,22 @@ const AdviceHeader = "Baxter-AWS-Advice"
 // Neither the upstream request nor its signature is returned to the caller.
 func (c *Call) Forward(ctx context.Context, w http.ResponseWriter, rt http.RoundTripper) int {
 	req := c.request.WithContext(ctx)
-	if req.Header.Get("Authorization") == "" || ctx.Err() != nil {
+	if req.Header.Get("Authorization") == "" {
 		return WriteProxyError(w, http.StatusBadGateway, "Baxter could not sign this AWS request.")
 	}
+	if ctx.Err() != nil {
+		return WriteProxyError(w, http.StatusForbidden, "Baxter access ended.")
+	}
 	resp, err := rt.RoundTrip(req)
+	if err == nil {
+		defer resp.Body.Close()
+	}
+	if ctx.Err() != nil {
+		return WriteProxyError(w, http.StatusForbidden, "Baxter access ended.")
+	}
 	if err != nil {
 		return WriteProxyError(w, http.StatusBadGateway, "Baxter could not reach AWS.")
 	}
-	defer resp.Body.Close()
 
 	// Error documents can contain a signed request, including its session token.
 	// Pass through a known error code and a validated region hint only.
