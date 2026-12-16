@@ -95,10 +95,11 @@ var (
 )
 
 // ClientRecord holds the durable per-client quota, watermark, cutoff, and
-// removal state committed atomically in snapshot.json. Every field is always
+// removal state committed atomically in snapshot.json. The original fields are always
 // emitted explicitly (no omitempty) so canonical round-trip validation detects
 // missing, null, or case-mismatched fields while preserving Unix epoch zero.
 type ClientRecord struct {
+	Blocked           bool  `json:"blocked,omitempty"`
 	IntroducedSlugs   int   `json:"introduced_slugs"`
 	HasWatermark      bool  `json:"has_watermark"`
 	WatermarkUnixNano int64 `json:"watermark_unix_nano"`
@@ -112,6 +113,7 @@ type ClientRecord struct {
 // Expiry, cutoff, and removal policy are evaluated at request time against the
 // active runtime configuration.
 type EnrollmentRecord struct {
+	DisplayName        string `json:"display_name,omitempty"`
 	Client             string `json:"client"`
 	EnrolledAtUnixNano int64  `json:"enrolled_at_unix_nano"`
 	NonceHex           string `json:"nonce_hex"`
@@ -474,6 +476,7 @@ func worstCaseCutoffSnapshotBytes(snap *Snapshot) (int, error) {
 		// math.MinInt64 ("-9223372036854775808", 20 bytes) is the longest
 		// possible int64 JSON representation.
 		worst.Clients[name] = ClientRecord{
+			Blocked:           true,
 			IntroducedSlugs:   DefaultMaxGlobalSlugs,
 			HasWatermark:      false,
 			WatermarkUnixNano: math.MinInt64,
@@ -600,6 +603,12 @@ func parseAndValidateSnapshot(raw []byte, maxGlobalSlugs, maxSnapshotBytes int) 
 	}
 
 	for name, enr := range snap.Enrollments {
+		if snap.Clients[enr.Client].Blocked {
+			return nil, "", ErrClientRemoved
+		}
+		if !validLabel(enr.DisplayName) {
+			return nil, "", ErrInvalidLabel
+		}
 		slug, seq, err := agentpki.ValidateName(name)
 		if err != nil {
 			return nil, "", fmt.Errorf("namestore: invalid enrollment name %q: %w", name, err)
@@ -1134,7 +1143,12 @@ func (s *Store) persistNextLocked(nextSnap *Snapshot, sizeLimit int) error {
 // entry in Snapshot.Enrollments (including its trailing comma/newline).
 func enrollmentEntryBytes(name string, rec EnrollmentRecord) int {
 	digits := len(strconv.FormatInt(rec.EnrolledAtUnixNano, 10))
-	return 140 + len(name) + len(rec.Client) + digits + len(rec.NonceHex) + len(rec.LeafSPKI) + len(rec.IssuerSPKI)
+	extra := 0
+	if rec.DisplayName != "" {
+		raw, _ := json.Marshal(rec.DisplayName)
+		extra = len(raw) + len("      \"display_name\": ,\n")
+	}
+	return extra + 140 + len(name) + len(rec.Client) + digits + len(rec.NonceHex) + len(rec.LeafSPKI) + len(rec.IssuerSPKI)
 }
 
 func activeClientCountWith(clients map[string]ClientRecord, include string) int {
@@ -1266,7 +1280,7 @@ func (s *Store) Reserve(params ReserveParams, nowFn func() time.Time) (Reservati
 	}
 
 	rec := s.snap.Clients[params.Client]
-	if rec.Removed {
+	if rec.Removed || rec.Blocked {
 		return Reservation{}, ErrClientRemoved
 	}
 

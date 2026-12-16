@@ -87,18 +87,15 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 		t.Fatalf("intent text was not HTML-escaped on approval page")
 	}
 	for _, want := range []string{
-		"Approve Access",
+		"Access Request",
 		"&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;",
-		created.IntentID,
 		`<span class="pill">3h Idle</span>`,
-		"Extends on use.",
-		id.Client(),
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("approval page missing %q\nbody:\n%s", want, body)
 		}
 	}
-	for _, forbid := range []string{"<dt>Scope</dt>", "Automatic Rule Ceiling", "ceiling-list", "github:contents:read acme/*"} {
+	for _, forbid := range []string{created.IntentID, id.Client(), "<dt>Scope</dt>", "Automatic Rule Ceiling", "ceiling-list", "github:contents:read acme/*"} {
 		if strings.Contains(body, forbid) {
 			t.Errorf("approval page must not render %q\nbody:\n%s", forbid, body)
 		}
@@ -154,13 +151,16 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 		"1 cached decision",
 		"Clear Cache",
 		"Revoke Intent",
-		"auto:" + created.IntentID,
-		"jev-main",
-		"jev-1.14.0",
-		"confidence 0.93",
+		`href="#intent-0-0"`, `id="intent-0-0"`,
+		`href="/approve/` + created.RequestID + `"`,
 	} {
 		if !strings.Contains(agentsBody, want) {
 			t.Errorf("agents page missing %q\nbody:\n%s", want, agentsBody)
+		}
+	}
+	for _, unwanted := range []string{"auto:" + created.IntentID, "jev-main", "jev-1.14.0", "confidence 0.93"} {
+		if strings.Contains(agentsBody, unwanted) {
+			t.Errorf("unexpected grant metadata %q", unwanted)
 		}
 	}
 	if strings.Contains(agentsBody, "Scope:") {
@@ -420,7 +420,7 @@ func TestIntentR2PaddingRejectedAndFullTextRendered(t *testing.T) {
 	}
 	page := string(pageBytes)
 	for _, want := range []string{
-		"3 lines · 75 bytes",
+		`class="intent-quote"`,
 		"Fix the flaky unit test in acme/app.",
 		"Scope: test runner and fixtures only.",
 	} {
@@ -510,7 +510,7 @@ func TestIntentApprovalAndAgentsPageRenderFixedAndIdleWithMax(t *testing.T) {
 		t.Fatal(err)
 	}
 	idleApproveHTML := get("/approve/" + idleCreated.RequestID)
-	for _, want := range []string{`<span class="pill">8h Idle</span>`, "Extends on use, up to the maximum lifetime of 1d from approval."} {
+	for _, want := range []string{`<span class="pill">8h Idle</span>`, "1d max"} {
 		if !strings.Contains(idleApproveHTML, want) {
 			t.Errorf("idle intent approval page missing %q\n%s", want, idleApproveHTML)
 		}
@@ -620,10 +620,9 @@ func TestMixedIntentAndPairsApprovalPageUI(t *testing.T) {
 		t.Fatalf("GET mixed /approve = %d\n%s", resp.StatusCode, body)
 	}
 	for _, want := range []string{
-		"Approve Access",
+		"Access Request",
 		`id="intent-heading"`,
 		"Triage issues and check CI in acme/app",
-		sub.IntentID,
 		`<span class="pill">2h Idle</span>`,
 		`id="requested-permissions"`,
 		"acme/app",
@@ -759,12 +758,13 @@ func TestIntentReplacementDiffApprovalPageUI(t *testing.T) {
 		t.Fatal(err)
 	}
 	repHTML := get("/approve/" + it2.RequestID)
+	if strings.Contains(repHTML, it1.IntentID) || strings.Contains(repHTML, it2.IntentID) {
+		t.Fatal("intent ID visible on replacement page")
+	}
 	for _, want := range []string{
 		"Replace Intent",
 		"Current Intent",
 		"Proposed Intent",
-		it1.IntentID,
-		it2.IntentID,
 		`<span class="diff-line diff-removed"><span class="diff-prefix" aria-hidden="true">-</span><bdi>Fix unit test</bdi></span>`,
 		`<span class="diff-line diff-added"><span class="diff-prefix" aria-hidden="true">&#43;</span><bdi>Fix unit and e2e tests</bdi></span>`,
 		`<span class="diff-line diff-added"><span class="diff-prefix" aria-hidden="true">&#43;</span><bdi>Check CI</bdi></span>`,

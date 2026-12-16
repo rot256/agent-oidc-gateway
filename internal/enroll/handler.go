@@ -399,6 +399,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 			apiErr = &APIError{Status: http.StatusInternalServerError, Code: errcode.SigningFailed, Message: "failed to issue client certificate"}
 			return
 		}
+		s.lastIssue = enrolledAt
 		principal, err := agentpki.VerifyLeafIdentity(leafCert, s.state.ca.Cert, agentpki.IdentityClaims{
 			Name:               res.Name,
 			Client:             client,
@@ -754,6 +755,7 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		s.lastIssue = s.now().UTC()
 		if s.afterSignHook != nil {
 			s.afterSignHook(r.Context())
 		}

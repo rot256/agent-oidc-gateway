@@ -136,6 +136,7 @@ var closedAuthority = &publishedAuthority{
 // authority (ClientCAPool, liveness, and terminal closed state) is read
 // lock-free via a single atomic pointer.
 type Service struct {
+	lastIssue    time.Time
 	renewalGate  func(agentpki.SealedPrincipal, *x509.Certificate, func() (time.Time, *APIError)) (*APIError, func())
 	onLock       func() func()
 	auditEnqueue func(level slog.Level, msg string, args ...any)
@@ -935,4 +936,26 @@ func (s *Service) checkRenewThrottleLocked(principalID string, now time.Time) (b
 		}
 	}
 	return true, 0
+}
+
+// WithOperatorStore serializes operator changes with enrollment, renewal
+// and publication. Callers must acquire the core lock after this gate.
+func (s *Service) WithOperatorStore(fn func(*namestore.Store) error) error {
+	s.mu.Lock()
+	defer s.unlock()
+	if s.isClosing() || s.store == nil || s.state.locked || s.fencedLocked() {
+		return namestore.ErrClosed
+	}
+	err := fn(s.store)
+	if err != nil {
+		s.handleWriteFailureLocked(err)
+	}
+	return err
+}
+
+// LastIssue returns the most recent leaf signing time during this process.
+func (s *Service) LastIssue() time.Time {
+	s.mu.Lock()
+	defer s.unlock()
+	return s.lastIssue
 }

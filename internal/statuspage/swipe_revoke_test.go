@@ -225,17 +225,16 @@ func TestAgentsPageSwipeRevokeMarkupAndScript(t *testing.T) {
 
 	// Other pages must not load swipe-revoke.js or emit data-swipe-revoke.
 	logPage := request(http.MethodGet, "/log", nil)
-	expectPage(t, logPage, http.StatusOK, nil, []string{"swipe-revoke.js", "data-swipe-revoke", "<script"})
+	expectPage(t, logPage, http.StatusOK, nil, []string{"swipe-revoke.js", "data-swipe-revoke"})
 
 	approvePage := request(http.MethodGet, "/approve/deadbeef", nil)
 	expectPage(t, approvePage, http.StatusOK, []string{countdownAssetURL}, []string{"swipe-revoke.js", "data-swipe-revoke"})
 
-	// CSS guarantees: touch-action: pan-y, reduced motion, and uniform tag height.
+	// CSS guarantees: touch-action and reduced motion.
 	for _, cssWant := range []string{
 		"touch-action: pan-y pinch-zoom;",
 		"@media (prefers-reduced-motion: reduce)",
 		".swipe-revoke-btn",
-		"block-size: 1.5rem;",
 	} {
 		if !strings.Contains(statusCSS, cssWant) {
 			t.Errorf("style.css missing %q", cssWant)

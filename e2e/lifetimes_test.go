@@ -123,8 +123,8 @@ func TestIntegrationLifetimeMaximum(t *testing.T) {
 	}
 	page, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if !strings.Contains(string(page), "Extends on use, up to the maximum lifetime of 1h from approval.") {
-		t.Fatal("approval page does not state the maximum lifetime")
+	if !strings.Contains(string(page), "30m Idle") || !strings.Contains(string(page), "1h max") {
+		t.Fatal("approval page does not state both the idle and maximum lifetimes")
 	}
 	id := strings.TrimPrefix(link, f.uiOrigin+"/approve/")
 	form := loadForm(t, ui, link, "/approve/"+id+"/continue")

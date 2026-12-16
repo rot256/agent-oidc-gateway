@@ -3,95 +3,20 @@ package statuspage
 import (
 	"errors"
 	"net/http"
+	"slices"
+	"strings"
 
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
-// storedOwnerView groups the stored secrets one agent stored.
-type storedOwnerView struct {
-	Agent     string
-	Client    string
-	CreatorID string
-	Secrets   []storedSecretRow
-}
-
-type storedSecretRow struct {
-	Ref         string
-	StoredBy    string
-	CreatorID   string
-	Description string
-	Stored      string
-	LastUsed    string
-	Size        string
-	Grants      []storedGrantRow
-}
-
-type storedGrantRow struct {
-	Agent  string
-	Action string
-	Term   string
-}
-
 type storedViewData struct {
 	pageData
-	Owners    []storedOwnerView
-	Count     int
+	Snapshot  *credservice.StatusSnapshot
+	Clients   []*clientGroup
+	Tokenized []credservice.StoredSecretView
 	CanDelete bool
-}
-
-func storedGrantAction(permission string, creator bool) string {
-	action := "can redeem"
-	if permission == secretpolicy.PermTokenDelete {
-		action = "can delete"
-	}
-	if creator {
-		action += " (given when stored)"
-	}
-	return action
-}
-
-func storedGrantTerm(g credservice.StoredGrantView) string {
-	if g.ExpiresAt.IsZero() {
-		return "No expiry"
-	}
-	term := "Expires " + displayDate(g.ExpiresAt)
-	if g.Refresh {
-		term += ", extends on use"
-		if !g.Deadline.IsZero() && g.Deadline.After(g.ExpiresAt) {
-			term += " until no later than " + displayDate(g.Deadline)
-		}
-	}
-	return term
-}
-
-// storedOwners groups views by the agent that stored them, keeping the
-// order of the first secret each agent stored.
-func storedOwners(views []credservice.StoredSecretView) []storedOwnerView {
-	var owners []storedOwnerView
-	index := make(map[string]int)
-	for _, v := range views {
-		i, ok := index[v.CreatorID]
-		if !ok {
-			i = len(owners)
-			index[v.CreatorID] = i
-			owners = append(owners, storedOwnerView{Agent: v.StoredBy, Client: v.CreatorClient, CreatorID: v.CreatorID})
-		}
-		row := storedSecretRow{
-			Ref: v.Ref, StoredBy: v.StoredBy, CreatorID: v.CreatorID, Description: v.Description,
-			Stored: displayDate(v.CreatedAt), LastUsed: "Never", Size: countText(v.Size, "byte", "bytes"),
-		}
-		if !v.LastUsedAt.IsZero() {
-			row.LastUsed = displayDate(v.LastUsedAt)
-		}
-		for _, g := range v.Grants {
-			row.Grants = append(row.Grants, storedGrantRow{
-				Agent: g.Agent, Action: storedGrantAction(g.Permission, g.Creator), Term: storedGrantTerm(g),
-			})
-		}
-		owners[i].Secrets = append(owners[i].Secrets, row)
-	}
-	return owners
 }
 
 func (h *Handler) renderStored(w http.ResponseWriter, r *http.Request, sess *uiSession) {
@@ -104,13 +29,23 @@ func (h *Handler) renderStored(w http.ResponseWriter, r *http.Request, sess *uiS
 		h.renderError(w, r, sess, http.StatusServiceUnavailable, "Stored secrets are temporarily unavailable. Reload the page to try again.")
 		return
 	}
-	page, ok := h.authPage(w, r, sess, "Stored Secrets")
+	page, ok := h.authPage(w, r, sess, "Credentials")
 	if !ok {
 		return
 	}
 	page.Navigation = "secrets"
+	snap, err := h.svc.StatusSnapshot(h.actorCtx(r, sess))
+	var clients []*clientGroup
+	if err == nil && snap != nil {
+		clients = h.clientGroups(snap, nil)
+		copy := *snap
+		copy.Credentials = slices.DeleteFunc(slices.Clone(snap.Credentials), func(row cfgval.CredentialSummary) bool {
+			return strings.HasPrefix(row.Name, "secret:") || strings.HasPrefix(row.Name, "box:")
+		})
+		snap = &copy
+	}
 	renderPage(w, http.StatusOK, h.storedTmpl, storedViewData{
-		pageData: page, Owners: storedOwners(views), Count: len(views),
+		Snapshot: snap, Clients: clients, pageData: page, Tokenized: views,
 		CanDelete: h.svc.CanRevokeAll(sess.sub, sess.groups),
 	})
 }

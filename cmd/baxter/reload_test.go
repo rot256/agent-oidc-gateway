@@ -611,9 +611,8 @@ func TestReloadRejectsApprovalOfStaleLifetime(t *testing.T) {
 		html := string(body)
 		if err != nil || resp.StatusCode != http.StatusOK ||
 			!strings.Contains(html, `>`+lifetime+` Idle</span>`) ||
-			!strings.Contains(html, "No Expiry") ||
-			strings.Count(html, "Extends on use.") != 1 {
-			t.Fatalf("GET approval did not show %q, no expiry and one idle explanation (HTTP %d): %v", lifetime, resp.StatusCode, err)
+			!strings.Contains(html, "No Expiry") {
+			t.Fatalf("GET approval did not show %q Idle and No Expiry (HTTP %d): %v", lifetime, resp.StatusCode, err)
 		}
 		return statusform.Approval(t, html)
 	}

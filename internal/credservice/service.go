@@ -67,6 +67,7 @@ func actorIdentityFromContext(ctx context.Context) (actorIdentity, bool) {
 }
 
 type memoryCore struct {
+	usage          credentialUsage
 	approvals      *approvalStore
 	approvalsDirty atomic.Bool
 	cfg            *config.Config
@@ -470,6 +471,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter
 		admissionsChanged:   make(chan struct{}),
 	}
 
+	c.usage.configure(cfg.CredentialSummaries())
 	c.wg.Add(1)
 	go c.sweeperLoop()
 	return c
@@ -1896,6 +1898,7 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 	})
 
 	return &StatusSnapshot{
+		CredentialUsage:  c.usage.snapshot(),
 		Instance:         cfg.Instance,
 		GeneratedAt:      now,
 		Reload:           reload,
