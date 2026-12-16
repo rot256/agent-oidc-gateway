@@ -702,13 +702,12 @@ clients:
 		}
 	}
 
-	// Existing enrolled identity stays valid across restart; mint fresh cert3 and check no-grant hints.
+	// A new certificate for the enrolled identity can use its restored
+	// human approvals without another request or approval.
 	cert3 := mintSSHCert(t, f, agentClient)
 	gitEnv3 := integrationGitSSHEnv(t, sshAddr, gwHost.pubAuth, cert3)
-	assertNoGrantHints(cert3, gitEnv3)
+	mustIntegrationGit(t, cloneDir, gitEnv3, "fetch", "origin", "main")
 
-	// Re-grant after restart and verify git@ (same agent/<name>/ prefix), sign@, and box+ops@ work.
-	grantAll()
 	restartBranch := wantPrefix + "after-restart"
 	mustIntegrationGit(t, cloneDir, nil, "checkout", "-b", restartBranch, "origin/main")
 	if err := os.WriteFile(filepath.Join(cloneDir, "restart.txt"), []byte("after restart\n"), 0o600); err != nil {
@@ -725,6 +724,8 @@ clients:
 	if stdout, _, err := runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cert3, "box+"+boxAccount, "echo ok", nil); err != nil || stdout != "box-ok\n" {
 		t.Fatalf("post-restart box exec failed: err=%v stdout=%q", err, stdout)
 	}
+	f.expect(t, agentClient, "/gw/v1/release", "", map[string]any{"all": true}, http.StatusOK, nil)
+	assertNoGrantHints(cert3, gitEnv3)
 
 	proc2.stop()
 	for _, secret := range secrets {

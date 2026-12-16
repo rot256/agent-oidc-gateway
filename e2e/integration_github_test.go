@@ -946,10 +946,14 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	client.CloseIdleConnections()
 	proc = start()
 	defer proc.stop()
+	// Human approvals survive a restart with the same configuration. Release
+	// them before checking that a new PR-only grant leaves issues inaccessible.
+	call(t, api.PREdit, prEdit, http.StatusOK, nil)
+	f.expect(t, client, "/gw/v1/release", "", map[string]any{"all": true}, http.StatusOK, nil)
 	before := gh.calls.Load()
 	call(t, api.PREdit, prEdit, http.StatusForbidden, nil)
 	if gh.calls.Load() != before {
-		t.Fatal("restart restored grants or fetched without a live candidate")
+		t.Fatal("GitHub contacted after releasing the restored grants")
 	}
 	grant(t, prWritePair)
 	call(t, api.PREdit, prEdit, http.StatusOK, nil)

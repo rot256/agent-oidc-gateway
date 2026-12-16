@@ -379,6 +379,21 @@ func TestIntegrationGWGitMixedCaseRepository(t *testing.T) {
 			if got := strings.TrimSpace(mustIntegrationGit(t, g.upGit.bare, nil, "rev-parse", "refs/heads/agent/"+g.name+"/note")); got != want {
 				t.Fatalf("GitHub has agent/%s/note at %s, want %s", g.name, got, want)
 			}
+			// A second clone starts on main and must fetch the new objects
+			// and fast-forward its working tree through the same relay.
+			reader := filepath.Join(g.work, "reader")
+			if got := g.gw(t, "git", "clone", "--single-branch", "--branch", "main", "https://github.com/"+slug, reader); got.code != 0 {
+				t.Fatalf("bx git clone main: %+v", got)
+			}
+			if got := g.gwIn(t, reader, "git", "pull", "--ff-only", "origin", "agent/"+g.name+"/note"); got.code != 0 {
+				t.Fatalf("bx git pull: %+v", got)
+			}
+			if got := strings.TrimSpace(mustIntegrationGit(t, reader, nil, "rev-parse", "HEAD")); got != want {
+				t.Fatalf("pulled HEAD = %s, want %s", got, want)
+			}
+			if b, err := os.ReadFile(filepath.Join(reader, "note.txt")); err != nil || string(b) != "note\n" {
+				t.Fatalf("pulled note.txt = (%q, %v)", b, err)
+			}
 		})
 	}
 }
