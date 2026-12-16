@@ -40,6 +40,7 @@ const (
 )
 
 var ErrProtocol = errors.New("invalid Baxter SSH session")
+var ErrMissingExit = errors.New("SSH channel closed without an exit status or signal")
 
 func writeFrame(w io.Writer, v any, limit int) error {
 	data := ssh.Marshal(v)
@@ -193,7 +194,14 @@ func (c *Client) Receive(stdout, stderr io.Writer, started func() error) (Messag
 			err = ErrProtocol
 		}
 	}
-	if err != nil {
+	if errors.Is(err, io.EOF) {
+		// The control FIN can overtake already sent stdout and stderr. Drain
+		// both for a bounded time and still report the missing exit status.
+		deadline := time.Now().Add(5 * time.Second)
+		_ = c.Data.SetReadDeadline(deadline)
+		_ = c.Stderr.SetReadDeadline(deadline)
+		err = ErrMissingExit
+	} else if err != nil {
 		_ = c.conn.CloseWithError(1, "incomplete result")
 	}
 	for range 2 {

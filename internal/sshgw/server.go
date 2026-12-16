@@ -10,6 +10,7 @@ package sshgw
 import (
 	"context"
 	"crypto/subtle"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -102,6 +103,7 @@ type Config struct {
 // `git@` exec channels when a GitHandler is configured.
 // Authority supplies the grant checks used by the SSH transport.
 type Authority interface {
+	OpenSSH(context.Context, *tls.ConnectionState, string) (*credservice.SSHSession, error)
 	SessionLive(string) (<-chan struct{}, bool)
 	AuthorizeSession(context.Context, string, grants.Pair) (*credservice.AuthorizationResult, error)
 	BoxCredentials(string, string) (*sshpolicy.BoxCredentials, error)
@@ -145,6 +147,7 @@ type Server struct {
 	sockets           map[*gracefulConn]struct{}
 	connsBySession    map[string]int
 	activeChannels    int
+	streams           int
 	channelsBySession map[string]int
 	channelsByConn    map[closableConn]int
 	wg                sync.WaitGroup
@@ -152,12 +155,6 @@ type Server struct {
 
 // NewServer constructs a direct SSH server backed by svc.
 func NewServer(cfg Config, svc Authority, log *auditlog.Logger) (*Server, error) {
-	if svc == nil {
-		return nil, errors.New("sshgw: credential service is required")
-	}
-	if log == nil {
-		log = auditlog.New(nil, 200)
-	}
 	if strings.TrimSpace(cfg.HostKeyPEM) == "" {
 		return nil, errors.New("sshgw: host key is required")
 	}
@@ -177,6 +174,35 @@ func NewServer(cfg Config, svc Authority, log *auditlog.Logger) (*Server, error)
 		return nil, errors.New("sshgw: invalid CA private key")
 	}
 
+	s, err := NewRelay(cfg, svc, log)
+	if err != nil {
+		return nil, err
+	}
+	s.caPubKeyBytes = caSigner.PublicKey().Marshal()
+	s.hostPublicKey = hostSigner.PublicKey()
+	srvCfg := &ssh.ServerConfig{
+		Config: ssh.Config{
+			KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519},
+		},
+		NoClientAuth:      false,
+		MaxAuthTries:      6,
+		PublicKeyCallback: s.authenticatePublicKey,
+		// PasswordCallback and KeyboardInteractiveCallback are intentionally nil.
+	}
+	srvCfg.AddHostKey(hostSigner)
+	s.sshConfig = srvCfg
+	return s, nil
+}
+
+// NewRelay constructs the Git and box relay for the authenticated QUIC
+// endpoint. Only the outbound SSH connections need SSH keys.
+func NewRelay(cfg Config, svc Authority, log *auditlog.Logger) (*Server, error) {
+	if svc == nil {
+		return nil, errors.New("sshgw: credential service is required")
+	}
+	if log == nil {
+		log = auditlog.New(nil, 200)
+	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -238,28 +264,16 @@ func NewServer(cfg Config, svc Authority, log *auditlog.Logger) (*Server, error)
 		maxChannelsPerConn:    maxChannelsPerConn,
 		maxChannelsPerSession: maxChannelsPerSession,
 		maxChannels:           maxChannels,
-		caPubKeyBytes:         caSigner.PublicKey().Marshal(),
-		hostPublicKey:         hostSigner.PublicKey(),
-		baseCtx:               baseCtx,
-		cancelBase:            cancel,
-		conns:                 make(map[closableConn]struct{}),
-		sockets:               make(map[*gracefulConn]struct{}),
-		connsBySession:        make(map[string]int),
-		channelsBySession:     make(map[string]int),
-		channelsByConn:        make(map[closableConn]int),
+
+		baseCtx:           baseCtx,
+		cancelBase:        cancel,
+		conns:             make(map[closableConn]struct{}),
+		sockets:           make(map[*gracefulConn]struct{}),
+		connsBySession:    make(map[string]int),
+		channelsBySession: make(map[string]int),
+		channelsByConn:    make(map[closableConn]int),
 	}
 
-	srvCfg := &ssh.ServerConfig{
-		Config: ssh.Config{
-			KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519},
-		},
-		NoClientAuth:      false,
-		MaxAuthTries:      6,
-		PublicKeyCallback: s.authenticatePublicKey,
-		// PasswordCallback and KeyboardInteractiveCallback are intentionally nil.
-	}
-	srvCfg.AddHostKey(hostSigner)
-	s.sshConfig = srvCfg
 	return s, nil
 }
 
@@ -581,6 +595,8 @@ func (s *Server) authorizeBoxMode(ctx context.Context, sessionID, box, account, 
 type boxConn struct {
 	srv       *Server
 	sconn     *ssh.ServerConn
+	transport io.Closer // QUIC transport when the agent uses baxter-ssh/1
+	pty       []byte
 	sessionID string
 	client    string
 	mode      string
@@ -685,7 +701,11 @@ func (bc *boxConn) closeOrdered() {
 	// over a connection that is still open, which an SSH client reads as
 	// the command ending; OpenSSH then exits 255 silently instead of
 	// reporting "Connection to <host> closed by remote host.".
-	_ = bc.sconn.Close()
+	if bc.transport != nil {
+		_ = bc.transport.Close()
+	} else {
+		_ = bc.sconn.Close()
+	}
 	bc.cancel()
 	for up := range upstreams {
 		_ = up.Close()
@@ -1197,11 +1217,9 @@ func (bc *boxConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Reque
 
 func handleExecChannelRequests(inReqs <-chan *ssh.Request, bc *boxConn, upCh ssh.Channel) {
 	for req := range inReqs {
-		// Forward OpenSSH end-of-write notification so remote producers exit
-		// promptly when the client's local stdout pipe closes.
-		if req.Type == "eow@openssh.com" && len(req.Payload) == 0 {
-			_, _ = upCh.SendRequest("eow@openssh.com", false, nil)
-			replyRequest(req, true)
+		if sshwire.ValidControl(req.Type, req.Payload, len(bc.pty) != 0) {
+			_, err := upCh.SendRequest(req.Type, false, req.Payload)
+			replyRequest(req, err == nil)
 			continue
 		}
 		bc.logWarn("ssh_request_refused",
@@ -1215,7 +1233,7 @@ func handleExecChannelRequests(inReqs <-chan *ssh.Request, bc *boxConn, upCh ssh
 }
 
 func replyRequest(req *ssh.Request, ok bool) {
-	if req.WantReply {
+	if req != nil && req.WantReply {
 		_ = req.Reply(ok, nil)
 	}
 }
@@ -1412,7 +1430,7 @@ type boxExecStart struct {
 // startBoxExec gives the channel open and exec reply one setup deadline.
 // It hands off an open channel before sending exec so a reply timeout can
 // also close that channel.
-func (bc *boxConn) startBoxExec(up *boxConnection, command string) boxExecStart {
+func (bc *boxConn) startBoxExec(up *boxConnection, mode, command string) boxExecStart {
 	ctx, cancel := context.WithTimeout(bc.ctx, bc.srv.dialTimeout)
 	defer cancel()
 	opened := make(chan boxExecStart)
@@ -1434,8 +1452,33 @@ func (bc *boxConn) startBoxExec(up *boxConnection, command string) boxExecStart 
 
 		res.stage = ConnectStageExecReply
 		if res.err = ctx.Err(); res.err == nil {
-			payload := ssh.Marshal(struct{ Command string }{Command: command})
-			res.accepted, res.err = res.ch.SendRequest("exec", true, payload)
+			if len(bc.pty) != 0 {
+				res.accepted, res.err = res.ch.SendRequest("pty-req", true, bc.pty)
+				if res.err != nil || !res.accepted {
+					started <- res
+					return
+				}
+			}
+			var reqType string
+			var payload []byte
+			switch mode {
+			case "exec":
+				reqType = "exec"
+				payload = ssh.Marshal(struct{ Command string }{command})
+			case "shell":
+				reqType = "shell"
+			case "sftp":
+				reqType = "subsystem"
+				payload = ssh.Marshal(struct{ Name string }{"sftp"})
+			default:
+				res.err = sshwire.ErrProtocol
+			}
+			if res.err == nil {
+				res.err = ctx.Err()
+			}
+			if res.err == nil {
+				res.accepted, res.err = res.ch.SendRequest(reqType, true, payload)
+			}
 		}
 		started <- res
 	})
@@ -1465,13 +1508,13 @@ func (bc *boxConn) discardBoxExec(up *boxConnection, res boxExecStart) {
 	}
 }
 
-func (bc *boxConn) openUpstreamExec(command string) (*boxConnection, boxExecStart, error) {
+func (bc *boxConn) openUpstreamExec(mode, command string) (*boxConnection, boxExecStart, error) {
 	for attempt := 0; ; attempt++ {
 		up, err := bc.getUpstream()
 		if err != nil {
 			return nil, boxExecStart{}, err
 		}
-		res := bc.startBoxExec(up, command)
+		res := bc.startBoxExec(up, mode, command)
 		if res.err == nil {
 			return up, res, nil
 		}
@@ -1529,11 +1572,7 @@ func (bc *boxConn) failUpstream(ch ssh.Channel, req *ssh.Request, grantID, mode,
 }
 
 func (bc *boxConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs <-chan *ssh.Request, grantID, mode, command string, releaseSlot func()) {
-	if mode != "exec" {
-		replyRequest(req, false)
-		return
-	}
-	upClient, started, err := bc.openUpstreamExec(command)
+	upClient, started, err := bc.openUpstreamExec(mode, command)
 	if err != nil {
 		bc.failUpstream(ch, req, grantID, mode, command, AsUpstreamConnectError(err))
 		return
@@ -1549,14 +1588,23 @@ func (bc *boxConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs <-ch
 		// the box would to a direct ssh.
 		go ssh.DiscardRequests(upReqs)
 		bc.srv.log.Warn("ssh_upstream_request_rejected", bc.channelAuditFields(grantID, mode, command)...)
-		replyRequest(req, false)
+		if req == nil {
+			finishChannelError(ch, "Baxter: remote SSH server refused the session\n")
+		} else {
+			replyRequest(req, false)
+		}
 		return
 	}
 
-	replyRequest(req, true)
+	if req == nil {
+		if _, err := ch.SendRequest("started", false, nil); err != nil {
+			return
+		}
+	} else {
+		replyRequest(req, true)
+	}
 
-	// Forward eow@openssh.com and refuse all other channel requests while exec
-	// runs. inReqs ends only when the client closes its channel, which tells
+	// inReqs ends only when the client closes its channel, which tells
 	// the proxy that the client is gone.
 	clientClosed := make(chan struct{})
 	bc.wg.Add(1)

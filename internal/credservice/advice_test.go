@@ -134,7 +134,7 @@ func TestPairUsageUsesEqualsSyntax(t *testing.T) {
 		{"aws:assume", "aws:assume=TEMPLATE[@EXACT-RESOURCE-ARN]"},
 		{"sign:commit", "sign:commit (no target)"},
 		{"gateway:logs", "gateway:logs (no target)"},
-		{"ssh:box1:deploy", "ssh:BOX:ACCOUNT[:exec][=BOX]"},
+		{"ssh:box1:deploy", "ssh:BOX:ACCOUNT[:exec|:sftp][=BOX]"},
 		{"token:raw", "token:raw=SECRET"},
 		{"token:use", "token:use=https://HOST[:PORT] or token:use=NAME@https://HOST[:PORT]"},
 		{"cloudflare:dns-edit", "cloudflare:SCOPE=ZONE or cloudflare:SCOPE=account"},
