@@ -16,7 +16,7 @@ import (
 )
 
 // TestGenerateAgentsPreviews writes standalone collapsed and expanded HTML
-// previews of the Agents page (with style.css and icon.svg inlined) when
+// previews of the Agents page (with style.css and both logos inlined) when
 // STATUSPAGE_PREVIEW_DIR is set. Skipped during normal test runs.
 func TestGenerateAgentsPreviews(t *testing.T) {
 	outDir := os.Getenv("STATUSPAGE_PREVIEW_DIR")
@@ -193,8 +193,8 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 		t.Fatalf("GET / = %d, want 200", rec.Code)
 	}
 
-	iconDataURI := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(iconSVG)
-	iconDarkDataURI := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(iconDarkSVG)
+	iconDataURI := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(staticAssets["/static/icon.svg"].body)
+	iconDarkDataURI := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(staticAssets["/static/icon-dark.svg"].body)
 	html := rec.Body.String()
 	html = strings.ReplaceAll(html, `  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">`+"\n", "")
 	html = strings.ReplaceAll(html, `  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">`+"\n", "")

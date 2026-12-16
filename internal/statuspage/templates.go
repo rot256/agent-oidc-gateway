@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/resources"
 )
 
 //go:generate go run ./ts/gen.go
@@ -23,13 +24,7 @@ var countdownJS []byte
 //go:embed swipe-revoke.js
 var swipeRevokeJS []byte
 
-//go:embed icon.svg
-var iconSVG []byte
-
-//go:embed icon-dark.svg
-var iconDarkSVG []byte
-
-// favicon.ico and apple-touch-icon.png are rasterized from icon.svg.
+// favicon.ico and apple-touch-icon.png are rasterized from resources/baxter.svg.
 //
 //go:embed favicon.ico
 var faviconICO []byte
@@ -47,8 +42,8 @@ var staticAssets = map[string]staticAsset{
 	"/static/style.css":       {"text/css; charset=utf-8", []byte(statusCSS)},
 	"/static/countdown.js":    {"text/javascript; charset=utf-8", countdownJS},
 	"/static/swipe-revoke.js": {"text/javascript; charset=utf-8", swipeRevokeJS},
-	"/static/icon.svg":        {"image/svg+xml", iconSVG},
-	"/static/icon-dark.svg":   {"image/svg+xml", iconDarkSVG},
+	"/static/icon.svg":        {"image/svg+xml", resources.LogoSVG},
+	"/static/icon-dark.svg":   {"image/svg+xml", resources.LogoDarkSVG},
 	"/favicon.ico":            {"image/x-icon", faviconICO},
 	"/apple-touch-icon.png":   {"image/png", appleTouchIconPNG},
 }
