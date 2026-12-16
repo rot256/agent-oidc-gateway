@@ -30,7 +30,7 @@ import zipfile
 from pathlib import Path
 
 USER_AGENT = "gw-oracle-provision-latest/1"
-PROVIDERS = ("hashicorp/aws", "hetznercloud/hcloud")
+PROVIDERS = ("hetznercloud/hcloud",)
 
 
 class HTTPSOnlyRedirects(urllib.request.HTTPRedirectHandler):

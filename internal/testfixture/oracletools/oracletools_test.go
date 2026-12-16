@@ -35,11 +35,10 @@ func TestPinnedManifest(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
-	for _, source := range []string{"registry.terraform.io/hashicorp/aws", "registry.terraform.io/hetznercloud/hcloud"} {
-		p, err := m.Provider(source)
-		if err != nil || p.Version == "" || p.BinaryPath == "" {
-			t.Fatalf("provider %s = %+v, %v", source, p, err)
-		}
+	const source = "registry.terraform.io/hetznercloud/hcloud"
+	p, err := m.Provider(source)
+	if err != nil || p.Version == "" || p.BinaryPath == "" {
+		t.Fatalf("provider %s = %+v, %v", source, p, err)
 	}
 	for _, name := range []string{"boto3", "botocore"} {
 		if v, err := m.PythonPackage(name); err != nil || v == "" {
