@@ -1165,6 +1165,7 @@ func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 		"owner":            {},
 		"permission":       {},
 		"principal_id":     {},
+		"agent_id":         {},
 		"reason":           {},
 		"ref":              {},
 		"refresh":          {},

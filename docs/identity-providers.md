@@ -47,8 +47,10 @@ deployed release tag or commit SHA.
 }
 ```
 
-For the gold key, substitute [`baxter-gold.svg`](../resources/baxter-gold.svg)
-and [`baxter-gold-dark.svg`](../resources/baxter-gold-dark.svg).
+For the head alone, use [`baxter-head.svg`](../resources/baxter-head.svg)
+and [`baxter-head-dark.svg`](../resources/baxter-head-dark.svg). For the gold
+key, use [`baxter-gold.svg`](../resources/baxter-gold.svg) and
+[`baxter-gold-dark.svg`](../resources/baxter-gold-dark.svg).
 
 [Pocket ID downloads the icons](https://github.com/pocket-id/pocket-id/blob/v2.19.3/backend/internal/service/oidc_service.go#L266-L278)
 when the client is saved and serves its own copies at sign-in. Pocket ID only

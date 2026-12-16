@@ -1613,6 +1613,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		unlocked = true
 		c.unlock()
 
+		c.usage.record("decider:"+pol.Decider, now)
 		res, callErr := decClient.Decide(ctx, input, decider.Options{MinConfidence: pol.MinConfidence})
 
 		c.mu.Lock()

@@ -63,6 +63,7 @@ func (c *memoryCore) issueSSHCertificate(ctx context.Context, identity Identity,
 	if res.ValidBefore.After(s.sshUntil) {
 		s.sshUntil = res.ValidBefore
 	}
+	c.usage.record("ssh_ca_key", now)
 	s.lastUsedAt.record(now)
 	c.scheduleSlotExpiryLocked(s, now)
 	c.queueInfoLocked("ssh_certificate_issued",

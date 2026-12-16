@@ -132,7 +132,7 @@ func signIn(t *testing.T, client *http.Client, baseURL string, auth *stubUIAuth)
 	if strings.Contains(body, "style=") || strings.Contains(body, "<script") {
 		t.Fatalf("login page must not contain inline styles or scripts")
 	}
-	if strings.Contains(body, "<img") || strings.Contains(body, "Peter van de Velde") || !strings.Contains(body, "gw1") {
+	if !strings.Contains(body, `<img src="/static/icon.svg?v=`) || strings.Contains(body, "Peter van de Velde") || !strings.Contains(body, "gw1") {
 		t.Fatalf("unexpected login page: %s", body)
 	}
 	csrf := extractCSRF(t, body)
@@ -363,7 +363,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	if strings.Count(apHTML, "<script") != 1 || !strings.Contains(apHTML, wantScript) {
 		t.Errorf("approve page must load only the deferred countdown script, no inline scripts")
 	}
-	for _, want := range []string{"<h1>Approve Access</h1>", "acme/infra", ownBranch, "api.openai.com", ">Approve</button>", ">Decline</button>"} {
+	for _, want := range []string{"<h1>Access Request</h1>", "acme/infra", ownBranch, "api.openai.com", ">Approve</button>", ">Decline</button>"} {
 		if !strings.Contains(apHTML, want) {
 			t.Errorf("approve page missing %q", want)
 		}
@@ -1782,7 +1782,6 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 
 	for _, want := range []string{
 		`class="pill">2d Idle</span>`,
-		"Extends on use.",
 		`class="pill">30d Fixed</span>`,
 		`class="pill danger">No Expiry</span>`,
 	} {
@@ -1793,8 +1792,8 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 	if strings.Contains(page, `class="pill warning">2d Idle</span>`) {
 		t.Error("normal idle-refresh lifetime must not render with warning pill")
 	}
-	if strings.Count(page, "Extends on use.") != 1 {
-		t.Error("expected exactly one explanation of idle renewal")
+	if strings.Contains(page, "Extends on use") {
+		t.Error("idle lifetime should only show its duration")
 	}
 	if view, err := svc.ApprovePageView(t.Context(), res.RequestID); err != nil {
 		t.Fatal(err)

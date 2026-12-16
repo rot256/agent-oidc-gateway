@@ -61,9 +61,7 @@ func storeForPage(t *testing.T, svc *credservice.Manager, peer *http.Request, de
 	return out.Ref
 }
 
-// The Stored Secrets page lists every stored secret by the agent that
-// stored it, with the description escaped and marked as the agent's, and
-// the grants on it; it never contains a value.
+// Tokenized references and unverified descriptions are visible, values and owners are not.
 func TestStoredSecretsPageListsWithoutValues(t *testing.T) {
 	svc, peer, storer := storedPageService(t)
 	ref := storeForPage(t, svc, peer, storedPageDescription)
@@ -72,16 +70,8 @@ func TestStoredSecretsPageListsWithoutValues(t *testing.T) {
 
 	page := request(http.MethodGet, "/secrets", nil)
 	expectPage(t, page, http.StatusOK, []string{
-		"<h1>Stored Secrets", `aria-current="page">Stored Secrets</a>`,
-		"Stored by <code><bdi>" + storer + "</bdi></code>",
-		ref, plain,
-		"Description from <code><bdi>" + storer + "</bdi></code> (not checked): <q><bdi>" + html.EscapeString(storedPageDescription) + "</bdi></q>",
-		"No description", "Never", "26 bytes",
-		"<code><bdi>" + storer + "</bdi></code> can redeem (given when stored) · Expires ", ", extends on use",
-		"<code><bdi>" + storer + "</bdi></code> can delete (given when stored)",
-		`action="/secrets/delete"`, `name="ref" value="` + ref + `"`, "Delete All",
-	}, []string{storedPageValue, "<script>"})
-
+		`aria-current="page">Credentials</a>`, "Tokenized", ref, plain, "not checked", "<q><bdi>" + html.EscapeString(storedPageDescription) + "</bdi></q>", "No description", "Never", `action="/secrets/delete"`, `name="ref" value="` + ref + `"`,
+	}, []string{storedPageValue, "<script>", ">" + storer + "<", "Delete All", "26 bytes", "can redeem"})
 	// An empty Baxter says so.
 	empty := renderTestUI(t, &mockLockableService{}, auditlog.New(io.Discard, 10))(http.MethodGet, "/secrets", nil)
 	expectPage(t, empty, http.StatusOK, []string{"No stored secrets."}, []string{"Delete All"})
@@ -159,7 +149,7 @@ func TestStoredSecretsPagePermissions(t *testing.T) {
 	viewer := &storedViewerService{mockLockableService{stored: stored}}
 	request := renderTestUI(t, viewer, auditlog.New(io.Discard, 10))
 	expectPage(t, request(http.MethodGet, "/secrets", nil), http.StatusOK,
-		[]string{stored[0].Ref, "No agent holds a grant on it.", "2026-12-06 09:12 UTC"}, []string{"Delete", `action="/secrets/delete"`})
+		[]string{stored[0].Ref, "Never"}, []string{"Delete", `action="/secrets/delete"`})
 	if got := request(http.MethodPost, "/secrets/delete", url.Values{"creator_id": {"sha256:x"}}); got.Code != http.StatusForbidden {
 		t.Fatalf("delete without gateway:revoke = %d", got.Code)
 	}

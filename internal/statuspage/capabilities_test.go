@@ -82,7 +82,7 @@ func TestApprovalAndAgentsPageCapabilityRendering(t *testing.T) {
 	afterDetails := approveHTML[detailsIdx:]
 
 	for _, want := range []string{
-		`Client <bdi>test-agent</bdi>`,
+
 		`<bdi>repo-full</bdi>`,
 		`<code class="target"><bdi>acme/widgets</bdi></code>`,
 		`<bdi>Push to any branch and manage pull requests.</bdi>`,

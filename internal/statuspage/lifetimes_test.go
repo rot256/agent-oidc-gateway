@@ -73,7 +73,7 @@ func TestApprovalAndSessionPagesShowTheMaximumLifetime(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := get("/approve/" + res.RequestID)
-	for _, want := range []string{`class="pill">30m Idle</span>`, "Extends on use, up to the maximum lifetime of 1h from approval."} {
+	for _, want := range []string{`class="pill">30m Idle</span>`, "1h max"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("approval page lacks %q", want)
 		}

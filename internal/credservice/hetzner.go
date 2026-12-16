@@ -212,6 +212,7 @@ func (c *memoryCore) projectHetznerLocked(ctx context.Context, s *sessionState, 
 				choices = append(choices, best)
 			}
 		}
+		c.usage.record("hetzner:"+project, now)
 		selected = choices
 		contexts := make([]context.Context, 0, len(selected))
 		for _, g := range selected {
