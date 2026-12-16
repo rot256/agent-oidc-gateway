@@ -5537,6 +5537,7 @@ func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
 			{name: "run_view_verbose_tty_color", runsMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"run", "view", "100", "--verbose"}, wantCode: 0},
 			{name: "run_view_job_tty_color", runsMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"run", "view", "--job", "202"}, wantCode: 0},
 			{name: "run_view_both_run_and_job_tty_color", runsMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"run", "view", "100", "--job", "202"}, wantCode: 0},
+			{name: "run_view_both_run_and_job_tty_no_prompt", runsMode: "populated", extraEnv: []string{"TERM=xterm-256color", "GH_PROMPT_DISABLED=1"}, args: []string{"run", "view", "100", "--job", "202"}, wantCode: 0},
 			{name: "run_rerun_tty_color", runsMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"run", "rerun", "100"}, wantCode: 0},
 			{name: "run_rerun_failed_tty_color", runsMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"run", "rerun", "100", "--failed"}, wantCode: 0},
 			{name: "run_watch_completed_tty_color", runsMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"run", "watch", "100"}, wantCode: 0},
