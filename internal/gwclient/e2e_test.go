@@ -48,11 +48,9 @@ type testGateway struct {
 	ca     *agentpki.CA
 	maxAge time.Duration
 
-	svc    *enroll.Service
-	server struct {
-		*tlsutil.AgentQUIC
-		Handler http.Handler
-	}
+	svc     *enroll.Service
+	server  *tlsutil.AgentQUIC
+	handler atomic.Value // http.HandlerFunc
 
 	requestHits atomic.Int64
 	enrollHits  atomic.Int64
@@ -330,12 +328,12 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 		fmt.Fprintf(w, `{"name":%q,"principal_id":%q,"leaf_hex":%q}`, p.Name(), p.ID(), hex.EncodeToString(p.LeafDER()))
 	})
 
-	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gw.handler.Store(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gw.requestHits.Add(1)
 		mux.ServeHTTP(w, r)
-	})
-	gw.server.AgentQUIC = quictest.Serve(t, ln, tlsCfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gw.server.Handler.ServeHTTP(w, r)
+	}))
+	gw.server = quictest.Serve(t, ln, tlsCfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gw.handler.Load().(http.HandlerFunc)(w, r)
 	}), nil)
 
 	t.Cleanup(func() {
@@ -343,6 +341,14 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 		_ = gw.svc.Close()
 	})
 	return gw
+}
+
+// Install the test hook atomically. HTTP/3 serves requests on independent goroutines.
+func (g *testGateway) intercept(h func(http.ResponseWriter, *http.Request, http.Handler)) {
+	next := g.handler.Load().(http.HandlerFunc)
+	g.handler.Store(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h(w, r, next)
+	}))
 }
 
 func (g *testGateway) Now() time.Time {
@@ -1386,16 +1392,15 @@ func TestE2EHTTP503CertificateExpiredDoesNotAuthorizeReplacement(t *testing.T) {
 
 	// Wrap handler so GET /gw/v1/capabilities returns 503 certificate_expired
 	// with an untrusted message containing a probe string.
-	origHandler := gw.server.Handler
 	var inject503 atomic.Bool
-	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gw.intercept(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if r.URL.Path == RouteCapabilities && inject503.Load() {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"error":{"code":"certificate_expired","message":"UNTRUSTED_SERVER_BODY_LEAK"}}`))
 			return
 		}
-		origHandler.ServeHTTP(w, r)
+		next.ServeHTTP(w, r)
 	})
 
 	workDir := t.TempDir()
@@ -1437,16 +1442,15 @@ func TestE2EHTTP403IdentityInactivePreservesGeneration(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
 
-	origHandler := gw.server.Handler
 	var injectInactive atomic.Bool
-	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gw.intercept(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if r.URL.Path == RouteCapabilities && injectInactive.Load() {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"error":{"code":"identity_inactive","message":"This identity no longer has access."}}`))
 			return
 		}
-		origHandler.ServeHTTP(w, r)
+		next.ServeHTTP(w, r)
 	})
 
 	workDir := t.TempDir()

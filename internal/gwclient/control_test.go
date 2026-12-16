@@ -285,8 +285,7 @@ func TestForwardCompatibleServerJSONDecoding(t *testing.T) {
 	gw := startTestGateway(t, baseNow)
 
 	reqID := "cccccccc"
-	origHandler := gw.server.Handler
-	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gw.intercept(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		switch r.URL.Path {
 		case RouteCapabilities:
 			p, apiErr := gw.svc.AuthenticateRequest(r)
@@ -335,7 +334,7 @@ func TestForwardCompatibleServerJSONDecoding(t *testing.T) {
 				reqID, baseNow.Format(time.RFC3339), baseNow.Add(time.Hour).Format(time.RFC3339))
 			return
 		}
-		origHandler.ServeHTTP(w, r)
+		next.ServeHTTP(w, r)
 	})
 
 	workDir := t.TempDir()
@@ -412,8 +411,7 @@ func TestListAllRequestsPaginationCycleAndMaxPages(t *testing.T) {
 		},
 	}
 
-	origHandler := gw.server.Handler
-	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gw.intercept(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if r.URL.Path == RouteRequests && r.Method == http.MethodGet {
 			if _, apiErr := gw.svc.AuthenticateRequest(r); apiErr != nil {
 				w.WriteHeader(apiErr.Status)
@@ -452,7 +450,7 @@ func TestListAllRequestsPaginationCycleAndMaxPages(t *testing.T) {
 			}
 			return
 		}
-		origHandler.ServeHTTP(w, r)
+		next.ServeHTTP(w, r)
 	})
 
 	workDir := t.TempDir()
@@ -522,8 +520,7 @@ func TestWaitRequestStatusRapidPendingBackoff409AndRetryAfter(t *testing.T) {
 	const blockID = "bbbbbbbb"
 	entered := make(chan struct{})
 
-	origHandler := gw.server.Handler
-	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gw.intercept(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if r.URL.Path == RouteRequests+"/"+blockID {
 			close(entered)
 			<-r.Context().Done()
@@ -586,7 +583,7 @@ func TestWaitRequestStatusRapidPendingBackoff409AndRetryAfter(t *testing.T) {
 			}
 			return
 		}
-		origHandler.ServeHTTP(w, r)
+		next.ServeHTTP(w, r)
 	})
 
 	workDir := t.TempDir()
@@ -1385,15 +1382,14 @@ func TestRemovedDiffCredentialCodeUsesGenericError(t *testing.T) {
 // timeout, and no more than a bounded margin beyond it.
 func TestGetLogsAllowsLongTransfer(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC))
-	origHandler := gw.server.Handler
-	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gw.intercept(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if r.URL.Path == RouteLogs {
 			w.Header().Set("Content-Type", "application/x-ndjson")
 			w.Header().Set(enrollproto.LogsTruncatedHeader, "true")
 			_, _ = io.WriteString(w, "{\"msg\":\"a\"}\n")
 			return
 		}
-		origHandler.ServeHTTP(w, r)
+		next.ServeHTTP(w, r)
 	})
 	workDir := t.TempDir()
 	gwDir := filepath.Join(workDir, ".bx")
@@ -1433,8 +1429,7 @@ func TestGetLogsOutlastsControlTimeout(t *testing.T) {
 		last  = "{\"msg\":\"b\"}\n"
 		want  = first + last
 	)
-	origHandler := gw.server.Handler
-	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gw.intercept(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if r.URL.Path == RouteLogs {
 			w.Header().Set("Content-Type", "application/x-ndjson")
 			w.Header().Set("Content-Length", strconv.Itoa(len(want)))
@@ -1448,7 +1443,7 @@ func TestGetLogsOutlastsControlTimeout(t *testing.T) {
 			_, _ = io.WriteString(w, last)
 			return
 		}
-		origHandler.ServeHTTP(w, r)
+		next.ServeHTTP(w, r)
 	})
 	workDir := t.TempDir()
 	gwDir := filepath.Join(workDir, ".bx")

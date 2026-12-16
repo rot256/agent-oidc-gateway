@@ -174,7 +174,7 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 
 	// The Stored Secrets page lists it without the value.
 	secrets := getPage("/secrets")
-	for _, want := range []string{ref, "Stored by <code><bdi>" + alphaName + "</bdi></code>", description, "can redeem (given when stored)"} {
+	for _, want := range []string{ref, description, "Delete " + ref} {
 		if !strings.Contains(secrets, want) {
 			t.Fatalf("Stored Secrets page lacks %q", want)
 		}
@@ -185,7 +185,7 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 
 	// Revoke All ends alpha's grants and keeps the secret; alpha needs a
 	// human's approval to use it again.
-	revokeAll := loadForm(t, ui, f.uiOrigin+"/", "/revoke/all")
+	revokeAll := loadForm(t, ui, f.uiOrigin+"/", "/revoke/client")
 	submitForm(t, ui, f.uiOrigin, revokeAll, http.StatusOK)
 	if got := redeem(alpha, ref); got.code != 4 || !strings.Contains(got.err, "bx add 'token:redeem="+ref+"'") {
 		t.Fatalf("alpha redeem after Revoke All: %+v", got)

@@ -105,16 +105,15 @@ func TestRenewalWarningScrubsMultilineSecret(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
 
-	origHandler := gw.server.Handler
 	var injectRenew503 atomic.Bool
-	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gw.intercept(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if r.URL.Path == "/gw/v1/renew" && injectRenew503.Load() {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"error":{"code":"store_unavailable","message":"retry later"}}`))
 			return
 		}
-		origHandler.ServeHTTP(w, r)
+		next.ServeHTTP(w, r)
 	})
 
 	workDir := t.TempDir()
@@ -167,10 +166,9 @@ func TestTokenizeClientUserAgentAndUpgradeRequired(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
 
-	origHandler := gw.server.Handler
 	var lastUA atomic.Value
 	var reject426 atomic.Bool
-	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gw.intercept(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if r.URL.Path == RouteTokenize || strings.HasPrefix(r.URL.Path, RouteTokenize+"/") {
 			lastUA.Store(r.UserAgent())
 			if reject426.Load() {
@@ -179,7 +177,7 @@ func TestTokenizeClientUserAgentAndUpgradeRequired(t *testing.T) {
 				return
 			}
 		}
-		origHandler.ServeHTTP(w, r)
+		next.ServeHTTP(w, r)
 	})
 
 	workDir := t.TempDir()
