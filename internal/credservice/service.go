@@ -161,6 +161,7 @@ type sessionState struct {
 	maxLeafExpiry  time.Time
 	deadline       time.Time
 	sshUntil       time.Time
+	streams        int
 	expiryTimer    *time.Timer
 
 	id          string
@@ -1327,7 +1328,7 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 
 	c.pruneIntentsLocked(s, now)
 	c.expireSlotRequestsLocked(s, now)
-	if len(s.grants) != 0 || len(s.pending) != 0 || len(s.intents) != 0 || now.Before(s.sshUntil) {
+	if len(s.grants) != 0 || len(s.pending) != 0 || len(s.intents) != 0 || s.streams > 0 || now.Before(s.sshUntil) {
 		return true
 	}
 	c.endSlotLocked(s, reasonNoActiveAuthority, now)

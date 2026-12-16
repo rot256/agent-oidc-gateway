@@ -27,22 +27,30 @@ type outdatedKey struct{}
 // This is a compatibility check, not a security control. Clients without a
 // recognizable bx (or legacy gw) version are treated as compatible.
 func Mark(r *http.Request) *http.Request {
-	if Check(r.Context()) != nil {
+	ctx := MarkVersion(r.Context(), r.UserAgent())
+	if Check(ctx) == nil {
 		return r
 	}
-	ua := r.UserAgent()
+	return r.WithContext(ctx)
+}
+
+// MarkVersion applies the same version policy to HTTP and SSH sessions.
+func MarkVersion(ctx context.Context, ua string) context.Context {
+	if Check(ctx) != nil {
+		return ctx
+	}
 	version, ok := strings.CutPrefix(ua, "bx/")
 	if !ok {
 		version, ok = strings.CutPrefix(ua, "gw/")
 	}
 	if !ok {
-		return r
+		return ctx
 	}
 	version = buildinfo.Semver(version)
 	if version == "" || semver.Compare(version, Minimum) >= 0 {
-		return r
+		return ctx
 	}
-	return r.WithContext(context.WithValue(r.Context(), outdatedKey{}, true))
+	return context.WithValue(ctx, outdatedKey{}, true)
 }
 
 func Check(ctx context.Context) error {

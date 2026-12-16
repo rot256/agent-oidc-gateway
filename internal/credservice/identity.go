@@ -3,6 +3,7 @@ package credservice
 import (
 	"container/list"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/http"
@@ -77,13 +78,20 @@ func (m *Manager) Admit(r *http.Request) (Identity, error) {
 // Capture the operation fence under the same lock as identity admission.
 // No request body or provider lookup may run before this capture.
 func (m *Manager) admit(r *http.Request, fenced, countSubmission bool) (Identity, *requestFence, error) {
-	if r != nil && !hasVerifiedClientCert(r) {
+	if r == nil {
+		return m.admitTLS(context.Background(), nil, fenced, countSubmission)
+	}
+	if !hasVerifiedClientCert(r) {
 		return Identity{}, nil, &enroll.APIError{
 			Status:  http.StatusUnauthorized,
 			Code:    errcode.Unauthorized,
 			Message: "verified client certificate is required",
 		}
 	}
+	return m.admitTLS(r.Context(), r.TLS, fenced, countSubmission)
+}
+
+func (m *Manager) admitTLS(ctx context.Context, state *tls.ConnectionState, fenced, countSubmission bool) (Identity, *requestFence, error) {
 	c, err := m.getCore()
 	if err != nil {
 		return Identity{}, nil, err
@@ -91,7 +99,7 @@ func (m *Manager) admit(r *http.Request, fenced, countSubmission bool) (Identity
 	var identity Identity
 	var fence *requestFence
 	var hasAudit bool
-	err = m.enrollment.Admit(r, func(peer enroll.Peer) error {
+	err = m.enrollment.AdmitTLS(state, func(peer enroll.Peer) error {
 		c.mu.Lock()
 		defer func() {
 			hasAudit = c.enqueuePendingAuditLocked()
@@ -107,7 +115,7 @@ func (m *Manager) admit(r *http.Request, fenced, countSubmission bool) (Identity
 			return err
 		}
 		i.enrollmentExpiresAt = c.identityDeadlineLocked(p, now)
-		if gwcompat.Check(r.Context()) == nil {
+		if gwcompat.Check(ctx) == nil {
 			c.observeLeafLocked(p, p.NotBefore(), p.NotAfter(), now)
 		}
 		identity = i

@@ -6,6 +6,7 @@ package enroll
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -721,9 +722,18 @@ func (p Peer) CurrentEnrollment() bool {
 // Admit binds the caller's authority to the same runtime that verified its
 // peer. The callback runs under the publication gate and must do no I/O.
 func (s *Service) Admit(r *http.Request, capture func(Peer) error) error {
+	if r == nil {
+		return s.AdmitTLS(nil, capture)
+	}
+	return s.AdmitTLS(r.TLS, capture)
+}
+
+// AdmitTLS admits the authenticated transport peer and captures the active
+// authority generation under the same lock as HTTP enrollment.
+func (s *Service) AdmitTLS(state *tls.ConnectionState, capture func(Peer) error) error {
 	s.mu.Lock()
 	defer s.unlock()
-	principal, apiErr := s.authenticateLocked(r, s.now().UTC())
+	principal, apiErr := s.authenticateTLSLocked(state, s.now().UTC())
 	if apiErr != nil {
 		return apiErr
 	}
@@ -734,7 +744,14 @@ func (s *Service) Admit(r *http.Request, capture func(Peer) error) error {
 // CA and durable namestore record while holding s.mu. Identity is bound to the
 // leaf public key and CN; certificate serials are not tracked.
 func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.SealedPrincipal, *APIError) {
-	if r == nil || r.TLS == nil || len(r.TLS.PeerCertificates) == 0 || len(r.TLS.VerifiedChains) == 0 {
+	if r == nil {
+		return s.authenticateTLSLocked(nil, now)
+	}
+	return s.authenticateTLSLocked(r.TLS, now)
+}
+
+func (s *Service) authenticateTLSLocked(state *tls.ConnectionState, now time.Time) (agentpki.SealedPrincipal, *APIError) {
+	if state == nil || len(state.PeerCertificates) == 0 || len(state.VerifiedChains) == 0 {
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusUnauthorized,
 			Code:    errcode.Unauthorized,
@@ -769,7 +786,7 @@ func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.S
 			Message: "client identity authority is not active",
 		}
 	}
-	return s.verifyEnrollmentLocked(r.TLS.PeerCertificates[0], now)
+	return s.verifyEnrollmentLocked(state.PeerCertificates[0], now)
 }
 
 // RestorePeer revalidates the public certificate in a sealed approval record.
