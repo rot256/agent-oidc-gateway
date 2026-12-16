@@ -226,19 +226,22 @@ func serveLocalSSH(ctx context.Context, pipes sshPipes, pin, network string, opt
 			return err
 		}
 		defer stream.Close()
-		if err := relayLocalSSH(ch, requests, msg, stream, len(req.PTY) > 0); err != nil {
-			// Once handed off, OpenSSH owns diagnostics and exit status. A
-			// dropped relay is a lost SSH connection, including on revocation.
-			return io.EOF
+		err = relayLocalSSH(ch, requests, msg, stream, len(req.PTY) > 0)
+		if err != nil {
+			// End the upstream immediately. Give OpenSSH EOF while keeping
+			// its upload pipe open for queued data and the final disconnect.
+			_ = stream.Close()
+			_ = pipes.out.Close()
+			err = io.EOF
+		} else {
+			_ = ch.Close()
 		}
-		// Let OpenSSH process channel CLOSE and send its disconnect before
-		// ending the pipes. An earlier EOF looks like a lost connection.
-		_ = ch.Close()
+		// Wait for the client to observe the channel close or transport EOF.
 		select {
 		case <-ctx.Done():
 		case <-time.After(5 * time.Second):
 		}
-		return nil
+		return err
 	}
 	return io.EOF
 }
