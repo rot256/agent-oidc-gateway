@@ -705,5 +705,5 @@ thead th { font-weight: 500; }
 }
 .agent-summary-meta { flex: 1; }
 .agent-body > .shared-lifetime { padding: .6rem 1rem; }
-.intent-panel .intent-quote { margin-top: 12px; }
+.intent-panel .intent-quote, .current-intent { margin-top: 12px; }
 .review .agent-summary .agent-name { font-size: inherit; }
