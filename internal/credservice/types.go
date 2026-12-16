@@ -649,6 +649,7 @@ func (r *AuthorizationResult) BindContext(parent context.Context) (context.Conte
 
 // StatusSnapshot is the non-secret read-only view displayed on the owner status page (§10b).
 type StatusSnapshot struct {
+	CredentialUsage  map[string]time.Time
 	Reload           ReloadStatus
 	AuditDropped     uint64
 	AuditWriteErrors uint64

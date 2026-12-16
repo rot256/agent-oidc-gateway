@@ -5,6 +5,12 @@ package credservice
 // their safe, non-target UI attributes. Pending-request events are excluded so
 // /log never acts as a pending-request discovery channel (§5.2, §10b).
 var UILogFields = map[string][]string{
+	"agent_named":        {"actor", "agent_id"},
+	"agent_name_removed": {"actor", "agent_id"},
+	"client_revoked":     {"actor", "client"},
+	"client_blocked":     {"actor", "client"},
+	"client_unblocked":   {"actor", "client"},
+
 	"all_revoke_denied":    {"actor"},
 	"all_revoked":          {"actor", "sessions_revoked"},
 	"auto_decision":        {"session", "intent", "permission", "target", "decider", "decided_by", "decision", "model", "confidence", "fallback"},

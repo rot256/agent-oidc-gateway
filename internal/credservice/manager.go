@@ -666,14 +666,15 @@ func (m *Manager) ReviewRequest(ctx context.Context, requestID, actor string, gr
 		if err != nil {
 			return nil, err
 		}
-		if pr.intent != nil && !c.cfg.CanApproveIntent(actor, liveGroups, pr.identity.Client) {
-			return nil, ErrNotAuthorized
-		}
-		if len(pr.pairSpecs) > 0 && !c.canApproveAllPairs(actor, liveGroups, pr.pairSpecs) {
+		if !c.canReviewRequestLocked(pr, actor, liveGroups) {
 			return nil, ErrNotAuthorized
 		}
 		return liveGroups, nil
 	})
+}
+
+func (c *memoryCore) canReviewRequestLocked(pr *pendingRequest, actor string, groups []string) bool {
+	return (pr.intent == nil || c.cfg.CanApproveIntent(actor, groups, pr.identity.Client)) && (len(pr.pairSpecs) == 0 || c.canApproveAllPairs(actor, groups, pr.pairSpecs))
 }
 
 // ApproveRequest approves a pending request on behalf of the signed-in UI user.
@@ -793,6 +794,7 @@ func (m *Manager) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.usage.record("agent_identity_ca", m.enrollment.LastIssue())
 	return c.StatusSnapshot(ctx)
 }
 

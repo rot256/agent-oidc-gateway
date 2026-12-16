@@ -231,6 +231,7 @@ func (c *memoryCore) resolveRepo(ctx context.Context, slug string, resolver gith
 	defer stop()
 	defer cancel()
 	resolved, err := resolver(ctx, slug)
+	c.usage.record("github_token", c.now())
 	if err != nil {
 		return githubpolicy.RepoIdentity{}, &RepositoryError{Repository: slug, Cause: lookupCause(err), Err: err}
 	}
