@@ -134,7 +134,7 @@ capabilities:
 # for one by one), with {repo} matched like a repository pattern.
 credential-groups:
   aws-read:
-    - "aws:assume example-role"
+    - "aws:s3:GetObject us-east-1@arn:aws:s3:::example-bucket/config/*"
   raw-deploy:
     - "token:raw deploy-key"
   # Blanket repo-wide read access across contents, pull requests, issues, and actions.
@@ -229,8 +229,7 @@ access:
       approvers: none
     - clients: [codex]
       approvers: ["user:alice"]
-  # Standing AWS access. The credentials are bound to the agent's public IP,
-  # which bx reports when Baxter asks for it.
+  # The agent may read objects under config/ in this bucket.
   aws-read: none
   # Standing access to the deploy key's raw value (no max-redemptions).
   raw-deploy: none
@@ -469,7 +468,7 @@ cloudflare:
       permission-groups: ["Workers Scripts Write"]
       description: Deploy and edit Workers scripts in the account.
 
-# AWS credential vending. See internal/aws/README.md for role setup.
+# Baxter assumes this role for approved requests. Set its permissions in IAM.
 aws:
   region: us-east-1
   # Optional explicit HTTPS STS endpoint (ambient AWS_ENDPOINT_URL* overrides are ignored).
@@ -478,24 +477,4 @@ aws:
   # (env, shared config/credentials, web identity, ECS, EC2 IMDS) over the hardened TLS transport.
   # access-key-id: REPLACE_ME_AWS_ACCESS_KEY_ID
   # secret-access-key: REPLACE_ME_AWS_SECRET_ACCESS_KEY
-  templates:
-    example-role:
-      role-arn: arn:aws:iam::123456789012:role/example-role
-      # external-id: REPLACE_ME_EXTERNAL_ID
-      max-duration-seconds: 900
-      allowed-regions: [us-east-1]
-      # Source-IP binding on vended credentials is enabled by default via an
-      # agent-reported source-ip per aws:assume pair (set source-ip-from-agent: false
-      # explicitly to disable). Optionally set source-ips to strict globally routable
-      # public unicast CIDRs to bound what agents may claim (or enforce fixed CIDRs
-      # when source-ip-from-agent is false). The commented CIDRs below are
-      # placeholders (example.com prefixes, which pass strict public-unicast
-      # validation); replace them with your real egress CIDRs before uncommenting.
-      # source-ips: ["93.184.216.0/24", "2606:2800:220::/48"] # placeholder; replace with your egress CIDRs
-      # source-ip-from-agent: false
-      # Non-secret description of allowed actions and resource ARN patterns.
-      description: >-
-        Read-only: s3:GetObject on arn:aws:s3:::example-bucket/* (no listing, no writes, no other services).
-        Region us-east-1 only.
-      session-policy: |
-        {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::example-bucket/*"},{"Effect":"Allow","Action":"sts:GetScopedCredentials","Resource":"*"}]}
+  role-arn: arn:aws:iam::123456789012:role/baxter

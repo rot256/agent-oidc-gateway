@@ -83,16 +83,15 @@ func TestGrantLineRendering(t *testing.T) {
 		{
 			name: "empty scope and pending pair",
 			grant: gwclient.RequestPairResult{
-				Permission: "aws:sts",
-				Target:     "deploy",
+				Permission: "aws:ec2:DescribeInstances",
+				Target:     "us-west-2",
 				Scope:      &emptyScope,
-				SourceIP:   "203.0.113.10",
 				Lifetime:   "30m",
 				Refresh:    true,
 			},
 			reqStatus: gwclient.RequestStatePending,
-			wantPair:  "grant aws:sts deploy source_ip=203.0.113.10 pending lifetime=30m refresh=true",
-			wantLive:  "aws:sts deploy source_ip=203.0.113.10 lifetime=30m refresh=true",
+			wantPair:  "grant aws:ec2:DescribeInstances us-west-2 pending lifetime=30m refresh=true",
+			wantLive:  "aws:ec2:DescribeInstances us-west-2 lifetime=30m refresh=true",
 		},
 		{
 			name: "approved pair with grant id, scope, expiry, and redemption budget",
@@ -161,9 +160,9 @@ func TestParsePositionalPairs(t *testing.T) {
 		},
 		{
 			name: "mixed targetless and equals tokens map one-to-one",
-			in:   []string{"aws:assume", "bad=target", "github:contents:read="},
+			in:   []string{"aws:ec2:DescribeInstances", "bad=target", "github:contents:read="},
 			want: []gwclient.PairInput{
-				{Permission: "aws:assume", Target: ""},
+				{Permission: "aws:ec2:DescribeInstances", Target: ""},
 				{Permission: "bad", Target: "target"},
 				{Permission: "github:contents:read", Target: ""},
 			},
@@ -270,7 +269,6 @@ func TestControlVerbsOfflineHelpAndUsage(t *testing.T) {
 		{"add"},
 		{"add", "--unknown-RAW_SENTINEL"},
 		{"add", "github:contents:read=owner/repo", "--lifetime="},
-		{"add", "github:contents:read=owner/repo", "--source-ip="},
 		{"add", "github:contents:read=owner/repo", "--refresh=RAW_SENTINEL"},
 		{"add", "github:contents:read=owner/repo", "--max-redemptions=RAW_SENTINEL"},
 		{"add", "--json="},
@@ -285,7 +283,6 @@ func TestControlVerbsOfflineHelpAndUsage(t *testing.T) {
 		{"rm", "--all", "github:contents:read=owner/repo-RAW_SENTINEL"},
 		{"rm", "--all", "--grant", "gr_RAW_SENTINEL"},
 		{"rm", "--grant", ""},
-		{"rm", "--all", "--source-ip", "93.184.216.10"},
 		{"rm", "--unknown=RAW_SENTINEL"},
 		{"caps", "extra-RAW_SENTINEL"},
 		{"caps", "--unknown=RAW_SENTINEL"},
@@ -448,16 +445,7 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 				Accounts: map[string]sshpolicy.BoxAccountConfig{"ops": {Key: secret.New("k")}},
 			},
 		},
-		AWS: aws.Config{
-			Templates: map[string]aws.Template{
-				"deploy-role": {
-					SourceIPs: []string{"93.184.216.0/24"},
-				},
-				"unbound-role": {
-					SourceIPFromAgent: new(false),
-				},
-			},
-		},
+		AWS: aws.Config{RoleARN: "arn:aws:iam::123456789012:role/fixture"},
 		Secrets: map[string]secretpolicy.SecretConfig{
 			"svc-api": {
 				Value:        secret.New("INTERNAL_UPSTREAM_SECRET_DO_NOT_LEAK"),
@@ -472,7 +460,7 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 		},
 		CredentialGroups: map[string][]string{
 			"auto-gh":     {"github:contents:read example/auto-repo", "github:contents:read example/auto-two", "github:contents:write example/auto-repo@*"},
-			"auto-aws":    {"aws:assume deploy-role", "aws:assume unbound-role"},
+			"auto-aws":    {"aws:ec2:DescribeInstances us-west-2"},
 			"auto-hcloud": {"hcloud:write staging*"},
 			"auto-ssh":    {"ssh:prod-box:ops"},
 			"manual-ops":  {"github:contents:write example/*@*", "sign:commit"},
@@ -673,21 +661,6 @@ func (cg *cliRealGateway) Advance(d time.Duration) {
 
 func (cg *cliRealGateway) execCLI(t *testing.T, ctx context.Context, workDir string, withBootstrapToken bool, stdin string, argv ...string) (exitCode, string, string) {
 	t.Helper()
-	return cg.execCLIWithAutoIP(t, ctx, workDir, withBootstrapToken, stdin, func(context.Context, gwclient.GetenvFunc) (string, error) {
-		return "93.184.216.77", nil
-	}, argv...)
-}
-
-func (cg *cliRealGateway) execCLIWithAutoIP(
-	t *testing.T,
-	ctx context.Context,
-	workDir string,
-	withBootstrapToken bool,
-	stdin string,
-	autoIP func(context.Context, gwclient.GetenvFunc) (string, error),
-	argv ...string,
-) (exitCode, string, string) {
-	t.Helper()
 	env := map[string]string{
 		gwclient.EnvOrigin:     cg.origin,
 		gwclient.EnvServerCert: cg.pinFile,
@@ -700,13 +673,12 @@ func (cg *cliRealGateway) execCLIWithAutoIP(
 	}
 	var stdout, stderr bytes.Buffer
 	code := runWithOptions(ctx, argv, cliOptions{
-		cwd:           workDir,
-		getenv:        func(k string) string { return env[k] },
-		stdin:         strings.NewReader(stdin),
-		stdout:        &stdout,
-		stderr:        &stderr,
-		nowFn:         cg.Now,
-		resolveAutoIP: autoIP,
+		cwd:    workDir,
+		getenv: func(k string) string { return env[k] },
+		stdin:  strings.NewReader(stdin),
+		stdout: &stdout,
+		stderr: &stderr,
+		nowFn:  cg.Now,
 	})
 	for _, secret := range []string{
 		cg.token,
@@ -836,40 +808,7 @@ func TestCLIJSONStrictnessAndExactForwarding(t *testing.T) {
 		t.Fatalf("expected zero grants/requests after invalid JSON rejections, got code=%d out=\n%s", code, statusOut)
 	}
 
-	// 2. "--json" rejects "source_ip": "auto" (both in defaults and per-pair, via
-	// file and stdin) with exitUsage (2), empty stdout, zero grants, and a clear
-	// hint pointing to an explicit IP address or "--source-ip auto".
-	for _, autoBody := range []string{
-		`{"defaults":{"source_ip":"auto"},"pairs":[{"permission":"aws:assume","target":"deploy-role"}]}`,
-		`{"pairs":[{"permission":"aws:assume","target":"deploy-role","source_ip":"auto"}]}`,
-	} {
-		autoFile := filepath.Join(t.TempDir(), "auto.json")
-		if err := os.WriteFile(autoFile, []byte(autoBody), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		for _, inv := range []struct {
-			stdin string
-			argv  []string
-		}{
-			{"", []string{"add", "--json", autoFile}},
-			{autoBody, []string{"add", "--json", "-"}},
-		} {
-			cAuto, outAuto, errAuto := cg.execCLI(t, context.Background(), workDir, false, inv.stdin, inv.argv...)
-			if cAuto != exitUsage || outAuto != "" {
-				t.Fatalf("%v: expected exit 2 and empty stdout, got code=%d out=%q err=%q", inv.argv, cAuto, outAuto, errAuto)
-			}
-			if !strings.Contains(errAuto, "explicit IP") || !strings.Contains(errAuto, "--source-ip auto") || strings.Contains(errAuto, "aws-ip") {
-				t.Fatalf("%v: expected stderr hint for explicit IP / --source-ip auto without aws-ip, got %q", inv.argv, errAuto)
-			}
-		}
-	}
-
-	code, statusOut, _ = cg.execCLI(t, context.Background(), workDir, false, "", "status", "--full")
-	if code != exitOK || !strings.Contains(statusOut, "live_grants: 0") || !strings.Contains(statusOut, "requests: 0") {
-		t.Fatalf("expected zero grants/requests after --json auto rejections, got code=%d out=\n%s", code, statusOut)
-	}
-
-	// 3. Valid JSON file and stdin (including custom whitespace and explicit source_ip)
+	// 2. Valid JSON file and stdin with custom whitespace
 	// reach Baxter byte-for-byte unmodified.
 	exactFileInput := "{\n  \"defaults\": { \"lifetime\": \"45m\", \"refresh\": false },\n  \"pairs\": [\n    { \"target\": \"example/auto-repo\", \"permission\": \"github:contents:read\" }\n  ]\n}\n"
 	validPath := filepath.Join(t.TempDir(), "valid.json")
@@ -884,9 +823,13 @@ func TestCLIJSONStrictnessAndExactForwarding(t *testing.T) {
 		t.Fatalf("--json file modified bytes!\ngot:  %q\nwant: %q", gotBody, exactFileInput)
 	}
 
-	exactStdinInput := "{\n  \"defaults\": { \"source_ip\": \"93.184.216.77\" },\n  \"pairs\": [\n    { \"permission\": \"aws:assume\", \"target\": \"deploy-role\" }\n  ]\n}\n"
+	exactStdinInput := `{
+  "pairs": [
+    { "permission": "aws:ec2:DescribeInstances", "target": "us-west-2" }
+  ]
+}`
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, exactStdinInput, "add", "--json", "-")
-	if code != exitOK || errOut != "" || !strings.Contains(out, "standing aws:assume deploy-role source_ip=93.184.216.77 ") {
+	if code != exitOK || errOut != "" || !strings.Contains(out, "standing aws:ec2:DescribeInstances us-west-2\n") {
 		t.Fatalf("valid --json stdin failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 	if gotBody := string(cg.lastRecordedRequestBody()); gotBody != exactStdinInput {
@@ -1318,178 +1261,6 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 	}
 }
 
-func TestCLIAutoSourceIPLookupOrderAndRejectionOutput(t *testing.T) {
-	baseNow := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
-	cg := startCLIRealGateway(t, baseNow, 30*24*time.Hour)
-
-	// 1. Uninitialized workspace must fail locally before calling resolveAutoIP.
-	uninitDir := filepath.Join(t.TempDir(), "uninit")
-	if err := os.Mkdir(uninitDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	var autoCalls atomic.Int32
-	code, out, errOut := cg.execCLIWithAutoIP(
-		t,
-		context.Background(),
-		uninitDir,
-		false,
-		"",
-		func(context.Context, gwclient.GetenvFunc) (string, error) {
-			autoCalls.Add(1)
-			return "93.184.216.77", nil
-		},
-		"add", "aws:assume=deploy-role", "--source-ip", "auto",
-	)
-	if code != exitError || out != "" || autoCalls.Load() != 0 {
-		t.Fatalf("expected uninitialized workspace to fail before auto IP lookup, got code=%d calls=%d out=%q err=%q",
-			code, autoCalls.Load(), out, errOut)
-	}
-
-	// 2. When the server rejects the resolved source IP (outside 93.184.216.0/24),
-	// stdout stays empty while stderr prints the resolved source_ip and pair error.
-	workDir := filepath.Join(t.TempDir(), "autoip-reject")
-	if err := os.Mkdir(workDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if initCode, _, initErr := cg.execCLI(t, context.Background(), workDir, true, "", "init"); initCode != exitOK || initErr != "" {
-		t.Fatalf("bx init: code=%d err=%q", initCode, initErr)
-	}
-
-	code, out, errOut = cg.execCLIWithAutoIP(
-		t,
-		context.Background(),
-		workDir,
-		false,
-		"",
-		func(context.Context, gwclient.GetenvFunc) (string, error) {
-			return "8.8.8.8", nil
-		},
-		"add", "aws:assume=deploy-role", "--source-ip", "auto",
-	)
-	if code != exitError || out != "" {
-		t.Fatalf("expected exit 1 and empty stdout on rejected source_ip, got code=%d out=%q err=%q", code, out, errOut)
-	}
-	if !strings.Contains(errOut, "bx add: resolved source_ip: 8.8.8.8") || !strings.Contains(errOut, "invalid_source_ip") {
-		t.Fatalf("expected stderr to show resolved source_ip and invalid_source_ip, got:\n%s", errOut)
-	}
-}
-
-func TestCLIAWSSourceIPDefaultAutoOverrideAndErrors(t *testing.T) {
-	baseNow := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
-	cg := startCLIRealGateway(t, baseNow, 30*24*time.Hour)
-
-	workDir := filepath.Join(t.TempDir(), "aws-default-ip")
-	if err := os.Mkdir(workDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init"); code != exitOK || errOut != "" {
-		t.Fatalf("bx init: code=%d err=%q", code, errOut)
-	}
-
-	// 1. Omitting --source-ip for a bound template defaults to auto lookup via the seam.
-	var autoCalls atomic.Int32
-	fakeAuto := func(context.Context, gwclient.GetenvFunc) (string, error) {
-		autoCalls.Add(1)
-		return "93.184.216.77", nil
-	}
-	code, out, errOut := cg.execCLIWithAutoIP(t, context.Background(), workDir, false, "", fakeAuto,
-		"add", "--lifetime", "default", "aws:assume=deploy-role",
-	)
-	if code != exitOK || errOut != "" || autoCalls.Load() != 1 ||
-		!strings.Contains(out, "source_ip: 93.184.216.77") ||
-		!strings.Contains(out, "new aws:assume deploy-role source_ip=93.184.216.77 ") {
-		t.Fatalf("default auto source IP: code=%d calls=%d out=%q err=%q", code, autoCalls.Load(), out, errOut)
-	}
-
-	// 2. Resource-scoped target and mixed batch with non-AWS pair apply auto IP only to bound AWS pairs.
-	autoCalls.Store(0)
-	code, out, errOut = cg.execCLIWithAutoIP(t, context.Background(), workDir, false, "", fakeAuto,
-		"add", "--lifetime", "default", "aws:assume=deploy-role@arn:aws:s3:::example-bucket/obj", "github:contents:read=example/auto-repo",
-	)
-	if code != exitOK || errOut != "" || autoCalls.Load() != 1 ||
-		!strings.Contains(out, "new aws:assume deploy-role@arn:aws:s3:::example-bucket/obj source_ip=93.184.216.77 ") ||
-		!strings.Contains(out, "new github:contents:read example/auto-repo ") {
-		t.Fatalf("mixed batch default auto source IP: code=%d calls=%d out=%q err=%q", code, autoCalls.Load(), out, errOut)
-	}
-
-	// 3. Explicit --source-ip <ip> overrides without calling auto lookup.
-	autoCalls.Store(0)
-	code, out, errOut = cg.execCLIWithAutoIP(t, context.Background(), workDir, false, "", fakeAuto,
-		"add", "--lifetime", "default", "aws:assume=deploy-role", "--source-ip", "93.184.216.88",
-	)
-	if code != exitOK || errOut != "" || autoCalls.Load() != 0 ||
-		!strings.Contains(out, "new aws:assume deploy-role source_ip=93.184.216.88 ") {
-		t.Fatalf("explicit --source-ip override: code=%d calls=%d out=%q err=%q", code, autoCalls.Load(), out, errOut)
-	}
-
-	// 4. Unbound template (source-ip-from-agent: false) does not trigger auto lookup.
-	autoCalls.Store(0)
-	code, out, errOut = cg.execCLIWithAutoIP(t, context.Background(), workDir, false, "", fakeAuto,
-		"add", "--lifetime", "default", "aws:assume=unbound-role",
-	)
-	if code != exitOK || errOut != "" || autoCalls.Load() != 0 ||
-		!strings.Contains(out, "new aws:assume unbound-role ") {
-		t.Fatalf("unbound template skipped auto lookup: code=%d calls=%d out=%q err=%q", code, autoCalls.Load(), out, errOut)
-	}
-
-	// 4b. Explicit --source-ip auto behaves like an omitted flag: one lookup,
-	// bound only to the bound template in a mixed batch.
-	autoCalls.Store(0)
-	code, out, errOut = cg.execCLIWithAutoIP(t, context.Background(), workDir, false, "", fakeAuto,
-		"add", "--lifetime", "default", "aws:assume=deploy-role@arn:aws:s3:::example-bucket/explicit-auto",
-		"aws:assume=unbound-role@arn:aws:s3:::example-bucket/explicit-auto",
-		"github:contents:read=example/auto-repo", "--source-ip", "auto",
-	)
-	if code != exitOK || errOut != "" || autoCalls.Load() != 1 {
-		t.Fatalf("explicit --source-ip auto mixed batch: code=%d calls=%d out=%q err=%q", code, autoCalls.Load(), out, errOut)
-	}
-	for _, line := range strings.Split(out, "\n") {
-		switch {
-		case strings.Contains(line, "aws:assume deploy-role@") && !strings.Contains(line, "source_ip=93.184.216.77"):
-			t.Fatalf("explicit auto: bound template line lacks source IP: %q", line)
-		case strings.Contains(line, "aws:assume unbound-role@") && strings.Contains(line, "source_ip="):
-			t.Fatalf("explicit auto: unbound template line has a source IP: %q", line)
-		}
-	}
-	if !strings.Contains(out, "aws:assume deploy-role@") || !strings.Contains(out, "aws:assume unbound-role@") {
-		t.Fatalf("explicit auto: missing AWS pairs in output %q", out)
-	}
-
-	// 5. Lookup failure fails with one clear line, no Go transport text,
-	// and tells the agent to pass --source-ip <ip>: the real lookup,
-	// through an HTTPS proxy that refuses connections.
-	unreachable, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxyAddr := unreachable.Addr().String()
-	_ = unreachable.Close()
-	failAuto := func(ctx context.Context, getenv gwclient.GetenvFunc) (string, error) {
-		return gwclient.PublicIPv4(ctx, func(k string) string {
-			if k == "HTTPS_PROXY" {
-				return "http://" + proxyAddr
-			}
-			return getenv(k)
-		})
-	}
-	code, out, errOut = cg.execCLIWithAutoIP(t, context.Background(), workDir, false, "", failAuto,
-		"add", "--lifetime", "default", "aws:assume=deploy-role",
-	)
-	const wantLookupErr = "bx add: could not look up this machine's public IPv4 address: could not reach checkip.amazonaws.com through the HTTPS proxy; pass --source-ip <ip>\n"
-	if code != exitError || out != "" || errOut != wantLookupErr {
-		t.Fatalf("lookup failure: code=%d out=%q err=%q, want %q", code, out, errOut, wantLookupErr)
-	}
-
-	// 6. Raw --json request omitting source_ip for a bound template is rejected by Baxter with source_ip_required.
-	rawJSON := `{"pairs":[{"permission":"aws:assume","target":"deploy-role"}]}`
-	code, out, errOut = cg.execCLIWithAutoIP(t, context.Background(), workDir, false, rawJSON, fakeAuto,
-		"add", "--json", "-",
-	)
-	if code != exitError || out != "" || !strings.Contains(errOut, "source_ip_required") {
-		t.Fatalf("raw --json without source_ip: code=%d out=%q err=%q", code, out, errOut)
-	}
-}
-
 func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 	baseNow := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
 	cg := startCLIRealGateway(t, baseNow, 30*24*time.Hour)
@@ -1517,9 +1288,7 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 		"branch_prefix: agent/" + name + "/",
 		"commit_identity: CLI Signer <cli-signer@example.com>",
 		"permissions:",
-		"aws_templates: 2",
-		"deploy-role source_ip_from_agent=true source_ips=93.184.216.0/24",
-		"unbound-role source_ip_from_agent=false",
+		"aws:ec2:DescribeInstances",
 		"boxes: 1",
 		"hetzner_projects: 1",
 		"live_grants: 0",
@@ -1539,9 +1308,6 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 	var parsedCaps gwclient.CapabilitiesResponse
 	if err := json.Unmarshal([]byte(out), &parsedCaps); err != nil || parsedCaps.Name != name {
 		t.Fatalf("bx caps --json invalid: err=%v parsed=%+v", err, parsedCaps)
-	}
-	if !strings.Contains(out, `"source_ip_from_agent": true`) || !strings.Contains(out, `"source_ip_from_agent": false`) {
-		t.Fatalf("bx caps --json missing explicit source_ip_from_agent booleans:\n%s", out)
 	}
 
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "docs")
@@ -1612,7 +1378,7 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 
 	// 4. Auto-approved add flows using single perm[=target]... grammar:
 	// multiple repo pairs, targetless ssh:prod-box:ops, held, extension,
-	// Hetzner [env=dev], and AWS --source-ip auto.
+	// Hetzner [env=dev], and a regional AWS grant.
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
 		"add", "--lifetime", "default",
 		"github:contents:write=example/auto-repo@*",
@@ -1655,12 +1421,12 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 		t.Fatalf("expected hcloud:write=staging[env=dev] new grant, got code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// Add AWS with --source-ip auto (prints resolved IP and binds grant).
+	// Request a regional AWS grant for a fixed lifetime.
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
-		"add", "--lifetime", "default", "aws:assume=deploy-role", "--source-ip", "auto",
+		"add", "--lifetime", "default", "aws:ec2:DescribeInstances=us-west-2",
 	)
-	if code != exitOK || !strings.Contains(out, "source_ip: 93.184.216.77") || !strings.Contains(out, "new aws:assume deploy-role source_ip=93.184.216.77 ") {
-		t.Fatalf("expected AWS auto source IP grant, got code=%d out=%q err=%q", code, out, errOut)
+	if code != exitOK || !strings.Contains(out, "new aws:ec2:DescribeInstances us-west-2 ") {
+		t.Fatalf("expected regional AWS grant, got code=%d out=%q err=%q", code, out, errOut)
 	}
 
 	// Add via --json - (stdin).
@@ -1673,7 +1439,7 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 	}
 
 	// 5. Release via bx rm by --grant ID (unknown and repeatable valid IDs), exact branch pair,
-	// AWS source-ip pair, invalid pair rejection, and --all.
+	// regional AWS pair, invalid pair rejection, and --all.
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
 		"rm", "--grant", "gr_"+strings.Repeat("0", 64),
 	)
@@ -1721,10 +1487,10 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 	}
 
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
-		"rm", "aws:assume=deploy-role", "--source-ip", "93.184.216.77",
+		"rm", "aws:ec2:DescribeInstances=us-west-2",
 	)
 	if code != exitOK || !strings.Contains(out, "released_grants: 1") {
-		t.Fatalf("expected AWS source-ip rm, got code=%d out=%q err=%q", code, out, errOut)
+		t.Fatalf("expected regional AWS rm, got code=%d out=%q err=%q", code, out, errOut)
 	}
 
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
@@ -2019,13 +1785,13 @@ func TestCLIControlEnrollmentWarningFromHeader(t *testing.T) {
 	capsBefore := cg.capsHits.Load()
 	renewBefore := cg.renewHits.Load()
 
-	// Non-AWS gw request warns from the control response header with no extra calls.
+	// The request warns from the control response header with no extra calls.
 	code, out, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "add", "sign:commit")
 	if code != exitPending {
 		t.Fatalf("gw request sign:commit: code=%d out=%q err=%q", code, out, errOut)
 	}
 	if got := strings.Count(errOut, "bx: warning: enrollment expires in"); got != 1 {
-		t.Fatalf("gw request (non-AWS) expected 1 enrollment expiry warning, got %d (%q)", got, errOut)
+		t.Fatalf("request expected 1 enrollment expiry warning, got %d (%q)", got, errOut)
 	}
 	reqID := extractField(t, out, "request_id: ")
 
@@ -2584,7 +2350,6 @@ func TestRmInvalidUTF8NamesCurrentCommand(t *testing.T) {
 		args []string
 	}{
 		{"grant_id", []string{"rm", "--grant", "gr_\xff"}},
-		{"source_ip", []string{"rm", "--source-ip", "192.0.2.1\xff", "aws:assume=deploy"}},
 		{"pair", []string{"rm", "github:contents:write=acme/widgets@work-\xff"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

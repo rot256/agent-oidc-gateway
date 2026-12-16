@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -127,7 +126,7 @@ func describeVisibleCapabilities(visible []config.VisibleCapability) []Capabilit
 }
 
 // filterInventoryForClientLocked filters Baxter's configured repository
-// policies, SSH boxes, secrets, AWS templates, and Hetzner projects so an
+// policies, SSH boxes, secrets, and Hetzner projects so an
 // agent only sees inventory entries reachable through its client's policy
 // rules, visible capabilities, or live held grants. Callers hold c.mu.
 func (c *memoryCore) filterInventoryForClientLocked(
@@ -138,7 +137,6 @@ func (c *memoryCore) filterInventoryForClientLocked(
 	[]githubpolicy.RepoPolicyCapability,
 	[]sshpolicy.BoxCapability,
 	[]secretpolicy.SecretCapability,
-	[]aws.TemplateDescription,
 	[]hetznerpolicy.HetznerProjectCapability,
 	*cloudflare.Capability,
 ) {
@@ -258,20 +256,6 @@ func (c *memoryCore) filterInventoryForClientLocked(
 		}
 	}
 
-	allAWS := c.cfg.AWS.DescribeTemplates()
-	awsTemplates := make([]aws.TemplateDescription, 0, len(allAWS))
-	for _, tmpl := range allAWS {
-		if tmpl.Refused = c.refusedLocked(p, aws.Permission, tmpl.Name); tmpl.Refused {
-			tmpl.AllowedTargets = c.awsAllowedTargetsLocked(p, tmpl.Name)
-		}
-		hasExtra := slices.ContainsFunc(extraPairs, func(pair grants.Pair) bool {
-			return aws.IsPermission(pair.Permission) && pair.Target.AWS.Template == tmpl.Name
-		})
-		if !tmpl.Refused || len(tmpl.AllowedTargets) > 0 || hasExtra {
-			awsTemplates = append(awsTemplates, tmpl)
-		}
-	}
-
 	allHetzner := hetznerpolicy.Capabilities(c.cfg.Hetzner.Projects)
 	totalHetznerPerms := len(hetznerpolicy.ProjectPermissions())
 	hetznerProjects := make([]hetznerpolicy.HetznerProjectCapability, 0, len(allHetzner))
@@ -310,7 +294,7 @@ func (c *memoryCore) filterInventoryForClientLocked(
 		}
 	}
 
-	return repoPolicies, boxes, secrets, awsTemplates, hetznerProjects, cfCap
+	return repoPolicies, boxes, secrets, hetznerProjects, cfCap
 }
 
 // expandedPairs returns the pairs capability expands to for target and

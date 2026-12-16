@@ -184,7 +184,7 @@ func configFieldMap(path []yamlPathSegment) bool {
 		}
 	case 2:
 		switch root + "." + path[1].key {
-		case "aws.templates", "cloudflare.scopes", "github.repos", "hetzner.projects":
+		case "cloudflare.scopes", "github.repos", "hetzner.projects":
 			return false
 		}
 	case 3:

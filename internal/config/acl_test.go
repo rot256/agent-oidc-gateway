@@ -927,7 +927,7 @@ func TestParseCredentialRuleDisallowedWhitespace(t *testing.T) {
 		},
 		{
 			name:      "em_space_in_aws_target",
-			raw:       "aws:assume deploy\u2003role",
+			raw:       "aws:ec2:DescribeInstances us\u2003west-2",
 			wantRune:  '\u2003',
 			wantWhere: "target",
 		},

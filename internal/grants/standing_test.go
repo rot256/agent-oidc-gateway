@@ -15,7 +15,7 @@ func TestStandingEligibleDefaultsFalse(t *testing.T) {
 	}
 	// Operator policy decides: raw secrets (without a budget), AWS and
 	// dangerous Hetzner permissions may be standing access.
-	for _, perm := range []string{"token:raw", "aws:assume", "hcloud:dangerous", "hetzner:storage:dangerous", "sign:commit", "sign:tag"} {
+	for _, perm := range []string{"token:raw", "aws:ec2:DescribeInstances", "hcloud:dangerous", "hetzner:storage:dangerous", "sign:commit", "sign:tag"} {
 		if !StandingEligible(perm) {
 			t.Errorf("StandingEligible(%q) = false, want standing access", perm)
 		}

@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
@@ -56,12 +55,6 @@ func isValidGrantNeed(n GrantNeed) bool {
 		if n.MaxRedemptions < 0 || n.MaxRedemptions > math.MaxInt32 {
 			return false
 		}
-		if n.SourceIP != "" {
-			addr, err := aws.ParseAgentSourceIP(n.SourceIP)
-			if err != nil || addr.String() != n.SourceIP {
-				return false
-			}
-		}
 		return true
 	}
 	if _, err := grants.ParsePair(n.Permission, n.Target, nil); err != nil {
@@ -70,18 +63,11 @@ func isValidGrantNeed(n GrantNeed) bool {
 	if n.MaxRedemptions != 0 && (n.Permission != secretpolicy.PermTokenRaw || n.MaxRedemptions < 0 || n.MaxRedemptions > math.MaxInt32) {
 		return false
 	}
-	if n.SourceIP == "" {
-		return true
-	}
-	if !aws.IsPermission(n.Permission) {
-		return false
-	}
-	addr, err := aws.ParseAgentSourceIP(n.SourceIP)
-	return err == nil && addr.String() == n.SourceIP
+	return true
 }
 
 func (n GrantNeed) hintPair() grantval.HintPair {
-	return grantval.HintPair{Permission: n.Permission, Target: n.Target, SourceIP: n.SourceIP, MaxRedemptions: n.MaxRedemptions}
+	return grantval.HintPair{Permission: n.Permission, Target: n.Target, MaxRedemptions: n.MaxRedemptions}
 }
 
 // standingUseText says that a pair is standing access, usable at once.
@@ -158,7 +144,7 @@ func withGrantHint(msg string, e *RemoteAPIError) string {
 
 // MissingGrantError is a missing grant gw names together with the `gw add`
 // command that requests it. It unwraps to the provider's sentinel (for
-// example ErrAWSGrant) so callers keep classifying it with errors.Is.
+// example ErrHCloudGrant) so callers keep classifying it with errors.Is.
 type MissingGrantError struct {
 	Needs  []GrantNeed
 	reason error

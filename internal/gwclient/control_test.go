@@ -816,14 +816,7 @@ func startRealAPITestServerWith(t *testing.T, baseNow time.Time, configure func(
 				Accounts: map[string]sshpolicy.BoxAccountConfig{"agent": {Key: secret.New("k")}},
 			},
 		},
-		AWS: aws.Config{
-			Templates: map[string]aws.Template{
-				"ip-role": {
-					SourceIPs:      []string{"93.184.216.0/24"},
-					AllowedRegions: []string{"us-east-1"},
-				},
-			},
-		},
+		AWS: aws.Config{RoleARN: "arn:aws:iam::123456789012:role/fixture"},
 		Secrets: map[string]secretpolicy.SecretConfig{
 			"api-token": {
 				Value:        secret.New("super-secret-upstream-api-value"),
@@ -838,7 +831,7 @@ func startRealAPITestServerWith(t *testing.T, baseNow time.Time, configure func(
 		},
 		CredentialGroups: map[string][]string{
 			"auto-read":   {"github:contents:read example/auto-repo", "github:contents:read example/missing", "github:contents:write example/auto-repo@*"},
-			"auto-aws":    {"aws:assume ip-role"},
+			"auto-aws":    {"aws:ec2:DescribeInstances us-east-1"},
 			"auto-hcloud": {"hcloud:write staging*", "hcloud:dangerous staging*"},
 			"manual-gh":   {"github:contents:write example/*@*", "github:contents:read example/manual-repo", "sign:commit"},
 		},
@@ -1061,12 +1054,12 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 		t.Fatalf("rejected batch created live grants: %+v", capsAfterRej.LiveGrants)
 	}
 
-	// 5. Auto-approved new -> held -> extension -> AWS source_ip -> release.
+	// 5. Auto-approved new -> held -> extension -> regional AWS -> release.
 	falseVal := false
 	subNew, err := sess.SubmitRequest(context.Background(), RequestSubmissionInput{
 		Pairs: []PairInput{
 			{Permission: "github:contents:write", Target: "example/auto-repo@*", Lifetime: "1h", Refresh: &falseVal},
-			{Permission: "aws:assume", Target: "ip-role", SourceIP: "93.184.216.34", Lifetime: "1h", Refresh: &falseVal},
+			{Permission: "aws:ec2:DescribeInstances", Target: "us-east-1", Lifetime: "1h", Refresh: &falseVal},
 		},
 	})
 	if err != nil {

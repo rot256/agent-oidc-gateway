@@ -4,10 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/idp"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +16,11 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
 
 	"filippo.io/age"
 	"github.com/getsops/sops/v3"
@@ -479,11 +480,7 @@ func TestReloadReportsDistinctAWSFailuresWithoutValues(t *testing.T) {
 	f := startReloadFixture(t, false)
 	for _, tc := range []struct{ field, yaml string }{
 		{"aws.access-key-id and aws.secret-access-key", "  access-key-id: confidential-fixture\n"},
-		{"aws.templates.*.session-policy", `  templates:
-    read:
-      role-arn: arn:aws:iam::123456789012:role/fixture
-      session-policy: confidential-fixture
-`},
+		{"aws.role-arn", "  role-arn: confidential-fixture\n"},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			old := f.gateway.svc.Config()

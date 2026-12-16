@@ -18,11 +18,11 @@ retry the operation or work around a pending request. If `bx wait` exits
 `11` (`declined`), report the decline and stop. Ask for the same access again
 only when there is new information.
 
-Raw-secret budgets, AWS source IP:
+The example policy treats raw-secret budgets and exact object reads differently.
 
 ```sh
 bx add token:raw=<secret> --max-redemptions 1   # refused (invalid_pairs)
-bx add aws:assume=<template> --source-ip <ip>   # standing
+bx add aws:s3:GetObject=us-east-1@arn:aws:s3:::example-bucket/config/app.json   # standing
 ```
 
 Inspect, cancel, release:
@@ -130,13 +130,13 @@ request).
 | Command | Flags | Notes |
 | --- | --- | --- |
 | `bx init [--replace]` | `--replace` | Optional: any command that needs Baxter enrolls on its own. Needs `BX_ORIGIN`, `BX_SERVER_CERT`, `BX_CLIENT_TOKEN` or `BX_CLIENT_TOKEN_FILE`. Baxter chooses the name. Prints `status: enrolled`, `unchanged` (Baxter accepts the existing identity; nothing changes) or `replaced` (Baxter rejected it). `--replace` also replaces an enrollment for another origin, or a rejected one in a parent directory: only when the human says so. |
-| `bx add [--intent <text>\|--intent-file <file\|->] [<permission>[=<target>]...]` | `--intent <text>` (include a task intent in the request), `--intent-file <file\|->` (read intent text from file or stdin), `--lifetime <default\|never\|duration>` (rarely needed; applies to every entry including any intent; e.g. `30m`, `2h`, within the entry's maximum lifetime, at most 365d; `never` is for pairs only), `--refresh[=<bool>]` (rarely needed; applies to every entry; defaults on only where an idle timeout applies), `--source-ip <ip\|auto>` (AWS), `--max-redemptions <n>` (`token:raw`, 1 to 2147483647), `--json <file\|->` (exact JSON batch instead of pairs, intent flags, and term flags; supports per-entry terms) | Each positional argument splits at the first `=`. Also accepts `<capability>[=<target>]` from `bx caps`, which expands to ordinary pairs checked together. Quote targets containing `*`, `[`, spaces. |
+| `bx add [--intent <text>\|--intent-file <file\|->] [<permission>[=<target>]...]` | `--intent <text>` (include a task intent in the request), `--intent-file <file\|->` (read intent text from file or stdin), `--lifetime <default\|never\|duration>` (rarely needed; applies to every entry including any intent; e.g. `30m`, `2h`, within the entry's maximum lifetime, at most 365d; `never` is for pairs only), `--refresh[=<bool>]` (rarely needed; applies to every entry; defaults on only where an idle timeout applies), `--max-redemptions <n>` (`token:raw`, 1 to 2147483647), `--json <file\|->` (exact JSON batch instead of pairs, intent flags, and term flags; supports per-entry terms) | Each positional argument splits at the first `=`. Also accepts `<capability>[=<target>]` from `bx caps`, which expands to ordinary pairs checked together. Quote targets containing `*`, `[`, spaces. |
 | `bx intent <text> \| list \| rm <id>` | `--lifetime <default\|duration>` (rarely needed; within the effective maximum lifetime, at most `365d`; `never` is not allowed), `--refresh[=<bool>]` (rarely needed; defaults on when an idle timeout applies) | Shorthand for an intent-only access request (argument or UTF-8 stdin, at most 16 KiB) for automatic-decision rules, list active/pending intents, or revoke/cancel one. Baxter rejects intents when no automatic rules apply to this client (use `bx add` instead). Idle intents extend on use up to their hard maximum. `bx add` still works without an intent. |
 | `bx wait` | | Waits for the newest request to be decided. |
 | `bx clear` | | Cancels the pending request; prints `canceled: <id>` or `no pending request`. |
-| `bx rm <permission>[=<target>]...` | `--grant <grant_id>` (repeatable), `--all`, `--source-ip <ip>` (with pairs, AWS only) | Exactly one selector form. Also accepts `<capability>[=<target>]` to release every pair it expands to. Never touches the pending request. |
+| `bx rm <permission>[=<target>]...` | `--grant <grant_id>` (repeatable), `--all` | Exactly one selector form. Also accepts `<capability>[=<target>]` to release every pair it expands to. Never touches the pending request. |
 | `bx status [<request_id>]` | `--full` | Without an ID: live grants (grouped by capability; `--full` lists individual pairs) and recent requests. |
-| `bx caps` | `--full`, `--json` | Without `--full`: user-defined capabilities for your client, grouped live grants and standing access. With `--full`: also `branch_prefix`, `commit_identity`, grant lifetimes (`lifetimes`, `rule_lifetimes`), full permission catalog, configured boxes, secrets, AWS templates, Hetzner projects (with `standing` pairs), Cloudflare scopes, `instant` rules, and every expanded pair. |
+| `bx caps` | `--full`, `--json` | Without `--full`: user-defined capabilities for your client, grouped live grants and standing access. With `--full`: also `branch_prefix`, `commit_identity`, grant lifetimes (`lifetimes`, `rule_lifetimes`), full permission catalog, configured boxes, secrets, AWS actions, Hetzner projects (with `standing` pairs), Cloudflare scopes, `instant` rules, and every expanded pair. |
 | `bx docs [<topic>]` | | Long-form docs: `overview`, `enrollment`, `requests`, `github`, `git`, `ssh`, `aws`, `hcloud`, `cloudflare`, `bearers`, `raw`, `tokenize`, `run`, `logs`. |
 | `bx tokenize` | `--description <text>`, `--list`, `--delete`, `--all` | See [secrets](secrets.md). |
 | `bx run PROG [ARGS...]` | | See [secrets](secrets.md). |
@@ -156,7 +156,7 @@ request).
 | 0 | Done, or request approved |
 | 1 | Error, policy refusal, rejected `bx add`, canceled or no request |
 | 2 | Invalid command or flags; `bx gh` canceled (interrupted, or stdin closed while it reads a body) |
-| 4 | Missing provider grant (`bx run`, `bx aws`, `bx hcloud`); authentication needed (`bx gh`) |
+| 4 | Missing provider grant (`bx run`, `bx hcloud`); authentication needed (`bx gh`) |
 | 8 | `bx gh pr checks`: checks still pending |
 | 10 | Request pending human approval |
 | 11 | Request declined |
@@ -177,7 +177,7 @@ and `(standing access: no bx add needed)`).
 A missing grant names the exact pair (the error's `need` field) and ends with
 `run: bx add ...`. Run it and follow the approval flow if it needs a human.
 Retry the operation once the grant is available. The command carries the
-terms the pair needs, including `--source-ip '<ip>'` for AWS and
+terms the pair needs, including
 `--max-redemptions <n>` for a raw secret whose access rule sets a
 redemption cap (`<n>` is that cap). When a pair is reachable only through an
 `approvers: auto` rule and no approved intent covers it (`requires_intent` in
@@ -188,17 +188,15 @@ redemption cap (`<n>` is that cap). When a pair is reachable only through an
 `alternative` with its `bx add` command when one exists:
 `or use ... instead (run: bx add ...)`. An alternative that standing access
 covers (`standing` in the alternative) needs no `bx add`:
-`or use ... instead (standing access: no bx add needed)`. This holds for
-every area: GitHub,
-git push and fetch, SSH, signing, raw secrets, forwarded tokens, Cloudflare,
-AWS and Hetzner (where `hcloud` prints the message), including the checks bx
-makes before contacting Baxter (signing, AWS and Hetzner use the
-refusal marks `bx caps --full` prints: `sign_commit_refused: true`,
-`sign_tag_refused: true`; `refused=true`
-and `allowed_targets=` on an AWS template; `refused=` with the permissions
-refused on a whole Hetzner project and `allowed=` with the narrower grants
-policy allows there). When Baxter names no pair, bx prints no
-command rather than guess one. Examples:
+`or use ... instead (standing access: no bx add needed)`. For AWS, the native
+tool reports Baxter's refusal through its normal API error output. For S3 metadata
+checks with an empty response body, bx prints the advice directly. Inspect
+`bx caps --full` and the [AWS guide](aws.md) for the action and target.
+
+For signing, check `sign_commit_refused: true` or `sign_tag_refused: true`.
+For Hetzner, check `refused=` for permissions refused on a whole project
+and `allowed=` for the narrower grants policy allows there. If Baxter
+names no pair, ask the human which scope to use.
 
 - `Baxter: access denied: missing github:contents:write OWNER/REPO@main; Baxter policy does not allow it: ask the human, or use github:contents:write OWNER/REPO@agent/<name>/* instead (standing access: no bx add needed)`
 - `raw grant is missing or exhausted for "DEPLOY_TOKEN"; run: bx add 'token:raw=deploy' --max-redemptions 5`
@@ -218,8 +216,6 @@ command rather than guess one. Examples:
 | `invalid_lifetime` | Use `default`, `never` or a positive duration up to `365d`. |
 | `lifetime_exceeds_maximum` | `--lifetime` (or `never`) is longer than the pair's maximum lifetime, which the message names. Run the printed `alternative: run: bx add ...`: it drops `--lifetime` and gets the configured terms. |
 | `invalid_max_redemptions` | Only `token:raw` takes it; 1 to 2147483647. |
-| `source_ip_required` | AWS template binds a source IP. Pass `--source-ip <ip>` (or `auto`). `bx aws` and `bx run` answer it themselves for standing access. |
-| `invalid_source_ip` | Source IP not allowed for this template, or given for a non-AWS pair. |
 | `unresolved_destination` | `token:use` origin matches several secrets. Use `NAME@https://HOST`. |
 | `invalid_raw_selector` | Malformed `bxref:raw/...` or `bxref:stored/...` value in `bx run`. |
 
@@ -250,10 +246,7 @@ GitHub operation errors below describe the direct API. Native `gh` prints its ow
 | `repo_not_found` | `bx gh`: GitHub does not show this repository to Baxter's GitHub credential. Check `OWNER/REPO`; for a private repository, ask the human. (`bx git` prints GitHub's own `ERROR: Repository not found.`) |
 | `repository_moved` | GitHub redirects the repository: it was renamed or transferred. Find its current name (ask the human if needed) and `bx add` that name; grants for the old name do not carry over. |
 | `rate_limited`, `limit_reached` | Wait (honour `retry after`; for GitHub it is the wait GitHub asked for, until its quota resets or its secondary limit lifts) or release unused grants with `bx rm`. For standing access (`standing access limit reached`), wait for one of your running operations to end or a bearer to expire, then retry. |
-| `grant_expiring` | AWS grant ends too soon to mint credentials. Request a longer grant. |
-| `aws_target_required` | Several live AWS grants could serve the call. Pick one with `BX_AWS_TARGET=<template>` (and `BX_AWS_SOURCE_IP=<ip>`); the error lists the choices. |
-| `aws_policy_too_large` | The live AWS grants combined exceed the STS policy size. Pick one with `BX_AWS_TARGET`, or `bx rm` grants you no longer need. |
-| `invalid_target` | Unknown AWS template or malformed resource ARN (check `aws_templates` in `bx caps --full`), or a Cloudflare zone or account target the scope does not fit (check the scope in `bx caps --full`). |
+| `invalid_target` | Cloudflare zone or account target outside the selected scope. Check the scope in `bx caps --full`. |
 | `bearer_limit` | 64 live bearers. Wait for some to expire. |
 | `bearer_not_found` | A bearer `bx` reused has expired or its grant ended. Run the command again. |
 | `invalid_input`, `invalid_json`, `invalid_query`, `invalid_request`, `body_too_large` | Bad input. Check the command and its arguments. |

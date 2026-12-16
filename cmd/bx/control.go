@@ -20,7 +20,6 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 	"github.com/rot256/agent-oidc-gateway/internal/termtext"
@@ -200,7 +199,6 @@ func printAddUsage(w io.Writer) {
 	fmt.Fprintln(w, "                            never (pairs only), or a duration (e.g. 30m, 2h, 7d) within the maximum")
 	fmt.Fprintln(w, "  --refresh[=<bool>]        Rarely needed: restart the lifetime on each use for every entry")
 	fmt.Fprintln(w, "                            (default: true when an idle timeout applies)")
-	fmt.Fprintln(w, "  --source-ip <ip|auto>     AWS source IP binding (default: auto via checkip.amazonaws.com for bound templates)")
 	fmt.Fprintln(w, "  --max-redemptions <n>     Requested raw grant redemption budget")
 	fmt.Fprintln(w, "  --json <file|->           Read exact JSON request payload from file or stdin (supports per-entry terms)")
 }
@@ -235,7 +233,7 @@ func printStatusUsage(w io.Writer) {
 }
 
 func printRmUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: bx rm <permission>[=<target>]... [--source-ip <ip>]")
+	fmt.Fprintln(w, "Usage: bx rm <permission>[=<target>]...")
 	fmt.Fprintln(w, "       bx rm <capability>[=<target>]...")
 	fmt.Fprintln(w, "       bx rm --grant <grant_id> [--grant <grant_id> ...]")
 	fmt.Fprintln(w, "       bx rm --all")
@@ -246,7 +244,6 @@ func printRmUsage(w io.Writer) {
 	fmt.Fprintln(w, "Options:")
 	fmt.Fprintln(w, "  --all               Release all active grants")
 	fmt.Fprintln(w, "  --grant <grant_id>  Release specific live grant IDs (repeatable)")
-	fmt.Fprintln(w, "  --source-ip <ip>    Limit AWS pair release to one source IP binding")
 }
 
 func printCapsUsage(w io.Writer) {
@@ -266,72 +263,6 @@ func printDocsUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: bx docs [<topic>]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Show Baxter documentation for a topic (default: overview).")
-}
-
-func resolveAutoSourceIP(ctx context.Context, opts cliOptions) (string, error) {
-	if opts.resolveAutoIP != nil {
-		return opts.resolveAutoIP(ctx, opts.getenv)
-	}
-	return gwclient.PublicIPv4(ctx, opts.getenv)
-}
-
-func mayNeedAWSAutoIP(pairs []gwclient.PairInput) bool {
-	return slices.ContainsFunc(pairs, func(p gwclient.PairInput) bool {
-		return aws.IsPermission(p.Permission) || !strings.Contains(p.Permission, ":")
-	})
-}
-
-func awsAutoSourceIPIndices(pairs []gwclient.PairInput, templates []gwclient.AWSTemplateCapability, capabilities []gwclient.CapabilityDescription) []int {
-	return awsAutoSourceIPIndicesForAgent(pairs, templates, capabilities, "")
-}
-
-func awsAutoSourceIPIndicesForAgent(pairs []gwclient.PairInput, templates []gwclient.AWSTemplateCapability, capabilities []gwclient.CapabilityDescription, agentName string) []int {
-	requiresSourceIP := make(map[string]bool, len(templates))
-	for _, tmpl := range templates {
-		requiresSourceIP[tmpl.Name] = tmpl.SourceIPFromAgent
-	}
-	capByName := make(map[string]gwclient.CapabilityDescription, len(capabilities))
-	for _, c := range capabilities {
-		capByName[c.Name] = c
-	}
-	needsIPForPair := func(perm, targetStr string) bool {
-		if !aws.IsPermission(perm) {
-			return false
-		}
-		target, err := aws.ParseTarget(targetStr)
-		if err != nil {
-			return false
-		}
-		return requiresSourceIP[target.Template]
-	}
-	var indices []int
-	for i, p := range pairs {
-		if needsIPForPair(p.Permission, p.Target) {
-			indices = append(indices, i)
-			continue
-		}
-		if capDesc, ok := capByName[p.Permission]; ok {
-			for _, raw := range capDesc.Pairs {
-				perm, targetStr, _ := strings.Cut(raw, "=")
-				if agentName != "" {
-					targetStr = strings.ReplaceAll(targetStr, "{agent}", agentName)
-				}
-				if needsIPForPair(perm, targetStr) {
-					indices = append(indices, i)
-					break
-				}
-			}
-		}
-	}
-	return indices
-}
-
-func printAutoSourceIPError(w io.Writer, err error) {
-	if errors.Is(err, context.Canceled) {
-		printControlAPIError(w, "bx add", err, false)
-		return
-	}
-	fmt.Fprintf(w, "bx add: %s; pass --source-ip <ip>\n", gwclient.FormatClientError(err))
 }
 
 func openControlSession(ctx context.Context, opts cliOptions) (*gwclient.GatewaySession, error) {
@@ -365,7 +296,6 @@ var addFlagSpecs = []flagSpec{
 	{name: "intent-file", kind: flagString},
 	{name: "lifetime", kind: flagString},
 	{name: "refresh", kind: flagBool},
-	{name: "source-ip", kind: flagString},
 	{name: "max-redemptions", kind: flagString},
 	{name: "json", kind: flagString},
 }
@@ -378,9 +308,6 @@ type addCommand struct {
 	// intentFile is the --intent-file argument; intent text is read from it.
 	intentFile string
 	input      gwclient.RequestSubmissionInput
-	// lookupSourceIP is set when AWS pairs bound to a source IP get the
-	// looked-up public address (--source-ip auto, or no --source-ip).
-	lookupSourceIP bool
 }
 
 // parseAddArgs parses the arguments of bx add. On a usage error it returns
@@ -402,7 +329,7 @@ func parseAddArgs(args []string) (addCommand, string, bool) {
 			return addCommand{}, "--json requires a file path or \"-\"; run \"bx add --help\" for usage", false
 		}
 		if len(pf.positional) > 0 || pf.stringSet["lifetime"] || pf.boolSet["refresh"] ||
-			pf.stringSet["source-ip"] || pf.stringSet["max-redemptions"] || hasIntent {
+			pf.stringSet["max-redemptions"] || hasIntent {
 			return addCommand{}, "--json cannot be combined with positional pairs, intent flags, or term flags", false
 		}
 		return addCommand{jsonSource: jsonSource}, "", true
@@ -418,9 +345,6 @@ func parseAddArgs(args []string) (addCommand, string, bool) {
 	}
 	if pf.stringSet["lifetime"] && pf.strings["lifetime"] == "" {
 		return addCommand{}, "--lifetime requires a non-empty value; run \"bx add --help\" for usage", false
-	}
-	if pf.stringSet["source-ip"] && pf.strings["source-ip"] == "" {
-		return addCommand{}, "--source-ip requires a non-empty value; run \"bx add --help\" for usage", false
 	}
 
 	var maxRedemptions *int
@@ -438,13 +362,6 @@ func parseAddArgs(args []string) (addCommand, string, bool) {
 		refreshPtr = &v
 	}
 
-	sourceIP := pf.strings["source-ip"]
-	flagAutoIP := false
-	if sourceIP == "auto" {
-		flagAutoIP = true
-		sourceIP = ""
-	}
-
 	pairs, err := parsePositionalPairs(pf.positional)
 	if err != nil {
 		return addCommand{}, gwclient.FormatClientError(err), false
@@ -453,13 +370,12 @@ func parseAddArgs(args []string) (addCommand, string, bool) {
 		return addCommand{}, errMsg, false
 	}
 	lifetime := pf.strings["lifetime"]
-	if !utf8.ValidString(lifetime) || !utf8.ValidString(sourceIP) {
+	if !utf8.ValidString(lifetime) {
 		return addCommand{}, gwclient.ErrInvalidUTF8.Error(), false
 	}
 	for i := range pairs {
 		pairs[i].Lifetime = lifetime
 		pairs[i].Refresh = refreshPtr
-		pairs[i].SourceIP = sourceIP
 		pairs[i].MaxRedemptions = maxRedemptions
 	}
 
@@ -489,9 +405,8 @@ func parseAddArgs(args []string) (addCommand, string, bool) {
 	}
 
 	return addCommand{
-		intentFile:     intentFile,
-		input:          gwclient.RequestSubmissionInput{Pairs: pairs, Intent: intentIn},
-		lookupSourceIP: len(pairs) > 0 && (flagAutoIP || !pf.stringSet["source-ip"]) && mayNeedAWSAutoIP(pairs),
+		intentFile: intentFile,
+		input:      gwclient.RequestSubmissionInput{Pairs: pairs, Intent: intentIn},
 	}, "", true
 }
 
@@ -530,54 +445,17 @@ func runAdd(ctx context.Context, args []string, opts cliOptions) exitCode {
 		fmt.Fprintf(opts.stderr, "bx add: %s\n", errMsg)
 		return exitUsage
 	}
-	// Open and validate the workspace session before any external source-IP
-	// lookup so uninitialized workspaces or missing BX_ORIGIN fail locally.
 	sess, err := openControlSession(ctx, opts)
 	if err != nil {
 		printControlAPIError(opts.stderr, "bx add", err, false)
 		return exitError
 	}
 	defer sess.Close()
-
-	resolvedIP := ""
-	if !useRawJSON {
-		var autoIPIndices []int
-		var caps gwclient.CapabilitiesResponse
-		var capsFetched bool
-		needCaps := cmd.lookupSourceIP || subInput.Intent != nil
-		if needCaps {
-			var capErr error
-			caps, capErr = sess.GetCapabilities(ctx)
-			if capErr != nil {
-				if cmd.lookupSourceIP {
-					printControlAPIError(opts.stderr, "bx add", capErr, false)
-					return exitError
-				}
-			} else {
-				capsFetched = true
-			}
-		}
-		if capsFetched && subInput.Intent != nil && !caps.HasAutoRules {
+	if !useRawJSON && subInput.Intent != nil {
+		if caps, err := sess.GetCapabilities(ctx); err == nil && !caps.HasAutoRules {
 			fmt.Fprintln(opts.stderr, `bx add: notice: no automatic access rules apply to this client; this intent will not grant anything automatically — use "bx add" to request each permission`)
 		}
-		// --source-ip auto and an omitted --source-ip both fill in the looked-up
-		// address only for AWS pairs whose template is bound to a source IP.
-		if cmd.lookupSourceIP {
-			autoIPIndices = awsAutoSourceIPIndicesForAgent(subInput.Pairs, caps.AWSTemplates, caps.Capabilities, caps.Name)
-		}
-		if len(autoIPIndices) > 0 {
-			ip, ipErr := resolveAutoSourceIP(ctx, opts)
-			if ipErr != nil {
-				printAutoSourceIPError(opts.stderr, ipErr)
-				return exitError
-			}
-			resolvedIP = ip
-			for _, idx := range autoIPIndices {
-				subInput.Pairs[idx].SourceIP = ip
-			}
-		}
 	}
-
 	var res gwclient.RequestSubmission
 	if useRawJSON {
 		res, err = sess.SubmitRequestRaw(ctx, rawJSON)
@@ -585,17 +463,11 @@ func runAdd(ctx context.Context, args []string, opts cliOptions) exitCode {
 		res, err = sess.SubmitRequest(ctx, subInput)
 	}
 	if err != nil {
-		if resolvedIP != "" {
-			fmt.Fprintf(opts.stderr, "bx add: resolved source_ip: %s\n", gwclient.SanitizeDisplayText(resolvedIP))
-		}
 		printControlAPIError(opts.stderr, "bx add", err, true)
 		return exitError
 	}
 
 	var subBuf bytes.Buffer
-	if resolvedIP != "" {
-		fmt.Fprintf(&subBuf, "source_ip: %s\n", gwclient.SanitizeDisplayText(resolvedIP))
-	}
 	printRequestSubmission(&subBuf, res)
 	committedNote := "request was committed on Baxter"
 	if res.RequestID != "" {
@@ -807,10 +679,6 @@ func readAndValidateRequestJSON(ctx context.Context, src string, opts cliOptions
 		fmt.Fprintln(opts.stderr, "bx add: max_redemptions must be an integer from 1 to 2147483647")
 		return nil, gwclient.RequestSubmissionInput{}, exitUsage
 	}
-	if in.Defaults.SourceIP == "auto" || slices.ContainsFunc(in.Pairs, func(p gwclient.PairInput) bool { return p.SourceIP == "auto" }) {
-		fmt.Fprintln(opts.stderr, "bx add: source_ip \"auto\" is not supported in --json; pass an explicit IP address or use \"bx add <pair>... --source-ip auto\"")
-		return nil, gwclient.RequestSubmissionInput{}, exitUsage
-	}
 	// Forward the exact original bytes unmodified.
 	return raw, in, exitOK
 }
@@ -959,7 +827,6 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) exitCode {
 var rmFlagSpecs = []flagSpec{
 	{name: "all", kind: flagBool},
 	{name: "grant", kind: flagStringSlice},
-	{name: "source-ip", kind: flagString},
 }
 
 func runRm(ctx context.Context, args []string, opts cliOptions) exitCode {
@@ -1001,20 +868,6 @@ func runRm(ctx context.Context, args []string, opts cliOptions) exitCode {
 			return exitUsage
 		}
 	}
-	if pf.stringSet["source-ip"] {
-		if !hasPos {
-			fmt.Fprintln(opts.stderr, "bx rm: --source-ip can only be used with pair selectors; run \"bx rm --help\" for usage")
-			return exitUsage
-		}
-		if pf.strings["source-ip"] == "" {
-			fmt.Fprintln(opts.stderr, "bx rm: --source-ip requires a non-empty value; run \"bx rm --help\" for usage")
-			return exitUsage
-		}
-		if !utf8.ValidString(pf.strings["source-ip"]) {
-			fmt.Fprintf(opts.stderr, "bx rm: %s\n", gwclient.ErrInvalidUTF8.Error())
-			return exitUsage
-		}
-	}
 
 	var relIn gwclient.ReleaseInput
 	switch {
@@ -1028,13 +881,11 @@ func runRm(ctx context.Context, args []string, opts cliOptions) exitCode {
 			fmt.Fprintf(opts.stderr, "bx rm: %s\n", gwclient.FormatClientError(err))
 			return exitUsage
 		}
-		sourceIP := pf.strings["source-ip"]
 		relPairs := make([]gwclient.ReleasePair, len(parsed))
 		for i, p := range parsed {
 			relPairs[i] = gwclient.ReleasePair{
 				Permission: p.Permission,
 				Target:     p.Target,
-				SourceIP:   sourceIP,
 			}
 		}
 		relIn.Pairs = relPairs

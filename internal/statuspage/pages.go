@@ -16,6 +16,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -242,9 +243,6 @@ type permissionRow struct {
 	// Unavailable marks a grant the page cannot describe.
 	Unavailable    bool
 	RepoID         int64
-	IPRestricted   bool
-	AllowedIPs     string
-	ReportedIP     string
 	Raw            bool
 	RawDeliverable bool
 	// Stored secret pairs: who stored it, the description that agent
@@ -427,7 +425,6 @@ var permissionActions = map[string]string{
 	githubpolicy.PermActionsWrite:      "GitHub Actions:Write",
 	githubpolicy.PermProjectsRead:      "GitHub Projects:Read",
 	githubpolicy.PermProjectsWrite:     "GitHub Projects:Write",
-	"aws:assume":                       "AWS:Assume",
 	"hcloud:read":                      "Hetzner Cloud:Read",
 	"hcloud:write":                     "Hetzner Cloud:Write",
 	"hcloud:dangerous":                 "Hetzner Cloud:Dangerous",
@@ -447,6 +444,9 @@ var permissionActions = map[string]string{
 func permissionAction(permission string) string {
 	if action := permissionActions[permission]; action != "" {
 		return action
+	}
+	if aws.IsPermission(permission) {
+		return "AWS:" + strings.TrimPrefix(permission, "aws:")
 	}
 	if scope, ok := strings.CutPrefix(permission, cloudflare.PermissionPrefix); ok && scope != "" {
 		return "Cloudflare:" + scope
@@ -955,9 +955,6 @@ func reviewPermission(pv credservice.ApprovePairView) (permissionRow, bool) {
 	row.AllowUpdate = pv.AllowUpdate
 	row.IsTag = pv.Pair.Target.Kind == grants.TargetRepoTag
 	row.CanApprovePR = pv.Pair.Permission == githubpolicy.PermPullRequestsWrite
-	row.IPRestricted = pv.AWSIPLocked
-	row.AllowedIPs = strings.Join(pv.AWSSourceIPs, ", ")
-	row.ReportedIP = pv.AWSSourceIP
 	row.Raw = pv.Pair.Permission == secretpolicy.PermTokenRaw
 	row.RawDeliverable = pv.RawDeliverable
 	row.StoredRedeem = pv.Pair.Permission == secretpolicy.PermTokenRedeem

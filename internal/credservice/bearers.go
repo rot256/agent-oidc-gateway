@@ -276,7 +276,7 @@ func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, a
 				return nil, 0, false, errCloudflareResolve
 			}
 			var err error
-			g, err = c.tryAutoDecideImplicitLocked(ctx, s, aud.pair, repoBinding{}, "", cloudflareResource, now)
+			g, err = c.tryAutoDecideImplicitLocked(ctx, s, aud.pair, repoBinding{}, cloudflareResource, now)
 			if err != nil {
 				return nil, 0, false, err
 			}

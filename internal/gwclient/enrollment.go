@@ -1360,12 +1360,9 @@ func runIssuerRotationBootstrapCheck(
 	}, nil
 }
 
-// enrollBeforeExec enrolls before gw starts a tool whose gw helpers run
-// without the bootstrap token: bx strips BX_CLIENT_TOKEN(_FILE) from every
-// child, so git's bx --bx-ssh and bx -Y sign helpers and the AWS
-// credential_process helper cannot enroll themselves. It enrolls (see
-// autoEnroll) only when BX_ORIGIN and a bootstrap token are set and the
-// local state shows no usable enrollment: none at all, or a certificate that
+// enrollBeforeExec prepares Git helpers before stripping the bootstrap
+// token from the child. It enrolls only if a token and origin are set and
+// local state shows no usable enrollment, or a certificate that
 // expired. With whenNone false it leaves a working tree without any
 // workspace alone. It does not contact Baxter otherwise, so a usable
 // identity costs nothing. A rejection only Baxter can report (client

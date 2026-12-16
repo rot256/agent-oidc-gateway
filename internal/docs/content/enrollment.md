@@ -52,12 +52,11 @@ cut off or removed, its certificate expired, or the client CA was rotated),
 command that finds its certificate expired, or whose daily renewal is refused,
 does the same on its own when a bootstrap token is set. A rejection the
 Baxter reports in answer to a later request ends that command with an error
-that says to run `bx init`. `bx git`, `bx aws`, and `bx run aws` enroll before git or the AWS CLI starts,
-and `bx run` replaces an expired certificate in an existing workspace before
-starting the program, because the bx helpers those tools run never see the
-bootstrap token; they enroll when there is no usable enrollment, costing no
-Baxter request once enrolled. `bx hcloud` without a project and `bx cf`
-without `BX_CLOUDFLARE_GRANT` run the native tool when nothing is enrolled.
+that says to run `bx init`. `bx git` enrolls before starting Git.
+For AWS, `bx` opens the Baxter session when the tool first calls the local
+relay. A version check needs no enrollment. `bx hcloud` without a project
+and `bx cf` without `BX_CLOUDFLARE_GRANT` run the native tool when
+nothing is enrolled.
 
 Two enrollments are only replaced by `bx init --replace`, never implicitly: one
 for a different Baxter origin than `BX_ORIGIN`, and a rejected one that `bx`
@@ -68,10 +67,8 @@ keep the existing enrollment.
 If the stored enrollment cannot be read, inspect the workspace. To start a
 fresh enrollment, set `BX_DIR` to a new empty directory and run `bx init`.
 
-Replacing an identity removes superseded workspace keys and their generated
-configuration; running `bx aws` or `bx run` afterward generates fresh AWS
-configuration for the new identity (recreate any tool settings you saved inside
-a prior isolated AWS home). Grants belong to an identity, so the new identity
+Replacing an identity removes superseded workspace keys. Grants belong to
+an identity, so the new identity
 starts with none. If `bx init` reports a leftover generation it cannot remove,
 clear any mount under the reported path and remove that generation before
 retrying.

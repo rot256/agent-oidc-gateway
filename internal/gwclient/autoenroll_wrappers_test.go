@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"golang.org/x/sys/unix"
 )
 
@@ -311,322 +310,18 @@ func TestInitBelowBareEmptyParentDotGWLeavesParentUntouched(t *testing.T) {
 	}
 }
 
-func TestPrepareAWSExecWithoutTargetEnrollsAndReplaces(t *testing.T) {
-	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	gw := startTestGateway(t, baseNow)
-	standing := &standingAWSGateway{bind: false}
-	gw.mu.Lock()
-	gw.awsHandler = standing.serve(baseNow)
-	gw.mu.Unlock()
-
-	work := t.TempDir()
-	var notices bytes.Buffer
-	wiring, err := PrepareAWSExec(t.Context(), SessionOptions{
-		Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices,
-	})
+// Exercise the pre-exec enrollment path used by Git before its helpers
+// start without the bootstrap token.
+func preExecGeneration(ctx context.Context, opts SessionOptions) (string, error) {
+	if _, _, err := enrollBeforeExecOrWarn(ctx, opts, true); err != nil {
+		return "", err
+	}
+	w, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
 	if err != nil {
-		t.Fatalf("PrepareAWSExec (unenrolled, no target): %v", err)
+		return "", err
 	}
-	if !strings.HasPrefix(notices.String(), "bx: enrolled with Baxter as ") {
-		t.Fatalf("notices = %q, want enrollment notice", notices.String())
-	}
-	firstGen := currentGen(t, work, gw)
-	if wiring.configPath == "/dev/null" || !strings.Contains(wiring.configPath, firstGen) {
-		t.Fatalf("wiring.configPath = %q, want config for generation %s", wiring.configPath, firstGen)
-	}
-	if _, err := os.Stat(wiring.configPath); err != nil {
-		t.Fatalf("AWS config %s: %v", wiring.configPath, err)
-	}
-
-	// Usable identity costs no Baxter request.
-	hits := gw.requestHits.Load()
-	notices.Reset()
-	wiring, err = PrepareAWSExec(t.Context(), SessionOptions{
-		Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices,
-	})
-	if err != nil || notices.Len() != 0 || gw.requestHits.Load() != hits || !strings.Contains(wiring.configPath, firstGen) {
-		t.Fatalf("PrepareAWSExec over usable identity: err=%v notices=%q hits=%d cfg=%q", err, notices.String(), gw.requestHits.Load()-hits, wiring.configPath)
-	}
-
-	// Expired identity with BX_AWS_TARGET unset is replaced, and the
-	// credential_process helper then succeeds without a bootstrap token.
-	gw.Advance(8 * 24 * time.Hour)
-	now := gw.Now()
-	gw.mu.Lock()
-	gw.awsHandler = standing.serve(now)
-	gw.mu.Unlock()
-	notices.Reset()
-	wiring, err = PrepareAWSExec(t.Context(), SessionOptions{
-		Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices,
-	})
-	if err != nil {
-		t.Fatalf("PrepareAWSExec (expired, no target): %v", err)
-	}
-	if !strings.HasPrefix(notices.String(), "bx: Baxter no longer accepts ") {
-		t.Fatalf("expired notices = %q, want replacement notice", notices.String())
-	}
-	secondGen := currentGen(t, work, gw)
-	if secondGen == firstGen || !strings.Contains(wiring.configPath, secondGen) {
-		t.Fatalf("wiring.configPath = %q, firstGen=%s secondGen=%s", wiring.configPath, firstGen, secondGen)
-	}
-	if _, err := ReadAWSCredentialProcess(t.Context(), filepath.Join(work, ".bx"), secondGen, SessionOptions{
-		Cwd: work, Getenv: gw.wrapperEnv(false, nil), Now: gw.Now,
-	}); err != nil {
-		t.Fatalf("ReadAWSCredentialProcess with replaced generation: %v", err)
-	}
-
-	// Unreachable Baxter: without BX_AWS_TARGET, warns and returns offline
-	// wiring (keeping aws --version working) and leaves no .bx behind.
-	gw.server.Close()
-	fresh := t.TempDir()
-	notices.Reset()
-	wiring, err = PrepareAWSExec(t.Context(), SessionOptions{
-		Cwd: fresh, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices,
-	})
-	if err != nil {
-		t.Fatalf("PrepareAWSExec unreachable without target: %v", err)
-	}
-	if !strings.HasPrefix(notices.String(), "bx: warning: could not enroll with Baxter (") {
-		t.Fatalf("unreachable notices = %q, want warning", notices.String())
-	}
-	if wiring.configPath != "/dev/null" {
-		t.Fatalf("unreachable wiring.configPath = %q, want /dev/null", wiring.configPath)
-	}
-	if _, err := os.Lstat(filepath.Join(fresh, ".bx")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("failed PrepareAWSExec left .gw behind: %v", err)
-	}
-
-	// With BX_AWS_TARGET set, unreachable Baxter fails instead of warning.
-	notices.Reset()
-	if _, err := PrepareAWSExec(t.Context(), SessionOptions{
-		Cwd: fresh, Getenv: gw.wrapperEnv(true, map[string]string{EnvAWSTarget: "qa"}), Now: gw.Now, Notices: &notices,
-	}); err == nil {
-		t.Fatal("PrepareAWSExec unreachable with BX_AWS_TARGET succeeded")
-	}
-	if _, err := os.Lstat(filepath.Join(fresh, ".bx")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("failed PrepareAWSExec (with target) left .gw behind: %v", err)
-	}
-}
-
-func TestPrepareRunWithoutAWSTargetEnrollsAndReplaces(t *testing.T) {
-	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
-	_, awsConfig, _ := prepareRunHelpers(t, gw)
-
-	// bx run aws in an unenrolled workspace enrolls and wires the new generation.
-	work := t.TempDir()
-	var notices bytes.Buffer
-	env, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-		Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices,
-	}, "/usr/bin/aws", []string{"aws", "sts", "get-caller-identity"}, []string{"PATH=/usr/bin:/bin"})
-	if err != nil {
-		t.Fatalf("PrepareRun aws (unenrolled): %v", err)
-	}
-	if !strings.HasPrefix(notices.String(), "bx: enrolled with Baxter as ") {
-		t.Fatalf("PrepareRun aws notices = %q, want enrollment notice", notices.String())
-	}
-	firstGen := currentGen(t, work, gw)
-	if cfg := awsConfig(env); cfg == "/dev/null" || !strings.Contains(cfg, firstGen) {
-		t.Fatalf("PrepareRun aws AWS_CONFIG_FILE = %q, want generation %s", cfg, firstGen)
-	}
-
-	// Usable identity costs 0 Baxter requests for both aws and generic programs.
-	hits := gw.requestHits.Load()
-	notices.Reset()
-	if _, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-		Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices,
-	}, "/usr/bin/terraform", []string{"terraform", "plan"}, []string{"PATH=/usr/bin:/bin"}); err != nil {
-		t.Fatalf("PrepareRun terraform (usable): %v", err)
-	}
-	if notices.Len() != 0 || gw.requestHits.Load() != hits {
-		t.Fatalf("PrepareRun terraform over usable identity: notices=%q hits=%d", notices.String(), gw.requestHits.Load()-hits)
-	}
-
-	// Expired identity with BX_AWS_TARGET unset: generic bx run replaces it
-	// and wires the new generation.
-	gw.Advance(8 * 24 * time.Hour)
-	notices.Reset()
-	env, err = testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-		Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices,
-	}, "/usr/bin/terraform", []string{"terraform", "plan"}, []string{"PATH=/usr/bin:/bin"})
-	if err != nil {
-		t.Fatalf("PrepareRun terraform (expired): %v", err)
-	}
-	if !strings.HasPrefix(notices.String(), "bx: Baxter no longer accepts ") {
-		t.Fatalf("PrepareRun terraform expired notices = %q, want replacement notice", notices.String())
-	}
-	secondGen := currentGen(t, work, gw)
-	if secondGen == firstGen {
-		t.Fatalf("PrepareRun terraform did not replace expired generation %s", firstGen)
-	}
-	if cfg := awsConfig(env); !strings.Contains(cfg, secondGen) {
-		t.Fatalf("PrepareRun terraform AWS_CONFIG_FILE = %q, want generation %s", cfg, secondGen)
-	}
-
-	// Expired identity with BX_AWS_TARGET unset: bx run aws also replaces it.
-	gw.Advance(8 * 24 * time.Hour)
-	notices.Reset()
-	env, err = testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-		Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices,
-	}, "/usr/bin/aws", []string{"aws", "sts", "get-caller-identity"}, []string{"PATH=/usr/bin:/bin"})
-	if err != nil {
-		t.Fatalf("PrepareRun aws (expired): %v", err)
-	}
-	if !strings.HasPrefix(notices.String(), "bx: Baxter no longer accepts ") {
-		t.Fatalf("PrepareRun aws expired notices = %q, want replacement notice", notices.String())
-	}
-	thirdGen := currentGen(t, work, gw)
-	if thirdGen == secondGen {
-		t.Fatalf("PrepareRun aws did not replace expired generation %s", secondGen)
-	}
-	if cfg := awsConfig(env); !strings.Contains(cfg, thirdGen) {
-		t.Fatalf("PrepareRun aws AWS_CONFIG_FILE = %q, want generation %s", cfg, thirdGen)
-	}
-
-	// Generic bx run in an unenrolled workspace does not enroll.
-	bare := t.TempDir()
-	notices.Reset()
-	env, err = testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-		Cwd: bare, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices,
-	}, "/usr/bin/terraform", []string{"terraform", "plan"}, []string{"PATH=/usr/bin:/bin"})
-	if err != nil || notices.Len() != 0 || awsConfig(env) != "/dev/null" {
-		t.Fatalf("PrepareRun terraform in bare dir: err=%v notices=%q cfg=%q", err, notices.String(), awsConfig(env))
-	}
-	if _, err := os.Lstat(filepath.Join(bare, ".bx")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("PrepareRun terraform in bare dir created .bx: %v", err)
-	}
-
-	// bx run hcloud without BX_HCLOUD_PROJECT on an empty .bx stays native.
-	emptyHCloud := t.TempDir()
-	ws := createValidTestWorkspace(t, filepath.Join(emptyHCloud, ".bx"))
-	_ = ws.Close()
-	notices.Reset()
-	if _, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-		Cwd: emptyHCloud, Getenv: gw.wrapperEnv(true, map[string]string{EnvServiceCAFile: "system"}), Now: gw.Now, Notices: &notices,
-	}, "/usr/bin/hcloud", []string{"hcloud", "server", "list"}, []string{"PATH=/usr/bin:/bin"}); err != nil || notices.Len() != 0 {
-		t.Fatalf("PrepareRun hcloud in empty .bx: err=%v notices=%q", err, notices.String())
-	}
-
-	// Unreachable Baxter: bx run aws --version warns and continues cleanly,
-	// leaving no .bx behind; bx run terraform over expired identity warns and
-	// continues; bx run hcloud server list over expired identity fails cleanly
-	// without printing a stray warning.
-	gw.server.Close()
-	notices.Reset()
-	env, err = testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-		Cwd: bare, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices,
-	}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
-	if err != nil || !strings.HasPrefix(notices.String(), "bx: warning: could not enroll with Baxter (") || awsConfig(env) != "/dev/null" {
-		t.Fatalf("PrepareRun aws --version unreachable: err=%v notices=%q cfg=%q", err, notices.String(), awsConfig(env))
-	}
-	if _, err := os.Lstat(filepath.Join(bare, ".bx")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("failed PrepareRun aws left .gw behind: %v", err)
-	}
-
-	gw.Advance(8 * 24 * time.Hour)
-	notices.Reset()
-	if _, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-		Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices,
-	}, "/usr/bin/terraform", []string{"terraform", "plan"}, []string{"PATH=/usr/bin:/bin"}); err != nil ||
-		!strings.HasPrefix(notices.String(), "bx: warning: could not enroll with Baxter (") {
-		t.Fatalf("PrepareRun terraform expired unreachable: err=%v notices=%q", err, notices.String())
-	}
-
-	notices.Reset()
-	if _, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-		Cwd: work, Getenv: gw.wrapperEnv(true, map[string]string{EnvServiceCAFile: "system"}), Now: gw.Now, Notices: &notices,
-	}, "/usr/bin/hcloud", []string{"hcloud", "server", "list"}, []string{"PATH=/usr/bin:/bin"}); err == nil || notices.Len() != 0 {
-		t.Fatalf("PrepareRun hcloud expired unreachable: err=%v notices=%q, want error without warning", err, notices.String())
-	}
-}
-
-func TestPrepareAWSExecWithTargetEnrolls(t *testing.T) {
-	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
-	work := t.TempDir()
-	var notices bytes.Buffer
-	wiring, err := PrepareAWSExec(t.Context(), SessionOptions{
-		Cwd: work, Getenv: gw.wrapperEnv(true, map[string]string{EnvAWSTarget: "qa"}), Now: gw.Now, Notices: &notices,
-	})
-	if err != nil {
-		t.Fatalf("PrepareAWSExec: %v", err)
-	}
-	if !strings.HasPrefix(notices.String(), "bx: enrolled with Baxter as ") {
-		t.Fatalf("notices = %q, want the enrollment notice", notices.String())
-	}
-	if wiring.configPath == "/dev/null" {
-		t.Fatal("PrepareAWSExec with BX_AWS_TARGET wired the offline configuration")
-	}
-	if _, err := os.Stat(wiring.configPath); err != nil {
-		t.Fatalf("AWS config %s: %v", wiring.configPath, err)
-	}
-}
-
-func prepareRunHelpers(t *testing.T, gw *testGateway) (run func(string) []string, awsConfig func([]string) string, setQA func()) {
-	setQA = func() {
-		exp := gw.Now().Add(time.Hour)
-		gw.mu.Lock()
-		gw.liveGrants = []RequestPairResult{{Permission: aws.Permission, Target: "qa", SourceIP: "8.8.8.8", ExpiresAt: &exp}}
-		gw.mu.Unlock()
-	}
-	extra := map[string]string{EnvAWSTarget: "qa", EnvAWSSourceIP: "8.8.8.8"}
-	run = func(work string) []string {
-		t.Helper()
-		var notices bytes.Buffer
-		env, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{Cwd: work, Getenv: gw.wrapperEnv(true, extra), Now: gw.Now, Notices: &notices},
-			"/usr/bin/env", []string{"env"}, []string{"PATH=/usr/bin:/bin"})
-		if err != nil {
-			t.Fatalf("PrepareRun: %v", err)
-		}
-		if notices.Len() == 0 {
-			t.Fatal("PrepareRun did not enroll")
-		}
-		return env
-	}
-	awsConfig = func(env []string) string {
-		for _, kv := range env {
-			if v, ok := strings.CutPrefix(kv, "AWS_CONFIG_FILE="); ok {
-				return v
-			}
-		}
-		return ""
-	}
-	return run, awsConfig, setQA
-}
-
-func TestPrepareRunWiresAWSForAnEmptyWorkspace(t *testing.T) {
-	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
-	run, awsConfig, setQA := prepareRunHelpers(t, gw)
-	setQA()
-
-	// An empty 0700 .bx: the session enrolls via stage+rename, and the wiring uses that identity.
-	empty := t.TempDir()
-	if err := os.Mkdir(filepath.Join(empty, ".bx"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if cfg := awsConfig(run(empty)); cfg == "/dev/null" || !strings.Contains(cfg, currentGen(t, empty, gw)) {
-		t.Fatalf("AWS_CONFIG_FILE after enrolling an empty .gw = %q", cfg)
-	}
-
-}
-
-func TestPrepareRunRewiresAWSAfterReplacingAnExpiredIdentity(t *testing.T) {
-	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
-	run, awsConfig, setQA := prepareRunHelpers(t, gw)
-
-	// An expired identity: the session replaces it, and the wiring follows
-	// the new generation instead of the deleted one.
-	work := t.TempDir()
-	if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now}); err != nil {
-		t.Fatal(err)
-	}
-	gw.Advance(8 * 24 * time.Hour)
-	setQA()
-	cfg := awsConfig(run(work))
-	if !strings.Contains(cfg, currentGen(t, work, gw)) {
-		t.Fatalf("AWS_CONFIG_FILE %q does not belong to the current generation", cfg)
-	}
-	if _, err := os.Stat(cfg); err != nil {
-		t.Fatalf("AWS_CONFIG_FILE %s: %v", cfg, err)
-	}
+	defer w.Close()
+	return w.CurrentGenerationID()
 }
 
 func TestHCloudEnrollsWhenItNeedsTheGateway(t *testing.T) {
@@ -977,211 +672,6 @@ func TestConcurrentInitRecoversWhenCreatorFailsAndRemovesStateDir(t *testing.T) 
 	assertNoStageDirs(t, work)
 }
 
-func TestConcurrentFailedEnrollmentStillRunsOfflineRunCommands(t *testing.T) {
-	badToken := "gwc_" + strings.Repeat("b", 42) + "A"
-	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-
-	t.Run("aws_version", func(t *testing.T) {
-		entered := make(chan struct{})
-		release := make(chan struct{})
-		gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
-			if hit == 1 {
-				close(entered)
-				<-release
-			}
-		})
-		_, awsConfig, _ := prepareRunHelpers(t, gw)
-		work := t.TempDir()
-		badEnv := gw.wrapperEnv(false, map[string]string{EnvClientToken: badToken})
-
-		errA := make(chan error, 1)
-		go func() {
-			_, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: badEnv, Now: gw.Now})
-			errA <- err
-		}()
-		select {
-		case <-entered:
-		case err := <-errA:
-			t.Fatalf("creator A returned before reaching /gw/v1/enroll: %v", err)
-		}
-
-		type runOut struct {
-			env     []string
-			notices string
-			err     error
-		}
-		resB := make(chan runOut, 1)
-		go func() {
-			var notices bytes.Buffer
-			env, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-				Cwd: work, Getenv: badEnv, Now: gw.Now, Notices: &notices,
-			}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
-			resB <- runOut{env, notices.String(), err}
-		}()
-		waitForOpenFDCount(t, work, 4)
-		close(release)
-
-		if err := <-errA; err == nil {
-			t.Fatal("creator A with bad token succeeded")
-		}
-		gotB := <-resB
-		if gotB.err != nil {
-			t.Fatalf("PrepareRun aws --version failed under concurrent enrollment failure: %v (notices=%q)", gotB.err, gotB.notices)
-		}
-		if !strings.HasPrefix(gotB.notices, "bx: warning: could not enroll with Baxter (") {
-			t.Fatalf("PrepareRun aws --version notices = %q, want warning", gotB.notices)
-		}
-		if cfg := awsConfig(gotB.env); cfg != "/dev/null" {
-			t.Fatalf("PrepareRun aws --version AWS_CONFIG_FILE = %q, want /dev/null", cfg)
-		}
-		if gw.enrollHits.Load() != 2 {
-			t.Fatalf("enroll POSTs = %d, want 2", gw.enrollHits.Load())
-		}
-		if _, err := os.Lstat(filepath.Join(work, ".bx")); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("failed concurrent enrollment left .gw behind: %v", err)
-		}
-		assertNoStageDirs(t, work)
-	})
-
-	for _, tc := range []struct {
-		name   string
-		path   string
-		argv   []string
-		getenv func(*testGateway) GetenvFunc
-	}{
-		{
-			name:   "aws_version_no_token",
-			path:   "/usr/bin/aws",
-			argv:   []string{"aws", "--version"},
-			getenv: func(g *testGateway) GetenvFunc { return g.wrapperEnv(false, nil) },
-		},
-		{
-			name: "terraform_plan_unenrolled",
-			path: "/usr/bin/terraform",
-			argv: []string{"terraform", "plan"},
-			getenv: func(g *testGateway) GetenvFunc {
-				return g.wrapperEnv(false, map[string]string{EnvClientToken: badToken})
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			entered := make(chan struct{})
-			release := make(chan struct{})
-			gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
-				if hit == 1 {
-					close(entered)
-					<-release
-				}
-			})
-			_, awsConfig, _ := prepareRunHelpers(t, gw)
-			work := t.TempDir()
-			badEnv := gw.wrapperEnv(false, map[string]string{EnvClientToken: badToken})
-
-			errA := make(chan error, 1)
-			go func() {
-				_, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: badEnv, Now: gw.Now})
-				errA <- err
-			}()
-			select {
-			case <-entered:
-			case err := <-errA:
-				t.Fatalf("creator A returned before reaching /gw/v1/enroll: %v", err)
-			}
-
-			// Because A stages into a private sibling dir, B sees no .bx and
-			// proceeds offline immediately without waiting on or failing over A's lock.
-			var notices bytes.Buffer
-			env, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-				Cwd: work, Getenv: tc.getenv(gw), Now: gw.Now, Notices: &notices,
-			}, tc.path, tc.argv, []string{"PATH=/usr/bin:/bin"})
-			close(release)
-			if errAVal := <-errA; errAVal == nil {
-				t.Fatal("creator A with bad token succeeded")
-			}
-			if err != nil {
-				t.Fatalf("PrepareRun %s failed during concurrent init: %v", tc.name, err)
-			}
-			if notices.Len() != 0 {
-				t.Fatalf("PrepareRun %s notices = %q, want empty", tc.name, notices.String())
-			}
-			if cfg := awsConfig(env); cfg != "/dev/null" {
-				t.Fatalf("PrepareRun %s AWS_CONFIG_FILE = %q, want /dev/null", tc.name, cfg)
-			}
-			if gw.enrollHits.Load() != 1 {
-				t.Fatalf("enroll POSTs = %d, want 1 (only creator A)", gw.enrollHits.Load())
-			}
-			if _, err := os.Lstat(filepath.Join(work, ".bx")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("failed concurrent enrollment left .gw behind: %v", err)
-			}
-			assertNoStageDirs(t, work)
-		})
-	}
-
-	t.Run("terraform_plan_precreated_dir", func(t *testing.T) {
-		entered := make(chan struct{})
-		release := make(chan struct{})
-		gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
-			if hit == 1 {
-				close(entered)
-				<-release
-			}
-		})
-		_, awsConfig, _ := prepareRunHelpers(t, gw)
-		work := t.TempDir()
-		dotGW := filepath.Join(work, DefaultStateDirName)
-		if err := os.Mkdir(dotGW, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		badEnv := gw.wrapperEnv(false, map[string]string{EnvClientToken: badToken})
-
-		errA := make(chan error, 1)
-		go func() {
-			_, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: badEnv, Now: gw.Now})
-			errA <- err
-		}()
-		select {
-		case <-entered:
-		case err := <-errA:
-			t.Fatalf("creator A returned before reaching /gw/v1/enroll: %v", err)
-		}
-
-		type runOut struct {
-			env     []string
-			notices string
-			err     error
-		}
-		resB := make(chan runOut, 1)
-		go func() {
-			var notices bytes.Buffer
-			env, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-				Cwd: work, Getenv: badEnv, Now: gw.Now, Notices: &notices,
-			}, "/usr/bin/terraform", []string{"terraform", "plan"}, []string{"PATH=/usr/bin:/bin"})
-			resB <- runOut{env, notices.String(), err}
-		}()
-		// Creator A holds parentFD + dupFD on work (2 fds); PrepareRun's Init
-		// opens parentFD + dupFD on work (4 total) while waiting on parentLock.
-		waitForOpenFDCount(t, work, 4)
-		close(release)
-
-		if err := <-errA; err == nil {
-			t.Fatal("creator A with bad token succeeded")
-		}
-		gotB := <-resB
-		if gotB.err != nil {
-			t.Fatalf("PrepareRun terraform plan failed under concurrent enrollment failure: %v (notices=%q)", gotB.err, gotB.notices)
-		}
-		if strings.Count(gotB.notices, "bx: warning: could not enroll with Baxter (") != 1 {
-			t.Fatalf("PrepareRun terraform plan notices = %q, want exactly one warning", gotB.notices)
-		}
-		if cfg := awsConfig(gotB.env); cfg != "/dev/null" {
-			t.Fatalf("PrepareRun terraform plan AWS_CONFIG_FILE = %q, want /dev/null", cfg)
-		}
-		if gw.enrollHits.Load() != 2 {
-			t.Fatalf("enroll POSTs = %d, want 2 (one from A, one from B)", gw.enrollHits.Load())
-		}
-	})
-}
-
 func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 
@@ -1199,10 +689,9 @@ func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 	}
 
 	// 1. Pre-created empty 0700 BX_DIR enrolls on first use via stage+rename.
-	for _, caller := range []string{"aws", "run_aws", "git", "session"} {
+	for _, caller := range []string{"git", "session"} {
 		t.Run("empty_gw_dir_"+caller, func(t *testing.T) {
 			gw := startTestGateway(t, baseNow)
-			_, awsConfig, _ := prepareRunHelpers(t, gw)
 			root := t.TempDir()
 			gwDir := filepath.Join(root, "state")
 			if err := os.Mkdir(gwDir, 0o700); err != nil {
@@ -1211,17 +700,6 @@ func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 			env := gw.env(gwDir)
 			var notices bytes.Buffer
 			switch caller {
-			case "aws":
-				w, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now, Notices: &notices})
-				if err != nil || w.configPath == "/dev/null" {
-					t.Fatalf("PrepareAWSExec: err=%v cfg=%q notices=%q", err, w.configPath, notices.String())
-				}
-			case "run_aws":
-				outEnv, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now, Notices: &notices},
-					"/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
-				if err != nil || awsConfig(outEnv) == "/dev/null" {
-					t.Fatalf("PrepareRun aws: err=%v cfg=%q notices=%q", err, awsConfig(outEnv), notices.String())
-				}
 			case "git":
 				if _, err := PrepareGitExec(t.Context(), []string{"status"}, GitExecOptions{
 					Cwd: root, Getenv: env, Environ: []string{"PATH=/usr/bin:/bin"}, Now: gw.Now, GitBin: "/usr/bin/git", Notices: &notices,
@@ -1257,14 +735,6 @@ func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 		}{
 			{"init", func() error {
 				_, err := Init(t.Context(), InitOptions{Cwd: root, Getenv: env, Now: gw.Now})
-				return err
-			}},
-			{"aws", func() error {
-				_, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now})
-				return err
-			}},
-			{"run_aws", func() error {
-				_, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
 				return err
 			}},
 			{"session", func() error {
@@ -1313,12 +783,12 @@ func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 			}
 
 			var notices bytes.Buffer
-			w, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: sub, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices})
-			if err != nil || w.configPath == "/dev/null" {
-				t.Fatalf("PrepareAWSExec (%s): err=%v cfg=%q notices=%q", kind, err, w.configPath, notices.String())
+			w, err := preExecGeneration(t.Context(), SessionOptions{Cwd: sub, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices})
+			if err != nil || w == "" {
+				t.Fatalf("preExecGeneration (%s): err=%v cfg=%q notices=%q", kind, err, w, notices.String())
 			}
 			if !strings.HasPrefix(notices.String(), "bx: enrolled with Baxter as ") {
-				t.Fatalf("PrepareAWSExec (%s) notices = %q, want enrollment notice", kind, notices.String())
+				t.Fatalf("preExecGeneration (%s) notices = %q, want enrollment notice", kind, notices.String())
 			}
 			if gen := currentGen(t, sub, gw); gen == gpRes.Generation {
 				t.Fatalf("%s unexpectedly adopted grandparent generation %s", kind, gpRes.Generation)
@@ -1344,13 +814,6 @@ func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 			t.Fatal(err)
 		}
 		env := gw.env(badDir)
-		if _, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now}); !errors.Is(err, ErrPathRejected) {
-			t.Fatalf("PrepareAWSExec on unrecognized BX_DIR = %v, want ErrPathRejected", err)
-		}
-		if _, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now},
-			"/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"}); !errors.Is(err, ErrPathRejected) {
-			t.Fatalf("PrepareRun aws on unrecognized BX_DIR = %v, want ErrPathRejected", err)
-		}
 		if _, err := OpenGatewaySession(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now}); !errors.Is(err, ErrPathRejected) {
 			t.Fatalf("OpenGatewaySession on unrecognized BX_DIR = %v, want ErrPathRejected", err)
 		}
@@ -1365,7 +828,6 @@ func TestAutoEnrollAcceptsPreCreatedEmptyAndRefusesPartialDirs(t *testing.T) {
 
 func TestCeilingAtWorkingDirDoesNotEnrollOrLoseIdentity(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
-	_, awsConfig, _ := prepareRunHelpers(t, gw)
 	work := t.TempDir()
 	env := gw.wrapperEnv(true, map[string]string{EnvCeilingDirs: work})
 
@@ -1380,32 +842,6 @@ func TestCeilingAtWorkingDirDoesNotEnrollOrLoseIdentity(t *testing.T) {
 		t.Fatalf("Init at ceiling created .bx: %v", err)
 	}
 
-	// Targetless aws --version and bx run aws --version warn and stay offline
-	// with zero Baxter requests and never announce an enrollment.
-	var notices bytes.Buffer
-	w, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: work, Getenv: env, Now: gw.Now, Notices: &notices})
-	if err != nil || w.configPath != "/dev/null" {
-		t.Fatalf("PrepareAWSExec at ceiling: err=%v cfg=%q", err, w.configPath)
-	}
-	if strings.Contains(notices.String(), "bx: enrolled") || !strings.HasPrefix(notices.String(), "bx: warning: could not enroll with Baxter (") {
-		t.Fatalf("PrepareAWSExec at ceiling notices = %q, want warning without enrollment", notices.String())
-	}
-
-	notices.Reset()
-	outEnv, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{Cwd: work, Getenv: env, Now: gw.Now, Notices: &notices},
-		"/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
-	if err != nil || awsConfig(outEnv) != "/dev/null" {
-		t.Fatalf("PrepareRun aws at ceiling: err=%v cfg=%q", err, awsConfig(outEnv))
-	}
-	if strings.Contains(notices.String(), "bx: enrolled") || !strings.HasPrefix(notices.String(), "bx: warning: could not enroll with Baxter (") {
-		t.Fatalf("PrepareRun aws at ceiling notices = %q, want warning without enrollment", notices.String())
-	}
-
-	// Targeted AWS fails closed with zero Baxter requests.
-	targetEnv := gw.wrapperEnv(true, map[string]string{EnvCeilingDirs: work, EnvAWSTarget: "qa"})
-	if _, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: work, Getenv: targetEnv, Now: gw.Now}); !errors.Is(err, ErrPathRejected) {
-		t.Fatalf("PrepareAWSExec with target at ceiling = %v, want ErrPathRejected", err)
-	}
 	if gw.requestHits.Load() != 0 || gw.enrollHits.Load() != 0 {
 		t.Fatalf("ceiling runs made %d requests (%d enrolls), want 0", gw.requestHits.Load(), gw.enrollHits.Load())
 	}
@@ -1480,7 +916,7 @@ func TestInitBelowFormatOnlyParentDotGWRefusesReadOnly(t *testing.T) {
 	}
 }
 
-func TestConcurrentFirstUsePreExecMakesOnlyOneGatewayRequest(t *testing.T) {
+func TestConcurrentPreExecEnrollsOnce(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 
 	for _, withGWDir := range []bool{false, true} {
@@ -1490,7 +926,6 @@ func TestConcurrentFirstUsePreExecMakesOnlyOneGatewayRequest(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			gw := startTestGateway(t, baseNow)
-			_, awsConfig, _ := prepareRunHelpers(t, gw)
 			work := t.TempDir()
 			env := gw.wrapperEnv(true, nil)
 			if withGWDir {
@@ -1501,7 +936,7 @@ func TestConcurrentFirstUsePreExecMakesOnlyOneGatewayRequest(t *testing.T) {
 			start := make(chan struct{})
 			var wg sync.WaitGroup
 			var noticeCount atomic.Int32
-			cfgs := make([]string, n)
+			ids := make([]string, n)
 			errs := make([]error, n)
 
 			for i := range n {
@@ -1510,19 +945,7 @@ func TestConcurrentFirstUsePreExecMakesOnlyOneGatewayRequest(t *testing.T) {
 					defer wg.Done()
 					<-start
 					var notices bytes.Buffer
-					if idx%2 == 0 {
-						w, err := PrepareAWSExec(t.Context(), SessionOptions{
-							Cwd: work, Getenv: env, Now: gw.Now, Notices: &notices,
-						})
-						cfgs[idx] = w.configPath
-						errs[idx] = err
-					} else {
-						outEnv, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-							Cwd: work, Getenv: env, Now: gw.Now, Notices: &notices,
-						}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
-						cfgs[idx] = awsConfig(outEnv)
-						errs[idx] = err
-					}
+					ids[idx], errs[idx] = preExecGeneration(t.Context(), SessionOptions{Cwd: work, Getenv: env, Now: gw.Now, Notices: &notices})
 					if strings.HasPrefix(notices.String(), "bx: enrolled with Baxter as ") {
 						noticeCount.Add(1)
 					} else if notices.Len() != 0 {
@@ -1537,8 +960,8 @@ func TestConcurrentFirstUsePreExecMakesOnlyOneGatewayRequest(t *testing.T) {
 				if err != nil {
 					t.Fatalf("caller %d failed: %v", i, err)
 				}
-				if cfgs[i] == "" || cfgs[i] == "/dev/null" || cfgs[i] != cfgs[0] {
-					t.Fatalf("caller %d config = %q, want shared %q", i, cfgs[i], cfgs[0])
+				if ids[i] == "" || ids[i] != ids[0] {
+					t.Fatalf("caller %d generation = %q, want shared %q", i, ids[i], ids[0])
 				}
 			}
 			if noticeCount.Load() != 1 {
@@ -1565,49 +988,6 @@ func TestConcurrentFirstUsePreExecMakesOnlyOneGatewayRequest(t *testing.T) {
 	}
 }
 
-func TestPrepareRunRewiresAWSWhenGenerationChangesAfterInitialWiring(t *testing.T) {
-	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
-	_, awsConfig, setQA := prepareRunHelpers(t, gw)
-	work := t.TempDir()
-	first, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
-	if err != nil {
-		t.Fatal(err)
-	}
-	setQA()
-
-	var secondGen string
-	afterPrepareRunWireAWSHook = func() {
-		afterPrepareRunWireAWSHook = nil
-		gw.Advance(8 * 24 * time.Hour)
-		setQA()
-		replaced, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
-		if err != nil {
-			t.Errorf("interleaved Init: %v", err)
-			return
-		}
-		secondGen = replaced.Generation
-	}
-	t.Cleanup(func() { afterPrepareRunWireAWSHook = nil })
-
-	extra := map[string]string{EnvAWSTarget: "qa", EnvAWSSourceIP: "8.8.8.8"}
-	env, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-		Cwd: work, Getenv: gw.wrapperEnv(true, extra), Now: gw.Now,
-	}, "/usr/bin/env", []string{"env"}, []string{"PATH=/usr/bin:/bin"})
-	if err != nil {
-		t.Fatalf("PrepareRun: %v", err)
-	}
-	if secondGen == "" || secondGen == first.Generation {
-		t.Fatalf("interleaved replacement did not produce a new generation: first=%q second=%q", first.Generation, secondGen)
-	}
-	cfg := awsConfig(env)
-	if !strings.Contains(cfg, secondGen) {
-		t.Fatalf("AWS_CONFIG_FILE = %q, want rewired generation %s (first was %s)", cfg, secondGen, first.Generation)
-	}
-	if _, err := os.Stat(cfg); err != nil {
-		t.Fatalf("rewired AWS_CONFIG_FILE %s does not exist: %v", cfg, err)
-	}
-}
-
 func TestUnrecognizedNonEmptyDirRefused(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
 	root := t.TempDir()
@@ -1624,72 +1004,6 @@ func TestUnrecognizedNonEmptyDirRefused(t *testing.T) {
 		Now:    gw.Now,
 	}); !errors.Is(err, ErrPathRejected) {
 		t.Fatalf("Init on unrecognized dir = %v, want ErrPathRejected", err)
-	}
-}
-
-func TestPrepareRunPreCreatedDirFailedEnrollMakesOnePost(t *testing.T) {
-	badToken := "gwc_" + strings.Repeat("b", 42) + "A"
-	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-
-	layouts := []struct {
-		name  string
-		setup func(t *testing.T, work string) map[string]string
-	}{
-		{
-			name: "empty_gw_dir",
-			setup: func(t *testing.T, work string) map[string]string {
-				d := filepath.Join(work, "state")
-				if err := os.Mkdir(d, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				return map[string]string{EnvDir: d, EnvClientToken: badToken}
-			},
-		},
-		{
-			name: "empty_local_dot_gw",
-			setup: func(t *testing.T, work string) map[string]string {
-				if err := os.Mkdir(filepath.Join(work, DefaultStateDirName), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				return map[string]string{EnvClientToken: badToken}
-			},
-		},
-	}
-
-	cmds := []struct {
-		name string
-		path string
-		argv []string
-	}{
-		{"aws_version", "/usr/bin/aws", []string{"aws", "--version"}},
-		{"terraform_plan", "/usr/bin/terraform", []string{"terraform", "plan"}},
-	}
-
-	for _, layout := range layouts {
-		for _, cmd := range cmds {
-			t.Run(layout.name+"_"+cmd.name, func(t *testing.T) {
-				gw := startTestGateway(t, baseNow)
-				_, awsConfig, _ := prepareRunHelpers(t, gw)
-				work := t.TempDir()
-				extra := layout.setup(t, work)
-				var notices bytes.Buffer
-				env, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-					Cwd: work, Getenv: gw.wrapperEnv(false, extra), Now: gw.Now, Notices: &notices,
-				}, cmd.path, cmd.argv, []string{"PATH=/usr/bin:/bin"})
-				if err != nil {
-					t.Fatalf("PrepareRun: %v", err)
-				}
-				if cfg := awsConfig(env); cfg != "/dev/null" {
-					t.Fatalf("AWS_CONFIG_FILE = %q, want /dev/null", cfg)
-				}
-				if got := gw.enrollHits.Load(); got != 1 {
-					t.Fatalf("enroll POSTs = %d, want 1", got)
-				}
-				if count := strings.Count(notices.String(), "bx: warning: could not enroll with Baxter ("); count != 1 {
-					t.Fatalf("warnings = %d (%q), want 1", count, notices.String())
-				}
-			})
-		}
 	}
 }
 
@@ -1811,7 +1125,7 @@ func TestParentDirLockSerializesConcurrentCallersAndRefusesLockFailure(t *testin
 		}
 	})
 
-	t.Run("aws_pre_exec", func(t *testing.T) {
+	t.Run("pre_exec", func(t *testing.T) {
 		entered := make(chan struct{})
 		release := make(chan struct{})
 		gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
@@ -1822,13 +1136,13 @@ func TestParentDirLockSerializesConcurrentCallersAndRefusesLockFailure(t *testin
 		})
 		work := t.TempDir()
 		type out struct {
-			wiring AWSWiring
-			err    error
+			generation string
+			err        error
 		}
 		chA := make(chan out, 1)
 		go func() {
 			var notices bytes.Buffer
-			w, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices})
+			w, err := preExecGeneration(t.Context(), SessionOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices})
 			chA <- out{w, err}
 		}()
 		select {
@@ -1840,7 +1154,7 @@ func TestParentDirLockSerializesConcurrentCallersAndRefusesLockFailure(t *testin
 		chB := make(chan out, 1)
 		go func() {
 			var notices bytes.Buffer
-			w, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices})
+			w, err := preExecGeneration(t.Context(), SessionOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices})
 			chB <- out{w, err}
 		}()
 		waitForOpenFDCount(t, work, 4)
@@ -1848,10 +1162,10 @@ func TestParentDirLockSerializesConcurrentCallersAndRefusesLockFailure(t *testin
 
 		gotA, gotB := <-chA, <-chB
 		if gotA.err != nil || gotB.err != nil {
-			t.Fatalf("PrepareAWSExec errors: A=%v B=%v", gotA.err, gotB.err)
+			t.Fatalf("preExecGeneration errors: A=%v B=%v", gotA.err, gotB.err)
 		}
-		if gotA.wiring.generation == "" || gotB.wiring.generation != gotA.wiring.generation {
-			t.Fatalf("generations: A=%q B=%q, want same non-empty generation", gotA.wiring.generation, gotB.wiring.generation)
+		if gotA.generation == "" || gotB.generation != gotA.generation {
+			t.Fatalf("generations: A=%q B=%q, want same non-empty generation", gotA.generation, gotB.generation)
 		}
 		if gw.enrollHits.Load() != 1 || gw.requestHits.Load() != 1 {
 			t.Fatalf("Baxter hits: enroll=%d total=%d, want 1 and 1 (zero probes)", gw.enrollHits.Load(), gw.requestHits.Load())
@@ -2203,7 +1517,7 @@ func TestWrapperCleanupWarningsAndLeftoverStageDiagnostics(t *testing.T) {
 	badToken := "gwc_" + strings.Repeat("b", 42) + "A"
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 
-	t.Run("aws_run_git_cleanup_warnings_and_quiet_mode", func(t *testing.T) {
+	t.Run("git_cleanup_warnings_and_quiet_mode", func(t *testing.T) {
 		_ = badToken
 		runWithCleanupFault := func(t *testing.T, fn func(gw *testGateway, work string)) {
 			t.Helper()
@@ -2215,7 +1529,6 @@ func TestWrapperCleanupWarningsAndLeftoverStageDiagnostics(t *testing.T) {
 					_ = os.Mkdir(filepath.Join(work, DefaultStateDirName), 0o700)
 				}
 			})
-			_, _, _ = prepareRunHelpers(t, gw)
 			origRemove := removeStageDirFunc
 			var leftovers []string
 			removeStageDirFunc = func(parentFD int, st *stagedTree) error {
@@ -2230,38 +1543,6 @@ func TestWrapperCleanupWarningsAndLeftoverStageDiagnostics(t *testing.T) {
 			})
 			fn(gw, work)
 		}
-
-		// PrepareAWSExec with only Notices set (matching cmd/gw/aws.go).
-		runWithCleanupFault(t, func(gw *testGateway, workAWS string) {
-			var awsNotices bytes.Buffer
-			if _, err := PrepareAWSExec(t.Context(), SessionOptions{
-				Cwd:     workAWS,
-				Getenv:  gw.wrapperEnv(true, nil),
-				Now:     gw.Now,
-				Notices: &awsNotices,
-			}); err != nil {
-				t.Fatalf("PrepareAWSExec: %v", err)
-			}
-			if !strings.Contains(awsNotices.String(), "bx: warning: could not remove temporary enrollment directory ") || !strings.Contains(awsNotices.String(), stageNamePrefix) {
-				t.Fatalf("PrepareAWSExec notices = %q, want cleanup warning naming retained path", awsNotices.String())
-			}
-		})
-
-		// PrepareRun aws --version with only Notices set.
-		runWithCleanupFault(t, func(gw *testGateway, workRun string) {
-			var runNotices bytes.Buffer
-			if _, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-				Cwd:     workRun,
-				Getenv:  gw.wrapperEnv(true, nil),
-				Now:     gw.Now,
-				Notices: &runNotices,
-			}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"}); err != nil {
-				t.Fatalf("PrepareRun: %v", err)
-			}
-			if !strings.Contains(runNotices.String(), "bx: warning: could not remove temporary enrollment directory ") || !strings.Contains(runNotices.String(), stageNamePrefix) {
-				t.Fatalf("PrepareRun notices = %q, want cleanup warning naming retained path", runNotices.String())
-			}
-		})
 
 		// PrepareGitExec with only Notices set.
 		runWithCleanupFault(t, func(gw *testGateway, workGit string) {
@@ -2285,14 +1566,14 @@ func TestWrapperCleanupWarningsAndLeftoverStageDiagnostics(t *testing.T) {
 		// while still delivering the enrollment failure notice to Notices.
 		runWithCleanupFault(t, func(gw *testGateway, workQuiet string) {
 			var quietNotices bytes.Buffer
-			if _, err := PrepareAWSExec(t.Context(), SessionOptions{
+			if _, _, err := enrollBeforeExecOrWarn(t.Context(), SessionOptions{
 				Cwd:      workQuiet,
 				Getenv:   gw.wrapperEnv(true, nil),
 				Now:      gw.Now,
 				Warnings: io.Discard,
 				Notices:  &quietNotices,
-			}); err != nil {
-				t.Fatalf("PrepareAWSExec quiet: %v", err)
+			}, true); err != nil {
+				t.Fatalf("enrollBeforeExecOrWarn quiet: %v", err)
 			}
 			if strings.Contains(quietNotices.String(), "could not remove temporary enrollment directory") {
 				t.Fatalf("explicit Warnings=io.Discard leaked cleanup warning into notices: %q", quietNotices.String())
@@ -3004,7 +2285,7 @@ func TestResolveForInitSerializesWithConcurrentInit(t *testing.T) {
 	}
 }
 
-func TestAWSPostPublishSyncWarningOmitsEnrollmentFailedPrefix(t *testing.T) {
+func TestPreExecPostPublishSyncWarningOmitsEnrollmentFailedPrefix(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
 	work := t.TempDir()
 
@@ -3013,17 +2294,17 @@ func TestAWSPostPublishSyncWarningOmitsEnrollmentFailedPrefix(t *testing.T) {
 	t.Cleanup(func() { fsyncParentDirFunc = origFsync })
 
 	var notices bytes.Buffer
-	wiring, err := PrepareAWSExec(t.Context(), SessionOptions{
+	genID, err := preExecGeneration(t.Context(), SessionOptions{
 		Cwd:     work,
 		Getenv:  gw.wrapperEnv(true, nil),
 		Now:     gw.Now,
 		Notices: &notices,
 	})
 	if err != nil {
-		t.Fatalf("PrepareAWSExec: %v", err)
+		t.Fatalf("preExecGeneration: %v", err)
 	}
-	if wiring.generation == "" {
-		t.Fatalf("PrepareAWSExec did not wire published generation: %+v", wiring)
+	if genID == "" {
+		t.Fatalf("preExecGeneration did not open published generation: %+v", genID)
 	}
 	got := notices.String()
 	if !strings.Contains(got, "durability uncertain") || !strings.Contains(got, "published") {
@@ -3525,7 +2806,7 @@ func TestMoveDuringReplacementAndRetryRecordErrorGiveRestoreAdvice(t *testing.T)
 	}
 }
 
-func TestAWSPostPublishMoveWarningOmitsEnrollmentFailedPrefix(t *testing.T) {
+func TestGitPostPublishMoveWarningOmitsEnrollmentFailedPrefix(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
 	parent := t.TempDir()
 	proj := filepath.Join(parent, "proj")
@@ -3544,13 +2825,13 @@ func TestAWSPostPublishMoveWarningOmitsEnrollmentFailedPrefix(t *testing.T) {
 	t.Cleanup(func() { afterEnrollPublishHook = origHook })
 
 	var notices bytes.Buffer
-	if _, err := PrepareAWSExec(t.Context(), SessionOptions{
+	if _, _, err := enrollBeforeExecOrWarn(t.Context(), SessionOptions{
 		Cwd:     proj,
 		Getenv:  gw.wrapperEnv(true, nil),
 		Now:     gw.Now,
 		Notices: &notices,
-	}); err != nil {
-		t.Fatalf("PrepareAWSExec: %v", err)
+	}, true); err != nil {
+		t.Fatalf("preExecGeneration: %v", err)
 	}
 	got := notices.String()
 	if !strings.Contains(got, "workspace was published") {
@@ -3766,7 +3047,7 @@ func TestPostPublishCurrentDirSyncFailureRetainsTarget(t *testing.T) {
 	})
 }
 
-func TestFirstCurrentPointerAtomicAgainstConcurrentPrepareRun(t *testing.T) {
+func TestFirstCurrentPointerAtomicAgainstConcurrentRead(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
 	work := t.TempDir()
@@ -3810,20 +3091,18 @@ func TestFirstCurrentPointerAtomicAgainstConcurrentPrepareRun(t *testing.T) {
 		t.Fatalf("Init finished without creating temp current file: res=%+v err=%v", got.res, got.err)
 	}
 
-	// Concurrent PrepareRun with no token (pure reader) sees ErrNotEnrolled on
-	// the empty dir and returns offline wiring immediately without seeing any
-	// partial `current` file ("invalid generation ID length 0").
-	var readerNotices bytes.Buffer
-	_, prepErr := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-		Cwd:     work,
-		Getenv:  gw.wrapperEnv(false, nil),
-		Now:     gw.Now,
-		Notices: &readerNotices,
-	}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
+	wsReader, prepErr := DiscoverExisting(t.Context(), work, gw.wrapperEnv(false, nil))
+	if prepErr == nil {
+		_, prepErr = wsReader.CurrentGenerationID()
+		wsReader.Close()
+	}
+	if errors.Is(prepErr, ErrNotEnrolled) {
+		prepErr = nil
+	}
 	close(release)
 
 	if prepErr != nil {
-		t.Fatalf("concurrent PrepareRun during first current write failed: %v", prepErr)
+		t.Fatalf("concurrent read during first current write failed: %v", prepErr)
 	}
 	got := <-initDone
 	if got.err != nil {
@@ -4069,12 +3348,12 @@ func TestPreCreatedAndReplacementUnchangedBeforeGatewayAccepts(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			wiring, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: work, Getenv: env, Now: gw.Now, Notices: io.Discard})
+			genID, err := preExecGeneration(t.Context(), SessionOptions{Cwd: work, Getenv: env, Now: gw.Now, Notices: io.Discard})
 			if err != nil {
-				errs <- fmt.Errorf("PrepareAWSExec: %w", err)
+				errs <- fmt.Errorf("preExecGeneration: %w", err)
 				return
 			}
-			gens <- wiring.generation
+			gens <- genID
 		}()
 
 		time.Sleep(40 * time.Millisecond)
@@ -4381,7 +3660,7 @@ func TestRestrictiveUmask0200And0400ModeNormalization(t *testing.T) {
 	})
 }
 
-func TestLocalCommitErrorAcrossInitStatusAWSRunAndGit(t *testing.T) {
+func TestLocalCommitErrorAcrossInitStatusAndGit(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 
 	assertCommitDiagnostic := func(t *testing.T, label, msg, wsPath string, wantOp string) {
@@ -4441,41 +3720,7 @@ func TestLocalCommitErrorAcrossInitStatusAWSRunAndGit(t *testing.T) {
 			}
 		}
 
-		// 3. bx aws (PrepareAWSExec without BX_AWS_TARGET)
-		{
-			gw := startTestGateway(t, baseNow)
-			work := t.TempDir()
-			wsPath := filepath.Join(work, DefaultStateDirName)
-			var notices bytes.Buffer
-			if _, err := PrepareAWSExec(t.Context(), SessionOptions{
-				Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices,
-			}); err != nil {
-				t.Fatalf("PrepareAWSExec: %v", err)
-			}
-			assertCommitDiagnostic(t, "aws", notices.String(), wsPath, "write generation record")
-			if gw.enrollHits.Load() != 1 {
-				t.Fatalf("aws POSTs = %d, want 1", gw.enrollHits.Load())
-			}
-		}
-
-		// 4. bx run aws (PrepareRun)
-		{
-			gw := startTestGateway(t, baseNow)
-			work := t.TempDir()
-			wsPath := filepath.Join(work, DefaultStateDirName)
-			var notices bytes.Buffer
-			if _, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-				Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices,
-			}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"}); err != nil {
-				t.Fatalf("PrepareRun: %v", err)
-			}
-			assertCommitDiagnostic(t, "run", notices.String(), wsPath, "write generation record")
-			if gw.enrollHits.Load() != 1 {
-				t.Fatalf("run POSTs = %d, want 1", gw.enrollHits.Load())
-			}
-		}
-
-		// 5. bx git (PrepareGitExec)
+		// 3. bx git (PrepareGitExec)
 		{
 			gw := startTestGateway(t, baseNow)
 			work := t.TempDir()
@@ -4736,19 +3981,18 @@ func TestCurrentGenerationIDRetriesOnReplacementUnlinkRace(t *testing.T) {
 
 	prepCh := make(chan error, 1)
 	go func() {
-		_, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-			Cwd:     work,
-			Getenv:  gw.wrapperEnv(false, nil),
-			Now:     gw.Now,
-			Notices: io.Discard,
-		}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
+		reader, err := DiscoverExisting(t.Context(), work, gw.wrapperEnv(false, nil))
+		if err == nil {
+			_, err = reader.CurrentGenerationID()
+			reader.Close()
+		}
 		prepCh <- err
 	}()
 
 	select {
 	case <-paused:
 	case err := <-prepCh:
-		t.Fatalf("PrepareRun returned before opening current: %v", err)
+		t.Fatalf("reader returned before opening current: %v", err)
 	}
 
 	// Complete replacement while reader holds the soon-to-be-unlinked current fd.
@@ -4764,133 +4008,8 @@ func TestCurrentGenerationIDRetriesOnReplacementUnlinkRace(t *testing.T) {
 	close(release)
 
 	if err := <-prepCh; err != nil {
-		t.Fatalf("PrepareRun failed across legitimate replacement swap: %v", err)
+		t.Fatalf("read failed across replacement: %v", err)
 	}
-}
-
-func TestAWSWiringDeferredUntilAcceptedAndOfflineOnRejection(t *testing.T) {
-	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	badToken := "gwc_" + strings.Repeat("b", 42) + "A"
-
-	readSortedNames := func(t *testing.T, dir string) []string {
-		t.Helper()
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var names []string
-		for _, e := range entries {
-			names = append(names, e.Name())
-		}
-		slices.Sort(names)
-		return names
-	}
-
-	t.Run("prepare_run_with_target_does_not_wire_expired_gen_before_acceptance_or_after_401", func(t *testing.T) {
-		entered := make(chan struct{})
-		release := make(chan struct{})
-		gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
-			if hit == 2 {
-				close(entered)
-				<-release
-			}
-		})
-		work := t.TempDir()
-		first, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
-		if err != nil {
-			t.Fatal(err)
-		}
-		expiredGenDir := filepath.Join(first.WorkspacePath, gensDirName, first.Generation)
-		wantOnly := []string{keyFilename, recordFilename}
-		if got := readSortedNames(t, expiredGenDir); !slices.Equal(got, wantOnly) {
-			t.Fatalf("initial gen dir entries = %v, want %v", got, wantOnly)
-		}
-		gw.Advance(8 * 24 * time.Hour)
-
-		errCh := make(chan error, 1)
-		go func() {
-			_, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-				Cwd: work,
-				Getenv: gw.wrapperEnv(true, map[string]string{
-					EnvClientToken: badToken,
-					EnvAWSTarget:   "qa",
-				}),
-				Now:     gw.Now,
-				Notices: io.Discard,
-			}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
-			errCh <- err
-		}()
-		select {
-		case <-entered:
-		case err := <-errCh:
-			t.Fatalf("PrepareRun returned before replacement POST: %v", err)
-		}
-		if got := readSortedNames(t, expiredGenDir); !slices.Equal(got, wantOnly) {
-			close(release)
-			t.Fatalf("expired gen dir mutated during replacement POST: got %v, want %v", got, wantOnly)
-		}
-		close(release)
-		if err := <-errCh; err == nil {
-			t.Fatal("PrepareRun with BX_AWS_TARGET=qa and bad token succeeded unexpectedly")
-		}
-		if got := readSortedNames(t, expiredGenDir); !slices.Equal(got, wantOnly) {
-			t.Fatalf("expired gen dir mutated after 401 rejection: got %v, want %v", got, wantOnly)
-		}
-	})
-
-	t.Run("no_target_aws_and_run_use_offline_wiring_on_rejected_replacement", func(t *testing.T) {
-		gw := startTestGateway(t, baseNow)
-		work := t.TempDir()
-		first, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
-		if err != nil {
-			t.Fatal(err)
-		}
-		expiredGenDir := filepath.Join(first.WorkspacePath, gensDirName, first.Generation)
-		wantOnly := []string{keyFilename, recordFilename}
-		gw.Advance(8 * 24 * time.Hour)
-
-		badEnv := gw.wrapperEnv(true, map[string]string{EnvClientToken: badToken})
-
-		var awsNotices bytes.Buffer
-		wiring, err := PrepareAWSExec(t.Context(), SessionOptions{
-			Cwd:     work,
-			Getenv:  badEnv,
-			Now:     gw.Now,
-			Notices: &awsNotices,
-		})
-		if err != nil {
-			t.Fatalf("PrepareAWSExec without target on 401: %v", err)
-		}
-		if wiring.configPath != "/dev/null" {
-			t.Fatalf("PrepareAWSExec configPath = %q, want /dev/null offline wiring", wiring.configPath)
-		}
-		if !strings.Contains(awsNotices.String(), "bx: warning:") {
-			t.Fatalf("PrepareAWSExec notices = %q, want warning", awsNotices.String())
-		}
-		if got := readSortedNames(t, expiredGenDir); !slices.Equal(got, wantOnly) {
-			t.Fatalf("expired gen dir mutated by PrepareAWSExec after 401: got %v, want %v", got, wantOnly)
-		}
-
-		var runNotices bytes.Buffer
-		runEnv, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-			Cwd:     work,
-			Getenv:  badEnv,
-			Now:     gw.Now,
-			Notices: &runNotices,
-		}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
-		if err != nil {
-			t.Fatalf("PrepareRun without target on 401: %v", err)
-		}
-		if !slices.Contains(runEnv, "AWS_CONFIG_FILE=/dev/null") {
-			t.Fatalf("PrepareRun env = %v, want AWS_CONFIG_FILE=/dev/null offline wiring", runEnv)
-		}
-		if !strings.Contains(runNotices.String(), "bx: warning:") {
-			t.Fatalf("PrepareRun notices = %q, want warning", runNotices.String())
-		}
-		if got := readSortedNames(t, expiredGenDir); !slices.Equal(got, wantOnly) {
-			t.Fatalf("expired gen dir mutated by PrepareRun after 401: got %v, want %v", got, wantOnly)
-		}
-	})
 }
 
 func TestPublishAndReplacementMetadataIOErrors(t *testing.T) {
@@ -5132,159 +4251,6 @@ func TestReplacementPrunesAbandonedCurrentTempFiles(t *testing.T) {
 	if !strings.Contains(warnings.String(), suspiciousTemp) {
 		t.Fatalf("warnings = %q, want path %q for unprunable temp file", warnings.String(), suspiciousTemp)
 	}
-}
-
-func TestAWSPreparationRetriesAcrossConcurrentReplacement(t *testing.T) {
-	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-
-	t.Run("prepare_aws_exec_retries_on_concurrent_replacement", func(t *testing.T) {
-		gw := startTestGateway(t, baseNow)
-		work := t.TempDir()
-		first, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Advance to 1s before expiry so PrepareAWSExec's local pre-check keeps
-		// the current generation, then replace it while paused after load.
-		gw.Advance(first.NotAfter.Sub(baseNow) - time.Second)
-
-		paused := make(chan struct{})
-		release := make(chan struct{})
-		var hooked atomic.Bool
-		origHook := afterLoadCurrentForAWSPrepHook
-		afterLoadCurrentForAWSPrepHook = func() {
-			if hooked.CompareAndSwap(false, true) {
-				close(paused)
-				<-release
-			}
-		}
-		t.Cleanup(func() { afterLoadCurrentForAWSPrepHook = origHook })
-
-		type awsOut struct {
-			wiring AWSWiring
-			err    error
-		}
-		outCh := make(chan awsOut, 1)
-		go func() {
-			w, err := PrepareAWSExec(t.Context(), SessionOptions{
-				Cwd:     work,
-				Getenv:  gw.wrapperEnv(false, nil),
-				Now:     gw.Now,
-				Notices: io.Discard,
-			})
-			outCh <- awsOut{w, err}
-		}()
-
-		select {
-		case <-paused:
-		case got := <-outCh:
-			t.Fatalf("PrepareAWSExec returned before pause hook: %+v", got)
-		}
-
-		gw.Advance(3 * time.Second)
-		second, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
-		if err != nil {
-			close(release)
-			t.Fatalf("replacement Init: %v", err)
-		}
-		if second.Generation == first.Generation {
-			close(release)
-			t.Fatalf("expected replacement generation, kept %q", first.Generation)
-		}
-		close(release)
-
-		got := <-outCh
-		if got.err != nil {
-			t.Fatalf("PrepareAWSExec failed across concurrent replacement: %v", got.err)
-		}
-		if got.wiring.generation != second.Generation {
-			t.Fatalf("PrepareAWSExec wired generation %q, want new %q", got.wiring.generation, second.Generation)
-		}
-		if !strings.Contains(got.wiring.configPath, second.Generation) {
-			t.Fatalf("PrepareAWSExec configPath = %q, want generation %q", got.wiring.configPath, second.Generation)
-		}
-		if _, statErr := os.Stat(got.wiring.configPath); statErr != nil {
-			t.Fatalf("wired aws-config missing: %v", statErr)
-		}
-
-		// Explicitly generation-bound credential helper must STILL refuse the
-		// retired generation rather than silently switching to current.
-		if _, credErr := ReadAWSCredentialProcess(t.Context(), first.WorkspacePath, first.Generation, SessionOptions{
-			Cwd:    work,
-			Getenv: gw.wrapperEnv(false, map[string]string{EnvAWSTarget: "qa"}),
-			Now:    gw.Now,
-		}); credErr == nil {
-			t.Fatal("ReadAWSCredentialProcess for retired generation succeeded unexpectedly")
-		}
-	})
-
-	t.Run("prepare_run_retries_on_concurrent_replacement", func(t *testing.T) {
-		gw := startTestGateway(t, baseNow)
-		_, awsConfig, _ := prepareRunHelpers(t, gw)
-		work := t.TempDir()
-		first, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
-		if err != nil {
-			t.Fatal(err)
-		}
-		gw.Advance(first.NotAfter.Sub(baseNow) - time.Second)
-
-		paused := make(chan struct{})
-		release := make(chan struct{})
-		var hooked atomic.Bool
-		origHook := afterLoadCurrentForAWSPrepHook
-		afterLoadCurrentForAWSPrepHook = func() {
-			if hooked.CompareAndSwap(false, true) {
-				close(paused)
-				<-release
-			}
-		}
-		t.Cleanup(func() { afterLoadCurrentForAWSPrepHook = origHook })
-
-		type runOut struct {
-			env []string
-			err error
-		}
-		outCh := make(chan runOut, 1)
-		go func() {
-			env, err := testToolRelay(t).PrepareRun(t.Context(), SessionOptions{
-				Cwd:     work,
-				Getenv:  gw.wrapperEnv(false, nil),
-				Now:     gw.Now,
-				Notices: io.Discard,
-			}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
-			outCh <- runOut{env, err}
-		}()
-
-		select {
-		case <-paused:
-		case got := <-outCh:
-			t.Fatalf("PrepareRun returned before pause hook: %+v", got)
-		}
-
-		gw.Advance(3 * time.Second)
-		second, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
-		if err != nil {
-			close(release)
-			t.Fatalf("replacement Init: %v", err)
-		}
-		if second.Generation == first.Generation {
-			close(release)
-			t.Fatalf("expected replacement generation, kept %q", first.Generation)
-		}
-		close(release)
-
-		got := <-outCh
-		if got.err != nil {
-			t.Fatalf("PrepareRun failed across concurrent replacement: %v", got.err)
-		}
-		cfg := awsConfig(got.env)
-		if !strings.Contains(cfg, second.Generation) {
-			t.Fatalf("PrepareRun AWS_CONFIG_FILE = %q, want generation %q", cfg, second.Generation)
-		}
-		if _, statErr := os.Stat(cfg); statErr != nil {
-			t.Fatalf("wired aws-config missing: %v", statErr)
-		}
-	})
 }
 
 func TestUnrecognizedNonEmptyDirectoryAdvisesInspectionNotRemoval(t *testing.T) {

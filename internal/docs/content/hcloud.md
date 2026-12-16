@@ -37,9 +37,8 @@ issued it and to the project's live grants.
 
 ## Terraform and other tools
 
-Use `BX_HCLOUD_PROJECT=PROJECT bx run terraform plan`. When Baxter
-also advertises AWS, `bx run` supplies AWS settings automatically; set
-`BX_AWS_TARGET` to narrow to one AWS grant.
+Use `BX_HCLOUD_PROJECT=PROJECT bx run terraform plan`. Programs launched
+through `bx run` can also use the [AWS relay](/gw/v1/docs/aws).
 
 Leave the Terraform hcloud provider's `token`, `endpoint` and
 `endpoint_hetzner` settings unset so it uses the environment supplied by

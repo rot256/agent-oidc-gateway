@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 )
 
 // Every provider's grant_missing denial names the missing pair, and gw prints
@@ -16,8 +15,8 @@ func TestMissingGrantHintAllProviders(t *testing.T) {
 		need string
 		want string
 	}{
-		{"aws", `{"permission":"aws:assume","target":"deploy","source_ip":"8.8.8.8"}`,
-			`; run: bx add 'aws:assume=deploy' --source-ip '8.8.8.8'`},
+		{"aws", `{"permission":"aws:ec2:DescribeInstances","target":"us-west-2"}`,
+			`; run: bx add 'aws:ec2:DescribeInstances=us-west-2'`},
 		{"raw", `{"permission":"token:raw","target":"deploy-key"}`, `; run: bx add 'token:raw=deploy-key'`},
 		{"token", `{"permission":"token:use","target":"api@https://api.example.com"}`,
 			`; run: bx add 'token:use=api@https://api.example.com'`},
@@ -35,38 +34,6 @@ func TestMissingGrantHintAllProviders(t *testing.T) {
 				t.Fatalf("FormatClientError = %q, want suffix %q", got, tc.want)
 			}
 		})
-	}
-}
-
-// A source IP on a non-AWS pair, or one that is not a canonical public
-// address, is not something bx add accepts, so it is not printed.
-func TestMissingGrantHintRejectsBadSourceIP(t *testing.T) {
-	for _, need := range []string{
-		`{"permission":"token:raw","target":"deploy-key","source_ip":"8.8.8.8"}`,
-		`{"permission":"aws:assume","target":"deploy","source_ip":"10.0.0.1"}`,
-	} {
-		err := parseRemoteAPIError(&http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header)},
-			[]byte(`{"error":{"code":"grant_missing","message":"x","need":[`+need+`]}}`))
-		if got := FormatClientError(err); strings.Contains(got, "bx add") {
-			t.Fatalf("FormatClientError(%s) = %q, want no hint", need, got)
-		}
-	}
-}
-
-// gw names the AWS selection it could not match as the pair to add, with the
-// selected source IP; before, it printed a TARGET placeholder.
-func TestAWSSelectionMissingGrantHint(t *testing.T) {
-	_, err := matchAWSSelection(AWSSelection{Target: "deploy", SourceIP: "8.8.8.8"}, nil, nil, nil, time.Now())
-	if !errors.Is(err, ErrAWSGrant) {
-		t.Fatalf("err = %v, want ErrAWSGrant", err)
-	}
-	want := `no matching AWS grant; run: bx add 'aws:assume=deploy' --source-ip '8.8.8.8'`
-	if got := FormatClientError(err); got != want {
-		t.Fatalf("FormatClientError = %q, want %q", got, want)
-	}
-	_, err = matchAWSSelection(AWSSelection{}, nil, []AWSTemplateCapability{{Name: "deploy"}, {Name: "prod", Refused: true}}, nil, time.Now())
-	if want := "no matching AWS grant; add aws:assume for one of the templates deploy (bx caps --full shows their terms)"; FormatClientError(err) != want {
-		t.Fatalf("no target: %q, want %q", FormatClientError(err), want)
 	}
 }
 
@@ -100,48 +67,16 @@ func TestPermissionDeniedPrintsGatewayMessage(t *testing.T) {
 	}
 }
 
-// A resource-restricted AWS target standing access covers is named as
-// standing access, with no bx add command, both for a selected template
-// policy refuses and with no template selected.
-func TestAWSSelectionStandingAlternative(t *testing.T) {
-	templates := []AWSTemplateCapability{{Name: "deploy", Refused: true, AllowedTargets: []string{"deploy@arn:aws:s3:::bucket"}}}
-	standing := []RuleSummary{{Permission: "aws:assume", Target: "deploy@arn:aws:s3:::bucket"}}
-	_, err := matchAWSSelection(AWSSelection{Target: "deploy"}, nil, templates, standing, time.Now())
-	want := "no matching AWS grant; Baxter policy does not allow aws:assume=deploy: ask the human, " +
-		"or use aws:assume=deploy@arn:aws:s3:::bucket instead (standing access: no bx add needed)"
-	if got := FormatClientError(err); got != want {
-		t.Fatalf("FormatClientError = %q, want %q", got, want)
-	}
-	_, err = matchAWSSelection(AWSSelection{}, nil, templates, standing, time.Now())
-	want = "no matching AWS grant; Baxter policy allows aws:assume only with a resource restriction: " +
-		"aws:assume=deploy@arn:aws:s3:::bucket (standing access: no bx add needed)"
-	if got := FormatClientError(err); got != want {
-		t.Fatalf("FormatClientError = %q, want %q", got, want)
-	}
-}
-
-// An AWS template policy refuses the agent gets ask the human, not a gw
-// add command.
-func TestAWSSelectionRefusedTemplate(t *testing.T) {
-	templates := []AWSTemplateCapability{{Name: "deploy", Refused: true}}
-	_, err := matchAWSSelection(AWSSelection{Target: "deploy"}, nil, templates, nil, time.Now())
-	want := "no matching AWS grant; Baxter policy does not allow aws:assume=deploy: ask the human"
-	if got := FormatClientError(err); got != want {
-		t.Fatalf("FormatClientError = %q, want %q", got, want)
-	}
-}
-
 func TestCapabilityAlternativeHintRendered(t *testing.T) {
 	issue := PairIssue{
 		Alternative: &GrantNeed{
 			Permission:     "work",
 			Target:         "acme/app",
 			Capability:     true,
-			SourceIP:       "93.184.216.34",
 			MaxRedemptions: 2,
 		},
 	}
-	want := `run: bx add 'work=acme/app' --source-ip '93.184.216.34' --max-redemptions 2`
+	want := `run: bx add 'work=acme/app' --max-redemptions 2`
 	if got := issue.AlternativeHint(); got != want {
 		t.Fatalf("AlternativeHint() = %q, want %q", got, want)
 	}

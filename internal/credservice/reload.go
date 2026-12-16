@@ -172,7 +172,7 @@ func (m *Manager) applyConfig(c *memoryCore, cfg *config.Config, checkBootstrap 
 
 func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBootstrap func() error) error {
 	c.mu.Lock()
-	old, oldCF, resolver, vendor := c.cfg, c.cf, c.repoResolver, c.awsVendor
+	old, oldCF, resolver, awsSigner := c.cfg, c.cf, c.repoResolver, c.awsSigner
 	c.mu.Unlock()
 	usageRows := cfg.CredentialSummaries()
 	if err := checkRestartFields(old, cfg); err != nil {
@@ -220,7 +220,7 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 		}
 	}
 	if !reflect.DeepEqual(old.AWS, cfg.AWS) {
-		vendor = aws.NewVendor(cfg.AWS, providerLog, c.now)
+		awsSigner = aws.NewSigner(cfg.AWS, c.now)
 	}
 	signer, signingPubKey := sshpolicy.ParseSigningKey(cfg.Signing.Key.Reveal())
 	published := false
@@ -245,7 +245,7 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 		c.reconcileLocked(old, cfg, now)
 		c.approvalsDirty.Store(true)
 		c.signingSigner, c.signingPubKey = signer, signingPubKey
-		c.awsVendor = vendor
+		c.awsSigner = awsSigner
 		if cfChanged {
 			c.cfHandoff.Replace(oldCF, nextCF)
 			c.cf = nextCF
@@ -357,17 +357,8 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 		return secretpolicy.ForwardingChanged(old.Secrets, next.Secrets, pair.Target.Secret, pair.Target.Destination)
 	case grants.TargetAWS:
 		before, after := old.AWS, next.AWS
-		oldTemplate := before.Templates[pair.Target.AWS.Template]
-		newTemplate := after.Templates[pair.Target.AWS.Template]
-		if oldTemplate.EffectiveSourceIPFromAgent() != newTemplate.EffectiveSourceIPFromAgent() {
-			return true
-		}
-		oldTemplate.SourceIPFromAgent, newTemplate.SourceIPFromAgent = nil, nil
-		oldTemplate.Description, newTemplate.Description = "", ""
-		oldTemplate.SourceIPs = oldTemplate.CanonicalSourceIPs()
-		newTemplate.SourceIPs = newTemplate.CanonicalSourceIPs()
-		return before.Region != after.Region || before.AccessKeyID != after.AccessKeyID ||
-			!before.SecretAccessKey.Equal(after.SecretAccessKey) || !reflect.DeepEqual(oldTemplate, newTemplate)
+		return before.RoleARN != after.RoleARN || before.Region != after.Region || before.STSEndpointURL != after.STSEndpointURL ||
+			before.AccessKeyID != after.AccessKeyID || !before.SecretAccessKey.Equal(after.SecretAccessKey)
 	case grants.TargetCloudflare:
 		before, after := old.Cloudflare, next.Cloudflare
 		if before == nil || after == nil {

@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -67,18 +66,6 @@ func TestCapabilitiesReviewSummaryJSONRetainsUnrepresentedGrant(t *testing.T) {
 	}
 }
 
-func TestCapabilitiesReviewAutoIPFlag(t *testing.T) {
-	for _, s := range []string{"deploy", "aws:assume=role"} {
-		c, msg, ok := parseAddArgs([]string{s, "--source-ip", "auto"})
-		if !ok {
-			t.Fatal(msg)
-		}
-		if !c.lookupSourceIP {
-			t.Errorf("%q: automatic IP lookup skipped", s)
-		}
-	}
-}
-
 func TestCapabilitiesReviewStatusUsage(t *testing.T) {
 	var out strings.Builder
 	code := runStatus(t.Context(), []string{"--full", "deadbeef"}, cliOptions{
@@ -92,34 +79,7 @@ func TestCapabilitiesReviewStatusUsage(t *testing.T) {
 	}
 }
 
-func TestCapabilitiesReviewCLILookupAndRenderer(t *testing.T) {
-	tmpl := []gwclient.AWSTemplateCapability{{Name: "agent", SourceIPFromAgent: true}, {Name: "fixed"}}
-	caps := []gwclient.CapabilityDescription{
-		{Name: "bundle", Pairs: []string{"gateway:logs", "aws:assume=fixed", "aws:assume=agent"}},
-		{Name: "simple", Pairs: []string{"aws:assume=fixed", "gateway:logs"}},
-	}
-	for _, x := range []struct {
-		args []string
-		want []int
-	}{
-		{[]string{"bundle"}, []int{0}},
-		{[]string{"bundle", "--source-ip", "auto"}, []int{0}},
-		{[]string{"bundle", "--source-ip", "93.184.216.34"}, nil},
-		{[]string{"simple"}, nil},
-		{[]string{"simple", "bundle", "aws:assume=agent", "gateway:logs"}, []int{1, 2}},
-	} {
-		cmd, msg, ok := parseAddArgs(x.args)
-		if !ok {
-			t.Fatal(msg)
-		}
-		var got []int
-		if cmd.lookupSourceIP {
-			got = awsAutoSourceIPIndices(cmd.input.Pairs, tmpl, caps)
-		}
-		if !slices.Equal(got, x.want) {
-			t.Errorf("%v got %v expected %v", x.args, got, x.want)
-		}
-	}
+func TestCapabilitiesReviewRenderer(t *testing.T) {
 	for _, args := range [][]string{{"--full", "deadbeef"}, {"deadbeef", "--full"}} {
 		var o strings.Builder
 		if n := runStatus(t.Context(), args, cliOptions{cwd: t.TempDir(), getenv: func(string) string { return "" }, stdout: &o, stderr: &o}); n != exitUsage {
@@ -157,26 +117,6 @@ func TestCapabilitiesReviewCLILookupAndRenderer(t *testing.T) {
 	}
 }
 
-func TestCapabilitiesReviewDynamicAgentAWSAutoIP(t *testing.T) {
-	tmpl := []gwclient.AWSTemplateCapability{{Name: "example-role", SourceIPFromAgent: true}, {Name: "other-role"}}
-	caps := []gwclient.CapabilityDescription{
-		{Name: "role-cap", Pairs: []string{"aws:assume={agent}-role"}},
-	}
-	cmd, msg, ok := parseAddArgs([]string{"role-cap"})
-	if !ok {
-		t.Fatal(msg)
-	}
-	if !cmd.lookupSourceIP {
-		t.Fatal("expected lookupSourceIP=true for capability")
-	}
-	if got := awsAutoSourceIPIndicesForAgent(cmd.input.Pairs, tmpl, caps, "example"); !slices.Equal(got, []int{0}) {
-		t.Fatalf("example indices = %v, want [0]", got)
-	}
-	if got := awsAutoSourceIPIndicesForAgent(cmd.input.Pairs, tmpl, caps, "other"); len(got) != 0 {
-		t.Fatalf("other indices = %v, want empty", got)
-	}
-}
-
 func TestCapabilitiesReviewSetupDocAwkExpression(t *testing.T) {
 	raw, err := os.ReadFile("../../docs/setup.md")
 	if err != nil {
@@ -203,25 +143,7 @@ func TestCapabilitiesReviewSetupDocAwkExpression(t *testing.T) {
 	}
 }
 
-func TestCapabilitiesReviewDynamicAgentAWSIPAndInstant(t *testing.T) {
-	caps := []gwclient.CapabilityDescription{{Name: "deploy", Pairs: []string{"gateway:logs", "aws:assume={agent}-role@arn:aws:s3:::{agent}-bucket"}}}
-	tmpls := []gwclient.AWSTemplateCapability{{Name: "worker-role"}, {Name: "worker-2-role", SourceIPFromAgent: true}}
-	for _, x := range []struct {
-		name string
-		want []int
-	}{{"worker", nil}, {"worker-2", []int{1}}, {"other", nil}} {
-		for _, flags := range [][]string{nil, {"--source-ip", "auto"}} {
-			cmd, msg, ok := parseAddArgs(append([]string{"gateway:logs", "deploy"}, flags...))
-			if !ok || !cmd.lookupSourceIP {
-				t.Fatal(msg)
-			}
-			got := awsAutoSourceIPIndicesForAgent(cmd.input.Pairs, tmpls, caps, x.name)
-			if !slices.Equal(got, x.want) {
-				t.Errorf("agent=%s got=%v want=%v", x.name, got, x.want)
-			}
-		}
-	}
-
+func TestCapabilitiesReviewInstant(t *testing.T) {
 	c := gwclient.CapabilitiesResponse{
 		Instant: []gwclient.RuleSummary{{Permission: "gateway:logs"}},
 		Capabilities: []gwclient.CapabilityDescription{

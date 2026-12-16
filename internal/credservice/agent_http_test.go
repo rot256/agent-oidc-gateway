@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 
 	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
@@ -423,21 +422,21 @@ func TestAgentCumulativeTermsAndRelease(t *testing.T) {
 	}
 }
 
-func TestAgentReleaseAWSIPAndID(t *testing.T) {
+func TestAgentReleaseAWSRegionAndID(t *testing.T) {
 	cfg := concConfig(t)
-	cfg.CredentialGroups["aws-auto"] = []string{"aws:assume test-role"}
+	cfg.CredentialGroups["aws-auto"] = []string{"aws:ec2:DescribeInstances *"}
 	cfg.Access["aws-auto"] = &config.AccessEntry{None: true}
-	cfg.AWS.Templates = map[string]aws.Template{"test-role": {SourceIPs: []string{"93.184.216.0/24"}}}
+	cfg.AWS.RoleARN = "arn:aws:iam::123456789012:role/reader"
 	m := newConcManager(t, cfg)
 	peer, _ := enrollTestPeer(t, m)
 	ctx := t.Context()
-	issue := func(ip string) RequestPairResult {
+	issue := func(region string) RequestPairResult {
 		return controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			fmt.Sprintf(`{"pairs":[{"permission":"aws:assume","target":"test-role","source_ip":%q,"lifetime":"1h"}]}`, ip)), http.StatusOK).Pairs[0]
+			fmt.Sprintf(`{"pairs":[{"permission":"aws:ec2:DescribeInstances","target":%q,"lifetime":"1h"}]}`, region)), http.StatusOK).Pairs[0]
 	}
-	a, b, c := issue("93.184.216.34"), issue("93.184.216.35"), issue("93.184.216.36")
+	a, b, c := issue("us-west-2"), issue("us-east-1"), issue("eu-west-1")
 	if a.Outcome != "new" || b.Outcome != "new" || c.Outcome != "new" {
-		t.Fatalf("different IP is not new authority: %+v %+v %+v", a, b, c)
+		t.Fatalf("expected new authority for each region: %+v %+v %+v", a, b, c)
 	}
 	release := func(body string) releaseResult {
 		return controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease, body), http.StatusOK)
@@ -446,11 +445,11 @@ func TestAgentReleaseAWSIPAndID(t *testing.T) {
 	if len(out.Remaining) != 2 || len(out.ReleasedGrantIDs) != 1 || out.ReleasedGrantIDs[0] != c.GrantID {
 		t.Fatalf("release ID = %+v", out)
 	}
-	out = release(`{"pairs":[{"permission":"aws:assume","target":"test-role","source_ip":"93.184.216.34"}]}`)
+	out = release(`{"pairs":[{"permission":"aws:ec2:DescribeInstances","target":"us-west-2"}]}`)
 	if len(out.ReleasedGrantIDs) != 1 || out.ReleasedGrantIDs[0] != a.GrantID || len(out.Remaining) != 0 {
-		t.Fatalf("release IP = %+v", out)
+		t.Fatalf("release region = %+v", out)
 	}
-	out = release(`{"pairs":[{"permission":"aws:assume","target":"test-role"}]}`)
+	out = release(`{"pairs":[{"permission":"aws:ec2:DescribeInstances","target":"us-east-1"}]}`)
 	if len(out.ReleasedGrantIDs) != 1 || out.ReleasedGrantIDs[0] != b.GrantID {
 		t.Fatalf("release pair = %+v", out)
 	}

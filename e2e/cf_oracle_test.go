@@ -3,11 +3,9 @@
 package e2e_test
 
 import (
-	"encoding/json"
 	"io"
 	"io/fs"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -257,26 +255,14 @@ func TestCFOracle(t *testing.T) {
 	t.Run("intent", func(t *testing.T) {
 		const intent = "Manage DNS in example.com only."
 		var decisions atomic.Int32
-		jev := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var payload struct{ State decider.Input }
-			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-				t.Error(err)
-				http.Error(w, "bad request", http.StatusBadRequest)
-				return
-			}
+		jev := newToolDecider(t, func(state decider.Input) bool {
 			decisions.Add(1)
-			req := payload.State.Request
-			if payload.State.Intent != intent || req.Permission != "cloudflare:dns" || req.CloudflareResource == "" {
+			req := state.Request
+			if state.Intent != intent || req.Permission != "cloudflare:dns" || req.CloudflareResource == "" {
 				t.Errorf("unexpected Cloudflare decision: %+v", req)
 			}
-			w.Header().Set("Content-Type", "application/json")
-			if req.Target == "example.com" {
-				io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.95,"deny":0.05},"confidence":0.95}},"model":"jev-1.14.0"}`)
-			} else {
-				io.WriteString(w, `{"answers":{"decision":{"choice":"deny","probabilities":{"approve":0.05,"deny":0.95},"confidence":0.95}},"model":"jev-1.14.0"}`)
-			}
-		}))
-		defer jev.Close()
+			return req.Target == "example.com"
+		})
 		f := newBearerFixtureWithOptions(t, time.Hour, func(cfg *config.Config) {
 			cfg.Deciders = map[string]config.DeciderConfig{
 				"fixture": {Kind: config.DeciderKindJev, Endpoint: jev.URL + "/v1/systemone", Model: "jev-latest", APIKey: secret.New("fixture")},

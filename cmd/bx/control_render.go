@@ -190,16 +190,6 @@ func appendGrantDescriptor(parts []string, grant gwclient.RequestPairResult) []s
 		}
 		parts = append(parts, "scope="+strings.Join(clean, ","))
 	}
-	if grant.SourceIP != "" {
-		parts = append(parts, "source_ip="+gwclient.SanitizeDisplayText(grant.SourceIP))
-	}
-	if len(grant.SourceIPs) > 0 {
-		clean := make([]string, len(grant.SourceIPs))
-		for i, ip := range grant.SourceIPs {
-			clean[i] = gwclient.SanitizeDisplayText(ip)
-		}
-		parts = append(parts, "source_ips="+strings.Join(clean, ","))
-	}
 	return parts
 }
 
@@ -372,31 +362,6 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 					bases[i] = gwclient.EscapeDisplayName(b)
 				}
 				parts = append(parts, "allowed_bases="+strings.Join(bases, ","))
-			}
-			fmt.Fprintf(w, "  %s\n", strings.Join(parts, " "))
-		}
-	}
-
-	if len(caps.AWSTemplates) > 0 {
-		fmt.Fprintf(w, "aws_templates: %d\n", len(caps.AWSTemplates))
-		for _, t := range caps.AWSTemplates {
-			var parts []string
-			parts = append(parts, gwclient.SanitizeDisplayText(t.Name))
-			parts = append(parts, fmt.Sprintf("source_ip_from_agent=%t", t.SourceIPFromAgent))
-			if len(t.SourceIPs) > 0 {
-				parts = append(parts, "source_ips="+gwclient.SanitizeDisplayText(strings.Join(t.SourceIPs, ",")))
-			}
-			if len(t.AllowedRegions) > 0 {
-				parts = append(parts, "allowed_regions="+gwclient.SanitizeDisplayText(strings.Join(t.AllowedRegions, ",")))
-			}
-			if t.Refused {
-				parts = append(parts, "refused=true")
-			}
-			if len(t.AllowedTargets) > 0 {
-				parts = append(parts, "allowed_targets="+gwclient.SanitizeDisplayText(strings.Join(t.AllowedTargets, ",")))
-			}
-			if t.Description != "" {
-				parts = append(parts, "- "+gwclient.SanitizeDisplayText(t.Description))
 			}
 			fmt.Fprintf(w, "  %s\n", strings.Join(parts, " "))
 		}
@@ -599,7 +564,8 @@ var catalogPlaceholderTokens = []string{
 	"<record-name>",
 	"<label>",
 	"<value>",
-	"<template>",
+	"<region>",
+	"<arn>",
 	"<zone or account>",
 	"<target>",
 }

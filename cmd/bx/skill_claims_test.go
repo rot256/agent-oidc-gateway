@@ -64,21 +64,16 @@ const (
 	// skillStoredHolder stands for the reference of a secret another agent
 	// stored.
 	skillStoredHolder = "bxref:stored/<id>"
-	// skillAgentPublicIP stands for the agent's public address: what an
-	// explicit --source-ip <ip> gives and what gw add looks up by default.
-	skillAgentPublicIP = "1.2.3.4"
 )
 
 // skillPlaceholders are replaced by names from examples/baxter.yaml.
 var skillPlaceholders = strings.NewReplacer(
 	"OWNER/REPO", "acme/widgets",
 	"OWNER/NUMBER", "acme/7",
-	"<template>", "example-role",
 	"<box>", "box1",
 	"<account>", "agent",
 	"<raw-secret>", "deploy-key",
 	"<secret>", "example-api",
-	"<ip>", skillAgentPublicIP,
 )
 
 // gwAddMention finds `gw add` anywhere in the command part of a code line,
@@ -308,19 +303,6 @@ type skillOutcome struct {
 func (g *skillGateway) add(t *testing.T, cmd addCommand) skillOutcome {
 	t.Helper()
 	in := cmd.input
-	if cmd.lookupSourceIP {
-		res := g.call(t, http.MethodGet, gwclient.RouteCapabilities, nil)
-		if res.Code != http.StatusOK {
-			t.Fatalf("capabilities: HTTP %d: %s", res.Code, res.Body)
-		}
-		var caps gwclient.CapabilitiesResponse
-		if err := json.Unmarshal(res.Body.Bytes(), &caps); err != nil {
-			t.Fatalf("capabilities: %v", err)
-		}
-		for _, i := range awsAutoSourceIPIndicesForAgent(in.Pairs, caps.AWSTemplates, caps.Capabilities, caps.Name) {
-			in.Pairs[i].SourceIP = skillAgentPublicIP
-		}
-	}
 	body, err := json.Marshal(in)
 	if err != nil {
 		t.Fatal(err)

@@ -97,7 +97,7 @@ func TestIntentB3AutoGrantClampedToIntentLifetimeAndDeciderSeesTerms(t *testing.
 		t.Fatalf("decider state unexpectedly included rule_ceiling: %+v", stateMap)
 	}
 	reqMap := stateMap["request"].(map[string]any)
-	for _, forbid := range []string{"lifetime", "refresh", "max_lifetime", "max_redemptions", "source_ip"} {
+	for _, forbid := range []string{"lifetime", "refresh", "max_lifetime", "max_redemptions"} {
 		if _, exists := reqMap[forbid]; exists {
 			t.Fatalf("decider state.request unexpectedly included %q: %+v", forbid, reqMap)
 		}

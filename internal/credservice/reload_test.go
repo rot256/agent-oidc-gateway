@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
@@ -162,119 +161,35 @@ func TestReloadForwardingChangeExpiresPendingRequest(t *testing.T) {
 	}
 }
 
-func TestAWSAgentSourceIPApprovalTermsDigest(t *testing.T) {
+func TestAWSRoleChangeRetiresOnlyAWSAuthority(t *testing.T) {
 	cfg := testConfig()
-	cfg.CredentialGroups = map[string][]string{"aws": {"aws:assume role"}}
-	cfg.Access = map[string]*config.AccessEntry{"aws": {Principals: []string{"user:alice"}}}
-	cfg.AWS.Templates = map[string]aws.Template{
-		"role": {
-			RoleARN:           "arn:aws:iam::123456789012:role/role",
-			SessionPolicy:     "{}",
-			SourceIPs:         []string{"93.184.216.0/24"},
-			SourceIPFromAgent: new(true),
-		},
-	}
-	mgr, core := reloadTestCore(t, cfg)
-	ctx := t.Context()
-	identity := newTestIdentity(t, mgr)
-
-	reqA, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
-		Pairs: []PairInput{{Permission: "aws:assume", Target: "role", SourceIP: "93.184.216.34"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	identityB := newTestIdentity(t, mgr)
-	reqB, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identityB,
-		Pairs: []PairInput{{Permission: "aws:assume", Target: "role", SourceIP: "93.184.216.35"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	viewA, err := mgr.ApprovePageView(ctx, reqA.RequestID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(viewA.PairViews) != 1 || !viewA.PairViews[0].AWSIPLocked || !slices.Equal(viewA.PairViews[0].AWSSourceIPs, []string{"93.184.216.0/24"}) || viewA.PairViews[0].AWSSourceIP != "93.184.216.34" {
-		t.Fatalf("unexpected ApprovePageView for agent IP: %+v", viewA.PairViews)
-	}
-
-	// Same request ID with a different source_ip must produce a different digest.
-	core.mu.RLock()
-	now := core.now().UTC()
-	specsA := core.approvalSpecsLocked(core.pendingByID[reqA.RequestID], core.sessionsByID[reqA.SessionID], now)
-	specsB := core.approvalSpecsLocked(core.pendingByID[reqB.RequestID], core.sessionsByID[reqB.SessionID], now)
-	core.mu.RUnlock()
-	if approvalTerms(reqA.RequestID, specsA) == approvalTerms(reqA.RequestID, specsB) {
-		t.Fatal("approvalTerms digest did not change when source_ip changed")
-	}
-
-	// Submitting wrong terms fails with ErrApprovalTermsChanged; matching terms succeeds and stores the IP on the lease.
-	if _, err := mgr.ApproveRequest(WithApprovalTerms(WithRequestNonce(ctx, viewA.RequestNonce), approvalTerms(reqA.RequestID, specsB)), reqA.RequestID, "alice", nil); !errors.Is(err, ErrApprovalTermsChanged) {
-		t.Fatalf("mismatched source_ip terms error = %v, want ErrApprovalTermsChanged", err)
-	}
-	approved, err := mgr.ApproveRequest(viewApproveCtx(ctx, viewA), reqA.RequestID, "alice", nil)
-	if err != nil {
-		t.Fatalf("approve with matching terms: %v", err)
-	}
-	core.mu.RLock()
-	g := core.sessionsByID[reqA.SessionID].grants[approved.GrantID]
-	boundIP := g.awsLease.SourceIP
-	core.mu.RUnlock()
-	if boundIP != "93.184.216.34" {
-		t.Fatalf("approved grant lease SourceIP = %q, want 93.184.216.34", boundIP)
-	}
-}
-
-// An approval-free AWS rule is standing access even when its template takes
-// the agent's source IP and sets no source-ips: the operator decided.
-func TestAWSApprovalFreeWithoutCeilingIsStanding(t *testing.T) {
-	cfg := testConfig()
-	cfg.CredentialGroups = map[string][]string{"aws-auto": {"aws:assume agent-only"}}
-	cfg.Access = map[string]*config.AccessEntry{"aws-auto": {None: true}}
-	cfg.AWS.Templates = map[string]aws.Template{
-		"agent-only": {RoleARN: "arn:aws:iam::123456789012:role/agent-only", SessionPolicy: "{}"},
-	}
-	mgr, _ := reloadTestCore(t, cfg)
-	identity := newTestIdentity(t, mgr)
-	res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: identity,
-		Pairs: []PairInput{{Permission: "aws:assume", Target: "agent-only", SourceIP: "93.184.216.34"}},
-	})
-	if err != nil || len(res.Outcomes) != 1 || res.Outcomes[0].Outcome != PairOutcomeStanding {
-		t.Fatalf("approval-free AWS without a source_ips limit: %+v, %v", res, err)
-	}
-	if standing, _ := mgr.Config().StandingRules(""); !slices.Contains(standing, config.RuleSummary{Permission: "aws:assume", Target: "agent-only"}) {
-		t.Fatalf("approval-free AWS rule not listed as standing: %+v", standing)
-	}
-}
-
-func TestAWSReloadRevokesGrantWhenSourceIPsOrAgentModeChanges(t *testing.T) {
-	cfg := testConfig()
+	cfg.AWS.RoleARN = "arn:aws:iam::123456789012:role/first"
 	cfg.CredentialGroups = map[string][]string{
-		"aws-auto": {"aws:assume locked", "aws:assume keep"}, "aws-manual": {"aws:assume pending"},
+		"aws-auto": {"aws:ec2:DescribeInstances us-east-1", "sign:commit"}, "aws-manual": {"aws:ec2:DescribeVpcs us-east-1"},
 	}
 	cfg.Access = map[string]*config.AccessEntry{
 		"aws-auto": {None: true}, "aws-manual": {Principals: []string{"user:alice"}},
-	}
-	cfg.AWS.Templates = map[string]aws.Template{
-		"locked":  {RoleARN: "arn:aws:iam::123456789012:role/locked", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24"}, SourceIPFromAgent: new(false)},
-		"keep":    {RoleARN: "arn:aws:iam::123456789012:role/keep", SessionPolicy: "{}", SourceIPs: []string{"1.1.1.0/24"}, SourceIPFromAgent: new(false)},
-		"pending": {RoleARN: "arn:aws:iam::123456789012:role/pending", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24"}, SourceIPFromAgent: new(false)},
 	}
 	mgr, core := reloadTestCore(t, cfg)
 	peer, identity := enrollTestPeer(t, mgr)
 	ctx := t.Context()
 	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Lifetime: "default", Pairs: []PairInput{
-		{Permission: "aws:assume", Target: "locked"},
-		{Permission: "aws:assume", Target: "keep"},
-		{Permission: "aws:assume", Target: "pending"},
+		{Permission: "aws:ec2:DescribeInstances", Target: "us-east-1"},
+		{Permission: "sign:commit"},
+		{Permission: "aws:ec2:DescribeVpcs", Target: "us-east-1"},
 	}})
 	if err != nil || len(res.AutoGrantedPairs) != 2 || res.RequestID == "" {
 		t.Fatalf("initial AWS request: %+v, %v", res, err)
 	}
-	lockedPair, keepPair := awsPair("locked"), awsPair("keep")
-	lockedUse, err := mgr.Authorize(ctx, identity, lockedPair)
+	regionPair, err := grants.ParsePair("aws:ec2:DescribeInstances", "us-east-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepPair, err := grants.ParsePair("sign:commit", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	regionUse, err := mgr.Authorize(ctx, identity, regionPair)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,114 +199,21 @@ func TestAWSReloadRevokesGrantWhenSourceIPsOrAgentModeChanges(t *testing.T) {
 	}
 
 	next := *cfg
-	next.AWS.Templates = maps.Clone(cfg.AWS.Templates)
-	locked := next.AWS.Templates["locked"]
-	locked.SourceIPs = []string{"93.184.216.0/25"}
-	next.AWS.Templates["locked"] = locked
-	pend := next.AWS.Templates["pending"]
-	pend.SourceIPFromAgent = new(true)
-	next.AWS.Templates["pending"] = pend
+	next.AWS.RoleARN = "arn:aws:iam::123456789012:role/second"
 	if err := mgr.applyConfig(core, &next, nil); err != nil {
 		t.Fatal(err)
 	}
 	assertPendingRetired(t, mgr, res.RequestID)
-	if !isClosed(lockedUse.Done) || isClosed(keepUse.Done) {
+	if !isClosed(regionUse.Done) || isClosed(keepUse.Done) {
 		t.Fatal("AWS reload did not retire only the changed grant")
 	}
 	fresh := admitTestPeer(t, mgr, peer)
-	if _, err := mgr.Authorize(ctx, fresh, lockedPair); !errors.Is(err, ErrAccessDenied) {
-		t.Fatalf("changed AWS grant survived: %v", err)
+	if renewed, err := mgr.Authorize(ctx, fresh, regionPair); err != nil || renewed.GrantID == regionUse.GrantID {
+		t.Fatalf("expected new standing authority under the new role: %+v, %v", renewed, err)
 	}
 	after, err := mgr.Authorize(ctx, fresh, keepPair)
 	if err != nil || after.GrantID != keepUse.GrantID {
-		t.Fatalf("unchanged AWS grant did not survive: %+v, %v", after, err)
-	}
-}
-
-func awsPair(template string) grants.Pair {
-	return grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: template}}}
-}
-
-func TestAWSReloadPureCIDRReorderPreservesAuthority(t *testing.T) {
-	cfg := testConfig()
-	cfg.CredentialGroups["aws-auto"] = []string{"aws:assume live"}
-	cfg.CredentialGroups["aws-manual"] = []string{"aws:assume pending"}
-	cfg.Access["aws-auto"] = &config.AccessEntry{None: true}
-	cfg.Access["aws-manual"] = &config.AccessEntry{Principals: []string{"user:alice"}}
-	cfg.AWS.Templates = map[string]aws.Template{
-		"live":    {RoleARN: "arn:aws:iam::123456789012:role/live", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24", "2606:2800:220::/48"}, SourceIPFromAgent: new(false)},
-		"pending": {RoleARN: "arn:aws:iam::123456789012:role/pending", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24", "2606:2800:220::/48"}, SourceIPFromAgent: new(false)},
-	}
-	mgr, core := reloadTestCore(t, cfg)
-	peer, identity := enrollTestPeer(t, mgr)
-	ctx := t.Context()
-	req, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{
-		{Permission: "aws:assume", Target: "live", Lifetime: "never"},
-		{Permission: "aws:assume", Target: "pending"},
-	}})
-	if err != nil || len(req.AutoGrantedPairs) != 1 || req.Status != RequestPending {
-		t.Fatalf("request: %+v, %v", req, err)
-	}
-	before, err := mgr.Authorize(ctx, identity, awsPair("live"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	approval, err := mgr.ApprovePageView(ctx, req.RequestID)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	next := *cfg
-	next.AWS.Templates = maps.Clone(cfg.AWS.Templates)
-	for name, template := range next.AWS.Templates {
-		template.SourceIPs = []string{"2606:2800:220::/48", "93.184.216.0/24"}
-		next.AWS.Templates[name] = template
-	}
-	if err := mgr.applyConfig(core, &next, nil); err != nil {
-		t.Fatal(err)
-	}
-	after, err := mgr.Authorize(ctx, admitTestPeer(t, mgr, peer), awsPair("live"))
-	if err != nil || after.GrantID != before.GrantID || isClosed(before.Done) {
-		t.Fatalf("CIDR reorder changed live authority: %+v, %v", after, err)
-	}
-	view, err := mgr.ApprovePageView(ctx, req.RequestID)
-	if err != nil || view.State != RequestPending || view.Terms != approval.Terms {
-		t.Fatalf("CIDR reorder changed pending authority: %+v, %v", view, err)
-	}
-}
-
-func TestAWSReloadUnsetToExplicitTruePreservesAuthority(t *testing.T) {
-	cfg := testConfig()
-	cfg.CredentialGroups["aws-auto"] = []string{"aws:assume live"}
-	cfg.Access["aws-auto"] = &config.AccessEntry{None: true}
-	cfg.AWS.Templates = map[string]aws.Template{
-		"live": {RoleARN: "arn:aws:iam::123456789012:role/live", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24"}},
-	}
-	mgr, core := reloadTestCore(t, cfg)
-	peer, identity := enrollTestPeer(t, mgr)
-	ctx := t.Context()
-	req, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{
-		{Permission: "aws:assume", Target: "live", SourceIP: "93.184.216.34", Lifetime: "never"},
-	}})
-	if err != nil || len(req.AutoGrantedPairs) != 1 {
-		t.Fatalf("request: %+v, %v", req, err)
-	}
-	before, err := mgr.Authorize(ctx, identity, awsPair("live"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	next := *cfg
-	next.AWS.Templates = maps.Clone(cfg.AWS.Templates)
-	tmpl := next.AWS.Templates["live"]
-	tmpl.SourceIPFromAgent = new(true)
-	next.AWS.Templates["live"] = tmpl
-	if err := mgr.applyConfig(core, &next, nil); err != nil {
-		t.Fatal(err)
-	}
-	after, err := mgr.Authorize(ctx, admitTestPeer(t, mgr, peer), awsPair("live"))
-	if err != nil || after.GrantID != before.GrantID || isClosed(before.Done) {
-		t.Fatalf("unset -> explicit true reload revoked live authority: %+v, %v", after, err)
+		t.Fatalf("unchanged signing grant did not survive: %+v, %v", after, err)
 	}
 }
 

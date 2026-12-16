@@ -85,7 +85,7 @@ func TestCapabilitiesReviewStrictDiagnosticsAndCatalog(t *testing.T) {
 	}{
 		{"old_rule_shorthand", "github:contents:read *", "github:read *", "permission"},
 		{"old_capability_member", "github:contents:read={repo}", "github:read={repo}", "permission"},
-		{"missing_aws_template", "github:contents:read={repo}", "aws:assume=missing-example", ""},
+		{"invalid_aws_region", "github:contents:read={repo}", "aws:ec2:DescribeInstances=missing-example", ""},
 	} {
 		t.Run(v.name, func(t *testing.T) {
 			input := strings.Replace(raw, v.from, v.to, 1)
@@ -188,12 +188,12 @@ func TestCapabilitiesReviewCatalogDynamicAgent(t *testing.T) {
 		pair, agent string
 		ok          bool
 	}{
-		{"aws:assume=example-role", "example", true},
+		{"aws:ec2:DescribeInstances=us-east-1", "example", true},
 		{"token:raw=deploy-key", "deploy", true},
-		{"aws:assume={agent}-role", "example", true},
+		{"aws:s3:GetObject=us-east-1@arn:aws:s3:::example-bucket/{agent}/file", "example", true},
 		{"token:raw={agent}-key", "deploy", true},
 		{"token:raw=absent-key", "deploy", false},
-		{"aws:assume=absent-role", "example", false},
+		{"aws:ec2:DescribeInstances=absent-role", "example", false},
 	} {
 		t.Run(x.pair, func(t *testing.T) {
 			perm, target, _ := strings.Cut(strings.ReplaceAll(x.pair, "{agent}", x.agent), "=")
@@ -476,8 +476,8 @@ func TestCapabilitiesReviewTemplateCatalogValidation(t *testing.T) {
 		{"hcloud:dns=absent/example.com/{agent}", "worker", false},
 		{"hcloud:dns=absent/{agent}.example.com", "worker", false},
 		{"hcloud:dns={agent}/example.com", "staging", true},
-		{"aws:assume=example-role@arn:aws:s3:::{agent}", "worker", true},
-		{"aws:assume=absent@arn:aws:s3:::{agent}", "worker", false},
+		{"aws:s3:ListBucket=us-east-1@arn:aws:s3:::{agent}", "worker", true},
+		{"aws:s3:ListBucket=absent@arn:aws:s3:::{agent}", "worker", false},
 	} {
 		t.Run(x.pair, func(t *testing.T) {
 			perm, target, _ := strings.Cut(strings.ReplaceAll(x.pair, "{agent}", x.agent), "=")

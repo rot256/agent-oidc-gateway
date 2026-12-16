@@ -57,7 +57,6 @@ type testGateway struct {
 	checkHits   atomic.Int64
 	renewHits   atomic.Int64
 	capsHits    atomic.Int64
-	awsHits     atomic.Int64
 
 	liveGrants               []RequestPairResult
 	signingPublicKey         string
@@ -68,7 +67,6 @@ type testGateway struct {
 	signTagRequiresIntent    bool
 	signHandler              http.HandlerFunc
 	renewHandler             http.HandlerFunc
-	awsHandler               http.HandlerFunc
 	rawHandler               http.HandlerFunc
 
 	onClientHello func(*tls.ClientHelloInfo) error
@@ -290,23 +288,6 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 	mux.HandleFunc("POST /gw/v1/sign/", func(w http.ResponseWriter, r *http.Request) {
 		gw.mu.Lock()
 		h := gw.signHandler
-		gw.mu.Unlock()
-		if h == nil {
-			http.NotFound(w, r)
-			return
-		}
-		h(w, r)
-	})
-	mux.HandleFunc("/gw/v1/aws/credentials", func(w http.ResponseWriter, r *http.Request) {
-		gw.awsHits.Add(1)
-		if _, apiErr := gw.svc.AuthenticateRequest(r); apiErr != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(apiErr.Status)
-			fmt.Fprintf(w, `{"error":{"code":%q,"message":%q}}`, apiErr.Code, apiErr.Message)
-			return
-		}
-		gw.mu.Lock()
-		h := gw.awsHandler
 		gw.mu.Unlock()
 		if h == nil {
 			http.NotFound(w, r)
@@ -726,17 +707,6 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 
 	// Init must not create a cfg/ directory; plant a generated config file to verify
 	// pruning removes cfg/ cleanly on rotation.
-	cfgDir := filepath.Join(gwDir, "gens", first.Generation, "cfg")
-	if _, err := os.Stat(cfgDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("Init unexpectedly created cfg/ directory: %v", err)
-	}
-	if err := os.Mkdir(cfgDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	cfgPath := filepath.Join(cfgDir, awsConfigFilename)
-	if err := os.WriteFile(cfgPath, []byte("[default]\nregion=us-west-2\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	// 1. Active same-origin identity: bx init keeps it.
 	if res, err := Init(context.Background(), InitOptions{
@@ -842,9 +812,6 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 		Now:                gw.Now,
 	}); !errors.Is(err, ErrGenerationRetired) {
 		t.Fatalf("expected ErrGenerationRetired for ExpectedGeneration=%s, got %v", first.Generation, err)
-	}
-	if _, err := os.Stat(cfgPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("retired generation cfg still exists: %v", err)
 	}
 
 	// 6. Client disabled via cutoff: mTLS probe returns 403 client_disabled,
@@ -1065,18 +1032,12 @@ func TestE2EEnrollmentPrunesGenerations(t *testing.T) {
 	if got := warnings.String(); !strings.HasPrefix(got, "bx: warning: could not remove old workspace identities") || strings.Count(got, "\n") != 1 {
 		t.Fatalf("want one cleanup warning, got %q", got)
 	}
-	loadedThird, err := ws.LoadGeneration(third.Generation)
+	_, err = ws.LoadGeneration(third.Generation)
 	if err != nil {
 		t.Fatalf("new generation unusable after prune failure: %v", err)
 	}
-	if _, err := ws.ensureAWSHome(t.Context(), loadedThird); err != nil {
-		t.Fatalf("new AWS home unusable after prune failure: %v", err)
-	}
 	if _, err := ws.LoadGeneration(second.Generation); !errors.Is(err, ErrGenerationRetired) {
 		t.Fatalf("load retired generation = %v, want ErrGenerationRetired", err)
-	}
-	if _, err := ws.ensureAWSHome(t.Context(), &LoadedGeneration{ID: second.Generation}); !errors.Is(err, ErrGenerationRetired) {
-		t.Fatalf("AWS home setup for retired generation = %v, want ErrGenerationRetired", err)
 	}
 	// An unexpired same-origin identity would normally trigger a capabilities
 	// probe. Cleanup refusal must happen before any Baxter request.

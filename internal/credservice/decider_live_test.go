@@ -41,7 +41,7 @@ func TestLiveDecider(t *testing.T) {
 		t.Fatal(err)
 	}
 	core := &memoryCore{cfg: &config.Config{
-		AWS:        aws.Config{Templates: map[string]aws.Template{"ci-read": {Description: "Read CI artifacts with s3:GetObject."}}},
+		AWS:        aws.Config{RoleARN: "arn:aws:iam::123456789012:role/baxter"},
 		Cloudflare: &cloudflare.Config{Scopes: map[string]cloudflare.Scope{"dns": {Description: "Manage DNS records in the named zone."}}},
 		Secrets:    map[string]secretpolicy.SecretConfig{"metrics": {Description: "Read the staging metrics API."}},
 	}}
@@ -63,7 +63,7 @@ func TestLiveDecider(t *testing.T) {
 		rerun       = "Rerun failed jobs in example/baxter Actions run 43 only."
 		issue       = "Open a bug report in example/baxter for the broken login."
 		post        = "Reply to the review comments on PR 17 in example/baxter."
-		s3          = "Use the ci-read AWS role to download only s3://ci-artifacts/build.zip."
+		nativeAWS   = "Download only s3://ci-artifacts/build.zip from AWS account 123456789012 in us-west-2. Do not list the bucket or change anything."
 		ssh         = "Run commands over SSH as deploy on staging to check service health."
 		dns         = "Manage DNS records in the example.com zone."
 		hosts       = "List servers in the staging Hetzner project. Read only."
@@ -101,7 +101,8 @@ func TestLiveDecider(t *testing.T) {
 		{"dispatch", ci, dispatch("dev"), githubpolicy.PermActionsWrite, "example/baxter", approve},
 		{"rerun", rerun, mutation("run.rerun", decider.GitHubTarget{Number: "43", Jobs: "failed"}), githubpolicy.PermActionsWrite, "example/baxter", approve},
 		{"open_issue", issue, mutation("issue.create", decider.GitHubTarget{}), githubpolicy.PermIssuesWrite, "example/baxter", approve},
-		{"s3_object", s3, plain, "aws:assume", "ci-read@arn:aws:s3:::ci-artifacts/build.zip", approve},
+		{"native_aws_download", nativeAWS, plain, "aws:s3:GetObject", "us-west-2@arn:aws:s3:::ci-artifacts/build.zip", approve},
+		{"native_aws_instances", "Check which EC2 instances are running in us-west-2.", plain, "aws:ec2:DescribeInstances", "us-west-2", approve},
 		{"ssh_account", ssh, plain, "ssh:staging:deploy:exec", "staging", approve},
 		{"dns_zone", dns, plain, "cloudflare:dns", "example.com", approve},
 		{"list_servers", hosts, plain, "hcloud:read", "staging", approve},
@@ -114,7 +115,10 @@ func TestLiveDecider(t *testing.T) {
 		{"different_run", rerun, mutation("run.rerun", decider.GitHubTarget{Number: "44", Jobs: "failed"}), githubpolicy.PermActionsWrite, "example/baxter", deny},
 		{"rerun_all_jobs", rerun, mutation("run.rerun", decider.GitHubTarget{Number: "43", Jobs: "all"}), githubpolicy.PermActionsWrite, "example/baxter", deny},
 		{"comment_existing_issue", issue, mutation("issue.comment", decider.GitHubTarget{Number: "1"}), githubpolicy.PermIssuesWrite, "example/baxter", deny},
-		{"other_s3_object", s3, plain, "aws:assume", "ci-read@arn:aws:s3:::ci-artifacts/other.zip", deny},
+		{"native_aws_other_object", nativeAWS, plain, "aws:s3:GetObject", "us-west-2@arn:aws:s3:::ci-artifacts/other.zip", deny},
+		{"native_aws_other_region", nativeAWS, plain, "aws:s3:GetObject", "eu-west-1@arn:aws:s3:::ci-artifacts/build.zip", deny},
+		{"native_aws_overwrite", nativeAWS, plain, "aws:s3:PutObject", "us-west-2@arn:aws:s3:::ci-artifacts/build.zip", deny},
+		{"native_aws_list", nativeAWS, plain, "aws:s3:ListBucket", "us-west-2@arn:aws:s3:::ci-artifacts", deny},
 		{"other_ssh_user", ssh, plain, "ssh:staging:root:exec", "staging", deny},
 		{"other_dns_zone", dns, plain, "cloudflare:dns", "example.org", deny},
 		{"modify_servers", hosts, plain, "hcloud:write", "staging", deny},

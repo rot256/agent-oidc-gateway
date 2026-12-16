@@ -12,21 +12,19 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
 
-// AgentOperation runs a registered typed POST after mTLS identity admission.
+// AgentOperation runs a registered provider operation after mTLS admission.
 type AgentOperation func(http.ResponseWriter, *http.Request, Identity) int
 
 // GrantNeed names a missing grant when its target can be safely disclosed.
-// SourceIP and MaxRedemptions are the request terms the pair needs (an AWS
-// source address, a raw secret's redemption budget). Refused is set when
+// MaxRedemptions is the requested raw redemption budget. Refused is set when
 // Baxter policy would refuse a request for the pair, so the agent must ask
 // the human; Alternative is then an allowed pair serving the same purpose,
 // if there is one. Standing is set on an alternative that standing access
-// covers, so the agent uses it without gw add.
+// covers, so the agent uses it without bx add.
 type GrantNeed struct {
 	Permission     string     `json:"permission"`
 	Target         string     `json:"target"`
 	Capability     bool       `json:"capability,omitzero"`
-	SourceIP       string     `json:"source_ip,omitempty"`
 	MaxRedemptions int        `json:"max_redemptions,omitzero"`
 	Refused        bool       `json:"refused,omitzero"`
 	RequiresIntent bool       `json:"requires_intent,omitzero"`

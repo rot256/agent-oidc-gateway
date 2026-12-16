@@ -68,9 +68,9 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 	}
 	workerGrants = append(workerGrants, mkWorkerGrant("gr-a1-sign", grants.Pair{Permission: "sign:commit"}, "", 0))
 
-	awsPair := grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS}}
-	awsPair.Target.AWS.Template = "deploy"
-	awsPair.Target.AWS.Resource = "arn:aws:s3:::prod-releases/*"
+	awsPair := grants.Pair{Permission: "aws:s3:GetObject", Target: grants.Target{Kind: grants.TargetAWS}}
+	awsPair.Target.AWS.Region = "us-west-2"
+	awsPair.Target.AWS.Resource = "arn:aws:s3:::prod-releases/release.zip"
 	rawPair := grants.Pair{Permission: "token:raw", Target: grants.Target{Kind: grants.TargetRawSecret, Secret: "webhook-signing-key"}}
 
 	releaseGrants := []credservice.GrantView{
@@ -130,7 +130,6 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 			ExpiresAt: base.Add(time.Hour), AccessDuration: time.Hour, OwnedByActor: true,
 			ReviewPairs: []credservice.ApprovePairView{{
 				Pair: awsPair, AccessDuration: time.Hour,
-				AWSIPLocked: true, AWSSourceIPs: []string{"198.51.100.0/24"}, AWSSourceIP: "198.51.100.42",
 			}},
 		},
 		{

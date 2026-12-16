@@ -6,10 +6,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -48,7 +46,7 @@ func (c *memoryCore) approvalSpecsLocked(pr *pendingRequest, s *sessionState, no
 		if specs[i].spec.lifetimeLabel != "never" {
 			specs[i].spec.resolve(c.cfg.GrantLifetime(specs[i].approvalPair()))
 		}
-		specs[i].awsSourceIPs, specs[i].rawDeliverable = derivedPairTerms(c.cfg, specs[i].pair)
+		specs[i].rawDeliverable = canDeliverRaw(c.cfg, specs[i].pair)
 		specs[i].scope = hetznerGrantScope(specs[i].pair, scopePairs)
 	}
 	return specs
@@ -142,16 +140,7 @@ func approvalTerms(requestID string, specs []pairWithSpec) string {
 	fmt.Fprintf(digest, "%q\n", requestID)
 	for _, ps := range specs {
 		pair, spec := ps.pair, ps.spec
-		switch {
-		case ps.awsSourceIP != "" && len(ps.awsSourceIPs) > 0:
-			fmt.Fprintf(digest, "%q %q %d %q %t %q ceiling:%q\n", pair.Permission, pair.Target.String(), spec.accessDur, spec.lifetimeLabel, spec.refresh, ps.awsSourceIP, strings.Join(ps.awsSourceIPs, ","))
-		case ps.awsSourceIP != "":
-			fmt.Fprintf(digest, "%q %q %d %q %t %q\n", pair.Permission, pair.Target.String(), spec.accessDur, spec.lifetimeLabel, spec.refresh, ps.awsSourceIP)
-		case len(ps.awsSourceIPs) > 0:
-			fmt.Fprintf(digest, "%q %q %d %q %t fixed:%q\n", pair.Permission, pair.Target.String(), spec.accessDur, spec.lifetimeLabel, spec.refresh, strings.Join(ps.awsSourceIPs, ","))
-		default:
-			fmt.Fprintf(digest, "%q %q %d %q %t\n", pair.Permission, pair.Target.String(), spec.accessDur, spec.lifetimeLabel, spec.refresh)
-		}
+		fmt.Fprintf(digest, "%q %q %d %q %t\n", pair.Permission, pair.Target.String(), spec.accessDur, spec.lifetimeLabel, spec.refresh)
 		if spec.maxDur > 0 {
 			fmt.Fprintf(digest, "max_lifetime %d\n", spec.maxDur)
 		}
@@ -374,9 +363,6 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID, actor strin
 			CloudflareResource: ps.cloudflareResource,
 			Pair:               ps.pair, AccessDuration: ps.spec.accessDur, MaxLifetime: ps.spec.maxDur,
 			Lifetime: ps.spec.lifetimeLabel, Refresh: ps.spec.refresh,
-			AWSIPLocked:           len(ps.awsSourceIPs) > 0 || ps.awsSourceIP != "",
-			AWSSourceIPs:          slices.Clone(ps.awsSourceIPs),
-			AWSSourceIP:           ps.awsSourceIP,
 			Scope:                 slices.Clone(ps.scope),
 			Extension:             coverage[i].extension,
 			RawDeliverable:        ps.rawDeliverable,
@@ -736,9 +722,6 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		s.grantOrder = append(s.grantOrder, grantID)
 		c.indexGrantLocked(s, g)
 		c.scheduleGrantExpiryLocked(g, now)
-		if aws.IsPermission(item.pair.Permission) {
-			g.awsLease = aws.NewLease(item.pair.Target.AWS, item.awsSourceIP)
-		}
 
 		earliestExp = earliestDeadline(earliestExp, expiresAt)
 		c.queueInfoLocked("grant_approved", append(append([]any{

@@ -130,7 +130,7 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 	}
 
 	if aws.IsPermission(permission) {
-		target, err := aws.ParseGrantTarget(rawTarget, awsTemplates(cat))
+		target, err := aws.ParseTarget(permission, rawTarget)
 		if err != nil {
 			return Pair{}, err
 		}
@@ -174,18 +174,6 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 	}
 
 	return Pair{}, fmt.Errorf("%w %q", ErrUnknownPermission, permission)
-}
-
-// awsTemplates returns the configured AWS templates, or nil (syntax only)
-// for a nil catalog. A catalog without AWS templates yields an empty set.
-func awsTemplates(cat *Catalog) map[string]struct{} {
-	if cat == nil {
-		return nil
-	}
-	if cat.AWSTemplates == nil {
-		return map[string]struct{}{}
-	}
-	return cat.AWSTemplates
 }
 
 // Covers reports whether held grants the requested pair, including any

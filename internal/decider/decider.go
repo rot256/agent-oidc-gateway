@@ -59,8 +59,8 @@ const (
 
 // Input is the complete, minimal structured state sent to a decider.
 // Only the owner-approved intent text and minimal structured request fields
-// are included; Baxter enforces the rule ceiling and all lifetime, refresh,
-// redemption-budget, and AWS source-IP constraints itself.
+// are included. Baxter enforces the rule ceiling, lifetime, refresh and
+// redemption budget locally.
 type Input struct {
 	Intent  string      `json:"intent"`
 	Request RequestInfo `json:"request"`
@@ -85,6 +85,7 @@ type RequestInfo struct {
 	HetznerScope       string `json:"hetzner_scope,omitempty"`
 	CloudflareResource string `json:"cloudflare_resource,omitempty"`
 	AWSResource        string `json:"aws_resource,omitempty"`
+	AWSRegion          string `json:"aws_region,omitempty"`
 }
 
 // GitHubTarget qualifies a write with the validated branches of a new PR,

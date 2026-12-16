@@ -353,11 +353,6 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{if and .CloudflareResource (not .HideVerifiedID)}}
 <span class="term">{{.EvidenceKind}} ID <code>{{.CloudflareResource}}</code> (verified when requested)</span>
 {{end}}
-{{if .AllowedIPs}}
-<span class="term">{{if .ReportedIP}}Configured IP Ceiling{{else}}Allowed IPs{{end}} <code>{{.AllowedIPs}}</code></span>
-{{else if and .IPRestricted (not .ReportedIP)}}
-<span class="term">Credentials are IP-restricted.</span>
-{{end}}
 {{$hasTip := ne .WarningTipID ""}}
 {{range .Warnings}}{{if not (and $hasTip .SkipWithTip)}}{{template "permissionWarning" .}}{{end}}{{end}}
 {{if and (not .StoredGone) .StoredBy}}

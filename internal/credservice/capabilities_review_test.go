@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
@@ -88,26 +87,6 @@ func TestCapabilitiesReviewBatchApproverDiscovery(t *testing.T) {
 	_, reqErr := m.RequestAccess(t.Context(), RequestAccessInput{Identity: id, Pairs: []PairInput{{Permission: "read", Target: "acme/app"}}})
 	if len(c.Capabilities) > 0 && reqErr != nil {
 		t.Errorf("unrequestable capability listed: caps=%v err=%v", c.Capabilities, reqErr)
-	}
-}
-
-func TestCapabilitiesReviewMixedAWSSourceIP(t *testing.T) {
-	cfg := testConfig()
-	cfg.CredentialGroups = map[string][]string{"deploy-group": {"deploy"}}
-	cfg.Access = map[string]*config.AccessEntry{"deploy-group": {Principals: []string{"user:alice"}}}
-	cfg.AWS.Templates = map[string]aws.Template{
-		"role": {RoleARN: "arn:aws:iam::123456789012:role/role", SessionPolicy: "{}", SourceIPFromAgent: new(true)},
-	}
-	cfg.Capabilities = map[string]config.CapabilityConfig{
-		"deploy": {Description: "Deploy", Pairs: []string{"aws:assume=role", "sign:commit"}},
-	}
-	m, _ := reloadTestCore(t, cfg)
-	id := newTestIdentity(t, m)
-	if _, err := m.RequestAccess(t.Context(), RequestAccessInput{Identity: id, Pairs: []PairInput{{Permission: "deploy"}}}); err == nil {
-		t.Fatal("missing source IP unexpectedly accepted")
-	}
-	if _, err := m.RequestAccess(t.Context(), RequestAccessInput{Identity: id, Pairs: []PairInput{{Permission: "deploy", SourceIP: "93.184.216.34"}}}); err != nil {
-		t.Errorf("valid explicit source IP rejected: %v", err)
 	}
 }
 
@@ -220,34 +199,14 @@ func TestCapabilitiesReviewExpansionDedupAndDefaults(t *testing.T) {
 		t.Fatalf("colliding expansion = (%+v, %v), want 1 pending pair", res, err)
 	}
 
-	// JSON defaults path for mixed AWS + signing capability, plus rejection when
-	// no member consumes source_ip or max_redemptions.
-	awsCfg := testConfig()
-	awsCfg.CredentialGroups = map[string][]string{"g": {"deploy", "plain"}}
-	awsCfg.Access = map[string]*config.AccessEntry{"g": {Principals: []string{"user:alice"}}}
-	awsCfg.AWS.Templates = map[string]aws.Template{
-		"role": {RoleARN: "arn:aws:iam::123456789012:role/role", SessionPolicy: "{}", SourceIPFromAgent: new(true)},
+	plainCfg := testConfig()
+	plainCfg.CredentialGroups = map[string][]string{"g": {"plain"}}
+	plainCfg.Access = map[string]*config.AccessEntry{"g": {Principals: []string{"user:alice"}}}
+	plainCfg.Capabilities = map[string]config.CapabilityConfig{
+		"plain": {Description: "Plain", Pairs: []string{"sign:commit", "gateway:logs"}},
 	}
-	awsCfg.Capabilities = map[string]config.CapabilityConfig{
-		"deploy": {Description: "Deploy", Pairs: []string{"aws:assume=role", "sign:commit"}},
-		"plain":  {Description: "Plain", Pairs: []string{"sign:commit", "gateway:logs"}},
-	}
-	m2, _ := reloadTestCore(t, awsCfg)
+	m2, _ := reloadTestCore(t, plainCfg)
 	id2 := newTestIdentity(t, m2)
-	if _, err := m2.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id2,
-		SourceIP: "93.184.216.34",
-		Pairs:    []PairInput{{Permission: "deploy"}},
-	}); err != nil {
-		t.Fatalf("JSON default source_ip on mixed AWS capability rejected: %v", err)
-	}
-	if _, err := m2.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id2,
-		SourceIP: "93.184.216.34",
-		Pairs:    []PairInput{{Permission: "plain"}},
-	}); err == nil {
-		t.Fatal("source_ip on capability with no AWS member unexpectedly accepted")
-	}
 	if _, err := m2.RequestAccess(t.Context(), RequestAccessInput{
 		Identity:       id2,
 		MaxRedemptions: new(1),
@@ -451,11 +410,8 @@ func TestCapabilitiesReviewMixedMembersMatrix(t *testing.T) {
 	} {
 		t.Run(x.name, func(t *testing.T) {
 			cfg := rawConfig()
-			cfg.AWS.Templates = map[string]aws.Template{}
-			for _, n := range []string{"agent", "fixed", "second"} {
-				cfg.AWS.Templates[n] = aws.Template{RoleARN: "arn:aws:iam::123456789012:role/" + n, SessionPolicy: "{}", SourceIPFromAgent: new(n != "fixed")}
-			}
-			cfg.Capabilities = map[string]config.CapabilityConfig{"deploy": {Description: "Deploy", Pairs: []string{"gateway:logs", "aws:assume=fixed", "token:raw=deploy", "aws:assume=agent", "token:raw=backup", "aws:assume=second"}}}
+			cfg.AWS.RoleARN = "arn:aws:iam::123456789012:role/reader"
+			cfg.Capabilities = map[string]config.CapabilityConfig{"deploy": {Description: "Deploy", Pairs: []string{"gateway:logs", "aws:s3:GetObject=us-east-1@arn:aws:s3:::example-builds/ci/build", "token:raw=deploy", "aws:ec2:DescribeInstances=us-east-1", "token:raw=backup", "aws:ec2:DescribeVpcs=us-west-2"}}}
 			cfg.CredentialGroups = map[string][]string{"tools": {"deploy"}}
 			entry := &config.AccessEntry{Lifetimes: config.LifetimeBounds{Max: new(config.Lifetime(time.Hour))}}
 			if x.immediate {
@@ -467,17 +423,15 @@ func TestCapabilitiesReviewMixedMembersMatrix(t *testing.T) {
 			m, _ := reloadTestCore(t, cfg)
 			ctx := t.Context()
 			id := newTestIdentity(t, m)
-			ip, budget := "93.184.216.34", 2
+			budget := 2
 			req := RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: "deploy"}}}
 			if x.defaults {
-				req.SourceIP = ip
 				req.MaxRedemptions = new(budget)
 			}
 			if x.override {
-				ip, budget = "93.184.216.35", 3
+				budget = 3
 			}
 			if x.override || !x.defaults {
-				req.Pairs[0].SourceIP = ip
 				req.Pairs[0].MaxRedemptions = new(budget)
 			}
 			req.Lifetime = "2h"
@@ -488,7 +442,7 @@ func TestCapabilitiesReviewMixedMembersMatrix(t *testing.T) {
 			}
 			for _, issue := range bad.issues {
 				alt := issue.Alternative
-				if alt == nil || !alt.Capability || alt.Permission != "deploy" || alt.SourceIP != ip || alt.MaxRedemptions != budget {
+				if alt == nil || !alt.Capability || alt.Permission != "deploy" || alt.MaxRedemptions != budget {
 					t.Errorf("retry %+v %+v", issue, alt)
 				}
 			}
@@ -502,15 +456,12 @@ func TestCapabilitiesReviewMixedMembersMatrix(t *testing.T) {
 					t.Fatalf("outcomes=%d", len(o))
 				}
 				for _, v := range o {
-					wantIP, wantN := "", 0
-					if v.Permission == "aws:assume" && v.Target != "fixed" {
-						wantIP = ip
-					}
+					wantN := 0
 					if v.Permission == "token:raw" {
 						wantN = budget
 					}
-					if v.SourceIP != wantIP || v.MaxRedemptions != wantN {
-						t.Errorf("%s %s ip=%q n=%d want %q %d", v.Permission, v.Target, v.SourceIP, v.MaxRedemptions, wantIP, wantN)
+					if v.MaxRedemptions != wantN {
+						t.Errorf("%s %s budget=%d want %d", v.Permission, v.Target, v.MaxRedemptions, wantN)
 					}
 				}
 			}
@@ -704,17 +655,12 @@ func TestCapabilitiesReviewAmbiguousReleaseListsGrantIDs(t *testing.T) {
 
 func TestCapabilitiesReviewDynamicAgentCatalogDiscoveryAndRequest(t *testing.T) {
 	cfg := multiClientCapConfig(t)
-	cfg.AWS.Templates = map[string]aws.Template{
-		"example-role": {
-			RoleARN:           "arn:aws:iam::123456789012:role/example-role",
-			SessionPolicy:     "{}",
-			SourceIPFromAgent: new(true),
-		},
-	}
+	cfg.AWS.RoleARN = "arn:aws:iam::123456789012:role/reader"
+	const prefix = "us-east-1@arn:aws:s3:::example-builds/"
 	cfg.Capabilities = map[string]config.CapabilityConfig{
-		"agent-aws": {Description: "Per-agent AWS role", Pairs: []string{"aws:assume={agent}-role"}},
+		"agent-aws": {Description: "Per-agent object", Pairs: []string{"aws:s3:GetObject=" + prefix + "{agent}/build"}},
 	}
-	cfg.CredentialGroups = map[string][]string{"aws-group": {"aws:assume example-role"}}
+	cfg.CredentialGroups = map[string][]string{"aws-group": {"aws:s3:GetObject " + prefix + "example/build"}}
 	cfg.Access = map[string]*config.AccessEntry{"aws-group": {Principals: []string{"user:alice"}}}
 
 	m, err := NewUnlocked(cfg, nil)
@@ -725,10 +671,9 @@ func TestCapabilitiesReviewDynamicAgentCatalogDiscoveryAndRequest(t *testing.T) 
 
 	exPeer, exID := enrollClientIdentity(t, m, alphaToken)
 	otherPeer, _ := enrollClientIdentity(t, m, alphaToken)
-	role := exID.principal().Name() + "-role"
+	target := prefix + exID.principal().Name() + "/build"
 	next := *cfg
-	next.AWS.Templates = map[string]aws.Template{role: cfg.AWS.Templates["example-role"]}
-	next.CredentialGroups = map[string][]string{"aws-group": {"aws:assume " + role}}
+	next.CredentialGroups = map[string][]string{"aws-group": {"aws:s3:GetObject " + target}}
 	if err := m.applyConfig(m.core, &next, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -754,15 +699,15 @@ func TestCapabilitiesReviewDynamicAgentCatalogDiscoveryAndRequest(t *testing.T) 
 	req, err := m.RequestAccess(ctx, RequestAccessInput{
 		Identity: exID,
 		public:   true,
-		Pairs:    []PairInput{{Permission: "agent-aws", SourceIP: "93.184.216.34"}},
+		Pairs:    []PairInput{{Permission: "agent-aws"}},
 	})
-	if err != nil || req.Status != RequestPending || len(req.Pairs) != 1 || req.Pairs[0].Target.String() != role {
+	if err != nil || req.Status != RequestPending || len(req.Pairs) != 1 || req.Pairs[0].Target.String() != target {
 		t.Fatalf("example agent request = %+v, %v", req, err)
 	}
 	if _, err := m.RequestAccess(ctx, RequestAccessInput{
 		Identity: otherID,
 		public:   true,
-		Pairs:    []PairInput{{Permission: "agent-aws", SourceIP: "93.184.216.34"}},
+		Pairs:    []PairInput{{Permission: "agent-aws"}},
 	}); err == nil {
 		t.Fatal("other agent request unexpectedly succeeded")
 	}
@@ -1259,11 +1204,6 @@ func reviewStrictExampleConfig(t *testing.T, acl string) *config.Config {
 	_, tail, _ := strings.Cut(raw, "\nlifetimes:\n")
 	raw = head + "\ncapabilities:\n" + acl + "\n  \"gateway:sessions\": [\"user:alice\"]\n  \"gateway:revoke\": [\"user:alice\"]\nlifetimes:\n" + tail
 	raw = strings.Replace(raw, "    staging:\n", "    staging:\n      scope-label-keys: [env]\n", 1)
-	pre, tmpl, ok := strings.Cut(raw, "    example-role:\n")
-	if !ok {
-		t.Fatal("example template missing")
-	}
-	raw = pre + "    first:\n" + strings.ReplaceAll(tmpl, "example-role", "first") + "\n    second:\n" + strings.ReplaceAll(tmpl, "example-role", "second")
 	cfg, e := config.ParseStrict([]byte(raw))
 	if e != nil {
 		t.Fatal(e)
@@ -1391,34 +1331,27 @@ func TestCapabilitiesReviewHeldStateChanges(t *testing.T) {
 	}
 }
 
-func TestCapabilitiesReviewHeldTermsAndAWSIP(t *testing.T) {
-	const a = "93.184.216.34"
-	const b = "93.184.216.35"
-	for _, mode := range []string{"exact", "other-ip", "larger-budget", "unlimited", "smaller-budget", "conflicting-ips", "common-ip", "second-choice"} {
+func TestCapabilitiesReviewHeldTermsAndRedemptionBudget(t *testing.T) {
+	for _, mode := range []string{"exact", "larger-budget", "unlimited", "smaller-budget"} {
 		t.Run(mode, func(t *testing.T) {
-			both := mode == "conflicting-ips" || mode == "common-ip" || mode == "second-choice"
 			rules := `  kit:
     description: Kit
-    pairs: ["aws:assume=first", "aws:assume=second", "gateway:logs"]
+    pairs: ["aws:ec2:DescribeInstances=us-east-1", "token:raw=deploy-key", "gateway:logs"]
 credential-groups:
-  cloud: ["aws:assume first", "aws:assume second"]
+  cloud: ["aws:ec2:DescribeInstances us-east-1", "token:raw deploy-key"]
   logs: ["gateway:logs"]
 access:
   cloud: ["user:alice"]
   logs: ["user:bob"]`
-			if !both {
-				rules = strings.ReplaceAll(rules, "aws:assume=second", "token:raw=deploy-key")
-				rules = strings.ReplaceAll(rules, "aws:assume second", "token:raw deploy-key")
-			}
 			cfg := reviewStrictExampleConfig(t, rules)
 			m, _ := reloadTestCore(t, cfg)
 			id := newTestIdentity(t, m)
-			ask := func(p, target, ip, life string, budget *int) (*RequestAccessResult, error) {
-				return m.RequestAccess(t.Context(), RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: p, Target: target, SourceIP: ip, MaxRedemptions: budget, Lifetime: life, Refresh: new(false)}}})
+			ask := func(p, target, life string, budget *int) (*RequestAccessResult, error) {
+				return m.RequestAccess(t.Context(), RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: p, Target: target, MaxRedemptions: budget, Lifetime: life, Refresh: new(false)}}})
 			}
-			hold := func(p, target, ip string, budget *int) {
+			hold := func(p, target string, budget *int) {
 				t.Helper()
-				r, e := ask(p, target, ip, "1h", budget)
+				r, e := ask(p, target, "1h", budget)
 				if e != nil {
 					t.Fatal(e)
 				}
@@ -1427,59 +1360,36 @@ access:
 			if listed, _ := reviewKitListing(t, m, id); listed {
 				t.Fatal("early listing without any held grant")
 			}
-			hold("aws:assume", "first", a, nil)
+			hold("aws:ec2:DescribeInstances", "us-east-1", nil)
 			// Holding an overlapping member lists the capability as unverified.
 			if listed, unverified := reviewKitListing(t, m, id); !listed || !unverified {
 				t.Fatalf("after first held grant: got listed=%t unverified=%t, want both true", listed, unverified)
 			}
 			n := new(2)
-			if both {
-				n = nil
-				if mode != "common-ip" {
-					hold("aws:assume", "second", b, nil)
-				}
-				if mode != "conflicting-ips" {
-					hold("aws:assume", "second", a, nil)
-				}
-			} else {
-				hold("token:raw", "deploy-key", "", new(2))
-			}
+			hold("token:raw", "deploy-key", new(2))
 			listed, unverified := reviewKitListing(t, m, id)
 			if !listed || !unverified {
 				t.Fatalf("after held grants: got listed=%t unverified=%t, want both true", listed, unverified)
 			}
-			if mode == "conflicting-ips" {
-				for _, ip := range []string{a, b, "93.184.216.36", ""} {
-					r, e := ask("kit", "", ip, "15m", nil)
-					reviewCheckDispositions(t, r, e)
-				}
-				return
-			}
 			switch mode {
-			case "other-ip":
-				r, e := ask("kit", "", b, "15m", n)
-				reviewCheckDispositions(t, r, e)
 			case "larger-budget":
-				r, e := ask("kit", "", a, "15m", new(3))
+				r, e := ask("kit", "", "15m", new(3))
 				reviewCheckDispositions(t, r, e)
 			case "unlimited":
-				r, e := ask("kit", "", a, "15m", nil)
+				r, e := ask("kit", "", "15m", nil)
 				reviewCheckDispositions(t, r, e)
 			case "smaller-budget":
 				n = new(1)
 			}
-			r, e := ask("kit", "", a, "15m", n)
+			r, e := ask("kit", "", "15m", n)
 			reviewCheckDispositions(t, r, e, "held", "held", "sent_for_approval")
 			for _, o := range r.Outcomes {
-				ip, budget := "", 0
-				if o.Permission == "aws:assume" {
-					ip = a
-				}
+				budget := 0
 				if o.Permission == "token:raw" {
 					budget = 2
 				}
-				if o.SourceIP != ip || o.MaxRedemptions != budget {
-					t.Errorf("%s unexpected effective IP or budget: %q, %d", o.Permission, o.SourceIP, o.MaxRedemptions)
+				if o.MaxRedemptions != budget {
+					t.Errorf("%s unexpected effective budget: %d", o.Permission, o.MaxRedemptions)
 				}
 			}
 		})

@@ -209,18 +209,8 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 		slices.Contains(child, "AWS_ACCESS_KEY_ID=ambient") {
 		t.Fatalf("plain run with expired leaf: err=%v child=%v", err, child)
 	}
-	var awsCfg string
-	for _, kv := range child {
-		if v, ok := strings.CutPrefix(kv, "AWS_CONFIG_FILE="); ok {
-			awsCfg = v
-		}
-	}
-	wantAWS := filepath.Join(dir, ".bx", "gens", genID, "cfg", "aws-config")
-	if awsCfg != wantAWS {
-		t.Fatalf("AWS_CONFIG_FILE = %q, want %q", awsCfg, wantAWS)
-	}
-	if info, err := os.Lstat(awsCfg); err != nil || info.Mode().Perm() != 0o400 {
-		t.Fatalf("aws-config stat = %v (err=%v), want 0400", info, err)
+	if !slices.Contains(child, "AWS_CONFIG_FILE=/dev/null") || !slices.Contains(child, "AWS_CA_BUNDLE="+localproxy.ChildCAPath) || !slices.ContainsFunc(child, func(kv string) bool { return strings.HasPrefix(kv, "AWS_ENDPOINT_URL=https://127.0.0.1:") }) {
+		t.Fatal("missing local AWS relay in plain run")
 	}
 	for _, args := range [][]string{{"hcloud", "server", "list"}, {"run", trueBin}} {
 		var stdout, stderr bytes.Buffer

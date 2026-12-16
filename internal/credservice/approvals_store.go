@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
@@ -38,12 +37,12 @@ type savedApproval struct {
 }
 type savedGrant struct {
 	savedApproval
-	Pair                                        grants.Pair
-	RepoID                                      int64
-	Capability                                  config.CapabilityRef
-	Description, Definition, SourceIP, Resource string
-	Members, Scope                              []grants.Pair
-	Limit, Remaining                            int
+	Pair                              grants.Pair
+	RepoID                            int64
+	Capability                        config.CapabilityRef
+	Description, Definition, Resource string
+	Members, Scope                    []grants.Pair
+	Limit, Remaining                  int
 }
 type savedIntent struct {
 	savedApproval
@@ -67,7 +66,7 @@ func (c *memoryCore) snapshotLocked() []savedSession {
 			}
 			row.Grants = append(row.Grants, savedGrant{
 				savedApproval: savedApproval{g.id, g.approvedBy, g.approverIssuer, g.approverSub, g.lifetime, g.approverGroups, g.approvedAt, g.lastUsedAt.at(), g.accessDuration, g.maxLifetime, g.refreshable},
-				Pair:          g.pairs[0], RepoID: g.repoBindings[repoSlug(g.pairs[0])].id, Capability: g.capability, Description: g.capabilityDescription, Definition: g.capabilityDefID, SourceIP: g.awsSourceIP(), Resource: g.cloudflareResource, Members: g.capabilityPairs, Scope: g.hetznerScope, Limit: g.maxRedemptions, Remaining: g.rawRemaining,
+				Pair:          g.pairs[0], RepoID: g.repoBindings[repoSlug(g.pairs[0])].id, Capability: g.capability, Description: g.capabilityDescription, Definition: g.capabilityDefID, Resource: g.cloudflareResource, Members: g.capabilityPairs, Scope: g.hetznerScope, Limit: g.maxRedemptions, Remaining: g.rawRemaining,
 			})
 		}
 		for _, it := range s.intents {
@@ -176,9 +175,6 @@ func (c *memoryCore) restoreGrantLocked(s *sessionState, v savedGrant, now time.
 			return
 		}
 		g.repoBindings = map[string]repoBinding{slug: {slug, v.RepoID}}
-	}
-	if aws.IsPermission(v.Pair.Permission) {
-		g.awsLease = aws.NewLease(v.Pair.Target.AWS, v.SourceIP)
 	}
 	if !g.manual() || !grantStillAllowed(c.cfg, g) || v.Limit > 0 && v.Remaining <= 0 {
 		return

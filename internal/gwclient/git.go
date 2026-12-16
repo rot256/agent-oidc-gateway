@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 )
@@ -547,4 +548,29 @@ func unsetEnvVars(environ []string, keys ...string) []string {
 		out = append(out, kv)
 	}
 	return out
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
+func installedExecutable() (string, error) {
+	path, err := os.Executable()
+	if err == nil {
+		path, err = filepath.EvalSymlinks(path)
+	}
+	if err != nil || !filepath.IsAbs(path) {
+		return "", fmt.Errorf("could not find the installed bx executable")
+	}
+	var st syscall.Stat_t
+	if err := syscall.Stat(path, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG ||
+		st.Mode&0o111 == 0 || st.Mode&0o022 != 0 || (!rootOwned(st.Uid) && st.Uid != uint32(os.Geteuid())) {
+		return "", fmt.Errorf("installed bx executable is not a trusted file")
+	}
+	dirFD, _, err := openDirPathNoFollow(filepath.Dir(path))
+	if err != nil {
+		return "", fmt.Errorf("installed bx executable is not in a trusted directory")
+	}
+	_ = syscall.Close(dirFD)
+	return path, nil
 }

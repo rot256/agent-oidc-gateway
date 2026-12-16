@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"log/slog"
 	"slices"
 	"strings"
@@ -399,13 +398,10 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 		if s != nil {
 			candidate = findGrant(s, pair, now, 0)
 		}
-		// Standing AWS access is used only through the credentials route,
-		// which binds the source IP.
 		_, standing := c.cfg.StandingAccess(standingTerms(principal, pair))
-		standing = standing && !aws.IsPermission(pair.Permission)
 		if !checkRepo {
-			if candidate == nil && !standing && s != nil && !aws.IsPermission(pair.Permission) && countsAsUse(ctx) && allowsAutoDecide(ctx) {
-				autoGrant, autoErr := c.tryAutoDecideImplicitLocked(ctx, s, pair, repoBinding{}, "", "", now)
+			if candidate == nil && !standing && s != nil && countsAsUse(ctx) && allowsAutoDecide(ctx) {
+				autoGrant, autoErr := c.tryAutoDecideImplicitLocked(ctx, s, pair, repoBinding{}, "", now)
 				if autoErr != nil {
 					c.unlock()
 					return nil, autoErr
@@ -512,7 +508,7 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 				}
 			}
 			if matched == nil && !admitPush && countsAsUse(ctx) && allowsAutoDecide(ctx) {
-				autoGrant, autoErr := c.tryAutoDecideImplicitLocked(ctx, s, pair, repoBinding{slug: slug, id: id}, "", "", now)
+				autoGrant, autoErr := c.tryAutoDecideImplicitLocked(ctx, s, pair, repoBinding{slug: slug, id: id}, "", now)
 				if autoErr != nil {
 					return nil, autoErr
 				}

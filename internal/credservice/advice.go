@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
@@ -99,7 +98,7 @@ func (n GrantNeed) useText() string {
 const standingUseText = "standing access: no bx add needed"
 
 func (n GrantNeed) hintPair() grantval.HintPair {
-	return grantval.HintPair{Permission: n.Permission, Target: n.Target, SourceIP: n.SourceIP, MaxRedemptions: n.MaxRedemptions}
+	return grantval.HintPair{Permission: n.Permission, Target: n.Target, MaxRedemptions: n.MaxRedemptions}
 }
 
 // Needs returns the wire form of every pair e names, with its advice.
@@ -216,25 +215,6 @@ func (c *memoryCore) hetznerMarksLocked(p agentpki.SealedPrincipal, project stri
 	}
 	slices.Sort(allowed)
 	return refused, slices.Compact(allowed)
-}
-
-// awsAllowedTargetsLocked returns, sorted, the resource-restricted targets
-// of template that a rule on any access path names and policy allows the
-// principal. Callers hold c.mu.
-func (c *memoryCore) awsAllowedTargetsLocked(p agentpki.SealedPrincipal, template string) []string {
-	var out []string
-	for _, rule := range c.cfg.PolicyRules(p.Client()) {
-		if !aws.IsPermission(rule.Permission) {
-			continue
-		}
-		t, err := aws.ParseTarget(rule.Target)
-		if err != nil || t.Template != template || t.Resource == "" || c.refusedLocked(p, aws.Permission, t.String()) {
-			continue
-		}
-		out = append(out, t.String())
-	}
-	slices.Sort(out)
-	return slices.Compact(out)
 }
 
 // needLocked returns the wire form of a pair the principal lacks, with

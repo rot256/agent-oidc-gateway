@@ -5,9 +5,7 @@ package aws
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"os/exec"
-	"slices"
 	"testing"
 	"time"
 )
@@ -24,138 +22,34 @@ func TestAWSOfflinePolicyDecisions(t *testing.T) {
 	}
 }
 
-func TestAWSOfflineUnionMatchesMembers(t *testing.T) {
-	cfg, members := unionFixture()
-	lease, err := NewVendor(cfg, nil, time.Now).NewUnionLease(members, unionTestIDs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan := lease.union
-	end := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
-	memberEnds := []time.Time{end, end.Add(time.Minute)}
-	objects := []string{unionReadResource, unionWriteResource, simSibling}
-	actions := []struct {
-		name      string
-		resources []string
-	}{
-		{"s3:GetObject", objects},
-		{"s3:PutObject", objects},
-		{"s3:DeleteObject", objects},
-		{"s3:ListBucket", []string{"arn:aws:s3:::example-bucket"}},
-		{"sts:AssumeRole", []string{simRole}},
-	}
-	regions := []string{"us-east-1", "eu-west-1", "us-west-2", ""}
-	var probes []policyProbe
-	var allowedBeforeDeadline []bool
-	for _, action := range actions {
-		for _, resource := range action.resources {
-			for _, region := range regions {
-				for _, network := range []struct{ ip, via, tls string }{
-					{unionIP, "", "true"},
-					{unionIP, "false", "false"},
-					{"93.184.216.35", "false", "true"},
-					{"", "false", "true"},
-					{"", "true", "true"},
-				} {
-					for _, now := range []time.Time{end.Add(-time.Second), end, end.Add(time.Second)} {
-						ctx := map[string]string{"aws:CurrentTime": now.Format(time.RFC3339), "aws:SecureTransport": network.tls}
-						for k, v := range map[string]string{
-							"aws:RequestedRegion": region, "aws:SourceIp": network.ip, "aws:ViaAWSService": network.via,
-						} {
-							if v != "" {
-								ctx[k] = v
-							}
-						}
-						probe := policyProbe{
-							Name:   fmt.Sprintf("%s %s region=%q network=%+v time=%s", action.name, resource, region, network, now),
-							Action: action.name, Resource: resource, Context: ctx,
-						}
-						probe.Base, probe.Grant = plan.template.SessionPolicy, plan.policy(end)
-						probes = append(probes, probe)
-						for i, member := range members {
-							template := cfg.Templates[member.Target.Template]
-							cidrs, err := template.EffectiveSourceCIDRs(member.SourceIP)
-							if err != nil {
-								t.Fatal(err)
-							}
-							probe.Base, probe.Grant = template.SessionPolicy, grantPolicy(template, member.Target, memberEnds[i], cidrs)
-							probes = append(probes, probe)
-						}
-						allowedBeforeDeadline = append(allowedBeforeDeadline, now.Before(end))
-					}
-				}
-			}
-		}
-	}
-	got := evaluateOffline(t, probes)
-	allowed := make(map[string]bool)
-	stride := len(members) + 1
-	for i, before := range allowedBeforeDeadline {
-		offset := i * stride
-		memberAllowed := slices.Contains(got[offset+1:offset+stride], "allowed")
-		unionAllowed := got[offset] == "allowed"
-		if unionAllowed != (before && memberAllowed) {
-			t.Errorf("%s: union = %s, members = %v", probes[offset].Name, got[offset], got[offset+1:offset+stride])
-		}
-		if unionAllowed {
-			allowed[probes[offset].Action] = true
-		}
-	}
-	for _, action := range actions[:3] {
-		if !allowed[action.name] {
-			t.Errorf("no allowed request exercised %s", action.name)
-		}
-	}
+type policyProbe struct {
+	Name, Base, Grant, Action, Resource, Want string
+	Context                                   map[string]string
 }
 
-func TestAWSOfflineUnionCopyObject(t *testing.T) {
-	cfg, members := unionFixture()
-	lease, err := NewVendor(cfg, nil, time.Now).NewUnionLease(members, unionTestIDs)
-	if err != nil {
-		t.Fatal(err)
+// Exercise the generated session policy as a ceiling over a role that can
+// read and write both objects. Change one dimension at a time.
+func policyProbes(t *testing.T) []policyProbe {
+	t.Helper()
+	const (
+		object = "arn:aws:s3:::example-bucket/report.txt"
+		region = "us-west-2"
+		action = "s3:GetObject"
+		allow  = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],"Resource":"*"}]}`
+	)
+	until := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	before := until.Add(-time.Second)
+	lease := NewSigningLease("gr_report", "aws:"+action, Target{Region: region, Resource: object})
+	probe := func(name, operation, resource, area string, now time.Time, want string) policyProbe {
+		return policyProbe{Name: name, Base: allow, Grant: lease.policy(until), Action: operation, Resource: resource, Want: want,
+			Context: map[string]string{"aws:RequestedRegion": area, "aws:CurrentTime": now.Format(time.RFC3339)}}
 	}
-	plan := lease.union
-	end := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
-	base := policyProbe{
-		Base: plan.template.SessionPolicy,
-		Context: map[string]string{
-			"aws:CurrentTime":     end.Add(-time.Second).Format(time.RFC3339),
-			"aws:RequestedRegion": "us-east-1", "aws:SourceIp": unionIP,
-		},
-	}
-	policies := []string{plan.policy(end)}
-	for _, member := range members {
-		policies = append(policies, grantPolicy(plan.template, member.Target, end, plan.sourceIPs))
-	}
-	objects := []string{unionReadResource, unionWriteResource, simSibling}
-	var probes []policyProbe
-	for _, source := range objects {
-		for _, destination := range objects {
-			for _, policy := range policies {
-				get, put := base, base
-				get.Grant, put.Grant = policy, policy
-				get.Action, get.Resource = "s3:GetObject", source
-				put.Action, put.Resource = "s3:PutObject", destination
-				get.Name, put.Name = "copy source "+source, "copy destination "+destination
-				probes = append(probes, get, put)
-			}
-		}
-	}
-	// CopyObject requires both the read of the source and the write to the
-	// destination. The simulator evaluates those two IAM checks separately.
-	got := evaluateOffline(t, probes)
-	for i, source := range objects {
-		for j, destination := range objects {
-			offset := (i*len(objects) + j) * 2 * len(policies)
-			for k, name := range []string{"union", "source grant", "destination grant"} {
-				get, put := got[offset+k*2], got[offset+k*2+1]
-				wantGet := source == unionReadResource && k != 2
-				wantPut := destination == unionWriteResource && k != 1
-				if (get == "allowed") != wantGet || (put == "allowed") != wantPut {
-					t.Errorf("%s copying %s to %s: get=%s put=%s", name, source, destination, get, put)
-				}
-			}
-		}
+	return []policyProbe{
+		probe("allowed", action, object, region, before, "allowed"),
+		probe("different action", "s3:PutObject", object, region, before, "explicitDeny"),
+		probe("different object", action, object+".bak", region, before, "explicitDeny"),
+		probe("different region", action, object, "us-east-1", before, "explicitDeny"),
+		probe("expiry boundary", action, object, region, until, "explicitDeny"),
 	}
 }
 

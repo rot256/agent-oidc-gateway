@@ -23,7 +23,6 @@ import (
 )
 
 func recordRunChild() {
-	fmt.Fprintf(os.Stdout, "%d\x00", os.Getpid())
 	for _, arg := range os.Args {
 		fmt.Fprintf(os.Stdout, "%s\x00", arg)
 	}
@@ -251,9 +250,13 @@ func TestRunProcess(t *testing.T) {
 	t.Run("terminal stop and resume", func(t *testing.T) {
 		want := runTerminalJob(t, root, baseEnv, []string{"/bin/bash"})
 		got := runTerminalJob(t, root, baseEnv, []string{gw, "run", "/bin/bash"})
-		wantStopped := fmt.Sprintf("stopped:%d", 128+int(syscall.SIGTSTP))
-		if !slices.Equal(got, want) || !slices.Equal(want, []string{wantStopped, "resumed", "interrupted", "done:37"}) {
-			t.Fatalf("job-control events = %v, direct = %v (want %s)", got, want, wantStopped)
+		// bx follows a stopped child with SIGSTOP so the supervisor cannot
+		// swallow the job-control stop. Both processes must resume and exit alike.
+		events := func(sig syscall.Signal) []string {
+			return []string{fmt.Sprintf("stopped:%d", 128+int(sig)), "resumed", "interrupted", "done:37"}
+		}
+		if !slices.Equal(got, events(syscall.SIGSTOP)) || !slices.Equal(want, events(syscall.SIGTSTP)) {
+			t.Fatalf("job-control events = %v, direct = %v", got, want)
 		}
 	})
 
@@ -278,11 +281,7 @@ func runProcessResult(t *testing.T, cmd *exec.Cmd, root string, env []string, in
 	if err != nil && !errors.As(err, &exit) {
 		t.Fatal(err)
 	}
-	pid, payload, _ := strings.Cut(stdout.String(), "\x00")
-	if pid != strconv.Itoa(cmd.Process.Pid) {
-		t.Fatalf("child did not keep PID %d, got %q", cmd.Process.Pid, pid)
-	}
-	return payload, stderr.String(), cmd.ProcessState.Sys().(syscall.WaitStatus)
+	return stdout.String(), stderr.String(), cmd.ProcessState.Sys().(syscall.WaitStatus)
 }
 
 func runSignaledProcess(t *testing.T, root string, env []string, program string, prefix []string, signal syscall.Signal, group bool) syscall.WaitStatus {

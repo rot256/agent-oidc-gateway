@@ -106,10 +106,9 @@ func TestLoadEndpointConfig(t *testing.T) {
 
 	// An HTTP CONNECT proxy does not carry the QUIC connection.
 	if _, err := LoadEndpointConfig(makeMapGetenv(map[string]string{
-		EnvOrigin:      "https://gw.example.com",
-		EnvServerCert:  leafPath,
-		"HTTPS_PROXY":  "unused:8080",
-		EnvProxyCAFile: filepath.Join(dir, "unrelated.pem"),
+		EnvOrigin:     "https://gw.example.com",
+		EnvServerCert: leafPath,
+		"HTTPS_PROXY": "unused:8080",
 	})); err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +215,7 @@ func TestStripBootstrapEnv(t *testing.T) {
 	if !strings.Contains(joined, "PATH=/usr/bin") || !strings.Contains(joined, "KEEP=1") {
 		t.Fatalf("StripBootstrapEnv dropped unrelated vars: %v", out)
 	}
-	awsEnv := strings.Join((AWSWiring{configPath: "/cfg", home: "/home"}).Environ(in), "\n")
+	awsEnv := strings.Join(awsEnvironment(in, true, "https://127.0.0.1:1234", secret.New("fixture")), "\n")
 	hcloudEnv := strings.Join((HCloudWiring{token: secret.New("gwh_test"), cloudEndpoint: "https://gw/hcloud", storageEndpoint: "https://gw/hetzner"}).Environ(in), "\n")
 	for _, name := range scrubbedBootstrapEnv {
 		if strings.Contains(awsEnv, name+"=") || strings.Contains(hcloudEnv, name+"=") {

@@ -38,7 +38,7 @@ func TestGitHubPermissionLabels(t *testing.T) {
 // permissions, shown on the approval and Agents pages and in revoke labels.
 func TestPermissionLabelsFamilyLevel(t *testing.T) {
 	for perm, want := range map[string]string{
-		"aws:assume":                                   "AWS:Assume",
+		"aws:s3:GetObject":                             "AWS:s3:GetObject",
 		"hcloud:read":                                  "Hetzner Cloud:Read",
 		"hcloud:write":                                 "Hetzner Cloud:Write",
 		"hcloud:dangerous":                             "Hetzner Cloud:Dangerous",

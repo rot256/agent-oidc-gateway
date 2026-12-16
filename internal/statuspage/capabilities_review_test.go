@@ -16,7 +16,7 @@ func TestCapabilitiesReviewApprovalSummaryWarningsAndLifetime(t *testing.T) {
 	for _, v := range []struct {
 		p, target, warn string
 	}{
-		{"aws:assume", "deploy", "Agent-reported IP"},
+		{"aws:ec2:DescribeInstances", "us-east-1", "2h max"},
 		{"token:raw", "deploy", "Unlimited"},
 		{"token:use", "deploy@https://example.com", "This secret can also be shared"},
 		{"token:redeem", "bxref:stored/0123456789abcdef0123456789abcdef", "The agent receives the secret value through bx run."},
@@ -35,10 +35,6 @@ func TestCapabilitiesReviewApprovalSummaryWarningsAndLifetime(t *testing.T) {
 				AccessDuration: time.Hour,
 				Refresh:        true,
 				MaxLifetime:    2 * time.Hour,
-			}
-			if v.p == "aws:assume" {
-				pv.AWSSourceIP = "192.0.2.1"
-				pv.AWSIPLocked = true
 			}
 			if v.p == "token:use" {
 				pv.RawDeliverable = true

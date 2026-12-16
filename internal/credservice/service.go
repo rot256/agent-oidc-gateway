@@ -83,7 +83,7 @@ type memoryCore struct {
 	repoResolver      githubpolicy.RepoIdentityResolver
 	cf                *cloudflare.Manager // nil unless cloudflare: is configured
 	cfHandoff         cloudflare.Handoff
-	awsVendor         *aws.Vendor
+	awsSigner         *aws.Signer
 	deciderHTTPClient *http.Client
 	deciders          map[string]decider.Decider
 
@@ -112,10 +112,8 @@ type memoryCore struct {
 	identityResets      map[string]identityReset
 	issuer              enroll.Issuer
 
-	pendingByID map[string]*pendingRequest
-	identities  map[string]*identityState
-	// awsSourceIPs holds each identity's source IP for standing AWS access.
-	awsSourceIPs      map[string]awsIdentityIP
+	pendingByID       map[string]*pendingRequest
+	identities        map[string]*identityState
 	latestByID        map[string]*requestRecord
 	records           list.List
 	recordsByIdentity map[string]*list.List
@@ -176,7 +174,6 @@ type sessionState struct {
 	intents     map[string]*intentState
 	intentOrder []string
 	bearers     map[string]*derivedBearer
-	awsUnion    *awsUnionVend
 
 	grantIndex        map[string][]*grantState // O(1) lookup by pairIndexKey
 	pending           map[string]*pendingRequest
@@ -221,8 +218,6 @@ type pairWithSpec struct {
 	capabilityDescription string
 	capabilityPairs       []grants.Pair
 	capabilityDefID       string
-	awsSourceIP           string
-	awsSourceIPs          []string
 	cloudflareResource    string
 	maxRedemptions        int
 	rawDeliverable        bool
@@ -239,13 +234,6 @@ func (ps pairWithSpec) approvalPair() config.ApprovalPair {
 		Client:         ps.client,
 		Capability:     ps.capability,
 	}
-}
-
-func (g *grantState) awsSourceIP() string {
-	if g != nil && g.awsLease != nil {
-		return g.awsLease.SourceIP
-	}
-	return ""
 }
 
 func (g *grantState) matchesOperation(operation toolOperation, pair grants.Pair) bool {
@@ -308,7 +296,7 @@ type grantState struct {
 	maxRedemptions int // Frozen approved limit. Zero denotes unlimited.
 	rawRemaining   int
 
-	awsLease           *aws.Lease
+	awsLease           *aws.SigningLease
 	hetznerScope       []grants.Pair
 	cloudflareResource string
 	cfUse              *cloudflareUse
@@ -438,7 +426,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter
 		signingSigner:     signingSigner,
 		signingPubKey:     signingPubKey,
 		cf:                cf,
-		awsVendor:         aws.NewVendor(cfg.AWS, providerLog, nowFn),
+		awsSigner:         aws.NewSigner(cfg.AWS, nowFn),
 		deciderHTTPClient: deciderHTTPClient,
 		deciders:          buildDeciders(cfg, deciderHTTPClient),
 		baseCtx:           baseCtx,
@@ -949,7 +937,6 @@ func (c *memoryCore) sweeperLoop() {
 
 func buildCatalog(cfg *config.Config) *grants.Catalog {
 	cat := &grants.Catalog{
-		AWSTemplates:     aws.CatalogTemplates(cfg.AWS),
 		CloudflareScopes: cloudflare.CatalogScopes(cfg.Cloudflare),
 		Boxes:            sshpolicy.CatalogBoxes(cfg.Boxes),
 		Secrets:          secretpolicy.CatalogSecrets(cfg.Secrets),
@@ -1268,9 +1255,6 @@ func (c *memoryCore) indexGrantLocked(s *sessionState, g *grantState) {
 }
 
 func (c *memoryCore) unindexGrantLocked(s *sessionState, g *grantState) {
-	if s.awsUnion != nil && slices.Contains(s.awsUnion.members, g) {
-		s.awsUnion = nil
-	}
 	removeKey := func(k string) {
 		list := s.grantIndex[k]
 		filtered := list[:0]
@@ -1346,7 +1330,7 @@ func (c *memoryCore) requestCoverageLocked(s *sessionState, ps pairWithSpec, now
 	check := func(candidates []*grantState) {
 		for _, g := range candidates {
 			if g.autoIntentID != "" || g.isStanding() || !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, ps.pair, repoID) ||
-				g.awsSourceIP() != ps.awsSourceIP || !scopeCovers(g, ps) ||
+				!scopeCovers(g, ps) ||
 				(ps.cloudflareResource != "" && g.cloudflareResource != ps.cloudflareResource) {
 				continue
 			}
@@ -1493,7 +1477,7 @@ func (c *memoryCore) cancelSessionPendingLocked(s *sessionState, reason terminal
 }
 
 // PermissionCapabilities returns the permission catalog: every built-in
-// permission, aws:assume when AWS templates are configured, and one
+// permission, AWS operations when a role is configured, and one
 // cloudflare:<scope> row per scope in cf (which may be nil).
 func PermissionCapabilities(awsConfigured bool, cf *cloudflare.Capability) []grantval.PermissionCapability {
 	perms := slices.Concat(
@@ -1505,7 +1489,18 @@ func PermissionCapabilities(awsConfigured bool, cf *cloudflare.Capability) []gra
 		hetznerpolicy.PermissionCapabilities(),
 	)
 	if awsConfigured {
-		perms = append(perms, awsPermission)
+		for _, permission := range aws.Permissions() {
+			format := aws.TargetFormat(permission)
+			syntax := "<region>"
+			if strings.Contains(format, "@") {
+				syntax += "@<arn>"
+			}
+			perms = append(perms, grantval.PermissionCapability{
+				Permission: permission, TargetKind: grantval.CapabilityTargetKindRequired,
+				TargetFormat: format, TargetSyntax: syntax, TargetNote: format,
+				Description: aws.Description(permission),
+			})
+		}
 	}
 	if cf != nil {
 		perms = append(perms, cf.PermissionCapabilities()...)
@@ -1537,7 +1532,7 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 		}
 	}
 	visibleCaps := c.cfg.VisibleCapabilitiesForSession(p.Client(), p.Name(), c.signingPubKey != "", heldPairs)
-	repoPolicies, boxes, secrets, awsTemplates, hetznerProjects, cfCap := c.filterInventoryForClientLocked(p, visibleCaps, heldPairs)
+	repoPolicies, boxes, secrets, hetznerProjects, cfCap := c.filterInventoryForClientLocked(p, visibleCaps, heldPairs)
 
 	signCommitAdvice := c.adviseLocked(p, grants.Pair{Permission: sshpolicy.PermSignCommit, Target: grants.Target{Kind: grants.TargetNone}})
 	signTagAdvice := c.adviseLocked(p, grants.Pair{Permission: sshpolicy.PermSignTag, Target: grants.Target{Kind: grants.TargetNone}})
@@ -1557,7 +1552,6 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 		RepoPolicies:             repoPolicies,
 		Boxes:                    boxes,
 		Secrets:                  secrets,
-		AWSTemplates:             awsTemplates,
 		HetznerProjects:          hetznerProjects,
 		SigningPublicKey:         c.signingPubKey,
 		SignCommitRefused:        signCommitAdvice.Refused,
@@ -1579,7 +1573,19 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 	if cfCap != nil {
 		res.Cloudflare = cfCap
 	}
-	res.Permissions = PermissionCapabilities(len(res.AWSTemplates) != 0, res.Cloudflare)
+	res.Permissions = PermissionCapabilities(c.cfg.AWS.RoleARN != "", res.Cloudflare)
+	visibleAWS := make(map[string]bool)
+	if c.cfg.AWS.RoleARN != "" {
+		for _, rule := range c.cfg.PolicyRules(p.Client()) {
+			visibleAWS[rule.Permission] = true
+		}
+		for _, pair := range heldPairs {
+			visibleAWS[pair.Permission] = true
+		}
+	}
+	res.Permissions = slices.DeleteFunc(res.Permissions, func(cap grantval.PermissionCapability) bool {
+		return aws.IsPermission(cap.Permission) && !visibleAWS[cap.Permission]
+	})
 	res.BranchPrefix = identity.principal().BranchPrefix().String()
 	res.Capabilities = describeVisibleCapabilities(visibleCaps)
 	res.CapabilityAccess = c.capabilityAccessLocked(p, s, now, true)
@@ -1845,12 +1851,10 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 					key := repoSlug(pair)
 					binding := g.repoBindings[key]
 					flags := computeGitHubWriteFlags(pair, s.principal.Name(), "", false)
-					awsSourceIPs, rawDeliverable := derivedPairTerms(c.cfg, pair)
+					rawDeliverable := canDeliverRaw(c.cfg, pair)
 					details := ApprovePairView{
 						Pair: pair, RepoFullName: binding.slug, RepoID: binding.id,
 						CloudflareResource: g.cloudflareResource, Scope: view.Scope,
-						AWSSourceIP:    view.SourceIP,
-						AWSSourceIPs:   awsSourceIPs,
 						RawDeliverable: rawDeliverable,
 						MaxRedemptions: g.maxRedemptions, RemainingRedemptions: g.remainingRawBudget(),
 						OutsideAgentPrefix: flags.outsideAgentPrefix,
@@ -1925,7 +1929,6 @@ func grantToView(g *grantState) GrantView {
 		AutoDecider:           g.autoDecider,
 		AutoModel:             g.autoModel,
 		AutoConfidence:        confCopy,
-		SourceIP:              g.awsSourceIP(),
 		Scope:                 slices.Clone(g.hetznerScope),
 		Capability:            g.capability,
 		CapabilityDescription: g.capabilityDescription,

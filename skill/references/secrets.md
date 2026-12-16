@@ -69,7 +69,7 @@ Shell syntax needs an explicit shell: `bx run sh -c '...'`.
   (add `--max-redemptions <n>` if policy needs a budget);
   `BX_ALLOW_MISSING=1` drops those variables and runs anyway.
 - Forwarded bearers need `BX_CA_FILE` (Baxter CA PEM path, or `system`).
-- `bx run` also wires AWS and Hetzner credentials (see [AWS](aws.md),
+- `bx run` also connects AWS SDKs and Hetzner tools to their proxies (see [AWS](aws.md),
   [Hetzner](hetzner.md)). The program's exit status is `bx run`'s exit status;
   a missing grant exits 4 with the `bx add` to run.
 

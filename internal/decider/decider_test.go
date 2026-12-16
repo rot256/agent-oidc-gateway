@@ -91,7 +91,7 @@ func TestJevClientApproveDenyLowConfidenceAndPayloadIsolation(t *testing.T) {
 		t.Fatalf("state.request is not a JSON object")
 	}
 	assertMapKeys(t, "state.request", reqMap, "permission", "target", "agent_id")
-	for _, forbid := range []string{"scope", "lifetime", "refresh", "max_lifetime", "max_redemptions", "source_ip"} {
+	for _, forbid := range []string{"scope", "lifetime", "refresh", "max_lifetime", "max_redemptions"} {
 		if _, exists := reqMap[forbid]; exists {
 			t.Fatalf("Jev state.request unexpectedly included %q", forbid)
 		}
@@ -233,7 +233,7 @@ func TestOpenAIClientStructuredOutputAndErrors(t *testing.T) {
 		t.Fatalf("OpenAI state.request is not a JSON object")
 	}
 	assertMapKeys(t, "openai state.request", openAIReqMap, "permission", "target", "agent_id")
-	for _, forbid := range []string{"scope", "lifetime", "refresh", "max_lifetime", "max_redemptions", "source_ip"} {
+	for _, forbid := range []string{"scope", "lifetime", "refresh", "max_lifetime", "max_redemptions"} {
 		if _, exists := openAIReqMap[forbid]; exists {
 			t.Fatalf("OpenAI state.request unexpectedly included %q", forbid)
 		}

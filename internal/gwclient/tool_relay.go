@@ -23,7 +23,7 @@ import (
 // socket or child file for commands that do not use a forwarding service.
 type ToolRelay struct {
 	endpoint *localproxy.Endpoint
-	client   *http.Client
+	release  func()
 	mu       sync.RWMutex
 	routes   []toolRoute
 }
@@ -45,7 +45,7 @@ func (p *ToolRelay) ChildFiles() []*os.File {
 func (p *ToolRelay) Close() {
 	if p.Active() {
 		p.endpoint.Close()
-		p.client.CloseIdleConnections()
+		p.release()
 	}
 }
 
@@ -58,20 +58,8 @@ func (p *ToolRelay) startAuthorized(ctx context.Context, s *GatewaySession, root
 	if gen == nil || p.Active() {
 		return "", errors.New("invalid local forwarding session")
 	}
-	host := strings.TrimPrefix(s.Endpoint.Origin.Canonical, "https://")
-	p.client = s.HTTPClient
-	upstream := &httputil.ReverseProxy{
-		Transport: p.client.Transport,
-		Rewrite: func(req *httputil.ProxyRequest) {
-			req.Out.Host = host
-			req.Out.URL.Scheme, req.Out.URL.Host = "https", host
-			req.Out.URL.RawQuery = req.In.URL.RawQuery
-		},
-		ErrorLog: log.New(io.Discard, "", 0),
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
-			http.Error(w, "Baxter forwarding failed", http.StatusBadGateway)
-		},
-	}
+	p.release = s.HTTPClient.CloseIdleConnections
+	upstream := toolReverseProxy(s)
 	until := time.Now().Add(gen.NotAfter.Sub(s.now()))
 	// The child handles forwarded signals and may finish in-flight API
 	// work during shutdown. Its supervisor calls Close as soon as it exits.
@@ -87,6 +75,22 @@ func (p *ToolRelay) startAuthorized(ctx context.Context, s *GatewaySession, root
 	}
 	p.endpoint = endpoint
 	return endpoint.Origin, nil
+}
+
+func toolReverseProxy(s *GatewaySession) *httputil.ReverseProxy {
+	host := strings.TrimPrefix(s.Endpoint.Origin.Canonical, "https://")
+	return &httputil.ReverseProxy{
+		Transport: s.HTTPClient.Transport,
+		Rewrite: func(req *httputil.ProxyRequest) {
+			req.Out.Host = host
+			req.Out.URL.Scheme, req.Out.URL.Host = "https", host
+			req.Out.URL.RawQuery = req.In.URL.RawQuery
+		},
+		ErrorLog: log.New(io.Discard, "", 0),
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			http.Error(w, "Baxter forwarding failed", http.StatusBadGateway)
+		},
+	}
 }
 
 // bind returns a fresh local value, scoped to the specified URL prefixes.

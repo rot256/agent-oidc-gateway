@@ -106,20 +106,6 @@ func safeWrap(msg string, cause error) error {
 	return &safeClientError{msg: msg, cause: cause}
 }
 
-// notedError is err followed by a fixed note gw adds, such as what to check
-// next. It displays as err's own diagnostic followed by the note, so the
-// note never hides err's hint and err is never sanitized twice.
-type notedError struct {
-	err  error
-	note string // gw-authored, terminal-safe
-}
-
-func (e *notedError) Error() string { return e.err.Error() + e.note }
-func (e *notedError) Unwrap() error { return e.err }
-
-// withNote returns err followed by note when displayed.
-func withNote(err error, note string) error { return &notedError{err: err, note: note} }
-
 func safeSentinel(sentinel error, suffix string) error {
 	return &safeClientError{msg: sentinel.Error() + suffix, cause: sentinel}
 }
@@ -134,10 +120,6 @@ func FormatClientError(err error) string {
 	}
 	if errors.Is(err, context.Canceled) {
 		return "interrupted"
-	}
-	var noted *notedError
-	if errors.As(err, &noted) {
-		return FormatClientError(noted.err) + noted.note
 	}
 	var missingErr *MissingGrantError
 	if errors.As(err, &missingErr) {
@@ -197,9 +179,6 @@ func FormatClientError(err error) string {
 	}
 	if isServerCertError(err) {
 		return "Baxter server certificate verification failed"
-	}
-	if msg, ok := proxyConfigErrorMessage(err); ok {
-		return msg
 	}
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
@@ -270,16 +249,6 @@ func isServerCertError(err error) bool {
 		errors.As(err, &sysRootsErr)
 }
 
-func proxyConfigErrorMessage(err error) (string, bool) {
-	if errors.Is(err, tlsutil.ErrInvalidProxyURL) {
-		return tlsutil.ErrInvalidProxyURL.Error(), true
-	}
-	if errors.Is(err, tlsutil.ErrInvalidProxyCAFile) {
-		return tlsutil.ErrInvalidProxyCAFile.Error(), true
-	}
-	return "", false
-}
-
 var safeClientSentinels = []error{
 	ErrNotEnrolled,
 	ErrGenerationRetired,
@@ -293,8 +262,6 @@ var safeClientSentinels = []error{
 	ErrOriginMismatch,
 	ErrPathRejected,
 	ErrRunUsage,
-	ErrAWSUsage,
-	ErrAWSGrant,
 	ErrHCloudUsage,
 	ErrHCloudGrant,
 	ErrHCloudOffline,
@@ -319,7 +286,6 @@ var safeClientSentinels = []error{
 	errResponseTooLarge,
 	errRawReply,
 	errStoredReply,
-	errAWSRewire,
 	errForwardUsage,
 }
 
@@ -394,10 +360,6 @@ func safeGatewayAuthoredMessage(err error) (string, bool) {
 	var relErr *workspaceRelocatedError
 	if errors.As(err, &relErr) {
 		return relErr.Error(), true
-	}
-	var awsPathErr awsConfigPathError
-	if errors.As(err, &awsPathErr) {
-		return awsPathErr.Error(), true
 	}
 	var protoErr *ProtocolError
 	if errors.As(err, &protoErr) {

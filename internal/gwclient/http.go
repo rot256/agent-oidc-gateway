@@ -84,9 +84,6 @@ func wrapTransportError(fallback string, err error) error {
 	if isServerCertError(err) {
 		return &TransportError{message: "Baxter server certificate verification failed", cause: err}
 	}
-	if msg, ok := proxyConfigErrorMessage(err); ok {
-		return &TransportError{message: msg, cause: err}
-	}
 	if alert, ok := tlsutil.PeerAlert(err); ok {
 		// Baxter answered, and refused the connection.
 		if tlsutil.IsClientCertificateAlert(alert) {
@@ -365,10 +362,6 @@ func parseRemoteAPIError(resp *http.Response, body []byte) *RemoteAPIError {
 		}
 		if _, _, known := safeRemoteErrorInfo(apiErr.Status, apiErr.Code); known && slices.Contains(gatewayReasonCodes, apiErr.Code) {
 			apiErr.reasonMessage = boundedPolicyMessage(env.Error.Message)
-		}
-		if apiErr.Code == errcode.AWSTargetRequired || apiErr.Code == errcode.AWSPolicyTooLarge {
-			_ = strictjson.Unmarshal(env.Error.AWSCandidates, &apiErr.awsCandidates)
-			apiErr.awsOmittedCandidates = max(0, env.Error.AWSOmittedCandidates)
 		}
 	}
 	return apiErr

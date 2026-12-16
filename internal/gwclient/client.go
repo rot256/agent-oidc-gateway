@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/mldsa"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -49,8 +48,8 @@ const (
 )
 
 // GrantNeed names a missing grant returned by Baxter when safe to
-// disclose. SourceIP is set for an AWS grant bound to a source address,
-// MaxRedemptions for a raw secret's redemption budget. Refused is set when
+// disclose.
+// MaxRedemptions is set for a raw secret's redemption budget. Refused is set when
 // Baxter policy refuses a request for the pair, so the agent must ask the
 // human; Alternative is then an allowed pair serving the same purpose, if
 // there is one. Standing is set on an alternative that standing access
@@ -59,7 +58,6 @@ type GrantNeed struct {
 	Permission     string     `json:"permission"`
 	Target         string     `json:"target"`
 	Capability     bool       `json:"capability,omitzero"`
-	SourceIP       string     `json:"source_ip,omitempty"`
 	MaxRedemptions int        `json:"max_redemptions,omitzero"`
 	Refused        bool       `json:"refused,omitzero"`
 	RequiresIntent bool       `json:"requires_intent,omitzero"`
@@ -152,9 +150,7 @@ type RemoteAPIError struct {
 	// reasonMessage is Baxter's own description of an error whose
 	// code it sends for several causes (gatewayReasonCodes), shown
 	// instead of the code's fixed description.
-	reasonMessage        string
-	awsCandidates        []AWSSelection
-	awsOmittedCandidates int
+	reasonMessage string
 }
 
 // ErrPendingRequestGone indicates that a selected pending request is no longer available.
@@ -385,12 +381,8 @@ var inlineRemoteErrorCodes = []errcode.Code{
 	errcode.PendingRequestGone,
 	errcode.Locked,
 	errcode.RawSizeLimit,
-	errcode.GrantExpiring,
 	errcode.BearerLimit,
-	errcode.AWSTargetRequired,
-	errcode.AWSPolicyTooLarge,
 	errcode.InvalidTarget,
-	errcode.SourceIPRequired,
 }
 
 // RemoteErrorCodes returns every Baxter error code gw recognizes, in table
@@ -439,14 +431,12 @@ type wirePairIssue struct {
 
 type apiErrorEnvelope struct {
 	Error struct {
-		Code                 string          `json:"code"`
-		Message              string          `json:"message"`
-		Pairs                []wirePairIssue `json:"pairs"`
-		Need                 []GrantNeed     `json:"need"`
-		AWSCandidates        json.RawMessage `json:"candidates"`
-		AWSOmittedCandidates int             `json:"omitted_candidates"`
-		ProjectTitle         string          `json:"project_title"`
-		ItemURL              string          `json:"item_url"`
+		Code         string          `json:"code"`
+		Message      string          `json:"message"`
+		Pairs        []wirePairIssue `json:"pairs"`
+		Need         []GrantNeed     `json:"need"`
+		ProjectTitle string          `json:"project_title"`
+		ItemURL      string          `json:"item_url"`
 	} `json:"error"`
 }
 
@@ -465,10 +455,7 @@ type SessionOptions struct {
 	// abandoned staging directories are scanned at most once per invocation
 	// even if session setup fails.
 	LeftoverReported *atomic.Bool
-	// DetectSourceIP finds the public source IP that standing AWS access
-	// binds credentials to; nil uses PublicIPv4.
-	DetectSourceIP func(context.Context, GetenvFunc) (string, error)
-	checkWorkspace func(*Workspace) error
+	checkWorkspace   func(*Workspace) error
 	// nativeWhenNotEnrolled marks a wrapper that runs the native tool when
 	// nothing is enrolled, so it never makes a first enrollment. It still
 	// replaces an enrolled identity Baxter rejects.
