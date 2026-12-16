@@ -20,7 +20,7 @@ func TestACLPrefixSeparationAndMatching(t *testing.T) {
 	cfg := &Config{
 		CredentialGroups: map[string][]string{
 			"user-only":    {"github:contents:write acme/*@*"},
-			"idp-only":     {"github:read acme/*"},
+			"idp-only":     {"github:contents:read acme/*"},
 			"boxes":        {"ssh:box1:agent"},
 			"inference":    {"token:use openai"},
 			"automation":   {"token:use k3s", "token:use ci-runner"},
@@ -66,7 +66,7 @@ func TestACLPrefixSeparationAndMatching(t *testing.T) {
 
 	// Conversely, username "alice" in group "ops" MUST match idp:ops and MUST NOT match user:ops.
 	if !cfg.CanApprovePair("alice", []string{"ops"}, readPair) {
-		t.Errorf("idp:ops member should approve idp-only (github:read acme/*)")
+		t.Errorf("idp:ops member should approve idp-only (github:contents:read acme/*)")
 	}
 	if cfg.CanApprovePair("alice", []string{"ops"}, writePair) {
 		t.Errorf("idp:ops member MUST NOT match user:ops")
@@ -146,7 +146,7 @@ func TestACLValidationErrors(t *testing.T) {
 		{
 			name:    "redefining built-in group name",
 			replace: `  all-github: ["github:* acme/*"]`,
-			with:    `  "gateway:sessions": ["github:read acme/*"]`,
+			with:    `  "gateway:sessions": ["github:contents:read acme/*"]`,
 			wantErr: `cannot redefine built-in`,
 		},
 		{
@@ -156,7 +156,7 @@ func TestACLValidationErrors(t *testing.T) {
 			wantErr: `invalid ssh permission mode`,
 		},
 		{
-			name:    "forbidden OIDC scope in credential_groups",
+			name:    "forbidden OIDC scope in credential-groups",
 			replace: `  all-github: ["github:* acme/*"]`,
 			with:    `  all-github: ["openid"]`,
 			wantErr: `forbidden OIDC scope`,
@@ -185,13 +185,13 @@ func TestACLValidationErrors(t *testing.T) {
 
 func TestParseBootstrapStatusPage(t *testing.T) {
 	raw := []byte(`instance: gw1
-status_page:
+status-page:
   addr: 127.0.0.1:8444
   cert: /tmp/s.crt
   key: /tmp/s.key
 idp:
   issuer: https://idp.example.com
-  client_id: gw-ui
+  client-id: gw-ui
 unlock:
   - "user:alice"
   - "idp:gateway-ops"
@@ -206,24 +206,24 @@ unlock:
 	if len(bs.UnlockPrincipals) != 2 || bs.UnlockPrincipals[0] != "user:alice" || bs.UnlockPrincipals[1] != "idp:gateway-ops" {
 		t.Fatalf("unexpected UnlockPrincipals: %+v", bs.UnlockPrincipals)
 	}
-	if minimal, err := ParseBootstrapStatusPage([]byte("instance: gw1\nstatus_page:\n  addr: 127.0.0.1:8444\n  cert: /tmp/s.crt\n  key: /tmp/s.key\n")); err != nil || minimal.UIClientID != "gateway-gw1-ui" {
+	if minimal, err := ParseBootstrapStatusPage([]byte("instance: gw1\nstatus-page:\n  addr: 127.0.0.1:8444\n  cert: /tmp/s.crt\n  key: /tmp/s.key\n")); err != nil || minimal.UIClientID != "baxter-gw1-ui" {
 		t.Fatalf("minimal bootstrap = %+v, %v", minimal, err)
 	}
-	statusOnly := []byte("\nstatus_page:\n  addr: 100.64.0.10:8444\n  cert: /etc/gateway/certs/ui.example.internal.crt\n  key: /etc/gateway/certs/ui.example.internal.key\n")
-	if only, err := ParseBootstrapStatusPage(statusOnly); err != nil || only.Addr != "100.64.0.10:8444" || only.Cert != "/etc/gateway/certs/ui.example.internal.crt" || only.Key.Reveal() != "/etc/gateway/certs/ui.example.internal.key" {
-		t.Fatalf("status_page-only bootstrap = %+v, %v", only, err)
+	statusOnly := []byte("\nstatus-page:\n  addr: 100.64.0.10:8444\n  cert: /etc/baxter/certs/ui.example.internal.crt\n  key: /etc/baxter/certs/ui.example.internal.key\n")
+	if only, err := ParseBootstrapStatusPage(statusOnly); err != nil || only.Addr != "100.64.0.10:8444" || only.Cert != "/etc/baxter/certs/ui.example.internal.crt" || only.Key.Reveal() != "/etc/baxter/certs/ui.example.internal.key" {
+		t.Fatalf("status-page-only bootstrap = %+v, %v", only, err)
 	}
-	withHTTPSBase := append(append([]byte(nil), statusOnly...), []byte("  base_url: https://ui.example.internal:8444/\n")...)
+	withHTTPSBase := append(append([]byte(nil), statusOnly...), []byte("  base-url: https://ui.example.internal:8444/\n")...)
 	if bsHTTPS, err := ParseBootstrapStatusPage(withHTTPSBase); err != nil || bsHTTPS.EffectiveBaseURL() != "https://ui.example.internal:8444" {
-		t.Fatalf("https status_page.base_url bootstrap = %+v, %v", bsHTTPS, err)
+		t.Fatalf("https status-page.base-url bootstrap = %+v, %v", bsHTTPS, err)
 	}
 
 	for name, bad := range map[string]string{
-		"encrypted status_page.key":      strings.Replace(string(statusOnly), "/etc/gateway/certs/ui.example.internal.key", "ENC[AES256_GCM,data:xyz,iv:def,tag:ghi,type:str]", 1),
-		"encrypted status_page.base_url": string(statusOnly) + "  base_url: ENC[AES256_GCM,data:abc]\n",
-		"http status_page.base_url":      string(statusOnly) + "  base_url: http://ui.example.internal\n",
-		"path in status_page.base_url":   string(statusOnly) + "  base_url: https://ui.example.internal/ui\n",
-		"query in status_page.base_url":  string(statusOnly) + "  base_url: https://ui.example.internal?x=1\n",
+		"encrypted status-page.key":      strings.Replace(string(statusOnly), "/etc/baxter/certs/ui.example.internal.key", "ENC[AES256_GCM,data:xyz,iv:def,tag:ghi,type:str]", 1),
+		"encrypted status-page.base-url": string(statusOnly) + "  base-url: ENC[AES256_GCM,data:abc]\n",
+		"http status-page.base-url":      string(statusOnly) + "  base-url: http://ui.example.internal\n",
+		"path in status-page.base-url":   string(statusOnly) + "  base-url: https://ui.example.internal/ui\n",
+		"query in status-page.base-url":  string(statusOnly) + "  base-url: https://ui.example.internal?x=1\n",
 		"bare unlock principal":          strings.Replace(string(raw), `"user:alice"`, `"alice"`, 1),
 		"encrypted unlock entry":         strings.Replace(string(raw), `"user:alice"`, `"ENC[AES256_GCM,data:abc]"`, 1),
 	} {
@@ -242,8 +242,8 @@ func TestParseBootstrapClientCACert(t *testing.T) {
 		return "    " + strings.ReplaceAll(strings.TrimRight(s, "\n"), "\n", "\n    ")
 	}
 
-	valid := "agent_identity:\n  name_state_dir: ENC[AES256_GCM,data:abc]\n  namespace_id: ENC[AES256_GCM,data:def]\n  # gateway-bootstrap\n  ca_cert: |\n" +
-		indent(string(ca.CertPEM)) + "\n  ca_key: ENC[AES256_GCM,data:secret]\n"
+	valid := "agent-identity:\n  name-state-dir: ENC[AES256_GCM,data:abc]\n  namespace-id: ENC[AES256_GCM,data:def]\n  # baxter-bootstrap\n  ca-cert: |\n" +
+		indent(string(ca.CertPEM)) + "\n  ca-key: ENC[AES256_GCM,data:secret]\n"
 	cert, err := ParseBootstrapClientCACert([]byte(valid))
 	if err != nil {
 		t.Fatalf("ParseBootstrapClientCACert valid: %v", err)
@@ -253,8 +253,8 @@ func TestParseBootstrapClientCACert(t *testing.T) {
 	}
 
 	for name, raw := range map[string]string{
-		"omitted agent_identity": "instance: gw1\n",
-		"null agent_identity":    "instance: gw1\nagent_identity: null\n",
+		"omitted agent-identity": "instance: gw1\n",
+		"null agent-identity":    "instance: gw1\nagent-identity: null\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := ParseBootstrapClientCACert([]byte(raw))
@@ -272,47 +272,47 @@ func TestParseBootstrapClientCACert(t *testing.T) {
 		forbidSub string
 	}{
 		{
-			name:    "missing ca_cert",
-			raw:     "agent_identity:\n  ca_key: ENC[AES256_GCM,data:secret]\n",
+			name:    "missing ca-cert",
+			raw:     "agent-identity:\n  ca-key: ENC[AES256_GCM,data:secret]\n",
 			wantErr: ErrBootstrapCACertMissing,
-			wantSub: "# gateway-bootstrap",
+			wantSub: "# baxter-bootstrap",
 		},
 		{
-			name:    "empty ca_cert",
-			raw:     "agent_identity:\n  ca_cert: \"\"\n",
-			wantErr: ErrBootstrapCACertMissing,
-		},
-		{
-			name:    "null ca_cert",
-			raw:     "agent_identity:\n  ca_cert: null\n",
+			name:    "empty ca-cert",
+			raw:     "agent-identity:\n  ca-cert: \"\"\n",
 			wantErr: ErrBootstrapCACertMissing,
 		},
 		{
-			name:    "encrypted ca_cert",
-			raw:     "agent_identity:\n  ca_cert: ENC[AES256_GCM,data:xyz,iv:def,tag:ghi,type:str]\n  ca_key: ENC[AES256_GCM,data:secret]\n",
+			name:    "null ca-cert",
+			raw:     "agent-identity:\n  ca-cert: null\n",
+			wantErr: ErrBootstrapCACertMissing,
+		},
+		{
+			name:    "encrypted ca-cert",
+			raw:     "agent-identity:\n  ca-cert: ENC[AES256_GCM,data:xyz,iv:def,tag:ghi,type:str]\n  ca-key: ENC[AES256_GCM,data:secret]\n",
 			wantErr: ErrBootstrapCACertEncrypted,
-			wantSub: "# gateway-bootstrap",
+			wantSub: "# baxter-bootstrap",
 		},
 		{
-			name:    "encrypted agent_identity scalar",
-			raw:     "agent_identity: ENC[AES256_GCM,data:xyz]\n",
+			name:    "encrypted agent-identity scalar",
+			raw:     "agent-identity: ENC[AES256_GCM,data:xyz]\n",
 			wantErr: ErrBootstrapCACertEncrypted,
-			wantSub: "# gateway-bootstrap",
+			wantSub: "# baxter-bootstrap",
 		},
 		{
-			name:      "private key pasted into ca_cert",
-			raw:       "agent_identity:\n  ca_cert: |\n" + indent(string(ca.KeyPEM)) + "\n",
+			name:      "private key pasted into ca-cert",
+			raw:       "agent-identity:\n  ca-cert: |\n" + indent(string(ca.KeyPEM)) + "\n",
 			wantErr:   ErrBootstrapCACertInvalid,
 			forbidSub: "BEGIN PRIVATE KEY",
 		},
 		{
-			name:    "non-PEM ca_cert",
-			raw:     "agent_identity:\n  ca_cert: not-a-pem\n",
+			name:    "non-PEM ca-cert",
+			raw:     "agent-identity:\n  ca-cert: not-a-pem\n",
 			wantErr: ErrBootstrapCACertInvalid,
 		},
 		{
-			name:    "non-mapping agent_identity",
-			raw:     "agent_identity:\n  - list-entry\n",
+			name:    "non-mapping agent-identity",
+			raw:     "agent-identity:\n  - list-entry\n",
 			wantErr: ErrBootstrapCACertInvalid,
 		},
 	}
@@ -374,7 +374,7 @@ func TestACLIsAutoApprovedPair_BranchAndTokenUse(t *testing.T) {
 			deny:  []string{"acme/app@tag:v1.0 delete", "acme/app@tag:r1", "acme/app@v1.0"},
 		},
 		{
-			rule:  "github:read acme/*",
+			rule:  "github:actions:read acme/*",
 			perm:  "github:actions:read",
 			allow: []string{"acme/app", "ACME/Other"},
 			deny:  []string{"other/app"},
@@ -473,7 +473,7 @@ func tokPair(secret, dest string) grants.Pair {
 }
 
 var matchesPairTable = []matchesPairCase{
-	// --- github: wildcard '*' and github:read shorthand ---
+	// --- github: wildcard '*' and github:contents:read shorthand ---
 	{"github star covers contents:write branch", "github:contents:write *", ghBranchPair("github:contents:write", "other", "repo", "main"), true},
 	{"github star rejects tag without @tag rule", "github:contents:write *", ghTagPair("github:contents:write", "other", "repo", "v1", false, false), false},
 	{"github star rejects different perm", "github:contents:write *", ghRepoPair("github:contents:read", "acme", "app"), false},
@@ -481,11 +481,11 @@ var matchesPairTable = []matchesPairCase{
 	{"github:* * covers contents:write branch", "github:* *", ghBranchPair("github:contents:write", "acme", "app", "main"), true},
 	{"github:* * rejects tag without @tag rule", "github:* *", ghTagPair("github:contents:write", "acme", "app", "v1", false, false), false},
 	{"github:* * rejects ssh perm", "github:* *", sshPair("ssh:box1:agent:exec", "box1"), false},
-	{"github omitted target covers repo", "github:read", ghRepoPair("github:contents:read", "acme", "app"), true},
-	{"github:read covers all four read perms", "github:read acme/*", ghRepoPair("github:pull-requests:read", "acme", "app"), true},
-	{"github:read covers issues:read", "github:read acme/*", ghRepoPair("github:issues:read", "acme", "app"), true},
-	{"github:read covers actions:read", "github:read acme/*", ghRepoPair("github:actions:read", "acme", "app"), true},
-	{"github:read rejects write perm", "github:read acme/*", ghRepoPair("github:pull-requests:write", "acme", "app"), false},
+	{"github omitted target covers repo", "github:contents:read", ghRepoPair("github:contents:read", "acme", "app"), true},
+	{"github:contents:read does not cover pull-requests:read", "github:contents:read acme/*", ghRepoPair("github:pull-requests:read", "acme", "app"), false},
+	{"github:contents:read does not cover issues:read", "github:contents:read acme/*", ghRepoPair("github:issues:read", "acme", "app"), false},
+	{"github:contents:read does not cover actions:read", "github:contents:read acme/*", ghRepoPair("github:actions:read", "acme", "app"), false},
+	{"github:contents:read rejects write perm", "github:contents:read acme/*", ghRepoPair("github:pull-requests:write", "acme", "app"), false},
 
 	// --- github: owner/* ---
 	{"owner/* covers repo", "github:pull-requests:write acme/*", ghRepoPair("github:pull-requests:write", "acme", "app"), true},
@@ -538,7 +538,7 @@ var matchesPairTable = []matchesPairCase{
 
 	// --- ssh ---
 	{"ssh:* covers exec", "ssh:*", sshPair("ssh:box1:agent:exec", "box1"), true},
-	{"ssh:* rejects github", "ssh:*", ghRepoPair("github:read", "acme", "app"), false},
+	{"ssh:* rejects github", "ssh:*", ghRepoPair("github:contents:read", "acme", "app"), false},
 	{"ssh 3-part covers exec", "ssh:box1:agent", sshPair("ssh:box1:agent:exec", "box1"), true},
 	{"ssh 3-part covers 3-part", "ssh:box1:agent", sshPair("ssh:box1:agent", "box1"), true},
 	{"ssh 3-part rejects other box", "ssh:box1:agent", sshPair("ssh:box2:agent:exec", "box2"), false},
@@ -564,11 +564,15 @@ var matchesPairTable = []matchesPairCase{
 	{"token:use origin-only covers second secret at origin", "token:use https://api.openai.com", tokPair("admin", "https://api.openai.com"), true},
 	{"token:use origin-only rejects other origin", "token:use https://api.openai.com", tokPair("openai", "https://other.example.com"), false},
 	{"token:use empty secret and dest rejected", "token:use *", tokPair("", ""), false},
-	{"token:use wrong perm rejected", "token:use *", ghRepoPair("github:read", "acme", "app"), false},
+	{"token:use wrong perm rejected", "token:use *", ghRepoPair("github:contents:read", "acme", "app"), false},
 
-	// --- sign:commit ---
+	// --- sign:commit & sign:tag ---
 	{"sign:commit matches", "sign:commit", grants.Pair{Permission: sshpolicy.PermSignCommit, Target: grants.Target{Kind: grants.TargetNone}}, true},
-	{"sign:commit rejects github", "sign:commit", ghRepoPair("github:read", "acme", "app"), false},
+	{"sign:commit rejects sign:tag", "sign:commit", grants.Pair{Permission: sshpolicy.PermSignTag, Target: grants.Target{Kind: grants.TargetNone}}, false},
+	{"sign:commit rejects github", "sign:commit", ghRepoPair("github:contents:read", "acme", "app"), false},
+	{"sign:tag matches", "sign:tag", grants.Pair{Permission: sshpolicy.PermSignTag, Target: grants.Target{Kind: grants.TargetNone}}, true},
+	{"sign:tag rejects sign:commit", "sign:tag", grants.Pair{Permission: sshpolicy.PermSignCommit, Target: grants.Target{Kind: grants.TargetNone}}, false},
+	{"sign:tag rejects github", "sign:tag", ghRepoPair("github:contents:read", "acme", "app"), false},
 }
 
 func TestCredentialRule_MatchesPairTable(t *testing.T) {
@@ -629,11 +633,11 @@ func FuzzMatchesPair(f *testing.F) {
 		matched := rule.MatchesPair(pair)
 
 		// Invariant 1: a rule never matches a pair whose permission differs
-		// (accounting for wildcard permissions, github:read covering all reads, and 3-part ssh:box:account covering :exec).
+		// (accounting for wildcard permissions, github:contents:read covering all reads, and 3-part ssh:box:account covering :exec).
 		if matched {
 			switch {
-			case rule.Permission == sshpolicy.PermSignCommit:
-				if pair.Permission != sshpolicy.PermSignCommit {
+			case sshpolicy.IsSignPermission(rule.Permission):
+				if pair.Permission != rule.Permission {
 					t.Fatalf("rule %q matched different perm %q", ruleRaw, pair.Permission)
 				}
 			case rule.Permission == secretpolicy.PermTokenUse:
@@ -644,7 +648,7 @@ func FuzzMatchesPair(f *testing.F) {
 				if !strings.HasPrefix(pair.Permission, "github:") {
 					t.Fatalf("github rule %q matched non-github perm %q", ruleRaw, pair.Permission)
 				}
-				if rule.Permission != "github:*" && rule.Permission != "github:read" && rule.Permission != pair.Permission {
+				if rule.Permission != "github:*" && rule.Permission != "github:contents:read" && rule.Permission != pair.Permission {
 					t.Fatalf("rule %q matched different perm %q", ruleRaw, pair.Permission)
 				}
 			case strings.HasPrefix(rule.Permission, "ssh:"):
@@ -717,19 +721,19 @@ func FuzzMatchesPair(f *testing.F) {
 func TestReloadApprovalFeasibilityIncludesApprovalFreePairs(t *testing.T) {
 	cfg := Config{
 		CredentialGroups: map[string][]string{
-			"alice-only": {"github:read acme/first"},
-			"anyone":     {"github:read acme/second"},
+			"alice-only": {"github:contents:read acme/first"},
+			"anyone":     {"github:contents:read acme/second"},
 		},
 		Access: map[string]*AccessEntry{
 			"alice-only": {Principals: []string{"user:alice"}},
 			"anyone":     {None: true},
 		},
 	}
-	first, err := grants.ParsePair("github:read", "acme/first", nil)
+	first, err := grants.ParsePair("github:contents:read", "acme/first", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := grants.ParsePair("github:read", "acme/second", nil)
+	second, err := grants.ParsePair("github:contents:read", "acme/second", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -887,7 +891,7 @@ func TestParseCredentialRuleDisallowedWhitespace(t *testing.T) {
 	}{
 		{
 			name:      "em_space_between_permission_and_target",
-			raw:       "github:read\u2003acme/*",
+			raw:       "github:contents:read\u2003acme/*",
 			wantRune:  '\u2003',
 			wantWhere: "permission",
 		},
@@ -899,13 +903,13 @@ func TestParseCredentialRuleDisallowedWhitespace(t *testing.T) {
 		},
 		{
 			name:      "tab_between_permission_and_target",
-			raw:       "github:read\tacme/*",
+			raw:       "github:contents:read\tacme/*",
 			wantRune:  '\t',
 			wantWhere: "permission",
 		},
 		{
 			name:      "nbsp_in_non_ref_target",
-			raw:       "github:read acme/app\u00a0",
+			raw:       "github:contents:read acme/app\u00a0",
 			wantRune:  '\u00a0',
 			wantWhere: "target",
 		},
@@ -1017,7 +1021,7 @@ func TestGatewayLogsApprovalFree(t *testing.T) {
 		t.Fatal("gateway:logs in an access: none group is not approval-free")
 	}
 	// gateway:logs is never standing access (rule 21): gw add grants it at once.
-	standing, instant := cfg.StandingRules()
+	standing, instant := cfg.StandingRules("")
 	if !slices.Equal(standing, []RuleSummary{{Permission: "sign:commit"}}) ||
 		!slices.Equal(instant, []RuleSummary{{Permission: logpolicy.PermLogs}}) {
 		t.Fatalf("StandingRules() = %v, %v, want sign:commit standing and gateway:logs instant", standing, instant)

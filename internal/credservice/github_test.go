@@ -658,9 +658,25 @@ func TestApprovePageViewRejectsRequestReplacedDuringLookup(t *testing.T) {
 
 func TestForeignAgentBranchTakeoverAllowedByPolicyAndGitHubReadExpansion(t *testing.T) {
 	cfg := testConfig()
+	cfg.Capabilities = map[string]config.CapabilityConfig{
+		"github-read": {
+			Description: "Read code, pull requests, issues and CI runs.",
+			Pairs: []string{
+				"github:contents:read={repo}",
+				"github:pull-requests:read={repo}",
+				"github:issues:read={repo}",
+				"github:actions:read={repo}",
+			},
+		},
+	}
 	cfg.CredentialGroups["own-auto"] = []string{"github:contents:write acme/*@agent/{agent}/*"}
 	cfg.CredentialGroups["takeover"] = []string{"github:contents:write acme/*@*"}
-	cfg.CredentialGroups["auto-read"] = []string{"github:read acme/*"}
+	cfg.CredentialGroups["auto-read"] = []string{
+		"github:contents:read acme/*",
+		"github:pull-requests:read acme/*",
+		"github:issues:read acme/*",
+		"github:actions:read acme/*",
+	}
 	cfg.Access["own-auto"] = &config.AccessEntry{None: true}
 	cfg.Access["takeover"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}
 	cfg.Access["auto-read"] = &config.AccessEntry{None: true}
@@ -698,30 +714,32 @@ func TestForeignAgentBranchTakeoverAllowedByPolicyAndGitHubReadExpansion(t *test
 		t.Fatalf("AuthorizeGitPush foreign branch after approval: %v", err)
 	}
 
-	// github:read expands into all 4 concrete read permissions.
+	// The configured github-read capability expands into all 4 concrete read permissions.
 	readReq, err := mgr.RequestAccess(ctx, RequestAccessInput{
 		Lifetime: "default",
 		Identity: identity,
-		Pairs:    []PairInput{{Permission: "github:read", Target: "acme/widgets"}},
+		Pairs:    []PairInput{{Permission: "github-read", Target: "acme/widgets"}},
 	})
 	if err != nil || !readReq.GrantedImmediately {
-		t.Fatalf("github:read request = %+v, %v", readReq, err)
+		t.Fatalf("github-read capability request = %+v, %v", readReq, err)
 	}
 	if len(readReq.Outcomes) != 4 {
-		t.Fatalf("github:read expanded to %d outcomes, want 4: %+v", len(readReq.Outcomes), readReq.Outcomes)
+		t.Fatalf("github-read capability expanded to %d outcomes, want 4: %+v", len(readReq.Outcomes), readReq.Outcomes)
 	}
 
-	// Unknown GitHub permissions fail normal validation with code "invalid_pair".
-	if _, err := mgr.RequestAccess(ctx, RequestAccessInput{
-		Lifetime: "default",
-		Identity: identity,
-		Pairs:    []PairInput{{Permission: "github:write", Target: "acme/widgets"}},
-	}); err == nil {
-		t.Fatal("unknown github:write unexpectedly succeeded")
-	} else {
-		var bad *batchError
-		if !errors.As(err, &bad) || len(bad.issues) != 1 || bad.issues[0].Code != errcode.InvalidPair {
-			t.Fatalf("unknown github:write err = %v, want invalid_pair batchError", err)
+	// Removed github:read shorthand and unknown GitHub permissions fail normal validation with code "invalid_pair".
+	for _, unknownPerm := range []string{"github:read", "github:write"} {
+		if _, err := mgr.RequestAccess(ctx, RequestAccessInput{
+			Lifetime: "default",
+			Identity: identity,
+			Pairs:    []PairInput{{Permission: unknownPerm, Target: "acme/widgets"}},
+		}); err == nil {
+			t.Fatalf("unknown %s unexpectedly succeeded", unknownPerm)
+		} else {
+			var bad *batchError
+			if !errors.As(err, &bad) || len(bad.issues) != 1 || bad.issues[0].Code != errcode.InvalidPair {
+				t.Fatalf("unknown %s err = %v, want invalid_pair batchError", unknownPerm, err)
+			}
 		}
 	}
 }

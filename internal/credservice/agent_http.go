@@ -20,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
+	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/requestid"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -43,6 +44,8 @@ type apiProblem struct {
 	Need              []GrantNeed           `json:"need,omitempty"`
 	Candidates        []awsCredentialsInput `json:"candidates,omitempty"`
 	OmittedCandidates int                   `json:"omitted_candidates,omitzero"`
+	ProjectTitle      string                `json:"project_title,omitzero"`
+	ItemURL           string                `json:"item_url,omitzero"`
 }
 
 type requestOptions struct {
@@ -53,16 +56,24 @@ type requestOptions struct {
 }
 
 type requestBody struct {
-	Pairs    []PairInput    `json:"pairs"`
-	Defaults requestOptions `json:"defaults,omitzero"`
+	Pairs    []PairInput        `json:"pairs,omitempty"`
+	Intent   *CreateIntentInput `json:"intent,omitzero"`
+	Defaults requestOptions     `json:"defaults,omitzero"`
 }
 
 type submission struct {
-	Status      RequestState        `json:"status"`
-	Pairs       []RequestPairResult `json:"pairs"`
-	RequestID   string              `json:"request_id,omitempty"`
-	PendingID   string              `json:"pending_id,omitempty"`
-	ApprovalURL string              `json:"approval_url,omitempty"`
+	Status            RequestState        `json:"status"`
+	Pairs             []RequestPairResult `json:"pairs"`
+	RequestID         string              `json:"request_id,omitempty"`
+	PendingID         string              `json:"pending_id,omitempty"`
+	IntentID          string              `json:"intent_id,omitempty"`
+	IntentLifetime    string              `json:"intent_lifetime,omitempty"`
+	IntentMaxLifetime string              `json:"intent_max_lifetime,omitempty"`
+	IntentRefresh     *bool               `json:"intent_refresh,omitzero"`
+	ApprovalURL       string              `json:"approval_url,omitempty"`
+	// ExpiresAt is when the pending request expires undecided; set only
+	// while the request is pending.
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
 }
 
 type sshCertRequest struct {
@@ -75,7 +86,7 @@ type sshCertResponse struct {
 	ValidBefore time.Time `json:"valid_before"`
 }
 
-// AgentHandler serves only the gateway's agent control routes.
+// AgentHandler serves only Baxter's agent control routes.
 func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Handler {
 	providers := make(map[string]AgentOperation)
 	for _, routes := range operations {
@@ -92,7 +103,7 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 		switch {
 		case path == enroll.RouteEnroll || path == enroll.RouteEnrollCheck || path == enroll.RouteRenew:
 			if !m.httpProducers.begin() {
-				writeControlError(w, http.StatusServiceUnavailable, errcode.ShuttingDown, "The gateway is shutting down.", nil)
+				writeControlError(w, http.StatusServiceUnavailable, errcode.ShuttingDown, "Baxter is shutting down.", nil)
 				return
 			}
 			defer m.httpProducers.end()
@@ -110,6 +121,13 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			case http.MethodDelete:
 				method = http.MethodDelete
 			}
+		case path == routeIntents:
+			route = routeIntents
+			if r.Method == http.MethodPost {
+				method = http.MethodPost
+			}
+		case strings.HasPrefix(path, routeIntents+"/"):
+			route, method = routeIntents+"/{id}", http.MethodDelete
 		case strings.HasPrefix(path, routePendingRequests+"/"):
 			route = routePendingRequests + "/{id}"
 		case strings.HasPrefix(path, routeRequests+"/"):
@@ -122,9 +140,10 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			route, method = routeRawRedeem, http.MethodPost
 		case path == routeTokenize:
 			route = routeTokenize
-			if r.Method == http.MethodDelete {
-				method = http.MethodDelete
-			} else {
+			switch r.Method {
+			case http.MethodDelete, http.MethodGet:
+				method = r.Method
+			default:
 				method = http.MethodPost
 			}
 		case strings.HasPrefix(path, routeTokenize+"/"):
@@ -150,10 +169,12 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			allow := method
 			if route == routeRequests {
 				allow = "GET, POST, DELETE"
+			} else if route == routeIntents {
+				allow = "GET, POST"
 			} else if route == routeBearers+"/{id}" {
 				allow = "GET, DELETE"
 			} else if route == routeTokenize {
-				allow = "POST, DELETE"
+				allow = "GET, POST, DELETE"
 			}
 			w.Header().Set("Allow", allow)
 			writeControlError(w, http.StatusMethodNotAllowed, errcode.MethodNotAllowed, "Use a method listed in the Allow header.", nil)
@@ -170,8 +191,8 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			}
 		}()
 		start := time.Now()
-		wantFence := (route == routeRequests || route == routeSSHCert || route == routeTokenize) && r.Method == http.MethodPost
-		countSubmission := route == routeRequests && r.Method == http.MethodPost
+		wantFence := (route == routeRequests || route == routeIntents || route == routeSSHCert || route == routeTokenize) && r.Method == http.MethodPost
+		countSubmission := (route == routeRequests || route == routeIntents) && r.Method == http.MethodPost
 		identity, fence, err := m.admit(r, wantFence, countSubmission)
 		// Every agent call is one operation: the grants it is authorized
 		// under stay held until it has answered.
@@ -196,6 +217,11 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 				status = m.serveControl(w, r, identity, route, fence)
 			}
 		}
+		// The GitHub relay records the terminal upstream outcome itself.
+		// Authentication and routing refusals still use the control audit.
+		if route == wire.Route && err == nil && r.URL.RawQuery == "" {
+			return
+		}
 		args := []any{"method", r.Method, "route", route, "principal_id", identity.ID(),
 			"status", status, "duration_ms", time.Since(start).Milliseconds()}
 		if !hasVerifiedClientCert(r) {
@@ -211,7 +237,7 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 }
 
 // hasVerifiedClientCert reports whether r came with a client certificate that
-// the TLS handshake verified against the gateway's agent CA.
+// the TLS handshake verified against Baxter's agent CA.
 func hasVerifiedClientCert(r *http.Request) bool {
 	return r.TLS != nil && len(r.TLS.PeerCertificates) > 0 && len(r.TLS.VerifiedChains) > 0
 }
@@ -242,11 +268,21 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 	}
 
 	switch route {
+	case routeIntents:
+		if r.Method == http.MethodPost {
+			return c.serveCreateIntent(w, r, identity, fence)
+		}
+		return c.serveListIntents(w, r, identity)
+	case routeIntents + "/{id}":
+		return c.serveDeleteIntent(w, r, identity)
 	case routeRawRedeem:
 		return c.serveRawRedeem(w, r, identity)
 	case routeTokenize:
-		if r.Method == http.MethodDelete {
+		switch r.Method {
+		case http.MethodDelete:
 			return c.serveDeleteAllTokenize(w, r, identity)
+		case http.MethodGet:
+			return c.serveListTokenize(w, r, identity)
 		}
 		return c.serveTokenize(w, r, identity, fence)
 	case routeTokenize + "/{ref}":
@@ -300,15 +336,25 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 			ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 			defer cancel()
 			res, err := c.requestAccess(ctx, RequestAccessInput{
-				Identity: identity, Pairs: in.Pairs, Lifetime: in.Defaults.Lifetime, Refresh: in.Defaults.Refresh,
+				Identity: identity, Pairs: in.Pairs, Intent: in.Intent, Lifetime: in.Defaults.Lifetime, Refresh: in.Defaults.Refresh,
 				SourceIP: in.Defaults.SourceIP, MaxRedemptions: in.Defaults.MaxRedemptions, public: true,
 			}, fence)
 			if err != nil {
 				return writeOperationError(w, err)
 			}
-			return jsonResponse(w, http.StatusOK, submission{
-				Status: res.Status, Pairs: res.Outcomes, RequestID: res.RequestID, PendingID: res.PendingID, ApprovalURL: res.ApproveURL,
-			})
+			sub := submission{
+				Status: res.Status, Pairs: res.Outcomes, RequestID: res.RequestID, PendingID: res.PendingID, IntentID: res.IntentID, ApprovalURL: res.ApproveURL,
+			}
+			if res.IntentID != "" {
+				sub.IntentLifetime = res.IntentLifetime
+				sub.IntentMaxLifetime = res.IntentMaxLifetime
+				refresh := res.IntentRefresh
+				sub.IntentRefresh = &refresh
+			}
+			if res.Status == RequestPending {
+				sub.ExpiresAt = res.ExpiresAt.UTC()
+			}
+			return jsonResponse(w, http.StatusOK, sub)
 		}
 		limit := maxRequestPage
 		if value := query.Get("limit"); value != "" {
@@ -443,7 +489,7 @@ func jsonResponse(w http.ResponseWriter, status int, value any) int {
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = io.WriteString(w, errcode.Body(errcode.InternalError, "The gateway could not encode this response.")+"\n")
+		_, _ = io.WriteString(w, errcode.Body(errcode.InternalError, "Baxter could not encode this response.")+"\n")
 		return http.StatusInternalServerError
 	}
 	body = append(body, '\n')
@@ -458,6 +504,9 @@ func writeControlError(w http.ResponseWriter, status int, code errcode.Code, mes
 }
 
 func writeControlProblem(w http.ResponseWriter, status int, problem apiProblem) int {
+	if problem.Code.String() != "" {
+		w.Header().Set(wire.ErrorHeader, problem.Code.String())
+	}
 	return jsonResponse(w, status, struct {
 		Error apiProblem `json:"error"`
 	}{problem})
@@ -466,10 +515,14 @@ func writeControlProblem(w http.ResponseWriter, status int, problem apiProblem) 
 func writeOperationError(w http.ResponseWriter, err error) int {
 	var auth *enroll.APIError
 	var batch *batchError
+	var intentErr *intentValidationError
 	var repoChanged *RepositoryIdentityChangedError
+	var autoRL *AutoDecideRateLimitError
 	switch {
 	case errors.Is(err, gwcompat.ErrUpgradeRequired):
 		return gwcompat.Reject(w)
+	case errors.As(err, &intentErr):
+		return writeControlError(w, intentErr.status, intentErr.code, intentErr.message, nil)
 	case errors.As(err, &auth):
 		if auth.RetryAfter > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(auth.RetryAfter))
@@ -505,35 +558,38 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 		slices.SortStableFunc(batch.issues, func(a, b PairIssue) int { return cmp.Compare(a.Index, b.Index) })
 		return writeControlError(w, status, code, batch.Error(), batch.issues)
 	case errors.Is(err, ErrLocked):
-		return writeControlError(w, http.StatusServiceUnavailable, errcode.Locked, "The gateway is locked.", nil)
+		return writeControlError(w, http.StatusServiceUnavailable, errcode.Locked, "Baxter is locked.", nil)
 	case errors.Is(err, ErrStoreFenced):
 		return writeControlError(w, http.StatusServiceUnavailable, errcode.StoreFenced, "The namespace store is fenced pending operator verification.", nil)
 	case errors.Is(err, ErrClosed):
-		return writeControlError(w, http.StatusServiceUnavailable, errcode.ShuttingDown, "The gateway is shutting down.", nil)
+		return writeControlError(w, http.StatusServiceUnavailable, errcode.ShuttingDown, "Baxter is shutting down.", nil)
 	case errors.Is(err, errCertificateValidity):
 		return writeControlError(w, http.StatusUnauthorized, errcode.CertificateExpired, "The client certificate is outside its validity period.", nil)
 	case errors.Is(err, ErrInvalidSession):
 		return writeControlError(w, http.StatusForbidden, errcode.IdentityInactive, "This identity no longer has access.", nil)
 	case errors.Is(err, errPendingGone):
-		return writeControlError(w, http.StatusGone, errcode.PendingRequestGone, "This pending request is no longer available. Run \"gw wait\" to check the latest request.", nil)
+		return writeControlError(w, http.StatusGone, errcode.PendingRequestGone, "This pending request is no longer available. Run \"bx wait\" to check the latest request.", nil)
 	case errors.Is(err, ErrRequestNotFound):
 		return writeControlError(w, http.StatusNotFound, errcode.RequestNotFound, "Request not found.", nil)
 	case errors.Is(err, ErrGrantNotFound):
 		return writeControlError(w, http.StatusNotFound, errcode.GrantNotFound, "No live grant matches that ID.", nil)
 	case errors.As(err, &repoChanged) && repoChanged.Pending:
 		return writeControlError(w, http.StatusConflict, errcode.PendingRepoChanged,
-			"A GitHub repository's identity changed since the pending request named it. Clear the pending request with \"gw clear\", then run \"gw add\" again.", nil)
+			"A GitHub repository's identity changed since the pending request named it. Clear the pending request with \"bx clear\", then run \"bx add\" again.", nil)
 	case errors.As(err, &repoChanged):
 		return writeControlError(w, http.StatusConflict, errcode.RepositoryIdentityChanged,
-			"A GitHub repository's identity changed since it was bound to a live grant. Release the matching grants with \"gw rm\", then run \"gw add\" again.", nil)
+			"A GitHub repository's identity changed since it was bound to a live grant. Release the matching grants with \"bx rm\", then run \"bx add\" again.", nil)
 	case errors.Is(err, errOperationFenced), errors.Is(err, ErrConfigChanged):
 		return writeControlError(w, http.StatusConflict, errcode.AccessChanged, "Access changed during the request. Check capabilities and try again.", nil)
 	case errors.Is(err, errPollLimit):
 		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "Two status calls are already waiting for this identity. Wait for one to finish.", nil)
 	case errors.Is(err, errLogsReadLimit):
-		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "This identity is already reading the gateway log. Wait for that transfer to finish.", nil)
+		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "This identity is already reading Baxter log. Wait for that transfer to finish.", nil)
 	case errors.Is(err, errSubmissionLimit):
 		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "This identity already has four submissions in progress. Try again when one finishes.", nil)
+	case errors.As(err, &autoRL):
+		w.Header().Set("Retry-After", strconv.Itoa(autoRL.RetryAfterSeconds()))
+		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, autoRL.Error(), nil)
 	case errors.Is(err, ErrStandingLimit):
 		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "Standing access limit reached: all 512 of this identity's standing access records are in use by running operations or bearers. Try again when one ends.", nil)
 	case errors.Is(err, errLiveGrantLimit):
@@ -557,14 +613,14 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 	case errors.Is(err, errInvalidDefaultIP):
 		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Use a single public IP address for defaults.source_ip.", nil)
 	case errors.Is(err, sshpolicy.ErrSSHNotConfigured):
-		return writeControlError(w, http.StatusNotFound, errcode.SSHNotConfigured, "SSH is not configured on this gateway.", nil)
+		return writeControlError(w, http.StatusNotFound, errcode.SSHNotConfigured, "SSH is not configured on this Baxter.", nil)
 	case errors.Is(err, sshpolicy.ErrInvalidPublicKey):
 		return writeControlError(w, http.StatusBadRequest, errcode.InvalidPublicKey, "Send one OpenSSH public key in authorized_keys format.", nil)
 	case errors.Is(err, ErrTooManyPairs):
 		return writeControlError(w, http.StatusBadRequest, errcode.TooManyPairs, "Submit at most 128 pairs in a batch.", nil)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-		return writeControlError(w, http.StatusBadGateway, errcode.RequestInterrupted, "The gateway could not finish checking this request.", nil)
+		return writeControlError(w, http.StatusBadGateway, errcode.RequestInterrupted, "Baxter could not finish checking this request.", nil)
 	default:
-		return writeControlError(w, http.StatusInternalServerError, errcode.InternalError, "The gateway could not complete this request.", nil)
+		return writeControlError(w, http.StatusInternalServerError, errcode.InternalError, "Baxter could not complete this request.", nil)
 	}
 }

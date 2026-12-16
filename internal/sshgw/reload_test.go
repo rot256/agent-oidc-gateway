@@ -83,22 +83,24 @@ func TestBoxConnectionRedialsWithReloadedCredentials(t *testing.T) {
 	svc := &liveBoxCredentials{value: before}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	bc := &bastionConn{srv: &Server{svc: svc, dialTimeout: 2 * time.Second}, ctx: ctx}
+	bc := &boxConn{srv: &Server{svc: svc, dialTimeout: 2 * time.Second}, ctx: ctx}
 	old, err := bc.getUpstream()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer old.Close()
+	defer bc.releaseUpstream(old)
 	reused, err := bc.getUpstream()
 	if err != nil || reused != old {
 		t.Fatalf("unchanged credentials redialed: %v", err)
 	}
+	defer bc.releaseUpstream(reused)
 	svc.value = after
 	current, err := bc.getUpstream()
 	if err != nil || current == old {
 		t.Fatalf("updated credentials did not redial: %v", err)
 	}
 	defer current.Close()
+	defer bc.releaseUpstream(current)
 	closed := make(chan struct{})
 	go func() { _ = old.Wait(); close(closed) }()
 	select {

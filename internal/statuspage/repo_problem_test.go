@@ -22,9 +22,9 @@ func TestRepoProblemTextPerCause(t *testing.T) {
 	}{
 		{credservice.RepositoryNotFound, githubpolicy.ErrRepoNotFound, "GitHub does not show this repository"},
 		{credservice.RepositoryLookupFailed, githubpolicy.ErrRepoLookupFailed, "could not check this repository with GitHub"},
-		{credservice.RepositoryRateLimited, &githubpolicy.RateLimitError{RetryAfter: 42 * time.Second}, "GitHub is rate limiting the gateway's GitHub credential, so the gateway could not check this repository. Try again after 42s."},
+		{credservice.RepositoryRateLimited, &githubpolicy.RateLimitError{RetryAfter: 42 * time.Second}, "GitHub is rate limiting Baxter's GitHub credential, so Baxter could not check this repository. Try again after 42s."},
 		{credservice.RepositoryMoved, githubpolicy.ErrRepoMoved, "GitHub reports that this repository was renamed or transferred."},
-		{credservice.RepositoryLookupRefused, githubpolicy.ErrRepoLookupRefused, "GitHub refused the gateway's lookup of this repository"},
+		{credservice.RepositoryLookupRefused, githubpolicy.ErrRepoLookupRefused, "GitHub refused Baxter's lookup of this repository"},
 		{credservice.RepositoryIdentityChanged, nil, different},
 	} {
 		t.Run(string(tc.cause), func(t *testing.T) {

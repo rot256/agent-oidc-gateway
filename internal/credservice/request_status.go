@@ -25,6 +25,7 @@ var (
 
 type requestView struct {
 	RequestID         string              `json:"request_id"`
+	IntentID          string              `json:"intent_id,omitempty"`
 	PendingID         string              `json:"pending_id,omitempty"`
 	PendingGeneration string              `json:"pending_generation,omitempty"`
 	Status            RequestState        `json:"status"`
@@ -39,7 +40,7 @@ type requestView struct {
 // terminalReason says why a request or identity session ended. It is the
 // terminal_reason that gw status shows for a request that stopped pending
 // without approval. Values exist only as the definitions below, so every
-// reason the gateway sets is listed by TerminalReasons.
+// reason Baxter sets is listed by TerminalReasons.
 type terminalReason struct{ name string }
 
 // String returns the reason as gw status shows it ("" for none).
@@ -70,7 +71,7 @@ var (
 	reasonRevokedByOwner           = defineTerminalReason("revoked_by_owner")
 )
 
-// TerminalReasons returns every terminal_reason the gateway can report for a
+// TerminalReasons returns every terminal_reason Baxter can report for a
 // request, in definition order, for the agent skill's drift test.
 func TerminalReasons() []string {
 	out := make([]string, len(terminalReasons))
@@ -107,13 +108,13 @@ func (c *memoryCore) recordPairResultsLocked(s *sessionState, rec *requestRecord
 
 	out := make([]RequestPairResult, len(rec.entries))
 	for i, entry := range rec.entries {
-		disposition := entry.kind.String()
+		disposition := entry.kind
 		outcome := entry.outcome
 		if outcome == "" {
-			outcome = "new"
+			outcome = PairOutcomeNew
 		}
 		switch entry.kind {
-		case pairEntryStanding:
+		case DispositionStanding:
 			res := pairResult(entry.spec)
 			res.RepoFullName, res.RepoID = entry.repoBinding.slug, entry.repoBinding.id
 			res.Lifetime, res.AccessDuration, res.Refresh = "", "", false
@@ -121,7 +122,7 @@ func (c *memoryCore) recordPairResultsLocked(s *sessionState, rec *requestRecord
 			res.Outcome = outcome
 			out[i] = res
 
-		case pairEntryAuto, pairEntryHeld:
+		case DispositionGrantedNow, DispositionHeld:
 			if entry.grantID != "" && s != nil {
 				if g := s.grants[entry.grantID]; g != nil && c.isGrantLiveLocked(g, now) {
 					res := c.liveGrantResultLocked(s, g, entry.spec.pair)
@@ -138,7 +139,7 @@ func (c *memoryCore) recordPairResultsLocked(s *sessionState, rec *requestRecord
 			res.GrantID = entry.grantID
 			out[i] = res
 
-		case pairEntryPending:
+		case DispositionSentForApproval:
 			ps := entry.spec
 			if linked, ok := findPendingSpec(entry.spec.pair); ok {
 				ps = linked
@@ -194,6 +195,9 @@ func (c *memoryCore) viewRecordLocked(rec *requestRecord) requestView {
 		pr := rec.pending
 		view.PendingID = pr.id
 		view.PendingGeneration = pr.generation
+		if pr.intent != nil {
+			view.IntentID = pr.intent.intentID
+		}
 		view.Status = pr.state
 		view.ExpiresAt = pr.expiresAt
 		view.TerminalAt = deadlinePointer(pr.terminalAt)
@@ -213,15 +217,15 @@ func (c *memoryCore) pendingPairResultsLocked(s *sessionState, pr *pendingReques
 	} else {
 		specs = pr.pairSpecs
 	}
-	disposition := pairEntryPending.String()
+	disposition := DispositionSentForApproval
 	out := make([]RequestPairResult, len(specs))
 	for i, ps := range specs {
 		outcome := ps.approvedOutcome
 		if outcome == "" {
-			outcome = "new"
+			outcome = PairOutcomeNew
 			if pr.state == RequestPending && s != nil {
 				if held, shortfall := c.requestCoverageLocked(s, ps, now, pr.repoBindings[repoSlug(ps.pair)].id); held != nil || shortfall != nil {
-					outcome = "extension"
+					outcome = PairOutcomeExtension
 				}
 			}
 		}
@@ -266,6 +270,9 @@ func (c *memoryCore) viewPendingLocked(pr *pendingRequest) requestView {
 		ExpiresAt:         pr.expiresAt,
 		TerminalAt:        deadlinePointer(pr.terminalAt),
 		TerminalReason:    pr.reason.String(),
+	}
+	if pr.intent != nil {
+		view.IntentID = pr.intent.intentID
 	}
 	if pr.state == RequestPending {
 		view.ApprovalURL = c.approvalURLLocked(pr.id)
@@ -403,7 +410,7 @@ func (c *memoryCore) pendingStatus(ctx context.Context, identity Identity, id, g
 	}
 	pr := c.findPendingUnitLocked(owner, id, now)
 	if pr == nil {
-		// Not a request this gateway knows: pending requests live in
+		// Not a request this Baxter knows: pending requests live in
 		// memory, and this one was lost (a restart) or is long gone.
 		return requestView{}, ErrRequestNotFound
 	}

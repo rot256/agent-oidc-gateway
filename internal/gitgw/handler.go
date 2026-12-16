@@ -2,7 +2,6 @@ package gitgw
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
 )
 
 const (
@@ -65,6 +65,11 @@ type Handler struct {
 
 	// dialContext, when set by tests, replaces dialing the upstream.
 	dialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+	// beforeCancelOp, when set by tests, runs inside endOp after closeAgent
+	// and before cancelOp, receiving the channel closed once handlePush or
+	// handleFetch returns so tests can deterministically exercise the window
+	// where the agent connection is closed while opCtx is still active.
+	beforeCancelOp func(opDone <-chan struct{})
 
 	ownerSigner  ssh.Signer
 	upstreamAddr string
@@ -277,7 +282,7 @@ func failExec(req sshgw.GitExecRequest, msg string) {
 	replySSHRequest(req.Request, true)
 	writeChannelStderr(req.Channel, msg)
 	_ = req.Channel.CloseWrite()
-	sendExitStatus(req.Channel, 1)
+	_, _ = sshwire.SendExitStatus(req.Channel, sshwire.ExitError)
 }
 
 // authorityEnded reports whether the grant the operation was admitted
@@ -312,30 +317,43 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
 			"result", "rejected",
-			"reason", auditlog.DenialCode("shutting_down"),
+			"reason", auditlog.DenialShuttingDown,
 		)
-		failExec(req, "gateway: shutting down\n")
+		failExec(req, "Baxter: shutting down\n")
 		_ = req.Channel.Close()
 		return
 	}
 	defer h.wg.Done()
 	// Do not impose a wall-clock operation timeout on relayed clones, fetches,
 	// or pushes; GitHub's own limits apply, while opCtx cancels immediately on
-	// agent disconnect (ctx), grant/session revocation, or gateway shutdown.
+	// agent disconnect (ctx), grant/session revocation, or Baxter shutdown.
 	// The operation holds every grant it is authorized under until it ends.
 	opCtx, endOperation := credservice.WithOperation(ctx)
 	defer endOperation()
 	opCtx, cancelOp := context.WithCancel(opCtx)
 	defer cancelOp()
-	// endOp ends the operation from the gateway's side (grant or session
-	// ended, gateway shutting down): it drops the agent's connection first,
+	// endOp ends the operation from Baxter's side (grant or session
+	// ended, Baxter shutting down): it drops the agent's connection first,
 	// then cancels the operation, which closes the upstream. Cancelling first
 	// lets the relay end the agent's session with an exit status over a
 	// connection that is still open, which an SSH client takes for the
 	// command ending instead of the connection being dropped.
-	closeAgent := agentCloser(req)
+	var agentDropped atomic.Bool
+	rawCloseAgent := agentCloser(req)
+	closeAgent := func() {
+		agentDropped.Store(true)
+		rawCloseAgent()
+	}
+	watchDone := make(chan struct{})
+	var closeWatchDone sync.Once
+	finishWatch := func() { closeWatchDone.Do(func() { close(watchDone) }) }
+	defer finishWatch()
+	beforeCancelOp := h.beforeCancelOp
 	endOp := func() {
 		closeAgent()
+		if beforeCancelOp != nil {
+			beforeCancelOp(watchDone)
+		}
 		cancelOp()
 	}
 	stopBase := context.AfterFunc(h.baseCtx, endOp)
@@ -356,18 +374,18 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
 			"result", "rejected",
-			"reason", auditlog.DenialCode("lfs_unsupported"),
+			"reason", auditlog.DenialLFSUnsupported,
 		)
-		failExec(req, "gateway: Git LFS is not supported; git fetch and push work, LFS objects do not\n")
+		failExec(req, "Baxter: Git LFS is not supported; git fetch and push work, LFS objects do not\n")
 		return
 	}
 	if err != nil {
 		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
 			"result", "rejected",
-			"reason", auditlog.DenialCode("invalid_command"),
+			"reason", auditlog.DenialInvalidCommand,
 		)
-		failExec(req, "gateway: invalid git command\n")
+		failExec(req, "Baxter: invalid git command\n")
 		return
 	}
 
@@ -376,9 +394,9 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			"session", req.SessionID,
 			"direction", parsed.Direction,
 			"result", "rejected",
-			"reason", auditlog.DenialCode("invalid_git_protocol"),
+			"reason", auditlog.DenialInvalidGitProtocol,
 		)
-		failExec(req, "gateway: invalid GIT_PROTOCOL\n")
+		failExec(req, "Baxter: invalid GIT_PROTOCOL\n")
 		return
 	}
 
@@ -401,12 +419,12 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			"session", req.SessionID,
 			"direction", parsed.Direction,
 			"result", "denied",
-			"reason", auditlog.DenialCode("session_not_live"),
+			"reason", auditlog.DenialSessionNotLive,
 		)
 		// Not admitted yet: refuse with the reason, like every other
 		// admission refusal. Once admitted, a session or grant that ends
 		// drops the connection instead.
-		failExec(req, "gateway: session ended\n")
+		failExec(req, "Baxter: session ended\n")
 		return
 	}
 
@@ -432,7 +450,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 				hintPair, advice = missing.Pair, missing.AdviceFor(0)
 			}
 			hintPair, advice = credservice.WithRepoSpelling(hintPair, advice, parsed.Owner, parsed.Repo)
-			reason = "access_denied"
+			reason = auditlog.DenialAccessDenied
 			message = credservice.MissingGrantMessage(hintPair, advice)
 		default:
 			reason, message = authFailure(err)
@@ -456,9 +474,9 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			"repo", parsed.RepoSlug(),
 			"direction", parsed.Direction,
 			"result", "denied",
-			"reason", "config_changed",
+			"reason", auditlog.DenialConfigChanged,
 		)
-		failExec(req, "gateway: Git configuration changed; retry\n")
+		failExec(req, "Baxter: Git configuration changed; retry\n")
 		return
 	}
 
@@ -471,7 +489,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			"repo", parsed.RepoSlug(),
 			"direction", parsed.Direction,
 			"result", "denied",
-			"reason", "grant_ended",
+			"reason", auditlog.DenialGrantEnded,
 		)
 		// Admitted, and the grant has already ended: drop the
 		// connection, as the watcher would.
@@ -479,7 +497,6 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		return
 	default:
 	}
-	watchDone := make(chan struct{})
 	var watchWG sync.WaitGroup
 	watchWG.Add(1)
 	go func() {
@@ -487,15 +504,15 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		h.watchAuthorization(opCtx, watchDone, endOp, req.SessionID, pair, authRes, sessDone)
 	}()
 	defer func() {
-		close(watchDone)
+		finishWatch()
 		watchWG.Wait()
 	}()
 
 	switch parsed.Direction {
 	case DirectionFetch:
-		op.handleFetch(opCtx, req, parsed, authRes)
+		op.handleFetch(opCtx, req, parsed, authRes, &agentDropped)
 	case DirectionPush:
-		op.handlePush(opCtx, req, parsed, authRes)
+		op.handlePush(opCtx, req, parsed, authRes, closeAgent, &agentDropped)
 	}
 }
 
@@ -592,9 +609,9 @@ func (h *Handler) verifyRepoIdentity(ctx context.Context, req sshgw.GitExecReque
 			"repo", parsed.RepoSlug(),
 			"direction", parsed.Direction,
 			"result", "denied",
-			"reason", "config_changed",
+			"reason", auditlog.DenialConfigChanged,
 		)
-		h.failOp(req, auth, "gateway: Git configuration changed; retry\n")
+		h.failOp(req, auth, "Baxter: Git configuration changed; retry\n")
 		return false
 	}
 	perm := githubpolicy.PermContentsRead
@@ -625,7 +642,7 @@ func (h *Handler) verifyRepoIdentity(ctx context.Context, req sshgw.GitExecReque
 			hintPair, advice = missing.Pair, missing.AdviceFor(0)
 		}
 		hintPair, advice = credservice.WithRepoSpelling(hintPair, advice, parsed.Owner, parsed.Repo)
-		reason, message = "access_denied", credservice.MissingGrantMessage(hintPair, advice)
+		reason, message = auditlog.DenialAccessDenied, credservice.MissingGrantMessage(hintPair, advice)
 	default:
 		reason, message = authFailure(err)
 	}
@@ -648,12 +665,12 @@ func (h *Handler) handleUpstreamConnectFailure(req sshgw.GitExecRequest, parsed 
 		"repo", parsed.RepoSlug(),
 		"direction", parsed.Direction,
 		"result", "upstream_error",
-		"reason", "upstream_connect_failed",
+		"reason", auditlog.DenialUpstreamConnectFailed,
 	}, connectErr.LogFields()...)...)
 	h.failOp(req, auth, githubConnectMessage(connectErr)+"\n")
 }
 
-func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult) {
+func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult, agentDropped *atomic.Bool) {
 	repoSlug := parsed.RepoSlug()
 	if !h.verifyRepoIdentity(ctx, req, parsed, auth) {
 		return
@@ -668,43 +685,15 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 
 	replySSHRequest(req.Request, true)
 
-	var stdinWG sync.WaitGroup
-	stdinWG.Add(1)
-	go func() {
-		defer stdinWG.Done()
-		_, _ = io.Copy(up.ch, req.Channel)
-		_ = up.ch.CloseWrite()
-	}()
+	stdin := sshgw.StartUpstreamInput(up.ch, req.Channel, nil, req.ConnectionWorkers)
+	// Stop forwarding, then close the dedicated upstream on return to
+	// release a write waiting for window. Agent reads end with its channel.
+	defer stdin.Stop()
 
-	var (
-		stdoutClean atomic.Bool
-		stderrClean atomic.Bool
-		outWG       sync.WaitGroup
-	)
-	outWG.Add(2)
-	go func() {
-		defer outWG.Done()
-		if _, err := io.Copy(req.Channel, up.ch); err == nil {
-			stdoutClean.Store(true)
-		}
-	}()
-	go func() {
-		defer outWG.Done()
-		if _, err := io.Copy(req.Channel.Stderr(), up.ch.Stderr()); err == nil {
-			stderrClean.Store(true)
-		}
-	}()
-
-	outWG.Wait()
-	exitCode := up.WaitExit(ctx, stdoutClean.Load() && stderrClean.Load())
-
-	_ = req.Channel.CloseWrite()
-	sendExitStatus(req.Channel, exitCode)
-	_ = req.Channel.Close()
-	stdinWG.Wait()
+	completion := up.WaitExit(ctx, relayUpstreamOutput(up, req.Channel, req.Channel.Stderr()))
 
 	result := "ok"
-	if exitCode != 0 {
+	if completion.status != 0 {
 		result = "error"
 	}
 	h.logInfo(req.Client, "git_op",
@@ -713,8 +702,9 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 		"repo", repoSlug,
 		"direction", DirectionFetch,
 		"result", result,
-		"exit_status", int(exitCode),
+		"exit_status", int(completion.status),
 	)
+	h.finishRelay(ctx, agentDropped, req, parsed, auth.GrantID, completion)
 }
 
 func (h *Handler) pushCommandLimit() int {
@@ -724,7 +714,7 @@ func (h *Handler) pushCommandLimit() int {
 	return pushCommandByteLimit
 }
 
-func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult) {
+func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult, closeAgent func(), agentDropped *atomic.Bool) {
 	repoSlug := parsed.RepoSlug()
 	if !h.verifyRepoIdentity(ctx, req, parsed, auth) {
 		return
@@ -739,14 +729,21 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 
 	replySSHRequest(req.Request, true)
 
-	stderrRelay := startAsyncRelay(req.Channel.Stderr(), up.ch.Stderr(), nil)
+	stderrRelay := startAsyncRelay(req.Channel.Stderr(), up.errOut, nil, up.Abort)
 
-	sawFlush, advErr := relayAdvertisement(req.Channel, up.ch)
+	sawFlush, advErr := relayAdvertisement(req.Channel, up.out)
 	if !sawFlush {
+		if advErr != nil {
+			// Writing the advertisement to the agent failed (or reading
+			// it did): nobody will send receive-pack its commands, so it
+			// would wait for them while the relay waits for its stderr.
+			// End the upstream before waiting on either reader.
+			up.Abort()
+		}
 		<-stderrRelay.readDone
-		exitCode := up.WaitExit(ctx, advErr == nil && stderrRelay.readClean.Load())
+		completion := up.WaitExit(ctx, advErr == nil && stderrRelay.readClean.Load())
 		result := "ok"
-		if exitCode != 0 {
+		if completion.status != 0 {
 			result = "error"
 		}
 		h.logWarn(req.Client, "git_op",
@@ -755,29 +752,31 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 			"repo", repoSlug,
 			"direction", DirectionPush,
 			"result", result,
-			"exit_status", int(exitCode),
+			"exit_status", int(completion.status),
 		)
-		<-stderrRelay.deliverDone
-		_ = req.Channel.CloseWrite()
-		sendExitStatus(req.Channel, exitCode)
-		_ = req.Channel.Close()
+		completion = deliveredResult(completion, stderrRelay)
+		h.finishRelay(ctx, agentDropped, req, parsed, auth.GrantID, completion)
 		return
 	}
 
 	parsedPush, parseErr := parsePushCommandsWithLimit(req.Channel, h.pushCommandLimit())
 
-	closeAgent := agentCloser(req)
-	refusePush := func(verifiedRepo, outcome, reason string, refCount int, caps pushCapabilities, decisions []pushRefDecision, fallbackMsg string, drainStdin bool) {
+	dropAgent := func() {
+		if !agentDropped.Load() {
+			closeAgent()
+		}
+	}
+	refusePush := func(verifiedRepo, outcome string, reason auditlog.DenialCode, refCount int, caps pushCapabilities, decisions []pushRefDecision, fallbackMsg string, drainStdin bool) {
 		// The grant the operation was admitted under, or the session,
 		// ended: drop the agent's connection before tearing down the
 		// upstream, so neither the refusal nor an exit status reaches it.
 		if h.authorityEnded(req.SessionID, auth) {
-			closeAgent()
+			dropAgent()
 		}
 		useReportStatus := len(decisions) > 0 && caps.supportsReportStatus()
-		exitCode := uint32(1)
+		exitCode := sshwire.ExitError
 		if useReportStatus {
-			exitCode = 0
+			exitCode = sshwire.ExitOK
 		}
 
 		// Outcome and exit status are already decided; emit the audit entries
@@ -804,11 +803,14 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		up.Close()
 		<-stderrRelay.readDone
 		<-stderrRelay.deliverDone
+		if agentDropped.Load() {
+			return
+		}
 
 		var drainDone chan struct{}
 		if drainStdin {
 			// Drain any pack bytes the agent sends until its EOF or operation
-			// cancellation (disconnect, revocation, or gateway shutdown) so git
+			// cancellation (disconnect, revocation, or Baxter shutdown) so git
 			// finishes pack-objects and reads our report-status cleanly instead of
 			// hitting SIGPIPE.
 			drainDone = make(chan struct{})
@@ -818,15 +820,20 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 			}()
 		}
 
+		var writeErr error
 		if useReportStatus {
-			_ = writeReportStatus(req.Channel, caps, decisions)
-			_ = req.Channel.CloseWrite()
-			sendExitStatus(req.Channel, 0)
+			writeErr = writeReportStatus(req.Channel, caps, decisions)
 		} else {
-			writeChannelStderr(req.Channel, fallbackMsg+"\n")
-			_ = req.Channel.CloseWrite()
-			sendExitStatus(req.Channel, 1)
+			writeErr = writeRelayBytes(req.Channel.Stderr(), []byte(fallbackMsg+"\n"))
 		}
+		if writeErr != nil || !stderrRelay.delivered.Load() {
+			exitCode = sshwire.ExitTransportError
+			if ctx.Err() == nil && !agentDropped.Load() {
+				h.reportRelayFailure(req, DirectionPush, verifiedRepo, auth.GrantID, failedRelay(sshgw.RelayFailureOutputIncomplete))
+			}
+		}
+		_ = req.Channel.CloseWrite()
+		_, _ = sshwire.SendExitStatus(req.Channel, exitCode)
 
 		if drainDone != nil {
 			select {
@@ -853,13 +860,13 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		}
 		_ = up.ch.CloseWrite()
 
-		stdoutRelay := startAsyncRelay(req.Channel, up.ch, nil)
+		stdoutRelay := startAsyncRelay(req.Channel, up.out, nil, up.Abort)
 		<-stdoutRelay.readDone
 		<-stderrRelay.readDone
-		exitCode := up.WaitExit(ctx, stdoutRelay.readClean.Load() && stderrRelay.readClean.Load())
+		completion := up.WaitExit(ctx, stdoutRelay.readClean.Load() && stderrRelay.readClean.Load())
 
 		result := "ok"
-		if exitCode != 0 {
+		if completion.status != 0 {
 			result = "error"
 		}
 		h.logInfo(req.Client, "git_op",
@@ -868,14 +875,11 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 			"repo", repoSlug,
 			"direction", DirectionPush,
 			"result", result,
-			"exit_status", int(exitCode),
+			"exit_status", int(completion.status),
 		)
 
-		<-stdoutRelay.deliverDone
-		<-stderrRelay.deliverDone
-		_ = req.Channel.CloseWrite()
-		sendExitStatus(req.Channel, exitCode)
-		_ = req.Channel.Close()
+		completion = deliveredResult(completion, stdoutRelay, stderrRelay)
+		h.finishRelay(ctx, agentDropped, req, parsed, auth.GrantID, completion)
 		return
 	}
 
@@ -889,9 +893,9 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	// 2. Re-check session liveness, per-ref grants, repository identity, and
 	// live configuration snapshot before forwarding anything to GitHub.
 	if _, live := h.auth.SessionLive(req.SessionID); !live {
-		msg := "gateway: session ended"
+		msg := "Baxter: session ended"
 		updates := parsedPush.Updates()
-		refusePush("", "denied", "session_not_live", len(updates), parsedPush.Caps, denyAllUpdates(updates, "session_not_live", msg), msg, true)
+		refusePush("", "denied", auditlog.DenialSessionNotLive, len(updates), parsedPush.Caps, denyAllUpdates(updates, auditlog.DenialSessionNotLive, msg), msg, true)
 		return
 	}
 
@@ -912,9 +916,9 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	}
 
 	if !h.configStillCurrent() {
-		msg := "gateway: Git configuration changed; retry"
+		msg := "Baxter: Git configuration changed; retry"
 		updates := parsedPush.Updates()
-		refusePush(repoSlug, "denied", "config_changed", len(updates), parsedPush.Caps, denyAllUpdates(updates, "config_changed", msg), msg, true)
+		refusePush(repoSlug, "denied", auditlog.DenialConfigChanged, len(updates), parsedPush.Caps, denyAllUpdates(updates, auditlog.DenialConfigChanged, msg), msg, true)
 		return
 	}
 
@@ -925,10 +929,10 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		// drop the agent's connection before refusePush aborts the
 		// upstream, as when it ends later (below), so the refusal never
 		// reaches the agent over a live connection as the push's result.
-		closeAgent()
-		msg := "gateway: Git grant ended; retry"
+		dropAgent()
+		msg := "Baxter: Git grant ended; retry"
 		updates := parsedPush.Updates()
-		refusePush(repoSlug, "denied", "grant_ended", len(updates), parsedPush.Caps, denyAllUpdates(updates, "grant_ended", msg), msg, true)
+		refusePush(repoSlug, "denied", auditlog.DenialGrantEnded, len(updates), parsedPush.Caps, denyAllUpdates(updates, auditlog.DenialGrantEnded, msg), msg, true)
 		return
 	}
 
@@ -944,15 +948,10 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 
 	// 3. Forward the exact command section (and push options) unchanged and
 	// stream the remaining pack bytes straight through to GitHub.
-	var stdinWG sync.WaitGroup
-	stdinWG.Add(1)
-	go func() {
-		defer stdinWG.Done()
-		if _, werr := up.ch.Write(parsedPush.RawBytes); werr == nil {
-			_, _ = io.Copy(up.ch, req.Channel)
-		}
-		_ = up.ch.CloseWrite()
-	}()
+	stdin := sshgw.StartUpstreamInput(up.ch, req.Channel, parsedPush.RawBytes, req.ConnectionWorkers)
+	// Stop forwarding, then close the dedicated upstream on return to
+	// release a write waiting for window. Agent reads end with its channel.
+	defer stdin.Stop()
 
 	var (
 		statusParser *reportStatusParser
@@ -967,18 +966,18 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	// once the buffer fills, backpressure pauses upstream reads and delays
 	// readDone and the audit entry until the client reads again or the
 	// operation is cancelled.
-	stdoutRelay := startAsyncRelay(req.Channel, up.ch, statusTap)
+	stdoutRelay := startAsyncRelay(req.Channel, up.out, statusTap, up.Abort)
 
 	<-stdoutRelay.readDone
 	<-stderrRelay.readDone
-	exitCode := up.WaitExit(pushCtx, stdoutRelay.readClean.Load() && stderrRelay.readClean.Load())
+	completion := up.WaitExit(pushCtx, stdoutRelay.readClean.Load() && stderrRelay.readClean.Load())
 
 	var statusSummary *reportStatusSummary
 	if statusParser != nil {
 		s := statusParser.Summary()
 		statusSummary = &s
 	}
-	outcome := classifyPushOutcomeCommands(pushCtx.Err() != nil && ctx.Err() == nil, exitCode, parsedPush, statusSummary)
+	outcome := classifyPushOutcomeCommands(pushCtx.Err() != nil && ctx.Err() == nil, uint32(completion.status), parsedPush, statusSummary)
 
 	// Emit the audit entry as soon as the upstream outcome is known, before
 	// waiting for the agent to drain stdout/stderr or close the channel.
@@ -990,20 +989,73 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		RefCount:         parsedPush.UpdateCount(),
 		Result:           outcome.Result,
 		Reason:           outcome.Reason,
-		ExitStatus:       int(exitCode),
+		ExitStatus:       int(completion.status),
 		Unpack:           outcome.Unpack,
 		RefStatusOKCount: outcome.RefStatusOKCount,
 		RefStatus:        outcome.RefStatus,
 		Warn:             outcome.Result != "ok",
 	})
 
-	<-stdoutRelay.deliverDone
-	<-stderrRelay.deliverDone
+	completion = deliveredResult(completion, stdoutRelay, stderrRelay)
+	h.finishRelay(pushCtx, agentDropped, req, parsed, pushAuth.GrantID, completion)
+}
 
+// deliveredResult waits for all writers before deciding what status the
+// agent can trust. The earlier push audit still records the upstream outcome.
+func deliveredResult(res relayResult, relays ...*asyncRelay) relayResult {
+	for _, r := range relays {
+		<-r.deliverDone
+		if !r.delivered.Load() {
+			res = failedRelay(sshgw.RelayFailureOutputIncomplete)
+		}
+	}
+	return res
+}
+
+func (h *Handler) finishRelay(ctx context.Context, agentDropped *atomic.Bool, req sshgw.GitExecRequest, parsed ParsedCommand, grantID string, res relayResult) {
+	defer req.Channel.Close()
+	if ctx.Err() != nil || (agentDropped != nil && agentDropped.Load()) || res.reason == sshgw.RelayFailureCancelled {
+		return
+	}
+	if res.reason != "" {
+		h.reportRelayFailure(req, parsed.Direction, parsed.RepoSlug(), grantID, res)
+	}
 	_ = req.Channel.CloseWrite()
-	sendExitStatus(req.Channel, exitCode)
-	_ = req.Channel.Close()
-	stdinWG.Wait()
+	_, _ = sshwire.SendExitStatus(req.Channel, res.status)
+}
+
+// reportRelayFailure records what reached the agent separately from the
+// upstream or policy outcome. A refused push can have no verified repo.
+func (h *Handler) reportRelayFailure(req sshgw.GitExecRequest, direction, verifiedRepo, grantID string, res relayResult) {
+	logID := newOpID()
+	fields := []any{
+		"session", req.SessionID,
+		"grant", grantID,
+		"direction", direction,
+		"exit_status", int(res.status),
+		"reason", string(res.reason),
+		"log_id", logID,
+	}
+	if verifiedRepo != "" {
+		fields = append(fields, "repo", verifiedRepo)
+	}
+	h.logWarn(req.Client, "git_relay_failed", fields...)
+	writeChannelStderr(req.Channel, gitRelayFailureMessage(res.reason, logID))
+}
+
+func gitRelayFailureMessage(reason sshgw.RelayFailure, logID string) string {
+	var what string
+	switch reason {
+	case sshgw.RelayFailureOutputIncomplete:
+		what = "the Git response could not be relayed in full"
+	case sshgw.RelayFailureWindowFailed:
+		what = "the SSH connection failed while relaying GitHub's output"
+	case sshgw.RelayFailureNoExitStatus:
+		what = "GitHub did not report one exit status for the command"
+	default:
+		what = "Baxter could not confirm the command's result with GitHub"
+	}
+	return "Baxter: " + what + " (log " + logID + ")\n"
 }
 
 // asyncRelayMaxQueuedBytes caps the memory buffered between upstream reads and
@@ -1017,17 +1069,24 @@ const asyncRelayMaxQueuedBytes = 256 << 10
 // asyncRelayMaxQueuedBytes, then applies backpressure to src when dst falls
 // behind. When tap is non-nil, every chunk read from src is written to tap
 // immediately on read.
+//
+// readClean reports the upstream side (src reached EOF), delivered the
+// agent side (every byte read was written to dst): a relay whose agent
+// write failed keeps reading src, discarding it, so the upstream's outcome
+// can still be audited promptly, but it never counts as delivered. A
+// failed write also calls onWriteFail, which stops the upstream.
 type asyncRelay struct {
 	readDone    chan struct{}
 	deliverDone chan struct{}
 	readClean   atomic.Bool
+	delivered   atomic.Bool
 }
 
-func startAsyncRelay(dst io.Writer, src io.Reader, tap io.Writer) *asyncRelay {
-	return startAsyncRelayWithLimit(dst, src, tap, asyncRelayMaxQueuedBytes)
+func startAsyncRelay(dst io.Writer, src io.Reader, tap io.Writer, onWriteFail func()) *asyncRelay {
+	return startAsyncRelayWithLimit(dst, src, tap, asyncRelayMaxQueuedBytes, onWriteFail)
 }
 
-func startAsyncRelayWithLimit(dst io.Writer, src io.Reader, tap io.Writer, maxQueued int) *asyncRelay {
+func startAsyncRelayWithLimit(dst io.Writer, src io.Reader, tap io.Writer, maxQueued int, onWriteFail func()) *asyncRelay {
 	if maxQueued <= 0 {
 		maxQueued = asyncRelayMaxQueuedBytes
 	}
@@ -1053,6 +1112,7 @@ func startAsyncRelayWithLimit(dst io.Writer, src io.Reader, tap io.Writer, maxQu
 			}
 			if len(chunks) == 0 && srcDone {
 				mu.Unlock()
+				r.delivered.Store(true)
 				return
 			}
 			chunk := chunks[0]
@@ -1072,6 +1132,9 @@ func startAsyncRelayWithLimit(dst io.Writer, src io.Reader, tap io.Writer, maxQu
 				queued = 0
 				cond.Broadcast()
 				mu.Unlock()
+				if onWriteFail != nil {
+					onWriteFail()
+				}
 				return
 			}
 		}
@@ -1134,7 +1197,7 @@ func relayAdvertisement(dst io.Writer, src io.Reader) (bool, error) {
 	for {
 		n, err := io.ReadFull(src, lenBuf[:])
 		if n > 0 {
-			if _, werr := dst.Write(lenBuf[:n]); werr != nil {
+			if werr := writeRelayBytes(dst, lenBuf[:n]); werr != nil {
 				return false, werr
 			}
 		}
@@ -1163,7 +1226,7 @@ func relayAdvertisement(dst io.Writer, src io.Reader) (bool, error) {
 			}
 			pn, perr := src.Read(chunk)
 			if pn > 0 {
-				if _, werr := dst.Write(chunk[:pn]); werr != nil {
+				if werr := writeRelayBytes(dst, chunk[:pn]); werr != nil {
 					return false, werr
 				}
 				rem -= pn
@@ -1175,18 +1238,26 @@ func relayAdvertisement(dst io.Writer, src io.Reader) (bool, error) {
 	}
 }
 
-func classifyPushParseError(err error) (reason, msg string) {
+func writeRelayBytes(dst io.Writer, p []byte) error {
+	n, err := dst.Write(p)
+	if err == nil && n != len(p) {
+		return io.ErrShortWrite
+	}
+	return err
+}
+
+func classifyPushParseError(err error) (reason auditlog.DenialCode, msg string) {
 	switch {
 	case errors.Is(err, ErrPushCommandListTooLarge):
-		return PushReasonCommandListTooLarge, "gateway: " + err.Error()
+		return PushReasonCommandListTooLarge, "Baxter: " + err.Error()
 	case errors.Is(err, ErrPushUnsupportedSection):
-		return "unsupported_push_section", "gateway: " + err.Error()
+		return auditlog.DenialUnsupportedPushSection, "Baxter: " + err.Error()
 	default:
-		return "malformed_ref_updates", "gateway: " + err.Error()
+		return auditlog.DenialMalformedRefUpdates, "Baxter: " + err.Error()
 	}
 }
 
-func denyAllUpdates(updates []RefUpdate, reason, msg string) []pushRefDecision {
+func denyAllUpdates(updates []RefUpdate, reason auditlog.DenialCode, msg string) []pushRefDecision {
 	out := make([]pushRefDecision, len(updates))
 	for i, u := range updates {
 		out[i] = pushRefDecision{
@@ -1203,53 +1274,56 @@ func denyAllUpdates(updates []RefUpdate, reason, msg string) []pushRefDecision {
 // repository identity mismatch to the reason logged and the message the
 // agent sees. Only a missing grant names a pair to add.
 func authFailure(err error) (auditlog.DenialCode, string) {
+	var autoRL *credservice.AutoDecideRateLimitError
 	switch {
+	case errors.As(err, &autoRL):
+		return auditlog.DenialLimitReached, "Baxter: " + autoRL.Error()
 	case errors.Is(err, credservice.ErrStandingLimit):
-		return "limit_reached", "gateway: standing access limit reached: every standing access record of this identity is in use; retry when one of its operations or bearers ends"
+		return auditlog.DenialLimitReached, "Baxter: standing access limit reached: every standing access record of this identity is in use; retry when one of its operations or bearers ends"
 	case errors.Is(err, credservice.ErrActiveIdentityLimit):
-		return "limit_reached", "gateway: this client has too many active identities; release unused access and retry"
+		return auditlog.DenialLimitReached, "Baxter: this client has too many active identities; release unused access and retry"
 	case errors.Is(err, credservice.ErrConfigChanged):
-		return "config_changed", "gateway: Git configuration changed; retry"
+		return auditlog.DenialConfigChanged, "Baxter: Git configuration changed; retry"
 	case errors.Is(err, credservice.ErrInvalidSession), errors.Is(err, credservice.ErrClosed):
-		return "session_not_live", "gateway: session ended"
+		return auditlog.DenialSessionNotLive, "Baxter: session ended"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return "interrupted", "gateway: access check interrupted; retry"
+		return auditlog.DenialInterrupted, "Baxter: access check interrupted; retry"
 	case errors.Is(err, credservice.ErrAccessDenied):
-		return "access_denied", "gateway: access denied"
+		return auditlog.DenialAccessDenied, "Baxter: access denied"
 	default:
-		return "access_check_failed", "gateway: could not check access; retry"
+		return auditlog.DenialAccessCheckFailed, "Baxter: could not check access; retry"
 	}
 }
 
 // repoFailure is the log reason and the agent's message for a repository
-// the gateway could not use. exec is set when the message ends the exec
+// Baxter could not use. exec is set when the message ends the exec
 // before git says anything: a repository GitHub does not show then gets
 // GitHub's own words, so git prints exactly what it prints for GitHub
 // itself. Inside a push, where the message is a per-ref "ng" reason, it
-// is the gateway's.
+// is Baxter's.
 func repoFailure(err error, cause credservice.RepositoryCause, owner, repo string, exec bool) (auditlog.DenialCode, string) {
 	slug := owner + "/" + repo
 	switch cause {
 	case credservice.RepositoryNotFound:
 		if exec {
-			return "repo_not_found", "ERROR: Repository not found."
+			return auditlog.DenialRepoNotFound, "ERROR: Repository not found."
 		}
-		return "repo_not_found", "gateway: GitHub repository " + slug + " was not found, or the gateway's GitHub credential cannot access it"
+		return auditlog.DenialRepoNotFound, "Baxter: GitHub repository " + slug + " was not found, or Baxter's GitHub credential cannot access it"
 	case credservice.RepositoryLookupFailed:
-		return "repo_lookup_failed", "gateway: could not check GitHub repository " + slug + " with GitHub; retry"
+		return auditlog.DenialRepoLookupFailed, "Baxter: could not check GitHub repository " + slug + " with GitHub; retry"
 	case credservice.RepositoryRateLimited:
-		msg := "gateway: GitHub is rate limiting the gateway's GitHub credential"
+		msg := "Baxter: GitHub is rate limiting Baxter's GitHub credential"
 		var limited *githubpolicy.RateLimitError
 		if errors.As(err, &limited) {
 			msg += "; retry after " + limited.RetryAfter.String()
 		}
-		return "rate_limited", msg
+		return auditlog.DenialRateLimited, msg
 	case credservice.RepositoryMoved:
-		return "repository_moved", "gateway: GitHub reports that this repository was renamed or transferred; use its current name"
+		return auditlog.DenialRepositoryMoved, "Baxter: GitHub reports that this repository was renamed or transferred; use its current name"
 	case credservice.RepositoryLookupRefused:
-		return "upstream_forbidden", "gateway: GitHub refused the repository lookup: the gateway's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit; retrying immediately will not help"
+		return auditlog.DenialUpstreamForbidden, "Baxter: GitHub refused the repository lookup: Baxter's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit; retrying immediately will not help"
 	default:
-		return "repo_identity_changed", "gateway: GitHub repository " + slug + " is no longer the repository the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with gw rm and request it again with gw add"
+		return auditlog.DenialRepositoryIdentityChanged, "Baxter: GitHub repository " + slug + " is no longer the repository the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with bx rm and request it again with bx add"
 	}
 }
 
@@ -1259,7 +1333,7 @@ func repoFailure(err error, cause credservice.RepositoryCause, owner, repo strin
 // still holds. There is no grant to remove: the agent checks that the name
 // still means the repository it wants, and retries.
 func repoChangedDuringOp(owner, repo string) (auditlog.DenialCode, string) {
-	return "repo_identity_changed", "gateway: GitHub repository " + owner + "/" + repo + " changed during this operation (deleted and recreated, or another repository took its name); check that it is still the repository you mean, then retry"
+	return auditlog.DenialRepositoryIdentityChanged, "Baxter: GitHub repository " + owner + "/" + repo + " changed during this operation (deleted and recreated, or another repository took its name); check that it is still the repository you mean, then retry"
 }
 
 func firstDeniedMessage(decisions []pushRefDecision) string {
@@ -1268,7 +1342,7 @@ func firstDeniedMessage(decisions []pushRefDecision) string {
 			return d.Message
 		}
 	}
-	return "gateway: push rejected"
+	return "Baxter: push rejected"
 }
 
 func gitPushAuthFailure(
@@ -1276,28 +1350,28 @@ func gitPushAuthFailure(
 	owner, repo string,
 	repoVerified bool,
 	updates []RefUpdate,
-) (reason string, decisions []pushRefDecision, msg string) {
+) (reason auditlog.DenialCode, decisions []pushRefDecision, msg string) {
 	if err == nil && !repoVerified {
 		// Access still holds, but the name now resolves to another
 		// repository ID: no grant pins the old one.
 		code, msg := repoChangedDuringOp(owner, repo)
-		return string(code), denyAllUpdates(updates, string(code), msg), msg
+		return code, denyAllUpdates(updates, code, msg), msg
 	}
 	cause, repoFailed := credservice.RepositoryCauseOf(err)
 	if repoFailed {
 		code, msg := repoFailure(err, cause, owner, repo, false)
-		return string(code), denyAllUpdates(updates, string(code), msg), msg
+		return code, denyAllUpdates(updates, code, msg), msg
 	}
 	if err != nil {
 		var missing *credservice.MissingGrantError
 		if !errors.As(err, &missing) {
 			code, msg := authFailure(err)
-			return string(code), denyAllUpdates(updates, string(code), msg), msg
+			return code, denyAllUpdates(updates, code, msg), msg
 		}
-		reason = "access_denied"
-		msg = "gateway: access denied"
+		reason = auditlog.DenialAccessDenied
+		msg = "Baxter: access denied"
 		type refDenial struct {
-			reason string
+			reason auditlog.DenialCode
 			msg    string
 		}
 		byRef := make(map[string]refDenial)
@@ -1307,22 +1381,22 @@ func gitPushAuthFailure(
 				continue
 			}
 			pair, advice := credservice.WithRepoSpelling(pair, missing.AdviceFor(i), owner, repo)
-			refReason := "access_denied"
+			refReason := auditlog.DenialAccessDenied
 			var refKey string
 			switch pair.Target.Kind {
 			case grants.TargetRepoBranch:
 				if pair.Target.AllowDelete {
-					refReason = "delete_denied"
+					refReason = auditlog.DenialDeleteDenied
 				}
 				refKey = "refs/heads/" + pair.Target.Branch
 			case grants.TargetRepoTag:
 				switch {
 				case pair.Target.AllowDelete:
-					refReason = "delete_denied"
+					refReason = auditlog.DenialDeleteDenied
 				case pair.Target.AllowUpdate:
-					refReason = "tag_update_denied"
+					refReason = auditlog.DenialTagUpdateDenied
 				default:
-					refReason = "tag_denied"
+					refReason = auditlog.DenialTagDenied
 				}
 				refKey = "refs/tags/" + pair.Target.Tag
 			}
@@ -1350,8 +1424,8 @@ func gitPushAuthFailure(
 		decisions = denyAllUpdates(updates, reason, msg)
 		return reason, decisions, msg
 	}
-	msg = "gateway: identity branch prefix changed; retry"
-	return "branch_prefix_mismatch", denyAllUpdates(updates, "branch_prefix_mismatch", msg), msg
+	msg = "Baxter: identity branch prefix changed; retry"
+	return auditlog.DenialBranchPrefixMismatch, denyAllUpdates(updates, auditlog.DenialBranchPrefixMismatch, msg), msg
 }
 
 func replySSHRequest(req *ssh.Request, ok bool) {
@@ -1362,10 +1436,4 @@ func replySSHRequest(req *ssh.Request, ok bool) {
 
 func writeChannelStderr(ch ssh.Channel, msg string) {
 	_, _ = io.WriteString(ch.Stderr(), msg)
-}
-
-func sendExitStatus(ch ssh.Channel, code uint32) {
-	var payload [4]byte
-	binary.BigEndian.PutUint32(payload[:], code)
-	_, _ = ch.SendRequest("exit-status", false, payload[:])
 }

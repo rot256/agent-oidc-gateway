@@ -271,7 +271,7 @@ func TestPublicIPv4DirectAndConnectProxy(t *testing.T) {
 	})
 
 	t.Run("proxy_CA_does_not_trust_inner_checkip_MITM_certificate", func(t *testing.T) {
-		// Sign a checkip.amazonaws.com leaf with a separate CA used as GW_PROXY_CA_FILE.
+		// Sign a checkip.amazonaws.com leaf with a separate CA used as BX_PROXY_CA_FILE.
 		// Outer proxy TLS succeeds, CONNECT succeeds, and inner TLS must still reject it.
 		mitmCert, _, mitmCAFile := makeTestCertAndCAFile(t, "checkip.amazonaws.com", []string{"checkip.amazonaws.com"}, []net.IP{net.ParseIP("127.0.0.1")})
 		mitmCheckAddr := startTLSServer(t, "tcp4", "127.0.0.1:0", mitmCert, func(w http.ResponseWriter, _ *http.Request) {
@@ -293,9 +293,9 @@ func TestPublicIPv4DirectAndConnectProxy(t *testing.T) {
 		}
 	})
 
-	t.Run("exported_PublicIPv4_honors_GW_PROXY_CA_FILE_and_redacts_bad_proxy_URL", func(t *testing.T) {
+	t.Run("exported_PublicIPv4_honors_BX_PROXY_CA_FILE_and_redacts_bad_proxy_URL", func(t *testing.T) {
 		// Proxy rejects CONNECT locally so no external network is ever dialed,
-		// while proving PublicIPv4 completes the outer HTTPS proxy handshake using GW_PROXY_CA_FILE.
+		// while proving PublicIPv4 completes the outer HTTPS proxy handshake using BX_PROXY_CA_FILE.
 		rejectProxyAddr, rejectConnects := startTestConnectProxyServer(t, "tcp4", "127.0.0.1:0", &tls.Config{
 			MinVersion:   tls.VersionTLS12,
 			Certificates: []tls.Certificate{proxyCert},
@@ -306,7 +306,7 @@ func TestPublicIPv4DirectAndConnectProxy(t *testing.T) {
 			EnvProxyCAFile: proxyCAFile,
 		}))
 		if err == nil || rejectConnects.Load() != 1 {
-			t.Fatalf("PublicIPv4 with GW_PROXY_CA_FILE: err=%v, connects=%d; want 1 CONNECT to HTTPS proxy", err, rejectConnects.Load())
+			t.Fatalf("PublicIPv4 with BX_PROXY_CA_FILE: err=%v, connects=%d; want 1 CONNECT to HTTPS proxy", err, rejectConnects.Load())
 		}
 
 		if _, err := PublicIPv4(t.Context(), makeMapGetenv(map[string]string{
@@ -617,7 +617,7 @@ func startTestConnectProxyServer(t *testing.T, network, addr string, tlsCfg *tls
 				}
 				connects.Add(1)
 				if reject {
-					_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+					_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Baxter\r\n\r\n")
 					return
 				}
 				target := req.Host
@@ -626,7 +626,7 @@ func startTestConnectProxyServer(t *testing.T, network, addr string, tlsCfg *tls
 				}
 				up, err := net.DialTimeout("tcp", target, 5*time.Second)
 				if err != nil {
-					_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+					_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Baxter\r\n\r\n")
 					return
 				}
 				defer up.Close()

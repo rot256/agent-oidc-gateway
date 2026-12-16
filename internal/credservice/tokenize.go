@@ -2,46 +2,64 @@ package credservice
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 const (
 	routeTokenize = "/gw/v1/tokenize"
-	// Accommodate a 64 KiB UTF-8 string under worst-case JSON escaping (\uXXXX).
-	maxTokenizeRequestBytes     = 512 << 10
-	maxOwnTokensPerIdentity     = secretpolicy.MaxOwnTokensPerIdentity
-	maxOwnTokenBytesPerIdentity = 1 << 20
-	maxOwnTokenTotalBytes       = 64 << 20
+	// Accommodate a 64 KiB UTF-8 string under worst-case JSON escaping
+	// (\uXXXX) plus a description.
+	maxTokenizeRequestBytes   = 512 << 10
+	maxStoredPerIdentity      = secretpolicy.MaxStoredPerIdentity
+	maxStoredBytesPerIdentity = 1 << 20
+	maxStoredTotalBytes       = 64 << 20
+	// storedCreatorApprover is the approved_by of the grants gw tokenize
+	// gives the storing agent.
+	storedCreatorApprover = "bx tokenize"
 )
 
-// ownTokenBucket holds agent-tokenized secrets keyed by certificate identity
-// (principal.ID()), independent of the grant/pending sessionState slot so
-// gw release --all and max_sessions reloads never disturb stored secrets.
-type ownTokenBucket struct {
-	principal     agentpki.SealedPrincipal
-	peer          enroll.Peer
-	client        string
-	createdAt     time.Time
-	lastUsedAt    time.Time
-	minLeafStart  time.Time
-	maxLeafExpiry time.Time
-	deadline      time.Time
-	expiryTimer   *time.Timer
-	tokens        map[string][]byte
-	bytes         int
+// ErrStoredSecretGone refuses approving a request whose token:redeem or
+// token:delete pair names a stored secret deleted since it was made.
+var ErrStoredSecretGone = errors.New("the stored secret in this request has been deleted")
+
+// storedSecret is a secret an agent stored with gw tokenize. It belongs to
+// no identity: it lives until it is deleted under a token:delete grant or
+// on the owner UI (or Baxter restarts or locks), whatever happens to
+// the identity that stored it. Every use goes through a grant on its
+// reference; the creator only gets its first grants without approval.
+type storedSecret struct {
+	id          string
+	creator     agentpki.SealedPrincipal
+	creatorID   string
+	client      string
+	description string // agent-supplied, display-only, never logged
+	value       []byte
+	createdAt   time.Time
+	lastUsedAt  time.Time
+}
+
+// storedUsage is what one identity has stored and not yet deleted, for the
+// per-identity caps.
+type storedUsage struct {
+	count int
+	bytes int
 }
 
 type secretBytes []byte
@@ -64,106 +82,153 @@ func (b *secretBytes) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 }
 
 type tokenizeInput struct {
-	Value secretBytes `json:"value"`
+	Value       secretBytes `json:"value"`
+	Description string      `json:"description,omitzero"`
 }
 
 type tokenizeOutput struct {
-	Ref       string    `json:"ref"`
-	ExpiresAt time.Time `json:"expires_at"`
+	Ref         string `json:"ref"`
+	RedeemGrant string `json:"redeem_grant"`
+	DeleteGrant string `json:"delete_grant"`
+	// GrantsExpireAt is when both grants end unless used; zero for never.
+	GrantsExpireAt time.Time `json:"grants_expire_at,omitzero"`
 }
 
-func (c *memoryCore) scheduleOwnBucketExpiryLocked(b *ownTokenBucket, now time.Time) {
-	if b.expiryTimer != nil {
-		b.expiryTimer.Stop()
-		b.expiryTimer = nil
-	}
-	if c.isClosedLocked() {
-		return
-	}
-	owner := b.principal.ID()
-	b.expiryTimer = time.AfterFunc(max(0, b.deadline.Sub(now)), func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		now := c.now().UTC()
-		if cur := c.ownTokens[owner]; cur == b && c.pruneOwnBucketLocked(cur, now) {
-			c.scheduleOwnBucketExpiryLocked(cur, now)
-		}
-	})
+// StoredGrantView is one live grant on a stored secret.
+type StoredGrantView struct {
+	Agent       string    `json:"agent"`
+	PrincipalID string    `json:"-"`
+	SessionID   string    `json:"-"`
+	GrantID     string    `json:"grant_id,omitempty"`
+	Permission  string    `json:"permission"`
+	Creator     bool      `json:"creator,omitzero"` // given by gw tokenize
+	Refresh     bool      `json:"refresh,omitzero"`
+	ExpiresAt   time.Time `json:"expires_at,omitzero"`
+	Deadline    time.Time `json:"deadline,omitzero"`
 }
 
-func (c *memoryCore) maxOwnTokenBytesForClientLocked() int {
+// StoredSecretView describes a stored secret without its value.
+type StoredSecretView struct {
+	Ref           string            `json:"ref"`
+	StoredBy      string            `json:"stored_by"`
+	CreatorID     string            `json:"-"`
+	CreatorClient string            `json:"-"`
+	Description   string            `json:"description,omitempty"`
+	CreatedAt     time.Time         `json:"created_at"`
+	LastUsedAt    time.Time         `json:"last_used_at,omitzero"`
+	Size          int               `json:"size"`
+	Grants        []StoredGrantView `json:"grants,omitempty"`
+}
+
+type storedListOutput struct {
+	Secrets []StoredSecretView `json:"secrets"`
+}
+
+func (c *memoryCore) maxStoredBytesForClientLocked() int {
 	clients := max(1, len(c.cfg.Clients))
-	return max(1, c.maxOwnTokenBytes/clients)
+	return max(1, c.maxStoredBytes/clients)
 }
 
-func (c *memoryCore) clearOwnBucketLocked(owner string) bool {
-	b, ok := c.ownTokens[owner]
-	if !ok {
-		return false
+// storedGrantLocked returns a live grant of permission on the stored secret
+// id held under s, or nil.
+func (c *memoryCore) storedGrantLocked(s *sessionState, permission, id string, now time.Time) *grantState {
+	if s == nil {
+		return nil
 	}
-	if b.expiryTimer != nil {
-		b.expiryTimer.Stop()
-		b.expiryTimer = nil
-	}
-	for ref, value := range b.tokens {
-		c.ownTokenBytes -= len(value)
-		c.ownTokenBytesByClient[b.client] -= len(value)
-		b.bytes -= len(value)
-		clear(value[:cap(value)])
-		delete(b.tokens, ref)
-	}
-	if c.ownTokenBytesByClient[b.client] <= 0 {
-		delete(c.ownTokenBytesByClient, b.client)
-	}
-	delete(c.ownTokens, owner)
-	return true
-}
-
-func (c *memoryCore) clearAllOwnTokensLocked() {
-	for owner := range c.ownTokens {
-		c.clearOwnBucketLocked(owner)
-	}
-}
-
-func (c *memoryCore) pruneOwnBucketLocked(b *ownTokenBucket, now time.Time) bool {
-	if b == nil {
-		return false
-	}
-	if len(b.tokens) == 0 || now.Before(b.minLeafStart) || now.Before(c.issuer.NotBefore) ||
-		!now.Before(b.deadline) || !b.peer.CurrentEnrollment() {
-		c.clearOwnBucketLocked(b.principal.ID())
-		return false
-	}
-	return true
-}
-
-func (c *memoryCore) observeOwnLeafLocked(owner string, minStart, maxExpiry, identityDeadline, now time.Time) {
-	b := c.ownTokens[owner]
-	if b == nil || !c.pruneOwnBucketLocked(b, now) {
-		return
-	}
-	if minStart.Before(b.minLeafStart) {
-		b.minLeafStart = minStart
-	}
-	if maxExpiry.After(b.maxLeafExpiry) {
-		b.maxLeafExpiry = maxExpiry
-		b.deadline = earliestDeadline(b.maxLeafExpiry, identityDeadline)
-		c.scheduleOwnBucketExpiryLocked(b, now)
-	}
-}
-
-func (c *memoryCore) reconcileOwnTokensLocked(now time.Time) {
-	for owner, b := range c.ownTokens {
-		deadline := c.identityDeadlineLocked(b.principal, now)
-		if !now.Before(deadline) {
-			c.clearOwnBucketLocked(owner)
+	var best *grantState
+	for _, g := range s.grantIndex[pairIndexKey(secretpolicy.StoredPair(permission, id))] {
+		if !c.isGrantLiveLocked(g, now) {
 			continue
 		}
-		b.deadline = earliestDeadline(b.maxLeafExpiry, deadline)
-		if c.pruneOwnBucketLocked(b, now) {
-			c.scheduleOwnBucketExpiryLocked(b, now)
+		if best == nil || earliestDeadline(g.expiry(), s.deadline).After(earliestDeadline(best.expiry(), s.deadline)) {
+			best = g
 		}
 	}
+	return best
+}
+
+// endStoredGrantsLocked revokes every grant on the stored secret id.
+func (c *memoryCore) endStoredGrantsLocked(id string, now time.Time) {
+	for _, s := range c.sessionsByID {
+		ended := false
+		for _, perm := range []string{secretpolicy.PermTokenRedeem, secretpolicy.PermTokenDelete} {
+			for _, g := range slices.Clone(s.grantIndex[pairIndexKey(secretpolicy.StoredPair(perm, id))]) {
+				c.revokeGrantLocked(g)
+				ended = true
+			}
+		}
+		if ended {
+			c.pruneSessionLocked(s, now)
+		}
+	}
+}
+
+// removeStoredLocked deletes sec, wipes its value and ends every grant on it.
+func (c *memoryCore) removeStoredLocked(sec *storedSecret, now time.Time) {
+	delete(c.stored, sec.id)
+	c.storedBytes -= len(sec.value)
+	c.storedBytesByClient[sec.client] -= len(sec.value)
+	if c.storedBytesByClient[sec.client] <= 0 {
+		delete(c.storedBytesByClient, sec.client)
+	}
+	usage := c.storedByCreator[sec.creatorID]
+	usage.count--
+	usage.bytes -= len(sec.value)
+	if usage.count <= 0 {
+		delete(c.storedByCreator, sec.creatorID)
+	} else {
+		c.storedByCreator[sec.creatorID] = usage
+	}
+	clear(sec.value[:cap(sec.value)])
+	sec.value = nil
+	c.endStoredGrantsLocked(sec.id, now)
+	target := grantval.StoredRefPrefix + sec.id
+	for _, s := range c.sessionsByID {
+		for _, it := range s.intents {
+			for k := range it.cache {
+				if k.target == target {
+					delete(it.cache, k)
+				}
+			}
+			for k := range it.denyCache {
+				if k.target == target {
+					delete(it.denyCache, k)
+				}
+			}
+		}
+	}
+}
+
+// clearAllStoredLocked wipes every stored secret when Baxter locks or
+// shuts down: they are held in memory only.
+func (c *memoryCore) clearAllStoredLocked() {
+	for id, sec := range c.stored {
+		clear(sec.value[:cap(sec.value)])
+		sec.value = nil
+		delete(c.stored, id)
+	}
+	c.storedBytes = 0
+	clear(c.storedBytesByClient)
+	clear(c.storedByCreator)
+}
+
+// ensureGrantSlotLocked returns the identity's live slot, starting one or
+// moving an SSH-only slot into max-sessions, for grants about to be added.
+func (c *memoryCore) ensureGrantSlotLocked(identity Identity, now time.Time) (*sessionState, error) {
+	s := c.active[identity.ID()]
+	if s != nil && !c.pruneSessionLocked(s, now) {
+		s = nil
+	}
+	if s == nil {
+		return c.startSlotLocked(identity, now, slotForGrant)
+	}
+	if !s.countedSlot {
+		if err := c.checkSlotCapacityLocked(s.client, slotForGrant, now); err != nil {
+			return nil, err
+		}
+		s.countedSlot = true
+	}
+	return s, nil
 }
 
 func (c *memoryCore) serveTokenize(w http.ResponseWriter, r *http.Request, identity Identity, fence *requestFence) int {
@@ -180,18 +245,29 @@ func (c *memoryCore) serveTokenize(w http.ResponseWriter, r *http.Request, ident
 	if len(in.Value) == 0 {
 		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Secret value must not be empty.", nil)
 	}
-	if len(in.Value) > secretpolicy.MaxOwnTokenValueBytes {
+	if len(in.Value) > secretpolicy.MaxStoredValueBytes {
 		return writeControlError(w, http.StatusRequestEntityTooLarge, errcode.ValueTooLarge, "Secret value exceeds the 64 KiB limit.", nil)
 	}
 	if !utf8.Valid(in.Value) || bytes.IndexByte(in.Value, 0) >= 0 {
 		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Secret value must be valid UTF-8 without NUL bytes.", nil)
 	}
+	if err := secretpolicy.ValidateDescription(in.Description); err != nil {
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Invalid description: "+err.Error()+".", nil)
+	}
 
-	var idBytes [secretpolicy.OwnTokenIDBytes]byte
+	var idBytes [secretpolicy.StoredIDBytes]byte
 	if _, err := rand.Read(idBytes[:]); err != nil {
 		return writeOperationError(w, err)
 	}
-	ref := hex.EncodeToString(idBytes[:])
+	id := hex.EncodeToString(idBytes[:])
+	var grantIDs [2]string
+	for i := range grantIDs {
+		gid, err := generateRandomID("gr_")
+		if err != nil {
+			return writeOperationError(w, err)
+		}
+		grantIDs[i] = gid
+	}
 
 	// Copy decoded bytes into an exact-sized slice so escaped wire encodings
 	// never retain oversized decoder capacity in memory.
@@ -222,79 +298,119 @@ func (c *memoryCore) serveTokenize(w http.ResponseWriter, r *http.Request, ident
 		c.mu.Unlock()
 		return writeOperationError(w, err)
 	}
-	client := identity.principal().Client()
-	clientLimit := c.maxOwnTokenBytesForClientLocked()
-	if c.ownTokenBytes+len(storedValue) > c.maxOwnTokenBytes ||
-		c.ownTokenBytesByClient[client]+len(storedValue) > clientLimit {
-		c.pruneAllLocked(now)
-	}
-	if c.ownTokenBytes+len(storedValue) > c.maxOwnTokenBytes ||
-		c.ownTokenBytesByClient[client]+len(storedValue) > clientLimit {
+	p := identity.principal()
+	client := p.Client()
+	if c.storedBytes+len(storedValue) > c.maxStoredBytes ||
+		c.storedBytesByClient[client]+len(storedValue) > c.maxStoredBytesForClientLocked() {
 		c.unlock()
-		return writeControlError(w, http.StatusTooManyRequests, errcode.TokenizeCapacity, "The stored secret memory cap for this client or gateway has been reached. Delete unused secrets with \"gw tokenize --delete\", wait for existing secrets to expire, or revoke unused identities and try again.", nil)
+		return writeControlError(w, http.StatusTooManyRequests, errcode.TokenizeCapacity, "The stored secret memory cap for this client or Baxter has been reached. Delete unused secrets with \"bx tokenize --delete\", or ask the human to delete them on the Stored secrets page, and try again.", nil)
+	}
+	owner := identity.ID()
+	usage := c.storedByCreator[owner]
+	if usage.count >= maxStoredPerIdentity {
+		c.unlock()
+		return writeControlError(w, http.StatusTooManyRequests, errcode.TokenizeLimit, "This identity already has 64 stored secrets. Delete unused secrets with \"bx tokenize --delete\" and try again.", nil)
+	}
+	if usage.bytes+len(storedValue) > maxStoredBytesPerIdentity {
+		c.unlock()
+		return writeControlError(w, http.StatusTooManyRequests, errcode.TokenizeCapacity, "This identity's stored secret memory limit has been reached. Delete unused secrets with \"bx tokenize --delete\" and try again.", nil)
+	}
+	if c.stored[id] != nil {
+		c.unlock()
+		return writeControlError(w, http.StatusInternalServerError, errcode.InternalError, "Baxter could not complete this request.", nil)
+	}
+	if s := c.active[owner]; s != nil && c.pruneSessionLocked(s, now) && s.grantCount()+len(grantIDs) > maxLiveGrantsPerIdentity {
+		c.unlock()
+		return writeOperationError(w, errLiveGrantLimit)
+	}
+	s, err := c.ensureGrantSlotLocked(identity, now)
+	if err != nil {
+		c.unlock()
+		return writeOperationError(w, err)
 	}
 
-	owner := identity.ID()
-	b := c.ownTokens[owner]
-	if b != nil && !c.pruneOwnBucketLocked(b, now) {
-		b = nil
+	sec := &storedSecret{
+		id: id, creator: p, creatorID: owner, client: client,
+		description: in.Description, value: storedValue, createdAt: now,
 	}
-	if b != nil && len(b.tokens) >= maxOwnTokensPerIdentity {
-		c.unlock()
-		return writeControlError(w, http.StatusTooManyRequests, errcode.TokenizeLimit, "This identity already has 64 stored secrets. Delete unused secrets with \"gw tokenize --delete\" and try again.", nil)
-	}
-	if b != nil && b.bytes+len(storedValue) > maxOwnTokenBytesPerIdentity {
-		c.unlock()
-		return writeControlError(w, http.StatusTooManyRequests, errcode.TokenizeCapacity, "This identity's stored secret memory limit has been reached. Delete unused secrets with \"gw tokenize --delete\" and try again.", nil)
-	}
-	if b != nil && b.tokens[ref] != nil {
-		c.unlock()
-		return writeControlError(w, http.StatusInternalServerError, errcode.InternalError, "The gateway could not complete this request.", nil)
-	}
-	if b == nil {
-		p := identity.principal()
-		minLeafStart, maxLeafExpiry := c.observedLeafWindowLocked(p, now)
-		b = &ownTokenBucket{
-			principal:     p,
-			peer:          identity.peer,
-			client:        p.Client(),
-			createdAt:     now,
-			lastUsedAt:    now,
-			minLeafStart:  minLeafStart,
-			maxLeafExpiry: maxLeafExpiry,
-			deadline:      earliestDeadline(maxLeafExpiry, c.identityDeadlineLocked(p, now)),
-			tokens:        make(map[string][]byte),
-		}
-		if c.ownTokens == nil {
-			c.ownTokens = make(map[string]*ownTokenBucket)
-		}
-		c.ownTokens[owner] = b
-		c.scheduleOwnBucketExpiryLocked(b, now)
-	}
-	b.tokens[ref] = storedValue
-	b.bytes += len(storedValue)
-	c.ownTokenBytes += len(storedValue)
-	if c.ownTokenBytesByClient == nil {
-		c.ownTokenBytesByClient = make(map[string]int)
-	}
-	c.ownTokenBytesByClient[b.client] += len(storedValue)
+	c.stored[id] = sec
+	c.storedBytes += len(storedValue)
+	c.storedBytesByClient[client] += len(storedValue)
+	c.storedByCreator[owner] = storedUsage{count: usage.count + 1, bytes: usage.bytes + len(storedValue)}
 	stored = true
-	b.lastUsedAt = now
-	expiresAt := b.deadline
+
+	// The creator's grants: approved by gw tokenize itself, under the
+	// tokenize.lifetimes terms. Once they end, the creator asks for new
+	// ones with gw add like anyone else.
+	spec, err := parseGrantSpec("", nil, c.cfg.StoredCreatorLifetime())
+	if err != nil {
+		// The configured terms always parse; never install a grant
+		// without them.
+		c.removeStoredLocked(sec, now)
+		c.unlock()
+		return writeOperationError(w, err)
+	}
+	var expiresAt time.Time
+	for i, perm := range []string{secretpolicy.PermTokenRedeem, secretpolicy.PermTokenDelete} {
+		pair := secretpolicy.StoredPair(perm, id)
+		gCtx, gCancel := context.WithCancel(s.ctx)
+		g := &grantState{
+			id: grantIDs[i], branchPrefix: p.BranchPrefix(), agentName: p.Name(),
+			sessionID: s.id, pairs: []grants.Pair{pair}, approvedBy: storedCreatorApprover,
+			lifetime: spec.lifetimeLabel, accessDuration: spec.accessDur, maxLifetime: spec.maxDur,
+			approvedAt: now, refreshable: spec.refresh, autoApproved: true, storedCreator: true,
+			ctx: gCtx, cancel: gCancel,
+		}
+		s.grants[g.id] = g
+		s.grantOrder = append(s.grantOrder, g.id)
+		c.indexGrantLocked(s, g)
+		c.scheduleGrantExpiryLocked(g, now)
+		expiresAt = g.expiry()
+		c.queueInfoLocked("grant_auto_approved", append([]any{"session", s.id, "grant", g.id, "client", s.client}, g.termLogArgs()...)...)
+	}
+	s.lastUsedAt.record(now)
+	c.queueInfoLocked("secret_stored", "principal_id", owner, "ref", id, "redeem_grant", grantIDs[0], "delete_grant", grantIDs[1], "client", client)
 	c.unlock()
 
 	status := jsonResponse(w, http.StatusOK, tokenizeOutput{
-		Ref:       secretpolicy.OwnRefPrefix + ref,
-		ExpiresAt: expiresAt,
+		Ref:            grantval.StoredRefPrefix + id,
+		RedeemGrant:    grantIDs[0],
+		DeleteGrant:    grantIDs[1],
+		GrantsExpireAt: expiresAt,
 	})
 	_ = http.NewResponseController(w).Flush()
 	return status
 }
 
+// storedMissing is the refusal for a reference that names no stored secret.
+func storedMissing() apiProblem {
+	return apiProblem{Code: errcode.StoredMissing, Message: "No stored secret matches this reference."}
+}
+
+// deleteStoredLocked deletes the stored secret id under the caller's live
+// token:delete grant. It returns the refusal when there is none.
+func (c *memoryCore) deleteStoredLocked(identity Identity, s *sessionState, id string, now time.Time) (apiProblem, int) {
+	sec := c.stored[id]
+	g := c.storedGrantLocked(s, secretpolicy.PermTokenDelete, id, now)
+	if sec == nil {
+		return storedMissing(), http.StatusNotFound
+	}
+	if g == nil {
+		pair := secretpolicy.StoredPair(secretpolicy.PermTokenDelete, id)
+		return apiProblem{
+			Code: errcode.GrantMissing, Message: "Deleting this stored secret needs a token:delete grant on it.",
+			Need: []GrantNeed{c.needLocked(identity.principal(), pair)},
+		}, http.StatusForbidden
+	}
+	c.queueInfoLocked("stored_secret_deleted", "ref", id, "owner", sec.creatorID, "principal_id", identity.ID(), "grant", g.id, "client", identity.principal().Client())
+	c.removeStoredLocked(sec, now)
+	return apiProblem{}, http.StatusNoContent
+}
+
 func (c *memoryCore) serveDeleteTokenize(w http.ResponseWriter, r *http.Request, identity Identity) int {
-	ref := strings.TrimPrefix(r.URL.Path, routeTokenize+"/")
-	if err := secretpolicy.ValidateOwnTokenRef(ref); err != nil {
-		return writeControlError(w, http.StatusNotFound, errcode.TokenizeNotFound, "Stored secret not found.", nil)
+	id := strings.TrimPrefix(r.URL.Path, routeTokenize+"/")
+	if err := secretpolicy.ValidateStoredID(id); err != nil {
+		return writeControlProblem(w, http.StatusNotFound, storedMissing())
 	}
 	c.mu.Lock()
 	now := c.now().UTC()
@@ -302,38 +418,40 @@ func (c *memoryCore) serveDeleteTokenize(w http.ResponseWriter, r *http.Request,
 		c.mu.Unlock()
 		return writeOperationError(w, err)
 	}
-	owner := identity.ID()
-	b := c.ownTokens[owner]
-	if b == nil || !c.pruneOwnBucketLocked(b, now) {
-		c.mu.Unlock()
-		return writeControlError(w, http.StatusNotFound, errcode.TokenizeNotFound, "Stored secret not found.", nil)
-	}
-	value, ok := b.tokens[ref]
-	if !ok {
-		c.mu.Unlock()
-		return writeControlError(w, http.StatusNotFound, errcode.TokenizeNotFound, "Stored secret not found.", nil)
-	}
 	if err := gwcompat.Check(r.Context()); err != nil {
 		c.mu.Unlock()
 		return writeOperationError(w, err)
 	}
-	c.ownTokenBytes -= len(value)
-	c.ownTokenBytesByClient[b.client] -= len(value)
-	b.bytes -= len(value)
-	if c.ownTokenBytesByClient[b.client] <= 0 {
-		delete(c.ownTokenBytesByClient, b.client)
+	s := c.active[identity.ID()]
+	if s != nil && !c.pruneSessionLocked(s, now) {
+		s = nil
 	}
-	clear(value[:cap(value)])
-	delete(b.tokens, ref)
-	if len(b.tokens) == 0 {
-		c.clearOwnBucketLocked(owner)
+	if s != nil && c.stored[id] != nil && c.storedGrantLocked(s, secretpolicy.PermTokenDelete, id, now) == nil {
+		if _, err := c.tryAutoDecideImplicitLocked(r.Context(), s, secretpolicy.StoredPair(secretpolicy.PermTokenDelete, id), repoBinding{}, "", "", now); err != nil {
+			c.unlock()
+			return writeOperationError(w, err)
+		}
+		now = c.now().UTC()
+		if err := c.checkIdentityLocked(identity, now); err != nil {
+			c.unlock()
+			return writeOperationError(w, err)
+		}
+		s = c.active[identity.ID()]
+		if s != nil && !c.pruneSessionLocked(s, now) {
+			s = nil
+		}
 	}
-	c.mu.Unlock()
-
+	problem, status := c.deleteStoredLocked(identity, s, id, now)
+	c.unlock()
+	if status != http.StatusNoContent {
+		return writeControlProblem(w, status, problem)
+	}
 	w.WriteHeader(http.StatusNoContent)
 	return http.StatusNoContent
 }
 
+// serveDeleteAllTokenize deletes every stored secret the caller holds a
+// live token:delete grant on.
 func (c *memoryCore) serveDeleteAllTokenize(w http.ResponseWriter, r *http.Request, identity Identity) int {
 	c.mu.Lock()
 	now := c.now().UTC()
@@ -345,9 +463,163 @@ func (c *memoryCore) serveDeleteAllTokenize(w http.ResponseWriter, r *http.Reque
 		c.mu.Unlock()
 		return writeOperationError(w, err)
 	}
-	c.clearOwnBucketLocked(identity.ID())
-	c.mu.Unlock()
+	if s := c.active[identity.ID()]; s != nil && c.pruneSessionLocked(s, now) {
+		var ids []string
+		for _, g := range s.grants {
+			if p := g.pairs[0]; p.Permission == secretpolicy.PermTokenDelete && c.isGrantLiveLocked(g, now) {
+				ids = append(ids, p.Target.Secret)
+			}
+		}
+		slices.Sort(ids)
+		for _, id := range slices.Compact(ids) {
+			if c.stored[id] != nil {
+				c.deleteStoredLocked(identity, s, id, now)
+			}
+		}
+	}
+	c.unlock()
 
 	w.WriteHeader(http.StatusNoContent)
 	return http.StatusNoContent
+}
+
+// storedGrantViewsLocked returns the live grants on stored secrets, by id.
+// Callers prune every session first (pruneAllLocked), so sessions past
+// their deadline are gone.
+func (c *memoryCore) storedGrantViewsLocked(now time.Time) map[string][]StoredGrantView {
+	out := make(map[string][]StoredGrantView)
+	for _, s := range c.sessionsByID {
+		for _, gid := range s.grantOrder {
+			g := s.grants[gid]
+			if g == nil || g.isStanding() || g.pairs[0].Target.Kind != grants.TargetStoredSecret || !c.isGrantLiveLocked(g, now) {
+				continue
+			}
+			p := g.pairs[0]
+			out[p.Target.Secret] = append(out[p.Target.Secret], StoredGrantView{
+				Agent: s.principal.Name(), PrincipalID: s.principal.ID(), SessionID: s.id, GrantID: g.id,
+				Permission: p.Permission, Creator: g.storedCreator, Refresh: g.refreshable,
+				ExpiresAt: earliestDeadline(g.expiry(), s.deadline), Deadline: g.hardDeadline(),
+			})
+		}
+	}
+	for id := range out {
+		slices.SortFunc(out[id], func(a, b StoredGrantView) int {
+			if n := cmp.Compare(a.Agent, b.Agent); n != 0 {
+				return n
+			}
+			if n := cmp.Compare(a.Permission, b.Permission); n != 0 {
+				return n
+			}
+			return cmp.Compare(a.GrantID, b.GrantID)
+		})
+	}
+	return out
+}
+
+func storedView(sec *storedSecret, holders []StoredGrantView) StoredSecretView {
+	return StoredSecretView{
+		Ref: grantval.StoredRefPrefix + sec.id, StoredBy: sec.creator.Name(), CreatorID: sec.creatorID,
+		CreatorClient: sec.client, Description: sec.description, CreatedAt: sec.createdAt,
+		LastUsedAt: sec.lastUsedAt, Size: len(sec.value), Grants: holders,
+	}
+}
+
+func sortStoredViews(views []StoredSecretView) {
+	slices.SortFunc(views, func(a, b StoredSecretView) int {
+		if n := a.CreatedAt.Compare(b.CreatedAt); n != 0 {
+			return n
+		}
+		return cmp.Compare(a.Ref, b.Ref)
+	})
+}
+
+// serveListTokenize lists the stored secrets the caller stored or holds a
+// grant on, without values. Other agents' grants are listed without their
+// grant IDs.
+func (c *memoryCore) serveListTokenize(w http.ResponseWriter, r *http.Request, identity Identity) int {
+	c.mu.Lock()
+	now := c.now().UTC()
+	if err := c.checkIdentityLocked(identity, now); err != nil {
+		c.mu.Unlock()
+		return writeOperationError(w, err)
+	}
+	if err := gwcompat.Check(r.Context()); err != nil {
+		c.mu.Unlock()
+		return writeOperationError(w, err)
+	}
+	// Grants of every session are listed, so every session must be
+	// pruned: one past its deadline holds no live grant.
+	c.pruneAllLocked(now)
+	holders := c.storedGrantViewsLocked(now)
+	out := storedListOutput{Secrets: []StoredSecretView{}}
+	for id, sec := range c.stored {
+		mine := sec.creatorID == identity.ID()
+		views := slices.Clone(holders[id])
+		for i := range views {
+			if views[i].PrincipalID == identity.ID() {
+				mine = true
+			} else {
+				views[i].GrantID = ""
+			}
+		}
+		if mine {
+			out.Secrets = append(out.Secrets, storedView(sec, views))
+		}
+	}
+	c.unlock()
+	sortStoredViews(out.Secrets)
+	return jsonResponse(w, http.StatusOK, out)
+}
+
+// StoredSecrets lists every stored secret, without values, for the owner
+// UI's Stored secrets page (gateway:sessions).
+func (c *memoryCore) StoredSecrets(ctx context.Context) ([]StoredSecretView, error) {
+	c.mu.Lock()
+	defer c.unlock()
+	if c.isClosedLocked() {
+		return nil, ErrClosed
+	}
+	now := c.now().UTC()
+	c.pruneAllLocked(now)
+	holders := c.storedGrantViewsLocked(now)
+	views := make([]StoredSecretView, 0, len(c.stored))
+	for id, sec := range c.stored {
+		views = append(views, storedView(sec, holders[id]))
+	}
+	sortStoredViews(views)
+	return views, nil
+}
+
+// DeleteStoredSecrets deletes, for an owner with gateway:revoke, one stored
+// secret (id set) or every secret creatorID stored (id empty), ending every
+// grant on them. It returns how many were deleted; deleting what is
+// already gone deletes nothing and is no error.
+func (c *memoryCore) DeleteStoredSecrets(ctx context.Context, creatorID, id, actorUsername string, actorGroups []string) (int, error) {
+	c.mu.Lock()
+	defer c.unlockAsync()
+	if c.isClosedLocked() {
+		return 0, ErrClosed
+	}
+	liveGroups, releaseSession, err := acquireActorSession(ctx, actorGroups)
+	if err != nil {
+		return 0, err
+	}
+	defer releaseSession()
+	if !c.canRevokeAll(actorUsername, liveGroups) {
+		c.queueWarnLocked("stored_secret_delete_denied", "actor", actorUsername)
+		return 0, ErrNotAuthorized
+	}
+	now := c.now().UTC()
+	var doomed []*storedSecret
+	for _, sec := range c.stored {
+		if sec.creatorID == creatorID && (id == "" || sec.id == id) {
+			doomed = append(doomed, sec)
+		}
+	}
+	slices.SortFunc(doomed, func(a, b *storedSecret) int { return cmp.Compare(a.id, b.id) })
+	for _, sec := range doomed {
+		c.queueInfoLocked("stored_secret_deleted_by_owner", "ref", sec.id, "owner", sec.creatorID, "actor", actorUsername)
+		c.removeStoredLocked(sec, now)
+	}
+	return len(doomed), nil
 }

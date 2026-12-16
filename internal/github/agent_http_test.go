@@ -16,7 +16,7 @@ import (
 
 func TestGitHubAgentRoutesStrictInputsAndExactEncodedLimit(t *testing.T) {
 	mgr := newLiveManager(t)
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "requests")
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(peer)
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +49,7 @@ func TestGitHubAgentRoutesStrictInputsAndExactEncodedLimit(t *testing.T) {
 		}
 		return w
 	}
-	withoutGrant, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "no-grant")
+	withoutGrant, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	grantLive(t, mgr, identity, [2]string{"github:issues:write", "acme/widgets"}, [2]string{"github:actions:read", "acme/widgets"})
 	for _, tc := range []struct {
 		route, body string
@@ -107,7 +107,7 @@ func TestGitHubAgentRoutesStrictInputsAndExactEncodedLimit(t *testing.T) {
 	}
 	send(http.MethodPost, api.IssueCreate, wire, http.StatusOK)
 	if writes != 1 {
-		t.Fatalf("gateway made %d writes for one exact-limit request", writes)
+		t.Fatalf("Baxter made %d writes for one exact-limit request", writes)
 	}
 }
 
@@ -115,7 +115,7 @@ func TestOutdatedGWChecksPROwnershipBeforeRejectingDraftChanges(t *testing.T) {
 	const repo = "acme/widgets"
 	id := githubrepo.ID(repo)
 	mgr := newLiveManager(t)
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "draft")
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(peer)
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +181,7 @@ func TestOutdatedGWChecksCIRunRepositoryBeforeUpgrade(t *testing.T) {
 	const repo = "acme/widgets"
 	id := githubrepo.ID(repo)
 	mgr := newLiveManager(t)
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "run-view")
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(peer)
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +228,7 @@ func TestOutdatedGWChecksCIRunRepositoryBeforeUpgrade(t *testing.T) {
 
 func TestGitHubViewNeverReturnsPartialResults(t *testing.T) {
 	mgr := newLiveManager(t)
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "view")
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(peer)
 	if err != nil {
 		t.Fatal(err)
@@ -299,7 +299,7 @@ func TestGitHubViewNeverReturnsPartialResults(t *testing.T) {
 
 func TestAgentHTTPRejectsNonUTF8JSON(t *testing.T) {
 	mgr := newLiveManager(t)
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "utf8")
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(peer)
 	if err != nil {
 		t.Fatal(err)

@@ -175,12 +175,12 @@ func TestStepLogMissingJobUsesJobLogAPI(t *testing.T) {
 func TestCIStepLogAgedArchiveOverHTTP(t *testing.T) {
 	const repo = "acme/widgets"
 	mgr := newLiveManager(t)
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "agedlog")
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(peer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	grantLive(t, mgr, identity, [2]string{"github:read", repo})
+	grantLive(t, mgr, identity, readPairs(repo)...)
 	repoJSON := map[string]any{"id": githubrepo.ID(repo), "full_name": repo}
 
 	const marker = logBOM + "2024-02-01T00:01:00Z gw-canary-probe-42\n"

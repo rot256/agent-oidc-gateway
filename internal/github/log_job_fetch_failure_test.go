@@ -37,16 +37,16 @@ func (b *blockingBody) Close() error { return nil }
 // GitHub's failures end the logs as gh's apiLogFetcher would, with the logs
 // before it printed: a download the agent abandons, or one the operation
 // deadline cuts off, fails the whole request as an upstream error, and a log
-// over the gateway's own size limit fails it as the gateway's limit.
+// over Baxter's own size limit fails it as Baxter's limit.
 func TestCIStepLogJobFetchFailuresThatAreNotGitHubs(t *testing.T) {
 	const repo = "acme/widgets"
 	mgr := newLiveManager(t)
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "jobfetch")
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(peer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	grantLive(t, mgr, identity, [2]string{"github:read", repo})
+	grantLive(t, mgr, identity, readPairs(repo)...)
 	repoJSON := map[string]any{"id": githubrepo.ID(repo), "full_name": repo}
 	// Job 201's whole-job file is in the archive; job 202 has none.
 	archive := buildOrderedStepZip(t, []zipEntrySpec{{name: "0_lint.txt", content: "lint ok\n"}})
@@ -82,7 +82,7 @@ func TestCIStepLogJobFetchFailuresThatAreNotGitHubs(t *testing.T) {
 			wantStatus: http.StatusBadGateway, wantCode: "upstream_unavailable",
 		},
 		{
-			name: "job log over the gateway's compressed limit",
+			name: "job log over Baxter's compressed limit",
 			jobLog: func(r *http.Request, _ context.CancelFunc) *http.Response {
 				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/plain"}},
 					Body: io.NopCloser(strings.NewReader(strings.Repeat("x", 4096))), Request: r}

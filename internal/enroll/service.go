@@ -33,10 +33,10 @@ const (
 )
 
 var (
-	ErrRestartRequired     = errors.New("enroll: agent_identity name_state_dir and namespace_id changes require restart")
+	ErrRestartRequired     = errors.New("enroll: agent-identity name-state-dir and namespace-id changes require restart")
 	ErrLocked              = errors.New("enrollment is locked")
 	ErrConfigRetired       = errors.New("enroll: activation retired while reload was in flight")
-	ErrAlreadyUnlocked     = errors.New("enroll: gateway is already unlocked")
+	ErrAlreadyUnlocked     = errors.New("enroll: Baxter is already unlocked")
 	ErrBootstrapCAMismatch = errors.New("enroll: decrypted client CA does not match bootstrap client CA")
 )
 
@@ -48,7 +48,7 @@ type RuntimeConfig struct {
 	AdvertisedOrigin string
 }
 
-// RuntimeConfigFromConfig extracts a RuntimeConfig from a parsed gateway Config.
+// RuntimeConfigFromConfig extracts a RuntimeConfig from a parsed Baxter Config.
 func RuntimeConfigFromConfig(cfg *config.Config) RuntimeConfig {
 	if cfg == nil {
 		return RuntimeConfig{}
@@ -142,6 +142,7 @@ type Service struct {
 	auditDrain   func()
 	now          func() time.Time
 	log          *auditlog.Logger
+	namePicker   func() (string, error)
 
 	published atomic.Pointer[publishedAuthority]
 
@@ -199,6 +200,12 @@ func WithBootstrapCACert(cert *x509.Certificate) Option {
 		s.lastIssuerCert = cert
 		s.bootstrapCACert = cert
 	}
+}
+
+// WithNamePicker replaces the source of candidate agent names the namespace
+// store draws from (agentname.Random by default); see namestore.Reserve.
+func WithNamePicker(pick func() (string, error)) Option {
+	return func(s *Service) { s.namePicker = pick }
 }
 
 // NewService constructs a Service starting in the locked state. Its ClientCAs
@@ -362,15 +369,15 @@ func (s *Service) PublishedFenced() bool {
 func (s *Service) availabilityError() *APIError {
 	pub := s.published.Load()
 	if pub == nil {
-		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "gateway is locked"}
+		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "Baxter is locked"}
 	}
 	switch {
 	case pub.closed:
-		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "gateway is shutting down"}
+		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "Baxter is shutting down"}
 	case pub.fenced:
 		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.StoreFenced, Message: "namespace store is fenced pending operator verification"}
 	case !pub.live:
-		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "gateway is locked"}
+		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "Baxter is locked"}
 	default:
 		return nil
 	}
@@ -447,14 +454,14 @@ func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestor
 		return err
 	}
 	if len(clientsCopy) > 0 && rc.AgentIdentity == nil {
-		return errors.New("enroll: agent_identity is required when clients is nonempty")
+		return errors.New("enroll: agent-identity is required when clients is nonempty")
 	}
 
 	var advertised string
 	if strings.TrimSpace(rc.AdvertisedOrigin) != "" {
 		co, err := tlsutil.CanonicalizeOrigin(rc.AdvertisedOrigin)
 		if err != nil {
-			return fmt.Errorf("enroll: invalid agent.https_origin: %w", err)
+			return fmt.Errorf("enroll: invalid agent.https-origin: %w", err)
 		}
 		advertised = co.Canonical
 	}
@@ -483,10 +490,10 @@ func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestor
 	}
 
 	if recoveryCP != nil && rc.AgentIdentity == nil {
-		return errors.New("enroll: recovery checkpoint requires agent_identity configuration")
+		return errors.New("enroll: recovery checkpoint requires agent-identity configuration")
 	}
 	if recoveryCP != nil && recoveryCP.NamespaceID != nsID {
-		return fmt.Errorf("%w: config namespace_id %q != checkpoint %q", namestore.ErrNamespaceMismatch, nsID, recoveryCP.NamespaceID)
+		return fmt.Errorf("%w: config namespace-id %q != checkpoint %q", namestore.ErrNamespaceMismatch, nsID, recoveryCP.NamespaceID)
 	}
 
 	if s.beforeCommitHook != nil {
@@ -553,10 +560,14 @@ func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestor
 				opened *namestore.Store
 				err    error
 			)
+			var storeOpts []namestore.Option
+			if s.namePicker != nil {
+				storeOpts = append(storeOpts, namestore.WithNamePicker(s.namePicker))
+			}
 			if recoveryCP != nil {
-				opened, err = namestore.OpenRecovered(stateDir, *recoveryCP)
+				opened, err = namestore.OpenRecovered(stateDir, *recoveryCP, storeOpts...)
 			} else {
-				opened, err = namestore.Open(stateDir, nsID)
+				opened, err = namestore.Open(stateDir, nsID, storeOpts...)
 			}
 			if err != nil {
 				return fmt.Errorf("enroll: open namespace store: %w", err)
@@ -734,7 +745,7 @@ func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.S
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusServiceUnavailable,
 			Code:    errcode.ShuttingDown,
-			Message: "gateway is shutting down",
+			Message: "Baxter is shutting down",
 		}
 	}
 	if s.fencedLocked() {
@@ -748,7 +759,7 @@ func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.S
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusServiceUnavailable,
 			Code:    errcode.Locked,
-			Message: "gateway is locked",
+			Message: "Baxter is locked",
 		}
 	}
 	if s.state.ca == nil {
@@ -758,7 +769,30 @@ func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.S
 			Message: "client identity authority is not active",
 		}
 	}
-	leaf := r.TLS.PeerCertificates[0]
+	return s.verifyEnrollmentLocked(r.TLS.PeerCertificates[0], now)
+}
+
+// RestorePeer revalidates the public certificate in a sealed approval record.
+// The caller still requires a fresh mTLS admission for every incoming request.
+func (s *Service) RestorePeer(der []byte) (Peer, bool) {
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		return Peer{}, false
+	}
+	s.mu.Lock()
+	defer s.unlock()
+	if s.state.locked || s.state.ca == nil || s.isClosing() {
+		return Peer{}, false
+	}
+	p, apiErr := s.verifyEnrollmentLocked(leaf, s.now().UTC())
+	if apiErr != nil {
+		return Peer{}, false
+	}
+	return Peer{principal: p, store: s.store, published: &s.published}, true
+}
+
+func (s *Service) verifyEnrollmentLocked(leaf *x509.Certificate, now time.Time) (agentpki.SealedPrincipal, *APIError) {
+
 	if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusUnauthorized,

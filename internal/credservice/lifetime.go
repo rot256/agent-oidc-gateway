@@ -116,11 +116,34 @@ func countsAsUse(ctx context.Context) bool {
 	return !recheck
 }
 
+type withoutAutoDecideKey struct{}
+
+// WithoutAutoDecide marks a passive companion or redaction check that must not
+// invoke an automatic decider or mint a new auto-approved grant, while still
+// counting as activity on any grant the caller already holds.
+func WithoutAutoDecide(ctx context.Context) context.Context {
+	return context.WithValue(ctx, withoutAutoDecideKey{}, true)
+}
+
+func allowsAutoDecide(ctx context.Context) bool {
+	skip, _ := ctx.Value(withoutAutoDecideKey{}).(bool)
+	return !skip
+}
+
 // termLogArgs are the audit log fields of g's term, from config and fixed
 // values only (an agent-chosen duration is never logged): the default
 // lifetime's duration, "requested" for a duration the agent chose within
 // the maximum, or "never"; whether the grant refreshes on use; and its
 // maximum lifetime and hard deadline when it has one.
+// capabilityLogArgs names the capability g was requested through. The name
+// comes from config, never from the agent.
+func (g *grantState) capabilityLogArgs() []any {
+	if g.capability.IsZero() {
+		return nil
+	}
+	return []any{"capability", g.capability.Name}
+}
+
 func (g *grantState) termLogArgs() []any {
 	lifetime := "requested"
 	switch {
@@ -138,8 +161,8 @@ func (g *grantState) termLogArgs() []any {
 
 // lifetimesCapability describes cfg's grant lifetimes for agents: the idle
 // timeout (empty for fixed grants) and the maximum lifetime (the 365d limit
-// when none is set), gateway-wide and per rule that sets its own.
-func lifetimesCapability(cfg *config.Config) LifetimesCapability {
+// when none is set), Baxter-wide and per rule that sets its own.
+func lifetimesCapability(cfg *config.Config, client string) LifetimesCapability {
 	idle := func(d time.Duration) string {
 		if d == 0 {
 			return ""
@@ -154,7 +177,7 @@ func lifetimesCapability(cfg *config.Config) LifetimesCapability {
 	}
 	global := cfg.GatewayLifetime()
 	res := LifetimesCapability{Idle: idle(global.Idle), Max: maximum(global.Max)}
-	for _, r := range cfg.RuleLifetimes() {
+	for _, r := range cfg.RuleLifetimes(client) {
 		res.Rules = append(res.Rules, RuleLifetimeTerm{
 			Permission: r.Permission, Target: r.Target, Idle: idle(r.Idle), Max: maximum(r.Max),
 		})

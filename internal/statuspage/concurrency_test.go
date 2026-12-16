@@ -977,7 +977,7 @@ func (s *syncLockableService) StatusSnapshot(context.Context) (*credservice.Stat
 }
 
 // TestConcurrencyUnlockRace submits correct and wrong passphrases at once
-// while other requests keep loading pages. The gateway must unlock exactly
+// while other requests keep loading pages. Baxter must unlock exactly
 // once, every response must be one the handler defines for its timing, and
 // the unlocked UI must be served afterwards.
 func TestConcurrencyUnlockRace(t *testing.T) {
@@ -1156,14 +1156,17 @@ func TestConcurrencyNoGoroutineLeakAfterShutdown(t *testing.T) {
 }
 
 // TestTimingUISessionExpiryUnderConcurrentUse checks the exact UI session
-// lifetime boundary with concurrent requests landing just before and exactly
-// at expiry, plus a new login that sweeps the expired sessions nobody touched.
+// idle boundary with concurrent requests landing just before and exactly at
+// expiry, plus a new login that sweeps the expired sessions nobody touched.
 func TestTimingUISessionExpiryUnderConcurrentUse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := newSyncLockable(false, "")
 		c := newConcHarness(svc, nil)
+		idle := c.h.sessionLifetime.Idle
 		const n, untouched = 6, 3
-		cookies := make([]*http.Cookie, n)
+		// Each request restarts its session's idle timeout, so the sessions
+		// used before the boundary and those used at it are distinct.
+		cookies := make([]*http.Cookie, 2*n)
 		for i := range cookies {
 			cookies[i] = c.mustLogin(t)
 		}
@@ -1177,12 +1180,12 @@ func TestTimingUISessionExpiryUnderConcurrentUse(t *testing.T) {
 		var wg sync.WaitGroup
 		for i := range 2 * n {
 			wg.Go(func() {
-				d := sessionLifetime - time.Second
+				d := idle - time.Second
 				if i >= n {
-					d = sessionLifetime
+					d = idle
 				}
 				time.Sleep(d)
-				codes[i] = c.do(http.MethodGet, "/", cookies[i%n], nil).Code
+				codes[i] = c.do(http.MethodGet, "/", cookies[i], nil).Code
 			})
 		}
 		wg.Wait()
@@ -1196,13 +1199,13 @@ func TestTimingUISessionExpiryUnderConcurrentUse(t *testing.T) {
 			}
 		}
 		// Touching an expired session removes it; the untouched ones stay
-		// until the next login sweeps them.
-		if got := c.sessionCount(); got != untouched {
-			t.Fatalf("session table has %d entries after expiry, want the %d untouched", got, untouched)
+		// until the next login sweeps them, and the used ones stay live.
+		if got := c.sessionCount(); got != n+untouched {
+			t.Fatalf("session table has %d entries after expiry, want the %d used and %d untouched", got, n, untouched)
 		}
 		fresh := c.mustLogin(t)
-		if got := c.sessionCount(); got != 1 {
-			t.Fatalf("session table has %d entries after expiry and new login, want 1", got)
+		if got := c.sessionCount(); got != n+1 {
+			t.Fatalf("session table has %d entries after expiry and new login, want %d", got, n+1)
 		}
 		if r := c.do(http.MethodGet, "/", fresh, nil); r.Code != http.StatusOK {
 			t.Fatalf("fresh session GET / = %d", r.Code)

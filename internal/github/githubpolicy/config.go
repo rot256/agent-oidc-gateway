@@ -17,15 +17,15 @@ const DefaultGitHubAPIBaseURL = "https://api.github.com"
 // GitHubConfig holds GitHub credentials and per-repo policy (§6).
 type GitHubConfig struct {
 	Token           secret.String         `yaml:"token"`
-	APIBaseURL      string                `yaml:"api_base_url,omitempty"`
-	SSHUpstreamAddr string                `yaml:"ssh_upstream_addr,omitempty"`
-	SSHKey          secret.String         `yaml:"ssh_key"`
-	HostKeys        []string              `yaml:"host_keys"`
+	APIBaseURL      string                `yaml:"api-base-url,omitempty"`
+	SSHUpstreamAddr string                `yaml:"ssh-upstream-addr,omitempty"`
+	SSHKey          secret.String         `yaml:"ssh-key"`
+	HostKeys        []string              `yaml:"host-keys"`
 	Identity        GitIdentity           `yaml:"identity"`
 	Repos           map[string]RepoPolicy `yaml:"repos"`
 }
 
-// EffectiveAPIBaseURL returns github.api_base_url if configured, otherwise
+// EffectiveAPIBaseURL returns github.api-base-url if configured, otherwise
 // DefaultGitHubAPIBaseURL.
 func (g GitHubConfig) EffectiveAPIBaseURL() string {
 	if s := strings.TrimSpace(g.APIBaseURL); s != "" {
@@ -42,7 +42,15 @@ type GitIdentity struct {
 
 // RepoPolicy holds optional per-repository PR base rules (§6.3).
 type RepoPolicy struct {
-	AllowedBases []string `yaml:"allowed_bases"`
+	AllowedBases []string       `yaml:"allowed-bases"`
+	Dispatches   []DispatchRule `yaml:"dispatches,omitempty"`
+}
+
+// DispatchRule permits exactly one workflow, ref and complete input set.
+type DispatchRule struct {
+	WorkflowID int64             `yaml:"workflow-id"`
+	Ref        string            `yaml:"ref"`
+	Inputs     map[string]string `yaml:"inputs,omitempty"`
 }
 
 var (
@@ -53,7 +61,7 @@ var (
 	// github.repos keys canonicalize to the same lowercase owner/repo.
 	ErrDuplicateRepoPolicy = errors.New("duplicate github.repos policy")
 	// ErrEmptyAllowedBases is unwrapped by *EmptyAllowedBasesError.
-	ErrEmptyAllowedBases = errors.New("empty github.repos allowed_bases")
+	ErrEmptyAllowedBases = errors.New("empty github.repos allowed-bases")
 )
 
 // InvalidRepoKeyError reports a github.repos key that does not satisfy the
@@ -92,13 +100,13 @@ func (e *DuplicateRepoPolicyError) Unwrap() error {
 }
 
 // EmptyAllowedBasesError reports a github.repos entry that explicitly sets
-// allowed_bases to an empty list instead of omitting it.
+// allowed-bases to an empty list instead of omitting it.
 type EmptyAllowedBasesError struct {
 	Repo string
 }
 
 func (e *EmptyAllowedBasesError) Error() string {
-	return fmt.Sprintf("config: github.repos.%s.allowed_bases must not be empty; omit allowed_bases to allow any valid base branch", e.Repo)
+	return fmt.Sprintf("config: github.repos.%s.allowed-bases must not be empty; omit allowed-bases to allow any valid base branch", e.Repo)
 }
 
 func (e *EmptyAllowedBasesError) Unwrap() error {
@@ -106,7 +114,7 @@ func (e *EmptyAllowedBasesError) Unwrap() error {
 }
 
 // ValidateCommitIdentity checks that the identity can appear in a commit the
-// gateway signs. Call it only when commit signing is configured: without a
+// Baxter signs. Call it only when commit signing is configured: without a
 // signing key the identity is never used and ValidateGitHub's non-blank check
 // is enough. The diagnostics are fixed text and never echo the values.
 func ValidateCommitIdentity(id GitIdentity) error {
@@ -129,18 +137,18 @@ func ValidateGitHub(g *GitHubConfig) error {
 		return cfgval.Required("github.token")
 	}
 	if strings.TrimSpace(g.APIBaseURL) != "" {
-		if err := cfgval.ValidateHTTPSOrigin("github.api_base_url", g.APIBaseURL); err != nil {
+		if err := cfgval.ValidateHTTPSOrigin("github.api-base-url", g.APIBaseURL); err != nil {
 			return err
 		}
 	}
 	g.SSHUpstreamAddr = strings.TrimSpace(g.SSHUpstreamAddr)
 	if g.SSHUpstreamAddr != "" {
-		if err := cfgval.ValidateHostPort("github.ssh_upstream_addr", g.SSHUpstreamAddr); err != nil {
+		if err := cfgval.ValidateHostPort("github.ssh-upstream-addr", g.SSHUpstreamAddr); err != nil {
 			return err
 		}
 	}
 	if strings.TrimSpace(g.SSHKey.Reveal()) == "" {
-		return cfgval.Required("github.ssh_key")
+		return cfgval.Required("github.ssh-key")
 	}
 	if strings.TrimSpace(g.Identity.Name) == "" {
 		return cfgval.Required("github.identity.name")
@@ -161,6 +169,11 @@ func ValidateGitHub(g *GitHubConfig) error {
 			}
 			if policy.AllowedBases != nil && len(policy.AllowedBases) == 0 {
 				return &EmptyAllowedBasesError{Repo: canon}
+			}
+			for _, d := range policy.Dispatches {
+				if d.WorkflowID <= 0 || ValidateBranchName(d.Ref) != nil {
+					return fmt.Errorf("config: invalid github.repos.%s dispatch workflow or ref", canon)
+				}
 			}
 			normalizedRepos[canon] = policy
 		}

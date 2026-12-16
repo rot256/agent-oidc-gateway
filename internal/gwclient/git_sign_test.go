@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
@@ -222,49 +223,49 @@ func TestInspectSignCommitGrant(t *testing.T) {
 			name:      "omitted live_grants",
 			rawJSON:   `{"principal_id":"p"}`,
 			wantErr:   "omitted live_grants",
-			wantRemed: "gateway operator",
+			wantRemed: "Baxter operator",
 		},
 		{
 			name:      "null live_grants",
 			rawJSON:   `{"live_grants":null}`,
 			wantErr:   "omitted live_grants",
-			wantRemed: "gateway operator",
+			wantRemed: "Baxter operator",
 		},
 		{
 			name:      "malformed null element",
 			rawJSON:   `{"live_grants":[null]}`,
 			wantErr:   "malformed live_grants",
-			wantRemed: "gateway operator",
+			wantRemed: "Baxter operator",
 		},
 		{
 			name:      "malformed empty object",
 			rawJSON:   `{"live_grants":[{}]}`,
 			wantErr:   "malformed live_grants",
-			wantRemed: "gateway operator",
+			wantRemed: "Baxter operator",
 		},
 		{
 			name:      "malformed whitespace permission",
 			rawJSON:   `{"live_grants":[{"permission":"  "}]}`,
 			wantErr:   "malformed live_grants",
-			wantRemed: "gateway operator",
+			wantRemed: "Baxter operator",
 		},
 		{
 			name:      "malformed element after sign:commit",
 			rawJSON:   `{"live_grants":[{"permission":"sign:commit"},{}]}`,
 			wantErr:   "malformed live_grants",
-			wantRemed: "gateway operator",
+			wantRemed: "Baxter operator",
 		},
 		{
 			name:      "malformed targeted sign:commit alone",
 			rawJSON:   `{"live_grants":[{"permission":"sign:commit","target":"octo/widgets"}]}`,
 			wantErr:   "malformed sign:commit",
-			wantRemed: "gateway operator",
+			wantRemed: "Baxter operator",
 		},
 		{
 			name:      "malformed targeted sign:commit alongside valid sign:commit",
 			rawJSON:   `{"live_grants":[{"permission":"sign:commit"},{"permission":"sign:commit","target":"octo/widgets"}]}`,
 			wantErr:   "malformed sign:commit",
-			wantRemed: "gateway operator",
+			wantRemed: "Baxter operator",
 		},
 		{
 			name:     "genuine empty array",
@@ -278,7 +279,7 @@ func TestInspectSignCommitGrant(t *testing.T) {
 		},
 		{
 			name:     "sign:commit held",
-			rawJSON:  `{"live_grants":[{"permission":"github:read","target":"o/r"},{"permission":"sign:commit"}]}`,
+			rawJSON:  `{"live_grants":[{"permission":"github:contents:read","target":"o/r"},{"permission":"sign:commit"}]}`,
 			wantSign: true,
 		},
 	}
@@ -288,10 +289,10 @@ func TestInspectSignCommitGrant(t *testing.T) {
 			if err := json.Unmarshal([]byte(tc.rawJSON), &caps); err != nil {
 				t.Fatalf("json.Unmarshal: %v", err)
 			}
-			got, err := inspectSignCommitGrant(caps.LiveGrants)
+			got, err := inspectSignGrant(caps.LiveGrants, sshpolicy.PermSignCommit)
 			if tc.wantErr != "" {
 				if err == nil {
-					t.Fatalf("inspectSignCommitGrant = (%v, nil), want error containing %q", got, tc.wantErr)
+					t.Fatalf("inspectSignGrant = (%v, nil), want error containing %q", got, tc.wantErr)
 				}
 				if !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), tc.wantRemed) {
 					t.Fatalf("err = %q, want %q and %q", err.Error(), tc.wantErr, tc.wantRemed)
@@ -299,12 +300,30 @@ func TestInspectSignCommitGrant(t *testing.T) {
 				return
 			}
 			if err != nil {
-				t.Fatalf("inspectSignCommitGrant unexpected err: %v", err)
+				t.Fatalf("inspectSignGrant unexpected err: %v", err)
 			}
 			if got != tc.wantSign {
-				t.Fatalf("inspectSignCommitGrant = %v, want %v", got, tc.wantSign)
+				t.Fatalf("inspectSignGrant = %v, want %v", got, tc.wantSign)
 			}
 		})
+	}
+}
+
+func TestInspectSignGrantSeparation(t *testing.T) {
+	commitOnly := []RequestPairResult{{Permission: sshpolicy.PermSignCommit}}
+	tagOnly := []RequestPairResult{{Permission: sshpolicy.PermSignTag}}
+
+	if got, err := inspectSignGrant(commitOnly, sshpolicy.PermSignTag); err != nil || got {
+		t.Fatalf("commit grant inspected for sign:tag = (%v, %v), want (false, nil)", got, err)
+	}
+	if got, err := inspectSignGrant(tagOnly, sshpolicy.PermSignCommit); err != nil || got {
+		t.Fatalf("tag grant inspected for sign:commit = (%v, %v), want (false, nil)", got, err)
+	}
+	if got, err := inspectSignGrant(tagOnly, sshpolicy.PermSignTag); err != nil || !got {
+		t.Fatalf("tag grant inspected for sign:tag = (%v, %v), want (true, nil)", got, err)
+	}
+	if _, err := inspectSignGrant([]RequestPairResult{{Permission: sshpolicy.PermSignTag, Target: "v1"}}, sshpolicy.PermSignTag); err == nil {
+		t.Fatal("sign:tag live grant with target unexpectedly accepted")
 	}
 }
 
@@ -314,10 +333,10 @@ func TestPrepareGitExecEmptyGWDirVsUnset(t *testing.T) {
 	if err := os.Mkdir(work, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	ceiling := "GW_CEILING_DIRECTORIES=" + root
+	ceiling := "BX_CEILING_DIRECTORIES=" + root
 
-	// PrepareGitExec never inspects workspace state, so unset GW_DIR, empty
-	// GW_DIR, nonexistent GW_DIR, and damaged .gw all succeed without blocking
+	// PrepareGitExec never inspects workspace state, so unset BX_DIR, empty
+	// BX_DIR, nonexistent BX_DIR, and damaged .bx all succeed without blocking
 	// local git commands (status/diff/log).
 	for _, tc := range []struct {
 		name string
@@ -339,7 +358,7 @@ func TestPrepareGitExecEmptyGWDirVsUnset(t *testing.T) {
 	}
 
 	// At sentinel sign time inside RunSignHelper, a missing
-	// explicit GW_DIR report typed errors with clear remedies.
+	// explicit BX_DIR report typed errors with clear remedies.
 	buf := filepath.Join(work, "commit.buf")
 	if err := os.WriteFile(buf, testUnsignedCommitPayload("Signer", "signer@example.com"), 0o600); err != nil {
 		t.Fatal(err)
@@ -351,8 +370,8 @@ func TestPrepareGitExecEmptyGWDirVsUnset(t *testing.T) {
 		Getenv:  func(k string) string { v, _ := lookupEnvSlice(missingEnv, k); return v },
 		Environ: missingEnv,
 	})
-	if !errors.Is(err, ErrWorkspaceNotFound) || !strings.Contains(err.Error(), missingPath) || !strings.Contains(err.Error(), "gw init") {
-		t.Fatalf("RunSignHelper missing GW_DIR err = %v, want ErrWorkspaceNotFound naming %q and gw init", err, missingPath)
+	if !errors.Is(err, ErrWorkspaceNotFound) || !strings.Contains(err.Error(), missingPath) || !strings.Contains(err.Error(), "bx init") {
+		t.Fatalf("RunSignHelper missing BX_DIR err = %v, want ErrWorkspaceNotFound naming %q and bx init", err, missingPath)
 	}
 }
 
@@ -366,7 +385,7 @@ func TestDiscoverCandidateDisappearedFailsClosed(t *testing.T) {
 
 	// Create an outer workspace AND an inner workspace, each named, so
 	// neither reuses a workspace above the test.
-	outerGWPath := filepath.Join(outerDir, ".gw")
+	outerGWPath := filepath.Join(outerDir, ".bx")
 	outerWS, err := ResolveForInit(context.Background(), outerDir, func(k string) string {
 		if k == EnvDir {
 			return outerGWPath
@@ -378,7 +397,7 @@ func TestDiscoverCandidateDisappearedFailsClosed(t *testing.T) {
 	}
 	_ = outerWS.Close()
 
-	innerGWPath := filepath.Join(innerDir, ".gw")
+	innerGWPath := filepath.Join(innerDir, ".bx")
 	innerInitGetenv := func(k string) string {
 		if k == EnvDir {
 			return innerGWPath
@@ -391,7 +410,7 @@ func TestDiscoverCandidateDisappearedFailsClosed(t *testing.T) {
 	}
 	_ = innerWS.Close()
 
-	// Remove the discovered inner .gw right after walkForStateDir finds it
+	// Remove the discovered inner .bx right after walkForStateDir finds it
 	// and before openValidatedExistingWorkspace opens it.
 	t.Cleanup(func() { afterDiscoverCandidateHook = nil })
 	afterDiscoverCandidateHook = func(cand string) {
@@ -400,7 +419,7 @@ func TestDiscoverCandidateDisappearedFailsClosed(t *testing.T) {
 		}
 	}
 
-	env := []string{"GW_CEILING_DIRECTORIES=" + root}
+	env := []string{"BX_CEILING_DIRECTORIES=" + root}
 	getenv := func(k string) string { v, _ := lookupEnvSlice(env, k); return v }
 
 	_, err = DiscoverExisting(context.Background(), innerDir, getenv)
@@ -417,9 +436,9 @@ func TestDiscoverCandidateDisappearedFailsClosed(t *testing.T) {
 		t.Fatalf("disappeared candidate error missing remediation hint marker: %v", err)
 	}
 
-	// Recreate inner .gw and verify PrepareGitExec does not block local git,
+	// Recreate inner .bx and verify PrepareGitExec does not block local git,
 	// while RunSignHelper fails closed on sentinel signing (never silently walks
-	// up to outer .gw).
+	// up to outer .bx).
 	innerWS2, err := ResolveForInit(context.Background(), innerDir, innerInitGetenv)
 	if err != nil {
 		t.Fatalf("recreate inner: %v", err)
@@ -457,7 +476,7 @@ func TestDiscoverCandidateDisappearedFailsClosed(t *testing.T) {
 func TestBuildRoutedGitEnvLeavesInvalidGitConfigCountUntouched(t *testing.T) {
 	for _, badCount := range []string{"bogus", "-1", "2147483647", "2147483644"} {
 		env := []string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=" + badCount}
-		out := buildRoutedGitEnv(env, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", "/usr/bin/gw", "/usr/bin/git")
+		out := buildRoutedGitEnv(env, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --bx-ssh", "/usr/bin/gw", "/usr/bin/git")
 		if got, ok := lookupEnvSlice(out, "GIT_CONFIG_COUNT"); !ok || got != badCount {
 			t.Fatalf("GIT_CONFIG_COUNT=%q changed to (%q, %v)", badCount, got, ok)
 		}
@@ -469,7 +488,7 @@ func TestBuildRoutedGitEnvLeavesInvalidGitConfigCountUntouched(t *testing.T) {
 	}
 
 	// Without signing entries, invalid GIT_CONFIG_COUNT also passes through untouched.
-	out := buildRoutedGitEnv([]string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=bogus"}, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", "", "/usr/bin/git")
+	out := buildRoutedGitEnv([]string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=bogus"}, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --bx-ssh", "", "/usr/bin/git")
 	if got, ok := lookupEnvSlice(out, "GIT_CONFIG_COUNT"); !ok || got != "bogus" {
 		t.Fatalf("without signEntries GIT_CONFIG_COUNT = (%q, %v), want bogus", got, ok)
 	}
@@ -484,10 +503,9 @@ func TestSignHelperWorkspaceLockTimeoutDoesNotBlockPrepareGitExec(t *testing.T) 
 	if err := os.Mkdir(wsDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	gwDir := filepath.Join(wsDir, ".gw")
+	gwDir := filepath.Join(wsDir, ".bx")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    wsDir,
-		Slug:   "lock-timeout",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err != nil {
@@ -507,7 +525,7 @@ func TestSignHelperWorkspaceLockTimeoutDoesNotBlockPrepareGitExec(t *testing.T) 
 	defer lock.Unlock()
 
 	env := []string{
-		"GW_CEILING_DIRECTORIES=" + root,
+		"BX_CEILING_DIRECTORIES=" + root,
 		EnvOrigin + "=" + gw.origin,
 		EnvServerCert + "=" + gw.pinFile,
 	}
@@ -541,8 +559,8 @@ func TestSignHelperWorkspaceLockTimeoutDoesNotBlockPrepareGitExec(t *testing.T) 
 	if err == nil {
 		t.Fatal("RunSignHelper unexpectedly succeeded while exclusive workspace lock was held")
 	}
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "concurrent gw command") {
-		t.Fatalf("lock timeout error = %q, want DeadlineExceeded and concurrent gw command remedy", err.Error())
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "concurrent bx command") {
+		t.Fatalf("lock timeout error = %q, want DeadlineExceeded and concurrent bx command remedy", err.Error())
 	}
 }
 
@@ -550,22 +568,21 @@ func TestGitPreflightAndGetCapabilitiesUseSharedLockWhenUnchanged(t *testing.T) 
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
 	gw.mu.Lock()
-	gw.liveGrants = []RequestPairResult{{Permission: "github:read", Target: "acme/widgets"}}
+	gw.liveGrants = []RequestPairResult{{Permission: "github:contents:read", Target: "acme/widgets"}}
 	gw.mu.Unlock()
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "git-lock",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 
-	// Hold a shared workspace lock (matching concurrent gw aws / bearer / gw git readers).
+	// Hold a shared workspace lock (matching concurrent bx aws / bearer / bx git readers).
 	readerWS, err := DiscoverExisting(context.Background(), workDir, gw.envNoToken(gwDir))
 	if err != nil {
 		t.Fatalf("DiscoverExisting: %v", err)
@@ -594,7 +611,7 @@ func TestGitPreflightAndGetCapabilitiesUseSharedLockWhenUnchanged(t *testing.T) 
 		return v
 	}
 
-	// PrepareGitExec (gw git preflight) must succeed under LOCK_SH without
+	// PrepareGitExec (bx git preflight) must succeed under LOCK_SH without
 	// attempting LOCK_EX when expiry and capabilities cache are unchanged.
 	preflightCtx, cancelPreflight := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancelPreflight()
@@ -622,7 +639,7 @@ func TestGitPreflightAndGetCapabilitiesUseSharedLockWhenUnchanged(t *testing.T) 
 		t.Fatalf("GetCapabilities blocked or failed under concurrent shared lock: %v", err)
 	}
 
-	// Changing enrollment_expires_at on the gateway is reflected live without
+	// Changing enrollment_expires_at on Baxter is reflected live without
 	// needing an exclusive workspace lock.
 	gw.mu.Lock()
 	gw.maxAge = 20 * 24 * time.Hour
@@ -655,18 +672,21 @@ func TestHasRemediationHintTyped(t *testing.T) {
 		{name: "ErrOriginMismatch", err: &originMismatchError{enrolled: "https://a", configured: "https://b"}, want: true},
 		{name: "ErrWorkspaceRelocated", err: &workspaceRelocatedError{createdAt: "/a", openedAt: "/b"}, want: true},
 		{name: "bare ErrCertificateExpired without hint", err: ErrCertificateExpired, want: false},
-		{name: "wrapped ErrCertificateExpired with hint", err: withHint(fmt.Errorf("%w at now; run gw init", ErrCertificateExpired)), want: true},
-		{name: "RemoteAPIError locked", err: &RemoteAPIError{Status: http.StatusServiceUnavailable, Code: "locked"}, want: true},
+		{name: "wrapped ErrCertificateExpired with hint", err: withHint(fmt.Errorf("%w at now; run bx init", ErrCertificateExpired)), want: true},
+		{name: "RemoteAPIError locked", err: &RemoteAPIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked}, want: true},
 		{name: "RemoteAPIError upgrade required with version", err: &RemoteAPIError{Status: http.StatusUpgradeRequired, minGWVersion: "v1.2.3"}, want: true},
 		{name: "RemoteAPIError upgrade required without version", err: &RemoteAPIError{Status: http.StatusUpgradeRequired}, want: true},
-		{name: "RemoteAPIError certificate_expired", err: &RemoteAPIError{Status: http.StatusUnauthorized, Code: "certificate_expired"}, want: true},
-		{name: "RemoteAPIError unauthorized", err: &RemoteAPIError{Status: http.StatusUnauthorized, Code: "unauthorized"}, want: false},
-		{name: "RemoteAPIError unknown", err: &RemoteAPIError{Status: http.StatusInternalServerError, Code: "unknown"}, want: false},
+		{name: "RemoteAPIError certificate_expired", err: &RemoteAPIError{Status: http.StatusUnauthorized, Code: errcode.CertificateExpired}, want: true},
+		{name: "RemoteAPIError unauthorized", err: &RemoteAPIError{Status: http.StatusUnauthorized, Code: errcode.Unauthorized}, want: false},
+		{name: "RemoteAPIError unknown", err: &RemoteAPIError{Status: http.StatusInternalServerError, RawCode: "unknown"}, want: false},
 		{name: "MissingSignCommitGrantError", err: &MissingSignCommitGrantError{Operation: "commit signing"}, want: true},
-		{name: "UnsupportedSignPayloadError tag", err: &UnsupportedSignPayloadError{Kind: SignPayloadTag}, want: true},
+		{name: "MissingSignTagGrantError", err: &MissingSignTagGrantError{Operation: "tag signing"}, want: true},
+		{name: "UnsupportedSignPayloadError invalid tag", err: &UnsupportedSignPayloadError{Kind: SignPayloadInvalidTag}, want: false},
 		{name: "UnsupportedSignPayloadError invalid", err: &UnsupportedSignPayloadError{Kind: SignPayloadInvalid}, want: false},
 		{name: "CommitIdentityMismatchError", err: &CommitIdentityMismatchError{WantName: "A", WantEmail: "a@example.com"}, want: true},
+		{name: "TagIdentityMismatchError", err: &TagIdentityMismatchError{WantName: "A", WantEmail: "a@example.com"}, want: true},
 		{name: "SigningNotConfiguredError", err: &SigningNotConfiguredError{}, want: true},
+		{name: "SigningNotConfiguredError tag", err: &SigningNotConfiguredError{Tag: true}, want: true},
 		{name: "InvalidGatewaySigningKeyError", err: &InvalidGatewaySigningKeyError{Cause: errors.New("bad key")}, want: true},
 	}
 	for _, tc := range cases {
@@ -679,11 +699,11 @@ func TestHasRemediationHintTyped(t *testing.T) {
 }
 
 func TestRunSignHelperIgnoresSemicolonInPath(t *testing.T) {
-	// A rejected GW_DIR whose path literally contains "; " must still get the
+	// A rejected BX_DIR whose path literally contains "; " must still get the
 	// fallback remediation hint because hint detection uses typed errors rather
 	// than matching "; " in error text.
 	dir := t.TempDir()
-	badDir := filepath.Join(dir, "dir; with semicolon", ".gw")
+	badDir := filepath.Join(dir, "dir; with semicolon", ".bx")
 	if err := os.MkdirAll(badDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -698,7 +718,7 @@ func TestRunSignHelperIgnoresSemicolonInPath(t *testing.T) {
 		Environ: env,
 	})
 	if err == nil {
-		t.Fatal("RunSignHelper unexpectedly succeeded for non-0700 GW_DIR")
+		t.Fatal("RunSignHelper unexpectedly succeeded for non-0700 BX_DIR")
 	}
 	if !errors.Is(err, ErrPathRejected) {
 		t.Fatalf("err = %v, want ErrPathRejected", err)
@@ -737,18 +757,17 @@ func TestRunSignHelperUpgradeRequiredNoGenericSuffix(t *testing.T) {
 		minVersion string
 		wantSubstr string
 	}{
-		{name: "without_min_version", minVersion: "", wantSubstr: "Upgrade gw."},
-		{name: "with_min_version", minVersion: "v9.9.9", wantSubstr: "Upgrade gw to v9.9.9 or later."},
+		{name: "without_min_version", minVersion: "", wantSubstr: "Upgrade bx."},
+		{name: "with_min_version", minVersion: "v9.9.9", wantSubstr: "Upgrade bx to v9.9.9 or later."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 			gw := startTestGateway(t, baseNow)
 
 			workDir := t.TempDir()
-			gwDir := filepath.Join(workDir, ".gw")
+			gwDir := filepath.Join(workDir, ".bx")
 			if _, err := Init(context.Background(), InitOptions{
 				Cwd:    workDir,
-				Slug:   "git-upgrade",
 				Getenv: gw.env(gwDir),
 				Now:    gw.Now,
 			}); err != nil {
@@ -793,7 +812,7 @@ func TestRunSignHelperUpgradeRequiredNoGenericSuffix(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.wantSubstr) {
 				t.Fatalf("err = %q, want %q", err.Error(), tc.wantSubstr)
 			}
-			if strings.Contains(err.Error(), "gw status") || strings.Contains(err.Error(), EnvOrigin) {
+			if strings.Contains(err.Error(), "bx status") || strings.Contains(err.Error(), EnvOrigin) {
 				t.Fatalf("err = %q, unexpectedly appended generic fallback suffix", err.Error())
 			}
 		})
@@ -805,22 +824,21 @@ func TestPrepareGitExecOfflineAndNoForcedSigningFlags(t *testing.T) {
 	gw := startTestGateway(t, baseNow)
 	gw.mu.Lock()
 	gw.signingPublicKey = testSigningPublicKey(t)
-	gw.commitIdentity = &CommitIdentityCapability{Name: "Gateway Signer", Email: "signer@example.com"}
+	gw.commitIdentity = &CommitIdentityCapability{Name: "Baxter Signer", Email: "signer@example.com"}
 	gw.liveGrants = []RequestPairResult{} // no sign:commit grant
 	gw.mu.Unlock()
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "lazy-git",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 
-	// Lock the gateway (with no capabilities cache at all) and verify
+	// Lock Baxter (with no capabilities cache at all) and verify
 	// PrepareGitExec makes ZERO network calls and emits only minimal routing
 	// settings (never user.signingKey, user.name/email, or *gpgSign).
 	gw.svc.Lock()
@@ -863,7 +881,7 @@ func TestPrepareGitExecOfflineAndNoForcedSigningFlags(t *testing.T) {
 				t.Fatalf("PrepareGitExec: %v", err)
 			}
 			if gw.requestHits.Load() != 0 || gw.capsHits.Load() != 0 {
-				t.Fatalf("PrepareGitExec contacted gateway: requests=%d caps=%d", gw.requestHits.Load(), gw.capsHits.Load())
+				t.Fatalf("PrepareGitExec contacted Baxter: requests=%d caps=%d", gw.requestHits.Load(), gw.capsHits.Load())
 			}
 
 			got := map[string]string{}
@@ -916,20 +934,20 @@ func TestRunSignHelperPayloadClassificationTypedErrors(t *testing.T) {
 		wantSubstrs []string
 	}{
 		{
-			name: "signed-tag",
+			name: "presigned-tag",
 			payload: []byte("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
 				"type commit\n" +
 				"tag v1.0.0\n" +
-				"tagger Gateway Signer <signer@example.com> 1700000000 +0000\n\n" +
-				"release v1.0.0\n"),
-			wantTarget:  ErrTagSigningUnsupported,
-			wantSubstrs: []string{"tag signing", "--no-sign", "tag.gpgSign=false"},
+				"tagger Baxter Signer <signer@example.com> 1700000000 +0000\n\n" +
+				"release v1.0.0\n-----BEGIN SSH SIGNATURE-----\nfake\n-----END SSH SIGNATURE-----\n"),
+			wantTarget:  sshpolicy.ErrInvalidTag,
+			wantSubstrs: []string{"not an unsigned git tag"},
 		},
 		{
 			name: "mergetag",
 			payload: []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
-				"author Gateway Signer <signer@example.com> 1700000000 +0000\n" +
-				"committer Gateway Signer <signer@example.com> 1700000000 +0000\n" +
+				"author Baxter Signer <signer@example.com> 1700000000 +0000\n" +
+				"committer Baxter Signer <signer@example.com> 1700000000 +0000\n" +
 				"mergetag object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\nmsg\n"),
 			wantTarget:  sshpolicy.ErrInvalidCommit,
 			wantSubstrs: []string{"not an unsigned git commit"},
@@ -961,7 +979,7 @@ func TestRunSignHelperPayloadClassificationTypedErrors(t *testing.T) {
 				if err := os.WriteFile(bufPath, tc.payload, 0o600); err != nil {
 					t.Fatal(err)
 				}
-				// No GW_ORIGIN/GW_DIR at all: proves local classification runs before any gateway access.
+				// No BX_ORIGIN/BX_DIR at all: proves local classification runs before any Baxter access.
 				_, err := RunSignHelper(context.Background(), kf.args(bufPath), SignHelperOptions{
 					Cwd:    dir,
 					Getenv: func(string) string { return "" },
@@ -971,9 +989,6 @@ func TestRunSignHelperPayloadClassificationTypedErrors(t *testing.T) {
 				}
 				if !errors.Is(err, tc.wantTarget) {
 					t.Fatalf("err = %v, want errors.Is(_, %v)", err, tc.wantTarget)
-				}
-				if !errors.Is(err, sshpolicy.ErrInvalidCommit) {
-					t.Fatalf("err = %v, want errors.Is(_, sshpolicy.ErrInvalidCommit)", err)
 				}
 				for _, sub := range tc.wantSubstrs {
 					if !strings.Contains(err.Error(), sub) {
@@ -999,10 +1014,9 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 	gw.mu.Unlock()
 
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "sign-unit",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err != nil {
@@ -1033,8 +1047,8 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 
 	// 1. Personal keys (private key file, .pub file, temp agent key file with -U,
 	//    or nonexistent key path) return SignHelperActionNative with SSH_AUTH_SOCK
-	//    preserved, bootstrap credentials scrubbed, and ZERO gateway calls (even
-	//    when the gateway is locked).
+	//    preserved, bootstrap credentials scrubbed, and ZERO Baxter calls (even
+	//    when Baxter is locked).
 	personalPrivFile := filepath.Join(workDir, "id_ed25519")
 	if err := os.WriteFile(personalPrivFile, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1078,13 +1092,15 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 		})
 	}
 	if gw.capsHits.Load() != 0 {
-		t.Fatalf("personal key passthrough contacted gateway: capsHits=%d", gw.capsHits.Load())
+		t.Fatalf("personal key passthrough contacted Baxter: capsHits=%d", gw.capsHits.Load())
 	}
 	if err := gw.svc.Unlock(gw.runtimeConfig(nil, 7*24*time.Hour, 30*24*time.Hour)); err != nil {
 		t.Fatalf("gw.svc.Unlock: %v", err)
 	}
 
-	// 2. Missing sign:commit grant via both sentinel forms -> typed ErrMissingSignCommitGrant.
+	// 2. Missing sign:commit grant via both sentinel forms does NOT refuse locally:
+	//    it defers authorization to Baxter's SSH sign endpoint (here unconfigured on
+	//    the HTTP-only testGateway, so it reaches SSH endpoint resolution).
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -1099,14 +1115,11 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 				Environ: env,
 				Now:     gw.Now,
 			})
-			var missingGrantErr *MissingSignCommitGrantError
-			if !errors.As(err, &missingGrantErr) || !errors.Is(err, ErrMissingSignCommitGrant) {
-				t.Fatalf("missing grant err = %v, want *MissingSignCommitGrantError", err)
+			if err == nil {
+				t.Fatal("RunSignHelper unexpectedly succeeded without an SSH endpoint")
 			}
-			for _, want := range []string{"commit signing", "gw add sign:commit", "git commit --no-gpg-sign", "commit.gpgSign=false"} {
-				if !strings.Contains(err.Error(), want) {
-					t.Fatalf("missing grant message %q missing %q", err.Error(), want)
-				}
+			if errors.Is(err, ErrMissingSignCommitGrant) || errors.Is(err, sshpolicy.ErrSigningNotConfigured) || errors.Is(err, sshpolicy.ErrCommitIdentityMismatch) {
+				t.Fatalf("RunSignHelper refused locally before contacting sign endpoint: %v", err)
 			}
 		})
 	}
@@ -1170,7 +1183,7 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 		})
 	}
 
-	// 4. Gateway disables commit signing -> typed SigningNotConfiguredError.
+	// 4. Baxter disables commit signing -> typed SigningNotConfiguredError.
 	gw.mu.Lock()
 	gw.signingPublicKey = ""
 	gw.liveGrants = []RequestPairResult{}
@@ -1192,7 +1205,7 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 		}
 	}
 
-	// 5. Gateway rotates/enables key2 -> RunSignHelper fetches live key2 directly
+	// 5. Baxter rotates/enables key2 -> RunSignHelper fetches live key2 directly
 	//    with no stale-cache retry error.
 	gw.mu.Lock()
 	gw.signingPublicKey = key2
@@ -1210,7 +1223,7 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 		t.Fatalf("rotated signing unexpectedly refused before SSH dial: %v", err)
 	}
 
-	// 6. Unparseable gateway signing key -> typed InvalidGatewaySigningKeyError.
+	// 6. Unparseable Baxter signing key -> typed InvalidGatewaySigningKeyError.
 	gw.mu.Lock()
 	gw.signingPublicKey = "not-a-valid-ssh-key"
 	gw.mu.Unlock()
@@ -1222,7 +1235,7 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 	})
 	var badKeyErr *InvalidGatewaySigningKeyError
 	if !errors.As(err, &badKeyErr) || !errors.Is(err, ErrInvalidGatewaySigningKey) {
-		t.Fatalf("bad gateway key RunSignHelper err = %v, want *InvalidGatewaySigningKeyError", err)
+		t.Fatalf("bad Baxter key RunSignHelper err = %v, want *InvalidGatewaySigningKeyError", err)
 	}
 }
 

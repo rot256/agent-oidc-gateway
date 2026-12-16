@@ -125,7 +125,7 @@ func TestParseUnsignedCommit(t *testing.T) {
 	}
 }
 
-// The identity the gateway advertises and the identity the parser accepts must
+// The identity Baxter advertises and the identity the parser accepts must
 // agree: an advertised identity always signs, and a rejected one is never
 // advertised.
 func TestCommitIdentityValidationMatchesParser(t *testing.T) {
@@ -156,5 +156,33 @@ func TestCommitIdentityValidationMatchesParser(t *testing.T) {
 	}
 	if NewCommitIdentityCapability("", "Owner", "owner@example.com") != nil {
 		t.Error("identity advertised without a signing key")
+	}
+}
+
+func TestSignExitContract(t *testing.T) {
+	all := []struct {
+		code SignExit
+		name string
+	}{
+		{SignExitOK, "ok"},
+		{SignExitRefused, "refused"},
+		{SignExitGrantMissing, "grant_missing"},
+		{SignExitRateLimited, "rate_limited"},
+		{SignExitIdentityMismatch, "identity_mismatch"},
+		{SignExitNotConfigured, "not_configured"},
+		{SignExitInvalidPayload, "invalid_payload"},
+	}
+	seen := make(map[SignExit]string, len(all))
+	for _, tc := range all {
+		if prev, dup := seen[tc.code]; dup {
+			t.Fatalf("duplicate SignExit value %d for %q and %q", uint32(tc.code), prev, tc.name)
+		}
+		seen[tc.code] = tc.name
+		if got := tc.code.String(); got != tc.name {
+			t.Errorf("SignExit(%d).String() = %q, want %q", uint32(tc.code), got, tc.name)
+		}
+	}
+	if got := SignExit(200).String(); got != "unknown(200)" {
+		t.Errorf("SignExit(200).String() = %q, want %q", got, "unknown(200)")
 	}
 }

@@ -110,7 +110,7 @@ func NewClient(cfg Config) (*Client, error) {
 		usernameClaim = DefaultUsernameClaim
 	}
 	if usernameClaim != DefaultUsernameClaim && !cfg.UsernameClaimUnique {
-		return nil, fmt.Errorf("idp: username_claim %q requires username_claim_unique: true", usernameClaim)
+		return nil, fmt.Errorf("idp: username-claim %q requires username-claim-unique: true", usernameClaim)
 	}
 	now := cfg.Now
 	if now == nil {

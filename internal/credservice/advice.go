@@ -3,6 +3,7 @@ package credservice
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
@@ -17,12 +18,16 @@ import (
 
 // PairAdvice says what an agent can do about a pair it lacks.
 type PairAdvice struct {
-	// Refused is set when gateway policy would refuse a request for the
+	// Refused is set when Baxter policy would refuse a request for the
 	// pair: no rule approves it automatically and no approver may approve it.
 	Refused bool
+	// RequiresIntent is set when the pair is reachable only through an
+	// approvers: auto rule (no standing access, no approval-free rule, no
+	// human approver) and the session has no live approved intent covering it.
+	RequiresIntent bool
 	// MaxRedemptions is the redemption budget to request a raw secret
 	// with: zero (no budget) unless only access entries that configure
-	// max_redemptions would grant it, then one of their caps.
+	// max-redemptions would grant it, then one of their caps.
 	MaxRedemptions int
 	// Alternative is an allowed pair that serves the same purpose when the
 	// pair is refused, such as a branch under the agent's own prefix or the
@@ -45,7 +50,13 @@ func (a PairAdvice) HasAlternative() bool { return a.Alternative.Permission != "
 // must ask the human and the allowed alternative if there is one. A raw
 // secret is named with the redemption budget the configured rule needs.
 func NeedFor(pair grants.Pair, advice PairAdvice) GrantNeed {
-	need := GrantNeed{Permission: pair.Permission, Target: pair.Target.String(), Refused: advice.Refused, MaxRedemptions: advice.MaxRedemptions}
+	need := GrantNeed{
+		Permission:     pair.Permission,
+		Target:         pair.Target.String(),
+		Refused:        advice.Refused,
+		RequiresIntent: advice.RequiresIntent,
+		MaxRedemptions: advice.MaxRedemptions,
+	}
 	if advice.Refused && advice.HasAlternative() {
 		alt := advice.Alternative
 		need.Alternative = &GrantNeed{
@@ -58,14 +69,17 @@ func NeedFor(pair grants.Pair, advice PairAdvice) GrantNeed {
 	return need
 }
 
-// AdviceText says what to do about n, for gateway messages shown to the
+// AdviceText says what to do about n, for Baxter messages shown to the
 // agent: the gw add command, or, when policy refuses the pair, to ask the
 // human and the allowed alternative if there is one.
 func (n GrantNeed) AdviceText() string {
 	if !n.Refused {
+		if n.RequiresIntent {
+			return grantval.IntentHint
+		}
 		return grantval.FormatRequestHint([]grantval.HintPair{n.hintPair()})
 	}
-	msg := "gateway policy does not allow it: ask the human"
+	msg := "Baxter policy does not allow it: ask the human"
 	if alt := n.Alternative; alt != nil {
 		msg += ", or use " + termtext.EscapeDisplayName(alt.Permission+"="+alt.Target) + " instead (" + alt.useText() + ")"
 	}
@@ -82,7 +96,7 @@ func (n GrantNeed) useText() string {
 }
 
 // standingUseText says that a pair is standing access, usable at once.
-const standingUseText = "standing access: no gw add needed"
+const standingUseText = "standing access: no bx add needed"
 
 func (n GrantNeed) hintPair() grantval.HintPair {
 	return grantval.HintPair{Permission: n.Permission, Target: n.Target, SourceIP: n.SourceIP, MaxRedemptions: n.MaxRedemptions}
@@ -101,18 +115,52 @@ func (e *MissingGrantError) Needs() []GrantNeed {
 // adviseLocked returns the advice for one pair the principal lacks under
 // the current config. Callers hold c.mu.
 func (c *memoryCore) adviseLocked(p agentpki.SealedPrincipal, pair grants.Pair) PairAdvice {
-	terms := config.ApprovalPair{Pair: pair, AgentName: p.Name(), BranchPrefix: p.BranchPrefix()}
+	terms := config.ApprovalPair{Pair: pair, AgentName: p.Name(), BranchPrefix: p.BranchPrefix(), Client: p.Client()}
+	var advice PairAdvice
 	if pair.Permission == secretpolicy.PermTokenRaw && c.cfg != nil {
 		budget, ok := rawBudget(c.cfg, terms)
-		return PairAdvice{Refused: !ok, MaxRedemptions: budget}
+		advice = PairAdvice{Refused: !ok, MaxRedemptions: budget}
+		terms.MaxRedemptions = budget
+	} else {
+		advice = advisePair(c.cfg, terms)
 	}
-	return advisePair(c.cfg, terms)
+	if !advice.Refused && c.cfg != nil && isAutoOnlyTerms(c.cfg, terms) && !c.hasLiveIntentForPairLocked(p.ID(), terms, c.now().UTC()) {
+		advice.RequiresIntent = true
+	}
+	return advice
+}
+
+func isAutoOnlyTerms(cfg *config.Config, terms config.ApprovalPair) bool {
+	if _, ok := cfg.StandingAccess(terms); ok {
+		return false
+	}
+	if cfg.IsAutoApproved(terms) || cfg.HasApprover([]config.ApprovalPair{terms}) {
+		return false
+	}
+	return cfg.HasAutoPolicy(terms)
+}
+
+func (c *memoryCore) hasLiveIntentForPairLocked(principalID string, terms config.ApprovalPair, now time.Time) bool {
+	s := c.active[principalID]
+	if s == nil || len(s.intentOrder) == 0 {
+		return false
+	}
+	for _, id := range s.intentOrder {
+		it := s.intents[id]
+		if !it.isLive(now) {
+			continue
+		}
+		if _, ok := c.autoPolicyForIntentLocked(it, terms); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // rawBudget returns the redemption budget a request for the raw secret in
 // terms needs under cfg, preferring the path that approves it at once:
 // zero when a path takes a request without a budget, otherwise the
-// max_redemptions of the access entry on that path that would grant it
+// max-redemptions of the access entry on that path that would grant it
 // (the largest when several would). ok is false when policy refuses every
 // budget.
 func rawBudget(cfg *config.Config, terms config.ApprovalPair) (budget int, ok bool) {
@@ -121,7 +169,9 @@ func rawBudget(cfg *config.Config, terms config.ApprovalPair) (budget int, ok bo
 		admits       func(config.ApprovalPair) bool
 	}{
 		{true, cfg.IsAutoApproved},
-		{false, func(t config.ApprovalPair) bool { return cfg.HasApprover([]config.ApprovalPair{t}) }},
+		{false, func(t config.ApprovalPair) bool {
+			return cfg.HasApprover([]config.ApprovalPair{t}) || cfg.HasAutoPolicy(t)
+		}},
 	} {
 		for _, n := range append([]int{0}, cfg.RawRedemptionCaps(terms, path.approvalFree)...) {
 			terms.MaxRedemptions = n
@@ -152,7 +202,7 @@ func (c *memoryCore) hetznerMarksLocked(p agentpki.SealedPrincipal, project stri
 			refused = append(refused, perm)
 		}
 	}
-	for _, rule := range c.cfg.PolicyRules() {
+	for _, rule := range c.cfg.PolicyRules(p.Client()) {
 		if !hetznerpolicy.IsRulePermission(rule.Permission) {
 			continue
 		}
@@ -173,7 +223,7 @@ func (c *memoryCore) hetznerMarksLocked(p agentpki.SealedPrincipal, project stri
 // principal. Callers hold c.mu.
 func (c *memoryCore) awsAllowedTargetsLocked(p agentpki.SealedPrincipal, template string) []string {
 	var out []string
-	for _, rule := range c.cfg.PolicyRules() {
+	for _, rule := range c.cfg.PolicyRules(p.Client()) {
 		if !aws.IsPermission(rule.Permission) {
 			continue
 		}
@@ -253,12 +303,13 @@ func advisePair(cfg *config.Config, terms config.ApprovalPair) PairAdvice {
 }
 
 // requestable reports whether the agent can have terms: by standing access,
-// at once by an approval-free rule or by some approver.
+// at once by an approval-free rule, by some approver, or by an automatic
+// decision policy.
 func requestable(cfg *config.Config, terms config.ApprovalPair) bool {
 	if _, ok := cfg.StandingAccess(terms); ok {
 		return true
 	}
-	return cfg.IsAutoApproved(terms) || cfg.HasApprover([]config.ApprovalPair{terms})
+	return cfg.IsAutoApproved(terms) || cfg.HasApprover([]config.ApprovalPair{terms}) || cfg.HasAutoPolicy(terms)
 }
 
 // ownBranchPair returns Contents write on the agent's own branches of the
@@ -281,13 +332,15 @@ func ownBranchPair(pair grants.Pair, prefix agentpki.BranchPrefix) (grants.Pair,
 	}, true
 }
 
-// MissingGrantMessage formats the gateway's stderr line for a pair an agent
+// MissingGrantMessage formats Baxter's stderr line for a pair an agent
 // lacks on an SSH channel (git push or fetch, box exec, signing): the exact
 // gw add command, or, when policy refuses the pair, that the agent must ask
 // the human and the allowed alternative if there is one.
 func MissingGrantMessage(pair grants.Pair, advice PairAdvice) string {
-	msg := "gateway: access denied: missing " + termtext.EscapeDisplayName(pair.String())
+	msg := "Baxter: access denied: missing " + termtext.EscapeDisplayName(pair.String())
 	switch {
+	case !advice.Refused && advice.RequiresIntent:
+		return msg + "; " + grantval.IntentHint
 	case !advice.Refused:
 		return msg + "; " + pair.RequestHint()
 	case advice.HasAlternative():
@@ -296,10 +349,10 @@ func MissingGrantMessage(pair grants.Pair, advice PairAdvice) string {
 		if advice.AlternativeStanding {
 			use = standingUseText
 		}
-		return msg + "; gateway policy does not allow it: ask the human, or use " +
+		return msg + "; Baxter policy does not allow it: ask the human, or use " +
 			termtext.EscapeDisplayName(alt.String()) + " instead (" + use + ")"
 	default:
-		return msg + "; gateway policy does not allow it: ask the human"
+		return msg + "; Baxter policy does not allow it: ask the human"
 	}
 }
 

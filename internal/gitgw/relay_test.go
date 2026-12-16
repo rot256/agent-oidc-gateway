@@ -93,7 +93,7 @@ func TestRelayFetchClonePushAndStaleRef(t *testing.T) {
 		}
 	})
 
-	// 3. Refused pushes show native `[remote rejected] ... (gateway: ...)` to real git
+	// 3. Refused pushes show native `[remote rejected] ... (Baxter: ...)` to real git
 	//    and never touch upstream.
 	t.Run("refused_push_native_ng_output", func(t *testing.T) {
 		ownRef := concRef("alice", "feature")
@@ -108,27 +108,27 @@ func TestRelayFetchClonePushAndStaleRef(t *testing.T) {
 			{
 				name:       "branch_delete",
 				args:       []string{"push", e.url(), ":" + ownRef},
-				wantSubstr: "(gateway: access denied: missing github:contents:write test-owner/test-repo@agent/alice/feature delete",
+				wantSubstr: "(Baxter: access denied: missing github:contents:write test-owner/test-repo@agent/alice/feature delete",
 			},
 			{
 				name:       "tag_push",
 				args:       []string{"push", e.url(), e.mainOID + ":refs/tags/v2.0.0"},
-				wantSubstr: "(gateway: access denied: missing github:contents:write test-owner/test-repo@tag:v2.0.0",
+				wantSubstr: "(Baxter: access denied: missing github:contents:write test-owner/test-repo@tag:v2.0.0",
 			},
 			{
 				name:       "tag_update",
 				args:       []string{"push", "--force", e.url(), e.mainOID + ":refs/tags/v1.0.0"},
-				wantSubstr: "(gateway: access denied: missing github:contents:write test-owner/test-repo@tag:v1.0.0 update",
+				wantSubstr: "(Baxter: access denied: missing github:contents:write test-owner/test-repo@tag:v1.0.0 update",
 			},
 			{
 				name:       "foreign_agent_prefix",
 				args:       []string{"push", e.url(), e.mainOID + ":refs/heads/agent/bob/x"},
-				wantSubstr: "(gateway: access denied: missing github:contents:write test-owner/test-repo@agent/bob/x",
+				wantSubstr: "(Baxter: access denied: missing github:contents:write test-owner/test-repo@agent/bob/x",
 			},
 			{
 				name:       "notes_namespace",
 				args:       []string{"push", e.url(), e.mainOID + ":refs/notes/commits"},
-				wantSubstr: "(gateway: ref \"refs/notes/commits\" is not under refs/heads/ or refs/tags/)",
+				wantSubstr: "(Baxter: ref \"refs/notes/commits\" is not under refs/heads/ or refs/tags/)",
 			},
 		}
 
@@ -297,7 +297,7 @@ func TestRefusalDrainSlowPackNoTimeout(t *testing.T) {
 	env := append(e.clientEnv("alice"), testEnvBridgeDelayPackMS+"=2300")
 
 	// Build a commit with a 512 KiB incompressible blob so git's pack exceeds
-	// OS pipe buffers and must be drained by the gateway to avoid SIGPIPE.
+	// OS pipe buffers and must be drained by Baxter to avoid SIGPIPE.
 	raw := make([]byte, 512*1024)
 	if _, err := rand.Read(raw); err != nil {
 		t.Fatal(err)
@@ -348,8 +348,8 @@ func concGitMustWithStdin(t testing.TB, dir, stdin string, args ...string) strin
 }
 
 // TestRefusalDrainCancelsOnDisconnectRevocationAndShutdown verifies that a
-// stalled client refusing to send EOF after a gateway refusal unblocks promptly
-// on disconnect, grant revocation, or gateway shutdown.
+// stalled client refusing to send EOF after a Baxter refusal unblocks promptly
+// on disconnect, grant revocation, or Baxter shutdown.
 func TestRefusalDrainCancelsOnDisconnectRevocationAndShutdown(t *testing.T) {
 	for _, cause := range []string{"disconnect", "revoke", "shutdown"} {
 		t.Run(cause, func(t *testing.T) {
@@ -416,7 +416,7 @@ func TestRefusalDrainCancelsOnDisconnectRevocationAndShutdown(t *testing.T) {
 			select {
 			case <-ngSeen:
 			case <-time.After(5 * time.Second):
-				t.Fatal("timed out waiting for gateway ng report-status")
+				t.Fatal("timed out waiting for Baxter ng report-status")
 			}
 
 			// Audit entry must already be logged before the stalled client's stream drains.
@@ -565,7 +565,7 @@ func TestRefusedPushLogsBeforeStreamDrains(t *testing.T) {
 			select {
 			case <-replySeen:
 			case <-time.After(5 * time.Second):
-				t.Fatal("timed out waiting for gateway refusal reply")
+				t.Fatal("timed out waiting for Baxter refusal reply")
 			}
 
 			// Handler must still be blocked draining client stdin while audit
@@ -761,7 +761,7 @@ func TestRefusedPushLogsBeforeStderrWait(t *testing.T) {
 // reading stdout/stderr after sending its pack and EOF cannot withhold or
 // falsify the push audit entry: the truthful per-ref ok/ng audit entry is
 // emitted as soon as upstream finishes while the connection is still open, and
-// a subsequent client disconnect or gateway shutdown/restart neither alters nor
+// a subsequent client disconnect or Baxter shutdown/restart neither alters nor
 // duplicates it.
 func TestForwardedPushLogsWhenAgentStopsReading(t *testing.T) {
 	makePack := func(t *testing.T, e *concEnv, oid string) []byte {
@@ -905,6 +905,22 @@ func TestForwardedPushLogsWhenAgentStopsReading(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 
+		// Pause endOp between closeAgent() and cancelOp() until handlePush
+		// returns, so pushCtx.Err() is guaranteed to be nil when finishRelay
+		// checks whether the dropped agent pipe should log git_relay_failed.
+		var hookOnce sync.Once
+		hookDone := make(chan struct{})
+		e.h.beforeCancelOp = func(opDone <-chan struct{}) {
+			hookOnce.Do(func() {
+				defer close(hookDone)
+				select {
+				case <-opDone:
+				case <-time.After(5 * time.Second):
+					t.Error("handlePush did not return after closeAgent while opCtx remained active")
+				}
+			})
+		}
+
 		server, client := net.Pipe()
 		defer client.Close()
 
@@ -965,18 +981,109 @@ func TestForwardedPushLogsWhenAgentStopsReading(t *testing.T) {
 			t.Fatalf("ref_status = %v, want [ok %s]", g.AllRefStatus, refOK)
 		}
 
-		// Simulate gateway shutdown/restart while the stalled connection is still open.
+		// Simulate Baxter shutdown/restart while the stalled connection is still open.
 		if err := e.h.Close(); err != nil {
 			t.Fatalf("Handler.Close: %v", err)
 		}
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
-			t.Fatal("HandleExec did not exit after gateway Close")
+			t.Fatal("HandleExec did not exit after Baxter Close")
+		}
+		// The shutdown callback can finish after Close returns.
+		select {
+		case <-hookDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("beforeCancelOp hook did not finish during Baxter Close")
 		}
 
 		if e.logBuf.String() != beforeCloseLog {
-			t.Fatalf("audit log changed after gateway Close:\nbefore: %s\nafter:  %s", beforeCloseLog, e.logBuf.String())
+			t.Fatalf("audit log changed after Baxter Close:\nbefore: %s\nafter:  %s", beforeCloseLog, e.logBuf.String())
+		}
+		if all := parseGitOpLogs(t, e.logBuf.String()); len(all) != 1 {
+			t.Fatalf("expected 1 git_op entry total, got %d", len(all))
+		}
+	})
+
+	t.Run("ok_push_logged_while_open_and_unchanged_on_grant_revocation", func(t *testing.T) {
+		e := newConcEnv(t, "alice")
+		c1 := e.commit(e.mainOID, "stalled reader revoke push")
+		packBytes := makePack(t, e, c1)
+		e.up.setReceiveStderrBanner("remote: banner\n")
+
+		refOK := concRef("alice", "stalled-revoke-ok")
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		server, client := net.Pipe()
+		defer client.Close()
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			e.h.HandleExec(ctx, sshgw.GitExecRequest{
+				SessionID: "alice",
+				Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+				Channel:   &frameChannel{conn: server},
+				Transport: server,
+			})
+		}()
+
+		var advBuf bytes.Buffer
+		for !bytes.HasSuffix(advBuf.Bytes(), []byte("0000")) {
+			typ, payload, err := readFrame(client)
+			if err != nil {
+				t.Fatalf("read advertisement frame: %v", err)
+			}
+			if typ == frameStdout {
+				advBuf.Write(payload)
+			}
+		}
+
+		var push bytes.Buffer
+		push.WriteString(testPktLine(fmt.Sprintf("%s %s %s\x00report-status side-band-64k\n", zeroOID, c1, refOK)))
+		push.WriteString("0000")
+		push.Write(packBytes)
+
+		if err := writeFrame(client, frameStdin, push.Bytes()); err != nil {
+			t.Fatalf("write push payload: %v", err)
+		}
+		if err := writeFrame(client, frameStdinEOF, nil); err != nil {
+			t.Fatalf("write stdin EOF: %v", err)
+		}
+
+		deadline := time.Now().Add(5 * time.Second)
+		for !strings.Contains(e.logBuf.String(), `"msg":"git_op"`) {
+			if time.Now().After(deadline) {
+				t.Fatalf("push audit log did not appear while agent stopped reading; logBuf=%q", e.logBuf.String())
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		select {
+		case <-done:
+			t.Fatal("HandleExec returned while agent was still open and not reading stdout")
+		default:
+		}
+
+		beforeRevokeLog := e.logBuf.String()
+		g := collectPushAuditGroup(t, beforeRevokeLog)
+		if g.Main.Result != "ok" || g.Main.ExitStatus != 0 || g.Main.Unpack != "ok" || g.Main.RefStatusOKCount != 1 {
+			t.Fatalf("pre-revoke audit = %+v, want ok/exit=0/unpack=ok/ok_count=1", g.Main)
+		}
+
+		// Revoke the grant while the stalled connection is still open: Baxter
+		// closes the operation and must leave the recorded git_op audit unchanged.
+		e.auth.Revoke("alice")
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("HandleExec did not exit after grant revocation")
+		}
+
+		if e.logBuf.String() != beforeRevokeLog {
+			t.Fatalf("audit log changed after grant revocation:\nbefore: %s\nafter:  %s", beforeRevokeLog, e.logBuf.String())
 		}
 		if all := parseGitOpLogs(t, e.logBuf.String()); len(all) != 1 {
 			t.Fatalf("expected 1 git_op entry total, got %d", len(all))
@@ -1132,7 +1239,7 @@ func TestPushCommandListByteCap(t *testing.T) {
 		if ch.exit != 1 {
 			t.Fatalf("over-cap push exit = %d, want 1", ch.exit)
 		}
-		if !strings.Contains(ch.stderr.String(), "gateway: push command list exceeds size limit") {
+		if !strings.Contains(ch.stderr.String(), "Baxter: push command list exceeds size limit") {
 			t.Fatalf("over-cap stderr = %q, want size-limit refusal", ch.stderr.String())
 		}
 		if readN := ch.readN.Load(); readN > int64(limit+1) {
@@ -1145,7 +1252,7 @@ func TestPushCommandListByteCap(t *testing.T) {
 			t.Fatalf("upstream refs changed: got %v, want %v", after, beforeRefs)
 		}
 		rec := lastPushLog(t, e.logBuf.String())
-		if rec.Result != "rejected" || rec.Reason != PushReasonCommandListTooLarge || rec.ExitStatus != 1 {
+		if rec.Result != "rejected" || rec.Reason != PushReasonCommandListTooLarge.String() || rec.ExitStatus != 1 {
 			t.Fatalf("over-cap audit log = %+v, want rejected/%s/1", rec, PushReasonCommandListTooLarge)
 		}
 	})
@@ -1164,8 +1271,8 @@ func TestPushCommandListByteCap(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected oversized git push to fail, got success:\n%s", out)
 		}
-		if !strings.Contains(out, "gateway: push command list exceeds size limit") {
-			t.Fatalf("git push output missing gateway size limit message:\n%s", out)
+		if !strings.Contains(out, "Baxter: push command list exceeds size limit") {
+			t.Fatalf("git push output missing Baxter size limit message:\n%s", out)
 		}
 		if got := len(e.upstreamPushLog()); got != beforeLog {
 			t.Fatalf("oversized git push reached upstream: log len %d, want %d", got, beforeLog)
@@ -1175,7 +1282,7 @@ func TestPushCommandListByteCap(t *testing.T) {
 		}
 		e.assertHandlersReturned()
 		rec := lastPushLog(t, e.logBuf.String())
-		if rec.Result != "rejected" || rec.Reason != PushReasonCommandListTooLarge || rec.ExitStatus != 1 {
+		if rec.Result != "rejected" || rec.Reason != PushReasonCommandListTooLarge.String() || rec.ExitStatus != 1 {
 			t.Fatalf("real git over-cap audit log = %+v, want rejected/%s/1", rec, PushReasonCommandListTooLarge)
 		}
 	})
@@ -1232,7 +1339,7 @@ func TestAsyncRelayBackpressureWhenClientStopsReading(t *testing.T) {
 			release: make(chan struct{}),
 		}
 		var tapBuf bytes.Buffer
-		relay := startAsyncRelayWithLimit(dst, pr, &tapBuf, limit)
+		relay := startAsyncRelayWithLimit(dst, pr, &tapBuf, limit, nil)
 
 		// Wait until dst is blocked in its first Write (client stopped reading).
 		select {
@@ -1315,7 +1422,7 @@ func TestAsyncRelayBackpressureWhenClientStopsReading(t *testing.T) {
 			failErr: io.ErrClosedPipe,
 		}
 		var tapBuf bytes.Buffer
-		relay := startAsyncRelayWithLimit(dst, pr, &tapBuf, limit)
+		relay := startAsyncRelayWithLimit(dst, pr, &tapBuf, limit, nil)
 
 		select {
 		case <-dst.blocked:

@@ -136,7 +136,7 @@ func (c *miniSFTP) readPacket() (byte, []byte, error) {
 	return buf[0], buf[1:], nil
 }
 
-func TestSSHBastionEndToEnd(t *testing.T) {
+func TestSSHBoxEndToEnd(t *testing.T) {
 	target := sshtest.TargetBox(t)
 
 	gwHostPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
@@ -174,7 +174,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 		},
 		CredentialGroups: map[string][]string{
 			"boxes":       {"ssh:box1:" + target.User, "ssh:box-wrongkey:" + target.User},
-			"github-read": {"github:read acme/*"},
+			"github-read": {"github:contents:read acme/*"},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:approver-1"}},
@@ -482,13 +482,13 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	t.Run("ungranted_box_or_account_refused", func(t *testing.T) {
 		// Configured box and account without a grant authenticate, then fail at
 		// exec admission naming the missing pair. No rule here covers these
-		// pairs, so the refusal says to ask the human instead of gw add.
+		// pairs, so the refusal says to ask the human instead of bx add.
 		for _, tc := range []struct {
 			user     string
 			wantHint string
 		}{
-			{"box2+" + target.User, "missing ssh:box2:" + target.User + ":exec box2; gateway policy does not allow it: ask the human\n"},
-			{"box1+other", "missing ssh:box1:other:exec box1; gateway policy does not allow it: ask the human\n"},
+			{"box2+" + target.User, "missing ssh:box2:" + target.User + ":exec box2; Baxter policy does not allow it: ask the human\n"},
+			{"box1+other", "missing ssh:box1:other:exec box1; Baxter policy does not allow it: ask the human\n"},
 		} {
 			c, err := dialGateway(tc.user, nil, nil)
 			if err != nil {
@@ -599,7 +599,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			err = s.Run("echo after-revoke")
 			_ = s.Close()
 			_ = c.Close()
-			if err == nil || !strings.Contains(stderr.String(), "gw add 'ssh:box1:"+target.User+":exec=box1'") {
+			if err == nil || !strings.Contains(stderr.String(), "bx add 'ssh:box1:"+target.User+":exec=box1'") {
 				t.Errorf("exec after grant revoke: err=%v stderr=%q", err, stderr.String())
 			}
 		}
@@ -668,7 +668,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	logs := logBuf.String()
 	for _, want := range []string{
 		`"msg":"ssh_certificate_issued"`,
-		`"msg":"ssh_bastion_channel"`,
+		`"msg":"ssh_box_channel"`,
 		`"box":"box1"`,
 		`"account":"` + target.User + `"`,
 		`"command_bytes":3`,
@@ -688,7 +688,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 
 func newEnrolledIdentity(t *testing.T, svc *credservice.Manager) credservice.Identity {
 	t.Helper()
-	request, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token, "ssh")
+	request, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := svc.Admit(request)
 	if err != nil {
 		t.Fatal(err)

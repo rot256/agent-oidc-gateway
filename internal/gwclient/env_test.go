@@ -84,7 +84,7 @@ func TestLoadEndpointConfig(t *testing.T) {
 		EnvOrigin:     "https://gw.example.com",
 		EnvServerCert: "relative/server.pem",
 	})); err == nil {
-		t.Fatal("expected error for relative GW_SERVER_CERT")
+		t.Fatal("expected error for relative BX_SERVER_CERT")
 	}
 
 	// Reject CA cert as pin.
@@ -92,7 +92,7 @@ func TestLoadEndpointConfig(t *testing.T) {
 		EnvOrigin:     "https://gw.example.com",
 		EnvServerCert: caPath,
 	})); err == nil {
-		t.Fatal("expected error for CA cert in GW_SERVER_CERT")
+		t.Fatal("expected error for CA cert in BX_SERVER_CERT")
 	}
 
 	// Reject origin with credentials without echoing secret in error.
@@ -133,7 +133,7 @@ func TestLoadEndpointConfig(t *testing.T) {
 		}
 	}
 
-	// Reject unreadable GW_PROXY_CA_FILE for a non-bypassed https:// proxy without leaking the path.
+	// Reject unreadable BX_PROXY_CA_FILE for a non-bypassed https:// proxy without leaking the path.
 	missingCA := filepath.Join(dir, "missing-proxy-ca-canary.pem")
 	_, err = LoadEndpointConfig(makeMapGetenv(map[string]string{
 		EnvOrigin:      "https://gw.example.com",
@@ -142,10 +142,10 @@ func TestLoadEndpointConfig(t *testing.T) {
 		EnvProxyCAFile: missingCA,
 	}))
 	if !errors.Is(err, tlsutil.ErrInvalidProxyCAFile) {
-		t.Fatalf("LoadEndpointConfig(missing GW_PROXY_CA_FILE) err = %v, want ErrInvalidProxyCAFile", err)
+		t.Fatalf("LoadEndpointConfig(missing BX_PROXY_CA_FILE) err = %v, want ErrInvalidProxyCAFile", err)
 	}
 	if formatted := FormatClientError(err); !strings.Contains(formatted, EnvProxyCAFile) || strings.Contains(formatted, "missing-proxy-ca-canary.pem") {
-		t.Fatalf("FormatClientError(missing GW_PROXY_CA_FILE) = %q", formatted)
+		t.Fatalf("FormatClientError(missing BX_PROXY_CA_FILE) = %q", formatted)
 	}
 
 	// Per-destination NO_PROXY routing and lazy HTTPS_PROXY validation:
@@ -290,7 +290,7 @@ func TestLoadBootstrapToken(t *testing.T) {
 		t.Fatalf("error leaked rejected token: %v", err)
 	}
 
-	// FIFO as GW_CLIENT_TOKEN_FILE must be rejected immediately without blocking.
+	// FIFO as BX_CLIENT_TOKEN_FILE must be rejected immediately without blocking.
 	fifoPath := filepath.Join(dir, "token.fifo")
 	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
 		t.Fatalf("mkfifo: %v", err)
@@ -315,15 +315,15 @@ func TestLoadBootstrapToken(t *testing.T) {
 func TestStripBootstrapEnv(t *testing.T) {
 	in := []string{
 		"PATH=/usr/bin",
-		"GW_ORIGIN=https://gw.example.com",
-		"GW_CLIENT_TOKEN=gwc_secret_123456",
-		"GW_CLIENT_TOKEN_FILE=/run/secrets/token",
+		"BX_ORIGIN=https://gw.example.com",
+		"BX_CLIENT_TOKEN=gwc_secret_123456",
+		"BX_CLIENT_TOKEN_FILE=/run/secrets/token",
 		"GATEWAY_MCP_TOKEN=gwc_secret_789012",
 		"KEEP=1",
 	}
 	out := StripBootstrapEnv(in)
 	joined := strings.Join(out, "\n")
-	for _, forbidden := range []string{"GW_CLIENT_TOKEN=", "GW_CLIENT_TOKEN_FILE=", "GATEWAY_MCP_TOKEN="} {
+	for _, forbidden := range []string{"BX_CLIENT_TOKEN=", "BX_CLIENT_TOKEN_FILE=", "GATEWAY_MCP_TOKEN="} {
 		if strings.Contains(joined, forbidden) {
 			t.Fatalf("StripBootstrapEnv left %s in output: %v", forbidden, out)
 		}

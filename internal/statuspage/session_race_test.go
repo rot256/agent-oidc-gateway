@@ -170,15 +170,17 @@ func TestConcurrencyPageRenderRacesLogout(t *testing.T) {
 }
 
 // TestTimingPageRenderRacesSessionSweep has a session authenticate just
-// before its expiry and then be swept, by another user's login, before the
-// page's CSRF token is issued. The page must redirect to the login page.
+// before its maximum lifetime and then be swept, by another user's login,
+// before the page's CSRF token is issued. The page must redirect to the
+// login page. Authenticating restarts the idle timeout but not the maximum.
 func TestTimingPageRenderRacesSessionSweep(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		hooked := &raceHookService{Service: newSyncLockable(false, "")}
 		c := newConcHarness(hooked, nil)
+		c.h.SetSessionLifetime(config.UISessionLifetime{Idle: time.Hour, Max: time.Hour})
 		sess := c.mustLogin(t)
 
-		time.Sleep(sessionLifetime - time.Second)
+		time.Sleep(time.Hour - time.Second)
 		f := func() {
 			time.Sleep(time.Second)
 			if _, err := c.login(); err != nil {

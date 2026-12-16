@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"runtime/debug"
+	"runtime/metrics"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -49,7 +51,7 @@ func newTestHarnessWithAgentLabels(t *testing.T, stagingAgentLabelKeys []string)
 	return newTestHarnessWithConfig(t, stagingAgentLabelKeys, nil)
 }
 
-// newTestHarnessWithConfig lets a test adjust the gateway config before the
+// newTestHarnessWithConfig lets a test adjust Baxter config before the
 // credential service starts.
 func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adjust func(*config.Config), opts ...credservice.ManagerOption) *testHarness {
 	t.Helper()
@@ -329,7 +331,7 @@ func TestLabelOwnership(t *testing.T) {
 	h := newTestHarness(t)
 	tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"})
 
-	// 1. Create without labels -> gateway injects env=dev.
+	// 1. Create without labels -> Baxter injects env=dev.
 	h.api.resetRequests()
 	rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers", tok, `{"name":"auto-labeled"}`)
 	if rec.Code != http.StatusCreated {
@@ -831,7 +833,7 @@ func TestRequestBodyByteCap(t *testing.T) {
 			`"project":"staging"`,
 			`"route":"/servers"`,
 			`"decision":"deny"`,
-			`"reason":"` + DecisionReasonBodyTooLarge + `"`,
+			`"reason":"` + DecisionReasonBodyTooLarge.String() + `"`,
 			`"status":413`,
 		} {
 			if !strings.Contains(logs, want) {
@@ -958,7 +960,7 @@ func TestProjectedZoneResponseByteCap(t *testing.T) {
 			`"msg":"hcloud_proxy_denied"`,
 			authRes.SessionID,
 			authRes.GrantID,
-			`"reason":"` + DecisionReasonResponseTooLarge + `"`,
+			`"reason":"` + DecisionReasonResponseTooLarge.String() + `"`,
 			`"status":502`,
 		} {
 			if !strings.Contains(logs, want) {
@@ -1077,7 +1079,7 @@ func TestPolicyLookupResponseByteCap(t *testing.T) {
 			`"msg":"hcloud_proxy_denied"`,
 			sessID,
 			grantID,
-			`"reason":"` + DecisionReasonResponseTooLarge + `"`,
+			`"reason":"` + DecisionReasonResponseTooLarge.String() + `"`,
 			`"status":502`,
 		} {
 			if !strings.Contains(logs, want) {
@@ -1282,6 +1284,7 @@ func TestPreflightAndDeferredVerificationShareBudget(t *testing.T) {
 		WithHetznerBaseURL(upstream.URL+"/v1"),
 		WithUpstreamCA(upstreamCA),
 	)
+	h.proxy.preflightContext = context.WithCancel
 	t.Cleanup(h.proxy.CloseIdleConnections)
 
 	tok, _, _ := h.grantToken(credservice.PairInput{
@@ -1308,17 +1311,18 @@ func TestPreflightAndDeferredVerificationShareBudget(t *testing.T) {
 		}
 		logs := h.logBuf.String()
 		if !strings.Contains(logs, `"msg":"hcloud_post_dispatch_scope_mismatch"`) ||
-			!strings.Contains(logs, `"reason":"`+DecisionReasonResponseTooLarge+`"`) {
+			!strings.Contains(logs, `"reason":"`+DecisionReasonResponseTooLarge.String()+`"`) {
 			t.Fatalf("expected post-dispatch scope mismatch with reason %q when shared budget is exceeded; logs:\n%s", DecisionReasonResponseTooLarge, logs)
 		}
 	})
 
-	t.Run("shared_64mib_budget_returns_typed_error", func(t *testing.T) {
-		// Combined pre-flight (40 MiB) + deferred verification (30 MiB) > 64 MiB
-		// must fail with typed ErrResponseBodyTooLarge.
+	t.Run("shared_budget_returns_typed_error", func(t *testing.T) {
+		// Neither response exceeds the budget on its own. The second
+		// fetch must refuse the total with ErrResponseBodyTooLarge.
 		const (
-			preflightPayload = 40 << 20
-			postcheckPayload = 30 << 20
+			limit            = 64 << 10
+			preflightPayload = 40 << 10
+			postcheckPayload = 30 << 10
 		)
 		var call atomic.Int32
 		bigSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1344,20 +1348,49 @@ func TestPreflightAndDeferredVerificationShareBudget(t *testing.T) {
 			Bytes: bigSrv.Certificate().Raw,
 		}))
 		ph := NewHandler(h.auth, nil, WithCloudBaseURL(bigSrv.URL+"/v1"), WithUpstreamCA(bigCA))
+		ph.preflightContext = context.WithCancel
 		defer ph.CloseIdleConnections()
 		tr, err := ph.getTransport()
 		if err != nil {
 			t.Fatalf("getTransport: %v", err)
 		}
-		budget := newResponseBudget(maxBufferedResponseBytes)
-		if _, err := ph.fetchResource(context.Background(), tr, bigSrv.URL+"/v1", "tok", "/servers", "10", "server", budget); err != nil {
-			t.Fatalf("first 40 MiB fetch failed unexpectedly: %v", err)
+		budget := newResponseBudget(limit)
+		if _, err := ph.fetchResource(t.Context(), tr, bigSrv.URL+"/v1", "tok", "/servers", "10", "server", budget); err != nil {
+			t.Fatalf("first fetch failed unexpectedly: %v", err)
 		}
-		_, err = ph.fetchResource(context.Background(), tr, bigSrv.URL+"/v1", "tok", "/servers", "10", "server", budget)
+		_, err = ph.fetchResource(t.Context(), tr, bigSrv.URL+"/v1", "tok", "/servers", "10", "server", budget)
 		if !errors.Is(err, ErrResponseBodyTooLarge) {
-			t.Fatalf("second 30 MiB fetch on shared 64 MiB budget err = %v, want ErrResponseBodyTooLarge", err)
+			t.Fatalf("second fetch on shared budget err = %v, want ErrResponseBodyTooLarge", err)
 		}
 	})
+}
+
+// measureProxyHeap samples the net live heap at a completed GC, rather
+// than counting garbage allocated since that GC as retained memory.
+func measureProxyHeap() (live, allocated uint64) {
+	// The first collection moves sync.Pool entries to the victim cache.
+	// The second clears that cache, including large JSON encoding buffers.
+	runtime.GC()
+	runtime.GC()
+	samples := []metrics.Sample{{Name: "/gc/heap/live:bytes"}, {Name: "/gc/heap/allocs:bytes"}}
+	metrics.Read(samples)
+	return samples[0].Value.Uint64(), samples[1].Value.Uint64()
+}
+
+type gatedProxyResponse struct {
+	*httptest.ResponseRecorder
+	streaming chan struct{}
+	release   <-chan struct{}
+	first     sync.Once
+}
+
+func (w *gatedProxyResponse) Write(p []byte) (int, error) {
+	n, err := w.ResponseRecorder.Write(p)
+	w.first.Do(func() {
+		close(w.streaming)
+		<-w.release
+	})
+	return n, err
 }
 
 // TestRetainedMemoryNearBudgetCap verifies that streaming budget decoding
@@ -1365,6 +1398,11 @@ func TestPreflightAndDeferredVerificationShareBudget(t *testing.T) {
 // (rawBody, forwardBody, evidence, preflightWatch zone names) before streaming
 // the upstream response.
 func TestRetainedMemoryNearBudgetCap(t *testing.T) {
+	// This test runs serially in the package. Only the collections at
+	// measurement points should update the live-heap sample.
+	previousGC := debug.SetGCPercent(-1)
+	t.Cleanup(func() { debug.SetGCPercent(previousGC) })
+
 	t.Run("streaming_decode_avoids_readall_copy", func(t *testing.T) {
 		const payloadSize = 16 << 20
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1385,6 +1423,7 @@ func TestRetainedMemoryNearBudgetCap(t *testing.T) {
 			Bytes: srv.Certificate().Raw,
 		}))
 		h := NewHandler(&testAuthorizer{}, nil, WithCloudBaseURL(srv.URL+"/v1"), WithUpstreamCA(ca))
+		h.preflightContext = context.WithCancel
 		defer h.CloseIdleConnections()
 		tr, err := h.getTransport()
 		if err != nil {
@@ -1392,35 +1431,26 @@ func TestRetainedMemoryNearBudgetCap(t *testing.T) {
 		}
 
 		// Warm up transport/TLS pools before measuring.
-		if _, err := h.fetchResource(context.Background(), tr, srv.URL+"/v1", "tok", "/servers", "10", "server", newResponseBudget(maxBufferedResponseBytes)); err != nil {
+		if _, err := h.fetchResource(t.Context(), tr, srv.URL+"/v1", "tok", "/servers", "10", "server", newResponseBudget(maxBufferedResponseBytes)); err != nil {
 			t.Fatalf("warmup fetch: %v", err)
 		}
-		runtime.GC()
-		runtime.GC()
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
+		liveBefore, allocBefore := measureProxyHeap()
 
-		obj, err := h.fetchResource(context.Background(), tr, srv.URL+"/v1", "tok", "/servers", "10", "server", newResponseBudget(maxBufferedResponseBytes))
+		obj, err := h.fetchResource(t.Context(), tr, srv.URL+"/v1", "tok", "/servers", "10", "server", newResponseBudget(maxBufferedResponseBytes))
 		if err != nil {
 			t.Fatalf("fetchResource: %v", err)
 		}
-		runtime.GC()
-		runtime.GC()
-		runtime.ReadMemStats(&after)
+		liveAfter, allocAfter := measureProxyHeap()
 		runtime.KeepAlive(obj)
 
-		// Without ReadAll, live retained heap for the decoded object is ~1x
-		// payloadSize (16 MiB), and total allocations avoid the ~2x+ ReadAll
-		// growth copy (keeping TotalAlloc well below 4.5x payloadSize, vs ~6x+
-		// with ReadAll + json.Decoder.buf + decoded string).
-		var liveDelta int64
-		if after.HeapAlloc > before.HeapAlloc {
-			liveDelta = int64(after.HeapAlloc - before.HeapAlloc)
-		}
-		totalDelta := after.TotalAlloc - before.TotalAlloc
+		// The decoded string retains one payload. The total allocation
+		// budget allows for decoder buffer growth while catching the extra
+		// allocation and growth of a ReadAll buffer.
+		liveDelta := liveAfter - min(liveAfter, liveBefore)
+		totalDelta := allocAfter - allocBefore
 		t.Logf("16 MiB fetchResource: liveDelta=%.1f MiB totalDelta=%.1f MiB",
 			float64(liveDelta)/(1<<20), float64(totalDelta)/(1<<20))
-		if liveDelta > int64(payloadSize*3/2) {
+		if liveDelta > payloadSize*3/2 {
 			t.Fatalf("live retained heap delta = %.1f MiB, want <= %.1f MiB",
 				float64(liveDelta)/(1<<20), float64(payloadSize*3/2)/(1<<20))
 		}
@@ -1450,7 +1480,6 @@ func TestRetainedMemoryNearBudgetCap(t *testing.T) {
 			zonePages = append(zonePages, page)
 		}
 
-		streamEntered := make(chan struct{})
 		releaseStream := make(chan struct{})
 		upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -1478,7 +1507,6 @@ func TestRetainedMemoryNearBudgetCap(t *testing.T) {
 				if fl, ok := w.(http.Flusher); ok {
 					fl.Flush()
 				}
-				close(streamEntered)
 				<-releaseStream
 			default:
 				w.WriteHeader(http.StatusNotFound)
@@ -1503,6 +1531,7 @@ func TestRetainedMemoryNearBudgetCap(t *testing.T) {
 			WithHetznerBaseURL(upstream.URL+"/v1"),
 			WithUpstreamCA(upstreamCA),
 		)
+		h.proxy.preflightContext = context.WithCancel
 		t.Cleanup(h.proxy.CloseIdleConnections)
 
 		tok, _, _ := h.grantToken(
@@ -1513,7 +1542,9 @@ func TestRetainedMemoryNearBudgetCap(t *testing.T) {
 		// Stream a 12 MiB POST /certificates body through a pipe so req.Body
 		// itself does not retain the payload after ServeHTTP reads it.
 		pr, pw := io.Pipe()
+		defer pr.Close()
 		go func() {
+			defer pw.Close()
 			_, _ = io.WriteString(pw, `{"name":"`)
 			chunk := strings.Repeat("c", 64<<10)
 			for rem := bodyPadBytes; rem > 0; {
@@ -1522,48 +1553,44 @@ func TestRetainedMemoryNearBudgetCap(t *testing.T) {
 				rem -= n
 			}
 			_, _ = io.WriteString(pw, `","type":"managed","domain_names":["app.example.com"]}`)
-			_ = pw.Close()
 		}()
-		req := httptest.NewRequest(http.MethodPost, "https://gateway.internal/hcloud/staging/v1/certificates", pr)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://gateway.internal/hcloud/staging/v1/certificates", pr)
 		req.Header.Set("Authorization", "Bearer "+tok)
 		req.Header.Set("Content-Type", "application/json")
 
-		runtime.GC()
-		runtime.GC()
-		var before runtime.MemStats
-		runtime.ReadMemStats(&before)
+		liveBefore, _ := measureProxyHeap()
 
-		rec := httptest.NewRecorder()
+		rec := &gatedProxyResponse{
+			ResponseRecorder: httptest.NewRecorder(),
+			streaming:        make(chan struct{}),
+			release:          releaseStream,
+		}
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			enrolled.WithTLSPeer(h.proxy).ServeHTTP(rec, req)
 		}()
+		defer func() {
+			release()
+			_ = pr.Close()
+			<-done
+		}()
 
 		select {
-		case <-streamEntered:
+		case <-rec.streaming:
 		case <-done:
 			t.Fatalf("ServeHTTP returned early before upstream stream: status=%d body=%q", rec.Code, rec.Body.String())
-		case <-time.After(15 * time.Second):
-			t.Fatal("timed out waiting for upstream stream")
 		}
-		// Wait briefly for ServeHTTP to write the flushed chunk and enter the
-		// response streaming loop, then measure live heap.
-		time.Sleep(50 * time.Millisecond)
-		runtime.GC()
-		runtime.GC()
-		var during runtime.MemStats
-		runtime.ReadMemStats(&during)
+		// The downstream writer has received body bytes and holds the proxy
+		// in the streaming loop while the upstream waits for release.
+		liveDuring, _ := measureProxyHeap()
 		release()
 		<-done
 
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("status = %d (%q), want 201", rec.Code, rec.Body.String())
 		}
-		var retained int64
-		if during.HeapAlloc > before.HeapAlloc {
-			retained = int64(during.HeapAlloc - before.HeapAlloc)
-		}
+		retained := liveDuring - min(liveDuring, liveBefore)
 		t.Logf("retained heap during response stream (12 MiB body + %d preflight zones): %.1f MiB",
 			zoneCount, float64(retained)/(1<<20))
 		// With rawBody, forwardBody, evidence, and preflightWatch zone names
@@ -1616,7 +1643,7 @@ func TestHetznerDenialsOmitUnconfirmedProject(t *testing.T) {
 			if rec.Code != tc.status || strings.Contains(got, project) || !strings.Contains(got, `"reason":"`+tc.reason+`"`) {
 				t.Fatalf("Hetzner denial status=%d audit=%s", rec.Code, got)
 			}
-			// Only a denial after a valid bearer enters the gateway log
+			// Only a denial after a valid bearer enters Baxter log
 			// window; anyone can cause the others.
 			if inWindow := len(log.Window().Lines) != 0; inWindow != (tc.name == "mismatch") {
 				t.Fatalf("Hetzner denial %q in the log window = %v", tc.reason, inWindow)

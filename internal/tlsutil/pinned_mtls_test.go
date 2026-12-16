@@ -583,7 +583,7 @@ func TestAgentMTLSListenerUnconditionalProfileAndSystemRootsIsolation(t *testing
 // verifies that BOTH:
 //  1. A locked agent mTLS listener (empty non-nil ClientCAs) rejects a client
 //     certificate signed by that system-trusted root CA.
-//  2. A pinned gateway client rejects a server certificate signed by that
+//  2. A pinned Baxter client rejects a server certificate signed by that
 //     system-trusted root CA when its leaf SPKI does not match the pin.
 func TestSystemRootsIgnoredSubprocess(t *testing.T) {
 	if os.Getenv("GW_TEST_SYSTEM_ROOTS_HELPER") == "1" {
@@ -730,7 +730,7 @@ func startTestConnectProxy(t *testing.T, proxyTLS *tls.Config, redirectMode bool
 				}
 				up, err := net.DialTimeout("tcp", dialTarget, 5*time.Second)
 				if err != nil {
-					_, _ = io.WriteString(c, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+					_, _ = io.WriteString(c, "HTTP/1.1 502 Bad Baxter\r\nContent-Length: 0\r\n\r\n")
 					return
 				}
 				defer up.Close()

@@ -15,7 +15,7 @@ import (
 // in flight.
 func TestStandingHetznerBearerKeepsProjectRecords(t *testing.T) {
 	cfg := standingConfig(t)
-	cfg.CredentialGroups["standing"] = append(cfg.CredentialGroups["standing"], "github:read example/*")
+	cfg.CredentialGroups["standing"] = append(cfg.CredentialGroups["standing"], "github:contents:read example/*")
 	mgr, _ := newStandingManager(t, cfg)
 	peer, identity := enrollTestPeer(t, mgr)
 	b := controlResult[bearerOutput](t, control(mgr, t.Context(), peer, http.MethodPost, routeBearers,

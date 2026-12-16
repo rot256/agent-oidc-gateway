@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,14 +25,21 @@ import (
 type ManagerOption func(*managerOpts)
 
 type managerOpts struct {
-	now              func() time.Time
-	onUnlock         func(*config.Config)
-	sweeperInterval  time.Duration
-	terminalGrace    time.Duration
-	unlockPrincipals []string
-	cloudflareOpts   []cloudflare.Option
-	repoResolver     githubpolicy.RepoIdentityResolver
-	validateReload   func([]byte, *config.Config, bool) error
+	now               func() time.Time
+	onUnlock          func(*config.Config)
+	sweeperInterval   time.Duration
+	terminalGrace     time.Duration
+	unlockPrincipals  []string
+	cloudflareOpts    []cloudflare.Option
+	repoResolver      githubpolicy.RepoIdentityResolver
+	deciderHTTPClient *http.Client
+	validateReload    func([]byte, *config.Config, bool) error
+}
+
+// WithDeciderHTTPClient overrides the HTTP client used by automatic deciders
+// (primarily for tests pointing at fake Jev or OpenAI TLS servers).
+func WithDeciderHTTPClient(client *http.Client) ManagerOption {
+	return func(o *managerOpts) { o.deciderHTTPClient = client }
 }
 
 // WithCloudflareOptions passes options to the Cloudflare token manager
@@ -64,7 +72,7 @@ func WithClock(now func() time.Time) ManagerOption {
 	return func(o *managerOpts) { o.now = now }
 }
 
-// WithOnUnlock registers a callback invoked once when the gateway transitions
+// WithOnUnlock registers a callback invoked once when Baxter transitions
 // from locked to ready (e.g. to notify observers after interactive unlock).
 func WithOnUnlock(fn func(*config.Config)) ManagerOption {
 	return func(o *managerOpts) {
@@ -95,7 +103,7 @@ func WithTerminalGrace(d time.Duration) ManagerOption {
 }
 
 // WithUnlockPrincipals overrides the principals ("user:<name>" or "idp:<group>")
-// permitted to sign in and unlock the gateway while locked, taking precedence
+// permitted to sign in and unlock Baxter while locked, taking precedence
 // over the cleartext `unlock:` list in the SOPS file (§5.7).
 func WithUnlockPrincipals(principals []string) ManagerOption {
 	return func(o *managerOpts) {
@@ -194,12 +202,13 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 	}
 
 	m.initEnrollment(nil)
-	if err := m.activate(cfg, ids, false); err != nil {
+	publishedCfg, err := m.activate(cfg, ids, false)
+	if err != nil {
 		_ = m.enrollment.Close()
 		return nil, err
 	}
 	if mo.onUnlock != nil {
-		mo.onUnlock(cfg)
+		mo.onUnlock(publishedCfg)
 	}
 	return m, nil
 }
@@ -225,7 +234,7 @@ func NewUnlocked(cfg *config.Config, log *auditlog.Logger, opts ...ManagerOption
 		log: log, audit: newAuditEmitter(log), opts: mo,
 	}
 	m.initEnrollment(nil)
-	if err := m.activate(cfg, config.ReloadIdentities{}, false); err != nil {
+	if _, err := m.activate(cfg, config.ReloadIdentities{}, false); err != nil {
 		_ = m.enrollment.Close()
 		return nil, err
 	}
@@ -276,9 +285,10 @@ func (m *Manager) initEnrollment(bootstrapCACert *x509.Certificate) {
 	)
 }
 
-func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities, emitUnlocked bool) error {
-	core := newMemoryCore(cfg, m.log, m.audit, m.opts.now, m.opts.sweeperInterval, m.opts.terminalGrace, m.opts.cloudflareOpts, m.opts.repoResolver)
+func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities, emitUnlocked bool) (*config.Config, error) {
+	core := newMemoryCore(cfg, m.log, m.audit, m.opts.now, m.opts.sweeperInterval, m.opts.terminalGrace, m.opts.cloudflareOpts, m.opts.repoResolver, m.opts.deciderHTTPClient)
 	core.closing = &m.closing
+	publishedCfg := core.cfg
 
 	m.mu.Lock()
 	if m.closed || m.closing.Load() {
@@ -287,7 +297,7 @@ func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities, emit
 		m.mu.Unlock()
 		_ = core.close()
 		ids.Close()
-		return ErrClosed
+		return nil, ErrClosed
 	}
 	if err := m.enrollment.Activate(enroll.RuntimeConfigFromConfig(cfg), false, func(issuer enroll.Issuer) {
 		core.issuer = issuer
@@ -296,8 +306,9 @@ func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities, emit
 		m.mu.Unlock()
 		_ = core.close()
 		ids.Close()
-		return err
+		return nil, err
 	}
+	core.restoreApprovals(m.enrollment)
 	if core.cf != nil && cfg.AgentIdentity != nil {
 		core.cf.Start()
 	}
@@ -314,7 +325,7 @@ func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities, emit
 	}
 	m.mu.Unlock()
 
-	return nil
+	return publishedCfg, nil
 }
 
 func (m *Manager) getCore() (*memoryCore, error) {
@@ -377,14 +388,14 @@ func (m *Manager) OnReload(fn func()) {
 }
 
 // HasUnlock reports whether an interactive UI unlock key (passphrase or pasted
-// age key) was configured. When false, the gateway has no locked state and the
+// age key) was configured. When false, Baxter has no locked state and the
 // /unlock route is not registered (§10b, §12a).
 func (m *Manager) HasUnlock() bool {
 	return m.hasUnlock
 }
 
 // CanUnlock reports whether (username, groups) is permitted to unlock the
-// gateway while locked according to the cleartext `unlock:` principal list (§5.7).
+// Baxter while locked according to the cleartext `unlock:` principal list (§5.7).
 func (m *Manager) CanUnlock(username string, groups []string) bool {
 	return config.MatchesPrincipals(m.unlockPrincipals, username, groups)
 }
@@ -448,7 +459,7 @@ func (m *Manager) UnlockPlan() *config.UnlockPlan {
 }
 
 // Unlock opens the passphrase-protected or UI-supplied age identity, decrypts
-// the SOPS config in memory, transitions the gateway from locked to ready, and
+// the SOPS config in memory, transitions Baxter from locked to ready, and
 // retains the parsed interactive identities for reload (§12a).
 func (m *Manager) Unlock(_ context.Context, in config.UnlockInput) error {
 	if !m.hasUnlock {
@@ -500,10 +511,11 @@ func (m *Manager) unlock(in config.UnlockInput) (*config.Config, bool, error) {
 		return nil, true, fmt.Errorf("unlock failed: %w", err)
 	}
 
-	if err := m.activate(cfg, ids, true); err != nil {
+	publishedCfg, err := m.activate(cfg, ids, true)
+	if err != nil {
 		return nil, false, err
 	}
-	return cfg, true, nil
+	return publishedCfg, true, nil
 }
 
 func (m *Manager) Capabilities(ctx context.Context, identity Identity) (*CapabilitiesResult, error) {
@@ -609,12 +621,28 @@ func (m *Manager) SigningPublicKey() string {
 	return c.SigningPublicKey()
 }
 
-func (m *Manager) SignCommit(ctx context.Context, sessionID string, payload []byte) (*SignCommitResult, error) {
+func (m *Manager) CommitIdentity() *sshpolicy.CommitIdentityCapability {
+	c, err := m.getCore()
+	if err != nil {
+		return nil
+	}
+	return c.CommitIdentity()
+}
+
+func (m *Manager) SignCommit(ctx context.Context, sessionID string, payload []byte) (*SignResult, error) {
 	c, err := m.getCore()
 	if err != nil {
 		return nil, err
 	}
 	return c.SignCommit(ctx, sessionID, payload)
+}
+
+func (m *Manager) SignTag(ctx context.Context, sessionID string, payload []byte) (*SignResult, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	return c.SignTag(ctx, sessionID, payload)
 }
 
 func (m *Manager) ApprovePageView(ctx context.Context, requestID string) (*ApprovePageView, error) {
@@ -633,15 +661,18 @@ func (m *Manager) ReviewRequest(ctx context.Context, requestID, actor string, gr
 	if err != nil {
 		return nil, err
 	}
-	return c.approvePageView(ctx, requestID, func(pairs []pairWithSpec) error {
+	return c.approvePageView(ctx, requestID, actor, groups, func(pr *pendingRequest) ([]string, error) {
 		liveGroups, err := checkActorSessionOnce(ctx, groups)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if !c.canApproveAllPairs(actor, liveGroups, pairs) {
-			return ErrNotAuthorized
+		if pr.intent != nil && !c.cfg.CanApproveIntent(actor, liveGroups, pr.identity.Client) {
+			return nil, ErrNotAuthorized
 		}
-		return nil
+		if len(pr.pairSpecs) > 0 && !c.canApproveAllPairs(actor, liveGroups, pr.pairSpecs) {
+			return nil, ErrNotAuthorized
+		}
+		return liveGroups, nil
 	})
 }
 
@@ -674,6 +705,46 @@ func (m *Manager) RevokeGrant(ctx context.Context, sessionID, grantID, actorUser
 	return c.RevokeGrant(ctx, sessionID, grantID, actorUsername, actorGroups)
 }
 
+func (m *Manager) RevokeIntent(ctx context.Context, sessionID, intentID, actorUsername string, actorGroups []string) error {
+	c, err := m.getCore()
+	if err != nil {
+		return err
+	}
+	return c.RevokeIntent(ctx, sessionID, intentID, actorUsername, actorGroups)
+}
+
+func (m *Manager) ClearIntentCache(ctx context.Context, sessionID, intentID, actorUsername string, actorGroups []string) (int, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return 0, err
+	}
+	return c.ClearIntentCache(ctx, sessionID, intentID, actorUsername, actorGroups)
+}
+
+func (m *Manager) CreateIntent(ctx context.Context, identity Identity, in CreateIntentInput) (*CreateIntentResult, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	return c.CreateIntent(ctx, identity, in)
+}
+
+func (m *Manager) ListIntents(ctx context.Context, identity Identity) (*ListIntentsResult, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	return c.ListIntents(ctx, identity)
+}
+
+func (m *Manager) DeleteIntent(ctx context.Context, identity Identity, intentID string) (*DeleteIntentResult, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	return c.DeleteIntent(ctx, identity, intentID)
+}
+
 func (m *Manager) RevokeSession(ctx context.Context, sessionID, actorUsername string, actorGroups []string) error {
 	c, err := m.getCore()
 	if err != nil {
@@ -698,6 +769,25 @@ func (m *Manager) RevokeAll(ctx context.Context, actorUsername string, actorGrou
 	return c.RevokeAll(ctx, actorUsername, actorGroups)
 }
 
+// StoredSecrets lists every stored secret without its value.
+func (m *Manager) StoredSecrets(ctx context.Context) ([]StoredSecretView, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	return c.StoredSecrets(ctx)
+}
+
+// DeleteStoredSecrets deletes one stored secret (id set) or every secret
+// creatorID stored (id empty) for an owner with gateway:revoke.
+func (m *Manager) DeleteStoredSecrets(ctx context.Context, creatorID, id, actorUsername string, actorGroups []string) (int, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return 0, err
+	}
+	return c.DeleteStoredSecrets(ctx, creatorID, id, actorUsername, actorGroups)
+}
+
 func (m *Manager) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error) {
 	c, err := m.getCore()
 	if err != nil {
@@ -707,7 +797,7 @@ func (m *Manager) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error) {
 }
 
 // Config returns the active decrypted config if unlocked, or nil while locked.
-// Intended only for bootstrap wiring in cmd/gateway (never exposed to agents).
+// Intended only for bootstrap wiring in cmd/baxter (never exposed to agents).
 func (m *Manager) Config() *config.Config {
 	c, err := m.getCore()
 	if err != nil {
@@ -723,7 +813,23 @@ func (m *Manager) Config() *config.Config {
 // that is in progress or comes later. All blocking teardown and waiting is
 // bounded by a single deadline started at entry.
 func (m *Manager) Close() error {
+	return m.CloseContext(context.Background())
+}
+
+// CloseContext shuts the credential service down, bounding cleanup and audit
+// draining to the earlier of ctx's deadline (or cancellation) and the default
+// audit close timeout.
+func (m *Manager) CloseContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	deadline := time.Now().Add(m.audit.timeout())
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	if ctx.Err() != nil {
+		deadline = time.Now()
+	}
 
 	m.closing.Store(true)
 	m.httpProducers.stop()
@@ -759,12 +865,15 @@ func (m *Manager) Close() error {
 
 	var enrollErr error
 	var cleanupTimedOut bool
-	if rem := time.Until(deadline); rem > 0 {
+	if rem := time.Until(deadline); rem > 0 && ctx.Err() == nil {
 		timer := time.NewTimer(rem)
 		select {
 		case enrollErr = <-cleanupDone:
 			timer.Stop()
 			cleanupWG.Wait()
+		case <-ctx.Done():
+			timer.Stop()
+			cleanupTimedOut = true
 		case <-timer.C:
 			cleanupTimedOut = true
 		}
@@ -777,8 +886,8 @@ func (m *Manager) Close() error {
 		}
 	}
 
-	unfinishedProducers := m.httpProducers.wait(deadline)
-	auditErr := m.audit.close(deadline, unfinishedProducers)
+	unfinishedProducers := m.httpProducers.wait(ctx, deadline)
+	auditErr := m.audit.close(ctx, deadline, unfinishedProducers)
 	var timeoutErr error
 	if cleanupTimedOut {
 		timeoutErr = errors.New("shutdown cleanup timed out")

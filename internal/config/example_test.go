@@ -39,7 +39,7 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 
 	cfg, err := ParseStrict(filled)
 	if err != nil {
-		t.Fatalf("ParseStrict(examples/gateway.yaml) failed: %v", err)
+		t.Fatalf("ParseStrict(examples/baxter.yaml) failed: %v", err)
 	}
 
 	if cfg.Instance != "main" {
@@ -65,12 +65,12 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 	}
 	for name, box := range cfg.Boxes {
 		if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(box.HostKey)); err != nil {
-			t.Errorf("boxes.%s.host_key is not a valid SSH public key: %v", name, err)
+			t.Errorf("boxes.%s.host-key is not a valid SSH public key: %v", name, err)
 		}
 	}
 	for i, hk := range cfg.GitHub.HostKeys {
 		if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(hk)); err != nil {
-			t.Errorf("github.host_keys[%d] is not a valid SSH public key: %v", i, err)
+			t.Errorf("github.host-keys[%d] is not a valid SSH public key: %v", i, err)
 		}
 	}
 	if len(cfg.Secrets) < 3 {
@@ -83,7 +83,7 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 		t.Fatalf("parse read pair: %v", err)
 	}
 	if !cfg.IsAutoApprovedPair(readPair) {
-		t.Errorf("expected github:read * group to auto-approve other/repo")
+		t.Errorf("expected github:contents:read * group to auto-approve other/repo")
 	}
 
 	ownName := "sess1-2"
@@ -220,7 +220,7 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
   REPLACE_ME_PASSPHRASE_ENCRYPTED_AGE_IDENTITY
   -----END AGE ENCRYPTED FILE-----`, indentBlock(blob, "  "), 1))
 
-	const placeholder = "age1REPLACE_ME_GATEWAY_AGE_PUBLIC_KEY"
+	const placeholder = "age1REPLACE_ME_BAXTER_AGE_PUBLIC_KEY"
 	sopsYAML := strings.Replace(string(rawSOPS), placeholder, recipient, 1)
 	tmpDir := t.TempDir()
 	sopsConfPath := filepath.Join(tmpDir, ".sops.yaml")
@@ -228,7 +228,7 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		t.Fatalf("write temp .sops.yaml: %v", err)
 	}
 
-	rule, err := sopsconfig.LoadCreationRuleForFile(sopsConfPath, filepath.Join(tmpDir, "gateway.sops.yaml"), nil)
+	rule, err := sopsconfig.LoadCreationRuleForFile(sopsConfPath, filepath.Join(tmpDir, "baxter.sops.yaml"), nil)
 	if err != nil {
 		t.Fatalf("LoadCreationRuleForFile(examples/.sops.yaml): %v", err)
 	}
@@ -290,7 +290,7 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		t.Errorf("bootstrap listen fields incomplete: %+v", bs)
 	}
 	if bs.Addr == "" || bs.Cert == "" || bs.Key.IsEmpty() || bs.BaseURL == "" || bs.UIClientID == "" {
-		t.Errorf("bootstrap status_page fields incomplete: %+v", bs)
+		t.Errorf("bootstrap status-page fields incomplete: %+v", bs)
 	}
 	if bs.Issuer == "" || bs.GroupsClaim == "" || bs.GroupsScope == "" || bs.UsernameClaim == "" || !bs.UsernameClaimUnique {
 		t.Errorf("bootstrap idp fields incomplete: %+v", bs)
@@ -323,7 +323,7 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		"sha256:0000000000000000000000000000000000000000000000000000000000000001",
 		"BEGIN OPENSSH PRIVATE KEY",
 		"BEGIN PRIVATE KEY",
-		"/var/lib/gateway/names",
+		"/var/lib/baxter/names",
 		"ns_0123456789abcdef0123456789abcdef",
 		"github:contents:write acme/*@agent/{agent}/*",
 	}
@@ -332,9 +332,9 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 			t.Errorf("encrypted example unexpectedly contains plaintext %q", secret)
 		}
 	}
-	// Only agent_identity.ca_cert (1 certificate) may appear in plaintext; upstream CAs stay encrypted.
+	// Only agent-identity.ca-cert (1 certificate) may appear in plaintext; upstream CAs stay encrypted.
 	if got := strings.Count(encText, "BEGIN CERTIFICATE"); got != 1 {
-		t.Errorf("encrypted example has %d plaintext certificates, want exactly 1 (agent_identity.ca_cert)", got)
+		t.Errorf("encrypted example has %d plaintext certificates, want exactly 1 (agent-identity.ca-cert)", got)
 	}
 
 	opts := LoadOptions{
@@ -355,12 +355,12 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		t.Errorf("decrypted secret named idp = %q, want example API key", got)
 	}
 
-	// Placing # gateway-bootstrap above agent_identity: makes SOPS leave
-	// ca_key, name_state_dir, and namespace_id in cleartext. That is the
+	// Placing # baxter-bootstrap above agent-identity: makes SOPS leave
+	// ca-key, name-state-dir, and namespace-id in cleartext. That is the
 	// operator's choice: every load/reload and bootstrap path accepts it.
-	misplaced := strings.Replace(string(filled), "agent_identity:\n", "# gateway-bootstrap\nagent_identity:\n", 1)
+	misplaced := strings.Replace(string(filled), "agent-identity:\n", "# baxter-bootstrap\nagent-identity:\n", 1)
 	if misplaced == string(filled) {
-		t.Fatal("failed to inject misplaced # gateway-bootstrap above agent_identity")
+		t.Fatal("failed to inject misplaced # baxter-bootstrap above agent-identity")
 	}
 	misplacedBranches, err := store.LoadPlainFile([]byte(misplaced))
 	if err != nil {
@@ -399,12 +399,12 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		t.Fatalf("EmitEncryptedFile misplaced: %v", err)
 	}
 	if !strings.Contains(string(misplacedEnc), "BEGIN PRIVATE KEY") {
-		t.Fatal("expected SOPS with # gateway-bootstrap above agent_identity to leave ca_key in cleartext")
+		t.Fatal("expected SOPS with # baxter-bootstrap above agent-identity to leave ca-key in cleartext")
 	}
 	checkLoads := func(caller string, err error) {
 		t.Helper()
 		if err != nil {
-			t.Fatalf("%s(cleartext agent_identity) = %v, want it to load", caller, err)
+			t.Fatalf("%s(cleartext agent-identity) = %v, want it to load", caller, err)
 		}
 	}
 	_, err = ParseBootstrapClientCACert(misplacedEnc)
@@ -484,5 +484,25 @@ func TestExampleRecipePairsAreApprovable(t *testing.T) {
 		if auto != tc.auto || approvable != tc.approvable {
 			t.Errorf("%s %q: auto=%v approvable=%v, want auto=%v approvable=%v", tc.perm, tc.target, auto, approvable, tc.auto, tc.approvable)
 		}
+	}
+}
+
+func TestExampleGatewayConfigCommentedSourceIPsValid(t *testing.T) {
+	filled := string(loadFilledExampleGatewayYAML(t))
+	const commented = "      # source-ips: "
+	if !strings.Contains(filled, commented) {
+		t.Fatalf("examples/baxter.yaml missing commented source-ips example")
+	}
+	uncommented := strings.Replace(filled, commented, "      source-ips: ", 1)
+	cfg, err := ParseStrict([]byte(uncommented))
+	if err != nil {
+		t.Fatalf("ParseStrict with uncommented source-ips failed: %v", err)
+	}
+	tmpl, ok := cfg.AWS.Templates["example-role"]
+	if !ok {
+		t.Fatalf("missing example-role template")
+	}
+	if len(tmpl.SourceIPs) != 2 {
+		t.Fatalf("SourceIPs = %v, want 2 example CIDRs", tmpl.SourceIPs)
 	}
 }

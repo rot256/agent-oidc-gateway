@@ -15,14 +15,14 @@ import (
 )
 
 const (
-	// AWSCredentialProcessInternalFlag is the internal flag used when gw
+	// AWSCredentialProcessInternalFlag is the internal flag used when bx
 	// invokes itself as the AWS credential_process helper.
-	AWSCredentialProcessInternalFlag = "--gw-aws-credential-process"
+	AWSCredentialProcessInternalFlag = "--bx-aws-credential-process"
 	awsHomeDir                       = "aws-home"
 )
 
 var (
-	errAWSRewire            = errors.New("AWS wiring does not match this workspace; run \"gw aws\" or \"gw run\"")
+	errAWSRewire            = errors.New("AWS wiring does not match this workspace; run \"bx aws\" or \"bx run\"")
 	testAfterAWSSessionOpen atomic.Pointer[func()]
 	testAWSHelperTimeout    atomic.Int64
 )
@@ -76,7 +76,7 @@ func validateAWSConfigPath(label, p, remedy string) error {
 // last ensures the INI value starts with "'" and ends with a hex digit so
 // aws-sdk-go-v2's INI parser never strips outer matching quotes.
 func awsProcessLine(executable, workspaceDir, genID string) (string, error) {
-	if err := validateAWSConfigPath("installed gw path", executable, ""); err != nil {
+	if err := validateAWSConfigPath("installed bx path", executable, ""); err != nil {
 		return "", err
 	}
 	if err := validateAWSConfigPath("workspace path", workspaceDir, "; choose a different "+EnvDir); err != nil {
@@ -98,16 +98,16 @@ func installedExecutable() (string, error) {
 		path, err = filepath.EvalSymlinks(path)
 	}
 	if err != nil || !filepath.IsAbs(path) {
-		return "", fmt.Errorf("could not find the installed gw executable")
+		return "", fmt.Errorf("could not find the installed bx executable")
 	}
 	var st syscall.Stat_t
 	if err := syscall.Stat(path, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG ||
 		st.Mode&0o111 == 0 || st.Mode&0o022 != 0 || (!rootOwned(st.Uid) && st.Uid != uint32(os.Geteuid())) {
-		return "", fmt.Errorf("installed gw executable is not a trusted file")
+		return "", fmt.Errorf("installed bx executable is not a trusted file")
 	}
 	dirFD, _, err := openDirPathNoFollow(filepath.Dir(path))
 	if err != nil {
-		return "", fmt.Errorf("installed gw executable is not in a trusted directory")
+		return "", fmt.Errorf("installed bx executable is not in a trusted directory")
 	}
 	_ = syscall.Close(dirFD)
 	return path, nil
@@ -119,6 +119,9 @@ func (w *Workspace) ensureAWSHome(ctx context.Context, g *LoadedGeneration) (str
 		return "", err
 	}
 	defer lock.Unlock()
+	if err := w.verifyPathMatchesOpenFDLocked(); err != nil {
+		return "", err
+	}
 	current, err := w.CurrentGenerationID()
 	if err != nil {
 		return "", err
@@ -139,14 +142,14 @@ func (w *Workspace) ensureAWSHome(ctx context.Context, g *LoadedGeneration) (str
 	if err := syscall.Fsync(genFD); err != nil {
 		return "", fmt.Errorf("could not prepare isolated AWS home: %w", err)
 	}
-	return filepath.Join(g.Dir, awsHomeDir), nil
+	return filepath.Join(w.Path, gensDirName, g.ID, awsHomeDir), nil
 }
 
 // ReadAWSCredentialProcess vends AWS credentials bound strictly to the explicit
 // workspace directory and generation ID. Workspace discovery never inspects or
-// falls back to the helper's inherited cwd or ambient GW_DIR. One overall
+// falls back to the helper's inherited cwd or ambient BX_DIR. One overall
 // deadline created at entry bounds every workspace lock wait (discovery,
-// generation load, renewal, and vend recheck) as well as the gateway fetch,
+// generation load, renewal, and vend recheck) as well as Baxter fetch,
 // while holding the workspace shared lock across generation revalidation and
 // vending so concurrent re-enrollment or pruning cannot retire it mid-vend.
 func ReadAWSCredentialProcess(ctx context.Context, workspaceDir, genID string, opts SessionOptions) (AWSCredentialProcess, error) {
@@ -176,11 +179,11 @@ func ReadAWSCredentialProcess(ctx context.Context, workspaceDir, genID string, o
 		if errors.Is(err, context.DeadlineExceeded) {
 			switch stage {
 			case "fetch":
-				return fmt.Errorf("timed out fetching AWS credentials (%w); check gateway connectivity and retry", context.DeadlineExceeded)
+				return fmt.Errorf("timed out fetching AWS credentials (%w); check Baxter connectivity and retry", context.DeadlineExceeded)
 			case "renew":
-				return fmt.Errorf("timed out renewing client certificate (%w); check gateway connectivity and retry", context.DeadlineExceeded)
+				return fmt.Errorf("timed out renewing client certificate (%w); check Baxter connectivity and retry", context.DeadlineExceeded)
 			default:
-				return fmt.Errorf("timed out waiting for workspace lock (%w); wait for any concurrent gw command to finish and retry", context.DeadlineExceeded)
+				return fmt.Errorf("timed out waiting for workspace lock (%w); wait for any concurrent bx command to finish and retry", context.DeadlineExceeded)
 			}
 		}
 		return err

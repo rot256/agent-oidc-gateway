@@ -4,20 +4,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"golang.org/x/sys/unix"
 )
 
 var ErrRunUsage = errors.New("invalid launch environment")
+
+// afterPrepareRunWireAWSHook is a package-internal test hook invoked right
+// after PrepareRun's initial AWS wiring and before opening Baxter
+// session, allowing deterministic tests of generation-change interleavings.
+var afterPrepareRunWireAWSHook func()
 
 type runReference struct {
 	name     string
@@ -30,7 +33,7 @@ type forwardReference struct {
 	selector forwardSelector
 }
 
-// parseRunReferences validates references before any gateway use.
+// parseRunReferences validates references before any Baxter use.
 func parseRunReferences(env []string) ([]forwardReference, []rawReference, error) {
 	names := make(map[string]int, len(env))
 	var refs []forwardReference
@@ -38,7 +41,7 @@ func parseRunReferences(env []string) ([]forwardReference, []rawReference, error
 	for _, pair := range env {
 		name, value, _ := strings.Cut(pair, "=")
 		names[name]++
-		raw, ok := strings.CutPrefix(value, "gwref:")
+		raw, ok := strings.CutPrefix(value, SecretRefPrefix)
 		if !ok {
 			continue
 		}
@@ -55,8 +58,8 @@ func parseRunReferences(env []string) ([]forwardReference, []rawReference, error
 			rawRefs = append(rawRefs, rawReference{runReference: ref, item: item})
 			continue
 		}
-		if kind == "own" {
-			item, err := parseOwnSelector(target)
+		if kind == "stored" {
+			item, err := parseStoredSelector(target)
 			if err != nil {
 				return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": malformed reference in %q", name))
 			}
@@ -73,7 +76,7 @@ func parseRunReferences(env []string) ([]forwardReference, []rawReference, error
 		if names[ref.name] != 1 {
 			return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": duplicate environment variable %q", ref.name))
 		}
-		if names[ref.name+"_GW_URL"] > 0 || names[ref.name+"_GW_CA_FILE"] > 0 {
+		if names[ref.name+ForwardURLSuffix] > 0 || names[ref.name+ForwardCAFileSuffix] > 0 {
 			return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": companion variable already set for %q", ref.name))
 		}
 	}
@@ -127,11 +130,31 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	wantHCloudBearer := explicitHCloud || program == "hcloud" && !HCloudLocalCommand(argv[1:])
 
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
-	if errors.Is(err, ErrWorkspaceNotFound) && noRefs && !explicitAWS && !explicitHCloud {
-		ws = nil
-		err = nil
-		wantHCloudBearer = false
-	} else if err != nil {
+	attemptedBeforeExec := false
+	enrollFailed := false
+	missingOrUnenrolled := errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled)
+	if missingOrUnenrolled && noRefs && !explicitAWS && !explicitHCloud {
+		if program == "aws" || (errors.Is(err, ErrNotEnrolled) && program != "hcloud") {
+			attempted, failed, enrollErr := enrollBeforeExecOrWarn(ctx, opts, program == "aws")
+			if enrollErr != nil {
+				return nil, enrollErr
+			}
+			attemptedBeforeExec = attempted
+			enrollFailed = failed
+			ws, err = DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
+		}
+		if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
+			ws = nil
+			err = nil
+			wantHCloudBearer = false
+		}
+	} else if missingOrUnenrolled {
+		// The command needs Baxter: enroll first when a token is set.
+		if ws, err = discoverOrEnroll(ctx, opts); err != nil {
+			return nil, err
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 	defer func() {
@@ -141,22 +164,25 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	}()
 
 	// Always isolate ambient AWS credentials and wire the lazy credential_process
-	// without consulting gateway capabilities; only direct AWS CLI invocations
+	// without consulting Baxter capabilities; only direct AWS CLI invocations
 	// replace HOME or fail on unsupported workspace/binary path characters.
-	wiring, err := ws.prepareAWSExec(ctx, isolateAWSHome)
-	if err != nil {
-		var pathErr awsConfigPathError
-		if !isolateAWSHome && errors.As(err, &pathErr) {
+	wireAWS := func(w *Workspace) error {
+		wiring, err := w.prepareAWSExec(ctx, isolateAWSHome)
+		if err != nil {
+			var pathErr awsConfigPathError
+			if isolateAWSHome || !errors.As(err, &pathErr) {
+				return err
+			}
 			wiring = offlineAWSWiring(false)
-			err = nil
-		} else {
-			return nil, err
 		}
+		env = wiring.Environ(env)
+		return nil
 	}
-	env = wiring.Environ(env)
+	var notEnrolled bool
 	if ws != nil {
 		_, genErr := ws.CurrentGenerationID()
 		if errors.Is(genErr, ErrNotEnrolled) {
+			notEnrolled = true
 			if !explicitHCloud {
 				wantHCloudBearer = false
 			}
@@ -167,10 +193,44 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		}
 	}
 	if !explicitAWS && !wantHCloudBearer && noRefs {
+		// No Baxter session will be opened, so the AWS credential_process
+		// wired below runs without the bootstrap token. Replace an expired
+		// identity (or enroll an empty workspace, unless hcloud is staying
+		// native) before writing aws-config; on failure warn and fall back to
+		// offline wiring without mutating an expired generation.
+		if ws != nil && !attemptedBeforeExec && !(program == "hcloud" && notEnrolled) {
+			attempted, failed, err := enrollBeforeExecOrWarn(ctx, opts, program == "aws")
+			if err != nil {
+				return nil, err
+			}
+			enrollFailed = failed
+			if attempted {
+				_ = ws.Close()
+				ws = nil
+				if !enrollFailed {
+					ws, err = DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
+					if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
+						ws = nil
+					} else if err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+		wireTarget := ws
+		if enrollFailed {
+			wireTarget = nil
+		}
+		if err := wireAWS(wireTarget); err != nil {
+			return nil, err
+		}
 		if err = checkExecSize(path, argv, env); err != nil {
 			return nil, err
 		}
 		return env, nil
+	}
+	if afterPrepareRunWireAWSHook != nil {
+		afterPrepareRunWireAWSHook()
 	}
 
 	opts.Mode = CallModeWrapper
@@ -180,6 +240,12 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		return nil, err
 	}
 	defer func() { _ = s.Close() }()
+	// Defer on-disk AWS wiring until openGatewaySession has selected a usable
+	// generation so an expired generation is never modified before replacement
+	// acceptance or after rejection.
+	if err := wireAWS(s.Workspace); err != nil {
+		return nil, err
+	}
 
 	var caps CapabilitiesResponse
 	if explicitAWS || wantHCloudBearer || hasCloudflareReference(refs) {
@@ -194,7 +260,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		}
 		_, err := matchAWSSelection(awsSelection, caps.LiveGrants, caps.AWSTemplates, caps.Standing, s.now())
 		if errors.Is(err, ErrAWSGrant) && standingAWSTarget(caps.Standing, awsSelection.Target) {
-			// Standing access covers the target; the gateway binds the
+			// Standing access covers the target; Baxter binds the
 			// source IP when the helper fetches credentials.
 			return nil
 		}
@@ -212,8 +278,12 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			return nil, err
 		}
 	}
+	var caFile string
 	useBearers := wantHCloudBearer || len(refs) != 0
 	if !useBearers && len(rawRefs) == 0 {
+		if err := s.Workspace.verifyPathMatchesOpenFDLocked(); err != nil {
+			return nil, err
+		}
 		if err = checkExecSize(path, argv, env); err != nil {
 			return nil, err
 		}
@@ -223,7 +293,6 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		return nil, err
 	}
 
-	var caFile string
 	if useBearers {
 		caBundle, err := serviceCABundle(getenv)
 		if err != nil {
@@ -301,16 +370,19 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		env = applyRawValues(env, rawRefs, values)
 		if !deadline.IsZero() && !s.now().Before(deadline) {
 			if hasRawGrantRef(rawRefs) {
-				return nil, fmt.Errorf("%s expired before launch. Check remaining redemptions with \"gw status\"", expiring)
+				return nil, fmt.Errorf("%s expired before launch. Check remaining redemptions with \"bx status\"", expiring)
 			}
 			return nil, fmt.Errorf("%s expired before launch", expiring)
 		}
 		if err := checkAWSGrant(); err != nil {
 			if hasRawGrantRef(rawRefs) {
-				return nil, withNote(err, "; check remaining redemptions with \"gw status\"")
+				return nil, withNote(err, "; check remaining redemptions with \"bx status\"")
 			}
 			return nil, err
 		}
+	}
+	if err := s.Workspace.verifyPathMatchesOpenFDLocked(); err != nil {
+		return nil, err
 	}
 	return env, nil
 }
@@ -335,8 +407,8 @@ func planForwardEnvironment(origin string, capabilities *CloudflareCapability, c
 		if err := ref.bind(env, positions); err != nil {
 			return nil, err
 		}
-		_, hasURL := positions[ref.name+"_GW_URL"]
-		_, hasCA := positions[ref.name+"_GW_CA_FILE"]
+		_, hasURL := positions[ref.name+ForwardURLSuffix]
+		_, hasCA := positions[ref.name+ForwardCAFileSuffix]
 		if hasURL || hasCA {
 			return nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": companion variable already set for %q", ref.name))
 		}
@@ -345,10 +417,11 @@ func planForwardEnvironment(origin string, capabilities *CloudflareCapability, c
 			return nil, err
 		}
 		env[ref.envIndex] = ref.name + "=" + strings.Repeat("x", bearer.ForwardLength)
-		env = append(env, ref.name+"_GW_URL="+baseURL)
+		env = append(env, ref.name+ForwardURLSuffix+"="+baseURL)
 		if caFile != "" {
-			env = append(env, ref.name+"_GW_CA_FILE="+caFile)
+			env = append(env, ref.name+ForwardCAFileSuffix+"="+caFile)
 		}
+
 	}
 	return env, nil
 }
@@ -371,18 +444,48 @@ func (ref *runReference) bind(env []string, positions map[string]int) error {
 	return nil
 }
 
-// Linux bounds individual strings at 32 pages and the aggregate at one
-// quarter of the soft stack limit, with a 128 KiB floor and a 6 MiB ceiling.
-func remainingExecBytes(path string, argv, env []string) (int, error) {
+// linuxExecLimits computes Linux's execve(2) aggregate and per-string limits:
+// individual strings are bounded at 32 pages (MAX_ARG_STRLEN) and the
+// aggregate at one quarter of the soft stack limit, clamped to [128 KiB, 6 MiB].
+func linuxExecLimits(stackCur uint64, pageSize int) (total uint64, maxStr int) {
 	const minTotal = 128 << 10
-	var stack unix.Rlimit
-	limit := uint64(minTotal)
-	if unix.Getrlimit(unix.RLIMIT_STACK, &stack) == nil {
-		limit = max(minTotal, min(6<<20, stack.Cur/4))
+	const maxTotal = 6 << 20
+	total = minTotal
+	if stackCur > 0 {
+		total = max(minTotal, min(maxTotal, stackCur/4))
 	}
+	if pageSize <= 0 {
+		pageSize = 4096
+	}
+	return total, 32 * pageSize
+}
+
+// darwinExecLimits computes macOS's execve(2) aggregate and per-string limits
+// from sysctl kern.argmax (sysconf(_SC_ARG_MAX)). XNU imposes no separate
+// 32-page per-string limit beyond the aggregate budget; we subtract a
+// conservative 4 KiB policy margin below kern.argmax (and fall back to
+// 256 KiB before the margin when argMax is unavailable).
+func darwinExecLimits(argMax uint32) (total uint64, maxStr int) {
+	const (
+		defaultArgMax      = 256 << 10
+		conservativeMargin = 4 << 10
+	)
+	raw := uint64(argMax)
+	if raw == 0 {
+		raw = defaultArgMax
+	}
+	if raw > conservativeMargin {
+		total = raw - conservativeMargin
+	} else {
+		total = raw
+	}
+	return total, int(total)
+}
+
+func remainingExecBytes(path string, argv, env []string) (int, error) {
+	limit, maxString := platformExecLimits()
 	const pointerBytes = strconv.IntSize / 8
 	total := uint64(len(path) + 1 + pointerBytes*(len(argv)+len(env)))
-	maxString := 32 * os.Getpagesize()
 	for _, list := range [][]string{argv, env} {
 		for _, item := range list {
 			if len(item) >= maxString || strings.ContainsRune(item, 0) {

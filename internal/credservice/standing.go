@@ -15,7 +15,7 @@ import (
 
 // Standing access (§5.1a): an approval-free rule authorizes a use when no
 // grant covers it, with no request and no grant visible to the agent. The
-// gateway records each standing use as an internal grant on the identity's
+// Baxter records each standing use as an internal grant on the identity's
 // authority so that revocation, identity end and config reload cancel work
 // in flight exactly as for grants. Such records are never listed as grants,
 // never count toward the grant limit and are revoked on reload when their
@@ -31,7 +31,7 @@ const maxStandingPerIdentity = 512
 var ErrStandingLimit = errors.New("identity standing access limit reached")
 
 func standingTerms(p agentpki.SealedPrincipal, pair grants.Pair) config.ApprovalPair {
-	return config.ApprovalPair{Pair: pair, BranchPrefix: p.BranchPrefix(), AgentName: p.Name()}
+	return config.ApprovalPair{Pair: pair, BranchPrefix: p.BranchPrefix(), AgentName: p.Name(), Client: p.Client()}
 }
 
 // standingGrantLocked returns a live standing record covering pair for s,
@@ -74,7 +74,7 @@ func (c *memoryCore) addStandingLocked(s *sessionState, st config.Standing, bind
 	// Replace a record only once the new one is certain to be added.
 	if !s.countedSlot {
 		// As for a grant from gw add, standing access promotes a zero-grant
-		// SSH-only slot into max_sessions, within the client's budget.
+		// SSH-only slot into max-sessions, within the client's budget.
 		if err := c.checkSlotCapacityLocked(s.client, slotForGrant, now); err != nil {
 			return nil, err
 		}
@@ -92,7 +92,7 @@ func (c *memoryCore) addStandingLocked(s *sessionState, st config.Standing, bind
 	record := st
 	g := &grantState{
 		id: gid, sessionID: s.id, pairs: []grants.Pair{st.Pair}, standing: &record,
-		branchPrefix: s.principal.BranchPrefix(), agentName: s.principal.Name(),
+		branchPrefix: s.principal.BranchPrefix(), agentName: s.principal.Name(), client: s.client,
 		approvedBy: "policy:standing", lifetime: "default",
 		accessDuration: c.cfg.Lifetimes.StandingIdle(), refreshable: true, approvedAt: now,
 		cloudflareResource: cloudflareResource,
@@ -150,7 +150,7 @@ func (c *memoryCore) dropStaleStandingLocked(s *sessionState, pair grants.Pair, 
 
 // standingHetznerLocked adds the standing records for one Hetzner project.
 func (c *memoryCore) standingHetznerLocked(s *sessionState, project string, now time.Time) error {
-	for _, st := range c.cfg.StandingHetzner(project) {
+	for _, st := range c.cfg.StandingHetzner(project, s.client) {
 		if _, err := c.addStandingLocked(s, st, repoBinding{}, "", "", now); err != nil {
 			return err
 		}
@@ -203,7 +203,7 @@ var errCloudflareResolve = errors.New("cloudflare target needs resolving")
 func (c *memoryCore) standingBearerGrantLocked(identity Identity, s *sessionState, aud bearerAudience, cloudflareResource string, now time.Time) (*sessionState, *grantState, error) {
 	var st config.Standing
 	if aud.project != "" {
-		if len(c.cfg.StandingHetzner(aud.project)) == 0 {
+		if len(c.cfg.StandingHetzner(aud.project, identity.Client())) == 0 {
 			return s, nil, nil
 		}
 	} else {

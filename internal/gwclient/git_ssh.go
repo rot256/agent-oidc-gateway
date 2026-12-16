@@ -23,7 +23,7 @@ type GitForeignSSHLauncher struct {
 type GitSSHShimAction int
 
 const (
-	// GitSSHActionDone means the gateway SSH command finished (check ExitCode).
+	// GitSSHActionDone means Baxter SSH command finished (check ExitCode).
 	GitSSHActionDone GitSSHShimAction = iota
 	// GitSSHActionForeignExec means the caller should exec ForeignLauncher with
 	// ForeignArgs and ForeignEnv.
@@ -81,7 +81,7 @@ func isReservedAliasToken(raw string) bool {
 }
 
 // isOwnGitSSHCommand reports whether a file-scope core.sshCommand invokes
-// gw as its internal Git SSH transport (`'<path to gw>' --gw-ssh`).
+// bx as its internal Git SSH transport (`'<path to bx>' --bx-ssh`).
 func isOwnGitSSHCommand(raw string) bool {
 	tokens, ok := splitPOSIXSingleQuotedWords(strings.TrimSpace(raw))
 	if !ok || len(tokens) < 2 {
@@ -146,7 +146,7 @@ func resolveGitSSHGetenv(opts GitSSHShimOptions) GetenvFunc {
 	return defaultGetenv(nil)
 }
 
-// RunGitSSHShim implements the `'<abs path to gw>' --gw-ssh` transport entry
+// RunGitSSHShim implements the `'<abs path to bx>' --bx-ssh` transport entry
 // point invoked by Git via `GIT_SSH_COMMAND` under `gw git`.
 func RunGitSSHShim(ctx context.Context, sshArgs []string, opts GitSSHShimOptions) (GitSSHShimResult, error) {
 	getenv := resolveGitSSHGetenv(opts)
@@ -272,7 +272,7 @@ func RunGitSSHShim(ctx context.Context, sshArgs []string, opts GitSSHShimOptions
 	} else {
 		// git-lfs runs its own SSH commands against the remote, with
 		// options of its own (connection multiplexing); name the real
-		// reason rather than the first option the gateway refuses.
+		// reason rather than the first option Baxter refuses.
 		if errors.Is(parseCmdErr, gitgw.ErrLFSUnsupported) {
 			return GitSSHShimResult{Action: GitSSHActionDone, ExitCode: sshExitTransportError}, parseCmdErr
 		}
@@ -304,7 +304,7 @@ func RunGitSSHShim(ctx context.Context, sshArgs []string, opts GitSSHShimOptions
 		}
 	}
 
-	// Resolve workspace locator: use GW_DIR if set, else the gw git
+	// Resolve workspace locator: use BX_DIR if set, else the bx git
 	// invocation's original cwd so Git's later chdir (-C, clone) cannot switch
 	// workspaces.
 	sessCwd := opts.Cwd
@@ -316,13 +316,14 @@ func RunGitSSHShim(ctx context.Context, sshArgs []string, opts GitSSHShimOptions
 
 	code, err := ExecGatewaySSH(ctx, SSHExecOptions{
 		SessionOptions: SessionOptions{
-			Cwd:    sessCwd,
-			Getenv: getenv,
-			Now:    opts.Now,
-			Mode:   CallModeWrapper,
+			Cwd:     sessCwd,
+			Getenv:  getenv,
+			Now:     opts.Now,
+			Mode:    CallModeWrapper,
+			Notices: opts.Stderr,
 		},
 		User:    "git",
-		Host:    "", // explicit gateway endpoint from authenticated capabilities
+		Host:    "", // explicit Baxter endpoint from authenticated capabilities
 		Port:    0,
 		Network: network,
 		SendEnv: sendEnv,
@@ -376,7 +377,7 @@ func resolveForeignGitSSH(
 
 		if !IsCompatibleSSHVariant(origVariant) {
 			return GitSSHShimResult{Action: GitSSHActionDone, ExitCode: sshExitTransportError},
-				safeError(fmt.Sprintf("non-OpenSSH GIT_SSH_VARIANT=%q is not supported with gw git; use plain git for non-OpenSSH SSH transports", origVariant))
+				safeError(fmt.Sprintf("non-OpenSSH GIT_SSH_VARIANT=%q is not supported with bx git; use plain git for non-OpenSSH SSH transports", origVariant))
 		}
 
 		// Resolve foreign launcher in exact Git precedence order:

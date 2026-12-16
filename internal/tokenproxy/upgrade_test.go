@@ -88,7 +88,7 @@ func testSSHKeyPEM(t *testing.T) string {
 }
 
 // certReloader writes cert to a temporary directory and loads it the way the
-// gateway loads its served certificates.
+// Baxter loads its served certificates.
 func certReloader(t *testing.T, cert tls.Certificate) *tlsutil.CertReloader {
 	t.Helper()
 	keyDER, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey)
@@ -348,18 +348,18 @@ listen:
   addr: 127.0.0.1:0
   cert: /tmp/agent.crt
   key: /tmp/agent.key
-status_page:
+status-page:
   addr: 127.0.0.1:0
   cert: /tmp/status.crt
   key: /tmp/status.key
-  base_url: https://status.internal
+  base-url: https://status.internal
 idp:
   issuer: https://idp.example.com
-  client_id: gateway-gw1-ui
+  client-id: gateway-gw1-ui
 clients:
   test-agent:
-    token_hash: "%s"
-credential_groups:
+    token-hash: "%s"
+credential-groups:
   cluster-access:
     - "token:use cluster-api"
     - "token:use plain-api"
@@ -372,9 +372,9 @@ lifetimes:
   idle: 12h
 github:
   token: ghp_test
-  ssh_key: |
+  ssh-key: |
 %s
-  host_keys: ["ssh-ed25519 AAAA"]
+  host-keys: ["ssh-ed25519 AAAA"]
   identity: { name: Owner, email: owner@example.com }
 secrets:
   cluster-api:

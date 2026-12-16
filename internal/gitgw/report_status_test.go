@@ -17,6 +17,7 @@ import (
 	"testing/iotest"
 	"unicode/utf8"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 )
 
@@ -47,7 +48,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 		}
 		sum := p.Summary()
 		out := classifyPushOutcome(false, 0, updatesOne, &sum)
-		if out.Result != "ok" || out.Reason != "" || out.Unpack != "ok" || !slices.Equal(out.RefStatus, []string{"ok " + refA}) {
+		if out.Result != "ok" || !out.Reason.IsZero() || out.Unpack != "ok" || !slices.Equal(out.RefStatus, []string{"ok " + refA}) {
 			t.Fatalf("outcome = %+v", out)
 		}
 	})
@@ -78,7 +79,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 		}
 		sum := p.Summary()
 		out := classifyPushOutcome(false, 0, updatesOne, &sum)
-		if out.Result != "ok" || out.Reason != "" || out.Unpack != "ok" || !slices.Equal(out.RefStatus, []string{"ok " + refA}) {
+		if out.Result != "ok" || !out.Reason.IsZero() || out.Unpack != "ok" || !slices.Equal(out.RefStatus, []string{"ok " + refA}) {
 			t.Fatalf("outcome = %+v (summary=%+v)", out, sum)
 		}
 	})
@@ -95,7 +96,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 		sum := p.Summary()
 		out := classifyPushOutcome(false, 0, updatesTwo, &sum)
 		wantRefs := []string{"ok " + refA, "ng " + refB + " non-fast-forward"}
-		if out.Result != "rejected_upstream" || out.Reason != "ref_rejected" || out.Unpack != "ok" || !slices.Equal(out.RefStatus, wantRefs) {
+		if out.Result != "rejected_upstream" || out.Reason != auditlog.DenialRefRejected || out.Unpack != "ok" || !slices.Equal(out.RefStatus, wantRefs) {
 			t.Fatalf("outcome = %+v", out)
 		}
 	})
@@ -171,7 +172,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 					t.Fatalf("summary = %+v (raw=%q)", sum, string(reportBytes))
 				}
 				out := classifyPushOutcome(false, 0, updatesOne, &sum)
-				if out.Result != "rejected_upstream" || out.Reason != "ref_rejected" {
+				if out.Result != "rejected_upstream" || out.Reason != auditlog.DenialRefRejected {
 					t.Fatalf("outcome = %+v (raw=%q)", out, string(reportBytes))
 				}
 			})
@@ -186,7 +187,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 		_, _ = p.Write([]byte(raw))
 		sum := p.Summary()
 		out := classifyPushOutcome(false, 0, updatesOne, &sum)
-		if out.Result != "rejected_upstream" || out.Reason != "unpack_failed" || out.Unpack != "failed" {
+		if out.Result != "rejected_upstream" || out.Reason != auditlog.DenialUnpackFailed || out.Unpack != "failed" {
 			t.Fatalf("outcome = %+v", out)
 		}
 		if !slices.Equal(out.RefStatus, []string{"ng " + refA + " unpacker error"}) {
@@ -200,7 +201,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 		_, _ = p.Write([]byte(raw))
 		sum := p.Summary()
 		out := classifyPushOutcome(false, 1, updatesOne, &sum)
-		if out.Result != "rejected_upstream" || out.Reason != "unpack_failed" || out.Unpack != "failed" {
+		if out.Result != "rejected_upstream" || out.Reason != auditlog.DenialUnpackFailed || out.Unpack != "failed" {
 			t.Fatalf("outcome = %+v", out)
 		}
 		if len(out.RefStatus) != 0 {
@@ -244,7 +245,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 				_, _ = p.Write([]byte(raw))
 				sum := p.Summary()
 				out := classifyPushOutcome(false, 0, updatesOne, &sum)
-				if out.Result != "rejected_upstream" || out.Reason != "ref_rejected" {
+				if out.Result != "rejected_upstream" || out.Reason != auditlog.DenialRefRejected {
 					t.Fatalf("outcome = %+v, want rejected_upstream/ref_rejected", out)
 				}
 				if !slices.Equal(out.RefStatus, []string{tc.wantText}) {
@@ -262,7 +263,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 		_, _ = p.Write([]byte(raw))
 		sum := p.Summary()
 		out := classifyPushOutcome(false, 0, updatesOne, &sum)
-		if out.Result != "rejected_upstream" || out.Reason != "ref_rejected" {
+		if out.Result != "rejected_upstream" || out.Reason != auditlog.DenialRefRejected {
 			t.Fatalf("outcome = %+v", out)
 		}
 		wantLong := "ng " + refA + " " + formatLoggedReason(longReason)
@@ -280,7 +281,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 		_, _ = p.Write([]byte(raw))
 		sum := p.Summary()
 		out := classifyPushOutcome(false, 0, updatesTwo, &sum)
-		if out.Result != "error" || out.Reason != "incomplete_report_status" {
+		if out.Result != "error" || out.Reason != auditlog.DenialIncompleteReportStatus {
 			t.Fatalf("outcome = %+v", out)
 		}
 		wantRefs := []string{"ok " + refA, "missing"}
@@ -339,7 +340,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 				}
 				sum := p.Summary()
 				out := classifyPushOutcome(false, 0, updatesOne, &sum)
-				if out.Result != tc.wantResult || out.Reason != tc.wantReason {
+				if out.Result != tc.wantResult || out.Reason.String() != tc.wantReason {
 					t.Fatalf("outcome = %+v, want result=%q reason=%q", out, tc.wantResult, tc.wantReason)
 				}
 			})
@@ -371,7 +372,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 			t.Fatalf("len(sum.Refs) = %d, want capped at %d", len(sum.Refs), len(updatesOne))
 		}
 		out := classifyPushOutcome(false, 0, updatesOne, &sum)
-		if out.Result != "error" || out.Reason != "malformed_report_status" {
+		if out.Result != "error" || out.Reason != auditlog.DenialMalformedReportStatus {
 			t.Fatalf("outcome = %+v, want error/malformed_report_status", out)
 		}
 	})
@@ -385,19 +386,19 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 		_, _ = p.Write([]byte(raw))
 		sum := p.Summary()
 		out := classifyPushOutcome(false, 0, updatesTwo, &sum)
-		if out.Result != "error" || out.Reason != "malformed_report_status" {
+		if out.Result != "error" || out.Reason != auditlog.DenialMalformedReportStatus {
 			t.Fatalf("outcome = %+v, want error/malformed_report_status", out)
 		}
 	})
 
 	t.Run("no_report_status_logs_unreported", func(t *testing.T) {
-		if out := classifyPushOutcome(false, 0, updatesOne, nil); out.Result != "unreported" || out.Reason != "" {
+		if out := classifyPushOutcome(false, 0, updatesOne, nil); out.Result != "unreported" || !out.Reason.IsZero() {
 			t.Fatalf("status=nil exit=0: outcome = %+v, want result=unreported", out)
 		}
-		if out := classifyPushOutcome(false, 1, updatesOne, nil); out.Result != "error" || out.Reason != "" {
+		if out := classifyPushOutcome(false, 1, updatesOne, nil); out.Result != "error" || !out.Reason.IsZero() {
 			t.Fatalf("status=nil exit=1: outcome = %+v, want result=error", out)
 		}
-		if out := classifyPushOutcome(true, 0, updatesOne, nil); out.Result != "denied" || out.Reason != "grant_ended" {
+		if out := classifyPushOutcome(true, 0, updatesOne, nil); out.Result != "denied" || out.Reason != auditlog.DenialGrantEnded {
 			t.Fatalf("status=nil grantEnded: outcome = %+v, want denied/grant_ended", out)
 		}
 	})
@@ -918,7 +919,7 @@ func TestAuditLogBounds(t *testing.T) {
 			Complete:   true,
 		}
 		out := classifyPushOutcome(false, 0, updates, &sum)
-		if out.Result != "rejected_upstream" || out.Reason != "ref_rejected" {
+		if out.Result != "rejected_upstream" || out.Reason != auditlog.DenialRefRejected {
 			t.Fatalf("outcome = %+v", out)
 		}
 		if out.RefStatusOKCount != total-2 {

@@ -3,7 +3,7 @@ package gitident
 import "testing"
 
 func TestValidName(t *testing.T) {
-	for _, ok := range []string{"Agent", "Gateway Agent", "Zoë Müller", "A"} {
+	for _, ok := range []string{"Agent", "Baxter Agent", "Zoë Müller", "A"} {
 		if err := ValidName(ok); err != nil {
 			t.Errorf("ValidName(%q) = %v", ok, err)
 		}

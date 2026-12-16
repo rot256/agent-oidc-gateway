@@ -4,13 +4,10 @@ package e2e_test
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,16 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 )
 
-// Write probe objects. Each run makes its own pull request head branch, tag
-// and issue, and removes or closes them; the merge base branch and the
-// submodule probe branch are reused. Leftovers of a failed run are removed at
-// the start of the next one, so the canary does not grow beyond one closed
-// pull request and one closed issue per run.
 const (
-	// canaryMergeBaseBranch is the base the per-run pull request merges
-	// into; every run resets it to the default branch tip.
-	canaryMergeBaseBranch = expectedCanaryBranchPrefix + "merge-base"
-	// canaryWriteBranchPrefix starts each run's pull request head branch.
 	canaryWriteBranchPrefix = expectedCanaryBranchPrefix + "write-"
 	// canarySubmoduleBranch holds a commit adding the canary repository as
 	// its own submodule (path canarySubmodulePath).
@@ -36,9 +24,6 @@ const (
 	// canaryTagPrefix is the tag namespace the canary rule allows (with
 	// delete).
 	canaryTagPrefix = "canary-probe/"
-	// canaryWriteIssuePrefix starts the title of each run's issue.
-	canaryWriteIssuePrefix = "gw-canary write probe"
-	canaryWriteFile        = "gw-canary-write.md"
 )
 
 // realGitHubWrites is what the write steps of TestRealGitHubE2E use.
@@ -48,18 +33,15 @@ type realGitHubWrites struct {
 	heartbeatBranch string
 	pushedOID       string
 	readmeBody      string
-	nonce           string
+	ns              canaryRunNamespace
 	root            string
 	wsDir           string
 	cloneDir        string
-	probeTip        string
+	allowedSigners  string
 	api             *http.Client
 	token           string
-	// gw runs the gw binary and fails the test unless it exits 0 (and
-	// never falls back to native gh).
-	gw func(t *testing.T, step, dir string, args ...string) commandResult
-	// gwRun runs the gw binary and returns whatever happened.
-	gwRun func(t *testing.T, dir string, args ...string) commandResult
+	cleaner         canaryCleaner
+	gw              func(t *testing.T, step, dir string, args ...string) commandResult
 	// git runs plain git and fails the test unless it exits 0.
 	git func(t *testing.T, step, dir string, args ...string) commandResult
 }
@@ -72,13 +54,6 @@ func (w realGitHubWrites) repoPath() string {
 // rest calls GitHub's REST API directly with the test token.
 func (w realGitHubWrites) rest(ctx context.Context, method, path string, in any, wantStatus int, out any) (int, error) {
 	return githubAPIJSON(ctx, w.api, method, githubpolicy.DefaultGitHubAPIBaseURL, w.token, w.repoPath()+path, in, wantStatus, out)
-}
-
-func (w realGitHubWrites) mustREST(t *testing.T, step, method, path string, in any, wantStatus int, out any) {
-	t.Helper()
-	if _, err := w.rest(t.Context(), method, path, in, wantStatus, out); err != nil {
-		t.Fatalf("step %s: GitHub API %s %s: %v", step, method, path, err)
-	}
 }
 
 // refSHA returns the commit a ref points to on GitHub, or "" when GitHub
@@ -111,313 +86,13 @@ func eventually(t *testing.T, step, what string, cond func() bool) {
 	}
 }
 
-func (w realGitHubWrites) out(t *testing.T, step, dir string, args ...string) string {
-	t.Helper()
-	return strings.TrimSpace(w.gw(t, step, dir, args...).out)
-}
-
 func (w realGitHubWrites) plain(t *testing.T, step, dir string, args ...string) string {
 	t.Helper()
 	return strings.TrimSpace(w.git(t, step, dir, args...).out)
 }
 
-// cleanLeftovers removes what an earlier failed run may have left: its pull
-// request head branches (GitHub closes their pull requests), its tags and
-// open write probe issues.
-func (w realGitHubWrites) cleanLeftovers(t *testing.T) {
-	t.Helper()
-	for _, prefix := range []string{"heads/" + canaryWriteBranchPrefix, "tags/" + canaryTagPrefix} {
-		var refs []struct {
-			Ref string `json:"ref"`
-		}
-		w.mustREST(t, "cleanup", http.MethodGet, "/git/matching-refs/"+prefix, nil, http.StatusOK, &refs)
-		for _, r := range refs {
-			w.mustREST(t, "cleanup", http.MethodDelete, "/git/refs/"+strings.TrimPrefix(r.Ref, "refs/"), nil, http.StatusNoContent, nil)
-		}
-	}
-	var issues []struct {
-		Number      int    `json:"number"`
-		Title       string `json:"title"`
-		PullRequest any    `json:"pull_request"`
-	}
-	w.mustREST(t, "cleanup", http.MethodGet, "/issues?state=open&per_page=100", nil, http.StatusOK, &issues)
-	for _, is := range issues {
-		if is.PullRequest == nil && strings.HasPrefix(is.Title, canaryWriteIssuePrefix) {
-			w.mustREST(t, "cleanup", http.MethodPatch, fmt.Sprintf("/issues/%d", is.Number), map[string]string{"state": "closed"}, http.StatusOK, nil)
-		}
-	}
-}
-
-type restPull struct {
-	Number         int     `json:"number"`
-	State          string  `json:"state"`
-	Title          string  `json:"title"`
-	Body           string  `json:"body"`
-	Draft          bool    `json:"draft"`
-	Merged         bool    `json:"merged"`
-	Mergeable      *bool   `json:"mergeable"`
-	MergeCommitSHA *string `json:"merge_commit_sha"`
-	Head           struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
-	} `json:"head"`
-	Base struct {
-		Ref string `json:"ref"`
-	} `json:"base"`
-}
-
-type restComment struct {
-	Body  string `json:"body"`
-	State string `json:"state"`
-}
-
-// pullRequestWrites runs a pull request through gw gh from creation to
-// merge on a throwaway head branch into canaryMergeBaseBranch, with a force
-// push to the head branch first and the branch deleted at the end.
-func (w realGitHubWrites) pullRequestWrites(t *testing.T) {
-	const step = "pr-writes"
-	cd := w.cloneDir
-	w.gw(t, step, cd, "git", "fetch", "origin", "refs/heads/"+w.defaultBranch+":refs/remotes/origin/"+w.defaultBranch)
-	defaultTip := w.plain(t, step, cd, "rev-parse", "refs/remotes/origin/"+w.defaultBranch)
-
-	// Reset the merge base to the default branch tip: a force push to an
-	// own branch (it holds the previous run's squash merge).
-	w.gw(t, step, cd, "git", "push", "--force", "origin", defaultTip+":refs/heads/"+canaryMergeBaseBranch)
-	eventually(t, step, "merge base was not reset to the default branch tip", func() bool {
-		return w.refSHA(t, step, "heads/"+canaryMergeBaseBranch) == defaultTip
-	})
-
-	// Head branch: push a commit, amend it, and force push the amended one.
-	head := canaryWriteBranchPrefix + w.nonce
-	w.git(t, step, cd, "checkout", "--detach", defaultTip)
-	write := func(body string) {
-		if err := os.WriteFile(filepath.Join(cd, canaryWriteFile), []byte(body), 0o600); err != nil {
-			t.Fatalf("step %s: %v", step, err)
-		}
-		w.git(t, step, cd, "add", canaryWriteFile)
-	}
-	write("gw-canary write probe " + w.nonce + "\n")
-	w.gw(t, step, cd, "git", "commit", "-m", "gw-canary write probe "+w.nonce)
-	first := w.plain(t, step, cd, "rev-parse", "HEAD")
-	w.gw(t, step, cd, "git", "push", "origin", "HEAD:refs/heads/"+head)
-	write("gw-canary write probe " + w.nonce + " amended\n")
-	w.gw(t, step, cd, "git", "commit", "--amend", "-m", "gw-canary write probe "+w.nonce+" amended")
-	amended := w.plain(t, step, cd, "rev-parse", "HEAD")
-	if res := w.gwRun(t, cd, "git", "push", "origin", "HEAD:refs/heads/"+head); res.code == 0 {
-		t.Fatalf("step %s: non-fast-forward push without --force succeeded", step)
-	}
-	w.gw(t, step, cd, "git", "push", "--force-with-lease=refs/heads/"+head+":"+first, "origin", "HEAD:refs/heads/"+head)
-	eventually(t, step, "head branch was not force-updated", func() bool {
-		return w.refSHA(t, step, "heads/"+head) == amended
-	})
-
-	// Create as a draft.
-	title, body := "gw-canary write probe "+w.nonce, "Opened by the real-GitHub e2e test; merged and deleted by the same run."
-	created := w.gw(t, step, w.wsDir, "gh", "pr", "create", "-R", w.repoSlug, "--head", head, "--base", canaryMergeBaseBranch, "--title", title, "--body", body, "--draft")
-	number, err := parsePRURLNumber(created.out, w.repoSlug)
-	if err != nil {
-		t.Fatalf("step %s: %v\n%s", step, err, created.out)
-	}
-	n := strconv.Itoa(number)
-	pull := func() restPull {
-		var p restPull
-		w.mustREST(t, step, http.MethodGet, "/pulls/"+n, nil, http.StatusOK, &p)
-		return p
-	}
-	if p := pull(); !p.Draft || p.State != "open" || p.Title != title || p.Body != body || p.Head.Ref != head || p.Base.Ref != canaryMergeBaseBranch {
-		t.Fatalf("step %s: created pull request %+v", step, p)
-	}
-
-	// Edit title and body.
-	title, body = title+" (edited)", "Edited through gw gh pr edit."
-	w.gw(t, step, w.wsDir, "gh", "pr", "edit", n, "-R", w.repoSlug, "--title", title, "--body", body)
-	if p := pull(); p.Title != title || p.Body != body {
-		t.Fatalf("step %s: after pr edit %+v, want %q / %q", step, p, title, body)
-	}
-
-	// Comment.
-	comment := "gw-canary pr comment " + w.nonce
-	if out := w.out(t, step, w.wsDir, "gh", "pr", "comment", n, "-R", w.repoSlug, "--body", comment); !strings.Contains(out, "/pull/"+n+"#issuecomment-") {
-		t.Fatalf("step %s: pr comment printed %q", step, out)
-	}
-	var comments []restComment
-	w.mustREST(t, step, http.MethodGet, "/issues/"+n+"/comments", nil, http.StatusOK, &comments)
-	if len(comments) != 1 || comments[0].Body != comment {
-		t.Fatalf("step %s: pull request comments %+v, want %q", step, comments, comment)
-	}
-
-	// Reviews: a comment review is accepted; GitHub refuses the token's
-	// account approving or requesting changes on its own pull request, and
-	// gw gh reports that as a typed refusal.
-	review := "gw-canary pr review " + w.nonce
-	w.gw(t, step, w.wsDir, "gh", "pr", "review", n, "-R", w.repoSlug, "--comment", "-b", review)
-	for _, args := range [][]string{{"--approve"}, {"--request-changes", "-b", "needs work"}} {
-		res := w.gwRun(t, w.wsDir, append([]string{"gh", "pr", "review", n, "-R", w.repoSlug}, args...)...)
-		if res.code != 1 || res.out != "" || !strings.Contains(res.err, "(422 upstream_rejected)") {
-			t.Fatalf("step %s: gw gh pr review %v on own pull request: exit %d, want 1 and 422 upstream_rejected\nstdout:\n%s\nstderr:\n%s", step, args, res.code, res.out, res.err)
-		}
-	}
-	// A whitespace-only comment review: gh sends it (it refuses only an
-	// empty body) and so does gw gh. GitHub is expected to refuse it as
-	// blank, as the fakes model it (githubBlankBody in cmd/gw, the e2e
-	// fake GitHub); that expectation is not yet observed on real GitHub.
-	// On a mismatch the failure shows gw's exact output, the reviews
-	// GitHub lists and GitHub's own answer to the same REST request, so
-	// the fakes can be corrected without probing GitHub again.
-	if res := w.gwRun(t, w.wsDir, "gh", "pr", "review", n, "-R", w.repoSlug, "--comment", "-b", "  "); res.code != 1 || res.out != "" || !strings.Contains(res.err, "(422 upstream_rejected)") {
-		var listed []restComment
-		_, listErr := w.rest(t.Context(), http.MethodGet, "/pulls/"+n+"/reviews", nil, http.StatusOK, &listed)
-		var answer json.RawMessage
-		status, restErr := w.rest(t.Context(), http.MethodPost, "/pulls/"+n+"/reviews", map[string]string{"event": "COMMENT", "body": "  "}, http.StatusUnprocessableEntity, &answer)
-		t.Fatalf("step %s: gw gh pr review --comment -b '  ': exit %d, want 1 and 422 upstream_rejected (GitHub refusing a blank review)\nstdout:\n%s\nstderr:\n%s\nreviews GitHub lists: %+v (%v)\nGitHub's answer to POST /pulls/%s/reviews {COMMENT, \"  \"}: HTTP %d %s (%v)",
-			step, res.code, res.out, res.err, listed, listErr, n, status, answer, restErr)
-	}
-	var reviews []restComment
-	w.mustREST(t, step, http.MethodGet, "/pulls/"+n+"/reviews", nil, http.StatusOK, &reviews)
-	if len(reviews) != 1 || reviews[0].State != "COMMENTED" || reviews[0].Body != review {
-		t.Fatalf("step %s: reviews %+v, want one COMMENTED %q", step, reviews, review)
-	}
-
-	// Draft to ready, close, reopen.
-	w.gw(t, step, w.wsDir, "gh", "pr", "ready", n, "-R", w.repoSlug)
-	if p := pull(); p.Draft {
-		t.Fatalf("step %s: still a draft after pr ready", step)
-	}
-	w.gw(t, step, w.wsDir, "gh", "pr", "close", n, "-R", w.repoSlug)
-	if p := pull(); p.State != "closed" || p.Merged {
-		t.Fatalf("step %s: after pr close %+v", step, p)
-	}
-	w.gw(t, step, w.wsDir, "gh", "pr", "reopen", n, "-R", w.repoSlug)
-	if p := pull(); p.State != "open" {
-		t.Fatalf("step %s: after pr reopen %+v", step, p)
-	}
-
-	// Merge: a stale head SHA is refused, the current one merges.
-	eventually(t, step, "GitHub did not compute mergeability", func() bool {
-		p := pull()
-		return p.Mergeable != nil && *p.Mergeable && p.Head.SHA == amended
-	})
-	if res := w.gwRun(t, w.wsDir, "gh", "pr", "merge", n, "-R", w.repoSlug, "--squash", "--match-head-commit", first); res.code != 1 || res.out != "" || res.err != staleHeadMergeErr {
-		t.Fatalf("step %s: merge with the stale head %s: exit %d, want 1 and %q\nstdout:\n%s\nstderr:\n%s", step, first, res.code, staleHeadMergeErr, res.out, res.err)
-	}
-	if p := pull(); p.Merged {
-		t.Fatalf("step %s: stale-head merge merged the pull request", step)
-	}
-	w.gw(t, step, w.wsDir, "gh", "pr", "merge", n, "-R", w.repoSlug, "--squash", "--match-head-commit", amended)
-	merged := pull()
-	if !merged.Merged || merged.MergeCommitSHA == nil {
-		t.Fatalf("step %s: after pr merge %+v", step, merged)
-	}
-	eventually(t, step, "merge base does not point at the squash merge", func() bool {
-		return w.refSHA(t, step, "heads/"+canaryMergeBaseBranch) == *merged.MergeCommitSHA
-	})
-
-	// Delete the head branch.
-	w.gw(t, step, cd, "git", "push", "origin", "--delete", head)
-	eventually(t, step, "head branch still exists after push --delete", func() bool {
-		return w.refSHA(t, step, "heads/"+head) == ""
-	})
-}
-
-// issueWrites creates an issue through gw gh, comments, closes it as not
-// planned, reopens it and closes it as completed.
-func (w realGitHubWrites) issueWrites(t *testing.T) {
-	const step = "issue-writes"
-	title, body := canaryWriteIssuePrefix+" "+w.nonce, "Opened and closed by the real-GitHub e2e test."
-	created := strings.Split(w.out(t, step, w.wsDir, "gh", "issue", "create", "-R", w.repoSlug, "--title", title, "--body", body), "\n")
-	out := created[len(created)-1]
-	prefix := "https://github.com/" + w.repoSlug + "/issues/"
-	if !strings.HasPrefix(strings.ToLower(out), strings.ToLower(prefix)) {
-		t.Fatalf("step %s: issue create printed %q", step, out)
-	}
-	n := out[len(prefix):]
-	if num, err := strconv.Atoi(n); err != nil || num <= 0 {
-		t.Fatalf("step %s: issue create printed %q", step, out)
-	}
-	type restIssue struct {
-		Title       string  `json:"title"`
-		Body        string  `json:"body"`
-		State       string  `json:"state"`
-		StateReason *string `json:"state_reason"`
-	}
-	issue := func() restIssue {
-		var is restIssue
-		w.mustREST(t, step, http.MethodGet, "/issues/"+n, nil, http.StatusOK, &is)
-		return is
-	}
-	reason := func(is restIssue) string {
-		if is.StateReason == nil {
-			return ""
-		}
-		return *is.StateReason
-	}
-	if is := issue(); is.Title != title || is.Body != body || is.State != "open" {
-		t.Fatalf("step %s: created issue %+v", step, is)
-	}
-	comment := "gw-canary issue comment " + w.nonce
-	if out := w.out(t, step, w.wsDir, "gh", "issue", "comment", n, "-R", w.repoSlug, "--body", comment); !strings.Contains(out, "/issues/"+n+"#issuecomment-") {
-		t.Fatalf("step %s: issue comment printed %q", step, out)
-	}
-	var comments []restComment
-	w.mustREST(t, step, http.MethodGet, "/issues/"+n+"/comments", nil, http.StatusOK, &comments)
-	if len(comments) != 1 || comments[0].Body != comment {
-		t.Fatalf("step %s: issue comments %+v, want %q", step, comments, comment)
-	}
-	w.gw(t, step, w.wsDir, "gh", "issue", "close", n, "-R", w.repoSlug, "--reason", "not planned")
-	if is := issue(); is.State != "closed" || reason(is) != "not_planned" {
-		t.Fatalf("step %s: after close --reason 'not planned': %s %s", step, is.State, reason(is))
-	}
-	w.gw(t, step, w.wsDir, "gh", "issue", "reopen", n, "-R", w.repoSlug)
-	if is := issue(); is.State != "open" || reason(is) != "reopened" {
-		t.Fatalf("step %s: after reopen: %s %s", step, is.State, reason(is))
-	}
-	w.gw(t, step, w.wsDir, "gh", "issue", "close", n, "-R", w.repoSlug)
-	if is := issue(); is.State != "closed" || reason(is) != "completed" {
-		t.Fatalf("step %s: after close: %s %s", step, is.State, reason(is))
-	}
-}
-
-// rerunAndWatch reruns the probe workflow run through gw gh and watches the
-// new attempt to completion.
-func (w realGitHubWrites) rerunAndWatch(t *testing.T) {
-	const step = "run-rerun"
-	run, err := waitForProbeRun(t.Context(), w.api, githubpolicy.DefaultGitHubAPIBaseURL, w.token, w.repoSlug, realGitHubProbeBranch, w.probeTip, 4*time.Minute, 5*time.Second)
-	if err != nil {
-		t.Fatalf("step %s: %v", step, err)
-	}
-	id := strconv.FormatInt(run.ID, 10)
-	type restRun struct {
-		RunAttempt int    `json:"run_attempt"`
-		Status     string `json:"status"`
-		Conclusion string `json:"conclusion"`
-		CreatedAt  string `json:"created_at"`
-	}
-	get := func() restRun {
-		var r restRun
-		w.mustREST(t, step, http.MethodGet, "/actions/runs/"+id, nil, http.StatusOK, &r)
-		return r
-	}
-	before := get()
-	// Step probe-branch refreshes the probe tip before GitHub's re-run
-	// limits (50 re-runs, 30 days after the initial run) apply. If GitHub
-	// refuses anyway, report the run's attempt and age with gw's exact
-	// output, enough to model the refusal in the fakes
-	// (internal/testfixture/githubactions) without asking GitHub again.
-	if res := w.gwRun(t, w.wsDir, "gh", "run", "rerun", id, "-R", w.repoSlug); res.code != 0 {
-		t.Fatalf("step %s: gw gh run rerun %s: exit %d; GitHub lists the run as attempt %d %s/%s created %s\nstdout:\n%s\nstderr:\n%s",
-			step, id, res.code, before.RunAttempt, before.Status, before.Conclusion, before.CreatedAt, res.out, res.err)
-	}
-	eventually(t, step, "rerun did not start a new attempt", func() bool { return get().RunAttempt > before.RunAttempt })
-	watched := w.gw(t, step, w.wsDir, "gh", "run", "watch", id, "-R", w.repoSlug, "--exit-status", "-i", "5")
-	after := get()
-	if after.RunAttempt != before.RunAttempt+1 || after.Status != "completed" || after.Conclusion != "success" {
-		t.Fatalf("step %s: after rerun and watch, run %s is attempt %d %s/%s, want attempt %d completed/success\n%s",
-			step, id, after.RunAttempt, after.Status, after.Conclusion, before.RunAttempt+1, watched.out)
-	}
-}
-
-// gitShapes pulls, clones shallow and partial, pushes and deletes a tag, and
-// clones a submodule, all through gw git and the gateway's relay to GitHub.
+// gitShapes pulls, clones shallow and partial, pushes and deletes a run-owned
+// tag, and clones a submodule, all through bx git and Baxter's relay.
 func (w realGitHubWrites) gitShapes(t *testing.T) {
 	const step = "git-shapes"
 	cloneURL := "https://github.com/" + w.repoSlug + ".git"
@@ -448,7 +123,7 @@ func (w realGitHubWrites) gitShapes(t *testing.T) {
 		t.Fatalf("step %s: after --unshallow shallow=%s count=%s, want false and %s", step, s, count, full)
 	}
 
-	// Partial clone: README.md is missing until read through gw git.
+	// Partial clone: README.md is missing until read through bx git.
 	partial := dir("partial")
 	w.gw(t, step, w.wsDir, "git", "clone", "--filter=blob:none", "--no-checkout", "--branch", w.heartbeatBranch, cloneURL, partial)
 	blob := w.plain(t, step, w.cloneDir, "rev-parse", w.pushedOID+":README.md")
@@ -463,13 +138,24 @@ func (w realGitHubWrites) gitShapes(t *testing.T) {
 		t.Fatalf("step %s: partial checkout README.md = (%q, %v)", step, b, err)
 	}
 
-	// Tag push and delete in the canary tag namespace.
-	tag := canaryTagPrefix + w.nonce
-	w.git(t, step, w.cloneDir, "tag", tag, w.pushedOID)
+	// Record the actual signed tag object before pushing the new ref.
+	tag := w.ns.tag()
+	w.gw(t, step, w.cloneDir, "git", "tag", "-s", tag, "-m", "gw-canary signed tag "+w.ns.nonce, w.pushedOID)
+	tagOID := strings.TrimSpace(w.plain(t, step, w.cloneDir, "rev-parse", "refs/tags/"+tag))
+	if len(tagOID) != 40 || tagOID == w.pushedOID {
+		t.Fatalf("step %s: unexpected signed tag object SHA %q (commit %s)", step, tagOID, w.pushedOID)
+	}
+	w.git(t, step, w.cloneDir, "-c", "gpg.ssh.allowedSignersFile="+w.allowedSigners, "verify-tag", tag)
+	w.gw(t, step, w.cloneDir, "git", "-c", "gpg.ssh.allowedSignersFile="+w.allowedSigners, "verify-tag", tag)
+	w.cleaner.prepareRef(t, "tags/"+tag, "", false, tagOID)
 	w.gw(t, step, w.cloneDir, "git", "push", "origin", "refs/tags/"+tag)
-	eventually(t, step, "pushed tag is not on GitHub", func() bool { return w.refSHA(t, step, "tags/"+tag) == w.pushedOID })
-	w.gw(t, step, w.cloneDir, "git", "push", "origin", "--delete", "refs/tags/"+tag)
+	eventually(t, step, "pushed signed tag is not on GitHub", func() bool { return w.refSHA(t, step, "tags/"+tag) == tagOID })
+	if err := verifyGitHubTagSignature(t.Context(), w.api, githubpolicy.DefaultGitHubAPIBaseURL, w.token, w.repoSlug, tagOID, w.pushedOID, 15*time.Second, 1*time.Second); err != nil {
+		t.Fatalf("step %s: verify signed tag on GitHub: %v", step, err)
+	}
+	w.gw(t, step, w.cloneDir, "git", "push", "--force-with-lease=refs/tags/"+tag+":"+tagOID, "origin", ":refs/tags/"+tag)
 	eventually(t, step, "deleted tag is still on GitHub", func() bool { return w.refSHA(t, step, "tags/"+tag) == "" })
+	w.cleaner.retireRef(t, "tags/"+tag)
 
 	// Submodule: a long-lived branch adds the canary as its own submodule.
 	if w.refSHA(t, step, "heads/"+canarySubmoduleBranch) == "" {

@@ -105,7 +105,7 @@ func TestAWSApprovalTermsVectors(t *testing.T) {
 					spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true},
 				},
 				{
-					pair: grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}},
+					pair: grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}},
 					spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true},
 				},
 				{
@@ -118,9 +118,9 @@ func TestAWSApprovalTermsVectors(t *testing.T) {
 				"\"aws:assume\" \"deploy@arn:aws:s3:::bucket/key\" 3600000000000 \"1h\" true \"2606:2800:220::7\"\n" +
 				"\"aws:assume\" \"fixed-role\" 3600000000000 \"1h\" true fixed:\"1.1.1.0/24,93.184.216.0/24\"\n" +
 				"\"aws:assume\" \"read\" 3600000000000 \"1h\" true\n" +
-				"\"github:read\" \"acme/app\" 3600000000000 \"1h\" true\n" +
+				"\"github:contents:read\" \"acme/app\" 3600000000000 \"1h\" true\n" +
 				"\"sign:commit\" \"\" 3600000000000 \"1h\" true\n",
-			want: "f9b2c3667e3040193c08246f3ccc902a904cb4617839ccd6ac623b290c93061d",
+			want: "eed5511f9ad7120c729e726c20d48122b514ca8b1a047e2370851dc55ac852c3",
 		},
 	}
 

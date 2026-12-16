@@ -63,29 +63,29 @@ func TestClassifySSHArgs(t *testing.T) {
 		}{
 			{name: "no args", env: baseEnv, args: nil},
 			{name: "-V", env: baseEnv, args: []string{"-V"}},
-			{name: "-V with bad GW_SSH_HOST", env: map[string]string{gwclient.EnvSSHHost: "https://bad:22"}, args: []string{"-V"}},
+			{name: "-V with bad BX_SSH_HOST", env: map[string]string{gwclient.EnvSSHHost: "https://bad:22"}, args: []string{"-V"}},
 			{name: "-Q detached", env: baseEnv, args: []string{"-Q", "kex"}},
 			{name: "-Q attached", env: baseEnv, args: []string{"-Qkex"}},
 			{name: "-G foreign", env: baseEnv, args: []string{"-G", "other.example.com"}},
-			{name: "-G gateway dest", env: baseEnv, args: []string{"-G", "prod+ops@gw.example.com"}},
-			{name: "-p then -G gateway dest", env: baseEnv, args: []string{"-p", "2222", "-G", "prod+ops@gw.example.com"}},
+			{name: "-G Baxter dest", env: baseEnv, args: []string{"-G", "prod+ops@gw.example.com"}},
+			{name: "-p then -G Baxter dest", env: baseEnv, args: []string{"-p", "2222", "-G", "prod+ops@gw.example.com"}},
 			{name: "post-host -V", env: baseEnv, args: []string{"prod+ops@gw.example.com", "-V"}},
 			{name: "post-host -G", env: baseEnv, args: []string{"prod+ops@gw.example.com", "-G"}},
-			{name: "-Z gateway dest", env: baseEnv, args: []string{"-Z", "prod+ops@gw.example.com"}},
+			{name: "-Z Baxter dest", env: baseEnv, args: []string{"-Z", "prod+ops@gw.example.com"}},
 			{name: "post-host -Z", env: baseEnv, args: []string{"prod+ops@gw.example.com", "-Z"}},
 			{name: "clustered post-host -TZ", env: baseEnv, args: []string{"prod+ops@gw.example.com", "-TZ", "uname"}},
 			{name: "foreign host", env: baseEnv, args: []string{"prod+ops@other.example.com", "uname"}},
 			{name: "foreign host with config", env: baseEnv, args: []string{"-F", "/tmp/ssh_cfg", "myalias", "uname"}},
 			{name: "bare box alias", env: baseEnv, args: []string{"prod", "uname"}},
 			{name: "non-gateway user on gw host", env: baseEnv, args: []string{"root@gw.example.com", "uname"}},
-			{name: "foreign user with bad GW_SSH_HOST", env: map[string]string{gwclient.EnvSSHHost: "https://bad:22"}, args: []string{"root@other.example.com", "uname"}},
-			{name: "bare alias with bad GW_SSH_HOST", env: map[string]string{gwclient.EnvSSHHost: "https://bad:22"}, args: []string{"myalias", "uname"}},
+			{name: "foreign user with bad BX_SSH_HOST", env: map[string]string{gwclient.EnvSSHHost: "https://bad:22"}, args: []string{"root@other.example.com", "uname"}},
+			{name: "bare alias with bad BX_SSH_HOST", env: map[string]string{gwclient.EnvSSHHost: "https://bad:22"}, args: []string{"myalias", "uname"}},
 			{name: "bare gw host no user", env: baseEnv, args: []string{"gw.example.com", "uname"}},
-			{name: "-l foreign user on the gateway host", env: baseEnv, args: []string{"-l", "root", "gw.example.com", "uname"}},
+			{name: "-l foreign user on Baxter host", env: baseEnv, args: []string{"-l", "root", "gw.example.com", "uname"}},
 			{name: "-l foreign user beats destination user", env: baseEnv, args: []string{"-l", "root", "prod+ops@gw.example.com", "uname"}},
-			{name: "-l gateway user on another host", env: baseEnv, args: []string{"-l", "prod+ops", "other.example.com", "uname"}},
+			{name: "-l Baxter user on another host", env: baseEnv, args: []string{"-l", "prod+ops", "other.example.com", "uname"}},
 			{name: "first -l foreign user wins", env: baseEnv, args: []string{"-l", "root", "-l", "prod+ops", "gw.example.com", "uname"}},
-			{name: "foreign user with post-host -l gateway user", env: baseEnv, args: []string{"root@gw.example.com", "-l", "prod+ops", "uname"}},
+			{name: "foreign user with post-host -l Baxter user", env: baseEnv, args: []string{"root@gw.example.com", "-l", "prod+ops", "uname"}},
 			{name: "indirect -o User= on bare gw host", env: baseEnv, args: []string{"-o", "User=prod+ops", "gw.example.com", "uname"}},
 			{name: "indirect -o Hostname= on alias", env: baseEnv, args: []string{"-o", "Hostname=gw.example.com", "prod+ops@myalias", "uname"}},
 			{name: "literal plus in ssh URI decodes to space (OpenSSH semantics)", env: baseEnv, args: []string{"ssh://prod+ops@gw.example.com:2222", "uname"}},
@@ -93,7 +93,7 @@ func TestClassifySSHArgs(t *testing.T) {
 			{name: "--help", env: baseEnv, args: []string{"--help"}},
 			{name: "missing pre-host opt arg", env: baseEnv, args: []string{"-p"}},
 			{name: "no origin or ssh host env", env: map[string]string{}, args: []string{"prod+ops@gw.example.com", "uname"}},
-			{name: "distinct GW_SSH_HOST ignores GW_ORIGIN host", env: map[string]string{
+			{name: "distinct BX_SSH_HOST ignores BX_ORIGIN host", env: map[string]string{
 				gwclient.EnvOrigin:  "https://gw.example.com",
 				gwclient.EnvSSHHost: "ssh.gw.example.com",
 			}, args: []string{"prod+ops@gw.example.com", "uname"}},
@@ -108,7 +108,7 @@ func TestClassifySSHArgs(t *testing.T) {
 		}
 	})
 
-	t.Run("valid gateway invocations", func(t *testing.T) {
+	t.Run("valid Baxter invocations", func(t *testing.T) {
 		ipv6Env := map[string]string{
 			gwclient.EnvOrigin:  "https://127.0.0.1:8443",
 			gwclient.EnvSSHHost: "::1",
@@ -138,7 +138,7 @@ func TestClassifySSHArgs(t *testing.T) {
 				wantCmd:  "echo hello world",
 			},
 			{
-				name:     "-l gateway user on the gateway host",
+				name:     "-l Baxter user on Baxter host",
 				env:      baseEnv,
 				args:     []string{"-l", "prod+ops", "gw.example.com", "uname"},
 				wantUser: "prod+ops",
@@ -175,7 +175,7 @@ func TestClassifySSHArgs(t *testing.T) {
 				wantCmd:  "uname",
 			},
 			{
-				name:     "first -l gateway user wins",
+				name:     "first -l Baxter user wins",
 				env:      baseEnv,
 				args:     []string{"-l", "prod+ops", "-l", "root", "root@gw.example.com", "uname"},
 				wantUser: "prod+ops",
@@ -231,7 +231,7 @@ func TestClassifySSHArgs(t *testing.T) {
 				wantCmd:  "id",
 			},
 			{
-				name:     "distinct GW_SSH_HOST",
+				name:     "distinct BX_SSH_HOST",
 				env:      distinctEnv,
 				args:     []string{"prod+ops@ssh.gw.example.com", "uname"},
 				wantUser: "prod+ops",
@@ -403,7 +403,7 @@ func TestClassifySSHArgs(t *testing.T) {
 		}
 	})
 
-	t.Run("invalid gateway invocations return SSHActionError", func(t *testing.T) {
+	t.Run("invalid Baxter invocations return SSHActionError", func(t *testing.T) {
 		cases := []struct {
 			name string
 			env  map[string]string
@@ -420,14 +420,14 @@ func TestClassifySSHArgs(t *testing.T) {
 			{name: "-A agent forward", env: baseEnv, args: []string{"-A", "prod+ops@gw.example.com", "uname"}},
 			{name: "-F config", env: baseEnv, args: []string{"-F", "/dev/null", "prod+ops@gw.example.com", "uname"}},
 			{name: "-i identity", env: baseEnv, args: []string{"-i", "/tmp/id", "prod+ops@gw.example.com", "uname"}},
-			{name: "-J jump", env: baseEnv, args: []string{"-J", "bastion", "prod+ops@gw.example.com", "uname"}},
+			{name: "-J jump", env: baseEnv, args: []string{"-J", "baxter", "prod+ops@gw.example.com", "uname"}},
 			{name: "-L local forward", env: baseEnv, args: []string{"-L", "8080:127.0.0.1:80", "prod+ops@gw.example.com", "uname"}},
 			{name: "-R remote forward", env: baseEnv, args: []string{"-R", "8080:127.0.0.1:80", "prod+ops@gw.example.com", "uname"}},
 			{name: "-D dynamic forward", env: baseEnv, args: []string{"-D", "1080", "prod+ops@gw.example.com", "uname"}},
 			{name: "-W stdio forward", env: baseEnv, args: []string{"-W", "host:22", "prod+ops@gw.example.com"}},
 			{name: "-o User= override on literal gw dest", env: baseEnv, args: []string{"-o", "User=root", "prod+ops@gw.example.com", "uname"}},
 			{name: "-o Hostname= override on literal gw dest", env: baseEnv, args: []string{"-o", "Hostname=other.internal", "prod+ops@gw.example.com", "uname"}},
-			{name: "-o ProxyJump on literal gw dest", env: baseEnv, args: []string{"-o", "ProxyJump=bastion", "prod+ops@gw.example.com", "uname"}},
+			{name: "-o ProxyJump on literal gw dest", env: baseEnv, args: []string{"-o", "ProxyJump=baxter", "prod+ops@gw.example.com", "uname"}},
 			{name: "-o ProxyCommand on literal gw dest", env: baseEnv, args: []string{"-o", "ProxyCommand=nc %h %p", "prod+ops@gw.example.com", "uname"}},
 			{name: "-o ForwardAgent", env: baseEnv, args: []string{"-o", "ForwardAgent=yes", "prod+ops@gw.example.com", "uname"}},
 			{name: "-o SendEnv on box user", env: baseEnv, args: []string{"-o", "SendEnv=GIT_PROTOCOL", "prod+ops@gw.example.com", "uname"}},
@@ -440,7 +440,7 @@ func TestClassifySSHArgs(t *testing.T) {
 			{name: "bad URI port", env: baseEnv, args: []string{"ssh://prod%2Bops@gw.example.com:0", "uname"}},
 			{name: "unknown post-host flag", env: baseEnv, args: []string{"prod+ops@gw.example.com", "-z", "uname"}},
 			{name: "post-host --help", env: baseEnv, args: []string{"prod+ops@gw.example.com", "--help"}},
-			{name: "invalid GW_SSH_HOST on gw user", env: map[string]string{gwclient.EnvSSHHost: "https://gw.example.com:22"}, args: []string{"prod+ops@gw.example.com", "uname"}},
+			{name: "invalid BX_SSH_HOST on gw user", env: map[string]string{gwclient.EnvSSHHost: "https://gw.example.com:22"}, args: []string{"prod+ops@gw.example.com", "uname"}},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -648,9 +648,9 @@ func TestLoadKnownHostsCallback(t *testing.T) {
 			t.Fatal("revoked-only target should fail LoadKnownHostsCallback")
 		}
 
-		// @cert-authority targeting the gateway host is explicitly rejected.
+		// @cert-authority targeting Baxter host is explicitly rejected.
 		if _, _, err := gwclient.LoadKnownHostsCallback(kh, "other.example.com", 2222); err == nil || !strings.Contains(err.Error(), "@cert-authority") {
-			t.Fatalf("@cert-authority for gateway target: err=%v, want rejection", err)
+			t.Fatalf("@cert-authority for Baxter target: err=%v, want rejection", err)
 		}
 
 		// A revoked key alongside a matching line is still rejected.
@@ -712,7 +712,8 @@ func TestLoadKnownHostsCallback(t *testing.T) {
 }
 
 func TestResolveSSHEndpoint(t *testing.T) {
-	// An empty environment: the caller's GW_KNOWN_HOSTS_FILE must not
+	t.Setenv(gwclient.EnvKnownHostsFile, "/ambient/known_hosts")
+	// An empty environment: the caller's BX_KNOWN_HOSTS_FILE must not
 	// stand in for the known_hosts path the cases leave unset.
 	noEnv := func(string) string { return "" }
 	caps := gwclient.CapabilitiesResponse{
@@ -757,7 +758,7 @@ func TestResolveSSHEndpoint(t *testing.T) {
 }
 
 // testHarness wraps an enrolled workspace talking to a customizable HTTPS
-// gateway (real enroll.Service + custom /capabilities and /gw/v1/ssh/cert) and
+// Baxter (real enroll.Service + custom /capabilities and /gw/v1/ssh/cert) and
 // a programmable SSH server.
 type sshTestHarness struct {
 	t        *testing.T
@@ -938,11 +939,10 @@ func startMiniGatewayForSSH(t *testing.T, now time.Time, sshHost string, sshPort
 		gwclient.EnvOrigin:      origin,
 		gwclient.EnvServerCert:  pinFile,
 		gwclient.EnvClientToken: token,
-		gwclient.EnvDir:         filepath.Join(h.workDir, ".gw"),
+		gwclient.EnvDir:         filepath.Join(h.workDir, ".bx"),
 	}
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 		Cwd:    h.workDir,
-		Slug:   "sshtest",
 		Getenv: func(k string) string { return initEnv[k] },
 		Now:    func() time.Time { return now },
 	}); err != nil {
@@ -1596,7 +1596,7 @@ func TestDialGatewaySSHAndRunExec(t *testing.T) {
 		}
 	})
 
-	t.Run("HTTP CONNECT proxy works and checks gateway pin not proxy addr", func(t *testing.T) {
+	t.Run("HTTP CONNECT proxy works and checks Baxter pin not proxy addr", func(t *testing.T) {
 		proxyH := startMiniGatewayForSSH(t, now, "ssh.gw.test", sshPort, hostKey, hostPub, caKey)
 		proxyAddr, connectCount := startHTTPConnectProxy(t, nil, map[string]string{
 			net.JoinHostPort("ssh.gw.test", strconv.Itoa(sshPort)): net.JoinHostPort(sshHost, strconv.Itoa(sshPort)),
@@ -1767,7 +1767,7 @@ func startHTTPConnectProxy(t *testing.T, tlsCfg *tls.Config, rewrite map[string]
 				}
 				up, err := net.DialTimeout("tcp", dialTarget, 5*time.Second)
 				if err != nil {
-					_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+					_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Baxter\r\n\r\n")
 					return
 				}
 				defer up.Close()
@@ -1851,7 +1851,7 @@ func makeProxyCertAndCA(t *testing.T, now time.Time) (tls.Certificate, string) {
 
 // TestGatewaySSHInProcessE2E exercises the real merged credservice.Manager and
 // sshgw.Server in-process: enrolling a workspace, authenticating without grants
-// (receiving the "gw add ssh:box:ops:exec" hint on stderr), requesting and
+// (receiving the "bx add ssh:box:ops:exec" hint on stderr), requesting and
 // approving a box grant, executing commands with stdout/stderr/exit-status/
 // binary stdin, and releasing the grant.
 func TestGatewaySSHInProcessE2E(t *testing.T) {
@@ -2000,7 +2000,7 @@ func TestGatewaySSHInProcessE2E(t *testing.T) {
 		boxWG.Wait()
 	})
 
-	// Reserve gateway SSH listener.
+	// Reserve Baxter SSH listener.
 	sshLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -2136,11 +2136,10 @@ func TestGatewaySSHInProcessE2E(t *testing.T) {
 		gwclient.EnvOrigin:      origin,
 		gwclient.EnvServerCert:  pinFile,
 		gwclient.EnvClientToken: token,
-		gwclient.EnvDir:         filepath.Join(workDir, ".gw"),
+		gwclient.EnvDir:         filepath.Join(workDir, ".bx"),
 	}
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 		Cwd:    workDir,
-		Slug:   "box-agent",
 		Getenv: func(k string) string { return initEnv[k] },
 		Now:    func() time.Time { return now },
 	}); err != nil {
@@ -2169,13 +2168,13 @@ func TestGatewaySSHInProcessE2E(t *testing.T) {
 		return code, outBuf.String(), errBuf.String(), err
 	}
 
-	// 1. Without grant: authenticates cleanly, returns exit 1 + gw add hint on stderr.
+	// 1. Without grant: authenticates cleanly, returns exit 1 + bx add hint on stderr.
 	code, out, errOut, err := execBox("echo ok", nil)
 	if err != nil {
 		t.Fatalf("no-grant exec returned transport error: %v", err)
 	}
-	if code != 1 || out != "" || !strings.Contains(errOut, "gw add 'ssh:box:ops:exec=box'") {
-		t.Fatalf("no-grant exec: code=%d out=%q stderr=%q, want code=1 and gw add hint", code, out, errOut)
+	if code != 1 || out != "" || !strings.Contains(errOut, "bx add 'ssh:box:ops:exec=box'") {
+		t.Fatalf("no-grant exec: code=%d out=%q stderr=%q, want code=1 and bx add hint", code, out, errOut)
 	}
 
 	// 2. Request and approve a box grant.
@@ -2254,12 +2253,12 @@ func TestGatewaySSHInProcessE2E(t *testing.T) {
 		t.Fatalf("granted yes-eow: code=%d got5=%q errOut=%q err=%v", code, got5, eowErr.String(), err)
 	}
 
-	// 4. Release grant: next exec is denied again with the gw add hint.
+	// 4. Release grant: next exec is denied again with the bx add hint.
 	if _, err := sess.Release(t.Context(), gwclient.ReleaseInput{All: true}); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 	code, out, errOut, err = execBox("echo ok", nil)
-	if err != nil || code != 1 || out != "" || !strings.Contains(errOut, "gw add 'ssh:box:ops:exec=box'") {
+	if err != nil || code != 1 || out != "" || !strings.Contains(errOut, "bx add 'ssh:box:ops:exec=box'") {
 		t.Fatalf("post-release exec: code=%d out=%q errOut=%q err=%v", code, out, errOut, err)
 	}
 }
@@ -2278,8 +2277,8 @@ func TestClassifySSHArgsSCP(t *testing.T) {
 		t.Fatalf("scp (SFTP) call: %+v, want ErrSSHSubsystemRefused", sftp)
 	}
 	legacy := gwclient.ClassifySSHArgs(append(slices.Clone(scpOpts), "--", "gw.example.com", "scp -t dst"), getenv)
-	if legacy.Action != gwclient.SSHActionError || legacy.Err == nil || legacy.Err.Error() != "unsupported gateway flag -x" {
-		t.Fatalf("scp -O call: %+v, want unsupported gateway flag -x", legacy)
+	if legacy.Action != gwclient.SSHActionError || legacy.Err == nil || legacy.Err.Error() != "unsupported Baxter flag -x" {
+		t.Fatalf("scp -O call: %+v, want unsupported Baxter flag -x", legacy)
 	}
 }
 
@@ -2678,7 +2677,7 @@ func TestClassifySSHArgsDisplayHost(t *testing.T) {
 
 // TestRunSSHExecConnectionClosedWhileStarting checks a connection the
 // server closes while a request to start the command is unanswered, as the
-// gateway does when the grant ends while GitHub or the box is still
+// Baxter does when the grant ends while GitHub or the box is still
 // accepting the command: RunSSHExec reports the closed connection (exit
 // 255), as OpenSSH does, not a failed request. A refused exec stays a
 // refusal.

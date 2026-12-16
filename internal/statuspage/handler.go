@@ -42,7 +42,6 @@ const (
 	sessionCookieName      = "__Host-gw_session"
 	loginCSRFCookieName    = "__Host-gw_login_csrf"
 	loginTxCookieName      = "__Host-gw_login_tx"
-	sessionLifetime        = time.Hour
 	loginStateTTL          = 10 * time.Minute
 	csrfTTL                = 30 * time.Minute
 	maxSessionCSRFTokens   = 64
@@ -77,8 +76,19 @@ type uiSession struct {
 	display    string   // UI label only; never used for authorization.
 	groups     []string // Verified IdP groups from this login session.
 	createdAt  time.Time
-	expiresAt  time.Time
+	lastUsed   time.Time // Last authenticated request; restarts the idle timeout.
 	csrfTokens map[string]time.Time
+}
+
+// expiresAt is when s ends under lt: lt.Idle after its last authenticated
+// use or lt.Max after sign-in, whichever is first. Liveness is computed
+// from the current lifetime, so a reload that shortens it applies at once.
+func (s *uiSession) expiresAt(lt config.UISessionLifetime) time.Time {
+	idle := s.lastUsed.Add(lt.Idle)
+	if hard := s.createdAt.Add(lt.Max); hard.Before(idle) {
+		return hard
+	}
+	return idle
 }
 
 type loginSubject struct {
@@ -114,7 +124,7 @@ type HandlerOption func(*Handler)
 // trusting the incoming Host header. It panics if rawURL is not a valid HTTPS origin.
 func WithBaseURL(rawURL string) HandlerOption {
 	trimmed := strings.TrimSpace(rawURL)
-	if err := cfgval.ValidateHTTPSOrigin("status_page.base_url", trimmed); err != nil {
+	if err := cfgval.ValidateHTTPSOrigin("status-page.base-url", trimmed); err != nil {
 		panic("statuspage: " + err.Error())
 	}
 	u, err := url.Parse(strings.TrimRight(trimmed, "/"))
@@ -125,6 +135,34 @@ func WithBaseURL(rawURL string) HandlerOption {
 	return func(h *Handler) {
 		h.baseOrigin = origin
 		h.baseHost = u.Host
+	}
+}
+
+// WithSessionLifetime sets the sign-in session lifetime (status-page.session)
+// in place of the defaults. It panics if either duration is not positive.
+func WithSessionLifetime(lt config.UISessionLifetime) HandlerOption {
+	checkSessionLifetime(lt)
+	return func(h *Handler) { h.sessionLifetime = lt }
+}
+
+func checkSessionLifetime(lt config.UISessionLifetime) {
+	if lt.Idle <= 0 || lt.Max <= 0 {
+		panic("statuspage: session idle and max must be positive")
+	}
+}
+
+// SetSessionLifetime replaces the sign-in session lifetime, as a config
+// reload does. It applies to existing sessions at once: sessions now past
+// the new idle timeout or maximum end. Cookies already issued keep their
+// Max-Age; the server refuses them once the session has ended.
+func (h *Handler) SetSessionLifetime(lt config.UISessionLifetime) {
+	checkSessionLifetime(lt)
+	now := h.now().UTC()
+	h.sessMu.Lock()
+	defer h.sessMu.Unlock()
+	h.sessionLifetime = lt
+	for k := range h.sessions {
+		h.liveSessionLocked(k, now)
 	}
 }
 
@@ -147,12 +185,14 @@ type Handler struct {
 	approveTmpl  *template.Template
 	sessionsTmpl *template.Template
 	logTmpl      *template.Template
+	storedTmpl   *template.Template
 	errorTmpl    *template.Template
 
 	loginAEAD         cipher.AEAD
 	nextLoginSequence atomic.Uint64
 
 	sessMu                sync.Mutex
+	sessionLifetime       config.UISessionLifetime
 	maxSessions           int
 	maxSessionsPerSubject int
 	sessions              map[[32]byte]*uiSession
@@ -190,8 +230,10 @@ func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger
 		approveTmpl:           approveTemplate,
 		sessionsTmpl:          sessionsTemplate,
 		logTmpl:               logTemplate,
+		storedTmpl:            storedTemplate,
 		errorTmpl:             errorTemplate,
 		loginAEAD:             aead,
+		sessionLifetime:       config.UISessionConfig{}.Effective(),
 		maxSessions:           maxUISessions,
 		maxSessionsPerSubject: maxSessionsPerSubject,
 		sessions:              make(map[[32]byte]*uiSession),
@@ -262,7 +304,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !h.svc.CanUnlock(sess.sub, sess.groups) {
-			h.renderError(w, r, sess, http.StatusForbidden, "Only authorized operators can unlock this gateway.")
+			h.renderError(w, r, sess, http.StatusForbidden, "Only authorized operators can unlock this Baxter.")
 			return
 		}
 		switch r.URL.Path {
@@ -315,8 +357,28 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.renderLog(w, r, sess)
+	case "/secrets":
+		if r.Method != http.MethodGet {
+			h.renderError(w, r, sess, http.StatusMethodNotAllowed, messageMethod)
+			return
+		}
+		if !h.svc.CanViewSessions(sess.sub, groups) {
+			h.renderError(w, r, sess, http.StatusForbidden, messageForbidden)
+			return
+		}
+		h.renderStored(w, r, sess)
+	case "/secrets/delete":
+		if !h.svc.CanRevokeAll(sess.sub, groups) {
+			h.renderError(w, r, sess, http.StatusForbidden, messageForbidden)
+			return
+		}
+		h.handleDeleteStored(w, r, sess)
 	case "/revoke/grant":
 		h.handleRevoke(w, r, sess, "grant")
+	case "/revoke/intent":
+		h.handleRevoke(w, r, sess, "intent")
+	case "/intents/clear-cache":
+		h.handleRevoke(w, r, sess, "intent-cache")
 	case "/revoke/identity":
 		if !h.svc.CanRevokeAll(sess.sub, groups) {
 			h.renderError(w, r, sess, http.StatusForbidden, messageForbidden)
@@ -422,6 +484,11 @@ func (h *Handler) authenticatedSession(r *http.Request) (*uiSession, bool) {
 	if sess == nil {
 		return nil, false
 	}
+	// Each authenticated request restarts the idle timeout; the maximum
+	// from sign-in still applies.
+	if now.After(sess.lastUsed) {
+		sess.lastUsed = now
+	}
 	cp := *sess
 	cp.groups = slices.Clone(sess.groups)
 	return &cp, true
@@ -453,7 +520,7 @@ func (h *Handler) liveSessionLocked(key [32]byte, now time.Time) *uiSession {
 	if s == nil {
 		return nil
 	}
-	if !now.Before(s.expiresAt) {
+	if !now.Before(s.expiresAt(h.sessionLifetime)) {
 		delete(h.sessions, key)
 		return nil
 	}
@@ -491,15 +558,19 @@ func (h *Handler) installSession(w http.ResponseWriter, issuer string, user idp.
 		groups:     groups,
 		csrfTokens: make(map[string]time.Time),
 	}
-	if err := h.commitLogin(session, attempt, loginErr); err != nil {
+	cookieMaxAge, err := h.commitLogin(session, attempt, loginErr)
+	if err != nil {
 		return err
 	}
 
 	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    tok,
-		Path:     "/",
-		MaxAge:   int(sessionLifetime / time.Second),
+		Name:  sessionCookieName,
+		Value: tok,
+		Path:  "/",
+		// The cookie lasts for the session's maximum lifetime. The idle
+		// timeout and any shorter lifetime after a reload are enforced on
+		// the server, so uses never need to refresh the cookie.
+		MaxAge:   cookieMaxAge,
 		HttpOnly: true,
 		Secure:   true,
 		// SameSite=Lax allows top-level cross-site GET redirects from the IdP
@@ -553,12 +624,13 @@ func (h *Handler) recordLoginLocked(subject loginSubject, sequence uint64, now t
 }
 
 // commitLogin orders completion and session changes under the same lock.
-func (h *Handler) commitLogin(session *uiSession, attempt loginAttempt, loginErr error) error {
+// It returns the session cookie's Max-Age in seconds.
+func (h *Handler) commitLogin(session *uiSession, attempt loginAttempt, loginErr error) (int, error) {
 	h.sessMu.Lock()
 	defer h.sessMu.Unlock()
 	now := h.now().UTC()
 	if err := h.recordLoginLocked(loginSubject{session.issuer, session.rawSub}, attempt.sequence, now); err != nil {
-		return err
+		return 0, err
 	}
 	if !now.Before(attempt.expiresAt) {
 		loginErr = errStaleLogin
@@ -570,7 +642,7 @@ func (h *Handler) commitLogin(session *uiSession, attempt loginAttempt, loginErr
 	subjectCount := 0
 	for k, s := range h.sessions {
 		switch {
-		case !now.Before(s.expiresAt):
+		case !now.Before(s.expiresAt(h.sessionLifetime)):
 			delete(h.sessions, k)
 		case !sameSubject(s):
 			continue
@@ -582,7 +654,7 @@ func (h *Handler) commitLogin(session *uiSession, attempt loginAttempt, loginErr
 		}
 	}
 	if loginErr != nil {
-		return loginErr
+		return 0, loginErr
 	}
 
 	limit := h.maxSessions
@@ -607,16 +679,23 @@ func (h *Handler) commitLogin(session *uiSession, attempt loginAttempt, loginErr
 		}
 		// Never evict another subject's entry.
 		if oldest == nil {
-			return errSessionCapacity
+			return 0, errSessionCapacity
 		}
 		delete(h.sessions, oldestKey)
 		subjectCount--
 	}
 
 	session.createdAt = now
-	session.expiresAt = now.Add(sessionLifetime)
+	session.lastUsed = now
 	h.sessions[session.key] = session
-	return nil
+	return cookieSeconds(h.sessionLifetime.Max), nil
+}
+
+// cookieSeconds is d as a cookie Max-Age, rounded up to whole seconds so the
+// browser never drops the cookie before the session's maximum (a sub-second
+// d truncated to 0 would omit Max-Age altogether).
+func cookieSeconds(d time.Duration) int {
+	return int((d + time.Second - 1) / time.Second)
 }
 
 func (h *Handler) clearSession(w http.ResponseWriter, r *http.Request) {
@@ -656,7 +735,7 @@ func sanitizeNextPath(raw string, allowUnlock bool) string {
 		}
 	}
 	switch raw {
-	case "/", "/log":
+	case "/", "/log", "/secrets":
 		return raw
 	case "/unlock":
 		if allowUnlock {
@@ -672,7 +751,7 @@ func sanitizeNextPath(raw string, allowUnlock bool) string {
 
 func isUIGETRoute(path string) bool {
 	switch path {
-	case "/", "/log", "/unlock":
+	case "/", "/log", "/secrets", "/unlock":
 		return true
 	}
 	if rest, ok := strings.CutPrefix(path, "/approve/"); ok && requestid.Valid(rest) {
@@ -874,7 +953,7 @@ func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, status int
 	prompt := "Sign in to continue."
 	switch {
 	case h.svc.IsLocked():
-		prompt = "The gateway is locked. Sign in to unlock it."
+		prompt = "Baxter is locked. Sign in to unlock it."
 	case strings.HasPrefix(next, "/approve/"):
 		prompt = "Sign in to review an access request."
 	}
@@ -1121,7 +1200,7 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 			if h.log != nil {
 				h.log.Warn("ui_login_not_authorized", "sub", principal, auditlog.Unauthenticated())
 			}
-			h.renderLogin(w, r, http.StatusForbidden, "/", "Your account is not authorized to use this gateway.")
+			h.renderLogin(w, r, http.StatusForbidden, "/", "Your account is not authorized to use this Baxter.")
 			return
 		}
 		if errors.Is(err, errSessionCapacity) {
@@ -1166,7 +1245,7 @@ func (h *Handler) renderUnlock(w http.ResponseWriter, r *http.Request, sess *uiS
 		return
 	}
 	if !h.svc.CanUnlock(sess.sub, sess.groups) {
-		h.renderError(w, r, sess, http.StatusForbidden, "Only authorized operators can unlock this gateway.")
+		h.renderError(w, r, sess, http.StatusForbidden, "Only authorized operators can unlock this Baxter.")
 		return
 	}
 	page, ok := h.authPage(w, r, sess, "Unlock")
@@ -1240,7 +1319,37 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 				h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot revoke these grants.")
 				return
 			}
-			h.renderError(w, r, sess, http.StatusInternalServerError, "The gateway could not revoke access. Try again.")
+			h.renderError(w, r, sess, http.StatusInternalServerError, "Baxter could not revoke access. Try again.")
+			return
+		}
+	case "intent":
+		sid := r.PostForm.Get("authority_id")
+		iid := r.PostForm.Get("intent_id")
+		if err := h.svc.RevokeIntent(actCtx, sid, iid, sess.sub, groups); err != nil && !errors.Is(err, credservice.ErrIntentNotFound) {
+			if errors.Is(err, credservice.ErrApproverSessionEnded) {
+				h.rejectUnauthenticated(w, r)
+				return
+			}
+			if errors.Is(err, credservice.ErrNotAuthorized) {
+				h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot revoke this intent.")
+				return
+			}
+			h.renderError(w, r, sess, http.StatusInternalServerError, "Baxter could not revoke this intent. Try again.")
+			return
+		}
+	case "intent-cache":
+		sid := r.PostForm.Get("authority_id")
+		iid := r.PostForm.Get("intent_id")
+		if _, err := h.svc.ClearIntentCache(actCtx, sid, iid, sess.sub, groups); err != nil && !errors.Is(err, credservice.ErrIntentNotFound) {
+			if errors.Is(err, credservice.ErrApproverSessionEnded) {
+				h.rejectUnauthenticated(w, r)
+				return
+			}
+			if errors.Is(err, credservice.ErrNotAuthorized) {
+				h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot clear this intent's cache.")
+				return
+			}
+			h.renderError(w, r, sess, http.StatusInternalServerError, "Baxter could not clear the intent cache. Try again.")
 			return
 		}
 	case "identity":
@@ -1254,7 +1363,7 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 				h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot revoke these grants.")
 				return
 			}
-			h.renderError(w, r, sess, http.StatusInternalServerError, "The gateway could not revoke access. Try again.")
+			h.renderError(w, r, sess, http.StatusInternalServerError, "Baxter could not revoke access. Try again.")
 			return
 		}
 	case "all":
@@ -1267,7 +1376,7 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 				h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot revoke these grants.")
 				return
 			}
-			h.renderError(w, r, sess, http.StatusInternalServerError, "The gateway could not revoke access. Try again.")
+			h.renderError(w, r, sess, http.StatusInternalServerError, "Baxter could not revoke access. Try again.")
 			return
 		}
 	}
@@ -1278,6 +1387,10 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 	}
 	title, message := "Grant Revoked", "The agent can no longer use this grant."
 	switch kind {
+	case "intent":
+		title, message = "Intent Revoked", "The agent can no longer receive automatic decisions under this intent."
+	case "intent-cache":
+		title, message = "Intent Cache Cleared", "Cached automatic decisions for this intent were cleared."
 	case "identity":
 		title, message = "Agent Access Revoked", "The agent’s current access has ended."
 	case "all":
@@ -1334,6 +1447,9 @@ var uiExcludedLogEvents = map[string]string{
 	"gateway_startup_failed":              "startup failure diagnostic emitted before listeners run",
 	"git_op_refs":                         "continuation chunks for multi-ref git pushes (git_op already appears on /log)",
 	"github_invalid_default_branch":       "upstream repository metadata validation diagnostic",
+	"github_token_scope_missing":          "startup and reload token scope diagnostic",
+	"github_token_scopes":                 "startup and reload token scope diagnostic",
+	"github_token_scopes_unchecked":       "startup and reload token scope diagnostic",
 	"gw_control_request":                  "per-request enrollment/check access log",
 	"hcloud_proxy_stream_aborted":         "low-level proxy stream lifecycle diagnostic",
 	"request_cancelled":                   "pending-request discovery channel (§5.2)",

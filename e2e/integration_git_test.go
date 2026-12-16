@@ -38,6 +38,9 @@ type integrationUpstreamGit struct {
 	// holdExec, when set, leaves each git exec request unanswered, as a
 	// server still starting the command would; held receives a value too.
 	holdExec atomic.Bool
+	// closeAtOnce, when set, closes the connection as soon as the session
+	// ends, unlike OpenSSH and GitHub (serve).
+	closeAtOnce atomic.Bool
 }
 
 func startIntegrationUpstreamGit(t *testing.T, owner, repo string) *integrationUpstreamGit {
@@ -123,7 +126,19 @@ func (g *integrationUpstreamGit) serve(ctx context.Context, raw net.Conn, cfg *s
 		return
 	}
 	defer conn.Close()
-	go ssh.DiscardRequests(reqs)
+	closeAtOnce := g.closeAtOnce.Load()
+	go func() {
+		for r := range reqs {
+			// A server that closes at once never answers Baxter's
+			// keepalive: it is gone before the request arrives. Here the
+			// connection lingers until serve returns, so drain the
+			// requests without replying, as the relay grid's upstream
+			// does, rather than race the close.
+			if r.WantReply && !closeAtOnce {
+				_ = r.Reply(false, nil)
+			}
+		}
+	}()
 	for nc := range chans {
 		if nc.ChannelType() != "session" {
 			_ = nc.Reject(ssh.UnknownChannelType, "session required")
@@ -134,6 +149,15 @@ func (g *integrationUpstreamGit) serve(ctx context.Context, raw net.Conn, cfg *s
 			return
 		}
 		g.serveChannel(ctx, ch, chReqs, wantRepoArg)
+		if !closeAtOnce {
+			// Keep the connection until the client disconnects, as
+			// OpenSSH does (serverloop.c, server_loop2 runs until the
+			// client closes the connection) and GitHub does: its trace
+			// shows the exit status, EOF and close, then the client's
+			// close and disconnect (git-lfs#5893). Baxter confirms
+			// the exit status with a keepalive on this connection.
+			_ = conn.Wait()
+		}
 		return
 	}
 }
@@ -175,7 +199,7 @@ func (g *integrationUpstreamGit) serveChannel(ctx context.Context, ch ssh.Channe
 				case g.held <- struct{}{}:
 				default:
 				}
-				// Until the gateway closes the upstream session.
+				// Until Baxter closes the upstream session.
 				_, _ = io.Copy(io.Discard, ch)
 				return
 			}
@@ -187,7 +211,7 @@ func (g *integrationUpstreamGit) serveChannel(ctx context.Context, ch ssh.Channe
 				case g.held <- struct{}{}:
 				default:
 				}
-				// Until the gateway closes the upstream session.
+				// Until Baxter closes the upstream session.
 				_, _ = io.Copy(io.Discard, ch)
 				return
 			}
@@ -329,7 +353,7 @@ func verifyIntegrationGit(t *testing.T, up *integrationUpstreamGit, gitEnv []str
 		if err == nil {
 			t.Fatalf("disallowed push to %s succeeded:\n%s", disallowed, out)
 		}
-		if !strings.Contains(out, "[remote rejected]") || !strings.Contains(out, "(gateway:") {
+		if !strings.Contains(out, "[remote rejected]") || !strings.Contains(out, "(Baxter:") {
 			t.Fatalf("disallowed push to %s missing native remote rejected output:\n%s", disallowed, out)
 		}
 	}

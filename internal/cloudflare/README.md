@@ -1,6 +1,6 @@
 # Cloudflare account tokens
 
-With Cloudflare configured, the enrollment gateway starts permission-group
+With Cloudflare configured, the enrollment Baxter starts permission-group
 validation and orphan cleanup after it acquires the namespace writer lock.
 The agent listener serves enrollment, issuer checks and certificate renewal.
 Cloudflare token issuance is available to in-process callers.
@@ -30,30 +30,35 @@ one resource, either `com.cloudflare.api.account.zone.<zone id>` or
 Cloudflare to echo this condition and schedules deletion if it differs.
 
 Token validity starts at the current second and ends at the earlier of the
-grant deadline and 12 hours from the start of the current UTC hour. The
-manager reuses tokens for the same grant, scope and target. It can extend
-a token as its deadline approaches. Ending the grant context triggers deletion
-with retry and backoff. Audit events identify the grant and Cloudflare token
-ID. API errors retain the HTTP status and numeric error codes and discard
-upstream error text.
+grant deadline and `now + cloudflare.token-lifetime` (default `10m`, allowed
+`2m` to `12h`), rounded down to whole seconds. The manager reuses tokens for
+the same grant, scope and target, extending a live token on demand once at most
+half its lifetime remains (keeping the live token and retrying on later
+requests if an extension fails) and minting a fresh token once it expires or
+Cloudflare reports it gone. Shorter lifetimes make more Cloudflare API calls
+but leave a smaller window for an orphaned token. Ending the grant context
+triggers deletion with retry and backoff. Audit events identify the grant and
+Cloudflare token ID. API errors retain the HTTP status and numeric error codes
+and discard upstream error text.
 
 ## Configuration
 
 ```yaml
 instance: main          # part of every token name
 cloudflare:
-  account_id: 0123456789abcdef0123456789abcdef
-  api_token: REPLACE_ME_CLOUDFLARE_MINTING_TOKEN   # SOPS-encrypted
-  egress_ips: [192.0.2.10, 2001:db8::/64]
+  account-id: 0123456789abcdef0123456789abcdef
+  api-token: REPLACE_ME_CLOUDFLARE_MINTING_TOKEN   # SOPS-encrypted
+  egress-ips: [192.0.2.10, 2001:db8::/64]
+  token-lifetime: 10m # optional (default 10m, allowed 2m..12h)
   scopes:
     dns-edit:
-      permission_groups: ["DNS Write", "Zone Read"]
+      permission-groups: ["DNS Write", "Zone Read"]
       description: Read the zone and edit its DNS records.
     workers:
-      permission_groups: ["Workers Scripts Write"]
+      permission-groups: ["Workers Scripts Write"]
       description: Deploy and edit Workers scripts in the account.
 
-credential_groups:
+credential-groups:
   cf-dns: ["cloudflare:dns-edit example.com"]
   cf-workers: ["cloudflare:workers account"]
 access:
@@ -61,7 +66,7 @@ access:
   cf-workers: ["user:alice"]
 ```
 
-- `permission_groups` take IDs (32 hex characters) or names (matched
+- `permission-groups` take IDs (32 hex characters) or names (matched
   case-insensitively; an ambiguous name must be given as an ID). To list the
   groups:
 
@@ -97,15 +102,15 @@ access:
   API, and the names returned by the permission-groups API. If a new
   administrative group appears whose name matches neither, it is not caught:
   review scopes against the permission-groups list when adding them.
-- `egress_ips` must cover every address the gateway's outbound traffic to
+- `egress-ips` must cover every address Baxter's outbound traffic to
   `api.cloudflare.com` can come from. These are ranges, not hosts: any other
   workload behind the same NAT or inside the same CIDR also satisfies the
   condition. `0.0.0.0/0` and `::/0` are accepted but switch IP pinning off; the
-  gateway logs `cloudflare_egress_unrestricted` when it loads them.
+  Baxter logs `cloudflare_egress_unrestricted` when it loads them.
 
 ### Access rules
 
-`cloudflare:<scope> <target>` rules in `credential_groups` match exactly:
+`cloudflare:<scope> <target>` rules in `credential-groups` match exactly:
 
 - Zone names are compared case-insensitively (a trailing dot is ignored).
   `example.com` does not cover `sub.example.com` or the account.
@@ -119,7 +124,7 @@ access:
 
 The minting token can create tokens with any permission in the account, so
 treat it as account admin: SOPS-encrypt it, give it nothing else, and pin it to
-the gateway's IPs.
+Baxter's IPs.
 
 1. In the Cloudflare dashboard, go to **Manage Account → Account API Tokens →
    Create Token → Create Custom Token**.
@@ -128,11 +133,11 @@ the gateway's IPs.
      API), to create, update, read, list and delete account tokens and to list
      permission groups;
    - **Zone → Zone → Read** on all zones of the account, to resolve zone names.
-3. **Client IP Address Filtering:** the gateway's egress IPs.
+3. **Client IP Address Filtering:** Baxter's egress IPs.
 4. Give it a name that does not have the form `gateway-<instance>-gr_<hex>`
-   (for example `agent-gateway-minter`).
-5. Put the value in `cloudflare.api_token` and the account ID in
-   `cloudflare.account_id`.
+   (for example `baxter-minter`).
+5. Put the value in `cloudflare.api-token` and the account ID in
+   `cloudflare.account-id`.
 
 ## Verifying the token policy
 
@@ -160,20 +165,20 @@ the Cloudflare API with the policy, IP condition and expiry described above.
 - **Several gateways on one account.** Give deployments with separate
   namespace stores distinct `instance` names. Each worker deletes matching
   tokens that its manager does not hold. A shared namespace store permits
-  only one gateway writer at a time.
+  only one Baxter writer at a time.
 - **Upstream revocation.** Deleting an account token requires a Cloudflare
   API call. Deletion can take time to propagate. Until it takes effect, a
   leaked token can work from an allowed egress range until its `expires_on`.
   Use Audit Logs v2 (`actor.token_id`) to look for use after deletion.
 - **IP condition key.** The how-to guide spells it `request.ip`; the account
-  token API reference spells it `request_ip`. The gateway sends `request_ip`
+  token API reference spells it `request_ip`. Baxter sends `request_ip`
   and requires the create response to echo it, so a mismatch fails closed.
 - **Cloudflare enforces scope and target, not paths.** A zone DNS scope can
   rewrite every record in that zone; a Workers scope can bind any KV/R2/D1 in
   the account. Grant scopes accordingly.
 - **What the agent creates outlives the grant.** Deployed Workers keep
   running, DNS changes stay, and some scopes can produce credentials that work
-  outside the gateway. R2 temporary credentials die with their parent token.
+  outside Baxter. R2 temporary credentials die with their parent token.
   Tunnel tokens, Pages deploy hooks, Access service tokens and similar do not.
 - **Account-owned tokens** cannot call user endpoints (`/user`,
   `/memberships`), and some products need user tokens (see Cloudflare's

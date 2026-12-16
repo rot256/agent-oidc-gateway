@@ -44,7 +44,7 @@ func Semver(version string) string {
 
 // ValidReleaseTag reports whether tag is a v-prefixed full semantic version
 // accepted verbatim by Semver, ensuring release builds participate in the
-// gateway's minimum-version compatibility check.
+// Baxter's minimum-version compatibility check.
 func ValidReleaseTag(tag string) bool {
 	return strings.HasPrefix(tag, "v") && Semver(tag) == tag
 }

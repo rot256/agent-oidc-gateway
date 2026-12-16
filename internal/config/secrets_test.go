@@ -177,7 +177,7 @@ func TestParseStrict_SecretsValidationErrors(t *testing.T) {
   example-api:
     value: val
     destinations: [https://api.example.com]
-    destination_cas:
+    destination-cas:
       https://other.example.internal:8443: |
 ` + indentPEM(caPEM, "        ") + `    inject:
       header: "x-api-key: {}"
@@ -371,7 +371,7 @@ func TestParseStrict_CredentialDescriptions(t *testing.T) {
 	custom := `boxes:
   box1:
     host: box1.example.internal:22
-    host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBox1HostKey"
+    host-key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBox1HostKey"
     description: |
       Linux build host.
 
@@ -381,7 +381,7 @@ func TestParseStrict_CredentialDescriptions(t *testing.T) {
         key: test-box-agent-ssh-key
   box2:
     host: box2.example.internal:22
-    host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBox2HostKey"
+    host-key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBox2HostKey"
     accounts:
       agent:
         key: test-box2-agent-ssh-key

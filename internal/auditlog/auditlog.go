@@ -22,11 +22,6 @@ import (
 	"unicode/utf8"
 )
 
-// DenialCode identifies a gateway-defined reason for refusing an operation.
-type DenialCode string
-
-func (c DenialCode) LogValue() slog.Value { return slog.StringValue(string(c)) }
-
 // HTTPMethod maps caller-supplied methods to the fixed HTTP audit vocabulary.
 func HTTPMethod(method string) string {
 	switch method {

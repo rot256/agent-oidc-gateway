@@ -59,7 +59,7 @@ var permissionIcons = map[string]template.HTML{
 
 func permissionIconKind(permission string) string {
 	switch {
-	case githubpolicy.IsPermission(permission):
+	case githubpolicy.IsPermission(permission), githubpolicy.IsProjectPermission(permission), permission == githubpolicy.PermFull:
 		return "github"
 	case strings.HasPrefix(permission, "aws:"):
 		return "aws"
@@ -67,11 +67,11 @@ func permissionIconKind(permission string) string {
 		return "hetzner"
 	case cloudflare.IsPermission(permission):
 		return "cloudflare"
-	case permission == secretpolicy.PermTokenRaw:
+	case permission == secretpolicy.PermTokenRaw, secretpolicy.IsStoredPermission(permission):
 		return "secret-raw"
 	case permission == secretpolicy.PermTokenUse:
 		return "secret-api"
-	case permission == sshpolicy.PermSignCommit:
+	case sshpolicy.IsSignPermission(permission):
 		return "sign"
 	case strings.HasPrefix(permission, sshpolicy.PermissionPrefix):
 		return "ssh"

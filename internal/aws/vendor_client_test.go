@@ -471,7 +471,7 @@ func TestSTSClientDefaultChainAssumeRoleProfileIgnoresAmbientSTSEndpoint(t *test
 
 func TestConfigSTSEndpointValidationAndCredentialSummaries(t *testing.T) {
 	if err := (Config{STSEndpointURL: "https://sts.us-east-1.amazonaws.com"}).Validate(); err != nil {
-		t.Fatalf("Validate valid HTTPS sts_endpoint_url: %v", err)
+		t.Fatalf("Validate valid HTTPS sts-endpoint-url: %v", err)
 	}
 	if err := (Config{STSEndpointURL: "http://127.0.0.1:8080"}).Validate(); err == nil {
 		t.Fatal("Validate accepted plain HTTP sts_endpoint_url")

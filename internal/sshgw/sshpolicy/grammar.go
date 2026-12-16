@@ -12,6 +12,16 @@ import (
 // signing key (§7). It takes no target.
 const PermSignCommit = "sign:commit"
 
+// PermSignTag is the permission for signing annotated tags with the configured
+// signing key. It takes no target and is independent of sign:commit.
+const PermSignTag = "sign:tag"
+
+// IsSignPermission reports whether perm is one of the built-in signing
+// permissions (sign:commit or sign:tag).
+func IsSignPermission(perm string) bool {
+	return perm == PermSignCommit || perm == PermSignTag
+}
+
 // PermissionPrefix starts every SSH box permission name
 // (`ssh:<box>:<account>[:exec]`), including the credential group rule
 // wildcard ssh:*.
@@ -64,9 +74,12 @@ func ParsePermission(perm string, cat *grantval.Catalog) (box, account, mode str
 	return box, account, mode, nil
 }
 
-// ParseSignCommitPair parses the sign:commit permission, which takes no
-// target.
-func ParseSignCommitPair(permission, rawTarget string) (grantval.Pair, error) {
+// ParseSignPair parses a built-in signing permission (sign:commit or
+// sign:tag), which takes no target.
+func ParseSignPair(permission, rawTarget string) (grantval.Pair, error) {
+	if !IsSignPermission(permission) {
+		return grantval.Pair{}, fmt.Errorf("unknown signing permission %q", permission)
+	}
 	if rawTarget != "" {
 		return grantval.Pair{}, fmt.Errorf("permission %q does not take a target (got %q)", permission, rawTarget)
 	}

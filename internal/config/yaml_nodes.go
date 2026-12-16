@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -112,7 +113,7 @@ func decodeSingleMappingYAML(raw []byte, label string) (*yaml.Node, error) {
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s: yaml root must be a mapping", label)
 	}
-	if err := validateNoYAMLReferences(&doc); err != nil {
+	if err := validateYAMLNodes(&doc); err != nil {
 		return nil, err
 	}
 	if err := checkNoDuplicateKeys(&doc, ""); err != nil {
@@ -121,13 +122,87 @@ func decodeSingleMappingYAML(raw []byte, label string) (*yaml.Node, error) {
 	return doc.Content[0], nil
 }
 
-// validateNoYAMLReferences rejects YAML anchors, aliases, merge keys, and
-// non-scalar mapping keys anywhere in doc (including inside the sops block).
-func validateNoYAMLReferences(doc *yaml.Node) error {
-	return walkNoYAMLReferences(doc, nil)
+// YAMLKeyStyleError reports an underscored config field and its kebab-case spelling.
+type YAMLKeyStyleError struct {
+	Field string
+	Line  int
 }
 
-func walkNoYAMLReferences(node *yaml.Node, path []yamlPathSegment) error {
+func (e *YAMLKeyStyleError) Error() string {
+	return fmt.Sprintf("config: YAML key %q at line %d must be kebab-case; use %q",
+		e.Field, e.Line, strings.ReplaceAll(e.Field, "_", "-"))
+}
+
+// renamedFieldKeys is derived from the current YAML schema. AccessEntry
+// decodes max-redemptions, auto-min-confidence, and auto-fallback itself, so
+// it has no struct tags for those fields.
+var renamedFieldKeys = func() map[string]struct{} {
+	keys := map[string]struct{}{
+		"max-redemptions":     {},
+		"auto-min-confidence": {},
+		"auto-fallback":       {},
+	}
+	collectHyphenatedFields(reflect.TypeFor[Config](), keys)
+	return keys
+}()
+
+func collectHyphenatedFields(t reflect.Type, keys map[string]struct{}) {
+	switch t.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice:
+		collectHyphenatedFields(t.Elem(), keys)
+	case reflect.Struct:
+		for i := 0; i < t.NumField(); i++ {
+			field := t.Field(i)
+			tag, options, _ := strings.Cut(field.Tag.Get("yaml"), ",")
+			if !field.IsExported() || tag == "-" || tag == "" && options != "inline" {
+				continue
+			}
+			if strings.ContainsRune(tag, '-') {
+				keys[tag] = struct{}{}
+			}
+			collectHyphenatedFields(field.Type, keys)
+		}
+	}
+}
+
+// configFieldMap identifies maps whose keys are schema fields. Name-keyed
+// maps may contain external identifiers such as repo slugs or account names.
+// SOPS owns its metadata keys.
+func configFieldMap(path []yamlPathSegment) bool {
+	if len(path) == 0 {
+		return true
+	}
+	root := path[0].key
+	if root == "sops" {
+		return false
+	}
+	switch len(path) {
+	case 1:
+		switch root {
+		case "access", "boxes", "capabilities", "clients", "credential-groups", "deciders", "secrets":
+			return false
+		}
+	case 2:
+		switch root + "." + path[1].key {
+		case "aws.templates", "cloudflare.scopes", "github.repos", "hetzner.projects":
+			return false
+		}
+	case 3:
+		if root == "boxes" && path[2].key == "accounts" ||
+			root == "secrets" && path[2].key == "destination-cas" {
+			return false
+		}
+	}
+	return true
+}
+
+// validateYAMLNodes rejects YAML references, non-scalar keys, and snake_case
+// configuration fields before either strict decoding or locked bootstrap.
+func validateYAMLNodes(doc *yaml.Node) error {
+	return walkYAMLNodes(doc, nil)
+}
+
+func walkYAMLNodes(node *yaml.Node, path []yamlPathSegment) error {
 	if node == nil {
 		return nil
 	}
@@ -142,11 +217,12 @@ func walkNoYAMLReferences(node *yaml.Node, path []yamlPathSegment) error {
 	switch node.Kind {
 	case yaml.DocumentNode:
 		for _, child := range node.Content {
-			if err := walkNoYAMLReferences(child, path); err != nil {
+			if err := walkYAMLNodes(child, path); err != nil {
 				return err
 			}
 		}
 	case yaml.MappingNode:
+		checkStyle := configFieldMap(path)
 		for i := 0; i+1 < len(node.Content); i += 2 {
 			k := node.Content[i]
 			v := node.Content[i+1]
@@ -163,21 +239,28 @@ func walkNoYAMLReferences(node *yaml.Node, path []yamlPathSegment) error {
 				return cfgval.Check(err.Error(), err)
 			}
 			if k.Kind != yaml.ScalarNode {
-				if err := walkNoYAMLReferences(k, path); err != nil {
+				if err := walkYAMLNodes(k, path); err != nil {
 					return err
 				}
 				err := &NonScalarYAMLKeyError{Path: formatYAMLPath(path)}
 				return cfgval.Check(err.Error(), err)
 			}
+			if checkStyle && strings.ContainsRune(k.Value, '_') {
+				replacement := strings.ReplaceAll(k.Value, "_", "-")
+				if _, known := renamedFieldKeys[replacement]; known {
+					err := &YAMLKeyStyleError{Field: k.Value, Line: k.Line}
+					return cfgval.Check(err.Error(), err)
+				}
+			}
 			childPath := append(path, yamlPathSegment{key: k.Value})
-			if err := walkNoYAMLReferences(v, childPath); err != nil {
+			if err := walkYAMLNodes(v, childPath); err != nil {
 				return err
 			}
 		}
 	case yaml.SequenceNode:
 		for i, child := range node.Content {
 			childPath := append(path, yamlPathSegment{index: i, isIdx: true})
-			if err := walkNoYAMLReferences(child, childPath); err != nil {
+			if err := walkYAMLNodes(child, childPath); err != nil {
 				return err
 			}
 		}
@@ -203,7 +286,7 @@ func isSOPSEncryptedScalar(node *yaml.Node) bool {
 }
 
 // isArmoredAgeFile reports whether node is a complete armored age file
-// (header, base64 body lines, footer), the format of age_identity: a
+// (header, base64 body lines, footer), the format of age-identity: a
 // passphrase-encrypted identity the unlock page decrypts.
 func isArmoredAgeFile(node *yaml.Node) bool {
 	if node.Kind != yaml.ScalarNode || node.Tag != "!!str" {

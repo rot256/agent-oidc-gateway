@@ -1,34 +1,34 @@
 # Fixed bearers
 
-Use `gw run` (or `gw hcloud`) to pass short-lived forwarding, Cloudflare, and
+Use `bx run` (or `bx hcloud`) to pass short-lived forwarding, Cloudflare, and
 Hetzner project bearers to programs without writing tokens to disk:
 
 ```sh
-gw add token:use=example@https://api.example.com
-gw wait
-EXAMPLE_TOKEN=gwref:token/example@https://api.example.com \
-  GW_CA_FILE=/etc/gateway/ca.crt \
-  gw run my-client
+bx add token:use=example@https://api.example.com
+bx wait
+EXAMPLE_TOKEN=bxref:token/example@https://api.example.com \
+  BX_CA_FILE=/etc/baxter/ca.crt \
+  bx run my-client
 
-gw add cloudflare:dns-edit=zone.example
-gw wait
-CF_API_TOKEN=gwref:cloudflare/dns-edit@zone.example \
-  GW_CA_FILE=/etc/gateway/ca.crt \
-  gw run my-cf-tool
+bx add cloudflare:dns-edit=zone.example
+bx wait
+CF_API_TOKEN=bxref:cloudflare/dns-edit@zone.example \
+  BX_CA_FILE=/etc/baxter/ca.crt \
+  bx run my-cf-tool
 
-gw add hcloud:read=staging
-gw wait
-GW_HCLOUD_PROJECT=staging GW_CA_FILE=/etc/gateway/ca.crt gw run terraform plan
+bx add hcloud:read=staging
+bx wait
+BX_HCLOUD_PROJECT=staging BX_CA_FILE=/etc/baxter/ca.crt bx run terraform plan
 ```
 
-For each `gwref:token/...` or `gwref:cloudflare/...` environment variable
-`<NAME>`, `gw run` supplies the bearer in `<NAME>`, the forwarding base URL in
-`<NAME>_GW_URL`, and (when `GW_CA_FILE` names a PEM file rather than `system`)
-the generated CA bundle path in `<NAME>_GW_CA_FILE`. `gw` does not cache
-bearers on disk; it asks the gateway to reuse the caller's live bearer for that
+For each `bxref:token/...` or `bxref:cloudflare/...` environment variable
+`<NAME>`, `bx run` supplies the bearer in `<NAME>`, the forwarding base URL in
+`<NAME>_BX_URL`, and (when `BX_CA_FILE` names a PEM file rather than `system`)
+the generated CA bundle path in `<NAME>_BX_CA_FILE`. `bx` does not cache
+bearers on disk; it asks Baxter to reuse the caller's live bearer for that
 audience and peer IP and mints one only if none is live. See [Run
 programs](/gw/v1/docs/run) and [Hetzner tools](/gw/v1/docs/hcloud) for complete
-`gw run` details.
+`bx run` details.
 
 ## HTTP API
 
@@ -41,7 +41,7 @@ workspace client certificate and JSON `audience` set to one of:
 
 The response contains `id`, `token`, and `expires_at`. Pass `"reuse": true` to
 return an existing live bearer owned by the same identity and peer IP for that
-audience, extending its expiry up to `now + derived_ttl` (any extension is
+audience, extending its expiry up to `now + derived-ttl` (any extension is
 capped by the enrollment and presenting client certificate deadlines, plus the
 grant deadline for grant-bound bearers or the latest live grant deadline for
 project-wide Hetzner bearers; an already-later expiry is kept), minting a new
@@ -56,22 +56,22 @@ from the issuing identity and egress IP (`expires_at` is returned; add
 `include=value` to also receive `token`, or 404 on mismatch or expiry).
 
 Use the same egress and IP address family for issuance and proxy requests. The
-gateway binds each bearer to the TLS connection peer IP (ignoring forwarded-IP
+Baxter binds each bearer to the TLS connection peer IP (ignoring forwarded-IP
 headers); changing egress or switching between IPv4 and IPv6 returns HTTP 401,
 and clients sharing a NAT or CONNECT proxy share that IP binding. Configure the
-consuming HTTP client to trust the gateway service TLS CA:
+consuming HTTP client to trust Baxter service TLS CA:
 
 - Forwarding requests go to `/fwd/https/<upstream-host[:port]>/<upstream-path>` with the bearer in the secret's configured injection header. Uploads and responses stream concurrently on HTTP/1.x and HTTP/2. If the response finishes first, the unfinished upload stops. On HTTP/1.x, a response sent before the upload ends closes the connection after the response. With `Expect: 100-continue` on HTTP/1.x, Go cannot send early final headers while reading the upload, so the proxy stops the upload before sending the response. If the origin sends early headers but still needs the rest of the upload, omit `Expect` or use HTTP/2. Cloudflare requests use the advertised Cloudflare API base URL with `Authorization: Bearer <token>`.
 - Hetzner Cloud requests go to `/hcloud/<project>/v1` and Hetzner Storage Boxes requests go to `/hetzner/<project>/v1` with `Authorization: Bearer <token>`.
 
-`derived_ttl` (default and maximum 2 hours) is how long a bearer stays valid
-after gw issues or reuses it; it is separate from grant lifetimes, and API
+`derived-ttl` (default and maximum 2 hours) is how long a bearer stays valid
+after bx issues or reuses it; it is separate from grant lifetimes, and API
 calls made with the bearer do not extend it. A bearer initially expires at
 the earliest of
-`now + derived_ttl`, the issuing client certificate's expiry, the enrollment
+`now + derived-ttl`, the issuing client certificate's expiry, the enrollment
 deadline, and its backing grant deadline (the bound grant, or the latest live
 grant for the project on a project-wide Hetzner bearer).
-Each `"reuse": true` call extends that expiry forward up to `now + derived_ttl`,
+Each `"reuse": true` call extends that expiry forward up to `now + derived-ttl`,
 with any extension capped by the presenting client certificate's expiry, the
 enrollment deadline, and that backing grant deadline; reuse never
 shortens a bearer, so an already-later expiry is kept (proxy use does not extend

@@ -1064,7 +1064,7 @@ func evalStringLiteralOrConcat(expr ast.Expr, pkgConsts map[string]string) (stri
 func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 	repoRoot := filepath.Clean("../..")
 	scanDirs := []string{
-		filepath.Join(repoRoot, "cmd", "gateway"),
+		filepath.Join(repoRoot, "cmd", "baxter"),
 		filepath.Join(repoRoot, "internal"),
 	}
 
@@ -1124,8 +1124,8 @@ func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 		"internal/github.(Service).logWarn",
 		"internal/hcloudproxy.(Handler).logAlert",
 		"internal/hcloudproxy.(Handler).logWarn",
-		"internal/sshgw.(bastionConn).logRefused",
-		"internal/sshgw.(bastionConn).logWarn",
+		"internal/sshgw.(boxConn).logRefused",
+		"internal/sshgw.(boxConn).logWarn",
 		"internal/sshgw.(gitConn).logWarn",
 		"internal/tokenproxy.(Handler).logAlert",
 		"internal/tokenproxy.(Handler).logInfo",
@@ -1141,28 +1141,42 @@ func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 		"actor":            {},
 		"alert":            {},
 		"bearer_id":        {},
+		"capability":       {},
 		"client":           {},
 		"code":             {},
+		"confidence":       {},
 		"deadline":         {},
+		"decided_by":       {},
+		"decider":          {},
+		"decision":         {},
 		"direction":        {},
 		"exit_status":      {},
 		"expires_at":       {},
 		"expires_on":       {},
+		"fallback":         {},
 		"grant":            {},
 		"instance":         {},
+		"intent":           {},
 		"lifetime":         {},
 		"location":         {},
 		"max_lifetime":     {},
+		"model":            {},
 		"operation":        {},
+		"owner":            {},
+		"permission":       {},
 		"principal_id":     {},
 		"reason":           {},
+		"ref":              {},
 		"refresh":          {},
+		"replaced_by":      {},
+		"replaces":         {},
 		"result":           {},
 		"session":          {},
 		"sessions_revoked": {},
 		"stage":            {},
 		"status":           {},
 		"sub":              {},
+		"target":           {},
 		"tool":             {},
 		"valid_before":     {},
 	}
@@ -1175,7 +1189,7 @@ func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 			t.Errorf("allowlisted audit event %q has nil field slice (must be explicit, e.g. []string{})", name)
 		}
 		if _, seen := emitted[name]; !seen {
-			t.Errorf("allowlisted audit event %q is never emitted anywhere in cmd/gateway or internal", name)
+			t.Errorf("allowlisted audit event %q is never emitted anywhere in cmd/baxter or internal", name)
 		}
 		for _, f := range fields {
 			if _, ok := safeFieldSet[f]; !ok {
@@ -1221,7 +1235,7 @@ func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 			t.Errorf("excluded audit event %q must document a non-empty exclusion reason", name)
 		}
 		if _, seen := emitted[name]; !seen {
-			t.Errorf("excluded audit event %q is never emitted anywhere in cmd/gateway or internal", name)
+			t.Errorf("excluded audit event %q is never emitted anywhere in cmd/baxter or internal", name)
 		}
 	}
 
@@ -1389,7 +1403,8 @@ func TestUILogBackendFieldAllowlists(t *testing.T) {
 
 	log.Info("github_tool_call", "session", "sess-gh", "grant", "gr-gh", "tool", "pr_view", "status", 200, "repo", "private-org/secret-repo")
 	log.Info("git_op", "session", "sess-git", "grant", "gr-git", "repo", "private-org/secret-repo", "direction", "push", "refs", "refs/heads/agent/a/secret", "result", "ok", "exit_status", 0)
-	log.Info("ssh_bastion_channel", "session", "sess-ssh", "grant", "gr-ssh", "box", "secret-box", "account", "root", "operation", "exec", "command_bytes", 42, "exit_status", 0)
+	log.Warn("git_relay_failed", "session", "sess-git", "grant", "gr-git", "repo", "private-org/failed-repo", "direction", "fetch", "exit_status", 255, "reason", "output_incomplete", "log_id", "private-log-id")
+	log.Info("ssh_box_channel", "session", "sess-ssh", "grant", "gr-ssh", "box", "secret-box", "account", "root", "operation", "exec", "command_bytes", 42, "exit_status", 0)
 	log.Info("token_proxy_request", "session", "sess-tok", "grant", "gr-tok", "secret_name", "secret-api-key", "destination", "https://private.internal", "method", "POST", "status", 200)
 	log.Info("aws_credentials_issued", "session", "sess-aws", "grant", "gr-aws", "source_identity", "private-src", "expires_at", "2026-12-08T01:00:00Z")
 	log.Info("hcloud_proxy_request", "session", "sess-hc", "grant", "gr-hc", "project", "private-hcloud-proj", "route", "/servers", "resource_id", "9999", "status", 200)
@@ -1407,7 +1422,8 @@ func TestUILogBackendFieldAllowlists(t *testing.T) {
 		[]string{
 			"GitHub Tool Call", "sess-gh", "gr-gh", "pr_view",
 			"Git Operation", "sess-git", "gr-git", "push",
-			"SSH Bastion Channel", "sess-ssh", "gr-ssh", "exec",
+			"Git Relay Failed", "fetch", "255", "output_incomplete",
+			"SSH Box Channel", "sess-ssh", "gr-ssh", "exec",
 			"Token Proxy Request", "sess-tok", "gr-tok",
 			"AWS Credentials Issued", "sess-aws", "gr-aws",
 			"Hetzner Proxy Request", "sess-hc", "gr-hc",
@@ -1421,6 +1437,8 @@ func TestUILogBackendFieldAllowlists(t *testing.T) {
 		},
 		[]string{
 			"private-org/secret-repo",
+			"private-org/failed-repo",
+			"private-log-id",
 			"refs/heads/agent/a/secret",
 			"secret-box",
 			"secret-api-key",
@@ -1436,8 +1454,8 @@ func TestUILogBackendFieldAllowlists(t *testing.T) {
 	)
 
 	got := filterLogForUI(log.Tail())
-	if len(got) != 13 {
-		t.Fatalf("filtered count = %d, want 13", len(got))
+	if len(got) != 14 {
+		t.Fatalf("filtered count = %d, want 14", len(got))
 	}
 	for _, e := range got {
 		if slices.Equal(uiLogFields[e.Message], []string{}) {
@@ -1650,17 +1668,17 @@ listen:
   addr: 127.0.0.1:8443
   cert: /tmp/cert.pem
   key: test-tls-key
-status_page:
+status-page:
   addr: 127.0.0.1:8444
   cert: /tmp/status.crt
   key: /tmp/status.key
 idp:
   issuer: https://idp.example
-  client_id: gateway-gw1
+  client-id: gateway-gw1
 clients:
   agent-one:
-    token_hash: "` + config.HashClientToken(clientTok) + `"
-credential_groups:
+    token-hash: "` + config.HashClientToken(clientTok) + `"
+credential-groups:
   all-github: ["github:* *"]
 access:
   "gateway:sessions": ["user:approver-1", "user:viewer-only"]
@@ -1670,9 +1688,9 @@ lifetimes:
   idle: 1h
 github:
   token: ghp_test_token_value
-  ssh_key: |
+  ssh-key: |
     ` + sshKeyIndent + `
-  host_keys: ["ssh-ed25519 AAAA"]
+  host-keys: ["ssh-ed25519 AAAA"]
   identity: { name: Owner, email: owner@example.com }
 signing:
   key: |
@@ -1706,7 +1724,7 @@ signing:
 
 	// Enroll a live agent identity so we have both a real live principal/session
 	// and unvalidated attacker form strings.
-	peerReq, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, clientTok, "ws")
+	peerReq, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, clientTok)
 	liveID, err := svc.Admit(peerReq)
 	if err != nil {
 		t.Fatal(err)
@@ -1789,7 +1807,7 @@ signing:
 
 	// 2. Real reload failures carrying filesystem paths (watcher read error and
 	// namestore snapshot write failure when NameStateDir is offline).
-	const secretConfigPath = "/var/lib/gateway/secret-config-dir/gateway.sops.yaml"
+	const secretConfigPath = "/var/lib/baxter/secret-config-dir/baxter.sops.yaml"
 	if err := svc.ReloadReadResult(nil, errors.New("open "+secretConfigPath+": permission denied")); err == nil {
 		t.Fatal("expected ReloadReadResult error")
 	}
@@ -1799,7 +1817,7 @@ signing:
 	}
 	t.Cleanup(func() { _ = os.Rename(nameStateDir+".offline", nameStateDir) })
 
-	cutoffYAML := strings.Replace(string(plainYAML), "  agent-one:\n", "  agent-one:\n    identities_not_before: 2030-01-01T00:00:00Z\n", 1)
+	cutoffYAML := strings.Replace(string(plainYAML), "  agent-one:\n", "  agent-one:\n    identities-not-before: 2030-01-01T00:00:00Z\n", 1)
 	if err := svc.Reload(encryptTestSOPSYAML(t, []byte(cutoffYAML), fileKey.Recipient().String())); err == nil {
 		t.Fatal("expected Reload failure when NameStateDir is offline")
 	}
@@ -1890,7 +1908,7 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 	auth.username = "approver-1"
 	ownerCookie := signIn(t, httpClient, ts.URL, auth)
 
-	peerBeta, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokBeta, "beta-main")
+	peerBeta, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokBeta)
 	idBeta, err := svc.Admit(peerBeta)
 	if err != nil {
 		t.Fatal(err)
@@ -1936,7 +1954,7 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 	}
 
 	// Second client-beta identity for an unavailable multi-grant union vend.
-	peerBetaFail, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokBeta, "beta-fail")
+	peerBetaFail, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokBeta)
 	for _, resARN := range []string{awsRes1, awsRes2} {
 		if rec := agentControl(peerBetaFail, "/gw/v1/requests",
 			fmt.Sprintf(`{"pairs":[{"permission":"aws:assume","target":%q,"lifetime":"1h"}]}`, awsTmpl+"@"+resARN)); rec.Code != http.StatusOK {
@@ -2067,11 +2085,11 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 		}
 	}
 
-	// Denied sign-ins come from people the gateway has not authenticated, so
-	// they stay out of the gateway log window.
+	// Denied sign-ins come from people Baxter has not authenticated, so
+	// they stay out of Baxter log window.
 	for _, line := range log.Window().Lines {
 		if strings.Contains(string(line), `"msg":"ui_login_not_authorized"`) {
-			t.Fatalf("a denied sign-in entered the gateway log window: %s", line)
+			t.Fatalf("a denied sign-in entered Baxter log window: %s", line)
 		}
 	}
 
@@ -2089,7 +2107,7 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 	// refusals; if client-beta's gr_union-... rows had landed in unattributed or
 	// shared a global ring, this flood would evict them.
 	for i := range 20 {
-		peerAlpha, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokAlpha, fmt.Sprintf("alpha%d", i))
+		peerAlpha, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokAlpha)
 		for _, resARN := range []string{awsRes1, awsRes2} {
 			rec := agentControl(peerAlpha, "/gw/v1/requests",
 				fmt.Sprintf(`{"pairs":[{"permission":"aws:assume","target":%q,"lifetime":"1h"}]}`, awsTmpl+"@"+resARN))
@@ -2158,7 +2176,7 @@ func TestUILogDistinctClientsDoNotShareRing(t *testing.T) {
 			Raw:   true,
 		},
 	}
-	cfg.CredentialGroups["auto-all"] = []string{"github:read *", "token:use *"}
+	cfg.CredentialGroups["auto-all"] = []string{"github:contents:read *", "token:use *"}
 	cfg.Access["auto-all"] = &config.AccessEntry{None: true}
 	maxRaw := int32(1)
 	cfg.CredentialGroups["raw-auto"] = []string{"token:raw raw-env"}
@@ -2183,7 +2201,7 @@ func TestUILogDistinctClientsDoNotShareRing(t *testing.T) {
 
 	// 1. Honest client "boroughs_east" enrolls, acquires a token:use grant, and
 	// issues a derived bearer.
-	peerEast, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokEast, "east-main")
+	peerEast, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokEast)
 	idEast, err := svc.Admit(peerEast)
 	if err != nil {
 		t.Fatal(err)
@@ -2211,7 +2229,7 @@ func TestUILogDistinctClientsDoNotShareRing(t *testing.T) {
 
 	// Exercise both grant-end paths on boroughs_east while its 1h token:use grant
 	// keeps the authority open:
-	// (a) single-use token:raw grant (max_redemptions: 1) spent via /gw/v1/raw/redeem,
+	// (a) single-use token:raw grant (max-redemptions: 1) spent via /gw/v1/raw/redeem,
 	// (b) short-lived grant expiring on its timer (memoryCore.expireGrantContext).
 	oneRedemption := 1
 	eastRawRes, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
@@ -2281,12 +2299,12 @@ func TestUILogDistinctClientsDoNotShareRing(t *testing.T) {
 
 	// 2. Real enrollment-only churn + multi-grant RevokeIdentity teardown churn on
 	// "boroughs_west".
-	for i := range 25 {
+	for range 25 {
 		// Enrollment-only identity that never starts an authority.
-		_, _ = enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokWest, fmt.Sprintf("west-enroll-only%d", i))
+		_, _ = enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokWest)
 
 		// Active identity with 2 grants torn down via RevokeIdentity (no per-grant audit records).
-		peerWest, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokWest, fmt.Sprintf("west-active%d", i))
+		peerWest, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokWest)
 		idWest, err := svc.Admit(peerWest)
 		if err != nil {
 			t.Fatal(err)
@@ -2445,7 +2463,7 @@ func TestUILogSSHPreProofRejectionsDoNotEnterClientRing(t *testing.T) {
 	})
 
 	// Enroll enrolled.Client, acquire a box grant, and issue a real CA-signed SSH user certificate.
-	peerHonest, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token, "honest-ssh")
+	peerHonest, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token)
 	idHonest, err := svc.Admit(peerHonest)
 	if err != nil {
 		t.Fatal(err)
@@ -2513,7 +2531,7 @@ func TestUILogSSHPreProofRejectionsDoNotEnterClientRing(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 	if err := sess.RequestPty("xterm", 24, 80, nil); err == nil {
-		t.Fatal("expected pty-req refusal on bastion session")
+		t.Fatal("expected pty-req refusal on box session")
 	}
 	_ = sess.Close()
 	_ = authedClient.Close()

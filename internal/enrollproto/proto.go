@@ -1,5 +1,5 @@
 // Package enrollproto defines the dependency-neutral JSON wire types and route
-// paths shared between the gateway enrollment handlers (internal/enroll) and
+// paths shared between Baxter enrollment handlers (internal/enroll) and
 // the static gw client (internal/gwclient).
 package enrollproto
 
@@ -14,12 +14,12 @@ const (
 	RouteRenew = "/gw/v1/renew"
 
 	// EnrollmentExpiresHeader carries the authenticated identity's RFC3339Nano
-	// enrollment deadline on gateway control responses so gw can warn near expiry
+	// enrollment deadline on Baxter control responses so gw can warn near expiry
 	// without an extra capabilities round trip or a cached copy on disk.
 	EnrollmentExpiresHeader = "X-Gw-Enrollment-Expires"
 
 	// LogsTruncatedHeader is "true" on a GET /gw/v1/logs response whose
-	// 24-hour window lost its oldest lines to the gateway's size limit.
+	// 24-hour window lost its oldest lines to Baxter's size limit.
 	LogsTruncatedHeader = "X-Gw-Logs-Truncated"
 )
 
@@ -29,10 +29,10 @@ const (
 // 450 kbit/s.
 const LogsTransferTimeout = 10 * time.Minute
 
-// EnrollRequest is the JSON body for POST /gw/v1/enroll.
+// EnrollRequest is the JSON body for POST /gw/v1/enroll. Baxter
+// chooses the agent's name and returns it in EnrollResponse.Name.
 type EnrollRequest struct {
 	Origin             string `json:"origin"`
-	Slug               string `json:"slug"`
 	CSR                string `json:"csr"`
 	ExpectedIssuerSPKI string `json:"expected_issuer_spki,omitempty"`
 }

@@ -58,13 +58,13 @@ func YAML(cfg *config.AgentIdentityConfig) string {
 	indent := func(value string) string {
 		return "    " + strings.ReplaceAll(strings.TrimSuffix(value, "\n"), "\n", "\n    ")
 	}
-	yaml := fmt.Sprintf("\nagent_identity:\n  name_state_dir: %q\n  namespace_id: %q\n  # gateway-bootstrap\n  ca_cert: |\n%s\n  ca_key: |\n%s\n",
+	yaml := fmt.Sprintf("\nagent-identity:\n  name-state-dir: %q\n  namespace-id: %q\n  # baxter-bootstrap\n  ca-cert: |\n%s\n  ca-key: |\n%s\n",
 		cfg.NameStateDir, cfg.NamespaceID, indent(cfg.CACert), indent(cfg.CAKey))
 	if cfg.MaxIdentityAge != 0 {
-		yaml += fmt.Sprintf("  max_identity_age: %s\n", cfg.MaxIdentityAge.Std())
+		yaml += fmt.Sprintf("  max-identity-age: %s\n", cfg.MaxIdentityAge.Std())
 	}
 	if cfg.EnrollRateLimit != 0 {
-		yaml += fmt.Sprintf("  enroll_rate_limit: %d\n", cfg.EnrollRateLimit)
+		yaml += fmt.Sprintf("  enroll-rate-limit: %d\n", cfg.EnrollRateLimit)
 	}
 	return yaml
 }
@@ -95,10 +95,10 @@ func Certificate(t testing.TB, certificate string) *x509.Certificate {
 	return cert
 }
 
-func Request(t testing.TB, h http.Handler, origin, token, slug string) (*http.Request, enrollproto.EnrollResponse) {
+func Request(t testing.TB, h http.Handler, origin, token string) (*http.Request, enrollproto.EnrollResponse) {
 	t.Helper()
 	_, csr := CSR(t)
-	body, err := json.Marshal(enrollproto.EnrollRequest{Origin: origin, Slug: slug, CSR: csr})
+	body, err := json.Marshal(enrollproto.EnrollRequest{Origin: origin, CSR: csr})
 	if err != nil {
 		t.Fatal(err)
 	}

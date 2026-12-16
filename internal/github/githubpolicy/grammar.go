@@ -12,9 +12,9 @@ import (
 )
 
 // GitHub repository permissions mirroring GitHub's own repository permission
-// categories, plus github:read as a shorthand for all four read permissions.
+// categories.
 const (
-	PermRead              = "github:read"
+	PermFull              = "github:full"
 	PermContentsRead      = "github:contents:read"
 	PermContentsWrite     = "github:contents:write"
 	PermPullRequestsRead  = "github:pull-requests:read"
@@ -72,10 +72,9 @@ func RulePermissions(rulePerm string) []string {
 	return []string{rulePerm}
 }
 
-// IsPermission reports whether perm is a valid GitHub permission, including
-// the github:read shorthand.
+// IsPermission reports whether perm is a valid GitHub permission.
 func IsPermission(perm string) bool {
-	return perm == PermRead || IsConcretePermission(perm)
+	return IsConcretePermission(perm)
 }
 
 var (
@@ -110,6 +109,11 @@ const (
 	TargetReasonUnknownPerm    TargetReason = "unknown_permission"
 	TargetReasonInvalidSpacing TargetReason = "invalid_spacing"
 	TargetReasonEmptyRef       TargetReason = "empty_ref"
+	// TargetReasonProjectFormat: a project target is not owner/number.
+	TargetReasonProjectFormat TargetReason = "project_format"
+	// TargetReasonInvalidProjectNumber: a project number is not 1 to
+	// MaxProjectNumber in canonical decimal.
+	TargetReasonInvalidProjectNumber TargetReason = "invalid_project_number"
 )
 
 // ErrInvalidTarget is unwrapped by all *TargetError validation failures.
@@ -137,6 +141,10 @@ func (e *TargetError) Error() string {
 		return fmt.Sprintf("invalid spacing in contents:write target %q", e.Value)
 	case TargetReasonEmptyRef:
 		return fmt.Sprintf("github:contents:write target %q has an empty @<branch-pattern> or @tag:<tag-pattern>", e.Value)
+	case TargetReasonProjectFormat:
+		return fmt.Sprintf("project target must be owner/number (got %q)", e.Value)
+	case TargetReasonInvalidProjectNumber:
+		return fmt.Sprintf("invalid project number %q", e.Value)
 	default:
 		return fmt.Sprintf("invalid repo target %q", e.Value)
 	}
@@ -208,8 +216,12 @@ func ParseRepoTarget(raw string) (grantval.Target, error) {
 
 // ParsePairTarget strictly validates and canonicalizes a GitHub target for perm.
 // Only github:contents:write accepts branch/tag patterns and delete/update
-// options; all other GitHub permissions accept bare owner/name only.
+// options; the project permissions take owner/number; all other GitHub
+// permissions accept bare owner/name only.
 func ParsePairTarget(perm, raw string) (grantval.Target, error) {
+	if IsProjectPermission(perm) {
+		return ParseProjectTarget(raw)
+	}
 	if !IsPermission(perm) {
 		return grantval.Target{}, &TargetError{Reason: TargetReasonUnknownPerm, Value: perm}
 	}
@@ -466,6 +478,9 @@ func ValidateUTF8TagName(tag string) error {
 //   - write implies read within each category on the same repository (mirroring
 //     GitHub, including any github:contents:write pattern covering github:contents:read).
 func Covers(held, req grantval.Pair) bool {
+	if IsProjectPermission(held.Permission) {
+		return coversProject(held, req)
+	}
 	if !IsConcretePermission(held.Permission) || !IsConcretePermission(req.Permission) {
 		return false
 	}

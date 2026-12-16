@@ -1,6 +1,11 @@
 // Package githubapi defines the typed agent GitHub wire contract.
 package githubapi
 
+import (
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
+)
+
 const (
 	Prefix          = "/gw/v1/github/"
 	PRCreate        = "pr-create"
@@ -17,6 +22,7 @@ const (
 	IssueCreate     = "issue-create"
 	IssueComment    = "issue-comment"
 	IssueSetState   = "issue-set-state"
+	IssueEdit       = "issue-edit"
 	CIRuns          = "ci-runs"
 	CIRunView       = "ci-run-view"
 	CILog           = "ci-log"
@@ -33,6 +39,12 @@ type ViewInput struct {
 	// it the result has none; GitHub serves checks only to credentials that
 	// may read them.
 	IncludeChecks bool `json:"include_checks,omitzero"`
+	// OmitReviewRequests leaves a pull request's review requests out, for
+	// reads that do not show them (pr checks, pr merge, pr view --json
+	// without reviewRequests). gh selects review requests only for those
+	// that show them, and GitHub refuses the team reviewers in them to a
+	// classic token without the read:org scope.
+	OmitReviewRequests bool `json:"omit_review_requests,omitzero"`
 }
 
 type PRCreateInput struct {
@@ -42,6 +54,9 @@ type PRCreateInput struct {
 	Head  string  `json:"head"`
 	Base  string  `json:"base,omitempty"`
 	Draft bool    `json:"draft,omitzero"`
+	// Projects are the titles of projects to add the pull request to, as
+	// gh's --project names them.
+	Projects []string `json:"projects,omitempty"`
 }
 
 type PREditInput struct {
@@ -51,6 +66,10 @@ type PREditInput struct {
 	Body   *string `json:"body,omitzero"`
 	State  string  `json:"state,omitempty"`
 	Draft  *bool   `json:"draft,omitzero"`
+	// AddProjects and RemoveProjects are project titles, as gh's
+	// --add-project and --remove-project name them.
+	AddProjects    []string `json:"add_projects,omitempty"`
+	RemoveProjects []string `json:"remove_projects,omitempty"`
 }
 
 type CommentInput struct {
@@ -91,6 +110,18 @@ type IssueCreateInput struct {
 	Title  string   `json:"title"`
 	Body   *string  `json:"body"`
 	Labels []string `json:"labels,omitempty"`
+	// Projects are the titles of projects to add the issue to, as gh's
+	// --project names them.
+	Projects []string `json:"projects,omitempty"`
+}
+
+// IssueEditInput edits the projects of an issue, as gh's issue edit
+// --add-project and --remove-project do.
+type IssueEditInput struct {
+	Repo           string   `json:"repo"`
+	Number         int      `json:"number"`
+	AddProjects    []string `json:"add_projects,omitempty"`
+	RemoveProjects []string `json:"remove_projects,omitempty"`
 }
 
 type IssueSetStateInput struct {
@@ -199,39 +230,70 @@ type CILogResult struct {
 	Stop *CILogStop `json:"stop,omitempty"`
 }
 
+// CILogStopReason classifies why a GitHub CI log stream stopped early.
+type CILogStopReason string
+
 // CILogStop is the error gh 2.107.0 `run view --log` fails with after
 // printing the logs before it.
 type CILogStop struct {
-	Reason string `json:"reason"`
+	Reason CILogStopReason `json:"reason"`
 	// JobID is the job whose log download failed, for CILogStopLogNotFound
 	// and CILogStopGatewayError.
 	JobID int64 `json:"job_id,omitzero"`
-	// Status and Code are the gateway error for CILogStopGatewayError.
-	Status int    `json:"status,omitzero"`
-	Code   string `json:"code,omitempty"`
+	// Status and Code are Baxter error for CILogStopGatewayError.
+	Status int          `json:"status,omitzero"`
+	Code   errcode.Code `json:"code,omitzero"`
+	// RawCode preserves an unrecognized wire code from a newer server for
+	// display when Code is zero.
+	RawCode string `json:"-"`
 	// RetryAfter is the wait in seconds GitHub asked for, for a
 	// CILogStopGatewayError that is a rate limit.
 	RetryAfter int `json:"retry_after,omitzero"`
+}
+
+// UnmarshalJSON decodes CILogStop leniently with respect to Code so an
+// unrecognized error code from a newer server does not fail log decoding.
+func (s *CILogStop) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Reason     CILogStopReason `json:"reason"`
+		JobID      int64           `json:"job_id,omitzero"`
+		Status     int             `json:"status,omitzero"`
+		Code       string          `json:"code,omitempty"`
+		RetryAfter int             `json:"retry_after,omitzero"`
+	}
+	if err := strictjson.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	parsed, _ := errcode.Parse(wire.Code)
+	*s = CILogStop{
+		Reason:     wire.Reason,
+		JobID:      wire.JobID,
+		Status:     wire.Status,
+		Code:       parsed,
+		RawCode:    wire.Code,
+		RetryAfter: wire.RetryAfter,
+	}
+	return nil
 }
 
 // CILogStop reasons.
 const (
 	// CILogStopInvalidUTF8: a log has an invalid UTF-8 sequence near its
 	// end (gh: "invalid UTF-8 string").
-	CILogStopInvalidUTF8 = "invalid_utf8"
+	CILogStopInvalidUTF8 CILogStopReason = "invalid_utf8"
 	// CILogStopShortSource: a log has an invalid UTF-8 sequence too far
 	// from its end for gh's 4096-byte transform buffer: more than 4096
 	// bytes from it on, or exactly 4096 when the log's source reports its
 	// end only after its last bytes (ghtext.ReaderBytes) (gh: "transform:
 	// short source buffer").
-	CILogStopShortSource = "short_source_buffer"
+	CILogStopShortSource CILogStopReason = "short_source_buffer"
 	// CILogStopLogNotFound: GitHub's API, or the log storage it redirects
 	// to, answered 404 for the log of a job the run's log archive has no
 	// file for (gh: "log not found: <job ID>").
-	CILogStopLogNotFound = "log_not_found"
+	CILogStopLogNotFound CILogStopReason = "log_not_found"
 	// CILogStopGatewayError: the log download of such a job failed
-	// otherwise; Status and Code are the gateway error for the failure.
-	CILogStopGatewayError = "gateway_error"
+	// otherwise; Status and Code are Baxter error for the failure.
+	CILogStopGatewayError CILogStopReason = "gateway_error"
 )
 
 type CIRerunResult struct {

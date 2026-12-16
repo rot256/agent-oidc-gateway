@@ -149,7 +149,7 @@ func ParseHetznerProjectTarget(raw string, allowLabel bool, cat *grantval.Catalo
 			return grantval.Target{}, fmt.Errorf("unknown hetzner project %q", project)
 		}
 		if !slices.Contains(keys, labelKey) {
-			return grantval.Target{}, fmt.Errorf("label key %q is not configured in hetzner.projects.%s.scope_label_keys", labelKey, project)
+			return grantval.Target{}, fmt.Errorf("label key %q is not configured in hetzner.projects.%s.scope-label-keys", labelKey, project)
 		}
 	}
 	if !ValidHetznerLabelValue(labelVal, false) {

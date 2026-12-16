@@ -27,6 +27,7 @@ import (
 	"github.com/getsops/sops/v3/keyservice"
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
 	"github.com/rot256/age-plugin-sym/sym"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"golang.org/x/crypto/ssh"
 
@@ -136,22 +137,22 @@ func sampleConfigYAML(t *testing.T, githubKeyPEM, signKeyPEM string) []byte {
 	return []byte(`instance: gw1
 listen:
   addr: 100.64.0.10:8443
-  cert: /etc/gateway/tls/cert.pem
+  cert: /etc/baxter/tls/cert.pem
   key: test-tls-private-key-pem
-status_page:
+status-page:
   addr: 100.64.0.10:8444
-  cert: /etc/gateway/certs/ui.example.internal.crt
-  key: /etc/gateway/certs/ui.example.internal.key
+  cert: /etc/baxter/certs/ui.example.internal.crt
+  key: /etc/baxter/certs/ui.example.internal.key
 idp:
   issuer: https://idp.example.com
-  client_id: gateway-gw1
-  client_secret: test-idp-secret
+  client-id: gateway-gw1
+  client-secret: test-idp-secret
 clients:
   claude:
-    token_hash: "` + HashClientToken("gwc_sample_config_test_token_0123456789") + `"
+    token-hash: "` + HashClientToken("gwc_sample_config_test_token_0123456789") + `"
 unlock:
   - "user:alice"
-credential_groups:
+credential-groups:
   all-github: ["github:* acme/*"]
   boxes: ["ssh:box1:agent"]
   inference: ["token:use openai"]
@@ -165,23 +166,23 @@ lifetimes:
   idle: 12h
 github:
   token: ghp_test_token_value
-  ssh_key: |
+  ssh-key: |
 ` + indent(githubKeyPEM) + `
-  host_keys:
+  host-keys:
     - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
   identity:
     name: Alice Example
     email: alice@example.com
   repos:
     acme/infra:
-      allowed_bases: [main]
+      allowed-bases: [main]
 signing:
   key: |
 ` + indent(signKeyPEM) + `
 boxes:
   box1:
     host: box1.example.internal:22
-    host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBox1HostKey"
+    host-key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBox1HostKey"
     accounts:
       agent:
         key: test-box-agent-ssh-key
@@ -441,7 +442,7 @@ func TestParseStrictDerivedTTL(t *testing.T) {
 		t.Run(test.value, func(t *testing.T) {
 			raw := base
 			if test.value != "" {
-				raw = strings.Replace(base, "lifetimes:\n", "lifetimes:\n  derived_ttl: "+test.value+"\n", 1)
+				raw = strings.Replace(base, "lifetimes:\n", "lifetimes:\n  derived-ttl: "+test.value+"\n", 1)
 			}
 			cfg, err := ParseStrict([]byte(raw))
 			if test.want == 0 {
@@ -453,6 +454,66 @@ func TestParseStrictDerivedTTL(t *testing.T) {
 				}
 			} else if err != nil || cfg.Lifetimes.EffectiveDerivedTTL() != test.want {
 				t.Fatalf("derived TTL differs from %v: %v", test.want, err)
+			}
+		})
+	}
+}
+
+func TestCloudflareTokenLifetimeValidation(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	base := string(sampleConfigYAML(t, ghKey, signKey)) + `
+cloudflare:
+  account-id: 0123456789abcdef0123456789abcdef
+  api-token: cfat-minting-token
+  egress-ips:
+    - 192.0.2.10
+  scopes:
+    dns:
+      permission-groups: ["DNS Write"]
+`
+
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", cloudflare.DefaultTokenLifetime},
+		{"2m", 2 * time.Minute},
+		{"10m", 10 * time.Minute},
+		{"45m", 45 * time.Minute},
+		{"12h", 12 * time.Hour},
+		{"1m59s", 0},
+		{"1m", 0},
+		{"0s", 0},
+		{"-5m", 0},
+		{"12h1s", 0},
+		{"1d", 0},
+		{"null", 0},
+		{"~", 0},
+		{"''", 0},
+		{"invalid", 0},
+		{"[]", 0},
+		{"{}", 0},
+		{"true", 0},
+		{"42", 0},
+		{"999999999999999999999999h", 0},
+		{"!custom 10m", 0},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			raw := base
+			if tc.value != "" {
+				raw = strings.Replace(base, "cloudflare:\n", "cloudflare:\n  token-lifetime: "+tc.value+"\n", 1)
+			}
+			cfg, err := ParseStrict([]byte(raw))
+			if tc.want == 0 {
+				if !errors.Is(err, cloudflare.ErrInvalidTokenLifetime) {
+					t.Fatalf("token-lifetime=%q error = %v, want errors.Is(_, cloudflare.ErrInvalidTokenLifetime)", tc.value, err)
+				}
+				if diag := cfgval.Diagnostic(err, "fallback").Error(); diag == "fallback" || !strings.Contains(diag, "cloudflare.token-lifetime") {
+					t.Fatalf("token-lifetime=%q diagnostic = %q, want typed cloudflare.token-lifetime diagnostic", tc.value, diag)
+				}
+			} else if err != nil || cfg.Cloudflare.EffectiveTokenLifetime() != tc.want {
+				t.Fatalf("token-lifetime=%q got %v, err=%v, want %v", tc.value, cfg, err, tc.want)
 			}
 		})
 	}
@@ -501,10 +562,10 @@ func TestParseStrict_RejectsUnknownDuplicateAndMissingFields(t *testing.T) {
 		t.Fatalf("duplicate key safe diagnostic should not echo key name: %v", dupErr)
 	}
 
-	// Missing required field (idp.client_id).
-	missing := strings.Replace(valid, "  client_id: gateway-gw1\n", "", 1)
-	if _, err := ParseStrict([]byte(missing)); err == nil || !strings.Contains(err.Error(), "idp.client_id") {
-		t.Fatalf("expected missing idp.client_id error, got: %v", err)
+	// Missing required field (idp.client-id).
+	missing := strings.Replace(valid, "  client-id: gateway-gw1\n", "", 1)
+	if _, err := ParseStrict([]byte(missing)); err == nil || !strings.Contains(err.Error(), "idp.client-id") {
+		t.Fatalf("expected missing idp.client-id error, got: %v", err)
 	}
 
 	// Default GitHub API base URL and strict validation of overrides.
@@ -515,17 +576,17 @@ func TestParseStrict_RejectsUnknownDuplicateAndMissingFields(t *testing.T) {
 	if cfgDefault.GitHub.EffectiveAPIBaseURL() != githubpolicy.DefaultGitHubAPIBaseURL {
 		t.Fatalf("EffectiveAPIBaseURL = %q, want %q", cfgDefault.GitHub.EffectiveAPIBaseURL(), githubpolicy.DefaultGitHubAPIBaseURL)
 	}
-	withBase := strings.Replace(valid, "  token: ghp_test_token_value\n", "  token: ghp_test_token_value\n  api_base_url: https://api.github.example.internal\n", 1)
+	withBase := strings.Replace(valid, "  token: ghp_test_token_value\n", "  token: ghp_test_token_value\n  api-base-url: https://api.github.example.internal\n", 1)
 	cfgOverride, err := ParseStrict([]byte(withBase))
 	if err != nil {
-		t.Fatalf("ParseStrict with valid api_base_url failed: %v", err)
+		t.Fatalf("ParseStrict with valid api-base-url failed: %v", err)
 	}
 	if cfgOverride.GitHub.EffectiveAPIBaseURL() != "https://api.github.example.internal" {
 		t.Fatalf("EffectiveAPIBaseURL override = %q", cfgOverride.GitHub.EffectiveAPIBaseURL())
 	}
-	badBase := strings.Replace(valid, "  token: ghp_test_token_value\n", "  token: ghp_test_token_value\n  api_base_url: http://api.github.example.internal\n", 1)
+	badBase := strings.Replace(valid, "  token: ghp_test_token_value\n", "  token: ghp_test_token_value\n  api-base-url: http://api.github.example.internal\n", 1)
 	if _, err := ParseStrict([]byte(badBase)); err == nil {
-		t.Fatalf("expected non-HTTPS github.api_base_url to fail ParseStrict")
+		t.Fatalf("expected non-HTTPS github.api-base-url to fail ParseStrict")
 	}
 }
 
@@ -667,7 +728,7 @@ func TestDecryptAndLoad_TwoOfTwoFileAndPassphraseIdentity(t *testing.T) {
 		},
 	}
 
-	// 1. Without a passphrase, returns ErrPassphraseRequired (gateway starts locked).
+	// 1. Without a passphrase, returns ErrPassphraseRequired (Baxter starts locked).
 	if _, err := DecryptAndLoad(enc, baseOpts); !errors.Is(err, ErrPassphraseRequired) {
 		t.Fatalf("expected ErrPassphraseRequired without passphrase, got: %v", err)
 	}
@@ -739,7 +800,7 @@ func TestParseStrict_CredentialGroupsAndAccessList(t *testing.T) {
 	signKey, _ := testSSHPrivateKeyPEM(t)
 	raw := string(sampleConfigYAML(t, ghKey, signKey))
 	raw = strings.Replace(raw,
-		`credential_groups:
+		`credential-groups:
   all-github: ["github:* acme/*"]
   boxes: ["ssh:box1:agent"]
   inference: ["token:use openai"]
@@ -749,7 +810,7 @@ access:
   all-github: ["user:alice"]
   boxes: ["user:alice"]
   inference: ["user:alice"]`,
-		`credential_groups:
+		`credential-groups:
   github-write: ["github:contents:write acme/*@agent/{agent}/*", "github:pull-requests:write acme/*"]
   boxes: ["ssh:box1:agent"]
   inference: ["token:use openai"]
@@ -764,7 +825,7 @@ access:
 
 	cfg, err := ParseStrict([]byte(raw))
 	if err != nil {
-		t.Fatalf("ParseStrict with credential_groups and access failed: %v", err)
+		t.Fatalf("ParseStrict with credential-groups and access failed: %v", err)
 	}
 	if !cfg.HasBuiltinPermission(BuiltinPermSessions, "alice", nil) || !cfg.HasBuiltinPermission(BuiltinPermSessions, "bob", []string{"gateway-ops"}) {
 		t.Errorf("expected gateway:sessions for alice and idp:gateway-ops")
@@ -862,7 +923,7 @@ func TestEmptyPassphraseUnlockAndRepoCaseDuplicates(t *testing.T) {
 	}
 	dupCase := strings.Replace(string(plain),
 		"    acme/infra:\n",
-		"    Acme/Infra:\n      allowed_bases: [main]\n    acme/infra:\n",
+		"    Acme/Infra:\n      allowed-bases: [main]\n    acme/infra:\n",
 		1,
 	)
 	if _, err := ParseStrict([]byte(dupCase)); err == nil || !strings.Contains(errCauseText(err), "duplicate github.repos") {
@@ -896,10 +957,10 @@ func TestIDPConfigValidation(t *testing.T) {
 	signKey, _ := testSSHPrivateKeyPEM(t)
 	plain := string(sampleConfigYAML(t, ghKey, signKey))
 
-	// Public client (no client_secret), path-based issuer, custom groups_claim and unique username_claim.
+	// Public client (no client-secret), path-based issuer, custom groups-claim and unique username-claim.
 	publicYAML := strings.Replace(plain,
-		"idp:\n  issuer: https://idp.example.com\n  client_id: gateway-gw1\n  client_secret: test-idp-secret",
-		"idp:\n  issuer: https://idp.example.com/realms/gateway\n  client_id: gateway-gw1\n  groups_claim: roles\n  username_claim: preferred_username\n  username_claim_unique: true",
+		"idp:\n  issuer: https://idp.example.com\n  client-id: gateway-gw1\n  client-secret: test-idp-secret",
+		"idp:\n  issuer: https://idp.example.com/realms/gateway\n  client-id: gateway-gw1\n  groups-claim: roles\n  username-claim: preferred_username\n  username-claim-unique: true",
 		1,
 	)
 	cfg, err := ParseStrict([]byte(publicYAML))
@@ -915,10 +976,10 @@ func TestIDPConfigValidation(t *testing.T) {
 		}
 	}
 
-	// username_claim != sub without username_claim_unique: true is refused.
-	unsafeYAML := strings.Replace(publicYAML, "  username_claim_unique: true\n", "", 1)
-	if _, err := ParseStrict([]byte(unsafeYAML)); err == nil || !strings.Contains(err.Error(), "username_claim_unique") {
-		t.Fatalf("expected username_claim_unique error, got %v", err)
+	// username-claim != sub without username-claim-unique: true is refused.
+	unsafeYAML := strings.Replace(publicYAML, "  username-claim-unique: true\n", "", 1)
+	if _, err := ParseStrict([]byte(unsafeYAML)); err == nil || !strings.Contains(err.Error(), "username-claim-unique") {
+		t.Fatalf("expected username-claim-unique error, got %v", err)
 	}
 }
 
@@ -937,7 +998,7 @@ func TestSSHConfigAndBoxPortValidation(t *testing.T) {
 	}
 
 	base := string(sampleConfigYAML(t, ghKey, signKey))
-	withSSH := base + "\nssh:\n  addr: 127.0.0.1:2222\n  host_key: |\n" + indent(hostKey) + "\n  ca_key: |\n" + indent(caKey) + "\n"
+	withSSH := base + "\nssh:\n  addr: 127.0.0.1:2222\n  host-key: |\n" + indent(hostKey) + "\n  ca-key: |\n" + indent(caKey) + "\n"
 	withSSH = strings.Replace(withSSH,
 		"    host: box1.example.internal:22\n",
 		"    host: box1.example.internal\n    port: 2222\n",
@@ -978,15 +1039,15 @@ func TestSSHConfigAndBoxPortValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	ecdsaPEM := string(pem.EncodeToMemory(ecdsaBlock))
-	badHostKey := base + "\nssh:\n  addr: 127.0.0.1:2222\n  host_key: |\n" + indent(ecdsaPEM) + "\n  ca_key: |\n" + indent(caKey) + "\n"
+	badHostKey := base + "\nssh:\n  addr: 127.0.0.1:2222\n  host-key: |\n" + indent(ecdsaPEM) + "\n  ca-key: |\n" + indent(caKey) + "\n"
 	if _, err := ParseStrict([]byte(badHostKey)); err == nil || !strings.Contains(errCauseText(err), "Ed25519") {
 		t.Fatalf("expected Ed25519 host key error, got %v (cause: %s)", err, errCauseText(err))
 	}
 
-	// Partial ssh block missing ca_key must be rejected.
-	missingCA := base + "\nssh:\n  addr: 127.0.0.1:2222\n  host_key: |\n" + indent(hostKey) + "\n"
-	if _, err := ParseStrict([]byte(missingCA)); err == nil || !strings.Contains(errCauseText(err), "ssh.ca_key") {
-		t.Fatalf("expected missing ssh.ca_key error, got %v (cause: %s)", err, errCauseText(err))
+	// Partial ssh block missing ca-key must be rejected.
+	missingCA := base + "\nssh:\n  addr: 127.0.0.1:2222\n  host-key: |\n" + indent(hostKey) + "\n"
+	if _, err := ParseStrict([]byte(missingCA)); err == nil || !strings.Contains(errCauseText(err), "ssh.ca-key") {
+		t.Fatalf("expected missing ssh.ca-key error, got %v (cause: %s)", err, errCauseText(err))
 	}
 }
 
@@ -1139,13 +1200,13 @@ func TestAWSSourceIPsStrictYAMLAndReloadValidation(t *testing.T) {
 	policy := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}`
 
 	withAWS := func(extra string) []byte {
-		return []byte(base + "\naws:\n  region: us-east-1\n  templates:\n    read:\n      role_arn: arn:aws:iam::123456789012:role/read\n      session_policy: '" + policy + "'\n" + extra)
+		return []byte(base + "\naws:\n  region: us-east-1\n  templates:\n    read:\n      role-arn: arn:aws:iam::123456789012:role/read\n      session-policy: '" + policy + "'\n" + extra)
 	}
 
-	valid := withAWS("      source_ips: [\"2606:2800:0220:0000::/48\", \"93.184.216.0/24\"]\n      source_ip_from_agent: true\n")
+	valid := withAWS("      source-ips: [\"2606:2800:0220:0000::/48\", \"93.184.216.0/24\"]\n      source-ip-from-agent: true\n")
 	cfg, err := ParseStrict(valid)
 	if err != nil {
-		t.Fatalf("ParseStrict valid aws source_ips: %v", err)
+		t.Fatalf("ParseStrict valid aws source-ips: %v", err)
 	}
 	tmpl := cfg.AWS.Templates["read"]
 	if !tmpl.EffectiveSourceIPFromAgent() || strings.Join(tmpl.SourceIPs, ",") != "93.184.216.0/24,2606:2800:220::/48" {
@@ -1164,14 +1225,14 @@ func TestAWSSourceIPsStrictYAMLAndReloadValidation(t *testing.T) {
 	defer retained.Close()
 
 	for name, extra := range map[string]string{
-		"empty entry":         "      source_ips: [\"\"]\n",
-		"slash zero ipv4":     "      source_ips: [\"0.0.0.0/0\"]\n",
-		"slash zero ipv6":     "      source_ips: [\"::/0\"]\n",
-		"host bits set":       "      source_ips: [\"93.184.216.5/24\"]\n",
-		"canonical duplicate": "      source_ips: [\"2606:2800:0220::/48\", \"2606:2800:220::/48\"]\n",
-		"private ipv4":        "      source_ips: [\"10.0.0.0/8\"]\n",
-		"cgnat":               "      source_ips: [\"100.64.0.0/10\"]\n",
-		"documentation":       "      source_ips: [\"203.0.113.0/24\"]\n",
+		"empty entry":         "      source-ips: [\"\"]\n",
+		"slash zero ipv4":     "      source-ips: [\"0.0.0.0/0\"]\n",
+		"slash zero ipv6":     "      source-ips: [\"::/0\"]\n",
+		"host bits set":       "      source-ips: [\"93.184.216.5/24\"]\n",
+		"canonical duplicate": "      source-ips: [\"2606:2800:0220::/48\", \"2606:2800:220::/48\"]\n",
+		"private ipv4":        "      source-ips: [\"10.0.0.0/8\"]\n",
+		"cgnat":               "      source-ips: [\"100.64.0.0/10\"]\n",
+		"documentation":       "      source-ips: [\"203.0.113.0/24\"]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			bad := withAWS(extra)
@@ -1185,7 +1246,7 @@ func TestAWSSourceIPsStrictYAMLAndReloadValidation(t *testing.T) {
 		})
 	}
 
-	// Default source_ip_from_agent tri-state: omitted -> true, explicit true -> true, explicit false -> false.
+	// Default source-ip-from-agent tri-state: omitted -> true, explicit true -> true, explicit false -> false.
 	for _, tc := range []struct {
 		name      string
 		extra     string
@@ -1193,9 +1254,9 @@ func TestAWSSourceIPsStrictYAMLAndReloadValidation(t *testing.T) {
 		wantLock  bool
 	}{
 		{name: "unset defaults to bound", extra: "", wantAgent: true, wantLock: true},
-		{name: "explicit true", extra: "      source_ip_from_agent: true\n", wantAgent: true, wantLock: true},
-		{name: "explicit false without source_ips is unbound", extra: "      source_ip_from_agent: false\n", wantAgent: false, wantLock: false},
-		{name: "explicit false with source_ips is fixed locked", extra: "      source_ip_from_agent: false\n      source_ips: [\"93.184.216.0/24\"]\n", wantAgent: false, wantLock: true},
+		{name: "explicit true", extra: "      source-ip-from-agent: true\n", wantAgent: true, wantLock: true},
+		{name: "explicit false without source-ips is unbound", extra: "      source-ip-from-agent: false\n", wantAgent: false, wantLock: false},
+		{name: "explicit false with source-ips is fixed locked", extra: "      source-ip-from-agent: false\n      source-ips: [\"93.184.216.0/24\"]\n", wantAgent: false, wantLock: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := ParseStrict(withAWS(tc.extra))
@@ -1212,7 +1273,7 @@ func TestAWSSourceIPsStrictYAMLAndReloadValidation(t *testing.T) {
 	// Oversized policy on a default (bound) template must fail both load and reload
 	// with a diagnostic naming the template and the fix.
 	bigPolicy := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::b/` + strings.Repeat("a", 2000) + `"}]}`
-	bigYAML := []byte(base + "\naws:\n  region: us-east-1\n  templates:\n    oversized-role:\n      role_arn: arn:aws:iam::123456789012:role/oversized\n      session_policy: '" + bigPolicy + "'\n")
+	bigYAML := []byte(base + "\naws:\n  region: us-east-1\n  templates:\n    oversized-role:\n      role-arn: arn:aws:iam::123456789012:role/oversized\n      session-policy: '" + bigPolicy + "'\n")
 	if _, err := ParseStrict(bigYAML); err == nil {
 		t.Fatal("ParseStrict accepted oversized default-bound AWS template")
 	} else if !strings.Contains(err.Error(), "oversized-role") || !strings.Contains(err.Error(), "shorten the policy") {
@@ -1225,8 +1286,8 @@ func TestAWSSourceIPsStrictYAMLAndReloadValidation(t *testing.T) {
 		t.Fatalf("Reload oversized error = %q, want template name and fix", err.Error())
 	}
 
-	// Setting source_ip_from_agent: false allows the oversized unlocked template to load.
-	bigUnbound := append(append([]byte(nil), bigYAML...), []byte("      source_ip_from_agent: false\n")...)
+	// Setting source-ip-from-agent: false allows the oversized unlocked template to load.
+	bigUnbound := append(append([]byte(nil), bigYAML...), []byte("      source-ip-from-agent: false\n")...)
 	if _, err := ParseStrict(bigUnbound); err != nil {
 		t.Fatalf("ParseStrict rejected oversized explicitly unbound template: %v", err)
 	}
@@ -1278,7 +1339,7 @@ func TestUnknownConfigKeysAndRulesRejected(t *testing.T) {
 		{
 			name: "github_repos_protected_paths",
 			mutate: func(s string) string {
-				return strings.Replace(s, "      allowed_bases: [main]\n", "      protected_paths: [secrets/]\n      allowed_bases: [main]\n", 1)
+				return strings.Replace(s, "      allowed-bases: [main]\n", "      protected_paths: [secrets/]\n      allowed-bases: [main]\n", 1)
 			},
 		},
 	}
@@ -1313,12 +1374,12 @@ func TestConfigCredentialSummariesIncludesAWS(t *testing.T) {
 	signKey, _ := testSSHPrivateKeyPEM(t)
 	raw := append(sampleConfigYAML(t, ghKey, signKey), []byte(`aws:
   region: us-east-1
-  access_key_id: AKIAEXAMPLE
-  secret_access_key: test-secret
+  access-key-id: AKIAEXAMPLE
+  secret-access-key: test-secret
   templates:
     read:
-      role_arn: arn:aws:iam::123456789012:role/read
-      session_policy: '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}'
+      role-arn: arn:aws:iam::123456789012:role/read
+      session-policy: '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}'
 `)...)
 	cfg, err := ParseStrict(raw)
 	if err != nil {
@@ -1358,11 +1419,15 @@ func TestParseStrictErrorsNeverEchoDecryptedValues(t *testing.T) {
 	}{
 		{
 			name: "invalid_duration",
-			raw:  strings.Replace(base, "lifetimes:\n", "lifetimes:\n  derived_ttl: "+secretCanary+"\n", 1),
+			raw:  strings.Replace(base, "lifetimes:\n", "lifetimes:\n  derived-ttl: "+secretCanary+"\n", 1),
+		},
+		{
+			name: "invalid_cloudflare_token_lifetime",
+			raw:  base + "\ncloudflare:\n  account-id: 0123456789abcdef0123456789abcdef\n  api-token: tok\n  egress-ips: [192.0.2.10]\n  token-lifetime: " + secretCanary + "\n  scopes:\n    dns:\n      permission-groups: [\"DNS Write\"]\n",
 		},
 		{
 			name: "invalid_agent_port",
-			raw:  base + "\nagent:\n  ssh_port: " + secretCanary + "\n",
+			raw:  base + "\nagent:\n  ssh-port: " + secretCanary + "\n",
 		},
 		{
 			name: "yaml_type_mismatch",
@@ -1400,12 +1465,12 @@ func TestParseStrictEmptyAllowedBasesRejected(t *testing.T) {
 		name        string
 		replacement string
 	}{
-		{name: "empty_list", replacement: "    Acme/Infra:\n      allowed_bases: []\n"},
-		{name: "null_value", replacement: "    Acme/Infra:\n      allowed_bases: null\n"},
-		{name: "bare_null", replacement: "    Acme/Infra:\n      allowed_bases:\n"},
+		{name: "empty_list", replacement: "    Acme/Infra:\n      allowed-bases: []\n"},
+		{name: "null_value", replacement: "    Acme/Infra:\n      allowed-bases: null\n"},
+		{name: "bare_null", replacement: "    Acme/Infra:\n      allowed-bases:\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mutated := strings.Replace(base, "    acme/infra:\n      allowed_bases: [main]\n", tc.replacement, 1)
+			mutated := strings.Replace(base, "    acme/infra:\n      allowed-bases: [main]\n", tc.replacement, 1)
 			if mutated == base {
 				t.Fatal("mutation did not change base config")
 			}
@@ -1420,11 +1485,11 @@ func TestParseStrictEmptyAllowedBasesRejected(t *testing.T) {
 		})
 	}
 
-	// Omitting allowed_bases remains valid and leaves AllowedBases nil.
-	omitted := strings.Replace(base, "    acme/infra:\n      allowed_bases: [main]\n", "    acme/infra: {}\n", 1)
+	// Omitting allowed-bases remains valid and leaves AllowedBases nil.
+	omitted := strings.Replace(base, "    acme/infra:\n      allowed-bases: [main]\n", "    acme/infra: {}\n", 1)
 	cfg, err := ParseStrict([]byte(omitted))
 	if err != nil {
-		t.Fatalf("ParseStrict(omitted allowed_bases) = %v, want nil", err)
+		t.Fatalf("ParseStrict(omitted allowed-bases) = %v, want nil", err)
 	}
 	if cfg.GitHub.Repos["acme/infra"].AllowedBases != nil {
 		t.Fatalf("AllowedBases = %#v, want nil", cfg.GitHub.Repos["acme/infra"].AllowedBases)
@@ -1445,8 +1510,8 @@ func TestParseStrictInvalidGitHubRepoKeysRejected(t *testing.T) {
 		{name: "zwj_rune", key: "acme/in\u200dfra"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			replacement := "    \"" + tc.key + "\":\n      allowed_bases: [main]\n"
-			mutated := strings.Replace(base, "    acme/infra:\n      allowed_bases: [main]\n", replacement, 1)
+			replacement := "    \"" + tc.key + "\":\n      allowed-bases: [main]\n"
+			mutated := strings.Replace(base, "    acme/infra:\n      allowed-bases: [main]\n", replacement, 1)
 			if mutated == base {
 				t.Fatal("mutation did not change base config")
 			}

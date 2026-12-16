@@ -26,7 +26,7 @@ func TestHCloudServiceCAIsAdditive(t *testing.T) {
 	settings := map[string]string{EnvServiceCAFile: service, "SSL_CERT_FILE": custom}
 	bundle, err := serviceCABundle(makeMapGetenv(settings))
 	if err != nil || !bytes.Equal(bundle, want) {
-		t.Fatal("expected caller roots and only public gateway certificate material")
+		t.Fatal("expected caller roots and only public Baxter certificate material")
 	}
 	refreshed := filepath.Join(dir, "bundle.pem")
 	if err := os.WriteFile(refreshed, bundle, 0o600); err != nil {
@@ -46,6 +46,6 @@ func TestHCloudServiceCAIsAdditive(t *testing.T) {
 	}
 	settings[EnvServiceCAFile] = filepath.Join(dir, "missing.pem")
 	if _, err := serviceCABundle(makeMapGetenv(settings)); err == nil {
-		t.Fatal("accepted a missing gateway service CA")
+		t.Fatal("accepted a missing Baxter service CA")
 	}
 }

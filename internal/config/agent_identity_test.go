@@ -32,12 +32,12 @@ func TestDuplicateClientTokenHashRejected(t *testing.T) {
 	dupToken := "gwc_shared_secret_token_value_should_never_echA"
 	dupHash := HashClientToken(dupToken)
 	yamlWithDup := baseNoClients + "\nclients:\n" +
-		"  alpha:\n    token_hash: \"" + dupHash + "\"\n" +
-		"  beta:\n    token_hash: \"" + dupHash + "\"\n"
+		"  alpha:\n    token-hash: \"" + dupHash + "\"\n" +
+		"  beta:\n    token-hash: \"" + dupHash + "\"\n"
 
 	_, err := ParseStrict([]byte(yamlWithDup))
 	if err == nil {
-		t.Fatal("ParseStrict accepted two clients sharing the same token_hash")
+		t.Fatal("ParseStrict accepted two clients sharing the same token-hash")
 	}
 	msg := errCauseText(err)
 	if !strings.Contains(msg, "alpha") || !strings.Contains(msg, "beta") {
@@ -63,7 +63,7 @@ func TestClientIdentitiesNotBeforeBoundsAndPrecision(t *testing.T) {
 	sampleHash := HashClientToken("gwc_sample_config_test_token_0123456789")
 
 	parseWithTS := func(raw string) (*Config, error) {
-		y := baseNoClients + "\nclients:\n  client-a:\n    token_hash: \"" + sampleHash + "\"\n    identities_not_before: " + raw + "\n"
+		y := baseNoClients + "\nclients:\n  client-a:\n    token-hash: \"" + sampleHash + "\"\n    identities-not-before: " + raw + "\n"
 		return ParseStrict([]byte(y))
 	}
 
@@ -146,24 +146,24 @@ func TestAgentIdentityConfigValidation(t *testing.T) {
 		return strings.Join(lines, "\n")
 	}
 
-	validBlock := "\nagent_identity:\n" +
-		"  ca_cert: |\n" + indent4(string(ca.CertPEM)) + "\n" +
-		"  ca_key: |\n" + indent4(string(ca.KeyPEM)) + "\n" +
-		"  name_state_dir: /var/lib/gateway/names\n" +
-		"  namespace_id: ns_0123456789abcdef0123456789abcdef\n" +
-		"  cert_lifetime: 168h\n" +
-		"  max_identity_age: 720h\n" +
-		"  enroll_rate_limit: 12\n"
+	validBlock := "\nagent-identity:\n" +
+		"  ca-cert: |\n" + indent4(string(ca.CertPEM)) + "\n" +
+		"  ca-key: |\n" + indent4(string(ca.KeyPEM)) + "\n" +
+		"  name-state-dir: /var/lib/baxter/names\n" +
+		"  namespace-id: ns_0123456789abcdef0123456789abcdef\n" +
+		"  cert-lifetime: 168h\n" +
+		"  max-identity-age: 720h\n" +
+		"  enroll-rate-limit: 12\n"
 
 	cfg, err := ParseStrict([]byte(base + validBlock))
 	if err != nil {
-		t.Fatalf("ParseStrict with valid agent_identity: %v", err)
+		t.Fatalf("ParseStrict with valid agent-identity: %v", err)
 	}
 	if cfg.AgentIdentity.EffectiveCertLifetime() != 7*24*time.Hour {
-		t.Fatalf("cert_lifetime = %v", cfg.AgentIdentity.EffectiveCertLifetime())
+		t.Fatalf("cert-lifetime = %v", cfg.AgentIdentity.EffectiveCertLifetime())
 	}
 	if cfg.AgentIdentity.EffectiveEnrollRateLimit() != 12 {
-		t.Fatalf("enroll_rate_limit = %d", cfg.AgentIdentity.EffectiveEnrollRateLimit())
+		t.Fatalf("enroll-rate-limit = %d", cfg.AgentIdentity.EffectiveEnrollRateLimit())
 	}
 	if cfg.AgentIdentity.SPKIDigest() != ca.SPKIDigest {
 		t.Fatalf("SPKIDigest = %q, want %q", cfg.AgentIdentity.SPKIDigest(), ca.SPKIDigest)
@@ -194,17 +194,17 @@ func TestAgentIdentityConfigValidation(t *testing.T) {
 		t.Fatalf("error leaked private key PEM: %v", err)
 	}
 
-	// Relative name_state_dir, bad namespace_id, and out-of-range cert_lifetime rejected.
-	if _, err := ParseStrict([]byte(base + strings.Replace(validBlock, "/var/lib/gateway/names", "relative/names", 1))); err == nil {
-		t.Fatal("ParseStrict accepted relative name_state_dir")
+	// Relative name-state-dir, bad namespace-id, and out-of-range cert-lifetime rejected.
+	if _, err := ParseStrict([]byte(base + strings.Replace(validBlock, "/var/lib/baxter/names", "relative/names", 1))); err == nil {
+		t.Fatal("ParseStrict accepted relative name-state-dir")
 	}
 	if _, err := ParseStrict([]byte(base + strings.Replace(validBlock, "ns_0123456789abcdef0123456789abcdef", "bad-ns", 1))); err == nil {
-		t.Fatal("ParseStrict accepted malformed namespace_id")
+		t.Fatal("ParseStrict accepted malformed namespace-id")
 	}
-	if _, err := ParseStrict([]byte(base + strings.Replace(validBlock, "cert_lifetime: 168h", "cert_lifetime: 24h", 1))); err == nil {
-		t.Fatal("ParseStrict accepted cert_lifetime < 2d")
+	if _, err := ParseStrict([]byte(base + strings.Replace(validBlock, "cert-lifetime: 168h", "cert-lifetime: 24h", 1))); err == nil {
+		t.Fatal("ParseStrict accepted cert-lifetime < 2d")
 	}
-	if _, err := ParseStrict([]byte(base + strings.Replace(validBlock, "cert_lifetime: 168h", "cert_lifetime: 9000h", 1))); err == nil {
-		t.Fatal("ParseStrict accepted cert_lifetime > 365d")
+	if _, err := ParseStrict([]byte(base + strings.Replace(validBlock, "cert-lifetime: 168h", "cert-lifetime: 9000h", 1))); err == nil {
+		t.Fatal("ParseStrict accepted cert-lifetime > 365d")
 	}
 }

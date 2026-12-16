@@ -72,6 +72,23 @@ type enrollHarness struct {
 	origin tlsutil.CanonicalOrigin
 	pins   []tlsutil.PinnedSPKI
 	close  func()
+
+	slugMu sync.Mutex
+	slug   string
+}
+
+// setSlug makes Baxter propose slug for the following enrollments: the
+// first gets slug, later ones slug-2, slug-3 and so on.
+func (h *enrollHarness) setSlug(slug string) {
+	h.slugMu.Lock()
+	defer h.slugMu.Unlock()
+	h.slug = slug
+}
+
+func (h *enrollHarness) pickSlug() (string, error) {
+	h.slugMu.Lock()
+	defer h.slugMu.Unlock()
+	return h.slug, nil
 }
 
 func newEnrollHarness(t *testing.T, baseTime time.Time) *enrollHarness {
@@ -90,7 +107,9 @@ func newEnrollHarness(t *testing.T, baseTime time.Time) *enrollHarness {
 		t.Fatal(err)
 	}
 
-	svc := NewService(WithClock(clk.Now), WithLogger(log))
+	h := &enrollHarness{}
+	h.setSlug("agent")
+	svc := NewService(WithClock(clk.Now), WithLogger(log), WithNamePicker(h.pickSlug))
 
 	srvKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -154,22 +173,21 @@ func newEnrollHarness(t *testing.T, baseTime time.Time) *enrollHarness {
 		t.Fatal(err)
 	}
 
-	return &enrollHarness{
-		t:      t,
-		clk:    clk,
-		logBuf: &logBuf,
-		svc:    svc,
-		dir:    dir,
-		nsID:   rep.NamespaceID,
-		ca:     ca,
-		origin: origin,
-		pins:   pins,
-		close: func() {
-			_ = srv.Close()
-			_ = ln.Close()
-			_ = svc.Close()
-		},
+	h.t = t
+	h.clk = clk
+	h.logBuf = &logBuf
+	h.svc = svc
+	h.dir = dir
+	h.nsID = rep.NamespaceID
+	h.ca = ca
+	h.origin = origin
+	h.pins = pins
+	h.close = func() {
+		_ = srv.Close()
+		_ = ln.Close()
+		_ = svc.Close()
 	}
+	return h
 }
 
 func (h *enrollHarness) httpClient(cc *tls.Certificate) *http.Client {
@@ -256,7 +274,7 @@ func TestEnrollCheckAndClientVerification(t *testing.T) {
 	cli := h.httpClient(nil)
 	defer cli.CloseIdleConnections()
 
-	// Locked gateway returns 503 locked on /enroll and /enroll/check.
+	// Locked Baxter returns 503 locked on /enroll and /enroll/check.
 	for _, path := range []string{RouteEnroll, RouteEnrollCheck} {
 		resp, raw := h.postJSON(cli, path, tok, map[string]string{"origin": h.origin.Canonical})
 		if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(raw), `"locked"`) {
@@ -295,13 +313,12 @@ func TestEnrollCheckAndClientVerification(t *testing.T) {
 	csrPEM, _ := agentpki.CreateCSR(priv)
 
 	// Origin mismatch & issuer precondition mismatch fail BEFORE reserving.
-	resp, raw = h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: "https://wrong.internal:8443", Slug: "repo", CSR: string(csrPEM)})
+	resp, raw = h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: "https://wrong.internal:8443", CSR: string(csrPEM)})
 	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(raw), `"origin_mismatch"`) {
 		t.Fatalf("origin mismatch = %d %s", resp.StatusCode, string(raw))
 	}
 	resp, raw = h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{
 		Origin:             h.origin.Canonical,
-		Slug:               "repo",
 		CSR:                string(csrPEM),
 		ExpectedIssuerSPKI: "sha256:" + strings.Repeat("0", 64),
 	})
@@ -316,7 +333,6 @@ func TestEnrollCheckAndClientVerification(t *testing.T) {
 	h.clk.Advance(time.Millisecond)
 	resp, raw = h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{
 		Origin:             h.origin.Canonical,
-		Slug:               "repo",
 		CSR:                string(csrPEM),
 		ExpectedIssuerSPKI: chk.IssuerSPKI,
 	})
@@ -325,12 +341,12 @@ func TestEnrollCheckAndClientVerification(t *testing.T) {
 	}
 	var e1 enrollproto.EnrollResponse
 	_ = json.Unmarshal(raw, &e1)
-	if e1.Name != "repo" || e1.Client != "client-a" {
+	if e1.Name != "agent" || e1.Client != "client-a" {
 		t.Fatalf("unexpected enroll 1: %+v", e1)
 	}
 	p1, err := agentpki.VerifyEnrolledLeaf(
 		[]byte(e1.Certificate), []byte(e1.IssuerCert),
-		priv.PublicKey(), claimsFromEnrollResp(t, e1), "repo", e1.PrincipalID, h.clk.Now(),
+		priv.PublicKey(), claimsFromEnrollResp(t, e1), e1.PrincipalID, h.clk.Now(),
 	)
 	if err != nil {
 		t.Fatalf("VerifyEnrolledLeaf: %v", err)
@@ -338,13 +354,13 @@ func TestEnrollCheckAndClientVerification(t *testing.T) {
 
 	// Re-enrolling same SPKI gets new name and distinct Principal ID.
 	h.clk.Advance(time.Millisecond)
-	resp, raw = h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "repo", CSR: string(csrPEM)})
+	resp, raw = h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrPEM)})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("enroll 2 = %d %s", resp.StatusCode, string(raw))
 	}
 	var e2 enrollproto.EnrollResponse
 	_ = json.Unmarshal(raw, &e2)
-	if e2.Name != "repo-2" || e2.PrincipalID == e1.PrincipalID {
+	if e2.Name != "agent-2" || e2.PrincipalID == e1.PrincipalID {
 		t.Fatalf("same-SPKI re-enroll aliased: e1=(%s,%s) e2=(%s,%s)", e1.Name, e1.PrincipalID, e2.Name, e2.PrincipalID)
 	}
 
@@ -501,7 +517,7 @@ func TestRenewThrottleExpiryCrossingLastDayNoOpAndKeyBoundIdentity(t *testing.T)
 	anonCli := h.httpClient(nil)
 	defer anonCli.CloseIdleConnections()
 
-	resp, raw := h.postJSON(anonCli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "renewer", CSR: string(csrPEM)})
+	resp, raw := h.postJSON(anonCli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrPEM)})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("enroll: %d %s", resp.StatusCode, string(raw))
 	}
@@ -582,7 +598,7 @@ func TestRenewThrottleExpiryCrossingLastDayNoOpAndKeyBoundIdentity(t *testing.T)
 	h.clk.Set(base.Add(time.Minute))
 	privLast, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	csrLast, _ := agentpki.CreateCSR(privLast)
-	respLast, rawLast := h.postJSON(anonCli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "lastday", CSR: string(csrLast)})
+	respLast, rawLast := h.postJSON(anonCli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrLast)})
 	if respLast.StatusCode != http.StatusOK {
 		t.Fatalf("enroll lastday = %d %s", respLast.StatusCode, string(rawLast))
 	}
@@ -674,7 +690,7 @@ func TestCutoffSameSecondKeepAliveVerifiedReuseTokenRotationAndLock(t *testing.T
 	enrollOne := func(tok string) (enrollproto.EnrollResponse, tls.Certificate) {
 		priv, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 		csrPEM, _ := agentpki.CreateCSR(priv)
-		resp, raw := h.postJSON(anonCli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "cut", CSR: string(csrPEM)})
+		resp, raw := h.postJSON(anonCli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrPEM)})
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("enroll failed: %d %s", resp.StatusCode, string(raw))
 		}
@@ -1086,7 +1102,7 @@ func TestDelayedEnrollFencedAcrossIssuerRetirementAndRestartOnly(t *testing.T) {
 	}
 	ch := make(chan resT, 1)
 	go func() {
-		r, b := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "fenced", CSR: string(csrPEM)})
+		r, b := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrPEM)})
 		ch <- resT{r.StatusCode, string(b)}
 	}()
 	<-entered
@@ -1124,7 +1140,7 @@ func TestDelayedEnrollFencedAcrossIssuerRetirementAndRestartOnly(t *testing.T) {
 	}
 	ch2 := make(chan resT, 1)
 	go func() {
-		r, b := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "fenced", CSR: string(csrPEM)})
+		r, b := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrPEM)})
 		ch2 <- resT{r.StatusCode, string(b)}
 	}()
 	<-expEntered
@@ -1137,14 +1153,14 @@ func TestDelayedEnrollFencedAcrossIssuerRetirementAndRestartOnly(t *testing.T) {
 	}
 
 	h.clk.Advance(time.Millisecond)
-	r2, b2 := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "fenced", CSR: string(csrPEM)})
+	r2, b2 := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrPEM)})
 	if r2.StatusCode != http.StatusOK {
 		t.Fatalf("enroll after burned reservation = %d %s", r2.StatusCode, string(b2))
 	}
 	var e2 enrollproto.EnrollResponse
 	_ = json.Unmarshal(b2, &e2)
-	if e2.Name != "fenced-2" {
-		t.Fatalf("expected burned reservation (want fenced-2), got %q", e2.Name)
+	if e2.Name != "agent-2" {
+		t.Fatalf("expected burned reservation (want agent-2), got %q", e2.Name)
 	}
 
 	// Changing name_state_dir on Reload fails with ErrRestartRequired.
@@ -1153,7 +1169,7 @@ func TestDelayedEnrollFencedAcrossIssuerRetirementAndRestartOnly(t *testing.T) {
 		AgentIdentity: &config.AgentIdentityConfig{
 			CACert:       string(ca2.CertPEM),
 			CAKey:        string(ca2.KeyPEM),
-			NameStateDir: "/var/lib/gateway/other-dir",
+			NameStateDir: "/var/lib/baxter/other-dir",
 			NamespaceID:  h.nsID,
 		},
 	}); !errors.Is(err, ErrRestartRequired) {
@@ -1186,7 +1202,7 @@ func TestLoweredMaxIdentityAgeImmediatelyRejectsExistingIdentity(t *testing.T) {
 	csrPEM, _ := agentpki.CreateCSR(priv)
 	anonCli := h.httpClient(nil)
 	defer anonCli.CloseIdleConnections()
-	resp, raw := h.postJSON(anonCli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "age", CSR: string(csrPEM)})
+	resp, raw := h.postJSON(anonCli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrPEM)})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("enroll = %d %s", resp.StatusCode, string(raw))
 	}
@@ -1260,7 +1276,7 @@ func TestNoOpRenewReloadAndLockNoDeadlockAndRejectedReloadConsistency(t *testing
 	csrPEM, _ := agentpki.CreateCSR(priv)
 	anonCli := h.httpClient(nil)
 	defer anonCli.CloseIdleConnections()
-	resp, raw := h.postJSON(anonCli, RouteEnroll, tokA, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "noop", CSR: string(csrPEM)})
+	resp, raw := h.postJSON(anonCli, RouteEnroll, tokA, enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrPEM)})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("enroll = %d %s", resp.StatusCode, string(raw))
 	}
@@ -1308,7 +1324,7 @@ func TestNoOpRenewReloadAndLockNoDeadlockAndRejectedReloadConsistency(t *testing
 	}
 	// Beta can still enroll cleanly!
 	h.clk.Advance(time.Millisecond)
-	rBeta, bBeta := h.postJSON(anonCli, RouteEnroll, tokB2, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "betaws", CSR: string(csrPEM)})
+	rBeta, bBeta := h.postJSON(anonCli, RouteEnroll, tokB2, enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrPEM)})
 	if rBeta.StatusCode != http.StatusOK {
 		t.Fatalf("beta enroll after rejected reload = %d %s, want 200", rBeta.StatusCode, string(bBeta))
 	}
@@ -1379,7 +1395,7 @@ func TestFailedCutoffCommitFailsClosedImmediately(t *testing.T) {
 	anonCli := h.httpClient(nil)
 	defer anonCli.CloseIdleConnections()
 
-	resp, raw := h.postJSON(anonCli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "live", CSR: string(csrPEM)})
+	resp, raw := h.postJSON(anonCli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrPEM)})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("enroll = %d %s", resp.StatusCode, string(raw))
 	}
@@ -1439,7 +1455,7 @@ func TestFailedCutoffCommitFailsClosedImmediately(t *testing.T) {
 	if r, b := h.postJSON(anonCli, RouteEnrollCheck, tok, enrollproto.CheckRequest{Origin: h.origin.Canonical}); r.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("enroll/check after failed cutoff = %d %s, want 503", r.StatusCode, string(b))
 	}
-	if r, b := h.postJSON(anonCli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "live", CSR: string(csrPEM)}); r.StatusCode != http.StatusServiceUnavailable {
+	if r, b := h.postJSON(anonCli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrPEM)}); r.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("enroll after failed cutoff = %d %s, want 503", r.StatusCode, string(b))
 	}
 
@@ -1493,7 +1509,7 @@ func TestMaxIdentityAgeRaiseThenPruneLowerThenRenewAndIssuerTimeChecks(t *testin
 	defer anonCli.CloseIdleConnections()
 
 	// 1. Enroll alpha under 2-day max_identity_age.
-	resp, raw := h.postJSON(anonCli, RouteEnroll, tokA, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "raised", CSR: string(csrA)})
+	resp, raw := h.postJSON(anonCli, RouteEnroll, tokA, enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrA)})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("enroll alpha = %d %s", resp.StatusCode, string(raw))
 	}
@@ -1534,7 +1550,7 @@ func TestMaxIdentityAgeRaiseThenPruneLowerThenRenewAndIssuerTimeChecks(t *testin
 	h.clk.Set(base.Add(72 * time.Hour))
 	privB, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	csrB, _ := agentpki.CreateCSR(privB)
-	if rB, bB := h.postJSON(anonCli, RouteEnroll, tokB, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "unrelated", CSR: string(csrB)}); rB.StatusCode != http.StatusOK {
+	if rB, bB := h.postJSON(anonCli, RouteEnroll, tokB, enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrB)}); rB.StatusCode != http.StatusOK {
 		t.Fatalf("unrelated beta enroll = %d %s", rB.StatusCode, string(bB))
 	}
 	if who, err := cliA2.Get(h.origin.Canonical + "/test/whoami"); err != nil || who.StatusCode != http.StatusOK {
@@ -1543,7 +1559,7 @@ func TestMaxIdentityAgeRaiseThenPruneLowerThenRenewAndIssuerTimeChecks(t *testin
 		_ = who.Body.Close()
 	}
 
-	// 4. Restart Service on the same name_state_dir under 30d max_identity_age: alpha MUST STILL authenticate!
+	// 4. Restart Service on the same name_state_dir under 30d max-identity-age: alpha MUST STILL authenticate!
 	if err := h.svc.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -1583,7 +1599,7 @@ func TestMaxIdentityAgeRaiseThenPruneLowerThenRenewAndIssuerTimeChecks(t *testin
 	h.clk.Advance(time.Second)
 	privC, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	csrC, _ := agentpki.CreateCSR(privC)
-	unrelBody, _ := json.Marshal(enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "during-lower", CSR: string(csrC)})
+	unrelBody, _ := json.Marshal(enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrC)})
 	unrelRec := &responseRecorder{header: make(http.Header)}
 	unrelReq, _ := http.NewRequest(http.MethodPost, RouteEnroll, bytes.NewReader(unrelBody))
 	unrelReq.Header.Set("Authorization", "Bearer "+tokB)
@@ -1657,7 +1673,7 @@ func TestRefusedEnrollmentWriteLocksService(t *testing.T) {
 	if err := os.Chmod(h.dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	resp, raw := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "refused", CSR: string(csrPEM)})
+	resp, raw := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrPEM)})
 	_ = os.Chmod(h.dir, 0o700)
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("enroll on read-only store = %d %s, want 503", resp.StatusCode, string(raw))
@@ -1668,7 +1684,7 @@ func TestRefusedEnrollmentWriteLocksService(t *testing.T) {
 	if h.svc.store.IsFenced() {
 		t.Fatal("a refused write must not fence the store")
 	}
-	if r, b := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "refused", CSR: string(csrPEM)}); r.StatusCode != http.StatusServiceUnavailable {
+	if r, b := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrPEM)}); r.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("enroll after refused write = %d %s, want 503", r.StatusCode, string(b))
 	}
 }
@@ -1697,7 +1713,7 @@ func TestRenewalPublicationWaitRejectsExpiredPresentedLeaf(t *testing.T) {
 	}
 	anon := h.httpClient(nil)
 	defer anon.CloseIdleConnections()
-	resp, raw := h.postJSON(anon, RouteEnroll, bearer, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "gate", CSR: string(csr)})
+	resp, raw := h.postJSON(anon, RouteEnroll, bearer, enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csr)})
 	var enrolled enrollproto.EnrollResponse
 	if err := json.Unmarshal(raw, &enrolled); err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("enrollment = %d, %v", resp.StatusCode, err)
@@ -1880,8 +1896,8 @@ func TestEnrollCompactsRetiredRecordsAndMapsClientCap(t *testing.T) {
 	if apiErr := mapReserveError(namestore.ErrClientEnrollmentCap); apiErr.Status != http.StatusConflict || apiErr.Code != errcode.QuotaExceeded {
 		t.Fatalf("mapReserveError(ErrClientEnrollmentCap) = %+v, want 409 quota_exceeded", apiErr)
 	}
-	if apiErr := mapReserveError(namestore.ErrClientLifetimeSlugCap); apiErr.Status != http.StatusConflict || apiErr.Code != errcode.LifetimeSlugQuotaExceeded || strings.Contains(strings.ToLower(apiErr.Message), "wait") || strings.Contains(strings.ToLower(apiErr.Message), "expire") {
-		t.Fatalf("mapReserveError(ErrClientLifetimeSlugCap) = %+v, want 409 lifetime_slug_quota_exceeded without wait/expire advice", apiErr)
+	if apiErr := mapReserveError(namestore.ErrNamesExhausted); apiErr.Status != http.StatusConflict || apiErr.Code != errcode.QuotaExceeded {
+		t.Fatalf("mapReserveError(ErrNamesExhausted) = %+v, want 409 quota_exceeded", apiErr)
 	}
 
 	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
@@ -1909,6 +1925,7 @@ func TestEnrollCompactsRetiredRecordsAndMapsClientCap(t *testing.T) {
 	defer cli.CloseIdleConnections()
 	enrollOnce := func(tok, slug string) enrollproto.EnrollResponse {
 		t.Helper()
+		h.setSlug(slug)
 		h.clk.Advance(time.Second)
 		priv, err := mldsa.GenerateKey(mldsa.MLDSA65())
 		if err != nil {
@@ -1918,7 +1935,7 @@ func TestEnrollCompactsRetiredRecordsAndMapsClientCap(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp, body := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: slug, CSR: string(csr)})
+		resp, body := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csr)})
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("enroll %s = %d %s", slug, resp.StatusCode, string(body))
 		}
@@ -1980,7 +1997,7 @@ func TestWithdrawAuthorityInterleavedWithActivateCannotRestoreAuthority(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, _ := json.Marshal(enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "alpha", CSR: string(csrPEM)})
+	body, _ := json.Marshal(enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrPEM)})
 	rec := &responseRecorder{header: make(http.Header)}
 	req, _ := http.NewRequest(http.MethodPost, RouteEnroll, bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+tok)
@@ -2235,7 +2252,7 @@ func TestBootstrapCACertLockedHandshakeUnlockAndRelock(t *testing.T) {
 	defer anonCli.CloseIdleConnections()
 	eKey, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	csr, _ := agentpki.CreateCSR(eKey)
-	enrollBody, _ := json.Marshal(enrollproto.EnrollRequest{Origin: origin, Slug: "live", CSR: string(csr)})
+	enrollBody, _ := json.Marshal(enrollproto.EnrollRequest{Origin: origin, CSR: string(csr)})
 	req, _ := http.NewRequest(http.MethodPost, origin+RouteEnroll, bytes.NewReader(enrollBody))
 	req.Header.Set("Authorization", "Bearer "+tok)
 	resp, err := anonCli.Do(req)
@@ -2482,7 +2499,7 @@ func TestShuttingDownAndStoreFencedReturnDistinctCodes(t *testing.T) {
 	h.clk.Advance(time.Second)
 	key, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	csr, _ := agentpki.CreateCSR(key)
-	enrollBody, _ := json.Marshal(enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "distinct", CSR: string(csr)})
+	enrollBody, _ := json.Marshal(enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csr)})
 	enrollRec := httptest.NewRecorder()
 	enrollReq := httptest.NewRequest(http.MethodPost, h.origin.Canonical+RouteEnroll, bytes.NewReader(enrollBody))
 	enrollReq.Header.Set("Authorization", "Bearer "+tok)
@@ -2600,19 +2617,18 @@ func TestEnrollRejectsDigitSuffixAndSerializesConcurrentSameSlug(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Digit-suffixed and malformed-hyphen slugs are rejected with 400 invalid_slug
-	// and the shared slug grammar hint.
-	for _, bad := range []string{"topic-0", "topic-1", "topic-2", "topic-00000000", "api--blue", "-api", "api-"} {
-		resp, raw := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{
-			Origin: h.origin.Canonical,
-			Slug:   bad,
-			CSR:    string(csrPEM),
-		})
-		var env errorEnvelope
-		if resp.StatusCode != http.StatusBadRequest || json.Unmarshal(raw, &env) != nil || env.Error.Code != errcode.InvalidSlug || !strings.Contains(env.Error.Message, agentpki.SlugFormatHint) {
-			t.Fatalf("enroll(%q) = %d %s, want 400 invalid_slug mentioning %q", bad, resp.StatusCode, string(raw), agentpki.SlugFormatHint)
-		}
+	// The client never proposes a name: a request carrying one fails strict
+	// decoding like any other unknown field.
+	resp, raw := h.postJSON(cli, RouteEnroll, tok, map[string]string{
+		"origin": h.origin.Canonical,
+		"slug":   "topic",
+		"csr":    string(csrPEM),
+	})
+	var env errorEnvelope
+	if resp.StatusCode != http.StatusBadRequest || json.Unmarshal(raw, &env) != nil || env.Error.Code != errcode.InvalidJSON {
+		t.Fatalf("enroll with a slug = %d %s, want 400 invalid_json", resp.StatusCode, string(raw))
 	}
+	h.setSlug("topic")
 
 	// Concurrent enrollments of the same slug get distinct names: topic, topic-2, ..., topic-N.
 	const n = 8
@@ -2641,7 +2657,6 @@ func TestEnrollRejectsDigitSuffixAndSerializesConcurrentSameSlug(t *testing.T) {
 			}
 			resp, raw := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{
 				Origin: h.origin.Canonical,
-				Slug:   "topic",
 				CSR:    string(csr),
 			})
 			if resp.StatusCode != http.StatusOK {
@@ -2683,6 +2698,7 @@ func TestEnrollRejectsDigitSuffixAndSerializesConcurrentSameSlug(t *testing.T) {
 func TestEnrollRejectsOldGWBeforeReservingName(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	h := newEnrollHarness(t, baseNow)
+	h.setSlug("topic")
 	defer h.close()
 
 	const tok = "gwc_old_gw_compat_test_00000000000000000000000A"
@@ -2711,7 +2727,6 @@ func TestEnrollRejectsOldGWBeforeReservingName(t *testing.T) {
 	}
 	body, err := json.Marshal(enrollproto.EnrollRequest{
 		Origin: h.origin.Canonical,
-		Slug:   "topic",
 		CSR:    string(csrPEM),
 	})
 	if err != nil {
@@ -2738,24 +2753,32 @@ func TestEnrollRejectsOldGWBeforeReservingName(t *testing.T) {
 		t.Fatalf("unauth old gw enroll = %d hdr=%v body=%q, want 401 without %s", unauthResp.StatusCode, unauthResp.Header, string(unauthRaw), gwcompat.MinimumHeader)
 	}
 
-	// Authenticated gw v0.2.3 is rejected with 426 BEFORE reserving "topic".
-	oldReq, err := http.NewRequest(http.MethodPost, h.origin.Canonical+RouteEnroll, bytes.NewReader(body))
+	// v0.3.2 always sends a slug. Reject the old client before strict decoding
+	// would reject that field or an enrollment could reserve "topic".
+	legacyBody, err := json.Marshal(struct {
+		enrollproto.EnrollRequest
+		Slug string `json:"slug"`
+	}{enrollproto.EnrollRequest{Origin: h.origin.Canonical, CSR: string(csrPEM)}, "topic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldReq, err := http.NewRequest(http.MethodPost, h.origin.Canonical+RouteEnroll, bytes.NewReader(legacyBody))
 	if err != nil {
 		t.Fatal(err)
 	}
 	oldReq.Header.Set("Authorization", "Bearer "+tok)
-	oldReq.Header.Set("User-Agent", "gw/v0.2.3")
+	oldReq.Header.Set("User-Agent", "gw/v0.3.2")
 	oldResp, err := cli.Do(oldReq)
 	if err != nil {
 		t.Fatal(err)
 	}
 	oldRaw, _ := io.ReadAll(oldResp.Body)
 	oldResp.Body.Close()
-	wantBody := "Upgrade gw to " + gwcompat.Minimum + " or later.\n"
+	wantBody := "Upgrade bx to " + gwcompat.Minimum + " or later.\n"
 	if oldResp.StatusCode != http.StatusUpgradeRequired ||
 		oldResp.Header.Get(gwcompat.MinimumHeader) != gwcompat.Minimum ||
 		string(oldRaw) != wantBody {
-		t.Fatalf("old gw v0.2.3 enroll = %d hdr=%v body=%q, want 426 %s=%s body=%q",
+		t.Fatalf("old gw v0.3.2 enroll = %d hdr=%v body=%q, want 426 %s=%s body=%q",
 			oldResp.StatusCode, oldResp.Header, string(oldRaw), gwcompat.MinimumHeader, gwcompat.Minimum, wantBody)
 	}
 
@@ -2765,7 +2788,7 @@ func TestEnrollRejectsOldGWBeforeReservingName(t *testing.T) {
 		t.Fatal(err)
 	}
 	curReq.Header.Set("Authorization", "Bearer "+tok)
-	curReq.Header.Set("User-Agent", "gw/"+gwcompat.Minimum)
+	curReq.Header.Set("User-Agent", "bx/"+gwcompat.Minimum)
 	curResp, err := cli.Do(curReq)
 	if err != nil {
 		t.Fatal(err)

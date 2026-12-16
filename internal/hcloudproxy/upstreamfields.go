@@ -2,6 +2,7 @@ package hcloudproxy
 
 import (
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"net/http"
 )
 
@@ -12,7 +13,7 @@ import (
 func invalidUpstreamResource(what, field string) *policyError {
 	return &policyError{
 		status:  http.StatusBadGateway,
-		reason:  "preflight_invalid_resource",
+		reason:  auditlog.DenialPreflightInvalidResource,
 		message: fmt.Sprintf("upstream %s returned missing or invalid %s", what, field),
 	}
 }

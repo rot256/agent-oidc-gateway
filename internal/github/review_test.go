@@ -119,7 +119,7 @@ func TestPRReviewActionsAndSelfApprovalTypedError(t *testing.T) {
 	}{
 		{api.PRReviewEventComment, "Looks reasonable", "COMMENTED"},
 		{api.PRReviewEventRequestChanges, "Please add a test", "CHANGES_REQUESTED"},
-		// gh sends a whitespace body to GitHub, so the gateway does too.
+		// gh sends a whitespace body to GitHub, so Baxter does too.
 		{api.PRReviewEventComment, "   ", "COMMENTED"},
 	} {
 		payload, _ := json.Marshal(api.PRReviewInput{Repo: repo, Number: 7, Event: tc.event, Body: tc.body})

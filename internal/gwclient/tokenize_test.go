@@ -10,26 +10,24 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
-func TestParseOwnRunReferences(t *testing.T) {
+func TestParseStoredRunReferences(t *testing.T) {
 	hex32 := "0123456789abcdef0123456789abcdef"
-	ownRef := "gwref:own/" + hex32
+	storedRef := "bxref:stored/" + hex32
 	env := []string{
-		"OWN=" + ownRef,
-		"RAW=gwref:raw/deploy-key",
-		"LITERAL=prefix " + ownRef,
+		"STORED=" + storedRef,
+		"RAW=bxref:raw/deploy-key",
+		"LITERAL=prefix " + storedRef,
 	}
 	forward, refs, err := parseRunReferences(env)
 	if err != nil || len(forward) != 0 || len(refs) != 2 {
 		t.Fatalf("parseRunReferences = (%v, %v, %v)", forward, refs, err)
 	}
-	if refs[0].name != "OWN" || refs[0].item.Own != hex32 || refs[0].item.Secret != "" {
-		t.Fatalf("unexpected own ref item: %+v", refs[0])
+	if refs[0].name != "STORED" || refs[0].item.Stored != hex32 || refs[0].item.Secret != "" {
+		t.Fatalf("unexpected stored ref item: %+v", refs[0])
 	}
-	if refs[1].name != "RAW" || refs[1].item.Secret != "deploy-key" || refs[1].item.Own != "" {
+	if refs[1].name != "RAW" || refs[1].item.Secret != "deploy-key" || refs[1].item.Stored != "" {
 		t.Fatalf("unexpected raw ref item: %+v", refs[1])
 	}
 
@@ -37,86 +35,69 @@ func TestParseOwnRunReferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := planRawEnvironment("/bin/prog", []string{"/bin/prog", ownRef}, env, refs, &in); err != nil {
+	if err := planRawEnvironment("/bin/prog", []string{"/bin/prog", storedRef}, env, refs, &in); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(in.payload), "OWN") {
+	if strings.Contains(string(in.payload), "STORED") {
 		t.Fatal("raw redeem payload included variable name")
 	}
 
-	// Decoding allow_missing distinguishes own_missing vs grant_missing.
-	partial := `{"results":[{"index":0,"error":{"code":"own_missing"}},{"index":1,"value":"raw-val"}]}`
-	values, err := decodeRawValues(in, []byte(partial))
-	if err != nil || values[0] != nil || values[1] == nil || *values[1] != "raw-val" {
-		t.Fatalf("decodeRawValues(own_missing) = (%+v, %v)", values, err)
+	// With allow_missing, a stored item may be missing because the secret
+	// is gone (stored_missing) or because no grant covers it
+	// (grant_missing).
+	for _, code := range []string{"stored_missing", "grant_missing"} {
+		partial := `{"results":[{"index":0,"error":{"code":"` + code + `"}},{"index":1,"value":"raw-val"}]}`
+		values, err := decodeRawValues(in, []byte(partial))
+		if err != nil || values[0] != nil || values[1] == nil || *values[1] != "raw-val" {
+			t.Fatalf("decodeRawValues(%s) = (%+v, %v)", code, values, err)
+		}
 	}
-	// Wrong error code for an own item is rejected.
-	wrongCode := `{"results":[{"index":0,"error":{"code":"grant_missing"}},{"index":1,"value":"raw-val"}]}`
+	// A raw item is never reported as stored_missing.
+	wrongCode := `{"results":[{"index":0,"error":{"code":"grant_missing"}},{"index":1,"error":{"code":"stored_missing"}}]}`
 	if _, err := decodeRawValues(in, []byte(wrongCode)); !errors.Is(err, errRawReply) {
-		t.Fatalf("expected errRawReply for grant_missing on own item, got %v", err)
+		t.Fatalf("expected errRawReply for stored_missing on a raw item, got %v", err)
 	}
 }
 
-func TestInvalidOwnRunReferences(t *testing.T) {
+func TestInvalidStoredRunReferences(t *testing.T) {
 	hex32 := "0123456789abcdef0123456789abcdef"
 	for _, value := range []string{
-		"gwref:own",
-		"gwref:own/",
-		"gwref:own/bad",
-		"gwref:own/" + hex32[:31],
-		"gwref:own/" + strings.ToUpper(hex32),
-		"gwref:own/" + hex32 + "#gr_" + strings.Repeat("a", 64),
-		"gwref:own/" + hex32 + "/trailing",
-		"gwref:own/secret-" + hex32,
-		"gwref:own/a-" + hex32,
+		"bxref:stored",
+		"bxref:stored/",
+		"bxref:stored/bad",
+		"bxref:stored/" + hex32[:31],
+		"bxref:stored/" + strings.ToUpper(hex32),
+		"bxref:stored/" + hex32 + "#gr_" + strings.Repeat("a", 64),
+		"bxref:stored/" + hex32 + "/trailing",
+		"bxref:stored/secret-" + hex32,
+		"bxref:own/" + hex32,
 	} {
 		_, _, err := parseRunReferences([]string{"MY_VAR=" + value})
-		if !errors.Is(err, ErrRunUsage) || !strings.Contains(err.Error(), `"MY_VAR"`) || strings.Contains(err.Error(), "gwref:") {
+		if !errors.Is(err, ErrRunUsage) || !strings.Contains(err.Error(), `"MY_VAR"`) || strings.Contains(err.Error(), "bxref:") {
 			t.Errorf("expected safe usage error for %q, got %v", value, err)
 		}
 	}
 }
 
-func TestParseOwnReferenceHelper(t *testing.T) {
+func TestParseStoredReferenceHelper(t *testing.T) {
 	hex32 := "0123456789abcdef0123456789abcdef"
-	for _, input := range []string{"gwref:own/" + hex32, hex32} {
-		got, err := ParseOwnReference(input)
-		if err != nil || got != hex32 {
-			t.Fatalf("ParseOwnReference(%q) = (%q, %v), want %q", input, got, err, hex32)
-		}
+	if got, err := ParseStoredReference("bxref:stored/" + hex32); err != nil || got != hex32 {
+		t.Fatalf("ParseStoredReference(bxref) = (%q, %v), want %q", got, err, hex32)
+	}
+	if got, err := ParseStoredReference("bxref:stored/" + hex32); err != nil || got != hex32 {
+		t.Fatalf("ParseStoredReference(gwref) = (%q, %v), want %q", got, err, hex32)
 	}
 	for _, bad := range []string{
 		"",
-		"gwref:raw/foo",
-		"gwref:own/bad",
-		"foo",
-		"secret-" + hex32,
-		"gwref:own/secret-" + hex32,
-		"gwref:own/gwref:own/" + hex32,
+		hex32,
+		"bxref:raw/foo",
+		"bxref:own/" + hex32,
+		"bxref:stored/bad",
+		"bxref:stored/bxref:stored/" + hex32,
 	} {
-		if _, err := ParseOwnReference(bad); err == nil {
-			t.Errorf("ParseOwnReference(%q) = nil, want error", bad)
+		if _, err := ParseStoredReference(bad); err == nil {
+			t.Errorf("ParseStoredReference(%q) = nil, want error", bad)
 		}
-	}
-}
-
-func TestDisableCoreDumps(t *testing.T) {
-	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 1, 0, 0, 0); err != nil {
-		t.Fatalf("reset PR_SET_DUMPABLE=1: %v", err)
-	}
-	if err := DisableCoreDumps(); err != nil {
-		t.Fatalf("DisableCoreDumps: %v", err)
-	}
-	disabled, err := CoreDumpsDisabled()
-	if err != nil || !disabled {
-		t.Fatalf("CoreDumpsDisabled = (%v, %v), want (true, nil)", disabled, err)
-	}
-
-	orig := setDumpable
-	t.Cleanup(func() { setDumpable = orig })
-	setDumpable = func() error { return errors.New("prctl denied") }
-	if err := DisableCoreDumps(); err == nil || !strings.Contains(err.Error(), "disable core dumps") {
-		t.Fatalf("expected failure when prctl fails, got %v", err)
 	}
 }
 
@@ -141,11 +122,10 @@ func TestRenewalWarningScrubsMultilineSecret(t *testing.T) {
 		EnvOrigin:      gw.origin,
 		EnvServerCert:  gw.pinFile,
 		EnvClientToken: gw.token,
-		EnvDir:         filepath.Join(workDir, ".gw"),
+		EnvDir:         filepath.Join(workDir, ".bx"),
 	}
 	if _, err := Init(t.Context(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "renew-warn",
 		Getenv: makeMapGetenv(env),
 		Now:    gw.Now,
 	}); err != nil {
@@ -169,13 +149,13 @@ func TestRenewalWarningScrubsMultilineSecret(t *testing.T) {
 		t.Fatalf("OpenGatewaySession advisory renewal: %v", err)
 	}
 	_ = sess.Close()
-	if !strings.Contains(warnBuf.String(), "warning: certificate renewal failed (gateway error (503 store_unavailable): gateway namespace store is unavailable)") {
+	if !strings.Contains(warnBuf.String(), "warning: certificate renewal failed (Baxter error (503 store_unavailable): Baxter namespace store is unavailable)") {
 		t.Fatalf("unexpected renewal warning: %q", warnBuf.String())
 	}
 
 	// FormatClientError never reveals raw transport or syscall error strings.
 	const rawCanary = "secret-url-or-path-canary"
-	if got := FormatClientError(&url.Error{Op: "Get", URL: "https://gw/" + rawCanary, Err: errors.New(rawCanary)}); strings.Contains(got, rawCanary) || got != "could not reach gateway" {
+	if got := FormatClientError(&url.Error{Op: "Get", URL: "https://gw/" + rawCanary, Err: errors.New(rawCanary)}); strings.Contains(got, rawCanary) || got != "could not reach Baxter" {
 		t.Fatalf("FormatClientError(url.Error) = %q", got)
 	}
 	if got := FormatClientError(errors.New("unexpected " + rawCanary)); strings.Contains(got, rawCanary) {
@@ -195,7 +175,7 @@ func TestTokenizeClientUserAgentAndUpgradeRequired(t *testing.T) {
 			lastUA.Store(r.UserAgent())
 			if reject426.Load() {
 				w.Header().Set("X-Min-Gw-Version", "v9.9.9")
-				http.Error(w, "Upgrade gw to v9.9.9 or later.", http.StatusUpgradeRequired)
+				http.Error(w, "Upgrade bx to v9.9.9 or later.", http.StatusUpgradeRequired)
 				return
 			}
 		}
@@ -207,11 +187,10 @@ func TestTokenizeClientUserAgentAndUpgradeRequired(t *testing.T) {
 		EnvOrigin:      gw.origin,
 		EnvServerCert:  gw.pinFile,
 		EnvClientToken: gw.token,
-		EnvDir:         filepath.Join(workDir, ".gw"),
+		EnvDir:         filepath.Join(workDir, ".bx"),
 	}
 	if _, err := Init(t.Context(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "tok-ua",
 		Getenv: makeMapGetenv(env),
 		Now:    gw.Now,
 	}); err != nil {
@@ -232,19 +211,22 @@ func TestTokenizeClientUserAgentAndUpgradeRequired(t *testing.T) {
 	reject426.Store(true)
 	check := func(label string, err error) {
 		t.Helper()
-		if ua, _ := lastUA.Load().(string); !strings.HasPrefix(ua, "gw/") {
+		if ua, _ := lastUA.Load().(string); !strings.HasPrefix(ua, "bx/") {
 			t.Fatalf("%s: User-Agent = %q, want gw/...", label, ua)
 		}
-		if !isUpgradeRequired(err) || !strings.Contains(err.Error(), "Upgrade gw to v9.9.9 or later.") {
+		if !isUpgradeRequired(err) || !strings.Contains(err.Error(), "Upgrade bx to v9.9.9 or later.") {
 			t.Fatalf("%s: err = %v, want 426 upgrade required for v9.9.9", label, err)
 		}
 	}
 
-	_, err = sess.Tokenize(t.Context(), "secret-val")
+	_, err = sess.Tokenize(t.Context(), "secret-val", "")
 	check("Tokenize", err)
 
-	err = sess.DeleteTokenized(t.Context(), "gwref:own/"+strings.Repeat("a", 32))
+	err = sess.DeleteTokenized(t.Context(), "bxref:stored/"+strings.Repeat("a", 32))
 	check("DeleteTokenized", err)
+
+	_, err = sess.ListTokenized(t.Context())
+	check("ListTokenized", err)
 
 	err = sess.DeleteAllTokenized(t.Context())
 	check("DeleteAllTokenized", err)

@@ -86,7 +86,7 @@ func TestIntegrationRunRawAWSRecheckNotice(t *testing.T) {
 		}
 		return got.out
 	}
-	must([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "raw-recheck")
+	must([]string{"BX_CLIENT_TOKEN=" + enrolled.Token}, "init")
 	must(nil, "add", "token:raw=deploy-key", "--max-redemptions", "2")
 	f.approveAdd(t, run(nil, "add", "aws:assume=fixture", "--lifetime", "3s", "--refresh=false"))
 	var caps gwclient.CapabilitiesResponse
@@ -101,9 +101,9 @@ func TestIntegrationRunRawAWSRecheckNotice(t *testing.T) {
 	if awsExpiry.Load() == nil {
 		t.Fatal("caps --json omitted the expiring AWS grant")
 	}
-	got := run([]string{"RAW_PRIMARY=gwref:raw/deploy-key", "GW_AWS_TARGET=fixture"}, "run", "/bin/sh", "-c", "echo launched")
+	got := run([]string{"RAW_PRIMARY=bxref:raw/deploy-key", "BX_AWS_TARGET=fixture"}, "run", "/bin/sh", "-c", "echo launched")
 	if got.code == 0 || got.out != "" ||
-		!strings.Contains(got.err, `run: gw add 'aws:assume=fixture'; check remaining redemptions with "gw status"`) {
+		!strings.Contains(got.err, `run: bx add 'aws:assume=fixture'; check remaining redemptions with "bx status"`) {
 		t.Fatalf("AWS grant expired after the redemption: exit %d, stderr %q; want the AWS hint and the redemptions notice", got.code, got.err)
 	}
 }

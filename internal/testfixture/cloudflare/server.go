@@ -36,7 +36,7 @@ const (
 )
 
 // Fake is an in-memory stand-in for the parts of the Cloudflare v4
-// API the gateway uses, plus protected endpoints that enforce minted tokens
+// API Baxter uses, plus protected endpoints that enforce minted tokens
 // the way Cloudflare does: live, in time, from an allowed IP, and with a
 // policy covering the zone or account in the URL.
 type Fake struct {
@@ -46,6 +46,7 @@ type Fake struct {
 	gzipEchoes int
 
 	mu                    sync.Mutex
+	clock                 func() time.Time
 	zones                 map[string]string // canonical lowercase name -> id
 	zoneLookupUnavailable bool
 	groups                []map[string]any
@@ -56,8 +57,10 @@ type Fake struct {
 	order                 []string
 	deleteFailures        int // fail this many deletes with HTTP 500
 	createFailure         string
+	updateFailure         string
 	omitCondition         bool // leave condition out of the create response
 	createGate            map[string]*createGate
+	creates               int
 	deletes               int
 	updates               int
 	protectedAuth         []string
@@ -133,7 +136,7 @@ func New(t *testing.T, gzipEcho bool) *Fake {
 	// The operator's minting token: Account API Tokens Write and Zone Read on
 	// the account. The fake authorizes every call by the caller's policy.
 	f.tokens[testAdminID] = &Token{
-		System: true, ID: testAdminID, Name: "agent-gateway-minter", Value: AdminToken, Status: "active",
+		System: true, ID: testAdminID, Name: "baxter-minter", Value: AdminToken, Status: "active",
 		Policies: []Policy{{
 			Effect:           "allow",
 			PermissionGroups: []GroupRef{{ID: AccountTokensWriteID}, {ID: ZoneReadID}},
@@ -228,7 +231,7 @@ func (f *Fake) Snapshot() []Token {
 	return out
 }
 
-// remove deletes a token behind the gateway's back.
+// remove deletes a token behind Baxter's back.
 func (f *Fake) Remove(id string) {
 	f.mu.Lock()
 	delete(f.tokens, id)
@@ -275,6 +278,35 @@ func (f *Fake) SetCreateFailure(msg string) {
 	f.mu.Lock()
 	f.createFailure = msg
 	f.mu.Unlock()
+}
+
+func (f *Fake) SetUpdateFailure(msg string) {
+	f.mu.Lock()
+	f.updateFailure = msg
+	f.mu.Unlock()
+}
+
+// SetClock overrides the clock used for token not_before and expires_on checks.
+func (f *Fake) SetClock(now func() time.Time) {
+	f.mu.Lock()
+	f.clock = now
+	f.mu.Unlock()
+}
+
+func (f *Fake) now() time.Time {
+	f.mu.Lock()
+	clock := f.clock
+	f.mu.Unlock()
+	if clock != nil {
+		return clock()
+	}
+	return time.Now()
+}
+
+func (f *Fake) Creates() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.creates
 }
 
 func (f *Fake) Counts() (deletes, updates int) {
@@ -454,7 +486,7 @@ func (f *Fake) lookup(r *http.Request) (Token, int, int, string) {
 		cp = *tok
 	}
 	f.mu.Unlock()
-	now := time.Now()
+	now := f.now()
 	switch {
 	case tok == nil || cp.Status != "active":
 		return cp, 401, 1000, "Invalid API Token"
@@ -576,6 +608,7 @@ func (f *Fake) create(w http.ResponseWriter, r *http.Request) {
 		NotBefore: parseTime(body.NotBefore),
 		ExpiresOn: parseTime(body.ExpiresOn),
 	}
+	f.creates++
 	f.tokens[tok.ID] = tok
 	f.order = append(f.order, tok.ID)
 	resp := map[string]any{
@@ -590,10 +623,11 @@ func (f *Fake) create(w http.ResponseWriter, r *http.Request) {
 
 func (f *Fake) verify(w http.ResponseWriter, r *http.Request) {
 	presented := bearer(r)
+	now := f.now()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, t := range f.tokens {
-		if t.Value == presented && t.Status == "active" && (t.ExpiresOn.IsZero() || time.Now().Before(t.ExpiresOn)) {
+		if t.Value == presented && t.Status == "active" && (t.ExpiresOn.IsZero() || now.Before(t.ExpiresOn)) {
 			writeJSON(w, 200, map[string]any{"id": t.ID, "status": t.Status}, nil)
 			return
 		}
@@ -601,7 +635,7 @@ func (f *Fake) verify(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, 401, 1000, "Invalid API Token")
 }
 
-// roll gives a token a new value behind the gateway's back, keeping its ID.
+// roll gives a token a new value behind Baxter's back, keeping its ID.
 func (f *Fake) Roll(id string) {
 	f.mu.Lock()
 	f.tokens[id].Value = "cfat_" + randHex(20)
@@ -626,6 +660,10 @@ func (f *Fake) update(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.updateFailure != "" {
+		writeErr(w, 400, 1001, f.updateFailure)
+		return
+	}
 	tok, exists := f.tokens[id]
 	if !exists {
 		writeErr(w, 404, 1003, "token not found")

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"net/http"
 	"strings"
 )
@@ -876,7 +877,7 @@ func validateAndCollectBody(schema *ObjectSchema, body map[string]any) (*collect
 		if len(body) > 0 {
 			return nil, &policyError{
 				status:  http.StatusForbidden,
-				reason:  "unknown_body_field",
+				reason:  auditlog.DenialUnknownBodyField,
 				refused: true,
 				message: "request body fields are not permitted for this route",
 			}
@@ -899,7 +900,7 @@ func walkObjectSchema(schema *ObjectSchema, obj map[string]any, prefix string, c
 			}
 			return &policyError{
 				status:  http.StatusForbidden,
-				reason:  "unknown_body_field",
+				reason:  auditlog.DenialUnknownBodyField,
 				refused: true,
 				message: fmt.Sprintf("body field %q is not allowed for this route", path),
 			}
@@ -1015,7 +1016,7 @@ func walkObjectSchema(schema *ObjectSchema, obj map[string]any, prefix string, c
 			if !ok || strings.TrimSpace(s) == "" {
 				return &policyError{
 					status:  http.StatusForbidden,
-					reason:  "label_selector_unproven",
+					reason:  auditlog.DenialLabelSelectorUnproven,
 					message: fmt.Sprintf("field %q must be a non-empty label selector string", fp),
 				}
 			}
@@ -1170,14 +1171,14 @@ func validateDiscriminatedFirewallTarget(obj map[string]any, prefix string) *pol
 		if sel, hasSel, err := extractOptionalString(selObj, "selector"); err != nil || !hasSel || strings.TrimSpace(sel) == "" {
 			return &policyError{
 				status:  http.StatusForbidden,
-				reason:  "label_selector_unproven",
+				reason:  auditlog.DenialLabelSelectorUnproven,
 				message: "label selector missing or invalid",
 			}
 		}
 	default:
 		return &policyError{
 			status:  http.StatusForbidden,
-			reason:  "cross_resource_denied",
+			reason:  auditlog.DenialCrossResourceDenied,
 			refused: true,
 			message: "unsupported firewall resource ref type",
 		}
@@ -1210,7 +1211,7 @@ func validateDiscriminatedLBTarget(obj map[string]any, prefix string, col *colle
 		if sel, hasSel, err := extractOptionalString(selObj, "selector"); err != nil || !hasSel || strings.TrimSpace(sel) == "" {
 			return &policyError{
 				status:  http.StatusForbidden,
-				reason:  "label_selector_unproven",
+				reason:  auditlog.DenialLabelSelectorUnproven,
 				message: "load balancer label selector missing or invalid",
 			}
 		}
@@ -1226,7 +1227,7 @@ func validateDiscriminatedLBTarget(obj map[string]any, prefix string, col *colle
 	default:
 		return &policyError{
 			status:  http.StatusForbidden,
-			reason:  "cross_resource_denied",
+			reason:  auditlog.DenialCrossResourceDenied,
 			refused: true,
 			message: "unsupported load balancer target type",
 		}
@@ -1307,7 +1308,7 @@ func collectTypedAssignee(obj map[string]any, idField, typeField, prefix string,
 		if hasType && aType != "server" {
 			return &policyError{
 				status:  http.StatusForbidden,
-				reason:  "cross_resource_denied",
+				reason:  auditlog.DenialCrossResourceDenied,
 				refused: true,
 				message: fmt.Sprintf("unsupported assignee type %q", aType),
 			}
@@ -1321,7 +1322,7 @@ func collectTypedAssignee(obj map[string]any, idField, typeField, prefix string,
 	if hasType && aType != "server" {
 		return &policyError{
 			status:  http.StatusForbidden,
-			reason:  "cross_resource_denied",
+			reason:  auditlog.DenialCrossResourceDenied,
 			refused: true,
 			message: fmt.Sprintf("unsupported assignee type %q", aType),
 		}

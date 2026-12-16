@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 )
 
@@ -170,70 +169,6 @@ func TestSelfExecutableAndLookPathExcludingSelf(t *testing.T) {
 	}
 }
 
-func TestGitHubHelpersSkipSelfSymlink(t *testing.T) {
-	realGit, err := lookPathExcludingSelf("git", nil)
-	if err != nil {
-		t.Skip("git binary unavailable in PATH")
-	}
-	selfExe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	dir := t.TempDir()
-	selfDir := filepath.Join(dir, "self-bin")
-	if err := os.Mkdir(selfDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(selfExe, filepath.Join(selfDir, "git")); err != nil {
-		t.Fatal(err)
-	}
-
-	repoDir := filepath.Join(dir, "repo")
-	if err := os.Mkdir(repoDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	runGit := func(args ...string) {
-		t.Helper()
-		cmd := exec.Command(realGit, append([]string{"-C", repoDir}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v (%s)", args, err, out)
-		}
-	}
-	runGit("init", "-b", "agent/demo/fix")
-	runGit("remote", "add", "origin", "https://github.com/Acme/widgets.git")
-
-	// PATH containing only a symlink to gw itself -> fails with "git not found in PATH".
-	selfOnlyEnv := func(k string) string {
-		if k == "PATH" {
-			return selfDir
-		}
-		return ""
-	}
-	if _, err := ResolveGitHubRepo(t.Context(), repoDir, "", false, selfOnlyEnv); err == nil || !strings.Contains(err.Error(), "git not found in PATH") {
-		t.Fatalf("ResolveGitHubRepo(self only) err = %v, want error containing %q", err, "git not found in PATH")
-	}
-	if _, err := CurrentGitBranch(t.Context(), repoDir, selfOnlyEnv); err == nil || !strings.Contains(err.Error(), "git not found in PATH") {
-		t.Fatalf("CurrentGitBranch(self only) err = %v, want error containing %q", err, "git not found in PATH")
-	}
-
-	// Self symlink ahead of real git -> skips self and uses real git.
-	mixedEnv := func(k string) string {
-		if k == "PATH" {
-			return selfDir + ":" + filepath.Dir(realGit)
-		}
-		return ""
-	}
-	gotRepo, err := ResolveGitHubRepo(t.Context(), repoDir, "", false, mixedEnv)
-	if err != nil || gotRepo != "Acme/widgets" {
-		t.Fatalf("ResolveGitHubRepo(self then real) = (%q, %v), want (%q, nil)", gotRepo, err, "Acme/widgets")
-	}
-	gotBranch, err := CurrentGitBranch(t.Context(), repoDir, mixedEnv)
-	if err != nil || gotBranch != "agent/demo/fix" {
-		t.Fatalf("CurrentGitBranch(self then real) = (%q, %v), want (%q, nil)", gotBranch, err, "agent/demo/fix")
-	}
-}
-
 func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 	ownShimCmd, err := resolveGitSSHCommand()
 	if err != nil {
@@ -249,8 +184,8 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 	}
 	routed := buildRoutedGitEnv(baseEnv, "/work", func(string) string { return "" }, ownShimCmd, "/usr/local/bin/gw", "/usr/bin/git")
 
-	// 1. Marker set (GW_INTERNAL_GIT_ROUTED=1) -> passthrough, scrubbing
-	// bootstrap credentials and updating GW_INTERNAL_GIT_BIN to the git binary
+	// 1. Marker set (BX_INTERNAL_GIT_ROUTED=1) -> passthrough, scrubbing
+	// bootstrap credentials and updating BX_INTERNAL_GIT_BIN to the git binary
 	// selected by this nested invocation.
 	withBootstrap := append(slices.Clone(routed), EnvClientToken+"=secret-bootstrap")
 	plan, err := PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
@@ -272,7 +207,7 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 		t.Fatalf("nested plan.Env leaked %s", EnvClientToken)
 	}
 
-	// Nested gw git selecting a different git binary updates GW_INTERNAL_GIT_BIN
+	// Nested bx git selecting a different git binary updates BX_INTERNAL_GIT_BIN
 	// rather than keeping the inherited outer value (preserving symlink/.. paths).
 	nestedOverride, err := PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
 		Cwd:     "/work/sub",
@@ -291,7 +226,7 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 		t.Fatalf("nested PrepareGitExec altered unexpected env entries")
 	}
 
-	// Nested gw git with empty GitBin clears inherited GW_INTERNAL_GIT_BIN.
+	// Nested bx git with empty GitBin clears inherited BX_INTERNAL_GIT_BIN.
 	nestedNoGit, err := PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
 		Cwd:     "/work/sub",
 		Environ: routed,
@@ -304,8 +239,8 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 		t.Fatalf("nested PrepareGitExec without GitBin kept %s=%q", envGitBin, got)
 	}
 
-	// 2. Marker set with empty value (GW_INTERNAL_GIT_ROUTED=) -> passthrough
-	// with GW_INTERNAL_GIT_BIN updated to selected git.
+	// 2. Marker set with empty value (BX_INTERNAL_GIT_ROUTED=) -> passthrough
+	// with BX_INTERNAL_GIT_BIN updated to selected git.
 	emptyMarker := setEnvVar(routed, envGitRouted, "")
 	plan, err = PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
 		Cwd:     "/work/sub",
@@ -318,7 +253,7 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 	}
 
 	// 3. Marker present with altered GIT_SSH_COMMAND -> passthrough with
-	// GW_INTERNAL_GIT_BIN updated to selected git.
+	// BX_INTERNAL_GIT_BIN updated to selected git.
 	alteredSSH := setEnvVar(routed, "GIT_SSH_COMMAND", "ssh -i /child/key")
 	plan, err = PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
 		Cwd:     "/work/sub",
@@ -332,7 +267,7 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 
 	// 4. Marker absent -> fresh outer invocation (routes normally), resolves
 	// relative GitBin against Cwd without Clean (preserving ".." after symlinks),
-	// and overwrites any stale GW_INTERNAL_GIT_BIN.
+	// and overwrites any stale BX_INTERNAL_GIT_BIN.
 	freshDir := t.TempDir()
 	freshEnv := []string{
 		"PATH=/usr/bin:/bin",
@@ -366,7 +301,7 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 		t.Fatalf("fresh last GIT_CONFIG_KEY = %q, want gpg.ssh.program", got)
 	}
 
-	// Empty GitBin clears any inherited GW_INTERNAL_GIT_BIN on a fresh invocation.
+	// Empty GitBin clears any inherited BX_INTERNAL_GIT_BIN on a fresh invocation.
 	noGitPlan, err := PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
 		Cwd:     freshDir,
 		Environ: freshEnv,

@@ -24,7 +24,7 @@ func TestStepLogStopsAtInvalidUTF8(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, after string
-		want        string
+		want        api.CILogStopReason
 	}{
 		{"short remainder", "after\n", api.CILogStopInvalidUTF8},
 		// The remainder counts from the invalid byte on. This deflated
@@ -78,7 +78,7 @@ func TestStepLogInvalidUTF8RemainderBySource(t *testing.T) {
 		rest      int
 		stored    bool
 		apiJobLog bool
-		want      string
+		want      api.CILogStopReason
 	}{
 		{"deflated", 9000, 4096, false, false, api.CILogStopInvalidUTF8},
 		{"deflated, window multiple", 32768, 4096, false, false, api.CILogStopShortSource},
@@ -130,11 +130,11 @@ func TestStepLogStopsAtFailedJobLog(t *testing.T) {
 		// gh follows the redirect to the log storage: its 404 is GitHub's.
 		{"not found in storage", errLogStorageNotFound, api.CILogStop{Reason: api.CILogStopLogNotFound, JobID: 2}},
 		{"gone from storage", errLogStorageMissing,
-			api.CILogStop{Reason: api.CILogStopGatewayError, JobID: 2, Status: http.StatusGone, Code: errcode.UpstreamGone.String()}},
+			api.CILogStop{Reason: api.CILogStopGatewayError, JobID: 2, Status: http.StatusGone, Code: errcode.UpstreamGone}},
 		{"server error", &APIError{StatusCode: http.StatusInternalServerError},
-			api.CILogStop{Reason: api.CILogStopGatewayError, JobID: 2, Status: http.StatusBadGateway, Code: errcode.UpstreamUnavailable.String()}},
+			api.CILogStop{Reason: api.CILogStopGatewayError, JobID: 2, Status: http.StatusBadGateway, Code: errcode.UpstreamUnavailable}},
 		{"rate limited", &APIError{StatusCode: http.StatusForbidden, RateLimited: true, RetryAfter: 42 * time.Second},
-			api.CILogStop{Reason: api.CILogStopGatewayError, JobID: 2, Status: http.StatusTooManyRequests, Code: errcode.RateLimited.String(), RetryAfter: 42}},
+			api.CILogStop{Reason: api.CILogStopGatewayError, JobID: 2, Status: http.StatusTooManyRequests, Code: errcode.RateLimited, RetryAfter: 42}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, truncated, stop, err := extractStepLogExcerpt(archive, jobs, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes,

@@ -13,6 +13,9 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 )
 
+// IntentHint directs agents back to the tool that can request an automatic decision.
+const IntentHint = `submit an intent with bx intent "...", wait for approval with bx wait, then retry the operation`
+
 // HintPair is one (permission, target) selector formatted into a `gw add` hint.
 // SourceIP is the AWS source address the grant is bound to, if any;
 // MaxRedemptions is the redemption budget a raw secret is requested with.
@@ -78,13 +81,13 @@ func invalidUTF8HintPrefix(pairs []HintPair) string {
 	}
 	switch {
 	case hasTag && !hasBranch && !hasOther:
-		return "tag name is not valid UTF-8 and cannot be requested through gw; rename the tag: "
+		return "tag name is not valid UTF-8 and cannot be requested through bx; rename the tag: "
 	case hasBranch && !hasTag && !hasOther:
-		return "branch name is not valid UTF-8 and cannot be requested through gw; rename the branch: "
+		return "branch name is not valid UTF-8 and cannot be requested through bx; rename the branch: "
 	case hasBranch && hasTag && !hasOther:
-		return "ref name is not valid UTF-8 and cannot be requested through gw; rename the ref: "
+		return "ref name is not valid UTF-8 and cannot be requested through bx; rename the ref: "
 	default:
-		return "target is not valid UTF-8 and cannot be requested through gw: "
+		return "target is not valid UTF-8 and cannot be requested through bx: "
 	}
 }
 
@@ -133,7 +136,7 @@ func FormatRequestHint(pairs []HintPair) string {
 		for i, p := range pairs {
 			parts[i] = posixSingleQuote(p.arg())
 		}
-		cmd := "run: gw add " + strings.Join(parts, " ")
+		cmd := "run: bx add " + strings.Join(parts, " ")
 		if ip := pairs[0].SourceIP; ip != "" {
 			cmd += " --source-ip " + posixSingleQuote(ip)
 		}
@@ -143,7 +146,7 @@ func FormatRequestHint(pairs []HintPair) string {
 		return cmd
 	}
 	if !hasUnsafe {
-		return "use gw add --json - with " + hintJSON(pairs)
+		return "use bx add --json - with " + hintJSON(pairs)
 	}
 	escaped := make([]string, len(pairs))
 	for i, p := range pairs {
@@ -151,7 +154,7 @@ func FormatRequestHint(pairs []HintPair) string {
 	}
 	hint := "target contains invisible characters (no shell command): " + strings.Join(escaped, ", ")
 	if raw := hintJSON(pairs); raw != "" {
-		hint += "; use gw add --json - with " + raw
+		hint += "; use bx add --json - with " + raw
 	}
 	return hint
 }

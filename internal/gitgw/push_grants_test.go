@@ -36,7 +36,7 @@ func TestGitTransportGrantScope(t *testing.T) {
 	e := newConcEnvWithAuthorizer(t, mgr)
 	ctx := t.Context()
 	repo := concOwner + "/" + concRepo
-	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "git")
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(request)
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +62,7 @@ func TestGitTransportGrantScope(t *testing.T) {
 	session := grant(credservice.PairInput{Permission: "github:pull-requests:read", Target: repo})
 	if out, err := e.lsRemote(session.SessionID); err == nil ||
 		!strings.Contains(out, "missing github:contents:read "+repo) ||
-		!strings.Contains(out, "gw add 'github:contents:read="+repo+"'") {
+		!strings.Contains(out, "bx add 'github:contents:read="+repo+"'") {
 		t.Fatalf("pull-requests:read unexpectedly admitted fetch or lacked hint: %v\n%s", err, out)
 	}
 	branch := identity.BranchPrefix().String() + "allowed"
@@ -79,7 +79,7 @@ func TestGitTransportGrantScope(t *testing.T) {
 	out, err := concGit(e.local, e.clientEnv(session.SessionID), "push", "--quiet", e.url(), oid+":"+ref(branch), oid+":"+ref(other))
 	if err == nil ||
 		!strings.Contains(out, "missing github:contents:write "+repo+"@"+other) ||
-		!strings.Contains(out, "gw add 'github:contents:write="+repo+"@"+other+"'") {
+		!strings.Contains(out, "bx add 'github:contents:write="+repo+"@"+other+"'") {
 		t.Fatalf("mixed-scope push was not denied for the ungranted branch: %v\n%s", err, out)
 	}
 	if got := e.upstreamPushLog(); len(got) != 0 {
@@ -139,7 +139,7 @@ func TestNonAgentBranchPushPolicy(t *testing.T) {
 	releaseBase := e.commit(e.mainOID, "release base")
 	concGitMust(t, e.local, "push", "--quiet", e.upRepo, releaseBase+":refs/heads/release")
 
-	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "writer")
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(request)
 	if err != nil {
 		t.Fatal(err)
@@ -171,13 +171,13 @@ func TestNonAgentBranchPushPolicy(t *testing.T) {
 	mainNext := e.commit(e.mainOID, "fast-forward main")
 	if out, err := e.push(sid, mainNext, "refs/heads/main"); err == nil ||
 		!strings.Contains(out, "missing github:contents:write "+repo+"@main") ||
-		!strings.Contains(out, "gw add 'github:contents:write="+repo+"@main'") {
+		!strings.Contains(out, "bx add 'github:contents:write="+repo+"@main'") {
 		t.Fatalf("own-pattern write unexpectedly allowed main or lacked hint: %v\n%s", err, out)
 	}
 	releaseNext := e.commit(releaseBase, "fast-forward release")
 	if out, err := e.push(sid, releaseNext, "refs/heads/release"); err == nil ||
 		!strings.Contains(out, "missing github:contents:write "+repo+"@release") ||
-		!strings.Contains(out, "gw add 'github:contents:write="+repo+"@release'") {
+		!strings.Contains(out, "bx add 'github:contents:write="+repo+"@release'") {
 		t.Fatalf("own-pattern write unexpectedly allowed release or lacked hint: %v\n%s", err, out)
 	}
 
@@ -292,7 +292,7 @@ func TestOwnPrefixReservedSuffixesRejected(t *testing.T) {
 	ctx := t.Context()
 	repo := concOwner + "/" + concRepo
 
-	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "writer")
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(request)
 	if err != nil {
 		t.Fatal(err)
@@ -331,7 +331,7 @@ func TestOwnPrefixReservedSuffixesRejected(t *testing.T) {
 		_, decisions, reason, ok := evaluatePushUpdates(
 			[]RefUpdate{{OldOID: zeroOID, NewOID: oid, Ref: badRef}},
 		)
-		if ok || reason != "disallowed_ref" || len(decisions) != 1 || !errors.Is(decisions[0].Err, githubpolicy.ErrInvalidRefName) {
+		if ok || reason != auditlog.DenialDisallowedRef || len(decisions) != 1 || !errors.Is(decisions[0].Err, githubpolicy.ErrInvalidRefName) {
 			t.Fatalf("evaluatePushUpdates(%q) = (ok=%v, reason=%q, decisions=%+v), want false/disallowed_ref with ErrInvalidRefName", badRef, ok, reason, decisions)
 		}
 	}
@@ -363,7 +363,7 @@ func TestRevokingBranchGrantBeforeForwardCancelsPush(t *testing.T) {
 	ctx := t.Context()
 	repo := concOwner + "/" + concRepo
 
-	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "writer")
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(request)
 	if err != nil {
 		t.Fatal(err)

@@ -28,6 +28,7 @@ func awsCredentialEnvName(name string) bool {
 type AWSWiring struct {
 	configPath string
 	home       string
+	generation string // the identity the credential_process uses; "" for none
 }
 
 func (w AWSWiring) set() []string {
@@ -63,14 +64,38 @@ func (w AWSWiring) Environ(parent []string) []string {
 	return append(child, set...)
 }
 
-// PrepareAWSExec installs the local, read-only configuration. Only the
-// credential_process helper contacts the gateway to choose and vend a grant.
+// PrepareAWSExec installs the local, read-only configuration. When BX_ORIGIN
+// and a bootstrap token are set and the workspace has no usable enrollment, it
+// enrolls once before starting the AWS CLI (costing no request once enrolled);
+// only the credential_process helper contacts Baxter to choose and vend a
+// grant.
 func PrepareAWSExec(ctx context.Context, opts SessionOptions) (AWSWiring, error) {
-	if _, err := awsEnvSelection(defaultGetenv(opts.Getenv)); err != nil {
+	sel, err := awsEnvSelection(defaultGetenv(opts.Getenv))
+	if err != nil {
 		return AWSWiring{}, err
 	}
+	// The credential_process helper runs without the bootstrap token, so gw
+	// enrolls here, before the AWS CLI starts, when the workspace has no
+	// usable enrollment. A command that names its AWS target fails when that
+	// fails; without one it only warns, so offline commands such as
+	// aws --version still work.
+	var enrollFailed bool
+	if sel.Target != "" {
+		_, err = enrollBeforeExec(ctx, opts, true)
+	} else {
+		_, enrollFailed, err = enrollBeforeExecOrWarn(ctx, opts, true)
+	}
+	if err != nil {
+		return AWSWiring{}, err
+	}
+	if enrollFailed {
+		// Enrollment or replacement was attempted and rejected/failed: use
+		// offline wiring without writing aws-home/aws-config into an expired
+		// generation.
+		return offlineAWSWiring(true), nil
+	}
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
-	if errors.Is(err, ErrWorkspaceNotFound) {
+	if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
 		return offlineAWSWiring(true), nil
 	}
 	if err != nil {
@@ -80,26 +105,57 @@ func PrepareAWSExec(ctx context.Context, opts SessionOptions) (AWSWiring, error)
 	return ws.prepareAWSExec(ctx, true)
 }
 
+// IsolatedOfflineHome returns the platform's empty, unwritable directory used
+// as HOME / XDG_CONFIG_HOME when isolating wrapped CLIs without an enrolled
+// workspace (/proc/self/fd on Linux, /var/empty on macOS).
+func IsolatedOfflineHome() string {
+	return isolatedOfflineHome
+}
+
 func offlineAWSWiring(isolateHome bool) AWSWiring {
 	w := AWSWiring{configPath: "/dev/null"}
 	if isolateHome {
-		w.home = "/proc/self/fd"
+		w.home = isolatedOfflineHome
 	}
 	return w
 }
+
+// afterLoadCurrentForAWSPrepHook is overridden only in tests to pause between
+// loading the current generation and preparing its AWS wiring files.
+var afterLoadCurrentForAWSPrepHook func()
 
 func (w *Workspace) prepareAWSExec(ctx context.Context, isolateHome bool) (AWSWiring, error) {
 	if w == nil {
 		return offlineAWSWiring(isolateHome), nil
 	}
-	gen, err := w.LoadCurrentGenerationContext(ctx)
-	if errors.Is(err, ErrNotEnrolled) {
-		return offlineAWSWiring(isolateHome), nil
-	}
-	if err != nil {
+	// Commands that request the current workspace (without pinning a generation)
+	// may race with a concurrent replacement between LoadCurrentGenerationContext
+	// and writing AWS files under the exclusive lock. Retry against the new
+	// current generation on ErrGenerationRetired before launching.
+	const maxAttempts = 3
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		gen, err := w.LoadCurrentGenerationContext(ctx)
+		if errors.Is(err, ErrNotEnrolled) {
+			return offlineAWSWiring(isolateHome), nil
+		}
+		if err != nil {
+			return AWSWiring{}, err
+		}
+		if afterLoadCurrentForAWSPrepHook != nil {
+			afterLoadCurrentForAWSPrepHook()
+		}
+		wiring, err := w.prepareAWSWiring(ctx, gen, isolateHome)
+		if err == nil {
+			return wiring, nil
+		}
+		if errors.Is(err, ErrGenerationRetired) {
+			lastErr = err
+			continue
+		}
 		return AWSWiring{}, err
 	}
-	return w.prepareAWSWiring(ctx, gen, isolateHome)
+	return AWSWiring{}, lastErr
 }
 
 func (w *Workspace) prepareAWSWiring(ctx context.Context, gen *LoadedGeneration, isolateHome bool) (AWSWiring, error) {
@@ -122,10 +178,10 @@ func (w *Workspace) prepareAWSWiring(ctx context.Context, gen *LoadedGeneration,
 	if err != nil {
 		return AWSWiring{}, err
 	}
-	return AWSWiring{configPath: configPath, home: home}, nil
+	return AWSWiring{configPath: configPath, home: home, generation: gen.ID}, nil
 }
 
-// awsConfigContent never reads AWS config from the caller. Only the gateway
+// awsConfigContent never reads AWS config from the caller. Only Baxter
 // process belongs in this profile. AWS handles region and endpoint flags/env.
 func awsConfigContent(process string) string {
 	if process == "" {

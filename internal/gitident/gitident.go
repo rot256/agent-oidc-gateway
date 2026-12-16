@@ -1,6 +1,6 @@
 // Package gitident holds the syntax rules for the Git author and committer
-// identity the gateway signs commits for (github.identity). Config loading,
-// the commit signer and capabilities discovery share it, so the gateway never
+// identity Baxter signs commits for (github.identity). Config loading,
+// the commit signer and capabilities discovery share it, so Baxter never
 // advertises an identity it would refuse to sign.
 package gitident
 

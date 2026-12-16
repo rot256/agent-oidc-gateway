@@ -31,7 +31,7 @@ func (c *closeAfterRefusal) Write(b []byte) (int, error) {
 }
 
 // TestLoginRefusedThenClosedIsAuth checks a box that refuses the login and
-// closes the connection at once: the gateway's reader may see the end of
+// closes the connection at once: Baxter's reader may see the end of
 // the connection before the client handles the refusal, but the login was
 // refused, so the stage is auth.
 func TestLoginRefusedThenClosedIsAuth(t *testing.T) {
@@ -58,7 +58,7 @@ func TestLoginRefusedThenClosedIsAuth(t *testing.T) {
 		cfg.AddHostKey(hostSigner)
 		_, _, _, _ = ssh.NewServerConn(c, cfg)
 	}()
-	bc := &bastionConn{ctx: context.Background(), srv: &Server{dialTimeout: 3 * time.Second}}
+	bc := &boxConn{ctx: context.Background(), srv: &Server{dialTimeout: 3 * time.Second}}
 	_, err = bc.dialUpstream(&sshpolicy.BoxCredentials{
 		Addr: ln.Addr().String(), Account: "ops", HostKey: hostPub, PrivateKey: secret.New(acctPEM),
 	})

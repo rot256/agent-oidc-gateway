@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -30,6 +32,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
@@ -71,11 +74,15 @@ func controlProblem(t *testing.T, r *httptest.ResponseRecorder, status int) apiP
 func TestAgentGWVersion(t *testing.T) {
 	m := newConcManager(t, concConfig(t))
 	handler := m.AgentHandler()
-	peer, _ := enrolled.Request(t, handler, enrolled.Origin, enrolled.Token, "wire")
+	peer, _ := enrolled.Request(t, handler, enrolled.Origin, enrolled.Token)
 	for _, tc := range []struct {
 		ua       string
 		rejected bool
 	}{
+		{"bx/v0.1.0", true},
+		{"bx/v0.2.3", true},
+		{"bx/" + gwcompat.Minimum, false},
+		{"bx/1.0.0+build", false},
 		{"gw/v0.1.0", true},
 		{"gw/v0.2.3", true},
 		{"gw/v0.2.4", true},
@@ -94,10 +101,12 @@ func TestAgentGWVersion(t *testing.T) {
 			out := httptest.NewRecorder()
 			handler.ServeHTTP(out, req)
 			if tc.rejected {
-				want := "Upgrade gw to " + gwcompat.Minimum + " or later.\n"
+				want := "Upgrade bx to " + gwcompat.Minimum + " or later.\n"
 				if out.Code != http.StatusUpgradeRequired || out.Body.String() != want ||
-					out.Header().Get("X-Min-Gw-Version") != gwcompat.Minimum || !strings.HasPrefix(out.Header().Get("Content-Type"), "text/plain") {
-					t.Fatalf("got HTTP %d %v %q, want 426 and %q", out.Code, out.Header(), out.Body.String(), want)
+					out.Header().Get("X-Min-Gw-Version") != gwcompat.Minimum ||
+					out.Header().Get("X-Gateway-Error") != errcode.UpgradeRequired.String() ||
+					!strings.HasPrefix(out.Header().Get("Content-Type"), "text/plain") {
+					t.Fatalf("got HTTP %d %v %q, want 426 with X-Gateway-Error=%s and %q", out.Code, out.Header(), out.Body.String(), errcode.UpgradeRequired, want)
 				}
 				return
 			}
@@ -113,7 +122,7 @@ func TestAgentGWVersionPreservesDenials(t *testing.T) {
 	cfg := concConfig(t)
 	m := newConcManager(t, cfg)
 	h := m.AgentHandler()
-	peer, _ := enrolled.Request(t, h, enrolled.Origin, enrolled.Token, "wire")
+	peer, _ := enrolled.Request(t, h, enrolled.Origin, enrolled.Token)
 
 	send := func(method, path, body, token string, authenticated bool, version string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -146,25 +155,47 @@ func TestAgentGWVersionPreservesDenials(t *testing.T) {
 	denial(http.MethodPost, routeRawRedeem, `{"items":[{"secret":"absent","max_value_bytes":128}],"available_value_bytes":128}`, "", true, http.StatusForbidden)
 
 	_, csr := enrolled.CSR(t)
-	enrollment, err := json.Marshal(enrollproto.EnrollRequest{Origin: enrolled.Origin, Slug: "old", CSR: csr})
+	enrollment, err := json.Marshal(enrollproto.EnrollRequest{Origin: enrolled.Origin, CSR: csr})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Rejected enrollments must not consume the bootstrap rate budget or reserve the slug.
+	// Rejected enrollments must not consume the bootstrap rate budget or reserve a name.
+	allocated := func() uint64 {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(cfg.AgentIdentity.NameStateDir, namestore.SnapshotFilename))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var snap namestore.Snapshot
+		if err := json.Unmarshal(raw, &snap); err != nil {
+			t.Fatal(err)
+		}
+		var n uint64
+		for _, next := range snap.Slugs {
+			n += uint64(next)
+		}
+		return n
+	}
+	before := allocated()
 	for range cfg.AgentIdentity.EffectiveEnrollRateLimit() + 1 {
 		out := send(http.MethodPost, enroll.RouteEnroll, string(enrollment), enrolled.Token, false, "gw/v0.2.3")
 		if out.Code != http.StatusUpgradeRequired {
 			t.Fatalf("authorized old enrollment: HTTP %d %q", out.Code, out.Body.String())
 		}
 	}
-	// A subsequent current client enrolling the same slug still receives the bare slug.
+	if got := allocated(); got != before {
+		t.Fatalf("rejected enrollments reserved %d names", got-before)
+	}
 	okEnroll := send(http.MethodPost, enroll.RouteEnroll, string(enrollment), enrolled.Token, false, "gw/"+gwcompat.Minimum)
 	if okEnroll.Code != http.StatusOK {
 		t.Fatalf("current enrollment after old rejection: HTTP %d %q", okEnroll.Code, okEnroll.Body.String())
 	}
 	var enrolledResp enrollproto.EnrollResponse
-	if err := json.Unmarshal(okEnroll.Body.Bytes(), &enrolledResp); err != nil || enrolledResp.Name != "old" {
-		t.Fatalf("current enrollment name = (%q, %v), want \"old\"", enrolledResp.Name, err)
+	if err := json.Unmarshal(okEnroll.Body.Bytes(), &enrolledResp); err != nil || enrolledResp.Name == "" {
+		t.Fatalf("current enrollment name = (%q, %v), want a name", enrolledResp.Name, err)
+	}
+	if got := allocated(); got != before+1 {
+		t.Fatalf("names allocated after one accepted enrollment = %d, want %d", got, before+1)
 	}
 	out := send(http.MethodPost, enroll.RouteRenew, "{}", "", true, "gw/v0.1.0")
 	if out.Code != http.StatusUpgradeRequired {
@@ -182,7 +213,7 @@ func TestAgentGWVersionPreservesDenials(t *testing.T) {
 
 func TestAgentCapabilitiesAndDocs(t *testing.T) {
 	m := newConcManager(t, concConfig(t))
-	peer, enrollment := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "wire")
+	peer, enrollment := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token)
 	ctx := t.Context()
 	for _, path := range []string{routeCapabilities, routeRequests, routeDocs + "overview", routeRequests + "/aaaaaaaa"} {
 		rec := control(m, ctx, nil, http.MethodGet, path, "")
@@ -228,7 +259,7 @@ func TestAgentCapabilitiesAndDocs(t *testing.T) {
 		t.Fatalf("release %s: code=%d got=%q want=%q", enrollproto.EnrollmentExpiresHeader, relRec.Code, relRec.Header().Get(enrollproto.EnrollmentExpiresHeader), enrollment.EnrollmentExpiresAt)
 	}
 	rawDoc := control(m, ctx, peer, http.MethodGet, routeDocs+"raw", "").Body.String()
-	if strings.Contains(rawDoc, "```yaml") || strings.Contains(rawDoc, "credential_groups:") ||
+	if strings.Contains(rawDoc, "```yaml") || strings.Contains(rawDoc, "credential-groups:") ||
 		!strings.Contains(rawDoc, "/gw/v1/capabilities") || !strings.Contains(rawDoc, "/gw/v1/raw/redeem") {
 		t.Fatal("raw topic did not describe the agent-side flow")
 	}
@@ -258,11 +289,11 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 	}
 	for _, bad := range []string{
 		`{"defaults":{"lifetime":"default"},"pairs":[],"check":true}`,
-		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"sign:commit","permission":"github:read"}]}`,
+		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"sign:commit","permission":"github:contents:read"}]}`,
 		`{"Pairs":[]}`,
 		`{"defaults":{"lifetime":"default"},"pairs":[]} {}`,
 		`{"defaults":{"lifetime":"default"},"pairs":[],"reason":"not allowed"}`,
-		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:read","target":"example/auto-repo"}],"reason":"review the change"}`,
+		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}],"reason":"review the change"}`,
 		`null`,
 	} {
 		if p := controlProblem(t, send(bad), http.StatusBadRequest); p.Code != errcode.InvalidJSON {
@@ -271,10 +302,10 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 	}
 	controlProblem(t, send(strings.Repeat(" ", maxControlBody+1)), http.StatusRequestEntityTooLarge)
 
-	body := `{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:read","target":"example/auto-repo"},
+	body := `{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"},
 		{"permission":"gwc_never_print_this","target":"foo"},
-		{"permission":"github:read","target":"example/auto-repo","lifetime":"0s"},
-		{"permission":"github:read","target":"example/auto-repo","max_redemptions":3}]}`
+		{"permission":"github:contents:read","target":"example/auto-repo","lifetime":"0s"},
+		{"permission":"github:contents:read","target":"example/auto-repo","max_redemptions":3}]}`
 	r := send(body)
 	p := controlProblem(t, r, http.StatusBadRequest)
 	if len(p.Pairs) != 3 || lookups != 0 || strings.Contains(r.Body.String(), "gwc_never_print_this") {
@@ -285,13 +316,13 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 			t.Fatalf("missing validation detail: %+v", issue)
 		}
 	}
-	conflict := send(`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:read","target":"example/auto-repo","lifetime":"1h"},
-		{"permission":"github:read","target":"example/auto-repo","lifetime":"2h"}]}`)
+	conflict := send(`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"example/auto-repo","lifetime":"1h"},
+		{"permission":"github:contents:read","target":"example/auto-repo","lifetime":"2h"}]}`)
 	if p := controlProblem(t, conflict, http.StatusBadRequest); len(p.Pairs) != 2 || p.Pairs[0].Code != errcode.ConflictingPair {
 		t.Fatalf("conflicting duplicate: %+v", p)
 	}
-	manual := send(`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:read","target":"example/auto-repo"},
-		{"permission":"github:read","target":"private/repo"}]}`)
+	manual := send(`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"},
+		{"permission":"github:contents:read","target":"private/repo"}]}`)
 	p = controlProblem(t, manual, http.StatusForbidden)
 	if len(p.Pairs) != 1 || p.Pairs[0].Code != errcode.PermissionDenied || lookups != 0 ||
 		strings.Contains(manual.Body.String(), "approval_url") {
@@ -307,7 +338,7 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 	// permanent and transient lookup failures.
 	next := *m.Config()
 	// Reload via a distinct valid config.
-	next.CredentialGroups = map[string][]string{"auto-read": {"github:read example/*"}, "all-github": {"github:* example/*", "github:contents:write example/*@*"}}
+	next.CredentialGroups = map[string][]string{"auto-read": {"github:contents:read example/*"}, "all-github": {"github:* example/*", "github:contents:write example/*@*"}}
 	if err := m.applyConfig(m.core, &next, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -319,8 +350,8 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 		{"example/missing", http.StatusBadRequest, "repo_not_found"},
 		{"example/unavailable", http.StatusBadGateway, "upstream_unavailable"},
 	} {
-		r := send(fmt.Sprintf(`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:read","target":"example/auto-repo"},
-			{"permission":"github:read","target":%q}]}`, tc.target))
+		r := send(fmt.Sprintf(`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"},
+			{"permission":"github:contents:read","target":%q}]}`, tc.target))
 		p := controlProblem(t, r, tc.status)
 		if len(p.Pairs) != 1 || p.Pairs[0].Code.String() != tc.code || strings.Contains(r.Body.String(), "gwc_never_print_this") {
 			t.Fatalf("lookup failure: %+v", p)
@@ -438,7 +469,7 @@ func TestAgentRevokeFencesPreparingBatch(t *testing.T) {
 	ctx := t.Context()
 	finished := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		finished <- control(m, ctx, peer, http.MethodPost, routeRequests, `{"pairs":[{"permission":"github:read","target":"example/auto-repo"}]}`)
+		finished <- control(m, ctx, peer, http.MethodPost, routeRequests, `{"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}]}`)
 	}()
 	<-started
 	if err := m.RevokeIdentity(ctx, owner.ID(), concApprover, nil); err != nil {
@@ -871,8 +902,8 @@ func TestAgentStateRouteRemovedAndLockedStartupRequiresBootstrapCACert(t *testin
 		t.Fatalf("GET unlocked /gw/v1/state: code=%q, want not_found", problem.Code)
 	}
 
-	// Locked startup MUST fail clearly when agent_identity.ca_cert is still encrypted.
-	noComment := bytes.ReplaceAll(fx.plainYAML, []byte("  # gateway-bootstrap\n"), nil)
+	// Locked startup MUST fail clearly when agent-identity.ca-cert is still encrypted.
+	noComment := bytes.ReplaceAll(fx.plainYAML, []byte("  # baxter-bootstrap\n"), nil)
 	encryptedCACertYAML := fx.encryptYAML(t, noComment)
 	if _, err := NewManager(encryptedCACertYAML, fx.loadOptions(true), auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve)); !errors.Is(err, config.ErrBootstrapCACertEncrypted) {
 		t.Fatalf("NewManager with encrypted ca_cert = %v, want ErrBootstrapCACertEncrypted", err)

@@ -1,12 +1,13 @@
 name: Real GitHub E2E
 
 # The final real-GitHub check before a change reaches main or a release,
-# never a debugging tool: it runs on the pull request from dev into main
-# that lands a change, on manual dispatch and on release tags (called from
+# never a debugging tool (rule 67): it runs on the pull request from dev into
+# main that lands a change, on manual dispatch and on release tags (called from
 # release.yml), not on pushes. Other pull requests into main (forks, which
 # get no canary secrets, other branches, Dependabot) get no run.
-# It uses the runner's own git and ssh, whatever ubuntu-latest ships, never
-# pins.
+# It uses the runner's own git and ssh (whatever ubuntu-latest ships) and
+# provisions the pinned gh binary from scripts/oracle-tools.json with SHA-256
+# verification for native proxy checks.
 on:
   pull_request:
     branches: [main]
@@ -19,13 +20,10 @@ on:
         required: true
       GW_E2E_GITHUB_TOKEN:
         required: true
-
-# A newer push to the same pull request cancels its older run, queued or
-# running. Dispatches and releases get a group of their own run and are
-# never cancelled here.
-concurrency:
-  group: real-github-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+      GW_E2E_GITHUB_PAT:
+        required: true
+      GW_E2E_GITHUB_PAT_NOPROJECT:
+        required: true
 
 permissions:
   contents: read
@@ -37,57 +35,123 @@ jobs:
     # test, and no other branch lands on main.
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dev')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     permissions:
       contents: read
-    # Pull request runs and dispatches share one group because the test
-    # fast-forwards one canary heartbeat branch and shares probe objects,
-    # so they run one at a time. GitHub keeps only the newest pending run
-    # of a group and cancels older pending ones, which must never cancel a
-    # release gate, so a release (called on its tag) gets its own group. A
-    # release that overlaps another run can still collide on the canary;
-    # that fails the run loudly (never a false pass) and the release is
-    # re-run.
+    # Every real-GitHub run (dev->main PR, manual dispatch, and release tag)
+    # shares one serial concurrency group with cancel-in-progress: false so
+    # runs never collide on the shared canary heartbeat/probe/issue fixtures
+    # and an in-progress run is never killed mid-write before cleanup runs.
     concurrency:
-      group: real-github-e2e-${{ startsWith(github.ref, 'refs/tags/') && github.ref || 'serial' }}
+      group: real-github-e2e-serial
       cancel-in-progress: false
     steps:
       - name: Checkout
+        timeout-minutes: 2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Go
+        timeout-minutes: 3
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
+      - name: Cache pinned gh archive
+        timeout-minutes: 2
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gw-oracle-archives
+          key: oracle-gh-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/oracle-tools.json') }}
+
+      - name: Provision and verify pinned gh
+        timeout-minutes: 3
+        run: |
+          python3 scripts/provision-oracle-tools.py \
+            --manifest scripts/oracle-tools.json \
+            --tool gh \
+            --cache-dir "${RUNNER_TEMP}/gw-oracle-archives" \
+            --dest "${RUNNER_TEMP}/gw-oracle-tools"
+
       - name: Show tool versions
+        timeout-minutes: 1
         run: |
           git --version
           ssh -V
+          "${RUNNER_TEMP}/gw-oracle-tools/bin/gh" --version
 
-      - name: Run real-GitHub gateway e2e test
+      - name: Run real-GitHub Baxter e2e test
+        timeout-minutes: 22
         env:
           GW_E2E_REAL_GITHUB: "1"
           GW_E2E_GITHUB_REPO: ${{ vars.GW_E2E_GITHUB_REPO || 'gw-test-user/GW-Canary' }}
+          GW_E2E_GITHUB_COLLAB_REPO: ${{ vars.GW_E2E_GITHUB_COLLAB_REPO }}
           GW_E2E_GITHUB_SSH_KEY: ${{ secrets.GW_E2E_GITHUB_SSH_KEY }}
           GW_E2E_SIGNING_KEY: ${{ secrets.GW_E2E_SIGNING_KEY }}
           GW_E2E_GITHUB_TOKEN: ${{ secrets.GW_E2E_GITHUB_TOKEN }}
+          GW_E2E_GITHUB_PAT: ${{ secrets.GW_E2E_GITHUB_PAT }}
+          GW_E2E_GITHUB_PAT_NOPROJECT: ${{ secrets.GW_E2E_GITHUB_PAT_NOPROJECT }}
+          GW_E2E_CLEANUP_MANIFEST: ${{ runner.temp }}/real-github-cleanup-${{ github.run_id }}-${{ github.run_attempt }}.json
+          GW_GH_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/gh
         run: |
           set -euo pipefail
+          missing=""
+          for name in \
+            GW_E2E_GITHUB_SSH_KEY \
+            GW_E2E_SIGNING_KEY \
+            GW_E2E_GITHUB_TOKEN \
+            GW_E2E_GITHUB_PAT \
+            GW_E2E_GITHUB_PAT_NOPROJECT \
+            GW_E2E_GITHUB_COLLAB_REPO \
+            GW_GH_ORACLE; do
+            if [ -z "${!name:-}" ]; then
+              missing="${missing:+${missing}, }${name}"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "ERROR: required real-GitHub secret(s) or variable(s) missing: ${missing}" >&2
+            exit 1
+          fi
           events="$(mktemp)"
           trap 'rm -f "$events"' EXIT
-          go test -race -count=1 -json -tags=e2e -run '^TestRealGitHubE2E$' -timeout 15m ./e2e | tee "$events"
+          go test -race -count=1 -json -tags=e2e -run '^TestRealGitHubE2E$' -timeout 20m ./e2e | tee "$events"
           python3 - "$events" <<'PY'
           import json, sys
-          passed = False
+          want = {"TestRealGitHubE2E"}
+          passed = set()
           with open(sys.argv[1], "r", encoding="utf-8") as f:
               for line in f:
                   ev = json.loads(line)
-                  if ev.get("Test") == "TestRealGitHubE2E" and ev.get("Action") == "pass":
-                      passed = True
-          if not passed:
-              print("ERROR: TestRealGitHubE2E did not emit a pass event", file=sys.stderr)
+                  if ev.get("Test") in want and ev.get("Action") == "pass":
+                      passed.add(ev["Test"])
+          for name in sorted(want - passed):
+              print(f"ERROR: {name} did not emit a pass event", file=sys.stderr)
+          if want - passed:
               sys.exit(1)
           PY
+
+      - name: Clean up recorded canary leftovers
+        if: always()
+        timeout-minutes: 5
+        env:
+          GW_E2E_CLEANUP_MANIFEST: ${{ runner.temp }}/real-github-cleanup-${{ github.run_id }}-${{ github.run_attempt }}.json
+          GW_E2E_GITHUB_TOKEN: ${{ secrets.GW_E2E_GITHUB_TOKEN }}
+          GW_E2E_GITHUB_PAT: ${{ secrets.GW_E2E_GITHUB_PAT }}
+          GW_E2E_GITHUB_PAT_NOPROJECT: ${{ secrets.GW_E2E_GITHUB_PAT_NOPROJECT }}
+        run: |
+          set -euo pipefail
+          if [ -f "$GW_E2E_CLEANUP_MANIFEST" ]; then
+            python3 scripts/cleanup-real-github-e2e.py --manifest "$GW_E2E_CLEANUP_MANIFEST"
+            rm -f "$GW_E2E_CLEANUP_MANIFEST"
+          fi
+
+      - name: Upload leftover cleanup manifest on failure
+        if: always()
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: real-github-cleanup-manifest-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/real-github-cleanup-${{ github.run_id }}-${{ github.run_attempt }}.json
+          if-no-files-found: ignore
+          retention-days: 7

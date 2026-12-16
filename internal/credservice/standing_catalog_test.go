@@ -1,10 +1,12 @@
 package credservice
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 )
 
 // Every permission in the catalog has an explicit standing decision, so a
@@ -12,7 +14,7 @@ import (
 // this test fail until it is classified in grants and listed here.
 func TestStandingCatalogDecided(t *testing.T) {
 	want := map[string]grants.StandingClass{
-		"github:read":                grants.StandingAllowed,
+		"github:full":                grants.StandingAllowed,
 		"github:contents:read":       grants.StandingAllowed,
 		"github:contents:write":      grants.StandingAllowed,
 		"github:pull-requests:read":  grants.StandingAllowed,
@@ -21,7 +23,10 @@ func TestStandingCatalogDecided(t *testing.T) {
 		"github:issues:write":        grants.StandingAllowed,
 		"github:actions:read":        grants.StandingAllowed,
 		"github:actions:write":       grants.StandingAllowed,
+		"github:projects:read":       grants.StandingAllowed,
+		"github:projects:write":      grants.StandingAllowed,
 		"sign:commit":                grants.StandingAllowed,
+		"sign:tag":                   grants.StandingAllowed,
 		"token:use":                  grants.StandingAllowed,
 		"token:raw":                  grants.StandingAllowed,
 		"ssh:<box>:<account>":        grants.StandingAllowed,
@@ -34,6 +39,8 @@ func TestStandingCatalogDecided(t *testing.T) {
 		"hetzner:storage:dangerous":  grants.StandingAllowed,
 		"aws:assume":                 grants.StandingAllowed,
 		"gateway:logs":               grants.StandingInstantOnly,
+		"token:redeem":               grants.StandingInstantOnly,
+		"token:delete":               grants.StandingInstantOnly,
 		"cloudflare:dns-edit":        grants.StandingAllowed,
 	}
 	cf := &cloudflare.Capability{Scopes: []cloudflare.ScopeInfo{{Name: "dns-edit"}}}
@@ -57,6 +64,29 @@ func TestStandingCatalogDecided(t *testing.T) {
 	for perm := range want {
 		if !seen[perm] {
 			t.Errorf("%s is listed here but not in the permission catalog", perm)
+		}
+	}
+}
+
+// Every permission in the catalog must populate structured TargetKind /
+// TargetSyntax fields so clients render `bx caps` without parsing TargetFormat.
+func TestPermissionCatalogStructuredTargets(t *testing.T) {
+	cf := &cloudflare.Capability{Scopes: []cloudflare.ScopeInfo{{Name: "dns-edit"}}}
+	for _, row := range PermissionCapabilities(true, cf) {
+		switch row.TargetKind {
+		case grantval.CapabilityTargetKindNone:
+			if row.TargetSyntax != "" {
+				t.Errorf("%s: TargetKind=none must have empty TargetSyntax, got %q", row.Permission, row.TargetSyntax)
+			}
+		case grantval.CapabilityTargetKindRequired:
+			if row.TargetSyntax == "" {
+				t.Errorf("%s: TargetKind=required must set TargetSyntax", row.Permission)
+			}
+			if strings.Contains(row.TargetNote, "e.g.") {
+				t.Errorf("%s: TargetNote %q must not embed prose examples (use TargetExamples)", row.Permission, row.TargetNote)
+			}
+		default:
+			t.Errorf("%s: unexpected TargetKind %q", row.Permission, row.TargetKind)
 		}
 	}
 }

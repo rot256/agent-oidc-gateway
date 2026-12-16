@@ -2,8 +2,8 @@ package sshgw
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 
@@ -13,9 +13,14 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
+	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 )
 
-const signExecCommand = "sign"
+const (
+	signExecCommand    = "sign"
+	signTagExecCommand = "sign-tag"
+)
 
 func signCommitPair() grants.Pair {
 	return grants.Pair{
@@ -24,11 +29,29 @@ func signCommitPair() grants.Pair {
 	}
 }
 
-func (s *Server) authorizeSign(ctx context.Context, sessionID string) (*credservice.AuthorizationResult, error) {
+func signTagPair() grants.Pair {
+	return grants.Pair{
+		Permission: sshpolicy.PermSignTag,
+		Target:     grants.Target{Kind: grants.TargetNone},
+	}
+}
+
+func signCommandPair(cmd string) (grants.Pair, bool) {
+	switch cmd {
+	case signExecCommand:
+		return signCommitPair(), true
+	case signTagExecCommand:
+		return signTagPair(), true
+	default:
+		return grants.Pair{}, false
+	}
+}
+
+func (s *Server) authorizeSign(ctx context.Context, sessionID string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
 	if s.svc.SigningPublicKey() == "" {
 		return nil, sshpolicy.ErrSigningNotConfigured
 	}
-	return s.svc.AuthorizeSession(ctx, sessionID, signCommitPair())
+	return s.svc.AuthorizeSession(ctx, sessionID, pair)
 }
 
 func (s *Server) authenticateSignUser(pubKey ssh.PublicKey) (*ssh.Permissions, error) {
@@ -57,8 +80,11 @@ func (s *Server) authenticateSignUser(pubKey ssh.PublicKey) (*ssh.Permissions, e
 	}, nil
 }
 
-func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Request) {
-	defer ch.Close()
+func (bc *boxConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Request, releaseSlot func()) {
+	defer func() {
+		releaseSlot()
+		_ = ch.Close()
+	}()
 
 	idleTimer := time.NewTimer(bc.srv.idleChannelTimeout)
 	defer idleTimer.Stop()
@@ -94,7 +120,16 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 		var payload struct {
 			Command string
 		}
-		if err := ssh.Unmarshal(req.Payload, &payload); err != nil || payload.Command != signExecCommand {
+		if err := ssh.Unmarshal(req.Payload, &payload); err != nil {
+			bc.logWarn("ssh_sign_command_refused",
+				"session", bc.sessionID,
+				"reason", "invalid_command",
+			)
+			replyRequest(req, false)
+			return
+		}
+		pair, ok := signCommandPair(payload.Command)
+		if !ok {
 			bc.logWarn("ssh_sign_command_refused",
 				"session", bc.sessionID,
 				"reason", "invalid_command",
@@ -104,7 +139,12 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 		}
 		idleTimer.Stop()
 
-		authRes, err := bc.checkGrant("", true)
+		opBaseCtx, endOperation := credservice.WithOperation(bc.ctx)
+		defer endOperation()
+		opCtx, cancelOp := context.WithCancel(opBaseCtx)
+		defer cancelOp()
+
+		authRes, err := bc.checkGrantCtx(opCtx, pair.Permission, true)
 		if err != nil {
 			bc.logWarn("ssh_sign_denied",
 				"session", bc.sessionID,
@@ -112,17 +152,22 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 			)
 			replyRequest(req, true)
 			if errors.Is(err, sshpolicy.ErrSigningNotConfigured) {
-				finishChannelError(ch, "gateway: commit signing is not configured\n")
+				if pair.Permission == sshpolicy.PermSignTag {
+					finishSignChannelError(ch, sshpolicy.SignExitNotConfigured, "Baxter: tag signing is not configured\n")
+				} else {
+					finishSignChannelError(ch, sshpolicy.SignExitNotConfigured, "Baxter: commit signing is not configured\n")
+				}
 				return
 			}
-			msg, ended := authFailureStderr(err, signCommitPair())
-			finishChannelError(ch, msg)
+			msg, ended := authFailureStderr(err, pair)
+			finishSignChannelError(ch, signExitCode(err), msg)
 			if ended {
 				bc.closeAll()
 			}
 			return
 		}
-		bc.watchGrant(authRes, "")
+		stopWatch := bc.watchSignGrant(opCtx, cancelOp, ch, authRes, pair.Permission)
+		defer stopWatch()
 
 		replyRequest(req, true)
 
@@ -140,17 +185,20 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 			}
 		}()
 
-		bc.executeSign(ch)
+		bc.executeSign(opCtx, ch, pair, stopWatch)
 		return
 	}
 }
 
-func (bc *bastionConn) executeSign(ch ssh.Channel) {
+func (bc *boxConn) executeSign(opCtx context.Context, ch ssh.Channel, pair grants.Pair, stopWatch func()) {
 	readTimer := time.AfterFunc(bc.srv.signTimeout, func() { _ = ch.Close() })
 	data, err := io.ReadAll(io.LimitReader(ch, sshpolicy.MaxSignPayloadBytes+1))
 	readTimer.Stop()
+	if opCtx.Err() != nil {
+		return
+	}
 	if err != nil {
-		finishChannelError(ch, "failed to read signing payload\n")
+		finishSignChannelError(ch, sshpolicy.SignExitRefused, "failed to read signing payload\n")
 		return
 	}
 	if len(data) > sshpolicy.MaxSignPayloadBytes {
@@ -159,26 +207,28 @@ func (bc *bastionConn) executeSign(ch ssh.Channel) {
 			"reason", "payload_too_large",
 			"max_bytes", sshpolicy.MaxSignPayloadBytes,
 		)
-		finishChannelError(ch, "signing payload exceeds maximum size\n")
+		finishSignChannelError(ch, sshpolicy.SignExitInvalidPayload, "signing payload exceeds maximum size\n")
 		return
 	}
 
-	signCtx, cancel := context.WithTimeout(bc.ctx, bc.srv.signTimeout)
+	signCtx, cancel := context.WithTimeout(opCtx, bc.srv.signTimeout)
 	defer cancel()
 
-	res, err := bc.srv.svc.SignCommit(signCtx, bc.sessionID, data)
+	var res *credservice.SignResult
+	if pair.Permission == sshpolicy.PermSignTag {
+		res, err = bc.srv.svc.SignTag(signCtx, bc.sessionID, data)
+	} else {
+		res, err = bc.srv.svc.SignCommit(signCtx, bc.sessionID, data)
+	}
+	var unguard func()
 	if err == nil {
-		var unguard func()
 		unguard, err = res.GuardDelivery(signCtx, bc.sconn)
 		if err == nil {
-			// SSH may queue writes during rekey, so the guard must outlive
-			// the channel handler. Keep one registration per grant.
-			bc.mu.Lock()
-			if bc.signGuards == nil {
-				bc.signGuards = make(map[string]func())
-			}
-			bc.signGuards[res.GrantID] = unguard
-			bc.mu.Unlock()
+			defer func() {
+				if unguard != nil {
+					unguard()
+				}
+			}()
 		}
 	}
 	if err != nil {
@@ -186,43 +236,76 @@ func (bc *bastionConn) executeSign(ch ssh.Channel) {
 			"session", bc.sessionID,
 			"reason", signErrorReason(err),
 		)
+		code := signExitCode(err)
 		switch {
-		case errors.Is(err, credservice.ErrAccessDenied) || errors.Is(err, credservice.ErrInvalidSession):
-			msg, _ := authFailureStderr(err, signCommitPair())
-			finishChannelError(ch, msg)
+		case errors.Is(err, credservice.ErrInvalidSession) || errors.Is(err, credservice.ErrClosed):
+			msg, _ := authFailureStderr(err, pair)
+			finishSignChannelError(ch, code, msg)
 			bc.closeAll()
+		case errors.Is(err, sshpolicy.ErrSigningNotConfigured):
+			if pair.Permission == sshpolicy.PermSignTag {
+				finishSignChannelError(ch, code, "Baxter: tag signing is not configured\n")
+			} else {
+				finishSignChannelError(ch, code, "Baxter: commit signing is not configured\n")
+			}
+		case errors.Is(err, credservice.ErrAccessDenied):
+			msg, _ := authFailureStderr(err, pair)
+			finishSignChannelError(ch, code, msg)
 		case errors.Is(err, sshpolicy.ErrCommitIdentityMismatch):
-			finishChannelError(ch, "gateway: commit author/committer does not match configured commit identity\n")
+			finishSignChannelError(ch, code, identityMismatchStderr(false, bc.srv.svc.CommitIdentity()))
+		case errors.Is(err, sshpolicy.ErrTagIdentityMismatch):
+			finishSignChannelError(ch, code, identityMismatchStderr(true, bc.srv.svc.CommitIdentity()))
 		case errors.Is(err, sshpolicy.ErrInvalidCommit):
-			finishChannelError(ch, "gateway: commit signing refused: invalid unsigned git commit payload\n")
+			finishSignChannelError(ch, code, "Baxter: commit signing refused: invalid unsigned git commit payload\n")
+		case errors.Is(err, sshpolicy.ErrInvalidTag):
+			finishSignChannelError(ch, code, "Baxter: tag signing refused: invalid unsigned git tag payload\n")
+		case errors.Is(err, sshpolicy.ErrPayloadTooLarge):
+			finishSignChannelError(ch, code, "signing payload exceeds maximum size\n")
 		case isAuthFailure(err):
-			msg, _ := authFailureStderr(err, signCommitPair())
-			finishChannelError(ch, msg)
+			msg, _ := authFailureStderr(err, pair)
+			finishSignChannelError(ch, code, msg)
 		default:
-			finishChannelError(ch, "commit signing refused\n")
+			if pair.Permission == sshpolicy.PermSignTag {
+				finishSignChannelError(ch, code, "tag signing refused\n")
+			} else {
+				finishSignChannelError(ch, code, "commit signing refused\n")
+			}
 		}
 		return
 	}
 
 	// An unresponsive peer can stall even a small write by draining its SSH
-	// window. Close the transport on timeout to bound the guarded delivery.
+	// window or ignoring the delivery-flush keepalive. Close the transport on
+	// timeout (or revocation) to bound the guarded delivery.
 	stopWriteTimeout := context.AfterFunc(signCtx, func() { _ = bc.sconn.Close() })
-	defer stopWriteTimeout()
-	if _, err := io.WriteString(ch, res.Signature); err != nil {
+	_, writeErr := io.WriteString(ch, res.Signature)
+	if writeErr == nil {
+		_ = ch.CloseWrite()
+		// Flush past any in-progress SSH rekey queue while GuardDelivery is
+		// still active: the peer cannot reply until every preceding packet
+		// (the signature and channel EOF) has left the server transport.
+		_, _, writeErr = bc.sconn.SendRequest("keepalive@openssh.com", true, nil)
+	}
+	if !stopWriteTimeout() || writeErr != nil {
 		return
 	}
-	_ = ch.CloseWrite()
-	_, _ = ch.SendRequest("exit-status", false, exitStatusPayload(0))
+	// The signature is delivered beyond recall. Release the delivery guard and
+	// stop watching this operation's grant before sending exit-status so a
+	// client reusing this connection sees a clean happens-before boundary.
+	unguard()
+	unguard = nil
+	stopWatch()
+	_, _ = sshwire.SendExitStatus(ch, sshwire.ExitStatus(sshpolicy.SignExitOK))
 }
 
-func (bc *bastionConn) logWarn(event string, args ...any) {
+func (bc *boxConn) logWarn(event string, args ...any) {
 	bc.srv.log.Warn(event, appendClientAttr(bc.client, args)...)
 }
 
 func logSSHRequestType(reqType string) string {
 	switch reqType {
 	case "exec", "shell", "pty-req", "subsystem", "env", "window-change",
-		"signal", "exit-status", "exit-signal", "break", "xon-xoff",
+		"signal", string(sshwire.ReqExitStatus), string(sshwire.ReqExitSignal), "break", "xon-xoff",
 		"auth-agent-req@openssh.com", "x11-req",
 		"tcpip-forward", "cancel-tcpip-forward",
 		"keepalive@openssh.com", "no-more-sessions@openssh.com", "eow@openssh.com":
@@ -241,7 +324,7 @@ func logSSHChannelType(channelType string) string {
 	}
 }
 
-func (bc *bastionConn) logRefused(event, rawType string) {
+func (bc *boxConn) logRefused(event, rawType string) {
 	safeType := logSSHChannelType(rawType)
 	if event == "ssh_global_request_refused" {
 		safeType = logSSHRequestType(rawType)
@@ -271,14 +354,46 @@ func missingGrantStderr(pair grants.Pair, err error) string {
 	if errors.As(err, &missing) && missing.Pair == pair {
 		advice = missing.AdviceFor(0)
 	}
-	return credservice.MissingGrantMessage(pair, advice) + "\n"
+	msg := credservice.MissingGrantMessage(pair, advice)
+	switch pair.Permission {
+	case sshpolicy.PermSignTag:
+		msg += `, or tag without signing with "git tag --no-sign" (or set tag.gpgSign=false)`
+	case sshpolicy.PermSignCommit:
+		msg += `, or commit without signing with "git commit --no-gpg-sign" (or set commit.gpgSign=false)`
+	}
+	return msg + "\n"
+}
+
+func identityMismatchStderr(tag bool, ident *sshpolicy.CommitIdentityCapability) string {
+	if tag {
+		if ident != nil {
+			name := termtext.EscapeDisplayName(ident.Name)
+			email := termtext.EscapeDisplayName(ident.Email)
+			return fmt.Sprintf(
+				"Baxter: tagger does not match configured commit identity: tagger must be %s <%s>; set git config user.name %q and git config user.email %q (or -c user.name=... -c user.email=..., remove GIT_COMMITTER_* overrides), or tag unsigned with --no-sign\n",
+				name, email, name, email,
+			)
+		}
+		return "Baxter: tagger does not match configured commit identity; set git config user.name and git config user.email to Baxter commit identity, or tag unsigned with --no-sign\n"
+	}
+	if ident != nil {
+		name := termtext.EscapeDisplayName(ident.Name)
+		email := termtext.EscapeDisplayName(ident.Email)
+		return fmt.Sprintf(
+			"Baxter: commit author/committer does not match configured commit identity: both author and committer must be %s <%s>; set git config user.name %q and git config user.email %q (or -c user.name=... -c user.email=..., remove --author / GIT_AUTHOR_* overrides, or pass --reset-author when cherry-picking/rebasing/amending others' commits), or commit unsigned with --no-gpg-sign\n",
+			name, email, name, email,
+		)
+	}
+	return "Baxter: commit author/committer does not match configured commit identity; set git config user.name and git config user.email to Baxter commit identity, or commit unsigned with --no-gpg-sign\n"
 }
 
 // isAuthFailure reports whether err is an authorization outcome that
 // authFailureStderr has its own message for.
 func isAuthFailure(err error) bool {
 	var missing *credservice.MissingGrantError
+	var autoRL *credservice.AutoDecideRateLimitError
 	return errors.As(err, &missing) ||
+		errors.As(err, &autoRL) ||
 		errors.Is(err, credservice.ErrStandingLimit) ||
 		errors.Is(err, credservice.ErrActiveIdentityLimit) ||
 		errors.Is(err, credservice.ErrConfigChanged)
@@ -289,57 +404,84 @@ func isAuthFailure(err error) bool {
 // missing or ended grant names the pair to add.
 func authFailureStderr(err error, pair grants.Pair) (string, bool) {
 	var missing *credservice.MissingGrantError
+	var autoRL *credservice.AutoDecideRateLimitError
 	switch {
 	case errors.Is(err, credservice.ErrInvalidSession), errors.Is(err, credservice.ErrClosed):
-		return "gateway: session ended\n", true
+		return "Baxter: session ended\n", true
+	case errors.As(err, &autoRL):
+		return "Baxter: " + autoRL.Error() + "\n", false
 	case errors.Is(err, credservice.ErrStandingLimit):
-		return "gateway: standing access limit reached: every standing access record of this identity is in use; retry when one of its operations or bearers ends\n", false
+		return "Baxter: standing access limit reached: every standing access record of this identity is in use; retry when one of its operations or bearers ends\n", false
 	case errors.Is(err, credservice.ErrActiveIdentityLimit):
-		return "gateway: this client has too many active identities; release unused access and retry\n", false
+		return "Baxter: this client has too many active identities; release unused access and retry\n", false
 	case errors.Is(err, credservice.ErrConfigChanged):
-		return "gateway: configuration changed; retry\n", false
+		return "Baxter: configuration changed; retry\n", false
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return "gateway: access check interrupted; retry\n", false
+		return "Baxter: access check interrupted; retry\n", false
 	case errors.As(err, &missing), errors.Is(err, credservice.ErrAccessDenied):
 		return missingGrantStderr(pair, err), false
 	default:
-		return "gateway: could not check access; retry\n", false
+		return "Baxter: could not check access; retry\n", false
 	}
 }
 
 func finishChannelError(ch ssh.Channel, stderrMsg string) {
 	_, _ = io.WriteString(ch.Stderr(), stderrMsg)
 	_ = ch.CloseWrite()
-	_, _ = ch.SendRequest("exit-status", false, exitStatusPayload(1))
+	_, _ = sshwire.SendExitStatus(ch, sshwire.ExitError)
 }
 
-func exitStatusPayload(code uint32) []byte {
-	var buf [4]byte
-	binary.BigEndian.PutUint32(buf[:], code)
-	return buf[:]
+func finishSignChannelError(ch ssh.Channel, code sshpolicy.SignExit, stderrMsg string) {
+	_, _ = io.WriteString(ch.Stderr(), stderrMsg)
+	_ = ch.CloseWrite()
+	_, _ = sshwire.SendExitStatus(ch, sshwire.ExitStatus(code))
 }
 
-func signErrorReason(err error) string {
+func signExitCode(err error) sshpolicy.SignExit {
+	var missing *credservice.MissingGrantError
+	var autoRL *credservice.AutoDecideRateLimitError
 	switch {
 	case errors.Is(err, sshpolicy.ErrSigningNotConfigured):
-		return "signing_not_configured"
+		return sshpolicy.SignExitNotConfigured
+	case errors.As(err, &autoRL):
+		return sshpolicy.SignExitRateLimited
+	case errors.As(err, &missing), errors.Is(err, credservice.ErrAccessDenied):
+		return sshpolicy.SignExitGrantMissing
+	case errors.Is(err, sshpolicy.ErrCommitIdentityMismatch), errors.Is(err, sshpolicy.ErrTagIdentityMismatch):
+		return sshpolicy.SignExitIdentityMismatch
+	case errors.Is(err, sshpolicy.ErrInvalidCommit), errors.Is(err, sshpolicy.ErrInvalidTag), errors.Is(err, sshpolicy.ErrPayloadTooLarge):
+		return sshpolicy.SignExitInvalidPayload
+	default:
+		return sshpolicy.SignExitRefused
+	}
+}
+
+func signErrorReason(err error) auditlog.DenialCode {
+	var autoRL *credservice.AutoDecideRateLimitError
+	switch {
+	case errors.Is(err, sshpolicy.ErrSigningNotConfigured):
+		return auditlog.DenialSigningNotConfigured
 	case errors.Is(err, sshpolicy.ErrPayloadTooLarge):
-		return "payload_too_large"
+		return auditlog.DenialPayloadTooLarge
 	case errors.Is(err, sshpolicy.ErrInvalidCommit):
-		return "invalid_commit"
+		return auditlog.DenialInvalidCommit
+	case errors.Is(err, sshpolicy.ErrInvalidTag):
+		return auditlog.DenialInvalidTag
 	case errors.Is(err, sshpolicy.ErrCommitIdentityMismatch):
-		return "commit_identity_mismatch"
+		return auditlog.DenialCommitIdentityMismatch
+	case errors.Is(err, sshpolicy.ErrTagIdentityMismatch):
+		return auditlog.DenialTagIdentityMismatch
 	case errors.Is(err, credservice.ErrInvalidSession):
-		return "session_not_live"
-	case errors.Is(err, credservice.ErrStandingLimit), errors.Is(err, credservice.ErrActiveIdentityLimit):
-		return "limit_reached"
+		return auditlog.DenialSessionNotLive
+	case errors.As(err, &autoRL), errors.Is(err, credservice.ErrStandingLimit), errors.Is(err, credservice.ErrActiveIdentityLimit):
+		return auditlog.DenialLimitReached
 	case errors.Is(err, credservice.ErrConfigChanged):
-		return "config_changed"
+		return auditlog.DenialConfigChanged
 	case errors.Is(err, credservice.ErrAccessDenied),
 		errors.Is(err, credservice.ErrRequestExpired),
 		errors.Is(err, credservice.ErrRequestDeclined):
-		return "access_denied"
+		return auditlog.DenialAccessDenied
 	default:
-		return "signing_failed"
+		return auditlog.DenialSigningFailed
 	}
 }

@@ -11,13 +11,13 @@ import (
 // TestHetznerIntegrationFixture is launched by the full-gateway integration
 // suite so the package fake can keep using the private route matcher.
 func TestHetznerIntegrationFixture(t *testing.T) {
-	ready := os.Getenv("GATEWAY_TEST_HETZNER_READY")
+	ready := os.Getenv("BAXTER_TEST_HETZNER_READY")
 	if ready == "" {
 		t.Skip("started by the full-gateway suite")
 	}
-	project := os.Getenv("GATEWAY_TEST_HETZNER_PROJECT")
-	token := os.Getenv("GATEWAY_TEST_HETZNER_TOKEN")
-	tsig := os.Getenv("GATEWAY_TEST_HETZNER_TSIG")
+	project := os.Getenv("BAXTER_TEST_HETZNER_PROJECT")
+	token := os.Getenv("BAXTER_TEST_HETZNER_TOKEN")
+	tsig := os.Getenv("BAXTER_TEST_HETZNER_TSIG")
 	if project == "" || token == "" || tsig == "" {
 		t.Fatal("incomplete Hetzner fixture configuration")
 	}

@@ -26,7 +26,7 @@ func TestAWSProcessLauncher(t *testing.T) {
 	if err != nil {
 		t.Fatalf("awsProcessLine: %v", err)
 	}
-	want := "'/abs/bin gw_1.2-3+4@host,a:b/gw' --gw-aws-credential-process '/abs/work space_1.2-3+4@host,a:b/.gw' " + gen
+	want := "'/abs/bin gw_1.2-3+4@host,a:b/gw' --bx-aws-credential-process '/abs/work space_1.2-3+4@host,a:b/.gw' " + gen
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
@@ -127,7 +127,6 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 
 	initRes1, err := Init(t.Context(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "aws-race",
 		Getenv: env1,
 		Now:    gw1.Now,
 	})
@@ -177,7 +176,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 	vendCh := make(chan vendResult, 1)
 	go func() {
 		// Pass Target without SourceIP so selectAWSReadOnly also runs under
-		// the workspace shared lock against a gateway returning EnrollmentExpiresAt.
+		// the workspace shared lock against a Baxter instance returning EnrollmentExpiresAt.
 		creds, vendErr := ReadAWSCredentialProcess(
 			t.Context(),
 			initRes1.WorkspacePath,
@@ -199,10 +198,9 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 		var rerr error
 		initRes2, rerr = Init(t.Context(), InitOptions{
 			Cwd:     workDir,
-			Slug:    "aws-race",
+			Replace: true,
 			Getenv:  env2,
 			Now:     gw2.Now,
-			Replace: true,
 		})
 		initDone <- rerr
 	}()
@@ -239,7 +237,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 		t.Fatalf("retired generation directory was not pruned after vend finished: err=%v", err)
 	}
 
-	// Subsequent vend for the retired generation fails before hitting the gateway.
+	// Subsequent vend for the retired generation fails before hitting Baxter.
 	hitsBefore := gw1.awsHits.Load()
 	_, err = ReadAWSCredentialProcess(
 		t.Context(),
@@ -258,10 +256,9 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 		gw1.Advance(time.Second)
 		if _, herr := Init(t.Context(), InitOptions{
 			Cwd:     workDir,
-			Slug:    "aws-race",
+			Replace: true,
 			Getenv:  env1,
 			Now:     gw1.Now,
-			Replace: true,
 		}); herr != nil {
 			t.Errorf("hook re-enrollment failed: %v", herr)
 		}
@@ -283,7 +280,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 
 	// 3. Deadline-free caller (context.Background): ReadAWSCredentialProcess
 	// enforces its own overall invocation deadline across initial generation
-	// load, post-open lock reacquisition, and gateway fetch, while preserving
+	// load, post-open lock reacquisition, and Baxter fetch, while preserving
 	// signal/caller cancellation.
 	ws, err := DiscoverExisting(context.Background(), workDir, env1)
 	if err != nil {
@@ -313,7 +310,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 	elapsed := time.Since(start)
 	if !errors.Is(err, context.DeadlineExceeded) ||
 		!strings.Contains(err.Error(), "timed out waiting for workspace lock") ||
-		!strings.Contains(err.Error(), "concurrent gw command") {
+		!strings.Contains(err.Error(), "concurrent bx command") {
 		_ = exLock.Unlock()
 		t.Fatalf("initial lock contention with context.Background(): err=%v", err)
 	}
@@ -337,7 +334,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 		t.Fatalf("expected context.Canceled on signal cancellation, got %v", err)
 	}
 
-	// 3c. Gateway credential fetch stalling past the helper's overall deadline.
+	// 3c. Baxter credential fetch stalling past the helper's overall deadline.
 	testAWSHelperTimeout.Store(int64(600 * time.Millisecond))
 	gw1.mu.Lock()
 	gw1.awsHandler = func(w http.ResponseWriter, r *http.Request) {
@@ -379,7 +376,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 	}
 	if !errors.Is(err, context.DeadlineExceeded) ||
 		!strings.Contains(err.Error(), "timed out renewing client certificate") ||
-		!strings.Contains(err.Error(), "check gateway connectivity and retry") ||
+		!strings.Contains(err.Error(), "check Baxter connectivity and retry") ||
 		strings.Contains(err.Error(), "workspace lock") {
 		t.Fatalf("stalled renewal with context.Background(): err=%v", err)
 	}
@@ -461,7 +458,7 @@ func TestAWSConflictDecodesAtResponseLimit(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected a target conflict")
 	}
-	for _, want := range []string{"GW_AWS_TARGET", candidates[0].Target, candidates[63].Target, "gw caps", "448 more choices"} {
+	for _, want := range []string{"BX_AWS_TARGET", candidates[0].Target, candidates[63].Target, "bx caps", "448 more choices"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("decoded conflict is missing %q", want)
 		}
@@ -501,7 +498,7 @@ func TestAWSWiringHomePreservation(t *testing.T) {
 		{"generic-helper", AWSWiring{configPath: "/gw/aws-config"}, "/caller/home", "/gw/aws-config"},
 		{"generic-offline", offlineAWSWiring(false), "/caller/home", "/dev/null"},
 		{"isolated-helper", AWSWiring{configPath: "/gw/aws-config", home: "/gw/aws-home"}, "/gw/aws-home", "/gw/aws-config"},
-		{"isolated-offline", offlineAWSWiring(true), "/proc/self/fd", "/dev/null"},
+		{"isolated-offline", offlineAWSWiring(true), IsolatedOfflineHome(), "/dev/null"},
 	} {
 		got := tc.wiring.Environ(parent)
 		joined := strings.Join(got, "\n")

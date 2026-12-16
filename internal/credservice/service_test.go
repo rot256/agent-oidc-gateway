@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -184,19 +185,19 @@ listen:
   addr: 127.0.0.1:8443
   cert: /tmp/cert.pem
   key: test-tls-key
-status_page:
+status-page:
   addr: 127.0.0.1:8444
   cert: /tmp/status.crt
   key: /tmp/status.key
 idp:
   issuer: https://idp.example.com
-  client_id: gateway-gw1
+  client-id: gateway-gw1
 clients:
   claude:
-    token_hash: "` + config.HashClientToken("gwc_locked_transition_token_0123456789________A") + `"
+    token-hash: "` + config.HashClientToken("gwc_locked_transition_token_0123456789________A") + `"
 unlock:
   - "user:approver-1"
-credential_groups:
+credential-groups:
   all-github: ["github:* *"]
 access:
   "gateway:sessions": ["user:approver-1"]
@@ -206,9 +207,9 @@ lifetimes:
   idle: 12h
 github:
   token: ghp_test
-  ssh_key: |
+  ssh-key: |
     ` + sshKeyIndent + `
-  host_keys: ["ssh-ed25519 AAAA"]
+  host-keys: ["ssh-ed25519 AAAA"]
   identity: { name: Owner, email: owner@example.com }
 signing:
   key: |
@@ -230,7 +231,7 @@ signing:
 		Metadata: sops.Metadata{
 			KeyGroups:               []sops.KeyGroup{{mk1}, {mk2}},
 			ShamirThreshold:         2,
-			UnencryptedCommentRegex: `^\s*gateway-bootstrap\s*$`,
+			UnencryptedCommentRegex: `^\s*baxter-bootstrap\s*$`,
 			LastModified:            time.Now().UTC(),
 			Version:                 "3.13.3",
 		},
@@ -291,7 +292,7 @@ func (f lockedTestFixture) encryptYAML(t *testing.T, plainYAML []byte) []byte {
 		Metadata: sops.Metadata{
 			KeyGroups:               []sops.KeyGroup{{mk1}, {mk2}},
 			ShamirThreshold:         2,
-			UnencryptedCommentRegex: `^\s*gateway-bootstrap\s*$`,
+			UnencryptedCommentRegex: `^\s*baxter-bootstrap\s*$`,
 			LastModified:            time.Now().UTC(),
 			Version:                 "3.13.3",
 		},
@@ -357,7 +358,7 @@ func TestLockedToReadyTransition(t *testing.T) {
 		t.Fatalf("locked admission = %v", err)
 	}
 	if _, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
+		Pairs: []PairInput{{Permission: "github:contents:read", Target: "acme/infra"}},
 	}); !errors.Is(err, ErrLocked) {
 		t.Fatalf("expected ErrLocked while locked, got %v", err)
 	}
@@ -388,13 +389,13 @@ func TestLockedToReadyTransition(t *testing.T) {
 		t.Errorf("expected encryptedYAML to be dropped after unlock")
 	}
 
-	req, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, "gwc_locked_transition_token_0123456789________A", "locked")
+	req, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, "gwc_locked_transition_token_0123456789________A")
 	identity, err := mgr.Admit(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	res, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
-		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
+		Pairs: []PairInput{{Permission: "github:contents:read", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatalf("RequestAccess after unlock failed: %v", err)
@@ -408,7 +409,7 @@ func TestRestrictedApproverCannotDeclineAndPairLimit(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	cfg := testConfig()
 	cfg.CredentialGroups = map[string][]string{
-		"github-read":  {"github:read acme/*"},
+		"github-read":  {"github:contents:read acme/*"},
 		"github-write": {"github:contents:write acme/*"},
 	}
 	cfg.Access = map[string]*config.AccessEntry{
@@ -502,7 +503,7 @@ func TestApprovePageViewReportsPerPairLifetimes(t *testing.T) {
 
 func TestAutoApprovedGrantCannotBeSelfRevokedByPolicyNoneUser(t *testing.T) {
 	cfg := testConfig()
-	cfg.CredentialGroups["auto-read"] = []string{"github:read acme/infra"}
+	cfg.CredentialGroups["auto-read"] = []string{"github:contents:read acme/infra"}
 	cfg.Access["auto-read"] = &config.AccessEntry{None: true}
 	cfg.Access[config.BuiltinPermSessions] = &config.AccessEntry{Principals: []string{"user:approver-1", "user:policy:none"}}
 
@@ -514,7 +515,7 @@ func TestAutoApprovedGrantCannotBeSelfRevokedByPolicyNoneUser(t *testing.T) {
 
 	ctx := context.Background()
 	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Lifetime: "default", Identity: newTestIdentity(t, mgr),
-		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
+		Pairs: []PairInput{{Permission: "github:contents:read", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -614,7 +615,7 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 		Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 	}
 	cfg.CredentialGroups = map[string][]string{
-		"github-read":  {"github:read acme/*"},
+		"github-read":  {"github:contents:read acme/*"},
 		"github-write": {"github:contents:write acme/*"},
 		"automation":   {"token:use example-api"},
 	}
@@ -690,7 +691,7 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 		t.Fatalf("owner-1 ApproveRequest on mixed request failed: res=%+v err=%v", ownerGrant, err)
 	}
 
-	// 5. reviewer-2 CAN approve a github:read-only request end-to-end and self-revoke it
+	// 5. reviewer-2 CAN approve a github:contents:read-only request end-to-end and self-revoke it
 	// without holding gateway:revoke, while still denied revoking owner-1's grant or sessions.
 	readReq, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Lifetime: "default", Identity: identity,
 		Pairs: []PairInput{{Permission: "github:contents:read", Target: "acme/other"}},
@@ -700,7 +701,7 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	}
 	res, err := mgr.ApproveRequest(approveCtxWithTerms(context.Background(), mgr, readReq.RequestID), readReq.RequestID, "reviewer-2", nil)
 	if err != nil || res.Status != RequestApproved {
-		t.Fatalf("reviewer-2 ApproveRequest on github:read failed: res=%+v err=%v", res, err)
+		t.Fatalf("reviewer-2 ApproveRequest on github:contents:read failed: res=%+v err=%v", res, err)
 	}
 	if err := mgr.RevokeGrant(context.Background(), reqRes.SessionID, ownerGrant.GrantID, "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
 		t.Fatalf("reviewer-2 must not revoke owner-1's grant: got %v", err)
@@ -950,7 +951,7 @@ func TestSweeperReclaimsExpiredRequestAndEmptySlot(t *testing.T) {
 		if st, ok := pendingState(t, mgr, req.RequestID); !ok || st != RequestExpired {
 			t.Fatalf("terminal summary missing: %s, %v", st, ok)
 		}
-		sleepUntil(t, start.Add(17*time.Minute))
+		sleepUntil(t, start.Add(requestExpiryDuration+2*time.Minute))
 		if _, ok := pendingState(t, mgr, req.RequestID); ok {
 			t.Fatal("sweeper retained expired terminal summary")
 		}
@@ -978,7 +979,7 @@ func TestProxyHotPathDoesNotAcquireEnrollmentMutex(t *testing.T) {
 		t.Fatal("IsAgentLocked() = true on unlocked manager")
 	}
 
-	req, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, tok, "hotpath")
+	req, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, tok)
 	// Inside enrollment.Admit's callback, enrollment.mu is held. Calling
 	// IsAgentLocked, AuthorizeToken, and AuthorizeHetznerToken must complete
 	// without trying to acquire enrollment.mu (which would deadlock).
@@ -995,5 +996,138 @@ func TestProxyHotPathDoesNotAcquireEnrollmentMutex(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatalf("enrollment.Admit: %v", err)
+	}
+}
+
+// Concurrent NewUnlocked calls sharing a *config.Config input must not mutate
+// cfg.Generation in place.
+func TestNewUnlockedDoesNotMutateSharedConfig(t *testing.T) {
+	cfg := testConfig()
+	cfg.Generation = 0
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 3)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			mgr, err := NewUnlocked(cfg, auditlog.New(nil, 20))
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer mgr.Close()
+			if got := mgr.Config().Generation; got != 1 {
+				errs <- fmt.Errorf("manager Config().Generation = %d, want 1", got)
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if got := cfg.Generation; got != 0 {
+			errs <- fmt.Errorf("shared cfg.Generation mutated to %d, want 0", got)
+		}
+	}()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	if cfg.Generation != 0 {
+		t.Fatalf("shared cfg.Generation = %d after NewUnlocked, want 0", cfg.Generation)
+	}
+}
+
+// Both unattended startup and interactive unlock must deliver the published
+// generation-1 config snapshot to WithOnUnlock callbacks.
+func TestOnUnlockReceivesPublishedGeneration(t *testing.T) {
+	fx := newLockedTestFixture(t)
+
+	t.Run("interactive_unlock", func(t *testing.T) {
+		var cbCfg *config.Config
+		mgr, err := NewManager(fx.encYAML, fx.loadOptions(true), auditlog.New(&bytes.Buffer{}, 50),
+			WithGitHubRepoResolver(githubrepo.Resolve),
+			WithOnUnlock(func(cfg *config.Config) { cbCfg = cfg }),
+		)
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		defer mgr.Close()
+		if err := mgr.Unlock(context.Background(), config.UnlockInput{Passphrase: secret.New(fx.passphrase)}); err != nil {
+			t.Fatalf("Unlock: %v", err)
+		}
+		if cbCfg == nil || cbCfg.Generation != 1 {
+			t.Fatalf("interactive onUnlock cfg.Generation = %v, want 1", cbCfg)
+		}
+		if mgr.Config().Generation != 1 {
+			t.Fatalf("mgr.Config().Generation = %d, want 1", mgr.Config().Generation)
+		}
+	})
+
+	t.Run("unattended_startup", func(t *testing.T) {
+		opts := fx.loadOptions(true)
+		opts.Passphrase = fx.passphrase
+		var cbCfg *config.Config
+		mgr, err := NewManager(fx.encYAML, opts, auditlog.New(&bytes.Buffer{}, 50),
+			WithGitHubRepoResolver(githubrepo.Resolve),
+			WithOnUnlock(func(cfg *config.Config) { cbCfg = cfg }),
+		)
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		defer mgr.Close()
+		if cbCfg == nil || cbCfg.Generation != 1 {
+			t.Fatalf("unattended onUnlock cfg.Generation = %v, want 1", cbCfg)
+		}
+		if mgr.Config().Generation != 1 {
+			t.Fatalf("mgr.Config().Generation = %d, want 1", mgr.Config().Generation)
+		}
+	})
+}
+
+type closeContextBlockingWriter struct {
+	startedOnce sync.Once
+	started     chan struct{}
+	release     chan struct{}
+}
+
+func (w *closeContextBlockingWriter) Write(p []byte) (int, error) {
+	w.startedOnce.Do(func() { close(w.started) })
+	<-w.release
+	return len(p), nil
+}
+
+// CloseContext must bound audit draining to the caller's context deadline and
+// return an incomplete-delivery error when the deadline expires.
+func TestManagerCloseContextHonorsDeadline(t *testing.T) {
+	w := &closeContextBlockingWriter{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	defer close(w.release)
+
+	mgr, err := NewUnlocked(testConfig(), auditlog.New(w, 20))
+	if err != nil {
+		t.Fatalf("NewUnlocked: %v", err)
+	}
+	mgr.audit.enqueue(deferredAudit{level: auditInfo, event: "config_reloaded"})
+	mgr.audit.drainAsync()
+	select {
+	case <-w.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("audit drainer did not enter writer")
+	}
+
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	closeErr := mgr.CloseContext(ctx)
+	elapsed := time.Since(start)
+	if closeErr == nil || !strings.Contains(closeErr.Error(), "audit delivery incomplete") {
+		t.Fatalf("CloseContext err = %v, want audit delivery incomplete", closeErr)
+	}
+	if elapsed > 600*time.Millisecond {
+		t.Fatalf("CloseContext took %v with a 100ms context, want <= 600ms", elapsed)
 	}
 }

@@ -1,6 +1,6 @@
 # AWS credential vending
 
-The gateway vends STS credentials through `POST /gw/v1/aws/credentials` on
+Baxter vends STS credentials through `POST /gw/v1/aws/credentials` on
 the agent listener. Authenticate with the workspace's client certificate and
 send the exact `target` and, for agent-bound templates, the `source_ip` from
 the live grant. An empty JSON object asks for one credential covering live
@@ -15,32 +15,32 @@ template role even when its grant is restricted to one resource.
 `GetCallerIdentity` requires no permissions and IAM denies cannot block
 identity verification. EKS authenticates with a presigned request and Vault
 AWS IAM auth uses a signed POST. Both authorize the resulting identity
-independently of the gateway grant. Check the template role ARNs against those
+independently of Baxter grant. Check the template role ARNs against those
 systems before enabling a template.
 [EKS authentication](https://docs.aws.amazon.com/eks/latest/best-practices/identity-and-access-management.html) ·
 [Vault AWS auth](https://developer.hashicorp.com/vault/docs/auth/aws) ·
 [GetCallerIdentity](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetCallerIdentity.html)
 
-See [the example gateway config](../../examples/gateway.yaml) for the `aws`
+See [the example Baxter config](../../examples/baxter.yaml) for the `aws`
 section and its access-list rule. Each template names an IAM role, a base JSON
 session policy, and optionally an external ID, allowed endpoint Regions,
-source-IP lock settings (`source_ips` and/or `source_ip_from_agent`), maximum
+source-IP lock settings (`source-ips` and/or `source-ip-from-agent`), maximum
 duration in seconds, and a public description.
 
 ## AWS setup
 
-1. Give the gateway a principal that can call `sts:AssumeRole` and
-   `sts:SetSourceIdentity` on the configured role ARNs. Set `aws.access_key_id`
-   and `aws.secret_access_key` in the SOPS-encrypted config for an assume-only
+1. Give Baxter a principal that can call `sts:AssumeRole` and
+   `sts:SetSourceIdentity` on the configured role ARNs. Set `aws.access-key-id`
+   and `aws.secret-access-key` in the SOPS-encrypted config for an assume-only
    IAM user (ignoring ambient host AWS environment variables and `~/.aws`
-   files), or leave both unset to resolve the gateway's own base credentials
+   files), or leave both unset to resolve Baxter's own base credentials
    from the standard AWS SDK default credential chain (environment variables,
    shared config/credentials files, web identity / IRSA, ECS container
    credentials, and EC2 IMDS). In both modes, outbound STS calls use the
-   gateway's hardened TLS transport (`Proxy: nil`, redirects disabled) and
+   Baxter's hardened TLS transport (`Proxy: nil`, redirects disabled) and
    ignore ambient `AWS_ENDPOINT_URL*` or profile `endpoint_url` overrides; set
-   `aws.sts_endpoint_url` explicitly for a custom HTTPS STS endpoint.
-   An assumed gateway identity must allow the gateway to set a fresh source
+   `aws.sts-endpoint-url` explicitly for a custom HTTPS STS endpoint.
+   An assumed Baxter identity must allow Baxter to set a fresh source
    identity for each grant or combined set of grants. AWS preserves an
    existing source identity across role chaining.
 2. Trust that principal in each role's trust policy with `sts:AssumeRole` and
@@ -54,14 +54,14 @@ duration in seconds, and a public description.
    If configured, require the template's external ID in the trust policy.
    Set each role's IAM `MaxSessionDuration` to one hour.
 3. Allow the task's permissions and `sts:GetScopedCredentials` on `*` in both
-   the role's permissions and the template's `session_policy`. The gateway
+   the role's permissions and the template's `session-policy`. Baxter
    uses regional STS. Set `aws.region` for the target partition, or use the
    AWS SDK's configured Region with a fallback of `us-east-1`. The global
    STS endpoint does not support scope-down.
 
-The gateway sends the template JSON unchanged to AssumeRole and again as the
+Baxter sends the template JSON unchanged to AssumeRole and again as the
 first scope-down layer. AWS validates it. The second scope-down layer adds
-explicit denies at the authority deadline, any resource restriction, Regions
+explicit denies at the scoped deadline, any resource restriction, Regions
 outside the allowlist, source-IP lock restrictions when configured, and all STS
 actions requiring authorization. The first scope-down layer makes the template
 apply even to permissions granted directly to the role session by a resource
@@ -76,7 +76,7 @@ checks and satisfy them with different members. For example, S3
 destination for a basic copy of the current object version. A combined
 credential can satisfy both checks in one call. The same grants could
 authorize a separate read and write. Use the same authorization rules across
-individual and combined gateway session IDs in role, template and resource
+individual and combined Baxter session IDs in role, template and resource
 policies. Conditions that depend on a particular session name or source
 identity can change those permissions.
 [Amazon S3 operation permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html)
@@ -92,34 +92,34 @@ may reject scoped credentials and KMS data-key caching limitations.
 ## Grant policy and STS issuance
 
 The permission is `aws:assume`. The target is `<template>` or
-`<template>@<exact-resource-arn>`. In `credential_groups`, a template-only
+`<template>@<exact-resource-arn>`. In `credential-groups`, a template-only
 rule covers that whole template and its exact-resource requests. A rule with a
 resource ARN covers only that ARN on that template. Normal approval and
 `access: none` both use these rules.
 
 AssumeRole requires at least 900 seconds. The adapter requests the remaining
-grant time clamped to 900 seconds and the template's `max_duration_seconds`
-(900–3600, default 900). Keep the default. A higher value extends the parent
-session, which the gateway discards after issuance, and adds no time to the
-15-minute cap on vended credentials.
+scoped time clamped to 900 seconds and the template's `max-duration-seconds`
+(900–43,200, default 900). AWS enforces the role's `MaxSessionDuration` and
+the one-hour limit when chaining roles.
 
-The final scope-down requests an STS lifetime of at most 15 minutes and
-shortens it to fit the earliest grant, calling certificate, or enrollment
-deadline. The gateway discards any credentials whose STS expiration exceeds
-that deadline and returns the expiration reported by STS. The inline policy
-also denies AWS actions requiring authorization at the captured deadline.
+The final scope-down policy denies AWS actions at the template's
+`scope-seconds` cutoff (default 300 seconds, minimum 60), or sooner if the
+grant, calling certificate, or enrollment expires first. The STS request
+leaves five seconds of headroom under the earliest policy or parent
+credential deadline. Baxter validates the STS response and returns its
+expiration to the credential helper so SDKs refresh in time.
 Releasing a grant stops future vending but does not recall credentials issued
 before the release.
 
 Each inline policy must fit within 2,048 characters, and AWS applies a
 separate packed-size limit. For every IP-locked template (which is the default
-because `source_ip_from_agent` defaults to `true`), template validation enforces
-the 2,048-character limit (counting Unicode characters) on both `session_policy`
+because `source-ip-from-agent` defaults to `true`), template validation enforces
+the 2,048-character limit (counting Unicode characters) on both `session-policy`
 and the worst-case generated grant policy (including a max-length resource ARN
 and the source-IP lock) at startup and on config reload. Oversized policies fail
 load/reload with an error naming the template and the fix (shorten the policy or
-set `source_ip_from_agent: false`). Only templates that explicitly set
-`source_ip_from_agent: false` without `source_ips` log a startup/reload warning
+set `source-ip-from-agent: false`). Only templates that explicitly set
+`source-ip-from-agent: false` without `source-ips` log a startup/reload warning
 instead of failing config load. Issuance and upstream failure events log
 the session's `grant` ID, every member ID under `grants`, and the exact
 64-character `source_identity` sent to STS. Successful issuance also logs the
@@ -130,45 +130,45 @@ expiration.
 Templates restrict vended STS credentials by `aws:SourceIp` by default through
 two fields:
 
-- `source_ip_from_agent` (defaults to `true`; set `source_ip_from_agent: false`
+- `source-ip-from-agent` (defaults to `true`; set `source-ip-from-agent: false`
   explicitly to disable): each requested `aws:assume` pair must include a single
   globally routable public unicast IPv4 or IPv6 address in `source_ip` (no CIDR
   ranges; non-public ranges are rejected). The HTTP API stays explicit and
   rejects requests to a bound template without `source_ip` with error code
-  `source_ip_required`. When an agent uses `gw add` without `--source-ip`,
+  `source_ip_required`. When an agent uses `bx add` without `--source-ip`,
   the CLI automatically queries `checkip.amazonaws.com` (honoring `HTTPS_PROXY`,
-  `NO_PROXY`, and `GW_PROXY_CA_FILE`), and `--source-ip <ip>` overrides it.
-  When `source_ips` is also configured on the template, `source_ips` acts as a
+  `NO_PROXY`, and `BX_PROXY_CA_FILE`), and `--source-ip <ip>` overrides it.
+  When `source-ips` is also configured on the template, `source-ips` acts as a
   hard operator ceiling and any reported IP outside it is rejected. The locked
   policy enforces the exact reported IP (`/32` or `/128`), not the wider
   ceiling. The reported IP is shown to authorized approvers on the approval
   page (`Agent-reported IP <addr> (unverified)`), hashed into the approval-terms
   digest, and stored with the grant. Changing the IP requires a new request.
-- `source_ips` (optional): a list of strict globally routable public unicast
+- `source-ips` (optional): a list of strict globally routable public unicast
   CIDR ranges (IPv4 and/or IPv6, e.g. `["198.51.100.0/24"]` replaced with your
   real public egress ranges). Entries are strictly parsed, canonicalised, and
   sorted deterministically at load and reload; empty entries, bare IPs without a
   mask, `/0`, non-zero host bits, IPv4-mapped IPv6 addresses, non-public ranges
   (private, loopback, link-local, ULA, multicast, unspecified, CGNAT,
   documentation, and benchmarking), and duplicates (after canonicalisation) are
-  rejected. The gateway never widens CIDRs and never reads HTTP forwarding
+  rejected. Baxter never widens CIDRs and never reads HTTP forwarding
   headers (`X-Forwarded-For`, `Forwarded`, etc.). Fixed CIDRs are displayed to
   authorized approvers on the approval page and bound into the approval-terms
   digest; viewers who cannot approve a row see only a general IP-restricted note
   with no addresses and no approval-terms digest.
-- For a bound template (`source_ip_from_agent: true`, the default) **without**
-  an operator `source_ips` ceiling, the ceiling-less automatic (`access: none`)
+- For a bound template (`source-ip-from-agent: true`, the default) **without**
+  an operator `source-ips` ceiling, the ceiling-less automatic (`access: none`)
   policy path is excluded per matching policy path: it never auto-approves
   requests, never satisfies approval eligibility or pending-request viability on
   reload, and never keeps grants alive during reload or periodic policy
   revalidation. Already-covered pairs and unrelated pairs in a request are
   unaffected, separate human paths still authorize their named reviewers, and
   an affected pair with no human approver is rejected rather than letting an
-  agent pick its own lock unseen. Either configure `source_ips` as an operator
-  ceiling, require human approval, or set `source_ip_from_agent: false`.
+  agent pick its own lock unseen. Either configure `source-ips` as an operator
+  ceiling, require human approval, or set `source-ip-from-agent: false`.
 
-Changing `source_ips` (other than purely reordering the same canonical CIDR
-set) or toggling `source_ip_from_agent` between enabled and disabled on a
+Changing `source-ips` (other than purely reordering the same canonical CIDR
+set) or toggling `source-ip-from-agent` between enabled and disabled on a
 template counts as a template change on reload. It revokes grants for the
 changed template and expires pending requests that include it.
 
@@ -189,7 +189,7 @@ Why both statements and these exact operators:
 - `Null` (`"true"`) explicitly denies direct requests where `aws:SourceIp` is
   missing from the AWS request context, failing closed instead of relying on
   missing-key semantics. In particular, AWS omits `aws:SourceIp` for requests
-  routed through **any** VPC endpoint (both Gateway endpoints and Interface
+  routed through **any** VPC endpoint (both Baxter endpoints and Interface
   endpoints; AWS uses `aws:VpcSourceIp` for VPC-endpoint callers instead), so
   all VPC-endpoint calls are **denied**.
   `source_vpce` is intentionally not supported: agents using an IP-locked
@@ -206,14 +206,14 @@ Why both statements and these exact operators:
   credentials can call AWS APIs that require IAM authorization. It is not a
   revocation mechanism, and it does not stop `sts:GetCallerIdentity` (which
   requires no IAM permissions).
-- **Agent-reported IPs (`source_ip_from_agent: true`, the default):** Because
+- **Agent-reported IPs (`source-ip-from-agent: true`, the default):** Because
   the IP is reported by the agent (based on the address AWS sees rather than the
-  peer IP the gateway sees), this mode protects against credentials leaking from
+  peer IP Baxter sees), this mode protects against credentials leaking from
   an honest agent's machine (for example via logs, crash dumps, or child
   processes), **not** against a malicious or compromised agent, which could
   report an attacker's IP. That is no worse than an unlocked template, the
   approver sees the exact reported IP on the approval page (and binds it in the
-  approval digest), and setting `source_ips` alongside `source_ip_from_agent`
+  approval digest), and setting `source-ips` alongside `source-ip-from-agent`
   enforces a hard operator ceiling.
 
 ### Verifying against real AWS before relying on it
@@ -230,7 +230,7 @@ cannot test IAM denies.
    AWS API call succeeds.
 2. **Disallowed IP:** Export the same temporary `AWS_ACCESS_KEY_ID`,
    `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN` on a host whose public
-   egress IP is outside `source_ips` (or differs from the agent-reported
+   egress IP is outside `source-ips` (or differs from the agent-reported
    `source_ip`) and run the same API call. Confirm AWS returns `AccessDenied`
    with an explicit deny.
 3. **Missing source context (VPC endpoint):** From an EC2 instance or container
@@ -253,7 +253,7 @@ Derived access can have a separate lifetime:
   [AWS console federation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_enable-console-custom-url.html)
 - ECR and CodeArtifact can issue authorization tokens that last up to 12 hours
   when permitted. CodeArtifact token issuance requires
-  `sts:GetServiceBearerToken`, which the gateway's final layer denies. Review
+  `sts:GetServiceBearerToken`, which Baxter's final layer denies. Review
   token-issuing permissions as part of template setup.
   [ECR tokens](https://docs.aws.amazon.com/AmazonECR/latest/APIReference/API_GetAuthorizationToken.html) ·
   [CodeArtifact tokens](https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html)
@@ -284,11 +284,11 @@ Derived access can have a separate lifetime:
    workloads as appropriate.
    [Revoke role sessions](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_revoke-sessions.html)
 
-### Compromised gateway key
+### Compromised Baxter key
 
 In IAM, deactivate the compromised access key and attach an explicit deny-all
 (`Action: "*"`, `Resource: "*"`) to the assume-only user. Then revoke sessions
 issued before the current time on every template role the compromised principal could assume, including roles
-with no known active grants. If the gateway uses a role through the standard
+with no known active grants. If Baxter uses a role through the standard
 credential chain, contain that role and revoke its sessions as well.
 Investigate and contain derived access separately before restoring vending.

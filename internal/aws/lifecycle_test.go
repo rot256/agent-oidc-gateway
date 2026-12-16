@@ -115,7 +115,7 @@ func TestAWSTemplatePolicyReachesSTSUnchanged(t *testing.T) {
 			_, err := e.vend(t)
 			var unavailable *aws.Unavailable
 			if !errors.As(err, &unavailable) || e.assumePolicy.Load() != raw || e.scope.Load() != 0 {
-				t.Fatal("gateway changed the template or vended credentials after STS rejected it")
+				t.Fatal("Baxter changed the template or vended credentials after STS rejected it")
 			}
 		})
 	}
@@ -149,13 +149,14 @@ func TestAWSIssuanceFailureBackoff(t *testing.T) {
 			assertFailure(10)
 			failing.Store(false)
 			e.seconds.Store(15)
-			if _, err := e.vend(t); err != nil || e.assume.Load() != 3 {
+			cached, err := e.vend(t)
+			if err != nil || e.assume.Load() != 3 {
 				t.Fatal("issuance did not recover when the delay elapsed")
 			}
 			// A failure during refresh preserves unexpired credentials.
-			e.seconds.Store(890)
+			e.seconds.Store(int64(cached.Expiration.Add(-20*time.Second).Sub(e.start) / time.Second))
 			failing.Store(true)
-			if _, err := e.vend(t); err != nil || e.assume.Load() != 4 {
+			if got, err := e.vend(t); err != nil || got.AccessKeyID != cached.AccessKeyID || e.assume.Load() != 4 {
 				t.Fatal("refresh failure discarded unexpired credentials")
 			}
 		})

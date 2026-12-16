@@ -94,11 +94,38 @@ type viewQuery struct {
 // Only fixed, provider-owned GraphQL selections reach GitHub. All selectors
 // and cursors are data variables, and a partial GraphQL response is an error.
 func (s *Service) graphQL(ctx context.Context, auth *credservice.AuthorizationResult, tool, owner, repo, query string, vars map[string]any, out any) error {
+	notFound, err := s.graphQLNotFound(ctx, auth, tool, query, vars, out)
+	if err != nil {
+		return err
+	}
+	if notFound != nil {
+		// Not found is an expected outcome, answered with 404 like a REST
+		// read; the github_tool_call line already records the request.
+		return &APIError{StatusCode: http.StatusNotFound}
+	}
+	return nil
+}
+
+// graphQLNotFound is graphQL for a query where some selections may not
+// resolve: when every error GitHub returned is NOT_FOUND, it returns them
+// (the paths say which selections) with the data that did resolve, and no
+// error.
+func (s *Service) graphQLNotFound(ctx context.Context, auth *credservice.AuthorizationResult, tool, query string, vars map[string]any, out any) (*GraphQLError, error) {
+	return s.graphQLWith(auth.Client, auth.SessionID, auth.GrantID, tool, query, vars, out,
+		func(payload, envelope any, header *http.Header) error {
+			_, err := s.doAPI(ctx, auth, tool, http.MethodPost, []string{"graphql"}, nil, payload, envelope, nil, "application/vnd.github+json", maxAPIResponseBytes, header)
+			return err
+		})
+}
+
+func (s *Service) graphQLWith(client, session, grant, tool, query string, vars map[string]any, out any, send func(payload, envelope any, header *http.Header) error) (*GraphQLError, error) {
 	envelope := struct {
 		Data   any `json:"data"`
 		Errors []struct {
-			Type string            `json:"type"`
-			Path []json.RawMessage `json:"path"`
+			Type      string            `json:"type"`
+			Message   string            `json:"message"`
+			Path      []json.RawMessage `json:"path"`
+			Locations []GraphQLLocation `json:"locations"`
 		} `json:"errors"`
 	}{Data: out}
 	payload := struct {
@@ -106,43 +133,57 @@ func (s *Service) graphQL(ctx context.Context, auth *credservice.AuthorizationRe
 		Variables map[string]any `json:"variables"`
 	}{query, vars}
 	var header http.Header
-	_, err := s.doAPI(ctx, auth, tool, http.MethodPost, []string{"graphql"}, nil, payload, &envelope, nil, "application/vnd.github+json", maxAPIResponseBytes, &header)
-	if err != nil {
-		return err
+	if err := send(payload, &envelope, &header); err != nil {
+		return nil, err
 	}
 	if len(envelope.Errors) > 0 {
 		names := queryNames(query)
-		gqlErr := &GraphQLError{Errors: make([]GraphQLErrorEntry, 0, len(envelope.Errors))}
+		wait, _ := githubpolicy.RateLimitWait(http.StatusTooManyRequests, header, time.Now())
+		gqlErr := &GraphQLError{
+			Errors:        make([]GraphQLErrorEntry, 0, len(envelope.Errors)),
+			rateLimitWait: wait,
+		}
 		for _, e := range envelope.Errors {
-			gqlErr.Errors = append(gqlErr.Errors, GraphQLErrorEntry{Type: graphQLErrorType(e.Type), Path: graphQLErrorPath(e.Path, names)})
+			var scope string
+			if e.Type == "INSUFFICIENT_SCOPES" {
+				scope = errorScope(query, e.Locations)
+				if scope == "" && len(e.Locations) == 0 {
+					scope = diagnosticScope(query, e.Message)
+				}
+				// For team reviewers the response's classic-token scopes
+				// can confirm a missing requirement even when GitHub gives
+				// no usable field location. Never infer it from absent headers.
+				if scope == "" && strings.Contains(query, "... on Team {") {
+					if values, ok := header[http.CanonicalHeaderKey("X-OAuth-Scopes")]; ok && !githubpolicy.ClassicTokenCoversTeamReviewers(githubpolicy.ParseClassicScopesHeader(values)) {
+						scope = "read:org"
+					}
+				}
+			}
+			gqlErr.Errors = append(gqlErr.Errors, GraphQLErrorEntry{
+				Type: graphQLErrorType(e.Type), Path: graphQLErrorPath(e.Path, names), Scope: scope,
+			})
 		}
-		// Not found is an expected outcome, answered with 404 like a REST
-		// read; the github_tool_call line already records the request.
 		if gqlErr.allOfType("NOT_FOUND") {
-			return &APIError{StatusCode: http.StatusNotFound}
+			return gqlErr, nil
 		}
-		// GitHub answers an exhausted GraphQL primary rate limit with HTTP
-		// 200, a RATE_LIMITED error and x-ratelimit-remaining 0
-		// (https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api#exceeding-the-rate-limit).
-		if gqlErr.allOfType("RATE_LIMITED") {
-			wait, _ := githubpolicy.RateLimitWait(http.StatusTooManyRequests, header, time.Now())
-			return &APIError{StatusCode: http.StatusTooManyRequests, RateLimited: true, RetryAfter: wait}
+		if classified := gqlErr.classify(); classified != gqlErr {
+			return nil, classified
 		}
 		types, paths, omitted := gqlErr.logValues()
-		s.logWarn(auth.Client, "github_graphql_error",
-			"session", auth.SessionID,
-			"grant", auth.GrantID,
+		s.logWarn(client, "github_graphql_error",
+			"session", session,
+			"grant", grant,
 			"tool", tool,
 			"types", types,
 			"paths", paths,
 			"omitted", omitted,
 		)
-		return gqlErr
+		return nil, gqlErr
 	}
 	if envelope.Data == nil {
-		return ErrUpstream
+		return nil, ErrUpstream
 	}
-	return nil
+	return nil, nil
 }
 
 // issueRelationshipFields selects what cli/cli v2.107.0 api/query_builder.go
@@ -156,7 +197,7 @@ const issueRelationshipFields = `issueType { name } parent { number repository {
 const (
 	assigneeSelection = `assignees { nodes { id login name databaseId } }`
 	labelSelection    = `labels { nodes { id name description color } }`
-	projectSelection  = `projectItems { nodes { id project { id title }
+	projectSelection  = `projectItems { nodes { id project { id title number owner { __typename ... on User { login } ... on Organization { login } } }
 		status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { optionId name } } } }`
 	commentSelection = `comments { nodes { ` + commentFields + ` } }`
 	reviewSelection  = `reviews { nodes { ` + reviewFields + ` } }`
@@ -165,7 +206,7 @@ const (
 )
 
 // connectionSelection adds our paging bounds to a fixed connection selection.
-// alias and cursorVar are also chosen by the gateway, never by the client.
+// alias and cursorVar are also chosen by Baxter, never by the client.
 func connectionSelection(alias, selection, cursorVar string) string {
 	field, nodes, _ := strings.Cut(selection, "{")
 	args := fmt.Sprintf("(first:%d)", collectionPageSize)
@@ -196,15 +237,22 @@ func (r *viewReader) graph(query string, vars map[string]any, out any) error {
 	return r.service.graphQL(r.ctx, r.auth, r.tool, r.owner, r.repo, query, vars, out)
 }
 
-func viewGraph[T any](r *viewReader, fields, cursor string) (*T, error) {
-	vars := map[string]any{"owner": r.owner, "repo": r.repo, "number": r.number}
+// viewQueryText is the query viewGraph sends for fields.
+func (r *viewReader) viewQueryText(fields, cursor string) string {
 	decl := ""
 	if cursor != "" {
 		decl = ", $cursor: String!"
+	}
+	return `query GatewayView($owner:String!, $repo:String!, $number:Int!` + decl + `) {
+		repository(owner:$owner,name:$repo) { databaseId: fullDatabaseId nameWithOwner item:` + r.item + `(number:$number) { ` + fields + ` } } }`
+}
+
+func viewGraph[T any](r *viewReader, fields, cursor string) (*T, error) {
+	vars := map[string]any{"owner": r.owner, "repo": r.repo, "number": r.number}
+	if cursor != "" {
 		vars["cursor"] = cursor
 	}
-	query := `query GatewayView($owner:String!, $repo:String!, $number:Int!` + decl + `) {
-		repository(owner:$owner,name:$repo) { databaseId: fullDatabaseId nameWithOwner item:` + r.item + `(number:$number) { ` + fields + ` } } }`
+	query := r.viewQueryText(fields, cursor)
 	var response struct {
 		Repository *graphRepo[T] `json:"repository"`
 	}
@@ -231,6 +279,49 @@ func (r *viewReader) countBytes(items any) error {
 		return errResultLimit
 	}
 	return nil
+}
+
+// firstPage validates and returns the first page of a connection without
+// following endCursor, matching gh list queries that only read first:100.
+func firstPage[T any](r *viewReader, page graphConnection[T], key func(T) string) ([]T, error) {
+	if page.Total == nil || *page.Total < 0 || page.Page == nil || page.Page.Next == nil || page.Nodes == nil ||
+		len(page.Nodes) > collectionPageSize || len(page.Nodes) > *page.Total {
+		return nil, ErrUpstream
+	}
+	if *page.Page.Next {
+		if len(page.Nodes) == 0 || *page.Total <= len(page.Nodes) || page.Page.Cursor == nil || *page.Page.Cursor == "" || len(*page.Page.Cursor) > 1024 {
+			return nil, ErrUpstream
+		}
+	} else if len(page.Nodes) != *page.Total {
+		return nil, ErrUpstream
+	}
+	out := make([]T, 0, len(page.Nodes))
+	seenNodes := make(map[string]bool, len(page.Nodes))
+	for _, node := range page.Nodes {
+		if node == nil {
+			return nil, ErrUpstream
+		}
+		id := key(*node)
+		if id == "" || seenNodes[id] {
+			return nil, ErrUpstream
+		}
+		seenNodes[id] = true
+		out = append(out, *node)
+	}
+	if len(page.Nodes) > 0 {
+		if err := r.countBytes(page.Nodes); err != nil {
+			return nil, err
+		}
+		r.bytes--
+	}
+	return out, nil
+}
+
+func projectItemKey(p api.ProjectItem) string {
+	if p.Project.ID == "" || p.Project.Title == "" {
+		return ""
+	}
+	return p.ID
 }
 
 func viewPages[T any](r *viewReader, page graphConnection[T], key func(T) string, next func(string) (graphConnection[T], error)) ([]T, error) {
@@ -332,7 +423,7 @@ type viewReviewRequest struct {
 func (s *Service) IssueView(ctx context.Context, in IssueViewInput) (*api.IssueViewResult, error) {
 	ctx, endOperation := credservice.WithOperation(ctx)
 	defer endOperation()
-	if in.IncludeChecks {
+	if in.IncludeChecks || in.OmitReviewRequests {
 		return nil, ErrInvalidInput
 	}
 	out, err := s.readView(ctx, in.Identity, api.ViewInput{Repo: in.Repo, Number: in.Number, IncludeComments: in.IncludeComments}, false)
@@ -347,7 +438,7 @@ func (s *Service) IssueView(ctx context.Context, in IssueViewInput) (*api.IssueV
 func (s *Service) PRView(ctx context.Context, in IssueViewInput) (*api.PRViewResult, error) {
 	ctx, endOperation := credservice.WithOperation(ctx)
 	defer endOperation()
-	out, err := s.readView(ctx, in.Identity, api.ViewInput{Repo: in.Repo, Number: in.Number, IncludeComments: in.IncludeComments, IncludeChecks: in.IncludeChecks}, true)
+	out, err := s.readView(ctx, in.Identity, api.ViewInput{Repo: in.Repo, Number: in.Number, IncludeComments: in.IncludeComments, IncludeChecks: in.IncludeChecks, OmitReviewRequests: in.OmitReviewRequests}, true)
 	if err != nil {
 		return nil, err
 	}
@@ -371,7 +462,10 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 		if in.IncludeChecks {
 			fields += " " + checkSelection("")
 		}
-		fields += " " + connectionSelection("reviewPage", reviewSelection, "") + " " + connectionSelection("requestPage", requestSelection, "")
+		fields += " " + connectionSelection("reviewPage", reviewSelection, "")
+		if !in.OmitReviewRequests {
+			fields += " " + connectionSelection("requestPage", requestSelection, "")
+		}
 	}
 	projects := " " + connectionSelection("projectPage", projectSelection, "")
 	fields += " " + connectionSelection("assigneePage", assigneeSelection, "") + " " + connectionSelection("labelPage", labelSelection, "") + projects
@@ -395,14 +489,20 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 	r := &viewReader{service: s, ctx: ctx, auth: auth, tool: tool, owner: owner, repo: repo, item: item, number: in.Number}
 	out, err := viewGraph[viewQuery](r, fields, "")
 	readProjects := true
-	if gqlErr := (*GraphQLError)(nil); errors.As(err, &gqlErr) && gqlErr.onlyForbiddenUnder("repository", "item", "projectPage") {
-		// GitHub refuses project items to a credential without access to
-		// the projects (a fine-grained token or GitHub App without the
-		// Projects permission). gh leaves them out of a view and shows
-		// the rest (cli/cli v2.107.0 api.ProjectsV2IgnorableError); the
-		// view is read again without them.
-		readProjects = false
-		out, err = viewGraph[viewQuery](r, strings.Replace(fields, projects, "", 1), "")
+	if gqlErr := (*GraphQLError)(nil); errors.As(err, &gqlErr) {
+		remaining, ignored := gqlErr.withoutIgnorableProjectErrors("repository", "item", "projectPage")
+		// Native gh reads optional projects separately. Without team
+		// reviewers, projects are the only selection requiring a scope
+		// beyond repo. For an ambiguous scope refusal, try once without
+		// projects and use only the fresh response, including any error.
+		projectsOnly := (!pr || in.OmitReviewRequests) && errors.Is(err, errInsufficientScopes)
+		switch {
+		case ignored && len(remaining) == 0, projectsOnly:
+			readProjects = false
+			out, err = viewGraph[viewQuery](r, strings.Replace(fields, projects, "", 1), "")
+		case ignored:
+			err = (&GraphQLError{Errors: remaining, rateLimitWait: gqlErr.rateLimitWait}).classify()
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -424,13 +524,35 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 		return nil, err
 	}
 	collections := map[string]bool{
-		"assignees": true, "labels": true, "projectItems": readProjects, "comments": in.IncludeComments,
-		"reviews": pr, "reviewRequests": pr, "statusCheckRollup": pr && in.IncludeChecks,
+		"assignees": true, "labels": true, "comments": in.IncludeComments,
+		"reviews": pr, "reviewRequests": pr && !in.OmitReviewRequests, "statusCheckRollup": pr && in.IncludeChecks,
 	}
 	if err := r.completeCollections(out, collections); err != nil {
 		return nil, err
 	}
-	if !readProjects {
+	if readProjects {
+		out.ProjectItems, err = itemPages(r, out.ProjectPage, projectSelection, projectItemKey)
+		if gqlErr := (*GraphQLError)(nil); errors.As(err, &gqlErr) {
+			if remaining, ignored := gqlErr.withoutIgnorableProjectErrors("repository", "item", "page"); ignored {
+				// Apply the same ignorable-project rule on subsequent project
+				// pages, discarding any partial project items from earlier
+				// pages so the view matches gh (empty projectItems).
+				if len(remaining) == 0 {
+					out.ProjectItems = []api.ProjectItem{}
+					err = nil
+				} else {
+					err = (&GraphQLError{Errors: remaining, rateLimitWait: gqlErr.rateLimitWait}).classify()
+				}
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		out.ProjectItems, err = s.newProjectReader(ctx, identity).keepReadableProjects(out.ProjectItems)
+		if err != nil {
+			return nil, err
+		}
+	} else {
 		out.ProjectItems = []api.ProjectItem{}
 	}
 	if pr && in.IncludeComments {
@@ -471,7 +593,7 @@ func linkedNodes(page *graphNodes[api.LinkedIssue]) []api.LinkedIssue {
 }
 
 // keepReadableLinks drops every linked issue whose repository the identity
-// may not read issues in. A link can name any repository the gateway's
+// may not read issues in. A link can name any repository Baxter's
 // token sees, so the viewed repository's grant says nothing about it: each
 // other repository is checked with the same authorization as a direct
 // `issue view` there. Null nodes are dropped too.
@@ -494,7 +616,7 @@ func (s *Service) keepReadableLinks(ctx context.Context, identity credservice.Id
 		}
 		pair := grants.Pair{Permission: githubpolicy.PermIssuesRead,
 			Target: grants.Target{Kind: grants.TargetRepo, Owner: linkOwner, Repo: linkRepo}}
-		_, err = s.auth.Authorize(ctx, identity, pair)
+		_, err = s.auth.Authorize(credservice.WithoutAutoDecide(ctx), identity, pair)
 		var missing *credservice.MissingGrantError
 		switch {
 		case err == nil:
@@ -536,17 +658,6 @@ func (r *viewReader) completeCollections(out *viewQuery, fields map[string]bool)
 				return ""
 			}
 			return l.ID
-		})
-		if err != nil {
-			return err
-		}
-	}
-	if fields["projectItems"] {
-		out.ProjectItems, err = itemPages(r, out.ProjectPage, projectSelection, func(p api.ProjectItem) string {
-			if p.Project.ID == "" || p.Project.Title == "" {
-				return ""
-			}
-			return p.ID
 		})
 		if err != nil {
 			return err

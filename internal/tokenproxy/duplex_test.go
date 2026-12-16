@@ -93,22 +93,27 @@ type duplexClient struct {
 
 func dialDuplex(t *testing.T, f *concFixture, length int64) *duplexClient {
 	t.Helper()
-	return dialDuplexWithin(t, f, length, duplexTimeout)
+	ctx, cancel := context.WithTimeout(t.Context(), duplexTimeout)
+	t.Cleanup(cancel)
+	return dialDuplexContext(t, ctx, f, length)
 }
 
-func dialDuplexWithin(t *testing.T, f *concFixture, length int64, timeout time.Duration) *duplexClient {
+func dialDuplexContext(t *testing.T, ctx context.Context, f *concFixture, length int64) *duplexClient {
 	t.Helper()
 	tok := concToken(44)
 	f.grant(tok, "duplex-secret")
 	path := "/fwd/https/" + f.hostPort + "/upload"
 	if !f.front.EnableHTTP2 {
-		conn, err := net.DialTimeout("tcp", strings.TrimPrefix(f.front.URL, "http://"), duplexTimeout)
+		dialer := net.Dialer{Timeout: duplexTimeout}
+		conn, err := dialer.DialContext(ctx, "tcp", strings.TrimPrefix(f.front.URL, "http://"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = conn.Close() })
-		if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
-			t.Fatal(err)
+		if deadline, ok := ctx.Deadline(); ok {
+			if err := conn.SetDeadline(deadline); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: gw\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n", path, tok, length); err != nil {
 			t.Fatal(err)
@@ -118,8 +123,6 @@ func dialDuplexWithin(t *testing.T, f *concFixture, length int64, timeout time.D
 
 	pr, pw := io.Pipe()
 	c := &duplexClient{h2: make(chan duplexResult, 1), h2Conn: make(chan net.Conn, 1), pw: pw}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	t.Cleanup(cancel)
 	t.Cleanup(func() { _ = pw.Close() })
 	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
 		c.h2Conn <- info.Conn
@@ -576,24 +579,25 @@ func TestDuplexStreamsLargeEarlyResponse(t *testing.T) {
 				next.ServeHTTP(deadlineWriter{w, func(time.Time) { stops.Add(1) }}, r)
 			})
 		})
-		// Keep the prompt header check separate from the budget for copying
-		// 65 MiB under the race detector.
-		const transferTimeout = 20 * time.Second
-		c := dialDuplexWithin(t, f, stalledDeclared, transferTimeout)
-		if c.conn != nil {
-			if err := c.conn.SetReadDeadline(time.Now().Add(duplexTimeout)); err != nil {
-				t.Fatal(err)
+		// Bound the wait for the first block while the origin waits for
+		// firstRead. The remainder is checked by byte count.
+		ctx, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		c := dialDuplexContext(t, ctx, f, stalledDeclared)
+		firstBlock := time.AfterFunc(duplexTimeout, func() {
+			cancel()
+			if c.conn != nil {
+				_ = c.conn.Close()
 			}
-		}
+		})
+		defer firstBlock.Stop()
 		c.send(t, "x", false)
 		resp := c.response(t, http.StatusBadRequest)
-		if c.conn != nil {
-			if err := c.conn.SetReadDeadline(time.Now().Add(transferTimeout)); err != nil {
-				t.Fatal(err)
-			}
-		}
 		if _, err := io.ReadFull(resp.Body, make([]byte, len(block))); err != nil {
 			t.Fatalf("read first response block before origin writes the rest: %v", err)
+		}
+		if !firstBlock.Stop() {
+			t.Fatal("timed out waiting for the first response block")
 		}
 		close(firstRead)
 		if n, err := io.Copy(io.Discard, resp.Body); err != nil || n+int64(len(block)) != size {

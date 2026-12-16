@@ -26,6 +26,9 @@ var swipeRevokeJS []byte
 //go:embed icon.svg
 var iconSVG []byte
 
+//go:embed icon-dark.svg
+var iconDarkSVG []byte
+
 // favicon.ico and apple-touch-icon.png are rasterized from icon.svg.
 //
 //go:embed favicon.ico
@@ -45,6 +48,7 @@ var staticAssets = map[string]staticAsset{
 	"/static/countdown.js":    {"text/javascript; charset=utf-8", countdownJS},
 	"/static/swipe-revoke.js": {"text/javascript; charset=utf-8", swipeRevokeJS},
 	"/static/icon.svg":        {"image/svg+xml", iconSVG},
+	"/static/icon-dark.svg":   {"image/svg+xml", iconDarkSVG},
 	"/favicon.ico":            {"image/x-icon", faviconICO},
 	"/apple-touch-icon.png":   {"image/png", appleTouchIconPNG},
 }
@@ -66,6 +70,7 @@ var (
 	approveTemplate  = parsePage("approval", approvePageHTML)
 	sessionsTemplate = parsePage("agents", sessionsPageHTML)
 	logTemplate      = parsePage("log", logPageHTML)
+	storedTemplate   = parsePage("stored", storedPageHTML)
 	errorTemplate    = parsePage("error", errorPageHTML)
 )
 
@@ -78,13 +83,8 @@ func parsePage(name, body string) *template.Template {
 			}
 			return attr.Value
 		},
-		"remaining": func(d time.Duration) string {
-			if d < time.Minute {
-				return fmt.Sprintf("%d s", (d+time.Second-1)/time.Second)
-			}
-			return fmt.Sprintf("%d min", (d+time.Minute-1)/time.Minute)
-		},
-		"soon": func(d time.Duration) bool { return d < 2*time.Minute },
+		"remaining": formatRemaining,
+		"soon":      func(d time.Duration) bool { return d < 2*time.Minute },
 		"levelClass": func(level string) string {
 			switch level {
 			case "WARN":
@@ -119,7 +119,7 @@ var auditAcronyms = map[string]string{
 	"ui": "UI", "ssh": "SSH", "github": "GitHub", "aws": "AWS",
 	"sts": "STS", "id": "ID", "api": "API", "tls": "TLS",
 	"ip": "IP", "ca": "CA", "oidc": "OIDC", "pr": "PR",
-	"ci": "CI", "spki": "SPKI", "hcloud": "Hetzner", "cloudflare": "Cloudflare",
+	"ci": "CI", "spki": "SPKI", "hcloud": "Hetzner", "cloudflare": "Cloudflare", "gateway": "Baxter",
 }
 
 func eventLabel(event string) string {
@@ -141,9 +141,29 @@ func eventLabel(event string) string {
 	case "session_revoke_denied":
 		return "Agent Access Revocation Denied"
 	case "all_revoked":
-		return "Gateway Access Revoked"
+		return "Baxter Access Revoked"
+	case "auto_decision":
+		return "Automatic Decision"
+	case "intent_approved":
+		return "Intent Approved"
+	case "intent_replaced":
+		return "Intent Replaced"
+	case "replaces":
+		return "Replaces"
+	case "replaced_by":
+		return "Replaced By"
+	case "intent_expired":
+		return "Intent Expired"
+	case "intent_revoked":
+		return "Intent Revoked"
+	case "intent_revoked_policy_change":
+		return "Intent Revoked (Policy Change)"
+	case "intent_revoke_denied":
+		return "Intent Revocation Denied"
+	case "intent_cache_cleared":
+		return "Intent Cache Cleared"
 	case "all_revoke_denied":
-		return "Gateway Access Revocation Denied"
+		return "Baxter Access Revocation Denied"
 	case "sub":
 		return "User"
 	case "session":
@@ -169,9 +189,10 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{.Title}} · Gateway</title>
+  <title>{{.Title}} · Baxter</title>
   <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="/static/icon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="stylesheet" href="{{styleURL}}">
   {{if .Script}}<script defer src="{{.Script}}"></script>{{end}}
@@ -181,10 +202,17 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{- define "csrf" -}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
 {{- define "bar" -}}
 <header class="bar">
-  <div class="brand"><img src="/static/icon.svg" alt="" width="20" height="20">{{if .CanViewSessions}}<a href="/">Gateway</a>{{else}}Gateway{{end}}</div>
+  <div class="brand">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="/static/icon-dark.svg">
+      <img src="/static/icon.svg" alt="" width="28" height="28">
+    </picture>
+    {{if .CanViewSessions}}<a href="/">Baxter</a>{{else}}Baxter{{end}}
+  </div>
   {{if .Navigation}}
-  <nav aria-label="Gateway">
+  <nav aria-label="Baxter">
     <a href="/"{{if eq .Navigation "agents"}} aria-current="page"{{end}}>Agents</a>
+    <a href="/secrets"{{if eq .Navigation "secrets"}} aria-current="page"{{end}}>Stored Secrets</a>
     <a href="/log"{{if eq .Navigation "log"}} aria-current="page"{{end}}>Log</a>
   </nav>
   {{end}}
@@ -212,8 +240,8 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{- define "lifetime" -}}
 <span class="pill{{if .Class}} {{.Class}}{{end}}">{{.Label}}</span>
 {{- end -}}
-{{- define "rawSecretWarning" -}}When the agent redeems this grant, its process receives the secret value. It can be copied and used outside the gateway. Revoking access cannot recall copies. Rotate the secret to invalidate them.{{- end -}}
-{{- define "approver" -}}{{if .AutoApproved}}Auto-Approved{{else}}Approved by {{if .ApproverName}}<bdi title="{{.Approver}}">{{.ApproverName}}</bdi>{{else}}<code><bdi>{{.Approver}}</bdi></code>{{end}}{{end}}{{- end -}}
+{{- define "rawSecretWarning" -}}When the agent redeems this grant, its process receives the secret value. It can be copied and used outside Baxter. Revoking access cannot recall copies. Rotate the secret to invalidate them.{{- end -}}
+{{- define "approver" -}}{{if .AutoApproved}}Auto-Approved{{else if .AutoIntentID}}Auto via <code><bdi>auto:{{.AutoIntentID}}</bdi></code>{{if .AutoDecider}} (<bdi>{{.AutoDecider}}</bdi>{{if .AutoModel}} / <bdi>{{.AutoModel}}</bdi>{{end}}{{if .AutoConfidence}}, confidence {{.AutoConfidence}}{{end}}){{end}}{{else}}Approved by {{if .ApproverName}}<bdi title="{{.Approver}}">{{.ApproverName}}</bdi>{{else}}<code><bdi>{{.Approver}}</bdi></code>{{end}}{{end}}{{- end -}}
 {{- define "grantRowMeta" -}}{{if .ShowApprover}}{{template "approver" .Grant}}{{if .Grant.LastUsedAt}} · {{end}}{{end}}{{if .Grant.LastUsedAt}}Last used {{.Grant.LastUsedAt}}{{end}}{{- end -}}
 {{- define "revokeButton" -}}
 <form class="revoke-form" method="post" action="/revoke/grant"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="authority_id" value="{{.Grant.AuthorityID}}"><input type="hidden" name="grant_id" value="{{.Grant.GrantID}}"><button class="revoke-x" type="submit" aria-label="{{.Grant.RevokeLabel}}" title="{{.Grant.RevokeLabel}}">{{revokeIcon}}</button></form>
@@ -251,35 +279,33 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
   {{if .Aside.HasContent}}{{template "termAside" .Aside}}{{end}}
 </li>
 {{- end -}}
+{{- define "permissionWarning" -}}
+<span class="term{{if .Class}} {{.Class}}{{end}}">{{.Prefix}}{{if .Code}}<code>{{if .CodeBdi}}<bdi>{{.Code}}</bdi>{{else}}{{.Code}}{{end}}</code>{{end}}{{if .Bold}}<strong{{if .BoldClass}} class="{{.BoldClass}}"{{end}}>{{.Bold}}</strong>{{end}}{{.Suffix}}</span>
+{{- end -}}
+{{- define "capabilityWarning" -}}
+<span class="term{{if .Class}} {{.Class}}{{end}}">{{if .Target}}<code><bdi>{{.Target}}</bdi></code>: {{end}}{{.Prefix}}{{if .Code}}<code>{{if .CodeBdi}}<bdi>{{.Code}}</bdi>{{else}}{{.Code}}{{end}}</code>{{end}}{{if .Bold}}<strong{{if .BoldClass}} class="{{.BoldClass}}"{{end}}>{{.Bold}}</strong>{{end}}{{.Suffix}}</span>
+{{- end -}}
 {{- define "permission" -}}
-<div class="permission-heading">{{icon .IconKind}}<strong>{{.Action}}</strong>{{if .Raw}}{{if .UnsafeTipID}} <span class="pill-tip"><span class="pill danger" tabindex="0" aria-describedby="{{.UnsafeTipID}}">Unsafe</span><span class="tip-body" role="tooltip" id="{{.UnsafeTipID}}">{{template "rawSecretWarning"}}</span></span>{{else}} <span class="pill danger">Unsafe</span>{{end}}{{else if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}</div>
+<div class="permission-heading">{{icon .IconKind}}<strong>{{.Action}}</strong>{{if .Raw}}{{if .WarningTipID}} <span class="pill-tip"><span class="pill danger" tabindex="0" aria-describedby="{{.WarningTipID}}">Unsafe</span><span class="tip-body" role="tooltip" id="{{.WarningTipID}}">{{template "rawSecretWarning"}}</span></span>{{else}} <span class="pill danger">Unsafe</span>{{end}}{{else if .GitHubToken}} {{if .WarningTipID}}<span class="pill-tip"><span class="pill danger" tabindex="0" aria-describedby="{{.WarningTipID}}">Dangerous</span><span class="tip-body" role="tooltip" id="{{.WarningTipID}}">{{.GitHubTokenWarning}}</span></span>{{else}}<span class="pill danger">Dangerous</span>{{end}}{{else if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}</div>
 {{if .Target}}<code class="target"><bdi>{{.Target}}</bdi></code>{{end}}
 {{if .EscapedTarget}}<span class="term">Escaped Target <code>{{.EscapedTarget}}</code></span>{{end}}
-{{if .DefaultBranch.IsDefault}}{{if .DefaultBranchPattern}}<span class="term danger-text">Pattern can match the default branch{{if .DefaultBranchName}} (<code>{{.DefaultBranchName}}</code>){{end}}.</span>{{else}}<span class="term danger-text">Default branch of this repository.</span>{{end}}{{else if .DefaultBranch.IsUnchecked}}<span class="term warning-text">Default branch: couldn't check</span>{{else if .DefaultBranch.IsNotDefault}}<span class="term">Not the default branch</span>{{end}}
-{{if .BranchOwner}}<span class="term danger-text">Branch belongs to agent <code><bdi>{{.BranchOwner}}</bdi></code>.</span>{{end}}
-{{if .AllowDelete}}<span class="term danger-text">{{if .IsTag}}Allows deleting matching tags.{{else}}Allows deleting matching branches.{{end}}</span>{{end}}
-{{if .AllowUpdate}}<span class="term danger-text">Allows overwriting existing tags.</span>{{end}}
-{{if .CanApprovePR}}<span class="term warning-text">Can approve pull requests as the gateway's GitHub account.</span>{{end}}
+{{if .DefaultBranch.IsNotDefault}}<span class="term">Not the default branch</span>{{end}}
 {{if and .RepoID (not .HideVerifiedID)}}
 <span class="term">Repository ID {{.RepoID}} (verified when requested)</span>
 {{end}}
 {{if and .CloudflareResource (not .HideVerifiedID)}}
 <span class="term">{{.EvidenceKind}} ID <code>{{.CloudflareResource}}</code> (verified when requested)</span>
 {{end}}
-{{if .Unverified}}
-<span class="term danger-text">{{if .RepoProblem}}{{.RepoProblem}}{{else}}{{.EvidenceKind}} identity could not be verified.{{end}}</span>
-{{end}}
 {{if .AllowedIPs}}
 <span class="term">{{if .ReportedIP}}Configured IP Ceiling{{else}}Allowed IPs{{end}} <code>{{.AllowedIPs}}</code></span>
 {{else if and .IPRestricted (not .ReportedIP)}}
 <span class="term">Credentials are IP-restricted.</span>
 {{end}}
-{{if .ReportedIP}}<span class="term warning-text">Agent-reported IP <code>{{.ReportedIP}}</code> (unverified). Credentials are restricted to this address.</span>{{end}}
-{{if .Raw}}
-{{if not .UnsafeTipID}}<span class="term danger-text">{{template "rawSecretWarning"}}</span>{{end}}
-<span class="term">Redemption Limit {{if .MaxRedemptions}}{{.MaxRedemptions}}{{else}}<strong class="warning-text">Unlimited</strong>{{end}}{{if and .RemainingRedemptions (not .Extension)}} ({{.RemainingRedemptions}} remaining){{end}}</span>
-{{else if .RawDeliverable}}
-<span class="term warning-text">This secret can also be shared through a separate raw grant. This permission only forwards requests.</span>
+{{$hasTip := ne .WarningTipID ""}}
+{{range .Warnings}}{{if not (and $hasTip .SkipWithTip)}}{{template "permissionWarning" .}}{{end}}{{end}}
+{{if and (not .StoredGone) .StoredBy}}
+<span class="term">Stored by agent <code><bdi>{{.StoredBy}}</bdi></code></span>
+{{if .StoredDescription}}<span class="term">Description from <code><bdi>{{.StoredBy}}</bdi></code> (not checked): <q><bdi>{{.StoredDescription}}</bdi></q></span>{{else}}<span class="term">No description given.</span>{{end}}
 {{end}}
 {{if .Scope}}
 <div class="term">Restricted To
@@ -290,9 +316,31 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{end}}
 {{if .Extension}}<span class="term">Extends existing grant{{if .RemainingRedemptions}} ({{.RemainingRedemptions}} remaining){{end}}</span>{{end}}
 {{- end -}}
+{{- define "capabilityGroup" -}}
+<li class="permission-row capability-group">
+  <div class="permission-main">
+    <div class="permission-heading">{{icon "generic"}}<strong><bdi>{{.Name}}</bdi></strong>{{if .Target}} <code class="target"><bdi>{{.Target}}</bdi></code>{{end}}{{if .Partial}} <span class="pill warning">Partial</span>{{end}}</div>
+    {{if .Description}}<span class="term capability-description"><bdi>{{.Description}}</bdi></span>{{end}}
+    {{with .SharedTerm}}
+    <div class="shared-lifetime">
+      {{template "lifetime" .Lifetime}}
+      {{if .Lifetime.Note}}<span class="term-inline">{{.Lifetime.Note}}</span>{{end}}
+    </div>
+    {{end}}
+    {{if .Term}}<span class="term">{{.Term}}</span>{{end}}
+    {{range .Warnings}}{{template "capabilityWarning" .}}{{end}}
+    {{range .Ended}}<span class="term warning-text">Ended: <code><bdi>{{.}}</bdi></code></span>{{end}}
+    <details class="capability-details">
+      <summary>Show permissions</summary>
+      {{template "permissionList" .List}}
+    </details>
+  </div>
+</li>
+{{- end -}}
 {{- define "permissionList" -}}
 {{$list := .}}
 <ul class="{{.CardClass}}">
+  {{range .Capabilities}}{{template "capabilityGroup" .}}{{end}}
   {{range .Entries}}
   {{if .Repo}}
   {{$repo := .Repo}}
@@ -313,7 +361,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
           <div class="repo-right-line">
             <span class="right-badge {{.Badge.Class}}">{{.Badge.Label}}</span>{{if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
           </div>
-          {{if .CanApprovePR}}<span class="term warning-text">Can approve pull requests as the gateway's GitHub account.</span>{{end}}
+          {{if .CanApprovePR}}<span class="term warning-text">Can approve pull requests.</span>{{end}}
           {{if .EscapedTarget}}<span class="term">Escaped Target <code>{{.EscapedTarget}}</code></span>{{end}}
           {{if .Extension}}<span class="term">Extends existing grant</span>{{end}}
         </div>
@@ -373,7 +421,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 const loginPageHTML = `
 {{template "head" .}}
 <main class="login card">
-  <h1>Gateway</h1>
+  <h1>Baxter</h1>
   <p class="muted">{{.Host}}{{if .Instance}} · {{.Instance}}{{end}}</p>
   <p>{{.Prompt}}</p>
   {{if .Error}}<p class="notice danger" role="alert">{{.Error}}</p>{{end}}
@@ -437,9 +485,9 @@ const approvePageHTML = `
   </div>
   {{if .Notice}}<p class="notice {{.NoticeClass}}" role="alert">{{.Notice}}</p>{{end}}
   {{if eq .View.State "approved"}}
-  <p class="notice success">{{if .CloseTab}}Approved. You can close this tab. {{end}}{{if .View.ApprovedGrantsActive}}These grants are active.{{else}}Grants were created for the permissions below.{{end}}{{if .CanViewSessions}} <a href="/">View active agents</a>{{end}}</p>
+  <p class="notice success">{{if .CloseTab}}Approved. You can close this tab. {{end}}{{if and .Intent (or .Permissions.Entries .Permissions.Capabilities)}}{{if .View.ApprovedGrantsActive}}This intent and these grants are active.{{else}}This intent and grants were approved.{{end}}{{else if .Intent}}{{if .View.ApprovedGrantsActive}}This intent is active.{{else}}This intent was approved.{{end}}{{else}}{{if .View.ApprovedGrantsActive}}These grants are active.{{else}}Grants were created for the permissions below.{{end}}{{end}}{{if .CanViewSessions}} <a href="/">View active agents</a>{{end}}</p>
   {{else if eq .View.State "declined"}}
-  <p class="notice">{{if .CloseTab}}Declined. You can close this tab. {{end}}No grants were created for the permissions below.</p>
+  <p class="notice">{{if .CloseTab}}Declined. You can close this tab. {{end}}{{if and .Intent (or .Permissions.Entries .Permissions.Capabilities)}}No intent or grants were created.{{else if .Intent}}No intent was activated.{{else}}No grants were created for the permissions below.{{end}}</p>
   {{else if eq .View.State "expired"}}
   <p class="notice">Ask the agent to submit a new request if access is still needed.</p>
   {{else if eq .View.State "canceled"}}
@@ -451,6 +499,37 @@ const approvePageHTML = `
     <p class="identity-name"><strong><code><bdi>{{.View.Identity.Name}}</bdi></code></strong>{{if .View.Identity.Client}} <span class="muted">· Client <bdi>{{.View.Identity.Client}}</bdi></span>{{end}}</p>
   </section>
 
+  {{if .Intent}}
+  {{with .Intent}}
+  <section class="card panel" aria-labelledby="intent-heading">
+    <div class="section-heading">
+      <h2 id="intent-heading">{{if .ReplacesIntentID}}Replace Intent{{else}}Intent{{end}}</h2>
+      <span class="muted">{{.LineCount}} {{if eq .LineCount 1}}line{{else}}lines{{end}} · {{.ByteCount}} {{if eq .ByteCount 1}}byte{{else}}bytes{{end}}</span>
+    </div>
+    {{if .ReplacesIntentID}}
+    <p class="muted">Replaces active intent <code>{{.ReplacesIntentID}}</code>. Approving ends the current intent and starts this intent with a fresh lifetime and empty decision cache.</p>
+    <div class="intent-compare">
+      <div class="intent-compare-pane">
+        <h3>Current Intent</h3>
+        <pre class="intent-text intent-diff">{{range .CurrentLines}}<span class="diff-line diff-{{.Kind}}"><span class="diff-prefix" aria-hidden="true">{{.Prefix}}</span><bdi>{{.Text}}</bdi></span>{{end}}</pre>
+      </div>
+      <div class="intent-compare-pane">
+        <h3>Proposed Intent</h3>
+        <pre class="intent-text intent-diff">{{range .ProposedLines}}<span class="diff-line diff-{{.Kind}}"><span class="diff-prefix" aria-hidden="true">{{.Prefix}}</span><bdi>{{.Text}}</bdi></span>{{end}}</pre>
+      </div>
+    </div>
+    {{else}}
+    <pre class="intent-text"><bdi>{{.Text}}</bdi></pre>
+    {{end}}
+    <dl class="identity-details">
+      <div><dt>Intent ID</dt><dd><code>{{.IntentID}}</code></dd></div>
+      {{if .ReplacesIntentID}}<div><dt>Replaces</dt><dd><code>{{.ReplacesIntentID}}</code></dd></div>{{end}}
+      <div><dt>Lifetime</dt><dd><div class="shared-lifetime">{{template "lifetime" .Term.Lifetime}}{{if .Term.Lifetime.Note}}<span class="term-inline">{{.Term.Lifetime.Note}}</span>{{end}}</div></dd></div>
+    </dl>
+  </section>
+  {{end}}
+  {{end}}
+  {{if or .Permissions.Entries .Permissions.Capabilities}}
   <section aria-labelledby="requested-permissions">
     <div class="section-heading">
       <h2 id="requested-permissions">Requested Permissions</h2>
@@ -463,6 +542,7 @@ const approvePageHTML = `
     </div>
     {{template "permissionList" .Permissions}}
   </section>
+  {{end}}
 
   {{if eq .View.State "pending"}}
     {{if not .AllVerified}}
@@ -516,7 +596,7 @@ const sessionsPageHTML = `
     {{end}}
   </div>
   {{if .Agents}}
-  {{if .CanRevokeAll}}<p class="muted">Ending current access revokes grants and SSH access, closes pending requests, and clears tokenized secrets. Enrollment certificates stay valid.</p>{{end}}
+  {{if .CanRevokeAll}}<p class="muted">Ending current access revokes grants (including grants on stored secrets) and SSH access, and closes pending requests. Stored secrets and enrollment certificates stay; delete secrets on the <a href="/secrets">Stored Secrets</a> page.</p>{{end}}
   {{else}}
   <p class="muted">No agents currently have active access or pending requests.</p>
   {{end}}
@@ -534,7 +614,45 @@ const sessionsPageHTML = `
       </span>
     </summary>
     <div class="agent-body">
-      {{if .Permissions.Entries}}
+      {{if .ActiveIntents}}
+      <div class="agent-intents">
+        <h3 class="repo-sublist-heading">Active Intents</h3>
+        <ul class="intent-list">
+          {{range .ActiveIntents}}
+          <li class="intent-item">
+            <div class="intent-item-head">
+              <code><bdi>{{.ID}}</bdi></code>
+              {{template "lifetime" .Term.Lifetime}}
+              <span class="term">Approved by <code><bdi>{{.ApprovedBy}}</bdi></code> · Expires {{.ExpiresAt}}{{if .Term.EndsBy}}, no later than {{.Term.EndsBy}}{{end}} · {{count .CachedDecisions "cached decision" "cached decisions"}}</span>
+            </div>
+            <details class="capability-details">
+              <summary>Show intent text</summary>
+              <pre class="intent-text"><bdi>{{.Text}}</bdi></pre>
+            </details>
+            {{if .CanManage}}
+            <div class="intent-actions">
+              {{if gt .CachedDecisions 0}}
+              <form method="post" action="/intents/clear-cache">
+                {{template "csrf" $}}
+                <input type="hidden" name="authority_id" value="{{.AuthorityID}}">
+                <input type="hidden" name="intent_id" value="{{.ID}}">
+                <button class="button-compact" type="submit">Clear Cache</button>
+              </form>
+              {{end}}
+              <form method="post" action="/revoke/intent">
+                {{template "csrf" $}}
+                <input type="hidden" name="authority_id" value="{{.AuthorityID}}">
+                <input type="hidden" name="intent_id" value="{{.ID}}">
+                <button class="button-compact decline" type="submit">Revoke Intent</button>
+              </form>
+            </div>
+            {{end}}
+          </li>
+          {{end}}
+        </ul>
+      </div>
+      {{end}}
+      {{if or .Permissions.Entries .Permissions.Capabilities}}
       {{template "permissionList" .Permissions}}
       {{else}}
       <p class="agent-empty muted">No active grants.</p>
@@ -628,6 +746,65 @@ const logPageHTML = `
 </html>
 `
 
+const storedPageHTML = `
+{{template "head" .}}
+{{template "bar" .}}
+<main class="wrap">
+  <div class="page-heading"><h1>{{.Title}}{{if .Owners}} <span class="muted count">({{.Count}})</span>{{end}}</h1><span class="muted">UTC</span></div>
+  {{if .Owners}}
+  <p class="muted">Values are never shown. Descriptions are written by the agent that stored the secret and are not checked. Agents use a secret only under a grant on it; deleting a secret ends every grant on it.</p>
+  {{else}}
+  <p class="muted">No stored secrets.</p>
+  {{end}}
+  {{range .Owners}}
+  <section class="card stored-owner" aria-label="Stored by {{.Agent}}">
+    <div class="stored-owner-heading">
+      <h2>Stored by <code><bdi>{{.Agent}}</bdi></code>{{if .Client}} <span class="muted">· <bdi>{{.Client}}</bdi></span>{{end}} <span class="muted count">({{len .Secrets}})</span></h2>
+      {{if $.CanDelete}}
+      <form method="post" action="/secrets/delete">
+        {{template "csrf" $}}
+        <input type="hidden" name="creator_id" value="{{.CreatorID}}">
+        <button class="button-compact decline" type="submit" aria-label="Delete all secrets stored by {{.Agent}}">Delete All</button>
+      </form>
+      {{end}}
+    </div>
+    <ol class="stored">
+      {{range .Secrets}}
+      <li>
+        <div>
+          <code class="target"><bdi>{{.Ref}}</bdi></code>
+          {{if .Description}}<span class="term">Description from <code><bdi>{{.StoredBy}}</bdi></code> (not checked): <q><bdi>{{.Description}}</bdi></q></span>{{else}}<span class="term muted">No description</span>{{end}}
+          <dl class="log-attributes">
+            <div><dt>Stored</dt><dd>{{.Stored}}</dd></div>
+            <div><dt>Last Used</dt><dd>{{.LastUsed}}</dd></div>
+            <div><dt>Size</dt><dd>{{.Size}}</dd></div>
+          </dl>
+          {{if .Grants}}
+          <ul class="stored-grants">
+            {{range .Grants}}<li><code><bdi>{{.Agent}}</bdi></code> {{.Action}} · {{.Term}}</li>{{end}}
+          </ul>
+          {{else}}
+          <span class="term">No agent holds a grant on it.</span>
+          {{end}}
+        </div>
+        {{if $.CanDelete}}
+        <form method="post" action="/secrets/delete">
+          {{template "csrf" $}}
+          <input type="hidden" name="creator_id" value="{{.CreatorID}}">
+          <input type="hidden" name="ref" value="{{.Ref}}">
+          <button class="button-compact decline" type="submit" aria-label="Delete {{.Ref}}">Delete</button>
+        </form>
+        {{end}}
+      </li>
+      {{end}}
+    </ol>
+  </section>
+  {{end}}
+</main>
+</body>
+</html>
+`
+
 const errorPageHTML = `
 {{template "head" .}}
 {{template "bar" .}}
@@ -639,3 +816,21 @@ const errorPageHTML = `
 </body>
 </html>
 `
+
+// formatRemaining renders the time left on a pending request, rounded up:
+// seconds under a minute, minutes under an hour, otherwise hours and
+// minutes (the approval window can be a day or longer).
+func formatRemaining(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%d s", (d+time.Second-1)/time.Second)
+	}
+	minutes := int64((d + time.Minute - 1) / time.Minute)
+	if minutes < 60 {
+		return fmt.Sprintf("%d min", minutes)
+	}
+	h, m := minutes/60, minutes%60
+	if m == 0 {
+		return fmt.Sprintf("%d h", h)
+	}
+	return fmt.Sprintf("%d h %d min", h, m)
+}

@@ -27,6 +27,8 @@ const (
 	RuleReasonInvalidOwnerPattern   RuleReason = "invalid_owner_pattern"
 	RuleReasonInvalidNamePattern    RuleReason = "invalid_name_pattern"
 	RuleReasonEmptyPattern          RuleReason = "empty_pattern"
+	RuleReasonProjectPatternFormat  RuleReason = "project_pattern_format"
+	RuleReasonInvalidProjectPattern RuleReason = "invalid_project_pattern"
 )
 
 // ErrInvalidRule is unwrapped by all *RuleError validation failures.
@@ -41,7 +43,7 @@ type RuleError struct {
 func (e *RuleError) Error() string {
 	switch e.Reason {
 	case RuleReasonUnknownPermission:
-		return fmt.Sprintf("unknown github permission %q", e.Value)
+		return fmt.Sprintf("unknown github permission %q; a set of pairs is defined under capabilities:", e.Value)
 	case RuleReasonOptionsUnsupported:
 		return fmt.Sprintf("permission %q does not support rule options", e.Value)
 	case RuleReasonRefUnsupported:
@@ -59,6 +61,10 @@ func (e *RuleError) Error() string {
 		return fmt.Sprintf("invalid repository name pattern %q", e.Value)
 	case RuleReasonEmptyPattern:
 		return "empty repo or ref pattern"
+	case RuleReasonProjectPatternFormat:
+		return fmt.Sprintf("invalid project pattern %q: expected * or owner/number", e.Value)
+	case RuleReasonInvalidProjectPattern:
+		return fmt.Sprintf("invalid project pattern %q: the number must be * or a project number", e.Value)
 	default:
 		return fmt.Sprintf("invalid repository pattern %q", e.Value)
 	}
@@ -68,10 +74,10 @@ func (e *RuleError) Unwrap() error {
 	return ErrInvalidRule
 }
 
-// validateRuleRepoPattern validates and lowercases a GitHub repository pattern
+// ValidateRuleRepoPattern validates and lowercases a GitHub repository pattern
 // before any '@': either "*" or "<owner-pattern>/<repo-pattern>" using valid
 // GitHub owner/repo characters plus '*' wildcards.
-func validateRuleRepoPattern(raw string) (string, error) {
+func ValidateRuleRepoPattern(raw string) (string, error) {
 	if raw == "*" {
 		return "*", nil
 	}
@@ -115,6 +121,9 @@ type RepoRule struct {
 // ParseRule parses a `github:<perm> [target] [options...]` credential group
 // rule into its canonical target+options string and RepoRule.
 func ParseRule(perm, target string, opts []string) (string, RepoRule, error) {
+	if IsProjectPermission(perm) {
+		return parseProjectRule(perm, target, opts)
+	}
 	if perm != ruleWildcard && !IsPermission(perm) {
 		return "", RepoRule{}, &RuleError{Reason: RuleReasonUnknownPermission, Value: perm}
 	}
@@ -132,7 +141,7 @@ func ParseRule(perm, target string, opts []string) (string, RepoRule, error) {
 		if target == "" || target == "*" {
 			return target, RepoRule{RepoPattern: "*"}, nil
 		}
-		repoPat, err := validateRuleRepoPattern(target)
+		repoPat, err := ValidateRuleRepoPattern(target)
 		if err != nil {
 			return "", RepoRule{}, err
 		}
@@ -161,7 +170,7 @@ func ParseRule(perm, target string, opts []string) (string, RepoRule, error) {
 		if strings.ContainsAny(repoRaw, "{}") {
 			return "", RepoRule{}, &RuleError{Reason: RuleReasonPlaceholderDisallowed}
 		}
-		repoPat, err := validateRuleRepoPattern(repoRaw)
+		repoPat, err := ValidateRuleRepoPattern(repoRaw)
 		if err != nil {
 			return "", RepoRule{}, err
 		}
@@ -203,7 +212,7 @@ func ParseRule(perm, target string, opts []string) (string, RepoRule, error) {
 	if strings.ContainsAny(target, "{}") {
 		return "", RepoRule{}, &RuleError{Reason: RuleReasonPlaceholderDisallowed}
 	}
-	repoPat, err := validateRuleRepoPattern(target)
+	repoPat, err := ValidateRuleRepoPattern(target)
 	if err != nil {
 		return "", RepoRule{}, err
 	}
@@ -241,13 +250,12 @@ func (r RepoRule) MatchesRepo(rulePerm, agentName string, pair grantval.Pair) bo
 	if !strings.HasPrefix(pair.Permission, PermissionPrefix) {
 		return false
 	}
+	if IsProjectPermission(rulePerm) || IsProjectPermission(pair.Permission) {
+		return r.matchesProject(rulePerm, pair)
+	}
 	switch rulePerm {
 	case ruleWildcard:
 		if !IsPermission(pair.Permission) {
-			return false
-		}
-	case PermRead:
-		if pair.Permission != PermRead && !IsReadPermission(pair.Permission) {
 			return false
 		}
 	default:
@@ -321,6 +329,19 @@ func (r RepoRule) MatchesRepo(rulePerm, agentName string, pair grantval.Pair) bo
 // As on GitHub, write implies read: a read pair is also covered by the
 // standing pair of a matching write rule.
 func (r RepoRule) StandingPair(rulePerm, agentName string, pair grantval.Pair) (grantval.Pair, bool) {
+	if IsProjectPermission(pair.Permission) {
+		if r.MatchesRepo(rulePerm, agentName, pair) {
+			return pair, true
+		}
+		if pair.Permission != PermProjectsRead {
+			return grantval.Pair{}, false
+		}
+		write := grantval.Pair{Permission: PermProjectsWrite, Target: pair.Target}
+		if r.MatchesRepo(rulePerm, agentName, write) {
+			return write, true
+		}
+		return grantval.Pair{}, false
+	}
 	if !IsConcretePermission(pair.Permission) {
 		return grantval.Pair{}, false
 	}

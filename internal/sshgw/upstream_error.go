@@ -12,7 +12,7 @@ import (
 )
 
 // UpstreamConnectStage classifies which phase of connecting to an upstream
-// SSH server failed. Shared by bastion sessions and the stateless git relay.
+// SSH server failed. Shared by box sessions and the stateless git relay.
 type UpstreamConnectStage string
 
 const (
@@ -23,6 +23,7 @@ const (
 	ConnectStageOpenChannel     UpstreamConnectStage = "open_channel"
 	ConnectStageEnv             UpstreamConnectStage = "env"
 	ConnectStageExecRejected    UpstreamConnectStage = "exec_rejected"
+	ConnectStageExecReply       UpstreamConnectStage = "exec_reply"
 	ConnectStageOther           UpstreamConnectStage = "other"
 )
 
@@ -36,6 +37,7 @@ func (s UpstreamConnectStage) AuditValue() string {
 		ConnectStageOpenChannel,
 		ConnectStageEnv,
 		ConnectStageExecRejected,
+		ConnectStageExecReply,
 		ConnectStageOther:
 		return string(s)
 	default:
@@ -46,7 +48,7 @@ func (s UpstreamConnectStage) AuditValue() string {
 // UpstreamConnectError reports a failure connecting to an upstream SSH
 // server: a box, or GitHub for the git relay. Stage classifies the failure
 // for the agent's message, which stays short and secret-free; LogID names
-// the gateway log line that records Err.
+// Baxter log line that records Err.
 type UpstreamConnectError struct {
 	Stage UpstreamConnectStage
 	LogID string
@@ -87,14 +89,9 @@ func newLogID() string {
 	return hex.EncodeToString(buf[:])
 }
 
-// sshExitConnectFailed is the exit status of a box command the gateway
-// could not start because it could not reach or log in to the box: 255, as
-// ssh itself exits when it cannot connect.
-const sshExitConnectFailed = 255
-
-// boxConnectMessage is the agent's message for a failure to reach or log in
-// to a box. It names only the box and account (validated against the
-// gateway's configuration when the agent logged in) and the log id; never
+// boxConnectMessage is the agent's message for a box setup failure.
+// It names only the box and account (validated against the
+// Baxter's configuration when the agent logged in) and the log id; never
 // addresses, keys or the upstream's error text.
 func boxConnectMessage(box, account string, e *UpstreamConnectError) string {
 	var msg string
@@ -102,13 +99,15 @@ func boxConnectMessage(box, account string, e *UpstreamConnectError) string {
 	case ConnectStageDial:
 		msg = "could not connect to box " + box + ": the box is unreachable"
 	case ConnectStageHostKeyMismatch:
-		msg = "could not connect to box " + box + ": its host key does not match the gateway's configuration"
+		msg = "could not connect to box " + box + ": its host key does not match Baxter's configuration"
 	case ConnectStageAuth:
 		msg = "could not connect to box " + box + ": the box refused the login as " + account
+	case ConnectStageExecReply:
+		msg = "relay lost contact with the box; the command may or may not have run"
 	default:
 		msg = "could not run the command on box " + box
 	}
-	return "gateway: " + msg + " (log " + e.LogID + ")\n"
+	return "Baxter: " + msg + " (log " + e.LogID + ")\n"
 }
 
 // HandshakeFailure describes a failed SSH client handshake to an upstream,

@@ -12,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/requestid"
 )
 
@@ -26,7 +28,7 @@ const (
 	RoutePendingRequests = "/gw/v1/requests/pending"
 	// RouteRelease is the mTLS-authenticated grant release route.
 	RouteRelease = "/gw/v1/release"
-	// RouteLogs is the mTLS-authenticated gateway log route (gateway:logs).
+	// RouteLogs is the mTLS-authenticated Baxter log route (gateway:logs).
 	RouteLogs = "/gw/v1/logs"
 
 	// DefaultDocsTopic is the topic fetched when "gw docs" is called without an argument.
@@ -35,7 +37,7 @@ const (
 	MaxWaitPollSeconds = 60
 
 	maxAuthenticatedResponseBytes = 4 << 20
-	// maxLogsResponseBytes bounds GET /gw/v1/logs. The gateway keeps at most
+	// maxLogsResponseBytes bounds GET /gw/v1/logs. Baxter keeps at most
 	// 32 MiB of log lines.
 	maxLogsResponseBytes    = 64 << 20
 	defaultRequestPageLimit = 20
@@ -51,37 +53,82 @@ const (
 	defaultRateLimitInitBackoff  = time.Second
 	defaultRateLimitMaxBackoff   = 5 * time.Second
 	defaultMaxRateLimitBudget    = 75 * time.Second
-	// A gateway restarting under a wait: gw keeps polling for this long
-	// in all before it reports the gateway unreachable.
+	// a Baxter restarting under a wait: gw keeps polling for this long
+	// in all before it reports Baxter unreachable.
 	defaultOutageInitBackoff = time.Second
 	defaultOutageMaxBackoff  = 5 * time.Second
 	defaultMaxOutageBudget   = 30 * time.Second
 )
 
 // RequestState represents the lifecycle state of a grant request.
-type RequestState string
+type RequestState = grantval.RequestState
 
 const (
-	RequestStatePending  RequestState = "pending"
-	RequestStateApproved RequestState = "approved"
-	RequestStateDeclined RequestState = "declined"
-	RequestStateExpired  RequestState = "expired"
-	RequestStateCanceled RequestState = "canceled"
+	RequestStatePending  RequestState = grantval.RequestStatePending
+	RequestStateApproved RequestState = grantval.RequestStateApproved
+	RequestStateDeclined RequestState = grantval.RequestStateDeclined
+	RequestStateExpired  RequestState = grantval.RequestStateExpired
+	RequestStateCanceled RequestState = grantval.RequestStateCanceled
+)
+
+// Disposition describes how a submitted pair was handled in a request batch.
+type Disposition = grantval.Disposition
+
+const (
+	DispositionGrantedNow      Disposition = grantval.DispositionGrantedNow
+	DispositionHeld            Disposition = grantval.DispositionHeld
+	DispositionSentForApproval Disposition = grantval.DispositionSentForApproval
+	// DispositionStanding marks an added pair that is standing access: an
+	// approval-free rule covers it at use time, so it needs no grant (§5.1a).
+	DispositionStanding Disposition = grantval.DispositionStanding
+)
+
+// PairOutcome describes the effect of a requested pair relative to existing grants.
+type PairOutcome = grantval.PairOutcome
+
+const (
+	PairOutcomeNew       PairOutcome = grantval.PairOutcomeNew
+	PairOutcomeExtension PairOutcome = grantval.PairOutcomeExtension
+	PairOutcomeHeld      PairOutcome = grantval.PairOutcomeHeld
+	PairOutcomeStanding  PairOutcome = grantval.PairOutcomeStanding
+)
+
+// IntentDeleteStatus is the status returned by DELETE /gw/v1/intents/{id}.
+type IntentDeleteStatus = grantval.IntentDeleteStatus
+
+const (
+	IntentDeleteRevoked  IntentDeleteStatus = grantval.IntentDeleteRevoked
+	IntentDeleteCanceled IntentDeleteStatus = grantval.IntentDeleteCanceled
 )
 
 // PairIssue describes one rejected pair in a batch error response, identified
 // by its zero-based position in the submitted batch.
 type PairIssue struct {
-	Index       int        `json:"index"`
-	Code        string     `json:"code"`
-	Message     string     `json:"message"`
-	Usage       string     `json:"usage"`
-	Suggestion  string     `json:"suggestion"`
-	Alternative *GrantNeed `json:"alternative"`
+	Index       int          `json:"index"`
+	Code        errcode.Code `json:"code"`
+	RawCode     string       `json:"-"`
+	Message     string       `json:"message"`
+	Usage       string       `json:"usage"`
+	Suggestion  string       `json:"suggestion"`
+	Alternative *GrantNeed   `json:"alternative"`
+	// Capability names the capability the refused input requested, and
+	// Pair the expanded pair the issue is about.
+	Capability string `json:"capability"`
+	Pair       string `json:"pair"`
+}
+
+// DisplayCode returns the wire error code for display, preferring the
+// registered Code and falling back to RawCode for unrecognized codes from a
+// newer server.
+func (p PairIssue) DisplayCode() string {
+	if !p.Code.IsZero() {
+		return p.Code.String()
+	}
+	return p.RawCode
 }
 
 // AlternativeHint returns the `gw add` command for the allowed pair the
-// gateway named instead of a refused one, or "" when it named none. The
+// Baxter named instead of a refused one, or "" when it named none. The
 // hint is terminal-safe and must not be sanitized again.
 func (p PairIssue) AlternativeHint() string {
 	if p.Alternative == nil {
@@ -110,35 +157,73 @@ type RequestDefaults struct {
 
 // RequestSubmissionInput is the JSON body sent to POST /gw/v1/requests.
 type RequestSubmissionInput struct {
-	Pairs    []PairInput     `json:"pairs"`
-	Defaults RequestDefaults `json:"defaults,omitzero"`
+	Pairs    []PairInput        `json:"pairs,omitempty"`
+	Defaults RequestDefaults    `json:"defaults,omitzero"`
+	Intent   *CreateIntentInput `json:"intent,omitzero"`
 }
-
-// DispositionStanding marks an added pair that is standing access: an
-// approval-free rule covers it at use time, so it needs no grant (§5.1a).
-const DispositionStanding = "standing"
 
 // RequestPairResult describes the effective terms and outcome of a requested or live pair.
 type RequestPairResult struct {
-	Permission           string     `json:"permission"`
-	Target               string     `json:"target"`
-	RepoFullName         string     `json:"repo_full_name,omitempty"`
-	RepoID               int64      `json:"repo_id,omitzero"`
-	SourceIP             string     `json:"source_ip,omitempty"`
-	SourceIPs            []string   `json:"source_ips,omitempty"`
-	RawDeliverable       bool       `json:"raw_deliverable,omitempty"`
-	Lifetime             string     `json:"lifetime"`
-	AccessDuration       string     `json:"access_duration,omitempty"`
-	MaxLifetime          string     `json:"max_lifetime,omitempty"`
-	Refresh              bool       `json:"refresh"`
-	Scope                *[]string  `json:"scope,omitzero"`
-	Disposition          string     `json:"disposition,omitempty"`
-	Outcome              string     `json:"outcome,omitempty"`
-	GrantID              string     `json:"grant_id,omitempty"`
-	ExpiresAt            *time.Time `json:"expires_at,omitzero"`
-	Deadline             *time.Time `json:"deadline,omitzero"`
-	MaxRedemptions       int        `json:"max_redemptions,omitzero"`
-	RemainingRedemptions *int       `json:"remaining_redemptions,omitzero"`
+	Permission           string      `json:"permission"`
+	Target               string      `json:"target"`
+	RepoFullName         string      `json:"repo_full_name,omitempty"`
+	RepoID               int64       `json:"repo_id,omitzero"`
+	SourceIP             string      `json:"source_ip,omitempty"`
+	SourceIPs            []string    `json:"source_ips,omitempty"`
+	RawDeliverable       bool        `json:"raw_deliverable,omitempty"`
+	Lifetime             string      `json:"lifetime"`
+	AccessDuration       string      `json:"access_duration,omitempty"`
+	MaxLifetime          string      `json:"max_lifetime,omitempty"`
+	Refresh              bool        `json:"refresh"`
+	Scope                *[]string   `json:"scope,omitzero"`
+	Disposition          Disposition `json:"disposition,omitempty"`
+	Outcome              PairOutcome `json:"outcome,omitempty"`
+	GrantID              string      `json:"grant_id,omitempty"`
+	ExpiresAt            *time.Time  `json:"expires_at,omitzero"`
+	Deadline             *time.Time  `json:"deadline,omitzero"`
+	MaxRedemptions       int         `json:"max_redemptions,omitzero"`
+	RemainingRedemptions *int        `json:"remaining_redemptions,omitzero"`
+	// Capability names the capability the pair was requested through.
+	Capability *CapabilityRef `json:"capability,omitzero"`
+}
+
+// CapabilityRef names a capability and the target it was requested for.
+type CapabilityRef struct {
+	Name   string `json:"name"`
+	Target string `json:"target,omitempty"`
+}
+
+// CapabilityDescription describes a capability the agent can request: its
+// name, description, the target a request names (OWNER/REPO or none) and
+// the pairs it expands to.
+type CapabilityDescription struct {
+	Name                   string   `json:"name"`
+	Description            string   `json:"description"`
+	TargetFormat           string   `json:"target_format,omitempty"`
+	Pairs                  []string `json:"pairs"`
+	AvailabilityUnverified bool     `json:"availability_unverified,omitzero"`
+}
+
+// CapabilityAccess is the agent's access from one capability on one
+// target: grants requested through it, or standing access covering it.
+type CapabilityAccess struct {
+	Name        string                 `json:"name"`
+	Description string                 `json:"description,omitempty"`
+	Target      string                 `json:"target,omitempty"`
+	Standing    bool                   `json:"standing,omitempty"`
+	Partial     bool                   `json:"partial,omitempty"`
+	ExpiresAt   *time.Time             `json:"expires_at,omitzero"`
+	Deadline    *time.Time             `json:"deadline,omitzero"`
+	Pairs       []CapabilityAccessPair `json:"pairs"`
+}
+
+// CapabilityAccessPair is one pair of a capability and whether it is live.
+type CapabilityAccessPair struct {
+	Permission string `json:"permission"`
+	Target     string `json:"target,omitempty"`
+	Live       bool   `json:"live"`
+	Standing   bool   `json:"standing,omitempty"`
+	GrantID    string `json:"grant_id,omitempty"`
 }
 
 // RequestSubmission is the JSON response returned by POST /gw/v1/requests.
@@ -148,12 +233,19 @@ type RequestSubmission struct {
 	RequestID   string              `json:"request_id,omitempty"`
 	PendingID   string              `json:"pending_id,omitempty"`
 	ApprovalURL string              `json:"approval_url,omitempty"`
+	// ExpiresAt is when a pending request expires undecided.
+	ExpiresAt         time.Time `json:"expires_at,omitzero"`
+	IntentID          string    `json:"intent_id,omitempty"`
+	IntentLifetime    string    `json:"intent_lifetime,omitempty"`
+	IntentMaxLifetime string    `json:"intent_max_lifetime,omitempty"`
+	IntentRefresh     *bool     `json:"intent_refresh,omitzero"`
 }
 
 // RequestView describes a pending or recent terminal request returned by
 // GET /gw/v1/requests, GET /gw/v1/requests/{id}, and GET /gw/v1/requests/pending/{id}.
 type RequestView struct {
 	RequestID         string              `json:"request_id"`
+	IntentID          string              `json:"intent_id,omitempty"`
 	PendingID         string              `json:"pending_id,omitempty"`
 	PendingGeneration string              `json:"pending_generation,omitempty"`
 	Status            RequestState        `json:"status"`
@@ -165,13 +257,13 @@ type RequestView struct {
 	Pairs             []RequestPairResult `json:"pairs"`
 }
 
-// ProtocolError indicates the gateway sent an invalid response.
+// ProtocolError indicates Baxter sent an invalid response.
 type ProtocolError struct {
 	Problem string
 }
 
 func (e *ProtocolError) Error() string {
-	return "invalid gateway response: " + e.Problem
+	return "invalid Baxter response: " + e.Problem
 }
 
 // RequestPage is one paginated page from GET /gw/v1/requests.
@@ -203,9 +295,15 @@ type ReleaseResponse struct {
 
 // PermissionCapability describes one requestable permission in the catalog.
 type PermissionCapability struct {
-	Permission   string `json:"permission"`
-	Description  string `json:"description"`
-	TargetFormat string `json:"target_format"`
+	Permission     string                        `json:"permission"`
+	Description    string                        `json:"description"`
+	TargetFormat   string                        `json:"target_format"`
+	TargetKind     grantval.CapabilityTargetKind `json:"target_kind,omitempty"`
+	TargetSyntax   string                        `json:"target_syntax,omitempty"`
+	TargetNote     string                        `json:"target_note,omitempty"`
+	TargetExamples []string                      `json:"target_examples,omitempty"`
+	Label          string                        `json:"label,omitempty"`
+	Dangerous      bool                          `json:"dangerous,omitempty"`
 }
 
 // RepoPolicyCapability describes configured GitHub repository constraints.
@@ -229,7 +327,7 @@ type AWSTemplateCapability struct {
 	SourceIPs         []string `json:"source_ips,omitempty"`
 	SourceIPFromAgent bool     `json:"source_ip_from_agent"`
 	AllowedRegions    []string `json:"allowed_regions,omitempty"`
-	// Refused is set when gateway policy refuses this agent a request for
+	// Refused is set when Baxter policy refuses this agent a request for
 	// the template without a resource restriction.
 	Refused bool `json:"refused,omitempty"`
 	// AllowedTargets lists the resource-restricted targets
@@ -271,14 +369,14 @@ type RuleSummary struct {
 	Target     string `json:"target,omitempty"`
 }
 
-// CommitIdentityCapability describes the author/committer identity used for gateway commit signing.
+// CommitIdentityCapability describes the author/committer identity used for Baxter commit signing.
 type CommitIdentityCapability struct {
 	Name  string `json:"name"`
 	Email string `json:"email"`
 }
 
-// LifetimesCapability describes the gateway's grant lifetimes: the
-// gateway-wide idle timeout (empty for grants fixed to the maximum) and
+// LifetimesCapability describes Baxter's grant lifetimes: the
+// Baxter-wide idle timeout (empty for grants fixed to the maximum) and
 // maximum lifetime, and the rules that set their own. When several rules
 // cover a pair, the smallest maximum applies with its rule's idle timeout.
 type LifetimesCapability struct {
@@ -319,33 +417,39 @@ type CloudflareCapability struct {
 
 // CapabilitiesResponse is the JSON payload returned by GET /gw/v1/capabilities.
 type CapabilitiesResponse struct {
-	GatewayVersion         string                     `json:"gateway_version"`
-	MinGWVersion           string                     `json:"min_gw_version"`
-	PrincipalID            string                     `json:"principal_id"`
-	Name                   string                     `json:"name"`
-	Client                 string                     `json:"client"`
-	EnrolledAt             time.Time                  `json:"enrolled_at"`
-	NotBefore              time.Time                  `json:"not_before"`
-	NotAfter               time.Time                  `json:"not_after"`
-	EnrollmentExpiresAt    time.Time                  `json:"enrollment_expires_at"`
-	Permissions            []PermissionCapability     `json:"permissions"`
-	GitHubScope            string                     `json:"github_scope"`
-	RepoPolicies           []RepoPolicyCapability     `json:"repo_policies"`
-	Boxes                  []BoxCapability            `json:"boxes"`
-	AWSTemplates           []AWSTemplateCapability    `json:"aws_templates,omitempty"`
-	Secrets                []SecretCapability         `json:"secrets"`
-	HetznerProjects        []HetznerProjectCapability `json:"hetzner_projects,omitempty"`
-	Standing               []RuleSummary              `json:"standing,omitempty"`
-	Instant                []RuleSummary              `json:"instant,omitempty"`
-	SigningPublicKey       string                     `json:"signing_public_key,omitempty"`
-	SignCommitRefused      bool                       `json:"sign_commit_refused,omitempty"`
-	CommitIdentity         *CommitIdentityCapability  `json:"commit_identity,omitzero"`
-	Lifetimes              LifetimesCapability        `json:"lifetimes"`
-	Agent                  *AgentCapability           `json:"agent,omitzero"`
-	SSHCertificateLifetime string                     `json:"ssh_certificate_lifetime,omitempty"`
-	BranchPrefix           string                     `json:"branch_prefix,omitempty"`
-	LiveGrants             []RequestPairResult        `json:"live_grants"`
-	Cloudflare             *CloudflareCapability      `json:"cloudflare,omitzero"`
+	GatewayVersion           string                     `json:"gateway_version"`
+	MinGWVersion             string                     `json:"min_gw_version"`
+	PrincipalID              string                     `json:"principal_id"`
+	Name                     string                     `json:"name"`
+	Client                   string                     `json:"client"`
+	EnrolledAt               time.Time                  `json:"enrolled_at"`
+	NotBefore                time.Time                  `json:"not_before"`
+	NotAfter                 time.Time                  `json:"not_after"`
+	EnrollmentExpiresAt      time.Time                  `json:"enrollment_expires_at"`
+	Permissions              []PermissionCapability     `json:"permissions"`
+	GitHubScope              string                     `json:"github_scope"`
+	RepoPolicies             []RepoPolicyCapability     `json:"repo_policies"`
+	Boxes                    []BoxCapability            `json:"boxes"`
+	AWSTemplates             []AWSTemplateCapability    `json:"aws_templates,omitempty"`
+	Secrets                  []SecretCapability         `json:"secrets"`
+	HetznerProjects          []HetznerProjectCapability `json:"hetzner_projects,omitempty"`
+	Standing                 []RuleSummary              `json:"standing,omitempty"`
+	Instant                  []RuleSummary              `json:"instant,omitempty"`
+	SigningPublicKey         string                     `json:"signing_public_key,omitempty"`
+	SignCommitRefused        bool                       `json:"sign_commit_refused,omitempty"`
+	SignTagRefused           bool                       `json:"sign_tag_refused,omitempty"`
+	SignCommitRequiresIntent bool                       `json:"sign_commit_requires_intent,omitempty"`
+	SignTagRequiresIntent    bool                       `json:"sign_tag_requires_intent,omitempty"`
+	HasAutoRules             bool                       `json:"has_auto_rules,omitempty"`
+	CommitIdentity           *CommitIdentityCapability  `json:"commit_identity,omitzero"`
+	Lifetimes                LifetimesCapability        `json:"lifetimes"`
+	Agent                    *AgentCapability           `json:"agent,omitzero"`
+	SSHCertificateLifetime   string                     `json:"ssh_certificate_lifetime,omitempty"`
+	BranchPrefix             string                     `json:"branch_prefix,omitempty"`
+	LiveGrants               []RequestPairResult        `json:"live_grants"`
+	Cloudflare               *CloudflareCapability      `json:"cloudflare,omitzero"`
+	Capabilities             []CapabilityDescription    `json:"capabilities"`
+	CapabilityAccess         []CapabilityAccess         `json:"capability_access"`
 }
 
 func getCapabilities(ctx context.Context, client *http.Client, origin string) (CapabilitiesResponse, error) {
@@ -383,7 +487,7 @@ func (s *GatewaySession) GetDocs(ctx context.Context, topic string) (string, err
 		topic = DefaultDocsTopic
 	}
 	if !isSafeSinglePathSegment(topic) {
-		return "", &RemoteAPIError{Status: http.StatusNotFound, Code: "topic_not_found"}
+		return "", &RemoteAPIError{Status: http.StatusNotFound, Code: errcode.TopicNotFound}
 	}
 	targetURL, err := s.buildPathURL(RouteDocsPrefix+topic, nil)
 	if err != nil {
@@ -392,11 +496,11 @@ func (s *GatewaySession) GetDocs(ctx context.Context, topic string) (string, err
 	return s.doTextGet(ctx, s.HTTPClient, targetURL, maxAuthenticatedResponseBytes)
 }
 
-// GatewayLog is the gateway's log of the last 24 hours: JSON lines, oldest
+// GatewayLog is Baxter's log of the last 24 hours: JSON lines, oldest
 // first.
 type GatewayLog struct {
 	Lines []byte
-	// Truncated reports that the gateway dropped the oldest lines of the
+	// Truncated reports that Baxter dropped the oldest lines of the
 	// window to stay within its size limit.
 	Truncated bool
 }
@@ -409,7 +513,7 @@ func (s *GatewaySession) GetLogs(ctx context.Context) (GatewayLog, error) {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.Endpoint.Origin.Canonical+RouteLogs, nil)
 	if err != nil {
-		return GatewayLog{}, wrapTransportError("could not build gateway request", err)
+		return GatewayLog{}, wrapTransportError("could not build Baxter request", err)
 	}
 	req.Header.Set("Accept", "application/x-ndjson, application/json;q=0.9")
 	client, err := s.logsHTTPClient()
@@ -504,12 +608,12 @@ func (s *GatewaySession) listAllRequestsWithMaxPages(ctx context.Context, pageLi
 			return all, nil
 		}
 		if _, dup := seen[page.NextCursor]; dup {
-			return nil, errors.New("gateway returned repeating pagination cursor")
+			return nil, errors.New("repeating pagination cursor from Baxter")
 		}
 		seen[page.NextCursor] = struct{}{}
 		cursor = page.NextCursor
 	}
-	return nil, errors.New("gateway request listing exceeded maximum page limit")
+	return nil, errors.New("request listing from Baxter exceeded maximum page limit")
 }
 
 // GetRequestStatus fetches GET /gw/v1/requests/{id} with an optional long-poll
@@ -533,7 +637,7 @@ func (s *GatewaySession) getStatusPath(ctx context.Context, baseRoute, id, gener
 		return RequestView{}, &ProtocolError{Problem: "pending request is missing pending_id"}
 	}
 	if !requestid.Valid(id) {
-		return RequestView{}, &RemoteAPIError{Status: http.StatusNotFound, Code: "request_not_found"}
+		return RequestView{}, &RemoteAPIError{Status: http.StatusNotFound, Code: errcode.RequestNotFound}
 	}
 	if waitSeconds < 0 {
 		waitSeconds = 0
@@ -641,7 +745,7 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 	rapidPendingPolls := 0
 	rapidBackoff := initRapid
 
-	// An outage (the gateway shutting down or unreachable) is retried
+	// An outage (Baxter shutting down or unreachable) is retried
 	// until outageDeadline, measured from its first failure: polls and
 	// sleeps alike count against it.
 	outageBackoff := pol.outageInitBackoff
@@ -656,7 +760,7 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 		pollCtx, wait := ctx, pollSeconds
 		cancelPoll := func() {}
 		if !outageDeadline.IsZero() {
-			// While the gateway is out, ask without waiting and give up at
+			// While Baxter is out, ask without waiting and give up at
 			// the deadline; a healthy answer resumes long polls.
 			pollCtx, cancelPoll = context.WithDeadline(ctx, outageDeadline)
 			wait = 0
@@ -683,7 +787,7 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 			if elapsed < pol.minPollInterval {
 				rapidPendingPolls++
 				if pol.maxRapidPendingPolls > 0 && rapidPendingPolls > pol.maxRapidPendingPolls {
-					return RequestView{}, errors.New("gateway returned too many immediate pending poll responses")
+					return RequestView{}, errors.New("too many immediate pending responses from Baxter")
 				}
 				if err := sleepContext(ctx, rapidBackoff); err != nil {
 					return RequestView{}, err
@@ -701,20 +805,20 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 		// A poll cut off at the outage deadline ends the retries with the
 		// outage that started them: what it returned came from the
 		// cut-off (the deadline, or whatever was in flight), not from a
-		// gateway answering.
+		// Baxter answering.
 		if pollCutOff {
 			return RequestView{}, outageErr
 		}
 
-		// A gateway that rejects the workspace's enrollment answered: it
+		// a Baxter instance that rejects the workspace's enrollment answered: it
 		// is not an outage, and retrying cannot help.
 		if errors.Is(err, ErrEnrollmentRejected) {
 			return RequestView{}, err
 		}
 
-		// The gateway stopping (shutting down, or its connection lost) may
+		// Baxter stopping (shutting down, or its connection lost) may
 		// be a restart: keep polling for a while, so the wait reports
-		// what the restarted gateway says about the request.
+		// what the restarted Baxter says about the request.
 		var transportErr *TransportError
 		if errors.Is(err, ErrGatewayShuttingDown) || errors.As(err, &transportErr) {
 			if outageDeadline.IsZero() {
@@ -723,7 +827,7 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 				}
 				// The outage starts at the failure, not when the poll
 				// began: a healthy long poll may have waited up to its
-				// full duration before the gateway went away.
+				// full duration before Baxter went away.
 				outageDeadline = time.Now().Add(pol.maxOutageBudget)
 			}
 			outageErr = err
@@ -741,15 +845,15 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 
 		var apiErr *RemoteAPIError
 		if errors.As(err, &apiErr) {
-			// Pending requests live in the gateway's memory: one it no
+			// Pending requests live in Baxter's memory: one it no
 			// longer knows, while gw waits on it, was lost when the
-			// gateway restarted.
-			if baseRoute == RoutePendingRequests && apiErr.Status == http.StatusNotFound && apiErr.Code == "request_not_found" {
+			// Baxter restarted.
+			if baseRoute == RoutePendingRequests && apiErr.Status == http.StatusNotFound && apiErr.Code == errcode.RequestNotFound {
 				return RequestView{}, ErrPendingRequestLost
 			}
 			// An unrelated server config reload wakes active long-polls with
 			// 409 access_changed; back off briefly and re-poll under the new version.
-			if apiErr.Status == http.StatusConflict && apiErr.Code == "access_changed" && consecutiveConflicts < maxConsecutiveWaitConflicts {
+			if apiErr.Status == http.StatusConflict && apiErr.Code == errcode.AccessChanged && consecutiveConflicts < maxConsecutiveWaitConflicts {
 				consecutiveConflicts++
 				if sErr := sleepContext(ctx, conflictBackoff); sErr != nil {
 					return RequestView{}, sErr
@@ -761,7 +865,7 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 			// Two concurrent long-polls per identity return 429 limit_reached.
 			// Compare RetryAfter as an integer before converting to time.Duration.
 			if apiErr.Status == http.StatusTooManyRequests &&
-				(apiErr.Code == "limit_reached" || apiErr.Code == "rate_limited") &&
+				(apiErr.Code == errcode.LimitReached || apiErr.Code == errcode.RateLimited) &&
 				consecutiveRateLimits < maxConsecutiveWaitRateLimits {
 				var delay time.Duration
 				if apiErr.RetryAfter > 0 {
@@ -834,7 +938,7 @@ func (s *GatewaySession) Release(ctx context.Context, in ReleaseInput) (ReleaseR
 
 func (s *GatewaySession) requireInitialized() error {
 	if s == nil || s.HTTPClient == nil || s.Endpoint.Origin.Canonical == "" {
-		return errors.New("gateway session is not initialized")
+		return errors.New("the Baxter session is not initialized")
 	}
 	return nil
 }
@@ -886,6 +990,17 @@ func copyStringSlice(in []string) []string {
 	return out
 }
 
+func sanitizeDisplaySlice(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	out := make([]string, len(in))
+	for i, s := range in {
+		out[i] = SanitizeDisplayText(s)
+	}
+	return out
+}
+
 func sanitizePairResult(p RequestPairResult) RequestPairResult {
 	p.Permission = SanitizeDisplayText(p.Permission)
 	p.RepoFullName = SanitizeDisplayText(p.RepoFullName)
@@ -894,8 +1009,8 @@ func sanitizePairResult(p RequestPairResult) RequestPairResult {
 	p.Lifetime = SanitizeDisplayText(p.Lifetime)
 	p.AccessDuration = SanitizeDisplayText(p.AccessDuration)
 	p.MaxLifetime = SanitizeDisplayText(p.MaxLifetime)
-	p.Disposition = SanitizeDisplayText(p.Disposition)
-	p.Outcome = SanitizeDisplayText(p.Outcome)
+	p.Disposition = Disposition(SanitizeDisplayText(string(p.Disposition)))
+	p.Outcome = PairOutcome(SanitizeDisplayText(string(p.Outcome)))
 	p.GrantID = SanitizeDisplayText(p.GrantID)
 	if p.Scope != nil {
 		sc := sanitizeStringSlice(*p.Scope)
@@ -950,9 +1065,15 @@ func SanitizeCapabilities(caps CapabilitiesResponse) CapabilitiesResponse {
 		perms := make([]PermissionCapability, len(caps.Permissions))
 		for i, p := range caps.Permissions {
 			perms[i] = PermissionCapability{
-				Permission:   SanitizeDisplayText(p.Permission),
-				Description:  SanitizeDisplayText(p.Description),
-				TargetFormat: SanitizeDisplayText(p.TargetFormat),
+				Permission:     SanitizeDisplayText(p.Permission),
+				Description:    SanitizeDisplayText(p.Description),
+				TargetFormat:   SanitizeDisplayText(p.TargetFormat),
+				TargetKind:     grantval.CapabilityTargetKind(SanitizeDisplayText(string(p.TargetKind))),
+				TargetSyntax:   SanitizeDisplayText(p.TargetSyntax),
+				TargetNote:     SanitizeDisplayText(p.TargetNote),
+				TargetExamples: sanitizeDisplaySlice(p.TargetExamples),
+				Label:          SanitizeDisplayText(p.Label),
+				Dangerous:      p.Dangerous,
 			}
 		}
 		caps.Permissions = perms

@@ -156,6 +156,10 @@ func FormatClientError(err error) string {
 	if errors.As(err, &authClosedErr) {
 		return SanitizeDisplayText(authClosedErr.Error())
 	}
+	var commitErr *LocalCommitError
+	if errors.As(err, &commitErr) {
+		return SanitizeDisplayText(commitErr.Error())
+	}
 	var safeErr *safeClientError
 	if errors.As(err, &safeErr) {
 		return SanitizeDisplayText(safeErr.msg)
@@ -166,10 +170,10 @@ func FormatClientError(err error) string {
 	}
 	var unreadable *UnreadableEnrollmentError
 	if errors.As(err, &unreadable) {
-		return "this workspace's enrollment cannot be read (written by another gw version, or damaged); run \"gw init\" to enroll again"
+		return "this workspace's enrollment cannot be read (written by another bx version, or damaged); inspect it, or set BX_DIR to a fresh directory and run \"bx init\""
 	}
 	if errors.Is(err, gitgw.ErrLFSUnsupported) {
-		return "Git LFS is not supported through the gateway: git fetch and push work, LFS objects do not"
+		return "Git LFS is not supported through Baxter: git fetch and push work, LFS objects do not"
 	}
 	var gitTransportErr *GitTransportError
 	if errors.As(err, &gitTransportErr) {
@@ -200,7 +204,7 @@ func FormatClientError(err error) string {
 		return transportErr.message
 	}
 	if isServerCertError(err) {
-		return "gateway server certificate verification failed"
+		return "Baxter server certificate verification failed"
 	}
 	if msg, ok := proxyConfigErrorMessage(err); ok {
 		return msg
@@ -210,25 +214,25 @@ func FormatClientError(err error) string {
 		if urlErr.Timeout() {
 			return "request timed out"
 		}
-		return "could not reach gateway"
+		return "could not reach Baxter"
 	}
 	var opErr *net.OpError
 	if errors.As(err, &opErr) {
 		if opErr.Timeout() {
 			return "request timed out"
 		}
-		return "could not reach gateway"
+		return "could not reach Baxter"
 	}
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {
 		if dnsErr.Timeout() {
 			return "request timed out"
 		}
-		return "could not reach gateway"
+		return "could not reach Baxter"
 	}
 	var addrErr *net.AddrError
 	if errors.As(err, &addrErr) {
-		return "could not reach gateway"
+		return "could not reach Baxter"
 	}
 	var execErr *exec.Error
 	if errors.As(err, &execErr) {
@@ -253,7 +257,7 @@ func FormatClientError(err error) string {
 	if errors.As(err, &errno) {
 		return "local system operation failed"
 	}
-	return "gateway operation failed"
+	return "Baxter operation failed"
 }
 
 func isServerCertError(err error) bool {
@@ -307,24 +311,23 @@ var safeClientSentinels = []error{
 	ErrForwardGrant,
 	ErrCloudflareNotConfigured,
 	ErrRawGrant,
-	ErrOwnMissing,
+	ErrStoredMissing,
+	ErrStoredGrant,
 	ErrServiceCAUsage,
 	ErrGitHubRequestTooLarge,
-	ErrRepoSelection,
-	ErrNotOnLocalBranch,
 	ErrSSHExecRejected,
 	ErrPendingRequestGone,
 	ErrPendingRequestLost,
 	ErrSignatureFileExists,
-	ErrTagSigningUnsupported,
 	ErrMissingSignCommitGrant,
+	ErrMissingSignTagGrant,
 	ErrInvalidGatewaySigningKey,
 	ErrUnexpectedSignHelperArgs,
 	ErrSignProgramLookup,
 	ErrInvalidGitBin,
 	errResponseTooLarge,
 	errRawReply,
-	errOwnReply,
+	errStoredReply,
 	errAWSRewire,
 	errForwardUsage,
 }
@@ -350,9 +353,17 @@ func gitSigningMessage(err error) (string, bool) {
 	if errors.As(err, &grantErr) {
 		return grantErr.Error(), true
 	}
+	var tagGrantErr *MissingSignTagGrantError
+	if errors.As(err, &tagGrantErr) {
+		return tagGrantErr.Error(), true
+	}
 	var identErr *CommitIdentityMismatchError
 	if errors.As(err, &identErr) {
 		return identErr.Error(), true
+	}
+	var tagIdentErr *TagIdentityMismatchError
+	if errors.As(err, &tagIdentErr) {
+		return tagIdentErr.Error(), true
 	}
 	var notCfgErr *SigningNotConfiguredError
 	if errors.As(err, &notCfgErr) {
@@ -373,6 +384,14 @@ func gitSigningMessage(err error) (string, bool) {
 // structured error types or sentinel errors without printing arbitrary wrapped
 // error chains.
 func safeGatewayAuthoredMessage(err error) (string, bool) {
+	var replaceErr *ReplaceRequiredError
+	if errors.As(err, &replaceErr) {
+		return replaceErr.Error(), true
+	}
+	var rejectedErr *identityRejectedError
+	if errors.As(err, &rejectedErr) {
+		return rejectedErr.Error(), true
+	}
 	var originErr *originMismatchError
 	if errors.As(err, &originErr) {
 		return originErr.Error(), true

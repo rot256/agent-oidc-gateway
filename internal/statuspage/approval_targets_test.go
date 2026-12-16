@@ -31,6 +31,8 @@ type approvalTargetService struct {
 	omitLifetime   bool
 	rawLimit       int
 	rawDeliverable bool
+	// override replaces the view of pair when set.
+	override *credservice.ApprovePairView
 }
 
 const approvalTargetNonce = "11223344"
@@ -57,6 +59,12 @@ func (s *approvalTargetService) ReviewRequest(ctx context.Context, _ string, _ s
 			}
 			if pair.Target.Kind == grants.TargetCloudflare {
 				pv.CloudflareResource = "cloudflare-zone-id"
+			}
+			if pair.Target.Kind == grants.TargetStoredSecret {
+				pv.StoredBy, pv.StoredDescription = "storer", "<b>Staging</b> db"
+			}
+			if pair == s.pair && s.override != nil {
+				pv = *s.override
 			}
 			if githubpolicy.IsPermission(pair.Permission) {
 				pv.RepoFullName, pv.RepoID = pair.Target.Owner+"/"+pair.Target.Repo, 12
@@ -86,14 +94,27 @@ func TestApprovePageRendersEveryTargetKind(t *testing.T) {
 		want       []string
 	}{
 		grants.TargetNone: {
-			{"sign:commit", grants.Target{}, []string{"Sign Commits"}},
-			{"gateway:logs", grants.Target{}, []string{"Read Gateway Logs"}},
+			{"github:full", grants.Target{}, []string{"GitHub:Full", "Dangerous"}},
+			{"sign:commit", grants.Target{}, []string{"Signing:Commit"}},
+			{"sign:tag", grants.Target{}, []string{"Signing:Tag"}},
+			{"gateway:logs", grants.Target{}, []string{"Gateway Logs:Read"}},
 		},
-		grants.TargetRepo:        {{"github:contents:read", grants.Target{Owner: "acme", Repo: "infra"}, []string{"acme/infra", "Contents Read"}}},
-		grants.TargetRepoBranch:  {{"github:contents:write", grants.Target{Owner: "acme", Repo: "infra", Branch: "feature"}, []string{"acme/infra", "Write", "feature"}}},
-		grants.TargetRepoTag:     {{"github:contents:write", grants.Target{Owner: "acme", Repo: "infra", Tag: "v*", AllowUpdate: true}, []string{"acme/infra", "Write", "tag:v* update"}}},
-		grants.TargetBox:         {{"ssh:box:agent", grants.Target{Box: "box"}, []string{"box"}}},
-		grants.TargetRawSecret:   {{"token:raw", grants.Target{Secret: "inference"}, []string{"inference"}}},
+		grants.TargetRepo:       {{"github:contents:read", grants.Target{Owner: "acme", Repo: "infra"}, []string{"acme/infra", "Contents:Read"}}},
+		grants.TargetRepoBranch: {{"github:contents:write", grants.Target{Owner: "acme", Repo: "infra", Branch: "feature"}, []string{"acme/infra", "Write", "feature"}}},
+		grants.TargetRepoTag:    {{"github:contents:write", grants.Target{Owner: "acme", Repo: "infra", Tag: "v*", AllowUpdate: true}, []string{"acme/infra", "Write", "tag:v* update"}}},
+		grants.TargetBox:        {{"ssh:box:agent", grants.Target{Box: "box"}, []string{"box"}}},
+		grants.TargetRawSecret:  {{"token:raw", grants.Target{Secret: "inference"}, []string{"inference"}}},
+		grants.TargetStoredSecret: {
+			{"token:redeem", grants.Target{Secret: "0123456789abcdef0123456789abcdef"}, []string{"Secret:Redeem", "bxref:stored/0123456789abcdef0123456789abcdef",
+				"Stored by agent <code><bdi>storer</bdi></code>", "Description from <code><bdi>storer</bdi></code> (not checked): <q><bdi><b>Staging</b> db</bdi></q>",
+				"The agent receives the secret value through bx run."}},
+			{"token:delete", grants.Target{Secret: "0123456789abcdef0123456789abcdef"}, []string{"Secret:Delete", "bxref:stored/0123456789abcdef0123456789abcdef",
+				"Stored by agent <code><bdi>storer</bdi></code>"}},
+		},
+		grants.TargetProject: {
+			{"github:projects:read", grants.Target{Owner: "acme", ProjectNumber: 7}, []string{"acme/7", "GitHub Projects:Read"}},
+			{"github:projects:write", grants.Target{Owner: "acme", ProjectNumber: 12}, []string{"acme/12", "GitHub Projects:Write"}},
+		},
 		grants.TargetDestination: {{"token:use", grants.Target{Secret: "inference", Destination: "https://api.example.com:8443"}, []string{"inference@https://api.example.com:8443"}}},
 		grants.TargetAWS:         {{"aws:assume", grants.Target{AWS: aws.Target{Template: "read", Resource: "arn:aws:s3:::example"}}, []string{"read@arn:aws:s3:::example"}}},
 		grants.TargetCloudflare:  {{"cloudflare:read", grants.Target{Cloudflare: "example.com"}, []string{"example.com"}}},
@@ -525,7 +546,7 @@ func TestRawSecretApprovalShowsDeliveryAndBudget(t *testing.T) {
 	}{
 		{"token:raw", grants.Target{Kind: grants.TargetRawSecret, Secret: "deploy-key"}, 3,
 			[]string{
-				"Raw Secret",
+				"Secret:Raw",
 				`<span class="pill danger" tabindex="0" aria-describedby="unsafe-tip-1">Unsafe</span>`,
 				`<span class="tip-body" role="tooltip" id="unsafe-tip-1">When the agent redeems this grant, its process receives the secret value.`,
 				"Revoking access cannot recall copies.",

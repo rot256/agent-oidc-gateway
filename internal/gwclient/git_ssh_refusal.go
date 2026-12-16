@@ -9,17 +9,17 @@ import (
 )
 
 // ErrGitTransportRefused matches every GitTransportError with errors.Is.
-var ErrGitTransportRefused = errors.New("gw git refused the SSH invocation for the gateway Git transport")
+var ErrGitTransportRefused = errors.New("bx git refused the SSH invocation for Baxter Git transport")
 
 // GitTransportRefusal names why the gw git SSH shim refused to route an SSH
-// invocation through the gateway.
+// invocation through Baxter.
 type GitTransportRefusal int
 
 const (
-	// GitRefusedQuery: an SSH query (-G, -V, -Q, ...) names the gateway
+	// GitRefusedQuery: an SSH query (-G, -V, -Q, ...) names Baxter
 	// alias host.
 	GitRefusedQuery GitTransportRefusal = iota + 1
-	// GitRefusedMalformedAlias: the destination names the gateway alias
+	// GitRefusedMalformedAlias: the destination names Baxter alias
 	// host but does not parse as an SSH destination.
 	GitRefusedMalformedAlias
 	// GitRefusedInvalidPort: an SSH -p value is not a port number.
@@ -68,29 +68,29 @@ const gitTransportAccepts = "it accepts only the SSH options git itself passes (
 func (e *GitTransportError) message() string {
 	switch e.Refusal {
 	case GitRefusedQuery:
-		return "SSH queries such as ssh -G are not supported for GitHub remotes under gw git; run git fetch, pull or push instead"
+		return "SSH queries such as ssh -G are not supported for GitHub remotes under bx git; run git fetch, pull or push instead"
 	case GitRefusedMalformedAlias:
-		return "the gateway remote address is malformed; use a GitHub remote such as https://github.com/OWNER/REPO.git"
+		return "Baxter remote address is malformed; use a GitHub remote such as https://github.com/OWNER/REPO.git"
 	case GitRefusedInvalidPort:
-		return "the SSH port is not a number; GitHub remotes under gw git use port 22"
+		return "the SSH port is not a number; GitHub remotes under bx git use port 22"
 	case GitRefusedOption:
 		if e.Option != "" {
-			return "SSH option -o " + e.Option + " is not supported for GitHub remotes under gw git: " + gitTransportAccepts
+			return "SSH option -o " + e.Option + " is not supported for GitHub remotes under bx git: " + gitTransportAccepts
 		}
-		return "an SSH -o option is not supported for GitHub remotes under gw git: " + gitTransportAccepts
+		return "an SSH -o option is not supported for GitHub remotes under bx git: " + gitTransportAccepts
 	case GitRefusedFlag:
 		if isPlainASCIIAlnum(e.Flag) {
-			return "SSH flag -" + string(e.Flag) + " is not supported for GitHub remotes under gw git: " + gitTransportAccepts
+			return "SSH flag -" + string(e.Flag) + " is not supported for GitHub remotes under bx git: " + gitTransportAccepts
 		}
-		return "an SSH flag is not supported for GitHub remotes under gw git: " + gitTransportAccepts
+		return "an SSH flag is not supported for GitHub remotes under bx git: " + gitTransportAccepts
 	case GitRefusedArguments:
-		return "invalid SSH arguments for a GitHub remote under gw git; use a remote such as git@github.com:OWNER/REPO.git"
+		return "invalid SSH arguments for a GitHub remote under bx git; use a remote such as git@github.com:OWNER/REPO.git"
 	case GitRefusedUser:
-		return "GitHub remotes under gw git use the SSH user git; use a remote such as git@github.com:OWNER/REPO.git"
+		return "GitHub remotes under bx git use the SSH user git; use a remote such as git@github.com:OWNER/REPO.git"
 	case GitRefusedPort:
-		return "GitHub remotes under gw git use port 22; remove the port from the remote URL"
+		return "GitHub remotes under bx git use port 22; remove the port from the remote URL"
 	case GitRefusedCommand:
-		return "only git fetch and push (git-upload-pack, git-receive-pack) go through the gateway; other SSH commands are not supported"
+		return "only git fetch and push (git-upload-pack, git-receive-pack) go through Baxter; other SSH commands are not supported"
 	case GitRefusedRepository:
 		return "the remote path must be a GitHub repository OWNER/REPO.git"
 	}

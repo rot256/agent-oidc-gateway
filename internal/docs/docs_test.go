@@ -27,19 +27,19 @@ func TestTopicsGWFirstAndNoRemovedCommands(t *testing.T) {
 		"logs",
 	}
 	forbidden := []string{
-		"gw env",
-		"gw aws-ip",
-		"gw ci-log",
-		"gw use",
-		"gw clone",
-		"gw wire",
-		"gw sign",
-		"gw whoami",
-		"gw request",
-		"gw release",
+		"bx env",
+		"bx aws-ip",
+		"bx ci-log",
+		"bx use",
+		"bx clone",
+		"bx wire",
+		"bx sign",
+		"bx whoami",
+		"bx request",
+		"bx release",
 		"mcp",
 		"```yaml",
-		"credential_groups:",
+		"credential-groups:",
 	}
 
 	for _, name := range topics {
@@ -51,12 +51,12 @@ func TestTopicsGWFirstAndNoRemovedCommands(t *testing.T) {
 		if !strings.HasPrefix(text, "# ") {
 			t.Fatalf("Topic(%q) does not start with H1 heading", name)
 		}
-		gwIdx := strings.Index(text, "gw ")
-		if gwIdx < 0 {
-			t.Fatalf("Topic(%q) does not demonstrate gw CLI usage", name)
+		bxIdx := strings.Index(text, "bx ")
+		if bxIdx < 0 {
+			t.Fatalf("Topic(%q) does not demonstrate bx CLI usage", name)
 		}
-		if httpIdx := strings.Index(text, "\n## HTTP"); httpIdx >= 0 && gwIdx > httpIdx {
-			t.Fatalf("Topic(%q) mentions gw CLI after HTTP section (gw=%d http=%d)", name, gwIdx, httpIdx)
+		if httpIdx := strings.Index(text, "\n## HTTP"); httpIdx >= 0 && bxIdx > httpIdx {
+			t.Fatalf("Topic(%q) mentions bx CLI after HTTP section (bx=%d http=%d)", name, bxIdx, httpIdx)
 		}
 		lower := strings.ToLower(text)
 		for _, bad := range forbidden {
@@ -76,9 +76,9 @@ func TestGitTopicCoversSigningSetupAndCaveats(t *testing.T) {
 	for _, want := range []string{
 		"never writes any Git config file",
 		"git config --global gpg.format ssh",
-		"git config --global user.signingKey gw:gateway",
+		"git config --global user.signingKey bx:baxter",
 		"commit.gpgSign true",
-		"gw caps",
+		"bx caps",
 		"allowedSignersFile",
 		"gpg.format=openpgp",
 		"gpg.ssh.program",
@@ -86,14 +86,14 @@ func TestGitTopicCoversSigningSetupAndCaveats(t *testing.T) {
 		"commit_identity",
 		"tag signing",
 		"signed pushes",
-		"./gw:gateway",
+		"./bx:baxter",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("docs topic git missing %q", want)
 		}
 	}
-	if strings.Contains(text, "--gw-signing-key") {
-		t.Error("docs topic git still mentions removed --gw-signing-key")
+	if strings.Contains(text, "--gw-signing-key") || strings.Contains(text, "--bx-signing-key") {
+		t.Error("docs topic git still mentions removed signing-key flag")
 	}
 	commitIdx := strings.Index(text, "commit -S")
 	if commitIdx < 0 {
@@ -101,7 +101,7 @@ func TestGitTopicCoversSigningSetupAndCaveats(t *testing.T) {
 	}
 	for _, optIn := range []string{
 		"git config --global gpg.format ssh",
-		"git config --global user.signingKey gw:gateway",
+		"git config --global user.signingKey bx:baxter",
 	} {
 		if idx := strings.Index(text, optIn); idx < 0 || idx > commitIdx {
 			t.Errorf("docs topic git must show %q before commit -S example (optIn=%d commit=%d)", optIn, idx, commitIdx)
@@ -110,15 +110,15 @@ func TestGitTopicCoversSigningSetupAndCaveats(t *testing.T) {
 }
 
 // TestSCPDiagnosticQualified checks that the SSH docs and the agent skill
-// say plain scp and sftp bypass gw, show gw's diagnostic only for scp
-// directed through gw with -S, and point at rsync and tar instead.
+// say plain scp and sftp bypass bx, show bx's diagnostic only for scp
+// directed through bx with -S, and point at rsync and tar instead.
 func TestSCPDiagnosticQualified(t *testing.T) {
 	norm := func(b []byte) string { return strings.Join(strings.Fields(string(b)), " ") }
 	topic, ok := docs.Topic("ssh")
 	if !ok {
 		t.Fatal(`Topic("ssh") missing`)
 	}
-	skill, err := os.ReadFile(filepath.Join("..", "..", "examples", "skills", "gw", "references", "ssh.md"))
+	skill, err := os.ReadFile(filepath.Join("..", "..", "skill", "references", "ssh.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,14 +127,14 @@ func TestSCPDiagnosticQualified(t *testing.T) {
 		want []string
 	}{
 		"docs topic ssh": {norm(topic), []string{
-			"Plain `scp` and `sftp` run the system `ssh` (`/usr/bin/ssh`), not gw",
-			"When directed through gw with `-S` and gw's `ssh` link",
-			"use `rsync -e 'gw ssh'` or `tar` over `gw ssh`",
+			"Plain `scp` and `sftp` run the system `ssh` (`/usr/bin/ssh`), not bx",
+			"When directed through bx with `-S` and bx's `ssh` link",
+			"use `rsync -e 'bx ssh'` or `tar` over `bx ssh`",
 		}},
 		"skill reference ssh.md": {norm(skill), []string{
-			"Plain scp runs the system ssh, not gw",
-			"directed through gw (`-S` with gw's `ssh` link)",
-			"Use `rsync -e 'gw ssh'` or tar over `gw ssh` instead",
+			"Plain scp runs the system ssh, not bx",
+			"directed through bx (`-S` with bx's `ssh` link)",
+			"Use `rsync -e 'bx ssh'` or tar over `bx ssh` instead",
 		}},
 	} {
 		for _, w := range c.want {
@@ -155,7 +155,7 @@ func TestGitDroppedConnectionQualified(t *testing.T) {
 	if !ok {
 		t.Fatal(`Topic("ssh") missing`)
 	}
-	skill, err := os.ReadFile(filepath.Join("..", "..", "examples", "skills", "gw", "references", "github.md"))
+	skill, err := os.ReadFile(filepath.Join("..", "..", "skill", "references", "github.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,22 +200,22 @@ func TestHetznerAndCloudflareSelectionDocsAccountForStandingAccess(t *testing.T)
 	if !ok {
 		t.Fatal(`Topic("cloudflare") missing`)
 	}
-	hetznerSkill, err := os.ReadFile(filepath.Join("..", "..", "examples", "skills", "gw", "references", "hetzner.md"))
+	hetznerSkill, err := os.ReadFile(filepath.Join("..", "..", "skill", "references", "hetzner.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfSkill, err := os.ReadFile(filepath.Join("..", "..", "examples", "skills", "gw", "references", "cloudflare.md"))
+	cfSkill, err := os.ReadFile(filepath.Join("..", "..", "skill", "references", "cloudflare.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	if got := norm(hcloudTopic); !strings.Contains(got, "live grant or standing access") ||
-		strings.Contains(got, "When exactly one project has a live grant, `gw hcloud` selects it") {
+		strings.Contains(got, "When exactly one project has a live grant, `bx hcloud` selects it") {
 		t.Errorf("docs topic hcloud omits standing access from automatic selection rule")
 	}
-	if got := string(hetznerSkill); !strings.Contains(got, "GW_HCLOUD_PROJECT=<project> gw hcloud server list") ||
-		!strings.Contains(got, "GW_HCLOUD_PROJECT=<project> gw hcloud server create") {
-		t.Errorf("hetzner.md skill examples must set GW_HCLOUD_PROJECT when staging standing access competes with prod")
+	if got := string(hetznerSkill); !strings.Contains(got, "BX_HCLOUD_PROJECT=<project> bx hcloud server list") ||
+		!strings.Contains(got, "BX_HCLOUD_PROJECT=<project> bx hcloud server create") {
+		t.Errorf("hetzner.md skill examples must set BX_HCLOUD_PROJECT when staging standing access competes with prod")
 	}
 	if got := norm(cfTopic); !strings.Contains(got, "combines live grants and exact standing rules") ||
 		strings.Contains(got, "When exactly one Cloudflare grant is live, or one standing rule names a single scope and target and no grant is live") {

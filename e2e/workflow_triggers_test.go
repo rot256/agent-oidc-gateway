@@ -3,18 +3,31 @@ package e2e_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
 
+type workflowStep struct {
+	Run string            `yaml:"run"`
+	Env map[string]string `yaml:"env"`
+}
+
 // workflowDoc is the part of a GitHub Actions workflow the trigger check
 // reads.
 type workflowDoc struct {
-	On   map[string]yaml.Node `yaml:"on"`
+	On          map[string]yaml.Node `yaml:"on"`
+	Concurrency struct {
+		Group string `yaml:"group"`
+	} `yaml:"concurrency"`
 	Jobs map[string]struct {
-		If string `yaml:"if"`
+		If    string         `yaml:"if"`
+		Needs yaml.Node      `yaml:"needs"`
+		Steps []workflowStep `yaml:"steps"`
 	} `yaml:"jobs"`
 }
 
@@ -28,12 +41,22 @@ const devIntoMainOnly = "github.event_name != 'pull_request' || (github.event.pu
 // requests (security updates, which always target main) from running CI.
 const notDependabotPR = "github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]'"
 
+// ciReleaseJobs are ci.yml's release jobs with their conditions: the
+// release-notes check runs on pull requests into main (not Dependabot's),
+// and the release job (tag and start release.yml) on pushes to main only.
+var ciReleaseJobs = map[string]string{
+	"release-notes": "github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'",
+	"release":       "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+}
+
 // TestWorkflowTriggers pins when the workflows run: changes land through a
 // pull request from dev into main, so CI runs on pull requests into main
 // (not Dependabot's) and on pushes to main; the real-GitHub and
 // newest-tools checks run only on the pull request from dev into main,
-// manual dispatch and releases, never on pushes; Dependabot opens its
-// version updates into dev; and no workflow runs for land/* branches.
+// manual dispatch and releases, never on pushes; a release is tagged only
+// after every other CI job passed on main, and release.yml runs on v* tags
+// (pushed, or dispatched by that job); Dependabot opens its version updates
+// into dev; and no workflow runs for land/* branches.
 func TestWorkflowTriggers(t *testing.T) {
 	read := func(name string) workflowDoc {
 		t.Helper()
@@ -71,6 +94,9 @@ func TestWorkflowTriggers(t *testing.T) {
 	}
 
 	ci := read("ci.yml")
+	if got, want := ci.Concurrency.Group, "ci-${{ github.event_name == 'push' && github.run_id || github.ref }}"; got != want {
+		t.Errorf("ci.yml concurrency group = %q, want a separate group for every push (%q)", got, want)
+	}
 	if got, want := triggers(ci), []string{"pull_request", "push", "workflow_dispatch"}; !slices.Equal(got, want) {
 		t.Errorf("ci.yml triggers %v, want %v", got, want)
 	}
@@ -82,11 +108,66 @@ func TestWorkflowTriggers(t *testing.T) {
 	if len(ci.Jobs) == 0 {
 		t.Error("ci.yml has no jobs")
 	}
+	var checkJobs []string
 	for job, j := range ci.Jobs {
-		if j.If != notDependabotPR {
-			t.Errorf("ci.yml job %s runs if %q, want %q", job, j.If, notDependabotPR)
+		want, release := ciReleaseJobs[job]
+		if !release {
+			want = notDependabotPR
+			checkJobs = append(checkJobs, job)
+		}
+		if j.If != want {
+			t.Errorf("ci.yml job %s runs if %q, want %q", job, j.If, want)
 		}
 	}
+	for job := range ciReleaseJobs {
+		if _, ok := ci.Jobs[job]; !ok {
+			t.Errorf("ci.yml has no %s job", job)
+		}
+	}
+	slices.Sort(checkJobs)
+	var needs []string
+	if node := ci.Jobs["release"].Needs; node.Decode(&needs) != nil {
+		t.Error("ci.yml release job needs is not a list")
+	}
+	slices.Sort(needs)
+	if !slices.Equal(needs, checkJobs) {
+		t.Errorf("ci.yml release job needs %v, want every check job %v", needs, checkJobs)
+	}
+	if !slices.ContainsFunc(ci.Jobs["release"].Steps, func(step workflowStep) bool {
+		return step.Run == "./scripts/tag-release.sh" &&
+			step.Env["BEFORE_SHA"] == "${{ github.event.before }}" &&
+			step.Env["PUSH_FORCED"] == "${{ github.event.forced }}"
+	}) {
+		t.Error("ci.yml release job must pass the push's starting commit and forced flag to the tag script")
+	}
+	release := read("release.yml")
+	for _, job := range []string{"real-github", "oracle-latest"} {
+		j := release.Jobs[job]
+		if j.Needs.Value != "check-release" || j.If != "needs.check-release.outputs.published == 'false'" {
+			t.Errorf("release.yml job %s must skip already published releases", job)
+		}
+	}
+	if got, want := triggers(release), []string{"push", "workflow_dispatch"}; !slices.Equal(got, want) {
+		t.Errorf("release.yml triggers %v, want %v", got, want)
+	}
+	var tags struct {
+		Tags []string `yaml:"tags"`
+	}
+	if node := release.On["push"]; node.Decode(&tags) != nil || !slices.Equal(tags.Tags, []string{"v*"}) {
+		t.Errorf("release.yml push tags %v, want [v*]", tags.Tags)
+	}
+	var dispatch struct {
+		Inputs map[string]struct {
+			Type     string `yaml:"type"`
+			Required bool   `yaml:"required"`
+		} `yaml:"inputs"`
+	}
+	if node := release.On["workflow_dispatch"]; node.Decode(&dispatch) != nil ||
+		dispatch.Inputs["expected_sha"].Type != "string" ||
+		!dispatch.Inputs["expected_sha"].Required {
+		t.Error("release.yml dispatch must require the expected commit SHA as a string")
+	}
+
 	for _, name := range []string{"real-github.yml", "oracle-latest.yml"} {
 		doc := read(name)
 		if got, want := triggers(doc), []string{"pull_request", "workflow_call", "workflow_dispatch"}; !slices.Equal(got, want) {
@@ -124,6 +205,296 @@ func TestWorkflowTriggers(t *testing.T) {
 	for _, u := range dependabot.Updates {
 		if u.TargetBranch != "dev" {
 			t.Errorf("dependabot.yml %s updates target %q, want dev", u.Ecosystem, u.TargetBranch)
+		}
+	}
+}
+
+// TestRealGitHubWorkflowWiring checks that real-github.yml declares all five
+// required secrets, serializes all callers without cancel-in-progress, wires
+// out-of-process manifest cleanup on always(), release.yml forwards all five
+// secrets using $/ self-repository syntax, GW_E2E_GITHUB_COLLAB_REPO has no
+// default value, and pinned gh is provisioned from oracle-tools.json.
+func TestRealGitHubWorkflowWiring(t *testing.T) {
+	wantSecrets := []string{
+		"GW_E2E_GITHUB_SSH_KEY",
+		"GW_E2E_SIGNING_KEY",
+		"GW_E2E_GITHUB_TOKEN",
+		"GW_E2E_GITHUB_PAT",
+		"GW_E2E_GITHUB_PAT_NOPROJECT",
+	}
+
+	rawRG, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "real-github.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rg struct {
+		On struct {
+			WorkflowCall struct {
+				Secrets map[string]struct {
+					Required bool `yaml:"required"`
+				} `yaml:"secrets"`
+			} `yaml:"workflow_call"`
+		} `yaml:"on"`
+		Concurrency *struct {
+			Group            string `yaml:"group"`
+			CancelInProgress any    `yaml:"cancel-in-progress"`
+		} `yaml:"concurrency"`
+		Jobs struct {
+			RealGitHub struct {
+				TimeoutMinutes int `yaml:"timeout-minutes"`
+				Concurrency    struct {
+					Group            string `yaml:"group"`
+					CancelInProgress bool   `yaml:"cancel-in-progress"`
+				} `yaml:"concurrency"`
+				Steps []struct {
+					Name           string            `yaml:"name"`
+					If             string            `yaml:"if"`
+					TimeoutMinutes int               `yaml:"timeout-minutes"`
+					Uses           string            `yaml:"uses"`
+					With           map[string]string `yaml:"with"`
+					Env            map[string]string `yaml:"env"`
+					Run            string            `yaml:"run"`
+				} `yaml:"steps"`
+			} `yaml:"real-github"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(rawRG, &rg); err != nil {
+		t.Fatalf("parse real-github.yml: %v", err)
+	}
+	if rg.Concurrency != nil {
+		t.Errorf("real-github.yml should not define top-level concurrency (found %+v); use single job-level serial group", *rg.Concurrency)
+	}
+	if got := rg.Jobs.RealGitHub.Concurrency; got.Group != "real-github-e2e-serial" || got.CancelInProgress {
+		t.Errorf("real-github.yml jobs.real-github.concurrency = %+v, want {Group:real-github-e2e-serial CancelInProgress:false}", got)
+	}
+	for _, s := range wantSecrets {
+		meta, ok := rg.On.WorkflowCall.Secrets[s]
+		if !ok || !meta.Required {
+			t.Errorf("real-github.yml workflow_call.secrets.%s: present=%v required=%v, want required=true", s, ok, meta.Required)
+		}
+	}
+
+	provisionedGH := false
+	checkedTestStep := false
+	checkedCleanupStep := false
+	checkedUploadStep := false
+	var totalStepTimeouts, testStepTimeout, cleanupStepTimeout, uploadStepTimeout int
+	var testManifestExpr string
+	for _, step := range rg.Jobs.RealGitHub.Steps {
+		if step.TimeoutMinutes <= 0 {
+			t.Errorf("real-github.yml step %q must bound its own timeout-minutes", step.Name)
+		}
+		totalStepTimeouts += step.TimeoutMinutes
+		if strings.Contains(step.Run, "provision-oracle-tools.py") && strings.Contains(step.Run, "--tool gh") {
+			provisionedGH = true
+		}
+		if step.Env["GW_E2E_REAL_GITHUB"] == "1" {
+			checkedTestStep = true
+			testStepTimeout = step.TimeoutMinutes
+			if testStepTimeout <= 0 {
+				t.Error("real-github.yml test step must bound its own timeout-minutes")
+			}
+			for _, s := range wantSecrets {
+				wantExpr := "${{ secrets." + s + " }}"
+				if step.Env[s] != wantExpr {
+					t.Errorf("real-github.yml test step env.%s = %q, want %q", s, step.Env[s], wantExpr)
+				}
+			}
+			if got := step.Env["GW_E2E_GITHUB_COLLAB_REPO"]; got != "${{ vars.GW_E2E_GITHUB_COLLAB_REPO }}" {
+				t.Errorf("real-github.yml env.GW_E2E_GITHUB_COLLAB_REPO = %q, want required variable with no default", got)
+			}
+			if !strings.HasSuffix(step.Env["GW_GH_ORACLE"], "/gw-oracle-tools/bin/gh") {
+				t.Errorf("real-github.yml env.GW_GH_ORACLE = %q, want provisioned gh path", step.Env["GW_GH_ORACLE"])
+			}
+			testManifestExpr = step.Env["GW_E2E_CLEANUP_MANIFEST"]
+			if !strings.Contains(testManifestExpr, "${{ github.run_id }}") || !strings.Contains(testManifestExpr, "${{ github.run_attempt }}") {
+				t.Errorf("real-github.yml env.GW_E2E_CLEANUP_MANIFEST = %q, want per-run and per-attempt path", testManifestExpr)
+			}
+		}
+		if strings.Contains(step.Run, "cleanup-real-github-e2e.py") {
+			checkedCleanupStep = true
+			cleanupStepTimeout = step.TimeoutMinutes
+			if step.If != "always()" {
+				t.Errorf("real-github.yml cleanup step if = %q, want always()", step.If)
+			}
+			if cleanupStepTimeout <= 0 {
+				t.Error("real-github.yml cleanup step must bound timeout-minutes")
+			}
+			if strings.Contains(step.Run, "trap") {
+				t.Error("real-github.yml cleanup step must not delete manifest on failure via EXIT trap")
+			}
+			if step.Env["GW_E2E_CLEANUP_MANIFEST"] != testManifestExpr {
+				t.Errorf("real-github.yml cleanup step manifest = %q, want %q", step.Env["GW_E2E_CLEANUP_MANIFEST"], testManifestExpr)
+			}
+			for _, s := range []string{"GW_E2E_GITHUB_TOKEN", "GW_E2E_GITHUB_PAT", "GW_E2E_GITHUB_PAT_NOPROJECT"} {
+				wantExpr := "${{ secrets." + s + " }}"
+				if step.Env[s] != wantExpr {
+					t.Errorf("real-github.yml cleanup step env.%s = %q, want %q", s, step.Env[s], wantExpr)
+				}
+			}
+		}
+		if strings.HasPrefix(step.Uses, "actions/upload-artifact@") {
+			checkedUploadStep = true
+			uploadStepTimeout = step.TimeoutMinutes
+			if step.If != "always()" {
+				t.Errorf("real-github.yml manifest upload step if = %q, want always()", step.If)
+			}
+			if step.With["path"] != testManifestExpr {
+				t.Errorf("real-github.yml manifest upload path = %q, want %q", step.With["path"], testManifestExpr)
+			}
+			if step.With["if-no-files-found"] != "ignore" {
+				t.Errorf("real-github.yml manifest upload if-no-files-found = %q, want ignore", step.With["if-no-files-found"])
+			}
+		}
+	}
+	if !provisionedGH {
+		t.Error("real-github.yml does not provision pinned gh via scripts/provision-oracle-tools.py --tool gh")
+	}
+	if !checkedTestStep {
+		t.Error("real-github.yml test step with GW_E2E_REAL_GITHUB=1 not found")
+	}
+	if !checkedCleanupStep {
+		t.Error("real-github.yml if: always() cleanup step running scripts/cleanup-real-github-e2e.py not found")
+	}
+	if !checkedUploadStep {
+		t.Error("real-github.yml if: always() manifest upload-artifact step not found")
+	}
+	// Every step is individually bounded and the sum of all step timeouts fits
+	// inside the job timeout so slow setup can never exhaust the cleanup or
+	// manifest-upload window.
+	if cleanupStepTimeout <= 0 || uploadStepTimeout <= 0 {
+		t.Errorf("real-github.yml cleanup(%d) and upload(%d) timeouts must both be positive", cleanupStepTimeout, uploadStepTimeout)
+	}
+	if rg.Jobs.RealGitHub.TimeoutMinutes < totalStepTimeouts {
+		t.Errorf("real-github.yml job timeout-minutes (%d) is smaller than sum of all step timeouts (%d; test=%d cleanup=%d upload=%d)",
+			rg.Jobs.RealGitHub.TimeoutMinutes, totalStepTimeouts, testStepTimeout, cleanupStepTimeout, uploadStepTimeout)
+	}
+
+	rawRel, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rel struct {
+		Jobs struct {
+			RealGitHub struct {
+				Uses    string            `yaml:"uses"`
+				Secrets map[string]string `yaml:"secrets"`
+			} `yaml:"real-github"`
+			OracleLatest struct {
+				Uses string `yaml:"uses"`
+			} `yaml:"oracle-latest"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(rawRel, &rel); err != nil {
+		t.Fatalf("parse release.yml: %v", err)
+	}
+	if rel.Jobs.RealGitHub.Uses != "$/.github/workflows/real-github.yml" {
+		t.Errorf("release.yml jobs.real-github.uses = %q, want $/.github/workflows/real-github.yml", rel.Jobs.RealGitHub.Uses)
+	}
+	if rel.Jobs.OracleLatest.Uses != "$/.github/workflows/oracle-latest.yml" {
+		t.Errorf("release.yml jobs.oracle-latest.uses = %q, want $/.github/workflows/oracle-latest.yml", rel.Jobs.OracleLatest.Uses)
+	}
+	for _, s := range wantSecrets {
+		wantExpr := "${{ secrets." + s + " }}"
+		if rel.Jobs.RealGitHub.Secrets[s] != wantExpr {
+			t.Errorf("release.yml jobs.real-github.secrets.%s = %q, want %q", s, rel.Jobs.RealGitHub.Secrets[s], wantExpr)
+		}
+	}
+}
+
+// TestIntegrationWorkflowBudget verifies that ci.yml's integration job bounds
+// every step explicitly, fits the sum of all step timeouts inside the job
+// timeout (reserving time for failure-log upload and container teardown), and
+// gives the broad `-race -tags e2e` selector sufficient headroom above its
+// ~10m+ local runtime with step timeout > `go test -timeout`.
+func TestIntegrationWorkflowBudget(t *testing.T) {
+	rawCI, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ci struct {
+		Jobs struct {
+			Integration struct {
+				TimeoutMinutes int `yaml:"timeout-minutes"`
+				Steps          []struct {
+					Name           string `yaml:"name"`
+					If             string `yaml:"if"`
+					TimeoutMinutes int    `yaml:"timeout-minutes"`
+					Run            string `yaml:"run"`
+				} `yaml:"steps"`
+			} `yaml:"integration"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(rawCI, &ci); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	job := ci.Jobs.Integration
+	if job.TimeoutMinutes <= 0 {
+		t.Fatalf("ci.yml jobs.integration.timeout-minutes = %d, want > 0", job.TimeoutMinutes)
+	}
+	timeoutFlagRe := regexp.MustCompile(`-timeout\s+(\S+)`)
+	var totalStepTimeouts int
+	foundBroadStep := false
+	foundContainmentStep := false
+	for _, step := range job.Steps {
+		if step.TimeoutMinutes <= 0 {
+			t.Errorf("ci.yml jobs.integration step %q must bound its own timeout-minutes", step.Name)
+		}
+		totalStepTimeouts += step.TimeoutMinutes
+		if strings.Contains(step.Run, "go test") && strings.Contains(step.Run, "./e2e") {
+			m := timeoutFlagRe.FindStringSubmatch(step.Run)
+			if len(m) != 2 {
+				t.Fatalf("ci.yml integration test step %q missing -timeout flag: %q", step.Name, step.Run)
+			}
+			goTimeout, err := time.ParseDuration(m[1])
+			if err != nil {
+				t.Fatalf("ci.yml integration test step -timeout %q: %v", m[1], err)
+			}
+			stepDur := time.Duration(step.TimeoutMinutes) * time.Minute
+			if stepDur <= goTimeout {
+				t.Errorf("ci.yml integration test step %q timeout-minutes (%v) must exceed go test -timeout (%v)", step.Name, stepDur, goTimeout)
+			}
+			if strings.Contains(step.Run, "TestGitProxyContainment") && strings.Contains(step.Run, "-run ") {
+				foundContainmentStep = true
+				if goTimeout < 3*time.Minute {
+					t.Errorf("ci.yml containment go test -timeout = %v, want >= 3m", goTimeout)
+				}
+			} else {
+				foundBroadStep = true
+				if goTimeout < 15*time.Minute {
+					t.Errorf("ci.yml integration go test -timeout = %v, want >= 15m headroom over ~10m broad selector", goTimeout)
+				}
+			}
+		}
+	}
+	if !foundBroadStep {
+		t.Fatal("ci.yml jobs.integration broad test step running ./e2e not found")
+	}
+	if !foundContainmentStep {
+		t.Fatal("ci.yml jobs.integration containment test step running TestGitProxyContainment not found")
+	}
+	if job.TimeoutMinutes < totalStepTimeouts {
+		t.Errorf("ci.yml jobs.integration.timeout-minutes (%d) is smaller than sum of step timeouts (%d)", job.TimeoutMinutes, totalStepTimeouts)
+	}
+}
+
+func TestLinuxReleaseWiring(t *testing.T) {
+	rawRel, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	relText := string(rawRel)
+	if strings.Contains(relText, "darwin") {
+		t.Error("release.yml should only publish Linux builds")
+	}
+	for _, want := range []string{
+		"baxter_${{ github.ref_name }}_linux_amd64",
+		"baxter_${{ github.ref_name }}_linux_arm64",
+		"bx_${{ github.ref_name }}_linux_amd64.tar.gz",
+		"bx_${{ github.ref_name }}_linux_arm64.tar.gz",
+	} {
+		if !strings.Contains(relText, want) {
+			t.Errorf("release.yml missing %q", want)
 		}
 	}
 }

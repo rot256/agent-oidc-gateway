@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -25,10 +25,11 @@ const (
 )
 
 var (
-	ErrRawGrant   = errors.New("raw grant is missing or exhausted")
-	ErrOwnMissing = errors.New("stored secret is missing or expired")
-	errRawReply   = errors.New("could not confirm raw redemption. Check remaining redemptions with \"gw status\" before trying again")
-	errOwnReply   = errors.New("could not redeem stored secret")
+	ErrRawGrant      = errors.New("raw grant is missing or exhausted")
+	ErrStoredMissing = errors.New("no stored secret matches this reference")
+	ErrStoredGrant   = errors.New("no live token:redeem grant covers this stored secret")
+	errRawReply      = errors.New("could not confirm raw redemption. Check remaining redemptions with \"bx status\" before trying again")
+	errStoredReply   = errors.New("could not redeem stored secret")
 )
 
 type rawReference struct {
@@ -39,7 +40,7 @@ type rawReference struct {
 type rawRedeemItem struct {
 	Secret        string `json:"secret,omitempty"`
 	Grant         string `json:"grant,omitempty"`
-	Own           string `json:"own,omitempty"`
+	Stored        string `json:"stored,omitempty"`
 	MaxValueBytes int    `json:"max_value_bytes"`
 }
 
@@ -65,11 +66,11 @@ func parseRawSelector(selector string) (rawRedeemItem, error) {
 	return rawRedeemItem{Secret: target.Secret, Grant: grant}, nil
 }
 
-func parseOwnSelector(selector string) (rawRedeemItem, error) {
-	if err := secretpolicy.ValidateOwnTokenRef(selector); err != nil {
+func parseStoredSelector(selector string) (rawRedeemItem, error) {
+	if err := secretpolicy.ValidateStoredID(selector); err != nil {
 		return rawRedeemItem{}, err
 	}
-	return rawRedeemItem{Own: selector}, nil
+	return rawRedeemItem{Stored: selector}, nil
 }
 
 func hasRawGrantRef(refs []rawReference) bool {
@@ -93,8 +94,9 @@ func preflightRawRequest(refs []rawReference, getenv GetenvFunc) (rawRedeemReque
 	default:
 		return rawRedeemRequest{}, safeSentinel(ErrRunUsage, fmt.Sprintf(": %s must be 0 or 1", EnvAllowMissing))
 	}
+	_, maxStr := platformExecLimits()
 	for _, ref := range refs {
-		limit := 32*os.Getpagesize() - len(ref.name) - len("=\x00")
+		limit := maxStr - len(ref.name) - len("=\x00")
 		if limit <= 0 {
 			return rawRedeemRequest{}, safeSentinel(ErrRunUsage, fmt.Sprintf(": no room for a raw value in %q", ref.name))
 		}
@@ -108,7 +110,7 @@ func preflightRawRequest(refs []rawReference, getenv GetenvFunc) (rawRedeemReque
 }
 
 // Reserve the names, equals signs, NULs, and pointers for every raw variable.
-// The gateway checks the remaining space before spending any grant.
+// Baxter checks the remaining space before spending any grant.
 func planRawEnvironment(path string, argv, env []string, refs []rawReference, in *rawRedeemRequest) error {
 	if len(refs) == 0 {
 		return checkExecSize(path, argv, env)
@@ -135,7 +137,7 @@ func (in *rawRedeemRequest) encode() error {
 		return errors.New("could not encode raw references")
 	}
 	if len(payload) > maxRawRequestBytes {
-		return safeSentinel(ErrRunUsage, ": raw references exceed the gateway's batch size limit")
+		return safeSentinel(ErrRunUsage, ": raw references exceed Baxter's batch size limit")
 	}
 	in.payload = payload
 	return nil
@@ -167,7 +169,7 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 	req.Header.Set("Content-Type", "application/json")
 	replyErr := errRawReply
 	if !hasRawGrantRef(refs) {
-		replyErr = errOwnReply
+		replyErr = errStoredReply
 	}
 	resp, err := doGatewayRequest(client, req)
 	if err != nil {
@@ -188,20 +190,24 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 			if len(remote.Pairs) == 1 {
 				i := remote.Pairs[0].Index
 				if i >= 0 && i < len(refs) {
-					return nil, newMissingGrantError(ErrRawGrant, fmt.Sprintf(" for %q", refs[i].name), remote.Need)
+					reason := ErrRawGrant
+					if refs[i].item.Stored != "" {
+						reason = ErrStoredGrant
+					}
+					return nil, newMissingGrantError(reason, fmt.Sprintf(" for %q", refs[i].name), remote.Need)
 				}
 			}
 			return nil, newMissingGrantError(ErrRawGrant, "", remote.Need)
-		case remote.Status == http.StatusNotFound && remote.Code == "own_missing":
+		case remote.Status == http.StatusNotFound && remote.Code == errcode.StoredMissing:
 			if len(remote.Pairs) == 1 {
 				i := remote.Pairs[0].Index
 				if i >= 0 && i < len(refs) {
-					return nil, safeWrap(fmt.Sprintf("%s for %q", ErrOwnMissing.Error(), refs[i].name), ErrOwnMissing)
+					return nil, safeWrap(fmt.Sprintf("%s for %q", ErrStoredMissing.Error(), refs[i].name), ErrStoredMissing)
 				}
 			}
-			return nil, ErrOwnMissing
-		case remote.Status == http.StatusRequestEntityTooLarge && remote.Code == codeRawSizeLimit:
-			return nil, safeError("raw values exceed the environment or gateway response size limit")
+			return nil, ErrStoredMissing
+		case remote.Status == http.StatusRequestEntityTooLarge && remote.Code == errcode.RawSizeLimit:
+			return nil, safeError("raw values exceed the environment or Baxter response size limit")
 		case remote.Status == http.StatusTooManyRequests && remote.RetryAfter > 0:
 			return nil, safeWrap(fmt.Sprintf("raw redemption failed: %s. Retry in %s", remote.Error(), time.Duration(remote.RetryAfter)*time.Second), remote)
 		default:
@@ -238,11 +244,13 @@ func decodeRawValues(in rawRedeemRequest, body []byte) ([]*string, error) {
 		i := *result.Index
 		seen[i] = true
 		if result.Value == nil {
-			wantCode := "grant_missing"
-			if in.Items[i].Own != "" {
-				wantCode = "own_missing"
+			// A stored secret is missing when it is gone or when no
+			// token:redeem grant covers it.
+			if !in.AllowMissing || result.Error == nil {
+				return nil, errRawReply
 			}
-			if !in.AllowMissing || result.Error == nil || result.Error.Code != wantCode {
+			code, _ := errcode.Parse(result.Error.Code)
+			if code != errcode.GrantMissing && (in.Items[i].Stored == "" || code != errcode.StoredMissing) {
 				return nil, errRawReply
 			}
 			continue

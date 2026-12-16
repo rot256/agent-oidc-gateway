@@ -26,7 +26,7 @@ const (
 type uiLogSinkKey struct{}
 
 // operatorUILogEvents are allowlisted /log events emitted only by local
-// gateway lifecycle transitions, config/cert reloads, request approvals, and
+// Baxter lifecycle transitions, config/cert reloads, request approvals, and
 // authorized revocations. UI sign-in/logout events, denied sign-ins,
 // unauthorized revoke attempts, agent traffic, and unauthenticated network
 // traffic cannot write to the operator ring.
@@ -39,17 +39,29 @@ var operatorUILogEvents = map[string]struct{}{
 	"cloudflare_egress_unrestricted": {},
 	"config_reload_failed":           {},
 	"config_reloaded":                {},
+
+	"approval_snapshot_write_failed":   {},
+	"approval_snapshot_removal_failed": {},
+	"approval_snapshot_rejected":       {},
+
 	"gateway_locked":                 {},
 	"gateway_shutting_down":          {},
 	"gateway_unlocked":               {},
 	"grant_approved":                 {},
 	"grant_revoked":                  {},
 	"grant_revoked_policy_change":    {},
+	"intent_approved":                {},
+	"intent_cache_cleared":           {},
+	"intent_replaced":                {},
+	"intent_revoked":                 {},
+	"intent_revoked_policy_change":   {},
 	"session_revoked":                {},
 	"ssh_listener_started":           {},
 	"status_cert_reload_failed":      {},
 	"status_cert_reloaded":           {},
 	"status_listener_started":        {},
+	"stored_secret_deleted_by_owner": {},
+	"stored_secret_shared":           {},
 }
 
 // unattributedUILogEvents are allowlisted /log events that occur without an
@@ -59,19 +71,22 @@ var operatorUILogEvents = map[string]struct{}{
 // recovery logs. They always land in the fixed unattributed ring so they cannot
 // rotate the operator ring or an enrolled client's ring.
 var unattributedUILogEvents = map[string]struct{}{
-	"all_revoke_denied":       {},
-	"grant_revoke_denied":     {},
-	"hcloud_proxy_panic":      {},
-	"http_handler_panic":      {},
-	"session_revoke_denied":   {},
-	"ssh_auth_rejected":       {},
-	"token_proxy_panic":       {},
-	"ui_login_failed":         {},
-	"ui_login_not_authorized": {},
-	"ui_login_start_failed":   {},
-	"ui_login_succeeded":      {},
-	"ui_logout":               {},
-	"unlock_failed":           {},
+	"all_revoke_denied":           {},
+	"grant_revoke_denied":         {},
+	"hcloud_proxy_panic":          {},
+	"http_handler_panic":          {},
+	"intent_cache_clear_denied":   {},
+	"intent_revoke_denied":        {},
+	"session_revoke_denied":       {},
+	"ssh_auth_rejected":           {},
+	"stored_secret_delete_denied": {},
+	"token_proxy_panic":           {},
+	"ui_login_failed":             {},
+	"ui_login_not_authorized":     {},
+	"ui_login_start_failed":       {},
+	"ui_login_succeeded":          {},
+	"ui_logout":                   {},
+	"unlock_failed":               {},
 }
 
 // clientAlertUILogEvents are within-client security boundary alerts reserved in

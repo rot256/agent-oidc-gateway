@@ -35,7 +35,7 @@ func newLogsServer(t *testing.T, windowBytes int, http2 bool) *logsServer {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
-	reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
+	reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token)
 	for i := range windowBytes / 150 {
 		log.Info("agent_control", "method", "GET", "route", "/gw/v1/capabilities", "status", 200, "duration_ms", i)
 	}
@@ -45,7 +45,7 @@ func newLogsServer(t *testing.T, windowBytes int, http2 bool) *logsServer {
 	ls.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() { ls.returned <- struct{}{} }()
 		// The listener is the test's own; present the reader's verified
-		// client certificate as the gateway's TLS listener would.
+		// client certificate as Baxter's TLS listener would.
 		r.TLS = reader.TLS
 		h.ServeHTTP(w, r)
 	}))
@@ -73,7 +73,7 @@ func (ls *logsServer) revoke() error {
 	return ls.m.RevokeGrant(context.Background(), ls.auth.SessionID, ls.auth.GrantID, concApprover, nil)
 }
 
-// release releases all of the reader's access, as gw rm --all does.
+// release releases all of the reader's access, as bx rm --all does.
 func (ls *logsServer) release() error {
 	return ls.m.ReleaseAccess(context.Background(), ls.identity)
 }
@@ -98,7 +98,7 @@ func (ls *logsServer) waitReturned(t *testing.T, what string) {
 }
 
 // An HTTP/2 client that closes the stream mid-transfer must not crash the
-// gateway: the handler waits for its grant watcher before net/http releases
+// Baxter: the handler waits for its grant watcher before net/http releases
 // the response writer.
 func TestAgentLogsHTTP2ClientAbort(t *testing.T) {
 	ls := newLogsServer(t, 8<<20, true)
@@ -118,7 +118,7 @@ func TestAgentLogsHTTP2ClientAbort(t *testing.T) {
 }
 
 // Ending the grant while an HTTP/2 client reads gives the client a failed
-// transfer, and the gateway survives the grant watcher firing at any point.
+// transfer, and Baxter survives the grant watcher firing at any point.
 func TestAgentLogsHTTP2GrantEndsMidStream(t *testing.T) {
 	for _, end := range []string{"revoke", "release"} {
 		t.Run(end, func(t *testing.T) {
@@ -189,7 +189,7 @@ func TestAgentLogsGrantEndUnblocksStalledWriter(t *testing.T) {
 // up to enrollproto.LogsTransferTimeout, and each one holds a full window.
 func TestAgentLogsOneTransferPerIdentity(t *testing.T) {
 	ls := newLogsServer(t, 8<<20, true)
-	other, _ := enrolled.Request(t, ls.m.AgentHandler(), enrolled.Origin, enrolled.Token, "other")
+	other, _ := enrolled.Request(t, ls.m.AgentHandler(), enrolled.Origin, enrolled.Token)
 	grantLogs(t, ls.m, other)
 
 	first := ls.get(t)

@@ -18,16 +18,18 @@ type AgentOperation func(http.ResponseWriter, *http.Request, Identity) int
 // GrantNeed names a missing grant when its target can be safely disclosed.
 // SourceIP and MaxRedemptions are the request terms the pair needs (an AWS
 // source address, a raw secret's redemption budget). Refused is set when
-// gateway policy would refuse a request for the pair, so the agent must ask
+// Baxter policy would refuse a request for the pair, so the agent must ask
 // the human; Alternative is then an allowed pair serving the same purpose,
 // if there is one. Standing is set on an alternative that standing access
 // covers, so the agent uses it without gw add.
 type GrantNeed struct {
 	Permission     string     `json:"permission"`
 	Target         string     `json:"target"`
+	Capability     bool       `json:"capability,omitzero"`
 	SourceIP       string     `json:"source_ip,omitempty"`
 	MaxRedemptions int        `json:"max_redemptions,omitzero"`
 	Refused        bool       `json:"refused,omitzero"`
+	RequiresIntent bool       `json:"requires_intent,omitzero"`
 	Standing       bool       `json:"standing,omitzero"`
 	Alternative    *GrantNeed `json:"alternative,omitempty"`
 }
@@ -42,6 +44,11 @@ type AgentProblem struct {
 	// seconds, rounded up): how long the upstream asked the client to
 	// wait, as for a rate limit.
 	RetryAfter time.Duration
+	// ProjectTitle is the project title, as the agent supplied it, that
+	// matched no project (project_not_found); ItemURL is the issue or pull
+	// request being edited, when the refusal concerns one.
+	ProjectTitle string
+	ItemURL      string
 }
 
 // JSONAgentOperation binds a strict request type to a provider operation.
@@ -90,7 +97,8 @@ func JSONAgentOperation[I, O any](maxRequest, maxResult int64,
 			if p.RetryAfter > 0 {
 				w.Header().Set("Retry-After", strconv.FormatInt(int64((p.RetryAfter+time.Second-1)/time.Second), 10))
 			}
-			return writeControlProblem(w, p.Status, apiProblem{Code: p.Code, Message: p.Message, Need: p.Need})
+			return writeControlProblem(w, p.Status, apiProblem{Code: p.Code, Message: p.Message, Need: p.Need,
+				ProjectTitle: p.ProjectTitle, ItemURL: p.ItemURL})
 		}
 		out, err := run(ctx, identity, in)
 		if err != nil {
@@ -107,7 +115,7 @@ func JSONAgentOperation[I, O any](maxRequest, maxResult int64,
 			return respondError(err)
 		}
 		if int64(len(body)) > maxResult {
-			return writeControlError(w, http.StatusBadGateway, errcode.ResultTooLarge, "The result exceeds the gateway limit.", nil)
+			return writeControlError(w, http.StatusBadGateway, errcode.ResultTooLarge, "The result exceeds Baxter limit.", nil)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)

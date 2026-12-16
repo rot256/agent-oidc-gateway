@@ -10,85 +10,22 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
 
-func TestCandidatesCoverGWDirAndEveryParent(t *testing.T) {
-	got := Candidates("/srv/state", "/home/u/work/repo", "/tmp/x")
-	for _, want := range []string{"/srv/state", "/home/u/work/repo/.gw", "/home/u/work/.gw", "/home/u/.gw", "/home/.gw", "/.gw", "/tmp/x/.gw", "/tmp/.gw"} {
-		if !slices.Contains(got, want) {
-			t.Errorf("Candidates missing %s: %v", want, got)
-		}
-	}
-}
-
-func TestChangedSeesEnrollmentsButNotRenewals(t *testing.T) {
-	root := t.TempDir()
-	created := filepath.Join(root, "created", ".gw")
-	enrolled := filepath.Join(root, "enrolled", ".gw")
-	if err := os.MkdirAll(enrolled, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	write := func(dir, name, content string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write(enrolled, "current", "gen-a\n")
-	if err := os.MkdirAll(filepath.Join(enrolled, "gens", "gen-a"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	dirs := []string{created, enrolled}
-	before := Snapshot(dirs)
-
-	// A renewal rewrites files inside the generation, not current.
-	write(filepath.Join(enrolled, "gens", "gen-a"), "record.json", "renewed")
-	if changed := Changed(before, Snapshot(dirs)); len(changed) != 0 {
-		t.Fatalf("renewal counted as a change: %v", changed)
-	}
-
-	// A leaked gw init creates a workspace and replaces an enrollment.
-	if err := os.MkdirAll(created, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	write(enrolled, "current", "gen-b\n")
-	changed := Changed(before, Snapshot(dirs))
-	if len(changed) != 2 || changed[0].Dir != created || changed[0].Before != "missing" ||
-		changed[1].Dir != enrolled || !strings.HasSuffix(changed[1].After, "generation gen-b") {
-		t.Fatalf("Changed = %+v", changed)
-	}
-}
-
-// A workspace created in the caller's empty .gw, without an enrollment
-// yet, is a change too.
-func TestChangedSeesWorkspaceFilesWithoutEnrollment(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), ".gw")
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	before := Snapshot([]string{dir})
-	for _, name := range []string{"format", "lock"} {
-		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if changed := Changed(before, Snapshot([]string{dir})); len(changed) != 1 {
-		t.Fatalf("workspace files in an empty .gw not seen: %v", changed)
-	}
-}
-
-// StripEnv removes the caller's Git and gw client environment and keeps
+// StripEnv removes the caller's Git and bx client environment and keeps
 // everything else.
 func TestStripEnvRemovesGitAndClientEnv(t *testing.T) {
 	for _, kv := range []string{"GIT_DIR=/caller/.git", "GIT_WORK_TREE=/caller", "GIT_INDEX_FILE=/caller/index",
 		"GIT_CONFIG_GLOBAL=/caller/gitconfig", "GIT_CONFIG_COUNT=1", "GIT_CEILING_DIRECTORIES=/caller",
-		"GW_DIR=/caller/.gw", "GW_KNOWN_HOSTS_FILE=/caller/known_hosts", "GW_SSH_ORACLE=/oracle/ssh"} {
+		"BX_DIR=/caller/.bx", "BX_KNOWN_HOSTS_FILE=/caller/known_hosts", "GW_SSH_ORACLE=/oracle/ssh"} {
 		name, value, _ := strings.Cut(kv, "=")
 		t.Setenv(name, value)
 	}
 	StripEnv()
 	for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT",
-		"GIT_CEILING_DIRECTORIES", "GW_DIR", "GW_KNOWN_HOSTS_FILE"} {
+		"GIT_CEILING_DIRECTORIES", "BX_DIR", "BX_KNOWN_HOSTS_FILE"} {
 		if v, ok := os.LookupEnv(name); ok {
 			t.Errorf("%s=%q survived", name, v)
 		}
@@ -98,7 +35,7 @@ func TestStripEnvRemovesGitAndClientEnv(t *testing.T) {
 	}
 }
 
-// Contain puts every temporary directory below an empty private .gw, and
+// Contain puts every temporary directory below an empty private .bx, and
 // Escaped reports what a test wrote there. The root is removed again, also
 // when a TMPDIR with a colon put it in /tmp.
 func TestContainCatchesEscapedWrites(t *testing.T) {
@@ -121,13 +58,13 @@ func TestContainCatchesEscapedWrites(t *testing.T) {
 			if os.TempDir() != root {
 				t.Fatalf("TMPDIR = %q, want %q", os.TempDir(), root)
 			}
-			if info, err := os.Stat(filepath.Join(root, ".gw")); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
-				t.Fatalf("contained .gw = %v, %v", info, err)
+			if info, err := os.Stat(filepath.Join(root, ".bx")); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+				t.Fatalf("contained .bx = %v, %v", info, err)
 			}
 			if escaped := Escaped(root); len(escaped) != 0 {
 				t.Fatalf("fresh root reports %v", escaped)
 			}
-			if err := os.WriteFile(filepath.Join(root, ".gw", "format"), nil, 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(root, ".bx", "format"), nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if escaped := Escaped(root); !slices.Equal(escaped, []string{"format"}) {
@@ -295,5 +232,120 @@ func TestRunIgnoresCallerRepositoryActivity(t *testing.T) {
 	})
 	if code != 0 {
 		t.Fatalf("RunFunc = %d after another process tagged the caller's repository, want 0", code)
+	}
+}
+
+// writeWorkspace stands in for another process's bx init or re-enrollment
+// in dir.
+func writeWorkspace(t *testing.T, dir, generation string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, "gens", generation), 0o700); err != nil {
+		t.Error(err)
+		return
+	}
+	for name, content := range map[string]string{"format": "1\n", "lock": "", "current": generation + "\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// Another process enrolling or re-enrolling the caller's workspaces during
+// the run (gw init in another terminal) does not fail it: after isolation
+// the tests cannot reach the caller's BX_DIR or a .bx above TMPDIR. A
+// write to the contained .bx still fails the run.
+func TestRunAttributesOnlyContainedWrites(t *testing.T) {
+	caller := t.TempDir()
+	callerDir := filepath.Join(caller, "state")
+	for _, d := range []string{callerDir, filepath.Join(caller, ".bx"), filepath.Join(caller, "tmp")} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"TMPDIR", "BX_DIR", "GIT_CEILING_DIRECTORIES", "BX_CEILING_DIRECTORIES"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("TMPDIR", filepath.Join(caller, "tmp"))
+	t.Setenv("BX_DIR", callerDir)
+	if code := RunFunc(func() int {
+		writeWorkspace(t, callerDir, "gen-elsewhere")
+		writeWorkspace(t, filepath.Join(caller, ".bx"), "gen-elsewhere")
+		return 0
+	}); code != 0 {
+		t.Fatalf("RunFunc = %d after another process enrolled the caller's workspaces, want 0", code)
+	}
+	t.Setenv("TMPDIR", filepath.Join(caller, "tmp"))
+	if code := RunFunc(func() int {
+		writeWorkspace(t, filepath.Join(os.TempDir(), ".bx"), "gen-test")
+		return 0
+	}); code != 1 {
+		t.Fatalf("RunFunc = %d after a test wrote the contained .bx, want 1", code)
+	}
+}
+
+// Isolate bounds gw's search for a workspace from the package directory: a
+// bx run there with the process environment does not reach a .bx of the
+// caller's above the checkout.
+func TestIsolateBoundsGWSearchFromPackageDir(t *testing.T) {
+	caller := t.TempDir()
+	pkg := filepath.Join(caller, "checkout", "pkg")
+	if err := os.MkdirAll(pkg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(caller, ".bx"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"TMPDIR", "BX_DIR", "GIT_CEILING_DIRECTORIES", "BX_CEILING_DIRECTORIES"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Chdir(pkg)
+	root, err := Isolate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	ws, err := gwclient.ResolveForInit(t.Context(), "", os.Getenv)
+	if err != nil {
+		t.Fatalf("ResolveForInit: %v", err)
+	}
+	defer ws.Close()
+	if ws.Path != filepath.Join(pkg, ".bx") {
+		t.Fatalf("bx init from the package directory used %s, want %s", ws.Path, filepath.Join(pkg, ".bx"))
+	}
+	if entries, err := os.ReadDir(filepath.Join(caller, ".bx")); err != nil || len(entries) != 0 {
+		t.Fatalf("caller's .bx = %v, %v, want it untouched", entries, err)
+	}
+}
+
+// A checkout whose path contains a colon cannot be a search ceiling (the
+// lists are colon-separated): Isolate, and so RunFunc, fail instead of
+// running the tests with no ceiling above the package directory, where a
+// bx run would reach the caller's .bx above the checkout.
+func TestIsolateFailsForUnlistableCheckout(t *testing.T) {
+	caller := t.TempDir()
+	pkg := filepath.Join(caller, "checkout:copy", "pkg")
+	if err := os.MkdirAll(pkg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"TMPDIR", "BX_DIR", "GIT_CEILING_DIRECTORIES", "BX_CEILING_DIRECTORIES"} {
+		t.Setenv(name, "")
+	}
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Chdir(pkg)
+	root, err := Isolate()
+	if !errors.Is(err, ErrUnlistableCeiling) {
+		if root != "" {
+			_ = os.RemoveAll(root)
+		}
+		t.Fatalf("Isolate from %s = %q, %v; want ErrUnlistableCeiling", pkg, root, err)
+	}
+	if entries, err := os.ReadDir(tmp); err != nil || len(entries) != 0 {
+		t.Fatalf("Isolate left %v (%v) in TMPDIR after failing", entries, err)
+	}
+	ran := false
+	if code := RunFunc(func() int { ran = true; return 0 }); code != 1 || ran {
+		t.Fatalf("RunFunc from an unlistable checkout = %d (tests ran: %v), want 1 without running them", code, ran)
 	}
 }

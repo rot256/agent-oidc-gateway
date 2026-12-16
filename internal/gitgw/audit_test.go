@@ -36,7 +36,7 @@ func TestGitExecDenialsOmitUnconfirmedRepo(t *testing.T) {
 		{name: "invalid protocol", session: session, repo: unknownRepo, protocol: "invalid protocol", reason: "invalid_git_protocol"},
 		{name: "ended session", session: "ended", repo: unknownRepo, reason: "session_not_live"},
 		{name: "missing grant", session: session, repo: unknownRepo, reason: "access_denied"},
-		{name: "repository identity changed", session: session, repo: concOwner + "/" + concRepo, reason: "repo_identity_changed", replaced: true},
+		{name: "repository identity changed", session: session, repo: concOwner + "/" + concRepo, reason: "repository_identity_changed", replaced: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			auth := newConcAuth(t, session)
@@ -68,7 +68,7 @@ func TestGitPushAuditOmitsUnconfirmedCommands(t *testing.T) {
 		Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
 	}, true, []byte(push))
 	if !strings.Contains(res.stdout, "ng "+ref) {
-		t.Fatalf("gateway refusal did not identify ref to caller: %+v", res)
+		t.Fatalf("Baxter refusal did not identify ref to caller: %+v", res)
 	}
 	got := e.logBuf.String()
 	if strings.Contains(got, ref) || strings.Contains(got, oid[:12]) ||
@@ -81,7 +81,7 @@ func TestGitPushAuditOmitsUnreportedRefName(t *testing.T) {
 	const ref = "refs/heads/caller-unreported-ref"
 	sum := reportStatusSummary{UnpackSeen: true, UnpackOK: true, Complete: true}
 	got := classifyPushOutcome(false, 0, []RefUpdate{{Ref: ref}}, &sum)
-	if got.Reason != "incomplete_report_status" || len(got.RefStatus) != 1 || got.RefStatus[0] != "missing" {
+	if got.Reason != auditlog.DenialIncompleteReportStatus || len(got.RefStatus) != 1 || got.RefStatus[0] != "missing" {
 		t.Fatalf("missing upstream status audit = %+v", got)
 	}
 }
@@ -98,14 +98,14 @@ func TestGitRepoRecheckDenialOmitsUnconfirmedRepo(t *testing.T) {
 		t.Fatal("repo recheck unexpectedly succeeded")
 	}
 	if got := out.String(); strings.Contains(got, `"repo"`) ||
-		!strings.Contains(got, `"reason":"repo_identity_changed"`) {
+		!strings.Contains(got, `"reason":"repository_identity_changed"`) {
 		t.Fatalf("repository recheck audit = %s", got)
 	}
 }
 
 func TestGitPushRepoReplacedAfterAdvertisementOmitsRepo(t *testing.T) {
 	const session = "alice"
-	const reason = "repo_identity_changed"
+	const reason = "repository_identity_changed"
 	const refCount = 2*maxLoggedRefs + 1
 	e := newConcEnv(t, session)
 
@@ -124,7 +124,7 @@ func TestGitPushRepoReplacedAfterAdvertisementOmitsRepo(t *testing.T) {
 	}, true, []byte(push.String()), func() {
 		e.auth.replacement.Store(true)
 	})
-	if !strings.Contains(res.stdout, "ng "+concRef(session, "topic-0")+" gateway: GitHub repository "+concOwner+"/"+concRepo+" is no longer the repository the grant was approved for") {
+	if !strings.Contains(res.stdout, "ng "+concRef(session, "topic-0")+" Baxter: GitHub repository "+concOwner+"/"+concRepo+" is no longer the repository the grant was approved for") {
 		t.Fatalf("push did not report the repository identity refusal: %+v", res)
 	}
 
@@ -143,7 +143,7 @@ func TestGitPushRepoReplacedAfterAdvertisementOmitsRepo(t *testing.T) {
 // an operation, while access not pinned by a grant still holds, is
 // refused without advice to remove a grant that does not exist.
 func TestGitRepoChangedDuringOperationAdvice(t *testing.T) {
-	const notGrant = "gw rm"
+	const notGrant = "bx rm"
 	auth := newConcAuth(t, "alice")
 	h := &Handler{auth: auth, log: auditlog.New(&bytes.Buffer{}, 10)}
 	channel := &denialChannel{}
@@ -156,7 +156,7 @@ func TestGitRepoChangedDuringOperationAdvice(t *testing.T) {
 		t.Fatalf("fetch recheck stderr = %q, want the change named without grant advice", got)
 	}
 	reason, _, msg := gitPushAuthFailure(nil, concOwner, concRepo, false, []RefUpdate{{Ref: "refs/heads/main"}})
-	if reason != "repo_identity_changed" || !strings.Contains(msg, "changed during this operation") || strings.Contains(msg, notGrant) {
+	if reason != auditlog.DenialRepositoryIdentityChanged || !strings.Contains(msg, "changed during this operation") || strings.Contains(msg, notGrant) {
 		t.Fatalf("push recheck = %s %q, want the change named without grant advice", reason, msg)
 	}
 }

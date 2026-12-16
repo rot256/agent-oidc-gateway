@@ -20,6 +20,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -28,7 +29,7 @@ const (
 	RouteSSHCert = "/gw/v1/ssh/cert"
 
 	defaultSSHHandshakeTimeout = 15 * time.Second
-	sshExitTransportError      = 255
+	sshExitTransportError      = int(sshwire.ExitTransportError)
 )
 
 // ErrSSHExecRejected is returned when the remote SSH server replies false to
@@ -36,11 +37,11 @@ const (
 var ErrSSHExecRejected = errors.New("remote server rejected exec request")
 
 // ErrSSHConnectionClosed is returned when the server closed the SSH
-// connection before it closed the session channel, as the gateway does when
+// connection before it closed the session channel, as Baxter does when
 // the grant a session runs under is revoked or expires.
 var ErrSSHConnectionClosed = safeError("connection closed by remote host")
 
-// SSHPermissionDeniedError is returned when the gateway refused the session
+// SSHPermissionDeniedError is returned when Baxter refused the session
 // certificate for the requested user, as it does for a box or account it
 // does not have. Methods are the authentication methods the server offered.
 type SSHPermissionDeniedError struct {
@@ -164,7 +165,7 @@ type SSHCertificate struct {
 	ValidBefore time.Time `json:"valid_before"`
 }
 
-// SSHEndpoint holds the verified gateway SSH host, port, and known_hosts path
+// SSHEndpoint holds the verified Baxter SSH host, port, and known_hosts path
 // for one invocation.
 type SSHEndpoint struct {
 	Host           string
@@ -229,21 +230,21 @@ func (s *GatewaySession) MintSSHCertificate(ctx context.Context) (ssh.Signer, SS
 
 	parsed, _, _, _, err := ssh.ParseAuthorizedKey([]byte(strings.TrimSpace(resp.Certificate)))
 	if err != nil {
-		return nil, SSHCertificate{}, errors.New("gateway returned malformed SSH certificate")
+		return nil, SSHCertificate{}, errors.New("malformed SSH certificate returned by Baxter")
 	}
 	cert, ok := parsed.(*ssh.Certificate)
 	if !ok || cert.CertType != ssh.UserCert {
-		return nil, SSHCertificate{}, errors.New("gateway returned non-user SSH certificate")
+		return nil, SSHCertificate{}, errors.New("non-user SSH certificate returned by Baxter")
 	}
 	if cert.Key == nil || !bytes.Equal(cert.Key.Marshal(), sshPub.Marshal()) {
-		return nil, SSHCertificate{}, errors.New("gateway SSH certificate does not match ephemeral key")
+		return nil, SSHCertificate{}, errors.New("the SSH certificate from Baxter does not match the ephemeral key")
 	}
 	if cert.ValidAfter == 0 || cert.ValidBefore == ssh.CertTimeInfinity || cert.ValidBefore <= cert.ValidAfter {
-		return nil, SSHCertificate{}, errors.New("gateway returned SSH certificate with invalid validity window")
+		return nil, SSHCertificate{}, errors.New("invalid validity window on the SSH certificate returned by Baxter")
 	}
 	nowUnix := s.now().Unix()
 	if nowUnix > 0 && uint64(nowUnix) >= cert.ValidBefore {
-		return nil, SSHCertificate{}, errors.New("gateway returned already-expired SSH certificate")
+		return nil, SSHCertificate{}, errors.New("expired SSH certificate returned by Baxter")
 	}
 
 	certSigner, err := ssh.NewCertSigner(cert, keySigner)
@@ -253,18 +254,18 @@ func (s *GatewaySession) MintSSHCertificate(ctx context.Context) (ssh.Signer, SS
 	return certSigner, resp, nil
 }
 
-// ResolveSSHEndpoint confirms the gateway's advertised SSH host and port from
+// ResolveSSHEndpoint confirms Baxter's advertised SSH host and port from
 // authenticated capabilities against expectedHost and requestedPort, and
-// resolves the known_hosts file path from GW_KNOWN_HOSTS_FILE (falling back to
+// resolves the known_hosts file path from BX_KNOWN_HOSTS_FILE (falling back to
 // capabilities agent.known_hosts_path).
 func ResolveSSHEndpoint(caps CapabilitiesResponse, expectedHost string, requestedPort int, getenv GetenvFunc) (SSHEndpoint, error) {
 	getenv = defaultGetenv(getenv)
 	if caps.Agent == nil || caps.Agent.SSHHost == "" || caps.Agent.SSHPort < 1 || caps.Agent.SSHPort > 65535 {
-		return SSHEndpoint{}, safeError("gateway does not advertise an SSH endpoint")
+		return SSHEndpoint{}, safeError("Baxter does not advertise an SSH endpoint")
 	}
 	advHost, err := CanonicalizeSSHHost(caps.Agent.SSHHost)
 	if err != nil {
-		return SSHEndpoint{}, safeError("gateway advertised an invalid SSH host")
+		return SSHEndpoint{}, safeError("Baxter advertised an invalid SSH host")
 	}
 	if expectedHost != "" {
 		wantHost, err := CanonicalizeSSHHost(expectedHost)
@@ -272,11 +273,11 @@ func ResolveSSHEndpoint(caps CapabilitiesResponse, expectedHost string, requeste
 			return SSHEndpoint{}, safeWrap("invalid SSH destination host", err)
 		}
 		if wantHost != advHost {
-			return SSHEndpoint{}, safeError(fmt.Sprintf("SSH destination host does not match gateway SSH host; use the gateway SSH hostname in both the destination and %s", EnvSSHHost))
+			return SSHEndpoint{}, safeError(fmt.Sprintf("SSH destination host does not match Baxter SSH host; use Baxter SSH hostname in both the destination and %s", EnvSSHHost))
 		}
 	}
 	if requestedPort != 0 && requestedPort != caps.Agent.SSHPort {
-		return SSHEndpoint{}, safeError(fmt.Sprintf("requested port %d does not match gateway SSH port %d", requestedPort, caps.Agent.SSHPort))
+		return SSHEndpoint{}, safeError(fmt.Sprintf("requested port %d does not match Baxter SSH port %d", requestedPort, caps.Agent.SSHPort))
 	}
 
 	khPath := getenv(EnvKnownHostsFile)
@@ -294,7 +295,7 @@ func ResolveSSHEndpoint(caps CapabilitiesResponse, expectedHost string, requeste
 }
 
 // DialGatewaySSH loads and validates the pinned known_hosts file, mints an
-// ephemeral SSH user certificate on demand, dials the gateway SSH listener
+// ephemeral SSH user certificate on demand, dials Baxter SSH listener
 // through the shared HTTP/HTTPS CONNECT ProxyDialer, and performs an
 // mlkem768x25519-sha256 SSH handshake verifying the pinned host key.
 func DialGatewaySSH(
@@ -348,7 +349,7 @@ func DialGatewaySSH(
 
 	rawConn, err := proxyDialer.DialContext(dialCtx, network, targetAddr)
 	if err != nil {
-		return nil, fmt.Errorf("dial gateway SSH: %w", err)
+		return nil, fmt.Errorf("dial Baxter SSH: %w", err)
 	}
 	peerAddr, peerPort := sshPeer(rawConn, proxyDialer.UsesProxy(targetAddr))
 
@@ -401,7 +402,7 @@ func DialGatewaySSH(
 // closedByServer reports whether the server closed the connection: reading
 // from it ended at end of file. A request or channel open that fails then
 // failed because the connection went away before the server answered, as
-// when the gateway drops the connection because the grant ended while it
+// when Baxter drops the connection because the grant ended while it
 // was starting the command; OpenSSH reports that as a closed connection.
 func (c *SSHClient) closedByServer() bool {
 	return c.conn.closedByServer()
@@ -585,8 +586,8 @@ func runSSHSession(ctx context.Context, conn *sshTransportConn, ch ssh.Channel, 
 	go func() {
 		defer outWG.Done()
 		for r := range chReqs {
-			switch r.Type {
-			case "exit-status":
+			switch sshwire.ChannelRequestType(r.Type) {
+			case sshwire.ReqExitStatus:
 				if len(r.Payload) == 4 {
 					code := binary.BigEndian.Uint32(r.Payload)
 					exitStatus = int(code & 0xff)
@@ -595,7 +596,7 @@ func runSSHSession(ctx context.Context, conn *sshTransportConn, ch ssh.Channel, 
 				if r.WantReply {
 					_ = r.Reply(true, nil)
 				}
-			case "exit-signal":
+			case sshwire.ReqExitSignal:
 				// OpenSSH returns 255 on exit-signal without exit-status;
 				// never synthesize 128+signal.
 				if r.WantReply {
@@ -692,8 +693,8 @@ func isBrokenPipeErr(err error) bool {
 	return errors.Is(err, syscall.EPIPE) || errors.Is(err, os.ErrClosed) || errors.Is(err, io.ErrClosedPipe)
 }
 
-// ExecGatewaySSH opens an authenticated wrapper session, verifies the gateway
-// SSH host/port from capabilities, dials the gateway SSH listener with a
+// ExecGatewaySSH opens an authenticated wrapper session, verifies Baxter
+// SSH host/port from capabilities, dials Baxter SSH listener with a
 // freshly minted ephemeral certificate and pinned host key, and executes
 // opts.Command.
 func ExecGatewaySSH(ctx context.Context, opts SSHExecOptions) (int, error) {

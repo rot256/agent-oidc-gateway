@@ -3,7 +3,6 @@ package gwclient
 import (
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -12,12 +11,13 @@ import (
 func TestPlanRawEnvironment(t *testing.T) {
 	const prog = "/bin/prog"
 	pin := "gr_" + strings.Repeat("a", 64)
-	longName := strings.Repeat("X", 32*os.Getpagesize()-100)
+	_, maxStr := platformExecLimits()
+	longName := strings.Repeat("X", maxStr-512)
 	env := []string{
-		"KEY=gwref:raw/deploy-key", "KEY_GW_URL=literal",
-		longName + "=gwref:raw/deploy-key#" + pin, "OTHER=prefix gwref:raw/deploy-key",
+		"KEY=bxref:raw/deploy-key", "KEY_BX_URL=literal",
+		longName + "=bxref:raw/deploy-key#" + pin, "OTHER=prefix bxref:raw/deploy-key",
 	}
-	argv := []string{prog, "gwref:raw/deploy-key"}
+	argv := []string{prog, "bxref:raw/deploy-key"}
 	forward, refs, err := parseRunReferences(env)
 	if err != nil || len(forward) != 0 || len(refs) != 2 {
 		t.Fatal("only whole raw references should enter the raw batch")
@@ -31,33 +31,33 @@ func TestPlanRawEnvironment(t *testing.T) {
 	}
 	if !in.AllowMissing || !slices.Equal(in.Items, []rawRedeemItem{
 		{Secret: "deploy-key", MaxValueBytes: 64 << 10},
-		{Secret: "deploy-key", Grant: pin, MaxValueBytes: 98},
+		{Secret: "deploy-key", Grant: pin, MaxValueBytes: 510},
 	}) {
 		t.Fatal("expected one item per variable with the right per-string budget")
 	}
-	if want, err := remainingExecBytes(prog, argv, []string{"KEY=", "KEY_GW_URL=literal", longName + "=", env[3]}); err != nil ||
+	if want, err := remainingExecBytes(prog, argv, []string{"KEY=", "KEY_BX_URL=literal", longName + "=", env[3]}); err != nil ||
 		in.AvailableValueBytes != want || strings.Contains(string(in.payload), "KEY") {
 		t.Fatal("expected the remaining exec space and no variable names on the wire")
 	}
-	if !slices.Equal(env, []string{"KEY=", "KEY_GW_URL=literal", longName + "=", "OTHER=prefix gwref:raw/deploy-key"}) {
+	if !slices.Equal(env, []string{"KEY=", "KEY_BX_URL=literal", longName + "=", "OTHER=prefix bxref:raw/deploy-key"}) {
 		t.Fatal("raw sizing altered unrelated variables")
 	}
 }
 
 func TestInvalidRawReferences(t *testing.T) {
 	for _, value := range []string{
-		"gwref:raw", "gwref:raw/", "gwref:raw/*", "gwref:raw/key/trailing",
-		"gwref:raw/key#", "gwref:raw/key#gr_a", "gwref:raw/key#gr_" + strings.Repeat("A", 64),
-		"gwref:raw/key#gr_" + strings.Repeat("a", 64) + "#b",
+		"bxref:raw", "bxref:raw/", "bxref:raw/*", "bxref:raw/key/trailing",
+		"bxref:raw/key#", "bxref:raw/key#gr_a", "bxref:raw/key#gr_" + strings.Repeat("A", 64),
+		"bxref:raw/key#gr_" + strings.Repeat("a", 64) + "#b",
 	} {
 		_, _, err := parseRunReferences([]string{"VAR=" + value})
-		if !errors.Is(err, ErrRunUsage) || !strings.Contains(err.Error(), `"VAR"`) || strings.Contains(err.Error(), "gwref:") {
+		if !errors.Is(err, ErrRunUsage) || !strings.Contains(err.Error(), `"VAR"`) || strings.Contains(err.Error(), "bxref:") {
 			t.Errorf("expected a safe usage error for malformed fixture %q", value)
 		}
 	}
 	var env []string
 	for i := range maxRawItems + 1 {
-		env = append(env, fmt.Sprintf("VAR%d=gwref:raw/%s#gr_%s", i, strings.Repeat("a", 30), strings.Repeat("a", 64)))
+		env = append(env, fmt.Sprintf("VAR%d=bxref:raw/%s#gr_%s", i, strings.Repeat("a", 30), strings.Repeat("a", 64)))
 	}
 	if _, _, err := parseRunReferences(env); !errors.Is(err, ErrRunUsage) {
 		t.Fatal("expected a usage error above the item limit")

@@ -87,7 +87,7 @@ func grantLogs(t *testing.T, m *Manager, peer *http.Request) *ApproveRequestResu
 
 func TestAgentLogsNeedsGrant(t *testing.T) {
 	m := newConcManager(t, logsConfig(t))
-	peer, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
+	peer, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token)
 
 	p := controlProblem(t, control(m, t.Context(), peer, http.MethodGet, routeLogs, ""), http.StatusForbidden)
 	if p.Code != errcode.GrantMissing || len(p.Need) != 1 || p.Need[0] != (GrantNeed{Permission: logpolicy.PermLogs}) {
@@ -113,10 +113,10 @@ func TestAgentLogsNeedsGrant(t *testing.T) {
 }
 
 // Without a rule for gateway:logs, the denial says policy refuses it, so gw
-// tells the agent to ask the human instead of printing a gw add that fails.
+// tells the agent to ask the human instead of printing a bx add that fails.
 func TestAgentLogsNeedSaysPolicyRefuses(t *testing.T) {
 	m := newConcManager(t, concConfig(t))
-	peer, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
+	peer, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token)
 
 	p := controlProblem(t, control(m, t.Context(), peer, http.MethodGet, routeLogs, ""), http.StatusForbidden)
 	if p.Code != errcode.GrantMissing || len(p.Need) != 1 ||
@@ -134,8 +134,8 @@ func TestAgentLogsShowsAllAgentsInWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
-	reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
-	other, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "other")
+	reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token)
+	other, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token)
 	readerID := controlResult[CapabilitiesResult](t, control(m, t.Context(), reader, http.MethodGet, routeCapabilities, ""), http.StatusOK).PrincipalID
 	otherID := controlResult[CapabilitiesResult](t, control(m, t.Context(), other, http.MethodGet, routeCapabilities, ""), http.StatusOK).PrincipalID
 
@@ -152,7 +152,7 @@ func TestAgentLogsShowsAllAgentsInWindow(t *testing.T) {
 		t.Fatalf("logs = %d %v: %s", rec.Code, rec.Header(), rec.Body)
 	}
 	if !strings.Contains(out.String(), rec.Body.String()) {
-		t.Fatal("logs body is not the gateway's own output lines")
+		t.Fatal("logs body is not Baxter's own output lines")
 	}
 	lines := logLines(t, rec.Body.Bytes())
 	if hasLogEntry(lines, "test_expired_event", "") {
@@ -190,7 +190,7 @@ func TestAgentLogsSizeLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
-	reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
+	reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token)
 	grantLogs(t, m, reader)
 	for range 50 {
 		control(m, t.Context(), reader, http.MethodGet, routeCapabilities, "")
@@ -220,7 +220,7 @@ func TestAgentLogsWindowSurvivesUnauthenticatedFlood(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
-	reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
+	reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token)
 	grantLogs(t, m, reader)
 
 	h := m.AgentHandler()
@@ -296,7 +296,7 @@ func TestAgentLogsEndWithGrant(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = m.Close() })
-			reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
+			reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token)
 			approved := grantLogs(t, m, reader)
 			if rec := control(m, t.Context(), reader, http.MethodGet, routeLogs, ""); rec.Code != http.StatusOK {
 				t.Fatalf("logs with the grant = %d: %s", rec.Code, rec.Body)
@@ -327,7 +327,7 @@ func TestAgentLogsEndWithGrant(t *testing.T) {
 	}
 }
 
-// revokeOnWrite revokes the reader's gateway:logs grant while the gateway
+// revokeOnWrite revokes the reader's gateway:logs grant while Baxter
 // writes the gateway_logs_read line, after the read took its snapshot and
 // before it sends the response.
 type revokeOnWrite struct {
@@ -363,7 +363,7 @@ func TestAgentLogsRevokedBeforeWriteSendsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
-	reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
+	reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token)
 	grantLogs(t, m, reader)
 	auth, err := m.Authorize(WithoutGrantActivity(t.Context()), admitTestPeer(t, m, reader), logpolicy.Pair())
 	if err != nil {
@@ -400,7 +400,7 @@ func (r *deadlineRecorder) SetWriteDeadline(d time.Time) error {
 // the listener's 30 seconds, which a link below about 9 Mbit/s cannot meet.
 func TestAgentLogsExtendsWriteDeadline(t *testing.T) {
 	m := newConcManager(t, logsConfig(t))
-	reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
+	reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token)
 	grantLogs(t, m, reader)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, enrolled.Origin+routeLogs, nil)
@@ -441,7 +441,7 @@ func (r *revokingRecorder) Write(p []byte) (int, error) {
 // its Content-Length.
 func TestAgentLogsStopWhenGrantEndsMidStream(t *testing.T) {
 	m := newConcManager(t, logsConfig(t))
-	reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
+	reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token)
 	grantLogs(t, m, reader)
 	auth, err := m.Authorize(WithoutGrantActivity(t.Context()), admitTestPeer(t, m, reader), logpolicy.Pair())
 	if err != nil {
@@ -466,7 +466,7 @@ func TestAgentLogsStopWhenGrantEndsMidStream(t *testing.T) {
 	}
 }
 
-// An approval-free gateway:logs rule approves gw add instantly and creates a
+// An approval-free gateway:logs rule approves bx add instantly and creates a
 // grant, but is never standing access: without that grant the log stays
 // refused (rule 50).
 func TestAgentLogsApprovalFreeNeedsGrant(t *testing.T) {
@@ -474,7 +474,7 @@ func TestAgentLogsApprovalFreeNeedsGrant(t *testing.T) {
 	cfg.CredentialGroups["logs"] = []string{logpolicy.PermLogs}
 	cfg.Access["logs"] = &config.AccessEntry{None: true}
 	m := newConcManager(t, cfg)
-	peer, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
+	peer, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token)
 	ctx := t.Context()
 
 	refused := func(when string) {
@@ -484,9 +484,9 @@ func TestAgentLogsApprovalFreeNeedsGrant(t *testing.T) {
 			t.Fatalf("logs %s = %+v, want grant_missing naming gateway:logs", when, p)
 		}
 	}
-	refused("before gw add")
+	refused("before bx add")
 
-	// gw caps lists the rule as instant, never as standing access.
+	// bx caps lists the rule as instant, never as standing access.
 	caps := controlResult[CapabilitiesResult](t, control(m, ctx, peer, http.MethodGet, routeCapabilities, ""), http.StatusOK)
 	logsRule := config.RuleSummary{Permission: logpolicy.PermLogs}
 	if slices.Contains(caps.Standing, logsRule) || !slices.Contains(caps.Instant, logsRule) {

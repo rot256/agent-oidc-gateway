@@ -14,11 +14,11 @@ func TestMain(m *testing.M) {
 	os.Exit(wsguard.Run(m))
 }
 
-// withStateDir returns getenv with GW_DIR set to dir/.gw: gw uses that state
+// withStateDir returns getenv with BX_DIR set to dir/.bx: gw uses that state
 // directory and never searches upward for one, so a fixture cannot reach a
 // workspace above its temporary directory.
 func withStateDir(dir string, getenv GetenvFunc) GetenvFunc {
-	state := filepath.Join(dir, ".gw")
+	state := filepath.Join(dir, ".bx")
 	return func(k string) string {
 		if k == EnvDir {
 			return state

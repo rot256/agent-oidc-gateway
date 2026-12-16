@@ -3,13 +3,15 @@ package credservice
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,13 +20,23 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/enroll"
-	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/examplegateway"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
+
+const storedCanary = "StoredSecretCanary-98765\nline2 'quotes' λ\n"
+
+// storedConfig is rawConfig with approver-1 approving token:redeem and
+// token:delete on any stored secret.
+func storedConfig() *config.Config {
+	cfg := rawConfig()
+	cfg.CredentialGroups["stored"] = []string{"token:redeem", "token:delete"}
+	cfg.Access["stored"] = &config.AccessEntry{Principals: []string{"user:" + concApprover}}
+	return cfg
+}
 
 func tokenizePost(t *testing.T, m *Manager, p *http.Request, body string, status int) tokenizeOutput {
 	t.Helper()
@@ -36,517 +48,823 @@ func tokenizePost(t *testing.T, m *Manager, p *http.Request, body string, status
 	return controlResult[tokenizeOutput](t, r, status)
 }
 
+// storeSecret stores value with description and returns its id.
+func storeSecret(t *testing.T, m *Manager, p *http.Request, value, description string) (string, tokenizeOutput) {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"value": value, "description": description})
+	out := tokenizePost(t, m, p, string(body), http.StatusOK)
+	id, err := secretpolicy.ParseStoredRef(out.Ref)
+	if err != nil {
+		t.Fatalf("unexpected ref %q", out.Ref)
+	}
+	return id, out
+}
+
+func storedItem(id string) string {
+	return fmt.Sprintf(`{"stored":%q,"max_value_bytes":65536}`, id)
+}
+
+func redeemStored(t *testing.T, m *Manager, p *http.Request, id string) string {
+	t.Helper()
+	res := redeemItems(t, m, p, storedItem(id), false, 65536, http.StatusOK)
+	if len(res) != 1 || res[0].Value == nil || res[0].Error != nil {
+		t.Fatalf("unexpected redeem result: %+v", res)
+	}
+	return *res[0].Value
+}
+
+func redeemStoredProblem(t *testing.T, m *Manager, p *http.Request, id string, status int) apiProblem {
+	t.Helper()
+	r := control(m, t.Context(), p, http.MethodPost, routeRawRedeem, fmt.Sprintf(`{"items":[%s],"available_value_bytes":65536}`, storedItem(id)))
+	if strings.Contains(r.Body.String(), "StoredSecretCanary") {
+		t.Fatal("refusal disclosed the stored value")
+	}
+	return controlProblem(t, r, status)
+}
+
+func deleteStored(m *Manager, ctx context.Context, p *http.Request, id string) *httptest.ResponseRecorder {
+	return control(m, ctx, p, http.MethodDelete, routeTokenize+"/"+id, "")
+}
+
+// storedGrantTerms returns p's live grants on stored secrets, by
+// permission and target.
+func storedGrantTerms(t *testing.T, m *Manager, p *http.Request) map[string]RequestPairResult {
+	t.Helper()
+	caps := controlResult[CapabilitiesResult](t, control(m, t.Context(), p, http.MethodGet, routeCapabilities, ""), http.StatusOK)
+	out := make(map[string]RequestPairResult)
+	for _, g := range caps.LiveGrantTerms {
+		if secretpolicy.IsStoredPermission(g.Permission) {
+			out[g.Permission+" "+g.Target] = g
+		}
+	}
+	return out
+}
+
+func listStored(t *testing.T, m *Manager, p *http.Request) []StoredSecretView {
+	t.Helper()
+	return controlResult[storedListOutput](t, control(m, t.Context(), p, http.MethodGet, routeTokenize, ""), http.StatusOK).Secrets
+}
+
+func requireStoredNeed(t *testing.T, prob apiProblem, permission, id string) {
+	t.Helper()
+	if prob.Code != errcode.GrantMissing || len(prob.Need) != 1 || prob.Need[0].Permission != permission ||
+		prob.Need[0].Target != "bxref:stored/"+id || prob.Need[0].Refused {
+		t.Fatalf("problem = %+v, want grant_missing naming %s=bxref:stored/%s", prob, permission, id)
+	}
+}
+
+// Storing a secret gives the creator a token:redeem and a token:delete
+// grant at once; another identity holds neither and is told which pair to
+// ask for; deleting needs token:delete and ends every grant.
 func TestTokenizeRoundTripCrossIdentityAndDelete(t *testing.T) {
-	const canary = "OwnSecretCanary-98765\nline2 'quotes' λ\n"
-	m := newConcManager(t, rawConfig())
+	m := newConcManager(t, storedConfig())
 	pA, _ := enrollTestPeer(t, m)
 	pB, _ := enrollTestPeer(t, m)
 
 	// Unauthenticated requests are rejected.
 	tokenizePost(t, m, nil, `{"value":"abc"}`, http.StatusUnauthorized)
 
-	// Two tokenized secrets get distinct id-only references.
-	defOut := tokenizePost(t, m, pA, `{"value":"first-secret"}`, http.StatusOK)
-	defID, ok := strings.CutPrefix(defOut.Ref, "gwref:own/")
-	if !ok || secretpolicy.ValidateOwnTokenRef(defID) != nil {
-		t.Fatalf("unexpected ref: %q", defOut.Ref)
+	defID, _ := storeSecret(t, m, pA, "first-secret", "")
+	id, out := storeSecret(t, m, pA, storedCanary, "")
+	if out.RedeemGrant == "" || out.DeleteGrant == "" || out.RedeemGrant == out.DeleteGrant || out.GrantsExpireAt.IsZero() {
+		t.Fatalf("tokenize output = %+v, want two creator grants", out)
+	}
+	terms := storedGrantTerms(t, m, pA)
+	redeemGrant, deleteGrant := terms["token:redeem bxref:stored/"+id], terms["token:delete bxref:stored/"+id]
+	if redeemGrant.GrantID != out.RedeemGrant || deleteGrant.GrantID != out.DeleteGrant || len(terms) != 4 {
+		t.Fatalf("creator grants = %+v, want both grants on both secrets", terms)
 	}
 
-	payload, _ := json.Marshal(map[string]string{"value": canary})
-	out := tokenizePost(t, m, pA, string(payload), http.StatusOK)
-	ownID, ok := strings.CutPrefix(out.Ref, "gwref:own/")
-	if !ok || secretpolicy.ValidateOwnTokenRef(ownID) != nil {
-		t.Fatalf("unexpected ref: %q", out.Ref)
-	}
-
-	// Owner redeems repeatedly with no approval and no budget consumption.
-	ownItem := fmt.Sprintf(`{"own":%q,"max_value_bytes":65536}`, ownID)
+	// The creator redeems repeatedly under its grant; no budget.
 	for range 3 {
-		res := redeemItems(t, m, pA, ownItem, false, 65536, http.StatusOK)
-		if len(res) != 1 || res[0].Value == nil || *res[0].Value != canary || res[0].Error != nil {
-			t.Fatalf("unexpected redeem result: %+v", res)
+		if got := redeemStored(t, m, pA, id); got != storedCanary {
+			t.Fatalf("redeemed %q", got)
 		}
 	}
 
-	// Another identity cannot redeem or delete it.
-	rB := control(m, t.Context(), pB, http.MethodPost, routeRawRedeem,
-		fmt.Sprintf(`{"items":[%s],"available_value_bytes":65536}`, ownItem))
-	probB := controlProblem(t, rB, http.StatusNotFound)
-	if probB.Code != errcode.OwnMissing || strings.Contains(rB.Body.String(), canary) {
-		t.Fatalf("other identity redeem = %+v", probB)
-	}
-	resBAllow := redeemItems(t, m, pB, ownItem, true, 65536, http.StatusOK)
-	if len(resBAllow) != 1 || resBAllow[0].Value != nil || resBAllow[0].Error == nil || resBAllow[0].Error.Code != errcode.OwnMissing {
+	// Another identity is told to ask for token:redeem, and for
+	// token:delete when it tries to delete.
+	requireStoredNeed(t, redeemStoredProblem(t, m, pB, id, http.StatusForbidden), secretpolicy.PermTokenRedeem, id)
+	resBAllow := redeemItems(t, m, pB, storedItem(id), true, 65536, http.StatusOK)
+	if len(resBAllow) != 1 || resBAllow[0].Value != nil || resBAllow[0].Error == nil || resBAllow[0].Error.Code != errcode.GrantMissing {
 		t.Fatalf("other identity allow_missing = %+v", resBAllow)
 	}
-	controlProblem(t, control(m, t.Context(), pB, http.MethodDelete, routeTokenize+"/"+ownID, ""), http.StatusNotFound)
-
-	// Owner can still redeem after B's failed delete attempt.
-	res := redeemItems(t, m, pA, ownItem, false, 65536, http.StatusOK)
-	if len(res) != 1 || res[0].Value == nil || *res[0].Value != canary {
-		t.Fatalf("owner redeem after B delete failed: %+v", res)
+	requireStoredNeed(t, controlProblem(t, deleteStored(m, t.Context(), pB, id), http.StatusForbidden), secretpolicy.PermTokenDelete, id)
+	if got := redeemStored(t, m, pA, id); got != storedCanary {
+		t.Fatal("B's attempts damaged the secret")
 	}
 
-	// Owner deletes the single secret; second delete and redeem both return 404.
-	delRes := control(m, t.Context(), pA, http.MethodDelete, routeTokenize+"/"+ownID, "")
-	if delRes.Code != http.StatusNoContent {
-		t.Fatalf("delete status = %d, want 204", delRes.Code)
+	// The creator deletes it: both of its grants on it end, and the
+	// reference names nothing any more.
+	if del := deleteStored(m, t.Context(), pA, id); del.Code != http.StatusNoContent {
+		t.Fatalf("delete status = %d %s", del.Code, del.Body)
 	}
-	controlProblem(t, control(m, t.Context(), pA, http.MethodDelete, routeTokenize+"/"+ownID, ""), http.StatusNotFound)
-	controlProblem(t, control(m, t.Context(), pA, http.MethodPost, routeRawRedeem,
-		fmt.Sprintf(`{"items":[%s],"available_value_bytes":65536}`, ownItem)), http.StatusNotFound)
+	if terms := storedGrantTerms(t, m, pA); len(terms) != 2 || terms["token:redeem bxref:stored/"+id].GrantID != "" {
+		t.Fatalf("grants after delete = %+v", terms)
+	}
+	if prob := controlProblem(t, deleteStored(m, t.Context(), pA, id), http.StatusNotFound); prob.Code != errcode.StoredMissing {
+		t.Fatalf("second delete = %+v", prob)
+	}
+	if prob := redeemStoredProblem(t, m, pA, id, http.StatusNotFound); prob.Code != errcode.StoredMissing {
+		t.Fatalf("redeem after delete = %+v", prob)
+	}
 
-	// First secret is still alive until DELETE /gw/v1/tokenize removes all.
-	defItem := fmt.Sprintf(`{"own":%q,"max_value_bytes":65536}`, defID)
-	redeemItems(t, m, pA, defItem, false, 65536, http.StatusOK)
-	delAll := control(m, t.Context(), pA, http.MethodDelete, routeTokenize, "")
-	if delAll.Code != http.StatusNoContent {
-		t.Fatalf("delete all status = %d, want 204", delAll.Code)
+	// DELETE /gw/v1/tokenize removes what the caller may delete.
+	redeemStored(t, m, pA, defID)
+	if delAll := control(m, t.Context(), pA, http.MethodDelete, routeTokenize, ""); delAll.Code != http.StatusNoContent {
+		t.Fatalf("delete all status = %d", delAll.Code)
 	}
-	controlProblem(t, control(m, t.Context(), pA, http.MethodPost, routeRawRedeem,
-		fmt.Sprintf(`{"items":[%s],"available_value_bytes":65536}`, defItem)), http.StatusNotFound)
+	redeemStoredProblem(t, m, pA, defID, http.StatusNotFound)
 
 	// Method checks advertise allowed methods.
-	getRoot := control(m, t.Context(), pA, http.MethodGet, routeTokenize, "")
-	if getRoot.Code != http.StatusMethodNotAllowed || getRoot.Header().Get("Allow") != "POST, DELETE" {
-		t.Fatalf("GET /tokenize = %d Allow=%q", getRoot.Code, getRoot.Header().Get("Allow"))
+	put := control(m, t.Context(), pA, http.MethodPut, routeTokenize, "")
+	if put.Code != http.StatusMethodNotAllowed || put.Header().Get("Allow") != "GET, POST, DELETE" {
+		t.Fatalf("PUT /tokenize = %d Allow=%q", put.Code, put.Header().Get("Allow"))
 	}
-	getItem := control(m, t.Context(), pA, http.MethodGet, routeTokenize+"/"+ownID, "")
+	getItem := control(m, t.Context(), pA, http.MethodGet, routeTokenize+"/"+id, "")
 	if getItem.Code != http.StatusMethodNotAllowed || getItem.Header().Get("Allow") != "DELETE" {
 		t.Fatalf("GET /tokenize/{ref} = %d Allow=%q", getItem.Code, getItem.Header().Get("Allow"))
 	}
 }
 
+// Holding token:redeem never allows deleting, and holding token:delete
+// never allows redeeming.
+func TestStoredRedeemAndDeleteGrantsStaySeparate(t *testing.T) {
+	m := newConcManager(t, storedConfig())
+	p, _ := enrollTestPeer(t, m)
+	release := func(perm, id string) {
+		t.Helper()
+		body := fmt.Sprintf(`{"pairs":[{"permission":%q,"target":"bxref:stored/%s"}]}`, perm, id)
+		rel := controlResult[releaseResult](t, control(m, t.Context(), p, http.MethodPost, routeRelease, body), http.StatusOK)
+		if len(rel.ReleasedGrantIDs) != 1 {
+			t.Fatalf("release %s: %+v", perm, rel)
+		}
+	}
+
+	// Only token:redeem left: redeeming works, deleting is refused.
+	keep, _ := storeSecret(t, m, p, "redeem-only", "")
+	release(secretpolicy.PermTokenDelete, keep)
+	if redeemStored(t, m, p, keep) != "redeem-only" {
+		t.Fatal("redeem under token:redeem failed")
+	}
+	requireStoredNeed(t, controlProblem(t, deleteStored(m, t.Context(), p, keep), http.StatusForbidden), secretpolicy.PermTokenDelete, keep)
+	if delAll := control(m, t.Context(), p, http.MethodDelete, routeTokenize, ""); delAll.Code != http.StatusNoContent {
+		t.Fatalf("delete all = %d", delAll.Code)
+	}
+	if redeemStored(t, m, p, keep) != "redeem-only" {
+		t.Fatal("delete --all deleted a secret without a token:delete grant")
+	}
+
+	// Only token:delete left: redeeming is refused, deleting works.
+	gone, _ := storeSecret(t, m, p, "delete-only", "")
+	release(secretpolicy.PermTokenRedeem, gone)
+	requireStoredNeed(t, redeemStoredProblem(t, m, p, gone, http.StatusForbidden), secretpolicy.PermTokenRedeem, gone)
+	if del := deleteStored(m, t.Context(), p, gone); del.Code != http.StatusNoContent {
+		t.Fatalf("delete under token:delete = %d %s", del.Code, del.Body)
+	}
+	redeemStoredProblem(t, m, p, gone, http.StatusNotFound)
+}
+
+func TestTokenizeDescription(t *testing.T) {
+	var logs bytes.Buffer
+	log := auditlog.New(&logs, 64)
+	m, err := NewUnlocked(enrolled.Config(t, storedConfig(), time.Now()), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	p, _ := enrollTestPeer(t, m)
+
+	const description = `DescriptionCanary "prod" λ-db`
+	id, _ := storeSecret(t, m, p, "described", description)
+	list := listStored(t, m, p)
+	if len(list) != 1 || list[0].Ref != "bxref:stored/"+id || list[0].Description != description {
+		t.Fatalf("list = %+v", list)
+	}
+	for _, bad := range []string{
+		strings.Repeat("a", secretpolicy.MaxStoredDescriptionBytes+1),
+		"line\nCanaryBreak",
+		"bidi \u202e CanaryBidi",
+		"escape \x1b[31mCanaryEsc",
+	} {
+		body, _ := json.Marshal(map[string]string{"value": "x", "description": bad})
+		r := control(m, t.Context(), p, http.MethodPost, routeTokenize, string(body))
+		prob := controlProblem(t, r, http.StatusBadRequest)
+		if prob.Code != errcode.InvalidRequest || strings.Contains(r.Body.String(), "Canary") {
+			t.Fatalf("description %q: %+v", bad, prob)
+		}
+	}
+	if len(listStored(t, m, p)) != 1 {
+		t.Fatal("a refused description stored a secret")
+	}
+	for _, entry := range log.Tail() {
+		raw, _ := json.Marshal(entry)
+		if bytes.Contains(raw, []byte("DescriptionCanary")) || bytes.Contains(raw, []byte("described")) {
+			t.Fatalf("audit tail holds the description or value: %s", raw)
+		}
+	}
+	if strings.Contains(logs.String(), "DescriptionCanary") {
+		t.Fatal("audit log holds the description")
+	}
+}
+
 func TestTokenizeSizeLimitsValidationAndMixedRawBatch(t *testing.T) {
-	m := newConcManager(t, rawConfig())
+	m := newConcManager(t, storedConfig())
 	p, _ := enrollTestPeer(t, m)
 
 	// Exact 64 KiB succeeds, including worst-case JSON-escaped control bytes.
-	exact64K := strings.Repeat("\x01", secretpolicy.MaxOwnTokenValueBytes)
-	encodedExact, _ := json.Marshal(map[string]string{"value": exact64K})
-	out := tokenizePost(t, m, p, string(encodedExact), http.StatusOK)
-	ownID := strings.TrimPrefix(out.Ref, "gwref:own/")
-	res := redeemItems(t, m, p, fmt.Sprintf(`{"own":%q,"max_value_bytes":65536}`, ownID), false, 65536, http.StatusOK)
-	if len(res) != 1 || res[0].Value == nil || *res[0].Value != exact64K {
+	exact64K := strings.Repeat("\x01", secretpolicy.MaxStoredValueBytes)
+	id, _ := storeSecret(t, m, p, exact64K, "")
+	if redeemStored(t, m, p, id) != exact64K {
 		t.Fatal("64 KiB escaped secret did not round trip")
 	}
 
 	// 64 KiB + 1 byte is rejected with 413.
-	over64K, _ := json.Marshal(map[string]string{"value": strings.Repeat("a", secretpolicy.MaxOwnTokenValueBytes+1)})
+	over64K, _ := json.Marshal(map[string]string{"value": strings.Repeat("a", secretpolicy.MaxStoredValueBytes+1)})
 	tokenizePost(t, m, p, string(over64K), http.StatusRequestEntityTooLarge)
-	// Exceeding the HTTP body limit is also 413.
 	tokenizePost(t, m, p, strings.Repeat(" ", maxTokenizeRequestBytes+1), http.StatusRequestEntityTooLarge)
 
-	// Validation errors, including legacy "name" field.
+	// Validation errors; "name" is an unknown field.
 	for _, bad := range []string{
 		`{}`,
 		`{"value":""}`,
 		`{"value":null}`,
 		`{"value":123}`,
-		`{"name":"","value":"x"}`,
 		`{"name":"db-pass","value":"x"}`,
-		`{"name":null,"value":"x"}`,
+		`{"value":"x","description":7}`,
 		`{"value":"has\u0000nul"}`,
 		`{"value":"ok","extra":"nope"}`,
 	} {
 		tokenizePost(t, m, p, bad, http.StatusBadRequest)
 	}
 
-	// Redeem selector validation: cannot combine secret+own, own+grant, or use legacy <name>-<id> refs.
+	// Redeem selector validation: no secret plus stored, no stored plus
+	// grant, no full reference or old "own" field.
 	for _, bad := range []string{
 		`{"items":[{"max_value_bytes":16}],"available_value_bytes":16}`,
-		fmt.Sprintf(`{"items":[{"secret":"deploy","own":%q,"max_value_bytes":16}],"available_value_bytes":16}`, ownID),
-		fmt.Sprintf(`{"items":[{"own":%q,"grant":"gr_%s","max_value_bytes":16}],"available_value_bytes":16}`, ownID, strings.Repeat("a", 64)),
-		`{"items":[{"own":"not-a-valid-ref","max_value_bytes":16}],"available_value_bytes":16}`,
-		fmt.Sprintf(`{"items":[{"own":"secret-%s","max_value_bytes":16}],"available_value_bytes":16}`, ownID),
+		fmt.Sprintf(`{"items":[{"secret":"deploy","stored":%q,"max_value_bytes":16}],"available_value_bytes":16}`, id),
+		fmt.Sprintf(`{"items":[{"stored":%q,"grant":"gr_%s","max_value_bytes":16}],"available_value_bytes":16}`, id, strings.Repeat("a", 64)),
+		`{"items":[{"stored":"not-a-valid-ref","max_value_bytes":16}],"available_value_bytes":16}`,
+		fmt.Sprintf(`{"items":[{"stored":"bxref:stored/%s","max_value_bytes":16}],"available_value_bytes":16}`, id),
 	} {
 		controlProblem(t, control(m, t.Context(), p, http.MethodPost, routeRawRedeem, bad), http.StatusBadRequest)
 	}
-	// DELETE rejects legacy <name>-<id> refs without matching the stored id.
-	controlProblem(t, control(m, t.Context(), p, http.MethodDelete, routeTokenize+"/secret-"+ownID, ""), http.StatusNotFound)
+	controlProblem(t, control(m, t.Context(), p, http.MethodPost, routeRawRedeem,
+		fmt.Sprintf(`{"items":[{"own":%q,"max_value_bytes":16}],"available_value_bytes":16}`, id)), http.StatusBadRequest)
+	controlProblem(t, deleteStored(m, t.Context(), p, "secret-"+id), http.StatusNotFound)
 
-	// Mixed raw + own batch: a missing own ref aborts before spending raw budget.
+	// Mixed raw + stored batch: a missing stored ref aborts before spending raw budget.
 	rawGrant := rawRequest(t, m, p, `{"permission":"token:raw","target":"deploy","max_redemptions":1}`, http.StatusOK).Pairs[0]
 	rawItem := fmt.Sprintf(`{"secret":"deploy","grant":%q,"max_value_bytes":1024}`, rawGrant.GrantID)
-	missingOwn := fmt.Sprintf(`{"own":%q,"max_value_bytes":1024}`, strings.Repeat("0", 32))
+	missing := storedItem(strings.Repeat("0", 32))
 	controlProblem(t, control(m, t.Context(), p, http.MethodPost, routeRawRedeem,
-		fmt.Sprintf(`{"items":[%s,%s],"available_value_bytes":2048}`, rawItem, missingOwn)), http.StatusNotFound)
-
-	// Raw grant must still have its 1 redemption remaining.
+		fmt.Sprintf(`{"items":[%s,%s],"available_value_bytes":2048}`, rawItem, missing)), http.StatusNotFound)
 	caps := controlResult[CapabilitiesResult](t, control(m, t.Context(), p, http.MethodGet, routeCapabilities, ""), http.StatusOK)
-	if len(caps.LiveGrantTerms) != 1 || caps.LiveGrantTerms[0].RemainingRedemptions == nil || *caps.LiveGrantTerms[0].RemainingRedemptions != 1 {
-		t.Fatalf("missing own item spent raw grant: %+v", caps.LiveGrantTerms)
+	for _, g := range caps.LiveGrantTerms {
+		if g.GrantID == rawGrant.GrantID && (g.RemainingRedemptions == nil || *g.RemainingRedemptions != 1) {
+			t.Fatalf("missing stored item spent raw grant: %+v", g)
+		}
 	}
 
-	// With allow_missing=true, raw succeeds and missing own returns own_missing.
-	mixed := redeemItems(t, m, p, rawItem+","+missingOwn, true, 2048, http.StatusOK)
+	// With allow_missing=true, raw succeeds and the missing stored item returns stored_missing.
+	mixed := redeemItems(t, m, p, rawItem+","+missing, true, 66000, http.StatusOK)
 	if len(mixed) != 2 || mixed[0].Value == nil || *mixed[0].Value != rawTestValue ||
-		mixed[1].Value != nil || mixed[1].Error == nil || mixed[1].Error.Code != errcode.OwnMissing {
+		mixed[1].Value != nil || mixed[1].Error == nil || mixed[1].Error.Code != errcode.StoredMissing {
 		t.Fatalf("mixed allow_missing = %+v", mixed)
 	}
 }
 
 func TestTokenizeRetainedAllocationExactSize(t *testing.T) {
-	m, c := reloadTestCore(t, rawConfig())
-	p, owner := enrollTestPeer(t, m)
+	m, c := reloadTestCore(t, storedConfig())
+	p, _ := enrollTestPeer(t, m)
 
-	escapedVal := strings.Repeat("\x01", secretpolicy.MaxOwnTokenValueBytes)
-	unescapedVal := strings.Repeat("a", secretpolicy.MaxOwnTokenValueBytes)
-
+	escapedVal := strings.Repeat("\x01", secretpolicy.MaxStoredValueBytes)
 	encEscaped, _ := json.Marshal(map[string]string{"value": escapedVal})
-	encUnescaped, _ := json.Marshal(map[string]string{"value": unescapedVal})
 	if len(encEscaped) < 5*len(escapedVal) {
 		t.Fatalf("expected multi-x JSON expansion for escaped value, got %d bytes", len(encEscaped))
 	}
-
-	outEsc := tokenizePost(t, m, p, string(encEscaped), http.StatusOK)
-	outPlain := tokenizePost(t, m, p, string(encUnescaped), http.StatusOK)
-	idEsc := strings.TrimPrefix(outEsc.Ref, "gwref:own/")
-	idPlain := strings.TrimPrefix(outPlain.Ref, "gwref:own/")
+	idEsc, _ := storeSecret(t, m, p, escapedVal, "")
+	idPlain, _ := storeSecret(t, m, p, strings.Repeat("a", secretpolicy.MaxStoredValueBytes), "")
 
 	c.mu.Lock()
-	b := c.ownTokens[owner.ID()]
-	escSlice := b.tokens[idEsc]
-	plainSlice := b.tokens[idPlain]
-	charged := c.ownTokenBytes
+	escSlice, plainSlice, charged := c.stored[idEsc].value, c.stored[idPlain].value, c.storedBytes
 	c.mu.Unlock()
-
 	for name, sl := range map[string][]byte{"escaped": escSlice, "plain": plainSlice} {
-		if len(sl) != secretpolicy.MaxOwnTokenValueBytes || cap(sl) != secretpolicy.MaxOwnTokenValueBytes {
-			t.Fatalf("%s slice len=%d cap=%d, want exact %d", name, len(sl), cap(sl), secretpolicy.MaxOwnTokenValueBytes)
+		if len(sl) != secretpolicy.MaxStoredValueBytes || cap(sl) != secretpolicy.MaxStoredValueBytes {
+			t.Fatalf("%s slice len=%d cap=%d, want exact %d", name, len(sl), cap(sl), secretpolicy.MaxStoredValueBytes)
 		}
 	}
-	if charged != 2*secretpolicy.MaxOwnTokenValueBytes {
-		t.Fatalf("ownTokenBytes = %d, want %d", charged, 2*secretpolicy.MaxOwnTokenValueBytes)
+	if charged != 2*secretpolicy.MaxStoredValueBytes {
+		t.Fatalf("storedBytes = %d, want %d", charged, 2*secretpolicy.MaxStoredValueBytes)
 	}
 }
 
 func TestTokenizeGlobalByteBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		cfg := enrolled.Config(t, rawConfig(), time.Now())
-		m, c := reloadTestCore(t, cfg)
+		m, c := reloadTestCore(t, enrolled.Config(t, storedConfig(), time.Now()))
 		c.mu.Lock()
-		c.maxOwnTokenBytes = 100
+		c.maxStoredBytes = 100
 		c.mu.Unlock()
 
 		pA, ownerA := enrollTestPeer(t, m)
 		pB, _ := enrollTestPeer(t, m)
 
-		out1 := tokenizePost(t, m, pA, fmt.Sprintf(`{"value":%q}`, strings.Repeat("a", 60)), http.StatusOK)
-		out2 := tokenizePost(t, m, pA, fmt.Sprintf(`{"value":%q}`, strings.Repeat("b", 40)), http.StatusOK)
-		id1 := strings.TrimPrefix(out1.Ref, "gwref:own/")
-		id2 := strings.TrimPrefix(out2.Ref, "gwref:own/")
+		id1, _ := storeSecret(t, m, pA, strings.Repeat("a", 60), "")
+		id2, _ := storeSecret(t, m, pA, strings.Repeat("b", 40), "")
 
-		// Budget full: another identity is rejected without evicting A's live values.
-		rFull := control(m, t.Context(), pB, http.MethodPost, routeTokenize, `{"value":"x"}`)
-		if prob := controlProblem(t, rFull, http.StatusTooManyRequests); prob.Code != errcode.TokenizeCapacity {
+		// Budget full: another identity is refused without evicting A's values.
+		if prob := controlProblem(t, control(m, t.Context(), pB, http.MethodPost, routeTokenize, `{"value":"x"}`), http.StatusTooManyRequests); prob.Code != errcode.TokenizeCapacity {
 			t.Fatalf("global budget problem = %+v", prob)
 		}
-		resA := redeemItems(t, m, pA, fmt.Sprintf(`{"own":%q,"max_value_bytes":100}`, id1), false, 100, http.StatusOK)
-		if len(resA) != 1 || resA[0].Value == nil || *resA[0].Value != strings.Repeat("a", 60) {
-			t.Fatal("global budget rejection evicted live secret")
+		if redeemStored(t, m, pA, id1) != strings.Repeat("a", 60) {
+			t.Fatal("global budget rejection evicted a stored secret")
 		}
 
-		// Freeing A's 40-byte entry releases capacity for B.
-		if del := control(m, t.Context(), pA, http.MethodDelete, routeTokenize+"/"+id2, ""); del.Code != http.StatusNoContent {
+		// Deleting A's 40-byte secret frees capacity for B.
+		if del := deleteStored(m, t.Context(), pA, id2); del.Code != http.StatusNoContent {
 			t.Fatalf("delete status = %d", del.Code)
 		}
-		outB := tokenizePost(t, m, pB, fmt.Sprintf(`{"value":%q}`, strings.Repeat("c", 40)), http.StatusOK)
-		idB := strings.TrimPrefix(outB.Ref, "gwref:own/")
+		storeSecret(t, m, pB, strings.Repeat("c", 40), "")
 
-		// Revoking A releases A's remaining 60 bytes so B can store 60 more.
+		// Revoking A keeps A's secret, so the budget stays full; the owner
+		// deleting it frees the 60 bytes.
 		if err := m.RevokeIdentity(t.Context(), ownerA.ID(), concApprover, nil); err != nil {
 			t.Fatal(err)
 		}
-		outB2 := tokenizePost(t, m, pB, fmt.Sprintf(`{"value":%q}`, strings.Repeat("d", 60)), http.StatusOK)
-		idB2 := strings.TrimPrefix(outB2.Ref, "gwref:own/")
+		controlProblem(t, control(m, t.Context(), pB, http.MethodPost, routeTokenize, `{"value":"x"}`), http.StatusTooManyRequests)
+		if n, err := m.DeleteStoredSecrets(t.Context(), ownerA.ID(), "", concApprover, nil); err != nil || n != 1 {
+			t.Fatalf("DeleteStoredSecrets = %d, %v", n, err)
+		}
+		storeSecret(t, m, pB, strings.Repeat("d", 60), "")
 
-		// Delete all for B brings global byte count back to 0.
 		if del := control(m, t.Context(), pB, http.MethodDelete, routeTokenize, ""); del.Code != http.StatusNoContent {
 			t.Fatalf("delete all status = %d", del.Code)
 		}
 		c.mu.Lock()
-		remaining := c.ownTokenBytes
+		remaining, clients, creators := c.storedBytes, len(c.storedBytesByClient), len(c.storedByCreator)
 		c.mu.Unlock()
-		if remaining != 0 {
-			t.Fatalf("ownTokenBytes = %d after full cleanup, want 0 (refs %s, %s)", remaining, idB, idB2)
+		if remaining != 0 || clients != 0 || creators != 0 {
+			t.Fatalf("after full cleanup: bytes=%d clients=%d creators=%d", remaining, clients, creators)
 		}
 	})
 }
 
-func TestTokenizePreservedAcrossReleaseAllAndSessionLimitReduction(t *testing.T) {
-	cfg := enrolled.Config(t, rawConfig(), time.Now())
-	cfg.CredentialGroups["raw-manual"] = []string{"token:raw deploy"}
-	cfg.Access["raw-manual"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}
-	client := cfg.Clients[enrolled.Client]
-	client.MaxSessions = 2
-	cfg.Clients[enrolled.Client] = client
-
-	m, c := reloadTestCore(t, cfg)
-	pA, ownerA := enrollTestPeer(t, m)
-	pB, _ := enrollTestPeer(t, m)
-
-	// Both identities hold live grants; A also has a pending request and a tokenized secret.
-	out := tokenizePost(t, m, pA, `{"value":"survives-release-all"}`, http.StatusOK)
-	ownID := strings.TrimPrefix(out.Ref, "gwref:own/")
-	rawGrantA := rawRequest(t, m, pA, `{"permission":"token:raw","target":"deploy","max_redemptions":2}`, http.StatusOK).Pairs[0]
-	pendingA := rawRequest(t, m, pA, `{"permission":"token:raw","target":"deploy","max_redemptions":10}`, http.StatusOK)
-	if pendingA.Status != RequestPending {
-		t.Fatalf("expected pending request, got %+v", pendingA)
-	}
-	rawRequest(t, m, pB, `{"permission":"token:raw","target":"deploy","max_redemptions":2}`, http.StatusOK)
-
-	// Reduce max_sessions to 1 via config reload while both A and B are live.
-	next := *m.Config()
-	next.Clients = maps.Clone(next.Clients)
-	reduced := next.Clients[enrolled.Client]
-	reduced.MaxSessions = 1
-	next.Clients[enrolled.Client] = reduced
-	if err := m.applyConfig(c, &next, nil); err != nil {
-		t.Fatal(err)
-	}
-
-	c.mu.Lock()
-	oldSID := c.active[ownerA.ID()].id
-	rawBuf := c.ownTokens[ownerA.ID()].tokens[ownID]
-	c.mu.Unlock()
-
-	// A runs gw rm --all while B still occupies the sole max_sessions slot.
-	// Grants end without touching the pending request; gw clear cancels the pending
-	// request and ends the old session generation while A's tokenized secret survives.
-	rel := controlResult[releaseResult](t, control(m, t.Context(), pA, http.MethodPost, routeRelease, `{"all":true}`), http.StatusOK)
-	if len(rel.ReleasedGrantIDs) != 1 || rel.ReleasedGrantIDs[0] != rawGrantA.GrantID {
-		t.Fatalf("unexpected release --all result: %+v", rel)
-	}
-	cleared := controlResult[clearPendingResult](t, control(m, t.Context(), pA, http.MethodDelete, routeRequests, ""), http.StatusOK)
-	if len(cleared.CanceledRequestIDs) != 1 || cleared.CanceledRequestIDs[0] != pendingA.RequestID {
-		t.Fatalf("unexpected clear result: %+v", cleared)
-	}
-	if _, live := m.SessionLive(oldSID); live {
-		t.Fatal("release --all + clear did not end the old session generation")
-	}
-	controlProblem(t, control(m, t.Context(), pA, http.MethodPost, routeRawRedeem,
-		fmt.Sprintf(`{"items":[{"secret":"deploy","grant":%q,"max_value_bytes":64}],"available_value_bytes":64}`, rawGrantA.GrantID)), http.StatusForbidden)
-
-	res := redeemItems(t, m, pA, fmt.Sprintf(`{"own":%q,"max_value_bytes":64}`, ownID), false, 64, http.StatusOK)
-	if len(res) != 1 || res[0].Value == nil || *res[0].Value != "survives-release-all" {
-		t.Fatalf("release --all after max_sessions reduction lost tokenized secret: %+v", res)
-	}
-
-	// StatusSnapshot lists both B (active grant) and A (token-only with count 1).
-	snap, err := m.StatusSnapshot(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var viewA *SessionView
-	for i := range snap.Sessions {
-		if snap.Sessions[i].Identity.Name == ownerA.principal().Name() {
-			viewA = &snap.Sessions[i]
+// The creator's grants take their terms from tokenize.lifetimes: each
+// redemption restarts the idle timeout, the maximum ends them however they
+// are used, and the secret outlives them.
+func TestStoredCreatorGrantTerms(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := enrolled.Config(t, storedConfig(), time.Now())
+		cfg.Tokenize.Lifetimes = config.LifetimeBounds{
+			Idle: new(config.Lifetime(10 * time.Minute)),
+			Max:  new(config.Lifetime(25 * time.Minute)),
 		}
-	}
-	if viewA == nil || len(viewA.Grants) != 0 || viewA.PendingRequests != 0 || viewA.TokenizedSecrets != 1 {
-		t.Fatalf("unexpected snapshot for A after release --all: %+v", snap.Sessions)
-	}
-
-	// Owner revoking A via the Sessions UI clears A's remaining tokenized secret and zeroes it.
-	if err := m.RevokeIdentity(t.Context(), viewA.PrincipalID, concApprover, nil); err != nil {
-		t.Fatalf("RevokeIdentity(token-only A): %v", err)
-	}
-	for _, b := range rawBuf {
-		if b != 0 {
-			t.Fatal("RevokeIdentity did not zero token-only secret bytes")
-		}
-	}
-	controlProblem(t, control(m, t.Context(), pA, http.MethodPost, routeRawRedeem,
-		fmt.Sprintf(`{"items":[{"own":%q,"max_value_bytes":64}],"available_value_bytes":64}`, ownID)), http.StatusNotFound)
-	c.mu.Lock()
-	leftover := c.ownTokenBytes
-	c.mu.Unlock()
-	if leftover != 0 {
-		t.Fatalf("ownTokenBytes = %d after owner revoke, want 0", leftover)
-	}
-}
-
-func TestTokenizeCapExpiryRevokeRestartAndZeroing(t *testing.T) {
-	t.Run("per-identity cap of 64", func(t *testing.T) {
-		m := newConcManager(t, rawConfig())
+		m := newConcManager(t, cfg)
 		p, _ := enrollTestPeer(t, m)
+		id, out := storeSecret(t, m, p, "creator-terms", "")
+		start := time.Now()
 
-		refs := make([]string, 0, maxOwnTokensPerIdentity)
-		for i := range maxOwnTokensPerIdentity {
-			out := tokenizePost(t, m, p, fmt.Sprintf(`{"value":"val-%d"}`, i), http.StatusOK)
-			refs = append(refs, strings.TrimPrefix(out.Ref, "gwref:own/"))
+		terms := storedGrantTerms(t, m, p)
+		redeem := terms["token:redeem bxref:stored/"+id]
+		if redeem.Lifetime != "default" || redeem.AccessDuration != "10m" || redeem.MaxLifetime != "25m" || !redeem.Refresh ||
+			redeem.ExpiresAt == nil || !redeem.ExpiresAt.Equal(start.Add(10*time.Minute)) || !out.GrantsExpireAt.Equal(start.Add(10*time.Minute)) ||
+			redeem.Deadline == nil || !redeem.Deadline.Equal(start.Add(25*time.Minute)) {
+			t.Fatalf("creator redeem grant = %+v (output %+v)", redeem, out)
 		}
-		// 65th fails with 429 tokenize_limit.
-		r65 := control(m, t.Context(), p, http.MethodPost, routeTokenize, `{"value":"overflow"}`)
-		if prob := controlProblem(t, r65, http.StatusTooManyRequests); prob.Code != errcode.TokenizeLimit {
-			t.Fatalf("65th tokenize problem = %+v", prob)
+
+		// Each redemption restarts the idle timeout.
+		for range 2 {
+			time.Sleep(8 * time.Minute)
+			redeemStored(t, m, p, id)
 		}
-		// Deleting one frees a slot.
-		if res := control(m, t.Context(), p, http.MethodDelete, routeTokenize+"/"+refs[0], ""); res.Code != http.StatusNoContent {
-			t.Fatalf("delete status = %d", res.Code)
+		if got := storedGrantTerms(t, m, p)["token:redeem bxref:stored/"+id]; got.ExpiresAt == nil || !got.ExpiresAt.Equal(start.Add(25*time.Minute)) {
+			t.Fatalf("after redemptions at 8m and 16m the grant = %+v, want expiry at 25m (capped by the maximum)", got)
 		}
-		tokenizePost(t, m, p, `{"value":"val-new"}`, http.StatusOK)
+		// The unused token:delete grant ended after 10 idle minutes.
+		if _, ok := storedGrantTerms(t, m, p)["token:delete bxref:stored/"+id]; ok {
+			t.Fatal("the unused token:delete grant outlived its idle timeout")
+		}
+
+		// The maximum ends the redeem grant however it is used.
+		time.Sleep(8 * time.Minute)
+		redeemStored(t, m, p, id)
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		requireStoredNeed(t, redeemStoredProblem(t, m, p, id, http.StatusForbidden), secretpolicy.PermTokenRedeem, id)
+
+		// The secret outlives both grants; getting access back needs a
+		// human's approval.
+		if views, err := m.StoredSecrets(t.Context()); err != nil || len(views) != 1 || len(views[0].Grants) != 0 {
+			t.Fatalf("StoredSecrets = %+v, %v", views, err)
+		}
+		sub := rawRequest(t, m, p, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, id), http.StatusOK)
+		if sub.Status != RequestPending {
+			t.Fatalf("creator re-request = %+v, want pending", sub)
+		}
 	})
+}
 
-	t.Run("expiry cutoff revoke lock and restart", func(t *testing.T) {
-		for _, mode := range []string{"leaf expiry", "revoke identity", "revoke all", "cutoff", "lock", "restart"} {
-			t.Run(mode, func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					cfg := enrolled.Config(t, rawConfig(), time.Now())
-					m, c := reloadTestCore(t, cfg)
-					p, owner := enrollTestPeer(t, m)
+// A grant on another agent's stored secret is an ordinary grant: asked
+// for with the reference, approved by a human who sees who stored it and
+// its description, with the usual lifetimes and revocation; the owner
+// deleting the secret ends it.
+func TestStoredShareRequestApproveRedeemRevoke(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		log := auditlog.New(&logs, 200)
+		cfg := enrolled.Config(t, storedConfig(), time.Now())
+		cfg.Access["stored"].Lifetimes = config.LifetimeBounds{Idle: new(config.Lifetime(10 * time.Minute)), Max: new(config.Lifetime(time.Hour))}
+		m, err := newTestManager(t, cfg, log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Close() })
+		pA, ownerA := enrollTestPeer(t, m)
+		pB, ownerB := enrollTestPeer(t, m)
+		id, _ := storeSecret(t, m, pA, storedCanary, "ShareDescription for the db")
 
-					out := tokenizePost(t, m, p, `{"value":"ephemeral-secret-canary"}`, http.StatusOK)
-					ownID := strings.TrimPrefix(out.Ref, "gwref:own/")
-					c.mu.Lock()
-					b := c.ownTokens[owner.ID()]
-					rawBuf := b.tokens[ownID]
-					c.mu.Unlock()
+		// A reference that names no stored secret is refused without a
+		// request; so is anything but a full reference.
+		missing := strings.Repeat("0", 32)
+		r := control(m, t.Context(), pB, http.MethodPost, routeRequests,
+			fmt.Sprintf(`{"pairs":[{"permission":"token:redeem","target":"bxref:stored/%s"}]}`, missing))
+		if prob := controlProblem(t, r, http.StatusBadRequest); len(prob.Pairs) != 1 || prob.Pairs[0].Code != errcode.StoredMissing {
+			t.Fatalf("request for a missing ref = %+v", prob)
+		}
+		for _, target := range []string{id, "bxref:own/" + id} {
+			r := control(m, t.Context(), pB, http.MethodPost, routeRequests, fmt.Sprintf(`{"pairs":[{"permission":"token:redeem","target":%q}]}`, target))
+			if prob := controlProblem(t, r, http.StatusBadRequest); len(prob.Pairs) != 1 || prob.Pairs[0].Code != errcode.InvalidPair {
+				t.Fatalf("request for %q = %+v", target, prob)
+			}
+		}
 
-					wantStatus := http.StatusNotFound
-					var err error
-					switch mode {
-					case "leaf expiry":
-						time.Sleep(time.Until(owner.principal().NotAfter()) + time.Second)
-						synctest.Wait()
-						wantStatus = http.StatusUnauthorized
-					case "revoke identity":
-						err = m.RevokeIdentity(t.Context(), owner.ID(), concApprover, nil)
-					case "revoke all":
-						_, err = m.RevokeAll(t.Context(), concApprover, nil)
-					case "cutoff":
-						next := *m.Config()
-						next.Clients = maps.Clone(next.Clients)
-						client := next.Clients[enrolled.Client]
-						client.IdentitiesNotBefore = config.NewUTCTimestamp(owner.principal().EnrolledAt())
-						next.Clients[enrolled.Client] = client
-						err = m.applyConfig(c, &next, nil)
-						wantStatus = http.StatusForbidden
-					case "lock":
-						m.enrollment.Lock()
-						wantStatus = http.StatusServiceUnavailable
-					case "restart":
-						if err := m.Close(); err != nil {
-							t.Fatal(err)
-						}
-						restarted, err := NewUnlocked(cfg, nil)
-						if err != nil {
-							t.Fatal(err)
-						}
-						defer restarted.Close()
-						m = restarted
+		sub := rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, id), http.StatusOK)
+		if sub.Status != RequestPending || sub.Pairs[0].AccessDuration != "10m" || sub.Pairs[0].MaxLifetime != "1h" {
+			t.Fatalf("share request = %+v", sub)
+		}
+		view, err := m.ApprovePageView(t.Context(), sub.PendingID)
+		if err != nil || len(view.PairViews) != 1 || view.PairViews[0].StoredBy != ownerA.principal().Name() ||
+			view.PairViews[0].StoredDescription != "ShareDescription for the db" || view.PairViews[0].StoredGone {
+			t.Fatalf("approval view = %+v, %v", view, err)
+		}
+		approveRequest(t, m, sub.PendingID)
+		if redeemStored(t, m, pB, id) != storedCanary {
+			t.Fatal("approved share did not redeem")
+		}
+		// The share grant is redeem only.
+		requireStoredNeed(t, controlProblem(t, deleteStored(m, t.Context(), pB, id), http.StatusForbidden), secretpolicy.PermTokenDelete, id)
+
+		// Each redemption restarts its idle timeout.
+		for range 2 {
+			time.Sleep(8 * time.Minute)
+			redeemStored(t, m, pB, id)
+		}
+		time.Sleep(11 * time.Minute)
+		synctest.Wait()
+		requireStoredNeed(t, redeemStoredProblem(t, m, pB, id, http.StatusForbidden), secretpolicy.PermTokenRedeem, id)
+
+		// An explicit lifetime within the maximum, then revocation.
+		sub = rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s","lifetime":"45m","refresh":false}`, id), http.StatusOK)
+		if sub.Pairs[0].AccessDuration != "45m" || sub.Pairs[0].Refresh {
+			t.Fatalf("explicit lifetime request = %+v", sub)
+		}
+		rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s","lifetime":"2h"}`, id), http.StatusBadRequest)
+		approveRequest(t, m, sub.PendingID)
+		time.Sleep(30 * time.Minute)
+		redeemStored(t, m, pB, id)
+		snap, err := m.StatusSnapshot(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sessionB, grantB string
+		for _, s := range snap.Sessions {
+			if s.PrincipalID == ownerB.ID() && len(s.Grants) == 1 {
+				sessionB, grantB = s.ID, s.Grants[0].ID
+			}
+		}
+		if err := m.RevokeGrant(t.Context(), sessionB, grantB, concApprover, nil); err != nil {
+			t.Fatal(err)
+		}
+		requireStoredNeed(t, redeemStoredProblem(t, m, pB, id, http.StatusForbidden), secretpolicy.PermTokenRedeem, id)
+
+		// Shared again; the owner deleting the secret ends every grant on it.
+		sub = rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, id), http.StatusOK)
+		approveRequest(t, m, sub.PendingID)
+		redeemStored(t, m, pB, id)
+		if del := deleteStored(m, t.Context(), pA, id); del.Code != http.StatusNoContent {
+			t.Fatalf("owner delete = %d", del.Code)
+		}
+		if terms := storedGrantTerms(t, m, pB); len(terms) != 0 {
+			t.Fatalf("B's grants after the owner deleted the secret = %+v", terms)
+		}
+		if prob := redeemStoredProblem(t, m, pB, id, http.StatusNotFound); prob.Code != errcode.StoredMissing {
+			t.Fatalf("redeem after delete = %+v", prob)
+		}
+
+		// A pending request whose secret is deleted cannot be approved.
+		id2, _ := storeSecret(t, m, pA, "second", "")
+		sub = rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, id2), http.StatusOK)
+		ctx := approveCtxWithTerms(context.Background(), m, sub.PendingID)
+		if del := deleteStored(m, t.Context(), pA, id2); del.Code != http.StatusNoContent {
+			t.Fatalf("delete = %d", del.Code)
+		}
+		if view, err := m.ApprovePageView(t.Context(), sub.PendingID); err != nil || !view.PairViews[0].StoredGone {
+			t.Fatalf("approval view after delete = %+v, %v", view, err)
+		}
+		if _, err := m.ApproveRequest(ctx, sub.PendingID, concApprover, nil); !errors.Is(err, ErrStoredSecretGone) {
+			t.Fatalf("approving a deleted secret: %v", err)
+		}
+
+		// The audit log names the reference, owner, requester and approver
+		// of each share, and never the description or the value.
+		var shared, deleted int
+		for _, e := range log.Tail() {
+			attrs := map[string]string{}
+			for _, a := range e.Attrs {
+				attrs[a.Key] = a.Value
+			}
+			raw, _ := json.Marshal(e)
+			if bytes.Contains(raw, []byte("ShareDescription")) || bytes.Contains(raw, []byte("StoredSecretCanary")) {
+				t.Fatalf("audit entry holds the description or value: %s", raw)
+			}
+			switch e.Message {
+			case "stored_secret_shared":
+				if attrs["ref"] == id && attrs["owner"] == ownerA.ID() && attrs["principal_id"] == ownerB.ID() && attrs["actor"] == concApprover && attrs["permission"] == "token:redeem" {
+					shared++
+				}
+			case "stored_secret_deleted":
+				if attrs["ref"] == id && attrs["owner"] == ownerA.ID() && attrs["principal_id"] == ownerA.ID() && strings.HasPrefix(attrs["grant"], "gr_") {
+					deleted++
+				}
+			}
+		}
+		if shared != 3 || deleted != 1 {
+			t.Fatalf("audit: %d stored_secret_shared and %d stored_secret_deleted entries for the secret, want 3 and 1:\n%s", shared, deleted, logs.String())
+		}
+	})
+}
+
+// Revoking an agent or Revoke All ends grants, including grants on stored
+// secrets, but keeps the secrets; the creator needs a human's approval to
+// use them again. A secret also outlives its creator's enrollment.
+func TestStoredSecretsSurviveRevokeAndEnrollmentEnd(t *testing.T) {
+	for _, mode := range []string{"revoke identity", "revoke all", "release all", "leaf expiry"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m, c := reloadTestCore(t, enrolled.Config(t, storedConfig(), time.Now()))
+				pA, ownerA := enrollTestPeer(t, m)
+				id, _ := storeSecret(t, m, pA, "survivor", "")
+				// Another agent holds an approved grant on it.
+				pB, _ := enrollTestPeer(t, m)
+				approveRequest(t, m, rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, id), http.StatusOK).PendingID)
+
+				switch mode {
+				case "revoke identity":
+					if err := m.RevokeIdentity(t.Context(), ownerA.ID(), concApprover, nil); err != nil {
+						t.Fatal(err)
 					}
+				case "revoke all":
+					if _, err := m.RevokeAll(t.Context(), concApprover, nil); err != nil {
+						t.Fatal(err)
+					}
+				case "release all":
+					controlResult[releaseResult](t, control(m, t.Context(), pA, http.MethodPost, routeRelease, `{"all":true}`), http.StatusOK)
+				case "leaf expiry":
+					time.Sleep(time.Until(ownerA.principal().NotAfter()) + time.Second)
+					synctest.Wait()
+				}
+
+				views, err := m.StoredSecrets(t.Context())
+				if err != nil || len(views) != 1 || views[0].Ref != "bxref:stored/"+id {
+					t.Fatalf("StoredSecrets after %s = %+v, %v", mode, views, err)
+				}
+				c.mu.Lock()
+				value := string(c.stored[id].value)
+				c.mu.Unlock()
+				if value != "survivor" {
+					t.Fatalf("value after %s = %q", mode, value)
+				}
+				if mode == "leaf expiry" {
+					// Every certificate of that time has expired; an agent
+					// enrolled now can still be granted the secret.
+					pC, _ := enrollTestPeer(t, m)
+					approveRequest(t, m, rawRequest(t, m, pC, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, id), http.StatusOK).PendingID)
+					if redeemStored(t, m, pC, id) != "survivor" {
+						t.Fatal("a secret that outlived its creator's enrollment did not redeem")
+					}
+					return
+				}
+				requireStoredNeed(t, redeemStoredProblem(t, m, pA, id, http.StatusForbidden), secretpolicy.PermTokenRedeem, id)
+				requireStoredNeed(t, controlProblem(t, deleteStored(m, t.Context(), pA, id), http.StatusForbidden), secretpolicy.PermTokenDelete, id)
+				if sub := rawRequest(t, m, pA, fmt.Sprintf(`{"permission":"token:delete","target":"bxref:stored/%s"}`, id), http.StatusOK); sub.Status != RequestPending {
+					t.Fatalf("creator re-request after %s = %+v, want pending", mode, sub)
+				}
+				if mode == "revoke all" {
+					requireStoredNeed(t, redeemStoredProblem(t, m, pB, id, http.StatusForbidden), secretpolicy.PermTokenRedeem, id)
+				} else {
+					redeemStored(t, m, pB, id)
+				}
+			})
+		})
+	}
+}
+
+// Stored secrets live in memory only: locking or restarting Baxter
+// wipes them.
+func TestStoredSecretsWipedOnLockAndRestart(t *testing.T) {
+	for _, mode := range []string{"lock", "restart"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg := enrolled.Config(t, storedConfig(), time.Now())
+				m, c := reloadTestCore(t, cfg)
+				p, _ := enrollTestPeer(t, m)
+				id, _ := storeSecret(t, m, p, "ephemeral-secret-canary", "")
+				c.mu.Lock()
+				rawBuf := c.stored[id].value
+				c.mu.Unlock()
+
+				wantStatus := http.StatusServiceUnavailable
+				switch mode {
+				case "lock":
+					m.enrollment.Lock()
+				case "restart":
+					if err := m.Close(); err != nil {
+						t.Fatal(err)
+					}
+					restarted, err := NewUnlocked(cfg, nil)
 					if err != nil {
 						t.Fatal(err)
 					}
-
-					// Backing slice must be zeroed and byte budget released.
-					for _, b := range rawBuf {
-						if b != 0 {
-							t.Fatalf("mode %s did not zero stored secret bytes", mode)
-						}
+					defer restarted.Close()
+					m = restarted
+					wantStatus = http.StatusNotFound
+				}
+				for _, b := range rawBuf {
+					if b != 0 {
+						t.Fatalf("%s did not zero stored secret bytes", mode)
 					}
-					c.mu.Lock()
-					used := c.ownTokenBytes
-					c.mu.Unlock()
-					if used != 0 {
-						t.Fatalf("mode %s left ownTokenBytes = %d, want 0", mode, used)
-					}
-
-					r := control(m, t.Context(), p, http.MethodPost, routeRawRedeem,
-						fmt.Sprintf(`{"items":[{"own":%q,"max_value_bytes":64}],"available_value_bytes":64}`, ownID))
-					controlProblem(t, r, wantStatus)
-				})
+				}
+				c.mu.Lock()
+				used, left := c.storedBytes, len(c.stored)
+				c.mu.Unlock()
+				if used != 0 || left != 0 {
+					t.Fatalf("%s left %d secrets, %d bytes", mode, left, used)
+				}
+				redeemStoredProblem(t, m, p, id, wantStatus)
 			})
-		}
-	})
+		})
+	}
 }
 
-func TestTokenizeNeverLoggedAuditedOrShownAndDoesNotMutateResponses(t *testing.T) {
-	const secret = "NeverLogOrShowCanary-7f3a91"
-	cfg := enrolled.Config(t, rawConfig(), time.Now())
+// A reload keeps the creator's grants (no access rule covers them) and
+// revokes share grants the new policy no longer allows.
+func TestStoredGrantsOnReload(t *testing.T) {
+	m, c := reloadTestCore(t, enrolled.Config(t, storedConfig(), time.Now()))
+	pA, _ := enrollTestPeer(t, m)
+	pB, _ := enrollTestPeer(t, m)
+	id, _ := storeSecret(t, m, pA, "reload-survivor", "")
+	approveRequest(t, m, rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, id), http.StatusOK).PendingID)
 
-	var logs bytes.Buffer
-	log := auditlog.New(&logs, 64)
-	m, err := NewUnlocked(cfg, log)
+	next := *m.Config()
+	next.CredentialGroups = maps.Clone(next.CredentialGroups)
+	next.Access = maps.Clone(next.Access)
+	delete(next.CredentialGroups, "stored")
+	delete(next.Access, "stored")
+	if err := m.applyConfig(c, &next, nil); err != nil {
+		t.Fatal(err)
+	}
+	redeemStored(t, m, pA, id)
+	if len(storedGrantTerms(t, m, pA)) != 2 {
+		t.Fatal("reload ended the creator's grants")
+	}
+	redeemStoredProblem(t, m, pB, id, http.StatusForbidden)
+}
+
+// GET /gw/v1/tokenize lists what the caller stored or holds a grant on,
+// with every live grant and when it ends, never values; other agents'
+// grant IDs are left out.
+func TestTokenizeList(t *testing.T) {
+	m := newConcManager(t, storedConfig())
+	pA, ownerA := enrollTestPeer(t, m)
+	pB, ownerB := enrollTestPeer(t, m)
+	pC, _ := enrollTestPeer(t, m)
+	idA, outA := storeSecret(t, m, pA, "list-a", "Shared one")
+	idOther, _ := storeSecret(t, m, pC, "list-c", "not shared")
+	approveRequest(t, m, rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, idA), http.StatusOK).PendingID)
+	redeemStored(t, m, pB, idA)
+
+	listA := listStored(t, m, pA)
+	if len(listA) != 1 || listA[0].Ref != "bxref:stored/"+idA || listA[0].StoredBy != ownerA.principal().Name() ||
+		listA[0].Description != "Shared one" || listA[0].Size != len("list-a") || listA[0].LastUsedAt.IsZero() || len(listA[0].Grants) != 3 {
+		t.Fatalf("A's list = %+v", listA)
+	}
+	for _, g := range listA[0].Grants {
+		mine := g.Agent == ownerA.principal().Name()
+		if mine != g.Creator || mine != (g.GrantID != "") || g.ExpiresAt.IsZero() || !g.Refresh ||
+			(!mine && (g.Agent != ownerB.principal().Name() || g.Permission != secretpolicy.PermTokenRedeem)) {
+			t.Fatalf("A's view of grant %+v", g)
+		}
+		if mine && g.GrantID != outA.RedeemGrant && g.GrantID != outA.DeleteGrant {
+			t.Fatalf("A's grant id %q", g.GrantID)
+		}
+	}
+	listB := listStored(t, m, pB)
+	if len(listB) != 1 || listB[0].Ref != "bxref:stored/"+idA || len(listB[0].Grants) != 3 {
+		t.Fatalf("B's list = %+v", listB)
+	}
+	raw := control(m, t.Context(), pB, http.MethodGet, routeTokenize, "").Body.String()
+	for _, forbidden := range []string{"list-a", "list-c", idOther, outA.RedeemGrant, outA.DeleteGrant} {
+		if strings.Contains(raw, forbidden) {
+			t.Fatalf("B's list holds %q: %s", forbidden, raw)
+		}
+	}
+	if controlProblem(t, control(m, t.Context(), pA, http.MethodGet, routeTokenize+"?all=1", ""), http.StatusBadRequest).Code != errcode.InvalidQuery {
+		t.Fatal("list accepted a query")
+	}
+}
+
+// The owner UI lists every stored secret with its grants and deletes one
+// or all of an agent's secrets with gateway:revoke; values never leave.
+func TestStoredSecretsOwnerView(t *testing.T) {
+	// Owner actions are logged asynchronously: the writer must be safe to
+	// read while the drainer writes.
+	logs := &lockedBuffer{}
+	log := auditlog.New(logs, 100)
+	m, err := newTestManager(t, enrolled.Config(t, storedConfig(), time.Now()), log)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
+	pA, ownerA := enrollTestPeer(t, m)
+	pB, ownerB := enrollTestPeer(t, m)
+	idA1, _ := storeSecret(t, m, pA, "OwnerViewValue-a1", "first")
+	idA2, _ := storeSecret(t, m, pA, "OwnerViewValue-a2", "")
+	idB, _ := storeSecret(t, m, pB, "OwnerViewValue-b", "")
+	approveRequest(t, m, rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, idA1), http.StatusOK).PendingID)
 
-	p, _ := enrollTestPeer(t, m)
-	out := tokenizePost(t, m, p, fmt.Sprintf(`{"value":%q}`, secret), http.StatusOK)
-	ownID := strings.TrimPrefix(out.Ref, "gwref:own/")
-	// Store a short common word ("gw") to verify docs and provider outputs stay untouched.
-	tokenizePost(t, m, p, `{"value":"gw"}`, http.StatusOK)
-
-	// Redeem via raw/redeem.
-	redeemItems(t, m, p, fmt.Sprintf(`{"own":%q,"max_value_bytes":1024}`, ownID), false, 1024, http.StatusOK)
-
-	// Capabilities never expose stored values or refs.
-	capsResp := control(m, t.Context(), p, http.MethodGet, routeCapabilities, "")
-	if capsResp.Code != http.StatusOK {
-		t.Fatalf("capabilities status = %d", capsResp.Code)
+	views, err := m.StoredSecrets(t.Context())
+	if err != nil || len(views) != 3 {
+		t.Fatalf("StoredSecrets = %+v, %v", views, err)
 	}
-	for _, forbidden := range []string{secret, ownID} {
-		if strings.Contains(capsResp.Body.String(), forbidden) {
-			t.Fatalf("capabilities leaked %q", forbidden)
-		}
+	raw, _ := json.Marshal(views)
+	if bytes.Contains(raw, []byte("OwnerViewValue")) {
+		t.Fatal("the owner view holds a value")
 	}
-
-	// StatusSnapshot reports only the count (2), never refs/values.
-	snap, err := m.StatusSnapshot(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(snap.Sessions) != 1 || snap.Sessions[0].TokenizedSecrets != 2 {
-		t.Fatalf("StatusSnapshot sessions = %+v, want 1 session with TokenizedSecrets=2", snap.Sessions)
-	}
-	snapJSON, _ := json.Marshal(snap)
-	for _, forbidden := range []string{secret, ownID} {
-		if bytes.Contains(snapJSON, []byte(forbidden)) {
-			t.Fatalf("StatusSnapshot leaked %q", forbidden)
-		}
+	first := views[slices.IndexFunc(views, func(v StoredSecretView) bool { return v.Ref == "bxref:stored/"+idA1 })]
+	if first.CreatorID != ownerA.ID() || first.Description != "first" || len(first.Grants) != 3 ||
+		!slices.ContainsFunc(first.Grants, func(g StoredGrantView) bool { return g.PrincipalID == ownerB.ID() && !g.Creator }) {
+		t.Fatalf("owner view of the shared secret = %+v", first)
 	}
 
-	// Static docs and provider responses are not mutated by stored tokens.
-	docsResp := control(m, t.Context(), p, http.MethodGet, routeDocs+"tokenize", "")
-	if docsResp.Code != http.StatusOK || !strings.Contains(docsResp.Body.String(), "gw tokenize") || strings.Contains(docsResp.Body.String(), "[REDACTED]") {
-		t.Fatalf("docs response was unexpectedly altered: %s", docsResp.Body.String())
+	if _, err := m.DeleteStoredSecrets(t.Context(), ownerA.ID(), idA1, "mallory", nil); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("delete without gateway:revoke: %v", err)
 	}
-	const providerRoute = "/gw/v1/github/test-echo"
-	handler := m.AgentHandler(map[string]AgentOperation{
-		providerRoute: func(w http.ResponseWriter, r *http.Request, _ Identity) int {
-			return jsonResponse(w, http.StatusOK, map[string]any{"body": "gw pr view"})
-		},
-	})
-	req := httptest.NewRequest(http.MethodPost, enrolled.Origin+providerRoute, strings.NewReader(`{}`))
-	req.TLS = p.TLS
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"gw pr view"`) {
-		t.Fatalf("provider response was unexpectedly altered: %s", rec.Body.String())
+	if n, err := m.DeleteStoredSecrets(t.Context(), ownerA.ID(), idA1, concApprover, nil); err != nil || n != 1 {
+		t.Fatalf("delete one = %d, %v", n, err)
 	}
-
-	// Delete the secret and verify audit logs and tail never recorded secret or ref.
-	if del := control(m, t.Context(), p, http.MethodDelete, routeTokenize+"/"+ownID, ""); del.Code != http.StatusNoContent {
-		t.Fatalf("delete status = %d", del.Code)
+	if terms := storedGrantTerms(t, m, pB); len(terms) != 2 {
+		t.Fatalf("B's grants after the owner deleted A's secret = %+v", terms)
 	}
-	allLogs := logs.String()
-	for _, forbidden := range []string{secret, ownID} {
-		if strings.Contains(allLogs, forbidden) {
-			t.Fatalf("audit log stream leaked %q:\n%s", forbidden, allLogs)
-		}
+	if n, err := m.DeleteStoredSecrets(t.Context(), ownerA.ID(), "", concApprover, nil); err != nil || n != 1 {
+		t.Fatalf("delete all of A = %d, %v", n, err)
 	}
-	for _, entry := range log.Tail() {
-		rawEntry, _ := json.Marshal(entry)
-		for _, forbidden := range []string{secret, ownID} {
-			if bytes.Contains(rawEntry, []byte(forbidden)) {
-				t.Fatalf("audit tail leaked %q: %s", forbidden, rawEntry)
+	if n, err := m.DeleteStoredSecrets(t.Context(), ownerA.ID(), idA2, concApprover, nil); err != nil || n != 0 {
+		t.Fatalf("deleting a deleted secret = %d, %v", n, err)
+	}
+	views, _ = m.StoredSecrets(t.Context())
+	if len(views) != 1 || views[0].Ref != "bxref:stored/"+idB {
+		t.Fatalf("after deletes = %+v", views)
+	}
+	// Owner actions are logged asynchronously.
+	var byOwner int
+	for deadline := time.Now().Add(5 * time.Second); byOwner != 2 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		byOwner = 0
+		for _, e := range log.Tail() {
+			if e.Message == "stored_secret_deleted_by_owner" {
+				byOwner++
 			}
 		}
 	}
+	if byOwner != 2 || strings.Contains(logs.String(), "OwnerViewValue") || strings.Contains(logs.String(), `"first"`) {
+		t.Fatalf("audit: %d owner deletes\n%s", byOwner, logs.String())
+	}
+}
+
+func TestTokenizeCapPerIdentity(t *testing.T) {
+	m := newConcManager(t, storedConfig())
+	p, _ := enrollTestPeer(t, m)
+	ids := make([]string, 0, maxStoredPerIdentity)
+	for i := range maxStoredPerIdentity {
+		id, _ := storeSecret(t, m, p, fmt.Sprintf("val-%d", i), "")
+		ids = append(ids, id)
+	}
+	if prob := controlProblem(t, control(m, t.Context(), p, http.MethodPost, routeTokenize, `{"value":"overflow"}`), http.StatusTooManyRequests); prob.Code != errcode.TokenizeLimit {
+		t.Fatalf("65th tokenize problem = %+v", prob)
+	}
+	if res := deleteStored(m, t.Context(), p, ids[0]); res.Code != http.StatusNoContent {
+		t.Fatalf("delete status = %d", res.Code)
+	}
+	storeSecret(t, m, p, "val-new", "")
 }
 
 type blockingBodyReader struct {
@@ -562,383 +880,40 @@ func (b *blockingBodyReader) Read(p []byte) (int, error) {
 	return b.r.Read(p)
 }
 
-func TestTokenizeRevokeIdentityRacesAndTransitions(t *testing.T) {
-	t.Run("session removed between snapshot and revoke", func(t *testing.T) {
-		cfg := rawConfig()
-		cfg.SSH = concConfig(t).SSH
-		m, c := reloadTestCore(t, enrolled.Config(t, cfg, time.Now()))
-		p, owner := enrollTestPeer(t, m)
-
-		out := tokenizePost(t, m, p, `{"value":"survives-release"}`, http.StatusOK)
-		ownID := strings.TrimPrefix(out.Ref, "gwref:own/")
-		rawRequest(t, m, p, `{"permission":"token:raw","target":"deploy","max_redemptions":2}`, http.StatusOK)
-
-		snap, err := m.StatusSnapshot(t.Context())
-		if err != nil || len(snap.Sessions) != 1 || snap.Sessions[0].PrincipalID != owner.ID() {
-			t.Fatalf("initial snapshot = %+v, err=%v", snap, err)
-		}
-		targetPrincipal := snap.Sessions[0].PrincipalID
-
-		c.mu.Lock()
-		rawBuf := c.ownTokens[owner.ID()].tokens[ownID]
-		c.mu.Unlock()
-
-		// Release ends the session before owner clicks "End current access".
-		controlResult[releaseResult](t, control(m, t.Context(), p, http.MethodPost, routeRelease, `{"all":true}`), http.StatusOK)
-		if err := m.RevokeIdentity(t.Context(), targetPrincipal, concApprover, nil); err != nil {
-			t.Fatalf("RevokeIdentity after session removal: %v", err)
-		}
-		for _, b := range rawBuf {
-			if b != 0 {
-				t.Fatal("RevokeIdentity did not zero surviving token after session removal")
-			}
-		}
-		controlProblem(t, control(m, t.Context(), p, http.MethodPost, routeRawRedeem,
-			fmt.Sprintf(`{"items":[{"own":%q,"max_value_bytes":64}],"available_value_bytes":64}`, ownID)), http.StatusNotFound)
-	})
-
-	t.Run("session added between snapshot and revoke", func(t *testing.T) {
-		cfg := rawConfig()
-		cfg.SSH = concConfig(t).SSH
-		cfg.CredentialGroups["raw-review"] = []string{"token:raw deploy"}
-		cfg.Access["raw-review"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}
-		m, c := reloadTestCore(t, enrolled.Config(t, cfg, time.Now()))
-		p, owner := enrollTestPeer(t, m)
-
-		out := tokenizePost(t, m, p, `{"value":"token-only-at-render"}`, http.StatusOK)
-		ownID := strings.TrimPrefix(out.Ref, "gwref:own/")
-
-		// Snapshot rendered when identity only has own tokens (no session ID).
-		snap, err := m.StatusSnapshot(t.Context())
-		if err != nil || len(snap.Sessions) != 1 || snap.Sessions[0].ID != "" || snap.Sessions[0].PrincipalID != owner.ID() {
-			t.Fatalf("token-only snapshot = %+v, err=%v", snap, err)
-		}
-		targetPrincipal := snap.Sessions[0].PrincipalID
-
-		// Before owner clicks, identity acquires grant, pending request, and SSH cert.
-		grantRes := rawRequest(t, m, p, `{"permission":"token:raw","target":"deploy","max_redemptions":2}`, http.StatusOK)
-		pendingRes := rawRequest(t, m, p, `{"permission":"token:raw","target":"deploy","max_redemptions":10}`, http.StatusOK)
-		if pendingRes.Status != RequestPending {
-			t.Fatalf("expected pending request, got %+v", pendingRes)
-		}
-		controlResult[sshCertResponse](t, control(m, t.Context(), p, http.MethodPost, routeSSHCert,
-			fmt.Sprintf(`{"public_key":%q}`, concUserPubKey(t))), http.StatusOK)
-
-		c.mu.Lock()
-		sid := c.active[owner.ID()].id
-		rawBuf := c.ownTokens[owner.ID()].tokens[ownID]
-		c.mu.Unlock()
-		liveCh, live := m.SessionLive(sid)
-		if !live {
-			t.Fatal("expected live session before RevokeIdentity")
-		}
-
-		// Owner clicks "End current access" using the PrincipalID from the token-only render.
-		if err := m.RevokeIdentity(t.Context(), targetPrincipal, concApprover, nil); err != nil {
-			t.Fatalf("RevokeIdentity after session addition: %v", err)
-		}
-		if _, stillLive := m.SessionLive(sid); stillLive || !isClosed(liveCh) {
-			t.Fatal("RevokeIdentity left session/SSH authority live")
-		}
-		for _, b := range rawBuf {
-			if b != 0 {
-				t.Fatal("RevokeIdentity did not zero own token")
-			}
-		}
-		controlProblem(t, control(m, t.Context(), p, http.MethodPost, routeRawRedeem,
-			fmt.Sprintf(`{"items":[{"secret":"deploy","grant":%q,"max_value_bytes":64}],"available_value_bytes":64}`, grantRes.Pairs[0].GrantID)), http.StatusForbidden)
-		controlProblem(t, control(m, t.Context(), p, http.MethodPost, routeRawRedeem,
-			fmt.Sprintf(`{"items":[{"own":%q,"max_value_bytes":64}],"available_value_bytes":64}`, ownID)), http.StatusNotFound)
-		assertPendingDeleted(t, m, pendingRes.RequestID)
-	})
-
-	t.Run("token-only identity with in-flight requests racing revoke", func(t *testing.T) {
-		repoEntered := make(chan struct{})
-		repoRelease := make(chan struct{})
-		var repoOnce sync.Once
-		resolver := func(ctx context.Context, slug string) (int64, error) {
-			repoOnce.Do(func() { close(repoEntered) })
-			select {
-			case <-ctx.Done():
-				return 0, ctx.Err()
-			case <-repoRelease:
-				return 42, nil
-			}
-		}
-		cfg := enrolled.Config(t, concConfig(t), time.Now())
-		m, err := NewUnlocked(cfg, nil, WithGitHubRepoResolver(resolver))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer m.Close()
-		p, owner := enrollTestPeer(t, m)
-
-		// Identity has only a tokenized secret (no active session).
-		initial := tokenizePost(t, m, p, `{"value":"existing-secret"}`, http.StatusOK)
-		initialID := strings.TrimPrefix(initial.Ref, "gwref:own/")
-
-		// Start an in-flight POST /gw/v1/tokenize that blocks after admission while reading its body.
-		tokBody := &blockingBodyReader{
-			entered: make(chan struct{}),
-			release: make(chan struct{}),
-			r:       strings.NewReader(`{"value":"must-not-install"}`),
-		}
-		tokRec := httptest.NewRecorder()
-		tokDone := make(chan struct{})
-		go func() {
-			defer close(tokDone)
-			req := httptest.NewRequest(http.MethodPost, enrolled.Origin+routeTokenize, tokBody)
-			req.TLS = p.TLS
-			m.AgentHandler().ServeHTTP(tokRec, req)
-		}()
-
-		// Start an in-flight POST /gw/v1/requests that blocks after admission in the repo resolver.
-		reqRec := httptest.NewRecorder()
-		reqDone := make(chan struct{})
-		go func() {
-			defer close(reqDone)
-			req := httptest.NewRequest(http.MethodPost, enrolled.Origin+routeRequests,
-				strings.NewReader(`{"pairs":[{"permission":"github:read","target":"acme/widgets"}]}`))
-			req.TLS = p.TLS
-			m.AgentHandler().ServeHTTP(reqRec, req)
-		}()
-
-		<-tokBody.entered
-		<-repoEntered
-
-		// Owner revokes the token-only identity while both requests are in flight.
-		if err := m.RevokeIdentity(t.Context(), owner.ID(), concApprover, nil); err != nil {
-			t.Fatalf("RevokeIdentity(token-only): %v", err)
-		}
-		close(tokBody.release)
-		close(repoRelease)
-		<-tokDone
-		<-reqDone
-
-		if tokRec.Code != http.StatusConflict {
-			t.Fatalf("pre-admitted POST /gw/v1/tokenize = %d %s, want 409 config_changed", tokRec.Code, tokRec.Body.String())
-		}
-		if reqRec.Code != http.StatusConflict {
-			t.Fatalf("pre-admitted POST /gw/v1/requests = %d %s, want 409 config_changed", reqRec.Code, reqRec.Body.String())
-		}
-
-		// Neither the original token nor any raced authority may survive.
-		controlProblem(t, control(m, t.Context(), p, http.MethodPost, routeRawRedeem,
-			fmt.Sprintf(`{"items":[{"own":%q,"max_value_bytes":64}],"available_value_bytes":64}`, initialID)), http.StatusNotFound)
-		snap, err := m.StatusSnapshot(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(snap.Sessions) != 0 {
-			t.Fatalf("expected zero active sessions/buckets after fenced revoke, got %+v", snap.Sessions)
-		}
-
-		// A newly admitted request after the revoke still works with the valid enrollment.
-		after := tokenizePost(t, m, p, `{"value":"fresh-secret"}`, http.StatusOK)
-		afterID := strings.TrimPrefix(after.Ref, "gwref:own/")
-		res := redeemItems(t, m, p, fmt.Sprintf(`{"own":%q,"max_value_bytes":64}`, afterID), false, 64, http.StatusOK)
-		if len(res) != 1 || res[0].Value == nil || *res[0].Value != "fresh-secret" {
-			t.Fatalf("post-revoke tokenize failed: %+v", res)
-		}
-	})
-
-	for _, trigger := range []string{"selective release of final grant", "revoke of final grant"} {
-		t.Run("fenced first tokenize after "+trigger+" and owner revoke", func(t *testing.T) {
-			m, c := reloadTestCore(t, enrolled.Config(t, rawConfig(), time.Now()))
-			p, owner := enrollTestPeer(t, m)
-
-			// Identity holds a single live grant and no own-token bucket yet.
-			grantRes := rawRequest(t, m, p, `{"permission":"token:raw","target":"deploy","max_redemptions":2}`, http.StatusOK)
-			grantID := grantRes.Pairs[0].GrantID
-			c.mu.Lock()
-			sid := c.active[owner.ID()].id
-			c.mu.Unlock()
-
-			// Start first POST /gw/v1/tokenize; pause after admission while reading body.
-			tokBody := &blockingBodyReader{
-				entered: make(chan struct{}),
-				release: make(chan struct{}),
-				r:       strings.NewReader(`{"value":"must-not-commit"}`),
-			}
-			tokRec := httptest.NewRecorder()
-			tokDone := make(chan struct{})
-			go func() {
-				defer close(tokDone)
-				req := httptest.NewRequest(http.MethodPost, enrolled.Origin+routeTokenize, tokBody)
-				req.TLS = p.TLS
-				m.AgentHandler().ServeHTTP(tokRec, req)
-			}()
-			<-tokBody.entered
-
-			if trigger == "selective release of final grant" {
-				rel := controlResult[releaseResult](t, control(m, t.Context(), p, http.MethodPost, routeRelease,
-					fmt.Sprintf(`{"grant_ids":[%q]}`, grantID)), http.StatusOK)
-				if len(rel.ReleasedGrantIDs) != 1 || rel.ReleasedGrantIDs[0] != grantID {
-					t.Fatalf("unexpected selective release result: %+v", rel)
-				}
-			} else {
-				if err := m.RevokeGrant(t.Context(), sid, grantID, concApprover, nil); err != nil {
-					t.Fatalf("RevokeGrant(final grant): %v", err)
-				}
-			}
-			// The owner can revoke through the in-flight operation after a
-			// selective release, or through retained history after grant revocation.
-			if err := m.RevokeIdentity(t.Context(), owner.ID(), concApprover, nil); err != nil {
-				t.Fatalf("RevokeIdentity after %s: %v", trigger, err)
-			}
-
-			// Release the earlier tokenize POST: its closed fence must reject the store.
-			close(tokBody.release)
-			<-tokDone
-			if prob := controlProblem(t, tokRec, http.StatusConflict); prob.Code != errcode.AccessChanged {
-				t.Fatalf("fenced tokenize POST problem = %+v, want 409 access_changed", prob)
-			}
-
-			c.mu.Lock()
-			storedBytes := c.ownTokenBytes
-			bucketExists := c.ownTokens[owner.ID()] != nil
-			c.mu.Unlock()
-			if storedBytes != 0 || bucketExists {
-				t.Fatalf("fenced tokenize POST installed state: bytes=%d bucket=%v", storedBytes, bucketExists)
-			}
-			snap, err := m.StatusSnapshot(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(snap.Sessions) != 0 {
-				t.Fatalf("expected empty snapshot after fenced store rejection, got %+v", snap.Sessions)
-			}
-
-			// A newly admitted POST /gw/v1/tokenize still succeeds with the enrollment.
-			fresh := tokenizePost(t, m, p, `{"value":"allowed-after-fence"}`, http.StatusOK)
-			freshID := strings.TrimPrefix(fresh.Ref, "gwref:own/")
-			res := redeemItems(t, m, p, fmt.Sprintf(`{"own":%q,"max_value_bytes":64}`, freshID), false, 64, http.StatusOK)
-			if len(res) != 1 || res[0].Value == nil || *res[0].Value != "allowed-after-fence" {
-				t.Fatalf("fresh tokenize after fenced rejection failed: %+v", res)
-			}
-		})
+// A tokenize admitted before the owner revokes the identity is fenced: it
+// stores nothing and gives no grant.
+func TestTokenizeFencedByRevoke(t *testing.T) {
+	m, c := reloadTestCore(t, enrolled.Config(t, storedConfig(), time.Now()))
+	p, owner := enrollTestPeer(t, m)
+	body := &blockingBodyReader{entered: make(chan struct{}), release: make(chan struct{}), r: strings.NewReader(`{"value":"must-not-install"}`)}
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req := httptest.NewRequest(http.MethodPost, enrolled.Origin+routeTokenize, body)
+		req.TLS = p.TLS
+		m.AgentHandler().ServeHTTP(rec, req)
+	}()
+	<-body.entered
+	storeSecret(t, m, p, "before-revoke", "")
+	if err := m.RevokeIdentity(t.Context(), owner.ID(), concApprover, nil); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestTokenizeRenewalThenOlderLeafRequest(t *testing.T) {
-	renewPeer := func(t *testing.T, m *Manager, oldPeer *http.Request) (*http.Request, *x509.Certificate) {
-		t.Helper()
-		renewReq := httptest.NewRequest(http.MethodPost, enrolled.Origin+enroll.RouteRenew, nil)
-		renewReq.TLS = oldPeer.TLS
-		rec := httptest.NewRecorder()
-		m.AgentHandler().ServeHTTP(rec, renewReq)
-		var resp enrollproto.RenewResponse
-		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || rec.Code != http.StatusOK || !resp.Renewed {
-			t.Fatalf("POST /gw/v1/renew = %d %s (err=%v)", rec.Code, rec.Body.String(), err)
-		}
-		leaf := enrolled.Certificate(t, resp.Certificate)
-		pNew := httptest.NewRequest(http.MethodGet, enrolled.Origin, nil)
-		pNew.TLS = &tls.ConnectionState{
-			PeerCertificates: []*x509.Certificate{leaf},
-			VerifiedChains:   [][]*x509.Certificate{{leaf, oldPeer.TLS.VerifiedChains[0][1]}},
-		}
-		return pNew, leaf
+	close(body.release)
+	<-done
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("pre-admitted tokenize = %d %s, want 409", rec.Code, rec.Body)
 	}
-
-	t.Run("renewal before first bucket then older-leaf tokenize", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			cfg := enrolled.Config(t, rawConfig(), time.Now())
-			cfg.AgentIdentity.CertLifetime = config.Duration(48 * time.Hour)
-			m, c := reloadTestCore(t, cfg)
-			pOld, owner := enrollTestPeer(t, m)
-			oldExpiry := owner.principal().NotAfter()
-
-			// Advance +25h and renew BEFORE any token bucket exists.
-			time.Sleep(25 * time.Hour)
-			synctest.Wait()
-			pNew, newLeaf := renewPeer(t, m, pOld)
-			if !newLeaf.NotAfter.After(oldExpiry) {
-				t.Fatalf("renewed leaf %v did not extend %v", newLeaf.NotAfter, oldExpiry)
-			}
-
-			// Create the first token bucket presenting the OLDER still-valid leaf.
-			out := tokenizePost(t, m, pOld, `{"value":"survives-old-leaf"}`, http.StatusOK)
-			ownID := strings.TrimPrefix(out.Ref, "gwref:own/")
-			if !out.ExpiresAt.Equal(newLeaf.NotAfter) {
-				t.Fatalf("first bucket expires_at = %v, want renewed leaf expiry %v (old was %v)", out.ExpiresAt, newLeaf.NotAfter, oldExpiry)
-			}
-
-			// Advance past the older leaf's expiry (still before renewed leaf's expiry).
-			time.Sleep(time.Until(oldExpiry) + time.Minute)
-			synctest.Wait()
-
-			// Older leaf is expired, but the renewed leaf must still redeem the token!
-			controlProblem(t, control(m, t.Context(), pOld, http.MethodPost, routeRawRedeem,
-				fmt.Sprintf(`{"items":[{"own":%q,"max_value_bytes":64}],"available_value_bytes":64}`, ownID)), http.StatusUnauthorized)
-			res := redeemItems(t, m, pNew, fmt.Sprintf(`{"own":%q,"max_value_bytes":64}`, ownID), false, 64, http.StatusOK)
-			if len(res) != 1 || res[0].Value == nil || *res[0].Value != "survives-old-leaf" {
-				t.Fatalf("renewed leaf redeem after old leaf expiry failed: %+v", res)
-			}
-
-			// Advance past renewed leaf expiry -> bucket timer wipes and zeroes the token.
-			c.mu.Lock()
-			rawBuf := c.ownTokens[owner.ID()].tokens[ownID]
-			c.mu.Unlock()
-			time.Sleep(time.Until(newLeaf.NotAfter) + time.Second)
-			synctest.Wait()
-			for _, b := range rawBuf {
-				if b != 0 {
-					t.Fatal("bucket was not zeroed at renewed leaf expiry")
-				}
-			}
-			c.mu.Lock()
-			leftover := c.ownTokenBytes
-			c.mu.Unlock()
-			if leftover != 0 {
-				t.Fatalf("ownTokenBytes = %d after renewed expiry, want 0", leftover)
-			}
-		})
-	})
-
-	t.Run("existing bucket extended on renewal and not shortened by older-leaf request", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			cfg := enrolled.Config(t, rawConfig(), time.Now())
-			cfg.AgentIdentity.CertLifetime = config.Duration(48 * time.Hour)
-			m, _ := reloadTestCore(t, cfg)
-			pOld, owner := enrollTestPeer(t, m)
-			oldExpiry := owner.principal().NotAfter()
-
-			first := tokenizePost(t, m, pOld, `{"value":"secret-one"}`, http.StatusOK)
-			firstID := strings.TrimPrefix(first.Ref, "gwref:own/")
-			if !first.ExpiresAt.Equal(oldExpiry) {
-				t.Fatalf("initial expires_at = %v, want %v", first.ExpiresAt, oldExpiry)
-			}
-
-			// Renew at +25h, extending the existing bucket.
-			time.Sleep(25 * time.Hour)
-			synctest.Wait()
-			pNew, newLeaf := renewPeer(t, m, pOld)
-
-			// Subsequent tokenize and redeem with the older still-valid leaf must NOT shorten expiry.
-			second := tokenizePost(t, m, pOld, `{"value":"secret-two"}`, http.StatusOK)
-			secondID := strings.TrimPrefix(second.Ref, "gwref:own/")
-			if !second.ExpiresAt.Equal(newLeaf.NotAfter) {
-				t.Fatalf("second expires_at after older-leaf request = %v, want %v", second.ExpiresAt, newLeaf.NotAfter)
-			}
-			resOld := redeemItems(t, m, pOld, fmt.Sprintf(`{"own":%q,"max_value_bytes":64}`, firstID), false, 64, http.StatusOK)
-			if len(resOld) != 1 || resOld[0].Value == nil || *resOld[0].Value != "secret-one" {
-				t.Fatalf("older still-valid leaf redeem failed: %+v", resOld)
-			}
-
-			// Advance past older leaf's expiry -> both tokens remain redeemable with the renewed leaf.
-			time.Sleep(time.Until(oldExpiry) + time.Minute)
-			synctest.Wait()
-			resNew := redeemItems(t, m, pNew,
-				fmt.Sprintf(`{"own":%q,"max_value_bytes":64},{"own":%q,"max_value_bytes":64}`, firstID, secondID), false, 128, http.StatusOK)
-			if len(resNew) != 2 || *resNew[0].Value != "secret-one" || *resNew[1].Value != "secret-two" {
-				t.Fatalf("renewed leaf redeem after old leaf expiry failed: %+v", resNew)
-			}
-		})
-	})
+	c.mu.Lock()
+	n := len(c.stored)
+	c.mu.Unlock()
+	if n != 1 || len(storedGrantTerms(t, m, p)) != 0 {
+		t.Fatalf("fenced tokenize installed something: %d secrets", n)
+	}
 }
 
 func TestTokenizeGWVersionCheck(t *testing.T) {
-	m, c := reloadTestCore(t, enrolled.Config(t, rawConfig(), time.Now()))
+	m, c := reloadTestCore(t, enrolled.Config(t, storedConfig(), time.Now()))
 	p, _ := enrollTestPeer(t, m)
 	h := m.AgentHandler()
 
@@ -957,7 +932,7 @@ func TestTokenizeGWVersionCheck(t *testing.T) {
 	}
 	want426 := func(rec *httptest.ResponseRecorder, label string) {
 		t.Helper()
-		want := "Upgrade gw to " + gwcompat.Minimum + " or later.\n"
+		want := "Upgrade bx to " + gwcompat.Minimum + " or later.\n"
 		if rec.Code != http.StatusUpgradeRequired || rec.Body.String() != want || rec.Header().Get(gwcompat.MinimumHeader) != gwcompat.Minimum {
 			t.Fatalf("%s: got HTTP %d hdr=%v body=%q, want 426 %q", label, rec.Code, rec.Header(), rec.Body.String(), want)
 		}
@@ -969,42 +944,34 @@ func TestTokenizeGWVersionCheck(t *testing.T) {
 		}
 	}
 
-	// Unauthenticated and invalid requests preserve normal denials without disclosing 426.
+	// Unauthenticated and invalid requests keep their normal denials.
 	wantDenial(send(http.MethodPost, routeTokenize, `{"value":"x"}`, false, "gw/v0.1.0"), http.StatusUnauthorized, "unauth POST")
 	wantDenial(send(http.MethodDelete, routeTokenize, "", false, "gw/v0.1.0"), http.StatusUnauthorized, "unauth DELETE all")
 	wantDenial(send(http.MethodPost, routeTokenize, `{"value":""}`, true, "gw/v0.1.0"), http.StatusBadRequest, "invalid POST")
-	missingRef := strings.Repeat("a", 32)
-	wantDenial(send(http.MethodDelete, routeTokenize+"/"+missingRef, "", true, "gw/v0.1.0"), http.StatusNotFound, "missing DELETE ref")
-	wantDenial(send(http.MethodPost, routeRawRedeem, fmt.Sprintf(`{"items":[{"own":%q,"max_value_bytes":64}],"available_value_bytes":64}`, missingRef), true, "gw/v0.1.0"), http.StatusNotFound, "missing own redeem")
+	wantDenial(send(http.MethodDelete, routeTokenize+"/not-an-id", "", true, "gw/v0.1.0"), http.StatusNotFound, "malformed DELETE ref")
 
 	// Outdated authenticated POST /gw/v1/tokenize returns 426 and stores nothing.
 	want426(send(http.MethodPost, routeTokenize, `{"value":"must-not-store"}`, true, "gw/v0.1.0"), "outdated POST")
 	c.mu.Lock()
-	storedBytes := c.ownTokenBytes
+	storedBytes := c.storedBytes
 	c.mu.Unlock()
 	if storedBytes != 0 {
 		t.Fatalf("outdated POST stored %d bytes, want 0", storedBytes)
 	}
 
-	// Store a secret with a compatible client, then verify outdated DELETE, DELETE all,
-	// and raw redeem all return 426 without deleting or disclosing the secret.
-	out := tokenizePost(t, m, p, `{"value":"still-here"}`, http.StatusOK)
-	ownID := strings.TrimPrefix(out.Ref, "gwref:own/")
-
-	want426(send(http.MethodDelete, routeTokenize+"/"+ownID, "", true, "gw/v0.1.0"), "outdated DELETE ref")
+	id, _ := storeSecret(t, m, p, "still-here", "")
+	want426(send(http.MethodDelete, routeTokenize+"/"+id, "", true, "gw/v0.1.0"), "outdated DELETE ref")
 	want426(send(http.MethodDelete, routeTokenize, "", true, "gw/v0.1.0"), "outdated DELETE all")
-	want426(send(http.MethodPost, routeRawRedeem, fmt.Sprintf(`{"items":[{"own":%q,"max_value_bytes":64}],"available_value_bytes":64}`, ownID), true, "gw/v0.1.0"), "outdated own redeem")
-
-	// Token must still be intact and redeemable by a compatible client.
-	res := redeemItems(t, m, p, fmt.Sprintf(`{"own":%q,"max_value_bytes":64}`, ownID), false, 64, http.StatusOK)
-	if len(res) != 1 || res[0].Value == nil || *res[0].Value != "still-here" {
-		t.Fatalf("token damaged by rejected outdated client: %+v", res)
+	want426(send(http.MethodGet, routeTokenize, "", true, "gw/v0.1.0"), "outdated list")
+	want426(send(http.MethodPost, routeRawRedeem, fmt.Sprintf(`{"items":[%s],"available_value_bytes":65536}`, storedItem(id)), true, "gw/v0.1.0"), "outdated redeem")
+	if redeemStored(t, m, p, id) != "still-here" {
+		t.Fatal("secret damaged by rejected outdated client")
 	}
 }
 
 func TestTokenizePerClientShareAndPerIdentityByteCap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		cfg := enrolled.Config(t, rawConfig(), time.Now())
+		cfg := enrolled.Config(t, storedConfig(), time.Now())
 		tokB := "gwc_tokenize_client_b_000000000000000000000000A"
 		cfg.Clients["client-b"] = config.ClientConfig{TokenHash: config.HashClientToken(tokB)}
 		cfg.AgentIdentity.EnrollRateLimit = 100
@@ -1016,74 +983,206 @@ func TestTokenizePerClientShareAndPerIdentityByteCap(t *testing.T) {
 		c := m.core
 		// 4 MiB global across 2 clients -> 2 MiB fair share per client, 1 MiB max per identity.
 		c.mu.Lock()
-		c.maxOwnTokenBytes = 4 << 20
+		c.maxStoredBytes = 4 << 20
 		c.mu.Unlock()
 
 		enrollFor := func(tok, slug string) (*http.Request, Identity) {
 			t.Helper()
 			time.Sleep(time.Second)
-			req, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, tok, slug)
+			req, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, tok)
 			id, err := m.Admit(req)
 			if err != nil {
 				t.Fatalf("Admit(%s): %v", slug, err)
 			}
 			return req, id
 		}
+		maxValue := strings.Repeat("s", secretpolicy.MaxStoredValueBytes)
+		perIdentity := maxStoredBytesPerIdentity / secretpolicy.MaxStoredValueBytes
 
-		maxChunk := fmt.Sprintf(`{"value":%q}`, strings.Repeat("s", secretpolicy.MaxOwnTokenValueBytes))
-
-		// Identity A1 fills its 1 MiB per-identity byte cap (16 x 64 KiB); 17th fails with tokenize_capacity.
 		pA1, idA1 := enrollFor(enrolled.Token, "a1")
-		for range maxOwnTokenBytesPerIdentity / secretpolicy.MaxOwnTokenValueBytes {
-			tokenizePost(t, m, pA1, maxChunk, http.StatusOK)
+		for range perIdentity {
+			storeSecret(t, m, pA1, maxValue, "")
 		}
-		rOverID := control(m, t.Context(), pA1, http.MethodPost, routeTokenize, `{"value":"x"}`)
-		if prob := controlProblem(t, rOverID, http.StatusTooManyRequests); prob.Code != errcode.TokenizeCapacity {
-			t.Fatalf("per-identity byte cap problem = %+v, want tokenize_capacity", prob)
+		if prob := controlProblem(t, control(m, t.Context(), pA1, http.MethodPost, routeTokenize, `{"value":"x"}`), http.StatusTooManyRequests); prob.Code != errcode.TokenizeCapacity {
+			t.Fatalf("per-identity byte cap problem = %+v", prob)
 		}
-
-		// Identity A2 fills the second 1 MiB of client-a's 2 MiB share.
 		pA2, idA2 := enrollFor(enrolled.Token, "a2")
-		for range maxOwnTokenBytesPerIdentity / secretpolicy.MaxOwnTokenValueBytes {
-			tokenizePost(t, m, pA2, maxChunk, http.StatusOK)
+		for range perIdentity {
+			storeSecret(t, m, pA2, maxValue, "")
 		}
-
-		// Identity A3 (same compromised bootstrap token) is now capped at client-a's 2 MiB share.
 		pA3, _ := enrollFor(enrolled.Token, "a3")
-		rOverClient := control(m, t.Context(), pA3, http.MethodPost, routeTokenize, `{"value":"x"}`)
-		if prob := controlProblem(t, rOverClient, http.StatusTooManyRequests); prob.Code != errcode.TokenizeCapacity {
-			t.Fatalf("per-client share problem = %+v, want tokenize_capacity", prob)
+		if prob := controlProblem(t, control(m, t.Context(), pA3, http.MethodPost, routeTokenize, `{"value":"x"}`), http.StatusTooManyRequests); prob.Code != errcode.TokenizeCapacity {
+			t.Fatalf("per-client share problem = %+v", prob)
 		}
 
-		// Honest client-b still has its full 2 MiB fair share untouched.
+		// client-b still has its full share.
 		pB1, _ := enrollFor(tokB, "b1")
-		var lastBRef string
-		for range maxOwnTokenBytesPerIdentity / secretpolicy.MaxOwnTokenValueBytes {
-			out := tokenizePost(t, m, pB1, maxChunk, http.StatusOK)
-			lastBRef = strings.TrimPrefix(out.Ref, "gwref:own/")
+		var lastB string
+		for range perIdentity {
+			lastB, _ = storeSecret(t, m, pB1, maxValue, "")
 		}
-		pB2, _ := enrollFor(tokB, "b2")
-		for range maxOwnTokenBytesPerIdentity / secretpolicy.MaxOwnTokenValueBytes {
-			tokenizePost(t, m, pB2, maxChunk, http.StatusOK)
-		}
-		resB := redeemItems(t, m, pB1, fmt.Sprintf(`{"own":%q,"max_value_bytes":%d}`, lastBRef, secretpolicy.MaxOwnTokenValueBytes), false, secretpolicy.MaxOwnTokenValueBytes, http.StatusOK)
-		if len(resB) != 1 || resB[0].Value == nil || len(*resB[0].Value) != secretpolicy.MaxOwnTokenValueBytes {
-			t.Fatalf("client-b redeem failed under client-a exhaustion: %+v", resB)
+		if len(redeemStored(t, m, pB1, lastB)) != secretpolicy.MaxStoredValueBytes {
+			t.Fatal("client-b redeem failed under client-a exhaustion")
 		}
 
-		// Revoking A1 and A2 releases client-a's tracked bytes back to 0 so A3 can store.
-		if err := m.RevokeIdentity(t.Context(), idA1.ID(), concApprover, nil); err != nil {
-			t.Fatal(err)
+		// Revoking A1 and A2 keeps their secrets; deleting them on the
+		// owner page frees client-a's share.
+		for _, id := range []Identity{idA1, idA2} {
+			if err := m.RevokeIdentity(t.Context(), id.ID(), concApprover, nil); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if err := m.RevokeIdentity(t.Context(), idA2.ID(), concApprover, nil); err != nil {
-			t.Fatal(err)
+		controlProblem(t, control(m, t.Context(), pA3, http.MethodPost, routeTokenize, `{"value":"x"}`), http.StatusTooManyRequests)
+		for _, id := range []Identity{idA1, idA2} {
+			if _, err := m.DeleteStoredSecrets(t.Context(), id.ID(), "", concApprover, nil); err != nil {
+				t.Fatal(err)
+			}
 		}
 		c.mu.Lock()
-		aBytes := c.ownTokenBytesByClient[enrolled.Client]
+		aBytes := c.storedBytesByClient[enrolled.Client]
 		c.mu.Unlock()
 		if aBytes != 0 {
-			t.Fatalf("client-a tracked bytes after revoke = %d, want 0", aBytes)
+			t.Fatalf("client-a tracked bytes after delete = %d, want 0", aBytes)
 		}
-		tokenizePost(t, m, pA3, `{"value":"recovered"}`, http.StatusOK)
+		storeSecret(t, m, pA3, "recovered", "")
 	})
+}
+
+// bx tokenize --list never shows the grants of a session past its
+// deadline as live, even before that session's expiry timer has run.
+func TestTokenizeListSkipsEndedSessions(t *testing.T) {
+	m, c := reloadTestCore(t, enrolled.Config(t, storedConfig(), time.Now()))
+	pA, ownerA := enrollTestPeer(t, m)
+	pB, ownerB := enrollTestPeer(t, m)
+	id, _ := storeSecret(t, m, pA, "list-liveness", "")
+	approveRequest(t, m, rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, id), http.StatusOK).PendingID)
+
+	// A's session has reached its deadline; its timer has not fired yet.
+	c.mu.Lock()
+	c.active[ownerA.ID()].deadline = c.now().UTC().Add(-time.Second)
+	c.mu.Unlock()
+
+	list := listStored(t, m, pB)
+	if len(list) != 1 {
+		t.Fatalf("B's list = %+v", list)
+	}
+	for _, g := range list[0].Grants {
+		if g.Agent != ownerB.principal().Name() {
+			t.Fatalf("B's list shows a grant of an ended session: %+v", g)
+		}
+	}
+	if len(list[0].Grants) != 1 {
+		t.Fatalf("B's list = %+v, want only B's grant", list[0].Grants)
+	}
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// An approval-free token:redeem or token:delete rule is the operator's
+// choice (rule 54): bx add with a valid reference grants the pair at once,
+// a reference that names nothing is refused, and nothing is ever standing
+// access, since only a request can name the reference.
+func TestStoredApprovalFreeRuleGrantsInstantly(t *testing.T) {
+	// The operator's YAML, validated as Baxter loads it.
+	const manual = `  stored-secrets: ["user:alice"]` + "\n"
+	raw := string(examplegateway.Filled(t, filepath.Join("..", "..")))
+	if !strings.Contains(raw, manual) {
+		t.Fatal("examples/baxter.yaml lacks the stored-secrets access entry")
+	}
+	cfg, err := config.ParseStrict([]byte(strings.Replace(raw, manual, "  stored-secrets: none\n", 1)))
+	if err != nil {
+		t.Fatalf("an approval-free stored secret rule is refused: %v", err)
+	}
+	cfg.Agent.HTTPSOrigin = enrolled.Origin
+	cfg.Cloudflare = nil // no upstream in this test
+	log := auditlog.New(io.Discard, 200)
+	m, err := newTestManager(t, enrolled.Config(t, cfg, time.Now()), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	c := m.core
+	pA, ownerA := enrollTestPeer(t, m)
+	pB, ownerB := enrollTestPeer(t, m)
+	id, _ := storeSecret(t, m, pA, storedCanary, "")
+
+	caps := controlResult[CapabilitiesResult](t, control(m, t.Context(), pB, http.MethodGet, routeCapabilities, ""), http.StatusOK)
+	for _, perm := range []string{secretpolicy.PermTokenRedeem, secretpolicy.PermTokenDelete} {
+		if !slices.Contains(caps.Instant, config.RuleSummary{Permission: perm}) ||
+			slices.ContainsFunc(caps.Standing, func(r config.RuleSummary) bool { return r.Permission == perm }) {
+			t.Fatalf("caps standing %v instant %v, want %s instant", caps.Standing, caps.Instant, perm)
+		}
+	}
+
+	// Without bx add there is no access, standing or otherwise.
+	prob := redeemStoredProblem(t, m, pB, id, http.StatusForbidden)
+	requireStoredNeed(t, prob, secretpolicy.PermTokenRedeem, id)
+	if prob.Need[0].Standing {
+		t.Fatal("the missing grant is described as standing access")
+	}
+
+	// bx add with a valid reference is granted at once, with normal terms.
+	sub := rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, id), http.StatusOK)
+	if sub.Status != RequestApproved || len(sub.Pairs) != 1 || sub.Pairs[0].GrantID == "" || sub.Pairs[0].Disposition == "standing" {
+		t.Fatalf("approval-free share request = %+v, want an instant grant", sub)
+	}
+	if redeemStored(t, m, pB, id) != storedCanary {
+		t.Fatal("the instant grant did not redeem")
+	}
+	// The share is audited like an approved one, with policy:none as the
+	// actor and the client attached (the agent's own log ring).
+	var shared int
+	for _, e := range log.Tail() {
+		attrs := map[string]string{}
+		for _, a := range e.Attrs {
+			attrs[a.Key] = a.Value
+		}
+		if e.Message == "stored_secret_auto_shared" && attrs["ref"] == id && attrs["owner"] == ownerA.ID() &&
+			attrs["principal_id"] == ownerB.ID() && attrs["permission"] == secretpolicy.PermTokenRedeem &&
+			attrs["actor"] == "policy:none" && attrs["grant"] == sub.Pairs[0].GrantID && attrs["client"] == enrolled.Client {
+			shared++
+		}
+	}
+	if shared != 1 {
+		t.Fatalf("%d stored_secret_auto_shared entries, want 1: %+v", shared, log.Tail())
+	}
+	// It is a grant: bx rm ends it.
+	rel := controlResult[releaseResult](t, control(m, t.Context(), pB, http.MethodPost, routeRelease, `{"all":true}`), http.StatusOK)
+	if len(rel.ReleasedGrantIDs) != 1 || rel.ReleasedGrantIDs[0] != sub.Pairs[0].GrantID {
+		t.Fatalf("release = %+v", rel)
+	}
+	redeemStoredProblem(t, m, pB, id, http.StatusForbidden)
+
+	// A reference that names nothing is refused.
+	r := control(m, t.Context(), pB, http.MethodPost, routeRequests,
+		fmt.Sprintf(`{"pairs":[{"permission":"token:redeem","target":"bxref:stored/%s"}]}`, strings.Repeat("0", 32)))
+	if prob := controlProblem(t, r, http.StatusBadRequest); len(prob.Pairs) != 1 || prob.Pairs[0].Code != errcode.StoredMissing {
+		t.Fatalf("request for a missing ref = %+v", prob)
+	}
+
+	// No standing record exists for any identity.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, s := range c.sessionsByID {
+		for _, g := range s.grants {
+			if g.isStanding() {
+				t.Fatalf("standing record %+v", g.standing)
+			}
+		}
+	}
 }

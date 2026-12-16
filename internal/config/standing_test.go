@@ -47,11 +47,11 @@ func TestStandingAccessRules(t *testing.T) {
 		name, perm, target string
 		want               string // the standing pair, or "" for none
 	}{
-		{"own branch push", "github:contents:write", "acme/app@agent/bot/topic", "github:contents:write acme/app@agent/bot/*"},
+		{"own branch push", "github:contents:write", "acme/app@agent/bot/topic", "github:contents:write acme/app@agent/bot/topic"},
 		{"push admission", "github:contents:write", "acme/app@*", ""},
 		{"other agent's branch", "github:contents:write", "acme/app@agent/other/topic", ""},
-		{"write implies read", "github:contents:read", "acme/app", "github:contents:write acme/app@agent/bot/*"},
-		{"PR write implies PR read", "github:pull-requests:read", "acme/app", "github:pull-requests:write acme/app"},
+		{"write implies read", "github:contents:read", "acme/app", "github:contents:read acme/app"},
+		{"PR write implies PR read", "github:pull-requests:read", "acme/app", "github:pull-requests:read acme/app"},
 		{"not covered", "github:issues:read", "acme/app", ""},
 		{"exact label", "hcloud:write", "staging[env=dev]", "hcloud:write staging[env=dev]"},
 		{"label pattern names no pair", "hcloud:write", "prod[env=dev]", ""},
@@ -85,16 +85,16 @@ func TestStandingAccessRules(t *testing.T) {
 		t.Fatal("standing access survived removal of its rule")
 	}
 
-	standing, instant := c.StandingRules()
+	standing, instant := c.StandingRules("")
 	// Only the label pattern leaves a term to the request.
 	if len(standing) != 7 || len(instant) != 1 {
 		t.Fatalf("standing %+v, instant %+v", standing, instant)
 	}
-	if got := c.StandingHetzner("staging"); len(got) != 0 {
+	if got := c.StandingHetzner("staging", ""); len(got) != 0 {
 		t.Fatalf("standing access on an unconfigured Hetzner project = %+v", got)
 	}
 	c.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{"staging": {}}
-	if got := c.StandingHetzner("staging"); len(got) != 2 || got[0].Pair != mustPair(t, "hcloud:write", "staging[env=dev]") ||
+	if got := c.StandingHetzner("staging", ""); len(got) != 2 || got[0].Pair != mustPair(t, "hcloud:write", "staging[env=dev]") ||
 		got[1].Pair != mustPair(t, "hcloud:dangerous", "staging") {
 		t.Fatalf("Hetzner standing access = %+v", got)
 	}

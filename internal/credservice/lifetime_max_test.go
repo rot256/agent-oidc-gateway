@@ -411,7 +411,7 @@ func TestMaximumWithoutIdleGivesFixedGrants(t *testing.T) {
 	})
 }
 
-// The advice after refusing github:read beyond the maximum names the
+// The advice after refusing github:contents:read beyond the maximum names the
 // shorthand the agent asked for, not its first expansion.
 func TestLifetimeRefusalKeepsGitHubReadShorthand(t *testing.T) {
 	cfg := testConfig()
@@ -422,11 +422,11 @@ func TestLifetimeRefusalKeepsGitHubReadShorthand(t *testing.T) {
 	mgr := newTimingManager(t, cfg)
 	defer mgr.Close()
 	_, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: newTestIdentity(t, mgr), Pairs: []PairInput{
-		{Permission: "github:read", Target: "acme/widgets", Lifetime: "2h"},
+		{Permission: "github:contents:read", Target: "acme/widgets", Lifetime: "2h"},
 	}})
 	issue := lifetimeIssue(t, err)
 	if issue.Code != errcode.LifetimeExceedsMaximum || issue.Alternative == nil ||
-		issue.Alternative.Permission != "github:read" || issue.Alternative.Target != "acme/widgets" ||
+		issue.Alternative.Permission != "github:contents:read" || issue.Alternative.Target != "acme/widgets" ||
 		issue.Suggestion != "Add the pair without --lifetime to get a fixed lifetime of 1h." {
 		t.Fatalf("issue = %+v, alternative %+v", issue, issue.Alternative)
 	}
@@ -446,7 +446,7 @@ func TestLifetimeRefusalNamesAFixedLifetime(t *testing.T) {
 	}
 }
 
-// A rule with only a maximum below the gateway-wide idle timeout gives a
+// A rule with only a maximum below Baxter-wide idle timeout gives a
 // fixed grant: the idle timeout would reach the maximum, so refreshing
 // could never extend the grant. Every surface says so: the add outcome,
 // the agent's capabilities, the refusal advice and the audit log; and a

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"net/http"
 	"net/url"
 	"sort"
@@ -12,7 +13,7 @@ import (
 	"strings"
 )
 
-// upstreamClient abstracts the gateway-authenticated pre-flight GET and list
+// upstreamClient abstracts Baxter-authenticated pre-flight GET and list
 // operations needed by policy enforcement.
 type upstreamClient interface {
 	GetResource(ctx context.Context, collectionPath, id, wrapperKey string) (map[string]any, error)
@@ -110,20 +111,20 @@ func (r *scopeResolver) fetchAndVerifyLabels(
 ) (map[string]any, map[string]string, *policyError) {
 	obj, err := r.getSingle(ctx, collectionPath, id, wrapperKey)
 	if err != nil {
-		return nil, nil, mapUpstreamFetchError(err, "resource_not_in_scope", "target resource not found or outside grant scope")
+		return nil, nil, mapUpstreamFetchError(err, auditlog.DenialResourceNotInScope, "target resource not found or outside grant scope")
 	}
 	labels, err := extractLabelsMap(obj["labels"])
 	if err != nil {
 		return nil, nil, &policyError{
 			status:  http.StatusBadGateway,
-			reason:  "preflight_invalid_labels",
+			reason:  auditlog.DenialPreflightInvalidLabels,
 			message: "upstream resource returned invalid labels",
 		}
 	}
 	if !labelsMatchGranted(labels, granted) {
 		return nil, nil, &policyError{
 			status:  http.StatusForbidden,
-			reason:  "label_mismatch",
+			reason:  auditlog.DenialLabelMismatch,
 			message: "resource does not carry required grant label",
 		}
 	}
@@ -155,14 +156,14 @@ func (r *scopeResolver) loadScopedList(
 		q.Set("label_selector", sel)
 		items, err := r.client.ListResources(ctx, meta.collectionPath, meta.listKey, q)
 		if err != nil {
-			return mapUpstreamFetchError(err, "cross_resource_denied", "failed to resolve in-scope "+meta.listKey)
+			return mapUpstreamFetchError(err, auditlog.DenialCrossResourceDenied, "failed to resolve in-scope "+meta.listKey)
 		}
 		for _, item := range items {
 			labels, err := extractLabelsMap(item["labels"])
 			if err != nil {
 				return &policyError{
 					status:  http.StatusBadGateway,
-					reason:  "preflight_invalid_labels",
+					reason:  auditlog.DenialPreflightInvalidLabels,
 					message: "upstream list returned invalid labels",
 				}
 			}
@@ -207,7 +208,7 @@ func (r *scopeResolver) verifyIDsInScope(
 	if !ok {
 		return nil, &policyError{
 			status:  http.StatusForbidden,
-			reason:  "cross_resource_denied",
+			reason:  auditlog.DenialCrossResourceDenied,
 			refused: true,
 			message: fmt.Sprintf("unsupported cross-resource type %q", resType),
 		}
@@ -233,7 +234,7 @@ func (r *scopeResolver) verifyIDsInScope(
 			if !found {
 				return nil, &policyError{
 					status:     http.StatusForbidden,
-					reason:     "cross_resource_denied",
+					reason:     auditlog.DenialCrossResourceDenied,
 					resourceID: strconv.FormatInt(id, 10),
 					message:    fmt.Sprintf("referenced %s %d is outside grant scope", meta.wrapperKey, id),
 				}
@@ -247,14 +248,14 @@ func (r *scopeResolver) verifyIDsInScope(
 				if err != nil {
 					return nil, &policyError{
 						status:  http.StatusBadGateway,
-						reason:  "preflight_invalid_labels",
+						reason:  auditlog.DenialPreflightInvalidLabels,
 						message: "upstream resource returned invalid labels",
 					}
 				}
 				if !labelsMatchGranted(labels, granted) {
 					return nil, &policyError{
 						status:  http.StatusForbidden,
-						reason:  "cross_resource_denied",
+						reason:  auditlog.DenialCrossResourceDenied,
 						message: fmt.Sprintf("referenced %s %d is outside grant scope", meta.wrapperKey, id),
 					}
 				}
@@ -277,7 +278,7 @@ func (r *scopeResolver) verifyIDsInScope(
 			if pErr.status == http.StatusForbidden {
 				return nil, &policyError{
 					status:     http.StatusForbidden,
-					reason:     "cross_resource_denied",
+					reason:     auditlog.DenialCrossResourceDenied,
 					resourceID: strconv.FormatInt(id, 10),
 					message:    fmt.Sprintf("referenced %s %d is outside grant scope", meta.wrapperKey, id),
 				}
@@ -298,7 +299,7 @@ func (r *scopeResolver) verifyIDsInScope(
 		if !found {
 			return nil, &policyError{
 				status:  http.StatusForbidden,
-				reason:  "cross_resource_denied",
+				reason:  auditlog.DenialCrossResourceDenied,
 				message: fmt.Sprintf("referenced %s %d is outside grant scope", meta.wrapperKey, id),
 			}
 		}
@@ -336,7 +337,7 @@ func (r *scopeResolver) verifySSHKeysInScope(
 		if _, ok := byID[id]; !ok {
 			return &policyError{
 				status:     http.StatusForbidden,
-				reason:     "cross_resource_denied",
+				reason:     auditlog.DenialCrossResourceDenied,
 				resourceID: strconv.FormatInt(id, 10),
 				message:    fmt.Sprintf("referenced ssh_key %d is outside grant scope", id),
 			}
@@ -346,7 +347,7 @@ func (r *scopeResolver) verifySSHKeysInScope(
 		if _, ok := byName[name]; !ok {
 			return &policyError{
 				status:  http.StatusForbidden,
-				reason:  "cross_resource_denied",
+				reason:  auditlog.DenialCrossResourceDenied,
 				message: fmt.Sprintf("referenced ssh_key %q is outside grant scope", name),
 			}
 		}
@@ -362,7 +363,7 @@ func (r *scopeResolver) serverHasBoundBackups(ctx context.Context, serverID stri
 	q.Set("bound_to", serverID)
 	items, err := r.client.ListResources(ctx, "/images", "images", q)
 	if err != nil {
-		return false, mapUpstreamFetchError(err, "cross_resource_denied", "failed to list the server's backups")
+		return false, mapUpstreamFetchError(err, auditlog.DenialCrossResourceDenied, "failed to list the server's backups")
 	}
 	for _, img := range items {
 		typ, _, err := extractOptionalString(img, "type")
@@ -397,7 +398,7 @@ func (r *scopeResolver) sshKeyIDByName(ctx context.Context, name string) (int64,
 		var err error
 		keys, err = r.client.ListResources(ctx, meta.collectionPath, meta.listKey, q)
 		if err != nil {
-			return 0, mapUpstreamFetchError(err, "cross_resource_denied", fmt.Sprintf("failed to resolve ssh_key %q", name))
+			return 0, mapUpstreamFetchError(err, auditlog.DenialCrossResourceDenied, fmt.Sprintf("failed to resolve ssh_key %q", name))
 		}
 		r.sshKeysByName[name] = keys
 	}
@@ -414,7 +415,7 @@ func (r *scopeResolver) sshKeyIDByName(ctx context.Context, name string) (int64,
 	if len(ids) != 1 {
 		return 0, &policyError{
 			status:  http.StatusForbidden,
-			reason:  "cross_resource_denied",
+			reason:  auditlog.DenialCrossResourceDenied,
 			message: fmt.Sprintf("referenced ssh_key %q not found or ambiguous", name),
 		}
 	}
@@ -465,7 +466,7 @@ func (r *scopeResolver) resolveImageRef(ctx context.Context, ref imageRef) ([]ma
 	if ref.isID {
 		obj, err := r.getSingle(ctx, "/images", strconv.FormatInt(ref.id, 10), "image")
 		if err != nil {
-			return nil, mapUpstreamFetchError(err, "cross_resource_denied", fmt.Sprintf("referenced image %d not found or outside grant scope", ref.id))
+			return nil, mapUpstreamFetchError(err, auditlog.DenialCrossResourceDenied, fmt.Sprintf("referenced image %d not found or outside grant scope", ref.id))
 		}
 		return []map[string]any{obj}, nil
 	}
@@ -478,7 +479,7 @@ func (r *scopeResolver) resolveImageRef(ctx context.Context, ref imageRef) ([]ma
 		var err error
 		imgs, err = r.client.ListResources(ctx, "/images", "images", q)
 		if err != nil {
-			return nil, mapUpstreamFetchError(err, "cross_resource_denied", fmt.Sprintf("failed to resolve image %q", ref.name))
+			return nil, mapUpstreamFetchError(err, auditlog.DenialCrossResourceDenied, fmt.Sprintf("failed to resolve image %q", ref.name))
 		}
 		r.imagesByName[ref.name] = imgs
 	}
@@ -492,7 +493,7 @@ func (r *scopeResolver) resolveImageRef(ctx context.Context, ref imageRef) ([]ma
 	if len(matched) == 0 {
 		return nil, &policyError{
 			status:  http.StatusForbidden,
-			reason:  "cross_resource_denied",
+			reason:  auditlog.DenialCrossResourceDenied,
 			message: fmt.Sprintf("referenced image %q not found or outside grant scope", ref.name),
 		}
 	}
@@ -514,7 +515,7 @@ func imagesArePrivate(ref imageRef, objs []map[string]any) (bool, *policyError) 
 	if anyPrivate && len(objs) != 1 {
 		return true, &policyError{
 			status:  http.StatusForbidden,
-			reason:  "cross_resource_denied",
+			reason:  auditlog.DenialCrossResourceDenied,
 			message: fmt.Sprintf("ambiguous private image name %q", ref.name),
 		}
 	}
@@ -571,7 +572,7 @@ func imageIsPrivate(obj map[string]any) (bool, *policyError) {
 	if err != nil || !hasType {
 		return false, &policyError{
 			status:  http.StatusForbidden,
-			reason:  "cross_resource_denied",
+			reason:  auditlog.DenialCrossResourceDenied,
 			message: "image missing valid type",
 		}
 	}
@@ -581,14 +582,14 @@ func imageIsPrivate(obj map[string]any) (bool, *policyError) {
 		if _, hasBound, err := extractOptionalPositiveInt(obj, "bound_to"); err != nil || hasBound {
 			return false, &policyError{
 				status:  http.StatusForbidden,
-				reason:  "cross_resource_denied",
+				reason:  auditlog.DenialCrossResourceDenied,
 				message: "image unexpectedly bound to a server",
 			}
 		}
 		if rawCF, ok := obj["created_from"]; ok && rawCF != nil {
 			return false, &policyError{
 				status:  http.StatusForbidden,
-				reason:  "cross_resource_denied",
+				reason:  auditlog.DenialCrossResourceDenied,
 				message: "image unexpectedly created from a server",
 			}
 		}
@@ -598,7 +599,7 @@ func imageIsPrivate(obj map[string]any) (bool, *policyError) {
 	default:
 		return false, &policyError{
 			status:  http.StatusForbidden,
-			reason:  "cross_resource_denied",
+			reason:  auditlog.DenialCrossResourceDenied,
 			refused: true,
 			message: fmt.Sprintf("unsupported image type %q", imgType),
 		}
@@ -619,14 +620,14 @@ func (r *scopeResolver) checkPrivateImageInScope(
 		if err != nil {
 			return &policyError{
 				status:  http.StatusBadGateway,
-				reason:  "preflight_invalid_labels",
+				reason:  auditlog.DenialPreflightInvalidLabels,
 				message: "upstream snapshot image returned invalid labels",
 			}
 		}
 		if !labelsMatchGranted(labels, granted) {
 			return &policyError{
 				status:  http.StatusForbidden,
-				reason:  "cross_resource_denied",
+				reason:  auditlog.DenialCrossResourceDenied,
 				message: "referenced snapshot image is outside grant scope",
 			}
 		}
@@ -637,7 +638,7 @@ func (r *scopeResolver) checkPrivateImageInScope(
 		if err != nil {
 			return &policyError{
 				status:  http.StatusBadGateway,
-				reason:  "preflight_invalid_resource",
+				reason:  auditlog.DenialPreflightInvalidResource,
 				message: "upstream backup image returned invalid bound_to",
 			}
 		}
@@ -648,7 +649,7 @@ func (r *scopeResolver) checkPrivateImageInScope(
 			if !ok {
 				return &policyError{
 					status:  http.StatusBadGateway,
-					reason:  "preflight_invalid_resource",
+					reason:  auditlog.DenialPreflightInvalidResource,
 					message: "upstream backup image returned invalid created_from",
 				}
 			}
@@ -656,7 +657,7 @@ func (r *scopeResolver) checkPrivateImageInScope(
 			if err != nil || !hasID {
 				return &policyError{
 					status:  http.StatusBadGateway,
-					reason:  "preflight_invalid_resource",
+					reason:  auditlog.DenialPreflightInvalidResource,
 					message: "upstream backup image created_from missing valid id",
 				}
 			}
@@ -666,14 +667,14 @@ func (r *scopeResolver) checkPrivateImageInScope(
 		if !hasBound && !hasCreatedFrom {
 			return &policyError{
 				status:  http.StatusForbidden,
-				reason:  "cross_resource_denied",
+				reason:  auditlog.DenialCrossResourceDenied,
 				message: "backup image has no verifiable source server",
 			}
 		}
 		if hasBound && hasCreatedFrom && boundID != createdFromID {
 			return &policyError{
 				status:  http.StatusBadGateway,
-				reason:  "preflight_invalid_resource",
+				reason:  auditlog.DenialPreflightInvalidResource,
 				message: "upstream backup image bound_to and created_from disagree",
 			}
 		}
@@ -684,7 +685,7 @@ func (r *scopeResolver) checkPrivateImageInScope(
 		if _, pErr := r.verifyIDsInScope(ctx, "server", []int64{srcServerID}, granted); pErr != nil {
 			return &policyError{
 				status:  http.StatusForbidden,
-				reason:  "cross_resource_denied",
+				reason:  auditlog.DenialCrossResourceDenied,
 				message: fmt.Sprintf("backup source server %d is outside grant scope", srcServerID),
 			}
 		}
@@ -695,7 +696,7 @@ func (r *scopeResolver) checkPrivateImageInScope(
 			if err != nil {
 				return &policyError{
 					status:  http.StatusBadGateway,
-					reason:  "preflight_invalid_labels",
+					reason:  auditlog.DenialPreflightInvalidLabels,
 					message: "upstream backup image returned invalid labels",
 				}
 			}
@@ -703,7 +704,7 @@ func (r *scopeResolver) checkPrivateImageInScope(
 				if v, exists := labels[req.Key]; exists && v != req.Value {
 					return &policyError{
 						status:  http.StatusForbidden,
-						reason:  "cross_resource_denied",
+						reason:  auditlog.DenialCrossResourceDenied,
 						message: "backup image carries conflicting ownership label",
 					}
 				}
@@ -714,19 +715,19 @@ func (r *scopeResolver) checkPrivateImageInScope(
 	default:
 		return &policyError{
 			status:  http.StatusForbidden,
-			reason:  "cross_resource_denied",
+			reason:  auditlog.DenialCrossResourceDenied,
 			refused: true,
 			message: fmt.Sprintf("unsupported image type %q", imgType),
 		}
 	}
 }
 
-func mapUpstreamFetchError(err error, notFoundReason, notFoundMsg string) *policyError {
+func mapUpstreamFetchError(err error, notFoundReason auditlog.DenialCode, notFoundMsg string) *policyError {
 	var rateLimitErr *upstreamRateLimitError
 	if errors.As(err, &rateLimitErr) {
 		return &policyError{
 			status:  http.StatusTooManyRequests,
-			reason:  "upstream_rate_limited",
+			reason:  auditlog.DenialUpstreamRateLimited,
 			message: "Hetzner API rate limit exceeded",
 			headers: rateLimitErr.headers,
 		}
@@ -741,7 +742,7 @@ func mapUpstreamFetchError(err error, notFoundReason, notFoundMsg string) *polic
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return &policyError{
 			status:  http.StatusForbidden,
-			reason:  "grant_ended",
+			reason:  auditlog.DenialGrantEnded,
 			message: "access denied",
 		}
 	}
@@ -754,7 +755,7 @@ func mapUpstreamFetchError(err error, notFoundReason, notFoundMsg string) *polic
 	}
 	return &policyError{
 		status:  http.StatusBadGateway,
-		reason:  "preflight_fetch_failed",
+		reason:  auditlog.DenialPreflightFetchFailed,
 		message: "failed to verify target resource scope",
 	}
 }

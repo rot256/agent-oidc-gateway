@@ -30,7 +30,7 @@ type gitConn struct {
 func (gc *gitConn) closeAll() {
 	gc.closeOnce.Do(func() {
 		// Close the agent's connection before cancelling its git
-		// operations, as bastionConn.closeAll does: a cancelled relay
+		// operations, as boxConn.closeAll does: a cancelled relay
 		// would otherwise end the agent's session with an exit status
 		// over the still-open connection, which git's SSH client takes
 		// for the command ending instead of the connection being dropped.
@@ -140,17 +140,24 @@ func (s *Server) handleGitConn(sconn *ssh.ServerConn, chans <-chan ssh.NewChanne
 			s.releaseChannel(gc, gc.sessionID)
 			continue
 		}
+		var releaseOnce sync.Once
+		releaseSlot := func() {
+			releaseOnce.Do(func() { s.releaseChannel(gc, gc.sessionID) })
+		}
 		gc.wg.Add(1)
 		go func(c ssh.Channel, r <-chan *ssh.Request) {
 			defer gc.wg.Done()
-			defer s.releaseChannel(gc, gc.sessionID)
-			gc.handleSessionChannel(c, r)
+			defer releaseSlot()
+			gc.handleSessionChannel(c, r, releaseSlot)
 		}(ch, inReqs)
 	}
 }
 
-func (gc *gitConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Request) {
-	defer ch.Close()
+func (gc *gitConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Request, releaseSlot func()) {
+	defer func() {
+		releaseSlot()
+		_ = ch.Close()
+	}()
 
 	idleTimer := time.NewTimer(gc.srv.idleChannelTimeout)
 	defer idleTimer.Stop()
@@ -218,13 +225,14 @@ func (gc *gitConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Reque
 			}()
 
 			gc.srv.gitHandler.HandleExec(gc.ctx, GitExecRequest{
-				SessionID:   gc.sessionID,
-				Client:      gc.client,
-				Command:     payload.Command,
-				GitProtocol: gitProtocol,
-				Channel:     ch,
-				Request:     req,
-				Transport:   gc.sconn,
+				SessionID:         gc.sessionID,
+				Client:            gc.client,
+				Command:           payload.Command,
+				GitProtocol:       gitProtocol,
+				Channel:           ch,
+				Request:           req,
+				Transport:         gc.sconn,
+				ConnectionWorkers: &gc.wg,
 			})
 			return
 

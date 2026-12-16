@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 )
 
 func TestExtractForwardHeader(t *testing.T) {
@@ -79,20 +81,20 @@ func TestExtractAuthorizationBearer(t *testing.T) {
 		path   string
 		edit   func(http.Header)
 		want   string
-		reason string
+		reason auditlog.DenialCode
 	}{
-		{"valid bearer", "/", func(h http.Header) { h.Set("Authorization", "Bearer "+token) }, token, ""},
+		{"valid bearer", "/", func(h http.Header) { h.Set("Authorization", "Bearer "+token) }, token, auditlog.DenialCode{}},
 		{"ignores query and other headers", "/?v=" + token, func(h http.Header) {
 			h.Set("Authorization", "Bearer "+token)
 			h.Set("X-Extra", token)
-		}, token, ""},
-		{"missing header", "/?v=" + token, nil, "", "missing_token"},
-		{"wrong scheme", "/", func(h http.Header) { h.Set("Authorization", "Basic "+token) }, "", "missing_token"},
-		{"empty bearer", "/", func(h http.Header) { h.Set("Authorization", "Bearer ") }, "", "missing_token"},
+		}, token, auditlog.DenialCode{}},
+		{"missing header", "/?v=" + token, nil, "", auditlog.DenialMissingToken},
+		{"wrong scheme", "/", func(h http.Header) { h.Set("Authorization", "Basic "+token) }, "", auditlog.DenialMissingToken},
+		{"empty bearer", "/", func(h http.Header) { h.Set("Authorization", "Bearer ") }, "", auditlog.DenialMissingToken},
 		{"duplicate header", "/", func(h http.Header) {
 			h.Add("Authorization", "Bearer "+token)
 			h.Add("Authorization", "Bearer "+token)
-		}, "", "token_misplaced"},
+		}, "", auditlog.DenialTokenMisplaced},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodGet, test.path, nil)

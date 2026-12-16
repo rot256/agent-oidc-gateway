@@ -15,12 +15,12 @@ import (
 
 // TestConcurrencyBoxSessionLimitKeepsSiblings has the box refuse session
 // channels beyond a per-connection limit (OpenSSH's MaxSessions) while
-// several execs share the bastion connection's upstream. A refused channel
-// open is the box's answer for that one exec: the gateway must refuse the
+// several execs share Baxter connection's upstream. A refused channel
+// open is the box's answer for that one exec: Baxter must refuse the
 // exec and leave the shared upstream connection, and the execs running on
 // it, alone. It must not tear the upstream down and retry on a new
 // connection, which would kill the running execs and sidestep the box's
-// limit. The refused exec reports why with exit status 255, as the gateway
+// limit. The refused exec reports why with exit status 255, as Baxter
 // does for every box it cannot start a command on.
 func TestConcurrencyBoxSessionLimitKeepsSiblings(t *testing.T) {
 	env := newConcEnv(t)
@@ -66,7 +66,7 @@ func TestConcurrencyBoxSessionLimitKeepsSiblings(t *testing.T) {
 			case err := <-done:
 				var exitErr *ssh.ExitError
 				if !errors.As(err, &exitErr) || exitErr.ExitStatus() != 255 ||
-					!strings.HasPrefix(stderr.String(), "gateway: could not run the command on box "+concBox+" (log ") {
+					!strings.HasPrefix(stderr.String(), "Baxter: could not run the command on box "+concBox+" (log ") {
 					t.Errorf("exec %d beyond the limit: %v, stderr %q", i, err, stderr.String())
 				}
 			case <-time.After(10 * time.Second):

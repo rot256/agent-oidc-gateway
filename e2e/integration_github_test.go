@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -22,6 +23,7 @@ import (
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubactions"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubscopes"
 )
 
 const (
@@ -52,20 +54,19 @@ type integrationGitHub struct {
 	// permission for them): GitHub answers check-run reads with 403 and
 	// a statusCheckRollup selection with a FORBIDDEN GraphQL error.
 	noChecksRead atomic.Bool
+	// projects answers Baxter's project queries.
+	projects integrationProjects
+	// noProjectScope models a classic token without the read:project
+	// scope: GitHub refuses every GraphQL query that selects project
+	// items, whole (githubscopes.ProjectRefusal).
+	noProjectScope atomic.Bool
+	// noOrgScope, with noProjectScope, models a classic token with scopes
+	// repo and workflow only: team reviewers are refused too.
+	noOrgScope atomic.Bool
 	// rerunExpired re-runs run 100 more than 30 days after it was
 	// created, which GitHub refuses (see githubactions.RerunRefusal).
 	rerunExpired atomic.Bool
-	// fault, when set, answers the requests it matches as GitHub does in
-	// a situation the fixture does not model by default (a rate limit, a
-	// renamed repository, a transferred issue).
-	fault   atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
-	archive []byte
-}
-
-// setFault answers matching requests with respond until the test ends.
-func (gh *integrationGitHub) setFault(t *testing.T, respond func(http.ResponseWriter, *http.Request) bool) {
-	gh.fault.Store(&respond)
-	t.Cleanup(func() { gh.fault.Store(nil) })
+	archive      []byte
 }
 
 func startTypedGitHub(t *testing.T, pki *e2ePKI) (*integrationGitHub, string) {
@@ -97,6 +98,16 @@ func startTypedGitHub(t *testing.T, pki *e2ePKI) (*integrationGitHub, string) {
 }
 
 func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path == "/rate_limit" && r.Header.Get("Authorization") == "Bearer "+githubToken {
+		// Baxter's token scope check at startup, unlock and reload
+		// runs in the background and is not an agent operation's call:
+		// report a classic token with scopes repo and workflow, as GitHub
+		// sends X-OAuth-Scopes on every response to a classic token.
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-OAuth-Scopes", strings.Join(githubscopes.RepoWorkflow, ", "))
+		_, _ = io.WriteString(w, `{"resources":{}}`)
+		return
+	}
 	gh.calls.Add(1)
 	if r.URL.Path == "/archive.zip" {
 		if r.Header.Get("Authorization") != "" {
@@ -110,9 +121,6 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write := func(v any) { w.Header().Set("Content-Type", "application/json"); _ = json.NewEncoder(w).Encode(v) }
-	if fault := gh.fault.Load(); fault != nil && (*fault)(w, r) {
-		return
-	}
 	if gh.noChecksRead.Load() && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/check-runs/") {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
@@ -381,6 +389,11 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
+	raw, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	if resp, ok := gh.projects.graphQL(raw); ok {
+		return resp
+	}
 	var input struct {
 		Query     string
 		Variables struct {
@@ -398,13 +411,14 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		gh.t.Errorf("GitHub GraphQL input: %v", err)
 	}
-	// GitHub names the refused field by the response path, which follows
-	// the query's aliases (the gateway selects checks: commits(last:1)).
-	if gh.noChecksRead.Load() && strings.Contains(input.Query, "statusCheckRollup") {
-		return map[string]any{"data": nil, "errors": []any{map[string]any{
-			"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
-			"path": []any{"repository", "pullRequest", "checks", "nodes", 0, "commit", "statusCheckRollup"},
-		}}}
+	if gh.noProjectScope.Load() {
+		granted := githubscopes.NoProject
+		if gh.noOrgScope.Load() {
+			granted = githubscopes.RepoWorkflow
+		}
+		if answer, refused := githubscopes.Refusal(input.Query, granted...); refused {
+			return answer
+		}
 	}
 	if strings.Contains(input.Query, "GatewayCreateIssue") {
 		gh.writes.Add(1)
@@ -471,8 +485,11 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 		}}}},
 		"assigneePage": page(2, "", map[string]any{"login": "one", "id": "U1"}, map[string]any{"login": "two", "id": "U2"}),
 		"labelPage":    page(1, "", map[string]any{"name": "bug", "color": "ff0000", "id": "L1"}),
-		"projectPage":  page(1, "", map[string]any{"id": "PI1", "project": map[string]any{"id": "P1", "title": "Roadmap"}, "status": nil}),
-		"milestone":    map[string]any{"title": "v1", "number": 5, "dueOn": nil}, "commentPage": page(2, "second", comment("C1", "First")),
+		"projectPage": page(2, "",
+			map[string]any{"id": "PI1", "project": map[string]any{"id": "P1", "title": "Roadmap", "number": 1, "owner": map[string]any{"__typename": "Organization", "login": "acme"}}, "status": nil},
+			// No grant covers acme/2: Baxter leaves it out.
+			map[string]any{"id": "PI2", "project": map[string]any{"id": "P2", "title": "Private plans", "number": 2, "owner": map[string]any{"__typename": "Organization", "login": "acme"}}, "status": nil}),
+		"milestone": map[string]any{"title": "v1", "number": 5, "dueOn": nil}, "commentPage": page(2, "second", comment("C1", "First")),
 		"additions": 31, "deletions": 4, "reviewDecision": "APPROVED",
 		"reviewPage":  page(1, "", map[string]any{"id": "R1", "databaseId": "21", "state": "APPROVED", "authorAssociation": "MEMBER", "author": map[string]any{"login": "reviewer"}}),
 		"requestPage": page(1, "", map[string]any{"id": "REQ1", "requestedReviewer": map[string]any{"__typename": "User", "login": "requested"}}),
@@ -513,7 +530,9 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 				input.Variables.Limit != 1 {
 				gh.t.Errorf("unexpected PR search request: %+v, %s", input.Variables, input.Query)
 			}
-			return map[string]any{"data": map[string]any{"repository": repo, "search": page(1, "", item)}}
+			out := map[string]any{"data": map[string]any{"repository": repo, "search": page(1, "", item)}}
+			gh.applyNoChecksRead(out, item, input.Query, "search", "nodes", 0)
+			return out
 		}
 
 		total, cursor := 2, ""
@@ -528,7 +547,9 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 			gh.t.Errorf("unexpected list cursor %q", input.Variables.Cursor)
 		}
 		repo["list"] = page(total, cursor, item)
-		return map[string]any{"data": map[string]any{"repository": repo}}
+		out := map[string]any{"data": map[string]any{"repository": repo}}
+		gh.applyNoChecksRead(out, item, input.Query, "repository", "list", "nodes", 0)
+		return out
 	}
 	if strings.Contains(input.Query, "filesPage:") {
 		item["changedFiles"] = 1
@@ -547,16 +568,48 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 	}
 	item["repository"] = map[string]any{"databaseId": 123, "nameWithOwner": githubRepo}
 	repo["item"] = item
-	return map[string]any{"data": map[string]any{"repository": repo}}
+	out := map[string]any{"data": map[string]any{"repository": repo}}
+	if strings.Contains(input.Query, "GatewayView") {
+		gh.applyNoChecksRead(out, item, input.Query, "repository", "item")
+	}
+	return out
+}
+
+func (gh *integrationGitHub) applyNoChecksRead(out, item map[string]any, query string, prefix ...any) {
+	if !gh.noChecksRead.Load() {
+		return
+	}
+	var errs []any
+	if strings.Contains(query, "projectItems") {
+		item["projectPage"] = map[string]any{"totalCount": 1, "nodes": []any{nil}, "pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}}
+		errs = append(errs, map[string]any{
+			"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+			"path": append(slices.Clone(prefix), "projectPage", "nodes", 0),
+		})
+	}
+	if strings.Contains(query, "statusCheckRollup") {
+		item["checks"] = map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{
+			"oid":               githubSHA,
+			"statusCheckRollup": nil,
+		}}}}
+		errs = append(errs, map[string]any{
+			"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+			"path": append(slices.Clone(prefix), "checks", "nodes", 0, "commit", "statusCheckRollup"),
+		})
+	}
+	if len(errs) > 0 {
+		out["errors"] = errs
+	}
 }
 
 func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) {
 	t.Helper()
 	f := newLifecycle(t, pki)
 	gh, origin := startTypedGitHub(t, pki)
+	f.githubOrigin = origin
 	plain := f.yaml(issuer, "gateway-enrollment", "groups", "idp:ops", "unlock: [\"idp:ops\"]\n", enrolled.Namespace(t, time.Now()), enrolled.Token, "")
-	plain = strings.Replace(plain, "  token: ghp_enrollment_fixture\n  ssh_key: enrollment-fixture", fmt.Sprintf("  token: %q\n  api_base_url: %q\n  ssh_key: enrollment-fixture", githubToken, origin), 1)
-	plain = strings.Replace(plain, "credential_groups:\n", "credential_groups:\n  fixture-github: [\"github:* acme/widgets\", \"github:contents:write acme/widgets@main\"]\n", 1)
+	plain = strings.Replace(plain, "  token: ghp_enrollment_fixture", fmt.Sprintf("  token: %q", githubToken), 1)
+	plain = strings.Replace(plain, "credential-groups:\n", "credential-groups:\n  fixture-github: [\"github:* acme/widgets\", \"github:contents:write acme/widgets@main\", \"github:projects:write acme/1\"]\n", 1)
 	// Approved grants, not standing access: the test covers refusals before
 	// each grant exists.
 	plain = strings.Replace(plain, "access:\n", "access:\n  fixture-github: [\"idp:ops\"]\n", 1)
@@ -565,7 +618,7 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	}
 	// Verify unknown GitHub permission names fail normal config validation.
 	for _, unknownRule := range []string{"github:write acme/widgets", "github:workflows:write acme/widgets"} {
-		badYAML := strings.Replace(plain, `fixture-github: ["github:* acme/widgets", "github:contents:write acme/widgets@main"]`,
+		badYAML := strings.Replace(plain, `fixture-github: ["github:* acme/widgets", "github:contents:write acme/widgets@main", "github:projects:write acme/1"]`,
 			fmt.Sprintf(`fixture-github: [%q]`, unknownRule), 1)
 		if _, err := config.ParseStrict([]byte(badYAML)); err == nil {
 			t.Fatalf("ParseStrict(%q) unexpectedly succeeded, want validation error", unknownRule)
@@ -685,11 +738,14 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 
 	grant(t,
 		prWritePair,
-		pair("github:read", githubRepo),
+		pair("github:contents:read", githubRepo),
 		pair("github:contents:write", githubRepo+"@main"),
 		pair("github:issues:write", githubRepo),
 		pair("github:actions:write", githubRepo),
+		pair("github:projects:write", "acme/1"),
 	)
+
+	runIntegrationGitHubProjects(t, gh, call)
 
 	t.Run("typed operations", func(t *testing.T) {
 		before := gh.calls.Load()
@@ -764,7 +820,7 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 		}
 		var issue api.IssueViewResult
 		call(t, api.IssueView, api.ViewInput{Repo: githubRepo, Number: 7}, http.StatusOK, &issue)
-		if issue.CommentsCount != 2 || issue.Comments != nil || len(issue.ProjectItems) != 1 || len(issue.Assignees) != 2 || len(issue.Labels) != 1 || len(issue.ReactionGroups) != 1 {
+		if issue.CommentsCount != 2 || issue.Comments != nil || len(issue.ProjectItems) != 1 || issue.ProjectItems[0].Project.Title != "Roadmap" || len(issue.Assignees) != 2 || len(issue.Labels) != 1 || len(issue.ReactionGroups) != 1 {
 			t.Fatalf("incomplete issue view: %+v", issue)
 		}
 		call(t, api.IssueCreate, api.IssueCreateInput{Repo: githubRepo, Title: "Issue title", Body: &body, Labels: []string{"bug", "DOCS"}}, http.StatusOK, nil)
@@ -890,10 +946,14 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	client.CloseIdleConnections()
 	proc = start()
 	defer proc.stop()
+	// Human approvals survive a restart with the same configuration. Release
+	// them before checking that a new PR-only grant leaves issues inaccessible.
+	call(t, api.PREdit, prEdit, http.StatusOK, nil)
+	f.expect(t, client, "/gw/v1/release", "", map[string]any{"all": true}, http.StatusOK, nil)
 	before := gh.calls.Load()
 	call(t, api.PREdit, prEdit, http.StatusForbidden, nil)
 	if gh.calls.Load() != before {
-		t.Fatal("restart restored grants or fetched without a live candidate")
+		t.Fatal("GitHub contacted after releasing the restored grants")
 	}
 	grant(t, prWritePair)
 	call(t, api.PREdit, prEdit, http.StatusOK, nil)

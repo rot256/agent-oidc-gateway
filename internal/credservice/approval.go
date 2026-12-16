@@ -11,6 +11,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -65,7 +66,7 @@ type requestNonceCtxKey struct{}
 // WithRequestNonce binds a review, approval, or decline to the exact request
 // instance a form was rendered for. Request IDs are short and can be reused
 // after a request is forgotten (terminal grace, per-identity eviction cap, or
-// gateway restart), so a per-request random nonce distinguishes a stale form
+// Baxter restart), so a per-request random nonce distinguishes a stale form
 // from a later request that drew the same ID. Passing an empty nonce still
 // enforces the check and fails with ErrRequestReplaced.
 func WithRequestNonce(ctx context.Context, nonce string) context.Context {
@@ -170,16 +171,17 @@ func approvalTerms(requestID string, specs []pairWithSpec) string {
 	return hex.EncodeToString(digest.Sum(nil))
 }
 
-// reviewTerms binds the displayed pair terms and provider evidence to the
-// requesting enrollment and the configuration under which they were reviewed.
-func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec, coverage []reviewCoverage, enrollmentExpires time.Time, defaultBranches map[string]string) string {
+// reviewTermsLocked binds the displayed pair terms, optional intent terms and
+// auto ceiling (plus any active intent being replaced), and provider evidence
+// to the requesting enrollment and the configuration under which they were reviewed.
+func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec, coverage []reviewCoverage, enrollmentExpires time.Time, defaultBranches map[string]string, intentCeiling []config.RuleSummary, replacesIntentID, replacesText string) string {
 	digest := sha256.New()
 	fmt.Fprintf(digest, "%q %q %q %q %d\n", approvalTerms(pr.id, specs), pr.principalID, pr.identity.Client, pr.identity.Name, enrollmentExpires.UnixNano())
 	for i, ps := range specs {
 		key := repoSlug(ps.pair)
 		binding := pr.repoBindings[key]
 		flags := computeGitHubWriteFlags(ps.pair, ps.agentName, defaultBranches[key], true)
-		fmt.Fprintf(digest, "%q %d %q %t %t", binding.slug, binding.id, c.cfg.ApprovalPaths(ps.approvalPair()), ps.scope != nil, coverage[i].extension)
+		fmt.Fprintf(digest, "%q %d %q %t %t %q", binding.slug, binding.id, c.cfg.ApprovalPaths(ps.approvalPair()), ps.scope != nil, coverage[i].extension, ps.capability.String())
 		if coverage[i].remainingRedemptions != nil {
 			fmt.Fprintf(digest, " remaining:%d", *coverage[i].remainingRedemptions)
 		}
@@ -190,6 +192,12 @@ func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec,
 			fmt.Fprintf(digest, " %q", scope.Target.String())
 		}
 		fmt.Fprintln(digest)
+	}
+	if pr.intent != nil {
+		fmt.Fprintf(digest, "intent %q %d %t %d %q %q %q\n", pr.intent.intentID, pr.intent.spec.accessDur, pr.intent.spec.refresh, pr.intent.spec.maxDur, pr.intent.text, replacesIntentID, replacesText)
+		for _, r := range intentCeiling {
+			fmt.Fprintf(digest, "ceiling %q %q\n", r.Permission, r.Target)
+		}
 	}
 	return hex.EncodeToString(digest.Sum(nil))
 }
@@ -274,10 +282,10 @@ func defaultBranchBindingsForSpecs(bindings map[string]repoBinding, specs []pair
 }
 
 func (c *memoryCore) ApprovePageView(ctx context.Context, requestID string) (*ApprovePageView, error) {
-	return c.approvePageView(ctx, requestID, nil)
+	return c.approvePageView(ctx, requestID, "", nil, nil)
 }
 
-func (c *memoryCore) approvePageView(ctx context.Context, requestID string, checkAccess func([]pairWithSpec) error) (*ApprovePageView, error) {
+func (c *memoryCore) approvePageView(ctx context.Context, requestID, actor string, groups []string, checkAccess func(*pendingRequest) ([]string, error)) (*ApprovePageView, error) {
 	c.mu.Lock()
 	if c.closed {
 		c.unlock()
@@ -296,10 +304,12 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, chec
 		}
 	}
 	if checkAccess != nil {
-		if err := checkAccess(pr.pairSpecs); err != nil {
+		liveGroups, err := checkAccess(pr)
+		if err != nil {
 			c.unlock()
 			return nil, err
 		}
+		groups = liveGroups
 	}
 	needed := defaultBranchBindingsForSpecs(pr.repoBindings, pr.pairSpecs)
 	resolver := c.repoResolver
@@ -331,7 +341,7 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, chec
 			}
 		}
 		if checkAccess != nil {
-			if err := checkAccess(pr.pairSpecs); err != nil {
+			if _, err := checkAccess(pr); err != nil {
 				c.unlock()
 				return nil, err
 			}
@@ -358,25 +368,62 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, chec
 	for i, ps := range specs {
 		approvedGrantsActive = approvedGrantsActive && ps.approvedGrantID != "" && active.grants[ps.approvedGrantID] != nil
 		if pr.state != RequestPending {
-			coverage[i].extension = ps.approvedOutcome == "extension"
+			coverage[i].extension = ps.approvedOutcome == PairOutcomeExtension
 		}
 		pv := ApprovePairView{
 			CloudflareResource: ps.cloudflareResource,
 			Pair:               ps.pair, AccessDuration: ps.spec.accessDur, MaxLifetime: ps.spec.maxDur,
 			Lifetime: ps.spec.lifetimeLabel, Refresh: ps.spec.refresh,
-			AWSIPLocked:          len(ps.awsSourceIPs) > 0 || ps.awsSourceIP != "",
-			AWSSourceIPs:         slices.Clone(ps.awsSourceIPs),
-			AWSSourceIP:          ps.awsSourceIP,
-			Scope:                slices.Clone(ps.scope),
-			Extension:            coverage[i].extension,
-			RawDeliverable:       ps.rawDeliverable,
-			MaxRedemptions:       ps.maxRedemptions,
-			RemainingRedemptions: coverage[i].remainingRedemptions,
+			AWSIPLocked:           len(ps.awsSourceIPs) > 0 || ps.awsSourceIP != "",
+			AWSSourceIPs:          slices.Clone(ps.awsSourceIPs),
+			AWSSourceIP:           ps.awsSourceIP,
+			Scope:                 slices.Clone(ps.scope),
+			Extension:             coverage[i].extension,
+			RawDeliverable:        ps.rawDeliverable,
+			MaxRedemptions:        ps.maxRedemptions,
+			RemainingRedemptions:  coverage[i].remainingRedemptions,
+			Capability:            ps.capability,
+			CapabilityDescription: ps.capabilityDescription,
+			CapabilityDefID:       ps.capabilityDefID,
 		}
 		pairViews = append(pairViews, pv)
 	}
+	var capabilities []CapabilityDescription
+	for _, ps := range specs {
+		if ps.capability.IsZero() {
+			continue
+		}
+		desc := ps.capabilityDescription
+		targetFmt := ""
+		if desc == "" {
+			if capability, ok := c.cfg.CapabilityFor(ps.capability.Name, pr.identity.Client); ok {
+				desc = capability.Description
+				targetFmt = capability.TargetFormat()
+			}
+		} else if ps.capability.Target != "" {
+			targetFmt = "OWNER/REPO"
+		}
+		if desc == "" {
+			continue
+		}
+		if slices.ContainsFunc(capabilities, func(d CapabilityDescription) bool {
+			return d.Name == ps.capability.Name && d.Description == desc
+		}) {
+			continue
+		}
+		capabilities = append(capabilities, CapabilityDescription{
+			Name: ps.capability.Name, Description: desc, TargetFormat: targetFmt,
+		})
+	}
 
 	for i := range pairViews {
+		if t := pairViews[i].Pair.Target; t.Kind == grants.TargetStoredSecret {
+			if sec := c.stored[t.Secret]; sec != nil {
+				pairViews[i].StoredBy, pairViews[i].StoredDescription = sec.creator.Name(), sec.description
+			} else {
+				pairViews[i].StoredGone = true
+			}
+		}
 		key := repoSlug(pairViews[i].Pair)
 		b := pr.repoBindings[key]
 		if b.id > 0 || b.slug != "" {
@@ -391,10 +438,40 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, chec
 		pairViews[i].AllowUpdate = flags.allowUpdate
 	}
 
+	var intentView *ApproveIntentView
+	var intentCeiling []config.RuleSummary
+	var replacesID, replacesText string
+	if pr.intent != nil {
+		intentCeiling = pr.intent.ceiling
+		if pr.state == RequestPending {
+			if actor != "" {
+				intentCeiling = c.cfg.AutoCeilingForApprover(pr.identity.Client, actor, groups)
+			} else {
+				intentCeiling = c.cfg.AutoCeiling(pr.identity.Client)
+			}
+			if cur := c.activeIntentLocked(active, now); cur != nil {
+				replacesID, replacesText = cur.id, cur.text
+			}
+		} else {
+			replacesID, replacesText = pr.intent.replacesIntentID, pr.intent.replacesText
+		}
+		approvedGrantsActive = approvedGrantsActive && active.intents[pr.intent.intentID] != nil
+		intentView = &ApproveIntentView{
+			IntentID:         pr.intent.intentID,
+			Text:             pr.intent.text,
+			ReplacesIntentID: replacesID,
+			ReplacesText:     replacesText,
+			Lifetime:         pr.intent.spec.accessDur,
+			MaxLifetime:      pr.intent.spec.maxDur,
+			Refresh:          pr.intent.spec.refresh,
+			Ceiling:          slices.Clone(intentCeiling),
+		}
+	}
+
 	return &ApprovePageView{
 		Identity:             identity,
 		ApprovedGrantsActive: approvedGrantsActive,
-		Terms:                c.reviewTermsLocked(pr, specs, coverage, identity.EnrollmentExpires, defaultBranches),
+		Terms:                c.reviewTermsLocked(pr, specs, coverage, identity.EnrollmentExpires, defaultBranches, intentCeiling, replacesID, replacesText),
 		Instance:             c.cfg.Instance,
 		RequestID:            pr.id,
 		RequestNonce:         pr.nonce,
@@ -404,6 +481,8 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, chec
 		SessionShort:         shortID(pr.sessionID),
 		Pairs:                append([]grants.Pair(nil), pr.pairs...),
 		PairViews:            pairViews,
+		Capabilities:         capabilities,
+		Intent:               intentView,
 		Lifetime:             pr.lifetime,
 		Refresh:              pr.refresh,
 		PrivateRead:          pr.privateRead,
@@ -424,7 +503,7 @@ func (c *memoryCore) actorSubject(ctx context.Context, actorUsername string) (is
 // UI user after verifying they are permitted to approve every pair in the
 // request (§5.2, §5.6). Callers must attach the reviewed request's nonce via
 // WithRequestNonce and its terms digest via WithApprovalTerms. Grants are held
-// in gateway memory with no provider token.
+// in Baxter memory with no provider token.
 func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsername string, actorGroups []string) (*ApproveRequestResult, error) {
 	c.mu.Lock()
 	defer c.unlock()
@@ -442,17 +521,30 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		return nil, err
 	}
 	if pr.state != RequestPending {
-		return &ApproveRequestResult{
+		res := &ApproveRequestResult{
 			RequestID: pr.id,
 			Status:    pr.state,
 			Pairs:     append([]grants.Pair(nil), pr.pairs...),
 			Reason:    pr.reason.String(),
-		}, ErrRequestNotPending
+		}
+		if pr.intent != nil {
+			res.IntentID = pr.intent.intentID
+		}
+		return res, ErrRequestNotPending
 	}
 	s, ok := c.sessionsByID[pr.sessionID]
 	if !ok || !c.pruneSessionLocked(s, now) {
 		c.markPendingTerminalLocked(pr, RequestExpired, reasonIdentityAuthorityEnded, now)
 		return nil, ErrInvalidSession
+	}
+	canApprove := func(actor string, groups []string) bool {
+		if pr.intent != nil && !c.cfg.CanApproveIntent(actor, groups, pr.identity.Client) {
+			return false
+		}
+		if len(pr.pairSpecs) > 0 && !c.canApproveAllPairs(actor, groups, pr.pairSpecs) {
+			return false
+		}
+		return true
 	}
 	// Recheck provider bindings without holding the core lock. Appending pairs
 	// to a pending request replaces pr.pairSpecs and pr.repoBindings with fresh
@@ -470,14 +562,18 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 			return nil, err
 		}
 		actorGroups = liveGroups
-		if !c.canApproveAllPairs(actorUsername, actorGroups, pr.pairSpecs) {
+		if !canApprove(actorUsername, actorGroups) {
 			c.queueWarnLocked("approval_denied", "session", pr.sessionID, "request", pr.id, "actor", actorUsername)
-			return &ApproveRequestResult{
+			res := &ApproveRequestResult{
 				RequestID: pr.id,
 				Status:    pr.state,
 				Pairs:     append([]grants.Pair(nil), pr.pairs...),
 				Reason:    "not_authorized",
-			}, ErrNotAuthorized
+			}
+			if pr.intent != nil {
+				res.IntentID = pr.intent.intentID
+			}
+			return res, ErrNotAuthorized
 		}
 		resolver, cf, specs, bindings := c.repoResolver, c.cf, pr.pairSpecs, pr.repoBindings
 		lookedUpCF = cf
@@ -514,9 +610,13 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		now = c.now().UTC()
 		c.expirePendingIfDueLocked(pr, now)
 		if pr.state != RequestPending {
-			return &ApproveRequestResult{
+			res := &ApproveRequestResult{
 				RequestID: pr.id, Status: pr.state, Pairs: append([]grants.Pair(nil), pr.pairs...), Reason: pr.reason.String(),
-			}, ErrRequestNotPending
+			}
+			if pr.intent != nil {
+				res.IntentID = pr.intent.intentID
+			}
+			return res, ErrRequestNotPending
 		}
 		if lookupErr != nil {
 			return nil, lookupErr
@@ -525,14 +625,18 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 			return nil, ErrApprovalTermsChanged
 		}
 	}
-	if !c.canApproveAllPairs(actorUsername, actorGroups, pr.pairSpecs) {
+	if !canApprove(actorUsername, actorGroups) {
 		c.queueWarnLocked("approval_denied", "session", pr.sessionID, "request", pr.id, "actor", actorUsername)
-		return &ApproveRequestResult{
+		res := &ApproveRequestResult{
 			RequestID: pr.id,
 			Status:    pr.state,
 			Pairs:     append([]grants.Pair(nil), pr.pairs...),
 			Reason:    "not_authorized",
-		}, ErrNotAuthorized
+		}
+		if pr.intent != nil {
+			res.IntentID = pr.intent.intentID
+		}
+		return res, ErrNotAuthorized
 	}
 	submitted, _ := ctx.Value(approvalTermsCtxKey{}).(string)
 	if submitted == "" {
@@ -553,12 +657,16 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	now = c.now().UTC()
 	c.expirePendingIfDueLocked(pr, now)
 	if pr.state != RequestPending {
-		return &ApproveRequestResult{
+		res := &ApproveRequestResult{
 			RequestID: pr.id,
 			Status:    pr.state,
 			Pairs:     append([]grants.Pair(nil), pr.pairs...),
 			Reason:    pr.reason.String(),
-		}, ErrRequestNotPending
+		}
+		if pr.intent != nil {
+			res.IntentID = pr.intent.intentID
+		}
+		return res, ErrRequestNotPending
 	}
 	if !c.pruneSessionLocked(s, now) {
 		return nil, ErrInvalidSession
@@ -568,12 +676,29 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		return nil, errLiveGrantLimit
 	}
 
+	var intentCeiling []config.RuleSummary
+	var replacesID, replacesText string
+	if pr.intent != nil {
+		intentCeiling = c.cfg.AutoCeilingForApprover(pr.identity.Client, actorUsername, actorGroups)
+		if cur := c.activeIntentLocked(s, now); cur != nil {
+			replacesID, replacesText = cur.id, cur.text
+		}
+	}
 	coverage := c.reviewCoverageLocked(pr, specs, s, now)
-	if submitted != c.reviewTermsLocked(pr, specs, coverage, c.identityDeadlineLocked(s.principal, now), defaultBranches) {
+	if submitted != c.reviewTermsLocked(pr, specs, coverage, c.identityDeadlineLocked(s.principal, now), defaultBranches, intentCeiling, replacesID, replacesText) {
 		return nil, ErrApprovalTermsChanged
 	}
+	for _, item := range specs {
+		if t := item.pair.Target; t.Kind == grants.TargetStoredSecret && c.stored[t.Secret] == nil {
+			return nil, ErrStoredSecretGone
+		}
+	}
 
-	firstGrantID := grantIDs[0]
+	c.approvalsDirty.Store(true)
+	var firstGrantID string
+	if len(grantIDs) > 0 {
+		firstGrantID = grantIDs[0]
+	}
 	var earliestExp time.Time
 	for i, item := range specs {
 		grantID := grantIDs[i]
@@ -581,19 +706,24 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 
 		gCtx, gCancel := context.WithCancel(s.ctx)
 		g := &grantState{
-			id:                 grantID,
-			repoBindings:       bindingsForPairs(pr.repoBindings, []grants.Pair{item.pair}),
-			branchPrefix:       s.principal.BranchPrefix(),
-			agentName:          s.principal.Name(),
-			sessionID:          pr.sessionID,
-			approvedBy:         actorUsername,
-			approverGroups:     slices.Clone(actorGroups),
-			approverIssuer:     actorIssuer,
-			approverSub:        actorSub,
-			pairs:              []grants.Pair{item.pair},
-			hetznerScope:       item.scope,
-			cloudflareResource: item.cloudflareResource,
-			maxRedemptions:     item.maxRedemptions, rawRemaining: item.maxRedemptions,
+			id:                    grantID,
+			repoBindings:          bindingsForPairs(pr.repoBindings, []grants.Pair{item.pair}),
+			branchPrefix:          s.principal.BranchPrefix(),
+			agentName:             s.principal.Name(),
+			client:                s.client,
+			capability:            item.capability,
+			capabilityDescription: item.capabilityDescription,
+			capabilityPairs:       slices.Clone(item.capabilityPairs),
+			capabilityDefID:       item.capabilityDefID,
+			sessionID:             pr.sessionID,
+			approvedBy:            actorUsername,
+			approverGroups:        slices.Clone(actorGroups),
+			approverIssuer:        actorIssuer,
+			approverSub:           actorSub,
+			pairs:                 []grants.Pair{item.pair},
+			hetznerScope:          item.scope,
+			cloudflareResource:    item.cloudflareResource,
+			maxRedemptions:        item.maxRedemptions, rawRemaining: item.maxRedemptions,
 			lifetime:       item.spec.lifetimeLabel,
 			accessDuration: item.spec.accessDur,
 			maxLifetime:    item.spec.maxDur,
@@ -611,20 +741,33 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		}
 
 		earliestExp = earliestDeadline(earliestExp, expiresAt)
-		c.queueInfoLocked("grant_approved", append([]any{
+		c.queueInfoLocked("grant_approved", append(append([]any{
 			"session", pr.sessionID,
 			"grant", grantID,
 			"request", pr.id,
 			"client", s.client,
-		}, g.termLogArgs()...)...)
+		}, g.termLogArgs()...), g.capabilityLogArgs()...)...)
+		if t := item.pair.Target; t.Kind == grants.TargetStoredSecret {
+			// Who shared what with whom; never the description or value.
+			c.queueInfoLocked("stored_secret_shared", "session", pr.sessionID, "grant", grantID,
+				"permission", item.pair.Permission, "ref", t.Secret, "owner", c.stored[t.Secret].creatorID,
+				"principal_id", s.principal.ID(), "actor", actorUsername)
+		}
+	}
+
+	var approvedIntentID string
+	if pr.intent != nil {
+		it := c.installApprovedIntentLocked(s, pr, intentCeiling, actorUsername, actorGroups, actorIssuer, actorSub, now)
+		approvedIntentID = it.id
+		earliestExp = earliestDeadline(earliestExp, it.expiry())
 	}
 
 	s.lastUsedAt.record(now)
 	for i := range specs {
 		specs[i].approvedGrantID = grantIDs[i]
-		specs[i].approvedOutcome = "new"
+		specs[i].approvedOutcome = PairOutcomeNew
 		if coverage[i].extension {
-			specs[i].approvedOutcome = "extension"
+			specs[i].approvedOutcome = PairOutcomeExtension
 		}
 	}
 	pr.pairSpecs = specs
@@ -632,6 +775,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 
 	return &ApproveRequestResult{
 		RequestID: pr.id,
+		IntentID:  approvedIntentID,
 		Status:    RequestApproved,
 		GrantID:   firstGrantID,
 		GrantIDs:  grantIDs,
@@ -668,7 +812,11 @@ func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsernam
 	if pr.state != RequestPending {
 		return ErrRequestNotPending
 	}
-	if !c.canApproveAllPairs(actorUsername, actorGroups, pr.pairSpecs) {
+	if pr.intent != nil && !c.cfg.CanApproveIntent(actorUsername, actorGroups, pr.identity.Client) {
+		c.queueWarnLocked("approval_decline_denied", "request", pr.id, "actor", actorUsername)
+		return ErrNotAuthorized
+	}
+	if len(pr.pairSpecs) > 0 && !c.canApproveAllPairs(actorUsername, actorGroups, pr.pairSpecs) {
 		c.queueWarnLocked("approval_decline_denied", "request", pr.id, "actor", actorUsername)
 		return ErrNotAuthorized
 	}
@@ -678,6 +826,13 @@ func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsernam
 	c.expirePendingIfDueLocked(pr, now)
 	declined := pr.state == RequestPending
 	if declined {
+		if pr.intent != nil {
+			if active := c.active[pr.principalID]; active != nil && c.pruneSessionLocked(active, now) {
+				if cur := c.activeIntentLocked(active, now); cur != nil {
+					pr.intent.replacesIntentID, pr.intent.replacesText = cur.id, cur.text
+				}
+			}
+		}
 		c.markPendingTerminalLocked(pr, RequestDeclined, reasonRequestDeclined, now)
 	}
 	if s := c.sessionsByID[pr.sessionID]; s != nil {

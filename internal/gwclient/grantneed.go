@@ -3,19 +3,24 @@ package gwclient
 import (
 	"math"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
-// maxGrantNeeds bounds the missing pairs gw prints from one gateway error.
+var reCapabilityHintName = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+
+// maxGrantNeeds bounds the missing pairs gw prints from one Baxter error.
 const maxGrantNeeds = 16
 
 // sanitizeGrantNeeds keeps the missing pairs that are valid grant selectors,
-// so a hint never prints anything the gateway would not accept as a pair. An
+// so a hint never prints anything Baxter would not accept as a pair. An
 // alternative that is not a valid selector is dropped.
 func sanitizeGrantNeeds(in []GrantNeed) []GrantNeed {
 	var out []GrantNeed
@@ -39,6 +44,26 @@ func sanitizeGrantNeeds(in []GrantNeed) []GrantNeed {
 }
 
 func isValidGrantNeed(n GrantNeed) bool {
+	if n.Capability {
+		if len(n.Permission) > 64 || !reCapabilityHintName.MatchString(n.Permission) {
+			return false
+		}
+		if n.Target != "" {
+			if _, err := githubpolicy.ParseRepoTarget(n.Target); err != nil {
+				return false
+			}
+		}
+		if n.MaxRedemptions < 0 || n.MaxRedemptions > math.MaxInt32 {
+			return false
+		}
+		if n.SourceIP != "" {
+			addr, err := aws.ParseAgentSourceIP(n.SourceIP)
+			if err != nil || addr.String() != n.SourceIP {
+				return false
+			}
+		}
+		return true
+	}
 	if _, err := grants.ParsePair(n.Permission, n.Target, nil); err != nil {
 		return false
 	}
@@ -60,7 +85,7 @@ func (n GrantNeed) hintPair() grantval.HintPair {
 }
 
 // standingUseText says that a pair is standing access, usable at once.
-const standingUseText = "standing access: no gw add needed"
+const standingUseText = "standing access: no bx add needed"
 
 // formatGrantHintNeeds says what to do about sanitized needs: one `gw add`
 // command for the pairs policy allows, and for each pair policy refuses,
@@ -69,17 +94,26 @@ const standingUseText = "standing access: no gw add needed"
 // terminal-safe and must not be sanitized again.
 func formatGrantHintNeeds(needs []GrantNeed) string {
 	var add []grantval.HintPair
+	var intentOnly []string
 	var parts []string
 	for _, n := range needs {
 		switch {
-		case n.Standing && !n.Refused:
-			parts = append(parts, EscapeDisplayName(n.Permission+"="+n.Target)+" ("+standingUseText+")")
+		case !n.Refused && (n.Standing || n.RequiresIntent):
+			label := n.Permission
+			if n.Target != "" {
+				label += "=" + n.Target
+			}
+			if n.Standing {
+				parts = append(parts, EscapeDisplayName(label)+" ("+standingUseText+")")
+			} else {
+				intentOnly = append(intentOnly, EscapeDisplayName(label))
+			}
 			continue
 		case !n.Refused:
 			add = append(add, n.hintPair())
 			continue
 		}
-		msg := "gateway policy does not allow " + EscapeDisplayName(n.Permission+"="+n.Target) + ": ask the human"
+		msg := "Baxter policy does not allow " + EscapeDisplayName(n.Permission+"="+n.Target) + ": ask the human"
 		if alt := n.Alternative; alt != nil {
 			use := standingUseText
 			if !alt.Standing {
@@ -89,19 +123,22 @@ func formatGrantHintNeeds(needs []GrantNeed) string {
 		}
 		parts = append(parts, msg)
 	}
+	if len(intentOnly) > 0 {
+		parts = append([]string{strings.Join(intentOnly, ", ") + ": " + grantval.IntentHint}, parts...)
+	}
 	if len(add) > 0 {
 		parts = append([]string{grantval.FormatRequestHint(add)}, parts...)
 	}
 	return strings.Join(parts, "; ")
 }
 
-// isMissingGrant reports whether e is a gateway 403 grant_missing denial.
+// isMissingGrant reports whether e is a Baxter 403 grant_missing denial.
 func (e *RemoteAPIError) isMissingGrant() bool {
-	return e != nil && e.Status == http.StatusForbidden && e.Code == "grant_missing"
+	return e != nil && e.Status == http.StatusForbidden && e.Code == errcode.GrantMissing
 }
 
 // grantHint returns the `gw add` command for the pairs a grant_missing
-// denial names, or "" when the gateway named none.
+// denial names, or "" when Baxter named none.
 func (e *RemoteAPIError) grantHint() string {
 	if !e.isMissingGrant() {
 		return ""

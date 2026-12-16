@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -293,7 +294,7 @@ func (f *bearerFixture) approve(t *testing.T, requestID string) []string {
 	}
 	ctx := credservice.WithApprovalTerms(credservice.WithRequestNonce(t.Context(), view.RequestNonce), view.Terms)
 	approved, err := f.service.ApproveRequest(ctx, requestID, "approver", nil)
-	if err != nil || len(approved.GrantIDs) == 0 {
+	if err != nil || (len(approved.GrantIDs) == 0 && approved.IntentID == "") {
 		t.Fatalf("approve %s: %+v, %v", requestID, approved, err)
 	}
 	return approved.GrantIDs
@@ -558,7 +559,7 @@ func TestIntegrationBearers(t *testing.T) {
 		f.grant(t, "cloudflare:workers", "account")
 		account := f.issue(t, "cloudflare/workers@account", "")
 		if len(f.cf.Snapshot()) != 0 {
-			t.Fatal("gateway issuance acquired a Cloudflare credential")
+			t.Fatal("Baxter issuance acquired a Cloudflare credential")
 		}
 		base := forwardRoute(f.cf.Server.URL) + "/client/v4"
 		zone := base + "/zones/" + f.cf.ZoneID("example.com") + "/dns_records"
@@ -661,13 +662,28 @@ func TestIntegrationBearers(t *testing.T) {
 
 	t.Run("forwarding outlasts control deadlines", func(t *testing.T) {
 		f := newBearerFixture(t, time.Hour, func(s *http.Server) {
-			s.ReadTimeout, s.WriteTimeout = 200*time.Millisecond, 200*time.Millisecond
+			// Simulate the short control budget on the data requests only.
+			// Enrollment must be free to commit its durable state under the
+			// server's normal timeout before the forwarding checks begin.
+			next := s.Handler
+			s.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.URL.Path, "/fwd/") || strings.HasPrefix(r.URL.Path, "/hcloud/") {
+					deadline := time.Now().Add(200 * time.Millisecond)
+					rc := http.NewResponseController(w)
+					if err := errors.Join(rc.SetReadDeadline(deadline), rc.SetWriteDeadline(deadline)); err != nil {
+						t.Errorf("set forwarding deadlines: %v", err)
+						http.Error(w, "could not set test deadlines", http.StatusInternalServerError)
+						return
+					}
+				}
+				next.ServeHTTP(w, r)
+			})
 		})
 		f.grant(t, "token:use", "fixture@"+f.upstream.URL)
 		b := f.issue(t, "token/fixture@"+f.upstream.URL, "")
 		base := forwardRoute(f.upstream.URL)
 		if _, body := f.request(t, f.plain, http.MethodGet, base+"/delayed", b.Token, http.StatusOK); body != "delayed response" {
-			t.Fatal("gateway truncated a valid download")
+			t.Fatal("Baxter truncated a valid download")
 		}
 		reader, writer := io.Pipe()
 		defer reader.Close()
@@ -678,7 +694,7 @@ func TestIntegrationBearers(t *testing.T) {
 			_, _ = io.WriteString(writer, "last")
 		}()
 		if _, body := f.requestBody(t, f.plain, http.MethodPost, base+"/upload", b.Token, reader, http.StatusOK); body != "first/last" {
-			t.Fatal("gateway truncated a valid upload")
+			t.Fatal("Baxter truncated a valid upload")
 		}
 		f.grant(t, "hcloud:read", "fixture")
 		hetzner := f.issue(t, "hetzner/fixture", "")
@@ -724,7 +740,7 @@ func TestIntegrationBearers(t *testing.T) {
 		f.request(t, f.plain, http.MethodGet, zone, sibling.Token, http.StatusOK)
 		live := f.cf.Snapshot()
 		if len(live) != 1 || live[0].ExpiresOn.After(sibling.ExpiresAt) {
-			t.Fatal("provider credential was not shared or outlasted the gateway bearers")
+			t.Fatal("provider credential was not shared or outlasted Baxter bearers")
 		}
 		f.request(t, f.owner, http.MethodDelete, bearerRoute+"/"+first.ID, "", http.StatusNoContent)
 		f.request(t, f.plain, http.MethodGet, zone, sibling.Token, http.StatusOK)

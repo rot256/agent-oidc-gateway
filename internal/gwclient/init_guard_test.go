@@ -13,7 +13,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/wsguard"
 )
 
-// envNoDir is gw's environment for the gateway with GW_DIR unset, so gw
+// envNoDir is gw's environment for Baxter with BX_DIR unset, so gw
 // finds the workspace from the working directory. The search stops just
 // above workspace, the test's own directory: discovery from it or below it
 // never reaches a workspace of the caller's.
@@ -31,84 +31,84 @@ func currentGeneration(t *testing.T, gwDir string) string {
 	return strings.TrimSpace(string(raw))
 }
 
-// TestInitKeepsValidEnrollment: gw init in a workspace already validly
-// enrolled with this gateway (checked over real mTLS) changes nothing and
-// reports the existing identity, whatever --name says.
+// TestInitKeepsValidEnrollment: bx init in a workspace already validly
+// enrolled with this Baxter (checked over real mTLS) changes nothing and
+// reports the existing identity, with or without --replace.
 func TestInitKeepsValidEnrollment(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
-	first, err := Init(context.Background(), InitOptions{Cwd: workDir, Slug: "keep", Getenv: gw.envNoDir(t, workDir), Now: gw.Now})
+	gwDir := filepath.Join(workDir, ".bx")
+	first, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: gw.envNoDir(t, workDir), Now: gw.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
 	enrolls := gw.enrollHits.Load()
-	for _, slug := range []string{"keep", "other-name", ""} {
-		again, err := Init(context.Background(), InitOptions{Cwd: workDir, Slug: slug, Getenv: gw.envNoDir(t, workDir), Now: gw.Now})
-		if err != nil || !again.Unchanged || again.Name != first.Name || again.Generation != first.Generation ||
+	for _, replace := range []bool{false, true} {
+		again, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: gw.envNoDir(t, workDir), Now: gw.Now, Replace: replace})
+		if err != nil || again.Outcome != InitKept || again.Name != first.Name || again.Generation != first.Generation ||
 			again.PrincipalID != first.PrincipalID || again.EnrollmentExpiresAt.IsZero() {
-			t.Fatalf("gw init --name %q over a valid enrollment: %+v, %v", slug, again, err)
+			t.Fatalf("bx init (replace=%t) over a valid enrollment: %+v, %v", replace, again, err)
 		}
 	}
 	if gw.enrollHits.Load() != enrolls || currentGeneration(t, gwDir) != first.Generation {
-		t.Fatal("gw init enrolled again over a valid enrollment")
+		t.Fatal("bx init enrolled again over a valid enrollment")
 	}
 }
 
-// TestInitRefusesOtherGatewayEnrollment reproduces how a gw init aimed at a
-// test gateway replaced a workspace's real enrollment: an enrollment with
-// another gateway is kept unless gw init --replace asks for it.
+// TestInitRefusesOtherGatewayEnrollment reproduces how a bx init aimed at a
+// test Baxter replaced a workspace's real enrollment: an enrollment with
+// another Baxter is kept unless bx init --replace asks for it.
 func TestInitRefusesOtherGatewayEnrollment(t *testing.T) {
 	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	prod, test := startTestGateway(t, base), startTestGateway(t, base)
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
-	first, err := Init(context.Background(), InitOptions{Cwd: workDir, Slug: "real", Getenv: prod.envNoDir(t, workDir), Now: prod.Now})
+	gwDir := filepath.Join(workDir, ".bx")
+	first, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: prod.envNoDir(t, workDir), Now: prod.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = Init(context.Background(), InitOptions{Cwd: workDir, Slug: "test", Getenv: test.envNoDir(t, workDir), Now: test.Now})
+	_, err = Init(context.Background(), InitOptions{Cwd: workDir, Getenv: test.envNoDir(t, workDir), Now: test.Now})
 	var replace *ReplaceRequiredError
 	if !errors.As(err, &replace) || replace.Reason != ReplaceOtherOrigin || replace.Origin != prod.origin ||
-		!strings.Contains(FormatClientError(err), `is enrolled with another gateway (`+prod.origin+`) as `+first.Name+`; gw init does not replace it unless you run "gw init --replace"`) {
-		t.Fatalf("gw init for another gateway: %v, shown as %q", err, FormatClientError(err))
+		replace.Name != first.Name || replace.Configured != test.origin || !strings.Contains(FormatClientError(err), `bx init --replace`) {
+		t.Fatalf("bx init for another Baxter: %v, shown as %q", err, FormatClientError(err))
 	}
 	if test.enrollHits.Load() != 0 || currentGeneration(t, gwDir) != first.Generation {
-		t.Fatal("the refused gw init changed the workspace or enrolled")
+		t.Fatal("the refused bx init changed the workspace or enrolled")
 	}
 	// The real enrollment still works.
-	if again, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: prod.envNoDir(t, workDir), Now: prod.Now}); err != nil || !again.Unchanged {
+	if again, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: prod.envNoDir(t, workDir), Now: prod.Now}); err != nil || again.Outcome != InitKept {
 		t.Fatalf("real enrollment after the refusal: %+v, %v", again, err)
 	}
 
-	replaced, err := Init(context.Background(), InitOptions{Cwd: workDir, Slug: "test", Getenv: test.envNoDir(t, workDir), Now: test.Now, Replace: true})
-	if err != nil || !replaced.Replaced || replaced.Origin != test.origin || currentGeneration(t, gwDir) != replaced.Generation {
-		t.Fatalf("gw init --replace for another gateway: %+v, %v", replaced, err)
+	replaced, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: test.envNoDir(t, workDir), Now: test.Now, Replace: true})
+	if err != nil || replaced.Outcome != InitReplaced || replaced.Origin != test.origin || currentGeneration(t, gwDir) != replaced.Generation {
+		t.Fatalf("bx init --replace for another Baxter: %+v, %v", replaced, err)
 	}
 }
 
-// TestInitRefusesParentDirectoryWorkspace: gw init run in a subdirectory
-// finds the enclosing workspace. A valid enrollment with this gateway is
-// reported unchanged; anything gw init would write there (replacing a
-// rejected enrollment, or one with another gateway) needs --replace.
+// TestInitRefusesParentDirectoryWorkspace: bx init run in a subdirectory
+// finds the enclosing workspace. A valid enrollment with this Baxter is
+// reported unchanged; anything bx init would write there (replacing a
+// rejected enrollment, or one with another Baxter) needs --replace.
 func TestInitRefusesParentDirectoryWorkspace(t *testing.T) {
 	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, base)
 	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
+	gwDir := filepath.Join(workDir, ".bx")
 	sub := filepath.Join(workDir, "nested", "project")
 	if err := os.MkdirAll(sub, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	first, err := Init(context.Background(), InitOptions{Cwd: workDir, Slug: "outer", Getenv: gw.envNoDir(t, workDir), Now: gw.Now})
+	first, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: gw.envNoDir(t, workDir), Now: gw.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again, err := Init(context.Background(), InitOptions{Cwd: sub, Getenv: gw.envNoDir(t, workDir), Now: gw.Now}); err != nil || !again.Unchanged || again.WorkspacePath != gwDir {
-		t.Fatalf("gw init in a subdirectory of a validly enrolled workspace: %+v, %v", again, err)
+	if again, err := Init(context.Background(), InitOptions{Cwd: sub, Getenv: gw.envNoDir(t, workDir), Now: gw.Now}); err != nil || again.Outcome != InitKept || again.WorkspacePath != gwDir {
+		t.Fatalf("bx init in a subdirectory of a validly enrolled workspace: %+v, %v", again, err)
 	}
 
-	// The gateway rotates its client CA: the enrollment is rejected, but it
+	// Baxter rotates its client CA: the enrollment is rejected, but it
 	// is the parent directory's.
 	freshCA, err := agentpki.GenerateCA("test-gw client CA", gw.Now(), 365*24*time.Hour)
 	if err != nil {
@@ -116,18 +116,18 @@ func TestInitRefusesParentDirectoryWorkspace(t *testing.T) {
 	}
 	gw.reload(freshCA, nil, 7*24*time.Hour, 30*24*time.Hour)
 	gw.Advance(time.Hour)
-	_, err = Init(context.Background(), InitOptions{Cwd: sub, Slug: "inner", Getenv: gw.envNoDir(t, workDir), Now: gw.Now})
+	_, err = Init(context.Background(), InitOptions{Cwd: sub, Getenv: gw.envNoDir(t, workDir), Now: gw.Now})
 	var replace *ReplaceRequiredError
-	if !errors.As(err, &replace) || replace.Reason != ReplaceParentDirectory || replace.Workspace != gwDir ||
-		!strings.Contains(FormatClientError(err), "is in a parent directory, not in GW_DIR or the current directory; gw init does not replace its enrollment unless you run \"gw init --replace\"") {
-		t.Fatalf("gw init in a subdirectory over a rejected enrollment: %v, shown as %q", err, FormatClientError(err))
+	if !errors.As(err, &replace) || replace.Reason != ReplaceInherited || replace.WorkspacePath != gwDir ||
+		!strings.Contains(FormatClientError(err), `bx init --replace`) {
+		t.Fatalf("bx init in a subdirectory over a rejected enrollment: %v, shown as %q", err, FormatClientError(err))
 	}
 	if currentGeneration(t, gwDir) != first.Generation {
-		t.Fatal("the refused gw init changed the parent workspace")
+		t.Fatal("the refused bx init changed the parent workspace")
 	}
-	// GW_DIR names the workspace explicitly: replaced as usual.
-	if res, err := Init(context.Background(), InitOptions{Cwd: sub, Slug: "inner", Getenv: gw.env(gwDir), Now: gw.Now}); err != nil || !res.Replaced {
-		t.Fatalf("gw init with GW_DIR over a rejected enrollment: %+v, %v", res, err)
+	// BX_DIR names the workspace explicitly: replaced as usual.
+	if res, err := Init(context.Background(), InitOptions{Cwd: sub, Getenv: gw.env(gwDir), Now: gw.Now}); err != nil || res.Outcome != InitReplaced {
+		t.Fatalf("bx init with BX_DIR over a rejected enrollment: %+v, %v", res, err)
 	}
 	// And from the subdirectory with --replace.
 	freshCA, err = agentpki.GenerateCA("test-gw client CA", gw.Now(), 365*24*time.Hour)
@@ -136,33 +136,33 @@ func TestInitRefusesParentDirectoryWorkspace(t *testing.T) {
 	}
 	gw.reload(freshCA, nil, 7*24*time.Hour, 30*24*time.Hour)
 	gw.Advance(time.Hour)
-	if res, err := Init(context.Background(), InitOptions{Cwd: sub, Slug: "inner", Getenv: gw.envNoDir(t, workDir), Now: gw.Now, Replace: true}); err != nil || !res.Replaced || res.WorkspacePath != gwDir {
-		t.Fatalf("gw init --replace in a subdirectory: %+v, %v", res, err)
+	if res, err := Init(context.Background(), InitOptions{Cwd: sub, Getenv: gw.envNoDir(t, workDir), Now: gw.Now, Replace: true}); err != nil || res.Outcome != InitReplaced || res.WorkspacePath != gwDir {
+		t.Fatalf("bx init --replace in a subdirectory: %+v, %v", res, err)
 	}
 }
 
-// TestEnvNoDirStaysInTestWorkspace: the enrollment tests run gw with GW_DIR
+// TestEnvNoDirStaysInTestWorkspace: the enrollment tests run gw with BX_DIR
 // unset, so gw searches upward from the working directory. A caller's
-// empty private .gw above the test's directory is never enrolled: the
+// empty private .bx above the test's directory is never enrolled: the
 // search stops at the test's workspace.
 func TestEnvNoDirStaysInTestWorkspace(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
 	caller := t.TempDir()
-	if err := os.Mkdir(filepath.Join(caller, ".gw"), 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(caller, ".bx"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	workDir := filepath.Join(caller, "work")
 	if err := os.Mkdir(workDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Init(context.Background(), InitOptions{Cwd: workDir, Slug: "inside", Getenv: gw.envNoDir(t, workDir), Now: gw.Now})
+	res, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: gw.envNoDir(t, workDir), Now: gw.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if entries, err := os.ReadDir(filepath.Join(caller, ".gw")); err != nil || len(entries) != 0 {
+	if entries, err := os.ReadDir(filepath.Join(caller, ".bx")); err != nil || len(entries) != 0 {
 		t.Fatalf("caller's .gw = %v, %v, want it untouched and empty", entries, err)
 	}
-	if res.WorkspacePath != filepath.Join(workDir, ".gw") || currentGeneration(t, res.WorkspacePath) != res.Generation {
-		t.Fatalf("gw init enrolled %q, want the test workspace %q", res.WorkspacePath, workDir)
+	if res.WorkspacePath != filepath.Join(workDir, ".bx") || currentGeneration(t, res.WorkspacePath) != res.Generation {
+		t.Fatalf("bx init enrolled %q, want the test workspace %q", res.WorkspacePath, workDir)
 	}
 }

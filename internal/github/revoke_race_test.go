@@ -39,11 +39,13 @@ func newLiveManager(t *testing.T, opts ...credservice.ManagerOption) *credservic
 	cfg := &config.Config{
 		Instance: "gw1",
 		CredentialGroups: map[string][]string{
-			"all-github": {"github:* *"},
+			"all-github":    {"github:* *"},
+			"list-projects": {"github:projects:read list-page-fixture/*"},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermRevoke: {Principals: []string{"user:" + liveApprover}},
 			"all-github":             {Principals: []string{"user:" + liveApprover}},
+			"list-projects":          {None: true},
 		},
 		Lifetimes: config.LifetimesConfig{
 			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(12 * time.Hour))},
@@ -97,7 +99,7 @@ func grantLive(t *testing.T, mgr *credservice.Manager, identity credservice.Iden
 func enrollGitHub(t *testing.T, mgr *credservice.Manager) credservice.Identity {
 	t.Helper()
 	time.Sleep(time.Nanosecond)
-	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "github")
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(request)
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +201,7 @@ func notFoundReply(r *http.Request) *http.Response {
 	return jsonResponse(r, http.StatusNotFound, map[string]any{"message": "secret upstream message"})
 }
 
-// Regression test: a revoke that completes after the gateway's pre-send grant
+// Regression test: a revoke that completes after Baxter's pre-send grant
 // check but before the upstream response is read must not let the response
 // through, neither its data nor its status or error message. The in-process
 // transport revokes synchronously and then answers at once, so the context
@@ -413,5 +415,15 @@ func TestConcurrencyRevokeDuringFirstCallStopsTool(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// readPairs returns the four GitHub read pairs on repo.
+func readPairs(repo string) [][2]string {
+	return [][2]string{
+		{"github:contents:read", repo},
+		{"github:pull-requests:read", repo},
+		{"github:issues:read", repo},
+		{"github:actions:read", repo},
 	}
 }

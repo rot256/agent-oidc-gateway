@@ -3,6 +3,7 @@ package hcloudproxy
 import (
 	"context"
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"net/http"
 	"path"
 	"slices"
@@ -69,7 +70,7 @@ func checkScopeLabelWrites(
 func scopeLabelDenied(field, key string) *policyError {
 	return &policyError{
 		status:  http.StatusForbidden,
-		reason:  "scope_label_denied",
+		reason:  auditlog.DenialScopeLabelDenied,
 		message: fmt.Sprintf("reserved label %q in %s may only be set by a matching scoped create", key, field),
 	}
 }
@@ -98,7 +99,7 @@ func currentResourceLabels(ctx context.Context, matched *MatchedRoute, resolver 
 		return resolver.fetchStorageBoxChildLabels(ctx, child)
 	}
 	if rt.ResourcePath == "" || rt.WrapperKey == "" || matched.PrimaryID == "" {
-		return nil, &policyError{status: http.StatusForbidden, reason: "label_scope_unsupported", message: "cannot determine the resource's current labels"}
+		return nil, &policyError{status: http.StatusForbidden, reason: auditlog.DenialLabelScopeUnsupported, message: "cannot determine the resource's current labels"}
 	}
 
 	var obj map[string]any
@@ -120,11 +121,11 @@ func currentResourceLabels(ctx context.Context, matched *MatchedRoute, resolver 
 		obj, err = resolver.getSingle(ctx, rt.ResourcePath, matched.PrimaryID, rt.WrapperKey)
 	}
 	if err != nil {
-		return nil, mapUpstreamFetchError(err, "resource_not_in_scope", "target resource not found")
+		return nil, mapUpstreamFetchError(err, auditlog.DenialResourceNotInScope, "target resource not found")
 	}
 	labels, err := extractLabelsMap(obj["labels"])
 	if err != nil || labels == nil {
-		return nil, &policyError{status: http.StatusBadGateway, reason: "preflight_invalid_labels", message: "upstream resource returned missing or invalid labels"}
+		return nil, &policyError{status: http.StatusBadGateway, reason: auditlog.DenialPreflightInvalidLabels, message: "upstream resource returned missing or invalid labels"}
 	}
 	return labels, nil
 }

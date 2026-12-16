@@ -67,12 +67,12 @@ func buildStepZip(t *testing.T, entries map[string]string) []byte {
 func TestCIStepLogsAndJobRunView(t *testing.T) {
 	const repo = "acme/widgets"
 	mgr := newLiveManager(t)
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "steplog")
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(peer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	grantLive(t, mgr, identity, [2]string{"github:read", repo})
+	grantLive(t, mgr, identity, readPairs(repo)...)
 	id := githubrepo.ID(repo)
 
 	zipAttempt1 := buildStepZip(t, map[string]string{
@@ -95,6 +95,7 @@ func TestCIStepLogsAndJobRunView(t *testing.T) {
 	activeZip1 := zipAttempt1
 	activeZip2 := zipAttempt2
 	artifactsCalls := 0
+	prHeadID := id
 	// annotationsRefusal makes GitHub refuse annotation reads with 403:
 	// "forbidden" as for a token without Checks read, "rate_limited" as
 	// for a primary rate limit (X-RateLimit-Remaining 0).
@@ -103,6 +104,14 @@ func TestCIStepLogsAndJobRunView(t *testing.T) {
 	upstream := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		p := r.URL.Path
 		switch p {
+		case "/graphql":
+			return jsonResponse(r, http.StatusOK, map[string]any{"data": map[string]any{
+				"repository": map[string]any{"databaseId": id, "nameWithOwner": repo,
+					"pullRequests": map[string]any{"nodes": []any{map[string]any{
+						"number": 42, "headRefName": "main", "headRepository": map[string]any{"databaseId": prHeadID},
+					}}},
+				},
+			}}), nil
 		case concRepoPath + "/actions/jobs/202":
 			return jsonResponse(r, http.StatusOK, map[string]any{
 				"id": 202, "run_id": 100, "run_attempt": 1, "name": "build / linux", "status": jobStatus, "conclusion": "failure",
@@ -310,13 +319,21 @@ func TestCIStepLogsAndJobRunView(t *testing.T) {
 	if err := json.Unmarshal(body, &rv); err != nil {
 		t.Fatal(err)
 	}
-	if rv.Run.ID != 100 || len(rv.Jobs) != 1 || rv.Jobs[0].ID != 202 || artifactsCalls != 0 {
+	if rv.Details == nil || rv.Details.PullRequest != 42 || rv.Run.ID != 100 || len(rv.Jobs) != 1 || rv.Jobs[0].ID != 202 || artifactsCalls != 0 {
 		t.Fatalf("unexpected ci-run-view by job (artifactsCalls=%d): %+v", artifactsCalls, rv)
 	}
+	// A fork can have the same branch name. Do not display its PR.
+	prHeadID = id + 1
 	code, body = callHTTP(api.CIRunView, api.CIRunViewInput{Repo: repo, RunID: 100, IncludeDetails: true, ExcludeArtifacts: true})
 	if code != http.StatusOK || artifactsCalls != 0 {
 		t.Fatalf("ExcludeArtifacts ci-run-view HTTP %d (artifactsCalls=%d): %s", code, artifactsCalls, body)
 	}
+
+	var forkView api.CIRunViewResult
+	if err := json.Unmarshal(body, &forkView); err != nil || forkView.Details == nil || forkView.Details.PullRequest != 0 {
+		t.Fatalf("unexpected PR for fork: %s", body)
+	}
+	prHeadID = id
 
 	// A 403 on annotations means no Checks read access: the view notes it,
 	// like gh. A rate-limited 403 is not that; it fails as rate_limited.

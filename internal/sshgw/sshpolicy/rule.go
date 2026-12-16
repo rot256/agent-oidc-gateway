@@ -1,18 +1,20 @@
 package sshpolicy
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 )
 
-// ValidateSignRule validates the target of a sign:commit credential group
-// rule, which takes none. The error text omits the rule; config adds it.
-func ValidateSignRule(target string) error {
+// ValidateSignRule validates the target of a sign:commit or sign:tag credential
+// group rule, which takes none. The error text omits the rule; config adds it.
+func ValidateSignRule(perm, target string) error {
+	if !IsSignPermission(perm) {
+		return fmt.Errorf("unknown signing permission %q", perm)
+	}
 	if target != "" {
-		return errors.New("sign:commit does not take a target")
+		return fmt.Errorf("%s does not take a target", perm)
 	}
 	return nil
 }

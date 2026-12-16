@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -117,7 +118,7 @@ func (s *reviewRenderService) DeclineRequest(ctx context.Context, _ string, _ st
 
 func renderTestUI(t *testing.T, svc credservice.Service, log *auditlog.Logger) func(string, string, url.Values) *httptest.ResponseRecorder {
 	t.Helper()
-	h := NewHandler(svc, &stubUIAuth{}, log, "test gateway", WithBaseURL("https://ui.example"))
+	h := NewHandler(svc, &stubUIAuth{}, log, "test Baxter", WithBaseURL("https://ui.example"))
 	w := httptest.NewRecorder()
 	if err := h.createSession(w, "https://idp.example", idp.User{Sub: "approver-1"}); err != nil {
 		t.Fatal(err)
@@ -174,14 +175,14 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 		"<h1>Approve Access</h1>", `Request expires in <time class="countdown-clock"`, `>1 min</time>`, `data-remaining-seconds="60"`, "Signed in as <bdi title=\"approver-1\">approver-1",
 		identity.Name, "Client <bdi>" + identity.Client + "</bdi>",
 		"Requested Permissions", "<strong>GitHub</strong> <code><bdi>Example/Changes</bdi></code>", `<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>` + branch + `</bdi></code>`,
-		"12h Idle", "Extends on use.", "Extends existing grant", `Hetzner Cloud Dangerous Actions</strong> <span class="pill danger">Dangerous</span>`, "prod[env=staging]",
+		"12h Idle", "Extends on use.", "Extends existing grant", `Hetzner Cloud:Dangerous</strong> <span class="pill danger">Dangerous</span>`, "prod[env=staging]",
 		"No Expiry", "Ends on revocation, restart, or loss of enrollment access.", "Dangerous",
 		`type="submit">Approve</button>`, "Decline", "approval_terms",
 	}, []string{
 		"Reason (agent-supplied)", "Agent-chosen prefix", "Key type", "Key Type", identity.KeyType,
 		identity.Fingerprint, "2026-12-06 09:12 UTC", "2026-12-13 09:12 UTC", "2027-01-05 09:12 UTC",
 		"Active grants", "Repository ID 1729", "Requested permissions (2)", "Approve 2 permissions",
-		"hcloud:dangerous", "github:contents:write", "disabled", "class=\"status\"", "/approve/deadbeef…", "test gateway",
+		"hcloud:dangerous", "github:contents:write", "disabled", "class=\"status\"", "/approve/deadbeef…", "test Baxter",
 	})
 
 	t.Run("repository recheck failure allows only decline", func(t *testing.T) {
@@ -302,14 +303,14 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 		identity.Name, identity.Fingerprint, identity.Client,
 		"<dt>Current Access Ends</dt><dd>2026-12-07 09:12 UTC</dd>",
 		"Soonest expiry 2026-12-06 11:12 UTC",
-		"Approved by <code><bdi>alice</bdi></code>", "Auto-Approved", "Last used 2026-12-06 10:12 UTC", "AWS Role",
+		"Approved by <code><bdi>alice</bdi></code>", "Auto-Approved", "Last used 2026-12-06 10:12 UTC", "AWS:Assume",
 		"Agent-reported IP <code>203.0.113.1</code> (unverified)", "Allowed IPs <code>192.0.2.0/24</code>",
 		"Configured IP Ceiling <code>203.0.113.0/24</code>", "Agent-reported IP <code>203.0.113.19</code> (unverified). Credentials are restricted to this address.",
-		`Revoke AWS Role deploy for ` + identity.Name,
+		`Revoke AWS:Assume deploy for ` + identity.Name,
 		`name="grant_id" value="manual"`, `name="grant_id" value="automatic"`,
 		"1h Idle", "Expires 2026-12-06 11:12 UTC",
 	}, []string{"short-hash", "<configuration error>", "Grant 1", "policy:none", "T09:12:", "Key Type", "Key type", identity.KeyType, `<details class="card agent" open`})
-	if !strings.Contains(page.Body.String(), "Enrollment certificates stay valid.") ||
+	if !strings.Contains(page.Body.String(), "Stored secrets and enrollment certificates stay") ||
 		!strings.Contains(page.Body.String(), `action="/revoke/identity"`) {
 		t.Fatalf("grant expiry or revocation controls are wrong\n%s", page.Body)
 	}
@@ -329,7 +330,7 @@ func TestLoginPromptsAndMultiKeyUnlock(t *testing.T) {
 	svc := &reviewRenderService{}
 	request := renderTestUI(t, svc, nil)
 	expectPage(t, request(http.MethodGet, "/login?next=/approve/deadbeef", nil), http.StatusOK,
-		[]string{"Sign in to review an access request.", "ui.example", "test gateway"}, nil)
+		[]string{"Sign in to review an access request.", "ui.example", "test Baxter"}, nil)
 
 	svc.locked, svc.requireBoth = true, true
 	svc.pass, svc.ageKey = "pass", "age-key"
@@ -338,7 +339,7 @@ func TestLoginPromptsAndMultiKeyUnlock(t *testing.T) {
 		Groups: []config.KeyGroupStatus{{Index: 1}, {Index: 2}},
 	}
 	expectPage(t, request(http.MethodGet, "/login", nil), http.StatusOK,
-		[]string{"The gateway is locked. Sign in to unlock it."}, nil)
+		[]string{"Baxter is locked. Sign in to unlock it."}, nil)
 	page := request(http.MethodGet, "/unlock", nil)
 	expectPage(t, page, http.StatusOK, []string{
 		"Key Groups (0 of 2 Required)", "Enter the credentials required for the missing key groups.",
@@ -415,7 +416,7 @@ func TestReviewCommitErrorKeepsReviewVisible(t *testing.T) {
 	page := request(http.MethodGet, path, nil)
 	form := url.Values{"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {svc.view.Terms}, "request_nonce": {svc.view.RequestNonce}}
 	expectPage(t, request(http.MethodPost, path+"/continue", form), http.StatusServiceUnavailable,
-		[]string{"The gateway could not save your decision.", "Sign Commits", `type="submit">Approve</button>`}, []string{"internal diagnostic", "Approve 1 permission"})
+		[]string{"Baxter could not save your decision.", "Signing:Commit", `type="submit">Approve</button>`}, []string{"internal diagnostic", "Approve 1 permission"})
 }
 
 func TestReviewShowsOnlyTheFailedBinding(t *testing.T) {
@@ -440,7 +441,7 @@ func TestReviewShowsOnlyTheFailedBinding(t *testing.T) {
 		present string
 		absent  string
 	}{
-		{&credservice.ApprovalEvidenceError{Repository: "acme/one", Cause: &credservice.RepositoryError{Repository: "acme/one", Cause: credservice.RepositoryLookupFailed}}, "The gateway could not check this repository with GitHub. Try again.", "Cloudflare zone identity could not be verified."},
+		{&credservice.ApprovalEvidenceError{Repository: "acme/one", Cause: &credservice.RepositoryError{Repository: "acme/one", Cause: credservice.RepositoryLookupFailed}}, "Baxter could not check this repository with GitHub. Try again.", "Cloudflare zone identity could not be verified."},
 		{&credservice.ApprovalEvidenceError{Pair: zone, Cause: credservice.ErrApprovalTermsChanged}, "Cloudflare zone identity could not be verified.", "Repository identity could not be verified."},
 	} {
 		svc.approveErr = tc.err
@@ -516,29 +517,29 @@ func TestRawSecretInventoryAndLiveGrant(t *testing.T) {
 		`Redemption Limit <strong class="warning-text">Unlimited</strong>`,
 		"<caption>Secrets</caption>", "Raw delivery only", "Raw delivery enabled",
 		"https://api.example.net", "https://forward.example.net", "raw secret ·",
-	}, []string{"never-render-raw-value", "0 tokenized secret", "Key Type", identity.KeyType})
+	}, []string{"never-render-raw-value", "0 stored secret", "Key Type", identity.KeyType})
 }
 
-func TestTokenizedSecretsCountRendered(t *testing.T) {
+func TestStoredSecretsCountRendered(t *testing.T) {
 	identity := testReviewIdentity()
 	svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{
 		Sessions: []credservice.SessionView{
-			{ID: "one", Identity: identity, TokenizedSecrets: 1},
-			{ID: "three", Identity: identity, TokenizedSecrets: 3},
+			{ID: "one", Identity: identity, StoredSecrets: 1},
+			{ID: "three", Identity: identity, StoredSecrets: 3},
 		},
 	}}
 	request := renderTestUI(t, svc, nil)
 	expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK, []string{
-		"1 tokenized secret",
-		"3 tokenized secrets",
+		"1 stored secret",
+		"3 stored secrets",
 	}, nil)
 }
 
 func TestBarShowsDisplayNameAndIcon(t *testing.T) {
 	log := auditlog.New(&bytes.Buffer{}, 50)
-	h := NewHandler(&reviewRenderService{}, &stubUIAuth{}, log, "test gateway", WithBaseURL("https://ui.example"))
+	h := NewHandler(&reviewRenderService{}, &stubUIAuth{}, log, "test Baxter", WithBaseURL("https://ui.example"))
 	log.Info("ui_login_succeeded", "sub", "approver-1")
-	log.Info("gateway_unlocked", "instance", "test gateway")
+	log.Info("gateway_unlocked", "instance", "test Baxter")
 	w := httptest.NewRecorder()
 	if err := h.createSession(w, "https://idp.example", idp.User{Sub: "7003c520", Username: "approver-1", DisplayName: "Alice"}); err != nil {
 		t.Fatal(err)
@@ -548,8 +549,11 @@ func TestBarShowsDisplayNameAndIcon(t *testing.T) {
 	page := httptest.NewRecorder()
 	h.ServeHTTP(page, r)
 	expectPage(t, page, http.StatusOK,
-		[]string{`Signed in as <bdi title="approver-1">Alice</bdi>`, `<dd><bdi title="approver-1">Alice</bdi></dd>`, "Gateway Unlocked", `<link rel="icon" href="/favicon.ico"`, `<link rel="icon" href="/static/icon.svg"`, `<link rel="apple-touch-icon"`, `<img src="/static/icon.svg"`},
-		[]string{"7003c520", "test gateway"})
+		[]string{`Signed in as <bdi title="approver-1">Alice</bdi>`, `<dd><bdi title="approver-1">Alice</bdi></dd>`, "Baxter Unlocked",
+			`<link rel="icon" href="/favicon.ico"`, `<link rel="icon" href="/static/icon.svg"`, `<link rel="apple-touch-icon"`, `<img src="/static/icon.svg"`,
+			`<link rel="icon" href="/static/icon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">`,
+			`<source media="(prefers-color-scheme: dark)" srcset="/static/icon-dark.svg">`},
+		[]string{"7003c520", "test Baxter"})
 
 	w = httptest.NewRecorder()
 	if err := h.createSession(w, "https://idp.example", idp.User{Sub: "8113d631", Username: "approver-1"}); err != nil {
@@ -563,6 +567,7 @@ func TestBarShowsDisplayNameAndIcon(t *testing.T) {
 
 	for path, want := range map[string]struct{ contentType, prefix string }{
 		"/static/icon.svg":      {"image/svg+xml", "<svg"},
+		"/static/icon-dark.svg": {"image/svg+xml", "<svg"},
 		"/favicon.ico":          {"image/x-icon", "\x00\x00\x01\x00"},
 		"/apple-touch-icon.png": {"image/png", "\x89PNG"},
 	} {
@@ -701,12 +706,14 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 			want, absent, want, absent)
 	})
 	t.Run("default branch under the agent prefix is flagged on approval only", func(t *testing.T) {
-		const branch = "agent/ui/release"
+		// Baxter names the agent, so the default branch follows the
+		// agent's prefix once it is known.
+		var ownPrefix string
 		withOwnDefault := credservice.WithGitHubRepoIdentityResolver(func(_ context.Context, slug string) (githubpolicy.RepoIdentity, error) {
-			return githubpolicy.RepoIdentity{ID: githubrepo.ID(slug), DefaultBranch: branch}, nil
+			return githubpolicy.RepoIdentity{ID: githubrepo.ID(slug), DefaultBranch: ownPrefix + "release"}, nil
 		})
-		branchName := `<code class="branch-name"><bdi>` + branch + `</bdi></code>`
-		run(t, withOwnDefault, func(prefix string) string { return "acme/widgets@" + prefix + "release" },
+		branchName := `<code class="branch-name"><bdi>agent/`
+		run(t, withOwnDefault, func(prefix string) string { ownPrefix = prefix; return "acme/widgets@" + prefix + "release" },
 			[]string{branchName, `<span class="pill danger">Dangerous: Default Branch</span>`},
 			[]string{`Not the default branch`},
 			[]string{branchName},
@@ -1093,7 +1100,7 @@ func TestApprovalTermsChangeRerendersWithWarning(t *testing.T) {
 	req, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{
 		Identity: identity,
 		Lifetime: "2h",
-		Pairs:    []credservice.PairInput{{Permission: "github:read", Target: "acme/terms-repo"}},
+		Pairs:    []credservice.PairInput{{Permission: "github:contents:read", Target: "acme/terms-repo"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1180,10 +1187,10 @@ func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
 		`data-icon="github"`,
 		`<strong>GitHub</strong> <code><bdi>acme/gateway</bdi></code>`,
 		`<ul class="repo-rights compact">`,
-		`<span class="right-badge right-read">Contents Read</span>`, `<span class="right-badge right-pr">Pull Requests Read</span>`,
+		`<span class="right-badge right-read">Contents:Read</span>`, `<span class="right-badge right-pr">PR:Read</span>`,
 		`<h3 class="repo-sublist-heading">Write</h3>`,
 		`data-icon="sign"`,
-		`<strong>Sign Commits</strong>`,
+		`<strong>Signing:Commit</strong>`,
 		`<div class="shared-lifetime">`, `12h Idle`, `Extends on use.`,
 		`type="submit">Approve</button>`,
 	}
@@ -1203,7 +1210,7 @@ func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
 		t.Errorf("shared lifetime rendered %d times, want 1\n%s", n, body)
 	}
 	// GitHub repository groups appear before non-GitHub rows.
-	if strings.Index(body, "acme/gateway") > strings.Index(body, "Sign Commits") {
+	if strings.Index(body, "acme/gateway") > strings.Index(body, "Signing:Commit") {
 		t.Errorf("expected repository group before non-GitHub permissions\n%s", body)
 	}
 }
@@ -1274,7 +1281,7 @@ func TestBuildPermissionEntriesFailClosedAndRepoIDGrouping(t *testing.T) {
 			"acme/app", "Acme/App",
 			`<span class="term-inline">(ID 10)</span>`,
 			`<span class="term-inline">(ID 20)</span>`,
-			"agent/a/x", "Contents Read", "Pull Requests Write",
+			"agent/a/x", "Contents:Read", "PR:Write",
 		}, nil)
 		if got := strings.Count(body, `class="permission-row permission-group"`); got != 2 {
 			t.Fatalf("rendered %d repo groups for 2 distinct RepoIDs, want 2\n%s", got, body)
@@ -1330,10 +1337,10 @@ func TestCollidingRepoNamesShowIDOnlyOnCollision(t *testing.T) {
 		expectPage(t, page, http.StatusOK, []string{
 			`<span class="term-inline">(ID 1)</span>`,
 			`<span class="term-inline">(ID 2)</span>`,
-			`aria-label="Revoke GitHub Contents Read acme/app (ID 1) for worker-01"`,
-			`aria-label="Revoke GitHub Contents Read acme/app (ID 2) for worker-01"`,
-			`aria-label="Revoke GitHub Contents Write acme/app@agent/worker-01/fix (ID 2) for worker-01"`,
-			`aria-label="Revoke GitHub Contents Read acme/other for worker-01"`,
+			`aria-label="Revoke GitHub Contents:Read acme/app (ID 1) for worker-01"`,
+			`aria-label="Revoke GitHub Contents:Read acme/app (ID 2) for worker-01"`,
+			`aria-label="Revoke GitHub Contents:Write acme/app@agent/worker-01/fix (ID 2) for worker-01"`,
+			`aria-label="Revoke GitHub Contents:Read acme/other for worker-01"`,
 		}, []string{"(ID 99)"})
 	})
 
@@ -1368,8 +1375,8 @@ func TestCollidingRepoNamesShowIDOnlyOnCollision(t *testing.T) {
 		expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK, []string{
 			`<span class="term-inline">(ID 1)</span>`,
 			`<span class="term-inline">(ID 2)</span>`,
-			`aria-label="Revoke GitHub Contents Read acme/app (ID 1) for worker-01"`,
-			`aria-label="Revoke GitHub Contents Read acme/app (ID 2) for worker-02"`,
+			`aria-label="Revoke GitHub Contents:Read acme/app (ID 1) for worker-01"`,
+			`aria-label="Revoke GitHub Contents:Read acme/app (ID 2) for worker-02"`,
 		}, nil)
 	})
 
@@ -1402,8 +1409,8 @@ func TestCollidingRepoNamesShowIDOnlyOnCollision(t *testing.T) {
 		}}
 		request := renderTestUI(t, svc, nil)
 		expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK, []string{
-			`aria-label="Revoke GitHub Contents Read acme/app for worker-01"`,
-			`aria-label="Revoke GitHub Contents Read acme/app for worker-02"`,
+			`aria-label="Revoke GitHub Contents:Read acme/app for worker-01"`,
+			`aria-label="Revoke GitHub Contents:Read acme/app for worker-02"`,
 		}, []string{"(ID 42)"})
 	})
 }
@@ -1412,7 +1419,7 @@ func TestPermissionGroupsRenderIcons(t *testing.T) {
 	pairs := []grants.Pair{
 		{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "repo"}},
 		{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS}},
-		{Permission: "hcloud:read", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod"}},
+		{Permission: "hcloud:write", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod"}},
 		{Permission: "hetzner:storage:read", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "backup"}},
 		{Permission: "cloudflare:dns", Target: grants.Target{Kind: grants.TargetCloudflare, Cloudflare: "example.com"}},
 		{Permission: "token:raw", Target: grants.Target{Kind: grants.TargetRawSecret, Secret: "deploy-key"}},
@@ -1450,8 +1457,8 @@ func TestPermissionGroupsRenderIcons(t *testing.T) {
 		`data-icon="ssh"`,
 	}
 	wantLabels := []string{
-		"GitHub", "AWS Role", "Hetzner Cloud Read", "Hetzner Storage Read",
-		"Cloudflare (dns)", "Raw Secret", "API Secret", "Sign Commits", "SSH as agent",
+		"GitHub", "AWS:Assume", "Hetzner Cloud:Write", "Hetzner Storage:Read",
+		"Cloudflare:dns", "Secret:Raw", "Secret:Use", "Signing:Commit", "SSH:Shell as agent",
 	}
 	expectPage(t, page, http.StatusOK, append(wantIcons, wantLabels...), nil)
 	if got := strings.Count(body, `class="group-icon"`); got != len(pairs) {
@@ -1585,13 +1592,13 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 		// Repo grouping & right badges & icons
 		`data-icon="github"`, `data-icon="sign"`, `data-icon="aws"`, `data-icon="secret-raw"`,
 		`<ul class="repo-rights compact">`,
-		`<div class="right-badge right-read has-revoke"><span>Contents Read</span>`,
-		`<div class="right-badge right-pr has-revoke"><span>Pull Requests Read</span>`,
+		`<div class="right-badge right-read has-revoke"><span>Contents:Read</span>`,
+		`<div class="right-badge right-pr has-revoke"><span>PR:Read</span>`,
 		`<code class="branch-name"><bdi>tag:v*</bdi></code>`,
 		`class="badge-revoke"`,
 		`class="revoke-x"`,
-		`title="Revoke GitHub Contents Read acme/gateway for worker-01"`,
-		`title="Revoke Sign Commits for worker-01"`,
+		`title="Revoke GitHub Contents:Read acme/gateway for worker-01"`,
+		`title="Revoke Signing:Commit for worker-01"`,
 		`<h3 class="repo-sublist-heading">Write</h3>`,
 		// Safety signals
 		`<span class="pill danger">Dangerous: Default Branch</span>`,
@@ -1910,15 +1917,15 @@ func TestMultiPairAndUnavailableGrantRevokeLabels(t *testing.T) {
 		request := renderTestUI(t, svc, nil)
 		page := request(http.MethodGet, "/", nil)
 		body := page.Body.String()
-		wantLabel := `Revoke grant: GitHub Contents Read acme/app, GitHub Pull Requests Read acme/app for worker-01`
+		wantLabel := `Revoke grant: GitHub Contents:Read acme/app, GitHub PR:Read acme/app for worker-01`
 		expectPage(t, page, http.StatusOK, []string{
-			`<div class="right-badge right-read has-revoke"><span>Contents Read</span>`,
-			`<div class="right-badge right-pr has-revoke"><span>Pull Requests Read</span>`,
+			`<div class="right-badge right-read has-revoke"><span>Contents:Read</span>`,
+			`<div class="right-badge right-pr has-revoke"><span>PR:Read</span>`,
 			`aria-label="` + wantLabel + `"`,
 			`title="` + wantLabel + `"`,
 		}, []string{
-			`aria-label="Revoke GitHub Contents Read acme/app for worker-01"`,
-			`aria-label="Revoke GitHub Pull Requests Read acme/app for worker-01"`,
+			`aria-label="Revoke GitHub Contents:Read acme/app for worker-01"`,
+			`aria-label="Revoke GitHub PR:Read acme/app for worker-01"`,
 		})
 		if got := strings.Count(body, `aria-label="`+wantLabel+`"`); got != 2 {
 			t.Fatalf("got %d chips with multi-pair revoke label, want 2\n%s", got, body)
@@ -1963,11 +1970,26 @@ func TestReviewGitHubPermissionWarningsAndOptions(t *testing.T) {
 	runCase := func(t *testing.T, pairs []credservice.PairInput, approveWant, approveAbsent, sessionsWant, sessionsAbsent []string) {
 		t.Helper()
 		cfg := testStatusConfig()
+		cfg.Capabilities = map[string]config.CapabilityConfig{
+			"github-read": {
+				Description: "Read code, pull requests, issues and CI runs.",
+				Pairs: []string{
+					"github:contents:read={repo}",
+					"github:pull-requests:read={repo}",
+					"github:issues:read={repo}",
+					"github:actions:read={repo}",
+				},
+			},
+		}
 		cfg.CredentialGroups["all-github"] = []string{
-			"github:read acme/*",
+			"github:contents:read acme/*",
+			"github:pull-requests:read acme/*",
+			"github:issues:read acme/*",
+			"github:actions:read acme/*",
 			"github:contents:write acme/*@* delete",
 			"github:contents:write acme/*@tag:* delete update",
 			"github:pull-requests:write acme/*",
+			"github:full",
 		}
 		svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 10), withDefaultMain)
 		if err != nil {
@@ -2010,12 +2032,16 @@ func TestReviewGitHubPermissionWarningsAndOptions(t *testing.T) {
 	}
 
 	t.Run("PR write warns about approval capability", func(t *testing.T) {
-		want := []string{`<span class="right-badge right-pr">Pull Requests Write</span>`, `Can approve pull requests as the gateway's GitHub account.`}
-		absent := []string{`<span class="pill danger">Dangerous</span>`}
+		want := []string{`<span class="right-badge right-pr">PR:Write</span>`, `Can approve pull requests.</span>`}
+		absent := []string{`<span class="pill danger">Dangerous</span>`, `Pull Requests Write`, `as Baxter's GitHub account`}
 		runCase(t,
 			[]credservice.PairInput{{Permission: "github:pull-requests:write", Target: "acme/widgets"}},
 			want, absent, want, absent,
 		)
+	})
+	t.Run("GitHub token exposes a keyboard-accessible danger warning", func(t *testing.T) {
+		want := []string{"GitHub:Full", `tabindex="0" aria-describedby="github-token-tip-`, `role="tooltip" id="github-token-tip-`, "Gives full access to everything Baxter’s GitHub token can reach, as that account."}
+		runCase(t, []credservice.PairInput{{Permission: "github:full"}}, want, nil, want, nil)
 	})
 
 	t.Run("wildcard reaching default branch names default branch", func(t *testing.T) {
@@ -2063,16 +2089,18 @@ func TestReviewGitHubPermissionWarningsAndOptions(t *testing.T) {
 		)
 	})
 
-	t.Run("github:read expands to all four read rows", func(t *testing.T) {
+	t.Run("github-read capability expands to all four read rows", func(t *testing.T) {
 		want := []string{
-			`Actions Read`,
-			`Contents Read`,
-			`Issues Read`,
-			`Pull Requests Read`,
+			`<bdi>github-read</bdi>`,
+			`<summary>Show permissions</summary>`,
+			`Actions:Read`,
+			`Contents:Read`,
+			`Issues:Read`,
+			`PR:Read`,
 		}
 		absent := []string{`Can approve pull requests`, `<span class="pill danger">Dangerous</span>`}
 		runCase(t,
-			[]credservice.PairInput{{Permission: "github:read", Target: "acme/widgets"}},
+			[]credservice.PairInput{{Permission: "github-read", Target: "acme/widgets"}},
 			want, absent, want, absent,
 		)
 	})
@@ -2094,7 +2122,7 @@ func TestApprovalPageInvalidatesWhenRawBudgetSpent(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	peerReq, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "raw-budget")
+	peerReq, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	ctx := t.Context()
 	identity, err := mgr.Admit(peerReq)
 	if err != nil {
@@ -2150,4 +2178,21 @@ func TestApprovalPageInvalidatesWhenRawBudgetSpent(t *testing.T) {
 	freshForm := statusform.Approval(t, conflict.Body.String())
 	ok := request(http.MethodPost, path+"/continue", freshForm)
 	expectPage(t, ok, http.StatusOK, []string{"<h1>Access Approved</h1>"}, nil)
+}
+
+func TestReviewAgentsProjects(t *testing.T) {
+	base := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
+	id := testReviewIdentity()
+	id.Name, id.Client = "worker-01", "dev-laptop"
+	var gs []credservice.GrantView
+	for i, perm := range []string{"github:projects:read", "github:projects:write"} {
+		pair, err := grants.ParsePair(perm, fmt.Sprintf("Acme/%d", i+1), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gs = append(gs, credservice.GrantView{ID: fmt.Sprintf("gr-%d", i), ApprovedAt: base, ExpiresAt: base.Add(12 * time.Hour), ApprovedBy: "approver-1", AccessDuration: 12 * time.Hour, OwnedByActor: true, ReviewPairs: []credservice.ApprovePairView{{Pair: pair, AccessDuration: 12 * time.Hour}}})
+	}
+	svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{Sessions: []credservice.SessionView{{ID: "auth-1", PrincipalID: "pid-1", Identity: id, AuthorityExpires: base.Add(12 * time.Hour), Grants: gs}}}}
+	page := renderTestUI(t, svc, nil)(http.MethodGet, "/", nil)
+	expectPage(t, page, http.StatusOK, []string{"GitHub Projects:Read", "GitHub Projects:Write", "acme/1", "acme/2", "Revoke GitHub Projects:Read acme/1", "Revoke GitHub Projects:Write acme/2"}, nil)
 }

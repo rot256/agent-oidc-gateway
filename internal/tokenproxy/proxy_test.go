@@ -950,7 +950,7 @@ func TestForwardDenialsOmitUnconfirmedDestination(t *testing.T) {
 }
 
 // TestCloudflareRouteAnswersWithoutGrant checks that a request on the
-// Cloudflare route without a live bearer (gw cf's placeholder token, or an
+// Cloudflare route without a live bearer (bx cf's placeholder token, or an
 // unknown or expired bearer) gets a Cloudflare API error saying how to get a
 // grant, which cf prints, while other routes keep their plain refusals.
 func TestCloudflareRouteAnswersWithoutGrant(t *testing.T) {
@@ -959,10 +959,10 @@ func TestCloudflareRouteAnswersWithoutGrant(t *testing.T) {
 		name, host, token, reason string
 		cloudflare                bool
 	}{
-		{name: "placeholder", host: "api.cloudflare.example", token: "gw-no-cloudflare-grant", reason: "missing_token", cloudflare: true},
+		{name: "placeholder", host: "api.cloudflare.example", token: "bx-no-cloudflare-grant", reason: "missing_token", cloudflare: true},
 		{name: "no token", host: "api.cloudflare.example", reason: "missing_token", cloudflare: true},
 		{name: "unknown bearer", host: "api.cloudflare.example", token: "gwd_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", reason: "invalid_token", cloudflare: true},
-		{name: "other route placeholder", host: "api.other.example", token: "gw-no-cloudflare-grant", reason: "missing_token"},
+		{name: "other route placeholder", host: "api.other.example", token: "bx-no-cloudflare-grant", reason: "missing_token"},
 		{name: "other route unknown bearer", host: "api.other.example", token: "gwd_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", reason: "invalid_token"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -996,7 +996,7 @@ func TestCloudflareRouteAnswersWithoutGrant(t *testing.T) {
 			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Success == nil || *body.Success || len(body.Errors) != 1 || body.Errors[0].Code != 10000 {
 				t.Fatalf("body %q: %v", rec.Body, err)
 			}
-			for _, want := range []string{`"gw caps"`, `"gw add cloudflare:<scope>=<zone>"`, `"gw add" prints "standing"`, "GW_CLOUDFLARE_GRANT=<scope>@<zone>"} {
+			for _, want := range []string{`"bx caps --full"`, `"bx add cloudflare:<scope>=<zone>"`, `"bx add" prints "standing"`, "BX_CLOUDFLARE_GRANT=<scope>@<zone>"} {
 				if !strings.Contains(body.Errors[0].Message, want) {
 					t.Errorf("message %q lacks %q", body.Errors[0].Message, want)
 				}

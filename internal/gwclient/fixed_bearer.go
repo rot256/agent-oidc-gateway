@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
@@ -19,7 +20,7 @@ type fixedBearerRequest struct {
 	audience string
 	prefix   string
 	// missingGrant returns the error for a missing grant, given the
-	// missing pairs the gateway named with its policy advice (if any).
+	// missing pairs Baxter named with its policy advice (if any).
 	missingGrant func(needs []GrantNeed) error
 }
 
@@ -29,9 +30,9 @@ type fixedBearer struct {
 	ExpiresAt time.Time     `json:"expires_at"`
 }
 
-// acquireFixedBearer asks the gateway for an existing reusable bearer for the
+// acquireFixedBearer asks Baxter for an existing reusable bearer for the
 // requested audience and caller peer, or mints a new one if none exists.
-// Bearers are owned by the gateway and expire on their own; callers do not
+// Bearers are owned by Baxter and expire on their own; callers do not
 // delete them when a wrapped process finishes.
 func (s *GatewaySession) acquireFixedBearer(ctx context.Context, req fixedBearerRequest) (fixedBearer, error) {
 	var result fixedBearer
@@ -43,9 +44,9 @@ func (s *GatewaySession) acquireFixedBearer(ctx context.Context, req fixedBearer
 		var remote *RemoteAPIError
 		if errors.As(err, &remote) {
 			switch {
-			case remote.Status == http.StatusForbidden && remote.Code == "grant_missing":
+			case remote.Status == http.StatusForbidden && remote.Code == errcode.GrantMissing:
 				return fixedBearer{}, req.missingGrant(remote.Need)
-			case remote.Status == http.StatusTooManyRequests && remote.Code == codeBearerLimit:
+			case remote.Status == http.StatusTooManyRequests && remote.Code == errcode.BearerLimit:
 				if remote.RetryAfter > 0 {
 					return fixedBearer{}, safeError(fmt.Sprintf("live bearer limit reached; retry in %s", time.Duration(remote.RetryAfter)*time.Second))
 				}
@@ -55,7 +56,7 @@ func (s *GatewaySession) acquireFixedBearer(ctx context.Context, req fixedBearer
 		return fixedBearer{}, err
 	}
 	if !validFixedBearerID(result.ID) || !validFixedBearerToken(result.Token.Reveal(), req.prefix) || !s.now().Before(result.ExpiresAt) {
-		return fixedBearer{}, safeError("gateway returned an invalid or expired bearer")
+		return fixedBearer{}, safeError("Baxter returned an invalid or expired bearer")
 	}
 	return result, nil
 }

@@ -163,7 +163,7 @@ func TestFileTLSRejectsNonECDSAKey(t *testing.T) {
 }
 
 // testReloader writes a certificate pair to a temporary directory and loads
-// it the way the gateway loads its status page certificate.
+// it the way Baxter loads its status page certificate.
 func testReloader(t *testing.T, certPEM, keyPEM []byte) *CertReloader {
 	t.Helper()
 	dir := t.TempDir()

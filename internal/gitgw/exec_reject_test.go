@@ -263,7 +263,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: shutting down",
+			wantStderr: "Baxter: shutting down",
 		},
 		{
 			name: "invalid_command",
@@ -275,7 +275,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: invalid git command",
+			wantStderr: "Baxter: invalid git command",
 		},
 		{
 			name: "lfs_authenticate",
@@ -287,7 +287,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: Git LFS is not supported; git fetch and push work, LFS objects do not",
+			wantStderr: "Baxter: Git LFS is not supported; git fetch and push work, LFS objects do not",
 			checkLog: func(t *testing.T, _ rawExecResult, logText string) {
 				if !strings.Contains(logText, `"reason":"lfs_unsupported"`) {
 					t.Errorf("audit log missing reason lfs_unsupported:\n%s", logText)
@@ -304,7 +304,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: Git LFS is not supported; git fetch and push work, LFS objects do not",
+			wantStderr: "Baxter: Git LFS is not supported; git fetch and push work, LFS objects do not",
 		},
 		{
 			name: "invalid_git_protocol",
@@ -317,7 +317,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: invalid GIT_PROTOCOL",
+			wantStderr: "Baxter: invalid GIT_PROTOCOL",
 		},
 		{
 			name: "session_ended",
@@ -331,7 +331,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: session ended",
+			wantStderr: "Baxter: session ended",
 		},
 		{
 			name: "missing_read_grant",
@@ -345,7 +345,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: access denied: missing github:contents:read " + repoSlug + "; run: gw add 'github:contents:read=" + repoSlug + "'",
+			wantStderr: "Baxter: access denied: missing github:contents:read " + repoSlug + "; run: bx add 'github:contents:read=" + repoSlug + "'",
 		},
 		{
 			name: "missing_write_grant",
@@ -359,7 +359,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: access denied: missing github:contents:write " + repoSlug + "; run: gw add 'github:contents:write=" + repoSlug + "'",
+			wantStderr: "Baxter: access denied: missing github:contents:write " + repoSlug + "; run: bx add 'github:contents:write=" + repoSlug + "'",
 		},
 		{
 			name: "standing_limit",
@@ -373,7 +373,21 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: standing access limit reached: every standing access record of this identity is in use; retry when one of its operations or bearers ends",
+			wantStderr: "Baxter: standing access limit reached: every standing access record of this identity is in use; retry when one of its operations or bearers ends",
+		},
+		{
+			name: "auto_decide_rate_limit",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.readErr = &credservice.AutoDecideRateLimitError{RetryAfter: 12 * time.Second}
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "Baxter: Automatic decider is rate limited, retry after 12 s.",
 		},
 		{
 			name: "standing_limit_push_admission",
@@ -387,7 +401,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: standing access limit reached",
+			wantStderr: "Baxter: standing access limit reached",
 		},
 		{
 			name: "max_sessions",
@@ -401,7 +415,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: this client has too many active identities; release unused access and retry",
+			wantStderr: "Baxter: this client has too many active identities; release unused access and retry",
 		},
 		{
 			name: "config_changed_at_check",
@@ -415,7 +429,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: Git configuration changed; retry",
+			wantStderr: "Baxter: Git configuration changed; retry",
 		},
 		{
 			name: "session_ended_at_check",
@@ -429,7 +443,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: session ended",
+			wantStderr: "Baxter: session ended",
 		},
 		{
 			name: "access_denied_without_pair",
@@ -443,7 +457,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: access denied\n",
+			wantStderr: "Baxter: access denied\n",
 		},
 		{
 			name: "check_failed",
@@ -457,7 +471,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: could not check access; retry",
+			wantStderr: "Baxter: could not check access; retry",
 		},
 		{
 			name: "repo_not_found",
@@ -485,7 +499,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: could not check GitHub repository " + repoSlug + " with GitHub; retry",
+			wantStderr: "Baxter: could not check GitHub repository " + repoSlug + " with GitHub; retry",
 		},
 		{
 			name: "repo_identity_changed",
@@ -499,7 +513,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: GitHub repository " + repoSlug + " is no longer the repository the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with gw rm and request it again with gw add",
+			wantStderr: "Baxter: GitHub repository " + repoSlug + " is no longer the repository the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with bx rm and request it again with bx add",
 		},
 		{
 			name: "push_disallowed_namespace",
@@ -511,7 +525,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, true, makeCmd(zeroOID, oidNew, "refs/notes/commits", "report-status")
 			},
 			wantExit:   0,
-			wantStdout: "ng refs/notes/commits gateway: ref \"refs/notes/commits\" is not under refs/heads/ or refs/tags/",
+			wantStdout: "ng refs/notes/commits Baxter: ref \"refs/notes/commits\" is not under refs/heads/ or refs/tags/",
 		},
 		{
 			name: "push_delete_denied",
@@ -530,7 +544,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, true, makeCmd(oidOld, zeroOID, "refs/heads/"+prefix.String()+"feat", "report-status")
 			},
 			wantExit:   0,
-			wantStdout: "ng refs/heads/" + prefix.String() + "feat gateway: access denied: missing github:contents:write " + repoSlug + "@" + prefix.String() + "feat delete; run: gw add 'github:contents:write=" + repoSlug + "@" + prefix.String() + "feat delete'",
+			wantStdout: "ng refs/heads/" + prefix.String() + "feat Baxter: access denied: missing github:contents:write " + repoSlug + "@" + prefix.String() + "feat delete; run: bx add 'github:contents:write=" + repoSlug + "@" + prefix.String() + "feat delete'",
 		},
 		{
 			name: "push_tag_denied",
@@ -549,7 +563,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, true, makeCmd(zeroOID, oidNew, "refs/tags/v1.0.0", "report-status")
 			},
 			wantExit:   0,
-			wantStdout: "ng refs/tags/v1.0.0 gateway: access denied: missing github:contents:write " + repoSlug + "@tag:v1.0.0; run: gw add 'github:contents:write=" + repoSlug + "@tag:v1.0.0'",
+			wantStdout: "ng refs/tags/v1.0.0 Baxter: access denied: missing github:contents:write " + repoSlug + "@tag:v1.0.0; run: bx add 'github:contents:write=" + repoSlug + "@tag:v1.0.0'",
 		},
 		{
 			name: "push_tag_update_denied",
@@ -568,7 +582,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, true, makeCmd(oidOld, oidNew, "refs/tags/v1.0.0", "report-status")
 			},
 			wantExit:   0,
-			wantStdout: "ng refs/tags/v1.0.0 gateway: access denied: missing github:contents:write " + repoSlug + "@tag:v1.0.0 update; run: gw add 'github:contents:write=" + repoSlug + "@tag:v1.0.0 update'",
+			wantStdout: "ng refs/tags/v1.0.0 Baxter: access denied: missing github:contents:write " + repoSlug + "@tag:v1.0.0 update; run: bx add 'github:contents:write=" + repoSlug + "@tag:v1.0.0 update'",
 		},
 		{
 			name: "push_tag_with_single_quote_and_shell_chars_escaped",
@@ -587,7 +601,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, true, makeCmd(zeroOID, oidNew, "refs/tags/team's-fix$(id)`x`", "report-status")
 			},
 			wantExit:   0,
-			wantStdout: `ng refs/tags/team's-fix$(id)` + "`x`" + ` gateway: access denied: missing github:contents:write ` + repoSlug + `@tag:team's-fix$(id)` + "`x`" + `; run: gw add 'github:contents:write=` + repoSlug + `@tag:team'\''s-fix$(id)` + "`x`" + `'`,
+			wantStdout: `ng refs/tags/team's-fix$(id)` + "`x`" + ` Baxter: access denied: missing github:contents:write ` + repoSlug + `@tag:team's-fix$(id)` + "`x`" + `; run: bx add 'github:contents:write=` + repoSlug + `@tag:team'\''s-fix$(id)` + "`x`" + `'`,
 		},
 		{
 			name: "push_missing_branch_grant_with_hint",
@@ -606,7 +620,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, true, makeCmd(oidOld, oidNew, "refs/heads/main", "report-status-v2")
 			},
 			wantExit:   0,
-			wantStdout: "ng refs/heads/main gateway: access denied: missing github:contents:write " + repoSlug + "@main; run: gw add 'github:contents:write=" + repoSlug + "@main'",
+			wantStdout: "ng refs/heads/main Baxter: access denied: missing github:contents:write " + repoSlug + "@main; run: bx add 'github:contents:write=" + repoSlug + "@main'",
 			checkLog: func(t *testing.T, _ rawExecResult, logs string) {
 				if got := lastPushLog(t, logs); got.Reason != "access_denied" || strings.Contains(logs, `"repo":`) {
 					t.Errorf("unconfirmed repo or wrong denial reason in push audit:\n%s", logs)
@@ -637,9 +651,9 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, true, makeCmd(oidOld, oidNew, "refs/heads/main", "report-status-v2")
 			},
 			wantExit: 0,
-			wantStdout: "ng refs/heads/main gateway: access denied: missing github:contents:write " + repoSlug +
-				"@main; gateway policy does not allow it: ask the human, or use github:contents:write " + repoSlug + "@" + prefix.String() +
-				"* instead (run: gw add 'github:contents:write=" + repoSlug + "@" + prefix.String() + "*')",
+			wantStdout: "ng refs/heads/main Baxter: access denied: missing github:contents:write " + repoSlug +
+				"@main; Baxter policy does not allow it: ask the human, or use github:contents:write " + repoSlug + "@" + prefix.String() +
+				"* instead (run: bx add 'github:contents:write=" + repoSlug + "@" + prefix.String() + "*')",
 		},
 		{
 			name: "push_refused_without_alternative",
@@ -659,7 +673,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, true, makeCmd(zeroOID, oidNew, "refs/tags/v1.0.0", "report-status-v2")
 			},
 			wantExit:   0,
-			wantStdout: "ng refs/tags/v1.0.0 gateway: access denied: missing github:contents:write " + repoSlug + "@tag:v1.0.0; gateway policy does not allow it: ask the human",
+			wantStdout: "ng refs/tags/v1.0.0 Baxter: access denied: missing github:contents:write " + repoSlug + "@tag:v1.0.0; Baxter policy does not allow it: ask the human",
 		},
 		{
 			name: "push_no_report_status_fallback",
@@ -678,7 +692,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, true, makeCmd(zeroOID, oidNew, "refs/tags/v1.0.0", "")
 			},
 			wantExit:   1,
-			wantStderr: "gateway: access denied: missing github:contents:write " + repoSlug + "@tag:v1.0.0",
+			wantStderr: "Baxter: access denied: missing github:contents:write " + repoSlug + "@tag:v1.0.0",
 		},
 		{
 			name: "push_ref_standing_limit",
@@ -692,7 +706,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, true, makeCmd(zeroOID, oidNew, "refs/heads/main", "")
 			},
 			wantExit:   1,
-			wantStderr: "gateway: standing access limit reached",
+			wantStderr: "Baxter: standing access limit reached",
 		},
 		{
 			name: "push_unknown_section_push_cert",
@@ -704,7 +718,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, true, []byte(testPktLine("push-cert\x00report-status\n") + "0000")
 			},
 			wantExit:   1,
-			wantStderr: "gateway: unsupported push protocol section: push certificates are not supported",
+			wantStderr: "Baxter: unsupported push protocol section: push certificates are not supported",
 		},
 		{
 			name: "push_grant_revoked_before_forwarding",
@@ -729,6 +743,9 @@ func TestExecRejectionPaths(t *testing.T) {
 				if !strings.Contains(logText, `"reason":"grant_ended"`) {
 					t.Errorf("audit log missing reason grant_ended:\n%s", logText)
 				}
+				if strings.Contains(logText, `"msg":"git_relay_failed"`) {
+					t.Errorf("audit logged a delivery failure after the deliberate disconnect:\n%s", logText)
+				}
 			},
 		},
 		{
@@ -745,9 +762,9 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: could not connect to GitHub (log ",
+			wantStderr: "Baxter: could not connect to GitHub (log ",
 			checkLog: func(t *testing.T, res rawExecResult, logText string) {
-				re := regexp.MustCompile(`gateway: could not connect to GitHub \(log ([0-9a-f]{8})\)`)
+				re := regexp.MustCompile(`Baxter: could not connect to GitHub \(log ([0-9a-f]{8})\)`)
 				m := re.FindStringSubmatch(res.stderr)
 				if len(m) != 2 {
 					t.Fatalf("stderr %q missing 8-hex log id", res.stderr)
@@ -823,7 +840,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: could not connect to GitHub (log ",
+			wantStderr: "Baxter: could not connect to GitHub (log ",
 			checkLog: func(t *testing.T, _ rawExecResult, logText string) {
 				if !strings.Contains(logText, `"stage":"auth"`) {
 					t.Errorf("audit log missing stage auth:\n%s", logText)
@@ -852,7 +869,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: could not connect to GitHub (log ",
+			wantStderr: "Baxter: could not connect to GitHub (log ",
 			checkLog: func(t *testing.T, _ rawExecResult, logText string) {
 				if !strings.Contains(logText, `"stage":"hostkey_mismatch"`) {
 					t.Errorf("audit log missing stage hostkey_mismatch:\n%s", logText)
@@ -940,10 +957,10 @@ func TestGitPushDenialZWJBranchUsesEscapedDisplayAndJSONHint(t *testing.T) {
 		if strings.ContainsRune(denial, '\u200d') {
 			t.Fatalf("denial text emitted raw ZWJ U+200D: %q", denial)
 		}
-		if strings.Contains(denial, "run: gw add") {
+		if strings.Contains(denial, "run: bx add") {
 			t.Fatalf("ZWJ branch denial emitted a shell command: %q", denial)
 		}
-		wantMissing := "gateway: access denied: missing github:contents:write " + wantEscaped
+		wantMissing := "Baxter: access denied: missing github:contents:write " + wantEscaped
 		if !strings.Contains(denial, wantMissing) {
 			t.Fatalf("denial missing escaped display name %q: %q", wantMissing, denial)
 		}
@@ -951,7 +968,7 @@ func TestGitPushDenialZWJBranchUsesEscapedDisplayAndJSONHint(t *testing.T) {
 		if !strings.Contains(denial, wantWarn) {
 			t.Fatalf("denial missing invisible-character hint %q: %q", wantWarn, denial)
 		}
-		const jsonMarker = "use gw add --json - with "
+		const jsonMarker = "use bx add --json - with "
 		idx := strings.Index(denial, jsonMarker)
 		if idx < 0 {
 			t.Fatalf("denial missing JSON fallback marker: %q", denial)
@@ -1082,17 +1099,17 @@ func TestGitPushDenialInvalidUTF8Branch(t *testing.T) {
 				if strings.ContainsRune(denial, '\u200d') {
 					t.Fatalf("denial text emitted raw ZWJ U+200D: %q", denial)
 				}
-				if strings.Contains(denial, "run: gw add") {
+				if strings.Contains(denial, "run: bx add") {
 					t.Fatalf("invalid UTF-8 branch denial emitted a shell command: %q", denial)
 				}
-				if strings.Contains(denial, "gw add --json") || strings.Contains(denial, "{") {
+				if strings.Contains(denial, "bx add --json") || strings.Contains(denial, "{") {
 					t.Fatalf("invalid UTF-8 branch denial emitted a JSON fallback: %q", denial)
 				}
-				wantMissing := "gateway: access denied: missing github:contents:write " + tc.wantEscaped
+				wantMissing := "Baxter: access denied: missing github:contents:write " + tc.wantEscaped
 				if !strings.Contains(denial, wantMissing) {
 					t.Fatalf("denial missing escaped display name %q: %q", wantMissing, denial)
 				}
-				wantHint := "branch name is not valid UTF-8 and cannot be requested through gw; rename the branch: github:contents:write=" + tc.wantEscaped
+				wantHint := "branch name is not valid UTF-8 and cannot be requested through bx; rename the branch: github:contents:write=" + tc.wantEscaped
 				if !strings.Contains(denial, wantHint) {
 					t.Fatalf("denial missing invalid-UTF-8 guidance %q: %q", wantHint, denial)
 				}
