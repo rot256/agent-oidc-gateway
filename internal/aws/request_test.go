@@ -2,6 +2,7 @@ package aws
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -123,5 +124,26 @@ func TestNativeAWSErrorBoundaries(t *testing.T) {
 	}))
 	if code != 307 || w.Header().Get("Location") != "" || w.Header().Get("X-Amz-Security-Token") != "" || w.Header().Get("X-Amz-Bucket-Region") != "us-east-2" || strings.Contains(w.Body.String(), "never-forward") || !strings.Contains(w.Body.String(), "PermanentRedirect") {
 		t.Error("bad error projection")
+	}
+}
+
+func TestAWSQueryProviderErrors(t *testing.T) {
+	for _, tt := range []struct{ service, query, envelope, code string }{
+		{"sts", "Action=GetCallerIdentity&Version=2011-06-15", "<ErrorResponse>%s</ErrorResponse>", "AccessDenied"},
+		{"ec2", "Action=DescribeInstances&Version=2016-11-15", "<Response><Errors>%s</Errors></Response>", "UnauthorizedOperation"},
+	} {
+		c, err := ParseCall(nativeRequest("POST", tt.service+"/us-east-1/", tt.query))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.request.Header.Set("Authorization", "synthetic")
+		w := httptest.NewRecorder()
+		xml := fmt.Sprintf(tt.envelope, "<Error><Code>"+tt.code+"</Code><Message>provider details</Message></Error>")
+		status := c.Forward(t.Context(), w, nativeTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(xml))}, nil
+		}))
+		if status != 403 || !strings.Contains(w.Body.String(), tt.code) || strings.Contains(w.Body.String(), "provider details") {
+			t.Errorf("%s returned %d and %s", tt.service, status, w.Body)
+		}
 	}
 }

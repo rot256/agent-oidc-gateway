@@ -12,7 +12,8 @@ go test -race ./internal/aws/... ./internal/config ./internal/credservice
 The request tests map native EC2, S3 and STS traffic to actions, regions
 and exact resources. The signing tests exercise session reuse, concurrent
 renewal, cancellation, and grants shorter than the STS session. The
-authorization tests cover approval, role changes and agent isolation.
+authorization tests cover approval, role changes and agent isolation. They
+also revoke access during role issuance and while S3 is processing a read.
 
 ## Session policy
 
@@ -45,8 +46,11 @@ go test -race -tags=e2e -count=1 -run '^TestAWS' ./cmd/bx ./e2e
 `TestAWSNativeOracle` runs the real AWS CLI through `bx aws`, the `aws`
 symlink and `bx run`, plus boto3 through `bx run`. The requests cross
 the loopback relay and Baxter's mutually authenticated HTTP/3 endpoint.
-The fixture checks the role session, destination, operation and payload.
-A refused operation must stop before reaching STS or the service.
+The CLI cases cover every supported action across EC2, S3 and STS, including
+a multipart upload. The fixture checks the role session, destination,
+operation and payload. The CLI must display Baxter's reason or the exact
+permission to request for a refused operation. Those requests must stop
+before reaching STS or the service.
 
 Use a subtest filter to run just one scenario, for example
 `go test -v -tags=e2e -count=1 -run '^TestAWSNativeOracle$/^denied$' ./e2e`.

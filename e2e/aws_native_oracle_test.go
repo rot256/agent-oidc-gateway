@@ -60,6 +60,15 @@ func TestAWSNativeOracle(t *testing.T) {
 		arn     = "arn:aws:s3:::" + bucket
 		content = "data\x00from fixture\n"
 	)
+	ec2 := map[string]string{
+		"DescribeAvailabilityZones": "<availabilityZoneInfo/>",
+		"DescribeInstances":         "<reservationSet><item><instancesSet><item><instanceId>i-12345678</instanceId></item></instancesSet></item></reservationSet>",
+		"DescribeRegions":           "<regionInfo/>",
+		"DescribeSecurityGroups":    "<securityGroupInfo/>",
+		"DescribeSubnets":           "<subnetSet/>",
+		"DescribeVolumes":           "<volumeSet/>",
+		"DescribeVpcs":              "<vpcSet/>",
+	}
 	var mu sync.Mutex
 	var policies []string
 	var calls, relays, parts, lookups atomic.Int32
@@ -104,10 +113,17 @@ func TestAWSNativeOracle(t *testing.T) {
 			}
 			fmt.Fprintf(w, `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Arn>%s</Arn><UserId>fixture-user</UserId><Account>%s</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`, role, runOracleAccount)
 		case service == "ec2" && r.Method == "POST" && r.URL.Path == "/":
-			if err := r.ParseForm(); err != nil || r.PostForm.Get("Action") != "DescribeInstances" || r.PostForm.Get("InstanceId.1") != "i-12345678" {
-				t.Error("unexpected EC2 call")
+			if err := r.ParseForm(); err != nil {
+				t.Error(err)
 			}
-			io.WriteString(w, `<DescribeInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><reservationSet><item><instancesSet><item><instanceId>i-12345678</instanceId></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`)
+			action := r.PostForm.Get("Action")
+			body, ok := ec2[action]
+			if !ok || action == "DescribeInstances" && r.PostForm.Get("InstanceId.1") != "i-12345678" {
+				t.Error("unexpected EC2 call")
+				w.WriteHeader(http.StatusBadRequest)
+				break
+			}
+			fmt.Fprintf(w, `<%[1]sResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">%[2]s</%[1]sResponse>`, action, body)
 		case service == "s3" && r.URL.Path == "/" && r.Method == "GET":
 			io.WriteString(w, `<ListAllMyBucketsResult><Buckets><Bucket><Name>example-archives</Name></Bucket></Buckets></ListAllMyBucketsResult>`)
 		case service == "s3" && r.URL.Path == "/"+bucket && r.Method == "GET" && r.URL.Query().Has("location"):
@@ -176,7 +192,7 @@ func TestAWSNativeOracle(t *testing.T) {
 	f := newBearerFixtureWithOptions(t, time.Hour, func(cfg *config.Config) {
 		cfg.AWS = aws.Config{RoleARN: role, Region: region, STSEndpointURL: sts.URL, AccessKeyID: "fixture-issuer", SecretAccessKey: secret.New("fixture-issuer-secret")}
 		cfg.CredentialGroups["native"] = []string{
-			"aws:sts:GetCallerIdentity " + region, "aws:ec2:DescribeInstances " + region,
+			"aws:sts:GetCallerIdentity " + region,
 			"aws:s3:ListBucket " + region + "@" + arn,
 			"aws:s3:ListAllMyBuckets " + region, "aws:s3:GetBucketLocation " + region + "@" + arn,
 			"aws:s3:PutObject " + region + "@" + arn + "/reports/latest-parts",
@@ -185,7 +201,12 @@ func TestAWSNativeOracle(t *testing.T) {
 			"aws:s3:GetObject " + region + "@" + arn + "/reports/*",
 			"aws:s3:PutObject " + region + "@" + arn + "/reports/latest",
 		}
+		for action := range ec2 {
+			cfg.CredentialGroups["native"] = append(cfg.CredentialGroups["native"], "aws:ec2:"+action+" "+region)
+		}
 		cfg.Access["native"] = &config.AccessEntry{None: true}
+		cfg.CredentialGroups["manual"] = []string{"aws:ec2:DescribeInstances us-east-1"}
+		cfg.Access["manual"] = &config.AccessEntry{Principals: []string{"user:approver"}}
 		cfg.CredentialGroups["reports"] = []string{"aws:s3:GetObject " + region + "@" + arn + "/task/*"}
 		cfg.Deciders = map[string]config.DeciderConfig{"fixture": {Kind: config.DeciderKindJev, Endpoint: jev.URL + "/v1/systemone", Model: "jev-latest", APIKey: secret.New("fixture")}}
 		cfg.Access["reports"] = &config.AccessEntry{Auto: true, Decider: "fixture"}
@@ -231,6 +252,12 @@ func TestAWSNativeOracle(t *testing.T) {
 	for _, test := range []struct{ name, args, want string }{
 		{"identity", "sts get-caller-identity --query Account --output text", runOracleAccount},
 		{"instances", "ec2 describe-instances --instance-ids i-12345678", "i-12345678"},
+		{"zones", "ec2 describe-availability-zones --zone-names us-west-2a", "AvailabilityZones"},
+		{"regions", "ec2 describe-regions --all-regions", "Regions"},
+		{"groups", "ec2 describe-security-groups --group-ids sg-12345678", "SecurityGroups"},
+		{"subnets", "ec2 describe-subnets --subnet-ids subnet-12345678", "Subnets"},
+		{"volumes", "ec2 describe-volumes --volume-ids vol-12345678", "Volumes"},
+		{"vpcs", "ec2 describe-vpcs --filters Name=is-default,Values=true", "Vpcs"},
 		{"buckets", "s3api list-buckets", bucket},
 		{"location", "s3api get-bucket-location --bucket " + bucket, region},
 		{"list", "s3api list-objects-v2 --bucket " + bucket, "reports/latest"},
@@ -307,9 +334,15 @@ else:
 	})
 	t.Run("denied", func(t *testing.T) {
 		before, upstream := issued(), calls.Load()
-		for _, args := range [][]string{{"s3", "rm", "s3:/" + object}, {"s3api", "head-object", "--bucket", bucket, "--key", "private/file"}, {"sts", "get-caller-identity", "--region", "eu-west-1"}, {"sts", "get-session-token"}} {
-			if got := run(args...); got.code == 0 {
-				t.Errorf("allowed %s", args)
+		for _, test := range []struct{ args, want string }{
+			{"s3 rm s3:/" + object, "Baxter denied"},
+			{"s3api head-object --bucket " + bucket + " --key private/file", "Baxter denied"},
+			{"sts get-caller-identity --region eu-west-1", "Baxter denied"},
+			{"sts get-session-token", "Unsupported AWS operation"},
+			{"ec2 describe-instances --region us-east-1", "bx add 'aws:ec2:DescribeInstances=us-east-1'"},
+		} {
+			if got := run(strings.Fields(test.args)...); got.code == 0 || !strings.Contains(got.err, test.want) {
+				t.Errorf("aws %s exited %d, want %q in stderr, got %q", test.args, got.code, test.want, got.err)
 			}
 		}
 		if calls.Load() != upstream || issued() != before {

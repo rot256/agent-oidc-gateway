@@ -63,17 +63,17 @@ func (relay *ToolRelay) startAWS(ctx context.Context, opts SessionOptions, paren
 		}
 		service, region, ok := localAWSIdentity(r, local)
 		if !ok {
-			aws.WriteProxyError(w, http.StatusUnauthorized, "Local AWS authentication required.")
+			aws.WriteProxyError(w, service, http.StatusUnauthorized, "Local AWS authentication required.")
 			return
 		}
 		path, err := aws.ProxyPath(service, region, r.URL.Path)
 		if err != nil {
-			aws.WriteProxyError(w, http.StatusBadRequest, "Unsupported AWS service or region. See bx docs aws.")
+			aws.WriteProxyError(w, service, http.StatusBadRequest, "Unsupported AWS service or region. See bx docs aws.")
 			return
 		}
 		dest, err := open()
 		if err != nil {
-			aws.WriteProxyError(w, http.StatusForbidden, FormatClientError(err))
+			aws.WriteProxyError(w, service, http.StatusForbidden, FormatClientError(err))
 			return
 		}
 		r.URL.Path, r.URL.RawPath = path, ""

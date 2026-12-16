@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
@@ -19,9 +20,10 @@ func (m *Manager) AWSOperation(transport http.RoundTripper) AgentOperation {
 		if gwcompat.Check(r.Context()) != nil {
 			return gwcompat.Reject(w)
 		}
+		service, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, aws.ProxyRoute), "/")
 		call, err := aws.ParseCall(r)
 		if err != nil {
-			return aws.WriteProxyError(w, http.StatusBadRequest, "Unsupported AWS operation, resource or request options. See bx docs aws.")
+			return aws.WriteProxyError(w, service, http.StatusBadRequest, "Unsupported AWS operation, resource or request options. See bx docs aws.")
 		}
 		pair := grants.Pair{Permission: call.Permission, Target: grants.Target{Kind: grants.TargetAWS, AWS: call.Target}}
 		c := identity.core
@@ -35,7 +37,7 @@ func (m *Manager) AWSOperation(transport http.RoundTripper) AgentOperation {
 		allowed := c.cfg.AWS.RoleARN != ""
 		c.mu.RUnlock()
 		if !allowed {
-			return aws.WriteProxyError(w, http.StatusForbidden, "AWS access is not configured.")
+			return aws.WriteProxyError(w, service, http.StatusForbidden, "AWS access is not configured.")
 		}
 		auth, err := c.Authorize(r.Context(), identity, pair)
 		if err != nil {
@@ -45,7 +47,7 @@ func (m *Manager) AWSOperation(transport http.RoundTripper) AgentOperation {
 					msg += " " + needs[0].AdviceText()
 				}
 			}
-			return aws.WriteProxyError(w, http.StatusForbidden, msg)
+			return aws.WriteProxyError(w, service, http.StatusForbidden, msg)
 		}
 		grantID = auth.GrantID
 		ctx, cancel := auth.BindContext(r.Context())
@@ -53,9 +55,9 @@ func (m *Manager) AWSOperation(transport http.RoundTripper) AgentOperation {
 		err = c.signAWSCall(ctx, identity, auth, pair, call)
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, ErrAccessDenied) {
-				return aws.WriteProxyError(w, http.StatusForbidden, "Baxter access ended.")
+				return aws.WriteProxyError(w, service, http.StatusForbidden, "Baxter access ended.")
 			}
-			return aws.WriteProxyError(w, http.StatusBadGateway, "Baxter could not obtain scoped credentials for this AWS request.")
+			return aws.WriteProxyError(w, service, http.StatusBadGateway, "Baxter could not obtain scoped credentials for this AWS request.")
 		}
 		return call.Forward(ctx, w, transport)
 	}
