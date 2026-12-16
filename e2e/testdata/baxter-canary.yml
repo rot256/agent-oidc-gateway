@@ -1,0 +1,17 @@
+name: Baxter scoped probe
+run-name: baxter-${{ inputs.suite }}
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Unique canary run identifier
+        type: string
+        required: true
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Emit the test annotation
+        run: echo "::warning file=README.md,line=1::baxter-canary-annotation"

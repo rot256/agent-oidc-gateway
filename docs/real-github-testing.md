@@ -35,13 +35,37 @@ variable names. Headers, query values and request bodies are omitted.
 For example, use `-run '^TestNativeGitHubScopedCommands/pr_create'` to inspect
 the lookups and mutation for PR creation.
 
-The release smoke test uses native gh through
-Baxter with repository grants. It checks private repository metadata and
-reads the heartbeat README after pushing a signed commit. It also checks
-GitHub signature verification, collaborator repositories, Git transport
-variants, refused pushes and cleanup of disposable refs. The test never
-gives the native CLI a provider token. Typed API operations are tested
-independently of the CLI.
+The [shared scenario](../e2e/github_scoped_scenario_test.go) runs the same
+native commands locally and on the live canary. It checks each scoped
+operation against the policy inventory and reads back the results of writes.
+
+| Area | Operations |
+|---|---|
+| Repository | View metadata, branch README and draft release |
+| Issues and pull requests | Create, list, view and comment on each |
+| Workflows | List, view and dispatch an exact workflow, ref and input set |
+| Runs | List, view, list jobs, view one job, read annotations and artifacts, rerun and verify the second attempt |
+
+The live suite runs the complete scenario once with the classic token that
+can read Checks. The agent has repository grants and never receives a GitHub
+token or `github:full`. All three token profiles also exercise private repo
+metadata, a signed push and the heartbeat README. Git checks cover fetch,
+fast-forward pull, shallow and partial clones, submodules, signed tags,
+collaborator repositories, refused pushes and deletion of disposable refs.
+
+The test runner installs two reusable fixtures on the private canary if
+absent. It places [the dispatch-only workflow](../e2e/testdata/baxter-canary.yml)
+on the [default branch required by GitHub](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)
+and creates the unpublished draft `baxter-e2e-draft`. It refuses to overwrite
+conflicting fixtures. The workflow has no repository permissions and emits
+one annotation without checking out code. The run name includes a unique
+marker. Only that run can be selected for the rerun.
+
+Each run records its temporary branch, issue and PR before creating them.
+Cleanup verifies ownership, closes the PR and issue, and deletes the branch
+only at the recorded commit. Closed discussions and Actions history stay
+visible on GitHub. Review submissions, approvals, close and reopen are
+checked locally as unsupported scoped commands.
 
 ## Required secrets and variables
 
@@ -64,7 +88,8 @@ them fails the workflow immediately rather than skipping.
    no access to production repositories.
 2. **Create the private canary repository** `gw-test-user/GW-Canary` (mixed
    case on purpose so case-insensitive repository handling stays exercised)
-   with an initial commit on `main` and GitHub Actions enabled.
+   with an initial commit on `main`, Issues and GitHub Actions enabled,
+   and permission for the canary account to create the workflow on `main`.
 3. **Create the private collaborator repository** `canary-owner/GW-Canary-Private`
    under a different account (replace `canary-owner` throughout with that account).
    For an empty repository with default branch `main`, preflight creates a

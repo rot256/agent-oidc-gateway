@@ -101,6 +101,20 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 	envCfg := p.envCfg
 	repoSlug := envCfg.repoSlug
 	defaultBranch := p.defaultBranch
+	nonce := randomHexToken(t, 8)
+	ns := canaryRunNamespace{runID: p.runID, tokenKind: p.kind, nonce: nonce}
+	var probe canaryProbe
+	// This token can read check annotations and provision the dispatch
+	// workflow. Run the writes once, with repository-scoped grants only.
+	if p.kind == tokenKindClassicBroad {
+		ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+		id, err := prepareCanaryProbe(ctx, p.ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, p.token, repoSlug, defaultBranch)
+		cancel()
+		if err != nil {
+			t.Fatalf("step prepare scoped gh fixtures: %v", err)
+		}
+		probe = canaryProbe{workflowID: id, ref: defaultBranch, suite: p.runID + "-" + nonce}
+	}
 
 	root := t.TempDir()
 	homeDir := filepath.Join(root, "home")
@@ -145,6 +159,7 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		commitEmail:    p.commitEmail,
 		repoSlug:       repoSlug,
 		collabRepoSlug: collabSlug,
+		probe:          probe,
 		issuerURL:      issuer,
 		clientToken:    enrolled.Token,
 		ca:             ca,
@@ -197,6 +212,8 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_TERMINAL_PROMPT=0",
+		"GH_PROMPT_DISABLED=1",
+		"GH_NO_UPDATE_NOTIFIER=1",
 		"BX_DIR=" + gwStateDir,
 		"BX_ORIGIN=" + f.agentOrigin,
 		"BX_SERVER_CERT=" + pki.leafCertFn,
@@ -298,8 +315,6 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 	mustGit(t, "configure-signing", cloneDir, "config", "commit.gpgSign", "true")
 	mustGit(t, "configure-signing", cloneDir, "config", "user.name", p.commitName)
 	mustGit(t, "configure-signing", cloneDir, "config", "user.email", p.commitEmail)
-	nonce := randomHexToken(t, 8)
-	ns := canaryRunNamespace{runID: p.runID, tokenKind: p.kind, nonce: nonce}
 	marker := fmt.Sprintf("gw-canary-heartbeat %s %s %s %s", p.runID, p.kind, time.Now().UTC().Format(time.RFC3339), nonce)
 	readmeBody := "# gw-canary\n\n" + marker + "\n"
 	if err := os.WriteFile(filepath.Join(cloneDir, "README.md"), []byte(readmeBody), 0o600); err != nil {
@@ -374,6 +389,9 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 	}
 	if p.runShapes {
 		t.Run("git-shapes", writes.gitShapes)
+	}
+	if p.kind == tokenKindClassicBroad {
+		t.Run("scoped-gh", func(t *testing.T) { writes.scopedCommands(t, probe) })
 	}
 
 	if !p.runCollab {

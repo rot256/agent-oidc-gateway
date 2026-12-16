@@ -256,6 +256,7 @@ type realGitHubGatewayParams struct {
 	commitEmail     string
 	repoSlug        string
 	collabRepoSlug  string
+	probe           canaryProbe
 	issuerURL       string
 	clientToken     string
 	ca              *config.AgentIdentityConfig
@@ -280,6 +281,19 @@ func renderRealGitHubGatewayConfig(p realGitHubGatewayParams) string {
 		fmt.Sprintf("github:contents:write %s@tag:%s* delete", p.repoSlug, canaryTagPrefix),
 		"sign:commit",
 		"sign:tag",
+	}
+	if p.probe.workflowID > 0 {
+		fmt.Fprintf(&extraGitHubLines, `  repos:
+    %q:
+      allowed-bases: [%q]
+      dispatches:
+        - workflow-id: %d
+          ref: %q
+          inputs: {suite: %q}
+`, p.repoSlug, p.probe.ref, p.probe.workflowID, p.probe.ref, p.probe.suite)
+		for _, perm := range []string{githubpolicy.PermPullRequestsWrite, githubpolicy.PermIssuesWrite, githubpolicy.PermActionsWrite} {
+			rules = append(rules, perm+" "+p.repoSlug)
+		}
 	}
 	if p.collabRepoSlug != "" {
 		rules = append(rules,
@@ -896,6 +910,7 @@ func checkRealGitHubConfig(t *testing.T) {
 		commitEmail:    "12345+gw-test-user@users.noreply.github.com",
 		repoSlug:       defaultRealGitHubRepo,
 		collabRepoSlug: "canary-owner/GW-Canary-Private",
+		probe:          canaryProbe{workflowID: 45, ref: "main", suite: "probe-a"},
 		issuerURL:      "https://issuer.example.test",
 		clientToken:    enrolled.Token,
 		ca:             ca,
@@ -912,6 +927,19 @@ func checkRealGitHubConfig(t *testing.T) {
 	}
 	if cfg.GitHub.SSHUpstreamAddr != "" {
 		t.Fatalf("SSHUpstreamAddr = %q, want empty (default github.com:22)", cfg.GitHub.SSHUpstreamAddr)
+	}
+	repoPolicy := cfg.GitHub.Repos[strings.ToLower(defaultRealGitHubRepo)]
+	if len(repoPolicy.AllowedBases) != 1 || repoPolicy.AllowedBases[0] != "main" || len(repoPolicy.Dispatches) != 1 ||
+		repoPolicy.Dispatches[0].WorkflowID != 45 || repoPolicy.Dispatches[0].Ref != "main" || repoPolicy.Dispatches[0].Inputs["suite"] != "probe-a" {
+		t.Fatal("canary workflow or pull request base policy differs from the fixture")
+	}
+	for _, perm := range []string{githubpolicy.PermPullRequestsWrite, githubpolicy.PermIssuesWrite, githubpolicy.PermActionsWrite} {
+		for _, slug := range []string{defaultRealGitHubRepo, "canary-owner/GW-Canary-Private"} {
+			pair, err := grants.ParsePair(perm, slug, nil)
+			if err != nil || cfg.IsAutoApprovedPair(pair) != (slug == defaultRealGitHubRepo) {
+				t.Fatalf("unexpected canary rule for %s on %s: %v", perm, slug, err)
+			}
+		}
 	}
 	// New Baxter-assigned agent names must not change the fixed canary namespaces.
 	if !strings.Contains(plainYAML, defaultRealGitHubRepo+"@"+expectedCanaryBranchPrefix+"*") ||
