@@ -215,11 +215,12 @@ func (c *memoryCore) filterInventoryForClientLocked(
 		var kept []string
 		for _, acct := range b.Accounts {
 			shellPerm := "ssh:" + b.Name + ":" + acct
-			execPerm := shellPerm + ":exec"
+			execPerm, sftpPerm := shellPerm+":exec", shellPerm+":sftp"
 			allowed := !c.refusedLocked(p, shellPerm, b.Name) ||
 				!c.refusedLocked(p, execPerm, b.Name) ||
+				!c.refusedLocked(p, sftpPerm, b.Name) ||
 				slices.ContainsFunc(extraPairs, func(pair grants.Pair) bool {
-					return (pair.Permission == shellPerm || pair.Permission == execPerm) &&
+					return (pair.Permission == shellPerm || pair.Permission == execPerm || pair.Permission == sftpPerm) &&
 						pair.Target.Box == b.Name
 				})
 			if allowed {

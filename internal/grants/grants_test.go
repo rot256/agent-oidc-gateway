@@ -237,8 +237,12 @@ func TestSSHPairDefaultTargetAndCovers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParsePair exec: %v", err)
 	}
-	if _, err := ParsePair("ssh:box1:agent:sftp", "box1", cat); err == nil {
-		t.Fatal("ParsePair accepted removed :sftp permission")
+	sftpPair, err := ParsePair("ssh:box1:agent:sftp", "box1", cat)
+	if err != nil {
+		t.Fatalf("ParsePair sftp: %v", err)
+	}
+	if !Covers(full, sftpPair) || Covers(sftpPair, full) || Covers(execPair, sftpPair) || Covers(sftpPair, execPair) {
+		t.Fatal("SSH modes must be independent subsets of the account grant")
 	}
 
 	if !Covers(full, execPair) {

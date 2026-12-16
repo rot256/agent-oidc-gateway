@@ -15,19 +15,26 @@ func TestWidePair(t *testing.T) {
 	if _, ok := WidePair(wide); ok {
 		t.Fatal("base box pair should have no broader pair")
 	}
-	if _, ok := WidePair(grantval.Pair{Permission: "ssh:dev:agent:sftp", Target: target}); ok {
-		t.Fatal("WidePair must not accept unsupported :sftp mode")
+	sftp := grantval.Pair{Permission: "ssh:dev:agent:sftp", Target: target}
+	if base, ok := WidePair(sftp); !ok || base != wide {
+		t.Fatalf("WidePair(sftp) = %v, %v", base, ok)
+	}
+	if !MatchesBox("ssh:dev:agent:sftp", "", sftp) || MatchesBox("ssh:dev:agent:exec", "", sftp) {
+		t.Fatal("SFTP must match only the transfer or wider rules")
 	}
 }
 
-func TestSFTPModeRejected(t *testing.T) {
-	if _, _, _, err := ParsePermission("ssh:box1:agent:sftp", nil); err == nil {
-		t.Fatal("ParsePermission(:sftp) unexpectedly succeeded")
-	}
-	if err := ValidateRule("ssh:box1:agent:sftp"); err == nil {
-		t.Fatal("ValidateRule(:sftp) unexpectedly succeeded")
-	}
-	if err := ValidateRule("ssh:*:*:sftp"); err == nil {
-		t.Fatal("ValidateRule(wildcard :sftp) unexpectedly succeeded")
+func TestSSHModeRules(t *testing.T) {
+	for _, mode := range []string{"exec", "sftp", "unknown"} {
+		valid := mode != "unknown"
+		perm := "ssh:box1:agent:" + mode
+		if _, _, _, err := ParsePermission(perm, nil); (err == nil) != valid {
+			t.Errorf("parse %s: %v", perm, err)
+		}
+		for _, rule := range []string{perm, "ssh:*:*:" + mode} {
+			if err := ValidateRule(rule); (err == nil) != valid {
+				t.Errorf("validate %s: %v", rule, err)
+			}
+		}
 	}
 }

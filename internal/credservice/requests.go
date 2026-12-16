@@ -265,7 +265,7 @@ func pairUsage(permission string) string {
 	case permission == logpolicy.PermLogs:
 		return "gateway:logs (no target)"
 	case strings.HasPrefix(permission, "ssh:"):
-		return "ssh:BOX:ACCOUNT[:exec][=BOX]"
+		return "ssh:BOX:ACCOUNT[:exec|:sftp][=BOX]"
 	case permission == secretpolicy.PermTokenRaw:
 		return "token:raw=SECRET"
 	case permission == secretpolicy.PermTokenUse:
