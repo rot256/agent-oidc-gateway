@@ -9,17 +9,17 @@ import (
 )
 
 // ErrGitTransportRefused matches every GitTransportError with errors.Is.
-var ErrGitTransportRefused = errors.New("bx git refused the SSH invocation for Bxtion Git transport")
+var ErrGitTransportRefused = errors.New("bx git refused the SSH invocation for Baxter Git transport")
 
 // GitTransportRefusal names why the gw git SSH shim refused to route an SSH
-// invocation through Bxtion.
+// invocation through Baxter.
 type GitTransportRefusal int
 
 const (
-	// GitRefusedQuery: an SSH query (-G, -V, -Q, ...) names Bxtion
+	// GitRefusedQuery: an SSH query (-G, -V, -Q, ...) names Baxter
 	// alias host.
 	GitRefusedQuery GitTransportRefusal = iota + 1
-	// GitRefusedMalformedAlias: the destination names Bxtion alias
+	// GitRefusedMalformedAlias: the destination names Baxter alias
 	// host but does not parse as an SSH destination.
 	GitRefusedMalformedAlias
 	// GitRefusedInvalidPort: an SSH -p value is not a port number.
@@ -70,7 +70,7 @@ func (e *GitTransportError) message() string {
 	case GitRefusedQuery:
 		return "SSH queries such as ssh -G are not supported for GitHub remotes under bx git; run git fetch, pull or push instead"
 	case GitRefusedMalformedAlias:
-		return "Bxtion remote address is malformed; use a GitHub remote such as https://github.com/OWNER/REPO.git"
+		return "Baxter remote address is malformed; use a GitHub remote such as https://github.com/OWNER/REPO.git"
 	case GitRefusedInvalidPort:
 		return "the SSH port is not a number; GitHub remotes under bx git use port 22"
 	case GitRefusedOption:
@@ -90,7 +90,7 @@ func (e *GitTransportError) message() string {
 	case GitRefusedPort:
 		return "GitHub remotes under bx git use port 22; remove the port from the remote URL"
 	case GitRefusedCommand:
-		return "only git fetch and push (git-upload-pack, git-receive-pack) go through Bxtion; other SSH commands are not supported"
+		return "only git fetch and push (git-upload-pack, git-receive-pack) go through Baxter; other SSH commands are not supported"
 	case GitRefusedRepository:
 		return "the remote path must be a GitHub repository OWNER/REPO.git"
 	}

@@ -52,7 +52,7 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatal(err)
 	}
-	cfgPath := filepath.Join(root, "bxtion.yaml")
+	cfgPath := filepath.Join(root, "baxter.yaml")
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
 	startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
 	f.wait(t)

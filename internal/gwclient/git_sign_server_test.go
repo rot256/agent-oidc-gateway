@@ -33,7 +33,7 @@ func testUnsignedTagPayload(name, email string) []byte {
 }
 
 // TestRunSignHelperServerDecidedSigning verifies that RunSignHelper defers
-// signing authorization to Bxtion's SSH sign endpoint even when no local grant
+// signing authorization to Baxter's SSH sign endpoint even when no local grant
 // or standing rule is present in capabilities, returns the verified signature
 // when the server approves (e.g., via an intent), maps server refusals to the
 // expected typed errors / rate-limit messages, and makes no extra round trips
@@ -343,7 +343,7 @@ func TestRunSignHelperServerDecidedSigning(t *testing.T) {
 		if !errors.As(err, &missingErr) || !errors.Is(err, ErrMissingSignTagGrant) || !missingErr.Refused {
 			t.Fatalf("err = %v (%+v), want MissingSignTagGrantError{Refused:true}", err, missingErr)
 		}
-		if strings.Contains(err.Error(), "bx add") || !strings.Contains(err.Error(), "Bxtion policy does not allow it: ask the human") {
+		if strings.Contains(err.Error(), "bx add") || !strings.Contains(err.Error(), "Baxter policy does not allow it: ask the human") {
 			t.Fatalf("unexpected refused tag error: %q", err.Error())
 		}
 	})
@@ -351,7 +351,7 @@ func TestRunSignHelperServerDecidedSigning(t *testing.T) {
 	// 5. Rate-limit refusal (SignExitRateLimited) -> mapped to *SignRateLimitedError with unsigned hints.
 	t.Run("no-grant-server-rate-limited", func(t *testing.T) {
 		setHandler(func(cmd string, payload []byte) (string, string, uint32) {
-			return "", "Bxtion: automatic decider is rate limited, retry after 12 s.\n", uint32(sshpolicy.SignExitRateLimited)
+			return "", "Baxter: automatic decider is rate limited, retry after 12 s.\n", uint32(sshpolicy.SignExitRateLimited)
 		})
 		buf := writeBuf("rate-limited", testUnsignedCommitPayload("Signer One", "one@example.com"))
 		res, err := RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, buf}, SignHelperOptions{
@@ -425,7 +425,7 @@ func TestRunSignHelperServerDecidedSigning(t *testing.T) {
 // stderr text to prove mapSignServerFailure never parses human stderr strings.
 func TestMapSignServerFailureExitContract(t *testing.T) {
 	const unrelatedStderr = "completely unrelated server noise 12345\n"
-	const misleadingStderr = "Bxtion: access denied: missing sign:commit; Bxtion policy does not allow it; submit an intent with bx intent; rate limit exceeded\n"
+	const misleadingStderr = "Baxter: access denied: missing sign:commit; Baxter policy does not allow it; submit an intent with bx intent; rate limit exceeded\n"
 	const unknownSignExit = sshpolicy.SignExit(99)
 
 	for _, isTag := range []bool{false, true} {

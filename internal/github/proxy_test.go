@@ -91,7 +91,7 @@ func TestGitHubProxyAuthorizationFailureReasons(t *testing.T) {
 			err:                credservice.ErrLocked,
 			wantStatus:         http.StatusServiceUnavailable,
 			wantCode:           errcode.Locked,
-			wantBodyContains:   "Bxtion is locked.",
+			wantBodyContains:   "Baxter is locked.",
 			forbidBodyContains: "Missing GitHub token grant",
 		},
 		{

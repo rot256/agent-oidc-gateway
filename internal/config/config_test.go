@@ -137,12 +137,12 @@ func sampleConfigYAML(t *testing.T, githubKeyPEM, signKeyPEM string) []byte {
 	return []byte(`instance: gw1
 listen:
   addr: 100.64.0.10:8443
-  cert: /etc/bxtion/tls/cert.pem
+  cert: /etc/baxter/tls/cert.pem
   key: test-tls-private-key-pem
 status-page:
   addr: 100.64.0.10:8444
-  cert: /etc/bxtion/certs/ui.example.internal.crt
-  key: /etc/bxtion/certs/ui.example.internal.key
+  cert: /etc/baxter/certs/ui.example.internal.crt
+  key: /etc/baxter/certs/ui.example.internal.key
 idp:
   issuer: https://idp.example.com
   client-id: gateway-gw1
@@ -728,7 +728,7 @@ func TestDecryptAndLoad_TwoOfTwoFileAndPassphraseIdentity(t *testing.T) {
 		},
 	}
 
-	// 1. Without a passphrase, returns ErrPassphraseRequired (Bxtion starts locked).
+	// 1. Without a passphrase, returns ErrPassphraseRequired (Baxter starts locked).
 	if _, err := DecryptAndLoad(enc, baseOpts); !errors.Is(err, ErrPassphraseRequired) {
 		t.Fatalf("expected ErrPassphraseRequired without passphrase, got: %v", err)
 	}

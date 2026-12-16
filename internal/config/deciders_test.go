@@ -19,15 +19,15 @@ func deciderBaseYAML(t *testing.T) string {
 	return `instance: test-gw
 listen:
   addr: 127.0.0.1:8443
-  cert: /etc/bxtion/cert.pem
-  key: /etc/bxtion/key.pem
+  cert: /etc/baxter/cert.pem
+  key: /etc/baxter/key.pem
 status-page:
   addr: 127.0.0.1:8444
-  cert: /etc/bxtion/ui.pem
-  key: /etc/bxtion/ui-key.pem
+  cert: /etc/baxter/ui.pem
+  key: /etc/baxter/ui-key.pem
 idp:
   issuer: https://idp.example.com
-  client-id: bxtion-ui
+  client-id: baxter-ui
 lifetimes:
   idle: 1h
   max: 8h

@@ -119,7 +119,7 @@ var auditAcronyms = map[string]string{
 	"ui": "UI", "ssh": "SSH", "github": "GitHub", "aws": "AWS",
 	"sts": "STS", "id": "ID", "api": "API", "tls": "TLS",
 	"ip": "IP", "ca": "CA", "oidc": "OIDC", "pr": "PR",
-	"ci": "CI", "spki": "SPKI", "hcloud": "Hetzner", "cloudflare": "Cloudflare", "gateway": "Bxtion",
+	"ci": "CI", "spki": "SPKI", "hcloud": "Hetzner", "cloudflare": "Cloudflare", "gateway": "Baxter",
 }
 
 func eventLabel(event string) string {
@@ -141,7 +141,7 @@ func eventLabel(event string) string {
 	case "session_revoke_denied":
 		return "Agent Access Revocation Denied"
 	case "all_revoked":
-		return "Bxtion Access Revoked"
+		return "Baxter Access Revoked"
 	case "auto_decision":
 		return "Automatic Decision"
 	case "intent_approved":
@@ -163,7 +163,7 @@ func eventLabel(event string) string {
 	case "intent_cache_cleared":
 		return "Intent Cache Cleared"
 	case "all_revoke_denied":
-		return "Bxtion Access Revocation Denied"
+		return "Baxter Access Revocation Denied"
 	case "sub":
 		return "User"
 	case "session":
@@ -189,7 +189,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{.Title}} · Bxtion</title>
+  <title>{{.Title}} · Baxter</title>
   <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
   <link rel="icon" href="/static/icon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
@@ -207,10 +207,10 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
       <source media="(prefers-color-scheme: dark)" srcset="/static/icon-dark.svg">
       <img src="/static/icon.svg" alt="" width="28" height="28">
     </picture>
-    {{if .CanViewSessions}}<a href="/">Bxtion</a>{{else}}Bxtion{{end}}
+    {{if .CanViewSessions}}<a href="/">Baxter</a>{{else}}Baxter{{end}}
   </div>
   {{if .Navigation}}
-  <nav aria-label="Bxtion">
+  <nav aria-label="Baxter">
     <a href="/"{{if eq .Navigation "agents"}} aria-current="page"{{end}}>Agents</a>
     <a href="/secrets"{{if eq .Navigation "secrets"}} aria-current="page"{{end}}>Stored Secrets</a>
     <a href="/log"{{if eq .Navigation "log"}} aria-current="page"{{end}}>Log</a>
@@ -240,7 +240,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{- define "lifetime" -}}
 <span class="pill{{if .Class}} {{.Class}}{{end}}">{{.Label}}</span>
 {{- end -}}
-{{- define "rawSecretWarning" -}}When the agent redeems this grant, its process receives the secret value. It can be copied and used outside Bxtion. Revoking access cannot recall copies. Rotate the secret to invalidate them.{{- end -}}
+{{- define "rawSecretWarning" -}}When the agent redeems this grant, its process receives the secret value. It can be copied and used outside Baxter. Revoking access cannot recall copies. Rotate the secret to invalidate them.{{- end -}}
 {{- define "approver" -}}{{if .AutoApproved}}Auto-Approved{{else if .AutoIntentID}}Auto via <code><bdi>auto:{{.AutoIntentID}}</bdi></code>{{if .AutoDecider}} (<bdi>{{.AutoDecider}}</bdi>{{if .AutoModel}} / <bdi>{{.AutoModel}}</bdi>{{end}}{{if .AutoConfidence}}, confidence {{.AutoConfidence}}{{end}}){{end}}{{else}}Approved by {{if .ApproverName}}<bdi title="{{.Approver}}">{{.ApproverName}}</bdi>{{else}}<code><bdi>{{.Approver}}</bdi></code>{{end}}{{end}}{{- end -}}
 {{- define "grantRowMeta" -}}{{if .ShowApprover}}{{template "approver" .Grant}}{{if .Grant.LastUsedAt}} · {{end}}{{end}}{{if .Grant.LastUsedAt}}Last used {{.Grant.LastUsedAt}}{{end}}{{- end -}}
 {{- define "revokeButton" -}}
@@ -421,7 +421,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 const loginPageHTML = `
 {{template "head" .}}
 <main class="login card">
-  <h1>Bxtion</h1>
+  <h1>Baxter</h1>
   <p class="muted">{{.Host}}{{if .Instance}} · {{.Instance}}{{end}}</p>
   <p>{{.Prompt}}</p>
   {{if .Error}}<p class="notice danger" role="alert">{{.Error}}</p>{{end}}

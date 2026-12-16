@@ -219,29 +219,29 @@ func makeGatewayFixture(t *testing.T, issuerURL string, groups [][]string, thres
 	}
 	sshIndent := strings.ReplaceAll(strings.TrimRight(string(pem.EncodeToMemory(sshBlock)), "\n"), "\n", "\n    ")
 
-	plainYAML := []byte(fmt.Sprintf(`# bxtion-bootstrap
+	plainYAML := []byte(fmt.Sprintf(`# baxter-bootstrap
 instance: gw1
-# bxtion-bootstrap
+# baxter-bootstrap
 listen:
   addr: 127.0.0.1:0
   cert: %s
   key: %s
-# bxtion-bootstrap
+# baxter-bootstrap
 status-page:
   addr: 127.0.0.1:0
   cert: %s
   key: %s
   base-url: https://status.internal
 idp:
-  # bxtion-bootstrap
+  # baxter-bootstrap
   issuer: %s
-  # bxtion-bootstrap
+  # baxter-bootstrap
   client-id: gateway-gw1
   client-secret: test-client-secret
 clients:
   test-agent:
     token-hash: %s
-# bxtion-bootstrap
+# baxter-bootstrap
 unlock:
   - "user:approver-1"
 credential-groups:
@@ -271,7 +271,7 @@ signing:
 	return encryptGatewayFixture(t, plainYAML, groups, threshold, symPass), ca.certPEM
 }
 
-const testBootstrapCommentRegex = `^\s*bxtion-bootstrap\s*$`
+const testBootstrapCommentRegex = `^\s*baxter-bootstrap\s*$`
 
 func encryptGatewayFixture(t *testing.T, plainYAML []byte, groups [][]string, threshold int, symPass map[string]string, encryptedFields ...string) []byte {
 	t.Helper()
@@ -386,7 +386,7 @@ func TestGatewayStartup_UnlockedEndToEnd(t *testing.T) {
 	}()
 
 	if gw.svc.IsLocked() {
-		t.Fatalf("expected Bxtion to start unlocked")
+		t.Fatalf("expected Baxter to start unlocked")
 	}
 	if gw.svc.HasUnlock() {
 		t.Fatalf("expected HasUnlock() == false when no interactive unlock key is configured")
@@ -427,12 +427,12 @@ func TestGatewayStartup_LockedThenUnlockEndToEnd(t *testing.T) {
 	defer cancel()
 	checkEnrollment(t, gw, caPEM, http.StatusServiceUnavailable)
 
-	// Wrong passphrase keeps Bxtion locked.
+	// Wrong passphrase keeps Baxter locked.
 	if err := gw.svc.Unlock(ctx, config.UnlockInput{Passphrase: secret.New("wrong-passphrase")}); err == nil {
-		t.Fatalf("wrong passphrase unexpectedly unlocked Bxtion")
+		t.Fatalf("wrong passphrase unexpectedly unlocked Baxter")
 	}
 	if !gw.svc.IsLocked() {
-		t.Fatalf("Bxtion should remain locked after wrong passphrase")
+		t.Fatalf("Baxter should remain locked after wrong passphrase")
 	}
 
 	if err := gw.svc.Unlock(ctx, config.UnlockInput{HasPassphrase: true, Passphrase: secret.New(passphrase)}); err != nil {
@@ -518,27 +518,27 @@ func TestGatewayStartup_InlineEncryptedListenKeyAndNoKeyLeak(t *testing.T) {
 	agentKeyIndent := strings.ReplaceAll(strings.TrimRight(string(agentKey), "\n"), "\n", "\n    ")
 
 	idpSrv := newTestOIDCDiscoveryServer(t, []string{"S256"})
-	plainYAML := []byte(fmt.Sprintf(`# bxtion-bootstrap
+	plainYAML := []byte(fmt.Sprintf(`# baxter-bootstrap
 instance: gw1
 listen:
-  # bxtion-bootstrap
+  # baxter-bootstrap
   addr: 127.0.0.1:0
-  # bxtion-bootstrap
+  # baxter-bootstrap
   cert: %s
   key: |
     %s
 status-page:
-  # bxtion-bootstrap
+  # baxter-bootstrap
   addr: 127.0.0.1:0
-  # bxtion-bootstrap
+  # baxter-bootstrap
   cert: %s
   key: %s
-  # bxtion-bootstrap
+  # baxter-bootstrap
   base-url: https://status.internal
 idp:
-  # bxtion-bootstrap
+  # baxter-bootstrap
   issuer: %s
-  # bxtion-bootstrap
+  # baxter-bootstrap
   client-id: gateway-gw1
   client-secret: test-client-secret
 clients:
@@ -675,7 +675,7 @@ func TestGatewayStartup_UnlockOverrideHonoredWhileLocked(t *testing.T) {
 	}()
 
 	if !gw.svc.IsLocked() {
-		t.Fatalf("expected locked Bxtion")
+		t.Fatalf("expected locked Baxter")
 	}
 	if !gw.svc.CanUnlock("pinned-owner", nil) || !gw.svc.CanAccessUI("pinned-owner", nil) {
 		t.Fatalf("pinned-owner should be permitted to unlock")
@@ -1004,8 +1004,8 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 
 	// 1. Locked startup MUST fail clearly when agent-identity.ca-cert is
 	// encrypted or missing. A cleartext agent-identity (ca-key included) is
-	// the operator's choice: Bxtion does not force encryption.
-	misplacedAI := strings.Replace(string(plainCopy), "\nagent-identity:\n", "\n# bxtion-bootstrap\nagent-identity:\n", 1)
+	// the operator's choice: Baxter does not force encryption.
+	misplacedAI := strings.Replace(string(plainCopy), "\nagent-identity:\n", "\n# baxter-bootstrap\nagent-identity:\n", 1)
 	if misplacedAI == string(plainCopy) {
 		t.Fatal("fixture missing agent-identity section")
 	}
@@ -1023,9 +1023,9 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 	}
 	_ = gwCleartext.shutdown(context.Background())
 
-	withoutCAMarker := strings.Replace(string(plainCopy), "  # bxtion-bootstrap\n  ca-cert:", "  ca-cert:", 1)
+	withoutCAMarker := strings.Replace(string(plainCopy), "  # baxter-bootstrap\n  ca-cert:", "  ca-cert:", 1)
 	if withoutCAMarker == string(plainCopy) {
-		t.Fatal("fixture missing # bxtion-bootstrap above ca-cert")
+		t.Fatal("fixture missing # baxter-bootstrap above ca-cert")
 	}
 	encWithEncryptedCA := encryptGatewayFixture(t, []byte(withoutCAMarker), [][]string{{testSymRecipient}}, 0, symPass)
 	if gw, err := startGateway(gatewayOptions{
@@ -1038,8 +1038,8 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 	}); err == nil {
 		_ = gw.shutdown(context.Background())
 		t.Fatal("locked startup succeeded with encrypted agent-identity.ca-cert")
-	} else if !errors.Is(err, config.ErrBootstrapCACertEncrypted) || !strings.Contains(err.Error(), "# bxtion-bootstrap") {
-		t.Fatalf("locked startup with encrypted ca-cert = %v, want ErrBootstrapCACertEncrypted with # bxtion-bootstrap guidance", err)
+	} else if !errors.Is(err, config.ErrBootstrapCACertEncrypted) || !strings.Contains(err.Error(), "# baxter-bootstrap") {
+		t.Fatalf("locked startup with encrypted ca-cert = %v, want ErrBootstrapCACertEncrypted with # baxter-bootstrap guidance", err)
 	}
 
 	withoutCACert := string(plainCopy[:bytes.Index(plainCopy, []byte("\nagent-identity:"))]) + "\nagent-identity:\n  name-state-dir: /tmp/unused\n  namespace-id: ns_0123456789abcdef0123456789abcdef\n"
@@ -1054,8 +1054,8 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 	}); err == nil {
 		_ = gw.shutdown(context.Background())
 		t.Fatal("locked startup succeeded without agent-identity.ca-cert")
-	} else if !errors.Is(err, config.ErrBootstrapCACertMissing) || !strings.Contains(err.Error(), "# bxtion-bootstrap") {
-		t.Fatalf("locked startup without ca-cert = %v, want ErrBootstrapCACertMissing with # bxtion-bootstrap guidance", err)
+	} else if !errors.Is(err, config.ErrBootstrapCACertMissing) || !strings.Contains(err.Error(), "# baxter-bootstrap") {
+		t.Fatalf("locked startup without ca-cert = %v, want ErrBootstrapCACertMissing with # baxter-bootstrap guidance", err)
 	}
 
 	// 2. Start locked with cleartext agent-identity.ca-cert.
@@ -1076,7 +1076,7 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 		_ = gw.shutdown(ctx)
 	}()
 	if !gw.svc.IsLocked() {
-		t.Fatal("expected Bxtion to start locked")
+		t.Fatal("expected Baxter to start locked")
 	}
 
 	// Parse the test CA from plaintext to issue a valid leaf, a bad-profile leaf (with DNS SAN),
@@ -1370,9 +1370,9 @@ func TestLockedStartupWithoutAgentIdentityUsesEmptyPool(t *testing.T) {
 			s = s[:idx] + "\n"
 		}
 		// Clients require agent-identity on unlock; remove clients so the config
-		// models a Bxtion instance with no agent identity configured.
+		// models a Baxter instance with no agent identity configured.
 		start := strings.Index(s, "\nclients:\n")
-		end := strings.Index(s, "\n# bxtion-bootstrap\nunlock:\n")
+		end := strings.Index(s, "\n# baxter-bootstrap\nunlock:\n")
 		if start < 0 || end < 0 || end <= start {
 			t.Fatal("fixture missing clients/unlock markers")
 		}
@@ -1397,7 +1397,7 @@ func TestLockedStartupWithoutAgentIdentityUsesEmptyPool(t *testing.T) {
 		_ = gw.shutdown(ctx)
 	}()
 	if !gw.svc.IsLocked() {
-		t.Fatal("expected Bxtion to start locked")
+		t.Fatal("expected Baxter to start locked")
 	}
 
 	// Empty client CA pool: any client certificate is rejected during TLS handshake.
@@ -1487,7 +1487,7 @@ func TestKeepAliveConnectionAcrossUnlockRefusesDisabledAndCutoff(t *testing.T) {
 		return []byte(s)
 	})
 
-	// Phase 1: Start first Bxtion, unlock it, and enroll all three clients.
+	// Phase 1: Start first Baxter, unlock it, and enroll all three clients.
 	gw1, err := startGateway(gatewayOptions{
 		rawYAML:           encInitial,
 		allowedTypes:      []string{"age"},
@@ -1720,7 +1720,7 @@ func TestGatewayStartup_OIDCRedirectDoesNotLeakLocationURL(t *testing.T) {
 	if !errors.As(err, &discErr) || discErr.Class != idp.DiscoveryFailureRedirect {
 		t.Fatalf("DiscoveryError = %+v, want class %s (err=%v)", discErr, idp.DiscoveryFailureRedirect, err)
 	}
-	diag := cfgval.Diagnostic(err, "Bxtion startup failed").Error()
+	diag := cfgval.Diagnostic(err, "Baxter startup failed").Error()
 	if strings.Contains(diag, "evil.example") || strings.Contains(diag, "secret-location") || strings.Contains(diag, "abc123") {
 		t.Fatalf("startup diagnostic leaked redirect Location URL: %q", diag)
 	}

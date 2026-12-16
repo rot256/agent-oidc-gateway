@@ -41,7 +41,7 @@ type IssueViewResult struct {
 	StateReason *string `json:"stateReason"`
 	// Issue relationships shown by `gh issue view`: GitHub returns the first
 	// 100 sub-issues and 50 blocked-by and blocking issues, as gh requests,
-	// and Bxtion keeps only those in repositories the agent may read
+	// and Baxter keeps only those in repositories the agent may read
 	// issues in. They are omitted when empty (null or []), so the wire
 	// format stays the same for issues without relationships and older
 	// peers ignore them otherwise.

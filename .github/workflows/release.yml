@@ -163,13 +163,13 @@ jobs:
         run: gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${RUNNER_TEMP}/dist/"*
 
   # Signs the release before publishing it: one build provenance
-  # attestation covers the two Linux Bxtion binaries, the two bx tarballs
+  # attestation covers the two Linux Baxter binaries, the two bx tarballs
   # (Linux amd64 and arm64) and both checksum files, signed with a
   # short-lived Sigstore certificate for this workflow's OIDC identity at the
   # tag and recorded in the Rekor transparency log. The Sigstore bundle is
   # uploaded as a release asset, then the uploaded assets are downloaded again
   # and checked with scripts/verify-release.sh (through GitHub's attestation
-  # API and offline with cosign), which fails unless all Bxtion binaries, all
+  # API and offline with cosign), which fails unless all Baxter binaries, all
   # bx tarballs, both checksum files and the bundle are present and verify. If
   # any check fails, the release stays a draft.
   publish:
@@ -209,7 +209,7 @@ jobs:
         run: |
           dist_dir="${RUNNER_TEMP}/dist"
           mkdir -p "${dist_dir}"
-          bx_srv="bxtion_${TAG}_linux"
+          bx_srv="baxter_${TAG}_linux"
           bx_linux="bx_${TAG}_linux"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "${dist_dir}" \
             -p "${bx_srv}_amd64" -p "${bx_srv}_arm64" \
@@ -223,8 +223,8 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
-            ${{ runner.temp }}/dist/bxtion_${{ github.ref_name }}_linux_amd64
-            ${{ runner.temp }}/dist/bxtion_${{ github.ref_name }}_linux_arm64
+            ${{ runner.temp }}/dist/baxter_${{ github.ref_name }}_linux_amd64
+            ${{ runner.temp }}/dist/baxter_${{ github.ref_name }}_linux_arm64
             ${{ runner.temp }}/dist/bx_${{ github.ref_name }}_linux_amd64.tar.gz
             ${{ runner.temp }}/dist/bx_${{ github.ref_name }}_linux_arm64.tar.gz
             ${{ runner.temp }}/dist/SHA256SUMS
@@ -238,7 +238,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          bundle="${RUNNER_TEMP}/bxtion_${TAG}.sigstore.json"
+          bundle="${RUNNER_TEMP}/baxter_${TAG}.sigstore.json"
           cp "${BUNDLE_PATH}" "${bundle}"
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${bundle}"
 

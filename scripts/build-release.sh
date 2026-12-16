@@ -66,7 +66,7 @@ if [[ "$mode" == "checksums" ]]; then
   [[ -z "$arch" ]] || usage
   (
     cd "$out_dir"
-    bx_srv="bxtion_${tag}_linux"
+    bx_srv="baxter_${tag}_linux"
     bx_linux="bx_${tag}_linux"
     sha256sum \
       "${bx_srv}_amd64" "${bx_srv}_arm64" \
@@ -107,8 +107,8 @@ cli_tgz="${out_dir}/bx_${tag}_linux_${arch}.tar.gz"
 
 CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "${ldflags}" -o "${cli_bin}" ./cmd/bx
 
-srv_bin="${out_dir}/bxtion_${tag}_linux_${arch}"
-CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "${ldflags}" -o "${srv_bin}" ./cmd/bxtion
+srv_bin="${out_dir}/baxter_${tag}_linux_${arch}"
+CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "${ldflags}" -o "${srv_bin}" ./cmd/baxter
 for bin in "${srv_bin}" "${cli_bin}"; do
   if [[ ! -x "${bin}" ]]; then
     echo "expected executable binary at ${bin}" >&2
@@ -124,7 +124,7 @@ if [[ "$(uname -s)" == "Linux" && "$(uname -m)" == "${host_linux_arch}" ]]; then
   fi
   got_srv="$("${srv_bin}" -version)"
   if [[ "${got_srv}" != "${tag}" ]]; then
-    echo "unexpected bxtion -version output: got '${got_srv}', want '${tag}'" >&2
+    echo "unexpected baxter -version output: got '${got_srv}', want '${tag}'" >&2
     exit 1
   fi
 fi

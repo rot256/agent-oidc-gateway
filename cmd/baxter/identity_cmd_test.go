@@ -31,7 +31,7 @@ func TestIdentityCLI_InitCA(t *testing.T) {
 	}
 	text := out.String()
 	if !strings.Contains(text, "# issuer_spki: sha256:") ||
-		!strings.Contains(text, "# bxtion-bootstrap\nca-cert: |") ||
+		!strings.Contains(text, "# baxter-bootstrap\nca-cert: |") ||
 		!strings.Contains(text, "ca-key: |") {
 		t.Fatalf("unexpected init-ca --stdout-sops stdout:\n%s", text)
 	}

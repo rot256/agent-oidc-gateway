@@ -1,4 +1,4 @@
-// Package gwcompat checks Bxtion's minimum supported bx version.
+// Package gwcompat checks Baxter's minimum supported bx version.
 package gwcompat
 
 import (

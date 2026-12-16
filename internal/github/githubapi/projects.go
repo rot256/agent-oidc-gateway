@@ -1,7 +1,7 @@
 package githubapi
 
 // GitHub Projects (v2) operations. A project is named by its owner's login
-// and its number; Bxtion resolves whether the owner is a user or an
+// and its number; Baxter resolves whether the owner is a user or an
 // organization, as gh does.
 const (
 	ProjectList        = "project-list"
@@ -101,7 +101,7 @@ type ProjectFieldOption struct {
 // ProjectV2Item is a ProjectV2Item (an item of a project). ContentType is the content's GraphQL type
 // name: Issue, PullRequest or DraftIssue. It is empty when the item has no
 // content the identity may see: GitHub redacted it, or it is an issue or
-// pull request in a repository the identity may not read. Bxtion then
+// pull request in a repository the identity may not read. Baxter then
 // leaves out the content and every field value derived from it.
 type ProjectV2Item struct {
 	ID          string              `json:"id"`

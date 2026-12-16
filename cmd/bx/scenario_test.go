@@ -75,7 +75,7 @@ func scenarioRepository(t *testing.T, w http.ResponseWriter, r *http.Request) {
 }
 
 // TestGitScenarioEndToEnd runs a full offline agent workflow against an
-// in-process Bxtion, real gw binary, real git, local bare upstream repo, and
+// in-process Baxter, real gw binary, real git, local bare upstream repo, and
 // fake GitHub API: init -> auto-approved request -> clone -> signed commit +
 // git verify-commit -> push under agent/<name>/ -> refused pushes (outside
 // prefix, force push, branch delete) and wrong-author commit -> upstream change
@@ -360,7 +360,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 		t.Fatalf("bx git clone failed: %s", errOut)
 	}
 
-	// 4. Commit on agent/<name>/... with user identity, Bxtion signing opt-in, and commit.gpgSign=true and verify signature with git verify-commit
+	// 4. Commit on agent/<name>/... with user identity, Baxter signing opt-in, and commit.gpgSign=true and verify signature with git verify-commit
 	mustRunGitBin(t, gitBin, cloneDir, env, "config", "user.name", caps.CommitIdentity.Name)
 	mustRunGitBin(t, gitBin, cloneDir, env, "config", "user.email", caps.CommitIdentity.Email)
 	mustRunGitBin(t, gitBin, cloneDir, env, "config", "gpg.format", "ssh")
@@ -409,14 +409,14 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	for _, disallowed := range []string{"refs/heads/main", "refs/heads/agent/other/feature"} {
 		if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:"+disallowed); code == 0 {
 			t.Fatalf("disallowed push to %s unexpectedly succeeded", disallowed)
-		} else if !strings.Contains(string(errOut), "[remote rejected]") || !strings.Contains(string(errOut), "(Bxtion:") {
+		} else if !strings.Contains(string(errOut), "[remote rejected]") || !strings.Contains(string(errOut), "(Baxter:") {
 			t.Fatalf("disallowed push to %s missing native ng output:\n%s", disallowed, errOut)
 		}
 	}
 	// (b) Tag and notes pushes -> refused
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/tags/v1.0.0"); code == 0 {
 		t.Fatalf("tag push unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "missing github:contents:write "+scenarioRepoSlug+"@tag:v1.0.0; Bxtion policy does not allow it: ask the human)") {
+	} else if !strings.Contains(string(errOut), "missing github:contents:write "+scenarioRepoSlug+"@tag:v1.0.0; Baxter policy does not allow it: ask the human)") {
 		t.Fatalf("tag push missing policy refusal:\n%s", errOut)
 	}
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/notes/commits"); code == 0 {
@@ -428,7 +428,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	// (c) Branch delete -> refused
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "--delete", ownBranch); code == 0 {
 		t.Fatalf("branch delete unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "missing github:contents:write "+scenarioRepoSlug+"@"+ownBranch+" delete; Bxtion policy does not allow it: ask the human)") {
+	} else if !strings.Contains(string(errOut), "missing github:contents:write "+scenarioRepoSlug+"@"+ownBranch+" delete; Baxter policy does not allow it: ask the human)") {
 		t.Fatalf("branch delete missing policy refusal:\n%s", errOut)
 	}
 	if got := strings.TrimSpace(mustRunGitBin(t, gitBin, upBare, env, "rev-parse", "refs/heads/"+ownBranch)); got != featOID {
@@ -443,16 +443,16 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	mustRunGitBin(t, gitBin, cloneDir, env, "add", "wrong.txt")
 	if code, _, errOut := runSubprocess(t, cloneDir, env, nil, gwBin, "git", "commit", "--author=Wrong Person <wrong@example.com>", "-m", "wrong author"); code == 0 {
 		t.Fatal("commit with wrong --author unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "does not match Bxtion commit identity") {
+	} else if !strings.Contains(string(errOut), "does not match Baxter commit identity") {
 		t.Fatalf("wrong --author missing identity message:\n%s", errOut)
 	}
 	badAuthorEnv := append(slices.Clone(env), "GIT_AUTHOR_NAME=Wrong Person", "GIT_AUTHOR_EMAIL=wrong@example.com")
 	if code, _, errOut := runSubprocess(t, cloneDir, badAuthorEnv, nil, gwBin, "git", "commit", "-m", "wrong env author"); code == 0 {
 		t.Fatal("commit with wrong GIT_AUTHOR_* unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "does not match Bxtion commit identity") {
+	} else if !strings.Contains(string(errOut), "does not match Baxter commit identity") {
 		t.Fatalf("wrong GIT_AUTHOR_* missing identity message:\n%s", errOut)
 	}
-	// Also verify Bxtion's sign@ endpoint refuses a wrong-author payload directly.
+	// Also verify Baxter's sign@ endpoint refuses a wrong-author payload directly.
 	wrongServerPayload := []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
 		"author Wrong Person <wrong@example.com> 1700000000 +0000\n" +
 		"committer Scenario Owner <scenario@example.com> 1700000000 +0000\n\nwrong\n")
@@ -491,7 +491,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	mustRunGitBin(t, gitBin, cloneDir, env, "checkout", ownBranch)
 
 	// 7b. Shallow and partial clones and fetches, and submodules, through
-	// Bxtion's git relay (not a recording server).
+	// Baxter's git relay (not a recording server).
 	runScenarioRelayCloneShapes(t, gitBin, gwBin, wsDir, env, upBare, upMainOID, "agent/"+agentName+"/submodule", cloneDir)
 
 	// 8. Approve a main branch grant before testing revocation.
@@ -542,7 +542,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/"+ownBranch); code != 0 {
 		t.Fatalf("standing push after revoke failed: %s", errOut)
 	}
-	// Forced, so that git sends the update and Bxtion decides.
+	// Forced, so that git sends the update and Baxter decides.
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "+HEAD:refs/heads/main"); code == 0 {
 		t.Fatal("push to main after revoke unexpectedly succeeded")
 	} else if !strings.Contains(string(errOut), "bx add 'github:contents:write="+scenarioRepoSlug+"@main'") {
@@ -553,7 +553,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 // runScenarioRelayCloneShapes runs shallow (--depth, --deepen, --unshallow)
 // and partial (--filter=blob:none, lazy blob fetch) clones and fetches, and a
 // submodule add, push and --recurse-submodules clone, all through bx git and
-// Bxtion's git relay to the upstream bare repository. The submodule
+// Baxter's git relay to the upstream bare repository. The submodule
 // points at the repository itself, so its clone goes through the relay too.
 func runScenarioRelayCloneShapes(t *testing.T, gitBin, gwBin, wsDir string, env []string, upBare, upMainOID, subBranch, configuredClone string) {
 	t.Helper()

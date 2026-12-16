@@ -13,7 +13,7 @@ bx aws sts get-caller-identity --region us-east-1
 When the operator makes an AWS rule approval-free, `aws:assume` is standing
 access: no `bx add` is needed, `bx caps` lists the rule under `standing`, and
 with only one such target `BX_AWS_TARGET` is not needed either. If the
-template binds credentials to your source IP, Bxtion keeps one public IP
+template binds credentials to your source IP, Baxter keeps one public IP
 for you. When it has none, `bx aws` and `bx run` look up your public IP (as
 `--source-ip auto` does, or use `BX_AWS_SOURCE_IP`), send it and retry; when
 an AWS command fails with an AWS error (exit status 254 or 255, or 1 for a
@@ -32,7 +32,7 @@ the second as an interrupt of its dev server's shutdown, and about 1 in 70
 such stops takes 12 seconds instead of a fraction of one. To
 stop it, send SIGINT to the process group or SIGTERM to bx's process ID.
 
-AWS fetches Bxtion credentials lazily when a command needs them. By default,
+AWS fetches Baxter credentials lazily when a command needs them. By default,
 one credential covers your live AWS grants when they share the same template and
 source IP binding (using the latest deadline when overlapping grants cover the
 same target and IP). To select one grant explicitly, set `BX_AWS_TARGET` and, if
@@ -48,7 +48,7 @@ unchanged. Paths your shell expands before calling `bx aws`, such as
 `~/upload.txt`, are also unchanged.
 
 If grants use different templates or source IP bindings, or if their combined
-policy exceeds STS's 2,048-character or packed size limit, Bxtion lists
+policy exceeds STS's 2,048-character or packed size limit, Baxter lists
 targets and IPs you can select with `BX_AWS_TARGET` (and `BX_AWS_SOURCE_IP`).
 Run `bx caps --full` for the full list of configured `aws_templates` and `live_grants`.
 
@@ -84,7 +84,7 @@ workspace has no usable enrollment (none yet, or an expired certificate),
 `bx aws` and `bx run aws` enroll once before starting the AWS CLI, and `bx run`
 replaces an expired certificate in an existing workspace (failing if
 `BX_AWS_TARGET` is set, or warning and continuing otherwise); once the
-workspace holds a locally usable identity and no selectors requiring Bxtion or
+workspace holds a locally usable identity and no selectors requiring Baxter or
 references are set, preparation contacts nothing until credentials are
 requested. For generic programs, `bx run` preserves your `HOME`; `bx aws` and
 `bx run aws` also use an isolated `HOME` so AWS CLI commands such as
@@ -107,7 +107,7 @@ launches generic programs with `AWS_CONFIG_FILE=/dev/null` (no helper), while
 references with the AWS CLI, use `bx run aws`.
 
 Because `bx run` preserves `HOME` for generic programs and directs AWS SDKs to
-Bxtion through standard environment variables, some SDKs (such as the PHP
+Baxter through standard environment variables, some SDKs (such as the PHP
 SDK web-identity provider or JS SDK v2 SSO bearer tokens) and explicit runtime
 configuration (such as JVM system properties via `JAVA_TOOL_OPTIONS` or
 credentials set in code) can still read files under `~/.aws`. Do not store AWS
@@ -147,9 +147,9 @@ candidate targets when explicit selection is required), or send an exact target
 (plus `"source_ip"` when the template has `"source_ip_from_agent": true`;
 omitting it while you hold a grant for the target returns HTTP 400 with code
 `source_ip_required`, and with nothing granted or standing HTTP 403
-`grant_missing`). For standing access, `source_ip_required` means Bxtion
+`grant_missing`). For standing access, `source_ip_required` means Baxter
 has no source IP for you yet: resend with `"source_ip"`, with or without the
-target, which Bxtion keeps until you send another. `ReportedSourceIP` in
+target, which Baxter keeps until you send another. `ReportedSourceIP` in
 the response names the address standing credentials are bound to:
 
 ```json
@@ -165,6 +165,6 @@ and enrollment.
 AWS can authorize a single API call using permissions from more than one
 included grant (for example S3 `CopyObject` across two granted objects); every
 authorization check must still be allowed by an included grant. Releasing or
-revoking any included grant stops Bxtion from issuing that combined
+revoking any included grant stops Baxter from issuing that combined
 credential and cancels uncommitted issuance; credentials already vended remain
 usable under their inline policy limits until they expire.

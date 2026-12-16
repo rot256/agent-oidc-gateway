@@ -959,7 +959,7 @@ func TestAgentAWSVendWithClockSkew(t *testing.T) {
 	f.m.core.awsVendor = aws.NewVendor(cfg, f.m.core.log, f.now)
 	f.m.core.mu.Unlock()
 
-	// Bxtion clock 15 seconds behind AWS: a 10-minute grant still vends.
+	// Baxter clock 15 seconds behind AWS: a 10-minute grant still vends.
 	skew.Store(int64(15 * time.Second))
 	short := f.grant(t, f.peer, awsFixed, "", "10m")
 	creds := controlResult[aws.Credentials](t, f.vend(f.peer, awsFixed, ""), http.StatusOK)
@@ -967,7 +967,7 @@ func TestAgentAWSVendWithClockSkew(t *testing.T) {
 		t.Fatalf("unexpected expiration %s for 10m grant ending %s with +15s skew", creds.Expiration, short.ExpiresAt)
 	}
 
-	// Bxtion clock 2 minutes behind AWS on a 1-minute grant: unmeetable skew
+	// Baxter clock 2 minutes behind AWS on a 1-minute grant: unmeetable skew
 	// returns 409 grant_expiring mentioning clock skew instead of 502.
 	skew.Store(int64(2 * time.Minute))
 	f.elapsed.Add(1)

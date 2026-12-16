@@ -11,7 +11,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
 
-const hcloudHelpHint = "for help, run plain `hcloud <args>` (no Bxtion needed)"
+const hcloudHelpHint = "for help, run plain `hcloud <args>` (no Baxter needed)"
 
 func hasHCloudHelpArg(args []string) bool {
 	for _, arg := range args {

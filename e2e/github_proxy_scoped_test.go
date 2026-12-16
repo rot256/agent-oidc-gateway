@@ -130,7 +130,7 @@ func TestNativeGitHubScopedCommands(t *testing.T) {
 				}
 				if n := attempt.Load(); n != 0 && (r.URL.Path == pinned+"/actions/runs/88" || r.URL.Path == pinned+"/actions/workflows/45/runs") {
 					run["id"], run["jobs_url"] = 88, repoAPI+"/actions/runs/88/jobs"
-					run["event"], run["display_title"], run["run_attempt"] = "workflow_dispatch", "bxtion-smoke", n
+					run["event"], run["display_title"], run["run_attempt"] = "workflow_dispatch", "baxter-smoke", n
 					run["head_repository"], run["head_branch"] = run["repository"], "dev"
 				}
 				if r.URL.Path == pinned+"/actions/workflows/45/runs" {
@@ -757,7 +757,7 @@ func TestNativeGitHubIntent(t *testing.T) {
 	}
 	const slug = "acme/widgets"
 	const intent = "Read repository metadata for acme/widgets."
-	// Hold the first decision until all commands reach Bxtion. Hold the
+	// Hold the first decision until all commands reach Baxter. Hold the
 	// provider responses until all requests arrive there too. This proves
 	// overlap even when go test runs only one parallel subtest at a time.
 	const workers = 4
@@ -774,7 +774,7 @@ func TestNativeGitHubIntent(t *testing.T) {
 	}
 	jev := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		decisions.Add(1)
-		await(r, atGateway, "Bxtion")
+		await(r, atGateway, "Baxter")
 		var payload struct{ State decider.Input }
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			t.Error(err)

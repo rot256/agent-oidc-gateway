@@ -17,16 +17,16 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
-// RepositoryCause is the closed set of reasons Bxtion cannot use a
+// RepositoryCause is the closed set of reasons Baxter cannot use a
 // GitHub repository. Its values are safe to log.
 type RepositoryCause string
 
 const (
 	// RepositoryNotFound: GitHub does not show the repository under the
-	// name to Bxtion's credential. It does not exist, the credential
+	// name to Baxter's credential. It does not exist, the credential
 	// cannot see it, or it moved to another name.
 	RepositoryNotFound RepositoryCause = "not_found"
-	// RepositoryLookupFailed: Bxtion could not ask GitHub (transport
+	// RepositoryLookupFailed: Baxter could not ask GitHub (transport
 	// failure, unexpected status or response). Retrying may help.
 	RepositoryLookupFailed RepositoryCause = "lookup_failed"
 	// RepositoryIdentityChanged: the name now leads to a different
@@ -49,7 +49,7 @@ const (
 
 func (c RepositoryCause) LogValue() slog.Value { return slog.StringValue(string(c)) }
 
-// RepositoryError reports why Bxtion could not use a GitHub repository.
+// RepositoryError reports why Baxter could not use a GitHub repository.
 type RepositoryError struct {
 	Repository string // owner/repository as it was named
 	Cause      RepositoryCause

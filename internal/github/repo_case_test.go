@@ -52,7 +52,7 @@ func mixedCaseGitHub(t *testing.T) http.RoundTripper {
 }
 
 // TestMixedCaseRepository runs bx gh reads against a repository with
-// capitals in its owner and name, resolved by Bxtion's real repository
+// capitals in its owner and name, resolved by Baxter's real repository
 // resolver against a GitHub that answers in its canonical spelling, under a
 // grant approved for the canonical spelling and under standing access, with
 // the agent spelling the repository either way.

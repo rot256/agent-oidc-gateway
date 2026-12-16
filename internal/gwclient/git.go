@@ -178,7 +178,7 @@ func (e *InvalidGitBinError) Unwrap() error { return ErrInvalidGitBin }
 
 // PrepareGitExec builds the transient GitHub and commit-signing routing
 // environment for `gw git <args>` without parsing Git arguments or writing
-// into repository config. It contacts Bxtion only to enroll once, when
+// into repository config. It contacts Baxter only to enroll once, when
 // BX_ORIGIN and a bootstrap token are set and the workspace has no usable
 // enrollment (see enrollBeforeExec); a usable identity costs no request.
 // Whether to sign is left to Git's own configuration (commit.gpgSign,
@@ -214,7 +214,7 @@ func PrepareGitExec(ctx context.Context, args []string, opts GitExecOptions) (Gi
 	// git's bx helpers (bx --bx-ssh, bx -Y sign) run without the bootstrap
 	// token, so enroll here, before git starts, when the workspace has no
 	// usable enrollment. A failure only warns: git commands that never reach
-	// Bxtion still work, and a helper that needs it reports the problem.
+	// Baxter still work, and a helper that needs it reports the problem.
 	enrollCtx := ctx
 	if enrollCtx == nil {
 		enrollCtx = context.Background()
@@ -328,7 +328,7 @@ func buildRoutedGitEnv(
 
 	// Append host-wide GitHub rewrites (after caller insteadOf rules so caller
 	// equal-length ties keep precedence) and gpg.ssh.program=<gw> so gw
-	// intercepts bx:bxtion while forwarding everything else to the user's
+	// intercepts bx:baxter while forwarding everything else to the user's
 	// configured gpg.ssh.program (or ssh-keygen).
 	// If the caller supplied an invalid or overflowing GIT_CONFIG_COUNT, leave
 	// it untouched without adding any config entries so native git reports its

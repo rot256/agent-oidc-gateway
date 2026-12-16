@@ -1,7 +1,7 @@
-// Package sshgw implements Bxtion's direct SSH server, SSH-to-box
+// Package sshgw implements Baxter's direct SSH server, SSH-to-box
 // box relay, and commit-signing endpoint (§3a, §7, §8). It accepts only
 // mlkem768x25519-sha256 key exchange and short-lived OpenSSH user certificates
-// signed by Bxtion's SSH CA, re-checks live sessions and grants at exec
+// signed by Baxter's SSH CA, re-checks live sessions and grants at exec
 // admission, closes connections when a session ends or a grant is revoked or
 // expires, and permits only exec to configured boxes, `git@` exec channels, or
 // the bounded `sign` exec command on `sign@`.
@@ -1658,7 +1658,7 @@ func (bc *boxConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs <-ch
 	}
 
 	// Forward EOF and the exit request AFTER all stdout/stderr bytes have
-	// been copied. A result Bxtion cannot confirm is reported as
+	// been copied. A result Baxter cannot confirm is reported as
 	// 255, as ssh reports a lost connection, with a message naming the
 	// reason and the log id.
 	reqType, payload := res.Type, res.Payload
@@ -1738,10 +1738,10 @@ const (
 	RelayFailureWindowFailed     RelayFailure = "upstream_window_failed" // an SSH window adjustment failed
 	RelayFailureNoExitStatus     RelayFailure = "no_exit_status"         // upstream sent no exit request, or contradictory ones
 	RelayFailureUnconfirmed      RelayFailure = "upstream_unconfirmed"   // upstream did not answer the keepalive
-	RelayFailureCancelled        RelayFailure = "cancelled"              // the grant, session or Bxtion ended
+	RelayFailureCancelled        RelayFailure = "cancelled"              // the grant, session or Baxter ended
 )
 
-// boxIncompleteMessage is the agent's stderr line when Bxtion reports
+// boxIncompleteMessage is the agent's stderr line when Baxter reports
 // a box command's result as 255: what went wrong and the log id.
 func boxIncompleteMessage(box string, reason RelayFailure, logID string) string {
 	var what string
@@ -1753,7 +1753,7 @@ func boxIncompleteMessage(box string, reason RelayFailure, logID string) string 
 	case RelayFailureNoExitStatus:
 		what = "the box did not report one exit status for the command"
 	default:
-		what = "Bxtion could not confirm the command's result with the box"
+		what = "Baxter could not confirm the command's result with the box"
 	}
-	return "Bxtion: box " + box + ": " + what + " (log " + logID + ")\n"
+	return "Baxter: box " + box + ": " + what + " (log " + logID + ")\n"
 }

@@ -1,6 +1,6 @@
 # Stored secrets
 
-`bx tokenize` stores a secret you supply in Bxtion memory and returns its
+`bx tokenize` stores a secret you supply in Baxter memory and returns its
 `bxref:stored/<id>` reference. The reference is the only handle a stored
 secret has: there are no names. Every use of a stored secret goes through a
 grant on its reference, like any other permission:
@@ -22,9 +22,9 @@ REF="$(generate-secret | bx tokenize --description "Staging database password")"
 ```
 
 Storing a secret gives you a `token:redeem` and a `token:delete` grant on it
-at once, without approval. Their terms are Bxtion's `tokenize.lifetimes`
+at once, without approval. Their terms are Baxter's `tokenize.lifetimes`
 (by default an idle timeout of 30 days, restarted by each redemption, within
-Bxtion-wide maximum lifetime). `bx status` and `bx tokenize --list` show
+Baxter-wide maximum lifetime). `bx status` and `bx tokenize --list` show
 them.
 
 `--description` is optional: a single line of up to 200 bytes of printable
@@ -35,7 +35,7 @@ labelled as written by you, and passed to automatic deciders as unverified data.
 It is not a handle, need not be unique, and is never logged.
 
 Each value may be up to 64 KiB, and an identity may have stored at most 64
-secrets that are not yet deleted (subject to Bxtion's total memory
+secrets that are not yet deleted (subject to Baxter's total memory
 budget).
 
 ## Use with `bx run`
@@ -60,7 +60,7 @@ granted.
 
 Another agent can redeem a stored secret only by presenting its reference with
 `bx add` (or implicitly via `bx run` under an approved intent when policy allows
-`auto`) and getting a grant on it. Usually a human approves it; a Bxtion
+`auto`) and getting a grant on it. Usually a human approves it; a Baxter
 whose policy makes `token:redeem` approval-free grants it at once (`bx caps`
 lists such rules under `instant`; they are never standing access, since only
 a request can name the reference):
@@ -71,7 +71,7 @@ bx wait
 DB_PASS="$REF" bx run ./migrate
 ```
 
-Bxtion refuses a request for a reference that names no stored secret
+Baxter refuses a request for a reference that names no stored secret
 (`stored_missing`) and says nothing else about it. The approval page shows the
 agent that stored the secret and its description. An approved grant has the
 usual terms: lifetimes from `lifetimes` and the access entry that covers it,
@@ -102,10 +102,10 @@ on it, for every agent.
 ## Lifetime
 
 A stored secret belongs to no identity. It stays until it is deleted, by an
-agent under a `token:delete` grant or by the human on Bxtion's Stored
+agent under a `token:delete` grant or by the human on Baxter's Stored
 secrets page, whatever happens to the agent that stored it (its grants or
-enrollment ending, being revoked, Revoke All). It lives in Bxtion memory
-only, so it is also lost when Bxtion restarts or locks.
+enrollment ending, being revoked, Revoke All). It lives in Baxter memory
+only, so it is also lost when Baxter restarts or locks.
 
 `bx rm --all` releases your grants, including your grants on stored secrets;
 the secrets stay.

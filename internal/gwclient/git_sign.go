@@ -25,8 +25,8 @@ import (
 
 const (
 	// GitSigningKeySentinel is the sentinel user.signingKey value that routes
-	// Git SSH commit signing to Bxtion.
-	GitSigningKeySentinel = "bx:bxtion"
+	// Git SSH commit signing to Baxter.
+	GitSigningKeySentinel = "bx:baxter"
 
 	maxSignKeyFileBytes = 64 << 10
 	maxSignStderrBytes  = 16 << 10
@@ -41,21 +41,21 @@ var (
 	// active workspace does not hold a live sign:tag grant.
 	ErrMissingSignTagGrant = errors.New("missing sign:tag grant")
 
-	// ErrSignRateLimited indicates Bxtion's automatic decider rate limit was
+	// ErrSignRateLimited indicates Baxter's automatic decider rate limit was
 	// reached while evaluating a signing request.
 	ErrSignRateLimited = errors.New("signing automatic decider rate limited")
 
-	// ErrInvalidGatewaySigningKey indicates Bxtion advertised a signing
+	// ErrInvalidGatewaySigningKey indicates Baxter advertised a signing
 	// public key that failed to parse.
-	ErrInvalidGatewaySigningKey = errors.New("invalid signing public key advertised by Bxtion")
+	ErrInvalidGatewaySigningKey = errors.New("invalid signing public key advertised by Baxter")
 
 	// ErrSignatureFileExists indicates the target .sig file already exists.
 	ErrSignatureFileExists = errors.New("signature file already exists (refusing to overwrite)")
 
-	// ErrUnexpectedSignHelperArgs indicates the bx:bxtion signing sentinel
+	// ErrUnexpectedSignHelperArgs indicates the bx:baxter signing sentinel
 	// appeared in a `gw -Y sign ...` invocation whose arguments do not match Git's
 	// expected `-Y sign -n git -f <key> [-U] <file>` form.
-	ErrUnexpectedSignHelperArgs = errors.New("unexpected signing helper arguments for Bxtion sentinel")
+	ErrUnexpectedSignHelperArgs = errors.New("unexpected signing helper arguments for Baxter sentinel")
 
 	// ErrSignProgramLookup indicates looking up the user's configured
 	// gpg.ssh.program failed.
@@ -96,7 +96,7 @@ func (e *SignProgramLookupError) Unwrap() []error {
 	return []error{ErrSignProgramLookup}
 }
 
-// UnexpectedSignHelperArgsError is returned when the bx:bxtion signing
+// UnexpectedSignHelperArgsError is returned when the bx:baxter signing
 // sentinel is passed to the signing helper with arguments that do not match
 // Git's expected `-Y sign -n git -f <key> [-U] <file>` invocation.
 type UnexpectedSignHelperArgsError struct {
@@ -109,7 +109,7 @@ func (e *UnexpectedSignHelperArgsError) Error() string {
 		sanitized[i] = SanitizeDisplayText(a)
 	}
 	return fmt.Sprintf(
-		"Bxtion signing sentinel %q received unexpected arguments %q (expected -Y sign -n git -f <key> [-U] <file>)",
+		"Baxter signing sentinel %q received unexpected arguments %q (expected -Y sign -n git -f <key> [-U] <file>)",
 		GitSigningKeySentinel,
 		strings.Join(sanitized, " "),
 	)
@@ -129,7 +129,7 @@ const (
 )
 
 // UnsupportedSignPayloadError is returned when Git invokes the signing helper
-// with a payload Bxtion does not sign (malformed objects, mergetags, or
+// with a payload Baxter does not sign (malformed objects, mergetags, or
 // preexisting signatures).
 type UnsupportedSignPayloadError struct {
 	Kind SignPayloadKind
@@ -158,10 +158,10 @@ func (e *UnsupportedSignPayloadError) hasRemediationHint() bool {
 }
 
 // MissingSignCommitGrantError is returned when Git requests commit signing and
-// Bxtion reports that the workspace lacks a live sign:commit grant.
+// Baxter reports that the workspace lacks a live sign:commit grant.
 type MissingSignCommitGrantError struct {
 	Operation string
-	// Refused is set when Bxtion policy refuses the agent sign:commit, so
+	// Refused is set when Baxter policy refuses the agent sign:commit, so
 	// the message says to ask the human instead of naming bx add.
 	Refused bool
 	// RequiresIntent is set when sign:commit is reachable only through an
@@ -177,7 +177,7 @@ func (e *MissingSignCommitGrantError) Error() string {
 	request := fmt.Sprintf("run \"bx add %s\" to request it", sshpolicy.PermSignCommit)
 	switch {
 	case e.Refused:
-		request = "Bxtion policy does not allow it: ask the human"
+		request = "Baxter policy does not allow it: ask the human"
 	case e.RequiresIntent:
 		request = grantval.IntentHint
 	}
@@ -189,10 +189,10 @@ func (e *MissingSignCommitGrantError) Unwrap() error            { return ErrMiss
 func (e *MissingSignCommitGrantError) hasRemediationHint() bool { return true }
 
 // MissingSignTagGrantError is returned when Git requests tag signing and
-// Bxtion reports that the workspace lacks a live sign:tag grant.
+// Baxter reports that the workspace lacks a live sign:tag grant.
 type MissingSignTagGrantError struct {
 	Operation string
-	// Refused is set when Bxtion policy refuses the agent sign:tag, so
+	// Refused is set when Baxter policy refuses the agent sign:tag, so
 	// the message says to ask the human instead of naming bx add.
 	Refused bool
 	// RequiresIntent is set when sign:tag is reachable only through an
@@ -208,7 +208,7 @@ func (e *MissingSignTagGrantError) Error() string {
 	request := fmt.Sprintf("run \"bx add %s\" to request it", sshpolicy.PermSignTag)
 	switch {
 	case e.Refused:
-		request = "Bxtion policy does not allow it: ask the human"
+		request = "Baxter policy does not allow it: ask the human"
 	case e.RequiresIntent:
 		request = grantval.IntentHint
 	}
@@ -219,7 +219,7 @@ func (e *MissingSignTagGrantError) Error() string {
 func (e *MissingSignTagGrantError) Unwrap() error            { return ErrMissingSignTagGrant }
 func (e *MissingSignTagGrantError) hasRemediationHint() bool { return true }
 
-// SignRateLimitedError is returned when Bxtion's sign@ endpoint reports that
+// SignRateLimitedError is returned when Baxter's sign@ endpoint reports that
 // automatic decision rate limits prevented evaluating a signing request.
 type SignRateLimitedError struct {
 	Tag bool
@@ -245,7 +245,7 @@ func (e *SignRateLimitedError) Unwrap() error            { return ErrSignRateLim
 func (e *SignRateLimitedError) hasRemediationHint() bool { return true }
 
 // CommitIdentityMismatchError is returned when a commit's author or committer
-// differs from Bxtion's configured commit identity.
+// differs from Baxter's configured commit identity.
 type CommitIdentityMismatchError struct {
 	WantName  string
 	WantEmail string
@@ -255,10 +255,10 @@ func (e *CommitIdentityMismatchError) Error() string {
 	name := SanitizeDisplayText(e.WantName)
 	email := SanitizeDisplayText(e.WantEmail)
 	if name == "" && email == "" {
-		return "commit author/committer does not match Bxtion commit identity; set git config user.name and git config user.email to Bxtion commit identity, or commit unsigned with --no-gpg-sign"
+		return "commit author/committer does not match Baxter commit identity; set git config user.name and git config user.email to Baxter commit identity, or commit unsigned with --no-gpg-sign"
 	}
 	return fmt.Sprintf(
-		"commit author/committer does not match Bxtion commit identity: both author and committer must be %s <%s>; set git config user.name %q and git config user.email %q (or -c user.name=... -c user.email=..., remove --author / GIT_AUTHOR_* overrides, or pass --reset-author when cherry-picking/rebasing/amending others' commits), or commit unsigned with --no-gpg-sign",
+		"commit author/committer does not match Baxter commit identity: both author and committer must be %s <%s>; set git config user.name %q and git config user.email %q (or -c user.name=... -c user.email=..., remove --author / GIT_AUTHOR_* overrides, or pass --reset-author when cherry-picking/rebasing/amending others' commits), or commit unsigned with --no-gpg-sign",
 		name, email, name, email,
 	)
 }
@@ -267,7 +267,7 @@ func (e *CommitIdentityMismatchError) Unwrap() error            { return sshpoli
 func (e *CommitIdentityMismatchError) hasRemediationHint() bool { return true }
 
 // TagIdentityMismatchError is returned when a tag's tagger differs from the
-// Bxtion's configured commit identity.
+// Baxter's configured commit identity.
 type TagIdentityMismatchError struct {
 	WantName  string
 	WantEmail string
@@ -277,10 +277,10 @@ func (e *TagIdentityMismatchError) Error() string {
 	name := SanitizeDisplayText(e.WantName)
 	email := SanitizeDisplayText(e.WantEmail)
 	if name == "" && email == "" {
-		return "tagger does not match Bxtion commit identity; set git config user.name and git config user.email to Bxtion commit identity, or tag unsigned with --no-sign"
+		return "tagger does not match Baxter commit identity; set git config user.name and git config user.email to Baxter commit identity, or tag unsigned with --no-sign"
 	}
 	return fmt.Sprintf(
-		"tagger does not match Bxtion commit identity: tagger must be %s <%s>; set git config user.name %q and git config user.email %q (or -c user.name=... -c user.email=..., remove GIT_COMMITTER_* overrides), or tag unsigned with --no-sign",
+		"tagger does not match Baxter commit identity: tagger must be %s <%s>; set git config user.name %q and git config user.email %q (or -c user.name=... -c user.email=..., remove GIT_COMMITTER_* overrides), or tag unsigned with --no-sign",
 		name, email, name, email,
 	)
 }
@@ -289,22 +289,22 @@ func (e *TagIdentityMismatchError) Unwrap() error            { return sshpolicy.
 func (e *TagIdentityMismatchError) hasRemediationHint() bool { return true }
 
 // SigningNotConfiguredError is returned when Git asks gw to sign a commit or
-// tag but Bxtion has no signing key configured.
+// tag but Baxter has no signing key configured.
 type SigningNotConfiguredError struct {
 	Tag bool
 }
 
 func (e *SigningNotConfiguredError) Error() string {
 	if e.Tag {
-		return "tag signing is not configured on this Bxtion (no signing key); ask the Bxtion operator to configure signing.key, or tag without signing with --no-sign"
+		return "tag signing is not configured on this Baxter (no signing key); ask the Baxter operator to configure signing.key, or tag without signing with --no-sign"
 	}
-	return "commit signing is not configured on this Bxtion (no signing key); ask the Bxtion operator to configure signing.key, or commit without signing with --no-gpg-sign"
+	return "commit signing is not configured on this Baxter (no signing key); ask the Baxter operator to configure signing.key, or commit without signing with --no-gpg-sign"
 }
 
 func (e *SigningNotConfiguredError) Unwrap() error            { return sshpolicy.ErrSigningNotConfigured }
 func (e *SigningNotConfiguredError) hasRemediationHint() bool { return true }
 
-// InvalidGatewaySigningKeyError is returned when Bxtion advertises a
+// InvalidGatewaySigningKeyError is returned when Baxter advertises a
 // signing public key that fails to parse.
 type InvalidGatewaySigningKeyError struct {
 	Cause error
@@ -312,9 +312,9 @@ type InvalidGatewaySigningKeyError struct {
 
 func (e *InvalidGatewaySigningKeyError) Error() string {
 	if e.Cause != nil {
-		return fmt.Sprintf("Bxtion advertised an invalid signing public key (%s); ask the Bxtion operator to check signing.key", e.Cause.Error())
+		return fmt.Sprintf("Baxter advertised an invalid signing public key (%s); ask the Baxter operator to check signing.key", e.Cause.Error())
 	}
-	return "Bxtion advertised an invalid signing public key; ask the Bxtion operator to check signing.key"
+	return "Baxter advertised an invalid signing public key; ask the Baxter operator to check signing.key"
 }
 
 func (e *InvalidGatewaySigningKeyError) Unwrap() []error {
@@ -333,7 +333,7 @@ const (
 	// SignHelperActionDone means the signing helper finished locally or via sign@.
 	SignHelperActionDone SignHelperAction = iota
 	// SignHelperActionNative means the caller should exec native ssh-keygen
-	// unchanged with the original arguments and stdio before any Bxtion discovery.
+	// unchanged with the original arguments and stdio before any Baxter discovery.
 	SignHelperActionNative
 	// SignHelperActionSign indicates an exact Git signing invocation routed to sign@.
 	SignHelperActionSign
@@ -398,20 +398,20 @@ func parseGitConfigIndexedVar(key string) (prefix string, idx int, ok bool) {
 // field, any malformed entry (such as null, {}, or an empty/whitespace
 // permission), and any signing entry carrying a target (contradicting the
 // targetless signing protocol rule) so malformed or indeterminate capabilities
-// responses are reported as Bxtion protocol errors rather than a missing
+// responses are reported as Baxter protocol errors rather than a missing
 // grant. Well-formed unfamiliar permissions are accepted for forward
 // compatibility.
 func inspectSignGrant(liveGrants []RequestPairResult, permission string) (bool, error) {
 	if liveGrants == nil {
-		return false, withHint(errors.New("the capabilities response from Bxtion omitted live_grants; check the Bxtion version or contact the Bxtion operator"))
+		return false, withHint(errors.New("the capabilities response from Baxter omitted live_grants; check the Baxter version or contact the Baxter operator"))
 	}
 	hasSign := false
 	for _, g := range liveGrants {
 		if g.Permission == "" || strings.TrimSpace(g.Permission) != g.Permission {
-			return false, withHint(errors.New("malformed live_grants entry in the capabilities response from Bxtion; check the Bxtion version or contact the Bxtion operator"))
+			return false, withHint(errors.New("malformed live_grants entry in the capabilities response from Baxter; check the Baxter version or contact the Baxter operator"))
 		}
 		if sshpolicy.IsSignPermission(g.Permission) && g.Target != "" {
-			return false, withHint(fmt.Errorf("malformed %s live_grants entry with a target in the capabilities response from Bxtion; check the Bxtion version or contact the Bxtion operator", g.Permission))
+			return false, withHint(fmt.Errorf("malformed %s live_grants entry with a target in the capabilities response from Baxter; check the Baxter version or contact the Baxter operator", g.Permission))
 		}
 		if g.Permission == permission {
 			hasSign = true
@@ -604,7 +604,7 @@ func lookupUserSSHSignProgram(ctx context.Context, cwd string, callerEnv []strin
 	return strings.TrimSuffix(string(out), "\x00"), nil
 }
 
-// ClassifySignHelperArgs routes to Bxtion ONLY when args exactly match one
+// ClassifySignHelperArgs routes to Baxter ONLY when args exactly match one
 // of the two argv shapes Git 2.56.1 uses for `gpg.ssh.program` signing:
 //
 //   - `-Y sign -n git -f <key> -U <file>`
@@ -612,7 +612,7 @@ func lookupUserSSHSignProgram(ctx context.Context, cwd string, callerEnv []strin
 //
 // Every other invocation (including verify, find-principals, check-novalidate,
 // match-principals, and any other ssh-keygen flags) execs native `ssh-keygen`
-// unchanged before any workspace or Bxtion discovery.
+// unchanged before any workspace or Baxter discovery.
 func ClassifySignHelperArgs(args []string) SignHelperInvocation {
 	var keyFile, dataFile string
 	var useAgent bool
@@ -687,7 +687,7 @@ func validateLocalSignPayload(payload []byte) (parsedSignPayload, error) {
 }
 
 // isGatewaySigningKey recognizes the literal sentinel and the key file
-// written by Git for key::bx:bxtion.
+// written by Git for key::bx:baxter.
 func isGatewaySigningKey(keyFile string) bool {
 	if keyFile == GitSigningKeySentinel {
 		return true
@@ -697,7 +697,7 @@ func isGatewaySigningKey(keyFile string) bool {
 }
 
 // isSignActionArgs reports whether args invoke ssh-keygen's `-Y sign` action.
-// Only `-Y sign` invocations are scanned for Bxtion signing sentinel;
+// Only `-Y sign` invocations are scanned for Baxter signing sentinel;
 // verify, find-principals, check-novalidate, match-principals, and other
 // actions pass through without inspecting or reading `-f` files.
 func isSignActionArgs(args []string) bool {
@@ -834,7 +834,7 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	if sessOpts.Getenv(EnvOrigin) == "" {
 		_ = ws.Close()
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			withHint(fmt.Errorf("%s is not set; set %s to Bxtion HTTPS origin", EnvOrigin, EnvOrigin))
+			withHint(fmt.Errorf("%s is not set; set %s to Baxter HTTPS origin", EnvOrigin, EnvOrigin))
 	}
 	if sessOpts.Getenv(EnvServerCert) == "" {
 		_ = ws.Close()
@@ -846,7 +846,7 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-				fmt.Errorf("timed out opening Bxtion session (%w); wait for any concurrent bx command to finish or check Bxtion connectivity", err)
+				fmt.Errorf("timed out opening Baxter session (%w); wait for any concurrent bx command to finish or check Baxter connectivity", err)
 		}
 		if !errors.Is(err, context.Canceled) && !hasRemediationHint(err) {
 			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
@@ -862,7 +862,7 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
 		}
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			withHint(safeWrap(fmt.Sprintf("could not fetch Bxtion signing capabilities: %s; check Bxtion connectivity or run \"bx status\"", FormatClientError(err)), err))
+			withHint(safeWrap(fmt.Sprintf("could not fetch Baxter signing capabilities: %s; check Baxter connectivity or run \"bx status\"", FormatClientError(err)), err))
 	}
 
 	signPerm := sshpolicy.PermSignCommit
@@ -887,7 +887,7 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	}
 	if caps.CommitIdentity == nil || gitident.Valid(caps.CommitIdentity.Name, caps.CommitIdentity.Email) != nil {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			withHint(errors.New("no valid commit identity advertised by Bxtion; ask the Bxtion operator to configure github.identity"))
+			withHint(errors.New("no valid commit identity advertised by Baxter; ask the Baxter operator to configure github.identity"))
 	}
 	if grantErr != nil {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, grantErr
@@ -944,13 +944,13 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	}
 	if sigOut.overflow {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			safeError("Bxtion returned an oversized SSH signature")
+			safeError("Baxter returned an oversized SSH signature")
 	}
 
 	armoredSig := sigOut.String()
 	if err := sshpolicy.VerifySSHSIG(gatewayPub, "git", payload, armoredSig); err != nil {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			safeWrap("Bxtion returned an invalid SSH signature", err)
+			safeWrap("Baxter returned an invalid SSH signature", err)
 	}
 
 	if err := writeSignatureFileAtomicNoClobber(sigPath, []byte(armoredSig)); err != nil {
@@ -1032,10 +1032,10 @@ func fallbackSignServerFailure(code int, isTag bool, rawStderr string, stderr io
 	}
 	if isTag {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: code},
-			safeError("Bxtion refused tag signing")
+			safeError("Baxter refused tag signing")
 	}
 	return SignHelperResult{Action: SignHelperActionDone, ExitCode: code},
-		safeError("Bxtion refused commit signing")
+		safeError("Baxter refused commit signing")
 }
 
 func resolveSignSessionOptions(opts SignHelperOptions) SessionOptions {

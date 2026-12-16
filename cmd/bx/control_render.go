@@ -31,7 +31,7 @@ func printControlAPIError(stderr io.Writer, prefix string, err error, isRequestS
 		for _, issue := range apiErr.Pairs {
 			msg := gwclient.SanitizeDisplayText(issue.Message)
 			if msg == "" {
-				msg = "rejected by Bxtion"
+				msg = "rejected by Baxter"
 			}
 			code := sanitizeIssueCode(issue.DisplayCode())
 			if code != "" {
@@ -601,7 +601,7 @@ func formatPermissionCapability(p gwclient.PermissionCapability) string {
 // `bx caps` in permission specifications and target-format notes. bx add
 // refuses any pair that still contains one of these tokens so a partially
 // filled placeholder (such as acme/widgets@<branch-pattern>) cannot be sent
-// to Bxtion as a literal target.
+// to Baxter as a literal target.
 var catalogPlaceholderTokens = []string{
 	"<name>",
 	"<owner>",

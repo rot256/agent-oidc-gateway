@@ -49,7 +49,7 @@ var (
 	ErrInvalidUTF8 = errors.New("request contains invalid UTF-8")
 	// ErrInvalidJSON indicates an outgoing GitHub API request could not be encoded as valid JSON.
 	ErrInvalidJSON = errors.New("request contains invalid JSON")
-	// ErrPolicyDenied indicates a request violates Bxtion GitHub policy (wrong prefix,
+	// ErrPolicyDenied indicates a request violates Baxter GitHub policy (wrong prefix,
 	// non-default base, unowned PR, or disallowed CI trigger).
 	ErrPolicyDenied = errors.New("policy denied")
 	// ErrRedirectBlocked indicates an unexpected HTTP redirect from the
@@ -70,9 +70,9 @@ var (
 	// reports for a job log as it does GitHub's own 404.
 	errLogStorageNotFound = fmt.Errorf("%w: not found", errLogStorageMissing)
 	// errLogTooLarge: a log download, or the logs it expands to, exceed the
-	// Bxtion's own size limits (WithLogLimits). The limit is Bxtion's,
+	// Baxter's own size limits (WithLogLimits). The limit is Baxter's,
 	// not a failure of GitHub's.
-	errLogTooLarge = errors.New("github: logs exceed Bxtion's size limit")
+	errLogTooLarge = errors.New("github: logs exceed Baxter's size limit")
 	// errLogDownloadInterrupted: a log download stopped because the
 	// operation ended (the agent went away or the operation deadline
 	// passed), not because of GitHub. It fails the request as the upstream
@@ -110,7 +110,7 @@ func (e *APIError) Error() string {
 }
 
 // RedirectError is a GitHub REST answer redirecting the request, which
-// Bxtion does not follow. It matches ErrRedirectBlocked.
+// Baxter does not follow. It matches ErrRedirectBlocked.
 type RedirectError struct {
 	StatusCode int
 }
@@ -135,7 +135,7 @@ type Authorizer interface {
 	Capabilities(ctx context.Context, identity credservice.Identity) (*credservice.CapabilitiesResult, error)
 }
 
-// ConfigProvider returns the active decrypted Bxtion Config once unlocked.
+// ConfigProvider returns the active decrypted Baxter Config once unlocked.
 type ConfigProvider interface {
 	Config() *config.Config
 }
@@ -170,7 +170,7 @@ func WithLogLimits(compressed, expanded int64, excerpt int) Option {
 	}
 }
 
-// Service implements Bxtion's typed GitHub REST tools (§6.4, §6.5).
+// Service implements Baxter's typed GitHub REST tools (§6.4, §6.5).
 type Service struct {
 	auth                   Authorizer
 	cfgProvider            ConfigProvider
@@ -796,7 +796,7 @@ func (s *Service) fetchLogBytes(
 		if redirResp.StatusCode != http.StatusOK {
 			// The redirect target is GitHub's log storage, not the API:
 			// its refusal (an expired signed URL answers 403) says nothing
-			// about Bxtion's credential.
+			// about Baxter's credential.
 			s.logWarn(auth.Client, "github_tool_call",
 				"session", auth.SessionID,
 				"grant", auth.GrantID,
@@ -849,7 +849,7 @@ func (s *Service) fetchLogBytes(
 
 // readLogBody reads a log download of at most limit bytes. A read that
 // fails because ctx ended is errLogDownloadInterrupted, any other read
-// failure GitHub's; a longer body is Bxtion's limit.
+// failure GitHub's; a longer body is Baxter's limit.
 func readLogBody(ctx context.Context, r io.Reader, limit int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
@@ -949,7 +949,7 @@ func marshalRequestBody(in any) ([]byte, error) {
 	return b, nil
 }
 
-// PolicyDeniedError is a refusal by Bxtion GitHub policy whose Message
+// PolicyDeniedError is a refusal by Baxter GitHub policy whose Message
 // tells the agent what to do instead. It unwraps to ErrPolicyDenied.
 type PolicyDeniedError struct {
 	Message string

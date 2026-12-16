@@ -112,7 +112,7 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		}
 	}
 
-	// Start an ephemeral Bxtion configured with this pass's GitHub token.
+	// Start an ephemeral Baxter configured with this pass's GitHub token.
 	pki := newE2EPKI(t, root)
 	combinedCA := buildCombinedCABundle(t, root, pki.caPEM)
 	f := newLifecycle(t, pki)
@@ -150,12 +150,12 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		ca:             ca,
 	})
 	if _, err := config.ParseStrict([]byte(plainYAML)); err != nil {
-		t.Fatalf("step setup: ParseStrict Bxtion config: %v", err)
+		t.Fatalf("step setup: ParseStrict Baxter config: %v", err)
 	}
 
 	ageIdent := agekey.NewX25519(t)
 	ageKeyPath := filepath.Join(root, "identity.age")
-	cfgPath := filepath.Join(root, "bxtion.sops.yaml")
+	cfgPath := filepath.Join(root, "baxter.sops.yaml")
 	t.Cleanup(func() {
 		_ = wipeAndRemoveFile(ageKeyPath)
 		_ = wipeAndRemoveFile(cfgPath)
@@ -172,9 +172,9 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		}
 		proc.stop()
 		if logOutput := proc.logs.String(); logLeaksSecret(logOutput, gatewaySecrets) {
-			t.Error("Bxtion log withheld: it contains a secret")
+			t.Error("Baxter log withheld: it contains a secret")
 		} else {
-			t.Logf("Bxtion log (%s):\n%s", p.kind, logOutput)
+			t.Logf("Baxter log (%s):\n%s", p.kind, logOutput)
 		}
 	})
 	f.wait(t)
@@ -225,7 +225,7 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		return res
 	}
 
-	// Step 1: Enroll and verify Bxtion-assigned branch prefix.
+	// Step 1: Enroll and verify Baxter-assigned branch prefix.
 	mustGW(t, "enroll", wsDir, []string{"BX_CLIENT_TOKEN=" + enrolled.Token}, "init")
 	capsRes := mustGW(t, "capabilities", wsDir, nil, "caps", "--full", "--json")
 	var caps gwclient.CapabilitiesResponse
@@ -236,7 +236,7 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		t.Fatalf("step capabilities: name = %q, branch_prefix = %q", caps.Name, caps.BranchPrefix)
 	}
 	if caps.SigningPublicKey == "" || caps.CommitIdentity == nil {
-		t.Fatalf("step capabilities: Bxtion did not advertise signing key and commit identity")
+		t.Fatalf("step capabilities: Baxter did not advertise signing key and commit identity")
 	}
 	heartbeatBranch := expectedCanaryHeartbeatBranch
 	t.Logf("token=%s run=%s enrolled agent=%s branch=%s", p.kind, p.runID, caps.Name, heartbeatBranch)
@@ -441,7 +441,7 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 			t.Fatalf("step verify-release: git ls-remote of %s succeeded", unconfigured)
 		}
 		if !containsExactLine(refusedRead.err, wantReadDenied) {
-			t.Fatalf("step verify-release: expected exact Bxtion diagnostic %q\nstdout:\n%s\nstderr:\n%s",
+			t.Fatalf("step verify-release: expected exact Baxter diagnostic %q\nstdout:\n%s\nstderr:\n%s",
 				wantReadDenied, formatSafeOutput(refusedRead.out, gatewaySecrets), formatSafeOutput(refusedRead.err, gatewaySecrets))
 		}
 	}
@@ -521,7 +521,7 @@ func runRealGitHubCollabRepo(
 
 }
 
-// TestRealGitHubSetupDryRun dry-runs the real-GitHub Bxtion configuration,
+// TestRealGitHubSetupDryRun dry-runs the real-GitHub Baxter configuration,
 // and enrollment without contacting GitHub.
 func TestRealGitHubSetupDryRun(t *testing.T) {
 	root := t.TempDir()
@@ -578,7 +578,7 @@ func TestRealGitHubSetupDryRun(t *testing.T) {
 
 	ageIdent := agekey.NewX25519(t)
 	ageKeyPath := filepath.Join(root, "identity.age")
-	cfgPath := filepath.Join(root, "bxtion.sops.yaml")
+	cfgPath := filepath.Join(root, "baxter.sops.yaml")
 	enrolled.WritePrivateFile(t, ageKeyPath, []byte(ageIdent.String()+"\n"))
 	recipient := ageIdent.Recipient().String()
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plainYAML), []string{recipient}, nil))
@@ -587,7 +587,7 @@ func TestRealGitHubSetupDryRun(t *testing.T) {
 	t.Cleanup(func() {
 		if t.Failed() {
 			proc.stop()
-			t.Logf("dry-run Bxtion log:\n%s", proc.logs.String())
+			t.Logf("dry-run Baxter log:\n%s", proc.logs.String())
 		}
 	})
 	f.wait(t)

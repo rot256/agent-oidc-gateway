@@ -18,7 +18,7 @@ import (
 var ErrRunUsage = errors.New("invalid launch environment")
 
 // afterPrepareRunWireAWSHook is a package-internal test hook invoked right
-// after PrepareRun's initial AWS wiring and before opening Bxtion
+// after PrepareRun's initial AWS wiring and before opening Baxter
 // session, allowing deterministic tests of generation-change interleavings.
 var afterPrepareRunWireAWSHook func()
 
@@ -33,7 +33,7 @@ type forwardReference struct {
 	selector forwardSelector
 }
 
-// parseRunReferences validates references before any Bxtion use.
+// parseRunReferences validates references before any Baxter use.
 func parseRunReferences(env []string) ([]forwardReference, []rawReference, error) {
 	names := make(map[string]int, len(env))
 	var refs []forwardReference
@@ -149,7 +149,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			wantHCloudBearer = false
 		}
 	} else if missingOrUnenrolled {
-		// The command needs Bxtion: enroll first when a token is set.
+		// The command needs Baxter: enroll first when a token is set.
 		if ws, err = discoverOrEnroll(ctx, opts); err != nil {
 			return nil, err
 		}
@@ -164,7 +164,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	}()
 
 	// Always isolate ambient AWS credentials and wire the lazy credential_process
-	// without consulting Bxtion capabilities; only direct AWS CLI invocations
+	// without consulting Baxter capabilities; only direct AWS CLI invocations
 	// replace HOME or fail on unsupported workspace/binary path characters.
 	wireAWS := func(w *Workspace) error {
 		wiring, err := w.prepareAWSExec(ctx, isolateAWSHome)
@@ -193,7 +193,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		}
 	}
 	if !explicitAWS && !wantHCloudBearer && noRefs {
-		// No Bxtion session will be opened, so the AWS credential_process
+		// No Baxter session will be opened, so the AWS credential_process
 		// wired below runs without the bootstrap token. Replace an expired
 		// identity (or enroll an empty workspace, unless hcloud is staying
 		// native) before writing aws-config; on failure warn and fall back to
@@ -260,7 +260,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		}
 		_, err := matchAWSSelection(awsSelection, caps.LiveGrants, caps.AWSTemplates, caps.Standing, s.now())
 		if errors.Is(err, ErrAWSGrant) && standingAWSTarget(caps.Standing, awsSelection.Target) {
-			// Standing access covers the target; Bxtion binds the
+			// Standing access covers the target; Baxter binds the
 			// source IP when the helper fetches credentials.
 			return nil
 		}

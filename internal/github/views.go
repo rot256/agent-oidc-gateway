@@ -206,7 +206,7 @@ const (
 )
 
 // connectionSelection adds our paging bounds to a fixed connection selection.
-// alias and cursorVar are also chosen by Bxtion, never by the client.
+// alias and cursorVar are also chosen by Baxter, never by the client.
 func connectionSelection(alias, selection, cursorVar string) string {
 	field, nodes, _ := strings.Cut(selection, "{")
 	args := fmt.Sprintf("(first:%d)", collectionPageSize)
@@ -593,7 +593,7 @@ func linkedNodes(page *graphNodes[api.LinkedIssue]) []api.LinkedIssue {
 }
 
 // keepReadableLinks drops every linked issue whose repository the identity
-// may not read issues in. A link can name any repository Bxtion's
+// may not read issues in. A link can name any repository Baxter's
 // token sees, so the viewed repository's grant says nothing about it: each
 // other repository is checked with the same authorization as a direct
 // `issue view` there. Null nodes are dropped too.

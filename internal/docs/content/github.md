@@ -12,12 +12,12 @@ bx gh issue view 7 -R OWNER/REPO
 ```
 
 Every invocation uses the same placeholder for `GH_TOKEN`. On the first
-GitHub request, the proxy opens the workspace session. Bxtion checks the
+GitHub request, the proxy opens the workspace session. Baxter checks the
 enrolled agent's grants and attaches its GitHub credential upstream.
 Use separate workspace enrollments for agents that need independent grants.
 Extensions and child processes can use the same proxy during the invocation. Browser launches lose the proxy settings.
 
-Bxtion checks each API request separately. Repository permissions apply to
+Baxter checks each API request separately. Repository permissions apply to
 `OWNER/REPO`. For example, creating a PR can require both a metadata read and
 a PR write. A PR write grant covers the repository, including other PRs.
 
@@ -34,7 +34,7 @@ a PR write. A PR write grant covers the repository, including other PRs.
 
 Under an approved intent, run the command directly. A dispatch requires its
 own decision for the exact workflow, ref and inputs. A rerun decision cannot
-authorize it. For `bx git push`, Bxtion checks each destination ref and requests
+authorize it. For `bx git push`, Baxter checks each destination ref and requests
 automatic access for the exact target, such as
 `github:contents:write=OWNER/REPO@agent/alice/fix`.
 
@@ -55,7 +55,7 @@ GitHub permissions mirror GitHub's repository permission categories:
 | `github:contents:read` | `OWNER/REPO` | Git fetch/clone (`git-upload-pack`) and `repo view` |
 | `github:contents:write` | `OWNER/REPO[@<branch-pattern>][ delete]` or `OWNER/REPO@tag:<tag-pattern>[ delete][ update]` | Git push (`git-receive-pack`) for matching refs, plus PR merge into a matching base branch. Bare `OWNER/REPO` means any branch (`@*`), never tags. Also allows modifying `.github/workflows/` files over SSH Git (as on GitHub with an SSH key; there is no separate workflows permission—use GitHub push rulesets to protect paths). |
 | `github:pull-requests:read` | `OWNER/REPO` | `pr list`, `pr view`, `pr checks`, `pr diff` |
-| `github:pull-requests:write` | `OWNER/REPO` | `pr create`, `pr edit`, `pr ready`, `pr close`, `pr reopen`, `pr comment`, `pr review` (including approvals as Bxtion's GitHub account), and the PR side of `pr merge` |
+| `github:pull-requests:write` | `OWNER/REPO` | `pr create`, `pr edit`, `pr ready`, `pr close`, `pr reopen`, `pr comment`, `pr review` (including approvals as Baxter's GitHub account), and the PR side of `pr merge` |
 | `github:issues:read` | `OWNER/REPO` | `issue list`, `issue view` |
 | `github:issues:write` | `OWNER/REPO` | `issue create`, `issue comment`, `issue close`, `issue reopen` |
 | `github:actions:read` | `OWNER/REPO` | `run list`, `run view`, `run watch`, `ci-log` |
@@ -91,7 +91,7 @@ branch.
 
 Direct API clients call `POST /gw/v1/github/<operation>` with the workspace
 client certificate. Every request includes `repo` as `owner/name` with the exact
-GitHub spelling. Bxtion uses its configured GitHub credentials and never
+GitHub spelling. Baxter uses its configured GitHub credentials and never
 exposes a general GitHub API or accepts a GitHub token from the workspace.
 
 | Route suffix | Additional request fields | Grant |

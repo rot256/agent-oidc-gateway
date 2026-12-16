@@ -1,4 +1,4 @@
-// Command bxtion serves agent enrollment and the owner UI on separate TLS listeners.
+// Command baxter serves agent enrollment and the owner UI on separate TLS listeners.
 package main
 
 import (
@@ -240,7 +240,7 @@ func (g *runningGateway) shutdown(ctx context.Context) error {
 	g.sshClosed = true
 	sshSrv := g.sshServer
 	sshLn := g.sshListener
-	// An inherited SSH listener is owned by Bxtion from startup, before
+	// An inherited SSH listener is owned by Baxter from startup, before
 	// unlock binds the server to it.
 	inheritedSSH := g.inheritedSSH
 	gitHandler := g.gitHandler
@@ -292,7 +292,7 @@ func main() {
 		switch os.Args[1] {
 		case "init-ca", "init-namespace", "verify-namespace", "recover-namespace":
 			if err := disableCoreDumps(); err != nil {
-				fmt.Fprintf(os.Stderr, "bxtion: %v\n", err)
+				fmt.Fprintf(os.Stderr, "baxter: %v\n", err)
 				os.Exit(1)
 			}
 			os.Exit(runIdentitySubcommand(os.Args[1], os.Args[2:], os.Stdout, os.Stderr))
@@ -300,8 +300,8 @@ func main() {
 	}
 
 	var (
-		showVersion    = flag.Bool("version", false, "print Bxtion version and exit")
-		configPath     = flag.String("config", "", "path to SOPS-encrypted Bxtion YAML config (required)")
+		showVersion    = flag.Bool("version", false, "print Baxter version and exit")
+		configPath     = flag.String("config", "", "path to SOPS-encrypted Baxter YAML config (required)")
 		allowedTypes   = flag.String("allowed-key-types", "age", "comma-separated allowed SOPS key types")
 		allowedRecips  = flag.String("allowed-recipients", "", "comma-separated allowed SOPS recipients (required)")
 		minKeyGroups   = flag.Int("min-key-groups", 0, "optional minimum required SOPS key groups (0 = no extra minimum)")
@@ -326,24 +326,24 @@ func main() {
 	}
 
 	if strings.TrimSpace(*configPath) == "" {
-		fmt.Fprintln(os.Stderr, "bxtion: -config is required")
+		fmt.Fprintln(os.Stderr, "baxter: -config is required")
 		os.Exit(1)
 	}
 
 	if err := disableCoreDumps(); err != nil {
-		fmt.Fprintf(os.Stderr, "bxtion: %v\n", err)
+		fmt.Fprintf(os.Stderr, "baxter: %v\n", err)
 		os.Exit(1)
 	}
 
 	rawYAML, err := os.ReadFile(*configPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "bxtion: read config %q: %v\n", *configPath, err)
+		fmt.Fprintf(os.Stderr, "baxter: read config %q: %v\n", *configPath, err)
 		os.Exit(1)
 	}
 
 	inherited, err := inheritListenerFDs(*statusFD, *agentFD, *sshFD)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "bxtion: %v\n", err)
+		fmt.Fprintf(os.Stderr, "baxter: %v\n", err)
 		os.Exit(1)
 	}
 
@@ -368,14 +368,14 @@ func main() {
 		log:                      log,
 	})
 	if err != nil {
-		diag := cfgval.Diagnostic(err, "Bxtion startup failed")
+		diag := cfgval.Diagnostic(err, "Baxter startup failed")
 		var discErr *idp.DiscoveryError
 		if errors.As(err, &discErr) {
 			log.Error("gateway_startup_failed", "reason", diag.Error(), "class", string(discErr.Class))
 		} else {
 			log.Error("gateway_startup_failed", "reason", diag.Error())
 		}
-		fmt.Fprintf(os.Stderr, "bxtion: %v\n", diag)
+		fmt.Fprintf(os.Stderr, "baxter: %v\n", diag)
 		os.Exit(1)
 	}
 
@@ -404,10 +404,10 @@ func main() {
 	runErr, shutdownErr := runUntilShutdown(ctx, gw, log, 10*time.Second)
 	if runErr != nil || shutdownErr != nil {
 		if runErr != nil {
-			fmt.Fprintf(os.Stderr, "bxtion: %v\n", runErr)
+			fmt.Fprintf(os.Stderr, "baxter: %v\n", runErr)
 		}
 		if shutdownErr != nil {
-			fmt.Fprintf(os.Stderr, "bxtion: shutdown: %v\n", shutdownErr)
+			fmt.Fprintf(os.Stderr, "baxter: shutdown: %v\n", shutdownErr)
 		}
 		os.Exit(1)
 	}
@@ -742,7 +742,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 
 	// Start the initial token scope check (or unlock watcher) only after the
 	// listener startup messages have been emitted and Serve goroutines launched
-	// so a stalled scope log write can never block Bxtion startup.
+	// so a stalled scope log write can never block Baxter startup.
 	if unlockedAtStartup {
 		agentHandler.CheckGitHubToken()
 	} else {

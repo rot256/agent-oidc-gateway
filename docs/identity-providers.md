@@ -1,9 +1,9 @@
 # Identity provider requirements
 
-Bxtion uses an OpenID Connect provider only to sign people into the owner UI.
-It is not tied to one provider. It does not weaken a check because a provider lacks a feature: if a required feature is missing, Bxtion refuses to start or refuses the login.
+Baxter uses an OpenID Connect provider only to sign people into the owner UI.
+It is not tied to one provider. It does not weaken a check because a provider lacks a feature: if a required feature is missing, Baxter refuses to start or refuses the login.
 
-An approval is an allowed, logged-in person pressing Approve; Bxtion holds grants itself.
+An approval is an allowed, logged-in person pressing Approve; Baxter holds grants itself.
 
 ## Required
 
@@ -11,8 +11,8 @@ An approval is an allowed, logged-in person pressing Approve; Bxtion holds grant
 |---|---|---|---|
 | Discovery document | OIDC Discovery 1.0 | endpoints and signing keys come from the provider, not from code | at startup and every login |
 | Authorization code flow with PKCE `S256` | RFC 6749, RFC 7636 | no implicit flow; a stolen code is useless without the verifier | at startup and every login: `code_challenge_methods_supported` must list `S256` |
-| Signed ID tokens with an asymmetric algorithm (`RS256`, `ES256`, `ES384`, or `EdDSA`), keys from `jwks_uri` | OIDC Core | Bxtion verifies every ID token itself | every login; `none` and HMAC algorithms are refused |
-| `nonce`, `iss`, `aud`, `exp`, `iat` in the ID token | OIDC Core | binds the token to this login and this Bxtion | every login |
+| Signed ID tokens with an asymmetric algorithm (`RS256`, `ES256`, `ES384`, or `EdDSA`), keys from `jwks_uri` | OIDC Core | Baxter verifies every ID token itself | every login; `none` and HMAC algorithms are refused |
+| `nonce`, `iss`, `aud`, `exp`, `iat` in the ID token | OIDC Core | binds the token to this login and this Baxter | every login |
 | A stable, non-reassignable subject (`sub`) or configured unique username claim | OIDC Core | approver lists identify users | configuration |
 
 ## Optional

@@ -21,7 +21,7 @@ import (
 )
 
 // ReloadFailure classifies why a configuration reload failed so both audit logs
-// and the owner UI status banner use fixed Bxtion constants instead of raw
+// and the owner UI status banner use fixed Baxter constants instead of raw
 // error strings.
 type ReloadFailure string
 
@@ -51,7 +51,7 @@ func (f ReloadFailure) Message() string {
 	case ReloadFailureValidation:
 		return "configuration validation failed"
 	case ReloadFailureRestartRequired:
-		return "configuration change requires Bxtion restart"
+		return "configuration change requires Baxter restart"
 	case ReloadFailureCloudflare:
 		return "could not initialize Cloudflare credentials"
 	case ReloadFailureEnrollment:
@@ -94,7 +94,7 @@ func classifyReloadFailure(err error) ReloadFailure {
 }
 
 // ReloadStatus describes the last completed attempt. Error contains only
-// Bxtion-written constant messages suitable for the owner UI and audit log.
+// Baxter-written constant messages suitable for the owner UI and audit log.
 type ReloadStatus struct {
 	At    time.Time
 	Error string
@@ -351,7 +351,7 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 	case grants.TargetRawSecret:
 		return secretpolicy.RawBackingChanged(old.Secrets, next.Secrets, pair.Target.Secret)
 	case grants.TargetStoredSecret:
-		// The secret is stored in Bxtion, not configured.
+		// The secret is stored in Baxter, not configured.
 		return false
 	case grants.TargetDestination:
 		return secretpolicy.ForwardingChanged(old.Secrets, next.Secrets, pair.Target.Secret, pair.Target.Destination)

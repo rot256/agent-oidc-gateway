@@ -153,9 +153,9 @@ func (bc *boxConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Request,
 			replyRequest(req, true)
 			if errors.Is(err, sshpolicy.ErrSigningNotConfigured) {
 				if pair.Permission == sshpolicy.PermSignTag {
-					finishSignChannelError(ch, sshpolicy.SignExitNotConfigured, "Bxtion: tag signing is not configured\n")
+					finishSignChannelError(ch, sshpolicy.SignExitNotConfigured, "Baxter: tag signing is not configured\n")
 				} else {
-					finishSignChannelError(ch, sshpolicy.SignExitNotConfigured, "Bxtion: commit signing is not configured\n")
+					finishSignChannelError(ch, sshpolicy.SignExitNotConfigured, "Baxter: commit signing is not configured\n")
 				}
 				return
 			}
@@ -244,9 +244,9 @@ func (bc *boxConn) executeSign(opCtx context.Context, ch ssh.Channel, pair grant
 			bc.closeAll()
 		case errors.Is(err, sshpolicy.ErrSigningNotConfigured):
 			if pair.Permission == sshpolicy.PermSignTag {
-				finishSignChannelError(ch, code, "Bxtion: tag signing is not configured\n")
+				finishSignChannelError(ch, code, "Baxter: tag signing is not configured\n")
 			} else {
-				finishSignChannelError(ch, code, "Bxtion: commit signing is not configured\n")
+				finishSignChannelError(ch, code, "Baxter: commit signing is not configured\n")
 			}
 		case errors.Is(err, credservice.ErrAccessDenied):
 			msg, _ := authFailureStderr(err, pair)
@@ -256,9 +256,9 @@ func (bc *boxConn) executeSign(opCtx context.Context, ch ssh.Channel, pair grant
 		case errors.Is(err, sshpolicy.ErrTagIdentityMismatch):
 			finishSignChannelError(ch, code, identityMismatchStderr(true, bc.srv.svc.CommitIdentity()))
 		case errors.Is(err, sshpolicy.ErrInvalidCommit):
-			finishSignChannelError(ch, code, "Bxtion: commit signing refused: invalid unsigned git commit payload\n")
+			finishSignChannelError(ch, code, "Baxter: commit signing refused: invalid unsigned git commit payload\n")
 		case errors.Is(err, sshpolicy.ErrInvalidTag):
-			finishSignChannelError(ch, code, "Bxtion: tag signing refused: invalid unsigned git tag payload\n")
+			finishSignChannelError(ch, code, "Baxter: tag signing refused: invalid unsigned git tag payload\n")
 		case errors.Is(err, sshpolicy.ErrPayloadTooLarge):
 			finishSignChannelError(ch, code, "signing payload exceeds maximum size\n")
 		case isAuthFailure(err):
@@ -370,21 +370,21 @@ func identityMismatchStderr(tag bool, ident *sshpolicy.CommitIdentityCapability)
 			name := termtext.EscapeDisplayName(ident.Name)
 			email := termtext.EscapeDisplayName(ident.Email)
 			return fmt.Sprintf(
-				"Bxtion: tagger does not match configured commit identity: tagger must be %s <%s>; set git config user.name %q and git config user.email %q (or -c user.name=... -c user.email=..., remove GIT_COMMITTER_* overrides), or tag unsigned with --no-sign\n",
+				"Baxter: tagger does not match configured commit identity: tagger must be %s <%s>; set git config user.name %q and git config user.email %q (or -c user.name=... -c user.email=..., remove GIT_COMMITTER_* overrides), or tag unsigned with --no-sign\n",
 				name, email, name, email,
 			)
 		}
-		return "Bxtion: tagger does not match configured commit identity; set git config user.name and git config user.email to Bxtion commit identity, or tag unsigned with --no-sign\n"
+		return "Baxter: tagger does not match configured commit identity; set git config user.name and git config user.email to Baxter commit identity, or tag unsigned with --no-sign\n"
 	}
 	if ident != nil {
 		name := termtext.EscapeDisplayName(ident.Name)
 		email := termtext.EscapeDisplayName(ident.Email)
 		return fmt.Sprintf(
-			"Bxtion: commit author/committer does not match configured commit identity: both author and committer must be %s <%s>; set git config user.name %q and git config user.email %q (or -c user.name=... -c user.email=..., remove --author / GIT_AUTHOR_* overrides, or pass --reset-author when cherry-picking/rebasing/amending others' commits), or commit unsigned with --no-gpg-sign\n",
+			"Baxter: commit author/committer does not match configured commit identity: both author and committer must be %s <%s>; set git config user.name %q and git config user.email %q (or -c user.name=... -c user.email=..., remove --author / GIT_AUTHOR_* overrides, or pass --reset-author when cherry-picking/rebasing/amending others' commits), or commit unsigned with --no-gpg-sign\n",
 			name, email, name, email,
 		)
 	}
-	return "Bxtion: commit author/committer does not match configured commit identity; set git config user.name and git config user.email to Bxtion commit identity, or commit unsigned with --no-gpg-sign\n"
+	return "Baxter: commit author/committer does not match configured commit identity; set git config user.name and git config user.email to Baxter commit identity, or commit unsigned with --no-gpg-sign\n"
 }
 
 // isAuthFailure reports whether err is an authorization outcome that
@@ -407,21 +407,21 @@ func authFailureStderr(err error, pair grants.Pair) (string, bool) {
 	var autoRL *credservice.AutoDecideRateLimitError
 	switch {
 	case errors.Is(err, credservice.ErrInvalidSession), errors.Is(err, credservice.ErrClosed):
-		return "Bxtion: session ended\n", true
+		return "Baxter: session ended\n", true
 	case errors.As(err, &autoRL):
-		return "Bxtion: " + autoRL.Error() + "\n", false
+		return "Baxter: " + autoRL.Error() + "\n", false
 	case errors.Is(err, credservice.ErrStandingLimit):
-		return "Bxtion: standing access limit reached: every standing access record of this identity is in use; retry when one of its operations or bearers ends\n", false
+		return "Baxter: standing access limit reached: every standing access record of this identity is in use; retry when one of its operations or bearers ends\n", false
 	case errors.Is(err, credservice.ErrActiveIdentityLimit):
-		return "Bxtion: this client has too many active identities; release unused access and retry\n", false
+		return "Baxter: this client has too many active identities; release unused access and retry\n", false
 	case errors.Is(err, credservice.ErrConfigChanged):
-		return "Bxtion: configuration changed; retry\n", false
+		return "Baxter: configuration changed; retry\n", false
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return "Bxtion: access check interrupted; retry\n", false
+		return "Baxter: access check interrupted; retry\n", false
 	case errors.As(err, &missing), errors.Is(err, credservice.ErrAccessDenied):
 		return missingGrantStderr(pair, err), false
 	default:
-		return "Bxtion: could not check access; retry\n", false
+		return "Baxter: could not check access; retry\n", false
 	}
 }
 

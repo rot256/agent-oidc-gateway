@@ -1,6 +1,6 @@
 package cloudflare
 
-// Handoff tracks retired managers for one Bxtion instance. Its owner
+// Handoff tracks retired managers for one Baxter instance. Its owner
 // serializes changes and calls Replace only when publishing a prepared config.
 type Handoff struct {
 	sweeps  <-chan struct{}

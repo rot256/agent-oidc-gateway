@@ -103,7 +103,7 @@ func (c *memoryCore) restoreApprovals(service *enroll.Service) {
 	if a == nil || a.NameStateDir == "" || a.CAKey == "" {
 		return
 	}
-	key := sha256.Sum256([]byte("bxtion/approvals/v1\x00" + cfg.Instance + "\x00" + a.NamespaceID + "\x00" + a.CAKey))
+	key := sha256.Sum256([]byte("baxter/approvals/v1\x00" + cfg.Instance + "\x00" + a.NamespaceID + "\x00" + a.CAKey))
 	block, _ := aes.NewCipher(key[:])
 	seal, _ := cipher.NewGCMWithRandomNonce(block)
 	store := &approvalStore{filepath.Join(a.NameStateDir, "approvals.v1"), seal}

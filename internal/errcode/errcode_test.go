@@ -76,8 +76,8 @@ func TestParseAndIsZero(t *testing.T) {
 }
 
 func TestBody(t *testing.T) {
-	got := Body(Locked, `Bxtion is "locked".`)
-	want := `{"error":{"code":"locked","message":"Bxtion is \"locked\"."}}`
+	got := Body(Locked, `Baxter is "locked".`)
+	want := `{"error":{"code":"locked","message":"Baxter is \"locked\"."}}`
 	if got != want {
 		t.Fatalf("Body = %s, want %s", got, want)
 	}

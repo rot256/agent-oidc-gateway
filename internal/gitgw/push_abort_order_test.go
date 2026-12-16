@@ -21,8 +21,8 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
-// closeMarkConn is Bxtion's connection to the upstream; closed is
-// closed when Bxtion first closes it.
+// closeMarkConn is Baxter's connection to the upstream; closed is
+// closed when Baxter first closes it.
 type closeMarkConn struct {
 	net.Conn
 	once   sync.Once
@@ -320,13 +320,13 @@ func testPushGrantEndOrder(t *testing.T, phase pushEndPhase) {
 		})
 	default:
 		// Once the commands reach GitHub, end the other grant and hold
-		// the push there until Bxtion closes the upstream.
+		// the push there until Baxter closes the upstream.
 		e.up.setBeforeReceiveCommand(func() {
 			revokeOther()
 			select {
 			case <-upstreamClosed:
 			case <-time.After(10 * time.Second):
-				t.Error("Bxtion kept the push going after a grant backing it ended")
+				t.Error("Baxter kept the push going after a grant backing it ended")
 			}
 		})
 	}
@@ -339,7 +339,7 @@ func testPushGrantEndOrder(t *testing.T, phase pushEndPhase) {
 	}
 	e.assertHandlersReturned()
 	if recording == nil {
-		t.Fatal("the push never reached Bxtion")
+		t.Fatal("the push never reached Baxter")
 	}
 	if recording.sentLiveExit() {
 		t.Fatalf("the relay sent an exit status over the agent's live connection after a grant backing the push ended; want the connection dropped first\n%s", out)

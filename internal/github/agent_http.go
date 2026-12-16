@@ -20,7 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
 
-// AgentOperations is Bxtion's exact GitHub route allowlist. Identity is
+// AgentOperations is Baxter's exact GitHub route allowlist. Identity is
 // supplied only by the agent listener, never deserialized from a request.
 func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 	return map[string]credservice.AgentOperation{
@@ -242,20 +242,20 @@ func upstreamForbiddenProblem() credservice.AgentProblem {
 	return credservice.AgentProblem{
 		Status:  http.StatusForbidden,
 		Code:    errcode.UpstreamForbidden,
-		Message: "GitHub refused the request: Bxtion's GitHub credential may lack the permission, GitHub may not allow this action on the target, or GitHub may be applying a secondary rate limit. Retrying immediately will not help.",
+		Message: "GitHub refused the request: Baxter's GitHub credential may lack the permission, GitHub may not allow this action on the target, or GitHub may be applying a secondary rate limit. Retrying immediately will not help.",
 	}
 }
 
 // Name only known scopes required by the query and confirmed by
 // locations, recognized diagnostics or the response's OAuth headers.
 func insufficientScopesProblem(err error) credservice.AgentProblem {
-	msg := "GitHub refused the query: Bxtion's GitHub token lacks an OAuth scope that this read needs. Retrying will not help."
+	msg := "GitHub refused the query: Baxter's GitHub token lacks an OAuth scope that this read needs. Retrying will not help."
 	var gqlErr *GraphQLError
 	if errors.As(err, &gqlErr) {
 		if scopes := gqlErr.missingScopes(); len(scopes) == 1 {
-			msg = "GitHub refused the query: Bxtion's GitHub token lacks the " + scopes[0] + " scope that this read needs. Retrying will not help."
+			msg = "GitHub refused the query: Baxter's GitHub token lacks the " + scopes[0] + " scope that this read needs. Retrying will not help."
 		} else if len(scopes) > 1 {
-			msg = "GitHub refused the query: Bxtion's GitHub token lacks the " + strings.Join(scopes, " and ") + " scopes that this read needs. Retrying will not help."
+			msg = "GitHub refused the query: Baxter's GitHub token lacks the " + strings.Join(scopes, " and ") + " scopes that this read needs. Retrying will not help."
 		}
 	}
 	return credservice.AgentProblem{Status: http.StatusForbidden, Code: errcode.UpstreamForbidden, Message: msg}
@@ -267,20 +267,20 @@ func rateLimitedProblem(wait time.Duration) credservice.AgentProblem {
 	return credservice.AgentProblem{
 		Status:     http.StatusTooManyRequests,
 		Code:       errcode.RateLimited,
-		Message:    "GitHub is rate limiting Bxtion's GitHub credential. Retry after the time in Retry-After.",
+		Message:    "GitHub is rate limiting Baxter's GitHub credential. Retry after the time in Retry-After.",
 		RetryAfter: wait,
 	}
 }
 
-// repositoryProblem answers a repository Bxtion could not use.
+// repositoryProblem answers a repository Baxter could not use.
 func repositoryProblem(e *credservice.RepositoryError) credservice.AgentProblem {
 	switch e.Cause {
 	case credservice.RepositoryNotFound:
 		return credservice.AgentProblem{Status: http.StatusNotFound, Code: errcode.RepoNotFound,
-			Message: "GitHub repository " + e.Repository + " was not found, or Bxtion's GitHub credential cannot access it."}
+			Message: "GitHub repository " + e.Repository + " was not found, or Baxter's GitHub credential cannot access it."}
 	case credservice.RepositoryLookupFailed:
 		return credservice.AgentProblem{Status: http.StatusBadGateway, Code: errcode.UpstreamUnavailable,
-			Message: "Bxtion could not check GitHub repository " + e.Repository + " with GitHub. Try again."}
+			Message: "Baxter could not check GitHub repository " + e.Repository + " with GitHub. Try again."}
 	case credservice.RepositoryRateLimited:
 		// GitHub refused the lookup that precedes every operation for a
 		// rate limit, not because it is unavailable.
@@ -350,11 +350,11 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		if nf.ownerType == projectOwnerUser {
 			code = errcode.UserProjectNotFound
 		}
-		return problem(http.StatusNotFound, code, "GitHub has no project with this number for the owner, or none Bxtion's GitHub credential can see.")
+		return problem(http.StatusNotFound, code, "GitHub has no project with this number for the owner, or none Baxter's GitHub credential can see.")
 	case errors.Is(err, errProjectOwnerMissing):
-		return problem(http.StatusNotFound, errcode.ProjectOwnerUnknown, "The project owner is neither a GitHub user nor an organization Bxtion's GitHub credential can see.")
+		return problem(http.StatusNotFound, errcode.ProjectOwnerUnknown, "The project owner is neither a GitHub user nor an organization Baxter's GitHub credential can see.")
 	case errors.Is(err, errProjectResourceMissing):
-		return problem(http.StatusNotFound, errcode.ProjectResourceNotFound, "The URL names no issue or pull request Bxtion's GitHub credential can see.")
+		return problem(http.StatusNotFound, errcode.ProjectResourceNotFound, "The URL names no issue or pull request Baxter's GitHub credential can see.")
 	case errors.Is(err, errProjectItemMissing):
 		return problem(http.StatusNotFound, errcode.ProjectItemNotFound, "The item ID names no item GitHub can resolve.")
 	case errors.Is(err, errProjectDraftMissing):
@@ -370,7 +370,7 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 	case errors.Is(err, errWorkflowAmbiguous):
 		return problem(http.StatusConflict, errcode.WorkflowAmbiguous, "More than one workflow matches. Use its ID or file name.")
 	case errors.Is(err, errChecksForbidden):
-		return problem(http.StatusBadGateway, errcode.ChecksForbidden, "GitHub does not let Bxtion's credential read checks. The credential needs Checks and Commit statuses read access.")
+		return problem(http.StatusBadGateway, errcode.ChecksForbidden, "GitHub does not let Baxter's credential read checks. The credential needs Checks and Commit statuses read access.")
 	case errors.Is(err, errUpstreamForbidden):
 		return upstreamForbiddenProblem()
 	case errors.Is(err, errInsufficientScopes):
@@ -382,11 +382,11 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 	case errors.Is(err, errLogStorage):
 		return problem(http.StatusBadGateway, errcode.UpstreamUnavailable, "GitHub's log storage did not return the log archive. Try again.")
 	case errors.Is(err, errLogTooLarge):
-		return problem(http.StatusBadGateway, errcode.ResultTooLarge, "The logs exceed Bxtion's size limit.")
+		return problem(http.StatusBadGateway, errcode.ResultTooLarge, "The logs exceed Baxter's size limit.")
 	case errors.Is(err, errResultLimit):
-		return problem(http.StatusBadGateway, errcode.ResultTooLarge, "The complete GitHub result exceeds Bxtion limit.")
+		return problem(http.StatusBadGateway, errcode.ResultTooLarge, "The complete GitHub result exceeds Baxter limit.")
 	case errors.Is(err, ErrNotConfigured):
-		return problem(http.StatusNotFound, errcode.GithubNotConfigured, "GitHub is not configured on this Bxtion.")
+		return problem(http.StatusNotFound, errcode.GithubNotConfigured, "GitHub is not configured on this Baxter.")
 	case errors.As(err, &repoErr):
 		return repositoryProblem(repoErr)
 	case errors.Is(err, errIssueTransferred):

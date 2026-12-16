@@ -59,7 +59,7 @@ const (
 	TargetHCloudDNS
 	TargetRawSecret
 	// TargetStoredSecret is a secret stored with bx tokenize, named by its
-	// Bxtion-issued bxref:stored/<id> reference.
+	// Baxter-issued bxref:stored/<id> reference.
 	TargetStoredSecret
 	// TargetProject is a GitHub Projects (v2) project: Owner and ProjectNumber.
 	TargetProject

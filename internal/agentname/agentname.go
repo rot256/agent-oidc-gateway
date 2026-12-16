@@ -1,14 +1,14 @@
-// Package agentname generates the names Bxtion gives enrolled agents.
+// Package agentname generates the names Baxter gives enrolled agents.
 //
 // A name is an adjective and a noun from the embedded word lists, joined by
 // a hyphen (for example "brisk-otter"). The lists hold plain lowercase ASCII
 // words only, so every name is a valid enrollment slug and is safe in branch
 // refs (agent/<name>/...), the {agent} rule placeholder, URLs and logs. The
-// Bxtion's name store adds a numeric suffix ("brisk-otter-2") only when it
+// Baxter's name store adds a numeric suffix ("brisk-otter-2") only when it
 // cannot find an unused pair, and never hands out a name twice.
 //
 // The lists are reviewed by hand: no word is offensive, refers to a person's
-// body or character in a negative way, names a git concept or a Bxtion role,
+// body or character in a negative way, names a git concept or a Baxter role,
 // sounds like another common word, or is within one edit of another word in
 // either list. TestWordLists enforces the mechanical part of that review.
 package agentname

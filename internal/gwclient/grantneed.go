@@ -16,11 +16,11 @@ import (
 
 var reCapabilityHintName = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
-// maxGrantNeeds bounds the missing pairs gw prints from one Bxtion error.
+// maxGrantNeeds bounds the missing pairs gw prints from one Baxter error.
 const maxGrantNeeds = 16
 
 // sanitizeGrantNeeds keeps the missing pairs that are valid grant selectors,
-// so a hint never prints anything Bxtion would not accept as a pair. An
+// so a hint never prints anything Baxter would not accept as a pair. An
 // alternative that is not a valid selector is dropped.
 func sanitizeGrantNeeds(in []GrantNeed) []GrantNeed {
 	var out []GrantNeed
@@ -113,7 +113,7 @@ func formatGrantHintNeeds(needs []GrantNeed) string {
 			add = append(add, n.hintPair())
 			continue
 		}
-		msg := "Bxtion policy does not allow " + EscapeDisplayName(n.Permission+"="+n.Target) + ": ask the human"
+		msg := "Baxter policy does not allow " + EscapeDisplayName(n.Permission+"="+n.Target) + ": ask the human"
 		if alt := n.Alternative; alt != nil {
 			use := standingUseText
 			if !alt.Standing {
@@ -132,13 +132,13 @@ func formatGrantHintNeeds(needs []GrantNeed) string {
 	return strings.Join(parts, "; ")
 }
 
-// isMissingGrant reports whether e is a Bxtion 403 grant_missing denial.
+// isMissingGrant reports whether e is a Baxter 403 grant_missing denial.
 func (e *RemoteAPIError) isMissingGrant() bool {
 	return e != nil && e.Status == http.StatusForbidden && e.Code == errcode.GrantMissing
 }
 
 // grantHint returns the `gw add` command for the pairs a grant_missing
-// denial names, or "" when Bxtion named none.
+// denial names, or "" when Baxter named none.
 func (e *RemoteAPIError) grantHint() string {
 	if !e.isMissingGrant() {
 		return ""

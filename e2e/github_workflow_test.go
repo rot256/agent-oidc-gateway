@@ -68,7 +68,7 @@ func (gh *workflowGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == byID:
 		reply(http.StatusOK, repo)
 	case r.Method == http.MethodGet && r.URL.Path == "/rate_limit":
-		// Bxtion's token scope check at startup and reload; a
+		// Baxter's token scope check at startup and reload; a
 		// fine-grained token gets no X-OAuth-Scopes header.
 		reply(http.StatusOK, map[string]any{"resources": map[string]any{}})
 	default:
@@ -78,7 +78,7 @@ func (gh *workflowGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // TestIntegrationSkillWorkflow runs the workflow the agent skill teaches
-// (skill/SKILL.md) through the real Bxtion process, the gw
+// (skill/SKILL.md) through the real Baxter process, the gw
 // binary and models of GitHub's API and git server: bx add for pull
 // requests and signing, human approval in the browser form, bx wait, clone,
 // an own branch, a signed commit, push and bx rm --all.
@@ -134,11 +134,11 @@ func TestIntegrationSkillWorkflow(t *testing.T) {
 	enrolled.WritePrivateFile(t, keyPath, []byte(identity.String()+"\n"))
 	recipient := identity.Recipient().String()
 
-	plain := fmt.Sprintf(`# bxtion-bootstrap
+	plain := fmt.Sprintf(`# baxter-bootstrap
 instance: skill-workflow-e2e
-# bxtion-bootstrap
+# baxter-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
-# bxtion-bootstrap
+# baxter-bootstrap
 status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent:
   https-origin: %q
@@ -159,7 +159,7 @@ github:
   ssh-upstream-addr: %q
   host-keys: [%q]
   identity: {name: Fixture Owner, email: owner@example.com}
-# bxtion-bootstrap
+# baxter-bootstrap
 idp:
   issuer: %q
   client-id: gateway-enrollment
@@ -192,7 +192,7 @@ clients:
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatalf("ParseStrict: %v", err)
 	}
-	cfgPath := filepath.Join(root, "bxtion.yaml")
+	cfgPath := filepath.Join(root, "baxter.yaml")
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
 	startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
 	f.wait(t)
@@ -203,7 +203,7 @@ clients:
 	submitForm(t, ui, f.uiOrigin, loadForm(t, ui, f.uiOrigin+"/", "/login"), http.StatusOK)
 
 	// The agent's own git configuration: the one-time signing opt-in of
-	// references/signing.md and Bxtion's commit identity.
+	// references/signing.md and Baxter's commit identity.
 	gitConfig := filepath.Join(home, ".gitconfig")
 	if err := os.WriteFile(gitConfig, []byte("[user]\n\tname = Fixture Owner\n\temail = owner@example.com\n\tsigningKey = "+
 		gwclient.GitSigningKeySentinel+"\n[gpg]\n\tformat = ssh\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
@@ -243,9 +243,9 @@ clients:
 		header map[string]string
 		want   string
 	}{
-		{http.StatusTooManyRequests, map[string]string{"Retry-After": "42"}, "GitHub is rate limiting Bxtion&#39;s GitHub credential, so Bxtion could not check this repository. Try again after 42s."},
+		{http.StatusTooManyRequests, map[string]string{"Retry-After": "42"}, "GitHub is rate limiting Baxter&#39;s GitHub credential, so Baxter could not check this repository. Try again after 42s."},
 		{http.StatusMovedPermanently, map[string]string{"Location": "https://api.github.com/repositories/4242"}, "GitHub reports that this repository was renamed or transferred."},
-		{http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "4999"}, "GitHub refused Bxtion&#39;s lookup of this repository"},
+		{http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "4999"}, "GitHub refused Baxter&#39;s lookup of this repository"},
 	} {
 		form := loadForm(t, ui, link, "/approve/"+id+"/continue")
 		gh.setFault(t, func(w http.ResponseWriter, r *http.Request) bool {
@@ -271,7 +271,7 @@ clients:
 		t.Fatalf("bx wait: %+v", got)
 	}
 
-	// 2. Clone, branch, commit (signed by Bxtion), push, open the PR.
+	// 2. Clone, branch, commit (signed by Baxter), push, open the PR.
 	must(t, work, "git", "clone", "https://github.com/"+slug+".git")
 	clone := filepath.Join(work, repo)
 	if got := strings.TrimSpace(must(t, clone, "git", "remote", "get-url", "origin").out); !strings.HasSuffix(got, "/"+slug+".git") {
@@ -311,7 +311,7 @@ clients:
 				"documentation_url": "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api"})
 			return true
 		})
-		if got := gw(t, clone, "git", "fetch", "origin"); got.code == 0 || !strings.Contains(got.err, "Bxtion: GitHub is rate limiting Bxtion's GitHub credential; retry after ") {
+		if got := gw(t, clone, "git", "fetch", "origin"); got.code == 0 || !strings.Contains(got.err, "Baxter: GitHub is rate limiting Baxter's GitHub credential; retry after ") {
 			t.Fatalf("bx git fetch: %+v, want a rate limit with GitHub's retry time", got)
 		}
 		// The batch is refused for the rate limit (429 with GitHub's wait),
@@ -319,7 +319,7 @@ clients:
 		add := gw(t, work, "add", "github:pull-requests:write="+slug)
 		first, _, _ := strings.Cut(add.err, "\n")
 		if add.code == 0 || !strings.HasPrefix(first, "bx add: request rejected; nothing was changed (retry after ") ||
-			!strings.Contains(add.err, "pair[0] (rate_limited): GitHub is rate limiting Bxtion's GitHub credential, so Bxtion could not verify the repository") ||
+			!strings.Contains(add.err, "pair[0] (rate_limited): GitHub is rate limiting Baxter's GitHub credential, so Baxter could not verify the repository") ||
 			!strings.Contains(add.err, "Run the same bx add again after ") {
 			t.Fatalf("bx add: %+v, want the batch refused for GitHub's rate limit with its wait", add)
 		}
@@ -345,16 +345,16 @@ clients:
 				"documentation_url": "https://docs.github.com/rest/repos/repos#get-a-repository", "status": "403"})
 			return true
 		})
-		if got := gw(t, clone, "git", "fetch", "origin"); got.code == 0 || !strings.Contains(got.err, "Bxtion: GitHub refused the repository lookup") || strings.Contains(got.err, "; retry\n") {
+		if got := gw(t, clone, "git", "fetch", "origin"); got.code == 0 || !strings.Contains(got.err, "Baxter: GitHub refused the repository lookup") || strings.Contains(got.err, "; retry\n") {
 			t.Fatalf("bx git fetch: %+v, want the refusal named without retry advice", got)
 		}
-		if got := gw(t, work, "add", "github:pull-requests:write="+slug); got.code == 0 || !strings.Contains(got.err, "pair[0] (upstream_forbidden): GitHub refused Bxtion's lookup of the repository") {
+		if got := gw(t, work, "add", "github:pull-requests:write="+slug); got.code == 0 || !strings.Contains(got.err, "pair[0] (upstream_forbidden): GitHub refused Baxter's lookup of the repository") {
 			t.Fatalf("bx add: %+v, want the pair refused as upstream_forbidden", got)
 		}
 	})
 
 	// 5. The repository was renamed or transferred: GitHub redirects the
-	// lookup to the repository's new location. Bxtion does not follow
+	// lookup to the repository's new location. Baxter does not follow
 	// it, and says why.
 	t.Run("renamed repository", func(t *testing.T) {
 		gh.setFault(t, func(w http.ResponseWriter, r *http.Request) bool {
@@ -367,7 +367,7 @@ clients:
 			_ = json.NewEncoder(w).Encode(map[string]any{"message": "Moved Permanently", "url": "https://api.github.com/repositories/" + strconv.Itoa(repoID)})
 			return true
 		})
-		if got := gw(t, clone, "git", "fetch", "origin"); got.code == 0 || !strings.Contains(got.err, "Bxtion: GitHub reports that this repository was renamed or transferred; use its current name") {
+		if got := gw(t, clone, "git", "fetch", "origin"); got.code == 0 || !strings.Contains(got.err, "Baxter: GitHub reports that this repository was renamed or transferred; use its current name") {
 			t.Fatalf("bx git fetch: %+v, want the move named", got)
 		}
 		if got := gw(t, work, "add", "github:pull-requests:write="+slug); got.code == 0 || !strings.Contains(got.out+got.err, "(repository_moved): GitHub reports that this repository was renamed or transferred.") {

@@ -14,7 +14,7 @@ import (
 var (
 	errForwardUsage = errors.New("invalid forwarding selector")
 	ErrForwardGrant = errors.New("no matching forwarding grant")
-	// ErrCloudflareNotConfigured reports a Cloudflare selector on a Bxtion
+	// ErrCloudflareNotConfigured reports a Cloudflare selector on a Baxter
 	// where Cloudflare is not configured or no scopes are available to this
 	// client: no grant can serve it.
 	ErrCloudflareNotConfigured = errors.New("no Cloudflare scopes available to this client")
@@ -55,23 +55,23 @@ func (f forwardSelector) baseURL(origin string, capabilities *CloudflareCapabili
 	return cloudflareBaseURL(origin, capabilities)
 }
 
-// cloudflareBaseURL is Bxtion's forwarding URL for the Cloudflare API
-// base Bxtion advertises.
+// cloudflareBaseURL is Baxter's forwarding URL for the Cloudflare API
+// base Baxter advertises.
 func cloudflareBaseURL(origin string, capabilities *CloudflareCapability) (string, error) {
 	u, err := url.Parse(capabilities.APIBaseURL)
 	if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return "", errors.New("invalid Cloudflare API URL returned by Bxtion")
+		return "", errors.New("invalid Cloudflare API URL returned by Baxter")
 	}
 	dest, err := secretpolicy.CanonicalHTTPSOrigin(u.Scheme + "://" + u.Host)
 	if err != nil || dest != capabilities.Destination {
-		return "", errors.New("invalid Cloudflare destination returned by Bxtion")
+		return "", errors.New("invalid Cloudflare destination returned by Baxter")
 	}
 	return origin + "/fwd/https/" + strings.TrimPrefix(dest, "https://") + strings.TrimRight(u.EscapedPath(), "/"), nil
 }
 
 // missingGrant returns the error for the selector's missing grant. needs
-// are the missing pairs Bxtion named, with its policy advice; when it
-// named none, gw prints no command, since only Bxtion knows the pair
+// are the missing pairs Baxter named, with its policy advice; when it
+// named none, gw prints no command, since only Baxter knows the pair
 // policy would let the agent add.
 func (f forwardSelector) missingGrant(needs []GrantNeed) error {
 	if len(needs) == 0 {

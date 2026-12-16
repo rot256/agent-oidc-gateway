@@ -124,7 +124,7 @@ func (s scopedGitHubScenario) exercise(t *testing.T) {
 	}
 	gh(policy.WorkflowDispatch, "workflow", "run", s.workflowFile, "--ref", s.ref, "-f", "suite="+s.suite)
 	// Pick the exact dispatch by its unique run-name. Never rerun "latest".
-	title := "bxtion-" + s.suite
+	title := "baxter-" + s.suite
 	var run string
 	until("our workflow dispatch", func() bool {
 		out := gh(policy.RunList, "run", "list", "--workflow", workflow, "--event", "workflow_dispatch", "--limit", "2", "--json", "databaseId,displayTitle,workflowDatabaseId,event,headBranch")

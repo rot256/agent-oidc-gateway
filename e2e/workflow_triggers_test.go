@@ -488,8 +488,8 @@ func TestLinuxReleaseWiring(t *testing.T) {
 		t.Error("release.yml should only publish Linux builds")
 	}
 	for _, want := range []string{
-		"bxtion_${{ github.ref_name }}_linux_amd64",
-		"bxtion_${{ github.ref_name }}_linux_arm64",
+		"baxter_${{ github.ref_name }}_linux_amd64",
+		"baxter_${{ github.ref_name }}_linux_arm64",
 		"bx_${{ github.ref_name }}_linux_amd64.tar.gz",
 		"bx_${{ github.ref_name }}_linux_arm64.tar.gz",
 	} {

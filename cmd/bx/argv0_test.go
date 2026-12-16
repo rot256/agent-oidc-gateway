@@ -353,13 +353,13 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "add", "file.txt")
 
-	// Status via the `git` symlink must not contact Bxtion at all.
+	// Status via the `git` symlink must not contact Baxter at all.
 	sg.resetCounts()
 	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gitLink, "status"); code != 0 {
 		t.Fatalf("git symlink status failed: code=%d err=%q", code, errOut)
 	}
 	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("git symlink status contacted Bxtion: caps=%d mints=%d dials=%d",
+		t.Fatalf("git symlink status contacted Baxter: caps=%d mints=%d dials=%d",
 			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
@@ -386,7 +386,7 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 		t.Fatalf("git symlink verify-commit failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("verify-commit via git symlink unexpectedly contacted SSH Bxtion: mints=%d dials=%d",
+		t.Fatalf("verify-commit via git symlink unexpectedly contacted SSH Baxter: mints=%d dials=%d",
 			sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 

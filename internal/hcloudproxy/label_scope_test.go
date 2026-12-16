@@ -659,7 +659,7 @@ func TestProjectLockSerializesPreflightAndDispatch(t *testing.T) {
 	}
 }
 
-// A change by a writer outside Bxtion between pre-flight and dispatch is
+// A change by a writer outside Baxter between pre-flight and dispatch is
 // detected after dispatch and logged as an alert.
 func TestPostDispatchScopeCheckAlerts(t *testing.T) {
 	h := newTestHarness(t)

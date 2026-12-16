@@ -10,7 +10,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 )
 
-// denialBody is a Bxtion instance denial as the agent receives it.
+// denialBody is a Baxter instance denial as the agent receives it.
 type denialBody struct {
 	Error struct {
 		Code    string     `json:"code"`
@@ -72,7 +72,7 @@ func TestRefusedRequestSaysAskTheHuman(t *testing.T) {
 	}
 }
 
-// A Hetzner API operation Bxtion does not support says so; a human
+// A Hetzner API operation Baxter does not support says so; a human
 // cannot lift it either.
 func TestUnsupportedRouteSaysNotSupported(t *testing.T) {
 	h := newTestHarness(t)

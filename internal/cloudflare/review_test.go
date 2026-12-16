@@ -31,7 +31,7 @@ func TestReviewBugZoneScopeOnAccountTarget(t *testing.T) {
 	_, err := m.Token(context.Background(), context.Background(), "gr_1", "dns-edit", "account", time.Now().Add(time.Hour))
 	if err == nil {
 		tok := f.Snapshot()[0]
-		t.Fatalf("Bxtion asked for zone groups %v on %v; want a local refusal (scope dns-edit is zone-level)",
+		t.Fatalf("Baxter asked for zone groups %v on %v; want a local refusal (scope dns-edit is zone-level)",
 			tok.Policies[0].PermissionGroups, tok.Policies[0].Resources)
 	}
 	if !errors.Is(err, cloudflare.ErrScope) {
@@ -145,7 +145,7 @@ func TestReviewBugSweepStopsAfterFirstPageWithoutTotalCount(t *testing.T) {
 	})
 }
 
-// A token deleted behind Bxtion's back is dropped once the upstream
+// A token deleted behind Baxter's back is dropped once the upstream
 // rejects it and Cloudflare confirms it is gone; the next use mints a new one.
 func TestReviewBugDeletedTokenNeverReminted(t *testing.T) {
 	f := newFakeCloudflare(t)

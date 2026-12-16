@@ -1,17 +1,17 @@
 # Git and commit/tag signing
 
-Opt into Bxtion commit and tag signing once in your own Git config:
+Opt into Baxter commit and tag signing once in your own Git config:
 
 ```sh
 git config --global gpg.format ssh
-git config --global user.signingKey bx:bxtion
+git config --global user.signingKey bx:baxter
 ```
 
 Add `git config --global commit.gpgSign true` if you want every commit signed
 automatically, and `git config --global tag.gpgSign true` if you want every
 annotated tag signed automatically. Commit signing needs `sign:commit` and tag
 signing needs `sign:tag`; neither permission implies the other. Then use
-`bx git <args>` for GitHub remotes and Bxtion signing:
+`bx git <args>` for GitHub remotes and Baxter signing:
 
 ```sh
 bx add github:contents:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<your-name>/*' sign:commit
@@ -28,38 +28,38 @@ bx git -C REPO push -u origin HEAD
 token are set and the workspace has no usable enrollment (none yet, or an
 expired certificate), `bx git` enrolls once before starting `git`, warning
 and continuing if enrollment fails; once enrolled, adding routing costs no
-Bxtion request. It adds transient environment settings
+Baxter request. It adds transient environment settings
 (`GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` and
 `GIT_SSH_COMMAND`):
 
 - `url.ssh://git@bx.invalid/.insteadOf` for GitHub URLs and `GIT_SSH_COMMAND`
-  for Bxtion SSH transport (non-GitHub hosts keep your own SSH launcher).
+  for Baxter SSH transport (non-GitHub hosts keep your own SSH launcher).
 - `gpg.ssh.program` pointing to `bx`.
 
 `bx git` never sets `gpg.format`, `gpg.ssh.defaultKeyCommand`,
 `user.signingKey`, `user.name`, `user.email`, `commit.gpgSign`, `tag.gpgSign`,
 or `push.gpgSign`. Once enrolled (or without a bootstrap token), local
 commands that neither sign nor talk to a remote (`status`, `diff`, `log`,
-unsigned commits) never contact Bxtion and work while it is locked or
+unsigned commits) never contact Baxter and work while it is locked or
 unreachable (and still run with a warning if initial enrollment fails). Plain `git` run outside `bx`'s environment
-never uses Bxtion credentials; a native `git` started inside `bx git` (for
+never uses Baxter credentials; a native `git` started inside `bx git` (for
 example by a hook or alias) inherits its routing environment.
 
-## Signing with Bxtion
+## Signing with Baxter
 
 Without the `gpg.format` and `user.signingKey` opt-in above, `bx git` signs
 exactly like plain `git` (or not at all). With `user.signingKey` set to
-`bx:bxtion`, `bx git` routes signing to Bxtion while plain `git` fails
+`bx:baxter`, `bx git` routes signing to Baxter while plain `git` fails
 instead of signing locally.
 
-Run `bx caps --full` to print the setup line and Bxtion's real
+Run `bx caps --full` to print the setup line and Baxter's real
 `signing_public_key` for GitHub registration or `gpg.ssh.allowedSignersFile`
 (`<email> <signing_public_key>`).
 
 ## Signing with your own key
 
 Your existing signing setups work unchanged while fetching or pushing through
-`bx git`, with zero Bxtion calls:
+`bx git`, with zero Baxter calls:
 
 - `gpg.format=openpgp` and `gpg.format=x509` are untouched and sign via your
   configured OpenPGP or X.509 tool.
@@ -72,29 +72,29 @@ Your existing signing setups work unchanged while fetching or pushing through
 ## Grants, identity, tags, and caveats
 
 - **Missing `sign:commit` grant**: commit signing fails naming
-  `bx add sign:commit` (or advising to ask the human when Bxtion policy
+  `bx add sign:commit` (or advising to ask the human when Baxter policy
   refuses `sign:commit`) and committing unsigned (`--no-gpg-sign` or
-  `commit.gpgSign=false`). If Bxtion has no signing key configured,
+  `commit.gpgSign=false`). If Baxter has no signing key configured,
   signing fails suggesting `--no-gpg-sign`.
 - **Missing `sign:tag` grant**: tag signing (`git tag -s`, `tag.gpgSign=true`)
   is separate from `sign:commit`. Without `sign:tag`, signing fails naming
-  `bx add sign:tag` (or advising to ask the human when Bxtion policy refuses
+  `bx add sign:tag` (or advising to ask the human when Baxter policy refuses
   `sign:tag`) and tagging unsigned (`--no-sign` or `tag.gpgSign=false`).
-  Lightweight tags and unsigned annotated tags never contact Bxtion.
+  Lightweight tags and unsigned annotated tags never contact Baxter.
 - **Mismatched identity**: both commit author and committer (for commits) or
-  tagger (for tags) must match Bxtion's `commit_identity` (shown by
+  tagger (for tags) must match Baxter's `commit_identity` (shown by
   `bx caps --full`). Otherwise signing fails naming the required `user.name` /
   `user.email` and how to sign unsigned (`--no-gpg-sign` / `--no-sign`).
 - **Signed pushes**: signed pushes (`git push --signed`, `push.gpgSign`) are
   not supported.
-- **Git LFS**: not supported. Bxtion relays git objects only and
+- **Git LFS**: not supported. Baxter relays git objects only and
   refuses git-lfs's SSH commands (`git-lfs-authenticate`, `git-lfs-transfer`)
   with "Git LFS is not supported", so LFS downloads and uploads fail. Set
   `GIT_LFS_SKIP_SMUDGE=1` to clone or fetch without LFS content (LFS-tracked
   files stay pointer files); pushing new LFS objects is not possible.
-- **`bx:bxtion` file caveat**: a local key file literally named `bx:bxtion`
+- **`bx:baxter` file caveat**: a local key file literally named `bx:baxter`
   in the working directory is shadowed by the sentinel; reference it by path
-  (for example `./bx:bxtion`).
+  (for example `./bx:baxter`).
 
 See [SSH](/gw/v1/docs/ssh) for GitHub push policy, URL rewrite precedence, and
 the SSH protocol.

@@ -268,7 +268,7 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 		if result.Error != nil {
 			encodedItem, err = strictjson.Marshal(result)
 			if err != nil {
-				return nil, apiProblem{Code: errcode.InternalError, Message: "Bxtion could not encode the raw response."}, http.StatusInternalServerError, nil
+				return nil, apiProblem{Code: errcode.InternalError, Message: "Baxter could not encode the raw response."}, http.StatusInternalServerError, nil
 			}
 		} else if item.Stored != "" {
 			tok := storedValues[i]
@@ -283,7 +283,7 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 			encodedItem, err = encodeStoredRedeemItem(i, tok)
 			if err != nil {
 				clear(encodedItem[:cap(encodedItem)])
-				return nil, apiProblem{Code: errcode.InternalError, Message: "Bxtion could not encode the raw response."}, http.StatusInternalServerError, nil
+				return nil, apiProblem{Code: errcode.InternalError, Message: "Baxter could not encode the raw response."}, http.StatusInternalServerError, nil
 			}
 		} else {
 			value := c.cfg.Secrets[pairs[i].Target.Secret].Value.Reveal()
@@ -298,7 +298,7 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 			result.Value = &value
 			encodedItem, err = strictjson.Marshal(result)
 			if err != nil {
-				return nil, apiProblem{Code: errcode.InternalError, Message: "Bxtion could not encode the raw response."}, http.StatusInternalServerError, nil
+				return nil, apiProblem{Code: errcode.InternalError, Message: "Baxter could not encode the raw response."}, http.StatusInternalServerError, nil
 			}
 		}
 

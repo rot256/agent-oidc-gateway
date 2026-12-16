@@ -222,7 +222,7 @@ func ValidCapabilityName(name string) bool {
 }
 
 // isBuiltinName reports whether name is taken by a built-in permission:
-// one Bxtion grants, a forbidden OIDC scope, or a built-in Bxtion
+// one Baxter grants, a forbidden OIDC scope, or a built-in Baxter
 // permission of the owner UI.
 func isBuiltinName(name string) bool {
 	if _, forbidden := forbiddenRulePerms[name]; forbidden {

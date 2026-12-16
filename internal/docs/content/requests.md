@@ -7,7 +7,7 @@ individual pairs each capability and grant expands to. Prefer a configured
 capability from `bx caps` when one fits the task.
 
 Standing access needs no request: a pair covered by a `standing` rule is
-checked against Bxtion's policy each time you use it, and the audit log
+checked against Baxter's policy each time you use it, and the audit log
 records the rule that allowed it. It is not a grant, so it never appears in
 `live_grants` and `bx rm` does not remove it. It ends at once when the operator
 changes the rule, revokes your identity, or your identity expires. Pairs that
@@ -98,7 +98,7 @@ bx rm --grant <grant_id>
 bx rm --all
 ```
 
-Named capabilities expand on Bxtion into ordinary pairs (`{repo}` is
+Named capabilities expand on Baxter into ordinary pairs (`{repo}` is
 filled from the target and `{agent}` from your allocated name), and every
 expanded pair is checked against normal policy rules. If any pair is refused,
 the whole request is refused with details naming the capability and each
@@ -108,14 +108,14 @@ targets specify a branch pattern (`OWNER/REPO@BRANCH`, with an optional trailing
 `*`), bare `OWNER/REPO` (covering any branch `OWNER/REPO@*`, never tags), or a
 tag pattern (`OWNER/REPO@tag:PATTERN`), optionally followed by
 `delete` (branches and tags) and/or `update` (tags only). Branch and tag scope
-is controlled by Bxtion
-policy rules (`{agent}` in Bxtion config matches your allocated name); the
+is controlled by Baxter
+policy rules (`{agent}` in Baxter config matches your allocated name); the
 approval page shows the explicit pattern, flags patterns that can reach the
 default branch, names the owning agent for another agent's `agent/<other>/...`
 branch, and flags `delete`/`update` options.
 
-While Bxtion is locked, every `bx` command that contacts it fails with
-"the Bxtion server is locked; an operator must unlock it before agents can use it".
+While Baxter is locked, every `bx` command that contacts it fails with
+"the Baxter server is locked; an operator must unlock it before agents can use it".
 
 Use the exact GitHub owner and repository spelling. `bx add` accepts
 `--source-ip <ip|auto>` (AWS source IP binding; defaults to `auto` via
@@ -130,9 +130,9 @@ You normally pass no lifetime: the operator configures how long grants last.
 A grant has an idle timeout (it ends after that long without use; each use
 restarts it), a maximum lifetime (it ends that long after approval at the
 latest, however it is used), or both; with only a maximum it is fixed to it.
-`bx caps --full` shows Bxtion-wide `lifetimes: idle=... max=...` (`fixed max=...`
+`bx caps --full` shows Baxter-wide `lifetimes: idle=... max=...` (`fixed max=...`
 without an idle timeout) and, under `rule_lifetimes`, the rules that set
-their own. A rule's values replace Bxtion-wide ones for the pairs it
+their own. A rule's values replace Baxter-wide ones for the pairs it
 covers; when several rules cover a pair, the smallest maximum applies with
 that rule's idle timeout, and an idle timeout reaching the maximum makes the
 grant fixed (`refresh=false`). Pair lines show the terms: `lifetime=default`, `duration=` (the idle
@@ -147,14 +147,14 @@ lifetime on each admitted use when an idle timeout applies). A lifetime may
 be longer than the idle timeout; one at the maximum is fixed. A standing pair added with either becomes a grant. A
 lifetime longer than the pair's maximum lifetime, or `never` when a maximum
 applies, is refused with `lifetime_exceeds_maximum`; the error names the
-maximum and gives the `bx add` without `--lifetime`. Bxtion never
+maximum and gives the `bx add` without `--lifetime`. Baxter never
 shortens a requested lifetime to fit.
 
 Submit at most 128 pairs per request. Each identity can hold up to 512 live
 grants and four submissions in progress (you can still request pairs you already
 hold at the live grant limit). Additions are atomic: if any pair is rejected,
 nothing is changed and the error identifies rejected pairs by zero-based index
-with usage and a suggestion. A pair Bxtion policy refuses (`permission_denied`)
+with usage and a suggestion. A pair Baxter policy refuses (`permission_denied`)
 may carry an `alternative` pair that policy allows for the same purpose, such
 as `github:contents:write OWNER/REPO@agent/<name>/*` instead of another branch.
 A `grant_missing` error from any route names the exact missing pairs in `need`
@@ -186,7 +186,7 @@ a single configured secret.
 
 ## Intents and automatic decisions
 
-When Bxtion is configured with `deciders:` and access rules whose `approvers:`
+When Baxter is configured with `deciders:` and access rules whose `approvers:`
 include `auto`, you can submit an intent describing your task either alongside
 concrete pairs with `bx add --intent` / `--intent-file` or as an intent-only
 shorthand with `bx intent`:
@@ -217,16 +217,16 @@ intent (`intent_replaced`), while grants already issued under the old intent
 keep running until their own expiry (bounded by the old intent's hard maximum);
 declining leaves the current intent unchanged.
 
-Bxtion enables intents for clients with an applicable `auto` rule and a human
+Baxter enables intents for clients with an applicable `auto` rule and a human
 who can approve the intent. Operators can disable them with `intents: false`.
-If `has_auto_rules` is false in capabilities, Bxtion rejects intent submissions.
+If `has_auto_rules` is false in capabilities, Baxter rejects intent submissions.
 Use `bx add` for individual permissions instead.
 
 After approval, run the tool directly. For example, `bx gh pr list -R OWNER/REPO`
-can trigger a decision for `github:pull-requests:read=OWNER/REPO`. Bxtion
+can trigger a decision for `github:pull-requests:read=OWNER/REPO`. Baxter
 selects the narrowest supported permission for each request within the rules
 approved for the intent. The decider sees the operation, permission, authority,
-agent ID, target and applicable qualifiers. Bxtion omits stored secret references.
+agent ID, target and applicable qualifiers. Baxter omits stored secret references.
 A decision can issue a grant that covers later requests. A workflow dispatch
 decision only covers the same repository, workflow ID, ref and inputs.
 
@@ -238,8 +238,8 @@ request. If policy also allows human approval, use `bx add` to ask for it.
 
 Intents have a fixed lifetime or an idle lifetime extended on use up to the
 tightest applicable maximum. Automatic grants expire by the intent's current
-expiry. Restarting Bxtion clears these grants and cached decisions. With the
-same configuration, Bxtion restores valid human-approved intents and manual
+expiry. Restarting Baxter clears these grants and cached decisions. With the
+same configuration, Baxter restores valid human-approved intents and manual
 grants, except grants for stored secrets.
 
 For the intent-first workflow, use `bx skill install --intent-first <dir>`.
@@ -288,7 +288,7 @@ immutable sequence, so cursor pagination (`limit` 1–100 and `cursor` from
 by `pending_id`) and long-polls up to 60 seconds when pending.
 `GET /gw/v1/requests/pending/{id}?generation=GENERATION&wait=60` long-polls a
 pending approval unit using the selected record’s `pending_id` and
-`pending_generation`. Bxtion returns HTTP 410 (`pending_request_gone`)
+`pending_generation`. Baxter returns HTTP 410 (`pending_request_gone`)
 when that unit is unavailable. At most two waits per identity can run at once.
 `DELETE /gw/v1/requests` cancels the identity's pending request without touching
 active grants and returns `{"canceled_request_ids":[...]}`.

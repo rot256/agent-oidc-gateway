@@ -67,7 +67,7 @@ func TestValidateListAndRunFilters(t *testing.T) {
 		t.Fatalf("valid CI runs filters failed: %v", err)
 	}
 
-	// Rejected PR/issue list filter inputs (all must trigger client fallback / Bxtion 400).
+	// Rejected PR/issue list filter inputs (all must trigger client fallback / Baxter 400).
 	badPR := []ListFilters{
 		{Head: "foo..bar"},
 		{Base: "foo..bar"},

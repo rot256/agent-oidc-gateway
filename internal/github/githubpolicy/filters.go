@@ -11,7 +11,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 )
 
-// MaxListPageSize is the per-request maximum limit supported by Bxtion list routes.
+// MaxListPageSize is the per-request maximum limit supported by Baxter list routes.
 const MaxListPageSize = 100
 
 var viewerRelativeRE = regexp.MustCompile(`(?i)@me\b`)
@@ -21,7 +21,7 @@ func IsViewerRelative(s string) bool {
 	return viewerRelativeRE.MatchString(s)
 }
 
-// ListFilters holds the filter parameters validated identically by Bxtion
+// ListFilters holds the filter parameters validated identically by Baxter
 // (`pr-list` / `issue-list`) and the `gw gh` client routing check.
 type ListFilters struct {
 	State     string
@@ -165,7 +165,7 @@ func ValidateListFilters(slug string, f ListFilters, pr bool) (states []string, 
 }
 
 // ScopedListSearch builds the repository-scoped GitHub search query for
-// `pr-list` and `issue-list`. Only Bxtion adds qualifiers; quoting each
+// `pr-list` and `issue-list`. Only Baxter adds qualifiers; quoting each
 // keyword allows multiword searches without granting access to the query grammar.
 func ScopedListSearch(slug string, f ListFilters, pr bool) (string, error) {
 	if f.State == "" {
@@ -269,7 +269,7 @@ func unsafeSearchRune(r rune) bool {
 }
 
 // ValidateCIRunsFilters validates all `ci-runs` (`gh run list`) filter values
-// identically on Bxtion and the `gw gh` client routing check.
+// identically on Baxter and the `gw gh` client routing check.
 func ValidateCIRunsFilters(in githubapi.CIRunsInput) error {
 	limit := in.Limit
 	if limit == 0 {

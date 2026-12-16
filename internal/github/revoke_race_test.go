@@ -201,7 +201,7 @@ func notFoundReply(r *http.Request) *http.Response {
 	return jsonResponse(r, http.StatusNotFound, map[string]any{"message": "secret upstream message"})
 }
 
-// Regression test: a revoke that completes after Bxtion's pre-send grant
+// Regression test: a revoke that completes after Baxter's pre-send grant
 // check but before the upstream response is read must not let the response
 // through, neither its data nor its status or error message. The in-process
 // transport revokes synchronously and then answers at once, so the context

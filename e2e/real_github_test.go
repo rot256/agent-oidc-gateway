@@ -2,9 +2,9 @@
 
 package e2e_test
 
-// Real-GitHub end-to-end test for an ephemeral Bxtion and the gw CLI.
+// Real-GitHub end-to-end test for an ephemeral Baxter and the gw CLI.
 //
-// This test starts an ephemeral Bxtion process configured against real
+// This test starts an ephemeral Baxter process configured against real
 // github.com:22 (SSH) and https://api.github.com (REST/GraphQL) using a
 // dedicated private canary repository. It catches GitHub-side protocol,
 // authentication, signing verification, and refusal behaviour that local
@@ -19,10 +19,10 @@ package e2e_test
 //   - GW_E2E_REAL_GITHUB=1           Explicit opt-in to contact real GitHub.
 //   - GW_E2E_GITHUB_SSH_KEY          PEM private key of an SSH authentication
 //                                    key registered on gw-test-user so the
-//                                    Bxtion can reach both GW-Canary and the
+//                                    Baxter can reach both GW-Canary and the
 //                                    collaborator repository.
 //   - GW_E2E_SIGNING_KEY             PEM private key for commit signing
-//                                    (Bxtion signing.key; registered as an
+//                                    (Baxter signing.key; registered as an
 //                                    SSH signing key on gw-test-user).
 //   - GW_E2E_GITHUB_TOKEN            Fine-grained GitHub token on gw-test-user
 //                                    scoped to GW-Canary (Actions, Contents,
@@ -31,7 +31,7 @@ package e2e_test
 //                                    repo, workflow, project, read:org).
 //   - GW_E2E_GITHUB_PAT_NOPROJECT    Classic PAT on gw-test-user with scopes
 //                                    repo, workflow only (no project or org
-//                                    scopes, matching production Bxtion tokens).
+//                                    scopes, matching production Baxter tokens).
 //   - GW_E2E_GITHUB_COLLAB_REPO      Private repository owned by another
 //                                    account where gw-test-user is a push
 //                                    collaborator (e.g. canary-owner/GW-Canary-Private).
@@ -108,16 +108,16 @@ import (
 
 const (
 	// The canary repository's name has capitals on purpose: GitHub matches
-	// owner and repository names case-insensitively, while Bxtion
+	// owner and repository names case-insensitively, while Baxter
 	// lowercases grant targets, so every run exercises that path.
 	defaultRealGitHubRepo = "gw-test-user/GW-Canary"
 
-	// Literal heartbeat destination. Bxtion chooses the canary agent's
+	// Literal heartbeat destination. Baxter chooses the canary agent's
 	// name, so the canary config grants the fixed agent/canary/ prefix by a
 	// literal rule rather than through {agent}.
 	expectedCanaryBranchPrefix    = "agent/canary/"
 	expectedCanaryHeartbeatBranch = "agent/canary/heartbeat"
-	// canaryRuleAgentName stands in for whatever name Bxtion hands out
+	// canaryRuleAgentName stands in for whatever name Baxter hands out
 	// when checking that the canary rules do not depend on it.
 	canaryRuleAgentName = "brisk-otter"
 )
@@ -291,11 +291,11 @@ func renderRealGitHubGatewayConfig(p realGitHubGatewayParams) string {
 	for _, r := range rules {
 		fmt.Fprintf(&rulesYAML, "    - %q\n", r)
 	}
-	return fmt.Sprintf(`# bxtion-bootstrap
+	return fmt.Sprintf(`# baxter-bootstrap
 instance: real-github-e2e
-# bxtion-bootstrap
+# baxter-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
-# bxtion-bootstrap
+# baxter-bootstrap
 status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent:
   https-origin: %q
@@ -314,7 +314,7 @@ github:
 %s  ssh-key: %q
   host-keys:
 %s  identity: {name: %q, email: %q}
-# bxtion-bootstrap
+# baxter-bootstrap
 idp:
   issuer: %q
   client-id: gateway-enrollment
@@ -355,8 +355,8 @@ var systemCABundleCandidates = []string{
 }
 
 // buildCombinedCABundle writes a temporary PEM bundle combining the system CA
-// roots (so Bxtion trusts https://api.github.com) with extraCAPEM (so the
-// Bxtion also trusts the local ephemeral OIDC issuer at startup).
+// roots (so Baxter trusts https://api.github.com) with extraCAPEM (so the
+// Baxter also trusts the local ephemeral OIDC issuer at startup).
 func buildCombinedCABundle(t *testing.T, dir string, extraCAPEM []byte) string {
 	t.Helper()
 	var buf bytes.Buffer
@@ -398,9 +398,9 @@ func buildCombinedCABundle(t *testing.T, dir string, extraCAPEM []byte) string {
 	return outPath
 }
 
-// startRealGitHubGateway launches Bxtion with a minimal explicit
+// startRealGitHubGateway launches Baxter with a minimal explicit
 // environment (never inheriting CI secrets or honoring E2E_LOG_DIR) so
-// secret-bearing runs stay isolated and never write Bxtion logs to disk.
+// secret-bearing runs stay isolated and never write Baxter logs to disk.
 func startRealGitHubGateway(t *testing.T, binPath string, f lifecycle, homeDir, tmpDir, combinedCAFile, cfgPath string, allowedRecips []string, ageKeyFile string) *gatewayProc {
 	t.Helper()
 	args := []string{
@@ -421,7 +421,7 @@ func startRealGitHubGateway(t *testing.T, binPath string, f lifecycle, homeDir, 
 		_ = file.Close()
 	}
 	if err != nil {
-		t.Fatalf("step setup: start Bxtion: %v", err)
+		t.Fatalf("step setup: start Baxter: %v", err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -430,15 +430,15 @@ func startRealGitHubGateway(t *testing.T, binPath string, f lifecycle, homeDir, 
 		select {
 		case err := <-done:
 			if err != nil {
-				t.Errorf("Bxtion exited unsuccessfully: %v", err)
+				t.Errorf("Baxter exited unsuccessfully: %v", err)
 			}
 		case <-time.After(15 * time.Second):
 			_ = cmd.Process.Kill()
 			<-done
-			t.Error("Bxtion did not shut down after SIGINT")
+			t.Error("Baxter did not shut down after SIGINT")
 		}
 		if strings.Contains(logs.String(), "WARNING: DATA RACE") {
-			t.Error("Bxtion reported a data race")
+			t.Error("Baxter reported a data race")
 		}
 	})
 	t.Cleanup(stop)
@@ -517,7 +517,7 @@ func githubAPIJSON(ctx context.Context, client *http.Client, method, apiBaseURL,
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("User-Agent", "bxtion-e2e")
+	req.Header.Set("User-Agent", "baxter-e2e")
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -556,7 +556,7 @@ func fetchGitHubRepoPreflight(ctx context.Context, client *http.Client, apiBaseU
 	return out, nil
 }
 
-// logLeaksSecret reports whether Bxtion log contains any of secrets.
+// logLeaksSecret reports whether Baxter log contains any of secrets.
 func logLeaksSecret(log string, secrets []string) bool {
 	return slices.ContainsFunc(secrets, func(s string) bool { return s != "" && strings.Contains(log, s) })
 }
@@ -655,8 +655,8 @@ func ensureCollabBranch(ctx context.Context, client *http.Client, apiURL, token 
 	}
 	path := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/contents/README.md"
 	body := map[string]string{
-		"message": "Initialize Bxtion collaborator test repository",
-		"content": base64.StdEncoding.EncodeToString([]byte("# Bxtion collaborator test repository\n")),
+		"message": "Initialize Baxter collaborator test repository",
+		"content": base64.StdEncoding.EncodeToString([]byte("# Baxter collaborator test repository\n")),
 	}
 	if _, err := githubAPIJSON(ctx, client, http.MethodPut, apiURL, token, path, body, http.StatusCreated, nil); err != nil {
 		return fmt.Errorf("initialize %s on main: %w", pre.FullName, err)
@@ -762,16 +762,16 @@ func verifyGitHubTagSignature(ctx context.Context, client *http.Client, apiBaseU
 }
 
 // canaryRefusal is a pair the canary agent lacks together with the policy
-// advice the canary Bxtion config gives for it. TestCanaryRefusalAdvice
-// checks each advice against the config; Bxtion's own formatter turns
+// advice the canary Baxter config gives for it. TestCanaryRefusalAdvice
+// checks each advice against the config; Baxter's own formatter turns
 // it into the exact diagnostic line.
 type canaryRefusal struct {
 	pair   grants.Pair
 	advice credservice.PairAdvice
 }
 
-// message is Bxtion's diagnostic line for the refusal, as git prints
-// it (`Bxtion: access denied: ...`).
+// message is Baxter's diagnostic line for the refusal, as git prints
+// it (`Baxter: access denied: ...`).
 func (r canaryRefusal) message() string {
 	return credservice.MissingGrantMessage(r.pair, r.advice)
 }
@@ -783,7 +783,7 @@ func canaryRefusedBranchWrite(repoSlug, branch string) (canaryRefusal, error) {
 }
 
 // spelledRefusal names the repository as the agent spelled it (target is
-// owner/repo, optionally followed by @...), as Bxtion does in its
+// owner/repo, optionally followed by @...), as Baxter does in its
 // diagnostics; parsed pairs are lowercased.
 func spelledRefusal(target string, pair grants.Pair, advice credservice.PairAdvice) canaryRefusal {
 	slug, _, _ := strings.Cut(target, "@")
@@ -803,7 +803,7 @@ func canaryRefusedPair(permission, target string) (canaryRefusal, error) {
 }
 
 // canaryUnconfiguredRepo names a repository next to the canary that the
-// canary rule does not cover; the test only reads it, and Bxtion
+// canary rule does not cover; the test only reads it, and Baxter
 // refuses before contacting GitHub.
 func canaryUnconfiguredRepo(repoSlug string) string {
 	return repoSlug + "-unconfigured"
@@ -812,7 +812,7 @@ func canaryUnconfiguredRepo(repoSlug string) string {
 // matchRemoteRejectedLine reports whether output contains the exact git push
 // status line ` ! [remote rejected] <srcName> -> <destName> (<wantMessage>)`
 // (allowing only Git's status-column space padding after `[remote rejected]`),
-// where wantMessage is Bxtion's whole `Bxtion: ...` diagnostic.
+// where wantMessage is Baxter's whole `Baxter: ...` diagnostic.
 func matchRemoteRejectedLine(output, srcName, destName, wantMessage string) bool {
 	wantTail := srcName + " -> " + destName + " (" + wantMessage + ")"
 	for line := range strings.SplitSeq(output, "\n") {
@@ -913,11 +913,11 @@ func checkRealGitHubConfig(t *testing.T) {
 	if cfg.GitHub.SSHUpstreamAddr != "" {
 		t.Fatalf("SSHUpstreamAddr = %q, want empty (default github.com:22)", cfg.GitHub.SSHUpstreamAddr)
 	}
-	// New Bxtion-assigned agent names must not change the fixed canary namespaces.
+	// New Baxter-assigned agent names must not change the fixed canary namespaces.
 	if !strings.Contains(plainYAML, defaultRealGitHubRepo+"@"+expectedCanaryBranchPrefix+"*") ||
 		!strings.Contains(plainYAML, defaultRealGitHubRepo+"@"+canaryWriteBranchPrefix+"* delete") ||
 		!strings.Contains(plainYAML, "canary-owner/GW-Canary-Private@"+canaryWriteBranchPrefix+"* delete") {
-		t.Fatalf("rendered Bxtion config did not use literal canary branch patterns:\n%s", plainYAML)
+		t.Fatalf("rendered Baxter config did not use literal canary branch patterns:\n%s", plainYAML)
 	}
 
 	readPair, err := grants.ParsePair("github:contents:read", defaultRealGitHubRepo, nil)
@@ -1284,7 +1284,7 @@ func TestVerifyGitHubTagSignature(t *testing.T) {
 	}
 }
 
-// canaryTestConfig parses the real-GitHub Bxtion config the test renders,
+// canaryTestConfig parses the real-GitHub Baxter config the test renders,
 // with offline stand-ins for every secret.
 func canaryTestConfig(t *testing.T) *config.Config {
 	t.Helper()
@@ -1319,7 +1319,7 @@ func canaryTestConfig(t *testing.T) *config.Config {
 }
 
 // TestCanaryRefusalAdvice checks the advice each expected refusal carries
-// against the canary Bxtion config: the pair is neither standing access,
+// against the canary Baxter config: the pair is neither standing access,
 // approval-free nor approvable, and has no agent-specific alternative.
 func TestCanaryRefusalAdvice(t *testing.T) {
 	cfg := canaryTestConfig(t)
@@ -1339,13 +1339,13 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 		want    string
 	}{
 		{"default_branch", mustRefusal(canaryRefusedBranchWrite(defaultRealGitHubRepo, "main")),
-			"Bxtion: access denied: missing github:contents:write gw-test-user/GW-Canary@main; Bxtion policy does not allow it: ask the human"},
+			"Baxter: access denied: missing github:contents:write gw-test-user/GW-Canary@main; Baxter policy does not allow it: ask the human"},
 		{"foreign_branch", mustRefusal(canaryRefusedBranchWrite(defaultRealGitHubRepo, "agent/other/heartbeat")),
-			"Bxtion: access denied: missing github:contents:write gw-test-user/GW-Canary@agent/other/heartbeat; Bxtion policy does not allow it: ask the human"},
+			"Baxter: access denied: missing github:contents:write gw-test-user/GW-Canary@agent/other/heartbeat; Baxter policy does not allow it: ask the human"},
 		{"tag", mustRefusal(canaryRefusedPair(githubpolicy.PermContentsWrite, defaultRealGitHubRepo+"@tag:canary-refused-abcd")),
-			"Bxtion: access denied: missing github:contents:write gw-test-user/GW-Canary@tag:canary-refused-abcd; Bxtion policy does not allow it: ask the human"},
+			"Baxter: access denied: missing github:contents:write gw-test-user/GW-Canary@tag:canary-refused-abcd; Baxter policy does not allow it: ask the human"},
 		{"unconfigured_repo_read", mustRefusal(canaryRefusedPair(githubpolicy.PermContentsRead, canaryUnconfiguredRepo(defaultRealGitHubRepo))),
-			"Bxtion: access denied: missing github:contents:read gw-test-user/GW-Canary-unconfigured; Bxtion policy does not allow it: ask the human"},
+			"Baxter: access denied: missing github:contents:read gw-test-user/GW-Canary-unconfigured; Baxter policy does not allow it: ask the human"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := terms(tc.refusal.pair)
@@ -1413,7 +1413,7 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 
 func TestMatchRemoteRejectedLine(t *testing.T) {
 	const mainOID = "0123456789abcdef0123456789abcdef01234567"
-	const mainReason = "Bxtion: access denied: missing github:contents:write gw-test-user/GW-Canary@main; Bxtion policy does not allow it: ask the human"
+	const mainReason = "Baxter: access denied: missing github:contents:write gw-test-user/GW-Canary@main; Baxter policy does not allow it: ask the human"
 	mainOut := "To ssh://git@bx.invalid/gw-test-user/GW-Canary.git\n" +
 		" ! [remote rejected] " + mainOID + " -> main (" + mainReason + ")\n" +
 		"error: failed to push some refs\n"
@@ -1431,14 +1431,14 @@ func TestMatchRemoteRejectedLine(t *testing.T) {
 	if matchRemoteRejectedLine(mainOut, "HEAD", "main", mainReason) {
 		t.Fatal("matched wrong source ref")
 	}
-	if matchRemoteRejectedLine(mainOut, mainOID, "main", "Bxtion: access denied: missing github:contents:write gw-test-user/GW-Canary@main") {
+	if matchRemoteRejectedLine(mainOut, mainOID, "main", "Baxter: access denied: missing github:contents:write gw-test-user/GW-Canary@main") {
 		t.Fatal("matched partial reason instead of exact complete reason")
 	}
 	if matchRemoteRejectedLine(mainOut+" ! [remote rejected] "+mainOID+" -> main ("+mainReason+") extra\n", mainOID, "main", mainReason+" extra") {
 		t.Fatal("matched trailing text outside parentheses")
 	}
 
-	const tagReason = "Bxtion: access denied: missing github:contents:write gw-test-user/GW-Canary@tag:canary-refused-abcd; Bxtion policy does not allow it: ask the human"
+	const tagReason = "Baxter: access denied: missing github:contents:write gw-test-user/GW-Canary@tag:canary-refused-abcd; Baxter policy does not allow it: ask the human"
 	tagOut := " ! [remote rejected] " + mainOID + " -> canary-refused-abcd (" + tagReason + ")\n"
 	if !matchRemoteRejectedLine(tagOut, mainOID, "canary-refused-abcd", tagReason) {
 		t.Fatalf("expected tag refusal line to match:\n%s", tagOut)
@@ -1446,19 +1446,19 @@ func TestMatchRemoteRejectedLine(t *testing.T) {
 
 	splitLines := " ! [remote rejected] HEAD -> main (non-fast-forward)\nremote: (" + tagReason + ")\n"
 	if matchRemoteRejectedLine(splitLines, "HEAD", "main", tagReason) {
-		t.Fatal("matched destination ref and Bxtion reason across different lines")
+		t.Fatal("matched destination ref and Baxter reason across different lines")
 	}
 
 	localReject := " ! [rejected] HEAD -> main (non-fast-forward)\n"
 	if matchRemoteRejectedLine(localReject, "HEAD", "main", "non-fast-forward") {
-		t.Fatal("matched local non-fast-forward rejection as remote Bxtion refusal")
+		t.Fatal("matched local non-fast-forward rejection as remote Baxter refusal")
 	}
 
-	const readReason = "Bxtion: access denied: missing github:contents:read gw-test-user/GW-Canary-unconfigured; Bxtion policy does not allow it: ask the human"
+	const readReason = "Baxter: access denied: missing github:contents:read gw-test-user/GW-Canary-unconfigured; Baxter policy does not allow it: ask the human"
 	if !containsExactLine("remote: hello\n"+readReason+"\nfatal: Could not read\n", readReason) {
 		t.Fatal("containsExactLine failed to match exact diagnostic line")
 	}
-	if containsExactLine("prefix Bxtion: access denied\n", "Bxtion: access denied") {
+	if containsExactLine("prefix Baxter: access denied\n", "Baxter: access denied") {
 		t.Fatal("containsExactLine matched a substring instead of a complete line")
 	}
 }
@@ -1472,7 +1472,7 @@ func TestRealGitHubE2E(t *testing.T) {
 		t.Fatalf("step config: %v", err)
 	}
 
-	// Never export raw Bxtion logs to disk from a secret-bearing test run.
+	// Never export raw Baxter logs to disk from a secret-bearing test run.
 	t.Setenv("E2E_LOG_DIR", "")
 
 	gitBin, err := exec.LookPath("git")
@@ -1484,7 +1484,7 @@ func TestRealGitHubE2E(t *testing.T) {
 	}
 	verifyRealGitHubGHOracle(t, envCfg.ghOraclePath)
 
-	// Preflight against GitHub API before starting any Bxtion or making any
+	// Preflight against GitHub API before starting any Baxter or making any
 	// write: confirm the canary repository is private, has a default branch
 	// distinct from the canary heartbeat branch/prefix, and derive the
 	// account's verified GitHub noreply email when GW_E2E_COMMIT_EMAIL is unset.
@@ -1533,7 +1533,7 @@ func TestRealGitHubE2E(t *testing.T) {
 		t.Fatalf("step config: invalid commit identity (%q <%s>): %v", commitName, commitEmail, err)
 	}
 
-	// Build ephemeral Bxtion and gw binaries once and reuse them across the
+	// Build ephemeral Baxter and gw binaries once and reuse them across the
 	// sequential token matrix.
 	binRoot := t.TempDir()
 	gatewayBin := buildGatewayBinary(t)

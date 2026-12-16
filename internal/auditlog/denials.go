@@ -5,7 +5,7 @@ import (
 	"log/slog"
 )
 
-// DenialCode identifies a Bxtion-defined reason for refusing or aborting an
+// DenialCode identifies a Baxter-defined reason for refusing or aborting an
 // operation in structured audit logs.
 //
 // A DenialCode exists only as one of the values defined below: the type has no

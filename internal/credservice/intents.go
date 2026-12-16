@@ -1168,7 +1168,7 @@ func (c *memoryCore) findEligibleIntentLocked(s *sessionState, terms config.Appr
 // only the approved intent text, the permission and canonical target (omitted
 // for stored secrets), the requesting agent's gateway-allocated ID, any
 // credential description, and resource qualifiers (Hetzner scope, Cloudflare
-// resource). Bxtion enforces the rule ceiling and all lifetime, refresh,
+// resource). Baxter enforces the rule ceiling and all lifetime, refresh,
 // redemption-budget, and AWS source-IP constraints itself.
 func (c *memoryCore) buildDeciderInputLocked(it *intentState, ps pairWithSpec, agentName string) decider.Input {
 	target := ps.pair.Target.String()

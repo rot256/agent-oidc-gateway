@@ -9,7 +9,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 )
 
-const statusPageKeyLine = "  key: /etc/bxtion/certs/ui.example.internal.key\n"
+const statusPageKeyLine = "  key: /etc/baxter/certs/ui.example.internal.key\n"
 
 // TestUISessionConfig checks status-page.session parsing and validation in
 // the decrypted config and in the locked bootstrap, which must agree.

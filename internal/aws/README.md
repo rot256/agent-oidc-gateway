@@ -1,6 +1,6 @@
 # AWS credential vending
 
-Bxtion vends STS credentials through `POST /gw/v1/aws/credentials` on
+Baxter vends STS credentials through `POST /gw/v1/aws/credentials` on
 the agent listener. Authenticate with the workspace's client certificate and
 send the exact `target` and, for agent-bound templates, the `source_ip` from
 the live grant. An empty JSON object asks for one credential covering live
@@ -15,13 +15,13 @@ template role even when its grant is restricted to one resource.
 `GetCallerIdentity` requires no permissions and IAM denies cannot block
 identity verification. EKS authenticates with a presigned request and Vault
 AWS IAM auth uses a signed POST. Both authorize the resulting identity
-independently of Bxtion grant. Check the template role ARNs against those
+independently of Baxter grant. Check the template role ARNs against those
 systems before enabling a template.
 [EKS authentication](https://docs.aws.amazon.com/eks/latest/best-practices/identity-and-access-management.html) ·
 [Vault AWS auth](https://developer.hashicorp.com/vault/docs/auth/aws) ·
 [GetCallerIdentity](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetCallerIdentity.html)
 
-See [the example Bxtion config](../../examples/bxtion.yaml) for the `aws`
+See [the example Baxter config](../../examples/baxter.yaml) for the `aws`
 section and its access-list rule. Each template names an IAM role, a base JSON
 session policy, and optionally an external ID, allowed endpoint Regions,
 source-IP lock settings (`source-ips` and/or `source-ip-from-agent`), maximum
@@ -29,18 +29,18 @@ duration in seconds, and a public description.
 
 ## AWS setup
 
-1. Give Bxtion a principal that can call `sts:AssumeRole` and
+1. Give Baxter a principal that can call `sts:AssumeRole` and
    `sts:SetSourceIdentity` on the configured role ARNs. Set `aws.access-key-id`
    and `aws.secret-access-key` in the SOPS-encrypted config for an assume-only
    IAM user (ignoring ambient host AWS environment variables and `~/.aws`
-   files), or leave both unset to resolve Bxtion's own base credentials
+   files), or leave both unset to resolve Baxter's own base credentials
    from the standard AWS SDK default credential chain (environment variables,
    shared config/credentials files, web identity / IRSA, ECS container
    credentials, and EC2 IMDS). In both modes, outbound STS calls use the
-   Bxtion's hardened TLS transport (`Proxy: nil`, redirects disabled) and
+   Baxter's hardened TLS transport (`Proxy: nil`, redirects disabled) and
    ignore ambient `AWS_ENDPOINT_URL*` or profile `endpoint_url` overrides; set
    `aws.sts-endpoint-url` explicitly for a custom HTTPS STS endpoint.
-   An assumed Bxtion identity must allow Bxtion to set a fresh source
+   An assumed Baxter identity must allow Baxter to set a fresh source
    identity for each grant or combined set of grants. AWS preserves an
    existing source identity across role chaining.
 2. Trust that principal in each role's trust policy with `sts:AssumeRole` and
@@ -54,12 +54,12 @@ duration in seconds, and a public description.
    If configured, require the template's external ID in the trust policy.
    Set each role's IAM `MaxSessionDuration` to one hour.
 3. Allow the task's permissions and `sts:GetScopedCredentials` on `*` in both
-   the role's permissions and the template's `session-policy`. Bxtion
+   the role's permissions and the template's `session-policy`. Baxter
    uses regional STS. Set `aws.region` for the target partition, or use the
    AWS SDK's configured Region with a fallback of `us-east-1`. The global
    STS endpoint does not support scope-down.
 
-Bxtion sends the template JSON unchanged to AssumeRole and again as the
+Baxter sends the template JSON unchanged to AssumeRole and again as the
 first scope-down layer. AWS validates it. The second scope-down layer adds
 explicit denies at the scoped deadline, any resource restriction, Regions
 outside the allowlist, source-IP lock restrictions when configured, and all STS
@@ -76,7 +76,7 @@ checks and satisfy them with different members. For example, S3
 destination for a basic copy of the current object version. A combined
 credential can satisfy both checks in one call. The same grants could
 authorize a separate read and write. Use the same authorization rules across
-individual and combined Bxtion session IDs in role, template and resource
+individual and combined Baxter session IDs in role, template and resource
 policies. Conditions that depend on a particular session name or source
 identity can change those permissions.
 [Amazon S3 operation permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html)
@@ -106,7 +106,7 @@ The final scope-down policy denies AWS actions at the template's
 `scope-seconds` cutoff (default 300 seconds, minimum 60), or sooner if the
 grant, calling certificate, or enrollment expires first. The STS request
 leaves five seconds of headroom under the earliest policy or parent
-credential deadline. Bxtion validates the STS response and returns its
+credential deadline. Baxter validates the STS response and returns its
 expiration to the credential helper so SDKs refresh in time.
 Releasing a grant stops future vending but does not recall credentials issued
 before the release.
@@ -151,7 +151,7 @@ two fields:
   mask, `/0`, non-zero host bits, IPv4-mapped IPv6 addresses, non-public ranges
   (private, loopback, link-local, ULA, multicast, unspecified, CGNAT,
   documentation, and benchmarking), and duplicates (after canonicalisation) are
-  rejected. Bxtion never widens CIDRs and never reads HTTP forwarding
+  rejected. Baxter never widens CIDRs and never reads HTTP forwarding
   headers (`X-Forwarded-For`, `Forwarded`, etc.). Fixed CIDRs are displayed to
   authorized approvers on the approval page and bound into the approval-terms
   digest; viewers who cannot approve a row see only a general IP-restricted note
@@ -189,7 +189,7 @@ Why both statements and these exact operators:
 - `Null` (`"true"`) explicitly denies direct requests where `aws:SourceIp` is
   missing from the AWS request context, failing closed instead of relying on
   missing-key semantics. In particular, AWS omits `aws:SourceIp` for requests
-  routed through **any** VPC endpoint (both Bxtion endpoints and Interface
+  routed through **any** VPC endpoint (both Baxter endpoints and Interface
   endpoints; AWS uses `aws:VpcSourceIp` for VPC-endpoint callers instead), so
   all VPC-endpoint calls are **denied**.
   `source_vpce` is intentionally not supported: agents using an IP-locked
@@ -208,7 +208,7 @@ Why both statements and these exact operators:
   requires no IAM permissions).
 - **Agent-reported IPs (`source-ip-from-agent: true`, the default):** Because
   the IP is reported by the agent (based on the address AWS sees rather than the
-  peer IP Bxtion sees), this mode protects against credentials leaking from
+  peer IP Baxter sees), this mode protects against credentials leaking from
   an honest agent's machine (for example via logs, crash dumps, or child
   processes), **not** against a malicious or compromised agent, which could
   report an attacker's IP. That is no worse than an unlocked template, the
@@ -253,7 +253,7 @@ Derived access can have a separate lifetime:
   [AWS console federation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_enable-console-custom-url.html)
 - ECR and CodeArtifact can issue authorization tokens that last up to 12 hours
   when permitted. CodeArtifact token issuance requires
-  `sts:GetServiceBearerToken`, which Bxtion's final layer denies. Review
+  `sts:GetServiceBearerToken`, which Baxter's final layer denies. Review
   token-issuing permissions as part of template setup.
   [ECR tokens](https://docs.aws.amazon.com/AmazonECR/latest/APIReference/API_GetAuthorizationToken.html) ·
   [CodeArtifact tokens](https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html)
@@ -284,11 +284,11 @@ Derived access can have a separate lifetime:
    workloads as appropriate.
    [Revoke role sessions](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_revoke-sessions.html)
 
-### Compromised Bxtion key
+### Compromised Baxter key
 
 In IAM, deactivate the compromised access key and attach an explicit deny-all
 (`Action: "*"`, `Resource: "*"`) to the assume-only user. Then revoke sessions
 issued before the current time on every template role the compromised principal could assume, including roles
-with no known active grants. If Bxtion uses a role through the standard
+with no known active grants. If Baxter uses a role through the standard
 credential chain, contain that role and revoke its sessions as well.
 Investigate and contain derived access separately before restoring vending.

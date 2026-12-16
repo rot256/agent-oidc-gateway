@@ -1,7 +1,7 @@
 # Real-GitHub end-to-end verification
 
 `.github/workflows/real-github.yml` runs `TestRealGitHubE2E` against live
-`github.com` (SSH and HTTPS REST/GraphQL) through an ephemeral Bxtion process
+`github.com` (SSH and HTTPS REST/GraphQL) through an ephemeral Baxter process
 and the compiled `bx` binary. It is a final sanity check before merging
 `dev` into `main` and before publishing a release tag (called from
 `.github/workflows/release.yml`), not a debugging loop. When a real-GitHub run
@@ -36,7 +36,7 @@ For example, use `-run '^TestNativeGitHubScopedCommands/pr_create'` to inspect
 the lookups and mutation for PR creation.
 
 The release smoke test uses native gh through
-Bxtion with repository grants. It checks private repository metadata and
+Baxter with repository grants. It checks private repository metadata and
 reads the heartbeat README after pushing a signed commit. It also checks
 GitHub signature verification, collaborator repositories, Git transport
 variants, refused pushes and cleanup of disposable refs. The test never

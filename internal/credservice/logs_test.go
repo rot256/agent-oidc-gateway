@@ -152,7 +152,7 @@ func TestAgentLogsShowsAllAgentsInWindow(t *testing.T) {
 		t.Fatalf("logs = %d %v: %s", rec.Code, rec.Header(), rec.Body)
 	}
 	if !strings.Contains(out.String(), rec.Body.String()) {
-		t.Fatal("logs body is not Bxtion's own output lines")
+		t.Fatal("logs body is not Baxter's own output lines")
 	}
 	lines := logLines(t, rec.Body.Bytes())
 	if hasLogEntry(lines, "test_expired_event", "") {
@@ -327,7 +327,7 @@ func TestAgentLogsEndWithGrant(t *testing.T) {
 	}
 }
 
-// revokeOnWrite revokes the reader's gateway:logs grant while Bxtion
+// revokeOnWrite revokes the reader's gateway:logs grant while Baxter
 // writes the gateway_logs_read line, after the read took its snapshot and
 // before it sends the response.
 type revokeOnWrite struct {

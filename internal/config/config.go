@@ -30,7 +30,7 @@ import (
 // non-positive, or greater than DefaultDerivedTTL (2h).
 var ErrInvalidDerivedTTL = errors.New("config: lifetimes.derived-ttl (how long a derived bearer stays valid after bx issues or reuses it) must be positive and at most 2h")
 
-// Config is the decrypted Bxtion instance configuration (§12a).
+// Config is the decrypted Baxter instance configuration (§12a).
 type Config struct {
 	sourceDigest [32]byte
 
@@ -69,7 +69,7 @@ type Config struct {
 
 // ListenConfig defines the primary agent-facing TLS listener (§3, §12a).
 // Cert and Key are file paths outside SOPS encryption so enrollment stays available while
-// Bxtion is locked and returns the fixed `locked` error.
+// Baxter is locked and returns the fixed `locked` error.
 type ListenConfig struct {
 	Addr string        `yaml:"addr"`
 	Cert string        `yaml:"cert"`
@@ -101,7 +101,7 @@ func (s StatusPageConfig) EffectiveBaseURL() string {
 }
 
 // EffectiveUIClientID returns status-page.ui-client-id if set, otherwise
-// idp.client-id (or "bxtion-<instance>-ui" if both are empty) (§10b).
+// idp.client-id (or "baxter-<instance>-ui" if both are empty) (§10b).
 func (c *Config) EffectiveUIClientID() string {
 	if strings.TrimSpace(c.StatusPage.UIClientID) != "" {
 		return strings.TrimSpace(c.StatusPage.UIClientID)
@@ -109,7 +109,7 @@ func (c *Config) EffectiveUIClientID() string {
 	if strings.TrimSpace(c.IDP.ClientID) != "" {
 		return strings.TrimSpace(c.IDP.ClientID)
 	}
-	return "bxtion-" + strings.TrimSpace(c.Instance) + "-ui"
+	return "baxter-" + strings.TrimSpace(c.Instance) + "-ui"
 }
 
 // IDPConfig defines the OpenID Connect login provider settings (§5.6).
@@ -147,7 +147,7 @@ const MaxGrantDuration = grantval.MaxLifetime
 // with the bearer do not extend it.
 const DefaultDerivedTTL = 2 * time.Hour
 
-// LifetimesConfig defines Bxtion-wide grant idle timeout and maximum
+// LifetimesConfig defines Baxter-wide grant idle timeout and maximum
 // lifetime (at least one is required), and derived-ttl, how long a derived
 // bearer stays valid after gw issues or reuses it (unrelated to grant
 // lifetimes). Access entries can override Idle and Max for the pairs their
@@ -404,7 +404,7 @@ func aclDiagnostic(err error) string {
 		switch capErr.Reason {
 		case CapabilityInvalidPair:
 			if errors.Is(capErr, grants.ErrUnknownPermission) {
-				return "unknown permission in a capability; list valid Bxtion permissions under capabilities"
+				return "unknown permission in a capability; list valid Baxter permissions under capabilities"
 			}
 			return "invalid pair in capabilities configuration"
 		case CapabilityNested:

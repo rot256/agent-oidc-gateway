@@ -26,7 +26,7 @@ func Certificates(now, until time.Time) ([]byte, map[string]*tls.Certificate, er
 		return nil, nil, err
 	}
 	root := &x509.Certificate{
-		Subject:   pkix.Name{CommonName: "Bxtion GitHub proxy"},
+		Subject:   pkix.Name{CommonName: "Baxter GitHub proxy"},
 		NotBefore: now.Add(-time.Minute), NotAfter: until,
 		IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true,
 		KeyUsage: x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},

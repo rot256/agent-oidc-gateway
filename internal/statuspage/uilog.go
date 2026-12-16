@@ -26,7 +26,7 @@ const (
 type uiLogSinkKey struct{}
 
 // operatorUILogEvents are allowlisted /log events emitted only by local
-// Bxtion lifecycle transitions, config/cert reloads, request approvals, and
+// Baxter lifecycle transitions, config/cert reloads, request approvals, and
 // authorized revocations. UI sign-in/logout events, denied sign-ins,
 // unauthorized revoke attempts, agent traffic, and unauthenticated network
 // traffic cannot write to the operator ring.

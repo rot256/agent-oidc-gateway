@@ -36,8 +36,8 @@ func TestParseRemoteAPIErrorLenientUnknownCodes(t *testing.T) {
 	if !apiErr.Code.IsZero() || apiErr.RawCode != "future_server_code" {
 		t.Fatalf("got Code=%q RawCode=%q, want zero Code and RawCode=future_server_code", apiErr.Code, apiErr.RawCode)
 	}
-	if got := apiErr.Error(); got != "Bxtion error (400 future_server_code)" {
-		t.Fatalf("Error() = %q, want %q", got, "Bxtion error (400 future_server_code)")
+	if got := apiErr.Error(); got != "Baxter error (400 future_server_code)" {
+		t.Fatalf("Error() = %q, want %q", got, "Baxter error (400 future_server_code)")
 	}
 	if len(apiErr.Pairs) != 1 || !apiErr.Pairs[0].Code.IsZero() || apiErr.Pairs[0].DisplayCode() != "future_pair_code" {
 		t.Fatalf("Pairs = %+v, want 1 pair with zero Code and DisplayCode=future_pair_code", apiErr.Pairs)

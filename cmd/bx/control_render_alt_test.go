@@ -35,11 +35,11 @@ func TestRejectedPairPrintsAlternative(t *testing.T) {
 	printControlAPIError(&stderr, "bx add", &gwclient.RemoteAPIError{
 		Status: 403, Code: errcode.PermissionDenied,
 		Pairs: []gwclient.PairIssue{{
-			Index: 0, Code: errcode.PermissionDenied, Message: "Bxtion policy does not allow this pair.",
+			Index: 0, Code: errcode.PermissionDenied, Message: "Baxter policy does not allow this pair.",
 			Suggestion:  "Ask the human for it, or request the alternative instead.",
 			Alternative: &gwclient.GrantNeed{Permission: "github:contents:write", Target: "acme/app@agent/bob/*"},
 		}, {
-			Index: 1, Code: errcode.PermissionDenied, Message: "Bxtion policy does not allow this pair.",
+			Index: 1, Code: errcode.PermissionDenied, Message: "Baxter policy does not allow this pair.",
 			Alternative: &gwclient.GrantNeed{Permission: "github:contents:write", Target: "acme/app@bad..branch"},
 		}},
 	}, true)
@@ -73,8 +73,8 @@ func TestCapabilitiesRenderBoxDestinationAndSigningOneshot(t *testing.T) {
 	got := out.String()
 	for _, want := range []string{
 		"signing_public_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAtest\n",
-		"git_signing_config: git config --global gpg.format ssh && git config --global user.signingKey bx:bxtion\n",
-		`git_signing_oneshot: bx git -c gpg.format=ssh -c user.signingKey=bx:bxtion -c user.name='Jane Doe' -c user.email='jane@example.com' commit -S -m "..."`,
+		"git_signing_config: git config --global gpg.format ssh && git config --global user.signingKey bx:baxter\n",
+		`git_signing_oneshot: bx git -c gpg.format=ssh -c user.signingKey=bx:baxter -c user.name='Jane Doe' -c user.email='jane@example.com' commit -S -m "..."`,
 		"  github:contents:read=<owner>/<repo> - Read repo\n",
 		"  ssh:<box>:<account>=<box> - Run a command\n",
 		"  sign:commit (no target) - Sign git commits\n",
@@ -206,7 +206,7 @@ func TestCapabilitiesSigningOneshotExecutesExactIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Fake gw shim: expects `bx git ...`, replaces `user.signingKey=bx:bxtion`
+	// Fake gw shim: expects `bx git ...`, replaces `user.signingKey=bx:baxter`
 	// with the local ed25519 key path, and execs the real git binary.
 	shimDir := filepath.Join(root, "bin")
 	if err := os.Mkdir(shimDir, 0o700); err != nil {
@@ -218,7 +218,7 @@ func TestCapabilitiesSigningOneshotExecutesExactIdentity(t *testing.T) {
 		"if [ \"$1\" != \"git\" ]; then echo \"unexpected subcommand: $1\" >&2; exit 2; fi\n" +
 		"shift\n" +
 		"for arg in \"$@\"; do\n" +
-		"  if [ \"$arg\" = \"user.signingKey=bx:bxtion\" ]; then\n" +
+		"  if [ \"$arg\" = \"user.signingKey=bx:baxter\" ]; then\n" +
 		"    set -- \"$@\" \"user.signingKey=" + keyPath + "\"\n" +
 		"  else\n" +
 		"    set -- \"$@\" \"$arg\"\n" +
@@ -311,7 +311,7 @@ func TestCapabilitiesSigningOneshotExecutesExactIdentity(t *testing.T) {
 	}
 }
 
-// Every permission in the real example Bxtion catalog must render as either a
+// Every permission in the real example Baxter catalog must render as either a
 // bare targetless permission or `permission=<placeholder>` matching the grammar
 // (never concrete example targets), and substituting valid values for the
 // placeholders must pass parseAddArgs and grants.ParsePair.
@@ -593,7 +593,7 @@ func TestCapabilitiesRenderRealFixtureCatalogPlaceholdersAndSyntax(t *testing.T)
 
 // bx add must refuse any pair that still contains an unfilled catalog
 // placeholder token (even when other placeholders in the same pair are filled),
-// exiting with usage status 2 before contacting Bxtion.
+// exiting with usage status 2 before contacting Baxter.
 func TestAddRefusesCatalogPlaceholdersBeforeGateway(t *testing.T) {
 	cases := []struct {
 		name string
@@ -640,7 +640,7 @@ func TestAddRefusesCatalogPlaceholdersBeforeGateway(t *testing.T) {
 	var gwHits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gwHits.Add(1)
-		http.Error(w, "unexpected Bxtion contact", http.StatusInternalServerError)
+		http.Error(w, "unexpected Baxter contact", http.StatusInternalServerError)
 	}))
 	defer srv.Close()
 
@@ -723,7 +723,7 @@ func TestAddRefusesCatalogPlaceholdersBeforeGateway(t *testing.T) {
 	}
 
 	if gwHits.Load() != 0 {
-		t.Fatalf("Bxtion was contacted %d times for placeholder arguments, want 0", gwHits.Load())
+		t.Fatalf("Baxter was contacted %d times for placeholder arguments, want 0", gwHits.Load())
 	}
 	if ipHits.Load() != 0 {
 		t.Fatalf("auto source-IP lookup was called %d times for placeholder arguments, want 0", ipHits.Load())

@@ -71,7 +71,7 @@ func TestReloadAppliesUISessionLifetime(t *testing.T) {
 	expectReloadError(t, f.gateway, f.encrypted(t, moved), "status-page configuration change requires restart")
 }
 
-// TestLockedStartupUsesUISessionLifetime checks that a locked Bxtion instance reads
+// TestLockedStartupUsesUISessionLifetime checks that a locked Baxter instance reads
 // status-page.session from the cleartext bootstrap: sign-in while locked
 // gets the configured maximum, and so does sign-in after unlock.
 func TestLockedStartupUsesUISessionLifetime(t *testing.T) {
@@ -96,7 +96,7 @@ func TestLockedStartupUsesUISessionLifetime(t *testing.T) {
 		gw.shutdown(ctx)
 	})
 	if !gw.svc.IsLocked() {
-		t.Fatal("Bxtion started unlocked")
+		t.Fatal("Baxter started unlocked")
 	}
 	client := newStatusHTTPClient(t, caPEM)
 	defer client.CloseIdleConnections()

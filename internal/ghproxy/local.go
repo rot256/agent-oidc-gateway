@@ -25,7 +25,7 @@ import (
 type Relay func(context.Context, string, *http.Request) (*http.Response, error)
 
 // PlaceholderToken satisfies gh without identifying or authorizing an agent.
-const PlaceholderToken = "bxtion-placeholder"
+const PlaceholderToken = "baxter-placeholder"
 
 // Invocation owns all intercepting TLS material and the loopback listener.
 type Invocation struct {
@@ -93,7 +93,7 @@ func Start(ctx context.Context, until time.Time, relay Relay) (*Invocation, erro
 	return p, nil
 }
 
-// TokenGrantMissing reports whether Bxtion refused a request for lack of blanket GitHub access.
+// TokenGrantMissing reports whether Baxter refused a request for lack of blanket GitHub access.
 func (p *Invocation) TokenGrantMissing() bool {
 	return p.tokenGrantMissing.Load()
 }
@@ -176,7 +176,7 @@ func (p *Invocation) serve(w http.ResponseWriter, req *http.Request, host string
 	}
 	resp, err := relay(req.Context(), host, req)
 	if err != nil {
-		wire.Reject(w, http.StatusBadGateway, errcode.UpstreamError, "Could not reach Bxtion’s GitHub proxy.")
+		wire.Reject(w, http.StatusBadGateway, errcode.UpstreamError, "Could not reach Baxter’s GitHub proxy.")
 		return
 	}
 	defer resp.Body.Close()

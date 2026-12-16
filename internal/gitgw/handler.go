@@ -319,21 +319,21 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			"result", "rejected",
 			"reason", auditlog.DenialShuttingDown,
 		)
-		failExec(req, "Bxtion: shutting down\n")
+		failExec(req, "Baxter: shutting down\n")
 		_ = req.Channel.Close()
 		return
 	}
 	defer h.wg.Done()
 	// Do not impose a wall-clock operation timeout on relayed clones, fetches,
 	// or pushes; GitHub's own limits apply, while opCtx cancels immediately on
-	// agent disconnect (ctx), grant/session revocation, or Bxtion shutdown.
+	// agent disconnect (ctx), grant/session revocation, or Baxter shutdown.
 	// The operation holds every grant it is authorized under until it ends.
 	opCtx, endOperation := credservice.WithOperation(ctx)
 	defer endOperation()
 	opCtx, cancelOp := context.WithCancel(opCtx)
 	defer cancelOp()
-	// endOp ends the operation from Bxtion's side (grant or session
-	// ended, Bxtion shutting down): it drops the agent's connection first,
+	// endOp ends the operation from Baxter's side (grant or session
+	// ended, Baxter shutting down): it drops the agent's connection first,
 	// then cancels the operation, which closes the upstream. Cancelling first
 	// lets the relay end the agent's session with an exit status over a
 	// connection that is still open, which an SSH client takes for the
@@ -376,7 +376,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			"result", "rejected",
 			"reason", auditlog.DenialLFSUnsupported,
 		)
-		failExec(req, "Bxtion: Git LFS is not supported; git fetch and push work, LFS objects do not\n")
+		failExec(req, "Baxter: Git LFS is not supported; git fetch and push work, LFS objects do not\n")
 		return
 	}
 	if err != nil {
@@ -385,7 +385,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			"result", "rejected",
 			"reason", auditlog.DenialInvalidCommand,
 		)
-		failExec(req, "Bxtion: invalid git command\n")
+		failExec(req, "Baxter: invalid git command\n")
 		return
 	}
 
@@ -396,7 +396,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			"result", "rejected",
 			"reason", auditlog.DenialInvalidGitProtocol,
 		)
-		failExec(req, "Bxtion: invalid GIT_PROTOCOL\n")
+		failExec(req, "Baxter: invalid GIT_PROTOCOL\n")
 		return
 	}
 
@@ -424,7 +424,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		// Not admitted yet: refuse with the reason, like every other
 		// admission refusal. Once admitted, a session or grant that ends
 		// drops the connection instead.
-		failExec(req, "Bxtion: session ended\n")
+		failExec(req, "Baxter: session ended\n")
 		return
 	}
 
@@ -476,7 +476,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			"result", "denied",
 			"reason", auditlog.DenialConfigChanged,
 		)
-		failExec(req, "Bxtion: Git configuration changed; retry\n")
+		failExec(req, "Baxter: Git configuration changed; retry\n")
 		return
 	}
 
@@ -611,7 +611,7 @@ func (h *Handler) verifyRepoIdentity(ctx context.Context, req sshgw.GitExecReque
 			"result", "denied",
 			"reason", auditlog.DenialConfigChanged,
 		)
-		h.failOp(req, auth, "Bxtion: Git configuration changed; retry\n")
+		h.failOp(req, auth, "Baxter: Git configuration changed; retry\n")
 		return false
 	}
 	perm := githubpolicy.PermContentsRead
@@ -810,7 +810,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		var drainDone chan struct{}
 		if drainStdin {
 			// Drain any pack bytes the agent sends until its EOF or operation
-			// cancellation (disconnect, revocation, or Bxtion shutdown) so git
+			// cancellation (disconnect, revocation, or Baxter shutdown) so git
 			// finishes pack-objects and reads our report-status cleanly instead of
 			// hitting SIGPIPE.
 			drainDone = make(chan struct{})
@@ -893,7 +893,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	// 2. Re-check session liveness, per-ref grants, repository identity, and
 	// live configuration snapshot before forwarding anything to GitHub.
 	if _, live := h.auth.SessionLive(req.SessionID); !live {
-		msg := "Bxtion: session ended"
+		msg := "Baxter: session ended"
 		updates := parsedPush.Updates()
 		refusePush("", "denied", auditlog.DenialSessionNotLive, len(updates), parsedPush.Caps, denyAllUpdates(updates, auditlog.DenialSessionNotLive, msg), msg, true)
 		return
@@ -916,7 +916,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	}
 
 	if !h.configStillCurrent() {
-		msg := "Bxtion: Git configuration changed; retry"
+		msg := "Baxter: Git configuration changed; retry"
 		updates := parsedPush.Updates()
 		refusePush(repoSlug, "denied", auditlog.DenialConfigChanged, len(updates), parsedPush.Caps, denyAllUpdates(updates, auditlog.DenialConfigChanged, msg), msg, true)
 		return
@@ -930,7 +930,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		// upstream, as when it ends later (below), so the refusal never
 		// reaches the agent over a live connection as the push's result.
 		dropAgent()
-		msg := "Bxtion: Git grant ended; retry"
+		msg := "Baxter: Git grant ended; retry"
 		updates := parsedPush.Updates()
 		refusePush(repoSlug, "denied", auditlog.DenialGrantEnded, len(updates), parsedPush.Caps, denyAllUpdates(updates, auditlog.DenialGrantEnded, msg), msg, true)
 		return
@@ -1053,9 +1053,9 @@ func gitRelayFailureMessage(reason sshgw.RelayFailure, logID string) string {
 	case sshgw.RelayFailureNoExitStatus:
 		what = "GitHub did not report one exit status for the command"
 	default:
-		what = "Bxtion could not confirm the command's result with GitHub"
+		what = "Baxter could not confirm the command's result with GitHub"
 	}
-	return "Bxtion: " + what + " (log " + logID + ")\n"
+	return "Baxter: " + what + " (log " + logID + ")\n"
 }
 
 // asyncRelayMaxQueuedBytes caps the memory buffered between upstream reads and
@@ -1249,11 +1249,11 @@ func writeRelayBytes(dst io.Writer, p []byte) error {
 func classifyPushParseError(err error) (reason auditlog.DenialCode, msg string) {
 	switch {
 	case errors.Is(err, ErrPushCommandListTooLarge):
-		return PushReasonCommandListTooLarge, "Bxtion: " + err.Error()
+		return PushReasonCommandListTooLarge, "Baxter: " + err.Error()
 	case errors.Is(err, ErrPushUnsupportedSection):
-		return auditlog.DenialUnsupportedPushSection, "Bxtion: " + err.Error()
+		return auditlog.DenialUnsupportedPushSection, "Baxter: " + err.Error()
 	default:
-		return auditlog.DenialMalformedRefUpdates, "Bxtion: " + err.Error()
+		return auditlog.DenialMalformedRefUpdates, "Baxter: " + err.Error()
 	}
 }
 
@@ -1277,30 +1277,30 @@ func authFailure(err error) (auditlog.DenialCode, string) {
 	var autoRL *credservice.AutoDecideRateLimitError
 	switch {
 	case errors.As(err, &autoRL):
-		return auditlog.DenialLimitReached, "Bxtion: " + autoRL.Error()
+		return auditlog.DenialLimitReached, "Baxter: " + autoRL.Error()
 	case errors.Is(err, credservice.ErrStandingLimit):
-		return auditlog.DenialLimitReached, "Bxtion: standing access limit reached: every standing access record of this identity is in use; retry when one of its operations or bearers ends"
+		return auditlog.DenialLimitReached, "Baxter: standing access limit reached: every standing access record of this identity is in use; retry when one of its operations or bearers ends"
 	case errors.Is(err, credservice.ErrActiveIdentityLimit):
-		return auditlog.DenialLimitReached, "Bxtion: this client has too many active identities; release unused access and retry"
+		return auditlog.DenialLimitReached, "Baxter: this client has too many active identities; release unused access and retry"
 	case errors.Is(err, credservice.ErrConfigChanged):
-		return auditlog.DenialConfigChanged, "Bxtion: Git configuration changed; retry"
+		return auditlog.DenialConfigChanged, "Baxter: Git configuration changed; retry"
 	case errors.Is(err, credservice.ErrInvalidSession), errors.Is(err, credservice.ErrClosed):
-		return auditlog.DenialSessionNotLive, "Bxtion: session ended"
+		return auditlog.DenialSessionNotLive, "Baxter: session ended"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return auditlog.DenialInterrupted, "Bxtion: access check interrupted; retry"
+		return auditlog.DenialInterrupted, "Baxter: access check interrupted; retry"
 	case errors.Is(err, credservice.ErrAccessDenied):
-		return auditlog.DenialAccessDenied, "Bxtion: access denied"
+		return auditlog.DenialAccessDenied, "Baxter: access denied"
 	default:
-		return auditlog.DenialAccessCheckFailed, "Bxtion: could not check access; retry"
+		return auditlog.DenialAccessCheckFailed, "Baxter: could not check access; retry"
 	}
 }
 
 // repoFailure is the log reason and the agent's message for a repository
-// Bxtion could not use. exec is set when the message ends the exec
+// Baxter could not use. exec is set when the message ends the exec
 // before git says anything: a repository GitHub does not show then gets
 // GitHub's own words, so git prints exactly what it prints for GitHub
 // itself. Inside a push, where the message is a per-ref "ng" reason, it
-// is Bxtion's.
+// is Baxter's.
 func repoFailure(err error, cause credservice.RepositoryCause, owner, repo string, exec bool) (auditlog.DenialCode, string) {
 	slug := owner + "/" + repo
 	switch cause {
@@ -1308,22 +1308,22 @@ func repoFailure(err error, cause credservice.RepositoryCause, owner, repo strin
 		if exec {
 			return auditlog.DenialRepoNotFound, "ERROR: Repository not found."
 		}
-		return auditlog.DenialRepoNotFound, "Bxtion: GitHub repository " + slug + " was not found, or Bxtion's GitHub credential cannot access it"
+		return auditlog.DenialRepoNotFound, "Baxter: GitHub repository " + slug + " was not found, or Baxter's GitHub credential cannot access it"
 	case credservice.RepositoryLookupFailed:
-		return auditlog.DenialRepoLookupFailed, "Bxtion: could not check GitHub repository " + slug + " with GitHub; retry"
+		return auditlog.DenialRepoLookupFailed, "Baxter: could not check GitHub repository " + slug + " with GitHub; retry"
 	case credservice.RepositoryRateLimited:
-		msg := "Bxtion: GitHub is rate limiting Bxtion's GitHub credential"
+		msg := "Baxter: GitHub is rate limiting Baxter's GitHub credential"
 		var limited *githubpolicy.RateLimitError
 		if errors.As(err, &limited) {
 			msg += "; retry after " + limited.RetryAfter.String()
 		}
 		return auditlog.DenialRateLimited, msg
 	case credservice.RepositoryMoved:
-		return auditlog.DenialRepositoryMoved, "Bxtion: GitHub reports that this repository was renamed or transferred; use its current name"
+		return auditlog.DenialRepositoryMoved, "Baxter: GitHub reports that this repository was renamed or transferred; use its current name"
 	case credservice.RepositoryLookupRefused:
-		return auditlog.DenialUpstreamForbidden, "Bxtion: GitHub refused the repository lookup: Bxtion's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit; retrying immediately will not help"
+		return auditlog.DenialUpstreamForbidden, "Baxter: GitHub refused the repository lookup: Baxter's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit; retrying immediately will not help"
 	default:
-		return auditlog.DenialRepositoryIdentityChanged, "Bxtion: GitHub repository " + slug + " is no longer the repository the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with bx rm and request it again with bx add"
+		return auditlog.DenialRepositoryIdentityChanged, "Baxter: GitHub repository " + slug + " is no longer the repository the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with bx rm and request it again with bx add"
 	}
 }
 
@@ -1333,7 +1333,7 @@ func repoFailure(err error, cause credservice.RepositoryCause, owner, repo strin
 // still holds. There is no grant to remove: the agent checks that the name
 // still means the repository it wants, and retries.
 func repoChangedDuringOp(owner, repo string) (auditlog.DenialCode, string) {
-	return auditlog.DenialRepositoryIdentityChanged, "Bxtion: GitHub repository " + owner + "/" + repo + " changed during this operation (deleted and recreated, or another repository took its name); check that it is still the repository you mean, then retry"
+	return auditlog.DenialRepositoryIdentityChanged, "Baxter: GitHub repository " + owner + "/" + repo + " changed during this operation (deleted and recreated, or another repository took its name); check that it is still the repository you mean, then retry"
 }
 
 func firstDeniedMessage(decisions []pushRefDecision) string {
@@ -1342,7 +1342,7 @@ func firstDeniedMessage(decisions []pushRefDecision) string {
 			return d.Message
 		}
 	}
-	return "Bxtion: push rejected"
+	return "Baxter: push rejected"
 }
 
 func gitPushAuthFailure(
@@ -1369,7 +1369,7 @@ func gitPushAuthFailure(
 			return code, denyAllUpdates(updates, code, msg), msg
 		}
 		reason = auditlog.DenialAccessDenied
-		msg = "Bxtion: access denied"
+		msg = "Baxter: access denied"
 		type refDenial struct {
 			reason auditlog.DenialCode
 			msg    string
@@ -1424,7 +1424,7 @@ func gitPushAuthFailure(
 		decisions = denyAllUpdates(updates, reason, msg)
 		return reason, decisions, msg
 	}
-	msg = "Bxtion: identity branch prefix changed; retry"
+	msg = "Baxter: identity branch prefix changed; retry"
 	return auditlog.DenialBranchPrefixMismatch, denyAllUpdates(updates, auditlog.DenialBranchPrefixMismatch, msg), msg
 }
 

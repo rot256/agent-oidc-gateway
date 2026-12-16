@@ -12,7 +12,7 @@ import (
 
 var (
 	// ErrGitHubRequestTooLarge indicates the JSON-encoded request body exceeds
-	// Bxtion's 256 KiB limit (including JSON escaping).
+	// Baxter's 256 KiB limit (including JSON escaping).
 	ErrGitHubRequestTooLarge = errors.New("encoded request exceeds 256 KiB limit")
 	// ErrInvalidUTF8 indicates a JSON request payload contains invalid UTF-8 bytes.
 	ErrInvalidUTF8 = errors.New("request contains invalid UTF-8")
@@ -65,7 +65,7 @@ func FormatGitHubAPIError(err error) string {
 	if errors.As(err, &apiErr) {
 		msg := apiErr.Error() // safe by construction
 		if apiErr.Status == http.StatusNotFound && apiErr.Code == errcode.NotFound {
-			msg = "Bxtion error (404 not_found): GitHub target not found"
+			msg = "Baxter error (404 not_found): GitHub target not found"
 		}
 		if apiErr.Status == http.StatusTooManyRequests && apiErr.RetryAfter > 0 {
 			msg = fmt.Sprintf("%s (retry after %ds)", msg, apiErr.RetryAfter)

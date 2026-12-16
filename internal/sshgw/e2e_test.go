@@ -487,8 +487,8 @@ func TestSSHBoxEndToEnd(t *testing.T) {
 			user     string
 			wantHint string
 		}{
-			{"box2+" + target.User, "missing ssh:box2:" + target.User + ":exec box2; Bxtion policy does not allow it: ask the human\n"},
-			{"box1+other", "missing ssh:box1:other:exec box1; Bxtion policy does not allow it: ask the human\n"},
+			{"box2+" + target.User, "missing ssh:box2:" + target.User + ":exec box2; Baxter policy does not allow it: ask the human\n"},
+			{"box1+other", "missing ssh:box1:other:exec box1; Baxter policy does not allow it: ask the human\n"},
 		} {
 			c, err := dialGateway(tc.user, nil, nil)
 			if err != nil {

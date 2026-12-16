@@ -32,9 +32,9 @@ func buildRunGW(t *testing.T, root string) string {
 	return gw
 }
 
-// runTestEnv is gw's environment for a test Bxtion. home is in the
+// runTestEnv is gw's environment for a test Baxter. home is in the
 // test's temporary directory; gw's upward search for a workspace stops at
-// home's parent, so a bx run against the test Bxtion never finds the .gw
+// home's parent, so a bx run against the test Baxter never finds the .gw
 // of a directory enclosing the test's temporary directory (such as the
 // caller's own workspace when TMPDIR lies inside it).
 func runTestEnv(home string, gateway lifecycle) []string {
@@ -141,7 +141,7 @@ func TestIntegrationRunForwarding(t *testing.T) {
 
 	grant("token:use="+selector, "cloudflare:dns=example.com", "hcloud:read=fixture")
 
-	// Count actual bearer mints via audit events; gw asks Bxtion to reuse
+	// Count actual bearer mints via audit events; gw asks Baxter to reuse
 	// live bearers instead of deleting them after each run.
 	issuedBearers := func() int {
 		return strings.Count(f.log.String(), `"msg":"bearer_issued"`)
@@ -197,7 +197,7 @@ test -n "$V_BX_URL" && test "${V_BX_CA_FILE-unset}" = unset &&
 	if project.code != 0 || !strings.HasPrefix(project.out, bearer.HetznerPrefix) || len(project.out) != bearer.HetznerLength {
 		t.Fatal("bx hcloud did not hand off a project bearer")
 	}
-	// Bearers are retained by Bxtion until expiry (no client-side delete).
+	// Bearers are retained by Baxter until expiry (no client-side delete).
 	f.request(t, f.plain, http.MethodGet, "/hcloud/fixture/v1/servers", project.out, http.StatusOK)
 
 	startIssued := issuedBearers()
@@ -278,7 +278,7 @@ test -n "$V_BX_URL" && test "${V_BX_CA_FILE-unset}" = unset &&
 
 // TestRunForwardConsumer is the process bx run starts in
 // TestIntegrationRunForwarding. It runs under the package's isolation guard
-// like any test, so it learns Bxtion origin from GW_RUN_TEST_ORIGIN,
+// like any test, so it learns Baxter origin from GW_RUN_TEST_ORIGIN,
 // which the guard leaves alone, rather than from BX_ORIGIN.
 func TestRunForwardConsumer(t *testing.T) {
 	mode := os.Getenv("GW_RUN_TEST_CHILD")

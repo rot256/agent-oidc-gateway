@@ -13,10 +13,10 @@ bx gh pr list -R OWNER/REPO
 bx gh issue view 7 -R OWNER/REPO
 ```
 
-Bxtion checks each request and attaches its GitHub credential upstream.
+Baxter checks each request and attaches its GitHub credential upstream.
 The CLI receives a synthetic token. Extensions and child processes can use the same proxy during the invocation. Browser launches lose the proxy settings.
 
-Bxtion checks each API request separately. Repository permissions apply to
+Baxter checks each API request separately. Repository permissions apply to
 `OWNER/REPO`. For example, creating a PR can require both a metadata read and
 a PR write. A PR write grant covers the repository, including other PRs.
 
@@ -33,7 +33,7 @@ a PR write. A PR write grant covers the repository, including other PRs.
 
 Under an approved intent, run the command directly. A dispatch requires its
 own decision for the exact workflow, ref and inputs. A rerun decision cannot
-authorize it. For `bx git push`, Bxtion checks each destination ref and requests
+authorize it. For `bx git push`, Baxter checks each destination ref and requests
 automatic access for the exact target, such as
 `github:contents:write=OWNER/REPO@agent/alice/fix`.
 
@@ -74,8 +74,8 @@ Under the usual policy the four GitHub read permissions (also defined as the
 
 ## `bx git`
 
-Use `bx git <args>` for the SSH relay and Bxtion signing. GitHub URLs
-(`https://github.com/...`, `git@github.com:...`) are routed through Bxtion
+Use `bx git <args>` for the SSH relay and Baxter signing. GitHub URLs
+(`https://github.com/...`, `git@github.com:...`) are routed through Baxter
 for the invocation. With a `github:full` grant, see [Native GitHub
 tools](#native-github-tools) for Git over HTTPS. Other remotes use your own
 transport. With `BX_ORIGIN` and a bootstrap token set, `bx git` enrolls once
@@ -85,26 +85,26 @@ run locally. While routing is active,
 `git remote -v` shows `ssh://git@bx.invalid/`.
 
 Push refusals show per ref, for example
-`! [remote rejected] feat/x -> feat/x (Bxtion: access denied: missing github:contents:write OWNER/REPO@feat/x; run: bx add 'github:contents:write=OWNER/REPO@feat/x')`.
+`! [remote rejected] feat/x -> feat/x (Baxter: access denied: missing github:contents:write OWNER/REPO@feat/x; run: bx add 'github:contents:write=OWNER/REPO@feat/x')`.
 
 When policy would refuse that pair, the refusal says so and names your own
 branches instead (push there, or ask the human). Under the usual policy they
 are standing access, so no `bx add` is needed, for example
-`! [remote rejected] HEAD -> main (Bxtion: access denied: missing github:contents:write OWNER/REPO@main; Bxtion policy does not allow it: ask the human, or use github:contents:write OWNER/REPO@agent/<name>/* instead (standing access: no bx add needed))`.
+`! [remote rejected] HEAD -> main (Baxter: access denied: missing github:contents:write OWNER/REPO@main; Baxter policy does not allow it: ask the human, or use github:contents:write OWNER/REPO@agent/<name>/* instead (standing access: no bx add needed))`.
 
 Refs outside `refs/heads/` and `refs/tags/` are always refused. Deletes need
 `delete`; tags need a `@tag:` grant, moving a tag needs `update`. Force pushes
-and file-path rules are GitHub's (rulesets), not Bxtion's.
+and file-path rules are GitHub's (rulesets), not Baxter's.
 
 When the grant ends during a fetch or push (a human revokes it, `bx rm`, or it
-expires) or your session ends, Bxtion drops the connection and `bx git`
+expires) or your session ends, Baxter drops the connection and `bx git`
 prints `Connection to github.com closed by remote host.`. git's result
 depends on how far it got: dropped early it prints
 `fatal: Could not read from remote repository.` and exits 128; later it may
 exit 1 or even 0. Add the grant again with `bx add` and retry.
 
-Git LFS is not supported: Bxtion relays git objects only. git-lfs's SSH
-commands are refused (`Git LFS is not supported through Bxtion: git
+Git LFS is not supported: Baxter relays git objects only. git-lfs's SSH
+commands are refused (`Git LFS is not supported through Baxter: git
 fetch and push work, LFS objects do not`), so LFS downloads and uploads fail.
 To clone or fetch without LFS content, run
 `GIT_LFS_SKIP_SMUDGE=1 bx git clone ...`; LFS-tracked files stay pointer

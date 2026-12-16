@@ -41,9 +41,9 @@ func waitOutageStatus(t *testing.T, budget time.Duration, poll httpRoundTripFunc
 	return err
 }
 
-const waitShuttingDownBody = `{"error":{"code":"shutting_down","message":"Bxtion is shutting down."}}`
+const waitShuttingDownBody = `{"error":{"code":"shutting_down","message":"Baxter is shutting down."}}`
 
-// Slow answers from a Bxtion instance shutting down count against the outage budget
+// Slow answers from a Baxter instance shutting down count against the outage budget
 // along with the pauses between polls.
 func TestWaitOutageBudgetIsWallClock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -62,7 +62,7 @@ func TestWaitOutageBudgetIsWallClock(t *testing.T) {
 			return waitOutageResponse(http.StatusServiceUnavailable, waitShuttingDownBody), nil
 		})
 		if elapsed := time.Since(start); !errors.Is(err, ErrGatewayShuttingDown) || elapsed != budget || polls != 2 {
-			t.Fatalf("wait = %v after %v and %d polls, want Bxtion shutting down after %v and 2 polls", err, elapsed, polls, budget)
+			t.Fatalf("wait = %v after %v and %d polls, want Baxter shutting down after %v and 2 polls", err, elapsed, polls, budget)
 		}
 	})
 }
@@ -84,7 +84,7 @@ func TestWaitCutOffPollReportsOutage(t *testing.T) {
 			return waitOutageResponse(http.StatusOK, ""), nil
 		})
 		if !errors.Is(err, ErrGatewayShuttingDown) || polls != 2 {
-			t.Fatalf("wait = %v after %d polls, want Bxtion shutting down after 2", err, polls)
+			t.Fatalf("wait = %v after %d polls, want Baxter shutting down after 2", err, polls)
 		}
 	})
 }
@@ -104,7 +104,7 @@ func TestWaitRetriesRestartLateInLongPoll(t *testing.T) {
 			return waitOutageResponse(http.StatusNotFound, `{"error":{"code":"request_not_found","message":"Request not found."}}`), nil
 		})
 		if !errors.Is(err, ErrPendingRequestLost) || polls != 2 {
-			t.Fatalf("wait = %v after %d polls, want the restarted Bxtion's lost request after 2", err, polls)
+			t.Fatalf("wait = %v after %d polls, want the restarted Baxter's lost request after 2", err, polls)
 		}
 	})
 }

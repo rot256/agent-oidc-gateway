@@ -16,11 +16,11 @@ import (
 func printGitUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: bx git [<git args>]")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Run git with transient Bxtion routing for GitHub remotes over SSH.")
-	fmt.Fprintln(w, "Use `bx git` for Bxtion repositories; nothing is written to repository")
+	fmt.Fprintln(w, "Run git with transient Baxter routing for GitHub remotes over SSH.")
+	fmt.Fprintln(w, "Use `bx git` for Baxter repositories; nothing is written to repository")
 	fmt.Fprintln(w, "config, and invoking the native `git` binary outside a wrapped `bx git`")
 	fmt.Fprintln(w, "environment uses its normal transport and your own credentials (never")
-	fmt.Fprintln(w, "Bxtion credentials). When a `git -> bx` wrapper symlink is earlier in")
+	fmt.Fprintln(w, "Baxter credentials). When a `git -> bx` wrapper symlink is earlier in")
 	fmt.Fprintln(w, "PATH, bare `git` invokes `bx git`; call the native binary path or omit the")
 	fmt.Fprintln(w, "wrapper directory from PATH to bypass it.")
 	fmt.Fprintln(w, "")
@@ -44,16 +44,16 @@ func printGitUsage(w io.Writer) {
 	fmt.Fprintln(w, "bx never sets gpg.format, gpg.ssh.defaultKeyCommand, user.signingKey,")
 	fmt.Fprintln(w, "user.name, user.email, commit.gpgSign, tag.gpgSign, or push.gpgSign.")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Bxtion commit and tag signing is a one-time opt-in in your own git config:")
+	fmt.Fprintln(w, "Baxter commit and tag signing is a one-time opt-in in your own git config:")
 	fmt.Fprintln(w, "  git config --global gpg.format ssh")
-	fmt.Fprintln(w, "  git config --global user.signingKey bx:bxtion")
+	fmt.Fprintln(w, "  git config --global user.signingKey bx:baxter")
 	fmt.Fprintln(w, "Add \"git config --global commit.gpgSign true\" or \"tag.gpgSign true\" to sign")
 	fmt.Fprintln(w, "automatically (commits need sign:commit; tags need sign:tag).")
 	fmt.Fprintln(w, "Without that setup, bx git signs like plain git (or not at all), and")
 	fmt.Fprintln(w, "your own ssh key, gpg.ssh.program, openpgp, and x509 setups work")
-	fmt.Fprintln(w, "unchanged with zero Bxtion calls. Run \"bx caps --full\" for the setup line")
-	fmt.Fprintln(w, "and signing_public_key. A real file named bx:bxtion in cwd is shadowed")
-	fmt.Fprintln(w, "by the sentinel (use ./bx:bxtion). Signed pushes are not supported.")
+	fmt.Fprintln(w, "unchanged with zero Baxter calls. Run \"bx caps --full\" for the setup line")
+	fmt.Fprintln(w, "and signing_public_key. A real file named bx:baxter in cwd is shadowed")
+	fmt.Fprintln(w, "by the sentinel (use ./bx:baxter). Signed pushes are not supported.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Run \"bx docs git\" for full Git and signing documentation.")
 }
@@ -133,9 +133,9 @@ func runGitSSHHelper(ctx context.Context, sshArgs []string, opts cliOptions) exi
 			return exitSSHError
 		}
 		if errors.Is(err, gwclient.ErrSSHConnectionClosed) {
-			// Bxtion dropped the connection (the grant or session
+			// Baxter dropped the connection (the grant or session
 			// ended mid-operation): OpenSSH's wording and status, as git
-			// over ssh to GitHub shows it. Bxtion relays only GitHub.
+			// over ssh to GitHub shows it. Baxter relays only GitHub.
 			fmt.Fprint(opts.stderr, "Connection to github.com closed by remote host.\r\n")
 			return exitCode(res.ExitCode)
 		}

@@ -13,9 +13,9 @@ import (
 )
 
 // runIntegrationGatewayPortsHeld reproduces the CI flake where another process
-// bound a Bxtion port after the test picked it but before Bxtion
-// started, so Bxtion failed with "listen status page failed". Here the
-// other process deterministically tries to take both ports first; Bxtion
+// bound a Baxter port after the test picked it but before Baxter
+// started, so Baxter failed with "listen status page failed". Here the
+// other process deterministically tries to take both ports first; Baxter
 // must still come up on them.
 func runIntegrationGatewayPortsHeld(t *testing.T, bin string, pki *e2ePKI, issuer string) {
 	t.Helper()
@@ -29,12 +29,12 @@ func runIntegrationGatewayPortsHeld(t *testing.T, bin string, pki *e2ePKI, issue
 		squatter, err := net.Listen("tcp", addr)
 		if err == nil {
 			t.Cleanup(func() { _ = squatter.Close() })
-			t.Errorf("another process bound Bxtion address %s before Bxtion started", addr)
+			t.Errorf("another process bound Baxter address %s before Baxter started", addr)
 		}
 	}
 
 	plain := f.yaml(issuer, "gateway-enrollment", "groups", "idp:ops", "unlock: [\"idp:ops\"]\n", enrolled.Namespace(t, time.Now()), enrolled.Token, "")
-	path := filepath.Join(t.TempDir(), "bxtion.yaml")
+	path := filepath.Join(t.TempDir(), "baxter.yaml")
 	enrolled.WritePrivateFile(t, path, encryptSOPSConfig(t, []byte(plain), []string{testSymRecipient}, map[string]string{testSymRecipient: lifecyclePassphrase}))
 	proc := startGatewayProcess(t, bin, f, path, []string{testSymRecipient}, "")
 	defer proc.stop()

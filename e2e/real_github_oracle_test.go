@@ -49,7 +49,7 @@ const (
 )
 
 // realGitHubGatewayEnv constructs a minimal explicit environment for a
-// real-GitHub Bxtion subprocess so it never inherits CI tokens, keys, or
+// real-GitHub Baxter subprocess so it never inherits CI tokens, keys, or
 // ambient overrides from the parent test process.
 func realGitHubGatewayEnv(homeDir, tmpDir, combinedCAFile string) []string {
 	env := []string{
@@ -96,7 +96,7 @@ func filteredParentEnv(parentEnv []string) []string {
 }
 
 // allCanarySecretMarkers returns every secret value and private-key marker that
-// must never appear in Bxtion logs or failure diagnostics.
+// must never appear in Baxter logs or failure diagnostics.
 func allCanarySecretMarkers(envCfg realGitHubEnvConfig, extra ...string) []string {
 	out := []string{
 		envCfg.githubToken,

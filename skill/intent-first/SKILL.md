@@ -1,13 +1,13 @@
 ---
 name: bx-github-ssh-cloud-access
-description: "How to get credentials and remote access through Bxtion's `bx` client by describing the task once as an intent: GitHub repositories, pull requests, issues and CI, git push and commit signing, SSH to configured boxes, AWS, Cloudflare, Hetzner and secrets. Use whenever a task needs any of these."
+description: "How to get credentials and remote access through Baxter's `bx` client by describing the task once as an intent: GitHub repositories, pull requests, issues and CI, git push and commit signing, SSH to configured boxes, AWS, Cloudflare, Hetzner and secrets. Use whenever a task needs any of these."
 ---
 
 # Using `bx`, intent first
 
-You hold no credentials. Bxtion holds them. Instead of asking for each
+You hold no credentials. Baxter holds them. Instead of asking for each
 permission, you describe your task once. A human approves that description
-(your intent), and Bxtion then decides the individual requests you make while
+(your intent), and Baxter then decides the individual requests you make while
 working on it.
 
 ## 1. Describe your task
@@ -24,7 +24,7 @@ open a pull request and answer review comments."
 
 For a longer plan, pipe it in: `bx intent < plan.md`.
 
-If no automatic rules apply to you, Bxtion disables intents. Use `bx add`
+If no automatic rules apply to you, Baxter disables intents. Use `bx add`
 for each permission instead
 (see [Requests and refusals](references/requests.md)).
 
@@ -42,7 +42,7 @@ least 60 seconds). If the human declines, report it and stop.
 
 ## 3. Work
 
-Once approved, just use your tools. Bxtion decides each request against your
+Once approved, just use your tools. Baxter decides each request against your
 intent; you do not need `bx add` for things your intent covers.
 
 ```sh
@@ -56,7 +56,7 @@ bx gh pr list -R acme/widgets
 
 Native `gh` supports scoped issue and PR creation, comments and reruns.
 For workflow dispatch, the operator must allow the exact workflow ID, ref
-and inputs. Bxtion can then evaluate that dispatch under your intent.
+and inputs. Baxter can then evaluate that dispatch under your intent.
 The same intent flow applies to `bx ssh`, `bx aws`, `bx cf`, `bx hcloud` and
 `bx run` with secrets.
 
@@ -76,7 +76,7 @@ The same intent flow applies to `bx ssh`, `bx aws`, `bx cf`, `bx hcloud` and
   approves exactly what you wrote.
 - An intent ends when its lifetime ends or the human revokes it; grants made
   under it end with it. Start a new `bx intent` for a new task.
-- Never print, copy or commit Bxtion state (`BX_DIR` or `.bx/`), bearer values
+- Never print, copy or commit Baxter state (`BX_DIR` or `.bx/`), bearer values
   or raw secret values.
 
 ## References

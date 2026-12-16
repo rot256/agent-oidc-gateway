@@ -41,7 +41,7 @@ var ErrStoredSecretGone = errors.New("the stored secret in this request has been
 
 // storedSecret is a secret an agent stored with gw tokenize. It belongs to
 // no identity: it lives until it is deleted under a token:delete grant or
-// on the owner UI (or Bxtion restarts or locks), whatever happens to
+// on the owner UI (or Baxter restarts or locks), whatever happens to
 // the identity that stored it. Every use goes through a grant on its
 // reference; the creator only gets its first grants without approval.
 type storedSecret struct {
@@ -199,7 +199,7 @@ func (c *memoryCore) removeStoredLocked(sec *storedSecret, now time.Time) {
 	}
 }
 
-// clearAllStoredLocked wipes every stored secret when Bxtion locks or
+// clearAllStoredLocked wipes every stored secret when Baxter locks or
 // shuts down: they are held in memory only.
 func (c *memoryCore) clearAllStoredLocked() {
 	for id, sec := range c.stored {
@@ -303,7 +303,7 @@ func (c *memoryCore) serveTokenize(w http.ResponseWriter, r *http.Request, ident
 	if c.storedBytes+len(storedValue) > c.maxStoredBytes ||
 		c.storedBytesByClient[client]+len(storedValue) > c.maxStoredBytesForClientLocked() {
 		c.unlock()
-		return writeControlError(w, http.StatusTooManyRequests, errcode.TokenizeCapacity, "The stored secret memory cap for this client or Bxtion has been reached. Delete unused secrets with \"bx tokenize --delete\", or ask the human to delete them on the Stored secrets page, and try again.", nil)
+		return writeControlError(w, http.StatusTooManyRequests, errcode.TokenizeCapacity, "The stored secret memory cap for this client or Baxter has been reached. Delete unused secrets with \"bx tokenize --delete\", or ask the human to delete them on the Stored secrets page, and try again.", nil)
 	}
 	owner := identity.ID()
 	usage := c.storedByCreator[owner]
@@ -317,7 +317,7 @@ func (c *memoryCore) serveTokenize(w http.ResponseWriter, r *http.Request, ident
 	}
 	if c.stored[id] != nil {
 		c.unlock()
-		return writeControlError(w, http.StatusInternalServerError, errcode.InternalError, "Bxtion could not complete this request.", nil)
+		return writeControlError(w, http.StatusInternalServerError, errcode.InternalError, "Baxter could not complete this request.", nil)
 	}
 	if s := c.active[owner]; s != nil && c.pruneSessionLocked(s, now) && s.grantCount()+len(grantIDs) > maxLiveGrantsPerIdentity {
 		c.unlock()

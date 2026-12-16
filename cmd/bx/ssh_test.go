@@ -266,7 +266,7 @@ func startRecordingSSHServer(t *testing.T, network, bindAddr string, caKey, orac
 								})
 								srv.mu.Unlock()
 								if ep.Command == "drop-pending" || ep.Command == "git-upload-pack 'octo/drop-pending.git'" {
-									// Like Bxtion when the grant ends
+									// Like Baxter when the grant ends
 									// while the command is being started:
 									// the exec request is never answered.
 									conn.closeSending()
@@ -294,7 +294,7 @@ func startRecordingSSHServer(t *testing.T, network, bindAddr string, caKey, orac
 									return
 								}
 								if ep.Command == "drop-conn" || ep.Command == "git-upload-pack 'octo/drop-conn.git'" {
-									// Like Bxtion when the grant ends mid-command.
+									// Like Baxter when the grant ends mid-command.
 									if r.WantReply {
 										_ = r.Reply(true, nil)
 									}
@@ -434,8 +434,8 @@ func sendRecordingSignal(ch ssh.Channel, sig string) {
 	}{Sig: sig}))
 }
 
-// recordingSSHAuth accepts Bxtion certificates and the oracle's key.
-// nobox+ops is refused, like Bxtion for a box it does not have;
+// recordingSSHAuth accepts Baxter certificates and the oracle's key.
+// nobox+ops is refused, like Baxter for a box it does not have;
 // dropauth+ops has its connection closed mid-authentication.
 func recordingSSHAuth(conn net.Conn, meta ssh.ConnMetadata, pub ssh.PublicKey, caKey, oracleUserKey ssh.Signer) (*ssh.Permissions, error) {
 	switch meta.User() {
@@ -1034,7 +1034,7 @@ func TestSSHOfflineOracle(t *testing.T) {
 		})
 	}
 	if healthyGW.anyHits.Load() != healthyHitsBaseline {
-		t.Fatalf("offline SSH queries made %d Bxtion HTTP requests", healthyGW.anyHits.Load()-healthyHitsBaseline)
+		t.Fatalf("offline SSH queries made %d Baxter HTTP requests", healthyGW.anyHits.Load()-healthyHitsBaseline)
 	}
 }
 
@@ -1393,11 +1393,11 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 		}
 	})
 
-	t.Run("paired ssh URI literal plus decodes to space without Bxtion mint", func(t *testing.T) {
+	t.Run("paired ssh URI literal plus decodes to space without Baxter mint", func(t *testing.T) {
 		mintsBefore := mg.mintHits.Load()
 		capsBefore := mg.capsHits.Load()
 		// OpenSSH decodes literal '+' in ssh:// userinfo to ' ', so bx ssh
-		// passes it to native ssh (zero Bxtion mints) matching OpenSSH exactly.
+		// passes it to native ssh (zero Baxter mints) matching OpenSSH exactly.
 		oArgs := append(append([]string(nil), oraclePrefix...), "ssh://box+ops@127.0.0.1:"+portStr, "echo", "plus-uri")
 		oCode, oOut, oErr := runSubprocess(t, workDir, baseEnv, nil, realSSH, oArgs...)
 		oRec := recSrv.last()
@@ -1412,7 +1412,7 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 			t.Fatalf("expected decoded user 'box ops' on both: gw=%q oracle=%q", gRec.User, oRec.User)
 		}
 		if mg.mintHits.Load() != mintsBefore || mg.capsHits.Load() != capsBefore {
-			t.Fatalf("literal + URI unexpectedly hit Bxtion: +%d caps +%d mints",
+			t.Fatalf("literal + URI unexpectedly hit Baxter: +%d caps +%d mints",
 				mg.capsHits.Load()-capsBefore, mg.mintHits.Load()-mintsBefore)
 		}
 	})
@@ -1788,7 +1788,7 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 		}
 	})
 
-	t.Run("foreign alias and ssh_config go to native ssh with zero Bxtion calls", func(t *testing.T) {
+	t.Run("foreign alias and ssh_config go to native ssh with zero Baxter calls", func(t *testing.T) {
 		foreignCfg := filepath.Join(root, "foreign_ssh_config")
 		cfgText := fmt.Sprintf("Host foreign-box\n  HostName 127.0.0.1\n  Port %d\n  User foreignuser\n  IdentityFile %s\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n  BatchMode yes\n  RequestTTY no\n",
 			recSrv.port, oracleKeyFile, mg.khFile)
@@ -1803,11 +1803,11 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 			t.Fatalf("foreign alias mismatch: gw=(%d,%q,%q) oracle=(%d,%q,%q)", gCode, gOut, gErr, oCode, oOut, oErr)
 		}
 		if mg.capsHits.Load() != capsBefore || mg.mintHits.Load() != mintsBefore {
-			t.Fatalf("foreign alias hit Bxtion: +%d caps +%d mints", mg.capsHits.Load()-capsBefore, mg.mintHits.Load()-mintsBefore)
+			t.Fatalf("foreign alias hit Baxter: +%d caps +%d mints", mg.capsHits.Load()-capsBefore, mg.mintHits.Load()-mintsBefore)
 		}
 	})
 
-	t.Run("invalid Bxtion input makes zero caps, zero cert mints, zero dials", func(t *testing.T) {
+	t.Run("invalid Baxter input makes zero caps, zero cert mints, zero dials", func(t *testing.T) {
 		invalidCases := [][]string{
 			{"box+ops@127.0.0.1"},
 			{"box+ops@127.0.0.1", "", ""},
@@ -1842,7 +1842,7 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 			}
 		}
 		if mg.capsHits.Load() != capsBefore || mg.mintHits.Load() != mintsBefore || recSrv.dials.Load() != dialsBefore {
-			t.Fatalf("invalid Bxtion inputs made network calls: +%d caps +%d mints +%d dials",
+			t.Fatalf("invalid Baxter inputs made network calls: +%d caps +%d mints +%d dials",
 				mg.capsHits.Load()-capsBefore, mg.mintHits.Load()-mintsBefore, recSrv.dials.Load()-dialsBefore)
 		}
 	})
@@ -2212,7 +2212,7 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 		t.Fatalf("with grant exit 42: code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// ssh:// URI with OpenSSH percent-encoded '+' and explicit Bxtion port.
+	// ssh:// URI with OpenSSH percent-encoded '+' and explicit Baxter port.
 	code, out, errOut = runSubprocess(t, workDir, runEnv, nil, gwBin, "ssh", fmt.Sprintf("ssh://box%%2Bops@127.0.0.1:%d", sshPort), "echo", "ok")
 	if code != 0 || string(out) != "box-ok\n" || string(errOut) != "box-err\n" {
 		t.Fatalf("with grant ssh:// URI: code=%d out=%q err=%q", code, out, errOut)

@@ -458,7 +458,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		pair, err := grants.ParsePair(input.Permission, input.Target, catalog)
 		if err != nil {
 			if errors.Is(err, grants.ErrUnknownPermission) {
-				add(input.Permission, errcode.InvalidPair, "This is not a permission or capability Bxtion knows.", "Run \"bx caps\" to see the capabilities and \"bx caps --full\" to see every permission you can request.")
+				add(input.Permission, errcode.InvalidPair, "This is not a permission or capability Baxter knows.", "Run \"bx caps\" to see the capabilities and \"bx caps --full\" to see every permission you can request.")
 			} else {
 				add(input.Permission, errcode.InvalidPair, "The permission or target does not match the catalog.", "Use the permission and target format shown in capabilities.")
 			}
@@ -511,11 +511,11 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 				if alt != nil && alt.Standing {
 					suggestion = "Ask the human for it, or use the standing alternative below (no bx add needed)."
 				}
-				if issue := add(pair.Permission, errcode.PermissionDenied, "Bxtion policy does not allow this pair.", suggestion); issue != nil {
+				if issue := add(pair.Permission, errcode.PermissionDenied, "Baxter policy does not allow this pair.", suggestion); issue != nil {
 					issue.Alternative = alt
 				}
 			} else {
-				add(pair.Permission, errcode.PermissionDenied, "Bxtion policy does not allow this pair.", "Ask the human for it; no allowed pair serves the same purpose.")
+				add(pair.Permission, errcode.PermissionDenied, "Baxter policy does not allow this pair.", "Ask the human for it; no allowed pair serves the same purpose.")
 			}
 			continue
 		}
@@ -680,19 +680,19 @@ func (c *memoryCore) requestEvidence(ctx context.Context, specs []requestPair, c
 						hint = fmt.Sprintf("Run the same bx add again after %s.", limited.RetryAfter)
 						bad.retryAfter = max(bad.retryAfter, limited.RetryAfter)
 					}
-					bad.addFor(item.index, item.pair.Permission, item.from, errcode.RateLimited, "GitHub is rate limiting Bxtion's GitHub credential, so Bxtion could not verify the repository.", hint)
+					bad.addFor(item.index, item.pair.Permission, item.from, errcode.RateLimited, "GitHub is rate limiting Baxter's GitHub credential, so Baxter could not verify the repository.", hint)
 				case RepositoryMoved:
 					bad.addFor(item.index, item.pair.Permission, item.from, errcode.RepositoryMoved, "GitHub reports that this repository was renamed or transferred.", "Request the repository under its current name.")
 				case RepositoryNotFound:
 					bad.addFor(item.index, item.pair.Permission, item.from, errcode.RepoNotFound,
-						"GitHub repository "+b.slug+" was not found, or Bxtion's GitHub credential cannot access it.",
-						"Check the exact owner and repository name; for a private repository, ask the human whether Bxtion's GitHub credential has access.")
+						"GitHub repository "+b.slug+" was not found, or Baxter's GitHub credential cannot access it.",
+						"Check the exact owner and repository name; for a private repository, ask the human whether Baxter's GitHub credential has access.")
 				case RepositoryLookupRefused:
-					bad.addFor(item.index, item.pair.Permission, item.from, errcode.UpstreamForbidden, "GitHub refused Bxtion's lookup of the repository: Bxtion's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit.",
+					bad.addFor(item.index, item.pair.Permission, item.from, errcode.UpstreamForbidden, "GitHub refused Baxter's lookup of the repository: Baxter's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit.",
 						"Retrying immediately will not help. Wait a few minutes and retry once; if GitHub refuses again, ask the human.")
 				default:
 					bad.addFor(item.index, item.pair.Permission, item.from, errcode.UpstreamUnavailable,
-						"Bxtion could not check GitHub repository "+b.slug+" with GitHub.", "Try again.")
+						"Baxter could not check GitHub repository "+b.slug+" with GitHub.", "Try again.")
 				}
 			}
 		case item.pair.Target.Kind == grants.TargetCloudflare:
@@ -702,7 +702,7 @@ func (c *memoryCore) requestEvidence(ctx context.Context, specs []requestPair, c
 				if errors.Is(err, cloudflare.ErrScope) {
 					code = errcode.InvalidPair
 				}
-				bad.addFor(item.index, item.pair.Permission, item.from, code, "Bxtion could not verify the Cloudflare scope and target.", "Check the scope and whether it takes a zone or account target.")
+				bad.addFor(item.index, item.pair.Permission, item.from, code, "Baxter could not verify the Cloudflare scope and target.", "Check the scope and whether it takes a zone or account target.")
 			} else {
 				specs[i].cloudflareResource = resource
 			}
@@ -920,7 +920,7 @@ func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming []
 			}
 		}
 		for _, item := range incoming {
-			bad.addFor(item.index, item.pair.Permission, item.from, errcode.NoBatchApprover, "No one can approve all the pairs in this request.", "Clear the pending request with \"bx clear\" or ask Bxtion owner to update access.")
+			bad.addFor(item.index, item.pair.Permission, item.from, errcode.NoBatchApprover, "No one can approve all the pairs in this request.", "Clear the pending request with \"bx clear\" or ask Baxter owner to update access.")
 		}
 		return nil, nil, nil
 	}
@@ -959,7 +959,7 @@ func checkBatchApprover(cfg *config.Config, manual []requestPair, withIntent boo
 	}
 	if !approverOK {
 		for _, item := range manual {
-			bad.addFor(item.index, item.pair.Permission, item.from, errcode.NoBatchApprover, "No one can approve all the pairs in this batch.", "Request these pairs separately or ask Bxtion owner to update access.")
+			bad.addFor(item.index, item.pair.Permission, item.from, errcode.NoBatchApprover, "No one can approve all the pairs in this batch.", "Request these pairs separately or ask Baxter owner to update access.")
 		}
 	}
 }

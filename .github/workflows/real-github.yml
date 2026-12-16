@@ -81,7 +81,7 @@ jobs:
           ssh -V
           "${RUNNER_TEMP}/gw-oracle-tools/bin/gh" --version
 
-      - name: Run real-GitHub Bxtion e2e test
+      - name: Run real-GitHub Baxter e2e test
         timeout-minutes: 22
         env:
           GW_E2E_REAL_GITHUB: "1"

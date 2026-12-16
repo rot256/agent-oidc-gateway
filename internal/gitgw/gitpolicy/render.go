@@ -1,8 +1,8 @@
 package gitpolicy
 
-// UILogFields maps git Bxtion audit event names allowlisted on the status
+// UILogFields maps git Baxter audit event names allowlisted on the status
 // page's /log to their safe, non-target UI attributes. The SSH refusal events
-// the git transport shares with Bxtion stay in the core list.
+// the git transport shares with Baxter stay in the core list.
 var UILogFields = map[string][]string{
 	"git_op":           {"session", "grant", "direction", "result", "exit_status", "reason"},
 	"git_relay_failed": {"session", "grant", "direction", "exit_status", "reason"},

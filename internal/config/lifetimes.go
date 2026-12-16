@@ -42,8 +42,8 @@ func (l *Lifetime) Std() time.Duration {
 }
 
 // LifetimeBounds is an idle timeout and a maximum lifetime for grants. The
-// same keys are set Bxtion-wide (lifetimes) and per access entry
-// (access.<group>.lifetimes), where they override Bxtion-wide values
+// same keys are set Baxter-wide (lifetimes) and per access entry
+// (access.<group>.lifetimes), where they override Baxter-wide values
 // for the pairs the entry's rules cover.
 type LifetimeBounds struct {
 	// Idle is the idle timeout: a grant ends after this long without
@@ -96,7 +96,7 @@ func (e *LifetimesError) Error() string {
 	case LifetimesInvalidType:
 		return fmt.Sprintf("config: %s must be a mapping with idle and max", e.Path)
 	case LifetimesOnBuiltinPermission:
-		return fmt.Sprintf("config: %s cannot be set for a built-in Bxtion permission", e.Path)
+		return fmt.Sprintf("config: %s cannot be set for a built-in Baxter permission", e.Path)
 	default:
 		return ErrInvalidLifetimes.Error()
 	}
@@ -191,7 +191,7 @@ func (g GrantLifetime) looser(than GrantLifetime) bool {
 }
 
 // entryLifetime is the lifetime of grants made by entry: its own idle and
-// max where set, Bxtion-wide ones otherwise. An idle timeout at or
+// max where set, Baxter-wide ones otherwise. An idle timeout at or
 // above the maximum is dropped: the grant is fixed and ends at the maximum.
 func (c *Config) entryLifetime(entry *AccessEntry) GrantLifetime {
 	lt := GrantLifetime{Idle: c.Lifetimes.Idle.Std(), Max: c.Lifetimes.Max.Std()}
@@ -212,9 +212,9 @@ func (c *Config) entryLifetime(entry *AccessEntry) GrantLifetime {
 // GrantLifetime returns the effective idle timeout and maximum lifetime of
 // a grant for terms. Every access entry whose rules cover terms counts,
 // with approvers or approval-free: of their lifetimes (each its own values,
-// or Bxtion-wide ones where unset) the one with the smallest maximum
+// or Baxter-wide ones where unset) the one with the smallest maximum
 // applies with its idle timeout, and among equal maximums the shortest
-// idle timeout. Without a covering entry Bxtion-wide values apply.
+// idle timeout. Without a covering entry Baxter-wide values apply.
 func (c *Config) GrantLifetime(terms ApprovalPair) GrantLifetime {
 	var best GrantLifetime
 	found := false
@@ -233,7 +233,7 @@ func (c *Config) GrantLifetime(terms ApprovalPair) GrantLifetime {
 }
 
 // StandingIdle is how long a record of standing access lasts without use:
-// Bxtion-wide idle timeout, or the maximum lifetime without one.
+// Baxter-wide idle timeout, or the maximum lifetime without one.
 // Standing access is not a grant, so no rule's lifetimes apply to it.
 func (l LifetimesConfig) StandingIdle() time.Duration {
 	if d := l.Idle.Std(); d > 0 {
@@ -255,7 +255,7 @@ type RuleLifetime struct {
 
 // RuleLifetimes returns the rules of the access mappings for client that
 // set their own lifetimes, sorted by permission, target, then the tighter
-// terms first, without duplicates. Every other rule has Bxtion-wide
+// terms first, without duplicates. Every other rule has Baxter-wide
 // lifetimes.
 func (c *Config) RuleLifetimes(client string) []RuleLifetime {
 	var out []RuleLifetime
@@ -287,16 +287,16 @@ func (c *Config) RuleLifetimes(client string) []RuleLifetime {
 	return slices.Compact(out)
 }
 
-// GatewayLifetime returns Bxtion-wide idle timeout and maximum
+// GatewayLifetime returns Baxter-wide idle timeout and maximum
 // lifetime, which apply to pairs no entry with its own lifetimes covers.
 func (c *Config) GatewayLifetime() GrantLifetime { return c.entryLifetime(nil) }
 
 // IntentLifetime returns the effective idle timeout and maximum lifetime for
 // intents created by client. Every auto-enabled access entry available to
 // client counts: of their effective lifetimes (each entry's own lifetimes, or
-// Bxtion-wide values where unset) the tightest applies — smallest maximum
+// Baxter-wide values where unset) the tightest applies — smallest maximum
 // lifetime, and among equal maximums the shortest idle timeout. When no auto
-// entry matches client, Bxtion-wide lifetimes apply.
+// entry matches client, Baxter-wide lifetimes apply.
 func (c *Config) IntentLifetime(client string) GrantLifetime {
 	var best GrantLifetime
 	found := false
@@ -324,7 +324,7 @@ const DefaultStoredCreatorIdle = 30 * 24 * time.Hour
 // TokenizeConfig configures gw tokenize. Lifetimes are the terms of the
 // token:redeem and token:delete grants the storing agent gets on its new
 // secret without approval: idle defaults to DefaultStoredCreatorIdle and
-// max to Bxtion-wide lifetimes.max (only the 365d limit when that is
+// max to Baxter-wide lifetimes.max (only the 365d limit when that is
 // unset). Every other grant on a stored secret is asked for with gw add and
 // approved under an access entry (by its approvers, or at once when they
 // are "none"), with that entry's lifetimes.

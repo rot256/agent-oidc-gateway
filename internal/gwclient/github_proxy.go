@@ -59,7 +59,7 @@ type NativeGitHubProxy struct {
 	sessionErr atomic.Pointer[error]
 }
 
-// SessionError returns the error opening the Bxtion session, if attempted.
+// SessionError returns the error opening the Baxter session, if attempted.
 func (p *NativeGitHubProxy) SessionError() error {
 	if err := p.sessionErr.Load(); err != nil {
 		return *err
@@ -68,7 +68,7 @@ func (p *NativeGitHubProxy) SessionError() error {
 }
 
 // StartNativeGitHubProxy opens the enrollment on the first GitHub request.
-// Native commands that never use the listener need no Bxtion session.
+// Native commands that never use the listener need no Baxter session.
 func StartNativeGitHubProxy(ctx context.Context, opts SessionOptions, scopedReads bool) (*NativeGitHubProxy, error) {
 	opts.Mode = CallModeWrapper
 	ctx, cancel := context.WithCancel(ctx)
@@ -106,7 +106,7 @@ func StartNativeGitHubProxy(ctx context.Context, opts SessionOptions, scopedRead
 func (s *GatewaySession) StartGitHubProxy(ctx context.Context, scopedReads bool) (*ghproxy.Invocation, error) {
 	gen := s.generation()
 	if gen == nil {
-		return nil, errors.New("GitHub proxy requires an enrolled Bxtion session")
+		return nil, errors.New("GitHub proxy requires an enrolled Baxter session")
 	}
 	return ghproxy.Start(ctx, gen.NotAfter, s.githubRelay(scopedReads))
 }
@@ -121,7 +121,7 @@ func (s *GatewaySession) githubRelay(scopedReads bool) ghproxy.Relay {
 	}
 	origin := s.Endpoint.Origin.Canonical
 	// gh sends only an opaque ID on the mutation following a repository query.
-	// Keep the most recent lookup per invocation. Bxtion rechecks the ID.
+	// Keep the most recent lookup per invocation. Baxter rechecks the ID.
 	var graphTarget atomic.Pointer[string]
 	return func(ctx context.Context, host string, inner *http.Request) (*http.Response, error) {
 		var body io.Reader
@@ -255,7 +255,7 @@ func WrapGitHubProxyBrowserEnv(origEnv, proxyEnv []string, selfExe, rawProxyURL 
 	return out
 }
 
-// CleanGitHubProxyBrowserEnv strips Bxtion's per-invocation GitHub proxy
+// CleanGitHubProxyBrowserEnv strips Baxter's per-invocation GitHub proxy
 // environment variables and URL-scoped git proxy config entries, restores the
 // caller's saved browser, proxy, and TLS environment variables, and resolves
 // the browser command selected by which ("gh" or "env"). For "gh", resolution

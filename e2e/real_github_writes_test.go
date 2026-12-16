@@ -92,7 +92,7 @@ func (w realGitHubWrites) plain(t *testing.T, step, dir string, args ...string) 
 }
 
 // gitShapes pulls, clones shallow and partial, pushes and deletes a run-owned
-// tag, and clones a submodule, all through bx git and Bxtion's relay.
+// tag, and clones a submodule, all through bx git and Baxter's relay.
 func (w realGitHubWrites) gitShapes(t *testing.T) {
 	const step = "git-shapes"
 	cloneURL := "https://github.com/" + w.repoSlug + ".git"

@@ -1,23 +1,23 @@
 # Setting up `bx` on an agent host
 
 This guide covers the agent side: installing `bx`, the environment it reads,
-the wrapper symlinks, and enrolling a workspace. To deploy Bxtion itself,
+the wrapper symlinks, and enrolling a workspace. To deploy Baxter itself,
 see [deploy.md](deploy.md). For the architecture, see [design.md](design.md).
-Bxtion serves per-topic reference docs through `bx docs <topic>`
+Baxter serves per-topic reference docs through `bx docs <topic>`
 (`bx docs` shows the overview and topic list); they are fetched from the
-Bxtion, so they work once the workspace is enrolled.
+Baxter, so they work once the workspace is enrolled.
 
 ## 1. What you need
 
-Ask the Bxtion operator for the following.
+Ask the Baxter operator for the following.
 
 | Item | Used as | Notes |
 | --- | --- | --- |
 | Agent HTTPS origin | `BX_ORIGIN` | `https://host[:port]` of the agent listener (example port `8443`), not the owner UI. |
-| Pinned server leaf certificate (PEM) | `BX_SERVER_CERT` | `bx` pins this certificate's public key; it does not use the system trust store for Bxtion. |
-| Bootstrap token | `BX_CLIENT_TOKEN_FILE` or `BX_CLIENT_TOKEN` | 47 characters, `gwc_` prefix. One per client; used only to enroll (by `bx init`, or by the first command that needs Bxtion). See [deploy.md §2](deploy.md#2-generate-keys-and-client-tokens). |
-| Bxtion SSH host-key pin (`known_hosts`) | `BX_KNOWN_HOSTS_FILE` or Bxtion-advertised path | OpenSSH `known_hosts` file pinning the Bxtion SSH host key directly (no `@cert-authority`). Required on the agent host for Bxtion SSH connections: `bx git` to GitHub remotes through Bxtion, Bxtion commit signing, and `bx ssh` to configured boxes (not needed for foreign Git remotes, local/file remotes, or native `ssh`). `bx` reads `BX_KNOWN_HOSTS_FILE`, falling back to `known_hosts_path` advertised in `bx caps --full`. Without a readable file matching Bxtion host and port, those Bxtion SSH operations fail before connecting. |
-| Bxtion service CA (optional) | `BX_CA_FILE` | Only for bearer tools (`bx hcloud`, bearers in `bx run`). |
+| Pinned server leaf certificate (PEM) | `BX_SERVER_CERT` | `bx` pins this certificate's public key; it does not use the system trust store for Baxter. |
+| Bootstrap token | `BX_CLIENT_TOKEN_FILE` or `BX_CLIENT_TOKEN` | 47 characters, `gwc_` prefix. One per client; used only to enroll (by `bx init`, or by the first command that needs Baxter). See [deploy.md §2](deploy.md#2-generate-keys-and-client-tokens). |
+| Baxter SSH host-key pin (`known_hosts`) | `BX_KNOWN_HOSTS_FILE` or Baxter-advertised path | OpenSSH `known_hosts` file pinning the Baxter SSH host key directly (no `@cert-authority`). Required on the agent host for Baxter SSH connections: `bx git` to GitHub remotes through Baxter, Baxter commit signing, and `bx ssh` to configured boxes (not needed for foreign Git remotes, local/file remotes, or native `ssh`). `bx` reads `BX_KNOWN_HOSTS_FILE`, falling back to `known_hosts_path` advertised in `bx caps --full`. Without a readable file matching Baxter host and port, those Baxter SSH operations fail before connecting. |
+| Baxter service CA (optional) | `BX_CA_FILE` | Only for bearer tools (`bx hcloud`, bearers in `bx run`). |
 
 Install `bx` and its agent skill on Linux (`amd64` or `arm64`).
 The native GitHub proxy requires procfs and memfd sealing.
@@ -43,7 +43,7 @@ to verify the download and install `bx` and the selected skill.
 ## 2. Environment variables
 
 `bx` reads its configuration from the environment on every invocation; there
-are no equivalent flags. Only the canonical Bxtion origin is persisted in the
+are no equivalent flags. Only the canonical Baxter origin is persisted in the
 workspace enrollment record when `bx` enrolls (and checked against `BX_ORIGIN`
 on later commands).
 
@@ -51,9 +51,9 @@ on later commands).
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `BX_ORIGIN` | yes | — | Bxtion agent origin, `https://host[:port]`. |
+| `BX_ORIGIN` | yes | — | Baxter agent origin, `https://host[:port]`. |
 | `BX_SERVER_CERT` | yes | — | Clean absolute path to the pinned server leaf certificate PEM. |
-| `BX_CLIENT_TOKEN` | to enroll | — | Bootstrap token inline. Set exactly one of this or `BX_CLIENT_TOKEN_FILE`. With either set, `bx` enrolls on its own when a command needs Bxtion. |
+| `BX_CLIENT_TOKEN` | to enroll | — | Bootstrap token inline. Set exactly one of this or `BX_CLIENT_TOKEN_FILE`. With either set, `bx` enrolls on its own when a command needs Baxter. |
 | `BX_CLIENT_TOKEN_FILE` | to enroll | — | Path to a regular file holding the bootstrap token (one trailing newline is stripped). |
 | `BX_DIR` | no | upward `.bx` search | Clean absolute path of the state directory, used exactly (no search, no fallback to `.bx`). Set-but-empty is an error. |
 | `BX_CEILING_DIRECTORIES` | no | — | Colon-separated clean absolute paths that stop the upward `.bx` search. As with `GIT_CEILING_DIRECTORIES`, an entry cannot contain `:`; use `BX_DIR` for a workspace below such a path. |
@@ -65,17 +65,17 @@ from every child process it starts.
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `HTTPS_PROXY` / `https_proxy` | no | — | HTTP/HTTPS CONNECT proxy for Bxtion connections. |
+| `HTTPS_PROXY` / `https_proxy` | no | — | HTTP/HTTPS CONNECT proxy for Baxter connections. |
 | `NO_PROXY` / `no_proxy` | no | — | Proxy exclusions. |
-| `BX_PROXY_CA_FILE` | no | — | CA bundle for an outer HTTPS proxy. Not for Bxtion itself (that is `BX_SERVER_CERT`). |
-| `BX_CA_FILE` | for bearer tools | — | Bxtion service CA PEM (clean absolute path), or `system` if the tools already trust Bxtion. Needed by `bx hcloud` and bearer use in `bx run`. |
+| `BX_PROXY_CA_FILE` | no | — | CA bundle for an outer HTTPS proxy. Not for Baxter itself (that is `BX_SERVER_CERT`). |
+| `BX_CA_FILE` | for bearer tools | — | Baxter service CA PEM (clean absolute path), or `system` if the tools already trust Baxter. Needed by `bx hcloud` and bearer use in `bx run`. |
 
 ### Tool-specific
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `BX_SSH_HOST` | host of `BX_ORIGIN` | Bxtion SSH hostname, when it differs from the origin host. |
-| `BX_KNOWN_HOSTS_FILE` | `known_hosts_path` advertised by Bxtion | Absolute path to the pinned Bxtion `known_hosts` file (needed for Bxtion SSH connections: `bx git` to GitHub through Bxtion, Bxtion signing, and `bx ssh` to configured boxes; not needed for foreign or file Git remotes). |
+| `BX_SSH_HOST` | host of `BX_ORIGIN` | Baxter SSH hostname, when it differs from the origin host. |
+| `BX_KNOWN_HOSTS_FILE` | `known_hosts_path` advertised by Baxter | Absolute path to the pinned Baxter `known_hosts` file (needed for Baxter SSH connections: `bx git` to GitHub through Baxter, Baxter signing, and `bx ssh` to configured boxes; not needed for foreign or file Git remotes). |
 | `BX_AWS_TARGET` | — | Select an AWS template or `template@arn` when several grants match. |
 | `BX_AWS_SOURCE_IP` | — | Source IP of the AWS grant to use; for standing AWS access, the public IP to report instead of looking it up. |
 | `BX_HCLOUD_PROJECT` | — | Select a Hetzner project when several are available. |
@@ -88,12 +88,12 @@ from every child process it starts.
 Typical shell profile for an agent:
 
 ```sh
-export BX_ORIGIN=https://bxtion.internal:8443
-export BX_SERVER_CERT=/etc/bxtion/tls/bxtion.crt
+export BX_ORIGIN=https://baxter.internal:8443
+export BX_SERVER_CERT=/etc/baxter/tls/baxter.crt
 export BX_DIR=/var/lib/agents/$USER/bx      # private, outside the workspace
 export PATH=/usr/local/lib/bx/bin:$PATH     # wrapper symlinks, see below
-# export BX_KNOWN_HOSTS_FILE=/etc/bxtion/known_hosts  # if not at Bxtion-advertised path
-# export BX_CA_FILE=/etc/bxtion/ca.crt     # only for hcloud / cf / bearer tools
+# export BX_KNOWN_HOSTS_FILE=/etc/baxter/known_hosts  # if not at Baxter-advertised path
+# export BX_CA_FILE=/etc/baxter/ca.crt     # only for hcloud / cf / bearer tools
 ```
 
 ## 3. Wrapper symlinks
@@ -132,26 +132,26 @@ link comes first in `PATH`, so it would hide Cloud Foundry's `cf`.
 
 ```sh
 export BX_CLIENT_TOKEN_FILE=/run/secrets/bx_token
-bx init     # optional: the first command that needs Bxtion enrolls too
+bx init     # optional: the first command that needs Baxter enrolls too
 bx caps     # capabilities, live grants and standing access (use --full for full catalog)
 bx status   # grants and requests
 ```
 
-- **Names.** Bxtion names every agent; no one picks a name. It hands out
-  an adjective-noun pair from word lists built into Bxtion (for example
+- **Names.** Baxter names every agent; no one picks a name. It hands out
+  an adjective-noun pair from word lists built into Baxter (for example
   `brisk-otter`), with a numeric suffix (`brisk-otter-2`) only when it cannot
   find an unused pair, and never hands out a name twice. The name identifies
   the agent in the audit log and on the approval and Agents pages, and gives
   it the branch namespace `agent/<name>/`.
 - **Automatic enrollment.** With a bootstrap token set, any `bx` command that
-  needs Bxtion and finds no enrollment enrolls first, prints
-  `bx: enrolled with Bxtion as <name>` once on stderr, and continues.
+  needs Baxter and finds no enrollment enrolls first, prints
+  `bx: enrolled with Baxter as <name>` once on stderr, and continues.
   Without a token it fails with the usual "not enrolled" error.
 - `bx init` generates an ML-DSA-65 key locally, enrolls, and stores the key,
   recorded origin, and a short-lived client certificate in the state directory.
   Later commands use mutual TLS and renew the certificate on demand until
   `enrollment_expires_at` (shown by `bx caps --full` and `bx status`). Renewal only
-  runs when `bx` contacts Bxtion, so an idle workspace whose certificate
+  runs when `bx` contacts Baxter, so an idle workspace whose certificate
   passes `not_after` without being renewed cannot authenticate; its next
   command enrolls a new identity (with a bootstrap token set) even before
   `enrollment_expires_at`.
@@ -166,8 +166,8 @@ bx status   # grants and requests
   tracking. Prefer `BX_DIR` outside the workspace; otherwise add `.bx/` to
   your ignore file. Sandboxed or shared setups should always use `BX_DIR`
   (see [deploy.md](deploy.md#sandboxed-agents)).
-- **Never replaced while valid.** `bx init` on an identity Bxtion accepts
-  reports it (`status: unchanged`) and changes nothing. An identity Bxtion
+- **Never replaced while valid.** `bx init` on an identity Baxter accepts
+  reports it (`status: unchanged`) and changes nothing. An identity Baxter
   rejects (expired, client CA rotated, client cut off or removed) is replaced
   by `bx init`, or by the next command when its certificate expired or its
   renewal is refused. An enrollment for a different origin, or a rejected one
@@ -175,22 +175,22 @@ bx status   # grants and requests
 
 ## 5. Git
 
-**Bxtion signing and commit identity (opt-in, once).** To sign commits or
-annotated tags with Bxtion key, configure SSH signing and set `user.name`
+**Baxter signing and commit identity (opt-in, once).** To sign commits or
+annotated tags with Baxter key, configure SSH signing and set `user.name`
 and `user.email` to match the `commit_identity` printed by `bx caps --full`:
 
 ```sh
 git config --global gpg.format ssh
-git config --global user.signingKey bx:bxtion
-git config --global user.name "Bxtion Bot"      # match commit_identity in bx caps --full
+git config --global user.signingKey bx:baxter
+git config --global user.name "Baxter Bot"      # match commit_identity in bx caps --full
 git config --global user.email "bot@example.com" # match commit_identity in bx caps --full
 git config --global commit.gpgSign true          # optional: sign every commit
 git config --global tag.gpgSign true             # optional: sign every annotated tag
 ```
 
 Commit signing needs a `sign:commit` grant, tag signing needs a separate
-`sign:tag` grant (neither implies the other), and both need Bxtion SSH
-host-key pin file (`known_hosts`). With `user.signingKey bx:bxtion`, native
+`sign:tag` grant (neither implies the other), and both need Baxter SSH
+host-key pin file (`known_hosts`). With `user.signingKey bx:baxter`, native
 `git` outside `bx`'s environment fails to sign rather than signing locally.
 Signed pushes are not supported.
 
@@ -214,20 +214,20 @@ bx git -C REPO push -u origin HEAD
 `--allow-empty`.)
 
 **What `bx git` changes.** No git configuration on disk (when an invocation
-contacts Bxtion, `bx` may still renew the workspace certificate and update
+contacts Baxter, `bx` may still renew the workspace certificate and update
 its enrollment record in the state directory). For each invocation it adds
 transient environment settings (`GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/
 `GIT_CONFIG_VALUE_n` and `GIT_SSH_COMMAND`): a `url.ssh://git@bx.invalid/.insteadOf`
-rewrite for GitHub URLs, Bxtion SSH transport, and `gpg.ssh.program` pointing
+rewrite for GitHub URLs, Baxter SSH transport, and `gpg.ssh.program` pointing
 to `bx`. It never sets `gpg.format`, `user.signingKey`, `user.name`,
 `user.email` or `*.gpgSign`. When `BX_ORIGIN` and a bootstrap token are set and the workspace has no usable
 enrollment, `bx git` enrolls once before starting `git` (warning and continuing
 on failure); once enrolled, local commands that neither sign nor contact a
-remote never contact Bxtion. Native `git` run outside `bx`'s environment
-never uses Bxtion credentials for GitHub or signing (with the wrapper symlink
+remote never contact Baxter. Native `git` run outside `bx`'s environment
+never uses Baxter credentials for GitHub or signing (with the wrapper symlink
 on `PATH`, bare `git` invokes `bx git`, and a native `git` started inside a
 wrapped `bx git` inherits its routing environment). With the `ssh` symlink on
-`PATH`, any `git` that talks SSH to Bxtion host, `/usr/bin/git` included,
+`PATH`, any `git` that talks SSH to Baxter host, `/usr/bin/git` included,
 goes through `bx ssh`.
 
 **Pushing.** A push needs a `github:contents:write` grant covering each ref:
@@ -243,7 +243,7 @@ SSH *signing* key, or to `gpg.ssh.allowedSignersFile` as
 
 **Signing with your own key.** Leave `user.signingKey` pointing at your own key
 (or use `gpg.format=openpgp`/`x509`). `bx git` passes these through unchanged
-and makes no Bxtion calls for signing.
+and makes no Baxter calls for signing.
 
 Details: `bx docs git`, `bx docs ssh`.
 
@@ -299,23 +299,23 @@ access:
     auto-min-confidence: 0.85
 ```
 
-- **Answering model matching (`model:` and `accept-models:`):** Bxtion accepts an answering `model` only when it matches `model:` (or an entry in `accept-models:`) by exact match, dated snapshot suffix (`-YYYY-MM-DD` or `-YYYYMMDD`, e.g., `gpt-5` matches `gpt-5-2025-08-07`), dotted version under a versioned family (`jev-1` matches `jev-1.14.0`, never `jev-10.0`), or a `-latest` family alias (`jev-latest` matches `jev-1.14.0` and `jev-2026-12-01`). Sibling models (such as `gpt-5-mini` when `gpt-5` is configured) are rejected with `model_mismatch`.
-- Bxtion enables intents per client when an applicable rule uses `auto` and a human can approve the intent. Set top-level `intents: false` to disable them globally. Removing the last applicable rule or disabling intents cancels affected intents, including pending requests.
+- **Answering model matching (`model:` and `accept-models:`):** Baxter accepts an answering `model` only when it matches `model:` (or an entry in `accept-models:`) by exact match, dated snapshot suffix (`-YYYY-MM-DD` or `-YYYYMMDD`, e.g., `gpt-5` matches `gpt-5-2025-08-07`), dotted version under a versioned family (`jev-1` matches `jev-1.14.0`, never `jev-10.0`), or a `-latest` family alias (`jev-latest` matches `jev-1.14.0` and `jev-2026-12-01`). Sibling models (such as `gpt-5-mini` when `gpt-5` is configured) are rejected with `model_mismatch`.
+- Baxter enables intents per client when an applicable rule uses `auto` and a human can approve the intent. Set top-level `intents: false` to disable them globally. Removing the last applicable rule or disabling intents cancels affected intents, including pending requests.
 - With `approvers: [user:alice, auto]`, Alice can approve a task intent or individual permissions. With `approvers: auto` alone, a `gateway:revoke` principal must approve the intent. Use the actual tool to request automatic access.
-- On restart Bxtion restores valid human approvals from the encrypted `approvals.v1` file in the namespace directory. A changed configuration at startup invalidates the snapshot. Automatic grants and decision caches start empty. A restored intent can support a new decision.
-- **Intent lifetimes:** Intents use the same lifetime model as grants (fixed lifetime, or an idle lifetime extended on each use — automatic decisions, cache hits, or grants issued under the intent — up to a hard maximum; `never` is not allowed). Effective intent lifetime bounds come from the tightest `lifetimes:` among the `auto` access rules available to the client (smallest `max`, and shortest `idle` among equal maximums), falling back to Bxtion-wide `lifetimes:`. Agents can override with `--lifetime` / `--refresh` on `bx intent` or `bx add` (or per-entry in `bx add --json`) within those bounds. An intent is submitted as part of the agent's single pending access request (alone or alongside concrete pairs), shown at the top of the approval page and approved or declined together with any requested pairs. Each agent holds at most one active intent at a time: submitting a new intent while one is active creates a replacement request showing the current and proposed text side by side with line-level differences; approving ends the old intent (`intent_replaced`), starts the new intent with a fresh lifetime and empty decision cache, and lets already-issued grants finish within the old intent's hard maximum, while declining leaves the old intent unchanged.
-- Auto-issued grants are clamped to the intent's current remaining lifetime (never `never`, never refreshing past the intent's current expiry or hard maximum). Config reloads can only narrow an already-approved intent's ceiling and never widen it. Deciders receive the approved intent text, operation, permission, authority, canonical target (omitted for stored secrets), requesting `agent_id`, resource qualifiers (including the workflow ID, ref and exact inputs for a dispatch), and any credential `description`; Bxtion enforces the rule ceiling and all lifetime, refresh, redemption-budget, and AWS source-IP constraints itself.
-- Stored secrets (`token:redeem` and `token:delete` on `bxref:stored/<id>`) can be auto-granted under an approved intent when an `auto` access rule covers them, through `bx run` or `bx tokenize --delete`. For any credential or resource with a description (operator-configured `description:` on secrets, SSH boxes, AWS templates, Hetzner projects, Cloudflare scopes, and named capabilities, or a stored secret's `--description`), Bxtion sends the description in the decider request and includes it in the decision cache key (omitted when empty); operator-written descriptions are shown to the decider, so operators should describe what each resource is for. For stored secrets, the opaque `bxref:stored/<id>` reference is omitted from the decider input and kept internal. Every auto-shared stored secret emits `stored_secret_auto_shared` in the audit log (without the value or description).
+- On restart Baxter restores valid human approvals from the encrypted `approvals.v1` file in the namespace directory. A changed configuration at startup invalidates the snapshot. Automatic grants and decision caches start empty. A restored intent can support a new decision.
+- **Intent lifetimes:** Intents use the same lifetime model as grants (fixed lifetime, or an idle lifetime extended on each use — automatic decisions, cache hits, or grants issued under the intent — up to a hard maximum; `never` is not allowed). Effective intent lifetime bounds come from the tightest `lifetimes:` among the `auto` access rules available to the client (smallest `max`, and shortest `idle` among equal maximums), falling back to Baxter-wide `lifetimes:`. Agents can override with `--lifetime` / `--refresh` on `bx intent` or `bx add` (or per-entry in `bx add --json`) within those bounds. An intent is submitted as part of the agent's single pending access request (alone or alongside concrete pairs), shown at the top of the approval page and approved or declined together with any requested pairs. Each agent holds at most one active intent at a time: submitting a new intent while one is active creates a replacement request showing the current and proposed text side by side with line-level differences; approving ends the old intent (`intent_replaced`), starts the new intent with a fresh lifetime and empty decision cache, and lets already-issued grants finish within the old intent's hard maximum, while declining leaves the old intent unchanged.
+- Auto-issued grants are clamped to the intent's current remaining lifetime (never `never`, never refreshing past the intent's current expiry or hard maximum). Config reloads can only narrow an already-approved intent's ceiling and never widen it. Deciders receive the approved intent text, operation, permission, authority, canonical target (omitted for stored secrets), requesting `agent_id`, resource qualifiers (including the workflow ID, ref and exact inputs for a dispatch), and any credential `description`; Baxter enforces the rule ceiling and all lifetime, refresh, redemption-budget, and AWS source-IP constraints itself.
+- Stored secrets (`token:redeem` and `token:delete` on `bxref:stored/<id>`) can be auto-granted under an approved intent when an `auto` access rule covers them, through `bx run` or `bx tokenize --delete`. For any credential or resource with a description (operator-configured `description:` on secrets, SSH boxes, AWS templates, Hetzner projects, Cloudflare scopes, and named capabilities, or a stored secret's `--description`), Baxter sends the description in the decider request and includes it in the decision cache key (omitted when empty); operator-written descriptions are shown to the decider, so operators should describe what each resource is for. For stored secrets, the opaque `bxref:stored/<id>` reference is omitted from the decider input and kept internal. Every auto-shared stored secret emits `stored_secret_auto_shared` in the audit log (without the value or description).
 
 ## 7. Other tools
 
 | Command | What it does | Docs |
 | --- | --- | --- |
-| `bx gh ...` | Run native `gh` through the Bxtion proxy. | `bx docs github` |
-| `bx aws ...` | Native AWS CLI with an isolated home and Bxtion credentials. | `bx docs aws` |
-| `bx hcloud ...` | Native `hcloud` with Bxtion credentials; needs `BX_CA_FILE`. | `bx docs hcloud` |
-| `bx cf ...` | Native Cloudflare `cf` with its API requests sent through Bxtion; needs `BX_CA_FILE`. | `bx docs cloudflare` |
-| `bx ssh <box>+<account>@<host> <cmd>` | Remote exec on configured boxes through Bxtion SSH listener; other destinations run native `ssh`. | `bx docs ssh` |
+| `bx gh ...` | Run native `gh` through the Baxter proxy. | `bx docs github` |
+| `bx aws ...` | Native AWS CLI with an isolated home and Baxter credentials. | `bx docs aws` |
+| `bx hcloud ...` | Native `hcloud` with Baxter credentials; needs `BX_CA_FILE`. | `bx docs hcloud` |
+| `bx cf ...` | Native Cloudflare `cf` with its API requests sent through Baxter; needs `BX_CA_FILE`. | `bx docs cloudflare` |
+| `bx ssh <box>+<account>@<host> <cmd>` | Remote exec on configured boxes through Baxter SSH listener; other destinations run native `ssh`. | `bx docs ssh` |
 | `bx run PROG [ARGS...]` | Run a program with AWS/Hetzner access, forwarding bearers, raw or stored secrets. | `bx docs run`, `bearers`, `raw`, `tokenize` |
 
 ### AWS credential lifetime
@@ -343,13 +343,13 @@ and any scope-down limits in your IAM policies still apply.
 | `BX_DIR is set but empty; ...` | Unset `BX_DIR` or give it an absolute path. |
 | `workspace not found; run "bx init" to enroll` | No bootstrap token is set and the explicitly set `BX_DIR` does not exist yet, or (when `BX_DIR` is unset) no `.bx` exists above the working directory. Set the bootstrap token (then any command enrolls), or point `BX_DIR` at the existing state directory. |
 | `client certificate expired; ...` / `enrollment has expired; run "bx init" ...` / `enrollment is disabled; ...` / `client certificate issuer changed; ...` | Run `bx init` (needs the bootstrap token) to replace the identity; the new identity has a new name and no grants. |
-| `... holds the enrollment <name> for <origin>, not for <BX_ORIGIN> ...` / `Bxtion no longer accepts <name> (...), and its enrollment is in the parent directory ...` | `bx` does not replace these on its own. Run `bx init --replace` to replace that enrollment, or set `BX_DIR` to a different directory to keep it. |
-| `the Bxtion server is locked; an operator must unlock it before agents can use it` | Ask the operator to unlock Bxtion. Offline `bx git` commands still work. |
-| `bx <version> is too old. Upgrade bx to <min> or later.` | Install a newer `bx` (Bxtion returned HTTP 426). |
+| `... holds the enrollment <name> for <origin>, not for <BX_ORIGIN> ...` / `Baxter no longer accepts <name> (...), and its enrollment is in the parent directory ...` | `bx` does not replace these on its own. Run `bx init --replace` to replace that enrollment, or set `BX_DIR` to a different directory to keep it. |
+| `the Baxter server is locked; an operator must unlock it before agents can use it` | Ask the operator to unlock Baxter. Offline `bx git` commands still work. |
+| `bx <version> is too old. Upgrade bx to <min> or later.` | Install a newer `bx` (Baxter returned HTTP 426). |
 | `missing sign:commit grant` | `bx add sign:commit` then `bx wait`, or commit with `--no-gpg-sign`. |
 | `missing sign:tag grant` | `bx add sign:tag` then `bx wait`, or tag with `git tag --no-sign` (or `tag.gpgSign=false`). |
 | `bx <tool>: <tool> not found in PATH` | Install the native tool; the wrapper directory alone is not enough. |
 | `wrapper nesting limit exceeded (max 16); check PATH for duplicate bx binaries` | Remove duplicate `bx` installs or wrapper directories from `PATH`. |
-| `no SSH known_hosts file configured; set BX_KNOWN_HOSTS_FILE` | Set `BX_KNOWN_HOSTS_FILE` to Bxtion's pinned `known_hosts` file (needed for Bxtion SSH connections: `bx git` to GitHub through Bxtion, Bxtion signing, and `bx ssh` to configured boxes; not needed for foreign or file Git remotes). |
-| `SSH destination host does not match Bxtion SSH host; ...` | Use the Bxtion SSH hostname in the destination and in `BX_SSH_HOST`. |
-| `invalid Bxtion service CA: set BX_CA_FILE ...` | Set `BX_CA_FILE` to the service CA PEM or `system`. |
+| `no SSH known_hosts file configured; set BX_KNOWN_HOSTS_FILE` | Set `BX_KNOWN_HOSTS_FILE` to Baxter's pinned `known_hosts` file (needed for Baxter SSH connections: `bx git` to GitHub through Baxter, Baxter signing, and `bx ssh` to configured boxes; not needed for foreign or file Git remotes). |
+| `SSH destination host does not match Baxter SSH host; ...` | Use the Baxter SSH hostname in the destination and in `BX_SSH_HOST`. |
+| `invalid Baxter service CA: set BX_CA_FILE ...` | Set `BX_CA_FILE` to the service CA PEM or `system`. |

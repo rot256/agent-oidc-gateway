@@ -156,7 +156,7 @@ func runIntent(ctx context.Context, args []string, opts cliOptions) exitCode {
 	if !res.ExpiresAt.IsZero() {
 		fmt.Fprintf(&outBuf, "approval_expires_at: %s\n", res.ExpiresAt.UTC().Format(time.RFC3339))
 	}
-	note := fmt.Sprintf("intent %s was submitted on Bxtion", gwclient.SanitizeDisplayText(res.IntentID))
+	note := fmt.Sprintf("intent %s was submitted on Baxter", gwclient.SanitizeDisplayText(res.IntentID))
 	if !writeCheckedOutput(opts.stdout, opts.stderr, "bx intent", outBuf.Bytes(), note) {
 		return exitError
 	}
@@ -262,7 +262,7 @@ func runIntentRm(ctx context.Context, args []string, opts cliOptions) exitCode {
 	var outBuf bytes.Buffer
 	fmt.Fprintf(&outBuf, "intent_id: %s\n", gwclient.SanitizeDisplayText(res.ID))
 	fmt.Fprintf(&outBuf, "status: %s\n", gwclient.SanitizeDisplayText(string(res.Status)))
-	note := fmt.Sprintf("intent %s was %s on Bxtion", gwclient.SanitizeDisplayText(res.ID), gwclient.SanitizeDisplayText(string(res.Status)))
+	note := fmt.Sprintf("intent %s was %s on Baxter", gwclient.SanitizeDisplayText(res.ID), gwclient.SanitizeDisplayText(string(res.Status)))
 	if !writeCheckedOutput(opts.stdout, opts.stderr, "bx intent rm", outBuf.Bytes(), note) {
 		return exitError
 	}

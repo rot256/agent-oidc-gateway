@@ -13,7 +13,7 @@ import (
 )
 
 // TestMain keeps the tests away from the gw state and Git repository of
-// whoever runs them (see wsguard): every bx run against a test Bxtion must
+// whoever runs them (see wsguard): every bx run against a test Baxter must
 // use a temporary BX_DIR or working directory. Fixture children this
 // package starts (GW_RUN_TEST_CHILD) run under it too.
 func TestMain(m *testing.M) {

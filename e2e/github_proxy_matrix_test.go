@@ -102,7 +102,7 @@ func (g *ghTrace) check(t *testing.T, expected string, write bool) {
 		if write {
 			method = "POST"
 		}
-		// Follow-up requests may use the canonical slug returned by Bxtion.
+		// Follow-up requests may use the canonical slug returned by Baxter.
 		const prefix = "/repos/Acme/widgets"
 		if len(e.path) >= len(prefix) && strings.EqualFold(e.path[:len(prefix)], prefix) && e.path[len(prefix):] == strings.TrimSuffix(path, "/") && e.method == method && (key == "" || slices.Contains(e.keys, key)) {
 			seen = true

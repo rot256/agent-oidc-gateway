@@ -167,7 +167,7 @@ func startSignTestGateway(t *testing.T, root string) *signTestGateway {
 		pinFile:   pinFile,
 		khFile:    khFile,
 		signPub:   signPub,
-		signName:  "Bxtion Signer",
+		signName:  "Baxter Signer",
 		signEmail: "signer@example.com",
 		gwHostPEM: gwHostPEM,
 		gwCAPEM:   gwCAPEM,
@@ -213,7 +213,7 @@ func startSignTestGateway(t *testing.T, root string) *signTestGateway {
 		},
 		GitHub: githubpolicy.GitHubConfig{
 			Identity: githubpolicy.GitIdentity{
-				Name:  "Bxtion Signer",
+				Name:  "Baxter Signer",
 				Email: "signer@example.com",
 			},
 		},
@@ -267,7 +267,7 @@ func startSignTestGateway(t *testing.T, root string) *signTestGateway {
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("Cache-Control", "no-store")
 				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = io.WriteString(w, `{"error":{"code":"locked","message":"Bxtion is locked"}}`)
+				_, _ = io.WriteString(w, `{"error":{"code":"locked","message":"Baxter is locked"}}`)
 				return
 			}
 			if sg.failCaps503.Load() {
@@ -414,7 +414,7 @@ func signBaseEnv(home, path, globalCfg string, extra ...string) []string {
 }
 
 // TestGitCommitSigningConformance exercises §4.3 and §8 Group 4 signing
-// behavior with real git, real ssh-keygen, real gw, and an in-process Bxtion.
+// behavior with real git, real ssh-keygen, real gw, and an in-process Baxter.
 func TestGitCommitSigningConformance(t *testing.T) {
 	t.Parallel()
 	gitBin, _ := requireGitBinary(t)
@@ -438,7 +438,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 
 	userGlobalCfg := filepath.Join(homeDir, "user.gitconfig")
 	if err := os.WriteFile(userGlobalCfg, []byte(
-		"[user]\n\tname = Bxtion Signer\n\temail = signer@example.com\n\tsigningKey = "+gwclient.GitSigningKeySentinel+"\n"+
+		"[user]\n\tname = Baxter Signer\n\temail = signer@example.com\n\tsigningKey = "+gwclient.GitSigningKeySentinel+"\n"+
 			"[gpg]\n\tformat = ssh\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -454,10 +454,10 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	repo := filepath.Join(wsDir, "repo")
 	mustRunGitBin(t, gitBin, wsDir, baseEnv, "init", "-b", "main", repo)
 
-	// 1. Lazy Bxtion contact & missing sign:commit behavior:
+	// 1. Lazy Baxter contact & missing sign:commit behavior:
 	// - Read-only commands (status/diff/log) and unsigned commits (when
-	//   commit.gpgSign is unset/false) never contact Bxtion, even when the
-	//   Bxtion is locked or unreachable.
+	//   commit.gpgSign is unset/false) never contact Baxter, even when the
+	//   Baxter is locked or unreachable.
 	// - When git asks to sign (commit.gpgSign=true or -S) without sign:commit,
 	//   signing fails with a descriptive message naming commit signing,
 	//   `bx add sign:commit`, and `--no-gpg-sign` / `commit.gpgSign=false`.
@@ -474,7 +474,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	sg.failLocked.Store(true)
 	for _, roArgs := range [][]string{{"status", "--short"}, {"diff", "--cached"}} {
 		if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, append([]string{"git"}, roArgs...)...); code != 0 {
-			t.Fatalf("bx git %v failed while Bxtion locked: code=%d err=%q", roArgs, code, errOut)
+			t.Fatalf("bx git %v failed while Baxter locked: code=%d err=%q", roArgs, code, errOut)
 		}
 	}
 	unreachableEnv := signBaseEnv(homeDir, fullPATH, "/dev/null",
@@ -482,7 +482,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		"BX_SERVER_CERT="+sg.pinFile,
 	)
 	if code, _, errOut := runSubprocess(t, repo, unreachableEnv, nil, gwBin, "git", "status", "--short"); code != 0 {
-		t.Fatalf("bx git status failed with unreachable Bxtion: code=%d err=%q", code, errOut)
+		t.Fatalf("bx git status failed with unreachable Baxter: code=%d err=%q", code, errOut)
 	}
 
 	code, out, errOut := runSubprocess(t, repo, plainAuthorEnv, nil, gwBin, "git", "commit", "-m", "unsigned without grant")
@@ -499,13 +499,13 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("unsigned commit identity was altered by bx git:\n%s", raw)
 	}
 	if code, _, errOut := runSubprocess(t, repo, unreachableEnv, nil, gwBin, "git", "log", "-n", "1", "--oneline"); code != 0 {
-		t.Fatalf("bx git log failed with unreachable Bxtion: code=%d err=%q", code, errOut)
+		t.Fatalf("bx git log failed with unreachable Baxter: code=%d err=%q", code, errOut)
 	}
 	if _, err := os.Lstat(filepath.Join(wsDir, ".bx", "bin")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf(".bx/bin should not be created without sign:commit (err=%v)", err)
 	}
 	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("offline git commands and unsigned commit contacted Bxtion: caps=%d mints=%d dials=%d",
+		t.Fatalf("offline git commands and unsigned commit contacted Baxter: caps=%d mints=%d dials=%d",
 			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
@@ -514,7 +514,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	headNoGrant := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD"))
 	signGlobalCfg := filepath.Join(homeDir, "sign.gitconfig")
 	if err := os.WriteFile(signGlobalCfg, []byte(
-		"[user]\n\tname = Bxtion Signer\n\temail = signer@example.com\n\tsigningKey = "+gwclient.GitSigningKeySentinel+"\n"+
+		"[user]\n\tname = Baxter Signer\n\temail = signer@example.com\n\tsigningKey = "+gwclient.GitSigningKeySentinel+"\n"+
 			"[gpg]\n\tformat = ssh\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -545,7 +545,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("HEAD moved on missing sign:commit failure: got %s, want %s", got, headNoGrant)
 	}
 	if sg.mintHits.Load() != 2 || sg.sshAccepts.Load() != 2 {
-		t.Fatalf("missing sign:commit should defer grant decision to Bxtion SSH sign endpoint: mints=%d dials=%d, want 2/2",
+		t.Fatalf("missing sign:commit should defer grant decision to Baxter SSH sign endpoint: mints=%d dials=%d, want 2/2",
 			sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
@@ -577,7 +577,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	mustRunGitBin(t, gitBin, unenrolledRepo, unenrolledPersonalEnv, "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-commit", "HEAD")
 	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("unenrolled personal signer contacted Bxtion: caps=%d mints=%d dials=%d",
+		t.Fatalf("unenrolled personal signer contacted Baxter: caps=%d mints=%d dials=%d",
 			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
@@ -586,7 +586,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	sg.grantSign(t, wsDir, baseEnv, gwBin)
 
 	// With commit.gpgSign unset (default false), even with sign:commit held,
-	// `bx git commit` creates an unsigned commit with 0 Bxtion hits.
+	// `bx git commit` creates an unsigned commit with 0 Baxter hits.
 	sg.resetCounts()
 	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("two-unsigned\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -599,11 +599,11 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("commit was unexpectedly signed when commit.gpgSign was unset:\n%s", raw)
 	}
 	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("unsigned commit with sign:commit held contacted Bxtion: caps=%d mints=%d dials=%d",
+		t.Fatalf("unsigned commit with sign:commit held contacted Baxter: caps=%d mints=%d dials=%d",
 			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
-	// With commit.gpgSign=true, `bx git commit` signs via Bxtion.
+	// With commit.gpgSign=true, `bx git commit` signs via Baxter.
 	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("two\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -614,8 +614,8 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	commit1OID := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD"))
 	commit1Raw := mustRunGitBin(t, gitBin, repo, baseEnv, "cat-file", "commit", "HEAD")
-	if !strings.Contains(commit1Raw, "author Bxtion Signer <signer@example.com>") ||
-		!strings.Contains(commit1Raw, "committer Bxtion Signer <signer@example.com>") ||
+	if !strings.Contains(commit1Raw, "author Baxter Signer <signer@example.com>") ||
+		!strings.Contains(commit1Raw, "committer Baxter Signer <signer@example.com>") ||
 		!strings.Contains(commit1Raw, "gpgsig -----BEGIN SSH SIGNATURE-----") {
 		t.Fatalf("signed commit missing expected identity or SSHSIG:\n%s", commit1Raw)
 	}
@@ -625,7 +625,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		}
 	}
 
-	// Explicit -S also signs when commit.gpgSign=false (with user.signingKey=bx:bxtion).
+	// Explicit -S also signs when commit.gpgSign=false (with user.signingKey=bx:baxter).
 	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "-c", "commit.gpgSign=false", "commit", "-S", "--allow-empty", "-m", "signed via -S"); code != 0 {
 		t.Fatalf("bx git commit -S failed: code=%d err=%s", code, errOut)
 	}
@@ -633,8 +633,8 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("commit -S was not signed:\n%s", raw)
 	}
 
-	// Explicit sentinel user.signingKey=bx:bxtion and user.signingKey=key::bx:bxtion
-	// both route signing to Bxtion, while plain git fails to sign with either.
+	// Explicit sentinel user.signingKey=bx:baxter and user.signingKey=key::bx:baxter
+	// both route signing to Baxter, while plain git fails to sign with either.
 	for _, sentinelVal := range []string{gwclient.GitSigningKeySentinel, "key::" + gwclient.GitSigningKeySentinel} {
 		if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git",
 			"-c", "user.signingKey="+sentinelVal, "commit", "--allow-empty", "-m", "signed via "+sentinelVal); code != 0 {
@@ -663,7 +663,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 
 	// Under `bx git`, gpg.ssh.program points to gw itself; verify-commit and
 	// log --show-signature must work via `gw -Y` native ssh-keygen pass-through
-	// with ZERO Bxtion contact (0 caps, 0 mints, 0 dials).
+	// with ZERO Baxter contact (0 caps, 0 mints, 0 dials).
 	sg.resetCounts()
 	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git",
 		"-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD"); code != 0 {
@@ -674,14 +674,14 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("bx git log --show-signature failed: code=%d out=%q err=%q", code, logOut, errOut)
 	}
 	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("bx git verify-commit / log --show-signature contacted Bxtion: caps=%d mints=%d dials=%d",
+		t.Fatalf("bx git verify-commit / log --show-signature contacted Baxter: caps=%d mints=%d dials=%d",
 			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
 	// 3. Git alias (`[alias] ci = commit`) signs when commit.gpgSign=true without argv parsing.
 	aliasCfg := filepath.Join(homeDir, "alias.gitconfig")
 	if err := os.WriteFile(aliasCfg, []byte(
-		"[user]\n\tname = Bxtion Signer\n\temail = signer@example.com\n\tsigningKey = "+gwclient.GitSigningKeySentinel+"\n"+
+		"[user]\n\tname = Baxter Signer\n\temail = signer@example.com\n\tsigningKey = "+gwclient.GitSigningKeySentinel+"\n"+
 			"[gpg]\n\tformat = ssh\n[alias]\n\tci = commit\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -699,7 +699,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
 
 	// 4. `stash`, `notes`, `tag -a` (with tag.gpgSign unset), and `tag -a --no-sign`
-	// (with tag.gpgSign=true) succeed locally with ZERO Bxtion contact.
+	// (with tag.gpgSign=true) succeed locally with ZERO Baxter contact.
 	// `tag.gpgSign=true` is never silently disabled; without a `sign:tag` grant it
 	// fails with a clear error naming `bx add sign:tag` and `--no-sign` / `tag.gpgSign=false`
 	// without minting a signing ticket or dialing SSH.
@@ -723,7 +723,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	// tag.gpgSign=true with --no-sign stays completely offline.
 	tagSignCfg := filepath.Join(homeDir, "tagsign.gitconfig")
 	if err := os.WriteFile(tagSignCfg, []byte(
-		"[user]\n\tname = Bxtion Signer\n\temail = signer@example.com\n\tsigningKey = "+gwclient.GitSigningKeySentinel+"\n"+
+		"[user]\n\tname = Baxter Signer\n\temail = signer@example.com\n\tsigningKey = "+gwclient.GitSigningKeySentinel+"\n"+
 			"[gpg]\n\tformat = ssh\n[tag]\n\tgpgSign = true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -735,22 +735,22 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("bx git tag -a --no-sign with tag.gpgSign=true failed: code=%d err=%s", code, errOut)
 	}
 	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("local ops contacted Bxtion: caps=%d mints=%d dials=%d",
+		t.Fatalf("local ops contacted Baxter: caps=%d mints=%d dials=%d",
 			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
-	// tag.gpgSign=true without sign:tag (even while sign:commit is held) asks Bxtion's sign endpoint
+	// tag.gpgSign=true without sign:tag (even while sign:commit is held) asks Baxter's sign endpoint
 	// and maps the refusal to missing sign:tag grant (policy refuses sign:tag here, so it must not suggest `bx add sign:tag`).
 	if code, _, errOut := runSubprocess(t, repo, tagSignEnv, nil, gwBin, "git", "tag", "-a", "v1.2", "-m", "signed tag"); code == 0 {
 		t.Fatal("bx git tag -a with tag.gpgSign=true unexpectedly succeeded without sign:tag")
-	} else if !strings.Contains(string(errOut), "missing sign:tag grant") || !strings.Contains(string(errOut), "Bxtion policy does not allow it: ask the human") || !strings.Contains(string(errOut), "--no-sign") || !strings.Contains(string(errOut), "tag.gpgSign=false") || strings.Contains(string(errOut), "bx add sign:tag") {
+	} else if !strings.Contains(string(errOut), "missing sign:tag grant") || !strings.Contains(string(errOut), "Baxter policy does not allow it: ask the human") || !strings.Contains(string(errOut), "--no-sign") || !strings.Contains(string(errOut), "tag.gpgSign=false") || strings.Contains(string(errOut), "bx add sign:tag") {
 		t.Fatalf("tag.gpgSign=true failure missing clear diagnostic:\n%s", errOut)
 	}
 	if sg.mintHits.Load() != 1 || sg.sshAccepts.Load() != 1 {
-		t.Fatalf("missing sign:tag grant should ask Bxtion SSH sign endpoint: caps=%d mints=%d dials=%d, want 1/1",
+		t.Fatalf("missing sign:tag grant should ask Baxter SSH sign endpoint: caps=%d mints=%d dials=%d, want 1/1",
 			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
-	// 5. Fail closed on locked Bxtion, capabilities 503, and missing BX_ORIGIN /
+	// 5. Fail closed on locked Baxter, capabilities 503, and missing BX_ORIGIN /
 	// BX_SERVER_CERT when signing is requested; non-signing commands stay offline.
 	headBefore503 := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD"))
 	if err := os.WriteFile(filepath.Join(repo, "fail503.txt"), []byte("must not commit\n"), 0o600); err != nil {
@@ -758,7 +758,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "add", "fail503.txt")
 
-	// Locked Bxtion fails closed on signed commit while status still works offline.
+	// Locked Baxter fails closed on signed commit while status still works offline.
 	sg.failLocked.Store(true)
 	code, _, errOut = runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "-m", "locked sign")
 	sg.failLocked.Store(false)
@@ -825,37 +825,37 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}{
 		{
 			name:      "omitted-live-grants",
-			body:      `{"principal_id":"p","name":"n","client":"dev","signing_public_key":"` + key1Pub + `","commit_identity":{"name":"Bxtion Signer","email":"signer@example.com"}}`,
+			body:      `{"principal_id":"p","name":"n","client":"dev","signing_public_key":"` + key1Pub + `","commit_identity":{"name":"Baxter Signer","email":"signer@example.com"}}`,
 			wantErr:   "omitted live_grants",
-			wantRemed: "Bxtion operator",
+			wantRemed: "Baxter operator",
 		},
 		{
 			name:      "malformed-null-member",
-			body:      `{"principal_id":"p","name":"n","client":"dev","signing_public_key":"` + key1Pub + `","commit_identity":{"name":"Bxtion Signer","email":"signer@example.com"},"live_grants":[null]}`,
+			body:      `{"principal_id":"p","name":"n","client":"dev","signing_public_key":"` + key1Pub + `","commit_identity":{"name":"Baxter Signer","email":"signer@example.com"},"live_grants":[null]}`,
 			wantErr:   "malformed live_grants",
-			wantRemed: "Bxtion operator",
+			wantRemed: "Baxter operator",
 		},
 		{
 			name:      "malformed-empty-object-member",
-			body:      `{"principal_id":"p","name":"n","client":"dev","signing_public_key":"` + key1Pub + `","commit_identity":{"name":"Bxtion Signer","email":"signer@example.com"},"live_grants":[{}]}`,
+			body:      `{"principal_id":"p","name":"n","client":"dev","signing_public_key":"` + key1Pub + `","commit_identity":{"name":"Baxter Signer","email":"signer@example.com"},"live_grants":[{}]}`,
 			wantErr:   "malformed live_grants",
-			wantRemed: "Bxtion operator",
+			wantRemed: "Baxter operator",
 		},
 		{
 			name:      "malformed-targeted-sign-commit",
-			body:      `{"principal_id":"p","name":"n","client":"dev","signing_public_key":"` + key1Pub + `","commit_identity":{"name":"Bxtion Signer","email":"signer@example.com"},"live_grants":[{"permission":"sign:commit","target":"octo/widgets"}]}`,
+			body:      `{"principal_id":"p","name":"n","client":"dev","signing_public_key":"` + key1Pub + `","commit_identity":{"name":"Baxter Signer","email":"signer@example.com"},"live_grants":[{"permission":"sign:commit","target":"octo/widgets"}]}`,
 			wantErr:   "malformed sign:commit",
-			wantRemed: "Bxtion operator",
+			wantRemed: "Baxter operator",
 		},
 		{
 			name:      "malformed-targeted-sign-commit-with-valid",
-			body:      `{"principal_id":"p","name":"n","client":"dev","signing_public_key":"` + key1Pub + `","commit_identity":{"name":"Bxtion Signer","email":"signer@example.com"},"live_grants":[{"permission":"sign:commit"},{"permission":"sign:commit","target":"octo/widgets"}]}`,
+			body:      `{"principal_id":"p","name":"n","client":"dev","signing_public_key":"` + key1Pub + `","commit_identity":{"name":"Baxter Signer","email":"signer@example.com"},"live_grants":[{"permission":"sign:commit"},{"permission":"sign:commit","target":"octo/widgets"}]}`,
 			wantErr:   "malformed sign:commit",
-			wantRemed: "Bxtion operator",
+			wantRemed: "Baxter operator",
 		},
 		{
 			name:      "missing-signing-key",
-			body:      `{"principal_id":"p","name":"n","client":"dev","live_grants":[{"permission":"sign:commit"}],"commit_identity":{"name":"Bxtion Signer","email":"signer@example.com"}}`,
+			body:      `{"principal_id":"p","name":"n","client":"dev","live_grants":[{"permission":"sign:commit"}],"commit_identity":{"name":"Baxter Signer","email":"signer@example.com"}}`,
 			wantErr:   "not configured",
 			wantRemed: "signing.key",
 		},
@@ -1099,10 +1099,10 @@ func TestGitCommitSigningConformance(t *testing.T) {
 
 	mustRunGitBin(t, gitBin, repo, baseEnv, "reset", "--hard", commit1OID)
 
-	// 6. Native ssh-keygen pass-through offline (0 Bxtion hits):
+	// 6. Native ssh-keygen pass-through offline (0 Baxter hits):
 	// `gw -Y ...` for verify, find-principals, check-novalidate, match-principals,
 	// and non-git sign invocations execs native ssh-keygen unchanged before any
-	// workspace or Bxtion discovery, while non-`-Y` flags like `-h` remain gw CLI.
+	// workspace or Baxter discovery, while non-`-Y` flags like `-h` remain gw CLI.
 	sg.resetCounts()
 	noWSVerifyEnv := signBaseEnv(homeDir, fullPATH, "/dev/null", "BX_CEILING_DIRECTORIES="+root)
 	mustRunGitBin(t, gitBin, repo, noWSVerifyEnv,
@@ -1142,7 +1142,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatal("verify unexpectedly succeeded on tampered payload")
 	}
 	// Non-git namespace and non-matching -Y signing shapes pass through to native ssh-keygen
-	// (never touch Bxtion signing key).
+	// (never touch Baxter signing key).
 	nonGitBuf := filepath.Join(root, "non-git-buf")
 	if err := os.WriteFile(nonGitBuf, []byte("hello file\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1156,12 +1156,12 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("sentinel with unexpected args: code=%d err=%q", code, errOut)
 	}
 	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("offline native ssh-keygen pass-through contacted Bxtion: caps=%d mints=%d dials=%d",
+		t.Fatalf("offline native ssh-keygen pass-through contacted Baxter: caps=%d mints=%d dials=%d",
 			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
 	// 7. Opt-out flags (`--no-gpg-sign` and `-c commit.gpgSign=false`) with
-	// commit.gpgSign=true create unsigned commits with 0 Bxtion hits.
+	// commit.gpgSign=true create unsigned commits with 0 Baxter hits.
 	sg.resetCounts()
 	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("three\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1184,7 +1184,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("-c commit.gpgSign=false commit was unexpectedly signed:\n%s", raw)
 	}
 	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("opt-out commits contacted Bxtion: caps=%d mints=%d dials=%d",
+		t.Fatalf("opt-out commits contacted Baxter: caps=%d mints=%d dials=%d",
 			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
@@ -1200,9 +1200,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		payload []byte
 		wantErr string
 	}{
-		{"presigned-tag", []byte("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\ntype commit\ntag v1\ntagger Bxtion Signer <signer@example.com> 1700000000 +0000\n\ntag msg\n-----BEGIN SSH SIGNATURE-----\nfake\n-----END SSH SIGNATURE-----\n"), "not an unsigned git tag"},
-		{"mergetag", []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Bxtion Signer <signer@example.com> 1700000000 +0000\ncommitter Bxtion Signer <signer@example.com> 1700000000 +0000\nmergetag object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\nmsg\n"), "not an unsigned git commit"},
-		{"existing-gpgsig", []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Bxtion Signer <signer@example.com> 1700000000 +0000\ncommitter Bxtion Signer <signer@example.com> 1700000000 +0000\ngpgsig -----BEGIN SSH SIGNATURE-----\n\nmsg\n"), "not an unsigned git commit"},
+		{"presigned-tag", []byte("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\ntype commit\ntag v1\ntagger Baxter Signer <signer@example.com> 1700000000 +0000\n\ntag msg\n-----BEGIN SSH SIGNATURE-----\nfake\n-----END SSH SIGNATURE-----\n"), "not an unsigned git tag"},
+		{"mergetag", []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Baxter Signer <signer@example.com> 1700000000 +0000\ncommitter Baxter Signer <signer@example.com> 1700000000 +0000\nmergetag object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\nmsg\n"), "not an unsigned git commit"},
+		{"existing-gpgsig", []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Baxter Signer <signer@example.com> 1700000000 +0000\ncommitter Baxter Signer <signer@example.com> 1700000000 +0000\ngpgsig -----BEGIN SSH SIGNATURE-----\n\nmsg\n"), "not an unsigned git commit"},
 		{"oversized", bytes.Repeat([]byte("x"), sshpolicy.MaxSignPayloadBytes+1), "maximum size"},
 	}
 	for _, tc := range directInvalidPayloads {
@@ -1234,13 +1234,13 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("preexisting sig was overwritten: %q", got)
 	}
 	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("structurally invalid signing inputs contacted Bxtion: caps=%d mints=%d dials=%d",
+		t.Fatalf("structurally invalid signing inputs contacted Baxter: caps=%d mints=%d dials=%d",
 			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
 	// 9. Personal keys (key file and ssh-agent) pass through unchanged to real
-	// ssh-keygen with ZERO Bxtion calls (even while Bxtion is locked);
-	// foreign author/committer under Bxtion signing still fails with named
+	// ssh-keygen with ZERO Baxter calls (even while Baxter is locked);
+	// foreign author/committer under Baxter signing still fails with named
 	// errors and ZERO SSH cert mints or SSH dials.
 	sg.resetCounts()
 	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("five\n"), 0o600); err != nil {
@@ -1248,8 +1248,8 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "add", "a.txt")
 
-	// Personal key file in an enrolled workspace while Bxtion is locked: signs
-	// with the personal key exactly as plain git does and makes 0 Bxtion calls.
+	// Personal key file in an enrolled workspace while Baxter is locked: signs
+	// with the personal key exactly as plain git does and makes 0 Baxter calls.
 	personalInEnrolledCfg := filepath.Join(homeDir, "personal-enrolled.gitconfig")
 	personalInEnrolledText := "[user]\n\tname = Personal Dev\n\temail = personal@example.com\n\tsigningKey = " + personalKeyPath + "\n" +
 		"[gpg]\n\tformat = ssh\n" +
@@ -1278,13 +1278,13 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("ssh-keygen -Y verify failed on personal key commit: code=%d err=%q", code, errOut)
 	}
 	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("personal key file commit contacted Bxtion: caps=%d mints=%d dials=%d",
+		t.Fatalf("personal key file commit contacted Baxter: caps=%d mints=%d dials=%d",
 			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
 	// Personal key held ONLY in an ssh-agent (`user.signingKey = key::ssh-ed25519 ...`):
 	// git passes `-U` and a temp key file; gw preserves `-U` and `SSH_AUTH_SOCK`
-	// so the agent signs with ZERO Bxtion calls.
+	// so the agent signs with ZERO Baxter calls.
 	t.Run("personal-ssh-agent-passthrough", func(t *testing.T) {
 		_, agentPEM, agentPub := sshTestKeyPair(t)
 		sock := startTestSSHAgentWithKey(t, agentPEM)
@@ -1322,15 +1322,15 @@ func TestGitCommitSigningConformance(t *testing.T) {
 			t.Fatalf("ssh-keygen -Y verify failed on ssh-agent commit: code=%d err=%q", code, errOut)
 		}
 		if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-			t.Fatalf("personal ssh-agent commit contacted Bxtion: caps=%d mints=%d dials=%d",
+			t.Fatalf("personal ssh-agent commit contacted Baxter: caps=%d mints=%d dials=%d",
 				sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 		}
 	})
 
 	sg.resetCounts()
 	code, _, errOut = runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--allow-empty", "--author=Wrong Author <wrong@example.com>", "-m", "wrong author flag")
-	if code == 0 || !strings.Contains(string(errOut), "does not match Bxtion commit identity") ||
-		!strings.Contains(string(errOut), `git config user.name "Bxtion Signer"`) ||
+	if code == 0 || !strings.Contains(string(errOut), "does not match Baxter commit identity") ||
+		!strings.Contains(string(errOut), `git config user.name "Baxter Signer"`) ||
 		!strings.Contains(string(errOut), "--reset-author") ||
 		!strings.Contains(string(errOut), "--no-gpg-sign") {
 		t.Fatalf("wrong --author: code=%d err=%q", code, errOut)
@@ -1341,7 +1341,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		"GIT_AUTHOR_EMAIL=wrong@example.com",
 	)
 	code, _, errOut = runSubprocess(t, repo, inheritedBadEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "inherited wrong author")
-	if code == 0 || !strings.Contains(string(errOut), "does not match Bxtion commit identity") || !strings.Contains(string(errOut), `git config user.email "signer@example.com"`) {
+	if code == 0 || !strings.Contains(string(errOut), "does not match Baxter commit identity") || !strings.Contains(string(errOut), `git config user.email "signer@example.com"`) {
 		t.Fatalf("inherited GIT_AUTHOR_*: code=%d err=%q", code, errOut)
 	}
 	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
@@ -1378,7 +1378,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
 
-	// 11. No `.bx/bin` directory is ever created, and if Bxtion signing config
+	// 11. No `.bx/bin` directory is ever created, and if Baxter signing config
 	// disappears between preflight and `gw -Y sign ...`, the helper reports the
 	// operator remedy without minting an SSH cert or dialing sign@.
 	if _, err := os.Lstat(filepath.Join(wsDir, ".bx", "bin")); !errors.Is(err, os.ErrNotExist) {
@@ -1397,7 +1397,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}{
 		{
 			name:      "helper-missing-signing-key",
-			body:      `{"principal_id":"p","name":"n","client":"dev","live_grants":[{"permission":"sign:commit"}],"commit_identity":{"name":"Bxtion Signer","email":"signer@example.com"}}`,
+			body:      `{"principal_id":"p","name":"n","client":"dev","live_grants":[{"permission":"sign:commit"}],"commit_identity":{"name":"Baxter Signer","email":"signer@example.com"}}`,
 			wantErr:   "not configured",
 			wantRemed: "signing.key",
 		},
@@ -1421,7 +1421,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 
 	// 12. Key rotation succeeds on the first commit (no cache/retry error),
-	// Bxtion commit_identity change (refuses until user sets the new identity),
+	// Baxter commit_identity change (refuses until user sets the new identity),
 	// verification history, revocation file, and bx caps output:
 	key2Pub := sg.rotateSigningKey(t)
 	sg.grantSign(t, wsDir, baseEnv, gwBin)
@@ -1434,13 +1434,13 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	commit2OID := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD"))
 
-	// Bxtion changes commit_identity: gw never injects user.name/user.email, so
+	// Baxter changes commit_identity: gw never injects user.name/user.email, so
 	// signing with the old user config fails with CommitIdentityMismatchError
 	// naming the new identity to configure; passing -c user.name/email succeeds.
 	sg.setCommitIdentity(t, "Rotated Identity", "rotated@example.com")
 	sg.grantSign(t, wsDir, baseEnv, gwBin)
 	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "mismatched after identity change"); code == 0 {
-		t.Fatal("commit with mismatched identity after Bxtion identity change unexpectedly succeeded")
+		t.Fatal("commit with mismatched identity after Baxter identity change unexpectedly succeeded")
 	} else if !strings.Contains(string(errOut), "Rotated Identity <rotated@example.com>") ||
 		!strings.Contains(string(errOut), `git config user.name "Rotated Identity"`) ||
 		!strings.Contains(string(errOut), `git config user.email "rotated@example.com"`) {
@@ -1455,7 +1455,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("signed commit missing updated identity:\n%s", raw)
 	}
 	// Restore original identity for allowed_signers verification below.
-	sg.setCommitIdentity(t, "Bxtion Signer", "signer@example.com")
+	sg.setCommitIdentity(t, "Baxter Signer", "signer@example.com")
 	sg.grantSign(t, wsDir, baseEnv, gwBin)
 	mustRunGitBin(t, gitBin, repo, baseEnv, "reset", "--hard", commit2OID)
 
@@ -1512,8 +1512,8 @@ func TestGitCommitSigningConformance(t *testing.T) {
 
 	// 13. Offline no-cache routing and unconfigured-gateway behavior:
 	// - With no capabilities cache, `bx git status` and `bx git diff` succeed
-	//   even when Bxtion is locked or unreachable and make ZERO Bxtion calls.
-	// - When Bxtion has no signing key configured, signing via bx:bxtion
+	//   even when Baxter is locked or unreachable and make ZERO Baxter calls.
+	// - When Baxter has no signing key configured, signing via bx:baxter
 	//   fails with a typed error suggesting --no-gpg-sign; once re-enabled, the
 	//   next commit signs immediately.
 	curGenBytes, err := os.ReadFile(filepath.Join(wsDir, ".bx", "current"))
@@ -1535,7 +1535,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	sg.failLocked.Store(false)
 	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("missing cache while locked contacted Bxtion: caps=%d mints=%d dials=%d",
+		t.Fatalf("missing cache while locked contacted Baxter: caps=%d mints=%d dials=%d",
 			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 	for _, gitArgs := range [][]string{{"status", "--short"}, {"diff"}} {
@@ -1550,21 +1550,21 @@ func TestGitCommitSigningConformance(t *testing.T) {
 
 	headBeforeUnconfigured := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD"))
 	sg.capsOverride.Store(`{"principal_id":"p","name":"n","client":"dev","live_grants":[]}`)
-	code, _, errOut = runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "unconfigured Bxtion signing")
+	code, _, errOut = runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "unconfigured Baxter signing")
 	sg.capsOverride.Store("")
 	if code == 0 {
-		t.Fatal("bx git commit unexpectedly succeeded when Bxtion had no signing key")
+		t.Fatal("bx git commit unexpectedly succeeded when Baxter had no signing key")
 	}
 	for _, want := range []string{"no signing key", "--no-gpg-sign"} {
 		if !strings.Contains(string(errOut), want) {
-			t.Fatalf("unconfigured Bxtion signing stderr missing %q:\n%s", want, errOut)
+			t.Fatalf("unconfigured Baxter signing stderr missing %q:\n%s", want, errOut)
 		}
 	}
 	if got := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD")); got != headBeforeUnconfigured {
-		t.Fatalf("HEAD moved when Bxtion signing was unconfigured: got %s, want %s", got, headBeforeUnconfigured)
+		t.Fatalf("HEAD moved when Baxter signing was unconfigured: got %s, want %s", got, headBeforeUnconfigured)
 	}
 
-	// Operator enables signing on Bxtion -> next commit signs with key2 immediately.
+	// Operator enables signing on Baxter -> next commit signs with key2 immediately.
 	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "operator enabled signing"); code != 0 {
 		t.Fatalf("bx git commit after operator enabled signing failed: code=%d err=%s", code, errOut)
 	}
@@ -1595,7 +1595,7 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 	}
 
 	gwGlobalCfg := filepath.Join(homeDir, "gw.gitconfig")
-	if err := os.WriteFile(gwGlobalCfg, []byte("[user]\n\tname = Bxtion Signer\n\temail = signer@example.com\n"), 0o600); err != nil {
+	if err := os.WriteFile(gwGlobalCfg, []byte("[user]\n\tname = Baxter Signer\n\temail = signer@example.com\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	baseEnv := signBaseEnv(homeDir, fullPATH, gwGlobalCfg,
@@ -1637,7 +1637,7 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 		if code != 0 || strings.TrimSpace(string(out)) != gwBin {
 			t.Fatalf("gpg.ssh.program = (%d, %q, %q), want %q", code, out, errOut, gwBin)
 		}
-		// Opting in via gpg.format=ssh and user.signingKey=bx:bxtion signs via Bxtion.
+		// Opting in via gpg.format=ssh and user.signingKey=bx:baxter signs via Baxter.
 		if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git",
 			"-c", "gpg.format=ssh", "-c", "user.signingKey="+gwclient.GitSigningKeySentinel,
 			"commit", "-S", "--allow-empty", "-m", "opt-in gw sign"); code != 0 {
@@ -1646,7 +1646,7 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 		mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+gwAllowed, "verify-commit", "HEAD")
 	})
 
-	// 2. User's own gpg.ssh.defaultKeyCommand works unchanged (0 Bxtion calls even while locked).
+	// 2. User's own gpg.ssh.defaultKeyCommand works unchanged (0 Baxter calls even while locked).
 	t.Run("user-defaultKeyCommand-preserved", func(t *testing.T) {
 		_, agentPEM, agentPub := sshTestKeyPair(t)
 		sock := startTestSSHAgentWithKey(t, agentPEM)
@@ -1678,7 +1678,7 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 			t.Fatalf("bx git commit with user defaultKeyCommand failed: code=%d err=%s", code, errOut)
 		}
 		if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-			t.Fatalf("user defaultKeyCommand contacted Bxtion: caps=%d mints=%d dials=%d",
+			t.Fatalf("user defaultKeyCommand contacted Baxter: caps=%d mints=%d dials=%d",
 				sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 		}
 		mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+agentAllowed, "verify-commit", "HEAD")
@@ -1686,7 +1686,7 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 
 	// 3. User's own gpg.ssh.program (global config, repo-local config, git -C
 	//    from another cwd, and git -c) is used for all non-sentinel requests
-	//    while bx:bxtion still routes to Bxtion; pointing gpg.ssh.program
+	//    while bx:baxter still routes to Baxter; pointing gpg.ssh.program
 	//    at gw avoids recursion.
 	t.Run("user-gpg-ssh-program-preserved-and-no-recursion", func(t *testing.T) {
 		customDir := filepath.Join(root, "1password bin")
@@ -1721,21 +1721,21 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 			"BX_SERVER_CERT="+sg.pinFile,
 		)
 
-		// Personal key signing calls customProg (not PATH ssh-keygen directly) with 0 Bxtion calls.
+		// Personal key signing calls customProg (not PATH ssh-keygen directly) with 0 Baxter calls.
 		sg.resetCounts()
 		sg.failLocked.Store(true)
 		if code, _, errOut := runSubprocess(t, repo, progEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "signed via custom gpg.ssh.program"); code != 0 {
 			sg.failLocked.Store(false)
 			t.Fatalf("commit with custom gpg.ssh.program failed: code=%d err=%s", code, errOut)
 		}
-		// verify-commit also passes through to customProg with 0 Bxtion calls.
+		// verify-commit also passes through to customProg with 0 Baxter calls.
 		if code, _, errOut := runSubprocess(t, repo, progEnv, nil, gwBin, "git", "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-commit", "HEAD"); code != 0 {
 			sg.failLocked.Store(false)
 			t.Fatalf("verify-commit with custom gpg.ssh.program failed: code=%d err=%s", code, errOut)
 		}
 		sg.failLocked.Store(false)
 		if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-			t.Fatalf("custom gpg.ssh.program contacted Bxtion: caps=%d mints=%d dials=%d",
+			t.Fatalf("custom gpg.ssh.program contacted Baxter: caps=%d mints=%d dials=%d",
 				sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 		}
 		logBytes, err := os.ReadFile(customLog)
@@ -1793,7 +1793,7 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 		}
 		sg.failLocked.Store(false)
 		if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-			t.Fatalf("repo-local/-C/-c gpg.ssh.program contacted Bxtion: caps=%d mints=%d dials=%d",
+			t.Fatalf("repo-local/-C/-c gpg.ssh.program contacted Baxter: caps=%d mints=%d dials=%d",
 				sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 		}
 		if localData, err := os.ReadFile(localProgLog); err != nil || strings.Count(string(localData), "CALLED:-Y sign -n git -f "+personalKeyPath) != 2 {
@@ -1804,19 +1804,19 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 		}
 		mustRunGitBin(t, gitBin, localRepo, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-commit", "HEAD")
 
-		// With user.signingKey=bx:bxtion, Bxtion signing still works even when
+		// With user.signingKey=bx:baxter, Baxter signing still works even when
 		// user's gitconfig sets gpg.ssh.program=customProg.
 		beforeGWLogLen := len(logBytes)
 		if code, _, errOut := runSubprocess(t, repo, progEnv, nil, gwBin, "git",
-			"-c", "user.name=Bxtion Signer", "-c", "user.email=signer@example.com",
+			"-c", "user.name=Baxter Signer", "-c", "user.email=signer@example.com",
 			"-c", "user.signingKey="+gwclient.GitSigningKeySentinel,
-			"commit", "--allow-empty", "-m", "Bxtion commit despite custom gpg.ssh.program"); code != 0 {
-			t.Fatalf("Bxtion commit with custom gpg.ssh.program failed: code=%d err=%s", code, errOut)
+			"commit", "--allow-empty", "-m", "Baxter commit despite custom gpg.ssh.program"); code != 0 {
+			t.Fatalf("Baxter commit with custom gpg.ssh.program failed: code=%d err=%s", code, errOut)
 		}
 		mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+gwAllowed, "verify-commit", "HEAD")
 		afterGWLogBytes, _ := os.ReadFile(customLog)
 		if len(afterGWLogBytes) != beforeGWLogLen {
-			t.Fatalf("custom gpg.ssh.program was unexpectedly invoked for bx:bxtion commit:\n%s", afterGWLogBytes[beforeGWLogLen:])
+			t.Fatalf("custom gpg.ssh.program was unexpectedly invoked for bx:baxter commit:\n%s", afterGWLogBytes[beforeGWLogLen:])
 		}
 
 		// Recursion avoidance: gpg.ssh.program set to gwBin (or symlink to gwBin)
@@ -1850,7 +1850,7 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 	})
 
 	// 4. User's gpg.format=openpgp and gpg.format=x509 stay untouched and sign
-	//    identically to plain git with 0 Bxtion calls (even while locked).
+	//    identically to plain git with 0 Baxter calls (even while locked).
 	for _, tc := range []struct {
 		format     string
 		programKey string
@@ -1924,7 +1924,7 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 				t.Fatalf("bx git commit with gpg.format=%s failed: code=%d err=%s", tc.format, code, errOut)
 			}
 			if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-				t.Fatalf("gpg.format=%s contacted Bxtion: caps=%d mints=%d dials=%d",
+				t.Fatalf("gpg.format=%s contacted Baxter: caps=%d mints=%d dials=%d",
 					tc.format, sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 			}
 			raw := mustRunGitBin(t, gitBin, repo, baseEnv, "cat-file", "commit", "HEAD")
@@ -1972,7 +1972,7 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 	}
 
 	gwGlobalCfg := filepath.Join(homeDir, "gw.gitconfig")
-	if err := os.WriteFile(gwGlobalCfg, []byte("[user]\n\tname = Bxtion Signer\n\temail = signer@example.com\n"), 0o600); err != nil {
+	if err := os.WriteFile(gwGlobalCfg, []byte("[user]\n\tname = Baxter Signer\n\temail = signer@example.com\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	baseEnv := signBaseEnv(homeDir, fullPATH, gwGlobalCfg,
@@ -2055,7 +2055,7 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 			t.Fatalf("per-worktree gpg.ssh.program unexpectedly invoked for sentinel commits (stat err=%v)", err)
 		}
 
-		// 1b. Personal-key commit in the linked worktree uses per-worktree gpg.ssh.program with 0 Bxtion calls.
+		// 1b. Personal-key commit in the linked worktree uses per-worktree gpg.ssh.program with 0 Baxter calls.
 		sg.resetCounts()
 		sg.failLocked.Store(true)
 		if code, _, errOut := runSubprocess(t, wtDir, baseEnv, nil, gwBin, "git",
@@ -2075,7 +2075,7 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 		}
 		sg.failLocked.Store(false)
 		if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-			t.Fatalf("worktree personal commits contacted Bxtion: caps=%d mints=%d dials=%d",
+			t.Fatalf("worktree personal commits contacted Baxter: caps=%d mints=%d dials=%d",
 				sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 		}
 		mustRunGitBin(t, gitBin, wtDir, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+sshKeygen, "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-commit", "HEAD")
@@ -2112,7 +2112,7 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 			t.Fatalf("submodule gpg.ssh.program unexpectedly invoked for sentinel commits (stat err=%v)", err)
 		}
 
-		// 2b. Personal-key commit in submodule uses submodule per-worktree gpg.ssh.program with 0 Bxtion calls.
+		// 2b. Personal-key commit in submodule uses submodule per-worktree gpg.ssh.program with 0 Baxter calls.
 		sg.resetCounts()
 		sg.failLocked.Store(true)
 		if code, _, errOut := runSubprocess(t, subDir, baseEnv, nil, gwBin, "git",
@@ -2132,7 +2132,7 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 		}
 		sg.failLocked.Store(false)
 		if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-			t.Fatalf("submodule personal commits contacted Bxtion: caps=%d mints=%d dials=%d",
+			t.Fatalf("submodule personal commits contacted Baxter: caps=%d mints=%d dials=%d",
 				sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 		}
 		mustRunGitBin(t, gitBin, subDir, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+sshKeygen, "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-commit", "HEAD")
@@ -2166,7 +2166,7 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 		}
 		globalIncCfg := filepath.Join(homeDir, "includeif-global.gitconfig")
 		if err := os.WriteFile(globalIncCfg, []byte(
-			"[user]\n\tname = Bxtion Signer\n\temail = signer@example.com\n"+
+			"[user]\n\tname = Baxter Signer\n\temail = signer@example.com\n"+
 				"[includeIf \"gitdir:"+filepath.ToSlash(incRoot)+"/\"]\n\tpath = "+incTargetCfg+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -2176,7 +2176,7 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 		)
 
 		// Personal-key commits inside incRoot/ invoke includeIf-provided gpg.ssh.program
-		// both from inside incRepo and via `bx git -C incRepo` from wsDir, with 0 Bxtion calls.
+		// both from inside incRepo and via `bx git -C incRepo` from wsDir, with 0 Baxter calls.
 		sg.resetCounts()
 		sg.failLocked.Store(true)
 		if code, _, errOut := runSubprocess(t, incRepo, incEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "includeIf personal cwd"); code != 0 {
@@ -2189,7 +2189,7 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 		}
 		sg.failLocked.Store(false)
 		if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-			t.Fatalf("includeIf personal commits contacted Bxtion: caps=%d mints=%d dials=%d",
+			t.Fatalf("includeIf personal commits contacted Baxter: caps=%d mints=%d dials=%d",
 				sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 		}
 		mustRunGitBin(t, gitBin, incRepo, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-commit", "HEAD")
@@ -2200,10 +2200,10 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 			t.Fatalf("includeIf gpg.ssh.program log mismatch: err=%v\n%s", err, incLogData)
 		}
 
-		// Sentinel commit inside incRepo routes to Bxtion without calling incProg.
+		// Sentinel commit inside incRepo routes to Baxter without calling incProg.
 		beforeSentinelLen := len(incLogData)
 		if code, _, errOut := runSubprocess(t, incRepo, incEnv, nil, gwBin, "git",
-			"-c", "user.name=Bxtion Signer", "-c", "user.email=signer@example.com",
+			"-c", "user.name=Baxter Signer", "-c", "user.email=signer@example.com",
 			"-c", "user.signingKey="+gwclient.GitSigningKeySentinel,
 			"commit", "--allow-empty", "-m", "includeIf sentinel"); code != 0 {
 			t.Fatalf("includeIf sentinel commit failed: code=%d err=%s", code, errOut)
@@ -2213,7 +2213,7 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 			t.Fatalf("includeIf gpg.ssh.program unexpectedly invoked for sentinel commit:\n%s", afterSentinelData[beforeSentinelLen:])
 		}
 
-		// Repo outside incRoot/ does not match includeIf and uses default ssh-keygen with 0 Bxtion calls.
+		// Repo outside incRoot/ does not match includeIf and uses default ssh-keygen with 0 Baxter calls.
 		sg.resetCounts()
 		sg.failLocked.Store(true)
 		if code, _, errOut := runSubprocess(t, outsideRepo, incEnv, nil, gwBin, "git",
@@ -2760,7 +2760,7 @@ func TestGitTagSigningConformance(t *testing.T) {
 		t.Fatalf("bx init: code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// Initialize repository and configure Bxtion signing opt-in.
+	// Initialize repository and configure Baxter signing opt-in.
 	mustRunGitBin(t, gitBin, repo, baseEnv, "init", "-q", "-b", "main")
 	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "user.name", sg.signName)
 	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "user.email", sg.signEmail)
@@ -2788,12 +2788,12 @@ func TestGitTagSigningConformance(t *testing.T) {
 	if code == 0 {
 		t.Fatal("git tag -s unexpectedly succeeded when policy refuses sign:tag")
 	}
-	if strings.Contains(string(errOut), "bx add") || !strings.Contains(string(errOut), "Bxtion policy does not allow it: ask the human") ||
+	if strings.Contains(string(errOut), "bx add") || !strings.Contains(string(errOut), "Baxter policy does not allow it: ask the human") ||
 		!strings.Contains(string(errOut), "git tag --no-sign") || !strings.Contains(string(errOut), "tag.gpgSign=false") {
 		t.Fatalf("refused sign:tag stderr = %q", errOut)
 	}
 	if sg.mintHits.Load() != 1 || sg.sshAccepts.Load() != 1 {
-		t.Fatalf("refused sign:tag should defer decision to Bxtion SSH sign endpoint: mint=%d ssh=%d, want 1/1", sg.mintHits.Load(), sg.sshAccepts.Load())
+		t.Fatalf("refused sign:tag should defer decision to Baxter SSH sign endpoint: mint=%d ssh=%d, want 1/1", sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
 	// 2. Enable manual sign:tag rule in policy.
@@ -2812,7 +2812,7 @@ func TestGitTagSigningConformance(t *testing.T) {
 		cfg.Access = access
 	})
 
-	// 3. Lightweight and unsigned annotated tags make ZERO Bxtion calls.
+	// 3. Lightweight and unsigned annotated tags make ZERO Baxter calls.
 	sg.resetCounts()
 	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "tag", "v-light"); code != 0 {
 		t.Fatalf("lightweight tag failed: code=%d err=%s", code, errOut)
@@ -2824,7 +2824,7 @@ func TestGitTagSigningConformance(t *testing.T) {
 		t.Fatalf("tag --no-sign failed: code=%d err=%s", code, errOut)
 	}
 	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("unsigned tags contacted Bxtion: caps=%d mint=%d ssh=%d", sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+		t.Fatalf("unsigned tags contacted Baxter: caps=%d mint=%d ssh=%d", sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
 	// 4. Missing sign:tag grant (even when holding sign:commit!) names bx add sign:tag and --no-sign.
@@ -2840,7 +2840,7 @@ func TestGitTagSigningConformance(t *testing.T) {
 		}
 	}
 	if sg.mintHits.Load() != 1 || sg.sshAccepts.Load() != 1 {
-		t.Fatalf("missing sign:tag should defer grant decision to Bxtion SSH sign endpoint: mint=%d ssh=%d, want 1/1", sg.mintHits.Load(), sg.sshAccepts.Load())
+		t.Fatalf("missing sign:tag should defer grant decision to Baxter SSH sign endpoint: mint=%d ssh=%d, want 1/1", sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
 	// Release sign:commit and grant ONLY sign:tag.
@@ -2859,7 +2859,7 @@ func TestGitTagSigningConformance(t *testing.T) {
 		t.Fatalf("commit -S with only sign:tag stderr = %q, want bx add sign:commit", errOut)
 	}
 	if sg.mintHits.Load() != 1 || sg.sshAccepts.Load() != 1 {
-		t.Fatalf("commit -S with only sign:tag should defer decision to Bxtion SSH sign endpoint: mint=%d ssh=%d, want 1/1", sg.mintHits.Load(), sg.sshAccepts.Load())
+		t.Fatalf("commit -S with only sign:tag should defer decision to Baxter SSH sign endpoint: mint=%d ssh=%d, want 1/1", sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
 	// 6. Mismatched tagger fails naming required user.name / user.email and --no-sign.
@@ -2868,7 +2868,7 @@ func TestGitTagSigningConformance(t *testing.T) {
 	if code == 0 {
 		t.Fatal("git tag -s with wrong user.name unexpectedly succeeded")
 	}
-	for _, want := range []string{"tagger does not match Bxtion commit identity", sg.signName, sg.signEmail, "user.name", "user.email", "--no-sign"} {
+	for _, want := range []string{"tagger does not match Baxter commit identity", sg.signName, sg.signEmail, "user.name", "user.email", "--no-sign"} {
 		if !strings.Contains(string(errOut), want) {
 			t.Errorf("wrong tagger stderr = %q, want %q", errOut, want)
 		}
@@ -2877,7 +2877,7 @@ func TestGitTagSigningConformance(t *testing.T) {
 		t.Fatalf("mismatched tagger should fail before cert mint / SSH: mint=%d ssh=%d", sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
-	// 7. bx git tag -s signs through Bxtion and verifies with plain git verify-tag and bx git verify-tag.
+	// 7. bx git tag -s signs through Baxter and verifies with plain git verify-tag and bx git verify-tag.
 	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "tag", "-s", "v1.0.0", "-m", "release v1.0.0"); code != 0 {
 		t.Fatalf("bx git tag -s failed: code=%d err=%s", code, errOut)
 	}
@@ -2940,9 +2940,9 @@ func TestGitTagSigningConformance(t *testing.T) {
 	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-tag", "v1.1.0")
 	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "--unset", "tag.gpgSign")
 
-	// 9. -u bx:bxtion routes to Bxtion; -u <personal key> signs locally with zero Bxtion calls.
+	// 9. -u bx:baxter routes to Baxter; -u <personal key> signs locally with zero Baxter calls.
 	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "tag", "-u", gwclient.GitSigningKeySentinel, "v1.2.0", "-m", "explicit sentinel"); code != 0 {
-		t.Fatalf("git tag -u bx:bxtion failed: code=%d err=%s", code, errOut)
+		t.Fatalf("git tag -u bx:baxter failed: code=%d err=%s", code, errOut)
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-tag", "v1.2.0")
 
@@ -2960,7 +2960,7 @@ func TestGitTagSigningConformance(t *testing.T) {
 		t.Fatalf("git tag -u personal key failed: code=%d err=%s", code, errOut)
 	}
 	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("git tag -u personal key contacted Bxtion: caps=%d mint=%d ssh=%d", sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+		t.Fatalf("git tag -u personal key contacted Baxter: caps=%d mint=%d ssh=%d", sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-tag", "v1.3.0")
 
@@ -3159,7 +3159,7 @@ func TestAgentSkillVerifyTagExample(t *testing.T) {
 				t.Fatalf("read %s: %v", signersPath, err)
 			}
 			if !strings.Contains(string(data), wantGatewayLine) {
-				t.Fatalf("allowed_signers missing Bxtion entry:\n%s", string(data))
+				t.Fatalf("allowed_signers missing Baxter entry:\n%s", string(data))
 			}
 			if tc.populated {
 				if !strings.Contains(string(data), strings.TrimSpace(existingLine)) {

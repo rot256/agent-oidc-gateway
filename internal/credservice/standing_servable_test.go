@@ -11,7 +11,7 @@ import (
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
 )
 
-// Standing access records nothing for a bearer Bxtion cannot serve: an
+// Standing access records nothing for a bearer Baxter cannot serve: an
 // unconfigured Hetzner project under a wildcard-project rule, or a secret
 // with no configured destination under a wildcard rule. The refusal leaves
 // the identity without an authority slot or record.

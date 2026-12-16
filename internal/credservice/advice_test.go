@@ -75,7 +75,7 @@ func TestMissingGrantMessageStandingAlternative(t *testing.T) {
 	alt := pair
 	alt.Target.Branch = "agent/a/*"
 	got := MissingGrantMessage(pair, PairAdvice{Refused: true, Alternative: alt, AlternativeStanding: true})
-	want := "Bxtion: access denied: missing github:contents:write o/r@main; Bxtion policy does not allow it: ask the human, " +
+	want := "Baxter: access denied: missing github:contents:write o/r@main; Baxter policy does not allow it: ask the human, " +
 		"or use github:contents:write o/r@agent/a/* instead (standing access: no bx add needed)"
 	if got != want {
 		t.Fatalf("MissingGrantMessage = %q\nwant %q", got, want)

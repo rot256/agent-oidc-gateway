@@ -18,7 +18,7 @@ import (
 
 // PairAdvice says what an agent can do about a pair it lacks.
 type PairAdvice struct {
-	// Refused is set when Bxtion policy would refuse a request for the
+	// Refused is set when Baxter policy would refuse a request for the
 	// pair: no rule approves it automatically and no approver may approve it.
 	Refused bool
 	// RequiresIntent is set when the pair is reachable only through an
@@ -69,7 +69,7 @@ func NeedFor(pair grants.Pair, advice PairAdvice) GrantNeed {
 	return need
 }
 
-// AdviceText says what to do about n, for Bxtion messages shown to the
+// AdviceText says what to do about n, for Baxter messages shown to the
 // agent: the gw add command, or, when policy refuses the pair, to ask the
 // human and the allowed alternative if there is one.
 func (n GrantNeed) AdviceText() string {
@@ -79,7 +79,7 @@ func (n GrantNeed) AdviceText() string {
 		}
 		return grantval.FormatRequestHint([]grantval.HintPair{n.hintPair()})
 	}
-	msg := "Bxtion policy does not allow it: ask the human"
+	msg := "Baxter policy does not allow it: ask the human"
 	if alt := n.Alternative; alt != nil {
 		msg += ", or use " + termtext.EscapeDisplayName(alt.Permission+"="+alt.Target) + " instead (" + alt.useText() + ")"
 	}
@@ -332,12 +332,12 @@ func ownBranchPair(pair grants.Pair, prefix agentpki.BranchPrefix) (grants.Pair,
 	}, true
 }
 
-// MissingGrantMessage formats Bxtion's stderr line for a pair an agent
+// MissingGrantMessage formats Baxter's stderr line for a pair an agent
 // lacks on an SSH channel (git push or fetch, box exec, signing): the exact
 // gw add command, or, when policy refuses the pair, that the agent must ask
 // the human and the allowed alternative if there is one.
 func MissingGrantMessage(pair grants.Pair, advice PairAdvice) string {
-	msg := "Bxtion: access denied: missing " + termtext.EscapeDisplayName(pair.String())
+	msg := "Baxter: access denied: missing " + termtext.EscapeDisplayName(pair.String())
 	switch {
 	case !advice.Refused && advice.RequiresIntent:
 		return msg + "; " + grantval.IntentHint
@@ -349,10 +349,10 @@ func MissingGrantMessage(pair grants.Pair, advice PairAdvice) string {
 		if advice.AlternativeStanding {
 			use = standingUseText
 		}
-		return msg + "; Bxtion policy does not allow it: ask the human, or use " +
+		return msg + "; Baxter policy does not allow it: ask the human, or use " +
 			termtext.EscapeDisplayName(alt.String()) + " instead (" + use + ")"
 	default:
-		return msg + "; Bxtion policy does not allow it: ask the human"
+		return msg + "; Baxter policy does not allow it: ask the human"
 	}
 }
 

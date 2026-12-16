@@ -1,28 +1,28 @@
-# Hardened systemd unit for Bxtion. See docs/deploy.md, section 5.
-# Install as /etc/systemd/system/bxtion.service and replace the REPLACE_ME_*
-# recipients. Check it with: systemd-analyze security bxtion.service
+# Hardened systemd unit for Baxter. See docs/deploy.md, section 5.
+# Install as /etc/systemd/system/baxter.service and replace the REPLACE_ME_*
+# recipients. Check it with: systemd-analyze security baxter.service
 
 [Unit]
-Description=Bxtion
+Description=Baxter
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-# Dedicated system user; /etc/bxtion/bxtion.sops.yaml and the TLS files
-# under /etc/bxtion/tls/ are owned by root:bxtion with mode 0640.
-User=bxtion
-Group=bxtion
-# /etc/bxtion is read-only. Initialize the durable namespace below /var/lib/bxtion.
-ConfigurationDirectory=bxtion
+# Dedicated system user; /etc/baxter/baxter.sops.yaml and the TLS files
+# under /etc/baxter/tls/ are owned by root:baxter with mode 0640.
+User=baxter
+Group=baxter
+# /etc/baxter is read-only. Initialize the durable namespace below /var/lib/baxter.
+ConfigurationDirectory=baxter
 ConfigurationDirectoryMode=0755
-StateDirectory=bxtion
+StateDirectory=baxter
 StateDirectoryMode=0700
 UMask=0077
 # Unlock in the owner UI using the passphrase for age-identity.
-ExecStart=/usr/local/bin/bxtion \
-  -config /etc/bxtion/bxtion.sops.yaml \
-  -allowed-recipients age1REPLACE_ME_BXTION_AGE_PUBLIC_KEY
+ExecStart=/usr/local/bin/baxter \
+  -config /etc/baxter/baxter.sops.yaml \
+  -allowed-recipients age1REPLACE_ME_BAXTER_AGE_PUBLIC_KEY
 # Reloads the encrypted config and the TLS certificate files.
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
@@ -62,7 +62,7 @@ RemoveIPC=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RestrictNamespaces=yes
 LockPersonality=yes
-# Bxtion does not need writable executable memory.
+# Baxter does not need writable executable memory.
 MemoryDenyWriteExecute=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes

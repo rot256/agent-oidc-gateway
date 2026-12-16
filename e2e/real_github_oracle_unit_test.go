@@ -20,7 +20,7 @@ import (
 	"testing"
 )
 
-// TestSafeReportingAndFilteredParentEnv verifies minimal Bxtion environment
+// TestSafeReportingAndFilteredParentEnv verifies minimal Baxter environment
 // isolation, complete secret markers, secret withholding, URL query redaction,
 // and line/total bounds in failure diagnostics.
 func TestSafeReportingAndFilteredParentEnv(t *testing.T) {

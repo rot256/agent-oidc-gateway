@@ -18,7 +18,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 )
 
-// countedSocket counts Bxtion's open agent sockets.
+// countedSocket counts Baxter's open agent sockets.
 type countedSocket struct {
 	*net.TCPConn
 	count *atomic.Int32
@@ -31,7 +31,7 @@ func (c *countedSocket) Close() error {
 	return err
 }
 
-// newSocketCountEnv is a Bxtion instance over TCP whose agent sockets are counted
+// newSocketCountEnv is a Baxter instance over TCP whose agent sockets are counted
 // in count, with MaxConnections = 1.
 func newSocketCountEnv(t *testing.T, count *atomic.Int32) *concEnv {
 	t.Helper()
@@ -89,19 +89,19 @@ func TestConnectionLimitCountsOpenSockets(t *testing.T) {
 			t.Fatal(err)
 		}
 		if n := count.Load(); n > 1 {
-			t.Errorf("connection %d (%s) served with %d Bxtion sockets open at MaxConnections=1", i+1, user, n)
+			t.Errorf("connection %d (%s) served with %d Baxter sockets open at MaxConnections=1", i+1, user, n)
 		}
 		_ = c.Close()
 	}
 	_ = e.srv.Close()
 	if n := count.Load(); n != 0 {
-		t.Errorf("Server.Close returned with %d Bxtion sockets open", n)
+		t.Errorf("Server.Close returned with %d Baxter sockets open", n)
 	}
 }
 
 // stallAtEOF is an agent connection that, once it reads end of file,
 // neither reads further nor closes until release is closed, as a slow
-// client keeps Bxtion's socket draining.
+// client keeps Baxter's socket draining.
 type stallAtEOF struct {
 	net.Conn
 	eof     chan struct{}
@@ -119,7 +119,7 @@ func (c *stallAtEOF) Read(p []byte) (int, error) {
 }
 
 // TestDrainingSocketHoldsLimitAndCloses ends a session whose agent then
-// stalls instead of closing, so Bxtion's socket is draining. That
+// stalls instead of closing, so Baxter's socket is draining. That
 // socket still counts against MaxConnections = 1: another agent is served
 // only once it is closed. And Server.Close does not wait for a draining
 // socket: it closes it and returns with no socket open.
@@ -159,9 +159,9 @@ func TestDrainingSocketHoldsLimitAndCloses(t *testing.T) {
 			select {
 			case <-stall.eof:
 			case <-time.After(5 * time.Second):
-				t.Fatal("Bxtion did not close the connection")
+				t.Fatal("Baxter did not close the connection")
 			}
-			// Bxtion's socket is draining now.
+			// Baxter's socket is draining now.
 			if shutdown {
 				closed := make(chan struct{})
 				go func() {
@@ -174,7 +174,7 @@ func TestDrainingSocketHoldsLimitAndCloses(t *testing.T) {
 					t.Fatal("Server.Close waited for the draining socket")
 				}
 				if n := count.Load(); n != 0 {
-					t.Fatalf("Server.Close returned with %d Bxtion sockets open", n)
+					t.Fatalf("Server.Close returned with %d Baxter sockets open", n)
 				}
 				return
 			}
@@ -198,7 +198,7 @@ func TestDrainingSocketHoldsLimitAndCloses(t *testing.T) {
 			select {
 			case n := <-served:
 				if n != 1 {
-					t.Fatalf("second connection served with %d Bxtion sockets open, want 1", n)
+					t.Fatalf("second connection served with %d Baxter sockets open, want 1", n)
 				}
 			case <-time.After(10 * time.Second):
 				t.Fatal("the second connection was never served")

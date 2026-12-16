@@ -536,7 +536,7 @@ func TestEvaluatePushUpdates(t *testing.T) {
 func TestWriteReportStatus(t *testing.T) {
 	decisions := []pushRefDecision{
 		{Ref: "refs/heads/agent/a/ok", Allowed: true},
-		{Ref: "refs/heads/main", Allowed: false, Reason: auditlog.DenialAccessDenied, Message: "Bxtion: missing grant\nnext line"},
+		{Ref: "refs/heads/main", Allowed: false, Reason: auditlog.DenialAccessDenied, Message: "Baxter: missing grant\nnext line"},
 	}
 
 	t.Run("plain_report_status", func(t *testing.T) {
@@ -545,8 +545,8 @@ func TestWriteReportStatus(t *testing.T) {
 			t.Fatalf("writeReportStatus: %v", err)
 		}
 		want := testPktLine("unpack ok\n") +
-			testPktLine("ng refs/heads/agent/a/ok Bxtion: push rejected because another ref was denied\n") +
-			testPktLine("ng refs/heads/main Bxtion: missing grant next line\n") +
+			testPktLine("ng refs/heads/agent/a/ok Baxter: push rejected because another ref was denied\n") +
+			testPktLine("ng refs/heads/main Baxter: missing grant next line\n") +
 			"0000"
 		if buf.String() != want {
 			t.Fatalf("got %q, want %q", buf.String(), want)
@@ -559,8 +559,8 @@ func TestWriteReportStatus(t *testing.T) {
 			t.Fatalf("writeReportStatus: %v", err)
 		}
 		inner := testPktLine("unpack ok\n") +
-			testPktLine("ng refs/heads/agent/a/ok Bxtion: push rejected because another ref was denied\n") +
-			testPktLine("ng refs/heads/main Bxtion: missing grant next line\n") +
+			testPktLine("ng refs/heads/agent/a/ok Baxter: push rejected because another ref was denied\n") +
+			testPktLine("ng refs/heads/main Baxter: missing grant next line\n") +
 			"0000"
 		want := testPktLine("\x01"+inner) + "0000"
 		if buf.String() != want {
@@ -578,8 +578,8 @@ func TestWriteReportStatus(t *testing.T) {
 			t.Fatalf("writeReportStatus: %v", err)
 		}
 		want := testPktLine("unpack ok\n") +
-			testPktLine("ng refs/heads/agent/a/ok Bxtion: push rejected because another ref was denied\n") +
-			testPktLine("ng refs/heads/main Bxtion: missing grant next line\n") +
+			testPktLine("ng refs/heads/agent/a/ok Baxter: push rejected because another ref was denied\n") +
+			testPktLine("ng refs/heads/main Baxter: missing grant next line\n") +
 			"0000"
 		if buf.String() != want {
 			t.Fatalf("got %q, want plain report-status %q", buf.String(), want)
@@ -592,7 +592,7 @@ func TestWriteReportStatus(t *testing.T) {
 			many[i] = pushRefDecision{
 				Ref:     fmt.Sprintf("refs/heads/branch-%04d", i),
 				Allowed: false,
-				Message: "Bxtion: denied " + strings.Repeat("x", 60),
+				Message: "Baxter: denied " + strings.Repeat("x", 60),
 			}
 		}
 		var buf bytes.Buffer
@@ -658,7 +658,7 @@ func (w *boundedChunkWriter) Write(p []byte) (int, error) {
 func TestWriteReportStatusIncremental(t *testing.T) {
 	const count = 20000
 	decisions := make([]pushRefDecision, count)
-	msg := "Bxtion: denied " + strings.Repeat("x", 80)
+	msg := "Baxter: denied " + strings.Repeat("x", 80)
 	for i := range decisions {
 		decisions[i] = pushRefDecision{
 			Ref:     fmt.Sprintf("refs/heads/branch-%05d", i),

@@ -62,7 +62,7 @@ var (
 	// ErrPushDuplicateRef indicates the same ref appeared more than once in one push.
 	ErrPushDuplicateRef = errors.New("duplicate ref in push")
 	// ErrPushCommandListTooLarge indicates the receive-pack command list and
-	// push options exceed Bxtion's 64 MiB buffering cap.
+	// push options exceed Baxter's 64 MiB buffering cap.
 	ErrPushCommandListTooLarge = errors.New("push command list exceeds size limit")
 )
 
@@ -575,7 +575,7 @@ func evaluatePushCommandList(cmds *pushCommandList) (targets []grants.Target, de
 		case bytes.HasPrefix(refBytes, []byte("refs/heads/")):
 			branch, err := ValidateBranchRef(ref)
 			if err != nil {
-				deny(i, ref, auditlog.DenialDisallowedRef, "Bxtion: "+err.Error())
+				deny(i, ref, auditlog.DenialDisallowedRef, "Baxter: "+err.Error())
 				return true
 			}
 			if decisions != nil {
@@ -590,7 +590,7 @@ func evaluatePushCommandList(cmds *pushCommandList) (targets []grants.Target, de
 		case bytes.HasPrefix(refBytes, []byte("refs/tags/")):
 			tag, err := ValidateTagRef(ref)
 			if err != nil {
-				deny(i, ref, auditlog.DenialDisallowedRef, "Bxtion: "+err.Error())
+				deny(i, ref, auditlog.DenialDisallowedRef, "Baxter: "+err.Error())
 				return true
 			}
 			if decisions != nil {
@@ -604,7 +604,7 @@ func evaluatePushCommandList(cmds *pushCommandList) (targets []grants.Target, de
 			})
 
 		default:
-			deny(i, ref, auditlog.DenialDisallowedRef, fmt.Sprintf("Bxtion: ref %q is not under refs/heads/ or refs/tags/", ref))
+			deny(i, ref, auditlog.DenialDisallowedRef, fmt.Sprintf("Baxter: ref %q is not under refs/heads/ or refs/tags/", ref))
 		}
 		return true
 	})
@@ -639,7 +639,7 @@ func evaluatePushUpdates(updates []RefUpdate) (targets []grants.Target, decision
 		case strings.HasPrefix(u.Ref, "refs/heads/"):
 			branch, err := ValidateBranchRef(u.Ref)
 			if err != nil {
-				deny(i, u.Ref, auditlog.DenialDisallowedRef, "Bxtion: "+err.Error(), err)
+				deny(i, u.Ref, auditlog.DenialDisallowedRef, "Baxter: "+err.Error(), err)
 				continue
 			}
 			decisions[i] = pushRefDecision{Ref: u.Ref, Allowed: true}
@@ -652,7 +652,7 @@ func evaluatePushUpdates(updates []RefUpdate) (targets []grants.Target, decision
 		case strings.HasPrefix(u.Ref, "refs/tags/"):
 			tag, err := ValidateTagRef(u.Ref)
 			if err != nil {
-				deny(i, u.Ref, auditlog.DenialDisallowedRef, "Bxtion: "+err.Error(), err)
+				deny(i, u.Ref, auditlog.DenialDisallowedRef, "Baxter: "+err.Error(), err)
 				continue
 			}
 			decisions[i] = pushRefDecision{Ref: u.Ref, Allowed: true}
@@ -665,7 +665,7 @@ func evaluatePushUpdates(updates []RefUpdate) (targets []grants.Target, decision
 
 		default:
 			err := fmt.Errorf("ref %q is not under refs/heads/ or refs/tags/: %w", u.Ref, ErrDisallowedRefNamespace)
-			deny(i, u.Ref, auditlog.DenialDisallowedRef, fmt.Sprintf("Bxtion: ref %q is not under refs/heads/ or refs/tags/", u.Ref), err)
+			deny(i, u.Ref, auditlog.DenialDisallowedRef, fmt.Sprintf("Baxter: ref %q is not under refs/heads/ or refs/tags/", u.Ref), err)
 		}
 	}
 
@@ -775,7 +775,7 @@ func writeReportStatus(w io.Writer, caps pushCapabilities, decisions []pushRefDe
 	for _, d := range decisions {
 		msg := d.Message
 		if d.Allowed || msg == "" {
-			msg = "Bxtion: push rejected because another ref was denied"
+			msg = "Baxter: push rejected because another ref was denied"
 		}
 		if err := writeLine(d.Ref, msg); err != nil {
 			return err

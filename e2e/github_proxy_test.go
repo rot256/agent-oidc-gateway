@@ -178,7 +178,7 @@ func TestNativeGitHubProxy(t *testing.T) {
 			recordRepo(repo)
 			name, password, ok := r.BasicAuth()
 			if !ok || name != "x-access-token" || password != proxyFixtureToken {
-				t.Error("Git did not receive Bxtion credential")
+				t.Error("Git did not receive Baxter credential")
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
@@ -198,7 +198,7 @@ func TestNativeGitHubProxy(t *testing.T) {
 			return
 		}
 		if r.Header.Get("Authorization") != "Bearer "+proxyFixtureToken {
-			t.Error("API did not receive Bxtion credential")
+			t.Error("API did not receive Baxter credential")
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -346,7 +346,7 @@ func TestNativeGitHubProxy(t *testing.T) {
 		}
 		return got
 	}
-	const enrollmentNotice = "bx: enrolled with Bxtion as "
+	const enrollmentNotice = "bx: enrolled with Baxter as "
 	bootstrapEnv := append(slices.Clone(env), "BX_CLIENT_TOKEN="+enrolled.Token)
 	if got := runCommand(t, work, bootstrapEnv, gw, "run", "gh", "--version"); got.code != 0 || got.err != "" {
 		t.Fatalf("offline native gh: %+v", got)
@@ -433,7 +433,7 @@ func TestNativeGitHubProxy(t *testing.T) {
 		strings.Contains(summary.out, "permissions:") || strings.Contains(summary.out, "github:full") {
 		t.Errorf("bx caps named capability summary: %+v", summary)
 	}
-	const warning = "Gives full access to everything Bxtion’s GitHub token can reach, as that account."
+	const warning = "Gives full access to everything Baxter’s GitHub token can reach, as that account."
 	caps := run(work, "caps", "--full")
 	if caps.code != 0 || !strings.Contains(caps.out, "\n  github:full — GitHub:Full (Dangerous) - "+warning+"\n") ||
 		!strings.Contains(caps.out, "github-native") {
@@ -772,7 +772,7 @@ func TestNativeGitHubProxy(t *testing.T) {
 			before := counts()
 			got := run(dest, "run", "git", "-c", key+".proxy="+separate.URL, "-c", key+".sslCAInfo="+separate.CAPath, "ls-remote", widgetsURL)
 			if got.code == 0 || !strings.Contains(got.err, "403") || bypassed.Load() == 0 || before != counts() {
-				t.Errorf("more specific proxy did not fail without Bxtion credential: %+v", got)
+				t.Errorf("more specific proxy did not fail without Baxter credential: %+v", got)
 			}
 		})
 	})

@@ -25,7 +25,7 @@ const (
 	ForwardURLSuffix    = "_BX_URL"
 	ForwardCAFileSuffix = "_BX_CA_FILE"
 
-	// EnvOrigin is Bxtion HTTPS origin (https://host[:port]).
+	// EnvOrigin is Baxter HTTPS origin (https://host[:port]).
 	EnvOrigin = "BX_ORIGIN"
 	// EnvServerCert is the absolute path to the pinned server leaf cert PEM file.
 	EnvServerCert = "BX_SERVER_CERT"
@@ -40,9 +40,9 @@ const (
 	EnvClientTokenFile = "BX_CLIENT_TOKEN_FILE"
 	// EnvProxyCAFile optionally supplies a CA bundle for an outer HTTPS proxy.
 	EnvProxyCAFile = "BX_PROXY_CA_FILE"
-	// EnvSSHHost optionally selects Bxtion SSH hostname when it differs from BX_ORIGIN.
+	// EnvSSHHost optionally selects Baxter SSH hostname when it differs from BX_ORIGIN.
 	EnvSSHHost = "BX_SSH_HOST"
-	// EnvKnownHostsFile optionally pins Bxtion SSH host key file path.
+	// EnvKnownHostsFile optionally pins Baxter SSH host key file path.
 	EnvKnownHostsFile = "BX_KNOWN_HOSTS_FILE"
 	// EnvAllowMissing controls whether bx run can omit unavailable raw values.
 	EnvAllowMissing = "BX_ALLOW_MISSING"
@@ -50,7 +50,7 @@ const (
 	maxTokenFileBytes = 4 << 10
 )
 
-// EndpointConfig holds the validated per-invocation Bxtion endpoint settings
+// EndpointConfig holds the validated per-invocation Baxter endpoint settings
 // loaded exclusively from environment variables (never persisted, never flags).
 type EndpointConfig struct {
 	Origin      tlsutil.CanonicalOrigin
@@ -198,7 +198,7 @@ func LoadBootstrapToken(getenv GetenvFunc) (string, error) {
 	return token, nil
 }
 
-// scrubbedBootstrapEnv lists Bxtion credential variables removed from child
+// scrubbedBootstrapEnv lists Baxter credential variables removed from child
 // environments and shell exports. GATEWAY_MCP_TOKEN can still hold a v0.1.0
 // gwc_ token matching an active enrollment token_hash.
 var scrubbedBootstrapEnv = []string{
@@ -209,7 +209,7 @@ var scrubbedBootstrapEnv = []string{
 	"GATEWAY_MCP_TOKEN",
 }
 
-// StripBootstrapEnv returns a copy of environ with Bxtion credential variables
+// StripBootstrapEnv returns a copy of environ with Baxter credential variables
 // removed.
 func StripBootstrapEnv(environ []string) []string {
 	out := make([]string, 0, len(environ))

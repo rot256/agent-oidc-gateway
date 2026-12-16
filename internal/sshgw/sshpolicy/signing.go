@@ -16,7 +16,7 @@ import (
 )
 
 var (
-	// ErrSigningNotConfigured indicates Bxtion has no SSH signing key configured.
+	// ErrSigningNotConfigured indicates Baxter has no SSH signing key configured.
 	ErrSigningNotConfigured = errors.New("commit signing is not configured")
 	// ErrPayloadTooLarge indicates a signing payload exceeded MaxSignPayloadBytes.
 	ErrPayloadTooLarge = errors.New("signing payload exceeds maximum size")
@@ -30,7 +30,7 @@ var (
 	ErrTagIdentityMismatch = errors.New("tagger identity does not match configured identity")
 )
 
-// SignExit is the SSH channel exit-status sent by Bxtion's sign@ endpoint.
+// SignExit is the SSH channel exit-status sent by Baxter's sign@ endpoint.
 // The client maps these codes directly to typed errors without parsing stderr;
 // human-readable stderr is for display only.
 //
@@ -52,9 +52,9 @@ const (
 	// while evaluating the signing request.
 	SignExitRateLimited SignExit = 65
 	// SignExitIdentityMismatch indicates the commit author/committer or tagger
-	// does not match Bxtion's configured commit identity.
+	// does not match Baxter's configured commit identity.
 	SignExitIdentityMismatch SignExit = 66
-	// SignExitNotConfigured indicates Bxtion has no SSH signing key configured.
+	// SignExitNotConfigured indicates Baxter has no SSH signing key configured.
 	SignExitNotConfigured SignExit = 67
 	// SignExitInvalidPayload indicates the signing payload is malformed,
 	// already signed, or exceeds MaxSignPayloadBytes.

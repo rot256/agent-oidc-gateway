@@ -1064,7 +1064,7 @@ func evalStringLiteralOrConcat(expr ast.Expr, pkgConsts map[string]string) (stri
 func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 	repoRoot := filepath.Clean("../..")
 	scanDirs := []string{
-		filepath.Join(repoRoot, "cmd", "bxtion"),
+		filepath.Join(repoRoot, "cmd", "baxter"),
 		filepath.Join(repoRoot, "internal"),
 	}
 
@@ -1189,7 +1189,7 @@ func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 			t.Errorf("allowlisted audit event %q has nil field slice (must be explicit, e.g. []string{})", name)
 		}
 		if _, seen := emitted[name]; !seen {
-			t.Errorf("allowlisted audit event %q is never emitted anywhere in cmd/bxtion or internal", name)
+			t.Errorf("allowlisted audit event %q is never emitted anywhere in cmd/baxter or internal", name)
 		}
 		for _, f := range fields {
 			if _, ok := safeFieldSet[f]; !ok {
@@ -1235,7 +1235,7 @@ func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 			t.Errorf("excluded audit event %q must document a non-empty exclusion reason", name)
 		}
 		if _, seen := emitted[name]; !seen {
-			t.Errorf("excluded audit event %q is never emitted anywhere in cmd/bxtion or internal", name)
+			t.Errorf("excluded audit event %q is never emitted anywhere in cmd/baxter or internal", name)
 		}
 	}
 
@@ -1807,7 +1807,7 @@ signing:
 
 	// 2. Real reload failures carrying filesystem paths (watcher read error and
 	// namestore snapshot write failure when NameStateDir is offline).
-	const secretConfigPath = "/var/lib/bxtion/secret-config-dir/bxtion.sops.yaml"
+	const secretConfigPath = "/var/lib/baxter/secret-config-dir/baxter.sops.yaml"
 	if err := svc.ReloadReadResult(nil, errors.New("open "+secretConfigPath+": permission denied")); err == nil {
 		t.Fatal("expected ReloadReadResult error")
 	}
@@ -2085,11 +2085,11 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 		}
 	}
 
-	// Denied sign-ins come from people Bxtion has not authenticated, so
-	// they stay out of Bxtion log window.
+	// Denied sign-ins come from people Baxter has not authenticated, so
+	// they stay out of Baxter log window.
 	for _, line := range log.Window().Lines {
 		if strings.Contains(string(line), `"msg":"ui_login_not_authorized"`) {
-			t.Fatalf("a denied sign-in entered Bxtion log window: %s", line)
+			t.Fatalf("a denied sign-in entered Baxter log window: %s", line)
 		}
 	}
 

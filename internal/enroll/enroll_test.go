@@ -77,7 +77,7 @@ type enrollHarness struct {
 	slug   string
 }
 
-// setSlug makes Bxtion propose slug for the following enrollments: the
+// setSlug makes Baxter propose slug for the following enrollments: the
 // first gets slug, later ones slug-2, slug-3 and so on.
 func (h *enrollHarness) setSlug(slug string) {
 	h.slugMu.Lock()
@@ -274,7 +274,7 @@ func TestEnrollCheckAndClientVerification(t *testing.T) {
 	cli := h.httpClient(nil)
 	defer cli.CloseIdleConnections()
 
-	// Locked Bxtion returns 503 locked on /enroll and /enroll/check.
+	// Locked Baxter returns 503 locked on /enroll and /enroll/check.
 	for _, path := range []string{RouteEnroll, RouteEnrollCheck} {
 		resp, raw := h.postJSON(cli, path, tok, map[string]string{"origin": h.origin.Canonical})
 		if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(raw), `"locked"`) {
@@ -1169,7 +1169,7 @@ func TestDelayedEnrollFencedAcrossIssuerRetirementAndRestartOnly(t *testing.T) {
 		AgentIdentity: &config.AgentIdentityConfig{
 			CACert:       string(ca2.CertPEM),
 			CAKey:        string(ca2.KeyPEM),
-			NameStateDir: "/var/lib/bxtion/other-dir",
+			NameStateDir: "/var/lib/baxter/other-dir",
 			NamespaceID:  h.nsID,
 		},
 	}); !errors.Is(err, ErrRestartRequired) {
