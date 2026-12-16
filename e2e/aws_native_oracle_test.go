@@ -125,7 +125,7 @@ func TestAWSNativeOracle(t *testing.T) {
 			}
 			fmt.Fprintf(w, `<%[1]sResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">%[2]s</%[1]sResponse>`, action, body)
 		case service == "s3" && r.URL.Path == "/" && r.Method == "GET":
-			io.WriteString(w, `<ListAllMyBucketsResult><Buckets><Bucket><Name>example-archives</Name></Bucket></Buckets></ListAllMyBucketsResult>`)
+			io.WriteString(w, `<ListAllMyBucketsResult><Buckets><Bucket><Name>example-archives</Name><CreationDate>2026-01-03T08:00:00Z</CreationDate></Bucket></Buckets></ListAllMyBucketsResult>`)
 		case service == "s3" && r.URL.Path == "/"+bucket && r.Method == "GET" && r.URL.Query().Has("location"):
 			io.WriteString(w, `<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/">us-west-2</LocationConstraint>`)
 		case service == "s3" && r.URL.Path == object+"-old" && r.Method == "DELETE":
@@ -159,7 +159,7 @@ func TestAWSNativeOracle(t *testing.T) {
 			if r.URL.Query().Get("list-type") != "2" {
 				t.Error("missing S3 list type")
 			}
-			io.WriteString(w, `<ListBucketResult><Name>example-archives</Name><Contents><Key>reports/latest</Key><Size>18</Size></Contents><IsTruncated>false</IsTruncated></ListBucketResult>`)
+			io.WriteString(w, `<ListBucketResult><Name>example-archives</Name><Contents><Key>reports/latest</Key><LastModified>2026-01-03T08:00:00Z</LastModified><Size>18</Size></Contents><IsTruncated>false</IsTruncated></ListBucketResult>`)
 		case service == "s3" && (r.URL.Path == object || r.URL.Path == "/"+bucket+"/task/a" || r.URL.Path == "/"+bucket+"/task/b") && (r.Method == "HEAD" || r.Method == "GET"):
 			w.Header().Set("Content-Length", strconv.Itoa(len(content)))
 			w.Header().Set("Last-Modified", "Tue, 15 Dec 2026 10:00:00 GMT")
@@ -295,10 +295,17 @@ func TestAWSNativeOracle(t *testing.T) {
 		if err := os.Symlink(gw, filepath.Join(wrapper, "aws")); err != nil {
 			t.Fatal(err)
 		}
-		before := relays.Load()
-		got := runCommand(t, work, append(slices.Clone(env), "PATH="+wrapper+":"+bin+":/usr/bin:/bin"), "/bin/sh", "-c", "aws sts get-caller-identity --query Account --output text")
-		if got.code != 0 || strings.TrimSpace(got.out) != runOracleAccount || relays.Load() != before+1 {
-			t.Fatalf("aws via PATH: %d %q %q", got.code, got.out, got.err)
+		pathEnv := append(slices.Clone(env), "PATH="+wrapper+":"+bin+":/usr/bin:/bin")
+		for _, test := range []struct{ cmd, want string }{
+			{"aws sts get-caller-identity --query Account --output text", runOracleAccount},
+			{"aws s3 ls", bucket},
+			{"aws s3 ls s3://example-archives/reports/", "latest"},
+		} {
+			before := relays.Load()
+			got := runCommand(t, work, pathEnv, "/bin/sh", "-c", test.cmd)
+			if got.code != 0 || !strings.Contains(got.out, test.want) || relays.Load() != before+1 {
+				t.Fatalf("%s via PATH: %d %q %q", test.cmd, got.code, got.out, got.err)
+			}
 		}
 	})
 	t.Run("run", func(t *testing.T) {
