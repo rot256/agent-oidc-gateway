@@ -427,7 +427,7 @@ jobs:
           GW_REQUIRE_GH_ORACLE: "1"
         run: |
           go test -race -v -timeout 4m -tags=e2e -run '^TestNativeGitHubProxy$' ./e2e
-          go test -race -v -timeout 4m -tags=e2e -run '^TestNativeGitHub(ReadPolicyParity|ScopedCommands|AgentIsolation)$' ./e2e
+          go test -race -v -timeout 4m -tags=e2e -run '^TestNativeGitHub(ReadPolicyParity|ScopedCommands|AgentIsolation|Intent)$' ./e2e
 
       - name: Run cf 1.1.0 conformance tests
         env:

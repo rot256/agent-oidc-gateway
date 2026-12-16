@@ -75,7 +75,7 @@ func NeedFor(pair grants.Pair, advice PairAdvice) GrantNeed {
 func (n GrantNeed) AdviceText() string {
 	if !n.Refused {
 		if n.RequiresIntent {
-			return "submit an intent with bx intent \"...\" first, then " + grantval.FormatRequestHint([]grantval.HintPair{n.hintPair()})
+			return grantval.IntentHint
 		}
 		return grantval.FormatRequestHint([]grantval.HintPair{n.hintPair()})
 	}
@@ -340,7 +340,7 @@ func MissingGrantMessage(pair grants.Pair, advice PairAdvice) string {
 	msg := "Bxtion: access denied: missing " + termtext.EscapeDisplayName(pair.String())
 	switch {
 	case !advice.Refused && advice.RequiresIntent:
-		return msg + "; submit an intent with bx intent \"...\" first, then " + pair.RequestHint()
+		return msg + "; " + grantval.IntentHint
 	case !advice.Refused:
 		return msg + "; " + pair.RequestHint()
 	case advice.HasAlternative():

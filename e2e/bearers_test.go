@@ -294,7 +294,7 @@ func (f *bearerFixture) approve(t *testing.T, requestID string) []string {
 	}
 	ctx := credservice.WithApprovalTerms(credservice.WithRequestNonce(t.Context(), view.RequestNonce), view.Terms)
 	approved, err := f.service.ApproveRequest(ctx, requestID, "approver", nil)
-	if err != nil || len(approved.GrantIDs) == 0 {
+	if err != nil || (len(approved.GrantIDs) == 0 && approved.IntentID == "") {
 		t.Fatalf("approve %s: %+v, %v", requestID, approved, err)
 	}
 	return approved.GrantIDs

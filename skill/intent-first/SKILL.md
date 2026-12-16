@@ -24,8 +24,8 @@ open a pull request and answer review comments."
 
 For a longer plan, pipe it in: `bx intent < plan.md`.
 
-If `bx intent` says that no automatic rules apply to you, an approved intent
-will not grant anything by itself: use `bx add` for each permission instead
+If no automatic rules apply to you, Bxtion disables intents. Use `bx add`
+for each permission instead
 (see [Requests and refusals](references/requests.md)).
 
 ## 2. Ask the human to approve
@@ -55,13 +55,14 @@ bx gh pr list -R acme/widgets
 ```
 
 Native `gh` supports scoped issue and PR creation, comments and reruns.
-Workflow dispatch requires an operator rule and standing or manual access.
+For workflow dispatch, the operator must allow the exact workflow ID, ref
+and inputs. Bxtion can then evaluate that dispatch under your intent.
 The same intent flow applies to `bx ssh`, `bx aws`, `bx cf`, `bx hcloud` and
 `bx run` with secrets.
 
 ## When something is refused
 
-- The refusal prints the exact `bx add ...` to ask a human for it. Run it,
+- If the refusal suggests `bx add ...` to ask a human for access, run it,
   send its `approval_url` with the same message, and `bx wait`.
 - If your task has changed or expanded, run `bx intent` again with the whole
   updated task instead of asking for permissions one by one; once approved, it

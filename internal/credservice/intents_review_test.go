@@ -421,6 +421,12 @@ func TestIntentGitPushAdmissionAndPerRefDecision(t *testing.T) {
 				t.Fatalf("expected 1 decider call for concrete branch ref, got %d", jevState.callCount())
 			}
 
+			state, _ := jevState.payload()["state"].(map[string]any)
+			request, _ := state["request"].(map[string]any)
+			if request["permission"] != githubpolicy.PermContentsWrite || request["target"] != "acme/app@"+ownRef.Branch {
+				t.Fatalf("expected the exact push destination, got %+v", request)
+			}
+
 			// 3. Under branch-rule, main is outside the ceiling and must fail with 0 extra decider calls.
 			mainRef := grants.Target{Kind: grants.TargetRepoBranch, Branch: "main"}
 			_, mainErr := mgr.AuthorizeGitPush(t.Context(), sid, "acme", "app", mainRef)
@@ -433,6 +439,8 @@ func TestIntentGitPushAdmissionAndPerRefDecision(t *testing.T) {
 				}
 			} else if mainErr != nil {
 				t.Fatalf("main push under repo-wide-rule: %v", mainErr)
+			} else if jevState.callCount() != 2 {
+				t.Fatal("a different branch requires its own decision")
 			}
 		})
 	}

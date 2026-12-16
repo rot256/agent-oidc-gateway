@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/decider"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/policy"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
@@ -317,14 +318,14 @@ func TestNativeGitHubScopedCommands(t *testing.T) {
 	}))
 	t.Cleanup(fake.Close)
 	var nativeReadme atomic.Bool
-	fixture := newObservedProxyGateway(t, fake, false, func(r *http.Request) {
+	fixture := newConfiguredProxyGateway(t, fake, proxyOptions{observe: func(r *http.Request) {
 		trace.observe(r, true)
 		target, err := url.ParseRequestURI(r.Header.Get(wire.TargetHeader))
 		if err == nil && r.Header.Get(wire.HostHeader) == wire.APIHost && r.Header.Get(wire.MethodHeader) == http.MethodGet &&
 			target.Path == "/repos/"+slug+"/readme" && target.Query().Get("ref") == "agent/canary/heartbeat" {
 			nativeReadme.Store(true)
 		}
-	})
+	}})
 	env := append(runTestEnv(home, fixture.gateway), "PATH="+native+":/usr/bin:/bin", "TMPDIR="+root, "HTTPS_PROXY=http://127.0.0.1:1")
 	if got := runCommand(t, work, append(env, "BX_CLIENT_TOKEN="+enrolled.Token), gw, "init"); got.code != 0 {
 		t.Fatalf("enrollment failed: %s", got.err)
@@ -687,4 +688,79 @@ func TestNativeGitHubAgentIsolation(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestNativeGitHubIntent(t *testing.T) {
+	gh := nativeGHBinary(t)
+	root, work := t.TempDir(), t.TempDir()
+	bx := buildRunGW(t, root)
+	if err := os.Symlink(gh, filepath.Join(root, "gh")); err != nil {
+		t.Fatal(err)
+	}
+	const slug = "acme/widgets"
+	const intent = "Read repository metadata for acme/widgets."
+	var decisions, reads atomic.Int32
+	jev := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		decisions.Add(1)
+		var payload struct{ State decider.Input }
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		req := payload.State.Request
+		if payload.State.Intent != intent || req.Operation != "repo.view" || req.Permission != githubpolicy.PermContentsRead || req.Target != slug {
+			t.Errorf("unexpected intent decision: %+v", payload.State)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.95,"deny":0.05},"confidence":0.95}},"model":"jev-1.14.0"}`)
+	}))
+	t.Cleanup(jev.Close)
+	fake := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		id := githubrepo.ID(slug)
+		if r.Method != http.MethodGet || r.URL.Path != fmt.Sprintf("/repositories/%d", id) {
+			t.Error("unexpected upstream request")
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"id":%d,"full_name":"%s","default_branch":"main","node_id":"R_widgets"}`, id, slug)
+	}))
+	t.Cleanup(fake.Close)
+	f := newConfiguredProxyGateway(t, fake, proxyOptions{decider: jev})
+	env := append(runTestEnv(t.TempDir(), f.gateway), "PATH="+root+":/usr/bin:/bin", "HTTPS_PROXY=http://127.0.0.1:1")
+	if got := runCommand(t, work, append(env, "BX_CLIENT_TOKEN="+enrolled.Token), bx, "init"); got.code != 0 {
+		t.Fatal("agent enrollment failed")
+	}
+	run := func(args ...string) commandResult {
+		t.Helper()
+		return runCommand(t, work, env, bx, args...)
+	}
+	read := func() commandResult { return run("gh", "api", "repos/"+slug, "--jq", ".full_name") }
+	if got := read(); got.code == 0 || !strings.Contains(got.err, "bx intent") || strings.Contains(got.err, "bx add") {
+		t.Errorf("expected intent-only advice: %+v", got)
+	}
+	request := run("intent", intent)
+	if request.code != 10 {
+		t.Fatalf("request intent: %+v", request)
+	}
+	f.approve(t, extractCLIField(t, request.out, "request_id: "))
+	if got := run("wait"); got.code != 0 {
+		t.Fatalf("wait for approval: %+v", got)
+	}
+	if got := run("add", githubpolicy.PermContentsRead+"="+slug); got.code == 0 || got.code == 10 {
+		t.Errorf("explicit request for an auto-only permission: %+v", got)
+	}
+	if decisions.Load() != 0 || reads.Load() != 0 {
+		t.Fatal("unexpected decision or GitHub read before tool use")
+	}
+	for range 2 {
+		if got := read(); got.code != 0 || strings.TrimSpace(got.out) != slug {
+			t.Fatalf("read under intent: %+v", got)
+		}
+	}
+	if decisions.Load() != 1 || reads.Load() != 2 {
+		t.Fatalf("got %d decisions, %d reads", decisions.Load(), reads.Load())
+	}
 }

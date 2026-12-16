@@ -89,21 +89,14 @@ bx rm --all                   # release every grant
   `--intent "<text>"` or `--intent-file <file|->` (alone or alongside concrete
   pairs), or use `bx intent "<text>"` (shorthand for an intent-only request, or
   a UTF-8 document on stdin up to 16 KiB, plain text without hidden/control
-  characters). When a `bx add` submits a new pending intent alongside pairs,
-  auto-decidable pairs in that same request are not auto-decided (the intent is
-  not approved yet) and go to the human together with the intent. The approval
-  page shows the intent at the top above any requested permissions and approves
-  or declines them together; wait with `bx wait`. Once approved, pairs matching
-  an `auto` rule can be granted automatically when the decider finds they fit
-  the intent (clamped to the intent's expiry). On `bx add`, unapproved
-  decisions escalate to human approval only when the rule has human approvers
-  and `auto-fallback: escalate`; rules with `approvers: auto` alone or
-  `auto-fallback: refuse` refuse immediately, and implicit wrapper calls
-  (`bx gh`, `bx git`, etc.) fail closed with a missing-access error without
-  creating a pending request (run `bx add` to ask the human). Commit and tag
-  signing (`sign:commit`, `sign:tag`) are decided like any other permission
-  under an approved intent (both on `bx add` and implicitly on `git commit -S`
-  or `git tag -s`). Each agent has at most one active intent at a time: if your
+  characters). Wait for human approval with `bx wait`. Then run
+  the tool directly. Bxtion can grant the required access under your intent
+  within the operator's rules. This includes signing through `git commit -S`
+  and `git tag -s`. A tool refusal creates no pending request. Explicit
+  `bx add` requests skip automatic decisions and their caches. Use `bx add`
+  when policy allows a human to approve a missing permission. For an
+  automatic-only rule, retry the tool once the intent is approved.
+  Each agent has at most one active intent at a time. If your
   task changes or expands, submit a new `bx intent` (or `bx add --intent`) with
   the whole updated task; approving it replaces the current intent (ending the
   old one with a fresh lifetime and cleared decision cache while keeping already
@@ -138,7 +131,7 @@ request).
 | --- | --- | --- |
 | `bx init [--replace]` | `--replace` | Optional: any command that needs Bxtion enrolls on its own. Needs `BX_ORIGIN`, `BX_SERVER_CERT`, `BX_CLIENT_TOKEN` or `BX_CLIENT_TOKEN_FILE`. Bxtion chooses the name. Prints `status: enrolled`, `unchanged` (Bxtion accepts the existing identity; nothing changes) or `replaced` (Bxtion rejected it). `--replace` also replaces an enrollment for another origin, or a rejected one in a parent directory: only when the human says so. |
 | `bx add [--intent <text>\|--intent-file <file\|->] [<permission>[=<target>]...]` | `--intent <text>` (include a task intent in the request), `--intent-file <file\|->` (read intent text from file or stdin), `--lifetime <default\|never\|duration>` (rarely needed; applies to every entry including any intent; e.g. `30m`, `2h`, within the entry's maximum lifetime, at most 365d; `never` is for pairs only), `--refresh[=<bool>]` (rarely needed; applies to every entry; defaults on only where an idle timeout applies), `--source-ip <ip\|auto>` (AWS), `--max-redemptions <n>` (`token:raw`, 1 to 2147483647), `--json <file\|->` (exact JSON batch instead of pairs, intent flags, and term flags; supports per-entry terms) | Each positional argument splits at the first `=`. Also accepts `<capability>[=<target>]` from `bx caps`, which expands to ordinary pairs checked together. Quote targets containing `*`, `[`, spaces. |
-| `bx intent <text> \| list \| rm <id>` | `--lifetime <default\|duration>` (rarely needed; within the effective maximum lifetime, at most `365d`; `never` is not allowed), `--refresh[=<bool>]` (rarely needed; defaults on when an idle timeout applies) | Shorthand for an intent-only access request (argument or UTF-8 stdin, at most 16 KiB) for automatic-decision rules, list active/pending intents, or revoke/cancel one. Prints a notice when no automatic rules apply to this client (use `bx add` instead). Idle intents extend on use up to their hard maximum. `bx add` still works without an intent. |
+| `bx intent <text> \| list \| rm <id>` | `--lifetime <default\|duration>` (rarely needed; within the effective maximum lifetime, at most `365d`; `never` is not allowed), `--refresh[=<bool>]` (rarely needed; defaults on when an idle timeout applies) | Shorthand for an intent-only access request (argument or UTF-8 stdin, at most 16 KiB) for automatic-decision rules, list active/pending intents, or revoke/cancel one. Bxtion rejects intents when no automatic rules apply to this client (use `bx add` instead). Idle intents extend on use up to their hard maximum. `bx add` still works without an intent. |
 | `bx wait` | | Waits for the newest request to be decided. |
 | `bx clear` | | Cancels the pending request; prints `canceled: <id>` or `no pending request`. |
 | `bx rm <permission>[=<target>]...` | `--grant <grant_id>` (repeatable), `--all`, `--source-ip <ip>` (with pairs, AWS only) | Exactly one selector form. Also accepts `<capability>[=<target>]` to release every pair it expands to. Never touches the pending request. |
@@ -189,7 +182,7 @@ terms the pair needs, including `--source-ip '<ip>'` for AWS and
 redemption cap (`<n>` is that cap). When a pair is reachable only through an
 `approvers: auto` rule and no approved intent covers it (`requires_intent` in
 `need`), the message says
-`submit an intent with bx intent "..." first, then run: bx add ...`. When policy would refuse that pair
+`submit an intent with bx intent "...", wait for approval with bx wait, then retry the operation`. When policy would refuse that pair
 (`refused` in `need`), there is no `bx add` command: the message says
 `Bxtion policy does not allow ...: ask the human`, and names an allowed
 `alternative` with its `bx add` command when one exists:

@@ -41,7 +41,7 @@ func TestSkillRefusalFields(t *testing.T) {
 			"source_ip":       "--source-ip '<ip>'",
 			"max_redemptions": "--max-redemptions <n>",
 			"refused":         "Bxtion policy does not allow ...: ask the human",
-			"requires_intent": `submit an intent with bx intent "..." first, then run: bx add ...`,
+			"requires_intent": `submit an intent with bx intent "...", wait for approval with bx wait, then retry the operation`,
 			"standing":        "(standing access: no bx add needed)",
 			"alternative":     "or use ... instead (run: bx add ...)",
 		}},

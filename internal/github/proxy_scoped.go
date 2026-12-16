@@ -336,6 +336,9 @@ func scopedGrantRefusal(w http.ResponseWriter, err error, pair grants.Pair) int 
 		return proxyRefusal(w, http.StatusForbidden, errcode.RepositoryIdentityChanged, "The GitHub repository could not be verified.")
 	case errors.As(err, &missing):
 		advice := missing.AdviceFor(0)
+		if advice.RequiresIntent {
+			return proxyRefusal(w, http.StatusForbidden, errcode.GrantMissing, credservice.MissingGrantMessage(pair, advice))
+		}
 		if advice.Refused {
 			p := missing.Pair
 			if p.Permission == "" {

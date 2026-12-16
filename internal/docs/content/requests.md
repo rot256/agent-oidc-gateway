@@ -215,46 +215,34 @@ the proposed text with line-level differences highlighted. Approving activates
 the new intent with a fresh lifetime and empty decision cache and ends the old
 intent (`intent_replaced`), while grants already issued under the old intent
 keep running until their own expiry (bounded by the old intent's hard maximum);
-declining leaves the current intent unchanged. When a `bx add` includes a new
-pending intent alongside pairs, auto-decidable pairs in that same request are
-not auto-decided (the intent is not approved yet) and go to the human together
-with the intent. The approval page shows the intent at the top above any
-requested permissions, and approving or declining applies to the whole request.
-When no `auto` access rules apply to your client (`has_auto_rules` is false in
-capabilities), `bx intent` (and `bx add --intent`) still submits but prints a
-notice that the intent will not grant anything automatically and that `bx add`
-is needed for each permission. For an intent-first workflow (submitting an
-intent at the start of a task, running `bx wait`, and then using tools directly),
-install the alternative skill with `bx skill install --intent-first <dir>`.
+declining leaves the current intent unchanged.
 
-Intents use the same lifetime model as grants: a fixed lifetime, or an idle
-lifetime that extends each time the intent is used (an automatic decision,
-cache hit, or grant issued under it) up to its hard maximum (`never` is not
-allowed). Effective bounds are the tightest `lifetimes:` among the `auto` rules
-available to the client, falling back to Bxtion-wide `lifetimes:`. Once an
-intent is approved, requests (`bx add` or implicit wrapper calls) whose
-policy rule includes `auto` are evaluated automatically within the snapshotted
-rule ceiling against the approved intent, minimal structured request (permission,
-target, requesting `agent_id`, Hetzner/Cloudflare resource qualifiers, and any
-credential description; Bxtion enforces lifetimes, refresh, redemption budgets,
-and AWS source-IP bindings itself). Auto-issued grants never outlive the intent's
-current expiry or hard maximum (no `never`, no refresh past intent expiry). Approved decisions are cached per
-intent by `(permission, target, description, qualifiers)` (for the intent's
-lifetime by default, or the decider's configured `approval-cache` duration), and
-grants issued from cache still receive Bxtion's clamped terms; denied decisions
-are cached per intent (for the intent's lifetime by default, or the decider's
-configured `denial-cache` duration). On `bx add`, denied, low-confidence, rate-limited, or failed decisions
-escalate to normal human approval only when the rule lists human approvers and
-`auto-fallback` is `escalate`; rules with `approvers: auto` alone or
-`auto-fallback: refuse` refuse immediately. On `bx add`, Bxtion's 25s request
-budget caps the effective decider timeout and batch call budget; timed-out or
-budget-exhausted pairs still audit and apply `auto-fallback`. Implicit wrapper
-calls (`bx gh`, `bx git`, etc.) that are not auto-approved fail closed with a
-missing-access error without creating a pending request; run `bx add` to request
-human approval. Commit and tag signing (`sign:commit`, `sign:tag`) and stored secrets (`token:redeem`, `token:delete`) are decided
-like any other permission under an approved intent (both on `bx add` and
-implicitly on `git commit -S`, `git tag -s`, `bx run`, or `bx tokenize --delete`). `bx add` still works
-normally without an intent.
+Bxtion enables intents for clients with an applicable `auto` rule and a human
+who can approve the intent. Operators can disable them with `intents: false`.
+If `has_auto_rules` is false in capabilities, Bxtion rejects intent submissions.
+Use `bx add` for individual permissions instead.
+
+After approval, run the tool directly. For example, `bx gh pr list -R OWNER/REPO`
+can trigger a decision for `github:pull-requests:read=OWNER/REPO`. Bxtion
+selects the narrowest supported permission for each request within the rules
+approved for the intent. The decider sees the operation, permission, authority,
+agent ID, target and applicable qualifiers. Bxtion omits stored secret references.
+A decision can issue a grant that covers later requests. A workflow dispatch
+decision only covers the same repository, workflow ID, ref and inputs.
+
+Explicit `bx add` requests skip the decider and its cache, even with an active
+intent. A human reviews any missing permissions that need approval together
+with any submitted intent. If a rule only allows automatic decisions, use the
+tool under an approved intent. A failed automatic decision creates no pending
+request. If policy also allows human approval, use `bx add` to ask for it.
+
+Intents have a fixed lifetime or an idle lifetime extended on use up to the
+tightest applicable maximum. Automatic grants expire by the intent's current
+expiry. Restarting Bxtion clears these grants and cached decisions. With the
+same configuration, Bxtion restores valid human-approved intents and manual
+grants, except grants for stored secrets.
+
+For the intent-first workflow, use `bx skill install --intent-first <dir>`.
 
 ## HTTP API
 

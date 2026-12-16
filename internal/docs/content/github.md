@@ -17,16 +17,26 @@ enrolled agent's grants and attaches its GitHub credential upstream.
 Use separate workspace enrollments for agents that need independent grants.
 Extensions and child processes can use the same proxy during the invocation. Browser launches lose the proxy settings.
 
-Repository grants cover supported reads of repository metadata, READMEs,
-pull requests, issues, Actions and releases. Each request is checked
-separately. Creating an issue or PR also reads repository metadata.
+Bxtion checks each API request separately. Repository permissions apply to
+`OWNER/REPO`. For example, creating a PR can require both a metadata read and
+a PR write. A PR write grant covers the repository, including other PRs.
 
-| Native command | Repository write permission |
+| Native command | Repository permission |
 | --- | --- |
+| `repo view`, README, `release view` | `github:contents:read` |
+| `issue list`, `issue view` | `github:issues:read` |
 | `issue create`, `issue comment` | `github:issues:write` |
+| `pr list`, `pr view` | `github:pull-requests:read` |
 | `pr create` (including drafts), `pr comment` | `github:pull-requests:write` |
+| `workflow list`, `workflow view`, `run list`, `run view`, jobs and annotations | `github:actions:read` |
 | `run rerun`, `run rerun --failed` | `github:actions:write` |
-| `workflow run` | Standing or manually approved `github:actions:write` plus an exact operator rule for workflow ID, ref and inputs |
+| `workflow run` | `github:actions:write` plus an exact operator rule for workflow ID, ref and inputs |
+
+Under an approved intent, run the command directly. A dispatch requires its
+own decision for the exact workflow, ref and inputs. A rerun decision cannot
+authorize it. For `bx git push`, Bxtion checks each destination ref and requests
+automatic access for the exact target, such as
+`github:contents:write=OWNER/REPO@agent/alice/fix`.
 
 Use a same-repository head and an allowed base for PR creation. Extra options
 can require unsupported requests. Check GitHub before retrying an unconfirmed

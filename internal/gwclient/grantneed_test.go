@@ -173,7 +173,7 @@ func TestGrantNeedRequiresIntentHint(t *testing.T) {
 		Target:         "box1",
 		RequiresIntent: true,
 	}})
-	if !strings.Contains(got, "bx intent") || !strings.Contains(got, "bx add") {
-		t.Fatalf("formatGrantHintNeeds(RequiresIntent) = %q, want bx intent + bx add", got)
+	if !strings.Contains(got, "bx intent") || !strings.Contains(got, "bx wait") || strings.Contains(got, "bx add") || !strings.Contains(got, "ssh:box1:agent=box1") {
+		t.Fatalf("expected intent-only advice for box1, got %q", got)
 	}
 }

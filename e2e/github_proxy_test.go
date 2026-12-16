@@ -944,15 +944,21 @@ func proxyFixtureClient(t *testing.T, proxyURL, caPath string) *http.Client {
 
 func newProxyGateway(t *testing.T, fake *httptest.Server, standing bool) *bearerFixture {
 	t.Helper()
-	return newObservedProxyGateway(t, fake, standing, nil)
+	return newConfiguredProxyGateway(t, fake, proxyOptions{standing: standing})
 }
 
-func newObservedProxyGateway(t *testing.T, fake *httptest.Server, standing bool, observe func(*http.Request)) *bearerFixture {
+type proxyOptions struct {
+	standing bool
+	observe  func(*http.Request)
+	decider  *httptest.Server
+}
+
+func newConfiguredProxyGateway(t *testing.T, fake *httptest.Server, opts proxyOptions) *bearerFixture {
 	t.Helper()
 	log := &syncBuffer{}
 	logger := auditlog.New(log, 1000)
 	access := &config.AccessEntry{Principals: []string{"user:approver"}}
-	if standing {
+	if opts.standing {
 		access = &config.AccessEntry{None: true}
 	}
 	cfg := enrolled.Config(t, &config.Config{
@@ -976,10 +982,18 @@ func newObservedProxyGateway(t *testing.T, fake *httptest.Server, standing bool,
 			config.BuiltinPermRevoke: {Principals: []string{"user:approver"}},
 		},
 	}, time.Now())
-	svc, err := credservice.NewUnlocked(cfg, logger, credservice.WithGitHubRepoIdentityResolver(func(ctx context.Context, slug string) (githubpolicy.RepoIdentity, error) {
+	options := []credservice.ManagerOption{credservice.WithGitHubRepoIdentityResolver(func(ctx context.Context, slug string) (githubpolicy.RepoIdentity, error) {
 		id, err := githubrepo.Resolve(ctx, slug)
 		return githubpolicy.RepoIdentity{ID: id, DefaultBranch: "main"}, err
-	}))
+	})}
+	if d := opts.decider; d != nil {
+		cfg.Deciders = map[string]config.DeciderConfig{
+			"fixture": {Kind: config.DeciderKindJev, Endpoint: d.URL + "/v1/systemone", Model: "jev-latest", APIKey: secret.New("fixture")},
+		}
+		cfg.Access["github-scoped"] = &config.AccessEntry{Auto: true, Decider: "fixture"}
+		options = append(options, credservice.WithDeciderHTTPClient(d.Client()))
+	}
+	svc, err := credservice.NewUnlocked(cfg, logger, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1006,8 +1020,8 @@ func newObservedProxyGateway(t *testing.T, fake *httptest.Server, standing bool,
 					t.Errorf("%s reached the gateway", key)
 				}
 			}
-			if observe != nil {
-				observe(r)
+			if opts.observe != nil {
+				opts.observe(r)
 			}
 		}
 		handler.ServeHTTP(w, r)

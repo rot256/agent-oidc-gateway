@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gitident"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
@@ -178,7 +179,7 @@ func (e *MissingSignCommitGrantError) Error() string {
 	case e.Refused:
 		request = "Bxtion policy does not allow it: ask the human"
 	case e.RequiresIntent:
-		request = fmt.Sprintf("submit an intent with \"bx intent\" first, then run \"bx add %s\"", sshpolicy.PermSignCommit)
+		request = grantval.IntentHint
 	}
 	return fmt.Sprintf("%s failed: missing %s grant; %s, or commit without signing with \"git commit --no-gpg-sign\" (or set commit.gpgSign=false)",
 		op, sshpolicy.PermSignCommit, request)
@@ -209,7 +210,7 @@ func (e *MissingSignTagGrantError) Error() string {
 	case e.Refused:
 		request = "Bxtion policy does not allow it: ask the human"
 	case e.RequiresIntent:
-		request = fmt.Sprintf("submit an intent with \"bx intent\" first, then run \"bx add %s\"", sshpolicy.PermSignTag)
+		request = grantval.IntentHint
 	}
 	return fmt.Sprintf("%s failed: missing %s grant; %s, or tag without signing with \"git tag --no-sign\" (or set tag.gpgSign=false)",
 		op, sshpolicy.PermSignTag, request)
