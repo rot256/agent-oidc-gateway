@@ -29,8 +29,8 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
-func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
-	const slug = "acme/widgets"
+func newScopedIntentProxy(t *testing.T, slug string) (*Service, *credservice.Manager, credservice.Identity, *atomic.Int32) {
+	t.Helper()
 	const otherSlug = "acme/other"
 	id := githubrepo.ID(slug)
 	binding := func(repo string) map[string]any {
@@ -74,7 +74,7 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 		}
 		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.95,"deny":0.05},"confidence":0.95}},"model":"jev-1.14.0"}`)
 	}))
-	defer jevSrv.Close()
+	t.Cleanup(jevSrv.Close)
 
 	minConf := 0.85
 	cfg := &config.Config{
@@ -151,9 +151,7 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 	}
 
 	svc := NewService(mgr, auditlog.New(io.Discard, 10), WithBaseURL(liveAPIBase), WithHTTPClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.Method == http.MethodPost && (r.URL.Path == fmt.Sprintf("/repositories/%d/actions/runs/43/rerun", id) ||
-			r.URL.Path == fmt.Sprintf("/repositories/%d/actions/runs/44/rerun", id) ||
-			r.URL.Path == fmt.Sprintf("/repositories/%d/actions/runs/44/rerun-failed-jobs", id)) {
+		if r.URL.Path == fmt.Sprintf("/repositories/%d/actions/runs/43/rerun", id) && r.Method == http.MethodPost {
 			return jsonResponse(r, http.StatusCreated, map[string]any{}), nil
 		}
 		if strings.HasSuffix(r.URL.Path, "/dispatches") {
@@ -161,6 +159,10 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 		}
 		if r.Method == http.MethodGet && r.URL.Path == fmt.Sprintf("/repositories/%d", id) {
 			return jsonResponse(r, http.StatusOK, map[string]any{"id": id, "full_name": slug, "node_id": "R_widgets"}), nil
+		}
+		if r.Method == http.MethodPost && (r.URL.Path == fmt.Sprintf("/repositories/%d/actions/runs/44/rerun", id) ||
+			r.URL.Path == fmt.Sprintf("/repositories/%d/actions/runs/44/rerun-failed-jobs", id)) {
+			return jsonResponse(r, http.StatusCreated, map[string]any{}), nil
 		}
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/graphql") {
 			body, _ := io.ReadAll(r.Body)
@@ -184,6 +186,77 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 	})}))
 	t.Cleanup(svc.CloseIdleConnections)
 
+	return svc, mgr, identity, &deciderCalls
+}
+
+func scopedAction(t *testing.T, svc *Service, identity credservice.Identity, slug string) func(path, body string) int {
+	return func(path, body string) int {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, wire.Route, strings.NewReader(body))
+		req.Header.Set(wire.HostHeader, wire.APIHost)
+		req.Header.Set(wire.MethodHeader, http.MethodPost)
+		req.Header.Set(wire.TargetHeader, "/repos/"+slug+"/actions/"+path)
+		req.Header.Set(wire.ModeHeader, wire.ScopedReads)
+		reply := httptest.NewRecorder()
+		svc.serveProxy(reply, req, identity)
+		return reply.Code
+	}
+}
+
+func TestScopedProxyAutoWrites(t *testing.T) {
+	const slug = "acme/widgets"
+	svc, mgr, identity, deciderCalls := newScopedIntentProxy(t, slug)
+	action := scopedAction(t, svc, identity, slug)
+	if got := action("runs/43/rerun", ""); got != http.StatusCreated || deciderCalls.Load() != 1 {
+		t.Fatalf("first run: %d / %d", got, deciderCalls.Load())
+	}
+	if got := action("runs/44/rerun", ""); got != http.StatusCreated || deciderCalls.Load() != 2 {
+		t.Fatalf("other run: %d / %d", got, deciderCalls.Load())
+	}
+	if got := action("runs/44/rerun-failed-jobs", ""); got != http.StatusCreated || deciderCalls.Load() != 3 {
+		t.Fatalf("failed jobs only: %d / %d", got, deciderCalls.Load())
+	}
+
+	createPR := func(head, base string) int {
+		const mutation = `{"query":"mutation($input: CreatePullRequestInput!) { createPullRequest(input:$input) { pullRequest { id url } } }","variables":{"input":{"repositoryId":"R_widgets","title":"HMAC","headRefName":%q,"baseRefName":%q}}}`
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, wire.Route, strings.NewReader(fmt.Sprintf(mutation, head, base)))
+		req.Header.Set(wire.HostHeader, wire.APIHost)
+		req.Header.Set(wire.MethodHeader, http.MethodPost)
+		req.Header.Set(wire.TargetHeader, "/graphql")
+		req.Header.Set(wire.ModeHeader, wire.ScopedReads)
+		req.Header.Set(wire.GraphTargetHeader, slug+":pr.list:")
+		reply := httptest.NewRecorder()
+		svc.serveProxy(reply, req, identity)
+		return reply.Code
+	}
+	before := deciderCalls.Load()
+	for _, step := range []struct {
+		head, base string
+		status     int
+		calls      int32
+	}{
+		{"feat/hmac", "dev", 200, 1},
+		{"feat/hmac", "main", 403, 2},
+		{"other", "dev", 403, 3},
+		{"feat/hmac", "dev", 200, 3},
+	} {
+		got := createPR(step.head, step.base)
+		if got != step.status || deciderCalls.Load()-before != step.calls {
+			t.Fatalf("PR %s to %s: HTTP %d, decisions %d", step.head, step.base, got, deciderCalls.Load()-before)
+		}
+	}
+	var missing *credservice.MissingGrantError
+	pair, err := grants.ParsePair(githubpolicy.PermPullRequestsWrite, slug, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Authorize(credservice.WithoutGrantActivity(t.Context()), identity, pair); !errors.As(err, &missing) {
+		t.Fatal("automatic PR creation also granted unrelated PR writes")
+	}
+}
+
+func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
+	const slug = "acme/widgets"
+	svc, mgr, identity, deciderCalls := newScopedIntentProxy(t, slug)
 	// 1. Passive WithoutGrantActivity probe must never invoke the decider or
 	// mint a blanket github:full grant even when github:full is in the auto ceiling.
 	var missing *credservice.MissingGrantError
@@ -238,16 +311,7 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 	if got := deciderCalls.Load(); got != 1 {
 		t.Fatalf("deciderCalls after out-of-scope read = %d, want 1", got)
 	}
-	action := func(path, body string) int {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, wire.Route, strings.NewReader(body))
-		req.Header.Set(wire.HostHeader, wire.APIHost)
-		req.Header.Set(wire.MethodHeader, http.MethodPost)
-		req.Header.Set(wire.TargetHeader, "/repos/"+slug+"/actions/"+path)
-		req.Header.Set(wire.ModeHeader, wire.ScopedReads)
-		reply := httptest.NewRecorder()
-		svc.serveProxy(reply, req, identity)
-		return reply.Code
-	}
+	action := scopedAction(t, svc, identity, slug)
 	dispatch := func() int { return action("workflows/45/dispatches", `{"ref":"dev","inputs":{}}`) }
 	if dispatch() != http.StatusNoContent || deciderCalls.Load() != 2 {
 		t.Fatal("dispatch did not receive a separate decision")
@@ -264,48 +328,7 @@ func TestScopedProxyAutoIntentAuthorization(t *testing.T) {
 	if got := action("workflows/45/dispatches", `{"ref":"dev","inputs":{"suite":"other"}}`); got < 400 || deciderCalls.Load() != 4 {
 		t.Fatalf("outside operator ceiling: %d / %d", got, deciderCalls.Load())
 	}
-	if got := action("runs/44/rerun", ""); got != http.StatusCreated || deciderCalls.Load() != 5 {
-		t.Fatalf("other run: %d / %d", got, deciderCalls.Load())
-	}
-	if got := action("runs/44/rerun-failed-jobs", ""); got != http.StatusCreated || deciderCalls.Load() != 6 {
-		t.Fatalf("failed jobs only: %d / %d", got, deciderCalls.Load())
-	}
 
-	createPR := func(head, base string) int {
-		const mutation = `{"query":"mutation($input: CreatePullRequestInput!) { createPullRequest(input:$input) { pullRequest { id url } } }","variables":{"input":{"repositoryId":"R_widgets","title":"HMAC","headRefName":%q,"baseRefName":%q}}}`
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, wire.Route, strings.NewReader(fmt.Sprintf(mutation, head, base)))
-		req.Header.Set(wire.HostHeader, wire.APIHost)
-		req.Header.Set(wire.MethodHeader, http.MethodPost)
-		req.Header.Set(wire.TargetHeader, "/graphql")
-		req.Header.Set(wire.ModeHeader, wire.ScopedReads)
-		req.Header.Set(wire.GraphTargetHeader, slug+":pr.list:")
-		reply := httptest.NewRecorder()
-		svc.serveProxy(reply, req, identity)
-		return reply.Code
-	}
-	before := deciderCalls.Load()
-	for _, step := range []struct {
-		head, base string
-		status     int
-		calls      int32
-	}{
-		{"feat/hmac", "dev", 200, 1},
-		{"feat/hmac", "main", 403, 2},
-		{"other", "dev", 403, 3},
-		{"feat/hmac", "dev", 200, 3},
-	} {
-		got := createPR(step.head, step.base)
-		if got != step.status || deciderCalls.Load()-before != step.calls {
-			t.Fatalf("PR %s to %s: HTTP %d, decisions %d", step.head, step.base, got, deciderCalls.Load()-before)
-		}
-	}
-	pair, err := grants.ParsePair(githubpolicy.PermPullRequestsWrite, slug, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mgr.Authorize(credservice.WithoutGrantActivity(t.Context()), identity, pair); !errors.As(err, &missing) {
-		t.Fatal("automatic PR creation also granted unrelated PR writes")
-	}
 }
 
 // Ported from reviews/intents-r4-verify_companion_test.go.txt plus the 25-sibling
