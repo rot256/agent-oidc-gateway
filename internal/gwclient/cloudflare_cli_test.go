@@ -36,10 +36,10 @@ func TestSelectCloudflareGrant(t *testing.T) {
 		{name: "only live grant", live: []RequestPairResult{dns, expired, other}, want: "dns@example.com"},
 		{name: "explicit", selected: "workers@account", live: []RequestPairResult{dns, workers}, want: "workers@account"},
 		{name: "explicit canonical", selected: "dns@Example.COM", live: []RequestPairResult{dns, workers}, want: "dns@example.com"},
-		// No selectable grant: cf runs with CloudflareNoGrantToken.
+		// Ambiguous or absent access does not imply a selector.
 		{name: "several", live: []RequestPairResult{workers, dns}},
 		{name: "none", live: []RequestPairResult{expired, other}},
-		{name: "selected missing", selected: "dns@example.org", live: []RequestPairResult{dns, expired}},
+		{name: "selected for intent", selected: "dns@example.org", live: []RequestPairResult{dns, expired}, want: "dns@example.org"},
 		{name: "malformed", selected: "dns", live: []RequestPairResult{dns}, err: ErrCloudflareUsage},
 		{name: "wildcard", selected: "dns@*.example.com", live: []RequestPairResult{dns}, err: ErrCloudflareUsage},
 		// Standing access needs no grant: a rule naming one scope and one
@@ -50,7 +50,7 @@ func TestSelectCloudflareGrant(t *testing.T) {
 		{name: "standing selected", selected: "dns@example.net", live: []RequestPairResult{dns}, standing: []RuleSummary{standingDNS}, want: "dns@example.net"},
 		{name: "standing zones unselected", standing: []RuleSummary{standingZones}},
 		{name: "standing zones selected", selected: "dns@Example.ORG", standing: []RuleSummary{standingZones}, want: "dns@example.org"},
-		{name: "standing zones not account", selected: "dns@account", standing: []RuleSummary{standingZones}},
+		{name: "Baxter checks the target", selected: "dns@account", standing: []RuleSummary{standingZones}, want: "dns@account"},
 		{name: "standing scopes selected", selected: "workers@account", standing: []RuleSummary{standingAll}, want: "workers@account"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

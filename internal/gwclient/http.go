@@ -359,9 +359,6 @@ func parseRemoteAPIError(resp *http.Response, body []byte) *RemoteAPIError {
 		if apiErr.Status == http.StatusForbidden && apiErr.Code == errcode.PermissionDenied && len(env.Error.Pairs) == 0 {
 			apiErr.policyMessage = boundedPolicyMessage(env.Error.Message)
 		}
-		if apiErr.Status == http.StatusBadRequest && apiErr.Code == errcode.InvalidTarget {
-			apiErr.targetMessage = boundedPolicyMessage(env.Error.Message)
-		}
 		if apiErr.Status == http.StatusBadRequest && apiErr.Code == errcode.ProjectNotFound {
 			apiErr.ProjectTitle = env.Error.ProjectTitle
 			apiErr.ItemURL = SanitizeDisplayText(env.Error.ItemURL)

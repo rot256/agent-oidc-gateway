@@ -149,9 +149,6 @@ type RemoteAPIError struct {
 	// policyMessage is Baxter's explanation of a permission_denied
 	// refusal: what to do instead, or to ask the human.
 	policyMessage string
-	// targetMessage is Baxter's explanation of an invalid_target
-	// refusal: why the named target does not fit the permission.
-	targetMessage string
 	// reasonMessage is Baxter's own description of an error whose
 	// code it sends for several causes (gatewayReasonCodes), shown
 	// instead of the code's fixed description.
@@ -174,15 +171,6 @@ func (e *RemoteAPIError) isPendingRequestGone() bool {
 
 func (e *RemoteAPIError) isLocked() bool {
 	return e != nil && e.Status == http.StatusServiceUnavailable && e.Code == errcode.Locked
-}
-
-// invalidTarget reports whether Baxter refused the target as not
-// fitting the permission (HTTP 400 "invalid_target"), with its explanation.
-func (e *RemoteAPIError) invalidTarget() (string, bool) {
-	if e == nil || e.Status != http.StatusBadRequest || e.Code != errcode.InvalidTarget {
-		return "", false
-	}
-	return e.targetMessage, true
 }
 
 func (e *RemoteAPIError) isShuttingDown() bool {

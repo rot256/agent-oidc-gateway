@@ -50,6 +50,10 @@ func (p *ToolRelay) Close() {
 }
 
 func (p *ToolRelay) start(ctx context.Context, s *GatewaySession, roots []byte) (string, error) {
+	return p.startAuthorized(ctx, s, roots, p.authorize)
+}
+
+func (p *ToolRelay) startAuthorized(ctx context.Context, s *GatewaySession, roots []byte, authorize func(*http.Request) bool) (string, error) {
 	gen := s.generation()
 	if gen == nil || p.Active() {
 		return "", errors.New("invalid local forwarding session")
@@ -72,7 +76,7 @@ func (p *ToolRelay) start(ctx context.Context, s *GatewaySession, roots []byte) 
 	// The child handles forwarded signals and may finish in-flight API
 	// work during shutdown. Its supervisor calls Close as soon as it exits.
 	endpoint, err := localproxy.Start(context.WithoutCancel(ctx), until, roots, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !p.authorize(r) {
+		if !authorize(r) {
 			http.Error(w, "local forwarding authorization required", http.StatusUnauthorized)
 			return
 		}
@@ -99,11 +103,15 @@ func (p *ToolRelay) bind(remote secret.String, paths ...string) secret.String {
 	if strings.HasPrefix(remote.Reveal(), bearer.HetznerPrefix) {
 		prefix, n = bearer.HetznerPrefix, 45
 	}
-	raw := make([]byte, n)
-	_, _ = rand.Read(raw)
-	local := secret.New(prefix + base64.RawURLEncoding.EncodeToString(raw))
+	local := localToolToken(prefix, n)
 	p.routes = append(p.routes, toolRoute{paths, local, remote})
 	return local
+}
+
+func localToolToken(prefix string, n int) secret.String {
+	raw := make([]byte, n)
+	_, _ = rand.Read(raw)
+	return secret.New(prefix + base64.RawURLEncoding.EncodeToString(raw))
 }
 
 // A configured injection template can use a header other than Authorization.

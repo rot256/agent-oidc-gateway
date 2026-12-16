@@ -10,6 +10,10 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 )
 
+// SelectorHeader names the requested Cloudflare scope and target. The
+// enrolled QUIC peer identifies the caller. The proxy consumes this header.
+const SelectorHeader = "Baxter-Cloudflare-Grant"
+
 // ForwardingHeader is the header template for calls with a minted token.
 const ForwardingHeader = "Authorization: Bearer {}"
 

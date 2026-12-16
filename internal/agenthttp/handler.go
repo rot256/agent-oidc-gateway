@@ -46,7 +46,7 @@ func NewWithGitHubOptions(svc *credservice.Manager, log *auditlog.Logger, ghOpts
 		log:     log,
 		control: svc.AgentHandler(gh.AgentOperations()),
 		github:  gh,
-		forward: tokenproxy.NewHandler(proxyAuth, log),
+		forward: tokenproxy.NewHandler(proxyAuth, log, tokenproxy.WithNativeCloudflare(svc.NativeCloudflareBearer)),
 		hetzner: hcloudproxy.NewHandler(proxyAuth, log, hetznerOptions...),
 	}
 	if svc != nil {

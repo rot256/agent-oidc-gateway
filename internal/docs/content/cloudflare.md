@@ -1,76 +1,46 @@
 # Cloudflare
 
-Each `cloudflare:<scope>` grant mints a Cloudflare API token limited to one
-configured scope and one zone (or the account). The token stays in the
-Baxter: Cloudflare's `cf` CLI, run through `bx cf` or a `cf` link to `bx`,
-sends its API requests to Baxter with a Baxter bearer, and Baxter
-forwards them with the minted token.
+`bx cf` runs the installed Cloudflare CLI. Baxter checks the agent's access
+and forwards each API request with a Cloudflare token limited to one
+configured scope and one zone or account. The Cloudflare token stays in Baxter.
 
 ```sh
-bx caps --full                          # cloudflare: ... then one line per scope
-bx add cloudflare:dns=example.com
-bx wait
-bx cf zones list
-bx cf dns records list --zone ZONE_ID
-cf dns records list --zone ZONE_ID      # the same, through a cf link to bx
+bx caps --full
+BX_CLOUDFLARE_GRANT=dns@example.com bx cf dns records list --zone ZONE_ID
+BX_CLOUDFLARE_GRANT=workers@account bx cf workers list
 ```
 
-Set `BX_CA_FILE` to the absolute path of Baxter service CA PEM, or to
-`system` if Node.js already trusts Baxter. With a CA file, `bx cf` sets
-`NODE_EXTRA_CA_CERTS` to a bundle of the certificates in your own
-`NODE_EXTRA_CA_CERTS` file, if set, and Baxter CA.
+Use a scope listed in `bx caps --full`. With an approved intent, name the
+scope and target on the command. Baxter evaluates the first API call under
+that intent. Standing rules also apply. When human approval is required,
+request the exact pair with `bx add cloudflare:dns=example.com` and use
+`bx wait` before retrying.
 
-`bx cf` runs the native `cf` with your environment and arguments unchanged,
-except `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_API_BASE_URL` (Baxter URL
-for the Cloudflare API base), for every cf command. It removes
-`CLOUDFLARE_API_HEADERS`, whose extra headers could replace the bearer's
-`Authorization` header. The process environment takes precedence over a
-project `.env` file. Before starting `cf`, every `bx cf` invocation asks the
-Baxter for its capabilities and, with a selectable grant or standing
-access, for its bearer; `cf` itself contacts Baxter only for commands that call the API
-(not for help, `--version`, `--dry-run`, `cf dev`, `cf build`, ...).
+Without an explicit selector, `bx cf` combines live grants and exact standing
+rules. It uses the sole distinct scope and target if there is one. Set
+`BX_CLOUDFLARE_GRANT=<scope>@<zone>` or `<scope>@account` to disambiguate,
+select a zone under a wildcard rule, or request new access.
 
-Standing access counts like a live grant: an approval-free
-`cloudflare:<scope>` rule (listed under `standing` in `bx caps`) needs no
-`bx add`. `bx cf` combines live grants and exact standing rules (those naming
-a single scope and target) into one deduplicated candidate set. When that
-combined set has exactly one entry, `CLOUDFLARE_API_TOKEN` is its Baxter
-bearer. Set `BX_CLOUDFLARE_GRANT=<scope>@<zone>` or
-`BX_CLOUDFLARE_GRANT=<scope>@account` when several distinct candidates exist
-(including a live grant alongside standing access for another scope or
-target), or to pick a zone covered by a standing rule for every zone (`*`). Without a selectable grant (none
-live and no standing access, several without `BX_CLOUDFLARE_GRANT`, or a
-selection that neither a live grant nor standing access covers), it is the
-placeholder
-`bx-no-cloudflare-grant`, which is not a credential. Baxter answers it,
-and any unknown or expired bearer, with a Cloudflare API error (code 10000,
-status 403) that `cf` prints:
+## What runs locally
 
-```text
-[10000] No Cloudflare grant for this request. Run "bx caps --full" to see the
-Cloudflare scopes, then "bx add cloudflare:<scope>=<zone>" or
-"bx add cloudflare:<scope>=account". With several Cloudflare grants, or when
-"bx add" prints "standing" for the zone, set BX_CLOUDFLARE_GRANT=<scope>@<zone>.
-```
+The CLI receives a loopback HTTPS API base and a random local token valid
+only for this invocation. `bx` removes `CLOUDFLARE_API_HEADERS` and sets
+`NODE_EXTRA_CA_CERTS` to a sealed in-memory bundle with the relay CA and
+any configured extra certificates. `BX_CA_FILE` is optional.
 
-Without a Baxter route for `cf` (not enrolled, `BX_CA_FILE` unset, or a
-Baxter without Cloudflare access), or when Baxter cannot be used (it
-cannot be reached, is locked, or the live bearer limit is reached), `bx cf`
-prints why on stderr and still runs `cf`, with the placeholder token and an
-API base under the reserved `.invalid` domain, so API calls fail without
-reaching Cloudflare. It fails before starting `cf` only when
-`BX_CLOUDFLARE_GRANT` is malformed, or names a zone or account that a standing
-rule for every zone covers but Baxter refuses for that scope (no such
-zone, or a scope that does not fit the target); both exit 2, the second with
-Baxter's reason.
+`bx` checks the selector syntax and reads capabilities before launching
+`cf`. Local commands such as `--version`, help and dry runs require no
+grant. An unavailable Baxter leaves these commands usable and points the
+CLI at a reserved `.invalid` API host. The first API request checks the
+selected zone or account, access and forwarding capacity.
 
 Account commands need the account ID. `cf` looks it up through the API; if the
 lookup fails, set `CLOUDFLARE_ACCOUNT_ID`. Without a grant, `cf` reports a
 failed lookup only as `A request to the Cloudflare API (/accounts) failed.`,
 without Baxter's answer.
 
-Commands that reach hosts other than the Cloudflare API do not go through the
-Baxter: `cf docs search` (public documentation search), `cf auth login`
+Commands that reach hosts other than the Cloudflare API do not go through Baxter. These include
+`cf docs search` (public documentation search), `cf auth login`
 (OAuth on dash.cloudflare.com), `cf containers push` (Cloudflare's image
 registry) and `cf access` to applications behind Cloudflare Access. `cf dev`
 runs locally. Everything else in `cf` uses the API base URL.
@@ -80,22 +50,15 @@ registry.npmjs.org (its update check, which runs only when stderr is a
 terminal and not under CI) and update.argotunnel.com (the cloudflared download
 for `cf tunnels` and `cf access`). None of these requests carries the bearer.
 `bx cf` sets `CF_SEND_TELEMETRY=false` unless you set
-`CF_SEND_TELEMETRY` yourself; cf has no setting for the update check.
+`CF_SEND_TELEMETRY` yourself. The CLI has no setting for the update check.
 
-A bearer is valid for Baxter's `derived-ttl` (default two hours) from
-when bx last issued or reused it, or less if the grant, enrollment or client
-certificate ends first; API calls made with it do not extend it. Each
-`bx cf` run reuses the live bearer, which restarts that period, or mints a
-new one. The upstream Cloudflare API token minted by Baxter is capped
-separately by `cloudflare.token-lifetime` (default `10m`) and extended or
-replaced transparently while the grant is live; shorter lifetimes make more
-Cloudflare API calls but leave a smaller window for an orphaned token.
+Baxter limits the upstream token lifetime with `cloudflare.token-lifetime`
+(default `10m`). It can renew or replace the token while the grant is live.
 
 ## Other programs
 
-For other Cloudflare clients, use `bx run` with
-`bxref:cloudflare/<scope>@<zone>` or `bxref:cloudflare/<scope>@account` (see
-`bx docs run`):
+Use `bx run` with `bxref:cloudflare/<scope>@<zone>` or
+`bxref:cloudflare/<scope>@account` for SDKs and other clients.
 
 ```sh
 CF_API_TOKEN=bxref:cloudflare/dns@example.com bx run sh -c \
@@ -104,8 +67,9 @@ CF_API_TOKEN=bxref:cloudflare/dns@example.com bx run sh -c \
 
 ## HTTP API
 
-`bx cf` mints a forwarding bearer (`audience: "cloudflare/<scope>@<target>"`)
-from `POST /gw/v1/bearers` and points `cf` at
-`/fwd/https/<api host>/<api path>`, built from `api_base_url` in
-`GET /gw/v1/capabilities`. Baxter replaces the bearer in
-`Authorization: Bearer` with the minted token.
+`bx cf` verifies the local authorization value and removes it. It forwards
+the API request over authenticated HTTP/3 with a `Baxter-Cloudflare-Grant`
+header naming the scope and target. Baxter checks the enrolled identity,
+consumes the header, and authorizes the request against the configured
+Cloudflare origin. The SDK forwarding protocol still uses
+`POST /gw/v1/bearers` through `bx run`.

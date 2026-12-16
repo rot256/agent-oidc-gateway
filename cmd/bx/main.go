@@ -331,7 +331,7 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 	case "cf":
 		fmt.Fprintln(w, "Usage: bx cf [<cf args>]")
 		fmt.Fprintln(w, "Run the Cloudflare cf CLI with its API requests sent through Baxter.")
-		fmt.Fprintln(w, "  BX_CLOUDFLARE_GRANT=<scope>@<zone>|<scope>@account  Grant to use when several are live")
+		fmt.Fprintln(w, "  BX_CLOUDFLARE_GRANT=<scope>@<zone>|<scope>@account  Scope and target to request or use")
 		return true
 	case "git":
 		printGitUsage(w)
