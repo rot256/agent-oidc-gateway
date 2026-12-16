@@ -1,0 +1,21 @@
+// Keep the server's UTC value available without scripts and on hover.
+const localTime = new Intl.DateTimeFormat(undefined, {
+  year: "numeric", month: "short", day: "numeric",
+  hour: "2-digit", minute: "2-digit", timeZoneName: "short"
+});
+for (const field of document.querySelectorAll([
+  "time[datetime]", "td[data-label='Last Used']", "td[data-label='Last Connection']",
+  "td[data-label='Latest Enrollment']", ".identity-details dd", ".term", ".row-meta",
+  ".log-attributes dd > bdi:not([title])"
+].join(","))) {
+  const utc = field.textContent;
+  for (const text of field.childNodes) {
+    if (text.nodeType !== Node.TEXT_NODE) continue;
+    text.data = text.data.replace(/(\d{4}-\d\d-\d\d) (\d\d:\d\d) UTC/g, (value, date, time) => {
+      const ms = Date.parse(date + "T" + time + "Z");
+      if (!Number.isFinite(ms)) return value;
+      field.title = utc;
+      return localTime.format(ms);
+    });
+  }
+}

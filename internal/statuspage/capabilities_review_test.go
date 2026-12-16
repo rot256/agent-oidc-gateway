@@ -21,7 +21,7 @@ func TestCapabilitiesReviewApprovalSummaryWarningsAndLifetime(t *testing.T) {
 		{"token:use", "deploy@https://example.com", "This secret can also be shared"},
 		{"token:redeem", "bxref:stored/0123456789abcdef0123456789abcdef", "The agent receives the secret value through bx run."},
 		{githubpolicy.PermFull, "", githubpolicy.TokenWarning},
-		{"sign:commit", "", "maximum lifetime of 2h"},
+		{"sign:commit", "", "2h max"},
 	} {
 		t.Run(v.p, func(t *testing.T) {
 			pair, err := grants.ParsePair(v.p, v.target, nil)
@@ -140,7 +140,7 @@ func TestCapabilitiesReviewBoundedRawSummaryPerTarget(t *testing.T) {
 		"first</bdi></code>: Redemption Limit 3",
 		"second</bdi></code>: Redemption Limit 3",
 		"Run &amp; review",
-		"maximum lifetime of 3h",
+		"3h max",
 	} {
 		if !strings.Contains(pre, s) {
 			t.Error(s)

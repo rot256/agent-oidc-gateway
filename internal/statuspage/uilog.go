@@ -31,6 +31,12 @@ type uiLogSinkKey struct{}
 // unauthorized revoke attempts, agent traffic, and unauthenticated network
 // traffic cannot write to the operator ring.
 var operatorUILogEvents = map[string]struct{}{
+	"agent_named":        {},
+	"agent_name_removed": {},
+	"client_revoked":     {},
+	"client_blocked":     {},
+	"client_unblocked":   {},
+
 	"agent_cert_reload_failed":       {},
 	"agent_cert_reloaded":            {},
 	"agent_listener_started":         {},
