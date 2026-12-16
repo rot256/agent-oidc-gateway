@@ -20,15 +20,13 @@ func printSSHUsage(w io.Writer) {
 	fmt.Fprintln(w, "       bx ssh [-4 | -6] [-T] [-p <port>] ssh://<user>@<host>[:<port>] <command> [arg ...]")
 	fmt.Fprintln(w, "       bx ssh [-o SendEnv=GIT_PROTOCOL] git@<host> <git-command>")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Run remote commands on <box>+<account>@<host>, git@<host>, or sign@<host>")
-	fmt.Fprintln(w, "through Baxter. Example: bx ssh box+ops@baxter.example.com uptime")
+	fmt.Fprintln(w, "Use an account and box name or hostname from bx caps --full.")
+	fmt.Fprintln(w, "For example, bx ssh ops@build1 uptime. Use -p for the box’s port.")
 	fmt.Fprintln(w, "Copy files with rsync -e 'bx ssh' or tar over bx ssh; scp and sftp do not work.")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "In ssh:// URIs, OpenSSH decodes literal '+' as a space; encode '+' as %2B")
-	fmt.Fprintln(w, "(ssh://box%2Bops@baxter.example.com:2222) or use <box>+<account>@<host>.")
-	fmt.Fprintln(w, "Baxter -p accepts numeric ports 1-65535. Foreign destinations, indirect")
-	fmt.Fprintln(w, "SSH config aliases, and -V, -Q, and -G queries run native ssh unchanged")
-	fmt.Fprintln(w, "(indirect aliases to Baxter fail authentication without a Baxter cert).")
+	fmt.Fprintln(w, "Other hosts, bare aliases and queries run native ssh unchanged.")
+	fmt.Fprintln(w, "Explicit <box>+<account>@<host>, git@<host> and sign@<host> still use")
+	fmt.Fprintln(w, "the Baxter host and port. Encode '+' as %2B in ssh:// URLs.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Environment:")
 	fmt.Fprintln(w, "  BX_SSH_HOST          Baxter SSH host when distinct from BX_ORIGIN host")
@@ -36,7 +34,27 @@ func printSSHUsage(w io.Writer) {
 }
 
 func runSSH(ctx context.Context, args []string, opts cliOptions) exitCode {
-	inv := gwclient.ClassifySSHArgs(args, opts.getenv)
+	sessionOpts := gwclient.SessionOptions{Cwd: opts.cwd, Getenv: opts.getenv, Now: opts.nowFn, Notices: opts.stderr}
+	var sess *gwclient.GatewaySession
+	var caps gwclient.CapabilitiesResponse
+	loadBoxes := func() ([]gwclient.BoxCapability, error) {
+		if opts.getenv(gwclient.EnvOrigin) == "" {
+			return nil, nil
+		}
+		var err error
+		sess, caps, err = gwclient.OpenSSHSession(ctx, sessionOpts)
+		if errors.Is(err, gwclient.ErrWorkspaceNotFound) || errors.Is(err, gwclient.ErrNotEnrolled) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, errors.New(gwclient.FormatClientError(err))
+		}
+		return caps.Boxes, nil
+	}
+	inv := gwclient.ClassifySSHArgs(args, opts.getenv, loadBoxes)
+	if sess != nil && inv.Action != gwclient.SSHActionGateway {
+		sess.Close()
+	}
 	switch inv.Action {
 	case gwclient.SSHActionNative:
 		return execNativeSSH(args, opts.getenv, opts.stderr)
@@ -52,24 +70,27 @@ func runSSH(ctx context.Context, args []string, opts cliOptions) exitCode {
 				sendEnv = map[string]string{"GIT_PROTOCOL": val}
 			}
 		}
-		code, err := gwclient.ExecGatewaySSH(ctx, gwclient.SSHExecOptions{
-			SessionOptions: gwclient.SessionOptions{
-				Cwd:      opts.cwd,
-				Getenv:   opts.getenv,
-				Now:      opts.nowFn,
-				Warnings: opts.stderr,
-				Notices:  opts.stderr,
-			},
-			User:    inv.User,
-			Host:    inv.Host,
-			Port:    inv.Port,
-			Network: inv.Network,
-			SendEnv: sendEnv,
-			Command: inv.Command,
-			Stdin:   opts.stdin,
-			Stdout:  opts.stdout,
-			Stderr:  opts.stderr,
-		})
+		execOpts := gwclient.SSHExecOptions{
+			SessionOptions: sessionOpts,
+			User:           inv.User,
+			Host:           inv.Host,
+			Port:           inv.Port,
+			Network:        inv.Network,
+			SendEnv:        sendEnv,
+			Command:        inv.Command,
+			Stdin:          opts.stdin,
+			Stdout:         opts.stdout,
+			Stderr:         opts.stderr,
+		}
+		var code int
+		var err error
+		if inv.Box != "" {
+			defer sess.Close()
+			execOpts.User = inv.Box + "+" + inv.User
+			code, err = sess.ExecSSH(ctx, caps, execOpts)
+		} else {
+			code, err = gwclient.ExecGatewaySSH(ctx, execOpts)
+		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, syscall.EPIPE) {
 				return exitSSHError

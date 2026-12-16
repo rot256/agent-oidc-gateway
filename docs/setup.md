@@ -315,7 +315,7 @@ access:
 | `bx aws ...` | Native AWS CLI with an isolated home and Baxter credentials. | `bx docs aws` |
 | `bx hcloud ...` | Native `hcloud` with Baxter credentials; needs `BX_CA_FILE`. | `bx docs hcloud` |
 | `bx cf ...` | Native Cloudflare `cf` with its API requests sent through Baxter; needs `BX_CA_FILE`. | `bx docs cloudflare` |
-| `bx ssh <box>+<account>@<host> <cmd>` | Remote exec on configured boxes through Baxter SSH listener; other destinations run native `ssh`. | `bx docs ssh` |
+| `bx ssh <account>@<box> <cmd>` | Run commands on a box by name or hostname. Other hosts use native `ssh`. | `bx docs ssh` |
 | `bx run PROG [ARGS...]` | Run a program with AWS/Hetzner access, forwarding bearers, raw or stored secrets. | `bx docs run`, `bearers`, `raw`, `tokenize` |
 
 ### AWS credential lifetime

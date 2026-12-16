@@ -100,8 +100,7 @@ Rules of thumb:
   reads, issue and PR creation, comments, reruns and operator-approved workflow
   dispatches. See [GitHub](references/github.md) for permissions and limits.
 - Configured SSH boxes (build or deploy machines) are listed in `bx caps --full` and
-  reached through `bx ssh <box>+<account>@<ssh_host> <command>`, not DNS or
-  `~/.ssh/config` (see [SSH](references/ssh.md)).
+  reached with `bx ssh <account>@<box> <command>` (see [SSH](references/ssh.md)).
 - Pairs matching an `instant` rule (`bx caps --full`) are granted at once.
 - Do not pass `--lifetime` or `--refresh`: the operator configures how long
   grants last (`lifetimes` in `bx caps --full`). A grant ends at its maximum lifetime

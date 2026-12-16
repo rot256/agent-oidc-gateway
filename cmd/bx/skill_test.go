@@ -499,7 +499,7 @@ func gatewaySSHOptions() []string {
 	for _, c := range "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" {
 		opt := "-" + string(c)
 		for _, args := range tries(opt) {
-			if gwclient.ClassifySSHArgs(args, getenv).Action == gwclient.SSHActionGateway {
+			if gwclient.ClassifySSHArgs(args, getenv, nil).Action == gwclient.SSHActionGateway {
 				accepted = append(accepted, opt)
 				break
 			}

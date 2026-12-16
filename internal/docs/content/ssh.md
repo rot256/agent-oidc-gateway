@@ -82,38 +82,41 @@ See [Git and signing](/gw/v1/docs/git) (`bx docs git`) for commit and tag signin
 
 ## Using `bx ssh`
 
-Run remote exec commands on configured SSH boxes through Baxter:
+Use an account and box name from `bx caps --full`. With the `ssh` symlink
+on your `PATH`, the first two commands below are equivalent.
 
 ```sh
-bx add ssh:<box>:<account>:exec
-bx wait
-bx ssh <box>+<account>@<host> <command> [arg ...]
-bx ssh -o SendEnv=GIT_PROTOCOL git@<host> <git-command>
+ssh ops@build1 uptime
+bx ssh ops@build1 uptime
+bx ssh -l ops build1 uptime
 ```
 
-Baxter mode applies only when the destination host literally matches
-`BX_SSH_HOST` (or the `BX_ORIGIN` host if `BX_SSH_HOST` is unset) in plain
-`<user>@<host>` or `ssh://<user>@<host>[:<port>]` form with user
-`<box>+<account>`, `git`, or `sign`. In `ssh://` URIs, OpenSSH decodes literal
-`+` in userinfo as a space, so encode `+` as `%2B` (for example
-`ssh://box%2Bops@<host>:<port>`) or use `<box>+<account>@<host>`.
+For `user@host` and `ssh://user@host[:port]`, `bx` looks up the boxes
+advertised to this agent. A box name takes precedence over a hostname.
+Hostnames and IP addresses match literally after normalization, without DNS
+lookups. If several boxes share a hostname, use the box name or a port
+that selects just one. An explicit `-p` or URI port must match the box's port.
 
-The user can also be given with `-l <user>` and a destination without user
-(`bx ssh -l <box>+<account> <host> <command>`). As in OpenSSH, the first of a
-`-l` before the destination, the destination's user, and a `-l` after the
-destination is used; a `-l` value is taken literally (no `%2B` decoding).
+Unmatched hosts and bare aliases go to native SSH. A failed catalog request,
+an ambiguous destination or a refusal for a matched box stops the command.
+Baxter never retries a refused command directly.
+
+The explicit forms `<box>+<account>@<host>`, `git@<host>` and `sign@<host>`
+still select the Baxter listener. Here the host must match `BX_SSH_HOST`
+(defaults to the `BX_ORIGIN` host) and the port refers to the listener.
+Encode `+` as `%2B` in a URI.
 
 Supported Baxter options are `-4`, `-6`, `-T`, `-l <user>`, numeric
 `-p <port>` (1–65535; service names are not resolved), and
 `-o SendEnv=GIT_PROTOCOL` for `git@`. Other flags that alter host, routing,
 PTY, subsystem, or forwarding (`-F`, `-J`, `-t`, `-s`, `-L`, unsupported `-o`,
-and missing commands) are rejected with exit code 255 before minting a
-certificate or dialing.
+and missing commands) are rejected with exit code 255 before minting an SSH
+certificate or starting a remote command.
 
 The remote command's output and exit status are passed through. A missing
 grant writes the required `bx add` command to stderr and exits 1. A box or
 account Baxter does not have fails like OpenSSH authentication:
-`<box>+<account>@<host>: Permission denied (publickey).` and exit 255. When
+`<user>@<host>: Permission denied (publickey).` and exit 255. When
 the grant ends during a command (revoked, released, or expired), Baxter
 closes the connection and `bx ssh` prints OpenSSH's
 `Connection to <host> closed by remote host.` and exits 255. When the
@@ -136,12 +139,12 @@ Use `rsync` with `bx ssh` as its remote shell, or `tar` over `bx ssh`; both
 need only the exec grant and `rsync` (or `tar`) on the box:
 
 ```sh
-rsync -a -e 'bx ssh' ./site/ <box>+<account>@<host>:/srv/site/
-rsync -a -e 'bx ssh -p 2222' <box>+<account>@<host>:/var/log/app/ ./logs/
-tar -cf - ./site | bx ssh <box>+<account>@<host> tar -xf - -C /srv
+rsync -a -e 'bx ssh' ./site/ <account>@<box>:/srv/site/
+rsync -a -e 'bx ssh -p 2222' <account>@<box>:/var/log/app/ ./logs/
+tar -cf - ./site | bx ssh <account>@<box> tar -xf - -C /srv
 ```
 
-rsync runs `bx ssh -l <box>+<account> <host> rsync --server ...`, so all of
+rsync runs `bx ssh -l <account> <box> rsync --server ...`, so all of
 rsync's options work as with native `ssh`. `scp` and `sftp` do not work: the
 Baxter runs commands only. Plain `scp` and `sftp` run the system `ssh`
 (`/usr/bin/ssh`), not bx, even with bx's `ssh` link first on `PATH`, so they

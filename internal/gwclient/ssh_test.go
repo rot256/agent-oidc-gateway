@@ -47,6 +47,56 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
+func TestSSHBoxDestinations(t *testing.T) {
+	boxes := []gwclient.BoxCapability{
+		{Name: "ci", Host: "build.example:2222"},
+		{Name: "staging", Host: "shared.example:22"},
+		{Name: "prod", Host: "shared.example:2222"},
+		{Name: "v6_node", Host: "[2001:db8::42]:22"},
+		{Name: "collision", Host: "ci:22"},
+	}
+	env := func(key string) string { return map[string]string{gwclient.EnvSSHHost: "gateway.example"}[key] }
+	for _, tc := range []struct {
+		args string
+		box  string
+	}{
+		{"ops@ci uptime", "ci"},
+		{"ops@BUILD.EXAMPLE. uptime", "ci"},
+		{"-l ops build.example uptime", "ci"},
+		{"shared.example -p22 -l ops uptime", "staging"},
+		{"ssh://ops@shared.example:2222 uptime", "prod"},
+		{"ops@v6_node uptime", "v6_node"},
+		{"ssh://ops@[2001:db8::42] uptime", "v6_node"},
+		{"ops@shared.example uptime", "error"},
+		{"-p 22 ops@ci uptime", "error"},
+		{"-t ops@ci uptime", "error"},
+		{"ops@ci", "error"},
+		{"-J jump ops@elsewhere uptime", "native"},
+	} {
+		inv := gwclient.ClassifySSHArgs(strings.Fields(tc.args), env, func() ([]gwclient.BoxCapability, error) { return boxes, nil })
+		switch tc.box {
+		case "native":
+			if inv.Action == gwclient.SSHActionNative {
+				continue
+			}
+		case "error":
+			if inv.Action == gwclient.SSHActionError && inv.Err != nil {
+				continue
+			}
+		default:
+			if inv.Action == gwclient.SSHActionGateway && inv.Box == tc.box && inv.User == "ops" &&
+				inv.Host == "gateway.example" && inv.Port == 0 && inv.Command == "uptime" {
+				continue
+			}
+		}
+		t.Errorf("ssh %s: got %+v, want %s", tc.args, inv, tc.box)
+	}
+	offline := func() ([]gwclient.BoxCapability, error) { return nil, errors.New("unavailable") }
+	if got := gwclient.ClassifySSHArgs([]string{"ops@ci", "uptime"}, env, offline); got.Action != gwclient.SSHActionError {
+		t.Errorf("unavailable catalog: %+v", got)
+	}
+}
+
 func TestClassifySSHArgs(t *testing.T) {
 	baseEnv := map[string]string{
 		gwclient.EnvOrigin: "https://gw.example.com:8443",
@@ -100,7 +150,7 @@ func TestClassifySSHArgs(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				got := gwclient.ClassifySSHArgs(tc.args, getenv(tc.env))
+				got := gwclient.ClassifySSHArgs(tc.args, getenv(tc.env), nil)
 				if got.Action != gwclient.SSHActionNative {
 					t.Fatalf("ClassifySSHArgs(%q) = %+v, want SSHActionNative", tc.args, got)
 				}
@@ -390,7 +440,7 @@ func TestClassifySSHArgs(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				got := gwclient.ClassifySSHArgs(tc.args, getenv(tc.env))
+				got := gwclient.ClassifySSHArgs(tc.args, getenv(tc.env), nil)
 				if got.Action != gwclient.SSHActionGateway {
 					t.Fatalf("ClassifySSHArgs(%q) = %+v, want SSHActionGateway", tc.args, got)
 				}
@@ -444,7 +494,7 @@ func TestClassifySSHArgs(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				got := gwclient.ClassifySSHArgs(tc.args, getenv(tc.env))
+				got := gwclient.ClassifySSHArgs(tc.args, getenv(tc.env), nil)
 				if got.Action != gwclient.SSHActionError || got.Err == nil {
 					t.Fatalf("ClassifySSHArgs(%q) = %+v, want SSHActionError", tc.args, got)
 				}
@@ -2272,11 +2322,11 @@ func TestClassifySSHArgsSCP(t *testing.T) {
 	}
 	scpOpts := []string{"-x", "-oPermitLocalCommand=no", "-oClearAllForwardings=yes", "-oRemoteCommand=none",
 		"-oRequestTTY=no", "-oControlMaster=no", "-oForwardAgent=no", "-l", "prod+ops"}
-	sftp := gwclient.ClassifySSHArgs(append(slices.Clone(scpOpts), "-s", "--", "gw.example.com", "sftp"), getenv)
+	sftp := gwclient.ClassifySSHArgs(append(slices.Clone(scpOpts), "-s", "--", "gw.example.com", "sftp"), getenv, nil)
 	if sftp.Action != gwclient.SSHActionError || !errors.Is(sftp.Err, gwclient.ErrSSHSubsystemRefused) {
 		t.Fatalf("scp (SFTP) call: %+v, want ErrSSHSubsystemRefused", sftp)
 	}
-	legacy := gwclient.ClassifySSHArgs(append(slices.Clone(scpOpts), "--", "gw.example.com", "scp -t dst"), getenv)
+	legacy := gwclient.ClassifySSHArgs(append(slices.Clone(scpOpts), "--", "gw.example.com", "scp -t dst"), getenv, nil)
 	if legacy.Action != gwclient.SSHActionError || legacy.Err == nil || legacy.Err.Error() != "unsupported Baxter flag -x" {
 		t.Fatalf("scp -O call: %+v, want unsupported Baxter flag -x", legacy)
 	}
@@ -2668,7 +2718,7 @@ func TestClassifySSHArgsDisplayHost(t *testing.T) {
 	} {
 		inv := gwclient.ClassifySSHArgs([]string{tc.dest, "true"}, func(k string) string {
 			return map[string]string{gwclient.EnvOrigin: tc.origin}[k]
-		})
+		}, nil)
 		if inv.Action != gwclient.SSHActionGateway || inv.DisplayHost != tc.want {
 			t.Errorf("%s: %+v, want DisplayHost %q", tc.dest, inv, tc.want)
 		}

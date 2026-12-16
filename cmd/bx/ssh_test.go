@@ -790,8 +790,7 @@ func TestSSHNativeExecFidelity(t *testing.T) {
 			"HOME=" + home,
 			"PATH=rec-bin:/usr/bin:/bin",
 			"GW_TEST_SSH_EXEC=1",
-			gwclient.EnvOrigin + "=https://gw.example.com",
-			gwclient.EnvServerCert + "=/nonexistent/pin.pem",
+			// No Baxter origin. Both bootstrap variables must still be stripped.
 			gwclient.EnvClientToken + "=gwc_secret_should_not_leak",
 			gwclient.EnvClientTokenFile + "=/secret/file",
 			"GATEWAY_MCP_TOKEN=gwc_secret_should_not_leak",
@@ -1411,8 +1410,9 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 		if gRec.User != "box ops" || oRec.User != "box ops" {
 			t.Fatalf("expected decoded user 'box ops' on both: gw=%q oracle=%q", gRec.User, oRec.User)
 		}
-		if mg.mintHits.Load() != mintsBefore || mg.capsHits.Load() != capsBefore {
-			t.Fatalf("literal + URI unexpectedly hit Baxter: +%d caps +%d mints",
+		// The decoded user is an ordinary destination. It needs one box lookup.
+		if mg.mintHits.Load() != mintsBefore || mg.capsHits.Load() != capsBefore+1 {
+			t.Fatalf("literal + URI expected one lookup and no certificate: +%d caps +%d mints",
 				mg.capsHits.Load()-capsBefore, mg.mintHits.Load()-mintsBefore)
 		}
 	})
@@ -1807,6 +1807,16 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 		}
 	})
 
+	t.Run("a leading -l overrides the explicit box user", func(t *testing.T) {
+		caps, mints := mg.capsHits.Load(), mg.mintHits.Load()
+		args := append(slices.Clone(oraclePrefix), "-p", portStr, "-l", "root", "box+ops@127.0.0.1", "echo", "ok")
+		code, out, stderr := runSubprocess(t, workDir, baseEnv, nil, gwBin, append([]string{"ssh"}, args...)...)
+		if code != 0 || recSrv.last().User != "root" || mg.capsHits.Load() != caps+1 || mg.mintHits.Load() != mints {
+			t.Fatalf("expected native root and one lookup: exit=%d, out=%q, stderr=%q, +%d caps +%d mints",
+				code, out, stderr, mg.capsHits.Load()-caps, mg.mintHits.Load()-mints)
+		}
+	})
+
 	t.Run("invalid Baxter input makes zero caps, zero cert mints, zero dials", func(t *testing.T) {
 		invalidCases := [][]string{
 			{"box+ops@127.0.0.1"},
@@ -1819,7 +1829,6 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 			{"-F", "/dev/null", "box+ops@127.0.0.1", "status", "0"},
 			{"-i", oracleKeyFile, "box+ops@127.0.0.1", "status", "0"},
 			{"-J", "jump", "box+ops@127.0.0.1", "status", "0"},
-			{"-l", "root", "box+ops@127.0.0.1", "status", "0"},
 			{"-s", "box+ops@127.0.0.1", "sftp"},
 			{"-o", "User=root", "box+ops@127.0.0.1", "status", "0"},
 			{"-o", "Hostname=other.invalid", "box+ops@127.0.0.1", "status", "0"},
@@ -2186,6 +2195,15 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 		gwclient.EnvServerCert + "=" + pinFile,
 	}
 
+	// A native ssh stand-in makes any accidental fallback observable.
+	bin := t.TempDir()
+	writeFakeRealTool(t, bin, "ssh")
+	boxEnv := append(slices.Clone(runEnv), "PATH="+bin)
+	code, out, errOut = runSubprocess(t, workDir, boxEnv, nil, gwBin, "ssh", "ops@box", "echo", "ok")
+	if code != 1 || len(out) != 0 || !strings.Contains(string(errOut), "bx add 'ssh:box:ops:exec=box'") {
+		t.Errorf("box name without grant: code=%d out=%q err=%q", code, out, errOut)
+	}
+
 	// Without grant: exit 1 + bx add hint on stderr.
 	code, out, errOut = runSubprocess(t, workDir, runEnv, nil, gwBin, "ssh", "box+ops@127.0.0.1", "echo", "ok")
 	if code != 1 || len(out) != 0 || !strings.Contains(string(errOut), "bx add 'ssh:box:ops:exec=box'") {
@@ -2229,6 +2247,29 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 	sshLink := filepath.Join(root, "ssh")
 	if err := os.Symlink(gwBin, sshLink); err != nil {
 		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"ops@box", "echo", "ok"},
+		{"-l", "ops", "box", "echo", "ok"},
+		{"ops@127.0.0.1", "echo", "ok"},
+		{"ssh://ops@" + boxLn.Addr().String(), "echo", "ok"},
+	} {
+		code, out, errOut = runSubprocess(t, workDir, boxEnv, nil, sshLink, args...)
+		if code != 0 || string(out) != "box-ok\n" || string(errOut) != "box-err\n" {
+			t.Errorf("ssh %v: code=%d out=%q err=%q", args, code, out, errOut)
+		}
+	}
+	for _, args := range [][]string{
+		{"unknown@box", "true"}, {"-p", "1", "ops@box", "true"}, {"-t", "ops@box", "true"},
+	} {
+		code, out, errOut = runSubprocess(t, workDir, boxEnv, nil, sshLink, args...)
+		if code != 255 || len(out) != 0 || len(errOut) == 0 {
+			t.Errorf("ssh %v: code=%d out=%q err=%q", args, code, out, errOut)
+		}
+	}
+	code, out, errOut = runSubprocess(t, workDir, boxEnv, nil, sshLink, "-J", "jump", "ops@other", "true")
+	if code != 0 || string(out) != "REAL:ssh:4\nARG:-J\nARG:jump\nARG:ops@other\nARG:true\n" || len(errOut) != 0 {
+		t.Errorf("native ssh: code=%d out=%q err=%q", code, out, errOut)
 	}
 	code, out, errOut = runSubprocess(t, workDir, runEnv, nil, sshLink, "ops+box@127.0.0.1", "echo", "ok")
 	wantPlain := "ops+box@127.0.0.1: Permission denied (publickey).\r\n"

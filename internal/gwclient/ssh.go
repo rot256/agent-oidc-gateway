@@ -693,27 +693,36 @@ func isBrokenPipeErr(err error) bool {
 	return errors.Is(err, syscall.EPIPE) || errors.Is(err, os.ErrClosed) || errors.Is(err, io.ErrClosedPipe)
 }
 
-// ExecGatewaySSH opens an authenticated wrapper session, verifies Baxter
-// SSH host/port from capabilities, dials Baxter SSH listener with a
-// freshly minted ephemeral certificate and pinned host key, and executes
-// opts.Command.
-func ExecGatewaySSH(ctx context.Context, opts SSHExecOptions) (int, error) {
-	sessOpts := opts.SessionOptions
-	sessOpts.Mode = CallModeWrapper
-	sessOpts.Warnings = nil
+// OpenSSHSession fetches the box catalog and the SSH endpoint together.
+// The caller owns the session and uses the same response for routing and exec.
+func OpenSSHSession(ctx context.Context, opts SessionOptions) (*GatewaySession, CapabilitiesResponse, error) {
+	opts.Mode = CallModeWrapper
+	opts.Warnings = nil
+	sess, err := OpenGatewaySession(ctx, opts)
+	if err != nil {
+		return nil, CapabilitiesResponse{}, err
+	}
+	caps, err := sess.GetCapabilities(ctx)
+	if err != nil {
+		sess.Close()
+		return nil, CapabilitiesResponse{}, err
+	}
+	return sess, caps, nil
+}
 
-	sess, err := OpenGatewaySession(ctx, sessOpts)
+// ExecGatewaySSH opens a session for a known Baxter destination.
+func ExecGatewaySSH(ctx context.Context, opts SSHExecOptions) (int, error) {
+	sess, caps, err := OpenSSHSession(ctx, opts.SessionOptions)
 	if err != nil {
 		return sshExitTransportError, err
 	}
 	defer sess.Close()
+	return sess.ExecSSH(ctx, caps, opts)
+}
 
-	caps, err := sess.GetCapabilities(ctx)
-	if err != nil {
-		return sshExitTransportError, err
-	}
-
-	ep, err := ResolveSSHEndpoint(caps, opts.Host, opts.Port, sessOpts.Getenv)
+// ExecSSH verifies the advertised endpoint and runs one remote command.
+func (sess *GatewaySession) ExecSSH(ctx context.Context, caps CapabilitiesResponse, opts SSHExecOptions) (int, error) {
+	ep, err := ResolveSSHEndpoint(caps, opts.Host, opts.Port, opts.Getenv)
 	if err != nil {
 		return sshExitTransportError, err
 	}

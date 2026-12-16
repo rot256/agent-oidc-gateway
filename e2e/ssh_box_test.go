@@ -109,7 +109,7 @@ func (r *sshBoxRun) wait(t *testing.T, within time.Duration) commandResult {
 
 // TestIntegrationGWSSHBox drives the compiled gw binary as an agent would
 // (bx init, bx add ssh:<box>:<account>:exec, approval, bx wait, then
-// bx ssh <box>+<account>@<host> <command>) through the real Baxter process
+// bx ssh <account>@<box> <command>) through the real Baxter process
 // to a real OpenSSH server: the box CI starts as a container
 // (SSHGW_E2E_HOST), or a local sshd elsewhere. The box is a real sshd, so
 // native OpenSSH logged in directly as the same account is the oracle for
@@ -328,7 +328,7 @@ clients:
 	boxPerm := "ssh:box:" + acct + ":exec"
 
 	// rsync runs its remote shell as `<rsh> [-l <user>] <host> rsync --server
-	// ...`; through gw that is `bx ssh -l box+<acct> 127.0.0.1 ...`.
+	// ...`, so a transfer to <acct>@box exercises `bx ssh -l <acct> box ...`.
 	rsyncBin, err := exec.LookPath("rsync")
 	if err != nil {
 		t.Fatalf("rsync for the file transfer tests: %v", err)
@@ -415,6 +415,7 @@ clients:
 			gwArgs, natArgs []string
 		}{
 			{"-p", []string{"-p", gwPort, gwDest, "id -un"}, []string{"-p", boxPort, acct + "@" + boxHost, "id -un"}},
+			{"box name", []string{acct + "@box", "id -un"}, []string{"-p", boxPort, acct + "@" + boxHost, "id -un"}},
 			{"-4 -T -p joined", []string{"-4Tp" + gwPort, gwDest, "echo", "four"}, []string{"-4Tp" + boxPort, acct + "@" + boxHost, "echo", "four"}},
 			{"options after destination", []string{gwDest, "-4", "-p", gwPort, "echo", "late"}, []string{acct + "@" + boxHost, "-4", "-p", boxPort, "echo", "late"}},
 			{"ssh URI with port", []string{"ssh://box%2B" + acct + "@127.0.0.1:" + gwPort, "echo", "uri"}, []string{"ssh://" + acct + "@" + boxHost + ":" + boxPort, "echo", "uri"}},
@@ -427,6 +428,7 @@ clients:
 	})
 
 	t.Run("rsync matches rsync over native ssh", func(t *testing.T) {
+		gwRemote := func(path string) string { return acct + "@box:" + path }
 		src := filepath.Join(root, "rsync-src")
 		writeRsyncTree(t, src)
 		pullGW, pullNative := filepath.Join(root, "pull-gw"), filepath.Join(root, "pull-native")
@@ -483,11 +485,11 @@ clients:
 		push(t, "push with deletes")
 		pull(t, "pull with deletes")
 
-		// An explicit Baxter port through the remote shell command.
+		// With the box name, -p refers to the upstream port.
 		if err := os.WriteFile(filepath.Join(src, "port.txt"), []byte("port\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		got := rsync(gwBin+" ssh -p "+strconv.Itoa(sshPort), "-ai", "--delete", src+"/", gwRemote(remoteBase+"/gw/"))
+		got := rsync(gwBin+" ssh -p "+boxPort, "-ai", "--delete", src+"/", gwRemote(remoteBase+"/gw/"))
 		want := rsync(nativeRsh, "-ai", "--delete", src+"/", nativeRemote(remoteBase+"/native/"))
 		if !sameRsyncResult(got, want) || !strings.Contains(got.out, "<f+++++++++ port.txt\n") {
 			t.Fatalf("push with -p: over bx ssh %+v, over native ssh %+v", got, want)
@@ -731,7 +733,7 @@ clients:
 	live := func(t *testing.T) (*sshBoxRun, string) {
 		t.Helper()
 		remote, pidFile := newLoop(t)
-		r := startSSHBoxRun(t, work, env, gwBin, "ssh", gwDest, remote)
+		r := startSSHBoxRun(t, work, env, gwBin, "ssh", acct+"@box", remote)
 		r.ready(t)
 		return r, pidFile
 	}
@@ -748,7 +750,7 @@ clients:
 	requireClosed := func(t *testing.T, r *sshBoxRun, pidFile string, within time.Duration) {
 		t.Helper()
 		got := r.wait(t, within)
-		requireCommandResult(t, got, commandResult{err: "Connection to 127.0.0.1 closed by remote host.\r\n", code: 255})
+		requireCommandResult(t, got, commandResult{err: "Connection to box closed by remote host.\r\n", code: 255})
 		requireRemoteGone(t, pidFile)
 		requireCommandResult(t, gwSSH(nil, gwDest, "true"), commandResult{err: missing(boxPerm, "box"), code: 1})
 	}
@@ -794,7 +796,7 @@ clients:
 			cmd.Env = nativeEnv
 			_ = cmd.Run()
 		})
-		r := startSSHBoxRunStdin(t, work, env, zeros{}, gwBin, "ssh", gwDest, remoteUpload(pidFile))
+		r := startSSHBoxRunStdin(t, work, env, zeros{}, gwBin, "ssh", acct+"@box", remoteUpload(pidFile))
 		r.ready(t)
 		revoke := loadForm(t, ui, f.uiOrigin+"/", "/revoke/grant")
 		submitForm(t, ui, f.uiOrigin, revoke, http.StatusOK)

@@ -417,10 +417,6 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 	}
 
 	if len(caps.Boxes) > 0 {
-		sshHost := ""
-		if caps.Agent != nil {
-			sshHost = gwclient.SanitizeDisplayText(caps.Agent.SSHHost)
-		}
 		fmt.Fprintf(w, "boxes: %d\n", len(caps.Boxes))
 		for _, b := range caps.Boxes {
 			var parts []string
@@ -428,10 +424,10 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 			parts = append(parts, boxName)
 			if len(b.Accounts) > 0 {
 				parts = append(parts, "accounts="+gwclient.SanitizeDisplayText(strings.Join(b.Accounts, ",")))
-				if sshHost != "" {
+				if caps.Agent != nil && caps.Agent.SSHHost != "" {
 					dests := make([]string, len(b.Accounts))
 					for i, acct := range b.Accounts {
-						dests[i] = boxName + "+" + gwclient.SanitizeDisplayText(acct) + "@" + sshHost
+						dests[i] = gwclient.SanitizeDisplayText(acct) + "@" + boxName
 					}
 					parts = append(parts, "ssh="+strings.Join(dests, ","))
 				}

@@ -46,13 +46,15 @@ func TestSkillSSHExamplesRunAsWritten(t *testing.T) {
 		seen++
 		line = strings.NewReplacer("<box>", "web", "<account>", "deploy", "<ssh_host>", sshHost).Replace(line)
 		args := splitLikeShell(t, sh, line)
-		inv := gwclient.ClassifySSHArgs(args, getenv)
-		if inv.Action != gwclient.SSHActionGateway {
+		inv := gwclient.ClassifySSHArgs(args, getenv, func() ([]gwclient.BoxCapability, error) {
+			return []gwclient.BoxCapability{{Name: "web", Host: "web.example:22", Accounts: []string{"deploy"}}}, nil
+		})
+		if inv.Action != gwclient.SSHActionGateway || inv.Box != "web" || inv.User != "deploy" {
 			t.Errorf("ssh.md:%d: gw ssh %s is not a Baxter invocation (%v)", c.no, line, inv.Err)
 			continue
 		}
 		// The remote words are what follows the destination.
-		dest := slices.IndexFunc(args, func(a string) bool { return strings.HasSuffix(a, "@"+sshHost) })
+		dest := slices.Index(args, "deploy@web")
 		remote := args[dest+1:]
 		meant := remote
 		if len(remote) == 1 {
