@@ -12,9 +12,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -699,9 +701,24 @@ func TestNativeGitHubIntent(t *testing.T) {
 	}
 	const slug = "acme/widgets"
 	const intent = "Read repository metadata for acme/widgets."
-	var decisions, reads atomic.Int32
+	// Hold the first decision until all commands reach Bxtion. Hold the
+	// provider responses until all requests arrive there too. This proves
+	// overlap even when go test runs only one parallel subtest at a time.
+	const workers = 4
+	var pending, decisions, reads atomic.Int32
+	atGateway, atGitHub := make(chan struct{}), make(chan struct{})
+	await := func(r *http.Request, ready <-chan struct{}, where string) {
+		select {
+		case <-ready:
+		case <-r.Context().Done():
+			t.Errorf("request cancelled waiting at %s", where)
+		case <-time.After(15 * time.Second):
+			t.Errorf("same-agent requests did not overlap at %s", where)
+		}
+	}
 	jev := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		decisions.Add(1)
+		await(r, atGateway, "Bxtion")
 		var payload struct{ State decider.Input }
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			t.Error(err)
@@ -717,7 +734,10 @@ func TestNativeGitHubIntent(t *testing.T) {
 	}))
 	t.Cleanup(jev.Close)
 	fake := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reads.Add(1)
+		if reads.Add(1) == workers {
+			close(atGitHub)
+		}
+		await(r, atGitHub, "GitHub")
 		id := githubrepo.ID(slug)
 		if r.Method != http.MethodGet || r.URL.Path != fmt.Sprintf("/repositories/%d", id) {
 			t.Error("unexpected upstream request")
@@ -728,7 +748,11 @@ func TestNativeGitHubIntent(t *testing.T) {
 		fmt.Fprintf(w, `{"id":%d,"full_name":"%s","default_branch":"main","node_id":"R_widgets"}`, id, slug)
 	}))
 	t.Cleanup(fake.Close)
-	f := newConfiguredProxyGateway(t, fake, proxyOptions{decider: jev})
+	f := newConfiguredProxyGateway(t, fake, proxyOptions{decider: jev, observe: func(*http.Request) {
+		if pending.Add(1) == workers {
+			close(atGateway)
+		}
+	}})
 	env := append(runTestEnv(t.TempDir(), f.gateway), "PATH="+root+":/usr/bin:/bin", "HTTPS_PROXY=http://127.0.0.1:1")
 	if got := runCommand(t, work, append(env, "BX_CLIENT_TOKEN="+enrolled.Token), bx, "init"); got.code != 0 {
 		t.Fatal("agent enrollment failed")
@@ -755,12 +779,23 @@ func TestNativeGitHubIntent(t *testing.T) {
 	if decisions.Load() != 0 || reads.Load() != 0 {
 		t.Fatal("unexpected decision or GitHub read before tool use")
 	}
-	for range 2 {
-		if got := read(); got.code != 0 || strings.TrimSpace(got.out) != slug {
-			t.Fatalf("read under intent: %+v", got)
-		}
+	pending.Store(0) // exclude the initial request without an intent
+	var group sync.WaitGroup
+	for i := range workers {
+		group.Go(func() {
+			cmd := exec.CommandContext(t.Context(), bx, "gh", "api", "repos/"+slug, "--jq", fmt.Sprintf(`.full_name + "-%d"`, i))
+			cmd.Dir, cmd.Env = work, env
+			out, err := cmd.CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != fmt.Sprintf("%s-%d", slug, i) {
+				t.Errorf("concurrent read %d: %v, output %q", i, err, out)
+			}
+		})
 	}
-	if decisions.Load() != 1 || reads.Load() != 2 {
+	group.Wait()
+	if got := read(); got.code != 0 || strings.TrimSpace(got.out) != slug {
+		t.Fatalf("read after concurrent commands: %+v", got)
+	}
+	if decisions.Load() != 1 || reads.Load() != workers+1 {
 		t.Fatalf("got %d decisions, %d reads", decisions.Load(), reads.Load())
 	}
 }
