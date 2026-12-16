@@ -288,6 +288,8 @@ func checkRestartFields(old, next *config.Config) error {
 	switch {
 	case old.Instance != next.Instance:
 		return errors.New("instance change requires restart")
+	case !old.Tokenize.StorageKey().Equal(next.Tokenize.StorageKey()):
+		return errors.New("tokenize.encryption-key change requires restart")
 	case !reflect.DeepEqual(old.Listen, next.Listen):
 		return errors.New("listen address or TLS configuration change requires restart")
 	case !reflect.DeepEqual(statusPageListener(old.StatusPage), statusPageListener(next.StatusPage)):
@@ -296,8 +298,6 @@ func checkRestartFields(old, next *config.Config) error {
 		return errors.New("idp configuration change requires restart")
 	case !reflect.DeepEqual(old.SSH, next.SSH):
 		return errors.New("SSH listener address or host/CA key change requires restart")
-	case !old.Tokenize.StorageKey().Equal(next.Tokenize.StorageKey()):
-		return errors.New("tokenize.encryption-key change requires restart")
 	case old.AgeIdentity != next.AgeIdentity:
 		return errors.New("age-identity change requires restart")
 	case old.SSH.Addr != "" && old.GitHub.SSHUpstreamAddr != next.GitHub.SSHUpstreamAddr:
