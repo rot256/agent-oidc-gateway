@@ -671,7 +671,7 @@ func TestMixedIntentAndPairsApprovalPageUI(t *testing.T) {
 	}
 }
 
-func TestIntentReplacementDiffApprovalPageUI(t *testing.T) {
+func TestIntentReplacementApprovalPageUI(t *testing.T) {
 	jevSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.95,"deny":0.05},"confidence":0.95}},"model":"jev-1.14.0"}`)
@@ -762,19 +762,11 @@ func TestIntentReplacementDiffApprovalPageUI(t *testing.T) {
 		t.Fatal("intent ID visible on replacement page")
 	}
 	proposal, current, ok := strings.Cut(repHTML, `<details class="current-intent">`)
-	if !ok || !strings.Contains(proposal, "Proposed Intent") || !strings.Contains(current, "<summary>Current Intent</summary>") {
+	if !ok || !strings.Contains(proposal, "Replace Intent") ||
+		!strings.Contains(proposal, "Read acme/app\nFix unit and e2e tests\nOpen PR\nCheck CI") ||
+		!strings.Contains(current, "<summary>Current Intent</summary>") ||
+		!strings.Contains(current, "Read acme/app\nFix unit test\nOpen PR") {
 		t.Fatal("expected proposed intent followed by a collapsed current intent")
-	}
-	for _, want := range []string{
-		"Replace Intent",
-		`<span class="diff-line diff-removed"><span class="diff-prefix" aria-hidden="true">-</span><bdi>Fix unit test</bdi></span>`,
-		`<span class="diff-line diff-added"><span class="diff-prefix" aria-hidden="true">&#43;</span><bdi>Fix unit and e2e tests</bdi></span>`,
-		`<span class="diff-line diff-added"><span class="diff-prefix" aria-hidden="true">&#43;</span><bdi>Check CI</bdi></span>`,
-		`<span class="diff-line diff-context"><span class="diff-prefix" aria-hidden="true"> </span><bdi>Read acme/app</bdi></span>`,
-	} {
-		if !strings.Contains(repHTML, want) {
-			t.Errorf("replacement approval page missing %q\n%s", want, repHTML)
-		}
 	}
 
 	// 3. Approve replacement -> Active Agents shows ONLY it2, and /log shows Intent Replaced.

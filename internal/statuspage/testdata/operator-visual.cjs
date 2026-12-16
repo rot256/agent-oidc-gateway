@@ -85,7 +85,7 @@ async function run(browser, scheme, js) {
       if (name === "Replace") {
         const old = page.locator(".current-intent");
         const toggle = old.locator("summary");
-        const proposal = page.locator(".intent-compare > div pre");
+        const proposal = page.locator(".intent-panel > .intent-quote pre");
         assert.ok(await proposal.isVisible());
         assert.ok(await old.locator("pre").isHidden());
         const box = await proposal.boundingBox();

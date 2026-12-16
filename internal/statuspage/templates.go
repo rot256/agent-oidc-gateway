@@ -583,22 +583,15 @@ const approvePageHTML = `
   {{with .Intent}}
   <section class="card panel intent-panel" aria-labelledby="intent-heading">
     <div class="repo-heading">
-      <h2 id="intent-heading" class="repo-title"><svg class="group-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/></svg>{{if .ReplacesIntentID}}Replace Intent{{else}}Intent{{end}}</h2>
+      <h2 id="intent-heading" class="repo-title"><svg class="group-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/></svg>{{if .ReplacesText}}Replace Intent{{else}}Intent{{end}}</h2>
       <div class="shared-lifetime">{{template "lifetime" .Term.Lifetime}}{{with .Term.Lifetime.Note}}<span class="term-inline">{{.}}</span>{{end}}</div>
     </div>
-    {{if .ReplacesIntentID}}
-    <div class="intent-compare">
-      <div>
-        <h3>Proposed Intent</h3>
-        <pre class="intent-text intent-diff">{{range .ProposedLines}}<span class="diff-line diff-{{.Kind}}"><span class="diff-prefix" aria-hidden="true">{{.Prefix}}</span><bdi>{{.Text}}</bdi></span>{{end}}</pre>
-      </div>
-      <details class="current-intent">
-        <summary>Current Intent</summary>
-        <pre class="intent-text intent-diff">{{range .CurrentLines}}<span class="diff-line diff-{{.Kind}}"><span class="diff-prefix" aria-hidden="true">{{.Prefix}}</span><bdi>{{.Text}}</bdi></span>{{end}}</pre>
-      </details>
-    </div>
-    {{else}}
     <blockquote class="intent-quote"><pre class="intent-text"><bdi>{{.Text}}</bdi></pre></blockquote>
+    {{with .ReplacesText}}
+    <details class="current-intent">
+      <summary>Current Intent</summary>
+      <blockquote class="intent-quote"><pre class="intent-text"><bdi>{{.}}</bdi></pre></blockquote>
+    </details>
     {{end}}
   </section>
   {{end}}

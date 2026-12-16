@@ -190,8 +190,7 @@ access:
 		t.Fatalf("agents page must not render intent Scope")
 	}
 
-	// 6. Submit a replacement intent while intentID is active: approval page renders
-	//    Current Intent vs Proposed Intent diff; approving replaces intentID cleanly.
+	// 6. Review both intent texts and approve the replacement.
 	repIntentRes := runGW(nil, "intent", "--lifetime", "2h", "Review service endpoints for release check\nAlso inspect deployment status")
 	if repIntentRes.code != 10 || repIntentRes.err != "" {
 		t.Fatalf("bx intent replacement: %+v", repIntentRes)
@@ -207,7 +206,7 @@ access:
 	repPageBytes, _ := io.ReadAll(repGetResp.Body)
 	repGetResp.Body.Close()
 	repPageHTML := string(repPageBytes)
-	for _, want := range []string{"Replace Intent", "Current Intent", "Proposed Intent", "diff-added", "Also inspect deployment status"} {
+	for _, want := range []string{"Replace Intent", "Current Intent", "Review service endpoints for release check\nAlso inspect deployment status"} {
 		if !strings.Contains(repPageHTML, want) {
 			t.Fatalf("replacement approval page missing %q", want)
 		}
