@@ -36,15 +36,19 @@ Checked against vendor documentation and, where the docs are silent, vendor sour
 
 ### Pocket ID client icons
 
-Include these fields in the Pocket ID client registration or update. Replace
-`<ref>` with the deployed release tag or commit SHA.
+To use the same black-and-white logos as the Baxter UI, include these fields
+when creating or updating the Pocket ID client. Replace `<ref>` with the
+deployed release tag or commit SHA.
 
 ```json
 {
-  "logoUrl": "https://raw.githubusercontent.com/rot256/agent-oidc-gateway/<ref>/internal/statuspage/icon.svg",
-  "darkLogoUrl": "https://raw.githubusercontent.com/rot256/agent-oidc-gateway/<ref>/internal/statuspage/icon-dark.svg"
+  "logoUrl": "https://raw.githubusercontent.com/rot256/agent-oidc-gateway/<ref>/resources/baxter.svg",
+  "darkLogoUrl": "https://raw.githubusercontent.com/rot256/agent-oidc-gateway/<ref>/resources/baxter-dark.svg"
 }
 ```
+
+For the gold key, substitute [`baxter-gold.svg`](../resources/baxter-gold.svg)
+and [`baxter-gold-dark.svg`](../resources/baxter-gold-dark.svg).
 
 [Pocket ID downloads the icons](https://github.com/pocket-id/pocket-id/blob/v2.19.3/backend/internal/service/oidc_service.go#L266-L278)
 when the client is saved and serves its own copies at sign-in. Pocket ID only
