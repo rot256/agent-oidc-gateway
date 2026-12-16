@@ -1165,6 +1165,7 @@ func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 		"owner":            {},
 		"permission":       {},
 		"principal_id":     {},
+		"agent_id":         {},
 		"reason":           {},
 		"ref":              {},
 		"refresh":          {},
@@ -1396,6 +1397,14 @@ func runAll(ctx context.Context, c *sessionConn) {
 	if !slices.Equal(wrappers, wantWrappers) {
 		t.Errorf("discovered wrappers = %v, want %v", wrappers, wantWrappers)
 	}
+}
+
+func TestUILogAutoDecisionExplanation(t *testing.T) {
+	log := auditlog.New(io.Discard, 10)
+	log.Info("auto_decision", "decision", "deny", "reason", "Outside <branch>", "prompt", "private-task-text")
+	request := renderTestUI(t, &reviewRenderService{}, log)
+	expectPage(t, request(http.MethodGet, "/log", nil), http.StatusOK,
+		[]string{"Outside &lt;branch&gt;"}, []string{"private-task-text", "Outside <branch>"})
 }
 
 func TestUILogBackendFieldAllowlists(t *testing.T) {

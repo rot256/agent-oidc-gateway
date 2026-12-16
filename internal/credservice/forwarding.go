@@ -178,6 +178,9 @@ func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, origin string, s
 		if !current() || !c.canUseBearerLocked(ctx, b, now) {
 			return ErrInvalidToken
 		}
+		if pair.Target.Kind == grants.TargetDestination {
+			c.usage.record("secret:"+pair.Target.Secret, now)
+		}
 		c.recordBearerUseLocked(b, b.grant, now)
 		return nil
 	}
@@ -231,6 +234,7 @@ func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, origin string, s
 			if err != nil {
 				return "", nil, ErrBearerUpstream
 			}
+			c.usage.record("cloudflare_api_token", now)
 			return value, cf.RejectionHandler(b.grant.id, lease.id, pair, value), nil
 		}
 	default:

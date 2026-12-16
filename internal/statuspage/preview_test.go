@@ -2,6 +2,7 @@ package statuspage
 
 import (
 	"encoding/base64"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,9 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
 // TestGenerateAgentsPreviews writes standalone collapsed and expanded HTML
@@ -52,11 +57,11 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 	}
 	workerGrants := []credservice.GrantView{
 		mkWorkerGrant("gr-a1-read", grants.Pair{Permission: "github:contents:read", Target: gatewayRepo}, "acme/agent-oidc-gateway", 101),
-		mkWorkerGrant("gr-a1-pr", grants.Pair{Permission: "github:pr", Target: gatewayRepo}, "acme/agent-oidc-gateway", 101),
+		mkWorkerGrant("gr-a1-pr", grants.Pair{Permission: "github:pull-requests:read", Target: gatewayRepo}, "acme/agent-oidc-gateway", 101),
 	}
 	for i, br := range workerBranches {
 		p := grants.Pair{
-			Permission: "github:write",
+			Permission: "github:contents:write",
 			Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "agent-oidc-gateway", Branch: br},
 		}
 		workerGrants = append(workerGrants, mkWorkerGrant("gr-a1-br-"+string(rune('1'+i)), p, "acme/agent-oidc-gateway", 101))
@@ -81,7 +86,7 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 			ID: "gr-a2-r1-main-w", ApprovedBy: "approver-1", ApprovedAt: base,
 			ExpiresAt: base.Add(30 * time.Minute), AccessDuration: 30 * time.Minute, OwnedByActor: true,
 			ReviewPairs: []credservice.ApprovePairView{{
-				Pair:         grants.Pair{Permission: "github:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "agent-oidc-gateway", Branch: "main"}},
+				Pair:         grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "agent-oidc-gateway", Branch: "main"}},
 				RepoFullName: "acme/agent-oidc-gateway", RepoID: 101,
 				AccessDuration: 30 * time.Minute, OutsideAgentPrefix: true, DefaultBranch: credservice.DefaultBranchConfirmedDefault,
 			}},
@@ -107,7 +112,7 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 			ID: "gr-a2-r2-pr", ApprovedBy: "approver-1", ApprovedAt: base,
 			ExpiresAt: base.Add(time.Hour), AccessDuration: time.Hour, OwnedByActor: true,
 			ReviewPairs: []credservice.ApprovePairView{{
-				Pair: grants.Pair{Permission: "github:pr", Target: infraRepo}, RepoFullName: "acme/infra-deploy", RepoID: 202,
+				Pair: grants.Pair{Permission: "github:pull-requests:read", Target: infraRepo}, RepoFullName: "acme/infra-deploy", RepoID: 202,
 				AccessDuration: time.Hour,
 			}},
 		},
@@ -115,7 +120,7 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 			ID: "gr-a2-r2-br", ApprovedBy: "approver-1", ApprovedAt: base,
 			ExpiresAt: base.Add(time.Hour), AccessDuration: time.Hour, OwnedByActor: true,
 			ReviewPairs: []credservice.ApprovePairView{{
-				Pair:         grants.Pair{Permission: "github:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "infra-deploy", Branch: "agent/release-bot-02/bump-v0.3"}},
+				Pair:         grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "infra-deploy", Branch: "agent/release-bot-02/bump-v0.3"}},
 				RepoFullName: "acme/infra-deploy", RepoID: 202,
 				AccessDuration: time.Hour,
 			}},
@@ -196,16 +201,25 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 	iconDataURI := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(staticAssets["/static/icon.svg"].body)
 	iconDarkDataURI := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(staticAssets["/static/icon-dark.svg"].body)
 	html := rec.Body.String()
+	for path, asset := range staticAssets {
+		html = strings.ReplaceAll(html, path+"?v="+assetVersion(asset.body), path)
+	}
 	html = strings.ReplaceAll(html, `  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">`+"\n", "")
 	html = strings.ReplaceAll(html, `  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">`+"\n", "")
 	html = strings.ReplaceAll(html, `  <link rel="icon" href="/static/icon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">`+"\n", "")
 	html = strings.ReplaceAll(html, `  <link rel="apple-touch-icon" href="/apple-touch-icon.png">`+"\n", "")
-	html = strings.Replace(html, `<link rel="stylesheet" href="`+styleAssetURL+`">`, "<style>\n"+statusCSS+"\n</style>", 1)
-	html = strings.Replace(html, `<script defer src="`+swipeRevokeAssetURL+`"></script>`, "", 1)
+	html = strings.Replace(html, `<link rel="stylesheet" href="/static/style.css">`, "<style>\n"+statusCSS+"\n</style>", 1)
+	html = strings.ReplaceAll(html, `<script defer src="/static/swipe-revoke.js"></script>`, "")
+	html = strings.ReplaceAll(html, `<script defer src="/static/local-time.js"></script>`, "")
+	for path, asset := range staticAssets {
+		if strings.HasSuffix(path, ".woff2") {
+			html = strings.ReplaceAll(html, path, "data:font/woff2;base64,"+base64.StdEncoding.EncodeToString(asset.body))
+		}
+	}
 	html = strings.ReplaceAll(html, `src="/static/icon.svg"`, `src="`+iconDataURI+`"`)
 	html = strings.ReplaceAll(html, `srcset="/static/icon-dark.svg"`, `srcset="`+iconDarkDataURI+`"`)
 
-	expanded := strings.ReplaceAll(html, `<details class="card agent">`, `<details class="card agent" open>`)
+	expanded := strings.ReplaceAll(html, `<details class="agent">`, `<details class="agent" open>`)
 
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		t.Fatalf("mkdir %s: %v", outDir, err)
@@ -218,4 +232,70 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 	if err := os.WriteFile(expandedPath, []byte(expanded), 0o644); err != nil {
 		t.Fatalf("write %s: %v", expandedPath, err)
 	}
+}
+
+// TestGenerateOperatorPreviews exports the handler responses and their actual
+// static dependencies for offline browser tests. No production data is used.
+func TestGenerateOperatorPreviews(t *testing.T) {
+	dir := os.Getenv("STATUSPAGE_PREVIEW_DIR")
+	if dir == "" {
+		t.Skip("set STATUSPAGE_PREVIEW_DIR to generate operator fixtures")
+	}
+	write := func(name string, body []byte) {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, body, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, asset := range staticAssets {
+		write(path, asset.body)
+	}
+	repo := grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "widgets"}
+	branch := repo
+	branch.Kind = grants.TargetRepoBranch
+	branch.Branch = "agent/golden-thistle/*"
+	view := credservice.ApprovePageView{RequestID: "kiv2baep", RequestNonce: "example", Identity: credservice.IdentityView{Name: "golden-thistle", Client: "test-agent"}, State: credservice.RequestPending, Terms: "fixture", ExpiresIn: time.Hour}
+	svc := &reviewRenderService{view: view}
+	svc.snapshot.Clients = []config.ClientSummary{{Name: "test-agent"}}
+	svc.snapshot.Credentials = []cfgval.CredentialSummary{{Name: "GitHub", Type: "App key"}}
+	svc.snapshot.Boxes = []sshpolicy.BoxSummary{{Name: "build", Host: "build.example.net", Accounts: []string{"agent"}}}
+	svc.stored = []credservice.StoredSecretView{{Ref: "bxref:stored/0123456789abcdef0123456789abcdef", Description: "Development API key", CreatorID: "sha256:example"}}
+	log := auditlog.New(io.Discard, 20)
+	h := NewHandler(svc, &stubUIAuth{}, log, "preview", WithBaseURL("https://ui.example"))
+	log.Info("grant_approved", "session", "golden-thistle", "lifetime", "12h")
+	log.Info("auto_decision", "decision", "deny", "permission", "github:contents:write")
+	w := httptest.NewRecorder()
+	if err := h.createSession(w, "https://idp.example", idp.User{Sub: "s1", Username: "approver-1", DisplayName: "Alice"}); err != nil {
+		t.Fatal(err)
+	}
+	get := func(name, path string) {
+		r := httptest.NewRequest("GET", "https://ui.example"+path, nil)
+		r.AddCookie(w.Result().Cookies()[0])
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if rec.Code != 200 {
+			t.Fatalf("%s: %d", path, rec.Code)
+		}
+		write(name+".html", rec.Body.Bytes())
+	}
+	get("Credentials", "/secrets")
+	get("Log", "/log")
+	get("Login", "/login")
+	const path = "/approve/kiv2baep"
+	intent := &credservice.ApproveIntentView{IntentID: "int_hidden", Text: "Fix the flaky tests in acme/widgets. Read the CI logs and open a pull request.", Lifetime: 8 * time.Hour, Refresh: true}
+	svc.view.Intent = intent
+	get("Intent", path)
+	for _, p := range []grants.Pair{{Permission: "github:contents:read", Target: repo}, {Permission: "github:pull-requests:write", Target: repo}, {Permission: "github:contents:write", Target: branch}} {
+		svc.view.Pairs = append(svc.view.Pairs, p)
+		svc.view.PairViews = append(svc.view.PairViews, credservice.ApprovePairView{Pair: p, RepoFullName: "acme/widgets", RepoID: 101, AccessDuration: 12 * time.Hour, Refresh: true})
+	}
+	get("Intent-permissions", path)
+	intent.ReplacesIntentID = "int_old"
+	intent.ReplacesText = "Fix the flaky tests in acme/widgets."
+	get("Replace", path)
+	svc.view.Intent = nil
+	get("Main", path)
 }

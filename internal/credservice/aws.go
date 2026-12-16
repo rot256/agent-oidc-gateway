@@ -159,6 +159,8 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 			for _, g := range members {
 				g.use(s, now)
 			}
+			c.usage.record("aws_sts", now)
+			c.usage.record("aws_access_key", now)
 			body = prepared
 		}
 		return deadline, nil

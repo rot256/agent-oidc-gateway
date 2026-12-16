@@ -171,7 +171,7 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) exitCod
 		opts.getenv = os.Getenv
 	}
 	if len(args) == 0 {
-		printUsage(opts.stderr)
+		printUsage(opts.stderr, opts.getenv)
 		return exitUsage
 	}
 
@@ -190,7 +190,7 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) exitCod
 			fmt.Fprintln(opts.stderr, "bx: unexpected argument; run \"bx --help\" for usage")
 			return exitUsage
 		}
-		printUsage(opts.stdout)
+		printUsage(opts.stdout, opts.getenv)
 		return exitOK
 
 	case "--version":
@@ -345,7 +345,7 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 	}
 }
 
-func printUsage(w io.Writer) {
+func printUsage(w io.Writer, getenv gwclient.GetenvFunc) {
 	fmt.Fprintln(w, "Usage: bx <command> [options]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Commands:")
@@ -365,13 +365,18 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  tokenize --delete <ref>... | --all     Delete stored secrets (needs token:delete)")
 	fmt.Fprintln(w, "  run PROG [ARGS...]                     Run a program with Baxter access")
 	fmt.Fprintln(w, "  skill [install <dir>]                  Print the bx agent skill, or install it as <dir>")
-	fmt.Fprintln(w, "  aws [<aws args>]                       Run the AWS CLI with Baxter credentials")
-	fmt.Fprintln(w, "  ssh [<ssh args>]                       Run OpenSSH through Baxter for configured boxes")
-	fmt.Fprintln(w, "  scp [<scp args>]                       Copy files with OpenSSH scp")
-	fmt.Fprintln(w, "  hcloud [<hcloud args>]                 Run the hcloud CLI with Baxter credentials")
-	fmt.Fprintln(w, "  cf [<cf args>]                         Run the Cloudflare cf CLI with Baxter credentials")
-	fmt.Fprintln(w, "  git [<git args>]                       Run git with Baxter routing for GitHub remotes")
-	fmt.Fprintln(w, "  gh [<gh args>]                         Run GitHub CLI commands through Baxter’s HTTPS proxy")
+	printNative := func(name, description string) {
+		if _, code := findNativeExecutable(name, getenv); code == exitOK {
+			fmt.Fprintf(w, "  %-39s%s\n", name+" [<"+name+" args>]", description)
+		}
+	}
+	printNative("aws", "Run the AWS CLI with Baxter credentials")
+	printNative("ssh", "Run OpenSSH through Baxter for configured boxes")
+	printNative("scp", "Copy files with OpenSSH scp")
+	printNative("hcloud", "Run the hcloud CLI with Baxter credentials")
+	printNative("cf", "Run the Cloudflare cf CLI with Baxter credentials")
+	printNative("git", "Run git with Baxter routing for GitHub remotes")
+	printNative("gh", "Run GitHub CLI commands through Baxter’s HTTPS proxy")
 	fmt.Fprintln(w, "  help <command>                         Show usage for a command (use \"bx help run\" for bx run)")
 	fmt.Fprintln(w, "  --help                                 Show this usage text")
 	fmt.Fprintln(w, "  --version                              Show version")
@@ -396,7 +401,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  BX_AWS_TARGET           Select an AWS template or template@arn")
 	fmt.Fprintln(w, "  BX_AWS_SOURCE_IP        Source IP bound to the AWS grant")
 	fmt.Fprintln(w, "  BX_HCLOUD_PROJECT       Select a Hetzner project")
-	fmt.Fprintln(w, "  BX_CLOUDFLARE_GRANT     Select a Cloudflare grant for bx cf (<scope>@<zone> or <scope>@account)")
+	fmt.Fprintln(w, "  BX_CLOUDFLARE_GRANT     Select a Cloudflare grant (<scope>@<zone> or <scope>@account)")
 	fmt.Fprintln(w, "  BX_CA_FILE              Baxter service CA file or system for bearer tools")
 	fmt.Fprintln(w, "  BX_ALLOW_MISSING        Set to 1 to omit variables with unavailable raw grants or stored secrets (bx run)")
 	fmt.Fprintln(w, "  BX_SSH_HOST             Optional Baxter SSH host when distinct from BX_ORIGIN")

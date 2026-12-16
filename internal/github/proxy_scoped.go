@@ -59,16 +59,26 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 	token := strings.TrimSpace(cfg.Token.Reveal())
 	redactor := wire.NewRedactor(token)
 	audit.path = logtext.EscapeHashed(redactor.String(target.EscapedPath()), 512)
-	existingFull := func() *credservice.AuthorizationResult {
+	tryFull := func(allowAuto bool) (*credservice.AuthorizationResult, error) {
 		if full == nil {
-			return nil
+			return nil, nil
 		}
-		auth, _ := s.proxyAuthorization(credservice.WithoutAutoDecide(r.Context()), identity)
-		return auth
+		authCtx := ctx
+		if !allowAuto {
+			authCtx = credservice.WithoutAutoDecide(ctx)
+		}
+		return s.proxyAuthorization(authCtx, identity, method, host, audit.path)
 	}
 	planRefusal := func(err error) int {
-		if auth := existingFull(); auth != nil {
+		// An unmapped operation can need account-wide access. A malformed
+		// request or refusal of a scoped operation must never initiate it.
+		auth, authErr := tryFull(errors.Is(err, policy.ErrUnmapped))
+		if auth != nil {
 			return full(auth)
+		}
+		var missing *credservice.MissingGrantError
+		if authErr != nil && (!errors.As(authErr, &missing) || missing.AdviceFor(0).RequiresIntent) {
+			return proxyGrantRefusal(w, authErr)
 		}
 		return scopedPlanRefusal(w, err)
 	}
@@ -141,10 +151,25 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 		workflow = &decider.Workflow{ID: write.Suffix[2], Ref: write.Dispatch.Ref, Inputs: write.Dispatch.Inputs}
 	}
 	authCtx := credservice.WithGitHubOperation(ctx, string(read.Operation), workflow)
+	if write != nil && workflow == nil {
+		target := decider.GitHubTarget{Number: write.Number}
+		switch write.Operation {
+		case policy.PullRequestCreate:
+			target.Head = write.Input["headRefName"].(string)
+			target.Base = write.Input["baseRefName"].(string)
+		case policy.RunRerun:
+			target.Number = write.Suffix[2]
+			target.Jobs = "all"
+			if write.Suffix[3] == "rerun-failed-jobs" {
+				target.Jobs = "failed"
+			}
+		}
+		authCtx = credservice.WithGitHubWrite(ctx, string(write.Operation), target)
+	}
 	root, err := s.auth.Authorize(authCtx, identity, read.Grant)
 	if err != nil {
 		if _, missing := err.(*credservice.MissingGrantError); missing {
-			if auth := existingFull(); auth != nil {
+			if auth, _ := tryFull(false); auth != nil {
 				return full(auth)
 			}
 		}
@@ -321,7 +346,7 @@ func scopedPlanRefusal(w http.ResponseWriter, err error) int {
 	switch {
 	case errors.Is(err, policy.ErrInvalid):
 		return proxyRefusal(w, http.StatusBadRequest, errcode.InvalidRequest, policy.ErrInvalid.Error())
-	case errors.Is(err, policy.ErrUnmapped):
+	case errors.Is(err, policy.ErrUnmapped), errors.Is(err, policy.ErrDispatchDenied):
 		return proxyRefusal(w, http.StatusForbidden, errcode.GithubProxyOperation, "This GitHub operation is not supported with scoped grants.")
 	default:
 		return proxyRefusal(w, http.StatusInternalServerError, errcode.InternalError, "Could not plan the scoped GitHub request.")

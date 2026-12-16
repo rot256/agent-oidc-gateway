@@ -67,6 +67,7 @@ func actorIdentityFromContext(ctx context.Context) (actorIdentity, bool) {
 }
 
 type memoryCore struct {
+	usage          credentialUsage
 	approvals      *approvalStore
 	approvalsDirty atomic.Bool
 	cfg            *config.Config
@@ -250,12 +251,20 @@ func (g *grantState) awsSourceIP() string {
 	return ""
 }
 
-func (g *grantState) matchesDispatch(dispatch string) bool {
-	return g.autoIntentID == "" || g.dispatch == dispatch
+func (g *grantState) matchesOperation(operation toolOperation, pair grants.Pair) bool {
+	if g.autoIntentID == "" {
+		return true
+	}
+	// A delete or tag replacement must not also grant an ordinary push
+	// to the same ref. Human grants use the usual coverage rules.
+	if pair.Permission == githubpolicy.PermContentsWrite && !slices.Contains(g.pairs, pair) {
+		return false
+	}
+	return g.operation == operation
 }
 
 type grantState struct {
-	dispatch     string
+	operation    toolOperation
 	repoBindings map[string]repoBinding
 	branchPrefix agentpki.BranchPrefix
 	agentName    string
@@ -463,6 +472,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter
 		admissionsChanged:   make(chan struct{}),
 	}
 
+	c.usage.configure(cfg.CredentialSummaries())
 	c.wg.Add(1)
 	go c.sweeperLoop()
 	return c
@@ -1415,10 +1425,10 @@ func (g *grantState) reachesDeadlineOf(spec pairGrantSpec, now time.Time) bool {
 
 // usePairLocked records an admitted operation on each live grant that
 // covers the concrete pair and matches its repository binding.
-func (c *memoryCore) usePairLocked(s *sessionState, pair grants.Pair, now time.Time, repoID int64, dispatch string) {
+func (c *memoryCore) usePairLocked(s *sessionState, pair grants.Pair, now time.Time, repoID int64, operation toolOperation) {
 	if githubpolicy.IsConcretePermission(pair.Permission) {
 		for _, g := range s.grantIndex[githubRepoIndexKey(pair.Target.Owner, pair.Target.Repo)] {
-			if g.matchesDispatch(dispatch) && c.isGrantLiveLocked(g, now) && matchesRepoBinding(g, pair, repoID) &&
+			if g.matchesOperation(operation, pair) && c.isGrantLiveLocked(g, now) && matchesRepoBinding(g, pair, repoID) &&
 				slices.ContainsFunc(g.pairs, func(held grants.Pair) bool { return grants.Covers(held, pair) }) {
 				g.use(s, now)
 			}
@@ -1439,10 +1449,10 @@ func (c *memoryCore) usePairLocked(s *sessionState, pair grants.Pair, now time.T
 }
 
 func (c *memoryCore) findLiveGrantForPairLocked(s *sessionState, pair grants.Pair, now time.Time, repoID int64) *grantState {
-	return c.findOperationGrantLocked(s, pair, now, repoID, "")
+	return c.findOperationGrantLocked(s, pair, now, repoID, toolOperation{})
 }
 
-func (c *memoryCore) findOperationGrantLocked(s *sessionState, pair grants.Pair, now time.Time, repoID int64, dispatch string) *grantState {
+func (c *memoryCore) findOperationGrantLocked(s *sessionState, pair grants.Pair, now time.Time, repoID int64, operation toolOperation) *grantState {
 	if githubpolicy.IsConcretePermission(pair.Permission) {
 		var best *grantState
 		for _, g := range s.grantIndex[githubRepoIndexKey(pair.Target.Owner, pair.Target.Repo)] {
@@ -1451,7 +1461,7 @@ func (c *memoryCore) findOperationGrantLocked(s *sessionState, pair grants.Pair,
 			if g.isStanding() && g.standing.Pair != pair {
 				continue
 			}
-			if !g.matchesDispatch(dispatch) || !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, pair, repoID) {
+			if !g.matchesOperation(operation, pair) || !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, pair, repoID) {
 				continue
 			}
 			if slices.ContainsFunc(g.pairs, func(held grants.Pair) bool { return grants.Covers(held, pair) }) && preferredGrant(g, best) {
@@ -1641,7 +1651,7 @@ func (c *memoryCore) authorizeSessionLocked(ctx context.Context, s *sessionState
 	}
 	c.holdForOperationLocked(ctx, matched)
 	if countsAsUse(ctx) {
-		c.usePairLocked(s, pair, now, repoID, operationFrom(ctx).dispatch)
+		c.usePairLocked(s, pair, now, repoID, operationFrom(ctx).grantScope())
 	}
 	return &AuthorizationResult{
 		core:         c,
@@ -1889,6 +1899,7 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 	})
 
 	return &StatusSnapshot{
+		CredentialUsage:  c.usage.snapshot(),
 		Instance:         cfg.Instance,
 		GeneratedAt:      now,
 		Reload:           reload,

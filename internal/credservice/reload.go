@@ -174,6 +174,7 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 	c.mu.Lock()
 	old, oldCF, resolver, vendor := c.cfg, c.cf, c.repoResolver, c.awsVendor
 	c.mu.Unlock()
+	usageRows := cfg.CredentialSummaries()
 	if err := checkRestartFields(old, cfg); err != nil {
 		return cfgval.Check(err.Error(), fmt.Errorf("%w: %w", errReloadRestartRequired, err))
 	}
@@ -238,6 +239,7 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 		cfgCopy.Generation = old.Generation + 1
 		cfg = &cfgCopy
 		c.cfg, c.catalog, c.repoResolver = cfg, catalog, resolver
+		c.usage.configure(usageRows)
 		c.issuer = issuer
 		c.resetAdmissionsLocked()
 		c.reconcileLocked(old, cfg, now)

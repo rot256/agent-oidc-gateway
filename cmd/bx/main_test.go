@@ -98,6 +98,36 @@ func TestOfflineHelpVersionAndUsage(t *testing.T) {
 	}
 }
 
+func TestUsageListsInstalledTools(t *testing.T) {
+	links, bin := t.TempDir(), t.TempDir()
+	if err := os.Symlink(testExePath(t), filepath.Join(links, "hcloud")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(links, "gh"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeFakeRealTool(t, links, "git")
+	for _, name := range []string{"aws", "cf", "gh", "hcloud", "ssh", "scp"} {
+		writeFakeRealTool(t, bin, name)
+	}
+
+	// Only git works until the real tools follow the links.
+	for _, path := range []string{links, links + ":" + bin} {
+		env := map[string]string{"PATH": path}
+		getenv := func(key string) string { return env[key] }
+		for _, args := range [][]string{{"--help"}, {"-h"}, {"help"}, nil} {
+			var usage bytes.Buffer
+			run(t.Context(), args, bin, getenv, &usage, &usage, time.Now)
+			for _, name := range []string{"aws", "cf", "gh", "hcloud", "git", "ssh", "scp"} {
+				want := path != links || name == "git"
+				if got := strings.Contains(usage.String(), "\n  "+name+" ["); got != want {
+					t.Errorf("bx %v lists %s = %t, want %t (PATH=%s)", args, name, got, want, path)
+				}
+			}
+		}
+	}
+}
+
 // initOutputName returns the name bx init reported.
 func initOutputName(t *testing.T, out string) string {
 	t.Helper()
@@ -275,7 +305,7 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 		t.Fatalf("bx init over an expired enrollment: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 
-	// Init must not write a capabilities.json cache, and help always shows all wrappers.
+	// Init must not write a capabilities.json cache.
 	genIDBytes, err := os.ReadFile(filepath.Join(workDir, ".bx", "current"))
 	if err != nil {
 		t.Fatal(err)
@@ -283,15 +313,6 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 	capsCache := filepath.Join(workDir, ".bx", "gens", strings.TrimSpace(string(genIDBytes)), "capabilities.json")
 	if _, err := os.Stat(capsCache); !os.IsNotExist(err) {
 		t.Fatalf("bx init unexpectedly wrote capabilities.json: err=%v", err)
-	}
-	var helpOut, helpErr bytes.Buffer
-	if code := run(context.Background(), []string{"--help"}, workDir, func(string) string { return "" }, &helpOut, &helpErr, func() time.Time { return baseNow }); code != exitOK || helpErr.Len() != 0 {
-		t.Fatalf("bx --help: code=%d err=%q", code, helpErr.String())
-	}
-	for _, want := range []string{"  aws [", "  ssh [", "  hcloud [", "  git [", "  gh ["} {
-		if !strings.Contains(helpOut.String(), want) {
-			t.Fatalf("help missing wrapper %q:\n%s", want, helpOut.String())
-		}
 	}
 }
 

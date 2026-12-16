@@ -239,6 +239,54 @@ func jsonFloat(f float64) string {
 	return string(b)
 }
 
+func TestAutoDecisionReason(t *testing.T) {
+	for _, decision := range []string{"approve", "deny"} {
+		t.Run(decision, func(t *testing.T) {
+			srv, calls := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) {
+				answer, _ := json.Marshal(map[string]string{"decision": decision, "reason": "Repository\nscope checked."})
+				content, _ := json.Marshal(string(answer))
+				return http.StatusOK, `{"model":"gpt-4o-mini","choices":[{"message":{"content":` + string(content) + `}}]}`
+			})
+			cfg := intentTestConfig(t, srv.URL+"/v1/systemone", srv.URL+"/v1/chat/completions")
+			mgr, audit, id := newIntentTestManager(t, cfg, srv.Client(), nil)
+			created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Check CI for acme/app."})
+			if err != nil {
+				t.Fatal(err)
+			}
+			approveIntentForTest(t, mgr, created.RequestID, "alice")
+			sources := []string{"decider"}
+			if decision == "deny" {
+				sources = append(sources, "cache")
+			}
+			for range sources {
+				_, err := authorizeTool(t, mgr, id, "github:actions:read", "acme/app")
+				if (err == nil) != (decision == "approve") {
+					t.Fatalf("unexpected authorization result: %v", err)
+				}
+			}
+			var seen []string
+			for line := range strings.Lines(audit.String()) {
+				var event struct {
+					Msg, Decision, Reason string
+					DecidedBy             string `json:"decided_by"`
+				}
+				if err := json.Unmarshal([]byte(line), &event); err != nil {
+					t.Fatal(err)
+				}
+				if event.Msg == "auto_decision" {
+					if event.Decision != decision || event.Reason != "Repository scope checked." {
+						t.Errorf("unexpected decision: %+v", event)
+					}
+					seen = append(seen, event.DecidedBy)
+				}
+			}
+			if !reflect.DeepEqual(seen, sources) || calls.callCount() != 1 {
+				t.Fatalf("decision sources %v, calls %d", seen, calls.callCount())
+			}
+		})
+	}
+}
+
 func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 	jevSrv, jevState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
 		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1-2026-12-14")

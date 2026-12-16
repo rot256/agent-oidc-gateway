@@ -66,6 +66,7 @@ func PlanAction(path string, body []byte, repos map[string]githubpolicy.RepoPoli
 			p.Operation, p.Dispatch = WorkflowDispatch, &d
 			return p, nil
 		}
+		return nil, ErrDispatchDenied
 	}
 	return nil, ErrUnmapped
 }

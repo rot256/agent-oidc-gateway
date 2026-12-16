@@ -260,6 +260,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Unauthenticated login endpoints (§5.6, §10b).
 	switch r.URL.Path {
+	case "/theme":
+		h.handleTheme(w, r)
+		return
 	case "/login":
 		switch r.Method {
 		case http.MethodGet:
@@ -373,6 +376,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.handleDeleteStored(w, r, sess)
+	case "/agents/name", "/clients/block", "/clients/unblock", "/revoke/client":
+		h.handleOperator(w, r, sess)
 	case "/revoke/grant":
 		h.handleRevoke(w, r, sess, "grant")
 	case "/revoke/intent":
@@ -958,7 +963,7 @@ func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, status int
 		prompt = "Sign in to review an access request."
 	}
 	renderPage(w, status, h.loginTmpl, loginViewData{
-		pageData: pageData{Title: "Sign In", Instance: h.instance, CSRFToken: tok},
+		pageData: pageData{Theme: theme(r), NextPath: next, Login: true, Title: "Sign In", Instance: h.instance, CSRFToken: tok},
 		Host:     h.displayHost(r),
 		Prompt:   prompt,
 		Next:     next,
@@ -1212,6 +1217,9 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 		}
 		h.renderError(w, r, nil, http.StatusInternalServerError, messageUnavailable)
 		return
+	}
+	if recorder, ok := h.svc.(interface{ RecordCredentialUse(string) }); ok {
+		recorder.RecordCredentialUse("idp_client_secret")
 	}
 	if h.log != nil {
 		h.log.Info("ui_login_succeeded", "sub", principal)

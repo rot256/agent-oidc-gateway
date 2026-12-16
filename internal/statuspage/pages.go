@@ -39,6 +39,8 @@ const (
 )
 
 type pageData struct {
+	Theme, NextPath string
+	Login           bool
 	Title           string
 	Instance        string
 	Actor           string
@@ -64,12 +66,12 @@ func (h *Handler) authPage(w http.ResponseWriter, r *http.Request, sess *uiSessi
 
 func (h *Handler) signedInPage(r *http.Request, sess *uiSession, title, token string) pageData {
 	return pageData{
-		Title: title, Actor: sess.actorLabel(), Principal: sess.sub, CSRFToken: token,
+		Theme: theme(r), NextPath: h.sanitizeNextPath(r.URL.Path), Title: title, Actor: sess.actorLabel(), Principal: sess.sub, CSRFToken: token,
 		CanViewSessions: !h.svc.IsLocked() && h.svc.CanViewSessions(sess.sub, sess.groups),
 	}
 }
 
-// actorLabel is the name shown as "Signed in as": the provider's display
+// actorLabel is the provider's display
 // name when it sent one, otherwise the principal.
 func (s *uiSession) actorLabel() string {
 	if s.display != "" {
@@ -96,7 +98,7 @@ func (h *Handler) renderError(w http.ResponseWriter, r *http.Request, sess *uiSe
 }
 
 func (h *Handler) renderErrorWithTitle(w http.ResponseWriter, r *http.Request, sess *uiSession, status int, title, message string) {
-	page := pageData{Title: title}
+	page := pageData{Theme: theme(r), Title: title}
 	if sess != nil {
 		tok, err := h.issueSessionCSRFToken(sess, true)
 		if errors.Is(err, errSessionGone) {
@@ -158,10 +160,10 @@ func grantLifetime(label string, duration time.Duration, refresh bool, maxLifeti
 	}
 	label = shortDuration(duration)
 	if refresh && maxLifetime > 0 {
-		return lifetimeView{Label: label + " Idle", Note: "Extends on use, up to the maximum lifetime of " + shortDuration(maxLifetime) + " from approval."}
+		return lifetimeView{Label: label + " Idle", Note: shortDuration(maxLifetime) + " max"}
 	}
 	if refresh {
-		return lifetimeView{Label: label + " Idle", Note: "Extends on use."}
+		return lifetimeView{Label: label + " Idle"}
 	}
 	return lifetimeView{Label: label + " Fixed"}
 }
@@ -189,10 +191,11 @@ type grantTerm struct {
 }
 
 type grantAction struct {
-	AuthorityID string
-	GrantID     string
-	CanRevoke   bool
-	RevokeLabel string
+	IntentAnchor string
+	AuthorityID  string
+	GrantID      string
+	CanRevoke    bool
+	RevokeLabel  string
 	// RevokeText is the visible text of the touch swipe button; it says
 	// "Revoke Grant" when the grant holds more than one permission, since
 	// revoking any of its rows revokes all of them.
@@ -222,6 +225,7 @@ type permissionRow struct {
 	Target               string
 	EscapedTarget        string
 	Dangerous            bool
+	OutsideAgentPrefix   bool
 	GitHubToken          bool
 	GitHubTokenWarning   string
 	DefaultBranch        credservice.DefaultBranchEvidence
@@ -247,6 +251,7 @@ type permissionRow struct {
 	// supplied (shown as unverified) and whether it is deleted.
 	StoredRedeem         bool
 	StoredBy             string
+	StoredLabel          string
 	StoredDescription    string
 	StoredGone           bool
 	MaxRedemptions       int
@@ -278,6 +283,7 @@ type repoSubtargetRow struct {
 	Rights               []rightBadge
 	EscapedTarget        string
 	Dangerous            bool
+	OutsideAgentPrefix   bool
 	DefaultBranch        credservice.DefaultBranchEvidence
 	DefaultBranchPattern bool
 	DefaultBranchName    string
@@ -339,6 +345,13 @@ type subtargetContext struct {
 type revokeContext struct {
 	Grant     *grantAction
 	CSRFToken string
+}
+
+func (v permissionListView) SingleRepoTerm() *grantTerm {
+	if v.CardClass == "card permissions" && len(v.Capabilities) == 0 && len(v.Entries) == 1 && v.Entries[0].Repo != nil {
+		return v.SharedTerm
+	}
+	return nil
 }
 
 type permissionListView struct {
@@ -485,23 +498,15 @@ type intentApproveView struct {
 	IntentID         string
 	Text             string
 	ReplacesIntentID string
-	ReplacesText     string
-	CurrentLines     []intentDiffLine
-	ProposedLines    []intentDiffLine
-	LineCount        int
-	ByteCount        int
-	Term             grantTerm
-}
 
-func countIntentLines(text string) int {
-	if text == "" {
-		return 0
-	}
-	norm := strings.TrimSuffix(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	return strings.Count(norm, "\n") + 1
+	CurrentLines  []intentDiffLine
+	ProposedLines []intentDiffLine
+
+	Term grantTerm
 }
 
 type approveViewData struct {
+	Label agentLabel
 	pageData
 	View             *credservice.ApprovePageView
 	Intent           *intentApproveView
@@ -586,10 +591,8 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 			IntentID:         view.Intent.IntentID,
 			Text:             view.Intent.Text,
 			ReplacesIntentID: view.Intent.ReplacesIntentID,
-			ReplacesText:     view.Intent.ReplacesText,
-			LineCount:        countIntentLines(view.Intent.Text),
-			ByteCount:        len(view.Intent.Text),
-			Term:             term,
+
+			Term: term,
 		}
 		if view.Intent.ReplacesIntentID != "" {
 			iv.CurrentLines, iv.ProposedLines = computeIntentSideDiff(view.Intent.ReplacesText, view.Intent.Text)
@@ -889,6 +892,7 @@ func appendRepoSubtarget(list []repoSubtargetRow, target string, badge rightBadg
 				existing.Rights = append(existing.Rights, badge)
 			}
 			existing.Dangerous = existing.Dangerous || row.Dangerous
+			existing.OutsideAgentPrefix = existing.OutsideAgentPrefix || row.OutsideAgentPrefix
 			existing.DefaultBranch = mergeDefaultBranchEvidence(existing.DefaultBranch, row.DefaultBranch)
 			existing.DefaultBranchPattern = existing.DefaultBranchPattern || row.DefaultBranchPattern
 			if existing.DefaultBranchName == "" {
@@ -910,6 +914,7 @@ func appendRepoSubtarget(list []repoSubtargetRow, target string, badge rightBadg
 		Rights:               rights,
 		EscapedTarget:        row.EscapedTarget,
 		Dangerous:            row.Dangerous,
+		OutsideAgentPrefix:   row.OutsideAgentPrefix,
 		DefaultBranch:        row.DefaultBranch,
 		DefaultBranchPattern: row.DefaultBranchPattern,
 		DefaultBranchName:    row.DefaultBranchName,
@@ -938,7 +943,8 @@ func mergeDefaultBranchEvidence(a, b credservice.DefaultBranchEvidence) credserv
 
 func reviewPermission(pv credservice.ApprovePairView) (permissionRow, bool) {
 	row, ok := newPermissionRow(pv.Pair, pv.RepoFullName, pv.Scope)
-	if pv.OutsideAgentPrefix || pv.AllowDelete || pv.AllowUpdate {
+	row.OutsideAgentPrefix = pv.OutsideAgentPrefix
+	if pv.DefaultBranch.IsDefault() || pv.BranchOwner != "" || pv.AllowDelete || pv.AllowUpdate {
 		row.Dangerous = true
 	}
 	row.DefaultBranch = pv.DefaultBranch
@@ -1076,7 +1082,7 @@ func (h *Handler) writeReview(w http.ResponseWriter, r *http.Request, sess *uiSe
 	var title string
 	switch data.View.State {
 	case credservice.RequestPending:
-		title = "Approve Access"
+		title = "Access Request"
 	case credservice.RequestApproved:
 		title = "Access Approved"
 	case credservice.RequestDeclined:
@@ -1091,6 +1097,7 @@ func (h *Handler) writeReview(w http.ResponseWriter, r *http.Request, sess *uiSe
 	}
 	page, ok := h.authPage(w, r, sess, title)
 	if ok {
+		page.NextPath = h.sanitizeNextPath("/approve/" + data.View.RequestID)
 		if data.View.State == credservice.RequestPending {
 			page.Script = countdownAssetURL
 			if data.View.RequestID != "" {
@@ -1116,12 +1123,18 @@ func (h *Handler) writeReview(w http.ResponseWriter, r *http.Request, sess *uiSe
 		} else if data.CloseTab {
 			page.Script = countdownAssetURL
 		}
+		if op, ok := h.svc.(operatorService); ok {
+			data.Permissions.applyLabels(op)
+		}
+		data.Label = h.label(data.View.Identity.Name, page, h.svc.CanRevokeAll(sess.sub, sess.groups))
 		data.pageData = page
 		renderPage(w, status, h.approveTmpl, data)
 	}
 }
 
 type activeIntentView struct {
+	Anchor          string
+	RequestID       string
 	AuthorityID     string
 	ID              string
 	Text            string
@@ -1134,9 +1147,10 @@ type activeIntentView struct {
 }
 
 type activeAgent struct {
+	Label agentLabel
 	credservice.SessionView
-	Summary       string
-	ExpirySummary string
+	Summary string
+
 	RiskMarkers   []string
 	ActiveIntents []activeIntentView
 	Permissions   permissionListView
@@ -1152,6 +1166,7 @@ func (a activeAgent) HasDetails() bool {
 }
 
 type sessionsViewData struct {
+	Groups []*clientGroup
 	pageData
 	Snapshot     *credservice.StatusSnapshot
 	Agents       []activeAgent
@@ -1196,7 +1211,7 @@ func agentRiskMarkers(inputs []permissionInput) []string {
 	return markers
 }
 
-func agentSummaryParts(identity credservice.SessionView, entries []permissionEntry, capabilityGroups []capabilityGroupView) (string, string) {
+func agentSummary(identity credservice.SessionView, entries []permissionEntry, capabilityGroups []capabilityGroupView) string {
 	var parts []string
 	if len(identity.Grants) > 0 {
 		parts = append(parts, countText(len(identity.Grants), "grant", "grants"))
@@ -1232,39 +1247,7 @@ func agentSummaryParts(identity credservice.SessionView, entries []permissionEnt
 		parts = append(parts, "Live SSH certificate")
 	}
 
-	var soonest time.Time
-	expiries := make(map[string]struct{})
-	neverCount := 0
-	for _, g := range identity.Grants {
-		if g.Lifetime == "never" {
-			neverCount++
-		}
-		if !g.ExpiresAt.IsZero() {
-			expiries[displayDate(g.ExpiresAt)] = struct{}{}
-			if soonest.IsZero() || g.ExpiresAt.Before(soonest) {
-				soonest = g.ExpiresAt
-			}
-		}
-	}
-	var expiry string
-	switch {
-	case !soonest.IsZero():
-		switch {
-		case neverCount == 1:
-			expiry = "Soonest expiry " + displayDate(soonest) + " · 1 grant has no expiry"
-		case neverCount > 1:
-			expiry = fmt.Sprintf("Soonest expiry %s · %d grants have no expiry", displayDate(soonest), neverCount)
-		case len(expiries) > 1:
-			expiry = "Soonest expiry " + displayDate(soonest)
-		default:
-			expiry = "Expires " + displayDate(soonest)
-		}
-	case neverCount > 0:
-		expiry = "No Expiry"
-	case !identity.AuthorityExpires.IsZero():
-		expiry = "Ends by " + displayDate(identity.AuthorityExpires)
-	}
-	return strings.Join(parts, " · "), expiry
+	return strings.Join(parts, " · ")
 }
 
 func shortGrantID(id string) string {
@@ -1334,6 +1317,11 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 	}
 	colliding := collidingRepoNames(allPairs)
 	for agentIdx, identity := range snap.Sessions {
+		label := h.label(identity.Identity.Name, page, data.CanRevokeAll)
+		display := label.Name
+		if display == "" {
+			display = label.ID
+		}
 		inputs := make([]permissionInput, 0, len(identity.Grants))
 		var keys []capabilityGroupKey
 		itemIdx := 0
@@ -1362,6 +1350,12 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 				AutoModel:      grant.AutoModel,
 				AutoConfidence: autoConf,
 			}
+			for intentIdx, it := range identity.Intents {
+				if it.ID == grant.AutoIntentID {
+					baseAction.IntentAnchor = fmt.Sprintf("intent-%d-%d", agentIdx, intentIdx)
+					break
+				}
+			}
 			if !grant.LastUsedAt.IsZero() {
 				baseAction.LastUsedAt = displayDate(grant.LastUsedAt)
 			}
@@ -1373,7 +1367,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 					Term:        term,
 					Unavailable: true,
 				}
-				action.RevokeLabel = grantRevokeLabel(identity.Identity.Name, []string{
+				action.RevokeLabel = grantRevokeLabel(display, []string{
 					grantItemLabel(row, grant.ID, true, false),
 				})
 				action.RevokeText = grantRevokeText(1)
@@ -1406,7 +1400,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 				grantInputs = append(grantInputs, permissionInput{PairView: pv, Row: row})
 				itemIdx++
 			}
-			revokeLabel := grantRevokeLabel(identity.Identity.Name, itemLabels)
+			revokeLabel := grantRevokeLabel(display, itemLabels)
 			for i := range grantInputs {
 				action := baseAction
 				action.RevokeLabel = revokeLabel
@@ -1454,9 +1448,9 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 			}
 			capabilityGroups = append(capabilityGroups, group)
 		}
-		summary, expirySummary := agentSummaryParts(identity, entries, capabilityGroups)
+		summary := agentSummary(identity, entries, capabilityGroups)
 		activeIntents := make([]activeIntentView, 0, len(identity.Intents))
-		for _, it := range identity.Intents {
+		for intentIdx, it := range identity.Intents {
 			term := grantTerm{
 				Lifetime:  grantLifetime(it.Lifetime, it.AccessDuration, it.Refreshable, it.MaxDuration),
 				ExpiresAt: displayDate(it.ExpiresAt),
@@ -1464,7 +1458,13 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 			if it.Refreshable && it.Deadline.After(it.ExpiresAt) {
 				term.EndsBy = displayDate(it.Deadline)
 			}
+			var requestID string
+			if op, ok := h.svc.(operatorService); ok && op.CanReviewIntent(sess.sub, sess.groups, it) {
+				requestID = it.RequestID
+			}
 			activeIntents = append(activeIntents, activeIntentView{
+				Anchor:          fmt.Sprintf("intent-%d-%d", agentIdx, intentIdx),
+				RequestID:       requestID,
 				AuthorityID:     identity.ID,
 				ID:              it.ID,
 				Text:            it.Text,
@@ -1476,10 +1476,10 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 				CanManage:       data.CanRevokeAll || it.OwnedByActor,
 			})
 		}
-		agent := activeAgent{
-			SessionView:   identity,
-			Summary:       summary,
-			ExpirySummary: expirySummary,
+		agent := activeAgent{Label: label,
+			SessionView: identity,
+			Summary:     summary,
+
 			RiskMarkers:   agentRiskMarkers(inputs),
 			ActiveIntents: activeIntents,
 			Permissions: permissionListView{
@@ -1491,8 +1491,12 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 				CardClass:      "permissions agent-permissions",
 			},
 		}
+		if op, ok := h.svc.(operatorService); ok {
+			agent.Permissions.applyLabels(op)
+		}
 		data.Agents = append(data.Agents, agent)
 	}
+	data.Groups = h.clientGroups(snap, data.Agents)
 	renderPage(w, http.StatusOK, h.sessionsTmpl, data)
 }
 

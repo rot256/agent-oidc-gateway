@@ -53,10 +53,11 @@ mTLS handshake and receive HTTP 503 `locked` on control and renewal routes
 (unknown routes return 404, wrong methods return 405, control and renewal
 routes without a certificate return 401, and `/gw/v1/enroll`,
 `/gw/v1/enroll/check`, and proxy routes return 503 `locked` even without a
-certificate). The permission
-catalog in `bx caps --full` describes what can be requested; check enabled services
-(`bx --help` or `bx caps --full`) to see which provider integrations are configured on
-this Baxter.
+certificate).
+
+`bx --help` lists built-in commands and wrappers for tools found on your
+`PATH`. A symlink back to `bx` alone doesn’t count. Use `bx caps --full` to see
+which services Baxter has enabled and which permissions you can request.
 
 Use `bx --version` to check your installed version. Capabilities reports
 `gateway_version` and `min_gw_version`. If Baxter returns HTTP 426,

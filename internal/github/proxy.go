@@ -26,7 +26,10 @@ func WithProxyOrigins(origins map[string]string) Option {
 	return func(s *Service) { s.proxyOrigins = origins }
 }
 
-func (s *Service) proxyAuthorization(ctx context.Context, identity credservice.Identity) (*credservice.AuthorizationResult, error) {
+func (s *Service) proxyAuthorization(ctx context.Context, identity credservice.Identity, method, host, path string) (*credservice.AuthorizationResult, error) {
+	// Only the bounded path goes to the decider. Query strings, headers and
+	// bodies may contain private data unrelated to this access decision.
+	ctx = credservice.WithGitHubOperation(ctx, auditlog.HTTPMethod(method)+" "+host+path, nil)
 	return s.auth.Authorize(ctx, identity, grants.Pair{Permission: githubpolicy.PermFull})
 }
 
@@ -54,6 +57,9 @@ func proxyGrantRefusal(w http.ResponseWriter, err error) int {
 		return proxyRefusal(w, http.StatusUnauthorized, errcode.CertificateExpired, "The client certificate is outside its validity period.")
 	case errors.As(err, &missing):
 		advice := missing.AdviceFor(0)
+		if advice.RequiresIntent {
+			return proxyRefusal(w, http.StatusForbidden, errcode.GrantMissing, credservice.MissingGrantMessage(missing.Pair, advice))
+		}
 		if advice.Refused {
 			return proxyRefusal(w, http.StatusForbidden, errcode.PermissionDenied, credservice.MissingGrantMessage(missing.Pair, advice))
 		}
@@ -130,14 +136,10 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity cr
 		method == "" || method == http.MethodConnect || method == "PRI" {
 		return proxyRefusal(w, http.StatusBadRequest, errcode.InvalidRequest, "Invalid GitHub proxy request.")
 	}
-	// A full grant can relay unsupported requests, but is never minted on
-	// a policy miss. Only fall back before forwarding any upstream traffic.
+	// Only fall back before forwarding any upstream traffic.
 	full := func(auth *credservice.AuthorizationResult) int {
 		scoped = nil
 		sessionID, grantID = auth.SessionID, auth.GrantID
-		if gwcompat.Check(r.Context()) != nil {
-			return gwcompat.Reject(w)
-		}
 		cfg, status := s.proxyConfig(w)
 		if status != 0 {
 			return status
@@ -256,7 +258,16 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity cr
 		scoped = &scopedAudit{result: "refused"}
 		return s.serveScopedProxy(w, r, identity, host, method, target, scoped, full)
 	}
-	auth, err := s.proxyAuthorization(credservice.WithoutAutoDecide(r.Context()), identity)
+	if gwcompat.Check(r.Context()) != nil {
+		return gwcompat.Reject(w)
+	}
+	cfg, status := s.proxyConfig(w)
+	if status != 0 {
+		return status
+	}
+	redactor := wire.NewRedactor(strings.TrimSpace(cfg.Token.Reveal()))
+	path = logtext.EscapeHashed(redactor.String(target.EscapedPath()), 512)
+	auth, err := s.proxyAuthorization(r.Context(), identity, method, host, path)
 	if err != nil {
 		if proxyCancellationOutcome(r.Context(), err) == "interrupted" {
 			outcome = "interrupted"

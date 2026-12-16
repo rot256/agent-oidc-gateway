@@ -355,6 +355,11 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 	if len(chosen) > 0 || len(storedChosen) > 0 {
 		c.pruneSessionLocked(s, now)
 	}
+	for _, pair := range pairs {
+		if pair.Target.Kind == grants.TargetRawSecret {
+			c.usage.record("secret:"+pair.Target.Secret, now)
+		}
+	}
 	committed = true
 	return encoded.buf, apiProblem{}, http.StatusOK, nil
 }

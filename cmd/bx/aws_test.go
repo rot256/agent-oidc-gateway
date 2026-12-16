@@ -678,7 +678,7 @@ func TestAWSOfflineHelp(t *testing.T) {
 	if code := run(t.Context(), []string{"--help"}, t.TempDir(), env, &stdout, io.Discard, time.Now); code != exitOK {
 		t.Fatalf("--help: exit=%d", code)
 	}
-	for _, entry := range []string{"add ", "wait ", "clear ", "status ", "rm ", "caps ", "docs ", "run ", "aws ", "BX_AWS_TARGET "} {
+	for _, entry := range []string{"add ", "wait ", "clear ", "status ", "rm ", "caps ", "docs ", "run ", "BX_AWS_TARGET "} {
 		if !strings.Contains(stdout.String(), "  "+entry) {
 			t.Errorf("--help is missing %q", entry)
 		}

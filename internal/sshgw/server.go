@@ -978,6 +978,9 @@ func (s *Server) handleConn(rawConn net.Conn) {
 	// From here on, closing the connection ends it as a server closing it
 	// does (end of file), even while the agent is still sending.
 	enableGracefulClose(rawConn)
+	if recorder, ok := s.svc.(interface{ RecordCredentialUse(string) }); ok {
+		recorder.RecordCredentialUse("ssh_host_key")
+	}
 
 	if sconn.Permissions == nil {
 		_ = sconn.Close()
@@ -1409,6 +1412,9 @@ func (bc *boxConn) dialUpstream(creds *sshpolicy.BoxCredentials) (*ssh.Client, e
 	}
 	_ = tcpConn.SetDeadline(time.Time{})
 
+	if recorder, ok := bc.srv.svc.(interface{ RecordCredentialUse(string) }); ok {
+		recorder.RecordCredentialUse("box:" + bc.box + ":" + bc.account)
+	}
 	return ssh.NewClient(c, chans, reqs), nil
 }
 

@@ -579,6 +579,10 @@ func (m *Manager) AuthorizeSession(ctx context.Context, sessionID string, pair g
 	if err != nil {
 		return nil, err
 	}
+	// Upload-pack requests identify a repository before any ref negotiation.
+	if pair.Permission == githubpolicy.PermContentsRead {
+		ctx = WithGitHubOperation(ctx, "git.fetch", nil)
+	}
 	return c.AuthorizeSession(ctx, sessionID, pair)
 }
 
@@ -602,7 +606,7 @@ func (m *Manager) AuthorizeGitPush(ctx context.Context, sessionID, owner, repo s
 		target.Repo = repo
 		pairs[i] = grants.Pair{Permission: githubpolicy.PermContentsWrite, Target: target}
 	}
-	return c.authorizeSession(ctx, sessionID, pairs, false)
+	return c.authorizeSession(WithGitHubOperation(ctx, "git.push", nil), sessionID, pairs, false)
 }
 
 func (m *Manager) BoxCredentials(box, account string) (*sshpolicy.BoxCredentials, error) {
@@ -666,14 +670,15 @@ func (m *Manager) ReviewRequest(ctx context.Context, requestID, actor string, gr
 		if err != nil {
 			return nil, err
 		}
-		if pr.intent != nil && !c.cfg.CanApproveIntent(actor, liveGroups, pr.identity.Client) {
-			return nil, ErrNotAuthorized
-		}
-		if len(pr.pairSpecs) > 0 && !c.canApproveAllPairs(actor, liveGroups, pr.pairSpecs) {
+		if !c.canReviewRequestLocked(pr, actor, liveGroups) {
 			return nil, ErrNotAuthorized
 		}
 		return liveGroups, nil
 	})
+}
+
+func (c *memoryCore) canReviewRequestLocked(pr *pendingRequest, actor string, groups []string) bool {
+	return (pr.intent == nil || c.cfg.CanApproveIntent(actor, groups, pr.identity.Client)) && (len(pr.pairSpecs) == 0 || c.canApproveAllPairs(actor, groups, pr.pairSpecs))
 }
 
 // ApproveRequest approves a pending request on behalf of the signed-in UI user.
@@ -793,6 +798,7 @@ func (m *Manager) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.usage.record("agent_identity_ca", m.enrollment.LastIssue())
 	return c.StatusSnapshot(ctx)
 }
 

@@ -738,7 +738,8 @@ func TestIntentMinimalPayloadAndQualifierCacheKeys(t *testing.T) {
 			}
 
 			// Request own-branch GitHub write target: must arrive unchanged with real agent ID (rule 152a).
-			wantBranchTarget := "acme/widgets@agent/" + id.principal().Name() + "/fix"
+			branch := "agent/" + id.principal().Name() + "/fix"
+			wantBranchTarget := "acme/widgets@" + branch
 			resBranch, err := authorizeTool(t, m, id, "github:contents:write", wantBranchTarget)
 			if err != nil || resBranch == nil || st.callCount() != 2 {
 				t.Fatalf("branch write request (%q): res=%+v err=%#v calls=%d", wantBranchTarget, resBranch, err, st.callCount())
@@ -767,8 +768,8 @@ func TestIntentMinimalPayloadAndQualifierCacheKeys(t *testing.T) {
 				t.Fatalf("decider body leaked forbidden field/value: %s", string(gotBodies[0]))
 			}
 			branchReqMap := extractDeciderRequestMap(t, kind, gotBodies[1])
-			if branchReqMap["target"] != wantBranchTarget {
-				t.Fatalf("branch write target = %v, want unchanged %q", branchReqMap["target"], wantBranchTarget)
+			if branchReqMap["target"] != "acme/widgets" || branchReqMap["branch"] != branch {
+				t.Fatalf("branch write target = %v@%v, want %q", branchReqMap["target"], branchReqMap["branch"], wantBranchTarget)
 			}
 			if branchReqMap["agent_id"] != id.principal().Name() {
 				t.Fatalf("branch write agent_id = %v, want %q", branchReqMap["agent_id"], id.principal().Name())
