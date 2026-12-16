@@ -71,6 +71,9 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 		}
 	}
 	scopeLog := proc.logs.String()
+	if !hasOrgScopeWarning(scopeLog) {
+		t.Fatal("live GitHub log check missed the read:org warning")
+	}
 	for _, want := range []string{
 		`"level":"WARN","msg":"github_token_scope_missing","credential":"github_token","config_generation":1,"scope":"read:org","effect":"bx gh pr view and pr view --json reviewRequests fail: GitHub refuses the team reviewers of review requests"`,
 		`"msg":"github_token_scope_missing","credential":"github_token","config_generation":1,"scope":"read:project","optional":true`,
