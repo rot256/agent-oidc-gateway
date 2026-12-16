@@ -9,14 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/quic-go/quic-go"
-
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
 type echoGit struct{ starts chan sshgw.GitExecRequest }
@@ -62,32 +59,10 @@ func TestQUICRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer relay.Close()
-	pair, serverCert := quictest.Certificate(t)
-	pins, err := tlsutil.ParsePinnedServerCerts(serverCert)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := tlsutil.AgentServerConfig(pair, svc.AgentTLSOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := quictest.Serve(t, quictest.Listen(t), cfg, svc.AgentHandler(), relay.ServeQUIC)
-	origin, err := tlsutil.CanonicalizeOrigin("https://" + server.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	start := quictest.SSH(t, svc.AgentTLSOptions(), relay.ServeQUIC)
 	dial := func(open sshwire.Open, key *tls.Certificate) *sshwire.Client {
 		t.Helper()
-		client, err := tlsutil.PinnedGatewayTLSConfig(origin, pins, tlsutil.PinnedTLSOptions{ClientCert: key})
-		if err != nil {
-			t.Fatal(err)
-		}
-		client.NextProtos = []string{tlsutil.SSHProtocol}
-		conn, err := quic.DialAddr(ctx, origin.DialAddr(), client, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ch, err := sshwire.Start(ctx, conn, open)
+		ch, err := start(ctx, key, open)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -110,9 +85,14 @@ func TestQUICRelay(t *testing.T) {
 	_, _, other := enrolled.ClientCertificate(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token)
 	denied(exec, &other, "ssh:"+concBox+":"+concAccount+":exec")
 	denied(sftp, &cert, ":sftp")
-	mixed := fetch
-	mixed.Box = concBox
-	denied(mixed, &cert, "invalid SSH session")
+	for _, invalid := range []sshwire.Open{
+		{Operation: "git", Command: fetch.Command, Box: concBox},
+		{Operation: "git", Command: fetch.Command, PTY: []byte("xterm")},
+		{Operation: "git", Command: fetch.Command, GitProtocol: "PATH=/tmp"},
+		{Operation: "shell"}, {Operation: "sftp"}, {Operation: "direct-tcpip"},
+	} {
+		denied(invalid, &cert, "invalid SSH session")
+	}
 	for _, open := range []sshwire.Open{exec, fetch} {
 		ch := dial(open, &cert)
 		payload := bytes.Repeat([]byte{0, 255, 'a', 'b'}, 64000)
