@@ -1410,26 +1410,23 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 	}
 }
 
-// coreUILogFields maps listener, UI authentication, and shared SSH refusal
+// coreUILogFields maps listener and UI authentication
 // audit events shown on `/log` to their safe UI attributes; backend and
 // authority events are co-located in each package's UILogFields map.
 var coreUILogFields = map[string][]string{
-	"agent_cert_reload_failed":   {},
-	"agent_cert_reloaded":        {},
-	"agent_listener_started":     {},
-	"gateway_shutting_down":      {},
-	"http_handler_panic":         {},
-	"ssh_channel_refused":        {"session"},
-	"ssh_global_request_refused": {"session"},
-	"ssh_request_refused":        {"session"},
-	"status_cert_reload_failed":  {},
-	"status_cert_reloaded":       {},
-	"status_listener_started":    {},
-	"ui_login_failed":            {"code"},
-	"ui_login_not_authorized":    {"sub"},
-	"ui_login_start_failed":      {"code"},
-	"ui_login_succeeded":         {"sub"},
-	"ui_logout":                  {"sub"},
+	"agent_cert_reload_failed":  {},
+	"agent_cert_reloaded":       {},
+	"agent_listener_started":    {},
+	"gateway_shutting_down":     {},
+	"http_handler_panic":        {},
+	"status_cert_reload_failed": {},
+	"status_cert_reloaded":      {},
+	"status_listener_started":   {},
+	"ui_login_failed":           {"code"},
+	"ui_login_not_authorized":   {"sub"},
+	"ui_login_start_failed":     {"code"},
+	"ui_login_succeeded":        {"sub"},
+	"ui_logout":                 {"sub"},
 }
 
 // uiExcludedLogEvents documents audit events intentionally omitted from `/log`
@@ -1465,8 +1462,6 @@ var uiExcludedLogEvents = map[string]string{
 	"request_declined":                    "pending-request discovery channel (§5.2)",
 	"request_expired":                     "pending-request discovery channel (§5.2)",
 	"request_updated":                     "pending-request discovery channel (§5.2)",
-	"ssh_channel_idle_timeout":            "per-channel pre-exec idle timeout diagnostic",
-	"ssh_channel_limit_reached":           "per-connection/session SSH channel cap diagnostic",
 	"ssh_conn_limit_reached":              "per-session SSH connection cap diagnostic",
 	"token_proxy_stream_aborted":          "low-level proxy stream lifecycle diagnostic",
 	"token_proxy_upgrade":                 "low-level proxy upgrade lifecycle diagnostic",

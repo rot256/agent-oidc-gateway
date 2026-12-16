@@ -122,12 +122,10 @@ func TestBoxRelayStdinTeardown(t *testing.T) {
 				start := time.Now()
 				got := runBoxGridCase(t, c)
 				relaygrid.Judge(t, c, got)
-				var want time.Duration
-				if end == relaygrid.FreezeAfterReply {
-					want = 15 * time.Second
-				}
-				if elapsed := time.Since(start); elapsed != want {
-					t.Errorf("stdin teardown finished after %v, want %v", elapsed, want)
+				// There are no sibling channels. Closing the dedicated
+				// upstream immediately unblocks even a frozen writer.
+				if elapsed := time.Since(start); elapsed != 0 {
+					t.Errorf("stdin teardown waited %v for the box", elapsed)
 				}
 			})
 		})
@@ -255,15 +253,7 @@ func runBoxGridCase(t *testing.T, c relaygrid.Case) relaygrid.Outcome {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	bc := &boxConn{srv: srv, sessionID: "s1", mode: "exec", box: "web", account: "deploy", ctx: ctx, cancel: cancel}
-	defer func() {
-		bc.mu.Lock()
-		up := bc.upstream
-		bc.mu.Unlock()
-		if up != nil {
-			_ = up.Close()
-		}
-	}()
+	bc := &boxConn{srv: srv, sessionID: "s1", box: "web", account: "deploy", ctx: ctx, cancel: cancel}
 
 	release := make(chan struct{})
 	stdout, stderr := relaygrid.NewSinks(c, release)
@@ -271,11 +261,11 @@ func runBoxGridCase(t *testing.T, c relaygrid.Case) relaygrid.Outcome {
 	if c.IgnoreStdin {
 		agent.stdin = bytes.NewReader(make([]byte, 3<<20))
 	}
-	inReqs := make(chan *ssh.Request)
+
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		bc.proxyToUpstream(agent, &ssh.Request{Type: "exec"}, inReqs, "", "exec", "build", func() {})
+		bc.proxyToUpstream(agent, "", "exec", "build", func(ssh.Channel) error { return nil })
 	}()
 	if startEvents != nil {
 		// Settle SSH's key exchange and stdin writes before stalling any
@@ -298,32 +288,18 @@ func runBoxGridCase(t *testing.T, c relaygrid.Case) relaygrid.Outcome {
 	}
 	select {
 	case <-done:
-		close(inReqs)
+
 	case <-time.After(time.Hour):
 		// Still waiting after an hour of fake time: report it, then
 		// close the agent's channel to unblock the relay.
-		close(inReqs)
+
 		cancel()
-		bc.mu.Lock()
-		up := bc.upstream
-		bc.mu.Unlock()
-		bc.resetUpstream(up)
 		<-done
 		bc.wg.Wait()
 		return relaygrid.Outcome{Status: relaygrid.Hung}
 	}
 	status, problems := agent.status()
-	bc.mu.Lock()
-	up := bc.upstream
-	bc.mu.Unlock()
-	cached := up != nil
 	bc.wg.Wait()
-	if cached && (c.End == relaygrid.CloseWriteFail || c.End == relaygrid.CloseWriteStall || c.End == relaygrid.FreezeAfterReply && c.IgnoreStdin) {
-		problems = append(problems, "broken upstream connection is still cached")
-	}
-	if !cached && c.IgnoreStdin && c.End == relaygrid.Wait {
-		problems = append(problems, "shared upstream connection was retired")
-	}
 	errOut, more := checkBoxAudit(logBuf.String(), c.Oracle(), stderr.Bytes())
 	problems = append(problems, closeProblems...)
 	return relaygrid.Outcome{

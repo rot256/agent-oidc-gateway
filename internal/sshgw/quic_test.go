@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
@@ -35,24 +34,7 @@ func TestQUICRelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grant := func(mode string) string {
-		t.Helper()
-		input := credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{{Permission: "ssh:" + concBox + ":" + concAccount + ":" + mode, Target: concBox}}}
-		req, err := svc.RequestAccess(ctx, input)
-		if err != nil {
-			t.Fatal(err)
-		}
-		v, err := svc.ApprovePageView(ctx, req.RequestID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		approval := credservice.WithApprovalTerms(credservice.WithRequestNonce(ctx, v.RequestNonce), v.Terms)
-		if _, err = svc.ApproveRequest(approval, req.RequestID, "approver-1", nil); err != nil {
-			t.Fatal(err)
-		}
-		return req.SessionID
-	}
-	sessionID := grant("exec")
+	sessionID := grantBox(t, svc, identity, "exec")
 	git := echoGit{make(chan sshgw.GitExecRequest, 4)}
 	relay, err := sshgw.NewRelay(sshgw.Config{GitHandler: git}, svc, nil)
 	if err != nil {
@@ -111,7 +93,7 @@ func TestQUICRelay(t *testing.T) {
 	if req := <-git.starts; req.SessionID != sessionID || req.Command != fetch.Command || req.GitProtocol != fetch.GitProtocol {
 		t.Fatal("lost Git authority or command")
 	}
-	grant("sftp")
+	grantBox(t, svc, identity, "sftp")
 	exec.Command = "block"
 	for _, open := range []sshwire.Open{exec, sftp} {
 		ch := dial(open, &cert)

@@ -275,11 +275,8 @@ func agentCloser(req sshgw.GitExecRequest) func() {
 	}
 }
 
-// failExec accepts the SSH exec request, writes a specific error line to the
-// client's stderr, half-closes stdout/stderr, and exits with status 1 so both
-// OpenSSH and gw reliably display the refusal reason.
+// failExec delivers the refusal on stderr before returning status 1 to Git.
 func failExec(req sshgw.GitExecRequest, msg string) {
-	replySSHRequest(req.Request, true)
 	writeChannelStderr(req.Channel, msg)
 	_ = req.Channel.CloseWrite()
 	_, _ = sshwire.SendExitStatus(req.Channel, sshwire.ExitError)
@@ -683,8 +680,6 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 	}
 	defer up.Close()
 
-	replySSHRequest(req.Request, true)
-
 	stdin := sshgw.StartUpstreamInput(up.ch, req.Channel, nil, req.ConnectionWorkers)
 	// Stop forwarding, then close the dedicated upstream on return to
 	// release a write waiting for window. Agent reads end with its channel.
@@ -726,8 +721,6 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		return
 	}
 	defer up.Close()
-
-	replySSHRequest(req.Request, true)
 
 	stderrRelay := startAsyncRelay(req.Channel.Stderr(), up.errOut, nil, up.Abort)
 
@@ -1426,12 +1419,6 @@ func gitPushAuthFailure(
 	}
 	msg = "Baxter: identity branch prefix changed; retry"
 	return auditlog.DenialBranchPrefixMismatch, denyAllUpdates(updates, auditlog.DenialBranchPrefixMismatch, msg), msg
-}
-
-func replySSHRequest(req *ssh.Request, ok bool) {
-	if req != nil && req.WantReply {
-		_ = req.Reply(ok, nil)
-	}
 }
 
 func writeChannelStderr(ch ssh.Channel, msg string) {

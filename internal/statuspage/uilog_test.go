@@ -13,7 +13,6 @@ import (
 	"go/token"
 	"io"
 	"io/fs"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -44,12 +43,9 @@ import (
 	ghsvc "github.com/rot256/agent-oidc-gateway/internal/github"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 	stsfake "github.com/rot256/agent-oidc-gateway/internal/testfixture/sts"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -1124,9 +1120,6 @@ func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 		"internal/github.(Service).logWarn",
 		"internal/hcloudproxy.(Handler).logAlert",
 		"internal/hcloudproxy.(Handler).logWarn",
-		"internal/sshgw.(boxConn).logRefused",
-		"internal/sshgw.(boxConn).logWarn",
-		"internal/sshgw.(gitConn).logWarn",
 		"internal/tokenproxy.(Handler).logAlert",
 		"internal/tokenproxy.(Handler).logInfo",
 		"internal/tokenproxy.(Handler).logWarn",
@@ -1511,7 +1504,7 @@ func TestUILogTailNotFlushableByOneClient(t *testing.T) {
 			}
 		}
 		if id >= 9996 {
-			log.Warn("ssh_request_refused", "session", sessID, "type", "pty-req", "client", "client-noisy")
+			log.Warn("ssh_channel_denied", "session", sessID, "type", "pty-req", "client", "client-noisy")
 		}
 		log.Info("identity_authority_ended", "session", sessID, "principal_id", pid, "client", "client-noisy", "reason", "revoked_by_owner")
 	}
@@ -1521,7 +1514,7 @@ func TestUILogTailNotFlushableByOneClient(t *testing.T) {
 	// sub-ring even after >8 ordinary client-honest events and an unattributed flood.
 	log.Warn("bearer_peer_mismatch", "principal_id", "pid-honest", "bearer_id", "br-honest-alert", "client", "client-honest")
 	for range 6 {
-		log.Warn("ssh_request_refused", "session", "sess-honest", "type", "env", "client", "client-honest")
+		log.Warn("ssh_channel_denied", "session", "sess-honest", "type", "env", "client", "client-honest")
 	}
 	log.Info("github_tool_call", "session", "sess-honest", "grant", "gr-honest", "tool", "pr_view", "status", 200, "client", "client-honest")
 	log.Info("cloudflare_token_minted", "grant", "gr-honest", "expires_on", "2026-12-08T03:00:00Z", "client", "client-honest")
@@ -1547,7 +1540,7 @@ func TestUILogTailNotFlushableByOneClient(t *testing.T) {
 			"GitHub Tool Call", "pr_view",
 			"Cloudflare Token Minted",
 			"Token Destination Mismatch",
-			"SSH Request Refused",
+			"SSH Channel Denied",
 		},
 		[]string{
 			"req-0",
@@ -2401,205 +2394,4 @@ func TestUILogDistinctClientsDoNotShareRing(t *testing.T) {
 			"raw-secret-payload-not-for-log",
 		},
 	)
-}
-
-type unprovenCertSigner struct {
-	cert  *ssh.Certificate
-	wrong ssh.Signer
-}
-
-func (s unprovenCertSigner) PublicKey() ssh.PublicKey { return s.cert }
-
-func (s unprovenCertSigner) Sign(rand io.Reader, data []byte) (*ssh.Signature, error) {
-	return s.wrong.Sign(rand, data)
-}
-
-func (s unprovenCertSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm string) (*ssh.Signature, error) {
-	if as, ok := s.wrong.(ssh.AlgorithmSigner); ok {
-		if algorithm == ssh.CertAlgoED25519v01 {
-			algorithm = ssh.KeyAlgoED25519
-		}
-		return as.SignWithAlgorithm(rand, data, algorithm)
-	}
-	return s.wrong.Sign(rand, data)
-}
-
-func TestUILogSSHPreProofRejectionsDoNotEnterClientRing(t *testing.T) {
-	gwHostPrivPEM, gwHostPubAuth := sshtest.GenerateEd25519KeyPair(t)
-	gwHostPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(gwHostPubAuth))
-	if err != nil {
-		t.Fatal(err)
-	}
-	gwCAPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
-	boxAcctPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
-	_, boxHostPubAuth := sshtest.GenerateEd25519KeyPair(t)
-
-	cfg := enrolled.Config(t, testStatusConfig(), time.Now())
-	cfg.SSH = sshpolicy.SSHConfig{
-		Addr:    "127.0.0.1:0",
-		HostKey: secret.New(gwHostPrivPEM),
-		CAKey:   secret.New(gwCAPrivPEM),
-	}
-	cfg.Boxes = map[string]sshpolicy.BoxConfig{
-		"box1": {
-			Host:     "127.0.0.1:1",
-			HostKey:  boxHostPubAuth,
-			Accounts: map[string]sshpolicy.BoxAccountConfig{"agent": {Key: secret.New(boxAcctPrivPEM)}},
-		},
-	}
-	cfg.Access["boxes"] = &config.AccessEntry{None: true}
-
-	log := auditlog.New(io.Discard, 64)
-	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer svc.Close()
-
-	tail := attachUILogTail(log)
-
-	srv, err := sshgw.NewServer(sshgw.Config{
-		HostKeyPEM: gwHostPrivPEM,
-		CAKeyPEM:   gwCAPrivPEM,
-	}, svc, log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	serveDone := make(chan error, 1)
-	go func() { serveDone <- srv.Serve(ln) }()
-	t.Cleanup(func() {
-		_ = srv.Close()
-		_ = ln.Close()
-		<-serveDone
-	})
-
-	// Enroll enrolled.Client, acquire a box grant, and issue a real CA-signed SSH user certificate.
-	peerHonest, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token)
-	idHonest, err := svc.Admit(peerHonest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	honestGrant, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
-		Identity: idHonest,
-		Lifetime: "1h",
-		Pairs:    []credservice.PairInput{{Permission: "ssh:box1:agent:exec", Target: "box1"}},
-	})
-	if err != nil || honestGrant.SessionID == "" {
-		t.Fatalf("RequestAccess: %v %+v", err, honestGrant)
-	}
-
-	agentPrivPEM, agentPubAuth := sshtest.GenerateEd25519KeyPair(t)
-	agentPrivSigner, err := ssh.ParsePrivateKey([]byte(agentPrivPEM))
-	if err != nil {
-		t.Fatal(err)
-	}
-	certRes, err := svc.IssueSSHCertificate(t.Context(), idHonest, agentPubAuth)
-	if err != nil {
-		t.Fatalf("IssueSSHCertificate: %v", err)
-	}
-	parsedPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(certRes.Certificate))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pubCert, ok := parsedPub.(*ssh.Certificate)
-	if !ok {
-		t.Fatalf("parsed certificate type = %T, want *ssh.Certificate", parsedPub)
-	}
-	realCertSigner, err := ssh.NewCertSigner(pubCert, agentPrivSigner)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	dialSSH := func(user string, signer ssh.Signer) (*ssh.Client, error) {
-		rawConn, err := net.DialTimeout("tcp", ln.Addr().String(), 5*time.Second)
-		if err != nil {
-			return nil, err
-		}
-		clientCfg := &ssh.ClientConfig{
-			Config:          ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
-			User:            user,
-			Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
-			HostKeyCallback: ssh.FixedHostKey(gwHostPub),
-			Timeout:         5 * time.Second,
-		}
-		cconn, chans, reqs, err := ssh.NewClientConn(rawConn, ln.Addr().String(), clientCfg)
-		if err != nil {
-			_ = rawConn.Close()
-			return nil, err
-		}
-		return ssh.NewClient(cconn, chans, reqs), nil
-	}
-
-	// 1. After genuine private-key proof of possession, connection-level SSH
-	// events carry the client attribute and enter enrolled.Client's ring.
-	authedClient, err := dialSSH("box1+agent", realCertSigner)
-	if err != nil {
-		t.Fatalf("authenticated SSH dial failed: %v", err)
-	}
-	sess, err := authedClient.NewSession()
-	if err != nil {
-		_ = authedClient.Close()
-		t.Fatalf("NewSession: %v", err)
-	}
-	if err := sess.RequestPty("xterm", 24, 80, nil); err == nil {
-		t.Fatal("expected pty-req refusal on box session")
-	}
-	_ = sess.Close()
-	_ = authedClient.Close()
-
-	honestKey := auditlog.ClientRingKey(enrolled.Client)
-	tail.mu.Lock()
-	cr := tail.clients[honestKey]
-	var beforeSeq uint64
-	var beforeEvents []seqLogEntry
-	if cr != nil {
-		beforeSeq = cr.lastSeq
-		beforeEvents = cr.events.appendAll(nil)
-	}
-	tail.mu.Unlock()
-	if cr == nil || !slices.ContainsFunc(beforeEvents, func(se seqLogEntry) bool { return se.entry.Message == "ssh_request_refused" }) {
-		t.Fatalf("expected post-proof ssh_request_refused in client ring, got %+v", beforeEvents)
-	}
-
-	// 2. An unauthenticated peer offering enrolled.Client's genuine CA-signed
-	// public certificate WITHOUT possessing its private key triggers callback
-	// rejections (unknown_box_or_account) and signature failures (box1+agent)
-	// before proof of possession. None of these may touch enrolled.Client's ring.
-	attackerPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
-	attackerSigner, err := ssh.ParsePrivateKey([]byte(attackerPrivPEM))
-	if err != nil {
-		t.Fatal(err)
-	}
-	stolenCertOffer := unprovenCertSigner{cert: pubCert, wrong: attackerSigner}
-
-	for range 12 {
-		if c, err := dialSSH("unknownbox+root", stolenCertOffer); err == nil {
-			_ = c.Close()
-			t.Fatal("unproven cert offer to unknownbox+root unexpectedly succeeded")
-		}
-		if c, err := dialSSH("box1+agent", stolenCertOffer); err == nil {
-			_ = c.Close()
-			t.Fatal("unproven cert offer to box1+agent with wrong private key unexpectedly succeeded")
-		}
-	}
-
-	tail.mu.Lock()
-	afterSeq := tail.clients[honestKey].lastSeq
-	afterEvents := tail.clients[honestKey].events.appendAll(nil)
-	unattrEvents := tail.unattributed.appendAll(nil)
-	tail.mu.Unlock()
-
-	if afterSeq != beforeSeq || !slices.EqualFunc(beforeEvents, afterEvents, func(a, b seqLogEntry) bool { return a.seq == b.seq }) {
-		t.Fatalf("pre-proof SSH rejections modified client ring: before(lastSeq=%d, len=%d) after(lastSeq=%d, len=%d)",
-			beforeSeq, len(beforeEvents), afterSeq, len(afterEvents))
-	}
-	if !slices.ContainsFunc(unattrEvents, func(se seqLogEntry) bool {
-		return se.entry.Message == "ssh_auth_rejected" && entryAttr(se.entry, "session") == honestGrant.SessionID
-	}) {
-		t.Fatalf("expected ssh_auth_rejected in unattributed ring, got %+v", unattrEvents)
-	}
 }
