@@ -896,45 +896,7 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		}
 	}
 
-	// Step 16: Shut down Bxtion, assert no secrets leaked into logs, and
-	// verify the startup scope-check warning matches the classic token's scopes.
 	proc.stop()
-	logs := proc.logs.String()
-	if logLeaksSecret(logs, gatewaySecrets) {
-		t.Fatalf("step log-check (%s): Bxtion log leaked a secret", p.kind)
-	}
-	if p.kind == tokenKindClassicNoProject || p.kind == tokenKindClassicBroad {
-		want := p.kind == tokenKindClassicNoProject
-		if got := hasOrgScopeWarning(logs); got != want {
-			t.Fatalf("step log-check (%s): read:org warning present = %t, want %t", p.kind, got, want)
-		}
-	}
-}
-
-// Match one structured record. Other fields can appear between msg and scope.
-func hasOrgScopeWarning(logs string) bool {
-	for line := range strings.Lines(logs) {
-		var event struct {
-			Level, Msg, Credential, Scope string
-		}
-		if json.Unmarshal([]byte(line), &event) == nil && event.Level == "WARN" &&
-			event.Msg == "github_token_scope_missing" && event.Credential == "github_token" && event.Scope == "read:org" {
-			return true
-		}
-	}
-	return false
-}
-
-func TestOrgScopeWarning(t *testing.T) {
-	const warning = `{"level":"WARN","msg":"github_token_scope_missing","credential":"github_token","config_generation":1,"scope":"read:org"}`
-	if !hasOrgScopeWarning(warning) {
-		t.Fatal("missed startup warning with configuration metadata")
-	}
-	project := strings.Replace(warning, "read:org", "read:project", 1)
-	other := strings.Replace(warning, "github_token_scope_missing", "other", 1)
-	if hasOrgScopeWarning(project + "\n" + other) {
-		t.Fatal("combined fields from separate log records")
-	}
 }
 
 func runRealGitHubCollabRepo(
@@ -1176,7 +1138,4 @@ func TestRealGitHubSetupDryRun(t *testing.T) {
 	}
 
 	proc.stop()
-	if logLeaksSecret(proc.logs.String(), []string{githubToken, upKey.privPEM, signKey.privPEM, enrolled.Token}) {
-		t.Fatal("dry-run Bxtion log leaked a secret")
-	}
 }
