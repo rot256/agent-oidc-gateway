@@ -41,12 +41,11 @@ Include these fields in the Pocket ID client registration or update. Replace
 
 ```json
 {
-  "logoUrl": "https://github.com/rot256/agent-oidc-gateway/raw/<ref>/internal/statuspage/icon.svg",
-  "darkLogoUrl": "https://github.com/rot256/agent-oidc-gateway/raw/<ref>/internal/statuspage/icon-dark.svg"
+  "logoUrl": "https://raw.githubusercontent.com/rot256/agent-oidc-gateway/<ref>/internal/statuspage/icon.svg",
+  "darkLogoUrl": "https://raw.githubusercontent.com/rot256/agent-oidc-gateway/<ref>/internal/statuspage/icon-dark.svg"
 }
 ```
 
 [Pocket ID downloads the icons](https://github.com/pocket-id/pocket-id/blob/v2.19.3/backend/internal/service/oidc_service.go#L266-L278)
-when the client is saved and serves its own copies at sign-in. During
-provisioning, allow Pocket ID to reach `github.com` and follow its redirect to
-`raw.githubusercontent.com`. Baxter can stay private.
+when the client is saved and serves its own copies at sign-in. Pocket ID only
+needs outbound access to GitHub during provisioning. The gateway can stay private.
