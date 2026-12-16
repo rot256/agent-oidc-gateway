@@ -40,8 +40,11 @@ automatic access for the exact target, such as
 
 Use a same-repository head and an allowed base for PR creation. Extra options
 can require unsupported requests. Check GitHub before retrying an unconfirmed
-write. An existing `github:full` grant bypasses repository and operation
-checks across the configured account, including dispatch restrictions.
+write. For an operation without a scoped permission, Baxter can request
+`github:full` under an intent when the operator allows automatic approval
+for it. This grants access across the entire configured account, including
+operations outside the dispatch rules. A denied scoped request does not
+trigger a broader automatic request.
 Use `bx git` for scoped pushes and signing.
 
 ## Permissions for the typed HTTP API and Git transport

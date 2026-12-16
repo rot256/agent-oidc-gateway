@@ -21,8 +21,9 @@ import (
 )
 
 var (
-	ErrInvalid  = errors.New("invalid GitHub request")
-	ErrUnmapped = errors.New("unmapped GitHub operation")
+	ErrInvalid        = errors.New("invalid GitHub request")
+	ErrUnmapped       = errors.New("unmapped GitHub operation")
+	ErrDispatchDenied = errors.New("workflow dispatch outside the configured rules")
 )
 
 //go:embed schema.docs.graphql
