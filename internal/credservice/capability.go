@@ -126,7 +126,7 @@ func describeVisibleCapabilities(visible []config.VisibleCapability) []Capabilit
 	return out
 }
 
-// filterInventoryForClientLocked filters Bxtion's configured repository
+// filterInventoryForClientLocked filters Baxter's configured repository
 // policies, SSH boxes, secrets, AWS templates, and Hetzner projects so an
 // agent only sees inventory entries reachable through its client's policy
 // rules, visible capabilities, or live held grants. Callers hold c.mu.
@@ -167,9 +167,9 @@ func (c *memoryCore) filterInventoryForClientLocked(
 	}
 
 	hasGitHubToken := slices.ContainsFunc(rules, func(r config.CredentialRule) bool {
-		return r.Permission == githubpolicy.PermToken
+		return r.Permission == githubpolicy.PermFull
 	}) || slices.ContainsFunc(extraPairs, func(pair grants.Pair) bool {
-		return pair.Permission == githubpolicy.PermToken
+		return pair.Permission == githubpolicy.PermFull
 	})
 
 	repoAllowed := func(slug string) bool {
@@ -185,7 +185,7 @@ func (c *memoryCore) filterInventoryForClientLocked(
 		}
 		for _, r := range rules {
 			if !strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix) ||
-				githubpolicy.IsProjectPermission(r.Permission) || r.Permission == githubpolicy.PermToken {
+				githubpolicy.IsProjectPermission(r.Permission) || r.Permission == githubpolicy.PermFull {
 				continue
 			}
 			if r.RepoRule.RepoPattern == "" || r.RepoRule.RepoPattern == "*" ||

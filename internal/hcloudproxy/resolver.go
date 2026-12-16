@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-// upstreamClient abstracts Bxtion-authenticated pre-flight GET and list
+// upstreamClient abstracts Baxter-authenticated pre-flight GET and list
 // operations needed by policy enforcement.
 type upstreamClient interface {
 	GetResource(ctx context.Context, collectionPath, id, wrapperKey string) (map[string]any, error)

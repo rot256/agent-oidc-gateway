@@ -21,7 +21,7 @@ import (
 )
 
 // ReloadFailure classifies why a configuration reload failed so both audit logs
-// and the owner UI status banner use fixed Bxtion constants instead of raw
+// and the owner UI status banner use fixed Baxter constants instead of raw
 // error strings.
 type ReloadFailure string
 
@@ -51,7 +51,7 @@ func (f ReloadFailure) Message() string {
 	case ReloadFailureValidation:
 		return "configuration validation failed"
 	case ReloadFailureRestartRequired:
-		return "configuration change requires Bxtion restart"
+		return "configuration change requires Baxter restart"
 	case ReloadFailureCloudflare:
 		return "could not initialize Cloudflare credentials"
 	case ReloadFailureEnrollment:
@@ -94,7 +94,7 @@ func classifyReloadFailure(err error) ReloadFailure {
 }
 
 // ReloadStatus describes the last completed attempt. Error contains only
-// Bxtion-written constant messages suitable for the owner UI and audit log.
+// Baxter-written constant messages suitable for the owner UI and audit log.
 type ReloadStatus struct {
 	At    time.Time
 	Error string
@@ -241,6 +241,7 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 		c.issuer = issuer
 		c.resetAdmissionsLocked()
 		c.reconcileLocked(old, cfg, now)
+		c.approvalsDirty.Store(true)
 		c.signingSigner, c.signingPubKey = signer, signingPubKey
 		c.awsVendor = vendor
 		if cfChanged {
@@ -328,6 +329,8 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 		switch pair.Permission {
 		case githubpolicy.PermContentsWrite, githubpolicy.PermContentsRead:
 			return !before.SSHKey.Equal(after.SSHKey) || !slices.Equal(before.HostKeys, after.HostKeys)
+		case githubpolicy.PermActionsWrite:
+			return !reflect.DeepEqual(before.Repos[repo].Dispatches, after.Repos[repo].Dispatches)
 		case githubpolicy.PermPullRequestsWrite:
 			return !slices.Equal(before.Repos[repo].AllowedBases, after.Repos[repo].AllowedBases)
 		}
@@ -335,7 +338,7 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 	case grants.TargetProject:
 		return githubBackingChanged(old, next)
 	case grants.TargetNone:
-		if pair.Permission == githubpolicy.PermToken {
+		if pair.Permission == githubpolicy.PermFull {
 			return githubBackingChanged(old, next)
 		}
 		return sshpolicy.IsSignPermission(pair.Permission) &&
@@ -348,7 +351,7 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 	case grants.TargetRawSecret:
 		return secretpolicy.RawBackingChanged(old.Secrets, next.Secrets, pair.Target.Secret)
 	case grants.TargetStoredSecret:
-		// The secret is stored in Bxtion, not configured.
+		// The secret is stored in Baxter, not configured.
 		return false
 	case grants.TargetDestination:
 		return secretpolicy.ForwardingChanged(old.Secrets, next.Secrets, pair.Target.Secret, pair.Target.Destination)

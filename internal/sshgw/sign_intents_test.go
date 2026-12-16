@@ -389,7 +389,7 @@ func (a *toggleSigningAuthority) SigningPublicKey() string {
 	return a.Manager.SigningPublicKey()
 }
 
-// TestSSHSignExitStatusContract verifies that Bxtion's sign@ endpoint sends
+// TestSSHSignExitStatusContract verifies that Baxter's sign@ endpoint sends
 // the exact documented sshpolicy.SignExit status for every refusal class
 // (grant missing, identity mismatch, invalid payload, not configured) and
 // SignExitOK on success.
@@ -420,7 +420,7 @@ func TestSSHSignExitStatusContract(t *testing.T) {
 		},
 		IDP: config.IDPConfig{
 			Issuer:   "https://idp.example.com",
-			ClientID: "bxtion-sign-exit-test",
+			ClientID: "baxter-sign-exit-test",
 		},
 		SSH: sshpolicy.SSHConfig{
 			Addr:    "127.0.0.1:0",

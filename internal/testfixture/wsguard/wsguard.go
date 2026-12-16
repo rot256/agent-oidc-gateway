@@ -1,7 +1,7 @@
 // Package wsguard keeps tests away from the bx state and Git repositories of
 // whoever runs them.
 //
-// Tests that run bx against a test Bxtion must use a temporary BX_DIR or
+// Tests that run bx against a test Baxter must use a temporary BX_DIR or
 // working directory. One that forgets can find the caller's own .bx by the
 // upward search, or inherit the caller's BX_DIR, and replace a real
 // enrollment. Tests that run git can likewise inherit GIT_DIR and friends,

@@ -19,7 +19,7 @@ import (
 // On a live connection the reply takes one round trip to GitHub or the
 // box: milliseconds, or a few hundred under load. The bound only matters
 // when the upstream stops answering without closing the connection, and
-// then decides how long a finished command waits before Bxtion
+// then decides how long a finished command waits before Baxter
 // reports it as failed (255). It is the same bound as the upstream dial
 // and handshake timeout (15 seconds, gitgw and sshgw defaultDialTimeout),
 // the other wait on an upstream that does not answer: far above any round

@@ -2,9 +2,9 @@
 
 package e2e_test
 
-// Real-GitHub end-to-end test for an ephemeral Bxtion and the gw CLI.
+// Real-GitHub end-to-end test for an ephemeral Baxter and the gw CLI.
 //
-// This test starts an ephemeral Bxtion process configured against real
+// This test starts an ephemeral Baxter process configured against real
 // github.com:22 (SSH) and https://api.github.com (REST/GraphQL) using a
 // dedicated private canary repository. It catches GitHub-side protocol,
 // authentication, signing verification, and refusal behaviour that local
@@ -19,10 +19,10 @@ package e2e_test
 //   - GW_E2E_REAL_GITHUB=1           Explicit opt-in to contact real GitHub.
 //   - GW_E2E_GITHUB_SSH_KEY          PEM private key of an SSH authentication
 //                                    key registered on gw-test-user so the
-//                                    Bxtion can reach both GW-Canary and the
+//                                    Baxter can reach both GW-Canary and the
 //                                    collaborator repository.
 //   - GW_E2E_SIGNING_KEY             PEM private key for commit signing
-//                                    (Bxtion signing.key; registered as an
+//                                    (Baxter signing.key; registered as an
 //                                    SSH signing key on gw-test-user).
 //   - GW_E2E_GITHUB_TOKEN            Fine-grained GitHub token on gw-test-user
 //                                    scoped to GW-Canary (Actions, Contents,
@@ -31,7 +31,7 @@ package e2e_test
 //                                    repo, workflow, project, read:org).
 //   - GW_E2E_GITHUB_PAT_NOPROJECT    Classic PAT on gw-test-user with scopes
 //                                    repo, workflow only (no project or org
-//                                    scopes, matching production Bxtion tokens).
+//                                    scopes, matching production Baxter tokens).
 //   - GW_E2E_GITHUB_COLLAB_REPO      Private repository owned by another
 //                                    account where gw-test-user is a push
 //                                    collaborator (e.g. canary-owner/GW-Canary-Private).
@@ -63,19 +63,6 @@ package e2e_test
 //	GW_E2E_GITHUB_PAT_NOPROJECT="ghp_..." \
 //	go test -race -v -count=1 -tags=e2e -run '^TestRealGitHubE2E$' -timeout 20m ./e2e
 //
-// The test runs sequentially across all three tokens (fine-grained, broad
-// classic, and no-project classic). For every bx gh read command (text,
-// --json, and TTY where Bxtion-routed), it runs pinned native gh 2.107.0 with
-// the exact same token against real GitHub and diffs exit code, stdout, and
-// stderr raw byte-for-byte; only forward adjacent relative-time boundary
-// transitions on the `run view` trigger header (line index 2) and TTY list
-// trailing age column are permitted (see ghResultsMatch in
-// real_github_oracle_test.go). JSON, stderr, logs, diffs, views, checks, and
-// completed durations are compared strictly raw. A stub gh first on PATH acts
-// strictly as a tripwire that fails the test if bx gh ever delegates to native
-// gh (rule 97). Write commands run on throwaway branches, PRs, tags, and issues
-// tracked in this run's exact cleanup inventory and cleaned up in coordinated
-// t.Cleanup and the external manifest script.
 //
 // GitHub SSH host keys are pinned from GitHub's published ssh_keys list at
 // https://api.github.com/meta (and documented at
@@ -83,10 +70,10 @@ package e2e_test
 // matching internal/gitgw.DefaultGitHubHostKeys.
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -99,15 +86,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"go.yaml.in/yaml/v3"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config"
@@ -123,16 +108,16 @@ import (
 
 const (
 	// The canary repository's name has capitals on purpose: GitHub matches
-	// owner and repository names case-insensitively, while Bxtion
+	// owner and repository names case-insensitively, while Baxter
 	// lowercases grant targets, so every run exercises that path.
 	defaultRealGitHubRepo = "gw-test-user/GW-Canary"
 
-	// Literal heartbeat destination. Bxtion chooses the canary agent's
+	// Literal heartbeat destination. Baxter chooses the canary agent's
 	// name, so the canary config grants the fixed agent/canary/ prefix by a
 	// literal rule rather than through {agent}.
 	expectedCanaryBranchPrefix    = "agent/canary/"
 	expectedCanaryHeartbeatBranch = "agent/canary/heartbeat"
-	// canaryRuleAgentName stands in for whatever name Bxtion hands out
+	// canaryRuleAgentName stands in for whatever name Baxter hands out
 	// when checking that the canary rules do not depend on it.
 	canaryRuleAgentName = "brisk-otter"
 )
@@ -271,7 +256,7 @@ type realGitHubGatewayParams struct {
 	commitEmail     string
 	repoSlug        string
 	collabRepoSlug  string
-	extraRules      []string
+	probe           canaryProbe
 	issuerURL       string
 	clientToken     string
 	ca              *config.AgentIdentityConfig
@@ -294,31 +279,37 @@ func renderRealGitHubGatewayConfig(p realGitHubGatewayParams) string {
 		fmt.Sprintf("github:contents:write %s@%s*", p.repoSlug, expectedCanaryBranchPrefix),
 		fmt.Sprintf("github:contents:write %s@%s* delete", p.repoSlug, canaryWriteBranchPrefix),
 		fmt.Sprintf("github:contents:write %s@tag:%s* delete", p.repoSlug, canaryTagPrefix),
-		fmt.Sprintf("github:pull-requests:write %s", p.repoSlug),
-		fmt.Sprintf("github:issues:write %s", p.repoSlug),
-		fmt.Sprintf("github:actions:write %s", p.repoSlug),
 		"sign:commit",
 		"sign:tag",
+	}
+	if p.probe.workflowID > 0 {
+		fmt.Fprintf(&extraGitHubLines, `  repos:
+    %q:
+      allowed-bases: [%q]
+      dispatches:
+        - workflow-id: %d
+          ref: %q
+          inputs: {suite: %q}
+`, p.repoSlug, p.probe.ref, p.probe.workflowID, p.probe.ref, p.probe.suite)
+		for _, perm := range []string{githubpolicy.PermPullRequestsWrite, githubpolicy.PermIssuesWrite, githubpolicy.PermActionsWrite} {
+			rules = append(rules, perm+" "+p.repoSlug)
+		}
 	}
 	if p.collabRepoSlug != "" {
 		rules = append(rules,
 			fmt.Sprintf("github:contents:read %s", p.collabRepoSlug),
 			fmt.Sprintf("github:contents:write %s@%s* delete", p.collabRepoSlug, canaryWriteBranchPrefix),
-			fmt.Sprintf("github:pull-requests:read %s", p.collabRepoSlug),
-			fmt.Sprintf("github:issues:read %s", p.collabRepoSlug),
-			fmt.Sprintf("github:actions:read %s", p.collabRepoSlug),
 		)
 	}
-	rules = append(rules, p.extraRules...)
 	var rulesYAML strings.Builder
 	for _, r := range rules {
 		fmt.Fprintf(&rulesYAML, "    - %q\n", r)
 	}
-	return fmt.Sprintf(`# bxtion-bootstrap
+	return fmt.Sprintf(`# baxter-bootstrap
 instance: real-github-e2e
-# bxtion-bootstrap
+# baxter-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
-# bxtion-bootstrap
+# baxter-bootstrap
 status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent:
   https-origin: %q
@@ -337,7 +328,7 @@ github:
 %s  ssh-key: %q
   host-keys:
 %s  identity: {name: %q, email: %q}
-# bxtion-bootstrap
+# baxter-bootstrap
 idp:
   issuer: %q
   client-id: gateway-enrollment
@@ -378,8 +369,8 @@ var systemCABundleCandidates = []string{
 }
 
 // buildCombinedCABundle writes a temporary PEM bundle combining the system CA
-// roots (so Bxtion trusts https://api.github.com) with extraCAPEM (so the
-// Bxtion also trusts the local ephemeral OIDC issuer at startup).
+// roots (so Baxter trusts https://api.github.com) with extraCAPEM (so the
+// Baxter also trusts the local ephemeral OIDC issuer at startup).
 func buildCombinedCABundle(t *testing.T, dir string, extraCAPEM []byte) string {
 	t.Helper()
 	var buf bytes.Buffer
@@ -421,9 +412,9 @@ func buildCombinedCABundle(t *testing.T, dir string, extraCAPEM []byte) string {
 	return outPath
 }
 
-// startRealGitHubGateway launches Bxtion with a minimal explicit
+// startRealGitHubGateway launches Baxter with a minimal explicit
 // environment (never inheriting CI secrets or honoring E2E_LOG_DIR) so
-// secret-bearing runs stay isolated and never write Bxtion logs to disk.
+// secret-bearing runs stay isolated and never write Baxter logs to disk.
 func startRealGitHubGateway(t *testing.T, binPath string, f lifecycle, homeDir, tmpDir, combinedCAFile, cfgPath string, allowedRecips []string, ageKeyFile string) *gatewayProc {
 	t.Helper()
 	args := []string{
@@ -444,7 +435,7 @@ func startRealGitHubGateway(t *testing.T, binPath string, f lifecycle, homeDir, 
 		_ = file.Close()
 	}
 	if err != nil {
-		t.Fatalf("step setup: start Bxtion: %v", err)
+		t.Fatalf("step setup: start Baxter: %v", err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -453,15 +444,15 @@ func startRealGitHubGateway(t *testing.T, binPath string, f lifecycle, homeDir, 
 		select {
 		case err := <-done:
 			if err != nil {
-				t.Errorf("Bxtion exited unsuccessfully: %v", err)
+				t.Errorf("Baxter exited unsuccessfully: %v", err)
 			}
 		case <-time.After(15 * time.Second):
 			_ = cmd.Process.Kill()
 			<-done
-			t.Error("Bxtion did not shut down after SIGINT")
+			t.Error("Baxter did not shut down after SIGINT")
 		}
 		if strings.Contains(logs.String(), "WARNING: DATA RACE") {
-			t.Error("Bxtion reported a data race")
+			t.Error("Baxter reported a data race")
 		}
 	})
 	t.Cleanup(stop)
@@ -540,7 +531,7 @@ func githubAPIJSON(ctx context.Context, client *http.Client, method, apiBaseURL,
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("User-Agent", "bxtion-e2e")
+	req.Header.Set("User-Agent", "baxter-e2e")
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -579,265 +570,9 @@ func fetchGitHubRepoPreflight(ctx context.Context, client *http.Client, apiBaseU
 	return out, nil
 }
 
-// canaryIssueTitle names the one issue the canary keeps in its repository
-// for `bx gh issue view`; it is created once and reused by later runs.
-const canaryIssueTitle = "gw-canary issue view probe"
-
-// canaryIssueBody is the canary issue's body, as the first run created it.
-const canaryIssueBody = "Read by the real-GitHub e2e test through bx gh issue view."
-
-// ensureCanaryIssue returns the number of the canary issue, creating it on
-// the first run and reopening it if it was closed: the test lists open
-// issues, so the per-run write probe issues it closes never push it out of
-// the listing. It lists issues oldest first, so the original canary issue
-// is found however many issues and pull requests later runs created.
-func ensureCanaryIssue(ctx context.Context, client *http.Client, apiBaseURL, token, repoSlug string) (int, error) {
-	owner, repo, ok := strings.Cut(repoSlug, "/")
-	if !ok || owner == "" || repo == "" {
-		return 0, fmt.Errorf("invalid repo slug %q", repoSlug)
-	}
-	base := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/issues"
-	type issue struct {
-		Number      int             `json:"number"`
-		Title       string          `json:"title"`
-		Body        string          `json:"body"`
-		State       string          `json:"state"`
-		PullRequest json.RawMessage `json:"pull_request"`
-		User        struct {
-			Login string `json:"login"`
-		} `json:"user"`
-	}
-	for page := 1; ; page++ {
-		var issues []issue
-		if _, err := githubAPIGetJSON(ctx, client, apiBaseURL, token, fmt.Sprintf("%s?state=all&sort=created&direction=asc&per_page=100&page=%d", base, page), &issues); err != nil {
-			return 0, err
-		}
-		for _, is := range issues {
-			if len(is.PullRequest) == 0 && is.Title == canaryIssueTitle && is.Body == canaryIssueBody && strings.EqualFold(is.User.Login, owner) {
-				if is.State == "closed" {
-					if _, err := githubAPIJSON(ctx, client, http.MethodPatch, apiBaseURL, token, fmt.Sprintf("%s/%d", base, is.Number),
-						map[string]string{"state": "open"}, http.StatusOK, nil); err != nil {
-						return 0, fmt.Errorf("reopen canary issue #%d: %w", is.Number, err)
-					}
-				}
-				return is.Number, nil
-			}
-		}
-		if len(issues) < 100 {
-			break
-		}
-	}
-	var created issue
-	if _, err := githubAPIJSON(ctx, client, http.MethodPost, apiBaseURL, token, base,
-		map[string]string{"title": canaryIssueTitle, "body": canaryIssueBody},
-		http.StatusCreated, &created); err != nil {
-		return 0, err
-	}
-	if created.Number <= 0 || created.Title != canaryIssueTitle {
-		return 0, fmt.Errorf("GitHub created issue %+v, want %q", created, canaryIssueTitle)
-	}
-	return created.Number, nil
-}
-
-// Probe objects the test keeps in the canary repository and reuses across
-// runs: a branch under the canary agent's prefix holding a probe file and a
-// push-triggered workflow, and one open pull request from it.
-const (
-	realGitHubProbeBranch       = expectedCanaryBranchPrefix + "probe"
-	realGitHubProbeFile         = "gw-canary-probe.md"
-	realGitHubProbeFileBody     = "gw-canary probe file, read through bx gh pr diff\n"
-	realGitHubProbeWorkflowPath = ".github/workflows/gw-canary-probe.yml"
-	realGitHubProbeWorkflowName = "gw canary probe"
-	realGitHubProbeJobName      = "probe"
-	realGitHubProbePRTitle      = "gw-canary pr probe"
-	realGitHubProbePRBody       = "Read by the real-GitHub e2e test through bx gh pr list, view, diff and checks. Keep it open."
-	// realGitHubProbeLogMarker is what the probe job prints; the workflow
-	// computes it, so only the job's output contains it, not the script.
-	realGitHubProbeLogMarker = "gw-canary-probe-42"
-	// probeMaxAge keeps the probe run inside the window in which GitHub
-	// re-runs a workflow run (30 days after the initial run; the run is
-	// created after its commit, so the commit's age bounds the run's), with
-	// margin for a test run that starts just before the limit, and well
-	// inside GitHub's log retention (90 days by default for private
-	// repositories).
-	probeMaxAge = 25 * 24 * time.Hour
-	// probeMaxAttempt is the run attempt from which the probe tip is
-	// refreshed instead of re-run again. GitHub re-runs a workflow run at
-	// most 50 times; every test run adds one attempt, and the margin
-	// leaves room for manual re-runs and test runs in flight.
-	probeMaxAttempt = 40
-	// probeRunListGrace is how long after a push GitHub may take to list
-	// the push's workflow run.
-	probeRunListGrace = 10 * time.Minute
-)
-
-const realGitHubProbeWorkflow = `name: ` + realGitHubProbeWorkflowName + `
-on:
-  push:
-    branches: ["` + realGitHubProbeBranch + `"]
-permissions: {}
-jobs:
-  ` + realGitHubProbeJobName + `:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - run: echo "gw-canary-probe-$((6*7))"
-`
-
-// ghAnnotationsForbiddenNote is what gh 2.107.0 prints under ANNOTATIONS
-// when GitHub refuses the token a run's check-run annotations.
-const ghAnnotationsForbiddenNote = "requesting annotations returned 403 Forbidden as the token does not have sufficient permissions. Note that it is not currently possible to create a fine-grained PAT with the `checks:read` permission."
-
-// logLeaksSecret reports whether Bxtion log contains any of secrets.
+// logLeaksSecret reports whether Baxter log contains any of secrets.
 func logLeaksSecret(log string, secrets []string) bool {
 	return slices.ContainsFunc(secrets, func(s string) bool { return s != "" && strings.Contains(log, s) })
-}
-
-// probeRunNeedsRefresh reports whether a new commit is needed for a passing
-// probe run to read and re-run: the probe tip committed at committed has a
-// run that ended without success or has reached probeMaxAttempt attempts
-// (GitHub would soon refuse to re-run it), or GitHub lists no run for it
-// although the tip is
-// older than probeRunListGrace (it was pushed while Actions was off, so no
-// run will start). A tip younger than that may still get its run listed; it
-// is left alone, so each test run pushes at most one refresh commit and a
-// refresh is not pushed again before its own run had time to appear.
-func probeRunNeedsRefresh(run probeRun, found bool, committed, now time.Time) bool {
-	if !found {
-		return now.Sub(committed) > probeRunListGrace
-	}
-	if run.RunAttempt >= probeMaxAttempt {
-		return true
-	}
-	return run.Status == "completed" && run.Conclusion != "success"
-}
-
-// probeNeedsRefresh reports whether the probe tip committed at committed is
-// old enough that the test pushes a fresh commit to start a new run.
-func probeNeedsRefresh(committed, now time.Time) bool {
-	return now.Sub(committed) > probeMaxAge
-}
-
-// nativeGHStubExit is the exit status of the native gh stub the test puts
-// first on PATH.
-const nativeGHStubExit = 97
-
-// writeNativeGHStub writes a gh into dir that prints its arguments on one
-// stderr line ("native gh stub: <args>") and exits nativeGHStubExit.
-func writeNativeGHStub(t *testing.T, dir string) {
-	t.Helper()
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatalf("step setup: mkdir %s: %v", dir, err)
-	}
-	script := fmt.Sprintf("#!/bin/sh\nprintf 'native gh stub:' >&2\nfor a in \"$@\"; do printf ' %%s' \"$a\" >&2; done\nprintf '\\n' >&2\nexit %d\n", nativeGHStubExit)
-	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o700); err != nil {
-		t.Fatalf("step setup: write native gh stub: %v", err)
-	}
-}
-
-// ghListedItem holds the gh --json fields the test reads from issue and
-// pull request lists and views.
-type ghListedItem struct {
-	Number      int    `json:"number"`
-	Title       string `json:"title"`
-	State       string `json:"state"`
-	URL         string `json:"url"`
-	Body        string `json:"body"`
-	HeadRefName string `json:"headRefName"`
-	BaseRefName string `json:"baseRefName"`
-}
-
-func findListedItem(items []ghListedItem, number int) (ghListedItem, bool) {
-	i := slices.IndexFunc(items, func(it ghListedItem) bool { return it.Number == number })
-	if i < 0 {
-		return ghListedItem{}, false
-	}
-	return items[i], true
-}
-
-// ghListedRun holds the gh run list --json fields the test reads.
-type ghListedRun struct {
-	DatabaseID   int64  `json:"databaseId"`
-	HeadBranch   string `json:"headBranch"`
-	HeadSha      string `json:"headSha"`
-	WorkflowName string `json:"workflowName"`
-	Event        string `json:"event"`
-	Status       string `json:"status"`
-	Conclusion   string `json:"conclusion"`
-	URL          string `json:"url"`
-}
-
-// tsvRow returns the first row of gh's non-terminal (tab-separated) table
-// output whose column col equals value.
-func tsvRow(out string, col int, value string) ([]string, bool) {
-	for line := range strings.SplitSeq(out, "\n") {
-		row := strings.Split(line, "\t")
-		if col < len(row) && row[col] == value {
-			return row, true
-		}
-	}
-	return nil, false
-}
-
-// parsePRURLNumber returns the number of the pull request whose URL in
-// repoSlug gh pr create printed as its last line.
-func parsePRURLNumber(out, repoSlug string) (int, error) {
-	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	last := lines[len(lines)-1]
-	prefix := "https://github.com/" + repoSlug + "/pull/"
-	if len(last) <= len(prefix) || !strings.EqualFold(last[:len(prefix)], prefix) {
-		return 0, fmt.Errorf("gh pr create printed %q, want a pull request URL in %s", last, repoSlug)
-	}
-	n, err := strconv.Atoi(last[len(prefix):])
-	if err != nil || n <= 0 {
-		return 0, fmt.Errorf("gh pr create printed %q, want a pull request URL in %s", last, repoSlug)
-	}
-	return n, nil
-}
-
-// probeRun is a workflow run as GitHub's REST API lists it.
-type probeRun struct {
-	ID         int64  `json:"id"`
-	Name       string `json:"name"`
-	HeadBranch string `json:"head_branch"`
-	HeadSHA    string `json:"head_sha"`
-	Event      string `json:"event"`
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
-	HTMLURL    string `json:"html_url"`
-	// RunAttempt is the run's latest attempt, 1 before any re-run.
-	RunAttempt int `json:"run_attempt"`
-}
-
-var (
-	// errProbeRunMissing: GitHub lists no probe workflow run for the commit.
-	errProbeRunMissing = errors.New("no probe workflow run")
-	// errProbeRunIncomplete: the probe run did not complete in time.
-	errProbeRunIncomplete = errors.New("probe workflow run did not complete")
-)
-
-// findProbeRun returns the newest push run of the probe workflow for sha on
-// branch, read directly from GitHub's REST API.
-func findProbeRun(ctx context.Context, client *http.Client, apiBaseURL, token, repoSlug, branch, sha string) (probeRun, bool, error) {
-	owner, repo, ok := strings.Cut(repoSlug, "/")
-	if !ok || owner == "" || repo == "" {
-		return probeRun{}, false, fmt.Errorf("invalid repo slug %q", repoSlug)
-	}
-	q := url.Values{"branch": {branch}, "head_sha": {sha}, "event": {"push"}, "per_page": {"50"}}
-	var resp struct {
-		WorkflowRuns []probeRun `json:"workflow_runs"`
-	}
-	path := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/actions/runs?" + q.Encode()
-	if _, err := githubAPIGetJSON(ctx, client, apiBaseURL, token, path, &resp); err != nil {
-		return probeRun{}, false, err
-	}
-	var newest probeRun
-	for _, r := range resp.WorkflowRuns {
-		if r.Name == realGitHubProbeWorkflowName && r.HeadSHA == sha && r.HeadBranch == branch && r.ID > newest.ID {
-			newest = r
-		}
-	}
-	return newest, newest.ID > 0, nil
 }
 
 // tokenReadsChecks reports whether token may read the check runs of sha,
@@ -885,113 +620,6 @@ func tokenReadsChecks(ctx context.Context, client *http.Client, apiBaseURL, toke
 	}
 }
 
-// probeStepLogFile matches a per-step log file of the probe job in a run's
-// log archive.
-var probeStepLogFile = regexp.MustCompile(`^` + regexp.QuoteMeta(realGitHubProbeJobName) + `/\d+_.*\.txt$`)
-
-// probeRunHasStepLogs reports whether GitHub's log archive of run runID
-// still has per-step files for the probe job. GitHub drops them about an
-// hour after the run ends, leaving only the whole-job log, so gh (and gw)
-// print the probe's lines under its step's name for a fresh run and under
-// "UNKNOWN STEP" for an older one.
-func probeRunHasStepLogs(ctx context.Context, client *http.Client, apiBaseURL, token, repoSlug string, runID int64) (bool, error) {
-	owner, repo, ok := strings.Cut(repoSlug, "/")
-	if !ok || owner == "" || repo == "" {
-		return false, fmt.Errorf("invalid repo slug %q", repoSlug)
-	}
-	get := func(target string, auth bool) (*http.Response, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-		if err != nil {
-			return nil, err
-		}
-		if auth {
-			req.Header.Set("Authorization", "Bearer "+token)
-			req.Header.Set("Accept", "application/vnd.github+json")
-			req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-		}
-		req.Header.Set("User-Agent", "bxtion-e2e")
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, errors.New("GitHub API transport error")
-		}
-		return resp, nil
-	}
-	resp, err := get(strings.TrimRight(apiBaseURL, "/")+"/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo)+"/actions/runs/"+strconv.FormatInt(runID, 10)+"/logs", true)
-	if err != nil {
-		return false, err
-	}
-	_ = resp.Body.Close()
-	loc := resp.Header.Get("Location")
-	if resp.StatusCode != http.StatusFound || loc == "" {
-		return false, fmt.Errorf("log archive of run %d: HTTP %d, want a redirect", runID, resp.StatusCode)
-	}
-	// The archive lives on another host; like gh, send it no credentials.
-	resp, err = get(loc, false)
-	if err != nil {
-		return false, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-	if err != nil || resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("log archive of run %d: HTTP %d (%v)", runID, resp.StatusCode, err)
-	}
-	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
-	if err != nil {
-		return false, fmt.Errorf("log archive of run %d: %w", runID, err)
-	}
-	return slices.ContainsFunc(zr.File, func(f *zip.File) bool { return probeStepLogFile.MatchString(f.Name) }), nil
-}
-
-// checkProbeRunLog checks `bx gh run view <probe run> --log` output as gh
-// 2.107.0 prints it: every line is "probe\t<step>\t<log line>", and the
-// lines name the job's steps when the archive has per-step files
-// (stepLogs) and "UNKNOWN STEP" when it has only the whole-job log.
-func checkProbeRunLog(out string, stepLogs bool, stepNames []string) error {
-	if out == "" || !strings.HasSuffix(out, "\n") {
-		return errors.New("no complete log lines")
-	}
-	marker := false
-	for line := range strings.SplitSeq(strings.TrimSuffix(out, "\n"), "\n") {
-		fields := strings.SplitN(line, "\t", 3)
-		if len(fields) != 3 || fields[0] != realGitHubProbeJobName {
-			return fmt.Errorf("line %q is not %q, a step and a log line", line, realGitHubProbeJobName)
-		}
-		if stepLogs != (fields[1] != "UNKNOWN STEP") || stepLogs && !slices.Contains(stepNames, fields[1]) {
-			return fmt.Errorf("line %q names step %q; archive has per-step files: %v, steps %q", line, fields[1], stepLogs, stepNames)
-		}
-		marker = marker || strings.HasSuffix(fields[2], " "+realGitHubProbeLogMarker)
-	}
-	if !marker {
-		return fmt.Errorf("no line ends in %q", realGitHubProbeLogMarker)
-	}
-	return nil
-}
-
-// waitForProbeRun waits up to maxWait for the probe run of sha to complete.
-// It fails with errProbeRunMissing when GitHub lists none by then and with
-// errProbeRunIncomplete when the run is still going.
-func waitForProbeRun(ctx context.Context, client *http.Client, apiBaseURL, token, repoSlug, branch, sha string, maxWait, interval time.Duration) (probeRun, error) {
-	deadline := time.Now().Add(maxWait)
-	for {
-		run, found, err := findProbeRun(ctx, client, apiBaseURL, token, repoSlug, branch, sha)
-		switch {
-		case err != nil:
-			return probeRun{}, err
-		case found && run.Status == "completed":
-			return run, nil
-		case time.Now().After(deadline) && found:
-			return probeRun{}, fmt.Errorf("%w: run %d is %s after %s", errProbeRunIncomplete, run.ID, run.Status, maxWait)
-		case time.Now().After(deadline):
-			return probeRun{}, fmt.Errorf("%w for %s at %s after %s", errProbeRunMissing, branch, sha, maxWait)
-		}
-		select {
-		case <-ctx.Done():
-			return probeRun{}, ctx.Err()
-		case <-time.After(interval):
-		}
-	}
-}
-
 func validatePreflightRepo(pre githubRepoPreflight, expectedPrefix, expectedHeartbeat string) error {
 	if !pre.Private {
 		return fmt.Errorf("refusing to write to non-private repository %q", pre.FullName)
@@ -1004,6 +632,48 @@ func validatePreflightRepo(pre githubRepoPreflight, expectedPrefix, expectedHear
 	}
 	if pre.DefaultBranch == expectedHeartbeat || strings.HasPrefix(pre.DefaultBranch, expectedPrefix) {
 		return fmt.Errorf("repository %q default branch %q overlaps canary heartbeat prefix %q", pre.FullName, pre.DefaultBranch, expectedPrefix)
+	}
+	return nil
+}
+
+// GitHub can report a default branch name before any commit exists.
+// Only initialize an empty, private collaborator fixture. Existing refs
+// and files are never replaced, and this permanent seed is not cleaned up.
+func ensureCollabBranch(ctx context.Context, client *http.Client, apiURL, token string, pre githubRepoPreflight, canaryOwner string) error {
+	if err := validateCollabPreflightRepo(pre, canaryOwner, expectedCanaryBranchPrefix, expectedCanaryHeartbeatBranch); err != nil {
+		return err
+	}
+	owner, repo, _ := strings.Cut(pre.FullName, "/")
+	const query = `query($owner:String!, $repo:String!) {
+		repository(owner:$owner, name:$repo) { nameWithOwner isPrivate isEmpty defaultBranchRef { name } }
+	}`
+	var result struct {
+		Repository struct {
+			NameWithOwner      string
+			IsPrivate, IsEmpty bool
+			DefaultBranchRef   *struct{ Name string }
+		}
+	}
+	if err := githubGraphQL(ctx, client, apiURL, token, query, map[string]any{"owner": owner, "repo": repo}, &result); err != nil {
+		return err
+	}
+	r := result.Repository
+	if !r.IsPrivate || !strings.EqualFold(r.NameWithOwner, pre.FullName) {
+		return fmt.Errorf("collaborator repository %s changed during preflight", pre.FullName)
+	}
+	if r.DefaultBranchRef != nil && r.DefaultBranchRef.Name == pre.DefaultBranch {
+		return nil
+	}
+	if !r.IsEmpty || r.DefaultBranchRef != nil || pre.DefaultBranch != "main" {
+		return fmt.Errorf("collaborator repository %s has no matching default branch %q", pre.FullName, pre.DefaultBranch)
+	}
+	path := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/contents/README.md"
+	body := map[string]string{
+		"message": "Initialize Baxter collaborator test repository",
+		"content": base64.StdEncoding.EncodeToString([]byte("# Baxter collaborator test repository\n")),
+	}
+	if _, err := githubAPIJSON(ctx, client, http.MethodPut, apiURL, token, path, body, http.StatusCreated, nil); err != nil {
+		return fmt.Errorf("initialize %s on main: %w", pre.FullName, err)
 	}
 	return nil
 }
@@ -1106,37 +776,28 @@ func verifyGitHubTagSignature(ctx context.Context, client *http.Client, apiBaseU
 }
 
 // canaryRefusal is a pair the canary agent lacks together with the policy
-// advice the canary Bxtion config gives for it. TestCanaryRefusalAdvice
-// checks each advice against the config; Bxtion's own formatter turns
+// advice the canary Baxter config gives for it. TestCanaryRefusalAdvice
+// checks each advice against the config; Baxter's own formatter turns
 // it into the exact diagnostic line.
 type canaryRefusal struct {
 	pair   grants.Pair
 	advice credservice.PairAdvice
 }
 
-// message is Bxtion's diagnostic line for the refusal, as git prints
-// it (`Bxtion: access denied: ...`).
+// message is Baxter's diagnostic line for the refusal, as git prints
+// it (`Baxter: access denied: ...`).
 func (r canaryRefusal) message() string {
 	return credservice.MissingGrantMessage(r.pair, r.advice)
 }
 
-// canaryRefusedBranchWrite is Contents write on a branch outside the canary
-// agent's prefix: policy refuses it and offers the agent's own branches,
-// which the canary rule makes standing access.
+// The canary has a literal agent/canary/* rule. Its random enrollment
+// name has no matching agent/<name>/* rule to suggest as an alternative.
 func canaryRefusedBranchWrite(repoSlug, branch string) (canaryRefusal, error) {
-	pair, err := grants.ParsePair(githubpolicy.PermContentsWrite, repoSlug+"@"+branch, nil)
-	if err != nil {
-		return canaryRefusal{}, err
-	}
-	alt, err := grants.ParsePair(githubpolicy.PermContentsWrite, repoSlug+"@"+expectedCanaryBranchPrefix+"*", nil)
-	if err != nil {
-		return canaryRefusal{}, err
-	}
-	return spelledRefusal(repoSlug, pair, credservice.PairAdvice{Refused: true, Alternative: alt, AlternativeStanding: true}), nil
+	return canaryRefusedPair(githubpolicy.PermContentsWrite, repoSlug+"@"+branch)
 }
 
 // spelledRefusal names the repository as the agent spelled it (target is
-// owner/repo, optionally followed by @...), as Bxtion does in its
+// owner/repo, optionally followed by @...), as Baxter does in its
 // diagnostics; parsed pairs are lowercased.
 func spelledRefusal(target string, pair grants.Pair, advice credservice.PairAdvice) canaryRefusal {
 	slug, _, _ := strings.Cut(target, "@")
@@ -1145,8 +806,8 @@ func spelledRefusal(target string, pair grants.Pair, advice credservice.PairAdvi
 	return canaryRefusal{pair: pair, advice: advice}
 }
 
-// canaryRefusedPair is a pair policy refuses with no alternative: a tag
-// write, or a read of a repository the canary rule does not name.
+// canaryRefusedPair is a pair policy refuses with no alternative: a branch
+// or tag write, or a read outside the configured repositories.
 func canaryRefusedPair(permission, target string) (canaryRefusal, error) {
 	pair, err := grants.ParsePair(permission, target, nil)
 	if err != nil {
@@ -1156,7 +817,7 @@ func canaryRefusedPair(permission, target string) (canaryRefusal, error) {
 }
 
 // canaryUnconfiguredRepo names a repository next to the canary that the
-// canary rule does not cover; the test only reads it, and Bxtion
+// canary rule does not cover; the test only reads it, and Baxter
 // refuses before contacting GitHub.
 func canaryUnconfiguredRepo(repoSlug string) string {
 	return repoSlug + "-unconfigured"
@@ -1165,7 +826,7 @@ func canaryUnconfiguredRepo(repoSlug string) string {
 // matchRemoteRejectedLine reports whether output contains the exact git push
 // status line ` ! [remote rejected] <srcName> -> <destName> (<wantMessage>)`
 // (allowing only Git's status-column space padding after `[remote rejected]`),
-// where wantMessage is Bxtion's whole `Bxtion: ...` diagnostic.
+// where wantMessage is Baxter's whole `Baxter: ...` diagnostic.
 func matchRemoteRejectedLine(output, srcName, destName, wantMessage string) bool {
 	wantTail := srcName + " -> " + destName + " (" + wantMessage + ")"
 	for line := range strings.SplitSeq(output, "\n") {
@@ -1249,6 +910,7 @@ func checkRealGitHubConfig(t *testing.T) {
 		commitEmail:    "12345+gw-test-user@users.noreply.github.com",
 		repoSlug:       defaultRealGitHubRepo,
 		collabRepoSlug: "canary-owner/GW-Canary-Private",
+		probe:          canaryProbe{workflowID: 45, ref: "main", suite: "probe-a"},
 		issuerURL:      "https://issuer.example.test",
 		clientToken:    enrolled.Token,
 		ca:             ca,
@@ -1266,38 +928,29 @@ func checkRealGitHubConfig(t *testing.T) {
 	if cfg.GitHub.SSHUpstreamAddr != "" {
 		t.Fatalf("SSHUpstreamAddr = %q, want empty (default github.com:22)", cfg.GitHub.SSHUpstreamAddr)
 	}
-	// New Bxtion-assigned agent names must not change the fixed canary namespaces.
+	repoPolicy := cfg.GitHub.Repos[strings.ToLower(defaultRealGitHubRepo)]
+	if len(repoPolicy.AllowedBases) != 1 || repoPolicy.AllowedBases[0] != "main" || len(repoPolicy.Dispatches) != 1 ||
+		repoPolicy.Dispatches[0].WorkflowID != 45 || repoPolicy.Dispatches[0].Ref != "main" || repoPolicy.Dispatches[0].Inputs["suite"] != "probe-a" {
+		t.Fatal("canary workflow or pull request base policy differs from the fixture")
+	}
+	for _, perm := range []string{githubpolicy.PermPullRequestsWrite, githubpolicy.PermIssuesWrite, githubpolicy.PermActionsWrite} {
+		for _, slug := range []string{defaultRealGitHubRepo, "canary-owner/GW-Canary-Private"} {
+			pair, err := grants.ParsePair(perm, slug, nil)
+			if err != nil || cfg.IsAutoApprovedPair(pair) != (slug == defaultRealGitHubRepo) {
+				t.Fatalf("unexpected canary rule for %s on %s: %v", perm, slug, err)
+			}
+		}
+	}
+	// New Baxter-assigned agent names must not change the fixed canary namespaces.
 	if !strings.Contains(plainYAML, defaultRealGitHubRepo+"@"+expectedCanaryBranchPrefix+"*") ||
 		!strings.Contains(plainYAML, defaultRealGitHubRepo+"@"+canaryWriteBranchPrefix+"* delete") ||
 		!strings.Contains(plainYAML, "canary-owner/GW-Canary-Private@"+canaryWriteBranchPrefix+"* delete") {
-		t.Fatalf("rendered Bxtion config did not use literal canary branch patterns:\n%s", plainYAML)
+		t.Fatalf("rendered Baxter config did not use literal canary branch patterns:\n%s", plainYAML)
 	}
 
 	readPair, err := grants.ParsePair("github:contents:read", defaultRealGitHubRepo, nil)
 	if err != nil || !cfg.IsAutoApprovedPair(readPair) {
 		t.Fatalf("expected github:contents:read to be auto-approved (err=%v)", err)
-	}
-	prPair, err := grants.ParsePair("github:pull-requests:write", defaultRealGitHubRepo, nil)
-	if err != nil || !cfg.IsAutoApprovedPair(prPair) {
-		t.Fatalf("expected github:pull-requests:write to be auto-approved (err=%v)", err)
-	}
-	issuePair, err := grants.ParsePair("github:issues:write", defaultRealGitHubRepo, nil)
-	if err != nil || !cfg.IsAutoApprovedPair(issuePair) {
-		t.Fatalf("expected github:issues:write to be auto-approved (err=%v)", err)
-	}
-	actionsPair, err := grants.ParsePair("github:actions:write", defaultRealGitHubRepo, nil)
-	if err != nil || !cfg.IsAutoApprovedPair(actionsPair) {
-		t.Fatalf("expected github:actions:write to be auto-approved (err=%v)", err)
-	}
-	// Write implies read: the reads are standing access under the write rules.
-	for _, perm := range []string{"github:issues:read", "github:actions:read"} {
-		readPair, err := grants.ParsePair(perm, defaultRealGitHubRepo, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, standing := cfg.StandingAccess(config.ApprovalPair{Pair: readPair, AgentName: canaryRuleAgentName}); !standing {
-			t.Fatalf("expected %s to be standing access", perm)
-		}
 	}
 	signPair, err := grants.ParsePair("sign:commit", "", nil)
 	if err != nil || !cfg.IsAutoApprovedPair(signPair) {
@@ -1460,6 +1113,50 @@ func TestRealGitHubEnvValidation(t *testing.T) {
 	}
 }
 
+func TestEnsureCollabBranch(t *testing.T) {
+	const slug = "other/GW-Canary-Private"
+	pre := githubRepoPreflight{FullName: slug, Private: true, DefaultBranch: "main"}
+	pre.Owner.Login = "other"
+	for _, tc := range []struct {
+		name                       string
+		empty, existing, wantError bool
+		wantWrites                 int
+	}{
+		{"empty", true, false, false, 1},
+		{"initialized", false, true, false, 0},
+		{"missing default", false, false, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodPost && r.URL.Path == "/graphql":
+					repo := map[string]any{"nameWithOwner": slug, "isPrivate": true, "isEmpty": tc.empty}
+					if tc.existing {
+						repo["defaultBranchRef"] = map[string]string{"name": "main"}
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": repo}})
+				case r.Method == http.MethodPut && r.URL.Path == "/repos/"+slug+"/contents/README.md":
+					writes.Add(1)
+					var body map[string]string
+					if json.NewDecoder(r.Body).Decode(&body) != nil || body["content"] == "" || body["sha"] != "" || body["branch"] != "" {
+						t.Error("expected a create-only README on the default branch")
+					}
+					w.WriteHeader(http.StatusCreated)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			err := ensureCollabBranch(t.Context(), srv.Client(), srv.URL, "fixture", pre, "gw-test-user")
+			if (err != nil) != tc.wantError || int(writes.Load()) != tc.wantWrites {
+				t.Fatalf("writes=%d error=%v", writes.Load(), err)
+			}
+		})
+	}
+}
+
 func TestRealGitHubAPIVerifiers(t *testing.T) {
 	const (
 		token = "ghp_secret_unit_test_token_do_not_echo"
@@ -1615,7 +1312,7 @@ func TestVerifyGitHubTagSignature(t *testing.T) {
 	}
 }
 
-// canaryTestConfig parses the real-GitHub Bxtion config the test renders,
+// canaryTestConfig parses the real-GitHub Baxter config the test renders,
 // with offline stand-ins for every secret.
 func canaryTestConfig(t *testing.T) *config.Config {
 	t.Helper()
@@ -1650,8 +1347,8 @@ func canaryTestConfig(t *testing.T) *config.Config {
 }
 
 // TestCanaryRefusalAdvice checks the advice each expected refusal carries
-// against the canary Bxtion config: the pair is neither standing access,
-// approval-free nor approvable, and an alternative is standing access.
+// against the canary Baxter config: the pair is neither standing access,
+// approval-free nor approvable, and has no agent-specific alternative.
 func TestCanaryRefusalAdvice(t *testing.T) {
 	cfg := canaryTestConfig(t)
 	terms := func(p grants.Pair) config.ApprovalPair {
@@ -1670,13 +1367,13 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 		want    string
 	}{
 		{"default_branch", mustRefusal(canaryRefusedBranchWrite(defaultRealGitHubRepo, "main")),
-			"Bxtion: access denied: missing github:contents:write gw-test-user/GW-Canary@main; Bxtion policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no bx add needed)"},
+			"Baxter: access denied: missing github:contents:write gw-test-user/GW-Canary@main; Baxter policy does not allow it: ask the human"},
 		{"foreign_branch", mustRefusal(canaryRefusedBranchWrite(defaultRealGitHubRepo, "agent/other/heartbeat")),
-			"Bxtion: access denied: missing github:contents:write gw-test-user/GW-Canary@agent/other/heartbeat; Bxtion policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no bx add needed)"},
+			"Baxter: access denied: missing github:contents:write gw-test-user/GW-Canary@agent/other/heartbeat; Baxter policy does not allow it: ask the human"},
 		{"tag", mustRefusal(canaryRefusedPair(githubpolicy.PermContentsWrite, defaultRealGitHubRepo+"@tag:canary-refused-abcd")),
-			"Bxtion: access denied: missing github:contents:write gw-test-user/GW-Canary@tag:canary-refused-abcd; Bxtion policy does not allow it: ask the human"},
+			"Baxter: access denied: missing github:contents:write gw-test-user/GW-Canary@tag:canary-refused-abcd; Baxter policy does not allow it: ask the human"},
 		{"unconfigured_repo_read", mustRefusal(canaryRefusedPair(githubpolicy.PermContentsRead, canaryUnconfiguredRepo(defaultRealGitHubRepo))),
-			"Bxtion: access denied: missing github:contents:read gw-test-user/GW-Canary-unconfigured; Bxtion policy does not allow it: ask the human"},
+			"Baxter: access denied: missing github:contents:read gw-test-user/GW-Canary-unconfigured; Baxter policy does not allow it: ask the human"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := terms(tc.refusal.pair)
@@ -1687,9 +1384,7 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 				t.Fatal("advice does not mark the pair refused")
 			}
 			if tc.refusal.advice.HasAlternative() {
-				if _, standing := cfg.StandingAccess(terms(tc.refusal.advice.Alternative)); standing != tc.refusal.advice.AlternativeStanding {
-					t.Fatalf("alternative %s standing = %v, advice says %v", tc.refusal.advice.Alternative, standing, tc.refusal.advice.AlternativeStanding)
-				}
+				t.Fatal("unexpected alternative for literal canary rules")
 			}
 			if got := tc.refusal.message(); got != tc.want {
 				t.Fatalf("message = %q\nwant      %q", got, tc.want)
@@ -1700,17 +1395,11 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 	// grants leaves them usable.
 	for _, s := range []string{
 		"github:contents:read=" + defaultRealGitHubRepo,
-		"github:contents:write=" + defaultRealGitHubRepo + "@" + realGitHubProbeBranch,
+		"github:contents:write=" + defaultRealGitHubRepo + "@" + "agent/canary/probe",
 		"github:contents:write=" + defaultRealGitHubRepo + "@" + canaryWriteBranchPrefix + "* delete",
 		"github:contents:write=" + defaultRealGitHubRepo + "@tag:" + canaryTagPrefix + "* delete",
-		"github:pull-requests:write=" + defaultRealGitHubRepo,
-		"github:issues:write=" + defaultRealGitHubRepo,
-		"github:actions:write=" + defaultRealGitHubRepo,
 		"github:contents:read=canary-owner/GW-Canary-Private",
 		"github:contents:write=canary-owner/GW-Canary-Private@" + canaryWriteBranchPrefix + "* delete",
-		"github:pull-requests:read=canary-owner/GW-Canary-Private",
-		"github:issues:read=canary-owner/GW-Canary-Private",
-		"github:actions:read=canary-owner/GW-Canary-Private",
 		"sign:commit",
 		"sign:tag",
 	} {
@@ -1727,8 +1416,11 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 	// long-lived canary branches keep write without delete, and the
 	// collaborator repository refuses PR/issue/actions writes and non-write branches.
 	for _, s := range []string{
+		"github:pull-requests:write=" + defaultRealGitHubRepo,
+		"github:issues:write=" + defaultRealGitHubRepo,
+		"github:actions:write=" + defaultRealGitHubRepo,
 		"github:contents:write=" + defaultRealGitHubRepo + "@" + expectedCanaryHeartbeatBranch + " delete",
-		"github:contents:write=" + defaultRealGitHubRepo + "@" + realGitHubProbeBranch + " delete",
+		"github:contents:write=" + defaultRealGitHubRepo + "@" + "agent/canary/probe" + " delete",
 		"github:contents:write=" + defaultRealGitHubRepo + "@" + canarySubmoduleBranch + " delete",
 		"github:contents:write=" + defaultRealGitHubRepo + "@" + expectedCanaryBranchPrefix + "other delete",
 		"github:contents:write=canary-owner/GW-Canary-Private@main",
@@ -1749,7 +1441,7 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 
 func TestMatchRemoteRejectedLine(t *testing.T) {
 	const mainOID = "0123456789abcdef0123456789abcdef01234567"
-	const mainReason = "Bxtion: access denied: missing github:contents:write gw-test-user/GW-Canary@main; Bxtion policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no bx add needed)"
+	const mainReason = "Baxter: access denied: missing github:contents:write gw-test-user/GW-Canary@main; Baxter policy does not allow it: ask the human"
 	mainOut := "To ssh://git@bx.invalid/gw-test-user/GW-Canary.git\n" +
 		" ! [remote rejected] " + mainOID + " -> main (" + mainReason + ")\n" +
 		"error: failed to push some refs\n"
@@ -1767,14 +1459,14 @@ func TestMatchRemoteRejectedLine(t *testing.T) {
 	if matchRemoteRejectedLine(mainOut, "HEAD", "main", mainReason) {
 		t.Fatal("matched wrong source ref")
 	}
-	if matchRemoteRejectedLine(mainOut, mainOID, "main", "Bxtion: access denied: missing github:contents:write gw-test-user/GW-Canary@main") {
+	if matchRemoteRejectedLine(mainOut, mainOID, "main", "Baxter: access denied: missing github:contents:write gw-test-user/GW-Canary@main") {
 		t.Fatal("matched partial reason instead of exact complete reason")
 	}
 	if matchRemoteRejectedLine(mainOut+" ! [remote rejected] "+mainOID+" -> main ("+mainReason+") extra\n", mainOID, "main", mainReason+" extra") {
 		t.Fatal("matched trailing text outside parentheses")
 	}
 
-	const tagReason = "Bxtion: access denied: missing github:contents:write gw-test-user/GW-Canary@tag:canary-refused-abcd; Bxtion policy does not allow it: ask the human"
+	const tagReason = "Baxter: access denied: missing github:contents:write gw-test-user/GW-Canary@tag:canary-refused-abcd; Baxter policy does not allow it: ask the human"
 	tagOut := " ! [remote rejected] " + mainOID + " -> canary-refused-abcd (" + tagReason + ")\n"
 	if !matchRemoteRejectedLine(tagOut, mainOID, "canary-refused-abcd", tagReason) {
 		t.Fatalf("expected tag refusal line to match:\n%s", tagOut)
@@ -1782,19 +1474,19 @@ func TestMatchRemoteRejectedLine(t *testing.T) {
 
 	splitLines := " ! [remote rejected] HEAD -> main (non-fast-forward)\nremote: (" + tagReason + ")\n"
 	if matchRemoteRejectedLine(splitLines, "HEAD", "main", tagReason) {
-		t.Fatal("matched destination ref and Bxtion reason across different lines")
+		t.Fatal("matched destination ref and Baxter reason across different lines")
 	}
 
 	localReject := " ! [rejected] HEAD -> main (non-fast-forward)\n"
 	if matchRemoteRejectedLine(localReject, "HEAD", "main", "non-fast-forward") {
-		t.Fatal("matched local non-fast-forward rejection as remote Bxtion refusal")
+		t.Fatal("matched local non-fast-forward rejection as remote Baxter refusal")
 	}
 
-	const readReason = "Bxtion: access denied: missing github:contents:read gw-test-user/GW-Canary-unconfigured; Bxtion policy does not allow it: ask the human"
+	const readReason = "Baxter: access denied: missing github:contents:read gw-test-user/GW-Canary-unconfigured; Baxter policy does not allow it: ask the human"
 	if !containsExactLine("remote: hello\n"+readReason+"\nfatal: Could not read\n", readReason) {
 		t.Fatal("containsExactLine failed to match exact diagnostic line")
 	}
-	if containsExactLine("prefix Bxtion: access denied\n", "Bxtion: access denied") {
+	if containsExactLine("prefix Baxter: access denied\n", "Baxter: access denied") {
 		t.Fatal("containsExactLine matched a substring instead of a complete line")
 	}
 }
@@ -1808,7 +1500,7 @@ func TestRealGitHubE2E(t *testing.T) {
 		t.Fatalf("step config: %v", err)
 	}
 
-	// Never export raw Bxtion logs to disk from a secret-bearing test run.
+	// Never export raw Baxter logs to disk from a secret-bearing test run.
 	t.Setenv("E2E_LOG_DIR", "")
 
 	gitBin, err := exec.LookPath("git")
@@ -1820,7 +1512,7 @@ func TestRealGitHubE2E(t *testing.T) {
 	}
 	verifyRealGitHubGHOracle(t, envCfg.ghOraclePath)
 
-	// Preflight against GitHub API before starting any Bxtion or making any
+	// Preflight against GitHub API before starting any Baxter or making any
 	// write: confirm the canary repository is private, has a default branch
 	// distinct from the canary heartbeat branch/prefix, and derive the
 	// account's verified GitHub noreply email when GW_E2E_COMMIT_EMAIL is unset.
@@ -1853,7 +1545,7 @@ func TestRealGitHubE2E(t *testing.T) {
 	if err != nil {
 		t.Fatalf("step preflight: inspect collaborator repo %s on GitHub: %v", envCfg.collabRepoSlug, err)
 	}
-	if err := validateCollabPreflightRepo(collabPre, envCfg.repoOwner, expectedCanaryBranchPrefix, expectedCanaryHeartbeatBranch); err != nil {
+	if err := ensureCollabBranch(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubPAT, collabPre, envCfg.repoOwner); err != nil {
 		t.Fatalf("step preflight: %v", err)
 	}
 
@@ -1869,7 +1561,7 @@ func TestRealGitHubE2E(t *testing.T) {
 		t.Fatalf("step config: invalid commit identity (%q <%s>): %v", commitName, commitEmail, err)
 	}
 
-	// Build ephemeral Bxtion and gw binaries once and reuse them across the
+	// Build ephemeral Baxter and gw binaries once and reuse them across the
 	// sequential token matrix.
 	binRoot := t.TempDir()
 	gatewayBin := buildGatewayBinary(t)
@@ -1885,9 +1577,7 @@ func TestRealGitHubE2E(t *testing.T) {
 		t.Fatalf("step setup: cleanup manifest: %v", err)
 	}
 
-	// Run the full read (side-by-side against pinned gh 2.107.0) and write
-	// suites sequentially once per token to avoid ref/PR/workflow races and
-	// keep API rate usage bounded.
+	// Run one native proxy and Git smoke test per token.
 	matrix := []struct {
 		kind        realGitHubTokenKind
 		token       string
@@ -1919,256 +1609,6 @@ func TestRealGitHubE2E(t *testing.T) {
 				ghAPIClient:   ghAPIClient,
 			})
 		})
-	}
-}
-
-func TestEnsureCanaryIssue(t *testing.T) {
-	const (
-		token = "ghp_secret_unit_test_token_do_not_echo"
-		repo  = "gw-test-user/GW-Canary"
-	)
-	var (
-		mu     sync.Mutex
-		issues = []map[string]any{
-			{"number": 3, "title": canaryIssueTitle, "body": canaryIssueBody, "user": map[string]any{"login": "gw-test-user"}, "pull_request": map[string]any{}},
-			{"number": 4, "title": canaryIssueTitle, "body": "unrelated body", "user": map[string]any{"login": "gw-test-user"}},
-			{"number": 5, "title": canaryIssueTitle, "body": canaryIssueBody, "user": map[string]any{"login": "other-user"}},
-			{"number": 2, "title": "other", "body": "other", "user": map[string]any{"login": "gw-test-user"}},
-		}
-		created int
-	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+token || r.URL.Path != "/repos/"+repo+"/issues" {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		if r.Method == http.MethodPost {
-			var in struct{ Title, Body string }
-			_ = json.NewDecoder(r.Body).Decode(&in)
-			created++
-			issue := map[string]any{
-				"number": 9,
-				"title":  in.Title,
-				"body":   in.Body,
-				"state":  "open",
-				"user":   map[string]any{"login": "gw-test-user"},
-			}
-			issues = append(issues, issue)
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(issue)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(issues)
-	}))
-	defer srv.Close()
-
-	// Pull requests, wrong bodies, and wrong authors with the same title do
-	// not match; the canary issue is created once and found by later runs.
-	for range 2 {
-		n, err := ensureCanaryIssue(t.Context(), srv.Client(), srv.URL, token, repo)
-		if err != nil || n != 9 {
-			t.Fatalf("ensureCanaryIssue = %d, %v; want 9", n, err)
-		}
-	}
-	if created != 1 {
-		t.Fatalf("created %d canary issues, want 1", created)
-	}
-
-	// Only a closed issue matching exact title, body, author, and non-PR type
-	// is reopened; closed lookalikes with wrong body or author are never
-	// reopened.
-	var reopened []int
-	closedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/"+repo+"/issues":
-			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"number": 4, "title": canaryIssueTitle, "body": "wrong body", "state": "closed", "user": map[string]any{"login": "gw-test-user"}},
-				{"number": 6, "title": canaryIssueTitle, "body": canaryIssueBody, "state": "closed", "user": map[string]any{"login": "intruder"}},
-				{"number": 5, "title": canaryIssueTitle, "body": canaryIssueBody, "state": "closed", "user": map[string]any{"login": "gw-test-user"}},
-			})
-		case r.Method == http.MethodPatch && r.URL.Path == "/repos/"+repo+"/issues/5":
-			var in struct{ State string }
-			_ = json.NewDecoder(r.Body).Decode(&in)
-			if in.State != "open" {
-				http.Error(w, "unexpected state", http.StatusBadRequest)
-				return
-			}
-			reopened = append(reopened, 5)
-			_ = json.NewEncoder(w).Encode(map[string]any{"number": 5, "state": in.State})
-		default:
-			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusTeapot)
-		}
-	}))
-	defer closedSrv.Close()
-	if n, err := ensureCanaryIssue(t.Context(), closedSrv.Client(), closedSrv.URL, token, repo); err != nil || n != 5 || !slices.Equal(reopened, []int{5}) {
-		t.Fatalf("ensureCanaryIssue on closed issues = %d, %v; reopened %v", n, err, reopened)
-	}
-}
-
-func TestRealGitHubProbeWorkflow(t *testing.T) {
-	var wf struct {
-		Name string `yaml:"name"`
-		On   struct {
-			Push struct {
-				Branches []string `yaml:"branches"`
-			} `yaml:"push"`
-		} `yaml:"on"`
-		Permissions map[string]string `yaml:"permissions"`
-		Jobs        map[string]struct {
-			RunsOn         string `yaml:"runs-on"`
-			TimeoutMinutes int    `yaml:"timeout-minutes"`
-			Steps          []struct {
-				Run string `yaml:"run"`
-			} `yaml:"steps"`
-		} `yaml:"jobs"`
-	}
-	dec := yaml.NewDecoder(strings.NewReader(realGitHubProbeWorkflow))
-	dec.KnownFields(true)
-	if err := dec.Decode(&wf); err != nil {
-		t.Fatalf("probe workflow does not parse: %v", err)
-	}
-	job, ok := wf.Jobs[realGitHubProbeJobName]
-	if wf.Name != realGitHubProbeWorkflowName || !slices.Equal(wf.On.Push.Branches, []string{realGitHubProbeBranch}) ||
-		wf.Permissions == nil || len(wf.Permissions) != 0 || len(wf.Jobs) != 1 || !ok || job.RunsOn != "ubuntu-latest" || job.TimeoutMinutes <= 0 || len(job.Steps) != 1 {
-		t.Fatalf("probe workflow = %+v", wf)
-	}
-	if !strings.HasPrefix(realGitHubProbeBranch, expectedCanaryBranchPrefix) {
-		t.Fatalf("probe branch %q is outside the canary prefix", realGitHubProbeBranch)
-	}
-	// The job prints the marker; the script itself must not contain it, so
-	// only real job output can satisfy the log assertion.
-	if strings.Contains(job.Steps[0].Run, realGitHubProbeLogMarker) {
-		t.Fatalf("probe step %q contains the log marker literally", job.Steps[0].Run)
-	}
-	out, err := exec.Command("sh", "-c", job.Steps[0].Run).Output()
-	if err != nil || string(out) != realGitHubProbeLogMarker+"\n" {
-		t.Fatalf("probe step prints %q (%v), want %q", out, err, realGitHubProbeLogMarker)
-	}
-
-	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
-	if probeNeedsRefresh(now.Add(-probeMaxAge), now) || !probeNeedsRefresh(now.Add(-probeMaxAge-time.Second), now) {
-		t.Fatal("probeNeedsRefresh does not refresh exactly past probeMaxAge")
-	}
-	// GitHub refuses to re-run a workflow run more than 30 days after the
-	// initial run; the probe is refreshed with days to spare.
-	if rerunWindow := 30 * 24 * time.Hour; probeMaxAge > rerunWindow-3*24*time.Hour || !probeNeedsRefresh(now.Add(-rerunWindow+24*time.Hour), now) {
-		t.Fatalf("probeMaxAge %s leaves less than 3 days before GitHub's 30-day re-run limit", probeMaxAge)
-	}
-}
-
-func TestNativeGHStub(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "stub")
-	writeNativeGHStub(t, dir)
-	res := runCommand(t, t.TempDir(), []string{"PATH=" + os.Getenv("PATH")}, filepath.Join(dir, "gh"), "api", "repos/o/r", "a b")
-	if res.code != nativeGHStubExit || res.out != "" || !containsExactLine(res.err, "native gh stub: api repos/o/r a b") {
-		t.Fatalf("stub = %+v", res)
-	}
-}
-
-func TestGHOutputHelpers(t *testing.T) {
-	out := "7\tOPEN\tgw-canary issue view probe\t\t2026-12-11T00:00:00Z\n12\tCLOSED\tother\t\t2026-12-10T00:00:00Z\n"
-	if row, ok := tsvRow(out, 0, "12"); !ok || row[1] != "CLOSED" {
-		t.Fatalf("tsvRow(12) = %q, %v", row, ok)
-	}
-	if _, ok := tsvRow(out, 0, "1"); ok {
-		t.Fatal("tsvRow matched a prefix of a column")
-	}
-	if _, ok := tsvRow(out, 9, "x"); ok {
-		t.Fatal("tsvRow matched a column past the row")
-	}
-
-	for _, tc := range []struct {
-		out  string
-		want int
-	}{
-		{"https://github.com/gw-test-user/GW-Canary/pull/5\n", 5},
-		{"Creating pull request for agent/canary/probe into main\n\nhttps://github.com/GW-Test-User/gw-canary/pull/17\n", 17},
-		{"https://github.com/gw-test-user/GW-Canary/issues/5\n", 0},
-		{"https://github.com/gw-test-user/GW-Canary-other/pull/5\n", 0},
-		{"https://github.com/gw-test-user/GW-Canary/pull/\n", 0},
-		{"https://github.com/gw-test-user/GW-Canary/pull/0\n", 0},
-		{"", 0},
-	} {
-		n, err := parsePRURLNumber(tc.out, defaultRealGitHubRepo)
-		if tc.want == 0 && err == nil || tc.want != 0 && (err != nil || n != tc.want) {
-			t.Fatalf("parsePRURLNumber(%q) = %d, %v; want %d", tc.out, n, err, tc.want)
-		}
-	}
-
-	items := []ghListedItem{{Number: 3, Title: "a"}, {Number: 9, Title: "b"}}
-	if it, ok := findListedItem(items, 9); !ok || it.Title != "b" {
-		t.Fatalf("findListedItem(9) = %+v, %v", it, ok)
-	}
-	if _, ok := findListedItem(items, 4); ok {
-		t.Fatal("findListedItem found a missing number")
-	}
-}
-
-func TestWaitForProbeRun(t *testing.T) {
-	const (
-		token  = "ghp_secret_unit_test_token_do_not_echo"
-		repo   = "gw-test-user/GW-Canary"
-		sha    = "0123456789abcdef0123456789abcdef01234567"
-		branch = realGitHubProbeBranch
-	)
-	var (
-		mu    sync.Mutex
-		polls int
-		// runsAt returns the runs GitHub lists on the given poll.
-		runsAt func(poll int) []map[string]any
-	)
-	run := func(id int, name, status, conclusion string) map[string]any {
-		return map[string]any{"id": id, "name": name, "head_branch": branch, "head_sha": sha, "event": "push",
-			"status": status, "conclusion": conclusion, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, id)}
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		if r.Header.Get("Authorization") != "Bearer "+token || r.URL.Path != "/repos/"+repo+"/actions/runs" ||
-			q.Get("branch") != branch || q.Get("head_sha") != sha || q.Get("event") != "push" {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		polls++
-		_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": runsAt(polls)})
-	}))
-	defer srv.Close()
-	wait := func(maxWait time.Duration) (probeRun, error) {
-		mu.Lock()
-		polls = 0
-		mu.Unlock()
-		return waitForProbeRun(t.Context(), srv.Client(), srv.URL, token, repo, branch, sha, maxWait, time.Millisecond)
-	}
-
-	// The run appears, runs, and completes; other workflows and older
-	// attempts of the probe are ignored.
-	runsAt = func(poll int) []map[string]any {
-		switch {
-		case poll == 1:
-			return nil
-		case poll < 4:
-			return []map[string]any{run(5, "other", "completed", "failure"), run(7, realGitHubProbeWorkflowName, "in_progress", "")}
-		default:
-			return []map[string]any{run(5, "other", "completed", "failure"), run(6, realGitHubProbeWorkflowName, "completed", "failure"), run(7, realGitHubProbeWorkflowName, "completed", "success")}
-		}
-	}
-	got, err := wait(time.Minute)
-	if err != nil || got.ID != 7 || got.Conclusion != "success" || got.HTMLURL != "https://github.com/"+repo+"/actions/runs/7" {
-		t.Fatalf("waitForProbeRun = %+v, %v; want completed run 7", got, err)
-	}
-
-	runsAt = func(int) []map[string]any { return []map[string]any{run(5, "other", "completed", "success")} }
-	if _, err := wait(10 * time.Millisecond); !errors.Is(err, errProbeRunMissing) {
-		t.Fatalf("no probe run: err = %v, want errProbeRunMissing", err)
-	}
-	runsAt = func(int) []map[string]any { return []map[string]any{run(7, realGitHubProbeWorkflowName, "queued", "")} }
-	if _, err := wait(10 * time.Millisecond); !errors.Is(err, errProbeRunIncomplete) {
-		t.Fatalf("queued probe run: err = %v, want errProbeRunIncomplete", err)
 	}
 }
 
@@ -2225,113 +1665,19 @@ func TestLogLeaksSecret(t *testing.T) {
 	}
 }
 
-func TestProbeRunNeedsRefresh(t *testing.T) {
-	now := time.Now()
-	fresh, stale := now.Add(-time.Minute), now.Add(-time.Hour)
-	for _, tc := range []struct {
-		run       probeRun
-		found     bool
-		committed time.Time
-		want      bool
-	}{
-		// No run listed: a just-pushed tip may still get one; a tip
-		// pushed while Actions was off never will, so it is refreshed.
-		{found: false, committed: fresh, want: false},
-		{found: false, committed: stale, want: true},
-		{found: false, committed: now.Add(-probeRunListGrace), want: false},
-		{run: probeRun{Status: "in_progress"}, found: true, committed: stale, want: false},
-		{run: probeRun{Status: "completed", Conclusion: "success"}, found: true, committed: stale, want: false},
-		{run: probeRun{Status: "completed", Conclusion: "failure"}, found: true, committed: fresh, want: true},
-		{run: probeRun{Status: "completed", Conclusion: "cancelled"}, found: true, committed: stale, want: true},
-		// GitHub re-runs a run at most 50 times: a passing run is
-		// refreshed from probeMaxAttempt attempts on, not re-run up to
-		// the limit.
-		{run: probeRun{Status: "completed", Conclusion: "success", RunAttempt: 1}, found: true, committed: stale, want: false},
-		{run: probeRun{Status: "completed", Conclusion: "success", RunAttempt: probeMaxAttempt - 1}, found: true, committed: stale, want: false},
-		{run: probeRun{Status: "completed", Conclusion: "success", RunAttempt: probeMaxAttempt}, found: true, committed: fresh, want: true},
-		{run: probeRun{Status: "completed", Conclusion: "success", RunAttempt: 50}, found: true, committed: stale, want: true},
-		{run: probeRun{Status: "in_progress", RunAttempt: 50}, found: true, committed: stale, want: true},
-	} {
-		if got := probeRunNeedsRefresh(tc.run, tc.found, tc.committed, now); got != tc.want {
-			t.Errorf("probeRunNeedsRefresh(%+v, %v, %s ago) = %v, want %v", tc.run, tc.found, now.Sub(tc.committed), got, tc.want)
-		}
+func githubGraphQL(ctx context.Context, client *http.Client, apiBaseURL, token, query string, vars map[string]any, out any) error {
+	var env struct {
+		Data   json.RawMessage `json:"data"`
+		Errors []struct {
+			Type string `json:"type"`
+		} `json:"errors"`
 	}
-}
-
-// GitHub keeps a run's per-step log files for about an hour after the run
-// ends; afterwards the archive has only "<n>_<job>.txt" and
-// "<job>/system.txt". The real-GitHub test reads either kind of probe run.
-func TestProbeRunLogAges(t *testing.T) {
-	const token = "probe-token"
-	archive := func(names ...string) []byte {
-		var buf bytes.Buffer
-		zw := zip.NewWriter(&buf)
-		for _, name := range names {
-			if _, err := zw.Create(name); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := zw.Close(); err != nil {
-			t.Fatal(err)
-		}
-		return buf.Bytes()
+	if _, err := githubAPIJSON(ctx, client, http.MethodPost, apiBaseURL, token, "/graphql",
+		map[string]any{"query": query, "variables": vars}, http.StatusOK, &env); err != nil {
+		return err
 	}
-	fresh := archive("0_probe.txt", "probe/system.txt", "probe/1_Set up job.txt", "probe/2_Run echo.txt")
-	aged := archive("0_probe.txt", "probe/system.txt")
-	var served []byte
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/repos/o/r/actions/runs/7/logs":
-			if r.Header.Get("Authorization") != "Bearer "+token {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
-			http.Redirect(w, r, srv.URL+"/blob/7.zip", http.StatusFound)
-		case "/blob/7.zip":
-			if r.Header.Get("Authorization") != "" {
-				t.Error("archive download carried Authorization")
-			}
-			_, _ = w.Write(served)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-	client := newGitHubAPIClient()
-	client.Transport = srv.Client().Transport
-	for _, tc := range []struct {
-		archive []byte
-		want    bool
-	}{{fresh, true}, {aged, false}} {
-		served = tc.archive
-		got, err := probeRunHasStepLogs(t.Context(), client, srv.URL, token, "o/r", 7)
-		if err != nil || got != tc.want {
-			t.Fatalf("probeRunHasStepLogs = %v, %v; want %v", got, err, tc.want)
-		}
+	if len(env.Errors) > 0 {
+		return fmt.Errorf("GitHub GraphQL error types %v", env.Errors)
 	}
-
-	steps := []string{"Set up job", `Run echo "gw-canary-probe-$((6*7))"`, "Complete job"}
-	freshOut := "probe\tSet up job\t\uFEFF2026-12-11T12:00:00.0000000Z Current runner version: '2.330.0'\n" +
-		"probe\tRun echo \"gw-canary-probe-$((6*7))\"\t2026-12-11T12:00:02.0000000Z gw-canary-probe-42\n"
-	agedOut := "probe\tUNKNOWN STEP\t\uFEFF2026-12-11T12:00:00.0000000Z Current runner version: '2.330.0'\n" +
-		"probe\tUNKNOWN STEP\t2026-12-11T12:00:02.0000000Z gw-canary-probe-42\n"
-	for _, tc := range []struct {
-		name     string
-		out      string
-		stepLogs bool
-		ok       bool
-	}{
-		{"fresh", freshOut, true, true},
-		{"aged", agedOut, false, true},
-		{"aged output for a fresh archive", agedOut, true, false},
-		{"fresh output for an aged archive", freshOut, false, false},
-		{"empty", "", false, false},
-		{"no marker", "probe\tUNKNOWN STEP\tsomething else\n", false, false},
-		{"unknown step name", "probe\tOther\t2026-12-11T12:00:02.0000000Z gw-canary-probe-42\n", true, false},
-	} {
-		if err := checkProbeRunLog(tc.out, tc.stepLogs, steps); (err == nil) != tc.ok {
-			t.Errorf("%s: checkProbeRunLog = %v, want ok %v", tc.name, err, tc.ok)
-		}
-	}
+	return json.Unmarshal(env.Data, out)
 }

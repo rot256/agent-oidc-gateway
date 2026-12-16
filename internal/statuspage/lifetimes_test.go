@@ -19,7 +19,7 @@ import (
 )
 
 // lifetimePages serves the status pages for a config whose rule for the
-// openai secret has bounds, under Bxtion-wide 12h idle timeout. It
+// openai secret has bounds, under Baxter-wide 12h idle timeout. It
 // returns the service and a signed-in GET of a page.
 func lifetimePages(t *testing.T, bounds config.LifetimeBounds) (*credservice.Manager, func(string) string) {
 	t.Helper()
@@ -96,7 +96,7 @@ func TestApprovalAndSessionPagesShowTheMaximumLifetime(t *testing.T) {
 }
 
 // TestMaximumBelowTheGatewayIdleShowsAFixedGrant renders a grant under a
-// rule with only a 1h maximum, below Bxtion-wide 12h idle timeout: the
+// rule with only a 1h maximum, below Baxter-wide 12h idle timeout: the
 // grant ends 1h after approval however it is used, so both pages show it
 // as fixed, not as extending on use.
 func TestMaximumBelowTheGatewayIdleShowsAFixedGrant(t *testing.T) {

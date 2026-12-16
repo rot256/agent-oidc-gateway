@@ -10,7 +10,7 @@ import (
 
 const checkContexts = `contexts { nodes { __typename
 	... on StatusContext { id context state targetUrl createdAt description }
-	... on CheckRun { id name checkSuite { workflowRun { workflow { name } } }
+	... on CheckRun { id name checkSuite { workflowRun { event workflow { name } } }
 		status conclusion startedAt completedAt detailsUrl }
 } }`
 
@@ -33,6 +33,7 @@ type viewCheck struct {
 	ID         string `json:"id"`
 	CheckSuite *struct {
 		WorkflowRun *struct {
+			Event    string `json:"event"`
 			Workflow *struct {
 				Name string `json:"name"`
 			} `json:"workflow"`
@@ -96,8 +97,12 @@ func (r *viewReader) statusChecks(initial headChecks, head string) ([]api.CheckC
 	}
 	out := make([]api.CheckContext, 0, len(checks))
 	for _, c := range checks {
-		if c.CheckRun != nil && c.CheckSuite != nil && c.CheckSuite.WorkflowRun != nil && c.CheckSuite.WorkflowRun.Workflow != nil {
-			c.WorkflowName = &c.CheckSuite.WorkflowRun.Workflow.Name
+		if c.CheckRun != nil && c.CheckSuite != nil && c.CheckSuite.WorkflowRun != nil {
+			run := c.CheckSuite.WorkflowRun
+			c.WorkflowEvent = run.Event
+			if run.Workflow != nil {
+				c.WorkflowName = &run.Workflow.Name
+			}
 		}
 		out = append(out, c.CheckContext)
 	}

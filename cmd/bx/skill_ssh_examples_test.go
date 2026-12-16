@@ -48,7 +48,7 @@ func TestSkillSSHExamplesRunAsWritten(t *testing.T) {
 		args := splitLikeShell(t, sh, line)
 		inv := gwclient.ClassifySSHArgs(args, getenv)
 		if inv.Action != gwclient.SSHActionGateway {
-			t.Errorf("ssh.md:%d: gw ssh %s is not a Bxtion invocation (%v)", c.no, line, inv.Err)
+			t.Errorf("ssh.md:%d: gw ssh %s is not a Baxter invocation (%v)", c.no, line, inv.Err)
 			continue
 		}
 		// The remote words are what follows the destination.

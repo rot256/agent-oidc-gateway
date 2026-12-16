@@ -9,7 +9,7 @@ import (
 )
 
 // denied lists words that must never appear in either list: words that are
-// offensive alone or as slang, and words that name a git concept, a Bxtion
+// offensive alone or as slang, and words that name a git concept, a Baxter
 // role or a fixed name the tests use, which would make a name misleading.
 var denied = []string{
 	"admin", "agent", "ape", "ass", "bitch", "bot", "branch", "canary", "client",

@@ -102,11 +102,11 @@ func TestStoredCreatorLifetime(t *testing.T) {
 		extra  string
 		want   GrantLifetime
 	}{
-		{"defaults without a Bxtion maximum", "", "", GrantLifetime{Idle: 30 * day}},
-		{"max from Bxtion-wide maximum", "  max: 60d\n", "", GrantLifetime{Idle: 30 * day, Max: 60 * day}},
-		{"a shorter Bxtion maximum makes it fixed", "  max: 7d\n", "", GrantLifetime{Max: 7 * day}},
+		{"defaults without a Baxter maximum", "", "", GrantLifetime{Idle: 30 * day}},
+		{"max from Baxter-wide maximum", "  max: 60d\n", "", GrantLifetime{Idle: 30 * day, Max: 60 * day}},
+		{"a shorter Baxter maximum makes it fixed", "  max: 7d\n", "", GrantLifetime{Max: 7 * day}},
 		{"own idle", "  max: 7d\n", "tokenize:\n  lifetimes:\n    idle: 1d\n", GrantLifetime{Idle: day, Max: 7 * day}},
-		{"own max overrides Bxtion maximum", "  max: 7d\n", "tokenize:\n  lifetimes:\n    max: 90d\n", GrantLifetime{Idle: 30 * day, Max: 90 * day}},
+		{"own max overrides Baxter maximum", "  max: 7d\n", "tokenize:\n  lifetimes:\n    max: 90d\n", GrantLifetime{Idle: 30 * day, Max: 90 * day}},
 		{"own idle and max", "", "tokenize:\n  lifetimes: {idle: 2h, max: 1d}\n", GrantLifetime{Idle: 2 * time.Hour, Max: day}},
 	} {
 		raw := storedTestConfig(t, "", "", tc.global+tc.extra)

@@ -722,7 +722,7 @@ func startRealAPITestServer(t *testing.T, baseNow time.Time) *realAPITestServer 
 }
 
 // startRealAPITestServerWith is startRealAPITestServer with policy changed
-// by configure (when not nil) before Bxtion starts.
+// by configure (when not nil) before Baxter starts.
 func startRealAPITestServerWith(t *testing.T, baseNow time.Time, configure func(*config.Config)) *realAPITestServer {
 	t.Helper()
 
@@ -810,7 +810,7 @@ func startRealAPITestServerWith(t *testing.T, baseNow time.Time, configure func(
 		},
 		GitHub: githubpolicy.GitHubConfig{
 			Identity: githubpolicy.GitIdentity{
-				Name:  "Bxtion Signer",
+				Name:  "Baxter Signer",
 				Email: "signer@example.com",
 			},
 			Repos: map[string]githubpolicy.RepoPolicy{
@@ -1358,7 +1358,7 @@ func TestInitTransportProbeErrorPreservesTypedCause(t *testing.T) {
 		t.Fatalf("first Init: %v", err)
 	}
 
-	// Shut down Bxtion so re-Init's mTLS probe fails with a transport dial error (ECONNREFUSED).
+	// Shut down Baxter so re-Init's mTLS probe fails with a transport dial error (ECONNREFUSED).
 	gw.server.Close()
 
 	_, err := Init(t.Context(), InitOptions{
@@ -1367,7 +1367,7 @@ func TestInitTransportProbeErrorPreservesTypedCause(t *testing.T) {
 		Now:    gw.Now,
 	})
 	if err == nil {
-		t.Fatal("re-Init with stopped Bxtion succeeded, want transport probe error")
+		t.Fatal("re-Init with stopped Baxter succeeded, want transport probe error")
 	}
 	if !errors.Is(err, syscall.ECONNREFUSED) {
 		t.Fatalf("re-Init transport probe error = %v; errors.Is(err, syscall.ECONNREFUSED) = false, want true", err)
@@ -1391,13 +1391,13 @@ func TestWaitPendingMissingIDIsProtocolError(t *testing.T) {
 
 func TestRemovedDiffCredentialCodeUsesGenericError(t *testing.T) {
 	err := &RemoteAPIError{Status: http.StatusUnprocessableEntity, RawCode: "diff_contains_credentials"}
-	if got := err.Error(); got != "Bxtion error (422 diff_contains_credentials)" {
+	if got := err.Error(); got != "Baxter error (422 diff_contains_credentials)" {
 		t.Fatalf("unknown diff error = %q, want the generic unknown-code form", got)
 	}
 }
 
 // GET /gw/v1/logs can return 32 MiB, which needs more than the 30-second
-// control timeout on a slow link; its client allows Bxtion's transfer
+// control timeout on a slow link; its client allows Baxter's transfer
 // timeout, and no more than a bounded margin beyond it.
 func TestGetLogsAllowsLongTransfer(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC))
@@ -1427,7 +1427,7 @@ func TestGetLogsAllowsLongTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 	if client.Timeout < enrollproto.LogsTransferTimeout || client.Timeout > enrollproto.LogsTransferTimeout+time.Minute {
-		t.Fatalf("logs client timeout = %v, want at least Bxtion's %v and at most a minute more", client.Timeout, enrollproto.LogsTransferTimeout)
+		t.Fatalf("logs client timeout = %v, want at least Baxter's %v and at most a minute more", client.Timeout, enrollproto.LogsTransferTimeout)
 	}
 	if sess.HTTPClient.Timeout >= enrollproto.LogsTransferTimeout {
 		t.Fatalf("control client timeout = %v; only the logs client may wait that long", sess.HTTPClient.Timeout)

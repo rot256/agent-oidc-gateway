@@ -18,8 +18,8 @@ func TestFormatClientErrorShowsGitSigningErrors(t *testing.T) {
 	}{
 		{"missing_grant", &MissingSignCommitGrantError{Operation: "commit signing"}},
 		{"missing_tag_grant", &MissingSignTagGrantError{Operation: "tag signing"}},
-		{"identity_mismatch", &CommitIdentityMismatchError{WantName: "Bxtion Signer", WantEmail: "signer@example.com"}},
-		{"tag_identity_mismatch", &TagIdentityMismatchError{WantName: "Bxtion Signer", WantEmail: "signer@example.com"}},
+		{"identity_mismatch", &CommitIdentityMismatchError{WantName: "Baxter Signer", WantEmail: "signer@example.com"}},
+		{"tag_identity_mismatch", &TagIdentityMismatchError{WantName: "Baxter Signer", WantEmail: "signer@example.com"}},
 		{"not_configured", &SigningNotConfiguredError{}},
 		{"not_configured_tag", &SigningNotConfiguredError{Tag: true}},
 		{"invalid_key", &InvalidGatewaySigningKeyError{}},
@@ -63,7 +63,7 @@ func TestFormatClientErrorShowsGitSigningSentinels(t *testing.T) {
 
 func TestFormatClientErrorShowsWaitProtocolErrors(t *testing.T) {
 	protoErr := fmt.Errorf("wait: %w", &ProtocolError{Problem: "pending request is missing pending_id"})
-	if got, want := FormatClientError(protoErr), "invalid Bxtion response: pending request is missing pending_id"; got != want {
+	if got, want := FormatClientError(protoErr), "invalid Baxter response: pending request is missing pending_id"; got != want {
 		t.Fatalf("FormatClientError(protocol) = %q, want %q", got, want)
 	}
 	gone := fmt.Errorf("wait: %w", ErrPendingRequestGone)

@@ -1,0 +1,76 @@
+# Hardened systemd unit for Baxter. See docs/deploy.md, section 5.
+# Install as /etc/systemd/system/baxter.service and replace the REPLACE_ME_*
+# recipients. Check it with: systemd-analyze security baxter.service
+
+[Unit]
+Description=Baxter
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Dedicated system user; /etc/baxter/baxter.sops.yaml and the TLS files
+# under /etc/baxter/tls/ are owned by root:baxter with mode 0640.
+User=baxter
+Group=baxter
+# /etc/baxter is read-only. Initialize the durable namespace below /var/lib/baxter.
+ConfigurationDirectory=baxter
+ConfigurationDirectoryMode=0755
+StateDirectory=baxter
+StateDirectoryMode=0700
+UMask=0077
+# Unlock in the owner UI using the passphrase for age-identity.
+ExecStart=/usr/local/bin/baxter \
+  -config /etc/baxter/baxter.sops.yaml \
+  -allowed-recipients age1REPLACE_ME_BAXTER_AGE_PUBLIC_KEY
+# Reloads the encrypted config and the TLS certificate files.
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+
+# Keep decrypted secrets out of swap and core dumps.
+MemorySwapMax=0
+LimitCORE=0
+
+# The listeners use unprivileged ports (8443, 8444), so the service
+# needs no capabilities. To bind a port below 1024, set both of these to
+# CAP_NET_BIND_SERVICE.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+
+# Filesystem: everything read-only except the state directory and a private
+# /tmp.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+
+# Kernel and host.
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+PrivateIPC=yes
+RemoveIPC=yes
+
+# TCP for the listeners and identity provider.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+# Baxter does not need writable executable memory.
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

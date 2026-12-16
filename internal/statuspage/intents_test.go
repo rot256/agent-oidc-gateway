@@ -13,6 +13,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
@@ -120,12 +121,12 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 	}
 
 	// 3. Trigger an automatic grant via fake Jev.
-	reqRes, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
-		Identity: id,
-		Pairs:    []credservice.PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-	})
-	if err != nil || !reqRes.GrantedImmediately {
-		t.Fatalf("RequestAccess under approved intent: res=%+v err=%v", reqRes, err)
+	pair, err := grants.ParsePair("github:contents:read", "acme/app", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Authorize(t.Context(), id, pair); err != nil {
+		t.Fatal(err)
 	}
 
 	// 4. GET / (Active Agents) shows active intent, cache count, Clear Cache, Revoke Intent,
@@ -223,7 +224,7 @@ func TestIntentApprovalHidesCeilingAndChecksAuthz(t *testing.T) {
 	cfg.Deciders = map[string]config.DeciderConfig{
 		"jev-main": {Kind: config.DeciderKindJev, Endpoint: jevSrv.URL + "/v1/systemone", Model: "systemone-v1", APIKey: secret.New("jev-key")},
 	}
-	cfg.CredentialGroups["auto-gh"] = []string{"github:contents:read acme/*", "github:pull-requests:write acme/*", "github:token"}
+	cfg.CredentialGroups["auto-gh"] = []string{"github:contents:read acme/*", "github:pull-requests:write acme/*", "github:full"}
 	cfg.Access["auto-gh"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true, Decider: "jev-main"}
 
 	var logBuf bytes.Buffer
@@ -291,7 +292,7 @@ func TestIntentApprovalHidesCeilingAndChecksAuthz(t *testing.T) {
 		"ceiling-list",
 		"GitHub PR:Write",
 		"Can approve pull requests.",
-		"GitHub:Token",
+		"GitHub:Full",
 		"github:contents:read acme/*",
 	} {
 		if strings.Contains(body, forbid) {

@@ -149,13 +149,13 @@ func TestRenewalWarningScrubsMultilineSecret(t *testing.T) {
 		t.Fatalf("OpenGatewaySession advisory renewal: %v", err)
 	}
 	_ = sess.Close()
-	if !strings.Contains(warnBuf.String(), "warning: certificate renewal failed (Bxtion error (503 store_unavailable): Bxtion namespace store is unavailable)") {
+	if !strings.Contains(warnBuf.String(), "warning: certificate renewal failed (Baxter error (503 store_unavailable): Baxter namespace store is unavailable)") {
 		t.Fatalf("unexpected renewal warning: %q", warnBuf.String())
 	}
 
 	// FormatClientError never reveals raw transport or syscall error strings.
 	const rawCanary = "secret-url-or-path-canary"
-	if got := FormatClientError(&url.Error{Op: "Get", URL: "https://gw/" + rawCanary, Err: errors.New(rawCanary)}); strings.Contains(got, rawCanary) || got != "could not reach Bxtion" {
+	if got := FormatClientError(&url.Error{Op: "Get", URL: "https://gw/" + rawCanary, Err: errors.New(rawCanary)}); strings.Contains(got, rawCanary) || got != "could not reach Baxter" {
 		t.Fatalf("FormatClientError(url.Error) = %q", got)
 	}
 	if got := FormatClientError(errors.New("unexpected " + rawCanary)); strings.Contains(got, rawCanary) {

@@ -99,7 +99,7 @@ func (e *RepoLookupStatusError) Unwrap() error {
 }
 
 // ErrRepoLookupRefused marks a repository lookup GitHub refused with 403
-// for a reason other than a rate limit: Bxtion's credential lacks
+// for a reason other than a rate limit: Baxter's credential lacks
 // access, or GitHub applies a secondary limit it signals without headers.
 // Retrying at once does not help. A RepoLookupStatusError for status 403
 // matches it.
@@ -123,7 +123,7 @@ type RepoIdentity struct {
 // GitHub does, to its immutable ID and optional default branch name.
 type RepoIdentityResolver func(context.Context, string) (RepoIdentity, error)
 
-// NewRepoResolver uses Bxtion's GitHub REST credentials and never follows
+// NewRepoResolver uses Baxter's GitHub REST credentials and never follows
 // redirects. A moved repository is not the requested resource.
 func NewRepoResolver(cfg GitHubConfig) RepoResolver {
 	resolve := NewRepoIdentityResolver(cfg, nil)

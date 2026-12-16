@@ -2,6 +2,7 @@ package credservice
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/decider"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
@@ -52,7 +54,26 @@ func (e *AutoDecideRateLimitError) Error() string {
 	return fmt.Sprintf("Automatic decider is rate limited, retry after %d s.", e.RetryAfterSeconds())
 }
 
+type toolOperationKey struct{}
+type toolOperation struct{ name, dispatch string }
+
+// WithGitHubOperation records the proxy's validated plan, never client-supplied metadata.
+func WithGitHubOperation(ctx context.Context, name string, workflow *decider.Workflow) context.Context {
+	op := toolOperation{name: name}
+	if workflow != nil {
+		data, _ := json.Marshal(workflow)
+		op.dispatch = string(data)
+	}
+	return context.WithValue(ctx, toolOperationKey{}, op)
+}
+
+func operationFrom(ctx context.Context) toolOperation {
+	op, _ := ctx.Value(toolOperationKey{}).(toolOperation)
+	return op
+}
+
 type decisionCacheKey struct {
+	operation          toolOperation
 	permission         string
 	target             string
 	description        string
@@ -103,6 +124,7 @@ func (c *memoryCore) credentialDescriptionLocked(ps pairWithSpec) string {
 
 func (c *memoryCore) decisionCacheKeyLocked(ps pairWithSpec) decisionCacheKey {
 	return decisionCacheKey{
+		operation:          ps.operation,
 		permission:         ps.pair.Permission,
 		target:             ps.pair.Target.String(),
 		description:        c.credentialDescriptionLocked(ps),
@@ -462,6 +484,9 @@ func (it *intentState) use(s *sessionState, now time.Time) {
 		s.lastUsedAt.record(now)
 	}
 	it.lastUsedAt.record(now)
+	if s != nil && s.approvalsDirty != nil && it.refreshable {
+		s.approvalsDirty.Store(true)
+	}
 }
 
 func (it *intentState) isLive(now time.Time) bool {
@@ -786,6 +811,7 @@ func (c *memoryCore) revokeIntentLocked(s *sessionState, it *intentState) {
 		it.expiryTimer.Stop()
 		it.expiryTimer = nil
 	}
+	c.approvalsDirty.Store(true)
 	it.revoked = true
 	it.cacheGen++
 	clear(it.cache)
@@ -844,6 +870,7 @@ func (c *memoryCore) pruneIntentsLocked(s *sessionState, now time.Time) {
 			it.expiryTimer.Stop()
 			it.expiryTimer = nil
 		}
+		c.approvalsDirty.Store(true)
 		it.revoked = true
 		it.cacheGen++
 		clear(it.cache)
@@ -863,6 +890,7 @@ func (c *memoryCore) revokeAllSessionIntentsLocked(s *sessionState) {
 			it.expiryTimer.Stop()
 			it.expiryTimer = nil
 		}
+		c.approvalsDirty.Store(true)
 		it.revoked = true
 		it.cacheGen++
 		clear(it.cache)
@@ -1045,7 +1073,7 @@ func (c *memoryCore) installApprovedIntentLocked(s *sessionState, pr *pendingReq
 // it, requiring BOTH the approved config snapshot at approval time (so reloads
 // can never widen an approved intent) and the current live config to allow it.
 func (c *memoryCore) autoPolicyForIntentLocked(it *intentState, terms config.ApprovalPair) (config.AutoPolicy, bool) {
-	if it == nil || it.approvedCfg == nil {
+	if it == nil || it.approvedCfg == nil || (terms.Pair.Permission == githubpolicy.PermActionsWrite && pairBackingChanged(terms.Pair, it.approvedCfg, c.cfg)) {
 		return config.AutoPolicy{}, false
 	}
 	if _, ok := it.approvedCfg.AutoPolicyForApprover(terms, it.approvedBy, it.approverGroups); !ok {
@@ -1140,16 +1168,38 @@ func (c *memoryCore) findEligibleIntentLocked(s *sessionState, terms config.Appr
 // only the approved intent text, the permission and canonical target (omitted
 // for stored secrets), the requesting agent's gateway-allocated ID, any
 // credential description, and resource qualifiers (Hetzner scope, Cloudflare
-// resource). Bxtion enforces the rule ceiling and all lifetime, refresh,
+// resource). Baxter enforces the rule ceiling and all lifetime, refresh,
 // redemption-budget, and AWS source-IP constraints itself.
 func (c *memoryCore) buildDeciderInputLocked(it *intentState, ps pairWithSpec, agentName string) decider.Input {
 	target := ps.pair.Target.String()
 	if ps.pair.Target.Kind == grants.TargetStoredSecret {
 		target = ""
 	}
+	operation := ps.operation.name
+	if operation == "" {
+		operation = ps.pair.Permission
+	}
+	authority := ps.pair.Permission
+	for _, cap := range PermissionCapabilities(true, nil) {
+		if cap.Permission == ps.pair.Permission {
+			authority = cap.Description
+			break
+		}
+	}
+	var workflow json.RawMessage
+	if ps.pair.Permission == githubpolicy.PermActionsWrite {
+		authority = "Rerun workflows and failed jobs, and read Actions"
+	}
+	if ps.operation.dispatch != "" {
+		workflow = json.RawMessage(ps.operation.dispatch)
+		authority = "Dispatch only this workflow with the specified ref and inputs"
+	}
 	return decider.Input{
 		Intent: it.text,
 		Request: decider.RequestInfo{
+			Operation:          operation,
+			Authority:          authority,
+			Workflow:           workflow,
 			Permission:         ps.pair.Permission,
 			Target:             target,
 			Description:        c.credentialDescriptionLocked(ps),
@@ -1216,40 +1266,6 @@ func classifyDecisionAuditLabel(res decider.Result, err error) AutoDecisionLabel
 	return AutoDecisionDeny
 }
 
-const (
-	// explicitDeciderRequestReserve leaves headroom before a bounded HTTP
-	// request deadline (such as POST /gw/v1/requests's 25s timeout) so
-	// post-unlock validation, fallback/pending-request creation, and writing
-	// the HTTP response finish before the request context expires.
-	explicitDeciderRequestReserve = 3 * time.Second
-
-	// minExplicitDeciderBudget is the floor on remaining budget (after
-	// subtracting explicitDeciderRequestReserve) needed to start a decider
-	// call or wait on an in-flight call on the explicit bx add path. Effective
-	// minimum is max(3s, min(5s, deciderTimeout/4)) so calls do not start and
-	// burn a rate-limit slot with only ~1s left, while still allowing long
-	// configured timeouts (up to 120s) to run inside the 22s effective budget.
-	minExplicitDeciderBudget    = 3 * time.Second
-	maxMinExplicitDeciderBudget = 5 * time.Second
-)
-
-func explicitDeciderCallContext(ctx context.Context, deciderTimeout time.Duration) (context.Context, context.CancelFunc, bool) {
-	dl, hasDeadline := ctx.Deadline()
-	if !hasDeadline {
-		return ctx, func() {}, true
-	}
-	minBudget := minExplicitDeciderBudget
-	if frac := deciderTimeout / 4; frac > minBudget {
-		minBudget = min(frac, maxMinExplicitDeciderBudget)
-	}
-	budgetDeadline := dl.Add(-explicitDeciderRequestReserve)
-	if time.Until(budgetDeadline) < minBudget {
-		return nil, nil, false
-	}
-	callCtx, cancel := context.WithDeadline(ctx, budgetDeadline)
-	return callCtx, cancel, true
-}
-
 type autoDecisionGrantMeta struct {
 	intentID       string
 	intentApprover string
@@ -1259,9 +1275,6 @@ type autoDecisionGrantMeta struct {
 	deciderName    string
 	model          string
 	confidence     *float64
-	fingerprint    string
-	cacheGen       uint64
-	fromCache      bool
 }
 
 func (c *memoryCore) installAutoIntentGrantLocked(s *sessionState, ps pairWithSpec, binding repoBinding, grantID string, meta autoDecisionGrantMeta, now time.Time) *grantState {
@@ -1297,6 +1310,7 @@ func (c *memoryCore) installAutoIntentGrantLocked(s *sessionState, ps pairWithSp
 		approverIssuer:        meta.approverIssuer,
 		approverSub:           meta.approverSub,
 		autoIntentID:          meta.intentID,
+		dispatch:              ps.operation.dispatch,
 		autoDecider:           meta.deciderName,
 		autoModel:             meta.model,
 		autoConfidence:        confCopy,
@@ -1363,381 +1377,6 @@ func (c *memoryCore) installAutoIntentGrantLocked(s *sessionState, ps pairWithSp
 	return g
 }
 
-type autoEvalKind int
-
-const (
-	autoOutcomeNoIntent autoEvalKind = iota
-	autoOutcomeHeld
-	autoOutcomeApproved
-	autoOutcomeDenied
-	autoOutcomeStale
-)
-
-type autoEvalOutcome struct {
-	kind        autoEvalKind
-	grant       *grantState
-	meta        autoDecisionGrantMeta
-	clampedSpec pairGrantSpec
-	policy      config.AutoPolicy
-	unlocked    bool
-	rateLimited bool
-	retryAfter  time.Duration
-}
-
-// decideExplicitPairLocked evaluates one explicit bx add pair under an active
-// approved intent, enforcing B3 (lifetime clamping & terms), B4 (non-widening
-// ceiling intersection), and B5 (singleflight, concurrency=1 per intent,
-// per-intent rate limit, and denial cache). Must be called with c.mu
-// held; may release and reacquire c.mu while waiting or calling the decider.
-func (c *memoryCore) decideExplicitPairLocked(
-	ctx context.Context,
-	identity Identity,
-	fence *requestFence,
-	cfg *config.Config,
-	sPtr **sessionState,
-	ps pairWithSpec,
-	binding repoBinding,
-	nowPtr *time.Time,
-) (autoEvalOutcome, error) {
-	id := identity.ID()
-	unlocked := false
-	for {
-		now := *nowPtr
-		s := *sPtr
-		if s == nil || len(s.intentOrder) == 0 {
-			return autoEvalOutcome{kind: autoOutcomeNoIntent, unlocked: unlocked}, nil
-		}
-		if ps.pair.Target.Kind == grants.TargetStoredSecret && c.stored[ps.pair.Target.Secret] == nil {
-			return autoEvalOutcome{kind: autoOutcomeStale, unlocked: unlocked}, nil
-		}
-		key := c.decisionCacheKeyLocked(ps)
-		if unlocked {
-			if held, _ := c.requestCoverageLocked(s, ps, now, binding.id); held != nil {
-				return autoEvalOutcome{kind: autoOutcomeHeld, grant: held, unlocked: true}, nil
-			}
-		}
-		terms := ps.approvalPair()
-		it, pol, fp, clampedSpec, cached := c.findEligibleIntentLocked(s, terms, ps, now)
-		if it == nil {
-			return autoEvalOutcome{kind: autoOutcomeNoIntent, unlocked: unlocked}, nil
-		}
-		clampedPS := ps
-		clampedPS.spec = clampedSpec
-		if cached != nil {
-			it.use(s, now)
-			if updated, ok := clampAutoGrantSpec(ps.spec, it.expiry(), now); ok {
-				clampedSpec = updated
-			}
-			meta := autoDecisionGrantMeta{
-				intentID:       it.id,
-				intentApprover: it.approvedBy,
-				approverGroups: slices.Clone(it.approverGroups),
-				approverIssuer: it.approverIssuer,
-				approverSub:    it.approverSub,
-				deciderName:    cached.decider,
-				model:          cached.model,
-				confidence:     cached.confidence,
-				fingerprint:    fp,
-				cacheGen:       it.cacheGen,
-				fromCache:      true,
-			}
-			return autoEvalOutcome{kind: autoOutcomeApproved, meta: meta, clampedSpec: clampedSpec, policy: pol, unlocked: unlocked}, nil
-		}
-		if denied, hit := it.lookupDenyCacheLocked(key, fp, now); hit {
-			it.use(s, now)
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, DecidedByCache, denied.reason, denied.model, denied.confidence, pol.Fallback)
-			return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
-		}
-		deciderTimeout := config.DefaultDeciderTimeout
-		if dCfg, ok := c.cfg.Deciders[pol.Decider]; ok {
-			deciderTimeout = dCfg.EffectiveTimeout()
-		}
-		if flight := it.inflight[key]; flight != nil && flight.fingerprint == fp {
-			waitCtx, cancelWait, hasBudget := explicitDeciderCallContext(ctx, deciderTimeout)
-			if !hasBudget {
-				c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, DecidedByBudget, AutoDecisionTimeout, "", nil, pol.Fallback)
-				return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
-			}
-			waitCh := flight.done
-			intentID := it.id
-			unlocked = true
-			c.unlock()
-			waitTimedOut := false
-			select {
-			case <-waitCh:
-			case <-waitCtx.Done():
-				select {
-				case <-waitCh:
-				default:
-					waitTimedOut = true
-				}
-			}
-			cancelWait()
-			c.mu.Lock()
-			if err := c.refreshExplicitAfterUnlockLocked(ctx, identity, fence, cfg, id, sPtr, nowPtr); err != nil {
-				return autoEvalOutcome{unlocked: true}, err
-			}
-			if waitTimedOut {
-				now = *nowPtr
-				s = *sPtr
-				if s != nil {
-					if itNow := s.intents[intentID]; itNow.isLive(now) {
-						c.auditAutoDecisionLocked(s.id, s.client, itNow.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, DecidedByBudget, AutoDecisionTimeout, "", nil, pol.Fallback)
-					}
-				}
-				return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: true}, nil
-			}
-			continue
-		}
-		if it.callActive {
-			waitCtx, cancelWait, hasBudget := explicitDeciderCallContext(ctx, deciderTimeout)
-			if !hasBudget {
-				c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, DecidedByBudget, AutoDecisionTimeout, "", nil, pol.Fallback)
-				return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
-			}
-			waitCh := it.callDone
-			intentID := it.id
-			unlocked = true
-			c.unlock()
-			waitTimedOut := false
-			select {
-			case <-waitCh:
-			case <-waitCtx.Done():
-				select {
-				case <-waitCh:
-				default:
-					waitTimedOut = true
-				}
-			}
-			cancelWait()
-			c.mu.Lock()
-			if err := c.refreshExplicitAfterUnlockLocked(ctx, identity, fence, cfg, id, sPtr, nowPtr); err != nil {
-				return autoEvalOutcome{unlocked: true}, err
-			}
-			if waitTimedOut {
-				now = *nowPtr
-				s = *sPtr
-				if s != nil {
-					if itNow := s.intents[intentID]; itNow.isLive(now) {
-						c.auditAutoDecisionLocked(s.id, s.client, itNow.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, DecidedByBudget, AutoDecisionTimeout, "", nil, pol.Fallback)
-					}
-				}
-				return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: true}, nil
-			}
-			continue
-		}
-		if ok, retryAfter := it.allowDeciderCallLocked(now, pol.MaxCallsPerMinute); !ok {
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, DecidedByRateLimit, AutoDecisionRateLimited, "", nil, pol.Fallback)
-			return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked, rateLimited: true, retryAfter: retryAfter}, nil
-		}
-		decClient := c.deciders[pol.Decider]
-		if decClient == nil {
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, DecidedByDecider, AutoDecisionError, "", nil, pol.Fallback)
-			return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return autoEvalOutcome{unlocked: unlocked}, err
-		}
-		callCtx, cancelCall, hasBudget := explicitDeciderCallContext(ctx, deciderTimeout)
-		if !hasBudget {
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, DecidedByBudget, AutoDecisionTimeout, "", nil, pol.Fallback)
-			return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: unlocked}, nil
-		}
-
-		// Acquire per-intent concurrency slot and singleflight entry.
-		it.callTimes = append(it.callTimes, now)
-		it.callActive = true
-		callDone := make(chan struct{})
-		it.callDone = callDone
-		flight := &inflightDecision{done: make(chan struct{}), fingerprint: fp}
-		if it.inflight == nil {
-			it.inflight = make(map[decisionCacheKey]*inflightDecision)
-		}
-		it.inflight[key] = flight
-		cacheGenBefore := it.cacheGen
-		sessionID := s.id
-		sessionClient := s.client
-		intentID := it.id
-		input := c.buildDeciderInputLocked(it, clampedPS, identity.principal().Name())
-		unlocked = true
-		c.unlock()
-
-		res, callErr := decClient.Decide(callCtx, input, decider.Options{MinConfidence: pol.MinConfidence})
-		callCtxErr := callCtx.Err()
-		cancelCall()
-
-		c.mu.Lock()
-		releaseFlight := func() {
-			if it.inflight[key] == flight {
-				delete(it.inflight, key)
-			}
-			close(flight.done)
-			if it.callDone == callDone {
-				it.callActive = false
-				it.callDone = nil
-			}
-			close(callDone)
-		}
-		if callErr != nil && errors.Is(callCtxErr, context.DeadlineExceeded) && ctx.Err() == nil {
-			var ce *decider.CallError
-			if !errors.As(callErr, &ce) || ce.Kind != decider.ErrKindTimeout {
-				callErr = &decider.CallError{Kind: decider.ErrKindTimeout, Err: callErr}
-			}
-		}
-		label := classifyDecisionAuditLabel(res, callErr)
-		var confCopy *float64
-		if res.Confidence != nil {
-			v := *res.Confidence
-			confCopy = &v
-		}
-		auditFallback := pol.Fallback
-		if callErr == nil && res.Approved {
-			auditFallback = ""
-		}
-		// Audit the completed decider call before post-unlock refresh/stale
-		// checks can return an error (including reload, fence, or parent
-		// context cancellation).
-		c.auditAutoDecisionLocked(sessionID, sessionClient, intentID, ps.pair.Permission, ps.pair.Target.String(), pol.Decider, DecidedByDecider, label, res.Model, confCopy, auditFallback)
-
-		if err := c.refreshExplicitAfterUnlockLocked(ctx, identity, fence, cfg, id, sPtr, nowPtr); err != nil {
-			releaseFlight()
-			return autoEvalOutcome{unlocked: true}, err
-		}
-		now = *nowPtr
-		s = *sPtr
-		var itNow *intentState
-		if s != nil {
-			itNow = s.intents[intentID]
-		}
-		if !itNow.isLive(now) || itNow.cacheGen != cacheGenBefore || c.autoRuleFingerprintLocked(itNow, terms) != fp {
-			releaseFlight()
-			return autoEvalOutcome{kind: autoOutcomeStale, policy: pol, unlocked: true}, nil
-		}
-		if ps.pair.Target.Kind == grants.TargetStoredSecret && c.stored[ps.pair.Target.Secret] == nil {
-			releaseFlight()
-			return autoEvalOutcome{kind: autoOutcomeStale, policy: pol, unlocked: true}, nil
-		}
-		itNow.use(s, now)
-		reclampedSpec, ok := clampAutoGrantSpec(ps.spec, itNow.expiry(), now)
-		if !ok {
-			releaseFlight()
-			return autoEvalOutcome{kind: autoOutcomeStale, policy: pol, unlocked: true}, nil
-		}
-
-		if callErr == nil && res.Approved {
-			itNow.putCacheLocked(key, cachedDecision{
-				pair:        ps.pair,
-				decider:     pol.Decider,
-				model:       res.Model,
-				confidence:  confCopy,
-				fingerprint: fp,
-				decidedAt:   now,
-				expiresAt:   cacheExpiry(pol.ApprovalCache, now),
-			}, now)
-			delete(itNow.denyCache, key)
-			meta := autoDecisionGrantMeta{
-				intentID:       itNow.id,
-				intentApprover: itNow.approvedBy,
-				approverGroups: slices.Clone(itNow.approverGroups),
-				approverIssuer: itNow.approverIssuer,
-				approverSub:    itNow.approverSub,
-				deciderName:    pol.Decider,
-				model:          res.Model,
-				confidence:     confCopy,
-				fingerprint:    fp,
-				cacheGen:       itNow.cacheGen,
-			}
-			releaseFlight()
-			return autoEvalOutcome{kind: autoOutcomeApproved, meta: meta, clampedSpec: reclampedSpec, policy: pol, unlocked: true}, nil
-		}
-
-		if label.cacheable() {
-			itNow.putDenyCacheLocked(key, cachedDenial{
-				fingerprint: fp,
-				reason:      label,
-				decider:     pol.Decider,
-				model:       res.Model,
-				confidence:  confCopy,
-				expiresAt:   cacheExpiry(pol.DenialCache, now),
-			}, now)
-		}
-		releaseFlight()
-		return autoEvalOutcome{kind: autoOutcomeDenied, policy: pol, unlocked: true}, nil
-	}
-}
-
-func (c *memoryCore) refreshExplicitAfterUnlockLocked(
-	ctx context.Context,
-	identity Identity,
-	fence *requestFence,
-	cfg *config.Config,
-	id string,
-	sPtr **sessionState,
-	nowPtr *time.Time,
-) error {
-	now := c.now().UTC()
-	*nowPtr = now
-	if err := c.checkIdentityLocked(identity, now); err != nil {
-		return err
-	}
-	if cfg != c.cfg || c.operations[id] != fence {
-		return errOperationFenced
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	s := c.active[id]
-	if s != nil && !c.pruneSessionLocked(s, now) {
-		s = nil
-	}
-	*sPtr = s
-	return nil
-}
-
-// validateAutoBatchLocked re-verifies every auto-approved pair in the batch
-// (both cached and freshly decided) under a single lock acquisition right
-// before installing any grants (B1). If any intent was revoked, expired, had
-// its cache cleared, or narrowed its rule ceiling, returns false so nothing is
-// issued and the batch is re-evaluated.
-func (c *memoryCore) validateAutoBatchLocked(s *sessionState, specs []requestPair, autoIntentMeta map[int]autoDecisionGrantMeta, clampedSpecs map[int]pairGrantSpec, now time.Time) bool {
-	if len(autoIntentMeta) == 0 {
-		return true
-	}
-	if s == nil {
-		return false
-	}
-	for i, meta := range autoIntentMeta {
-		item := specs[i]
-		it := s.intents[meta.intentID]
-		if !it.isLive(now) || it.cacheGen != meta.cacheGen {
-			return false
-		}
-		terms := item.approvalPair()
-		if _, ok := c.autoPolicyForIntentLocked(it, terms); !ok {
-			return false
-		}
-		if c.autoRuleFingerprintLocked(it, terms) != meta.fingerprint {
-			return false
-		}
-		cs, ok := clampAutoGrantSpec(item.spec, it.expiryOnUse(now), now)
-		if !ok {
-			return false
-		}
-		if item.pair.Target.Kind == grants.TargetStoredSecret && c.stored[item.pair.Target.Secret] == nil {
-			return false
-		}
-		if meta.fromCache {
-			key := c.decisionCacheKeyLocked(item.pairWithSpec)
-			entry, hit := it.cache[key]
-			if !hit || entry.isExpired(now) || entry.fingerprint != meta.fingerprint {
-				return false
-			}
-		}
-		clampedSpecs[i] = cs
-	}
-	return true
-}
-
 // tryAutoDecideImplicitLocked attempts to decide and install a grant for an
 // implicit wrapper request (e.g. bx gh, bx git, bx ssh, bx aws, bx hcloud,
 // bx cf) under an active approved intent. Must be called with c.mu held; may
@@ -1767,7 +1406,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			if pair.Target.Kind == grants.TargetStoredSecret && c.stored[pair.Target.Secret] == nil {
 				return nil, nil
 			}
-			if existing := c.findImplicitLiveGrantLocked(s, pair, binding.id, awsSourceIP, cloudflareResource, now); existing != nil {
+			if existing := c.findImplicitLiveGrantLocked(operationFrom(ctx).dispatch, s, pair, binding.id, awsSourceIP, cloudflareResource, now); existing != nil {
 				return existing, nil
 			}
 		}
@@ -1783,6 +1422,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			return nil, nil
 		}
 		ps := pairWithSpec{
+			operation:          operationFrom(ctx),
 			pair:               pair,
 			spec:               spec,
 			branchPrefix:       s.principal.BranchPrefix(),
@@ -1821,9 +1461,6 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 				deciderName:    cached.decider,
 				model:          cached.model,
 				confidence:     cached.confidence,
-				fingerprint:    fp,
-				cacheGen:       it.cacheGen,
-				fromCache:      true,
 			}
 			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), cached.decider, DecidedByCache, AutoDecisionApprove, cached.model, cached.confidence, "")
 			return c.installAutoIntentGrantLocked(s, ps, binding, grantID, meta, now), nil
@@ -1970,7 +1607,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		}
 
 		// Re-check for a concurrent live grant before installing a new one.
-		if existing := c.findImplicitLiveGrantLocked(s, pair, binding.id, awsSourceIP, cloudflareResource, now); existing != nil {
+		if existing := c.findImplicitLiveGrantLocked(operationFrom(ctx).dispatch, s, pair, binding.id, awsSourceIP, cloudflareResource, now); existing != nil {
 			releaseFlight()
 			return existing, nil
 		}
@@ -2003,8 +1640,6 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			deciderName:    pol.Decider,
 			model:          res.Model,
 			confidence:     confCopy,
-			fingerprint:    fp,
-			cacheGen:       itNow.cacheGen,
 		}
 		// Install the grant BEFORE releasing singleflight waiters so they find
 		// and reuse this single grant immediately upon wakeup.
@@ -2014,10 +1649,10 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 	}
 }
 
-func (c *memoryCore) findImplicitLiveGrantLocked(s *sessionState, pair grants.Pair, repoID int64, awsSourceIP, cloudflareResource string, now time.Time) *grantState {
+func (c *memoryCore) findImplicitLiveGrantLocked(dispatch string, s *sessionState, pair grants.Pair, repoID int64, awsSourceIP, cloudflareResource string, now time.Time) *grantState {
 	for _, id := range s.grantOrder {
 		g := s.grants[id]
-		if g == nil || !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, pair, repoID) {
+		if g == nil || !g.matchesDispatch(dispatch) || !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, pair, repoID) {
 			continue
 		}
 		if awsSourceIP != "" && g.awsSourceIP() != awsSourceIP {

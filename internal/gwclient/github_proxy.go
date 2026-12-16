@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -60,7 +59,7 @@ type NativeGitHubProxy struct {
 	sessionErr atomic.Pointer[error]
 }
 
-// SessionError returns the error opening the Bxtion session, if attempted.
+// SessionError returns the error opening the Baxter session, if attempted.
 func (p *NativeGitHubProxy) SessionError() error {
 	if err := p.sessionErr.Load(); err != nil {
 		return *err
@@ -69,7 +68,7 @@ func (p *NativeGitHubProxy) SessionError() error {
 }
 
 // StartNativeGitHubProxy opens the enrollment on the first GitHub request.
-// Native commands that never use the listener need no Bxtion session.
+// Native commands that never use the listener need no Baxter session.
 func StartNativeGitHubProxy(ctx context.Context, opts SessionOptions, scopedReads bool) (*NativeGitHubProxy, error) {
 	opts.Mode = CallModeWrapper
 	ctx, cancel := context.WithCancel(ctx)
@@ -107,7 +106,7 @@ func StartNativeGitHubProxy(ctx context.Context, opts SessionOptions, scopedRead
 func (s *GatewaySession) StartGitHubProxy(ctx context.Context, scopedReads bool) (*ghproxy.Invocation, error) {
 	gen := s.generation()
 	if gen == nil {
-		return nil, errors.New("GitHub proxy requires an enrolled Bxtion session")
+		return nil, errors.New("GitHub proxy requires an enrolled Baxter session")
 	}
 	return ghproxy.Start(ctx, gen.NotAfter, s.githubRelay(scopedReads))
 }
@@ -121,6 +120,9 @@ func (s *GatewaySession) githubRelay(scopedReads bool) ghproxy.Relay {
 		return http.ErrUseLastResponse
 	}
 	origin := s.Endpoint.Origin.Canonical
+	// gh sends only an opaque ID on the mutation following a repository query.
+	// Keep the most recent lookup per invocation. Baxter rechecks the ID.
+	var graphTarget atomic.Pointer[string]
 	return func(ctx context.Context, host string, inner *http.Request) (*http.Response, error) {
 		var body io.Reader
 		if inner.ContentLength != 0 {
@@ -138,7 +140,19 @@ func (s *GatewaySession) githubRelay(scopedReads bool) ghproxy.Relay {
 			out.Header.Set(wire.ModeHeader, wire.ScopedReads)
 		}
 		out.ContentLength = inner.ContentLength
-		return doGatewayRequest(&client, out)
+		graph := scopedReads && host == wire.APIHost && inner.URL.Path == "/graphql"
+		if graph {
+			if hint := graphTarget.Load(); hint != nil {
+				out.Header.Set(wire.GraphTargetHeader, *hint)
+			}
+		}
+		resp, err := doGatewayRequest(&client, out)
+		if graph && err == nil && resp.StatusCode == http.StatusOK {
+			if hint := resp.Header.Get(wire.GraphTargetHeader); hint != "" {
+				graphTarget.Store(&hint)
+			}
+		}
+		return resp, err
 	}
 }
 
@@ -153,7 +167,7 @@ func GitHubProxyEnvironment(p *ghproxy.Invocation, program string, env []string)
 	out, err := AppendGitConfigEnv(env, []GitConfigEntry{
 		{Key: "http.https://github.com/.proxy", Value: p.URL},
 		{Key: "http.https://github.com/.proxyAuthMethod", Value: "basic"},
-		{Key: "http.https://github.com/.sslCAInfo", Value: p.CAPath},
+		{Key: "http.https://github.com/.sslCAInfo", Value: ghproxy.ChildCAPath},
 		// Avoid delivering the short-lived proxy password to Git's
 		// configured credential helpers, including persistent stores.
 		{Key: "credential.http://" + proxyURL.Host + ".helper", Value: ""},
@@ -169,8 +183,8 @@ func GitHubProxyEnvironment(p *ghproxy.Invocation, program string, env []string)
 	// owns the configuration and files used by native gh commands.
 	out = unsetEnvVars(out, "https_proxy", "http_proxy", "all_proxy", "no_proxy", "NO_PROXY", "ALL_PROXY")
 	for key, val := range map[string]string{
-		"HTTPS_PROXY": p.URL, "HTTP_PROXY": p.URL, "SSL_CERT_FILE": p.CAPath, "SSL_CERT_DIR": p.Dir,
-		"GH_TOKEN": p.Token,
+		"HTTPS_PROXY": p.URL, "HTTP_PROXY": p.URL, "SSL_CERT_FILE": ghproxy.ChildCAPath, "SSL_CERT_DIR": os.DevNull,
+		"GH_TOKEN": ghproxy.PlaceholderToken,
 	} {
 		out = setEnvVar(out, key, val)
 	}
@@ -241,7 +255,7 @@ func WrapGitHubProxyBrowserEnv(origEnv, proxyEnv []string, selfExe, rawProxyURL 
 	return out
 }
 
-// CleanGitHubProxyBrowserEnv strips Bxtion's per-invocation GitHub proxy
+// CleanGitHubProxyBrowserEnv strips Baxter's per-invocation GitHub proxy
 // environment variables and URL-scoped git proxy config entries, restores the
 // caller's saved browser, proxy, and TLS environment variables, and resolves
 // the browser command selected by which ("gh" or "env"). For "gh", resolution
@@ -327,9 +341,6 @@ func ghConfigBrowser(env []string) string {
 }
 
 func defaultPlatformBrowser(env []string) string {
-	if runtime.GOOS == "darwin" {
-		return "open"
-	}
 	pathEnv, hasPath := envLookup(env, "PATH")
 	if !hasPath {
 		pathEnv = "/bin:/usr/bin"

@@ -15,7 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubscopes"
 )
 
-// These tests answer Bxtion with responses shaped as GitHub sends
+// These tests answer Baxter with responses shaped as GitHub sends
 // them in situations the other fixtures never produce: rate limits (REST
 // and GraphQL), a transferred issue, offset pages that shift while they
 // are read, and project items the credential may not read.
@@ -98,7 +98,7 @@ func TestGitHubRateLimitsCarryGitHubsWait(t *testing.T) {
 }
 
 // GitHub answers 301 for an issue transferred to another repository. The
-// Bxtion does not follow it into a repository the grant does not name; the
+// Baxter does not follow it into a repository the grant does not name; the
 // agent learns the issue moved, and nothing is written.
 func TestTransferredIssueIsTyped(t *testing.T) {
 	repoID := githubrepo.ID("acme/widgets")
@@ -168,7 +168,7 @@ func TestRedirectsThatAreNoTransfer(t *testing.T) {
 
 // GitHub pages runs, workflows and jobs by offset. An item created while
 // the pages are read shifts the list, so the next page repeats the last
-// item of the one before. gh tolerates that; so does Bxtion, listing
+// item of the one before. gh tolerates that; so does Baxter, listing
 // each item once.
 func TestOffsetPagesThatShift(t *testing.T) {
 	repoID := githubrepo.ID("acme/widgets")
@@ -278,7 +278,7 @@ func TestOffsetPagesThatShift(t *testing.T) {
 // A credential without access to a project (a fine-grained token or GitHub
 // App without the Projects permission) gets a FORBIDDEN error for the
 // issue's project items, with the rest of the data. gh shows the issue
-// without its projects; so does Bxtion.
+// without its projects; so does Baxter.
 func TestViewWithForbiddenProjectItems(t *testing.T) {
 	repoID := githubrepo.ID("acme/widgets")
 	var queries atomic.Int32
@@ -605,7 +605,7 @@ func TestViewWithForbiddenProjectItemsOnSecondPage(t *testing.T) {
 // project selection (githubscopes.ProjectRefusal). gh reads project items
 // with a query of its own and ignores that refusal, so pr view, issue view
 // and the views behind pr checks and pr merge show the item without its
-// projects; so does Bxtion.
+// projects; so does Baxter.
 func TestViewWithoutProjectScope(t *testing.T) {
 	repoID := githubrepo.ID("acme/widgets")
 	for _, tc := range []struct {
@@ -641,8 +641,94 @@ func TestViewWithoutProjectScope(t *testing.T) {
 	}
 }
 
-// A refusal for a scope that fields outside the project selection need
-// (INSUFFICIENT_SCOPES located elsewhere, or without a location) is not
+func TestViewUnlocatedScopeRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name, operation, permission, body string
+		want                              int
+	}{
+		{"issue", api.IssueView, "github:issues:read", `{"repo":"acme/widgets","number":7}`, http.StatusOK},
+		{"pr without team reviewers", api.PRView, "github:pull-requests:read", `{"repo":"acme/widgets","number":7,"omit_review_requests":true}`, http.StatusOK},
+		{"required field", api.IssueView, "github:issues:read", `{"repo":"acme/widgets","number":7}`, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			got := callAgent(t, func(r *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				req := testGraphRequest(r)
+				if strings.Contains(req.Query, "projectItems") || tc.want == http.StatusForbidden {
+					return jsonResponse(r, http.StatusOK, map[string]any{
+						"errors": []any{map[string]any{"type": "INSUFFICIENT_SCOPES"}},
+					}), nil
+				}
+				return jsonResponse(r, http.StatusOK, graphViewResponse(req, githubrepo.ID("acme/widgets"))), nil
+			}, tc.operation, tc.body, [2]string{tc.permission, "acme/widgets"})
+			if got.status != tc.want || calls.Load() != 2 {
+				t.Fatalf("HTTP %d after %d queries, want %d after 2", got.status, calls.Load(), tc.want)
+			}
+		})
+	}
+}
+
+// A scope refusal can name the required scope even when its location
+// doesn't identify a field. Only a project-only refusal permits a retry.
+func TestViewScopeDiagnostic(t *testing.T) {
+	for _, tc := range []struct {
+		name, operation, permission string
+		wantStatus, wantCalls       int
+	}{
+		{"issue", api.IssueView, "github:issues:read", http.StatusOK, 2},
+		{"pull request with team reviewers", api.PRView, "github:pull-requests:read", http.StatusForbidden, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			got := callAgent(t, func(r *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				req := testGraphRequest(r)
+				if answer, refused := githubscopes.Refusal(req.Query, githubscopes.RepoWorkflow...); refused {
+					for _, entry := range answer["errors"].([]any) {
+						delete(entry.(map[string]any), "locations")
+					}
+					return jsonResponse(r, http.StatusOK, answer), nil
+				}
+				return jsonResponse(r, http.StatusOK, graphViewResponse(req, githubrepo.ID("acme/widgets"))), nil
+			}, tc.operation, `{"repo":"acme/widgets","number":7}`, [2]string{tc.permission, "acme/widgets"})
+			if got.status != tc.wantStatus || int(calls.Load()) != tc.wantCalls {
+				t.Fatalf("HTTP %d after %d queries, want %d after %d", got.status, calls.Load(), tc.wantStatus, tc.wantCalls)
+			}
+			if tc.wantStatus == http.StatusOK {
+				var out struct {
+					Title    string            `json:"title"`
+					Projects []json.RawMessage `json:"projectItems"`
+				}
+				if json.Unmarshal([]byte(got.body), &out) != nil || out.Title != "title" || out.Projects == nil || len(out.Projects) != 0 {
+					t.Fatalf("want issue with empty projects, got %s", got.body)
+				}
+			} else if !strings.Contains(got.body, "lacks the read:org scope") {
+				t.Fatalf("want missing read:org, got %s", got.body)
+			}
+		})
+	}
+}
+
+func TestTeamScopeFromResponseHeader(t *testing.T) {
+	for _, scopes := range []string{"repo, workflow", "repo, read:org", "repo, read:discussion"} {
+		t.Run(scopes, func(t *testing.T) {
+			got := callAgent(t, func(r *http.Request) (*http.Response, error) {
+				resp := jsonResponse(r, http.StatusOK, map[string]any{
+					"errors": []any{map[string]any{"type": "INSUFFICIENT_SCOPES"}},
+				})
+				resp.Header.Set("X-OAuth-Scopes", scopes)
+				return resp, nil
+			}, api.PRView, `{"repo":"acme/widgets","number":7}`, [2]string{"github:pull-requests:read", "acme/widgets"})
+			if got.status != http.StatusForbidden || strings.Contains(got.body, "lacks the read:org scope") != (scopes == "repo, workflow") {
+				t.Fatalf("unexpected scope diagnosis: HTTP %d %s", got.status, got.body)
+			}
+		})
+	}
+}
+
+// A refusal located outside the project selection, or with neither a
+// usable location nor a recognized scope diagnostic, is not
 // retried: like gh, the view fails, as a typed refusal that a retry will
 // not fix rather than an unavailable upstream.
 func TestViewWithOtherScopeMissing(t *testing.T) {
@@ -684,7 +770,7 @@ func TestViewWithOtherScopeMissing(t *testing.T) {
 // A classic token with neither read:project nor read:org (scopes repo and
 // workflow) gets a pull request view refused for both: the project items
 // and the team reviewers of the review requests. gh selects review requests
-// for pr view and fails; Bxtion fails too, naming the read:org scope
+// for pr view and fails; Baxter fails too, naming the read:org scope
 // from where GitHub's errors point in its own query. Reads that leave
 // review requests out (pr checks, pr merge, pr view --json without
 // reviewRequests) work, as in gh, without projects.
@@ -718,7 +804,7 @@ func TestViewWithoutOrgScope(t *testing.T) {
 			}
 			switch tc.wantStatus {
 			case http.StatusForbidden:
-				if got.code != "upstream_forbidden" || !strings.Contains(got.body, "Bxtion's GitHub token lacks the read:org scope that this read needs") {
+				if got.code != "upstream_forbidden" || !strings.Contains(got.body, "Baxter's GitHub token lacks the read:org scope that this read needs") {
 					t.Fatalf("HTTP %d %s, want upstream_forbidden naming read:org", got.status, got.body)
 				}
 			case http.StatusOK:

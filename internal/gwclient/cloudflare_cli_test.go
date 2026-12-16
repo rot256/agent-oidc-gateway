@@ -136,7 +136,7 @@ func TestNodeExtraCABundle(t *testing.T) {
 	}
 }
 
-// TestCloudflareGatewayFailure checks that a failure to use Bxtion is a
+// TestCloudflareGatewayFailure checks that a failure to use Baxter is a
 // CloudflareGatewayError, so bx cf still runs cf, unless the caller's context
 // ended, which stops bx cf.
 func TestCloudflareGatewayFailure(t *testing.T) {

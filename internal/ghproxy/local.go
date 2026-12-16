@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,15 +24,16 @@ import (
 
 type Relay func(context.Context, string, *http.Request) (*http.Response, error)
 
+// PlaceholderToken satisfies gh without identifying or authorizing an agent.
+const PlaceholderToken = "baxter-placeholder"
+
 // Invocation owns all intercepting TLS material and the loopback listener.
 type Invocation struct {
 	URL    string
-	Token  string // gh's stand-in API token
 	CAPath string
-	Dir    string
 
 	server            *http.Server
-	dirLock           *os.File
+	trustFile         *os.File
 	ctx               context.Context
 	cancel            context.CancelFunc
 	once              sync.Once
@@ -46,33 +46,15 @@ func Start(ctx context.Context, until time.Time, relay Relay) (*Invocation, erro
 	if err != nil {
 		return nil, err
 	}
-	// gh helpers can change directories before using the trust bundle.
-	tempRoot, err := filepath.EvalSymlinks(os.TempDir())
-	if err != nil {
-		return nil, err
-	}
-	tempRoot, err = filepath.Abs(tempRoot)
-	if err != nil {
-		return nil, err
-	}
-	reapStaleProxyDirs(tempRoot)
-	dir, err := os.MkdirTemp(tempRoot, lockedTempPrefix)
-	if err != nil {
-		return nil, err
-	}
 	ctx, cancel := context.WithDeadline(ctx, until)
-	p := &Invocation{Token: rand.Text(), Dir: dir, CAPath: filepath.Join(dir, rootPEM), ctx: ctx, cancel: cancel}
+	p := &Invocation{ctx: ctx, cancel: cancel}
 	success := false
 	defer func() {
 		if !success {
 			_ = p.Close()
 		}
 	}()
-	p.dirLock, err = lockProxyDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(p.CAPath, pem, 0600); err != nil {
+	if err := p.setupTrust(pem); err != nil {
 		return nil, err
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -111,7 +93,7 @@ func Start(ctx context.Context, until time.Time, relay Relay) (*Invocation, erro
 	return p, nil
 }
 
-// TokenGrantMissing reports whether Bxtion refused a request for lack of blanket GitHub access.
+// TokenGrantMissing reports whether Baxter refused a request for lack of blanket GitHub access.
 func (p *Invocation) TokenGrantMissing() bool {
 	return p.tokenGrantMissing.Load()
 }
@@ -127,9 +109,8 @@ func (p *Invocation) Close() error {
 		if p.server != nil {
 			_ = p.server.Close()
 		}
-		p.err = os.RemoveAll(p.Dir)
-		if p.dirLock != nil {
-			_ = p.dirLock.Close()
+		if p.trustFile != nil {
+			p.err = p.trustFile.Close()
 		}
 	})
 	return p.err
@@ -195,7 +176,7 @@ func (p *Invocation) serve(w http.ResponseWriter, req *http.Request, host string
 	}
 	resp, err := relay(req.Context(), host, req)
 	if err != nil {
-		wire.Reject(w, http.StatusBadGateway, errcode.UpstreamError, "Could not reach Bxtion’s GitHub proxy.")
+		wire.Reject(w, http.StatusBadGateway, errcode.UpstreamError, "Could not reach Baxter’s GitHub proxy.")
 		return
 	}
 	defer resp.Body.Close()

@@ -240,7 +240,7 @@ type CILogStop struct {
 	// JobID is the job whose log download failed, for CILogStopLogNotFound
 	// and CILogStopGatewayError.
 	JobID int64 `json:"job_id,omitzero"`
-	// Status and Code are Bxtion error for CILogStopGatewayError.
+	// Status and Code are Baxter error for CILogStopGatewayError.
 	Status int          `json:"status,omitzero"`
 	Code   errcode.Code `json:"code,omitzero"`
 	// RawCode preserves an unrecognized wire code from a newer server for
@@ -292,7 +292,7 @@ const (
 	// file for (gh: "log not found: <job ID>").
 	CILogStopLogNotFound CILogStopReason = "log_not_found"
 	// CILogStopGatewayError: the log download of such a job failed
-	// otherwise; Status and Code are Bxtion error for the failure.
+	// otherwise; Status and Code are Baxter error for the failure.
 	CILogStopGatewayError CILogStopReason = "gateway_error"
 )
 

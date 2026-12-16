@@ -21,9 +21,9 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
-// TestIntegrationGWGitGrantEnd runs bx git through the real Bxtion process
+// TestIntegrationGWGitGrantEnd runs bx git through the real Baxter process
 // and checks what an agent sees when its grant ends while a fetch is
-// running: Bxtion drops the connection, bx git prints OpenSSH's
+// running: Baxter drops the connection, bx git prints OpenSSH's
 // "Connection to github.com closed by remote host." and git fails as it does
 // when GitHub drops the connection (exit 128), never a fetch that just ends.
 func TestIntegrationGWGitGrantEnd(t *testing.T) {
@@ -64,11 +64,11 @@ func TestIntegrationGWGitGrantEnd(t *testing.T) {
 	enrolled.WritePrivateFile(t, keyPath, []byte(identity.String()+"\n"))
 	recipient := identity.Recipient().String()
 
-	plain := fmt.Sprintf(`# bxtion-bootstrap
+	plain := fmt.Sprintf(`# baxter-bootstrap
 instance: git-grant-end-e2e
-# bxtion-bootstrap
+# baxter-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
-# bxtion-bootstrap
+# baxter-bootstrap
 status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent:
   https-origin: %q
@@ -87,7 +87,7 @@ github:
   ssh-upstream-addr: %q
   host-keys: [%q]
   identity: {name: Fixture Owner, email: owner@example.com}
-# bxtion-bootstrap
+# baxter-bootstrap
 idp:
   issuer: %q
   client-id: gateway-enrollment
@@ -114,7 +114,7 @@ clients:
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatalf("ParseStrict: %v", err)
 	}
-	cfgPath := filepath.Join(root, "bxtion.yaml")
+	cfgPath := filepath.Join(root, "baxter.yaml")
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
 	startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
 	f.wait(t)
@@ -164,7 +164,7 @@ clients:
 	const gitFatal = "fatal: Could not read from remote repository.\n\n" +
 		"Please make sure you have the correct access rights\nand the repository exists.\n"
 	// GitHub has accepted the fetch (hold), or is still accepting it
-	// (holdExec: Bxtion's exec request unanswered), when the grant
+	// (holdExec: Baxter's exec request unanswered), when the grant
 	// ends; either way the agent sees the connection dropped.
 	midFetch := func(t *testing.T, hold *atomic.Bool, end func(*testing.T)) {
 		t.Helper()

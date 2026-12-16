@@ -45,18 +45,6 @@ func TestArgv0DispatchUnit(t *testing.T) {
 		}
 	}
 
-	// Explicit `bx gh --help` prints bx's offline subset help, whereas a `gh`
-	// symlink delegates `--help` to native gh in PATH.
-	var gwOut, gwErr, linkOut, linkErr bytes.Buffer
-	gwCode := runMain(context.Background(), []string{"bx", "gh", "--help"}, t.TempDir(), emptyEnv, &gwOut, &gwErr, time.Now)
-	if gwCode != exitOK || gwErr.Len() != 0 || !strings.HasPrefix(gwOut.String(), "Usage: bx gh ") {
-		t.Fatalf("bx gh --help: code=%d out=%q err=%q", gwCode, gwOut.String(), gwErr.String())
-	}
-	linkCode := runMain(context.Background(), []string{"/usr/local/bin/gh", "--help"}, t.TempDir(), emptyEnv, &linkOut, &linkErr, time.Now)
-	if linkCode != 127 || linkOut.Len() != 0 || !strings.Contains(linkErr.String(), "gh not found in PATH") {
-		t.Fatalf("gh symlink --help without PATH gh: code=%d out=%q err=%q", linkCode, linkOut.String(), linkErr.String())
-	}
-
 	// Gateway-specific SSH usage lives under `bx help ssh`, while both `bx ssh`
 	// and an `ssh` symlink delegate `--help` / `-h` to native ssh in PATH.
 	var helpSSHOut, helpSSHErr bytes.Buffer
@@ -148,6 +136,7 @@ func TestArgv0SymlinkDispatch(t *testing.T) {
 			{tool: "ssh", args: []string{"-V"}},
 			{tool: "ssh", args: []string{"-Y", "foreign@other.invalid", "echo", "hello world"}},
 			{tool: "gh", args: []string{"--version"}},
+			{tool: "gh", args: []string{"--help"}},
 			{tool: "gh", args: []string{"release", "list"}},
 		}
 
@@ -166,7 +155,7 @@ func TestArgv0SymlinkDispatch(t *testing.T) {
 		}
 
 		// Under a `gh` symlink, all help forms pass through to native `gh`,
-		// whereas explicit `bx gh --help` / `bx help gh` emit gw's subset help.
+		// as they do under `bx gh`.
 		for _, helpArgs := range [][]string{
 			{},
 			{"--help"},
@@ -364,13 +353,13 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "add", "file.txt")
 
-	// Status via the `git` symlink must not contact Bxtion at all.
+	// Status via the `git` symlink must not contact Baxter at all.
 	sg.resetCounts()
 	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gitLink, "status"); code != 0 {
 		t.Fatalf("git symlink status failed: code=%d err=%q", code, errOut)
 	}
 	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("git symlink status contacted Bxtion: caps=%d mints=%d dials=%d",
+		t.Fatalf("git symlink status contacted Baxter: caps=%d mints=%d dials=%d",
 			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
@@ -397,7 +386,7 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 		t.Fatalf("git symlink verify-commit failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("verify-commit via git symlink unexpectedly contacted SSH Bxtion: mints=%d dials=%d",
+		t.Fatalf("verify-commit via git symlink unexpectedly contacted SSH Baxter: mints=%d dials=%d",
 			sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 

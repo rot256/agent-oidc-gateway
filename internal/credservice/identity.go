@@ -184,11 +184,11 @@ func (c *memoryCore) observeLeafLocked(p agentpki.SealedPrincipal, notBefore, no
 	if obs.maxExpiry.IsZero() || !now.Before(obs.maxExpiry) {
 		obs = observedLeaf{principal: p, minStart: notBefore, maxExpiry: notAfter}
 	} else {
-		obs.principal = p
 		if notBefore.Before(obs.minStart) {
 			obs.minStart = notBefore
 		}
 		if notAfter.After(obs.maxExpiry) {
+			obs.principal = p
 			obs.maxExpiry = notAfter
 		}
 	}
@@ -206,6 +206,7 @@ func (c *memoryCore) observeLeafLocked(p agentpki.SealedPrincipal, notBefore, no
 		s.minLeafStart = obs.minStart
 	}
 	if obs.maxExpiry.After(s.maxLeafExpiry) {
+		c.approvalsDirty.Store(true)
 		s.maxLeafExpiry = obs.maxExpiry
 		s.deadline = earliestDeadline(s.maxLeafExpiry, deadline)
 		c.scheduleSlotExpiryLocked(s, now)
@@ -330,7 +331,7 @@ func (c *memoryCore) startSlotLocked(i Identity, now time.Time, purpose slotPurp
 	minLeafStart, maxLeafExpiry := c.observedLeafWindowLocked(p, now)
 	ctx, cancel := context.WithCancel(c.baseCtx)
 	s := &sessionState{
-		id: generation, principal: p, peer: i.peer, client: client,
+		approvalsDirty: &c.approvalsDirty, id: generation, principal: p, peer: i.peer, client: client,
 		countedSlot: purpose != slotForSSHOnly, createdAt: now,
 		minLeafStart: minLeafStart, maxLeafExpiry: maxLeafExpiry,
 		deadline: earliestDeadline(maxLeafExpiry, c.identityDeadlineLocked(p, now)),
@@ -438,7 +439,7 @@ func (c *memoryCore) revokeEveryoneLocked(reason terminalReason, now time.Time) 
 }
 
 // retireAllLocked ends every identity's authority and wipes the stored
-// secrets, which live in memory only, when Bxtion locks or stops.
+// secrets, which live in memory only, when Baxter locks or stops.
 func (c *memoryCore) retireAllLocked(reason terminalReason, now time.Time) {
 	c.revokeEveryoneLocked(reason, now)
 	c.clearAllStoredLocked()

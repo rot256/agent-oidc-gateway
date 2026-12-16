@@ -13,6 +13,9 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 )
 
+// IntentHint directs agents back to the tool that can request an automatic decision.
+const IntentHint = `submit an intent with bx intent "...", wait for approval with bx wait, then retry the operation`
+
 // HintPair is one (permission, target) selector formatted into a `gw add` hint.
 // SourceIP is the AWS source address the grant is bound to, if any;
 // MaxRedemptions is the redemption budget a raw secret is requested with.

@@ -44,10 +44,10 @@ const (
 	TargetProject        = grantval.TargetProject
 )
 
-// ErrUnknownPermission reports a permission name Bxtion does not know.
+// ErrUnknownPermission reports a permission name Baxter does not know.
 var ErrUnknownPermission = errors.New("unknown permission")
 
-// Forbidden OIDC/identity scopes that Bxtion must never accept or forward (§5.2).
+// Forbidden OIDC/identity scopes that Baxter must never accept or forward (§5.2).
 var forbiddenPermissions = map[string]struct{}{
 	"openid":         {},
 	"profile":        {},
@@ -56,7 +56,7 @@ var forbiddenPermissions = map[string]struct{}{
 	"offline_access": {},
 }
 
-// ValidateScope validates a Bxtion permission name.
+// ValidateScope validates a Baxter permission name.
 func ValidateScope(scope string, cat *Catalog) error {
 	if scope == "" || len(scope) > grantval.MaxPermissionLength || grantval.ContainsDisallowedRune(scope) {
 		return fmt.Errorf("invalid scope %q", scope)
@@ -71,7 +71,7 @@ func ValidateScope(scope string, cat *Catalog) error {
 		return nil
 	}
 	switch scope {
-	case githubpolicy.PermToken, sshpolicy.PermSignCommit, sshpolicy.PermSignTag, secretpolicy.PermTokenUse, secretpolicy.PermTokenRaw,
+	case githubpolicy.PermFull, sshpolicy.PermSignCommit, sshpolicy.PermSignTag, secretpolicy.PermTokenUse, secretpolicy.PermTokenRaw,
 		secretpolicy.PermTokenRedeem, secretpolicy.PermTokenDelete, logpolicy.PermLogs:
 		return nil
 	}
@@ -118,7 +118,7 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 		return sshpolicy.ParseSignPair(permission, rawTarget)
 	}
 
-	if permission == githubpolicy.PermToken {
+	if permission == githubpolicy.PermFull {
 		if rawTarget != "" {
 			return Pair{}, fmt.Errorf("%s takes no target", permission)
 		}

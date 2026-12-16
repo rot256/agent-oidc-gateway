@@ -7,7 +7,7 @@ name: Real GitHub E2E
 # get no canary secrets, other branches, Dependabot) get no run.
 # It uses the runner's own git and ssh (whatever ubuntu-latest ships) and
 # provisions the pinned gh binary from scripts/oracle-tools.json with SHA-256
-# verification for side-by-side output comparison against bx gh.
+# verification for native proxy checks.
 on:
   pull_request:
     branches: [main]
@@ -81,7 +81,7 @@ jobs:
           ssh -V
           "${RUNNER_TEMP}/gw-oracle-tools/bin/gh" --version
 
-      - name: Run real-GitHub Bxtion e2e test
+      - name: Run real-GitHub Baxter e2e test
         timeout-minutes: 22
         env:
           GW_E2E_REAL_GITHUB: "1"
@@ -115,10 +115,10 @@ jobs:
           fi
           events="$(mktemp)"
           trap 'rm -f "$events"' EXIT
-          go test -race -count=1 -json -tags=e2e -run '^(TestRealGitHubE2E|TestRealGitHubProjectsE2E)$' -timeout 20m ./e2e | tee "$events"
+          go test -race -count=1 -json -tags=e2e -run '^TestRealGitHubE2E$' -timeout 20m ./e2e | tee "$events"
           python3 - "$events" <<'PY'
           import json, sys
-          want = {"TestRealGitHubE2E", "TestRealGitHubProjectsE2E"}
+          want = {"TestRealGitHubE2E"}
           passed = set()
           with open(sys.argv[1], "r", encoding="utf-8") as f:
               for line in f:

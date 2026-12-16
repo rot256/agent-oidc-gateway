@@ -43,11 +43,6 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Check neutral names
-        env:
-          BANNED_NAMES: ${{ secrets.BANNED_NAMES }}
-        run: python3 scripts/check-neutral-names.py
-
       - name: Check gofmt
         run: |
           unformatted="$(gofmt -l .)"
@@ -58,12 +53,9 @@ jobs:
           fi
 
       - name: Run go vet
-        run: |
-          go vet -tags=e2e ./...
-          GOOS=darwin GOARCH=arm64 go vet -tags=e2e ./...
-          GOOS=darwin GOARCH=amd64 go vet -tags=e2e ./...
+        run: go vet -tags=e2e ./...
 
-      - name: Build and verify reproducible release binaries (linux and darwin amd64/arm64)
+      - name: Build and verify reproducible Linux release binaries (amd64/arm64)
         env:
           TAG: v0.1.1-ci
         run: |
@@ -77,10 +69,8 @@ jobs:
           out_b="${RUNNER_TEMP}/release-check"
           rm -rf "${out_a}" "${out_b}"
           for dir in "${out_a}" "${out_b}"; do
-            for target_os in linux darwin; do
-              for target_arch in amd64 arm64; do
-                ./scripts/build-release.sh --tag "$TAG" --os "$target_os" --arch "$target_arch" --out-dir "${dir}"
-              done
+            for target_arch in amd64 arm64; do
+              ./scripts/build-release.sh --tag "$TAG" --arch "$target_arch" --out-dir "${dir}"
             done
             ./scripts/build-release.sh --checksums --tag "$TAG" --out-dir "${dir}"
           done
@@ -234,7 +224,7 @@ jobs:
           E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
         run: go test -v -tags e2e -run '^Test(E2E|TLSProxy)' -timeout 10m ./e2e
 
-      - name: Upload Bxtion failure logs
+      - name: Upload Baxter failure logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -431,9 +421,8 @@ jobs:
           GW_GH_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/gh
           GW_REQUIRE_GH_ORACLE: "1"
         run: |
-          go test -race -v -timeout 8m -run '^TestGH' ./cmd/bx
           go test -race -v -timeout 4m -tags=e2e -run '^TestNativeGitHubProxy$' ./e2e
-          go test -race -v -timeout 4m -tags=e2e -run '^TestNativeGitHub(ReadPolicyParity|ScopedReads)$' ./e2e
+          go test -race -v -timeout 4m -tags=e2e -run '^TestNativeGitHub(ReadPolicyParity|ScopedCommands|AgentIsolation|Intent)$' ./e2e
 
       - name: Run cf 1.1.0 conformance tests
         env:

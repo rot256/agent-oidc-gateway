@@ -11,25 +11,18 @@ import (
 type exitCode int
 
 const (
-	exitOK                exitCode = 0
-	exitError             exitCode = 1
-	exitUsage             exitCode = 2
-	exitGHUnsupportedHost exitCode = 3
-	exitMissingGrant      exitCode = 4
-	exitGHPending         exitCode = 8
-	exitPending           exitCode = 10
-	exitDeclined          exitCode = 11
-	exitExpired           exitCode = 12
-	exitPendingGone       exitCode = 13
-	exitNotExecutable     exitCode = 126
-	exitNotFound          exitCode = 127
-	exitSignalBase        exitCode = 128
-	exitSSHError          exitCode = exitCode(sshwire.ExitTransportError)
-
-	// Explicit gh-CLI aliases for shared exit statuses.
-	exitGHError  exitCode = exitError
-	exitGHCancel exitCode = exitUsage
-	exitGHAuth   exitCode = exitMissingGrant
+	exitOK            exitCode = 0
+	exitError         exitCode = 1
+	exitUsage         exitCode = 2
+	exitMissingGrant  exitCode = 4
+	exitPending       exitCode = 10
+	exitDeclined      exitCode = 11
+	exitExpired       exitCode = 12
+	exitPendingGone   exitCode = 13
+	exitNotExecutable exitCode = 126
+	exitNotFound      exitCode = 127
+	exitSignalBase    exitCode = 128
+	exitSSHError      exitCode = exitCode(sshwire.ExitTransportError)
 )
 
 func exitForSignal(sig syscall.Signal) exitCode {
@@ -56,13 +49,3 @@ func (p executableProbe) exitCode() exitCode {
 		return exitNotFound
 	}
 }
-
-// ghResult is the outcome of a Bxtion-routed gh handler: either an exitCode
-// or a signal to fall back to native gh.
-type ghResult struct {
-	code     exitCode
-	fallback bool
-}
-
-func ghDone(code exitCode) ghResult { return ghResult{code: code} }
-func ghFallback() ghResult          { return ghResult{fallback: true} }

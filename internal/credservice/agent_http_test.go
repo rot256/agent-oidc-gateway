@@ -903,7 +903,7 @@ func TestAgentStateRouteRemovedAndLockedStartupRequiresBootstrapCACert(t *testin
 	}
 
 	// Locked startup MUST fail clearly when agent-identity.ca-cert is still encrypted.
-	noComment := bytes.ReplaceAll(fx.plainYAML, []byte("  # bxtion-bootstrap\n"), nil)
+	noComment := bytes.ReplaceAll(fx.plainYAML, []byte("  # baxter-bootstrap\n"), nil)
 	encryptedCACertYAML := fx.encryptYAML(t, noComment)
 	if _, err := NewManager(encryptedCACertYAML, fx.loadOptions(true), auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve)); !errors.Is(err, config.ErrBootstrapCACertEncrypted) {
 		t.Fatalf("NewManager with encrypted ca_cert = %v, want ErrBootstrapCACertEncrypted", err)

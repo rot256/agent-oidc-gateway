@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,13 +24,7 @@ import (
 )
 
 func TestNativeGitHubReadPolicyParity(t *testing.T) {
-	gh := os.Getenv("GW_GH_ORACLE")
-	if gh == "" {
-		t.Skip("set GW_GH_ORACLE to gh 2.107.0")
-	}
-	if v := runCommand(t, t.TempDir(), nil, gh, "--version"); v.code != 0 || !strings.HasPrefix(v.out, "gh version 2.107.0 ") {
-		t.Fatal("expected pinned gh 2.107.0")
-	}
+	gh := nativeGHBinary(t)
 	for _, tc := range []struct {
 		name      string
 		args      []string
@@ -127,7 +120,7 @@ func invokeReadGH(t *testing.T, gh string, args []string, run func(*testing.T, s
 	}
 	defer proxy.Close()
 	home := t.TempDir()
-	return run(t, home, []string{"HOME=" + home, "GH_CONFIG_DIR=" + home, "PATH=/usr/bin:/bin", "TERM=dumb", "NO_COLOR=1", "GH_PROMPT_DISABLED=1", "GH_TOKEN=" + proxy.Token, "HTTPS_PROXY=" + proxy.URL, "SSL_CERT_FILE=" + proxy.CAPath}, gh, args...)
+	return run(t, home, []string{"HOME=" + home, "GH_CONFIG_DIR=" + home, "PATH=/usr/bin:/bin", "TERM=dumb", "NO_COLOR=1", "GH_PROMPT_DISABLED=1", "GH_TOKEN=" + ghproxy.PlaceholderToken, "HTTPS_PROXY=" + proxy.URL, "SSL_CERT_FILE=" + proxy.CAPath}, gh, args...)
 }
 
 // The fake projects the requested selection from the same object graph for

@@ -24,7 +24,7 @@ func printTokenizeUsage(w io.Writer) {
 	fmt.Fprintln(w, "       bx tokenize --delete <ref>...")
 	fmt.Fprintln(w, "       bx tokenize --delete --all")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Read a secret from stdin, store it in Bxtion memory, and print its")
+	fmt.Fprintln(w, "Read a secret from stdin, store it in Baxter memory, and print its")
 	fmt.Fprintln(w, "bxref:stored/<id> reference for use with \"bx run\". You get a token:redeem")
 	fmt.Fprintln(w, "and a token:delete grant on it at once; anyone else, and you once those")
 	fmt.Fprintln(w, "grants end, asks with \"bx add token:redeem=<ref>\" (usually a human approves).")
@@ -40,7 +40,7 @@ func printTokenizeUsage(w io.Writer) {
 	fmt.Fprintln(w, "(\\n or \\r\\n) is stripped; all other bytes are kept verbatim. Each value may be")
 	fmt.Fprintln(w, "up to 64 KiB of UTF-8 without NUL bytes, and an identity may have stored at")
 	fmt.Fprintln(w, "most 64 secrets not yet deleted. A stored secret stays until it is deleted,")
-	fmt.Fprintln(w, "or Bxtion restarts or locks.")
+	fmt.Fprintln(w, "or Baxter restarts or locks.")
 }
 
 func trimSingleTrailingNewline(raw []byte) []byte {
@@ -320,7 +320,7 @@ func runTokenizeList(ctx context.Context, opts cliOptions) exitCode {
 }
 
 // printStoredSecrets lists stored secrets with their grants. A description
-// is quoted: the storing agent supplied it, and Bxtion only checked
+// is quoted: the storing agent supplied it, and Baxter only checked
 // that it is printable.
 func printStoredSecrets(w io.Writer, secrets []gwclient.StoredSecret) {
 	fmt.Fprintf(w, "stored_secrets: %d\n", len(secrets))

@@ -27,17 +27,12 @@ func WithProxyOrigins(origins map[string]string) Option {
 }
 
 func (s *Service) proxyAuthorization(ctx context.Context, identity credservice.Identity) (*credservice.AuthorizationResult, error) {
-	return s.auth.Authorize(ctx, identity, grants.Pair{Permission: githubpolicy.PermToken})
+	return s.auth.Authorize(ctx, identity, grants.Pair{Permission: githubpolicy.PermFull})
 }
 
 func wantsScopedProxy(r *http.Request) bool {
 	modes := r.Header.Values(wire.ModeHeader)
 	return len(modes) == 1 && modes[0] == wire.ScopedReads
-}
-
-func tryScopedProxy(r *http.Request, err error) bool {
-	var missing *credservice.MissingGrantError
-	return wantsScopedProxy(r) && errors.As(err, &missing)
 }
 
 func proxyRefusal(w http.ResponseWriter, status int, code errcode.Code, message string) int {
@@ -50,9 +45,9 @@ func proxyGrantRefusal(w http.ResponseWriter, err error) int {
 	var autoRL *credservice.AutoDecideRateLimitError
 	switch {
 	case errors.Is(err, credservice.ErrLocked):
-		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.Locked, "Bxtion is locked.")
+		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.Locked, "Baxter is locked.")
 	case errors.Is(err, credservice.ErrClosed):
-		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.ShuttingDown, "Bxtion is shutting down.")
+		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.ShuttingDown, "Baxter is shutting down.")
 	case errors.Is(err, credservice.ErrStoreFenced):
 		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.StoreFenced, "The namespace store is fenced pending operator verification.")
 	case errors.Is(err, credservice.ErrCertificateExpired):
@@ -79,7 +74,7 @@ func proxyGrantRefusal(w http.ResponseWriter, err error) int {
 		w.Header().Set(wire.TokenGrantMissingHeader, "1")
 		return proxyRefusal(w, http.StatusForbidden, errcode.GrantMissing, wire.TokenGrantMissingMessage+" "+wire.TokenGrantAdvice)
 	default:
-		return proxyRefusal(w, http.StatusInternalServerError, errcode.InternalError, "Bxtion could not authorize the GitHub proxy request.")
+		return proxyRefusal(w, http.StatusInternalServerError, errcode.InternalError, "Baxter could not authorize the GitHub proxy request.")
 	}
 }
 
@@ -135,142 +130,141 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity cr
 		method == "" || method == http.MethodConnect || method == "PRI" {
 		return proxyRefusal(w, http.StatusBadRequest, errcode.InvalidRequest, "Invalid GitHub proxy request.")
 	}
-	authCtx := r.Context()
-	if host != wire.GitHost && wantsScopedProxy(r) {
-		// Prefer narrow scoped-read authorization over auto-minting blanket
-		// github:token; still use an already-held or standing github:token grant.
-		authCtx = credservice.WithoutAutoDecide(authCtx)
+	// A full grant can relay unsupported requests, but is never minted on
+	// a policy miss. Only fall back before forwarding any upstream traffic.
+	full := func(auth *credservice.AuthorizationResult) int {
+		scoped = nil
+		sessionID, grantID = auth.SessionID, auth.GrantID
+		if gwcompat.Check(r.Context()) != nil {
+			return gwcompat.Reject(w)
+		}
+		cfg, status := s.proxyConfig(w)
+		if status != 0 {
+			return status
+		}
+		token := strings.TrimSpace(cfg.Token.Reveal())
+		redactor := wire.NewRedactor(token)
+		path = logtext.EscapeHashed(redactor.String(target.EscapedPath()), 512)
+		ctx, cancel := auth.BindContext(r.Context())
+		defer cancel()
+		fail := func(err error) int {
+			outcome = proxyCancellationOutcome(ctx, err)
+			switch outcome {
+			case "revoked":
+				return proxyGrantRefusal(w, credservice.ErrAccessDenied)
+			case "interrupted":
+				return proxyRequestInterrupted(w)
+			default:
+				outcome = "upstream_error"
+				return proxyRefusal(w, http.StatusBadGateway, errcode.UpstreamError, "GitHub proxy request failed.")
+			}
+		}
+		stopped := func() int {
+			// The grant's Done channel can close before its synchronous
+			// request cancellation callback runs.
+			grantEnded := isAuthEnded(auth)
+			if err := ctx.Err(); err != nil {
+				return fail(err)
+			}
+			if grantEnded {
+				outcome = "revoked"
+				return proxyGrantRefusal(w, credservice.ErrAccessDenied)
+			}
+			return 0
+		}
+
+		controller := http.NewResponseController(w)
+		_ = controller.SetReadDeadline(time.Time{})
+		_ = controller.SetWriteDeadline(time.Time{})
+		if r.ProtoMajor == 1 && r.ContentLength != 0 {
+			if err := controller.EnableFullDuplex(); err != nil {
+				return proxyRefusal(w, http.StatusInternalServerError, errcode.InternalError, "Baxter could not open the request stream.")
+			}
+		}
+		base := "https://" + host
+		if override := s.proxyOrigins[host]; override != "" {
+			base = override
+		}
+		var body io.Reader
+		if r.ContentLength != 0 {
+			body = r.Body
+		}
+		out, err := http.NewRequestWithContext(ctx, method, base+target.RequestURI(), body)
+		if err != nil {
+			return proxyRefusal(w, http.StatusBadRequest, errcode.InvalidRequest, "Invalid GitHub proxy request.")
+		}
+		out.ContentLength = r.ContentLength
+		wire.CopyHeaders(out.Header, r.Header)
+		// The response token fence must see the actual representation. Ask
+		// GitHub for identity coding and refuse unexpected transfer encodings.
+		out.Header.Set("Accept-Encoding", "identity")
+		if host == wire.GitHost {
+			out.SetBasicAuth("x-access-token", token)
+		} else {
+			out.Header.Set("Authorization", "Bearer "+token)
+		}
+		if status := stopped(); status != 0 {
+			return status
+		}
+		resp, err := s.proxyRoundTrip(out, host)
+		if err != nil {
+			return fail(err)
+		}
+		defer resp.Body.Close()
+		if encoding := strings.TrimSpace(resp.Header.Get("Content-Encoding")); encoding != "" && !strings.EqualFold(encoding, "identity") {
+			outcome = "upstream_encoding"
+			return proxyRefusal(w, http.StatusBadGateway, errcode.UpstreamError, "GitHub returned an unsupported content encoding.")
+		}
+		if status := stopped(); status != 0 {
+			return status
+		}
+
+		watchDone := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() {
+			defer close(watchDone)
+			now := time.Now()
+			_ = controller.SetReadDeadline(now)
+			_ = controller.SetWriteDeadline(now)
+		})
+		defer func() {
+			if !stop() {
+				<-watchDone
+			}
+		}()
+
+		headers := make(http.Header)
+		wire.CopyHeaders(headers, resp.Header)
+		for name, values := range headers {
+			if redactor.String(name) != name {
+				continue
+			}
+			for _, value := range values {
+				w.Header().Add(name, redactor.String(value))
+			}
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		status = resp.StatusCode
+		w.WriteHeader(status)
+		outcome = deliverProxyResponse(wire.FlushWriter{Context: ctx, ResponseWriter: w, ResponseController: controller}, redactor, resp.Body)
+		if outcome != "complete" {
+			// Incomplete transfers must not end as successful HTTP messages.
+			panic(http.ErrAbortHandler)
+		}
+		return status
 	}
-	auth, err := s.proxyAuthorization(authCtx, identity)
+	if host != wire.GitHost && wantsScopedProxy(r) {
+		scoped = &scopedAudit{result: "refused"}
+		return s.serveScopedProxy(w, r, identity, host, method, target, scoped, full)
+	}
+	auth, err := s.proxyAuthorization(credservice.WithoutAutoDecide(r.Context()), identity)
 	if err != nil {
 		if proxyCancellationOutcome(r.Context(), err) == "interrupted" {
 			outcome = "interrupted"
 			return proxyRequestInterrupted(w)
 		}
-		// Native HTTPS Git requires blanket access, including inside gh.
-		if host != wire.GitHost && tryScopedProxy(r, err) {
-			scoped = &scopedAudit{result: "refused"}
-			return s.serveScopedProxy(w, r, identity, host, method, target, scoped)
-		}
 		return proxyGrantRefusal(w, err)
 	}
-	sessionID, grantID = auth.SessionID, auth.GrantID
-	if gwcompat.Check(r.Context()) != nil {
-		return gwcompat.Reject(w)
-	}
-	cfg, status := s.proxyConfig(w)
-	if status != 0 {
-		return status
-	}
-	token := strings.TrimSpace(cfg.Token.Reveal())
-	redactor := wire.NewRedactor(token)
-	path = logtext.EscapeHashed(redactor.String(target.EscapedPath()), 512)
-	ctx, cancel := auth.BindContext(r.Context())
-	defer cancel()
-	fail := func(err error) int {
-		outcome = proxyCancellationOutcome(ctx, err)
-		switch outcome {
-		case "revoked":
-			return proxyGrantRefusal(w, credservice.ErrAccessDenied)
-		case "interrupted":
-			return proxyRequestInterrupted(w)
-		default:
-			outcome = "upstream_error"
-			return proxyRefusal(w, http.StatusBadGateway, errcode.UpstreamError, "GitHub proxy request failed.")
-		}
-	}
-	stopped := func() int {
-		// The grant's Done channel can close before its synchronous
-		// request cancellation callback runs.
-		grantEnded := isAuthEnded(auth)
-		if err := ctx.Err(); err != nil {
-			return fail(err)
-		}
-		if grantEnded {
-			outcome = "revoked"
-			return proxyGrantRefusal(w, credservice.ErrAccessDenied)
-		}
-		return 0
-	}
-
-	controller := http.NewResponseController(w)
-	_ = controller.SetReadDeadline(time.Time{})
-	_ = controller.SetWriteDeadline(time.Time{})
-	if r.ProtoMajor == 1 && r.ContentLength != 0 {
-		if err := controller.EnableFullDuplex(); err != nil {
-			return proxyRefusal(w, http.StatusInternalServerError, errcode.InternalError, "Bxtion could not open the request stream.")
-		}
-	}
-	base := "https://" + host
-	if override := s.proxyOrigins[host]; override != "" {
-		base = override
-	}
-	var body io.Reader
-	if r.ContentLength != 0 {
-		body = r.Body
-	}
-	out, err := http.NewRequestWithContext(ctx, method, base+target.RequestURI(), body)
-	if err != nil {
-		return proxyRefusal(w, http.StatusBadRequest, errcode.InvalidRequest, "Invalid GitHub proxy request.")
-	}
-	out.ContentLength = r.ContentLength
-	wire.CopyHeaders(out.Header, r.Header)
-	// The response token fence must see the actual representation. Ask
-	// GitHub for identity coding and refuse unexpected transfer encodings.
-	out.Header.Set("Accept-Encoding", "identity")
-	if host == wire.GitHost {
-		out.SetBasicAuth("x-access-token", token)
-	} else {
-		out.Header.Set("Authorization", "Bearer "+token)
-	}
-	if status := stopped(); status != 0 {
-		return status
-	}
-	resp, err := s.proxyRoundTrip(out, host)
-	if err != nil {
-		return fail(err)
-	}
-	defer resp.Body.Close()
-	if encoding := strings.TrimSpace(resp.Header.Get("Content-Encoding")); encoding != "" && !strings.EqualFold(encoding, "identity") {
-		outcome = "upstream_encoding"
-		return proxyRefusal(w, http.StatusBadGateway, errcode.UpstreamError, "GitHub returned an unsupported content encoding.")
-	}
-	if status := stopped(); status != 0 {
-		return status
-	}
-
-	watchDone := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
-		defer close(watchDone)
-		now := time.Now()
-		_ = controller.SetReadDeadline(now)
-		_ = controller.SetWriteDeadline(now)
-	})
-	defer func() {
-		if !stop() {
-			<-watchDone
-		}
-	}()
-
-	headers := make(http.Header)
-	wire.CopyHeaders(headers, resp.Header)
-	for name, values := range headers {
-		if redactor.String(name) != name {
-			continue
-		}
-		for _, value := range values {
-			w.Header().Add(name, redactor.String(value))
-		}
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	status = resp.StatusCode
-	w.WriteHeader(status)
-	outcome = deliverProxyResponse(wire.FlushWriter{Context: ctx, ResponseWriter: w, ResponseController: controller}, redactor, resp.Body)
-	if outcome != "complete" {
-		// Incomplete transfers must not end as successful HTTP messages.
-		panic(http.ErrAbortHandler)
-	}
-	return status
+	return full(auth)
 }
 
 func proxyRequestInterrupted(w http.ResponseWriter) int {
@@ -353,7 +347,7 @@ func (s *Service) proxyRoundTrip(request *http.Request, host string) (*http.Resp
 		if !inStorage && (wire.AllowedHost(next.Hostname()) || (host == wire.GitHost && !storage)) {
 			// Git follows repository redirects through its proxy. The
 			// listener refuses CONNECT for foreign hosts before any
-			// upstream request can be made through Bxtion.
+			// upstream request can be made through Baxter.
 			return resp, nil
 		}
 		_ = resp.Body.Close()

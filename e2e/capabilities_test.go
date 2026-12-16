@@ -111,7 +111,7 @@ credential-groups:
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatalf("ParseStrict: %v\n%s", err, plain)
 	}
-	cfgPath := filepath.Join(root, "bxtion.yaml")
+	cfgPath := filepath.Join(root, "baxter.yaml")
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
 	startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
 	f.wait(t)
@@ -225,9 +225,6 @@ credential-groups:
 	}
 	if waited := runGW(sigmaWork, nil, "wait"); waited.code != 0 || waited.err != "" {
 		t.Fatalf("sigma bx wait after approval: %+v", waited)
-	}
-	if prView := runGW(sigmaWork, nil, "gh", "pr", "view", "42", "-R", githubRepo); prView.code != 0 || !strings.Contains(prView.out, "Fixture title") {
-		t.Fatalf("sigma bx gh pr view after capability approval: %+v", prView)
 	}
 
 	// Agents page shows sigma client and grouped repo-dev capability.

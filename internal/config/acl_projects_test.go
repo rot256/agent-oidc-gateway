@@ -82,7 +82,7 @@ func TestProjectRulesAreStandingEligible(t *testing.T) {
 	}
 	st, ok := cfg.StandingAccess(ApprovalPair{Pair: grants.Pair{Permission: "github:projects:read",
 		Target: grants.Target{Kind: grants.TargetProject, Owner: "acme", ProjectNumber: 2}}})
-	if !ok || st.Pair.Permission != "github:projects:write" || st.Pair.Target.String() != "acme/2" {
+	if !ok || st.Pair.Permission != "github:projects:read" || st.Pair.Target.String() != "acme/2" {
 		t.Fatalf("StandingAccess = %+v, %v", st, ok)
 	}
 }

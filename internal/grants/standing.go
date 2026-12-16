@@ -24,7 +24,7 @@ const (
 	// StandingAllowed permissions may be standing access.
 	StandingAllowed
 	// StandingInstantOnly permissions always need a grant; an approval-free
-	// rule only approves their request at once. Reserved for Bxtion
+	// rule only approves their request at once. Reserved for Baxter
 	// permissions the owner keeps out of standing access (gateway:logs)
 	// and to permissions whose target only a request can supply: the
 	// reference of a stored secret (token:redeem, token:delete).
@@ -35,10 +35,10 @@ const (
 // can supply are decided by config, not here: a raw secret rule with a
 // redemption budget is approved at once instead. An AWS source IP is
 // supplied at use time, and a dangerous Hetzner permission is scoped at use
-// time by the writes the identity holds then. Reading Bxtion’s log
+// time by the writes the identity holds then. Reading Baxter’s log
 // always needs a grant.
 var standingClasses = map[string]StandingClass{
-	githubpolicy.PermToken:             StandingAllowed,
+	githubpolicy.PermFull:              StandingAllowed,
 	githubpolicy.PermContentsRead:      StandingAllowed,
 	githubpolicy.PermContentsWrite:     StandingAllowed,
 	githubpolicy.PermPullRequestsRead:  StandingAllowed,

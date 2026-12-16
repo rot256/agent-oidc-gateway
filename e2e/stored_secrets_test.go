@@ -20,13 +20,13 @@ import (
 )
 
 // TestIntegrationStoredSecrets drives the real gw binary against the real
-// Bxtion process: an agent stores a secret with a description and redeems
+// Baxter process: an agent stores a secret with a description and redeems
 // it under the grants storing gave it; another agent asks for it with the
 // reference, a human approves on the approval page (which shows who stored
 // it and the description), and it redeems; bx rm and Revoke All end grants
 // but keep the secret, after which the creator needs approval again; the
 // Stored Secrets page lists the secret without its value and deletes it,
-// which ends every grant. Bxtion's log never holds the value or the
+// which ends every grant. Baxter's log never holds the value or the
 // description.
 func TestIntegrationStoredSecrets(t *testing.T) {
 	const (
@@ -60,7 +60,7 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatal(err)
 	}
-	cfgPath := filepath.Join(root, "bxtion.yaml")
+	cfgPath := filepath.Join(root, "baxter.yaml")
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
 	gateway := startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
 	f.wait(t)
@@ -221,13 +221,13 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 	logs := gateway.logs.String()
 	for _, forbidden := range []string{"StoredE2EValueCanary", "StoredE2EDescription"} {
 		if strings.Contains(logs, forbidden) {
-			t.Fatalf("Bxtion log holds %q", forbidden)
+			t.Fatalf("Baxter log holds %q", forbidden)
 		}
 	}
 	id := strings.TrimPrefix(ref, "bxref:stored/")
 	for _, want := range []string{`"msg":"secret_stored"`, `"msg":"stored_secret_shared"`, `"msg":"stored_secret_deleted_by_owner"`, `"ref":"` + id + `"`} {
 		if !strings.Contains(logs, want) {
-			t.Fatalf("Bxtion log lacks %s", want)
+			t.Fatalf("Baxter log lacks %s", want)
 		}
 	}
 }

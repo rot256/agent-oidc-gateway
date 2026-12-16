@@ -8,18 +8,24 @@ import (
 )
 
 func TestGitHubTokenRequiresAnExplicitRule(t *testing.T) {
-	token, err := grants.ParsePair(githubpolicy.PermToken, "", nil)
+	if _, err := ParseCredentialRule("github:token"); err == nil {
+		t.Fatal("legacy GitHub rule accepted")
+	}
+	if _, err := grants.ParsePair("github:token", "", nil); err == nil {
+		t.Fatal("legacy GitHub permission accepted")
+	}
+	token, err := grants.ParsePair(githubpolicy.PermFull, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := grants.ParsePair(githubpolicy.PermToken, "*", nil); err == nil {
+	if _, err := grants.ParsePair(githubpolicy.PermFull, "*", nil); err == nil {
 		t.Fatal("token accepted a target")
 	}
-	rule, err := ParseCredentialRule(githubpolicy.PermToken)
+	rule, err := ParseCredentialRule(githubpolicy.PermFull)
 	if err != nil || !rule.MatchesPair(token) {
 		t.Fatalf("explicit token rule did not match: %v", err)
 	}
-	if _, err := ParseCredentialRule("github:token *"); err == nil {
+	if _, err := ParseCredentialRule("github:full *"); err == nil {
 		t.Fatal("token rule accepted a target")
 	}
 	for _, spec := range []string{"github:* */*", "github:contents:read */*", "github:contents:write */*"} {
@@ -41,10 +47,10 @@ func TestGitHubTokenRequiresAnExplicitRule(t *testing.T) {
 }
 
 func TestExplicitStandingGitHubToken(t *testing.T) {
-	terms := ApprovalPair{Pair: mustPair(t, githubpolicy.PermToken, ""), AgentName: "bot"}
-	c := standingTestConfig(t, githubpolicy.PermToken)
+	terms := ApprovalPair{Pair: mustPair(t, githubpolicy.PermFull, ""), AgentName: "bot"}
+	c := standingTestConfig(t, githubpolicy.PermFull)
 	standing, _ := c.StandingRules(terms.Client)
-	if len(standing) != 1 || standing[0] != (RuleSummary{Permission: githubpolicy.PermToken}) {
+	if len(standing) != 1 || standing[0] != (RuleSummary{Permission: githubpolicy.PermFull}) {
 		t.Fatalf("standing catalog = %v", standing)
 	}
 	access, ok := c.StandingAccess(terms)

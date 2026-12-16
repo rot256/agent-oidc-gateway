@@ -26,7 +26,7 @@ const (
 type uiLogSinkKey struct{}
 
 // operatorUILogEvents are allowlisted /log events emitted only by local
-// Bxtion lifecycle transitions, config/cert reloads, request approvals, and
+// Baxter lifecycle transitions, config/cert reloads, request approvals, and
 // authorized revocations. UI sign-in/logout events, denied sign-ins,
 // unauthorized revoke attempts, agent traffic, and unauthenticated network
 // traffic cannot write to the operator ring.
@@ -39,6 +39,11 @@ var operatorUILogEvents = map[string]struct{}{
 	"cloudflare_egress_unrestricted": {},
 	"config_reload_failed":           {},
 	"config_reloaded":                {},
+
+	"approval_snapshot_write_failed":   {},
+	"approval_snapshot_removal_failed": {},
+	"approval_snapshot_rejected":       {},
+
 	"gateway_locked":                 {},
 	"gateway_shutting_down":          {},
 	"gateway_unlocked":               {},

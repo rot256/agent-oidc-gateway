@@ -42,7 +42,15 @@ type GitIdentity struct {
 
 // RepoPolicy holds optional per-repository PR base rules (§6.3).
 type RepoPolicy struct {
-	AllowedBases []string `yaml:"allowed-bases"`
+	AllowedBases []string       `yaml:"allowed-bases"`
+	Dispatches   []DispatchRule `yaml:"dispatches,omitempty"`
+}
+
+// DispatchRule permits exactly one workflow, ref and complete input set.
+type DispatchRule struct {
+	WorkflowID int64             `yaml:"workflow-id"`
+	Ref        string            `yaml:"ref"`
+	Inputs     map[string]string `yaml:"inputs,omitempty"`
 }
 
 var (
@@ -106,7 +114,7 @@ func (e *EmptyAllowedBasesError) Unwrap() error {
 }
 
 // ValidateCommitIdentity checks that the identity can appear in a commit the
-// Bxtion signs. Call it only when commit signing is configured: without a
+// Baxter signs. Call it only when commit signing is configured: without a
 // signing key the identity is never used and ValidateGitHub's non-blank check
 // is enough. The diagnostics are fixed text and never echo the values.
 func ValidateCommitIdentity(id GitIdentity) error {
@@ -161,6 +169,11 @@ func ValidateGitHub(g *GitHubConfig) error {
 			}
 			if policy.AllowedBases != nil && len(policy.AllowedBases) == 0 {
 				return &EmptyAllowedBasesError{Repo: canon}
+			}
+			for _, d := range policy.Dispatches {
+				if d.WorkflowID <= 0 || ValidateBranchName(d.Ref) != nil {
+					return fmt.Errorf("config: invalid github.repos.%s dispatch workflow or ref", canon)
+				}
 			}
 			normalizedRepos[canon] = policy
 		}

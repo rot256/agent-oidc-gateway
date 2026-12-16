@@ -1,6 +1,6 @@
-# Deploying Bxtion
+# Deploying Baxter
 
-Complete example configuration files live in [examples/bxtion.yaml](../examples/bxtion.yaml) and [examples/.sops.yaml](../examples/.sops.yaml).
+Complete example configuration files live in [examples/baxter.yaml](../examples/baxter.yaml) and [examples/.sops.yaml](../examples/.sops.yaml).
 
 ## 1. Install the binary
 
@@ -9,13 +9,13 @@ Build from source with Go 1.27.5 or newer, as required by `go.mod`.
 ```sh
 git clone https://github.com/rot256/agent-oidc-gateway.git
 cd agent-oidc-gateway
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bxtion ./cmd/bxtion
-install -m 0755 bxtion /usr/local/bin/bxtion
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o baxter ./cmd/baxter
+install -m 0755 baxter /usr/local/bin/baxter
 ```
 
 ### Verify a release download
 
-From v0.4.0, releases include a static Linux `amd64` or `arm64` Bxtion
+From v0.5.0, releases include a static Linux `amd64` or `arm64` Baxter
 binary, SHA-256 checksum files, and a Sigstore bundle. Set `TAG` to the
 published signed release you want. Use a recent GitHub CLI with
 `gh attestation verify`, sign in with `gh auth login`, and install cosign v3
@@ -27,7 +27,7 @@ workflow at the release tag. The signature is recorded in Sigstore's public
 transparency log, Rekor. See [Releasing](releasing.md) for how the tag is created.
 
 The following commands authenticate `SHA256SUMS` with GitHub's attestation
-store and with the downloaded Sigstore bundle. They then verify the Bxtion
+store and with the downloaded Sigstore bundle. They then verify the Baxter
 binary against the checksum for the selected architecture and install it.
 
 ```sh
@@ -37,8 +37,8 @@ TAG=vX.Y.Z # replace with a published signed release
 ARCH=amd64 # or arm64
 (
   set -eu
-  FILE="bxtion_${TAG}_linux_${ARCH}"
-  BUNDLE="bxtion_${TAG}.sigstore.json"
+  FILE="baxter_${TAG}_linux_${ARCH}"
+  BUNDLE="baxter_${TAG}.sigstore.json"
   gh release download "$TAG" --repo "$REPO" -p "$FILE" -p SHA256SUMS -p "$BUNDLE"
 
   gh attestation verify SHA256SUMS \
@@ -55,20 +55,20 @@ ARCH=amd64 # or arm64
     SHA256SUMS
 
   awk -v file="$FILE" '$2 == file' SHA256SUMS | sha256sum -c --strict
-  install -m 0755 "$FILE" /usr/local/bin/bxtion
+  install -m 0755 "$FILE" /usr/local/bin/baxter
 )
 ```
 
-Check the installed build with `bxtion -version`. It prints the version
+Check the installed build with `baxter -version`. It prints the version
 without reading configuration.
 
 To verify every asset, check a whole release with
 [scripts/verify-release.sh](../scripts/verify-release.sh) from a checkout of
-this repository. It needs every asset of the release: the two Linux Bxtion
-binaries, the four `bx` tarballs (Linux and macOS, `amd64` and `arm64`), both
+this repository. It needs every asset of the release: the two Linux Baxter
+binaries, the two `bx` tarballs (Linux `amd64` and `arm64`), both
 checksum files and the bundle, and fails if any is missing. It checks that each
 checksum file lists exactly its assets and that every checksum matches, then
-runs both attestation checks on all eight subjects. The release workflow runs
+runs both attestation checks on all six subjects. The release workflow runs
 the same script before it publishes a release.
 
 ```sh
@@ -78,31 +78,28 @@ gh release download "$TAG" --repo "$REPO" --dir "release-$TAG"
 
 ### Install the `bx` CLI and wrapper symlinks
 
-The `bx` client builds and runs on Linux (`linux/amd64`, `linux/arm64`) and
-macOS (`darwin/amd64`, `darwin/arm64`). Bxtion itself ships as a static Linux
-binary (`linux/amd64`, `linux/arm64`).
+Releases ship both binaries for Linux on `amd64` and `arm64`.
 `bx` carries its agent skill (`SKILL.md` and `references/`, the instructions an
 agent reads to use `bx`): `bx skill` prints it and `bx skill install <dir>`
 writes it as the directory `<dir>`. Install the skill where your agents read
 skills, for example in `~/.claude/skills/bx-github-ssh-cloud-access`.
 
-Each release from v0.4.0 on ships `bx` as `bx_<tag>_<os>_<arch>.tar.gz`
-(`linux` or `darwin`; `amd64` or `arm64`), which holds the `bx` binary,
+Each release from v0.5.0 on ships `bx` as `bx_<tag>_linux_<arch>.tar.gz`
+(`amd64` or `arm64`), which holds the `bx` binary,
 the default skill in `skill/` and the alternative intent-first skill in
 `skill-intent-first/`. The commands below verify the download and install
 `bx` and the selected skill. Set `REPO_URL`, `REPO` and `TAG` as above, choose
-`OS` and `ARCH` for the target host, and set `SKILL_DIR` to the skill directory.
+`ARCH` for the target host, and set `SKILL_DIR` to the skill directory.
 
 ```sh
-OS=linux # or darwin on macOS
-ARCH=amd64 # or arm64 (Apple Silicon)
+ARCH=amd64 # or arm64
 SKILL_DIR="$HOME/.claude/skills/bx-github-ssh-cloud-access"
 BIN_DIR="/usr/local/bin"
 (
   set -eu
-  tgz="bx_${TAG}_${OS}_${ARCH}.tar.gz"
+  tgz="bx_${TAG}_linux_${ARCH}.tar.gz"
   sums="bx_${TAG}_SHA256SUMS"
-  bundle="bxtion_${TAG}.sigstore.json"
+  bundle="baxter_${TAG}.sigstore.json"
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
   gh release download "$TAG" --repo "$REPO" --dir "$tmp" \
@@ -111,12 +108,7 @@ BIN_DIR="/usr/local/bin"
     --certificate-identity "$REPO_URL/.github/workflows/release.yml@refs/tags/$TAG" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     --type slsaprovenance1 "$tmp/$sums"
-  if command -v sha256sum >/dev/null 2>&1; then
-    (cd "$tmp" && sha256sum -c --strict --ignore-missing "$sums")
-  else
-    # macOS ships shasum instead of GNU sha256sum.
-    (cd "$tmp" && awk -v f="$tgz" '$2 == f' "$sums" | shasum -a 256 -c -)
-  fi
+  (cd "$tmp" && sha256sum -c --strict --ignore-missing "$sums")
   tar -xzf "$tmp/$tgz" -C "$tmp" bx
   install -m 0755 "$tmp/bx" "$BIN_DIR/bx"
   "$BIN_DIR/bx" skill install "$SKILL_DIR"
@@ -128,7 +120,7 @@ BIN_DIR="/usr/local/bin"
 - `cosign` checks that `bx_<tag>_SHA256SUMS` was signed by this repository's
   release workflow for `$TAG` (see [Verify a release download](#verify-a-release-download)).
   The checksum check then verifies the tarball against that signed list, which
-  also confirms it is the tarball for `$OS`/`$ARCH`.
+  also confirms it is the tarball for Linux on `$ARCH`.
 - Nothing is installed unless both checks pass, and the commands exit non-zero
   on any failure, so they can run unattended.
 - When upgrading from `gw`, update scripts and wrapper links to use `bx`.
@@ -141,22 +133,19 @@ BIN_DIR="/usr/local/bin"
   a directory that is neither empty nor an earlier skill install (one with a
   `SKILL.md`). The tarball's `skill/` and `skill-intent-first/` hold the same
   two skill variants, for hosts that copy them with their own tooling.
-- See [setup.md](setup.md#macos-notes) for macOS runtime differences and
-  verification scope.
 
-Run the same commands with a newer `TAG` to update. Releases before v0.4.0
+Run the same commands with a newer `TAG` to update. Releases before v0.5.0
 ship a bare `gw_<tag>_linux_<arch>` binary without the skill and are not signed.
 
 From source, build `bx` and install its skill the same way:
 
 ```sh
-# Use GOOS=darwin on macOS:
 GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bx ./cmd/bx
 install -m 0755 bx /usr/local/bin/bx
 /usr/local/bin/bx skill install "$HOME/.claude/skills/bx-github-ssh-cloud-access"
 ```
 
-Run `bx --version` to verify the installed version (for example `bx v0.4.0`).
+Run `bx --version` to verify the installed version (for example `bx v0.5.0`).
 
 When `bx` is invoked through a symlink whose basename is one of the wrapped tool subcommands (`aws`, `cf`, `gh`, `git`, `hcloud`, or `ssh`), it behaves identically to `bx <tool> <args...>`. Create those links during global installation in a dedicated wrapper directory placed earlier in `PATH` than the native tool directories, using plain `ln -s` (without `-f`) so existing native binaries in `/usr/local/bin` or `/usr/bin` are never overwritten:
 
@@ -186,44 +175,44 @@ Work in a private directory and run with `umask 077`. From the repository root, 
 
 ```sh
 umask 077
-cp examples/bxtion.yaml bxtion.sops.yaml
+cp examples/baxter.yaml baxter.sops.yaml
 cp examples/.sops.yaml .sops.yaml
 ```
 
 **TLS certificates.** Use ECDSA certificates for both `listen` and `status-page` (for example `prime256v1` or `secp384r1`). Both listeners serve TLS 1.3 with `X25519MLKEM768`. The [TLS certificate instructions](design.md#tls-certificates) include Bash commands to issue both certificates with a private CA. Install that CA in the approvers' browser trust stores and provision the agent listener’s server leaf certificate as the agent pin. Sending `SIGHUP` reloads the certificate files from disk.
 
-**Passphrase-protected age identity.** Generate a hybrid ML-KEM-768/X25519 age identity and armor it with passphrase encryption. The default `age-keygen` in age v1.4 produces this key type. Bxtion also accepts classic X25519 keys generated with `age-keygen -pq=false`. The scrypt work-factor ceiling is 18, which matches the age CLI default. Run this in Bash so a failure in either command surfaces.
+**Passphrase-protected age identity.** Generate a hybrid ML-KEM-768/X25519 age identity and armor it with passphrase encryption. The default `age-keygen` in age v1.4 produces this key type. Baxter also accepts classic X25519 keys generated with `age-keygen -pq=false`. The scrypt work-factor ceiling is 18, which matches the age CLI default. Run this in Bash so a failure in either command surfaces.
 
 ```bash
 set -o pipefail
-age-keygen | age -p -a > bxtion.age.asc
+age-keygen | age -p -a > baxter.age.asc
 ```
 
-Copy the public recipient (`age1pq1...` for a hybrid key or `age1...` for a classic key) printed by `age-keygen` into `.sops.yaml` and Bxtion's `-allowed-recipients` flag. Paste the entire contents of `bxtion.age.asc` into the `age-identity: |` block in your working YAML, indenting every line by two spaces. Store the passphrase in your password manager. The SOPS file contains this encrypted identity alongside the bootstrap settings.
+Copy the public recipient (`age1pq1...` for a hybrid key or `age1...` for a classic key) printed by `age-keygen` into `.sops.yaml` and Baxter's `-allowed-recipients` flag. Paste the entire contents of `baxter.age.asc` into the `age-identity: |` block in your working YAML, indenting every line by two spaces. Store the passphrase in your password manager. The SOPS file contains this encrypted identity alongside the bootstrap settings.
 
-**Client CA and namespace.** Generate the client CA offline and initialize one durable namespace per managed Git namespace. Run namespace initialization as the bxtion service account so it owns the state directory and snapshot files.
+**Client CA and namespace.** Generate the client CA offline and initialize one durable namespace per managed Git namespace. Run namespace initialization as the baxter service account so it owns the state directory and snapshot files.
 
 ```sh
-bxtion init-ca --cert-out client-ca.pem --key-out client-ca-key.pem
-bxtion init-namespace --dir /var/lib/bxtion/names
+baxter init-ca --cert-out client-ca.pem --key-out client-ca-key.pem
+baxter init-namespace --dir /var/lib/baxter/names
 ```
 
-Put the CA PEMs in `agent-identity.ca-cert` and `agent-identity.ca-key` inside the SOPS config, keeping `# bxtion-bootstrap` directly above `agent-identity.ca-cert` so the public CA certificate stays readable while locked and SOPS encrypts `agent-identity.ca-key` (Bxtion does not enforce that; see below). Set `agent-identity.name-state-dir` to the absolute path and copy the printed `namespace_id` into `agent-identity.namespace-id`. Keep that namespace on durable local storage. To verify a final checkpoint and check snapshot fill, stop Bxtion and run `bxtion verify-namespace --dir /var/lib/bxtion/names`. Record the namespace ID, revision, and SHA-256 outside the state volume.
+Put the CA PEMs in `agent-identity.ca-cert` and `agent-identity.ca-key` inside the SOPS config, keeping `# baxter-bootstrap` directly above `agent-identity.ca-cert` so the public CA certificate stays readable while locked and SOPS encrypts `agent-identity.ca-key` (Baxter does not enforce that; see below). Set `agent-identity.name-state-dir` to the absolute path and copy the printed `namespace_id` into `agent-identity.namespace-id`. Keep that namespace on durable local storage. To verify a final checkpoint and check snapshot fill, stop Baxter and run `baxter verify-namespace --dir /var/lib/baxter/names`. Record the namespace ID, revision, and SHA-256 outside the state volume.
 
-The namespace snapshot is capped at 16 MiB (with 1/8 reserved for emergency cutoffs and client removals, holding roughly 36,000 live enrollment records at ~380 bytes each) and caps each active client to an equal share of the live enrollment byte budget so one bootstrap token cannot exhaust capacity for others. Bxtion chooses every agent name; the namespace holds at most 65,536 distinct name stems, after which new names reuse a known stem with the next numeric suffix. Per-client shares are admission caps rather than reservations: if a new client is added after an existing client has already consumed more than its new share, enrollment can be refused until old records expire or an operator advances an existing client's `identities-not-before` cutoff. During enrollment, records past `agent-identity.max-identity-age` or predating a client cutoff are automatically compacted into their name stem's sequence counter without ever reissuing historical names. Lowering `agent-identity.max-identity-age` permanently retires identities older than the new value once compaction runs; raising it later does not restore compacted identities. Because compaction evaluates expiry against the Bxtion host clock, keep the host clock synchronized—a forward clock jump can prematurely compact and retire live records. Do not replace an existing namespace with a fresh one while `agent/<name>/` branches or pull requests remain in managed repositories: resetting counters reissues earlier names and passes ownership of those branches and PRs to new enrollments.
+The namespace snapshot is capped at 16 MiB (with 1/8 reserved for emergency cutoffs and client removals, holding roughly 36,000 live enrollment records at ~380 bytes each) and caps each active client to an equal share of the live enrollment byte budget so one bootstrap token cannot exhaust capacity for others. Baxter chooses every agent name; the namespace holds at most 65,536 distinct name stems, after which new names reuse a known stem with the next numeric suffix. Per-client shares are admission caps rather than reservations: if a new client is added after an existing client has already consumed more than its new share, enrollment can be refused until old records expire or an operator advances an existing client's `identities-not-before` cutoff. During enrollment, records past `agent-identity.max-identity-age` or predating a client cutoff are automatically compacted into their name stem's sequence counter without ever reissuing historical names. Lowering `agent-identity.max-identity-age` permanently retires identities older than the new value once compaction runs; raising it later does not restore compacted identities. Because compaction evaluates expiry against the Baxter host clock, keep the host clock synchronized—a forward clock jump can prematurely compact and retire live records. Do not replace an existing namespace with a fresh one while `agent/<name>/` branches or pull requests remain in managed repositories: resetting counters reissues earlier names and passes ownership of those branches and PRs to new enrollments.
 
-**Git relay and GitHub rulesets.** Git over SSH is a stateless relay with no local repository mirrors. Configure GitHub repository rulesets ("Block force pushes", "Restrict file paths", "Require signed commits") for object- and history-level push protection, and keep Bxtion's SSH identity off every ruleset bypass list.
+**Git relay and GitHub rulesets.** Git over SSH is a stateless relay with no local repository mirrors. Configure GitHub repository rulesets ("Block force pushes", "Restrict file paths", "Require signed commits") for object- and history-level push protection, and keep Baxter's SSH identity off every ruleset bypass list.
 
-**Recover a namespace.** Stop Bxtion. Confirm that your independent final checkpoint covers the last writer and that there were no writes after it. Use the checkpoint values from outside the recovered volume.
+**Recover a namespace.** Stop Baxter. Confirm that your independent final checkpoint covers the last writer and that there were no writes after it. Use the checkpoint values from outside the recovered volume.
 
 ```sh
-bxtion recover-namespace --dir /var/lib/bxtion/names \
+baxter recover-namespace --dir /var/lib/baxter/names \
   --expect-namespace-id "$EXPECTED_NAMESPACE_ID" \
   --expect-revision "$EXPECTED_REVISION" \
   --expect-sha256 "$EXPECTED_SHA256"
 ```
 
-The recovery command verifies all three values while holding the namespace writer lock. It clears the fence only on an exact match. Start Bxtion after recovery succeeds.
+The recovery command verifies all three values while holding the namespace writer lock. It clears the fence only on an exact match. Start Baxter after recovery succeeds.
 
 **Bootstrap bearer.** Generate a separate token for each client. The token is 47 characters long, with the `gwc_` prefix followed by 32 random bytes encoded in unpadded base64url.
 
@@ -240,7 +229,7 @@ Put the `sha256:...` digest in `clients.<name>.token-hash` and give the bootstra
 
 **OIDC client.** Register a public PKCE client at your IdP with the redirect URI formed by appending `/login/callback` to `status-page.base-url`. For example, use `https://ui.example.internal:8444/login/callback` for direct access to the UI on port 8444. Set `idp.issuer` and `idp.client-id` and omit `idp.client-secret`. See [identity provider requirements](identity-providers.md).
 
-**Sign-in sessions.** A sign-in to the owner UI lasts until it goes unused for `status-page.session.idle` or until `status-page.session.max` after sign-in, whichever comes first; each page load or form submission restarts the idle timeout. Without `status-page.session` the defaults are `idle: 24h` and `max: 30d`. Values are Go durations or days (`7d`), positive and at most 365d, and `idle` must not exceed `max`; with only `max` below 24h, sessions last exactly `max`. The section stays in cleartext with the rest of `status-page`, so a locked Bxtion instance uses it too, and a config reload applies new values to existing sessions at once: sessions older than a shorter `max`, or unused for longer than a shorter `idle`, end immediately. A longer `max` reaches existing sessions only partly: their cookies keep the lifetime they were issued with, so the browser still drops them at the old `max`, and the longer limit applies from the next sign-in. Longer sessions keep a stolen session cookie usable for longer and delay IdP group changes until the next sign-in, so shorten `max` where browsers are shared or group removals must take effect quickly.
+**Sign-in sessions.** A sign-in to the owner UI lasts until it goes unused for `status-page.session.idle` or until `status-page.session.max` after sign-in, whichever comes first; each page load or form submission restarts the idle timeout. Without `status-page.session` the defaults are `idle: 24h` and `max: 30d`. Values are Go durations or days (`7d`), positive and at most 365d, and `idle` must not exceed `max`; with only `max` below 24h, sessions last exactly `max`. The section stays in cleartext with the rest of `status-page`, so a locked Baxter instance uses it too, and a config reload applies new values to existing sessions at once: sessions older than a shorter `max`, or unused for longer than a shorter `idle`, end immediately. A longer `max` reaches existing sessions only partly: their cookies keep the lifetime they were issued with, so the browser still drops them at the old `max`, and the longer limit applies from the next sign-in. Longer sessions keep a stolen session cookie usable for longer and delay IdP group changes until the next sign-in, so shorten `max` where browsers are shared or group removals must take effect quickly.
 
 ```yaml
 status-page:
@@ -282,41 +271,41 @@ Repo names fold case (`acme/widgets`), while branch and tag patterns are case-se
 
 | Classic token scope | Fine-grained token permission | Without it |
 | --- | --- | --- |
-| `repo` (required) | Repository: Metadata read; Contents, Pull requests, Issues and Actions read and write | GitHub shows Bxtion no private repository, and every GitHub operation on one fails. |
+| `repo` (required) | Repository: Metadata read; Contents, Pull requests, Issues and Actions read and write | GitHub shows Baxter no private repository, and every GitHub operation on one fails. |
 | `read:org` (recommended; GitHub also accepts `write:org`, `admin:org`, `read:discussion` or `write:discussion` for team reviewers) | Organization: Members read (team reviewers in organization repositories) | `bx gh pr view` (text and `-c`), `pr view --json reviewRequests` and `pr list --json reviewRequests` fail with `403 upstream_forbidden`, naming `read:org`. `pr checks`, `pr merge` and `--json` reads without `reviewRequests` still work, as in `gh`. |
 | `read:project` (optional; `project` implies it) | Organization or account: Projects read | Issue and pull request views degrade cleanly and show no projects, as `gh` does. Explicit list selections (`pr list --json projectItems`, `issue list --json projectItems`) fail with `403 upstream_forbidden`, as `gh` fails. |
 | `workflow` (optional) | Repository: Workflows read and write | GitHub refuses to merge pull requests that change files under `.github/workflows/`. |
 | (none) | Repository: Commit statuses read. Checks read cannot be granted to a fine-grained token. | Without Checks read, `bx gh pr view` (text and `-c`), `bx gh pr checks` and `--json statusCheckRollup` fail with `502 checks_forbidden`, matching `gh`. `--json` reads without `statusCheckRollup` and `pr merge` still work. |
 
-A classic token with `repo` and `read:org`, the scopes `gh auth login` asks for, covers everything except projects and workflow-file merges. When Bxtion starts, is unlocked or reloads its config, it reads a classic token's scopes from GitHub (`X-OAuth-Scopes` on `GET /rate_limit`). It logs `github_token_scope_missing` for each scope above that the token lacks, naming what degrades: a warning for `repo` and `read:org` (when none of the accepted team-reviewer scopes are present), a note for the optional ones. Only recognized classic scope names are recorded in the log; fine-grained and GitHub App tokens receive no `X-OAuth-Scopes` header and are not checked.
+A classic token with `repo` and `read:org`, the scopes `gh auth login` asks for, covers everything except projects and workflow-file merges. When Baxter starts, is unlocked or reloads its config, it reads a classic token's scopes from GitHub (`X-OAuth-Scopes` on `GET /rate_limit`). It logs `github_token_scope_missing` for each scope above that the token lacks, naming what degrades: a warning for `repo` and `read:org` (when none of the accepted team-reviewer scopes are present), a note for the optional ones. Only recognized classic scope names are recorded in the log; fine-grained and GitHub App tokens receive no `X-OAuth-Scopes` header and are not checked.
 
 **AWS source-IP binding (default on).** Every AWS template binds vended STS credentials to an agent-reported `source-ip` by default unless the operator explicitly sets `source-ip-from-agent: false`:
 
-- Configure `source-ips` to bound the addresses agents may report, require human approval, or set `source-ip-from-agent: false`. An approval-free (`access: none`) AWS rule is standing access: Bxtion binds credentials to the public IP bx reports for the agent (kept per identity until it changes or the identity ends). Set `aws.source-ip: peer` to bind them to the address of the agent's Bxtion connection instead, when that is the address AWS sees. Each use rebinds to the address of that connection and revokes credentials bound to any other, so use `peer` only when an agent reaches Bxtion from one stable address: an agent whose connections alternate between addresses (a NAT pool, IPv4 and IPv6 on a dual-stack host) has each connection revoke the credentials the other just received.
+- Configure `source-ips` to bound the addresses agents may report, require human approval, or set `source-ip-from-agent: false`. An approval-free (`access: none`) AWS rule is standing access: Baxter binds credentials to the public IP bx reports for the agent (kept per identity until it changes or the identity ends). Set `aws.source-ip: peer` to bind them to the address of the agent's Baxter connection instead, when that is the address AWS sees. Each use rebinds to the address of that connection and revokes credentials bound to any other, so use `peer` only when an agent reaches Baxter from one stable address: an agent whose connections alternate between addresses (a NAT pool, IPv4 and IPv6 on a dual-stack host) has each connection revoke the credentials the other just received.
 - Agents running `bx add` for a bound template automatically query `https://checkip.amazonaws.com/` (honoring `HTTPS_PROXY`, `NO_PROXY`, and `BX_PROXY_CA_FILE`). Ensure agents can reach `checkip.amazonaws.com` or pass `--source-ip <ip>` explicitly.
 - Templates whose `session-policy` exceeds AWS STS's 2,048-character inline policy limit fail config load and reload with an error naming the template; shorten the policy. A worst-case grant policy that exceeds the limit only because of the source-IP deny statements can also be fixed by setting `source-ip-from-agent: false`.
 
 **Cloudflare token lifetime.** Minted Cloudflare API tokens expire at the earlier of the grant end and `cloudflare.token-lifetime` (default `10m`, allowed `2m` to `12h`), extending on active use before expiry and minting a fresh token after expiry; a config reload applies a changed value to the next mint or extension. Shorter lifetimes make more Cloudflare API calls but leave a smaller window for an orphaned token.
 
-Keep the standalone `# bxtion-bootstrap` comment immediately above each top-level bootstrap section (`instance`, `listen`, `status-page`, `idp`, `unlock`, and `age-identity`) and directly above `agent-identity.ca-cert`. Put the marker directly above `ca-cert`, never above `agent-identity:` or any non-bootstrap section: SOPS applies a matching comment to everything beneath that key.
+Keep the standalone `# baxter-bootstrap` comment immediately above each top-level bootstrap section (`instance`, `listen`, `status-page`, `idp`, `unlock`, and `age-identity`) and directly above `agent-identity.ca-cert`. Put the marker directly above `ca-cert`, never above `agent-identity:` or any non-bootstrap section: SOPS applies a matching comment to everything beneath that key.
 
-**What SOPS encrypts is your choice.** Bxtion does not require any value to be encrypted: it loads a SOPS file whatever SOPS left in cleartext, on startup, unattended load, locked bootstrap, and reload. Secrets should be encrypted (`agent-identity.ca-key`, `secrets`, `github`, `clients`, `aws`, `hetzner`, `cloudflare`, `boxes`, `ssh`, `signing`, `idp.client-secret`, and inline PEM keys); the example rule encrypts everything except the bootstrap sections. Placing `# bxtion-bootstrap` above a section (or custom SOPS rules such as `encrypted_regex`, `unencrypted_regex`, `unencrypted_suffix`, or `encrypted_comment_regex`) leaves that section readable by anyone who can read the file. What locked startup needs stays required: the bootstrap fields it reads must be cleartext (`status-page`, `listen`, `idp`, `unlock`, `instance`, `agent-identity.ca-cert` when `agent-identity` is set), and `age-identity`, if set, must be a readable armored age file (the passphrase-encrypted identity the unlock page decrypts). SOPS's MAC normally covers cleartext values too, so Bxtion detects edits to them when it decrypts the file. SOPS's `mac_only_encrypted: true` is supported, but then the MAC covers only the encrypted values: anyone who can write the file can change its cleartext values (such as cleartext `access`, `lifetimes` or `credential-groups`) without Bxtion noticing. YAML anchors, aliases, and merge keys (`<<`) are refused anywhere in the file: the locked bootstrap reads the YAML without resolving them, so with them the bootstrap values could differ from the decrypted config. Do not leave commented-out secrets (for example `# client-secret: ...`) inside `# bxtion-bootstrap` sections: SOPS encrypts comments only outside unencrypted sections.
+**What SOPS encrypts is your choice.** Baxter does not require any value to be encrypted: it loads a SOPS file whatever SOPS left in cleartext, on startup, unattended load, locked bootstrap, and reload. Secrets should be encrypted (`agent-identity.ca-key`, `secrets`, `github`, `clients`, `aws`, `hetzner`, `cloudflare`, `boxes`, `ssh`, `signing`, `idp.client-secret`, and inline PEM keys); the example rule encrypts everything except the bootstrap sections. Placing `# baxter-bootstrap` above a section (or custom SOPS rules such as `encrypted_regex`, `unencrypted_regex`, `unencrypted_suffix`, or `encrypted_comment_regex`) leaves that section readable by anyone who can read the file. What locked startup needs stays required: the bootstrap fields it reads must be cleartext (`status-page`, `listen`, `idp`, `unlock`, `instance`, `agent-identity.ca-cert` when `agent-identity` is set), and `age-identity`, if set, must be a readable armored age file (the passphrase-encrypted identity the unlock page decrypts). SOPS's MAC normally covers cleartext values too, so Baxter detects edits to them when it decrypts the file. SOPS's `mac_only_encrypted: true` is supported, but then the MAC covers only the encrypted values: anyone who can write the file can change its cleartext values (such as cleartext `access`, `lifetimes` or `credential-groups`) without Baxter noticing. YAML anchors, aliases, and merge keys (`<<`) are refused anywhere in the file: the locked bootstrap reads the YAML without resolving them, so with them the bootstrap values could differ from the decrypted config. Do not leave commented-out secrets (for example `# client-secret: ...`) inside `# baxter-bootstrap` sections: SOPS encrypts comments only outside unencrypted sections.
 
 When `agent-identity` is configured, locked startup fails if `agent-identity.ca-cert` is missing or still encrypted. Gateways that omit `agent-identity` (no enrolled agents) start locked with an empty client CA pool.
 
 ```sh
-sops --encrypt --in-place bxtion.sops.yaml
+sops --encrypt --in-place baxter.sops.yaml
 ```
 
 Inspect the encrypted file for unexpected plaintext and verify that `age-identity` still holds the armored ciphertext. To verify decryption with stock SOPS, run this in Bash and enter the passphrase when age prompts.
 
 ```bash
-SOPS_AGE_KEY_FILE=<(age --decrypt bxtion.age.asc) sops --decrypt bxtion.sops.yaml >/dev/null
+SOPS_AGE_KEY_FILE=<(age --decrypt baxter.age.asc) sops --decrypt baxter.sops.yaml >/dev/null
 ```
 
-Anyone with the public recipient and a new plaintext config can encrypt a replacement with stock SOPS. Editing an existing encrypted file with `sops edit` also requires a decryption identity. You can use `SOPS_AGE_KEY_FILE=<(age --decrypt bxtion.age.asc) sops edit bxtion.sops.yaml` in Bash or use a separately authorized maintenance identity if your key policy permits one.
+Anyone with the public recipient and a new plaintext config can encrypt a replacement with stock SOPS. Editing an existing encrypted file with `sops edit` also requires a decryption identity. You can use `SOPS_AGE_KEY_FILE=<(age --decrypt baxter.age.asc) sops edit baxter.sops.yaml` in Bash or use a separately authorized maintenance identity if your key policy permits one.
 
-Install the verified file at `/etc/bxtion/bxtion.sops.yaml` (mode `0640`, owned by `root:bxtion`). Remove any temporary plaintext files containing private credentials. To deploy an update, stage the replacement next to the live file, then rename it over the live file. An unlocked Bxtion server detects the change automatically. `systemctl reload bxtion` forces an attempt and also reloads file-backed TLS certificates. The owner sessions page shows the time and result of the last attempt. A rejected reload keeps the previous configuration and retries the candidate with backoff capped at 15 seconds. A refused or uncertain namespace write locks enrollment and retires its live authority. If the namespace is fenced, recover it from an independent checkpoint before restarting. The candidate must preserve the bootstrap fields needed by its startup mode. Listener settings, TLS key and cert settings, instance name, OIDC settings, unlock principals, the `age-identity` blob, and the namespace path and ID require a restart. File-backed certificate contents can rotate at the configured paths.
+Install the verified file at `/etc/baxter/baxter.sops.yaml` (mode `0640`, owned by `root:baxter`). Remove any temporary plaintext files containing private credentials. To deploy an update, stage the replacement next to the live file, then rename it over the live file. An unlocked Baxter server detects the change automatically. `systemctl reload baxter` forces an attempt and also reloads file-backed TLS certificates. The owner sessions page shows the time and result of the last attempt. A rejected reload keeps the previous configuration and retries the candidate with backoff capped at 15 seconds. A refused or uncertain namespace write locks enrollment and retires its live authority. If the namespace is fenced, recover it from an independent checkpoint before restarting. The candidate must preserve the bootstrap fields needed by its startup mode. Listener settings, TLS key and cert settings, instance name, OIDC settings, unlock principals, the `age-identity` blob, and the namespace path and ID require a restart. File-backed certificate contents can rotate at the configured paths.
 
 For deployments using `age-plugin-sym`, keep the plugin on the operator's SOPS `PATH` and keep the `age1sym1...` recipient in your SOPS rule and allowlist. Omit `age-identity` if you only use that mode. With a file identity, pass its path via `-age-key-file`. To combine an embedded age identity with a TPM-sealed instance identity, use one SOPS key group for each public recipient, set `shamir_threshold: 2`, allow both recipients, and set both CLI minimums to 2.
 
@@ -342,52 +331,52 @@ For deployments using `age-plugin-sym`, keep the plugin on the operator's SOPS `
 
 ## 5. Run under systemd
 
-Create a dedicated system user (`useradd --system --user-group --no-create-home --shell /usr/sbin/nologin bxtion`) with read access to `/etc/bxtion/bxtion.sops.yaml` and the TLS certificate/key files under `/etc/bxtion/tls/` (owned by `root:bxtion`, mode `0640`).
+Create a dedicated system user (`useradd --system --user-group --no-create-home --shell /usr/sbin/nologin baxter`) with read access to `/etc/baxter/baxter.sops.yaml` and the TLS certificate/key files under `/etc/baxter/tls/` (owned by `root:baxter`, mode `0640`).
 
-Install [examples/systemd/bxtion.service](../examples/systemd/bxtion.service) as `/etc/systemd/system/bxtion.service` and replace the `REPLACE_ME_*` recipients in `ExecStart=`. The unit:
+Install [examples/systemd/baxter.service](../examples/systemd/baxter.service) as `/etc/systemd/system/baxter.service` and replace the `REPLACE_ME_*` recipients in `ExecStart=`. The unit:
 
-- runs as `bxtion` with no capabilities, keeps durable namespace state in `/var/lib/bxtion` (`StateDirectory=bxtion`), and prompts through the owner UI for the passphrase;
-- makes system paths read-only, hides home directories, gives Bxtion a private `/tmp` and minimal `/dev`, and sets `MemorySwapMax=0` and `LimitCORE=0`;
+- runs as `baxter` with no capabilities, keeps durable namespace state in `/var/lib/baxter` (`StateDirectory=baxter`), and prompts through the owner UI for the passphrase;
+- makes system paths read-only, hides home directories, gives Baxter a private `/tmp` and minimal `/dev`, and sets `MemorySwapMax=0` and `LimitCORE=0`;
 - limits socket address families to Unix, IPv4, and IPv6, filters system calls to `@system-service` without `@privileged` and `@resources`, and denies writable executable memory.
 
-For a file-based age identity, use `LoadCredential=instance.age:/etc/bxtion/instance.age` (mode `0400`, root-owned) or `LoadCredentialEncrypted=instance.age:/etc/bxtion/instance.age.cred` after sealing the identity with `systemd-creds encrypt --with-key=host+tpm2 --name=instance.age`. Pass `-age-key-file %d/instance.age` in either case. To bind a port below 1024, set `CapabilityBoundingSet=` and `AmbientCapabilities=` to `CAP_NET_BIND_SERVICE`. Check the installed unit and start it:
+For a file-based age identity, use `LoadCredential=instance.age:/etc/baxter/instance.age` (mode `0400`, root-owned) or `LoadCredentialEncrypted=instance.age:/etc/baxter/instance.age.cred` after sealing the identity with `systemd-creds encrypt --with-key=host+tpm2 --name=instance.age`. Pass `-age-key-file %d/instance.age` in either case. To bind a port below 1024, set `CapabilityBoundingSet=` and `AmbientCapabilities=` to `CAP_NET_BIND_SERVICE`. Check the installed unit and start it:
 
 ```sh
 systemctl daemon-reload
-systemd-analyze verify /etc/systemd/system/bxtion.service
-systemd-analyze security bxtion.service
-systemctl enable --now bxtion.service
-journalctl -u bxtion.service -f
+systemd-analyze verify /etc/systemd/system/baxter.service
+systemd-analyze security baxter.service
+systemctl enable --now baxter.service
+journalctl -u baxter.service -f
 ```
 
 ## 6. Network reachability
 
 | Source | Destination | Port / Protocol | Purpose |
 |---|---|---|---|
-| Agents | Bxtion `listen.addr` | TCP `8443` (example; HTTPS, TLS 1.3) | Enrollment, grant control plane, GitHub/AWS/Cloudflare/Hetzner/secret APIs |
-| Agents | Bxtion `ssh.addr` | TCP `2222` (example; SSH, ML-KEM-768; disabled when `ssh.addr` is empty) | Git transport (`git@`), SSH box exec (`<box>+<account>@`), and commit signing (`sign@`) |
+| Agents | Baxter `listen.addr` | TCP `8443` (example; HTTPS, TLS 1.3) | Enrollment, grant control plane, GitHub/AWS/Cloudflare/Hetzner/secret APIs |
+| Agents | Baxter `ssh.addr` | TCP `2222` (example; SSH, ML-KEM-768; disabled when `ssh.addr` is empty) | Git transport (`git@`), SSH box exec (`<box>+<account>@`), and commit signing (`sign@`) |
 | Agents | `checkip.amazonaws.com` | TCP `443` (HTTPS, optional if `--source-ip <ip>` is passed) | Automatic public IPv4 lookup for default source-IP-bound AWS requests |
-| Approvers / Operators | Bxtion `status-page.addr` | TCP `8444` (example; HTTPS, TLS 1.3) | Web UI (`/`, `/unlock`, `/approve/<id>`, `/log`) |
+| Approvers / Operators | Baxter `status-page.addr` | TCP `8444` (example; HTTPS, TLS 1.3) | Web UI (`/`, `/unlock`, `/approve/<id>`, `/log`) |
 | Approvers / Operators | IdP `idp.issuer` | TCP `443` (HTTPS) | Browser OIDC sign-in |
-| Bxtion | IdP `idp.issuer` | TCP `443` (HTTPS) | OIDC discovery, JWKS, and code exchange |
-| Bxtion | GitHub (`api.github.com`, `github.com`, `uploads.github.com`) | TCP `443` (HTTPS), TCP `22` (SSH) | GitHub API operations and upstream Git SSH fetch/push relay |
-| Bxtion | AWS STS | TCP `443` (HTTPS) | `AssumeRole` and `GetScopedCredentials` vending |
-| Bxtion | Cloudflare API | TCP `443` (HTTPS) | Per-grant token minting and cleanup |
-| Bxtion | Hetzner API | TCP `443` (HTTPS) | Proxied Hetzner Cloud/Storage operations |
-| Bxtion | Configured `deciders.*.endpoint` (defaults: `api.typesafe.ai`, `api.openai.com`) | TCP `443` (HTTPS) | Automatic decisions for rules whose `approvers` include `auto` |
-| Bxtion | Configured `secrets.*.destinations` | TCP `443` (HTTPS) | Forwarded secret requests (`/fwd/`) |
-| Bxtion | Configured `boxes.*.host` | TCP `22` (or configured `port`, SSH) | SSH box `exec` sessions |
+| Baxter | IdP `idp.issuer` | TCP `443` (HTTPS) | OIDC discovery, JWKS, and code exchange |
+| Baxter | GitHub (`api.github.com`, `github.com`, `uploads.github.com`) | TCP `443` (HTTPS), TCP `22` (SSH) | GitHub API operations and upstream Git SSH fetch/push relay |
+| Baxter | AWS STS | TCP `443` (HTTPS) | `AssumeRole` and `GetScopedCredentials` vending |
+| Baxter | Cloudflare API | TCP `443` (HTTPS) | Per-grant token minting and cleanup |
+| Baxter | Hetzner API | TCP `443` (HTTPS) | Proxied Hetzner Cloud/Storage operations |
+| Baxter | Configured `deciders.*.endpoint` (defaults: `api.typesafe.ai`, `api.openai.com`) | TCP `443` (HTTPS) | Automatic decisions for rules whose `approvers` include `auto` |
+| Baxter | Configured `secrets.*.destinations` | TCP `443` (HTTPS) | Forwarded secret requests (`/fwd/`) |
+| Baxter | Configured `boxes.*.host` | TCP `22` (or configured `port`, SSH) | SSH box `exec` sessions |
 
 Block agents from reaching `status-page.addr` and the IdP directly.
 
 ## 7. Unlock
 
-When `age-identity`, an `age1sym1...` recipient, or `-ui-age-recipients` enables interactive unlock and the supplied file identities cannot decrypt the config, Bxtion starts locked:
+When `age-identity`, an `age1sym1...` recipient, or `-ui-age-recipients` enables interactive unlock and the supplied file identities cannot decrypt the config, Baxter starts locked:
 
 - When `agent-identity` is configured, the agent listener loads the cleartext `agent-identity.ca-cert` and completes mTLS handshakes for valid ML-DSA-65 client certificates (enforcing the same direct-chain and leaf profile checks; invalid or untrusted certificates are still rejected during the TLS handshake). When `agent-identity` is omitted, the agent listener uses an empty client CA pool.
-- Without reading encrypted state, unknown routes return HTTP 404, wrong HTTP methods return HTTP 405, mTLS routes (control plane, GitHub operations, and `/gw/v1/renew`) return HTTP 401 without a client certificate and HTTP 503 with `{"error":{"code":"locked",...}}` when a valid client certificate is presented, and bootstrap enrollment (`/gw/v1/enroll`, `/gw/v1/enroll/check`) and bearer proxy routes (`/fwd/`, `/hcloud/`, `/hetzner/`) return HTTP 503 `locked` even without a client certificate, so `bx` commands report that Bxtion is locked.
+- Without reading encrypted state, unknown routes return HTTP 404, wrong HTTP methods return HTTP 405, mTLS routes (control plane, GitHub operations, and `/gw/v1/renew`) return HTTP 401 without a client certificate and HTTP 503 with `{"error":{"code":"locked",...}}` when a valid client certificate is presented, and bootstrap enrollment (`/gw/v1/enroll`, `/gw/v1/enroll/check`) and bearer proxy routes (`/fwd/`, `/hcloud/`, `/hetzner/`) return HTTP 503 `locked` even without a client certificate, so `bx` commands report that Baxter is locked.
 - Client revocation data (`clients` removal and `identities-not-before` cutoffs) lives in the encrypted config and is not consulted while locked; because nothing except HTTP 503 `locked` is served to authenticated agents, no access or state is exposed.
-- If an unlocked Bxtion instance re-locks enrollment after a namespace write failure, live authority and the client CA private key are retired immediately while the public client CA certificate stays in the listener's pool so enrolled agents still complete mTLS handshakes and receive HTTP 503 `locked` (or HTTP 503 `store_fenced` when the namespace store is fenced pending operator recovery). Terminal shutdown empties the client CA pool permanently and returns HTTP 503 `shutting_down` to in-flight requests.
+- If an unlocked Baxter instance re-locks enrollment after a namespace write failure, live authority and the client CA private key are retired immediately while the public client CA certificate stays in the listener's pool so enrolled agents still complete mTLS handshakes and receive HTTP 503 `locked` (or HTTP 503 `store_fenced` when the namespace store is fenced pending operator recovery). Terminal shutdown empties the client CA pool permanently and returns HTTP 503 `shutting_down` to in-flight requests.
 - The UI serves `/login` and `/login/callback`. Signed-in principals listed in `unlock:` (or `-unlock`) can open the unlock form at `/` or `/unlock`.
 
 To unlock:
@@ -396,23 +385,23 @@ To unlock:
 2. Sign in through your OIDC provider as a principal listed under `unlock:`.
 3. Submit the unlock passphrase (and/or pasted age secret key if `-ui-age-recipients` is configured).
 
-After unlock, Bxtion validates the client CA, opens the namespace, and accepts enrollments. If no interactive unlock provider is configured, Bxtion decrypts at startup and exits on failure.
+After unlock, Baxter validates the client CA, opens the namespace, and accepts enrollments. If no interactive unlock provider is configured, Baxter decrypts at startup and exits on failure.
 
 ## 8. Verify enrollment
 
-On an agent host, point `bx` at Bxtion origin, the pinned server leaf certificate, and the client bootstrap token (`BX_CLIENT_TOKEN_FILE` or `BX_CLIENT_TOKEN`), then enroll a workspace and verify the identity:
+On an agent host, point `bx` at Baxter origin, the pinned server leaf certificate, and the client bootstrap token (`BX_CLIENT_TOKEN_FILE` or `BX_CLIENT_TOKEN`), then enroll a workspace and verify the identity:
 
 ```sh
-export BX_ORIGIN="https://bxtion.internal:8443"
-export BX_SERVER_CERT="/etc/bxtion/tls/bxtion.crt"
+export BX_ORIGIN="https://baxter.internal:8443"
+export BX_SERVER_CERT="/etc/baxter/tls/baxter.crt"
 # Supply exactly one of BX_CLIENT_TOKEN_FILE or BX_CLIENT_TOKEN to enroll:
 export BX_CLIENT_TOKEN_FILE=/run/secrets/bx_token
-bx status   # enrolls first, printing the name Bxtion chose
+bx status   # enrolls first, printing the name Baxter chose
 ```
 
-`bx` authenticates Bxtion HTTPS listener using the leaf SPKI pin in `BX_SERVER_CERT` (set `BX_PROXY_CA_FILE` only for an outer HTTPS proxy). When running bearer-using tools through `bx hcloud` or `bx run`, also set `BX_CA_FILE` to Bxtion service CA PEM path (or `system` if those tools already trust Bxtion certificate).
+`bx` authenticates Baxter HTTPS listener using the leaf SPKI pin in `BX_SERVER_CERT` (set `BX_PROXY_CA_FILE` only for an outer HTTPS proxy). When running bearer-using tools through `bx hcloud` or `bx run`, also set `BX_CA_FILE` to Baxter service CA PEM path (or `system` if those tools already trust Baxter certificate).
 
-Enrolling (`bx init`, or the first command that needs Bxtion) generates a local ML-DSA-65 workspace keypair, enrolls via `POST /gw/v1/enroll`, and stores the resulting short-lived client certificate in `BX_DIR` (or `.bx/` when `BX_DIR` is unset). Bxtion chooses the agent's name. Subsequent commands authenticate over mTLS and renew automatically through `POST /gw/v1/renew`.
+Enrolling (`bx init`, or the first command that needs Baxter) generates a local ML-DSA-65 workspace keypair, enrolls via `POST /gw/v1/enroll`, and stores the resulting short-lived client certificate in `BX_DIR` (or `.bx/` when `BX_DIR` is unset). Baxter chooses the agent's name. Subsequent commands authenticate over mTLS and renew automatically through `POST /gw/v1/renew`.
 
 For the full agent-side setup (environment variables, wrapper symlinks, Git signing), see [setup.md](setup.md).
 
@@ -422,8 +411,47 @@ Secrets agents store with `bx tokenize` are bounded to 64 MiB globally, with a p
 
 Per-client active session limits (`clients.<name>.max-sessions`, default 128) reserve at least half of each client's slots for identities with approved grants (capping pending-only identities at `max-sessions / 2`) and give zero-grant SSH-only identities a separate bounded pool of `max-sessions`. Once a session enters `max-sessions`, it keeps counting against `max-sessions` until it ends rather than moving into the SSH-only pool.
 
-## Upgrading to v0.4.0
+## Upgrading from v0.3.x
 
-- Enroll each agent in a fresh `.bx` workspace with `bx init`. See the
-  [v0.4.0 release notes](../release-notes/v0.4.0.md) for all upgrade steps.
-- **Built-in GitHub read shorthand removed.** The old combined GitHub read shorthand is no longer a built-in permission. Any config still using it in `credential-groups:` fails validation at startup or reload. Replace each shorthand rule with the four explicit read rules (`github:contents:read`, `github:pull-requests:read`, `github:issues:read`, `github:actions:read`), and define a `github-read` capability under `capabilities:` (see `examples/bxtion.yaml`) so agents can request all four reads with one name (`bx add github-read=OWNER/REPO`).
+Go straight to v0.5.0. Upgrade the server and client together. The v0.4
+tags did not produce a published release.
+
+1. Verify the Linux binaries and client archive as described above. Stop the
+   old service and back up the encrypted configuration, TLS files, SSH keys,
+   agent CA and namespace directory. Preserve the namespace ID and state.
+2. Install `baxter` and [baxter.service](../examples/systemd/baxter.service).
+   The example unit runs as `baxter:baxter`. Give it read access to
+   `/etc/baxter/baxter.sops.yaml` and the TLS files, and write access to
+   the existing namespace state under `/var/lib/baxter`. Adjust the unit
+   and configuration together if keeping the previous paths. Keep existing
+   listener origins and OIDC client IDs. If the ID used to be implicit, set
+   `status-page.ui-client-id` to the registered ID before starting Baxter.
+   The new default is `baxter-<instance>-ui`.
+   Apply the [YAML field mapping](../release-notes/v0.4.0.md#migrate-yaml-keys)
+   to decrypted configuration keys. Preserve external identifiers. When
+   using [the example SOPS policy](../examples/.sops.yaml), update the
+   filename rule and bootstrap comments to match `# baxter-bootstrap`,
+   then re-encrypt and check that the required bootstrap fields remain
+   readable. The older release notes use earlier service and file names.
+3. Replace each `github:read` rule with contents, pull requests, issues and
+   Actions read rules for the same target. See the [github-read capability](../examples/baxter.yaml)
+   for requesting these together. If testing an earlier build, remove any
+   `github:token` rules. Only use `github:full` for deliberate account-wide
+   access. Scoped rules never imply it.
+4. Switch launchers and tool links to `bx`. Rename `GW_*` settings to
+   `BX_*`, forwarded bearer variables to `<VAR>_BX_URL` and `<VAR>_BX_CA_FILE`,
+   secret references to `bxref:` and the signing sentinel to `bx:baxter`.
+   Install native `gh` on the agent host. The local proxy uses procfs and
+   sealed memory files on Linux.
+5. Check `bx --version` and run `bx init` without `--name` in a fresh
+   workspace per agent. Baxter assigns the name. Use a new absolute `BX_DIR`
+   if overriding discovery. A renamed `.gw` directory cannot be reused.
+   Use `bx caps` to check standing access and request fresh grants.
+6. Install the selected skill as described above. Use `--intent-first` if
+   agents should start with a task description. See [setting up intents](setup.md#operator-configuration-for-automatic-deciders-deciders)
+   for the operator configuration.
+
+Baxter stores human-approved intents and manual grants in an encrypted
+`approvals.v1` file under `agent-identity.name-state-dir`. Changes to the
+decrypted configuration between shutdown and startup, even formatting,
+invalidate the snapshot. Automatic grants and decision caches start empty.

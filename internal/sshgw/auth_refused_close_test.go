@@ -31,7 +31,7 @@ func (c *closeAfterRefusal) Write(b []byte) (int, error) {
 }
 
 // TestLoginRefusedThenClosedIsAuth checks a box that refuses the login and
-// closes the connection at once: Bxtion's reader may see the end of
+// closes the connection at once: Baxter's reader may see the end of
 // the connection before the client handles the refusal, but the login was
 // refused, so the stage is auth.
 func TestLoginRefusedThenClosedIsAuth(t *testing.T) {

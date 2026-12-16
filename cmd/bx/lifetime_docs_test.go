@@ -70,8 +70,8 @@ func TestLifetimeDocsDescribeRuleLifetimes(t *testing.T) {
 			want: []string{"lifetime for every entry (pairs and any intent)", "within the maximum", "(default: true when an idle timeout applies)"},
 		},
 		{
-			name: "example bxtion.yaml",
-			text: file("../../examples/bxtion.yaml"),
+			name: "example baxter.yaml",
+			text: file("../../examples/baxter.yaml"),
 			want: []string{
 				"Agents may ask for a lifetime longer than idle (bx add --lifetime) as long as it is within max.",
 				"bx caps --full lists the lifetimes of every rule that sets its own, approval-gated or not.",

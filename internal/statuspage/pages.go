@@ -30,7 +30,7 @@ const (
 	messageForbidden       = "Your account cannot view this page."
 	messageNotFound        = "This page could not be found."
 	messageMethod          = "This action is unavailable from this page."
-	messageUnavailable     = "Bxtion could not complete the request. Try again."
+	messageUnavailable     = "Baxter could not complete the request. Try again."
 	messageFormExpired     = "Form expired. Go back, reload the page, and try again."
 	messageInvalidForm     = "The form could not be read. Reload the page and try again."
 	approvalTargetError    = "This request contains a target that cannot be displayed safely, so it cannot be approved."
@@ -116,7 +116,7 @@ func renderPage(w http.ResponseWriter, status int, tmpl *template.Template, data
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := tmpl.Execute(&body, data); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte("<!doctype html><html lang=\"en\"><title>Bxtion</title><h1>Page Unavailable</h1><p>Reload the page to try again.</p></html>"))
+		_, _ = w.Write([]byte("<!doctype html><html lang=\"en\"><title>Baxter</title><h1>Page Unavailable</h1><p>Reload the page to try again.</p></html>"))
 		return
 	}
 	w.WriteHeader(status)
@@ -403,7 +403,7 @@ func repoPermissionBadge(permission, fallback string) rightBadge {
 }
 
 var permissionActions = map[string]string{
-	githubpolicy.PermToken:             githubpolicy.TokenLabel,
+	githubpolicy.PermFull:              githubpolicy.TokenLabel,
 	githubpolicy.PermContentsRead:      "GitHub Contents:Read",
 	githubpolicy.PermContentsWrite:     "GitHub Contents:Write",
 	githubpolicy.PermPullRequestsRead:  "GitHub PR:Read",
@@ -456,15 +456,15 @@ func newPermissionRow(pair grants.Pair, repoName string, scope []grants.Pair) (p
 	row := permissionRow{
 		IconKind: permissionIconKind(pair.Permission),
 		Action:   permissionAction(pair.Permission), Target: pair.Target.String(),
-		Dangerous:   pair.Permission == "hcloud:dangerous" || pair.Permission == "hetzner:storage:dangerous" || pair.Permission == githubpolicy.PermToken,
-		GitHubToken: pair.Permission == githubpolicy.PermToken,
+		Dangerous:   pair.Permission == "hcloud:dangerous" || pair.Permission == "hetzner:storage:dangerous" || pair.Permission == githubpolicy.PermFull,
+		GitHubToken: pair.Permission == githubpolicy.PermFull,
 		Scoped:      scope != nil,
 	}
 	if row.GitHubToken {
 		row.GitHubTokenWarning = githubpolicy.TokenWarning
 	}
 	if row.Action == "" || pair.Target.Kind < grants.TargetNone || pair.Target.Kind >= grantval.TargetKindCount ||
-		(pair.Target.Kind == grants.TargetNone && !sshpolicy.IsSignPermission(pair.Permission) && pair.Permission != logpolicy.PermLogs && pair.Permission != githubpolicy.PermToken) ||
+		(pair.Target.Kind == grants.TargetNone && !sshpolicy.IsSignPermission(pair.Permission) && pair.Permission != logpolicy.PermLogs && pair.Permission != githubpolicy.PermFull) ||
 		(pair.Target.Kind != grants.TargetNone && strings.TrimSpace(row.Target) == "") {
 		return row, false
 	}
@@ -546,11 +546,11 @@ func repoProblemText(err error) string {
 	}
 	switch cause {
 	case credservice.RepositoryNotFound:
-		return "GitHub does not show this repository to Bxtion's GitHub credential any more. It was deleted, renamed, or made inaccessible."
+		return "GitHub does not show this repository to Baxter's GitHub credential any more. It was deleted, renamed, or made inaccessible."
 	case credservice.RepositoryLookupFailed:
-		return "Bxtion could not check this repository with GitHub. Try again."
+		return "Baxter could not check this repository with GitHub. Try again."
 	case credservice.RepositoryRateLimited:
-		msg := "GitHub is rate limiting Bxtion's GitHub credential, so Bxtion could not check this repository."
+		msg := "GitHub is rate limiting Baxter's GitHub credential, so Baxter could not check this repository."
 		var limited *githubpolicy.RateLimitError
 		if errors.As(err, &limited) {
 			return msg + " Try again after " + limited.RetryAfter.String() + "."
@@ -559,11 +559,11 @@ func repoProblemText(err error) string {
 	case credservice.RepositoryMoved:
 		return "GitHub reports that this repository was renamed or transferred. The agent must request it under its current name."
 	case credservice.RepositoryLookupRefused:
-		return "GitHub refused Bxtion's lookup of this repository: Bxtion's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit. Retrying immediately will not help."
+		return "GitHub refused Baxter's lookup of this repository: Baxter's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit. Retrying immediately will not help."
 	case credservice.RepositoryIdentityChanged:
 		return "This name now leads to a different repository than the one requested. It was deleted and recreated, or another repository took its name."
 	default:
-		return "Bxtion could not check this repository with GitHub."
+		return "Baxter could not check this repository with GitHub."
 	}
 }
 
@@ -1045,7 +1045,7 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 	case errors.Is(err, credservice.ErrRequestNotFound):
 		h.renderError(w, r, sess, http.StatusNotFound, messageNotFound)
 	default:
-		h.renderApprove(ctx, w, r, sess, id, http.StatusServiceUnavailable, "Bxtion could not save your decision. Review the request and try again.", "danger", nil)
+		h.renderApprove(ctx, w, r, sess, id, http.StatusServiceUnavailable, "Baxter could not save your decision. Review the request and try again.", "danger", nil)
 	}
 }
 

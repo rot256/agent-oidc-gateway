@@ -48,7 +48,7 @@ func (s UpstreamConnectStage) AuditValue() string {
 // UpstreamConnectError reports a failure connecting to an upstream SSH
 // server: a box, or GitHub for the git relay. Stage classifies the failure
 // for the agent's message, which stays short and secret-free; LogID names
-// Bxtion log line that records Err.
+// Baxter log line that records Err.
 type UpstreamConnectError struct {
 	Stage UpstreamConnectStage
 	LogID string
@@ -91,7 +91,7 @@ func newLogID() string {
 
 // boxConnectMessage is the agent's message for a box setup failure.
 // It names only the box and account (validated against the
-// Bxtion's configuration when the agent logged in) and the log id; never
+// Baxter's configuration when the agent logged in) and the log id; never
 // addresses, keys or the upstream's error text.
 func boxConnectMessage(box, account string, e *UpstreamConnectError) string {
 	var msg string
@@ -99,7 +99,7 @@ func boxConnectMessage(box, account string, e *UpstreamConnectError) string {
 	case ConnectStageDial:
 		msg = "could not connect to box " + box + ": the box is unreachable"
 	case ConnectStageHostKeyMismatch:
-		msg = "could not connect to box " + box + ": its host key does not match Bxtion's configuration"
+		msg = "could not connect to box " + box + ": its host key does not match Baxter's configuration"
 	case ConnectStageAuth:
 		msg = "could not connect to box " + box + ": the box refused the login as " + account
 	case ConnectStageExecReply:
@@ -107,7 +107,7 @@ func boxConnectMessage(box, account string, e *UpstreamConnectError) string {
 	default:
 		msg = "could not run the command on box " + box
 	}
-	return "Bxtion: " + msg + " (log " + e.LogID + ")\n"
+	return "Baxter: " + msg + " (log " + e.LogID + ")\n"
 }
 
 // HandshakeFailure describes a failed SSH client handshake to an upstream,

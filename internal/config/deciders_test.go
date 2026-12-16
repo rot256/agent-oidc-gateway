@@ -19,15 +19,15 @@ func deciderBaseYAML(t *testing.T) string {
 	return `instance: test-gw
 listen:
   addr: 127.0.0.1:8443
-  cert: /etc/bxtion/cert.pem
-  key: /etc/bxtion/key.pem
+  cert: /etc/baxter/cert.pem
+  key: /etc/baxter/key.pem
 status-page:
   addr: 127.0.0.1:8444
-  cert: /etc/bxtion/ui.pem
-  key: /etc/bxtion/ui-key.pem
+  cert: /etc/baxter/ui.pem
+  key: /etc/baxter/ui-key.pem
 idp:
   issuer: https://idp.example.com
-  client-id: bxtion-ui
+  client-id: baxter-ui
 lifetimes:
   idle: 1h
   max: 8h
@@ -188,6 +188,18 @@ access:
 	if pol.Decider != "only-jev" || pol.MinConfidence != DefaultAutoMinConfidence || pol.Fallback != AutoFallbackEscalate {
 		t.Errorf("unexpected default AutoPolicy: %+v", pol)
 	}
+	disabled, err := ParseStrict([]byte(raw + "intents: false\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	terms := ApprovalPair{Pair: pair}
+	if disabled.HasIntentApprover("") || disabled.HasAutoPolicy(terms) || disabled.CanApproveIntent("alice", nil, "") || len(disabled.AutoCeiling("")) != 0 || disabled.HasApproverForIntentAndPairs("", nil) {
+		t.Fatal("disabled intents still available")
+	}
+	if !disabled.CanApprove("alice", nil, terms) {
+		t.Fatal("manual approval disabled")
+	}
+
 }
 
 func TestDeciderAndAutoAccessValidationErrors(t *testing.T) {

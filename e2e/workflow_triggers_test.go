@@ -478,16 +478,20 @@ func TestIntegrationWorkflowBudget(t *testing.T) {
 	}
 }
 
-func TestMacOSReleaseWiring(t *testing.T) {
+func TestLinuxReleaseWiring(t *testing.T) {
 	rawRel, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	relText := string(rawRel)
+	if strings.Contains(relText, "darwin") {
+		t.Error("release.yml should only publish Linux builds")
+	}
 	for _, want := range []string{
-		"--os darwin",
-		"bx_${{ github.ref_name }}_darwin_amd64.tar.gz",
-		"bx_${{ github.ref_name }}_darwin_arm64.tar.gz",
+		"baxter_${{ github.ref_name }}_linux_amd64",
+		"baxter_${{ github.ref_name }}_linux_arm64",
+		"bx_${{ github.ref_name }}_linux_amd64.tar.gz",
+		"bx_${{ github.ref_name }}_linux_arm64.tar.gz",
 	} {
 		if !strings.Contains(relText, want) {
 			t.Errorf("release.yml missing %q", want)

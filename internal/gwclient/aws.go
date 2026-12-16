@@ -39,13 +39,13 @@ var (
 	// errAWSNoGrant is a missing AWS grant with no target selected, when
 	// the templates policy allows are unknown: there is no one pair to name.
 	errAWSNoGrant = safeSentinel(ErrAWSGrant, "; add aws:assume for a template bx caps --full lists")
-	// ErrAWSSourceIP reports that Bxtion does not allow AWS credentials
+	// ErrAWSSourceIP reports that Baxter does not allow AWS credentials
 	// for the reported public source IP.
-	ErrAWSSourceIP = errors.New("this public source IP is blocked from obtaining AWS credentials; ask the Bxtion owner")
+	ErrAWSSourceIP = errors.New("this public source IP is blocked from obtaining AWS credentials; ask the Baxter owner")
 	// ErrAWSSourceIPLookup reports that the public source IP that standing
 	// AWS access needs could not be found.
 	ErrAWSSourceIPLookup = errors.New("could not find your public IP for AWS credentials; set BX_AWS_SOURCE_IP")
-	// errAWSSourceIPRequired is Bxtion asking for the public source IP
+	// errAWSSourceIPRequired is Baxter asking for the public source IP
 	// that standing AWS access binds credentials to.
 	errAWSSourceIPRequired = errors.New("AWS source IP required")
 )
@@ -65,7 +65,7 @@ func awsSourceIPFile(target string) string {
 // listing: the templates policy allows the agent, the resource-restricted
 // targets it allows on templates it refuses without a restriction (named
 // as standing access where a standing rule covers them), to ask the human
-// when it allows neither, or that Bxtion has no AWS templates.
+// when it allows neither, or that Baxter has no AWS templates.
 func awsNoGrant(templates []AWSTemplateCapability, standing []RuleSummary) error {
 	var allowed, restricted []string
 	for _, t := range templates {
@@ -83,11 +83,11 @@ func awsNoGrant(templates []AWSTemplateCapability, standing []RuleSummary) error
 	}
 	switch {
 	case len(templates) == 0:
-		return safeSentinel(ErrAWSGrant, "; Bxtion has no AWS templates configured")
+		return safeSentinel(ErrAWSGrant, "; Baxter has no AWS templates configured")
 	case len(allowed) == 0 && len(restricted) == 0:
-		return safeSentinel(ErrAWSGrant, "; Bxtion policy does not allow an AWS grant: ask the human")
+		return safeSentinel(ErrAWSGrant, "; Baxter policy does not allow an AWS grant: ask the human")
 	case len(allowed) == 0:
-		return safeSentinel(ErrAWSGrant, "; Bxtion policy allows aws:assume only with a resource restriction: "+strings.Join(restricted, ", "))
+		return safeSentinel(ErrAWSGrant, "; Baxter policy allows aws:assume only with a resource restriction: "+strings.Join(restricted, ", "))
 	}
 	msg := "; add aws:assume for one of the templates " + EscapeDisplayName(strings.Join(allowed, ", ")) + " (bx caps --full shows their terms)"
 	if len(restricted) > 0 {
@@ -97,7 +97,7 @@ func awsNoGrant(templates []AWSTemplateCapability, standing []RuleSummary) error
 }
 
 // AWSSelection identifies one exact grant selector, including its source IP.
-// A zero selection asks Bxtion to combine the live grants.
+// A zero selection asks Baxter to combine the live grants.
 type AWSSelection struct {
 	Target   string `json:"target,omitempty"`
 	SourceIP string `json:"source_ip,omitempty"`
@@ -161,7 +161,7 @@ func matchAWSSelection(requested AWSSelection, grants []RequestPairResult, templ
 		}
 		sel, err := ParseAWSSelection(grant.Target, grant.SourceIP)
 		if err != nil {
-			return AWSSelection{}, errors.New("invalid AWS grant in Bxtion response")
+			return AWSSelection{}, errors.New("invalid AWS grant in Baxter response")
 		}
 		if requested.Target != sel.Target ||
 			requested.SourceIP != "" && requested.SourceIP != sel.SourceIP {
@@ -200,7 +200,7 @@ func matchAWSSelection(requested AWSSelection, grants []RequestPairResult, templ
 }
 
 // AWSCredentialProcess is the versioned AWS credential_process protocol, not the
-// Bxtion wire response. Expiration is Bxtion's actual effective deadline.
+// Baxter wire response. Expiration is Baxter's actual effective deadline.
 type AWSCredentialProcess struct {
 	Version         int           `json:"Version"`
 	AccessKeyID     string        `json:"AccessKeyId"`
@@ -257,13 +257,13 @@ func (s *GatewaySession) fetchAWSCredentials(ctx context.Context, sel AWSSelecti
 		return AWSCredentialProcess{}, safeError("could not fetch AWS credentials")
 	}
 	if creds.AccessKeyID == "" || creds.SecretAccessKey.IsEmpty() || creds.Token.IsEmpty() || !s.now().Before(creds.Expiration) {
-		return AWSCredentialProcess{}, safeError("Bxtion returned missing or expired AWS credentials")
+		return AWSCredentialProcess{}, safeError("Baxter returned missing or expired AWS credentials")
 	}
 	out := AWSCredentialProcess{Version: 1, AccessKeyID: creds.AccessKeyID, SecretAccessKey: creds.SecretAccessKey, SessionToken: creds.Token, Expiration: creds.Expiration.UTC()}
 	if creds.ReportedSourceIP != "" {
 		addr, err := aws.ParseAgentSourceIP(creds.ReportedSourceIP)
 		if err != nil {
-			return AWSCredentialProcess{}, safeError("Bxtion returned an invalid AWS source IP")
+			return AWSCredentialProcess{}, safeError("Baxter returned an invalid AWS source IP")
 		}
 		out.reportedSourceIP = addr.String()
 	}
@@ -448,7 +448,7 @@ type publicIPv4Options struct {
 }
 
 // PublicIPv4 looks up the caller's public IPv4 egress address without using
-// Bxtion state, honoring HTTPS_PROXY, NO_PROXY, and BX_PROXY_CA_FILE.
+// Baxter state, honoring HTTPS_PROXY, NO_PROXY, and BX_PROXY_CA_FILE.
 // When routed through a proxy, the proxy's connection to checkip determines
 // the reported address.
 func PublicIPv4(ctx context.Context, getenv GetenvFunc) (string, error) {

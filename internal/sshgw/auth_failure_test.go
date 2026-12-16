@@ -37,12 +37,12 @@ func TestSSHAuthorizationRefusalsAreTyped(t *testing.T) {
 		want     string
 		signExit sshpolicy.SignExit
 	}{
-		{"standing limit", credservice.ErrStandingLimit, "Bxtion: standing access limit reached", sshpolicy.SignExitRefused},
-		{"auto decide rate limit", &credservice.AutoDecideRateLimitError{RetryAfter: 15 * time.Second}, "Bxtion: Automatic decider is rate limited, retry after 15 s.", sshpolicy.SignExitRateLimited},
-		{"max sessions", credservice.ErrActiveIdentityLimit, "Bxtion: this client has too many active identities", sshpolicy.SignExitRefused},
-		{"config changed", credservice.ErrConfigChanged, "Bxtion: configuration changed; retry", sshpolicy.SignExitRefused},
-		{"interrupted", context.DeadlineExceeded, "Bxtion: access check interrupted; retry", sshpolicy.SignExitRefused},
-		{"missing grant", &credservice.MissingGrantError{}, "Bxtion: access denied: missing ", sshpolicy.SignExitGrantMissing},
+		{"standing limit", credservice.ErrStandingLimit, "Baxter: standing access limit reached", sshpolicy.SignExitRefused},
+		{"auto decide rate limit", &credservice.AutoDecideRateLimitError{RetryAfter: 15 * time.Second}, "Baxter: Automatic decider is rate limited, retry after 15 s.", sshpolicy.SignExitRateLimited},
+		{"max sessions", credservice.ErrActiveIdentityLimit, "Baxter: this client has too many active identities", sshpolicy.SignExitRefused},
+		{"config changed", credservice.ErrConfigChanged, "Baxter: configuration changed; retry", sshpolicy.SignExitRefused},
+		{"interrupted", context.DeadlineExceeded, "Baxter: access check interrupted; retry", sshpolicy.SignExitRefused},
+		{"missing grant", &credservice.MissingGrantError{}, "Baxter: access denied: missing ", sshpolicy.SignExitGrantMissing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var refuse atomic.Pointer[error]

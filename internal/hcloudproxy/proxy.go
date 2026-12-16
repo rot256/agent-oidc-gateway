@@ -55,11 +55,11 @@ var (
 )
 
 // ErrRequestBodyTooLarge indicates a proxied Hetzner request body exceeds the
-// Bxtion's 64 MiB buffering limit.
+// Baxter's 64 MiB buffering limit.
 var ErrRequestBodyTooLarge = errors.New("request body exceeds size limit")
 
 // ErrResponseBodyTooLarge indicates a buffered upstream Hetzner response
-// exceeds Bxtion's 64 MiB buffering limit.
+// exceeds Baxter's 64 MiB buffering limit.
 var ErrResponseBodyTooLarge = errors.New("upstream response exceeds size limit")
 
 // HetznerAuthorizer is the credential-service subset needed by the Hetzner proxy.
@@ -128,7 +128,7 @@ type Handler struct {
 }
 
 // lockProject serializes mutations on one project across pre-flight and
-// dispatch, so two Bxtion requests can never interleave their checks and
+// dispatch, so two Baxter requests can never interleave their checks and
 // writes. It returns the unlock function, or an error when ctx ends first.
 func (h *Handler) lockProject(ctx context.Context, project string) (func(), error) {
 	v, _ := h.projectLocks.LoadOrStore(project, make(chan struct{}, 1))
@@ -187,7 +187,7 @@ func (h *Handler) ResetTransports() {
 }
 
 func writeLockedError(w http.ResponseWriter) {
-	writeServiceUnavailableJSON(w, errcode.Body(errcode.Locked, "Bxtion is locked."))
+	writeServiceUnavailableJSON(w, errcode.Body(errcode.Locked, "Baxter is locked."))
 }
 
 func writeStoreFencedError(w http.ResponseWriter) {
@@ -195,14 +195,14 @@ func writeStoreFencedError(w http.ResponseWriter) {
 }
 
 func writeShuttingDownError(w http.ResponseWriter) {
-	writeServiceUnavailableJSON(w, errcode.Body(errcode.ShuttingDown, "Bxtion is shutting down."))
+	writeServiceUnavailableJSON(w, errcode.Body(errcode.ShuttingDown, "Baxter is shutting down."))
 }
 
-// errorBody is a Bxtion instance denial in Hetzner's own error shape, so hcloud and
-// other Hetzner clients print its message. Its codes are Bxtion's own,
+// errorBody is a Baxter instance denial in Hetzner's own error shape, so hcloud and
+// other Hetzner clients print its message. Its codes are Baxter's own,
 // never Hetzner's, so no client takes a Hetzner-specific path (retrying,
 // reading details) for them. A missing grant also names the pair to request
-// in need, like Bxtion's control API.
+// in need, like Baxter's control API.
 type errorBody struct {
 	Error struct {
 		Code    errcode.Code            `json:"code"`
@@ -215,7 +215,7 @@ type errorBody struct {
 const grantEndedMessage = "access denied: the grant ended; check bx status and add it again"
 
 // policyRefusedAdvice ends a refusal that no grant can lift.
-const policyRefusedAdvice = "; Bxtion policy does not allow it: ask the human"
+const policyRefusedAdvice = "; Baxter policy does not allow it: ask the human"
 
 // writePolicyError writes pErr. A missing grant gets the grant_missing code,
 // need and what to do (the gw add command, or ask the human when policy
@@ -249,7 +249,7 @@ func writePolicyError(w http.ResponseWriter, pErr *policyError, need *credservic
 
 // writeUpstreamErrorBody writes a JSON error in Hetzner's shape using an
 // upstream Hetzner error code (such as rate_limit_exceeded) rather than a
-// Bxtion policy code.
+// Baxter policy code.
 func writeUpstreamErrorBody(w http.ResponseWriter, status int, code, message string) {
 	raw, err := json.Marshal(struct {
 		Error struct {
@@ -441,7 +441,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	matched, ok := h.matcher.Match(apiGroup, r.Method, escapedSubpath)
 	if !ok {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, authRes.Project, logMethod, "unknown", "deny", auditlog.DenialUnknownRoute, http.StatusForbidden)
-		writeErrorBody(w, http.StatusForbidden, errcode.PermissionDenied, "route not allowed: Bxtion does not support this Hetzner API operation", nil)
+		writeErrorBody(w, http.StatusForbidden, errcode.PermissionDenied, "route not allowed: Baxter does not support this Hetzner API operation", nil)
 		return
 	}
 
@@ -676,9 +676,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Mutations hold the project lock from the first pre-flight read until the
-	// upstream call returns (Astra 8), so concurrent Bxtion requests cannot
+	// upstream call returns (Astra 8), so concurrent Baxter requests cannot
 	// change labels or attachments between another request's checks and its
-	// dispatch. Writers outside Bxtion are not covered; the post-dispatch
+	// dispatch. Writers outside Baxter are not covered; the post-dispatch
 	// check below detects those.
 	unlockProject := func() {}
 	if r.Method != http.MethodGet {
@@ -2072,7 +2072,7 @@ func (h *Handler) logDecision(client, sessionID, grantID, project, method, route
 }
 
 // logUnauthenticatedDenial logs a request refused before it presented a valid
-// bearer. Such lines stay out of Bxtion log window
+// bearer. Such lines stay out of Baxter log window
 // (auditlog.Unauthenticated).
 func (h *Handler) logUnauthenticatedDenial(method string, reason auditlog.DenialCode, status int) {
 	if h.log == nil {

@@ -40,7 +40,7 @@ const (
 // Option customizes a Manager.
 type Option func(*Manager)
 
-// WithInstance sets the Bxtion instance name used in token names, so that
+// WithInstance sets the Baxter instance name used in token names, so that
 // gateways sharing an account only ever sweep their own tokens.
 func WithInstance(name string) Option { return func(m *Manager) { m.instance = name } }
 
@@ -269,7 +269,7 @@ func New(cfg *Config, log *auditlog.Logger, opts ...Option) (*Manager, error) {
 }
 
 // Start validates configured scopes once and deletes leftover tokens of this
-// instance now and periodically. Bxtion keeps no state across restarts,
+// instance now and periodically. Baxter keeps no state across restarts,
 // so every token named for this instance that this process did not mint is an
 // orphan. Start runs when the config is decrypted, i.e. after unlock or reload.
 func (m *Manager) Start() {

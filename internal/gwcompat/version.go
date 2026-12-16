@@ -1,4 +1,4 @@
-// Package gwcompat checks Bxtion's minimum supported gw version.
+// Package gwcompat checks Baxter's minimum supported bx version.
 package gwcompat
 
 import (
@@ -13,8 +13,8 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 )
 
-// v0.4.0 is the first client release that enrolls without sending a slug.
-const Minimum = "v0.4.0"
+// v0.5.0 is the first published bx client with native gh and tool-driven intents.
+const Minimum = "v0.5.0"
 
 const MinimumHeader = "X-Min-Gw-Version"
 

@@ -2,7 +2,6 @@ package credservice
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -41,126 +40,6 @@ func reviewTestClock() (func() time.Time, func(time.Duration)) {
 		}
 }
 
-// B1: cached pair batched with an uncached pair must NEVER be auto-granted if
-// the intent is revoked, expires, or has its cache cleared while the decider
-// call for the uncached pair is in flight.
-func TestIntentB1CachedPairNotGrantedAfterRevokeExpireOrClearDuringDeciderCall(t *testing.T) {
-	modes := []string{"revoke-intent", "clear-cache", "expire-intent", "revoke-session"}
-	for _, mode := range modes {
-		t.Run(mode, func(t *testing.T) {
-			started := make(chan struct{}, 2)
-			release := make(chan struct{})
-			var otherCalls atomic.Int32
-			jevSrv, jevState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
-				if strings.Contains(string(body), "acme/other") {
-					if otherCalls.Add(1) == 1 {
-						started <- struct{}{}
-						<-release
-					}
-					return http.StatusOK, `{"answers":{"decision":{"choice":"deny","probabilities":{"approve":0.1,"deny":0.9},"confidence":0.9}},"model":"systemone-v1"}`
-				}
-				// After clear-cache, re-evaluating acme/app calls the decider fresh; deny it so we prove cache was NOT reused.
-				if mode == "clear-cache" && otherCalls.Load() > 0 {
-					return http.StatusOK, `{"answers":{"decision":{"choice":"deny","probabilities":{"approve":0.1,"deny":0.9},"confidence":0.9}},"model":"systemone-v1"}`
-				}
-				return http.StatusOK, jevApproveJSON(0.95, "systemone-v1")
-			})
-			nowFn, advance := reviewTestClock()
-			cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/chat/completions")
-			mgr, _, id := newIntentTestManager(t, cfg, jevSrv.Client(), nowFn)
-
-			created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "read acme repos", Lifetime: "10m"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			approveIntentForTest(t, mgr, created.RequestID, "alice")
-
-			// Warm cache for acme/app, then release that grant via agent bx rm
-			// so a second request relies on the intent cache.
-			first, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-				Identity: id,
-				Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-				public:   true,
-			})
-			if err != nil || !first.GrantedImmediately {
-				t.Fatalf("warm cache request: res=%+v err=%v", first, err)
-			}
-			actx := WithActorIdentity(t.Context(), "https://idp.example.com", "alice")
-			core, err := mgr.getCore()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{first.GrantID}}); err != nil {
-				t.Fatal(err)
-			}
-
-			type out struct {
-				res *RequestAccessResult
-				err error
-			}
-			done := make(chan out, 1)
-			go func() {
-				res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-					Identity: id,
-					Pairs: []PairInput{
-						{Permission: "github:contents:read", Target: "acme/app"},
-						{Permission: "github:contents:read", Target: "acme/other"},
-					},
-					public: true,
-				})
-				done <- out{res, err}
-			}()
-
-			<-started
-			switch mode {
-			case "revoke-intent":
-				if err := mgr.RevokeIntent(actx, first.SessionID, created.IntentID, "alice", nil); err != nil {
-					t.Fatalf("RevokeIntent: %v", err)
-				}
-			case "clear-cache":
-				if _, err := mgr.ClearIntentCache(actx, first.SessionID, created.IntentID, "alice", nil); err != nil {
-					t.Fatalf("ClearIntentCache: %v", err)
-				}
-			case "expire-intent":
-				advance(11 * time.Minute)
-			case "revoke-session":
-				if err := mgr.RevokeSession(actx, first.SessionID, "alice", nil); err != nil {
-					t.Fatalf("RevokeSession: %v", err)
-				}
-			}
-			close(release)
-
-			o := <-done
-			if mode == "revoke-session" {
-				if o.err == nil {
-					t.Fatalf("expected error after revoke-session, got res=%+v", o.res)
-				}
-			} else {
-				if o.err != nil {
-					t.Fatalf("unexpected error after %s: %v", mode, o.err)
-				}
-				if o.res.Status != RequestPending || len(o.res.AutoGrantedPairs) != 0 {
-					t.Fatalf("after %s: expected status=pending with 0 auto grants, got status=%s auto=%v", mode, o.res.Status, o.res.AutoGrantedPairs)
-				}
-			}
-			snap, err := mgr.StatusSnapshot(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, s := range snap.Sessions {
-				for _, g := range s.Grants {
-					if strings.HasPrefix(g.ApprovedBy, "auto:") {
-						t.Fatalf("after %s: stale auto grant %s was installed (%v)", mode, g.ID, g.Pairs)
-					}
-				}
-			}
-			if mode == "clear-cache" && jevState.callCount() < 3 {
-				t.Fatalf("after clear-cache: expected fresh decider re-evaluation of acme/app, calls=%d", jevState.callCount())
-			}
-		})
-	}
-}
-
 // B2: gateway rejects intent text containing hidden/control/bidi/tag Unicode.
 func TestIntentB2RejectsHiddenUnicodeCharacters(t *testing.T) {
 	jevSrv, _ := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
@@ -190,37 +69,27 @@ func TestIntentB2RejectsHiddenUnicodeCharacters(t *testing.T) {
 	}
 }
 
-// B3: auto-issued grants never outlive the intent (no "never", no refresh past
-// intent expiry), decider receives requested terms, and cache hits require the
-// new terms to be no broader than the approved terms.
+// Implicit grants are clamped to the approved intent.
 func TestIntentB3AutoGrantClampedToIntentLifetimeAndDeciderSeesTerms(t *testing.T) {
 	jevSrv, jevState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
 		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1")
 	})
-	nowFn, advance := reviewTestClock()
+	nowFn, _ := reviewTestClock()
 	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/chat/completions")
 	mgr, _, id := newIntentTestManager(t, cfg, jevSrv.Client(), nowFn)
 
-	// 1. 10m intent + request for 7d refresh -> clamped to 10m fixed; expires with intent.
-	created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "read acme/app for 10m", Lifetime: "10m"})
+	created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Read acme/app", Lifetime: "10m"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	approveIntentForTest(t, mgr, created.RequestID, "alice")
 
-	refresh := true
-	res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		Lifetime: "7d",
-		Refresh:  &refresh,
-		public:   true,
-	})
-	if err != nil || !res.GrantedImmediately {
+	res, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+	if err != nil || res == nil {
 		t.Fatalf("RequestAccess 7d: res=%+v err=%v", res, err)
 	}
-	if res.Lifetime != "10m" || res.Refresh {
-		t.Fatalf("expected clamped lifetime=10m refresh=false, got lifetime=%q refresh=%v", res.Lifetime, res.Refresh)
+	if !res.ExpiresAt.Equal(nowFn().Add(10 * time.Minute)) {
+		t.Fatal(res.ExpiresAt)
 	}
 	// Verify decider received minimal state.request (no timing/quantity terms or rule_ceiling).
 	stateMap := jevState.payload()["state"].(map[string]any)
@@ -234,114 +103,6 @@ func TestIntentB3AutoGrantClampedToIntentLifetimeAndDeciderSeesTerms(t *testing.
 		}
 	}
 
-	// 2. Request for --lifetime never under 10m intent -> clamped, never "never".
-	branchTarget := "acme/app@agent/" + id.principal().Name() + "/fix"
-	resNever, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:write", Target: branchTarget}},
-		Lifetime: "never",
-		public:   true,
-	})
-	if err != nil || !resNever.GrantedImmediately {
-		t.Fatalf("RequestAccess never: res=%+v err=%v", resNever, err)
-	}
-	if resNever.Lifetime == "never" || resNever.ExpiresAt.IsZero() {
-		t.Fatalf("auto grant must never have lifetime=never: %+v", resNever)
-	}
-
-	// Advance 11m: intent expired AND both auto grants must be expired.
-	advance(11 * time.Minute)
-	readPair, _ := grants.ParsePair("github:contents:read", "acme/app", nil)
-	if _, err := mgr.Authorize(t.Context(), id, readPair); err == nil {
-		t.Fatalf("auto grant for contents:read still authorized after 10m intent expired")
-	}
-	writePair, _ := grants.ParsePair("github:contents:write", branchTarget, nil)
-	if _, err := mgr.Authorize(t.Context(), id, writePair); err == nil {
-		t.Fatalf("auto grant for contents:write (requested never) still authorized after 10m intent expired")
-	}
-
-	// 3. Cache term subsumption + refresh capped at intent expiry (4h intent).
-	created2, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "work on acme/app for 4h", Lifetime: "4h"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	approveIntentForTest(t, mgr, created2.RequestID, "alice")
-	callsBefore := jevState.callCount()
-
-	noRefresh := false
-	r1, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		Lifetime: "10m",
-		Refresh:  &noRefresh,
-		public:   true,
-	})
-	if err != nil || !r1.GrantedImmediately {
-		t.Fatalf("10m request: %+v %v", r1, err)
-	}
-	if jevState.callCount() != callsBefore+1 {
-		t.Fatalf("expected 1 new decider call, got %d", jevState.callCount()-callsBefore)
-	}
-	core, err := mgr.getCore()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{r1.GrantID}}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Narrower request (5m fixed) hits cache -> 0 new calls, and Bxtion applies the 5m fixed terms.
-	rNarrow, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		Lifetime: "5m",
-		Refresh:  &noRefresh,
-		public:   true,
-	})
-	if err != nil || !rNarrow.GrantedImmediately {
-		t.Fatalf("5m request: %+v %v", rNarrow, err)
-	}
-	if jevState.callCount() != callsBefore+1 {
-		t.Fatalf("5m request should hit cache, got calls=%d", jevState.callCount()-callsBefore)
-	}
-	if rNarrow.Lifetime != "5m" || rNarrow.Refresh {
-		t.Fatalf("cached 5m grant terms = lifetime=%q refresh=%v, want 5m/false", rNarrow.Lifetime, rNarrow.Refresh)
-	}
-	if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{rNarrow.GrantID}}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Different timing terms (2h refresh) ALSO hit cache (rule 153: decider does not see timing terms),
-	// while Bxtion still applies and clamps the 2h refresh grant to the 4h intent expiry.
-	rBroad, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		Lifetime: "2h",
-		Refresh:  &refresh,
-		public:   true,
-	})
-	if err != nil || !rBroad.GrantedImmediately {
-		t.Fatalf("2h refresh request: %+v %v", rBroad, err)
-	}
-	if jevState.callCount() != callsBefore+1 {
-		t.Fatalf("2h refresh request should hit cache (decider does not see timing terms), got calls=%d", jevState.callCount()-callsBefore)
-	}
-	if rBroad.Lifetime != "2h" || !rBroad.Refresh {
-		t.Fatalf("cached 2h refresh grant terms = lifetime=%q refresh=%v, want 2h/true", rBroad.Lifetime, rBroad.Refresh)
-	}
-	// Repeatedly use grant at +1h30m, +3h, then verify it STILL expires after 4h (cannot refresh past intent expiry).
-	advance(90 * time.Minute)
-	if _, err := mgr.Authorize(t.Context(), id, readPair); err != nil {
-		t.Fatalf("Authorize at +90m: %v", err)
-	}
-	advance(90 * time.Minute)
-	if _, err := mgr.Authorize(t.Context(), id, readPair); err != nil {
-		t.Fatalf("Authorize at +180m: %v", err)
-	}
-	advance(61 * time.Minute)
-	if _, err := mgr.Authorize(t.Context(), id, readPair); err == nil {
-		t.Fatalf("refreshable auto grant outlived 4h intent expiry")
-	}
 }
 
 // B4: a config reload that adds new auto rules for the approver must NEVER
@@ -378,28 +139,16 @@ func TestIntentB4ReloadCannotWidenApprovedCeiling(t *testing.T) {
 	id = admitTestPeer(t, mgr, peerReq)
 
 	// Newly added rule must NOT be auto-granted under the previously-approved intent.
-	res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:pull-requests:write", Target: "acme/app"}},
-		public:   true,
-	})
-	if err != nil {
-		t.Fatalf("RequestAccess pull-requests:write: %v", err)
-	}
-	if res.GrantedImmediately || res.Status != RequestPending {
-		t.Fatalf("widening reload auto-granted new rule: res=%+v", res)
+	if _, err := authorizeTool(t, mgr, id, "github:pull-requests:write", "acme/app"); err == nil {
+		t.Fatal("intent widened")
 	}
 	if jevState.callCount() != 0 {
 		t.Fatalf("expected 0 decider calls for rule outside approved ceiling, got %d", jevState.callCount())
 	}
 
 	// Original rule still works, and decider state stays minimal (no rule_ceiling field).
-	resOrig, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		public:   true,
-	})
-	if err != nil || !resOrig.GrantedImmediately {
+	resOrig, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+	if err != nil || resOrig == nil {
 		t.Fatalf("original rule should still auto-approve: res=%+v err=%v", resOrig, err)
 	}
 	stateObj := jevState.payload()["state"].(map[string]any)
@@ -524,7 +273,7 @@ func TestIntentB5DeciderFloodLimitsSingleflightAndDenialCache(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit_many_pairs_flood", func(t *testing.T) {
+	t.Run("implicit_many_pairs_flood", func(t *testing.T) {
 		jevSrv, st := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
 			return http.StatusOK, `{"answers":{"decision":{"choice":"deny","probabilities":{"approve":0.1,"deny":0.9},"confidence":0.9}},"model":"systemone-v1"}`
 		})
@@ -545,31 +294,15 @@ func TestIntentB5DeciderFloodLimitsSingleflightAndDenialCache(t *testing.T) {
 		for i := 0; i < maxPairsPerRequest; i++ {
 			pairs = append(pairs, PairInput{Permission: "github:pull-requests:read", Target: fmt.Sprintf("acme/r%d", i)})
 		}
-		var lastErr error
 		for round := 0; round < 5; round++ {
-			_, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: id, Pairs: pairs, public: true})
-			if err == nil {
-				t.Fatalf("expected refusal on round %d", round)
-			}
-			lastErr = err
-		}
-		if st.callCount() != limit {
-			t.Fatalf("5 x %d flood made %d decider calls, want capped at %d", maxPairsPerRequest, st.callCount(), limit)
-		}
-		// L10: rate-limited pairs report "rate limited, retry after N s".
-		if be, ok := lastErr.(*batchError); ok {
-			foundRateMsg := false
-			for _, iss := range be.issues {
-				if strings.Contains(iss.Message, "rate limited, retry after") {
-					foundRateMsg = true
-					break
+			for _, p := range pairs {
+				if _, err := authorizeTool(t, mgr, id, p.Permission, p.Target); err == nil {
+					t.Fatal("denial granted")
 				}
 			}
-			if !foundRateMsg {
-				t.Fatalf("expected rate-limited message with retry after seconds, got issues=%+v", be.issues)
-			}
-		} else {
-			t.Fatalf("expected *batchError for rate-limited refusal, got %T: %v", lastErr, lastErr)
+		}
+		if st.callCount() != limit {
+			t.Fatalf("calls=%d", st.callCount())
 		}
 	})
 }
@@ -612,9 +345,8 @@ func TestIntentB6StoredSecretAutoShareAudited(t *testing.T) {
 	}
 	approveIntentForTest(t, m, created.RequestID, "alice")
 
-	sub := rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, ref), http.StatusOK)
-	if sub.Status != RequestApproved || st.callCount() != 1 {
-		t.Fatalf("unexpected sub=%+v calls=%d", sub, st.callCount())
+	if redeemStored(t, m, pB, ref) != storedCanary || st.callCount() != 1 {
+		t.Fatal("expected implicit share")
 	}
 	m.core.audit.wait()
 	out := buf.String()
@@ -689,6 +421,12 @@ func TestIntentGitPushAdmissionAndPerRefDecision(t *testing.T) {
 				t.Fatalf("expected 1 decider call for concrete branch ref, got %d", jevState.callCount())
 			}
 
+			state, _ := jevState.payload()["state"].(map[string]any)
+			request, _ := state["request"].(map[string]any)
+			if request["permission"] != githubpolicy.PermContentsWrite || request["target"] != "acme/app@"+ownRef.Branch {
+				t.Fatalf("expected the exact push destination, got %+v", request)
+			}
+
 			// 3. Under branch-rule, main is outside the ceiling and must fail with 0 extra decider calls.
 			mainRef := grants.Target{Kind: grants.TargetRepoBranch, Branch: "main"}
 			_, mainErr := mgr.AuthorizeGitPush(t.Context(), sid, "acme", "app", mainRef)
@@ -701,6 +439,8 @@ func TestIntentGitPushAdmissionAndPerRefDecision(t *testing.T) {
 				}
 			} else if mainErr != nil {
 				t.Fatalf("main push under repo-wide-rule: %v", mainErr)
+			} else if jevState.callCount() != 2 {
+				t.Fatal("a different branch requires its own decision")
 			}
 		})
 	}
@@ -711,21 +451,7 @@ func TestIntentGitPushAdmissionAndPerRefDecision(t *testing.T) {
 // issues:read is denied, then verify ZERO auto grants are installed and the
 // whole capability escalates to human approval together.
 func TestIntentCapabilityNotPartiallyGranted(t *testing.T) {
-	var approvedCount, deniedCount atomic.Int32
 	jevSrv, st := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
-		var payload struct {
-			State struct {
-				Request struct {
-					Permission string `json:"permission"`
-				} `json:"request"`
-			} `json:"state"`
-		}
-		_ = json.Unmarshal(body, &payload)
-		if payload.State.Request.Permission == "github:issues:read" {
-			deniedCount.Add(1)
-			return http.StatusOK, `{"answers":{"decision":{"choice":"deny","probabilities":{"approve":0.1,"deny":0.9},"confidence":0.9}},"model":"systemone-v1"}`
-		}
-		approvedCount.Add(1)
 		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1")
 	})
 	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/chat/completions")
@@ -747,16 +473,12 @@ func TestIntentCapabilityNotPartiallyGranted(t *testing.T) {
 	}
 	approveIntentForTest(t, mgr, created.RequestID, "alice")
 
-	res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "repo-inspect", Target: "acme/app"}},
-		public:   true,
-	})
+	res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: id, Pairs: []PairInput{{Permission: "repo-inspect", Target: "acme/app"}}, public: true})
 	if err != nil {
 		t.Fatalf("RequestAccess capability: %v", err)
 	}
-	if st.callCount() != 2 || approvedCount.Load() != 1 || deniedCount.Load() != 1 {
-		t.Fatalf("expected 1 approved and 1 denied decider call, got total=%d approved=%d denied=%d", st.callCount(), approvedCount.Load(), deniedCount.Load())
+	if st.callCount() != 0 {
+		t.Fatal("explicit capability consulted decider")
 	}
 	if res.Status != RequestPending || len(res.AutoGrantedPairs) != 0 {
 		t.Fatalf("expected atomic escalation of entire capability, got status=%s auto=%v", res.Status, res.AutoGrantedPairs)
@@ -810,102 +532,6 @@ func TestIntentR2BlankLineAndWhitespacePaddingRejected(t *testing.T) {
 	}
 }
 
-// Ported from L1 evidence (zz_r2_conc_test.go): deleting a stored secret while
-// a decider call for another pair in the same batch is in flight must not panic
-// and must leave zero grants installed.
-func TestIntentR2StoredSecretDeletedDuringDeciderCallNoPanicOrLeftoverGrants(t *testing.T) {
-	started := make(chan struct{}, 1)
-	release := make(chan struct{})
-	srv, _ := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
-		select {
-		case started <- struct{}{}:
-		default:
-		}
-		<-release
-		return http.StatusOK, jevApproveJSON(0.95, "m1")
-	})
-	raw := string(examplegateway.Filled(t, filepath.Join("..", "..")))
-	cfg, err := config.ParseStrict([]byte(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.Agent.HTTPSOrigin = enrolled.Origin
-	cfg.Cloudflare = nil
-	cfg.Deciders = map[string]config.DeciderConfig{
-		"jev-main": {Kind: config.DeciderKindJev, Endpoint: srv.URL + "/v1/systemone", Model: "m1", APIKey: secret.New("k")},
-	}
-	ss := cfg.Access["stored-secrets"]
-	ss.None, ss.Principals = true, nil
-	ga := cfg.Access["github-agent"]
-	ga.Auto, ga.Decider = true, "jev-main"
-
-	buf := &lockedAuditBuffer{}
-	m, err := newTestManager(t, enrolled.Config(t, cfg, time.Now()), auditlog.New(buf, 200),
-		WithDeciderHTTPClient(srv.Client()), WithGitHubRepoResolver(githubrepo.Resolve))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = m.Close() })
-	pA, _ := enrollTestPeer(t, m)
-	_, idB := enrollTestPeer(t, m)
-	ref, _ := storeSecret(t, m, pA, storedCanary, "")
-
-	created, err := m.CreateIntent(t.Context(), idB, CreateIntentInput{Text: "read acme issues"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	approveIntentForTest(t, m, created.RequestID, "alice")
-
-	type out struct {
-		res      *RequestAccessResult
-		err      error
-		panicked any
-	}
-	done := make(chan out, 1)
-	go func() {
-		var o out
-		defer func() {
-			o.panicked = recover()
-			done <- o
-		}()
-		o.res, o.err = m.RequestAccess(t.Context(), RequestAccessInput{
-			Identity: idB,
-			Pairs: []PairInput{
-				{Permission: "token:redeem", Target: "bxref:stored/" + ref},
-				{Permission: "github:issues:write", Target: "acme/app"},
-			},
-			public: true,
-		})
-	}()
-	select {
-	case <-started:
-	case o := <-done:
-		t.Fatalf("request finished before decider call: res=%+v err=%v panic=%v", o.res, o.err, o.panicked)
-	}
-	if r := deleteStored(m, t.Context(), pA, ref); r.Code != http.StatusNoContent {
-		t.Fatalf("delete stored: %d %s", r.Code, r.Body)
-	}
-	close(release)
-	o := <-done
-	if o.panicked != nil {
-		t.Fatalf("RequestAccess panicked: %v", o.panicked)
-	}
-	if o.err == nil {
-		t.Fatalf("expected error after stored secret deleted during decider call, got res=%+v", o.res)
-	}
-	snap, err := m.StatusSnapshot(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, s := range snap.Sessions {
-		for _, g := range s.Grants {
-			if strings.Contains(fmt.Sprint(g.Pairs), ref) || strings.Contains(fmt.Sprint(g.Pairs), "github:issues:write") {
-				t.Fatalf("leftover grant installed despite deleted stored secret: %s %v", g.ID, g.Pairs)
-			}
-		}
-	}
-}
-
 // M2 audit: when the decider answers with a mismatched model, auto_decision is
 // audited with decision="model_mismatch" and the sanitized answering model.
 func TestIntentR2ModelMismatchAuditedWithAnsweringModel(t *testing.T) {
@@ -920,16 +546,9 @@ func TestIntentR2ModelMismatchAuditedWithAnsweringModel(t *testing.T) {
 	}
 	approveIntentForTest(t, mgr, created.RequestID, "alice")
 
-	res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		public:   true,
-	})
-	if err != nil {
-		t.Fatalf("RequestAccess: %v", err)
-	}
-	if res.Status != RequestPending || res.GrantedImmediately {
-		t.Fatalf("expected fail-closed escalation on model mismatch, got %+v", res)
+	res, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+	if err == nil || res != nil {
+		t.Fatal("model mismatch accepted")
 	}
 	mgr.core.audit.wait()
 	out := auditBuf.String()

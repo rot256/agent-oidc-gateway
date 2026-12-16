@@ -149,7 +149,7 @@ func TestAgentIdentityConfigValidation(t *testing.T) {
 	validBlock := "\nagent-identity:\n" +
 		"  ca-cert: |\n" + indent4(string(ca.CertPEM)) + "\n" +
 		"  ca-key: |\n" + indent4(string(ca.KeyPEM)) + "\n" +
-		"  name-state-dir: /var/lib/bxtion/names\n" +
+		"  name-state-dir: /var/lib/baxter/names\n" +
 		"  namespace-id: ns_0123456789abcdef0123456789abcdef\n" +
 		"  cert-lifetime: 168h\n" +
 		"  max-identity-age: 720h\n" +
@@ -195,7 +195,7 @@ func TestAgentIdentityConfigValidation(t *testing.T) {
 	}
 
 	// Relative name-state-dir, bad namespace-id, and out-of-range cert-lifetime rejected.
-	if _, err := ParseStrict([]byte(base + strings.Replace(validBlock, "/var/lib/bxtion/names", "relative/names", 1))); err == nil {
+	if _, err := ParseStrict([]byte(base + strings.Replace(validBlock, "/var/lib/baxter/names", "relative/names", 1))); err == nil {
 		t.Fatal("ParseStrict accepted relative name-state-dir")
 	}
 	if _, err := ParseStrict([]byte(base + strings.Replace(validBlock, "ns_0123456789abcdef0123456789abcdef", "bad-ns", 1))); err == nil {

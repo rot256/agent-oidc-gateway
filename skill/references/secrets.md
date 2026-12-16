@@ -1,6 +1,6 @@
 # Secrets and `bx run`
 
-`bx run PROG [ARGS...]` starts a program with Bxtion access. Environment
+`bx run PROG [ARGS...]` starts a program with Baxter access. Environment
 variables whose whole value is a `bxref:` reference are replaced just before
 the program starts; nothing is written to disk.
 
@@ -19,7 +19,7 @@ bx add token:raw=<secret> --max-redemptions 1   # refused (invalid_pairs)
 ```
 
 Use a configured API token without ever seeing it (`token:use`, forwarded by
-Bxtion):
+Baxter):
 
 ```sh
 bx add token:use=<secret>@https://api.example.com   # needs approval
@@ -68,7 +68,7 @@ Shell syntax needs an explicit shell: `bx run sh -c '...'`.
   with `raw grant is missing or exhausted for "<VAR>"; run: bx add 'token:raw=<secret>'`
   (add `--max-redemptions <n>` if policy needs a budget);
   `BX_ALLOW_MISSING=1` drops those variables and runs anyway.
-- Forwarded bearers need `BX_CA_FILE` (Bxtion CA PEM path, or `system`).
+- Forwarded bearers need `BX_CA_FILE` (Baxter CA PEM path, or `system`).
 - `bx run` also wires AWS and Hetzner credentials (see [AWS](aws.md),
   [Hetzner](hetzner.md)). The program's exit status is `bx run`'s exit status;
   a missing grant exits 4 with the `bx add` to run.
@@ -78,7 +78,7 @@ Shell syntax needs an explicit shell: `bx run sh -c '...'`.
 | Permission | Target | Covers |
 | --- | --- | --- |
 | `token:raw` | `<secret>` (marked `raw=true` in `bx caps --full`) | Receive the value via `bxref:raw/`. `--max-redemptions <n>` sets a budget; omit for unlimited. |
-| `token:use` | `<secret>@https://<host>[:<port>]` or `https://<host>[:<port>]` | Use the secret through Bxtion's forwarding proxy for that destination. |
+| `token:use` | `<secret>@https://<host>[:<port>]` or `https://<host>[:<port>]` | Use the secret through Baxter's forwarding proxy for that destination. |
 | `token:redeem` | `bxref:stored/<id>` | Receive a stored secret's value via `bx run`. Usually needs a human's approval (policy may grant it at once or via an approved `bx intent`; never standing), except the grant you get when you store it. |
 | `token:delete` | `bxref:stored/<id>` | Delete a stored secret. Same policy. Neither of the two implies the other. |
 
@@ -92,20 +92,20 @@ Shell syntax needs an explicit shell: `bx run sh -c '...'`.
 | `bx tokenize --delete --all` | Delete every stored secret you hold a `token:delete` grant on. |
 
 - The reference is the only handle; anyone who has it can ask for access, and
-  Bxtion policy decides (usually a human).
-- Your own grants have Bxtion's `tokenize.lifetimes` terms (by default
+  Baxter policy decides (usually a human).
+- Your own grants have Baxter's `tokenize.lifetimes` terms (by default
   an idle timeout of 30 days, restarted by each use). When they end
   (expiry, `bx rm`, the human revoking them) the secret stays, and you ask
   again with `bx add token:redeem=<ref>` like anyone else.
 - A stored secret stays until someone deletes it with a `token:delete` grant,
-  the human deletes it on Bxtion's Stored secrets page, or Bxtion
+  the human deletes it on Baxter's Stored secrets page, or Baxter
   restarts or locks. Deleting it ends every grant on it. At most 64 secrets
   per identity that are not yet deleted.
 
 ## Forwarding refusals
 
-`token:use` and Cloudflare bearers go through Bxtion's forwarding proxy.
-A locked, fenced or shutting-down Bxtion answers 503 with a JSON `locked`,
+`token:use` and Cloudflare bearers go through Baxter's forwarding proxy.
+A locked, fenced or shutting-down Baxter answers 503 with a JSON `locked`,
 `store_fenced` or `shutting_down` code (see [requests](requests.md)). Other
 refusals are an HTTP status with a plain-text message; anything else is the
 destination's own response.
@@ -123,6 +123,6 @@ destination's own response.
 | 403 | `upgrade not permitted` | This secret does not allow WebSocket upgrades. |
 | 403 | `destination address is not public` | The destination resolves to a private address. Tell the human. |
 | 405 | `method not allowed` | `TRACE` and `CONNECT` are not relayed. |
-| 500 | `upstream configuration error`, `streaming unavailable` | Bxtion could not complete the request. Tell the human. |
+| 500 | `upstream configuration error`, `streaming unavailable` | Baxter could not complete the request. Tell the human. |
 | 502 | `upstream request failed`, `upstream credential unavailable`, `unexpected protocol upgrade from upstream`, `invalid upstream upgrade response`, `upstream connection does not support upgrade`, `upgrade not supported` | The destination or credential minting failed. Retry; tell the human if it repeats. |
 | 505 | `upgrade requires HTTP/1.1` | Send WebSocket upgrades over HTTP/1.1. |

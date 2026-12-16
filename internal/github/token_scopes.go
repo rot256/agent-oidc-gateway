@@ -24,7 +24,7 @@ const (
 	githubTokenCredentialName = "github_token"
 )
 
-// tokenScope is a classic-token scope Bxtion's GitHub reads and writes
+// tokenScope is a classic-token scope Baxter's GitHub reads and writes
 // need, and what degrades without it.
 type tokenScope struct {
 	scope   string
@@ -37,7 +37,7 @@ type tokenScope struct {
 // tokenScopes are the classic-token scopes docs/deploy.md documents.
 var tokenScopes = []tokenScope{
 	{scope: "repo", covered: githubpolicy.ClassicTokenCoversRepo, recommended: true,
-		effect: "GitHub shows Bxtion no private repository, so every GitHub read and write on one fails"},
+		effect: "GitHub shows Baxter no private repository, so every GitHub read and write on one fails"},
 	{scope: "read:org", covered: githubpolicy.ClassicTokenCoversTeamReviewers, recommended: true,
 		effect: "bx gh pr view and pr view --json reviewRequests fail: GitHub refuses the team reviewers of review requests"},
 	{scope: "read:project", covered: githubpolicy.ClassicTokenCoversProject,

@@ -39,7 +39,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
@@ -554,7 +554,7 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = io.WriteString(w, `{"error":{"code":"locked","message":"Bxtion is locked."}}`+"\n")
+				_, _ = io.WriteString(w, `{"error":{"code":"locked","message":"Baxter is locked."}}`+"\n")
 				return
 			}
 			if r.URL.Path == enroll.RouteRenew {
@@ -884,7 +884,7 @@ func TestCLIJSONStrictnessAndExactForwarding(t *testing.T) {
 	}
 
 	// 3. Valid JSON file and stdin (including custom whitespace and explicit source_ip)
-	// reach Bxtion byte-for-byte unmodified.
+	// reach Baxter byte-for-byte unmodified.
 	exactFileInput := "{\n  \"defaults\": { \"lifetime\": \"45m\", \"refresh\": false },\n  \"pairs\": [\n    { \"target\": \"example/auto-repo\", \"permission\": \"github:contents:read\" }\n  ]\n}\n"
 	validPath := filepath.Join(t.TempDir(), "valid.json")
 	if err := os.WriteFile(validPath, []byte(exactFileInput), 0o600); err != nil {
@@ -955,7 +955,7 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 	}
 
 	// 2. bx caps and bx caps --json receive operator-supplied descriptions with
-	// ANSI/C1 escapes, BiDi overrides, and an unknown future Bxtion field
+	// ANSI/C1 escapes, BiDi overrides, and an unknown future Baxter field
 	// (verifying forward-compatible JSON decoding + terminal-safe output).
 	rawCaps := []byte(`{
 		"name": "clean\u001b[31m",
@@ -1074,7 +1074,7 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 
 	// Pending manual add on broken stdout -> exits 1 (NOT 10!) and tells the caller the request committed.
 	wCode, wErr := runBrokenStdout("add", "sign:commit")
-	if wCode != exitError || !strings.Contains(wErr, "was committed on Bxtion; run \"bx status\" to inspect") {
+	if wCode != exitError || !strings.Contains(wErr, "was committed on Baxter; run \"bx status\" to inspect") {
 		t.Fatalf("bx add on broken stdout: code=%d stderr=%q", wCode, wErr)
 	}
 
@@ -1098,19 +1098,19 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 	if sCode, sErr := runBrokenStdout("status", committedPendingID); sCode != exitError || !strings.Contains(sErr, "write output") {
 		t.Fatalf("bx status <id> on broken stdout: code=%d stderr=%q", sCode, sErr)
 	}
-	if cCode, cErr := runBrokenStdout("clear"); cCode != exitError || !strings.Contains(cErr, "pending request was canceled on Bxtion; run \"bx status\" to inspect") {
+	if cCode, cErr := runBrokenStdout("clear"); cCode != exitError || !strings.Contains(cErr, "pending request was canceled on Baxter; run \"bx status\" to inspect") {
 		t.Fatalf("bx clear on broken stdout: code=%d stderr=%q", cCode, cErr)
 	}
 	code, listAfterClear, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status")
 	if code != exitOK || strings.Contains(listAfterClear, " pending ") {
 		t.Fatalf("expected bx clear to have canceled pending request, got:\n%s", listAfterClear)
 	}
-	if rCode, rErr := runBrokenStdout("rm", "--all"); rCode != exitError || !strings.Contains(rErr, "release was committed on Bxtion; run \"bx status\" to inspect") {
+	if rCode, rErr := runBrokenStdout("rm", "--all"); rCode != exitError || !strings.Contains(rErr, "release was committed on Baxter; run \"bx status\" to inspect") {
 		t.Fatalf("bx rm --all on broken stdout: code=%d stderr=%q", rCode, rErr)
 	}
 
 	// Auto-approved add on broken stdout -> exits 1 (NOT 0!) with committed note carrying its request ID.
-	if aCode, aErr := runBrokenStdout("add", "github:contents:read=example/auto-repo"); aCode != exitError || !strings.Contains(aErr, "was committed on Bxtion; run \"bx status\" to inspect") || !strings.Contains(aErr, "(request ") {
+	if aCode, aErr := runBrokenStdout("add", "github:contents:read=example/auto-repo"); aCode != exitError || !strings.Contains(aErr, "was committed on Baxter; run \"bx status\" to inspect") || !strings.Contains(aErr, "(request ") {
 		t.Fatalf("auto bx add on broken stdout: code=%d stderr=%q", aCode, aErr)
 	}
 }
@@ -1305,7 +1305,7 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 	}
 
 	reqExit, reqStderr := runClosedStdoutSubprocess("add", "--lifetime", "default", "github:contents:read=example/auto-repo", "sign:commit")
-	if reqExit != exitError || !strings.Contains(reqStderr, "was committed on Bxtion; run \"bx status\" to inspect") {
+	if reqExit != exitError || !strings.Contains(reqStderr, "was committed on Baxter; run \"bx status\" to inspect") {
 		t.Fatalf("closed-stdout bx add: exit=%d stderr=%q", reqExit, reqStderr)
 	}
 	code, stAfterReq, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status", "--full")
@@ -1314,7 +1314,7 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 	}
 
 	clrExit, clrStderr := runClosedStdoutSubprocess("clear")
-	if clrExit != exitError || !strings.Contains(clrStderr, "pending request was canceled on Bxtion; run \"bx status\" to inspect") {
+	if clrExit != exitError || !strings.Contains(clrStderr, "pending request was canceled on Baxter; run \"bx status\" to inspect") {
 		t.Fatalf("closed-stdout bx clear: exit=%d stderr=%q", clrExit, clrStderr)
 	}
 	code, stAfterClr, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status", "--full")
@@ -1323,7 +1323,7 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 	}
 
 	relExit, relStderr := runClosedStdoutSubprocess("rm", "--all")
-	if relExit != exitError || !strings.Contains(relStderr, "release was committed on Bxtion; run \"bx status\" to inspect") {
+	if relExit != exitError || !strings.Contains(relStderr, "release was committed on Baxter; run \"bx status\" to inspect") {
 		t.Fatalf("closed-stdout bx rm --all: exit=%d stderr=%q", relExit, relStderr)
 	}
 	code, stAfterRel, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status", "--full")
@@ -1494,7 +1494,7 @@ func TestCLIAWSSourceIPDefaultAutoOverrideAndErrors(t *testing.T) {
 		t.Fatalf("lookup failure: code=%d out=%q err=%q, want %q", code, out, errOut, wantLookupErr)
 	}
 
-	// 6. Raw --json request omitting source_ip for a bound template is rejected by Bxtion with source_ip_required.
+	// 6. Raw --json request omitting source_ip for a bound template is rejected by Baxter with source_ip_required.
 	rawJSON := `{"pairs":[{"permission":"aws:assume","target":"deploy-role"}]}`
 	code, out, errOut = cg.execCLIWithAutoIP(t, context.Background(), workDir, false, rawJSON, fakeAuto,
 		"add", "--json", "-",
@@ -1559,7 +1559,7 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 	}
 
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "docs")
-	if code != exitOK || errOut != "" || !strings.HasPrefix(out, "# Bxtion overview") {
+	if code != exitOK || errOut != "" || !strings.HasPrefix(out, "# Baxter overview") {
 		t.Fatalf("bx docs default: code=%d err=%q out=%q", code, errOut, out)
 	}
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "docs", "requests")
@@ -2207,10 +2207,10 @@ func TestCLIReportsLockedGateway(t *testing.T) {
 		t.Fatalf("bx status unlocked: code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// 2. Lock Bxtion: the client CA stays trusted so mTLS completes and
+	// 2. Lock Baxter: the client CA stays trusted so mTLS completes and
 	// routes return HTTP 503 "locked", mapped directly to ErrGatewayLocked.
 	cg.locked.Store(true)
-	const lockedMsg = "the Bxtion server is locked; an operator must unlock it before agents can use it\n"
+	const lockedMsg = "the Baxter server is locked; an operator must unlock it before agents can use it\n"
 	for _, args := range [][]string{{"status"}, {"status", reqID}} {
 		code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", args...)
 		if code != exitError || out != "" || errOut != "bx status: "+lockedMsg {
@@ -2218,7 +2218,7 @@ func TestCLIReportsLockedGateway(t *testing.T) {
 		}
 	}
 
-	// An unenrolled workspace never reaches Bxtion, so it keeps its own error.
+	// An unenrolled workspace never reaches Baxter, so it keeps its own error.
 	code, out, errOut = cg.execCLI(t, t.Context(), unenrolledDir, false, "", "status")
 	if code != exitError || out != "" || strings.Contains(errOut, "locked") {
 		t.Fatalf("bx status locked+unenrolled: code=%d out=%q err=%q", code, out, errOut)
@@ -2291,7 +2291,7 @@ func TestCLIReportsLockedGateway(t *testing.T) {
 		stderr: &badErr,
 		nowFn:  cg.Now,
 	})
-	if code != exitError || badOut.Len() != 0 || strings.Contains(badErr.String(), "Bxtion is locked") {
+	if code != exitError || badOut.Len() != 0 || strings.Contains(badErr.String(), "Baxter is locked") {
 		t.Fatalf("bx status wrong pin: code=%d out=%q err=%q", code, badOut.String(), badErr.String())
 	}
 }
@@ -2325,7 +2325,7 @@ func TestCLIRequestAndReleaseRejectInvalidUTF8Target(t *testing.T) {
 		t.Fatalf("bx add(U+FFFD): code=%d stderr=%q", code, stderr)
 	}
 
-	// Request with raw 0xff must be rejected locally before hitting Bxtion.
+	// Request with raw 0xff must be rejected locally before hitting Baxter.
 	code, stdout, stderr := cg.execCLI(t, t.Context(), workDir, false, "", "add", "--lifetime", "default", "github:contents:write="+badTarget)
 	if code != exitUsage || stdout != "" || !strings.Contains(stderr, "invalid UTF-8") {
 		t.Fatalf("bx add(0xff): code=%d stdout=%q stderr=%q, want exitUsage with invalid UTF-8", code, stdout, stderr)
@@ -2444,38 +2444,6 @@ func TestCLIDisplayNamesAndLabelsStayDistinct(t *testing.T) {
 				t.Fatalf("%s emitted raw unsafe rune U+%04X in %q", label, r, s)
 			}
 		}
-	}
-
-	// Labels: distinct inputs must render distinctly and without raw control/format runes.
-	seenLabels := make(map[string]string, len(names))
-	for _, name := range names {
-		out := formatSortedLabels([]githubapi.Label{{Name: name}})
-		assertNoRawUnsafe(t, "label", out)
-		if prev, dup := seenLabels[out]; dup {
-			t.Fatalf("formatSortedLabels collapsed %q and %q to %q", prev, name, out)
-		}
-		seenLabels[out] = name
-	}
-
-	// PR view titles, authors, and labels.
-	seenPRs := make(map[string]string, len(names))
-	for _, name := range names {
-		pr := &githubapi.PRViewResult{
-			ItemView: githubapi.ItemView{
-				Title:  name,
-				State:  "OPEN",
-				Author: &githubapi.Actor{Login: name},
-				Labels: []githubapi.Label{{Name: name}},
-				Number: 1,
-				URL:    "https://github.com/org/repo/pull/1",
-			},
-		}
-		out := renderPRViewText(pr)
-		assertNoRawUnsafe(t, "renderPRViewText", out)
-		if prev, dup := seenPRs[out]; dup {
-			t.Fatalf("renderPRViewText collapsed %q and %q", prev, name)
-		}
-		seenPRs[out] = name
 	}
 
 	// Targets in bx add/status submission output.
@@ -2619,7 +2587,7 @@ func TestCLIWaitRequiresPendingID(t *testing.T) {
 	cg.mu.Unlock()
 
 	code, out, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "wait")
-	if code != exitError || out != "" || !strings.Contains(errOut, "invalid Bxtion response: pending request is missing pending_id") || cg.waitPolls.Load() != 0 {
+	if code != exitError || out != "" || !strings.Contains(errOut, "invalid Baxter response: pending request is missing pending_id") || cg.waitPolls.Load() != 0 {
 		t.Fatalf("bx wait: code=%d out=%q err=%q polls=%d", code, out, errOut, cg.waitPolls.Load())
 	}
 }
@@ -2707,5 +2675,17 @@ func TestStatusLeftoverStageDiagnosticsOnceAndOnMissingWorkspace(t *testing.T) {
 	}
 	if _, err := os.Stat(abandoned); err != nil {
 		t.Fatalf("abandoned stage directory was unexpectedly removed: %v", err)
+	}
+}
+
+func approvePending(t *testing.T, mgr *credservice.Manager, requestID, approver string) {
+	t.Helper()
+	view, err := mgr.ApprovePageView(t.Context(), requestID)
+	if err != nil {
+		t.Fatalf("ApprovePageView(%s): %v", requestID, err)
+	}
+	ctx := credservice.WithApprovalTerms(credservice.WithRequestNonce(t.Context(), view.RequestNonce), view.Terms)
+	if _, err := mgr.ApproveRequest(ctx, requestID, approver, nil); err != nil {
+		t.Fatalf("ApproveRequest(%s): %v", requestID, err)
 	}
 }

@@ -12,10 +12,10 @@ import (
 )
 
 // GraphQLError is a GraphQL response from GitHub that carried errors. It
-// keeps only values whose shape Bxtion has checked, so the audit log
+// keeps only values whose shape Baxter has checked, so the audit log
 // can record them as given: an error type that has the shape of GitHub's
 // enum (else "other"), and path elements that are list indices or names
-// Bxtion's own fixed query contains (else "other"). GitHub's messages
+// Baxter's own fixed query contains (else "other"). GitHub's messages
 // are never kept.
 // It matches ErrUpstream with errors.Is, errChecksForbidden when GitHub
 // refused only the check results the query selected, and
@@ -36,9 +36,8 @@ type GraphQLErrorEntry struct {
 	Type string
 	Path []string
 	// Scope is, for an INSUFFICIENT_SCOPES error, the classic-token scope
-	// the part of Bxtion's own query it points at needs
-	// (scopeSelections), or "" when it points elsewhere. GitHub gives
-	// such errors locations in the query and no path.
+	// identified by a query location or a recognized required-scope
+	// diagnostic. Empty when neither identifies a known selection.
 	Scope string
 }
 
@@ -48,7 +47,7 @@ type GraphQLLocation struct {
 	Column int `json:"column"`
 }
 
-// errChecksForbidden: GitHub refused Bxtion's credential the head
+// errChecksForbidden: GitHub refused Baxter's credential the head
 // commit's check results (the statusCheckRollup field of checkSelection)
 // and nothing else. GitHub serves them only to tokens with Checks and
 // Commit statuses read access, which a fine-grained personal access token
@@ -57,12 +56,12 @@ var errChecksForbidden = errors.New("github: credential cannot read checks")
 
 // errUpstreamForbidden: GitHub refused the request as forbidden, with a
 // GraphQL FORBIDDEN error or a REST 403 that is not a rate limit. Retrying
-// does not change the answer: Bxtion's credential lacks the
+// does not change the answer: Baxter's credential lacks the
 // permission, or GitHub does not allow the action on the target.
 var errUpstreamForbidden = errors.New("github: request forbidden")
 
 // errInsufficientScopes: GitHub refused the whole query because the
-// Bxtion's credential, a classic personal access token, lacks an OAuth
+// Baxter's credential, a classic personal access token, lacks an OAuth
 // scope a selected field needs. GitHub checks scopes before it runs the
 // query, so it returns no data and INSUFFICIENT_SCOPES errors with
 // locations but no path. Retrying does not change the answer.
@@ -171,13 +170,14 @@ func (e *GraphQLError) withoutIgnorableProjectErrors(prefix ...string) (remainin
 	return remaining, ignored
 }
 
-// scopeSelections are the parts of Bxtion's queries GitHub serves a
+// scopeSelections are the parts of Baxter's queries GitHub serves a
 // classic personal access token only with a scope beyond repo: project
 // items need read:project (or project), the fields of a team (a review
 // requested from a team) read:org (or read:discussion, or the write and
 // admin variants). Each starts at its marker and ends with the selection
 // set that follows it.
 var scopeSelections = []struct{ marker, scope string }{
+	{"projectPage: projectItems", "read:project"},
 	{"projectItems", "read:project"},
 	{"... on Team {", "read:org"},
 }
@@ -239,8 +239,33 @@ func errorScope(query string, locations []GraphQLLocation) string {
 	return scope
 }
 
+// diagnosticScope handles refusals with no query locations. Match
+// only the required scopes, never the list of scopes the token already has.
+// Retain only a known scope for a selection present in our own query.
+func diagnosticScope(query, message string) string {
+	_, rest, ok := strings.Cut(message, "' field requires one of the following scopes: [")
+	if !ok {
+		return ""
+	}
+	required, _, ok := strings.Cut(rest, "], but your token has only been granted the:")
+	if !ok {
+		return ""
+	}
+	switch required {
+	case "'read:project'":
+		if strings.Contains(query, "projectItems") {
+			return "read:project"
+		}
+	case "'read:org'", "'read:org', 'read:discussion'":
+		if strings.Contains(query, "... on Team {") {
+			return "read:org"
+		}
+	}
+	return ""
+}
+
 // missingScopes returns the scopes GitHub refused the query for, sorted,
-// when every error is INSUFFICIENT_SCOPES pointing into scopeSelections;
+// when every error is INSUFFICIENT_SCOPES with a recognized scope;
 // otherwise nil.
 func (e *GraphQLError) missingScopes() []string {
 	if len(e.Errors) == 0 || !e.allOfType("INSUFFICIENT_SCOPES") {
@@ -260,7 +285,7 @@ func (e *GraphQLError) missingScopes() []string {
 }
 
 // queryOffset returns the byte offset in query of a GraphQL location. The
-// Bxtion's queries are ASCII, so a column counts bytes.
+// Baxter's queries are ASCII, so a column counts bytes.
 func queryOffset(query string, loc GraphQLLocation) (int, bool) {
 	if loc.Line < 1 || loc.Column < 1 {
 		return 0, false
@@ -337,7 +362,7 @@ func graphQLErrorType(t string) string {
 	return graphQLOther
 }
 
-// queryNames returns every GraphQL name in Bxtion's own query text:
+// queryNames returns every GraphQL name in Baxter's own query text:
 // field names, aliases, types and keywords.
 func queryNames(query string) map[string]bool {
 	names := make(map[string]bool)

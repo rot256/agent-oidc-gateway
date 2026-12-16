@@ -15,7 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
 
-const openAISystemPrompt = "You are a permission decider for Bxtion. " +
+const openAISystemPrompt = "You are a permission decider for Baxter. " +
 	"The user message is a JSON object with the decision input. " +
 	decisionInstructions +
 	" Approve when: " + decisionApproveCriteria +
@@ -106,7 +106,7 @@ func (c *OpenAIClient) Decide(ctx context.Context, in Input, _ Options) (Result,
 		ResponseFormat: openAIResponseFormat{
 			Type: "json_schema",
 			JSONSchema: openAIJSONSchema{
-				Name:   "bxtion_permission_decision",
+				Name:   "baxter_permission_decision",
 				Strict: true,
 				Schema: openAIDecisionSchema,
 			},

@@ -304,7 +304,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !h.svc.CanUnlock(sess.sub, sess.groups) {
-			h.renderError(w, r, sess, http.StatusForbidden, "Only authorized operators can unlock this Bxtion.")
+			h.renderError(w, r, sess, http.StatusForbidden, "Only authorized operators can unlock this Baxter.")
 			return
 		}
 		switch r.URL.Path {
@@ -953,7 +953,7 @@ func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, status int
 	prompt := "Sign in to continue."
 	switch {
 	case h.svc.IsLocked():
-		prompt = "Bxtion is locked. Sign in to unlock it."
+		prompt = "Baxter is locked. Sign in to unlock it."
 	case strings.HasPrefix(next, "/approve/"):
 		prompt = "Sign in to review an access request."
 	}
@@ -1200,7 +1200,7 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 			if h.log != nil {
 				h.log.Warn("ui_login_not_authorized", "sub", principal, auditlog.Unauthenticated())
 			}
-			h.renderLogin(w, r, http.StatusForbidden, "/", "Your account is not authorized to use this Bxtion.")
+			h.renderLogin(w, r, http.StatusForbidden, "/", "Your account is not authorized to use this Baxter.")
 			return
 		}
 		if errors.Is(err, errSessionCapacity) {
@@ -1245,7 +1245,7 @@ func (h *Handler) renderUnlock(w http.ResponseWriter, r *http.Request, sess *uiS
 		return
 	}
 	if !h.svc.CanUnlock(sess.sub, sess.groups) {
-		h.renderError(w, r, sess, http.StatusForbidden, "Only authorized operators can unlock this Bxtion.")
+		h.renderError(w, r, sess, http.StatusForbidden, "Only authorized operators can unlock this Baxter.")
 		return
 	}
 	page, ok := h.authPage(w, r, sess, "Unlock")
@@ -1319,7 +1319,7 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 				h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot revoke these grants.")
 				return
 			}
-			h.renderError(w, r, sess, http.StatusInternalServerError, "Bxtion could not revoke access. Try again.")
+			h.renderError(w, r, sess, http.StatusInternalServerError, "Baxter could not revoke access. Try again.")
 			return
 		}
 	case "intent":
@@ -1334,7 +1334,7 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 				h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot revoke this intent.")
 				return
 			}
-			h.renderError(w, r, sess, http.StatusInternalServerError, "Bxtion could not revoke this intent. Try again.")
+			h.renderError(w, r, sess, http.StatusInternalServerError, "Baxter could not revoke this intent. Try again.")
 			return
 		}
 	case "intent-cache":
@@ -1349,7 +1349,7 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 				h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot clear this intent's cache.")
 				return
 			}
-			h.renderError(w, r, sess, http.StatusInternalServerError, "Bxtion could not clear the intent cache. Try again.")
+			h.renderError(w, r, sess, http.StatusInternalServerError, "Baxter could not clear the intent cache. Try again.")
 			return
 		}
 	case "identity":
@@ -1363,7 +1363,7 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 				h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot revoke these grants.")
 				return
 			}
-			h.renderError(w, r, sess, http.StatusInternalServerError, "Bxtion could not revoke access. Try again.")
+			h.renderError(w, r, sess, http.StatusInternalServerError, "Baxter could not revoke access. Try again.")
 			return
 		}
 	case "all":
@@ -1376,7 +1376,7 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 				h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot revoke these grants.")
 				return
 			}
-			h.renderError(w, r, sess, http.StatusInternalServerError, "Bxtion could not revoke access. Try again.")
+			h.renderError(w, r, sess, http.StatusInternalServerError, "Baxter could not revoke access. Try again.")
 			return
 		}
 	}

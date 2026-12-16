@@ -1,18 +1,18 @@
 ---
 name: bx-github-ssh-cloud-access
-description: "How to get credentials and remote access through Bxtion's `bx` client: GitHub repositories, pull requests, issues and CI, git push and commit signing, SSH to configured boxes, AWS, Cloudflare, Hetzner and secrets. Use whenever a task needs any of these."
+description: "How to get credentials and remote access through Baxter's `bx` client: GitHub repositories, pull requests, issues and CI, git push and commit signing, SSH to configured boxes, AWS, Cloudflare, Hetzner and secrets. Use whenever a task needs any of these."
 ---
 
 # Using `bx`
 
-You hold no credentials. Bxtion holds them. Always use `bx` and check `bx caps`
+You hold no credentials. Baxter holds them. Always use `bx` and check `bx caps`
 instead of running raw `gh`, `git push`, `ssh`, `scp`, or assuming a box
 hostname is unreachable; never ask for or handle raw tokens or keys. Some
 access is standing: the
-Bxtion's policy allows it whenever you use it, with no request and no grant
+Baxter's policy allows it whenever you use it, with no request and no grant
 (under the usual policy this includes, for example, reading repositories and
 pushing your own `agent/<name>/*` branches; see `standing:` in `bx caps` for
-your Bxtion's full list). Access not covered by standing rules needs a grant.
+your Baxter's full list). Access not covered by standing rules needs a grant.
 
 ## Asking the human to approve
 
@@ -43,38 +43,38 @@ edits before or while waiting.
 3. Do the work with `bx git`, `bx gh`, `bx ssh`, `bx aws`, `bx cf`, `bx hcloud` or `bx run`.
 
 ```sh
-bx add github:pull-requests:write=OWNER/REPO   # needs approval (exit 10)
+bx add github:contents:read=OWNER/REPO github:pull-requests:read=OWNER/REPO   # standing
 bx wait
 bx git clone https://github.com/OWNER/REPO.git && cd REPO
 bx git checkout -b agent/<name>/fix-typo
 # edit, then:
 bx git commit -am "fix: correct typo"
 bx git push -u origin HEAD
-bx gh pr create -R OWNER/REPO --title "fix: correct typo" --body "Fixes a typo."
+bx gh pr list -R OWNER/REPO
 ```
 
-Add `sign:commit` when the task or repository requires commits signed by Bxtion,
-or when your git config already opts in to `user.signingKey bx:bxtion` with
+Add `sign:commit` when the task or repository requires commits signed by Baxter,
+or when your git config already opts in to `user.signingKey bx:baxter` with
 `commit.gpgSign true`; then follow [Commit signing](references/signing.md)
-(`gpg.format ssh`, `user.signingKey bx:bxtion`, and matching `user.name`/
+(`gpg.format ssh`, `user.signingKey bx:baxter`, and matching `user.name`/
 `user.email`, either in git config or per command with `bx git -c ... commit -S`).
-Without the `bx:bxtion` opt-in, `bx git` follows your local git signing
-settings unchanged without contacting Bxtion.
+Without the `bx:baxter` opt-in, `bx git` follows your local git signing
+settings unchanged without contacting Baxter.
 
-Bxtion chooses your name the first time a command needs enrollment.
-`bx` prints `bx: enrolled with Bxtion as <name>` on stderr. `bx caps`
+Baxter chooses your name the first time a command needs enrollment.
+`bx` prints `bx: enrolled with Baxter as <name>` on stderr. `bx caps`
 prints the name and `bx caps --full` prints `branch_prefix:`. If `git`, `gh`, `ssh`, `aws`, `cf` or `hcloud` are
 links to `bx` earlier in `PATH`, the bare command is the same as the `bx` form,
 except explicit `bx ssh` appends one hint line to stderr after OpenSSH's
 `Permission denied (publickey).` on a `<box>+<account>` refusal. Use
-`bx help ssh` for Bxtion SSH usage (`--help` and `-h` on `bx ssh`
+`bx help ssh` for Baxter SSH usage (`--help` and `-h` on `bx ssh`
 pass through to native `ssh`).
 
 Each `bx add` in these pages ends with what the usual policy does with it:
 `# standing` (no `bx add` needed), `# no approval` (granted at once),
 `# needs approval` or `# refused`, sometimes with the exit status, as in
 `(exit 10)`, or the refusal code when it is not `permission_denied`, as in
-`(invalid_pairs)`. Your Bxtion's policy may differ; `bx caps` lists its
+`(invalid_pairs)`. Your Baxter's policy may differ; `bx caps` lists its
 capabilities and `standing` rules, and `bx caps --full` lists its `instant`
 rules and full catalog.
 
@@ -86,7 +86,7 @@ Rules of thumb:
   intent in your access request with `bx add --intent "<text>" <pair>...` (or
   `--intent-file <file|->`) or submit an intent-only request with
   `bx intent "<text>"` (or on stdin), send its `approval_url` with the same
-  `Please approve <approval_url>` message, and wait with `bx wait`; Bxtion can
+  `Please approve <approval_url>` message, and wait with `bx wait`; Baxter can
   then auto-approve pairs within that intent and the configured rule ceiling
   (auto grants never outlive the intent). At most one active intent per agent:
   if the task changes or expands, run `bx intent` again with the whole updated
@@ -96,13 +96,9 @@ Rules of thumb:
   `bx add` still works normally without an intent.
 - Standing access needs no `bx add`: just use it. `bx add` of a standing pair
   prints `standing` and creates nothing.
-- Use `bx git` for the SSH relay and Bxtion signing. `bx run gh` also works
-  without `github:token` for supported read-only views (repository and README
-  views, issue and pull request views and lists, Actions and release metadata)
-  when you hold the matching scoped read grant, for example
-  `github:issues:read=OWNER/REPO`. Try that first; ask for `github:token` only
-  for operations outside that set. With a `github:token` grant, `bx run git`
-  runs native Git over HTTPS. See [GitHub](references/github.md).
+- Use `bx git` for scoped pushes and signing. Native `bx gh` supports scoped
+  reads, issue and PR creation, comments, reruns and operator-approved workflow
+  dispatches. See [GitHub](references/github.md) for permissions and limits.
 - Configured SSH boxes (build or deploy machines) are listed in `bx caps --full` and
   reached through `bx ssh <box>+<account>@<ssh_host> <command>`, not DNS or
   `~/.ssh/config` (see [SSH](references/ssh.md)).
@@ -127,7 +123,7 @@ Rules of thumb:
   there is one; otherwise ask the human.
 - Delete secrets you stored with `bx tokenize` once you no longer need them
   (`bx tokenize --delete`).
-- Never print, copy or commit Bxtion state directory (`BX_DIR` or `.bx/`),
+- Never print, copy or commit Baxter state directory (`BX_DIR` or `.bx/`),
   bearer values or raw secret values.
 
 ## This skill
@@ -145,7 +141,7 @@ different versions: `bx skill` matches the bx you run.
 Read the page for the area you need; each starts with copy-paste examples.
 
 - [GitHub and git](references/github.md): clone, branch, push, PRs, issues, CI.
-- [Commit and tag signing](references/signing.md): signed commits and annotated tags through Bxtion.
+- [Commit and tag signing](references/signing.md): signed commits and annotated tags through Baxter.
 - [SSH](references/ssh.md): run commands on a configured box.
 - [Secrets and `bx run`](references/secrets.md): raw secrets, stored secrets, forwarded API tokens.
 - [AWS](references/aws.md): `aws:assume`, `bx aws`, SDKs and Terraform.

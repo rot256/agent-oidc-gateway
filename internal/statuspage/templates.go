@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/resources"
 )
 
 //go:generate go run ./ts/gen.go
@@ -23,10 +24,7 @@ var countdownJS []byte
 //go:embed swipe-revoke.js
 var swipeRevokeJS []byte
 
-//go:embed icon.svg
-var iconSVG []byte
-
-// favicon.ico and apple-touch-icon.png are rasterized from icon.svg.
+// favicon.ico and apple-touch-icon.png are rasterized from resources/baxter.svg.
 //
 //go:embed favicon.ico
 var faviconICO []byte
@@ -44,7 +42,8 @@ var staticAssets = map[string]staticAsset{
 	"/static/style.css":       {"text/css; charset=utf-8", []byte(statusCSS)},
 	"/static/countdown.js":    {"text/javascript; charset=utf-8", countdownJS},
 	"/static/swipe-revoke.js": {"text/javascript; charset=utf-8", swipeRevokeJS},
-	"/static/icon.svg":        {"image/svg+xml", iconSVG},
+	"/static/icon.svg":        {"image/svg+xml", resources.LogoSVG},
+	"/static/icon-dark.svg":   {"image/svg+xml", resources.LogoDarkSVG},
 	"/favicon.ico":            {"image/x-icon", faviconICO},
 	"/apple-touch-icon.png":   {"image/png", appleTouchIconPNG},
 }
@@ -115,7 +114,7 @@ var auditAcronyms = map[string]string{
 	"ui": "UI", "ssh": "SSH", "github": "GitHub", "aws": "AWS",
 	"sts": "STS", "id": "ID", "api": "API", "tls": "TLS",
 	"ip": "IP", "ca": "CA", "oidc": "OIDC", "pr": "PR",
-	"ci": "CI", "spki": "SPKI", "hcloud": "Hetzner", "cloudflare": "Cloudflare", "gateway": "Bxtion",
+	"ci": "CI", "spki": "SPKI", "hcloud": "Hetzner", "cloudflare": "Cloudflare", "gateway": "Baxter",
 }
 
 func eventLabel(event string) string {
@@ -137,7 +136,7 @@ func eventLabel(event string) string {
 	case "session_revoke_denied":
 		return "Agent Access Revocation Denied"
 	case "all_revoked":
-		return "Bxtion Access Revoked"
+		return "Baxter Access Revoked"
 	case "auto_decision":
 		return "Automatic Decision"
 	case "intent_approved":
@@ -159,7 +158,7 @@ func eventLabel(event string) string {
 	case "intent_cache_cleared":
 		return "Intent Cache Cleared"
 	case "all_revoke_denied":
-		return "Bxtion Access Revocation Denied"
+		return "Baxter Access Revocation Denied"
 	case "sub":
 		return "User"
 	case "session":
@@ -185,9 +184,10 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{.Title}} · Bxtion</title>
+  <title>{{.Title}} · Baxter</title>
   <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="/static/icon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="stylesheet" href="{{styleURL}}">
   {{if .Script}}<script defer src="{{.Script}}"></script>{{end}}
@@ -197,9 +197,15 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{- define "csrf" -}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
 {{- define "bar" -}}
 <header class="bar">
-  <div class="brand"><img src="/static/icon.svg" alt="" width="20" height="20">{{if .CanViewSessions}}<a href="/">Bxtion</a>{{else}}Bxtion{{end}}</div>
+  <div class="brand">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="/static/icon-dark.svg">
+      <img src="/static/icon.svg" alt="" width="28" height="28">
+    </picture>
+    {{if .CanViewSessions}}<a href="/">Baxter</a>{{else}}Baxter{{end}}
+  </div>
   {{if .Navigation}}
-  <nav aria-label="Bxtion">
+  <nav aria-label="Baxter">
     <a href="/"{{if eq .Navigation "agents"}} aria-current="page"{{end}}>Agents</a>
     <a href="/secrets"{{if eq .Navigation "secrets"}} aria-current="page"{{end}}>Stored Secrets</a>
     <a href="/log"{{if eq .Navigation "log"}} aria-current="page"{{end}}>Log</a>
@@ -229,7 +235,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{- define "lifetime" -}}
 <span class="pill{{if .Class}} {{.Class}}{{end}}">{{.Label}}</span>
 {{- end -}}
-{{- define "rawSecretWarning" -}}When the agent redeems this grant, its process receives the secret value. It can be copied and used outside Bxtion. Revoking access cannot recall copies. Rotate the secret to invalidate them.{{- end -}}
+{{- define "rawSecretWarning" -}}When the agent redeems this grant, its process receives the secret value. It can be copied and used outside Baxter. Revoking access cannot recall copies. Rotate the secret to invalidate them.{{- end -}}
 {{- define "approver" -}}{{if .AutoApproved}}Auto-Approved{{else if .AutoIntentID}}Auto via <code><bdi>auto:{{.AutoIntentID}}</bdi></code>{{if .AutoDecider}} (<bdi>{{.AutoDecider}}</bdi>{{if .AutoModel}} / <bdi>{{.AutoModel}}</bdi>{{end}}{{if .AutoConfidence}}, confidence {{.AutoConfidence}}{{end}}){{end}}{{else}}Approved by {{if .ApproverName}}<bdi title="{{.Approver}}">{{.ApproverName}}</bdi>{{else}}<code><bdi>{{.Approver}}</bdi></code>{{end}}{{end}}{{- end -}}
 {{- define "grantRowMeta" -}}{{if .ShowApprover}}{{template "approver" .Grant}}{{if .Grant.LastUsedAt}} · {{end}}{{end}}{{if .Grant.LastUsedAt}}Last used {{.Grant.LastUsedAt}}{{end}}{{- end -}}
 {{- define "revokeButton" -}}
@@ -410,7 +416,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 const loginPageHTML = `
 {{template "head" .}}
 <main class="login card">
-  <h1>Bxtion</h1>
+  <h1>Baxter</h1>
   <p class="muted">{{.Host}}{{if .Instance}} · {{.Instance}}{{end}}</p>
   <p>{{.Prompt}}</p>
   {{if .Error}}<p class="notice danger" role="alert">{{.Error}}</p>{{end}}

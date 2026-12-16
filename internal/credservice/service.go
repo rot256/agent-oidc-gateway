@@ -67,8 +67,10 @@ func actorIdentityFromContext(ctx context.Context) (actorIdentity, bool) {
 }
 
 type memoryCore struct {
-	cfg          *config.Config
-	reloadStatus ReloadStatus
+	approvals      *approvalStore
+	approvalsDirty atomic.Bool
+	cfg            *config.Config
+	reloadStatus   ReloadStatus
 
 	catalog           *grants.Catalog
 	log               *auditlog.Logger
@@ -152,13 +154,14 @@ func (g *grantState) approval() grantApproval {
 }
 
 type sessionState struct {
-	principal     agentpki.SealedPrincipal
-	peer          enroll.Peer
-	minLeafStart  time.Time
-	maxLeafExpiry time.Time
-	deadline      time.Time
-	sshUntil      time.Time
-	expiryTimer   *time.Timer
+	approvalsDirty *atomic.Bool
+	principal      agentpki.SealedPrincipal
+	peer           enroll.Peer
+	minLeafStart   time.Time
+	maxLeafExpiry  time.Time
+	deadline       time.Time
+	sshUntil       time.Time
+	expiryTimer    *time.Timer
 
 	id          string
 	client      string
@@ -205,6 +208,7 @@ func (s pairGrantSpec) expiry(now time.Time) time.Time {
 }
 
 type pairWithSpec struct {
+	operation    toolOperation
 	pair         grants.Pair
 	spec         pairGrantSpec
 	scope        []grants.Pair
@@ -245,7 +249,12 @@ func (g *grantState) awsSourceIP() string {
 	return ""
 }
 
+func (g *grantState) matchesDispatch(dispatch string) bool {
+	return g.autoIntentID == "" || g.dispatch == dispatch
+}
+
 type grantState struct {
+	dispatch     string
 	repoBindings map[string]repoBinding
 	branchPrefix agentpki.BranchPrefix
 	agentName    string
@@ -884,6 +893,7 @@ func (c *memoryCore) queueWarnLocked(event string, args ...any) {
 // enqueuePendingAuditLocked transfers events queued under c.mu into the ordered
 // emitter queue before c.mu is released so causal order matches c.mu order.
 func (c *memoryCore) enqueuePendingAuditLocked() bool {
+	c.flushApprovalsLocked()
 	if len(c.pendingAudit) == 0 {
 		return false
 	}
@@ -1079,6 +1089,9 @@ func (g *grantState) expiryOnUse(now time.Time) time.Time {
 func (g *grantState) use(s *sessionState, now time.Time) {
 	s.lastUsedAt.record(now)
 	g.lastUsedAt.record(now)
+	if s.approvalsDirty != nil && g.manual() && (g.refreshable || g.maxRedemptions > 0) {
+		s.approvalsDirty.Store(true)
+	}
 }
 
 func (c *memoryCore) isGrantLiveLocked(g *grantState, now time.Time) bool {
@@ -1151,6 +1164,9 @@ func (g *grantState) cancelLocked() {
 func (c *memoryCore) revokeGrantLocked(g *grantState) {
 	c.stopGrantTimersLocked(g)
 
+	if g.manual() {
+		c.approvalsDirty.Store(true)
+	}
 	g.revoked = true
 	g.cancelLocked()
 	if s, ok := c.sessionsByID[g.sessionID]; ok {
@@ -1298,6 +1314,9 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 		c.stopGrantTimersLocked(g)
 
 		c.unindexGrantLocked(s, g)
+		if g.manual() {
+			c.approvalsDirty.Store(true)
+		}
 		g.revoked = true
 		g.cancelLocked()
 		c.removeGrantBearersLocked(s, g)
@@ -1320,7 +1339,7 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 func (c *memoryCore) requestCoverageLocked(s *sessionState, ps pairWithSpec, now time.Time, repoID int64) (held, shortfall *grantState) {
 	check := func(candidates []*grantState) {
 		for _, g := range candidates {
-			if g.isStanding() || !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, ps.pair, repoID) ||
+			if g.autoIntentID != "" || g.isStanding() || !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, ps.pair, repoID) ||
 				g.awsSourceIP() != ps.awsSourceIP || !scopeCovers(g, ps) ||
 				(ps.cloudflareResource != "" && g.cloudflareResource != ps.cloudflareResource) {
 				continue
@@ -1395,10 +1414,10 @@ func (g *grantState) reachesDeadlineOf(spec pairGrantSpec, now time.Time) bool {
 
 // usePairLocked records an admitted operation on each live grant that
 // covers the concrete pair and matches its repository binding.
-func (c *memoryCore) usePairLocked(s *sessionState, pair grants.Pair, now time.Time, repoID int64) {
+func (c *memoryCore) usePairLocked(s *sessionState, pair grants.Pair, now time.Time, repoID int64, dispatch string) {
 	if githubpolicy.IsConcretePermission(pair.Permission) {
 		for _, g := range s.grantIndex[githubRepoIndexKey(pair.Target.Owner, pair.Target.Repo)] {
-			if c.isGrantLiveLocked(g, now) && matchesRepoBinding(g, pair, repoID) &&
+			if g.matchesDispatch(dispatch) && c.isGrantLiveLocked(g, now) && matchesRepoBinding(g, pair, repoID) &&
 				slices.ContainsFunc(g.pairs, func(held grants.Pair) bool { return grants.Covers(held, pair) }) {
 				g.use(s, now)
 			}
@@ -1419,10 +1438,19 @@ func (c *memoryCore) usePairLocked(s *sessionState, pair grants.Pair, now time.T
 }
 
 func (c *memoryCore) findLiveGrantForPairLocked(s *sessionState, pair grants.Pair, now time.Time, repoID int64) *grantState {
+	return c.findOperationGrantLocked(s, pair, now, repoID, "")
+}
+
+func (c *memoryCore) findOperationGrantLocked(s *sessionState, pair grants.Pair, now time.Time, repoID int64, dispatch string) *grantState {
 	if githubpolicy.IsConcretePermission(pair.Permission) {
 		var best *grantState
 		for _, g := range s.grantIndex[githubRepoIndexKey(pair.Target.Owner, pair.Target.Repo)] {
-			if !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, pair, repoID) {
+			// A standing rule can cover more than this call. Materialize
+			// a separate record for the exact read or ref the tool uses.
+			if g.isStanding() && g.standing.Pair != pair {
+				continue
+			}
+			if !g.matchesDispatch(dispatch) || !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, pair, repoID) {
 				continue
 			}
 			if slices.ContainsFunc(g.pairs, func(held grants.Pair) bool { return grants.Covers(held, pair) }) && preferredGrant(g, best) {
@@ -1612,7 +1640,7 @@ func (c *memoryCore) authorizeSessionLocked(ctx context.Context, s *sessionState
 	}
 	c.holdForOperationLocked(ctx, matched)
 	if countsAsUse(ctx) {
-		c.usePairLocked(s, pair, now, repoID)
+		c.usePairLocked(s, pair, now, repoID, operationFrom(ctx).dispatch)
 	}
 	return &AuthorizationResult{
 		core:         c,

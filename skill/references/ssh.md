@@ -1,6 +1,6 @@
 # SSH
 
-`bx ssh` runs one command on a configured box through Bxtion. Exec only:
+`bx ssh` runs one command on a configured box through Baxter. Exec only:
 no interactive shell, PTY, SFTP or port forwarding.
 
 ## Examples
@@ -18,7 +18,7 @@ Put the box name first (`<box>+<account>@<ssh_host>`, not `<account>+<box>`).
 Omit `-p`: `bx ssh` reads `ssh_port` automatically, and any explicit `-p` must
 equal `ssh_port` (other ports are rejected). When `ssh_host` differs from the
 HTTPS `BX_ORIGIN` host, set `BX_SSH_HOST=<ssh_host>` or `bx ssh` runs native
-`ssh` instead. Use `bx help ssh` for Bxtion SSH usage (`--help` and
+`ssh` instead. Use `bx help ssh` for Baxter SSH usage (`--help` and
 `-h` on `bx ssh` run native `ssh`).
 
 Copy files with rsync or tar (scp and sftp do not work; rsync needs rsync on the box):
@@ -40,25 +40,25 @@ bx ssh <box>+<account>@<ssh_host> cat /var/log/app.log > app.log
 | Options | `-4`, `-6`, `-T` (no-op), `-l <user>` (as in OpenSSH; what rsync passes), `-p <port>` (numeric), `-o SendEnv=GIT_PROTOCOL` (only for `git@`) |
 | Pinned host key | `known_hosts_path` from `bx caps --full`, or `BX_KNOWN_HOSTS_FILE` |
 
-- Bxtion is used only when the user is `<box>+<account>`, `git` or `sign`
-  and the host is literally Bxtion SSH host. Anything else runs native
+- Baxter is used only when the user is `<box>+<account>`, `git` or `sign`
+  and the host is literally Baxter SSH host. Anything else runs native
   `ssh` unchanged with your own keys.
 - Other options (`-F`, `-J`, `-t`, `-s`, `-L`, other `-o`) or a missing
   command fail with exit 255 before anything is sent.
 - scp and sftp do not work. Plain scp runs the system ssh, not bx, and fails
   without a bx message; directed through bx (`-S` with bx's `ssh` link) it
   fails with `subsystems such as sftp ... are not supported` (or, with `-O`,
-  `unsupported Bxtion flag -x`). Use `rsync -e 'bx ssh'` or tar over
+  `unsupported Baxter flag -x`). Use `rsync -e 'bx ssh'` or tar over
   `bx ssh` instead.
 - The remote command's exit status is `bx ssh`'s exit status.
-- A `<box>+<account>` destination Bxtion refuses: `<box>+<account>@<host>: Permission denied (publickey).` (followed under explicit `bx ssh` by one hint line asking you to check the destination and account via `bx caps --full`), exit 255.
+- A `<box>+<account>` destination Baxter refuses: `<box>+<account>@<host>: Permission denied (publickey).` (followed under explicit `bx ssh` by one hint line asking you to check the destination and account via `bx caps --full`), exit 255.
 - When the grant ends mid-command: `Connection to <host> closed by remote host.`, exit 255.
-- When Bxtion cannot reach or log in to the box, the command does not run
+- When Baxter cannot reach or log in to the box, the command does not run
   and `bx ssh` exits 255 with one of
-  `Bxtion: could not connect to box <box>: the box is unreachable (log <id>)`,
-  `...: its host key does not match Bxtion's configuration (log <id>)`,
+  `Baxter: could not connect to box <box>: the box is unreachable (log <id>)`,
+  `...: its host key does not match Baxter's configuration (log <id>)`,
   `...: the box refused the login as <account> (log <id>)`, or
-  `Bxtion: could not run the command on box <box> (log <id>)`. Retrying will
+  `Baxter: could not run the command on box <box> (log <id>)`. Retrying will
   not help unless the box was down; give the human the log id. Through rsync
   the line is followed by rsync's own `connection unexpectedly closed` report.
-- A missing grant prints `Bxtion: access denied: missing ssh:<box>:<account>:exec <box>; run: bx add 'ssh:<box>:<account>:exec=<box>'` and exits 1. When no rule allows that pair it ends `Bxtion policy does not allow it: ask the human` instead.
+- A missing grant prints `Baxter: access denied: missing ssh:<box>:<account>:exec <box>; run: bx add 'ssh:<box>:<account>:exec=<box>'` and exits 1. When no rule allows that pair it ends `Baxter policy does not allow it: ask the human` instead.

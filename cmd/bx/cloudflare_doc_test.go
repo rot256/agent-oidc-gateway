@@ -10,7 +10,7 @@ import (
 )
 
 // The Cloudflare reference states the exit status bx run returns on a
-// Bxtion without Cloudflare.
+// Baxter without Cloudflare.
 func TestCloudflareReferenceStatesNotConfiguredExit(t *testing.T) {
 	code := launchFailure(&bytes.Buffer{}, "bx run", gwclient.ErrCloudflareNotConfigured)
 	page := skillPageNamed(t, loadSkill(t), "references/cloudflare.md")

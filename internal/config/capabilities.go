@@ -222,7 +222,7 @@ func ValidCapabilityName(name string) bool {
 }
 
 // isBuiltinName reports whether name is taken by a built-in permission:
-// one Bxtion grants, a forbidden OIDC scope, or a built-in Bxtion
+// one Baxter grants, a forbidden OIDC scope, or a built-in Baxter
 // permission of the owner UI.
 func isBuiltinName(name string) bool {
 	if _, forbidden := forbiddenRulePerms[name]; forbidden {
@@ -678,7 +678,7 @@ func effectiveAgentName(agentName string) string {
 func (c *Config) activeClientPaths(client string) []accessPath {
 	var out []accessPath
 	for _, p := range c.clientPaths(client) {
-		if p.entry.None || p.entry.Auto || len(p.entry.Principals) > 0 {
+		if p.entry.None || (c.intentsAllowed() && p.entry.Auto) || len(p.entry.Principals) > 0 {
 			out = append(out, p)
 		}
 	}

@@ -173,7 +173,7 @@ func FormatClientError(err error) string {
 		return "this workspace's enrollment cannot be read (written by another bx version, or damaged); inspect it, or set BX_DIR to a fresh directory and run \"bx init\""
 	}
 	if errors.Is(err, gitgw.ErrLFSUnsupported) {
-		return "Git LFS is not supported through Bxtion: git fetch and push work, LFS objects do not"
+		return "Git LFS is not supported through Baxter: git fetch and push work, LFS objects do not"
 	}
 	var gitTransportErr *GitTransportError
 	if errors.As(err, &gitTransportErr) {
@@ -204,7 +204,7 @@ func FormatClientError(err error) string {
 		return transportErr.message
 	}
 	if isServerCertError(err) {
-		return "Bxtion server certificate verification failed"
+		return "Baxter server certificate verification failed"
 	}
 	if msg, ok := proxyConfigErrorMessage(err); ok {
 		return msg
@@ -214,25 +214,25 @@ func FormatClientError(err error) string {
 		if urlErr.Timeout() {
 			return "request timed out"
 		}
-		return "could not reach Bxtion"
+		return "could not reach Baxter"
 	}
 	var opErr *net.OpError
 	if errors.As(err, &opErr) {
 		if opErr.Timeout() {
 			return "request timed out"
 		}
-		return "could not reach Bxtion"
+		return "could not reach Baxter"
 	}
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {
 		if dnsErr.Timeout() {
 			return "request timed out"
 		}
-		return "could not reach Bxtion"
+		return "could not reach Baxter"
 	}
 	var addrErr *net.AddrError
 	if errors.As(err, &addrErr) {
-		return "could not reach Bxtion"
+		return "could not reach Baxter"
 	}
 	var execErr *exec.Error
 	if errors.As(err, &execErr) {
@@ -257,7 +257,7 @@ func FormatClientError(err error) string {
 	if errors.As(err, &errno) {
 		return "local system operation failed"
 	}
-	return "Bxtion operation failed"
+	return "Baxter operation failed"
 }
 
 func isServerCertError(err error) bool {
@@ -315,8 +315,6 @@ var safeClientSentinels = []error{
 	ErrStoredGrant,
 	ErrServiceCAUsage,
 	ErrGitHubRequestTooLarge,
-	ErrRepoSelection,
-	ErrNotOnLocalBranch,
 	ErrSSHExecRejected,
 	ErrPendingRequestGone,
 	ErrPendingRequestLost,

@@ -282,7 +282,7 @@ func TestRunGitSSHShimRoutedInvalidGitBinFailsTyped(t *testing.T) {
 }
 
 // TestRunGitSSHShimRefusesGitLFS issues the SSH commands git-lfs runs against
-// a remote that bx git routes to Bxtion (one argument, with or without
+// a remote that bx git routes to Baxter (one argument, with or without
 // git-lfs's connection multiplexing options) and expects the typed LFS
 // refusal, never a forward or an unrelated option error.
 func TestRunGitSSHShimRefusesGitLFS(t *testing.T) {
@@ -302,7 +302,7 @@ func TestRunGitSSHShimRefusesGitLFS(t *testing.T) {
 		if res.Action != GitSSHActionDone || res.ExitCode != sshExitTransportError {
 			t.Fatalf("RunGitSSHShim(%q) = %+v, want done with exit %d", args, res, sshExitTransportError)
 		}
-		const want = "Git LFS is not supported through Bxtion: git fetch and push work, LFS objects do not"
+		const want = "Git LFS is not supported through Baxter: git fetch and push work, LFS objects do not"
 		if got := FormatClientError(err); got != want {
 			t.Fatalf("FormatClientError = %q, want %q", got, want)
 		}
@@ -323,7 +323,7 @@ var gitShimRefusals = []struct {
 	{"query after destination", []string{"git@bx.invalid", "-G", "git-upload-pack 'octo/widgets.git'"}, GitRefusedQuery,
 		"SSH queries such as ssh -G are not supported for GitHub remotes under bx git; run git fetch, pull or push instead"},
 	{"malformed alias", []string{"ssh://git@bx.invalid:abc/octo/widgets.git", "git-upload-pack 'octo/widgets.git'"}, GitRefusedMalformedAlias,
-		"Bxtion remote address is malformed; use a GitHub remote such as https://github.com/OWNER/REPO.git"},
+		"Baxter remote address is malformed; use a GitHub remote such as https://github.com/OWNER/REPO.git"},
 	{"port not a number", []string{"-p", "abc", "git@bx.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedInvalidPort,
 		"the SSH port is not a number; GitHub remotes under bx git use port 22"},
 	{"option", []string{"-o", "ControlMaster=auto", "git@bx.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedOption,
@@ -341,13 +341,13 @@ var gitShimRefusals = []struct {
 	{"port", []string{"-p", "2222", "git@bx.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedPort,
 		"GitHub remotes under bx git use port 22; remove the port from the remote URL"},
 	{"command", []string{"git@bx.invalid", "git-upload-archive 'octo/widgets.git'"}, GitRefusedCommand,
-		"only git fetch and push (git-upload-pack, git-receive-pack) go through Bxtion; other SSH commands are not supported"},
+		"only git fetch and push (git-upload-pack, git-receive-pack) go through Baxter; other SSH commands are not supported"},
 	{"repository", []string{"git@bx.invalid", "git-upload-pack 'octo/widgets/extra.git'"}, GitRefusedRepository,
 		"the remote path must be a GitHub repository OWNER/REPO.git"},
 }
 
 // TestRunGitSSHShimRefusalMessages expects each shim refusal to reach the
-// agent as its specific reason, never as "Bxtion operation failed".
+// agent as its specific reason, never as "Baxter operation failed".
 func TestRunGitSSHShimRefusalMessages(t *testing.T) {
 	for _, tc := range gitShimRefusals {
 		t.Run(tc.name, func(t *testing.T) {

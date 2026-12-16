@@ -295,7 +295,7 @@ func TestSSHPerIdentityConnectionLimit(t *testing.T) {
 		t.Fatalf("sessA admitted %d and disconnected %d, want 2 admitted and 1 disconnected", len(admitted), len(refused))
 	}
 
-	// The transport carries no limit-specific SSH error. Match Bxtion's
+	// The transport carries no limit-specific SSH error. Match Baxter's
 	// structured limit event to the identity and mode that disconnected.
 	limitRefusals := 0
 	for _, e := range env.audit.Tail() {
@@ -408,7 +408,7 @@ func (w delayedAuditWriter) Write(p []byte) (int, error) {
 // sending SSH_MSG_CHANNEL_CLOSE to the client. Otherwise, a client opening the
 // next channel immediately upon observing channel close can hit "channel limit
 // reached" whenever post-close logging or cleanup is delayed (the root cause of
-// Bxtion churn flake).
+// Baxter churn flake).
 func TestSSHChannelSlotReleasedBeforeClientClose(t *testing.T) {
 	newDelayedEnv := func(t *testing.T, maxChPerConn int, gateOnly bool, delay time.Duration) *concEnv {
 		t.Helper()

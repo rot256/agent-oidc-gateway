@@ -17,11 +17,10 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
-	"github.com/spf13/pflag"
 )
 
 // The agent skill in skill/ must name every command, flag,
-// permission and refusal code that bx and Bxtion define, and name
+// permission and refusal code that bx and Baxter define, and name
 // nothing that does not exist. These tests read the definitions from the
 // command, flag, route, catalog and error tables.
 
@@ -398,18 +397,6 @@ func longFlags(tokens []string) []string {
 	return out
 }
 
-func ghFlagNames(group, canon string) []string {
-	var names []string
-	fs := newGHSubcommandFlagSet(group, canon).fs
-	if group == "project" {
-		fs = newGHProjectFlagSet(canon).fs
-	}
-	fs.VisitAll(func(f *pflag.Flag) {
-		names = append(names, f.Name)
-	})
-	return names
-}
-
 func TestSkillCommandsAndFlags(t *testing.T) {
 	checkSkillCommandsAndFlags(t, loadSkill(t), t.Errorf)
 }
@@ -477,11 +464,9 @@ func checkSkillCommandsAndFlags(t *testing.T, pages []skillPage, errorf func(for
 				continue
 			}
 			switch name {
-			case "gh":
-				checkSkillGHInvocation(errorf, inv[1:], u)
 			case "ssh":
 				checkSkillSSHInvocation(errorf, inv[1:], u)
-			case "run", "aws", "cf", "hcloud", "git":
+			case "gh", "run", "aws", "cf", "hcloud", "git":
 				// Native tool flags.
 			default:
 				for _, f := range longFlags(inv[1:]) {
@@ -494,67 +479,7 @@ func checkSkillCommandsAndFlags(t *testing.T, pages []skillPage, errorf func(for
 	}
 }
 
-func checkSkillGHInvocation(errorf func(format string, args ...any), args []string, unit string) {
-	if len(args) < 2 {
-		return
-	}
-	group, sub := args[0], args[1]
-	routes, ok := ghRoutedSubcommands[group]
-	if !ok {
-		errorf("skill shows `bx gh %s`, which is not Bxtion-routed, in %q", group, unit)
-		return
-	}
-	canon, ok := routes[sub]
-	if !ok {
-		errorf("skill shows `bx gh %s %s`, which is not Bxtion-routed, in %q", group, sub, unit)
-		return
-	}
-	known := ghFlagNames(group, canon)
-	for _, f := range longFlags(args[2:]) {
-		if !slices.Contains(known, f) {
-			errorf("skill shows unknown flag `bx gh %s %s --%s` in %q", group, sub, f, unit)
-		}
-	}
-}
-
-func TestSkillGHRoutes(t *testing.T) {
-	page := skillPageNamed(t, loadSkill(t), "references/github.md")
-	for group, routes := range ghRoutedSubcommands {
-		for alias, canon := range routes {
-			prefix := "bx gh " + group + " " + canon
-			var row string
-			for _, u := range page.rows {
-				if u == prefix || strings.HasPrefix(u, prefix+" ") {
-					row = u
-					break
-				}
-			}
-			if row == "" {
-				t.Errorf("github.md has no row starting with `%s`", prefix)
-				continue
-			}
-			words := strings.Fields(row)
-			if alias != canon && !slices.Contains(words, alias) {
-				t.Errorf("github.md row for `%s` does not name alias `%s`", prefix, alias)
-			}
-			for _, f := range ghFlagNames(group, canon) {
-				if f == "help" || f == "repo" {
-					continue
-				}
-				if !slices.Contains(longFlags(words), f) {
-					t.Errorf("github.md row for `%s` does not name `--%s`", prefix, f)
-				}
-			}
-		}
-	}
-	for _, f := range []string{"--repo", "--help"} {
-		if !strings.Contains(page.text, f) {
-			t.Errorf("github.md does not name the routed persistent flag %s", f)
-		}
-	}
-}
-
-// gatewaySSHOptions returns the ssh options gw accepts in Bxtion mode, found
+// gatewaySSHOptions returns the ssh options gw accepts in Baxter mode, found
 // by asking ClassifySSHArgs about every OpenSSH option letter.
 func gatewaySSHOptions() []string {
 	getenv := func(key string) string {
@@ -590,7 +515,7 @@ func checkSkillSSHInvocation(errorf func(format string, args ...any), args []str
 			return
 		}
 		if strings.HasPrefix(tok, "-") && !slices.Contains(accepted, tok) {
-			errorf("skill shows `bx ssh %s`, which Bxtion mode refuses, in %q", tok, unit)
+			errorf("skill shows `bx ssh %s`, which Baxter mode refuses, in %q", tok, unit)
 		}
 	}
 }
@@ -599,13 +524,13 @@ func TestSkillSSHOptions(t *testing.T) {
 	page := skillPageNamed(t, loadSkill(t), "references/ssh.md")
 	accepted := gatewaySSHOptions()
 	if len(accepted) == 0 {
-		t.Fatal("found no accepted Bxtion ssh options; the probe is broken")
+		t.Fatal("found no accepted Baxter ssh options; the probe is broken")
 	}
 	for _, opt := range accepted {
 		if !slices.ContainsFunc(page.units, func(u string) bool {
 			return slices.Contains(strings.Fields(u), opt)
 		}) {
-			t.Errorf("ssh.md does not name Bxtion option %s", opt)
+			t.Errorf("ssh.md does not name Baxter option %s", opt)
 		}
 	}
 	if !strings.Contains(page.text, "-o SendEnv=GIT_PROTOCOL") {
@@ -616,13 +541,13 @@ func TestSkillSSHOptions(t *testing.T) {
 // skillExcludedCommands are gw commands the agent skill leaves out on purpose,
 // with the reason. `gw docs` documents them instead.
 var skillExcludedCommands = map[string]string{
-	"logs": "reading Bxtion log is irrelevant for almost all agents; bx docs logs covers it",
+	"logs": "reading Baxter log is irrelevant for almost all agents; bx docs logs covers it",
 }
 
 // skillExcludedPermissions are catalog permissions the agent skill leaves out
 // on purpose, with the reason. `bx docs` documents them instead.
 var skillExcludedPermissions = map[string]string{
-	logpolicy.PermLogs: "reading Bxtion log is irrelevant for almost all agents; bx docs logs covers it",
+	logpolicy.PermLogs: "reading Baxter log is irrelevant for almost all agents; bx docs logs covers it",
 }
 
 var skillPermission = regexp.MustCompile(`(?:^|[^A-Za-z0-9:/_.-])((?:github|sign|token|ssh|hcloud|hetzner|aws|cloudflare):[A-Za-z0-9<>_:.-]*[A-Za-z0-9>])`)
@@ -682,11 +607,11 @@ func TestSkillPermissions(t *testing.T) {
 	}
 }
 
-var gatewayErrorCode = regexp.MustCompile(`Bxtion error \(\d{3} ([a-z_]+)\)`)
+var gatewayErrorCode = regexp.MustCompile(`Baxter error \(\d{3} ([a-z_]+)\)`)
 
 // TestSkillRefusalCodes checks the refusal tables in requests.md against the
-// Bxtion's error code registry in both directions, and that every code gw
-// recognizes is one Bxtion can send.
+// Baxter's error code registry in both directions, and that every code gw
+// recognizes is one Baxter can send.
 func TestSkillRefusalCodes(t *testing.T) {
 	pages := loadSkill(t)
 	page := skillPageNamed(t, pages, "references/requests.md")
@@ -702,7 +627,7 @@ func TestSkillRefusalCodes(t *testing.T) {
 	}
 	for _, c := range gwclient.RemoteErrorCodes() {
 		if !known[c] {
-			t.Errorf("gw recognizes %s, which is not in Bxtion's errcode registry", c)
+			t.Errorf("gw recognizes %s, which is not in Baxter's errcode registry", c)
 		}
 	}
 	named := map[string]bool{}
@@ -714,32 +639,32 @@ func TestSkillRefusalCodes(t *testing.T) {
 		for _, m := range inlineCode.FindAllStringSubmatch(first, -1) {
 			named[m[1]] = true
 			if !known[m[1]] {
-				t.Errorf("requests.md names %s, which is not in Bxtion's errcode registry", m[1])
+				t.Errorf("requests.md names %s, which is not in Baxter's errcode registry", m[1])
 			}
 		}
 	}
-	// Bxtion logs upgrade_required but answers an outdated gw with a
+	// Baxter logs upgrade_required but answers an outdated gw with a
 	// plain-text HTTP 426, so an agent never sees the code; requests.md
 	// describes what gw prints instead.
 	if named[errcode.UpgradeRequired.String()] {
-		t.Errorf("requests.md lists %s, which Bxtion never sends", errcode.UpgradeRequired)
+		t.Errorf("requests.md lists %s, which Baxter never sends", errcode.UpgradeRequired)
 	}
 	for _, c := range errcode.All() {
 		if !named[c] && c != errcode.UpgradeRequired.String() {
-			t.Errorf("requests.md refusal tables do not name Bxtion error code %s", c)
+			t.Errorf("requests.md refusal tables do not name Baxter error code %s", c)
 		}
 	}
 	for _, p := range pages {
 		for _, m := range gatewayErrorCode.FindAllStringSubmatch(p.text, -1) {
 			if !known[m[1]] {
-				t.Errorf("%s shows unknown Bxtion error code %s", p.name, m[1])
+				t.Errorf("%s shows unknown Baxter error code %s", p.name, m[1])
 			}
 		}
 	}
 }
 
 // TestSkillTerminalReasons checks the terminal reason table in requests.md
-// against Bxtion's terminal reason definitions in both directions.
+// against Baxter's terminal reason definitions in both directions.
 func TestSkillTerminalReasons(t *testing.T) {
 	page := skillPageNamed(t, loadSkill(t), "references/requests.md")
 	_, section, ok := strings.Cut(page.text, "\n## Terminal reasons\n")
@@ -761,7 +686,7 @@ func TestSkillTerminalReasons(t *testing.T) {
 		for _, m := range inlineCode.FindAllStringSubmatch(first, -1) {
 			named[m[1]] = true
 			if !known[m[1]] {
-				t.Errorf("requests.md names terminal reason %s, which Bxtion does not define", m[1])
+				t.Errorf("requests.md names terminal reason %s, which Baxter does not define", m[1])
 			}
 		}
 	}
@@ -955,7 +880,7 @@ func TestIntentFirstSkillAndNoReleaseAdvice(t *testing.T) {
 		if !ok || !ok2 {
 			t.Errorf("%s missing YAML frontmatter block", name)
 		} else {
-			if !strings.Contains(fm, "description: \"How to get credentials and remote access through Bxtion's `bx` client") ||
+			if !strings.Contains(fm, "description: \"How to get credentials and remote access through Baxter's `bx` client") ||
 				!strings.Contains(fm, "Use whenever a task needs any of these.\"") {
 				t.Errorf("%s frontmatter description does not describe purpose/trigger:\n%s", name, fm)
 			}

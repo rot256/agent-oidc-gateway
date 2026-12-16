@@ -378,7 +378,7 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 	base := runTestEnv(root, f.gateway)
 	base = slices.DeleteFunc(base, func(kv string) bool { return strings.HasPrefix(kv, "PATH=") })
 	// A recheck's public IP lookup fails at once instead of leaving the
-	// machine; Bxtion is reached directly.
+	// machine; Baxter is reached directly.
 	base = append(base, "BX_AWS_TARGET=bound", "HTTPS_PROXY=http://127.0.0.1:1", "NO_PROXY=127.0.0.1,localhost")
 	s := &supervisedAWS{gw: gw, work: work, base: base}
 	run := func(env []string, args ...string) commandResult {

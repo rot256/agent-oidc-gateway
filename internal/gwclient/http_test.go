@@ -126,7 +126,7 @@ func TestRemoteAPIErrorLockedMapping(t *testing.T) {
 	}
 
 	var dst map[string]any
-	err := doJSONRequest(t.Context(), newClient(http.StatusServiceUnavailable, `{"error":{"code":"locked","message":"Bxtion is locked."}}`), http.MethodGet, "https://gw.example/gw/v1/capabilities", "", nil, 1024, &dst)
+	err := doJSONRequest(t.Context(), newClient(http.StatusServiceUnavailable, `{"error":{"code":"locked","message":"Baxter is locked."}}`), http.MethodGet, "https://gw.example/gw/v1/capabilities", "", nil, 1024, &dst)
 	if !errors.Is(err, ErrGatewayLocked) {
 		t.Fatalf("503 locked err = %v, want ErrGatewayLocked", err)
 	}
@@ -161,7 +161,7 @@ func TestRemoteAPIErrorLockedMapping(t *testing.T) {
 		})
 	}
 
-	shutErr := doJSONRequest(t.Context(), newClient(http.StatusServiceUnavailable, `{"error":{"code":"shutting_down","message":"Bxtion is shutting down."}}`), http.MethodGet, "https://gw.example/gw/v1/capabilities", "", nil, 1024, &dst)
+	shutErr := doJSONRequest(t.Context(), newClient(http.StatusServiceUnavailable, `{"error":{"code":"shutting_down","message":"Baxter is shutting down."}}`), http.MethodGet, "https://gw.example/gw/v1/capabilities", "", nil, 1024, &dst)
 	if !errors.Is(shutErr, ErrGatewayShuttingDown) {
 		t.Fatalf("503 shutting_down err = %v, want ErrGatewayShuttingDown", shutErr)
 	}

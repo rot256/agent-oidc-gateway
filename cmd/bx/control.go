@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
@@ -251,7 +253,7 @@ func printCapsUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: bx caps [--full] [--json]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Show the capabilities this workspace identity can request (named sets of")
-	fmt.Fprintln(w, "permissions Bxtion owner defined, requested with bx add <name>[=OWNER/REPO]),")
+	fmt.Fprintln(w, "permissions Baxter owner defined, requested with bx add <name>[=OWNER/REPO]),")
 	fmt.Fprintln(w, "its live grants and its standing access.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Options:")
@@ -263,7 +265,7 @@ func printCapsUsage(w io.Writer) {
 func printDocsUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: bx docs [<topic>]")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Show Bxtion documentation for a topic (default: overview).")
+	fmt.Fprintln(w, "Show Baxter documentation for a topic (default: overview).")
 }
 
 func resolveAutoSourceIP(ctx context.Context, opts cliOptions) (string, error) {
@@ -595,9 +597,9 @@ func runAdd(ctx context.Context, args []string, opts cliOptions) exitCode {
 		fmt.Fprintf(&subBuf, "source_ip: %s\n", gwclient.SanitizeDisplayText(resolvedIP))
 	}
 	printRequestSubmission(&subBuf, res)
-	committedNote := "request was committed on Bxtion"
+	committedNote := "request was committed on Baxter"
 	if res.RequestID != "" {
-		committedNote = fmt.Sprintf("request %s was committed on Bxtion", gwclient.SanitizeDisplayText(res.RequestID))
+		committedNote = fmt.Sprintf("request %s was committed on Baxter", gwclient.SanitizeDisplayText(res.RequestID))
 	}
 	if !writeCheckedOutput(opts.stdout, opts.stderr, "bx add", subBuf.Bytes(), committedNote) {
 		return exitError
@@ -634,7 +636,7 @@ func runWait(ctx context.Context, args []string, opts cliOptions) exitCode {
 		return exitError
 	}
 	if len(page.Requests) == 0 {
-		fmt.Fprintln(opts.stderr, "bx wait: no pending request (pending requests do not survive a Bxtion restart); run \"bx add\" to request access")
+		fmt.Fprintln(opts.stderr, "bx wait: no pending request (pending requests do not survive a Baxter restart); run \"bx add\" to request access")
 		return exitError
 	}
 	view := page.Requests[0]
@@ -650,7 +652,7 @@ func runWait(ctx context.Context, args []string, opts cliOptions) exitCode {
 	}
 	var outBuf bytes.Buffer
 	printRequestView(&outBuf, view, true)
-	waitNote := fmt.Sprintf("request %s reached status %s on Bxtion",
+	waitNote := fmt.Sprintf("request %s reached status %s on Baxter",
 		gwclient.SanitizeDisplayText(view.RequestID),
 		gwclient.SanitizeDisplayText(string(view.Status)),
 	)
@@ -693,7 +695,7 @@ func runClear(ctx context.Context, args []string, opts cliOptions) exitCode {
 	if len(res.CanceledRequestIDs) == 0 {
 		fmt.Fprintln(&outBuf, "no pending request")
 	} else {
-		committedNote = "pending request was canceled on Bxtion"
+		committedNote = "pending request was canceled on Baxter"
 		for _, id := range res.CanceledRequestIDs {
 			fmt.Fprintf(&outBuf, "canceled: %s\n", gwclient.SanitizeDisplayText(id))
 		}
@@ -1053,7 +1055,7 @@ func runRm(ctx context.Context, args []string, opts cliOptions) exitCode {
 
 	var outBuf bytes.Buffer
 	printReleaseResponse(&outBuf, res)
-	if !writeCheckedOutput(opts.stdout, opts.stderr, "bx rm", outBuf.Bytes(), "release was committed on Bxtion") {
+	if !writeCheckedOutput(opts.stdout, opts.stderr, "bx rm", outBuf.Bytes(), "release was committed on Baxter") {
 		return exitError
 	}
 	return exitOK
@@ -1162,4 +1164,26 @@ func runDocs(ctx context.Context, args []string, opts cliOptions) exitCode {
 		return exitError
 	}
 	return exitOK
+}
+
+func escapeJSONTerminalRunes(raw []byte, keepNewline bool) []byte {
+	var escaped strings.Builder
+	escaped.Grow(len(raw))
+	for _, r := range string(raw) {
+		if keepNewline && r == '\n' {
+			escaped.WriteByte('\n')
+			continue
+		}
+		if r == 0x7f || !unicode.IsPrint(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r) || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) {
+			if r <= 0xFFFF {
+				fmt.Fprintf(&escaped, "\\u%04x", r)
+			} else {
+				r1, r2 := utf16.EncodeRune(r)
+				fmt.Fprintf(&escaped, "\\u%04x\\u%04x", r1, r2)
+			}
+			continue
+		}
+		escaped.WriteRune(r)
+	}
+	return []byte(escaped.String())
 }

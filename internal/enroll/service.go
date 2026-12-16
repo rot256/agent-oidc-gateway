@@ -36,7 +36,7 @@ var (
 	ErrRestartRequired     = errors.New("enroll: agent-identity name-state-dir and namespace-id changes require restart")
 	ErrLocked              = errors.New("enrollment is locked")
 	ErrConfigRetired       = errors.New("enroll: activation retired while reload was in flight")
-	ErrAlreadyUnlocked     = errors.New("enroll: Bxtion is already unlocked")
+	ErrAlreadyUnlocked     = errors.New("enroll: Baxter is already unlocked")
 	ErrBootstrapCAMismatch = errors.New("enroll: decrypted client CA does not match bootstrap client CA")
 )
 
@@ -48,7 +48,7 @@ type RuntimeConfig struct {
 	AdvertisedOrigin string
 }
 
-// RuntimeConfigFromConfig extracts a RuntimeConfig from a parsed Bxtion Config.
+// RuntimeConfigFromConfig extracts a RuntimeConfig from a parsed Baxter Config.
 func RuntimeConfigFromConfig(cfg *config.Config) RuntimeConfig {
 	if cfg == nil {
 		return RuntimeConfig{}
@@ -369,15 +369,15 @@ func (s *Service) PublishedFenced() bool {
 func (s *Service) availabilityError() *APIError {
 	pub := s.published.Load()
 	if pub == nil {
-		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "Bxtion is locked"}
+		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "Baxter is locked"}
 	}
 	switch {
 	case pub.closed:
-		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "Bxtion is shutting down"}
+		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "Baxter is shutting down"}
 	case pub.fenced:
 		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.StoreFenced, Message: "namespace store is fenced pending operator verification"}
 	case !pub.live:
-		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "Bxtion is locked"}
+		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "Baxter is locked"}
 	default:
 		return nil
 	}
@@ -745,7 +745,7 @@ func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.S
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusServiceUnavailable,
 			Code:    errcode.ShuttingDown,
-			Message: "Bxtion is shutting down",
+			Message: "Baxter is shutting down",
 		}
 	}
 	if s.fencedLocked() {
@@ -759,7 +759,7 @@ func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.S
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusServiceUnavailable,
 			Code:    errcode.Locked,
-			Message: "Bxtion is locked",
+			Message: "Baxter is locked",
 		}
 	}
 	if s.state.ca == nil {
@@ -769,7 +769,30 @@ func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.S
 			Message: "client identity authority is not active",
 		}
 	}
-	leaf := r.TLS.PeerCertificates[0]
+	return s.verifyEnrollmentLocked(r.TLS.PeerCertificates[0], now)
+}
+
+// RestorePeer revalidates the public certificate in a sealed approval record.
+// The caller still requires a fresh mTLS admission for every incoming request.
+func (s *Service) RestorePeer(der []byte) (Peer, bool) {
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		return Peer{}, false
+	}
+	s.mu.Lock()
+	defer s.unlock()
+	if s.state.locked || s.state.ca == nil || s.isClosing() {
+		return Peer{}, false
+	}
+	p, apiErr := s.verifyEnrollmentLocked(leaf, s.now().UTC())
+	if apiErr != nil {
+		return Peer{}, false
+	}
+	return Peer{principal: p, store: s.store, published: &s.published}, true
+}
+
+func (s *Service) verifyEnrollmentLocked(leaf *x509.Certificate, now time.Time) (agentpki.SealedPrincipal, *APIError) {
+
 	if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusUnauthorized,

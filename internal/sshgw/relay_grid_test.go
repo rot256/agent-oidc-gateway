@@ -379,14 +379,14 @@ func checkBoxAudit(logs string, want relaygrid.Expectation, stderr []byte) ([]by
 	case "no_exit_status":
 		phrase = "the box did not report one exit status for the command"
 	case "upstream_unconfirmed":
-		phrase = "Bxtion could not confirm the command's result with the box"
+		phrase = "Baxter could not confirm the command's result with the box"
 	default:
 		return stderr, append(problems, fmt.Sprintf("unexpected audit reason %q", reason))
 	}
 	if logID == "" {
 		return stderr, append(problems, "no log_id in the relay failure audit")
 	}
-	msg := []byte("Bxtion: box web: " + phrase + " (log " + logID + ")\n")
+	msg := []byte("Baxter: box web: " + phrase + " (log " + logID + ")\n")
 	if !bytes.HasSuffix(stderr, msg) {
 		return stderr, append(problems, fmt.Sprintf("the agent's stderr does not end with %q", msg))
 	}

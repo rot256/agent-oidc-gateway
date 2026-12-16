@@ -66,7 +66,7 @@ type requestNonceCtxKey struct{}
 // WithRequestNonce binds a review, approval, or decline to the exact request
 // instance a form was rendered for. Request IDs are short and can be reused
 // after a request is forgotten (terminal grace, per-identity eviction cap, or
-// Bxtion restart), so a per-request random nonce distinguishes a stale form
+// Baxter restart), so a per-request random nonce distinguishes a stale form
 // from a later request that drew the same ID. Passing an empty nonce still
 // enforces the check and fails with ErrRequestReplaced.
 func WithRequestNonce(ctx context.Context, nonce string) context.Context {
@@ -503,7 +503,7 @@ func (c *memoryCore) actorSubject(ctx context.Context, actorUsername string) (is
 // UI user after verifying they are permitted to approve every pair in the
 // request (§5.2, §5.6). Callers must attach the reviewed request's nonce via
 // WithRequestNonce and its terms digest via WithApprovalTerms. Grants are held
-// in Bxtion memory with no provider token.
+// in Baxter memory with no provider token.
 func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsername string, actorGroups []string) (*ApproveRequestResult, error) {
 	c.mu.Lock()
 	defer c.unlock()
@@ -694,6 +694,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		}
 	}
 
+	c.approvalsDirty.Store(true)
 	var firstGrantID string
 	if len(grantIDs) > 0 {
 		firstGrantID = grantIDs[0]

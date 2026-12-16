@@ -106,7 +106,9 @@ func TestRESTReadRegistration(t *testing.T) {
 	}
 	for _, request := range []struct{ method, path, query string }{
 		{http.MethodPost, "/repos/Acme/Widgets/readme", ""},
-		{http.MethodGet, "/repos/Acme/Widgets/readme", "ref=main"},
+		{http.MethodGet, "/repos/Acme/Widgets", "ref=main"},
+		{http.MethodGet, "/repos/Acme/Widgets/readme", "ref=bad..branch"},
+		{http.MethodGet, "/repos/Acme/Widgets/readme", "ref=main&ref=other"},
 		{http.MethodGet, "/repos/Acme/Widgets/readme/extra", ""},
 		{http.MethodGet, "/repos/Acme%2fother/Widgets/readme", ""},
 	} {
@@ -157,6 +159,8 @@ func TestRESTActionReadRegistration(t *testing.T) {
 		{"/actions/runs", "exclude_pull_requests=true&per_page=2&status=completed", RunList, 0},
 		{"/actions/runs/43", "exclude_pull_requests=true", RunView, 43},
 		{"/actions/runs/43/jobs", "per_page=100&page=3", RunJobs, 43},
+		{"/actions/jobs/46", "", RunJob, 46},
+		{"/check-runs/46/annotations", "per_page=100", RunAnnotations, 46},
 		{"/actions/runs/43/artifacts", "per_page=100", RunArtifacts, 43},
 		{"/actions/workflows/45", "", WorkflowView, 45},
 		{"/actions/workflows", "per_page=100&page=1", WorkflowList, 0},
@@ -194,8 +198,8 @@ func TestRESTActionReadRegistration(t *testing.T) {
 		{"/actions/runs", "page=11", ErrInvalid},
 		{"/actions/runs", "per_page=101", ErrInvalid},
 		{"/actions/runs", "unknown=value", ErrUnmapped},
-		{"/actions/runs", "branch=main", ErrUnmapped},
-		{"/actions/runs", "head_sha=f00", ErrUnmapped},
+		{"/actions/runs", "branch=bad..ref", ErrInvalid},
+		{"/actions/runs", "head_sha=f00", ErrInvalid},
 		{"/actions/runs/043", "", ErrUnmapped},
 		{"/releases/assets/17", "", ErrUnmapped},
 		{"/releases/tags/v1", "page=2", ErrUnmapped},

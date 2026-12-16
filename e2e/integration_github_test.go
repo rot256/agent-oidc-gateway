@@ -54,7 +54,7 @@ type integrationGitHub struct {
 	// permission for them): GitHub answers check-run reads with 403 and
 	// a statusCheckRollup selection with a FORBIDDEN GraphQL error.
 	noChecksRead atomic.Bool
-	// projects answers Bxtion's project queries.
+	// projects answers Baxter's project queries.
 	projects integrationProjects
 	// noProjectScope models a classic token without the read:project
 	// scope: GitHub refuses every GraphQL query that selects project
@@ -66,17 +66,7 @@ type integrationGitHub struct {
 	// rerunExpired re-runs run 100 more than 30 days after it was
 	// created, which GitHub refuses (see githubactions.RerunRefusal).
 	rerunExpired atomic.Bool
-	// fault, when set, answers the requests it matches as GitHub does in
-	// a situation the fixture does not model by default (a rate limit, a
-	// renamed repository, a transferred issue).
-	fault   atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
-	archive []byte
-}
-
-// setFault answers matching requests with respond until the test ends.
-func (gh *integrationGitHub) setFault(t *testing.T, respond func(http.ResponseWriter, *http.Request) bool) {
-	gh.fault.Store(&respond)
-	t.Cleanup(func() { gh.fault.Store(nil) })
+	archive      []byte
 }
 
 func startTypedGitHub(t *testing.T, pki *e2ePKI) (*integrationGitHub, string) {
@@ -109,7 +99,7 @@ func startTypedGitHub(t *testing.T, pki *e2ePKI) (*integrationGitHub, string) {
 
 func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && r.URL.Path == "/rate_limit" && r.Header.Get("Authorization") == "Bearer "+githubToken {
-		// Bxtion's token scope check at startup, unlock and reload
+		// Baxter's token scope check at startup, unlock and reload
 		// runs in the background and is not an agent operation's call:
 		// report a classic token with scopes repo and workflow, as GitHub
 		// sends X-OAuth-Scopes on every response to a classic token.
@@ -131,9 +121,6 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write := func(v any) { w.Header().Set("Content-Type", "application/json"); _ = json.NewEncoder(w).Encode(v) }
-	if fault := gh.fault.Load(); fault != nil && (*fault)(w, r) {
-		return
-	}
 	if gh.noChecksRead.Load() && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/check-runs/") {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
@@ -500,7 +487,7 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 		"labelPage":    page(1, "", map[string]any{"name": "bug", "color": "ff0000", "id": "L1"}),
 		"projectPage": page(2, "",
 			map[string]any{"id": "PI1", "project": map[string]any{"id": "P1", "title": "Roadmap", "number": 1, "owner": map[string]any{"__typename": "Organization", "login": "acme"}}, "status": nil},
-			// No grant covers acme/2: Bxtion leaves it out.
+			// No grant covers acme/2: Baxter leaves it out.
 			map[string]any{"id": "PI2", "project": map[string]any{"id": "P2", "title": "Private plans", "number": 2, "owner": map[string]any{"__typename": "Organization", "login": "acme"}}, "status": nil}),
 		"milestone": map[string]any{"title": "v1", "number": 5, "dueOn": nil}, "commentPage": page(2, "second", comment("C1", "First")),
 		"additions": 31, "deletions": 4, "reviewDecision": "APPROVED",
@@ -959,10 +946,14 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	client.CloseIdleConnections()
 	proc = start()
 	defer proc.stop()
+	// Human approvals survive a restart with the same configuration. Release
+	// them before checking that a new PR-only grant leaves issues inaccessible.
+	call(t, api.PREdit, prEdit, http.StatusOK, nil)
+	f.expect(t, client, "/gw/v1/release", "", map[string]any{"all": true}, http.StatusOK, nil)
 	before := gh.calls.Load()
 	call(t, api.PREdit, prEdit, http.StatusForbidden, nil)
 	if gh.calls.Load() != before {
-		t.Fatal("restart restored grants or fetched without a live candidate")
+		t.Fatal("GitHub contacted after releasing the restored grants")
 	}
 	grant(t, prWritePair)
 	call(t, api.PREdit, prEdit, http.StatusOK, nil)

@@ -25,7 +25,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
-// repoGateway is a real Bxtion process in front of a fake GitHub that
+// repoGateway is a real Baxter process in front of a fake GitHub that
 // knows one repository and an enrolled gw workspace.
 type repoGateway struct {
 	f      lifecycle
@@ -36,13 +36,13 @@ type repoGateway struct {
 	env    []string
 	upGit  *integrationUpstreamGit
 	gwLogs func() string
-	// rotateCA rotates Bxtion's client CA to a new key, with the same
+	// rotateCA rotates Baxter's client CA to a new key, with the same
 	// subject name (the default) or, with newName, a new one, and reloads
 	// it, as an operator does; existing enrollments stop being accepted.
 	rotateCA func(t *testing.T, newName bool)
 }
 
-// startRepoGateway starts a Bxtion instance whose fake GitHub serves owner/repo,
+// startRepoGateway starts a Baxter instance whose fake GitHub serves owner/repo,
 // spelled as given: like GitHub, both the API and git match the name in any
 // case and answer with this spelling. rules are the credential group's
 // entries and access its approvers ("none" for approval-free).
@@ -85,11 +85,11 @@ func startRepoGateway(t *testing.T, owner, repo, access string, rules ...string)
 		fmt.Fprintf(&group, "    - %q\n", r)
 	}
 	configYAML := func(ca *config.AgentIdentityConfig) string {
-		return fmt.Sprintf(`# bxtion-bootstrap
+		return fmt.Sprintf(`# baxter-bootstrap
 instance: git-repo-e2e
-# bxtion-bootstrap
+# baxter-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
-# bxtion-bootstrap
+# baxter-bootstrap
 status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent:
   https-origin: %q
@@ -108,7 +108,7 @@ github:
   ssh-upstream-addr: %q
   host-keys: [%q]
   identity: {name: Fixture Owner, email: owner@example.com}
-# bxtion-bootstrap
+# baxter-bootstrap
 idp:
   issuer: %q
   client-id: gateway-enrollment
@@ -132,7 +132,7 @@ clients:
 			ghToken, ghAPI, upGit.owner.privPEM, upGit.addr, upGit.host.pubAuth,
 			issuer, group.String(), access, config.HashClientToken(enrolled.Token)) + enrolled.YAML(ca)
 	}
-	cfgPath := filepath.Join(root, "bxtion.yaml")
+	cfgPath := filepath.Join(root, "baxter.yaml")
 	writeConfig := func(t *testing.T, ca *config.AgentIdentityConfig) {
 		t.Helper()
 		plain := configYAML(ca)
@@ -230,7 +230,7 @@ func nativeGitHubMissingRepo(t *testing.T, g *repoGateway, dir string, args ...s
 }
 
 // TestIntegrationGWGitMissingRepository: a repository GitHub does not show
-// Bxtion's credential (the fake answers 404) is refused by bx add as
+// Baxter's credential (the fake answers 404) is refused by bx add as
 // repo_not_found, and under standing access bx git clone, fetch and push
 // print what git prints for GitHub's own answer, and bx gh names it.
 func TestIntegrationGWGitMissingRepository(t *testing.T) {
@@ -242,7 +242,7 @@ func TestIntegrationGWGitMissingRepository(t *testing.T) {
 		"github:contents:read "+owner+"/*", "github:issues:read "+owner+"/*", "github:contents:write "+owner+"/*@agent/{agent}/*")
 
 	add := g.gw(t, "add", "github:contents:read="+missing)
-	if add.code != 1 || !strings.Contains(add.err, "(repo_not_found): GitHub repository "+missing+" was not found, or Bxtion's GitHub credential cannot access it.") {
+	if add.code != 1 || !strings.Contains(add.err, "(repo_not_found): GitHub repository "+missing+" was not found, or Baxter's GitHub credential cannot access it.") {
 		t.Fatalf("bx add of a missing repository: %+v", add)
 	}
 
@@ -264,11 +264,8 @@ func TestIntegrationGWGitMissingRepository(t *testing.T) {
 		t.Fatalf("fetch %+v, push %+v: want exit 128", fetch, push)
 	}
 
-	view := g.gw(t, "gh", "issue", "view", "1", "-R", missing)
-	requireCommandResult(t, view, commandResult{code: 1,
-		err: "bx gh: Bxtion error (404 repo_not_found): GitHub repository not found, or Bxtion's GitHub credential cannot access it; check OWNER/REPO\n"})
 	if logs := g.gwLogs(); !strings.Contains(logs, `"reason":"repo_not_found"`) || !strings.Contains(logs, `"msg":"github_repo_check_failed"`) {
-		t.Fatalf("Bxtion log lacks the repo_not_found cause:\n%s", logs)
+		t.Fatalf("Baxter log lacks the repo_not_found cause:\n%s", logs)
 	}
 }
 
@@ -276,7 +273,7 @@ func TestIntegrationGWGitMissingRepository(t *testing.T) {
 // connection as soon as the command ends, instead of waiting for the
 // client to disconnect as OpenSSH and GitHub do, cannot answer the
 // keepalive that confirms its exit status (design.md, "Git exit status"),
-// so Bxtion reports the clone as failed (255) rather than trusting
+// so Baxter reports the clone as failed (255) rather than trusting
 // an end of output it cannot tell from a lost connection.
 func TestIntegrationGWGitImmediateCloseFails(t *testing.T) {
 	const owner = "acme"
@@ -290,7 +287,7 @@ func TestIntegrationGWGitImmediateCloseFails(t *testing.T) {
 		t.Fatalf("bx git clone from an upstream that closes at once: %+v, want git's transport error", got)
 	}
 	if logs := g.gwLogs(); !strings.Contains(logs, `"exit_status":255`) {
-		t.Fatalf("Bxtion log lacks the fetch's exit status 255:\n%s", logs)
+		t.Fatalf("Baxter log lacks the fetch's exit status 255:\n%s", logs)
 	}
 }
 
@@ -331,7 +328,7 @@ func TestIntegrationUpstreamCloseAtOnceNeverAnswers(t *testing.T) {
 // TestIntegrationGWGitMixedCaseRepository follows the owner's report: a
 // repository with capitals in its owner and name, granted under GitHub's
 // spelling, then cloned, fetched and pushed through bx git. GitHub matches
-// names case-insensitively and answers with its own spelling; Bxtion
+// names case-insensitively and answers with its own spelling; Baxter
 // lowercases grant targets, and refused every such repository as an identity
 // mismatch.
 func TestIntegrationGWGitMixedCaseRepository(t *testing.T) {
@@ -382,12 +379,27 @@ func TestIntegrationGWGitMixedCaseRepository(t *testing.T) {
 			if got := strings.TrimSpace(mustIntegrationGit(t, g.upGit.bare, nil, "rev-parse", "refs/heads/agent/"+g.name+"/note")); got != want {
 				t.Fatalf("GitHub has agent/%s/note at %s, want %s", g.name, got, want)
 			}
+			// A second clone starts on main and must fetch the new objects
+			// and fast-forward its working tree through the same relay.
+			reader := filepath.Join(g.work, "reader")
+			if got := g.gw(t, "git", "clone", "--single-branch", "--branch", "main", "https://github.com/"+slug, reader); got.code != 0 {
+				t.Fatalf("bx git clone main: %+v", got)
+			}
+			if got := g.gwIn(t, reader, "git", "pull", "--ff-only", "origin", "agent/"+g.name+"/note"); got.code != 0 {
+				t.Fatalf("bx git pull: %+v", got)
+			}
+			if got := strings.TrimSpace(mustIntegrationGit(t, reader, nil, "rev-parse", "HEAD")); got != want {
+				t.Fatalf("pulled HEAD = %s, want %s", got, want)
+			}
+			if b, err := os.ReadFile(filepath.Join(reader, "note.txt")); err != nil || string(b) != "note\n" {
+				t.Fatalf("pulled note.txt = (%q, %v)", b, err)
+			}
 		})
 	}
 }
 
 // TestIntegrationGWStaleEnrollment covers a workspace whose enrollment the
-// Bxtion or gw no longer accepts: after the operator rotates the client CA,
+// Baxter or gw no longer accepts: after the operator rotates the client CA,
 // and when the enrollment was written by another gw version. Every command
 // says so and points to bx init, and bx init replaces the enrollment.
 func TestIntegrationGWStaleEnrollment(t *testing.T) {
@@ -399,14 +411,14 @@ func TestIntegrationGWStaleEnrollment(t *testing.T) {
 		{
 			name:  "client CA rotated under the same name",
 			stale: func(t *testing.T, g *repoGateway) { g.rotateCA(t, false) },
-			want:  "Bxtion no longer accepts this workspace's enrollment (tls: unknown certificate authority); run \"bx init\" to enroll again",
+			want:  "Baxter no longer accepts this workspace's enrollment (tls: unknown certificate authority); run \"bx init\" to enroll again",
 		},
 		{
-			// Bxtion then no longer lists the enrollment's issuer
+			// Baxter then no longer lists the enrollment's issuer
 			// among the CAs it accepts.
 			name:  "client CA rotated under a new name",
 			stale: func(t *testing.T, g *repoGateway) { g.rotateCA(t, true) },
-			want:  "Bxtion no longer accepts this workspace's enrollment (tls: unknown certificate authority); run \"bx init\" to enroll again",
+			want:  "Baxter no longer accepts this workspace's enrollment (tls: unknown certificate authority); run \"bx init\" to enroll again",
 		},
 		{
 			name: "written by another gw version",
@@ -436,8 +448,6 @@ func TestIntegrationGWStaleEnrollment(t *testing.T) {
 			for _, cmd := range []string{"caps", "status", "docs"} {
 				requireCommandResult(t, g.gw(t, cmd), commandResult{code: 1, err: "bx " + cmd + ": " + tc.want + "\n"})
 			}
-			// bx gh exits as gh does for an authentication failure.
-			requireCommandResult(t, g.gw(t, "gh", "issue", "view", "1", "-R", "acme/widgets"), commandResult{code: 4, err: "bx gh: " + tc.want + "\n"})
 			if got := g.gw(t, "git", "ls-remote", "git@github.com:acme/widgets.git"); got.code == 0 || !strings.Contains(got.err, tc.want) {
 				t.Fatalf("bx git over the stale enrollment: %+v", got)
 			}
@@ -449,7 +459,7 @@ func TestIntegrationGWStaleEnrollment(t *testing.T) {
 				return
 			}
 			if init.code != 0 || !strings.HasPrefix(init.out, "status: replaced\n") ||
-				!strings.Contains(init.err, "bx: Bxtion no longer accepts "+g.name) {
+				!strings.Contains(init.err, "bx: Baxter no longer accepts "+g.name) {
 				t.Fatalf("bx init over the stale enrollment: %+v", init)
 			}
 			newName := extractCLIField(t, init.out, "name: ")
@@ -464,10 +474,10 @@ func TestIntegrationGWStaleEnrollment(t *testing.T) {
 }
 
 // TestIntegrationGWInitGuards: bx init checks before it enrolls. A
-// workspace already enrolled with this Bxtion is left as it is; an
-// enrollment with another Bxtion, or one in a parent directory's
+// workspace already enrolled with this Baxter is left as it is; an
+// enrollment with another Baxter, or one in a parent directory's
 // workspace, is replaced only with bx init --replace. The second case is
-// how a bx init aimed at a test Bxtion, run below a workspace without
+// how a bx init aimed at a test Baxter, run below a workspace without
 // BX_DIR, overwrote that workspace's real enrollment.
 func TestIntegrationGWInitGuards(t *testing.T) {
 	prod := startRepoGateway(t, "acme", "widgets", "none", "github:contents:read acme/*")
@@ -484,7 +494,7 @@ func TestIntegrationGWInitGuards(t *testing.T) {
 		t.Fatalf("bx init in an enrolled workspace: %+v", again)
 	}
 
-	// The test Bxtion's gw, run below the workspace without BX_DIR.
+	// The test Baxter's gw, run below the workspace without BX_DIR.
 	refused := runSSHBoxCommand(t, sub, withToken(test.env), nil, test.gwBin, "init")
 	requireCommandResult(t, refused, commandResult{code: 1, err: "bx init: " + gwState + " holds the enrollment " + prod.name + " for " + prod.f.agentOrigin +
 		", not for " + test.f.agentOrigin + " (BX_ORIGIN); run \"bx init --replace\" to replace it, or set BX_DIR to a different directory to keep it\n"})
@@ -492,7 +502,7 @@ func TestIntegrationGWInitGuards(t *testing.T) {
 		t.Fatalf("the real enrollment after the refused bx init: %+v", got)
 	}
 
-	// The real Bxtion rotates its client CA: its own bx init, still run
+	// The real Baxter rotates its client CA: its own bx init, still run
 	// from the subdirectory, does not replace the parent's enrollment.
 	prod.rotateCA(t, false)
 	parent := runSSHBoxCommand(t, sub, withToken(prod.env), nil, prod.gwBin, "init")

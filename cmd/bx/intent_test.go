@@ -276,12 +276,15 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 		t.Fatalf("bx intent list: code=%d out=%q err=%q", code, listOut, errOut)
 	}
 
-	// 4. bx add is auto-approved immediately by fake Jev under the active intent!
+	// 4. Explicit bx add goes to the human even under an approved intent.
 	code, addOut, errOut := execBX(nil, "add", "github:contents:read=acme/app")
-	if code != exitOK || errOut != "" || !strings.Contains(addOut, "status: approved") {
+	if code != exitPending || errOut != "" || !strings.Contains(addOut, "status: pending") {
 		t.Fatalf("bx add under active intent: code=%d out=%q err=%q", code, addOut, errOut)
 	}
 
+	if c, _, e := execBX(nil, "clear"); c != exitOK {
+		t.Fatal(e)
+	}
 	// 5. Submit a second intent from stdin with --refresh=false (fixed lifetime),
 	//    verify refresh: false, and then cancel it with bx intent rm.
 	mdPlan := "Plan:\n\n| Step | Command                       |\n| ---- | ----------------------------- |\n| 1    | go test ./...                 |\n\n"

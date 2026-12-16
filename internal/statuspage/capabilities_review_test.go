@@ -20,7 +20,7 @@ func TestCapabilitiesReviewApprovalSummaryWarningsAndLifetime(t *testing.T) {
 		{"token:raw", "deploy", "Unlimited"},
 		{"token:use", "deploy@https://example.com", "This secret can also be shared"},
 		{"token:redeem", "bxref:stored/0123456789abcdef0123456789abcdef", "The agent receives the secret value through bx run."},
-		{githubpolicy.PermToken, "", githubpolicy.TokenWarning},
+		{githubpolicy.PermFull, "", githubpolicy.TokenWarning},
 		{"sign:commit", "", "maximum lifetime of 2h"},
 	} {
 		t.Run(v.p, func(t *testing.T) {

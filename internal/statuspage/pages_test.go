@@ -118,7 +118,7 @@ func (s *reviewRenderService) DeclineRequest(ctx context.Context, _ string, _ st
 
 func renderTestUI(t *testing.T, svc credservice.Service, log *auditlog.Logger) func(string, string, url.Values) *httptest.ResponseRecorder {
 	t.Helper()
-	h := NewHandler(svc, &stubUIAuth{}, log, "test Bxtion", WithBaseURL("https://ui.example"))
+	h := NewHandler(svc, &stubUIAuth{}, log, "test Baxter", WithBaseURL("https://ui.example"))
 	w := httptest.NewRecorder()
 	if err := h.createSession(w, "https://idp.example", idp.User{Sub: "approver-1"}); err != nil {
 		t.Fatal(err)
@@ -182,7 +182,7 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 		"Reason (agent-supplied)", "Agent-chosen prefix", "Key type", "Key Type", identity.KeyType,
 		identity.Fingerprint, "2026-12-06 09:12 UTC", "2026-12-13 09:12 UTC", "2027-01-05 09:12 UTC",
 		"Active grants", "Repository ID 1729", "Requested permissions (2)", "Approve 2 permissions",
-		"hcloud:dangerous", "github:contents:write", "disabled", "class=\"status\"", "/approve/deadbeef…", "test Bxtion",
+		"hcloud:dangerous", "github:contents:write", "disabled", "class=\"status\"", "/approve/deadbeef…", "test Baxter",
 	})
 
 	t.Run("repository recheck failure allows only decline", func(t *testing.T) {
@@ -330,7 +330,7 @@ func TestLoginPromptsAndMultiKeyUnlock(t *testing.T) {
 	svc := &reviewRenderService{}
 	request := renderTestUI(t, svc, nil)
 	expectPage(t, request(http.MethodGet, "/login?next=/approve/deadbeef", nil), http.StatusOK,
-		[]string{"Sign in to review an access request.", "ui.example", "test Bxtion"}, nil)
+		[]string{"Sign in to review an access request.", "ui.example", "test Baxter"}, nil)
 
 	svc.locked, svc.requireBoth = true, true
 	svc.pass, svc.ageKey = "pass", "age-key"
@@ -339,7 +339,7 @@ func TestLoginPromptsAndMultiKeyUnlock(t *testing.T) {
 		Groups: []config.KeyGroupStatus{{Index: 1}, {Index: 2}},
 	}
 	expectPage(t, request(http.MethodGet, "/login", nil), http.StatusOK,
-		[]string{"Bxtion is locked. Sign in to unlock it."}, nil)
+		[]string{"Baxter is locked. Sign in to unlock it."}, nil)
 	page := request(http.MethodGet, "/unlock", nil)
 	expectPage(t, page, http.StatusOK, []string{
 		"Key Groups (0 of 2 Required)", "Enter the credentials required for the missing key groups.",
@@ -416,7 +416,7 @@ func TestReviewCommitErrorKeepsReviewVisible(t *testing.T) {
 	page := request(http.MethodGet, path, nil)
 	form := url.Values{"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {svc.view.Terms}, "request_nonce": {svc.view.RequestNonce}}
 	expectPage(t, request(http.MethodPost, path+"/continue", form), http.StatusServiceUnavailable,
-		[]string{"Bxtion could not save your decision.", "Signing:Commit", `type="submit">Approve</button>`}, []string{"internal diagnostic", "Approve 1 permission"})
+		[]string{"Baxter could not save your decision.", "Signing:Commit", `type="submit">Approve</button>`}, []string{"internal diagnostic", "Approve 1 permission"})
 }
 
 func TestReviewShowsOnlyTheFailedBinding(t *testing.T) {
@@ -441,7 +441,7 @@ func TestReviewShowsOnlyTheFailedBinding(t *testing.T) {
 		present string
 		absent  string
 	}{
-		{&credservice.ApprovalEvidenceError{Repository: "acme/one", Cause: &credservice.RepositoryError{Repository: "acme/one", Cause: credservice.RepositoryLookupFailed}}, "Bxtion could not check this repository with GitHub. Try again.", "Cloudflare zone identity could not be verified."},
+		{&credservice.ApprovalEvidenceError{Repository: "acme/one", Cause: &credservice.RepositoryError{Repository: "acme/one", Cause: credservice.RepositoryLookupFailed}}, "Baxter could not check this repository with GitHub. Try again.", "Cloudflare zone identity could not be verified."},
 		{&credservice.ApprovalEvidenceError{Pair: zone, Cause: credservice.ErrApprovalTermsChanged}, "Cloudflare zone identity could not be verified.", "Repository identity could not be verified."},
 	} {
 		svc.approveErr = tc.err
@@ -537,9 +537,9 @@ func TestStoredSecretsCountRendered(t *testing.T) {
 
 func TestBarShowsDisplayNameAndIcon(t *testing.T) {
 	log := auditlog.New(&bytes.Buffer{}, 50)
-	h := NewHandler(&reviewRenderService{}, &stubUIAuth{}, log, "test Bxtion", WithBaseURL("https://ui.example"))
+	h := NewHandler(&reviewRenderService{}, &stubUIAuth{}, log, "test Baxter", WithBaseURL("https://ui.example"))
 	log.Info("ui_login_succeeded", "sub", "approver-1")
-	log.Info("gateway_unlocked", "instance", "test Bxtion")
+	log.Info("gateway_unlocked", "instance", "test Baxter")
 	w := httptest.NewRecorder()
 	if err := h.createSession(w, "https://idp.example", idp.User{Sub: "7003c520", Username: "approver-1", DisplayName: "Alice"}); err != nil {
 		t.Fatal(err)
@@ -549,8 +549,11 @@ func TestBarShowsDisplayNameAndIcon(t *testing.T) {
 	page := httptest.NewRecorder()
 	h.ServeHTTP(page, r)
 	expectPage(t, page, http.StatusOK,
-		[]string{`Signed in as <bdi title="approver-1">Alice</bdi>`, `<dd><bdi title="approver-1">Alice</bdi></dd>`, "Bxtion Unlocked", `<link rel="icon" href="/favicon.ico"`, `<link rel="icon" href="/static/icon.svg"`, `<link rel="apple-touch-icon"`, `<img src="/static/icon.svg"`},
-		[]string{"7003c520", "test Bxtion"})
+		[]string{`Signed in as <bdi title="approver-1">Alice</bdi>`, `<dd><bdi title="approver-1">Alice</bdi></dd>`, "Baxter Unlocked",
+			`<link rel="icon" href="/favicon.ico"`, `<link rel="icon" href="/static/icon.svg"`, `<link rel="apple-touch-icon"`, `<img src="/static/icon.svg"`,
+			`<link rel="icon" href="/static/icon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">`,
+			`<source media="(prefers-color-scheme: dark)" srcset="/static/icon-dark.svg">`},
+		[]string{"7003c520", "test Baxter"})
 
 	w = httptest.NewRecorder()
 	if err := h.createSession(w, "https://idp.example", idp.User{Sub: "8113d631", Username: "approver-1"}); err != nil {
@@ -564,6 +567,7 @@ func TestBarShowsDisplayNameAndIcon(t *testing.T) {
 
 	for path, want := range map[string]struct{ contentType, prefix string }{
 		"/static/icon.svg":      {"image/svg+xml", "<svg"},
+		"/static/icon-dark.svg": {"image/svg+xml", "<svg"},
 		"/favicon.ico":          {"image/x-icon", "\x00\x00\x01\x00"},
 		"/apple-touch-icon.png": {"image/png", "\x89PNG"},
 	} {
@@ -702,7 +706,7 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 			want, absent, want, absent)
 	})
 	t.Run("default branch under the agent prefix is flagged on approval only", func(t *testing.T) {
-		// Bxtion names the agent, so the default branch follows the
+		// Baxter names the agent, so the default branch follows the
 		// agent's prefix once it is known.
 		var ownPrefix string
 		withOwnDefault := credservice.WithGitHubRepoIdentityResolver(func(_ context.Context, slug string) (githubpolicy.RepoIdentity, error) {
@@ -1985,7 +1989,7 @@ func TestReviewGitHubPermissionWarningsAndOptions(t *testing.T) {
 			"github:contents:write acme/*@* delete",
 			"github:contents:write acme/*@tag:* delete update",
 			"github:pull-requests:write acme/*",
-			"github:token",
+			"github:full",
 		}
 		svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 10), withDefaultMain)
 		if err != nil {
@@ -2029,15 +2033,15 @@ func TestReviewGitHubPermissionWarningsAndOptions(t *testing.T) {
 
 	t.Run("PR write warns about approval capability", func(t *testing.T) {
 		want := []string{`<span class="right-badge right-pr">PR:Write</span>`, `Can approve pull requests.</span>`}
-		absent := []string{`<span class="pill danger">Dangerous</span>`, `Pull Requests Write`, `as Bxtion's GitHub account`}
+		absent := []string{`<span class="pill danger">Dangerous</span>`, `Pull Requests Write`, `as Baxter's GitHub account`}
 		runCase(t,
 			[]credservice.PairInput{{Permission: "github:pull-requests:write", Target: "acme/widgets"}},
 			want, absent, want, absent,
 		)
 	})
 	t.Run("GitHub token exposes a keyboard-accessible danger warning", func(t *testing.T) {
-		want := []string{"GitHub:Token", `tabindex="0" aria-describedby="github-token-tip-`, `role="tooltip" id="github-token-tip-`, "Gives full access to everything Bxtion’s GitHub token can reach, as that account."}
-		runCase(t, []credservice.PairInput{{Permission: "github:token"}}, want, nil, want, nil)
+		want := []string{"GitHub:Full", `tabindex="0" aria-describedby="github-token-tip-`, `role="tooltip" id="github-token-tip-`, "Gives full access to everything Baxter’s GitHub token can reach, as that account."}
+		runCase(t, []credservice.PairInput{{Permission: "github:full"}}, want, nil, want, nil)
 	})
 
 	t.Run("wildcard reaching default branch names default branch", func(t *testing.T) {

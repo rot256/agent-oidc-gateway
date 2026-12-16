@@ -3,11 +3,11 @@ set -euo pipefail
 
 # Verify a complete downloaded release of agent-oidc-gateway.
 #
-# DIR must hold every asset of release <tag>: Bxtion binaries
-# bxtion_<tag>_linux_{amd64,arm64}, the bx tarballs
-# bx_<tag>_{linux,darwin}_{amd64,arm64}.tar.gz (bx and both
+# DIR must hold every asset of release <tag>: Baxter binaries
+# baxter_<tag>_linux_{amd64,arm64}, the bx tarballs
+# bx_<tag>_linux_{amd64,arm64}.tar.gz (bx and both
 # agent skills), SHA256SUMS, bx_<tag>_SHA256SUMS and the Sigstore bundle
-# bxtion_<tag>.sigstore.json. Any missing asset fails. Then:
+# baxter_<tag>.sigstore.json. Any missing asset fails. Then:
 #   1. each checksum file lists exactly its expected assets, and every
 #      listed checksum matches (sha256sum -c --strict);
 #   2. each gateway binary, bx tarball and checksum file has a build
@@ -46,15 +46,13 @@ done
 
 ref="refs/tags/${tag}"
 identity="${repo_url}/${workflow}@${ref}"
-bundle="bxtion_${tag}.sigstore.json"
+bundle="baxter_${tag}.sigstore.json"
 bx_sums="bx_${tag}_SHA256SUMS"
 
-srv="bxtion_${tag}_linux"
+srv="baxter_${tag}_linux"
 bx_assets=(
   "bx_${tag}_linux_amd64.tar.gz"
   "bx_${tag}_linux_arm64.tar.gz"
-  "bx_${tag}_darwin_amd64.tar.gz"
-  "bx_${tag}_darwin_arm64.tar.gz"
 )
 assets=("${srv}_amd64" "${srv}_arm64" "${bx_assets[@]}")
 subjects=("${assets[@]}" SHA256SUMS "$bx_sums")

@@ -28,7 +28,7 @@ const (
 	RoutePendingRequests = "/gw/v1/requests/pending"
 	// RouteRelease is the mTLS-authenticated grant release route.
 	RouteRelease = "/gw/v1/release"
-	// RouteLogs is the mTLS-authenticated Bxtion log route (gateway:logs).
+	// RouteLogs is the mTLS-authenticated Baxter log route (gateway:logs).
 	RouteLogs = "/gw/v1/logs"
 
 	// DefaultDocsTopic is the topic fetched when "gw docs" is called without an argument.
@@ -37,7 +37,7 @@ const (
 	MaxWaitPollSeconds = 60
 
 	maxAuthenticatedResponseBytes = 4 << 20
-	// maxLogsResponseBytes bounds GET /gw/v1/logs. Bxtion keeps at most
+	// maxLogsResponseBytes bounds GET /gw/v1/logs. Baxter keeps at most
 	// 32 MiB of log lines.
 	maxLogsResponseBytes    = 64 << 20
 	defaultRequestPageLimit = 20
@@ -53,8 +53,8 @@ const (
 	defaultRateLimitInitBackoff  = time.Second
 	defaultRateLimitMaxBackoff   = 5 * time.Second
 	defaultMaxRateLimitBudget    = 75 * time.Second
-	// a Bxtion restarting under a wait: gw keeps polling for this long
-	// in all before it reports Bxtion unreachable.
+	// a Baxter restarting under a wait: gw keeps polling for this long
+	// in all before it reports Baxter unreachable.
 	defaultOutageInitBackoff = time.Second
 	defaultOutageMaxBackoff  = 5 * time.Second
 	defaultMaxOutageBudget   = 30 * time.Second
@@ -128,7 +128,7 @@ func (p PairIssue) DisplayCode() string {
 }
 
 // AlternativeHint returns the `gw add` command for the allowed pair the
-// Bxtion named instead of a refused one, or "" when it named none. The
+// Baxter named instead of a refused one, or "" when it named none. The
 // hint is terminal-safe and must not be sanitized again.
 func (p PairIssue) AlternativeHint() string {
 	if p.Alternative == nil {
@@ -257,13 +257,13 @@ type RequestView struct {
 	Pairs             []RequestPairResult `json:"pairs"`
 }
 
-// ProtocolError indicates Bxtion sent an invalid response.
+// ProtocolError indicates Baxter sent an invalid response.
 type ProtocolError struct {
 	Problem string
 }
 
 func (e *ProtocolError) Error() string {
-	return "invalid Bxtion response: " + e.Problem
+	return "invalid Baxter response: " + e.Problem
 }
 
 // RequestPage is one paginated page from GET /gw/v1/requests.
@@ -327,7 +327,7 @@ type AWSTemplateCapability struct {
 	SourceIPs         []string `json:"source_ips,omitempty"`
 	SourceIPFromAgent bool     `json:"source_ip_from_agent"`
 	AllowedRegions    []string `json:"allowed_regions,omitempty"`
-	// Refused is set when Bxtion policy refuses this agent a request for
+	// Refused is set when Baxter policy refuses this agent a request for
 	// the template without a resource restriction.
 	Refused bool `json:"refused,omitempty"`
 	// AllowedTargets lists the resource-restricted targets
@@ -369,14 +369,14 @@ type RuleSummary struct {
 	Target     string `json:"target,omitempty"`
 }
 
-// CommitIdentityCapability describes the author/committer identity used for Bxtion commit signing.
+// CommitIdentityCapability describes the author/committer identity used for Baxter commit signing.
 type CommitIdentityCapability struct {
 	Name  string `json:"name"`
 	Email string `json:"email"`
 }
 
-// LifetimesCapability describes Bxtion's grant lifetimes: the
-// Bxtion-wide idle timeout (empty for grants fixed to the maximum) and
+// LifetimesCapability describes Baxter's grant lifetimes: the
+// Baxter-wide idle timeout (empty for grants fixed to the maximum) and
 // maximum lifetime, and the rules that set their own. When several rules
 // cover a pair, the smallest maximum applies with its rule's idle timeout.
 type LifetimesCapability struct {
@@ -496,11 +496,11 @@ func (s *GatewaySession) GetDocs(ctx context.Context, topic string) (string, err
 	return s.doTextGet(ctx, s.HTTPClient, targetURL, maxAuthenticatedResponseBytes)
 }
 
-// GatewayLog is Bxtion's log of the last 24 hours: JSON lines, oldest
+// GatewayLog is Baxter's log of the last 24 hours: JSON lines, oldest
 // first.
 type GatewayLog struct {
 	Lines []byte
-	// Truncated reports that Bxtion dropped the oldest lines of the
+	// Truncated reports that Baxter dropped the oldest lines of the
 	// window to stay within its size limit.
 	Truncated bool
 }
@@ -513,7 +513,7 @@ func (s *GatewaySession) GetLogs(ctx context.Context) (GatewayLog, error) {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.Endpoint.Origin.Canonical+RouteLogs, nil)
 	if err != nil {
-		return GatewayLog{}, wrapTransportError("could not build Bxtion request", err)
+		return GatewayLog{}, wrapTransportError("could not build Baxter request", err)
 	}
 	req.Header.Set("Accept", "application/x-ndjson, application/json;q=0.9")
 	client, err := s.logsHTTPClient()
@@ -608,12 +608,12 @@ func (s *GatewaySession) listAllRequestsWithMaxPages(ctx context.Context, pageLi
 			return all, nil
 		}
 		if _, dup := seen[page.NextCursor]; dup {
-			return nil, errors.New("repeating pagination cursor from Bxtion")
+			return nil, errors.New("repeating pagination cursor from Baxter")
 		}
 		seen[page.NextCursor] = struct{}{}
 		cursor = page.NextCursor
 	}
-	return nil, errors.New("request listing from Bxtion exceeded maximum page limit")
+	return nil, errors.New("request listing from Baxter exceeded maximum page limit")
 }
 
 // GetRequestStatus fetches GET /gw/v1/requests/{id} with an optional long-poll
@@ -745,7 +745,7 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 	rapidPendingPolls := 0
 	rapidBackoff := initRapid
 
-	// An outage (Bxtion shutting down or unreachable) is retried
+	// An outage (Baxter shutting down or unreachable) is retried
 	// until outageDeadline, measured from its first failure: polls and
 	// sleeps alike count against it.
 	outageBackoff := pol.outageInitBackoff
@@ -760,7 +760,7 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 		pollCtx, wait := ctx, pollSeconds
 		cancelPoll := func() {}
 		if !outageDeadline.IsZero() {
-			// While Bxtion is out, ask without waiting and give up at
+			// While Baxter is out, ask without waiting and give up at
 			// the deadline; a healthy answer resumes long polls.
 			pollCtx, cancelPoll = context.WithDeadline(ctx, outageDeadline)
 			wait = 0
@@ -787,7 +787,7 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 			if elapsed < pol.minPollInterval {
 				rapidPendingPolls++
 				if pol.maxRapidPendingPolls > 0 && rapidPendingPolls > pol.maxRapidPendingPolls {
-					return RequestView{}, errors.New("too many immediate pending responses from Bxtion")
+					return RequestView{}, errors.New("too many immediate pending responses from Baxter")
 				}
 				if err := sleepContext(ctx, rapidBackoff); err != nil {
 					return RequestView{}, err
@@ -805,20 +805,20 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 		// A poll cut off at the outage deadline ends the retries with the
 		// outage that started them: what it returned came from the
 		// cut-off (the deadline, or whatever was in flight), not from a
-		// Bxtion answering.
+		// Baxter answering.
 		if pollCutOff {
 			return RequestView{}, outageErr
 		}
 
-		// a Bxtion instance that rejects the workspace's enrollment answered: it
+		// a Baxter instance that rejects the workspace's enrollment answered: it
 		// is not an outage, and retrying cannot help.
 		if errors.Is(err, ErrEnrollmentRejected) {
 			return RequestView{}, err
 		}
 
-		// Bxtion stopping (shutting down, or its connection lost) may
+		// Baxter stopping (shutting down, or its connection lost) may
 		// be a restart: keep polling for a while, so the wait reports
-		// what the restarted Bxtion says about the request.
+		// what the restarted Baxter says about the request.
 		var transportErr *TransportError
 		if errors.Is(err, ErrGatewayShuttingDown) || errors.As(err, &transportErr) {
 			if outageDeadline.IsZero() {
@@ -827,7 +827,7 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 				}
 				// The outage starts at the failure, not when the poll
 				// began: a healthy long poll may have waited up to its
-				// full duration before Bxtion went away.
+				// full duration before Baxter went away.
 				outageDeadline = time.Now().Add(pol.maxOutageBudget)
 			}
 			outageErr = err
@@ -845,9 +845,9 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 
 		var apiErr *RemoteAPIError
 		if errors.As(err, &apiErr) {
-			// Pending requests live in Bxtion's memory: one it no
+			// Pending requests live in Baxter's memory: one it no
 			// longer knows, while gw waits on it, was lost when the
-			// Bxtion restarted.
+			// Baxter restarted.
 			if baseRoute == RoutePendingRequests && apiErr.Status == http.StatusNotFound && apiErr.Code == errcode.RequestNotFound {
 				return RequestView{}, ErrPendingRequestLost
 			}
@@ -938,7 +938,7 @@ func (s *GatewaySession) Release(ctx context.Context, in ReleaseInput) (ReleaseR
 
 func (s *GatewaySession) requireInitialized() error {
 	if s == nil || s.HTTPClient == nil || s.Endpoint.Origin.Canonical == "" {
-		return errors.New("the Bxtion session is not initialized")
+		return errors.New("the Baxter session is not initialized")
 	}
 	return nil
 }

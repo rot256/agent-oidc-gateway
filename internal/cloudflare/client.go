@@ -22,7 +22,7 @@ const DefaultAPIBaseURL = "https://api.cloudflare.com/client/v4"
 
 const maxResponseBytes = 4 << 20
 
-// client is a minimal Cloudflare v4 API client for the calls Bxtion
+// client is a minimal Cloudflare v4 API client for the calls Baxter
 // makes with the minting token.
 type client struct {
 	base      string
@@ -42,7 +42,7 @@ type APIError struct {
 
 func (e *APIError) Error() string { return "cloudflare API: " + e.summary() }
 
-// localError is an error whose text Bxtion wrote itself.
+// localError is an error whose text Baxter wrote itself.
 type localError struct{ msg string }
 
 func (e *localError) Error() string { return e.msg }
@@ -52,7 +52,7 @@ func localErrorf(format string, args ...any) error {
 }
 
 // errSummary is the loggable form of an API call failure: status and codes,
-// a Bxtion-written message, or the class of a transport failure. It never
+// a Baxter-written message, or the class of a transport failure. It never
 // carries text that came from the network.
 func errSummary(err error) string {
 	var (

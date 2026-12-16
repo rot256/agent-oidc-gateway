@@ -260,7 +260,7 @@ func recordInheritedIgnoredSignals() {
 // exec'd its program, is dumpable again. macOS has no per-process
 // PR_SET_DUMPABLE equivalent that resets across exec; bx zeroes RLIMIT_CORE
 // and replaces itself via execve before replaying a terminating signal.
-func superviseChild(paths []string, status exitCode, argv, environ []string) (code exitCode, sig syscall.Signal, started bool) {
+func superviseChild(paths []string, status exitCode, argv, environ []string, extraFiles ...*os.File) (code exitCode, sig syscall.Signal, started bool) {
 	forward := slices.DeleteFunc([]os.Signal{
 		syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGUSR1,
 		syscall.SIGUSR2, syscall.SIGABRT, syscall.SIGALRM, syscall.SIGXCPU,
@@ -281,7 +281,7 @@ func superviseChild(paths []string, status exitCode, argv, environ []string) (co
 	defer runtime.UnlockOSThread()
 	attr := &os.ProcAttr{
 		Env:   environ,
-		Files: []*os.File{os.Stdin, os.Stdout, os.Stderr},
+		Files: append([]*os.File{os.Stdin, os.Stdout, os.Stderr}, extraFiles...),
 		Sys:   childSysProcAttr(),
 	}
 	var child *os.Process

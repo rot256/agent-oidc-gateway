@@ -10,7 +10,7 @@ import (
 // Read projections intentionally avoid unrestricted schema edges. Fields
 // below are keyed by their schema parent and name, regardless of aliases.
 var fieldsByType = map[string]string{
-	"Repository":                          "id databaseId name nameWithOwner description url sshUrl homepageUrl isPrivate isArchived isFork isEmpty isInOrganization visibility stargazerCount forkCount hasIssuesEnabled hasWikiEnabled hasDiscussionsEnabled hasProjectsEnabled viewerPermission defaultBranchRef owner parent issue issues pullRequest pullRequests release",
+	"Repository":                          "id databaseId name nameWithOwner description url sshUrl homepageUrl isPrivate isArchived isFork isEmpty isInOrganization visibility stargazerCount forkCount hasIssuesEnabled hasWikiEnabled hasDiscussionsEnabled hasProjectsEnabled viewerPermission mergeCommitAllowed rebaseMergeAllowed squashMergeAllowed defaultBranchRef owner parent issue issues pullRequest pullRequests release",
 	"Release":                             "databaseId isDraft",
 	"RepositoryOwner":                     "id login",
 	"User":                                "id login name databaseId",
@@ -85,7 +85,7 @@ func (p *GraphQL) walk(schema *ast.Schema, set ast.SelectionSet, parents []strin
 			typ := s.ObjectDefinition.Name
 			fields := fieldsByType[typ]
 			if typ == "Repository" && !rootRepository {
-				fields = "id databaseId name nameWithOwner owner"
+				fields = "id databaseId name nameWithOwner owner sshUrl hasIssuesEnabled description hasWikiEnabled viewerPermission defaultBranchRef"
 			}
 			if s.Name != "__typename" && !slices.Contains(strings.Fields(fields), s.Name) {
 				return ErrUnmapped

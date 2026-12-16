@@ -324,15 +324,11 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 	}
 
 	// 1. Auto-approve via Jev on pair within alice's auto ceiling.
-	reqRes, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		public:   true,
-	})
+	reqRes, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
 	if err != nil {
 		t.Fatalf("RequestAccess auto-read: %v", err)
 	}
-	if reqRes.Status != RequestApproved || !reqRes.GrantedImmediately || jevState.callCount() != 1 {
+	if reqRes == nil || jevState.callCount() != 1 {
 		t.Fatalf("expected immediate Jev auto-approval (calls=%d): %+v", jevState.callCount(), reqRes)
 	}
 
@@ -351,7 +347,7 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 		t.Fatalf("Jev state keys = %v, want %v", gotStateKeys, wantStateKeys)
 	}
 	reqObj := stateObj["request"].(map[string]any)
-	wantReqKeys := map[string]bool{"permission": true, "target": true, "agent_id": true}
+	wantReqKeys := map[string]bool{"operation": true, "authority": true, "permission": true, "target": true, "agent_id": true}
 	gotReqKeys := make(map[string]bool, len(reqObj))
 	for k := range reqObj {
 		gotReqKeys[k] = true
@@ -390,12 +386,8 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 	if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{gv.ID}}); err != nil {
 		t.Fatalf("release: %v", err)
 	}
-	reqRes2, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		public:   true,
-	})
-	if err != nil || reqRes2.Status != RequestApproved || !reqRes2.GrantedImmediately {
+	reqRes2, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+	if err != nil || reqRes2 == nil {
 		t.Fatalf("cached RequestAccess failed: res=%+v err=%v", reqRes2, err)
 	}
 	if jevState.callCount() != 1 {
@@ -416,11 +408,7 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 	if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{reqRes2.GrantID}}); err != nil {
 		t.Fatalf("release 2: %v", err)
 	}
-	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		public:   true,
-	}); err != nil {
+	if _, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app"); err != nil {
 		t.Fatalf("RequestAccess after cache clear: %v", err)
 	}
 	if jevState.callCount() != 2 {
@@ -428,12 +416,8 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 	}
 
 	// 4. OpenAI decider works for auto-openai rule.
-	oaRes, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:actions:read", Target: "acme/app"}},
-		public:   true,
-	})
-	if err != nil || oaRes.Status != RequestApproved || !oaRes.GrantedImmediately || openAIState.callCount() != 1 {
+	oaRes, err := authorizeTool(t, mgr, id, "github:actions:read", "acme/app")
+	if err != nil || oaRes == nil || openAIState.callCount() != 1 {
 		t.Fatalf("OpenAI auto-approval failed: res=%+v err=%v calls=%d", oaRes, err, openAIState.callCount())
 	}
 
@@ -461,12 +445,8 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 
 	// 6. Targetless pair (sign:commit) is eligible under the intent (intents have no scope)
 	//    when within alice's auto ceiling.
-	signRes, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "sign:commit", Target: ""}},
-		public:   true,
-	})
-	if err != nil || signRes.Status != RequestApproved || !signRes.GrantedImmediately {
+	signRes, err := authorizeTool(t, mgr, id, "sign:commit", "")
+	if err != nil || signRes == nil {
 		t.Fatalf("sign:commit within alice's auto ceiling should auto-approve, got res=%+v err=%v", signRes, err)
 	}
 
@@ -554,31 +534,19 @@ func TestAutoDecisionFailClosedEscalationAndRefuse(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			mode.Store(int32(tcIdx))
 			// Escalate rule ([user:alice, auto]) -> falls back to pending human approval!
-			res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-				Identity: id,
-				Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-				public:   true,
-			})
-			if err != nil || res.Status != RequestPending {
-				t.Fatalf("%s on escalate rule: want RequestPending, got res=%+v err=%v", name, res, err)
+			res, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+			if err == nil || res != nil {
+				t.Fatal("denied tool call succeeded")
 			}
 			clearPendingForTest(t, mgr, id)
 
 			// Refuse rule (auto-fallback: refuse) -> refused immediately!
-			if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-				Identity: id,
-				Pairs:    []PairInput{{Permission: "github:issues:write", Target: "acme/app"}},
-				public:   true,
-			}); err == nil {
+			if _, err := authorizeTool(t, mgr, id, "github:issues:write", "acme/app"); err == nil {
 				t.Fatalf("%s on refuse rule: expected error, got nil", name)
 			}
 
 			// Auto-only rule (no human approver) -> refused immediately!
-			if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-				Identity: id,
-				Pairs:    []PairInput{{Permission: "github:pull-requests:read", Target: "acme/app"}},
-				public:   true,
-			}); err == nil {
+			if _, err := authorizeTool(t, mgr, id, "github:pull-requests:read", "acme/app"); err == nil {
 				t.Fatalf("%s on auto-only rule: expected error, got nil", name)
 			}
 		})
@@ -600,12 +568,8 @@ func TestConfigReloadInvalidatesIntentCacheOnCeilingChange(t *testing.T) {
 	approveIntentForTest(t, mgr, created.RequestID, "alice")
 
 	// First request populates cache (calls=1).
-	res1, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		public:   true,
-	})
-	if err != nil || !res1.GrantedImmediately || jevState.callCount() != 1 {
+	res1, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+	if err != nil || res1 == nil || jevState.callCount() != 1 {
 		t.Fatalf("first auto-approve failed: res=%+v err=%v calls=%d", res1, err, jevState.callCount())
 	}
 
@@ -630,12 +594,8 @@ func TestConfigReloadInvalidatesIntentCacheOnCeilingChange(t *testing.T) {
 	if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{res1.GrantID}}); err != nil {
 		t.Fatal(err)
 	}
-	res2, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		public:   true,
-	})
-	if err != nil || !res2.GrantedImmediately {
+	res2, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+	if err != nil || res2 == nil {
 		t.Fatalf("second auto-approve after reload failed: res=%+v err=%v", res2, err)
 	}
 	if jevState.callCount() != 2 {
@@ -730,20 +690,12 @@ func TestIntentIdleExtensionHardMaxAndClamping(t *testing.T) {
 
 	// 2. Idle extension on fresh automatic decision at T0+40m + grant clamping follows extension!
 	advance(40 * time.Minute)
-	res1, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		Lifetime: "50m",
-		Refresh:  new(false),
-		public:   true,
-	})
-	if err != nil || !res1.GrantedImmediately || jevState.callCount() != 1 {
+	res1, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+	if err != nil || res1 == nil || jevState.callCount() != 1 {
 		t.Fatalf("RequestAccess at +40m: res=%+v err=%v calls=%d", res1, err, jevState.callCount())
 	}
 	// Intent extended to T0+1h40m, so the 50m grant got its full 50m (not clamped to old 20m remaining).
-	if res1.Lifetime != "50m" {
-		t.Fatalf("grant lifetime after intent extension = %q, want 50m", res1.Lifetime)
-	}
+
 	iv1 := listOne()
 	if !iv1.ExpiresAt.Equal(baseTime.Add(100 * time.Minute)) {
 		t.Fatalf("extended intent expiry = %v, want %v", iv1.ExpiresAt, baseTime.Add(100*time.Minute))
@@ -759,14 +711,8 @@ func TestIntentIdleExtensionHardMaxAndClamping(t *testing.T) {
 		t.Fatalf("release: %v", err)
 	}
 	advance(40 * time.Minute) // now T0+1h20m
-	res2, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		Lifetime: "30m",
-		Refresh:  new(false),
-		public:   true,
-	})
-	if err != nil || !res2.GrantedImmediately || jevState.callCount() != 1 {
+	res2, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+	if err != nil || res2 == nil || jevState.callCount() != 1 {
 		t.Fatalf("cache-hit RequestAccess at +1h20m: res=%+v err=%v calls=%d", res2, err, jevState.callCount())
 	}
 	iv2 := listOne()
@@ -777,11 +723,7 @@ func TestIntentIdleExtensionHardMaxAndClamping(t *testing.T) {
 	// 4. Denial decision (and denial cache hit) also extend intent, bounded by hard max (T0+3h).
 	advance(40 * time.Minute) // now T0+2h00m
 	denyNext.Store(true)
-	resDeny, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:issues:write", Target: "acme/app"}},
-		public:   true,
-	})
+	resDeny, err := authorizeTool(t, mgr, id, "github:issues:write", "acme/app")
 	if err == nil || resDeny != nil {
 		t.Fatalf("expected auto-refuse denial, got res=%+v err=%v", resDeny, err)
 	}
@@ -793,18 +735,12 @@ func TestIntentIdleExtensionHardMaxAndClamping(t *testing.T) {
 	// 5. Hard max cap: at T0+2h40m (res2 already expired at T0+1h50m), cache hit CANNOT extend past T0+3h, and a 45m grant is clamped to 20m!
 	denyNext.Store(false)
 	advance(40 * time.Minute) // now T0+2h40m
-	res3, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		Lifetime: "45m",
-		Refresh:  new(false),
-		public:   true,
-	})
-	if err != nil || !res3.GrantedImmediately {
+	res3, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+	if err != nil || res3 == nil {
 		t.Fatalf("RequestAccess near hard max: res=%+v err=%v", res3, err)
 	}
-	if res3.Lifetime != "20m" {
-		t.Fatalf("grant near hard max lifetime = %q, want clamped 20m", res3.Lifetime)
+	if !res3.ExpiresAt.Equal(baseTime.Add(3 * time.Hour)) {
+		t.Fatal(res3.ExpiresAt)
 	}
 	iv4 := listOne()
 	if !iv4.ExpiresAt.Equal(baseTime.Add(3 * time.Hour)) {
@@ -849,18 +785,12 @@ func TestIntentIdleExtensionHardMaxAndClamping(t *testing.T) {
 	}
 	approveIntentForTest(t, mgr, cFixed.RequestID, "alice")
 	advance(40 * time.Minute)
-	resFixed, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		Lifetime: "50m",
-		Refresh:  new(false),
-		public:   true,
-	})
-	if err != nil || !resFixed.GrantedImmediately {
+	resFixed, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+	if err != nil || resFixed == nil {
 		t.Fatalf("fixed intent RequestAccess: res=%+v err=%v", resFixed, err)
 	}
-	if resFixed.Lifetime != "20m" {
-		t.Fatalf("grant under fixed intent lifetime = %q, want clamped 20m", resFixed.Lifetime)
+	if !resFixed.ExpiresAt.Equal(t2.Add(time.Hour)) {
+		t.Fatal(resFixed.ExpiresAt)
 	}
 	if l, _ := mgr.ListIntents(t.Context(), id); len(l.Intents) != 1 || !l.Intents[0].ExpiresAt.Equal(t2.Add(time.Hour)) || l.Intents[0].Refreshable {
 		t.Fatalf("fixed intent unexpectedly extended: %+v", l)
@@ -877,12 +807,8 @@ func TestIntentIdleExtensionHardMaxAndClamping(t *testing.T) {
 	}
 	approveIntentForTest(t, mgr, cRev.RequestID, "alice")
 	advance(30 * time.Minute)
-	resRev, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		public:   true,
-	})
-	if err != nil || !resRev.GrantedImmediately {
+	resRev, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+	if err != nil || resRev == nil {
 		t.Fatalf("pre-revoke auto-approve failed: res=%+v err=%v", resRev, err)
 	}
 	if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{resRev.GrantID}}); err != nil {
@@ -898,12 +824,8 @@ func TestIntentIdleExtensionHardMaxAndClamping(t *testing.T) {
 	if l, _ := mgr.ListIntents(t.Context(), id); len(l.Intents) != 0 {
 		t.Fatalf("revoked intent still listed: %+v", l)
 	}
-	resAfterRev, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		public:   true,
-	})
-	if err != nil || resAfterRev.GrantedImmediately || resAfterRev.Status != RequestPending {
+	resAfterRev, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+	if err == nil || resAfterRev != nil {
 		t.Fatalf("expected escalation after immediate intent revoke, got res=%+v err=%v", resAfterRev, err)
 	}
 }
@@ -1158,12 +1080,8 @@ func TestIntentReplacementLifecycle(t *testing.T) {
 	oldHardMax := now.Add(3 * time.Hour)
 
 	// Issue grant G1 under intent 1 -> calls decider once, populates intent 1's cache.
-	g1Res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		public:   true,
-	})
-	if err != nil || !g1Res.GrantedImmediately || jevCalls.Load() != 1 {
+	g1Res, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+	if err != nil || g1Res == nil || jevCalls.Load() != 1 {
 		t.Fatalf("initial auto-grant: res=%+v calls=%d err=%v", g1Res, jevCalls.Load(), err)
 	}
 
@@ -1235,12 +1153,8 @@ func TestIntentReplacementLifecycle(t *testing.T) {
 	if _, err := core.release(t.Context(), id, releaseInput{GrantIDs: []string{g1Res.GrantID}}); err != nil {
 		t.Fatal(err)
 	}
-	g2Res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
-		Identity: id,
-		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "acme/app"}},
-		public:   true,
-	})
-	if err != nil || !g2Res.GrantedImmediately || jevCalls.Load() != 2 {
+	g2Res, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
+	if err != nil || g2Res == nil || jevCalls.Load() != 2 {
 		t.Fatalf("expected fresh decider call (count=2) under replacement intent: res=%+v calls=%d err=%v", g2Res, jevCalls.Load(), err)
 	}
 	lastIntentMu.Lock()
@@ -1277,4 +1191,13 @@ func combinedTLSClient(servers ...*httptest.Server) *http.Client {
 	tr := servers[0].Client().Transport.(*http.Transport).Clone()
 	tr.TLSClientConfig.RootCAs = pool
 	return &http.Client{Transport: tr}
+}
+
+func authorizeTool(t *testing.T, m *Manager, id Identity, permission, target string) (*AuthorizationResult, error) {
+	t.Helper()
+	pair, err := grants.ParsePair(permission, target, m.core.catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m.Authorize(t.Context(), id, pair)
 }

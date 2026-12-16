@@ -13,9 +13,11 @@ import (
 const Route = "/gw/v1/github/proxy"
 
 const (
-	HostHeader              = "X-Gateway-Github-Host"
-	MethodHeader            = "X-Gateway-Github-Method"
-	TargetHeader            = "X-Gateway-Github-Target"
+	HostHeader   = "X-Gateway-Github-Host"
+	MethodHeader = "X-Gateway-Github-Method"
+	TargetHeader = "X-Gateway-Github-Target"
+	// GraphTargetHeader is an untrusted routing hint for node-only mutations.
+	GraphTargetHeader       = "X-Gateway-Github-Graph-Target"
 	ModeHeader              = "X-Gateway-Github-Mode"
 	ErrorHeader             = "X-Gateway-Error"
 	TokenGrantMissingHeader = "X-Gateway-Github-Token-Grant-Missing"
@@ -23,7 +25,7 @@ const (
 
 const (
 	TokenGrantMissingMessage = "Missing GitHub token grant."
-	TokenGrantAdvice         = "Run bx add github:token."
+	TokenGrantAdvice         = "Run bx add github:full."
 )
 
 const ScopedReads = "scoped-reads"

@@ -38,7 +38,7 @@ func New(svc *credservice.Manager, log *auditlog.Logger, hetznerOptions ...hclou
 }
 
 // NewWithGitHubOptions constructs an agent HTTP handler with optional GitHub
-// service options (used by Bxtion tests to inject a local HTTP client).
+// service options (used by Baxter tests to inject a local HTTP client).
 func NewWithGitHubOptions(svc *credservice.Manager, log *auditlog.Logger, ghOpts []github.Option, hetznerOptions ...hcloudproxy.Option) *Handler {
 	gh := github.NewService(svc, log, ghOpts...)
 	proxyAuth := agentProxyAuth{Manager: svc}
@@ -59,7 +59,7 @@ func NewWithGitHubOptions(svc *credservice.Manager, log *auditlog.Logger, ghOpts
 
 // CheckGitHubToken starts an asynchronous check of the active GitHub token's
 // scopes (see github.Service.StartTokenScopeCheck), canceling any superseded
-// check. Bxtion calls it when it starts or is unlocked with a config, and
+// check. Baxter calls it when it starts or is unlocked with a config, and
 // after each published reload.
 func (h *Handler) CheckGitHubToken() {
 	h.github.StartTokenScopeCheck()
@@ -99,7 +99,7 @@ func (h *Handler) writeProxyUnavailable(w http.ResponseWriter) bool {
 	case h.svc.IsClosing():
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = io.WriteString(w, errcode.Body(errcode.ShuttingDown, "Bxtion is shutting down.")+"\n")
+		_, _ = io.WriteString(w, errcode.Body(errcode.ShuttingDown, "Baxter is shutting down.")+"\n")
 		return true
 	case h.svc.IsAgentFenced():
 		w.Header().Set("Content-Type", "application/json")
