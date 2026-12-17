@@ -1843,19 +1843,10 @@ func TestCollapsedAgentSummaryRiskMarkersAndMixedExpiry(t *testing.T) {
 	if strings.Contains(sumSafe, `pill danger`) {
 		t.Errorf("safe agent summary unexpectedly showed danger pills:\n%s", sumSafe)
 	}
-	for _, want := range []string{
-		`<span class="pill danger">Default Branch</span>`,
-		`<span class="pill danger">Unsafe</span>`,
-	} {
-		if !strings.Contains(sumDU, want) {
-			t.Errorf("release-worker summary missing %q:\n%s", want, sumDU)
-		}
-	}
-	if strings.Contains(sumDU, `<span class="pill danger">Dangerous</span>`) {
-		t.Errorf("release-worker summary should not duplicate Dangerous pill for Default Branch alone:\n%s", sumDU)
+	if !strings.Contains(sumDU, "Unsafe") || strings.Contains(sumDU, "Default Branch") || strings.Contains(sumDU, "Dangerous") {
+		t.Errorf("unexpected release-worker summary: %s", sumDU)
 	}
 	for _, want := range []string{
-		`<span class="pill danger">Default Branch</span>`,
 		`<span class="pill danger">Dangerous</span>`,
 		`<span class="pill danger">Unsafe</span>`,
 	} {

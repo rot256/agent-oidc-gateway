@@ -361,8 +361,9 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 		t.Errorf("approve page must not contain inline styles")
 	}
 	wantScript := `<script defer src="` + countdownAssetURL + `"></script>`
-	if strings.Count(apHTML, "<script") != 1 || !strings.Contains(apHTML, wantScript) {
-		t.Errorf("approve page must load only the deferred countdown script, no inline scripts")
+	renameScript := `<script defer src="/static/rename.js?v=` + assetVersion(renameJS) + `"></script>`
+	if strings.Count(strings.Replace(apHTML, renameScript, "", 1), "<script") != 1 || !strings.Contains(apHTML, wantScript) {
+		t.Errorf("approve page must load only deferred countdown and rename scripts")
 	}
 	for _, want := range []string{"<h1>Access Request</h1>", "acme/infra", ownBranch, "api.openai.com", ">Approve</button>", ">Decline</button>"} {
 		if !strings.Contains(apHTML, want) {

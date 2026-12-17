@@ -93,6 +93,10 @@ func (h *Handler) handleOperator(w http.ResponseWriter, r *http.Request, sess *u
 	err := op.ManageOperator(h.actorCtx(r, sess), sess.sub, sess.groups, action, target, r.PostForm.Get("name"))
 	switch {
 	case err == nil:
+		if action == "rename" && r.PostForm.Get("inline") == "1" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		http.Redirect(w, r, next, http.StatusSeeOther)
 	case errors.Is(err, credservice.ErrNotAuthorized):
 		h.renderError(w, r, sess, http.StatusForbidden, messageForbidden)

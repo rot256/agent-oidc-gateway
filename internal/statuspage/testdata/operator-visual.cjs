@@ -135,10 +135,27 @@ async function run(browser, scheme, js) {
     if (await page.locator(".rename").count()) {
       await page.locator(".rename summary").first().click();
       await page.locator("input[name=name]").first().fill("Test <name>");
-      const save = page.locator(".rename-form button").first();
       const input = page.locator(".rename-input").first();
-      assert.ok(await save.isVisible());
-      assert.equal((await save.boundingBox()).y, (await input.boundingBox()).y);
+      assert.ok(await input.isVisible());
+      if (js) {
+        await input.press("Escape");
+        await input.waitFor({state: "hidden"});
+        await page.locator(".rename summary").first().click();
+        assert.notEqual(await input.inputValue(), "Test <name>");
+        if (name === "Main") {
+          const endpoint = "https://ui.example/agents/name";
+          await page.route(endpoint, route => route.fulfill({status: 204}));
+          await input.fill("Build worker");
+          const sent = page.waitForRequest(endpoint);
+          await input.blur();
+          const fields = new URLSearchParams((await sent).postData());
+          assert.equal(fields.get("name"), "Build worker");
+          assert.equal(fields.get("inline"), "1");
+          await input.waitFor({state: "hidden"});
+          assert.equal(await page.locator(".rename summary bdi").first().innerText(), "Build worker");
+          await page.unroute(endpoint);
+        }
+      }
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     }
   }

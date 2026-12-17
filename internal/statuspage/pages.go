@@ -1176,14 +1176,12 @@ func countText(n int, singular, plural string) string {
 }
 
 func agentRiskMarkers(inputs []permissionInput) []string {
-	var hasDefaultBranch, hasDangerous, hasUnsafe, hasUnknown bool
+	var hasDangerous, hasUnsafe, hasUnknown bool
 	for _, in := range inputs {
 		if in.Row.Unavailable || in.Row.Unverified {
 			hasUnknown = true
 		}
-		if in.Row.DefaultBranch.IsDefault() {
-			hasDefaultBranch = true
-		} else if in.Row.Dangerous {
+		if in.Row.Dangerous && !in.Row.DefaultBranch.IsDefault() {
 			hasDangerous = true
 		}
 		if in.Row.Raw {
@@ -1191,9 +1189,6 @@ func agentRiskMarkers(inputs []permissionInput) []string {
 		}
 	}
 	var markers []string
-	if hasDefaultBranch {
-		markers = append(markers, "Default Branch")
-	}
 	if hasDangerous {
 		markers = append(markers, "Dangerous")
 	}

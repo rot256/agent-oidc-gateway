@@ -35,6 +35,9 @@ var appleTouchIconPNG []byte
 //go:embed fonts/*
 var fontAssets embed.FS
 
+//go:embed rename.js
+var renameJS []byte
+
 //go:embed local-time.js
 var localTimeJS []byte
 
@@ -70,6 +73,7 @@ func themeIcon(icon []byte, black, white string) []byte {
 
 // staticAssets are served without a session, like the sign-in page.
 var staticAssets = map[string]staticAsset{
+	"/static/rename.js":         {"text/javascript; charset=utf-8", renameJS},
 	"/static/local-time.js":     {"text/javascript; charset=utf-8", localTimeJS},
 	"/static/style.css":         {"text/css; charset=utf-8", []byte(statusCSS)},
 	"/static/countdown.js":      {"text/javascript; charset=utf-8", countdownJS},
@@ -301,15 +305,15 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{- end -}}
 {{- define "rawSecretWarning" -}}When the agent redeems this grant, its process receives the secret value. It can be copied and used outside Baxter. Revoking access cannot recall copies. Rotate the secret to invalidate them.{{- end -}}
 {{- define "label" -}}
-{{if .Editable}}<details class="rename"><summary class="rename-button" aria-label="Rename agent {{.ID}}">{{end}}
+{{if .Editable}}<details class="rename"><summary class="rename-button" title="{{.ID}}" aria-label="Rename agent {{.ID}}">{{end}}
 <strong class="agent-name"><code><bdi title="{{.ID}}">{{or .Name .ID}}</bdi></code></strong>
 {{if .Editable}}
 <svg class="pen" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 21l5-1L21 7l-4-4L4 16zM14 6l4 4"/></svg></summary>
 <form method="post" class="rename-form" action="/agents/name">
 {{template "csrf" .}}<input type="hidden" name="agent_id" value="{{.ID}}"><input type="hidden" name="next" value="{{.Next}}">
-<input class="rename-input" name="name" value="{{.Name}}" placeholder="Display name" aria-label="Display name" autocomplete="off">
-<button class="button primary" type="submit">Save</button>
-{{if .Name}}<small>Leave blank to restore <bdi>{{.ID}}</bdi>.</small>{{end}}
+<input class="rename-input" name="name" title="{{.ID}}" value="{{or .Name .ID}}" placeholder="{{.ID}}" aria-label="Display name for {{.ID}}" autocomplete="off" enterkeyhint="done">
+<noscript><small>Press Enter to save</small></noscript>
+<small class="danger-text" role="alert"></small>
 </form></details>{{end}}
 {{- end -}}
 {{- define "approver" -}}{{if .IntentAnchor}}<a href="#{{.IntentAnchor}}">Approved Intent</a>{{else if or .AutoApproved .AutoIntentID}}<span class="auto-approved">Auto-Approved</span>{{else}}Approved by {{if .ApproverName}}<bdi title="{{.Approver}}">{{.ApproverName}}</bdi>{{else}}<code><bdi>{{.Approver}}</bdi></code>{{end}}{{end}}{{- end -}}
@@ -551,6 +555,7 @@ const unlockPageHTML = `
 
 const approvePageHTML = `
 {{template "head" .}}
+{{if .Label.Editable}}<script defer src="{{asset "/static/rename.js"}}"></script>{{end}}
 {{template "bar" .}}
 <main class="wrap review"{{if .CloseTab}} data-close-tab{{end}}>
   {{if .ResultIcon}}
@@ -643,6 +648,7 @@ const approvePageHTML = `
 
 const sessionsPageHTML = `
 {{template "head" .}}
+{{if .CanRevokeAll}}<script defer src="{{asset "/static/rename.js"}}"></script>{{end}}
 {{template "bar" .}}
 <main class="wrap">
   {{if .Snapshot.Reload.Error}}
@@ -665,14 +671,21 @@ const sessionsPageHTML = `
     <div class="client-head">
       <h2 class="client-heading"><span class="muted">Client</span> <code><bdi>{{.Name}}</bdi></code>{{if .Blocked}} <span class="danger-text">Blocked</span>{{end}}</h2>
       {{if and $.CanRevokeAll .Name}}
-      <div class="client-actions">
-      {{if .Agents}}<form method="post" action="/revoke/client" title="End current access. Stored secrets and enrollment certificates stay valid.">{{template "csrf" $}}<input type="hidden" name="client" value="{{.Name}}"><button class="button-compact decline" type="submit">Revoke All</button></form>{{end}}
-      <details><summary>{{if .Blocked}}Unblock{{else}}Block{{end}}</summary>
+      <details class="client-actions">
+      <summary aria-label="Actions for {{.Name}}" title="Client actions">•••</summary>
+      <div class="client-options">
+      {{if .Agents}}<details><summary>Revoke All</summary>
+      <form method="post" action="/revoke/client">
+        {{template "csrf" $}}<input type="hidden" name="client" value="{{.Name}}">
+        End current access. Stored secrets and enrollment certificates stay valid.
+        <button class="button-compact decline" type="submit">Confirm</button>
+      </form></details>{{end}}
+      <details><summary class="client-state">{{if .Blocked}}Disabled{{else}}Enabled{{end}}<span aria-hidden="true" class="switch{{if not .Blocked}} on{{end}}"></span></summary>
       <form method="post" action="{{if .Blocked}}/clients/unblock{{else}}/clients/block{{end}}">
         {{template "csrf" $}}<input type="hidden" name="client" value="{{.Name}}">
-        {{if .Blocked}}Allow new enrollments only.{{else}}End all access and disable enrollment for this client. Existing certificates will stop working permanently.{{end}}
-        <button class="button-compact decline" type="submit">Confirm</button>
-      </form></details></div>
+        {{if .Blocked}}Allow new enrollments. Previous certificates stay invalid.{{else}}End access and prevent enrollment. Existing certificates will stop working permanently.{{end}}
+        <button class="button-compact decline" type="submit">{{if .Blocked}}Enable{{else}}Disable{{end}} client</button>
+      </form></details></div></details>
       {{end}}
     </div>
   {{range .Agents}}
@@ -683,7 +696,7 @@ const sessionsPageHTML = `
       {{if $.CanRevokeAll}}
       <form class="agent-end-form" method="post" action="/revoke/identity">
         {{template "csrf" $}}<input type="hidden" name="principal_id" value="{{.PrincipalID}}">
-        <button class="button-compact decline agent-delete-button" type="submit" aria-label="End Access for {{or .Label.Name .Identity.Name}}">× End Access</button>
+        <button class="revoke-x" type="submit" title="End Access for {{or .Label.Name .Identity.Name}}" aria-label="End Access for {{or .Label.Name .Identity.Name}}">{{revokeIcon}}</button>
       </form>
       {{end}}
     </div>
@@ -700,23 +713,23 @@ const sessionsPageHTML = `
               {{if .RequestID}}<a href="/approve/{{.RequestID}}">Approved Intent</a>{{else}}Approved Intent{{end}}
               {{template "lifetime" .Term.Lifetime}}
               <span class="term">{{if .Term.EndsBy}}Ends no later than {{.Term.EndsBy}} · {{end}}{{count .CachedDecisions "cached decision" "cached decisions"}}</span>
+              {{if .CanManage}}
+              <form class="revoke-form" method="post" action="/revoke/intent">
+                {{template "csrf" $}}
+                <input type="hidden" name="authority_id" value="{{.AuthorityID}}">
+                <input type="hidden" name="intent_id" value="{{.ID}}">
+                <button class="revoke-x" type="submit" title="Revoke Intent" aria-label="Revoke Intent">{{revokeIcon}}</button>
+              </form>
+              {{end}}
             </div>
             <blockquote class="intent-quote"><pre class="intent-text"><bdi>{{.Text}}</bdi></pre></blockquote>
-            {{if .CanManage}}
+            {{if and .CanManage (gt .CachedDecisions 0)}}
             <div class="intent-actions">
-              {{if gt .CachedDecisions 0}}
               <form method="post" action="/intents/clear-cache">
                 {{template "csrf" $}}
                 <input type="hidden" name="authority_id" value="{{.AuthorityID}}">
                 <input type="hidden" name="intent_id" value="{{.ID}}">
                 <button class="button-compact" type="submit">Clear Cache</button>
-              </form>
-              {{end}}
-              <form method="post" action="/revoke/intent">
-                {{template "csrf" $}}
-                <input type="hidden" name="authority_id" value="{{.AuthorityID}}">
-                <input type="hidden" name="intent_id" value="{{.ID}}">
-                <button class="button-compact decline" type="submit">Revoke Intent</button>
               </form>
             </div>
             {{end}}
@@ -807,7 +820,6 @@ const storedPageHTML = `{{define "usage"}}{{if .IsZero}}Not recorded{{else}}{{da
   </table>{{end}}
   <h2>Tokenized by Agents</h2>
   {{if .Tokenized}}
-  <p class="muted">Values are never shown. Agent descriptions are not checked. Deleting a secret ends every grant on it.</p>
   <table><thead><tr><th>Description</th><th>Reference</th><th>Last Used</th>{{if .CanDelete}}<th>Action</th>{{end}}</tr></thead>
   <tbody>{{range .Tokenized}}
     <tr><th scope="row">{{if .Description}}<q><bdi>{{.Description}}</bdi></q>{{else}}No description{{end}}</th>

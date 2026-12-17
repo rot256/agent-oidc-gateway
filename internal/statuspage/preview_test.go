@@ -93,10 +93,10 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 			}},
 		},
 		{
-			ID: "gr-a2-r1-main-m", ApprovedBy: "approver-1", ApprovedAt: base,
+			ID: "gr-a2-r1-pr", ApprovedBy: "approver-1", ApprovedAt: base,
 			ExpiresAt: base.Add(30 * time.Minute), AccessDuration: 30 * time.Minute, OwnedByActor: true,
 			ReviewPairs: []credservice.ApprovePairView{{
-				Pair:         grants.Pair{Permission: "github:merge", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "agent-oidc-gateway", Branch: "main"}},
+				Pair:         grants.Pair{Permission: "github:pull-requests:write", Target: gatewayRepo},
 				RepoFullName: "acme/agent-oidc-gateway", RepoID: 101,
 				AccessDuration: 30 * time.Minute,
 			}},

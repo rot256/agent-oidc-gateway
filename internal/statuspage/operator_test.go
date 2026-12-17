@@ -50,7 +50,10 @@ func TestOperatorActions(t *testing.T) {
 	if snap, err := svc.StatusSnapshot(t.Context()); err != nil || len(snap.Sessions) != 1 || snap.Sessions[0].Identity.Name != id {
 		t.Fatal("rename changed identity")
 	}
-	post("/agents/name", "   ")
+	rec := request("POST", "/agents/name", url.Values{"csrf_token": {extractCSRF(t, get())}, "agent_id": {id}, "name": {"   "}, "inline": {"1"}})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("inline rename returned %d", rec.Code)
+	}
 	if svc.OperatorInfo(id, "").Label != "" {
 		t.Fatal("name not removed")
 	}
