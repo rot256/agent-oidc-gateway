@@ -280,7 +280,9 @@ GitHub operation errors below describe the direct API. Native `gh` prints its ow
 | `github_proxy_operation` | Use a supported GitHub operation. |
 | `github_not_configured`, `ssh_not_configured` | Not available on this Baxter. |
 | `topic_not_found` | Unknown `bx docs` topic. |
-| `stored_missing` | No stored secret has this reference (deleted, or Baxter restarted). Ask whoever stored it, or store it again with `bx tokenize`. |
+| `stored_missing` | No stored secret has this reference. Check with whoever stored it. |
+| `tokenize_disabled` | Ask the operator to set `tokenize.encryption-key` in the SOPS configuration. |
+| `tokenize_unavailable` | Baxter could not confirm the write. Check `bx tokenize --list` before retrying and tell the operator. |
 | `tokenize_limit`, `tokenize_capacity` | Too many stored secrets. `bx tokenize --delete` unused ones. |
 | `value_too_large` | Secret over 64 KiB. |
 | `raw_size_limit` | Raw values too large for the environment or response. Use fewer at once. |

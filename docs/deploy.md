@@ -407,7 +407,21 @@ For the full agent-side setup (environment variables, wrapper symlinks, Git sign
 
 Rotating the bootstrap bearer affects new enrollment only. To retire existing enrollments for a client, advance `clients.<name>.identities-not-before` to at least its durable enrollment watermark. For a CA compromise, rotate to a fresh client CA key and keep the existing name store.
 
-Secrets agents store with `bx tokenize` are bounded to 64 MiB globally, with a per-client cap of `64 MiB / configured_clients` and a per-identity cap of 1 MiB and 64 secrets, counted over the secrets an identity stored that are not yet deleted. Like namespace enrollment shares, per-client shares are admission caps rather than reservations: if a new client is added while existing clients hold more than their new share, the new client may be refused until existing secrets are deleted. Stored secrets do not expire and survive revoking agents; delete unused ones on the owner UI's Stored secrets page (`/secrets`).
+To enable `bx tokenize`, set `tokenize.encryption-key` in the SOPS-encrypted
+config to a unique, high-entropy string. Baxter trims surrounding whitespace.
+Keep internal spaces and line breaks unchanged. An omitted or blank key
+disables new tokenization and leaves any existing file untouched. Restart
+Baxter after adding the key.
+
+Baxter stores encrypted values and metadata in `tokenized.v1` under
+`agent-identity.name-state-dir`. Keep the key, instance name and namespace
+stable while the file exists. A mismatched key or damaged file blocks unlock.
+Restore the original key or recover the file from a trusted copy. Restoring
+an older copy can bring back deleted secrets. To change the key, delete the
+stored secrets with the old key active, restart with the new key and store
+the values again. Ordinary policy changes leave the values intact.
+
+Secrets agents store with `bx tokenize` are bounded to 64 MiB globally, with a per-client cap of `64 MiB / configured_clients` and a per-identity cap of 1 MiB and 64 secrets, counted over the secrets an identity stored that are not yet deleted. Like namespace enrollment shares, per-client shares are admission caps rather than reservations: if a new client is added while existing clients hold more than their new share, the new client may be refused until existing secrets are deleted. Stored secrets survive lock, restart and agent revocation. Delete unused ones on the Credentials page (`/secrets`).
 
 Per-client active session limits (`clients.<name>.max-sessions`, default 128) reserve at least half of each client's slots for identities with approved grants (capping pending-only identities at `max-sessions / 2`) and give zero-grant SSH-only identities a separate bounded pool of `max-sessions`. Once a session enters `max-sessions`, it keeps counting against `max-sessions` until it ends rather than moving into the SSH-only pool.
 
@@ -454,4 +468,6 @@ tags did not produce a published release.
 Baxter stores human-approved intents and manual grants in an encrypted
 `approvals.v1` file under `agent-identity.name-state-dir`. Changes to the
 decrypted configuration between shutdown and startup, even formatting,
-invalidate the snapshot. Automatic grants and decision caches start empty.
+invalidate the approvals snapshot. Human grants on stored secrets also require
+the reference to exist. Automatic grants, including the creator’s initial
+grants, and decision caches start empty.

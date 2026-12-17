@@ -101,6 +101,7 @@ type memoryCore struct {
 	bearers             map[[32]byte]*derivedBearer
 	sessionsByID        map[string]*sessionState
 	active              map[string]*sessionState
+	tokenized           *tokenizedStore
 	stored              map[string]*storedSecret
 	storedBytes         int
 	storedBytesByClient map[string]int

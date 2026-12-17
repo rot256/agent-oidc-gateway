@@ -22,11 +22,15 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 const Client = "test-agent"
 const Token = "gwc_test_enrollment_fixture_0123456789________A"
 const Origin = "https://gateway.internal"
+
+// TokenizeKey is a deterministic fixture for tests that enable bx tokenize.
+var TokenizeKey = secret.New("synthetic tokenize key for tests")
 
 func Namespace(t testing.TB, now time.Time) *config.AgentIdentityConfig {
 	t.Helper()

@@ -23,6 +23,7 @@ var UILogFields = map[string][]string{
 	"config_reload_failed": {},
 	"config_reloaded":      {},
 
+	"tokenized_snapshot_write_failed":  {},
 	"approval_snapshot_write_failed":   {},
 	"approval_snapshot_removal_failed": {},
 	"approval_snapshot_rejected":       {},

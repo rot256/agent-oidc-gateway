@@ -367,6 +367,8 @@ var remoteErrors = []remoteErrorInfo{
 	{http.StatusBadGateway, errcode.ChecksForbidden, "GitHub does not let Baxter's credential read checks; it needs Checks and Commit statuses read access", false},
 	{http.StatusBadGateway, errcode.ResultTooLarge, "complete GitHub result exceeds Baxter limit", false},
 	{http.StatusServiceUnavailable, errcode.ShuttingDown, "Baxter is shutting down", false},
+	{http.StatusServiceUnavailable, errcode.TokenizeDisabled, "ask the operator to configure tokenize.encryption-key before storing secrets", false},
+	{http.StatusServiceUnavailable, errcode.TokenizeUnavailable, "Baxter could not save encrypted secrets", false},
 	{http.StatusServiceUnavailable, errcode.StoreFenced, "Baxter namespace store is fenced pending operator verification", false},
 	{http.StatusServiceUnavailable, errcode.StoreUnavailable, "Baxter namespace store is unavailable", false},
 	{http.StatusServiceUnavailable, errcode.IssuerUnavailable, "Baxter client issuer is unavailable", false},

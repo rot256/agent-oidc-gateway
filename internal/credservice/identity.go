@@ -438,9 +438,11 @@ func (c *memoryCore) revokeEveryoneLocked(reason terminalReason, now time.Time) 
 	clear(c.observedLeaves)
 }
 
-// retireAllLocked ends every identity's authority and wipes the stored
-// secrets, which live in memory only, when Baxter locks or stops.
+// retireAllLocked ends live authority and wipes decrypted secret values.
 func (c *memoryCore) retireAllLocked(reason terminalReason, now time.Time) {
+	// Retiring live sessions is not an operator revocation. Keep the last
+	// saved human decisions for the next unlock, including on an enrollment lock.
+	c.approvals = nil
 	c.revokeEveryoneLocked(reason, now)
 	c.clearAllStoredLocked()
 }

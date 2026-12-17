@@ -24,12 +24,11 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agenthttp"
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
-	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -169,18 +168,6 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 	gw := buildAWSFixtureGW(t, root)
 
 	now := time.Now().UTC()
-	nsDir := filepath.Join(root, "ns")
-	if err := os.Mkdir(nsDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	nsRep, err := namestore.Init(nsDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ca, err := agentpki.GenerateCA("tokenize-e2e CA", now.Add(-time.Hour), 365*24*time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
 	srvKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -206,13 +193,8 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 	}
 
 	cfg := &config.Config{
-		Instance: "tokenize-e2e",
-		AgentIdentity: &config.AgentIdentityConfig{
-			CACert:       string(ca.CertPEM),
-			CAKey:        string(ca.KeyPEM),
-			NameStateDir: nsDir,
-			NamespaceID:  nsRep.NamespaceID,
-		},
+		Instance:      "tokenize-e2e",
+		AgentIdentity: enrolled.Namespace(t, now),
 		Clients: map[string]config.ClientConfig{
 			"agent-client": {TokenHash: config.HashClientToken(bootstrapToken), MaxSessions: 4},
 		},
@@ -223,6 +205,7 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 		CredentialGroups: map[string][]string{"stored": {"token:redeem", "token:delete"}},
 		Access:           map[string]*config.AccessEntry{"stored": {Principals: []string{"user:alice"}}},
 	}
+	cfg.Tokenize.EncryptionKey = enrolled.TokenizeKey
 
 	var logBuf bytes.Buffer
 	audit := auditlog.New(&logBuf, 128)
@@ -413,8 +396,8 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 		t.Fatalf("bx docs tokenize: code=%d stderr=%q", code, docsErr)
 	}
 
-	// Scan every file on disk under workA, workB, and nsDir: secret must never appear.
-	for _, scanRoot := range []string{workA, workB, nsDir} {
+	// Check the workspaces and the enrollment namespace for plaintext.
+	for _, scanRoot := range []string{workA, workB, cfg.AgentIdentity.NameStateDir} {
 		err := filepath.WalkDir(scanRoot, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
 				return err

@@ -399,7 +399,7 @@ func (s *Service) ClientCAPool() *x509.CertPool {
 // UnlockRecovered with an independent final checkpoint) or if Lock() ran
 // concurrently during unlock.
 func (s *Service) Unlock(rc RuntimeConfig) error {
-	return s.activate(rc, false, nil, nil)
+	return s.activate(rc, false, nil, nil, nil)
 }
 
 // UnlockRecovered activates a restored or previously fenced namespace store
@@ -407,7 +407,7 @@ func (s *Service) Unlock(rc RuntimeConfig) error {
 // exact same writer flock that the service retains (both when opening a fresh
 // handle and when recovering an already-retained handle).
 func (s *Service) UnlockRecovered(rc RuntimeConfig, checkpoint namestore.Checkpoint) error {
-	return s.activate(rc, false, &checkpoint, nil)
+	return s.activate(rc, false, &checkpoint, nil, nil)
 }
 
 // Reload applies an updated configuration to an already-unlocked service. If
@@ -415,7 +415,7 @@ func (s *Service) UnlockRecovered(rc RuntimeConfig, checkpoint namestore.Checkpo
 // it enters the serialized commit section, activation is rejected without
 // mutating durable state or undoing the lock/newer epoch.
 func (s *Service) Reload(rc RuntimeConfig) error {
-	return s.activate(rc, true, nil, nil)
+	return s.activate(rc, true, nil, nil, nil)
 }
 
 // Issuer identifies the active CA and bounds enrollment authority.
@@ -426,12 +426,13 @@ type Issuer struct {
 }
 
 // Activate publishes enrollment and its consumer's configuration after durable
-// cutoff validation. publish runs inside the publication gate and must do no I/O.
-func (s *Service) Activate(rc RuntimeConfig, reload bool, publish func(Issuer)) error {
-	return s.activate(rc, reload, nil, publish)
+// cutoff validation. prepare may read other state under the namespace lock
+// before committing cutoffs. publish must do no I/O and cannot fail.
+func (s *Service) Activate(rc RuntimeConfig, reload bool, prepare func() error, publish func(Issuer)) error {
+	return s.activate(rc, reload, nil, prepare, publish)
 }
 
-func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestore.Checkpoint, onPublish func(Issuer)) error {
+func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestore.Checkpoint, prepare func() error, onPublish func(Issuer)) error {
 	s.mu.Lock()
 	startEpoch := s.state.epoch
 	startLockSeq := s.state.lockSeq
@@ -591,6 +592,11 @@ func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestor
 	if s.store != nil {
 		if s.isClosing() {
 			return ErrLocked
+		}
+		if prepare != nil {
+			if err := prepare(); err != nil {
+				return err
+			}
 		}
 		specs := make(map[string]namestore.ClientCutoffSpec, len(clientsCopy))
 		for name, c := range clientsCopy {

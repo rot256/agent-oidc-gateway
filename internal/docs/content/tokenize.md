@@ -1,6 +1,6 @@
 # Stored secrets
 
-`bx tokenize` stores a secret you supply in Baxter memory and returns its
+`bx tokenize` encrypts a secret you supply on Baxter and returns its
 `bxref:stored/<id>` reference. The reference is the only handle a stored
 secret has: there are no names. Every use of a stored secret goes through a
 grant on its reference, like any other permission:
@@ -101,11 +101,14 @@ on it, for every agent.
 
 ## Lifetime
 
-A stored secret belongs to no identity. It stays until it is deleted, by an
-agent under a `token:delete` grant or by the human on Baxter's Stored
-secrets page, whatever happens to the agent that stored it (its grants or
-enrollment ending, being revoked, Revoke All). It lives in Baxter memory
-only, so it is also lost when Baxter restarts or locks.
+An operator must configure `tokenize.encryption-key` before you can store a
+secret. Baxter keeps the value encrypted across locks and restarts until
+someone deletes it. An agent needs a `token:delete` grant to do that. The
+operator can also delete it on the Credentials page.
+
+After unlock or restart, Baxter rechecks unexpired human approvals. The
+automatic grants you received when storing the value end. Ask for access
+again if needed.
 
 `bx rm --all` releases your grants, including your grants on stored secrets;
 the secrets stay.

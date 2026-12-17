@@ -224,7 +224,7 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 	}
 	signer, signingPubKey := sshpolicy.ParseSigningKey(cfg.Signing.Key.Reveal())
 	published := false
-	err := m.enrollment.Activate(enroll.RuntimeConfigFromConfig(cfg), true, func(issuer enroll.Issuer) {
+	err := m.enrollment.Activate(enroll.RuntimeConfigFromConfig(cfg), true, nil, func(issuer enroll.Issuer) {
 		c.mu.Lock()
 		defer func() {
 			c.enqueuePendingAuditLocked()
@@ -288,6 +288,8 @@ func checkRestartFields(old, next *config.Config) error {
 	switch {
 	case old.Instance != next.Instance:
 		return errors.New("instance change requires restart")
+	case !old.Tokenize.StorageKey().Equal(next.Tokenize.StorageKey()):
+		return errors.New("tokenize.encryption-key change requires restart")
 	case !reflect.DeepEqual(old.Listen, next.Listen):
 		return errors.New("listen address or TLS configuration change requires restart")
 	case !reflect.DeepEqual(statusPageListener(old.StatusPage), statusPageListener(next.StatusPage)):

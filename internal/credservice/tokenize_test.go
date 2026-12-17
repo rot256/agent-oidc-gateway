@@ -33,6 +33,7 @@ const storedCanary = "StoredSecretCanary-98765\nline2 'quotes' λ\n"
 // token:delete on any stored secret.
 func storedConfig() *config.Config {
 	cfg := rawConfig()
+	cfg.Tokenize.EncryptionKey = enrolled.TokenizeKey
 	cfg.CredentialGroups["stored"] = []string{"token:redeem", "token:delete"}
 	cfg.Access["stored"] = &config.AccessEntry{Principals: []string{"user:" + concApprover}}
 	return cfg
@@ -669,48 +670,66 @@ func TestStoredSecretsSurviveRevokeAndEnrollmentEnd(t *testing.T) {
 	}
 }
 
-// Stored secrets live in memory only: locking or restarting Baxter
-// wipes them.
-func TestStoredSecretsWipedOnLockAndRestart(t *testing.T) {
-	for _, mode := range []string{"lock", "restart"} {
+func TestStoredSecretsRestoredWithoutAutomaticGrants(t *testing.T) {
+	for _, mode := range []string{"lock", "restart", "expired", "revoked"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				cfg := enrolled.Config(t, storedConfig(), time.Now())
+				cfg := storedConfig()
+				cfg.Access["stored"].Lifetimes = config.LifetimeBounds{Idle: new(config.Lifetime(10 * time.Minute))}
 				m, c := reloadTestCore(t, cfg)
-				p, _ := enrollTestPeer(t, m)
-				id, _ := storeSecret(t, m, p, "ephemeral-secret-canary", "")
+				creator, owner := enrollTestPeer(t, m)
+				reader, _ := enrollTestPeer(t, m)
+				id, ref := storeSecret(t, m, creator, storedCanary, "fixture description")
+				sub := rawRequest(t, m, reader, fmt.Sprintf(`{"permission":"token:redeem","target":%q}`, ref.Ref), http.StatusOK)
+				human := approveRequest(t, m, sub.PendingID)
 				c.mu.Lock()
-				rawBuf := c.stored[id].value
+				raw, key := c.stored[id].value, &c.tokenized.key
 				c.mu.Unlock()
 
-				wantStatus := http.StatusServiceUnavailable
-				switch mode {
-				case "lock":
+				if mode == "revoked" {
+					if _, err := m.RevokeAll(t.Context(), concApprover, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if mode == "lock" {
 					m.enrollment.Lock()
-				case "restart":
-					if err := m.Close(); err != nil {
-						t.Fatal(err)
-					}
-					restarted, err := NewUnlocked(cfg, nil)
-					if err != nil {
-						t.Fatal(err)
-					}
-					defer restarted.Close()
-					m = restarted
-					wantStatus = http.StatusNotFound
+					redeemStoredProblem(t, m, creator, id, http.StatusServiceUnavailable)
 				}
-				for _, b := range rawBuf {
-					if b != 0 {
-						t.Fatalf("%s did not zero stored secret bytes", mode)
-					}
+				if err := m.Close(); err != nil {
+					t.Fatal(err)
 				}
-				c.mu.Lock()
-				used, left := c.storedBytes, len(c.stored)
-				c.mu.Unlock()
-				if used != 0 || left != 0 {
-					t.Fatalf("%s left %d secrets, %d bytes", mode, left, used)
+				if !bytes.Equal(raw, make([]byte, len(raw))) || *key != [32]byte{} || c.storedBytes != 0 || len(c.stored) != 0 {
+					t.Fatal("retained decrypted values or working key")
 				}
-				redeemStoredProblem(t, m, p, id, wantStatus)
+				if mode == "expired" {
+					time.Sleep(11 * time.Minute)
+				}
+				restarted, err := NewUnlocked(cfg, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer restarted.Close()
+				view := listStored(t, restarted, creator)
+				if len(view) != 1 || view[0].Ref != ref.Ref || view[0].Description != "fixture description" || view[0].StoredBy != owner.principal().Name() {
+					t.Fatal("lost the stored reference or its metadata")
+				}
+				rc := restarted.core
+				rc.mu.Lock()
+				usage, total, client := rc.storedByCreator[owner.ID()], rc.storedBytes, rc.storedBytesByClient[enrolled.Client]
+				rc.mu.Unlock()
+				if usage != (storedUsage{1, len(storedCanary)}) || total != usage.bytes || client != total {
+					t.Fatal("did not rebuild the per-identity, client and total budgets")
+				}
+				requireStoredNeed(t, redeemStoredProblem(t, restarted, creator, id, http.StatusForbidden), secretpolicy.PermTokenRedeem, id)
+				requireStoredNeed(t, controlProblem(t, deleteStored(restarted, t.Context(), creator, id), http.StatusForbidden), secretpolicy.PermTokenDelete, id)
+				if mode == "revoked" || mode == "expired" {
+					redeemStoredProblem(t, restarted, reader, id, http.StatusForbidden)
+					return
+				}
+				grants := storedGrantTerms(t, restarted, reader)
+				if len(grants) != 1 || grants["token:redeem "+ref.Ref].GrantID != human.GrantID || redeemStored(t, restarted, reader, id) != storedCanary {
+					t.Fatal("did not restore exactly the live human approval")
+				}
 			})
 		})
 	}
@@ -1110,6 +1129,7 @@ func TestStoredApprovalFreeRuleGrantsInstantly(t *testing.T) {
 	}
 	cfg.Agent.HTTPSOrigin = enrolled.Origin
 	cfg.Cloudflare = nil // no upstream in this test
+	cfg.Tokenize.EncryptionKey = enrolled.TokenizeKey
 	log := auditlog.New(io.Discard, 200)
 	m, err := newTestManager(t, enrolled.Config(t, cfg, time.Now()), log)
 	if err != nil {

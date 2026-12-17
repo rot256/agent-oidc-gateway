@@ -331,15 +331,13 @@ lifetimes:
 # requests:
 #   expiry: 24h
 
-# Optional terms of the token:redeem and token:delete grants bx tokenize
-# gives the agent that stores a secret, without approval (same keys as
-# lifetimes). Defaults: idle 30d, restarted by each redemption, so a secret
-# the agent keeps using stays usable and one it stops using does not keep a
-# grant; max is Baxter-wide lifetimes.max (only the 365d limit while
-# that is unset). An idle at or above the max makes the grants fixed. Once
-# they end, the agent asks with bx add and a human approves, like anyone
-# else. The secret itself stays until it is deleted.
+# To enable bx tokenize, put a unique high-entropy string in this SOPS
+# configuration. Baxter trims surrounding whitespace. Keep the same key
+# across restarts. A missing or blank key disables new tokenization.
+# The optional lifetimes apply to the creator's initial redeem and delete
+# grants. They end on lock or restart. The encrypted values survive.
 # tokenize:
+#   encryption-key: REPLACE_ME
 #   lifetimes:
 #     idle: 30d
 #     max: 90d

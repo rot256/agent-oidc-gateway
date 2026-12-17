@@ -27,7 +27,7 @@ Run `bx docs <topic>` to read any topic below:
 - `cloudflare` ([/gw/v1/docs/cloudflare](/gw/v1/docs/cloudflare)) — run Cloudflare's `cf` CLI with `bx cf`, and other Cloudflare clients with `bx run`.
 - `bearers` ([/gw/v1/docs/bearers](/gw/v1/docs/bearers)) — use forwarding and project bearers via `bx run` or the bearer HTTP routes.
 - `raw` ([/gw/v1/docs/raw](/gw/v1/docs/raw)) — request and redeem raw secrets into child environments with `bx run`.
-- `tokenize` ([/gw/v1/docs/tokenize](/gw/v1/docs/tokenize)) — store agent-supplied secrets in Baxter memory with `bx tokenize`, share them by approval with `token:redeem` and `token:delete`, and redeem them with `bx run`.
+- `tokenize` ([/gw/v1/docs/tokenize](/gw/v1/docs/tokenize)) — store encrypted agent-supplied secrets on Baxter with `bx tokenize`, share them by approval with `token:redeem` and `token:delete`, and redeem them with `bx run`.
 - `logs` ([/gw/v1/docs/logs](/gw/v1/docs/logs)) — read Baxter's log of the last 24 hours with `bx logs` (needs a `gateway:logs` grant).
 
 When `bx` is invoked through a symlink named `aws`, `cf`, `gh`, `git`, `hcloud`,

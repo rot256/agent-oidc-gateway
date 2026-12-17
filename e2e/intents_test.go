@@ -550,6 +550,7 @@ clients:
 		issuer,
 		jevEndpoint,
 		config.HashClientToken(enrolled.Token)) + enrolled.YAML(ca)
+	plain += "\ntokenize:\n  encryption-key: " + enrolled.TokenizeKey.Reveal() + "\n"
 
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatalf("ParseStrict intent stored config: %v\n%s", err, plain)

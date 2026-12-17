@@ -18,7 +18,7 @@ import (
 
 const (
 	// RouteTokenize is the mTLS-authenticated route for storing and deleting
-	// agent-supplied in-memory secrets.
+	// agent-supplied encrypted secrets.
 	RouteTokenize = "/gw/v1/tokenize"
 
 	maxTokenizeResponseBytes = 16 << 10
@@ -63,7 +63,7 @@ func ParseStoredReference(input string) (string, error) {
 	return secretpolicy.ParseStoredRef(input)
 }
 
-// Tokenize stores value in Baxter memory with an optional display-only
+// Tokenize stores value encrypted on Baxter with an optional display-only
 // description and returns its bxref:stored/<id> reference. The request uses
 // a single-use HTTP/1.1 connection without retries.
 func (s *GatewaySession) Tokenize(ctx context.Context, value, description string) (TokenizeResult, error) {
