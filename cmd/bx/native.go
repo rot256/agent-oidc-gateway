@@ -162,17 +162,17 @@ func withIncrementedWrapDepth(environ []string) ([]string, error) {
 }
 
 func execNativeTool(path, tool string, args, environ []string, stderr io.Writer) exitCode {
-	return runNativeWithRelay(path, tool, args, environ, stderr, nil)
+	return runNativeWithRelay(path, tool, args, environ, stderr, nil, false)
 }
 
-func runNativeWithRelay(path, tool string, args, environ []string, stderr io.Writer, relay *gwclient.ToolRelay) exitCode {
+func runNativeWithRelay(path, tool string, args, environ []string, stderr io.Writer, relay *gwclient.ToolRelay, keep bool) exitCode {
 	nextEnv, err := withIncrementedWrapDepth(environ)
 	if err != nil {
 		fmt.Fprintf(stderr, "bx %s: %s\n", tool, err)
 		return exitError
 	}
 	argv := append([]string{tool}, args...)
-	if relay != nil && relay.Active() {
+	if keep || relay.Active() {
 		return runWithRelay([]string{path}, exitNotFound, argv, nextEnv, stderr, relay)
 	}
 	code := execProgram(path, argv, nextEnv)

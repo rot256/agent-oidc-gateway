@@ -59,5 +59,5 @@ func runHCloud(ctx context.Context, args []string, opts gwclient.SessionOptions,
 	if err := ctx.Err(); err != nil {
 		return launchFailure(stderr, "bx hcloud", err)
 	}
-	return runNativeWithRelay(path, "hcloud", args, wiring.Environ(os.Environ()), stderr, &relay)
+	return runNativeWithRelay(path, "hcloud", args, wiring.Environ(os.Environ()), stderr, &relay, gwclient.MaintainExisting(ctx, opts))
 }

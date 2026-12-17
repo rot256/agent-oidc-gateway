@@ -144,12 +144,16 @@ bx status   # grants and requests
   Without a token it fails with the usual "not enrolled" error.
 - `bx init` generates an ML-DSA-65 key locally, enrolls, and stores the key,
   recorded origin, and a short-lived client certificate in the state directory.
-  Certificates last six hours by default. On the first use after 15 minutes,
-  `bx` generates a new key and requests a certificate over mutual TLS.
-  It saves the pair before using it. The first authenticated request with the
-  replacement retires the previous key, including on existing connections.
-  The agent keeps its identity, current grants and intent.
-- **Idle workspaces.** Rotation runs only when `bx` contacts Baxter. Once the
+  Certificates last six hours by default. After 15 minutes, the next command
+  that uses the identity generates a new key and requests a certificate over
+  mutual TLS. A running command also renews at that deadline. For example,
+  `bx run make` keeps an existing identity alive during a long build. The timer
+  stops when the command exits. It cannot enroll or switch identities.
+  The first authenticated request with the replacement retires the previous
+  key, including on existing connections. The agent keeps its identity,
+  current grants and intent. An open SSH stream still ends by the expiry of
+  the certificate it presented when it connected.
+- **Idle workspaces.** Between commands there is no timer. Once the
   certificate expires, the workspace needs a new enrollment. The same applies
   at `enrollment_expires_at` (shown by `bx caps --full` and `bx status`).
   An old backup can still authenticate until its key is retired or expires.

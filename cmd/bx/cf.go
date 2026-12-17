@@ -44,5 +44,5 @@ func runCF(ctx context.Context, args []string, opts gwclient.SessionOptions, std
 	if err := ctx.Err(); err != nil {
 		return launchFailure(stderr, "bx cf", err)
 	}
-	return runNativeWithRelay(path, "cf", args, env, stderr, &relay)
+	return runNativeWithRelay(path, "cf", args, env, stderr, &relay, gwclient.MaintainExisting(ctx, opts))
 }

@@ -43,6 +43,7 @@ func runSCP(ctx context.Context, args []string, opts cliOptions) exitCode {
 		return launchFailure(opts.stderr, "bx scp", err)
 	}
 	argv := append([]string{"scp", "-S", bridge}, args...)
+	gwclient.MaintainExisting(ctx, opts.sessionOptions())
 	code, sig, started := superviseWithSignals([]string{path}, exitNotFound, argv, env, true)
 	if !started {
 		return runExecFailure(opts.stderr, code)

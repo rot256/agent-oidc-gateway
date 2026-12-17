@@ -52,7 +52,7 @@ func runSSH(ctx context.Context, args []string, opts cliOptions) exitCode {
 	}
 	switch inv.Action {
 	case gwclient.SSHActionNative:
-		return execNativeSSH(args, opts.getenv, opts.stderr)
+		return execNativeSSH(args, opts.getenv, opts.stderr, gwclient.MaintainExisting(ctx, opts.sessionOptions()))
 
 	case gwclient.SSHActionError:
 		fmt.Fprintf(opts.stderr, "bx ssh: %s\n", gwclient.SanitizeDisplayText(inv.Err.Error()))
@@ -122,7 +122,7 @@ func runSSH(ctx context.Context, args []string, opts cliOptions) exitCode {
 	}
 }
 
-func execNativeSSH(args []string, getenv gwclient.GetenvFunc, stderr io.Writer) exitCode {
+func execNativeSSH(args []string, getenv gwclient.GetenvFunc, stderr io.Writer, keep bool) exitCode {
 	if err := checkWrapDepth(getenv); err != nil {
 		fmt.Fprintf(stderr, "bx ssh: %s\n", err)
 		return exitSSHError
@@ -140,6 +140,9 @@ func execNativeSSH(args []string, getenv gwclient.GetenvFunc, stderr io.Writer) 
 	if err != nil {
 		fmt.Fprintf(stderr, "bx ssh: %s\n", err)
 		return exitSSHError
+	}
+	if keep {
+		return runWithRelay([]string{path}, exitNotFound, append([]string{"ssh"}, args...), nextEnv, stderr, nil)
 	}
 	if code := execProgram(path, append([]string{"ssh"}, args...), nextEnv); code == exitNotFound {
 		fmt.Fprintln(stderr, "bx ssh: ssh not found")

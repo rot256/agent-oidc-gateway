@@ -89,6 +89,7 @@ func runGitHubNative(ctx context.Context, command string, argv []string, opts cl
 	if err := ctx.Err(); err != nil {
 		return launchFailure(opts.stderr, command, err)
 	}
+	gwclient.MaintainExisting(ctx, opts.sessionOptions())
 	code, sig, started := superviseChild(paths, status, argv, env, proxy.ChildFiles()...)
 	cleanupProxy()
 	if !started {
