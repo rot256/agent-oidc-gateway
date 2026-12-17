@@ -30,24 +30,24 @@ import (
 
 	"github.com/quic-go/quic-go/http3"
 
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
+	"github.com/zksecurity/baxter/internal/testfixture/quictest"
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/namestore"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/aws"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/credservice"
+	"github.com/zksecurity/baxter/internal/enrollproto"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/hcloudproxy/hetznerpolicy"
+	"github.com/zksecurity/baxter/internal/namestore"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/sshgw/sshpolicy"
+	"github.com/zksecurity/baxter/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/tokenproxy/secretpolicy"
 )
 
 func TestSanitizeDisplayAndMultilineAndCapabilities(t *testing.T) {

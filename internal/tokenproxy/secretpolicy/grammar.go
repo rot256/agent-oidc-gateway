@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/zksecurity/baxter/internal/grants/grantval"
 )
 
 // ParseRawTarget accepts an exact secret name, never an origin or wildcard.

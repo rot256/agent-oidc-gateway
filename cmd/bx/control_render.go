@@ -11,9 +11,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/rot256/agent-oidc-gateway/internal/gitident"
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/gitident"
+	"github.com/zksecurity/baxter/internal/grants/grantval"
+	"github.com/zksecurity/baxter/internal/gwclient"
 )
 
 func printControlAPIError(stderr io.Writer, prefix string, err error, isRequestSubmission bool) {

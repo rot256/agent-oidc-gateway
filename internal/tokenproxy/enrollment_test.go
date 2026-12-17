@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/bearer"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/bearer"
+	"github.com/zksecurity/baxter/internal/credservice"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
 )
 
 type fixtureGrant struct {

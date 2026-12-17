@@ -9,9 +9,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/zksecurity/baxter/internal/credservice"
+	api "github.com/zksecurity/baxter/internal/github/githubapi"
+	"github.com/zksecurity/baxter/internal/grants"
 )
 
 func linkedIssueNode(repo string, number int) map[string]any {

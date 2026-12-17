@@ -12,9 +12,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/idp"
-	"github.com/rot256/agent-oidc-gateway/internal/requestid"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
+	"github.com/zksecurity/baxter/internal/idp"
+	"github.com/zksecurity/baxter/internal/requestid"
+	"github.com/zksecurity/baxter/internal/testfixture/statusform"
 )
 
 // Auth is an in-process statuspage.UIAuthClient fake that verifies PKCE,

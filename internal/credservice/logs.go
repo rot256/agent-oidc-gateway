@@ -7,10 +7,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
+	"github.com/zksecurity/baxter/internal/auditlog/logpolicy"
+	"github.com/zksecurity/baxter/internal/enrollproto"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/gwcompat"
 )
 
 const routeLogs = "/gw/v1/logs"

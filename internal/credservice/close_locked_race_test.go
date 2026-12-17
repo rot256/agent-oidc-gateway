@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
 )
 
 // Close on a manager that is still locked, and Close racing Unlock. Helpers

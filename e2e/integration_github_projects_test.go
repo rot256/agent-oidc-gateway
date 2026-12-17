@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+	api "github.com/zksecurity/baxter/internal/github/githubapi"
 )
 
 // integrationProjects answers Baxter's GitHub Projects (v2) queries

@@ -5,7 +5,7 @@ package logpolicy
 import (
 	"fmt"
 
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/zksecurity/baxter/internal/grants/grantval"
 )
 
 // PermLogs is the permission to read Baxter's log of the last 24 hours:

@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/strictjson"
 )
 
 const openAISystemPrompt = "You are a permission decider for Baxter. " +

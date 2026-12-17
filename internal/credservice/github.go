@@ -4,17 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/zksecurity/baxter/internal/aws"
 	"log/slog"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/grants"
 )
 
 // RepositoryCause is the closed set of reasons Baxter cannot use a

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
-	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
+	"github.com/zksecurity/baxter/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/strictjson"
 )
 
 func TestCapabilitiesReviewEmptyOutputAndStanding(t *testing.T) {

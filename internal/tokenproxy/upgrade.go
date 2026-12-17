@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/credservice"
 )
 
 const webSocketProtocol = "websocket"

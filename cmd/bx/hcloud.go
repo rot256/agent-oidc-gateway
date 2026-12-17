@@ -8,7 +8,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/gwclient"
 )
 
 const hcloudHelpHint = "for help, run plain `hcloud <args>` (no Baxter needed)"

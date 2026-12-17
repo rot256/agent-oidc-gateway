@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/ghproxy/wire"
+	"github.com/zksecurity/baxter/internal/gwclient"
 )
 
 const (

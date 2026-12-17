@@ -26,20 +26,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/testfixture/quictest"
+	"github.com/zksecurity/baxter/internal/testfixture/sshtest"
+	"github.com/zksecurity/baxter/internal/tlsutil"
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/enroll"
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
-	"github.com/rot256/agent-oidc-gateway/internal/namestore"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/oracletools"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/wsguard"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/aws"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/enroll"
+	"github.com/zksecurity/baxter/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/namestore"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/testfixture/oracletools"
+	"github.com/zksecurity/baxter/internal/testfixture/wsguard"
 	"golang.org/x/sys/unix"
 )
 
@@ -529,7 +529,7 @@ func buildAWSFixtureGW(t *testing.T, root string) string {
 func buildOutdatedFixtureGW(t *testing.T, path string) string {
 	t.Helper()
 	return cachedOutdatedFixtureGW.linkTo(t, path, "-ldflags",
-		"-X github.com/rot256/agent-oidc-gateway/internal/buildinfo.releaseVersion=v0.1.0")
+		"-X github.com/zksecurity/baxter/internal/buildinfo.releaseVersion=v0.1.0")
 }
 
 func (bin *fixtureGWBinary) linkTo(t *testing.T, dst string, buildFlags ...string) string {

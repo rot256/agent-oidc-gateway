@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/zksecurity/baxter/internal/aws"
 	"golang.org/x/sys/unix"
 )
 

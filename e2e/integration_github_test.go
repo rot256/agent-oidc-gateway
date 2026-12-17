@@ -19,11 +19,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubactions"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubscopes"
+	"github.com/zksecurity/baxter/internal/config"
+	api "github.com/zksecurity/baxter/internal/github/githubapi"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/testfixture/githubactions"
+	"github.com/zksecurity/baxter/internal/testfixture/githubscopes"
 )
 
 const (

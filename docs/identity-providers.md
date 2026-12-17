@@ -42,8 +42,8 @@ deployed release tag or commit SHA.
 
 ```json
 {
-  "logoUrl": "https://raw.githubusercontent.com/rot256/agent-oidc-gateway/<ref>/resources/baxter.svg",
-  "darkLogoUrl": "https://raw.githubusercontent.com/rot256/agent-oidc-gateway/<ref>/resources/baxter-dark.svg"
+  "logoUrl": "https://raw.githubusercontent.com/zksecurity/baxter/<ref>/resources/baxter.svg",
+  "darkLogoUrl": "https://raw.githubusercontent.com/zksecurity/baxter/<ref>/resources/baxter-dark.svg"
 }
 ```
 

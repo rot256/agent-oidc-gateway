@@ -6,14 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/auditlog"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/hcloudproxy/hetznerpolicy"
 )
 
 type dnsGrant struct {

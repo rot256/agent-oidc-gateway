@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/zksecurity/baxter/internal/secret"
 )
 
 // The repository lookup runs before every GitHub operation, so it is often

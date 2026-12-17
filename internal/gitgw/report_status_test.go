@@ -17,8 +17,8 @@ import (
 	"testing/iotest"
 	"unicode/utf8"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/sshgw"
 )
 
 func testSideBandPkt(band byte, payload string) string {

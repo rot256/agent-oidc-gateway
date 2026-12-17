@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/zksecurity/baxter/internal/credservice"
 )
 
 // Policy denials use Hetzner's JSON error shape so hcloud prints the

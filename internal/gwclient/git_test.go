@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
+	"github.com/zksecurity/baxter/internal/gitgw"
 )
 
 func TestIsReservedAliasToken(t *testing.T) {

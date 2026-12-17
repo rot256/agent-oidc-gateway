@@ -38,8 +38,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentname"
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/agentname"
+	"github.com/zksecurity/baxter/internal/agentpki"
 )
 
 const (

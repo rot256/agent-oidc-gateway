@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	gwskill "github.com/rot256/agent-oidc-gateway/skill"
+	gwskill "github.com/zksecurity/baxter/skill"
 )
 
 // Errors from bx skill install. The target directory is replaced only when

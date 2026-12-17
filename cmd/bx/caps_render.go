@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/gwclient"
 )
 
 // capsSummary is the JSON form of plain `bx caps`: the capabilities the

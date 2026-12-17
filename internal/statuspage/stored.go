@@ -6,9 +6,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
+	"github.com/zksecurity/baxter/internal/config/cfgval"
+	"github.com/zksecurity/baxter/internal/credservice"
+	"github.com/zksecurity/baxter/internal/tokenproxy/secretpolicy"
 )
 
 type storedViewData struct {

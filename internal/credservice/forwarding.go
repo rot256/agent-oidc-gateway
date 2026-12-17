@@ -6,10 +6,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/bearer"
-	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
+	"github.com/zksecurity/baxter/internal/bearer"
+	"github.com/zksecurity/baxter/internal/cloudflare"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/tokenproxy/secretpolicy"
 )
 
 // AuthorizeForwardingGrant checks a forwarding pair for an identity. An empty

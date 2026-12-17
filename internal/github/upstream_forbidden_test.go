@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"testing"
 
-	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	api "github.com/zksecurity/baxter/internal/github/githubapi"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
 )
 
 // GitHub refusals reach the agent as typed errors: a REST 403 that is not

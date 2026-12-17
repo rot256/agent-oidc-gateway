@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/zksecurity/baxter/internal/credservice"
 )
 
 func TestApprovalResultMarks(t *testing.T) {

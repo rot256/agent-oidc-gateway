@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/enroll"
-	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/zksecurity/baxter/internal/enroll"
+	"github.com/zksecurity/baxter/internal/namestore"
 )
 
 // OperatorInfo is presentation-only metadata. It is intentionally separate

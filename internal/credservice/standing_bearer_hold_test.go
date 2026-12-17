@@ -6,8 +6,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/bearer"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/bearer"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
 )
 
 // A project-wide Hetzner bearer uses every standing record of its project,

@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/zksecurity/baxter/internal/hcloudproxy/hetznerpolicy"
 )
 
 const maxJSONNestingDepth = 64

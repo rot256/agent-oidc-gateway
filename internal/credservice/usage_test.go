@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"github.com/zksecurity/baxter/internal/config/cfgval"
 )
 
 func TestCredentialUsageIsBoundedAndSurvivesReload(t *testing.T) {

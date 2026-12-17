@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/github/githubapi"
 )
 
 type httpRoundTripFunc func(*http.Request) (*http.Response, error)

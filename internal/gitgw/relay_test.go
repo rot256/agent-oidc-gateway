@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+	"github.com/zksecurity/baxter/internal/sshgw"
 )
 
 func TestRelayFetchClonePushAndStaleRef(t *testing.T) {

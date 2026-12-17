@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/zksecurity/baxter/internal/secret"
 )
 
 func TestValidateCommitIdentity(t *testing.T) {

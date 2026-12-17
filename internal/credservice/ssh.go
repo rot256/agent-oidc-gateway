@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/zksecurity/baxter/internal/gwcompat"
+	"github.com/zksecurity/baxter/internal/sshgw/sshpolicy"
 )
 
 // SSHSession pins the authority generation for one live operation. The

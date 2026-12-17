@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/credservice"
+	api "github.com/zksecurity/baxter/internal/github/githubapi"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
 )
 
 func (s *Service) CIRunView(ctx context.Context, identity credservice.Identity, in api.CIRunViewInput) (*api.CIRunViewResult, error) {

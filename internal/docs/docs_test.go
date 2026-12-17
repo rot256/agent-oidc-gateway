@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/docs"
+	"github.com/zksecurity/baxter/internal/docs"
 )
 
 func TestTopicsGWFirstAndNoRemovedCommands(t *testing.T) {

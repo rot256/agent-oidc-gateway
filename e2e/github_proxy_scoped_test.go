@@ -21,16 +21,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/decider"
-	"github.com/rot256/agent-oidc-gateway/internal/ghproxy"
-	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/policy"
-	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/vektah/gqlparser/v2/ast"
 	"github.com/vektah/gqlparser/v2/parser"
+	"github.com/zksecurity/baxter/internal/decider"
+	"github.com/zksecurity/baxter/internal/ghproxy"
+	"github.com/zksecurity/baxter/internal/ghproxy/policy"
+	"github.com/zksecurity/baxter/internal/ghproxy/wire"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
 )
 
 func TestNativeGitHubScopedCommands(t *testing.T) {

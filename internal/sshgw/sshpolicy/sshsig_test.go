@@ -24,7 +24,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/zksecurity/baxter/internal/secret"
 
 	"golang.org/x/crypto/ssh"
 )

@@ -2,8 +2,8 @@
 package githubapi
 
 import (
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/strictjson"
 )
 
 const (

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/docs"
+	"github.com/zksecurity/baxter/internal/docs"
 )
 
 // TestLifetimeDocsDescribeRuleLifetimes checks what the skill, bx docs, gw

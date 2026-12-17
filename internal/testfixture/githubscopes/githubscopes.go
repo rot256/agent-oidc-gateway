@@ -21,7 +21,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
 )
 
 // Scope lists of the classic tokens the tests model.

@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/testfixture/agekey"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
 )
 
 // TestLocalE2EZeroExternalConnections runs the default local e2e lifecycle

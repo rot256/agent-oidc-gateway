@@ -16,10 +16,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/policy"
-	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
 	"github.com/vektah/gqlparser/v2/ast"
 	"github.com/vektah/gqlparser/v2/parser"
+	"github.com/zksecurity/baxter/internal/ghproxy/policy"
+	"github.com/zksecurity/baxter/internal/ghproxy/wire"
 )
 
 // Record structure only. Never dump raw headers, mutation inputs or response bodies.

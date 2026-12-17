@@ -3,7 +3,7 @@ package config
 import (
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/zksecurity/baxter/internal/grants"
 )
 
 // TestParseCredentialRuleProjects parses github:projects rules, including

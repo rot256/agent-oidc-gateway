@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/agentpki"
 )
 
 // denied lists words that must never appear in either list: words that are

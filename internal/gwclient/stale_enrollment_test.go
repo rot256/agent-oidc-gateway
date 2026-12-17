@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/agentpki"
 )
 
 // TestRotatedClientCAReportsRejectedEnrollment: after Baxter's client

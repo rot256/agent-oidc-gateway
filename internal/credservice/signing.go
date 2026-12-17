@@ -5,8 +5,8 @@ import (
 	"io"
 	"sync"
 
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/sshgw/sshpolicy"
 )
 
 // SignResult is an armored SSHSIG and its authorizing grant.

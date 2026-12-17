@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
+	"github.com/zksecurity/baxter/internal/errcode"
 )
 
 func TestRemoteErrorCodesAllRegistered(t *testing.T) {

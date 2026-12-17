@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/zksecurity/baxter/internal/credservice"
 )
 
 func TestStorageBoxClassesPermissionsAndLabels(t *testing.T) {

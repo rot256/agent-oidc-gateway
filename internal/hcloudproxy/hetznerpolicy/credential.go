@@ -5,8 +5,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/zksecurity/baxter/internal/grants/grantval"
+	"github.com/zksecurity/baxter/internal/secret"
 )
 
 // CatalogProjects maps the configured projects to their reserved scope

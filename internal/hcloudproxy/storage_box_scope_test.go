@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/zksecurity/baxter/internal/credservice"
 )
 
 const hz = "/hetzner/staging/v1"

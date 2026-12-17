@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+	"github.com/zksecurity/baxter/internal/github/githubapi"
 )
 
 func TestValidateListAndRunFilters(t *testing.T) {

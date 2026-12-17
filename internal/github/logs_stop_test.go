@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+	"github.com/zksecurity/baxter/internal/credservice"
+	"github.com/zksecurity/baxter/internal/errcode"
+	api "github.com/zksecurity/baxter/internal/github/githubapi"
 )
 
 // gh 2.107.0 reads each log through go-gh's sanitizer, which fails at an

@@ -35,24 +35,24 @@ import (
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
-	"github.com/rot256/agent-oidc-gateway/internal/bearer"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	ghsvc "github.com/rot256/agent-oidc-gateway/internal/github"
-	"github.com/rot256/agent-oidc-gateway/internal/idp"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
-	stsfake "github.com/rot256/agent-oidc-gateway/internal/testfixture/sts"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/aws"
+	"github.com/zksecurity/baxter/internal/bearer"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/credservice"
+	ghsvc "github.com/zksecurity/baxter/internal/github"
+	"github.com/zksecurity/baxter/internal/idp"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/testfixture/agekey"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
+	stsfake "github.com/zksecurity/baxter/internal/testfixture/sts"
+	"github.com/zksecurity/baxter/internal/tokenproxy"
+	"github.com/zksecurity/baxter/internal/tokenproxy/secretpolicy"
 )
 
 const (
-	gatewayModulePrefix  = "github.com/rot256/agent-oidc-gateway/"
+	gatewayModulePrefix  = "github.com/zksecurity/baxter/"
 	auditlogImportPath   = gatewayModulePrefix + "internal/auditlog"
 	stdlibSlogImportPath = "log/slog"
 )
@@ -1283,8 +1283,8 @@ const ExportedEvent = "cross_pkg_const_event"
 
 import (
 	"context"
-	al "github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/events"
+	al "github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/events"
 )
 
 type engine struct {

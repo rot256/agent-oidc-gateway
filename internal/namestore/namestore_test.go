@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentname"
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/agentname"
+	"github.com/zksecurity/baxter/internal/agentpki"
 )
 
 // WithMaxGlobalSlugs overrides the namespace slug cap (for fast tests).

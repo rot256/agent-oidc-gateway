@@ -30,8 +30,8 @@ v0.5 client cannot contact a v0.6 server to receive an upgrade message.
 Build from source with Go 1.27.5 or newer, as required by `go.mod`.
 
 ```sh
-git clone https://github.com/rot256/agent-oidc-gateway.git
-cd agent-oidc-gateway
+git clone https://github.com/zksecurity/baxter.git
+cd baxter
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o baxter ./cmd/baxter
 install -m 0755 baxter /usr/local/bin/baxter
 ```
@@ -54,9 +54,13 @@ store and with the downloaded Sigstore bundle. They then verify the Baxter
 binary against the checksum for the selected architecture and install it.
 
 ```sh
-REPO_URL=https://github.com/rot256/agent-oidc-gateway
+REPO_URL=https://github.com/zksecurity/baxter
 REPO=${REPO_URL#https://github.com/}
 TAG=vX.Y.Z # replace with a published signed release
+SIGNER=$REPO
+case "$TAG" in
+  v0.5.0|v0.6.0) SIGNER=rot256/agent-oidc-gateway ;;
+esac
 ARCH=amd64 # or arm64
 (
   set -eu
@@ -66,13 +70,13 @@ ARCH=amd64 # or arm64
 
   gh attestation verify SHA256SUMS \
     --repo "$REPO" \
-    --signer-workflow "$REPO/.github/workflows/release.yml" \
+    --signer-workflow "$SIGNER/.github/workflows/release.yml" \
     --source-ref "refs/tags/$TAG" \
     --deny-self-hosted-runners
 
   cosign verify-blob-attestation \
     --bundle "$BUNDLE" \
-    --certificate-identity "$REPO_URL/.github/workflows/release.yml@refs/tags/$TAG" \
+    --certificate-identity "https://github.com/$SIGNER/.github/workflows/release.yml@refs/tags/$TAG" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     --type slsaprovenance1 \
     SHA256SUMS
@@ -111,7 +115,7 @@ Each release from v0.5.0 on ships `bx` as `bx_<tag>_linux_<arch>.tar.gz`
 (`amd64` or `arm64`), which holds the `bx` binary,
 the default skill in `skill/` and the alternative intent-first skill in
 `skill-intent-first/`. The commands below verify the download and install
-`bx` and the selected skill. Set `REPO_URL`, `REPO` and `TAG` as above, choose
+`bx` and the selected skill. Set `REPO`, `TAG` and `SIGNER` as above, choose
 `ARCH` for the target host, and set `SKILL_DIR` to the skill directory.
 
 ```sh
@@ -128,7 +132,7 @@ BIN_DIR="/usr/local/bin"
   gh release download "$TAG" --repo "$REPO" --dir "$tmp" \
     -p "$tgz" -p "$sums" -p "$bundle"
   cosign verify-blob-attestation --bundle "$tmp/$bundle" \
-    --certificate-identity "$REPO_URL/.github/workflows/release.yml@refs/tags/$TAG" \
+    --certificate-identity "https://github.com/$SIGNER/.github/workflows/release.yml@refs/tags/$TAG" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     --type slsaprovenance1 "$tmp/$sums"
   (cd "$tmp" && sha256sum -c --strict --ignore-missing "$sums")

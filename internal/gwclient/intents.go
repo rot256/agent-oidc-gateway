@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
+	"github.com/zksecurity/baxter/internal/errcode"
 )
 
 const (

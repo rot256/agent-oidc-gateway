@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"github.com/zksecurity/baxter/internal/config/cfgval"
 )
 
 const statusPageKeyLine = "  key: /etc/baxter/certs/ui.example.internal.key\n"

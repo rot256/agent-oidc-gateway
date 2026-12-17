@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
-	"github.com/rot256/agent-oidc-gateway/internal/localproxy"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/wsguard"
+	"github.com/zksecurity/baxter/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/localproxy"
+	"github.com/zksecurity/baxter/internal/testfixture/wsguard"
 	"golang.org/x/sys/unix"
 )
 

@@ -15,9 +15,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
-	"github.com/rot256/agent-oidc-gateway/internal/termtext"
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/gitgw"
+	"github.com/zksecurity/baxter/internal/termtext"
+	"github.com/zksecurity/baxter/internal/tlsutil"
 )
 
 func isDisplaySafeRune(r rune) bool {

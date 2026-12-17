@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/logtext"
+	"github.com/zksecurity/baxter/internal/logtext"
 )
 
 func TestSafeCloudflareLogFieldsEscapeAndBoundAsGiven(t *testing.T) {

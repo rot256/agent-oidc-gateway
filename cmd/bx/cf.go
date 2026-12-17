@@ -7,7 +7,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/gwclient"
 )
 
 // runCF runs the native cf CLI with Baxter's forwarding URL as its API

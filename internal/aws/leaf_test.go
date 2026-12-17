@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/zksecurity/baxter/internal/aws"
 )
 
 func TestParseGrantTargetCatalogTemplates(t *testing.T) {

@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
+	"github.com/zksecurity/baxter/internal/gitgw"
 )
 
 // ErrGitTransportRefused matches every GitTransportError with errors.Is.

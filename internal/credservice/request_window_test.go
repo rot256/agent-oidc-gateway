@@ -5,7 +5,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/zksecurity/baxter/internal/config"
 )
 
 func withRequestExpiry(cfg *config.Config, d time.Duration) *config.Config {

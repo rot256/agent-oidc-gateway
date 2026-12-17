@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/wsguard"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/testfixture/wsguard"
 )
 
 // envNoDir is gw's environment for Baxter with BX_DIR unset, so gw

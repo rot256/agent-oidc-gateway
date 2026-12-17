@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
+	"github.com/zksecurity/baxter/internal/testfixture/tcptest"
 )
 
 func testLeafCertPEM(t *testing.T, dnsName string) (certPEM, keyPEM []byte) {

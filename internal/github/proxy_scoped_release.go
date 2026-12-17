@@ -5,10 +5,10 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/policy"
-	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
+	"github.com/zksecurity/baxter/internal/ghproxy/policy"
+	"github.com/zksecurity/baxter/internal/ghproxy/wire"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/strictjson"
 )
 
 type scopedReleaseAsset struct {
