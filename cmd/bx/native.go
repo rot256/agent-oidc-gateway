@@ -248,6 +248,21 @@ func superviseChild(paths []string, status exitCode, argv, environ []string, ext
 	return superviseWithSignals(paths, status, argv, environ, false, extraFiles...)
 }
 
+// A terminal sends Ctrl-C to the whole foreground process group. Forwarding
+// a second SIGINT can interrupt the child's own cleanup handler. Check the
+// controlling terminal even when the program redirects its standard streams.
+// Go signal notifications carry no sender, so a foreground job must also be
+// interrupted as a group when another process sends the signal.
+func foregroundJob() bool {
+	fd, err := unix.Open("/dev/tty", unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOCTTY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer unix.Close(fd)
+	group, err := unix.IoctlGetInt(fd, unix.TIOCGPGRP)
+	return err == nil && group == unix.Getpgrp()
+}
+
 // A command that previously ran via exec should see interrupts sent to bx itself.
 func superviseWithSignals(paths []string, status exitCode, argv, environ []string, forwardInterrupt bool, extraFiles ...*os.File) (code exitCode, sig syscall.Signal, started bool) {
 	forward := slices.DeleteFunc([]os.Signal{
@@ -306,6 +321,9 @@ func superviseWithSignals(paths []string, status exitCode, argv, environ []strin
 			select {
 			case got := <-signals:
 				if !slices.Contains(forward, got) {
+					continue
+				}
+				if got == syscall.SIGINT && foregroundJob() {
 					continue
 				}
 				if got == syscall.SIGCONT && childAlreadyResumed(child.Pid) {

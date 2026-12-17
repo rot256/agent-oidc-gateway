@@ -9,6 +9,11 @@ inherited `SIG_IGN` only for `SIGHUP` and `SIGINT`; inherited `SIGQUIT`,
 `SIGTERM`, `SIGPIPE`, `SIGUSR1`, and `SIGUSR2` dispositions are not
 preserved for the child.
 
+Ctrl-C interrupts the foreground process group directly. If you interrupt
+an interactive job from another process, signal its whole process group.
+For a job without a foreground terminal, `bx run` forwards a SIGINT sent to
+its own PID to the child.
+
 For the AWS CLI, run `bx aws`. For SDK calls and other tools, use `bx run`.
 
 ```sh
