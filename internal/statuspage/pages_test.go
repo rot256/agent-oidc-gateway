@@ -317,12 +317,13 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 	log.Info("ui_logout", "sub", "<reviewer>", "reason", "private-reason")
 	log.Info("identity_authority_started", "session", "safe-authority")
 	log.Info("github_tool_call", "target", "private-repository")
+	log.Info("auto_decision", "decision", "approve", "permission", "aws:assume")
 	log.Info("config_reloaded")
 	log.Info("session_revoked")
 	log.Warn("config_reload_failed", "reason", "could not read configuration")
 	expectPage(t, request(http.MethodGet, "/log", nil), http.StatusOK,
 		[]string{"Config Reloaded", `Agent Access Revoked</strong>`, `class="warning-text"><svg class="event-icon"`, "Config Reload Failed",
-			"UI Logout", "<dt>User</dt><dd><code><bdi>&lt;reviewer&gt;</bdi></code>", "Identity Authority Started", "GitHub Tool Call", "<dt>Authority</dt>"},
+			"UI Logout", "<dt>User</dt><dd><code><bdi>&lt;reviewer&gt;</bdi></code>", "Identity Authority Started", "GitHub Tool Call", `data-icon="github"`, `data-icon="aws"`, "<dt>Authority</dt>"},
 		[]string{"private-reason", "private-repository", `class="">`, "<dt>Sub</dt>", "<dt>Session</dt>"})
 }
 
@@ -2158,7 +2159,7 @@ func TestReviewAgentsProjects(t *testing.T) {
 	expectPage(t, page, http.StatusOK, []string{"GitHub Projects:Read", "GitHub Projects:Write", "acme/1", "acme/2", "Revoke GitHub Projects:Read acme/1", "Revoke GitHub Projects:Write acme/2"}, nil)
 }
 
-func TestPRApprovalWarningOncePerRepository(t *testing.T) {
+func TestPRApprovalWarningOncePerList(t *testing.T) {
 	list := permissionListView{}
 	for _, repo := range []string{"acme/widgets", "acme/tools"} {
 		right := repoRightItem{CanApprovePR: true, Badge: rightBadge{Label: "PR:Write"}}
@@ -2170,8 +2171,8 @@ func TestPRApprovalWarningOncePerRepository(t *testing.T) {
 	if err := sessionsTemplate.ExecuteTemplate(&out, "permissionList", list); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Count(out.String(), prApprovalWarning); got != 2 {
-		t.Fatalf("got %d warnings for two repositories, want 2", got)
+	if got := strings.Count(out.String(), prApprovalWarning); got != 1 {
+		t.Fatalf("got %d warnings for two repositories, want 1", got)
 	}
 	if got := strings.Count(out.String(), "PR:Write"); got != 4 {
 		t.Fatalf("got %d visible grants, want 4", got)

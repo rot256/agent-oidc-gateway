@@ -200,6 +200,21 @@ func (v *permissionListView) applyLabels(op operatorService) {
 	}
 }
 
+func (v logEntryView) ServiceIcon() string {
+	if kind := permissionIconKind(entryAttr(v.Entry, "permission")); kind != "generic" {
+		return kind
+	}
+	service, _, _ := strings.Cut(v.Message, "_")
+	switch service {
+	case "github", "aws", "cloudflare", "ssh":
+		return service
+	case "hcloud":
+		return "hetzner"
+	default:
+		return ""
+	}
+}
+
 func (v logEntryView) IconPath() string {
 	switch v.Tone() {
 	case "event-ok":
@@ -214,10 +229,6 @@ func (v logEntryView) IconPath() string {
 		return "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M8 12h8"
 	case strings.HasPrefix(v.Message, "agent_"):
 		return "M8 7a4 4 0 1 0 8 0a4 4 0 1 0-8 0M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2"
-	case strings.HasPrefix(v.Message, "ssh_"):
-		return "M4 5l7 7-7 7M12 19h8"
-	case strings.HasPrefix(v.Message, "github_"):
-		return "M6 3v13m0 0a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5ZM18 3a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5ZM18 8q0 8-12 8"
 	case strings.HasPrefix(v.Message, "config_"):
 		return "M3 7h4m4 0h10M7 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0M3 17h10m4 0h4M13 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0"
 	case strings.Contains(v.Message, "login"):

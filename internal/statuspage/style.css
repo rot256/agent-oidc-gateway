@@ -511,7 +511,7 @@ th, td { padding: 10px 16px; border-top: 1px solid var(--line); text-align: star
 .log { list-style: none; padding: 0; }
 .log li { display: grid; grid-template-columns: 10rem minmax(0, 1fr); gap: .25rem 1rem; padding: .75rem 1rem; }
 .log li + li { border-top: 1px solid var(--line); }
-.log time { color: var(--muted); font-size: .875rem; }
+.log time { color: var(--fg); font-weight: 500; font-size: .875rem; }
 
 [data-swipe-revoke] {
   position: relative;
@@ -575,7 +575,7 @@ th, td { padding: 10px 16px; border-top: 1px solid var(--line); text-align: star
   .pill-tip { position: static; }
   .pill-tip:hover .tip-body,
   .pill-tip:focus-within .tip-body { inset-inline: .875rem; width: auto; top: auto; margin-top: .375rem; }
-  .identity-details, .log li { grid-template-columns: minmax(0, 1fr); }
+  .identity-details { grid-template-columns: minmax(0, 1fr); }
   /* Narrow rows: the revoke ✕ stays at the end of the first line; approver
      and expiry wrap onto their own line below the target. */
   .permission-row.has-aside > .row-aside,
@@ -649,7 +649,7 @@ html #intent-heading{margin:0;line-height:1.3}
 .log-attributes dt { margin: 0; opacity: 0.72; font-weight: 500; }
 .log-attributes dt::after { content: none; }
 .log-attributes dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.log strong > .event-icon { width: 1em; height: 1em; vertical-align: -0.15em; margin-right: 8px; flex: none; }
+.log strong > svg { color: var(--fg); width: 1em; height: 1em; vertical-align: -0.15em; margin-right: 8px; flex: none; }
 
 .bar-start, .intent-panel .repo-heading {
   display: flex;
@@ -725,8 +725,13 @@ thead th { font-weight: 500; }
   .mobile-menu .account > span { display: none; }
   .mobile-menu .theme-switch button, .mobile-menu .account button { min-width: 44px; min-height: 44px; }
   .mobile-menu .theme-switch svg { width: 20px; height: 20px; margin: auto; }
-  .log-attributes { grid-template-columns: minmax(0,1fr); gap: 0; }
-  .log-attributes dd { margin-bottom: 6px; }
+  .log { border: 0; background: transparent; margin: 0; }
+  .log li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 14px 0; }
+  .log li > div { display: contents; }
+  .log strong { order: -1; overflow-wrap: anywhere; }
+  .log time { margin-left: auto; }
+  .log-attributes { flex: 1 0 100%; margin: 0; grid-template-columns: minmax(0, 10ch) minmax(0, 1fr); gap: 2px 12px; font-size: 13px; }
+  .log-attributes dt { color: var(--muted); opacity: 1; overflow-wrap: anywhere; }
   table, tbody, tr, td, th { display: block; }
   tr { padding: 10px; }
   tr + tr { border-top: 1px solid var(--line); }
