@@ -60,6 +60,9 @@ var (
 // IdentityClaims holds the durable enrollment metadata stored in namestore
 // keyed by certificate CN and bound to the leaf's SPKI and issuer SPKI.
 type IdentityClaims struct {
+	// PrincipalID is pinned by the store at the first key rotation.
+	PrincipalID        string
+	PendingSPKI        string
 	Name               string
 	Client             string
 	EnrolledAtUnixNano int64
@@ -961,7 +964,12 @@ func VerifyLeafIdentity(leaf, issuer *x509.Certificate, claims IdentityClaims, n
 	if !EqualSPKIDigest(caDigest, claims.IssuerSPKIDigest) {
 		return SealedPrincipal{}, errors.New("agentpki: issuer SPKI does not match stored identity")
 	}
-	id := ComputePrincipalID(claims.Nonce, caSum, leaf.RawSubjectPublicKeyInfo, claims.Name, claims.Client, claims.EnrolledAtUnixNano)
+	id := claims.PrincipalID
+	if id == "" {
+		id = ComputePrincipalID(claims.Nonce, caSum, leaf.RawSubjectPublicKeyInfo, claims.Name, claims.Client, claims.EnrolledAtUnixNano)
+	} else if _, err := ValidateSPKIDigest(id); err != nil {
+		return SealedPrincipal{}, errors.New("invalid enrolled principal ID")
+	}
 	return SealedPrincipal{
 		id:                 id,
 		client:             claims.Client,

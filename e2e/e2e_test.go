@@ -71,7 +71,8 @@ func TestE2E_PocketID_And_Keycloak(t *testing.T) {
 		}
 		waitForCheck(t, f, bootstrap, enrolled.Token, parsed.SPKIDigest)
 		_, cert := f.enroll(t, bootstrap, enrolled.Token)
-		f.expect(t, f.agent(t, cert), enroll.RouteRenew, "", enrollproto.RenewRequest{}, http.StatusOK, nil)
+		_, csr := enrolled.CSR(t)
+		f.expect(t, f.agent(t, cert), enroll.RouteRenew, "", enrollproto.RenewRequest{CSR: csr}, http.StatusOK, nil)
 		if strings.Contains(proc.logs.String(), lifecyclePassphrase) {
 			t.Fatal("unlock passphrase appeared in logs")
 		}
@@ -97,7 +98,8 @@ func TestE2E_PocketID_And_Keycloak(t *testing.T) {
 		waitForBodyText(t, ctx, "Active Agents", 10*time.Second)
 		issued, cert := f.enroll(t, f.agent(t, nil), enrolled.Token)
 		var renewed enrollproto.RenewResponse
-		f.expect(t, f.agent(t, cert), enroll.RouteRenew, "", enrollproto.RenewRequest{}, http.StatusOK, &renewed)
+		_, csr := enrolled.CSR(t)
+		f.expect(t, f.agent(t, cert), enroll.RouteRenew, "", enrollproto.RenewRequest{CSR: csr}, http.StatusOK, &renewed)
 		if renewed.PrincipalID != issued.PrincipalID {
 			t.Fatal(fmt.Errorf("renewal returned a different principal"))
 		}

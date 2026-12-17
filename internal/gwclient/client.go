@@ -29,8 +29,7 @@ var defaultControlTimeout = 30 * time.Second
 
 const (
 	maxControlResponseBytes = 256 << 10
-	renewAgeThreshold       = 24 * time.Hour
-	renewRemainingThreshold = 24 * time.Hour
+	renewAgeThreshold       = 15 * time.Minute
 	enrollmentWarnThreshold = 3 * 24 * time.Hour
 )
 
@@ -666,10 +665,7 @@ func (s *GatewaySession) now() time.Time {
 	return time.Now().UTC()
 }
 
-// NeedsRenewal reports whether gen should request a daily renewal at now:
-// after 24h since issuance, or sooner if an unexpired leaf has <=24h left.
-// Baxter itself decides whether the leaf can be extended against its
-// enrollment deadline.
+// NeedsRenewal reports whether an unexpired key is due for rotation.
 func NeedsRenewal(gen *LoadedGeneration, now time.Time) bool {
 	if gen == nil {
 		return false
@@ -680,10 +676,7 @@ func NeedsRenewal(gen *LoadedGeneration, now time.Time) bool {
 	}
 	// Server sets NotBefore = FloorWholeSecond(issuedAt - 1m).
 	issuedAt := gen.NotBefore.Add(time.Minute)
-	if now.Sub(issuedAt) >= renewAgeThreshold {
-		return true
-	}
-	return gen.NotAfter.Sub(now) <= renewRemainingThreshold
+	return now.Sub(issuedAt) >= renewAgeThreshold
 }
 
 func newSessionMTLSClient(
@@ -704,7 +697,7 @@ func newSessionMTLSClient(
 // OpenGatewaySession discovers the workspace (enrolling it first when it has
 // no enrollment and a bootstrap token is set, see autoEnroll), loads per-invocation pinned
 // endpoint configuration, enforces origin equality (and ExpectedGeneration if
-// specified), performs daily on-demand renewal under the workspace lock when
+// specified), performs on-demand key rotation under the workspace lock when
 // eligible (switching to a fresh client transport after installing a renewed
 // leaf), and emits <=3-day enrollment age or advisory renewal warnings ONLY
 // when Mode == CallModeControl.
@@ -936,7 +929,15 @@ func performRenewal(
 		return fresh, curClient, time.Time{}, false, false, nil, nil
 	}
 
-	resp, err := postRenew(ctx, curClient, endpoint.Origin.Canonical)
+	key, keyPEM, err := generateMLDSA65Key()
+	if err != nil {
+		return fresh, curClient, time.Time{}, false, false, nil, err
+	}
+	csr, err := agentpki.CreateCSR(key)
+	if err != nil {
+		return fresh, curClient, time.Time{}, false, false, nil, err
+	}
+	resp, err := postRenew(ctx, curClient, endpoint.Origin.Canonical, csr)
 	if err != nil {
 		if isFatalIdentityError(err) || isUpgradeRequired(err) {
 			return gen, curClient, time.Time{}, false, true, err, nil
@@ -944,7 +945,7 @@ func performRenewal(
 		return fresh, curClient, time.Time{}, false, true, nil, err
 	}
 
-	updatedRec, renewExp, err := verifyAndBuildRenewRecord(resp, fresh, nowFn().UTC())
+	updatedRec, renewExp, err := verifyAndBuildRenewRecord(resp, fresh, key, nowFn().UTC())
 	if err != nil {
 		return fresh, curClient, time.Time{}, false, true, nil, err
 	}
@@ -953,7 +954,10 @@ func performRenewal(
 		return fresh, curClient, renewExp, false, true, nil, nil
 	}
 
-	updatedGen, err := ws.updateGenerationRecordLocked(fresh.ID, fresh.PrivateKey, updatedRec)
+	if !resp.Renewed {
+		key, keyPEM = fresh.PrivateKey, nil
+	}
+	updatedGen, err := ws.publishGenerationLocked(fresh.ID, key, updatedRec, keyPEM)
 	if err != nil {
 		return gen, curClient, renewExp, false, true, err, nil
 	}
@@ -1089,6 +1093,7 @@ func verifyAndBuildEnrollRecord(
 func verifyAndBuildRenewRecord(
 	resp enrollproto.RenewResponse,
 	existing *LoadedGeneration,
+	key *mldsa.PrivateKey,
 	now time.Time,
 ) (GenerationRecord, time.Time, error) {
 	if resp.Name != existing.Record.Name || resp.Client != existing.Record.Client || resp.PrincipalID != existing.Record.PrincipalID {
@@ -1134,13 +1139,13 @@ func verifyAndBuildRenewRecord(
 		Client:             existing.Record.Client,
 		EnrolledAtUnixNano: existing.EnrolledAt.UnixNano(),
 		Nonce:              existing.Nonce,
-		LeafSPKIDigest:     existing.Record.LeafSPKI,
+		PrincipalID:        existing.Record.PrincipalID,
 		IssuerSPKIDigest:   existing.Record.IssuerSPKI,
 	}
 	principal, err := agentpki.VerifyEnrolledLeaf(
 		[]byte(resp.Certificate),
 		[]byte(resp.IssuerCert),
-		existing.PrivateKey.PublicKey(),
+		key.PublicKey(),
 		claims,
 		existing.Record.PrincipalID,
 		now,
@@ -1152,6 +1157,11 @@ func verifyAndBuildRenewRecord(
 		return GenerationRecord{}, time.Time{}, errors.New("renewal timestamps from Baxter do not match the signed certificate")
 	}
 
+	if len(rec.OriginalSPKI) == 0 {
+		rec.OriginalSPKI = existing.LeafCert.RawSubjectPublicKeyInfo
+	}
+	rec.AlternateKey = !rec.AlternateKey
+	rec.LeafSPKI = principal.LeafSPKIDigest()
 	rec.CertificatePEM = resp.Certificate
 	rec.NotBefore = principal.NotBefore().Format(time.RFC3339Nano)
 	rec.NotAfter = principal.NotAfter().Format(time.RFC3339Nano)

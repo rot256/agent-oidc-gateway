@@ -66,7 +66,7 @@ func (i Identity) BranchPrefix() agentpki.BranchPrefix { return i.principal().Br
 
 // AgentTLSOptions supplies the live client CA pool to both TLS listener paths.
 func (m *Manager) AgentTLSOptions() tlsutil.AgentTLSOptions {
-	return tlsutil.AgentTLSOptions{ClientCAs: m.enrollment.ClientCAPool}
+	return tlsutil.AgentTLSOptions{ClientCAs: m.enrollment.ClientCAPool, CheckLeaf: m.enrollment.CheckLeaf}
 }
 
 // Admit derives core authority from the verified peer on this request.
@@ -175,6 +175,39 @@ func (c *memoryCore) checkIdentityLocked(i Identity, now time.Time) error {
 		return ErrConfigChanged
 	}
 	return nil
+}
+
+// Keep server-owned state attached to the enrollment across rotation.
+// Previously admitted requests keep their original peer and must revalidate it.
+func (c *memoryCore) observeRotationLocked(peer enroll.Peer, now time.Time) {
+	p := peer.Principal()
+	id := p.ID()
+	if slot := c.active[id]; slot != nil && slot.principal.LeafSPKIDigest() != p.LeafSPKIDigest() {
+		slot.peer, slot.principal = peer, p
+		// Do not revive an expired session if the timer is still queued.
+		if c.pruneSessionLocked(slot, now) {
+			slot.minLeafStart, slot.maxLeafExpiry = p.NotBefore(), p.NotAfter()
+			slot.deadline = earliestDeadline(p.NotAfter(), c.identityDeadlineLocked(p, now))
+			c.scheduleSlotExpiryLocked(slot, now)
+			c.approvalsDirty.Store(true)
+		}
+	}
+	if st := c.identities[id]; st != nil {
+		st.peer, st.principal = peer, p
+	}
+	if st, ok := c.awsSourceIPs[id]; ok {
+		st.peer, st.principal = peer, p
+		c.awsSourceIPs[id] = st
+	}
+	if st, ok := c.identityResets[id]; ok {
+		st.peer = peer
+		c.identityResets[id] = st
+	}
+
+	if obs, ok := c.observedLeaves[id]; ok && obs.principal.LeafSPKIDigest() != p.LeafSPKIDigest() {
+		delete(c.observedLeaves, id)
+	}
+	c.observeLeafLocked(p, p.NotBefore(), p.NotAfter(), now)
 }
 
 func (c *memoryCore) observeLeafLocked(p agentpki.SealedPrincipal, notBefore, notAfter, now time.Time) {

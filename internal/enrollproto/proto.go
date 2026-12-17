@@ -65,8 +65,10 @@ type CheckResponse struct {
 	IssuerSPKI string `json:"issuer_spki"`
 }
 
-// RenewRequest is the optional empty JSON body for POST /gw/v1/renew.
-type RenewRequest struct{}
+// RenewRequest proves possession of the replacement key.
+type RenewRequest struct {
+	CSR string `json:"csr"`
+}
 
 // RenewResponse is the JSON response from POST /gw/v1/renew.
 type RenewResponse struct {

@@ -282,6 +282,7 @@ func TestIntegration(t *testing.T) {
 	issuer := integrationIssuer(t, pki)
 	bin := buildGatewayBinary(t, "-race")
 	ca := enrolled.Namespace(t, time.Now())
+	ca.CertLifetime = config.Duration(48 * time.Hour)
 	ca.MaxIdentityAge = config.Duration(24 * time.Hour)
 	token := enrolled.Token
 	symRecipient := testSymRecipient
@@ -441,7 +442,8 @@ func TestIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForCheck(t, f, bootstrap, finalBearer, checked.IssuerSPKI)
-	f.expect(t, authenticated, enroll.RouteRenew, "", enrollproto.RenewRequest{}, http.StatusOK, &renewed)
+	nextKey, csr := enrolled.CSR(t)
+	f.expect(t, authenticated, enroll.RouteRenew, "", enrollproto.RenewRequest{CSR: csr}, http.StatusOK, &renewed)
 	if !renewed.Renewed || renewed.PrincipalID != initial.PrincipalID || renewed.Name != initial.Name {
 		t.Fatal("renewal changed enrollment")
 	}
@@ -450,8 +452,14 @@ func TestIntegration(t *testing.T) {
 	if leaf.SerialNumber.Cmp(cert.Leaf.SerialNumber) == 0 || !leaf.NotAfter.After(cert.Leaf.NotAfter) {
 		t.Fatal("renewal did not issue a distinct leaf with a later expiry")
 	}
-	currentCert := &tls.Certificate{Certificate: [][]byte{leaf.Raw}, PrivateKey: cert.PrivateKey, Leaf: leaf}
+	currentCert := &tls.Certificate{Certificate: [][]byte{leaf.Raw}, PrivateKey: nextKey, Leaf: leaf}
+	old := authenticated
 	authenticated = f.agent(t, currentCert)
+	capabilities(authenticated, http.StatusOK)
+	capabilities(old, http.StatusUnauthorized)
+	if _, _, err := f.post(t, f.agent(t, cert), enroll.RouteRenew, "", enrollproto.RenewRequest{}); err == nil {
+		t.Fatal("retired key completed a new handshake")
+	}
 
 	write(plain(ca, finalBearer, initial.EnrolledAt))
 	if err := proc.signal(syscall.SIGHUP); err != nil {

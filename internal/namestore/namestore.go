@@ -108,11 +108,13 @@ type ClientRecord struct {
 	Removed           bool  `json:"removed"`
 }
 
-// EnrollmentRecord holds the immutable durable identity claims for an
+// EnrollmentRecord holds the identity and current key binding for an
 // allocated name (replacing any custom private X.509 certificate extension).
 // Expiry, cutoff, and removal policy are evaluated at request time against the
 // active runtime configuration.
 type EnrollmentRecord struct {
+	PrincipalID        string `json:"principal_id,omitempty"`
+	PendingSPKI        string `json:"pending_spki,omitempty"`
 	DisplayName        string `json:"display_name,omitempty"`
 	Client             string `json:"client"`
 	EnrolledAtUnixNano int64  `json:"enrolled_at_unix_nano"`
@@ -627,6 +629,19 @@ func parseAndValidateSnapshot(raw []byte, maxGlobalSlugs, maxSnapshotBytes int) 
 		if _, err := agentpki.ParseNonceHex(enr.NonceHex); err != nil {
 			return nil, "", fmt.Errorf("namestore: enrollment %q invalid nonce: %w", name, err)
 		}
+		if enr.PrincipalID != "" {
+			if _, err := agentpki.ValidateSPKIDigest(enr.PrincipalID); err != nil {
+				return nil, "", err
+			}
+		}
+		if enr.PendingSPKI != "" {
+			if _, err := agentpki.ValidateSPKIDigest(enr.PendingSPKI); err != nil {
+				return nil, "", err
+			}
+			if enr.PrincipalID == "" || enr.PendingSPKI == enr.LeafSPKI {
+				return nil, "", errors.New("invalid pending key")
+			}
+		}
 		if _, err := agentpki.ValidateSPKIDigest(enr.LeafSPKI); err != nil {
 			return nil, "", fmt.Errorf("namestore: enrollment %q invalid leaf_spki: %w", name, err)
 		}
@@ -1071,6 +1086,8 @@ func (s *Store) LookupEnrollment(name string) (agentpki.IdentityClaims, bool) {
 		EnrolledAtUnixNano: enr.EnrolledAtUnixNano,
 		Nonce:              nonce,
 		LeafSPKIDigest:     enr.LeafSPKI,
+		PrincipalID:        enr.PrincipalID,
+		PendingSPKI:        enr.PendingSPKI,
 		IssuerSPKIDigest:   enr.IssuerSPKI,
 	}, true
 }
@@ -1147,6 +1164,12 @@ func enrollmentEntryBytes(name string, rec EnrollmentRecord) int {
 	if rec.DisplayName != "" {
 		raw, _ := json.Marshal(rec.DisplayName)
 		extra = len(raw) + len("      \"display_name\": ,\n")
+	}
+	if rec.PrincipalID != "" {
+		extra += len(rec.PrincipalID) + len("      \"principal_id\": \"\",\n")
+	}
+	if rec.PendingSPKI != "" {
+		extra += len(rec.PendingSPKI) + len("      \"pending_spki\": \"\",\n")
 	}
 	return extra + 140 + len(name) + len(rec.Client) + digits + len(rec.NonceHex) + len(rec.LeafSPKI) + len(rec.IssuerSPKI)
 }
@@ -1524,4 +1547,40 @@ func (s *Store) CommitConfigState(clients map[string]ClientCutoffSpec) error {
 		}
 	}
 	return nil
+}
+
+// RotateKey stages one replacement under the current key. Only the authenticated
+// use of that replacement commits it and retires the previous key.
+func (s *Store) RotateKey(p agentpki.SealedPrincipal, pending string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrClosed
+	}
+	if s.fenced.Load() {
+		return ErrFenced
+	}
+	rec, ok := s.snap.Enrollments[p.Name()]
+	if !ok || rec.Client != p.Client() || rec.EnrolledAtUnixNano != p.EnrolledAtUnixNano() || rec.IssuerSPKI != p.IssuerSPKIDigest() || (rec.PrincipalID != "" && rec.PrincipalID != p.ID()) {
+		return errors.New("enrollment changed during rotation")
+	}
+	if pending != "" {
+		if _, err := agentpki.ValidateSPKIDigest(pending); err != nil {
+			return err
+		}
+		if rec.LeafSPKI != p.LeafSPKIDigest() || rec.LeafSPKI == pending {
+			return errors.New("invalid rotation source or target")
+		}
+		rec.PrincipalID = p.ID()
+		rec.PendingSPKI = pending
+	} else {
+		if rec.PendingSPKI == "" || rec.PendingSPKI != p.LeafSPKIDigest() {
+			return errors.New("replacement key is no longer pending")
+		}
+		rec.LeafSPKI, rec.PendingSPKI = rec.PendingSPKI, ""
+	}
+	next := s.snap.clone()
+	next.Enrollments[p.Name()] = rec
+	next.Revision++
+	return s.persistNextLocked(next, s.maxEnrollBytes())
 }

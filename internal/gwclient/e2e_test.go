@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,6 +148,7 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 
 	tlsCfg, err := tlsutil.AgentServerConfig(srvTLSCert, tlsutil.AgentTLSOptions{
 		ClientCAs: gw.svc.ClientCAPool,
+		CheckLeaf: gw.svc.CheckLeaf,
 		Time:      gw.Now,
 	})
 	if err != nil {
@@ -476,7 +478,7 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 		t.Fatalf("expected ErrOriginMismatch, got %v", err)
 	}
 
-	// 3. Fresh cert (<24h old): OpenGatewaySession does NOT renew, makes no
+	// 3. Fresh cert (<15m old): OpenGatewaySession does NOT renew, makes no
 	// /gw/v1/capabilities call, and emits no warning.
 	freshCapsBefore := gw.capsHits.Load()
 	var warnBuf bytes.Buffer
@@ -519,9 +521,9 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 	}
 	_ = sess.Close()
 
-	// 4. Advance clock +25h: OpenGatewaySession renews and switches to a fresh
+	// 4. Advance clock +15m: OpenGatewaySession renews and switches to a fresh
 	// client transport using the NEW leaf certificate.
-	gw.Advance(25 * time.Hour)
+	gw.Advance(15 * time.Minute)
 	warnBuf.Reset()
 	sess2, err := OpenGatewaySession(context.Background(), SessionOptions{
 		Cwd:      workDir,
@@ -531,10 +533,10 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 		Warnings: &warnBuf,
 	})
 	if err != nil {
-		t.Fatalf("OpenGatewaySession after 25h: %v", err)
+		t.Fatalf("OpenGatewaySession after 15m: %v", err)
 	}
 	if !sess2.Renewed {
-		t.Fatal("expected renewal after 25h")
+		t.Fatal("expected renewal after 15m")
 	}
 	if gw.renewHits.Load() != 1 {
 		t.Fatalf("expected 1 renew hit, got %d", gw.renewHits.Load())
@@ -546,6 +548,9 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 		t.Fatal("renewal changed identity name or principal ID")
 	}
 	renewedLeafDER := bytes.Clone(sess2.Generation.LeafCert.Raw)
+	if sess.Generation.Record.LeafSPKI == sess2.Generation.Record.LeafSPKI {
+		t.Fatal("renewal reused the previous key")
+	}
 	if bytes.Equal(renewedLeafDER, origLeafDER) {
 		t.Fatal("renewed leaf DER matches original leaf")
 	}
@@ -582,8 +587,8 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 		}
 		_ = s.Close()
 	}
-	// Now at baseNow + 25h + 24d = 25d 1h. Advance 2d 12h -> 27d 13h (~2d 11h left).
-	gw.Advance(60 * time.Hour)
+	// Now at baseNow + 24d 15m. Advance to day 27.
+	gw.Advance(72 * time.Hour)
 
 	// Control verb emits <=3d warning from the renewal response without an extra
 	// GET /gw/v1/capabilities.
@@ -1158,6 +1163,7 @@ func TestE2EConcurrentInitAndRenewal(t *testing.T) {
 				Now:    gw.Now,
 			})
 			if err == nil {
+				_, err = s.GetCapabilities(t.Context())
 				_ = s.Close()
 			}
 			renewErrs[idx] = err
@@ -1226,8 +1232,7 @@ func TestE2ELoweredMaxAgeAndDifferentOriginReplacement(t *testing.T) {
 	}
 
 	// Lower max_identity_age from 30d to 4d on the server, then advance +25h.
-	// Renewal cannot extend NotAfter (already 7d > 4d ceiling), so server returns
-	// no-op with updated enrollment_expires_at = baseNow + 4d (~2d 23h remaining).
+	// Rotation must also shorten the new leaf to the updated ceiling.
 	gwA.reload(nil, nil, 7*24*time.Hour, 4*24*time.Hour)
 	gwA.Advance(25 * time.Hour)
 
@@ -1242,8 +1247,8 @@ func TestE2ELoweredMaxAgeAndDifferentOriginReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenGatewaySession after lowered max-identity-age: %v", err)
 	}
-	if sess.Renewed {
-		t.Fatal("expected no-op renewal when lowered ceiling <= current NotAfter")
+	if !sess.Renewed || !sess.Generation.NotAfter.Equal(baseNow.Add(4*24*time.Hour)) {
+		t.Fatal("replacement leaf did not honor the lowered ceiling")
 	}
 	if !strings.Contains(warnBuf.String(), "warning: enrollment expires in") {
 		t.Fatalf("expected <=3d warning after lowered max_identity_age, got %q", warnBuf.String())
@@ -1317,7 +1322,7 @@ func TestE2ERaisedMaxAgeRestoresRenewalWithoutStaleDeadline(t *testing.T) {
 		t.Fatalf("Init: %v", err)
 	}
 
-	// Lower max_identity_age from 30d to 4d, advance +25h, and hit renewal no-op.
+	// Lower max_identity_age from 30d to 4d, advance +25h, and rotate under that ceiling.
 	gw.reload(nil, nil, 7*24*time.Hour, 4*24*time.Hour)
 	gw.Advance(25 * time.Hour)
 	s1, err := OpenGatewaySession(context.Background(), SessionOptions{
@@ -1331,10 +1336,9 @@ func TestE2ERaisedMaxAgeRestoresRenewalWithoutStaleDeadline(t *testing.T) {
 	}
 	_ = s1.Close()
 
-	// Restore 30d max_identity_age on Baxter, then advance past day 4
-	// (day 5) while the original 7-day signed leaf is still valid.
+	// Restore the enrollment ceiling while the shortened leaf is live.
 	gw.reload(nil, nil, 7*24*time.Hour, 30*24*time.Hour)
-	gw.Advance(4 * 24 * time.Hour) // now at baseNow + 5d 1h (< 7d leaf expiry)
+	gw.Advance(2 * 24 * time.Hour)
 
 	// Without a cached enrollment_expires_at, OpenGatewaySession asks Baxter,
 	// renews cleanly, and emits no stale expiry warning.
@@ -1349,7 +1353,7 @@ func TestE2ERaisedMaxAgeRestoresRenewalWithoutStaleDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenGatewaySession after restored max-identity-age: %v", err)
 	}
-	if !s2.Renewed {
+	if !s2.Renewed || !s2.Generation.NotAfter.After(baseNow.Add(4*24*time.Hour)) {
 		t.Fatal("expected leaf renewal once Baxter restored 30d max_identity_age")
 	}
 	if warnBuf.Len() != 0 {
@@ -1954,4 +1958,110 @@ func copyTreePrivate(src, dst string) error {
 		}
 		return os.WriteFile(target, data, 0o600)
 	})
+}
+
+func TestRotationLostResponseAndRetry(t *testing.T) {
+	start := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, start)
+	gw.reload(nil, nil, 0, 30*24*time.Hour)
+	work := t.TempDir()
+	dir := filepath.Join(work, ".bx")
+	initial, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.env(dir), Now: gw.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var discarded atomic.Bool
+	gw.intercept(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		if r.URL.Path == enroll.RouteRenew && discarded.CompareAndSwap(false, true) {
+			rec := httptest.NewRecorder()
+			next.ServeHTTP(rec, r)
+			if rec.Code != http.StatusOK {
+				t.Errorf("staging returned %d", rec.Code)
+			}
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+	use := func(renewed bool) *LoadedGeneration {
+		t.Helper()
+		s, err := OpenGatewaySession(t.Context(), SessionOptions{Cwd: work, Mode: CallModeWrapper, Getenv: gw.envNoToken(dir), Now: gw.Now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if s.Renewed != renewed || s.Generation.Record.PrincipalID != initial.PrincipalID {
+			t.Fatal("unexpected renewal or changed identity")
+		}
+		if _, err = s.GetCapabilities(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return s.Generation
+	}
+	gw.Advance(15*time.Minute - time.Second)
+	first := use(false)
+	if !first.NotAfter.Equal(start.Add(6*time.Hour)) || gw.renewHits.Load() != 0 {
+		t.Fatal("unexpected default leaf lifetime or early rotation")
+	}
+	gw.Advance(time.Second)
+	recovered := use(false)
+	if !discarded.Load() || recovered.Record.LeafSPKI != first.Record.LeafSPKI {
+		t.Fatal("lost response changed active key")
+	}
+	gw.Advance(15 * time.Minute)
+	second := use(true)
+	if gw.svc.CheckLeaf(first.LeafCert) == nil {
+		t.Fatal("backup still accepted after retry")
+	}
+	gw.Advance(15 * time.Minute)
+	third := use(true)
+	if gw.svc.CheckLeaf(second.LeafCert) == nil || gw.svc.CheckLeaf(first.LeafCert) == nil || gw.svc.CheckLeaf(third.LeafCert) != nil {
+		t.Fatal("retired key returned after slot reuse")
+	}
+}
+
+func TestRotationInterruptedPublication(t *testing.T) {
+	for _, step := range []string{"key", "record"} {
+		t.Run(step, func(t *testing.T) {
+			gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+			work := t.TempDir()
+			dir := filepath.Join(work, ".bx")
+			initial, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.env(dir), Now: gw.Now})
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := SessionOptions{Cwd: work, Mode: CallModeWrapper, Getenv: gw.envNoToken(dir), Now: gw.Now}
+			gw.Advance(15 * time.Minute)
+			syncDir := fsyncDirFunc
+			t.Cleanup(func() { fsyncDirFunc = syncDir })
+			interrupted := errors.New("interrupted rotation")
+			calls := 0
+			fsyncDirFunc = func(fd int) error {
+				calls++
+				if (step == "key" && calls == 1) || (step == "record" && calls == 2) {
+					return interrupted
+				}
+				return syncDir(fd)
+			}
+			s, err := OpenGatewaySession(t.Context(), opts)
+			fsyncDirFunc = syncDir
+			if s != nil {
+				_ = s.Close()
+			}
+			if !errors.Is(err, interrupted) {
+				t.Fatalf("expected interrupted publication, got %v", err)
+			}
+			recovered, err := OpenGatewaySession(t.Context(), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer recovered.Close()
+			if recovered.Generation.Record.PrincipalID != initial.PrincipalID || recovered.Generation.Record.AlternateKey != (step == "record") {
+				t.Fatal("wrong key slot or identity after interrupted publication")
+			}
+			if _, err := recovered.GetCapabilities(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
