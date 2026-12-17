@@ -1,8 +1,13 @@
 // Keep the server's UTC value available without scripts and on hover.
-const localTime = new Intl.DateTimeFormat(undefined, {
-  year: "numeric", month: "short", day: "numeric",
-  hour: "2-digit", minute: "2-digit", timeZoneName: "short"
-});
+const today = new Date();
+const hours = {hour: "2-digit", minute: "2-digit", hourCycle: "h23"};
+const clock = new Intl.DateTimeFormat("en-GB", hours);
+const calendar = new Intl.DateTimeFormat("sv-SE", {year: "numeric", month: "2-digit", day: "2-digit"});
+const zonedClock = new Intl.DateTimeFormat("en-GB", {...hours, timeZoneName: "short"});
+function localTime(date) {
+  if (date.toDateString() === today.toDateString()) return clock.format(date);
+  return calendar.format(date) + " " + zonedClock.format(date).replace(/GMT\+0$/, "GMT");
+}
 for (const field of document.querySelectorAll([
   "time[datetime]", "td[data-label='Last Used']", "td[data-label='Last Connection']",
   "td[data-label='Latest Enrollment']", ".identity-details dd", ".term", ".row-meta",
@@ -15,7 +20,7 @@ for (const field of document.querySelectorAll([
       const ms = Date.parse(date + "T" + time + "Z");
       if (!Number.isFinite(ms)) return value;
       field.title = utc;
-      return localTime.format(ms);
+      return localTime(new Date(ms));
     });
   }
 }

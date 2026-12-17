@@ -113,6 +113,7 @@ type ClientRecord struct {
 // Expiry, cutoff, and removal policy are evaluated at request time against the
 // active runtime configuration.
 type EnrollmentRecord struct {
+	Parent             string `json:"parent,omitempty"`
 	DisplayName        string `json:"display_name,omitempty"`
 	Client             string `json:"client"`
 	EnrolledAtUnixNano int64  `json:"enrolled_at_unix_nano"`
@@ -174,6 +175,7 @@ type VerificationReport struct {
 // ReserveParams specifies the identity metadata committed atomically with a
 // name and timestamp reservation before signing.
 type ReserveParams struct {
+	Parent         string // Authenticated parent enrollment name, empty for a client enrollment.
 	Client         string
 	LeafSPKI       string
 	IssuerSPKI     string
@@ -605,6 +607,16 @@ func parseAndValidateSnapshot(raw []byte, maxGlobalSlugs, maxSnapshotBytes int) 
 	for name, enr := range snap.Enrollments {
 		if snap.Clients[enr.Client].Blocked {
 			return nil, "", ErrClientRemoved
+		}
+		if enr.Parent != "" {
+			// A compacted parent still has an allocated, non-reusable name.
+			slug, seq, err := agentpki.ValidateName(enr.Parent)
+			if err != nil || seq >= snap.Slugs[slug] {
+				return nil, "", ErrUnknownRecord
+			}
+			if parent, ok := snap.Enrollments[enr.Parent]; ok && (parent.Client != enr.Client || parent.IssuerSPKI != enr.IssuerSPKI || parent.EnrolledAtUnixNano >= enr.EnrolledAtUnixNano) {
+				return nil, "", ErrUnknownRecord
+			}
 		}
 		if !validLabel(enr.DisplayName) {
 			return nil, "", ErrInvalidLabel
@@ -1148,6 +1160,9 @@ func enrollmentEntryBytes(name string, rec EnrollmentRecord) int {
 		raw, _ := json.Marshal(rec.DisplayName)
 		extra = len(raw) + len("      \"display_name\": ,\n")
 	}
+	if rec.Parent != "" {
+		extra += len(rec.Parent) + len("      \"parent\": \"\",\n")
+	}
 	return extra + 140 + len(name) + len(rec.Client) + digits + len(rec.NonceHex) + len(rec.LeafSPKI) + len(rec.IssuerSPKI)
 }
 
@@ -1327,7 +1342,15 @@ func (s *Store) Reserve(params ReserveParams, nowFn func() time.Time) (Reservati
 	rec.HasWatermark = true
 	rec.WatermarkUnixNano = nowNs
 	nextSnap.Clients[params.Client] = rec
+	if params.Parent != "" {
+		parent, ok := nextSnap.Enrollments[params.Parent]
+		if !ok || parent.Client != params.Client || parent.IssuerSPKI != params.IssuerSPKI ||
+			(params.MaxIdentityAge > 0 && !now.Before(time.Unix(0, parent.EnrolledAtUnixNano).Add(params.MaxIdentityAge))) {
+			return Reservation{}, ErrUnknownRecord
+		}
+	}
 	nextSnap.Enrollments[name] = EnrollmentRecord{
+		Parent:             params.Parent,
 		Client:             params.Client,
 		EnrolledAtUnixNano: nowNs,
 		NonceHex:           hex.EncodeToString(params.Nonce[:]),

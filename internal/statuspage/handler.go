@@ -376,7 +376,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.handleDeleteStored(w, r, sess)
-	case "/agents/name", "/clients/block", "/clients/unblock", "/revoke/client":
+	case "/agents/delete", "/agents/name", "/clients/block", "/clients/unblock", "/revoke/client":
 		h.handleOperator(w, r, sess)
 	case "/revoke/grant":
 		h.handleRevoke(w, r, sess, "grant")

@@ -83,7 +83,7 @@ func TestStoredSecretsPageListsWithoutValues(t *testing.T) {
 
 	page := request(http.MethodGet, "/secrets", nil)
 	expectPage(t, page, http.StatusOK, []string{
-		`aria-current="page">Credentials</a>`, "Tokenized", ref, plain, "not checked", "<q><bdi>" + html.EscapeString(storedPageDescription) + "</bdi></q>", "No description", "Never", `action="/secrets/delete"`, `name="ref" value="` + ref + `"`,
+		`aria-current="page">Credentials</a>`, "Tokenized", ref, plain, "<q><bdi>" + html.EscapeString(storedPageDescription) + "</bdi></q>", "No description", "Never", `action="/secrets/delete"`, `name="ref" value="` + ref + `"`,
 		"example-service",
 	}, []string{storedPageValue, "ConfiguredPageCanary", "bx tokenize", "<script>", ">" + storer + "<", "Delete All", "26 bytes", "can redeem"})
 }

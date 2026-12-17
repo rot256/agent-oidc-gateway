@@ -1485,3 +1485,67 @@ func TestNilNamePickerKeepsTheDefault(t *testing.T) {
 		t.Fatalf("name %q: %v", res.Name, err)
 	}
 }
+
+func TestDeleteTreePersistsAndIsolatesSiblings(t *testing.T) {
+	dir, rep := initTestDir(t)
+	store, err := Open(dir, rep.NamespaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if store != nil {
+			store.Close()
+		}
+	}()
+	now := time.Now()
+	reserve := func(client, parent string) (Reservation, error) {
+		p := testReserveParams(client)
+		p.Parent = parent
+		now = now.Add(time.Second)
+		return store.Reserve(p, func() time.Time { return now })
+	}
+	child := func(parent string) string {
+		res, err := reserve("t3", parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Name
+	}
+	parent := child("")
+	boat := child(parent)
+	sibling := child(parent)
+	worker := child(boat)
+	leaf := child(worker)
+	if _, err := reserve("hermes", boat); !errors.Is(err, ErrUnknownRecord) {
+		t.Fatalf("cross-client parent: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = Open(dir, rep.NamespaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.Parent(worker) != boat {
+		t.Fatal("lost parent on restart")
+	}
+	deleted, err := store.DeleteTree(boat)
+	if err != nil || len(deleted) != 3 || !deleted[worker] || !deleted[boat] || !deleted[leaf] {
+		t.Fatalf("deleted=%v err=%v", deleted, err)
+	}
+	if _, err := reserve("t3", worker); !errors.Is(err, ErrUnknownRecord) {
+		t.Fatalf("deleted parent: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = Open(dir, rep.NamespaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{parent, boat, sibling, worker, leaf} {
+		if _, ok := store.LookupEnrollment(id); ok == deleted[id] {
+			t.Errorf("unexpected enrollment state %s: %v", id, ok)
+		}
+	}
+}

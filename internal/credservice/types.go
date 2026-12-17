@@ -643,6 +643,7 @@ func (r *AuthorizationResult) BindContext(parent context.Context) (context.Conte
 
 // StatusSnapshot is the non-secret read-only view displayed on the owner status page (§10b).
 type StatusSnapshot struct {
+	IdleParents      []SessionView // Tree context only, no live authority.
 	CredentialUsage  map[string]time.Time
 	Reload           ReloadStatus
 	AuditDropped     uint64
@@ -658,6 +659,7 @@ type StatusSnapshot struct {
 
 // SessionView is a non-secret view of one live session.
 type SessionView struct {
+	Parent           string // Parent enrollment name within the client, if any.
 	PendingRequests  int
 	StoredSecrets    int // stored with gw tokenize and not yet deleted
 	ActiveStreams    int

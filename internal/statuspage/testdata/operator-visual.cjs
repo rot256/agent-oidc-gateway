@@ -105,7 +105,7 @@ async function run(browser, scheme, js) {
         assert.equal(await page.locator(".decision-mark:visible").count(), width <= 600 ? 0 : 1);
       }
       if (name === "Main") {
-        const actions = page.locator("main .button");
+        const actions = page.locator(".decision-actions .button");
         const sizes = await actions.evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().width));
         assert.ok(sizes.length === 2 && Math.abs(sizes[0] - sizes[1]) <= 1);
         assert.ok(await page.locator("main").evaluate(main =>
@@ -130,12 +130,55 @@ async function run(browser, scheme, js) {
           await toggle.blur();
         }
       }
+      if (name === "agents-collapsed") {
+        const root = page.locator(".client-head .tree-fold summary").first();
+        const child = page.locator('[aria-label="Toggle children of boat"]');
+        const descendant = page.locator('.agent-name bdi[title="triage-helper"]');
+        assert.ok(await child.isVisible());
+        assert.ok(await descendant.isHidden());
+        await child.click();
+        assert.ok(await descendant.isVisible());
+        const grants = page.locator(".tree-node:has(> .tree-fold) > .agent-wrap .agent-summary-line").first();
+        await grants.click();
+        assert.ok(await descendant.isVisible());
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await root.click();
+        assert.ok(await child.isHidden());
+        await root.click();
+        assert.ok(await descendant.isVisible());
+        await grants.click();
+        await child.click();
+      }
       if (ref && name === "Main") await compare(page, ref, width);
     }
     if (await page.locator(".rename").count()) {
       await page.locator(".rename summary").first().click();
       await page.locator("input[name=name]").first().fill("Test <name>");
-      assert.ok(await page.locator(".rename-form button").first().isVisible());
+      const input = page.locator(".rename-input").first();
+      assert.ok(await input.isVisible());
+      if (name.startsWith("agents-")) {
+        assert.ok(await page.locator(".agent-summary-line").first().isHidden());
+      }
+      if (js) {
+        await input.press("Escape");
+        await input.waitFor({state: "hidden"});
+        await page.locator(".rename summary").first().click();
+        assert.notEqual(await input.inputValue(), "Test <name>");
+        if (name === "Main") {
+          const endpoint = "https://ui.example/agents/name";
+          await page.route(endpoint, route => route.fulfill({status: 204}));
+          await input.fill("Build worker");
+          const sent = page.waitForRequest(endpoint);
+          await input.blur();
+          const fields = new URLSearchParams((await sent).postData());
+          assert.equal(fields.get("name"), "Build worker");
+          assert.equal(fields.get("inline"), "1");
+          await input.waitFor({state: "hidden"});
+          assert.equal(await page.locator(".rename summary bdi").first().innerText(), "Build worker");
+          await page.unroute(endpoint);
+        }
+      }
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     }
   }
   assert.deepEqual(errors, []);
