@@ -510,7 +510,7 @@ th, td { padding: 10px 16px; border-top: 1px solid var(--line); text-align: star
 
 .log { list-style: none; padding: 0; margin: 0; }
 .log-more:not([open]) ~ .log-more, .log-more[open] > summary { display: none; }
-.log-more > summary { list-style: none; width: fit-content; margin: 12px auto; }
+.log-more > summary { list-style: none; width: 100%; margin-top: 12px; text-align: center; }
 .log-more > summary::-webkit-details-marker { display: none; }
 .log-more .log { border-top: 0; }
 .log li { display: grid; grid-template-columns: 10rem minmax(0, 1fr); gap: .25rem 1rem; padding: .75rem 1rem; }
