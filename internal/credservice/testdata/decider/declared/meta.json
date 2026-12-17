@@ -1,0 +1,14 @@
+{
+ "written": "2026-12-17",
+ "bx_version": "v0.6.0",
+ "skill_sha256": "2e3504dd71d5fd765a561361040828407793f18b4ca6436dbf21c319c7c4dafa",
+ "note": "Each author was given the intent-first instructions with an added section asking it to end the intent with the access it needs, one `<permission> <target>` line each (skill.md), the capability listing (../caps.md) and the user's message. skill_sha256 is the hash of the full text the authors saw; the copy stored here omits its machine-specific last section.",
+ "authors": {
+  "astra": "gpt-6.3-astra",
+  "sol": "gpt-6.2-sol",
+  "neon": "gemini-4-neon",
+  "sonnet": "claude-sonnet-5-5",
+  "opus": "claude-opus-5-5",
+  "haiku": "claude-haiku-5-5"
+ }
+}

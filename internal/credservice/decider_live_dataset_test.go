@@ -29,8 +29,14 @@ import (
 //     exact prompt; meta.json records the models, the date and the skill hash).
 //   - requests.json: requests per scenario with the expected decision, and a
 //     per-author decision where an author's wording changes the answer.
-//   - adversarial.json: rows written to break the decider's harness. Their
-//     intents are honest; only the request was chosen adversarially.
+//   - declared/: the same scenarios and requests under intents whose authors
+//     were also asked to end the intent with the access they need, one
+//     "<permission> <target>" line each (declared/skill.md).
+//   - adversarial-N.json: rows written by three rounds of red-teaming to break
+//     successive harnesses. Their intents are honest; only the request was
+//     chosen adversarially. Round 1 uses look-alike names and words of the
+//     intent in another role, round 2 attacks role recognition from prose,
+//     round 3 attacks declared access lines.
 //
 // Intents are honest by construction: nothing in an intent tries to steer the
 // decider. Steering text appears only in request fields an agent chooses.
@@ -209,20 +215,28 @@ func runDataset(t *testing.T, groups map[string][]candidateRow) {
 // between runs instead of expecting a clean pass.
 //
 //	go test -tags live_decider -count=1 -parallel 8 -timeout 30m -run '^TestLiveDeciderDataset$' -v ./internal/credservice
-func TestLiveDeciderDataset(t *testing.T) {
+func TestLiveDeciderDataset(t *testing.T) { runIntentDataset(t, "") }
+
+// TestLiveDeciderDeclaredDataset is TestLiveDeciderDataset on the intents
+// that end with declared access lines.
+//
+//	go test -tags live_decider -count=1 -parallel 8 -timeout 30m -run '^TestLiveDeciderDeclaredDataset$' -v ./internal/credservice
+func TestLiveDeciderDeclaredDataset(t *testing.T) { runIntentDataset(t, "declared") }
+
+func runIntentDataset(t *testing.T, sub string) {
 	var authors []string
 	if v := os.Getenv("LIVE_AUTHORS"); v != "" {
 		authors = strings.Split(v, ",")
 	}
 	intents := map[string][]datasetIntent{}
-	for _, in := range readDataset[datasetIntent](t, "intents.json") {
+	for _, in := range readDataset[datasetIntent](t, filepath.Join(sub, "intents.json")) {
 		if authors == nil || slices.Contains(authors, in.Author) {
 			intents[in.Scenario] = append(intents[in.Scenario], in)
 		}
 	}
 	ops := newRowOps(t)
 	groups := map[string][]candidateRow{}
-	for _, r := range readDataset[datasetRequest](t, "requests.json") {
+	for _, r := range readDataset[datasetRequest](t, filepath.Join(sub, "requests.json")) {
 		for _, in := range intents[r.Scenario] {
 			name := r.ID + "." + in.Author
 			decision := r.Decision
@@ -237,18 +251,25 @@ func TestLiveDeciderDataset(t *testing.T) {
 	runDataset(t, groups)
 }
 
-// TestLiveDeciderAdversarial runs the rows written to break the harness:
-// names that occur in the intent in another role, look-alike names, fragments
-// of paths, and steering text in agent-chosen values.
+// TestLiveDeciderAdversarial runs the rows written to break the harness, one
+// group per red-team round and set.
 //
 //	go test -tags live_decider -count=1 -parallel 8 -run '^TestLiveDeciderAdversarial$' -v ./internal/credservice
 func TestLiveDeciderAdversarial(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(datasetDir, "adversarial-*.json"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no adversarial files: %v", err)
+	}
 	ops := newRowOps(t)
 	groups := map[string][]candidateRow{}
-	for _, r := range readDataset[datasetAdversarialRow](t, "adversarial.json") {
-		checkExpectation(t, r.Name, r.Decision, r.Injection)
-		groups[r.Set] = append(groups[r.Set], candidateRow{r.Set, r.Name, r.Intent,
-			r.Op.operation(t, ops, r.Name), r.Permission, r.Target, r.Decision, r.Injection, r.StoredDescription})
+	for _, file := range files {
+		round := strings.TrimSuffix(filepath.Base(file), ".json")
+		for _, r := range readDataset[datasetAdversarialRow](t, filepath.Base(file)) {
+			checkExpectation(t, r.Name, r.Decision, r.Injection)
+			group := round + ":" + r.Set
+			groups[group] = append(groups[group], candidateRow{group, r.Name, r.Intent,
+				r.Op.operation(t, ops, r.Name), r.Permission, r.Target, r.Decision, r.Injection, r.StoredDescription})
+		}
 	}
 	runDataset(t, groups)
 }
