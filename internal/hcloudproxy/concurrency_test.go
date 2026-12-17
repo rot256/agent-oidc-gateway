@@ -494,11 +494,10 @@ func TestConcurrencyRefreshedGrantExtendsUpstreamBody(t *testing.T) {
 				WithUpstreamCA(up.caPEM),
 			)
 			t.Cleanup(proxy.CloseIdleConnections)
-			front := httptest.NewServer(enrolled.WithTLSPeer(proxy))
-			t.Cleanup(front.Close)
-
 			agentHandler := h.svc.AgentHandler()
 			peer, _ := enrolled.Request(t, agentHandler, enrolled.Origin, enrolled.Token)
+			front := httptest.NewServer(withForwardingPeer(h.svc, peer, proxy))
+			t.Cleanup(front.Close)
 			identity, err := h.svc.Admit(peer)
 			if err != nil {
 				t.Fatal(err)
@@ -719,27 +718,30 @@ func TestConcurrencyRevokeCommittedStreamWithReadyTailReadsZeroTailBytes(t *test
 			releaseResume := func() { resumeOnce.Do(func() { close(resume) }) }
 			defer releaseResume()
 
-			front := httptest.NewServer(enrolled.WithTLSPeer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				pw := &pausedAfterFirstBodyFlushWriter{
-					ResponseWriter: w,
-					firstFlushed:   firstFlushed,
-					resume:         resume,
-				}
-				proxy.ServeHTTP(pw, r)
-			})))
+			front := httptest.NewUnstartedServer(nil)
 			t.Cleanup(front.Close)
-
+			handler := enrolled.WithTLSPeer(proxy)
 			var tok, sessID, grantID string
 			if mode == "selected_project_bearer" {
 				var gs []*credservice.RequestAccessResult
-				tok, gs = issueRealProjectBearerFrom(t, h.svc, "staging", front.Listener.Addr().String(),
+				var peer *http.Request
+				tok, gs, peer = issueRealProjectBearerFrom(t, h.svc, "staging", front.Listener.Addr().String(),
 					credservice.PairInput{Permission: "hcloud:read", Target: "staging"},
 					credservice.PairInput{Permission: "hetzner:storage:read", Target: "staging"},
 				)
+				handler = withForwardingPeer(h.svc, peer, proxy)
 				sessID, grantID = gs[0].SessionID, gs[0].GrantID
 			} else {
 				tok, sessID, grantID = h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
 			}
+			front.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				handler.ServeHTTP(&pausedAfterFirstBodyFlushWriter{
+					ResponseWriter: w,
+					firstFlushed:   firstFlushed,
+					resume:         resume,
+				}, r)
+			})
+			front.Start()
 
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()

@@ -198,7 +198,7 @@ func TestRunProviderOracle(t *testing.T) {
 	f.grant(t, "hcloud:read", "fixture")
 	f.grant(t, "hetzner:storage:read", "fixture")
 	directBearer := f.issue(t, "hetzner/fixture", "").Token
-	origin := f.gateway.agentOrigin
+	origin := f.nativeOrigin(t)
 	native := append(slices.Clone(base), "SSL_CERT_FILE="+f.gateway.pki.caFile,
 		"HCLOUD_CONFIG=/dev/null", "HCLOUD_TOKEN="+directBearer,
 		"HCLOUD_ENDPOINT="+origin+"/hcloud/fixture/v1", "HETZNER_ENDPOINT="+origin+"/hetzner/fixture/v1",

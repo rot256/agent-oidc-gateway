@@ -174,11 +174,7 @@ type RuleLifetimeTerm struct {
 // omitted.
 type AgentCapability struct {
 	// HTTPSOrigin is the HTTPS origin for enrollment.
-	HTTPSOrigin string `json:"https_origin,omitempty"`
-	// SSHHost and SSHPort locate the direct SSH listener.
-	SSHHost string `json:"ssh_host,omitempty"`
-	SSHPort int    `json:"ssh_port,omitzero"`
-	// KnownHostsPath pins Baxter SSH host key on the agent machine.
+	HTTPSOrigin    string `json:"https_origin,omitempty"`
 	KnownHostsPath string `json:"known_hosts_path,omitempty"`
 }
 
@@ -229,12 +225,10 @@ type CapabilitiesResult struct {
 	CommitIdentity *sshpolicy.CommitIdentityCapability `json:"commit_identity,omitzero"`
 	Lifetimes      LifetimesCapability                 `json:"lifetimes"`
 	Agent          *AgentCapability                    `json:"agent,omitzero"`
-	// SSHCertificateLifetime is the configured maximum for SSH certificates.
-	SSHCertificateLifetime string                 `json:"ssh_certificate_lifetime,omitempty"`
-	BranchPrefix           string                 `json:"branch_prefix,omitempty"`
-	LiveGrants             []GrantView            `json:"-"`
-	LiveGrantTerms         []RequestPairResult    `json:"live_grants"`
-	Cloudflare             *cloudflare.Capability `json:"cloudflare,omitzero"`
+	BranchPrefix   string                              `json:"branch_prefix,omitempty"`
+	LiveGrants     []GrantView                         `json:"-"`
+	LiveGrantTerms []RequestPairResult                 `json:"live_grants"`
+	Cloudflare     *cloudflare.Capability              `json:"cloudflare,omitzero"`
 	// Capabilities lists the capabilities the agent's client sees.
 	// CapabilityAccess groups the agent's grants requested through a
 	// capability, and the capabilities standing access fully covers.
@@ -664,19 +658,19 @@ type StatusSnapshot struct {
 
 // SessionView is a non-secret view of one live session.
 type SessionView struct {
-	PendingRequests   int
-	StoredSecrets     int // stored with gw tokenize and not yet deleted
-	HasSSHCertificate bool
-	Identity          IdentityView
-	AuthorityExpires  time.Time
-	PrincipalID       string
-	ID                string
-	ShortID           string
-	Client            string
-	CreatedAt         time.Time
-	LastUsedAt        time.Time
-	IdleFor           time.Duration
-	Grants            []GrantView
+	PendingRequests  int
+	StoredSecrets    int // stored with gw tokenize and not yet deleted
+	ActiveStreams    int
+	Identity         IdentityView
+	AuthorityExpires time.Time
+	PrincipalID      string
+	ID               string
+	ShortID          string
+	Client           string
+	CreatedAt        time.Time
+	LastUsedAt       time.Time
+	IdleFor          time.Duration
+	Grants           []GrantView
 	// Intents lists active approved intents for this session.
 	Intents []IntentView
 	// Capabilities groups the grants requested through a capability.

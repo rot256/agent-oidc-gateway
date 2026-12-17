@@ -65,7 +65,7 @@ func ParseStoredReference(input string) (string, error) {
 
 // Tokenize stores value encrypted on Baxter with an optional display-only
 // description and returns its bxref:stored/<id> reference. The request uses
-// a single-use HTTP/1.1 connection without retries.
+// a single-use HTTP/3 connection without retries.
 func (s *GatewaySession) Tokenize(ctx context.Context, value, description string) (TokenizeResult, error) {
 	if err := s.requireInitialized(); err != nil {
 		return TokenizeResult{}, err
@@ -112,7 +112,6 @@ func (s *GatewaySession) Tokenize(ctx context.Context, value, description string
 		return TokenizeResult{}, errors.New("could not prepare tokenize request")
 	}
 	req.GetBody = nil
-	req.Close = true
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
 

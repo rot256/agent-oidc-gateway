@@ -27,6 +27,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go/http3"
+
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
@@ -48,12 +50,13 @@ type lifecycle struct {
 	uiOrigin, agentOrigin string
 	stsOrigin             string
 	githubOrigin          string
+	githubKey             string
 	listeners             *gatewayListeners
 }
 
 func newLifecycle(t *testing.T, pki *e2ePKI) lifecycle {
 	t.Helper()
-	l := &gatewayListeners{status: holdTCPListener(t), agent: holdTCPListener(t)}
+	l := &gatewayListeners{status: holdTCPListener(t), agent: holdUDP(t)}
 	githubOrigin := ""
 	if pki != nil {
 		githubOrigin = startLocalGitHubAPI(t, pki)
@@ -61,8 +64,9 @@ func newLifecycle(t *testing.T, pki *e2ePKI) lifecycle {
 	return lifecycle{
 		pki:          pki,
 		uiOrigin:     fmt.Sprintf("https://localhost:%d", l.status.Addr().(*net.TCPAddr).Port),
-		agentOrigin:  "https://" + l.agent.Addr().String(),
+		agentOrigin:  "https://" + l.agent.LocalAddr().String(),
 		githubOrigin: githubOrigin,
+		githubKey:    makeSSHKeyPair(t).privPEM,
 		listeners:    l,
 	}
 }
@@ -86,16 +90,6 @@ func startLocalGitHubAPI(t *testing.T, pki *e2ePKI) string {
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	return srv.URL
-}
-
-// sshPort holds a listener for Baxter's ssh.addr (127.0.0.1) and
-// returns its port; gateways started for f inherit it.
-func (f lifecycle) sshPort(t *testing.T) int {
-	t.Helper()
-	if f.listeners.ssh == nil {
-		f.listeners.ssh = holdTCPListener(t)
-	}
-	return f.listeners.ssh.Addr().(*net.TCPAddr).Port
 }
 
 func (f lifecycle) yaml(issuer, clientID, groupsScope, acl, unlock string, ca *config.AgentIdentityConfig, bearer, cutoff string) string {
@@ -124,7 +118,8 @@ agent: {https-origin: %q}
 lifetimes: {idle: 1h}
 github:
   token: ghp_enrollment_fixture
-%s  ssh-key: enrollment-fixture
+%s  ssh-key: %q
+  ssh-upstream-addr: "127.0.0.1:1"
   identity: {name: Fixture Owner, email: owner@example.com}
 # baxter-bootstrap
 idp:
@@ -173,14 +168,23 @@ clients:
     token-hash: %q
 %s`, strings.TrimPrefix(f.agentOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn,
 		strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin, f.agentOrigin,
-		githubAPILine,
+		githubAPILine, f.githubKey,
 		issuer, clientID, groupsScope, stsLine, acl, acl, acl, acl, config.HashClientToken(bearer), extra) + unlock + enrolled.YAML(ca)
 }
 
 func (f lifecycle) wait(t *testing.T) {
 	t.Helper()
 	waitForTLSListener(t, f.pki, strings.TrimPrefix(f.uiOrigin, "https://"), "localhost")
-	waitForTLSListener(t, f.pki, strings.TrimPrefix(f.agentOrigin, "https://"), "localhost")
+	c := f.agent(t, nil)
+	defer c.CloseIdleConnections()
+	resp, err := c.Get(f.agentOrigin + "/")
+	if err != nil {
+		t.Fatalf("agent QUIC endpoint: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.ProtoMajor != 3 {
+		t.Fatalf("agent protocol: %s", resp.Proto)
+	}
 }
 
 func (f lifecycle) agent(t *testing.T, cert *tls.Certificate) *http.Client {
@@ -201,7 +205,7 @@ func (f lifecycle) agent(t *testing.T, cert *tls.Certificate) *http.Client {
 		// Force presentation even after issuer retirement, to test TLS rejection.
 		cfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return cert, nil }
 	}
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: cfg}, Timeout: 5 * time.Second}
+	client := &http.Client{Transport: &http3.Transport{TLSClientConfig: cfg}, Timeout: 5 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
 	return client
 }
@@ -680,14 +684,21 @@ func verifyNamespaceRecovery(t *testing.T, bin, dir string) {
 
 func waitForCheck(t *testing.T, f lifecycle, client *http.Client, bearer, issuer string) {
 	t.Helper()
+	var lastErr error
+	var lastStatus int
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
 		resp, body, err := f.post(t, client, enroll.RouteEnrollCheck, bearer, enrollproto.CheckRequest{Origin: f.agentOrigin})
+		lastErr = err
+		if err != nil {
+			continue
+		}
+		lastStatus = resp.StatusCode
 		var out enrollproto.CheckResponse
-		if err == nil && resp.StatusCode == http.StatusOK && json.Unmarshal(body, &out) == nil && out.IssuerSPKI == issuer {
+		if resp.StatusCode == http.StatusOK && json.Unmarshal(body, &out) == nil && out.IssuerSPKI == issuer {
 			return
 		}
 	}
-	t.Fatal("updated enrollment config did not become visible")
+	t.Fatalf("updated issuer did not become visible (last HTTP status %d, transport error %v)", lastStatus, lastErr)
 }
 
 func waitForRenewStatus(t *testing.T, f lifecycle, client *http.Client, want int) {

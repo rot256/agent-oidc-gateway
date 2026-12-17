@@ -5,12 +5,14 @@ package e2e_test
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +23,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agenthttp"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
@@ -33,7 +37,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/oracletools"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -72,6 +75,7 @@ const (
 )
 
 type hcloudOracleGateway struct {
+	issues bearerIssues
 	*bearerFixture
 	data, cloud, storage hcloudOracleTrace
 	mints, deletes       atomic.Int32
@@ -176,38 +180,55 @@ func newHCloudOracleGateway(t *testing.T, settings ...func(*config.Config)) *hcl
 		h.CloseIdleConnections()
 	})
 	pki := newE2EPKI(t, t.TempDir())
-	ln, err := tlsutil.WrapAgent(tcptest.Listen(t), pki.leafCert, svc.AgentTLSOptions())
+	ln := quictest.Listen(t)
+	tlsCfg, err := tlsutil.AgentServerConfig(pki.leafCert, svc.AgentTLSOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := agenthttp.NewServer(h)
-	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == bearerRoute && r.Method == http.MethodPost {
 			f.mints.Add(1)
+			f.issues.record(t, w, r, h)
+			return
 		}
 		if r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, bearerRoute+"/") {
 			f.deletes.Add(1)
 		}
-		providerPath := strings.TrimPrefix(r.URL.Path, "/oracle-override")
+		providerPath := r.URL.Path
 		if strings.HasPrefix(providerPath, "/hcloud/") || strings.HasPrefix(providerPath, "/hetzner/") {
 			token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 			if len(token) != bearer.HetznerLength || !strings.HasPrefix(token, bearer.HetznerPrefix) ||
-				r.TLS == nil || len(r.TLS.PeerCertificates) != 0 || r.Host != ln.Addr().String() {
-				t.Error("expected a 64-character Baxter bearer, Baxter origin and TLS without a client certificate")
+				r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || r.ProtoMajor != 3 || r.Host != ln.LocalAddr().String() {
+				t.Error("expected scoped authorization over authenticated HTTP/3 to Baxter")
 			}
 			f.data.add(r)
-			r.URL.Path = providerPath
 		}
 		h.ServeHTTP(w, r)
 	})
-	t.Cleanup(func() { _ = server.Close() })
-	go func() { _ = server.Serve(ln) }()
+	quictest.Serve(t, ln, tlsCfg, handler, nil)
 	f.service = svc
-	f.gateway = lifecycle{pki: pki, agentOrigin: "https://" + ln.Addr().String()}
+	f.gateway = lifecycle{pki: pki, agentOrigin: "https://" + ln.LocalAddr().String()}
 	f.plain = f.gateway.agent(t, nil)
 	_, leaf := f.gateway.enroll(t, f.plain, enrolled.Token)
 	f.owner = f.gateway.agent(t, leaf)
 	return f
+}
+
+// The unwrapped CLI needs a regular HTTPS origin. Give it a test-only
+// adapter to the fixture owner's HTTP/3 client, independent of bx.
+func (f *hcloudOracleGateway) nativeOrigin(t *testing.T) string {
+	t.Helper()
+	host := strings.TrimPrefix(f.gateway.agentOrigin, "https://")
+	s := httptest.NewUnstartedServer(&httputil.ReverseProxy{
+		Transport: f.owner.Transport,
+		Rewrite: func(p *httputil.ProxyRequest) {
+			p.Out.URL.Scheme, p.Out.URL.Host, p.Out.Host = "https", host, host
+		},
+	})
+	s.TLS = &tls.Config{Certificates: []tls.Certificate{f.gateway.pki.leafCert}}
+	s.StartTLS()
+	t.Cleanup(s.Close)
+	return s.URL
 }
 
 func testHCloudTerraform(t *testing.T, work, gw, terraform, provider string, native, wrapped []string, f *hcloudOracleGateway) {
@@ -267,7 +288,20 @@ output "resources" {
 	const cloudPath = "GET /hcloud/fixture/v1/servers"
 	const storagePath = "GET /hetzner/fixture/v1/storage_boxes"
 	const cloudOverridePath = "GET /oracle-override/hcloud/fixture/v1/servers"
-	overrideOrigin := f.gateway.agentOrigin + "/oracle-override"
+	// An explicit provider override bypasses the selected API base. Serve it
+	// independently and keep the request trace for the comparison below.
+	override := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/oracle-override/hcloud/fixture/v1/servers" {
+			t.Errorf("unexpected provider override %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		f.data.add(r)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"servers":[`+hcloudOracleServer+`],"meta":{"pagination":{"page":1,"per_page":25,"previous_page":null,"next_page":null,"last_page":1,"total_entries":1}}}`)
+	}))
+	t.Cleanup(override.Close)
+	overrideOrigin := override.URL + "/oracle-override"
 	var external atomic.Int32
 	deny := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		external.Add(1)
@@ -343,6 +377,10 @@ output "resources" {
 			if tc.name == "interrupted plan" {
 				want.out = normalizeTerraformInterrupt(t, want.out)
 				got.out = normalizeTerraformInterrupt(t, got.out)
+				// Terraform includes the loopback origin in its cancellation error.
+				port := regexp.MustCompile(`https://127\.0\.0\.1:[0-9]+/hcloud/fixture/`)
+				want.err = port.ReplaceAllString(want.err, "https://127.0.0.1:<port>/hcloud/fixture/")
+				got.err = port.ReplaceAllString(got.err, "https://127.0.0.1:<port>/hcloud/fixture/")
 			}
 			requireCommandResult(t, got, want)
 			if tc.name == "interrupted plan" {
@@ -359,7 +397,11 @@ output "resources" {
 				}
 				expected := []string{tc.cloudRoute, tc.storeRoute}
 				slices.Sort(expected)
-				if !slices.Equal(pathOnly, expected) || len(directCloud) != 1 || len(directStorage) != 1 {
+				wantCloud := 1
+				if tc.cloudRoute == cloudOverridePath {
+					wantCloud = 0
+				}
+				if !slices.Equal(pathOnly, expected) || len(directCloud) != wantCloud || len(directStorage) != 1 {
 					t.Fatalf("Terraform failed to use both Baxter routes: Baxter=%v cloud=%v storage=%v", directGateway, directCloud, directStorage)
 				}
 			}
@@ -378,6 +420,7 @@ output "resources" {
 	}
 	t.Run("expired bearer refreshes on bx run", func(t *testing.T) {
 		writeHCloudOracleFile(t, configPath, planConfig, 0o600)
+		issued := f.issues.count()
 		f.serverOffset.Add(int64(11 * time.Minute))
 		args := []string{chdir, "plan", "-detailed-exitcode"}
 		expiredNative := runCommand(t, work, native, terraform, args...)
@@ -386,6 +429,9 @@ output "resources" {
 		}
 		mintsBefore := f.mints.Load()
 		got := runCommand(t, work, wrapped, gw, append(slices.Clone(gwTerraform), args...)...)
+		if extra := f.issues.count() - issued; extra != 1 || f.deletes.Load() != 0 {
+			t.Fatalf("expected one replacement bearer and no deletes, got %d extra issues and %d deletes", extra, f.deletes.Load())
+		}
 		if got.code != 2 || f.mints.Load() != mintsBefore+1 || len(f.data.take()) != 2 || len(f.cloud.take()) != 1 || len(f.storage.take()) != 1 {
 			t.Fatalf("bx run did not refresh expired bearer for Terraform: code=%d mints=%d stderr=%q", got.code, f.mints.Load()-mintsBefore, got.err)
 		}
@@ -522,7 +568,8 @@ func TestHCloudOracle(t *testing.T) {
 	f := newHCloudOracleGateway(t)
 	gateway, cloud, storage, mints := &f.data, &f.cloud, &f.storage, &f.mints
 	origin, pki := f.gateway.agentOrigin, f.gateway.pki
-	cloudEndpoint, storageEndpoint := origin+"/hcloud/fixture/v1", origin+"/hetzner/fixture/v1"
+	reference := f.nativeOrigin(t)
+	cloudEndpoint, storageEndpoint := reference+"/hcloud/fixture/v1", reference+"/hetzner/fixture/v1"
 	// The workspace is named explicitly: without BX_DIR, gw searched upward
 	// from work and, with TMPDIR inside a workspace, enrolled this test's
 	// Baxter into that workspace's .gw.
@@ -596,9 +643,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		}
 		return ""
 	}}
-	issuedBearers := func() int {
-		return strings.Count(f.log.String(), `"msg":"bearer_issued"`)
-	}
+	issuedBearers := f.issues.count
 	t.Run("failed handoffs", func(t *testing.T) {
 		brokenBin := filepath.Join(root, "broken-bin")
 		if err := os.Mkdir(brokenBin, 0o700); err != nil {
@@ -611,7 +656,9 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		if _, err := gwclient.PrepareHCloud(ctx, options); err != nil {
+		var relay gwclient.ToolRelay
+		defer relay.Close()
+		if _, err := relay.PrepareHCloud(ctx, options); err != nil {
 			t.Fatal(err)
 		}
 		cancel()
@@ -664,8 +711,8 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		code int
 	}{
 		{"cloud table", []string{"server", "list", "--output=columns=id,name,status"}, "/hcloud/fixture/v1/servers", 0},
-		{"cloud JSON", []string{"--endpoint", cloudEndpoint, "server", "list", "-o", "json"}, "/hcloud/fixture/v1/servers", 0},
-		{"storage JSON", []string{"storage-box", "list", "--hetzner-endpoint=" + storageEndpoint, "--output=json"}, "/hetzner/fixture/v1/storage_boxes", 0},
+		{"cloud JSON", []string{"server", "list", "-o", "json"}, "/hcloud/fixture/v1/servers", 0},
+		{"storage JSON", []string{"storage-box", "list", "--output=json"}, "/hetzner/fixture/v1/storage_boxes", 0},
 		{"storage quiet", []string{"--quiet", "storage-box", "list"}, "/hetzner/fixture/v1/storage_boxes", 0},
 		{"SSH literal flags", []string{"server", "ssh", "10", "--", "--context", "--reason", "a b", ""}, "/hcloud/fixture/v1/servers/10", 42},
 		{"SSH help overridden to false", []string{"server", "ssh", "--help", "--help=false", "10"}, "/hcloud/fixture/v1/servers/10", 42},
@@ -858,11 +905,8 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	gateway.take()
 	cloud.take()
 	t.Run("Terraform", func(t *testing.T) {
-		issued := issuedBearers()
 		testHCloudTerraform(t, work, gw, terraform, provider, native, wrapped, f)
-		if extra := issuedBearers() - issued; extra != 1 || f.deletes.Load() != 0 {
-			t.Fatalf("expected one replacement bearer after Terraform's expiry case and no deletes, got %d extra issues and %d deletes", extra, f.deletes.Load())
-		}
+
 	})
 	t.Run("revoked grants stop handoff", func(t *testing.T) {
 		cloudCommand := []string{"hcloud", "server", "list", "-o", "json"}

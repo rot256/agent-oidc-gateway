@@ -516,8 +516,8 @@ func TestAgentInvalidDefaultsSelectorsAndCursor(t *testing.T) {
 		cursor := base64.RawURLEncoding.EncodeToString([]byte(rawCursor))
 		controlProblem(t, control(m, ctx, peer, http.MethodGet, routeRequests+"?cursor="+cursor, ""), http.StatusBadRequest)
 	}
-	p := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests, `{"pairs":[{"permission":"ssh:box1:agent:sftp"}]}`), http.StatusBadRequest)
-	if len(p.Pairs) != 1 || strings.Contains(p.Pairs[0].Usage, "sftp") {
+	p := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests, `{"pairs":[{"permission":"ssh:box1:agent:unknown"}]}`), http.StatusBadRequest)
+	if len(p.Pairs) != 1 || !strings.Contains(p.Pairs[0].Usage, "sftp") {
 		t.Fatalf("SSH usage: %+v", p)
 	}
 }

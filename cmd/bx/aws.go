@@ -74,7 +74,7 @@ func runAWSTool(ctx context.Context, path string, argv, environ []string, opts g
 // credentials are bound to the right address. Nothing is printed; the exit
 // status and any terminating signal are the child's. started is false when
 // no candidate could run, with code the status exec would have reported.
-func superviseAWS(ctx context.Context, paths []string, status exitCode, argv, environ []string, opts gwclient.SessionOptions, recorded string) (code exitCode, started bool) {
+func superviseAWS(ctx context.Context, paths []string, status exitCode, argv, environ []string, opts gwclient.SessionOptions, recorded string, extraFiles ...*os.File) (code exitCode, started bool) {
 	// SIGINT, SIGTERM and SIGQUIT end bx only by ending aws; one that aws
 	// survives must not stop a recheck after aws fails later. Only those
 	// that arrive after aws ended cancel the recheck (^\ included, instead
@@ -86,7 +86,7 @@ func superviseAWS(ctx context.Context, paths []string, status exitCode, argv, en
 		signal.Notify(ending, stops...)
 		defer signal.Stop(ending)
 	}
-	code, sig, started := superviseChild(paths, status, argv, environ)
+	code, sig, started := superviseChild(paths, status, argv, environ, extraFiles...)
 	if !started {
 		return code, false
 	}

@@ -82,113 +82,47 @@ See [Git and signing](/gw/v1/docs/git) (`bx docs git`) for commit and tag signin
 
 ## Using `bx ssh`
 
-Run remote exec commands on configured SSH boxes through Baxter:
+Use an account and the box name or hostname from `bx caps --full`. A box name
+takes precedence over a hostname. Baxter uses the port configured for that
+box. Unmatched destinations go to system SSH. A refusal for a configured box
+stops the session.
 
 ```sh
-bx add ssh:<box>:<account>:exec
-bx wait
-bx ssh <box>+<account>@<host> <command> [arg ...]
-bx ssh -o SendEnv=GIT_PROTOCOL git@<host> <git-command>
+bx ssh ops@web
+bx ssh ops@web uptime
+bx ssh -t ops@web top
 ```
 
-Baxter mode applies only when the destination host literally matches
-`BX_SSH_HOST` (or the `BX_ORIGIN` host if `BX_SSH_HOST` is unset) in plain
-`<user>@<host>` or `ssh://<user>@<host>[:<port>]` form with user
-`<box>+<account>`, `git`, or `sign`. In `ssh://` URIs, OpenSSH decodes literal
-`+` in userinfo as a space, so encode `+` as `%2B` (for example
-`ssh://box%2Bops@<host>:<port>`) or use `<box>+<account>@<host>`.
-
-The user can also be given with `-l <user>` and a destination without user
-(`bx ssh -l <box>+<account> <host> <command>`). As in OpenSSH, the first of a
-`-l` before the destination, the destination's user, and a `-l` after the
-destination is used; a `-l` value is taken literally (no `%2B` decoding).
-
-Supported Baxter options are `-4`, `-6`, `-T`, `-l <user>`, numeric
-`-p <port>` (1–65535; service names are not resolved), and
-`-o SendEnv=GIT_PROTOCOL` for `git@`. Other flags that alter host, routing,
-PTY, subsystem, or forwarding (`-F`, `-J`, `-t`, `-s`, `-L`, unsupported `-o`,
-and missing commands) are rejected with exit code 255 before minting a
-certificate or dialing.
-
-The remote command's output and exit status are passed through. A missing
-grant writes the required `bx add` command to stderr and exits 1. A box or
-account Baxter does not have fails like OpenSSH authentication:
-`<box>+<account>@<host>: Permission denied (publickey).` and exit 255. When
-the grant ends during a command (revoked, released, or expired), Baxter
-closes the connection and `bx ssh` prints OpenSSH's
-`Connection to <host> closed by remote host.` and exits 255. When the
-Baxter cannot reach or log in to the box, the command does not run: the
-Baxter writes the reason and a log id to stderr and the command exits 255,
-as ssh does when it cannot connect. The reason is one of
-`Baxter: could not connect to box <box>: the box is unreachable (log <id>)`,
-`Baxter: could not connect to box <box>: its host key does not match the
-Baxter's configuration (log <id>)`, `Baxter: could not connect to box <box>:
-the box refused the login as <account> (log <id>)`, or
-`Baxter: could not run the command on box <box> (log <id>)`. Baxter log
-line with that `log_id` (`bx logs`) records the underlying error. A connection
-closed during login prints OpenSSH's `Connection closed by <address> port
-<port>`, naming the address connected to; through `HTTPS_PROXY` that is
-`UNKNOWN port 65535`, as OpenSSH prints through a `ProxyCommand`.
+OpenSSH handles the local terminal, including `-t`, `-T`, resizing and
+signals. Shells and commands require `ssh:web:ops:exec` in this example.
+Baxter opens the upstream SSH connection with the account key and verifies
+the box's pinned host key. It refuses port, agent and X11 forwarding.
 
 ### Copying files
 
-Use `rsync` with `bx ssh` as its remote shell, or `tar` over `bx ssh`; both
-need only the exec grant and `rsync` (or `tar`) on the box:
-
 ```sh
-rsync -a -e 'bx ssh' ./site/ <box>+<account>@<host>:/srv/site/
-rsync -a -e 'bx ssh -p 2222' <box>+<account>@<host>:/var/log/app/ ./logs/
-tar -cf - ./site | bx ssh <box>+<account>@<host> tar -xf - -C /srv
+bx scp ./report.txt ops@web:/tmp/
+bx scp -r ops@web:/var/log/app/ ./logs/
+rsync -a -e 'bx ssh' ./site/ ops@web:/srv/site/
 ```
 
-rsync runs `bx ssh -l <box>+<account> <host> rsync --server ...`, so all of
-rsync's options work as with native `ssh`. `scp` and `sftp` do not work: the
-Baxter runs commands only. Plain `scp` and `sftp` run the system `ssh`
-(`/usr/bin/ssh`), not bx, even with bx's `ssh` link first on `PATH`, so they
-fail without bx printing anything. When directed through bx with `-S` and
-bx's `ssh` link, scp's default SFTP mode (and `sftp`) fails with
-`bx ssh: subsystems such as sftp (used by scp and sftp) are not supported
-through Baxter; copy files with rsync -e 'bx ssh' or tar over bx ssh`,
-and `scp -O` with `bx ssh: unsupported Baxter flag -x`; scp then exits
-nonzero. Either way, use `rsync -e 'bx ssh'` or `tar` over `bx ssh`.
+Modern `scp` uses SFTP, which requires `ssh:web:ops:sftp`. Legacy
+`scp -O` and rsync run commands, so they require `ssh:web:ops:exec`.
+The account permission `ssh:web:ops` covers both.
 
-Set `BX_KNOWN_HOSTS_FILE` if Baxter does not advertise a `known_hosts`
-path, and set `BX_SSH_HOST` when Baxter SSH hostname differs from
-`BX_ORIGIN`. Foreign destinations, indirect SSH config aliases, and `-V`,
-`-Q`, and `-G` queries run native `ssh` unchanged; indirect aliases pointing
-at Baxter fail authentication without a Baxter certificate.
+## Agent transport
 
-## HTTP and SSH protocol
+Baxter accepts QUIC on the agent's UDP port. The client pins the server
+certificate and uses its enrolled identity for both protocols.
 
-`POST /gw/v1/ssh/cert` mints a short-lived SSH user certificate for an
-ephemeral public key in `authorized_keys` format:
-
-```json
-{"public_key":"ssh-ed25519 AAAA..."}
-```
-
-The response returns `certificate`, `valid_after`, and `valid_before`. Each
-certificate is valid for up to 15 minutes, capped by the client certificate and
-enrollment deadlines, and bound to this identity's active authority generation.
-Releasing all access or revoking the identity's authority invalidates earlier
-SSH certificates even if new grants are requested afterward.
-
-Connections to Baxter's SSH listener use `mlkem768x25519-sha256` key
-exchange and a pinned host key:
-
-- `git@<host>` serves `git-upload-pack` (`github:contents:read`) and `git-receive-pack`
-  (`github:contents:write`) for configured repositories, including Git protocol v2 and
-  `--filter` partial clones (which require `SendEnv GIT_PROTOCOL`; protocol
-  v0/v1 connections receive complete clones). Pushes cap the buffered
-  receive-pack command list and push options at 64 MiB before forwarding, while
-  pack data and fetches stream without a Baxter size limit.
-- `sign@<host>` serves `exec sign` (`sign:commit`) for commits and
-  `exec sign-tag` (`sign:tag`) for annotated tags matching the configured
-  `commit_identity`.
-- `<box>+<account>@<host>` runs exec commands on a configured box
-  (`ssh:<box>:<account>:exec` or `ssh:<box>:<account>`). Subsystems such as
-  SFTP, shells, PTYs, and port forwarding are refused.
-
-An enrolled identity with no grants can authenticate over SSH; grants are
-checked at exec admission, and a missing grant writes the required `bx add`
-command to stderr and exits nonzero.
+- HTTP/3 carries enrollment, control requests and signing. The commit and
+  annotated tag routes require `sign:commit` and `sign:tag` respectively.
+  The signed identity must match the configured identity.
+- `baxter-ssh/1` carries a command, shell, SFTP session or Git operation.
+  For box sessions, OpenSSH talks to a local helper over private pipes.
+  Baxter checks the requested operation before connecting to the box.
+  Expiry and revocation also end active streams.
+- Git uses `git-upload-pack` for reads and `git-receive-pack` for pushes.
+  Protocol v2 supports partial clones with `--filter`. Baxter checks the
+  refs in a push before forwarding its pack. The command list and push
+  options have a 64 MiB limit. Pack data and fetches stream separately.

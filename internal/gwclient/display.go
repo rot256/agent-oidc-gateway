@@ -148,14 +148,6 @@ func FormatClientError(err error) string {
 	if errors.As(err, &hintErr) {
 		return SanitizeDisplayText(hintErr.Error())
 	}
-	var deniedErr *SSHPermissionDeniedError
-	if errors.As(err, &deniedErr) {
-		return SanitizeDisplayText(deniedErr.Error())
-	}
-	var authClosedErr *SSHAuthConnectionClosedError
-	if errors.As(err, &authClosedErr) {
-		return SanitizeDisplayText(authClosedErr.Error())
-	}
 	var commitErr *LocalCommitError
 	if errors.As(err, &commitErr) {
 		return SanitizeDisplayText(commitErr.Error())
@@ -315,7 +307,6 @@ var safeClientSentinels = []error{
 	ErrStoredGrant,
 	ErrServiceCAUsage,
 	ErrGitHubRequestTooLarge,
-	ErrSSHExecRejected,
 	ErrPendingRequestGone,
 	ErrPendingRequestLost,
 	ErrSignatureFileExists,

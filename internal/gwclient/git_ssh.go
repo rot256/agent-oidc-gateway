@@ -208,7 +208,7 @@ func RunGitSSHShim(ctx context.Context, sshArgs []string, opts GitSSHShimOptions
 	}
 
 	var (
-		network         = "tcp"
+		network         = "ip"
 		effectivePort   int
 		sendGitProtocol bool
 		optErr          error
@@ -216,9 +216,9 @@ func RunGitSSHShim(ctx context.Context, sshArgs []string, opts GitSSHShimOptions
 	checkOpt := func(opt sshParsedOption) error {
 		switch opt.flag {
 		case '4':
-			network = "tcp4"
+			network = "ip4"
 		case '6':
-			network = "tcp6"
+			network = "ip6"
 		case 'T':
 		case 'p':
 			if effectivePort == 0 {
@@ -314,17 +314,14 @@ func RunGitSSHShim(ctx context.Context, sshArgs []string, opts GitSSHShimOptions
 		}
 	}
 
-	code, err := ExecGatewaySSH(ctx, SSHExecOptions{
-		SessionOptions: SessionOptions{
-			Cwd:     sessCwd,
-			Getenv:  getenv,
-			Now:     opts.Now,
-			Mode:    CallModeWrapper,
-			Notices: opts.Stderr,
-		},
-		User:    "git",
-		Host:    "", // explicit Baxter endpoint from authenticated capabilities
-		Port:    0,
+	sess, err := OpenGatewaySession(ctx, SessionOptions{
+		Cwd: sessCwd, Getenv: getenv, Now: opts.Now, Mode: CallModeWrapper, Notices: opts.Stderr,
+	})
+	if err != nil {
+		return GitSSHShimResult{Action: GitSSHActionDone, ExitCode: sshExitTransportError}, err
+	}
+	defer sess.Close()
+	code, err := sess.RunGitStream(ctx, SSHExecOptions{
 		Network: network,
 		SendEnv: sendEnv,
 		Command: cmd,

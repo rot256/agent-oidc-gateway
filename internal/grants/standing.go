@@ -70,7 +70,7 @@ var standingClasses = map[string]StandingClass{
 }
 
 // ClassifyStanding returns the decision for permission. The families whose
-// names come from config are decided as a whole: ssh:<box>:<account>[:exec]
+// names come from config are decided as a whole: ssh:<box>:<account>[:exec|:sftp]
 // and cloudflare:<scope> may be standing access.
 func ClassifyStanding(permission string) StandingClass {
 	if class, ok := standingClasses[permission]; ok {

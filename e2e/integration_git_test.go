@@ -19,8 +19,6 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
-
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
 type integrationUpstreamGit struct {
@@ -263,36 +261,6 @@ func (g *integrationUpstreamGit) serveChannel(ctx context.Context, ch ssh.Channe
 	}
 }
 
-func integrationGitSSHEnv(t *testing.T, sshAddr, hostPub string, cred *agentSSHCred) []string {
-	t.Helper()
-	host, port, err := net.SplitHostPort(sshAddr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	keyPath := filepath.Join(dir, "id_ed25519")
-	certPath := keyPath + "-cert.pub"
-	knownHosts := filepath.Join(dir, "known_hosts")
-	cfgPath := filepath.Join(dir, "ssh_config")
-	enrolled.WritePrivateFile(t, keyPath, []byte(cred.key.privPEM))
-	enrolled.WritePrivateFile(t, certPath, []byte(cred.certAuth+"\n"))
-	enrolled.WritePrivateFile(t, knownHosts, []byte(fmt.Sprintf("[%s]:%s %s\n", host, port, hostPub)))
-	enrolled.WritePrivateFile(t, cfgPath, fmt.Appendf(nil, `Host gateway.internal
-  HostName %s
-  Port %s
-  IdentityFile %s
-  CertificateFile %s
-  UserKnownHostsFile %s
-  StrictHostKeyChecking yes
-  IdentitiesOnly yes
-  BatchMode yes
-  ConnectTimeout 5
-  KexAlgorithms mlkem768x25519-sha256
-  SendEnv GIT_PROTOCOL
-`, host, port, keyPath, certPath, knownHosts))
-	return []string{"GIT_SSH_COMMAND=ssh -F " + cfgPath}
-}
-
 func runIntegrationGit(dir string, extraEnv []string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -313,7 +281,7 @@ func mustIntegrationGit(t *testing.T, dir string, extraEnv []string, args ...str
 	return out
 }
 
-func verifyIntegrationGit(t *testing.T, up *integrationUpstreamGit, gitEnv []string, repoSlug, branchPrefix, certKeyID string) string {
+func verifyIntegrationGit(t *testing.T, up *integrationUpstreamGit, gitEnv []string, repoSlug, branchPrefix, generation string) string {
 	t.Helper()
 	remote := "git@gateway.internal:" + repoSlug + ".git"
 
@@ -347,7 +315,7 @@ func verifyIntegrationGit(t *testing.T, up *integrationUpstreamGit, gitEnv []str
 	for _, disallowed := range []string{
 		"refs/heads/main",
 		"refs/heads/agent/other/feature",
-		"refs/heads/agent/" + certKeyID + "/feature",
+		"refs/heads/agent/" + generation + "/feature",
 	} {
 		out, err := runIntegrationGit(cloneDir, gitEnv, "push", "origin", "HEAD:"+disallowed)
 		if err == nil {

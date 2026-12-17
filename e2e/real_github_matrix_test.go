@@ -132,14 +132,7 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 	f := newLifecycle(t, pki)
 	issuer := integrationIssuer(t, pki)
 
-	sshPort := f.sshPort(t)
-	sshAddr := fmt.Sprintf("127.0.0.1:%d", sshPort)
-	gwHost := makeSSHKeyPair(t)
-	gwCA := makeSSHKeyPair(t)
 	ca := enrolled.Namespace(t, time.Now())
-
-	knownHostsPath := filepath.Join(root, "known_hosts")
-	enrolled.WritePrivateFile(t, knownHostsPath, []byte(fmt.Sprintf("[127.0.0.1]:%d %s\n", sshPort, gwHost.pubAuth)))
 
 	collabSlug := ""
 	if p.runCollab {
@@ -147,11 +140,6 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 	}
 	plainYAML := renderRealGitHubGatewayConfig(realGitHubGatewayParams{
 		lifecycle:      f,
-		sshAddr:        sshAddr,
-		sshPort:        sshPort,
-		knownHostsPath: knownHostsPath,
-		gwHostPrivPEM:  gwHost.privPEM,
-		gwCAPrivPEM:    gwCA.privPEM,
 		signingKeyPEM:  envCfg.signingKeyPEM,
 		githubToken:    p.token,
 		githubSSHKey:   envCfg.githubSSHKeyPEM,
@@ -180,7 +168,7 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plainYAML), []string{recipient}, nil))
 
 	proc := startRealGitHubGateway(t, p.gatewayBin, f, homeDir, root, combinedCA, cfgPath, []string{recipient}, ageKeyPath)
-	gatewaySecrets := allCanarySecretMarkers(envCfg, enrolled.Token, gwHost.privPEM, gwCA.privPEM)
+	gatewaySecrets := allCanarySecretMarkers(envCfg, enrolled.Token)
 	t.Cleanup(func() {
 		if !t.Failed() {
 			return
@@ -193,7 +181,6 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		}
 	})
 	f.wait(t)
-	waitForSSHListener(t, sshAddr)
 
 	if err := wipeAndRemoveFile(ageKeyPath); err != nil {
 		t.Fatalf("step setup: remove age identity file: %v", err)
@@ -560,23 +547,12 @@ func TestRealGitHubSetupDryRun(t *testing.T) {
 	gwBin := buildRunGW(t, root)
 	_, ghOrigin := startTypedGitHub(t, pki)
 
-	sshPort := f.sshPort(t)
-	sshAddr := fmt.Sprintf("127.0.0.1:%d", sshPort)
-	gwHost := makeSSHKeyPair(t)
-	gwCA := makeSSHKeyPair(t)
 	signKey := makeSSHKeyPair(t)
 	upKey := makeSSHKeyPair(t)
 	ca := enrolled.Namespace(t, time.Now())
-	knownHostsPath := filepath.Join(root, "known_hosts")
-	enrolled.WritePrivateFile(t, knownHostsPath, []byte(fmt.Sprintf("[127.0.0.1]:%d %s\n", sshPort, gwHost.pubAuth)))
 
 	plainYAML := renderRealGitHubGatewayConfig(realGitHubGatewayParams{
 		lifecycle:       f,
-		sshAddr:         sshAddr,
-		sshPort:         sshPort,
-		knownHostsPath:  knownHostsPath,
-		gwHostPrivPEM:   gwHost.privPEM,
-		gwCAPrivPEM:     gwCA.privPEM,
 		signingKeyPEM:   signKey.privPEM,
 		githubToken:     githubToken,
 		githubSSHKey:    upKey.privPEM,
@@ -609,7 +585,6 @@ func TestRealGitHubSetupDryRun(t *testing.T) {
 		}
 	})
 	f.wait(t)
-	waitForSSHListener(t, sshAddr)
 	if err := wipeAndRemoveFile(ageKeyPath); err != nil {
 		t.Fatal(err)
 	}

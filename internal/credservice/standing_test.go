@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
@@ -91,19 +89,14 @@ func waitStandingLog(t *testing.T, log *auditlog.Logger, grant, group, rule stri
 	t.Fatalf("no standing_access log for grant %s by %s %q", grant, group, rule)
 }
 
-// standingSSHSession returns the session ID of an SSH certificate issued to
-// identity, as the SSH Baxter sees it.
-func standingSSHSession(t *testing.T, mgr *Manager, identity Identity) string {
+// standingSSHSession opens the same live authority used by the SSH relay.
+func standingSSHSession(t *testing.T, identity Identity) string {
 	t.Helper()
-	res, err := mgr.IssueSSHCertificate(t.Context(), identity, concUserPubKey(t))
+	s, err := openTestStream(t, identity)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(res.Certificate))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pub.(*ssh.Certificate).KeyId
+	return s.SessionID
 }
 
 func noLiveGrants(t *testing.T, mgr *Manager, identity Identity) {
@@ -136,7 +129,7 @@ func TestStandingAccessGitHubAPI(t *testing.T) {
 func TestStandingAccessGitAndSSH(t *testing.T) {
 	mgr, log := newStandingManager(t, standingConfig(t))
 	identity := newTestIdentity(t, mgr)
-	session := standingSSHSession(t, mgr, identity)
+	session := standingSSHSession(t, identity)
 	ctx := t.Context()
 
 	fetch, err := mgr.AuthorizeSession(ctx, session, concPair(t, "github:contents:read", standingRepo))
@@ -174,7 +167,7 @@ func TestStandingAccessGitAndSSH(t *testing.T) {
 func TestStandingAccessBearers(t *testing.T) {
 	mgr, log := newStandingManager(t, standingConfig(t))
 	peer, identity := enrollTestPeer(t, mgr)
-	ctx := bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil))
+	ctx := forwardingContext(bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil)), identity)
 
 	tok := controlResult[bearerOutput](t, control(mgr, t.Context(), peer, http.MethodPost, routeBearers,
 		`{"audience":"token/`+concSecret+`@`+concSecretDest+`"}`), http.StatusOK)
@@ -207,7 +200,7 @@ func TestStandingAccessCloudflareBearer(t *testing.T) {
 	peer, identity := enrollTestPeer(t, mgr)
 	b := controlResult[bearerOutput](t, control(mgr, t.Context(), peer, http.MethodPost, routeBearers,
 		`{"audience":"cloudflare/dns@example.com"}`), http.StatusOK)
-	ctx := bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil))
+	ctx := forwardingContext(bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil)), identity)
 	auth, err := mgr.AuthorizeToken(ctx, b.Token, fake.Server.URL, nil)
 	if err != nil {
 		t.Fatal(err)

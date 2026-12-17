@@ -1,7 +1,6 @@
 package sshgw
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -14,78 +13,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
-
-func TestSSHAuthRejectedInvalidUsernameOmitsRawUser(t *testing.T) {
-	var out bytes.Buffer
-	log := auditlog.New(&out, 10)
-	s := &Server{log: log}
-	if _, err := s.authenticateUser("unconfirmed-ssh-user", nil); err == nil {
-		t.Fatal("expected invalid username rejection")
-	}
-	if got := out.String(); strings.Contains(got, `"user"`) ||
-		!strings.Contains(got, `"reason":"invalid_username"`) {
-		t.Fatalf("SSH username refusal audit = %s", got)
-	}
-	// The peer has not authenticated, so the refusal stays out of the
-	// Baxter log window.
-	if lines := log.Window().Lines; len(lines) != 0 {
-		t.Fatalf("SSH username refusal entered the log window: %q", lines)
-	}
-}
-
-// SSH connections refused for lacking a valid certificate, whether for
-// git, a baxter target or signing, are written to the output stream but
-// kept out of Baxter log window: anyone who can reach the listener
-// can cause them.
-func TestSSHInvalidCertificateStaysOutOfWindow(t *testing.T) {
-	for _, user := range []string{"git", "box+account", "sign"} {
-		t.Run(user, func(t *testing.T) {
-			var out bytes.Buffer
-			log := auditlog.New(&out, 10)
-			s := &Server{log: log, gitHandler: nopGitHandler{}}
-			if _, err := s.authenticateUser(user, nil); err == nil {
-				t.Fatal("expected invalid certificate rejection")
-			}
-			if got := out.String(); !strings.Contains(got, `"msg":"ssh_auth_rejected"`) ||
-				!strings.Contains(got, `"reason":"invalid_certificate"`) || strings.Contains(got, "unauthenticated") {
-				t.Fatalf("SSH certificate refusal output = %s, want the refusal without the window marker", got)
-			}
-			if lines := log.Window().Lines; len(lines) != 0 {
-				t.Fatalf("SSH certificate refusal entered the log window: %q", lines)
-			}
-		})
-	}
-}
-
-// nopGitHandler stands in for the git Baxter, so the git user is served.
-type nopGitHandler struct{}
-
-func (nopGitHandler) HandleExec(context.Context, GitExecRequest) {}
-
-func TestSSHRefusedTypesLogEnumOnly(t *testing.T) {
-	const raw = "unconfirmed-ssh-type@example.com"
-	var out bytes.Buffer
-	s := &Server{log: auditlog.New(&out, 10)}
-	bc := &boxConn{srv: s, sessionID: "test-session", box: "test-box", account: "test-account"}
-	bc.logRefused("ssh_global_request_refused", raw)
-	bc.logRefused("ssh_channel_refused", raw)
-
-	reqs := make(chan *ssh.Request, 2)
-	reqs <- &ssh.Request{Type: raw}
-	reqs <- &ssh.Request{Type: "shell"}
-	close(reqs)
-	handleExecChannelRequests(reqs, bc, nil)
-
-	got := out.String()
-	if strings.Contains(got, raw) || strings.Count(got, `"type":"other"`) != 3 ||
-		!strings.Contains(got, `"type":"shell"`) {
-		t.Fatalf("SSH type refusal audit = %s", got)
-	}
-}
 
 func makeTestSSHKeyPEM(t *testing.T) (string, ssh.Signer, string) {
 	t.Helper()

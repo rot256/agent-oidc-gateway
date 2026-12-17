@@ -101,7 +101,14 @@ func Certificate(t testing.TB, certificate string) *x509.Certificate {
 
 func Request(t testing.TB, h http.Handler, origin, token string) (*http.Request, enrollproto.EnrollResponse) {
 	t.Helper()
-	_, csr := CSR(t)
+	req, response, _ := ClientCertificate(t, h, origin, token)
+	return req, response
+}
+
+// ClientCertificate also returns the matching key for an actual mTLS handshake.
+func ClientCertificate(t testing.TB, h http.Handler, origin, token string) (*http.Request, enrollproto.EnrollResponse, tls.Certificate) {
+	t.Helper()
+	key, csr := CSR(t)
 	body, err := json.Marshal(enrollproto.EnrollRequest{Origin: origin, CSR: csr})
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +137,7 @@ func Request(t testing.TB, h http.Handler, origin, token string) (*http.Request,
 	}
 	request := httptest.NewRequest(http.MethodGet, origin, nil)
 	request.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: chains}
-	return request, result
+	return request, result, tls.Certificate{Certificate: [][]byte{leaf.Raw}, Leaf: leaf, PrivateKey: key}
 }
 
 // BranchPrefix derives a test namespace through the same certificate verification as enrollment.

@@ -30,6 +30,8 @@ type cliOptions struct {
 }
 
 func main() {
+	// Routine CLI output must stay clean even on hosts with small UDP buffers.
+	_ = os.Setenv("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING", "true")
 	recordInheritedIgnoredSignals()
 	var sigpipeCh chan os.Signal
 	if !signal.Ignored(syscall.SIGPIPE) {
@@ -61,7 +63,7 @@ func main() {
 // bx, so invoking bx through a symlink with that basename runs `bx <name> ...`.
 func isWrappedToolName(name string) bool {
 	switch name {
-	case "aws", "cf", "gh", "git", "hcloud", "ssh":
+	case "aws", "cf", "gh", "git", "hcloud", "ssh", "scp":
 		return true
 	default:
 		return false
@@ -202,6 +204,9 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) exitCod
 	case gwclient.GitSSHInternalFlag:
 		return runGitSSHHelper(ctx, args[1:], opts)
 
+	case sshBridgeFlag:
+		return runSSHBridge(ctx, args[1:], opts)
+
 	case gwclient.AWSCredentialProcessInternalFlag:
 		return runAWSHelper(ctx, args[1:], opts)
 
@@ -252,6 +257,7 @@ var gwCommands = map[string]gwCommand{
 		return runCF(ctx, args, opts.sessionOptions(), opts.stderr)
 	}},
 	"ssh": {run: runSSH},
+	"scp": {run: runSCP},
 	"git": {run: runGit},
 	"gh":  {run: runGH},
 }
@@ -314,6 +320,10 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 	case "ssh":
 		printSSHUsage(w)
 		return true
+	case "scp":
+		fmt.Fprintln(w, "Usage: bx scp [options] source ... target")
+		fmt.Fprintln(w, "Copy files with OpenSSH scp. Configured boxes use Baxter for SFTP, or command access with -O.")
+		return true
 	case "hcloud":
 		fmt.Fprintln(w, "Usage: bx hcloud [<hcloud args>]")
 		fmt.Fprintln(w, "Run the native hcloud CLI with Baxter credentials and isolated config.")
@@ -355,13 +365,14 @@ func printUsage(w io.Writer, getenv gwclient.GetenvFunc) {
 	fmt.Fprintln(w, "  tokenize --delete <ref>... | --all     Delete stored secrets (needs token:delete)")
 	fmt.Fprintln(w, "  run PROG [ARGS...]                     Run a program with Baxter access")
 	fmt.Fprintln(w, "  skill [install <dir>]                  Print the bx agent skill, or install it as <dir>")
-	fmt.Fprintln(w, "  ssh [<ssh args>]                       Run remote commands through Baxter")
 	printNative := func(name, description string) {
 		if _, code := findNativeExecutable(name, getenv); code == exitOK {
 			fmt.Fprintf(w, "  %-39s%s\n", name+" [<"+name+" args>]", description)
 		}
 	}
 	printNative("aws", "Run the AWS CLI with Baxter credentials")
+	printNative("ssh", "Run OpenSSH through Baxter for configured boxes")
+	printNative("scp", "Copy files with OpenSSH scp")
 	printNative("hcloud", "Run the hcloud CLI with Baxter credentials")
 	printNative("cf", "Run the Cloudflare cf CLI with Baxter credentials")
 	printNative("git", "Run git with Baxter routing for GitHub remotes")
@@ -391,12 +402,11 @@ func printUsage(w io.Writer, getenv gwclient.GetenvFunc) {
 	fmt.Fprintln(w, "  BX_AWS_SOURCE_IP        Source IP bound to the AWS grant")
 	fmt.Fprintln(w, "  BX_HCLOUD_PROJECT       Select a Hetzner project")
 	fmt.Fprintln(w, "  BX_CLOUDFLARE_GRANT     Select a Cloudflare grant (<scope>@<zone> or <scope>@account)")
-	fmt.Fprintln(w, "  BX_CA_FILE              Baxter service CA file or system for bearer tools")
+	fmt.Fprintln(w, "  BX_CA_FILE              Optional extra CA bundle for locally relayed tools")
 	fmt.Fprintln(w, "  BX_ALLOW_MISSING        Set to 1 to omit variables with unavailable raw grants or stored secrets (bx run)")
-	fmt.Fprintln(w, "  BX_SSH_HOST             Optional Baxter SSH host when distinct from BX_ORIGIN")
-	fmt.Fprintln(w, "  BX_KNOWN_HOSTS_FILE     Optional absolute path to pinned Baxter known_hosts file")
-	fmt.Fprintln(w, "  HTTPS_PROXY / NO_PROXY  Optional HTTP/HTTPS CONNECT proxy settings")
-	fmt.Fprintln(w, "  BX_PROXY_CA_FILE        Optional CA bundle for an HTTPS CONNECT proxy")
+	fmt.Fprintln(w, "  BX_SSH_HOST             Optional alias for explicit Baxter SSH destinations")
+	fmt.Fprintln(w, "  HTTPS_PROXY / NO_PROXY  Proxy settings for AWS source IP lookup")
+	fmt.Fprintln(w, "  BX_PROXY_CA_FILE        Optional CA bundle for the AWS lookup proxy")
 }
 
 func printInitUsage(w io.Writer) {

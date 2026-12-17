@@ -40,7 +40,7 @@ edits before or while waiting.
    lists every permission) and add them in one `bx add`.
 2. If it prints an `approval_url` (exit 10), follow
    [Asking the human to approve](#asking-the-human-to-approve).
-3. Do the work with `bx git`, `bx gh`, `bx ssh`, `bx aws`, `bx cf`, `bx hcloud` or `bx run`.
+3. Do the work with `bx git`, `bx gh`, `bx ssh`, `bx scp`, `bx aws`, `bx cf`, `bx hcloud` or `bx run`.
 
 ```sh
 bx add github:contents:read=OWNER/REPO github:pull-requests:read=OWNER/REPO   # standing
@@ -63,10 +63,8 @@ settings unchanged without contacting Baxter.
 
 Baxter chooses your name the first time a command needs enrollment.
 `bx` prints `bx: enrolled with Baxter as <name>` on stderr. `bx caps`
-prints the name and `bx caps --full` prints `branch_prefix:`. If `git`, `gh`, `ssh`, `aws`, `cf` or `hcloud` are
-links to `bx` earlier in `PATH`, the bare command is the same as the `bx` form,
-except explicit `bx ssh` appends one hint line to stderr after OpenSSH's
-`Permission denied (publickey).` on a `<box>+<account>` refusal. Use
+prints the name and `bx caps --full` prints `branch_prefix:`. If `git`, `gh`, `ssh`, `scp`, `aws`, `cf` or `hcloud` are
+links to `bx` earlier in `PATH`, the bare command is the same as the `bx` form. Use
 `bx help ssh` for Baxter SSH usage (`--help` and `-h` on `bx ssh`
 pass through to native `ssh`).
 
@@ -100,8 +98,7 @@ Rules of thumb:
   reads, issue and PR creation, comments, reruns and operator-approved workflow
   dispatches. See [GitHub](references/github.md) for permissions and limits.
 - Configured SSH boxes (build or deploy machines) are listed in `bx caps --full` and
-  reached through `bx ssh <box>+<account>@<ssh_host> <command>`, not DNS or
-  `~/.ssh/config` (see [SSH](references/ssh.md)).
+  reached with `bx ssh <account>@<box> <command>` (see [SSH](references/ssh.md)).
 - Pairs matching an `instant` rule (`bx caps --full`) are granted at once.
 - Do not pass `--lifetime` or `--refresh`: the operator configures how long
   grants last (`lifetimes` in `bx caps --full`). A grant ends at its maximum lifetime
@@ -142,7 +139,7 @@ Read the page for the area you need; each starts with copy-paste examples.
 
 - [GitHub and git](references/github.md): clone, branch, push, PRs, issues, CI.
 - [Commit and tag signing](references/signing.md): signed commits and annotated tags through Baxter.
-- [SSH](references/ssh.md): run commands on a configured box.
+- [SSH](references/ssh.md): open a shell, run commands or copy files on a configured box.
 - [Secrets and `bx run`](references/secrets.md): raw secrets, stored secrets, forwarded API tokens.
 - [AWS](references/aws.md): `aws:assume`, `bx aws`, SDKs and Terraform.
 - [Cloudflare](references/cloudflare.md): `bx cf` and scoped Cloudflare API tokens.

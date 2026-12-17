@@ -265,7 +265,7 @@ func pairUsage(permission string) string {
 	case permission == logpolicy.PermLogs:
 		return "gateway:logs (no target)"
 	case strings.HasPrefix(permission, "ssh:"):
-		return "ssh:BOX:ACCOUNT[:exec][=BOX]"
+		return "ssh:BOX:ACCOUNT[:exec|:sftp][=BOX]"
 	case permission == secretpolicy.PermTokenRaw:
 		return "token:raw=SECRET"
 	case permission == secretpolicy.PermTokenUse:
@@ -1354,16 +1354,16 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			return nil, err
 		}
 	} else if !s.countedSlot {
-		// Promoting a zero-grant SSH-only slot into max_sessions must check
+		// Promoting a zero-grant stream-only slot into max_sessions must check
 		// the client's grant/pending slot budget. Once promoted, it remains in
 		// max_sessions until the slot ends rather than shifting back into the
-		// SSH-only pool.
+		// stream-only pool.
 		if err := c.checkSlotCapacityLocked(s.client, purpose, now); err != nil {
 			return nil, err
 		}
 		s.countedSlot = true
 	} else if purpose == slotForPending && len(s.grants) == 0 && len(s.pending) == 0 {
-		// A counted slot whose last grant ended while an SSH cert kept it alive
+		// A counted slot whose last grant ended while a stream kept it alive
 		// still holds a max_sessions slot, so adding a pending request checks
 		// only the pending-only cap without double-counting the slot.
 		if err := c.checkPendingCapLocked(s.client, now); err != nil {

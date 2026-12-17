@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,8 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
+
 	"golang.org/x/crypto/ssh"
-	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
@@ -35,7 +35,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -172,56 +171,19 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	fakeGH := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { scenarioRepository(t, w, r) }))
 	t.Cleanup(fakeGH.Close)
 
-	gwHostSigner, gwHostPEM, _ := sshTestKeyPair(t)
-	_, gwCAPEM, _ := sshTestKeyPair(t)
 	_, signKeyPEM, signPub := sshTestKeyPair(t)
 
-	sshLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sshPort := sshLn.Addr().(*net.TCPAddr).Port
-	khFile := filepath.Join(root, "known_hosts")
-	khLine := knownhosts.Line([]string{net.JoinHostPort("127.0.0.1", strconv.Itoa(sshPort))}, gwHostSigner.PublicKey()) + "\n"
-	if err := os.WriteFile(khFile, []byte(khLine), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
 	srvTLSCert, pinFile := sshTestServerCert(t, root, now)
-	var mgrMu sync.RWMutex
-	var mgr *credservice.Manager
-	httpsLn, err := tlsutil.WrapAgent(tcptest.Listen(t), srvTLSCert, tlsutil.AgentTLSOptions{
-		ClientCAs: func() *x509.CertPool {
-			mgrMu.RLock()
-			m := mgr
-			mgrMu.RUnlock()
-			if m == nil {
-				return x509.NewCertPool()
-			}
-			return m.AgentTLSOptions().ClientCAs()
-		},
-		Time: func() time.Time { return now },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	origin := "https://" + httpsLn.Addr().String()
+	udp := quictest.Listen(t)
+	origin := "https://" + udp.LocalAddr().String()
 	token := "gwc_scenario_e2e_token_0123456789abcdef_______A"
 
 	cfg := &config.Config{
 		Instance: "scenario-e2e",
 		Agent: config.AgentConfig{
-			HTTPSOrigin:    origin,
-			SSHHost:        "127.0.0.1",
-			SSHPort:        config.AgentPort(sshPort),
-			KnownHostsPath: khFile,
+			HTTPSOrigin: origin,
 		},
 		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
-		SSH: sshpolicy.SSHConfig{
-			Addr:    sshLn.Addr().String(),
-			HostKey: secret.New(gwHostPEM),
-			CAKey:   secret.New(gwCAPEM),
-		},
 		Signing: sshpolicy.SigningConfig{
 			Key: secret.New(signKeyPEM),
 		},
@@ -272,9 +234,6 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
-	mgrMu.Lock()
-	mgr = unlocked
-	mgrMu.Unlock()
 
 	gitHandler, err := gitgw.New(gitgw.Config{
 		SSHKeyPEM:    upOwnerPEM,
@@ -286,31 +245,28 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 		t.Fatalf("gitgw.New: %v", err)
 	}
 
-	sshSrv, err := sshgw.NewServer(sshgw.Config{
-		HostKeyPEM: gwHostPEM,
-		CAKeyPEM:   gwCAPEM,
+	sshSrv, err := sshgw.NewRelay(sshgw.Config{
 		Now:        func() time.Time { return now },
 		GitHandler: gitHandler,
 	}, unlocked, log)
 	if err != nil {
-		t.Fatalf("sshgw.NewServer: %v", err)
+		t.Fatalf("sshgw.NewRelay: %v", err)
 	}
 
 	ghSvc := github.NewService(unlocked, log,
 		github.WithBaseURL(fakeGH.URL),
 		github.WithHTTPClient(fakeGH.Client()),
 	)
-	httpSrv := &http.Server{Handler: unlocked.AgentHandler(ghSvc.AgentOperations())}
-	go func() { _ = httpSrv.Serve(httpsLn) }()
-	go func() { _ = sshSrv.Serve(sshLn) }()
 	t.Cleanup(func() {
 		_ = sshSrv.Close()
-		_ = sshLn.Close()
 		_ = gitHandler.Close()
-		_ = httpSrv.Close()
-		_ = httpsLn.Close()
 		_ = unlocked.Close()
 	})
+	tlsCfg, err := tlsutil.AgentServerConfig(srvTLSCert, unlocked.AgentTLSOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	quictest.Serve(t, udp, tlsCfg, unlocked.AgentHandler(ghSvc.AgentOperations()), sshSrv.ServeQUIC)
 
 	wsDir := filepath.Join(root, "ws")
 	if err := os.Mkdir(wsDir, 0o700); err != nil {

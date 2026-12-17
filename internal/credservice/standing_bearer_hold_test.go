@@ -20,7 +20,7 @@ func TestStandingHetznerBearerKeepsProjectRecords(t *testing.T) {
 	peer, identity := enrollTestPeer(t, mgr)
 	b := controlResult[bearerOutput](t, control(mgr, t.Context(), peer, http.MethodPost, routeBearers,
 		`{"audience":"hetzner/staging"}`), http.StatusOK)
-	ctx := bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil))
+	ctx := forwardingContext(bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil)), identity)
 	live, err := mgr.AuthorizeHetznerToken(ctx, b.Token, "staging")
 	if err != nil {
 		t.Fatal(err)

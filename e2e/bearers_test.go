@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
@@ -15,7 +16,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
@@ -23,6 +23,10 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agenthttp"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
@@ -34,7 +38,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -46,6 +49,7 @@ const (
 )
 
 type bearerFixture struct {
+	server   *tlsutil.AgentQUIC
 	gateway  lifecycle
 	owner    *http.Client
 	plain    *http.Client
@@ -62,12 +66,12 @@ type bearerFixture struct {
 	heldCalls atomic.Int32
 }
 
-func newBearerFixture(t *testing.T, ttl time.Duration, prepare ...func(*http.Server)) *bearerFixture {
+func newBearerFixture(t *testing.T, ttl time.Duration, prepare ...func(http.Handler) http.Handler) *bearerFixture {
 	t.Helper()
 	return newConfiguredBearerFixture(t, ttl, nil, prepare...)
 }
 
-func newConfiguredBearerFixture(t *testing.T, ttl time.Duration, configure func(*config.Config), prepare ...func(*http.Server)) *bearerFixture {
+func newConfiguredBearerFixture(t *testing.T, ttl time.Duration, configure func(*config.Config), prepare ...func(http.Handler) http.Handler) *bearerFixture {
 	t.Helper()
 	f := &bearerFixture{log: &syncBuffer{}, stream: make(chan struct{}), held: make(chan struct{}, 1), release: make(chan struct{})}
 	var gzPayload bytes.Buffer
@@ -234,17 +238,17 @@ func newConfiguredBearerFixture(t *testing.T, ttl time.Duration, configure func(
 	if err != nil {
 		t.Fatal(err)
 	}
-	ln, err := tlsutil.WrapAgent(tcptest.Listen(t), cert, svc.AgentTLSOptions())
+	ln := quictest.Listen(t)
+	tlsCfg, err := tlsutil.AgentServerConfig(cert, svc.AgentTLSOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := agenthttp.NewServer(h)
+	var handler http.Handler = h
 	for _, apply := range prepare {
-		apply(server)
+		handler = apply(handler)
 	}
-	t.Cleanup(func() { _ = server.Close() })
-	go func() { _ = server.Serve(ln) }()
-	f.gateway = lifecycle{pki: pki, agentOrigin: "https://" + ln.Addr().String()}
+	f.server = quictest.Serve(t, ln, tlsCfg, handler, nil)
+	f.gateway = lifecycle{pki: pki, agentOrigin: "https://" + ln.LocalAddr().String()}
 	f.plain = f.gateway.agent(t, nil)
 	_, leaf := f.gateway.enroll(t, f.plain, enrolled.Token)
 	f.owner = f.gateway.agent(t, leaf)
@@ -390,20 +394,19 @@ func TestIntegrationBearers(t *testing.T) {
 		if len(b.Token) != 47 || !strings.HasPrefix(b.Token, "gwd_") {
 			t.Fatal("wrong forwarding bearer format")
 		}
-		_, body := f.request(t, f.plain, http.MethodGet, route+"/echo", b.Token, http.StatusOK)
+		_, body := f.request(t, f.owner, http.MethodGet, route+"/echo", b.Token, http.StatusOK)
 		if body != "upstream-ok" {
 			t.Fatalf("forwarding response = %q, want upstream-ok", body)
 		}
-		f.request(t, f.plain, http.MethodGet, "/fwd/https/example.com/echo", b.Token, http.StatusForbidden)
+		f.request(t, f.owner, http.MethodGet, "/fwd/https/example.com/echo", b.Token, http.StatusForbidden)
 		if logs := f.log.String(); strings.Contains(logs, b.Token) || strings.Contains(logs, testForwardSecret) {
 			t.Fatal("bearer or provider secret in audit")
 		}
 
-		otherIP := f.gateway.agent(t, nil)
-		otherIP.Transport.(*http.Transport).DialContext = (&net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 2)}}).DialContext
-		f.request(t, otherIP, http.MethodGet, route+"/echo", b.Token, http.StatusUnauthorized)
+		f.request(t, f.plain, http.MethodGet, route+"/echo", b.Token, http.StatusUnauthorized)
 		_, otherLeaf := f.gateway.enroll(t, f.plain, enrolled.Token)
 		otherIdentity := f.gateway.agent(t, otherLeaf)
+		f.request(t, otherIdentity, http.MethodGet, route+"/echo", b.Token, http.StatusUnauthorized)
 		statusPath := bearerRoute + "/" + b.ID + "?" + url.Values{"audience": {audience}}.Encode()
 		_, status := f.request(t, f.owner, http.MethodGet, statusPath, "", http.StatusOK)
 		if strings.Contains(status, b.Token) || strings.Contains(status, `"token"`) {
@@ -412,9 +415,26 @@ func TestIntegrationBearers(t *testing.T) {
 		valuePath := statusPath + "&include=value"
 		f.request(t, f.plain, http.MethodGet, valuePath, "", http.StatusUnauthorized)
 		f.request(t, otherIdentity, http.MethodGet, valuePath, "", http.StatusNotFound)
-		otherOwnerPeer := &http.Client{Transport: f.owner.Transport.(*http.Transport).Clone()}
-		otherOwnerPeer.Transport.(*http.Transport).DialContext = (&net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 2)}}).DialContext
+		// Keep the same enrollment while changing only the UDP source IP.
+		socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = socket.Close() })
+		tr := &quic.Transport{Conn: socket}
+		t.Cleanup(func() { _ = tr.Close() })
+		otherOwnerPeer := &http.Client{Timeout: 5 * time.Second, Transport: &http3.Transport{
+			TLSClientConfig: f.owner.Transport.(*http3.Transport).TLSClientConfig.Clone(),
+			Dial: func(ctx context.Context, addr string, cfg *tls.Config, qcfg *quic.Config) (*quic.Conn, error) {
+				remote, err := net.ResolveUDPAddr("udp4", addr)
+				if err != nil {
+					return nil, err
+				}
+				return tr.Dial(ctx, remote, cfg, qcfg)
+			},
+		}}
 		t.Cleanup(otherOwnerPeer.CloseIdleConnections)
+		f.request(t, otherOwnerPeer, http.MethodGet, route+"/echo", b.Token, http.StatusUnauthorized)
 		f.request(t, otherOwnerPeer, http.MethodGet, valuePath, "", http.StatusNotFound)
 		f.request(t, f.owner, http.MethodGet, bearerRoute+"/"+b.ID+"?audience=hetzner%2Ffixture&include=value", "", http.StatusNotFound)
 
@@ -442,8 +462,7 @@ func TestIntegrationBearers(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Header.Set("Authorization", "Bearer "+b.Token)
-		streamClient := f.gateway.agent(t, nil)
-		streamClient.Timeout = 15 * time.Second
+		streamClient := &http.Client{Transport: f.owner.Transport, Timeout: 15 * time.Second}
 		stream, err := openBearerRequest(streamClient, req)
 		if err != nil || stream.StatusCode != http.StatusOK {
 			t.Fatalf("start forwarding stream: %v", err)
@@ -461,9 +480,9 @@ func TestIntegrationBearers(t *testing.T) {
 		if res.Header.Get("Retry-After") == "" {
 			t.Fatal("capacity response did not supply Retry-After")
 		}
-		f.request(t, f.plain, http.MethodGet, route+"/echo", b.Token, http.StatusOK)
+		f.request(t, f.owner, http.MethodGet, route+"/echo", b.Token, http.StatusOK)
 		f.request(t, f.owner, http.MethodDelete, bearerRoute+"/"+last.ID, "", http.StatusNoContent)
-		f.request(t, f.plain, http.MethodGet, route+"/echo", last.Token, http.StatusUnauthorized)
+		f.request(t, f.owner, http.MethodGet, route+"/echo", last.Token, http.StatusUnauthorized)
 		last = f.issue(t, audience, grant)
 
 		f.gateway.expect(t, f.owner, "/gw/v1/release", "", map[string]any{"grant_ids": []string{grant}}, http.StatusOK, nil)
@@ -475,9 +494,9 @@ func TestIntegrationBearers(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatal("release did not cancel the forwarded upstream request")
 		}
-		f.request(t, f.plain, http.MethodGet, route+"/echo", last.Token, http.StatusUnauthorized)
+		f.request(t, f.owner, http.MethodGet, route+"/echo", last.Token, http.StatusUnauthorized)
 		f.grant(t, "token:use", "fixture@"+f.upstream.URL)
-		f.request(t, f.plain, http.MethodGet, route+"/echo", b.Token, http.StatusUnauthorized)
+		f.request(t, f.owner, http.MethodGet, route+"/echo", b.Token, http.StatusUnauthorized)
 		logs := f.log.String()
 		if strings.Contains(logs, b.Token) || strings.Contains(logs, last.Token) || strings.Contains(logs, testForwardSecret) {
 			t.Fatal("bearer or provider secret in audit")
@@ -500,30 +519,30 @@ func TestIntegrationBearers(t *testing.T) {
 		s := f.issue(t, "hetzner/fixture", storage)
 		both := f.issue(t, "hetzner/fixture", "")
 		cloudPath, storagePath := "/hcloud/fixture/v1/servers", "/hetzner/fixture/v1/storage_boxes"
-		f.request(t, f.plain, http.MethodGet, cloudPath, both.Token, http.StatusOK)
-		f.request(t, f.plain, http.MethodGet, storagePath, both.Token, http.StatusOK)
+		f.request(t, f.owner, http.MethodGet, cloudPath, both.Token, http.StatusOK)
+		f.request(t, f.owner, http.MethodGet, storagePath, both.Token, http.StatusOK)
 		// New grants are available while a project bearer has live backing.
-		f.request(t, f.plain, http.MethodGet, storagePath, b.Token, http.StatusOK)
+		f.request(t, f.owner, http.MethodGet, storagePath, b.Token, http.StatusOK)
 		before := f.calls.Load()
-		f.request(t, f.plain, http.MethodGet, cloudPath, s.Token, http.StatusForbidden)
-		f.request(t, f.plain, http.MethodGet, "/hcloud/other/v1/servers", b.Token, http.StatusForbidden)
-		f.request(t, f.plain, http.MethodGet, forwardRoute(f.upstream.URL)+"/echo", b.Token, http.StatusUnauthorized)
+		f.request(t, f.owner, http.MethodGet, cloudPath, s.Token, http.StatusForbidden)
+		f.request(t, f.owner, http.MethodGet, "/hcloud/other/v1/servers", b.Token, http.StatusForbidden)
+		f.request(t, f.owner, http.MethodGet, forwardRoute(f.upstream.URL)+"/echo", b.Token, http.StatusUnauthorized)
 		if f.calls.Load() != before {
 			t.Fatal("cross-audience use reached a provider")
 		}
 		f.revoke(t, cloud)
-		f.request(t, f.plain, http.MethodGet, cloudPath, b.Token, http.StatusForbidden)
-		f.request(t, f.plain, http.MethodGet, storagePath, b.Token, http.StatusOK)
+		f.request(t, f.owner, http.MethodGet, cloudPath, b.Token, http.StatusForbidden)
+		f.request(t, f.owner, http.MethodGet, storagePath, b.Token, http.StatusOK)
 		f.revoke(t, storage)
-		f.request(t, f.plain, http.MethodGet, storagePath, s.Token, http.StatusUnauthorized)
-		f.request(t, f.plain, http.MethodGet, storagePath, b.Token, http.StatusUnauthorized)
+		f.request(t, f.owner, http.MethodGet, storagePath, s.Token, http.StatusUnauthorized)
+		f.request(t, f.owner, http.MethodGet, storagePath, b.Token, http.StatusUnauthorized)
 		f.grant(t, "hetzner:storage:read", "fixture")
-		f.request(t, f.plain, http.MethodGet, storagePath, b.Token, http.StatusUnauthorized)
+		f.request(t, f.owner, http.MethodGet, storagePath, b.Token, http.StatusUnauthorized)
 		fresh := f.issue(t, "hetzner/fixture", "")
 		if err := f.service.RevokeSession(t.Context(), f.sessionID(t), "approver", nil); err != nil {
 			t.Fatal(err)
 		}
-		f.request(t, f.plain, http.MethodGet, storagePath, fresh.Token, http.StatusUnauthorized)
+		f.request(t, f.owner, http.MethodGet, storagePath, fresh.Token, http.StatusUnauthorized)
 	})
 
 	t.Run("Hetzner combined policy and live grants", func(t *testing.T) {
@@ -541,7 +560,7 @@ func TestIntegrationBearers(t *testing.T) {
 		} {
 			path := "/hcloud/fixture/v1" + test.path
 			call := func(token string, status int) {
-				f.requestBody(t, f.plain, http.MethodPost, path, token, strings.NewReader(test.body), status)
+				f.requestBody(t, f.owner, http.MethodPost, path, token, strings.NewReader(test.body), status)
 			}
 			call(pinned.Token, http.StatusForbidden)
 			call(b.Token, http.StatusCreated)
@@ -549,7 +568,7 @@ func TestIntegrationBearers(t *testing.T) {
 			call(b.Token, http.StatusForbidden)
 		}
 		f.gateway.expect(t, f.owner, "/gw/v1/release", "", map[string]any{"grant_ids": []string{write}}, http.StatusOK, nil)
-		f.request(t, f.plain, http.MethodGet, "/hcloud/fixture/v1/servers", b.Token, http.StatusUnauthorized)
+		f.request(t, f.owner, http.MethodGet, "/hcloud/fixture/v1/servers", b.Token, http.StatusUnauthorized)
 	})
 
 	t.Run("Cloudflare canonical resources", func(t *testing.T) {
@@ -564,22 +583,22 @@ func TestIntegrationBearers(t *testing.T) {
 		base := forwardRoute(f.cf.Server.URL) + "/client/v4"
 		zone := base + "/zones/" + f.cf.ZoneID("example.com") + "/dns_records"
 		workers := base + "/accounts/" + cffake.AccountID + "/workers/scripts"
-		_, body := f.request(t, f.plain, http.MethodGet, zone+"?echo=gzip", b.Token, http.StatusOK)
+		_, body := f.request(t, f.owner, http.MethodGet, zone+"?echo=gzip", b.Token, http.StatusOK)
 		if !strings.Contains(body, `"id":"rec1"`) || f.cf.GzipEchoes() != 1 {
 			t.Fatalf("Cloudflare gzip response did not pass through: %q (echoes=%d)", body, f.cf.GzipEchoes())
 		}
-		f.request(t, f.plain, http.MethodGet, workers, account.Token, http.StatusOK)
-		f.request(t, f.plain, http.MethodGet, workers, b.Token, http.StatusForbidden)
-		f.request(t, f.plain, http.MethodGet, base+"/zones/"+f.cf.ZoneID("example.org")+"/dns_records", b.Token, http.StatusForbidden)
-		f.request(t, f.plain, http.MethodGet, forwardRoute(f.upstream.URL)+"/echo", b.Token, http.StatusForbidden)
+		f.request(t, f.owner, http.MethodGet, workers, account.Token, http.StatusOK)
+		f.request(t, f.owner, http.MethodGet, workers, b.Token, http.StatusForbidden)
+		f.request(t, f.owner, http.MethodGet, base+"/zones/"+f.cf.ZoneID("example.org")+"/dns_records", b.Token, http.StatusForbidden)
+		f.request(t, f.owner, http.MethodGet, forwardRoute(f.upstream.URL)+"/echo", b.Token, http.StatusForbidden)
 		before := len(f.cf.SeenProtectedAuth())
 		f.cf.SetZone("example.com", f.cf.ZoneID("example.org"))
-		f.request(t, f.plain, http.MethodGet, zone, b.Token, http.StatusForbidden)
+		f.request(t, f.owner, http.MethodGet, zone, b.Token, http.StatusForbidden)
 		if len(f.cf.SeenProtectedAuth()) != before {
 			t.Fatal("Cloudflare request reached the provider after the approved zone binding changed")
 		}
 		f.cf.SetZoneLookupUnavailable(true)
-		f.request(t, f.plain, http.MethodGet, zone, b.Token, http.StatusBadGateway)
+		f.request(t, f.owner, http.MethodGet, zone, b.Token, http.StatusBadGateway)
 		for _, event := range []string{"cloudflare_resource_mismatch", "credential_denied", "credential_unavailable"} {
 			if !strings.Contains(f.log.String(), event) {
 				t.Errorf("missing Cloudflare denial audit %s", event)
@@ -598,8 +617,7 @@ func TestIntegrationBearers(t *testing.T) {
 		b := f.issue(t, "token/fixture@"+f.upstream.URL, "")
 		route := forwardRoute(f.upstream.URL)
 
-		rawTr := f.plain.Transport.(*http.Transport).Clone()
-		rawTr.DisableCompression = true
+		rawTr := &http3.Transport{TLSClientConfig: f.owner.Transport.(*http3.Transport).TLSClientConfig.Clone(), DisableCompression: true}
 		rawClient := &http.Client{Transport: rawTr}
 		t.Cleanup(rawClient.CloseIdleConnections)
 
@@ -661,12 +679,11 @@ func TestIntegrationBearers(t *testing.T) {
 	})
 
 	t.Run("forwarding outlasts control deadlines", func(t *testing.T) {
-		f := newBearerFixture(t, time.Hour, func(s *http.Server) {
+		f := newBearerFixture(t, time.Hour, func(next http.Handler) http.Handler {
 			// Simulate the short control budget on the data requests only.
 			// Enrollment must be free to commit its durable state under the
 			// server's normal timeout before the forwarding checks begin.
-			next := s.Handler
-			s.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasPrefix(r.URL.Path, "/fwd/") || strings.HasPrefix(r.URL.Path, "/hcloud/") {
 					deadline := time.Now().Add(200 * time.Millisecond)
 					rc := http.NewResponseController(w)
@@ -682,7 +699,7 @@ func TestIntegrationBearers(t *testing.T) {
 		f.grant(t, "token:use", "fixture@"+f.upstream.URL)
 		b := f.issue(t, "token/fixture@"+f.upstream.URL, "")
 		base := forwardRoute(f.upstream.URL)
-		if _, body := f.request(t, f.plain, http.MethodGet, base+"/delayed", b.Token, http.StatusOK); body != "delayed response" {
+		if _, body := f.request(t, f.owner, http.MethodGet, base+"/delayed", b.Token, http.StatusOK); body != "delayed response" {
 			t.Fatal("Baxter truncated a valid download")
 		}
 		reader, writer := io.Pipe()
@@ -693,12 +710,12 @@ func TestIntegrationBearers(t *testing.T) {
 			time.Sleep(400 * time.Millisecond)
 			_, _ = io.WriteString(writer, "last")
 		}()
-		if _, body := f.requestBody(t, f.plain, http.MethodPost, base+"/upload", b.Token, reader, http.StatusOK); body != "first/last" {
+		if _, body := f.requestBody(t, f.owner, http.MethodPost, base+"/upload", b.Token, reader, http.StatusOK); body != "first/last" {
 			t.Fatal("Baxter truncated a valid upload")
 		}
 		f.grant(t, "hcloud:read", "fixture")
 		hetzner := f.issue(t, "hetzner/fixture", "")
-		f.request(t, f.plain, http.MethodGet, "/hcloud/fixture/v1/servers?delayed=1", hetzner.Token, http.StatusOK)
+		f.request(t, f.owner, http.MethodGet, "/hcloud/fixture/v1/servers?delayed=1", hetzner.Token, http.StatusOK)
 	})
 
 	t.Run("Cloudflare denied use leaves sliding grant unchanged", func(t *testing.T) {
@@ -717,12 +734,12 @@ func TestIntegrationBearers(t *testing.T) {
 		if !before.Refreshable {
 			t.Fatal("fixture requires a sliding grant")
 		}
-		f.request(t, f.plain, http.MethodGet, base+f.cf.ZoneID("example.org")+"/dns_records", b.Token, http.StatusForbidden)
+		f.request(t, f.owner, http.MethodGet, base+f.cf.ZoneID("example.org")+"/dns_records", b.Token, http.StatusForbidden)
 		denied := readGrant()
 		if denied.LastUsedAt != before.LastUsedAt || denied.ExpiresAt != before.ExpiresAt || strings.Contains(f.log.String(), "bearer_used") {
 			t.Fatal("Cloudflare denial recorded activity")
 		}
-		f.request(t, f.plain, http.MethodGet, base+f.cf.ZoneID("example.com")+"/dns_records", b.Token, http.StatusOK)
+		f.request(t, f.owner, http.MethodGet, base+f.cf.ZoneID("example.com")+"/dns_records", b.Token, http.StatusOK)
 		used := readGrant()
 		if !used.LastUsedAt.After(before.LastUsedAt) || !used.ExpiresAt.After(before.ExpiresAt) {
 			t.Fatal("Cloudflare success did not extend the sliding grant")
@@ -736,25 +753,25 @@ func TestIntegrationBearers(t *testing.T) {
 		zone := forwardRoute(f.cf.Server.URL) + "/client/v4/zones/" + f.cf.ZoneID("example.com") + "/dns_records"
 		first := f.issue(t, audience, grant)
 		sibling := f.issue(t, audience, grant)
-		f.request(t, f.plain, http.MethodGet, zone, first.Token, http.StatusOK)
-		f.request(t, f.plain, http.MethodGet, zone, sibling.Token, http.StatusOK)
+		f.request(t, f.owner, http.MethodGet, zone, first.Token, http.StatusOK)
+		f.request(t, f.owner, http.MethodGet, zone, sibling.Token, http.StatusOK)
 		live := f.cf.Snapshot()
 		if len(live) != 1 || live[0].ExpiresOn.After(sibling.ExpiresAt) {
 			t.Fatal("provider credential was not shared or outlasted Baxter bearers")
 		}
 		f.request(t, f.owner, http.MethodDelete, bearerRoute+"/"+first.ID, "", http.StatusNoContent)
-		f.request(t, f.plain, http.MethodGet, zone, sibling.Token, http.StatusOK)
+		f.request(t, f.owner, http.MethodGet, zone, sibling.Token, http.StatusOK)
 		if got := f.cf.Snapshot(); len(got) != 1 || got[0].ID != live[0].ID {
 			t.Fatal("deletion retired the credential of a live sibling")
 		}
 		waitForProviderCleanup(t, f.cf)
 		// An expired bearer on the Cloudflare route gets a Cloudflare API error.
-		if _, body := f.request(t, f.plain, http.MethodGet, zone, sibling.Token, http.StatusForbidden); !strings.Contains(body, `"code":10000`) {
+		if _, body := f.request(t, f.owner, http.MethodGet, zone, sibling.Token, http.StatusForbidden); !strings.Contains(body, `"code":10000`) {
 			t.Fatalf("expired bearer: %q", body)
 		}
 
 		last := f.issue(t, audience, grant)
-		f.request(t, f.plain, http.MethodGet, zone, last.Token, http.StatusOK)
+		f.request(t, f.owner, http.MethodGet, zone, last.Token, http.StatusOK)
 		next := f.cf.Snapshot()
 		if len(next) != 1 || next[0].ID == live[0].ID {
 			t.Fatal("fresh bearer did not acquire a fresh provider credential")
@@ -792,7 +809,7 @@ func TestIntegrationBearers(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+b.Token)
 		done := make(chan error, 1)
 		go func() {
-			resp, err := openBearerRequest(f.plain, req)
+			resp, err := openBearerRequest(f.owner, req)
 			if err == nil {
 				_ = resp.Body.Close()
 				if resp.StatusCode != http.StatusForbidden {
@@ -826,9 +843,9 @@ func TestIntegrationBearers(t *testing.T) {
 		f.grant(t, "hcloud:read", "fixture")
 		b := f.issue(t, "hetzner/fixture", "")
 		time.Sleep(time.Until(b.ExpiresAt) + 10*time.Millisecond)
-		f.request(t, f.plain, http.MethodGet, "/hcloud/fixture/v1/servers", b.Token, http.StatusUnauthorized)
+		f.request(t, f.owner, http.MethodGet, "/hcloud/fixture/v1/servers", b.Token, http.StatusUnauthorized)
 		fresh := f.issue(t, "hetzner/fixture", "")
-		f.request(t, f.plain, http.MethodGet, "/hcloud/fixture/v1/servers", fresh.Token, http.StatusOK)
+		f.request(t, f.owner, http.MethodGet, "/hcloud/fixture/v1/servers", fresh.Token, http.StatusOK)
 	})
 }
 
@@ -884,7 +901,7 @@ func TestHetznerInflightFollowsExplicitReuse(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+b.Token)
 	done := make(chan error, 1)
 	go func() {
-		resp, err := f.plain.Do(req)
+		resp, err := f.owner.Do(req)
 		if err == nil {
 			_, err = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
@@ -918,7 +935,7 @@ func TestHetznerInflightFollowsExplicitReuse(t *testing.T) {
 	if calls := f.heldCalls.Load(); calls != 1 {
 		t.Fatalf("upstream saw %d attempts of the in-flight request, want 1", calls)
 	}
-	f.request(t, f.plain, http.MethodGet, "/hcloud/fixture/v1/servers", b.Token, http.StatusOK)
+	f.request(t, f.owner, http.MethodGet, "/hcloud/fixture/v1/servers", b.Token, http.StatusOK)
 }
 
 // largeResponseSize exceeds net/http's response buffers, so the proxy's
@@ -947,147 +964,81 @@ func (w *pauseAfterBodyWrite) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func TestHetznerWrittenPostKeepsConnectionAfterRevoke(t *testing.T) {
+func TestHetznerPostRevocationOnMultiplexedConnection(t *testing.T) {
 	const path = "/hcloud/fixture/v1/certificates"
-	const body = `{"name":"` + largeResponseName + `","type":"managed","domain_names":["example.com"]}`
-	written, resume := make(chan struct{}), make(chan struct{})
-	done := make(chan any, 1)
-	var watched atomic.Bool
-	f := newBearerFixture(t, time.Hour, func(server *http.Server) {
-		base := server.Handler
-		server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != path || !watched.CompareAndSwap(false, true) {
-				base.ServeHTTP(w, r)
-				return
+	for _, tc := range []struct {
+		name, postName, response string
+		wrap                     func(http.ResponseWriter, func()) http.ResponseWriter
+	}{
+		{"written", largeResponseName, strings.Repeat("x", largeResponseSize), func(w http.ResponseWriter, pause func()) http.ResponseWriter {
+			return &pauseAfterBodyWrite{ResponseWriter: w, pause: pause}
+		}},
+		{"flushed", "managed", "{}", func(w http.ResponseWriter, pause func()) http.ResponseWriter {
+			return &pauseAfterBodyFlush{ResponseWriter: w, pause: pause}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"name":"` + tc.postName + `","type":"managed","domain_names":["example.com"]}`
+			paused, resume := make(chan struct{}), make(chan struct{})
+			var first atomic.Bool
+			peers := make(chan string, 2)
+			f := newBearerFixture(t, time.Hour, func(base http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == path {
+						peers <- r.RemoteAddr
+						if first.CompareAndSwap(false, true) {
+							w = tc.wrap(w, func() {
+								close(paused)
+								<-resume
+							})
+						}
+					}
+					base.ServeHTTP(w, r)
+				})
+			})
+			write := f.grant(t, "hcloud:write", "fixture")
+			dns := f.grant(t, "hcloud:dns", "fixture/example.com")
+			b := f.issue(t, "hetzner/fixture", "")
+			unpause := sync.OnceFunc(func() { close(resume) })
+			defer unpause()
+
+			// QUIC finishes a response with a stream FIN. Keep the first
+			// stream open while authorizing a second one on the same connection.
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.gateway.agentOrigin+path, strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
 			}
-			defer func() {
-				p := recover()
-				done <- p
-				if p != nil {
-					panic(p)
+			req.Header.Set("Authorization", "Bearer "+b.Token)
+			result := make(chan error, 1)
+			go func() {
+				resp, err := f.owner.Do(req)
+				if err == nil {
+					var got []byte
+					got, err = io.ReadAll(resp.Body)
+					_ = resp.Body.Close()
+					if err == nil && (resp.StatusCode != http.StatusCreated || resp.ContentLength != int64(len(tc.response)) || string(got) != tc.response) {
+						err = fmt.Errorf("response status %d, length %d, got %d bytes", resp.StatusCode, resp.ContentLength, len(got))
+					}
 				}
+				result <- err
 			}()
-			base.ServeHTTP(&pauseAfterBodyWrite{ResponseWriter: w, pause: func() {
-				close(written)
-				<-resume
-			}}, r)
+			select {
+			case <-paused:
+			case err := <-result:
+				t.Fatalf("first request ended before pause: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("first request did not reach pause")
+			}
+			f.revoke(t, dns)
+			f.requestBody(t, f.owner, http.MethodPost, path, b.Token, strings.NewReader(body), http.StatusForbidden)
+			if a, b := <-peers, <-peers; a != b {
+				t.Fatal("follow-up POST used a new connection")
+			}
+			unpause()
+			if err := <-result; err != nil {
+				t.Fatalf("revocation interrupted the completed response: %v", err)
+			}
+			f.revoke(t, write)
 		})
-	})
-	write := f.grant(t, "hcloud:write", "fixture")
-	dns := f.grant(t, "hcloud:dns", "fixture/example.com")
-	b := f.issue(t, "hetzner/fixture", "")
-	unpause := sync.OnceFunc(func() { close(resume) })
-	defer unpause()
-
-	// The client reads the whole body while the proxy is held before its
-	// final flush.
-	resp, got := f.requestBody(t, f.plain, http.MethodPost, path, b.Token, strings.NewReader(body), http.StatusCreated)
-	if len(got) != largeResponseSize || resp.ContentLength != largeResponseSize {
-		t.Fatalf("expected complete fixed-length response, got %d bytes with length %d", len(got), resp.ContentLength)
 	}
-	select {
-	case <-written:
-	case <-time.After(5 * time.Second):
-		t.Fatal("proxy did not write the response payload")
-	}
-	f.revoke(t, dns)
-
-	// Send the next request on the same connection before the proxy resumes.
-	sent := make(chan struct{})
-	result := make(chan error, 1)
-	trace := &httptrace.ClientTrace{
-		GotConn: func(info httptrace.GotConnInfo) {
-			if !info.Reused {
-				t.Error("follow-up POST did not reuse the connection")
-			}
-		},
-		WroteRequest: func(httptrace.WroteRequestInfo) { close(sent) },
-	}
-	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), trace), http.MethodPost, f.gateway.agentOrigin+path, strings.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer "+b.Token)
-	go func() {
-		resp, err := f.plain.Do(req)
-		if err == nil {
-			_ = resp.Body.Close()
-			if resp.StatusCode != http.StatusForbidden {
-				err = fmt.Errorf("status %d, want %d", resp.StatusCode, http.StatusForbidden)
-			}
-		}
-		result <- err
-	}()
-	select {
-	case <-sent:
-	case <-time.After(5 * time.Second):
-		t.Fatal("follow-up POST was not sent")
-	}
-	unpause()
-	select {
-	case failure := <-done:
-		if failure != nil {
-			t.Errorf("grant revocation aborted the front connection after the complete POST body: %v", failure)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("proxy did not finish the POST")
-	}
-	if err := <-result; err != nil {
-		t.Fatalf("follow-up POST on the same connection: %v", err)
-	}
-	f.revoke(t, write)
-}
-
-func TestHetznerCompletedPostKeepsConnectionAfterRevoke(t *testing.T) {
-	const path = "/hcloud/fixture/v1/certificates"
-	const body = `{"name":"managed","type":"managed","domain_names":["example.com"]}`
-	flushed, resume := make(chan struct{}), make(chan struct{})
-	done := make(chan any, 1)
-	var watched atomic.Bool
-	f := newBearerFixture(t, time.Hour, func(server *http.Server) {
-		base := server.Handler
-		server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != path || !watched.CompareAndSwap(false, true) {
-				base.ServeHTTP(w, r)
-				return
-			}
-			defer func() {
-				p := recover()
-				done <- p
-				if p != nil {
-					panic(p)
-				}
-			}()
-			base.ServeHTTP(&pauseAfterBodyFlush{ResponseWriter: w, pause: func() {
-				close(flushed)
-				<-resume
-			}}, r)
-		})
-	})
-	write := f.grant(t, "hcloud:write", "fixture")
-	dns := f.grant(t, "hcloud:dns", "fixture/example.com")
-	b := f.issue(t, "hetzner/fixture", "")
-	unpause := sync.OnceFunc(func() { close(resume) })
-	defer unpause()
-	resp, got := f.requestBody(t, f.plain, http.MethodPost, path, b.Token, strings.NewReader(body), http.StatusCreated)
-	if got != "{}" || resp.ContentLength != 2 {
-		t.Fatalf("expected complete fixed-length response, got %q with length %d", got, resp.ContentLength)
-	}
-	select {
-	case <-flushed:
-	case <-time.After(5 * time.Second):
-		t.Fatal("proxy did not flush the response payload")
-	}
-	f.revoke(t, dns)
-	unpause()
-	select {
-	case failure := <-done:
-		if failure != nil {
-			t.Fatalf("grant revocation aborted the front connection after the complete POST response: %v", failure)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("proxy did not finish the POST")
-	}
-	f.requestBody(t, f.plain, http.MethodPost, path, b.Token, strings.NewReader(body), http.StatusForbidden)
-	f.revoke(t, write)
 }

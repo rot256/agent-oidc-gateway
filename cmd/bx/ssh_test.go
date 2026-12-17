@@ -31,6 +31,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
@@ -44,8 +45,10 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/oracletools"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -107,7 +110,7 @@ func sshTestServerCert(t *testing.T, dir string, now time.Time) (tls.Certificate
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
-		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1"), net.IPv6loopback},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, srvKey.Public(), srvKey)
 	if err != nil {
@@ -590,7 +593,7 @@ type miniGateway struct {
 	khFile      string
 	token       string
 	capsHits    atomic.Int64
-	mintHits    atomic.Int64
+	streamHits  atomic.Int64
 	renewHits   atomic.Int64
 	anyHits     atomic.Int64
 	failRenew   atomic.Bool
@@ -599,7 +602,7 @@ type miniGateway struct {
 	closeFn     func()
 }
 
-func startMiniSSHGateway(t *testing.T, now time.Time, sshHost string, sshPort int, hostKey, caKey ssh.Signer, leafLifetime time.Duration) *miniGateway {
+func startMiniSSHGateway(t *testing.T, now time.Time, leafLifetime time.Duration, oracle *recordingSSHServer, git *recordingGitSSHServer) *miniGateway {
 	t.Helper()
 	dir := t.TempDir()
 	nsDir := filepath.Join(dir, "ns")
@@ -616,22 +619,32 @@ func startMiniSSHGateway(t *testing.T, now time.Time, sshHost string, sshPort in
 	}
 	srvTLSCert, pinFile := sshTestServerCert(t, dir, now)
 
-	khFile := filepath.Join(dir, "known_hosts")
-	khLine := knownhosts.Line([]string{net.JoinHostPort(sshHost, strconv.Itoa(sshPort))}, hostKey.PublicKey()) + "\n"
-	if err := os.WriteFile(khFile, []byte(khLine), 0o600); err != nil {
+	var khFile string
+	bind := "127.0.0.1:0"
+	if oracle != nil {
+		khFile = filepath.Join(dir, "oracle_known_hosts")
+		bind = net.JoinHostPort(oracle.host, strconv.Itoa(oracle.port))
+		line := knownhosts.Line([]string{bind, net.JoinHostPort("localhost", strconv.Itoa(oracle.port))}, oracle.hostKey.PublicKey()) + "\n"
+		if err := os.WriteFile(khFile, []byte(line), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ln, err := net.ListenPacket("udp", bind)
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = ln.Close() })
 
 	token := "gwc_cmd_ssh_test_token_0123456789abcdef_______A"
 	svc := enroll.NewService(enroll.WithClock(func() time.Time { return now }))
-	ln, err := tlsutil.WrapAgent(tcptest.Listen(t), srvTLSCert, tlsutil.AgentTLSOptions{
+	tlsCfg, err := tlsutil.AgentServerConfig(srvTLSCert, tlsutil.AgentTLSOptions{
 		ClientCAs: svc.ClientCAPool,
 		Time:      func() time.Time { return now },
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	origin := "https://" + ln.Addr().String()
+	origin := "https://" + ln.LocalAddr().String()
 	if err := svc.Unlock(enroll.RuntimeConfig{
 		AdvertisedOrigin: origin,
 		Clients:          map[string]config.ClientConfig{"dev": {TokenHash: config.HashClientToken(token)}},
@@ -692,51 +705,62 @@ func startMiniSSHGateway(t *testing.T, now time.Time, sshHost string, sshPort in
 				NotBefore:           p.NotBefore(),
 				NotAfter:            p.NotAfter(),
 				EnrollmentExpiresAt: exp,
-				Agent: &gwclient.AgentCapability{
-					HTTPSOrigin:    origin,
-					SSHHost:        sshHost,
-					SSHPort:        sshPort,
-					KnownHostsPath: khFile,
-				},
-				LiveGrants: []gwclient.RequestPairResult{},
-			})
-		case gwclient.RouteSSHCert:
-			mg.mintHits.Add(1)
-			p, apiErr := svc.AuthenticateRequest(r)
-			if apiErr != nil {
-				w.WriteHeader(apiErr.Status)
-				return
-			}
-			var req struct {
-				PublicKey string `json:"public_key"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			pub, err := sshpolicy.CheckIssueCertificate(caKey, req.PublicKey)
-			if err != nil {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			res, _, err := sshpolicy.IssueCertificate(caKey, pub, p.ID(), time.Now().UTC().Truncate(time.Second), 15*time.Minute)
-			if err != nil {
-				w.WriteHeader(http.StatusInternalServerError)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(gwclient.SSHCertificate{
-				Certificate: res.Certificate,
-				ValidAfter:  res.ValidAfter,
-				ValidBefore: res.ValidBefore,
+				Agent:               &gwclient.AgentCapability{HTTPSOrigin: origin},
+				Boxes:               []gwclient.BoxCapability{{Name: "box", Host: "test.invalid:22", Accounts: []string{"ops", "other"}}},
+				LiveGrants:          []gwclient.RequestPairResult{},
 			})
 		default:
 			http.NotFound(w, r)
 		}
 	})
 
-	srv := &http.Server{Handler: mux}
-	go func() { _ = srv.Serve(ln) }()
+	srv := quictest.Serve(t, ln, tlsCfg, mux, func(conn *quic.Conn) {
+		defer conn.CloseWithError(1, "disconnected")
+		mg.streamHits.Add(1)
+		ctx := conn.Context()
+		ch, req, err := sshwire.Accept(ctx, conn)
+		if err != nil {
+			return
+		}
+		op := recordedSSHExec{User: req.Box + "+" + req.Account, Command: req.Command, Env: map[string]string{}, HadPTY: len(req.PTY) > 0}
+		if req.Operation == "git" {
+			op.User = "git"
+			if req.GitProtocol != "" {
+				op.Env["GIT_PROTOCOL"] = req.GitProtocol
+			}
+			if git != nil {
+				git.run(ctx, ch, op)
+				ch.Drain(ctx)
+				return
+			}
+		}
+		if oracle == nil {
+			return
+		}
+		oracle.mu.Lock()
+		oracle.recorded = append(oracle.recorded, op)
+		oracle.mu.Unlock()
+		if strings.Contains(op.Command, "drop-pending") {
+			ch.Drain(ctx)
+			return
+		}
+		if req.Operation != "git" {
+			_, _ = ch.SendRequest("started", false, nil)
+		}
+		if strings.Contains(op.Command, "drop-conn") {
+			_, _ = io.WriteString(ch, "before-drop\n")
+			// Deliver the data stream without sending a final result.
+			if req.Operation != "git" {
+				ch.CloseWrite()
+				time.Sleep(40 * time.Millisecond)
+				return
+			}
+			ch.Drain(ctx)
+			return
+		}
+		handleRecordingExec(ctx, ch, op.Command, op.Env, oracle.readyCh)
+		ch.Drain(ctx)
+	})
 	mg.closeFn = func() {
 		_ = srv.Close()
 		_ = svc.Close()
@@ -765,9 +789,9 @@ func TestSSHNativeExecFidelity(t *testing.T) {
 		code, out, errOut := runSubprocess(t, noStateDir, []string{"HOME=" + home, "PATH=/usr/bin:/bin"}, nil, gwBin, "help", "ssh")
 		text := string(out)
 		if code != 0 || len(errOut) != 0 ||
-			!strings.Contains(text, "<box>+<account>@") ||
+			!strings.Contains(text, "<user>@<host>") ||
 			!strings.Contains(text, "SendEnv=GIT_PROTOCOL") ||
-			!strings.Contains(text, "%2B") {
+			!strings.Contains(text, "bx scp") {
 			t.Fatalf("bx help ssh: code=%d out=%q err=%q", code, out, errOut)
 		}
 	})
@@ -790,8 +814,7 @@ func TestSSHNativeExecFidelity(t *testing.T) {
 			"HOME=" + home,
 			"PATH=rec-bin:/usr/bin:/bin",
 			"GW_TEST_SSH_EXEC=1",
-			gwclient.EnvOrigin + "=https://gw.example.com",
-			gwclient.EnvServerCert + "=/nonexistent/pin.pem",
+			// No Baxter origin. Both bootstrap variables must still be stripped.
 			gwclient.EnvClientToken + "=gwc_secret_should_not_leak",
 			gwclient.EnvClientTokenFile + "=/secret/file",
 			"GATEWAY_MCP_TOKEN=gwc_secret_should_not_leak",
@@ -846,7 +869,7 @@ func TestSSHNativeExecFidelity(t *testing.T) {
 		enrolledAt := now.Add(-36 * time.Hour)
 		caKey, _, _ := sshTestKeyPair(t)
 		recSrv := startRecordingSSHServer(t, "tcp4", "127.0.0.1:0", caKey, nil)
-		mg := startMiniSSHGateway(t, enrolledAt, recSrv.host, recSrv.port, recSrv.hostKey, caKey, 7*24*time.Hour)
+		mg := startMiniSSHGateway(t, enrolledAt, 7*24*time.Hour, recSrv, nil)
 		mg.failRenew.Store(true)
 		mg.enrollAgeMu.Lock()
 		mg.enrollExp = now.Add(48 * time.Hour)
@@ -905,9 +928,7 @@ func TestSSHOfflineOracle(t *testing.T) {
 
 	// 2. healthy setup
 	now := time.Now().UTC().Truncate(time.Second)
-	caKey, _, _ := sshTestKeyPair(t)
-	hostKey, _, _ := sshTestKeyPair(t)
-	healthyGW := startMiniSSHGateway(t, now, "127.0.0.1", 2222, hostKey, caKey, 7*24*time.Hour)
+	healthyGW := startMiniSSHGateway(t, now, 7*24*time.Hour, nil, nil)
 	healthyDir := filepath.Join(root, "healthy")
 	if err := os.Mkdir(healthyDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -929,7 +950,7 @@ func TestSSHOfflineOracle(t *testing.T) {
 
 	// 3. stale valid leaf with renewal offline
 	staleTime := now.Add(-36 * time.Hour)
-	staleGW := startMiniSSHGateway(t, staleTime, "127.0.0.1", 2222, hostKey, caKey, 7*24*time.Hour)
+	staleGW := startMiniSSHGateway(t, staleTime, 7*24*time.Hour, nil, nil)
 	staleDir := filepath.Join(root, "stale")
 	if err := os.Mkdir(staleDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -951,7 +972,7 @@ func TestSSHOfflineOracle(t *testing.T) {
 
 	// 4. expired leaf
 	expiredTime := now.Add(-10 * 24 * time.Hour)
-	expiredGW := startMiniSSHGateway(t, expiredTime, "127.0.0.1", 2222, hostKey, caKey, 48*time.Hour)
+	expiredGW := startMiniSSHGateway(t, expiredTime, 48*time.Hour, nil, nil)
 	expiredDir := filepath.Join(root, "expired")
 	if err := os.Mkdir(expiredDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -1038,8 +1059,6 @@ func TestSSHOfflineOracle(t *testing.T) {
 	}
 }
 
-const wantSSHBoxPermissionDeniedHint = "bx ssh: check the destination and account (<box>+<account>@<host>; run \"bx caps --full\" to list boxes)\n"
-
 func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 	realSSH, oraclePATH := requireSSHOracle(t)
 	strictCI := os.Getenv("GW_REQUIRE_SSH_ORACLE") != ""
@@ -1060,7 +1079,7 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 	}
 
 	recSrv := startRecordingSSHServer(t, "tcp4", "127.0.0.1:0", caKey, oracleUserKey)
-	mg := startMiniSSHGateway(t, now, recSrv.host, recSrv.port, recSrv.hostKey, caKey, 7*24*time.Hour)
+	mg := startMiniSSHGateway(t, now, 7*24*time.Hour, recSrv, nil)
 
 	workDir := filepath.Join(root, "work")
 	if err := os.Mkdir(workDir, 0o755); err != nil {
@@ -1217,80 +1236,6 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 				strictStderr: true,
 			},
 			{
-				name:         "connection closed in the middle of a packet",
-				gwArgs:       []string{"box+ops@127.0.0.1", "drop-midpacket"},
-				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "drop-midpacket"},
-				strictStderr: true,
-			},
-			{
-				name:         "connection closed in the middle of a packet after much output",
-				gwArgs:       []string{"box+ops@127.0.0.1", "drop-midpacket-large"},
-				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "drop-midpacket-large"},
-				strictStderr: true,
-				gwStdout:     append([]byte("before-drop\n"), bytes.Repeat([]byte("x"), 256<<10)...),
-			},
-			{
-				name:         "connection closed while the command starts",
-				gwArgs:       []string{"box+ops@127.0.0.1", "drop-pending"},
-				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "drop-pending"},
-				strictStderr: true,
-			},
-			{
-				name:         "connection closed during authentication",
-				gwArgs:       []string{"dropauth+ops@127.0.0.1", "true"},
-				oracleArgs:   []string{"-p", portStr, "dropauth+ops@127.0.0.1", "true"},
-				strictStderr: true,
-			},
-			{
-				name:         "exit-signal, global request unanswered",
-				gwArgs:       []string{"box+ops@127.0.0.1", "sig-term-silent"},
-				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "sig-term-silent"},
-				strictStderr: true,
-			},
-			{
-				name:         "missing status, global request unanswered",
-				gwArgs:       []string{"box+ops@127.0.0.1", "missing-status-silent"},
-				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "missing-status-silent"},
-				strictStderr: true,
-			},
-			{
-				name:         "signal-then-drop",
-				gwArgs:       []string{"box+ops@127.0.0.1", "signal-then-drop"},
-				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "signal-then-drop"},
-				strictStderr: true,
-			},
-			{
-				name:         "status-then-drop",
-				gwArgs:       []string{"box+ops@127.0.0.1", "status-then-drop"},
-				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "status-then-drop"},
-				strictStderr: true,
-			},
-			{
-				name:         "close-then-late-drop",
-				gwArgs:       []string{"box+ops@127.0.0.1", "close-then-late-drop"},
-				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "close-then-late-drop"},
-				strictStderr: true,
-			},
-			{
-				name:         "status-close-late-drop",
-				gwArgs:       []string{"box+ops@127.0.0.1", "status-close-late-drop"},
-				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "status-close-late-drop"},
-				strictStderr: true,
-			},
-			{
-				name:           "user refused by the server",
-				gwArgs:         []string{"nobox+ops@127.0.0.1", "true"},
-				oracleArgs:     []string{"-p", portStr, "nobox+ops@127.0.0.1", "true"},
-				strictStderr:   true,
-				gwStderrSuffix: wantSSHBoxPermissionDeniedHint,
-			},
-			{
-				name:          "refused exec",
-				gwArgs:        []string{"box+ops@127.0.0.1", "refuse-exec"},
-				oracleArgs:    []string{"-p", portStr, "box+ops@127.0.0.1", "refuse-exec"},
-				wantNonEmptyE: true,
-			},
-			{
 				name:         "simultaneous large stdout and stderr",
 				gwArgs:       []string{"box+ops@127.0.0.1", "large-both"},
 				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "large-both"},
@@ -1394,10 +1339,10 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 	})
 
 	t.Run("paired ssh URI literal plus decodes to space without Baxter mint", func(t *testing.T) {
-		mintsBefore := mg.mintHits.Load()
+		opensBefore := mg.streamHits.Load()
 		capsBefore := mg.capsHits.Load()
 		// OpenSSH decodes literal '+' in ssh:// userinfo to ' ', so bx ssh
-		// passes it to native ssh (zero Baxter mints) matching OpenSSH exactly.
+		// passes it to native ssh (zero Baxter opens) matching OpenSSH exactly.
 		oArgs := append(append([]string(nil), oraclePrefix...), "ssh://box+ops@127.0.0.1:"+portStr, "echo", "plus-uri")
 		oCode, oOut, oErr := runSubprocess(t, workDir, baseEnv, nil, realSSH, oArgs...)
 		oRec := recSrv.last()
@@ -1411,9 +1356,10 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 		if gRec.User != "box ops" || oRec.User != "box ops" {
 			t.Fatalf("expected decoded user 'box ops' on both: gw=%q oracle=%q", gRec.User, oRec.User)
 		}
-		if mg.mintHits.Load() != mintsBefore || mg.capsHits.Load() != capsBefore {
-			t.Fatalf("literal + URI unexpectedly hit Baxter: +%d caps +%d mints",
-				mg.capsHits.Load()-capsBefore, mg.mintHits.Load()-mintsBefore)
+		// The decoded user is an ordinary destination. It needs one box lookup.
+		if mg.streamHits.Load() != opensBefore || mg.capsHits.Load() != capsBefore+1 {
+			t.Fatalf("literal + URI expected one lookup and no certificate: +%d caps +%d opens",
+				mg.capsHits.Load()-capsBefore, mg.streamHits.Load()-opensBefore)
 		}
 	})
 
@@ -1557,109 +1503,6 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 		}
 	})
 
-	t.Run("paired pin mismatch", func(t *testing.T) {
-		wrongKey, _, _ := sshTestKeyPair(t)
-		wrongKH := filepath.Join(root, "wrong_known_hosts")
-		line := knownhosts.Line([]string{net.JoinHostPort(recSrv.host, portStr)}, wrongKey.PublicKey()) + "\n"
-		if err := os.WriteFile(wrongKH, []byte(line), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		oCode, oOut, oErr := runSubprocess(t, workDir, baseEnv, nil, realSSH,
-			"-F", "none", "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
-			"-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile="+wrongKH,
-			"-i", oracleKeyFile, "-T", "-p", portStr, "box+ops@127.0.0.1", "status", "0")
-		gwEnv := append(append([]string(nil), baseEnv...), gwclient.EnvKnownHostsFile+"="+wrongKH)
-		gCode, gOut, gErr := runSubprocess(t, workDir, gwEnv, nil, gwBin, "ssh", "box+ops@127.0.0.1", "status", "0")
-		if gCode != 255 || oCode != 255 || len(gOut) != 0 || len(oOut) != 0 || len(gErr) == 0 || len(oErr) == 0 {
-			t.Fatalf("pin mismatch: gw=(%d,%q,%q) oracle=(%d,%q,%q)", gCode, gOut, gErr, oCode, oOut, oErr)
-		}
-	})
-
-	t.Run("paired known_hosts wildcard negation, exact negation, and hashed + negation", func(t *testing.T) {
-		_, _, otherPub := sshTestKeyPair(t)
-		hashedLoopback := knownhosts.HashHostname(knownhosts.Normalize(net.JoinHostPort(recSrv.host, portStr)))
-
-		cases := []struct {
-			name             string
-			khContent        string
-			wantCode         int
-			wantZeroMintDial bool
-		}{
-			{
-				name:             "unbracketed wildcard negation excludes non-default port",
-				khContent:        fmt.Sprintf("[*]:%s,!*127.0.0.1* %s\n", portStr, recSrv.hostPub),
-				wantCode:         255,
-				wantZeroMintDial: true,
-			},
-			{
-				name:      "unbracketed wildcard negation allows non-excluded non-default port",
-				khContent: fmt.Sprintf("[127.0.0.*]:%s,!*staging* %s\n", portStr, recSrv.hostPub),
-				wantCode:  0,
-			},
-			{
-				name:             "negated exact [host]:port excludes target",
-				khContent:        fmt.Sprintf("[*]:%s,![127.0.0.1]:%s %s\n", portStr, portStr, recSrv.hostPub),
-				wantCode:         255,
-				wantZeroMintDial: true,
-			},
-			{
-				name:             "star wildcard with negated wildcard excludes non-default port",
-				khContent:        fmt.Sprintf("*,!*127.0.0.1* %s\n", recSrv.hostPub),
-				wantCode:         255,
-				wantZeroMintDial: true,
-			},
-			{
-				name:             "hashed host with comma negation does not match",
-				khContent:        fmt.Sprintf("%s,!*other* %s\n", hashedLoopback, recSrv.hostPub),
-				wantCode:         255,
-				wantZeroMintDial: true,
-			},
-			{
-				name:      "hashed exact line accepted alongside negated fleet line",
-				khContent: fmt.Sprintf("%s %s\n[*]:%s,!*127.0.0.1* %s\n", hashedLoopback, recSrv.hostPub, portStr, otherPub),
-				wantCode:  0,
-			},
-			{
-				name:      "hashed wrong key plus negated fleet right key rejects",
-				khContent: fmt.Sprintf("%s %s\n[*]:%s,!*127.0.0.1* %s\n", hashedLoopback, otherPub, portStr, recSrv.hostPub),
-				wantCode:  255,
-			},
-		}
-
-		for i, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				khPath := filepath.Join(root, fmt.Sprintf("kh-neg-%d", i))
-				if err := os.WriteFile(khPath, []byte(tc.khContent), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				oCode, oOut, oErr := runSubprocess(t, workDir, baseEnv, nil, realSSH,
-					"-F", "none", "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
-					"-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile="+khPath,
-					"-i", oracleKeyFile, "-T", "-p", portStr, "box+ops@127.0.0.1", "status", "0")
-
-				mintsBefore := mg.mintHits.Load()
-				dialsBefore := recSrv.dials.Load()
-				gwEnv := append(append([]string(nil), baseEnv...), gwclient.EnvKnownHostsFile+"="+khPath)
-				gCode, gOut, gErr := runSubprocess(t, workDir, gwEnv, nil, gwBin, "ssh", "box+ops@127.0.0.1", "status", "0")
-
-				if gCode != tc.wantCode || oCode != tc.wantCode {
-					t.Fatalf("exit mismatch: gw=%d (err=%q) oracle=%d (err=%q) want=%d", gCode, gErr, oCode, oErr, tc.wantCode)
-				}
-				if tc.wantCode == 0 {
-					if !bytes.Equal(gOut, oOut) || !bytes.Equal(gErr, oErr) {
-						t.Fatalf("output mismatch: gw=(%q,%q) oracle=(%q,%q)", gOut, gErr, oOut, oErr)
-					}
-				} else if len(gOut) != 0 || len(oOut) != 0 || len(gErr) == 0 || len(oErr) == 0 {
-					t.Fatalf("expected stderr-only rejection on both: gw=(%q,%q) oracle=(%q,%q)", gOut, gErr, oOut, oErr)
-				}
-				if tc.wantZeroMintDial && (mg.mintHits.Load() != mintsBefore || recSrv.dials.Load() != dialsBefore) {
-					t.Fatalf("excluded host minted/dialed: +%d mints +%d dials",
-						mg.mintHits.Load()-mintsBefore, recSrv.dials.Load()-dialsBefore)
-				}
-			})
-		}
-	})
-
 	t.Run("paired IPv6 -6 exec", func(t *testing.T) {
 		probe, err := net.Listen("tcp6", "[::1]:0")
 		if err != nil {
@@ -1671,7 +1514,7 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 		_ = probe.Close()
 
 		v6Srv := startRecordingSSHServer(t, "tcp6", "[::1]:0", caKey, oracleUserKey)
-		v6MG := startMiniSSHGateway(t, now, "::1", v6Srv.port, v6Srv.hostKey, caKey, 7*24*time.Hour)
+		v6MG := startMiniSSHGateway(t, now, 7*24*time.Hour, v6Srv, nil)
 		v6Work := filepath.Join(root, "work-v6")
 		if err := os.Mkdir(v6Work, 0o755); err != nil {
 			t.Fatal(err)
@@ -1723,24 +1566,8 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 	// ends, but the connected address when the connection closes during
 	// authentication.
 	t.Run("paired DNS destination names", func(t *testing.T) {
-		lhMG := startMiniSSHGateway(t, now, "localhost", recSrv.port, recSrv.hostKey, caKey, 7*24*time.Hour)
-		lhWork := filepath.Join(root, "work-localhost")
-		if err := os.Mkdir(lhWork, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
-			Cwd: lhWork,
-			Getenv: stateDirGetenv(lhWork, func(k string) string {
-				return map[string]string{
-					gwclient.EnvOrigin:      lhMG.origin,
-					gwclient.EnvServerCert:  lhMG.pinFile,
-					gwclient.EnvClientToken: lhMG.token,
-				}[k]
-			}),
-			Now: func() time.Time { return now },
-		}); err != nil {
-			t.Fatalf("init localhost: %v", err)
-		}
+		lhMG := mg
+		lhWork := workDir
 		lhEnv := []string{
 			"HOME=" + home, "PATH=" + oraclePATH, "LC_ALL=C",
 			gwclient.EnvOrigin + "=" + lhMG.origin,
@@ -1749,9 +1576,7 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 		}
 		for _, tc := range []struct{ name, dest, cmd, gwStderrSuffix string }{
 			{"connection closed", "box+ops@LOCALHOST", "drop-conn", ""},
-			{"exit-signal then connection closed", "box+ops@LocalHost", "signal-then-drop", ""},
-			{"user refused", "nobox+ops@LOCALHOST", "true", wantSSHBoxPermissionDeniedHint},
-			{"connection closed during authentication", "dropauth+ops@localhost", "true", ""},
+			{"command", "box+ops@LocalHost", "status 0", ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				oCode, oOut, oErr := runSubprocess(t, lhWork, lhEnv, nil, realSSH,
@@ -1796,31 +1621,38 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 			t.Fatal(err)
 		}
 		capsBefore := mg.capsHits.Load()
-		mintsBefore := mg.mintHits.Load()
+		opensBefore := mg.streamHits.Load()
 		oCode, oOut, oErr := runSubprocess(t, workDir, baseEnv, nil, realSSH, "-F", foreignCfg, "foreign-box", "echo", "alias-ok")
 		gCode, gOut, gErr := runSubprocess(t, workDir, baseEnv, nil, gwBin, "ssh", "-F", foreignCfg, "foreign-box", "echo", "alias-ok")
 		if gCode != oCode || gCode != 0 || !bytes.Equal(gOut, oOut) || !bytes.Equal(gErr, oErr) {
 			t.Fatalf("foreign alias mismatch: gw=(%d,%q,%q) oracle=(%d,%q,%q)", gCode, gOut, gErr, oCode, oOut, oErr)
 		}
-		if mg.capsHits.Load() != capsBefore || mg.mintHits.Load() != mintsBefore {
-			t.Fatalf("foreign alias hit Baxter: +%d caps +%d mints", mg.capsHits.Load()-capsBefore, mg.mintHits.Load()-mintsBefore)
+		if mg.capsHits.Load() != capsBefore || mg.streamHits.Load() != opensBefore {
+			t.Fatalf("foreign alias hit Baxter: +%d caps +%d opens", mg.capsHits.Load()-capsBefore, mg.streamHits.Load()-opensBefore)
 		}
 	})
 
-	t.Run("invalid Baxter input makes zero caps, zero cert mints, zero dials", func(t *testing.T) {
+	t.Run("a leading -l overrides the explicit box user", func(t *testing.T) {
+		caps, opens := mg.capsHits.Load(), mg.streamHits.Load()
+		args := append(slices.Clone(oraclePrefix), "-p", portStr, "-l", "root", "box+ops@127.0.0.1", "echo", "ok")
+		code, out, stderr := runSubprocess(t, workDir, baseEnv, nil, gwBin, append([]string{"ssh"}, args...)...)
+		if code != 0 || recSrv.last().User != "root" || mg.capsHits.Load() != caps+1 || mg.streamHits.Load() != opens {
+			t.Fatalf("expected native root and one lookup: exit=%d, out=%q, stderr=%q, +%d caps +%d opens",
+				code, out, stderr, mg.capsHits.Load()-caps, mg.streamHits.Load()-opens)
+		}
+	})
+
+	t.Run("invalid Baxter input makes zero caps, zero cert opens, zero dials", func(t *testing.T) {
 		invalidCases := [][]string{
-			{"box+ops@127.0.0.1"},
 			{"box+ops@127.0.0.1", "", ""},
 			{"box+ops@127.0.0.1", "   "},
-			{"-t", "box+ops@127.0.0.1", "status", "0"},
 			{"-N", "box+ops@127.0.0.1"},
 			{"-A", "box+ops@127.0.0.1", "status", "0"},
 			{"-L", "8080:127.0.0.1:80", "box+ops@127.0.0.1", "status", "0"},
 			{"-F", "/dev/null", "box+ops@127.0.0.1", "status", "0"},
 			{"-i", oracleKeyFile, "box+ops@127.0.0.1", "status", "0"},
 			{"-J", "jump", "box+ops@127.0.0.1", "status", "0"},
-			{"-l", "root", "box+ops@127.0.0.1", "status", "0"},
-			{"-s", "box+ops@127.0.0.1", "sftp"},
+			{"-s", "box+ops@127.0.0.1", "other"},
 			{"-o", "User=root", "box+ops@127.0.0.1", "status", "0"},
 			{"-o", "Hostname=other.invalid", "box+ops@127.0.0.1", "status", "0"},
 			{"-o", "ProxyJump=jump", "box+ops@127.0.0.1", "status", "0"},
@@ -1833,7 +1665,7 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 			{"box+ops@127.0.0.1", "-z", "status", "0"},
 		}
 		capsBefore := mg.capsHits.Load()
-		mintsBefore := mg.mintHits.Load()
+		opensBefore := mg.streamHits.Load()
 		dialsBefore := recSrv.dials.Load()
 		for _, tc := range invalidCases {
 			code, out, errOut := runSubprocess(t, workDir, baseEnv, nil, gwBin, append([]string{"ssh"}, tc...)...)
@@ -1841,9 +1673,9 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 				t.Fatalf("invalid bx ssh %v: code=%d out=%q err=%q, want 255 with stderr only", tc, code, out, errOut)
 			}
 		}
-		if mg.capsHits.Load() != capsBefore || mg.mintHits.Load() != mintsBefore || recSrv.dials.Load() != dialsBefore {
-			t.Fatalf("invalid Baxter inputs made network calls: +%d caps +%d mints +%d dials",
-				mg.capsHits.Load()-capsBefore, mg.mintHits.Load()-mintsBefore, recSrv.dials.Load()-dialsBefore)
+		if mg.capsHits.Load() != capsBefore || mg.streamHits.Load() != opensBefore || recSrv.dials.Load() != dialsBefore {
+			t.Fatalf("invalid Baxter inputs made network calls: +%d caps +%d opens +%d dials",
+				mg.capsHits.Load()-capsBefore, mg.streamHits.Load()-opensBefore, recSrv.dials.Load()-dialsBefore)
 		}
 	})
 
@@ -1882,7 +1714,7 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 
 	t.Run("paired controlling PTY and mixed-fd match OpenSSH -T", func(t *testing.T) {
 		runOnPTY := func(mixedFds bool, bin string, args ...string) (int, string, string, bool) {
-			master, slave, err := openTestPTY()
+			master, slave, err := sshtest.OpenPTY()
 			if err != nil {
 				if strictCI {
 					t.Fatalf("PTY required in CI oracle job: %v", err)
@@ -1975,8 +1807,6 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gwHostSigner, gwHostPEM, _ := sshTestKeyPair(t)
-	_, gwCAPEM, _ := sshTestKeyPair(t)
 	boxHostSigner, _, boxHostPub := sshTestKeyPair(t)
 	boxAcctSigner, boxAcctPEM, _ := sshTestKeyPair(t)
 
@@ -2065,52 +1895,17 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 		boxWG.Wait()
 	})
 
-	sshLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sshPort := sshLn.Addr().(*net.TCPAddr).Port
-	khFile := filepath.Join(root, "known_hosts")
-	khLine := knownhosts.Line([]string{net.JoinHostPort("127.0.0.1", strconv.Itoa(sshPort))}, gwHostSigner.PublicKey()) + "\n"
-	if err := os.WriteFile(khFile, []byte(khLine), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
 	srvTLSCert, pinFile := sshTestServerCert(t, root, now)
-	var mgrMu sync.RWMutex
-	var mgr *credservice.Manager
-	httpsLn, err := tlsutil.WrapAgent(tcptest.Listen(t), srvTLSCert, tlsutil.AgentTLSOptions{
-		ClientCAs: func() *x509.CertPool {
-			mgrMu.RLock()
-			m := mgr
-			mgrMu.RUnlock()
-			if m == nil {
-				return x509.NewCertPool()
-			}
-			return m.AgentTLSOptions().ClientCAs()
-		},
-		Time: func() time.Time { return now },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	origin := "https://" + httpsLn.Addr().String()
+	udp := quictest.Listen(t)
+	origin := "https://" + udp.LocalAddr().String()
 	token := "gwc_bin_e2e_ssh_token_0123456789abcdef________A"
 
 	cfg := &config.Config{
 		Instance: "bin-ssh-e2e",
 		Agent: config.AgentConfig{
-			HTTPSOrigin:    origin,
-			SSHHost:        "127.0.0.1",
-			SSHPort:        config.AgentPort(sshPort),
-			KnownHostsPath: khFile,
+			HTTPSOrigin: origin,
 		},
 		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
-		SSH: sshpolicy.SSHConfig{
-			Addr:    sshLn.Addr().String(),
-			HostKey: secret.New(gwHostPEM),
-			CAKey:   secret.New(gwCAPEM),
-		},
 		Boxes: map[string]sshpolicy.BoxConfig{
 			"box": {
 				Host:    boxLn.Addr().String(),
@@ -2143,25 +1938,17 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
-	mgrMu.Lock()
-	mgr = unlocked
-	mgrMu.Unlock()
-
-	httpSrv := &http.Server{Handler: unlocked.AgentHandler()}
-	go func() { _ = httpSrv.Serve(httpsLn) }()
-
-	sshSrv, err := sshgw.NewServer(sshgw.Config{
-		HostKeyPEM: gwHostPEM,
-		CAKeyPEM:   gwCAPEM,
-		Now:        func() time.Time { return now },
-	}, unlocked, auditlog.New(io.Discard, 50))
+	sshSrv, err := sshgw.NewRelay(sshgw.Config{Now: func() time.Time { return now }}, unlocked, auditlog.New(io.Discard, 50))
 	if err != nil {
-		t.Fatalf("sshgw.NewServer: %v", err)
+		t.Fatalf("sshgw.NewRelay: %v", err)
 	}
-	go func() { _ = sshSrv.Serve(sshLn) }()
+	tlsCfg, err := tlsutil.AgentServerConfig(srvTLSCert, unlocked.AgentTLSOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	quictest.Serve(t, udp, tlsCfg, unlocked.AgentHandler(), sshSrv.ServeQUIC)
 	t.Cleanup(func() {
 		_ = sshSrv.Close()
-		_ = httpSrv.Close()
 		_ = unlocked.Close()
 	})
 
@@ -2184,6 +1971,19 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 		"HOME=" + home, "PATH=/usr/bin:/bin",
 		gwclient.EnvOrigin + "=" + origin,
 		gwclient.EnvServerCert + "=" + pinFile,
+	}
+
+	// Exercise the real OpenSSH binary on managed destinations. Use a
+	// stand-in only when checking passthrough to an unmanaged host.
+	bin := t.TempDir()
+	writeFakeRealTool(t, bin, "ssh")
+	boxEnv := runEnv
+	if path := os.Getenv("GW_SSH_ORACLE"); path != "" {
+		boxEnv = append(slices.Clone(runEnv), "PATH="+filepath.Dir(path)+":/usr/bin:/bin")
+	}
+	code, out, errOut = runSubprocess(t, workDir, boxEnv, nil, gwBin, "ssh", "ops@box", "echo", "ok")
+	if code != 1 || len(out) != 0 || !strings.Contains(string(errOut), "bx add 'ssh:box:ops:exec=box'") {
+		t.Errorf("box name without grant: code=%d out=%q err=%q", code, out, errOut)
 	}
 
 	// Without grant: exit 1 + bx add hint on stderr.
@@ -2212,17 +2012,15 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 		t.Fatalf("with grant exit 42: code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// ssh:// URI with OpenSSH percent-encoded '+' and explicit Baxter port.
-	code, out, errOut = runSubprocess(t, workDir, runEnv, nil, gwBin, "ssh", fmt.Sprintf("ssh://box%%2Bops@127.0.0.1:%d", sshPort), "echo", "ok")
+	// ssh:// URI with OpenSSH percent-encoded '+'.
+	code, out, errOut = runSubprocess(t, workDir, runEnv, nil, gwBin, "ssh", "ssh://box%2Bops@127.0.0.1", "echo", "ok")
 	if code != 0 || string(out) != "box-ok\n" || string(errOut) != "box-err\n" {
 		t.Fatalf("with grant ssh:// URI: code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// A refused box+account under explicit `bx ssh` prints the OpenSSH
-	// Permission denied line plus one neutral hint line; an `ssh` symlink
-	// keeps OpenSSH's exact stderr alone.
+	// A nonexistent configured account must fail before contacting a box.
 	code, out, errOut = runSubprocess(t, workDir, runEnv, nil, gwBin, "ssh", "ops+box@127.0.0.1", "echo", "ok")
-	wantHint := "ops+box@127.0.0.1: Permission denied (publickey).\r\n" + wantSSHBoxPermissionDeniedHint
+	wantHint := "bx ssh: box@ops is unavailable. Check the box and account with bx caps --full.\n"
 	if code != 255 || len(out) != 0 || string(errOut) != wantHint {
 		t.Fatalf("bx ssh unknown box: code=%d out=%q err=%q, want %q", code, out, errOut, wantHint)
 	}
@@ -2230,19 +2028,40 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 	if err := os.Symlink(gwBin, sshLink); err != nil {
 		t.Fatal(err)
 	}
+	for _, args := range [][]string{
+		{"ops@box", "echo", "ok"},
+		{"-l", "ops", "box", "echo", "ok"},
+		{"ops@127.0.0.1", "echo", "ok"},
+		{"ssh://ops@" + boxLn.Addr().String(), "echo", "ok"},
+	} {
+		code, out, errOut = runSubprocess(t, workDir, boxEnv, nil, sshLink, args...)
+		if code != 0 || string(out) != "box-ok\n" || string(errOut) != "box-err\n" {
+			t.Errorf("ssh %v: code=%d out=%q err=%q", args, code, out, errOut)
+		}
+	}
+	for _, args := range [][]string{
+		{"unknown@box", "true"}, {"-p", "1", "ops@box", "true"}, {"-A", "ops@box", "true"},
+	} {
+		code, out, errOut = runSubprocess(t, workDir, boxEnv, nil, sshLink, args...)
+		if code != 255 || len(out) != 0 || len(errOut) == 0 {
+			t.Errorf("ssh %v: code=%d out=%q err=%q", args, code, out, errOut)
+		}
+	}
+	code, out, errOut = runSubprocess(t, workDir, append(slices.Clone(runEnv), "PATH="+bin), nil, sshLink, "-J", "jump", "ops@other", "true")
+	if code != 0 || string(out) != "REAL:ssh:4\nARG:-J\nARG:jump\nARG:ops@other\nARG:true\n" || len(errOut) != 0 {
+		t.Errorf("native ssh: code=%d out=%q err=%q", code, out, errOut)
+	}
 	code, out, errOut = runSubprocess(t, workDir, runEnv, nil, sshLink, "ops+box@127.0.0.1", "echo", "ok")
-	wantPlain := "ops+box@127.0.0.1: Permission denied (publickey).\r\n"
+	wantPlain := wantHint
 	if code != 255 || len(out) != 0 || string(errOut) != wantPlain {
 		t.Fatalf("ssh symlink unknown box: code=%d out=%q err=%q, want %q", code, out, errOut, wantPlain)
 	}
 }
 
-// TestSSHUsageSCP checks that bx ssh's help says scp and sftp do not work
-// (plain scp never runs gw, so gw cannot refuse it) and names what does.
 func TestSSHUsageSCP(t *testing.T) {
 	var buf bytes.Buffer
 	printSSHUsage(&buf)
-	if want := "Copy files with rsync -e 'bx ssh' or tar over bx ssh; scp and sftp do not work."; !strings.Contains(buf.String(), want) {
+	if want := "bx scp"; !strings.Contains(buf.String(), want) {
 		t.Fatalf("bx ssh help:\n%s\nwant %q", buf.String(), want)
 	}
 }

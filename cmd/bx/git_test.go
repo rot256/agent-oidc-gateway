@@ -3,27 +3,25 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/x509"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
+
 	"golang.org/x/crypto/ssh"
-	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
@@ -35,10 +33,8 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/oracletools"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -117,13 +113,9 @@ func seedBareGitRepo(t *testing.T, gitBin, root, name string, files map[string]s
 }
 
 type recordingGitSSHServer struct {
-	host    string
-	port    int
-	hostKey ssh.Signer
-	hostPub string
-	dials   atomic.Int64
-	gitBin  string
-	repos   map[string]string // canonical "owner/repo" -> bare repo path
+	dials  atomic.Int64
+	gitBin string
+	repos  map[string]string // canonical "owner/repo" -> bare repo path
 
 	mu       sync.Mutex
 	denied   map[string]string
@@ -160,211 +152,76 @@ func (s *recordingGitSSHServer) getDenied(slug string) (string, bool) {
 	return msg, ok
 }
 
-func startRecordingGitSSHServer(t *testing.T, gitBin string, caKey ssh.Signer, repos map[string]string) *recordingGitSSHServer {
-	t.Helper()
-	hostKey, _, hostPub := sshTestKeyPair(t)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, pStr, err := net.SplitHostPort(ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	port, err := strconv.Atoi(pStr)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	srv := &recordingGitSSHServer{
-		host:    h,
-		port:    port,
-		hostKey: hostKey,
-		hostPub: hostPub,
-		gitBin:  gitBin,
-		repos:   repos,
-		denied:  make(map[string]string),
-	}
-
-	cfg := &ssh.ServerConfig{
-		Config: ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
-		PublicKeyCallback: func(meta ssh.ConnMetadata, pub ssh.PublicKey) (*ssh.Permissions, error) {
-			if meta.User() != "git" {
-				return nil, errors.New("expected git user")
-			}
-			if cert, ok := pub.(*ssh.Certificate); ok && cert.CertType == ssh.UserCert &&
-				cert.SignatureKey != nil && bytes.Equal(cert.SignatureKey.Marshal(), caKey.PublicKey().Marshal()) {
-				return &ssh.Permissions{}, nil
-			}
-			return nil, errors.New("unauthorized ssh cert")
-		},
-	}
-	cfg.AddHostKey(hostKey)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	var wg sync.WaitGroup
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			srv.dials.Add(1)
-			wg.Add(1)
-			go func(conn net.Conn) {
-				defer wg.Done()
-				defer conn.Close()
-				stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-				defer stop()
-				sc, chans, reqs, err := ssh.NewServerConn(conn, cfg)
-				if err != nil {
-					return
-				}
-				defer sc.Close()
-				go ssh.DiscardRequests(reqs)
-				for nc := range chans {
-					if nc.ChannelType() != "session" {
-						_ = nc.Reject(ssh.Prohibited, "session required")
-						continue
-					}
-					ch, chReqs, err := nc.Accept()
-					if err != nil {
-						continue
-					}
-					wg.Add(1)
-					go func(c ssh.Channel, rs <-chan *ssh.Request) {
-						defer wg.Done()
-						defer c.Close()
-						srv.handleChannel(ctx, c, rs)
-					}(ch, chReqs)
-				}
-			}(c)
-		}
-	}()
-	t.Cleanup(func() {
-		cancel()
-		_ = ln.Close()
-		wg.Wait()
-	})
-	return srv
+func newGitRecorder(gitBin string, repos map[string]string) *recordingGitSSHServer {
+	return &recordingGitSSHServer{gitBin: gitBin, repos: repos, denied: make(map[string]string)}
 }
 
-func (s *recordingGitSSHServer) handleChannel(ctx context.Context, ch ssh.Channel, reqs <-chan *ssh.Request) {
-	env := make(map[string]string)
-	for req := range reqs {
-		switch req.Type {
-		case "env":
-			var p struct{ Name, Value string }
-			if ssh.Unmarshal(req.Payload, &p) == nil {
-				env[p.Name] = p.Value
-				if req.WantReply {
-					_ = req.Reply(true, nil)
-				}
-			} else if req.WantReply {
-				_ = req.Reply(false, nil)
-			}
-		case "exec":
-			var p struct{ Command string }
-			if err := ssh.Unmarshal(req.Payload, &p); err != nil {
-				if req.WantReply {
-					_ = req.Reply(false, nil)
-				}
-				return
-			}
-			s.mu.Lock()
-			s.recorded = append(s.recorded, recordedSSHExec{
-				User:    "git",
-				Command: p.Command,
-				Env:     env,
-			})
-			s.mu.Unlock()
-
-			parsed, err := gitgw.ParseExecCommand(p.Command)
-			if err != nil {
-				_, _ = io.WriteString(ch.Stderr(), "Baxter: invalid git command\n")
-				if req.WantReply {
-					_ = req.Reply(false, nil)
-				}
-				return
-			}
-			slug := parsed.RepoSlug()
-			if denyMsg, blocked := s.getDenied(slug); blocked {
-				if req.WantReply {
-					_ = req.Reply(true, nil)
-				}
-				_, _ = io.WriteString(ch.Stderr(), denyMsg+"\n")
-				_ = ch.CloseWrite()
-				writeExitStatus(ch, 1)
-				return
-			}
-			barePath, ok := s.repos[slug]
-			if !ok {
-				if req.WantReply {
-					_ = req.Reply(true, nil)
-				}
-				_, _ = io.WriteString(ch.Stderr(), "Baxter: access denied: missing github:contents:read "+slug+"; run: bx add github:contents:read="+slug+"\n")
-				_ = ch.CloseWrite()
-				writeExitStatus(ch, 1)
-				return
-			}
-
-			gitArgs := []string{
-				"-c", "uploadpack.allowFilter=true",
-				"-c", "uploadpackfilter.allow=true",
-				strings.TrimPrefix(parsed.GitCmd, "git-"),
-				barePath,
-			}
-			cmd := exec.CommandContext(ctx, s.gitBin, gitArgs...)
-			cmd.Env = []string{
-				"PATH=" + filepath.Dir(s.gitBin) + ":/usr/bin:/bin",
-				"HOME=/nonexistent",
-				"GIT_CONFIG_GLOBAL=/dev/null",
-				"GIT_CONFIG_NOSYSTEM=1",
-				"LC_ALL=C",
-			}
-			if proto := env["GIT_PROTOCOL"]; proto != "" {
-				cmd.Env = append(cmd.Env, "GIT_PROTOCOL="+proto)
-			}
-			cmd.Stdout = ch
-			cmd.Stderr = ch.Stderr()
-			stdin, err := cmd.StdinPipe()
-			if err != nil {
-				if req.WantReply {
-					_ = req.Reply(false, nil)
-				}
-				return
-			}
-			if err := cmd.Start(); err != nil {
-				if req.WantReply {
-					_ = req.Reply(false, nil)
-				}
-				return
-			}
-			if req.WantReply {
-				_ = req.Reply(true, nil)
-			}
-			var inWG sync.WaitGroup
-			inWG.Add(1)
-			go func() {
-				defer inWG.Done()
-				_, _ = io.Copy(stdin, ch)
-				_ = stdin.Close()
-			}()
-			var exitCode uint32
-			if err := cmd.Wait(); err != nil {
-				exitCode = 1
-			}
-			_ = ch.CloseWrite()
-			writeExitStatus(ch, exitCode)
-			_ = ch.Close()
-			inWG.Wait()
-			return
-		default:
-			if req.WantReply {
-				_ = req.Reply(false, nil)
-			}
-		}
+func (s *recordingGitSSHServer) run(ctx context.Context, ch ssh.Channel, op recordedSSHExec) {
+	s.dials.Add(1)
+	s.mu.Lock()
+	s.recorded = append(s.recorded, op)
+	s.mu.Unlock()
+	parsed, err := gitgw.ParseExecCommand(op.Command)
+	if err != nil {
+		_, _ = io.WriteString(ch.Stderr(), "Baxter: invalid git command\n")
+		return
 	}
+	slug := parsed.RepoSlug()
+	if denyMsg, blocked := s.getDenied(slug); blocked {
+		_, _ = io.WriteString(ch.Stderr(), denyMsg+"\n")
+		_ = ch.CloseWrite()
+		writeExitStatus(ch, 1)
+		return
+	}
+	barePath, ok := s.repos[slug]
+	if !ok {
+		_, _ = io.WriteString(ch.Stderr(), "Baxter: access denied: missing github:contents:read "+slug+"; run: bx add github:contents:read="+slug+"\n")
+		_ = ch.CloseWrite()
+		writeExitStatus(ch, 1)
+		return
+	}
+
+	gitArgs := []string{
+		"-c", "uploadpack.allowFilter=true",
+		"-c", "uploadpackfilter.allow=true",
+		strings.TrimPrefix(parsed.GitCmd, "git-"),
+		barePath,
+	}
+	cmd := exec.CommandContext(ctx, s.gitBin, gitArgs...)
+	cmd.Env = []string{
+		"PATH=" + filepath.Dir(s.gitBin) + ":/usr/bin:/bin",
+		"HOME=/nonexistent",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"LC_ALL=C",
+	}
+	if proto := op.Env["GIT_PROTOCOL"]; proto != "" {
+		cmd.Env = append(cmd.Env, "GIT_PROTOCOL="+proto)
+	}
+	cmd.Stdout = ch
+	cmd.Stderr = ch.Stderr()
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		return
+	}
+	var inWG sync.WaitGroup
+	inWG.Add(1)
+	go func() {
+		defer inWG.Done()
+		_, _ = io.Copy(stdin, ch)
+		_ = stdin.Close()
+	}()
+	var exitCode uint32
+	if err := cmd.Wait(); err != nil {
+		exitCode = 1
+	}
+	_ = ch.CloseWrite()
+	writeExitStatus(ch, exitCode)
+	_ = ch.Close()
+	inWG.Wait()
 }
 
 // TestGitDispatchAndOfflineFidelity verifies paired bx git vs native git
@@ -417,9 +274,8 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 	}
 
 	now := time.Now().UTC().Truncate(time.Second)
-	caKey, _, _ := sshTestKeyPair(t)
-	gitSrv := startRecordingGitSSHServer(t, gitBin, caKey, nil)
-	miniGW := startMiniSSHGateway(t, now, gitSrv.host, gitSrv.port, gitSrv.hostKey, caKey, 7*24*time.Hour)
+	gitSrv := newGitRecorder(gitBin, nil)
+	miniGW := startMiniSSHGateway(t, now, 7*24*time.Hour, nil, gitSrv)
 
 	healthyWS := filepath.Join(root, "ws-healthy")
 	if err := os.Mkdir(healthyWS, 0o700); err != nil {
@@ -436,7 +292,7 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 	}
 
 	expiredNow := now.Add(-10 * 24 * time.Hour)
-	expiredGW := startMiniSSHGateway(t, expiredNow, gitSrv.host, gitSrv.port, gitSrv.hostKey, caKey, 2*24*time.Hour)
+	expiredGW := startMiniSSHGateway(t, expiredNow, 2*24*time.Hour, nil, gitSrv)
 	expiredWS := filepath.Join(root, "ws-expired")
 	if err := os.Mkdir(expiredWS, 0o700); err != nil {
 		t.Fatal(err)
@@ -496,9 +352,9 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 	}
 
 	miniGW.capsHits.Store(0)
-	miniGW.mintHits.Store(0)
+	miniGW.streamHits.Store(0)
 	expiredGW.capsHits.Store(0)
-	expiredGW.mintHits.Store(0)
+	expiredGW.streamHits.Store(0)
 
 	for _, st := range states {
 		for _, tc := range cases {
@@ -564,8 +420,8 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 		if !strings.Contains(string(errOut), "expired") || !strings.Contains(string(errOut), "bx init") {
 			t.Fatalf("expired bx git commit -S missing re-enrollment diagnostic: %q", errOut)
 		}
-		if expiredGW.capsHits.Load() != 0 || expiredGW.mintHits.Load() != 0 {
-			t.Fatalf("expired enrollment contacted Baxter: caps=%d mints=%d", expiredGW.capsHits.Load(), expiredGW.mintHits.Load())
+		if expiredGW.capsHits.Load() != 0 || expiredGW.streamHits.Load() != 0 {
+			t.Fatalf("expired enrollment contacted Baxter: caps=%d streams=%d", expiredGW.capsHits.Load(), expiredGW.streamHits.Load())
 		}
 	})
 
@@ -583,9 +439,9 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 		t.Fatalf("config --list --show-origin missing routing entry: code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	if miniGW.capsHits.Load() != capsBeforeNoState || miniGW.mintHits.Load() != 0 || expiredGW.mintHits.Load() != 0 || gitSrv.dials.Load() != 0 {
-		t.Fatalf("offline/local git commands minted certs, dialed SSH, or queried caps without state: capsDelta=%d certs=%d expCerts=%d dials=%d",
-			miniGW.capsHits.Load()-capsBeforeNoState, miniGW.mintHits.Load(), expiredGW.mintHits.Load(), gitSrv.dials.Load())
+	if miniGW.capsHits.Load() != capsBeforeNoState || miniGW.streamHits.Load() != 0 || expiredGW.streamHits.Load() != 0 || gitSrv.dials.Load() != 0 {
+		t.Fatalf("offline/local git commands opened streams, ran Git, or queried caps without state: capsDelta=%d streams=%d expStreams=%d dials=%d",
+			miniGW.capsHits.Load()-capsBeforeNoState, miniGW.streamHits.Load(), expiredGW.streamHits.Load(), gitSrv.dials.Load())
 	}
 
 	// Secret values referenced by `--config-env` must never be copied into
@@ -778,14 +634,13 @@ func TestGitRoutingConformance(t *testing.T) {
 	mustRunGitBin(t, gitBin, mw, seedEnv, "push", bareMain, "HEAD:refs/heads/main")
 
 	now := time.Now().UTC().Truncate(time.Second)
-	caKey, _, _ := sshTestKeyPair(t)
-	gitSrv := startRecordingGitSSHServer(t, gitBin, caKey, map[string]string{
+	gitSrv := newGitRecorder(gitBin, map[string]string{
 		"octo/widgets":      bareMain,
 		"octo/rel-sub":      bareRelSub,
 		"octo/abs-sub":      bareAbsSub,
 		"octo/widgets-push": barePushTarget,
 	})
-	miniGW := startMiniSSHGateway(t, now, gitSrv.host, gitSrv.port, gitSrv.hostKey, caKey, 7*24*time.Hour)
+	miniGW := startMiniSSHGateway(t, now, 7*24*time.Hour, nil, gitSrv)
 
 	globalCfg := filepath.Join(homeDir, "global.gitconfig")
 	if err := os.WriteFile(globalCfg, nil, 0o600); err != nil {
@@ -794,7 +649,6 @@ func TestGitRoutingConformance(t *testing.T) {
 	gwEnv := gitTestBaseEnv(homeDir, gitPATH, globalCfg,
 		"BX_ORIGIN="+miniGW.origin,
 		"BX_SERVER_CERT="+miniGW.pinFile,
-		"BX_KNOWN_HOSTS_FILE="+miniGW.khFile,
 		"BX_DIR="+gwDir,
 	)
 	if code, _, errOut := runSubprocess(t, wsDir, withGWDir(append(slices.Clone(gwEnv), "BX_CLIENT_TOKEN="+miniGW.token), wsDir), nil, gwBin, "init"); code != 0 {
@@ -1120,7 +974,7 @@ esac
 	}
 	gitSrv.reset()
 	directEnv := gitTestBaseEnv(homeDir, helperBin+":"+gitPATH, globalCfg,
-		"BX_ORIGIN="+miniGW.origin, "BX_SERVER_CERT="+miniGW.pinFile, "BX_KNOWN_HOSTS_FILE="+miniGW.khFile, "BX_DIR="+gwDir)
+		"BX_ORIGIN="+miniGW.origin, "BX_SERVER_CERT="+miniGW.pinFile, "BX_DIR="+gwDir)
 	_, _, _ = runSubprocess(t, outsideDir, directEnv, nil, gwBin, "git", "ls-remote", "https://github.com/octo/widgets.git")
 	if gitSrv.dials.Load() != 0 {
 		t.Fatal("earlier caller rewrite unexpectedly dialed Baxter")
@@ -1426,55 +1280,17 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 		upWG.Wait()
 	})
 
-	gwHostSigner, gwHostPEM, _ := sshTestKeyPair(t)
-	_, gwCAPEM, _ := sshTestKeyPair(t)
-
-	sshLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sshPort := sshLn.Addr().(*net.TCPAddr).Port
-	khFile := filepath.Join(root, "known_hosts")
-	khLine := knownhosts.Line([]string{net.JoinHostPort("127.0.0.1", strconv.Itoa(sshPort))}, gwHostSigner.PublicKey()) + "\n"
-	if err := os.WriteFile(khFile, []byte(khLine), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
 	srvTLSCert, pinFile := sshTestServerCert(t, root, now)
-	var mgrMu sync.RWMutex
-	var mgr *credservice.Manager
-	httpsLn, err := tlsutil.WrapAgent(tcptest.Listen(t), srvTLSCert, tlsutil.AgentTLSOptions{
-		ClientCAs: func() *x509.CertPool {
-			mgrMu.RLock()
-			m := mgr
-			mgrMu.RUnlock()
-			if m == nil {
-				return x509.NewCertPool()
-			}
-			return m.AgentTLSOptions().ClientCAs()
-		},
-		Time: clock,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	origin := "https://" + httpsLn.Addr().String()
+	udp := quictest.Listen(t)
+	origin := "https://" + udp.LocalAddr().String()
 	token := "gwc_git_e2e_mirror_token_0123456789abcdef_____A"
 
 	cfg := &config.Config{
 		Instance: "git-e2e",
 		Agent: config.AgentConfig{
-			HTTPSOrigin:    origin,
-			SSHHost:        "127.0.0.1",
-			SSHPort:        config.AgentPort(sshPort),
-			KnownHostsPath: khFile,
+			HTTPSOrigin: origin,
 		},
 		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
-		SSH: sshpolicy.SSHConfig{
-			Addr:    sshLn.Addr().String(),
-			HostKey: secret.New(gwHostPEM),
-			CAKey:   secret.New(gwCAPEM),
-		},
 		GitHub: githubpolicy.GitHubConfig{
 			Token:           secret.New("ghp_fixture_token_0123456789"),
 			SSHKey:          secret.New(upOwnerPEM),
@@ -1513,9 +1329,6 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
-	mgrMu.Lock()
-	mgr = unlocked
-	mgrMu.Unlock()
 
 	gitHandler, err := gitgw.New(gitgw.Config{
 		SSHKeyPEM:    upOwnerPEM,
@@ -1527,26 +1340,23 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 		t.Fatalf("gitgw.New: %v", err)
 	}
 
-	sshSrv, err := sshgw.NewServer(sshgw.Config{
-		HostKeyPEM: gwHostPEM,
-		CAKeyPEM:   gwCAPEM,
+	sshSrv, err := sshgw.NewRelay(sshgw.Config{
 		Now:        clock,
 		GitHandler: gitHandler,
 	}, unlocked, log)
 	if err != nil {
-		t.Fatalf("sshgw.NewServer: %v", err)
+		t.Fatalf("sshgw.NewRelay: %v", err)
 	}
-	httpSrv := &http.Server{Handler: unlocked.AgentHandler()}
-	go func() { _ = httpSrv.Serve(httpsLn) }()
-	go func() { _ = sshSrv.Serve(sshLn) }()
 	t.Cleanup(func() {
 		_ = sshSrv.Close()
-		_ = sshLn.Close()
 		_ = gitHandler.Close()
-		_ = httpSrv.Close()
-		_ = httpsLn.Close()
 		_ = unlocked.Close()
 	})
+	tlsCfg, err := tlsutil.AgentServerConfig(srvTLSCert, unlocked.AgentTLSOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	quictest.Serve(t, udp, tlsCfg, unlocked.AgentHandler(), sshSrv.ServeQUIC)
 
 	wsDir := filepath.Join(root, "agent-ws")
 	if err := os.Mkdir(wsDir, 0o700); err != nil {
@@ -1718,6 +1528,7 @@ func runGitMirrorSubprocess(t *testing.T, dir string, env []string, bin string, 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Dir = dir
 	cmd.Env = env
 	var outBuf, errBuf bytes.Buffer
@@ -1898,7 +1709,7 @@ func TestGitSSHHelperReportsDroppedConnection(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	caKey, _, _ := sshTestKeyPair(t)
 	recSrv := startRecordingSSHServer(t, "tcp4", "127.0.0.1:0", caKey, nil)
-	mg := startMiniSSHGateway(t, now, recSrv.host, recSrv.port, recSrv.hostKey, caKey, 7*24*time.Hour)
+	mg := startMiniSSHGateway(t, now, 7*24*time.Hour, recSrv, nil)
 	work := t.TempDir()
 	env := map[string]string{
 		gwclient.EnvOrigin:     mg.origin,

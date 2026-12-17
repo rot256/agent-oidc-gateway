@@ -44,7 +44,7 @@ func TestCFOracle(t *testing.T) {
 	// The native cf records the environment gw hands it, then runs the oracle.
 	envDump := filepath.Join(root, "cf-env")
 	writeHCloudOracleFile(t, filepath.Join(native, "cf"),
-		"#!/bin/sh\nenv > '"+envDump+"'\nexec '"+cf+"' \"$@\"\n", 0o700)
+		"#!/bin/sh\nenv > '"+envDump+"'\ncat \"$NODE_EXTRA_CA_CERTS\" > '"+envDump+".ca'\nexec '"+cf+"' \"$@\"\n", 0o700)
 
 	f := newBearerFixture(t, time.Hour)
 	// The agent's own extra CA file stays trusted next to Baxter CA.
@@ -92,8 +92,8 @@ func TestCFOracle(t *testing.T) {
 		if got.code == 0 || got.out != "" || !strings.Contains(got.err, cfNoGrantMessage) {
 			t.Fatalf("%s %q without a grant: %+v", name, args, got)
 		}
-		if _, vars := cfEnv(); vars["CLOUDFLARE_API_TOKEN"] != gwclient.CloudflareNoGrantToken {
-			t.Fatalf("cf ran with token %q, want the placeholder", vars["CLOUDFLARE_API_TOKEN"])
+		if _, vars := cfEnv(); !strings.HasPrefix(vars["CLOUDFLARE_API_TOKEN"], bearer.ForwardPrefix) {
+			t.Fatal("cf did not receive a local authorization value")
 		}
 		if len(f.cf.SeenProtectedAuth()) != 0 {
 			t.Fatal("cf reached Cloudflare without a grant")
@@ -120,8 +120,8 @@ func TestCFOracle(t *testing.T) {
 		if got := run(nil, link, "d1", "migrations", "create", "init"); got.code != 0 {
 			t.Fatalf("cf d1 migrations create: %+v", got)
 		}
-		if _, vars := cfEnv(); vars["CLOUDFLARE_API_TOKEN"] != gwclient.CloudflareNoGrantToken {
-			t.Fatalf("cf ran with token %q, want the placeholder", vars["CLOUDFLARE_API_TOKEN"])
+		if _, vars := cfEnv(); !strings.HasPrefix(vars["CLOUDFLARE_API_TOKEN"], bearer.ForwardPrefix) {
+			t.Fatal("cf did not receive a local authorization value")
 		}
 		if len(f.cf.SeenProtectedAuth()) != 0 {
 			t.Fatal("a local cf command reached Cloudflare")
@@ -171,9 +171,9 @@ func TestCFOracle(t *testing.T) {
 		}
 		dump, vars := cfEnv()
 		if tok := vars["CLOUDFLARE_API_TOKEN"]; !strings.HasPrefix(tok, bearer.ForwardPrefix) || len(tok) != bearer.ForwardLength {
-			t.Fatal("cf did not get a Baxter bearer as its API token")
+			t.Fatal("cf did not get a local authorization value")
 		}
-		if got, want := vars["CLOUDFLARE_API_BASE_URL"], f.gateway.agentOrigin+"/fwd/https/"+strings.TrimPrefix(f.cf.BaseURL(), "https://"); got != want {
+		if got, want := vars["CLOUDFLARE_API_BASE_URL"], "/fwd/https/"+strings.TrimPrefix(f.cf.BaseURL(), "https://"); !strings.HasPrefix(got, "https://127.0.0.1:") || strings.HasPrefix(got, f.gateway.agentOrigin+"/") || !strings.HasSuffix(got, want) {
 			t.Fatalf("API base URL = %q, want %q", got, want)
 		}
 		if got := vars["CF_SEND_TELEMETRY"]; got != "false" {
@@ -183,7 +183,7 @@ func TestCFOracle(t *testing.T) {
 		if !filepath.IsAbs(ca) || ca == agentCAFile {
 			t.Fatalf("NODE_EXTRA_CA_CERTS = %q", ca)
 		}
-		if bundle, err := os.ReadFile(ca); err != nil || !strings.Contains(string(bundle), string(agentCA)) {
+		if bundle, err := os.ReadFile(envDump + ".ca"); err != nil || !strings.Contains(string(bundle), string(agentCA)) {
 			t.Fatalf("NODE_EXTRA_CA_CERTS bundle lacks the agent's CA: %v", err)
 		}
 		// The minted token never reaches the agent: not in cf's environment
@@ -315,12 +315,9 @@ func TestCFOracleUnusableGateway(t *testing.T) {
 	writeHCloudOracleFile(t, filepath.Join(native, "cf"),
 		"#!/bin/sh\nenv > '"+envDump+"'\nexec '"+cf+"' \"$@\"\n", 0o700)
 
-	var server *http.Server
 	var locked atomic.Bool
-	f := newBearerFixture(t, time.Hour, func(s *http.Server) {
-		server = s
-		next := s.Handler
-		s.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f := newBearerFixture(t, time.Hour, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// a locked Baxter instance still authenticates agents and answers
 			// "locked" on its control API.
 			if locked.Load() && strings.HasPrefix(r.URL.Path, "/gw/v1/") {
@@ -405,7 +402,7 @@ func TestCFOracleUnusableGateway(t *testing.T) {
 		local(t, "the Baxter server is locked; an operator must unlock it before agents can use it")
 	})
 	t.Run("stopped", func(t *testing.T) {
-		if err := server.Close(); err != nil {
+		if err := f.server.Close(); err != nil {
 			t.Fatal(err)
 		}
 		local(t, "could not reach Baxter")

@@ -11,6 +11,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/localproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
@@ -189,7 +190,7 @@ type HCloudWiring struct {
 }
 
 // PrepareHCloud acquires a project bearer and the matching environment.
-func PrepareHCloud(ctx context.Context, opts SessionOptions) (HCloudWiring, error) {
+func (relay *ToolRelay) PrepareHCloud(ctx context.Context, opts SessionOptions) (HCloudWiring, error) {
 	getenv := defaultGetenv(opts.Getenv)
 	project := getenv(EnvHCloudProject)
 	if project != "" {
@@ -202,9 +203,6 @@ func PrepareHCloud(ctx context.Context, opts SessionOptions) (HCloudWiring, erro
 	opts.checkWorkspace = func(w *Workspace) error {
 		if _, err := w.CurrentGenerationID(); err != nil {
 			return err
-		}
-		if getenv(EnvServiceCAFile) == "" && project == "" {
-			return ErrHCloudOffline
 		}
 		return nil
 	}
@@ -228,12 +226,12 @@ func PrepareHCloud(ctx context.Context, opts SessionOptions) (HCloudWiring, erro
 	if err != nil {
 		return HCloudWiring{}, err
 	}
-	caFile, err := s.publishServiceCA(ctx, caBundle)
+	localOrigin, err := relay.start(ctx, s, caBundle)
 	if err != nil {
 		return HCloudWiring{}, err
 	}
-	wiring := newHCloudWiring(s.Endpoint.Origin.Canonical, project, caFile)
-	if err := wiring.prepareBearer(ctx, s, project, caps.HetznerProjects); err != nil {
+	wiring := newHCloudWiring(localOrigin, project, localproxy.ChildCAPath)
+	if err := wiring.prepareBearer(ctx, s, relay, project, caps.HetznerProjects); err != nil {
 		return HCloudWiring{}, err
 	}
 	if err := s.Workspace.verifyPathMatchesOpenFDLocked(); err != nil {
@@ -250,7 +248,7 @@ func newHCloudWiring(origin, project, caFile string) HCloudWiring {
 	}
 }
 
-func (w *HCloudWiring) prepareBearer(ctx context.Context, s *GatewaySession, project string, projects []HetznerProjectCapability) error {
+func (w *HCloudWiring) prepareBearer(ctx context.Context, s *GatewaySession, relay *ToolRelay, project string, projects []HetznerProjectCapability) error {
 	result, err := s.acquireFixedBearer(ctx, fixedBearerRequest{
 		audience: "hetzner/" + project, prefix: bearer.HetznerPrefix,
 		missingGrant: func([]GrantNeed) error { return hcloudGrantMissing(project, projects) },
@@ -258,7 +256,7 @@ func (w *HCloudWiring) prepareBearer(ctx context.Context, s *GatewaySession, pro
 	if err != nil {
 		return err
 	}
-	w.token = result.Token
+	w.token = relay.bind(result.Token, "/hcloud/"+project+"/v1", "/hetzner/"+project+"/v1")
 	w.expiresAt = result.ExpiresAt
 	return nil
 }

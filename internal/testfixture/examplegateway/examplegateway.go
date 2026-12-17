@@ -40,8 +40,6 @@ func Filled(t testing.TB, root string) []byte {
 	}{
 		{"    REPLACE_ME_CLIENT_CA_CERT_PEM", Indent(string(clientCA.CertPEM), "    ")},
 		{"    REPLACE_ME_CLIENT_CA_KEY_PEM", Indent(string(clientCA.KeyPEM), "    ")},
-		{"    REPLACE_ME_SSH_HOST_ED25519_PRIVATE_KEY", Indent(sshPrivateKeyPEM(t), "    ")},
-		{"    REPLACE_ME_SSH_CA_ED25519_PRIVATE_KEY", Indent(sshPrivateKeyPEM(t), "    ")},
 		{"    REPLACE_ME_GITHUB_SSH_PRIVATE_KEY", Indent(sshPrivateKeyPEM(t), "    ")},
 		{"    REPLACE_ME_SIGNING_PRIVATE_KEY", Indent(sshPrivateKeyPEM(t), "    ")},
 		{"          REPLACE_ME_BOX1_AGENT_SSH_PRIVATE_KEY", Indent(sshPrivateKeyPEM(t), "          ")},

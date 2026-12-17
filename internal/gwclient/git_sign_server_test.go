@@ -5,23 +5,20 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
@@ -42,22 +39,6 @@ func TestRunSignHelperServerDecidedSigning(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
 
-	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hostSigner, err := ssh.NewSignerFromKey(hostPriv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, caPriv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	caSigner, err := ssh.NewSignerFromKey(caPriv)
-	if err != nil {
-		t.Fatal(err)
-	}
 	_, signPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -68,135 +49,43 @@ func TestRunSignHelperServerDecidedSigning(t *testing.T) {
 	}
 	signPubAuth := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signSigner.PublicKey())))
 
-	var (
-		sshCalls    atomic.Int64
-		handlerMu   sync.Mutex
-		execHandler func(cmd string, payload []byte) (stdout string, stderr string, code uint32)
-	)
-	setHandler := func(fn func(cmd string, payload []byte) (string, string, uint32)) {
-		handlerMu.Lock()
-		execHandler = fn
-		handlerMu.Unlock()
-	}
-
-	sshCfg := &ssh.ServerConfig{
-		PublicKeyCallback: func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			if conn.User() != "sign" {
-				return nil, fmt.Errorf("unexpected user %q", conn.User())
-			}
-			return &ssh.Permissions{}, nil
-		},
-	}
-	sshCfg.AddHostKey(hostSigner)
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			raw, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func(c net.Conn) {
-				defer c.Close()
-				sconn, chans, reqs, err := ssh.NewServerConn(c, sshCfg)
-				if err != nil {
-					return
-				}
-				defer sconn.Close()
-				go ssh.DiscardRequests(reqs)
-				for nc := range chans {
-					if nc.ChannelType() != "session" {
-						_ = nc.Reject(ssh.UnknownChannelType, "only session")
-						continue
-					}
-					ch, chReqs, err := nc.Accept()
-					if err != nil {
-						continue
-					}
-					go func() {
-						defer ch.Close()
-						for req := range chReqs {
-							if req.Type != "exec" {
-								if req.WantReply {
-									_ = req.Reply(false, nil)
-								}
-								continue
-							}
-							var p struct{ Command string }
-							if err := ssh.Unmarshal(req.Payload, &p); err != nil {
-								_ = req.Reply(false, nil)
-								return
-							}
-							_ = req.Reply(true, nil)
-							sshCalls.Add(1)
-							payload, _ := io.ReadAll(ch)
-							handlerMu.Lock()
-							h := execHandler
-							handlerMu.Unlock()
-							stdout, stderrStr, exitCode := h(p.Command, payload)
-							if stdout != "" {
-								_, _ = io.WriteString(ch, stdout)
-							}
-							if stderrStr != "" {
-								_, _ = io.WriteString(ch.Stderr(), stderrStr)
-							}
-							_ = ch.CloseWrite()
-							var status [4]byte
-							binary.BigEndian.PutUint32(status[:], exitCode)
-							_, _ = ch.SendRequest("exit-status", false, status[:])
-							return
-						}
-					}()
-				}
-			}(raw)
-		}
-	}()
-
-	sshPort := ln.Addr().(*net.TCPAddr).Port
 	workDir := t.TempDir()
-	knownHosts := filepath.Join(workDir, "known_hosts")
-	khLine := fmt.Sprintf("[127.0.0.1]:%d %s", sshPort, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hostSigner.PublicKey()))))
-	if err := os.WriteFile(knownHosts, []byte(khLine+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
 	gw.mu.Lock()
 	gw.signingPublicKey = signPubAuth
 	gw.commitIdentity = &CommitIdentityCapability{Name: "Signer One", Email: "one@example.com"}
-	gw.sshHost = "127.0.0.1"
-	gw.sshPort = sshPort
-	gw.knownHostsPath = knownHosts
-	gw.liveGrants = nil
-	gw.sshCertHandler = func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			PublicKey string `json:"public_key"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(body.PublicKey))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		res, _, err := sshpolicy.IssueCertificate(caSigner, pub, "sess-1", gw.Now().Add(-time.Second), 5*time.Minute)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"certificate":  res.Certificate,
-			"valid_after":  res.ValidAfter,
-			"valid_before": res.ValidBefore,
-		})
-	}
 	gw.mu.Unlock()
+	var signCalls atomic.Int64
+	setHandler := func(fn func(string, []byte) (string, string, uint32)) {
+		gw.mu.Lock()
+		defer gw.mu.Unlock()
+		gw.signHandler = func(w http.ResponseWriter, r *http.Request) {
+			signCalls.Add(1)
+			cmd := "sign"
+			if r.URL.Path == sshpolicy.RouteSignTag {
+				cmd = "sign-tag"
+			}
+			payload, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			body, detail, result := fn(cmd, payload)
+			switch sshpolicy.SignExit(result) {
+			case sshpolicy.SignExitOK:
+				io.WriteString(w, body)
+			case sshpolicy.SignExitGrantMissing:
+				w.WriteHeader(http.StatusForbidden)
+				io.WriteString(w, errcode.Body(errcode.GrantMissing, detail))
+			case sshpolicy.SignExitRateLimited:
+				w.Header().Set("Retry-After", "12")
+				w.WriteHeader(http.StatusTooManyRequests)
+				io.WriteString(w, errcode.Body(errcode.LimitReached, detail))
+			default:
+				t.Error(detail)
+				w.WriteHeader(http.StatusBadRequest)
+			}
+		}
+	}
 
 	gwDir := filepath.Join(workDir, ".bx")
 	if _, err := Init(context.Background(), InitOptions{
@@ -224,7 +113,7 @@ func TestRunSignHelperServerDecidedSigning(t *testing.T) {
 
 	// 1. No local grant -> server called -> approves (intent auto-decide) -> valid signature written.
 	t.Run("no-grant-approved-by-server", func(t *testing.T) {
-		sshCalls.Store(0)
+		signCalls.Store(0)
 		setHandler(func(cmd string, payload []byte) (string, string, uint32) {
 			if cmd != "sign" {
 				return "", "unexpected cmd\n", uint32(sshpolicy.SignExitRefused)
@@ -246,8 +135,8 @@ func TestRunSignHelperServerDecidedSigning(t *testing.T) {
 		if err != nil || res.ExitCode != int(sshpolicy.SignExitOK) {
 			t.Fatalf("RunSignHelper = (%+v, %v), want exit %s nil", res, err, sshpolicy.SignExitOK)
 		}
-		if sshCalls.Load() != 1 {
-			t.Fatalf("sshCalls = %d, want 1", sshCalls.Load())
+		if signCalls.Load() != 1 {
+			t.Fatalf("signCalls = %d, want 1", signCalls.Load())
 		}
 		sigBytes, err := os.ReadFile(buf + ".sig")
 		if err != nil {
@@ -385,7 +274,7 @@ func TestRunSignHelperServerDecidedSigning(t *testing.T) {
 		}
 	})
 
-	// 6. Held grant -> same single caps GET + single SSH exec (no extra round trips).
+	// 6. Held grant -> same single caps GET + single signing POST (no extra round trips).
 	t.Run("held-grant-no-extra-round-trips", func(t *testing.T) {
 		gw.mu.Lock()
 		gw.liveGrants = []RequestPairResult{{Permission: sshpolicy.PermSignCommit}}
@@ -396,7 +285,7 @@ func TestRunSignHelperServerDecidedSigning(t *testing.T) {
 			gw.mu.Unlock()
 		}()
 		gw.capsHits.Store(0)
-		sshCalls.Store(0)
+		signCalls.Store(0)
 		setHandler(func(cmd string, payload []byte) (string, string, uint32) {
 			sig, err := sshpolicy.SignCommit(signSigner, "Signer One", "one@example.com", payload)
 			if err != nil {
@@ -414,8 +303,8 @@ func TestRunSignHelperServerDecidedSigning(t *testing.T) {
 		if err != nil || res.ExitCode != int(sshpolicy.SignExitOK) {
 			t.Fatalf("RunSignHelper = (%+v, %v), want exit %s nil", res, err, sshpolicy.SignExitOK)
 		}
-		if gw.capsHits.Load() != 1 || sshCalls.Load() != 1 {
-			t.Fatalf("capsHits=%d sshCalls=%d, want 1/1", gw.capsHits.Load(), sshCalls.Load())
+		if gw.capsHits.Load() != 1 || signCalls.Load() != 1 {
+			t.Fatalf("capsHits=%d signCalls=%d, want 1/1", gw.capsHits.Load(), signCalls.Load())
 		}
 	})
 }

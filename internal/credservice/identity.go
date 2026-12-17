@@ -3,6 +3,7 @@ package credservice
 import (
 	"container/list"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/http"
@@ -77,13 +78,20 @@ func (m *Manager) Admit(r *http.Request) (Identity, error) {
 // Capture the operation fence under the same lock as identity admission.
 // No request body or provider lookup may run before this capture.
 func (m *Manager) admit(r *http.Request, fenced, countSubmission bool) (Identity, *requestFence, error) {
-	if r != nil && !hasVerifiedClientCert(r) {
+	if r == nil {
+		return m.admitTLS(context.Background(), nil, fenced, countSubmission)
+	}
+	if !hasVerifiedClientCert(r) {
 		return Identity{}, nil, &enroll.APIError{
 			Status:  http.StatusUnauthorized,
 			Code:    errcode.Unauthorized,
 			Message: "verified client certificate is required",
 		}
 	}
+	return m.admitTLS(r.Context(), r.TLS, fenced, countSubmission)
+}
+
+func (m *Manager) admitTLS(ctx context.Context, state *tls.ConnectionState, fenced, countSubmission bool) (Identity, *requestFence, error) {
 	c, err := m.getCore()
 	if err != nil {
 		return Identity{}, nil, err
@@ -91,7 +99,7 @@ func (m *Manager) admit(r *http.Request, fenced, countSubmission bool) (Identity
 	var identity Identity
 	var fence *requestFence
 	var hasAudit bool
-	err = m.enrollment.Admit(r, func(peer enroll.Peer) error {
+	err = m.enrollment.AdmitTLS(state, func(peer enroll.Peer) error {
 		c.mu.Lock()
 		defer func() {
 			hasAudit = c.enqueuePendingAuditLocked()
@@ -107,7 +115,7 @@ func (m *Manager) admit(r *http.Request, fenced, countSubmission bool) (Identity
 			return err
 		}
 		i.enrollmentExpiresAt = c.identityDeadlineLocked(p, now)
-		if gwcompat.Check(r.Context()) == nil {
+		if gwcompat.Check(ctx) == nil {
 			c.observeLeafLocked(p, p.NotBefore(), p.NotAfter(), now)
 		}
 		identity = i
@@ -258,16 +266,16 @@ type slotPurpose uint8
 const (
 	slotForGrant slotPurpose = iota
 	slotForPending
-	slotForSSHOnly
+	slotForStream
 )
 
-func (c *memoryCore) clientSlotCountsLocked(client string, now time.Time) (counted, pendingOnly, sshOnly int) {
+func (c *memoryCore) clientSlotCountsLocked(client string, now time.Time) (counted, pendingOnly, streamOnly int) {
 	for _, s := range c.active {
 		if s.client != client || !c.pruneSessionLocked(s, now) {
 			continue
 		}
 		if !s.countedSlot {
-			sshOnly++
+			streamOnly++
 			continue
 		}
 		counted++
@@ -275,7 +283,7 @@ func (c *memoryCore) clientSlotCountsLocked(client string, now time.Time) (count
 			pendingOnly++
 		}
 	}
-	return counted, pendingOnly, sshOnly
+	return counted, pendingOnly, streamOnly
 }
 
 func pendingSlotCap(limit int) int {
@@ -287,12 +295,12 @@ func pendingSlotCap(limit int) int {
 
 func (c *memoryCore) checkSlotCapacityLocked(client string, purpose slotPurpose, now time.Time) error {
 	limit := c.cfg.Clients[client].SessionLimit()
-	counted, pendingOnly, sshOnly := c.clientSlotCountsLocked(client, now)
+	counted, pendingOnly, streamOnly := c.clientSlotCountsLocked(client, now)
 	switch purpose {
-	case slotForSSHOnly:
-		// Zero-grant SSH-only slots have their own bounded pool so they never
+	case slotForStream:
+		// Zero-grant stream slots have their own bounded pool so they never
 		// consume max-sessions capacity reserved for grants and pending requests.
-		if sshOnly >= limit {
+		if streamOnly >= limit {
 			return ErrActiveIdentityLimit
 		}
 	case slotForPending:
@@ -332,7 +340,7 @@ func (c *memoryCore) startSlotLocked(i Identity, now time.Time, purpose slotPurp
 	ctx, cancel := context.WithCancel(c.baseCtx)
 	s := &sessionState{
 		approvalsDirty: &c.approvalsDirty, id: generation, principal: p, peer: i.peer, client: client,
-		countedSlot: purpose != slotForSSHOnly, createdAt: now,
+		countedSlot: purpose != slotForStream, createdAt: now,
 		minLeafStart: minLeafStart, maxLeafExpiry: maxLeafExpiry,
 		deadline: earliestDeadline(maxLeafExpiry, c.identityDeadlineLocked(p, now)),
 		ctx:      ctx, cancel: cancel, grants: make(map[string]*grantState),
@@ -350,11 +358,7 @@ func (c *memoryCore) scheduleSlotExpiryLocked(s *sessionState, now time.Time) {
 	if s.expiryTimer != nil {
 		s.expiryTimer.Stop()
 	}
-	deadline := s.deadline
-	if now.Before(s.sshUntil) {
-		deadline = earliestDeadline(deadline, s.sshUntil)
-	}
-	s.expiryTimer = time.AfterFunc(max(0, deadline.Sub(now)), func() {
+	s.expiryTimer = time.AfterFunc(max(0, s.deadline.Sub(now)), func() {
 		c.mu.Lock()
 		defer c.unlock()
 		if c.closed {
@@ -405,9 +409,9 @@ func (c *memoryCore) principalPeerLocked(id string) (enroll.Peer, bool) {
 	return enroll.Peer{}, false
 }
 
-// revokePrincipalLocked ends every live session, grant, pending request, SSH
-// authority and add history for id under the same admission fence. What
-// the identity stored with gw tokenize stays stored.
+// revokePrincipalLocked ends sessions, grants, pending requests and streams
+// and clears add history under the same admission fence. Values stored with
+// bx tokenize remain available to the owner.
 func (c *memoryCore) revokePrincipalLocked(id string, peer enroll.Peer, reason terminalReason, now time.Time) {
 	c.resetPrincipalAdmissionsLocked(id, peer)
 	if s := c.active[id]; s != nil {

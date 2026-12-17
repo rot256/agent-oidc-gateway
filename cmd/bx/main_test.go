@@ -12,19 +12,19 @@ import (
 	"encoding/pem"
 	"math/big"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
+
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -107,19 +107,19 @@ func TestUsageListsInstalledTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFakeRealTool(t, links, "git")
-	for _, name := range []string{"aws", "cf", "gh", "hcloud"} {
+	for _, name := range []string{"aws", "cf", "gh", "hcloud", "ssh", "scp"} {
 		writeFakeRealTool(t, bin, name)
 	}
 
-	// Only git and built-in SSH work until the real tools follow the links.
+	// Only git works until the real tools follow the links.
 	for _, path := range []string{links, links + ":" + bin} {
 		env := map[string]string{"PATH": path}
 		getenv := func(key string) string { return env[key] }
 		for _, args := range [][]string{{"--help"}, {"-h"}, {"help"}, nil} {
 			var usage bytes.Buffer
 			run(t.Context(), args, bin, getenv, &usage, &usage, time.Now)
-			for _, name := range []string{"aws", "cf", "gh", "hcloud", "git", "ssh"} {
-				want := path != links || name == "git" || name == "ssh"
+			for _, name := range []string{"aws", "cf", "gh", "hcloud", "git", "ssh", "scp"} {
+				want := path != links || name == "git"
 				if got := strings.Contains(usage.String(), "\n  "+name+" ["); got != want {
 					t.Errorf("bx %v lists %s = %t, want %t (PATH=%s)", args, name, got, want, path)
 				}
@@ -183,7 +183,8 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 	nowFn := func() time.Time { return curNow }
 	token := "gwc_cli_e2e_super_secret_token_999____________A"
 	svc := enroll.NewService(enroll.WithClock(nowFn), enroll.WithNamePicker(func() (string, error) { return "demo-app", nil }))
-	ln, err := tlsutil.WrapAgent(tcptest.Listen(t), tls.Certificate{
+	ln := quictest.Listen(t)
+	tlsCfg, err := tlsutil.AgentServerConfig(tls.Certificate{
 		Certificate: [][]byte{srvDER},
 		PrivateKey:  srvKey,
 	}, tlsutil.AgentTLSOptions{
@@ -193,7 +194,7 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListenAgent: %v", err)
 	}
-	origin := "https://" + ln.Addr().String()
+	origin := "https://" + ln.LocalAddr().String()
 	if err := svc.Unlock(enroll.RuntimeConfig{
 		AdvertisedOrigin: origin,
 		Clients: map[string]config.ClientConfig{
@@ -208,10 +209,8 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("svc.Unlock: %v", err)
 	}
-	srv := &http.Server{Handler: svc.Handler()}
-	go func() { _ = srv.Serve(ln) }()
+	quictest.Serve(t, ln, tlsCfg, svc.Handler(), nil)
 	t.Cleanup(func() {
-		_ = srv.Close()
 		_ = svc.Close()
 	})
 
@@ -379,118 +378,6 @@ func TestCLIInitMissingBootstrapTokenGuidance(t *testing.T) {
 			}
 			if !strings.Contains(stderr.String(), tc.want) {
 				t.Fatalf("stderr = %q, want substring %q", stderr.String(), tc.want)
-			}
-		})
-	}
-}
-
-func TestCLIInitInvalidProxyGuidance(t *testing.T) {
-	dir := t.TempDir()
-	srvKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UTC()
-	srvTmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(12),
-		Subject:               pkix.Name{CommonName: "gw.example.com"},
-		DNSNames:              []string{"gw.example.com"},
-		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.Add(24 * time.Hour),
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		BasicConstraintsValid: true,
-	}
-	srvDER, err := x509.CreateCertificate(rand.Reader, srvTmpl, srvTmpl, srvKey.Public(), srvKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pinFile := filepath.Join(dir, "pin.pem")
-	if err := os.WriteFile(pinFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srvDER}), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	workDir := filepath.Join(dir, "workspace")
-	if err := os.Mkdir(workDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	token := "gwc_cli_proxy_test_token_1234567890____________A"
-
-	for _, tc := range []struct {
-		name   string
-		env    map[string]string
-		want   string
-		forbid []string
-	}{
-		{
-			name: "malformed_url_with_credentials",
-			env: map[string]string{
-				gwclient.EnvOrigin:      "https://gw.example.com",
-				gwclient.EnvServerCert:  pinFile,
-				gwclient.EnvClientToken: token,
-				"HTTPS_PROXY":           "http://user:proxy-secret-canary@bad host:8080",
-			},
-			want:   "bx init: invalid HTTPS_PROXY (use http://host[:port] or https://host[:port])",
-			forbid: []string{"could not reach Baxter", "proxy-secret-canary", "bad host"},
-		},
-		{
-			name: "bare_host_port",
-			env: map[string]string{
-				gwclient.EnvOrigin:      "https://gw.example.com",
-				gwclient.EnvServerCert:  pinFile,
-				gwclient.EnvClientToken: token,
-				"HTTPS_PROXY":           "proxy.internal:3128",
-			},
-			want:   "bx init: invalid HTTPS_PROXY (use http://host[:port] or https://host[:port])",
-			forbid: []string{"could not reach Baxter", "proxy.internal"},
-		},
-		{
-			name: "unsupported_scheme",
-			env: map[string]string{
-				gwclient.EnvOrigin:      "https://gw.example.com",
-				gwclient.EnvServerCert:  pinFile,
-				gwclient.EnvClientToken: token,
-				"HTTPS_PROXY":           "socks5://user:proxy-secret-canary@127.0.0.1:1080",
-			},
-			want:   "bx init: invalid HTTPS_PROXY (use http://host[:port] or https://host[:port])",
-			forbid: []string{"could not reach Baxter", "proxy-secret-canary", "socks5"},
-		},
-		{
-			name: "out_of_range_port",
-			env: map[string]string{
-				gwclient.EnvOrigin:      "https://gw.example.com",
-				gwclient.EnvServerCert:  pinFile,
-				gwclient.EnvClientToken: token,
-				"HTTPS_PROXY":           "http://127.0.0.1:65536",
-			},
-			want:   "bx init: invalid HTTPS_PROXY (use http://host[:port] or https://host[:port])",
-			forbid: []string{"could not reach Baxter", "65536"},
-		},
-		{
-			name: "missing_proxy_ca_file",
-			env: map[string]string{
-				gwclient.EnvOrigin:      "https://gw.example.com",
-				gwclient.EnvServerCert:  pinFile,
-				gwclient.EnvClientToken: token,
-				"HTTPS_PROXY":           "https://proxy.internal:8443",
-				gwclient.EnvProxyCAFile: filepath.Join(dir, "missing-ca-canary.pem"),
-			},
-			want:   "bx init: invalid or unreadable BX_PROXY_CA_FILE",
-			forbid: []string{"could not reach Baxter", "missing-ca-canary.pem"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := run(context.Background(), []string{"init"}, workDir, func(k string) string { return tc.env[k] }, &stdout, &stderr, time.Now)
-			if code != exitError {
-				t.Fatalf("bx init exit=%d, want %d (stderr=%q)", code, exitError, stderr.String())
-			}
-			if !strings.Contains(stderr.String(), tc.want) {
-				t.Fatalf("stderr = %q, want substring %q", stderr.String(), tc.want)
-			}
-			for _, f := range tc.forbid {
-				if strings.Contains(stderr.String(), f) {
-					t.Fatalf("stderr leaked or misclassified %q: %q", f, stderr.String())
-				}
 			}
 		})
 	}

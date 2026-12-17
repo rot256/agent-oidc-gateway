@@ -27,6 +27,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
+
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 )
@@ -212,24 +214,6 @@ func TestParseAndLoadPinnedServerCertsStrictPEM(t *testing.T) {
 }
 
 func TestPinnedHTTPClientRejectsPlaintextMismatchedOriginAndHostOverrideWithZeroDials(t *testing.T) {
-	// Plain TCP listener that counts ANY connection attempt.
-	plainLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer plainLn.Close()
-	var dialCount atomic.Int32
-	go func() {
-		for {
-			c, err := plainLn.Accept()
-			if err != nil {
-				return
-			}
-			dialCount.Add(1)
-			_ = c.Close()
-		}
-	}()
-
 	srvKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	_, srvPEM := testSignedServerCert(t, nil, nil, srvKey, nil)
 	pins, err := ParsePinnedServerCerts(srvPEM)
@@ -237,28 +221,30 @@ func TestPinnedHTTPClientRejectsPlaintextMismatchedOriginAndHostOverrideWithZero
 		t.Fatal(err)
 	}
 
-	origin, err := CanonicalizeOrigin("https://" + plainLn.Addr().String())
+	origin, err := CanonicalizeOrigin("https://127.0.0.1:8443")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cli, err := NewPinnedGatewayHTTPClient(origin, pins, nil, PinnedHTTPClientOptions{})
+	cli, err := NewPinnedHTTP3Client(origin, pins, PinnedHTTPClientOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// 1. Plaintext http:// to the exact same host:port -> refused with ZERO dials!
-	if _, err := cli.Get("http://" + plainLn.Addr().String() + "/gw/v1/enroll"); err == nil {
+	var dialCount atomic.Int32
+	cli.Transport.(*originBoundTransport).base.Dial = func(context.Context, string, *tls.Config, *quic.Config) (*quic.Conn, error) {
+		dialCount.Add(1)
+		return nil, errors.New("unexpected dial")
+	}
+	defer cli.CloseIdleConnections()
+	if _, err := cli.Get("http://127.0.0.1:8443/gw/v1/enroll"); err == nil {
 		t.Fatal("pinned client accepted plaintext http:// URL")
 	}
-	// 2. Different host -> refused with ZERO dials!
 	if _, err := cli.Get("https://other.internal:8443/gw/v1/enroll"); err == nil {
 		t.Fatal("pinned client accepted mismatched host")
 	}
-	// 3. Different port on same host -> refused with ZERO dials!
 	if _, err := cli.Get("https://127.0.0.1:443/gw/v1/enroll"); err == nil {
 		t.Fatal("pinned client accepted mismatched port")
 	}
-	// 4. Conflicting Host header override -> refused with ZERO dials!
 	req, err := http.NewRequest(http.MethodGet, origin.Canonical+"/gw/v1/enroll", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -271,6 +257,32 @@ func TestPinnedHTTPClientRejectsPlaintextMismatchedOriginAndHostOverrideWithZero
 	if got := dialCount.Load(); got != 0 {
 		t.Fatalf("expected 0 outbound dials for rejected requests, got %d", got)
 	}
+}
+
+func servePinnedQUIC(t *testing.T, cfg *tls.Config, h http.Handler) CanonicalOrigin {
+	t.Helper()
+	ln, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := ListenQUIC(ln, cfg, h, nil, 0)
+	if err != nil {
+		_ = ln.Close()
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve() }()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	origin, err := CanonicalizeOrigin("https://" + ln.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return origin
 }
 
 func TestPinnedGatewayTLSRedirectsAndBodyTimeout(t *testing.T) {
@@ -303,7 +315,7 @@ func TestPinnedGatewayTLSRedirectsAndBodyTimeout(t *testing.T) {
 	var activeCert atomic.Pointer[tls.Certificate]
 	activeCert.Store(&srvCert1)
 
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+	tlsCfg := &tls.Config{
 		MinVersion:             tls.VersionTLS13,
 		MaxVersion:             tls.VersionTLS13,
 		CurvePreferences:       []tls.CurveID{tls.X25519MLKEM768},
@@ -311,11 +323,7 @@ func TestPinnedGatewayTLSRedirectsAndBodyTimeout(t *testing.T) {
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 			return activeCert.Load(), nil
 		},
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
-	defer ln.Close()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ok", func(w http.ResponseWriter, r *http.Request) {
@@ -335,20 +343,16 @@ func TestPinnedGatewayTLSRedirectsAndBodyTimeout(t *testing.T) {
 		// RequestTimeout can end the read.
 		<-slowDone
 	})
-	srv := &http.Server{Handler: mux}
-	go func() { _ = srv.Serve(ln) }()
-	defer srv.Close()
-
-	origin, err := CanonicalizeOrigin("https://" + ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	mux.HandleFunc("/slow-headers", func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	})
+	origin := servePinnedQUIC(t, tlsCfg, mux)
 	pin1, _ := ParsePinnedServerCerts(leaf1PEM)
 	pinsBoth, _ := ParsePinnedServerCerts(append(append([]byte(nil), leaf1PEM...), leaf2PEM...))
 	pin2, _ := ParsePinnedServerCerts(leaf2PEM)
 
 	doGet := func(pins []PinnedSPKI, path string, reqTimeout time.Duration) error {
-		client, err := NewPinnedGatewayHTTPClient(origin, pins, nil, PinnedHTTPClientOptions{RequestTimeout: reqTimeout})
+		client, err := NewPinnedHTTP3Client(origin, pins, PinnedHTTPClientOptions{RequestTimeout: reqTimeout})
 		if err != nil {
 			return err
 		}
@@ -374,9 +378,19 @@ func TestPinnedGatewayTLSRedirectsAndBodyTimeout(t *testing.T) {
 		t.Fatalf("leaf with absent EKU failed: %v", err)
 	}
 
-	// Finite total RequestTimeout covers slow response body reads after headers!
-	activeCert.Store(&srvCert1)
+	client, err := NewPinnedHTTP3Client(origin, pin1, PinnedHTTPClientOptions{ResponseHeaderTimeout: 250 * time.Millisecond, RequestTimeout: 3 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseIdleConnections()
 	start := time.Now()
+	if _, err := client.Get(origin.Canonical + "/slow-headers"); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) >= 2*time.Second {
+		t.Fatalf("waiting for response headers: %v", err)
+	}
+
+	// The total request deadline also covers response body reads.
+	activeCert.Store(&srvCert1)
+	start = time.Now()
 	if err := doGet(pin1, "/slow-body", 120*time.Millisecond); err == nil {
 		t.Fatal("slow body read succeeded, want timeout")
 	} else if time.Since(start) > 2*time.Second {
@@ -512,27 +526,15 @@ func TestAgentMTLSListenerUnconditionalProfileAndSystemRootsIsolation(t *testing
 				t.Fatalf("per-handshake TLS config ClientCAs = %v err=%v, want non-nil empty pool", perConnCfg.ClientCAs, err)
 			}
 
-			ln, err := tls.Listen("tcp", "127.0.0.1:0", tlsCfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer ln.Close()
-
-			srv := &http.Server{
-				Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
-						_, _ = io.WriteString(w, "mtls:"+r.TLS.PeerCertificates[0].Subject.CommonName)
-						return
-					}
-					_, _ = io.WriteString(w, "anon")
-				}),
-			}
-			go func() { _ = srv.Serve(ln) }()
-			defer srv.Close()
-
-			origin, _ := CanonicalizeOrigin("https://" + ln.Addr().String())
+			origin := servePinnedQUIC(t, tlsCfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+					_, _ = io.WriteString(w, "mtls:"+r.TLS.PeerCertificates[0].Subject.CommonName)
+					return
+				}
+				_, _ = io.WriteString(w, "anon")
+			}))
 			call := func(cc *tls.Certificate) (string, error) {
-				client, err := NewPinnedGatewayHTTPClient(origin, pins, nil, PinnedHTTPClientOptions{ClientCert: cc})
+				client, err := NewPinnedHTTP3Client(origin, pins, PinnedHTTPClientOptions{ClientCert: cc})
 				if err != nil {
 					return "", err
 				}
@@ -622,22 +624,17 @@ func TestSystemRootsIgnoredSubprocess(t *testing.T) {
 		cliPair, _ := testSignedServerCert(t, sysCA, sysKey, cliKey, func(c *x509.Certificate) {
 			c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 		})
-		ln, err := WrapAgent(tcptest.Listen(t), srvPair, AgentTLSOptions{
+		tlsCfg, err := AgentServerConfig(srvPair, AgentTLSOptions{
 			ClientCAs: func() *x509.CertPool { return nil }, // locked
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer ln.Close()
-		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := servePinnedQUIC(t, tlsCfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, "ok")
-		})}
-		go func() { _ = srv.Serve(ln) }()
-		defer srv.Close()
-
-		origin, _ := CanonicalizeOrigin("https://" + ln.Addr().String())
+		}))
 		srvPins, _ := ParsePinnedServerCerts(srvPEM)
-		cliLocked, _ := NewPinnedGatewayHTTPClient(origin, srvPins, nil, PinnedHTTPClientOptions{ClientCert: &cliPair})
+		cliLocked, _ := NewPinnedHTTP3Client(origin, srvPins, PinnedHTTPClientOptions{ClientCert: &cliPair})
 		if _, err := cliLocked.Get(origin.Canonical + "/"); err == nil {
 			t.Fatal("locked agent listener accepted client cert signed by system-trusted root CA")
 		}
@@ -646,7 +643,7 @@ func TestSystemRootsIgnoredSubprocess(t *testing.T) {
 		otherKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		_, otherPEM := testSignedServerCert(t, sysCA, sysKey, otherKey, nil)
 		wrongPins, _ := ParsePinnedServerCerts(otherPEM)
-		cliWrongPin, _ := NewPinnedGatewayHTTPClient(origin, wrongPins, nil, PinnedHTTPClientOptions{})
+		cliWrongPin, _ := NewPinnedHTTP3Client(origin, wrongPins, PinnedHTTPClientOptions{})
 		if _, err := cliWrongPin.Get(origin.Canonical + "/"); err == nil {
 			t.Fatal("pinned client accepted wrong-pin server cert signed by system-trusted root CA")
 		}
@@ -894,11 +891,19 @@ func TestConnectProxyDialerDirectBypassHTTPHTTPSRedactionAndDeadlines(t *testing
 	gwPair, gwPEM := testSignedServerCert(t, nil, nil, gwKey, func(c *x509.Certificate) {
 		c.DNSNames = []string{"gateway.internal", "localhost"}
 	})
-	gwPins, _ := ParsePinnedServerCerts(gwPEM)
-
-	gwLn, err := WrapAgent(tcptest.Listen(t), gwPair, AgentTLSOptions{ClientCAs: clientCA.CertPool})
-	if err != nil {
-		t.Fatal(err)
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(gwPEM)
+	gwLn := tls.NewListener(tcptest.Listen(t), &tls.Config{
+		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{gwPair},
+		ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clientCA.CertPool(),
+	})
+	proxyClient := func(dialer *ProxyDialer) *http.Client {
+		client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+			DialContext:     dialer.DialContext,
+			TLSClientConfig: &tls.Config{RootCAs: roots, Certificates: []tls.Certificate{clientTLSCert}},
+		}}
+		t.Cleanup(client.CloseIdleConnections)
+		return client
 	}
 	defer gwLn.Close()
 	gwSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -923,7 +928,7 @@ func TestConnectProxyDialerDirectBypassHTTPHTTPSRedactionAndDeadlines(t *testing
 	defer closeHTTPProxy()
 
 	dialerHTTP, _ := NewProxyDialer(ProxyConfig{HTTPSProxy: "http://" + httpProxyAddr})
-	cliHTTP, _ := NewPinnedGatewayHTTPClient(proxiedOrigin, gwPins, dialerHTTP, PinnedHTTPClientOptions{ClientCert: &clientTLSCert})
+	cliHTTP := proxyClient(dialerHTTP)
 	resp, err := cliHTTP.Get(proxiedOrigin.Canonical + "/")
 	if err != nil {
 		t.Fatalf("HTTP CONNECT request failed: %v", err)
@@ -937,7 +942,7 @@ func TestConnectProxyDialerDirectBypassHTTPHTTPSRedactionAndDeadlines(t *testing
 	// 2. NO_PROXY bypass skips proxy completely.
 	httpProxyHits.Store(0)
 	dialerBypass, _ := NewProxyDialer(ProxyConfig{HTTPSProxy: "http://" + httpProxyAddr, NOProxy: "127.0.0.1"})
-	cliBypass, _ := NewPinnedGatewayHTTPClient(directOrigin, gwPins, dialerBypass, PinnedHTTPClientOptions{ClientCert: &clientTLSCert})
+	cliBypass := proxyClient(dialerBypass)
 	resp, err = cliBypass.Get(directOrigin.Canonical + "/")
 	if err != nil {
 		t.Fatalf("NO_PROXY bypassed request failed: %v", err)
@@ -951,7 +956,7 @@ func TestConnectProxyDialerDirectBypassHTTPHTTPSRedactionAndDeadlines(t *testing
 	redirAddr, closeRedir := startTestConnectProxy(t, nil, true, targetMap, nil, nil)
 	defer closeRedir()
 	dialerRedir, _ := NewProxyDialer(ProxyConfig{HTTPSProxy: "http://" + redirAddr})
-	cliRedir, _ := NewPinnedGatewayHTTPClient(proxiedOrigin, gwPins, dialerRedir, PinnedHTTPClientOptions{ClientCert: &clientTLSCert})
+	cliRedir := proxyClient(dialerRedir)
 	if _, err := cliRedir.Get(proxiedOrigin.Canonical + "/"); err == nil {
 		t.Fatal("CONNECT redirect succeeded, want error")
 	}
@@ -976,7 +981,7 @@ func TestConnectProxyDialerDirectBypassHTTPHTTPSRedactionAndDeadlines(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	cliHTTPS, _ := NewPinnedGatewayHTTPClient(proxiedOrigin, gwPins, dialerHTTPS, PinnedHTTPClientOptions{ClientCert: &clientTLSCert})
+	cliHTTPS := proxyClient(dialerHTTPS)
 	resp, err = cliHTTPS.Get(proxiedOrigin.Canonical + "/")
 	if err != nil {
 		t.Fatalf("HTTPS CONNECT request failed: %v", err)

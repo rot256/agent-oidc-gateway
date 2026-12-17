@@ -324,9 +324,7 @@ var remoteErrors = []remoteErrorInfo{
 	{http.StatusBadRequest, errcode.InvalidRequest, "invalid request parameters", false},
 	{http.StatusBadRequest, errcode.InvalidPairs, "one or more pairs in the request are invalid", false},
 	{http.StatusBadRequest, errcode.TooManyPairs, "too many pairs in batch (maximum 128)", false},
-	{http.StatusBadRequest, errcode.InvalidPublicKey, "Baxter rejected the SSH public key", false},
 	{http.StatusNotFound, errcode.NotFound, "Baxter route not found", false},
-	{http.StatusNotFound, errcode.SSHNotConfigured, "SSH is not configured on this Baxter", false},
 	{http.StatusNotFound, errcode.GithubNotConfigured, "GitHub is not configured on this Baxter", false},
 	{http.StatusNotFound, errcode.RepositoryMoved, "GitHub reports that the repository was renamed or transferred; use its current name", true},
 	{http.StatusNotFound, errcode.IssueTransferred, "GitHub reports that the issue was transferred to another repository", false},
@@ -696,10 +694,9 @@ func newSessionMTLSClient(
 ) (*http.Client, error) {
 	opts.ClientCert = cert
 	opts.Now = nowFn
-	return tlsutil.NewPinnedGatewayHTTPClient(
+	return tlsutil.NewPinnedHTTP3Client(
 		endpoint.Origin,
 		endpoint.ServerPins,
-		endpoint.ProxyDialer,
 		opts,
 	)
 }

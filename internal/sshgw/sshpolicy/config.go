@@ -10,20 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
-
-// SSHConfig defines the optional direct SSH listener and session CA (§3a).
-// HostKey must be an Ed25519 private key PEM and CAKey must be an SSH CA
-// private key PEM, both decrypted from the SOPS-encrypted config.
-type SSHConfig struct {
-	Addr    string        `yaml:"addr"`
-	HostKey secret.String `yaml:"host-key"`
-	CAKey   secret.String `yaml:"ca-key"`
-}
 
 // SigningConfig holds the SSH commit-signing private key (§7).
 type SigningConfig struct {
@@ -51,34 +40,6 @@ func (b BoxConfig) DialAddr() string {
 // BoxAccountConfig holds credentials for one account on a box (§8).
 type BoxAccountConfig struct {
 	Key secret.String `yaml:"key"`
-}
-
-// ValidateSSH validates the `ssh` listener configuration, if any of its
-// fields is set. Errors carry the "config: ssh..." text config.Validate
-// reports.
-func ValidateSSH(s SSHConfig) error {
-	if strings.TrimSpace(s.Addr) != "" || strings.TrimSpace(s.HostKey.Reveal()) != "" || strings.TrimSpace(s.CAKey.Reveal()) != "" {
-		if err := cfgval.ValidateHostPort("ssh.addr", s.Addr); err != nil {
-			return err
-		}
-		if strings.TrimSpace(s.HostKey.Reveal()) == "" {
-			return errors.New("config: ssh.host-key is required when ssh is configured")
-		}
-		hostSigner, err := ssh.ParsePrivateKey([]byte(s.HostKey.Reveal()))
-		if err != nil {
-			return errors.New("config: ssh.host-key is not a valid SSH private key")
-		}
-		if hostSigner.PublicKey().Type() != ssh.KeyAlgoED25519 {
-			return fmt.Errorf("config: ssh.host-key must be an Ed25519 key (got %s)", hostSigner.PublicKey().Type())
-		}
-		if strings.TrimSpace(s.CAKey.Reveal()) == "" {
-			return errors.New("config: ssh.ca-key is required when ssh is configured")
-		}
-		if _, err := ssh.ParsePrivateKey([]byte(s.CAKey.Reveal())); err != nil {
-			return errors.New("config: ssh.ca-key is not a valid SSH private key")
-		}
-	}
-	return nil
 }
 
 // ValidateSigning validates the `signing` configuration. The error never
@@ -132,9 +93,9 @@ func ValidateBoxes(boxes map[string]BoxConfig) error {
 }
 
 // CredentialSummaries returns the status page credential rows of the
-// signing key, the SSH host and CA keys (each only when set) and every box
+// signing key, when configured, and every box
 // account key. The rows are unsorted; config sorts all rows by name.
-func CredentialSummaries(signing SigningConfig, sshCfg SSHConfig, boxes map[string]BoxConfig, loadedAt time.Time) []cfgval.CredentialSummary {
+func CredentialSummaries(signing SigningConfig, boxes map[string]BoxConfig, loadedAt time.Time) []cfgval.CredentialSummary {
 	var out []cfgval.CredentialSummary
 	if strings.TrimSpace(signing.Key.Reveal()) != "" {
 		out = append(out, cfgval.CredentialSummary{
@@ -142,22 +103,6 @@ func CredentialSummaries(signing SigningConfig, sshCfg SSHConfig, boxes map[stri
 			Type:        "ssh-signing-key",
 			LoadedAt:    loadedAt,
 			Fingerprint: cfgval.SSHKeyFingerprint(signing.Key.Reveal()),
-		})
-	}
-	if strings.TrimSpace(sshCfg.HostKey.Reveal()) != "" {
-		out = append(out, cfgval.CredentialSummary{
-			Name:        "ssh_host_key",
-			Type:        "ssh-host-key",
-			LoadedAt:    loadedAt,
-			Fingerprint: cfgval.SSHKeyFingerprint(sshCfg.HostKey.Reveal()),
-		})
-	}
-	if strings.TrimSpace(sshCfg.CAKey.Reveal()) != "" {
-		out = append(out, cfgval.CredentialSummary{
-			Name:        "ssh_ca_key",
-			Type:        "ssh-ca-key",
-			LoadedAt:    loadedAt,
-			Fingerprint: cfgval.SSHKeyFingerprint(sshCfg.CAKey.Reveal()),
 		})
 	}
 	for boxName, box := range boxes {

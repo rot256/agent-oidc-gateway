@@ -144,7 +144,7 @@ func (in *rawRedeemRequest) encode() error {
 }
 
 func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemRequest, refs []rawReference) ([]*string, error) {
-	// Use a fresh pinned HTTP/1.1 client. The POST has no replay body and
+	// Use a fresh pinned HTTP/3 client. The POST has no replay body and
 	// the pinned client rejects redirects.
 	client, err := newSessionMTLSClient(
 		s.Endpoint,
@@ -164,7 +164,6 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 		return nil, errors.New("could not prepare raw redemption")
 	}
 	req.GetBody = nil
-	req.Close = true
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
 	replyErr := errRawReply

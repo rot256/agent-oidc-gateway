@@ -229,6 +229,8 @@ GitHub operation errors below describe the direct API. Native `gh` prints its ow
 
 | Code | What to do |
 | --- | --- |
+| `signing_identity_mismatch` | Check `user.name` and `user.email` against the signing identity from `bx caps --full`. |
+| `signing_not_configured` | Ask the operator to configure signing on Baxter. |
 | `grant_missing` | Run the printed `bx add` hint, then `bx wait`. If it says policy does not allow the pair, ask the human or use the named alternative. |
 | `permission_denied` | Policy refuses this. The text after the description says what to do instead (for example `bx gh pr comment` for a pull request, or the allowed PR bases); otherwise ask the human. Do not retry. |
 | `pending_request_gone` | The request `bx wait` was on was replaced or removed. Run `bx wait` again. |
@@ -278,7 +280,7 @@ GitHub operation errors below describe the direct API. Native `gh` prints its ow
 | `not_found` | Route or GitHub target not found. Check `OWNER/REPO` and the number. |
 | `github_proxy_host` | Use a supported GitHub HTTPS host. |
 | `github_proxy_operation` | Use a supported GitHub operation. |
-| `github_not_configured`, `ssh_not_configured` | Not available on this Baxter. |
+| `github_not_configured` | Not available on this Baxter. |
 | `topic_not_found` | Unknown `bx docs` topic. |
 | `stored_missing` | No stored secret has this reference. Check with whoever stored it. |
 | `tokenize_disabled` | Ask the operator to set `tokenize.encryption-key` in the SOPS configuration. |
@@ -287,7 +289,6 @@ GitHub operation errors below describe the direct API. Native `gh` prints its ow
 | `value_too_large` | Secret over 64 KiB. |
 | `raw_size_limit` | Raw values too large for the environment or response. Use fewer at once. |
 | `invalid_raw_value` | The raw secret cannot be an environment value. Ask the human. |
-| `invalid_public_key` | Baxter refused the SSH key. Retry; report if it repeats. |
 | `origin_mismatch`, `invalid_csr`, `method_not_allowed`, `invalid_audience` | Client and Baxter disagree. Check `BX_ORIGIN` and upgrade `bx`. |
 | `invalid_peer` | Baxter could not read the connection's address. Retry; tell the human if it repeats. |
 | `upstream_error` | `bx hcloud` DNS call that Hetzner failed without an error code of its own. Retry. |

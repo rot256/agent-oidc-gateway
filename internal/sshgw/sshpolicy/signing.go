@@ -30,9 +30,13 @@ var (
 	ErrTagIdentityMismatch = errors.New("tagger identity does not match configured identity")
 )
 
-// SignExit is the SSH channel exit-status sent by Baxter's sign@ endpoint.
-// The client maps these codes directly to typed errors without parsing stderr;
-// human-readable stderr is for display only.
+const (
+	RouteSignCommit = "/gw/v1/sign/commit"
+	RouteSignTag    = "/gw/v1/sign/tag"
+)
+
+// SignExit is the local signing helper's status. The client maps structured
+// API errors to these codes without parsing human-readable output.
 //
 // Structured refusal codes start at 64 (sysexits range) so generic failures
 // (exit 1) and shell conventions (126/127/128+) remain distinct.

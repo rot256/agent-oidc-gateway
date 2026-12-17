@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
+
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
@@ -46,9 +48,9 @@ type testGateway struct {
 	ca     *agentpki.CA
 	maxAge time.Duration
 
-	svc    *enroll.Service
-	server *http.Server
-	ln     net.Listener
+	svc     *enroll.Service
+	server  *tlsutil.AgentQUIC
+	handler atomic.Value // http.HandlerFunc
 
 	requestHits atomic.Int64
 	enrollHits  atomic.Int64
@@ -60,14 +62,11 @@ type testGateway struct {
 	liveGrants               []RequestPairResult
 	signingPublicKey         string
 	commitIdentity           *CommitIdentityCapability
-	sshHost                  string
-	sshPort                  int
-	knownHostsPath           string
 	signCommitRefused        bool
 	signTagRefused           bool
 	signCommitRequiresIntent bool
 	signTagRequiresIntent    bool
-	sshCertHandler           http.HandlerFunc
+	signHandler              http.HandlerFunc
 	renewHandler             http.HandlerFunc
 	awsHandler               http.HandlerFunc
 	rawHandler               http.HandlerFunc
@@ -179,13 +178,8 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 		}
 		return cfg, nil
 	}
-	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("net.Listen: %v", err)
-	}
-	ln := tls.NewListener(rawLn, tlsCfg)
-	gw.ln = ln
-	gw.origin = "https://" + ln.Addr().String()
+	ln := quictest.Listen(t)
+	gw.origin = "https://" + ln.LocalAddr().String()
 
 	if err := gw.svc.Unlock(gw.runtimeConfig(nil, 7*24*time.Hour, 30*24*time.Hour)); err != nil {
 		_ = ln.Close()
@@ -254,9 +248,6 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 		grants := make([]RequestPairResult, len(gw.liveGrants))
 		copy(grants, gw.liveGrants)
 		signPub := gw.signingPublicKey
-		sshHost := gw.sshHost
-		sshPort := gw.sshPort
-		knownHosts := gw.knownHostsPath
 		signCommitRefused := gw.signCommitRefused
 		signTagRefused := gw.signTagRefused
 		signCommitRequiresIntent := gw.signCommitRequiresIntent
@@ -267,14 +258,6 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 			commitIdent = &cp
 		}
 		gw.mu.Unlock()
-		var agentCap *AgentCapability
-		if sshHost != "" || sshPort != 0 || knownHosts != "" {
-			agentCap = &AgentCapability{
-				SSHHost:        sshHost,
-				SSHPort:        sshPort,
-				KnownHostsPath: knownHosts,
-			}
-		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -286,7 +269,6 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 			NotBefore:                p.NotBefore(),
 			NotAfter:                 p.NotAfter(),
 			EnrollmentExpiresAt:      exp,
-			Agent:                    agentCap,
 			Permissions:              []PermissionCapability{},
 			RepoPolicies:             []RepoPolicyCapability{},
 			Boxes:                    []BoxCapability{},
@@ -305,9 +287,9 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 			LiveGrants:   grants,
 		})
 	})
-	mux.HandleFunc(RouteSSHCert, func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /gw/v1/sign/", func(w http.ResponseWriter, r *http.Request) {
 		gw.mu.Lock()
-		h := gw.sshCertHandler
+		h := gw.signHandler
 		gw.mu.Unlock()
 		if h == nil {
 			http.NotFound(w, r)
@@ -346,19 +328,27 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 		fmt.Fprintf(w, `{"name":%q,"principal_id":%q,"leaf_hex":%q}`, p.Name(), p.ID(), hex.EncodeToString(p.LeafDER()))
 	})
 
-	gw.server = &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gw.handler.Store(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gw.requestHits.Add(1)
 		mux.ServeHTTP(w, r)
-	})}
-	go func() {
-		_ = gw.server.Serve(ln)
-	}()
+	}))
+	gw.server = quictest.Serve(t, ln, tlsCfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gw.handler.Load().(http.HandlerFunc)(w, r)
+	}), nil)
 
 	t.Cleanup(func() {
 		_ = gw.server.Close()
 		_ = gw.svc.Close()
 	})
 	return gw
+}
+
+// Install the test hook atomically. HTTP/3 serves requests on independent goroutines.
+func (g *testGateway) intercept(h func(http.ResponseWriter, *http.Request, http.Handler)) {
+	next := g.handler.Load().(http.HandlerFunc)
+	g.handler.Store(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h(w, r, next)
+	}))
 }
 
 func (g *testGateway) Now() time.Time {
@@ -1402,16 +1392,15 @@ func TestE2EHTTP503CertificateExpiredDoesNotAuthorizeReplacement(t *testing.T) {
 
 	// Wrap handler so GET /gw/v1/capabilities returns 503 certificate_expired
 	// with an untrusted message containing a probe string.
-	origHandler := gw.server.Handler
 	var inject503 atomic.Bool
-	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gw.intercept(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if r.URL.Path == RouteCapabilities && inject503.Load() {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"error":{"code":"certificate_expired","message":"UNTRUSTED_SERVER_BODY_LEAK"}}`))
 			return
 		}
-		origHandler.ServeHTTP(w, r)
+		next.ServeHTTP(w, r)
 	})
 
 	workDir := t.TempDir()
@@ -1453,16 +1442,15 @@ func TestE2EHTTP403IdentityInactivePreservesGeneration(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
 
-	origHandler := gw.server.Handler
 	var injectInactive atomic.Bool
-	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gw.intercept(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if r.URL.Path == RouteCapabilities && injectInactive.Load() {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"error":{"code":"identity_inactive","message":"This identity no longer has access."}}`))
 			return
 		}
-		origHandler.ServeHTTP(w, r)
+		next.ServeHTTP(w, r)
 	})
 
 	workDir := t.TempDir()

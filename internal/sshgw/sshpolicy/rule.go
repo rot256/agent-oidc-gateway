@@ -21,7 +21,7 @@ func ValidateSignRule(perm, target string) error {
 
 // ValidateRule validates the permission pattern of an `ssh:...` credential
 // group rule: ssh:*, ssh:<boxglob>:<acctglob> or
-// ssh:<boxglob>:<acctglob>:<exec|*>. The rule target (a box glob) is
+// ssh:<boxglob>:<acctglob>:<exec|sftp|*>. The rule target (a box glob) is
 // kept raw. The error text omits the rule; config adds it.
 func ValidateRule(perm string) error {
 	if perm == "ssh:*" {
@@ -35,7 +35,7 @@ func ValidateRule(perm string) error {
 		return fmt.Errorf("invalid ssh permission pattern %q", perm)
 	}
 	if len(parts) == 4 {
-		if parts[3] != "exec" && parts[3] != "*" {
+		if parts[3] != "exec" && parts[3] != "sftp" && parts[3] != "*" {
 			return fmt.Errorf("invalid ssh permission mode %q in %q", parts[3], perm)
 		}
 	}
@@ -76,7 +76,7 @@ func matchSSHPermission(pattern, actual string) bool {
 		return true
 	}
 	patParts := strings.Split(pattern, ":")
-	// A 3-part rule like "ssh:box1:agent" covers the exec mode as well.
+	// A 3-part rule like "ssh:box1:agent" covers both modes.
 	if len(patParts) == 3 {
 		return grantval.MatchGlob(patParts[1], actParts[1]) && grantval.MatchGlob(patParts[2], actParts[2])
 	}

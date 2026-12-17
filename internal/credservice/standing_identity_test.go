@@ -75,7 +75,7 @@ func TestStandingAccessNeedsCurrentIdentity(t *testing.T) {
 	}
 }
 
-// Standing access over an SSH certificate's slot counts that slot toward
+// Standing access over an active stream counts that slot toward
 // max_sessions, as a grant from bx add does: with the client's budget used
 // by another identity, the standing use is refused.
 func TestStandingAccessPromotesSSHOnlySlot(t *testing.T) {
@@ -94,7 +94,7 @@ func TestStandingAccessPromotesSSHOnlySlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := newTestIdentity(t, mgr)
-	session := standingSSHSession(t, mgr, second)
+	session := standingSSHSession(t, second)
 	if _, err := mgr.AuthorizeSession(t.Context(), session, grants.Pair{Permission: "sign:commit"}); !errors.Is(err, ErrActiveIdentityLimit) {
 		t.Fatalf("standing use beyond max_sessions over an SSH-only slot: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestStandingRepoWideWriteNeedsCoverage(t *testing.T) {
 	if _, err := mgr.Authorize(t.Context(), identity, repoWide); !errors.As(err, &missing) {
 		t.Fatalf("repository-wide write under a branch-pattern standing rule: %v", err)
 	}
-	session := standingSSHSession(t, mgr, identity)
+	session := standingSSHSession(t, identity)
 	if _, err := mgr.AuthorizeSession(t.Context(), session, repoWide); !errors.As(err, &missing) {
 		t.Fatalf("repository-wide write over SSH under a branch-pattern standing rule: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestStandingAccessRuleRemovalEndsGitPushAndSSH(t *testing.T) {
 			cfg := standingConfig(t)
 			mgr, _ := newStandingManager(t, cfg)
 			identity := newTestIdentity(t, mgr)
-			session := standingSSHSession(t, mgr, identity)
+			session := standingSSHSession(t, identity)
 			ctx, endOperation := WithOperation(t.Context())
 			defer endOperation()
 			res, err := tc.authorize(ctx, mgr, session, identity)

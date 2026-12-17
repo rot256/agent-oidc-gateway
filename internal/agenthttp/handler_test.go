@@ -1,14 +1,12 @@
 package agenthttp
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
-	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go/http3"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
@@ -23,33 +22,9 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
-
-func TestNewServerErrorLogEmitsFixedEventWithoutText(t *testing.T) {
-	var buf bytes.Buffer
-	log := auditlog.New(&buf, 10)
-	srv := NewServer(&Handler{log: log})
-	if srv.ErrorLog == nil {
-		t.Fatal("NewServer ErrorLog is nil")
-	}
-	const canary = "secret-bearer-token-12345"
-	srv.ErrorLog.Printf("http: Accept error with %s", canary)
-
-	out := buf.String()
-	if !strings.Contains(out, `"msg":"http_server_error"`) ||
-		!strings.Contains(out, `"server":"agent"`) {
-		t.Fatalf("expected http_server_error event, got: %s", out)
-	}
-	if strings.Contains(out, `"kind"`) {
-		t.Fatalf("ErrorLog unexpectedly parsed prose into kind: %s", out)
-	}
-	if strings.Contains(out, canary) || strings.Contains(out, "Accept error") {
-		t.Fatalf("ErrorLog leaked raw message text: %s", out)
-	}
-	if tail := log.Tail(); len(tail) != 1 || tail[0].Message != "http_server_error" {
-		t.Fatalf("expected http_server_error in audit ring, got %+v", tail)
-	}
-}
 
 func TestHandlerRecoverMiddleware(t *testing.T) {
 	t.Run("recovers_panic_without_logging_value", func(t *testing.T) {
@@ -148,7 +123,7 @@ func (c *countingBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func TestHetznerChunkedBodyCapThroughAgentServer(t *testing.T) {
+func TestHetznerStreamingBodyCapThroughAgentServer(t *testing.T) {
 	const testCap int64 = 256
 
 	var upstreamHits atomic.Int32
@@ -202,7 +177,7 @@ func TestHetznerChunkedBodyCapThroughAgentServer(t *testing.T) {
 
 	// Enroll a peer and issue a real Hetzner project bearer bound to 127.0.0.1.
 	ctrl := svc.AgentHandler()
-	peer, _ := enrolled.Request(t, ctrl, enrolled.Origin, enrolled.Token)
+	peer, _, clientCert := enrolled.ClientCertificate(t, ctrl, enrolled.Origin, enrolled.Token)
 	identity, err := svc.Admit(peer)
 	if err != nil {
 		t.Fatalf("Admit: %v", err)
@@ -233,206 +208,73 @@ func TestHetznerChunkedBodyCapThroughAgentServer(t *testing.T) {
 	)
 	defer h.CloseIdleConnections()
 
-	// Start a real http.Server via NewServer(h) serving TLS HTTP/1.1.
-	startServer := func(t *testing.T, handler http.Handler) string {
-		t.Helper()
-		tcpLn, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatalf("listen: %v", err)
-		}
-		tlsLn := tls.NewListener(tcpLn, &tls.Config{
-			Certificates: upstream.TLS.Certificates,
-			NextProtos:   []string{"http/1.1"},
-		})
-		srv := NewServer(h)
-		if handler != nil {
-			srv.Handler = handler
-		}
-		go func() { _ = srv.Serve(tlsLn) }()
-		t.Cleanup(func() { _ = srv.Close() })
-		return tcpLn.Addr().String()
+	var read atomic.Int64
+	socket := quictest.Listen(t)
+	cert, ca := quictest.Certificate(t)
+	serverTLS, err := tlsutil.AgentServerConfig(cert, svc.AgentTLSOptions())
+	if err != nil {
+		t.Fatal(err)
 	}
+	quictest.Serve(t, socket, serverTLS, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = &countingBody{ReadCloser: r.Body, readN: &read}
+		h.ServeHTTP(w, r)
+	}), nil)
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(ca)
+	tr := &http3.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: roots, Certificates: []tls.Certificate{clientCert},
+	}}
+	defer tr.Close()
+	client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
+	url := "https://" + socket.LocalAddr().String() + "/hcloud/staging/v1/servers"
 
-	dialHTTP1 := func(t *testing.T, addr string) *tls.Conn {
-		t.Helper()
-		conn, err := tls.Dial("tcp", addr, &tls.Config{
-			InsecureSkipVerify: true,
-			NextProtos:         []string{"http/1.1"},
-		})
-		if err != nil {
-			t.Fatalf("tls.Dial: %v", err)
-		}
-		t.Cleanup(func() { _ = conn.Close() })
-		return conn
-	}
-
-	writeChunk := func(w io.Writer, data string) error {
-		_, err := fmt.Fprintf(w, "%x\r\n%s\r\n", len(data), data)
-		return err
-	}
-
-	t.Run("paused_sender_at_cap_plus_one_receives_prompt_413", func(t *testing.T) {
-		upstreamHits.Store(0)
-		addr := startServer(t, nil) // unmodified NewServer(h)
-		conn := dialHTTP1(t, addr)
-		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-
-		reqHead := fmt.Sprintf(
-			"POST /hcloud/staging/v1/servers HTTP/1.1\r\n"+
-				"Host: %s\r\n"+
-				"Authorization: Bearer %s\r\n"+
-				"Content-Type: application/json\r\n"+
-				"Transfer-Encoding: chunked\r\n\r\n",
-			addr, issued.Token,
-		)
-		if _, err := io.WriteString(conn, reqHead); err != nil {
-			t.Fatalf("write headers: %v", err)
-		}
-		// Send cap bytes, then 1 byte (cap+1 total), and pause without sending
-		// the terminating 0-length chunk or closing the write side.
-		first := `{"name":"s"}` + strings.Repeat(" ", int(testCap)-len(`{"name":"s"}`))
-		if err := writeChunk(conn, first); err != nil {
-			t.Fatalf("write first chunk: %v", err)
-		}
-		if err := writeChunk(conn, " "); err != nil {
-			t.Fatalf("write cap+1 chunk: %v", err)
-		}
-
-		resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
-		if err != nil {
-			t.Fatalf("ReadResponse while paused at cap+1: %v", err)
-		}
-		body, err := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if err != nil {
-			t.Fatalf("read 413 body: %v", err)
-		}
-		if resp.StatusCode != http.StatusRequestEntityTooLarge {
-			t.Fatalf("status = %d (%q), want 413", resp.StatusCode, string(body))
-		}
-		if !resp.Close {
-			t.Fatalf("expected Connection: close on 413, got headers %v", resp.Header)
-		}
-		if !strings.Contains(string(body), hcloudproxy.ErrRequestBodyTooLarge.Error()) {
-			t.Fatalf("body = %q, want %q", string(body), hcloudproxy.ErrRequestBodyTooLarge.Error())
-		}
-		if upstreamHits.Load() != 0 {
-			t.Fatalf("over-cap request reached upstream %d times", upstreamHits.Load())
-		}
-	})
-
-	t.Run("oversized_chunked_upload_reads_at_most_cap_plus_one", func(t *testing.T) {
-		upstreamHits.Store(0)
-		var bodyBytesRead atomic.Int64
-		// Wrap ONLY r.Body so w stays the real net/http ResponseWriter.
-		countingHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			r.Body = &countingBody{ReadCloser: r.Body, readN: &bodyBytesRead}
-			h.ServeHTTP(w, r)
-		})
-		addr := startServer(t, countingHandler)
-		conn := dialHTTP1(t, addr)
-		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-
-		reqHead := fmt.Sprintf(
-			"POST /hcloud/staging/v1/servers HTTP/1.1\r\n"+
-				"Host: %s\r\n"+
-				"Authorization: Bearer %s\r\n"+
-				"Content-Type: application/json\r\n"+
-				"Transfer-Encoding: chunked\r\n\r\n",
-			addr, issued.Token,
-		)
-		if _, err := io.WriteString(conn, reqHead); err != nil {
-			t.Fatalf("write headers: %v", err)
-		}
-		// Send cap+1 bytes, then keep streaming 512 KiB of extra chunks in the
-		// background while reading the response; the server must reply 413
-		// promptly without reading past cap+1 body bytes.
-		payload := `{"name":"big"}` + strings.Repeat(" ", int(testCap)-len(`{"name":"big"}`)+1)
-		if err := writeChunk(conn, payload); err != nil {
-			t.Fatalf("write initial chunk: %v", err)
-		}
-		writerDone := make(chan struct{})
-		go func() {
-			defer close(writerDone)
-			extra := strings.Repeat("a", 4096)
-			for range 128 {
-				if err := writeChunk(conn, extra); err != nil {
-					return
+	for _, tc := range []struct {
+		name     string
+		bytes    int64
+		paused   bool
+		want     int
+		wantHits int32
+	}{
+		{"paused after one extra byte", testCap + 1, true, http.StatusRequestEntityTooLarge, 0},
+		{"streaming excess", 512 << 10, false, http.StatusRequestEntityTooLarge, 0},
+		{"exact limit", testCap, false, http.StatusCreated, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstreamHits.Store(0)
+			read.Store(0)
+			// No Content-Length. In the paused case the server must respond
+			// before the client sends its FIN.
+			reader, writer := io.Pipe()
+			defer reader.Close()
+			defer writer.Close()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				const prefix = `{"name":"test"}`
+				_, _ = io.WriteString(writer, prefix+strings.Repeat(" ", int(tc.bytes)-len(prefix)))
+				if !tc.paused {
+					_ = writer.Close()
 				}
+			}()
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, reader)
+			if err != nil {
+				t.Fatal(err)
 			}
-			_, _ = io.WriteString(conn, "0\r\n\r\n")
-		}()
-
-		resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
-		if err != nil {
-			_ = conn.Close()
-			<-writerDone
-			t.Fatalf("ReadResponse: %v", err)
-		}
-		_, _ = io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		_ = conn.Close()
-		<-writerDone
-
-		if resp.StatusCode != http.StatusRequestEntityTooLarge {
-			t.Fatalf("status = %d, want 413", resp.StatusCode)
-		}
-		if !resp.Close {
-			t.Fatalf("expected Connection: close on 413, got headers %v", resp.Header)
-		}
-		if got := bodyBytesRead.Load(); got > testCap+1 {
-			t.Fatalf("server read %d body bytes, want at most cap+1 (%d)", got, testCap+1)
-		}
-		if upstreamHits.Load() != 0 {
-			t.Fatalf("over-cap request reached upstream %d times", upstreamHits.Load())
-		}
-	})
-
-	t.Run("exact_at_cap_chunked_upload_succeeds", func(t *testing.T) {
-		upstreamHits.Store(0)
-		addr := startServer(t, nil)
-		conn := dialHTTP1(t, addr)
-		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-
-		reqHead := fmt.Sprintf(
-			"POST /hcloud/staging/v1/servers HTTP/1.1\r\n"+
-				"Host: %s\r\n"+
-				"Authorization: Bearer %s\r\n"+
-				"Content-Type: application/json\r\n"+
-				"Transfer-Encoding: chunked\r\n\r\n",
-			addr, issued.Token,
-		)
-		exact := `{"name":"exact"}` + strings.Repeat(" ", int(testCap)-len(`{"name":"exact"}`))
-		if int64(len(exact)) != testCap {
-			t.Fatalf("len(exact) = %d, want %d", len(exact), testCap)
-		}
-		if _, err := io.WriteString(conn, reqHead); err != nil {
-			t.Fatalf("write headers: %v", err)
-		}
-		if err := writeChunk(conn, exact[:100]); err != nil {
-			t.Fatalf("write chunk 1: %v", err)
-		}
-		if err := writeChunk(conn, exact[100:]); err != nil {
-			t.Fatalf("write chunk 2: %v", err)
-		}
-		if _, err := io.WriteString(conn, "0\r\n\r\n"); err != nil {
-			t.Fatalf("write terminating chunk: %v", err)
-		}
-
-		resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
-		if err != nil {
-			t.Fatalf("ReadResponse: %v", err)
-		}
-		body, err := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if err != nil {
-			t.Fatalf("read body: %v", err)
-		}
-		if resp.StatusCode != http.StatusCreated {
-			t.Fatalf("exact-at-cap status = %d (%q), want 201", resp.StatusCode, string(body))
-		}
-		if upstreamHits.Load() != 1 {
-			t.Fatalf("upstreamHits = %d, want 1", upstreamHits.Load())
-		}
-	})
+			req.Header.Set("Authorization", "Bearer "+issued.Token)
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			_ = reader.Close()
+			<-done
+			if resp.StatusCode != tc.want || upstreamHits.Load() != tc.wantHits {
+				t.Fatalf("status %d, upstream hits %d, want %d and %d", resp.StatusCode, upstreamHits.Load(), tc.want, tc.wantHits)
+			}
+			if got, want := read.Load(), min(tc.bytes, testCap+1); got != want {
+				t.Fatalf("read %d bytes, want %d", got, want)
+			}
+		})
+	}
 }

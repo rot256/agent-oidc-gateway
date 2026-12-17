@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/wsguard"
 )
 
@@ -326,7 +327,7 @@ func runTerminalInterrupt(t *testing.T, root string, env []string, program strin
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	master, slave, err := openTestPTY()
+	master, slave, err := sshtest.OpenPTY()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +369,7 @@ func runTerminalJob(t *testing.T, root string, env, program []string) []string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	master, slave, err := openTestPTY()
+	master, slave, err := sshtest.OpenPTY()
 	if err != nil {
 		t.Fatal(err)
 	}

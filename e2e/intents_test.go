@@ -274,14 +274,8 @@ func TestIntegrationIntentAutoDecisionSigning(t *testing.T) {
 	enrolled.WritePrivateFile(t, keyPath, []byte(identity.String()+"\n"))
 	recipient := identity.Recipient().String()
 
-	gwHost := makeSSHKeyPair(t)
-	gwCA := makeSSHKeyPair(t)
 	signKey := makeSSHKeyPair(t)
-	sshPort := f.sshPort(t)
-	sshAddr := fmt.Sprintf("127.0.0.1:%d", sshPort)
 
-	knownHostsPath := filepath.Join(root, "known_hosts")
-	enrolled.WritePrivateFile(t, knownHostsPath, []byte(fmt.Sprintf("[127.0.0.1]:%d %s\n", sshPort, gwHost.pubAuth)))
 	allowedSigners := filepath.Join(root, "allowed_signers")
 	enrolled.WritePrivateFile(t, allowedSigners, []byte("owner@example.com "+signKey.pubAuth+"\n"))
 
@@ -293,14 +287,7 @@ listen: {addr: %q, cert: %q, key: %q}
 status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent:
   https-origin: %q
-  ssh-host: 127.0.0.1
-  ssh-port: %d
-  known-hosts-path: %q
 lifetimes: {idle: 1h}
-ssh:
-  addr: %q
-  host-key: %q
-  ca-key: %q
 signing:
   key: %q
 github:
@@ -341,10 +328,9 @@ clients:
     token-hash: %q
 `, strings.TrimPrefix(f.agentOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn,
 		strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin,
-		f.agentOrigin, sshPort, knownHostsPath,
-		sshAddr, gwHost.privPEM, gwCA.privPEM,
+		f.agentOrigin,
 		signKey.privPEM,
-		f.githubOrigin, gwHost.privPEM,
+		f.githubOrigin, makeSSHKeyPair(t).privPEM,
 		issuer,
 		jevEndpoint,
 		config.HashClientToken(enrolled.Token)) + enrolled.YAML(ca)
@@ -511,6 +497,7 @@ github:
   token: "ghp_intent_stored_e2e"
   api-base-url: %q
   ssh-key: %q
+  ssh-upstream-addr: "127.0.0.1:1"
   identity: {name: Fixture Owner, email: owner@example.com}
 # baxter-bootstrap
 idp:

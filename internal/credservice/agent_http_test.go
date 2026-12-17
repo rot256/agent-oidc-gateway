@@ -22,7 +22,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
@@ -34,7 +33,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
@@ -234,8 +232,8 @@ func TestAgentCapabilitiesAndDocs(t *testing.T) {
 		t.Fatalf("capabilities identity: %+v, enrollment: %+v", caps, enrollment)
 	}
 	if caps.CommitIdentity == nil || caps.CommitIdentity.Name != "Example Owner" || caps.CommitIdentity.Email != "owner@example.com" ||
-		caps.SigningPublicKey == "" || caps.SSHCertificateLifetime == "" || len(caps.LiveGrantTerms) != 0 {
-		t.Fatalf("capabilities signing and SSH terms: %+v", caps)
+		caps.SigningPublicKey == "" || len(caps.LiveGrantTerms) != 0 {
+		t.Fatalf("capabilities signing and grant terms: %+v", caps)
 	}
 	for _, topic := range []string{"overview", "enrollment", "requests", "github", "aws", "raw"} {
 		doc := control(m, ctx, peer, http.MethodGet, routeDocs+topic, "")
@@ -691,93 +689,6 @@ func TestAgentHetznerScopeUsesFullBatch(t *testing.T) {
 	}
 }
 
-func TestAgentSSHCertificateAndGenerationFence(t *testing.T) {
-	ctx := t.Context()
-
-	// Without SSH CA configured, POST /gw/v1/ssh/cert returns 404.
-	noSSHCfg := concConfig(t)
-	noSSHCfg.SSH = sshpolicy.SSHConfig{}
-	noSSHMgr := newConcManager(t, noSSHCfg)
-	noSSHPeer, _ := enrollTestPeer(t, noSSHMgr)
-	pubKey := concUserPubKey(t)
-	p := controlProblem(t, control(noSSHMgr, ctx, noSSHPeer, http.MethodPost, routeSSHCert, fmt.Sprintf(`{"public_key":%q}`, pubKey)), http.StatusNotFound)
-	if p.Code != errcode.SSHNotConfigured {
-		t.Fatalf("without ssh: code = %q, want ssh_not_configured", p.Code)
-	}
-
-	m := newConcManager(t, concConfig(t))
-	peer, owner := enrollTestPeer(t, m)
-
-	// Method check and SSH docs topic.
-	if out := control(m, ctx, peer, http.MethodGet, routeSSHCert, ""); out.Code != http.StatusMethodNotAllowed || out.Header().Get("Allow") != http.MethodPost {
-		t.Fatalf("GET %s: status=%d allow=%q", routeSSHCert, out.Code, out.Header().Get("Allow"))
-	}
-	if out := control(m, ctx, peer, http.MethodGet, routeDocs+"ssh", ""); out.Code != http.StatusOK || !strings.Contains(out.Body.String(), routeSSHCert) {
-		t.Fatalf("GET %sssh: status=%d", routeDocs, out.Code)
-	}
-
-	// Bad public keys and unknown fields return 400.
-	for _, body := range []string{`{}`, `{"public_key":"not-a-key"}`, `{"public_key":"ssh-ed25519 AAAA","extra":true}`} {
-		if out := control(m, ctx, peer, http.MethodPost, routeSSHCert, body); out.Code != http.StatusBadRequest {
-			t.Fatalf("POST %s with %s: status=%d want 400", routeSSHCert, body, out.Code)
-		}
-	}
-
-	// Valid identity with zero grants can mint a 15-minute SSH certificate.
-	first := controlResult[sshCertResponse](t, control(m, ctx, peer, http.MethodPost, routeSSHCert, fmt.Sprintf(`{"public_key":%q}`, pubKey)), http.StatusOK)
-	pub1, _, _, _, err := ssh.ParseAuthorizedKey([]byte(first.Certificate))
-	if err != nil {
-		t.Fatalf("parse issued cert: %v", err)
-	}
-	cert1, ok := pub1.(*ssh.Certificate)
-	if !ok || len(cert1.ValidPrincipals) != 1 || cert1.KeyId != cert1.ValidPrincipals[0] {
-		t.Fatalf("unexpected SSH certificate: %T", pub1)
-	}
-	if dur := first.ValidBefore.Sub(first.ValidAfter); dur != 15*time.Minute {
-		t.Fatalf("cert lifetime = %v, want 15m", dur)
-	}
-	if _, live := m.SessionLive(cert1.KeyId); !live {
-		t.Fatal("issued zero-grant SSH certificate generation is not live")
-	}
-	// Passing a certificate back to POST /gw/v1/ssh/cert is rejected.
-	if out := control(m, ctx, peer, http.MethodPost, routeSSHCert, fmt.Sprintf(`{"public_key":%q}`, first.Certificate)); out.Code != http.StatusBadRequest {
-		t.Fatalf("re-signing certificate returned %d, want 400", out.Code)
-	}
-
-	// Releasing all grants removes live grants while keeping the SSH certificate valid.
-	auto := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests, autoRequestBody), http.StatusOK)
-	rel := controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease, `{"all":true}`), http.StatusOK)
-	if !slices.Equal(rel.ReleasedGrantIDs, []string{auto.Pairs[0].GrantID}) {
-		t.Fatalf("release all = %+v, want %s released", rel, auto.Pairs[0].GrantID)
-	}
-	if _, live := m.SessionLive(cert1.KeyId); !live {
-		t.Fatal("SSH certificate invalidated by release all")
-	}
-
-	// Owner revocation resets authority and fences the old generation even after a new cert is minted.
-	if err := m.RevokeIdentity(ctx, owner.ID(), concApprover, nil); err != nil {
-		t.Fatalf("RevokeIdentity: %v", err)
-	}
-	if _, live := m.SessionLive(cert1.KeyId); live {
-		t.Fatal("old SSH generation remained live after owner revoke")
-	}
-	second := controlResult[sshCertResponse](t, control(m, ctx, peer, http.MethodPost, routeSSHCert, fmt.Sprintf(`{"public_key":%q}`, pubKey)), http.StatusOK)
-	pub2, _, _, _, err := ssh.ParseAuthorizedKey([]byte(second.Certificate))
-	if err != nil {
-		t.Fatalf("parse second cert: %v", err)
-	}
-	cert2 := pub2.(*ssh.Certificate)
-	if cert2.KeyId == cert1.KeyId {
-		t.Fatal("reset and recreate reused SSH generation")
-	}
-	if _, live := m.SessionLive(cert1.KeyId); live {
-		t.Fatal("old SSH generation became live again after recreate")
-	}
-	if _, live := m.SessionLive(cert2.KeyId); !live {
-		t.Fatal("new SSH generation is not live")
-	}
-}
-
 type blockingBody struct {
 	data    []byte
 	started chan struct{}
@@ -796,75 +707,6 @@ func (b *blockingBody) Read(p []byte) (int, error) {
 	n := copy(p, b.data)
 	b.data = b.data[n:]
 	return n, nil
-}
-
-func TestAgentSSHCertFirstMintNotFencedByReleaseAllAndFencedByRevoke(t *testing.T) {
-	ctx := t.Context()
-	pubKey := concUserPubKey(t)
-
-	t.Run("release all does not fence unrelated SSH cert mint", func(t *testing.T) {
-		m := newConcManager(t, concConfig(t))
-		peer, _ := enrollTestPeer(t, m)
-
-		body := &blockingBody{
-			data:    fmt.Appendf(nil, `{"public_key":%q}`, pubKey),
-			started: make(chan struct{}),
-			unblock: make(chan struct{}),
-		}
-		req := httptest.NewRequestWithContext(ctx, http.MethodPost, enrolled.Origin+routeSSHCert, body)
-		req.TLS = peer.TLS
-		rec := httptest.NewRecorder()
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			m.AgentHandler().ServeHTTP(rec, req)
-		}()
-		<-body.started
-		controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease, `{"all":true}`), http.StatusOK)
-		close(body.unblock)
-		<-done
-
-		certRes := controlResult[sshCertResponse](t, rec, http.StatusOK)
-		if certRes.Certificate == "" {
-			t.Fatal("SSH cert mint failed after unrelated release all")
-		}
-	})
-
-	t.Run("owner revoke fences in-flight SSH cert mint", func(t *testing.T) {
-		m := newConcManager(t, concConfig(t))
-		peer, owner := enrollTestPeer(t, m)
-
-		body := &blockingBody{
-			data:    fmt.Appendf(nil, `{"public_key":%q}`, pubKey),
-			started: make(chan struct{}),
-			unblock: make(chan struct{}),
-		}
-		req := httptest.NewRequestWithContext(ctx, http.MethodPost, enrolled.Origin+routeSSHCert, body)
-		req.TLS = peer.TLS
-		rec := httptest.NewRecorder()
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			m.AgentHandler().ServeHTTP(rec, req)
-		}()
-		<-body.started
-		if err := m.RevokeIdentity(ctx, owner.ID(), concApprover, nil); err != nil {
-			t.Fatalf("RevokeIdentity: %v", err)
-		}
-		close(body.unblock)
-		<-done
-
-		problem := controlProblem(t, rec, http.StatusConflict)
-		if problem.Code != errcode.AccessChanged {
-			t.Fatalf("fenced SSH cert mint error code = %q, want access_changed", problem.Code)
-		}
-		m.core.mu.Lock()
-		activeCount := len(m.core.active)
-		m.core.mu.Unlock()
-		if activeCount != 0 {
-			t.Fatalf("fenced SSH cert mint created %d active slot(s), want 0", activeCount)
-		}
-	})
 }
 
 func TestAgentStateRouteRemovedAndLockedStartupRequiresBootstrapCACert(t *testing.T) {

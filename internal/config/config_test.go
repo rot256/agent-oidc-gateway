@@ -983,72 +983,24 @@ func TestIDPConfigValidation(t *testing.T) {
 	}
 }
 
-func TestSSHConfigAndBoxPortValidation(t *testing.T) {
+func TestBoxPortValidation(t *testing.T) {
 	ghKey, _ := testSSHPrivateKeyPEM(t)
 	signKey, _ := testSSHPrivateKeyPEM(t)
-	hostKey, hostFP := testSSHPrivateKeyPEM(t)
-	caKey, caFP := testSSHPrivateKeyPEM(t)
-
-	indent := func(s string) string {
-		lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
-		for i := range lines {
-			lines[i] = "    " + lines[i]
-		}
-		return strings.Join(lines, "\n")
-	}
-
 	base := string(sampleConfigYAML(t, ghKey, signKey))
-	withSSH := base + "\nssh:\n  addr: 127.0.0.1:2222\n  host-key: |\n" + indent(hostKey) + "\n  ca-key: |\n" + indent(caKey) + "\n"
-	withSSH = strings.Replace(withSSH,
+	withPort := strings.Replace(base,
 		"    host: box1.example.internal:22\n",
 		"    host: box1.example.internal\n    port: 2222\n",
 		1,
 	)
 
-	cfg, err := ParseStrict([]byte(withSSH))
+	cfg, err := ParseStrict([]byte(withPort))
 	if err != nil {
-		t.Fatalf("ParseStrict with ssh config: %v", err)
-	}
-	if cfg.SSH.Addr != "127.0.0.1:2222" {
-		t.Fatalf("ssh.addr = %q, want 127.0.0.1:2222", cfg.SSH.Addr)
+		t.Fatalf("ParseStrict with box port: %v", err)
 	}
 	if got := cfg.Boxes["box1"].DialAddr(); got != "box1.example.internal:2222" {
 		t.Fatalf("box1 DialAddr = %q, want box1.example.internal:2222", got)
 	}
 
-	var foundHost, foundCA bool
-	for _, s := range cfg.CredentialSummaries() {
-		if s.Name == "ssh_host_key" && s.Fingerprint == hostFP {
-			foundHost = true
-		}
-		if s.Name == "ssh_ca_key" && s.Fingerprint == caFP {
-			foundCA = true
-		}
-	}
-	if !foundHost || !foundCA {
-		t.Fatalf("expected ssh_host_key and ssh_ca_key fingerprints in CredentialSummaries")
-	}
-
-	// Non-Ed25519 host key must be rejected.
-	ecdsaPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ecdsaBlock, err := ssh.MarshalPrivateKey(ecdsaPriv, "ecdsa")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ecdsaPEM := string(pem.EncodeToMemory(ecdsaBlock))
-	badHostKey := base + "\nssh:\n  addr: 127.0.0.1:2222\n  host-key: |\n" + indent(ecdsaPEM) + "\n  ca-key: |\n" + indent(caKey) + "\n"
-	if _, err := ParseStrict([]byte(badHostKey)); err == nil || !strings.Contains(errCauseText(err), "Ed25519") {
-		t.Fatalf("expected Ed25519 host key error, got %v (cause: %s)", err, errCauseText(err))
-	}
-
-	// Partial ssh block missing ca-key must be rejected.
-	missingCA := base + "\nssh:\n  addr: 127.0.0.1:2222\n  host-key: |\n" + indent(hostKey) + "\n"
-	if _, err := ParseStrict([]byte(missingCA)); err == nil || !strings.Contains(errCauseText(err), "ssh.ca-key") {
-		t.Fatalf("expected missing ssh.ca-key error, got %v (cause: %s)", err, errCauseText(err))
-	}
 }
 
 func TestSigningConfigOptionalAndValidated(t *testing.T) {
@@ -1426,8 +1378,8 @@ func TestParseStrictErrorsNeverEchoDecryptedValues(t *testing.T) {
 			raw:  base + "\ncloudflare:\n  account-id: 0123456789abcdef0123456789abcdef\n  api-token: tok\n  egress-ips: [192.0.2.10]\n  token-lifetime: " + secretCanary + "\n  scopes:\n    dns:\n      permission-groups: [\"DNS Write\"]\n",
 		},
 		{
-			name: "invalid_agent_port",
-			raw:  base + "\nagent:\n  ssh-port: " + secretCanary + "\n",
+			name: "invalid_agent_origin",
+			raw:  base + "\nagent:\n  https-origin: " + secretCanary + "\n",
 		},
 		{
 			name: "yaml_type_mismatch",

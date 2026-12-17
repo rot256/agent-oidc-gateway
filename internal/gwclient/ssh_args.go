@@ -3,48 +3,49 @@ package gwclient
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
-// SSHAction describes how gw ssh should handle a parsed command line.
+// SSHAction describes how bx ssh should handle a parsed command line.
 type SSHAction int
 
 const (
-	// SSHActionNative passes argv unchanged to the system ssh binary offline.
+	// SSHActionNative passes argv unchanged to the system ssh binary.
 	SSHActionNative SSHAction = iota
-	// SSHActionGateway runs the native Go SSH client against Baxter.
+	// SSHActionGateway routes the selected session through Baxter.
 	SSHActionGateway
-	// SSHActionError rejects an invalid gateway-targeted invocation with exit 255
-	// before any session open, capabilities fetch, certificate mint, or dial.
+	// SSHActionError rejects an invalid managed invocation.
 	SSHActionError
 )
 
-// SSHInvocation is the result of classifying and validating gw ssh arguments.
+// SSHInvocation is the result of classifying and validating bx ssh arguments.
 type SSHInvocation struct {
 	Action SSHAction
-	User   string
-	Host   string // canonicalized DNS name or IP literal
+	User   string // as supplied by the caller
+	Box    string // selected box for a user@host destination
+	Host   string // expected gateway host, or empty to use the advertised endpoint
 	// DisplayHost is the host as OpenSSH names it in its messages: the
 	// destination's name lowercased (a trailing dot kept), or the
 	// canonical form of an IP address.
 	DisplayHost     string
 	Port            int    // 0 if omitted on CLI; otherwise 1..65535
-	Network         string // "tcp", "tcp4", or "tcp6"
+	Network         string // "ip", "ip4", or "ip6"
 	SendGitProtocol bool
 	Command         string
+	NativeOptions   []string // validated options for the local OpenSSH process
+	Subsystem       bool
 	Err             error
 }
 
-// ErrSSHSubsystemRefused is returned for -s (a subsystem such as sftp, which
-// scp and sftp use) on a Baxter destination: Baxter runs commands only.
-var ErrSSHSubsystemRefused = errors.New("subsystems such as sftp (used by scp and sftp) are not supported through Baxter; copy files with rsync -e 'bx ssh' or tar over bx ssh")
+// ErrSSHSubsystemRefused limits file transfer sessions to SFTP.
+var ErrSSHSubsystemRefused = errors.New("only the sftp subsystem is supported on a configured box")
 
 type sshParsedOption struct {
 	flag      byte
@@ -153,6 +154,14 @@ type parsedSSHDest struct {
 	ok           bool
 }
 
+// Configured box names can contain underscores, unlike SSH endpoint names.
+func canonicalSSHDestination(raw string) (string, error) {
+	if name := strings.ToLower(raw); sshpolicy.ValidBoxName(name) && strings.Contains(name, "_") {
+		return name, nil
+	}
+	return CanonicalizeSSHHost(raw)
+}
+
 func parseSSHDestination(dest string) parsedSSHDest {
 	if dest == "" {
 		return parsedSSHDest{}
@@ -239,7 +248,7 @@ func parseSSHDestination(dest string) parsedSSHDest {
 		} else {
 			hostRaw = hostport
 		}
-		host, err := CanonicalizeSSHHost(hostRaw)
+		host, err := canonicalSSHDestination(hostRaw)
 		if err != nil {
 			return parsedSSHDest{}
 		}
@@ -265,7 +274,7 @@ func parseSSHDestination(dest string) parsedSSHDest {
 	} else {
 		hostRaw = dest
 	}
-	host, err := CanonicalizeSSHHost(hostRaw)
+	host, err := canonicalSSHDestination(hostRaw)
 	if err != nil {
 		return parsedSSHDest{}
 	}
@@ -403,26 +412,51 @@ func isSendEnvGitProtocol(raw string) bool {
 	return strings.EqualFold(key, "SendEnv") && val == "GIT_PROTOCOL"
 }
 
-// ClassifySSHArgs parses args using OpenSSH 10.6p2's option grammar (clustered
-// flags, attached/detached operands, "--", ssh:// URIs, and post-host options)
-// and routes invocations according to the explicit destination rule:
-//
-//   - Offline queries (-V, -Q, -G, -Z), pre-host parse errors, missing
-//     destinations, foreign users, bare hosts/aliases, and destinations whose
-//     literal host is not Baxter SSH host (BX_SSH_HOST or BX_ORIGIN host)
-//     go to native ssh unchanged.
-//   - Literal Baxter destinations (<user>@<gateway-host> or
-//     ssh://<user>@<gateway-host>[:port] with user git, sign, or
-//     <box>+<account>) run in Baxter mode with the explicit option subset
-//     (-4, -6, -T, -l, -p, and -o SendEnv=GIT_PROTOCOL for git@); any other
-//     option (including -F, -J, or unsupported -o) or missing/blank command
-//     fails locally with exit 255 before any Baxter contact.
-//
-// The user is chosen as OpenSSH chooses it: the first of a -l before the
-// destination, the destination's user, and a -l after the destination. So
-// rsync's remote shell call, `-l <box>+<account> <host> rsync --server ...`,
-// runs in Baxter mode.
-func ClassifySSHArgs(args []string, getenv GetenvFunc) SSHInvocation {
+// Box names take precedence over hostnames. Compare literals without DNS.
+func sshBoxMatches(host string, boxes []BoxCapability) []BoxCapability {
+	var matches []BoxCapability
+	for _, b := range boxes {
+		if host == b.Name {
+			return []BoxCapability{b}
+		}
+		h, _, err := net.SplitHostPort(b.Host)
+		if err != nil {
+			continue
+		}
+		if canonical, err := canonicalSSHDestination(h); err == nil && host == canonical {
+			matches = append(matches, b)
+		}
+	}
+	return matches
+}
+
+func selectSSHBox(matches []BoxCapability, port int) (string, error) {
+	var name string
+	for _, b := range matches {
+		if port != 0 {
+			_, raw, _ := net.SplitHostPort(b.Host)
+			if p, err := parseSSHPort(raw); err != nil || p != port {
+				continue
+			}
+		}
+		if name != "" {
+			return "", errors.New("multiple SSH boxes match this host; use a box name")
+		}
+		if !sshpolicy.ValidBoxName(b.Name) {
+			return "", errors.New("invalid SSH box name advertised by Baxter")
+		}
+		name = b.Name
+	}
+	if name == "" {
+		return "", errors.New("no configured box matches the requested SSH port")
+	}
+	return name, nil
+}
+
+// ClassifySSHArgs parses OpenSSH options, including -l as used by rsync.
+// Only an ordinary user@host destination needs the agent's box catalog.
+// Queries, bare aliases and explicit gateway destinations are resolved offline.
+func ClassifySSHArgs(args []string, getenv GetenvFunc, loadBoxes func() ([]BoxCapability, error)) SSHInvocation {
 	// Pass 1: options before destination.
 	preOpts, idx, sawEndOfOpts, preQuery, preErr := parseSSHOptLoop(args, 0, false)
 	if preQuery || preErr || idx >= len(args) {
@@ -443,29 +477,39 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc) SSHInvocation {
 		}
 	}
 
-	// Decide foreign-user / non-literal-destination passthrough before reading
-	// Baxter configuration so irrelevant BX_SSH_HOST errors never block
-	// ordinary foreign invocations.
 	dest := parseSSHDestination(destRaw)
 	user := effectiveSSHUser(preOpts, dest.user, postOpts)
-	if !dest.ok || user == "" || !IsGatewaySSHUser(user) {
+	if !dest.ok || user == "" {
 		return SSHInvocation{Action: SSHActionNative}
 	}
 
-	selectorHost, selectorErr := gatewaySSHHostSelector(getenv)
-	if selectorErr != nil {
-		return SSHInvocation{
-			Action: SSHActionError,
-			Err:    selectorErr,
+	explicit := false
+	if IsGatewaySSHUser(user) {
+		host, err := gatewaySSHHostSelector(getenv)
+		if err != nil {
+			return SSHInvocation{Action: SSHActionError, Err: err}
+		}
+		explicit = dest.host == host
+	}
+	var matches []BoxCapability
+	if !explicit {
+		if loadBoxes == nil {
+			return SSHInvocation{Action: SSHActionNative}
+		}
+		boxes, err := loadBoxes()
+		if err != nil {
+			return SSHInvocation{Action: SSHActionError, Err: err}
+		}
+		matches = sshBoxMatches(dest.host, boxes)
+		if len(matches) == 0 {
+			return SSHInvocation{Action: SSHActionNative}
+		}
+		if !sshpolicy.ValidAccountName(user) {
+			return SSHInvocation{Action: SSHActionError, Err: errors.New("invalid SSH box account")}
 		}
 	}
-	if selectorHost == "" || dest.host != selectorHost {
-		return SSHInvocation{Action: SSHActionNative}
-	}
 
-	// Literal Baxter destination matched. Reject URI parameters, post-host
-	// parse errors, bad ports, unsupported flags, and blank commands before any
-	// session open, capabilities call, certificate mint, or dial.
+	// Once matched, never retry natively, even for an invalid account or port.
 	if dest.hasURIParams {
 		return SSHInvocation{
 			Action: SSHActionError,
@@ -485,18 +529,25 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc) SSHInvocation {
 		}
 	}
 
-	network := "tcp"
+	network := "ip"
 	var effectivePort int
-	var sendGitProtocol bool
+	var sendGitProtocol, subsystem bool
+	var nativeOptions []string
+	boxSession := !explicit || (user != "git" && user != "sign")
 
 	validateOpt := func(opt sshParsedOption) error {
 		switch opt.flag {
 		case '4':
-			network = "tcp4"
+			network = "ip4"
 		case '6':
-			network = "tcp6"
-		case 'T':
-			// Accepted no-op; Baxter mode never allocates a PTY.
+			network = "ip6"
+		case 's':
+			subsystem = true
+		case 't', 'T', 'a', 'x', 'q', 'v', 'C', 'n':
+			if !boxSession && opt.flag != 'T' {
+				return fmt.Errorf("unsupported Baxter flag -%c", opt.flag)
+			}
+			nativeOptions = append(nativeOptions, "-"+string(opt.flag))
 		case 'p':
 			// OpenSSH parses and uses only the first port specified (pre-host
 			// -p beats URI port, URI port beats post-host -p).
@@ -508,10 +559,18 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc) SSHInvocation {
 				effectivePort = p
 			}
 		case 'o':
-			if !isSendEnvGitProtocol(opt.arg) {
-				return errors.New("unsupported Baxter -o option (only SendEnv=GIT_PROTOCOL is supported for git@)")
+			if boxSession {
+				// Only the fixed, restrictive options emitted by scp and sftp.
+				switch strings.ToLower(opt.arg) {
+				case "permitlocalcommand=no", "clearallforwardings=yes", "remotecommand=none", "requesttty=no", "controlmaster=no", "forwardagent=no", "batchmode=yes":
+					nativeOptions = append(nativeOptions, "-o", opt.arg)
+					return nil
+				}
 			}
-			if user != "git" {
+			if !isSendEnvGitProtocol(opt.arg) {
+				return errors.New("unsupported Baxter -o option")
+			}
+			if !explicit || user != "git" {
 				return errors.New("-o SendEnv=GIT_PROTOCOL is only supported for git@")
 			}
 			sendGitProtocol = true
@@ -523,13 +582,6 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc) SSHInvocation {
 		return nil
 	}
 
-	// -s asks for a subsystem, which is how scp and sftp move files. Say
-	// that before any other option scp adds, so the reason is the one shown.
-	for _, opt := range slices.Concat(preOpts, postOpts) {
-		if opt.flag == 's' {
-			return SSHInvocation{Action: SSHActionError, Err: ErrSSHSubsystemRefused}
-		}
-	}
 	for _, opt := range preOpts {
 		if err := validateOpt(opt); err != nil {
 			return SSHInvocation{Action: SSHActionError, Err: err}
@@ -546,21 +598,33 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc) SSHInvocation {
 
 	cmdArgs := args[idx:]
 	cmd := strings.Join(cmdArgs, " ")
-	if len(cmdArgs) == 0 || strings.TrimSpace(cmd) == "" {
-		return SSHInvocation{
-			Action: SSHActionError,
-			Err:    errors.New("a remote command is required for SSH through Baxter (interactive shells are not supported)"),
-		}
+	if subsystem && (!boxSession || cmd != "sftp") {
+		return SSHInvocation{Action: SSHActionError, Err: ErrSSHSubsystemRefused}
+	}
+	if strings.TrimSpace(cmd) == "" && (len(cmdArgs) != 0 || !boxSession) {
+		return SSHInvocation{Action: SSHActionError, Err: errors.New("expected a nonempty SSH command")}
 	}
 
+	var box string
+	if !explicit {
+		var err error
+		box, err = selectSSHBox(matches, effectivePort)
+		if err != nil {
+			return SSHInvocation{Action: SSHActionError, Err: err}
+		}
+		// The requested port belongs to the box, not the Baxter listener.
+		dest.host, effectivePort = defaultGetenv(getenv)(EnvSSHHost), 0
+	}
 	return SSHInvocation{
 		Action:          SSHActionGateway,
 		User:            user,
+		Box:             box,
 		Host:            dest.host,
 		DisplayHost:     dest.displayHost,
 		Port:            effectivePort,
 		Network:         network,
 		SendGitProtocol: sendGitProtocol,
 		Command:         cmd,
+		NativeOptions:   nativeOptions, Subsystem: subsystem,
 	}
 }

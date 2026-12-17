@@ -152,7 +152,7 @@ func TestACLValidationErrors(t *testing.T) {
 		{
 			name:    "unknown ssh mode rule",
 			replace: `  boxes: ["ssh:box1:agent"]`,
-			with:    `  boxes: ["ssh:box1:agent:sftp"]`,
+			with:    `  boxes: ["ssh:box1:agent:unknown"]`,
 			wantErr: `invalid ssh permission mode`,
 		},
 		{

@@ -83,20 +83,19 @@ func TestIntegrationRunRaw(t *testing.T) {
 				SessionPolicy:     `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}`,
 			}},
 		}
-	}, func(s *http.Server) {
-		next := s.Handler
-		s.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case r.Method == http.MethodPost && r.URL.Path == bearerRoute:
 				record("mint")
 			case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, bearerRoute+"/"):
 				record("delete")
 			case r.URL.Path == route:
-				if r.Method != http.MethodPost || r.Proto != "HTTP/1.1" || !r.Close ||
+				if r.Method != http.MethodPost || r.ProtoMajor != 3 ||
 					r.TLS == nil || len(r.TLS.PeerCertificates) != 1 || r.TLS.DidResume ||
 					r.Header.Get("Authorization") != "" || r.Header.Get("Idempotency-Key") != "" ||
 					r.Header.Get("X-Idempotency-Key") != "" {
-					t.Error("expected a single-use HTTP/1.1 request with mTLS only")
+					t.Error("expected a single-use HTTP/3 request with mTLS only")
 				}
 				body, err := io.ReadAll(r.Body)
 				if err != nil || bytes.Contains(body, []byte("RAW_")) || bytes.Contains(body, []byte(marker)) {
@@ -156,13 +155,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 							return
 						}
 					}
-					conn, _, err := http.NewResponseController(w).Hijack()
-					if err != nil {
-						t.Error(err)
-						return
-					}
-					_ = conn.Close()
-					return
+					panic(http.ErrAbortHandler)
 				}
 			}
 			next.ServeHTTP(w, r)
@@ -382,11 +375,13 @@ exit 42
 test "$(printf %s "$RAW_PRIMARY" | sha256sum)" = "$RAW_DIGEST  -" &&
 test -r "$AWS_CONFIG_FILE" && grep -q '^credential_process = ' "$AWS_CONFIG_FILE" &&
 test "${AWS_ACCESS_KEY_ID-unset}" = unset &&
-test "$HCLOUD_ENDPOINT" = "$BX_ORIGIN/hcloud/fixture/v1" &&
-test "$HETZNER_ENDPOINT" = "$BX_ORIGIN/hetzner/fixture/v1" &&
+relay="${HCLOUD_ENDPOINT%/hcloud/fixture/v1}" &&
+test "${relay#https://127.0.0.1:}" != "$relay" && test "$relay" != "$BX_ORIGIN" &&
+test "$HCLOUD_ENDPOINT" = "$relay/hcloud/fixture/v1" &&
+test "$HETZNER_ENDPOINT" = "$relay/hetzner/fixture/v1" &&
 test "${#HCLOUD_TOKEN}" -eq 64 &&
 test "${FWD#gwd_}" != "$FWD" && test -r "$FWD_BX_CA_FILE" &&
-test "$FWD_BX_URL" = "$BX_ORIGIN/fwd/https/$FORWARD_HOST" &&
+test "$FWD_BX_URL" = "$relay/fwd/https/$FORWARD_HOST" &&
 printf 'mixed launch\n'
 `
 	got = run(append(slices.Clone(mixed), digest, "AWS_ACCESS_KEY_ID=ambient",

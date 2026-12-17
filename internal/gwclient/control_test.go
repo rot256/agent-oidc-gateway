@@ -24,10 +24,13 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 	"unicode"
+
+	"github.com/quic-go/quic-go/http3"
+
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
 
 	"golang.org/x/crypto/ssh"
 
@@ -282,8 +285,7 @@ func TestForwardCompatibleServerJSONDecoding(t *testing.T) {
 	gw := startTestGateway(t, baseNow)
 
 	reqID := "cccccccc"
-	origHandler := gw.server.Handler
-	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gw.intercept(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		switch r.URL.Path {
 		case RouteCapabilities:
 			p, apiErr := gw.svc.AuthenticateRequest(r)
@@ -332,7 +334,7 @@ func TestForwardCompatibleServerJSONDecoding(t *testing.T) {
 				reqID, baseNow.Format(time.RFC3339), baseNow.Add(time.Hour).Format(time.RFC3339))
 			return
 		}
-		origHandler.ServeHTTP(w, r)
+		next.ServeHTTP(w, r)
 	})
 
 	workDir := t.TempDir()
@@ -409,8 +411,7 @@ func TestListAllRequestsPaginationCycleAndMaxPages(t *testing.T) {
 		},
 	}
 
-	origHandler := gw.server.Handler
-	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gw.intercept(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if r.URL.Path == RouteRequests && r.Method == http.MethodGet {
 			if _, apiErr := gw.svc.AuthenticateRequest(r); apiErr != nil {
 				w.WriteHeader(apiErr.Status)
@@ -449,7 +450,7 @@ func TestListAllRequestsPaginationCycleAndMaxPages(t *testing.T) {
 			}
 			return
 		}
-		origHandler.ServeHTTP(w, r)
+		next.ServeHTTP(w, r)
 	})
 
 	workDir := t.TempDir()
@@ -516,9 +517,15 @@ func TestWaitRequestStatusRapidPendingBackoff409AndRetryAfter(t *testing.T) {
 	var mode atomic.Value
 	mode.Store("sequence")
 	var pollCalls atomic.Int32
+	const blockID = "bbbbbbbb"
+	entered := make(chan struct{})
 
-	origHandler := gw.server.Handler
-	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gw.intercept(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		if r.URL.Path == RouteRequests+"/"+blockID {
+			close(entered)
+			<-r.Context().Done()
+			return
+		}
 		if r.URL.Path == RouteRequests+"/"+reqID {
 			if _, apiErr := gw.svc.AuthenticateRequest(r); apiErr != nil {
 				w.WriteHeader(apiErr.Status)
@@ -576,7 +583,7 @@ func TestWaitRequestStatusRapidPendingBackoff409AndRetryAfter(t *testing.T) {
 			}
 			return
 		}
-		origHandler.ServeHTTP(w, r)
+		next.ServeHTTP(w, r)
 	})
 
 	workDir := t.TempDir()
@@ -658,18 +665,6 @@ func TestWaitRequestStatusRapidPendingBackoff409AndRetryAfter(t *testing.T) {
 	}
 
 	// 5. Context cancellation interrupts an active long-poll immediately.
-	blockID := "bbbbbbbb"
-	entered := make(chan struct{})
-	prevHandler := gw.server.Handler
-	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == RouteRequests+"/"+blockID {
-			close(entered)
-			<-r.Context().Done()
-			return
-		}
-		prevHandler.ServeHTTP(w, r)
-	})
-
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
@@ -696,7 +691,6 @@ type realAPITestServer struct {
 	now  time.Time
 	ca   *agentpki.CA
 	mgr  *credservice.Manager
-	srv  *http.Server
 	reqs atomic.Int64
 
 	waitHookMu sync.Mutex
@@ -767,11 +761,8 @@ func startRealAPITestServerWith(t *testing.T, baseNow time.Time, configure func(
 		PrivateKey:  srvKey,
 	}
 
-	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	origin := "https://" + rawLn.Addr().String()
+	rawLn := quictest.Listen(t)
+	origin := "https://" + rawLn.LocalAddr().String()
 	token := "gwc_real_api_bootstrap_secret_0123456789______A"
 	approver := "alice"
 
@@ -798,8 +789,6 @@ func startRealAPITestServerWith(t *testing.T, baseNow time.Time, configure func(
 		},
 		Agent: config.AgentConfig{
 			HTTPSOrigin: origin,
-			SSHHost:     "ssh.example.internal",
-			SSHPort:     2222,
 		},
 		IDP: config.IDPConfig{
 			Issuer:   "https://idp.example.com",
@@ -816,9 +805,6 @@ func startRealAPITestServerWith(t *testing.T, baseNow time.Time, configure func(
 			Repos: map[string]githubpolicy.RepoPolicy{
 				"example/auto-repo": {AllowedBases: []string{"main"}},
 			},
-		},
-		SSH: sshpolicy.SSHConfig{
-			CAKey: secret.New(testEd25519KeyPEM(t)),
 		},
 		Signing: sshpolicy.SigningConfig{
 			Key: secret.New(testEd25519KeyPEM(t)),
@@ -916,30 +902,23 @@ func startRealAPITestServerWith(t *testing.T, baseNow time.Time, configure func(
 		_ = mgr.Close()
 		t.Fatalf("AgentServerConfig: %v", err)
 	}
-	tlsLn := tls.NewListener(rawLn, tlsCfg)
 
 	baseHandler := mgr.AgentHandler()
-	rt.srv = &http.Server{
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			rt.reqs.Add(1)
-			if reqID, ok := strings.CutPrefix(r.URL.Path, RouteRequests+"/"); ok && r.URL.Query().Get("wait") != "" {
-				rt.waitHookMu.Lock()
-				fn := rt.waitHooks[reqID]
-				delete(rt.waitHooks, reqID)
-				rt.waitHookMu.Unlock()
-				if fn != nil {
-					go fn()
-				}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rt.reqs.Add(1)
+		if reqID, ok := strings.CutPrefix(r.URL.Path, RouteRequests+"/"); ok && r.URL.Query().Get("wait") != "" {
+			rt.waitHookMu.Lock()
+			fn := rt.waitHooks[reqID]
+			delete(rt.waitHooks, reqID)
+			rt.waitHookMu.Unlock()
+			if fn != nil {
+				go fn()
 			}
-			baseHandler.ServeHTTP(w, r)
-		}),
-	}
-	go func() { _ = rt.srv.Serve(tlsLn) }()
-
-	t.Cleanup(func() {
-		_ = rt.srv.Close()
-		_ = mgr.Close()
+		}
+		baseHandler.ServeHTTP(w, r)
 	})
+	t.Cleanup(func() { _ = mgr.Close() })
+	quictest.Serve(t, rawLn, tlsCfg, handler, nil)
 	return rt
 }
 
@@ -1358,10 +1337,12 @@ func TestInitTransportProbeErrorPreservesTypedCause(t *testing.T) {
 		t.Fatalf("first Init: %v", err)
 	}
 
-	// Shut down Baxter so re-Init's mTLS probe fails with a transport dial error (ECONNREFUSED).
+	// Bound the probe ourselves. An unreachable UDP address may silently
+	// discard the handshake rather than reporting a connection refusal.
 	gw.server.Close()
-
-	_, err := Init(t.Context(), InitOptions{
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_, err := Init(ctx, InitOptions{
 		Cwd:    workDir,
 		Getenv: makeMapGetenv(env),
 		Now:    gw.Now,
@@ -1369,8 +1350,8 @@ func TestInitTransportProbeErrorPreservesTypedCause(t *testing.T) {
 	if err == nil {
 		t.Fatal("re-Init with stopped Baxter succeeded, want transport probe error")
 	}
-	if !errors.Is(err, syscall.ECONNREFUSED) {
-		t.Fatalf("re-Init transport probe error = %v; errors.Is(err, syscall.ECONNREFUSED) = false, want true", err)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("re-Init transport probe error = %v, want deadline exceeded", err)
 	}
 }
 
@@ -1401,15 +1382,14 @@ func TestRemovedDiffCredentialCodeUsesGenericError(t *testing.T) {
 // timeout, and no more than a bounded margin beyond it.
 func TestGetLogsAllowsLongTransfer(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC))
-	origHandler := gw.server.Handler
-	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gw.intercept(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if r.URL.Path == RouteLogs {
 			w.Header().Set("Content-Type", "application/x-ndjson")
 			w.Header().Set(enrollproto.LogsTruncatedHeader, "true")
 			_, _ = io.WriteString(w, "{\"msg\":\"a\"}\n")
 			return
 		}
-		origHandler.ServeHTTP(w, r)
+		next.ServeHTTP(w, r)
 	})
 	workDir := t.TempDir()
 	gwDir := filepath.Join(workDir, ".bx")
@@ -1449,8 +1429,7 @@ func TestGetLogsOutlastsControlTimeout(t *testing.T) {
 		last  = "{\"msg\":\"b\"}\n"
 		want  = first + last
 	)
-	origHandler := gw.server.Handler
-	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gw.intercept(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if r.URL.Path == RouteLogs {
 			w.Header().Set("Content-Type", "application/x-ndjson")
 			w.Header().Set("Content-Length", strconv.Itoa(len(want)))
@@ -1464,7 +1443,7 @@ func TestGetLogsOutlastsControlTimeout(t *testing.T) {
 			_, _ = io.WriteString(w, last)
 			return
 		}
-		origHandler.ServeHTTP(w, r)
+		next.ServeHTTP(w, r)
 	})
 	workDir := t.TempDir()
 	gwDir := filepath.Join(workDir, ".bx")
@@ -1492,9 +1471,11 @@ func TestGetLogsOutlastsControlTimeout(t *testing.T) {
 	} else {
 		body, readErr := io.ReadAll(resp.Body)
 		resp.Body.Close()
+		var h3err *http3.Error
+		cancelled := errors.As(readErr, &h3err) && !h3err.Remote && h3err.ErrorCode == http3.ErrCodeRequestCanceled
 		if resp.StatusCode != http.StatusOK || resp.ContentLength != int64(len(want)) ||
 			len(body) == len(want) || !bytes.HasPrefix([]byte(want), body) ||
-			!(errors.Is(readErr, context.DeadlineExceeded) || errors.Is(readErr, io.ErrUnexpectedEOF)) {
+			!(errors.Is(readErr, context.DeadlineExceeded) || errors.Is(readErr, io.ErrUnexpectedEOF) || cancelled) {
 			t.Errorf("control logs response after %v (timeout %v): status %d, Content-Length %d, read %d/%d bytes %q, error %v; want an interrupted HTTP 200 response", time.Since(started), defaultControlTimeout, resp.StatusCode, resp.ContentLength, len(body), len(want), body, readErr)
 		}
 	}

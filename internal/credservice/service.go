@@ -38,7 +38,6 @@ import (
 )
 
 const (
-	sshCertificateTTL           = 15 * time.Minute
 	defaultTerminalRequestGrace = 5 * time.Minute
 	defaultSweeperInterval      = 1 * time.Minute
 
@@ -79,7 +78,6 @@ type memoryCore struct {
 	now               func() time.Time
 	sweeperInterval   time.Duration
 	terminalGrace     time.Duration
-	sshCASigner       ssh.Signer
 	signingSigner     ssh.Signer
 	signingPubKey     string
 	repoResolver      githubpolicy.RepoIdentityResolver
@@ -162,7 +160,7 @@ type sessionState struct {
 	minLeafStart   time.Time
 	maxLeafExpiry  time.Time
 	deadline       time.Time
-	sshUntil       time.Time
+	streams        int
 	expiryTimer    *time.Timer
 
 	id          string
@@ -322,7 +320,7 @@ type grantState struct {
 	// WithOperation).
 	holds int
 
-	// Active signature deliveries by SSH transport (refcounted), closed when
+	// Active signature deliveries by transport (refcounted), closed when
 	// the grant ends so queued signatures cannot flush after revocation.
 	signDeliveries map[io.Closer]int
 	requestCancels map[*context.CancelFunc]struct{}
@@ -410,7 +408,6 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter
 		terminalGrace = defaultTerminalRequestGrace
 	}
 	baseCtx, cancel := context.WithCancel(context.Background())
-	sshCASigner := sshpolicy.ParseCASigner(cfg.SSH.CAKey.Reveal())
 	signingSigner, signingPubKey := sshpolicy.ParseSigningKey(cfg.Signing.Key.Reveal())
 	providerLog := audit.asyncLogger()
 	if repoResolver == nil {
@@ -439,7 +436,6 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter
 		now:               nowFn,
 		sweeperInterval:   sweeperInterval,
 		terminalGrace:     terminalGrace,
-		sshCASigner:       sshCASigner,
 		signingSigner:     signingSigner,
 		signingPubKey:     signingPubKey,
 		cf:                cf,
@@ -1338,7 +1334,7 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 
 	c.pruneIntentsLocked(s, now)
 	c.expireSlotRequestsLocked(s, now)
-	if len(s.grants) != 0 || len(s.pending) != 0 || len(s.intents) != 0 || now.Before(s.sshUntil) {
+	if len(s.grants) != 0 || len(s.pending) != 0 || len(s.intents) != 0 || s.streams > 0 {
 		return true
 	}
 	c.endSlotLocked(s, reasonNoActiveAuthority, now)
@@ -1581,9 +1577,6 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 		}
 	}
 	res.Agent = c.agentCapabilityLocked()
-	if c.sshCASigner != nil {
-		res.SSHCertificateLifetime = sshCertificateTTL.String()
-	}
 	if cfCap != nil {
 		res.Cloudflare = cfCap
 	}
@@ -1614,10 +1607,7 @@ func (c *memoryCore) agentCapabilityLocked() *AgentCapability {
 		return nil
 	}
 	return &AgentCapability{
-		HTTPSOrigin:    a.HTTPSOrigin,
-		SSHHost:        a.SSHHost,
-		SSHPort:        a.EffectiveSSHPort(c.cfg.SSH.Addr),
-		KnownHostsPath: a.KnownHostsPath,
+		HTTPSOrigin: a.HTTPSOrigin,
 	}
 }
 
@@ -1835,18 +1825,18 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 	sessions := make([]SessionView, 0, len(c.sessionsByID))
 	for _, s := range c.sessionsByID {
 		sv := SessionView{
-			PendingRequests:   len(s.pending),
-			StoredSecrets:     c.storedByCreator[s.principal.ID()].count,
-			HasSSHCertificate: now.Before(s.sshUntil),
-			Identity:          enrollmentView(s.principal, s.maxLeafExpiry, c.identityDeadlineLocked(s.principal, now)),
-			AuthorityExpires:  s.deadline,
-			PrincipalID:       s.principal.ID(),
-			ID:                s.id,
-			ShortID:           shortID(s.id),
-			Client:            s.client,
-			CreatedAt:         s.createdAt,
-			LastUsedAt:        s.lastUsedAt.at(),
-			IdleFor:           max(0, now.Sub(s.lastUsedAt.at())),
+			PendingRequests:  len(s.pending),
+			StoredSecrets:    c.storedByCreator[s.principal.ID()].count,
+			ActiveStreams:    s.streams,
+			Identity:         enrollmentView(s.principal, s.maxLeafExpiry, c.identityDeadlineLocked(s.principal, now)),
+			AuthorityExpires: s.deadline,
+			PrincipalID:      s.principal.ID(),
+			ID:               s.id,
+			ShortID:          shortID(s.id),
+			Client:           s.client,
+			CreatedAt:        s.createdAt,
+			LastUsedAt:       s.lastUsedAt.at(),
+			IdleFor:          max(0, now.Sub(s.lastUsedAt.at())),
 		}
 		for _, gid := range s.grantOrder {
 			if g, ok := s.grants[gid]; ok && !g.revoked && !g.isStanding() {

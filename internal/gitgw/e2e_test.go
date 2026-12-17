@@ -3,7 +3,6 @@ package gitgw_test
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,22 +14,22 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusui"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
 type upstreamGitServer struct {
@@ -185,71 +184,56 @@ func snapshotRefs(t *testing.T, barePath string) string {
 	return strings.TrimSpace(runGitMust(t, barePath, nil, "for-each-ref", "--format=%(refname) %(objectname)"))
 }
 
-func writeAgentSSHConfig(t *testing.T, sshAddr string, gwHostPub ssh.PublicKey, agentPrivPEM, agentCertAuth string) (sshConfigPath string) {
-	t.Helper()
-	dir := t.TempDir()
-	host, port, err := net.SplitHostPort(sshAddr)
+// Git runs this process for each operation. The test binary already links
+// the production bx client so it needs no separately installed executable.
+func TestGitQUICClient(t *testing.T) {
+	dir := os.Getenv("TEST_GIT_QUIC_DIR")
+	if dir == "" {
+		return
+	}
+	s, err := gwclient.OpenGatewaySession(t.Context(), gwclient.SessionOptions{Cwd: dir, Getenv: gitClientEnv(dir, os.Getenv("TEST_GIT_QUIC_ORIGIN"))})
 	if err != nil {
-		t.Fatalf("split sshAddr %q: %v", sshAddr, err)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(255)
 	}
-
-	keyPath := filepath.Join(dir, "id_ed25519")
-	certPath := filepath.Join(dir, "id_ed25519-cert.pub")
-	knownHostsPath := filepath.Join(dir, "known_hosts")
-	cfgPath := filepath.Join(dir, "ssh_config")
-
-	if err := os.WriteFile(keyPath, []byte(agentPrivPEM), 0o600); err != nil {
-		t.Fatal(err)
+	status, err := s.RunGitStream(t.Context(), gwclient.SSHExecOptions{
+		Command: os.Args[len(os.Args)-1], SendEnv: map[string]string{"GIT_PROTOCOL": os.Getenv("GIT_PROTOCOL")},
+		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
+	})
+	_ = s.Close()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 	}
-	if err := os.WriteFile(certPath, []byte(agentCertAuth+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	knownHostLine := fmt.Sprintf("[%s]:%s %s\n", host, port, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(gwHostPub))))
-	if err := os.WriteFile(knownHostsPath, []byte(knownHostLine), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	sshCfg := fmt.Sprintf(`Host gateway.internal
-	HostName %s
-	Port %s
-	User git
-	IdentityFile %s
-	CertificateFile %s
-	IdentitiesOnly yes
-	UserKnownHostsFile %s
-	StrictHostKeyChecking yes
-	BatchMode yes
-	KexAlgorithms mlkem768x25519-sha256
-	SendEnv GIT_PROTOCOL
-`, host, port, keyPath, certPath, knownHostsPath)
-	if err := os.WriteFile(cfgPath, []byte(sshCfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return cfgPath
+	os.Exit(status)
 }
 
-func TestGitOverSSHEndToEnd(t *testing.T) {
+func gitClientEnv(dir, origin string) gwclient.GetenvFunc {
+	return func(k string) string {
+		switch k {
+		case gwclient.EnvOrigin:
+			return origin
+		case gwclient.EnvServerCert:
+			return filepath.Join(dir, "server.pem")
+		case gwclient.EnvDir:
+			return filepath.Join(dir, ".bx")
+		}
+		return ""
+	}
+}
+
+func TestGitOverQUICEndToEnd(t *testing.T) {
 	upstream := startUpstreamGitSSHD(t)
 	widgetsBare, widgetsMainOID := seedBareRepo(t, upstream.reposDir, "acme", "widgets", "hello widgets\n")
 	otherBare, _ := seedBareRepo(t, upstream.reposDir, "acme", "other", "hello other\n")
 
-	gwHostPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
-	gwCAPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
 	_, wrongUpstreamHostPub := sshtest.GenerateEd25519KeyPair(t)
 
 	var logBuf sshtest.SyncBuffer
 	log := auditlog.New(&logBuf, 500)
 	uiAuth := &statusui.Auth{}
 
-	const testClientToken = "gwc_gitgw_e2e_test_token_0123456789abcdef"
-
 	cfg := &config.Config{
 		Instance: "gw1",
-		SSH: sshpolicy.SSHConfig{
-			Addr:    "127.0.0.1:0",
-			HostKey: secret.New(gwHostPrivPEM),
-			CAKey:   secret.New(gwCAPrivPEM),
-		},
 		StatusPage: config.StatusPageConfig{
 			Addr:    "127.0.0.1:8444",
 			Cert:    "/tmp/status.crt",
@@ -259,9 +243,6 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		IDP: config.IDPConfig{
 			Issuer:   "https://idp.example.com",
 			ClientID: "gateway-gw1",
-		},
-		Clients: map[string]config.ClientConfig{
-			"test": {TokenHash: config.HashClientToken(testClientToken)},
 		},
 		CredentialGroups: map[string][]string{
 			"github": {
@@ -280,9 +261,10 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(12 * time.Hour))},
 		},
 		GitHub: githubpolicy.GitHubConfig{
-			Token:    secret.New("ghp_test_secret_token"),
-			SSHKey:   secret.New(upstream.privateKey),
-			HostKeys: []string{upstream.hostKey},
+			SSHUpstreamAddr: upstream.addr,
+			Token:           secret.New("ghp_test_secret_token"),
+			SSHKey:          secret.New(upstream.privateKey),
+			HostKeys:        []string{upstream.hostKey},
 			Identity: githubpolicy.GitIdentity{
 				Name:  "Alice Example",
 				Email: "alice@example.com",
@@ -307,7 +289,10 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	statusTS := httptest.NewTLSServer(statuspage.NewHandler(svc, uiAuth, log, "gw1"))
 	defer statusTS.Close()
 
+	var gitConfig atomic.Pointer[githubpolicy.GitHubConfig]
+	gitConfig.Store(&cfg.GitHub)
 	gitHandler, err := gitgw.New(gitgw.Config{
+		LiveConfig:   gitConfig.Load,
 		SSHKeyPEM:    upstream.privateKey,
 		UpstreamAddr: upstream.addr,
 		UpstreamUser: upstream.user,
@@ -318,68 +303,64 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	}
 	defer gitHandler.Close()
 
-	sshSrv, err := sshgw.NewServer(sshgw.Config{
-		HostKeyPEM: gwHostPrivPEM,
-		CAKeyPEM:   gwCAPrivPEM,
-		GitHandler: gitHandler,
-	}, svc, log)
+	sshSrv, err := sshgw.NewRelay(sshgw.Config{GitHandler: gitHandler}, svc, log)
 	if err != nil {
-		t.Fatalf("sshgw.NewServer: %v", err)
+		t.Fatal(err)
 	}
-	sshLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen ssh: %v", err)
-	}
-	sshAddr := sshLn.Addr().String()
-	go func() { _ = sshSrv.Serve(sshLn) }()
 	defer sshSrv.Close()
+	pair, serverPEM := quictest.Certificate(t)
+	serverTLS, err := tlsutil.AgentServerConfig(pair, svc.AgentTLSOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := quictest.Serve(t, quictest.Listen(t), serverTLS, svc.AgentHandler(), sshSrv.ServeQUIC)
+	origin := "https://" + gw.Addr().String()
+	work := t.TempDir()
+	enrolled.WritePrivateFile(t, filepath.Join(work, "server.pem"), serverPEM)
+	getenv := gitClientEnv(work, origin)
+	issued, err := gwclient.Init(t.Context(), gwclient.InitOptions{Cwd: work, Getenv: func(k string) string {
+		if k == gwclient.EnvClientToken {
+			return enrolled.Token
+		}
+		return getenv(k)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := gwclient.OpenGatewaySession(t.Context(), gwclient.SessionOptions{Cwd: work, Getenv: getenv})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
 
 	httpClient := statusTS.Client()
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	uiCookie := statusui.SignIn(t, httpClient, statusTS.URL, uiAuth, idp.User{Sub: "approver-1", Username: "approver-1"})
 
-	request, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token)
-	identity, err := svc.Admit(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	requestAndApprove := func(tb testing.TB, pairs []credservice.PairInput) {
+	requestAndApprove := func(tb testing.TB, pairs []gwclient.PairInput) {
 		tb.Helper()
 		opCtx, opCancel := context.WithTimeout(tb.Context(), 20*time.Second)
 		defer opCancel()
-		reqOut, err := svc.RequestAccess(opCtx, credservice.RequestAccessInput{Identity: identity, Pairs: pairs})
-		if err != nil || reqOut.Status != credservice.RequestPending {
+		reqOut, err := session.SubmitRequest(opCtx, gwclient.RequestSubmissionInput{Pairs: pairs, Defaults: gwclient.RequestDefaults{Lifetime: "default"}})
+		if err != nil || reqOut.Status != gwclient.RequestStatePending {
 			tb.Fatalf("request Git access: %v", err)
 		}
 		statusui.Approve(tb, httpClient, statusTS.URL, uiCookie, reqOut.RequestID)
 	}
-	requestAndApprove(t, []credservice.PairInput{{Permission: "github:issues:write", Target: "acme/widgets"}})
-	agentPrivPEM, agentPubAuth := sshtest.GenerateEd25519KeyPair(t)
-	certCtx, certCancel := context.WithTimeout(t.Context(), 20*time.Second)
-	certOut, err := svc.IssueSSHCertificate(certCtx, identity, agentPubAuth)
-	certCancel()
+	requestAndApprove(t, []gwclient.PairInput{{Permission: "github:issues:write", Target: "acme/widgets"}})
+	view, err := svc.StatusSnapshot(t.Context())
+	if err != nil || len(view.Sessions) != 1 {
+		t.Fatalf("expected one session: %v", err)
+	}
+	sessionID := view.Sessions[0].ID
+	testBin, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	parsedCertPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(certOut.Certificate))
-	if err != nil {
-		t.Fatalf("parse cert: %v", err)
-	}
-	agentCert := parsedCertPub.(*ssh.Certificate)
-	sessionID := agentCert.KeyId
-
-	agentSigner, err := ssh.ParsePrivateKey([]byte(agentPrivPEM))
-	if err != nil {
-		t.Fatal(err)
-	}
-	certSigner, err := ssh.NewCertSigner(agentCert, agentSigner)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	sshCfgPath := writeAgentSSHConfig(t, sshAddr, sshSrv.HostPublicKey(), agentPrivPEM, certOut.Certificate)
 	gitSSHEnv := []string{
-		fmt.Sprintf("GIT_SSH_COMMAND=ssh -F %s", sshCfgPath),
+		"GIT_SSH_COMMAND='" + strings.ReplaceAll(testBin, "'", "'\\''") + "' -test.run=^TestGitQUICClient$ --",
+		"GIT_SSH_VARIANT=ssh", "TEST_GIT_QUIC_DIR=" + work, "TEST_GIT_QUIC_ORIGIN=" + origin,
+		"GORACE=atexit_sleep_ms=0", "QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING=true",
 	}
 
 	// 1. Clone without github:contents:read grant must be refused with exact bx add hint.
@@ -395,7 +376,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	})
 
 	// Grant github:contents:read (expands to all 4 read permissions including github:contents:read) on acme/widgets.
-	requestAndApprove(t, []credservice.PairInput{
+	requestAndApprove(t, []gwclient.PairInput{
 		{Permission: "github:contents:read", Target: "acme/widgets"},
 	})
 
@@ -429,7 +410,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	})
 
 	// Create branch under the identity's typed agent/<name>/ prefix with a commit descending from main.
-	agentBranch := identity.BranchPrefix().String() + "x"
+	agentBranch := "agent/" + issued.Name + "/x"
 	runGitMust(t, cloneDir, nil, "checkout", "-b", agentBranch)
 	if err := os.WriteFile(filepath.Join(cloneDir, "feature.txt"), []byte("v1\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -454,8 +435,8 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	})
 
 	// Grant github:contents:write scoped to this agent's own prefix.
-	requestAndApprove(t, []credservice.PairInput{
-		{Permission: "github:contents:write", Target: "acme/widgets@" + identity.BranchPrefix().String() + "*"},
+	requestAndApprove(t, []gwclient.PairInput{
+		{Permission: "github:contents:write", Target: "acme/widgets@agent/" + issued.Name + "/*"},
 	})
 
 	// 5. Push to agent/<session>/x with github:contents:write lands upstream; fast-forward update also lands.
@@ -570,7 +551,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 
 	// 6b. Push to default branch (main) succeeds under an exact github:contents:write=acme/widgets@main grant.
 	t.Run("push_default_branch_with_exact_grant", func(t *testing.T) {
-		requestAndApprove(t, []credservice.PairInput{
+		requestAndApprove(t, []gwclient.PairInput{
 			{Permission: "github:contents:write", Target: "acme/widgets@main"},
 		})
 
@@ -585,20 +566,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		}
 	})
 
-	// 7. Malformed repo arguments and non-exec SSH requests are refused.
-	t.Run("malformed_commands_and_disallowed_ssh_requests_refused", func(t *testing.T) {
-		client, err := ssh.Dial("tcp", sshAddr, &ssh.ClientConfig{
-			Config:          ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
-			User:            "git",
-			Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
-			HostKeyCallback: ssh.FixedHostKey(sshSrv.HostPublicKey()),
-			Timeout:         5 * time.Second,
-		})
-		if err != nil {
-			t.Fatalf("ssh.Dial git@: %v", err)
-		}
-		defer client.Close()
-
+	t.Run("malformed Git commands are refused", func(t *testing.T) {
 		malformed := []string{
 			"git-upload-pack '../widgets.git'",
 			"git-upload-pack 'acme/../widgets.git'",
@@ -609,49 +577,10 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 			"sh -c 'echo pwned'",
 			"git-upload-archive 'acme/widgets.git'",
 		}
-		for _, cmdStr := range malformed {
-			sess, err := client.NewSession()
-			if err != nil {
-				t.Fatalf("NewSession(%q): %v", cmdStr, err)
+		for _, command := range malformed {
+			if code, err := session.RunGitStream(t.Context(), gwclient.SSHExecOptions{Command: command}); err != nil || code == 0 {
+				t.Errorf("malformed Git command %q: exit %d, error %v", command, code, err)
 			}
-			if err := sess.Run(cmdStr); err == nil {
-				t.Errorf("expected malformed command %q to be refused", cmdStr)
-			}
-			_ = sess.Close()
-		}
-
-		// Shell, PTY, sftp subsystem, non-GIT_PROTOCOL env, and port forwarding must be refused.
-		sShell, err := client.NewSession()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := sShell.Shell(); err == nil {
-			t.Errorf("expected shell on git@ to be refused")
-		}
-		_ = sShell.Close()
-
-		sReq, err := client.NewSession()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := sReq.RequestPty("xterm", 24, 80, ssh.TerminalModes{}); err == nil {
-			t.Errorf("expected pty-req on git@ to be refused")
-		}
-		if err := sReq.Setenv("LD_PRELOAD", "/tmp/evil.so"); err == nil {
-			t.Errorf("expected non-GIT_PROTOCOL env on git@ to be refused")
-		}
-		if err := sReq.RequestSubsystem("sftp"); err == nil {
-			t.Errorf("expected sftp subsystem on git@ to be refused")
-		}
-		_ = sReq.Close()
-
-		if fwdConn, err := client.Dial("tcp", "127.0.0.1:80"); err == nil {
-			_ = fwdConn.Close()
-			t.Errorf("expected local port forwarding on git@ to be refused")
-		}
-		if fwdLn, err := client.Listen("tcp", "127.0.0.1:0"); err == nil {
-			_ = fwdLn.Close()
-			t.Errorf("expected remote port forwarding on git@ to be refused")
 		}
 	})
 
@@ -697,40 +626,15 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 
 	// 9. Pinned upstream host key mismatch is refused with a log correlation id.
 	t.Run("mismatched_upstream_host_key_refused", func(t *testing.T) {
-		badGitHandler, err := gitgw.New(gitgw.Config{
-			SSHKeyPEM:    upstream.privateKey,
-			UpstreamAddr: upstream.addr,
-			UpstreamUser: upstream.user,
-			HostKeys:     []string{wrongUpstreamHostPub},
-		}, svc, log)
-		if err != nil {
-			t.Fatalf("gitgw.New bad host key: %v", err)
-		}
-		defer badGitHandler.Close()
-
-		badSSHSrv, err := sshgw.NewServer(sshgw.Config{
-			HostKeyPEM: gwHostPrivPEM,
-			CAKeyPEM:   gwCAPrivPEM,
-			GitHandler: badGitHandler,
-		}, svc, log)
-		if err != nil {
-			t.Fatal(err)
-		}
-		badLn, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		go func() { _ = badSSHSrv.Serve(badLn) }()
-		defer badSSHSrv.Close()
-
+		bad := cfg.GitHub
+		bad.HostKeys = []string{wrongUpstreamHostPub}
+		gitConfig.Store(&bad)
 		// Re-grant github:contents:read so auth passes and upstream host key check is reached.
-		requestAndApprove(t, []credservice.PairInput{
+		requestAndApprove(t, []gwclient.PairInput{
 			{Permission: "github:contents:read", Target: "acme/widgets"},
 		})
 
-		badCfgPath := writeAgentSSHConfig(t, badLn.Addr().String(), badSSHSrv.HostPublicKey(), agentPrivPEM, certOut.Certificate)
-		badEnv := []string{fmt.Sprintf("GIT_SSH_COMMAND=ssh -F %s", badCfgPath)}
-		out, err := runGit("", badEnv, "clone", "git@gateway.internal:acme/widgets.git", filepath.Join(t.TempDir(), "bad-hostkey"))
+		out, err := runGit("", gitSSHEnv, "clone", "git@gateway.internal:acme/widgets.git", filepath.Join(t.TempDir(), "bad-hostkey"))
 		if err == nil {
 			t.Fatalf("expected clone with mismatched upstream host key to fail, got:\n%s", out)
 		}
@@ -763,11 +667,8 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	}
 	for _, secret := range []string{
 		"BEGIN OPENSSH PRIVATE KEY",
-		gwHostPrivPEM,
-		gwCAPrivPEM,
 		upstream.privateKey,
-		agentPrivPEM,
-		testClientToken,
+		enrolled.Token,
 		"ghp_test_secret_token",
 	} {
 		if strings.Contains(logs, secret) {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
+	"github.com/rot256/agent-oidc-gateway/internal/localproxy"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -167,7 +168,7 @@ func GitHubProxyEnvironment(p *ghproxy.Invocation, program string, env []string)
 	out, err := AppendGitConfigEnv(env, []GitConfigEntry{
 		{Key: "http.https://github.com/.proxy", Value: p.URL},
 		{Key: "http.https://github.com/.proxyAuthMethod", Value: "basic"},
-		{Key: "http.https://github.com/.sslCAInfo", Value: ghproxy.ChildCAPath},
+		{Key: "http.https://github.com/.sslCAInfo", Value: localproxy.ChildCAPath},
 		// Avoid delivering the short-lived proxy password to Git's
 		// configured credential helpers, including persistent stores.
 		{Key: "credential.http://" + proxyURL.Host + ".helper", Value: ""},
@@ -183,7 +184,7 @@ func GitHubProxyEnvironment(p *ghproxy.Invocation, program string, env []string)
 	// owns the configuration and files used by native gh commands.
 	out = unsetEnvVars(out, "https_proxy", "http_proxy", "all_proxy", "no_proxy", "NO_PROXY", "ALL_PROXY")
 	for key, val := range map[string]string{
-		"HTTPS_PROXY": p.URL, "HTTP_PROXY": p.URL, "SSL_CERT_FILE": ghproxy.ChildCAPath, "SSL_CERT_DIR": os.DevNull,
+		"HTTPS_PROXY": p.URL, "HTTP_PROXY": p.URL, "SSL_CERT_FILE": localproxy.ChildCAPath, "SSL_CERT_DIR": os.DevNull,
 		"GH_TOKEN": ghproxy.PlaceholderToken,
 	} {
 		out = setEnvVar(out, key, val)

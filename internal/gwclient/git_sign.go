@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
 
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/gitident"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -907,29 +909,9 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 		}
 	}
 
-	ep, err := ResolveSSHEndpoint(caps, "", 0, sessOpts.Getenv)
-	if err != nil {
-		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
-	}
-
-	client, err := DialGatewaySSH(ctx, sess, "sign", ep, "tcp", 0)
-	if err != nil {
-		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
-	}
-	stopClient := context.AfterFunc(ctx, func() { _ = client.Close() })
-	defer func() {
-		stopClient()
-		_ = client.Close()
-	}()
-
 	sigOut := &boundedBuffer{limit: sshpolicy.MaxSSHSIGArmorBytes}
 	errOut := &boundedBuffer{limit: maxSignStderrBytes}
-	code, err := RunSSHExec(ctx, client, SSHExecRequest{
-		Command: signCmd,
-		Stdin:   bytes.NewReader(payload),
-		Stdout:  sigOut,
-		Stderr:  errOut,
-	})
+	code, err := sess.RunSignCommand(ctx, signCmd, bytes.NewReader(payload), sigOut, errOut)
 	if err != nil {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
 	}
@@ -957,6 +939,70 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
 	}
 	return SignHelperResult{Action: SignHelperActionDone, ExitCode: 0}, nil
+}
+
+// RunSignCommand sends just the unsigned Git object on the enrolled HTTP/3
+// connection. Both the Git helper and an explicit sign@ invocation use it.
+func (s *GatewaySession) RunSignCommand(ctx context.Context, command string, payload io.Reader, stdout, stderr io.Writer) (int, error) {
+	var route string
+	switch command {
+	case "sign":
+		route = sshpolicy.RouteSignCommit
+	case "sign-tag":
+		route = sshpolicy.RouteSignTag
+	default:
+		fmt.Fprintln(stderr, "Baxter: expected sign or sign-tag")
+		return int(sshpolicy.SignExitRefused), nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.Endpoint.Origin.Canonical+route, io.LimitReader(payload, sshpolicy.MaxSignPayloadBytes+1))
+	if err != nil {
+		return 1, err
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := s.doRequest(s.HTTPClient, req)
+	if err != nil {
+		return 1, err
+	}
+	defer resp.Body.Close()
+	data, err := readBoundedGatewayResponse(resp, sshpolicy.MaxSSHSIGArmorBytes)
+	if err == nil {
+		_, err = stdout.Write(data)
+		return 0, err
+	}
+	var remote *RemoteAPIError
+	if !errors.As(err, &remote) {
+		return 1, err
+	}
+	var code sshpolicy.SignExit
+	var message string
+	switch remote.Code {
+	case errcode.GrantMissing:
+		code = sshpolicy.SignExitGrantMissing
+		permission := sshpolicy.PermSignCommit
+		if command == "sign-tag" {
+			permission = sshpolicy.PermSignTag
+		}
+		message = fmt.Sprintf("missing %s. Run bx add '%s'", permission, permission)
+	case errcode.LimitReached, errcode.RateLimited:
+		code = sshpolicy.SignExitRateLimited
+		if remote.RetryAfter > 0 {
+			message = fmt.Sprintf("rate limited, retry after %d s", remote.RetryAfter)
+		}
+	case errcode.SigningIdentityMismatch:
+		code = sshpolicy.SignExitIdentityMismatch
+		message = "Git object does not match configured commit identity"
+	case errcode.SigningNotConfigured:
+		code = sshpolicy.SignExitNotConfigured
+	case errcode.InvalidInput, errcode.BodyTooLarge:
+		code = sshpolicy.SignExitInvalidPayload
+	default:
+		return 1, err
+	}
+	if message == "" {
+		message = FormatClientError(remote)
+	}
+	fmt.Fprintln(stderr, "Baxter:", message)
+	return int(code), nil
 }
 
 type signFailureContext struct {

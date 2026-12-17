@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net"
 	"reflect"
+
+	"github.com/quic-go/quic-go"
 )
 
 // tlsAlertType is crypto/tls's unexported type for an alert the peer sent.
@@ -17,6 +19,11 @@ var tlsAlertType = func() reflect.Type {
 
 // PeerAlert returns the TLS alert the peer sent, if err reports one.
 func PeerAlert(err error) (tls.AlertError, bool) {
+	// RFC 9001 section 4.8 encodes TLS alerts as CRYPTO_ERROR + alert.
+	// Only peer errors count as a rejection of our enrollment.
+	if e, ok := errors.AsType[*quic.TransportError](err); ok && e.Remote && e.ErrorCode >= 0x100 && e.ErrorCode <= 0x1ff {
+		return tls.AlertError(e.ErrorCode - 0x100), true
+	}
 	var opErr *net.OpError
 	if !errors.As(err, &opErr) || opErr.Err == nil {
 		return 0, false

@@ -217,26 +217,6 @@ func TestFormatClientErrorPreservesConfigAndEnvGuidance(t *testing.T) {
 			wantSub:   "BX_SSH_HOST is invalid",
 			forbidSub: "bad host name",
 		},
-		{
-			name: "ssh_known_hosts_missing",
-			err: func() error {
-				_, err := ResolveSSHEndpoint(CapabilitiesResponse{
-					Agent: &AgentCapability{SSHHost: "ssh.gw.example", SSHPort: 2222},
-				}, "", 0, emptyEnv)
-				return err
-			},
-			wantSub: "no SSH known_hosts file configured; set BX_KNOWN_HOSTS_FILE",
-		},
-		{
-			name: "ssh_host_mismatch",
-			err: func() error {
-				_, err := ResolveSSHEndpoint(CapabilitiesResponse{
-					Agent: &AgentCapability{SSHHost: "ssh.gw.example", SSHPort: 2222, KnownHostsPath: "/etc/gw/known_hosts"},
-				}, "other.example", 0, emptyEnv)
-				return err
-			},
-			wantSub: "BX_SSH_HOST",
-		},
 	}
 
 	for _, tc := range cases {

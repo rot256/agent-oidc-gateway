@@ -242,11 +242,6 @@ func loadRealGitHubEnv(getenv func(string) string) (cfg realGitHubEnvConfig, opt
 
 type realGitHubGatewayParams struct {
 	lifecycle       lifecycle
-	sshAddr         string
-	sshPort         int
-	knownHostsPath  string
-	gwHostPrivPEM   string
-	gwCAPrivPEM     string
 	signingKeyPEM   string
 	githubToken     string
 	githubSSHKey    string
@@ -313,14 +308,7 @@ listen: {addr: %q, cert: %q, key: %q}
 status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent:
   https-origin: %q
-  ssh-host: 127.0.0.1
-  ssh-port: %d
-  known-hosts-path: %q
 lifetimes: {idle: 15m}
-ssh:
-  addr: %q
-  host-key: %q
-  ca-key: %q
 signing:
   key: %q
 github:
@@ -348,8 +336,7 @@ clients:
 `,
 		strings.TrimPrefix(p.lifecycle.agentOrigin, "https://"), p.lifecycle.pki.leafCertFn, p.lifecycle.pki.leafKeyFn,
 		strings.TrimPrefix(p.lifecycle.uiOrigin, "https://"), p.lifecycle.pki.leafCertFn, p.lifecycle.pki.leafKeyFn, p.lifecycle.uiOrigin,
-		p.lifecycle.agentOrigin, p.sshPort, p.knownHostsPath,
-		p.sshAddr, p.gwHostPrivPEM, p.gwCAPrivPEM,
+		p.lifecycle.agentOrigin,
 		p.signingKeyPEM,
 		p.githubToken, extraGitHubLines.String(), p.githubSSHKey,
 		hostKeysYAML.String(), p.commitName, p.commitEmail,
@@ -888,21 +875,12 @@ func checkRealGitHubConfig(t *testing.T) {
 	root := t.TempDir()
 	pki := newE2EPKI(t, root)
 	f := newLifecycle(t, pki)
-	gwHost := makeSSHKeyPair(t)
-	gwCA := makeSSHKeyPair(t)
 	signKey := makeSSHKeyPair(t)
 	upKey := makeSSHKeyPair(t)
 	ca := enrolled.Namespace(t, time.Now())
-	khPath := filepath.Join(root, "known_hosts")
-	enrolled.WritePrivateFile(t, khPath, []byte(fmt.Sprintf("[127.0.0.1]:2222 %s\n", gwHost.pubAuth)))
 
 	plainYAML := renderRealGitHubGatewayConfig(realGitHubGatewayParams{
 		lifecycle:      f,
-		sshAddr:        "127.0.0.1:2222",
-		sshPort:        2222,
-		knownHostsPath: khPath,
-		gwHostPrivPEM:  gwHost.privPEM,
-		gwCAPrivPEM:    gwCA.privPEM,
 		signingKeyPEM:  signKey.privPEM,
 		githubToken:    "ghp_offline_config_check_only",
 		githubSSHKey:   upKey.privPEM,
@@ -1319,16 +1297,8 @@ func canaryTestConfig(t *testing.T) *config.Config {
 	root := t.TempDir()
 	pki := newE2EPKI(t, root)
 	f := newLifecycle(t, pki)
-	gwHost := makeSSHKeyPair(t)
-	khPath := filepath.Join(root, "known_hosts")
-	enrolled.WritePrivateFile(t, khPath, []byte(fmt.Sprintf("[127.0.0.1]:2222 %s\n", gwHost.pubAuth)))
 	cfg, err := config.ParseStrict([]byte(renderRealGitHubGatewayConfig(realGitHubGatewayParams{
 		lifecycle:      f,
-		sshAddr:        "127.0.0.1:2222",
-		sshPort:        2222,
-		knownHostsPath: khPath,
-		gwHostPrivPEM:  gwHost.privPEM,
-		gwCAPrivPEM:    makeSSHKeyPair(t).privPEM,
 		signingKeyPEM:  makeSSHKeyPair(t).privPEM,
 		githubToken:    "ghp_offline_config_check_only",
 		githubSSHKey:   makeSSHKeyPair(t).privPEM,

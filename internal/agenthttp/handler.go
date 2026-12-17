@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
@@ -73,24 +72,6 @@ func (h *Handler) StopTokenScopeChecks(ctx context.Context) {
 	h.github.StopTokenScopeChecksContext(ctx)
 }
 
-// NewServer applies the production defaults for the agent listener. Authorized
-// data routes replace the control deadlines with their authority deadline.
-func NewServer(h *Handler) *http.Server {
-	var log *auditlog.Logger
-	if h != nil {
-		log = h.log
-	}
-	return &http.Server{
-		Handler:           h,
-		ErrorLog:          log.HTTPServerErrorLogger("agent"),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       2 * time.Minute,
-		MaxHeaderBytes:    64 << 10,
-	}
-}
-
 func (h *Handler) writeProxyUnavailable(w http.ResponseWriter) bool {
 	if h.svc == nil {
 		return false
@@ -126,19 +107,25 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Match the prefix without ServeMux's cleaning redirects so the proxies
 	// validate the original escaped URL.
 	w.Header().Set("Cache-Control", "no-store")
-	switch p := r.URL.Path; {
-	case strings.HasPrefix(p, "/fwd/"):
+	p := r.URL.Path
+	forward := strings.HasPrefix(p, "/fwd/")
+	hetzner := strings.HasPrefix(p, "/hcloud/") || strings.HasPrefix(p, "/hetzner/")
+	if forward || hetzner {
 		if h.writeProxyUnavailable(w) {
 			return
 		}
+		authenticated, ok := h.svc.AdmitForwarding(w, r)
+		if !ok {
+			return
+		}
+		r = authenticated
+	}
+	switch {
+	case forward:
 		h.forward.ServeHTTP(w, r)
-	case strings.HasPrefix(p, "/hcloud/"), strings.HasPrefix(p, "/hetzner/"):
-		if h.writeProxyUnavailable(w) {
-			return
-		}
-		// Apply MaxBytesReader with the server's unwrapped ResponseWriter so
-		// net/http's requestTooLarge hook prevents draining past cap+1 and
-		// closes the connection promptly on HTTP/1.1 chunked uploads.
+	case hetzner:
+		// Stop reading an oversized stream at limit+1 without waiting
+		// for its sender to finish or closing unrelated requests.
 		if r.Body != nil && r.Body != http.NoBody {
 			r.Body = http.MaxBytesReader(origW, r.Body, h.hetzner.RequestBodyLimit())
 		}

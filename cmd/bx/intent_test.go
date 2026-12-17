@@ -3,23 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
 	"io"
-	"math/big"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
@@ -54,43 +48,14 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srvKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srvTmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(77),
-		Subject:      pkix.Name{CommonName: "127.0.0.1"},
-		NotBefore:    baseNow.Add(-time.Hour),
-		NotAfter:     baseNow.Add(24 * time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-	}
-	srvDER, err := x509.CreateCertificate(rand.Reader, srvTmpl, srvTmpl, srvKey.Public(), srvKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srvCertPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srvDER})
-	keyDER, err := x509.MarshalECPrivateKey(srvKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srvKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-	srvTLSCert, err := tls.X509KeyPair(srvCertPEM, srvKeyPEM)
-	if err != nil {
-		t.Fatal(err)
-	}
+	srvTLSCert, srvCertPEM := quictest.Certificate(t)
 	pinFile := filepath.Join(dir, "server.crt")
 	if err := os.WriteFile(pinFile, srvCertPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	origin := "https://" + rawLn.Addr().String()
+	rawLn := quictest.Listen(t)
+	origin := "https://" + rawLn.LocalAddr().String()
 	token := enrolled.Token
 	minConf := 0.85
 	cfg := &config.Config{
@@ -161,9 +126,7 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 		_ = rawLn.Close()
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: mgr.AgentHandler()}
-	go func() { _ = srv.Serve(tls.NewListener(rawLn, tlsCfg)) }()
-	defer srv.Close()
+	quictest.Serve(t, rawLn, tlsCfg, mgr.AgentHandler(), nil)
 
 	work := t.TempDir()
 	envMap := map[string]string{
@@ -397,33 +360,7 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 func TestBXIntentNoAutoRulesNotice(t *testing.T) {
 	baseNow := time.Now().UTC().Truncate(time.Second)
 	dir := t.TempDir()
-	srvKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srvTmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(78),
-		Subject:      pkix.Name{CommonName: "127.0.0.1"},
-		NotBefore:    baseNow.Add(-time.Hour),
-		NotAfter:     baseNow.Add(24 * time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-	}
-	srvDER, err := x509.CreateCertificate(rand.Reader, srvTmpl, srvTmpl, srvKey.Public(), srvKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srvCertPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srvDER})
-	keyDER, err := x509.MarshalECPrivateKey(srvKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srvKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-	srvTLSCert, err := tls.X509KeyPair(srvCertPEM, srvKeyPEM)
-	if err != nil {
-		t.Fatal(err)
-	}
+	srvTLSCert, srvCertPEM := quictest.Certificate(t)
 	pinFile := filepath.Join(dir, "server.crt")
 	if err := os.WriteFile(pinFile, srvCertPEM, 0o600); err != nil {
 		t.Fatal(err)
@@ -432,11 +369,8 @@ func TestBXIntentNoAutoRulesNotice(t *testing.T) {
 	// Server with NO auto rules configured for this client:
 	// Capabilities reports has_auto_rules=false, bx intent prints the clear no-auto notice
 	// and still attempts submission (which the server rejects with permission_denied).
-	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	origin := "https://" + rawLn.Addr().String()
+	rawLn := quictest.Listen(t)
+	origin := "https://" + rawLn.LocalAddr().String()
 	cfg := &config.Config{
 		Instance: "gw1",
 		StatusPage: config.StatusPageConfig{
@@ -471,17 +405,15 @@ func TestBXIntentNoAutoRulesNotice(t *testing.T) {
 		t.Fatal(err)
 	}
 	agentHandler := mgr.AgentHandler()
-	var postIntentCalls int
+	var postIntentCalls atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/gw/v1/intents" && r.Method == http.MethodPost {
-			postIntentCalls++
+			postIntentCalls.Add(1)
 		}
 		agentHandler.ServeHTTP(w, r)
 	})
-	server := &http.Server{Handler: mux}
-	go func() { _ = server.Serve(tls.NewListener(rawLn, tlsCfg)) }()
-	t.Cleanup(func() { _ = server.Close() })
+	quictest.Serve(t, rawLn, tlsCfg, mux, nil)
 
 	work := filepath.Join(dir, "work")
 	if err := os.Mkdir(work, 0o700); err != nil {
@@ -508,8 +440,8 @@ func TestBXIntentNoAutoRulesNotice(t *testing.T) {
 		t.Fatalf("bx init: code=%d err=%q", code, errOut)
 	}
 	code, out, errOut := execBX("intent", "Fix unit tests in acme/app")
-	if postIntentCalls != 1 {
-		t.Fatalf("POST /gw/v1/intents calls = %d, want 1 (bx intent must still submit)", postIntentCalls)
+	if n := postIntentCalls.Load(); n != 1 {
+		t.Fatalf("POST /gw/v1/intents calls = %d, want 1 (bx intent must still submit)", n)
 	}
 	if code != exitError {
 		t.Fatalf("bx intent without auto rules: code=%d out=%q err=%q, want exitError", code, out, errOut)

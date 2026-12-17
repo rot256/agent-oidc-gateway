@@ -18,7 +18,9 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 )
 
@@ -28,7 +30,6 @@ import (
 // exit status is 255, as ssh's own connection errors. Baxter log line
 // with that log id keeps the underlying error.
 func TestBoxUpstreamFailureReported(t *testing.T) {
-	const boxAddr = "192.0.2.7:2222"
 	for _, tc := range []struct {
 		name string
 		// wrongHostKey pins a host key the box does not have; wrongAcctKey
@@ -40,13 +41,13 @@ func TestBoxUpstreamFailureReported(t *testing.T) {
 		// slowLogin makes the box answer the login only after the
 		// Baxter's dial timeout.
 		slowLogin bool
-		dial      func(box *pipeListener) (net.Conn, error)
+		dial      func() (net.Conn, error)
 		want      string
 		stage     string
 	}{
 		{
 			name:  "dial",
-			dial:  func(*pipeListener) (net.Conn, error) { return nil, errors.New("connect: connection refused") },
+			dial:  func() (net.Conn, error) { return nil, errors.New("connect: connection refused") },
 			want:  "Baxter: could not connect to box " + concBox + ": the box is unreachable",
 			stage: "dial",
 		},
@@ -76,7 +77,7 @@ func TestBoxUpstreamFailureReported(t *testing.T) {
 		},
 		{
 			name: "other",
-			dial: func(*pipeListener) (net.Conn, error) {
+			dial: func() (net.Conn, error) {
 				// A connection that closes before the SSH handshake.
 				srv, client := net.Pipe()
 				_ = srv.Close()
@@ -87,12 +88,14 @@ func TestBoxUpstreamFailureReported(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			hostPEM, _ := sshtest.GenerateEd25519KeyPair(t)
-			caPEM, _ := sshtest.GenerateEd25519KeyPair(t)
-			boxHostPEM, boxHostKey := sshtest.GenerateEd25519KeyPair(t)
-			acctPEM, acctPubAuth := sshtest.GenerateEd25519KeyPair(t)
-			signPEM, _ := sshtest.GenerateEd25519KeyPair(t)
-			pinned, gwAcctPEM := boxHostKey, acctPEM
+			target := startFakeTarget(t)
+			pinned, gwAcctPEM := target.hostKeyAuth, target.acctPrivPEM
+			addr := target.addr()
+			if tc.slowLogin {
+				var host string
+				host, pinned = sshtest.GenerateEd25519KeyPair(t)
+				addr = startSlowLoginBox(t, host)
+			}
 			if tc.wrongHostKey {
 				_, pinned = sshtest.GenerateEd25519KeyPair(t)
 			}
@@ -110,7 +113,7 @@ func TestBoxUpstreamFailureReported(t *testing.T) {
 				}
 				pinned = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))
 			}
-			cfg := concConfig(hostPEM, caPEM, signPEM, boxAddr, pinned, gwAcctPEM, time.Hour)
+			cfg := concConfig(addr, pinned, gwAcctPEM, time.Hour)
 			var logBuf sshtest.SyncBuffer
 			log := auditlog.New(&logBuf, 100)
 			svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log)
@@ -122,69 +125,34 @@ func TestBoxUpstreamFailureReported(t *testing.T) {
 			if tc.slowLogin {
 				dialTimeout = 500 * time.Millisecond
 			}
-			srv, err := sshgw.NewServer(sshgw.Config{HostKeyPEM: hostPEM, CAKeyPEM: caPEM, DialTimeout: dialTimeout}, svc, log)
+			srv, err := sshgw.NewRelay(sshgw.Config{DialTimeout: dialTimeout}, svc, log)
 			if err != nil {
 				t.Fatal(err)
 			}
-			boxLn, execStarted, _, closeBox := startPipeBox(t, boxHostPEM, acctPubAuth)
-			defer closeBox()
-			var slowAddr string
-			if tc.slowLogin {
-				slowAddr = startSlowLoginBox(t, boxHostPEM)
+			defer srv.Close()
+			if tc.dial != nil {
+				srv.SetDialContextForTest(func(context.Context, string, string) (net.Conn, error) { return tc.dial() })
 			}
-			srv.SetDialContextForTest(func(ctx context.Context, network, _ string) (net.Conn, error) {
-				switch {
-				case tc.dial != nil:
-					return tc.dial(boxLn)
-				case tc.slowLogin:
-					return (&net.Dialer{}).DialContext(ctx, network, slowAddr)
-				}
-				return boxLn.dial()
-			})
-			ln := newPipeListener()
-			serveDone := make(chan error, 1)
-			go func() { serveDone <- srv.Serve(ln) }()
-			defer func() {
-				_ = srv.Close()
-				<-serveDone
-			}()
-
-			sess, _ := newConcSession(t, svc)
-			raw, err := ln.dial()
+			start := quictest.SSH(t, svc.AgentTLSOptions(), srv.ServeQUIC)
+			key, _ := allowBox(t, svc, "exec")
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			ch, err := start(ctx, key, sshwire.Open{Operation: "exec", Box: concBox, Account: concAccount, Command: "touch ran"})
 			if err != nil {
 				t.Fatal(err)
 			}
-			c, chans, reqs, err := ssh.NewClientConn(raw, "pipe", &ssh.ClientConfig{
-				Config:          ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
-				User:            concBox + "+" + concAccount,
-				Auth:            []ssh.AuthMethod{ssh.PublicKeys(sess.signer)},
-				HostKeyCallback: ssh.FixedHostKey(srv.HostPublicKey()),
-			})
-			if err != nil {
-				t.Fatalf("handshake: %v", err)
-			}
-			client := ssh.NewClient(c, chans, reqs)
-			defer client.Close()
-			s, err := client.NewSession()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer s.Close()
+			defer ch.Close()
 			var stdout, stderr bytes.Buffer
-			s.Stdout, s.Stderr = &stdout, &stderr
-			err = s.Run("touch ran")
-			var exitErr *ssh.ExitError
-			if !errors.As(err, &exitErr) || exitErr.ExitStatus() != 255 {
-				t.Fatalf("exec: %v (stderr %q), want exit status 255", err, stderr.String())
+			res, err := ch.Receive(&stdout, &stderr, nil)
+			if err != nil || !bytes.Equal(res.Payload, sshwire.ExitStatusPayload(255)) {
+				t.Fatalf("exec: %v, %v (stderr %q), want exit status 255", res, err, stderr.String())
 			}
 			m := regexp.MustCompile(`^(.*) \(log ([0-9a-f]{8})\)\n$`).FindStringSubmatch(stderr.String())
 			if m == nil || m[1] != tc.want || stdout.Len() != 0 {
 				t.Fatalf("stdout %q, stderr %q; want stderr %q (log <id>)", stdout.String(), stderr.String(), tc.want)
 			}
-			select {
-			case <-execStarted:
+			if target.commands.Load() != 0 {
 				t.Fatal("the command ran on the box")
-			default:
 			}
 
 			var line string

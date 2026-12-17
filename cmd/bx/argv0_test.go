@@ -358,9 +358,9 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gitLink, "status"); code != 0 {
 		t.Fatalf("git symlink status failed: code=%d err=%q", code, errOut)
 	}
-	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("git symlink status contacted Baxter: caps=%d mints=%d dials=%d",
-			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.capsHits.Load() != 0 || sg.signHits.Load() != 0 {
+		t.Fatalf("git symlink status contacted Baxter: caps=%d signatures=%d",
+			sg.capsHits.Load(), sg.signHits.Load())
 	}
 
 	// Commit via the `git` symlink: gpg.ssh.program must resolve to gw (not the
@@ -385,9 +385,9 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("git symlink verify-commit failed: code=%d out=%q err=%q", code, out, errOut)
 	}
-	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("verify-commit via git symlink unexpectedly contacted SSH Baxter: mints=%d dials=%d",
-			sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.signHits.Load() != 0 {
+		t.Fatalf("verify-commit via git symlink unexpectedly contacted Baxter: signatures=%d",
+			sg.signHits.Load())
 	}
 
 	// Direct `gw -Y` passthrough still matches native ssh-keygen.

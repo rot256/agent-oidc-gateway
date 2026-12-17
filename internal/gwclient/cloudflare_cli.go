@@ -10,6 +10,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/localproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
@@ -189,7 +190,7 @@ func CloudflareNoRoute() CloudflareWiring {
 // write the CA file are local errors and are returned as they are. A
 // BX_CLOUDFLARE_GRANT Baxter refuses as a target for its scope is an
 // ErrCloudflareUsage error with Baxter's reason.
-func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiring, error) {
+func (relay *ToolRelay) PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiring, error) {
 	getenv := defaultGetenv(opts.Getenv)
 	selected := getenv(EnvCloudflareGrant)
 	if selected != "" {
@@ -202,9 +203,6 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 	opts.checkWorkspace = func(w *Workspace) error {
 		if _, err := w.CurrentGenerationID(); err != nil {
 			return err
-		}
-		if getenv(EnvServiceCAFile) == "" {
-			return ErrCloudflareOffline
 		}
 		return nil
 	}
@@ -223,7 +221,7 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 	if caps.Cloudflare == nil {
 		return CloudflareWiring{}, ErrCloudflareNotConfigured
 	}
-	baseURL, err := cloudflareBaseURL(s.Endpoint.Origin.Canonical, caps.Cloudflare)
+	path, err := cloudflareBaseURL("", caps.Cloudflare)
 	if err != nil {
 		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, err)
 	}
@@ -231,17 +229,21 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 	if err != nil {
 		return CloudflareWiring{}, err
 	}
-	caFile, err := s.publishServiceCA(ctx, caBundle)
+	origin, err := relay.start(ctx, s, caBundle)
 	if err != nil {
 		return CloudflareWiring{}, err
 	}
-	w := CloudflareWiring{baseURL: baseURL, token: secret.New(CloudflareNoGrantToken), caFile: caFile}
+	w := CloudflareWiring{baseURL: origin + path, caFile: localproxy.ChildCAPath}
+	noGrant := func() (CloudflareWiring, error) {
+		w.token = relay.bind(secret.New(CloudflareNoGrantToken), path)
+		return w, nil
+	}
 	grant, ok, err := selectCloudflareGrant(selected, caps.LiveGrants, caps.Standing, s.now())
 	if err != nil {
 		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, err)
 	}
 	if !ok {
-		return w, nil
+		return noGrant()
 	}
 	sel, err := parseForwardSelector("cloudflare", grant.String())
 	if err != nil {
@@ -255,7 +257,7 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 		if err := s.Workspace.verifyPathMatchesOpenFDLocked(); err != nil {
 			return CloudflareWiring{}, err
 		}
-		return w, nil
+		return noGrant()
 	case selected != "" && errors.As(err, &remote):
 		if reason, ok := remote.invalidTarget(); ok {
 			// A wildcard standing rule covers the selection, but the
@@ -270,7 +272,7 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 	if err := s.Workspace.verifyPathMatchesOpenFDLocked(); err != nil {
 		return CloudflareWiring{}, err
 	}
-	w.token = b.Token
+	w.token = relay.bind(b.Token, path)
 	return w, nil
 }
 

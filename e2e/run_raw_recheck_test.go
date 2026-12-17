@@ -49,9 +49,8 @@ func TestIntegrationRunRawAWSRecheckNotice(t *testing.T) {
 				SessionPolicy:     `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}`,
 			}},
 		}
-	}, func(s *http.Server) {
-		next := s.Handler
-		s.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/gw/v1/raw/redeem" {
 				next.ServeHTTP(w, r)
 				return

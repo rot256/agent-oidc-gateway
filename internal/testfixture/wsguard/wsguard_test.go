@@ -19,13 +19,13 @@ import (
 func TestStripEnvRemovesGitAndClientEnv(t *testing.T) {
 	for _, kv := range []string{"GIT_DIR=/caller/.git", "GIT_WORK_TREE=/caller", "GIT_INDEX_FILE=/caller/index",
 		"GIT_CONFIG_GLOBAL=/caller/gitconfig", "GIT_CONFIG_COUNT=1", "GIT_CEILING_DIRECTORIES=/caller",
-		"BX_DIR=/caller/.bx", "BX_KNOWN_HOSTS_FILE=/caller/known_hosts", "GW_SSH_ORACLE=/oracle/ssh"} {
+		"BX_DIR=/caller/.bx", "BX_SSH_HOST=alias", "GW_SSH_ORACLE=/oracle/ssh"} {
 		name, value, _ := strings.Cut(kv, "=")
 		t.Setenv(name, value)
 	}
 	StripEnv()
 	for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT",
-		"GIT_CEILING_DIRECTORIES", "BX_DIR", "BX_KNOWN_HOSTS_FILE"} {
+		"GIT_CEILING_DIRECTORIES", "BX_DIR", "BX_SSH_HOST"} {
 		if v, ok := os.LookupEnv(name); ok {
 			t.Errorf("%s=%q survived", name, v)
 		}

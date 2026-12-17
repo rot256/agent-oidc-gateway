@@ -8,18 +8,19 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/ssh"
+	"errors"
+
+	"github.com/quic-go/quic-go"
+	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 )
 
 // opCtxAuth wraps an authorizer, recording the context of the operation's
@@ -51,28 +52,16 @@ func (a *opCtxAuth) cancelled() bool {
 // rejects) is held until the agent's session has ended, so whatever the
 // cancelled relay sends meanwhile reaches the agent. A close that comes
 // first goes through at once.
-//
-// With duringClose set, the first close instead runs duringClose and is
-// held whatever the order, until the agent's session has ended or 2 s, so
-// another closer runs while this close is still in progress.
 type lateCloseConn struct {
 	net.Conn
-	auth        *opCtxAuth
-	agentEnded  <-chan struct{}
-	duringClose func()
-	once        sync.Once
+	auth       *opCtxAuth
+	agentEnded <-chan struct{}
+	once       sync.Once
 }
 
 func (c *lateCloseConn) Close() error {
 	c.once.Do(func() {
-		switch {
-		case c.duringClose != nil:
-			c.duringClose()
-			select {
-			case <-c.agentEnded:
-			case <-time.After(2 * time.Second):
-			}
-		case c.auth.cancelled():
+		if c.auth.cancelled() {
 			select {
 			case <-c.agentEnded:
 			case <-time.After(10 * time.Second):
@@ -82,79 +71,14 @@ func (c *lateCloseConn) Close() error {
 	return c.Conn.Close()
 }
 
-type lateCloseListener struct {
-	net.Listener
-	wrap func(net.Conn) net.Conn
-}
-
-func (l lateCloseListener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
-	}
-	return l.wrap(c), nil
-}
-
-// agentReadConn records whether a read on the agent's side has failed.
-type agentReadConn struct {
-	net.Conn
-	mu     sync.Mutex
-	failed bool
-}
-
-func (c *agentReadConn) Read(p []byte) (int, error) {
-	n, err := c.Conn.Read(p)
-	if err != nil {
-		c.mu.Lock()
-		c.failed = true
-		c.mu.Unlock()
-	}
-	return n, err
-}
-
-func (c *agentReadConn) readFailed() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.failed
-}
-
-// TestGitGrantEndDropsAgentConnectionFirst checks that when the grant or the
-// session ends during a git fetch over Baxter's SSH listener, the
-// agent's connection is closed before the operation is cancelled. Cancelling
-// first lets the relay end the agent's session with an exit status over a
-// connection that is still open, which an SSH client takes for the command
-// ending (exit status 255 without a word) instead of the connection being
-// dropped (OpenSSH: "Connection to <host> closed by remote host.").
-func TestGitGrantEndDropsAgentConnectionFirst(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		end  func(mgr *credservice.Manager, sessionID, grantID string) error
-		// closeServerDuringClose shuts the server down while the
-		// connection close the end started is still in progress.
-		closeServerDuringClose bool
-	}{
-		{"grant revoked", func(mgr *credservice.Manager, sessionID, grantID string) error {
-			return mgr.RevokeGrant(context.Background(), sessionID, grantID, "approver", nil)
-		}, false},
-		{"session revoked", func(mgr *credservice.Manager, sessionID, _ string) error {
-			return mgr.RevokeSession(context.Background(), sessionID, "approver", nil)
-		}, false},
-		{"server closed", nil, false},
-		{"server closed while the revocation closes", func(mgr *credservice.Manager, sessionID, _ string) error {
-			return mgr.RevokeSession(context.Background(), sessionID, "approver", nil)
-		}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			hostPEM, _ := sshtest.GenerateEd25519KeyPair(t)
-			caPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+// An interrupted fetch must end with a transport error, never an exit
+// status that Git could mistake for a completed transfer.
+func TestGitGrantEndInterruptsQUICFetch(t *testing.T) {
+	for _, mode := range []string{"grant revoked", "session revoked", "server closed", "concurrent revoke and shutdown"} {
+		t.Run(mode, func(t *testing.T) {
 			repo := concOwner + "/" + concRepo
 			cfg := &config.Config{
-				Instance: "git-grant-end-order-test",
-				SSH: sshpolicy.SSHConfig{
-					Addr:    "127.0.0.1:0",
-					HostKey: secret.New(hostPEM),
-					CAKey:   secret.New(caPEM),
-				},
+				Instance:         "git-grant-end-order-test",
 				Lifetimes:        config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
 				CredentialGroups: map[string][]string{"read": {"github:contents:read " + repo}},
 				Access: map[string]*config.AccessEntry{
@@ -168,34 +92,17 @@ func TestGitGrantEndDropsAgentConnectionFirst(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = mgr.Close() })
-			auth := &opCtxAuth{Authorizer: mgr}
-			e := newConcEnvWithAuthorizer(t, auth)
-
-			srv, err := sshgw.NewServer(sshgw.Config{HostKeyPEM: hostPEM, CAKeyPEM: caPEM, GitHandler: e.h}, mgr, nil)
+			e := newConcEnvWithAuthorizer(t, mgr)
+			defer e.shutdown()
+			srv, err := sshgw.NewRelay(sshgw.Config{GitHandler: e.h}, mgr, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			tcp, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			agentEnded := make(chan struct{})
-			ln := lateCloseListener{Listener: tcp, wrap: func(c net.Conn) net.Conn {
-				lc := &lateCloseConn{Conn: c, auth: auth, agentEnded: agentEnded}
-				if tc.closeServerDuringClose {
-					lc.duringClose = func() { go func() { _ = srv.Close() }() }
-				}
-				return lc
-			}}
-			serveDone := make(chan error, 1)
-			go func() { serveDone <- srv.Serve(ln) }()
-			t.Cleanup(func() {
-				_ = srv.Close()
-				<-serveDone
-			})
-
-			ctx := t.Context()
-			request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
+			defer srv.Close()
+			dial := quictest.SSH(t, mgr.AgentTLSOptions(), srv.ServeQUIC)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			request, _, cert := enrolled.ClientCertificate(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 			identity, err := mgr.Admit(request)
 			if err != nil {
 				t.Fatal(err)
@@ -222,87 +129,34 @@ func TestGitGrantEndDropsAgentConnectionFirst(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			agentPEM, agentPub := sshtest.GenerateEd25519KeyPair(t)
-			agentKey, err := ssh.ParsePrivateKey([]byte(agentPEM))
+			stream, err := dial(ctx, &cert, sshwire.Open{Operation: "git", Command: "git-upload-pack '" + repo + ".git'"})
 			if err != nil {
 				t.Fatal(err)
 			}
-			certRes, err := mgr.IssueSSHCertificate(ctx, identity, agentPub)
-			if err != nil {
-				t.Fatal(err)
+			defer stream.Close()
+			// upload-pack is now waiting for the agent to choose its wants.
+			var first [1]byte
+			if _, err := io.ReadFull(stream.Data, first[:]); err != nil {
+				t.Fatalf("read ref advertisement: %v", err)
 			}
-			certPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(certRes.Certificate))
-			if err != nil {
-				t.Fatal(err)
-			}
-			signer, err := ssh.NewCertSigner(certPub.(*ssh.Certificate), agentKey)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			raw, err := net.Dial("tcp", tcp.Addr().String())
-			if err != nil {
-				t.Fatal(err)
-			}
-			conn := &agentReadConn{Conn: raw}
-			c, chans, reqs, err := ssh.NewClientConn(conn, "gateway", &ssh.ClientConfig{
-				Config:          ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
-				User:            "git",
-				Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
-				HostKeyCallback: ssh.FixedHostKey(srv.HostPublicKey()),
-			})
-			if err != nil {
-				t.Fatalf("handshake: %v", err)
-			}
-			client := ssh.NewClient(c, chans, reqs)
-			defer client.Close()
-
-			ch, chReqs, err := client.OpenChannel("session", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if ok, err := ch.SendRequest("exec", true, ssh.Marshal(struct{ Command string }{"git-upload-pack '" + repo + ".git'"})); err != nil || !ok {
-				t.Fatalf("exec: ok=%v err=%v", ok, err)
-			}
-			// The fetch is running once the ref advertisement arrives;
-			// upload-pack then waits for the agent's wants.
-			advertised := make(chan struct{})
-			go func() {
-				var first [1]byte
-				if _, err := io.ReadFull(ch, first[:]); err == nil {
-					close(advertised)
+			switch mode {
+			case "grant revoked":
+				err = mgr.RevokeGrant(ctx, req.SessionID, granted.GrantID, "approver", nil)
+			case "server closed":
+				go srv.Close()
+			default:
+				if mode == "concurrent revoke and shutdown" {
+					go srv.Close()
 				}
-				_, _ = io.Copy(io.Discard, ch)
-			}()
-			waitOrFatal(t, advertised, "ref advertisement")
-
-			// The session ends when Baxter closes the channel or the
-			// connection; note whether the connection had failed by then.
-			droppedFirst := make(chan bool, 1)
-			go func() {
-				for r := range chReqs {
-					if r.WantReply {
-						_ = r.Reply(false, nil)
-					}
-				}
-				droppedFirst <- conn.readFailed()
-				close(agentEnded)
-			}()
-
-			if tc.end == nil {
-				go func() { _ = srv.Close() }()
-			} else if err := tc.end(mgr, req.SessionID, granted.GrantID); err != nil {
+				err = mgr.RevokeSession(ctx, req.SessionID, "approver", nil)
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
-			select {
-			case dropped := <-droppedFirst:
-				if !dropped {
-					t.Fatal("Baxter ended the agent's git session over a live connection; want the connection dropped first")
-				}
-			case <-time.After(10 * time.Second):
-				t.Fatal("the agent's git session did not end after the grant ended")
+			result, err := stream.Receive(io.Discard, io.Discard, nil)
+			if closed, ok := errors.AsType[*quic.ApplicationError](err); !ok || !closed.Remote {
+				t.Fatalf("fetch ended with %v, %v, want remote close", result, err)
 			}
-			e.shutdown()
 		})
 	}
 }

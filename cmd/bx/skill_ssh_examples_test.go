@@ -46,14 +46,22 @@ func TestSkillSSHExamplesRunAsWritten(t *testing.T) {
 		seen++
 		line = strings.NewReplacer("<box>", "web", "<account>", "deploy", "<ssh_host>", sshHost).Replace(line)
 		args := splitLikeShell(t, sh, line)
-		inv := gwclient.ClassifySSHArgs(args, getenv)
-		if inv.Action != gwclient.SSHActionGateway {
+		inv := gwclient.ClassifySSHArgs(args, getenv, func() ([]gwclient.BoxCapability, error) {
+			return []gwclient.BoxCapability{{Name: "web", Host: "web.example:22", Accounts: []string{"deploy"}}}, nil
+		})
+		if inv.Action != gwclient.SSHActionGateway || inv.Box != "web" || inv.User != "deploy" {
 			t.Errorf("ssh.md:%d: gw ssh %s is not a Baxter invocation (%v)", c.no, line, inv.Err)
 			continue
 		}
 		// The remote words are what follows the destination.
-		dest := slices.IndexFunc(args, func(a string) bool { return strings.HasSuffix(a, "@"+sshHost) })
+		dest := slices.Index(args, "deploy@web")
 		remote := args[dest+1:]
+		if len(remote) == 0 {
+			if inv.Command != "" {
+				t.Errorf("ssh.md:%d: shell example ran %q", c.no, inv.Command)
+			}
+			continue
+		}
 		meant := remote
 		if len(remote) == 1 {
 			meant = []string{"sh", "-c", remote[0]}
@@ -92,7 +100,7 @@ func recordRemote(t *testing.T, sh string, argv []string) string {
 		t.Fatal(err)
 	}
 	script := "#!" + sh + "\n{ printf '%s' \"${0##*/}\"; for a; do printf ' [%s]' \"$a\"; done; echo; } >>" + log + "\n"
-	for _, name := range []string{"uptime", "df", "free", "journalctl", "cat", "tar", "ls", "systemctl"} {
+	for _, name := range []string{"uptime", "top", "df", "free", "journalctl", "cat", "tar", "ls", "systemctl"} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}

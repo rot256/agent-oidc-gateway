@@ -2,12 +2,10 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
 	"fmt"
-	"net"
 	"strings"
 	"testing"
 	"time"
@@ -42,17 +40,6 @@ func testSSHKeyPair(t *testing.T) (privPEM string, pubAuth string, signer ssh.Si
 	return privPEM, pubAuth, signer
 }
 
-func reserveLoopbackAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
-	return addr
-}
-
 func TestGitRequiresExplicitSSHUpstreamForCustomAPI(t *testing.T) {
 	cfg := &config.Config{GitHub: githubpolicy.GitHubConfig{
 		Token: secret.New("fixture-token"), APIBaseURL: "https://api.example.com",
@@ -66,22 +53,13 @@ func TestGitRequiresExplicitSSHUpstreamForCustomAPI(t *testing.T) {
 }
 
 func TestSSHStartupWithGitDisabledDoesNotPanic(t *testing.T) {
-	hostPEM, _, hostSigner := testSSHKeyPair(t)
-	caPEM, _, _ := testSSHKeyPair(t)
 	signPEM, _, _ := testSSHKeyPair(t)
-	_, _, userSigner := testSSHKeyPair(t)
 	_, boxHostPub, _ := testSSHKeyPair(t)
 	boxAcctPEM, _, _ := testSSHKeyPair(t)
 
-	sshAddr := reserveLoopbackAddr(t)
 	baseCfg := &config.Config{
 		Instance: "gw-test",
-		SSH: sshpolicy.SSHConfig{
-			Addr:    sshAddr,
-			HostKey: secret.New(hostPEM),
-			CAKey:   secret.New(caPEM),
-		},
-		Signing: sshpolicy.SigningConfig{Key: secret.New(signPEM)},
+		Signing:  sshpolicy.SigningConfig{Key: secret.New(signPEM)},
 		Boxes: map[string]sshpolicy.BoxConfig{
 			"box": {
 				Host:    "127.0.0.1:22",
@@ -135,72 +113,27 @@ func TestSSHStartupWithGitDisabledDoesNotPanic(t *testing.T) {
 		t.Fatal("expected nil gitHandler when github.ssh_key is unset")
 	}
 
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
-	identity, err := mgr.Admit(peer)
-	if err != nil {
-		t.Fatalf("Admit: %v", err)
-	}
-	userPubAuth := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(userSigner.PublicKey())))
-	certRes, err := mgr.IssueSSHCertificate(context.Background(), identity, userPubAuth)
-	if err != nil {
-		t.Fatalf("IssueSSHCertificate: %v", err)
-	}
-	parsedPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(certRes.Certificate))
-	if err != nil {
-		t.Fatalf("ParseAuthorizedKey: %v", err)
-	}
-	certSigner, err := ssh.NewCertSigner(parsedPub.(*ssh.Certificate), userSigner)
-	if err != nil {
-		t.Fatalf("NewCertSigner: %v", err)
+	if gw.sshServer == nil {
+		t.Fatal("box relay disabled with Git")
 	}
 
-	dial := func(user string) (*ssh.Client, error) {
-		return ssh.Dial("tcp", sshAddr, &ssh.ClientConfig{
-			User:            user,
-			Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
-			HostKeyCallback: ssh.FixedHostKey(hostSigner.PublicKey()),
-			Config:          ssh.Config{KeyExchanges: []string{"mlkem768x25519-sha256"}},
-			Timeout:         5 * time.Second,
-		})
-	}
-
-	// git@ must be refused cleanly at handshake without panicking on a nil handler.
-	if c, err := dial("git"); err == nil {
-		_ = c.Close()
-		t.Fatal("git@ authenticated even though Git SSH is disabled")
-	}
-	// sign@ and box+ops@ still authenticate cleanly on the same SSH server.
-	for _, user := range []string{"sign", "box+ops"} {
-		c, err := dial(user)
-		if err != nil {
-			t.Fatalf("%s@ failed when Git SSH is disabled: %v", user, err)
-		}
-		_ = c.Close()
-	}
 }
 
 func TestGitSSHKeyRotationReload(t *testing.T) {
-	hostPEM, _, _ := testSSHKeyPair(t)
-	caPEM, _, _ := testSSHKeyPair(t)
 	gitKey1, _, _ := testSSHKeyPair(t)
 	gitKey2, _, _ := testSSHKeyPair(t)
 	_, gitHostPub, _ := testSSHKeyPair(t)
 	_, boxHostPub, _ := testSSHKeyPair(t)
 	boxAcctPEM, _, _ := testSSHKeyPair(t)
 
-	sshAddr := reserveLoopbackAddr(t)
-	sshBlock := fmt.Sprintf(`ssh:
-  addr: %q
-  host-key: %q
-  ca-key: %q
-boxes:
+	sshBlock := fmt.Sprintf(`boxes:
   box:
     host: "127.0.0.1:22"
     host-key: %q
     accounts:
       ops:
         key: %q
-`, sshAddr, hostPEM, caPEM, boxHostPub, boxAcctPEM)
+`, boxHostPub, boxAcctPEM)
 
 	replaceGitHubSection := func(plain, section string) string {
 		start := strings.Index(plain, "\ngithub:\n")

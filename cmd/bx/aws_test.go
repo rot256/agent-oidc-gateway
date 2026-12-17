@@ -3,11 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -15,8 +10,6 @@ import (
 	"io"
 	"io/fs"
 	"log"
-	"math/big"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -32,6 +25,10 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
@@ -412,7 +409,7 @@ func newAWSTestGateway(t *testing.T, dir string) (*awsGatewayFixture, string, st
 	}
 	svc := enroll.NewService()
 	t.Cleanup(func() { _ = svc.Close() })
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/gw/v1/enroll" {
 			svc.Handler().ServeHTTP(w, r)
 			return
@@ -483,8 +480,9 @@ func newAWSTestGateway(t *testing.T, dir string) (*awsGatewayFixture, string, st
 		default:
 			http.NotFound(w, r)
 		}
-	}))
-	origin := "https://" + server.Listener.Addr().String()
+	})
+	udp := quictest.Listen(t)
+	origin := "https://" + udp.LocalAddr().String()
 	if err := svc.Unlock(enroll.RuntimeConfig{
 		AdvertisedOrigin: origin,
 		Clients: map[string]config.ClientConfig{
@@ -496,24 +494,14 @@ func newAWSTestGateway(t *testing.T, dir string) (*awsGatewayFixture, string, st
 	}); err != nil {
 		t.Fatal(err)
 	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	pair, certPEM := quictest.Certificate(t)
+	tc, err := tlsutil.AgentServerConfig(pair, tlsutil.AgentTLSOptions{ClientCAs: svc.ClientCAPool})
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		BasicConstraintsValid: true, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
-	}
-	cert, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: svc.ClientCAPool(), Certificates: []tls.Certificate{{Certificate: [][]byte{cert}, PrivateKey: key}}}
-	server.StartTLS()
-	t.Cleanup(server.Close)
+	quictest.Serve(t, udp, tc, handler, nil)
 	pin := filepath.Join(dir, "gateway.pem")
-	writeAWSFixture(t, pin, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})))
+	writeAWSFixture(t, pin, string(certPEM))
 	return f, origin, pin, token
 }
 
@@ -2093,7 +2081,7 @@ func assertNoWorkspaceBinOrSymlinks(t *testing.T, wsDir string) {
 
 func verifyAWSTTYRefusal(t *testing.T, prog, dir string, env, args []string) {
 	t.Helper()
-	master, slave, err := openTestPTY()
+	master, slave, err := sshtest.OpenPTY()
 	if err != nil {
 		t.Fatal(err)
 	}

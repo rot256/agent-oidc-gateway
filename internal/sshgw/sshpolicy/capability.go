@@ -11,7 +11,7 @@ func BoxPermissionCapabilities() []grantval.PermissionCapability {
 	return []grantval.PermissionCapability{
 		{
 			Permission:   "ssh:<box>:<account>",
-			Description:  "Run a command on a configured box as that account. The :exec form restricts the grant to command execution.",
+			Description:  "Use a configured box as this account. Add :exec for commands and shells or :sftp for file transfers.",
 			TargetFormat: "<box>",
 			TargetKind:   grantval.CapabilityTargetKindRequired,
 			TargetSyntax: "<box>",

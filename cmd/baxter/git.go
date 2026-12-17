@@ -48,9 +48,6 @@ func closeGitHandler(gitHandler *gitgw.Handler) {
 }
 
 func validateGitReload(cfg *config.Config) error {
-	if strings.TrimSpace(cfg.SSH.Addr) == "" {
-		return nil
-	}
 	if strings.TrimSpace(cfg.GitHub.SSHKey.Reveal()) == "" {
 		return nil
 	}

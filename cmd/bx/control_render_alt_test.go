@@ -55,7 +55,6 @@ func TestCapabilitiesRenderBoxDestinationAndSigningOneshot(t *testing.T) {
 	printCapabilities(&out, gwclient.CapabilitiesResponse{
 		Name:             "dev",
 		Client:           "test-agent",
-		Agent:            &gwclient.AgentCapability{SSHHost: "gw.example", SSHPort: 2222},
 		CommitIdentity:   &gwclient.CommitIdentityCapability{Name: "Jane Doe", Email: "jane@example.com"},
 		SigningPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAtest",
 		RepoPolicies:     []gwclient.RepoPolicyCapability{{Repo: "acme/widgets"}},
@@ -78,7 +77,7 @@ func TestCapabilitiesRenderBoxDestinationAndSigningOneshot(t *testing.T) {
 		"  github:contents:read=<owner>/<repo> - Read repo\n",
 		"  ssh:<box>:<account>=<box> - Run a command\n",
 		"  sign:commit (no target) - Sign git commits\n",
-		"build1 accounts=deploy,ops ssh=build1+deploy@gw.example,build1+ops@gw.example host=127.0.0.1:2200",
+		"build1 accounts=deploy,ops ssh=deploy@build1,ops@build1 host=127.0.0.1:2200",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("bx caps missing %q:\n%s", want, got)

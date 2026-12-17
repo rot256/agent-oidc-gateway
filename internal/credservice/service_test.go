@@ -766,45 +766,8 @@ func TestGrantRevokedWhenReloadRemovesApproverGroup(t *testing.T) {
 	}
 }
 
-func TestSSHCertificateAndSessionAuthorizationLifecycle(t *testing.T) {
-	_, caPriv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	caBlock, err := ssh.MarshalPrivateKey(caPriv, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	caPEM := string(pem.EncodeToMemory(caBlock))
-
-	userPub, _, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	userSSHPub, err := ssh.NewPublicKey(userPub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	userPubLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(userSSHPub)))
-
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	clock := func() time.Time { return now }
-
-	// Without ssh.ca_key configured, IssueSSHCertificate returns ErrSSHNotConfigured.
-	mgrNoSSH, err := newTestManager(t, testConfig(), auditlog.New(&bytes.Buffer{}, 20), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(clock))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mgrNoSSH.Close()
-	noSSH := newTestIdentity(t, mgrNoSSH)
-	if _, err := mgrNoSSH.IssueSSHCertificate(context.Background(), noSSH, userPubLine); !errors.Is(err, sshpolicy.ErrSSHNotConfigured) {
-		t.Fatalf("expected ErrSSHNotConfigured, got %v", err)
-	}
-
-	// With ssh.ca_key configured and ACL granting auto-approval for box1:agent,
-	// IssueSSHCertificate issues a valid session-bound cert.
+func TestSSHStreamAndSessionAuthorizationLifecycle(t *testing.T) {
 	cfg := testConfig()
-	cfg.SSH.CAKey = secret.New(caPEM)
 	cfg.Boxes["box1"] = sshpolicy.BoxConfig{
 		Host:    "box1.example.internal:22",
 		HostKey: "ssh-ed25519 AAAA",
@@ -815,7 +778,7 @@ func TestSSHCertificateAndSessionAuthorizationLifecycle(t *testing.T) {
 	cfg.CredentialGroups["box1-auto"] = []string{"ssh:box1:agent"}
 	cfg.Access["box1-auto"] = &config.AccessEntry{None: true}
 
-	mgr, err := newTestManager(t, cfg, auditlog.New(&bytes.Buffer{}, 20), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(clock))
+	mgr, err := newTestManager(t, cfg, auditlog.New(&bytes.Buffer{}, 20), WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -829,20 +792,12 @@ func TestSSHCertificateAndSessionAuthorizationLifecycle(t *testing.T) {
 		t.Fatalf("RequestAccess ssh: res=%+v err=%v", req, err)
 	}
 
-	certRes, err := mgr.IssueSSHCertificate(context.Background(), identity, userPubLine)
+	stream, err := openTestStream(t, identity)
 	if err != nil {
-		t.Fatalf("IssueSSHCertificate: %v", err)
+		t.Fatal(err)
 	}
-	if certRes.KeyID != req.SessionID || certRes.Principal != req.SessionID {
-		t.Fatalf("cert identity mismatch: keyID=%q principal=%q want %q", certRes.KeyID, certRes.Principal, req.SessionID)
-	}
-	if certRes.ValidBefore.Sub(certRes.ValidAfter) > sshCertificateTTL {
-		t.Fatalf("cert validity %s exceeds the SSH certificate TTL", certRes.ValidBefore.Sub(certRes.ValidAfter))
-	}
-
-	// Re-signing a certificate as a public key must be rejected.
-	if _, err := mgr.IssueSSHCertificate(context.Background(), identity, certRes.Certificate); !errors.Is(err, sshpolicy.ErrInvalidPublicKey) {
-		t.Fatalf("expected ErrInvalidPublicKey for nested cert, got %v", err)
+	if stream.SessionID != req.SessionID {
+		t.Fatalf("stream session = %q, want %q", stream.SessionID, req.SessionID)
 	}
 
 	// AuthorizeSession covers :exec from ssh:box1:agent and closes Done on revoke.
@@ -863,7 +818,7 @@ func TestSSHCertificateAndSessionAuthorizationLifecycle(t *testing.T) {
 
 	sessDone, live := mgr.SessionLive(req.SessionID)
 	if !live {
-		t.Fatalf("expected session to remain live while the SSH certificate is live")
+		t.Fatalf("expected session to remain live while the SSH stream is open")
 	}
 	if err := mgr.RevokeSession(context.Background(), req.SessionID, "approver-1", nil); err != nil {
 		t.Fatalf("RevokeSession: %v", err)
@@ -876,7 +831,7 @@ func TestSSHCertificateAndSessionAuthorizationLifecycle(t *testing.T) {
 	if _, live := mgr.SessionLive(req.SessionID); live {
 		t.Fatalf("expected revoked session to report not live")
 	}
-	if _, err := mgr.IssueSSHCertificate(context.Background(), identity, userPubLine); !errors.Is(err, ErrConfigChanged) {
+	if _, err := openTestStream(t, identity); !errors.Is(err, ErrConfigChanged) {
 		t.Fatalf("expected ErrConfigChanged for revoked authority, got %v", err)
 	}
 }

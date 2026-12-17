@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
+
 	"github.com/rot256/agent-oidc-gateway/internal/agenthttp"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
@@ -25,7 +27,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -156,15 +157,14 @@ func TestHetznerProxyPaginationRateLimitAndDNSCase(t *testing.T) {
 		h.CloseIdleConnections()
 	})
 	pki := newE2EPKI(t, t.TempDir())
-	ln, err := tlsutil.WrapAgent(tcptest.Listen(t), pki.leafCert, svc.AgentTLSOptions())
+	ln := quictest.Listen(t)
+	tlsCfg, err := tlsutil.AgentServerConfig(pki.leafCert, svc.AgentTLSOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := agenthttp.NewServer(h)
-	go func() { _ = server.Serve(ln) }()
-	t.Cleanup(func() { _ = server.Close() })
+	quictest.Serve(t, ln, tlsCfg, h, nil)
 
-	origin := "https://" + ln.Addr().String()
+	origin := "https://" + ln.LocalAddr().String()
 	gw := lifecycle{pki: pki, agentOrigin: origin}
 	plainClient := gw.agent(t, nil)
 	_, leaf := gw.enroll(t, plainClient, enrolled.Token)
@@ -211,7 +211,7 @@ func TestHetznerProxyPaginationRateLimitAndDNSCase(t *testing.T) {
 		if body != "" {
 			req.Header.Set("Content-Type", "application/json")
 		}
-		resp, err := plainClient.Do(req)
+		resp, err := agentClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -336,15 +336,14 @@ func TestHetznerSkillProdExampleWithStandingStaging(t *testing.T) {
 		h.CloseIdleConnections()
 	})
 	pki := newE2EPKI(t, t.TempDir())
-	ln, err := tlsutil.WrapAgent(tcptest.Listen(t), pki.leafCert, svc.AgentTLSOptions())
+	ln := quictest.Listen(t)
+	tlsCfg, err := tlsutil.AgentServerConfig(pki.leafCert, svc.AgentTLSOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := agenthttp.NewServer(h)
-	go func() { _ = server.Serve(ln) }()
-	t.Cleanup(func() { _ = server.Close() })
+	quictest.Serve(t, ln, tlsCfg, h, nil)
 
-	origin := "https://" + ln.Addr().String()
+	origin := "https://" + ln.LocalAddr().String()
 	work := filepath.Join(root, "work")
 	gwDir := filepath.Join(root, "gwdir")
 	binDir := filepath.Join(root, "bin")
@@ -404,7 +403,8 @@ func TestHetznerSkillProdExampleWithStandingStaging(t *testing.T) {
 
 	// With BX_HCLOUD_PROJECT=prod (as documented in hetzner.md), hcloud runs against prod.
 	selected := runCommand(t, work, append(append([]string(nil), baseEnv...), "BX_HCLOUD_PROJECT=prod"), gwBin, "hcloud", "server", "list")
-	if selected.code != 0 || !strings.Contains(selected.out, "launched:"+origin+"/hcloud/prod/v1") {
+	if selected.code != 0 || !strings.HasPrefix(selected.out, "launched:https://127.0.0.1:") ||
+		!strings.HasSuffix(strings.TrimSpace(selected.out), "/hcloud/prod/v1") {
 		t.Fatalf("expected hcloud launch against prod, got code=%d out=%q err=%q", selected.code, selected.out, selected.err)
 	}
 }
