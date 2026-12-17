@@ -12,3 +12,15 @@ var LogoSVG []byte
 //
 //go:embed baxter-dark.svg
 var LogoDarkSVG []byte
+
+//go:embed baxter-approved.svg
+var ApprovedSVG []byte
+
+//go:embed baxter-approved-dark.svg
+var ApprovedDarkSVG []byte
+
+//go:embed baxter-declined.svg
+var DeclinedSVG []byte
+
+//go:embed baxter-declined-dark.svg
+var DeclinedDarkSVG []byte

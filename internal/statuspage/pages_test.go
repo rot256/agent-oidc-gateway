@@ -244,7 +244,7 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 		state credservice.RequestState
 		copy  string
 	}{
-		{credservice.RequestApproved, "View active agents"},
+		{credservice.RequestApproved, "Access Approved"},
 		{credservice.RequestDeclined, "No grants were created"},
 		{credservice.RequestExpired, "Ask the agent to submit a new request"},
 		{credservice.RequestCanceled, "The agent canceled the request"},
@@ -372,7 +372,7 @@ func TestInventoryAndRevokeConfirmations(t *testing.T) {
 	}}
 	request := renderTestUI(t, svc, nil)
 	page := request(http.MethodGet, "/secrets", nil)
-	expectPage(t, page, http.StatusOK, []string{"<caption>Clients</caption>", "<caption>Credentials</caption>", "<caption>Secrets</caption>", "<caption>SSH</caption>", "deployment-key", "build.example.net", "Latest Enrollment"}, []string{"sha256:", "Configured Resources"})
+	expectPage(t, page, http.StatusOK, []string{"<caption>Clients</caption>", "<caption>Credentials</caption>", "<caption>Configured Secrets</caption>", "<caption>SSH</caption>", "deployment-key", "build.example.net", "Latest Enrollment"}, []string{"sha256:", "Configured Resources"})
 	svc.hideSessions = true
 	for _, tc := range []struct{ kind, title string }{
 		{"grant", "Grant Revoked"}, {"identity", "Agent Access Revoked"}, {"all", "All Access Revoked"},
@@ -508,7 +508,7 @@ func TestRawSecretInventoryAndLiveGrant(t *testing.T) {
 		`<span class="tip-body" role="tooltip" id="unsafe-tip-0-0">When the agent redeems this grant`,
 		`Redemption Limit <strong class="warning-text">Unlimited</strong>`,
 	}, []string{"never-render-raw-value", "0 stored secret", "Key Type", identity.KeyType})
-	expectPage(t, request(http.MethodGet, "/secrets", nil), http.StatusOK, []string{"<caption>Secrets</caption>", "Raw delivery", "Raw delivery and proxy", "Last Used"}, []string{"never-render-raw-value", "https://api.example.net", "https://forward.example.net"})
+	expectPage(t, request(http.MethodGet, "/secrets", nil), http.StatusOK, []string{"<caption>Configured Secrets</caption>", "Raw delivery", "Raw delivery and proxy", "Last Used"}, []string{"never-render-raw-value", "https://api.example.net", "https://forward.example.net"})
 }
 
 func TestStoredSecretsCountRendered(t *testing.T) {

@@ -123,12 +123,12 @@ access:
 	pageBytes, _ := io.ReadAll(respGet.Body)
 	respGet.Body.Close()
 	pageHTML := string(pageBytes)
-	for _, want := range []string{"Approve Access", "Review service endpoints for release check", intentID} {
+	for _, want := range []string{"Access Request", "Review service endpoints for release check"} {
 		if !strings.Contains(pageHTML, want) {
 			t.Fatalf("intent approval page missing %q", want)
 		}
 	}
-	for _, forbid := range []string{"<dt>Scope</dt>", "Automatic Rule Ceiling", "ceiling-list", "token:use review@https://review.example.com"} {
+	for _, forbid := range []string{intentID, "<dt>Scope</dt>", "Automatic Rule Ceiling", "ceiling-list", "token:use review@https://review.example.com"} {
 		if strings.Contains(pageHTML, forbid) {
 			t.Fatalf("intent approval page must not render %q", forbid)
 		}
@@ -181,7 +181,7 @@ access:
 	agentsBytes, _ := io.ReadAll(respAgents.Body)
 	respAgents.Body.Close()
 	agentsHTML := string(agentsBytes)
-	for _, want := range []string{"Active Intents", intentID, "auto:" + intentID, "jev-e2e", "jev-1.14.0", "confidence 0.94"} {
+	for _, want := range []string{"Active Intents", "Review service endpoints for release check", `href="/approve/` + reqID + `"`, `href="#intent-`} {
 		if !strings.Contains(agentsHTML, want) {
 			t.Fatalf("agents page missing %q", want)
 		}
@@ -190,8 +190,7 @@ access:
 		t.Fatalf("agents page must not render intent Scope")
 	}
 
-	// 6. Submit a replacement intent while intentID is active: approval page renders
-	//    Current Intent vs Proposed Intent diff; approving replaces intentID cleanly.
+	// 6. Review both intent texts and approve the replacement.
 	repIntentRes := runGW(nil, "intent", "--lifetime", "2h", "Review service endpoints for release check\nAlso inspect deployment status")
 	if repIntentRes.code != 10 || repIntentRes.err != "" {
 		t.Fatalf("bx intent replacement: %+v", repIntentRes)
@@ -207,7 +206,7 @@ access:
 	repPageBytes, _ := io.ReadAll(repGetResp.Body)
 	repGetResp.Body.Close()
 	repPageHTML := string(repPageBytes)
-	for _, want := range []string{"Replace Intent", "Current Intent", "Proposed Intent", intentID, repIntentID, "diff-added", "Also inspect deployment status"} {
+	for _, want := range []string{"Replace Intent", "Current Intent", "Review service endpoints for release check", "Also inspect deployment status"} {
 		if !strings.Contains(repPageHTML, want) {
 			t.Fatalf("replacement approval page missing %q", want)
 		}
@@ -664,7 +663,7 @@ clients:
 	mixedPageBytes, _ := io.ReadAll(mixedGetResp.Body)
 	mixedGetResp.Body.Close()
 	mixedPageHTML := string(mixedPageBytes)
-	if !strings.Contains(mixedPageHTML, "Approve Access") || !strings.Contains(mixedPageHTML, mixedIntentID) {
+	if !strings.Contains(mixedPageHTML, "Check stored secret and run smoke check") || strings.Contains(mixedPageHTML, mixedIntentID) {
 		t.Fatalf("mixed approval page missing expected content:\n%s", mixedPageHTML)
 	}
 	if iIdx, pIdx := strings.Index(mixedPageHTML, `id="intent-heading"`), strings.Index(mixedPageHTML, `id="requested-permissions"`); iIdx < 0 || pIdx < 0 || iIdx >= pIdx {

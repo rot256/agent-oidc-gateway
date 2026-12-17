@@ -70,14 +70,18 @@ func themeIcon(icon []byte, black, white string) []byte {
 
 // staticAssets are served without a session, like the sign-in page.
 var staticAssets = map[string]staticAsset{
-	"/static/local-time.js":   {"text/javascript; charset=utf-8", localTimeJS},
-	"/static/style.css":       {"text/css; charset=utf-8", []byte(statusCSS)},
-	"/static/countdown.js":    {"text/javascript; charset=utf-8", countdownJS},
-	"/static/swipe-revoke.js": {"text/javascript; charset=utf-8", swipeRevokeJS},
-	"/static/icon.svg":        {"image/svg+xml", themeIcon(resources.LogoSVG, "#3c3c3c", "#fcfcfc")},
-	"/static/icon-dark.svg":   {"image/svg+xml", themeIcon(resources.LogoDarkSVG, "#161616", "#e6e6e6")},
-	"/favicon.ico":            {"image/x-icon", faviconICO},
-	"/apple-touch-icon.png":   {"image/png", appleTouchIconPNG},
+	"/static/local-time.js":     {"text/javascript; charset=utf-8", localTimeJS},
+	"/static/style.css":         {"text/css; charset=utf-8", []byte(statusCSS)},
+	"/static/countdown.js":      {"text/javascript; charset=utf-8", countdownJS},
+	"/static/swipe-revoke.js":   {"text/javascript; charset=utf-8", swipeRevokeJS},
+	"/static/icon.svg":          {"image/svg+xml", themeIcon(resources.LogoSVG, "#3c3c3c", "#fcfcfc")},
+	"/static/icon-dark.svg":     {"image/svg+xml", themeIcon(resources.LogoDarkSVG, "#161616", "#e6e6e6")},
+	"/static/approved.svg":      {"image/svg+xml", themeIcon(resources.ApprovedSVG, "#3c3c3c", "#fcfcfc")},
+	"/static/approved-dark.svg": {"image/svg+xml", themeIcon(resources.ApprovedDarkSVG, "#161616", "#e6e6e6")},
+	"/static/declined.svg":      {"image/svg+xml", themeIcon(resources.DeclinedSVG, "#3c3c3c", "#fcfcfc")},
+	"/static/declined-dark.svg": {"image/svg+xml", themeIcon(resources.DeclinedDarkSVG, "#161616", "#e6e6e6")},
+	"/favicon.ico":              {"image/x-icon", faviconICO},
+	"/apple-touch-icon.png":     {"image/png", appleTouchIconPNG},
 }
 
 func assetVersion(data []byte) string {
@@ -224,6 +228,12 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
  <img src="{{asset "/static/icon.svg"}}" alt="Baxter" width="32" height="32">
 </picture>
 {{- end -}}
+{{- define "resultLogo" -}}
+<picture>
+ {{if ne .Theme "light"}}<source {{if ne .Theme "dark"}}media="(prefers-color-scheme: dark)" {{end}}srcset="{{asset (printf "/static/%s-dark.svg" .ResultIcon)}}">{{end}}
+ <img src="{{asset (printf "/static/%s.svg" .ResultIcon)}}" alt="Baxter" width="96" height="96">
+</picture>
+{{- end -}}
 {{- define "navigation" -}}
   {{if .CanViewSessions}}
   <nav aria-label="Baxter">
@@ -263,7 +273,10 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
   </div>
   <details class="wrap mobile-menu">
     <summary>
-      <span class="brand">{{template "logo" .}}</span>
+      <span class="brand">
+        {{if .ResultIcon}}{{template "resultLogo" .}}{{else}}{{template "logo" .}}{{end}}
+        {{if .PendingApproval}}<span class="request-question" aria-hidden="true">?</span>{{end}}
+      </span>
       <span class="sr-only">Menu</span>
       {{if .Actor}}<bdi title="{{.Principal}}">{{.Actor}}</bdi>{{end}}
     </summary>
@@ -539,16 +552,27 @@ const approvePageHTML = `
 {{template "head" .}}
 {{template "bar" .}}
 <main class="wrap review"{{if .CloseTab}} data-close-tab{{end}}>
-  <div class="page-heading{{if eq .View.State "approved"}} approved{{end}}">
-    <h1>{{.Title}}</h1>
+  {{if .ResultIcon}}
+  <div class="decision {{.ResultIcon}}">
+    <div class="decision-mark" aria-hidden="true">{{template "resultLogo" .}}</div>
+    <div>
+      <div class="page-heading"><h1>{{.Title}}</h1></div>
+      {{if .CloseTab}}<p>{{if eq .View.State "approved"}}Approved.{{else}}Declined.{{end}} You can close this tab.</p>{{end}}
+      {{if or .Permissions.Entries .Permissions.Capabilities}}
+        {{if eq .View.State "approved"}}
+          <p>{{if .Intent}}{{if .View.ApprovedGrantsActive}}This intent and these grants are active.{{else}}This intent and grants were approved.{{end}}{{else if .View.ApprovedGrantsActive}}These grants are active.{{else}}Grants were created for the permissions below.{{end}}</p>
+        {{else}}
+          <p>{{if .Intent}}No intent or grants were created.{{else}}No grants were created for the permissions below.{{end}}</p>
+        {{end}}
+      {{end}}
+    </div>
   </div>
+  {{else}}
+  <div class="page-heading"><h1>{{.Title}}</h1></div>
+  {{end}}
   {{if .HasRemaining}}<span hidden data-remaining-seconds="{{.RemainingSeconds}}" data-refresh-url="{{.RefreshURL}}"><time class="countdown-clock" datetime="{{.ExpiresAt}}">{{remaining .View.ExpiresIn}}</time></span>{{end}}
   {{if .Notice}}<p class="notice {{.NoticeClass}}" role="alert">{{.Notice}}</p>{{end}}
-  {{if eq .View.State "approved"}}
-  <p class="notice success">{{if .CloseTab}}Approved. You can close this tab. {{end}}{{if and .Intent (or .Permissions.Entries .Permissions.Capabilities)}}{{if .View.ApprovedGrantsActive}}This intent and these grants are active.{{else}}This intent and grants were approved.{{end}}{{else if .Intent}}{{if .View.ApprovedGrantsActive}}This intent is active.{{else}}This intent was approved.{{end}}{{else}}{{if .View.ApprovedGrantsActive}}These grants are active.{{else}}Grants were created for the permissions below.{{end}}{{end}}{{if .CanViewSessions}} <a href="/">View active agents</a>{{end}}</p>
-  {{else if eq .View.State "declined"}}
-  <p class="notice">{{if .CloseTab}}Declined. You can close this tab. {{end}}{{if and .Intent (or .Permissions.Entries .Permissions.Capabilities)}}No intent or grants were created.{{else if .Intent}}No intent was activated.{{else}}No grants were created for the permissions below.{{end}}</p>
-  {{else if eq .View.State "expired"}}
+  {{if eq .View.State "expired"}}
   <p class="notice">Ask the agent to submit a new request if access is still needed.</p>
   {{else if eq .View.State "canceled"}}
   <p class="notice">The agent canceled the request before approval.</p>
@@ -562,23 +586,15 @@ const approvePageHTML = `
   {{with .Intent}}
   <section class="card panel intent-panel" aria-labelledby="intent-heading">
     <div class="repo-heading">
-      <h2 id="intent-heading" class="repo-title"><svg class="group-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/></svg>{{if .ReplacesIntentID}}Replace Intent{{else}}Intent{{end}}</h2>
+      <h2 id="intent-heading" class="repo-title"><svg class="group-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/></svg>{{if .ReplacesText}}Replace Intent{{else}}Intent{{end}}</h2>
       <div class="shared-lifetime">{{template "lifetime" .Term.Lifetime}}{{with .Term.Lifetime.Note}}<span class="term-inline">{{.}}</span>{{end}}</div>
     </div>
-    {{if .ReplacesIntentID}}
-    <p class="muted">Approving ends the current intent and starts this intent with a fresh lifetime and empty decision cache.</p>
-    <div class="intent-compare">
-      <div class="intent-compare-pane">
-        <h3>Current Intent</h3>
-        <pre class="intent-text intent-diff">{{range .CurrentLines}}<span class="diff-line diff-{{.Kind}}"><span class="diff-prefix" aria-hidden="true">{{.Prefix}}</span><bdi>{{.Text}}</bdi></span>{{end}}</pre>
-      </div>
-      <div class="intent-compare-pane">
-        <h3>Proposed Intent</h3>
-        <pre class="intent-text intent-diff">{{range .ProposedLines}}<span class="diff-line diff-{{.Kind}}"><span class="diff-prefix" aria-hidden="true">{{.Prefix}}</span><bdi>{{.Text}}</bdi></span>{{end}}</pre>
-      </div>
-    </div>
-    {{else}}
     <blockquote class="intent-quote"><pre class="intent-text"><bdi>{{.Text}}</bdi></pre></blockquote>
+    {{with .ReplacesText}}
+    <details class="current-intent">
+      <summary>Current Intent</summary>
+      <blockquote class="intent-quote"><pre class="intent-text"><bdi>{{.}}</bdi></pre></blockquote>
+    </details>
     {{end}}
   </section>
   {{end}}
@@ -772,7 +788,7 @@ const storedPageHTML = `{{define "usage"}}{{if .IsZero}}Not recorded{{else}}{{da
     <thead><tr><th>Name</th><th>Type</th><th>Last Used</th></tr></thead>
     <tbody>{{range .Credentials}}<tr><th scope="row"><code>{{.Name}}</code></th><td data-label="Type">{{.Type}}</td><td data-label="Last Used">{{template "usage" (index $.Snapshot.CredentialUsage .Name)}}</td></tr>{{end}}</tbody>
   </table>{{end}}
-  {{if .Secrets}}<table><caption>Secrets</caption>
+  {{if .Secrets}}<table><caption>Configured Secrets</caption>
     <thead><tr><th>Name</th><th>Delivery</th><th>Last Used</th></tr></thead>
     <tbody>{{range .Secrets}}<tr><th scope="row"><code>{{.Name}}</code></th><td data-label="Delivery">{{if .Raw}}Raw delivery{{if .Destinations}} and proxy{{end}}{{else}}Proxy{{end}}</td><td data-label="Last Used">{{template "usage" (index $.Snapshot.CredentialUsage (printf "secret:%s" .Name))}}</td></tr>{{end}}</tbody>
   </table>{{end}}
@@ -788,7 +804,7 @@ const storedPageHTML = `{{define "usage"}}{{if .IsZero}}Not recorded{{else}}{{da
     <thead><tr><th>Name</th><th>Latest Enrollment</th></tr></thead>
     <tbody>{{range .Clients}}<tr><th scope="row"><code>{{.Name}}</code>{{if .Blocked}} Blocked{{end}}</th><td data-label="Latest Enrollment">{{date .LatestEnrollment}}</td></tr>{{end}}</tbody>
   </table>{{end}}
-  <h2>Tokenized</h2>
+  <h2>Tokenized by Agents</h2>
   {{if .Tokenized}}
   <p class="muted">Values are never shown. Agent descriptions are not checked. Deleting a secret ends every grant on it.</p>
   <table><thead><tr><th>Description</th><th>Reference</th><th>Last Used</th>{{if .CanDelete}}<th>Action</th>{{end}}</tr></thead>
@@ -802,7 +818,7 @@ const storedPageHTML = `{{define "usage"}}{{if .IsZero}}Not recorded{{else}}{{da
       </form></td>{{end}}
     </tr>
   {{end}}</tbody></table>
-  {{else}}<p class="muted">No stored secrets.</p>{{end}}
+  {{else}}<p class="muted">No secrets have been added with <code>bx tokenize</code>.</p>{{end}}
 </main>
 </body>
 </html>
