@@ -131,7 +131,7 @@ func TestPairUsageUsesEqualsSyntax(t *testing.T) {
 	}{
 		{"github:contents:read", "github:contents:read=OWNER/REPO"},
 		{"github:contents:write", "github:contents:write=OWNER/REPO@<branch-pattern>[ delete] or github:contents:write=OWNER/REPO@tag:<tag-pattern>[ delete][ update]"},
-		{"aws:assume", "aws:assume=TEMPLATE[@EXACT-RESOURCE-ARN]"},
+		{"aws:s3:GetObject", "aws:s3:GetObject=REGION@EXACT-RESOURCE-ARN"},
 		{"sign:commit", "sign:commit (no target)"},
 		{"gateway:logs", "gateway:logs (no target)"},
 		{"ssh:box1:deploy", "ssh:BOX:ACCOUNT[:exec|:sftp][=BOX]"},

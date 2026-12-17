@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
@@ -29,7 +28,6 @@ type releaseInput struct {
 type releasePair struct {
 	Permission string `json:"permission"`
 	Target     string `json:"target"`
-	SourceIP   string `json:"source_ip"`
 }
 
 type releaseResult struct {
@@ -37,18 +35,9 @@ type releaseResult struct {
 	Remaining        []RequestPairResult `json:"remaining"`
 }
 
-type pairSelector struct {
-	pair     grants.Pair
-	sourceIP string
-}
-
-func (s pairSelector) ipMatches(ip string) bool {
-	return s.sourceIP == "" || s.sourceIP == ip
-}
-
 type releaseSelection struct {
 	grantIDs      []string
-	pairSelectors []pairSelector
+	pairSelectors []grants.Pair
 }
 
 // releaseSelectorsLocked parses the selectors of in. A pair naming a
@@ -87,7 +76,7 @@ func (c *memoryCore) releaseSelectorsLocked(in releaseInput, s *sessionState, cl
 			sel.grantIDs = append(sel.grantIDs, gid)
 		}
 	}
-	addPairSel := func(ps pairSelector) {
+	addPairSel := func(ps grants.Pair) {
 		if !slices.Contains(sel.pairSelectors, ps) {
 			sel.pairSelectors = append(sel.pairSelectors, ps)
 		}
@@ -107,10 +96,6 @@ func (c *memoryCore) releaseSelectorsLocked(in releaseInput, s *sessionState, cl
 		}
 		cfgCap, hasCfgCap := c.cfg.CapabilityFor(raw.Permission, client)
 		if len(issuedByName) > 0 || hasCfgCap {
-			if raw.SourceIP != "" {
-				bad.add(i, raw.Permission, errcode.InvalidSourceIP, "A capability takes no source_ip selector.", "Omit source_ip.")
-				continue
-			}
 			canonTarget := raw.Target
 			if raw.Target != "" {
 				if t, err := githubpolicy.ParseRepoTarget(raw.Target); err == nil {
@@ -152,16 +137,7 @@ func (c *memoryCore) releaseSelectorsLocked(in releaseInput, s *sessionState, cl
 				continue
 			}
 		}
-		ip := ""
-		if raw.SourceIP != "" {
-			addr, err := aws.ParseAgentSourceIP(raw.SourceIP)
-			if err != nil || !aws.IsPermission(pair.Permission) {
-				bad.add(i, raw.Permission, errcode.InvalidSourceIP, "This is not a valid AWS source_ip selector.", "Use the IP from a live grant or omit source_ip.")
-				continue
-			}
-			ip = addr.String()
-		}
-		addPairSel(pairSelector{pair: pair, sourceIP: ip})
+		addPairSel(pair)
 	}
 	if len(bad.issues) > 0 {
 		return releaseSelection{}, bad
@@ -206,18 +182,18 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 	if err := gwcompat.Check(ctx); err != nil {
 		return releaseResult{}, err
 	}
-	releasedRepoIDs := make(map[pairSelector]int64)
+	releasedRepoIDs := make(map[grants.Pair]int64)
 	for _, gid := range slices.Clone(s.grantOrder) {
 		g := s.grants[gid]
 		if g.isStanding() {
 			continue
 		}
-		if in.All || slices.Contains(in.GrantIDs, gid) || slices.Contains(sel.grantIDs, gid) || slices.ContainsFunc(sel.pairSelectors, func(ps pairSelector) bool {
-			return ps.ipMatches(g.awsSourceIP()) && slices.Contains(g.pairs, ps.pair)
+		if in.All || slices.Contains(in.GrantIDs, gid) || slices.Contains(sel.grantIDs, gid) || slices.ContainsFunc(sel.pairSelectors, func(ps grants.Pair) bool {
+			return slices.Contains(g.pairs, ps)
 		}) {
 			for _, ps := range sel.pairSelectors {
-				if ps.ipMatches(g.awsSourceIP()) && slices.Contains(g.pairs, ps.pair) {
-					if id := g.repoBindings[repoSlug(ps.pair)].id; id > 0 {
+				if slices.Contains(g.pairs, ps) {
+					if id := g.repoBindings[repoSlug(ps)].id; id > 0 {
 						if previous, ok := releasedRepoIDs[ps]; !ok {
 							releasedRepoIDs[ps] = id
 						} else if previous != id {
@@ -237,15 +213,15 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 			if g.isStanding() {
 				continue
 			}
-			if len(sel.pairSelectors) == 0 || slices.ContainsFunc(sel.pairSelectors, func(ps pairSelector) bool {
-				if ps.pair.Target.Owner != "" {
+			if len(sel.pairSelectors) == 0 || slices.ContainsFunc(sel.pairSelectors, func(ps grants.Pair) bool {
+				if ps.Target.Owner != "" {
 					id := releasedRepoIDs[ps]
-					if id == 0 || !matchesRepoBinding(g, ps.pair, id) {
+					if id == 0 || !matchesRepoBinding(g, ps, id) {
 						return false
 					}
 				}
-				return ps.ipMatches(g.awsSourceIP()) && slices.ContainsFunc(g.projectPairs(), func(p grants.Pair) bool {
-					return grants.Covers(p, ps.pair)
+				return slices.ContainsFunc(g.projectPairs(), func(p grants.Pair) bool {
+					return grants.Covers(p, ps)
 				})
 			}) {
 				res.Remaining = append(res.Remaining, c.liveGrantResultLocked(s, g, g.pairs[0]))

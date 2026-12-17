@@ -1,10 +1,12 @@
 package gwclient
 
 import (
-	"context"
-	"errors"
 	"slices"
 	"strings"
+
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/localproxy"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 var awsCredentialEnv = []string{
@@ -24,168 +26,49 @@ func awsCredentialEnvName(name string) bool {
 		strings.HasPrefix(name, "AWS_BEARER_TOKEN_") || strings.HasPrefix(name, "AWS_API_KEY_")
 }
 
-// AWSWiring contains only nonsecret values for a child process.
-type AWSWiring struct {
-	configPath string
-	home       string
-	generation string // the identity the credential_process uses; "" for none
-}
-
-func (w AWSWiring) set() []string {
-	vars := make([]string, 0, 7)
-	if w.home != "" {
-		vars = append(vars, "HOME="+w.home)
-	}
-	return append(vars,
-		"AWS_CONFIG_FILE="+w.configPath,
-		"AWS_SHARED_CREDENTIALS_FILE=/dev/null",
-		"AWS_CREDENTIAL_PROFILES_FILE=/dev/null",
-		"AWS_SDK_LOAD_CONFIG=1",
-		"BOTO_CONFIG=/dev/null",
-		"AWS_EC2_METADATA_DISABLED=true",
-	)
-}
-
-// Environ isolates a child process from ambient AWS credentials and bootstrap
-// variables. AWS service CA settings and explicit endpoints are untouched.
-func (w AWSWiring) Environ(parent []string) []string {
-	set := w.set()
-	child := make([]string, 0, len(parent)+len(set))
-	for _, pair := range StripBootstrapEnv(parent) {
-		name, _, _ := strings.Cut(pair, "=")
-		if awsCredentialEnvName(name) || slices.ContainsFunc(set, func(kv string) bool {
-			k, _, _ := strings.Cut(kv, "=")
-			return k == name
-		}) {
+// The CLI and SDKs see an invocation-local identity. Only the trusted proxy
+// can use AWS credentials. Preserve normal program settings for bx run.
+func awsEnvironment(parent []string, cli bool, origin string, local secret.String) []string {
+	env := make([]string, 0, len(parent)+16)
+	bypass := "127.0.0.1,localhost"
+	for _, kv := range StripBootstrapEnv(parent) {
+		name, value, _ := strings.Cut(kv, "=")
+		if awsCredentialEnvName(name) || strings.HasPrefix(name, "AWS_ENDPOINT_URL") {
 			continue
 		}
-		child = append(child, pair)
-	}
-	return append(child, set...)
-}
-
-// PrepareAWSExec installs the local, read-only configuration. When BX_ORIGIN
-// and a bootstrap token are set and the workspace has no usable enrollment, it
-// enrolls once before starting the AWS CLI (costing no request once enrolled);
-// only the credential_process helper contacts Baxter to choose and vend a
-// grant.
-func PrepareAWSExec(ctx context.Context, opts SessionOptions) (AWSWiring, error) {
-	sel, err := awsEnvSelection(defaultGetenv(opts.Getenv))
-	if err != nil {
-		return AWSWiring{}, err
-	}
-	// The credential_process helper runs without the bootstrap token, so gw
-	// enrolls here, before the AWS CLI starts, when the workspace has no
-	// usable enrollment. A command that names its AWS target fails when that
-	// fails; without one it only warns, so offline commands such as
-	// aws --version still work.
-	var enrollFailed bool
-	if sel.Target != "" {
-		_, err = enrollBeforeExec(ctx, opts, true)
-	} else {
-		_, enrollFailed, err = enrollBeforeExecOrWarn(ctx, opts, true)
-	}
-	if err != nil {
-		return AWSWiring{}, err
-	}
-	if enrollFailed {
-		// Enrollment or replacement was attempted and rejected/failed: use
-		// offline wiring without writing aws-home/aws-config into an expired
-		// generation.
-		return offlineAWSWiring(true), nil
-	}
-	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
-	if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
-		return offlineAWSWiring(true), nil
-	}
-	if err != nil {
-		return AWSWiring{}, err
-	}
-	defer ws.Close()
-	return ws.prepareAWSExec(ctx, true)
-}
-
-// IsolatedOfflineHome returns the platform's empty, unwritable directory used
-// as HOME / XDG_CONFIG_HOME when isolating wrapped CLIs without an enrolled
-// workspace (/proc/self/fd on Linux, /var/empty on macOS).
-func IsolatedOfflineHome() string {
-	return isolatedOfflineHome
-}
-
-func offlineAWSWiring(isolateHome bool) AWSWiring {
-	w := AWSWiring{configPath: "/dev/null"}
-	if isolateHome {
-		w.home = isolatedOfflineHome
-	}
-	return w
-}
-
-// afterLoadCurrentForAWSPrepHook is overridden only in tests to pause between
-// loading the current generation and preparing its AWS wiring files.
-var afterLoadCurrentForAWSPrepHook func()
-
-func (w *Workspace) prepareAWSExec(ctx context.Context, isolateHome bool) (AWSWiring, error) {
-	if w == nil {
-		return offlineAWSWiring(isolateHome), nil
-	}
-	// Commands that request the current workspace (without pinning a generation)
-	// may race with a concurrent replacement between LoadCurrentGenerationContext
-	// and writing AWS files under the exclusive lock. Retry against the new
-	// current generation on ErrGenerationRetired before launching.
-	const maxAttempts = 3
-	var lastErr error
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		gen, err := w.LoadCurrentGenerationContext(ctx)
-		if errors.Is(err, ErrNotEnrolled) {
-			return offlineAWSWiring(isolateHome), nil
-		}
-		if err != nil {
-			return AWSWiring{}, err
-		}
-		if afterLoadCurrentForAWSPrepHook != nil {
-			afterLoadCurrentForAWSPrepHook()
-		}
-		wiring, err := w.prepareAWSWiring(ctx, gen, isolateHome)
-		if err == nil {
-			return wiring, nil
-		}
-		if errors.Is(err, ErrGenerationRetired) {
-			lastErr = err
+		switch name {
+		case "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CREDENTIAL_PROFILES_FILE", "AWS_SDK_LOAD_CONFIG", "BOTO_CONFIG", "AWS_EC2_METADATA_DISABLED",
+			"AWS_CA_BUNDLE", "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "AWS_USE_DUALSTACK_ENDPOINT", "AWS_USE_FIPS_ENDPOINT", "AWS_REQUEST_CHECKSUM_CALCULATION", "AWS_RESPONSE_CHECKSUM_VALIDATION", "AWS_DATA_PATH", "AWS_AUTH_SCHEME_PREFERENCE":
 			continue
+		case "HOME":
+			if cli {
+				continue
+			}
 		}
-		return AWSWiring{}, err
+		switch strings.ToUpper(name) {
+		case "NO_PROXY":
+			if !cli && value != "" {
+				bypass += "," + value
+			}
+			continue
+		case "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY":
+			if cli {
+				continue
+			}
+		}
+		env = append(env, kv)
 	}
-	return AWSWiring{}, lastErr
+	if cli {
+		env = append(env, "HOME="+isolatedOfflineHome)
+	}
+	env = append(env, aws.ServiceEndpoints(origin)...)
+	return append(env,
+		"AWS_CONFIG_FILE=/dev/null", "AWS_SHARED_CREDENTIALS_FILE=/dev/null", "AWS_CREDENTIAL_PROFILES_FILE=/dev/null", "BOTO_CONFIG=/dev/null",
+		"AWS_SDK_LOAD_CONFIG=1", "AWS_EC2_METADATA_DISABLED=true",
+		"AWS_ENDPOINT_URL="+origin, "AWS_CA_BUNDLE="+localproxy.ChildCAPath,
+		"AWS_ACCESS_KEY_ID="+awsLocalID, "AWS_SECRET_ACCESS_KEY=local-placeholder", "AWS_SESSION_TOKEN="+local.Reveal(),
+		"AWS_REQUEST_CHECKSUM_CALCULATION=when_required", "AWS_RESPONSE_CHECKSUM_VALIDATION=when_required",
+		"NO_PROXY="+bypass, "no_proxy="+bypass)
 }
 
-func (w *Workspace) prepareAWSWiring(ctx context.Context, gen *LoadedGeneration, isolateHome bool) (AWSWiring, error) {
-	exe, err := installedExecutable()
-	if err != nil {
-		return AWSWiring{}, err
-	}
-	process, err := awsProcessLine(exe, w.Path, gen.ID)
-	if err != nil {
-		return AWSWiring{}, err
-	}
-	var home string
-	if isolateHome {
-		home, err = w.ensureAWSHome(ctx, gen)
-		if err != nil {
-			return AWSWiring{}, err
-		}
-	}
-	configPath, err := w.writeGeneratedConfig(ctx, gen.ID, awsConfigFilename, []byte(awsConfigContent(process)))
-	if err != nil {
-		return AWSWiring{}, err
-	}
-	return AWSWiring{configPath: configPath, home: home, generation: gen.ID}, nil
-}
-
-// awsConfigContent never reads AWS config from the caller. Only Baxter
-// process belongs in this profile. AWS handles region and endpoint flags/env.
-func awsConfigContent(process string) string {
-	if process == "" {
-		return "[default]\n"
-	}
-	return "[default]\ncredential_process = " + process + "\n"
-}
+func IsolatedOfflineHome() string { return isolatedOfflineHome }

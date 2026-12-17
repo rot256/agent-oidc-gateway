@@ -40,7 +40,7 @@ func TestStandingAccessRules(t *testing.T) {
 		"hcloud:dangerous staging",
 		"hcloud:* other",
 		"token:use api",
-		"aws:assume deploy",
+		"aws:ec2:DescribeInstances us-west-2",
 	)
 	agent := func(pair grants.Pair) ApprovalPair { return ApprovalPair{Pair: pair, AgentName: "bot"} }
 	for _, tc := range []struct {
@@ -59,7 +59,7 @@ func TestStandingAccessRules(t *testing.T) {
 		{"permission wildcard names each member", "hcloud:read", "other", "hcloud:read other"},
 		{"wildcard member dangerous", "hcloud:dangerous", "other", "hcloud:dangerous other"},
 		{"wildcard DNS needs a zone", "hcloud:dns", "other/example.com", ""},
-		{"AWS takes its source IP at use time", "aws:assume", "deploy", "aws:assume deploy"},
+		{"AWS regional read", "aws:ec2:DescribeInstances", "us-west-2", "aws:ec2:DescribeInstances us-west-2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, ok := c.StandingAccess(agent(mustPair(t, tc.perm, tc.target)))

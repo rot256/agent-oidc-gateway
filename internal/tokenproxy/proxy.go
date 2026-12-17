@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
@@ -51,6 +53,12 @@ type TokenAuthorizer interface {
 
 // Option customizes a Handler (primarily for tests).
 type Option func(*Handler)
+
+// WithNativeCloudflare resolves the requested scope under the mTLS identity
+// after the forwarding destination has been validated.
+func WithNativeCloudflare(resolve func(context.Context, string) (string, int, error)) Option {
+	return func(h *Handler) { h.nativeCloudflare = resolve }
+}
 
 // WithResolver overrides DNS resolution used by the outbound dialer.
 func WithResolver(r IPResolver) Option {
@@ -86,11 +94,12 @@ type transportKey struct {
 // Handler serves the explicit reverse-proxy endpoint /fwd/https/<host[:port]>/<path>
 // for tokenized API secrets (§6a).
 type Handler struct {
-	auth            TokenAuthorizer
-	log             *auditlog.Logger
-	resolver        IPResolver
-	now             func() time.Time
-	recheckInterval time.Duration
+	nativeCloudflare func(context.Context, string) (string, int, error)
+	auth             TokenAuthorizer
+	log              *auditlog.Logger
+	resolver         IPResolver
+	now              func() time.Time
+	recheckInterval  time.Duration
 
 	mu           sync.Mutex
 	transportGen uint64
@@ -155,16 +164,10 @@ func writeShuttingDownError(w http.ResponseWriter) {
 	writeServiceUnavailableJSON(w, errcode.Body(errcode.ShuttingDown, "Baxter is shutting down."))
 }
 
-// cloudflareNoGrantBody is a Cloudflare API error (the envelope cf and other
-// Cloudflare clients print) for a request on the Cloudflare route without a
-// live Baxter bearer: gw cf's placeholder token when no grant is
-// selectable, or an unknown or expired bearer. Its message says how to get
-// a grant.
+// Cloudflare clients display messages in the Cloudflare API error envelope.
 const cloudflareNoGrantBody = `{"success":false,"errors":[{"code":10000,"message":` +
-	`"No Cloudflare grant for this request. Run \"bx caps --full\" to see the Cloudflare scopes, ` +
-	`then \"bx add cloudflare:<scope>=<zone>\" or \"bx add cloudflare:<scope>=account\". ` +
-	`With several Cloudflare grants, or when \"bx add\" prints \"standing\" for the zone, ` +
-	`set BX_CLOUDFLARE_GRANT=<scope>@<zone>."}],` +
+	`"No Cloudflare grant for this request. Run \"bx caps --full\" and set BX_CLOUDFLARE_GRANT=<scope>@<zone> or <scope>@account. ` +
+	`Use a matching bx intent or request human approval with bx add cloudflare:<scope>=<target>."}],` +
 	`"messages":[],"result":null}` + "\n"
 
 func writeCloudflareNoGrant(w http.ResponseWriter) {
@@ -288,6 +291,35 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	cloudflareRoute := destOrigin == h.auth.CloudflareOrigin()
 	rawToken, err := bearer.ExtractForwardHeader(r, h.auth.InjectionHeaders())
+	if selectors := r.Header.Values(cloudflare.SelectorHeader); len(selectors) != 0 {
+		if !cloudflareRoute || h.nativeCloudflare == nil || len(selectors) != 1 ||
+			!errors.Is(err, bearer.ErrMissingToken) || len(r.Header.Values("Authorization")) != 0 {
+			prepareEarlyError()
+			http.Error(w, "invalid Cloudflare selector", http.StatusBadRequest)
+			return
+		}
+		// Keep the internal lease out of the caller's request and middleware.
+		r = r.Clone(r.Context())
+		r.Header.Del(cloudflare.SelectorHeader)
+		var retry int
+		rawToken, retry, err = h.nativeCloudflare(r.Context(), selectors[0])
+		if err != nil || retry > 0 {
+			prepareEarlyError()
+			switch {
+			case retry > 0:
+				w.Header().Set("Retry-After", strconv.Itoa(retry))
+				http.Error(w, "Cloudflare forwarding limit reached", http.StatusTooManyRequests)
+			case errors.Is(err, credservice.ErrAccessDenied), errors.Is(err, credservice.ErrInvalidToken):
+				writeCloudflareNoGrant(w)
+			case errors.Is(err, cloudflare.ErrScope):
+				http.Error(w, "Cloudflare scope or target is unavailable", http.StatusBadRequest)
+			default:
+				http.Error(w, "Cloudflare access unavailable", http.StatusBadGateway)
+			}
+			return
+		}
+		r.Header.Set("Authorization", "Bearer "+rawToken)
+	}
 	if err != nil {
 		prepareEarlyError()
 		reason := auditlog.DenialTokenMisplaced

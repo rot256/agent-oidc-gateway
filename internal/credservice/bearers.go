@@ -276,7 +276,7 @@ func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, a
 				return nil, 0, false, errCloudflareResolve
 			}
 			var err error
-			g, err = c.tryAutoDecideImplicitLocked(ctx, s, aud.pair, repoBinding{}, "", cloudflareResource, now)
+			g, err = c.tryAutoDecideImplicitLocked(ctx, s, aud.pair, repoBinding{}, cloudflareResource, now)
 			if err != nil {
 				return nil, 0, false, err
 			}
@@ -362,21 +362,64 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 	if !bearer.PeerIP(ctx).IsValid() {
 		return writeControlError(w, http.StatusUnauthorized, errcode.InvalidPeer, "A TLS transport peer address is required.", nil)
 	}
+	out, retry, err := c.issueBearer(ctx, identity, aud, input.GrantID, input.Reuse)
+	var lookup *cloudflareLookupError
+	switch {
+	case errors.Is(err, ErrAccessDenied):
+		return writeControlProblem(w, http.StatusForbidden, c.bearerGrantMissing(identity, aud, input.GrantID))
+	case errors.As(err, &lookup) && lookup.scope():
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidTarget, "The Cloudflare scope does not fit this target: "+lookup.public()+". Check the scope and whether it takes a zone or account target.", nil)
+	case errors.As(err, &lookup):
+		return writeControlError(w, http.StatusBadGateway, errcode.UpstreamUnavailable, "Baxter could not look up the Cloudflare target: "+lookup.public()+". Try again later.", nil)
+	case err != nil:
+		return writeOperationError(w, err)
+	case retry > 0:
+		w.Header().Set("Retry-After", strconv.Itoa(retry))
+		return writeControlError(w, http.StatusTooManyRequests, errcode.BearerLimit, "This identity has 64 live bearers. Wait for one to expire or delete an unused bearer.", nil)
+	}
+	// The operation committed under the authority lock. Revocation after
+	// commit cancels the credential even if its response is still in flight.
+	status := jsonResponse(w, http.StatusOK, out)
+	_ = http.NewResponseController(w).Flush()
+	return status
+}
+
+// NativeCloudflareBearer selects a forwarding lease for the enrolled peer.
+// It stays inside Baxter and follows the same lifetime and revocation rules as
+// an SDK lease. A selector names a request and conveys no authority.
+func (m *Manager) NativeCloudflareBearer(ctx context.Context, selector string) (string, int, error) {
+	identity, ok := ctx.Value(forwardingIdentityKey{}).(Identity)
+	if !ok || !bearer.PeerIP(ctx).IsValid() {
+		return "", 0, ErrInvalidToken
+	}
+	aud, ok := parseBearerAudience("cloudflare/" + selector)
+	if !ok {
+		return "", 0, ErrAccessDenied
+	}
+	c, err := m.getCore()
+	if err != nil {
+		return "", 0, err
+	}
+	out, retry, err := c.issueBearer(ctx, identity, aud, "", true)
+	return out.Token, retry, err
+}
+
+func (c *memoryCore) issueBearer(ctx context.Context, identity Identity, aud bearerAudience, grantID string, reuse bool) (bearerOutput, int, error) {
 	prefix, size := bearer.ForwardPrefix, 32
 	if aud.project != "" {
 		prefix, size = bearer.HetznerPrefix, 45
 	}
 	var raw [45]byte
 	if _, err := rand.Read(raw[:size]); err != nil {
-		return writeOperationError(w, err)
+		return bearerOutput{}, 0, err
 	}
 	token := prefix + base64.RawURLEncoding.EncodeToString(raw[:size])
 	id, err := generateRandomID("")
 	if err != nil {
-		return writeOperationError(w, err)
+		return bearerOutput{}, 0, err
 	}
 	c.mu.Lock()
-	b, retry, reused, err := c.issueBearerLocked(ctx, identity, aud, input.GrantID, input.Reuse, id, token, "")
+	b, retry, reused, err := c.issueBearerLocked(ctx, identity, aud, grantID, reuse, id, token, "")
 	if errors.Is(err, errCloudflareResolve) {
 		// Standing Cloudflare access names a zone or account; resolve it
 		// outside the lock, as a request does, then authorize again.
@@ -389,7 +432,7 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 		} else if c.cf != cf {
 			err = ErrConfigChanged
 		} else {
-			b, retry, reused, err = c.issueBearerLocked(ctx, identity, aud, input.GrantID, input.Reuse, id, token, resource)
+			b, retry, reused, err = c.issueBearerLocked(ctx, identity, aud, grantID, reuse, id, token, resource)
 		}
 	}
 	var out bearerOutput
@@ -420,24 +463,7 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 		}
 	}
 	c.unlock()
-	switch {
-	case errors.Is(err, ErrAccessDenied):
-		return writeControlProblem(w, http.StatusForbidden, c.bearerGrantMissing(identity, aud, input.GrantID))
-	case errors.As(err, &lookup) && lookup.scope():
-		return writeControlError(w, http.StatusBadRequest, errcode.InvalidTarget, "The Cloudflare scope does not fit this target: "+lookup.public()+". Check the scope and whether it takes a zone or account target.", nil)
-	case errors.As(err, &lookup):
-		return writeControlError(w, http.StatusBadGateway, errcode.UpstreamUnavailable, "Baxter could not look up the Cloudflare target: "+lookup.public()+". Try again later.", nil)
-	case err != nil:
-		return writeOperationError(w, err)
-	case retry > 0:
-		w.Header().Set("Retry-After", strconv.Itoa(retry))
-		return writeControlError(w, http.StatusTooManyRequests, errcode.BearerLimit, "This identity has 64 live bearers. Wait for one to expire or delete an unused bearer.", nil)
-	}
-	// The operation committed under the authority lock. Revocation after
-	// commit cancels the credential even if its response is still in flight.
-	status := jsonResponse(w, http.StatusOK, out)
-	_ = http.NewResponseController(w).Flush()
-	return status
+	return out, retry, err
 }
 
 // cloudflareLookupError reports that standing Cloudflare access could not be

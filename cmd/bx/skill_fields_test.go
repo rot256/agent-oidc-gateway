@@ -38,7 +38,6 @@ func TestSkillRefusalFields(t *testing.T) {
 			"permission":      "run: bx add",
 			"target":          "run: bx add",
 			"capability":      "`capability:`",
-			"source_ip":       "--source-ip '<ip>'",
 			"max_redemptions": "--max-redemptions <n>",
 			"refused":         "Baxter policy does not allow ...: ask the human",
 			"requires_intent": `submit an intent with bx intent "...", wait for approval with bx wait, then retry the operation`,

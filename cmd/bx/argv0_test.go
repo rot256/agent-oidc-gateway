@@ -124,7 +124,6 @@ func TestArgv0SymlinkDispatch(t *testing.T) {
 			args []string
 		}{
 			{tool: "aws", args: []string{"s3", "ls", "--region", "us-east-1", "", "two words", "--help"}},
-			{tool: "aws", args: []string{gwclient.AWSCredentialProcessInternalFlag}},
 			{tool: "aws", args: []string{}},
 			{tool: "git", args: []string{"status", "--short", "--", "a'b", "", "--version"}},
 			{tool: "git", args: []string{gwclient.GitSSHInternalFlag}},

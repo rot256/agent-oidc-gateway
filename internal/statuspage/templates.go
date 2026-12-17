@@ -356,7 +356,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 <span class="term{{if .Class}} {{.Class}}{{end}}">{{if .Target}}<code><bdi>{{.Target}}</bdi></code>: {{end}}{{.Prefix}}{{if .Code}}<code>{{if .CodeBdi}}<bdi>{{.Code}}</bdi>{{else}}{{.Code}}{{end}}</code>{{end}}{{if .Bold}}<strong{{if .BoldClass}} class="{{.BoldClass}}"{{end}}>{{.Bold}}</strong>{{end}}{{.Suffix}}</span>
 {{- end -}}
 {{- define "permission" -}}
-<div class="permission-heading">{{icon .IconKind}}<strong>{{.Action}}</strong>{{if .Raw}}{{if .WarningTipID}} <span class="pill-tip"><span class="pill danger" tabindex="0" aria-describedby="{{.WarningTipID}}">Unsafe</span><span class="tip-body" role="tooltip" id="{{.WarningTipID}}">{{template "rawSecretWarning"}}</span></span>{{else}} <span class="pill danger">Unsafe</span>{{end}}{{else if .GitHubToken}} {{if .WarningTipID}}<span class="pill-tip"><span class="pill danger" tabindex="0" aria-describedby="{{.WarningTipID}}">Dangerous</span><span class="tip-body" role="tooltip" id="{{.WarningTipID}}">{{.GitHubTokenWarning}}</span></span>{{else}}<span class="pill danger">Dangerous</span>{{end}}{{else if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}</div>
+<div class="permission-heading">{{icon .IconKind}}<strong>{{.Action}}</strong>{{if .Raw}}{{if .WarningTipID}} <span class="pill-tip"><span class="pill danger" tabindex="0" aria-describedby="{{.WarningTipID}}">Unsafe</span><span class="tip-body" role="tooltip" id="{{.WarningTipID}}">{{template "rawSecretWarning"}}</span></span>{{else}} <span class="pill danger">Unsafe</span>{{end}}{{else if .FullAccessWarning}} {{if .WarningTipID}}<span class="pill-tip"><span class="pill danger" tabindex="0" aria-describedby="{{.WarningTipID}}">Dangerous</span><span class="tip-body" role="tooltip" id="{{.WarningTipID}}">{{.FullAccessWarning}}</span></span>{{else}}<span class="pill danger">Dangerous</span>{{end}}{{else if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}</div>
 {{if .Target}}<code class="target"><bdi>{{.Target}}</bdi></code>{{end}}
 {{if .EscapedTarget}}<span class="term">Escaped Target <code>{{.EscapedTarget}}</code></span>{{end}}
 
@@ -365,11 +365,6 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{end}}
 {{if and .CloudflareResource (not .HideVerifiedID)}}
 <span class="term">{{.EvidenceKind}} ID <code>{{.CloudflareResource}}</code> (verified when requested)</span>
-{{end}}
-{{if .AllowedIPs}}
-<span class="term">{{if .ReportedIP}}Configured IP Ceiling{{else}}Allowed IPs{{end}} <code>{{.AllowedIPs}}</code></span>
-{{else if and .IPRestricted (not .ReportedIP)}}
-<span class="term">Credentials are IP-restricted.</span>
 {{end}}
 {{$hasTip := ne .WarningTipID ""}}
 {{range .Warnings}}{{if not (and $hasTip .SkipWithTip)}}{{template "permissionWarning" .}}{{end}}{{end}}

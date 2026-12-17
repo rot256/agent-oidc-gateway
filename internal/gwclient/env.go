@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
@@ -38,8 +37,6 @@ const (
 	EnvClientToken = "BX_CLIENT_TOKEN"
 	// EnvClientTokenFile supplies a file containing the bootstrap gwc_ token (init only).
 	EnvClientTokenFile = "BX_CLIENT_TOKEN_FILE"
-	// EnvProxyCAFile supplies a CA for the HTTPS proxy used for AWS IP lookup.
-	EnvProxyCAFile = "BX_PROXY_CA_FILE"
 	// EnvSSHHost optionally selects Baxter SSH hostname when it differs from BX_ORIGIN.
 	EnvSSHHost = "BX_SSH_HOST"
 	// EnvAllowMissing controls whether bx run can omit unavailable raw values.
@@ -104,24 +101,6 @@ func LoadEndpointConfig(getenv GetenvFunc) (EndpointConfig, error) {
 		Origin:     origin,
 		ServerPins: pins,
 	}, nil
-}
-
-func newProxyDialer(getenv GetenvFunc, dialTimeout time.Duration) (*tlsutil.ProxyDialer, error) {
-	getenv = defaultGetenv(getenv)
-	httpsProxy := getenv("HTTPS_PROXY")
-	if httpsProxy == "" {
-		httpsProxy = getenv("https_proxy")
-	}
-	noProxy := getenv("NO_PROXY")
-	if noProxy == "" {
-		noProxy = getenv("no_proxy")
-	}
-	return tlsutil.NewProxyDialer(tlsutil.ProxyConfig{
-		HTTPSProxy:  httpsProxy,
-		NOProxy:     noProxy,
-		ProxyCAFile: getenv(EnvProxyCAFile),
-		DialTimeout: dialTimeout,
-	})
 }
 
 // ErrNoBootstrapToken reports that neither BX_CLIENT_TOKEN nor

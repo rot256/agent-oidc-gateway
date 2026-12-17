@@ -641,7 +641,7 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		}
 		return CredentialRule{Raw: raw, Permission: perm}, nil
 
-	case perm == logpolicy.PermLogs, perm == githubpolicy.PermFull, secretpolicy.IsStoredPermission(perm):
+	case perm == logpolicy.PermLogs, perm == githubpolicy.PermFull, perm == aws.PermFull, secretpolicy.IsStoredPermission(perm):
 		// Stored secrets are named by random references nobody can know
 		// in advance, so a token:redeem or token:delete rule covers every
 		// stored secret: it says who may approve sharing one, or with
@@ -659,7 +659,7 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		return CredentialRule{Raw: raw, Permission: perm, Target: ruleTarget, RepoRule: rr}, nil
 
 	case aws.IsPermission(perm):
-		if err := aws.ValidateRule(target); err != nil {
+		if _, err := aws.ParseRule(perm, target); err != nil {
 			return CredentialRule{}, fmt.Errorf("credential group rule %q: %w", raw, err)
 		}
 		return CredentialRule{Raw: raw, Permission: perm, Target: target}, nil
@@ -711,15 +711,16 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 func (r CredentialRule) MatchesApprovalPair(terms ApprovalPair) bool {
 	pair := terms.Pair
 	switch {
+	case r.Permission == githubpolicy.PermFull, r.Permission == aws.PermFull:
+		return pair.Permission == r.Permission && pair.Target.Kind == grants.TargetNone
+
 	case aws.IsPermission(r.Permission):
-		return aws.IsPermission(pair.Permission) && pair.Target.Kind == grants.TargetAWS &&
-			aws.MatchesTarget(r.Target, pair.Target.AWS)
+		rule, err := aws.ParseRule(r.Permission, r.Target)
+		return err == nil && pair.Permission == r.Permission && pair.Target.Kind == grants.TargetAWS &&
+			rule.Matches(pair.Target.AWS)
 
 	case sshpolicy.IsSignPermission(r.Permission):
 		return pair.Permission == r.Permission
-
-	case r.Permission == githubpolicy.PermFull:
-		return pair.Permission == githubpolicy.PermFull && pair.Target.Kind == grants.TargetNone
 
 	case r.Permission == logpolicy.PermLogs:
 		return pair.Permission == logpolicy.PermLogs
@@ -1273,20 +1274,6 @@ func (c *Config) StandingHetzner(project, client string) []Standing {
 					!slices.ContainsFunc(out, func(st Standing) bool { return st.Pair == pair }) {
 					out = append(out, Standing{Group: p.group, Rule: r.Raw, Pair: pair})
 				}
-			}
-		}
-	}
-	return out
-}
-
-// StandingAWSTargets returns the targets of the approval-free AWS rules for
-// agents of client, in group name and rule order.
-func (c *Config) StandingAWSTargets(client string) []string {
-	var out []string
-	for _, p := range c.standingPaths(client) {
-		for _, r := range c.rulesForGroup(p.group) {
-			if aws.IsPermission(r.Permission) && c.isStanding(p.entry, r) {
-				out = append(out, r.Target)
 			}
 		}
 	}

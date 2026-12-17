@@ -52,12 +52,12 @@ func TestApprovalTermsVectors(t *testing.T) {
 		{name: "destination_any/1h_refresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "token:use", Target: grants.Target{Kind: grants.TargetDestination, Destination: "https://api.openai.com:8443"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
 			preimage: "\"req-1\"\n\"token:use\" \"https://api.openai.com:8443\" 3600000000000 \"1h\" true\n",
 			want:     "56e5b022acbc2687c316039ad90720389ba7257efdd89d115c75aaf42de49881"},
-		{name: "aws_template/1h_refresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "deploy"}}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
-			preimage: "\"req-1\"\n\"aws:assume\" \"deploy\" 3600000000000 \"1h\" true\n",
-			want:     "f844b8d33301f7d8abff8126192f7aaf9c1b3c9f5dbd83c12849363e635c60d6"},
-		{name: "aws_resource/1h_refresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "deploy", Resource: "arn:aws:s3:::bucket/key"}}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
-			preimage: "\"req-1\"\n\"aws:assume\" \"deploy@arn:aws:s3:::bucket/key\" 3600000000000 \"1h\" true\n",
-			want:     "8bea422dedb3ec1fc483d2f63b65bfbdeece229c8c0d2de715d1d93bd56b22af"},
+		{name: "aws_region/1h_refresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "aws:ec2:DescribeInstances", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Region: "us-east-1"}}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
+			preimage: "\"req-1\"\n\"aws:ec2:DescribeInstances\" \"us-east-1\" 3600000000000 \"1h\" true\n",
+			want:     "eb7a934e7bf6dbcd01090ac45a40c9a6aab7341f4a06c77dfd1fd18c7b8ca4a4"},
+		{name: "aws_resource/1h_refresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "aws:s3:GetObject", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Region: "us-east-1", Resource: "arn:aws:s3:::bucket/key"}}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
+			preimage: "\"req-1\"\n\"aws:s3:GetObject\" \"us-east-1@arn:aws:s3:::bucket/key\" 3600000000000 \"1h\" true\n",
+			want:     "ecee88669742163341e8704ef1e9e085c36c9aa083b83e4ec3a9cb91c729dc02"},
 		{name: "cloudflare/1h_refresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "cloudflare:dns", Target: grants.Target{Kind: grants.TargetCloudflare, Cloudflare: "example.com"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
 			preimage: "\"req-1\"\n\"cloudflare:dns\" \"example.com\" 3600000000000 \"1h\" true\n",
 			want:     "1e56a26d12ae86bc93bc7e83fabcdac5a2743961b849a2e12c932e2480ce531b"},
@@ -79,9 +79,9 @@ func TestApprovalTermsVectors(t *testing.T) {
 		{name: "destination_secret/1h_norefresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "token:use", Target: grants.Target{Kind: grants.TargetDestination, Secret: "openai", Destination: "https://api.openai.com"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: false}}},
 			preimage: "\"req-1\"\n\"token:use\" \"openai@https://api.openai.com\" 3600000000000 \"1h\" false\n",
 			want:     "25b296b48fb0cfadfb96af6e6686159257f0e5060292d6af00c05474ff3e801a"},
-		{name: "aws_resource/1h_norefresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "deploy", Resource: "arn:aws:s3:::bucket/key"}}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: false}}},
-			preimage: "\"req-1\"\n\"aws:assume\" \"deploy@arn:aws:s3:::bucket/key\" 3600000000000 \"1h\" false\n",
-			want:     "2c35fec3bd68ba313d48ef1c81188d74c0b189be6e0f8998e482f46b8ffd4933"},
+		{name: "aws_resource/1h_norefresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "aws:s3:GetObject", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Region: "us-east-1", Resource: "arn:aws:s3:::bucket/key"}}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: false}}},
+			preimage: "\"req-1\"\n\"aws:s3:GetObject\" \"us-east-1@arn:aws:s3:::bucket/key\" 3600000000000 \"1h\" false\n",
+			want:     "e112221dc78b57a057816af176f701255988308f8991200d75f109508285bb1c"},
 		{name: "hcloud_dns_record/1h_norefresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "hcloud:dns", Target: grants.Target{Kind: grants.TargetHCloudDNS, Project: "prod", Zone: "example.com", RecordName: "www"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: false}}},
 			preimage: "\"req-1\"\n\"hcloud:dns\" \"prod/example.com/www\" 3600000000000 \"1h\" false\n",
 			want:     "f58dfffef4867010daffa0981cb35930d12fe48111bea02081c00dea25dc8bf6"},
@@ -91,9 +91,9 @@ func TestApprovalTermsVectors(t *testing.T) {
 		{name: "destination_secret/never", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "token:use", Target: grants.Target{Kind: grants.TargetDestination, Secret: "openai", Destination: "https://api.openai.com"}}, spec: pairGrantSpec{accessDur: 0, lifetimeLabel: "never", refresh: false}}},
 			preimage: "\"req-1\"\n\"token:use\" \"openai@https://api.openai.com\" 0 \"never\" false\n",
 			want:     "da9c8ca576457bfeca6e7f230c374c29ade19b3441588167dd6c96ea55028fc4"},
-		{name: "aws_resource/never", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "deploy", Resource: "arn:aws:s3:::bucket/key"}}}, spec: pairGrantSpec{accessDur: 0, lifetimeLabel: "never", refresh: false}}},
-			preimage: "\"req-1\"\n\"aws:assume\" \"deploy@arn:aws:s3:::bucket/key\" 0 \"never\" false\n",
-			want:     "ea9ffc2f89351c7ae14c18496c4742088bdce7d471f154ab2442b722568773d3"},
+		{name: "aws_resource/never", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "aws:s3:GetObject", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Region: "us-east-1", Resource: "arn:aws:s3:::bucket/key"}}}, spec: pairGrantSpec{accessDur: 0, lifetimeLabel: "never", refresh: false}}},
+			preimage: "\"req-1\"\n\"aws:s3:GetObject\" \"us-east-1@arn:aws:s3:::bucket/key\" 0 \"never\" false\n",
+			want:     "34fbeca4cdbb12b1a0a1310e727cbe9044bb65961216e2b3b43a4308dcce6b44"},
 		{name: "hcloud_dns_record/never", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "hcloud:dns", Target: grants.Target{Kind: grants.TargetHCloudDNS, Project: "prod", Zone: "example.com", RecordName: "www"}}, spec: pairGrantSpec{accessDur: 0, lifetimeLabel: "never", refresh: false}}},
 			preimage: "\"req-1\"\n\"hcloud:dns\" \"prod/example.com/www\" 0 \"never\" false\n",
 			want:     "62b6825b6e65b66be3430fd9a23cf1970c881e25511797d3ea619f68ba3c7e44"},
@@ -103,9 +103,9 @@ func TestApprovalTermsVectors(t *testing.T) {
 		{name: "destination_secret/default_12h", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "token:use", Target: grants.Target{Kind: grants.TargetDestination, Secret: "openai", Destination: "https://api.openai.com"}}, spec: pairGrantSpec{accessDur: 12 * time.Hour, lifetimeLabel: "default", refresh: true}}},
 			preimage: "\"req-1\"\n\"token:use\" \"openai@https://api.openai.com\" 43200000000000 \"default\" true\n",
 			want:     "7cfe02ffe758601414bb4c5f9d88513c3367b6ff4bdbd1dca690e22890ec18fb"},
-		{name: "aws_resource/default_12h", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "deploy", Resource: "arn:aws:s3:::bucket/key"}}}, spec: pairGrantSpec{accessDur: 12 * time.Hour, lifetimeLabel: "default", refresh: true}}},
-			preimage: "\"req-1\"\n\"aws:assume\" \"deploy@arn:aws:s3:::bucket/key\" 43200000000000 \"default\" true\n",
-			want:     "a446db4705aab10600219c447f7dbc15642bb8939f45ad0b4b5c00b3684c2127"},
+		{name: "aws_resource/default_12h", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "aws:s3:GetObject", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Region: "us-east-1", Resource: "arn:aws:s3:::bucket/key"}}}, spec: pairGrantSpec{accessDur: 12 * time.Hour, lifetimeLabel: "default", refresh: true}}},
+			preimage: "\"req-1\"\n\"aws:s3:GetObject\" \"us-east-1@arn:aws:s3:::bucket/key\" 43200000000000 \"default\" true\n",
+			want:     "0a25d55d65e1c85c297245a4fcf2c0106d6f1448f6b6b75c981dd39aec09ba01"},
 		{name: "hcloud_dns_record/default_12h", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "hcloud:dns", Target: grants.Target{Kind: grants.TargetHCloudDNS, Project: "prod", Zone: "example.com", RecordName: "www"}}, spec: pairGrantSpec{accessDur: 12 * time.Hour, lifetimeLabel: "default", refresh: true}}},
 			preimage: "\"req-1\"\n\"hcloud:dns\" \"prod/example.com/www\" 43200000000000 \"default\" true\n",
 			want:     "77e27b275bf98cb16485238876e6f2ee1217ded570174845970e6c543793b19e"},
@@ -123,8 +123,8 @@ func TestApprovalTermsVectors(t *testing.T) {
 			{pair: grants.Pair{Permission: "ssh:agent", Target: grants.Target{Kind: grants.TargetBox, Box: "box1"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
 			{pair: grants.Pair{Permission: "token:use", Target: grants.Target{Kind: grants.TargetDestination, Secret: "openai", Destination: "https://api.openai.com"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
 			{pair: grants.Pair{Permission: "token:use", Target: grants.Target{Kind: grants.TargetDestination, Destination: "https://api.openai.com:8443"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
-			{pair: grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "deploy"}}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
-			{pair: grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "deploy", Resource: "arn:aws:s3:::bucket/key"}}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
+			{pair: grants.Pair{Permission: "aws:ec2:DescribeInstances", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Region: "us-east-1"}}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
+			{pair: grants.Pair{Permission: "aws:s3:GetObject", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Region: "us-east-1", Resource: "arn:aws:s3:::bucket/key"}}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
 			{pair: grants.Pair{Permission: "cloudflare:dns", Target: grants.Target{Kind: grants.TargetCloudflare, Cloudflare: "example.com"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
 			{pair: grants.Pair{Permission: "hcloud:read", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
 			{pair: grants.Pair{Permission: "hcloud:write", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod", HasLabel: true, LabelKey: "env", LabelValue: "ci"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
@@ -139,14 +139,14 @@ func TestApprovalTermsVectors(t *testing.T) {
 				"\"ssh:agent\" \"box1\" 3600000000000 \"1h\" true\n" +
 				"\"token:use\" \"openai@https://api.openai.com\" 3600000000000 \"1h\" true\n" +
 				"\"token:use\" \"https://api.openai.com:8443\" 3600000000000 \"1h\" true\n" +
-				"\"aws:assume\" \"deploy\" 3600000000000 \"1h\" true\n" +
-				"\"aws:assume\" \"deploy@arn:aws:s3:::bucket/key\" 3600000000000 \"1h\" true\n" +
+				"\"aws:ec2:DescribeInstances\" \"us-east-1\" 3600000000000 \"1h\" true\n" +
+				"\"aws:s3:GetObject\" \"us-east-1@arn:aws:s3:::bucket/key\" 3600000000000 \"1h\" true\n" +
 				"\"cloudflare:dns\" \"example.com\" 3600000000000 \"1h\" true\n" +
 				"\"hcloud:read\" \"prod\" 3600000000000 \"1h\" true\n" +
 				"\"hcloud:write\" \"prod[env=ci]\" 3600000000000 \"1h\" true\n" +
 				"\"hcloud:dns\" \"prod/example.com\" 3600000000000 \"1h\" true\n" +
 				"\"hcloud:dns\" \"prod/example.com/www\" 3600000000000 \"1h\" true\n",
-			want: "b11f14a0e0af3009e30d3a13b07489e783f18ec8c6a86cbf4d8bef8efd5163bd"},
+			want: "58e004afa1a71cca2e64d1418e1e3e3d0933066f64be2e3d9cd09b924923bb81"},
 		{name: "empty", requestID: "req-1", specs: []pairWithSpec{},
 			preimage: "\"req-1\"\n",
 			want:     "8f3020e1a55c015c6602fa5c7eefae5367bd1e62ded4138a3e13a753fbe6d2fd"},

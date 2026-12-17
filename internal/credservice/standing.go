@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
@@ -42,12 +41,11 @@ func (c *memoryCore) standingGrantLocked(s *sessionState, pair grants.Pair, bind
 	if !ok {
 		return nil, nil
 	}
-	return c.addStandingLocked(s, st, binding, "", "", now)
+	return c.addStandingLocked(s, st, binding, "", now)
 }
 
-// addStandingLocked returns the live record for st, adding it if needed. An
-// AWS record is bound to awsSourceIP, empty when the template takes none.
-func (c *memoryCore) addStandingLocked(s *sessionState, st config.Standing, binding repoBinding, cloudflareResource, awsSourceIP string, now time.Time) (*grantState, error) {
+// addStandingLocked returns the live record for st, adding it if needed.
+func (c *memoryCore) addStandingLocked(s *sessionState, st config.Standing, binding repoBinding, cloudflareResource string, now time.Time) (*grantState, error) {
 	held := 0
 	var victim *grantState
 	for _, gid := range s.grantOrder {
@@ -57,8 +55,7 @@ func (c *memoryCore) addStandingLocked(s *sessionState, st config.Standing, bind
 		}
 		if *g.standing == st && c.isGrantLiveLocked(g, now) &&
 			(binding.id == 0 || g.repoBindings[repoSlug(st.Pair)].id == binding.id) &&
-			(cloudflareResource == "" || g.cloudflareResource == cloudflareResource) &&
-			g.awsSourceIP() == awsSourceIP {
+			(cloudflareResource == "" || g.cloudflareResource == cloudflareResource) {
 			return g, nil
 		}
 		held++
@@ -97,9 +94,6 @@ func (c *memoryCore) addStandingLocked(s *sessionState, st config.Standing, bind
 		accessDuration: c.cfg.Lifetimes.StandingIdle(), refreshable: true, approvedAt: now,
 		cloudflareResource: cloudflareResource,
 		ctx:                gCtx, cancel: gCancel,
-	}
-	if aws.IsPermission(st.Pair.Permission) {
-		g.awsLease = aws.NewLease(st.Pair.Target.AWS, awsSourceIP)
 	}
 	if githubpolicy.IsPermission(st.Pair.Permission) && binding.id > 0 {
 		g.repoBindings = map[string]repoBinding{repoSlug(st.Pair): binding}
@@ -151,7 +145,7 @@ func (c *memoryCore) dropStaleStandingLocked(s *sessionState, pair grants.Pair, 
 // standingHetznerLocked adds the standing records for one Hetzner project.
 func (c *memoryCore) standingHetznerLocked(s *sessionState, project string, now time.Time) error {
 	for _, st := range c.cfg.StandingHetzner(project, s.client) {
-		if _, err := c.addStandingLocked(s, st, repoBinding{}, "", "", now); err != nil {
+		if _, err := c.addStandingLocked(s, st, repoBinding{}, "", now); err != nil {
 			return err
 		}
 	}
@@ -227,6 +221,6 @@ func (c *memoryCore) standingBearerGrantLocked(identity Identity, s *sessionStat
 		}
 		return s, c.findBearerGrantLocked(s, aud, "", now), nil
 	}
-	g, err := c.addStandingLocked(s, st, repoBinding{}, cloudflareResource, "", now)
+	g, err := c.addStandingLocked(s, st, repoBinding{}, cloudflareResource, now)
 	return s, g, err
 }

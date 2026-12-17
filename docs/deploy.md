@@ -302,11 +302,45 @@ Repo names fold case (`acme/widgets`), while branch and tag patterns are case-se
 
 A classic token with `repo` and `read:org`, the scopes `gh auth login` asks for, covers everything except projects and workflow-file merges. When Baxter starts, is unlocked or reloads its config, it reads a classic token's scopes from GitHub (`X-OAuth-Scopes` on `GET /rate_limit`). It logs `github_token_scope_missing` for each scope above that the token lacks, naming what degrades: a warning for `repo` and `read:org` (when none of the accepted team-reviewer scopes are present), a note for the optional ones. Only recognized classic scope names are recorded in the log; fine-grained and GitHub App tokens receive no `X-OAuth-Scopes` header and are not checked.
 
-**AWS source-IP binding (default on).** Every AWS template binds vended STS credentials to an agent-reported `source-ip` by default unless the operator explicitly sets `source-ip-from-agent: false`:
+**AWS.** Set `aws.role-arn` to the IAM role that Baxter assumes for
+permitted operations. Give the server an AWS identity through the SDK
+credential chain or the encrypted `aws.access-key-id` and
+`aws.secret-access-key` settings. Allow `sts:AssumeRole` and
+`sts:SetSourceIdentity` for this relationship. Limit the role to the
+actions and resources the deployment needs. `aws.region` selects the STS
+region. Each tool request supplies its own service region.
 
-- Configure `source-ips` to bound the addresses agents may report, require human approval, or set `source-ip-from-agent: false`. An approval-free (`access: none`) AWS rule is standing access: Baxter binds credentials to the public IP bx reports for the agent (kept per identity until it changes or the identity ends). Set `aws.source-ip: peer` to bind them to the address of the agent's Baxter connection instead, when that is the address AWS sees. Each use rebinds to the address of that connection and revokes credentials bound to any other, so use `peer` only when an agent reaches Baxter from one stable address: an agent whose connections alternate between addresses (a NAT pool, IPv4 and IPv6 on a dual-stack host) has each connection revoke the credentials the other just received.
-- Agents running `bx add` for a bound template automatically query `https://checkip.amazonaws.com/` (honoring `HTTPS_PROXY`, `NO_PROXY`, and `BX_PROXY_CA_FILE`). Ensure agents can reach `checkip.amazonaws.com` or pass `--source-ip <ip>` explicitly.
-- Templates whose `session-policy` exceeds AWS STS's 2,048-character inline policy limit fail config load and reload with an error naming the template; shorten the policy. A worst-case grant policy that exceeds the limit only because of the source-IP deny statements can also be fixed by setting `source-ip-from-agent: false`.
+Optionally set `aws.full-role-arn` to a separate role and include
+`aws:full` in a credential group. Both roles must be in the same account
+when configured together. Full access follows the group's normal standing,
+intent or human approval rules. An approval covers the entire role, including
+operations that Baxter cannot scope individually. Keep permission to issue
+credentials, delegate access or change IAM policies out of this role unless
+you intend to grant it. Ending a Baxter grant cannot recall credentials
+created through AWS APIs.
+
+For example, the `aws-read` group in [the example](../examples/baxter.yaml)
+allows reads under one S3 prefix. Add each action as a separate rule,
+then choose its approvers or automatic decision policy. Baxter uses
+separate role sessions for different grants. Agents need network access
+only to Baxter for these operations.
+
+Queue and function rules use IAM actions and regional ARNs. For example,
+to send messages and allow a specific Lambda function to consume them,
+put these rules in a group and assign approvers for it.
+
+```yaml
+jobs:
+  - "aws:sqs:SendMessage us-west-2@arn:aws:sqs:us-west-2:123456789012:jobs"
+  - "aws:lambda:CreateEventSourceMapping us-west-2@arn:aws:sqs:us-west-2:123456789012:jobs@arn:aws:lambda:us-west-2:123456789012:function:worker"
+```
+
+Review the execution role before allowing function creation, code updates
+or invocation. Code can exercise that role's permissions. Grant
+`aws:iam:PassRole` only for individual execution roles. A deployment that
+also supplies tags needs separate tag access. Queue policies can grant
+other principals access, so restrict `CreateQueue`, `SetQueueAttributes`
+and `AddPermission` accordingly.
 
 **Cloudflare token lifetime.** Minted Cloudflare API tokens expire at the earlier of the grant end and `cloudflare.token-lifetime` (default `10m`, allowed `2m` to `12h`), extending on active use before expiry and minting a fresh token after expiry; a config reload applies a changed value to the next mint or extension. Shorter lifetimes make more Cloudflare API calls but leave a smaller window for an orphaned token.
 
@@ -377,12 +411,11 @@ journalctl -u baxter.service -f
 | Source | Destination | Port / Protocol | Purpose |
 |---|---|---|---|
 | Agents | Baxter `listen.addr` | UDP `8443` (QUIC, TLS 1.3) | Enrollment, approvals, HTTP/3 APIs, SDK relays, SSH, Git and signing |
-| Agents | `checkip.amazonaws.com` | TCP `443` (HTTPS, optional if `--source-ip <ip>` is passed) | Automatic public IPv4 lookup for default source-IP-bound AWS requests |
 | Approvers / Operators | Baxter `status-page.addr` | TCP `8444` (example; HTTPS, TLS 1.3) | Web UI (`/`, `/unlock`, `/approve/<id>`, `/log`) |
 | Approvers / Operators | IdP `idp.issuer` | TCP `443` (HTTPS) | Browser OIDC sign-in |
 | Baxter | IdP `idp.issuer` | TCP `443` (HTTPS) | OIDC discovery, JWKS, and code exchange |
 | Baxter | GitHub (`api.github.com`, `github.com`, `uploads.github.com`) | TCP `443` (HTTPS), TCP `22` (SSH) | GitHub API operations and upstream Git SSH fetch/push relay |
-| Baxter | AWS STS | TCP `443` (HTTPS) | `AssumeRole` and `GetScopedCredentials` vending |
+| Baxter | AWS STS and the selected regional service endpoints | TCP `443` (HTTPS) | Assume the role and forward authorized requests |
 | Baxter | Cloudflare API | TCP `443` (HTTPS) | Per-grant token minting and cleanup |
 | Baxter | Hetzner API | TCP `443` (HTTPS) | Proxied Hetzner Cloud/Storage operations |
 | Baxter | Configured `deciders.*.endpoint` (defaults: `api.typesafe.ai`, `api.openai.com`) | TCP `443` (HTTPS) | Automatic decisions for rules whose `approvers` include `auto` |

@@ -17,7 +17,6 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
@@ -433,9 +432,8 @@ func TestExampleRecipePairsAreApprovable(t *testing.T) {
 	// Build the catalog from the parsed example, as production does, so that
 	// renaming the template, box account or secret destination breaks this test.
 	cat := &grants.Catalog{
-		AWSTemplates: aws.CatalogTemplates(cfg.AWS),
-		Boxes:        sshpolicy.CatalogBoxes(cfg.Boxes),
-		Secrets:      secretpolicy.CatalogSecrets(cfg.Secrets),
+		Boxes:   sshpolicy.CatalogBoxes(cfg.Boxes),
+		Secrets: secretpolicy.CatalogSecrets(cfg.Secrets),
 	}
 	ownName := "sess1-2"
 	ownPrefix := testBranchPrefix(t, ownName)
@@ -463,8 +461,7 @@ func TestExampleRecipePairsAreApprovable(t *testing.T) {
 		// run a command on a box, AWS, API through the proxy
 		{"ssh:box1:agent", "box1", false, true},
 		{"ssh:box1:agent:exec", "box1", false, true},
-		{"aws:assume", "example-role", true, true},
-		{"aws:assume", "example-role@arn:aws:s3:::example-bucket/config/widgets.json", true, true},
+		{"aws:s3:GetObject", "us-east-1@arn:aws:s3:::example-bucket/config/widgets.json", true, true},
 		{"token:use", "example-api@https://api.example.com", false, true},
 		// deletions and tags are not approvable under the default example policy
 		{"github:contents:write", "acme/widgets@agent/" + ownName + "/fix-typo delete", false, false},
@@ -481,25 +478,5 @@ func TestExampleRecipePairsAreApprovable(t *testing.T) {
 		if auto != tc.auto || approvable != tc.approvable {
 			t.Errorf("%s %q: auto=%v approvable=%v, want auto=%v approvable=%v", tc.perm, tc.target, auto, approvable, tc.auto, tc.approvable)
 		}
-	}
-}
-
-func TestExampleGatewayConfigCommentedSourceIPsValid(t *testing.T) {
-	filled := string(loadFilledExampleGatewayYAML(t))
-	const commented = "      # source-ips: "
-	if !strings.Contains(filled, commented) {
-		t.Fatalf("examples/baxter.yaml missing commented source-ips example")
-	}
-	uncommented := strings.Replace(filled, commented, "      source-ips: ", 1)
-	cfg, err := ParseStrict([]byte(uncommented))
-	if err != nil {
-		t.Fatalf("ParseStrict with uncommented source-ips failed: %v", err)
-	}
-	tmpl, ok := cfg.AWS.Templates["example-role"]
-	if !ok {
-		t.Fatalf("missing example-role template")
-	}
-	if len(tmpl.SourceIPs) != 2 {
-		t.Fatalf("SourceIPs = %v, want 2 example CIDRs", tmpl.SourceIPs)
 	}
 }

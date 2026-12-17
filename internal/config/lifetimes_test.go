@@ -167,7 +167,7 @@ func TestGrantLifetimeCombination(t *testing.T) {
 		return &AccessEntry{Principals: []string{"user:alice"}, Lifetimes: b}
 	}
 	standing := func(b LifetimeBounds) *AccessEntry { return &AccessEntry{None: true, Lifetimes: b} }
-	pair, err := grants.ParsePair("aws:assume", "admin", nil)
+	pair, err := grants.ParsePair("aws:ec2:DescribeInstances", "us-east-1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,19 +182,19 @@ func TestGrantLifetimeCombination(t *testing.T) {
 	}{
 		{
 			name: "no covering entry uses Baxter-wide values", globalIdle: 12 * h,
-			groups: map[string][]string{"other": {"aws:assume dev"}},
+			groups: map[string][]string{"other": {"aws:ec2:DescribeInstances eu-west-1"}},
 			access: map[string]*AccessEntry{"other": approvers(bounds(30*m, h))},
 			want:   GrantLifetime{Idle: 12 * h},
 		},
 		{
 			name: "entry without lifetimes uses Baxter-wide values", globalIdle: 12 * h, globalMax: 7 * dd,
-			groups: map[string][]string{"admin": {"aws:assume admin"}},
+			groups: map[string][]string{"admin": {"aws:ec2:DescribeInstances us-east-1"}},
 			access: map[string]*AccessEntry{"admin": approvers(LifetimeBounds{})},
 			want:   GrantLifetime{Idle: 12 * h, Max: 7 * dd},
 		},
 		{
 			name: "rule values override Baxter-wide ones", globalIdle: 12 * h, globalMax: 7 * dd,
-			groups: map[string][]string{"admin": {"aws:assume admin"}},
+			groups: map[string][]string{"admin": {"aws:ec2:DescribeInstances us-east-1"}},
 			access: map[string]*AccessEntry{"admin": approvers(bounds(15*m, h))},
 			want:   GrantLifetime{Idle: 15 * m, Max: h},
 		},
@@ -202,67 +202,67 @@ func TestGrantLifetimeCombination(t *testing.T) {
 			// An idle timeout reaching the maximum could never end the
 			// grant before it: the grant is fixed.
 			name: "rule max below Baxter-wide idle gives a fixed grant", globalIdle: 12 * h,
-			groups: map[string][]string{"admin": {"aws:assume admin"}},
+			groups: map[string][]string{"admin": {"aws:ec2:DescribeInstances us-east-1"}},
 			access: map[string]*AccessEntry{"admin": approvers(bounds(0, h))},
 			want:   GrantLifetime{Max: h},
 		},
 		{
 			name: "rule idle above Baxter-wide max gives a fixed grant", globalIdle: h, globalMax: dd,
-			groups: map[string][]string{"admin": {"aws:assume admin"}},
+			groups: map[string][]string{"admin": {"aws:ec2:DescribeInstances us-east-1"}},
 			access: map[string]*AccessEntry{"admin": approvers(bounds(3*dd, 0))},
 			want:   GrantLifetime{Max: dd},
 		},
 		{
 			name: "rule idle equal to its max gives a fixed grant", globalIdle: 12 * h,
-			groups: map[string][]string{"admin": {"aws:assume admin"}},
+			groups: map[string][]string{"admin": {"aws:ec2:DescribeInstances us-east-1"}},
 			access: map[string]*AccessEntry{"admin": approvers(bounds(h, h))},
 			want:   GrantLifetime{Max: h},
 		},
 		{
 			name: "max only, no idle anywhere: a fixed grant", globalMax: 7 * dd,
-			groups: map[string][]string{"admin": {"aws:assume admin"}},
+			groups: map[string][]string{"admin": {"aws:ec2:DescribeInstances us-east-1"}},
 			access: map[string]*AccessEntry{"admin": approvers(bounds(0, h))},
 			want:   GrantLifetime{Max: h},
 		},
 		{
 			name: "smallest max wins with its own idle", globalIdle: 12 * h,
-			groups: map[string][]string{"a": {"aws:assume admin"}, "b": {"aws:assume admin"}},
+			groups: map[string][]string{"a": {"aws:ec2:DescribeInstances us-east-1"}, "b": {"aws:ec2:DescribeInstances us-east-1"}},
 			access: map[string]*AccessEntry{"a": approvers(bounds(30*m, h)), "b": approvers(bounds(10*m, 4*h))},
 			want:   GrantLifetime{Idle: 30 * m, Max: h},
 		},
 		{
 			name: "an entry without a max never loosens one with a max (fixed)", globalIdle: 12 * h,
-			groups: map[string][]string{"a": {"aws:assume admin"}, "b": {"aws:assume admin"}},
+			groups: map[string][]string{"a": {"aws:ec2:DescribeInstances us-east-1"}, "b": {"aws:ec2:DescribeInstances us-east-1"}},
 			access: map[string]*AccessEntry{"a": approvers(LifetimeBounds{}), "b": approvers(bounds(0, 2*h))},
 			want:   GrantLifetime{Max: 2 * h},
 		},
 		{
 			name: "equal maximums take the shorter idle", globalIdle: 12 * h,
-			groups: map[string][]string{"a": {"aws:assume admin"}, "b": {"aws:assume admin"}},
+			groups: map[string][]string{"a": {"aws:ec2:DescribeInstances us-east-1"}, "b": {"aws:ec2:DescribeInstances us-east-1"}},
 			access: map[string]*AccessEntry{"a": approvers(bounds(45*m, h)), "b": approvers(bounds(15*m, h))},
 			want:   GrantLifetime{Idle: 15 * m, Max: h},
 		},
 		{
 			name: "equal maximums prefer an idle timeout to a fixed grant", globalMax: dd,
-			groups: map[string][]string{"a": {"aws:assume admin"}, "b": {"aws:assume admin"}},
+			groups: map[string][]string{"a": {"aws:ec2:DescribeInstances us-east-1"}, "b": {"aws:ec2:DescribeInstances us-east-1"}},
 			access: map[string]*AccessEntry{"a": approvers(bounds(0, h)), "b": approvers(bounds(15*m, h))},
 			want:   GrantLifetime{Idle: 15 * m, Max: h},
 		},
 		{
 			name: "no maximum anywhere takes the shorter idle", globalIdle: 12 * h,
-			groups: map[string][]string{"a": {"aws:assume admin"}, "b": {"aws:assume admin"}},
+			groups: map[string][]string{"a": {"aws:ec2:DescribeInstances us-east-1"}, "b": {"aws:ec2:DescribeInstances us-east-1"}},
 			access: map[string]*AccessEntry{"a": approvers(bounds(2*h, 0)), "b": approvers(LifetimeBounds{})},
 			want:   GrantLifetime{Idle: 2 * h},
 		},
 		{
 			name: "an approval-free entry counts", globalIdle: 12 * h,
-			groups: map[string][]string{"free": {"aws:assume admin"}, "manual": {"aws:assume admin"}},
+			groups: map[string][]string{"free": {"aws:ec2:DescribeInstances us-east-1"}, "manual": {"aws:ec2:DescribeInstances us-east-1"}},
 			access: map[string]*AccessEntry{"free": standing(bounds(5*m, 20*m)), "manual": approvers(LifetimeBounds{})},
 			want:   GrantLifetime{Idle: 5 * m, Max: 20 * m},
 		},
 		{
 			name: "built-in permissions are ignored", globalIdle: 12 * h,
-			groups: map[string][]string{"admin": {"aws:assume admin"}},
+			groups: map[string][]string{"admin": {"aws:ec2:DescribeInstances us-east-1"}},
 			access: map[string]*AccessEntry{"admin": approvers(LifetimeBounds{}), BuiltinPermSessions: approvers(bounds(m, m))},
 			want:   GrantLifetime{Idle: 12 * h},
 		},
@@ -310,8 +310,8 @@ func TestRuleLifetimes(t *testing.T) {
 	h := time.Hour
 	cfg := &Config{
 		CredentialGroups: map[string][]string{
-			"admin": {"aws:assume admin", "aws:assume billing"},
-			"dup":   {"aws:assume admin"},
+			"admin": {"aws:ec2:DescribeInstances us-east-1", "aws:ec2:DescribeInstances us-west-2"},
+			"dup":   {"aws:ec2:DescribeInstances us-east-1"},
 			"plain": {"github:contents:read acme/*"},
 		},
 		Access: map[string]*AccessEntry{
@@ -323,9 +323,9 @@ func TestRuleLifetimes(t *testing.T) {
 	cfg.Lifetimes.Idle = new(Lifetime(12 * h))
 	got := cfg.RuleLifetimes("")
 	want := []RuleLifetime{
-		{Permission: "aws:assume", Target: "admin", Max: h},
-		{Permission: "aws:assume", Target: "admin", Idle: 10 * time.Minute, Max: 4 * h},
-		{Permission: "aws:assume", Target: "billing", Max: h},
+		{Permission: "aws:ec2:DescribeInstances", Target: "us-east-1", Max: h},
+		{Permission: "aws:ec2:DescribeInstances", Target: "us-east-1", Idle: 10 * time.Minute, Max: 4 * h},
+		{Permission: "aws:ec2:DescribeInstances", Target: "us-west-2", Max: h},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("RuleLifetimes = %+v, want %+v", got, want)
@@ -359,7 +359,7 @@ func TestIntentLifetime(t *testing.T) {
 		CredentialGroups: map[string][]string{
 			"auto-broad":   {"github:contents:read acme/*"},
 			"auto-tight":   {"github:contents:write acme/*"},
-			"human-tight":  {"aws:assume prod"},
+			"human-tight":  {"aws:ec2:DescribeInstances eu-north-1"},
 			"other-client": {"github:contents:read other/*"},
 		},
 		Access: map[string]*AccessEntry{

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
@@ -102,36 +101,5 @@ func TestHCloudHintFollowsPolicyPerPermission(t *testing.T) {
 			}
 			requireHintAccepted(t, sess, got)
 		})
-	}
-}
-
-// With every AWS template refused without a resource restriction but a
-// rule allowing one resource, gw names that resource-restricted pair
-// instead of saying to ask the human; before, it said policy allows no AWS
-// grant although Baxter accepts the restricted pair.
-func TestAWSHintNamesResourceRestriction(t *testing.T) {
-	const target = "scoped@arn:aws:s3:::bucket/obj"
-	sess, caps := policyHintSession(t, func(cfg *config.Config) {
-		cfg.AWS.Templates["scoped"] = aws.Template{SourceIPFromAgent: new(false)}
-		delete(cfg.CredentialGroups, "auto-aws")
-		delete(cfg.Access, "auto-aws")
-		cfg.CredentialGroups["manual-aws"] = []string{"aws:assume " + target}
-		cfg.Access["manual-aws"] = &config.AccessEntry{Principals: []string{"user:alice"}}
-	})
-	_, err := matchAWSSelection(AWSSelection{}, caps.LiveGrants, caps.AWSTemplates, caps.Standing, time.Now())
-	got := FormatClientError(err)
-	want := "no matching AWS grant; Baxter policy allows aws:assume only with a resource restriction: " +
-		"aws:assume=" + target + " (run: bx add 'aws:assume=" + target + "')"
-	if got != want {
-		t.Fatalf("hint = %q\nwant   %q", got, want)
-	}
-	requireHintAccepted(t, sess, got)
-
-	_, err = matchAWSSelection(AWSSelection{Target: "scoped"}, caps.LiveGrants, caps.AWSTemplates, caps.Standing, time.Now())
-	got = FormatClientError(err)
-	want = "no matching AWS grant; Baxter policy does not allow aws:assume=scoped: ask the human, or use aws:assume=" + target +
-		" instead (run: bx add 'aws:assume=" + target + "')"
-	if got != want {
-		t.Fatalf("selected template hint = %q\nwant   %q", got, want)
 	}
 }

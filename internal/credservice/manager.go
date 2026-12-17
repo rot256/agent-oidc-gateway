@@ -33,6 +33,7 @@ type managerOpts struct {
 	cloudflareOpts    []cloudflare.Option
 	repoResolver      githubpolicy.RepoIdentityResolver
 	deciderHTTPClient *http.Client
+	awsProxyTransport http.RoundTripper
 	validateReload    func([]byte, *config.Config, bool) error
 }
 
@@ -40,6 +41,11 @@ type managerOpts struct {
 // (primarily for tests pointing at fake Jev or OpenAI TLS servers).
 func WithDeciderHTTPClient(client *http.Client) ManagerOption {
 	return func(o *managerOpts) { o.deciderHTTPClient = client }
+}
+
+// WithAWSProxyTransport lets tests receive signed native requests locally.
+func WithAWSProxyTransport(rt http.RoundTripper) ManagerOption {
+	return func(o *managerOpts) { o.awsProxyTransport = rt }
 }
 
 // WithCloudflareOptions passes options to the Cloudflare token manager

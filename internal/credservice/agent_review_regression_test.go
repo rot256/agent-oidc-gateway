@@ -502,8 +502,8 @@ func TestAgentInvalidDefaultsSelectorsAndCursor(t *testing.T) {
 	} {
 		controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRelease, body), http.StatusBadRequest)
 	}
-	for _, defaults := range []string{`{"lifetime":"bad"}`, `{"source_ip":"not-an-ip"}`} {
-		body := `{"defaults":` + defaults + `,"pairs":[{"permission":"github:contents:read","target":"example/auto-repo","lifetime":"30m","source_ip":"93.184.216.34"}]}`
+	for _, defaults := range []string{`{"lifetime":"bad"}`, `{"max_redemptions":-1}`} {
+		body := `{"defaults":` + defaults + `,"pairs":[{"permission":"github:contents:read","target":"example/auto-repo","lifetime":"30m"}]}`
 		p := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests, body), http.StatusBadRequest)
 		if p.Code != errcode.InvalidRequest || !strings.Contains(p.Message, "defaults.") || !strings.HasSuffix(p.Message, ".") {
 			t.Fatalf("default error: %+v", p)

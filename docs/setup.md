@@ -63,9 +63,6 @@ from every child process it starts.
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `HTTPS_PROXY` / `https_proxy` | no | — | HTTP or HTTPS CONNECT proxy for the AWS public IP lookup. Baxter connections use UDP directly. |
-| `NO_PROXY` / `no_proxy` | no | — | Exclude destinations from that proxy. |
-| `BX_PROXY_CA_FILE` | no | — | Additional trust roots for an HTTPS proxy used in the AWS public IP lookup. |
 | `BX_CA_FILE` | no | — | Optional PEM bundle of extra roots for locally relayed tools. The loopback server's certificate is trusted automatically. |
 
 ### Tool-specific
@@ -73,8 +70,6 @@ from every child process it starts.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `BX_SSH_HOST` | host of `BX_ORIGIN` | Alias for explicit Baxter SSH destinations. Box names and hostnames come from the catalog. |
-| `BX_AWS_TARGET` | — | Select an AWS template or `template@arn` when several grants match. |
-| `BX_AWS_SOURCE_IP` | — | Source IP of the AWS grant to use; for standing AWS access, the public IP to report instead of looking it up. |
 | `BX_HCLOUD_PROJECT` | — | Select a Hetzner project when several are available. |
 | `BX_CLOUDFLARE_GRANT` | — | Select a Cloudflare grant for `bx cf` (`<scope>@<zone>` or `<scope>@account`). |
 | `BX_ALLOW_MISSING` | unset | `1`: `bx run` omits variables whose raw grants or stored secrets are unavailable. |
@@ -247,8 +242,8 @@ Details: `bx docs git`, `bx docs ssh`.
 | Command | Purpose |
 | --- | --- |
 | `bx caps [--full] [--json]` | Capabilities, live grants and standing access (`--full` adds the permission catalog, `standing` and `instant` rules, and each pair of every capability and grant). |
-| `bx add [--intent <text>\|--intent-file <file\|->] [<perm>[=<target>]...]` | Request human approval for the selected permissions and any intent together. Standing access, approval-free rules and sufficient existing manual grants still apply immediately. Explicit requests skip automatic decisions and their caches. For an auto-only rule, use the tool under an approved intent. A pending request exits with code 10. Options: `--intent`, `--intent-file`, `--lifetime`, `--refresh`, `--source-ip`, `--max-redemptions` (`--lifetime` and `--refresh` apply to every entry including any intent; use `--json` for per-entry terms). |
-| `bx add --json <file\|->` | Submit a raw JSON request from a file or stdin (supports per-entry terms on pairs and any `intent` entry). Separate form: rejects positional pairs, intent flags, and term flags (`--intent`, `--intent-file`, `--lifetime`, `--refresh`, `--source-ip`, `--max-redemptions`). |
+| `bx add [--intent <text>\|--intent-file <file\|->] [<perm>[=<target>]...]` | Request human approval for the selected permissions and any intent together. Standing access, approval-free rules and sufficient existing manual grants still apply immediately. Explicit requests skip automatic decisions and their caches. For an auto-only rule, use the tool under an approved intent. A pending request exits with code 10. Options: `--intent`, `--intent-file`, `--lifetime`, `--refresh`, `--max-redemptions` (`--lifetime` and `--refresh` apply to every entry including any intent; use `--json` for per-entry terms). |
+| `bx add --json <file\|->` | Submit a raw JSON request from a file or stdin (supports per-entry terms on pairs and any `intent` entry). Separate form: rejects positional pairs, intent flags, and term flags (`--intent`, `--intent-file`, `--lifetime`, `--refresh`, `--max-redemptions`). |
 | `bx intent "<text>" \| list \| rm <id>` | Shorthand for an intent-only request (`bx add --intent`), reading the argument or UTF-8 stdin up to 16 KiB with optional `--lifetime <duration>` and `--refresh[=<bool>]` for rules whose `approvers:` include `auto`, or list/revoke intents. `bx add` still works without an intent. |
 | `bx wait` | Wait for the most recent request to be decided. |
 | `bx status [--full] \| <request_id>` | List live grants and requests (`--full` expands capability groups into their pairs), or inspect one request. |
@@ -299,35 +294,31 @@ access:
 - With `approvers: [user:alice, auto]`, Alice can approve a task intent or individual permissions. With `approvers: auto` alone, a `gateway:revoke` principal must approve the intent. Use the actual tool to request automatic access.
 - On restart Baxter restores valid human approvals from the encrypted `approvals.v1` file in the namespace directory. A changed configuration at startup invalidates the snapshot. Automatic grants and decision caches start empty. A restored intent can support a new decision.
 - **Intent lifetimes:** Intents use the same lifetime model as grants (fixed lifetime, or an idle lifetime extended on each use — automatic decisions, cache hits, or grants issued under the intent — up to a hard maximum; `never` is not allowed). Effective intent lifetime bounds come from the tightest `lifetimes:` among the `auto` access rules available to the client (smallest `max`, and shortest `idle` among equal maximums), falling back to Baxter-wide `lifetimes:`. Agents can override with `--lifetime` / `--refresh` on `bx intent` or `bx add` (or per-entry in `bx add --json`) within those bounds. An intent is submitted as part of the agent's single pending access request (alone or alongside concrete pairs), shown at the top of the approval page and approved or declined together with any requested pairs. Each agent holds at most one active intent at a time: submitting a new intent while one is active creates a replacement request showing the proposal above a collapsed **Current Intent** section. Approving ends the old intent (`intent_replaced`), starts the new intent with a fresh lifetime and empty decision cache, and lets already-issued grants finish within the old intent's hard maximum, while declining leaves the old intent unchanged.
-- Auto-issued grants are clamped to the intent's current remaining lifetime (never `never`, never refreshing past the intent's current expiry or hard maximum). Config reloads can only narrow an already-approved intent's ceiling and never widen it. Deciders receive the approved intent text, operation, permission, authority, canonical target (omitted for stored secrets), requesting `agent_id`, resource qualifiers (including the workflow ID, ref and exact inputs for a dispatch), and any credential `description`; Baxter enforces the rule ceiling and all lifetime, refresh, redemption-budget, and AWS source-IP constraints itself.
-- Stored secrets (`token:redeem` and `token:delete` on `bxref:stored/<id>`) can be auto-granted under an approved intent when an `auto` access rule covers them, through `bx run` or `bx tokenize --delete`. For any credential or resource with a description (operator-configured `description:` on secrets, SSH boxes, AWS templates, Hetzner projects, Cloudflare scopes, and named capabilities, or a stored secret's `--description`), Baxter sends the description in the decider request and includes it in the decision cache key (omitted when empty); operator-written descriptions are shown to the decider, so operators should describe what each resource is for. For stored secrets, the opaque `bxref:stored/<id>` reference is omitted from the decider input and kept internal. Every auto-shared stored secret emits `stored_secret_auto_shared` in the audit log (without the value or description).
+- Auto-issued grants are clamped to the intent's current remaining lifetime (never `never`, never refreshing past the intent's current expiry or hard maximum). Config reloads can only narrow an already-approved intent's ceiling and never widen it. Deciders receive the approved intent text, operation, permission, authority, canonical target (omitted for stored secrets), requesting `agent_id`, resource qualifiers (including the workflow ID, ref and exact inputs for a dispatch), and any credential `description`; Baxter enforces the rule ceiling and all lifetime, refresh and redemption limits itself.
+- Stored secrets (`token:redeem` and `token:delete` on `bxref:stored/<id>`) can be auto-granted under an approved intent when an `auto` access rule covers them, through `bx run` or `bx tokenize --delete`. For any credential or resource with a description (operator-configured `description:` on secrets, SSH boxes, Hetzner projects, Cloudflare scopes, and named capabilities, or a stored secret's `--description`), Baxter sends the description in the decider request and includes it in the decision cache key (omitted when empty); operator-written descriptions are shown to the decider, so operators should describe what each resource is for. For stored secrets, the opaque `bxref:stored/<id>` reference is omitted from the decider input and kept internal. Every auto-shared stored secret emits `stored_secret_auto_shared` in the audit log (without the value or description).
 
 ## 7. Other tools
 
 | Command | What it does | Docs |
 | --- | --- | --- |
 | `bx gh ...` | Run native `gh` through the Baxter proxy. | `bx docs github` |
-| `bx aws ...` | Native AWS CLI with an isolated home and Baxter credentials. | `bx docs aws` |
-| `bx hcloud ...` | Native `hcloud` with Baxter credentials. | `bx docs hcloud` |
-| `bx cf ...` | Native Cloudflare `cf` with its API requests sent through Baxter. | `bx docs cloudflare` |
+| `bx aws ...` | Run the AWS CLI through Baxter's local relay. | `bx docs aws` |
+| `bx hcloud ...` | Run the Hetzner CLI through Baxter's local relay. | `bx docs hcloud` |
+| `bx cf ...` | Run the Cloudflare CLI through Baxter's local relay. | `bx docs cloudflare` |
 | `bx ssh <account>@<box> [cmd]` | Open a shell or run a command by box name or hostname. Other hosts use native `ssh`. | `bx docs ssh` |
 | `bx scp file <account>@<box>:/path` | Copy files over SFTP. Legacy `-O` requires command access. | `bx docs ssh` |
 | `bx run PROG [ARGS...]` | Run a program with AWS/Hetzner access, forwarding bearers, raw or stored secrets. | `bx docs run`, `bearers`, `raw`, `tokenize` |
 
-### AWS credential lifetime
+### AWS
 
-Each AWS template can set `scope-seconds` under `aws.templates`. It defaults
-to 300 seconds (5 minutes) and accepts values of at least 60 seconds. The
-credential helper reports the earlier of the scoped deadline and STS expiry
-so SDKs can refresh while the grant is live. A grant that ends sooner also
-shortens the scoped deadline.
+Run the installed CLI with `bx aws --region us-east-1 ec2 describe-instances`.
+If the `aws` symlink comes first on `PATH`, the same command starts with
+`aws`. For a script using boto3, use
+`AWS_DEFAULT_REGION=us-east-1 bx run python report.py`.
 
-To allow a two-hour window, set `scope-seconds: 7200` and
-`max-duration-seconds: 7200` on the template. The latter is the
-`AssumeRole` duration limit and accepts 900–43,200 seconds, with a default of
-900. The role's `MaxSessionDuration`, AWS's one-hour role-chaining limit,
-and any scope-down limits in your IAM policies still apply.
-[AWS AssumeRole duration limits](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html)
+Baxter derives each permission from the request. An EC2 description uses
+the action and region. An S3 object read also includes the exact object ARN.
+See `bx docs aws` for the supported requests.
 
 ## 8. Troubleshooting
 
@@ -347,4 +338,4 @@ and any scope-down limits in your IAM policies still apply.
 | `bx <tool>: <tool> not found in PATH` | Install the native tool; the wrapper directory alone is not enough. |
 | `wrapper nesting limit exceeded (max 16); check PATH for duplicate bx binaries` | Remove duplicate `bx` installs or wrapper directories from `PATH`. |
 | `SSH destination host does not match Baxter SSH host; ...` | Use the Baxter SSH hostname in the destination and in `BX_SSH_HOST`. |
-| `invalid Baxter service CA: set BX_CA_FILE ...` | Set `BX_CA_FILE` to the service CA PEM or `system`. |
+| `invalid Baxter service CA: set BX_CA_FILE ...` | Leave `BX_CA_FILE` unset or supply an absolute path to a PEM file with extra trusted roots. |

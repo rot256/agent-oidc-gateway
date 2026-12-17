@@ -2,19 +2,21 @@ package gwclient
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
-	"slices"
+	"net/http"
 	"strings"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/localproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
-// EnvCloudflareGrant selects the Cloudflare grant `gw cf` uses, written like
+// EnvCloudflareGrant selects the Cloudflare grant `bx cf` uses, written like
 // the selector of a bxref: <scope>@<zone> or <scope>@account.
 const EnvCloudflareGrant = "BX_CLOUDFLARE_GRANT"
 
@@ -26,23 +28,21 @@ const (
 )
 
 // envCFTelemetry turns cf's usage telemetry (sent to sparrow.cloudflare.com,
-// not through Baxter) on or off. gw cf turns it off unless the agent
+// not through Baxter) on or off. bx cf turns it off unless the agent
 // chose a setting.
 const envCFTelemetry = "CF_SEND_TELEMETRY"
 
 // envCFAPIHeaders holds extra headers cf adds to every API request; an
-// authorization key in it would replace the bearer, so gw cf drops it.
+// authorization key in it would replace the bearer, so bx cf drops it.
 const envCFAPIHeaders = "CLOUDFLARE_API_HEADERS"
 
 var (
 	ErrCloudflareUsage   = errors.New("invalid Cloudflare selection")
-	ErrCloudflareOffline = errors.New("could not load Cloudflare settings from Baxter; enroll with \"bx init\"")
+	ErrCloudflareOffline = errors.New("could not load Cloudflare settings from Baxter. Run \"bx init\" to enroll")
 )
 
-// CloudflareGatewayError reports that gw cf could not reach or use the
-// Baxter: the session could not be opened, or the capabilities or bearer
-// request failed (Baxter down, locked, bearer limit, network errors). cf
-// still runs, like without a Baxter route; only its API calls fail.
+// CloudflareGatewayError reports an unavailable session or capabilities API.
+// Local cf commands can still run with an unreachable API base.
 type CloudflareGatewayError struct {
 	Err error
 }
@@ -52,7 +52,7 @@ func (e *CloudflareGatewayError) Error() string { return e.Err.Error() }
 func (e *CloudflareGatewayError) Unwrap() error { return e.Err }
 
 // cloudflareGatewayFailure marks err as a CloudflareGatewayError unless the
-// caller's context ended, which stops gw cf instead.
+// caller's context ended, which stops bx cf instead.
 func cloudflareGatewayFailure(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return err
@@ -67,12 +67,8 @@ type cloudflareGrant struct {
 
 func (g cloudflareGrant) String() string { return g.scope + "@" + g.target }
 
-// CloudflareNoGrantToken is cf's API token when no Cloudflare grant is
-// selectable: no live grant, several without BX_CLOUDFLARE_GRANT, or a
-// selection that names no live grant. It is not a credential. Baxter
-// answers it on the Cloudflare forwarding route with a Cloudflare API error
-// saying how to get a grant, so cf prints that and commands that do not
-// call the API work unchanged.
+// CloudflareNoGrantToken disables native credential discovery when Baxter
+// is unavailable and the API base points at the reserved .invalid domain.
 const CloudflareNoGrantToken = "bx-no-cloudflare-grant"
 
 // cloudflareNoRouteURL is cf's API base when there is no Baxter route for
@@ -92,23 +88,14 @@ func parseCloudflareGrant(raw string) (cloudflareGrant, error) {
 	}, nil
 }
 
-// invalidCloudflareSelection reports a BX_CLOUDFLARE_GRANT selection the
-// Baxter refused as a target its scope cannot use, with Baxter's
-// reason.
-func invalidCloudflareSelection(grant cloudflareGrant, reason string) error {
-	msg := fmt.Sprintf(": %s=%s", EnvCloudflareGrant, grant)
-	if reason != "" {
-		msg += ": " + reason
-	}
-	return safeSentinel(ErrCloudflareUsage, msg)
-}
-
-// selectCloudflareGrant picks the grant to use: the explicit selection if a
-// live grant or a standing rule covers it, or else the only candidate among
-// the live Cloudflare grants and the standing rules that name one scope and
-// one target (standing is the capabilities listing's standing rules). ok is
-// false when there is no such grant.
+// An explicit selector describes the requested access. Baxter checks it on
+// the first real request, including when an intent can grant it. Infer a
+// selector only from an unambiguous live grant or exact standing rule.
 func selectCloudflareGrant(selected string, live []RequestPairResult, standing []RuleSummary, now time.Time) (grant cloudflareGrant, ok bool, err error) {
+	if selected != "" {
+		g, err := parseCloudflareGrant(selected)
+		return g, err == nil, err
+	}
 	matches := make(map[cloudflareGrant]struct{})
 	for _, grant := range live {
 		scope, ok := strings.CutPrefix(grant.Permission, cloudflare.PermissionPrefix)
@@ -121,7 +108,6 @@ func selectCloudflareGrant(selected string, live []RequestPairResult, standing [
 		}
 		matches[cloudflareGrant{scope: scope, target: pair.Target.String()}] = struct{}{}
 	}
-	var rules []cloudflare.Rule
 	for _, rule := range standing {
 		if !cloudflare.IsPermission(rule.Permission) {
 			continue
@@ -130,7 +116,6 @@ func selectCloudflareGrant(selected string, live []RequestPairResult, standing [
 		if err != nil {
 			return cloudflareGrant{}, false, errors.New("invalid Cloudflare standing rule in Baxter response")
 		}
-		rules = append(rules, r)
 		if r.Scope == "*" || r.Target == "*" {
 			// Names no single scope and target: usable only when selected.
 			continue
@@ -141,17 +126,6 @@ func selectCloudflareGrant(selected string, live []RequestPairResult, standing [
 		}
 		matches[g] = struct{}{}
 	}
-	if selected != "" {
-		g, err := parseCloudflareGrant(selected)
-		if err != nil {
-			return cloudflareGrant{}, false, err
-		}
-		_, ok := matches[g]
-		ok = ok || slices.ContainsFunc(rules, func(r cloudflare.Rule) bool {
-			return r.Matches(cloudflare.PermissionPrefix+g.scope, g.target)
-		})
-		return g, ok, nil
-	}
 	if len(matches) != 1 {
 		return cloudflareGrant{}, false, nil
 	}
@@ -161,11 +135,7 @@ func selectCloudflareGrant(selected string, live []RequestPairResult, standing [
 	return grant, true, nil
 }
 
-// CloudflareWiring is the environment of a cf CLI that reaches the Cloudflare
-// API only through Baxter: the API base URL is Baxter's forwarding
-// URL and the API token is a Baxter bearer, which Baxter replaces with
-// the minted Cloudflare token, or CloudflareNoGrantToken. The minted token
-// never reaches the child.
+// CloudflareWiring directs cf to the invocation's private HTTPS endpoint.
 type CloudflareWiring struct {
 	baseURL string
 	token   secret.String
@@ -180,16 +150,8 @@ func CloudflareNoRoute() CloudflareWiring {
 	return CloudflareWiring{baseURL: cloudflareNoRouteURL, token: secret.New(CloudflareNoGrantToken)}
 }
 
-// PrepareCloudflare returns the cf environment for every cf invocation: the
-// Baxter's forwarding URL as the API base and, when a Cloudflare grant or
-// standing access is selectable, its forwarding bearer as the API token. Without one the token
-// is CloudflareNoGrantToken. Without a Baxter route for cf it fails with
-// ErrCloudflareOffline or ErrCloudflareNotConfigured, and when Baxter
-// cannot be reached or used with a *CloudflareGatewayError. A malformed
-// BX_CLOUDFLARE_GRANT, NODE_EXTRA_CA_CERTS or BX_CA_FILE and failures to
-// write the CA file are local errors and are returned as they are. A
-// BX_CLOUDFLARE_GRANT Baxter refuses as a target for its scope is an
-// ErrCloudflareUsage error with Baxter's reason.
+// PrepareCloudflare sets up the local relay. The CLI's authorization value
+// authenticates only to bx. Baxter receives a scope and target over mTLS.
 func (relay *ToolRelay) PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiring, error) {
 	getenv := defaultGetenv(opts.Getenv)
 	selected := getenv(EnvCloudflareGrant)
@@ -229,56 +191,37 @@ func (relay *ToolRelay) PrepareCloudflare(ctx context.Context, opts SessionOptio
 	if err != nil {
 		return CloudflareWiring{}, err
 	}
-	origin, err := relay.start(ctx, s, caBundle)
-	if err != nil {
-		return CloudflareWiring{}, err
-	}
-	w := CloudflareWiring{baseURL: origin + path, caFile: localproxy.ChildCAPath}
-	noGrant := func() (CloudflareWiring, error) {
-		w.token = relay.bind(secret.New(CloudflareNoGrantToken), path)
-		return w, nil
-	}
 	grant, ok, err := selectCloudflareGrant(selected, caps.LiveGrants, caps.Standing, s.now())
 	if err != nil {
-		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, err)
-	}
-	if !ok {
-		return noGrant()
-	}
-	sel, err := parseForwardSelector("cloudflare", grant.String())
-	if err != nil {
-		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, errors.New("invalid Cloudflare grant in Baxter response"))
-	}
-	b, err := s.acquireFixedBearer(ctx, sel.bearerRequest())
-	var remote *RemoteAPIError
-	switch {
-	case errors.Is(err, ErrForwardGrant):
-		// The grant ended after the capabilities were read.
-		if err := s.Workspace.verifyPathMatchesOpenFDLocked(); err != nil {
-			return CloudflareWiring{}, err
-		}
-		return noGrant()
-	case selected != "" && errors.As(err, &remote):
-		if reason, ok := remote.invalidTarget(); ok {
-			// A wildcard standing rule covers the selection, but the
-			// Baxter cannot use it (no such zone, or the scope does
-			// not fit the target): the agent's selection is wrong.
-			return CloudflareWiring{}, invalidCloudflareSelection(grant, reason)
-		}
-		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, err)
-	case err != nil:
 		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, err)
 	}
 	if err := s.Workspace.verifyPathMatchesOpenFDLocked(); err != nil {
 		return CloudflareWiring{}, err
 	}
-	w.token = relay.bind(b.Token, path)
-	return w, nil
+	local := localToolToken(bearer.ForwardPrefix, 32)
+	origin, err := relay.startAuthorized(ctx, s, caBundle, func(r *http.Request) bool {
+		target := r.URL.EscapedPath()
+		auth := r.Header.Values("Authorization")
+		if (target != path && !strings.HasPrefix(target, path+"/")) ||
+			len(auth) != 1 || subtle.ConstantTimeCompare([]byte(auth[0]), []byte("Bearer "+local.Reveal())) != 1 ||
+			len(r.Header.Values(cloudflare.SelectorHeader)) != 0 {
+			return false
+		}
+		r.Header.Del("Authorization")
+		if ok {
+			r.Header.Set(cloudflare.SelectorHeader, grant.String())
+		}
+		return true
+	})
+	if err != nil {
+		return CloudflareWiring{}, err
+	}
+	return CloudflareWiring{baseURL: origin + path, caFile: localproxy.ChildCAPath, token: local}, nil
 }
 
-// Environ replaces cf's API token and base URL (and, with a Baxter CA file,
-// Node's extra CA file), drops cf's extra API headers, turns cf's telemetry
-// off unless the parent sets it, and keeps every other setting of the parent.
+// Environ configures the API endpoint and local token. An active relay also
+// supplies Node's CA bundle. Drop inherited API headers and default telemetry
+// to off unless the parent explicitly configured it.
 func (w CloudflareWiring) Environ(parent []string) []string {
 	child := make([]string, 0, len(parent)+4)
 	telemetry := false

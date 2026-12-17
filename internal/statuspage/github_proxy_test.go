@@ -12,7 +12,7 @@ import (
 
 func TestGitHubTokenApprovalWarning(t *testing.T) {
 	row, ok := newPermissionRow(grants.Pair{Permission: githubpolicy.PermFull}, "", nil)
-	if !ok || row.Action != "GitHub:Full" || row.Target != "" || !row.Dangerous || !row.GitHubToken {
+	if !ok || row.Action != "GitHub:Full" || row.Target != "" || !row.Dangerous || row.FullAccessWarning != githubpolicy.TokenWarning {
 		t.Fatalf("incorrect approval presentation for GitHub token: %+v", row)
 	}
 }

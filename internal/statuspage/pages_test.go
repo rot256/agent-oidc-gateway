@@ -262,8 +262,8 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 	identity := testReviewIdentity()
 	stamp := identity.EnrolledAt
-	pair := grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS}}
-	pair.Target.AWS.Template = "deploy"
+	pair := grants.Pair{Permission: "aws:ec2:DescribeInstances", Target: grants.Target{Kind: grants.TargetAWS}}
+	pair.Target.AWS.Region = "us-east-1"
 	svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{
 		Reload: credservice.ReloadStatus{At: stamp},
 	}}
@@ -289,10 +289,10 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 	svc.snapshot.Sessions = append(svc.snapshot.Sessions, credservice.SessionView{
 		Identity: identity, PrincipalID: "sha256:principal-1", ID: "current-authority", ShortID: "short-hash", AuthorityExpires: stamp.Add(24 * time.Hour),
 		Grants: []credservice.GrantView{
-			{ID: "manual", ApprovedBy: "alice", ReviewPairs: []credservice.ApprovePairView{{Pair: pair, AWSSourceIP: "203.0.113.1"}, {Pair: pair, AWSSourceIPs: []string{"192.0.2.0/24"}}}, ApprovedAt: stamp,
+			{ID: "manual", ApprovedBy: "alice", ReviewPairs: []credservice.ApprovePairView{{Pair: pair}}, ApprovedAt: stamp,
 				LastUsedAt: stamp.Add(time.Hour), ExpiresAt: stamp.Add(2 * time.Hour), AccessDuration: time.Hour,
-				Refreshable: true, SourceIP: "203.0.113.1"},
-			{ID: "automatic", AutoApproved: true, ApprovedBy: "policy:none", ReviewPairs: []credservice.ApprovePairView{{Pair: pair, AWSSourceIPs: []string{"203.0.113.0/24"}, AWSSourceIP: "203.0.113.19"}}, ApprovedAt: stamp, Lifetime: "never"},
+				Refreshable: true},
+			{ID: "automatic", AutoApproved: true, ApprovedBy: "policy:none", ReviewPairs: []credservice.ApprovePairView{{Pair: pair}}, ApprovedAt: stamp, Lifetime: "never"},
 		},
 	})
 	page := request(http.MethodGet, "/", nil)
@@ -303,10 +303,8 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 		identity.Name, identity.Fingerprint, identity.Client,
 		"<dt>Current Access Ends</dt><dd>2026-12-07 09:12 UTC</dd>",
 		"/revoke/client",
-		"Approved by <code><bdi>alice</bdi></code>", "Auto-Approved", "Last used 2026-12-06 10:12 UTC", "AWS:Assume",
-		"Agent-reported IP <code>203.0.113.1</code> (unverified)", "Allowed IPs <code>192.0.2.0/24</code>",
-		"Configured IP Ceiling <code>203.0.113.0/24</code>", "Agent-reported IP <code>203.0.113.19</code> (unverified). Credentials are restricted to this address.",
-		`Revoke AWS:Assume deploy for ` + identity.Name,
+		"Approved by <code><bdi>alice</bdi></code>", "Auto-Approved", "Last used 2026-12-06 10:12 UTC", "AWS:ec2:DescribeInstances",
+		`Revoke AWS:ec2:DescribeInstances us-east-1 for ` + identity.Name,
 		`name="grant_id" value="manual"`, `name="grant_id" value="automatic"`,
 		"1h Idle", "Expires 2026-12-06 11:12 UTC",
 	}, []string{"short-hash", "<configuration error>", "Grant 1", "policy:none", "T09:12:", "Key Type", "Key type", identity.KeyType, `<details class="agent" open`})
@@ -1409,7 +1407,7 @@ func TestCollidingRepoNamesShowIDOnlyOnCollision(t *testing.T) {
 func TestPermissionGroupsRenderIcons(t *testing.T) {
 	pairs := []grants.Pair{
 		{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "repo"}},
-		{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS}},
+		{Permission: "aws:ec2:DescribeInstances", Target: grants.Target{Kind: grants.TargetAWS}},
 		{Permission: "hcloud:write", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod"}},
 		{Permission: "hetzner:storage:read", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "backup"}},
 		{Permission: "cloudflare:dns", Target: grants.Target{Kind: grants.TargetCloudflare, Cloudflare: "example.com"}},
@@ -1418,7 +1416,7 @@ func TestPermissionGroupsRenderIcons(t *testing.T) {
 		{Permission: "sign:commit"},
 		{Permission: "ssh:builder:agent", Target: grants.Target{Kind: grants.TargetBox, Box: "builder"}},
 	}
-	pairs[1].Target.AWS.Template = "deploy"
+	pairs[1].Target.AWS.Region = "us-east-1"
 	var pvs []credservice.ApprovePairView
 	for _, p := range pairs {
 		pv := credservice.ApprovePairView{Pair: p, AccessDuration: time.Hour}
@@ -1448,7 +1446,7 @@ func TestPermissionGroupsRenderIcons(t *testing.T) {
 		`data-icon="ssh"`,
 	}
 	wantLabels := []string{
-		"GitHub", "AWS:Assume", "Hetzner Cloud:Write", "Hetzner Storage:Read",
+		"GitHub", "AWS:ec2:DescribeInstances", "Hetzner Cloud:Write", "Hetzner Storage:Read",
 		"Cloudflare:dns", "Secret:Raw", "Secret:Use", "Signing:Commit", "SSH:Shell as agent",
 	}
 	expectPage(t, page, http.StatusOK, append(wantIcons, wantLabels...), nil)
@@ -1499,8 +1497,8 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 	}
 	a1Grants = append(a1Grants, mk1("gr-sign", grants.Pair{Permission: "sign:commit"}, "", 0))
 
-	awsPair := grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS}}
-	awsPair.Target.AWS.Template = "deploy"
+	awsPair := grants.Pair{Permission: "aws:ec2:DescribeInstances", Target: grants.Target{Kind: grants.TargetAWS}}
+	awsPair.Target.AWS.Region = "us-east-1"
 	rawPair := grants.Pair{Permission: "token:raw", Target: grants.Target{Kind: grants.TargetRawSecret, Secret: "webhook-key"}}
 
 	a2Grants := []credservice.GrantView{
@@ -1535,7 +1533,7 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 			ID: "gr-a2-aws", ApprovedBy: "approver-1", ApprovedAt: base,
 			ExpiresAt: base.Add(time.Hour), AccessDuration: time.Hour, OwnedByActor: true,
 			ReviewPairs: []credservice.ApprovePairView{{
-				Pair: awsPair, AccessDuration: time.Hour, AWSIPLocked: true, AWSSourceIPs: []string{"198.51.100.0/24"},
+				Pair: awsPair, AccessDuration: time.Hour,
 			}},
 		},
 		{
@@ -2010,7 +2008,7 @@ func TestReviewGitHubPermissionWarningsAndOptions(t *testing.T) {
 		)
 	})
 	t.Run("GitHub token exposes a keyboard-accessible danger warning", func(t *testing.T) {
-		want := []string{"GitHub:Full", `tabindex="0" aria-describedby="github-token-tip-`, `role="tooltip" id="github-token-tip-`, "Gives full access to everything Baxter’s GitHub token can reach, as that account."}
+		want := []string{"GitHub:Full", `tabindex="0" aria-describedby="full-access-tip-`, `role="tooltip" id="full-access-tip-`, "Gives full access to everything Baxter’s GitHub token can reach, as that account."}
 		runCase(t, []credservice.PairInput{{Permission: "github:full"}}, want, nil, want, nil)
 	})
 

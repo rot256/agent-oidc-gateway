@@ -19,14 +19,23 @@ import (
 )
 
 type cliOptions struct {
-	cwd           string
-	getenv        gwclient.GetenvFunc
-	stdin         io.Reader
-	stdout        io.Writer
-	stderr        io.Writer
-	nowFn         func() time.Time
-	resolveAutoIP func(context.Context, gwclient.GetenvFunc) (string, error)
-	invokedAs     string
+	cwd       string
+	getenv    gwclient.GetenvFunc
+	stdin     io.Reader
+	stdout    io.Writer
+	stderr    io.Writer
+	nowFn     func() time.Time
+	invokedAs string
+}
+
+func (opts cliOptions) sessionOptions() gwclient.SessionOptions {
+	return gwclient.SessionOptions{
+		Cwd:      opts.cwd,
+		Getenv:   opts.getenv,
+		Now:      opts.nowFn,
+		Warnings: opts.stderr,
+		Notices:  opts.stderr,
+	}
 }
 
 func main() {
@@ -207,9 +216,6 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) exitCod
 	case sshBridgeFlag:
 		return runSSHBridge(ctx, args[1:], opts)
 
-	case gwclient.AWSCredentialProcessInternalFlag:
-		return runAWSHelper(ctx, args[1:], opts)
-
 	case gwclient.GitHubProxyBrowserInternalFlag:
 		return runGHBrowserHelper(args[1:], opts)
 
@@ -306,7 +312,7 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "Running \"bx run gh\" or \"bx run git\" starts Baxter's local HTTPS GitHub proxy.")
 		fmt.Fprintln(w, "Scoped grants cover supported gh reads and writes. Other operations need github:full.")
-		fmt.Fprintln(w, "Explicit AWS or Hetzner selectors require Baxter, even for version checks.")
+		fmt.Fprintln(w, "AWS SDKs use the same local proxy as bx aws. Unsupported operations fail.")
 		fmt.Fprintln(w, "Local commands work offline with provider selectors and references unset.")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "Raw references are redeemed before exec. A child failure still spends the use,")
@@ -315,7 +321,9 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 		return true
 	case "aws":
 		fmt.Fprintln(w, "Usage: bx aws [<aws args>]")
-		fmt.Fprintln(w, "Run the native AWS CLI with an isolated home and Baxter credentials.")
+		fmt.Fprintln(w, "Run the native AWS CLI through Baxter’s local HTTPS proxy.")
+		fmt.Fprintln(w, "To use plain aws, put an aws symlink to bx before the AWS CLI on PATH.")
+		fmt.Fprintln(w, "For SDKs, launch the program with bx run. See bx docs aws for supported operations.")
 		return true
 	case "ssh":
 		printSSHUsage(w)
@@ -326,12 +334,12 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 		return true
 	case "hcloud":
 		fmt.Fprintln(w, "Usage: bx hcloud [<hcloud args>]")
-		fmt.Fprintln(w, "Run the native hcloud CLI with Baxter credentials and isolated config.")
+		fmt.Fprintln(w, "Run the native hcloud CLI through Baxter’s proxy with isolated config.")
 		return true
 	case "cf":
 		fmt.Fprintln(w, "Usage: bx cf [<cf args>]")
 		fmt.Fprintln(w, "Run the Cloudflare cf CLI with its API requests sent through Baxter.")
-		fmt.Fprintln(w, "  BX_CLOUDFLARE_GRANT=<scope>@<zone>|<scope>@account  Grant to use when several are live")
+		fmt.Fprintln(w, "  BX_CLOUDFLARE_GRANT=<scope>@<zone>|<scope>@account  Scope and target to request or use")
 		return true
 	case "git":
 		printGitUsage(w)
@@ -370,11 +378,11 @@ func printUsage(w io.Writer, getenv gwclient.GetenvFunc) {
 			fmt.Fprintf(w, "  %-39s%s\n", name+" [<"+name+" args>]", description)
 		}
 	}
-	printNative("aws", "Run the AWS CLI with Baxter credentials")
+	printNative("aws", "Run the AWS CLI through Baxter’s proxy")
 	printNative("ssh", "Run OpenSSH through Baxter for configured boxes")
 	printNative("scp", "Copy files with OpenSSH scp")
-	printNative("hcloud", "Run the hcloud CLI with Baxter credentials")
-	printNative("cf", "Run the Cloudflare cf CLI with Baxter credentials")
+	printNative("hcloud", "Run the Hetzner CLI through Baxter’s proxy")
+	printNative("cf", "Run the Cloudflare CLI through Baxter’s proxy")
 	printNative("git", "Run git with Baxter routing for GitHub remotes")
 	printNative("gh", "Run GitHub CLI commands through Baxter’s HTTPS proxy")
 	fmt.Fprintln(w, "  help <command>                         Show usage for a command (use \"bx help run\" for bx run)")
@@ -398,15 +406,11 @@ func printUsage(w io.Writer, getenv gwclient.GetenvFunc) {
 	fmt.Fprintln(w, "  BX_CLIENT_TOKEN_FILE    Path to bootstrap token file for enrolling")
 	fmt.Fprintln(w, "  BX_DIR                  Absolute path of the state directory (used exactly; no .bx search)")
 	fmt.Fprintln(w, "  BX_CEILING_DIRECTORIES  Colon-separated absolute paths that stop upward .bx search")
-	fmt.Fprintln(w, "  BX_AWS_TARGET           Select an AWS template or template@arn")
-	fmt.Fprintln(w, "  BX_AWS_SOURCE_IP        Source IP bound to the AWS grant")
 	fmt.Fprintln(w, "  BX_HCLOUD_PROJECT       Select a Hetzner project")
 	fmt.Fprintln(w, "  BX_CLOUDFLARE_GRANT     Select a Cloudflare grant (<scope>@<zone> or <scope>@account)")
 	fmt.Fprintln(w, "  BX_CA_FILE              Optional extra CA bundle for locally relayed tools")
 	fmt.Fprintln(w, "  BX_ALLOW_MISSING        Set to 1 to omit variables with unavailable raw grants or stored secrets (bx run)")
 	fmt.Fprintln(w, "  BX_SSH_HOST             Optional alias for explicit Baxter SSH destinations")
-	fmt.Fprintln(w, "  HTTPS_PROXY / NO_PROXY  Proxy settings for AWS source IP lookup")
-	fmt.Fprintln(w, "  BX_PROXY_CA_FILE        Optional CA bundle for the AWS lookup proxy")
 }
 
 func printInitUsage(w io.Writer) {

@@ -9,61 +9,32 @@ inherited `SIG_IGN` only for `SIGHUP` and `SIGINT`; inherited `SIGQUIT`,
 `SIGTERM`, `SIGPIPE`, `SIGUSR1`, and `SIGUSR2` dispositions are not
 preserved for the child.
 
-For AWS and Hetzner tools, run the tool under `bx run`:
+Ctrl-C interrupts the foreground process group directly. If you interrupt
+an interactive job from another process, signal its whole process group.
+For a job without a foreground terminal, `bx run` forwards a SIGINT sent to
+its own PID to the child.
+
+For the AWS CLI, run `bx aws`. For SDK calls and other tools, use `bx run`.
 
 ```sh
-bx run terraform plan
-BX_AWS_TARGET=AWS_TARGET BX_HCLOUD_PROJECT=PROJECT bx run terraform plan
+AWS_DEFAULT_REGION=us-east-1 bx run python report.py
+BX_HCLOUD_PROJECT=staging bx run terraform plan
 ```
 
-`bx run` always strips ambient AWS credentials and overrides shared credential
-files (`AWS_SHARED_CREDENTIALS_FILE`, `AWS_CREDENTIAL_PROFILES_FILE`, and
-`BOTO_CONFIG` set to `/dev/null`, with `AWS_SDK_LOAD_CONFIG=1` and
-`AWS_EC2_METADATA_DISABLED=true`). In an enrolled workspace with a supported
-path, it wires a read-only `AWS_CONFIG_FILE` that fetches Baxter credentials
-lazily on first AWS use, combining compatible live grants when no target is
-set. When `BX_ORIGIN` and a bootstrap token are set, `bx run aws` enrolls on
-first use even without a workspace (warning and continuing offline if
-enrollment fails while selectors and references are unset), whereas generic
-programs such as `bx run terraform plan` without selectors, references, or an
-existing workspace stay offline without enrolling; in an existing workspace
-with an expired certificate, `bx run` attempts to replace the identity before
-writing `AWS_CONFIG_FILE` (once the workspace holds a locally usable identity
-and no other selectors or references requiring Baxter are set, preparation
-costs no Baxter request while credential vending remains lazy). When no
-published generation exists, or when the workspace or `bx` path contains
-characters outside the supported AWS path alphabet, `AWS_CONFIG_FILE` is set to
-`/dev/null` so generic programs and SDKs load cleanly and find no credentials.
-If an existing workspace retains an expired generation (because no bootstrap
-token is set, replacement fails with selectors and references unset, or an
-inherited parent identity requires explicit `bx init` replacement),
-`AWS_CONFIG_FILE` still points at that retained generation: local commands such
-as `aws --version` still run, while AWS calls fail in the credential helper
-instead of falling back to ambient credentials. If Baxter is unreachable or has no AWS
-grants, an AWS call likewise fails via the credential helper instead of falling
-back to ambient credentials. Set `BX_AWS_TARGET` and, when required,
-`BX_AWS_SOURCE_IP` to select one AWS grant. For Hetzner service commands,
-`bx run hcloud` selects a sole live project up front; for other programs such as
-Terraform, set `BX_HCLOUD_PROJECT`. If a selection is required, set the
-variable shown in the error.
+`bx run` starts the same local [AWS relay](/gw/v1/docs/aws) as `bx aws`.
+It removes ambient AWS credentials and endpoint overrides, disables shared
+AWS configuration and metadata lookups, and sets `AWS_ENDPOINT_URL` and
+`AWS_CA_BUNDLE`. AWS access is checked on the first API call and on each
+subsequent request. Local commands such as `bx run aws --version` need no
+AWS grant.
 
-An explicit AWS or Hetzner selection requires a reachable Baxter and a live
-matching grant before launch, even for version checks. With provider selectors
-and references unset, local commands such as `bx run aws --version` and
-`bx run hcloud version` still run offline (with a warning if initial enrollment
-or expired-certificate replacement fails).
+Generic programs retain `HOME`. The AWS CLI gets an isolated home.
+Keep the agent's home directory free of credentials, since a program
+can still open files on its own.
 
-For generic programs, `bx run` preserves your `HOME` (so configs such as
-`~/.gitconfig` and `~/.terraformrc` remain reachable). Only `bx aws` and
-`bx run aws` replace `HOME` with an isolated directory. Because `bx run` points
-AWS SDKs at Baxter via standard environment variables while keeping
-`HOME`, some SDKs may still read files under `~/.aws` — do not keep AWS
-credentials in the agent's home directory. Hetzner tools use Baxter’s
-Cloud and Storage endpoints when a project grant is available.
-
-For forwarded secrets, `bx` gives the child a fresh local bearer. The relay
-obtains a separate bearer from Baxter over the authenticated connection.
-Baxter can reuse that bearer across launches while the grant is live.
+For [Hetzner](/gw/v1/docs/hcloud), `bx run hcloud` selects a sole live
+project when possible. For other programs, set `BX_HCLOUD_PROJECT`.
+An explicit project selection requires access before launch.
 
 ## Forwarding references
 
@@ -74,28 +45,20 @@ program that needs it:
 bx add token:use=example@https://api.example.com
 bx wait
 EXAMPLE_TOKEN=bxref:token/example@https://api.example.com bx run my-client
-BX_TOKEN=bxref:token/example@https://api.example.com bx run sh -c '
-  export SSL_CERT_FILE="$BX_TOKEN_BX_CA_FILE"
-  exec my-client --url "$BX_TOKEN_BX_URL"
-'
+EXAMPLE_TOKEN=bxref:token/example@https://api.example.com bx run sh -c \
+  'curl --cacert "$EXAMPLE_TOKEN_BX_CA_FILE" -H "Authorization: Bearer $EXAMPLE_TOKEN" "$EXAMPLE_TOKEN_BX_URL/v1/items"'
 ```
 
-Use any environment variable name the program expects (such as
-`EXAMPLE_TOKEN` or `BX_TOKEN`). The program receives the bearer in that
-variable and the forwarding base URL in `<NAME>_BX_URL`, without writing
-credentials to disk. Leave both companion names `<NAME>_BX_URL` and
-`<NAME>_BX_CA_FILE` unset before launch. Configure the program to send the
-bearer to the supplied URL in the secret's configured header.
+For each reference, the program receives a token for the local relay in
+the original variable, its HTTPS URL in `<NAME>_BX_URL`, and the CA bundle
+path in `<NAME>_BX_CA_FILE`. Leave both companion names unset before launch.
+Use all three values together. The relay accepts the token only for the
+duration of this invocation and the selected destination.
 
-For Cloudflare, use `bxref:cloudflare/SCOPE@ZONE` or
-`bxref:cloudflare/SCOPE@account`, matching the scope and target of the grant.
-Configure your client for the supplied API base URL and use the bearer in the
-`Authorization` header.
-
-Each launch starts a local HTTPS relay on an available loopback port.
-Use the URL from `<NAME>_BX_URL` and the CA bundle in `<NAME>_BX_CA_FILE`
-for the lifetime of the program. Set `BX_CA_FILE` only to add extra roots.
-The local bearer and URL change on the next launch.
+Send the local token in the configured header. For Cloudflare, use
+`bxref:cloudflare/SCOPE@ZONE` or `bxref:cloudflare/SCOPE@account` with
+the `Authorization` header. The relay supplies its own CA. Set `BX_CA_FILE`
+only to add extra roots from an absolute PEM file path.
 
 For example, with a secret named `openai-api-key` configured for the OpenAI API,
 a Python program using `OpenAI()` can read its settings from the environment.
@@ -125,9 +88,9 @@ copy them. References in arguments and inside other environment values pass
 through literally.
 
 Once the program starts, the redemption is spent regardless of how it exits.
-Without an explicit provider selection, `aws` or `hcloud` can start and then
-fail because a provider grant is missing. Request the provider grants first
-and use `bx caps --full` to check your remaining raw redemptions.
+An AWS or Hetzner request can fail after launch. Check provider access
+before combining it with a limited raw grant. Use `bx caps --full` to
+check remaining raw redemptions.
 
 By default, a missing or exhausted grant stops the launch without spending
 any redemptions. Set `BX_ALLOW_MISSING=1` to omit the affected variables and

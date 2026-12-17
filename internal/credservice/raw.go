@@ -144,7 +144,7 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 					return nil, apiProblem{}, 0, err
 				}
 				var err error
-				g, err = c.tryAutoDecideImplicitLocked(ctx, s, pairs[i], repoBinding{}, "", "", now)
+				g, err = c.tryAutoDecideImplicitLocked(ctx, s, pairs[i], repoBinding{}, "", now)
 				if err != nil {
 					return nil, apiProblem{}, 0, err
 				}
@@ -193,7 +193,7 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 						return nil, apiProblem{}, 0, err
 					}
 				}
-				if g, err = c.addStandingLocked(s, st, repoBinding{}, "", "", now); err != nil {
+				if g, err = c.addStandingLocked(s, st, repoBinding{}, "", now); err != nil {
 					return nil, apiProblem{}, 0, err
 				}
 			} else if s != nil {
@@ -201,7 +201,7 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 					return nil, apiProblem{}, 0, err
 				}
 				var err error
-				g, err = c.tryAutoDecideImplicitLocked(ctx, s, pair, repoBinding{}, "", "", now)
+				g, err = c.tryAutoDecideImplicitLocked(ctx, s, pair, repoBinding{}, "", now)
 				if err != nil {
 					return nil, apiProblem{}, 0, err
 				}

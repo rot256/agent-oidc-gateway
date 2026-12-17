@@ -32,13 +32,11 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	stsfake "github.com/rot256/agent-oidc-gateway/internal/testfixture/sts"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"golang.org/x/net/html"
 )
@@ -48,7 +46,6 @@ const lifecyclePassphrase = "e2e-sym-enrollment-passphrase"
 type lifecycle struct {
 	pki                   *e2ePKI
 	uiOrigin, agentOrigin string
-	stsOrigin             string
 	githubOrigin          string
 	githubKey             string
 	listeners             *gatewayListeners
@@ -97,10 +94,6 @@ func (f lifecycle) yaml(issuer, clientID, groupsScope, acl, unlock string, ca *c
 	if cutoff != "" {
 		extra = fmt.Sprintf("    identities-not-before: %q\n", cutoff)
 	}
-	stsLine := ""
-	if f.stsOrigin != "" {
-		stsLine = fmt.Sprintf("  sts-endpoint-url: %q\n", f.stsOrigin)
-	}
 	githubAPILine := ""
 	if f.githubOrigin != "" {
 		githubAPILine = fmt.Sprintf("  api-base-url: %q\n", f.githubOrigin)
@@ -132,18 +125,10 @@ idp:
 credential-groups:
   fixture-access: ["token:use fixture@https://api.example.com"]
   review-access: ["token:use review@https://review.example.com"]
-  fixture-aws: ["aws:assume fixture"]
+  fixture-aws: ["aws:s3:GetObject us-west-2@arn:aws:s3:::fixture/*"]
   fixture-raw: ["token:raw raw-fixture"]
 aws:
-  region: us-east-1
-%s  access-key-id: integration-sts-key
-  secret-access-key: integration-sts-secret
-  templates:
-    fixture:
-      role-arn: arn:aws:iam::123456789012:role/fixture
-      source-ips: ["93.184.216.0/24", "2606:2800:220::/48"]
-      source-ip-from-agent: false
-      session-policy: '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","sts:GetScopedCredentials"],"Resource":"*"}]}'
+  role-arn: arn:aws:iam::123456789012:role/fixture
 secrets:
   raw-fixture:
     raw: true
@@ -169,7 +154,7 @@ clients:
 %s`, strings.TrimPrefix(f.agentOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn,
 		strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin, f.agentOrigin,
 		githubAPILine, f.githubKey,
-		issuer, clientID, groupsScope, stsLine, acl, acl, acl, acl, config.HashClientToken(bearer), extra) + unlock + enrolled.YAML(ca)
+		issuer, clientID, groupsScope, acl, acl, acl, acl, config.HashClientToken(bearer), extra) + unlock + enrolled.YAML(ca)
 }
 
 func (f lifecycle) wait(t *testing.T) {
@@ -267,18 +252,7 @@ func (f lifecycle) enroll(t *testing.T, bootstrap *http.Client, bearer string) (
 
 func TestIntegration(t *testing.T) {
 	pki := newE2EPKI(t, t.TempDir())
-	stsCalls := make(chan stsfake.Call, 16)
-	sts := stsfake.NewTLSServer(t, pki.leafCert, time.Now, func(_ *http.Request, call stsfake.Call) bool {
-		select {
-		case stsCalls <- call:
-			return true
-		default:
-			t.Error("unexpected extra STS calls")
-			return false
-		}
-	})
 	f := newLifecycle(t, pki)
-	f.stsOrigin = sts.URL
 	issuer := integrationIssuer(t, pki)
 	bin := buildGatewayBinary(t, "-race")
 	ca := enrolled.Namespace(t, time.Now())
@@ -389,7 +363,7 @@ func TestIntegration(t *testing.T) {
 	if granted.RequestID == "" || len(granted.Pairs) != 1 || granted.Pairs[0].Outcome != "new" || granted.Pairs[0].GrantID == "" {
 		t.Fatalf("unexpected automatic grant: %+v", granted)
 	}
-	awsCreds := assertIntegrationAWS(t, f, ui, bootstrap, authenticated, stsCalls)
+	assertIntegrationAWS(t, f, ui, authenticated)
 	exerciseRawApproval(t, f, ui, bootstrap, authenticated)
 	f.expect(t, authenticated, enroll.RouteEnrollCheck, token, check, http.StatusBadRequest, nil)
 	var renewed enrollproto.RenewResponse
@@ -476,7 +450,7 @@ func TestIntegration(t *testing.T) {
 	if replacement.Name == initial.Name || replacement.PrincipalID == initial.PrincipalID {
 		t.Fatal("issuer retirement reused enrollment authority")
 	}
-	for _, secret := range []string{token, replacementBearer, finalBearer, lifecyclePassphrase, "BEGIN PRIVATE KEY", awsCreds.AccessKeyID, awsCreds.SecretAccessKey.Reveal(), awsCreds.Token.Reveal(), "test-only-raw-secret"} {
+	for _, secret := range []string{token, replacementBearer, finalBearer, lifecyclePassphrase, "BEGIN PRIVATE KEY", "test-only-raw-secret"} {
 		if strings.Contains(proc.logs.String(), secret) {
 			t.Fatal("Baxter log exposed a credential")
 		}
@@ -548,27 +522,11 @@ func exerciseRawApproval(t *testing.T, f lifecycle, ui, bootstrap, agent *http.C
 	f.expect(t, agent, route, "", in, http.StatusForbidden, nil)
 }
 
-func assertIntegrationAWS(t *testing.T, f lifecycle, ui, bootstrap, agent *http.Client, calls <-chan stsfake.Call) aws.Credentials {
+func assertIntegrationAWS(t *testing.T, f lifecycle, ui, agent *http.Client) {
 	t.Helper()
-	const route = "/gw/v1/aws/credentials"
-	const target = "fixture@arn:aws:s3:::fixture/object"
-	in := map[string]string{"target": target}
-	f.expect(t, bootstrap, route, enrolled.Token, in, http.StatusUnauthorized, nil)
-	// fixture-aws is approval-free: standing access vends without a grant.
-	var standing aws.Credentials
-	f.expect(t, agent, route, "", in, http.StatusOK, &standing)
-	if want := stsfake.VendCredentials(1, "scoped"); standing.AccessKeyID != want.AccessKeyID {
-		t.Fatal("standing AWS access returned the wrong credentials")
-	}
-	for range 3 {
-		select {
-		case <-calls:
-		default:
-			t.Fatal("missing STS call for standing AWS access")
-		}
-	}
+	const target = "us-west-2@arn:aws:s3:::fixture/object"
 	batch := map[string]any{"pairs": []map[string]any{
-		{"permission": "aws:assume", "target": target, "lifetime": "2m", "refresh": false},
+		{"permission": "aws:s3:GetObject", "target": target, "lifetime": "2m", "refresh": false},
 	}}
 	var granted struct {
 		Pairs []struct {
@@ -577,46 +535,6 @@ func assertIntegrationAWS(t *testing.T, f lifecycle, ui, bootstrap, agent *http.
 		}
 	}
 	f.expect(t, agent, "/gw/v1/requests", "", batch, http.StatusOK, &granted)
-	var out aws.Credentials
-	f.expect(t, agent, route, "", in, http.StatusOK, &out)
-	want := stsfake.VendCredentials(2, "scoped")
-	if len(granted.Pairs) != 1 || out.AccessKeyID != want.AccessKeyID || out.SecretAccessKey.Reveal() != want.SecretAccessKey ||
-		out.Token.Reveal() != want.SessionToken || out.Expiration.After(granted.Pairs[0].ExpiresAt.Truncate(time.Second)) {
-		t.Fatal("mTLS vend returned the wrong credential stage or expiry")
-	}
-	nextCall := func() stsfake.Call {
-		t.Helper()
-		select {
-		case call := <-calls:
-			return call
-		default:
-			t.Fatal("missing STS call")
-			return stsfake.Call{}
-		}
-	}
-	assume, scopeTemplate, scopeGrant := nextCall(), nextCall(), nextCall()
-	if !assume.SignedBy("integration-sts-key", "") || assume.Form.Get("Action") != "AssumeRole" ||
-		assume.Form.Get("Policy") != scopeTemplate.Form.Get("Policy") || scopeTemplate.Form.Get("Action") != "GetScopedCredentials" ||
-		scopeGrant.Form.Get("Action") != "GetScopedCredentials" {
-		t.Fatal("unexpected STS chain")
-	}
-	duration, err := strconv.Atoi(scopeGrant.Form.Get("DurationSeconds"))
-	if err != nil || duration < 1 || duration >= 120 || assume.Form.Get("DurationSeconds") != "900" {
-		t.Fatalf("unexpected final STS duration %d (%v) for two-minute grant", duration, err)
-	}
-	policy := scopeGrant.Form.Get("Policy")
-	for _, part := range []string{
-		`"NotResource":"arn:aws:s3:::fixture/object"`,
-		`"Effect":"Deny","Action":"sts:*"`,
-		`"NotIpAddress":{"aws:SourceIp":["93.184.216.0/24","2606:2800:220::/48"]}`,
-		`"DateGreaterThanEquals":{"aws:CurrentTime":["` + granted.Pairs[0].ExpiresAt.UTC().Format(time.RFC3339) + `"]}`,
-	} {
-		if !strings.Contains(policy, part) {
-			t.Errorf("missing from final STS policy: %s", part)
-		}
-	}
-	// The active grant page should describe the same exact target and IP
-	// ranges the final STS policy enforces.
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.uiOrigin+"/", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -630,29 +548,12 @@ func assertIntegrationAWS(t *testing.T, f lifecycle, ui, bootstrap, agent *http.
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("active agents returned %d: %v", resp.StatusCode, err)
 	}
-	for _, term := range []string{"AWS:Assume", target, "Allowed IPs <code>93.184.216.0/24, 2606:2800:220::/48</code>"} {
+	for _, term := range []string{"AWS:s3:GetObject", target} {
 		if !bytes.Contains(page, []byte(term)) {
 			t.Errorf("active AWS grant is missing %q", term)
 		}
 	}
-	for _, secret := range []string{out.AccessKeyID, out.SecretAccessKey.Reveal(), out.Token.Reveal()} {
-		if bytes.Contains(page, []byte(secret)) {
-			t.Fatal("active grant page exposed vended AWS credentials")
-		}
-	}
 	f.expect(t, agent, "/gw/v1/release", "", map[string][]string{"grant_ids": {granted.Pairs[0].ID}}, http.StatusOK, nil)
-	// Standing access still covers the target, with its cached credentials.
-	var after aws.Credentials
-	f.expect(t, agent, route, "", in, http.StatusOK, &after)
-	if after.AccessKeyID != standing.AccessKeyID {
-		t.Fatal("standing AWS access after release returned other credentials")
-	}
-	select {
-	case <-calls:
-		t.Fatal("released grant or cached standing access called STS")
-	default:
-	}
-	return out
 }
 
 func verifyNamespaceRecovery(t *testing.T, bin, dir string) {

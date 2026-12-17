@@ -19,7 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	secretpkg "github.com/rot256/agent-oidc-gateway/internal/secret"
@@ -68,21 +67,11 @@ func TestIntegrationRunRaw(t *testing.T) {
 		cfg.Secrets["short"] = secretpolicy.SecretConfig{Raw: true, Value: secretpkg.New(shortValue)}
 		cfg.CredentialGroups["raw"] = []string{"token:raw deploy-key", "token:raw short"}
 		cfg.Access["raw"] = &config.AccessEntry{None: true, MaxRedemptions: new(int32(maxUses))}
-		cfg.CredentialGroups["aws"] = []string{"aws:assume fixture"}
-		cfg.Access["aws"] = &config.AccessEntry{None: true}
 		// Standing access to both projects; bx add with a lifetime grants
 		// a pair on "other" instead.
 		cfg.CredentialGroups["hetzner"] = []string{"hcloud:read fixture", "hcloud:* other"}
 		cfg.Access["hetzner"] = &config.AccessEntry{None: true}
 		cfg.Access["forwarding"] = &config.AccessEntry{None: true}
-		cfg.AWS = aws.Config{
-			Region: "us-east-1", AccessKeyID: "gateway-issuer", SecretAccessKey: secretpkg.New("gateway-issuer-secret"),
-			Templates: map[string]aws.Template{"fixture": {
-				RoleARN:           "arn:aws:iam::123456789012:role/fixture",
-				SourceIPFromAgent: new(false),
-				SessionPolicy:     `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}`,
-			}},
-		}
 	}, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
@@ -192,10 +181,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 	}
 	fail(2, "batch size limit", oversized, target...)
 	fail(1, "workspace", []string{"BX_HCLOUD_PROJECT=fixture"}, target...)
-	fail(1, "workspace", []string{"BX_AWS_TARGET=fixture"}, target...)
 	fail(2, "invalid Hetzner selection", []string{"RAW_PRIMARY=" + ref, "BX_HCLOUD_PROJECT=bad!"}, target...)
-	fail(2, "invalid AWS selection", []string{"RAW_PRIMARY=" + ref, "BX_AWS_TARGET=bad!"}, target...)
-	fail(2, "invalid AWS selection", []string{"RAW_PRIMARY=" + ref, "BX_AWS_SOURCE_IP=not-an-ip"}, target...)
 	requireEvents()
 
 	must([]string{"BX_CLIENT_TOKEN=" + enrolled.Token}, "init")
@@ -332,11 +318,10 @@ exit 42
 	requireBudget(maxUses - 2)
 
 	forwardTarget := "fixture@" + f.upstream.URL
-	must(nil, "add", "aws:assume=fixture", "hcloud:read=fixture", "token:use="+forwardTarget)
-	providers := []string{"BX_AWS_TARGET=fixture", "BX_HCLOUD_PROJECT=fixture"}
+	must(nil, "add", "hcloud:read=fixture", "token:use="+forwardTarget)
+	providers := []string{"BX_HCLOUD_PROJECT=fixture"}
 	mixed := append(slices.Clone(providers), "RAW_PRIMARY="+pinned, "FWD=bxref:token/"+forwardTarget)
 	fail(4, "no matching Hetzner grant", []string{"RAW_PRIMARY=" + pinned, "BX_HCLOUD_PROJECT=missing"}, target...)
-	fail(2, "use a public IPv4 or IPv6 source address", []string{"RAW_PRIMARY=" + pinned, "BX_AWS_TARGET=fixture", "BX_AWS_SOURCE_IP=not-an-ip"}, target...)
 	requireEvents()
 	fakeHCloud := filepath.Join(work, "hcloud")
 	writeHCloudOracleFile(t, fakeHCloud, "#!/bin/sh\necho unexpected-hcloud-exec\nexit 99\n", 0o700)
@@ -373,11 +358,11 @@ exit 42
 
 	const mixedCommand = `
 test "$(printf %s "$RAW_PRIMARY" | sha256sum)" = "$RAW_DIGEST  -" &&
-test -r "$AWS_CONFIG_FILE" && grep -q '^credential_process = ' "$AWS_CONFIG_FILE" &&
-test "${AWS_ACCESS_KEY_ID-unset}" = unset &&
 relay="${HCLOUD_ENDPOINT%/hcloud/fixture/v1}" &&
 test "${relay#https://127.0.0.1:}" != "$relay" && test "$relay" != "$BX_ORIGIN" &&
 test "$HCLOUD_ENDPOINT" = "$relay/hcloud/fixture/v1" &&
+test "$AWS_ENDPOINT_URL" = "$relay" && test "$AWS_CONFIG_FILE" = /dev/null &&
+test "$AWS_ACCESS_KEY_ID" != ambient && test -r "$AWS_CA_BUNDLE" &&
 test "$HETZNER_ENDPOINT" = "$relay/hetzner/fixture/v1" &&
 test "${#HCLOUD_TOKEN}" -eq 64 &&
 test "${FWD#gwd_}" != "$FWD" && test -r "$FWD_BX_CA_FILE" &&

@@ -1199,7 +1199,7 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 		{http.MethodPost, "/gw/v1/bearers", `{}`},
 		{http.MethodGet, "/gw/v1/bearers/br_00000000000000000000000000000000", ""},
 		{http.MethodDelete, "/gw/v1/bearers/br_00000000000000000000000000000000", ""},
-		{http.MethodPost, "/gw/v1/aws/credentials", `{}`},
+		{http.MethodGet, "/gw/v1/aws/relay/s3/us-east-1/example-bucket/object", ""},
 		{http.MethodPost, "/gw/v1/sign/commit", ""},
 		{http.MethodPost, "/gw/v1/sign/tag", ""},
 		{http.MethodPost, "/gw/v1/github/pr-list", `{}`},

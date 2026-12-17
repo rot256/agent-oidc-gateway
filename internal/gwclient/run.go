@@ -5,11 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/localproxy"
@@ -17,11 +15,6 @@ import (
 )
 
 var ErrRunUsage = errors.New("invalid launch environment")
-
-// afterPrepareRunWireAWSHook is a package-internal test hook invoked right
-// after PrepareRun's initial AWS wiring and before opening Baxter
-// session, allowing deterministic tests of generation-change interleavings.
-var afterPrepareRunWireAWSHook func()
 
 type runReference struct {
 	name     string
@@ -111,12 +104,6 @@ func (relay *ToolRelay) PrepareRun(ctx context.Context, opts SessionOptions, pat
 		return nil, err
 	}
 	program := filepath.Base(argv[0])
-	awsSelection, err := awsEnvSelection(getenv)
-	if err != nil {
-		return nil, err
-	}
-	explicitAWS := awsSelection.Target != ""
-	isolateAWSHome := program == "aws"
 	project := getenv(EnvHCloudProject)
 	explicitHCloud := project != ""
 	if explicitHCloud {
@@ -130,143 +117,35 @@ func (relay *ToolRelay) PrepareRun(ctx context.Context, opts SessionOptions, pat
 	}
 	wantHCloudBearer := explicitHCloud || program == "hcloud" && !HCloudLocalCommand(argv[1:])
 
-	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
-	attemptedBeforeExec := false
-	enrollFailed := false
-	missingOrUnenrolled := errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled)
-	if missingOrUnenrolled && noRefs && !explicitAWS && !explicitHCloud {
-		if program == "aws" || (errors.Is(err, ErrNotEnrolled) && program != "hcloud") {
-			attempted, failed, enrollErr := enrollBeforeExecOrWarn(ctx, opts, program == "aws")
-			if enrollErr != nil {
-				return nil, enrollErr
-			}
-			attemptedBeforeExec = attempted
-			enrollFailed = failed
-			ws, err = DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
-		}
-		if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
-			ws = nil
-			err = nil
-			wantHCloudBearer = false
-		}
-	} else if missingOrUnenrolled {
-		// The command needs Baxter: enroll first when a token is set.
-		if ws, err = discoverOrEnroll(ctx, opts); err != nil {
-			return nil, err
-		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if ws != nil {
-			_ = ws.Close()
-		}
-	}()
-
-	// Always isolate ambient AWS credentials and wire the lazy credential_process
-	// without consulting Baxter capabilities; only direct AWS CLI invocations
-	// replace HOME or fail on unsupported workspace/binary path characters.
-	wireAWS := func(w *Workspace) error {
-		wiring, err := w.prepareAWSExec(ctx, isolateAWSHome)
+	// SDKs can be used by any child. Authenticate on first use, so a plain
+	// program, help or version check needs neither enrollment nor a network.
+	lazy := func() ([]string, error) {
+		env, err := relay.startAWS(ctx, opts, env, program == "aws", nil, nil)
 		if err != nil {
-			var pathErr awsConfigPathError
-			if isolateAWSHome || !errors.As(err, &pathErr) {
-				return err
-			}
-			wiring = offlineAWSWiring(false)
-		}
-		env = wiring.Environ(env)
-		return nil
-	}
-	var notEnrolled bool
-	if ws != nil {
-		_, genErr := ws.CurrentGenerationID()
-		if errors.Is(genErr, ErrNotEnrolled) {
-			notEnrolled = true
-			if !explicitHCloud {
-				wantHCloudBearer = false
-			}
-		} else if genErr != nil {
-			return nil, genErr
-		}
-	}
-	if !explicitAWS && !wantHCloudBearer && noRefs {
-		// No Baxter session will be opened, so the AWS credential_process
-		// wired below runs without the bootstrap token. Replace an expired
-		// identity (or enroll an empty workspace, unless hcloud is staying
-		// native) before writing aws-config; on failure warn and fall back to
-		// offline wiring without mutating an expired generation.
-		if ws != nil && !attemptedBeforeExec && !(program == "hcloud" && notEnrolled) {
-			attempted, failed, err := enrollBeforeExecOrWarn(ctx, opts, program == "aws")
-			if err != nil {
-				return nil, err
-			}
-			enrollFailed = failed
-			if attempted {
-				_ = ws.Close()
-				ws = nil
-				if !enrollFailed {
-					ws, err = DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
-					if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
-						ws = nil
-					} else if err != nil {
-						return nil, err
-					}
-				}
-			}
-		}
-		wireTarget := ws
-		if enrollFailed {
-			wireTarget = nil
-		}
-		if err := wireAWS(wireTarget); err != nil {
 			return nil, err
 		}
-		if err = checkExecSize(path, argv, env); err != nil {
-			return nil, err
-		}
-		return env, nil
+		return env, checkExecSize(path, argv, env)
 	}
-	if afterPrepareRunWireAWSHook != nil {
-		afterPrepareRunWireAWSHook()
+	if noRefs && !wantHCloudBearer {
+		return lazy()
 	}
-
 	opts.Mode = CallModeWrapper
-	s, err := openGatewaySession(ctx, opts, ws)
-	ws = nil // The session owns the workspace, including on failure.
+	opts.nativeWhenNotEnrolled = noRefs && !explicitHCloud
+	s, err := OpenGatewaySession(ctx, opts)
 	if err != nil {
+		if opts.nativeWhenNotEnrolled && (errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled)) {
+			return lazy()
+		}
 		return nil, err
 	}
-	defer func() { _ = s.Close() }()
-	// Defer on-disk AWS wiring until openGatewaySession has selected a usable
-	// generation so an expired generation is never modified before replacement
-	// acceptance or after rejection.
-	if err := wireAWS(s.Workspace); err != nil {
-		return nil, err
-	}
+	defer s.Close()
 
 	var caps CapabilitiesResponse
-	if explicitAWS || wantHCloudBearer || hasCloudflareReference(refs) {
+	if wantHCloudBearer || hasCloudflareReference(refs) {
 		caps, err = s.GetCapabilities(ctx)
 		if err != nil {
 			return nil, err
 		}
-	}
-	checkAWSGrant := func() error {
-		if !explicitAWS {
-			return nil
-		}
-		_, err := matchAWSSelection(awsSelection, caps.LiveGrants, caps.AWSTemplates, caps.Standing, s.now())
-		if errors.Is(err, ErrAWSGrant) && standingAWSTarget(caps.Standing, awsSelection.Target) {
-			// Standing access covers the target; Baxter binds the
-			// source IP when the helper fetches credentials.
-			return nil
-		}
-		return err
-	}
-	if err := checkAWSGrant(); err != nil {
-		return nil, err
 	}
 	if wantHCloudBearer {
 		project, err = matchHCloudProject(project, caps.LiveGrants, caps.HetznerProjects, s.now())
@@ -277,39 +156,28 @@ func (relay *ToolRelay) PrepareRun(ctx context.Context, opts SessionOptions, pat
 			return nil, err
 		}
 	}
-	var caFile, localOrigin string
-	useBearers := wantHCloudBearer || len(refs) != 0
-	if !useBearers && len(rawRefs) == 0 {
-		if err := s.Workspace.verifyPathMatchesOpenFDLocked(); err != nil {
-			return nil, err
-		}
-		if err = checkExecSize(path, argv, env); err != nil {
-			return nil, err
-		}
-		return env, nil
-	}
 	if err := DisableCoreDumps(); err != nil {
 		return nil, err
 	}
-
-	if useBearers {
-		caBundle, err := serviceCABundle(getenv)
-		if err != nil {
-			return nil, err
-		}
-		localOrigin, err = relay.start(ctx, s, caBundle)
-		caFile = localproxy.ChildCAPath
+	var roots []byte
+	if wantHCloudBearer || len(refs) > 0 {
+		roots, err = serviceCABundle(getenv)
 		if err != nil {
 			return nil, err
 		}
 	}
+	env, err = relay.startAWS(ctx, opts, env, program == "aws", s, roots)
+	if err != nil {
+		return nil, err
+	}
+	localOrigin := relay.endpoint.Origin
 	if wantHCloudBearer {
-		hcloud = newHCloudWiring(localOrigin, project, caFile)
+		hcloud = newHCloudWiring(localOrigin, project)
 		hcloud.token = secret.New(strings.Repeat("x", bearer.HetznerLength))
 		env = hcloud.environ(env, false)
 	}
 
-	env, err = planForwardEnvironment(localOrigin, caps.Cloudflare, caFile, refs, env)
+	env, err = planForwardEnvironment(localOrigin, caps.Cloudflare, refs, env)
 	if err != nil {
 		return nil, err
 	}
@@ -353,9 +221,6 @@ func (relay *ToolRelay) PrepareRun(ctx context.Context, opts SessionOptions, pat
 	if !deadline.IsZero() && !s.now().Before(deadline) {
 		return nil, fmt.Errorf("%s expired before launch", expiring)
 	}
-	if err := checkAWSGrant(); err != nil {
-		return nil, err
-	}
 	// Raw redemption spends quota. Finish every other preparation before
 	// sending the batch, then hand the values directly to exec.
 	if len(rawRefs) != 0 {
@@ -378,12 +243,6 @@ func (relay *ToolRelay) PrepareRun(ctx context.Context, opts SessionOptions, pat
 			}
 			return nil, fmt.Errorf("%s expired before launch", expiring)
 		}
-		if err := checkAWSGrant(); err != nil {
-			if hasRawGrantRef(rawRefs) {
-				return nil, withNote(err, "; check remaining redemptions with \"bx status\"")
-			}
-			return nil, err
-		}
 	}
 	if err := s.Workspace.verifyPathMatchesOpenFDLocked(); err != nil {
 		return nil, err
@@ -401,7 +260,7 @@ func hasCloudflareReference(refs []forwardReference) bool {
 }
 
 // Size the final environment with placeholders before issuing any bearers.
-func planForwardEnvironment(origin string, capabilities *CloudflareCapability, caFile string, refs []forwardReference, env []string) ([]string, error) {
+func planForwardEnvironment(origin string, capabilities *CloudflareCapability, refs []forwardReference, env []string) ([]string, error) {
 	if len(refs) == 0 {
 		return env, nil
 	}
@@ -421,11 +280,7 @@ func planForwardEnvironment(origin string, capabilities *CloudflareCapability, c
 			return nil, err
 		}
 		env[ref.envIndex] = ref.name + "=" + strings.Repeat("x", bearer.ForwardLength)
-		env = append(env, ref.name+ForwardURLSuffix+"="+baseURL)
-		if caFile != "" {
-			env = append(env, ref.name+ForwardCAFileSuffix+"="+caFile)
-		}
-
+		env = append(env, ref.name+ForwardURLSuffix+"="+baseURL, ref.name+ForwardCAFileSuffix+"="+localproxy.ChildCAPath)
 	}
 	return env, nil
 }
@@ -507,15 +362,4 @@ func remainingExecBytes(path string, argv, env []string) (int, error) {
 func checkExecSize(path string, argv, env []string) error {
 	_, err := remainingExecBytes(path, argv, env)
 	return err
-}
-
-// standingAWSTarget reports whether a standing AWS rule covers target.
-func standingAWSTarget(standing []RuleSummary, target string) bool {
-	parsed, err := aws.ParseTarget(target)
-	if err != nil {
-		return false
-	}
-	return slices.ContainsFunc(standing, func(rule RuleSummary) bool {
-		return rule.Permission == aws.Permission && aws.MatchesTarget(rule.Target, parsed)
-	})
 }

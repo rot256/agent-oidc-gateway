@@ -213,7 +213,6 @@ type PermissionCapability struct {
 // targets referencing them can be strictly validated against the instance config.
 // A nil Catalog validates syntax only.
 type Catalog struct {
-	AWSTemplates map[string]struct{}
 	// Boxes maps box name -> set of configured account names.
 	Boxes map[string]map[string]struct{}
 	// Secrets maps secret name -> set of canonical https://host[:port] origins.

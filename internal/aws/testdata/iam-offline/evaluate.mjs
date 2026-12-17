@@ -17,7 +17,7 @@ for (const { Name, Base, Grant, Action, Resource, Context } of probes) {
       resource: { accountId, resource: Resource },
       contextVariables: Context
     },
-    identityPolicies: [{ name: 'template', policy: JSON.parse(Base) }],
+    identityPolicies: [{ name: 'role', policy: JSON.parse(Base) }],
     permissionBoundaryPolicies: [{ name: 'grant', policy: JSON.parse(Grant) }],
     serviceControlPolicies: [],
     resourceControlPolicies: []

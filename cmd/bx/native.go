@@ -226,41 +226,17 @@ func recordInheritedIgnoredSignals() {
 // if any; when no candidate starts, started is false and code is the status
 // exec would have reported.
 //
-// The child is meant to behave as if bx had exec'd it, so signals reach it
-// as they would reach that process. The child stays in bx's process group,
-// with or without a controlling terminal: a signal sent to the group (by the
-// terminal, a shell's job control, or kill(-pgid) from whatever runs bx,
-// SIGKILL included) reaches the child and every process it starts straight
-// from the kernel, once, as it would after exec.
+// The child stays in bx's process group so job control also reaches any
+// processes it starts. Signals sent only to bx need to be relayed. Go's
+// signal channel does not distinguish the two cases, so a group signal
+// may otherwise reach a handler twice. For SIGCONT on Linux, check the
+// child's resume notification before sending a second copy.
 //
-// bx receives such a signal too and cannot tell it from one sent to its pid
-// alone, which only bx would get. It forwards to the child's pid SIGHUP,
-// SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2, SIGABRT, SIGALRM, SIGXCPU and SIGXFSZ
-// (which end a process that does not catch them), SIGWINCH and SIGCONT, and
-// SIGTSTP. For a group-wide signal the child therefore gets two deliveries:
-// the kernel's and bx's copy, some 50 to 180 microseconds later. Most of the
-// AWS CLI does not catch these signals, and the first delivery decides: it
-// has ended or stopped the child, or, for SIGWINCH and SIGCONT, a second
-// does nothing more. Two commands do catch some. aws logs start-live-tail
-// sets a flag on SIGTERM, which a second delivery sets again. aws
-// amplifygen3 local run turns SIGTERM and SIGHUP into an interrupt that
-// stops its dev server; a second interrupt during that stop moves it on to
-// killing the server, and when bx's copy lands at the wrong moment the stop
-// waits out a timeout. Measured, about 1.5% of group SIGTERM or SIGHUP stops
-// of such a dev server took 12 seconds instead of 0.3. Any other program
-// that catches one of these signals runs its handler twice for a group-wide
-// signal. bx absorbs SIGINT, which the AWS CLI catches to stop a command, or
-// ignores while a session plugin it started takes it: a second SIGINT would
-// interrupt its cleanup, so a SIGINT sent to bx's pid alone does not reach
-// it. On SIGTSTP bx stops itself, as the exec'd process would be stopped,
-// only once the child has stopped; a child that ignores SIGTSTP keeps bx
-// running. SIGSTOP and SIGKILL cannot be caught: SIGSTOP sent to bx's pid
-// alone stops only bx. On Linux, SIGKILL kills the child through Pdeathsig,
-// as it would have killed the exec'd process; darwin has no kernel Pdeathsig
-// equivalent, so a SIGKILL sent to bx's pid alone leaves the child running
-// (a group-wide SIGKILL still terminates both because the child stays in bx's
-// process group). A signal ignored when bx started stays ignored: bx neither
-// handles nor forwards it, and the child inherits SIG_IGN.
+// Stop bx only once the child stops. A child that ignores SIGTSTP keeps
+// running. SIGSTOP and SIGKILL cannot be caught. On Linux, Pdeathsig ends
+// the child if bx is killed. Signals ignored on entry stay ignored.
+// superviseChild absorbs SIGINT because its callers rely on normal terminal
+// delivery. Tools that previously used exec also forward PID-only interrupts.
 //
 // bx's memory holds the client private key, so supervision first makes bx
 // undumpable on Linux (PR_SET_DUMPABLE=0): no signal or crash
@@ -270,6 +246,21 @@ func recordInheritedIgnoredSignals() {
 // and replaces itself via execve before replaying a terminating signal.
 func superviseChild(paths []string, status exitCode, argv, environ []string, extraFiles ...*os.File) (code exitCode, sig syscall.Signal, started bool) {
 	return superviseWithSignals(paths, status, argv, environ, false, extraFiles...)
+}
+
+// A terminal sends Ctrl-C to the whole foreground process group. Forwarding
+// a second SIGINT can interrupt the child's own cleanup handler. Check the
+// controlling terminal even when the program redirects its standard streams.
+// Go signal notifications carry no sender, so a foreground job must also be
+// interrupted as a group when another process sends the signal.
+func foregroundJob() bool {
+	fd, err := unix.Open("/dev/tty", unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOCTTY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer unix.Close(fd)
+	group, err := unix.IoctlGetInt(fd, unix.TIOCGPGRP)
+	return err == nil && group == unix.Getpgrp()
 }
 
 // A command that previously ran via exec should see interrupts sent to bx itself.
@@ -330,6 +321,12 @@ func superviseWithSignals(paths []string, status exitCode, argv, environ []strin
 			select {
 			case got := <-signals:
 				if !slices.Contains(forward, got) {
+					continue
+				}
+				if got == syscall.SIGINT && foregroundJob() {
+					continue
+				}
+				if got == syscall.SIGCONT && childAlreadyResumed(child.Pid) {
 					continue
 				}
 				_ = child.Signal(got)

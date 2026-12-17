@@ -27,7 +27,7 @@ Add one or more `capability[=target]` names (from `bx caps`) or
 bx add github-read=OWNER/REPO
 bx add github:pull-requests:write=OWNER/REPO sign:commit
 bx add 'github:contents:write=OWNER/REPO@tag:v* update'
-bx add aws:assume=readonly
+bx add aws:s3:GetObject=us-east-1@arn:aws:s3:::example-bucket/config/app.json
 bx add token:raw=deploy-key --max-redemptions 2
 ```
 
@@ -118,9 +118,7 @@ While Baxter is locked, every `bx` command that contacts it fails with
 "the Baxter server is locked; an operator must unlock it before agents can use it".
 
 Use the exact GitHub owner and repository spelling. `bx add` accepts
-`--source-ip <ip|auto>` (AWS source IP binding; defaults to `auto` via
-`checkip.amazonaws.com` for bound templates, which is the default unless an
-operator sets `source-ip-from-agent: false`), `--max-redemptions <n>` (for
+`--max-redemptions <n>` (for
 [raw grants](/gw/v1/docs/raw)), and the lifetime options below. For per-pair
 options in one batch, pass `--json <file|->`.
 
@@ -158,7 +156,7 @@ with usage and a suggestion. A pair Baxter policy refuses (`permission_denied`)
 may carry an `alternative` pair that policy allows for the same purpose, such
 as `github:contents:write OWNER/REPO@agent/<name>/*` instead of another branch.
 A `grant_missing` error from any route names the exact missing pairs in `need`
-(`permission`, `target`, `source_ip` for AWS, `max_redemptions` for a raw
+(`permission`, `target`, `max_redemptions` for a raw
 secret whose access rule sets a redemption cap); `bx` prints the `bx add` command for them. A pair policy would refuse
 carries `refused` (and an allowed `alternative` when one exists): `bx` prints
 no `bx add` command for it, says to ask the human, and prints the
@@ -177,8 +175,7 @@ decided—`bx wait` reports that newest record immediately. It exits 0 when
 approved, 11 when declined, 12 when expired, 13 when the selected request is
 no longer available, and 1 when canceled, when no request exists, or on error. `bx clear` cancels the pending request
 while leaving active grants untouched. `bx rm` removes grants only and never touches any pending request (use `bx clear`
-for that). `bx rm <pair>...` releases matching grants (use `--source-ip` to
-narrow an AWS pair release to one IP binding) while leaving broader grants
+for that). `bx rm <pair>...` releases matching grants while leaving broader grants
 intact. `bx rm --grant <id>` removes only the named grant IDs. `bx rm --all`
 releases all active grants without revoking the workspace client certificate.
 For token forwarding targets, pass `NAME@https://HOST` unless the origin selects
@@ -261,7 +258,7 @@ For the intent-first workflow, use `bx skill install --intent-first <dir>`.
 ```
 
 Each pair and the optional batch-wide `defaults` object may set `lifetime`,
-`refresh`, `source_ip` and `max_redemptions`; a pair's own value wins. Pair
+`refresh` and `max_redemptions`. A pair's own value wins. Pair
 results report `lifetime`, `access_duration`, `max_lifetime` and `refresh`,
 and live grants also `expires_at` and `deadline`.
 
@@ -303,7 +300,7 @@ active grants and returns `{"canceled_request_ids":[...]}`.
 
 `POST /gw/v1/release` accepts exactly one selector form:
 
-- `{"pairs":[{"permission":"github:contents:read","target":"OWNER/REPO"}]}` (or a configured capability name; with optional `"source_ip"` on AWS pairs)
+- `{"pairs":[{"permission":"github:contents:read","target":"OWNER/REPO"}]}` (or a configured capability name)
 - `{"grant_ids":["gr_…"]}`
 - `{"all":true}`
 

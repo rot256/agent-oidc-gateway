@@ -1,8 +1,8 @@
 # Hetzner tools
 
-`bx` points the tool at a local HTTPS relay and supplies its CA bundle in
-`SSL_CERT_FILE`. Go subprocesses inherit that setting. To add extra roots,
-set `BX_CA_FILE` to an absolute PEM file path before launching `bx`.
+`bx hcloud` runs the installed CLI against a local HTTPS relay. It supplies
+the relay's CA through `SSL_CERT_FILE`. Set `BX_CA_FILE` only if you need to
+add extra roots from a PEM file.
 
 ```sh
 bx add hcloud:read=PROJECT hetzner:storage:read=PROJECT
@@ -17,49 +17,35 @@ selects it automatically. Set `BX_HCLOUD_PROJECT` to choose among several
 To resolve raw secret references, use `bx run hcloud`.
 
 `bx hcloud` gives the native CLI an empty config and isolated home, and clears
-inherited `HCLOUD_*` and `HETZNER_*` settings. Run plain `hcloud` to manage
+inherited `HCLOUD_*` and `HETZNER_*` settings. Use the native executable’s full path to manage
 your own contexts. Local commands such as help and version run without
 contacting Baxter. An explicit project requires a live grant for service
 commands. If you leave the project unset and have no live grant, the native
 CLI reports that it needs a token.
 
-`bx` does not cache bearers on disk. On each run, it asks Baxter to
-reuse the live project bearer for the same identity and egress IP
-(restarting its `derived-ttl` validity) and mints one only if none is live. Use `bx run` to pass
-that value directly to a program.
-
-Explicit `--endpoint`, `--hetzner-endpoint` and `--config` flags keep their
-native precedence. Use Baxter endpoints for Baxter operations. An
-explicit endpoint override can send the bearer to the selected server. Only
-Baxter accepts the bearer, and Baxter use is bound to the peer IP that
-issued it and to the project's live grants.
+Each invocation supplies a new local token to the CLI. Keep the supplied
+endpoints for Baxter operations. An explicit `--endpoint` or
+`--hetzner-endpoint` overrides the corresponding URL and sends the local
+token to that server.
 
 ## Terraform and other tools
 
-Use `BX_HCLOUD_PROJECT=PROJECT bx run terraform plan`. When Baxter
-also advertises AWS, `bx run` supplies AWS settings automatically; set
-`BX_AWS_TARGET` to narrow to one AWS grant.
+Use `BX_HCLOUD_PROJECT=PROJECT bx run terraform plan`. Programs launched
+through `bx run` can also use the [AWS relay](/gw/v1/docs/aws).
 
 Leave the Terraform hcloud provider's `token`, `endpoint` and
 `endpoint_hetzner` settings unset so it uses the environment supplied by
 `bx run`. Provider v1.71.0 can try the public Storage endpoint when
 `endpoint_hetzner` is set and `endpoint` is empty.
 
-A bearer is valid for Baxter's `derived-ttl` (default two hours) from
-when bx last issued or reused it—or less if the enrollment, client
-certificate, or backing grants end first. API calls made with it, including
-a running operation, do not extend it.
-Re-running `bx run` or `bx hcloud` reuses the live bearer and slides its
-expiry forward to `now + derived-ttl` (within those caps), or mints a fresh
-one if it has expired. A bearer remains usable from its issuing egress IP
-until expiry or loss of access.
-
 ## HTTP API
 
-`bx hcloud` and `bx run` mint a project bearer (`audience: "hetzner/<project>"`)
-from `POST /gw/v1/bearers` and point tools at `/hcloud/<project>/v1` (Hetzner
-Cloud) and `/hetzner/<project>/v1` (Hetzner Storage Boxes) with
-`Authorization: Bearer <token>`. Request bodies buffered for policy inspection
+`bx hcloud` and `bx run` obtain a project bearer
+(`audience: "hetzner/<project>"`) from `POST /gw/v1/bearers`. Only the
+relay uses it when talking to Baxter. The server can reuse a live bearer
+for the same identity, project and peer IP. The relay sends requests to
+`/hcloud/<project>/v1` (Hetzner Cloud) and `/hetzner/<project>/v1`
+(Hetzner Storage Boxes). Request bodies buffered for policy inspection
 are capped at 64 MiB (returning HTTP 413 when exceeded). Policy refusals are
 JSON in Hetzner's error shape (`{"error":{"code":...,"message":...}}`) with
 Baxter's own codes, never Hetzner's, so Hetzner clients take no

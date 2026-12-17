@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -190,7 +189,7 @@ func TestIntentStoredSecretAutoRedeemAndDelete(t *testing.T) {
 				if reqMap["agent_id"] != idB.principal().Name() {
 					t.Errorf("call %d agent_id = %v, want %q", i, reqMap["agent_id"], idB.principal().Name())
 				}
-				for _, forbidden := range []string{"target", "ref", "stored_by", "description_source", "credential", "lifetime", "refresh", "max_lifetime", "max_redemptions", "source_ip"} {
+				for _, forbidden := range []string{"target", "ref", "stored_by", "description_source", "credential", "lifetime", "refresh", "max_lifetime", "max_redemptions"} {
 					if _, exists := reqMap[forbidden]; exists {
 						t.Errorf("call %d must not include %q in decider request: %+v", i, forbidden, reqMap)
 					}
@@ -270,18 +269,6 @@ func TestIntentOperatorCredentialDescriptionsInDeciderInput(t *testing.T) {
 						},
 					},
 				},
-				AWS: aws.Config{
-					Region:          "us-east-1",
-					AccessKeyID:     "AKIAEXAMPLE123456789",
-					SecretAccessKey: secret.New("aws-secret-key"),
-					Templates: map[string]aws.Template{
-						"ci-read": {
-							RoleARN:       "arn:aws:iam::123456789012:role/ci-read",
-							SessionPolicy: `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}`,
-							Description:   "Read-only CI AWS role",
-						},
-					},
-				},
 				Hetzner: hetznerpolicy.HetznerConfig{
 					Projects: map[string]hetznerpolicy.HetznerProjectConfig{
 						"staging": {Token: secret.New("hcloud-tok"), Description: "Staging Hetzner project"},
@@ -313,7 +300,6 @@ func TestIntentOperatorCredentialDescriptionsInDeciderInput(t *testing.T) {
 						"token:raw api-tok",
 						"token:use api-tok@https://api.example.com",
 						"ssh:staging:deploy",
-						"aws:assume ci-read",
 						"hcloud:read staging",
 						"cloudflare:dns *",
 						"github:contents:read acme/*",
@@ -367,12 +353,6 @@ func TestIntentOperatorCredentialDescriptionsInDeciderInput(t *testing.T) {
 					wantDesc:   "Staging deployment bastion",
 				},
 				{
-					name:       "aws template",
-					wantPerm:   "aws:assume",
-					wantTarget: "ci-read",
-					wantDesc:   "Read-only CI AWS role",
-				},
-				{
 					name:       "hetzner project",
 					wantPerm:   "hcloud:read",
 					wantTarget: "staging",
@@ -397,12 +377,8 @@ func TestIntentOperatorCredentialDescriptionsInDeciderInput(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				ip := ""
-				if tc.wantPerm == "aws:assume" {
-					ip = awsTestIPv4
-				}
 				m.core.mu.Lock()
-				g, err := m.core.tryAutoDecideImplicitLocked(t.Context(), m.core.active[id.ID()], pair, repoBinding{}, ip, "", m.core.now())
+				g, err := m.core.tryAutoDecideImplicitLocked(t.Context(), m.core.active[id.ID()], pair, repoBinding{}, "", m.core.now())
 				m.core.unlock()
 				if g == nil || err != nil {
 					t.Fatalf("%s: %v", tc.name, err)
@@ -662,7 +638,7 @@ func TestIntentImplicitStoredRedeemConcurrentDelete(t *testing.T) {
 	}
 }
 
-func TestIntentMinimalPayloadAndQualifierCacheKeys(t *testing.T) {
+func TestIntentAWSObjectAndAgentBranch(t *testing.T) {
 	for _, kind := range []config.DeciderKind{config.DeciderKindJev, config.DeciderKindOpenAI} {
 		t.Run(string(kind), func(t *testing.T) {
 			var (
@@ -695,16 +671,10 @@ func TestIntentMinimalPayloadAndQualifierCacheKeys(t *testing.T) {
 					Region:          "us-east-1",
 					AccessKeyID:     "AKIAEXAMPLE123456789",
 					SecretAccessKey: secret.New("aws-secret-key"),
-					Templates: map[string]aws.Template{
-						"ci-read": {
-							RoleARN:       "arn:aws:iam::123456789012:role/ci-read",
-							SessionPolicy: `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}`,
-							Description:   "Read-only CI AWS role",
-						},
-					},
+					RoleARN:         "arn:aws:iam::123456789012:role/ci-read",
 				},
 				CredentialGroups: map[string][]string{
-					"aws-ci":      {"aws:assume ci-read"},
+					"aws-ci":      {"aws:s3:GetObject us-east-1@arn:aws:s3:::example-builds/ci/*"},
 					"agent-write": {"github:contents:write acme/*@agent/{agent}/*"},
 				},
 				Access: map[string]*config.AccessEntry{
@@ -725,21 +695,15 @@ func TestIntentMinimalPayloadAndQualifierCacheKeys(t *testing.T) {
 				t.Fatal(err)
 			}
 			approveIntentForTest(t, m, created.RequestID, "alice")
-
-			pair, err := grants.ParsePair("aws:assume", "ci-read", m.core.catalog)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, ip := range []string{awsTestIPv4, awsTestIPv6} {
-				m.core.mu.Lock()
-				g, _, err := m.core.awsGrantLocked(t.Context(), id, pair, ip, netip.Addr{})
-				m.core.unlock()
-				if err != nil || g == nil || g.awsSourceIP() != ip || st.callCount() != 1 {
-					t.Fatalf("implicit role: %v calls=%d", err, st.callCount())
+			const object = "arn:aws:s3:::example-builds/ci/release.zip"
+			for range 2 {
+				auth, err := authorizeTool(t, m, id, "aws:s3:GetObject", "us-east-1@"+object)
+				if err != nil || auth == nil || st.callCount() != 1 {
+					t.Fatalf("implicit object read: %v calls=%d", err, st.callCount())
 				}
 			}
 
-			// Request own-branch GitHub write target: must arrive unchanged with real agent ID (rule 152a).
+			// The decider sees the expanded agent branch.
 			branch := "agent/" + id.principal().Name() + "/fix"
 			wantBranchTarget := "acme/widgets@" + branch
 			resBranch, err := authorizeTool(t, m, id, "github:contents:write", wantBranchTarget)
@@ -754,19 +718,13 @@ func TestIntentMinimalPayloadAndQualifierCacheKeys(t *testing.T) {
 				t.Fatalf("captured %d bodies, want 2", len(gotBodies))
 			}
 			reqMap := extractDeciderRequestMap(t, kind, gotBodies[0])
-			wantKeys := map[string]bool{"operation": true, "authority": true, "permission": true, "target": true, "description": true, "agent_id": true}
-			if len(reqMap) != len(wantKeys) {
-				t.Fatalf("decider request keys = %+v, want exact keys %v", reqMap, wantKeys)
-			}
-			for k := range wantKeys {
-				if _, ok := reqMap[k]; !ok {
-					t.Fatalf("decider request missing %q: %+v", k, reqMap)
-				}
+			if reqMap["permission"] != "aws:s3:GetObject" || reqMap["target"] != "123456789012" || reqMap["aws_region"] != "us-east-1" || reqMap["aws_resource"] != object {
+				t.Fatalf("AWS request = %v", reqMap)
 			}
 			if reqMap["agent_id"] != id.principal().Name() {
 				t.Fatalf("decider request agent_id = %v, want %q", reqMap["agent_id"], id.principal().Name())
 			}
-			if strings.Contains(string(gotBodies[0]), awsTestIPv4) || strings.Contains(string(gotBodies[0]), "rule_ceiling") || strings.Contains(string(gotBodies[0]), id.principal().Client()) {
+			if strings.Contains(string(gotBodies[0]), "rule_ceiling") || strings.Contains(string(gotBodies[0]), id.principal().Client()) {
 				t.Fatalf("decider body leaked forbidden field/value: %s", string(gotBodies[0]))
 			}
 			branchReqMap := extractDeciderRequestMap(t, kind, gotBodies[1])

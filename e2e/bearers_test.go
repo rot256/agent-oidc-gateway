@@ -73,6 +73,11 @@ func newBearerFixture(t *testing.T, ttl time.Duration, prepare ...func(http.Hand
 
 func newConfiguredBearerFixture(t *testing.T, ttl time.Duration, configure func(*config.Config), prepare ...func(http.Handler) http.Handler) *bearerFixture {
 	t.Helper()
+	return newBearerFixtureWithOptions(t, ttl, configure, nil, prepare...)
+}
+
+func newBearerFixtureWithOptions(t *testing.T, ttl time.Duration, configure func(*config.Config), opts []credservice.ManagerOption, prepare ...func(http.Handler) http.Handler) *bearerFixture {
+	t.Helper()
 	f := &bearerFixture{log: &syncBuffer{}, stream: make(chan struct{}), held: make(chan struct{}, 1), release: make(chan struct{})}
 	var gzPayload bytes.Buffer
 	zw := gzip.NewWriter(&gzPayload)
@@ -220,9 +225,10 @@ func newConfiguredBearerFixture(t *testing.T, ttl time.Duration, configure func(
 		configure(cfg)
 	}
 	log := auditlog.New(f.log, 1000)
-	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithCloudflareOptions(
+	opts = append(opts, credservice.WithCloudflareOptions(
 		cloudflare.WithBaseURL(f.cf.BaseURL()), cloudflare.WithUpstreamCA(f.cf.CAPEM),
 	))
+	svc, err := credservice.NewUnlocked(cfg, log, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}

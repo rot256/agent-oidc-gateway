@@ -10,14 +10,8 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
 
-// runCF runs the native cf CLI with Baxter's forwarding URL as its API
-// base and, when a Cloudflare grant is selectable, the grant's Baxter bearer
-// as its API token. Without one, commands that call the API get the
-// Baxter's answer saying how to get a grant; the others run unchanged.
-// Without a Baxter route, or when Baxter cannot be reached or used
-// (down, locked, bearer limit), cf runs too, after a note on stderr. Usage
-// errors, a malformed BX_CLOUDFLARE_GRANT or one Baxter refuses as a
-// target for its scope, stop bx cf.
+// runCF launches the native CLI. Its private relay authenticates to Baxter
+// over mTLS, and Baxter checks the selected grant when an API call arrives.
 func runCF(ctx context.Context, args []string, opts gwclient.SessionOptions, stderr io.Writer) exitCode {
 	if err := checkWrapDepth(opts.Getenv); err != nil {
 		fmt.Fprintf(stderr, "bx cf: %s\n", err)

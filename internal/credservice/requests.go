@@ -40,7 +40,6 @@ var (
 	errSubmissionLimit           = errors.New("identity submission limit reached")
 	errInvalidDefaultLifetime    = errors.New("invalid defaults.lifetime")
 	errInvalidDefaultRedemptions = errors.New("invalid defaults.max_redemptions")
-	errInvalidDefaultIP          = errors.New("invalid defaults.source_ip")
 	errEmptyRequest              = errors.New("at least one pair is required")
 	errOperationFenced           = errors.New("access changed during the request")
 	errRequestIDCollision        = errors.New("request ID collision retry limit exceeded")
@@ -49,15 +48,6 @@ var (
 // ErrActiveIdentityLimit reports that the client already has max_sessions
 // active identities, so another identity cannot start using access.
 var ErrActiveIdentityLimit = errors.New("client active identity limit reached")
-
-var awsPermission = grantval.PermissionCapability{
-	Permission:   "aws:assume",
-	TargetFormat: "TEMPLATE[@EXACT-RESOURCE-ARN]",
-	TargetKind:   grantval.CapabilityTargetKindRequired,
-	TargetSyntax: "<template>",
-	TargetNote:   "TEMPLATE[@EXACT-RESOURCE-ARN]",
-	Description:  "Assume a configured AWS role.",
-}
 
 // PairIssue identifies a rejected input by its zero-based position. It does not
 // echo unvalidated input, which can include a credential pasted in error.
@@ -88,19 +78,17 @@ func (e *batchError) Error() string { return "The batch was rejected. See the li
 
 // RequestPairResult describes the terms of a requested or live pair.
 type RequestPairResult struct {
-	Permission           string   `json:"permission"`
-	Target               string   `json:"target"`
-	RepoFullName         string   `json:"repo_full_name,omitempty"`
-	RepoID               int64    `json:"repo_id,omitzero"`
-	SourceIP             string   `json:"source_ip,omitempty"`
-	SourceIPs            []string `json:"source_ips,omitempty"`
-	RawDeliverable       bool     `json:"raw_deliverable,omitempty"`
-	MaxRedemptions       int      `json:"max_redemptions,omitzero"`
-	RemainingRedemptions *int     `json:"remaining_redemptions,omitzero"`
-	Lifetime             string   `json:"lifetime"`
-	AccessDuration       string   `json:"access_duration,omitempty"`
-	MaxLifetime          string   `json:"max_lifetime,omitempty"`
-	Refresh              bool     `json:"refresh"`
+	Permission           string `json:"permission"`
+	Target               string `json:"target"`
+	RepoFullName         string `json:"repo_full_name,omitempty"`
+	RepoID               int64  `json:"repo_id,omitzero"`
+	RawDeliverable       bool   `json:"raw_deliverable,omitempty"`
+	MaxRedemptions       int    `json:"max_redemptions,omitzero"`
+	RemainingRedemptions *int   `json:"remaining_redemptions,omitzero"`
+	Lifetime             string `json:"lifetime"`
+	AccessDuration       string `json:"access_duration,omitempty"`
+	MaxLifetime          string `json:"max_lifetime,omitempty"`
+	Refresh              bool   `json:"refresh"`
 	// Capability names the capability the pair was requested through.
 	Capability  *CapabilityRefView `json:"capability,omitzero"`
 	Scope       *[]string          `json:"scope,omitzero"`
@@ -113,17 +101,14 @@ type RequestPairResult struct {
 	Deadline *time.Time `json:"deadline,omitzero"`
 }
 
-func derivedPairTerms(cfg *config.Config, pair grants.Pair) (awsSourceIPs []string, rawDeliverable bool) {
-	if aws.IsPermission(pair.Permission) {
-		awsSourceIPs = cfg.AWS.Templates[pair.Target.AWS.Template].CanonicalSourceIPs()
-	}
+func canDeliverRaw(cfg *config.Config, pair grants.Pair) (rawDeliverable bool) {
 	switch pair.Permission {
 	case secretpolicy.PermTokenRaw:
 		rawDeliverable = true
 	case secretpolicy.PermTokenUse:
 		rawDeliverable = cfg.Secrets[pair.Target.Secret].Raw
 	}
-	return awsSourceIPs, rawDeliverable
+	return rawDeliverable
 }
 
 func deadlinePointer(t time.Time) *time.Time {
@@ -136,7 +121,6 @@ func deadlinePointer(t time.Time) *time.Time {
 func pairResult(ps pairWithSpec) RequestPairResult {
 	res := RequestPairResult{
 		Permission: ps.pair.Permission, Target: ps.pair.Target.String(),
-		SourceIP: ps.awsSourceIP, SourceIPs: slices.Clone(ps.awsSourceIPs),
 		RawDeliverable: ps.rawDeliverable, MaxRedemptions: ps.maxRedemptions,
 		Lifetime: ps.spec.lifetimeLabel, Refresh: ps.spec.refresh,
 		Capability: capabilityRefView(ps.capability),
@@ -158,7 +142,7 @@ func pairResult(ps pairWithSpec) RequestPairResult {
 }
 
 func (c *memoryCore) effectiveGrantSpecLocked(g *grantState, pair grants.Pair) pairWithSpec {
-	awsSourceIPs, rawDeliverable := derivedPairTerms(c.cfg, pair)
+	rawDeliverable := canDeliverRaw(c.cfg, pair)
 	return pairWithSpec{
 		pair:               pair,
 		spec:               pairGrantSpec{lifetimeLabel: g.lifetime, accessDur: g.accessDuration, refresh: g.refreshable, maxDur: g.maxLifetime},
@@ -167,8 +151,6 @@ func (c *memoryCore) effectiveGrantSpecLocked(g *grantState, pair grants.Pair) p
 		agentName:          g.agentName,
 		client:             g.client,
 		capability:         g.capability,
-		awsSourceIP:        g.awsSourceIP(),
-		awsSourceIPs:       awsSourceIPs,
 		cloudflareResource: g.cloudflareResource,
 		maxRedemptions:     g.maxRedemptions,
 		rawDeliverable:     rawDeliverable,
@@ -254,14 +236,14 @@ func pairUsage(permission string) string {
 		return permission + "=OWNER/REPO"
 	case githubpolicy.IsProjectPermission(permission):
 		return permission + "=OWNER/NUMBER"
+	case permission == aws.PermFull, permission == githubpolicy.PermFull:
+		return permission + " (no target)"
 	case aws.IsPermission(permission):
-		return "aws:assume=TEMPLATE[@EXACT-RESOURCE-ARN]"
+		return permission + "=" + aws.TargetFormat(permission)
 	case permission == sshpolicy.PermSignCommit:
 		return "sign:commit (no target)"
 	case permission == sshpolicy.PermSignTag:
 		return "sign:tag (no target)"
-	case permission == githubpolicy.PermFull:
-		return "github:full (no target)"
 	case permission == logpolicy.PermLogs:
 		return "gateway:logs (no target)"
 	case strings.HasPrefix(permission, "ssh:"):
@@ -309,13 +291,11 @@ func (e *batchError) addFor(index int, permission string, from *capabilityOrigin
 // input: its reference, description, expanded membership, and which
 // provider-specific terms at least one member consumes.
 type capabilityMeta struct {
-	ref              config.CapabilityRef
-	description      string
-	pairs            []grants.Pair
-	defID            string
-	hasAWS           bool
-	hasAgentSourceIP bool
-	hasRaw           bool
+	ref         config.CapabilityRef
+	description string
+	pairs       []grants.Pair
+	defID       string
+	hasRaw      bool
 }
 
 // capabilityOrigin is the capability an expanded pair came from and the
@@ -410,12 +390,6 @@ func expandCapabilities(inputs []PairInput, cfg *config.Config, catalog *grants.
 				meta.pairs = append(meta.pairs, pair)
 				if pair.Permission == secretpolicy.PermTokenRaw {
 					meta.hasRaw = true
-				}
-				if aws.IsPermission(pair.Permission) {
-					meta.hasAWS = true
-					if tmpl, ok := cfg.AWS.Templates[pair.Target.AWS.Template]; ok && tmpl.EffectiveSourceIPFromAgent() {
-						meta.hasAgentSourceIP = true
-					}
 				}
 			}
 			cp := input
@@ -519,30 +493,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			}
 			continue
 		}
-		sourceIP := input.SourceIP
-		if sourceIP == "" {
-			sourceIP = req.SourceIP
-		}
-		if aws.IsPermission(pair.Permission) {
-			tmpl := cfg.AWS.Templates[pair.Target.AWS.Template]
-			effectiveIP := sourceIP
-			if from != nil && from.meta != nil && from.meta.hasAgentSourceIP && !tmpl.EffectiveSourceIPFromAgent() {
-				effectiveIP = ""
-			}
-			item.awsSourceIP, err = tmpl.ValidateAgentSourceIP(effectiveIP)
-			if err != nil {
-				if errors.Is(err, aws.ErrSourceIPRequired) {
-					add(pair.Permission, errcode.SourceIPRequired, "This AWS template requires source_ip.", "Pass --source-ip <ip> or supply source_ip in the request.")
-				} else {
-					add(pair.Permission, errcode.InvalidSourceIP, "This source_ip does not match the AWS template's requirements.", "Check the template's source_ip_from_agent and source_ips fields in capabilities.")
-				}
-				continue
-			}
-		} else if sourceIP != "" && (from == nil || from.meta == nil || !from.meta.hasAWS) {
-			add(pair.Permission, errcode.InvalidSourceIP, "Only aws:assume supports source_ip.", "Remove source_ip from this pair and its defaults.")
-			continue
-		}
-		item.awsSourceIPs, item.rawDeliverable = derivedPairTerms(cfg, pair)
+		item.rawDeliverable = canDeliverRaw(cfg, pair)
 		lifetime, refresh := input.Lifetime, input.Refresh
 		if lifetime == "" {
 			lifetime = req.Lifetime
@@ -569,12 +520,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 					if from.meta.hasRaw && budget != nil && *budget > 0 && *budget <= math.MaxInt32 {
 						alt.MaxRedemptions = *budget
 					}
-					if from.meta.hasAgentSourceIP && sourceIP != "" {
-						if addr, ipErr := aws.ParseAgentSourceIP(sourceIP); ipErr == nil {
-							alt.SourceIP = addr.String()
-						}
-					}
-					if alt.MaxRedemptions == 0 && alt.SourceIP == "" && len(from.meta.pairs) > 0 {
+					if alt.MaxRedemptions == 0 && len(from.meta.pairs) > 0 {
 						allStanding := true
 						for _, mp := range from.meta.pairs {
 							ap := config.ApprovalPair{
@@ -598,9 +544,8 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 					issue.Alternative = &GrantNeed{
 						Permission:     pair.Permission,
 						Target:         pair.Target.String(),
-						SourceIP:       item.awsSourceIP,
 						MaxRedemptions: item.maxRedemptions,
-						Standing:       plainStanding && item.maxRedemptions == 0 && item.awsSourceIP == "",
+						Standing:       plainStanding && item.maxRedemptions == 0,
 					}
 				}
 			}
@@ -724,7 +669,6 @@ func samePairTerms(a, b pairWithSpec) bool {
 		a.spec.refreshSet == b.spec.refreshSet && a.spec.askedRefresh == b.spec.askedRefresh
 	return sameLifetime &&
 		sameRefresh &&
-		a.awsSourceIP == b.awsSourceIP &&
 		a.maxRedemptions == b.maxRedemptions
 }
 
@@ -1030,11 +974,6 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	}
 	if req.Lifetime != "" && !validLifetime(req.Lifetime) {
 		return nil, errInvalidDefaultLifetime
-	}
-	if req.SourceIP != "" {
-		if _, err := aws.ParseAgentSourceIP(req.SourceIP); err != nil {
-			return nil, errInvalidDefaultIP
-		}
 	}
 
 	if req.MaxRedemptions != nil && (*req.MaxRedemptions <= 0 || *req.MaxRedemptions > math.MaxInt32) {
@@ -1391,9 +1330,6 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			lifetime: item.spec.lifetimeLabel, accessDuration: item.spec.accessDur, maxLifetime: item.spec.maxDur,
 			maxRedemptions: item.maxRedemptions, rawRemaining: item.maxRedemptions,
 			approvedAt: now, refreshable: item.spec.refresh, autoApproved: true, ctx: gCtx, cancel: gCancel,
-		}
-		if aws.IsPermission(item.pair.Permission) {
-			g.awsLease = aws.NewLease(item.pair.Target.AWS, item.awsSourceIP)
 		}
 		s.grants[gid] = g
 		s.grantOrder = append(s.grantOrder, gid)

@@ -36,10 +36,10 @@ func TestSelectCloudflareGrant(t *testing.T) {
 		{name: "only live grant", live: []RequestPairResult{dns, expired, other}, want: "dns@example.com"},
 		{name: "explicit", selected: "workers@account", live: []RequestPairResult{dns, workers}, want: "workers@account"},
 		{name: "explicit canonical", selected: "dns@Example.COM", live: []RequestPairResult{dns, workers}, want: "dns@example.com"},
-		// No selectable grant: cf runs with CloudflareNoGrantToken.
+		// Ambiguous or absent access does not imply a selector.
 		{name: "several", live: []RequestPairResult{workers, dns}},
 		{name: "none", live: []RequestPairResult{expired, other}},
-		{name: "selected missing", selected: "dns@example.org", live: []RequestPairResult{dns, expired}},
+		{name: "selected for intent", selected: "dns@example.org", live: []RequestPairResult{dns, expired}, want: "dns@example.org"},
 		{name: "malformed", selected: "dns", live: []RequestPairResult{dns}, err: ErrCloudflareUsage},
 		{name: "wildcard", selected: "dns@*.example.com", live: []RequestPairResult{dns}, err: ErrCloudflareUsage},
 		// Standing access needs no grant: a rule naming one scope and one
@@ -50,7 +50,7 @@ func TestSelectCloudflareGrant(t *testing.T) {
 		{name: "standing selected", selected: "dns@example.net", live: []RequestPairResult{dns}, standing: []RuleSummary{standingDNS}, want: "dns@example.net"},
 		{name: "standing zones unselected", standing: []RuleSummary{standingZones}},
 		{name: "standing zones selected", selected: "dns@Example.ORG", standing: []RuleSummary{standingZones}, want: "dns@example.org"},
-		{name: "standing zones not account", selected: "dns@account", standing: []RuleSummary{standingZones}},
+		{name: "Baxter checks the target", selected: "dns@account", standing: []RuleSummary{standingZones}, want: "dns@account"},
 		{name: "standing scopes selected", selected: "workers@account", standing: []RuleSummary{standingAll}, want: "workers@account"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -83,11 +83,11 @@ func TestCloudflareWiringEnviron(t *testing.T) {
 	if got := w.Environ(parent); !slices.Equal(got, want) {
 		t.Fatalf("Environ = %q, want %q", got, want)
 	}
-	// Without a relay, Node's own setting stays.
-	w.caFile = ""
+	// The offline path has no relay, so it leaves Node’s own setting alone.
+	w = CloudflareNoRoute()
 	want = []string{
 		"PATH=/bin", "HOME=/home/agent", "CLOUDFLARE_ACCOUNT_ID=acct", "NODE_EXTRA_CA_CERTS=/ambient.pem",
-		"CLOUDFLARE_API_TOKEN=bearer", "CLOUDFLARE_API_BASE_URL=https://gw.example/fwd/https/api.cloudflare.com/client/v4",
+		"CLOUDFLARE_API_TOKEN=" + CloudflareNoGrantToken, "CLOUDFLARE_API_BASE_URL=" + cloudflareNoRouteURL,
 		"CF_SEND_TELEMETRY=false",
 	}
 	if got := w.Environ(parent); !slices.Equal(got, want) {
@@ -97,7 +97,7 @@ func TestCloudflareWiringEnviron(t *testing.T) {
 	parent = []string{"PATH=/bin", "CF_SEND_TELEMETRY=true"}
 	want = []string{
 		"PATH=/bin", "CF_SEND_TELEMETRY=true",
-		"CLOUDFLARE_API_TOKEN=bearer", "CLOUDFLARE_API_BASE_URL=https://gw.example/fwd/https/api.cloudflare.com/client/v4",
+		"CLOUDFLARE_API_TOKEN=" + CloudflareNoGrantToken, "CLOUDFLARE_API_BASE_URL=" + cloudflareNoRouteURL,
 	}
 	if got := w.Environ(parent); !slices.Equal(got, want) {
 		t.Fatalf("Environ = %q, want %q", got, want)

@@ -346,6 +346,10 @@ func bearer(r *http.Request) string {
 }
 
 func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
+	if len(r.Header.Values("Baxter-Cloudflare-Grant")) != 0 {
+		writeErr(w, http.StatusBadRequest, 10000, "received an internal forwarding header")
+		return
+	}
 	f.mu.Lock()
 	if f.rateLimitFailures > 0 {
 		f.rateLimitFailures--

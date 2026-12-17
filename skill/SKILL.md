@@ -141,7 +141,7 @@ Read the page for the area you need; each starts with copy-paste examples.
 - [Commit and tag signing](references/signing.md): signed commits and annotated tags through Baxter.
 - [SSH](references/ssh.md): open a shell, run commands or copy files on a configured box.
 - [Secrets and `bx run`](references/secrets.md): raw secrets, stored secrets, forwarded API tokens.
-- [AWS](references/aws.md): `aws:assume`, `bx aws`, SDKs and Terraform.
+- [AWS](references/aws.md) covers `bx aws`, SDKs and the supported actions and resources.
 - [Cloudflare](references/cloudflare.md): `bx cf` and scoped Cloudflare API tokens.
 - [Hetzner](references/hetzner.md): `hcloud`, Storage Boxes, DNS, Terraform.
 - [Requests and refusals](references/requests.md): `bx add`, `intent`, `wait`, `clear`, `rm`, `status`, `caps`, exit codes, refusal codes.

@@ -33,8 +33,7 @@ const (
 
 // standingClasses decides each fixed permission name. Terms only a request
 // can supply are decided by config, not here: a raw secret rule with a
-// redemption budget is approved at once instead. An AWS source IP is
-// supplied at use time, and a dangerous Hetzner permission is scoped at use
+// redemption budget is approved at once instead. A dangerous Hetzner permission is scoped at use
 // time by the writes the identity holds then. Reading Baxter’s log
 // always needs a grant.
 var standingClasses = map[string]StandingClass{
@@ -54,7 +53,6 @@ var standingClasses = map[string]StandingClass{
 	sshpolicy.PermSignTag:     StandingAllowed,
 	secretpolicy.PermTokenUse: StandingAllowed,
 	secretpolicy.PermTokenRaw: StandingAllowed,
-	aws.Permission:            StandingAllowed,
 	logpolicy.PermLogs:        StandingInstantOnly,
 
 	secretpolicy.PermTokenRedeem: StandingInstantOnly,
@@ -77,7 +75,7 @@ func ClassifyStanding(permission string) StandingClass {
 		return class
 	}
 	switch {
-	case strings.HasPrefix(permission, sshpolicy.PermissionPrefix), cloudflare.IsPermission(permission):
+	case strings.HasPrefix(permission, sshpolicy.PermissionPrefix), cloudflare.IsPermission(permission), aws.IsPermission(permission):
 		return StandingAllowed
 	default:
 		return StandingUndecided

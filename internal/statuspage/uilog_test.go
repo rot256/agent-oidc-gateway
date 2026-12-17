@@ -1408,7 +1408,7 @@ func TestUILogBackendFieldAllowlists(t *testing.T) {
 	log.Warn("git_relay_failed", "session", "sess-git", "grant", "gr-git", "repo", "private-org/failed-repo", "direction", "fetch", "exit_status", 255, "reason", "output_incomplete", "log_id", "private-log-id")
 	log.Info("ssh_box_channel", "session", "sess-ssh", "grant", "gr-ssh", "box", "secret-box", "account", "root", "operation", "exec", "command_bytes", 42, "exit_status", 0)
 	log.Info("token_proxy_request", "session", "sess-tok", "grant", "gr-tok", "secret_name", "secret-api-key", "destination", "https://private.internal", "method", "POST", "status", 200)
-	log.Info("aws_credentials_issued", "session", "sess-aws", "grant", "gr-aws", "source_identity", "private-src", "expires_at", "2026-12-08T01:00:00Z")
+	log.Info("aws_request", "principal_id", "pid-aws", "grant", "gr-aws", "permission", "aws:s3:GetObject", "target", "us-east-1@arn:aws:s3:::bucket/key", "status", 200, "source_identity", "private-src")
 	log.Info("hcloud_proxy_request", "session", "sess-hc", "grant", "gr-hc", "project", "private-hcloud-proj", "route", "/servers", "resource_id", "9999", "status", 200)
 	log.Error("hcloud_project_mismatch", "alert", true, "session", "sess-hc", "grant", "gr-hc", "project", "wrong-proj", "approved_project", "private-hcloud-proj", "status", 403)
 	log.Info("cloudflare_token_minted", "grant", "gr-cf", "scope", "dns", "target", "secret-zone.example", "cloudflare_id", "cf-id-1", "expires_on", "2026-12-08T02:00:00Z")
@@ -1427,7 +1427,7 @@ func TestUILogBackendFieldAllowlists(t *testing.T) {
 			"Git Relay Failed", "fetch", "255", "output_incomplete",
 			"SSH Box Channel", "sess-ssh", "gr-ssh", "exec",
 			"Token Proxy Request", "sess-tok", "gr-tok",
-			"AWS Credentials Issued", "sess-aws", "gr-aws",
+			"AWS Request", "pid-aws", "gr-aws", "aws:s3:GetObject", "us-east-1@arn:aws:s3:::bucket/key",
 			"Hetzner Proxy Request", "sess-hc", "gr-hc",
 			"Hetzner Project Mismatch",
 			"Cloudflare Token Minted", "gr-cf",
@@ -1852,7 +1852,13 @@ signing:
 	)
 }
 
-func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
+type logFixtureAWS struct{}
+
+func (logFixtureAWS) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody, Request: r}, nil
+}
+
+func TestUILogDeniedLoginsAndAWSRequestsIsolatedAcrossRealEmitters(t *testing.T) {
 	nowFn := time.Now
 
 	var failSTS atomic.Bool
@@ -1860,13 +1866,6 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 		return !failSTS.Load()
 	})
 
-	const (
-		awsTmpl    = "fixed"
-		awsRes1    = "arn:aws:s3:::bucket-one/obj"
-		awsRes2    = "arn:aws:s3:::bucket-two/obj"
-		awsRoleARN = "arn:aws:iam::123456789012:role/fixture"
-		awsSessPol = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"},{"Effect":"Allow","Action":"sts:GetScopedCredentials","Resource":"*","Condition":{"NumericLessThanEqualsIfExists":{"sts:DurationSeconds":"900"}}}]}`
-	)
 	tokAlpha := "gwc_alpha" + enrolled.Token[len("gwc_alpha"):]
 	tokBeta := "gwc_beta_" + enrolled.Token[len("gwc_beta_"):]
 
@@ -1876,21 +1875,12 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 		"client-alpha": {TokenHash: config.HashClientToken(tokAlpha), MaxSessions: 1000},
 		"client-beta":  {TokenHash: config.HashClientToken(tokBeta), MaxSessions: 1000},
 	}
-	cfg.CredentialGroups["aws-auto"] = []string{"aws:assume " + awsTmpl}
+	cfg.CredentialGroups["aws-auto"] = []string{"aws:s3:GetObject us-east-1@arn:aws:s3:::example-builds/*"}
 	cfg.Access["aws-auto"] = &config.AccessEntry{None: true}
 	cfg.Access[config.BuiltinPermSessions] = &config.AccessEntry{Principals: []string{"user:approver-1", "user:viewer-only"}}
 	cfg.Access["boxes"] = &config.AccessEntry{Principals: []string{"user:approver-1", "user:boxes-only"}}
 	cfg.AWS = aws.Config{
-		Region: "us-east-1", STSEndpointURL: stsSrv.URL, AccessKeyID: "fixture-key", SecretAccessKey: secret.New("fixture-secret"),
-		Templates: map[string]aws.Template{
-			awsTmpl: {
-				RoleARN:           awsRoleARN,
-				SessionPolicy:     awsSessPol,
-				ExternalID:        "ext-fixture",
-				SourceIPFromAgent: new(false),
-				AllowedRegions:    []string{"us-east-1"},
-			},
-		},
+		RoleARN: "arn:aws:iam::123456789012:role/fixture", Region: "us-east-1", STSEndpointURL: stsSrv.URL, AccessKeyID: "fixture-key", SecretAccessKey: secret.New("fixture-secret"),
 	}
 
 	log := auditlog.New(io.Discard, 32)
@@ -1934,67 +1924,50 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 	}
 	approvedGrantID := approved.GrantID
 
-	// Add two AWS resource grants on client-beta so targetless vending uses a
-	// synthetic multi-grant gr_union-... ID, and exercise both issued and
-	// unavailable union events through credservice + aws.Vendor.
-	agentControl := func(peer *http.Request, route, payload string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, enrolled.Origin+route, strings.NewReader(payload))
+	// Exercise a successful read and a separate failed role session.
+	handler := svc.AgentHandler(map[string]credservice.AgentOperation{aws.ProxyRoute: svc.AWSOperation(logFixtureAWS{})})
+	read := func(peer *http.Request, object string, fail bool) {
+		t.Helper()
+		failSTS.Store(fail)
+		defer failSTS.Store(false)
+		req := httptest.NewRequest(http.MethodGet, enrolled.Origin+aws.ProxyRoute+"s3/us-east-1/example-builds/"+object, nil)
 		req.TLS = peer.TLS
 		rec := httptest.NewRecorder()
-		svc.AgentHandler().ServeHTTP(rec, req)
-		return rec
-	}
-	for _, resARN := range []string{awsRes1, awsRes2} {
-		rec := agentControl(peerBeta, "/gw/v1/requests",
-			fmt.Sprintf(`{"pairs":[{"permission":"aws:assume","target":%q,"lifetime":"1h"}]}`, awsTmpl+"@"+resARN))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("beta AWS grant request failed: %d %s", rec.Code, rec.Body.String())
+		handler.ServeHTTP(rec, req)
+		want := http.StatusOK
+		if fail {
+			want = http.StatusBadGateway
+		}
+		if rec.Code != want {
+			t.Fatalf("AWS read %s = %d, want %d: %s", object, rec.Code, want, rec.Body)
 		}
 	}
-	if rec := agentControl(peerBeta, "/gw/v1/aws/credentials", `{}`); rec.Code != http.StatusOK {
-		t.Fatalf("beta AWS union vend failed: %d %s", rec.Code, rec.Body.String())
-	}
-
-	// Second client-beta identity for an unavailable multi-grant union vend.
-	peerBetaFail, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokBeta)
-	for _, resARN := range []string{awsRes1, awsRes2} {
-		if rec := agentControl(peerBetaFail, "/gw/v1/requests",
-			fmt.Sprintf(`{"pairs":[{"permission":"aws:assume","target":%q,"lifetime":"1h"}]}`, awsTmpl+"@"+resARN)); rec.Code != http.StatusOK {
-			t.Fatalf("beta-fail AWS grant request: %d %s", rec.Code, rec.Body.String())
-		}
-	}
-	failSTS.Store(true)
-	if rec := agentControl(peerBetaFail, "/gw/v1/aws/credentials", `{}`); rec.Code != http.StatusBadGateway {
-		t.Fatalf("beta-fail AWS union vend = %d, want 502: %s", rec.Code, rec.Body.String())
-	}
-	failSTS.Store(false)
+	read(peerBeta, "beta-ok", false)
+	read(peerBeta, "beta-unavailable", true)
 
 	// Revoke the approved GitHub grant as owner so grant_revoked is in operator ring.
 	if err := svc.RevokeGrant(t.Context(), pending.SessionID, approvedGrantID, "approver-1", nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
 
-	// Capture client-beta's synthetic gr_union-... IDs from the UI log snapshot
-	// once the async provider/revoke audit queue drains.
-	var betaIssuedUnionID, betaUnavailUnionID string
-	var sawGrantRevoked bool
-	waitForCondition(t, "client-beta gr_union and grant_revoked audit records", func() bool {
-		betaIssuedUnionID, betaUnavailUnionID, sawGrantRevoked = "", "", false
+	var okGrant, failedGrant string
+	waitForCondition(t, "client-beta AWS reads and grant_revoked audit records", func() bool {
+		var revoked bool
 		for _, e := range h.uiLog.Snapshot() {
 			if e.Message == "grant_revoked" {
-				sawGrantRevoked = true
+				revoked = true
 			}
-			gid := entryAttr(e, "grant")
-			if strings.HasPrefix(gid, "gr_union-") {
-				switch e.Message {
-				case aws.AuditCredentialsIssued:
-					betaIssuedUnionID = gid
-				case aws.AuditCredentialsUnavailable:
-					betaUnavailUnionID = gid
-				}
+			if e.Message != "aws_request" {
+				continue
+			}
+			switch entryAttr(e, "status") {
+			case "200":
+				okGrant = entryAttr(e, "grant")
+			case "502":
+				failedGrant = entryAttr(e, "grant")
 			}
 		}
-		return betaIssuedUnionID != "" && betaUnavailUnionID != "" && sawGrantRevoked
+		return revoked && okGrant != "" && failedGrant != "" && okGrant != failedGrant
 	})
 
 	// 2. Flood 120 real denied OIDC login callbacks (ui_login_not_authorized)
@@ -2104,23 +2077,12 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 			t.Fatalf("authentication event %q entered operator ring", se.entry.Message)
 		}
 	}
-
-	// 3. Flood client-alpha multi-grant AWS union vends & failures + unattributed
-	// refusals; if client-beta's gr_union-... rows had landed in unattributed or
-	// shared a global ring, this flood would evict them.
+	// 3. Fill client-alpha's ring and the unattributed ring.
+	peerAlpha, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokAlpha)
 	for i := range 20 {
-		peerAlpha, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokAlpha)
-		for _, resARN := range []string{awsRes1, awsRes2} {
-			rec := agentControl(peerAlpha, "/gw/v1/requests",
-				fmt.Sprintf(`{"pairs":[{"permission":"aws:assume","target":%q,"lifetime":"1h"}]}`, awsTmpl+"@"+resARN))
-			if rec.Code != http.StatusOK {
-				t.Fatalf("alpha AWS grant: %d %s", rec.Code, rec.Body.String())
-			}
-		}
-		failSTS.Store(i%2 == 1)
-		_ = agentControl(peerAlpha, "/gw/v1/aws/credentials", `{}`)
+		read(peerAlpha, fmt.Sprintf("alpha-%d", i), i%2 == 1)
 	}
-	failSTS.Store(false)
+
 	for range 60 {
 		log.Warn("token_proxy_denied", "reason", "invalid_token", "status", 401)
 	}
@@ -2143,13 +2105,10 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 		"Grant Approved",
 		approvedGrantID,
 		"Grant Revoked",
-		"AWS Credentials Issued",
-		betaIssuedUnionID,
-		"AWS Credentials Unavailable",
-		betaUnavailUnionID,
+		"AWS Request", okGrant, failedGrant, "beta-ok", "beta-unavailable",
 	} {
 		if !strings.Contains(logHTML, want) {
-			t.Errorf("/log missing expected preserved entry %q after login/logout and AWS union floods\n%s", want, logHTML)
+			t.Errorf("/log missing expected preserved entry %q after login/logout and AWS request floods\n%s", want, logHTML)
 		}
 	}
 }

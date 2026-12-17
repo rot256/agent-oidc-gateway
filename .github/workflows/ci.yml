@@ -313,7 +313,7 @@ jobs:
         timeout-minutes: 20
         env:
           E2E_LOG_DIR: ${{ runner.temp }}/integration-logs
-        run: go test -race -v -tags e2e -skip '^Test(E2E|TLSProxy|HCloudOracle$|RunProviderOracle$|CFOracle|RealGitHubE2E$|GitProxyContainment$|IntegrationRun(Forwarding|Raw)$)' -timeout 18m ./e2e
+        run: go test -race -v -tags e2e -skip '^Test(E2E|TLSProxy|AWSNativeOracle$|HCloudOracle$|RunProviderOracle$|CFOracle|RealGitHubE2E$|GitProxyContainment$|IntegrationRun(Forwarding|Raw)$)' -timeout 18m ./e2e
 
       - name: Run git proxy containment e2e in isolated netns
         timeout-minutes: 6
@@ -382,7 +382,7 @@ jobs:
           GW_AWS_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/aws
           GW_AWS_PYTHON_ORACLE: ${{ runner.temp }}/gw-aws-python/bin/python
           GW_REQUIRE_AWS_ORACLE: "1"
-        run: go test -race -v -run '^TestAWS' ./cmd/bx
+        run: go test -race -v -tags=e2e -run '^TestAWS' ./cmd/bx ./e2e
 
       - name: Run OpenSSH 10.6p2 conformance tests
         env:
@@ -402,9 +402,6 @@ jobs:
         env:
           GW_AWS_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/aws
           GW_HCLOUD_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/hcloud
-          GW_TERRAFORM_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/terraform
-          GW_TERRAFORM_AWS_PROVIDER: ${{ runner.temp }}/gw-oracle-tools/bin/terraform-provider-aws_v6.75.0
-          GW_TERRAFORM_HCLOUD_PROVIDER: ${{ runner.temp }}/gw-oracle-tools/bin/terraform-provider-hcloud_v1.71.0
           GW_REQUIRE_RUN_ORACLE: "1"
         run: go test -race -v -tags=e2e -run '^Test(IntegrationRun(Forwarding|Raw)|RunProviderOracle)$' ./e2e
 

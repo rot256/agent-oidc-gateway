@@ -16,13 +16,11 @@ import (
 // IntentHint directs agents back to the tool that can request an automatic decision.
 const IntentHint = `submit an intent with bx intent "...", wait for approval with bx wait, then retry the operation`
 
-// HintPair is one (permission, target) selector formatted into a `gw add` hint.
-// SourceIP is the AWS source address the grant is bound to, if any;
+// HintPair is one (permission, target) selector formatted into a `bx add` hint.
 // MaxRedemptions is the redemption budget a raw secret is requested with.
 type HintPair struct {
 	Permission     string `json:"permission"`
 	Target         string `json:"target"`
-	SourceIP       string `json:"source_ip,omitempty"`
 	MaxRedemptions int    `json:"max_redemptions,omitzero"`
 }
 
@@ -91,25 +89,24 @@ func invalidUTF8HintPrefix(pairs []HintPair) string {
 	}
 }
 
-// FormatRequestHint formats a safe `gw add` hint for one or more missing
+// FormatRequestHint formats a safe `bx add` hint for one or more missing
 // (permission, target) selectors. Targets that are not valid UTF-8 cannot be
-// requested through `gw`, so they omit both shell commands and JSON payloads,
+// requested through `bx`, so they omit both shell commands and JSON payloads,
 // render invalid bytes unambiguously as \xNN, and suggest renaming the branch
 // or tag. Valid printable targets use POSIX single-quote quoting (escaping
 // embedded single quotes) so the command is byte-exact in every POSIX shell
 // regardless of locale. Valid targets containing control, Unicode format,
 // default-ignorable, or U+2028/U+2029 separator runes omit the shell command, render
 // visible escapes, warn about invisible characters, and provide the exact JSON
-// payload for `gw add --json -`. A source IP and a redemption budget shared
-// by every pair become `--source-ip` and `--max-redemptions`; pairs with
-// differing terms get the JSON payload, which carries each pair's own.
+// payload for `bx add --json -`. Show a shared redemption budget with
+// `--max-redemptions` and keep differing budgets in the JSON payload.
 func FormatRequestHint(pairs []HintPair) string {
 	if len(pairs) == 0 {
 		return ""
 	}
 	hasInvalidUTF8 := false
 	for _, p := range pairs {
-		if !utf8.ValidString(p.Permission) || !utf8.ValidString(p.Target) || !utf8.ValidString(p.SourceIP) {
+		if !utf8.ValidString(p.Permission) || !utf8.ValidString(p.Target) {
 			hasInvalidUTF8 = true
 			break
 		}
@@ -122,24 +119,20 @@ func FormatRequestHint(pairs []HintPair) string {
 		return invalidUTF8HintPrefix(pairs) + strings.Join(escaped, ", ")
 	}
 	hasUnsafe := false
-	sharedIP := true
+	sharedBudget := true
 	for _, p := range pairs {
-		if strings.ContainsFunc(p.Permission, isHintUnsafeRune) || strings.ContainsFunc(p.Target, isHintUnsafeRune) ||
-			strings.ContainsFunc(p.SourceIP, isHintUnsafeRune) {
+		if strings.ContainsFunc(p.Permission, isHintUnsafeRune) || strings.ContainsFunc(p.Target, isHintUnsafeRune) {
 			hasUnsafe = true
 			break
 		}
-		sharedIP = sharedIP && p.SourceIP == pairs[0].SourceIP && p.MaxRedemptions == pairs[0].MaxRedemptions
+		sharedBudget = sharedBudget && p.MaxRedemptions == pairs[0].MaxRedemptions
 	}
-	if !hasUnsafe && sharedIP {
+	if !hasUnsafe && sharedBudget {
 		parts := make([]string, len(pairs))
 		for i, p := range pairs {
 			parts[i] = posixSingleQuote(p.arg())
 		}
 		cmd := "run: bx add " + strings.Join(parts, " ")
-		if ip := pairs[0].SourceIP; ip != "" {
-			cmd += " --source-ip " + posixSingleQuote(ip)
-		}
 		if n := pairs[0].MaxRedemptions; n > 0 {
 			cmd += " --max-redemptions " + strconv.Itoa(n)
 		}
@@ -159,7 +152,7 @@ func FormatRequestHint(pairs []HintPair) string {
 	return hint
 }
 
-// hintJSON returns the `gw add --json -` payload for pairs with unsafe runes
+// hintJSON returns the `bx add --json -` payload for pairs with unsafe runes
 // escaped, or "" if it cannot be encoded.
 func hintJSON(pairs []HintPair) string {
 	raw, err := strictjson.Marshal(struct {

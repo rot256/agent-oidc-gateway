@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/docs"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
@@ -37,20 +38,17 @@ const (
 )
 
 type apiProblem struct {
-	Code              errcode.Code          `json:"code"`
-	Message           string                `json:"message"`
-	Pairs             []PairIssue           `json:"pairs,omitempty"`
-	Need              []GrantNeed           `json:"need,omitempty"`
-	Candidates        []awsCredentialsInput `json:"candidates,omitempty"`
-	OmittedCandidates int                   `json:"omitted_candidates,omitzero"`
-	ProjectTitle      string                `json:"project_title,omitzero"`
-	ItemURL           string                `json:"item_url,omitzero"`
+	Code         errcode.Code `json:"code"`
+	Message      string       `json:"message"`
+	Pairs        []PairIssue  `json:"pairs,omitempty"`
+	Need         []GrantNeed  `json:"need,omitempty"`
+	ProjectTitle string       `json:"project_title,omitzero"`
+	ItemURL      string       `json:"item_url,omitzero"`
 }
 
 type requestOptions struct {
 	Lifetime       string `json:"lifetime,omitzero"`
 	Refresh        *bool  `json:"refresh,omitzero"`
-	SourceIP       string `json:"source_ip,omitzero"`
 	MaxRedemptions *int   `json:"max_redemptions,omitzero"`
 }
 
@@ -144,8 +142,10 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			if r.Method == http.MethodDelete {
 				method = http.MethodDelete
 			}
-		case path == routeAWSCredentials:
-			route, method = routeAWSCredentials, http.MethodPost
+		case strings.HasPrefix(path, aws.ProxyRoute) && providers[aws.ProxyRoute] != nil:
+			// The AWS operation validates the method, query and resource as
+			// one unit. Never audit the raw object path or query here.
+			route, method = aws.ProxyRoute, r.Method
 		case path == sshpolicy.RouteSignCommit || path == sshpolicy.RouteSignTag:
 			route, method = path, http.MethodPost
 		case providers[path] != nil:
@@ -198,7 +198,7 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			if !identity.enrollmentExpiresAt.IsZero() {
 				w.Header().Set(enrollproto.EnrollmentExpiresHeader, identity.enrollmentExpiresAt.UTC().Format(time.RFC3339Nano))
 			}
-			if op := providers[route]; op != nil && r.URL.RawQuery == "" {
+			if op := providers[route]; op != nil && (r.URL.RawQuery == "" || route == aws.ProxyRoute) {
 				status = op(w, r, identity)
 			} else if op != nil {
 				status = writeControlError(w, http.StatusBadRequest, errcode.InvalidQuery, "Do not send query parameters to this route.", nil)
@@ -287,8 +287,6 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 			return c.serveBearerStatus(w, r, identity, query.Get("audience"), include == "value")
 		}
 		return c.serveDeleteBearer(w, r, identity)
-	case routeAWSCredentials:
-		return c.serveAWSCredentials(w, r, identity)
 	case sshpolicy.RouteSignCommit, sshpolicy.RouteSignTag:
 		return c.serveSign(w, r, identity, route == sshpolicy.RouteSignTag)
 	case routeLogs:
@@ -328,7 +326,7 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 			defer cancel()
 			res, err := c.requestAccess(ctx, RequestAccessInput{
 				Identity: identity, Pairs: in.Pairs, Intent: in.Intent, Lifetime: in.Defaults.Lifetime, Refresh: in.Defaults.Refresh,
-				SourceIP: in.Defaults.SourceIP, MaxRedemptions: in.Defaults.MaxRedemptions, public: true,
+				MaxRedemptions: in.Defaults.MaxRedemptions, public: true,
 			}, fence)
 			if err != nil {
 				return writeOperationError(w, err)
@@ -588,8 +586,6 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Use default, never, or a positive duration up to 365d for defaults.lifetime.", nil)
 	case errors.Is(err, errInvalidDefaultRedemptions):
 		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Use a positive integer up to 2147483647 for defaults.max_redemptions.", nil)
-	case errors.Is(err, errInvalidDefaultIP):
-		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Use a single public IP address for defaults.source_ip.", nil)
 	case errors.Is(err, ErrTooManyPairs):
 		return writeControlError(w, http.StatusBadRequest, errcode.TooManyPairs, "Submit at most 128 pairs in a batch.", nil)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):

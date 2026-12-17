@@ -18,9 +18,6 @@ func TestRemoteErrorCodesAllRegistered(t *testing.T) {
 			t.Errorf("RemoteErrorCodes() contains unregistered code %q", code)
 		}
 	}
-	if !slices.Contains(remoteCodes, errcode.SourceIPRequired.String()) {
-		t.Errorf("RemoteErrorCodes() missing %s", errcode.SourceIPRequired)
-	}
 	for _, code := range gatewayReasonCodes {
 		if !slices.Contains(registered, code.String()) {
 			t.Errorf("gatewayReasonCodes contains unregistered code %q", code)

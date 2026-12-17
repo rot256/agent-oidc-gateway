@@ -22,6 +22,9 @@ func runProgram(ctx context.Context, argv []string, opts cliOptions) exitCode {
 	if argv[0] == "gh" || argv[0] == "git" {
 		return runGitHubNative(ctx, "bx run", argv, opts)
 	}
+	if filepath.Base(argv[0]) == "aws" && !validAWSArgs(argv[1:], opts.stderr) {
+		return exitUsage
+	}
 	var paths []string
 	var code exitCode
 	if !strings.ContainsRune(argv[0], '/') && (argv[0] == "aws" || argv[0] == "hcloud") {
@@ -55,20 +58,7 @@ func runProgram(ctx context.Context, argv []string, opts cliOptions) exitCode {
 	if err := ctx.Err(); err != nil {
 		return launchFailure(opts.stderr, "bx run", err)
 	}
-	if filepath.Base(argv[0]) == "aws" {
-		if recorded, bound := gwclient.RecordedAWSSourceIP(ctx, opts.sessionOptions()); bound {
-			code, started := superviseAWS(ctx, paths, code, argv, env, opts.sessionOptions(), recorded, relay.ChildFiles()...)
-			if !started {
-				return runExecFailure(opts.stderr, code)
-			}
-			return code
-		}
-	}
-	if relay.Active() {
-		return runWithRelay(paths, code, argv, env, opts.stderr, &relay)
-	}
-	code = execProgramPaths(paths, code, argv, env)
-	return runExecFailure(opts.stderr, code)
+	return runWithRelay(paths, code, argv, env, opts.stderr, &relay)
 }
 
 func runWithRelay(paths []string, status exitCode, argv, env []string, stderr io.Writer, relay *gwclient.ToolRelay) exitCode {
@@ -96,10 +86,10 @@ func launchFailure(stderr io.Writer, command string, err error) exitCode {
 	fmt.Fprintf(stderr, "%s: %s\n", command, gwclient.FormatClientError(err))
 	switch {
 	case errors.Is(err, gwclient.ErrRunUsage),
-		errors.Is(err, gwclient.ErrAWSUsage), errors.Is(err, gwclient.ErrHCloudUsage), errors.Is(err, gwclient.ErrCloudflareUsage),
+		errors.Is(err, gwclient.ErrHCloudUsage), errors.Is(err, gwclient.ErrCloudflareUsage),
 		errors.Is(err, gwclient.ErrServiceCAUsage):
 		return exitUsage
-	case errors.Is(err, gwclient.ErrForwardGrant), errors.Is(err, gwclient.ErrAWSGrant), errors.Is(err, gwclient.ErrHCloudGrant),
+	case errors.Is(err, gwclient.ErrForwardGrant), errors.Is(err, gwclient.ErrHCloudGrant),
 		errors.Is(err, gwclient.ErrRawGrant), errors.Is(err, gwclient.ErrStoredGrant):
 		return exitMissingGrant
 	default:

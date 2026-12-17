@@ -450,7 +450,7 @@ func normalizeTerraformInterrupt(t *testing.T, output string) string {
 	return before + interrupt + stopping + "\n" + strings.TrimLeft(after, "\n")
 }
 
-var terraformReadTiming = regexp.MustCompile(`(?m)^((?:data\.hcloud_(?:servers|storage_boxes)\.all|data\.aws_caller_identity\.who): (?:Read|Refresh) complete after )[0-9]+s`)
+var terraformReadTiming = regexp.MustCompile(`(?m)^(data\.hcloud_(?:servers|storage_boxes)\.all: (?:Read|Refresh) complete after )[0-9]+s`)
 
 func normalizeTerraformTiming(output string) string {
 	return terraformReadTiming.ReplaceAllString(output, "${1}<elapsed>")

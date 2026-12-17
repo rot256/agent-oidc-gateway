@@ -1,55 +1,26 @@
 package aws
 
-import (
-	"fmt"
-	"regexp"
-	"strings"
-)
+import "regexp"
 
-// Target is a role template with an optional, exact resource restriction.
+const maxTargetLength = 512
+
+// Target is the signing region, exact resource (if any), and the destination
+// function for an event source binding. Only ACL rules may contain wildcards.
 type Target struct {
-	Template string
-	Resource string
+	Region      string
+	Resource    string
+	FunctionARN string
 }
 
-var (
-	templateName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
-	// Excludes IAM wildcard characters and policy variables.
-	resourceARN = regexp.MustCompile(`^arn:[a-z0-9-]+:[a-z0-9-]+:[a-z0-9-]*:([0-9]{12})?:[A-Za-z0-9_+=,.@:/-]+$`)
-)
-
-func ParseTarget(raw string) (Target, error) {
-	name, resource, scoped := strings.Cut(raw, "@")
-	if !templateName.MatchString(name) || (scoped && !resourceARN.MatchString(resource)) {
-		return Target{}, fmt.Errorf("aws: expected target <template> or <template>@<exact-resource-arn>")
-	}
-	return Target{Template: name, Resource: resource}, nil
-}
-
-// ParseGrantTarget parses a requested aws:assume target. A nil templates set
-// checks syntax only; otherwise the template must be in templates.
-func ParseGrantTarget(raw string, templates map[string]struct{}) (Target, error) {
-	target, err := ParseTarget(raw)
-	if err != nil {
-		return Target{}, err
-	}
-	if templates != nil {
-		if _, ok := templates[target.Template]; !ok {
-			return Target{}, fmt.Errorf("unknown AWS template %q", target.Template)
-		}
-	}
-	return target, nil
-}
+// Exclude IAM wildcards and policy variables.
+var resourceARN = regexp.MustCompile(`^arn:aws:s3:::[A-Za-z0-9_+=,.@:/-]+$`)
 
 func (t Target) String() string {
-	if t.Resource != "" {
-		return t.Template + "@" + t.Resource
+	if t.FunctionARN != "" {
+		return t.Region + "@" + t.Resource + "@" + t.FunctionARN
 	}
-	return t.Template
-}
-
-// Matches reports whether an ACL target allows the requested AWS target.
-func (rule Target) Matches(request Target) bool {
-	return request.Template != "" && rule.Template == request.Template &&
-		(rule.Resource == "" || rule.Resource == request.Resource)
+	if t.Resource != "" {
+		return t.Region + "@" + t.Resource
+	}
+	return t.Region
 }

@@ -6,8 +6,10 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/github"
@@ -22,6 +24,7 @@ type Handler struct {
 	github  *github.Service
 	forward *tokenproxy.Handler
 	hetzner *hcloudproxy.Handler
+	aws     *http.Transport
 }
 
 type agentProxyAuth struct {
@@ -41,12 +44,15 @@ func New(svc *credservice.Manager, log *auditlog.Logger, hetznerOptions ...hclou
 func NewWithGitHubOptions(svc *credservice.Manager, log *auditlog.Logger, ghOpts []github.Option, hetznerOptions ...hcloudproxy.Option) *Handler {
 	gh := github.NewService(svc, log, ghOpts...)
 	proxyAuth := agentProxyAuth{Manager: svc}
+	awsTransport, _ := tokenproxy.NewOutboundTransport("", nil) // no custom CA to parse
+	awsTransport.ResponseHeaderTimeout = 90 * time.Second
 	h := &Handler{
 		svc:     svc,
 		log:     log,
-		control: svc.AgentHandler(gh.AgentOperations()),
+		control: svc.AgentHandler(gh.AgentOperations(), map[string]credservice.AgentOperation{aws.ProxyRoute: svc.AWSOperation(awsTransport)}),
+		aws:     awsTransport,
 		github:  gh,
-		forward: tokenproxy.NewHandler(proxyAuth, log),
+		forward: tokenproxy.NewHandler(proxyAuth, log, tokenproxy.WithNativeCloudflare(svc.NativeCloudflareBearer)),
 		hetzner: hcloudproxy.NewHandler(proxyAuth, log, hetznerOptions...),
 	}
 	if svc != nil {
@@ -136,6 +142,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) CloseIdleConnections() {
+	h.aws.CloseIdleConnections()
 	h.github.CloseIdleConnections()
 	h.forward.CloseIdleConnections()
 	h.hetzner.CloseIdleConnections()
@@ -144,6 +151,7 @@ func (h *Handler) CloseIdleConnections() {
 // ResetTransports drops cached upstream transports so removed or rotated CAs
 // do not accumulate across config reloads.
 func (h *Handler) ResetTransports() {
+	h.aws.CloseIdleConnections()
 	h.forward.ResetTransports()
 	h.hetzner.ResetTransports()
 }

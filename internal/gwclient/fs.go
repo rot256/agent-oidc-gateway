@@ -17,7 +17,6 @@ import (
 const (
 	dirModePrivate   = 0o700
 	fileModePrivate  = 0o600
-	fileModeReadOnly = 0o400
 	modePermMask     = 0o7777
 	atomicTempPrefix = ".tmp."
 	tempSuffixBytes  = 8
@@ -373,21 +372,6 @@ func createPrivateSubdirExclusive(parentFD int, parentDir, name string) (int, sy
 		return failAfterMkdir(err, false)
 	}
 	return fd, st, nil
-}
-
-// ensurePrivateSubdir opens or creates an immediate 0700 child directory of
-// parentFD without following symlinks, verifying owner and mode 0700. Mode
-// normalization via fchmod runs only when this call just created the directory;
-// pre-existing caller-owned directories remain subject to strict 0700 checks.
-func ensurePrivateSubdir(parentFD int, name string) (int, error) {
-	fd, _, err := createPrivateSubdirExclusive(parentFD, "", name)
-	if err == nil {
-		return fd, nil
-	}
-	if errors.Is(err, syscall.EEXIST) {
-		return openPrivateSubdir(parentFD, name)
-	}
-	return -1, fmt.Errorf("mkdir %s: %w", name, err)
 }
 
 // readPrivateFileAt reads a regular 0600 uid-owned nlink==1 file from dirFD

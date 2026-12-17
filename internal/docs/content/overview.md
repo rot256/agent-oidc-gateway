@@ -31,10 +31,10 @@ Run `bx docs <topic>` to read any topic below:
 - `logs` ([/gw/v1/docs/logs](/gw/v1/docs/logs)) — read Baxter's log of the last 24 hours with `bx logs` (needs a `gateway:logs` grant).
 
 When `bx` is invoked through a symlink named `aws`, `cf`, `gh`, `git`, `hcloud`,
-or `ssh`, it behaves the same as `bx <tool> <args...>`. Global installations create
+`scp` or `ssh`, it behaves the same as `bx <tool> <args...>`. Global installations create
 these links in a dedicated directory placed earlier in `PATH` than native tools
 (for example `install -d /usr/local/lib/bx/bin` and plain `ln -s /usr/local/bin/bx`
-for `aws`, `cf`, `gh`, `git`, `hcloud`, and `ssh`), leaving native tool locations intact;
+for `aws`, `cf`, `gh`, `git`, `hcloud`, `scp` and `ssh`), leaving native tool locations intact;
 `bx` never creates these links at runtime. To run a native tool with your own
 credentials, call its native path or omit the wrapper directory from `PATH` (a
 native `git` started inside a wrapped `bx git` process still inherits transient

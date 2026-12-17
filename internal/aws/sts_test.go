@@ -70,7 +70,7 @@ func TestSTSClientStaticKeysIgnoreHostEnvAndFiles(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", poisoned.URL)
 	t.Setenv("HTTP_PROXY", poisoned.URL)
 
-	v := NewVendor(Config{Region: "us-east-1", AccessKeyID: "gw-key", SecretAccessKey: secret.New("gw-secret")}, nil, time.Now)
+	v := NewSigner(Config{Region: "us-east-1", AccessKeyID: "gw-key", SecretAccessKey: secret.New("gw-secret")}, time.Now)
 	client, err := v.stsClient(t.Context())
 	if err != nil {
 		t.Fatalf("stsClient: %v", err)
@@ -142,26 +142,19 @@ func TestSTSClientDefaultChainContainerCredentialsAndEndpointIsolation(t *testin
 	t.Setenv("HTTPS_PROXY", poisoned.URL)
 	t.Setenv("HTTP_PROXY", poisoned.URL)
 
-	v := NewVendor(Config{
+	v := NewSigner(Config{
 		Region:         "us-east-1",
 		STSEndpointURL: stsSrv.URL,
-		Templates: map[string]Template{
-			"read": {RoleARN: "arn:aws:iam::123456789012:role/read", SessionPolicy: "{}", SourceIPFromAgent: new(false)},
-		},
-	}, nil, clock)
-	lease := NewLease(Target{Template: "read"}, "")
-	var got Credentials
-	_, err := v.Vend(t.Context(), lease, "gr_container", func(c *Credentials, _ time.Time) (time.Time, error) {
-		if c != nil {
-			got = *c
-		}
-		return now.Add(30 * time.Minute), nil
-	})
-	if err != nil {
-		t.Fatalf("Vend via container credentials: %v", err)
+		RoleARN:        "arn:aws:iam::123456789012:role/read",
+	}, clock)
+	target := Target{Region: "us-east-1"}
+	lease := NewSigningLease("gr_container", "aws:sts:GetCallerIdentity", target)
+	call := &Call{Permission: "aws:sts:GetCallerIdentity", Target: target, service: "sts", request: httptest.NewRequest("POST", "https://sts.us-east-1.amazonaws.com/", nil)}
+	if err := lease.Sign(t.Context(), v, call, now.Add(30*time.Minute)); err != nil {
+		t.Fatalf("sign via container credentials: %v", err)
 	}
-	if got.AccessKeyID == "" || !assumeSignedByContainer.Load() || containerCalls.Load() == 0 {
-		t.Fatalf("expected vended credentials via container chain: got=%+v signed=%v calls=%d", got, assumeSignedByContainer.Load(), containerCalls.Load())
+	if call.request.Header.Get("Authorization") == "" || !assumeSignedByContainer.Load() || containerCalls.Load() == 0 {
+		t.Fatal("expected signing with a role assumed via the container chain")
 	}
 	client, err := v.stsClient(t.Context())
 	if err != nil {
@@ -223,7 +216,7 @@ func TestSTSClientDefaultChainContainerCredentialsIgnoresHostProxy(t *testing.T)
 				t.Setenv(k, val)
 			}
 
-			v := NewVendor(Config{Region: "us-east-1"}, nil, time.Now)
+			v := NewSigner(Config{Region: "us-east-1"}, time.Now)
 			client, err := v.stsClient(t.Context())
 			if err != nil {
 				t.Fatalf("stsClient: %v", err)
@@ -265,7 +258,7 @@ func TestSTSClientDefaultChainContainerCredentialsDisablesRedirects(t *testing.T
 	t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "missing-config"))
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "missing-creds"))
 
-	v := NewVendor(Config{Region: "us-east-1"}, nil, time.Now)
+	v := NewSigner(Config{Region: "us-east-1"}, time.Now)
 	client, err := v.stsClient(t.Context())
 	if err != nil {
 		t.Fatalf("stsClient: %v", err)
@@ -317,7 +310,7 @@ func TestSTSClientDefaultChainWebIdentityIgnoresAmbientSTSEndpoint(t *testing.T)
 	t.Setenv("HTTPS_PROXY", poisoned.URL)
 	t.Setenv("HTTP_PROXY", poisoned.URL)
 
-	v := NewVendor(Config{Region: "us-east-1", STSEndpointURL: explicitSTS.URL}, nil, func() time.Time { return now })
+	v := NewSigner(Config{Region: "us-east-1", STSEndpointURL: explicitSTS.URL}, func() time.Time { return now })
 	client, err := v.stsClient(t.Context())
 	if err != nil {
 		t.Fatalf("stsClient: %v", err)
@@ -363,7 +356,7 @@ func TestSTSClientDefaultChainProfileRegionAndEndpointIsolation(t *testing.T) {
 	t.Setenv("HTTP_PROXY", poisoned.URL)
 
 	// Leaving aws.region unset must honor the SDK profile region instead of forcing us-east-1.
-	v := NewVendor(Config{}, nil, time.Now)
+	v := NewSigner(Config{}, time.Now)
 	client, err := v.stsClient(t.Context())
 	if err != nil {
 		t.Fatalf("stsClient: %v", err)
@@ -389,7 +382,7 @@ func TestSTSClientDefaultChainProfileRegionAndEndpointIsolation(t *testing.T) {
 	}
 
 	// Explicit aws.region overrides profile region.
-	v2 := NewVendor(Config{Region: "us-gov-west-1"}, nil, time.Now)
+	v2 := NewSigner(Config{Region: "us-gov-west-1"}, time.Now)
 	c2, err := v2.stsClient(t.Context())
 	if err != nil {
 		t.Fatalf("stsClient explicit region: %v", err)
@@ -446,7 +439,7 @@ func TestSTSClientDefaultChainAssumeRoleProfileIgnoresAmbientSTSEndpoint(t *test
 	t.Setenv("HTTPS_PROXY", poisoned.URL)
 	t.Setenv("HTTP_PROXY", poisoned.URL)
 
-	v := NewVendor(Config{STSEndpointURL: explicitSTS.URL}, nil, func() time.Time { return now })
+	v := NewSigner(Config{STSEndpointURL: explicitSTS.URL}, func() time.Time { return now })
 	client, err := v.stsClient(t.Context())
 	if err != nil {
 		t.Fatalf("stsClient: %v", err)
@@ -485,49 +478,8 @@ func TestConfigSTSEndpointValidationAndCredentialSummaries(t *testing.T) {
 	if len(staticRows) != 1 || staticRows[0].Name != "aws_access_key" || staticRows[0].Type != "aws-access-key" || !staticRows[0].LoadedAt.Equal(loadedAt) {
 		t.Fatalf("static CredentialSummaries = %+v", staticRows)
 	}
-	chainRows := CredentialSummaries(Config{Templates: map[string]Template{"read": {}}}, loadedAt)
+	chainRows := CredentialSummaries(Config{RoleARN: "arn:aws:iam::123456789012:role/read"}, loadedAt)
 	if len(chainRows) != 1 || chainRows[0].Name != "aws_sts" || chainRows[0].Type != "aws-credential-chain" {
 		t.Fatalf("chain CredentialSummaries = %+v", chainRows)
-	}
-}
-
-func TestCredentialsSelfRedactAndMarshalWireJSON(t *testing.T) {
-	const (
-		secretKey    = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-		sessionToken = "FwoGZXIvYXdzEBYaDExampleSessionToken"
-	)
-	creds := Credentials{
-		AccessKeyID:     "ASIAEXAMPLE",
-		SecretAccessKey: secret.New(secretKey),
-		Token:           secret.New(sessionToken),
-		Expiration:      time.Date(2026, 12, 8, 1, 0, 0, 0, time.UTC),
-	}
-	jb, err := json.Marshal(creds)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, out := range map[string]string{
-		"%v":           fmt.Sprintf("%v", creds),
-		"%+v":          fmt.Sprintf("%+v", creds),
-		"%#v":          fmt.Sprintf("%#v", creds),
-		"json.Marshal": string(jb),
-	} {
-		if strings.Contains(out, secretKey) || strings.Contains(out, sessionToken) {
-			t.Errorf("%s leaked credentials: %s", name, out)
-		}
-		if !strings.Contains(out, "[REDACTED]") {
-			t.Errorf("%s missing [REDACTED]: %s", name, out)
-		}
-	}
-	wire, err := creds.MarshalWireJSON()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var decoded Credentials
-	if err := json.Unmarshal(wire, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	if decoded.SecretAccessKey.Reveal() != secretKey || decoded.Token.Reveal() != sessionToken {
-		t.Fatalf("MarshalWireJSON round-trip mismatch")
 	}
 }

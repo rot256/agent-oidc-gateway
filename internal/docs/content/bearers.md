@@ -1,32 +1,17 @@
 # Fixed bearers
 
-Use `bx run` (or `bx hcloud`) to pass short-lived forwarding, Cloudflare, and
-Hetzner project bearers to programs without writing tokens to disk:
+## Local tools
 
-```sh
-bx add token:use=example@https://api.example.com
-bx wait
-EXAMPLE_TOKEN=bxref:token/example@https://api.example.com \
-  bx run my-client
+Use `bx run` or `bx hcloud` to connect a tool to Baxter. Each invocation
+starts a private HTTPS relay. The program gets a local token, while `bx`
+uses a separate Baxter bearer on the authenticated HTTP/3 connection.
+The local token stops working when that relay exits. Baxter can reuse
+the server-side bearer on later runs within its lifetime.
 
-bx add cloudflare:dns-edit=zone.example
-bx wait
-CF_API_TOKEN=bxref:cloudflare/dns-edit@zone.example \
-  bx run my-cf-tool
-
-bx add hcloud:read=staging
-bx wait
-BX_HCLOUD_PROJECT=staging bx run terraform plan
-```
-
-For each `bxref:token/...` or `bxref:cloudflare/...` environment variable
-`<NAME>`, `bx run` supplies a local bearer in `<NAME>`, the loopback URL in
-`<NAME>_BX_URL` and the relay CA bundle path in `<NAME>_BX_CA_FILE`.
-The relay accepts that value only on the matching route and closes when
-the program exits. It forwards requests over the enrolled connection
-using a Baxter bearer that stays inside `bx`. See [Run
-programs](/gw/v1/docs/run) and [Hetzner tools](/gw/v1/docs/hcloud) for complete
-`bx run` details.
+For `bxref:token/...` and `bxref:cloudflare/...`, use the token in `<NAME>`,
+the URL in `<NAME>_BX_URL` and the CA bundle in `<NAME>_BX_CA_FILE` together.
+See [Run programs](/gw/v1/docs/run) and [Hetzner tools](/gw/v1/docs/hcloud)
+for examples.
 
 ## HTTP API
 
@@ -53,7 +38,7 @@ Check a bearer with `GET /gw/v1/bearers/{id}?audience=<encoded-audience>`
 from the issuing identity and egress IP (`expires_at` is returned; add
 `include=value` to also receive `token`, or 404 on mismatch or expiry).
 
-Use the same egress and IP address family for issuance and proxy requests. The
+Use the same egress and IP address family for issuance and proxy requests.
 Baxter binds each bearer to the TLS connection peer IP (ignoring forwarded-IP
 headers); changing egress or switching between IPv4 and IPv6 returns HTTP 401,
 and clients sharing a NAT or CONNECT proxy share that IP binding. Configure the

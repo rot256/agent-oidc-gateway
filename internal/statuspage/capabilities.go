@@ -109,15 +109,6 @@ func pairWarnings(row permissionRow) []permissionWarning {
 	if row.StoredRedeem && !row.StoredGone && row.StoredBy != "" {
 		out = append(out, permissionWarning{Target: row.Target, Suffix: "The agent receives the secret value through bx run.", Class: "warning-text"})
 	}
-	if row.ReportedIP != "" {
-		out = append(out, permissionWarning{
-			Target: row.Target,
-			Prefix: "Agent-reported IP ",
-			Code:   row.ReportedIP,
-			Suffix: " (unverified). Credentials are restricted to this address.",
-			Class:  "warning-text",
-		})
-	}
 	if row.Raw {
 		out = append(out, permissionWarning{
 			Target: row.Target, Suffix: rawSecretWarningText, Class: "danger-text", SkipWithTip: true,
@@ -147,8 +138,8 @@ func pairWarnings(row permissionRow) []permissionWarning {
 			Class:  "warning-text",
 		})
 	}
-	if row.GitHubToken {
-		out = append(out, permissionWarning{Suffix: row.GitHubTokenWarning, Class: "danger-text", SkipWithTip: true})
+	if row.FullAccessWarning != "" {
+		out = append(out, permissionWarning{Suffix: row.FullAccessWarning, Class: "danger-text", SkipWithTip: true})
 	} else if !row.Raw && row.Dangerous && !row.DefaultBranch.IsDefault() {
 		out = append(out, permissionWarning{
 			Target: row.Target,

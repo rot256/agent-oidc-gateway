@@ -104,45 +104,12 @@ func TestBearerNeedMarksRefusedPair(t *testing.T) {
 	requireNeed(t, r.Body.String(), `{"permission":"token:use","target":"`+concSecret+`@`+concSecretDest+`","refused":true}`)
 }
 
-// An AWS template no rule covers is marked refused in the credentials
-// error, keeping the source address it was asked for.
-func TestAWSNeedMarksRefusedPair(t *testing.T) {
+func TestCapabilitiesMarkRefusedProjects(t *testing.T) {
 	cfg := concConfig(t)
-	cfg.AWS = aws.Config{
-		Region: "us-east-1", STSEndpointURL: "https://sts.example.invalid", AccessKeyID: "fixture-issuer-key", SecretAccessKey: secret.New("fixture-issuer-secret"),
-		Templates: map[string]aws.Template{"unruled": {
-			RoleARN: awsTestRoleARN, SessionPolicy: awsTestPolicy, ExternalID: "external-fixture",
-			SourceIPs: []string{"93.184.216.0/24"}, AllowedRegions: []string{"us-east-1"},
-		}},
-	}
-	m := newConcManager(t, cfg)
-	p, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token)
-	r := control(m, t.Context(), p, http.MethodPost, routeAWSCredentials, `{"target":"unruled","source_ip":"93.184.216.10"}`)
-	if r.Code != http.StatusForbidden {
-		t.Fatalf("AWS credentials without grant = %d %s, want 403", r.Code, r.Body)
-	}
-	requireNeed(t, r.Body.String(), `{"permission":"aws:assume","target":"unruled","source_ip":"93.184.216.10","refused":true}`)
-}
-
-// The capabilities listing marks each reachable AWS template and Hetzner
-// project whose whole-target permission policy refuses, while filtering out
-// completely unreachable templates and projects for this client.
-func TestCapabilitiesMarkRefusedTemplatesAndProjects(t *testing.T) {
-	cfg := concConfig(t)
-	template := aws.Template{
-		RoleARN: awsTestRoleARN, SessionPolicy: awsTestPolicy, ExternalID: "external-fixture",
-		SourceIPs: []string{"93.184.216.0/24"}, AllowedRegions: []string{"us-east-1"},
-	}
-	cfg.AWS = aws.Config{
-		Region: "us-east-1", STSEndpointURL: "https://sts.example.invalid", AccessKeyID: "fixture-issuer-key", SecretAccessKey: secret.New("fixture-issuer-secret"),
-		Templates: map[string]aws.Template{"ruled": template, "scoped": template, "unruled": template},
-	}
 	cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
 		"cloud": {Token: secret.New("cloud-key")}, "storage": {Token: secret.New("storage-key")}, "unruled": {Token: secret.New("other-key")},
 	}
 	cfg.CredentialGroups["cloud-ops"] = []string{
-		"aws:assume ruled",
-		"aws:assume scoped@arn:aws:s3:::bucket/obj",
 		"hcloud:read cloud",
 		"hetzner:storage:read storage",
 	}
@@ -150,34 +117,15 @@ func TestCapabilitiesMarkRefusedTemplatesAndProjects(t *testing.T) {
 	m := newConcManager(t, cfg)
 	p, _ := enrollTestPeer(t, m)
 	r := control(m, t.Context(), p, http.MethodGet, routeCapabilities, "")
-	type entry struct {
-		Name           string   `json:"name"`
-		Refused        bool     `json:"refused"`
-		AllowedTargets []string `json:"allowed_targets"`
-	}
 	type project struct {
 		Name    string   `json:"name"`
 		Refused []string `json:"refused_permissions"`
 	}
 	var caps struct {
-		AWSTemplates    []entry   `json:"aws_templates"`
 		HetznerProjects []project `json:"hetzner_projects"`
 	}
 	if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &caps) != nil {
 		t.Fatalf("capabilities = %d %s", r.Code, r.Body)
-	}
-	refused := map[string]bool{}
-	allowedTargets := map[string][]string{}
-	for _, tmpl := range caps.AWSTemplates {
-		refused["aws/"+tmpl.Name] = tmpl.Refused
-		allowedTargets["aws/"+tmpl.Name] = tmpl.AllowedTargets
-	}
-	want := map[string]bool{"aws/ruled": false, "aws/scoped": true}
-	if !maps.Equal(refused, want) {
-		t.Fatalf("refused = %v, want %v", refused, want)
-	}
-	if !slices.Equal(allowedTargets["aws/scoped"], []string{"scoped@arn:aws:s3:::bucket/obj"}) {
-		t.Fatalf("scoped allowed_targets = %v", allowedTargets["aws/scoped"])
 	}
 	all := hetznerpolicy.ProjectPermissions()
 	without := func(perm string) []string {
@@ -195,7 +143,7 @@ func TestCapabilitiesMarkRefusedTemplatesAndProjects(t *testing.T) {
 	}
 }
 
-// Capabilities inventory (repo policies, boxes, secrets, AWS templates, and
+// Capabilities inventory (repo policies, boxes, secrets, AWS permissions, and
 // Hetzner projects) must be filtered to entries reachable by the requesting
 // client's access policy so another client's resources never leak.
 func TestCapabilitiesFiltersInventoryByClient(t *testing.T) {
@@ -223,15 +171,7 @@ func TestCapabilitiesFiltersInventoryByClient(t *testing.T) {
 		"sec-a": {Raw: true, Value: secret.New("val-a"), Destinations: []string{"https://a.example"}},
 		"sec-b": {Raw: true, Value: secret.New("val-b"), Destinations: []string{"https://b.example"}},
 	}
-	tmpl := aws.Template{
-		RoleARN: awsTestRoleARN, SessionPolicy: awsTestPolicy, ExternalID: "external-fixture",
-		SourceIPs: []string{"93.184.216.0/24"}, AllowedRegions: []string{"us-east-1"},
-	}
-	cfg.AWS = aws.Config{
-		Region: "us-east-1", STSEndpointURL: "https://sts.example.invalid",
-		AccessKeyID: "fixture-issuer-key", SecretAccessKey: secret.New("fixture-issuer-secret"),
-		Templates: map[string]aws.Template{"tmpl-a": tmpl, "tmpl-b": tmpl},
-	}
+	cfg.AWS.RoleARN = "arn:aws:iam::123456789012:role/reader"
 	cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
 		"proj-a": {Token: secret.New("key-a")},
 		"proj-b": {Token: secret.New("key-b")},
@@ -251,7 +191,7 @@ func TestCapabilitiesFiltersInventoryByClient(t *testing.T) {
 			"ssh:shared:ops:exec shared",
 			"token:raw sec-a",
 			"token:use sec-a@https://a.example",
-			"aws:assume tmpl-a",
+			"aws:ec2:DescribeVpcs us-east-1",
 			"hcloud:read proj-a",
 			"cloudflare:dns-a *",
 		},
@@ -260,7 +200,7 @@ func TestCapabilitiesFiltersInventoryByClient(t *testing.T) {
 			"ssh:box-b:dev:exec box-b",
 			"ssh:shared:dev:exec shared",
 			"token:use sec-b@https://b.example",
-			"aws:assume tmpl-b",
+			"aws:ec2:DescribeInstances us-east-1",
 			"hcloud:read proj-b",
 			"cloudflare:dns-b *",
 		},
@@ -325,13 +265,6 @@ func TestCapabilitiesFiltersInventoryByClient(t *testing.T) {
 		t.Fatalf("client-b secrets = %+v", capsB.Secrets)
 	}
 
-	if len(capsA.AWSTemplates) != 1 || capsA.AWSTemplates[0].Name != "tmpl-a" {
-		t.Fatalf("client-a aws_templates = %+v", capsA.AWSTemplates)
-	}
-	if len(capsB.AWSTemplates) != 1 || capsB.AWSTemplates[0].Name != "tmpl-b" {
-		t.Fatalf("client-b aws_templates = %+v", capsB.AWSTemplates)
-	}
-
 	if len(capsA.HetznerProjects) != 1 || capsA.HetznerProjects[0].Name != "proj-a" {
 		t.Fatalf("client-a hetzner_projects = %+v", capsA.HetznerProjects)
 	}
@@ -348,22 +281,31 @@ func TestCapabilitiesFiltersInventoryByClient(t *testing.T) {
 	if capsC.Cloudflare != nil {
 		t.Fatalf("client-c cloudflare = %+v, want nil when no Cloudflare rule covers client", capsC.Cloudflare)
 	}
-	cfPerms := func(res CapabilitiesResult) []string {
+	permissions := func(res CapabilitiesResult, matches func(string) bool) []string {
 		var out []string
 		for _, p := range res.Permissions {
-			if cloudflare.IsPermission(p.Permission) {
+			if matches(p.Permission) {
 				out = append(out, p.Permission)
 			}
 		}
 		return out
 	}
-	if got := cfPerms(capsA); !slices.Equal(got, []string{"cloudflare:dns-a"}) {
+	if got := permissions(capsA, aws.IsPermission); !slices.Equal(got, []string{"aws:ec2:DescribeVpcs"}) {
+		t.Fatalf("client-a AWS permissions = %v", got)
+	}
+	if got := permissions(capsB, aws.IsPermission); !slices.Equal(got, []string{"aws:ec2:DescribeInstances"}) {
+		t.Fatalf("client-b AWS permissions = %v", got)
+	}
+	if got := permissions(capsC, aws.IsPermission); len(got) != 0 {
+		t.Fatalf("client-c AWS permissions = %v", got)
+	}
+	if got := permissions(capsA, cloudflare.IsPermission); !slices.Equal(got, []string{"cloudflare:dns-a"}) {
 		t.Fatalf("client-a cloudflare permissions = %v", got)
 	}
-	if got := cfPerms(capsB); !slices.Equal(got, []string{"cloudflare:dns-b"}) {
+	if got := permissions(capsB, cloudflare.IsPermission); !slices.Equal(got, []string{"cloudflare:dns-b"}) {
 		t.Fatalf("client-b cloudflare permissions = %v", got)
 	}
-	if got := cfPerms(capsC); len(got) != 0 {
+	if got := permissions(capsC, cloudflare.IsPermission); len(got) != 0 {
 		t.Fatalf("client-c cloudflare permissions = %v, want empty", got)
 	}
 }

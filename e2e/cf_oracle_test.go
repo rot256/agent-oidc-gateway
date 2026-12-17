@@ -16,7 +16,10 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/decider"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
@@ -46,7 +49,22 @@ func TestCFOracle(t *testing.T) {
 	writeHCloudOracleFile(t, filepath.Join(native, "cf"),
 		"#!/bin/sh\nenv > '"+envDump+"'\ncat \"$NODE_EXTRA_CA_CERTS\" > '"+envDump+".ca'\nexec '"+cf+"' \"$@\"\n", 0o700)
 
-	f := newBearerFixture(t, time.Hour)
+	f := newBearerFixture(t, time.Hour, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == bearerRoute {
+				t.Error("native cf requested a forwarding bearer")
+			}
+			if strings.HasPrefix(r.URL.Path, "/fwd/") {
+				if r.ProtoMajor != 3 || r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
+					t.Error("cf request lacks enrolled HTTP/3 transport")
+				}
+				if len(r.Header.Values("Authorization")) != 0 {
+					t.Error("cf authorization reached Baxter from the client")
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
 	// The agent's own extra CA file stays trusted next to Baxter CA.
 	agentCA := newE2EPKI(t, t.TempDir()).caPEM
 	agentCAFile := filepath.Join(root, "agent-ca.pem")
@@ -232,8 +250,61 @@ func TestCFOracle(t *testing.T) {
 		t.Fatalf("several grants without a selection: %+v", got)
 	}
 
-	// An approval-free Cloudflare rule is standing access: cf works with no
-	// bx add, through a Baxter bearer.
+	// A named scope can be requested under an intent before any live grant
+	// exists. A local command must not request access.
+	t.Run("intent", func(t *testing.T) {
+		const intent = "Manage DNS in example.com only."
+		var decisions atomic.Int32
+		jev := newToolDecider(t, func(state decider.Input) bool {
+			decisions.Add(1)
+			req := state.Request
+			if state.Intent != intent || req.Permission != "cloudflare:dns" || req.CloudflareResource == "" {
+				t.Errorf("unexpected Cloudflare decision: %+v", req)
+			}
+			return req.Target == "example.com"
+		})
+		f := newBearerFixtureWithOptions(t, time.Hour, func(cfg *config.Config) {
+			cfg.Deciders = map[string]config.DeciderConfig{
+				"fixture": {Kind: config.DeciderKindJev, Endpoint: jev.URL + "/v1/systemone", Model: "jev-latest", APIKey: secret.New("fixture")},
+			}
+			cfg.Access["cloudflare"] = &config.AccessEntry{Auto: true, Decider: "fixture"}
+		}, []credservice.ManagerOption{credservice.WithDeciderHTTPClient(jev.Client())})
+		work := t.TempDir()
+		env := append(runTestEnv(t.TempDir(), f.gateway), "PATH="+links+":"+native+":/usr/bin:/bin")
+		run := func(extra string, args ...string) commandResult {
+			t.Helper()
+			if extra == "" {
+				return runCommand(t, work, env, gw, args...)
+			}
+			return runCommand(t, work, append(slices.Clone(env), extra), gw, args...)
+		}
+		if got := run("BX_CLIENT_TOKEN="+enrolled.Token, "init"); got.code != 0 {
+			t.Fatalf("enrollment: %+v", got)
+		}
+		f.approveAdd(t, run("", "intent", intent))
+		if got := run("", "wait"); got.code != 0 {
+			t.Fatalf("wait for intent: %+v", got)
+		}
+		const selected = "BX_CLOUDFLARE_GRANT=dns@example.com"
+		if got := run(selected, "cf", "--version"); got.code != 0 || decisions.Load() != 0 || len(f.cf.Snapshot()) != 0 {
+			t.Fatalf("local command requested access: %+v", got)
+		}
+		for range 2 {
+			got := run(selected, "cf", "dns", "records", "list", "--zone", f.cf.ZoneID("example.com"))
+			if got.code != 0 || !strings.Contains(got.out, `"rec1"`) {
+				t.Fatalf("intent-selected read: %+v", got)
+			}
+		}
+		if decisions.Load() != 1 {
+			t.Fatalf("decisions for repeated read = %d, want 1", decisions.Load())
+		}
+		got := run("BX_CLOUDFLARE_GRANT=dns@example.org", "cf", "dns", "records", "list", "--zone", f.cf.ZoneID("example.org"))
+		if got.code == 0 || decisions.Load() != 2 || len(f.cf.SeenProtectedAuth()) != 2 {
+			t.Fatalf("another zone under the same intent: %+v, decisions=%d, calls=%d", got, decisions.Load(), len(f.cf.SeenProtectedAuth()))
+		}
+	})
+
+	// A single exact standing grant is inferred with no explicit selection.
 	t.Run("standing", func(t *testing.T) {
 		f := newConfiguredBearerFixture(t, time.Hour, func(cfg *config.Config) {
 			cfg.CredentialGroups["cloudflare-standing"] = []string{"cloudflare:dns example.com"}
@@ -260,7 +331,7 @@ func TestCFOracle(t *testing.T) {
 				t.Fatalf("cf with standing access %q: %+v", extra, got)
 			}
 			if _, vars := cfEnv(); !strings.HasPrefix(vars["CLOUDFLARE_API_TOKEN"], bearer.ForwardPrefix) {
-				t.Fatal("cf did not get a Baxter bearer for standing access")
+				t.Fatal("cf did not get local authorization for standing access")
 			}
 		}
 		if got := run(nil, gw, "status", "--full"); got.code != 0 || !strings.Contains(got.out, "live_grants: 0\n") {
@@ -394,7 +465,13 @@ func TestCFOracleUnusableGateway(t *testing.T) {
 			f.gateway.expect(t, session.HTTPClient, bearerRoute, "", map[string]string{"audience": "cloudflare/workers@account"}, http.StatusOK, nil)
 		}
 		_ = session.Close()
-		local(t, "live bearer limit reached; retry in ")
+		if got := run(t, nil, link, "--version"); got.code != 0 || got.err != "" {
+			t.Fatalf("local version with all forwarding slots in use: %+v", got)
+		}
+		got := run(t, nil, link, "dns", "records", "list", "--zone", f.cf.ZoneID("example.com"))
+		if got.code == 0 || len(f.cf.SeenProtectedAuth()) != 0 {
+			t.Fatalf("API request with no forwarding slots: %+v", got)
+		}
 	})
 	t.Run("locked", func(t *testing.T) {
 		locked.Store(true)
@@ -425,8 +502,4 @@ func (f *bearerFixture) approveAdd(t *testing.T, add commandResult) {
 	f.approve(t, id)
 }
 
-// cfNoGrantMessage is Baxter's answer to cf without a grant, as cf
-// prints it.
-const cfNoGrantMessage = `[10000] No Cloudflare grant for this request. Run "bx caps --full" to see the Cloudflare scopes, ` +
-	`then "bx add cloudflare:<scope>=<zone>" or "bx add cloudflare:<scope>=account". ` +
-	`With several Cloudflare grants, or when "bx add" prints "standing" for the zone, set BX_CLOUDFLARE_GRANT=<scope>@<zone>.`
+const cfNoGrantMessage = "[10000] No Cloudflare grant for this request."

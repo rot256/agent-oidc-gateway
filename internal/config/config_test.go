@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1145,106 +1146,16 @@ func TestCandidateStartupOnlyAllowsFailedFilesWithCandidateInteractiveProvider(t
 	}
 }
 
-func TestAWSSourceIPsStrictYAMLAndReloadValidation(t *testing.T) {
-	githubKey, _ := testSSHPrivateKeyPEM(t)
-	signingKey, _ := testSSHPrivateKeyPEM(t)
-	base := string(sampleConfigYAML(t, githubKey, signingKey))
-	policy := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}`
-
-	withAWS := func(extra string) []byte {
-		return []byte(base + "\naws:\n  region: us-east-1\n  templates:\n    read:\n      role-arn: arn:aws:iam::123456789012:role/read\n      session-policy: '" + policy + "'\n" + extra)
-	}
-
-	valid := withAWS("      source-ips: [\"2606:2800:0220:0000::/48\", \"93.184.216.0/24\"]\n      source-ip-from-agent: true\n")
-	cfg, err := ParseStrict(valid)
-	if err != nil {
-		t.Fatalf("ParseStrict valid aws source-ips: %v", err)
-	}
-	tmpl := cfg.AWS.Templates["read"]
-	if !tmpl.EffectiveSourceIPFromAgent() || strings.Join(tmpl.SourceIPs, ",") != "93.184.216.0/24,2606:2800:220::/48" {
-		t.Fatalf("parsed template = %+v", tmpl)
-	}
-
-	recipient := generateTestAgeKey(t)
-	opts := LoadOptions{
-		Policy:        LoadPolicy{AllowedKeyTypes: []string{"age"}, AllowedRecipients: []string{recipient.recipient}},
-		AgeIdentities: []string{recipient.identity},
-	}
-	_, retained, err := DecryptForReload(encryptSOPSFixture(t, valid, [][]string{{recipient.recipient}}, 0), opts)
-	if err != nil {
-		t.Fatalf("DecryptForReload: %v", err)
-	}
-	defer retained.Close()
-
-	for name, extra := range map[string]string{
-		"empty entry":         "      source-ips: [\"\"]\n",
-		"slash zero ipv4":     "      source-ips: [\"0.0.0.0/0\"]\n",
-		"slash zero ipv6":     "      source-ips: [\"::/0\"]\n",
-		"host bits set":       "      source-ips: [\"93.184.216.5/24\"]\n",
-		"canonical duplicate": "      source-ips: [\"2606:2800:0220::/48\", \"2606:2800:220::/48\"]\n",
-		"private ipv4":        "      source-ips: [\"10.0.0.0/8\"]\n",
-		"cgnat":               "      source-ips: [\"100.64.0.0/10\"]\n",
-		"documentation":       "      source-ips: [\"203.0.113.0/24\"]\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			bad := withAWS(extra)
-			if _, err := ParseStrict(bad); err == nil {
-				t.Fatalf("ParseStrict accepted %s", name)
-			}
-			enc := encryptSOPSFixture(t, bad, [][]string{{recipient.recipient}}, 0)
-			if _, _, err := retained.Reload(enc, opts); err == nil {
-				t.Fatalf("Reload accepted %s", name)
-			}
-		})
-	}
-
-	// Default source-ip-from-agent tri-state: omitted -> true, explicit true -> true, explicit false -> false.
-	for _, tc := range []struct {
-		name      string
-		extra     string
-		wantAgent bool
-		wantLock  bool
-	}{
-		{name: "unset defaults to bound", extra: "", wantAgent: true, wantLock: true},
-		{name: "explicit true", extra: "      source-ip-from-agent: true\n", wantAgent: true, wantLock: true},
-		{name: "explicit false without source-ips is unbound", extra: "      source-ip-from-agent: false\n", wantAgent: false, wantLock: false},
-		{name: "explicit false with source-ips is fixed locked", extra: "      source-ip-from-agent: false\n      source-ips: [\"93.184.216.0/24\"]\n", wantAgent: false, wantLock: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := ParseStrict(withAWS(tc.extra))
-			if err != nil {
-				t.Fatalf("ParseStrict: %v", err)
-			}
-			tmpl := cfg.AWS.Templates["read"]
-			if tmpl.EffectiveSourceIPFromAgent() != tc.wantAgent || tmpl.IsIPLocked() != tc.wantLock {
-				t.Fatalf("template = %+v: effective=%v locked=%v, want %v %v", tmpl, tmpl.EffectiveSourceIPFromAgent(), tmpl.IsIPLocked(), tc.wantAgent, tc.wantLock)
-			}
-		})
-	}
-
-	// Oversized policy on a default (bound) template must fail both load and reload
-	// with a diagnostic naming the template and the fix.
-	bigPolicy := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::b/` + strings.Repeat("a", 2000) + `"}]}`
-	bigYAML := []byte(base + "\naws:\n  region: us-east-1\n  templates:\n    oversized-role:\n      role-arn: arn:aws:iam::123456789012:role/oversized\n      session-policy: '" + bigPolicy + "'\n")
-	if _, err := ParseStrict(bigYAML); err == nil {
-		t.Fatal("ParseStrict accepted oversized default-bound AWS template")
-	} else if !strings.Contains(err.Error(), "oversized-role") || !strings.Contains(err.Error(), "shorten the policy") {
-		t.Fatalf("ParseStrict oversized error = %q, want template name and fix", err.Error())
-	}
-	encBig := encryptSOPSFixture(t, bigYAML, [][]string{{recipient.recipient}}, 0)
-	if _, _, err := retained.Reload(encBig, opts); err == nil {
-		t.Fatal("Reload accepted oversized default-bound AWS template")
-	} else if !strings.Contains(err.Error(), "oversized-role") || !strings.Contains(err.Error(), "shorten the policy") {
-		t.Fatalf("Reload oversized error = %q, want template name and fix", err.Error())
-	}
-
-	// Setting source-ip-from-agent: false allows the oversized unlocked template to load.
-	bigUnbound := append(append([]byte(nil), bigYAML...), []byte("      source-ip-from-agent: false\n")...)
-	if _, err := ParseStrict(bigUnbound); err != nil {
-		t.Fatalf("ParseStrict rejected oversized explicitly unbound template: %v", err)
+func TestAWSRoleConfig(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	raw := sampleConfigYAML(t, ghKey, signKey)
+	for _, field := range []string{"role-arn: invalid", "region: invalid", "sts-endpoint-url: http://example.com", "role-arn: arn:aws-cn:iam::123456789012:role/test"} {
+		if _, err := ParseStrict(append(slices.Clone(raw), []byte("aws:\n  "+field+"\n")...)); err == nil {
+			t.Errorf("accepted %s", field)
+		}
 	}
 }
-
 func TestUnknownConfigKeysAndRulesRejected(t *testing.T) {
 	ghKey, _ := testSSHPrivateKeyPEM(t)
 	signKey, _ := testSSHPrivateKeyPEM(t)
@@ -1328,10 +1239,6 @@ func TestConfigCredentialSummariesIncludesAWS(t *testing.T) {
   region: us-east-1
   access-key-id: AKIAEXAMPLE
   secret-access-key: test-secret
-  templates:
-    read:
-      role-arn: arn:aws:iam::123456789012:role/read
-      session-policy: '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}'
 `)...)
 	cfg, err := ParseStrict(raw)
 	if err != nil {

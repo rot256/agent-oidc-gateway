@@ -45,16 +45,6 @@
       "binary_path": "terraform-provider-hcloud_v1.71.0"
     },
     {
-      "name": "terraform-provider-aws_v6.75.0",
-      "provider": "registry.terraform.io/hashicorp/aws",
-      "version": "6.75.0",
-      "platform": "linux/amd64",
-      "url": "https://releases.hashicorp.com/terraform-provider-aws/6.75.0/terraform-provider-aws_6.75.0_linux_amd64.zip",
-      "sha256": "6b59582cebdf72fbd59bb5d857c2e6c9e1621d3e6aac0ebd74ec86616de80c6a",
-      "archive_type": "zip",
-      "binary_path": "terraform-provider-aws_v6.75.0_x5"
-    },
-    {
       "name": "gh",
       "version": "2.107.0",
       "platform": "linux/amd64",

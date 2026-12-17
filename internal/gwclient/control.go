@@ -143,7 +143,6 @@ type PairInput struct {
 	Target         string `json:"target"`
 	Lifetime       string `json:"lifetime,omitempty"`
 	Refresh        *bool  `json:"refresh,omitzero"`
-	SourceIP       string `json:"source_ip,omitempty"`
 	MaxRedemptions *int   `json:"max_redemptions,omitzero"`
 }
 
@@ -151,7 +150,6 @@ type PairInput struct {
 type RequestDefaults struct {
 	Lifetime       string `json:"lifetime,omitempty"`
 	Refresh        *bool  `json:"refresh,omitzero"`
-	SourceIP       string `json:"source_ip,omitempty"`
 	MaxRedemptions *int   `json:"max_redemptions,omitzero"`
 }
 
@@ -168,8 +166,6 @@ type RequestPairResult struct {
 	Target               string      `json:"target"`
 	RepoFullName         string      `json:"repo_full_name,omitempty"`
 	RepoID               int64       `json:"repo_id,omitzero"`
-	SourceIP             string      `json:"source_ip,omitempty"`
-	SourceIPs            []string    `json:"source_ips,omitempty"`
 	RawDeliverable       bool        `json:"raw_deliverable,omitempty"`
 	Lifetime             string      `json:"lifetime"`
 	AccessDuration       string      `json:"access_duration,omitempty"`
@@ -272,12 +268,10 @@ type RequestPage struct {
 	NextCursor string        `json:"next_cursor,omitempty"`
 }
 
-// ReleasePair selects grants for an exact permission and target (optionally
-// narrowed by SourceIP for aws:assume).
+// ReleasePair selects grants for an exact permission and target.
 type ReleasePair struct {
 	Permission string `json:"permission"`
 	Target     string `json:"target"`
-	SourceIP   string `json:"source_ip,omitempty"`
 }
 
 // ReleaseInput is the JSON body sent to POST /gw/v1/release.
@@ -318,22 +312,6 @@ type BoxCapability struct {
 	Host        string   `json:"host,omitempty"`
 	Accounts    []string `json:"accounts"`
 	Description string   `json:"description,omitempty"`
-}
-
-// AWSTemplateCapability describes a configured AWS role template.
-type AWSTemplateCapability struct {
-	Name              string   `json:"name"`
-	Description       string   `json:"description,omitempty"`
-	SourceIPs         []string `json:"source_ips,omitempty"`
-	SourceIPFromAgent bool     `json:"source_ip_from_agent"`
-	AllowedRegions    []string `json:"allowed_regions,omitempty"`
-	// Refused is set when Baxter policy refuses this agent a request for
-	// the template without a resource restriction.
-	Refused bool `json:"refused,omitempty"`
-	// AllowedTargets lists the resource-restricted targets
-	// (<template>@<arn>) policy allows when it refuses the template
-	// without a restriction.
-	AllowedTargets []string `json:"allowed_targets,omitempty"`
 }
 
 // SecretCapability describes how a configured secret can be used.
@@ -427,7 +405,6 @@ type CapabilitiesResponse struct {
 	GitHubScope              string                     `json:"github_scope"`
 	RepoPolicies             []RepoPolicyCapability     `json:"repo_policies"`
 	Boxes                    []BoxCapability            `json:"boxes"`
-	AWSTemplates             []AWSTemplateCapability    `json:"aws_templates,omitempty"`
 	Secrets                  []SecretCapability         `json:"secrets"`
 	HetznerProjects          []HetznerProjectCapability `json:"hetzner_projects,omitempty"`
 	Standing                 []RuleSummary              `json:"standing,omitempty"`
@@ -1000,8 +977,6 @@ func sanitizeDisplaySlice(in []string) []string {
 func sanitizePairResult(p RequestPairResult) RequestPairResult {
 	p.Permission = SanitizeDisplayText(p.Permission)
 	p.RepoFullName = SanitizeDisplayText(p.RepoFullName)
-	p.SourceIP = SanitizeDisplayText(p.SourceIP)
-	p.SourceIPs = sanitizeStringSlice(p.SourceIPs)
 	p.Lifetime = SanitizeDisplayText(p.Lifetime)
 	p.AccessDuration = SanitizeDisplayText(p.AccessDuration)
 	p.MaxLifetime = SanitizeDisplayText(p.MaxLifetime)
@@ -1092,21 +1067,6 @@ func SanitizeCapabilities(caps CapabilitiesResponse) CapabilitiesResponse {
 			}
 		}
 		caps.Boxes = boxes
-	}
-	if caps.AWSTemplates != nil {
-		tmpls := make([]AWSTemplateCapability, len(caps.AWSTemplates))
-		for i, t := range caps.AWSTemplates {
-			tmpls[i] = AWSTemplateCapability{
-				Name:              SanitizeDisplayText(t.Name),
-				Description:       SanitizeDisplayText(t.Description),
-				SourceIPs:         sanitizeStringSlice(t.SourceIPs),
-				SourceIPFromAgent: t.SourceIPFromAgent,
-				AllowedRegions:    sanitizeStringSlice(t.AllowedRegions),
-				Refused:           t.Refused,
-				AllowedTargets:    sanitizeStringSlice(t.AllowedTargets),
-			}
-		}
-		caps.AWSTemplates = tmpls
 	}
 	if caps.Secrets != nil {
 		secs := make([]SecretCapability, len(caps.Secrets))

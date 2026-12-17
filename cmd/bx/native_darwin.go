@@ -26,6 +26,8 @@ func isPlatformNonFatalSignal(sig syscall.Signal) bool {
 // without a second waiter that could steal the child's exit status.
 func onChildTSTP(int) {}
 
+func childAlreadyResumed(int) bool { return false }
+
 // waitSupervisedChild owns all wait4 calls on child.Pid so WIFSTOPPED events
 // stop bx (matching native job control) and SIGCONT resumes both bx and child
 // without racing a separate stop observer for the final exit status.

@@ -338,18 +338,13 @@ func (c *Config) compileCapability(name string, cc CapabilityConfig) (Capability
 // at load time and returns the catalog to pass to parseCapabilityTemplateKey.
 // Dynamic {agent} resource identifiers (and variable {agent} forwarding
 // origins) defer catalog lookup until expansion for the enrolled agent while
-// fixed secrets, AWS templates, and Hetzner projects (including hcloud:dns
+// fixed secrets and Hetzner projects (including hcloud:dns
 // projects split on '/') are validated immediately.
 func validateCapabilityPairCatalog(perm, target string, cat *grants.Catalog) (*grants.Catalog, error) {
 	if cat == nil || !strings.Contains(target, AgentPlaceholder) {
 		return cat, nil
 	}
 	switch {
-	case aws.IsPermission(perm):
-		tmpl, _, _ := strings.Cut(target, "@")
-		if strings.Contains(tmpl, AgentPlaceholder) {
-			return nil, nil
-		}
 	case perm == secretpolicy.PermTokenRaw:
 		return nil, nil
 	case perm == secretpolicy.PermTokenUse:
@@ -497,6 +492,9 @@ const (
 
 // CheckPairPolicy evaluates policy and provider availability for terms.
 func (c *Config) CheckPairPolicy(terms ApprovalPair, signingConfigured bool) PairPolicyStatus {
+	if aws.IsPermission(terms.Pair.Permission) && c.AWS.RoleFor(terms.Pair.Permission) == "" {
+		return PairPolicyDenied
+	}
 	if (terms.Pair.Permission == sshpolicy.PermSignCommit || terms.Pair.Permission == sshpolicy.PermSignTag) && !signingConfigured {
 		return PairPolicySigningUnconfigured
 	}
@@ -726,8 +724,7 @@ func (c *Config) capabilityRequestableForTarget(capability Capability, client, a
 }
 
 // pairOverlapsHeld reports whether any live session grant pair in held
-// overlaps member, including exact/covering grants, agent-bound AWS grants
-// (regardless of source IP), and scoped Hetzner/storage project grants.
+// overlaps member, including covering grants and scoped Hetzner/storage project grants.
 func pairOverlapsHeld(member grants.Pair, held []grants.Pair) bool {
 	for _, hp := range held {
 		if grants.Covers(hp, member) || grants.Covers(member, hp) {
@@ -1283,7 +1280,6 @@ func (c *Config) Catalog() *grants.Catalog {
 
 func (c *Config) buildCatalog() *grants.Catalog {
 	cat := &grants.Catalog{
-		AWSTemplates:     aws.CatalogTemplates(c.AWS),
 		CloudflareScopes: cloudflare.CatalogScopes(c.Cloudflare),
 		Boxes:            sshpolicy.CatalogBoxes(c.Boxes),
 		Secrets:          secretpolicy.CatalogSecrets(c.Secrets),

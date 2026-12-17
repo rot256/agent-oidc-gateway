@@ -438,7 +438,7 @@ func (c *memoryCore) serveDeleteTokenize(w http.ResponseWriter, r *http.Request,
 		s = nil
 	}
 	if s != nil && c.stored[id] != nil && c.storedGrantLocked(s, secretpolicy.PermTokenDelete, id, now) == nil {
-		if _, err := c.tryAutoDecideImplicitLocked(r.Context(), s, secretpolicy.StoredPair(secretpolicy.PermTokenDelete, id), repoBinding{}, "", "", now); err != nil {
+		if _, err := c.tryAutoDecideImplicitLocked(r.Context(), s, secretpolicy.StoredPair(secretpolicy.PermTokenDelete, id), repoBinding{}, "", now); err != nil {
 			c.unlock()
 			return writeOperationError(w, err)
 		}

@@ -56,7 +56,7 @@ jobs:
           GW_AWS_ORACLE="${TOOLS}/aws" \
           GW_AWS_PYTHON_ORACLE="${RUNNER_TEMP}/gw-oracle-latest/python/bin/python" \
           GW_REQUIRE_AWS_ORACLE=1 \
-          go test -race -v -run '^TestAWS' ./cmd/bx
+          go test -race -v -tags=e2e -run '^TestAWS' ./cmd/bx ./e2e
 
       - name: Run OpenSSH conformance tests
         run: |
@@ -75,9 +75,6 @@ jobs:
         run: |
           GW_AWS_ORACLE="${TOOLS}/aws" \
           GW_HCLOUD_ORACLE="${TOOLS}/hcloud" \
-          GW_TERRAFORM_ORACLE="${TOOLS}/terraform" \
-          GW_TERRAFORM_AWS_PROVIDER="${TOOLS}/terraform-provider-aws" \
-          GW_TERRAFORM_HCLOUD_PROVIDER="${TOOLS}/terraform-provider-hcloud" \
           GW_REQUIRE_RUN_ORACLE=1 \
           go test -race -v -tags=e2e -run '^Test(IntegrationRun(Forwarding|Raw)|RunProviderOracle)$' ./e2e
 

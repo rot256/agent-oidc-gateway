@@ -387,7 +387,7 @@ func TestCapabilitiesRenderRealFixtureCatalogPlaceholdersAndSyntax(t *testing.T)
 		"hetzner:storage:read":       "hetzner:storage:read=<project>",
 		"hetzner:storage:write":      "hetzner:storage:write=<project>",
 		"hetzner:storage:dangerous":  "hetzner:storage:dangerous=<project>",
-		"aws:assume":                 "aws:assume=<template>",
+		"aws:s3:GetObject":           "aws:s3:GetObject=<region>@<arn>",
 		"cloudflare:dns-edit":        "cloudflare:dns-edit=<zone or account>",
 		"cloudflare:workers":         "cloudflare:workers=<zone or account>",
 	}
@@ -427,7 +427,8 @@ func TestCapabilitiesRenderRealFixtureCatalogPlaceholdersAndSyntax(t *testing.T)
 			"<account>", "agent",
 			"<project>", "prod",
 			"<zone>", "example.com",
-			"<template>", "example-role",
+			"<region>", "us-east-1",
+			"<arn>", "arn:aws:s3:::example-bucket/config/settings",
 			"<zone or account>", cfVal,
 		)
 		return r.Replace(spec)
@@ -543,7 +544,7 @@ func TestCapabilitiesRenderRealFixtureCatalogPlaceholdersAndSyntax(t *testing.T)
 
 	permBlock := strings.Join(rendered, "\n")
 	for _, bad := range []string{
-		"=acme/widgets", "=deploy-key", "=example-api", "=example-role",
+		"=acme/widgets", "=deploy-key", "=example-api", "=us-east-1@arn:",
 		"=staging", "=prod", "=box1", "=example.com", "=account",
 		"e.g.", "example.com",
 	} {
@@ -581,7 +582,7 @@ func TestCapabilitiesRenderRealFixtureCatalogPlaceholdersAndSyntax(t *testing.T)
 		"  ssh:<box>:<account>=<box> ",
 		"  hcloud:read=<project> ",
 		"  hcloud:dns=<project>/<zone> ",
-		"  aws:assume=<template> ",
+		"  aws:s3:GetObject=<region>@<arn> ",
 		"  cloudflare:dns-edit=<zone or account> " + wantCFScopeNote,
 	} {
 		if !strings.Contains(emptyOut.String(), want) {
@@ -620,7 +621,8 @@ func TestAddRefusesCatalogPlaceholdersBeforeGateway(t *testing.T) {
 		{name: "record_name", args: []string{"hcloud:dns=staging/example.org/<record-name>"}, want: "<record-name>"},
 		{name: "label", args: []string{"hcloud:write=staging[<label>=dev]"}, want: "<label>"},
 		{name: "value", args: []string{"hcloud:write=staging[env=<value>]"}, want: "<value>"},
-		{name: "template", args: []string{"aws:assume=<template>"}, want: "<template>"},
+		{name: "resource", args: []string{"aws:s3:GetObject=us-east-1@<arn>"}, want: "<arn>"},
+		{name: "region", args: []string{"aws:ec2:DescribeInstances=<region>"}, want: "<region>"},
 		{name: "zone_or_account", args: []string{"cloudflare:dns-edit=<zone or account>"}, want: "<zone or account>"},
 		{name: "target", args: []string{"custom:perm=<target>"}, want: "<target>"},
 		{name: "second_pair", args: []string{"sign:commit", "github:contents:write=acme/widgets@<branch-pattern>"}, want: "<branch-pattern>"},
@@ -643,7 +645,6 @@ func TestAddRefusesCatalogPlaceholdersBeforeGateway(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	var ipHits atomic.Int64
 	workDir := t.TempDir()
 	env := map[string]string{
 		"BX_ORIGIN": srv.URL,
@@ -658,10 +659,6 @@ func TestAddRefusesCatalogPlaceholdersBeforeGateway(t *testing.T) {
 			stdout: stdout,
 			stderr: stderr,
 			nowFn:  time.Now,
-			resolveAutoIP: func(context.Context, gwclient.GetenvFunc) (string, error) {
-				ipHits.Add(1)
-				return "203.0.113.10", nil
-			},
 		}
 		if stdin != nil {
 			opts.stdin = stdin
@@ -723,9 +720,6 @@ func TestAddRefusesCatalogPlaceholdersBeforeGateway(t *testing.T) {
 
 	if gwHits.Load() != 0 {
 		t.Fatalf("Baxter was contacted %d times for placeholder arguments, want 0", gwHits.Load())
-	}
-	if ipHits.Load() != 0 {
-		t.Fatalf("auto source-IP lookup was called %d times for placeholder arguments, want 0", ipHits.Load())
 	}
 }
 
