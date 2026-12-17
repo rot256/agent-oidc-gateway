@@ -115,7 +115,13 @@ async function run(browser, scheme, js) {
         if (width <= 600) {
           assert.equal(await page.locator("nav:visible").count(), 0);
           await toggle.click();
-          assert.equal(await page.locator("nav:visible a").count(), 3);
+          const links = await page.locator("nav:visible a").evaluateAll(nodes =>
+            nodes.map(node => node.getBoundingClientRect().toJSON()));
+          assert.equal(links.length, 3);
+          for (const [i, link] of links.entries()) {
+            assert.ok(link.height >= 44 && link.width >= width - 48);
+            if (i) assert.ok(link.top >= links[i - 1].bottom);
+          }
           assert.equal(await page.locator(".theme-switch:visible button").count(), 3);
           assert.equal(await page.locator('form[action="/logout"]:visible').count(), 1);
           if (!js) await page.screenshot({path: ["actual-menu", scheme, width].join("-") + ".png"});

@@ -674,15 +674,20 @@ thead th { font-weight: 500; }
   .mobile-menu .brand img { width: 52px; height: 52px; }
   .request-question { font-size: 2.5rem; line-height: 1; transform: rotate(12deg); }
   .mobile-menu summary bdi { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .mobile-menu[open] summary bdi { overflow-wrap: anywhere; white-space: normal; }
   .mobile-menu summary::after {
     content: ""; flex: none; width: 8px; height: 8px; margin: -4px 4px 0 0;
     border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg);
   }
   .mobile-menu[open] summary::after { transform: rotate(225deg); margin-top: 4px; }
-  .mobile-menu nav { border-top: 1px solid var(--line); justify-content: space-between; gap: 8px; padding-block: 4px; }
-  .mobile-menu nav a { display: inline-flex; min-height: 44px; align-items: center; }
-  .mobile-menu .menu-actions { padding: 4px 0 14px; flex-wrap: wrap; }
+  .mobile-menu nav { display: grid; gap: 0; border-top: 1px solid var(--line); }
+  .mobile-menu nav a {
+    display: flex; align-items: center; justify-content: space-between;
+    min-height: 48px; color: var(--fg); text-decoration: none;
+  }
+  .mobile-menu nav a[aria-current]::after { content: "✓"; }
+  .mobile-menu nav a:hover, .mobile-menu nav a:focus-visible { background: var(--soft); }
+  .mobile-menu .menu-actions:not(:empty) { border-top: 1px solid var(--line); padding-block: 12px; flex-wrap: wrap; }
+  .mobile-menu .text-button { text-decoration: none; }
   .mobile-menu .account > span { display: none; }
   .mobile-menu .theme-switch button, .mobile-menu .account button { min-width: 44px; min-height: 44px; }
   .mobile-menu .theme-switch svg { width: 20px; height: 20px; margin: auto; }
