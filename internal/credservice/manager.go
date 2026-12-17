@@ -18,6 +18,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
@@ -791,7 +792,35 @@ func (m *Manager) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error) {
 		return nil, err
 	}
 	c.usage.record("agent_identity_ca", m.enrollment.LastIssue())
-	return c.StatusSnapshot(ctx)
+	snap, err := c.StatusSnapshot(ctx)
+	if err != nil || len(snap.Sessions) == 0 {
+		return snap, err
+	}
+	err = m.enrollment.WithOperatorStore(func(store *namestore.Store) error {
+		// Include idle ancestors in the tree without representing them as live sessions.
+		seen := make(map[string]bool, len(snap.Sessions))
+		for _, session := range snap.Sessions {
+			seen[session.Identity.Name] = true
+		}
+		for i := range snap.Sessions {
+			session := &snap.Sessions[i]
+			session.Parent = store.Parent(session.Identity.Name)
+			for name := session.Parent; name != "" && !seen[name]; {
+				parent, ok := store.LookupEnrollment(name)
+				if !ok || parent.Client != session.Identity.Client {
+					break
+				}
+				seen[name] = true
+				name = store.Parent(parent.Name)
+				snap.IdleParents = append(snap.IdleParents, SessionView{
+					Parent:   name,
+					Identity: IdentityView{Name: parent.Name, Client: parent.Client, EnrolledAt: time.Unix(0, parent.EnrolledAtUnixNano).UTC()},
+				})
+			}
+		}
+		return nil
+	})
+	return snap, err
 }
 
 // Config returns the active decrypted config if unlocked, or nil while locked.

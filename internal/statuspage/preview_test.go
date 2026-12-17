@@ -149,7 +149,7 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 			{
 				ID: "auth-worker-01", PrincipalID: "sha256:p1",
 				Identity: credservice.IdentityView{
-					Name: "worker-auth-01", Client: "dev-laptop",
+					Name: "worker-auth-01", Client: "t3",
 					Fingerprint:        "sha256:9f4c2b81a0e3d7564c1f8a2b9d0e4f6a1c3b5d7e9f0a2b4c6d8e0f1a2b3c4d5e",
 					EnrolledAt:         time.Date(2026, 12, 6, 9, 12, 0, 0, time.UTC),
 					CertificateExpires: time.Date(2026, 12, 13, 9, 12, 0, 0, time.UTC),
@@ -171,10 +171,11 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 				AuthorityExpires: base.Add(12 * time.Hour),
 				Grants:           releaseGrants,
 			},
+			{ID: "auth-boat", PrincipalID: "sha256:p4", Identity: credservice.IdentityView{Name: "boat", Client: "t3", EnrolledAt: base.Add(-24 * time.Hour)}, Grants: workerGrants[:1]},
 			{
-				ID: "auth-triage-03", PrincipalID: "sha256:p3",
+				ID: "auth-triage-03", Parent: "boat", PrincipalID: "sha256:p3",
 				Identity: credservice.IdentityView{
-					Name: "triage-helper", Client: "dev-workstation",
+					Name: "triage-helper", Client: "t3",
 					Fingerprint:        "sha256:7b1c4e8a2f6d903e5b1c4e8a2f6d903e5b1c4e8a2f6d903e5b1c4e8a2f6d903e",
 					EnrolledAt:         time.Date(2026, 12, 9, 8, 30, 0, 0, time.UTC),
 					CertificateExpires: time.Date(2026, 12, 16, 8, 30, 0, 0, time.UTC),

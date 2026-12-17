@@ -6,6 +6,7 @@ package credservice
 // /log never acts as a pending-request discovery channel (§5.2, §10b).
 var UILogFields = map[string][]string{
 	"agent_named":        {"actor", "agent_id"},
+	"agent_deleted":      {"actor", "agent_id"},
 	"agent_name_removed": {"actor", "agent_id"},
 	"client_revoked":     {"actor", "client"},
 	"client_blocked":     {"actor", "client"},

@@ -1142,7 +1142,8 @@ type activeIntentView struct {
 }
 
 type activeAgent struct {
-	Label agentLabel
+	Children []*activeAgent
+	Label    agentLabel
 	credservice.SessionView
 	Summary string
 
@@ -1201,29 +1202,8 @@ func agentRiskMarkers(inputs []permissionInput) []string {
 	return markers
 }
 
-func agentSummary(identity credservice.SessionView, entries []permissionEntry, capabilityGroups []capabilityGroupView) string {
-	var parts []string
-	if len(identity.Grants) > 0 {
-		parts = append(parts, countText(len(identity.Grants), "grant", "grants"))
-		repos := make(map[string]struct{})
-		for _, entry := range entries {
-			if entry.Repo != nil {
-				repos[entry.Repo.Name] = struct{}{}
-			}
-		}
-		for _, group := range capabilityGroups {
-			for _, entry := range group.List.Entries {
-				if entry.Repo != nil {
-					repos[entry.Repo.Name] = struct{}{}
-				}
-			}
-		}
-		if len(repos) > 0 {
-			parts = append(parts, countText(len(repos), "repository", "repositories"))
-		}
-	} else {
-		parts = append(parts, "No active grants")
-	}
+func agentSummary(identity credservice.SessionView) string {
+	parts := []string{countText(len(identity.Grants), "grant", "grants")}
 	if len(identity.Intents) > 0 {
 		parts = append(parts, countText(len(identity.Intents), "intent", "intents"))
 	}
@@ -1306,7 +1286,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 		}
 	}
 	colliding := collidingRepoNames(allPairs)
-	for agentIdx, identity := range snap.Sessions {
+	for agentIdx, identity := range slices.Concat(snap.Sessions, snap.IdleParents) {
 		label := h.label(identity.Identity.Name, page, data.CanRevokeAll)
 		display := label.Name
 		if display == "" {
@@ -1438,7 +1418,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 			}
 			capabilityGroups = append(capabilityGroups, group)
 		}
-		summary := agentSummary(identity, entries, capabilityGroups)
+		summary := agentSummary(identity)
 		activeIntents := make([]activeIntentView, 0, len(identity.Intents))
 		for intentIdx, it := range identity.Intents {
 			term := grantTerm{

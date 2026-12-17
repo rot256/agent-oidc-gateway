@@ -130,6 +130,25 @@ async function run(browser, scheme, js) {
           await toggle.blur();
         }
       }
+      if (name === "agents-collapsed") {
+        const root = page.locator(".client-head .tree-fold summary").first();
+        const child = page.locator('[aria-label="Toggle children of boat"]');
+        const descendant = page.locator('.agent-name bdi[title="triage-helper"]');
+        assert.ok(await child.isVisible());
+        assert.ok(await descendant.isHidden());
+        await child.click();
+        assert.ok(await descendant.isVisible());
+        const grants = page.locator(".tree-node:has(> .tree-fold) > .agent-wrap .agent-summary-line").first();
+        await grants.click();
+        assert.ok(await descendant.isVisible());
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await root.click();
+        assert.ok(await child.isHidden());
+        await root.click();
+        assert.ok(await descendant.isVisible());
+        await grants.click();
+        await child.click();
+      }
       if (ref && name === "Main") await compare(page, ref, width);
     }
     if (await page.locator(".rename").count()) {
@@ -137,6 +156,9 @@ async function run(browser, scheme, js) {
       await page.locator("input[name=name]").first().fill("Test <name>");
       const input = page.locator(".rename-input").first();
       assert.ok(await input.isVisible());
+      if (name.startsWith("agents-")) {
+        assert.ok(await page.locator(".agent-summary-line").first().isHidden());
+      }
       if (js) {
         await input.press("Escape");
         await input.waitFor({state: "hidden"});

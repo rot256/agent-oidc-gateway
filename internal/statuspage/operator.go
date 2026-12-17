@@ -32,7 +32,8 @@ func (h *Handler) label(id string, page pageData, edit bool) agentLabel {
 type clientGroup struct {
 	Name string
 	credservice.OperatorInfo
-	Agents []activeAgent
+	Agents []*activeAgent
+	Count  int
 }
 
 func (h *Handler) clientGroups(snap *credservice.StatusSnapshot, agents []activeAgent) []*clientGroup {
@@ -53,9 +54,22 @@ func (h *Handler) clientGroups(snap *credservice.StatusSnapshot, agents []active
 	for _, client := range snap.Clients {
 		group(client.Name)
 	}
-	for _, a := range agents {
-		g := group(a.Identity.Client)
-		g.Agents = append(g.Agents, a)
+	byID := make(map[string]*activeAgent, len(agents))
+	for i := range agents {
+		a := &agents[i]
+		byID[a.Identity.Name] = a
+		group(a.Identity.Client).Count++
+	}
+	for i := range agents {
+		a := &agents[i]
+		// Only immutable enrollment links establish ancestry. Labels need
+		// not be unique, and an inactive parent can be absent.
+		if parent := byID[a.Parent]; a.Parent != "" && parent != nil && parent.Identity.Client == a.Identity.Client && parent.Identity.EnrolledAt.Before(a.Identity.EnrolledAt) {
+			parent.Children = append(parent.Children, a)
+		} else {
+			g := group(a.Identity.Client)
+			g.Agents = append(g.Agents, a)
+		}
 	}
 	return groups
 }
@@ -79,6 +93,8 @@ func (h *Handler) handleOperator(w http.ResponseWriter, r *http.Request, sess *u
 	}
 	action, target, next := "revoke", r.PostForm.Get("client"), "/"
 	switch r.URL.Path {
+	case "/agents/delete":
+		action, target = "delete", r.PostForm.Get("agent_id")
 	case "/agents/name":
 		action, target, next = "rename", r.PostForm.Get("agent_id"), h.sanitizeNextPath(r.PostForm.Get("next"))
 		if !r.PostForm.Has("name") {

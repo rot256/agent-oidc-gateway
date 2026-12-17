@@ -43,11 +43,6 @@ for (const editor of document.querySelectorAll(".rename")) {
       if (response.status !== 204) throw new Error();
       input.defaultValue = name || label.title;
       label.textContent = input.defaultValue;
-      const end = editor.closest(".agent-top")?.querySelector(".agent-end-form button");
-      if (end) {
-        end.title = "End Access for " + label.textContent;
-        end.setAttribute("aria-label", end.title);
-      }
       editor.open = false;
     } catch {
       error.textContent = "Name not saved. Press Enter to retry.";

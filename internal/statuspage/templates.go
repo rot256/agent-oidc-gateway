@@ -665,43 +665,41 @@ const sessionsPageHTML = `
   <div class="page-heading">
     <h1>{{.Title}}</h1>
   </div>
-  {{if not .Agents}}<p class="muted">No agents currently have active access or pending requests.</p>{{end}}
   {{range .Groups}}
   <section class="client-group">
     <div class="client-head">
-      <h2 class="client-heading"><span class="muted">Client</span> <code><bdi>{{.Name}}</bdi></code>{{if .Blocked}} <span class="danger-text">Blocked</span>{{end}}</h2>
+      {{if .Agents}}<details class="tree-fold" open><summary aria-label="Toggle agents for {{.Name}}"></summary></details>{{end}}
+      <h2 class="client-heading{{if .Blocked}} muted{{end}}"><bdi>{{.Name}}</bdi></h2>
+      {{if not .Blocked}}<span class="tree-count muted">{{count .Count "agent" "agents"}}</span>{{end}}
       {{if and $.CanRevokeAll .Name}}
-      <details class="client-actions">
-      <summary aria-label="Actions for {{.Name}}" title="Client actions">•••</summary>
-      <div class="client-options">
-      {{if .Agents}}<details><summary>Revoke All</summary>
-      <form method="post" action="/revoke/client">
-        {{template "csrf" $}}<input type="hidden" name="client" value="{{.Name}}">
-        End current access. Stored secrets and enrollment certificates stay valid.
-        <button class="button-compact decline" type="submit">Confirm</button>
-      </form></details>{{end}}
-      <details><summary class="client-state">{{if .Blocked}}Disabled{{else}}Enabled{{end}}<span aria-hidden="true" class="switch{{if not .Blocked}} on{{end}}"></span></summary>
       <form method="post" action="{{if .Blocked}}/clients/unblock{{else}}/clients/block{{end}}">
         {{template "csrf" $}}<input type="hidden" name="client" value="{{.Name}}">
-        {{if .Blocked}}Allow new enrollments. Previous certificates stay invalid.{{else}}End access and prevent enrollment. Existing certificates will stop working permanently.{{end}}
-        <button class="button-compact decline" type="submit">{{if .Blocked}}Enable{{else}}Disable{{end}} client</button>
-      </form></details></div></details>
-      {{end}}
-    </div>
-  {{range .Agents}}
-  <div class="agent-wrap card">
-    <div class="agent-top">
-      {{template "label" .Label}}
-      {{range .RiskMarkers}}<span class="pill danger">{{.}}</span>{{end}}
-      {{if $.CanRevokeAll}}
-      <form class="agent-end-form" method="post" action="/revoke/identity">
-        {{template "csrf" $}}<input type="hidden" name="principal_id" value="{{.PrincipalID}}">
-        <button class="revoke-x" type="submit" title="End Access for {{or .Label.Name .Identity.Name}}" aria-label="End Access for {{or .Label.Name .Identity.Name}}">{{revokeIcon}}</button>
+        <button type="submit" class="client-switch" role="switch" aria-checked="{{not .Blocked}}" aria-label="Enable {{.Name}}" title="{{if .Blocked}}Enable new enrollment{{else}}Disable client and invalidate its enrollments{{end}}"><span></span></button>
       </form>
-      {{end}}
+      {{else if .Blocked}}<span class="sr-only">Disabled</span>{{end}}
     </div>
+    {{template "agentTree" .Agents}}
+  </section>
+  {{else}}<p class="muted">No clients configured.</p>{{end}}
+</main>
+</body>
+</html>
+{{define "agentTree"}}
+<div class="tree-children">
+  {{range .}}{{$agent := .}}
+  <div class="tree-node">
+    {{if .Children}}<details class="tree-fold"><summary aria-label="Toggle children of {{.Identity.Name}}"></summary></details>{{end}}
+    <div class="agent-wrap">
+    {{template "label" .Label}}
+    {{if .Label.Editable}}
+    <form class="agent-end-form" method="post" action="/agents/delete">
+      {{template "csrf" .Label}}<input type="hidden" name="agent_id" value="{{.Identity.Name}}">
+      <button class="revoke-x" type="submit" title="Delete {{.Identity.Name}} and descendants" aria-label="Delete {{.Identity.Name}} and descendants">{{revokeIcon}}</button>
+    </form>
+    {{end}}
+    {{range .RiskMarkers}}<span class="pill danger">{{.}}</span>{{end}}
     <details class="agent">
-    <summary class="agent-summary-line"><span class="agent-summary-meta muted"><span>{{.Summary}}</span></span></summary>
+    <summary class="agent-summary-line muted"><span>{{.Summary}}</span></summary>
     <div class="agent-body">
       {{if .ActiveIntents}}
       <div class="agent-intents">
@@ -715,7 +713,7 @@ const sessionsPageHTML = `
               <span class="term">{{if .Term.EndsBy}}Ends no later than {{.Term.EndsBy}} · {{end}}{{count .CachedDecisions "cached decision" "cached decisions"}}</span>
               {{if .CanManage}}
               <form class="revoke-form" method="post" action="/revoke/intent">
-                {{template "csrf" $}}
+                {{template "csrf" $agent.Label}}
                 <input type="hidden" name="authority_id" value="{{.AuthorityID}}">
                 <input type="hidden" name="intent_id" value="{{.ID}}">
                 <button class="revoke-x" type="submit" title="Revoke Intent" aria-label="Revoke Intent">{{revokeIcon}}</button>
@@ -726,7 +724,7 @@ const sessionsPageHTML = `
             {{if and .CanManage (gt .CachedDecisions 0)}}
             <div class="intent-actions">
               <form method="post" action="/intents/clear-cache">
-                {{template "csrf" $}}
+                {{template "csrf" $agent.Label}}
                 <input type="hidden" name="authority_id" value="{{.AuthorityID}}">
                 <input type="hidden" name="intent_id" value="{{.ID}}">
                 <button class="button-compact" type="submit">Clear Cache</button>
@@ -757,13 +755,12 @@ const sessionsPageHTML = `
       {{end}}
     </div>
     </details>
+    </div>
+    {{if .Children}}{{template "agentTree" .Children}}{{end}}
   </div>
   {{end}}
-  </section>
-  {{end}}
-</main>
-</body>
-</html>
+</div>
+{{end}}
 `
 
 const logPageHTML = `

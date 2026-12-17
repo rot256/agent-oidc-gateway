@@ -270,7 +270,7 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 	log := auditlog.New(io.Discard, 10)
 	request := renderTestUI(t, svc, log)
 	expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK,
-		[]string{"<h1>Active Agents</h1>", "No agents currently have active access or pending requests."},
+		[]string{"<h1>Active Agents</h1>", "No clients configured."},
 		[]string{"Config reload", "/revoke/all", "pending-only"})
 	expectPage(t, request(http.MethodGet, "/log", nil), http.StatusOK,
 		[]string{`<h1 class="sr-only">Audit Log</h1>`, "No events recorded yet."}, []string{"class=\"card log\""})
@@ -280,7 +280,7 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 		{ID: "ssh-only", Identity: credservice.IdentityView{Name: "ssh-only"}, ActiveStreams: 2},
 	}
 	expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK,
-		[]string{"pending-only", "1 pending request", "ssh-only", "2 active streams", "End Access for pending-only"},
+		[]string{"pending-only", "1 pending request", "ssh-only", "2 active streams", "Delete pending-only"},
 		[]string{"/revoke/grant"})
 
 	svc.snapshot.Reload.Error = "<configuration error>"
@@ -302,7 +302,7 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 		`<details class="agent">`,
 		identity.Name, identity.Fingerprint, identity.Client,
 		"<dt>Current Access Ends</dt><dd>2026-12-07 09:12 UTC</dd>",
-		"/revoke/client",
+		"/clients/block",
 		"Approved by <code><bdi>alice</bdi></code>", "Auto-Approved", "Last used 2026-12-06 10:12 UTC", "AWS:Assume",
 		"Agent-reported IP <code>203.0.113.1</code> (unverified)", "Allowed IPs <code>192.0.2.0/24</code>",
 		"Configured IP Ceiling <code>203.0.113.0/24</code>", "Agent-reported IP <code>203.0.113.19</code> (unverified). Credentials are restricted to this address.",
@@ -310,8 +310,8 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 		`name="grant_id" value="manual"`, `name="grant_id" value="automatic"`,
 		"1h Idle", "Expires 2026-12-06 11:12 UTC",
 	}, []string{"short-hash", "<configuration error>", "Grant 1", "policy:none", "T09:12:", "Key Type", "Key type", identity.KeyType, `<details class="agent" open`})
-	if !strings.Contains(page.Body.String(), "Stored secrets and enrollment certificates stay") ||
-		!strings.Contains(page.Body.String(), `action="/revoke/identity"`) {
+	if !strings.Contains(page.Body.String(), "role=\"switch\"") ||
+		!strings.Contains(page.Body.String(), `action="/agents/delete"`) {
 		t.Fatalf("grant expiry or revocation controls are wrong\n%s", page.Body)
 	}
 	log.Info("ui_logout", "sub", "<reviewer>", "reason", "private-reason")
@@ -1574,11 +1574,11 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 	}
 	want := []string{
 		// Summary lines omit approver and lifetime metadata.
-		`<span>9 grants · 1 repository</span>`,
+		`<span>9 grants</span>`,
 
-		`<span>5 grants · 2 repositories</span>`,
+		`<span>5 grants</span>`,
 
-		`<span>No active grants · 1 pending request</span>`,
+		`<span>0 grants · 1 pending request</span>`,
 
 		// Repo grouping & right badges & icons
 		`data-icon="github"`, `data-icon="sign"`, `data-icon="aws"`, `data-icon="secret-raw"`,
@@ -1599,8 +1599,8 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 		`<summary>Details</summary>`, `<dt>SPKI Fingerprint</dt>`, `<dt>Enrolled</dt>`, `<dt>Last Seen</dt><dd>2026-12-09 08:55 UTC</dd>`,
 		`<dt>Certificate Expires</dt>`, `<dt>Enrollment Expires</dt>`,
 		// Agent-level End Access forms
-		`name="principal_id" value="pid-1"`, `name="principal_id" value="pid-2"`, `name="principal_id" value="pid-3"`,
-		`End Access for worker-01`, `End Access for release-02`, `End Access for idle-03`,
+		`name="agent_id" value="worker-01"`, `name="agent_id" value="release-02"`, `name="agent_id" value="idle-03"`,
+		`Delete worker-01`, `Delete release-02`, `Delete idle-03`,
 	}
 	expectPage(t, page, http.StatusOK, want, []string{
 		`<details class="agent" open`,
@@ -1716,7 +1716,7 @@ func TestSessionsHoistingDifferingRows(t *testing.T) {
 	page := request(http.MethodGet, "/", nil)
 	body := page.Body.String()
 
-	sections := strings.Split(body, `<div class="agent-wrap card">`)
+	sections := strings.Split(body, `<div class="agent-wrap">`)
 	if len(sections) != 4 {
 		t.Fatalf("got %d agent cards, want 3", len(sections)-1)
 	}
@@ -1832,7 +1832,7 @@ func TestCollapsedAgentSummaryRiskMarkersAndMixedExpiry(t *testing.T) {
 	page := request(http.MethodGet, "/", nil)
 	body := page.Body.String()
 
-	sections := strings.Split(body, `<div class="agent-wrap card">`)
+	sections := strings.Split(body, `<div class="agent-wrap">`)
 	if len(sections) != 4 {
 		t.Fatalf("got %d agent cards, want 3", len(sections)-1)
 	}

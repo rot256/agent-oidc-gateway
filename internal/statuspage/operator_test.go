@@ -35,7 +35,7 @@ func TestOperatorActions(t *testing.T) {
 	if err := svc.ManageOperator(t.Context(), "nobody", nil, "rename", id, "fake"); !errors.Is(err, credservice.ErrNotAuthorized) {
 		t.Fatalf("unauthorized rename: %v", err)
 	}
-	for _, path := range []string{"/agents/name", "/clients/block", "/clients/unblock", "/revoke/client", "/theme"} {
+	for _, path := range []string{"/agents/name", "/agents/delete", "/clients/block", "/clients/unblock", "/revoke/client", "/theme"} {
 		if rec := request("GET", path, nil); rec.Code != 405 {
 			t.Fatalf("GET %s: %d", path, rec.Code)
 		}
@@ -151,7 +151,7 @@ func TestOperatorOriginAndViewerRestrictions(t *testing.T) {
 	page := httptest.NewRecorder()
 	h.ServeHTTP(page, req)
 	token := extractCSRF(t, page.Body.String())
-	for _, path := range []string{"/agents/name", "/clients/block", "/clients/unblock", "/revoke/client", "/theme"} {
+	for _, path := range []string{"/agents/name", "/agents/delete", "/clients/block", "/clients/unblock", "/revoke/client", "/theme"} {
 		fields := url.Values{"csrf_token": {token}, "agent_id": {id}, "name": {"forbidden"}, "client": {enrolled.Client}, "theme": {"dark"}}
 		req := httptest.NewRequest("POST", "https://ui.example"+path, strings.NewReader(fields.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -164,10 +164,50 @@ func TestOperatorOriginAndViewerRestrictions(t *testing.T) {
 		}
 	}
 	viewer := renderTestUI(t, &storedViewerService{}, nil)
-	expectPage(t, viewer("GET", "/", nil), 200, nil, []string{"/agents/name", "/clients/block", "/revoke/client"})
-	for _, path := range []string{"/agents/name", "/clients/block", "/clients/unblock", "/revoke/client"} {
+	expectPage(t, viewer("GET", "/", nil), 200, nil, []string{"/agents/name", "/agents/delete", "/clients/block", "/revoke/client"})
+	for _, path := range []string{"/agents/name", "/agents/delete", "/clients/block", "/clients/unblock", "/revoke/client"} {
 		if rec := viewer("POST", path, nil); rec.Code != 403 || !strings.Contains(rec.Body.String(), messageForbidden) {
 			t.Fatalf("viewer %s: %d", path, rec.Code)
+		}
+	}
+}
+
+func TestDeleteAgentRetiresIdentity(t *testing.T) {
+	svc, peer, id := storedPageService(t)
+	ref := storeForPage(t, svc, peer, "release")
+	request := renderTestUI(t, svc, auditlog.New(io.Discard, 10))
+	page := request("GET", "/", nil)
+	token := extractCSRF(t, page.Body.String())
+	res := request("POST", "/agents/delete", url.Values{"csrf_token": {token}, "agent_id": {id}})
+	if res.Code != 303 {
+		t.Fatalf("delete: %d", res.Code)
+	}
+	if _, err := svc.Admit(peer); err == nil {
+		t.Fatal("deleted certificate admitted")
+	}
+	if snap, err := svc.StatusSnapshot(t.Context()); err != nil || len(snap.Sessions) != 0 {
+		t.Fatal("deleted agent remains active")
+	}
+	if stored, err := svc.StoredSecrets(t.Context()); err != nil || len(stored) != 1 || stored[0].Ref != ref || len(stored[0].Grants) != 0 {
+		t.Fatal("expected secret preserved without grants")
+	}
+	other, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token)
+	if _, err := svc.Admit(other); err != nil {
+		t.Fatalf("client was disabled: %v", err)
+	}
+}
+
+func TestTreeIncludesIdleParentOfActiveAgent(t *testing.T) {
+	now := time.Now()
+	svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{
+		Sessions:    []credservice.SessionView{{Identity: credservice.IdentityView{Name: "worker", Client: "t3", EnrolledAt: now}, Parent: "boat"}},
+		IdleParents: []credservice.SessionView{{Identity: credservice.IdentityView{Name: "boat", Client: "t3", EnrolledAt: now.Add(-time.Hour)}}},
+	}}
+	request := renderTestUI(t, svc, auditlog.New(io.Discard, 10))
+	body := request("GET", "/", nil).Body.String()
+	for _, want := range []string{"Toggle children of boat", "2 agents", "worker"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q from tree", want)
 		}
 	}
 }
