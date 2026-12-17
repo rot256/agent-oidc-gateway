@@ -508,7 +508,7 @@ func TestRawSecretInventoryAndLiveGrant(t *testing.T) {
 		`<span class="tip-body" role="tooltip" id="unsafe-tip-0-0">When the agent redeems this grant`,
 		`Redemption Limit <strong class="warning-text">Unlimited</strong>`,
 	}, []string{"never-render-raw-value", "0 stored secret", "Key Type", identity.KeyType})
-	expectPage(t, request(http.MethodGet, "/secrets", nil), http.StatusOK, []string{"<caption>Configured Secrets</caption>", "Raw delivery", "Raw delivery and proxy", "Last Used"}, []string{"never-render-raw-value", "https://api.example.net", "https://forward.example.net"})
+	expectPage(t, request(http.MethodGet, "/secrets", nil), http.StatusOK, []string{"<caption>Configured Secrets</caption>", ">Direct to agent<", ">Direct to agent or via proxy<", "Last Used"}, []string{"never-render-raw-value", "https://api.example.net", "https://forward.example.net"})
 }
 
 func TestStoredSecretsCountRendered(t *testing.T) {

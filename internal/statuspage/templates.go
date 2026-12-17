@@ -801,7 +801,7 @@ const storedPageHTML = `{{define "usage"}}{{if .IsZero}}Not recorded{{else}}{{da
   </table>{{end}}
   {{if .Secrets}}<table><caption>Configured Secrets</caption>
     <thead><tr><th>Name</th><th>Delivery</th><th>Last Used</th></tr></thead>
-    <tbody>{{range .Secrets}}<tr><th scope="row"><code>{{.Name}}</code></th><td data-label="Delivery">{{if .Raw}}Raw delivery{{if .Destinations}} and proxy{{end}}{{else}}Proxy{{end}}</td><td data-label="Last Used">{{template "usage" (index $.Snapshot.CredentialUsage (printf "secret:%s" .Name))}}</td></tr>{{end}}</tbody>
+    <tbody>{{range .Secrets}}<tr><th scope="row"><code>{{.Name}}</code></th><td data-label="Delivery">{{if .Raw}}Direct to agent{{if .Destinations}} or via proxy{{end}}{{else}}Proxy only{{end}}</td><td data-label="Last Used">{{template "usage" (index $.Snapshot.CredentialUsage (printf "secret:%s" .Name))}}</td></tr>{{end}}</tbody>
   </table>{{end}}
   {{if .Boxes}}<table><caption>SSH</caption>
     <thead><tr><th>Name</th><th>Host</th><th>Last Connection</th></tr></thead>
