@@ -294,10 +294,9 @@ GitHub operation errors below describe the direct API. Native `gh` prints its ow
 | `upstream_error` | `bx hcloud` DNS call that Hetzner failed without an error code of its own. Retry. |
 | `shutting_down`, `store_fenced`, `store_unavailable`, `issuer_unavailable`, `clock_not_advanced`, `internal_error` | Baxter could not complete the request. Retry later; tell the human if it persists. |
 
-A `bx` older than Baxter accepts gets no code: Baxter answers HTTP
-426, and the command fails with exit 1 and a line such as "bx add: bx v0.2.3 is
-too old. Upgrade bx to v0.5.0 or later." (your version and the minimum). Ask
-the human to upgrade `bx`.
+Baxter v0.6 requires `bx` v0.6 or later. A v0.5 client cannot connect to
+the new UDP listener. If Baxter returns HTTP 426, `bx` exits with status 1
+and reports the minimum version. Ask the human to upgrade `bx`.
 
 ### During `bx init`
 

@@ -13,8 +13,8 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 )
 
-// v0.5.0 is the first published bx client with native gh and tool-driven intents.
-const Minimum = "v0.5.0"
+// v0.6.0 is the first release with the QUIC agent transport.
+const Minimum = "v0.6.0"
 
 const MinimumHeader = "X-Min-Gw-Version"
 

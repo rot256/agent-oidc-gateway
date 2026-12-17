@@ -2,6 +2,29 @@
 
 Complete example configuration files live in [examples/baxter.yaml](../examples/baxter.yaml) and [examples/.sops.yaml](../examples/.sops.yaml).
 
+## Upgrading from v0.5
+
+Upgrade `baxter` and every `bx` together. The agent transport changed, so a
+v0.5 client cannot contact a v0.6 server to receive an upgrade message.
+
+1. Allow UDP from agent hosts to `listen.addr` (port 8443 in the example).
+   Keep `BX_ORIGIN` and `BX_SERVER_CERT` unchanged. The operator HTTPS
+   listener stays on TCP. Retire the old agent TCP and SSH listeners after
+   the switch.
+2. Remove the top-level `ssh` section and `agent.ssh-host`, `agent.ssh-port`
+   and `agent.known-hosts-path` from the configuration. Keep the upstream
+   keys and host pins in `boxes` and `github`, and the separate `signing` key.
+3. Review SSH rules. `ssh:box1:agent` now covers shell and file access.
+   Use `ssh:box1:agent:exec` for commands and shells or
+   `ssh:box1:agent:sftp` for file transfers. Install OpenSSH on agents
+   that use `bx ssh` or `bx scp`.
+4. To use `bx tokenize`, set a unique high-entropy `tokenize.encryption-key`
+   in SOPS before restarting. Existing v0.5 tokenized values live only in
+   memory and disappear at shutdown. A configuration change also invalidates
+   the saved approvals, so plan for fresh approvals.
+5. Install the matching Linux binaries and refresh the agent skill. Unlock
+   Baxter and check connectivity from an agent with `bx status`.
+
 ## 1. Install the binary
 
 Build from source with Go 1.27.5 or newer, as required by `go.mod`.
@@ -145,13 +168,13 @@ install -m 0755 bx /usr/local/bin/bx
 /usr/local/bin/bx skill install "$HOME/.claude/skills/bx-github-ssh-cloud-access"
 ```
 
-Run `bx --version` to verify the installed version (for example `bx v0.5.0`).
+Run `bx --version` to verify the installed version (for example `bx v0.6.0`).
 
-When `bx` is invoked through a symlink whose basename is one of the wrapped tool subcommands (`aws`, `cf`, `gh`, `git`, `hcloud`, or `ssh`), it behaves identically to `bx <tool> <args...>`. Create those links during global installation in a dedicated wrapper directory placed earlier in `PATH` than the native tool directories, using plain `ln -s` (without `-f`) so existing native binaries in `/usr/local/bin` or `/usr/bin` are never overwritten:
+When `bx` is invoked through a symlink whose basename is one of the wrapped tool subcommands (`aws`, `cf`, `gh`, `git`, `hcloud`, `scp`, or `ssh`), it behaves identically to `bx <tool> <args...>`. Create those links during global installation in a dedicated wrapper directory placed earlier in `PATH` than the native tool directories, using plain `ln -s` (without `-f`) so existing native binaries in `/usr/local/bin` or `/usr/bin` are never overwritten:
 
 ```sh
 install -d -m 0755 /usr/local/lib/bx/bin
-for tool in aws cf gh git hcloud ssh; do
+for tool in aws cf gh git hcloud scp ssh; do
   ln -s /usr/local/bin/bx "/usr/local/lib/bx/bin/$tool"
 done
 export PATH="/usr/local/lib/bx/bin:$PATH"
@@ -364,7 +387,7 @@ journalctl -u baxter.service -f
 | Baxter | Hetzner API | TCP `443` (HTTPS) | Proxied Hetzner Cloud/Storage operations |
 | Baxter | Configured `deciders.*.endpoint` (defaults: `api.typesafe.ai`, `api.openai.com`) | TCP `443` (HTTPS) | Automatic decisions for rules whose `approvers` include `auto` |
 | Baxter | Configured `secrets.*.destinations` | TCP `443` (HTTPS) | Forwarded secret requests (`/fwd/`) |
-| Baxter | Configured `boxes.*.host` | TCP `22` (or configured `port`, SSH) | SSH box `exec` sessions |
+| Baxter | Configured `boxes.*.host` | TCP `22` (or configured `port`, SSH) | SSH commands, shells and SFTP |
 
 Block agents from reaching `status-page.addr` and the IdP directly.
 
@@ -400,8 +423,6 @@ bx status   # enrolls first, printing the name Baxter chose
 
 `bx` pins the agent listener's public key using `BX_SERVER_CERT`. Allow UDP from agent hosts to `listen.addr`. Clients and Baxter must both support QUIC. A TCP-only HTTPS reverse proxy cannot forward this traffic.
 
-When upgrading from v0.5, remove the top-level `ssh` section and `agent.ssh-host`, `agent.ssh-port` and `agent.known-hosts-path`. Keep the upstream host keys in `boxes` and `github`, and the separate `signing` key. The owner UI still uses HTTPS over TCP.
-
 Enrolling (`bx init`, or the first command that needs Baxter) generates a local ML-DSA-65 workspace keypair, enrolls via `POST /gw/v1/enroll`, and stores the resulting short-lived client certificate in `BX_DIR` (or `.bx/` when `BX_DIR` is unset). Baxter chooses the agent's name. Subsequent commands authenticate over mTLS and renew automatically through `POST /gw/v1/renew`.
 
 For the full agent-side setup (environment variables, wrapper symlinks, Git signing), see [setup.md](setup.md).
@@ -428,8 +449,9 @@ Per-client active session limits (`clients.<name>.max-sessions`, default 128) re
 
 ## Upgrading from v0.3.x
 
-Go straight to v0.5.0. Upgrade the server and client together. The v0.4
-tags did not produce a published release.
+Apply the earlier migration steps below together with the
+[v0.6 changes](#upgrading-from-v05). The v0.4 tags did not produce a
+published release.
 
 1. Verify the Linux binaries and client archive as described above. Stop the
    old service and back up the encrypted configuration, TLS files, SSH keys,
