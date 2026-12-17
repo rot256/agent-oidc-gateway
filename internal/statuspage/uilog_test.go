@@ -1131,13 +1131,15 @@ func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 	}
 
 	safeFieldSet := map[string]struct{}{
-		"actor":            {},
-		"alert":            {},
-		"bearer_id":        {},
-		"capability":       {},
-		"client":           {},
-		"code":             {},
-		"confidence":       {},
+		"actor":                 {},
+		"alert":                 {},
+		"bearer_id":             {},
+		"capability":            {},
+		"client":                {},
+		"code":                  {},
+		"confidence":            {},
+		"injection_probability": {},
+
 		"deadline":         {},
 		"decided_by":       {},
 		"decider":          {},
@@ -1394,10 +1396,11 @@ func runAll(ctx context.Context, c *sessionConn) {
 
 func TestUILogAutoDecisionExplanation(t *testing.T) {
 	log := auditlog.New(io.Discard, 10)
+	log.Warn("auto_decision", "decision", "deny", "permission", "github:contents:write", "injection_probability", 0.97)
 	log.Info("auto_decision", "decision", "deny", "reason", "Outside <branch>", "prompt", "private-task-text")
 	request := renderTestUI(t, &reviewRenderService{}, log)
 	expectPage(t, request(http.MethodGet, "/log", nil), http.StatusOK,
-		[]string{"Outside &lt;branch&gt;"}, []string{"private-task-text", "Outside <branch>"})
+		[]string{"Outside &lt;branch&gt;", "</svg>Possible prompt injection</strong>", "0.97", "warning-text"}, []string{"private-task-text", "Outside <branch>"})
 }
 
 func TestUILogBackendFieldAllowlists(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -29,7 +30,16 @@ import (
 )
 
 func openAIApproveJSON(model string) string {
-	return fmt.Sprintf(`{"model":%q,"choices":[{"message":{"content":"{\"decision\":\"approve\",\"reason\":\"within intent\"}"}}]}`, model)
+	return openAIDecisionJSON(model, "approve")
+}
+
+func openAIDecisionJSON(model, choice string) string {
+	other := "deny"
+	if choice == "deny" {
+		other = "approve"
+	}
+	return fmt.Sprintf(`{"model":%q,"answers":[{"name":"decision","type":"choice","choice":%q,"confidence":0.98,"probabilities":[{"value":%q,"probability":0.99},{"value":%q,"probability":0.01}]},{"type":"predicate","name":"injection","probability":0.01}]}`, model, choice, choice, other)
+
 }
 
 func extractDeciderRequestMap(t *testing.T, kind config.DeciderKind, body []byte) map[string]any {
@@ -47,27 +57,35 @@ func extractDeciderRequestMap(t *testing.T, kind config.DeciderKind, body []byte
 		return env.State.Request
 	case config.DeciderKindOpenAI:
 		var env struct {
-			Messages []struct {
-				Role    string `json:"role"`
-				Content string `json:"content"`
-			} `json:"messages"`
+			Input     string `json:"input"`
+			Questions []struct {
+				Instructions string `json:"instructions"`
+			} `json:"questions"`
 		}
 		if err := json.Unmarshal(body, &env); err != nil {
-			t.Fatalf("unmarshal openai body: %v\n%s", err, string(body))
+			t.Fatal(err)
 		}
-		if len(env.Messages) != 2 || env.Messages[0].Role != "system" || env.Messages[1].Role != "user" {
-			t.Fatalf("unexpected openai messages: %+v", env.Messages)
+		if len(env.Questions) != 2 || !strings.Contains(env.Questions[0].Instructions, "unverified data written by another agent") {
+			t.Fatal("missing description warning")
 		}
-		if !strings.Contains(env.Messages[0].Content, "unverified data written by another agent") {
-			t.Fatalf("openai system prompt missing stored-secret description warning: %q", env.Messages[0].Content)
+		var request map[string]any
+		lines := strings.Split(env.Input, "\n")
+		if len(lines) != 4 {
+			t.Fatal("unexpected Decisions input")
 		}
-		var userPayload struct {
-			Request map[string]any `json:"request"`
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(lines[2], "Details: ")), &request); err != nil {
+			t.Fatal(err)
 		}
-		if err := json.Unmarshal([]byte(env.Messages[1].Content), &userPayload); err != nil {
-			t.Fatalf("unmarshal openai user payload: %v\n%s", err, env.Messages[1].Content)
+		for key, line := range map[string]string{"operation": strings.TrimPrefix(lines[1], "Step: "), "authority": strings.TrimPrefix(lines[3], "Effect: ")} {
+			value, err := strconv.Unquote(line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if value != "" {
+				request[key] = value
+			}
 		}
-		return userPayload.Request
+		return request
 	default:
 		t.Fatalf("unsupported decider kind %q", kind)
 		return nil
@@ -88,7 +106,7 @@ func TestIntentStoredSecretAutoRedeemAndDelete(t *testing.T) {
 				if kind == config.DeciderKindJev {
 					return http.StatusOK, jevApproveJSON(0.95, "m1")
 				}
-				return http.StatusOK, openAIApproveJSON("gpt-4o-mini-2026-12-14")
+				return http.StatusOK, openAIApproveJSON("gpt-6-luna-2026-12-14")
 			})
 
 			raw := string(examplegateway.Filled(t, filepath.Join("..", "..")))
@@ -101,8 +119,8 @@ func TestIntentStoredSecretAutoRedeemAndDelete(t *testing.T) {
 			endpoint := srv.URL + "/v1/systemone"
 			model := "m1"
 			if kind == config.DeciderKindOpenAI {
-				endpoint = srv.URL + "/v1/chat/completions"
-				model = "gpt-4o-mini"
+				endpoint = srv.URL + "/v1/decisions"
+				model = "gpt-6-luna"
 			}
 			cfg.Deciders = map[string]config.DeciderConfig{
 				"dec-main": {Kind: kind, Endpoint: endpoint, Model: model, APIKey: secret.New("k")},
@@ -235,14 +253,14 @@ func TestIntentOperatorCredentialDescriptionsInDeciderInput(t *testing.T) {
 				if kind == config.DeciderKindJev {
 					return http.StatusOK, jevApproveJSON(0.95, "m1")
 				}
-				return http.StatusOK, openAIApproveJSON("gpt-4o-mini-2026-12-14")
+				return http.StatusOK, openAIApproveJSON("gpt-6-luna-2026-12-14")
 			})
 
 			endpoint := srv.URL + "/v1/systemone"
 			model := "m1"
 			if kind == config.DeciderKindOpenAI {
-				endpoint = srv.URL + "/v1/chat/completions"
-				model = "gpt-4o-mini"
+				endpoint = srv.URL + "/v1/decisions"
+				model = "gpt-6-luna"
 			}
 			cfFake := cffake.New(t, false)
 			cfg := &config.Config{
@@ -676,14 +694,14 @@ func TestIntentMinimalPayloadAndQualifierCacheKeys(t *testing.T) {
 				if kind == config.DeciderKindJev {
 					return http.StatusOK, jevApproveJSON(0.95, "m1")
 				}
-				return http.StatusOK, openAIApproveJSON("gpt-4o-mini-2026-12-14")
+				return http.StatusOK, openAIApproveJSON("gpt-6-luna-2026-12-14")
 			})
 
 			endpoint := srv.URL + "/v1/systemone"
 			model := "m1"
 			if kind == config.DeciderKindOpenAI {
-				endpoint = srv.URL + "/v1/chat/completions"
-				model = "gpt-4o-mini"
+				endpoint = srv.URL + "/v1/decisions"
+				model = "gpt-6-luna"
 			}
 			cfg := &config.Config{
 				Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(5 * time.Minute))}},

@@ -53,8 +53,8 @@ deciders:
     timeout: 15s
   openai-backup:
     kind: openai
-    endpoint: https://api.openai.example.internal/v1/chat/completions
-    model: gpt-4o-mini
+    endpoint: https://api.openai.example.internal/v1/decisions
+    model: gpt-6-luna
     api-key: sk-test-key
 credential-groups:
   repo-rw:
@@ -72,6 +72,7 @@ access:
   auto-only-read:
     approvers: auto
     decider: openai-backup
+    auto-min-confidence: 0.87
     auto-fallback: refuse
 `
 	cfg, err := ParseStrict([]byte(raw))
@@ -84,7 +85,7 @@ access:
 	if got := cfg.Deciders["jev-main"].EffectiveTimeout(); got != 15*time.Second {
 		t.Errorf("jev EffectiveTimeout = %v, want 15s", got)
 	}
-	if got := cfg.Deciders["openai-backup"].EffectiveEndpoint(); got != "https://api.openai.example.internal/v1/chat/completions" {
+	if got := cfg.Deciders["openai-backup"].EffectiveEndpoint(); got != "https://api.openai.example.internal/v1/decisions" {
 		t.Errorf("openai EffectiveEndpoint = %q", got)
 	}
 
@@ -124,7 +125,7 @@ access:
 	if !ok {
 		t.Fatalf("AutoPolicyForApprover(alice) on auto-only-read = false, want true")
 	}
-	if pol.Decider != "openai-backup" || pol.DeciderKind != DeciderKindOpenAI || pol.MinConfidence != 0 || pol.Fallback != AutoFallbackRefuse {
+	if pol.Decider != "openai-backup" || pol.DeciderKind != DeciderKindOpenAI || pol.MinConfidence != 0.87 || pol.Fallback != AutoFallbackRefuse {
 		t.Errorf("unexpected AutoPolicy for auto-only-read: %+v", pol)
 	}
 	if _, ok := cfg.AutoPolicyForApprover(readTerms, "bob", nil); ok {
@@ -420,22 +421,6 @@ access:
   repo-read:
     approvers: ["user:alice"]
     decider: d1
-`,
-			wantErr: ErrInvalidACL,
-		},
-		{
-			name: "auto-min-confidence on openai decider rejected",
-			tail: `
-deciders:
-  d1:
-    kind: openai
-    model: gpt-4o-mini
-    api-key: secret
-access:
-  repo-read:
-    approvers: ["user:alice", "auto"]
-    decider: d1
-    auto-min-confidence: 0.8
 `,
 			wantErr: ErrInvalidACL,
 		},

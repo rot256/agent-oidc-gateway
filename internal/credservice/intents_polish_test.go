@@ -24,7 +24,7 @@ import (
 // capabilities inventory (rule 119), including boxes, signing, raw budgets,
 // and the no-live-intent hint wording.
 func TestAutoOnlyPairsAreRequestableAndInventoried(t *testing.T) {
-	cfg := intentTestConfig(t, "https://jev.invalid/v1/systemone", "https://openai.invalid/v1/chat/completions")
+	cfg := intentTestConfig(t, "https://jev.invalid/v1/systemone", "https://openai.invalid/v1/decisions")
 	minConf := 0.85
 	rawCap := int32(3)
 	cfg.Secrets = map[string]secretpolicy.SecretConfig{
@@ -117,7 +117,7 @@ func TestAutoOnlyGrantableMatchesDiscoveryAndAdvice(t *testing.T) {
 		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1-2026-12-14")
 	})
 	client := combinedTLSClient(jevSrv)
-	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "https://openai.invalid/v1/chat/completions")
+	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "https://openai.invalid/v1/decisions")
 	minConf := 0.85
 	cfg.CredentialGroups["auto-box"] = []string{"ssh:box1:agent"}
 	cfg.Access["auto-box"] = &config.AccessEntry{Auto: true, Decider: "jev-main", AutoMinConfidence: &minConf}
@@ -176,7 +176,7 @@ func TestOwnerRevokeAutoGrantInvalidatesIntentCache(t *testing.T) {
 		}
 		return http.StatusOK, `{"answers":{"decision":{"choice":"deny","probabilities":{"approve":0.05,"deny":0.95},"confidence":0.95}},"model":"systemone-v1-2026-12-14"}`
 	})
-	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "https://openai.invalid/v1/chat/completions")
+	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "https://openai.invalid/v1/decisions")
 	mgr, _, id := newIntentTestManager(t, cfg, jevSrv.Client(), nil)
 
 	created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Read acme/app"})
@@ -309,7 +309,7 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 			}
 			return http.StatusOK, `{"answers":{"decision":{"choice":"deny","probabilities":{"approve":0.05,"deny":0.95},"confidence":0.95}},"model":"systemone-v1-2026-12-14"}`
 		})
-		cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "https://openai.invalid/v1/chat/completions")
+		cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "https://openai.invalid/v1/decisions")
 		mgr, abuf, id := newIntentTestManager(t, cfg, jevSrv.Client(), nowFn)
 
 		created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Read acme/app", Lifetime: "4h"})
@@ -359,7 +359,7 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 		jevSrv, jevState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
 			return http.StatusOK, `{"answers":{"decision":{"choice":"deny","probabilities":{"approve":0.05,"deny":0.95},"confidence":0.95}},"model":"systemone-v1-2026-12-14"}`
 		})
-		cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "https://openai.invalid/v1/chat/completions")
+		cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "https://openai.invalid/v1/decisions")
 		d := cfg.Deciders["jev-main"]
 		d.DenialCache = &config.DeciderCacheTTL{Duration: 30 * time.Second}
 		cfg.Deciders["jev-main"] = d
@@ -403,7 +403,7 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 		jevSrv, jevState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
 			return http.StatusOK, jevApproveJSON(0.95, "systemone-v1-2026-12-14")
 		})
-		cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "https://openai.invalid/v1/chat/completions")
+		cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "https://openai.invalid/v1/decisions")
 		d := cfg.Deciders["jev-main"]
 		d.ApprovalCache = &config.DeciderCacheTTL{Duration: 10 * time.Minute}
 		cfg.Deciders["jev-main"] = d

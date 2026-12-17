@@ -142,7 +142,7 @@ func intentTestConfig(t *testing.T, jevEndpoint, openaiEndpoint string) *config.
 		"openai-main": {
 			Kind:     config.DeciderKindOpenAI,
 			Endpoint: openaiEndpoint,
-			Model:    "gpt-4o-mini",
+			Model:    "gpt-6-luna",
 			APIKey:   secret.New("openai-key"),
 		},
 	}
@@ -239,15 +239,20 @@ func jsonFloat(f float64) string {
 	return string(b)
 }
 
-func TestAutoDecisionReason(t *testing.T) {
-	for _, decision := range []string{"approve", "deny"} {
-		t.Run(decision, func(t *testing.T) {
+func TestAutoDecisionConfidence(t *testing.T) {
+	for _, scenario := range []string{"approve", "deny", "injection"} {
+		t.Run(scenario, func(t *testing.T) {
+			decision := scenario
+			if scenario == "injection" {
+				decision = "deny"
+			}
 			srv, calls := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) {
-				answer, _ := json.Marshal(map[string]string{"decision": decision, "reason": "Repository\nscope checked."})
-				content, _ := json.Marshal(string(answer))
-				return http.StatusOK, `{"model":"gpt-4o-mini","choices":[{"message":{"content":` + string(content) + `}}]}`
+				if scenario == "injection" {
+					return http.StatusOK, strings.Replace(openAIApproveJSON("gpt-6-luna"), `"name":"injection","probability":0.01`, `"name":"injection","probability":0.98`, 1)
+				}
+				return http.StatusOK, openAIDecisionJSON("gpt-6-luna", decision)
 			})
-			cfg := intentTestConfig(t, srv.URL+"/v1/systemone", srv.URL+"/v1/chat/completions")
+			cfg := intentTestConfig(t, srv.URL+"/v1/systemone", srv.URL+"/v1/decisions")
 			mgr, audit, id := newIntentTestManager(t, cfg, srv.Client(), nil)
 			created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Check CI for acme/app."})
 			if err != nil {
@@ -260,6 +265,9 @@ func TestAutoDecisionReason(t *testing.T) {
 			}
 			for range sources {
 				_, err := authorizeTool(t, mgr, id, "github:actions:read", "acme/app")
+				if scenario == "injection" && err != ErrAccessDenied {
+					t.Fatalf("expected hard denial, got %v", err)
+				}
 				if (err == nil) != (decision == "approve") {
 					t.Fatalf("unexpected authorization result: %v", err)
 				}
@@ -267,14 +275,19 @@ func TestAutoDecisionReason(t *testing.T) {
 			var seen []string
 			for line := range strings.Lines(audit.String()) {
 				var event struct {
-					Msg, Decision, Reason string
-					DecidedBy             string `json:"decided_by"`
+					Msg, Decision, Level, Target, Reason, Fallback string
+					Injection                                      float64 `json:"injection_probability"`
+					Confidence                                     float64
+					DecidedBy                                      string `json:"decided_by"`
 				}
 				if err := json.Unmarshal([]byte(line), &event); err != nil {
 					t.Fatal(err)
 				}
 				if event.Msg == "auto_decision" {
-					if event.Decision != decision || event.Reason != "Repository scope checked." {
+					if scenario == "injection" && (event.Injection != 0.98 || event.Level != "WARN" || event.Target != "" || event.Reason != "Possible prompt injection" || event.Fallback != "refuse") {
+						t.Errorf("missing injection warning: %+v", event)
+					}
+					if event.Decision != decision || (scenario != "injection" && event.Confidence != 0.98) {
 						t.Errorf("unexpected decision: %+v", event)
 					}
 					seen = append(seen, event.DecidedBy)
@@ -292,7 +305,7 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1-2026-12-14")
 	})
 	openAISrv, openAIState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
-		return http.StatusOK, `{"model":"gpt-4o-mini-2026-12-14","choices":[{"message":{"content":"{\"decision\":\"approve\",\"reason\":\"within intent\"}"}}]}`
+		return http.StatusOK, openAIApproveJSON("gpt-6-luna-2026-12-14")
 	})
 
 	// Both TLS servers use httptest's generated CA; build a combined transport.
@@ -312,7 +325,7 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 		clockMu.Unlock()
 	}
 
-	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", openAISrv.URL+"/v1/chat/completions")
+	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", openAISrv.URL+"/v1/decisions")
 	mgr, auditBuf, id := newIntentTestManager(t, cfg, client, nowFn)
 
 	// Validation checks.
@@ -565,7 +578,7 @@ func TestAutoDecisionFailClosedEscalationAndRefuse(t *testing.T) {
 		}
 	})
 
-	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/chat/completions")
+	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/decisions")
 	short := config.Duration(80 * time.Millisecond)
 	d := cfg.Deciders["jev-main"]
 	d.Timeout = &short
@@ -606,7 +619,7 @@ func TestConfigReloadInvalidatesIntentCacheOnCeilingChange(t *testing.T) {
 		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1")
 	})
 
-	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/chat/completions")
+	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/decisions")
 	mgr, _, id := newIntentTestManager(t, cfg, jevSrv.Client(), nil)
 
 	created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Work on acme/app"})
@@ -622,7 +635,7 @@ func TestConfigReloadInvalidatesIntentCacheOnCeilingChange(t *testing.T) {
 	}
 
 	// Simulate config reload raising auto-min-confidence from 0.85 -> 0.90.
-	nextCfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/chat/completions")
+	nextCfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/decisions")
 	higher := 0.90
 	nextCfg.Access["auto-read"].AutoMinConfidence = &higher
 	core, err := mgr.getCore()
@@ -655,7 +668,7 @@ func TestServeCreateIntentRejectsScopeField(t *testing.T) {
 	jevSrv, _ := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
 		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1-2026-12-14")
 	})
-	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/chat/completions")
+	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/decisions")
 	mgr, _, id := newIntentTestManager(t, cfg, jevSrv.Client(), nil)
 	core, err := mgr.getCore()
 	if err != nil {
@@ -693,7 +706,7 @@ func TestIntentIdleExtensionHardMaxAndClamping(t *testing.T) {
 		clockMu.Unlock()
 	}
 
-	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/chat/completions")
+	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/decisions")
 	cfg.Lifetimes.Idle = new(config.Lifetime(time.Hour))
 	cfg.Lifetimes.Max = new(config.Lifetime(3 * time.Hour))
 	mgr, auditBuf, id := newIntentTestManager(t, cfg, jevSrv.Client(), nowFn)

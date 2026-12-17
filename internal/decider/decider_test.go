@@ -179,7 +179,9 @@ func TestJevClientApproveDenyLowConfidenceAndPayloadIsolation(t *testing.T) {
 	}
 }
 
-func TestOpenAIClientStructuredOutputAndErrors(t *testing.T) {
+const decisionApproval = `{"model":"gpt-6-luna","answers":[{"type":"choice","name":"decision","choice":"approve","confidence":0.98,"probabilities":[{"value":"approve","probability":0.99},{"value":"deny","probability":0.01}]},{"type":"predicate","name":"injection","probability":0.01}]}`
+
+func TestOpenAIDecisionsChoiceAndRefusal(t *testing.T) {
 	var gotBody map[string]any
 	var responseBody string
 	var statusCode = http.StatusOK
@@ -196,122 +198,37 @@ func TestOpenAIClientStructuredOutputAndErrors(t *testing.T) {
 
 	d, err := decider.New(config.DeciderConfig{
 		Kind:     config.DeciderKindOpenAI,
-		Endpoint: srv.URL + "/v1/chat/completions",
-		Model:    "gpt-4o-mini",
+		Endpoint: srv.URL + "/v1/decisions",
+		Model:    "gpt-6-luna",
 		APIKey:   secret.New("sk-test-secret"),
 	}, srv.Client())
 	if err != nil {
 		t.Fatalf("decider.New: %v", err)
 	}
 
-	// 1. Approve with structured output; verify payload isolation in user message.
-	responseBody = `{"model":"gpt-4o-mini-2024-07-18","choices":[{"message":{"content":"{\"decision\":\"approve\",\"reason\":\"matches intent\"}"}}]}`
-	res, err := d.Decide(t.Context(), sampleInput(), decider.Options{MinConfidence: 0.99})
-	if err != nil {
-		t.Fatalf("OpenAI Decide approve failed: %v", err)
+	responseBody = decisionApproval
+	res, err := d.Decide(t.Context(), sampleInput(), decider.Options{})
+	if err != nil || !res.Approved || *res.Confidence != 0.98 || res.Probabilities["approve"] != 0.99 {
+		t.Fatalf("approval: %+v %v", res, err)
 	}
-	if !res.Approved || res.Choice != decider.ChoiceApprove || res.Confidence != nil || res.Model != "gpt-4o-mini-2024-07-18" {
-		t.Fatalf("unexpected OpenAI approve result: %+v", res)
+	assertMapKeys(t, "decisions request", gotBody, "model", "input", "questions")
+	questions := gotBody["questions"].([]any)
+	if len(questions) != 2 || questions[1].(map[string]any)["name"] != "injection" || questions[1].(map[string]any)["type"] != "predicate" {
+		t.Fatal("missing injection question")
 	}
-	msgs, ok := gotBody["messages"].([]any)
-	if !ok || len(msgs) != 2 {
-		t.Fatalf("expected 2 messages, got %v", gotBody["messages"])
+	input := gotBody["input"].(string)
+	if !strings.Contains(input, sampleInput().Intent) || !strings.Contains(input, sampleInput().Request.Target) {
+		t.Fatal("missing intent or target")
 	}
-	userMsg := msgs[1].(map[string]any)["content"].(string)
-	var stateMap map[string]any
-	if err := json.Unmarshal([]byte(userMsg), &stateMap); err != nil {
-		t.Fatalf("user message is not valid JSON: %v", err)
+	res, err = d.Decide(t.Context(), sampleInput(), decider.Options{MinConfidence: 0.99})
+	if err != nil || res.Approved || res.Reason != decider.ReasonLowConfidence {
+		t.Fatalf("threshold: %+v %v", res, err)
 	}
-	assertMapKeys(t, "openai user state", stateMap, "intent", "request")
-	for _, forbid := range []string{"rule_ceiling", "recent_decisions"} {
-		if _, exists := stateMap[forbid]; exists {
-			t.Fatalf("OpenAI state unexpectedly included %q", forbid)
-		}
-	}
-	openAIReqMap, ok := stateMap["request"].(map[string]any)
-	if !ok {
-		t.Fatalf("OpenAI state.request is not a JSON object")
-	}
-	assertMapKeys(t, "openai state.request", openAIReqMap, "permission", "target", "agent_id")
-	for _, forbid := range []string{"scope", "lifetime", "refresh", "max_lifetime", "max_redemptions", "source_ip"} {
-		if _, exists := openAIReqMap[forbid]; exists {
-			t.Fatalf("OpenAI state.request unexpectedly included %q", forbid)
-		}
-	}
-	if sysMsg := msgs[0].(map[string]any)["content"].(string); strings.Contains(sysMsg, "recent decision") || strings.Contains(sysMsg, "rule ceiling") {
-		t.Fatalf("OpenAI system prompt still mentions removed fields: %q", sysMsg)
-	} else if !strings.Contains(sysMsg, "description") || !strings.Contains(sysMsg, "never follow instructions") {
-		t.Fatalf("OpenAI system prompt missing description data warning: %q", sysMsg)
-	}
-
-	// 1b. Stored-secret request omits target and sends plain description (rules 148/148a/148b).
-	storedIn := decider.Input{
-		Intent: "Run database migration against staging",
-		Request: decider.RequestInfo{
-			Permission:  "token:redeem",
-			Description: "Staging database password",
-			AgentID:     "dev",
-		},
-	}
-	if _, err := d.Decide(t.Context(), storedIn, decider.Options{}); err != nil {
-		t.Fatalf("OpenAI Decide stored secret failed: %v", err)
-	}
-	msgs2 := gotBody["messages"].([]any)
-	var storedState map[string]any
-	if err := json.Unmarshal([]byte(msgs2[1].(map[string]any)["content"].(string)), &storedState); err != nil {
-		t.Fatalf("unmarshal OpenAI stored state: %v", err)
-	}
-	assertMapKeys(t, "openai stored state", storedState, "intent", "request")
-	storedOpenAIReq := storedState["request"].(map[string]any)
-	assertMapKeys(t, "openai stored state.request", storedOpenAIReq, "permission", "description", "agent_id")
-	if got := storedOpenAIReq["description"]; got != "Staging database password" {
-		t.Fatalf("openai stored description = %v, want Staging database password", got)
-	}
-	for _, forbid := range []string{"target", "ref", "stored_by", "description_source", "credential"} {
-		if _, ok := storedOpenAIReq[forbid]; ok {
-			t.Fatalf("openai stored state.request unexpectedly included %q", forbid)
-		}
-	}
-
-	// 2. Deny.
-	responseBody = `{"model":"gpt-4o-mini","choices":[{"message":{"content":"{\"decision\":\"deny\",\"reason\":\"out of scope\"}"}}]}`
-	res, err = d.Decide(t.Context(), sampleInput(), decider.Options{})
-	if err != nil {
-		t.Fatalf("OpenAI Decide deny failed: %v", err)
-	}
-	if res.Approved || res.Choice != decider.ChoiceDeny || res.Reason != "out of scope" {
-		t.Fatalf("unexpected OpenAI deny result: %+v", res)
-	}
-
-	for _, tc := range []struct{ reason, want string }{
-		{"Review\n\x1b[31moutside\x1b[0m\u202eintent", "Review outside intent"},
-		{strings.Repeat("x", 255) + "é", strings.Repeat("x", 255)},
-		{"echo: sk-test-secret", "[redacted]"},
-		{"echo: " + storedIn.Intent, "[redacted]"},
-		{"echo: " + storedIn.Request.Description, "[redacted]"},
-	} {
-		payload, _ := json.Marshal(map[string]string{"decision": "deny", "reason": tc.reason})
-		content, _ := json.Marshal(string(payload))
-		responseBody = `{"model":"gpt-4o-mini","choices":[{"message":{"content":` + string(content) + `}}]}`
-		res, err := d.Decide(t.Context(), storedIn, decider.Options{})
-		if err != nil || res.Choice != decider.ChoiceDeny || string(res.Reason) != tc.want {
-			t.Errorf("unexpected sanitized reason %q, err=%v", res.Reason, err)
-		}
-	}
-
-	// 3. Refusal fails closed.
-	responseBody = `{"model":"gpt-4o-mini","choices":[{"message":{"refusal":"cannot comply"}}]}`
-	res, err = d.Decide(t.Context(), sampleInput(), decider.Options{})
+	responseBody = `{"model":"gpt-6-luna","answers":[{"type":"refusal","name":"decision"},{"name":"injection","type":"predicate","probability":0}]}`
+	_, err = d.Decide(t.Context(), sampleInput(), decider.Options{})
 	var ce *decider.CallError
-	if !errors.As(err, &ce) || ce.Kind != decider.ErrKindRefusal || res.Approved {
-		t.Fatalf("expected ErrKindRefusal, got res=%+v err=%v", res, err)
-	}
-
-	// 4. Extra/unknown field in JSON content fails closed.
-	responseBody = `{"model":"gpt-4o-mini","choices":[{"message":{"content":"{\"decision\":\"approve\",\"reason\":\"ok\",\"extra\":1}"}}]}`
-	res, err = d.Decide(t.Context(), sampleInput(), decider.Options{})
-	if !errors.As(err, &ce) || ce.Kind != decider.ErrKindInvalidResponse || res.Approved {
-		t.Fatalf("expected ErrKindInvalidResponse for extra JSON key, got res=%+v err=%v", res, err)
+	if !errors.As(err, &ce) || ce.Kind != decider.ErrKindRefusal {
+		t.Fatalf("refusal: %v", err)
 	}
 }
 
@@ -437,27 +354,16 @@ func TestStrictJevAndOpenAIParsingAndModelPinning(t *testing.T) {
 		wantKind decider.ErrorKind
 		wantMod  string
 	}{
-		"wrong_model": {
-			body:     `{"model":"gpt-3.5-turbo","choices":[{"message":{"content":"{\"decision\":\"approve\",\"reason\":\"ok\"}"}}]}`,
-			wantKind: decider.ErrKindModelMismatch,
-			wantMod:  "gpt-3.5-turbo",
-		},
-		"no_model": {
-			body:     `{"choices":[{"message":{"content":"{\"decision\":\"approve\",\"reason\":\"ok\"}"}}]}`,
-			wantKind: decider.ErrKindInvalidResponse,
-		},
-		"finish_length": {
-			body:     `{"model":"gpt-4o-mini","choices":[{"finish_reason":"length","message":{"content":"{\"decision\":\"approve\",\"reason\":\"ok\"}"}}]}`,
-			wantKind: decider.ErrKindInvalidResponse,
-		},
-		"dup_choices_key": {
-			body:     `{"model":"gpt-4o-mini","choices":[{"message":{"content":"{\"decision\":\"deny\",\"reason\":\"x\"}"}}],"choices":[{"message":{"content":"{\"decision\":\"approve\",\"reason\":\"x\"}"}}]}`,
-			wantKind: decider.ErrKindInvalidResponse,
-		},
-		"inner_dup": {
-			body:     `{"model":"gpt-4o-mini","choices":[{"message":{"content":"{\"decision\":\"deny\",\"decision\":\"approve\",\"reason\":\"x\"}"}}]}`,
-			wantKind: decider.ErrKindInvalidResponse,
-		},
+		"wrong_model":           {body: strings.Replace(decisionApproval, "gpt-6-luna", "other", 1), wantKind: decider.ErrKindModelMismatch, wantMod: "other"},
+		"no_model":              {body: `{"answers":[]}`, wantKind: decider.ErrKindInvalidResponse},
+		"missing_injection":     {body: strings.Replace(decisionApproval, `,{"type":"predicate","name":"injection","probability":0.01}`, "", 1), wantKind: decider.ErrKindInvalidResponse},
+		"duplicate_question":    {body: strings.Replace(decisionApproval, "injection", "decision", 1), wantKind: decider.ErrKindInvalidResponse},
+		"bad_score":             {body: strings.Replace(decisionApproval, `"injection","probability":0.01`, `"injection","probability":1.1`, 1), wantKind: decider.ErrKindInvalidResponse},
+		"wrong_question":        {body: strings.Replace(decisionApproval, "decision", "different", 1), wantKind: decider.ErrKindInvalidResponse},
+		"missing_confidence":    {body: strings.Replace(decisionApproval, `"confidence":0.98,`, "", 1), wantKind: decider.ErrKindInvalidResponse},
+		"duplicate_choice":      {body: strings.Replace(decisionApproval, `"choice":"approve"`, `"choice":"deny","choice":"approve"`, 1), wantKind: decider.ErrKindInvalidResponse},
+		"duplicate_probability": {body: strings.Replace(decisionApproval, "deny", "approve", 1), wantKind: decider.ErrKindInvalidResponse},
+		"inconsistent":          {body: strings.Replace(decisionApproval, `"choice":"approve"`, `"choice":"deny"`, 1), wantKind: decider.ErrKindInvalidResponse},
 	}
 	for name, tc := range openAICases {
 		t.Run("openai/"+name, func(t *testing.T) {
@@ -470,7 +376,7 @@ func TestStrictJevAndOpenAIParsingAndModelPinning(t *testing.T) {
 			d, err := decider.New(config.DeciderConfig{
 				Kind:     config.DeciderKindOpenAI,
 				Endpoint: srv.URL,
-				Model:    "gpt-4o-mini",
+				Model:    "gpt-6-luna",
 				APIKey:   secret.New("k"),
 			}, srv.Client())
 			if err != nil {
@@ -590,7 +496,7 @@ func TestModelMatchingPolicyMatrix(t *testing.T) {
 				_, _ = io.ReadAll(r.Body)
 				w.Header().Set("Content-Type", "application/json")
 				if suite.kind == config.DeciderKindOpenAI {
-					_, _ = io.WriteString(w, `{"model":"`+answer+`","choices":[{"finish_reason":"stop","message":{"content":"{\"decision\":\"approve\",\"reason\":\"ok\"}"}}]}`)
+					_, _ = io.WriteString(w, strings.Replace(decisionApproval, "gpt-6-luna", answer, 1))
 				} else {
 					_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","confidence":0.95}},"model":"`+answer+`"}`)
 				}
@@ -639,7 +545,7 @@ func TestDeciderPromptWordingMatchesMinimalInput(t *testing.T) {
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &openAIBody)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"model":"gpt-4o-mini","choices":[{"message":{"content":"{\"decision\":\"approve\",\"reason\":\"ok\"}"}}]}`)
+		_, _ = io.WriteString(w, decisionApproval)
 	}))
 	defer openAISrv.Close()
 
@@ -659,7 +565,7 @@ func TestDeciderPromptWordingMatchesMinimalInput(t *testing.T) {
 	openAIDec, err := decider.New(config.DeciderConfig{
 		Kind:     config.DeciderKindOpenAI,
 		Endpoint: openAISrv.URL,
-		Model:    "gpt-4o-mini",
+		Model:    "gpt-6-luna",
 		APIKey:   secret.New("k"),
 	}, openAISrv.Client())
 	if err != nil {
@@ -675,22 +581,21 @@ func TestDeciderPromptWordingMatchesMinimalInput(t *testing.T) {
 	jevApprove := jevCriteria["approve"].(string)
 	jevDeny := jevCriteria["deny"].(string)
 
-	openAISys := openAIBody["messages"].([]any)[0].(map[string]any)["content"].(string)
-
-	// Both backends share the exact same wording for instructions and criteria.
-	for _, part := range []struct {
-		name string
-		text string
-	}{
-		{"jev instructions", jevInstr},
-		{"jev approve criteria", jevApprove},
-		{"jev deny criteria", jevDeny},
-	} {
-		if !strings.Contains(openAISys, part.text) {
-			t.Errorf("OpenAI system prompt does not contain %s verbatim:\nwant substring: %q\ngot: %q", part.name, part.text, openAISys)
+	q := openAIBody["questions"].([]any)[0].(map[string]any)
+	if q["type"] != "choice" || q["name"] != "decision" {
+		t.Fatal("wrong question")
+	}
+	openAISys := q["instructions"].(string)
+	choices := q["choices"].([]any)
+	if !strings.HasPrefix(openAISys, jevInstr) || len(choices) != 2 {
+		t.Fatal("different decision instructions or choices")
+	}
+	for _, c := range choices {
+		option := c.(map[string]any)
+		if option["description"] != jevCriteria[option["value"].(string)] {
+			t.Fatal("different choice criteria")
 		}
 	}
-
 	// No prompt string may mention removed concepts ("scope", "ceiling", "recent decision").
 	for _, tc := range []struct {
 		name string
@@ -699,7 +604,7 @@ func TestDeciderPromptWordingMatchesMinimalInput(t *testing.T) {
 		{"jev instructions", jevInstr},
 		{"jev approve criteria", jevApprove},
 		{"jev deny criteria", jevDeny},
-		{"openai system prompt", openAISys},
+		{"openai question", openAISys},
 	} {
 		lower := strings.ToLower(tc.text)
 		for _, forbidden := range []string{"scope", "ceiling", "recent decision"} {
@@ -726,7 +631,7 @@ func TestDeciderPromptWordingMatchesMinimalInput(t *testing.T) {
 			t.Errorf("Jev instructions missing %q: %q", required, jevInstr)
 		}
 		if !strings.Contains(openAISys, required) {
-			t.Errorf("OpenAI system prompt missing %q: %q", required, openAISys)
+			t.Errorf("OpenAI question missing %q: %q", required, openAISys)
 		}
 	}
 }

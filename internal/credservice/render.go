@@ -14,7 +14,7 @@ var UILogFields = map[string][]string{
 
 	"all_revoke_denied":    {"actor"},
 	"all_revoked":          {"actor", "sessions_revoked"},
-	"auto_decision":        {"session", "intent", "permission", "target", "decider", "decided_by", "decision", "reason", "model", "confidence", "fallback"},
+	"auto_decision":        {"session", "intent", "permission", "target", "decider", "decided_by", "decision", "reason", "model", "confidence", "injection_probability", "fallback"},
 	"bearer_deleted":       {"principal_id", "bearer_id"},
 	"bearer_issue_denied":  {"principal_id", "reason"},
 	"bearer_issued":        {"principal_id", "grant", "bearer_id", "expires_at"},

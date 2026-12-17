@@ -167,7 +167,13 @@ func (h *Handler) handleTheme(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
+func (v logEntryView) InjectionWarning() bool {
+	return v.Message == "auto_decision" && entryAttr(v.Entry, "injection_probability") != ""
+}
 func (v logEntryView) Tone() string {
+	if v.InjectionWarning() {
+		return "warning-text"
+	}
 	switch v.Message {
 	case "auto_decision":
 		switch entryAttr(v.Entry, "decision") {
@@ -201,6 +207,9 @@ func (v *permissionListView) applyLabels(op operatorService) {
 }
 
 func (v logEntryView) ServiceIcon() string {
+	if v.InjectionWarning() {
+		return ""
+	}
 	if kind := permissionIconKind(entryAttr(v.Entry, "permission")); kind != "generic" {
 		return kind
 	}

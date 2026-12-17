@@ -190,9 +190,10 @@ const (
 )
 
 type decisionDetails struct {
-	model       string
-	confidence  *float64
-	explanation decider.Reason
+	injectionProbability float64
+	model                string
+	confidence           *float64
+	explanation          decider.Reason
 }
 
 type cachedDecision struct {
@@ -1300,7 +1301,10 @@ func (c *memoryCore) auditAutoDecisionLocked(sessionID, client, intentID, permis
 		"decided_by", string(decidedBy),
 		"decision", string(decision),
 	}
-	if target != "" {
+	if details.explanation == decider.ReasonPossibleInjection {
+		args = append(args, "injection_probability", details.injectionProbability)
+		fallback = config.AutoFallbackRefuse
+	} else if target != "" {
 		args = append(args, "target", target)
 	}
 	if details.explanation != "" {
@@ -1314,6 +1318,10 @@ func (c *memoryCore) auditAutoDecisionLocked(sessionID, client, intentID, permis
 	}
 	if fallback != "" {
 		args = append(args, "fallback", string(fallback))
+	}
+	if details.explanation == decider.ReasonPossibleInjection {
+		c.queueWarnLocked("auto_decision", args...)
+		return
 	}
 	c.queueInfoLocked("auto_decision", args...)
 }
@@ -1552,6 +1560,9 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		if denied, hit := it.lookupDenyCacheLocked(key, fp, now); hit {
 			it.use(s, now)
 			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByCache, denied.reason, denied.decisionDetails, pol.Fallback)
+			if denied.explanation == decider.ReasonPossibleInjection {
+				return nil, ErrAccessDenied
+			}
 			return nil, nil
 		}
 
@@ -1638,7 +1649,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			v := *res.Confidence
 			confCopy = &v
 		}
-		details := decisionDetails{model: res.Model, confidence: confCopy, explanation: res.Reason}
+		details := decisionDetails{model: res.Model, confidence: confCopy, explanation: res.Reason, injectionProbability: res.InjectionProbability}
 		auditFallback := pol.Fallback
 		if callErr == nil && res.Approved {
 			auditFallback = ""
@@ -1687,6 +1698,9 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 				}, now)
 			}
 			releaseFlight()
+			if res.Reason == decider.ReasonPossibleInjection {
+				return nil, ErrAccessDenied
+			}
 			return nil, nil
 		}
 

@@ -18,7 +18,7 @@ func TestHumanApprovalsAcrossRestart(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			srv, calls := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) { return 200, jevApproveJSON(.95, "systemone-v1") })
 			now, advance := reviewTestClock()
-			cfg := enrolled.Config(t, intentTestConfig(t, srv.URL+"/v1/systemone", srv.URL+"/v1/chat/completions"), now())
+			cfg := enrolled.Config(t, intentTestConfig(t, srv.URL+"/v1/systemone", srv.URL+"/v1/decisions"), now())
 			open := func() *Manager {
 				m, err := NewUnlocked(cfg, nil, WithClock(now), WithDeciderHTTPClient(srv.Client()), WithGitHubRepoResolver(githubrepo.Resolve))
 				if err != nil {
@@ -104,7 +104,7 @@ func TestHumanApprovalsAcrossRestart(t *testing.T) {
 
 func TestExplicitAddBypassesIntent(t *testing.T) {
 	srv, calls := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) { return 200, jevApproveJSON(.95, "systemone-v1") })
-	cfg := intentTestConfig(t, srv.URL+"/v1/systemone", srv.URL+"/v1/chat/completions")
+	cfg := intentTestConfig(t, srv.URL+"/v1/systemone", srv.URL+"/v1/decisions")
 	m, _, id := newIntentTestManager(t, cfg, srv.Client(), nil)
 	request, err := m.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Read acme/app"})
 	if err != nil {
@@ -137,7 +137,7 @@ func TestDisableIntentsDuringDecision(t *testing.T) {
 		<-finish
 		return 200, jevApproveJSON(.95, "systemone-v1")
 	})
-	cfg := intentTestConfig(t, srv.URL+"/v1/systemone", srv.URL+"/v1/chat/completions")
+	cfg := intentTestConfig(t, srv.URL+"/v1/systemone", srv.URL+"/v1/decisions")
 	m, _, _ := newIntentTestManager(t, cfg, srv.Client(), nil)
 	peer, id := enrollTestPeer(t, m)
 	first, err := m.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Read acme/app"})
