@@ -105,7 +105,7 @@ async function run(browser, scheme, js) {
         assert.equal(await page.locator(".decision-mark:visible").count(), width <= 600 ? 0 : 1);
       }
       if (name === "Main") {
-        const actions = page.locator("main .button");
+        const actions = page.locator(".decision-actions .button");
         const sizes = await actions.evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().width));
         assert.ok(sizes.length === 2 && Math.abs(sizes[0] - sizes[1]) <= 1);
         assert.ok(await page.locator("main").evaluate(main =>
@@ -135,7 +135,11 @@ async function run(browser, scheme, js) {
     if (await page.locator(".rename").count()) {
       await page.locator(".rename summary").first().click();
       await page.locator("input[name=name]").first().fill("Test <name>");
-      assert.ok(await page.locator(".rename-form button").first().isVisible());
+      const save = page.locator(".rename-form button").first();
+      const input = page.locator(".rename-input").first();
+      assert.ok(await save.isVisible());
+      assert.equal((await save.boundingBox()).y, (await input.boundingBox()).y);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     }
   }
   assert.deepEqual(errors, []);

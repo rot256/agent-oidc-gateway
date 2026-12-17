@@ -307,11 +307,12 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 <svg class="pen" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 21l5-1L21 7l-4-4L4 16zM14 6l4 4"/></svg></summary>
 <form method="post" class="rename-form" action="/agents/name">
 {{template "csrf" .}}<input type="hidden" name="agent_id" value="{{.ID}}"><input type="hidden" name="next" value="{{.Next}}">
-<label><bdi>{{.ID}}</bdi><input class="rename-input" name="name" value="{{.Name}}" placeholder="Empty to clear" aria-label="Display name"></label>
-<button class="button-compact" type="submit">Save</button><a href="{{.Next}}">Cancel</a>
+<input class="rename-input" name="name" value="{{.Name}}" placeholder="Display name" aria-label="Display name" autocomplete="off">
+<button class="button primary" type="submit">Save</button>
+{{if .Name}}<small>Leave blank to restore <bdi>{{.ID}}</bdi>.</small>{{end}}
 </form></details>{{end}}
 {{- end -}}
-{{- define "approver" -}}{{if .IntentAnchor}}<a href="#{{.IntentAnchor}}">Approved Intent</a>{{else if or .AutoApproved .AutoIntentID}}Auto-Approved{{else}}Approved by {{if .ApproverName}}<bdi title="{{.Approver}}">{{.ApproverName}}</bdi>{{else}}<code><bdi>{{.Approver}}</bdi></code>{{end}}{{end}}{{- end -}}
+{{- define "approver" -}}{{if .IntentAnchor}}<a href="#{{.IntentAnchor}}">Approved Intent</a>{{else if or .AutoApproved .AutoIntentID}}<span class="auto-approved">Auto-Approved</span>{{else}}Approved by {{if .ApproverName}}<bdi title="{{.Approver}}">{{.ApproverName}}</bdi>{{else}}<code><bdi>{{.Approver}}</bdi></code>{{end}}{{end}}{{- end -}}
 {{- define "grantRowMeta" -}}{{if .ShowApprover}}{{template "approver" .Grant}}{{if .Grant.LastUsedAt}} · {{end}}{{end}}{{if .Grant.LastUsedAt}}Last used {{.Grant.LastUsedAt}}{{end}}{{- end -}}
 {{- define "revokeButton" -}}
 <form class="revoke-form" method="post" action="/revoke/grant"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="authority_id" value="{{.Grant.AuthorityID}}"><input type="hidden" name="grant_id" value="{{.Grant.GrantID}}"><button class="revoke-x" type="submit" aria-label="{{.Grant.RevokeLabel}}" title="{{.Grant.RevokeLabel}}">{{revokeIcon}}</button></form>
@@ -476,7 +477,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
       </ul>
     </div>
     {{end}}
-  {{range $repo.RepoRights}}{{if .CanApprovePR}}<div class="permission-footnote"><span class="term warning-text">Can approve pull requests.</span></div>{{end}}{{end}}
+  {{range $repo.RepoRights}}{{if .CanApprovePR}}<div class="permission-footnote"><span class="term warning-text">Can approve pull requests.</span></div>{{break}}{{end}}{{end}}
   </li>
   {{else}}
   {{$aside := $list.RowAside .Row.Term .Row.Grant}}

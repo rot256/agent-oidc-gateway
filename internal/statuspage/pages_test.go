@@ -1758,7 +1758,7 @@ func TestSessionsHoistingDifferingRows(t *testing.T) {
 		t.Errorf("agent C body missing shared expiry:\n%s", bodyC)
 	}
 	if !strings.Contains(bodyC, `<span class="row-meta">Approved by <code><bdi>bob</bdi></code></span>`) ||
-		!strings.Contains(bodyC, `<span class="row-meta">Auto-Approved</span>`) {
+		!strings.Contains(bodyC, `<span class="auto-approved">Auto-Approved</span>`) {
 		t.Errorf("agent C differing approvers missing inline:\n%s", bodyC)
 	}
 
@@ -2165,4 +2165,24 @@ func TestReviewAgentsProjects(t *testing.T) {
 	svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{Sessions: []credservice.SessionView{{ID: "auth-1", PrincipalID: "pid-1", Identity: id, AuthorityExpires: base.Add(12 * time.Hour), Grants: gs}}}}
 	page := renderTestUI(t, svc, nil)(http.MethodGet, "/", nil)
 	expectPage(t, page, http.StatusOK, []string{"GitHub Projects:Read", "GitHub Projects:Write", "acme/1", "acme/2", "Revoke GitHub Projects:Read acme/1", "Revoke GitHub Projects:Write acme/2"}, nil)
+}
+
+func TestPRApprovalWarningOncePerRepository(t *testing.T) {
+	list := permissionListView{}
+	for _, repo := range []string{"acme/widgets", "acme/tools"} {
+		right := repoRightItem{CanApprovePR: true, Badge: rightBadge{Label: "PR:Write"}}
+		list.Entries = append(list.Entries, permissionEntry{Repo: &repoPermissionGroup{
+			Name: repo, RepoRights: []repoRightItem{right, right}, DetailedRepoRights: true,
+		}})
+	}
+	var out bytes.Buffer
+	if err := sessionsTemplate.ExecuteTemplate(&out, "permissionList", list); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(out.String(), prApprovalWarning); got != 2 {
+		t.Fatalf("got %d warnings for two repositories, want 2", got)
+	}
+	if got := strings.Count(out.String(), "PR:Write"); got != 4 {
+		t.Fatalf("got %d visible grants, want 4", got)
+	}
 }
