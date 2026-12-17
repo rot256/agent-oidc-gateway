@@ -50,6 +50,8 @@ type pageData struct {
 	CanViewSessions bool
 	Navigation      string
 	Script          string
+	ResultIcon      string
+	PendingApproval bool
 }
 
 type errorViewData struct {
@@ -495,14 +497,9 @@ func newPermissionRow(pair grants.Pair, repoName string, scope []grants.Pair) (p
 }
 
 type intentApproveView struct {
-	IntentID         string
-	Text             string
-	ReplacesIntentID string
-
-	CurrentLines  []intentDiffLine
-	ProposedLines []intentDiffLine
-
-	Term grantTerm
+	Text         string
+	ReplacesText string
+	Term         grantTerm
 }
 
 type approveViewData struct {
@@ -587,17 +584,11 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 		term := grantTerm{
 			Lifetime: grantLifetime("", view.Intent.Lifetime, view.Intent.Refresh, view.Intent.MaxLifetime),
 		}
-		iv := &intentApproveView{
-			IntentID:         view.Intent.IntentID,
-			Text:             view.Intent.Text,
-			ReplacesIntentID: view.Intent.ReplacesIntentID,
-
-			Term: term,
+		data.Intent = &intentApproveView{
+			Text:         view.Intent.Text,
+			ReplacesText: view.Intent.ReplacesText,
+			Term:         term,
 		}
-		if view.Intent.ReplacesIntentID != "" {
-			iv.CurrentLines, iv.ProposedLines = computeIntentSideDiff(view.Intent.ReplacesText, view.Intent.Text)
-		}
-		data.Intent = iv
 	}
 	if len(view.Pairs) == 0 {
 		data.CanDecide = view.State == credservice.RequestPending
@@ -1096,6 +1087,7 @@ func (h *Handler) writeReview(w http.ResponseWriter, r *http.Request, sess *uiSe
 	if ok {
 		page.NextPath = h.sanitizeNextPath("/approve/" + data.View.RequestID)
 		if data.View.State == credservice.RequestPending {
+			page.PendingApproval = true
 			page.Script = countdownAssetURL
 			if data.View.RequestID != "" {
 				data.RefreshURL = "/approve/" + url.PathEscape(data.View.RequestID)
@@ -1117,8 +1109,11 @@ func (h *Handler) writeReview(w http.ResponseWriter, r *http.Request, sess *uiSe
 					data.RemainingSeconds = int((remaining + time.Second - 1) / time.Second)
 				}
 			}
-		} else if data.CloseTab {
-			page.Script = countdownAssetURL
+		} else if data.View.State == credservice.RequestApproved || data.View.State == credservice.RequestDeclined {
+			page.ResultIcon = string(data.View.State)
+			if data.CloseTab {
+				page.Script = countdownAssetURL
+			}
 		}
 		if op, ok := h.svc.(operatorService); ok {
 			data.Permissions.applyLabels(op)

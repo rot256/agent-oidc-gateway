@@ -206,6 +206,7 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 		CredentialGroups: map[string][]string{"stored": {"token:redeem", "token:delete"}},
 		Access:           map[string]*config.AccessEntry{"stored": {Principals: []string{"user:alice"}}},
 	}
+	cfg.Tokenize.EncryptionKey = enrolled.TokenizeKey
 
 	var logBuf bytes.Buffer
 	audit := auditlog.New(&logBuf, 128)

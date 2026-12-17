@@ -18,6 +18,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 // TestGenerateAgentsPreviews writes standalone collapsed and expanded HTML
@@ -260,6 +261,7 @@ func TestGenerateOperatorPreviews(t *testing.T) {
 	svc := &reviewRenderService{view: view}
 	svc.snapshot.Clients = []config.ClientSummary{{Name: "test-agent"}}
 	svc.snapshot.Credentials = []cfgval.CredentialSummary{{Name: "GitHub", Type: "App key"}}
+	svc.snapshot.Secrets = []secretpolicy.SecretSummary{{Name: "example-service", Destinations: []string{"https://api.example.com"}}}
 	svc.snapshot.Boxes = []sshpolicy.BoxSummary{{Name: "build", Host: "build.example.net", Accounts: []string{"agent"}}}
 	svc.stored = []credservice.StoredSecretView{{Ref: "bxref:stored/0123456789abcdef0123456789abcdef", Description: "Development API key", CreatorID: "sha256:example"}}
 	log := auditlog.New(io.Discard, 20)
@@ -287,6 +289,13 @@ func TestGenerateOperatorPreviews(t *testing.T) {
 	intent := &credservice.ApproveIntentView{IntentID: "int_hidden", Text: "Fix the flaky tests in acme/widgets. Read the CI logs and open a pull request.", Lifetime: 8 * time.Hour, Refresh: true}
 	svc.view.Intent = intent
 	get("Intent", path)
+	svc.view.State = credservice.RequestApproved
+	svc.view.ApprovedGrantsActive = true
+	get("Approved", path)
+	svc.view.State = credservice.RequestDeclined
+	svc.view.ApprovedGrantsActive = false
+	get("Declined", path)
+	svc.view.State = credservice.RequestPending
 	for _, p := range []grants.Pair{{Permission: "github:contents:read", Target: repo}, {Permission: "github:pull-requests:write", Target: repo}, {Permission: "github:contents:write", Target: branch}} {
 		svc.view.Pairs = append(svc.view.Pairs, p)
 		svc.view.PairViews = append(svc.view.PairViews, credservice.ApprovePairView{Pair: p, RepoFullName: "acme/widgets", RepoID: 101, AccessDuration: 12 * time.Hour, Refresh: true})

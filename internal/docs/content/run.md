@@ -55,6 +55,18 @@ Send the local token in the configured header. For Cloudflare, use
 the `Authorization` header. The relay supplies its own CA. Set `BX_CA_FILE`
 only to add extra roots from an absolute PEM file path.
 
+For example, with a secret named `openai-api-key` configured for the OpenAI API,
+a Python program using `OpenAI()` can read its settings from the environment.
+
+```sh
+OPENAI_API_KEY=bxref:token/openai-api-key@https://api.openai.com \
+  bx run sh -c '
+    export OPENAI_BASE_URL="$OPENAI_API_KEY_BX_URL/v1"
+    export SSL_CERT_FILE="$OPENAI_API_KEY_BX_CA_FILE"
+    exec python app.py
+  '
+```
+
 ## Raw secret references
 
 With an approved [raw grant](/gw/v1/docs/raw), set the variable to

@@ -752,7 +752,7 @@ func exerciseApproval(t *testing.T, f lifecycle, ui, agent *http.Client, identit
 		t.Fatalf("approval page unexpectedly leaked fingerprint %q", spki)
 	}
 	approve = loadForm(t, ui, result.URL, path+"/continue")
-	checkPage(submitForm(t, ui, f.uiOrigin, approve, http.StatusOK), "Access Approved", "View active agents")
+	checkPage(submitForm(t, ui, f.uiOrigin, approve, http.StatusOK), "Access Approved", identity.Name)
 	revoke := loadForm(t, ui, f.uiOrigin, "/revoke/identity")
 	checkPage(submitForm(t, ui, f.uiOrigin, revoke, http.StatusOK), "No agents currently have active access or pending requests.")
 	resp, err = agent.Get(f.agentOrigin + "/gw/v1/capabilities")

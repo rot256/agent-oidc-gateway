@@ -405,7 +405,7 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID, actor strin
 	for i := range pairViews {
 		if t := pairViews[i].Pair.Target; t.Kind == grants.TargetStoredSecret {
 			if sec := c.stored[t.Secret]; sec != nil {
-				pairViews[i].StoredBy, pairViews[i].StoredDescription = sec.creator.Name(), sec.description
+				pairViews[i].StoredBy, pairViews[i].StoredDescription = sec.creatorName, sec.description
 			} else {
 				pairViews[i].StoredGone = true
 			}

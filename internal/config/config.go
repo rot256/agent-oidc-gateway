@@ -481,5 +481,17 @@ func (c *Config) CredentialSummaries() []cfgval.CredentialSummary {
 	return out
 }
 
+// TokenizeConfig controls storage and the initial grants issued by bx tokenize.
+type TokenizeConfig struct {
+	EncryptionKey secret.String  `yaml:"encryption-key,omitempty"`
+	Lifetimes     LifetimeBounds `yaml:"lifetimes,omitempty"`
+}
+
+// StorageKey preserves internal whitespace, including in multiline keys.
+// A missing or blank key disables new tokenization.
+func (t TokenizeConfig) StorageKey() secret.String {
+	return secret.New(strings.TrimSpace(t.EncryptionKey.Reveal()))
+}
+
 // SourceDigest binds durable approvals to the configuration that issued them.
 func (c *Config) SourceDigest() [32]byte { return c.sourceDigest }

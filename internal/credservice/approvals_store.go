@@ -52,7 +52,7 @@ type savedIntent struct {
 }
 
 func (g *grantState) manual() bool {
-	return g.standing == nil && !g.revoked && !g.autoApproved && g.autoIntentID == "" && !g.storedCreator && g.approvedBy != "" && len(g.pairs) == 1 && g.pairs[0].Target.Kind != grants.TargetStoredSecret
+	return g.standing == nil && !g.revoked && !g.autoApproved && g.autoIntentID == "" && !g.storedCreator && g.approvedBy != "" && len(g.pairs) == 1
 }
 
 func (c *memoryCore) snapshotLocked() []savedSession {
@@ -169,6 +169,10 @@ func (c *memoryCore) restoreGrantLocked(s *sessionState, v savedGrant, now time.
 		g.lastUsedAt.record(v.Used)
 	}
 	switch v.Pair.Target.Kind {
+	case grants.TargetStoredSecret:
+		if c.stored[v.Pair.Target.Secret] == nil {
+			return
+		}
 	case grants.TargetRepo, grants.TargetRepoBranch, grants.TargetRepoTag:
 		slug := repoSlug(v.Pair)
 		if v.RepoID <= 0 {
@@ -227,20 +231,36 @@ func (c *memoryCore) flushApprovalsLocked() {
 }
 
 func (a *approvalStore) write(rows []savedSession, digest [32]byte) error {
-	dir := filepath.Dir(a.path)
-	if len(rows) == 0 {
-		if err := os.Remove(a.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	} else {
+	var data []byte
+	if len(rows) != 0 {
 		plain, err := json.Marshal(rows)
 		if err != nil {
 			return err
 		}
-		data := a.seal.Seal(nil, nil, plain, digest[:])
-		f, err := os.CreateTemp(dir, ".approvals-*")
+		defer clear(plain)
+		data = a.seal.Seal(nil, nil, plain, digest[:])
+	}
+	_, err := replaceSnapshot(a.path, data)
+	return err
+}
+
+// replaceSnapshot commits a ciphertext file (nil removes it). Once renamed,
+// the new contents are visible even if the directory sync subsequently fails.
+func replaceSnapshot(path string, data []byte) (changed bool, err error) {
+	dir := filepath.Dir(path)
+	d, err := os.Open(dir)
+	if err != nil {
+		return false, err
+	}
+	defer d.Close()
+	if data == nil {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+	} else {
+		f, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*")
 		if err != nil {
-			return err
+			return false, err
 		}
 		defer os.Remove(f.Name())
 		_, err = f.Write(data)
@@ -251,16 +271,11 @@ func (a *approvalStore) write(rows []savedSession, digest [32]byte) error {
 			err = closeErr
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
-		if err = os.Rename(f.Name(), a.path); err != nil {
-			return err
+		if err := os.Rename(f.Name(), path); err != nil {
+			return false, err
 		}
 	}
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+	return true, d.Sync()
 }

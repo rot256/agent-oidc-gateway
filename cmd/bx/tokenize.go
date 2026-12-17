@@ -24,7 +24,7 @@ func printTokenizeUsage(w io.Writer) {
 	fmt.Fprintln(w, "       bx tokenize --delete <ref>...")
 	fmt.Fprintln(w, "       bx tokenize --delete --all")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Read a secret from stdin, store it in Baxter memory, and print its")
+	fmt.Fprintln(w, "Read a secret from stdin, store it encrypted on Baxter, and print its")
 	fmt.Fprintln(w, "bxref:stored/<id> reference for use with \"bx run\". You get a token:redeem")
 	fmt.Fprintln(w, "and a token:delete grant on it at once; anyone else, and you once those")
 	fmt.Fprintln(w, "grants end, asks with \"bx add token:redeem=<ref>\" (usually a human approves).")
@@ -39,8 +39,8 @@ func printTokenizeUsage(w io.Writer) {
 	fmt.Fprintln(w, "Stdin must be a pipe or file (terminals are refused). One trailing newline")
 	fmt.Fprintln(w, "(\\n or \\r\\n) is stripped; all other bytes are kept verbatim. Each value may be")
 	fmt.Fprintln(w, "up to 64 KiB of UTF-8 without NUL bytes, and an identity may have stored at")
-	fmt.Fprintln(w, "most 64 secrets not yet deleted. A stored secret stays until it is deleted,")
-	fmt.Fprintln(w, "or Baxter restarts or locks.")
+	fmt.Fprintln(w, "most 64 secrets not yet deleted. Values survive a lock or restart.")
+	fmt.Fprintln(w, "Your initial grants end then. Storage requires tokenize.encryption-key.")
 }
 
 func trimSingleTrailingNewline(raw []byte) []byte {

@@ -305,7 +305,7 @@ func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities, emit
 		ids.Close()
 		return nil, ErrClosed
 	}
-	if err := m.enrollment.Activate(enroll.RuntimeConfigFromConfig(cfg), false, func(issuer enroll.Issuer) {
+	if err := m.enrollment.Activate(enroll.RuntimeConfigFromConfig(cfg), false, core.restoreTokenized, func(issuer enroll.Issuer) {
 		core.issuer = issuer
 		m.core = core
 	}); err != nil {

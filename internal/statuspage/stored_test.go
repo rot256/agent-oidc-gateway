@@ -16,7 +16,9 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 const (
@@ -28,6 +30,13 @@ const (
 func storedPageService(t *testing.T) (*credservice.Manager, *http.Request, string) {
 	t.Helper()
 	cfg := testStatusConfig()
+	cfg.Secrets = map[string]secretpolicy.SecretConfig{
+		"example-service": {
+			Value:        secret.New("ConfiguredPageCanary"),
+			Destinations: []string{"https://api.example.com"},
+			Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
+		},
+	}
 	cfg.CredentialGroups["stored"] = []string{"token:redeem", "token:delete"}
 	cfg.Access["stored"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}
 	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 50))
@@ -64,17 +73,19 @@ func storeForPage(t *testing.T, svc *credservice.Manager, peer *http.Request, de
 // Tokenized references and unverified descriptions are visible, values and owners are not.
 func TestStoredSecretsPageListsWithoutValues(t *testing.T) {
 	svc, peer, storer := storedPageService(t)
+	request := renderTestUI(t, svc, auditlog.New(io.Discard, 10))
+	expectPage(t, request(http.MethodGet, "/secrets", nil), http.StatusOK,
+		[]string{"Configured Secrets", "example-service", "Proxy", "Tokenized by Agents", "bx tokenize"},
+		[]string{"No stored secrets.", "ConfiguredPageCanary", "/secrets/delete"})
+
 	ref := storeForPage(t, svc, peer, storedPageDescription)
 	plain := storeForPage(t, svc, peer, "")
-	request := renderTestUI(t, svc, auditlog.New(io.Discard, 10))
 
 	page := request(http.MethodGet, "/secrets", nil)
 	expectPage(t, page, http.StatusOK, []string{
 		`aria-current="page">Credentials</a>`, "Tokenized", ref, plain, "not checked", "<q><bdi>" + html.EscapeString(storedPageDescription) + "</bdi></q>", "No description", "Never", `action="/secrets/delete"`, `name="ref" value="` + ref + `"`,
-	}, []string{storedPageValue, "<script>", ">" + storer + "<", "Delete All", "26 bytes", "can redeem"})
-	// An empty Baxter says so.
-	empty := renderTestUI(t, &mockLockableService{}, auditlog.New(io.Discard, 10))(http.MethodGet, "/secrets", nil)
-	expectPage(t, empty, http.StatusOK, []string{"No stored secrets."}, []string{"Delete All"})
+		"example-service",
+	}, []string{storedPageValue, "ConfiguredPageCanary", "bx tokenize", "<script>", ">" + storer + "<", "Delete All", "26 bytes", "can redeem"})
 }
 
 // Deleting on the page needs a CSRF token and gateway:revoke, ends the

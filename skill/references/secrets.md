@@ -97,10 +97,11 @@ Shell syntax needs an explicit shell: `bx run sh -c '...'`.
   an idle timeout of 30 days, restarted by each use). When they end
   (expiry, `bx rm`, the human revoking them) the secret stays, and you ask
   again with `bx add token:redeem=<ref>` like anyone else.
-- A stored secret stays until someone deletes it with a `token:delete` grant,
-  the human deletes it on Baxter's Stored secrets page, or Baxter
-  restarts or locks. Deleting it ends every grant on it. At most 64 secrets
-  per identity that are not yet deleted.
+- The operator must set `tokenize.encryption-key` to enable storage. Encrypted
+  values survive a lock or restart. Only unexpired human approvals can return.
+  Ask for access again if your initial grants ended. An agent with
+  `token:delete` or the human on the Credentials page can delete the secret.
+  Deleting it ends every grant on it. Each identity can store up to 64 secrets.
 
 ## Forwarding refusals
 

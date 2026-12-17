@@ -211,6 +211,7 @@ func signIn(t *testing.T, client *http.Client, baseURL string, auth *stubUIAuth)
 func testStatusConfig() *config.Config {
 	return &config.Config{
 		Instance: "gw1",
+		Tokenize: config.TokenizeConfig{EncryptionKey: enrolled.TokenizeKey},
 		StatusPage: config.StatusPageConfig{
 			Addr:    "127.0.0.1:8444",
 			Cert:    "/tmp/status.crt",
@@ -1509,7 +1510,8 @@ func TestLoginCSRFFaviconAndReuseHardening(t *testing.T) {
 	}
 
 	// Browser icon fetches are served without a session and set no cookies.
-	for _, p := range []string{"/favicon.ico", "/apple-touch-icon.png", "/static/icon.svg", "/static/icon-dark.svg"} {
+	for _, p := range []string{"/favicon.ico", "/apple-touch-icon.png", "/static/icon.svg", "/static/icon-dark.svg",
+		"/static/approved.svg", "/static/approved-dark.svg", "/static/declined.svg", "/static/declined-dark.svg"} {
 		resp, err := client.Get(ts.URL + p)
 		if err != nil {
 			t.Fatalf("GET %s: %v", p, err)

@@ -2,51 +2,41 @@ package statuspage
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
-// TestApprovedHeadingIsGreen checks that only an approved request marks its
-// heading as approved, and that the stylesheet colours that heading with the
-// success colour.
-func TestApprovedHeadingIsGreen(t *testing.T) {
-	if !strings.Contains(statusCSS, ".page-heading.approved h1 { color: var(--success); }") {
-		t.Error("style.css does not colour the approved heading with --success")
-	}
-	pair := grants.Pair{Permission: "sign:commit"}
+func TestApprovalResultMarks(t *testing.T) {
 	svc := &reviewRenderService{view: credservice.ApprovePageView{
 		RequestID:    "deadbeef",
 		RequestNonce: "11223344",
 		ExpiresIn:    10 * time.Minute,
 		Identity:     testReviewIdentity(),
 		Terms:        "abcd",
-		Pairs:        []grants.Pair{pair},
-		PairViews:    []credservice.ApprovePairView{{Pair: pair, AccessDuration: time.Hour}},
+		Intent:       &credservice.ApproveIntentView{IntentID: "test-intent", Text: "Fix the flaky tests in acme/widgets.", Lifetime: time.Hour},
 	}}
 	request := renderTestUI(t, svc, nil)
-	for _, tc := range []struct {
-		state    credservice.RequestState
-		approved bool
-	}{
-		{credservice.RequestPending, false},
-		{credservice.RequestApproved, true},
-		{credservice.RequestDeclined, false},
-		{credservice.RequestExpired, false},
-		{credservice.RequestCanceled, false},
+	for _, state := range []credservice.RequestState{
+		credservice.RequestPending, credservice.RequestApproved, credservice.RequestDeclined,
+		credservice.RequestExpired, credservice.RequestCanceled,
 	} {
-		t.Run(string(tc.state), func(t *testing.T) {
-			svc.view.State = tc.state
+		t.Run(string(state), func(t *testing.T) {
+			svc.view.State = state
+			svc.view.ApprovedGrantsActive = state == credservice.RequestApproved
 			page := request(http.MethodGet, "/approve/deadbeef", nil)
-			marker := `<div class="page-heading approved">`
-			if tc.approved {
-				expectPage(t, page, http.StatusOK, []string{marker + "\n    <h1>Access Approved</h1>"}, nil)
-			} else {
-				expectPage(t, page, http.StatusOK, nil, []string{marker})
+			var want []string
+			absent := []string{"This intent is active", "No intent was activated", "View active agents"}
+			for _, mark := range []string{"approved", "declined"} {
+				asset := "/static/" + mark
+				if string(state) == mark {
+					want = append(want, asset+".svg?v=", asset+"-dark.svg?v=")
+				} else {
+					absent = append(absent, asset+".svg", asset+"-dark.svg")
+				}
 			}
+			expectPage(t, page, http.StatusOK, want, absent)
 		})
 	}
 }

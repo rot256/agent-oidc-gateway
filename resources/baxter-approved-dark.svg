@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="60 -39 1162 1162" role="img" aria-label="Baxter winking with a key">
+  <defs>
+    <path id="ears" d="M455 242 C401 182 359 107 292 160 L181 284 Q113 359 178 489 L208 543 L217 500 Q235 555 290 577 L352 513 L903 430 L963 347 Q997 394 1032 409 Q1076 361 1085 231 Q1094 153 1010 128 Q933 105 858 66 Q797 29 757 99 L689 191 Q634 134 540 190 L555 165 Q494 165 455 242Z"/>
+    <path id="head" d="M278 555 Q283 369 451 274 Q515 220 549 211 Q610 155 689 190 Q877 220 922 468 L936 636 L351 756 L291 638Z"/>
+    <path id="edge" d="M283 526 Q263 607 344 757 M911 422 Q935 480 935 548"/>
+  </defs>
+  <g fill="#fff" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">
+    <use href="#ears" stroke-width="84"/>
+    <use href="#head" stroke-width="52"/>
+    <use href="#edge" stroke-width="78" fill="none"/>
+  </g>
+  <g stroke="#000" stroke-width="32" stroke-linejoin="round" stroke-linecap="round">
+    <use href="#ears" fill="#000"/>
+    <path fill="#fff" stroke="none" d="M266 506 Q255 321 313 213 Q332 191 384 285 Q306 292 266 506Z M791 175 Q803 87 922 244 Q849 185 791 175Z"/>
+    <use href="#head" fill="#000" stroke="none"/>
+    <use href="#edge" fill="none" stroke-width="26"/>
+    <path fill="#fff" stroke="none" d="M315 509 Q293 416 397 378 L331 379 Q374 320 447 350 L407 320 Q518 278 564 421 Q526 386 481 399 L500 424 Q409 412 315 509Z M654 372 Q642 241 776 232 L739 278 Q837 215 901 289 L847 292 Q917 315 924 392 Q858 341 795 350 L803 382 Q739 337 693 397 L697 357Z"/>
+    <ellipse fill="#000" stroke="#fff" stroke-width="24" cx="474" cy="537" rx="74" ry="76"/>
+    <g stroke="none" fill="#fff">
+      <circle cx="451" cy="506" r="24"/>
+      <circle cx="483" cy="541" r="9"/>
+    </g>
+    <path fill="none" stroke="#fff" stroke-width="32" d="M704 488 Q761 426 832 462"/>
+    <path fill="#fff" fill-rule="evenodd" stroke-width="29" transform="rotate(-8 692 825)" d="M372 780 H1114 C1176 780 1176 880 1114 880 V948 Q1114 968 1094 968 H1070 Q1050 968 1050 948 V886 H996 V948 Q996 968 976 968 H953 Q934 968 934 948 V883 H372 A132 132 0 1 1 372 780Z M184 831 A66 66 0 1 0 316 831 A66 66 0 1 0 184 831Z"/>
+    <path fill="#fff" stroke-width="32" d="M670 619 Q761 485 960 559 L922 579 Q1036 613 1050 756 L1003 714 Q1004 774 948 819 Q942 769 890 752 Q920 808 861 842 Q854 788 776 764 Q791 800 831 817 Q742 834 693 777 Q663 841 554 825 L589 789 Q506 801 492 856 L478 805 Q437 830 435 880 Q379 845 402 772 L345 809 Q302 711 388 641 L314 670 Q413 543 572 620 Q559 588 510 565 Q593 549 670 619Z"/>
+    <path fill="#000" stroke="none" d="M592 643 Q596 613 665 599 Q759 577 776 623 Q795 673 703 725 L706 773 Q703 797 681 780 L674 731 Q588 709 592 643Z"/>
+    <path fill="#fff" stroke="none" d="M631 649 Q642 624 706 618 Q738 620 694 635 Q631 655 631 649Z"/>
+  </g>
+</svg>

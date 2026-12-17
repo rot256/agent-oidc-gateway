@@ -2,6 +2,29 @@
 
 Complete example configuration files live in [examples/baxter.yaml](../examples/baxter.yaml) and [examples/.sops.yaml](../examples/.sops.yaml).
 
+## Upgrading from v0.5
+
+Upgrade `baxter` and every `bx` together. The agent transport changed, so a
+v0.5 client cannot contact a v0.6 server to receive an upgrade message.
+
+1. Allow UDP from agent hosts to `listen.addr` (port 8443 in the example).
+   Keep `BX_ORIGIN` and `BX_SERVER_CERT` unchanged. The operator HTTPS
+   listener stays on TCP. Retire the old agent TCP and SSH listeners after
+   the switch.
+2. Remove the top-level `ssh` section and `agent.ssh-host`, `agent.ssh-port`
+   and `agent.known-hosts-path` from the configuration. Keep the upstream
+   keys and host pins in `boxes` and `github`, and the separate `signing` key.
+3. Review SSH rules. `ssh:box1:agent` now covers shell and file access.
+   Use `ssh:box1:agent:exec` for commands and shells or
+   `ssh:box1:agent:sftp` for file transfers. Install OpenSSH on agents
+   that use `bx ssh` or `bx scp`.
+4. To use `bx tokenize`, set a unique high-entropy `tokenize.encryption-key`
+   in SOPS before restarting. Existing v0.5 tokenized values live only in
+   memory and disappear at shutdown. A configuration change also invalidates
+   the saved approvals, so plan for fresh approvals.
+5. Install the matching Linux binaries and refresh the agent skill. Unlock
+   Baxter and check connectivity from an agent with `bx status`.
+
 ## 1. Install the binary
 
 Build from source with Go 1.27.5 or newer, as required by `go.mod`.
@@ -145,7 +168,7 @@ install -m 0755 bx /usr/local/bin/bx
 /usr/local/bin/bx skill install "$HOME/.claude/skills/bx-github-ssh-cloud-access"
 ```
 
-Run `bx --version` to verify the installed version (for example `bx v0.5.0`).
+Run `bx --version` to verify the installed version (for example `bx v0.6.0`).
 
 When `bx` is invoked through a symlink whose basename is one of the wrapped tool subcommands (`aws`, `cf`, `gh`, `git`, `hcloud`, `scp`, or `ssh`), it behaves identically to `bx <tool> <args...>`. Create those links during global installation in a dedicated wrapper directory placed earlier in `PATH` than the native tool directories, using plain `ln -s` (without `-f`) so existing native binaries in `/usr/local/bin` or `/usr/bin` are never overwritten:
 
@@ -388,7 +411,7 @@ journalctl -u baxter.service -f
 | Baxter | Hetzner API | TCP `443` (HTTPS) | Proxied Hetzner Cloud/Storage operations |
 | Baxter | Configured `deciders.*.endpoint` (defaults: `api.typesafe.ai`, `api.openai.com`) | TCP `443` (HTTPS) | Automatic decisions for rules whose `approvers` include `auto` |
 | Baxter | Configured `secrets.*.destinations` | TCP `443` (HTTPS) | Forwarded secret requests (`/fwd/`) |
-| Baxter | Configured `boxes.*.host` | TCP `22` (or configured `port`, SSH) | SSH box `exec` sessions |
+| Baxter | Configured `boxes.*.host` | TCP `22` (or configured `port`, SSH) | SSH commands, shells and SFTP |
 
 Block agents from reaching `status-page.addr` and the IdP directly.
 
@@ -424,22 +447,35 @@ bx status   # enrolls first, printing the name Baxter chose
 
 `bx` pins the agent listener's public key using `BX_SERVER_CERT`. Allow UDP from agent hosts to `listen.addr`. Clients and Baxter must both support QUIC. A TCP-only HTTPS reverse proxy cannot forward this traffic.
 
-When upgrading from v0.5, remove the top-level `ssh` section and `agent.ssh-host`, `agent.ssh-port` and `agent.known-hosts-path`. Keep the upstream host keys in `boxes` and `github`, and the separate `signing` key. The owner UI still uses HTTPS over TCP.
-
 Enrolling (`bx init`, or the first command that needs Baxter) generates a local ML-DSA-65 workspace keypair, enrolls via `POST /gw/v1/enroll`, and stores the resulting short-lived client certificate in `BX_DIR` (or `.bx/` when `BX_DIR` is unset). Baxter chooses the agent's name. Subsequent commands authenticate over mTLS and renew automatically through `POST /gw/v1/renew`.
 
 For the full agent-side setup (environment variables, wrapper symlinks, Git signing), see [setup.md](setup.md).
 
 Rotating the bootstrap bearer affects new enrollment only. To retire existing enrollments for a client, advance `clients.<name>.identities-not-before` to at least its durable enrollment watermark. For a CA compromise, rotate to a fresh client CA key and keep the existing name store.
 
-Secrets agents store with `bx tokenize` are bounded to 64 MiB globally, with a per-client cap of `64 MiB / configured_clients` and a per-identity cap of 1 MiB and 64 secrets, counted over the secrets an identity stored that are not yet deleted. Like namespace enrollment shares, per-client shares are admission caps rather than reservations: if a new client is added while existing clients hold more than their new share, the new client may be refused until existing secrets are deleted. Stored secrets do not expire and survive revoking agents; delete unused ones on the owner UI's Stored secrets page (`/secrets`).
+To enable `bx tokenize`, set `tokenize.encryption-key` in the SOPS-encrypted
+config to a unique, high-entropy string. Baxter trims surrounding whitespace.
+Keep internal spaces and line breaks unchanged. An omitted or blank key
+disables new tokenization and leaves any existing file untouched. Restart
+Baxter after adding the key.
+
+Baxter stores encrypted values and metadata in `tokenized.v1` under
+`agent-identity.name-state-dir`. Keep the key, instance name and namespace
+stable while the file exists. A mismatched key or damaged file blocks unlock.
+Restore the original key or recover the file from a trusted copy. Restoring
+an older copy can bring back deleted secrets. To change the key, delete the
+stored secrets with the old key active, restart with the new key and store
+the values again. Ordinary policy changes leave the values intact.
+
+Secrets agents store with `bx tokenize` are bounded to 64 MiB globally, with a per-client cap of `64 MiB / configured_clients` and a per-identity cap of 1 MiB and 64 secrets, counted over the secrets an identity stored that are not yet deleted. Like namespace enrollment shares, per-client shares are admission caps rather than reservations: if a new client is added while existing clients hold more than their new share, the new client may be refused until existing secrets are deleted. Stored secrets survive lock, restart and agent revocation. Delete unused ones on the Credentials page (`/secrets`).
 
 Per-client active session limits (`clients.<name>.max-sessions`, default 128) reserve at least half of each client's slots for identities with approved grants (capping pending-only identities at `max-sessions / 2`) and give zero-grant SSH-only identities a separate bounded pool of `max-sessions`. Once a session enters `max-sessions`, it keeps counting against `max-sessions` until it ends rather than moving into the SSH-only pool.
 
 ## Upgrading from v0.3.x
 
-Go straight to v0.5.0. Upgrade the server and client together. The v0.4
-tags did not produce a published release.
+Apply the earlier migration steps below together with the
+[v0.6 changes](#upgrading-from-v05). The v0.4 tags did not produce a
+published release.
 
 1. Verify the Linux binaries and client archive as described above. Stop the
    old service and back up the encrypted configuration, TLS files, SSH keys,
@@ -479,4 +515,6 @@ tags did not produce a published release.
 Baxter stores human-approved intents and manual grants in an encrypted
 `approvals.v1` file under `agent-identity.name-state-dir`. Changes to the
 decrypted configuration between shutdown and startup, even formatting,
-invalidate the snapshot. Automatic grants and decision caches start empty.
+invalidate the approvals snapshot. Human grants on stored secrets also require
+the reference to exist. Automatic grants, including the creator’s initial
+grants, and decision caches start empty.
