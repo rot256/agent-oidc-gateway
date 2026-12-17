@@ -694,7 +694,7 @@ thead th { font-weight: 500; }
   .decision.approved { background: light-dark(#196239, #a5deb1); }
   .decision.declined { background: light-dark(#952e2b, #ffafa9); }
   .review .decision + .agent-summary { border-top: 0; }
-  .decision-mark { display: none; }
+  .decision-mark, .review:not([data-close-tab]) .decision-subtitle { display: none; }
   .decision .page-heading h1 { color: inherit; font-size: 1.75rem; }
   .bar { padding-block: 0; font-size: 1rem; }
   .bar > .bar-inner { display: none; }

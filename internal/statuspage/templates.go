@@ -563,7 +563,7 @@ const approvePageHTML = `
     <div class="decision-mark" aria-hidden="true">{{template "resultLogo" .}}</div>
     <div>
       <div class="page-heading"><h1>{{.Title}}</h1></div>
-      {{if .CloseTab}}<p>{{if eq .View.State "approved"}}Approved.{{else}}Declined.{{end}} You can close this tab.</p>{{end}}
+      <p class="decision-subtitle">{{if eq .View.State "approved"}}Approved.{{else}}Declined.{{end}} You can close this tab.</p>
       {{if or .Permissions.Entries .Permissions.Capabilities}}
         {{if eq .View.State "approved"}}
           <p>{{if .Intent}}{{if .View.ApprovedGrantsActive}}This intent and these grants are active.{{else}}This intent and grants were approved.{{end}}{{else if .View.ApprovedGrantsActive}}These grants are active.{{else}}Grants were created for the permissions below.{{end}}</p>
