@@ -1437,6 +1437,7 @@ var uiExcludedLogEvents = map[string]string{
 	"approval_decline_denied":             "pending-request discovery channel (§5.2)",
 	"approval_denied":                     "pending-request discovery channel (§5.2)",
 	"audit_events_dropped":                "audit queue overflow diagnostic surfaced via status banner",
+	"auto_decision_detail":                "debug-level decider request and answers, kept for evaluation data (auto_decision already appears on /log)",
 	"aws_template_policy_size_warning":    "startup policy sizing diagnostic",
 	"cloudflare_api_retry":                "background upstream retry diagnostic",
 	"cloudflare_orphan_delete_failed":     "background orphan sweep diagnostic",

@@ -96,12 +96,12 @@ func New(w io.Writer, tailSize int, opts ...Option) *Logger {
 	if tailSize <= 0 {
 		tailSize = 200
 	}
-	o := options{now: time.Now, windowMaxBytes: DefaultWindowMaxBytes}
+	o := options{now: time.Now, windowMaxBytes: DefaultWindowMaxBytes, level: slog.LevelInfo}
 	for _, opt := range opts {
 		opt(&o)
 	}
 	out := &outputWriter{w: w, window: newLineWindow(o.now, o.windowMaxBytes)}
-	handlerOpts := &slog.HandlerOptions{Level: slog.LevelInfo}
+	handlerOpts := &slog.HandlerOptions{Level: o.level}
 	rb := newRingBuffer(tailSize)
 	h := &teeHandler{
 		next:   slog.NewJSONHandler(recordWriter{out: out, keep: true}, handlerOpts),
@@ -235,8 +235,17 @@ func (l *Logger) HTTPServerErrorLogger(server string) *stdlog.Logger {
 	}, "", 0)
 }
 
-// Emit logs a structured audit event at level and returns any sink write error.
+// Enabled reports whether the Logger writes entries at level.
+func (l *Logger) Enabled(level slog.Level) bool {
+	return l.slog.Handler().Enabled(context.Background(), level)
+}
+
+// Emit logs a structured audit event at level and returns any sink write
+// error. An event below the Logger's level is dropped.
 func (l *Logger) Emit(level slog.Level, msg string, args ...any) error {
+	if !l.Enabled(level) {
+		return nil
+	}
 	var pcs [1]uintptr
 	runtime.Callers(2, pcs[:])
 	r := slog.NewRecord(time.Now(), level, msg, pcs[0])
