@@ -19,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
+	"github.com/rot256/agent-oidc-gateway/internal/logtext"
 )
 
 const (
@@ -26,6 +27,10 @@ const (
 
 	// MaxIntentBytes bounds the UTF-8 byte length of an agent intent document.
 	MaxIntentBytes = 16 << 10
+	// maxLoggedIntentBytes bounds the logged form of an intent text. Escaping
+	// expands a byte at most fivefold (a newline is logged as \x0a, itself
+	// escaped in JSON), so every accepted intent is logged whole.
+	maxLoggedIntentBytes = 5 * MaxIntentBytes
 	// DefaultIntentLifetime is the lifetime of an approved intent when omitted.
 	DefaultIntentLifetime = 4 * time.Hour
 	// MaxActiveIntentsPerIdentity is the maximum number of live approved
@@ -281,6 +286,14 @@ type pendingIntent struct {
 	replacesText     string
 	spec             pairGrantSpec
 	ceiling          []config.RuleSummary
+}
+
+// submittedIntentLogArgs returns the audit fields recording a newly submitted
+// intent: its ID and the agent's own text. The text is logged once, when it
+// is submitted, so declined and expired intents are recorded too. Escaping
+// keeps it on one line: a newline is logged as \x0a and a backslash doubled.
+func submittedIntentLogArgs(it *pendingIntent) []any {
+	return []any{"intent", it.intentID, "intent_text", logtext.EscapeHashed(it.text, maxLoggedIntentBytes)}
 }
 
 type intentState struct {

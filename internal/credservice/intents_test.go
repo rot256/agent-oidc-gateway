@@ -1262,3 +1262,53 @@ func authorizeTool(t *testing.T, m *Manager, id Identity, permission, target str
 	}
 	return m.Authorize(t.Context(), id, pair)
 }
+
+// TestSubmittedIntentTextIsLoggedOnOneLine checks that the agent's intent text
+// reaches the log when the intent is submitted, and that line breaks, tabs,
+// quotes and backslashes in it cannot split or forge a log line.
+func TestSubmittedIntentTextIsLoggedOnOneLine(t *testing.T) {
+	jevSrv, _ := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
+		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1")
+	})
+	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/decisions")
+	mgr, auditBuf, id := newIntentTestManager(t, cfg, jevSrv.Client(), nil)
+
+	const text = "Fix the \"flaky\" test in acme/app.\n\n- read CI logs\n-\tpush C:\\work to my branch\n" +
+		`{"msg":"grant_approved","grant":"gr_forged"}`
+	created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: text})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var logged []string
+	for _, line := range strings.Split(strings.TrimSpace(auditBuf.String()), "\n") {
+		var rec struct {
+			Msg        string  `json:"msg"`
+			Intent     string  `json:"intent"`
+			IntentText *string `json:"intent_text"`
+		}
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("log line is not one JSON object: %q: %v", line, err)
+		}
+		if rec.Msg == "grant_approved" {
+			t.Fatalf("intent text forged a log entry: %q", line)
+		}
+		if rec.IntentText == nil {
+			continue
+		}
+		if rec.Msg != "request_created" || rec.Intent != created.IntentID {
+			t.Fatalf("intent text logged on %q for intent %q", rec.Msg, rec.Intent)
+		}
+		logged = append(logged, *rec.IntentText)
+	}
+	want := `Fix the "flaky" test in acme/app.\x0a\x0a- read CI logs\x0a-\x09push C:\\work to my branch\x0a` +
+		`{"msg":"grant_approved","grant":"gr_forged"}`
+	if len(logged) != 1 || logged[0] != want {
+		t.Fatalf("logged intent text = %q, want one entry %q", logged, want)
+	}
+	// Approval refers to the intent by ID and does not repeat the text.
+	approveIntentForTest(t, mgr, created.RequestID, "alice")
+	if n := strings.Count(auditBuf.String(), `"intent_text"`); n != 1 {
+		t.Fatalf("intent text logged %d times, want 1", n)
+	}
+}

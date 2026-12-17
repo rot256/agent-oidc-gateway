@@ -1500,7 +1500,11 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		existing.privateRead = privateRead
 
 		if len(addedManual) > 0 || addedIntent {
-			c.queueInfoLocked("request_updated", "session", s.id, "request", existing.id)
+			args := []any{"session", s.id, "request", existing.id}
+			if addedIntent {
+				args = append(args, submittedIntentLogArgs(existing.intent)...)
+			}
+			c.queueInfoLocked("request_updated", args...)
 		}
 		c.cleanupEvictedIDLocked(recID, now)
 		rec := c.recordAddLocked(req.Identity, recID, entries, existing, now)
@@ -1562,7 +1566,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	rec := c.recordAddLocked(req.Identity, recID, entries, pr, now)
 
 	if pendingIt != nil {
-		c.queueInfoLocked("request_created", "session", s.id, "request", recID, "intent", pendingIt.intentID, "client", s.client)
+		c.queueInfoLocked("request_created", append([]any{"session", s.id, "request", recID, "client", s.client}, submittedIntentLogArgs(pendingIt)...)...)
 	} else {
 		c.queueInfoLocked("request_created", "session", s.id, "request", recID)
 	}
