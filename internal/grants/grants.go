@@ -118,7 +118,7 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 		return sshpolicy.ParseSignPair(permission, rawTarget)
 	}
 
-	if permission == githubpolicy.PermFull {
+	if permission == githubpolicy.PermFull || permission == aws.PermFull {
 		if rawTarget != "" {
 			return Pair{}, fmt.Errorf("%s takes no target", permission)
 		}

@@ -236,14 +236,14 @@ func pairUsage(permission string) string {
 		return permission + "=OWNER/REPO"
 	case githubpolicy.IsProjectPermission(permission):
 		return permission + "=OWNER/NUMBER"
+	case permission == aws.PermFull, permission == githubpolicy.PermFull:
+		return permission + " (no target)"
 	case aws.IsPermission(permission):
 		return permission + "=" + aws.TargetFormat(permission)
 	case permission == sshpolicy.PermSignCommit:
 		return "sign:commit (no target)"
 	case permission == sshpolicy.PermSignTag:
 		return "sign:tag (no target)"
-	case permission == githubpolicy.PermFull:
-		return "github:full (no target)"
 	case permission == logpolicy.PermLogs:
 		return "gateway:logs (no target)"
 	case strings.HasPrefix(permission, "ssh:"):

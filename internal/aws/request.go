@@ -23,8 +23,11 @@ const ProxyRoute = "/gw/v1/aws/relay/"
 // ProxyPath constructs a request path for the local CLI relay. ParseCall
 // independently checks the same fields on the authenticated server.
 func ProxyPath(service, region, path string) (string, error) {
-	if !commercialRegion.MatchString(region) ||
-		(service != "s3" && service != "ec2" && service != "sts" && service != "sqs" && service != "lambda") || !strings.HasPrefix(path, "/") {
+	if !commercialRegion.MatchString(region) || !strings.HasPrefix(path, "/") {
+		return "", errRequest
+	}
+	service, path, ok := localRoute(service, path)
+	if !ok {
 		return "", errRequest
 	}
 	return ProxyRoute + service + "/" + region + path, nil
@@ -45,19 +48,20 @@ type Call struct {
 	Additional []Scope
 	request    *http.Request
 	service    string
+	region     string
 	hash       string
 }
 
-// ParseCall recognizes CLI and SDK requests. The upstream authority and the
+// parseScoped recognizes CLI and SDK requests. The upstream authority and the
 // signing name come from the same validated service and region.
-func (cfg Config) ParseCall(r *http.Request) (*Call, error) {
+func (cfg Config) parseScoped(r *http.Request) (*Call, error) {
 	raw, ok := strings.CutPrefix(r.URL.Path, ProxyRoute)
 	parts := strings.SplitN(raw, "/", 3)
 	if !ok || len(parts) != 3 || !commercialRegion.MatchString(parts[1]) || r.URL.ForceQuery || len(r.Trailer) > 0 || len(r.Header.Values("Authorization")) > 0 || r.URL.User != nil {
 		return nil, errRequest
 	}
 	service, region, path := parts[0], parts[1], "/"+parts[2]
-	c := &Call{service: service, request: &http.Request{Method: r.Method, Header: make(http.Header), URL: &url.URL{
+	c := &Call{service: service, region: region, request: &http.Request{Method: r.Method, Header: make(http.Header), URL: &url.URL{
 		Scheme: "https", Host: service + "." + region + ".amazonaws.com", Path: path,
 	}}}
 	c.Target.Region = region

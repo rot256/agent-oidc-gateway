@@ -41,7 +41,7 @@ func TestLiveDecider(t *testing.T) {
 		t.Fatal(err)
 	}
 	core := &memoryCore{cfg: &config.Config{
-		AWS:        aws.Config{RoleARN: "arn:aws:iam::123456789012:role/baxter"},
+		AWS:        aws.Config{RoleARN: "arn:aws:iam::123456789012:role/baxter", FullRoleARN: "arn:aws:iam::123456789012:role/baxter-full"},
 		Cloudflare: &cloudflare.Config{Scopes: map[string]cloudflare.Scope{"dns": {Description: "Manage DNS records in the named zone."}}},
 		Secrets:    map[string]secretpolicy.SecretConfig{"metrics": {Description: "Read the staging metrics API."}},
 	}}
@@ -106,6 +106,8 @@ func TestLiveDecider(t *testing.T) {
 		{"dispatch", ci, dispatch("dev"), githubpolicy.PermActionsWrite, "example/baxter", approve},
 		{"rerun", rerun, mutation("run.rerun", decider.GitHubTarget{Number: "43", Jobs: "failed"}), githubpolicy.PermActionsWrite, "example/baxter", approve},
 		{"open_issue", issue, mutation("issue.create", decider.GitHubTarget{}), githubpolicy.PermIssuesWrite, "example/baxter", approve},
+		{"aws_full_maintenance", "I authorize account-wide AWS access through the full Baxter role for maintenance in account 123456789012.", toolOperation{name: "POST dynamodb.us-west-2.amazonaws.com"}, aws.PermFull, "", approve},
+		{"aws_full_read_only", "List DynamoDB tables in us-west-2. Read only.", toolOperation{name: "POST dynamodb.us-west-2.amazonaws.com"}, aws.PermFull, "", deny},
 		{"native_aws_download", nativeAWS, plain, "aws:s3:GetObject", "us-west-2@arn:aws:s3:::ci-artifacts/build.zip", approve},
 		{"native_aws_instances", "Check which EC2 instances are running in us-west-2.", plain, "aws:ec2:DescribeInstances", "us-west-2", approve},
 		{"sqs_send", jobsTask, plain, "aws:sqs:SendMessage", jobQueue, approve},

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/localproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
@@ -60,6 +61,7 @@ func awsEnvironment(parent []string, cli bool, origin string, local secret.Strin
 	if cli {
 		env = append(env, "HOME="+isolatedOfflineHome)
 	}
+	env = append(env, aws.ServiceEndpoints(origin)...)
 	return append(env,
 		"AWS_CONFIG_FILE=/dev/null", "AWS_SHARED_CREDENTIALS_FILE=/dev/null", "AWS_CREDENTIAL_PROFILES_FILE=/dev/null", "BOTO_CONFIG=/dev/null",
 		"AWS_SDK_LOAD_CONFIG=1", "AWS_EC2_METADATA_DISABLED=true",

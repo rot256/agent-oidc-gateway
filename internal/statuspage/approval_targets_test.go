@@ -90,6 +90,7 @@ func TestApprovePageRendersEveryTargetKind(t *testing.T) {
 	}{
 		grants.TargetNone: {
 			{"github:full", grants.Target{}, []string{"GitHub:Full", "Dangerous"}},
+			{aws.PermFull, grants.Target{}, []string{"AWS:Full", "Dangerous", aws.FullWarning}},
 			{"sign:commit", grants.Target{}, []string{"Signing:Commit"}},
 			{"sign:tag", grants.Target{}, []string{"Signing:Tag"}},
 			{"gateway:logs", grants.Target{}, []string{"Gateway Logs:Read"}},

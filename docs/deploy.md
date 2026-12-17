@@ -310,6 +310,15 @@ credential chain or the encrypted `aws.access-key-id` and
 actions and resources the deployment needs. `aws.region` selects the STS
 region. Each tool request supplies its own service region.
 
+Optionally set `aws.full-role-arn` to a separate role and include
+`aws:full` in a credential group. Both roles must be in the same account
+when configured together. Full access follows the group's normal standing,
+intent or human approval rules. An approval covers the entire role, including
+operations that Baxter cannot scope individually. Keep permission to issue
+credentials, delegate access or change IAM policies out of this role unless
+you intend to grant it. Ending a Baxter grant cannot recall credentials
+created through AWS APIs.
+
 For example, the `aws-read` group in [the example](../examples/baxter.yaml)
 allows reads under one S3 prefix. Add each action as a separate rule,
 then choose its approvers or automatic decision policy. Baxter uses

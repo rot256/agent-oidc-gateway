@@ -8,7 +8,13 @@ import (
 	"strings"
 )
 
-// Each grant is for a single IAM action, region and (where applicable) ARN.
+const (
+	PermFull    = "aws:full"
+	FullLabel   = "AWS:Full"
+	FullWarning = "Use every AWS operation and resource allowed by the dedicated IAM role for the lifetime of this grant. This can include issuing credentials and changing permissions."
+)
+
+// Each scoped grant covers one IAM action, region and, where applicable, ARN.
 type actionSpec struct {
 	Description string
 	resource    resourceKind
@@ -94,7 +100,7 @@ func Permissions() []string { return slices.Sorted(maps.Keys(actions)) }
 
 func IsPermission(permission string) bool {
 	_, ok := actions[permission]
-	return ok
+	return ok || permission == PermFull
 }
 
 func Description(permission string) string { return actions[permission].Description }

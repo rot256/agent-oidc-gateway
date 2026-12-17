@@ -93,7 +93,23 @@ the same account and region. Existing mappings use the mapping ARN. An
 update that specifies a function also names that destination after a second
 `@`.
 
-### Limits
+### Full role access
+
+An operator can enable `aws:full` for operations beyond the scoped catalog.
+This permission takes no target. It covers the whole dedicated role, including
+any credential issuance allowed by IAM. Baxter keeps the signing session on
+the server and reuses it for this agent's grant. A scoped call uses its own
+role when authorized. A scoped refusal can use existing full access or
+standing access. It never triggers a broader intent decision or retries
+an AWS denial with a different role.
+
+The full role supports standard SigV4 requests to commercial AWS endpoints
+in the pinned SDK catalog. Custom hosts, endpoint discovery, SigV4a,
+and event streams are outside this support. Requests other than streamed
+S3 uploads are limited to 70 MiB. Service-specific responses and headers
+may require additional support.
+
+### Scoped limits
 
 Baxter supports commercial AWS regions, EC2 and STS Query API requests,
 path-style S3 requests, SQS JSON and Lambda REST requests. Targets are limited to 512 bytes. Object keys
@@ -120,5 +136,5 @@ The CLI or SDK connects to a temporary loopback endpoint. Its local session
 value authenticates only to that invocation of `bx`. The client removes local
 authentication before forwarding the request over mutual TLS to Baxter.
 Baxter determines the action and resource, checks access, signs the request
-with a scoped role session and streams the response back. AWS credentials
+with the selected role session and streams the response back. AWS credentials
 stay on the server. Ending the grant stops further requests under it.

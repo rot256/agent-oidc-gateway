@@ -1490,6 +1490,10 @@ func PermissionCapabilities(awsConfigured bool, cf *cloudflare.Capability) []gra
 		hetznerpolicy.PermissionCapabilities(),
 	)
 	if awsConfigured {
+		perms = append(perms, grantval.PermissionCapability{
+			Permission: aws.PermFull, Label: aws.FullLabel, Dangerous: true,
+			Description: aws.FullWarning, TargetKind: grantval.CapabilityTargetKindNone,
+		})
 		for _, permission := range aws.Permissions() {
 			format, syntax := aws.TargetShape(permission)
 			perms = append(perms, grantval.PermissionCapability{
@@ -1570,9 +1574,9 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 	if cfCap != nil {
 		res.Cloudflare = cfCap
 	}
-	res.Permissions = PermissionCapabilities(c.cfg.AWS.RoleARN != "", res.Cloudflare)
+	res.Permissions = PermissionCapabilities(c.cfg.AWS.Enabled(), res.Cloudflare)
 	visibleAWS := make(map[string]bool)
-	if c.cfg.AWS.RoleARN != "" {
+	if c.cfg.AWS.Enabled() {
 		for _, rule := range c.cfg.PolicyRules(p.Client()) {
 			visibleAWS[rule.Permission] = true
 		}
@@ -1581,7 +1585,7 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 		}
 	}
 	res.Permissions = slices.DeleteFunc(res.Permissions, func(cap grantval.PermissionCapability) bool {
-		return aws.IsPermission(cap.Permission) && !visibleAWS[cap.Permission]
+		return aws.IsPermission(cap.Permission) && (c.cfg.AWS.RoleFor(cap.Permission) == "" || !visibleAWS[cap.Permission])
 	})
 	res.BranchPrefix = identity.principal().BranchPrefix().String()
 	res.Capabilities = describeVisibleCapabilities(visibleCaps)

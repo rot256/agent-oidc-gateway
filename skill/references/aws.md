@@ -58,6 +58,24 @@ execution role needs separate `aws:iam:PassRole` access on the exact role.
 To create a mapping, name both the source and the destination with
 `REGION@SOURCE-ARN@FUNCTION-ARN`. See `bx docs aws`.
 
+| Target | Permissions |
+| --- | --- |
+| Region | `aws:sqs:ListQueues`, `aws:lambda:ListFunctions`, `aws:lambda:ListEventSourceMappings` |
+| Queue | `aws:sqs:GetQueueUrl`, `aws:sqs:GetQueueAttributes`, `aws:sqs:ListDeadLetterSourceQueues` |
+| Queue | `aws:sqs:ListQueueTags`, `aws:sqs:SendMessage`, `aws:sqs:ReceiveMessage` |
+| Queue | `aws:sqs:ChangeMessageVisibility`, `aws:sqs:DeleteMessage`, `aws:sqs:CreateQueue` |
+| Queue | `aws:sqs:SetQueueAttributes`, `aws:sqs:PurgeQueue`, `aws:sqs:DeleteQueue` |
+| Queue | `aws:sqs:TagQueue`, `aws:sqs:UntagQueue`, `aws:sqs:AddPermission` |
+| Queue | `aws:sqs:RemovePermission` |
+| Function | `aws:lambda:GetFunction`, `aws:lambda:GetFunctionConfiguration`, `aws:lambda:InvokeFunction` |
+| Function | `aws:lambda:CreateFunction`, `aws:lambda:UpdateFunctionCode`, `aws:lambda:UpdateFunctionConfiguration` |
+| Function | `aws:lambda:DeleteFunction`, `aws:lambda:ListVersionsByFunction`, `aws:lambda:PublishVersion` |
+| Function | `aws:lambda:ListAliases`, `aws:lambda:GetAlias`, `aws:lambda:CreateAlias` |
+| Function | `aws:lambda:UpdateAlias`, `aws:lambda:DeleteAlias` |
+| Mapping | `aws:lambda:GetEventSourceMapping`, `aws:lambda:UpdateEventSourceMapping`, `aws:lambda:DeleteEventSourceMapping` |
+| Source and function | `aws:lambda:CreateEventSourceMapping` |
+| Function or mapping | `aws:lambda:ListTags`, `aws:lambda:TagResource`, `aws:lambda:UntagResource` |
+
 ## Scripts
 
 An SDK calls AWS directly, so the CLI symlink has no effect on it. Run the
@@ -66,4 +84,5 @@ SDK must honor `AWS_ENDPOINT_URL` and `AWS_CA_BUNDLE`. Keep the endpoint,
 CA and identity settings supplied by `bx`. The values in the child process
 work only with its private relay. AWS credentials stay on Baxter.
 
-Unsupported operations and options fail. See `bx docs aws` for limits.
+For calls outside the scoped catalog, the operator can configure `aws:full`.
+It covers the entire dedicated IAM role and takes no target. See `bx docs aws` for limits.

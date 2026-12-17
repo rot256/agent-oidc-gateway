@@ -138,8 +138,8 @@ func pairWarnings(row permissionRow) []permissionWarning {
 			Class:  "warning-text",
 		})
 	}
-	if row.GitHubToken {
-		out = append(out, permissionWarning{Suffix: row.GitHubTokenWarning, Class: "danger-text", SkipWithTip: true})
+	if row.FullAccessWarning != "" {
+		out = append(out, permissionWarning{Suffix: row.FullAccessWarning, Class: "danger-text", SkipWithTip: true})
 	} else if !row.Raw && row.Dangerous && !row.DefaultBranch.IsDefault() {
 		out = append(out, permissionWarning{
 			Target: row.Target,

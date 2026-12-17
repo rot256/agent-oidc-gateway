@@ -48,6 +48,12 @@ func (l *SigningLease) policy(until time.Time) string {
 			operator: {key: value},
 		}})
 	}
+	if l.scope.Permission == PermFull {
+		p.Statement = append(p.Statement, statement{Effect: "Allow", Action: "*", Resource: "*"})
+		denyUnless("*", "DateGreaterThanEquals", "aws:CurrentTime", until.UTC().Format(time.RFC3339))
+		encoded, _ := json.Marshal(p)
+		return string(encoded)
+	}
 	p.Statement = append(p.Statement, statement{Effect: "Deny", NotAction: names, Resource: "*"})
 	denyUnless("*", "StringNotEquals", "aws:RequestedRegion", l.scope.Target.Region)
 	denyUnless("*", "DateGreaterThanEquals", "aws:CurrentTime", until.UTC().Format(time.RFC3339))
@@ -75,7 +81,7 @@ func (l *SigningLease) policy(until time.Time) string {
 // Sign signs one validated request. Even if the grant ends sooner than the
 // minimum STS duration, its policy carries the earlier cutoff.
 func (l *SigningLease) Sign(ctx context.Context, v *Signer, c *Call, deadline time.Time) error {
-	if c.Scope != l.scope || !slices.Equal(c.Additional, l.additional) || c.request == nil || v.cfg.RoleARN == "" {
+	if c.Scope != l.scope || !slices.Equal(c.Additional, l.additional) || c.request == nil || v.cfg.RoleFor(c.Permission) == "" {
 		return errSigning
 	}
 	select {
@@ -102,7 +108,7 @@ func (l *SigningLease) Sign(ctx context.Context, v *Signer, c *Call, deadline ti
 			return errSigning
 		}
 		result, err := client.AssumeRole(attempt, &sts.AssumeRoleInput{
-			RoleArn: sdk.String(v.cfg.RoleARN), RoleSessionName: sdk.String(roleSessionName(l.grant)),
+			RoleArn: sdk.String(v.cfg.RoleFor(c.Permission)), RoleSessionName: sdk.String(roleSessionName(l.grant)),
 			SourceIdentity: sdk.String(sourceIdentity(l.grant)), Policy: sdk.String(policy),
 			DurationSeconds: sdk.Int32(int32(minDurationSeconds)),
 		})
@@ -117,7 +123,7 @@ func (l *SigningLease) Sign(ctx context.Context, v *Signer, c *Call, deadline ti
 	if !now.Before(l.until) || ctx.Err() != nil {
 		return errSigning
 	}
-	if err := v4.NewSigner().SignHTTP(ctx, l.cached, c.request, c.hash, c.service, c.Target.Region, now, func(o *v4.SignerOptions) {
+	if err := v4.NewSigner().SignHTTP(ctx, l.cached, c.request, c.hash, c.service, c.region, now, func(o *v4.SignerOptions) {
 		o.DisableURIPathEscaping = c.service == "s3"
 	}); err != nil {
 		return errSigning

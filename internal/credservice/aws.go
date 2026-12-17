@@ -25,7 +25,7 @@ func (m *Manager) AWSOperation(transport http.RoundTripper) AgentOperation {
 		c.mu.RLock()
 		cfg, signer := c.cfg.AWS, c.awsSigner
 		c.mu.RUnlock()
-		if cfg.RoleARN == "" {
+		if !cfg.Enabled() {
 			return aws.WriteProxyError(w, service, http.StatusForbidden, "AWS access is not configured.")
 		}
 		call, err := cfg.ParseCall(r)
@@ -47,7 +47,20 @@ func (m *Manager) AWSOperation(transport http.RoundTripper) AgentOperation {
 		}()
 		for _, s := range append([]aws.Scope{call.Scope}, call.Additional...) {
 			pair := grants.Pair{Permission: s.Permission, Target: grants.Target{Kind: grants.TargetAWS, AWS: s.Target}}
+			if s.Permission == aws.PermFull {
+				pair = grants.Pair{Permission: aws.PermFull}
+				ctx = context.WithValue(ctx, toolOperationKey{}, toolOperation{name: call.Operation()})
+			}
 			auth, err := c.Authorize(ctx, identity, pair)
+			if err != nil && cfg.FullRoleARN != "" && s.Permission != aws.PermFull {
+				// A scoped refusal must never initiate a broader automatic decision.
+				full := grants.Pair{Permission: aws.PermFull}
+				if existing, e := c.Authorize(WithoutAutoDecide(ctx), identity, full); e == nil {
+					call.UseFull()
+					uses = []awsUse{{full, existing}}
+					break
+				}
+			}
 			uses = append(uses, awsUse{pair, auth})
 			if err != nil {
 				msg := "Baxter denied this AWS operation."
@@ -58,8 +71,10 @@ func (m *Manager) AWSOperation(transport http.RoundTripper) AgentOperation {
 				}
 				return aws.WriteProxyError(w, service, http.StatusForbidden, msg)
 			}
+		}
+		for _, use := range uses {
 			var cancel context.CancelFunc
-			ctx, cancel = auth.BindContext(ctx)
+			ctx, cancel = use.auth.BindContext(ctx)
 			defer cancel()
 		}
 		if err := c.signAWSCall(ctx, identity, signer, uses, call); err != nil {

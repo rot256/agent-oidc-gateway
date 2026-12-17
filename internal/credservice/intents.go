@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/decider"
@@ -1199,6 +1200,10 @@ func (c *memoryCore) buildDeciderInputLocked(it *intentState, ps pairWithSpec, a
 		target = t.Owner + "/" + t.Repo
 	case grants.TargetAWS:
 		target = c.cfg.AWS.Account()
+	case grants.TargetNone:
+		if ps.pair.Permission == aws.PermFull {
+			target = c.cfg.AWS.FullRoleARN
+		}
 	}
 	operation := ps.operation.name
 	if operation == "" {

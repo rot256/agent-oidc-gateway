@@ -641,7 +641,7 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		}
 		return CredentialRule{Raw: raw, Permission: perm}, nil
 
-	case perm == logpolicy.PermLogs, perm == githubpolicy.PermFull, secretpolicy.IsStoredPermission(perm):
+	case perm == logpolicy.PermLogs, perm == githubpolicy.PermFull, perm == aws.PermFull, secretpolicy.IsStoredPermission(perm):
 		// Stored secrets are named by random references nobody can know
 		// in advance, so a token:redeem or token:delete rule covers every
 		// stored secret: it says who may approve sharing one, or with
@@ -711,6 +711,9 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 func (r CredentialRule) MatchesApprovalPair(terms ApprovalPair) bool {
 	pair := terms.Pair
 	switch {
+	case r.Permission == githubpolicy.PermFull, r.Permission == aws.PermFull:
+		return pair.Permission == r.Permission && pair.Target.Kind == grants.TargetNone
+
 	case aws.IsPermission(r.Permission):
 		rule, err := aws.ParseRule(r.Permission, r.Target)
 		return err == nil && pair.Permission == r.Permission && pair.Target.Kind == grants.TargetAWS &&
@@ -718,9 +721,6 @@ func (r CredentialRule) MatchesApprovalPair(terms ApprovalPair) bool {
 
 	case sshpolicy.IsSignPermission(r.Permission):
 		return pair.Permission == r.Permission
-
-	case r.Permission == githubpolicy.PermFull:
-		return pair.Permission == githubpolicy.PermFull && pair.Target.Kind == grants.TargetNone
 
 	case r.Permission == logpolicy.PermLogs:
 		return pair.Permission == logpolicy.PermLogs

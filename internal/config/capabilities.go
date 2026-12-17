@@ -492,7 +492,7 @@ const (
 
 // CheckPairPolicy evaluates policy and provider availability for terms.
 func (c *Config) CheckPairPolicy(terms ApprovalPair, signingConfigured bool) PairPolicyStatus {
-	if aws.IsPermission(terms.Pair.Permission) && c.AWS.RoleARN == "" {
+	if aws.IsPermission(terms.Pair.Permission) && c.AWS.RoleFor(terms.Pair.Permission) == "" {
 		return PairPolicyDenied
 	}
 	if (terms.Pair.Permission == sshpolicy.PermSignCommit || terms.Pair.Permission == sshpolicy.PermSignTag) && !signingConfigured {

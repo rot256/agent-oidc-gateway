@@ -321,6 +321,11 @@ func githubBackingChanged(old, next *config.Config) bool {
 }
 
 func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
+	if aws.IsPermission(pair.Permission) {
+		before, after := old.AWS, next.AWS
+		return before.RoleFor(pair.Permission) != after.RoleFor(pair.Permission) || before.Region != after.Region || before.STSEndpointURL != after.STSEndpointURL ||
+			before.AccessKeyID != after.AccessKeyID || !before.SecretAccessKey.Equal(after.SecretAccessKey)
+	}
 	switch pair.Target.Kind {
 	case grants.TargetRepo, grants.TargetRepoBranch, grants.TargetRepoTag:
 		before, after := old.GitHub, next.GitHub
@@ -357,10 +362,6 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 		return false
 	case grants.TargetDestination:
 		return secretpolicy.ForwardingChanged(old.Secrets, next.Secrets, pair.Target.Secret, pair.Target.Destination)
-	case grants.TargetAWS:
-		before, after := old.AWS, next.AWS
-		return before.RoleARN != after.RoleARN || before.Region != after.Region || before.STSEndpointURL != after.STSEndpointURL ||
-			before.AccessKeyID != after.AccessKeyID || !before.SecretAccessKey.Equal(after.SecretAccessKey)
 	case grants.TargetCloudflare:
 		before, after := old.Cloudflare, next.Cloudflare
 		if before == nil || after == nil {

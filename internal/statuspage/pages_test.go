@@ -2008,7 +2008,7 @@ func TestReviewGitHubPermissionWarningsAndOptions(t *testing.T) {
 		)
 	})
 	t.Run("GitHub token exposes a keyboard-accessible danger warning", func(t *testing.T) {
-		want := []string{"GitHub:Full", `tabindex="0" aria-describedby="github-token-tip-`, `role="tooltip" id="github-token-tip-`, "Gives full access to everything Baxter’s GitHub token can reach, as that account."}
+		want := []string{"GitHub:Full", `tabindex="0" aria-describedby="full-access-tip-`, `role="tooltip" id="full-access-tip-`, "Gives full access to everything Baxter’s GitHub token can reach, as that account."}
 		runCase(t, []credservice.PairInput{{Permission: "github:full"}}, want, nil, want, nil)
 	})
 

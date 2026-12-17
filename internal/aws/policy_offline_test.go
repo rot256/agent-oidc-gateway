@@ -44,7 +44,16 @@ func policyProbes(t *testing.T) []policyProbe {
 		return policyProbe{Name: name, Base: allow, Grant: lease.policy(until), Action: operation, Resource: resource, Want: want,
 			Context: map[string]string{"aws:RequestedRegion": area, "aws:CurrentTime": now.Format(time.RFC3339)}}
 	}
+	full := NewSigningLease("gr_full", PermFull, Target{}).policy(until)
+	fullProbe := func(name, op, want string, now time.Time) policyProbe {
+		p := probe(name, op, object, region, now, want)
+		p.Grant = full
+		return p
+	}
 	return []policyProbe{
+		fullProbe("full role permits write", "s3:PutObject", "allowed", before),
+		fullProbe("full role excludes delete", "s3:DeleteObject", "implicitDeny", before),
+		fullProbe("full role expiry", action, "explicitDeny", until),
 		probe("allowed", action, object, region, before, "allowed"),
 		probe("different action", "s3:PutObject", object, region, before, "explicitDeny"),
 		probe("different object", action, object+".bak", region, before, "explicitDeny"),

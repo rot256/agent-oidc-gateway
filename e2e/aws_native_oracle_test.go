@@ -52,6 +52,7 @@ func TestAWSNativeOracle(t *testing.T) {
 	if err := os.Symlink(cli, filepath.Join(bin, "aws")); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("full", func(t *testing.T) { testAWSFull(t, t.TempDir(), bin, t.TempDir(), gw) })
 	const (
 		role    = "arn:aws:iam::123456789012:role/baxter"
 		region  = "us-west-2"
@@ -459,5 +460,92 @@ else:
 		if len(allowed) == 0 || !slices.Equal(allowed, except) || !strings.Contains(p, region) {
 			t.Error("AWS role session not limited to the approved action and region")
 		}
+	}
+}
+
+func testAWSFull(t *testing.T, root, bin, work, gw string) {
+	const full = "arn:aws:iam::123456789012:role/full"
+	const scoped = "arn:aws:iam::123456789012:role/narrow"
+	var fullSessions, narrowSessions, decisions, calls atomic.Int32
+	sts := stsfake.NewServer(t, time.Now, func(_ *http.Request, c stsfake.Call) bool {
+		switch c.Form.Get("RoleArn") {
+		case full:
+			fullSessions.Add(1)
+			if !strings.Contains(c.Form.Get("Policy"), "aws:CurrentTime") {
+				t.Error("missing session expiry")
+			}
+		case scoped:
+			narrowSessions.Add(1)
+		default:
+			t.Error("unexpected role")
+		}
+		return true
+	})
+	provider := awsFixtureTransport(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		w := httptest.NewRecorder()
+		signing, body := "", ""
+		switch r.URL.Host {
+		case "dynamodb.us-west-2.amazonaws.com":
+			signing = "/us-west-2/dynamodb/"
+			if r.Header.Get("X-Amz-Target") != "DynamoDB_20120810.ListTables" {
+				t.Error("wrong DynamoDB operation")
+			}
+			body = `{"TableNames":["test"]}`
+		case "iam.amazonaws.com":
+			signing = "/us-east-1/iam/"
+			if r.FormValue("Action") != "ListRoles" {
+				t.Error("wrong IAM operation")
+			}
+			body = "<ListRolesResponse><ListRolesResult><Roles/></ListRolesResult></ListRolesResponse>"
+		case "streams.dynamodb.us-west-2.amazonaws.com":
+			signing = "/us-west-2/dynamodb/"
+			if r.URL.Path != "/" {
+				t.Error("local route escaped to AWS")
+			}
+			body = `{"Streams":[]}`
+		case "sqs.us-west-2.amazonaws.com":
+			signing = "/us-west-2/sqs/"
+			body = `{"QueueUrls":[]}`
+		default:
+			t.Errorf("unexpected endpoint %s", r.URL.Host)
+		}
+		if !strings.Contains(r.Header.Get("Authorization"), signing) {
+			t.Error("wrong signing scope")
+		}
+		_, _ = io.WriteString(w, body)
+		return w.Result(), nil
+	})
+	jev := newToolDecider(t, func(state decider.Input) bool {
+		decisions.Add(1)
+		return state.Request.Permission == aws.PermFull && state.Request.Target == full && state.Request.Operation == "POST dynamodb.us-west-2.amazonaws.com"
+	})
+	f := newBearerFixtureWithOptions(t, time.Hour, func(cfg *config.Config) {
+		cfg.AWS = aws.Config{RoleARN: scoped, FullRoleARN: full, Region: "us-west-2", STSEndpointURL: sts.URL, AccessKeyID: "fixture-issuer", SecretAccessKey: secret.New("fixture-issuer-secret")}
+		cfg.CredentialGroups["reports"] = []string{aws.PermFull}
+		cfg.Deciders = map[string]config.DeciderConfig{"fixture": {Kind: config.DeciderKindJev, Endpoint: jev.URL + "/v1/systemone", Model: "jev-latest", APIKey: secret.New("fixture")}}
+		cfg.Access["reports"] = &config.AccessEntry{Auto: true, Decider: "fixture"}
+		cfg.CredentialGroups["native"] = []string{"aws:sqs:ListQueues us-west-2"}
+		cfg.Access["native"] = &config.AccessEntry{None: true}
+	}, []credservice.ManagerOption{credservice.WithAWSProxyTransport(provider), credservice.WithDeciderHTTPClient(jev.Client())}, func(next http.Handler) http.Handler { return next })
+	env := append(runTestEnv(root, f.gateway), "PATH="+bin+":/usr/bin:/bin", "AWS_DEFAULT_REGION=us-west-2", "AWS_REGION=us-west-2", "AWS_MAX_ATTEMPTS=1", "AWS_PAGER=")
+	if got := runCommand(t, work, append(slices.Clone(env), "BX_CLIENT_TOKEN="+enrolled.Token), gw, "init"); got.code != 0 {
+		t.Fatal(got.err)
+	}
+	run := func(args ...string) commandResult { return runCommand(t, work, env, gw, args...) }
+	if got := run("aws", "dynamodb", "list-tables"); got.code == 0 || fullSessions.Load() != 0 || calls.Load() != 0 {
+		t.Fatal("unapproved access")
+	}
+	f.approveAdd(t, run("intent", "Use the full AWS role for account-wide maintenance."))
+	if got := run("wait"); got.code != 0 {
+		t.Fatal(got.err)
+	}
+	for _, args := range []string{"dynamodb list-tables", "iam list-roles", "dynamodbstreams list-streams", "sqs list-queues"} {
+		if got := run(strings.Fields("aws " + args)...); got.code != 0 {
+			t.Fatalf("%s: %s", args, got.err)
+		}
+	}
+	if calls.Load() != 4 || decisions.Load() != 1 || fullSessions.Load() != 1 || narrowSessions.Load() != 1 {
+		t.Fatalf("calls=%d decisions=%d full=%d scoped=%d", calls.Load(), decisions.Load(), fullSessions.Load(), narrowSessions.Load())
 	}
 }
