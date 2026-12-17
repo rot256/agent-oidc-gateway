@@ -321,7 +321,7 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 	log.Info("session_revoked")
 	log.Warn("config_reload_failed", "reason", "could not read configuration")
 	expectPage(t, request(http.MethodGet, "/log", nil), http.StatusOK,
-		[]string{"Config Reloaded", `Agent Access Revoked</strong>`, `class="warning-text"><span class="event-icon"`, "Config Reload Failed",
+		[]string{"Config Reloaded", `Agent Access Revoked</strong>`, `class="warning-text"><svg class="event-icon"`, "Config Reload Failed",
 			"UI Logout", "<dt>User</dt><dd><code><bdi>&lt;reviewer&gt;</bdi></code>", "Identity Authority Started", "GitHub Tool Call", "<dt>Authority</dt>"},
 		[]string{"private-reason", "private-repository", `class="">`, "<dt>Sub</dt>", "<dt>Session</dt>"})
 }

@@ -774,7 +774,7 @@ const logPageHTML = `
     <li>
       <time datetime="{{.Time.UTC.Format "2006-01-02T15:04:05Z"}}">{{date .Time}}</time>
       <div>
-        <strong{{with .Tone}} class="{{.}}"{{end}}><span class="event-icon" aria-hidden="true">{{.Symbol}}</span>{{eventLabel .Message}}</strong>
+        <strong{{with .Tone}} class="{{.}}"{{end}}><svg class="event-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="{{.IconPath}}"/></svg>{{eventLabel .Message}}</strong>
         {{with .Attrs}}<dl class="log-attributes">{{range .}}<div><dt>{{eventLabel .Key}}</dt><dd>{{if .Name}}<bdi title="{{.Value}}">{{.Name}}</bdi>{{else if .Person}}<code><bdi>{{.Value}}</bdi></code>{{else}}<bdi>{{logValue .Attr}}</bdi>{{end}}</dd></div>{{end}}</dl>{{end}}
       </div>
     </li>

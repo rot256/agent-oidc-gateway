@@ -200,29 +200,31 @@ func (v *permissionListView) applyLabels(op operatorService) {
 	}
 }
 
-func (v logEntryView) Symbol() string {
+func (v logEntryView) IconPath() string {
+	switch v.Tone() {
+	case "event-ok":
+		return "M4 12l5 5L20 6"
+	case "event-deny":
+		return "M6 6l12 12M6 18L18 6"
+	case "warning-text":
+		return "M12 3L2 20h20ZM12 9v4m0 3v.2"
+	}
 	switch {
-	case v.Message == "auto_decision":
-		return "◇"
-	case v.Tone() == "event-ok":
-		return "✓"
-	case v.Tone() == "event-deny":
-		return "⊘"
 	case strings.Contains(v.Message, "revoke"):
-		return "⊖"
+		return "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M8 12h8"
 	case strings.HasPrefix(v.Message, "agent_"):
-		return "◉"
+		return "M8 7a4 4 0 1 0 8 0a4 4 0 1 0-8 0M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2"
 	case strings.HasPrefix(v.Message, "ssh_"):
-		return "⌘"
+		return "M4 5l7 7-7 7M12 19h8"
 	case strings.HasPrefix(v.Message, "github_"):
-		return "⑂"
+		return "M6 3v13m0 0a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5ZM18 3a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5ZM18 8q0 8-12 8"
 	case strings.HasPrefix(v.Message, "config_"):
-		return "⚙"
+		return "M3 7h4m4 0h10M7 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0M3 17h10m4 0h4M13 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0"
 	case strings.Contains(v.Message, "login"):
-		return "↪"
+		return "M14 3h6v18h-6M3 12h12m-5-5 5 5-5 5"
 	case strings.Contains(v.Message, "logout"):
-		return "↩"
+		return "M10 3H4v18h6M9 12h12m-5-5 5 5-5 5"
 	default:
-		return "◷"
+		return "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M12 7v5l3 2"
 	}
 }
