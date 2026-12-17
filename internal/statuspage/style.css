@@ -508,7 +508,11 @@ table { width: 100%; border: 1px solid var(--line); border-collapse: collapse; t
 caption { font-size: 1.125rem; font-weight: 600; text-align: start; padding-bottom: .75rem; }
 th, td { padding: 10px 16px; border-top: 1px solid var(--line); text-align: start; vertical-align: top; font-size: .875rem; }
 
-.log { list-style: none; padding: 0; }
+.log { list-style: none; padding: 0; margin: 0; }
+.log-more:not([open]) ~ .log-more, .log-more[open] > summary { display: none; }
+.log-more > summary { list-style: none; width: fit-content; margin: 12px auto; }
+.log-more > summary::-webkit-details-marker { display: none; }
+.log-more .log { border-top: 0; }
 .log li { display: grid; grid-template-columns: 10rem minmax(0, 1fr); gap: .25rem 1rem; padding: .75rem 1rem; }
 .log li + li { border-top: 1px solid var(--line); }
 .log time { color: var(--fg); font-weight: 500; font-size: .875rem; }
@@ -726,6 +730,7 @@ thead th { font-weight: 500; }
   .mobile-menu .theme-switch button, .mobile-menu .account button { min-width: 44px; min-height: 44px; }
   .mobile-menu .theme-switch svg { width: 20px; height: 20px; margin: auto; }
   .log { border: 0; background: transparent; margin: 0; }
+  .log-more .log { border-top: 1px solid var(--line); }
   .log li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 14px 0; }
   .log li > div { display: contents; }
   .log strong { order: -1; overflow-wrap: anywhere; }

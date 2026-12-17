@@ -38,6 +38,9 @@ var fontAssets embed.FS
 //go:embed rename.js
 var renameJS []byte
 
+//go:embed log.js
+var logJS []byte
+
 //go:embed local-time.js
 var localTimeJS []byte
 
@@ -74,6 +77,7 @@ func themeIcon(icon []byte, black, white string) []byte {
 // staticAssets are served without a session, like the sign-in page.
 var staticAssets = map[string]staticAsset{
 	"/static/rename.js":         {"text/javascript; charset=utf-8", renameJS},
+	"/static/log.js":            {"text/javascript; charset=utf-8", logJS},
 	"/static/local-time.js":     {"text/javascript; charset=utf-8", localTimeJS},
 	"/static/style.css":         {"text/css; charset=utf-8", []byte(statusCSS)},
 	"/static/countdown.js":      {"text/javascript; charset=utf-8", countdownJS},
@@ -771,8 +775,11 @@ const logPageHTML = `
 <main class="wrap">
   <h1 class="sr-only">{{.Title}}</h1>
   {{if .Logs}}
+  {{$batches := .Batches}}{{if gt (len $batches) 1}}<script defer src="{{asset "/static/log.js"}}"></script>{{end}}
+  {{range $index, $batch := $batches}}
+  {{if $index}}<details class="log-more"><summary class="button">Load More</summary>{{end}}
   <ol class="card log">
-    {{range .Logs}}
+    {{range $batch}}
     <li>
       <time datetime="{{.Time.UTC.Format "2006-01-02T15:04:05Z"}}">{{date .Time}}</time>
       <div>
@@ -782,6 +789,8 @@ const logPageHTML = `
     </li>
     {{end}}
   </ol>
+  {{if $index}}</details>{{end}}
+  {{end}}
   {{else}}
   <p class="muted">No events recorded yet.</p>
   {{end}}
