@@ -286,6 +286,10 @@ func TestGenerateOperatorPreviews(t *testing.T) {
 	}
 	get("Credentials", "/secrets")
 	get("Log", "/log")
+	for range 51 {
+		log.Info("config_reloaded")
+	}
+	get("Log-long", "/log")
 	get("Login", "/login")
 	const path = "/approve/kiv2baep"
 	intent := &credservice.ApproveIntentView{IntentID: "int_hidden", Text: "Fix the flaky tests in acme/widgets. Read the CI logs and open a pull request.", Lifetime: 8 * time.Hour, Refresh: true}

@@ -1475,6 +1475,10 @@ type logViewData struct {
 	Logs []logEntryView
 }
 
+func (v logViewData) Batches() [][]logEntryView {
+	return slices.Collect(slices.Chunk(v.Logs, 25))
+}
+
 type logEntryView struct {
 	auditlog.Entry
 	Attrs []logAttrView

@@ -38,6 +38,9 @@ var fontAssets embed.FS
 //go:embed rename.js
 var renameJS []byte
 
+//go:embed log.js
+var logJS []byte
+
 //go:embed local-time.js
 var localTimeJS []byte
 
@@ -74,6 +77,7 @@ func themeIcon(icon []byte, black, white string) []byte {
 // staticAssets are served without a session, like the sign-in page.
 var staticAssets = map[string]staticAsset{
 	"/static/rename.js":         {"text/javascript; charset=utf-8", renameJS},
+	"/static/log.js":            {"text/javascript; charset=utf-8", logJS},
 	"/static/local-time.js":     {"text/javascript; charset=utf-8", localTimeJS},
 	"/static/style.css":         {"text/css; charset=utf-8", []byte(statusCSS)},
 	"/static/countdown.js":      {"text/javascript; charset=utf-8", countdownJS},
@@ -414,6 +418,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{- end -}}
 {{- define "permissionList" -}}
 {{$list := .}}
+{{$canApprovePR := false}}
 <ul class="{{.CardClass}}">
   {{range .Capabilities}}{{template "capabilityGroup" .}}{{end}}
   {{range .Entries}}
@@ -481,7 +486,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
       </ul>
     </div>
     {{end}}
-  {{range $repo.RepoRights}}{{if .CanApprovePR}}<div class="permission-footnote"><span class="term warning-text">Can approve pull requests.</span></div>{{break}}{{end}}{{end}}
+  {{range $repo.RepoRights}}{{if .CanApprovePR}}{{$canApprovePR = true}}{{break}}{{end}}{{end}}
   </li>
   {{else}}
   {{$aside := $list.RowAside .Row.Term .Row.Grant}}
@@ -494,6 +499,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
   {{end}}
   {{end}}
 </ul>
+{{if $canApprovePR}}<div class="permission-footnote"><span class="term warning-text">Can approve pull requests.</span></div>{{end}}
 {{- end -}}
 `
 
@@ -769,17 +775,22 @@ const logPageHTML = `
 <main class="wrap">
   <h1 class="sr-only">{{.Title}}</h1>
   {{if .Logs}}
+  {{$batches := .Batches}}{{if gt (len $batches) 1}}<script defer src="{{asset "/static/log.js"}}"></script>{{end}}
+  {{range $index, $batch := $batches}}
+  {{if $index}}<details class="log-more"><summary class="button">Load More</summary>{{end}}
   <ol class="card log">
-    {{range .Logs}}
+    {{range $batch}}
     <li>
       <time datetime="{{.Time.UTC.Format "2006-01-02T15:04:05Z"}}">{{date .Time}}</time>
       <div>
-        <strong{{with .Tone}} class="{{.}}"{{end}}><span class="event-icon" aria-hidden="true">{{.Symbol}}</span>{{eventLabel .Message}}</strong>
+        <strong{{with .Tone}} class="{{.}}"{{end}}>{{with .ServiceIcon}}{{icon .}}{{else}}<svg class="event-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="{{.IconPath}}"/></svg>{{end}}{{eventLabel .Message}}</strong>
         {{with .Attrs}}<dl class="log-attributes">{{range .}}<div><dt>{{eventLabel .Key}}</dt><dd>{{if .Name}}<bdi title="{{.Value}}">{{.Name}}</bdi>{{else if .Person}}<code><bdi>{{.Value}}</bdi></code>{{else}}<bdi>{{logValue .Attr}}</bdi>{{end}}</dd></div>{{end}}</dl>{{end}}
       </div>
     </li>
     {{end}}
   </ol>
+  {{if $index}}</details>{{end}}
+  {{end}}
   {{else}}
   <p class="muted">No events recorded yet.</p>
   {{end}}
@@ -801,7 +812,7 @@ const storedPageHTML = `{{define "usage"}}{{if .IsZero}}Not recorded{{else}}{{da
   </table>{{end}}
   {{if .Secrets}}<table><caption>Configured Secrets</caption>
     <thead><tr><th>Name</th><th>Delivery</th><th>Last Used</th></tr></thead>
-    <tbody>{{range .Secrets}}<tr><th scope="row"><code>{{.Name}}</code></th><td data-label="Delivery">{{if .Raw}}Raw delivery{{if .Destinations}} and proxy{{end}}{{else}}Proxy{{end}}</td><td data-label="Last Used">{{template "usage" (index $.Snapshot.CredentialUsage (printf "secret:%s" .Name))}}</td></tr>{{end}}</tbody>
+    <tbody>{{range .Secrets}}<tr><th scope="row"><code>{{.Name}}</code></th><td data-label="Delivery">{{if .Raw}}Direct to agent{{if .Destinations}} or via proxy{{end}}{{else}}Proxy only{{end}}</td><td data-label="Last Used">{{template "usage" (index $.Snapshot.CredentialUsage (printf "secret:%s" .Name))}}</td></tr>{{end}}</tbody>
   </table>{{end}}
   {{if .Boxes}}<table><caption>SSH</caption>
     <thead><tr><th>Name</th><th>Host</th><th>Last Connection</th></tr></thead>

@@ -200,29 +200,42 @@ func (v *permissionListView) applyLabels(op operatorService) {
 	}
 }
 
-func (v logEntryView) Symbol() string {
-	switch {
-	case v.Message == "auto_decision":
-		return "◇"
-	case v.Tone() == "event-ok":
-		return "✓"
-	case v.Tone() == "event-deny":
-		return "⊘"
-	case strings.Contains(v.Message, "revoke"):
-		return "⊖"
-	case strings.HasPrefix(v.Message, "agent_"):
-		return "◉"
-	case strings.HasPrefix(v.Message, "ssh_"):
-		return "⌘"
-	case strings.HasPrefix(v.Message, "github_"):
-		return "⑂"
-	case strings.HasPrefix(v.Message, "config_"):
-		return "⚙"
-	case strings.Contains(v.Message, "login"):
-		return "↪"
-	case strings.Contains(v.Message, "logout"):
-		return "↩"
+func (v logEntryView) ServiceIcon() string {
+	if kind := permissionIconKind(entryAttr(v.Entry, "permission")); kind != "generic" {
+		return kind
+	}
+	service, _, _ := strings.Cut(v.Message, "_")
+	switch service {
+	case "github", "aws", "cloudflare", "ssh":
+		return service
+	case "hcloud":
+		return "hetzner"
 	default:
-		return "◷"
+		return ""
+	}
+}
+
+func (v logEntryView) IconPath() string {
+	switch v.Tone() {
+	case "event-ok":
+		return "M4 12l5 5L20 6"
+	case "event-deny":
+		return "M6 6l12 12M6 18L18 6"
+	case "warning-text":
+		return "M12 3L2 20h20ZM12 9v4m0 3v.2"
+	}
+	switch {
+	case strings.Contains(v.Message, "revoke"):
+		return "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M8 12h8"
+	case strings.HasPrefix(v.Message, "agent_"):
+		return "M8 7a4 4 0 1 0 8 0a4 4 0 1 0-8 0M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2"
+	case strings.HasPrefix(v.Message, "config_"):
+		return "M3 7h4m4 0h10M7 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0M3 17h10m4 0h4M13 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0"
+	case strings.Contains(v.Message, "login"):
+		return "M14 3h6v18h-6M3 12h12m-5-5 5 5-5 5"
+	case strings.Contains(v.Message, "logout"):
+		return "M10 3H4v18h6M9 12h12m-5-5 5 5-5 5"
+	default:
+		return "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M12 7v5l3 2"
 	}
 }

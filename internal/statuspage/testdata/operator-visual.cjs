@@ -68,6 +68,16 @@ async function run(browser, scheme, js) {
     await ref.goto("https://ui.example/reference");
     await ref.evaluate(() => document.fonts.ready);
   }
+  await page.goto("https://ui.example/Log-long.html");
+  assert.equal(await page.locator(".log li:visible").count(), 25);
+  for (let batch = 1; batch <= 2; batch++) {
+    const more = page.locator(".log-more:not([open]) > summary").first();
+    if (js) await more.scrollIntoViewIfNeeded();
+    else await more.click();
+    await page.locator(".log-more[open]").nth(batch - 1).waitFor();
+  }
+  assert.equal(await page.locator(".log-more:not([open])").count(), 0);
+  assert.ok(await page.locator(".log li:visible").count() > 50);
   for (const name of pages) {
     await page.goto("https://ui.example/" + name + ".html");
     await page.evaluate(() => document.fonts.ready);
