@@ -71,6 +71,7 @@ func TestAWSNativeOracle(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var policies []string
+	var servicePolicy string
 	var calls, relays, parts, lookups atomic.Int32
 	var uploaded atomic.Int64
 	sts := stsfake.NewServer(t, time.Now, func(_ *http.Request, call stsfake.Call) bool {
@@ -98,6 +99,11 @@ func TestAWSNativeOracle(t *testing.T) {
 			key := stsfake.RoleCredentials(i)
 			if signed.SignedBy(key.AccessKeyID, key.SessionToken) && strings.Contains(signed.Authorization, "/"+region+"/"+service+"/aws4_request") {
 				found = true
+				if service == "sqs" || service == "lambda" {
+					mu.Lock()
+					servicePolicy = policies[i-1]
+					mu.Unlock()
+				}
 				break
 			}
 		}
@@ -107,6 +113,8 @@ func TestAWSNativeOracle(t *testing.T) {
 		w := httptest.NewRecorder()
 		w.Header().Set("Content-Type", "application/xml")
 		switch {
+		case service == "sqs" || service == "lambda":
+			serviceResponse(t, w, r, service)
 		case service == "sts" && r.Method == "POST" && r.URL.Path == "/":
 			if err := r.ParseForm(); err != nil || r.PostForm.Get("Action") != "GetCallerIdentity" {
 				t.Error("unexpected STS call")
@@ -204,6 +212,7 @@ func TestAWSNativeOracle(t *testing.T) {
 		for action := range ec2 {
 			cfg.CredentialGroups["native"] = append(cfg.CredentialGroups["native"], "aws:ec2:"+action+" "+region)
 		}
+		cfg.CredentialGroups["native"] = append(cfg.CredentialGroups["native"], serviceRules(region)...)
 		cfg.Access["native"] = &config.AccessEntry{None: true}
 		cfg.CredentialGroups["manual"] = []string{"aws:ec2:DescribeInstances us-east-1"}
 		cfg.Access["manual"] = &config.AccessEntry{Principals: []string{"user:approver"}}
@@ -287,6 +296,9 @@ func TestAWSNativeOracle(t *testing.T) {
 			}
 		})
 	}
+	t.Run("services", func(t *testing.T) {
+		runServiceExamples(t, work, run, func() string { mu.Lock(); defer mu.Unlock(); s := servicePolicy; servicePolicy = ""; return s })
+	})
 	t.Run("symlink", func(t *testing.T) {
 		wrapper := filepath.Join(root, "wrappers")
 		if err := os.Mkdir(wrapper, 0700); err != nil {
@@ -323,6 +335,10 @@ func TestAWSNativeOracle(t *testing.T) {
 		const program = `import boto3
 from botocore.exceptions import ClientError
 print(boto3.client("sts").get_caller_identity()["Account"])
+assert boto3.client("sqs").get_queue_url(QueueName="jobs")["QueueUrl"]=="https://sqs.us-west-2.amazonaws.com/123456789012/jobs"
+function=boto3.client("lambda").get_function(FunctionName="worker")
+assert function["Configuration"]["FunctionName"]=="worker"
+assert "Environment" not in function["Configuration"] and "Location" not in function["Code"]
 s3=boto3.client("s3")
 assert s3.get_object(Bucket="example-archives",Key="reports/latest")["Body"].read()==b"data\x00from fixture\n"
 try:
@@ -335,7 +351,7 @@ else:
 		before := calls.Load()
 		got := runCommand(t, work, env, gw, "run", python, "-c", program)
 		requireCommandResult(t, got, commandResult{out: runOracleAccount + "\n"})
-		if calls.Load() != before+2 {
+		if calls.Load() != before+4 {
 			t.Fatal("SDK calls did not follow the expected policy")
 		}
 	})
@@ -346,6 +362,10 @@ else:
 			{"s3api head-object --bucket " + bucket + " --key private/file", "Baxter denied"},
 			{"sts get-caller-identity --region eu-west-1", "Baxter denied"},
 			{"sts get-session-token", "Unsupported AWS operation"},
+			{"sqs purge-queue --queue-url " + fixtureQueueURL + "-other", "Baxter denied"},
+			{"lambda invoke --function-name worker output-denied.bin", "Baxter denied"},
+			{"lambda update-function-configuration --function-name worker --role " + fixtureRole + "-other", "Baxter denied"},
+			{"lambda create-event-source-mapping --function-name other --event-source-arn " + fixtureQueue, "Baxter denied"},
 			{"ec2 describe-instances --region us-east-1", "bx add 'aws:ec2:DescribeInstances=us-east-1'"},
 		} {
 			if got := run(strings.Fields(test.args)...); got.code == 0 || !strings.Contains(got.err, test.want) {
@@ -417,13 +437,26 @@ else:
 	defer mu.Unlock()
 	for _, p := range policies {
 		var doc struct {
-			Statement []struct{ Effect, Action, NotAction, NotResource string }
+			Statement []struct {
+				Effect, Action, NotResource string
+				NotAction                   []string
+			}
 		}
 		if err := json.Unmarshal([]byte(p), &doc); err != nil || len(doc.Statement) < 4 {
 			t.Error("invalid AWS scope policy")
 			continue
 		}
-		if doc.Statement[0].Action != doc.Statement[1].NotAction || doc.Statement[1].Effect != "Deny" || !strings.Contains(p, region) {
+		var allowed []string
+		var except []string
+		for _, s := range doc.Statement {
+			if s.Effect == "Allow" {
+				allowed = append(allowed, s.Action)
+			}
+			if s.Effect == "Deny" && len(s.NotAction) > 0 {
+				except = s.NotAction
+			}
+		}
+		if len(allowed) == 0 || !slices.Equal(allowed, except) || !strings.Contains(p, region) {
 			t.Error("AWS role session not limited to the approved action and region")
 		}
 	}

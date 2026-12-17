@@ -1490,11 +1490,7 @@ func PermissionCapabilities(awsConfigured bool, cf *cloudflare.Capability) []gra
 	)
 	if awsConfigured {
 		for _, permission := range aws.Permissions() {
-			format := aws.TargetFormat(permission)
-			syntax := "<region>"
-			if strings.Contains(format, "@") {
-				syntax += "@<arn>"
-			}
+			format, syntax := aws.TargetShape(permission)
 			perms = append(perms, grantval.PermissionCapability{
 				Permission: permission, TargetKind: grantval.CapabilityTargetKindRequired,
 				TargetFormat: format, TargetSyntax: syntax, TargetNote: format,

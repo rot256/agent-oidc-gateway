@@ -36,7 +36,7 @@ func TestSigningLeaseReusesOneRolePerGrant(t *testing.T) {
 	})
 	parse := func(method, path string) *Call {
 		t.Helper()
-		c, err := ParseCall(nativeRequest(method, "s3/us-east-1/example-bucket/"+path, ""))
+		c, err := (Config{}).ParseCall(nativeRequest(method, "s3/us-east-1/example-bucket/"+path, ""))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -99,7 +99,7 @@ func TestSigningLeaseFollowsEarlierDeadline(t *testing.T) {
 		cutoffs <- cutoff
 		return true
 	})
-	c, err := ParseCall(nativeRequest("POST", "sts/us-east-1/", "Action=GetCallerIdentity&Version=2011-06-15"))
+	c, err := (Config{}).ParseCall(nativeRequest("POST", "sts/us-east-1/", "Action=GetCallerIdentity&Version=2011-06-15"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestSigningLeaseCancellation(t *testing.T) {
 	})
 	get := func() *Call {
 		t.Helper()
-		c, err := ParseCall(nativeRequest("GET", "s3/us-east-1/example-bucket/one", ""))
+		c, err := (Config{}).ParseCall(nativeRequest("GET", "s3/us-east-1/example-bucket/one", ""))
 		if err != nil {
 			t.Fatal(err)
 		}

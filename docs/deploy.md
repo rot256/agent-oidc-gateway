@@ -293,6 +293,23 @@ then choose its approvers or automatic decision policy. Baxter uses
 separate role sessions for different grants. Agents need network access
 only to Baxter for these operations.
 
+Queue and function rules use IAM actions and regional ARNs. For example,
+to send messages and allow a specific Lambda function to consume them,
+put these rules in a group and assign approvers for it.
+
+```yaml
+jobs:
+  - "aws:sqs:SendMessage us-west-2@arn:aws:sqs:us-west-2:123456789012:jobs"
+  - "aws:lambda:CreateEventSourceMapping us-west-2@arn:aws:sqs:us-west-2:123456789012:jobs@arn:aws:lambda:us-west-2:123456789012:function:worker"
+```
+
+Review the execution role before allowing function creation, code updates
+or invocation. Code can exercise that role's permissions. Grant
+`aws:iam:PassRole` only for individual execution roles. A deployment that
+also supplies tags needs separate tag access. Queue policies can grant
+other principals access, so restrict `CreateQueue`, `SetQueueAttributes`
+and `AddPermission` accordingly.
+
 **Cloudflare token lifetime.** Minted Cloudflare API tokens expire at the earlier of the grant end and `cloudflare.token-lifetime` (default `10m`, allowed `2m` to `12h`), extending on active use before expiry and minting a fresh token after expiry; a config reload applies a changed value to the next mint or extension. Shorter lifetimes make more Cloudflare API calls but leave a smaller window for an orphaned token.
 
 Keep the standalone `# baxter-bootstrap` comment immediately above each top-level bootstrap section (`instance`, `listen`, `status-page`, `idp`, `unlock`, and `age-identity`) and directly above `agent-identity.ca-cert`. Put the marker directly above `ca-cert`, never above `agent-identity:` or any non-bootstrap section: SOPS applies a matching comment to everything beneath that key.

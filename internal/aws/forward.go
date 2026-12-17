@@ -2,9 +2,13 @@ package aws
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"io"
 	"net/http"
+	"strings"
+
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
 
 // AdviceHeader carries an agent-safe explanation for HEAD, which has no body.
@@ -42,7 +46,27 @@ func (c *Call) Forward(ctx context.Context, w http.ResponseWriter, rt http.Round
 			STSCode string `xml:"Error>Code"`
 			EC2Code string `xml:"Errors>Error>Code"`
 		}
-		_ = xml.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&e)
+		limited := io.LimitReader(resp.Body, 64<<10)
+		if c.service == "sqs" || c.service == "lambda" {
+			var doc struct {
+				Type string `json:"__type"`
+				Code string
+			}
+			_ = json.NewDecoder(limited).Decode(&doc)
+			e.Code = resp.Header.Get("X-Amzn-Errortype")
+			if e.Code == "" {
+				e.Code = doc.Type
+			}
+			if e.Code == "" {
+				e.Code = doc.Code
+			}
+			if _, name, ok := strings.Cut(e.Code, "#"); ok {
+				e.Code = name
+			}
+			e.Code, _, _ = strings.Cut(e.Code, ":")
+		} else {
+			_ = xml.NewDecoder(limited).Decode(&e)
+		}
 		switch c.service {
 		case "sts":
 			e.Code = e.STSCode
@@ -51,12 +75,16 @@ func (c *Call) Forward(ctx context.Context, w http.ResponseWriter, rt http.Round
 		}
 		code := "AWSRequestFailed"
 		switch e.Code {
-		case "AccessDenied", "NoSuchBucket", "NoSuchKey", "NoSuchUpload", "SlowDown", "InvalidRange", "PreconditionFailed", "PermanentRedirect", "AuthorizationHeaderMalformed", "RequestLimitExceeded", "UnauthorizedOperation", "InvalidInstanceID.NotFound", "InvalidInstanceID.Malformed", "ExpiredToken", "InvalidObjectState", "InvalidPart", "BadDigest":
+		case "AccessDenied", "NoSuchBucket", "NoSuchKey", "NoSuchUpload", "SlowDown", "InvalidRange", "PreconditionFailed", "PermanentRedirect", "AuthorizationHeaderMalformed", "RequestLimitExceeded", "UnauthorizedOperation", "InvalidInstanceID.NotFound", "InvalidInstanceID.Malformed", "ExpiredToken", "InvalidObjectState", "InvalidPart", "BadDigest",
+			"AccessDeniedException", "InvalidParameterValueException", "ResourceNotFoundException", "ResourceConflictException", "TooManyRequestsException", "ServiceException", "PreconditionFailedException", "QueueDoesNotExist", "AWS.SimpleQueueService.NonExistentQueue", "QueueDeletedRecently", "QueueNameExists", "PurgeQueueInProgress", "ReceiptHandleIsInvalid", "InvalidAttributeName", "InvalidAttributeValue", "RequestThrottled":
 			code = e.Code
 		}
 		return writeError(w, c.service, resp.StatusCode, code, "AWS refused this request.")
 	}
-	for _, k := range []string{"Content-Type", "Content-Length", "Content-Encoding", "Content-Range", "Content-Disposition", "Accept-Ranges", "ETag", "Last-Modified", "X-Amz-Version-Id", "X-Amz-Delete-Marker", "X-Amz-Storage-Class", "X-Amz-Server-Side-Encryption", "X-Amz-Request-Id"} {
+	if c.service == "lambda" && c.Permission != "aws:lambda:InvokeFunction" && resp.StatusCode != http.StatusNoContent {
+		return lambdaMetadata(w, resp)
+	}
+	for _, k := range []string{"X-Amz-Function-Error", "X-Amz-Log-Result", "X-Amz-Executed-Version", "X-Amzn-Requestid", "Content-Type", "Content-Length", "Content-Encoding", "Content-Range", "Content-Disposition", "Accept-Ranges", "ETag", "Last-Modified", "X-Amz-Version-Id", "X-Amz-Delete-Marker", "X-Amz-Storage-Class", "X-Amz-Server-Side-Encryption", "X-Amz-Request-Id"} {
 		if v := resp.Header.Get(k); v != "" {
 			w.Header().Set(k, v)
 		}
@@ -70,7 +98,43 @@ func (c *Call) Forward(ctx context.Context, w http.ResponseWriter, rt http.Round
 	return resp.StatusCode
 }
 
-// WriteProxyError uses the AWS XML error shape so the real CLI can render it.
+// Lambda returns environment values in configuration responses and a
+// pre-signed download URL in GetFunction. Neither belongs in a metadata grant.
+func lambdaMetadata(w http.ResponseWriter, resp *http.Response) int {
+	const limit = 8 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err == nil && len(body) == 0 {
+		w.WriteHeader(resp.StatusCode)
+		return resp.StatusCode
+	}
+	var result map[string]any
+	if err != nil || len(body) > limit || strictjson.Unmarshal(body, &result) != nil || result == nil {
+		return WriteProxyError(w, "lambda", http.StatusBadGateway, "Invalid Lambda metadata response.")
+	}
+	delete(result, "Environment")
+	if conf, ok := result["Configuration"].(map[string]any); ok {
+		delete(conf, "Environment")
+	}
+	if code, ok := result["Code"].(map[string]any); ok {
+		delete(code, "Location")
+	}
+	for _, key := range []string{"Functions", "Versions"} {
+		rows, _ := result[key].([]any)
+		for _, row := range rows {
+			if conf, ok := row.(map[string]any); ok {
+				delete(conf, "Environment")
+			}
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(resp.StatusCode)
+	if err := json.NewEncoder(w).Encode(result); err != nil {
+		panic(http.ErrAbortHandler)
+	}
+	return resp.StatusCode
+}
+
+// WriteProxyError uses the service's error shape so the real CLI can render it.
 // The message must be agent-safe, never a transport or AWS SDK error.
 func WriteProxyError(w http.ResponseWriter, service string, status int, message string) int {
 	w.Header().Set(AdviceHeader, message)
@@ -78,6 +142,17 @@ func WriteProxyError(w http.ResponseWriter, service string, status int, message 
 }
 
 func writeError(w http.ResponseWriter, service string, status int, code, message string) int {
+	if service == "sqs" || service == "lambda" {
+		content := "application/json"
+		if service == "sqs" {
+			content = "application/x-amz-json-1.0"
+		}
+		w.Header().Set("Content-Type", content)
+		w.Header().Set("X-Amzn-Errortype", code)
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]string{"__type": code, "message": message})
+		return status
+	}
 	type Error struct{ Code, Message string }
 	w.Header().Set("Content-Type", "application/xml")
 	w.WriteHeader(status)

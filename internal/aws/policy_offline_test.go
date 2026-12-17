@@ -11,7 +11,7 @@ import (
 )
 
 func TestAWSOfflinePolicyDecisions(t *testing.T) {
-	probes := policyProbes(t)
+	probes := append(policyProbes(t), servicePolicyProbes()...)
 	got := evaluateOffline(t, probes)
 	for i, probe := range probes {
 		t.Run(probe.Name, func(t *testing.T) {
@@ -50,6 +50,45 @@ func policyProbes(t *testing.T) []policyProbe {
 		probe("different object", action, object+".bak", region, before, "explicitDeny"),
 		probe("different region", action, object, "us-east-1", before, "explicitDeny"),
 		probe("expiry boundary", action, object, region, until, "explicitDeny"),
+	}
+}
+
+func servicePolicyProbes() []policyProbe {
+	const (
+		region   = "us-west-2"
+		queue    = "arn:aws:sqs:us-west-2:123456789012:orders"
+		function = "arn:aws:lambda:us-west-2:123456789012:function:process"
+		role     = "arn:aws:iam::123456789012:role/processor"
+		allow    = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}`
+	)
+	until := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	create := NewSigningLease("new", "aws:lambda:CreateFunction", Target{Region: region, Resource: function},
+		Scope{"aws:iam:PassRole", Target{Region: region, Resource: role}},
+		Scope{"aws:lambda:TagResource", Target{Region: region, Resource: function}}).policy(until)
+	send := NewSigningLease("one", "aws:sqs:SendMessage", Target{Region: region, Resource: queue}).policy(until)
+	bind := NewSigningLease("events", "aws:lambda:CreateEventSourceMapping", Target{Region: region, Resource: queue, FunctionARN: function}).policy(until)
+	probe := func(name, policy, action, resource, want, cond, key string) policyProbe {
+		ctx := map[string]string{"aws:RequestedRegion": region, "aws:CurrentTime": until.Add(-time.Second).Format(time.RFC3339)}
+		if cond != "" {
+			ctx[cond] = key
+		}
+		return policyProbe{Name: name, Base: allow, Grant: policy, Action: action, Resource: resource, Context: ctx, Want: want}
+	}
+	return []policyProbe{
+		probe("queue", send, "sqs:SendMessage", queue, "allowed", "", ""),
+		probe("other queue", send, "sqs:SendMessage", queue+"-other", "explicitDeny", "", ""),
+		probe("queue purge", send, "sqs:PurgeQueue", queue, "explicitDeny", "", ""),
+		probe("create function", create, "lambda:CreateFunction", function, "allowed", "", ""),
+		probe("different function", create, "lambda:CreateFunction", function+"x", "explicitDeny", "", ""),
+		probe("tag created function", create, "lambda:TagResource", function, "allowed", "", ""),
+		probe("pass role", create, "iam:PassRole", role, "allowed", "iam:PassedToService", "lambda.amazonaws.com"),
+		probe("different role", create, "iam:PassRole", role+"-other", "explicitDeny", "iam:PassedToService", "lambda.amazonaws.com"),
+		probe("different service", create, "iam:PassRole", role, "explicitDeny", "iam:PassedToService", "ec2.amazonaws.com"),
+		probe("no service", create, "iam:PassRole", role, "explicitDeny", "", ""),
+		probe("create role", create, "iam:CreateRole", role, "explicitDeny", "", ""),
+		probe("unrelated credential issuance", create, "ecr:GetAuthorizationToken", "*", "explicitDeny", "", ""),
+		probe("function mapping", bind, "lambda:CreateEventSourceMapping", "*", "allowed", "lambda:FunctionArn", function),
+		probe("other mapping", bind, "lambda:CreateEventSourceMapping", "*", "explicitDeny", "lambda:FunctionArn", function+"x"),
 	}
 }
 

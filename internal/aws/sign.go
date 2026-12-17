@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,33 +22,51 @@ const (
 
 // SigningLease is held by a single grant. Concurrent upload parts share a refresh.
 type SigningLease struct {
-	gate              chan struct{}
-	grant, permission string
-	target            Target
-	cached            sdk.Credentials
-	until             time.Time
+	gate       chan struct{}
+	grant      string
+	scope      Scope
+	additional []Scope
+	cached     sdk.Credentials
+	until      time.Time
 }
 
-func NewSigningLease(grant, permission string, target Target) *SigningLease {
-	return &SigningLease{gate: make(chan struct{}, 1), grant: grant, permission: permission, target: target}
+func NewSigningLease(grant, permission string, target Target, additional ...Scope) *SigningLease {
+	return &SigningLease{gate: make(chan struct{}, 1), grant: grant, scope: Scope{permission, target}, additional: slices.Clone(additional)}
 }
 
 // The IAM role and the operator's rules form two independent ceilings.
 // Explicit denies also restrict grants from resource-based policies.
 func (l *SigningLease) policy(until time.Time) string {
-	action := strings.TrimPrefix(l.permission, "aws:")
-	p := policy{Version: "2012-10-17", Statement: []statement{
-		{Effect: "Allow", Action: action, Resource: "*"},
-		{Effect: "Deny", NotAction: action, Resource: "*"},
-		{Effect: "Deny", Action: "*", Resource: "*", Condition: map[string]map[string]string{
-			"StringNotEquals": {"aws:RequestedRegion": l.target.Region},
-		}},
-		{Effect: "Deny", Action: "*", Resource: "*", Condition: map[string]map[string]string{
-			"DateGreaterThanEquals": {"aws:CurrentTime": until.UTC().Format(time.RFC3339)},
-		}},
-	}}
-	if l.target.Resource != "" {
-		p.Statement = append(p.Statement, statement{Effect: "Deny", Action: "*", NotResource: l.target.Resource})
+	p := policy{Version: "2012-10-17"}
+	all := append([]Scope{l.scope}, l.additional...)
+	names := make([]string, len(all))
+	for i, s := range all {
+		names[i] = strings.TrimPrefix(s.Permission, "aws:")
+	}
+	denyUnless := func(action, operator, key, value string) {
+		p.Statement = append(p.Statement, statement{Effect: "Deny", Action: action, Resource: "*", Condition: map[string]map[string]string{
+			operator: {key: value},
+		}})
+	}
+	p.Statement = append(p.Statement, statement{Effect: "Deny", NotAction: names, Resource: "*"})
+	denyUnless("*", "StringNotEquals", "aws:RequestedRegion", l.scope.Target.Region)
+	denyUnless("*", "DateGreaterThanEquals", "aws:CurrentTime", until.UTC().Format(time.RFC3339))
+	for i, s := range all {
+		action := names[i]
+		p.Statement = append(p.Statement, statement{Effect: "Allow", Action: action, Resource: "*"})
+		// Scope each action separately. A role ARN must never become an
+		// alternative resource for a function action or vice versa.
+		if s.Target.Resource != "" && action != "lambda:CreateEventSourceMapping" {
+			p.Statement = append(p.Statement, statement{Effect: "Deny", Action: action, NotResource: s.Target.Resource})
+		}
+		if action == "iam:PassRole" {
+			denyUnless(action, "StringNotEquals", "iam:PassedToService", "lambda.amazonaws.com")
+		}
+		if s.Target.FunctionARN != "" {
+			// Creation has no mapping ARN yet. IAM can enforce the function
+			// condition and Baxter independently binds the source ARN.
+			denyUnless(action, "ArnNotEquals", "lambda:FunctionArn", s.Target.FunctionARN)
+		}
 	}
 	encoded, _ := json.Marshal(p)
 	return string(encoded)
@@ -56,7 +75,7 @@ func (l *SigningLease) policy(until time.Time) string {
 // Sign signs one validated request. Even if the grant ends sooner than the
 // minimum STS duration, its policy carries the earlier cutoff.
 func (l *SigningLease) Sign(ctx context.Context, v *Signer, c *Call, deadline time.Time) error {
-	if c.Target != l.target || c.Permission != l.permission || c.request == nil || v.cfg.RoleARN == "" {
+	if c.Scope != l.scope || !slices.Equal(c.Additional, l.additional) || c.request == nil || v.cfg.RoleARN == "" {
 		return errSigning
 	}
 	select {

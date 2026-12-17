@@ -42,6 +42,22 @@ still covers that action across the region or bucket.
 | `aws:s3:AbortMultipartUpload` | Object | Cancel a multipart upload |
 | `aws:s3:DeleteObject` | Object | Delete an object |
 
+## Queues and functions
+
+Use the native SQS and Lambda commands. `bx caps --full` lists the configured
+actions. Queue and function operations use an exact ARN in the configured
+account. A qualified function includes its alias or version in the ARN.
+
+```sh
+bx aws --region us-west-2 sqs get-queue-url --queue-name jobs
+bx aws --region us-west-2 lambda get-function --function-name worker
+```
+
+SQS batch operations use the single-message IAM action. Passing a Lambda
+execution role needs separate `aws:iam:PassRole` access on the exact role.
+To create a mapping, name both the source and the destination with
+`REGION@SOURCE-ARN@FUNCTION-ARN`. See `bx docs aws`.
+
 ## Scripts
 
 An SDK calls AWS directly, so the CLI symlink has no effect on it. Run the

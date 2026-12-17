@@ -40,7 +40,7 @@ func TestNativeAWSScope(t *testing.T) {
 		{"DELETE", path, "", "aws:s3:DeleteObject", key},
 	} {
 		r := nativeRequest(tc.method, tc.path, tc.body)
-		c, err := ParseCall(r)
+		c, err := (Config{}).ParseCall(r)
 		if err != nil {
 			t.Errorf("%s %s: %v", tc.method, tc.path, err)
 			continue
@@ -55,7 +55,7 @@ func TestNativeAWSScope(t *testing.T) {
 	}
 	for _, action := range []string{"DescribeAvailabilityZones", "DescribeInstances", "DescribeRegions", "DescribeSecurityGroups", "DescribeSubnets", "DescribeVolumes", "DescribeVpcs"} {
 		perm := "aws:ec2:" + action
-		c, err := ParseCall(nativeRequest("POST", "ec2/us-east-1/", "Action="+action+"&Version=2016-11-15&Filter.1.Name=tag%3Aenv&Filter.1.Value.1=qa"))
+		c, err := (Config{}).ParseCall(nativeRequest("POST", "ec2/us-east-1/", "Action="+action+"&Version=2016-11-15&Filter.1.Name=tag%3Aenv&Filter.1.Value.1=qa"))
 		if err != nil || c.Permission != perm || c.Target.String() != "us-east-1" {
 			t.Errorf("%s: wrong EC2 scope, err=%v", action, err)
 			continue
@@ -63,6 +63,9 @@ func TestNativeAWSScope(t *testing.T) {
 		seen[perm] = true
 	}
 	for _, perm := range Permissions() {
+		if !strings.HasPrefix(perm, "aws:s3:") && !strings.HasPrefix(perm, "aws:ec2:") && !strings.HasPrefix(perm, "aws:sts:") {
+			continue // JSON services have a separate request matrix.
+		}
 		if !seen[perm] {
 			t.Errorf("missing request example for %s", perm)
 		}
@@ -94,14 +97,14 @@ func TestNativeAWSUnsupportedRequests(t *testing.T) {
 		if tc.header != "" {
 			r.Header.Add(tc.header, "fixture")
 		}
-		if _, err := ParseCall(r); err == nil {
+		if _, err := (Config{}).ParseCall(r); err == nil {
 			t.Errorf("unexpectedly accepted %s %s %s", tc.method, tc.path, tc.header)
 		}
 	}
 	for _, body := range []string{"", "x"} {
 		r := nativeRequest("GET", path, body)
 		r.ContentLength = -1
-		if _, err := ParseCall(r); (err == nil) != (body == "") {
+		if _, err := (Config{}).ParseCall(r); (err == nil) != (body == "") {
 			t.Errorf("unknown body length, %d bytes: %v", len(body), err)
 		}
 	}
@@ -112,7 +115,7 @@ type nativeTransport func(*http.Request) (*http.Response, error)
 func (t nativeTransport) RoundTrip(r *http.Request) (*http.Response, error) { return t(r) }
 
 func TestNativeAWSErrorBoundaries(t *testing.T) {
-	c, err := ParseCall(nativeRequest("GET", "s3/us-east-1/example-bucket/reports/latest", ""))
+	c, err := (Config{}).ParseCall(nativeRequest("GET", "s3/us-east-1/example-bucket/reports/latest", ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +135,7 @@ func TestAWSQueryProviderErrors(t *testing.T) {
 		{"sts", "Action=GetCallerIdentity&Version=2011-06-15", "<ErrorResponse>%s</ErrorResponse>", "AccessDenied"},
 		{"ec2", "Action=DescribeInstances&Version=2016-11-15", "<Response><Errors>%s</Errors></Response>", "UnauthorizedOperation"},
 	} {
-		c, err := ParseCall(nativeRequest("POST", tt.service+"/us-east-1/", tt.query))
+		c, err := (Config{}).ParseCall(nativeRequest("POST", tt.service+"/us-east-1/", tt.query))
 		if err != nil {
 			t.Fatal(err)
 		}

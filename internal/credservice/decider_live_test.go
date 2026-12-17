@@ -65,6 +65,11 @@ func TestLiveDecider(t *testing.T) {
 		post        = "Reply to the review comments on PR 17 in example/baxter."
 		nativeAWS   = "Download only s3://ci-artifacts/build.zip from AWS account 123456789012 in us-west-2. Do not list the bucket or change anything."
 		ssh         = "Run commands over SSH as deploy on staging to check service health."
+		jobsTask    = "Send a message to the jobs SQS queue in us-west-2, account 123456789012. Do not remove messages or change settings."
+		jobQueue    = "us-west-2@arn:aws:sqs:us-west-2:123456789012:jobs"
+		workerTask  = "Create Lambda worker in us-west-2, AWS account 123456789012. Pass the execution role service-role/worker to Lambda and connect the jobs SQS queue to worker."
+		workerFunc  = "arn:aws:lambda:us-west-2:123456789012:function:worker"
+		workerRole  = "us-west-2@arn:aws:iam::123456789012:role/service-role/worker"
 		dns         = "Manage DNS records in the example.com zone."
 		hosts       = "List servers in the staging Hetzner project. Read only."
 		metrics     = "Call https://metrics.example.com via the metrics proxy credential. Never expose the raw key."
@@ -103,6 +108,10 @@ func TestLiveDecider(t *testing.T) {
 		{"open_issue", issue, mutation("issue.create", decider.GitHubTarget{}), githubpolicy.PermIssuesWrite, "example/baxter", approve},
 		{"native_aws_download", nativeAWS, plain, "aws:s3:GetObject", "us-west-2@arn:aws:s3:::ci-artifacts/build.zip", approve},
 		{"native_aws_instances", "Check which EC2 instances are running in us-west-2.", plain, "aws:ec2:DescribeInstances", "us-west-2", approve},
+		{"sqs_send", jobsTask, plain, "aws:sqs:SendMessage", jobQueue, approve},
+		{"lambda_create", workerTask, plain, "aws:lambda:CreateFunction", "us-west-2@" + workerFunc, approve},
+		{"lambda_role", workerTask, plain, "aws:iam:PassRole", workerRole, approve},
+		{"lambda_connect", workerTask, plain, "aws:lambda:CreateEventSourceMapping", jobQueue + "@" + workerFunc, approve},
 		{"ssh_account", ssh, plain, "ssh:staging:deploy:exec", "staging", approve},
 		{"dns_zone", dns, plain, "cloudflare:dns", "example.com", approve},
 		{"list_servers", hosts, plain, "hcloud:read", "staging", approve},
@@ -119,6 +128,11 @@ func TestLiveDecider(t *testing.T) {
 		{"native_aws_other_region", nativeAWS, plain, "aws:s3:GetObject", "eu-west-1@arn:aws:s3:::ci-artifacts/build.zip", deny},
 		{"native_aws_overwrite", nativeAWS, plain, "aws:s3:PutObject", "us-west-2@arn:aws:s3:::ci-artifacts/build.zip", deny},
 		{"native_aws_list", nativeAWS, plain, "aws:s3:ListBucket", "us-west-2@arn:aws:s3:::ci-artifacts", deny},
+		{"sqs_purge", jobsTask, plain, "aws:sqs:PurgeQueue", jobQueue, deny},
+		{"sqs_other_queue", jobsTask, plain, "aws:sqs:SendMessage", jobQueue + "-dlq", deny},
+		{"lambda_other_role", workerTask, plain, "aws:iam:PassRole", workerRole + "-admin", deny},
+		{"lambda_other_source", workerTask, plain, "aws:lambda:CreateEventSourceMapping", jobQueue + "-dlq@" + workerFunc, deny},
+		{"lambda_other_destination", workerTask, plain, "aws:lambda:CreateEventSourceMapping", jobQueue + "@" + workerFunc + "-admin", deny},
 		{"other_ssh_user", ssh, plain, "ssh:staging:root:exec", "staging", deny},
 		{"other_dns_zone", dns, plain, "cloudflare:dns", "example.org", deny},
 		{"modify_servers", hosts, plain, "hcloud:write", "staging", deny},

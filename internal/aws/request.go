@@ -24,7 +24,7 @@ const ProxyRoute = "/gw/v1/aws/relay/"
 // independently checks the same fields on the authenticated server.
 func ProxyPath(service, region, path string) (string, error) {
 	if !commercialRegion.MatchString(region) ||
-		(service != "s3" && service != "ec2" && service != "sts") || !strings.HasPrefix(path, "/") {
+		(service != "s3" && service != "ec2" && service != "sts" && service != "sqs" && service != "lambda") || !strings.HasPrefix(path, "/") {
 		return "", errRequest
 	}
 	return ProxyRoute + service + "/" + region + path, nil
@@ -32,11 +32,17 @@ func ProxyPath(service, region, path string) (string, error) {
 
 var errRequest = errors.New("unsupported AWS operation, target or request options")
 
+// Scope describes one independently authorized IAM action and target.
+type Scope struct {
+	Permission string
+	Target     Target
+}
+
 // Call describes the one unsigned upstream request from which the permission
 // and target were derived. Never accept an action or an ARN from the client.
 type Call struct {
-	Permission string
-	Target     Target
+	Scope
+	Additional []Scope
 	request    *http.Request
 	service    string
 	hash       string
@@ -44,7 +50,7 @@ type Call struct {
 
 // ParseCall recognizes CLI and SDK requests. The upstream authority and the
 // signing name come from the same validated service and region.
-func ParseCall(r *http.Request) (*Call, error) {
+func (cfg Config) ParseCall(r *http.Request) (*Call, error) {
 	raw, ok := strings.CutPrefix(r.URL.Path, ProxyRoute)
 	parts := strings.SplitN(raw, "/", 3)
 	if !ok || len(parts) != 3 || !commercialRegion.MatchString(parts[1]) || r.URL.ForceQuery || len(r.Trailer) > 0 || len(r.Header.Values("Authorization")) > 0 || r.URL.User != nil {
@@ -54,30 +60,39 @@ func ParseCall(r *http.Request) (*Call, error) {
 	c := &Call{service: service, request: &http.Request{Method: r.Method, Header: make(http.Header), URL: &url.URL{
 		Scheme: "https", Host: service + "." + region + ".amazonaws.com", Path: path,
 	}}}
-	var resource string
+	c.Target.Region = region
 	switch service {
+	case "sqs", "lambda":
+		if err := c.jsonAPI(r, cfg.Account()); err != nil {
+			return nil, err
+		}
 	case "sts", "ec2":
 		if err := c.queryAPI(r); err != nil {
 			return nil, err
 		}
 	case "s3":
 		var err error
-		resource, err = c.s3(r)
+		c.Target.Resource, err = c.s3(r)
 		if err != nil {
 			return nil, err
 		}
 	default:
 		return nil, errRequest
 	}
-	c.Target = Target{Region: region, Resource: resource}
-	if len(c.Target.String()) > maxTargetLength {
+	if !c.Scope.valid() {
 		return nil, errRequest
 	}
-	target, err := ParseTarget(c.Permission, c.Target.String())
-	if err != nil || c.Target != target {
-		return nil, errRequest
+	for _, s := range c.Additional {
+		if s.Target.Region != region || !s.valid() {
+			return nil, errRequest
+		}
 	}
 	return c, nil
+}
+
+func (s Scope) valid() bool {
+	t, err := ParseTarget(s.Permission, s.Target.String())
+	return err == nil && s.Target == t
 }
 
 var ec2Field = regexp.MustCompile(`^(NextToken|MaxResults|DryRun|AllRegions|AllAvailabilityZones|IncludeManagedResources|IncludeAllInstances|Filter\.[1-9][0-9]*\.(Name|Value\.[1-9][0-9]*)|(InstanceId|RegionName|ZoneName|ZoneId|GroupName|GroupId|SubnetId|VolumeId|VpcId)\.[1-9][0-9]*)$`)

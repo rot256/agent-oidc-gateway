@@ -21,39 +21,48 @@ func (m *Manager) AWSOperation(transport http.RoundTripper) AgentOperation {
 			return gwcompat.Reject(w)
 		}
 		service, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, aws.ProxyRoute), "/")
-		call, err := aws.ParseCall(r)
+		c := identity.core
+		c.mu.RLock()
+		cfg, signer := c.cfg.AWS, c.awsSigner
+		c.mu.RUnlock()
+		if cfg.RoleARN == "" {
+			return aws.WriteProxyError(w, service, http.StatusForbidden, "AWS access is not configured.")
+		}
+		call, err := cfg.ParseCall(r)
 		if err != nil {
 			return aws.WriteProxyError(w, service, http.StatusBadRequest, "Unsupported AWS operation, resource or request options. See bx docs aws.")
 		}
-		pair := grants.Pair{Permission: call.Permission, Target: grants.Target{Kind: grants.TargetAWS, AWS: call.Target}}
-		c := identity.core
-		var grantID string
+		ctx := r.Context()
+		var uses []awsUse
 		defer func() {
 			c.mu.Lock()
-			c.queueInfoLocked("aws_request", "client", identity.Client(), "principal_id", identity.ID(), "grant", grantID, "permission", pair.Permission, "target", pair.Target.String(), "status", status)
-			c.unlock()
-		}()
-		c.mu.RLock()
-		allowed := c.cfg.AWS.RoleARN != ""
-		c.mu.RUnlock()
-		if !allowed {
-			return aws.WriteProxyError(w, service, http.StatusForbidden, "AWS access is not configured.")
-		}
-		auth, err := c.Authorize(r.Context(), identity, pair)
-		if err != nil {
-			msg := "Baxter denied this AWS operation."
-			if missing, ok := errors.AsType[*MissingGrantError](err); ok {
-				if needs := missing.Needs(); len(needs) == 1 {
-					msg += " " + needs[0].AdviceText()
+			defer c.unlock()
+			for _, use := range uses {
+				var grantID string
+				if use.auth != nil {
+					grantID = use.auth.GrantID
 				}
+				c.queueInfoLocked("aws_request", "client", identity.Client(), "principal_id", identity.ID(), "grant", grantID, "permission", use.pair.Permission, "target", use.pair.Target.String(), "status", status)
 			}
-			return aws.WriteProxyError(w, service, http.StatusForbidden, msg)
+		}()
+		for _, s := range append([]aws.Scope{call.Scope}, call.Additional...) {
+			pair := grants.Pair{Permission: s.Permission, Target: grants.Target{Kind: grants.TargetAWS, AWS: s.Target}}
+			auth, err := c.Authorize(ctx, identity, pair)
+			uses = append(uses, awsUse{pair, auth})
+			if err != nil {
+				msg := "Baxter denied this AWS operation."
+				if missing, ok := errors.AsType[*MissingGrantError](err); ok {
+					if needs := missing.Needs(); len(needs) == 1 {
+						msg += " " + needs[0].AdviceText()
+					}
+				}
+				return aws.WriteProxyError(w, service, http.StatusForbidden, msg)
+			}
+			var cancel context.CancelFunc
+			ctx, cancel = auth.BindContext(ctx)
+			defer cancel()
 		}
-		grantID = auth.GrantID
-		ctx, cancel := auth.BindContext(r.Context())
-		defer cancel()
-		err = c.signAWSCall(ctx, identity, auth, pair, call)
-		if err != nil {
+		if err := c.signAWSCall(ctx, identity, signer, uses, call); err != nil {
 			if ctx.Err() != nil || errors.Is(err, ErrAccessDenied) {
 				return aws.WriteProxyError(w, service, http.StatusForbidden, "Baxter access ended.")
 			}
@@ -63,37 +72,57 @@ func (m *Manager) AWSOperation(transport http.RoundTripper) AgentOperation {
 	}
 }
 
-// Cache only on the exact grant. Recheck access after STS responds so
-// revocation and reload can proceed while a role session is being issued.
-func (c *memoryCore) signAWSCall(ctx context.Context, id Identity, auth *AuthorizationResult, pair grants.Pair, call *aws.Call) error {
+type awsUse struct {
+	pair grants.Pair
+	auth *AuthorizationResult
+}
+
+// Recheck every grant around the unlocked STS call. A multi-action operation
+// gets a fresh session so a grant can never retain another grant's authority.
+func (c *memoryCore) signAWSCall(ctx context.Context, id Identity, signer *aws.Signer, uses []awsUse, call *aws.Call) error {
+	deadline := id.principal().NotAfter()
+	for _, use := range uses {
+		deadline = earliestDeadline(deadline, use.auth.ExpiresAt)
+	}
+	live := func() bool {
+		s := c.active[id.ID()]
+		now := c.now().UTC()
+		if s == nil || ctx.Err() != nil || c.awsSigner != signer || c.checkIdentityLocked(id, now) != nil || !now.Before(deadline) || now.Before(s.minLeafStart) {
+			return false
+		}
+		for _, use := range uses {
+			auth := use.auth
+			g := s.grants[auth.GrantID]
+			if auth.SessionID != s.id || g == nil || g.ctx != auth.Ctx || len(g.pairs) != 1 || g.pairs[0] != use.pair || !c.isGrantLiveLocked(g, now) {
+				return false
+			}
+		}
+		return true
+	}
+
 	c.mu.Lock()
-	s := c.active[id.ID()]
-	if s == nil || s.id != auth.SessionID {
+	if !live() {
 		c.unlock()
 		return ErrAccessDenied
 	}
-	g := s.grants[auth.GrantID]
-	if g == nil || g.ctx != auth.Ctx || len(g.pairs) != 1 || g.pairs[0] != pair {
-		c.unlock()
-		return ErrAccessDenied
+	g := c.active[id.ID()].grants[uses[0].auth.GrantID]
+	lease := g.awsLease
+	if lease == nil || len(uses) > 1 {
+		lease = aws.NewSigningLease(g.id, call.Permission, call.Target, call.Additional...)
+		if len(uses) == 1 {
+			g.awsLease = lease
+		}
 	}
-	if g.awsLease == nil {
-		g.awsLease = aws.NewSigningLease(g.id, pair.Permission, pair.Target.AWS)
-	}
-	signer, lease := c.awsSigner, g.awsLease
-	deadline := earliestDeadline(id.principal().NotAfter(), auth.ExpiresAt)
 	c.unlock()
 	if err := lease.Sign(ctx, signer, call, deadline); err != nil {
 		return err
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := c.now().UTC()
-	if ctx.Err() != nil || c.awsSigner != signer || c.checkIdentityLocked(id, now) != nil ||
-		c.active[id.ID()] != s || s.grants[auth.GrantID] != g || g.ctx != auth.Ctx || !c.isGrantLiveLocked(g, now) || !now.Before(deadline) || now.Before(s.minLeafStart) {
+	defer c.unlock()
+	if !live() {
 		return ErrAccessDenied
 	}
-	c.usage.record("aws_sts", now)
-	c.usage.record("aws_access_key", now)
+	c.usage.record("aws_sts", c.now().UTC())
+	c.usage.record("aws_access_key", c.now().UTC())
 	return nil
 }

@@ -8,7 +8,7 @@ type policy struct {
 type statement struct {
 	Effect      string                       `json:"Effect"`
 	Action      string                       `json:"Action,omitempty"`
-	NotAction   string                       `json:"NotAction,omitempty"`
+	NotAction   []string                     `json:"NotAction,omitempty"`
 	Resource    string                       `json:"Resource,omitempty"`
 	NotResource string                       `json:"NotResource,omitempty"`
 	Condition   map[string]map[string]string `json:"Condition,omitempty"`

@@ -1211,6 +1211,9 @@ func (c *memoryCore) buildDeciderInputLocked(it *intentState, ps pairWithSpec, a
 			break
 		}
 	}
+	if t.Kind == grants.TargetAWS && t.AWS.FunctionARN != "" {
+		authority += " " + t.AWS.MappingDescription()
+	}
 	var workflow json.RawMessage
 	switch operation {
 	case "git.fetch":
@@ -1266,6 +1269,7 @@ func (c *memoryCore) buildDeciderInputLocked(it *intentState, ps pairWithSpec, a
 			GitHubTarget:       ps.operation.GitHubTarget,
 			Branch:             t.Branch,
 			AWSResource:        t.AWS.Resource,
+			AWSFunctionARN:     t.AWS.FunctionARN,
 			AWSRegion:          t.AWS.Region,
 			Tag:                t.Tag,
 			AllowDelete:        t.AllowDelete,

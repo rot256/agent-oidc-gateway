@@ -52,8 +52,51 @@ An EC2 filter only limits that query's result. The permission covers the
 action throughout the region. Likewise, listing a prefix requires permission
 to list the bucket. `bx caps --full` shows which actions your client can use.
 
-Baxter supports commercial AWS regions, EC2 and STS Query API requests
-and path-style S3 requests. Targets are limited to 512 bytes. Object keys
+### SQS
+
+```sh
+bx aws --region us-west-2 sqs get-queue-url --queue-name jobs
+bx aws --region us-west-2 sqs send-message \
+  --queue-url https://sqs.us-west-2.amazonaws.com/123456789012/jobs \
+  --message-body hello
+```
+
+`aws:sqs:ListQueues` covers the region. All other queue actions use an
+exact queue ARN, for example
+`aws:sqs:SendMessage=us-west-2@arn:aws:sqs:us-west-2:123456789012:jobs`.
+Use the regional HTTPS queue URL in the configured account. Message
+batches use the same permission as a single send, delete or visibility
+change. Reading messages, purging the queue and deleting it have separate
+permissions. Creating a tagged queue also requires `aws:sqs:TagQueue`.
+
+### Lambda
+
+```sh
+bx aws --region us-west-2 lambda get-function --function-name worker
+bx aws --region us-west-2 lambda invoke --function-name worker \
+  --qualifier live result.json
+```
+
+Use the function ARN with its qualifier when present, for example
+`aws:lambda:InvokeFunction=us-west-2@arn:aws:lambda:us-west-2:123456789012:function:worker:live`.
+Function metadata omits environment variables and signed code download URLs.
+Invocation results contain the function's own output.
+
+Baxter checks deployment, configuration, aliases, versions, tags and event
+source mappings separately. Creating a function or changing its role also
+requires `aws:iam:PassRole` for exactly that role, restricted to Lambda.
+Creating a tagged function also requires `aws:lambda:TagResource`.
+
+To create an event source mapping, specify `REGION@SOURCE-ARN@FUNCTION-ARN`.
+The source can be an SQS queue, a Kinesis stream or a DynamoDB stream in
+the same account and region. Existing mappings use the mapping ARN. An
+update that specifies a function also names that destination after a second
+`@`.
+
+### Limits
+
+Baxter supports commercial AWS regions, EC2 and STS Query API requests,
+path-style S3 requests, SQS JSON and Lambda REST requests. Targets are limited to 512 bytes. Object keys
 can contain ASCII letters, digits and `_+=,.@:/-`, with no `.` or `..`
 path segments. Unsupported services, operations, paths and options fail.
 The CLI wrapper rejects overrides for the endpoint, profile, signing and
