@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"io"
-	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -79,11 +78,6 @@ func hasCaseCollidingJevField(raw jsontext.Value) bool {
 // Decide sends the structured Input to Jev and auto-approves only when
 // choice == "approve" and confidence >= threshold.
 func (c *JevClient) Decide(ctx context.Context, in Input, opts Options) (Result, error) {
-	threshold := opts.MinConfidence
-	if threshold <= 0 || threshold > 1 || math.IsNaN(threshold) {
-		threshold = config.DefaultAutoMinConfidence
-	}
-
 	payload := jevRequest{
 		Model: c.model,
 		State: in,
@@ -148,62 +142,5 @@ func (c *JevClient) Decide(ctx context.Context, in Input, opts Options) (Result,
 	if err := strictjson.Unmarshal(rawAns, &ans); err != nil {
 		return Result{}, &CallError{Kind: ErrKindInvalidResponse, Err: err}
 	}
-	if ans.Choice != ChoiceApprove && ans.Choice != ChoiceDeny {
-		return Result{}, &CallError{Kind: ErrKindInvalidResponse}
-	}
-	if ans.Confidence == nil {
-		return Result{}, &CallError{Kind: ErrKindInvalidResponse}
-	}
-	conf := *ans.Confidence
-	if math.IsNaN(conf) || math.IsInf(conf, 0) || conf < 0 || conf > 1 {
-		return Result{}, &CallError{Kind: ErrKindInvalidResponse}
-	}
-
-	probs := make(map[string]float64, len(ans.Probabilities))
-	for k, v := range ans.Probabilities {
-		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
-			return Result{}, &CallError{Kind: ErrKindInvalidResponse}
-		}
-		probs[k] = v
-	}
-	if len(probs) > 0 {
-		chosenProb, hasChosen := probs[string(ans.Choice)]
-		if !hasChosen {
-			return Result{}, &CallError{Kind: ErrKindInvalidResponse}
-		}
-		for _, v := range probs {
-			if v > chosenProb+1e-9 {
-				return Result{}, &CallError{Kind: ErrKindInvalidResponse}
-			}
-		}
-		if ans.Choice == ChoiceApprove && chosenProb < threshold {
-			res := Result{
-				Approved:      false,
-				Choice:        ans.Choice,
-				Confidence:    &conf,
-				Probabilities: probs,
-				Model:         answeringModel,
-				Reason:        ReasonLowConfidence,
-			}
-			return res, nil
-		}
-	}
-
-	res := Result{
-		Choice:        ans.Choice,
-		Confidence:    &conf,
-		Probabilities: probs,
-		Model:         answeringModel,
-	}
-	switch {
-	case ans.Choice == ChoiceApprove && conf >= threshold:
-		res.Approved = true
-	case ans.Choice == ChoiceApprove:
-		res.Approved = false
-		res.Reason = ReasonLowConfidence
-	default:
-		res.Approved = false
-		res.Reason = ReasonDenied
-	}
-	return res, nil
+	return evaluateChoice(answeringModel, ans.Choice, ans.Confidence, ans.Probabilities, opts)
 }

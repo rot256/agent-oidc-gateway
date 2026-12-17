@@ -29,14 +29,13 @@ type AutoFallback string
 const (
 	// DeciderKindJev selects the Jev (SystemOne) HTTP decision API.
 	DeciderKindJev DeciderKind = "jev"
-	// DeciderKindOpenAI selects an OpenAI-compatible chat completions API
-	// with structured JSON schema output.
+	// DeciderKindOpenAI selects the OpenAI Decisions API.
 	DeciderKindOpenAI DeciderKind = "openai"
 
 	// DefaultJevEndpoint is used when a Jev decider omits endpoint:.
 	DefaultJevEndpoint = "https://api.typesafe.ai/v1/systemone"
 	// DefaultOpenAIEndpoint is used when an OpenAI decider omits endpoint:.
-	DefaultOpenAIEndpoint = "https://api.openai.com/v1/chat/completions"
+	DefaultOpenAIEndpoint = "https://api.openai.com/v1/decisions"
 
 	// DefaultDeciderTimeout is the per-call HTTP timeout when timeout: is unset.
 	DefaultDeciderTimeout = 30 * time.Second
@@ -56,7 +55,7 @@ const (
 	// denial-cache.
 	MaxDeciderCacheTTL = 365 * 24 * time.Hour
 
-	// DefaultAutoMinConfidence is the default Jev confidence threshold when
+	// DefaultAutoMinConfidence is the default confidence threshold when
 	// auto-min-confidence is omitted on an access rule.
 	DefaultAutoMinConfidence = 0.8
 
@@ -417,12 +416,9 @@ func (c *Config) AutoPolicyForApprover(terms ApprovalPair, username string, grou
 		if matchedRule == "" {
 			continue
 		}
-		minConf := 0.0
-		if dCfg.Kind == DeciderKindJev {
-			minConf = DefaultAutoMinConfidence
-			if p.entry.AutoMinConfidence != nil {
-				minConf = *p.entry.AutoMinConfidence
-			}
+		minConf := DefaultAutoMinConfidence
+		if p.entry.AutoMinConfidence != nil {
+			minConf = *p.entry.AutoMinConfidence
 		}
 		fallback := p.entry.AutoFallback
 		if fallback == "" {
@@ -461,12 +457,9 @@ func (c *Config) AutoRuleFingerprint(terms ApprovalPair, username string, groups
 			continue
 		}
 		dCfg := c.Deciders[deciderName]
-		minConf := 0.0
-		if dCfg.Kind == DeciderKindJev {
-			minConf = DefaultAutoMinConfidence
-			if p.entry.AutoMinConfidence != nil {
-				minConf = *p.entry.AutoMinConfidence
-			}
+		minConf := DefaultAutoMinConfidence
+		if p.entry.AutoMinConfidence != nil {
+			minConf = *p.entry.AutoMinConfidence
 		}
 		fallback := p.entry.AutoFallback
 		if fallback == "" {

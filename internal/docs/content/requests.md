@@ -227,8 +227,9 @@ can trigger a decision for `github:pull-requests:read=OWNER/REPO`. Baxter
 selects the narrowest supported permission for each request within the rules
 approved for the intent. The decider sees the operation, permission, authority,
 agent ID, target and applicable qualifiers. Baxter omits stored secret references.
-The operator log and `bx logs` include the decider's short explanation, when
-available, in the `reason` field of `auto_decision`. Cached decisions retain it.
+The `auto_decision` event records the outcome and any rejection reason.
+When OpenAI flags possible prompt injection, Baxter rejects the request and
+logs a warning with the injection probability. The agent remains active.
 Baxter evaluates each permission against the approved intent independently.
 An automatic grant for a GitHub write covers that operation in that repository.
 For example, opening a PR from `fix` to `dev` grants no permission to open

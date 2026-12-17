@@ -425,8 +425,6 @@ func aclDiagnostic(err error) string {
 			return "missing decider in access configuration"
 		case ACLAutoOptionWithoutAuto:
 			return "auto decider option set on access entry without auto approver"
-		case ACLAutoMinConfidenceNotJev:
-			return "auto-min-confidence is only valid with a jev decider"
 		case ACLInvalidAutoFallback:
 			return "invalid auto-fallback in access configuration"
 		}

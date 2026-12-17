@@ -262,10 +262,12 @@ expired, `13` pending request gone, `4` no matching provider grant. Details: `bx
 
 To enable intents and automatic permission decisions, add top-level `deciders:` entries and opt specific `access:` entries in by adding `auto` to `approvers:`. Each `access:` key must name a credential group that exists under `credential-groups:` (built-in `gateway:*` permissions cannot use `auto`). Merge these entries into your existing `credential-groups:` and `access:` maps; do not add second copies of those keys.
 
+For OpenAI, set `kind: openai` and `model: gpt-6-luna`. Baxter uses the [Decisions API](https://developers.openai.com/api/docs/guides/decisions). When upgrading, remove any old Chat Completions endpoint override. The default is `https://api.openai.com/v1/decisions`.
+
 ```yaml
 deciders:
   jev-main:
-    kind: jev                   # or openai
+    kind: jev
     model: jev-latest           # pin e.g. jev-1.14.0 or jev-1 once chosen
     # accept-models: []         # optional extra answering models/families to accept
     api-key: "<secret>"         # cleartext or SOPS-encrypted
@@ -286,7 +288,7 @@ access:
   auto-read:
     approvers: ["user:alice", "auto"]
     decider: jev-main           # required when 2+ deciders exist; optional when 1 exists
-    auto-min-confidence: 0.85   # Jev only, in (0, 1]; default 0.8
+    auto-min-confidence: 0.85   # in (0, 1]; default 0.8
     auto-fallback: escalate     # escalate (default) or refuse
   auto-stored-secrets:
     approvers: ["user:alice", "auto"]

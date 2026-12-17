@@ -242,22 +242,21 @@ func (e *CredentialRuleError) Unwrap() error { return ErrInvalidCredentialRule }
 type ACLReason string
 
 const (
-	ACLInvalidGroupName        ACLReason = "invalid_group_name"
-	ACLRedefinesBuiltin        ACLReason = "redefines_builtin"
-	ACLEmptyGroup              ACLReason = "empty_group"
-	ACLNullAccessEntry         ACLReason = "null_access_entry"
-	ACLUnknownGroup            ACLReason = "unknown_group"
-	ACLInvalidMaxRedemptions   ACLReason = "invalid_max_redemptions"
-	ACLAutoBuiltinDisallowed   ACLReason = "auto_builtin_disallowed"
-	ACLEmptyPrincipals         ACLReason = "empty_principals"
-	ACLUnknownClient           ACLReason = "unknown_client"
-	ACLClientsOnBuiltin        ACLReason = "clients_on_builtin"
-	ACLOverlappingMappings     ACLReason = "overlapping_mappings"
-	ACLUnknownDecider          ACLReason = "unknown_decider"
-	ACLMissingDecider          ACLReason = "missing_decider"
-	ACLAutoOptionWithoutAuto   ACLReason = "auto_option_without_auto"
-	ACLAutoMinConfidenceNotJev ACLReason = "auto_min_confidence_not_jev"
-	ACLInvalidAutoFallback     ACLReason = "invalid_auto_fallback"
+	ACLInvalidGroupName      ACLReason = "invalid_group_name"
+	ACLRedefinesBuiltin      ACLReason = "redefines_builtin"
+	ACLEmptyGroup            ACLReason = "empty_group"
+	ACLNullAccessEntry       ACLReason = "null_access_entry"
+	ACLUnknownGroup          ACLReason = "unknown_group"
+	ACLInvalidMaxRedemptions ACLReason = "invalid_max_redemptions"
+	ACLAutoBuiltinDisallowed ACLReason = "auto_builtin_disallowed"
+	ACLEmptyPrincipals       ACLReason = "empty_principals"
+	ACLUnknownClient         ACLReason = "unknown_client"
+	ACLClientsOnBuiltin      ACLReason = "clients_on_builtin"
+	ACLOverlappingMappings   ACLReason = "overlapping_mappings"
+	ACLUnknownDecider        ACLReason = "unknown_decider"
+	ACLMissingDecider        ACLReason = "missing_decider"
+	ACLAutoOptionWithoutAuto ACLReason = "auto_option_without_auto"
+	ACLInvalidAutoFallback   ACLReason = "invalid_auto_fallback"
 )
 
 // ErrInvalidACL is unwrapped by all *ACLError failures.
@@ -301,8 +300,6 @@ func (e *ACLError) Error() string {
 		return fmt.Sprintf("config: access.%s uses \"auto\" approver and requires decider: naming a configured decider", e.Group)
 	case ACLAutoOptionWithoutAuto:
 		return fmt.Sprintf("config: access.%s sets decider/auto-* options without \"auto\" in approvers", e.Group)
-	case ACLAutoMinConfidenceNotJev:
-		return fmt.Sprintf("config: access.%s.auto-min-confidence is only supported for deciders with kind: jev", e.Group)
 	case ACLInvalidAutoFallback:
 		return fmt.Sprintf("config: access.%s.auto-fallback must be %q or %q", e.Group, AutoFallbackEscalate, AutoFallbackRefuse)
 	default:
@@ -897,21 +894,17 @@ func (c *Config) validateAccessMapping(groupName string, entry *AccessEntry, isB
 		if isBuiltin || hasBuiltin {
 			return &ACLError{Reason: ACLAutoBuiltinDisallowed, Group: groupName}
 		}
-		deciderName, ok := c.resolveDeciderName(entry)
+		_, ok := c.resolveDeciderName(entry)
 		if !ok {
 			if entry.Decider != "" {
 				return &ACLError{Reason: ACLUnknownDecider, Group: groupName, Decider: entry.Decider}
 			}
 			return &ACLError{Reason: ACLMissingDecider, Group: groupName}
 		}
-		dCfg := c.Deciders[deciderName]
 		if entry.AutoMinConfidence != nil {
 			conf := *entry.AutoMinConfidence
 			if math.IsNaN(conf) || math.IsInf(conf, 0) || conf <= 0 || conf > 1 {
 				return &AccessEntryError{Reason: AccessEntryInvalidAutoMinConfidence}
-			}
-			if dCfg.Kind != DeciderKindJev {
-				return &ACLError{Reason: ACLAutoMinConfidenceNotJev, Group: groupName}
 			}
 		}
 		if entry.AutoFallback != "" && entry.AutoFallback != AutoFallbackEscalate && entry.AutoFallback != AutoFallbackRefuse {
