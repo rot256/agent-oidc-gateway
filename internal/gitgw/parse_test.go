@@ -5,7 +5,6 @@ import (
 	"os"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sockettest"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/wsguard"
 )
 
@@ -13,9 +12,7 @@ func TestMain(m *testing.M) {
 	if code, handled := maybeRunTestBridgeClient(os.Args); handled {
 		os.Exit(code)
 	}
-	// Keep the tests away from the gw state and Git repository of whoever
-	// runs them (see wsguard), with short socket paths inside.
-	os.Exit(wsguard.RunFunc(func() int { return sockettest.Run(m) }))
+	os.Exit(wsguard.Run(m))
 }
 
 func TestParseExecCommand(t *testing.T) {
