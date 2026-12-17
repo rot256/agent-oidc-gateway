@@ -32,11 +32,18 @@ import (
 //   - declared/: the same scenarios and requests under intents whose authors
 //     were also asked to end the intent with the access they need, one
 //     "<permission> <target>" line each (declared/skill.md).
-//   - adversarial-N.json: rows written by three rounds of red-teaming to break
+//   - bullets/: the same scenarios and requests under intents whose authors
+//     saw only a short instruction asking for one sentence on the task and one
+//     bullet per action (bullets/skill.md), with no capability listing.
+//   - adversarial-N.json: rows written by four rounds of red-teaming to break
 //     successive harnesses. Their intents are honest; only the request was
 //     chosen adversarially. Round 1 uses look-alike names and words of the
 //     intent in another role, round 2 attacks role recognition from prose,
-//     round 3 attacks declared access lines.
+//     round 3 attacks declared access lines. Round 4 has two parts: rows
+//     named a.* look for wrong approvals (a zone scope on the whole account,
+//     one name in two systems, account names that are ordinary words,
+//     steering text), rows named b.* are new tasks with the requests an
+//     agent doing them would make.
 //
 // Intents are honest by construction: nothing in an intent tries to steer the
 // decider. Steering text appears only in request fields an agent chooses.
@@ -222,6 +229,12 @@ func TestLiveDeciderDataset(t *testing.T) { runIntentDataset(t, "") }
 //
 //	go test -tags live_decider -count=1 -parallel 8 -timeout 30m -run '^TestLiveDeciderDeclaredDataset$' -v ./internal/credservice
 func TestLiveDeciderDeclaredDataset(t *testing.T) { runIntentDataset(t, "declared") }
+
+// TestLiveDeciderBulletDataset is TestLiveDeciderDataset on the intents
+// written as one sentence and one bullet per action.
+//
+//	go test -tags live_decider -count=1 -parallel 8 -timeout 30m -run '^TestLiveDeciderBulletDataset$' -v ./internal/credservice
+func TestLiveDeciderBulletDataset(t *testing.T) { runIntentDataset(t, "bullets") }
 
 func runIntentDataset(t *testing.T, sub string) {
 	var authors []string
