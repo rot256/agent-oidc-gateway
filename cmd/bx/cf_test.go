@@ -78,7 +78,7 @@ func TestCFRunsWithoutGateway(t *testing.T) {
 	if got, want := stdout.String(), "native --version bx-no-cloudflare-grant https://no-gateway.invalid/client/v4\n"; got != want {
 		t.Fatalf("stdout = %q, want %q", got, want)
 	}
-	if got, want := stderr.String(), "bx cf: could not load Cloudflare settings from Baxter; enroll with \"bx init\" and set BX_CA_FILE; cf commands that call the Cloudflare API will fail\n"; got != want {
+	if got, want := stderr.String(), "bx cf: could not load Cloudflare settings from Baxter; enroll with \"bx init\"; cf commands that call the Cloudflare API will fail\n"; got != want {
 		t.Fatalf("stderr = %q, want %q", got, want)
 	}
 }

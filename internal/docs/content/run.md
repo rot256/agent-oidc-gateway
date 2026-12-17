@@ -61,9 +61,9 @@ AWS SDKs at Baxter via standard environment variables while keeping
 credentials in the agent's home directory. Hetzner tools use Baxter’s
 Cloud and Storage endpoints when a project grant is available.
 
-Use `bx run` to pass a bearer directly to the program. `bx` does not cache
-bearers on disk; on each launch Baxter reuses the caller's live bearer
-(restarting its `derived-ttl` validity) or mints one if none is live.
+For forwarded secrets, `bx` gives the child a fresh local bearer. The relay
+obtains a separate bearer from Baxter over the authenticated connection.
+Baxter can reuse that bearer across launches while the grant is live.
 
 ## Forwarding references
 
@@ -74,7 +74,10 @@ program that needs it:
 bx add token:use=example@https://api.example.com
 bx wait
 EXAMPLE_TOKEN=bxref:token/example@https://api.example.com bx run my-client
-BX_TOKEN=bxref:token/example@https://api.example.com bx run sh -c 'my-client --token "$BX_TOKEN" --url "$BX_TOKEN_BX_URL"'
+BX_TOKEN=bxref:token/example@https://api.example.com bx run sh -c '
+  export SSL_CERT_FILE="$BX_TOKEN_BX_CA_FILE"
+  exec my-client --url "$BX_TOKEN_BX_URL"
+'
 ```
 
 Use any environment variable name the program expects (such as
@@ -89,10 +92,22 @@ For Cloudflare, use `bxref:cloudflare/SCOPE@ZONE` or
 Configure your client for the supplied API base URL and use the bearer in the
 `Authorization` header.
 
-Set `BX_CA_FILE` to Baxter service CA PEM path, or to `system` if
-the consuming tool already trusts Baxter. For either forwarding reference,
-the program receives the generated CA bundle path in its `_BX_CA_FILE`
-companion when a PEM path is supplied. Configure the client to use that bundle.
+Each launch starts a local HTTPS relay on an available loopback port.
+Use the URL from `<NAME>_BX_URL` and the CA bundle in `<NAME>_BX_CA_FILE`
+for the lifetime of the program. Set `BX_CA_FILE` only to add extra roots.
+The local bearer and URL change on the next launch.
+
+For example, with a secret named `openai-api-key` configured for the OpenAI API,
+a Python program using `OpenAI()` can read its settings from the environment.
+
+```sh
+OPENAI_API_KEY=bxref:token/openai-api-key@https://api.openai.com \
+  bx run sh -c '
+    export OPENAI_BASE_URL="$OPENAI_API_KEY_BX_URL/v1"
+    export SSL_CERT_FILE="$OPENAI_API_KEY_BX_CA_FILE"
+    exec python app.py
+  '
+```
 
 ## Raw secret references
 

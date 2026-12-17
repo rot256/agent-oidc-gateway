@@ -26,7 +26,7 @@ bx add token:use=<secret>@https://api.example.com   # needs approval
 bx wait
 # Send the bearer in the header configured for the secret (here Authorization).
 EXAMPLE_TOKEN=bxref:token/<secret>@https://api.example.com bx run sh -c \
-  'curl -H "Authorization: Bearer $EXAMPLE_TOKEN" "$EXAMPLE_TOKEN_BX_URL/v1/items"'
+  'curl --cacert "$EXAMPLE_TOKEN_BX_CA_FILE" -H "Authorization: Bearer $EXAMPLE_TOKEN" "$EXAMPLE_TOKEN_BX_URL/v1/items"'
 ```
 
 Keep a secret you produced out of files and logs. Storing it gives you a
@@ -57,7 +57,7 @@ Shell syntax needs an explicit shell: `bx run sh -c '...'`.
 | `bxref:raw/<secret>` | live `token:raw=<secret>` | The secret value. |
 | `bxref:raw/<secret>#<grant_id>` | that grant | The secret value from that grant. |
 | `bxref:stored/<id>` | live `token:redeem=bxref:stored/<id>` (you get one when you store it) | The stored value. Each use restarts the grant's idle timeout. |
-| `bxref:token/<secret>@https://<host>[:<port>]` | live `token:use` | A bearer in the variable, the forwarding base URL in `<NAME>_BX_URL`, the CA bundle path in `<NAME>_BX_CA_FILE` when `BX_CA_FILE` is a file. Send the bearer in the secret's configured header to that URL. |
+| `bxref:token/<secret>@https://<host>[:<port>]` | live `token:use` | A bearer in the variable, the local forwarding URL in `<NAME>_BX_URL` and its CA bundle path in `<NAME>_BX_CA_FILE`. Send the bearer in the secret's configured header to that URL. |
 | `bxref:cloudflare/<scope>@<zone>\|account` | live `cloudflare:<scope>` | See [Cloudflare](cloudflare.md). |
 
 - References inside arguments or inside longer values pass through literally.
@@ -68,7 +68,7 @@ Shell syntax needs an explicit shell: `bx run sh -c '...'`.
   with `raw grant is missing or exhausted for "<VAR>"; run: bx add 'token:raw=<secret>'`
   (add `--max-redemptions <n>` if policy needs a budget);
   `BX_ALLOW_MISSING=1` drops those variables and runs anyway.
-- Forwarded bearers need `BX_CA_FILE` (Baxter CA PEM path, or `system`).
+- Use the supplied URL and CA bundle for this launch only. `BX_CA_FILE` adds optional extra roots.
 - `bx run` also wires AWS and Hetzner credentials (see [AWS](aws.md),
   [Hetzner](hetzner.md)). The program's exit status is `bx run`'s exit status;
   a missing grant exits 4 with the `bx add` to run.
@@ -115,7 +115,7 @@ destination's own response.
 | --- | --- | --- |
 | 400 | `invalid forward path`, `invalid query string`, `invalid upstream request` | Build URLs from `<NAME>_BX_URL` plus the API path. |
 | 400 | `only WebSocket upgrades are supported`, `upgrade request must not have a body` | Only plain WebSocket upgrades are relayed. |
-| 401 | `TLS peer required` | Connect over TLS with `<NAME>_BX_CA_FILE` or `BX_CA_FILE`. |
+| 401 | `TLS peer required` | Connect over TLS with the supplied `<NAME>_BX_CA_FILE`. |
 | 401 | `invalid token` | The bearer expired or its grant ended. Start the program again with `bx run`. |
 | 403 | Cloudflare API error `[10000] No Cloudflare grant for this request ...` | On the Cloudflare API route, instead of `invalid token` or a missing bearer: no live Cloudflare bearer. Follow the message (`bx caps --full`, `bx add cloudflare:...`). |
 | 401, 403 | `token placement rejected` | Send the bearer once, in the secret's configured header, and nowhere else. |

@@ -7,26 +7,24 @@ Hetzner project bearers to programs without writing tokens to disk:
 bx add token:use=example@https://api.example.com
 bx wait
 EXAMPLE_TOKEN=bxref:token/example@https://api.example.com \
-  BX_CA_FILE=/etc/baxter/ca.crt \
   bx run my-client
 
 bx add cloudflare:dns-edit=zone.example
 bx wait
 CF_API_TOKEN=bxref:cloudflare/dns-edit@zone.example \
-  BX_CA_FILE=/etc/baxter/ca.crt \
   bx run my-cf-tool
 
 bx add hcloud:read=staging
 bx wait
-BX_HCLOUD_PROJECT=staging BX_CA_FILE=/etc/baxter/ca.crt bx run terraform plan
+BX_HCLOUD_PROJECT=staging bx run terraform plan
 ```
 
 For each `bxref:token/...` or `bxref:cloudflare/...` environment variable
-`<NAME>`, `bx run` supplies the bearer in `<NAME>`, the forwarding base URL in
-`<NAME>_BX_URL`, and (when `BX_CA_FILE` names a PEM file rather than `system`)
-the generated CA bundle path in `<NAME>_BX_CA_FILE`. `bx` does not cache
-bearers on disk; it asks Baxter to reuse the caller's live bearer for that
-audience and peer IP and mints one only if none is live. See [Run
+`<NAME>`, `bx run` supplies a local bearer in `<NAME>`, the loopback URL in
+`<NAME>_BX_URL` and the relay CA bundle path in `<NAME>_BX_CA_FILE`.
+The relay accepts that value only on the matching route and closes when
+the program exits. It forwards requests over the enrolled connection
+using a Baxter bearer that stays inside `bx`. See [Run
 programs](/gw/v1/docs/run) and [Hetzner tools](/gw/v1/docs/hcloud) for complete
 `bx run` details.
 

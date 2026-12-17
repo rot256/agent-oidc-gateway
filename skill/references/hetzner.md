@@ -88,7 +88,7 @@ Quote targets with `[...]` in the shell.
 - `bx hcloud` uses an empty config and isolated home and clears `HCLOUD_*` and
   `HETZNER_*`; plain `hcloud` keeps your own contexts. Help and version run
   offline.
-- `BX_CA_FILE` must be set (Baxter CA PEM path, or `system`).
+- `bx` supplies the relay CA in `SSL_CERT_FILE`. `BX_CA_FILE` can add extra roots.
 - The bearer is reused across runs and is valid for Baxter's
   `derived-ttl` (default 2 hours) from the last run, or until the grant ends;
   API calls do not extend it, re-running does. It only works from the same
@@ -130,7 +130,7 @@ plain-text message, so `hcloud` retries a 502 as it would retry Hetzner's.
 | Status | Message | What to do |
 | --- | --- | --- |
 | 400 | `invalid hcloud proxy path`, `invalid query string`, `invalid upstream request`, `failed to read request body` | Use `bx hcloud` or the URL `bx run` sets; do not build proxy URLs by hand. |
-| 401 | `TLS peer required` | Connect over TLS with `BX_CA_FILE` set. |
+| 401 | `TLS peer required` | Use the `SSL_CERT_FILE` supplied by `bx`. |
 | 401 | `invalid token` | The bearer expired or its grant ended. Run the command again. |
 | 401, 403 | `token placement rejected` | Send the bearer once, as `Authorization: Bearer`, and nowhere else. |
 | 403 | `project mismatch` | The bearer is for another project. Set `BX_HCLOUD_PROJECT`. |

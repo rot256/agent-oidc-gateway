@@ -1,9 +1,8 @@
 # Hetzner tools
 
-Set `BX_CA_FILE` to the absolute path of Baxter service CA PEM. Use
-`BX_CA_FILE=system` if your tool already trusts Baxter. A separate CA is
-added to the tool's existing Go root trust through `SSL_CERT_FILE`. Go
-subprocesses inherit that setting.
+`bx` points the tool at a local HTTPS relay and supplies its CA bundle in
+`SSL_CERT_FILE`. Go subprocesses inherit that setting. To add extra roots,
+set `BX_CA_FILE` to an absolute PEM file path before launching `bx`.
 
 ```sh
 bx add hcloud:read=PROJECT hetzner:storage:read=PROJECT

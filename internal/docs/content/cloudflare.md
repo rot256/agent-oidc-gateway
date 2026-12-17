@@ -1,10 +1,9 @@
 # Cloudflare
 
 Each `cloudflare:<scope>` grant mints a Cloudflare API token limited to one
-configured scope and one zone (or the account). The token stays in the
-Baxter: Cloudflare's `cf` CLI, run through `bx cf` or a `cf` link to `bx`,
-sends its API requests to Baxter with a Baxter bearer, and Baxter
-forwards them with the minted token.
+configured scope and one zone (or the account). Baxter keeps that token.
+The native `cf` CLI sends requests to a local `bx` relay. Baxter verifies
+the agent and forwards the requests with the minted token.
 
 ```sh
 bx caps --full                          # cloudflare: ... then one line per scope
@@ -15,26 +14,19 @@ bx cf dns records list --zone ZONE_ID
 cf dns records list --zone ZONE_ID      # the same, through a cf link to bx
 ```
 
-Set `BX_CA_FILE` to the absolute path of Baxter service CA PEM, or to
-`system` if Node.js already trusts Baxter. With a CA file, `bx cf` sets
-`NODE_EXTRA_CA_CERTS` to a bundle of the certificates in your own
-`NODE_EXTRA_CA_CERTS` file, if set, and Baxter CA.
-
-`bx cf` runs the native `cf` with your environment and arguments unchanged,
-except `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_API_BASE_URL` (Baxter URL
-for the Cloudflare API base), for every cf command. It removes
-`CLOUDFLARE_API_HEADERS`, whose extra headers could replace the bearer's
-`Authorization` header. The process environment takes precedence over a
-project `.env` file. Before starting `cf`, every `bx cf` invocation asks the
-Baxter for its capabilities and, with a selectable grant or standing
-access, for its bearer; `cf` itself contacts Baxter only for commands that call the API
-(not for help, `--version`, `--dry-run`, `cf dev`, `cf build`, ...).
+`bx cf` sets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_API_BASE_URL` for the
+local relay. It supplies the relay CA in `NODE_EXTRA_CA_CERTS` alongside any
+certificates from your own `NODE_EXTRA_CA_CERTS` and optional `BX_CA_FILE`.
+It removes `CLOUDFLARE_API_HEADERS` so that extra headers cannot replace
+the authorization header. The process environment takes precedence over
+a project `.env` file. Each launch checks Baxter's capabilities. Commands
+such as help, `--version` and `--dry-run` work without a grant.
 
 Standing access counts like a live grant: an approval-free
 `cloudflare:<scope>` rule (listed under `standing` in `bx caps`) needs no
 `bx add`. `bx cf` combines live grants and exact standing rules (those naming
 a single scope and target) into one deduplicated candidate set. When that
-combined set has exactly one entry, `CLOUDFLARE_API_TOKEN` is its Baxter
+combined set has exactly one entry, `CLOUDFLARE_API_TOKEN` is its local
 bearer. Set `BX_CLOUDFLARE_GRANT=<scope>@<zone>` or
 `BX_CLOUDFLARE_GRANT=<scope>@account` when several distinct candidates exist
 (including a live grant alongside standing access for another scope or
@@ -53,7 +45,7 @@ Cloudflare scopes, then "bx add cloudflare:<scope>=<zone>" or
 "bx add" prints "standing" for the zone, set BX_CLOUDFLARE_GRANT=<scope>@<zone>.
 ```
 
-Without a Baxter route for `cf` (not enrolled, `BX_CA_FILE` unset, or a
+Without a Baxter route for `cf` (not enrolled or a
 Baxter without Cloudflare access), or when Baxter cannot be used (it
 cannot be reached, is locked, or the live bearer limit is reached), `bx cf`
 prints why on stderr and still runs `cf`, with the placeholder token and an

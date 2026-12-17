@@ -22,7 +22,7 @@ const (
 var (
 	ErrHCloudUsage   = errors.New("invalid Hetzner selection")
 	ErrHCloudGrant   = errors.New("no matching Hetzner grant")
-	ErrHCloudOffline = errors.New("could not load Hetzner settings from Baxter; enroll with \"bx init\" and set BX_CA_FILE")
+	ErrHCloudOffline = errors.New("could not load Hetzner settings from Baxter; enroll with \"bx init\"")
 )
 
 // HCloudLocalCommand recognizes exact top-level local hcloud invocations that

@@ -36,7 +36,7 @@ const envCFAPIHeaders = "CLOUDFLARE_API_HEADERS"
 
 var (
 	ErrCloudflareUsage   = errors.New("invalid Cloudflare selection")
-	ErrCloudflareOffline = errors.New("could not load Cloudflare settings from Baxter; enroll with \"bx init\" and set BX_CA_FILE")
+	ErrCloudflareOffline = errors.New("could not load Cloudflare settings from Baxter; enroll with \"bx init\"")
 )
 
 // CloudflareGatewayError reports that gw cf could not reach or use the
@@ -173,7 +173,7 @@ type CloudflareWiring struct {
 }
 
 // CloudflareNoRoute is the cf environment without a usable Baxter route
-// (not enrolled, no BX_CA_FILE, a Baxter instance without Cloudflare access, or a
+// (not enrolled, a Baxter instance without Cloudflare access, or a
 // CloudflareGatewayError): cf runs, and its API calls fail without reaching
 // Cloudflare.
 func CloudflareNoRoute() CloudflareWiring {

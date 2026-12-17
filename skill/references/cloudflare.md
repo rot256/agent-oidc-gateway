@@ -50,9 +50,9 @@ CF_API_TOKEN=bxref:cloudflare/dns-edit@example.com bx run sh -c \
 | --- | --- |
 | Permission | `cloudflare:<scope>`, one per scope listed under `cloudflare:` in `bx caps --full` |
 | Target | A zone name (`example.com`) for zone scopes, or `account` for account scopes. No wildcards. |
-| `bx cf` | Picks the sole candidate when live Cloudflare grants and exact standing rules together name one `<scope>@<target>`, or `BX_CLOUDFLARE_GRANT=<scope>@<zone>` / `<scope>@account` (a live grant or standing access must cover it). Sets `CLOUDFLARE_API_TOKEN` (the grant's bearer, or the placeholder `bx-no-cloudflare-grant` without one), `CLOUDFLARE_API_BASE_URL` (Baxter URL) and `NODE_EXTRA_CA_CERTS` (when `BX_CA_FILE` is a file: your own `NODE_EXTRA_CA_CERTS` certificates plus Baxter CA), removes `CLOUDFLARE_API_HEADERS`; everything else is passed to `cf` unchanged. |
+| `bx cf` | Picks the sole candidate when live Cloudflare grants and exact standing rules together name one `<scope>@<target>`, or `BX_CLOUDFLARE_GRANT=<scope>@<zone>` / `<scope>@account` (a live grant or standing access must cover it). Sets the local `CLOUDFLARE_API_TOKEN` (or `bx-no-cloudflare-grant`), `CLOUDFLARE_API_BASE_URL` and `NODE_EXTRA_CA_CERTS`. Clears `CLOUDFLARE_API_HEADERS`. |
 | Reference | `bxref:cloudflare/<scope>@<zone>` or `bxref:cloudflare/<scope>@account` in an environment variable for `bx run` |
-| Program gets | `<NAME>` = bearer (send as `Authorization: Bearer`), `<NAME>_BX_URL` = Baxter URL for the Cloudflare API base (`api_base_url`), `<NAME>_BX_CA_FILE` = CA bundle when `BX_CA_FILE` is a file |
+| Program gets | `<NAME>` = bearer (send as `Authorization: Bearer`), `<NAME>_BX_URL` = local Cloudflare API base, `<NAME>_BX_CA_FILE` = relay CA bundle |
 
 - Commands that do not call the API (help, `--version`, `--dry-run`,
   `cf dev`, `cf build`, ...) work without a grant.
@@ -64,7 +64,7 @@ CF_API_TOKEN=bxref:cloudflare/dns-edit@example.com bx run sh -c \
   `bx caps --full`, then `bx add cloudflare:<scope>=<zone>` (or `=account`), or set
   `BX_CLOUDFLARE_GRANT=<scope>@<zone>` (also when `bx add` prints `standing`:
   a rule for every zone covers it).
-- Not enrolled, `BX_CA_FILE` unset, no Cloudflare on Baxter, or the
+- Not enrolled, no Cloudflare on Baxter, or the
   Baxter unreachable, locked or at its live bearer limit: `bx cf` says so on
   stderr and still runs `cf`; its API calls fail.
   `BX_CLOUDFLARE_GRANT` without the `<scope>@<target>` form exits 2, as does
@@ -81,9 +81,8 @@ CF_API_TOKEN=bxref:cloudflare/dns-edit@example.com bx run sh -c \
   update.argotunnel.com (cloudflared download). None of these gets the bearer.
 - A call outside the grant's zone or scope is refused by Cloudflare (403);
   `bx add` the scope and target you need.
-- `BX_CA_FILE` must be set (Baxter CA PEM path, or `system`).
-- The minted token is deleted when the grant ends. The bearer is reused across
-  runs and works only from the same egress IP.
+- The local bearer lasts for this launch. Baxter deletes the Cloudflare
+  token when the grant ends. `BX_CA_FILE` can supply extra trusted roots.
 - Refusals from the forwarding proxy are listed in [secrets](secrets.md#forwarding-refusals).
 - When Cloudflare is not configured or this client has no Cloudflare scopes,
   `bx run` says `no Cloudflare scopes available to this client` (exit 1), and

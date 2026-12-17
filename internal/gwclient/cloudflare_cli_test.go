@@ -83,7 +83,7 @@ func TestCloudflareWiringEnviron(t *testing.T) {
 	if got := w.Environ(parent); !slices.Equal(got, want) {
 		t.Fatalf("Environ = %q, want %q", got, want)
 	}
-	// With BX_CA_FILE=system there is no CA file, so Node's own setting stays.
+	// Without a relay, Node's own setting stays.
 	w.caFile = ""
 	want = []string{
 		"PATH=/bin", "HOME=/home/agent", "CLOUDFLARE_ACCOUNT_ID=acct", "NODE_EXTRA_CA_CERTS=/ambient.pem",
