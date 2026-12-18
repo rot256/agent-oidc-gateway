@@ -491,8 +491,7 @@ clients:
 	assertNoGrantHints()
 	grantAll()
 	interrupt(func() {
-		revokeForm := loadForm(t, ui1, f.uiOrigin+"/", "/revoke/identity")
-		submitForm(t, ui1, f.uiOrigin, revokeForm, http.StatusOK)
+		revokeIdentity(t, ui1, f.uiOrigin, issued.PrincipalID)
 	})
 	assertNoGrantHints()
 	grantAll()

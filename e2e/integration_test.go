@@ -784,6 +784,17 @@ func loadForm(t *testing.T, client *http.Client, endpoint, action string) uiForm
 	return uiForm{}
 }
 
+func revokeIdentity(t *testing.T, ui *http.Client, origin, principalID string) string {
+	t.Helper()
+	// The agent tree offers deletion, which also ends the enrollment.
+	// Exercise access-only revocation with the signed-in session's CSRF token.
+	csrf := loadForm(t, ui, origin, "/logout").Fields.Get("csrf_token")
+	return submitForm(t, ui, origin, uiForm{Action: "/revoke/identity", Fields: url.Values{
+		"csrf_token":   {csrf},
+		"principal_id": {principalID},
+	}}, http.StatusOK)
+}
+
 func exerciseApproval(t *testing.T, f lifecycle, ui, agent *http.Client, identity enrollproto.EnrollResponse) {
 	t.Helper()
 	batch := map[string]any{
@@ -845,8 +856,7 @@ func exerciseApproval(t *testing.T, f lifecycle, ui, agent *http.Client, identit
 
 	path = start()
 	previous := loadForm(t, ui, result.URL, path+"/continue")
-	revokePending := loadForm(t, ui, f.uiOrigin, "/revoke/identity")
-	checkPage(submitForm(t, ui, f.uiOrigin, revokePending, http.StatusOK), "No agents currently have active access or pending requests.")
+	checkPage(revokeIdentity(t, ui, f.uiOrigin, identity.PrincipalID), "Active Agents", ">0 agents<")
 	checkPage(submitForm(t, ui, f.uiOrigin, previous, http.StatusNotFound), "This access request was not found")
 
 	path = start()
@@ -860,8 +870,7 @@ func exerciseApproval(t *testing.T, f lifecycle, ui, agent *http.Client, identit
 	}
 	approve = loadForm(t, ui, result.URL, path+"/continue")
 	checkPage(submitForm(t, ui, f.uiOrigin, approve, http.StatusOK), "Access Approved", identity.Name)
-	revoke := loadForm(t, ui, f.uiOrigin, "/revoke/identity")
-	checkPage(submitForm(t, ui, f.uiOrigin, revoke, http.StatusOK), "No agents currently have active access or pending requests.")
+	checkPage(revokeIdentity(t, ui, f.uiOrigin, identity.PrincipalID), "Active Agents", ">0 agents<")
 	resp, err = agent.Get(f.agentOrigin + "/gw/v1/capabilities")
 	if err != nil {
 		t.Fatal(err)
