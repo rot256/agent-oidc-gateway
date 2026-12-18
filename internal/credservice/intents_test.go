@@ -255,14 +255,12 @@ func intentTestConfig(t *testing.T, mainEndpoint, openaiEndpoint string) *config
 	cfg.Deciders = map[string]config.DeciderConfig{
 		// The kind is left out: openai is the only one and the default.
 		"luna-main": {
-			Endpoint: mainEndpoint,
-			Model:    "gpt-6-luna",
-			APIKey:   secret.New("luna-key"),
+			FastCheck: &config.DeciderFastCheck{Endpoint: mainEndpoint, Model: "gpt-6-luna"},
+			APIKey:    secret.New("luna-key"),
 		},
 		"openai-main": {
-			Endpoint: openaiEndpoint,
-			Model:    "gpt-6-luna",
-			APIKey:   secret.New("openai-key"),
+			FastCheck: &config.DeciderFastCheck{Endpoint: openaiEndpoint, Model: "gpt-6-luna"},
+			APIKey:    secret.New("openai-key"),
 		},
 	}
 	minConf := 0.85

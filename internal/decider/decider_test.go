@@ -68,12 +68,17 @@ func decisionAnswer(model string, approveHundredths, injectionHundredths int) st
 // newTestDecider returns a decider for the fake Decisions API at srv.
 func newTestDecider(t *testing.T, srv *httptest.Server, cfg config.DeciderConfig) decider.Decider {
 	t.Helper()
-	if cfg.Endpoint == "" {
-		cfg.Endpoint = srv.URL + "/v1/decisions"
+	fast := config.DeciderFastCheck{}
+	if cfg.FastCheck != nil {
+		fast = *cfg.FastCheck
 	}
-	if cfg.Model == "" {
-		cfg.Model = testModel
+	if fast.Endpoint == "" {
+		fast.Endpoint = srv.URL + "/v1/decisions"
 	}
+	if fast.Model == "" {
+		fast.Model = testModel
+	}
+	cfg.FastCheck = &fast
 	cfg.APIKey = secret.New("sk-test-secret")
 	d, err := decider.New(cfg, srv.Client())
 	if err != nil {
@@ -361,7 +366,7 @@ func TestDeciderTimeoutAndNoRedirect(t *testing.T) {
 	}))
 	defer redir.Close()
 
-	d2 := newTestDecider(t, redir, config.DeciderConfig{Endpoint: redir.URL + "/start"})
+	d2 := newTestDecider(t, redir, config.DeciderConfig{FastCheck: &config.DeciderFastCheck{Endpoint: redir.URL + "/start"}})
 	res, err = d2.Decide(t.Context(), sampleInput(), decider.Options{MinConfidence: 0.8})
 	if redirected {
 		t.Fatalf("decider client followed HTTP redirect")
@@ -419,7 +424,7 @@ func TestLatestAliasAcceptsVersionedAnswer(t *testing.T) {
 		_, _ = io.WriteString(w, decisionAnswer("luna-1.14.0", 97, 1))
 	}))
 	defer srv.Close()
-	d := newTestDecider(t, srv, config.DeciderConfig{Model: "luna-latest"})
+	d := newTestDecider(t, srv, config.DeciderConfig{FastCheck: &config.DeciderFastCheck{Model: "luna-latest"}})
 	res, err := d.Decide(t.Context(), sampleInput(), decider.Options{MinConfidence: 0.8})
 	if err != nil || !res.Approved || res.Model != "luna-1.14.0" {
 		t.Fatalf("model=luna-latest, answer=luna-1.14.0: approved=%v model=%q err=%v", res.Approved, res.Model, err)
@@ -503,7 +508,7 @@ func TestModelMatchingPolicyMatrix(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			d := newTestDecider(t, srv, config.DeciderConfig{Model: suite.configured, AcceptModels: suite.acceptModels})
+			d := newTestDecider(t, srv, config.DeciderConfig{FastCheck: &config.DeciderFastCheck{Model: suite.configured}, AcceptModels: suite.acceptModels})
 			for _, tc := range suite.checks {
 				answer = tc.answering
 				res, err := d.Decide(t.Context(), sampleInput(), decider.Options{MinConfidence: 0.8})

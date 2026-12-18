@@ -66,8 +66,9 @@ func newFlowDecider(t *testing.T, api *fakeAPI, mode config.SlowCheckMode, edit 
 	srv := httptest.NewServer(api)
 	t.Cleanup(srv.Close)
 	cfg := config.DeciderConfig{
-		Model: testModel, APIKey: secret.New("key"), Endpoint: srv.URL + testDecisionsPath,
-		SlowCheck: &config.DeciderSlowCheck{When: mode, Endpoint: srv.URL + testResponsesPath},
+		APIKey:    secret.New("key"),
+		FastCheck: &config.DeciderFastCheck{Model: testModel, Endpoint: srv.URL + testDecisionsPath},
+		SlowCheck: &config.DeciderSlowCheck{When: mode, Model: testModel, Endpoint: srv.URL + testResponsesPath},
 	}
 	if edit != nil {
 		edit(&cfg)
@@ -194,7 +195,8 @@ func TestSharedNameIsRefusedWithoutAModel(t *testing.T) {
 func TestRequestBodies(t *testing.T) {
 	api := &fakeAPI{approve: 0.6, answer: "A"}
 	d := newFlowDecider(t, api, config.SlowCheckUnsure, func(cfg *config.DeciderConfig) {
-		cfg.FastCheck = &config.DeciderFastCheck{Instructions: "Custom decision question.", InjectionInstructions: "Custom injection question."}
+		cfg.FastCheck.Instructions = "Custom decision question."
+		cfg.FastCheck.InjectionInstructions = "Custom injection question."
 		cfg.SlowCheck.Prompt = "Custom rules."
 		cfg.SlowCheck.Effort = "low"
 		cfg.SlowCheck.Model = "gpt-6-luna-2026-12-01"

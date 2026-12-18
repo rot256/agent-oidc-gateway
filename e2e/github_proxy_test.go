@@ -989,7 +989,7 @@ func newConfiguredProxyGateway(t *testing.T, fake *httptest.Server, opts proxyOp
 	})}
 	if d := opts.decider; d != nil {
 		cfg.Deciders = map[string]config.DeciderConfig{
-			"fixture": {Endpoint: d.URL + "/v1/decisions", Model: "gpt-6-luna", APIKey: secret.New("fixture")},
+			"fixture": {FastCheck: &config.DeciderFastCheck{Endpoint: d.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("fixture")},
 		}
 		cfg.Access["github-scoped"] = &config.AccessEntry{Auto: true, Decider: "fixture"}
 		options = append(options, credservice.WithDeciderHTTPClient(d.Client()))

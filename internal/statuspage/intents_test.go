@@ -41,9 +41,8 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 	cfg := testStatusConfig()
 	cfg.Deciders = map[string]config.DeciderConfig{
 		"luna-main": {
-			Endpoint: decSrv.URL + "/v1/decisions",
-			Model:    "gpt-6-luna",
-			APIKey:   secret.New("luna-key"),
+			FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
+			APIKey:    secret.New("luna-key"),
 		},
 	}
 	minConf := 0.85
@@ -232,7 +231,7 @@ func TestIntentApprovalHidesCeilingAndChecksAuthz(t *testing.T) {
 	cfg := testStatusConfig()
 	cfg.Access[config.BuiltinPermSessions] = &config.AccessEntry{Principals: []string{"user:approver-1", "user:viewer-2"}}
 	cfg.Deciders = map[string]config.DeciderConfig{
-		"luna-main": {Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna", APIKey: secret.New("luna-key")},
+		"luna-main": {FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("luna-key")},
 	}
 	cfg.CredentialGroups["auto-gh"] = []string{"github:contents:read acme/*", "github:pull-requests:write acme/*", "github:full"}
 	cfg.Access["auto-gh"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true, Decider: "luna-main"}
@@ -374,7 +373,7 @@ func TestIntentR2PaddingRejectedAndFullTextRendered(t *testing.T) {
 
 	cfg := testStatusConfig()
 	cfg.Deciders = map[string]config.DeciderConfig{
-		"luna-main": {Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna", APIKey: secret.New("k")},
+		"luna-main": {FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")},
 	}
 	cfg.CredentialGroups["auto-gh"] = []string{"github:contents:read acme/*"}
 	cfg.Access["auto-gh"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true, Decider: "luna-main"}
@@ -476,7 +475,7 @@ func TestIntentApprovalAndAgentsPageRenderFixedAndIdleWithMax(t *testing.T) {
 	cfg.Lifetimes.Idle = new(config.Lifetime(8 * time.Hour))
 	cfg.Lifetimes.Max = new(config.Lifetime(24 * time.Hour))
 	cfg.Deciders = map[string]config.DeciderConfig{
-		"luna-main": {Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna", APIKey: secret.New("k")},
+		"luna-main": {FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")},
 	}
 	cfg.CredentialGroups["auto-read"] = []string{"github:contents:read acme/*"}
 	cfg.Access["auto-read"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true, Decider: "luna-main"}
@@ -573,9 +572,8 @@ func TestMixedIntentAndPairsApprovalPageUI(t *testing.T) {
 	}
 	cfg.Deciders = map[string]config.DeciderConfig{
 		"luna-main": {
-			Endpoint: decSrv.URL + "/v1/decisions",
-			Model:    "gpt-6-luna",
-			APIKey:   secret.New("luna-key"),
+			FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
+			APIKey:    secret.New("luna-key"),
 		},
 	}
 	cfg.CredentialGroups["auto-read"] = []string{"github:contents:read acme/*"}
@@ -690,9 +688,8 @@ func TestIntentReplacementApprovalPageUI(t *testing.T) {
 	cfg := testStatusConfig()
 	cfg.Deciders = map[string]config.DeciderConfig{
 		"luna-main": {
-			Endpoint: decSrv.URL + "/v1/decisions",
-			Model:    "gpt-6-luna",
-			APIKey:   secret.New("luna-key"),
+			FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
+			APIKey:    secret.New("luna-key"),
 		},
 	}
 	cfg.CredentialGroups["auto-read"] = []string{"github:contents:read acme/*"}

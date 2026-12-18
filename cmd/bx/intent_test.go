@@ -76,9 +76,8 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 		},
 		Deciders: map[string]config.DeciderConfig{
 			"luna": {
-				Endpoint: decSrv.URL + "/v1/decisions",
-				Model:    "gpt-6-luna",
-				APIKey:   secret.New("luna-key"),
+				FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
+				APIKey:    secret.New("luna-key"),
 			},
 		},
 		CredentialGroups: map[string][]string{

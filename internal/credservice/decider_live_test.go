@@ -88,12 +88,14 @@ func liveDecider(t *testing.T) decider.Decider {
 	if key == "" {
 		t.Fatal("live_decider requires OPENAI_API_KEY")
 	}
+	const model = "gpt-6-luna"
 	cfg := config.DeciderConfig{
-		Model: "gpt-6-luna", APIKey: secret.New(key),
-		SlowCheck: &config.DeciderSlowCheck{When: config.SlowCheckMode(os.Getenv("LIVE_SLOW_CHECK"))},
+		APIKey:    secret.New(key),
+		FastCheck: &config.DeciderFastCheck{Model: model},
+		SlowCheck: &config.DeciderSlowCheck{When: config.SlowCheckMode(os.Getenv("LIVE_SLOW_CHECK")), Model: model},
 	}
 	if base := os.Getenv("OPENAI_BASE_URL"); base != "" {
-		cfg.Endpoint = strings.TrimRight(base, "/") + "/decisions"
+		cfg.FastCheck.Endpoint = strings.TrimRight(base, "/") + "/decisions"
 		cfg.SlowCheck.Endpoint = strings.TrimRight(base, "/") + "/responses"
 	}
 	d, err := decider.New(cfg, nil)

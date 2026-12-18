@@ -322,7 +322,7 @@ func TestIntentB6StoredSecretAutoShareAudited(t *testing.T) {
 	cfg.Agent.HTTPSOrigin = enrolled.Origin
 	cfg.Cloudflare = nil
 	cfg.Deciders = map[string]config.DeciderConfig{
-		"luna-main": {Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna", APIKey: secret.New("k")},
+		"luna-main": {FastCheck: &config.DeciderFastCheck{Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")},
 	}
 	cfg.Tokenize.EncryptionKey = enrolled.TokenizeKey
 	e := cfg.Access["stored-secrets"]
@@ -746,7 +746,7 @@ func TestIntentAutoOnlyInventoryAndCapabilitiesPerClient(t *testing.T) {
 		"client-other": {TokenHash: config.HashClientToken(tokOther)},
 	}
 	cfg.Deciders = map[string]config.DeciderConfig{
-		"luna-main": {Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna", APIKey: secret.New("k")},
+		"luna-main": {FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")},
 	}
 	cfg.GitHub.Repos = map[string]githubpolicy.RepoPolicy{
 		"acme/repo-auto": {AllowedBases: []string{"main"}},
@@ -827,7 +827,7 @@ func TestIntentRawRedeemChecksClientVersionBeforeAutoDecide(t *testing.T) {
 	})
 	cfg := enrolled.Config(t, testConfig(), time.Now())
 	cfg.Deciders = map[string]config.DeciderConfig{
-		"luna-main": {Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna", APIKey: secret.New("k")},
+		"luna-main": {FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")},
 	}
 	cfg.Secrets = map[string]secretpolicy.SecretConfig{
 		"raw-secret": {Value: secret.New("super-secret-value"), Raw: true},

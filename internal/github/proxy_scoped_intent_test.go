@@ -134,9 +134,8 @@ func newScopedIntentProxy(t *testing.T, slug string) (*Service, *credservice.Man
 		Instance: "gw1",
 		Deciders: map[string]config.DeciderConfig{
 			"luna-main": {
-				Endpoint: decSrv.URL + "/v1/decisions",
-				Model:    "gpt-6-luna",
-				APIKey:   secret.New("luna-key"),
+				FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
+				APIKey:    secret.New("luna-key"),
 			},
 		},
 		CredentialGroups: map[string][]string{
@@ -457,8 +456,7 @@ func TestScopedProxyCompanionRedactionNeverCallsDecider(t *testing.T) {
 			Instance: "gw1",
 			Deciders: map[string]config.DeciderConfig{
 				"luna-main": {
-					Endpoint:          decSrv.URL + "/v1/decisions",
-					Model:             "gpt-6-luna",
+					FastCheck:         &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
 					APIKey:            secret.New("luna-key"),
 					MaxCallsPerMinute: &maxCalls,
 				},

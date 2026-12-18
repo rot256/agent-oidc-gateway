@@ -48,12 +48,14 @@ func TestDecidersAndAutoAccessConfig(t *testing.T) {
 	raw := deciderBaseYAML(t) + `
 deciders:
   luna-main:
-    model: gpt-6-luna
+    fast-check:
+      model: gpt-6-luna
     api-key: sk-main-key
     timeout: 15s
   openai-backup:
-    endpoint: https://api.openai.example.internal/v1/decisions
-    model: gpt-6-luna
+    fast-check:
+      model: gpt-6-luna
+      endpoint: https://api.openai.example.internal/v1/decisions
     api-key: sk-test-key
 credential-groups:
   repo-rw:
@@ -78,14 +80,14 @@ access:
 	if err != nil {
 		t.Fatalf("ParseStrict valid decider config failed: %v", err)
 	}
-	if got := cfg.Deciders["luna-main"].EffectiveEndpoint(); got != DefaultOpenAIEndpoint {
-		t.Errorf("luna-main EffectiveEndpoint = %q, want %q", got, DefaultOpenAIEndpoint)
+	if got := cfg.Deciders["luna-main"].EffectiveFastCheckEndpoint(); got != DefaultOpenAIEndpoint {
+		t.Errorf("luna-main EffectiveFastCheckEndpoint = %q, want %q", got, DefaultOpenAIEndpoint)
 	}
 	if got := cfg.Deciders["luna-main"].EffectiveTimeout(); got != 15*time.Second {
 		t.Errorf("luna-main EffectiveTimeout = %v, want 15s", got)
 	}
-	if got := cfg.Deciders["openai-backup"].EffectiveEndpoint(); got != "https://api.openai.example.internal/v1/decisions" {
-		t.Errorf("openai-backup EffectiveEndpoint = %q", got)
+	if got := cfg.Deciders["openai-backup"].EffectiveFastCheckEndpoint(); got != "https://api.openai.example.internal/v1/decisions" {
+		t.Errorf("openai-backup EffectiveFastCheckEndpoint = %q", got)
 	}
 	if got := cfg.Deciders["openai-backup"].EffectiveTimeout(); got != DefaultDeciderTimeout {
 		t.Errorf("openai-backup EffectiveTimeout = %v, want %v", got, DefaultDeciderTimeout)
@@ -168,7 +170,8 @@ func TestSingleDeciderDefaultAndAutoList(t *testing.T) {
 	raw := deciderBaseYAML(t) + `
 deciders:
   only-decider:
-    model: gpt-6-luna
+    fast-check:
+      model: gpt-6-luna
     api-key: key-123
 credential-groups:
   repo-read:
@@ -224,7 +227,8 @@ credential-groups:
 			tail: `
 deciders:
   d1:
-    model: m1
+    fast-check:
+      model: m1
     api_key: secret
 access:
   "gateway:sessions": ["user:alice"]
@@ -236,7 +240,8 @@ access:
 			tail: `
 deciders:
   d1:
-    model: m1
+    fast-check:
+      model: m1
     api-key: secret
 access:
   "gateway:sessions": ["user:alice"]
@@ -251,7 +256,8 @@ access:
 			tail: `
 deciders:
   d1:
-    model: m1
+    fast-check:
+      model: m1
     api-key: secret
 access:
   "gateway:sessions": ["user:alice"]
@@ -266,7 +272,8 @@ access:
 			tail: `
 deciders:
   Bad_Name:
-    model: m1
+    fast-check:
+      model: m1
     api-key: secret
 access:
   "gateway:sessions": ["user:alice"]
@@ -278,8 +285,9 @@ access:
 			tail: `
 deciders:
   d1:
-    endpoint: http://localhost:8080/v1/decisions
-    model: m1
+    fast-check:
+      model: m1
+      endpoint: http://localhost:8080/v1/decisions
     api-key: secret
 access:
   "gateway:sessions": ["user:alice"]
@@ -302,7 +310,8 @@ access:
 			tail: `
 deciders:
   d1:
-    model: m1
+    fast-check:
+      model: m1
 access:
   "gateway:sessions": ["user:alice"]
 `,
@@ -313,7 +322,8 @@ access:
 			tail: `
 deciders:
   d1:
-    model: m1
+    fast-check:
+      model: m1
     api-key: secret
     timeout: 5m
 access:
@@ -326,7 +336,8 @@ access:
 			tail: `
 deciders:
   d1:
-    model: m1
+    fast-check:
+      model: m1
     api-key: secret
 access:
   "gateway:sessions": ["user:alice", "auto"]
@@ -338,7 +349,8 @@ access:
 			tail: `
 deciders:
   d1:
-    model: m1
+    fast-check:
+      model: m1
     api-key: secret
 access:
   "gateway:revoke": auto
@@ -350,7 +362,8 @@ access:
 			tail: `
 deciders:
   d1:
-    model: m1
+    fast-check:
+      model: m1
     api-key: secret
 access:
   repo-read: ["auto", "auto"]
@@ -362,7 +375,8 @@ access:
 			tail: `
 deciders:
   d1:
-    model: m1
+    fast-check:
+      model: m1
     api-key: secret
 access:
   repo-read:
@@ -376,10 +390,12 @@ access:
 			tail: `
 deciders:
   d1:
-    model: m1
+    fast-check:
+      model: m1
     api-key: secret
   d2:
-    model: m2
+    fast-check:
+      model: m2
     api-key: secret
 access:
   repo-read: ["user:alice", "auto"]
@@ -391,7 +407,8 @@ access:
 			tail: `
 deciders:
   d1:
-    model: m1
+    fast-check:
+      model: m1
     api-key: secret
 access:
   repo-read:
@@ -405,7 +422,8 @@ access:
 			tail: `
 deciders:
   d1:
-    model: m1
+    fast-check:
+      model: m1
     api-key: secret
 access:
   repo-read:
@@ -419,7 +437,8 @@ access:
 			tail: `
 deciders:
   d1:
-    model: m1
+    fast-check:
+      model: m1
     api-key: secret
 access:
   repo-read:
@@ -433,7 +452,8 @@ access:
 			tail: `
 deciders:
   d1:
-    model: m1
+    fast-check:
+      model: m1
     api-key: secret
 access:
   repo-read:
@@ -447,7 +467,8 @@ access:
 			tail: `
 deciders:
   d1:
-    model: m1
+    fast-check:
+      model: m1
     api-key: secret
     max-calls-per-minute: 0
 access:
@@ -460,7 +481,8 @@ access:
 			tail: `
 deciders:
   d1:
-    model: m1
+    fast-check:
+      model: m1
     api-key: secret
     max-calls-per-minute: 1001
 access:
@@ -473,7 +495,8 @@ access:
 			tail: `
 deciders:
   d1:
-    model: m1
+    fast-check:
+      model: m1
     api-key: secret
     max_calls_per_minute: 10
 access:
@@ -486,7 +509,8 @@ access:
 			tail: `
 deciders:
   d1:
-    model: luna-latest
+    fast-check:
+      model: luna-latest
     accept-models: [""]
     api-key: secret
 access:
@@ -499,7 +523,8 @@ access:
 			tail: `
 deciders:
   d1:
-    model: luna-latest
+    fast-check:
+      model: luna-latest
     accept-models: ["luna-1.14.0", "luna-1.14.0"]
     api-key: secret
 access:
@@ -512,7 +537,8 @@ access:
 			tail: `
 deciders:
   d1:
-    model: luna-latest
+    fast-check:
+      model: luna-latest
     accept_models: ["luna-1.14.0"]
     api-key: secret
 access:
@@ -575,7 +601,8 @@ credential-groups:
 	cfgDefault, err := ParseStrict([]byte(base + `
 deciders:
   d1:
-    model: gpt-6-luna
+    fast-check:
+      model: gpt-6-luna
     api-key: secret
 access:
   "gateway:sessions": ["user:alice"]
@@ -593,12 +620,14 @@ access:
 	cfgExplicit, err := ParseStrict([]byte(base + `
 deciders:
   d1:
-    model: gpt-6-luna
+    fast-check:
+      model: gpt-6-luna
     api-key: secret
     approval-cache: intent
     denial-cache: 30s
   d2:
-    model: gpt-5
+    fast-check:
+      model: gpt-5
     api-key: secret
     approval-cache: 10m
     denial-cache: intent
@@ -643,7 +672,7 @@ access:
 	}
 	for _, tc := range invalidCases {
 		t.Run(tc.name, func(t *testing.T) {
-			raw := base + "\ndeciders:\n  d1:\n    model: gpt-6-luna\n    api-key: secret\n" + tc.extra + "access:\n  \"gateway:sessions\": [\"user:alice\"]\n"
+			raw := base + "\ndeciders:\n  d1:\n    fast-check:\n      model: gpt-6-luna\n    api-key: secret\n" + tc.extra + "access:\n  \"gateway:sessions\": [\"user:alice\"]\n"
 			_, err := ParseStrict([]byte(raw))
 			if err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
@@ -666,7 +695,8 @@ func TestHasApproverForIntentAndPairs(t *testing.T) {
 	cfg, err := ParseStrict([]byte(deciderBaseYAML(t) + `
 deciders:
   d1:
-    model: gpt-6-luna
+    fast-check:
+      model: gpt-6-luna
     api-key: secret
 credential-groups:
   auto-read:
@@ -716,10 +746,16 @@ access:
 // indented by four spaces.
 func deciderChecksYAML(t *testing.T, extra string) string {
 	t.Helper()
+	// The model lives in the fast-check section, which extra may add to.
+	const section, model = "    fast-check:\n", "      model: gpt-6-luna\n"
+	if strings.Contains(extra, section) {
+		extra = strings.Replace(extra, section, section+model, 1)
+	} else {
+		extra = section + model + extra
+	}
 	return deciderBaseYAML(t) + `
 deciders:
   d1:
-    model: gpt-6-luna
     api-key: secret
 ` + extra + `credential-groups:
   repo-read:
@@ -745,11 +781,11 @@ func TestDeciderChecksDefaultsWhenOmitted(t *testing.T) {
 		t.Fatalf("ParseStrict decider: %v", err)
 	}
 	d := cfg.Deciders["d1"]
-	if d.FastCheck != nil || d.SlowCheck != nil {
-		t.Fatalf("decider = %+v, want no kind, fast-check or slow-check", d)
+	if d.SlowCheck != nil || d.FastCheckModel() != "gpt-6-luna" {
+		t.Fatalf("decider = %+v, want a fast-check with only a model and no slow-check", d)
 	}
-	if got := d.EffectiveEndpoint(); got != DefaultOpenAIEndpoint {
-		t.Errorf("EffectiveEndpoint = %q, want %q", got, DefaultOpenAIEndpoint)
+	if got := d.EffectiveFastCheckEndpoint(); got != DefaultOpenAIEndpoint {
+		t.Errorf("EffectiveFastCheckEndpoint = %q, want %q", got, DefaultOpenAIEndpoint)
 	}
 	small, other, unverified := d.EffectiveApproveConfidence()
 	if small != DefaultDeciderSmallConfidence || other != DefaultDeciderOtherConfidence || unverified != DefaultDeciderUnverifiedConfidence {
@@ -772,20 +808,20 @@ func TestDeciderChecksDefaultsWhenOmitted(t *testing.T) {
 	if got := d.EffectiveSlowCheckEndpoint(); got != DefaultOpenAISlowCheckEndpoint {
 		t.Errorf("EffectiveSlowCheckEndpoint = %q, want %q", got, DefaultOpenAISlowCheckEndpoint)
 	}
-	if got := d.EffectiveSlowCheckModel(); got != "gpt-6-luna" {
-		t.Errorf("EffectiveSlowCheckModel = %q, want the decider's model", got)
+	if got := d.SlowCheckModel(); got != "" {
+		t.Errorf("SlowCheckModel = %q, want none: each check names its own model", got)
 	}
 	if got := d.EffectiveSlowCheckEffort(); got != DefaultDeciderSlowCheckEffort {
 		t.Errorf("EffectiveSlowCheckEffort = %q, want %q", got, DefaultDeciderSlowCheckEffort)
 	}
 
-	// Empty fast-check and slow-check sections change nothing.
-	empty, err := ParseStrict([]byte(deciderChecksYAML(t, "    fast-check: {}\n    slow-check: {}\n")))
+	// An empty slow-check section changes nothing.
+	empty, err := ParseStrict([]byte(deciderChecksYAML(t, "    slow-check: {}\n")))
 	if err != nil {
-		t.Fatalf("ParseStrict empty sections: %v", err)
+		t.Fatalf("ParseStrict empty section: %v", err)
 	}
 	if !empty.Deciders["d1"].EqualConfig(d) {
-		t.Errorf("empty fast-check and slow-check sections changed the effective config")
+		t.Errorf("an empty slow-check section changed the effective config")
 	}
 }
 
@@ -835,8 +871,8 @@ func TestDeciderChecksOverrides(t *testing.T) {
 	if got := d.EffectiveSlowCheckEndpoint(); got != "https://api.openai.example.internal/v1/responses" {
 		t.Errorf("EffectiveSlowCheckEndpoint = %q", got)
 	}
-	if got := d.EffectiveSlowCheckModel(); got != "gpt-6-terra" {
-		t.Errorf("EffectiveSlowCheckModel = %q, want gpt-6-terra", got)
+	if got := d.SlowCheckModel(); got != "gpt-6-terra" {
+		t.Errorf("SlowCheckModel = %q, want gpt-6-terra", got)
 	}
 	if got := d.EffectiveSlowCheckEffort(); got != "high" {
 		t.Errorf("EffectiveSlowCheckEffort = %q, want high", got)
@@ -845,8 +881,8 @@ func TestDeciderChecksOverrides(t *testing.T) {
 		t.Errorf("slow-check.prompt = %q", got)
 	}
 	// The fast check keeps its own endpoint and model.
-	if d.EffectiveEndpoint() != DefaultOpenAIEndpoint || d.Model != "gpt-6-luna" {
-		t.Errorf("fast check endpoint/model = %q/%q, want the defaults", d.EffectiveEndpoint(), d.Model)
+	if d.EffectiveFastCheckEndpoint() != DefaultOpenAIEndpoint || d.FastCheckModel() != "gpt-6-luna" {
+		t.Errorf("fast check endpoint/model = %q/%q, want the defaults", d.EffectiveFastCheckEndpoint(), d.FastCheckModel())
 	}
 
 	// A tier that is not overridden keeps its default.
@@ -891,8 +927,8 @@ func TestDeciderChecksAcceptedValues(t *testing.T) {
 			return len(d.FastCheck.Instructions) == maxDeciderPromptBytes
 		}},
 		{"slow-check when never", "    slow-check:\n      when: never\n", func(d DeciderConfig) bool { return d.EffectiveSlowCheckMode() == SlowCheckNever }},
-		{"slow-check when unsure", "    slow-check:\n      when: unsure\n", func(d DeciderConfig) bool { return d.EffectiveSlowCheckMode() == SlowCheckUnsure }},
-		{"slow-check when always", "    slow-check:\n      when: always\n", func(d DeciderConfig) bool { return d.EffectiveSlowCheckMode() == SlowCheckAlways }},
+		{"slow-check when unsure", "    slow-check:\n      when: unsure\n      model: gpt-6-terra\n", func(d DeciderConfig) bool { return d.EffectiveSlowCheckMode() == SlowCheckUnsure }},
+		{"slow-check when always", "    slow-check:\n      when: always\n      model: gpt-6-terra\n", func(d DeciderConfig) bool { return d.EffectiveSlowCheckMode() == SlowCheckAlways }},
 		{"slow-check without when", "    slow-check:\n      effort: low\n", func(d DeciderConfig) bool {
 			return d.EffectiveSlowCheckMode() == SlowCheckNever && d.EffectiveSlowCheckEffort() == "low"
 		}},
@@ -900,7 +936,7 @@ func TestDeciderChecksAcceptedValues(t *testing.T) {
 			return len(d.EffectiveSlowCheckEffort()) == maxDeciderEffortBytes
 		}},
 		{"slow-check model at the size limit", "    slow-check:\n      model: " + strings.Repeat("m", maxDeciderModelLength) + "\n", func(d DeciderConfig) bool {
-			return len(d.EffectiveSlowCheckModel()) == maxDeciderModelLength
+			return len(d.SlowCheckModel()) == maxDeciderModelLength
 		}},
 	}
 	for _, tc := range cases {
@@ -961,6 +997,8 @@ func TestDeciderChecksValidationErrors(t *testing.T) {
 		{"injection-instructions blank", fast("injection-instructions", `" "`), DeciderInvalidPrompt, injectionText},
 		{"injection-instructions with control character", fast("injection-instructions", `"steer\u0000"`), DeciderInvalidPrompt, injectionText},
 		{"injection-instructions too long", fast("injection-instructions", tooLong), DeciderInvalidPrompt, injectionText},
+		{"slow-check on without a model", slowCheck("when", "unsure"), DeciderMissingModel, "slow-check.model"},
+		{"fast-check endpoint http", "    fast-check:\n      endpoint: http://api.openai.com/v1/decisions\n", DeciderInvalidEndpoint, "fast-check.endpoint"},
 		{"slow-check when unknown", slowCheck("when", "sometimes"), DeciderInvalidSlowCheckMode, ""},
 		{"slow-check when wrong case", slowCheck("when", "Always"), DeciderInvalidSlowCheckMode, ""},
 		{"slow-check endpoint http", slowCheck("endpoint", "http://api.openai.com/v1/responses"), DeciderInvalidEndpoint, "slow-check.endpoint"},
@@ -1043,7 +1081,7 @@ func TestDeciderChecksChangeAutoRuleFingerprint(t *testing.T) {
 	// shorter config stay valid.
 	number := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 	for name, extra := range map[string]string{
-		"endpoint": "    endpoint: " + DefaultOpenAIEndpoint + "\n",
+		"endpoint": "    fast-check:\n      endpoint: " + DefaultOpenAIEndpoint + "\n",
 		"fast-check": "    fast-check:\n      approve-confidence:\n" +
 			"        small: " + number(DefaultDeciderSmallConfidence) + "\n" +
 			"        other: " + number(DefaultDeciderOtherConfidence) + "\n" +
@@ -1053,7 +1091,6 @@ func TestDeciderChecksChangeAutoRuleFingerprint(t *testing.T) {
 		"slow-check": `    slow-check:
       when: never
       endpoint: ` + DefaultOpenAISlowCheckEndpoint + `
-      model: gpt-6-luna
       effort: ` + DefaultDeciderSlowCheckEffort + `
 `,
 	} {
@@ -1080,8 +1117,8 @@ func TestDeciderChecksChangeAutoRuleFingerprint(t *testing.T) {
 		{"instructions", "    fast-check:\n      instructions: Does the task cover the step?\n"},
 		{"instructions reworded", "    fast-check:\n      instructions: Does the task cover this step?\n"},
 		{"injection-instructions", "    fast-check:\n      injection-instructions: Does the task cover the step?\n"},
-		{"slow-check when unsure", "    slow-check:\n      when: unsure\n"},
-		{"slow-check when always", "    slow-check:\n      when: always\n"},
+		{"slow-check when unsure", "    slow-check:\n      when: unsure\n      model: gpt-6-terra\n"},
+		{"slow-check when always", "    slow-check:\n      when: always\n      model: gpt-6-terra\n"},
 		{"slow-check endpoint", "    slow-check:\n      endpoint: https://api.openai.example.internal/v1/responses\n"},
 		{"slow-check model", "    slow-check:\n      model: gpt-6-terra\n"},
 		{"slow-check effort", "    slow-check:\n      effort: high\n"},
