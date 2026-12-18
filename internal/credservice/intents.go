@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/logtext"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
 const (
@@ -197,8 +199,11 @@ const (
 type decisionDetails struct {
 	injectionProbability float64
 	model                string
-	confidence           *float64
-	explanation          decider.Reason
+	// confidence is the fast check's confidence when the fast check settled
+	// the decision, and nil when the reasoning check did.
+	confidence  *float64
+	explanation decider.Reason
+	stage       decider.Stage
 }
 
 type cachedDecision struct {
@@ -1255,7 +1260,40 @@ func (c *memoryCore) buildDeciderInputLocked(it *intentState, ps pairWithSpec, a
 				authority += " This branch is under agent/ outside the requesting agent's namespace."
 			}
 		}
+		// A pattern reaches every ref it matches: say so instead of "this branch".
+		switch {
+		case operation == "git.push" && strings.Contains(t.Branch, "*"):
+			authority = "Push commits to every branch matching this pattern. Commits can include merges and workflow files."
+			if agentName != "" && strings.HasPrefix(t.Branch, "agent/"+agentName+"/") {
+				authority += " Every branch it matches is in the requesting agent's own namespace."
+			} else if t.Branch == "*" || strings.HasPrefix(t.Branch, "agent/") {
+				authority += " The pattern also matches branches of other agents."
+			}
+		case operation == "git.delete_branch" && strings.Contains(t.Branch, "*"):
+			authority = "Delete every remote branch matching this pattern."
+		case operation == "git.create_tag" && strings.Contains(t.Tag, "*"):
+			authority = "Create new remote tags with any name matching this pattern."
+		}
 		authority += " Also read the entire repository."
+	}
+	description := c.credentialDescriptionLocked(ps)
+	switch t.Kind {
+	case grants.TargetBox:
+		if _, _, mode, err := sshpolicy.ParsePermission(ps.pair.Permission, nil); err == nil {
+			switch mode {
+			case "exec":
+				authority = "Run commands over SSH on this host as this user."
+			case "sftp":
+				authority = "Transfer files over SFTP to and from this host as this user."
+			default:
+				authority = "Run commands and transfer files over SSH on this host as this user."
+			}
+		}
+	case grants.TargetCloudflare:
+		// A scope is defined by the operator, so its description says what it does.
+		if authority == ps.pair.Permission && description != "" {
+			authority = description
+		}
 	}
 	switch ps.pair.Permission {
 	case githubpolicy.PermPullRequestsRead:
@@ -1296,12 +1334,30 @@ func (c *memoryCore) buildDeciderInputLocked(it *intentState, ps pairWithSpec, a
 			Workflow:           workflow,
 			Permission:         ps.pair.Permission,
 			Target:             target,
-			Description:        c.credentialDescriptionLocked(ps),
+			Description:        description,
 			AgentID:            agentName,
 			HetznerScope:       formatScopeList(ps.scope),
 			CloudflareResource: ps.cloudflareResource,
 		},
+		Known: c.knownNamesLocked(ps),
 	}
+}
+
+// knownNamesLocked returns the configured names that the names in ps can be
+// confused with: the decider compares them with the intent text in code.
+// Callers hold c.mu.
+func (c *memoryCore) knownNamesLocked(ps pairWithSpec) decider.Known {
+	t := ps.pair.Target
+	known := decider.Known{
+		Roles:    slices.Sorted(maps.Keys(c.cfg.AWS.Templates)),
+		Secrets:  slices.Sorted(maps.Keys(c.cfg.Secrets)),
+		Hosts:    slices.Sorted(maps.Keys(c.cfg.Boxes)),
+		Projects: slices.Sorted(maps.Keys(c.cfg.Hetzner.Projects)),
+	}
+	if t.Kind == grants.TargetBox {
+		known.Accounts = slices.Sorted(maps.Keys(c.cfg.Boxes[t.Box].Accounts))
+	}
+	return known
 }
 
 func (c *memoryCore) auditAutoDecisionLocked(sessionID, client, intentID, permission, target, deciderName string, decidedBy DecidedBy, decision AutoDecisionLabel, details decisionDetails, fallback config.AutoFallback) {
@@ -1323,6 +1379,9 @@ func (c *memoryCore) auditAutoDecisionLocked(sessionID, client, intentID, permis
 	if details.explanation != "" {
 		args = append(args, "reason", string(details.explanation))
 	}
+	if details.stage != "" {
+		args = append(args, "stage", string(details.stage))
+	}
 	if details.model != "" {
 		args = append(args, "model", details.model)
 	}
@@ -1340,8 +1399,10 @@ func (c *memoryCore) auditAutoDecisionLocked(sessionID, client, intentID, permis
 }
 
 // auditDecisionDetailLocked records, at debug level, everything a decider call
-// was asked and answered: the request as the decider saw it, its choice,
-// confidence, probabilities and injection score, and the gate in force. With
+// was asked and answered: the request as the decider saw it, the facts
+// Baxter's checks added, the tier and the threshold in force, the fast
+// check's choice, confidence, probabilities and injection score, and the
+// reasoning check's answer when it ran. With
 // the intent text logged when the intent was submitted, these entries are
 // enough to replay real decisions against another decider or prompt. The
 // intent is referenced by ID and not repeated.
@@ -1353,10 +1414,6 @@ func (c *memoryCore) auditDecisionDetailLocked(sessionID, client, intentID strin
 	if err != nil {
 		return
 	}
-	minConfidence := pol.MinConfidence
-	if minConfidence <= 0 || minConfidence > 1 {
-		minConfidence = config.DefaultAutoMinConfidence
-	}
 	args := []any{
 		"session", sessionID,
 		"client", client,
@@ -1365,8 +1422,16 @@ func (c *memoryCore) auditDecisionDetailLocked(sessionID, client, intentID strin
 		"decision", string(label),
 		"decider_request", requestJSON,
 		"approved", res.Approved,
-		"min_confidence", minConfidence,
+		"stage", string(res.Stage),
+		"tier", string(res.Tier),
+		"min_confidence", res.Threshold,
 		"injection_probability", res.InjectionProbability,
+	}
+	if res.Checks != "" {
+		args = append(args, "checks", res.Checks)
+	}
+	if res.ReasoningChoice != "" {
+		args = append(args, "reasoning_choice", string(res.ReasoningChoice))
 	}
 	if res.Choice != "" {
 		args = append(args, "choice", string(res.Choice))
@@ -1707,11 +1772,11 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		}
 		label := classifyDecisionAuditLabel(res, callErr)
 		var confCopy *float64
-		if res.Confidence != nil {
+		if res.Confidence != nil && res.Stage != decider.StageReasoning {
 			v := *res.Confidence
 			confCopy = &v
 		}
-		details := decisionDetails{model: res.Model, confidence: confCopy, explanation: res.Reason, injectionProbability: res.InjectionProbability}
+		details := decisionDetails{model: res.Model, confidence: confCopy, explanation: res.Reason, injectionProbability: res.InjectionProbability, stage: res.Stage}
 		auditFallback := pol.Fallback
 		if callErr == nil && res.Approved {
 			auditFallback = ""

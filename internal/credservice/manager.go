@@ -38,7 +38,7 @@ type managerOpts struct {
 }
 
 // WithDeciderHTTPClient overrides the HTTP client used by automatic deciders
-// (primarily for tests pointing at fake Jev or OpenAI TLS servers).
+// (primarily for tests pointing at a fake TLS server).
 func WithDeciderHTTPClient(client *http.Client) ManagerOption {
 	return func(o *managerOpts) { o.deciderHTTPClient = client }
 }

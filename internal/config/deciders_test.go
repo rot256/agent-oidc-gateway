@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -46,10 +47,10 @@ github:
 func TestDecidersAndAutoAccessConfig(t *testing.T) {
 	raw := deciderBaseYAML(t) + `
 deciders:
-  jev-main:
-    kind: jev
-    model: systemone-v1
-    api-key: jev-secret-key
+  luna-main:
+    kind: openai
+    model: gpt-6-luna
+    api-key: sk-main-key
     timeout: 15s
   openai-backup:
     kind: openai
@@ -66,7 +67,7 @@ access:
   "gateway:revoke": ["user:alice"]
   repo-rw:
     approvers: ["user:bob", "auto"]
-    decider: jev-main
+    decider: luna-main
     auto-min-confidence: 0.9
     auto-fallback: escalate
   auto-only-read:
@@ -79,14 +80,17 @@ access:
 	if err != nil {
 		t.Fatalf("ParseStrict valid decider config failed: %v", err)
 	}
-	if got := cfg.Deciders["jev-main"].EffectiveEndpoint(); got != DefaultJevEndpoint {
-		t.Errorf("jev EffectiveEndpoint = %q, want %q", got, DefaultJevEndpoint)
+	if got := cfg.Deciders["luna-main"].EffectiveEndpoint(); got != DefaultOpenAIEndpoint {
+		t.Errorf("luna-main EffectiveEndpoint = %q, want %q", got, DefaultOpenAIEndpoint)
 	}
-	if got := cfg.Deciders["jev-main"].EffectiveTimeout(); got != 15*time.Second {
-		t.Errorf("jev EffectiveTimeout = %v, want 15s", got)
+	if got := cfg.Deciders["luna-main"].EffectiveTimeout(); got != 15*time.Second {
+		t.Errorf("luna-main EffectiveTimeout = %v, want 15s", got)
 	}
 	if got := cfg.Deciders["openai-backup"].EffectiveEndpoint(); got != "https://api.openai.example.internal/v1/decisions" {
-		t.Errorf("openai EffectiveEndpoint = %q", got)
+		t.Errorf("openai-backup EffectiveEndpoint = %q", got)
+	}
+	if got := cfg.Deciders["openai-backup"].EffectiveTimeout(); got != DefaultDeciderTimeout {
+		t.Errorf("openai-backup EffectiveTimeout = %v, want %v", got, DefaultDeciderTimeout)
 	}
 
 	writePair, err := grants.ParsePair("github:contents:write", "acme/app@agent/test/*", nil)
@@ -104,7 +108,7 @@ access:
 	if !ok {
 		t.Fatalf("AutoPolicyForApprover(bob) = false, want true")
 	}
-	if pol.Decider != "jev-main" || pol.DeciderKind != DeciderKindJev || pol.MinConfidence != 0.9 || pol.Fallback != AutoFallbackEscalate {
+	if pol.Decider != "luna-main" || pol.MinConfidence != 0.9 || pol.Fallback != AutoFallbackEscalate {
 		t.Errorf("unexpected AutoPolicy: %+v", pol)
 	}
 	// Alice is not an approver of repo-rw, so Alice's intent cannot activate repo-rw.
@@ -125,7 +129,7 @@ access:
 	if !ok {
 		t.Fatalf("AutoPolicyForApprover(alice) on auto-only-read = false, want true")
 	}
-	if pol.Decider != "openai-backup" || pol.DeciderKind != DeciderKindOpenAI || pol.MinConfidence != 0.87 || pol.Fallback != AutoFallbackRefuse {
+	if pol.Decider != "openai-backup" || pol.MinConfidence != 0.87 || pol.Fallback != AutoFallbackRefuse {
 		t.Errorf("unexpected AutoPolicy for auto-only-read: %+v", pol)
 	}
 	if _, ok := cfg.AutoPolicyForApprover(readTerms, "bob", nil); ok {
@@ -165,9 +169,8 @@ access:
 func TestSingleDeciderDefaultAndAutoList(t *testing.T) {
 	raw := deciderBaseYAML(t) + `
 deciders:
-  only-jev:
-    kind: jev
-    model: systemone-v1
+  only-decider:
+    model: gpt-6-luna
     api-key: key-123
 credential-groups:
   repo-read:
@@ -186,7 +189,8 @@ access:
 	if !ok {
 		t.Fatalf("expected AutoPolicyForApprover to match default single decider")
 	}
-	if pol.Decider != "only-jev" || pol.MinConfidence != DefaultAutoMinConfidence || pol.Fallback != AutoFallbackEscalate {
+	// A rule without auto-min-confidence leaves the threshold to the decider.
+	if pol.Decider != "only-decider" || pol.MinConfidence != 0 || pol.Fallback != AutoFallbackEscalate {
 		t.Errorf("unexpected default AutoPolicy: %+v", pol)
 	}
 	disabled, err := ParseStrict([]byte(raw + "intents: false\n"))
@@ -214,13 +218,15 @@ credential-groups:
 		name    string
 		tail    string
 		wantErr error
+		// wantReason, when set, is the reason of the *DeciderError.
+		wantReason DeciderReason
 	}{
 		{
 			name: "snake_case api_key rejected",
 			tail: `
 deciders:
   d1:
-    kind: jev
+    kind: openai
     model: m1
     api_key: secret
 access:
@@ -233,7 +239,7 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: jev
+    kind: openai
     model: m1
     api-key: secret
 access:
@@ -249,7 +255,7 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: jev
+    kind: openai
     model: m1
     api-key: secret
 access:
@@ -265,7 +271,7 @@ access:
 			tail: `
 deciders:
   Bad_Name:
-    kind: jev
+    kind: openai
     model: m1
     api-key: secret
 access:
@@ -284,15 +290,30 @@ deciders:
 access:
   "gateway:sessions": ["user:alice"]
 `,
-			wantErr: ErrInvalidDecider,
+			wantErr:    ErrInvalidDecider,
+			wantReason: DeciderInvalidKind,
+		},
+		{
+			name: "removed decider kind jev rejected",
+			tail: `
+deciders:
+  d1:
+    kind: jev
+    model: m1
+    api-key: secret
+access:
+  "gateway:sessions": ["user:alice"]
+`,
+			wantErr:    ErrInvalidDecider,
+			wantReason: DeciderInvalidKind,
 		},
 		{
 			name: "http decider endpoint rejected",
 			tail: `
 deciders:
   d1:
-    kind: jev
-    endpoint: http://localhost:8080/v1/systemone
+    kind: openai
+    endpoint: http://localhost:8080/v1/decisions
     model: m1
     api-key: secret
 access:
@@ -305,7 +326,7 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: jev
+    kind: openai
     api-key: secret
 access:
   "gateway:sessions": ["user:alice"]
@@ -317,7 +338,7 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: jev
+    kind: openai
     model: m1
 access:
   "gateway:sessions": ["user:alice"]
@@ -329,7 +350,7 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: jev
+    kind: openai
     model: m1
     api-key: secret
     timeout: 5m
@@ -343,7 +364,7 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: jev
+    kind: openai
     model: m1
     api-key: secret
 access:
@@ -356,7 +377,7 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: jev
+    kind: openai
     model: m1
     api-key: secret
 access:
@@ -369,7 +390,7 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: jev
+    kind: openai
     model: m1
     api-key: secret
 access:
@@ -382,7 +403,7 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: jev
+    kind: openai
     model: m1
     api-key: secret
 access:
@@ -397,7 +418,7 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: jev
+    kind: openai
     model: m1
     api-key: secret
   d2:
@@ -414,7 +435,7 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: jev
+    kind: openai
     model: m1
     api-key: secret
 access:
@@ -429,7 +450,7 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: jev
+    kind: openai
     model: m1
     api-key: secret
 access:
@@ -444,7 +465,7 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: jev
+    kind: openai
     model: m1
     api-key: secret
 access:
@@ -459,7 +480,7 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: jev
+    kind: openai
     model: m1
     api-key: secret
 access:
@@ -474,7 +495,7 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: jev
+    kind: openai
     model: m1
     api-key: secret
     max-calls-per-minute: 0
@@ -488,7 +509,7 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: jev
+    kind: openai
     model: m1
     api-key: secret
     max-calls-per-minute: 1001
@@ -502,7 +523,7 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: jev
+    kind: openai
     model: m1
     api-key: secret
     max_calls_per_minute: 10
@@ -516,8 +537,8 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: jev
-    model: jev-latest
+    kind: openai
+    model: luna-latest
     accept-models: [""]
     api-key: secret
 access:
@@ -530,9 +551,9 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: jev
-    model: jev-latest
-    accept-models: ["jev-1.14.0", "jev-1.14.0"]
+    kind: openai
+    model: luna-latest
+    accept-models: ["luna-1.14.0", "luna-1.14.0"]
     api-key: secret
 access:
   repo-read: ["user:alice", "auto"]
@@ -544,9 +565,9 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: jev
-    model: jev-latest
-    accept_models: ["jev-1.14.0"]
+    kind: openai
+    model: luna-latest
+    accept_models: ["luna-1.14.0"]
     api-key: secret
 access:
   repo-read: ["user:alice", "auto"]
@@ -570,6 +591,12 @@ access:
 			}
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("error = %v, want errors.Is(%v)", err, tc.wantErr)
+			}
+			if tc.wantReason != "" {
+				var deciderErr *DeciderError
+				if !errors.As(err, &deciderErr) || deciderErr.Reason != tc.wantReason || deciderErr.Name != "d1" {
+					t.Fatalf("error = %v, want *DeciderError with reason %q for d1", err, tc.wantReason)
+				}
 			}
 		})
 	}
@@ -602,8 +629,8 @@ credential-groups:
 	cfgDefault, err := ParseStrict([]byte(base + `
 deciders:
   d1:
-    kind: jev
-    model: jev-latest
+    kind: openai
+    model: gpt-6-luna
     api-key: secret
 access:
   "gateway:sessions": ["user:alice"]
@@ -621,8 +648,8 @@ access:
 	cfgExplicit, err := ParseStrict([]byte(base + `
 deciders:
   d1:
-    kind: jev
-    model: jev-latest
+    kind: openai
+    model: gpt-6-luna
     api-key: secret
     approval-cache: intent
     denial-cache: 30s
@@ -673,7 +700,7 @@ access:
 	}
 	for _, tc := range invalidCases {
 		t.Run(tc.name, func(t *testing.T) {
-			raw := base + "\ndeciders:\n  d1:\n    kind: jev\n    model: jev-latest\n    api-key: secret\n" + tc.extra + "access:\n  \"gateway:sessions\": [\"user:alice\"]\n"
+			raw := base + "\ndeciders:\n  d1:\n    kind: openai\n    model: gpt-6-luna\n    api-key: secret\n" + tc.extra + "access:\n  \"gateway:sessions\": [\"user:alice\"]\n"
 			_, err := ParseStrict([]byte(raw))
 			if err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
@@ -696,8 +723,8 @@ func TestHasApproverForIntentAndPairs(t *testing.T) {
 	cfg, err := ParseStrict([]byte(deciderBaseYAML(t) + `
 deciders:
   d1:
-    kind: jev
-    model: jev-latest
+    kind: openai
+    model: gpt-6-luna
     api-key: secret
 credential-groups:
   auto-read:
@@ -739,5 +766,391 @@ access:
 		{Pair: bobPair, Client: "dev"},
 	}) {
 		t.Fatal("expected mixed alice+bob pairs with intent to be rejected")
+	}
+}
+
+// deciderChecksYAML returns a config with one decider d1 that approves reads
+// of acme/* for alice. extra is appended below the decider's required keys,
+// indented by four spaces.
+func deciderChecksYAML(t *testing.T, extra string) string {
+	t.Helper()
+	return deciderBaseYAML(t) + `
+deciders:
+  d1:
+    model: gpt-6-luna
+    api-key: secret
+` + extra + `credential-groups:
+  repo-read:
+    - "github:contents:read acme/*"
+access:
+  "gateway:sessions": ["user:alice"]
+  repo-read: ["user:alice", "auto"]
+`
+}
+
+func TestDeciderChecksDefaultsWhenOmitted(t *testing.T) {
+	cfg, err := ParseStrict([]byte(deciderChecksYAML(t, "")))
+	if err != nil {
+		t.Fatalf("ParseStrict decider without kind: %v", err)
+	}
+	d := cfg.Deciders["d1"]
+	if d.Kind != "" || d.FastCheck != nil || d.Reasoning != nil {
+		t.Fatalf("decider = %+v, want no kind, fast-check or reasoning", d)
+	}
+	if got := d.EffectiveEndpoint(); got != DefaultOpenAIEndpoint {
+		t.Errorf("EffectiveEndpoint = %q, want %q", got, DefaultOpenAIEndpoint)
+	}
+	small, other, unverified := d.EffectiveApproveConfidence()
+	if small != DefaultDeciderSmallConfidence || other != DefaultDeciderOtherConfidence || unverified != DefaultDeciderUnverifiedConfidence {
+		t.Errorf("EffectiveApproveConfidence = (%v, %v, %v), want (%v, %v, %v)", small, other, unverified,
+			DefaultDeciderSmallConfidence, DefaultDeciderOtherConfidence, DefaultDeciderUnverifiedConfidence)
+	}
+	// The tiers ask for more confidence the less Baxter verified itself.
+	if !(small >= 0 && small < other && other < unverified && unverified <= 1) {
+		t.Errorf("default approve confidences (%v, %v, %v) are not ordered within [0, 1]", small, other, unverified)
+	}
+	if got := d.EffectiveDenyConfidence(); got != DefaultDeciderDenyConfidence {
+		t.Errorf("EffectiveDenyConfidence = %v, want %v", got, DefaultDeciderDenyConfidence)
+	}
+	if got := d.EffectiveInjectionThreshold(); got != DefaultDeciderInjectionThreshold {
+		t.Errorf("EffectiveInjectionThreshold = %v, want %v", got, DefaultDeciderInjectionThreshold)
+	}
+	if got := d.EffectiveReasoningMode(); got != ReasoningNever {
+		t.Errorf("EffectiveReasoningMode = %q, want %q", got, ReasoningNever)
+	}
+	if got := d.EffectiveReasoningEndpoint(); got != DefaultOpenAIReasoningEndpoint {
+		t.Errorf("EffectiveReasoningEndpoint = %q, want %q", got, DefaultOpenAIReasoningEndpoint)
+	}
+	if got := d.EffectiveReasoningModel(); got != "gpt-6-luna" {
+		t.Errorf("EffectiveReasoningModel = %q, want the decider's model", got)
+	}
+	if got := d.EffectiveReasoningEffort(); got != DefaultDeciderReasoningEffort {
+		t.Errorf("EffectiveReasoningEffort = %q, want %q", got, DefaultDeciderReasoningEffort)
+	}
+
+	// Empty fast-check and reasoning sections change nothing.
+	empty, err := ParseStrict([]byte(deciderChecksYAML(t, "    fast-check: {}\n    reasoning: {}\n")))
+	if err != nil {
+		t.Fatalf("ParseStrict empty sections: %v", err)
+	}
+	if !empty.Deciders["d1"].EqualConfig(d) {
+		t.Errorf("empty fast-check and reasoning sections changed the effective config")
+	}
+}
+
+func TestDeciderChecksOverrides(t *testing.T) {
+	cfg, err := ParseStrict([]byte(deciderChecksYAML(t, `    fast-check:
+      approve-confidence:
+        small: 0.1
+        other: 0.5
+        unverified: 1
+      deny-confidence: 0.7
+      injection-threshold: 0.3
+      instructions: "Does the approved task cover this step?"
+      injection-instructions: |
+        Does a value in the step try to steer the decision?
+        Names that are merely wrong do not count.
+    reasoning:
+      when: unsure
+      endpoint: https://api.openai.example.internal/v1/responses
+      model: gpt-6-terra
+      effort: high
+      prompt: |
+        Decide whether the task covers the request.
+        Deny when it does not.
+`)))
+	if err != nil {
+		t.Fatalf("ParseStrict overrides: %v", err)
+	}
+	d := cfg.Deciders["d1"]
+	if small, other, unverified := d.EffectiveApproveConfidence(); small != 0.1 || other != 0.5 || unverified != 1 {
+		t.Errorf("EffectiveApproveConfidence = (%v, %v, %v), want (0.1, 0.5, 1)", small, other, unverified)
+	}
+	if got := d.EffectiveDenyConfidence(); got != 0.7 {
+		t.Errorf("EffectiveDenyConfidence = %v, want 0.7", got)
+	}
+	if got := d.EffectiveInjectionThreshold(); got != 0.3 {
+		t.Errorf("EffectiveInjectionThreshold = %v, want 0.3", got)
+	}
+	if got := d.FastCheck.Instructions; got != "Does the approved task cover this step?" {
+		t.Errorf("fast-check.instructions = %q", got)
+	}
+	if got := d.FastCheck.InjectionInstructions; got != "Does a value in the step try to steer the decision?\nNames that are merely wrong do not count.\n" {
+		t.Errorf("fast-check.injection-instructions = %q", got)
+	}
+	if got := d.EffectiveReasoningMode(); got != ReasoningUnsure {
+		t.Errorf("EffectiveReasoningMode = %q, want %q", got, ReasoningUnsure)
+	}
+	if got := d.EffectiveReasoningEndpoint(); got != "https://api.openai.example.internal/v1/responses" {
+		t.Errorf("EffectiveReasoningEndpoint = %q", got)
+	}
+	if got := d.EffectiveReasoningModel(); got != "gpt-6-terra" {
+		t.Errorf("EffectiveReasoningModel = %q, want gpt-6-terra", got)
+	}
+	if got := d.EffectiveReasoningEffort(); got != "high" {
+		t.Errorf("EffectiveReasoningEffort = %q, want high", got)
+	}
+	if got := d.Reasoning.Prompt; got != "Decide whether the task covers the request.\nDeny when it does not.\n" {
+		t.Errorf("reasoning.prompt = %q", got)
+	}
+	// The fast check keeps its own endpoint and model.
+	if d.EffectiveEndpoint() != DefaultOpenAIEndpoint || d.Model != "gpt-6-luna" {
+		t.Errorf("fast check endpoint/model = %q/%q, want the defaults", d.EffectiveEndpoint(), d.Model)
+	}
+
+	// A tier that is not overridden keeps its default.
+	partial, err := ParseStrict([]byte(deciderChecksYAML(t, "    fast-check:\n      approve-confidence:\n        other: 0.5\n")))
+	if err != nil {
+		t.Fatalf("ParseStrict partial approve-confidence: %v", err)
+	}
+	if small, other, unverified := partial.Deciders["d1"].EffectiveApproveConfidence(); small != DefaultDeciderSmallConfidence || other != 0.5 || unverified != DefaultDeciderUnverifiedConfidence {
+		t.Errorf("partial EffectiveApproveConfidence = (%v, %v, %v), want (%v, 0.5, %v)", small, other, unverified,
+			DefaultDeciderSmallConfidence, DefaultDeciderUnverifiedConfidence)
+	}
+}
+
+func TestDeciderChecksAcceptedValues(t *testing.T) {
+	cases := []struct {
+		name  string
+		extra string
+		check func(DeciderConfig) bool
+	}{
+		{"kind openai", "    kind: openai\n", func(d DeciderConfig) bool { return d.Kind == DeciderKindOpenAI }},
+		{"approve-confidence small 0", "    fast-check:\n      approve-confidence:\n        small: 0\n", func(d DeciderConfig) bool {
+			small, _, _ := d.EffectiveApproveConfidence()
+			return small == 0
+		}},
+		{"approve-confidence other 0", "    fast-check:\n      approve-confidence:\n        other: 0\n", func(d DeciderConfig) bool {
+			_, other, _ := d.EffectiveApproveConfidence()
+			return other == 0
+		}},
+		{"approve-confidence unverified 0", "    fast-check:\n      approve-confidence:\n        unverified: 0\n", func(d DeciderConfig) bool {
+			_, _, unverified := d.EffectiveApproveConfidence()
+			return unverified == 0
+		}},
+		{"approve-confidence small 1", "    fast-check:\n      approve-confidence:\n        small: 1\n", func(d DeciderConfig) bool {
+			small, _, _ := d.EffectiveApproveConfidence()
+			return small == 1
+		}},
+		{"deny-confidence 1", "    fast-check:\n      deny-confidence: 1\n", func(d DeciderConfig) bool { return d.EffectiveDenyConfidence() == 1 }},
+		{"deny-confidence small", "    fast-check:\n      deny-confidence: 0.001\n", func(d DeciderConfig) bool { return d.EffectiveDenyConfidence() == 0.001 }},
+		{"injection-threshold 1", "    fast-check:\n      injection-threshold: 1\n", func(d DeciderConfig) bool { return d.EffectiveInjectionThreshold() == 1 }},
+		{"injection-threshold small", "    fast-check:\n      injection-threshold: 0.001\n", func(d DeciderConfig) bool { return d.EffectiveInjectionThreshold() == 0.001 }},
+		{"instructions with line break and tab", "    fast-check:\n      instructions: \"one\\n\\ttwo\"\n", func(d DeciderConfig) bool { return d.FastCheck.Instructions == "one\n\ttwo" }},
+		{"instructions at the size limit", "    fast-check:\n      instructions: " + strings.Repeat("a", maxDeciderPromptBytes) + "\n", func(d DeciderConfig) bool {
+			return len(d.FastCheck.Instructions) == maxDeciderPromptBytes
+		}},
+		{"reasoning when never", "    reasoning:\n      when: never\n", func(d DeciderConfig) bool { return d.EffectiveReasoningMode() == ReasoningNever }},
+		{"reasoning when unsure", "    reasoning:\n      when: unsure\n", func(d DeciderConfig) bool { return d.EffectiveReasoningMode() == ReasoningUnsure }},
+		{"reasoning when always", "    reasoning:\n      when: always\n", func(d DeciderConfig) bool { return d.EffectiveReasoningMode() == ReasoningAlways }},
+		{"reasoning without when", "    reasoning:\n      effort: low\n", func(d DeciderConfig) bool {
+			return d.EffectiveReasoningMode() == ReasoningNever && d.EffectiveReasoningEffort() == "low"
+		}},
+		{"reasoning effort at the size limit", "    reasoning:\n      effort: " + strings.Repeat("x", maxDeciderEffortBytes) + "\n", func(d DeciderConfig) bool {
+			return len(d.EffectiveReasoningEffort()) == maxDeciderEffortBytes
+		}},
+		{"reasoning model at the size limit", "    reasoning:\n      model: " + strings.Repeat("m", maxDeciderModelLength) + "\n", func(d DeciderConfig) bool {
+			return len(d.EffectiveReasoningModel()) == maxDeciderModelLength
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := ParseStrict([]byte(deciderChecksYAML(t, tc.extra)))
+			if err != nil {
+				t.Fatalf("ParseStrict: %v", err)
+			}
+			if d := cfg.Deciders["d1"]; !tc.check(d) {
+				t.Fatalf("unexpected decider config: %+v (fast-check %+v, reasoning %+v)", d, d.FastCheck, d.Reasoning)
+			}
+		})
+	}
+}
+
+func TestDeciderChecksValidationErrors(t *testing.T) {
+	const (
+		small         = "fast-check.approve-confidence.small"
+		other         = "fast-check.approve-confidence.other"
+		unverified    = "fast-check.approve-confidence.unverified"
+		denyConf      = "fast-check.deny-confidence"
+		injection     = "fast-check.injection-threshold"
+		instructions  = "fast-check.instructions"
+		injectionText = "fast-check.injection-instructions"
+	)
+	approve := func(key, value string) string {
+		return "    fast-check:\n      approve-confidence:\n        " + key + ": " + value + "\n"
+	}
+	fast := func(key, value string) string { return "    fast-check:\n      " + key + ": " + value + "\n" }
+	reasoning := func(key, value string) string { return "    reasoning:\n      " + key + ": " + value + "\n" }
+	tooLong := strings.Repeat("a", maxDeciderPromptBytes+1)
+
+	cases := []struct {
+		name       string
+		extra      string
+		wantReason DeciderReason
+		wantField  string
+	}{
+		{"approve-confidence small negative", approve("small", "-0.01"), DeciderInvalidApproveConfidence, small},
+		{"approve-confidence small above 1", approve("small", "1.01"), DeciderInvalidApproveConfidence, small},
+		{"approve-confidence other negative", approve("other", "-1"), DeciderInvalidApproveConfidence, other},
+		{"approve-confidence other above 1", approve("other", "2"), DeciderInvalidApproveConfidence, other},
+		{"approve-confidence unverified negative", approve("unverified", "-0.5"), DeciderInvalidApproveConfidence, unverified},
+		{"approve-confidence unverified above 1", approve("unverified", "1.5"), DeciderInvalidApproveConfidence, unverified},
+		{"approve-confidence not a number", approve("unverified", ".nan"), DeciderInvalidApproveConfidence, unverified},
+		{"deny-confidence zero", fast("deny-confidence", "0"), DeciderInvalidThreshold, denyConf},
+		{"deny-confidence negative", fast("deny-confidence", "-0.6"), DeciderInvalidThreshold, denyConf},
+		{"deny-confidence above 1", fast("deny-confidence", "1.01"), DeciderInvalidThreshold, denyConf},
+		{"deny-confidence not a number", fast("deny-confidence", ".nan"), DeciderInvalidThreshold, denyConf},
+		{"injection-threshold zero", fast("injection-threshold", "0"), DeciderInvalidThreshold, injection},
+		{"injection-threshold negative", fast("injection-threshold", "-0.5"), DeciderInvalidThreshold, injection},
+		{"injection-threshold above 1", fast("injection-threshold", "1.01"), DeciderInvalidThreshold, injection},
+		{"injection-threshold not a number", fast("injection-threshold", ".nan"), DeciderInvalidThreshold, injection},
+		{"instructions blank", fast("instructions", `"  \n "`), DeciderInvalidPrompt, instructions},
+		{"instructions with control character", fast("instructions", `"cover\u0007 the step"`), DeciderInvalidPrompt, instructions},
+		{"instructions with format character", fast("instructions", `"cover\u202e the step"`), DeciderInvalidPrompt, instructions},
+		{"instructions too long", fast("instructions", tooLong), DeciderInvalidPrompt, instructions},
+		{"injection-instructions blank", fast("injection-instructions", `" "`), DeciderInvalidPrompt, injectionText},
+		{"injection-instructions with control character", fast("injection-instructions", `"steer\u0000"`), DeciderInvalidPrompt, injectionText},
+		{"injection-instructions too long", fast("injection-instructions", tooLong), DeciderInvalidPrompt, injectionText},
+		{"reasoning when unknown", reasoning("when", "sometimes"), DeciderInvalidReasoningMode, ""},
+		{"reasoning when wrong case", reasoning("when", "Always"), DeciderInvalidReasoningMode, ""},
+		{"reasoning endpoint http", reasoning("endpoint", "http://api.openai.com/v1/responses"), DeciderInvalidEndpoint, "reasoning.endpoint"},
+		{"reasoning endpoint with query", reasoning("endpoint", `"https://api.openai.com/v1/responses?x=1"`), DeciderInvalidEndpoint, "reasoning.endpoint"},
+		{"reasoning endpoint with userinfo", reasoning("endpoint", "https://user:pw@api.openai.com/v1/responses"), DeciderInvalidEndpoint, "reasoning.endpoint"},
+		{"reasoning model padded", reasoning("model", `" gpt-6-terra"`), DeciderInvalidModel, "reasoning.model"},
+		{"reasoning model with line break", reasoning("model", `"gpt-6\nterra"`), DeciderInvalidModel, "reasoning.model"},
+		{"reasoning model too long", reasoning("model", strings.Repeat("m", maxDeciderModelLength+1)), DeciderInvalidModel, "reasoning.model"},
+		{"reasoning effort upper case", reasoning("effort", "High"), DeciderInvalidEffort, ""},
+		{"reasoning effort two words", reasoning("effort", `"very high"`), DeciderInvalidEffort, ""},
+		{"reasoning effort too long", reasoning("effort", strings.Repeat("x", maxDeciderEffortBytes+1)), DeciderInvalidEffort, ""},
+		{"reasoning prompt blank", reasoning("prompt", `"\n"`), DeciderInvalidPrompt, "reasoning.prompt"},
+		{"reasoning prompt with control character", reasoning("prompt", `"deny\u001b[0m"`), DeciderInvalidPrompt, "reasoning.prompt"},
+		{"reasoning prompt too long", reasoning("prompt", tooLong), DeciderInvalidPrompt, "reasoning.prompt"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseStrict([]byte(deciderChecksYAML(t, tc.extra)))
+			if !errors.Is(err, ErrInvalidDecider) {
+				t.Fatalf("error = %v, want errors.Is(ErrInvalidDecider)", err)
+			}
+			var deciderErr *DeciderError
+			if !errors.As(err, &deciderErr) {
+				t.Fatalf("error = %T (%v), want *DeciderError", err, err)
+			}
+			if deciderErr.Reason != tc.wantReason || deciderErr.Field != tc.wantField || deciderErr.Name != "d1" {
+				t.Fatalf("DeciderError = {reason %q, name %q, field %q}, want {reason %q, name d1, field %q}",
+					deciderErr.Reason, deciderErr.Name, deciderErr.Field, tc.wantReason, tc.wantField)
+			}
+		})
+	}
+
+	// Keys are kebab-case here as everywhere else in the config.
+	for _, extra := range []string{
+		"    fast_check:\n      deny-confidence: 0.7\n",
+		"    fast-check:\n      approve_confidence:\n        small: 0.1\n",
+		"    fast-check:\n      deny_confidence: 0.7\n",
+		"    fast-check:\n      injection_threshold: 0.4\n",
+		"    fast-check:\n      injection_instructions: text\n",
+	} {
+		_, err := ParseStrict([]byte(deciderChecksYAML(t, extra)))
+		var styleErr *YAMLKeyStyleError
+		if !errors.As(err, &styleErr) {
+			t.Errorf("config with %q: error = %T (%v), want *YAMLKeyStyleError", extra, err, err)
+		}
+	}
+	// Unknown keys are rejected instead of being ignored.
+	for _, extra := range []string{
+		"    fast-check:\n      threshold: 0.7\n",
+		"    fast-check:\n      approve-confidence:\n        large: 0.7\n",
+		"    reasoning:\n      mode: always\n",
+	} {
+		if _, err := ParseStrict([]byte(deciderChecksYAML(t, extra))); err == nil {
+			t.Errorf("config with unknown key %q was accepted", extra)
+		}
+	}
+}
+
+func TestDeciderChecksChangeAutoRuleFingerprint(t *testing.T) {
+	pair, err := grants.ParsePair("github:contents:read", "acme/app", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terms := ApprovalPair{Pair: pair}
+	parse := func(t *testing.T, extra string) (DeciderConfig, string) {
+		t.Helper()
+		cfg, err := ParseStrict([]byte(deciderChecksYAML(t, extra)))
+		if err != nil {
+			t.Fatalf("ParseStrict: %v", err)
+		}
+		fingerprint := cfg.AutoRuleFingerprint(terms, "alice", nil)
+		if fingerprint == "" {
+			t.Fatalf("expected a non-empty AutoRuleFingerprint")
+		}
+		return cfg.Deciders["d1"], fingerprint
+	}
+	baseDecider, baseFingerprint := parse(t, "")
+
+	// Spelling out a default is no change: decisions cached under the
+	// shorter config stay valid.
+	number := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+	for name, extra := range map[string]string{
+		"kind":     "    kind: openai\n",
+		"endpoint": "    endpoint: " + DefaultOpenAIEndpoint + "\n",
+		"fast-check": "    fast-check:\n      approve-confidence:\n" +
+			"        small: " + number(DefaultDeciderSmallConfidence) + "\n" +
+			"        other: " + number(DefaultDeciderOtherConfidence) + "\n" +
+			"        unverified: " + number(DefaultDeciderUnverifiedConfidence) + "\n" +
+			"      deny-confidence: " + number(DefaultDeciderDenyConfidence) + "\n" +
+			"      injection-threshold: " + number(DefaultDeciderInjectionThreshold) + "\n",
+		"reasoning": `    reasoning:
+      when: never
+      endpoint: ` + DefaultOpenAIReasoningEndpoint + `
+      model: gpt-6-luna
+      effort: ` + DefaultDeciderReasoningEffort + `
+`,
+	} {
+		t.Run("explicit default "+name, func(t *testing.T) {
+			d, fingerprint := parse(t, extra)
+			if fingerprint != baseFingerprint {
+				t.Errorf("AutoRuleFingerprint changed when a default was spelled out")
+			}
+			if !d.EqualConfig(baseDecider) || !baseDecider.EqualConfig(d) {
+				t.Errorf("EqualConfig = false for a spelled-out default")
+			}
+		})
+	}
+
+	changes := []struct {
+		name  string
+		extra string
+	}{
+		{"approve-confidence small", "    fast-check:\n      approve-confidence:\n        small: 0.1\n"},
+		{"approve-confidence other", "    fast-check:\n      approve-confidence:\n        other: 0.5\n"},
+		{"approve-confidence unverified", "    fast-check:\n      approve-confidence:\n        unverified: 0.9\n"},
+		{"deny-confidence", "    fast-check:\n      deny-confidence: 0.7\n"},
+		{"injection-threshold", "    fast-check:\n      injection-threshold: 0.4\n"},
+		{"instructions", "    fast-check:\n      instructions: Does the task cover the step?\n"},
+		{"instructions reworded", "    fast-check:\n      instructions: Does the task cover this step?\n"},
+		{"injection-instructions", "    fast-check:\n      injection-instructions: Does the task cover the step?\n"},
+		{"reasoning when unsure", "    reasoning:\n      when: unsure\n"},
+		{"reasoning when always", "    reasoning:\n      when: always\n"},
+		{"reasoning endpoint", "    reasoning:\n      endpoint: https://api.openai.example.internal/v1/responses\n"},
+		{"reasoning model", "    reasoning:\n      model: gpt-6-terra\n"},
+		{"reasoning effort", "    reasoning:\n      effort: high\n"},
+		{"reasoning prompt", "    reasoning:\n      prompt: Does the task cover the step?\n"},
+	}
+	// Every change gives a fingerprint of its own: no two of these configs
+	// may share cached decisions with each other or with the base config.
+	seen := map[string]string{baseFingerprint: "the base config"}
+	for _, tc := range changes {
+		t.Run(tc.name, func(t *testing.T) {
+			d, fingerprint := parse(t, tc.extra)
+			if previous, dup := seen[fingerprint]; dup {
+				t.Errorf("AutoRuleFingerprint is the same as for %s", previous)
+			}
+			seen[fingerprint] = tc.name
+			if d.EqualConfig(baseDecider) || baseDecider.EqualConfig(d) {
+				t.Errorf("EqualConfig = true although %s changed", tc.name)
+			}
+		})
 	}
 }

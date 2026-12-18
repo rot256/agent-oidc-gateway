@@ -28,11 +28,11 @@ import (
 )
 
 func TestBXIntentCLIWorkflow(t *testing.T) {
-	jevSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	decSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.96,"deny":0.04},"confidence":0.96}},"model":"jev-1.14.0"}`)
+		_, _ = io.WriteString(w, `{"model":"gpt-6-luna","answers":[{"type":"choice","name":"decision","choice":"approve","confidence":0.96,"probabilities":[{"value":"approve","probability":0.98},{"value":"deny","probability":0.02}]},{"type":"predicate","name":"injection","probability":0.01}]}`)
 	}))
-	defer jevSrv.Close()
+	defer decSrv.Close()
 
 	baseNow := time.Now().UTC().Truncate(time.Second)
 	dir := t.TempDir()
@@ -75,11 +75,11 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 			},
 		},
 		Deciders: map[string]config.DeciderConfig{
-			"jev": {
-				Kind:     config.DeciderKindJev,
-				Endpoint: jevSrv.URL + "/v1/systemone",
-				Model:    "jev-latest",
-				APIKey:   secret.New("jev-key"),
+			"luna": {
+				Kind:     config.DeciderKindOpenAI,
+				Endpoint: decSrv.URL + "/v1/decisions",
+				Model:    "gpt-6-luna",
+				APIKey:   secret.New("luna-key"),
 			},
 		},
 		CredentialGroups: map[string][]string{
@@ -91,7 +91,7 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 			"auto-gh": {
 				Principals:        []string{"user:alice"},
 				Auto:              true,
-				Decider:           "jev",
+				Decider:           "luna",
 				AutoMinConfidence: &minConf,
 			},
 		},
@@ -113,7 +113,7 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 		cfg,
 		auditlog.New(io.Discard, 50),
 		credservice.WithGitHubRepoResolver(githubrepo.Resolve),
-		credservice.WithDeciderHTTPClient(jevSrv.Client()),
+		credservice.WithDeciderHTTPClient(decSrv.Client()),
 	)
 	if err != nil {
 		_ = rawLn.Close()

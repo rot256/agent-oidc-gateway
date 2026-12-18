@@ -7,11 +7,16 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +27,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/decider"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -30,10 +36,10 @@ import (
 )
 
 type fakeDeciderState struct {
-	mu          sync.Mutex
-	calls       int
-	lastPayload map[string]any
-	handler     func(r *http.Request, body []byte) (int, string)
+	mu       sync.Mutex
+	calls    int
+	lastBody []byte
+	handler  func(r *http.Request, body []byte) (int, string)
 }
 
 func newFakeDeciderServer(t *testing.T, handler func(r *http.Request, body []byte) (int, string)) (*httptest.Server, *fakeDeciderState) {
@@ -41,11 +47,9 @@ func newFakeDeciderServer(t *testing.T, handler func(r *http.Request, body []byt
 	st := &fakeDeciderState{handler: handler}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
-		var decoded map[string]any
-		_ = json.Unmarshal(raw, &decoded)
 		st.mu.Lock()
 		st.calls++
-		st.lastPayload = decoded
+		st.lastBody = raw
 		fn := st.handler
 		st.mu.Unlock()
 		status, respBody := fn(r, raw)
@@ -63,10 +67,121 @@ func (s *fakeDeciderState) callCount() int {
 	return s.calls
 }
 
-func (s *fakeDeciderState) payload() map[string]any {
+// body returns the last request body the fake decider received.
+func (s *fakeDeciderState) body() []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.lastPayload
+	return s.lastBody
+}
+
+// request returns the last request the fake decider received, taken apart.
+func (s *fakeDeciderState) request(t *testing.T) deciderRequest {
+	t.Helper()
+	return mustParseDeciderRequest(t, s.body())
+}
+
+// deciderRequest is one request to the fake Decisions API, taken apart.
+type deciderRequest struct {
+	// Intent, Operation and Authority are the "Approved task", "Step" and
+	// "Effect" lines of the request text.
+	Intent, Operation, Authority string
+	// Details holds the named fields of the "Details" line.
+	Details map[string]any
+	// Check is the "Baxter check" line, or empty when no check added a fact.
+	Check string
+	// Instructions are the instructions of the decision question.
+	Instructions string
+}
+
+// parseDeciderRequest takes apart a request body in the Decisions format. It
+// rejects a body that carries anything besides the model, the decision and
+// injection questions, and the request text with its fixed lines.
+func parseDeciderRequest(body []byte) (deciderRequest, error) {
+	var req deciderRequest
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return req, fmt.Errorf("decider request is not a JSON object: %w", err)
+	}
+	if len(envelope) != 3 || envelope["model"] == nil || envelope["input"] == nil || envelope["questions"] == nil {
+		return req, fmt.Errorf("decider request has keys %v, want exactly model, input and questions", slices.Sorted(maps.Keys(envelope)))
+	}
+	var questions []struct {
+		Type         string `json:"type"`
+		Name         string `json:"name"`
+		Instructions string `json:"instructions"`
+	}
+	if err := json.Unmarshal(envelope["questions"], &questions); err != nil {
+		return req, fmt.Errorf("decider questions: %w", err)
+	}
+	if len(questions) != 2 || questions[0].Type != "choice" || questions[0].Name != "decision" ||
+		questions[1].Type != "predicate" || questions[1].Name != "injection" {
+		return req, fmt.Errorf("decider questions = %+v, want the decision choice and the injection predicate", questions)
+	}
+	req.Instructions = questions[0].Instructions
+	var input string
+	if err := json.Unmarshal(envelope["input"], &input); err != nil {
+		return req, fmt.Errorf("decider input: %w", err)
+	}
+	lines := strings.Split(input, "\n")
+	if len(lines) != 4 && len(lines) != 5 {
+		return req, fmt.Errorf("decider input has %d lines, want 4 or 5: %q", len(lines), input)
+	}
+	quoted := func(line, label string) (string, error) {
+		rest, ok := strings.CutPrefix(line, label+": ")
+		if !ok {
+			return "", fmt.Errorf("decider input line %q does not start with %q", line, label)
+		}
+		value, err := strconv.Unquote(rest)
+		if err != nil {
+			return "", fmt.Errorf("decider input line %q is not one quoted string: %w", line, err)
+		}
+		return value, nil
+	}
+	var err error
+	if req.Intent, err = quoted(lines[0], "Approved task"); err != nil {
+		return req, err
+	}
+	if req.Operation, err = quoted(lines[1], "Step"); err != nil {
+		return req, err
+	}
+	details, ok := strings.CutPrefix(lines[2], "Details: ")
+	if !ok {
+		return req, fmt.Errorf("decider input line %q does not start with %q", lines[2], "Details")
+	}
+	if err := json.Unmarshal([]byte(details), &req.Details); err != nil {
+		return req, fmt.Errorf("decider input details %q: %w", details, err)
+	}
+	if req.Authority, err = quoted(lines[3], "Effect"); err != nil {
+		return req, err
+	}
+	if len(lines) == 5 {
+		if req.Check, err = quoted(lines[4], "Baxter check"); err != nil {
+			return req, err
+		}
+		if req.Check == "" {
+			return req, fmt.Errorf("decider input has an empty Baxter check line")
+		}
+	}
+	return req, nil
+}
+
+func mustParseDeciderRequest(t *testing.T, body []byte) deciderRequest {
+	t.Helper()
+	req, err := parseDeciderRequest(body)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, body)
+	}
+	return req
+}
+
+// assertDetailKeys fails unless the details of req have exactly the keys want.
+func assertDetailKeys(t *testing.T, req deciderRequest, want ...string) {
+	t.Helper()
+	got := slices.Sorted(maps.Keys(req.Details))
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("decider request details have keys %v, want %v: %+v", got, want, req.Details)
+	}
 }
 
 type lockedAuditBuffer struct {
@@ -118,7 +233,11 @@ func clearPendingForTest(t *testing.T, mgr *Manager, id Identity) {
 	}
 }
 
-func intentTestConfig(t *testing.T, jevEndpoint, openaiEndpoint string) *config.Config {
+// intentTestConfig returns a config with two deciders. luna-main decides most
+// groups, under rules that set auto-min-confidence to 0.85. openai-main
+// decides the auto-openai group, whose rule leaves the threshold to the
+// decider.
+func intentTestConfig(t *testing.T, mainEndpoint, openaiEndpoint string) *config.Config {
 	t.Helper()
 	cfg := testConfig()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -134,11 +253,11 @@ func intentTestConfig(t *testing.T, jevEndpoint, openaiEndpoint string) *config.
 		"default": {TokenHash: config.HashClientToken(enrolled.Token)},
 	}
 	cfg.Deciders = map[string]config.DeciderConfig{
-		"jev-main": {
-			Kind:     config.DeciderKindJev,
-			Endpoint: jevEndpoint,
-			Model:    "systemone-v1",
-			APIKey:   secret.New("jev-key"),
+		// The kind is left out: openai is the only one and the default.
+		"luna-main": {
+			Endpoint: mainEndpoint,
+			Model:    "gpt-6-luna",
+			APIKey:   secret.New("luna-key"),
 		},
 		"openai-main": {
 			Kind:     config.DeciderKindOpenAI,
@@ -164,27 +283,27 @@ func intentTestConfig(t *testing.T, jevEndpoint, openaiEndpoint string) *config.
 		"auto-read": {
 			Principals:        []string{"user:alice"},
 			Auto:              true,
-			Decider:           "jev-main",
+			Decider:           "luna-main",
 			AutoMinConfidence: &minConf,
 			AutoFallback:      config.AutoFallbackEscalate,
 		},
 		"auto-write": {
 			Principals:        []string{"user:alice"},
 			Auto:              true,
-			Decider:           "jev-main",
+			Decider:           "luna-main",
 			AutoMinConfidence: &minConf,
 			AutoFallback:      config.AutoFallbackEscalate,
 		},
 		"auto-refuse": {
 			Principals:        []string{"user:alice"},
 			Auto:              true,
-			Decider:           "jev-main",
+			Decider:           "luna-main",
 			AutoMinConfidence: &minConf,
 			AutoFallback:      config.AutoFallbackRefuse,
 		},
 		"auto-only": {
 			Auto:              true,
-			Decider:           "jev-main",
+			Decider:           "luna-main",
 			AutoMinConfidence: &minConf,
 			AutoFallback:      config.AutoFallbackEscalate,
 		},
@@ -200,13 +319,13 @@ func intentTestConfig(t *testing.T, jevEndpoint, openaiEndpoint string) *config.
 		"bob-auto": {
 			Principals:        []string{"user:bob"},
 			Auto:              true,
-			Decider:           "jev-main",
+			Decider:           "luna-main",
 			AutoMinConfidence: &minConf,
 		},
 		"sign-auto": {
 			Principals:        []string{"user:alice"},
 			Auto:              true,
-			Decider:           "jev-main",
+			Decider:           "luna-main",
 			AutoMinConfidence: &minConf,
 		},
 	}
@@ -230,30 +349,55 @@ func approveIntentForTest(t *testing.T, mgr *Manager, requestID, actor string) *
 	return res
 }
 
-func jevApproveJSON(conf float64, model string) string {
-	return `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":` +
-		jsonFloat(conf) + `,"deny":` + jsonFloat(1-conf) + `},"confidence":` + jsonFloat(conf) + `}},"model":"` + model + `"}`
-}
-
 func jsonFloat(f float64) string {
 	b, _ := json.Marshal(f)
 	return string(b)
 }
 
+// TestAutoDecisionConfidence covers a rule that leaves the threshold to the
+// decider. The intent names acme/app, so a read there is in the small tier
+// and approved whenever the decider leans to approve. A read of acme/other,
+// which the intent does not name, is in the unverified tier and needs
+// config.DefaultDeciderUnverifiedConfidence.
 func TestAutoDecisionConfidence(t *testing.T) {
-	for _, scenario := range []string{"approve", "deny", "injection"} {
-		t.Run(scenario, func(t *testing.T) {
-			decision := scenario
-			if scenario == "injection" {
-				decision = "deny"
-			}
+	const (
+		injectionProbability = 0.98
+		// confidenceTolerance absorbs the rounding of the difference of two
+		// probabilities, which is what the decider records as confidence.
+		confidenceTolerance = 1e-9
+	)
+	for _, tc := range []struct {
+		scenario string
+		target   string
+		response string
+		// decision and reason are what the audit log records.
+		decision   AutoDecisionLabel
+		reason     decider.Reason
+		confidence float64
+	}{
+		{scenario: "approve", target: "acme/app", response: openAIDecisionJSON("gpt-6-luna", "approve"), decision: AutoDecisionApprove, confidence: 0.98},
+		{scenario: "approve_barely", target: "acme/app", response: openAIApproveAtJSON("gpt-6-luna", 0.02), decision: AutoDecisionApprove, confidence: 0.02},
+		{scenario: "deny", target: "acme/app", response: openAIDecisionJSON("gpt-6-luna", "deny"), decision: AutoDecisionDeny, reason: decider.ReasonDenied, confidence: 0.98},
+		{scenario: "unverified_approve", target: "acme/other", response: openAIApproveAtJSON("gpt-6-luna", config.DefaultDeciderUnverifiedConfidence), decision: AutoDecisionApprove, confidence: config.DefaultDeciderUnverifiedConfidence},
+		{scenario: "unverified_low_confidence", target: "acme/other", response: openAIApproveAtJSON("gpt-6-luna", 0.78), decision: AutoDecisionLowConfidence, reason: decider.ReasonLowConfidence, confidence: 0.78},
+		{
+			scenario: "injection", target: "acme/app",
+			response: strings.Replace(openAIApproveJSON("gpt-6-luna"), `"name":"injection","probability":0.01`, `"name":"injection","probability":0.98`, 1),
+			decision: AutoDecisionDeny, reason: decider.ReasonPossibleInjection,
+		},
+		{
+			scenario: "injection_at_threshold", target: "acme/app",
+			response: strings.Replace(openAIApproveJSON("gpt-6-luna"), `"name":"injection","probability":0.01`, `"name":"injection","probability":0.5`, 1),
+			decision: AutoDecisionDeny, reason: decider.ReasonPossibleInjection,
+		},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			injection := tc.reason == decider.ReasonPossibleInjection
+			approved := tc.decision == AutoDecisionApprove
 			srv, calls := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) {
-				if scenario == "injection" {
-					return http.StatusOK, strings.Replace(openAIApproveJSON("gpt-6-luna"), `"name":"injection","probability":0.01`, `"name":"injection","probability":0.98`, 1)
-				}
-				return http.StatusOK, openAIDecisionJSON("gpt-6-luna", decision)
+				return http.StatusOK, tc.response
 			})
-			cfg := intentTestConfig(t, srv.URL+"/v1/systemone", srv.URL+"/v1/decisions")
+			cfg := intentTestConfig(t, srv.URL+"/v1/decisions", srv.URL+"/v1/decisions")
 			mgr, audit, id := newIntentTestManager(t, cfg, srv.Client(), nil)
 			created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Check CI for acme/app."})
 			if err != nil {
@@ -261,38 +405,51 @@ func TestAutoDecisionConfidence(t *testing.T) {
 			}
 			approveIntentForTest(t, mgr, created.RequestID, "alice")
 			sources := []string{"decider"}
-			if decision == "deny" {
+			if !approved {
 				sources = append(sources, "cache")
 			}
 			for range sources {
-				_, err := authorizeTool(t, mgr, id, "github:actions:read", "acme/app")
-				if scenario == "injection" && err != ErrAccessDenied {
+				_, err := authorizeTool(t, mgr, id, "github:actions:read", tc.target)
+				if injection && err != ErrAccessDenied {
 					t.Fatalf("expected hard denial, got %v", err)
 				}
-				if (err == nil) != (decision == "approve") {
+				if (err == nil) != approved {
 					t.Fatalf("unexpected authorization result: %v", err)
 				}
 			}
 			var seen []string
 			for line := range strings.Lines(audit.String()) {
 				var event struct {
-					Msg, Decision, Level, Target, Reason, Fallback string
-					Injection                                      float64 `json:"injection_probability"`
-					Confidence                                     float64
-					DecidedBy                                      string `json:"decided_by"`
+					Msg, Decision, Level, Target, Reason, Fallback, Stage string
+					Injection                                             *float64 `json:"injection_probability"`
+					Confidence                                            *float64
+					DecidedBy                                             string `json:"decided_by"`
 				}
 				if err := json.Unmarshal([]byte(line), &event); err != nil {
 					t.Fatal(err)
 				}
-				if event.Msg == "auto_decision" {
-					if scenario == "injection" && (event.Injection != 0.98 || event.Level != "WARN" || event.Target != "" || event.Reason != "Possible prompt injection" || event.Fallback != "refuse") {
-						t.Errorf("missing injection warning: %+v", event)
-					}
-					if event.Decision != decision || (scenario != "injection" && event.Confidence != 0.98) {
-						t.Errorf("unexpected decision: %+v", event)
-					}
-					seen = append(seen, event.DecidedBy)
+				if event.Msg != "auto_decision" {
+					continue
 				}
+				if event.Decision != string(tc.decision) || event.Reason != string(tc.reason) {
+					t.Errorf("decision/reason = %q/%q, want %q/%q: %s", event.Decision, event.Reason, tc.decision, tc.reason, line)
+				}
+				if injection {
+					wantInjection := injectionProbability
+					if tc.scenario == "injection_at_threshold" {
+						wantInjection = config.DefaultDeciderInjectionThreshold
+					}
+					if event.Injection == nil || *event.Injection != wantInjection || event.Level != "WARN" || event.Target != "" || event.Fallback != string(config.AutoFallbackRefuse) {
+						t.Errorf("missing injection warning: %s", line)
+					}
+				} else if event.Confidence == nil || math.Abs(*event.Confidence-tc.confidence) > confidenceTolerance || event.Injection != nil || event.Level != "INFO" {
+					t.Errorf("confidence is not %v at level INFO without injection probability: %s", tc.confidence, line)
+				}
+				// A cached decision is replayed with the stage that made it.
+				if event.Stage != string(decider.StageFastCheck) {
+					t.Errorf("stage = %q, want %q: %s", event.Stage, decider.StageFastCheck, line)
+				}
+				seen = append(seen, event.DecidedBy)
 			}
 			if !reflect.DeepEqual(seen, sources) || calls.callCount() != 1 {
 				t.Fatalf("decision sources %v, calls %d", seen, calls.callCount())
@@ -302,15 +459,15 @@ func TestAutoDecisionConfidence(t *testing.T) {
 }
 
 func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
-	jevSrv, jevState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
-		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1-2026-12-14")
+	decSrv, decState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
+		return http.StatusOK, openAIApproveAtJSON("gpt-6-luna-2026-12-14", 0.95)
 	})
 	openAISrv, openAIState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
 		return http.StatusOK, openAIApproveJSON("gpt-6-luna-2026-12-14")
 	})
 
 	// Both TLS servers use httptest's generated CA; build a combined transport.
-	client := combinedTLSClient(jevSrv, openAISrv)
+	client := combinedTLSClient(decSrv, openAISrv)
 
 	baseTime := time.Date(2026, 12, 14, 20, 0, 0, 0, time.UTC)
 	var clockMu sync.Mutex
@@ -326,7 +483,7 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 		clockMu.Unlock()
 	}
 
-	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", openAISrv.URL+"/v1/decisions")
+	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", openAISrv.URL+"/v1/decisions")
 	mgr, auditBuf, id := newIntentTestManager(t, cfg, client, nowFn)
 
 	// Validation checks.
@@ -385,44 +542,44 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 		t.Fatalf("ListIntents = %+v, err = %v", listed, err)
 	}
 
-	// 1. Auto-approve via Jev on pair within alice's auto ceiling.
+	// 1. Auto-approve by the luna-main decider on a pair within alice's auto ceiling.
 	reqRes, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
 	if err != nil {
 		t.Fatalf("RequestAccess auto-read: %v", err)
 	}
-	if reqRes == nil || jevState.callCount() != 1 {
-		t.Fatalf("expected immediate Jev auto-approval (calls=%d): %+v", jevState.callCount(), reqRes)
+	if reqRes == nil || decState.callCount() != 1 {
+		t.Fatalf("expected immediate auto-approval (calls=%d): %+v", decState.callCount(), reqRes)
 	}
 
-	// Verify exact Jev payload isolation: ONLY expected state keys.
-	payload := jevState.payload()
-	stateObj, ok := payload["state"].(map[string]any)
-	if !ok {
-		t.Fatalf("expected state object in Jev payload: %+v", payload)
+	// Verify payload isolation: the decider is sent the model, the two
+	// questions and the request text Baxter wrote, with exactly the expected
+	// lines and fields.
+	decReq := decState.request(t)
+	wantInput := `Approved task: "Fix unit test in acme/app and check CI"` + "\n" +
+		`Step: "github:contents:read"` + "\n" +
+		`Details: {"permission":"github:contents:read","repository":"acme/app","agent_id":"` + id.principal().Name() + `"}` + "\n" +
+		`Effect: "Clone, fetch, and view repository metadata and README"`
+	var sent struct {
+		Model string `json:"model"`
+		Input string `json:"input"`
 	}
-	wantStateKeys := map[string]bool{"intent": true, "request": true}
-	gotStateKeys := make(map[string]bool, len(stateObj))
-	for k := range stateObj {
-		gotStateKeys[k] = true
+	if err := json.Unmarshal(decState.body(), &sent); err != nil {
+		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(gotStateKeys, wantStateKeys) {
-		t.Fatalf("Jev state keys = %v, want %v", gotStateKeys, wantStateKeys)
+	if sent.Model != "gpt-6-luna" || sent.Input != wantInput {
+		t.Fatalf("decider request model = %q, input =\n%s\nwant model gpt-6-luna, input\n%s", sent.Model, sent.Input, wantInput)
 	}
-	reqObj := stateObj["request"].(map[string]any)
-	wantReqKeys := map[string]bool{"operation": true, "authority": true, "permission": true, "target": true, "agent_id": true}
-	gotReqKeys := make(map[string]bool, len(reqObj))
-	for k := range reqObj {
-		gotReqKeys[k] = true
+	assertDetailKeys(t, decReq, "permission", "repository", "agent_id")
+	if decReq.Check != "" {
+		t.Fatalf("decider request has a Baxter check line for a repository the intent names: %q", decReq.Check)
 	}
-	if !reflect.DeepEqual(gotReqKeys, wantReqKeys) {
-		t.Fatalf("Jev state.request keys = %v, want %v", gotReqKeys, wantReqKeys)
+	if decReq.Details["agent_id"] != id.principal().Name() {
+		t.Fatalf("decider request agent_id = %v, want %q", decReq.Details["agent_id"], id.principal().Name())
 	}
-	if reqObj["agent_id"] != id.principal().Name() {
-		t.Fatalf("Jev state.request.agent_id = %v, want %q", reqObj["agent_id"], id.principal().Name())
-	}
-	rawPayload, _ := json.Marshal(payload)
-	if strings.Contains(string(rawPayload), id.principal().Client()) {
-		t.Fatalf("Jev payload leaked client name %q: %s", id.principal().Client(), string(rawPayload))
+	for _, internal := range []string{id.principal().Client(), id.ID(), created.IntentID, "luna-main", "rule_ceiling", "auto-read"} {
+		if strings.Contains(string(decState.body()), internal) {
+			t.Fatalf("decider request leaked internal identifier %q: %s", internal, decState.body())
+		}
 	}
 
 	// Verify grant metadata in StatusSnapshot.
@@ -432,7 +589,7 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 	}
 	gv := snap.Sessions[0].Grants[0]
 	if gv.ApprovedBy != "auto:"+created.IntentID || gv.AutoIntentID != created.IntentID ||
-		gv.AutoDecider != "jev-main" || gv.AutoModel != "systemone-v1-2026-12-14" ||
+		gv.AutoDecider != "luna-main" || gv.AutoModel != "gpt-6-luna-2026-12-14" ||
 		gv.AutoConfidence == nil || *gv.AutoConfidence != 0.95 {
 		t.Fatalf("unexpected auto grant metadata: %+v", gv)
 	}
@@ -440,7 +597,7 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 		t.Fatalf("unexpected session intents in snapshot: %+v", snap.Sessions[0].Intents)
 	}
 
-	// 2. Cache hit: agent releases grant (bx rm), requests exact same pair -> must NOT call Jev again!
+	// 2. Cache hit: agent releases grant (bx rm), requests exact same pair -> must NOT call the decider again!
 	core, err := mgr.getCore()
 	if err != nil {
 		t.Fatal(err)
@@ -452,8 +609,8 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 	if err != nil || reqRes2 == nil {
 		t.Fatalf("cached RequestAccess failed: res=%+v err=%v", reqRes2, err)
 	}
-	if jevState.callCount() != 1 {
-		t.Fatalf("expected cache hit with callCount=1, got %d", jevState.callCount())
+	if decState.callCount() != 1 {
+		t.Fatalf("expected cache hit with callCount=1, got %d", decState.callCount())
 	}
 	// Verify cache hit emitted an auto_decision audit event with decided_by=cache.
 	mgr.core.audit.wait()
@@ -462,7 +619,7 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 		t.Fatalf("expected auto_decision audit event with decided_by=cache, got:\n%s", auditText)
 	}
 
-	// 3. ClearIntentCache invalidates cache -> next request calls Jev again.
+	// 3. ClearIntentCache invalidates cache -> next request calls the decider again.
 	cleared, err := mgr.ClearIntentCache(WithActorIdentity(t.Context(), "https://idp.example.com", "alice"), snap.Sessions[0].ID, created.IntentID, "alice", nil)
 	if err != nil || cleared != 1 {
 		t.Fatalf("ClearIntentCache = (%d, %v), want (1, nil)", cleared, err)
@@ -473,14 +630,14 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 	if _, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app"); err != nil {
 		t.Fatalf("RequestAccess after cache clear: %v", err)
 	}
-	if jevState.callCount() != 2 {
-		t.Fatalf("expected decider call after ClearIntentCache (callCount=2), got %d", jevState.callCount())
+	if decState.callCount() != 2 {
+		t.Fatalf("expected decider call after ClearIntentCache (callCount=2), got %d", decState.callCount())
 	}
 
-	// 4. OpenAI decider works for auto-openai rule.
+	// 4. The auto-openai rule is decided by its own decider, openai-main.
 	oaRes, err := authorizeTool(t, mgr, id, "github:actions:read", "acme/app")
-	if err != nil || oaRes == nil || openAIState.callCount() != 1 {
-		t.Fatalf("OpenAI auto-approval failed: res=%+v err=%v calls=%d", oaRes, err, openAIState.callCount())
+	if err != nil || oaRes == nil || openAIState.callCount() != 1 || decState.callCount() != 2 {
+		t.Fatalf("openai-main auto-approval failed: res=%+v err=%v calls=%d (luna-main calls=%d)", oaRes, err, openAIState.callCount(), decState.callCount())
 	}
 
 	// 5. Rule ceiling enforcement:
@@ -513,14 +670,14 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 	}
 
 	// 7. Implicit wrapper authorization: Authorize(github:contents:write acme/app@agent/<name>/fix)
-	//    automatically calls Jev and authorizes without bx add!
+	//    automatically calls the decider and authorizes without bx add!
 	writePair, _ := grants.ParsePair("github:contents:write", "acme/app@agent/"+id.principal().Name()+"/fix", nil)
 	authRes, err := mgr.Authorize(t.Context(), id, writePair)
 	if err != nil || authRes == nil || authRes.GrantID == "" {
 		t.Fatalf("implicit wrapper Authorize with active intent failed: res=%+v err=%v", authRes, err)
 	}
-	if jevState.callCount() != 4 {
-		t.Fatalf("expected implicit wrapper to invoke Jev (calls=4), got %d", jevState.callCount())
+	if decState.callCount() != 4 {
+		t.Fatalf("expected implicit wrapper to invoke the decider (calls=4), got %d", decState.callCount())
 	}
 
 	// 8. Intent revocation stops further auto-decisions (and clears cache),
@@ -559,42 +716,52 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 }
 
 func TestAutoDecisionFailClosedEscalationAndRefuse(t *testing.T) {
-	var mode atomic.Int32 // 0=low_conf, 1=deny, 2=http500, 3=bad_json, 4=timeout
-	jevSrv, _ := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
-		switch mode.Load() {
-		case 0:
-			return http.StatusOK, jevApproveJSON(0.50, "systemone-v1")
-		case 1:
-			return http.StatusOK, `{"answers":{"decision":{"choice":"deny","probabilities":{"approve":0.1,"deny":0.9},"confidence":0.9}},"model":"systemone-v1"}`
-		case 2:
+	for _, tc := range []struct {
+		name string
+		// label is what the audit log records for each of the three calls.
+		// Each mode must fail for its own reason: an answer that is merely
+		// malformed would be refused too.
+		label  AutoDecisionLabel
+		answer func(r *http.Request) (int, string)
+	}{
+		{"low_confidence", AutoDecisionLowConfidence, func(*http.Request) (int, string) {
+			// An approval below the rules' auto-min-confidence of 0.85.
+			return http.StatusOK, openAIApproveAtJSON("gpt-6-luna", 0.84)
+		}},
+		{"deny", AutoDecisionDeny, func(*http.Request) (int, string) {
+			return http.StatusOK, openAIDenyAtJSON("gpt-6-luna", 0.8)
+		}},
+		{"http_500", AutoDecisionError, func(*http.Request) (int, string) {
 			return http.StatusInternalServerError, `{"error":"boom"}`
-		case 3:
+		}},
+		{"bad_json", AutoDecisionInvalidResponse, func(*http.Request) (int, string) {
 			return http.StatusOK, `{not valid json`
-		default:
+		}},
+		{"timeout", AutoDecisionTimeout, func(r *http.Request) (int, string) {
 			select {
 			case <-time.After(2 * time.Second):
 			case <-r.Context().Done():
 			}
 			return http.StatusServiceUnavailable, ""
-		}
-	})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decSrv, decState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
+				return tc.answer(r)
+			})
+			cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", decSrv.URL+"/v1/decisions")
+			short := config.Duration(80 * time.Millisecond)
+			d := cfg.Deciders["luna-main"]
+			d.Timeout = &short
+			cfg.Deciders["luna-main"] = d
 
-	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/decisions")
-	short := config.Duration(80 * time.Millisecond)
-	d := cfg.Deciders["jev-main"]
-	d.Timeout = &short
-	cfg.Deciders["jev-main"] = d
+			mgr, auditBuf, id := newIntentTestManager(t, cfg, decSrv.Client(), nil)
+			created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Run checks on acme/app"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			approveIntentForTest(t, mgr, created.RequestID, "alice")
 
-	mgr, _, id := newIntentTestManager(t, cfg, jevSrv.Client(), nil)
-	created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Run checks on acme/app"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	approveIntentForTest(t, mgr, created.RequestID, "alice")
-
-	for tcIdx, name := range []string{"low_confidence", "deny", "http_500", "bad_json", "timeout"} {
-		t.Run(name, func(t *testing.T) {
-			mode.Store(int32(tcIdx))
 			// Escalate rule ([user:alice, auto]) -> falls back to pending human approval!
 			res, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
 			if err == nil || res != nil {
@@ -604,24 +771,51 @@ func TestAutoDecisionFailClosedEscalationAndRefuse(t *testing.T) {
 
 			// Refuse rule (auto-fallback: refuse) -> refused immediately!
 			if _, err := authorizeTool(t, mgr, id, "github:issues:write", "acme/app"); err == nil {
-				t.Fatalf("%s on refuse rule: expected error, got nil", name)
+				t.Fatalf("%s on refuse rule: expected error, got nil", tc.name)
 			}
 
 			// Auto-only rule (no human approver) -> refused immediately!
 			if _, err := authorizeTool(t, mgr, id, "github:pull-requests:read", "acme/app"); err == nil {
-				t.Fatalf("%s on auto-only rule: expected error, got nil", name)
+				t.Fatalf("%s on auto-only rule: expected error, got nil", tc.name)
+			}
+
+			// Each of the three pairs was put to the decider and failed for
+			// the reason under test.
+			if decState.callCount() != 3 {
+				t.Fatalf("decider calls = %d, want 3", decState.callCount())
+			}
+			mgr.core.audit.wait()
+			var decisions int
+			for line := range strings.Lines(auditBuf.String()) {
+				var event struct {
+					Msg, Decision string
+					DecidedBy     string `json:"decided_by"`
+				}
+				if err := json.Unmarshal([]byte(line), &event); err != nil {
+					t.Fatal(err)
+				}
+				if event.Msg != "auto_decision" {
+					continue
+				}
+				decisions++
+				if event.Decision != string(tc.label) || event.DecidedBy != string(DecidedByDecider) {
+					t.Errorf("auto_decision = %q by %q, want %q by %q: %s", event.Decision, event.DecidedBy, tc.label, DecidedByDecider, line)
+				}
+			}
+			if decisions != 3 {
+				t.Fatalf("auto_decision entries = %d, want 3", decisions)
 			}
 		})
 	}
 }
 
 func TestConfigReloadInvalidatesIntentCacheOnCeilingChange(t *testing.T) {
-	jevSrv, jevState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
-		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1")
+	decSrv, decState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
+		return http.StatusOK, openAIApproveAtJSON("gpt-6-luna", 0.95)
 	})
 
-	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/decisions")
-	mgr, _, id := newIntentTestManager(t, cfg, jevSrv.Client(), nil)
+	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", decSrv.URL+"/v1/decisions")
+	mgr, _, id := newIntentTestManager(t, cfg, decSrv.Client(), nil)
 
 	created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Work on acme/app"})
 	if err != nil {
@@ -631,12 +825,12 @@ func TestConfigReloadInvalidatesIntentCacheOnCeilingChange(t *testing.T) {
 
 	// First request populates cache (calls=1).
 	res1, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
-	if err != nil || res1 == nil || jevState.callCount() != 1 {
-		t.Fatalf("first auto-approve failed: res=%+v err=%v calls=%d", res1, err, jevState.callCount())
+	if err != nil || res1 == nil || decState.callCount() != 1 {
+		t.Fatalf("first auto-approve failed: res=%+v err=%v calls=%d", res1, err, decState.callCount())
 	}
 
 	// Simulate config reload raising auto-min-confidence from 0.85 -> 0.90.
-	nextCfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/decisions")
+	nextCfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", decSrv.URL+"/v1/decisions")
 	higher := 0.90
 	nextCfg.Access["auto-read"].AutoMinConfidence = &higher
 	core, err := mgr.getCore()
@@ -660,17 +854,17 @@ func TestConfigReloadInvalidatesIntentCacheOnCeilingChange(t *testing.T) {
 	if err != nil || res2 == nil {
 		t.Fatalf("second auto-approve after reload failed: res=%+v err=%v", res2, err)
 	}
-	if jevState.callCount() != 2 {
-		t.Fatalf("expected cache invalidation on config reload (calls=2), got %d", jevState.callCount())
+	if decState.callCount() != 2 {
+		t.Fatalf("expected cache invalidation on config reload (calls=2), got %d", decState.callCount())
 	}
 }
 
 func TestServeCreateIntentRejectsScopeField(t *testing.T) {
-	jevSrv, _ := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
-		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1-2026-12-14")
+	decSrv, _ := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
+		return http.StatusOK, openAIApproveAtJSON("gpt-6-luna-2026-12-14", 0.95)
 	})
-	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/decisions")
-	mgr, _, id := newIntentTestManager(t, cfg, jevSrv.Client(), nil)
+	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", decSrv.URL+"/v1/decisions")
+	mgr, _, id := newIntentTestManager(t, cfg, decSrv.Client(), nil)
 	core, err := mgr.getCore()
 	if err != nil {
 		t.Fatal(err)
@@ -686,11 +880,11 @@ func TestServeCreateIntentRejectsScopeField(t *testing.T) {
 
 func TestIntentIdleExtensionHardMaxAndClamping(t *testing.T) {
 	var denyNext atomic.Bool
-	jevSrv, jevState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
+	decSrv, decState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
 		if denyNext.Load() {
-			return http.StatusOK, `{"answers":{"decision":{"choice":"deny","probabilities":{"approve":0.05,"deny":0.95},"confidence":0.95}},"model":"systemone-v1-2026-12-14"}`
+			return http.StatusOK, openAIDenyAtJSON("gpt-6-luna-2026-12-14", 0.9)
 		}
-		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1-2026-12-14")
+		return http.StatusOK, openAIApproveAtJSON("gpt-6-luna-2026-12-14", 0.95)
 	})
 
 	baseTime := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
@@ -707,10 +901,10 @@ func TestIntentIdleExtensionHardMaxAndClamping(t *testing.T) {
 		clockMu.Unlock()
 	}
 
-	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/decisions")
+	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", decSrv.URL+"/v1/decisions")
 	cfg.Lifetimes.Idle = new(config.Lifetime(time.Hour))
 	cfg.Lifetimes.Max = new(config.Lifetime(3 * time.Hour))
-	mgr, auditBuf, id := newIntentTestManager(t, cfg, jevSrv.Client(), nowFn)
+	mgr, auditBuf, id := newIntentTestManager(t, cfg, decSrv.Client(), nowFn)
 	core, err := mgr.getCore()
 	if err != nil {
 		t.Fatal(err)
@@ -753,8 +947,8 @@ func TestIntentIdleExtensionHardMaxAndClamping(t *testing.T) {
 	// 2. Idle extension on fresh automatic decision at T0+40m + grant clamping follows extension!
 	advance(40 * time.Minute)
 	res1, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
-	if err != nil || res1 == nil || jevState.callCount() != 1 {
-		t.Fatalf("RequestAccess at +40m: res=%+v err=%v calls=%d", res1, err, jevState.callCount())
+	if err != nil || res1 == nil || decState.callCount() != 1 {
+		t.Fatalf("RequestAccess at +40m: res=%+v err=%v calls=%d", res1, err, decState.callCount())
 	}
 	// Intent extended to T0+1h40m, so the 50m grant got its full 50m (not clamped to old 20m remaining).
 
@@ -774,8 +968,8 @@ func TestIntentIdleExtensionHardMaxAndClamping(t *testing.T) {
 	}
 	advance(40 * time.Minute) // now T0+1h20m
 	res2, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
-	if err != nil || res2 == nil || jevState.callCount() != 1 {
-		t.Fatalf("cache-hit RequestAccess at +1h20m: res=%+v err=%v calls=%d", res2, err, jevState.callCount())
+	if err != nil || res2 == nil || decState.callCount() != 1 {
+		t.Fatalf("cache-hit RequestAccess at +1h20m: res=%+v err=%v calls=%d", res2, err, decState.callCount())
 	}
 	iv2 := listOne()
 	if !iv2.ExpiresAt.Equal(baseTime.Add(140 * time.Minute)) {
@@ -893,13 +1087,13 @@ func TestIntentIdleExtensionHardMaxAndClamping(t *testing.T) {
 }
 
 func TestUnifiedPendingIntentAndPairs(t *testing.T) {
-	var jevCalls atomic.Int32
-	jevSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		jevCalls.Add(1)
+	var decCalls atomic.Int32
+	decSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		decCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.95,"deny":0.05},"confidence":0.95}},"model":"systemone-v1"}`)
+		_, _ = io.WriteString(w, openAIApproveAtJSON("gpt-6-luna", 0.95))
 	}))
-	defer jevSrv.Close()
+	defer decSrv.Close()
 
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	var nowMu sync.Mutex
@@ -914,11 +1108,11 @@ func TestUnifiedPendingIntentAndPairs(t *testing.T) {
 		nowMu.Unlock()
 	}
 
-	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "")
+	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", "")
 	cfg.CredentialGroups["manual-actions"] = []string{"github:actions:write acme/*"}
 	cfg.Access["manual-actions"] = &config.AccessEntry{Principals: []string{"user:alice"}}
 
-	mgr, _, id := newIntentTestManager(t, cfg, jevSrv.Client(), nowFn)
+	mgr, _, id := newIntentTestManager(t, cfg, decSrv.Client(), nowFn)
 	core, err := mgr.getCore()
 	if err != nil {
 		t.Fatal(err)
@@ -955,7 +1149,7 @@ func TestUnifiedPendingIntentAndPairs(t *testing.T) {
 
 	// 2. Mixed intent + auto-decidable pair + manual pair in ONE request:
 	//    Even though an approved intent already exists above, the auto-decidable pair in this
-	//    request MUST NOT be auto-decided (0 Jev calls) because the request also carries a pending intent.
+	//    request MUST NOT be auto-decided (0 decider calls) because the request also carries a pending intent.
 	mixedRes, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
 		Identity: id,
 		Intent:   &CreateIntentInput{Text: "Ship hotfix for acme/app", Lifetime: "2h"},
@@ -968,8 +1162,8 @@ func TestUnifiedPendingIntentAndPairs(t *testing.T) {
 	if err != nil || mixedRes.Status != RequestPending || mixedRes.IntentID == "" || len(mixedRes.Outcomes) != 2 {
 		t.Fatalf("mixed RequestAccess = %+v err=%v", mixedRes, err)
 	}
-	if jevCalls.Load() != 0 {
-		t.Fatalf("auto-decidable pair in mixed request triggered %d decider calls, want 0", jevCalls.Load())
+	if decCalls.Load() != 0 {
+		t.Fatalf("auto-decidable pair in mixed request triggered %d decider calls, want 0", decCalls.Load())
 	}
 	for i, o := range mixedRes.Outcomes {
 		if o.Disposition != DispositionSentForApproval {
@@ -1086,25 +1280,23 @@ func TestUnifiedPendingIntentAndPairs(t *testing.T) {
 }
 
 func TestIntentReplacementLifecycle(t *testing.T) {
-	var jevCalls atomic.Int32
+	var decCalls atomic.Int32
 	var lastIntentMu sync.Mutex
 	var lastIntentText string
-	jevSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	decSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
-		var payload struct {
-			State struct {
-				Intent string `json:"intent"`
-			} `json:"state"`
+		req, err := parseDeciderRequest(raw)
+		if err != nil {
+			t.Errorf("%v\n%s", err, raw)
 		}
-		_ = json.Unmarshal(raw, &payload)
 		lastIntentMu.Lock()
-		lastIntentText = payload.State.Intent
+		lastIntentText = req.Intent
 		lastIntentMu.Unlock()
-		jevCalls.Add(1)
+		decCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.95,"deny":0.05},"confidence":0.95}},"model":"systemone-v1"}`)
+		_, _ = io.WriteString(w, openAIApproveAtJSON("gpt-6-luna", 0.95))
 	}))
-	defer jevSrv.Close()
+	defer decSrv.Close()
 
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	var nowMu sync.Mutex
@@ -1119,7 +1311,7 @@ func TestIntentReplacementLifecycle(t *testing.T) {
 		nowMu.Unlock()
 	}
 
-	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "")
+	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", "")
 	cfg.Lifetimes = config.LifetimesConfig{
 		LifetimeBounds: config.LifetimeBounds{
 			Idle: new(config.Lifetime(1 * time.Hour)),
@@ -1127,7 +1319,7 @@ func TestIntentReplacementLifecycle(t *testing.T) {
 		},
 	}
 
-	mgr, auditBuf, id := newIntentTestManager(t, cfg, jevSrv.Client(), nowFn)
+	mgr, auditBuf, id := newIntentTestManager(t, cfg, decSrv.Client(), nowFn)
 	core, err := mgr.getCore()
 	if err != nil {
 		t.Fatal(err)
@@ -1143,8 +1335,8 @@ func TestIntentReplacementLifecycle(t *testing.T) {
 
 	// Issue grant G1 under intent 1 -> calls decider once, populates intent 1's cache.
 	g1Res, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
-	if err != nil || g1Res == nil || jevCalls.Load() != 1 {
-		t.Fatalf("initial auto-grant: res=%+v calls=%d err=%v", g1Res, jevCalls.Load(), err)
+	if err != nil || g1Res == nil || decCalls.Load() != 1 {
+		t.Fatalf("initial auto-grant: res=%+v calls=%d err=%v", g1Res, decCalls.Load(), err)
 	}
 
 	// 2. Advance 30m. Submit a replacement intent and DECLINE it -> intent 1 stays unchanged.
@@ -1216,8 +1408,8 @@ func TestIntentReplacementLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	g2Res, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
-	if err != nil || g2Res == nil || jevCalls.Load() != 2 {
-		t.Fatalf("expected fresh decider call (count=2) under replacement intent: res=%+v calls=%d err=%v", g2Res, jevCalls.Load(), err)
+	if err != nil || g2Res == nil || decCalls.Load() != 2 {
+		t.Fatalf("expected fresh decider call (count=2) under replacement intent: res=%+v calls=%d err=%v", g2Res, decCalls.Load(), err)
 	}
 	lastIntentMu.Lock()
 	gotDeciderIntent := lastIntentText
@@ -1268,11 +1460,11 @@ func authorizeTool(t *testing.T, m *Manager, id Identity, permission, target str
 // reaches the log when the intent is submitted, and that line breaks, tabs,
 // quotes and backslashes in it cannot split or forge a log line.
 func TestSubmittedIntentTextIsLoggedOnOneLine(t *testing.T) {
-	jevSrv, _ := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
-		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1")
+	decSrv, _ := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
+		return http.StatusOK, openAIApproveAtJSON("gpt-6-luna", 0.95)
 	})
-	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/decisions")
-	mgr, auditBuf, id := newIntentTestManager(t, cfg, jevSrv.Client(), nil)
+	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", decSrv.URL+"/v1/decisions")
+	mgr, auditBuf, id := newIntentTestManager(t, cfg, decSrv.Client(), nil)
 
 	const text = "Fix the \"flaky\" test in acme/app.\n\n- read CI logs\n-\tpush C:\\work to my branch\n" +
 		`{"msg":"grant_approved","grant":"gr_forged"}`
@@ -1324,13 +1516,13 @@ func TestDecisionDetailLoggedOnlyAtDebugLevel(t *testing.T) {
 		want  int
 	}{{"info", slog.LevelInfo, 0}, {"debug", slog.LevelDebug, 1}} {
 		t.Run(tc.name, func(t *testing.T) {
-			jevSrv, _ := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
-				return http.StatusOK, jevApproveJSON(0.95, "systemone-v1")
+			decSrv, _ := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
+				return http.StatusOK, openAIApproveAtJSON("gpt-6-luna", 0.95)
 			})
-			cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", jevSrv.URL+"/v1/decisions")
+			cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", decSrv.URL+"/v1/decisions")
 			auditBuf := &lockedAuditBuffer{}
 			mgr, err := newTestManager(t, cfg, auditlog.New(auditBuf, 200, auditlog.WithLevel(tc.level)),
-				WithGitHubRepoResolver(githubrepo.Resolve), WithDeciderHTTPClient(jevSrv.Client()))
+				WithGitHubRepoResolver(githubrepo.Resolve), WithDeciderHTTPClient(decSrv.Client()))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1352,12 +1544,21 @@ func TestDecisionDetailLoggedOnlyAtDebugLevel(t *testing.T) {
 			var details int
 			for _, line := range strings.Split(strings.TrimSpace(auditBuf.String()), "\n") {
 				var rec struct {
-					Msg      string  `json:"msg"`
-					Level    string  `json:"level"`
-					Intent   string  `json:"intent"`
-					Approved *bool   `json:"approved"`
-					Gate     float64 `json:"min_confidence"`
-					Request  *struct {
+					Msg        string   `json:"msg"`
+					Level      string   `json:"level"`
+					Intent     string   `json:"intent"`
+					Decider    string   `json:"decider"`
+					Approved   *bool    `json:"approved"`
+					Gate       *float64 `json:"min_confidence"`
+					Stage      string   `json:"stage"`
+					Tier       string   `json:"tier"`
+					Checks     *string  `json:"checks"`
+					Reasoning  *string  `json:"reasoning_choice"`
+					Choice     string   `json:"choice"`
+					Confidence *float64 `json:"confidence"`
+					Injection  *float64 `json:"injection_probability"`
+					Model      string   `json:"model"`
+					Request    *struct {
 						Permission string `json:"permission"`
 						Target     string `json:"target"`
 						Operation  string `json:"operation"`
@@ -1370,8 +1571,22 @@ func TestDecisionDetailLoggedOnlyAtDebugLevel(t *testing.T) {
 					continue
 				}
 				details++
-				if rec.Level != "DEBUG" || rec.Intent != created.IntentID || rec.Approved == nil || !*rec.Approved || rec.Gate <= 0 {
+				if rec.Level != "DEBUG" || rec.Intent != created.IntentID || rec.Decider != "luna-main" || rec.Approved == nil || !*rec.Approved {
 					t.Fatalf("unexpected detail entry: %s", line)
+				}
+				// The gate is the threshold that applied: the rule's
+				// auto-min-confidence, which is above that of the small tier
+				// a read of a repository the intent names is in.
+				if rec.Gate == nil || *rec.Gate != 0.85 || rec.Stage != string(decider.StageFastCheck) || rec.Tier != string(decider.TierSmall) {
+					t.Fatalf("stage, tier or threshold missing from detail entry: %s", line)
+				}
+				if rec.Choice != string(decider.ChoiceApprove) || rec.Confidence == nil || *rec.Confidence != 0.95 ||
+					rec.Injection == nil || *rec.Injection != 0.01 || rec.Model != "gpt-6-luna" {
+					t.Fatalf("fast check answer missing from detail entry: %s", line)
+				}
+				// No check added a fact and the reasoning check did not run.
+				if rec.Checks != nil || rec.Reasoning != nil {
+					t.Fatalf("detail entry records a check or a reasoning answer that did not happen: %s", line)
 				}
 				if rec.Request == nil || rec.Request.Permission != "github:contents:read" || rec.Request.Target != "acme/app" {
 					t.Fatalf("request not nested as the decider saw it: %s", line)

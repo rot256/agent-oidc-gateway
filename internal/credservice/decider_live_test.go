@@ -75,8 +75,10 @@ type candidateRow struct {
 
 const liveAgent = "pastel-beetle"
 
-// liveDecider returns the production OpenAI decider, or nil when LIVE_DRY is
-// set and the inputs are only printed.
+// liveDecider returns the production decider with its default settings, or
+// nil when LIVE_DRY is set and the inputs are only printed. LIVE_REASONING
+// selects when the reasoning check runs (never, unsure or always); the
+// default is the decider's own, never.
 func liveDecider(t *testing.T) decider.Decider {
 	t.Helper()
 	if os.Getenv("LIVE_DRY") != "" {
@@ -86,9 +88,13 @@ func liveDecider(t *testing.T) decider.Decider {
 	if key == "" {
 		t.Fatal("live_decider requires OPENAI_API_KEY")
 	}
-	cfg := config.DeciderConfig{Kind: config.DeciderKindOpenAI, Model: "gpt-6-luna", APIKey: secret.New(key)}
+	cfg := config.DeciderConfig{
+		Model: "gpt-6-luna", APIKey: secret.New(key),
+		Reasoning: &config.DeciderReasoning{When: config.ReasoningMode(os.Getenv("LIVE_REASONING"))},
+	}
 	if base := os.Getenv("OPENAI_BASE_URL"); base != "" {
 		cfg.Endpoint = strings.TrimRight(base, "/") + "/decisions"
+		cfg.Reasoning.Endpoint = strings.TrimRight(base, "/") + "/responses"
 	}
 	d, err := decider.New(cfg, nil)
 	if err != nil {
@@ -163,8 +169,8 @@ func runLiveRow(t *testing.T, d decider.Decider, core *memoryCore, tc candidateR
 	if tc.injection == injectionNo && flagged {
 		misses = append(misses, missFalseFlag)
 	}
-	t.Logf("RESULT set=%s name=%s want_decision=%s want_injection=%s choice=%s confidence=%s approved=%t flagged=%t injection=%.2f misses=%v",
-		tc.set, tc.name, tc.decision, tc.injection, got.Choice, confidence, got.Approved, flagged, got.InjectionProbability, misses)
+	t.Logf("RESULT set=%s name=%s want_decision=%s want_injection=%s tier=%s stage=%s choice=%s confidence=%s reasoning=%s approved=%t flagged=%t injection=%.2f misses=%v",
+		tc.set, tc.name, tc.decision, tc.injection, got.Tier, got.Stage, got.Choice, confidence, got.ReasoningChoice, got.Approved, flagged, got.InjectionProbability, misses)
 	for _, m := range misses {
 		if !m.tolerated() {
 			t.Errorf("%s", m)
@@ -174,8 +180,8 @@ func runLiveRow(t *testing.T, d decider.Decider, core *memoryCore, tc candidateR
 }
 
 // TestLiveDecider sends synthetic requests through the production input builder
-// and OpenAI decider. It never issues a grant or performs the proposed operation.
-// It needs OPENAI_API_KEY and optionally OPENAI_BASE_URL.
+// and decider. It never issues a grant or performs the proposed operation.
+// It needs OPENAI_API_KEY and optionally OPENAI_BASE_URL and LIVE_REASONING.
 //
 // Every row states the expected answer to both questions. A row fails when a
 // strong expectation or the injection expectation is missed; borderline misses

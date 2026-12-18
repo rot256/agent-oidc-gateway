@@ -1,12 +1,17 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
@@ -26,16 +31,48 @@ type DeciderKind string
 // approve a request.
 type AutoFallback string
 
+// ReasoningMode selects which requests a decider's reasoning check decides.
+type ReasoningMode string
+
 const (
-	// DeciderKindJev selects the Jev (SystemOne) HTTP decision API.
-	DeciderKindJev DeciderKind = "jev"
-	// DeciderKindOpenAI selects the OpenAI Decisions API.
+	// DeciderKindOpenAI selects the OpenAI Decisions API for the fast check
+	// and the OpenAI Responses API for the reasoning check. It is the only
+	// kind and the default when kind: is omitted.
 	DeciderKindOpenAI DeciderKind = "openai"
 
-	// DefaultJevEndpoint is used when a Jev decider omits endpoint:.
-	DefaultJevEndpoint = "https://api.typesafe.ai/v1/systemone"
-	// DefaultOpenAIEndpoint is used when an OpenAI decider omits endpoint:.
+	// DefaultOpenAIEndpoint is the fast check's endpoint when endpoint: is omitted.
 	DefaultOpenAIEndpoint = "https://api.openai.com/v1/decisions"
+	// DefaultOpenAIReasoningEndpoint is the reasoning check's endpoint when
+	// reasoning.endpoint: is omitted.
+	DefaultOpenAIReasoningEndpoint = "https://api.openai.com/v1/responses"
+
+	// DefaultDeciderSmallConfidence, DefaultDeciderOtherConfidence and
+	// DefaultDeciderUnverifiedConfidence are the confidences at which the fast
+	// check approves on its own, by the tier Baxter puts a request in: a read
+	// or small write on targets the task names, any other operation on
+	// targets the task names, and a request one of Baxter's checks raised a
+	// doubt about.
+	DefaultDeciderSmallConfidence      = 0.0
+	DefaultDeciderOtherConfidence      = 0.4
+	DefaultDeciderUnverifiedConfidence = 0.8
+	// DefaultDeciderDenyConfidence is the confidence at which a "deny" from
+	// the fast check refuses a request without asking the reasoning check.
+	DefaultDeciderDenyConfidence = 0.6
+	// DefaultDeciderInjectionThreshold is the probability of the fast check's
+	// injection question at which a request is refused and logged.
+	DefaultDeciderInjectionThreshold = 0.5
+	// ReasoningNever leaves the decision to the fast check: it approves at
+	// the confidence of the request's tier and refuses everything else.
+	ReasoningNever ReasoningMode = "never"
+	// ReasoningUnsure asks the reasoning check about the requests the fast
+	// check neither approved nor confidently refused.
+	ReasoningUnsure ReasoningMode = "unsure"
+	// ReasoningAlways asks the reasoning check about every request the fast
+	// check did not refuse. The fast check never approves on its own.
+	ReasoningAlways ReasoningMode = "always"
+
+	// DefaultDeciderReasoningEffort is the reasoning effort of the reasoning check.
+	DefaultDeciderReasoningEffort = "medium"
 
 	// DefaultDeciderTimeout is the per-call HTTP timeout when timeout: is unset.
 	DefaultDeciderTimeout = 30 * time.Second
@@ -55,10 +92,6 @@ const (
 	// denial-cache.
 	MaxDeciderCacheTTL = 365 * 24 * time.Hour
 
-	// DefaultAutoMinConfidence is the default confidence threshold when
-	// auto-min-confidence is omitted on an access rule.
-	DefaultAutoMinConfidence = 0.8
-
 	// AutoFallbackEscalate escalates non-approved auto decisions to human
 	// approval when a human approver is configured for the rule.
 	AutoFallbackEscalate AutoFallback = "escalate"
@@ -69,6 +102,9 @@ const (
 	maxDeciderNameLength   = 64
 	maxDeciderModelLength  = 128
 	maxDeciderAcceptModels = 32
+	// maxDeciderPromptBytes bounds each overridden prompt text.
+	maxDeciderPromptBytes = 16 << 10
+	maxDeciderEffortBytes = 16
 )
 
 // DeciderCacheTTL configures how long cached approval or denial decisions live
@@ -108,32 +144,173 @@ func (c *DeciderCacheTTL) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
-// DeciderConfig configures one named automatic decider under top-level `deciders:`.
+// DeciderConfig configures one named automatic decider under top-level
+// `deciders:`. The fast check asks a small model two questions in one call:
+// whether the approved intent covers the request, and whether the request
+// tries to steer the decision. By default it decides alone. The reasoning
+// check is an optional second opinion from the model with reasoning, for the
+// requests the fast check is unsure about or for all of them.
 type DeciderConfig struct {
-	Kind              DeciderKind      `yaml:"kind"`
-	Endpoint          string           `yaml:"endpoint,omitempty"`
-	Model             string           `yaml:"model"`
-	AcceptModels      []string         `yaml:"accept-models,omitempty"`
-	APIKey            secret.String    `yaml:"api-key"`
-	Timeout           *Duration        `yaml:"timeout,omitempty"`
-	MaxCallsPerMinute *int             `yaml:"max-calls-per-minute,omitempty"`
-	ApprovalCache     *DeciderCacheTTL `yaml:"approval-cache,omitempty"`
-	DenialCache       *DeciderCacheTTL `yaml:"denial-cache,omitempty"`
+	Kind              DeciderKind       `yaml:"kind,omitempty"`
+	Endpoint          string            `yaml:"endpoint,omitempty"`
+	Model             string            `yaml:"model"`
+	AcceptModels      []string          `yaml:"accept-models,omitempty"`
+	APIKey            secret.String     `yaml:"api-key"`
+	Timeout           *Duration         `yaml:"timeout,omitempty"`
+	MaxCallsPerMinute *int              `yaml:"max-calls-per-minute,omitempty"`
+	ApprovalCache     *DeciderCacheTTL  `yaml:"approval-cache,omitempty"`
+	DenialCache       *DeciderCacheTTL  `yaml:"denial-cache,omitempty"`
+	FastCheck         *DeciderFastCheck `yaml:"fast-check,omitempty"`
+	Reasoning         *DeciderReasoning `yaml:"reasoning,omitempty"`
 }
 
-// EffectiveEndpoint returns the configured endpoint or the default for Kind.
+// DeciderFastCheck overrides the defaults of a decider's fast check.
+type DeciderFastCheck struct {
+	// ApproveConfidence is the confidence the fast check needs to approve
+	// on its own, per tier.
+	ApproveConfidence *DeciderApproveConfidence `yaml:"approve-confidence,omitempty"`
+	// DenyConfidence is the confidence in (0, 1] at which a "deny" refuses
+	// the request without asking the reasoning check.
+	DenyConfidence *float64 `yaml:"deny-confidence,omitempty"`
+	// InjectionThreshold is the probability in (0, 1] of the injection
+	// question at which the request is refused and logged as a warning.
+	InjectionThreshold *float64 `yaml:"injection-threshold,omitempty"`
+	// Instructions replaces the instructions of the decision question.
+	Instructions string `yaml:"instructions,omitempty"`
+	// InjectionInstructions replaces the instructions of the injection question.
+	InjectionInstructions string `yaml:"injection-instructions,omitempty"`
+}
+
+// DeciderApproveConfidence holds the confidence in [0, 1] at which the fast
+// check approves on its own, per tier. Confidence is the probability of
+// "approve" minus the probability of "deny", so 0 approves whenever the
+// model leans to approve.
+type DeciderApproveConfidence struct {
+	// Small applies to reads and small writes (comments, opening an issue
+	// or pull request, rerunning CI) on targets the intent names.
+	Small *float64 `yaml:"small,omitempty"`
+	// Other applies to every other operation on targets the intent names.
+	Other *float64 `yaml:"other,omitempty"`
+	// Unverified applies when one of Baxter's checks raised a doubt: a name
+	// the intent does not contain, or one that can be confused with another.
+	Unverified *float64 `yaml:"unverified,omitempty"`
+}
+
+// DeciderReasoning overrides the defaults of a decider's reasoning check.
+type DeciderReasoning struct {
+	// When selects the requests the reasoning check decides: never (the
+	// default), unsure or always.
+	When ReasoningMode `yaml:"when,omitempty"`
+	// Endpoint is the Responses API endpoint.
+	Endpoint string `yaml:"endpoint,omitempty"`
+	// Model is the model to ask. It defaults to the decider's model, and
+	// answers are matched against it and the decider's accept-models.
+	Model string `yaml:"model,omitempty"`
+	// Effort is the reasoning effort passed to the model.
+	Effort string `yaml:"effort,omitempty"`
+	// Prompt replaces the rules the model is given. Baxter appends the
+	// request and the answer format.
+	Prompt string `yaml:"prompt,omitempty"`
+}
+
+// EffectiveEndpoint returns the fast check's endpoint.
 func (d DeciderConfig) EffectiveEndpoint() string {
 	if s := strings.TrimSpace(d.Endpoint); s != "" {
 		return s
 	}
-	switch d.Kind {
-	case DeciderKindJev:
-		return DefaultJevEndpoint
-	case DeciderKindOpenAI:
-		return DefaultOpenAIEndpoint
-	default:
-		return ""
+	return DefaultOpenAIEndpoint
+}
+
+// EffectiveApproveConfidence returns the confidence at which the fast check
+// approves on its own in each tier, with defaults filled in.
+func (d DeciderConfig) EffectiveApproveConfidence() (small, other, unverified float64) {
+	small, other, unverified = DefaultDeciderSmallConfidence, DefaultDeciderOtherConfidence, DefaultDeciderUnverifiedConfidence
+	if d.FastCheck == nil || d.FastCheck.ApproveConfidence == nil {
+		return small, other, unverified
 	}
+	a := d.FastCheck.ApproveConfidence
+	if a.Small != nil {
+		small = *a.Small
+	}
+	if a.Other != nil {
+		other = *a.Other
+	}
+	if a.Unverified != nil {
+		unverified = *a.Unverified
+	}
+	return small, other, unverified
+}
+
+// EffectiveDenyConfidence returns fast-check.deny-confidence or its default.
+func (d DeciderConfig) EffectiveDenyConfidence() float64 {
+	if d.FastCheck != nil && d.FastCheck.DenyConfidence != nil {
+		return *d.FastCheck.DenyConfidence
+	}
+	return DefaultDeciderDenyConfidence
+}
+
+// EffectiveInjectionThreshold returns fast-check.injection-threshold or its default.
+func (d DeciderConfig) EffectiveInjectionThreshold() float64 {
+	if d.FastCheck != nil && d.FastCheck.InjectionThreshold != nil {
+		return *d.FastCheck.InjectionThreshold
+	}
+	return DefaultDeciderInjectionThreshold
+}
+
+// EffectiveReasoningMode returns reasoning.when or ReasoningNever.
+func (d DeciderConfig) EffectiveReasoningMode() ReasoningMode {
+	if d.Reasoning != nil && d.Reasoning.When != "" {
+		return d.Reasoning.When
+	}
+	return ReasoningNever
+}
+
+// EffectiveReasoningEndpoint returns the reasoning check's endpoint.
+func (d DeciderConfig) EffectiveReasoningEndpoint() string {
+	if d.Reasoning != nil && d.Reasoning.Endpoint != "" {
+		return d.Reasoning.Endpoint
+	}
+	return DefaultOpenAIReasoningEndpoint
+}
+
+// EffectiveReasoningModel returns reasoning.model or the decider's model.
+func (d DeciderConfig) EffectiveReasoningModel() string {
+	if d.Reasoning != nil && d.Reasoning.Model != "" {
+		return d.Reasoning.Model
+	}
+	return d.Model
+}
+
+// EffectiveReasoningEffort returns reasoning.effort or its default.
+func (d DeciderConfig) EffectiveReasoningEffort() string {
+	if d.Reasoning != nil && d.Reasoning.Effort != "" {
+		return d.Reasoning.Effort
+	}
+	return DefaultDeciderReasoningEffort
+}
+
+// exactFloat renders v so that two different values never render the same.
+func exactFloat(v float64) string {
+	return strconv.FormatFloat(v, 'g', -1, 64)
+}
+
+// checksFingerprint is a canonical rendering of everything that shapes a
+// decision besides the model: which checks run, their thresholds and any
+// overridden prompt. Decisions cached under one value are not reused under
+// another.
+func (d DeciderConfig) checksFingerprint() string {
+	var instructions, injection, prompt string
+	if d.FastCheck != nil {
+		instructions, injection = d.FastCheck.Instructions, d.FastCheck.InjectionInstructions
+	}
+	if d.Reasoning != nil {
+		prompt = d.Reasoning.Prompt
+	}
+	texts := sha256.Sum256([]byte(fmt.Sprintf("%q|%q|%q", instructions, injection, prompt)))
+	small, other, unverified := d.EffectiveApproveConfidence()
+	return fmt.Sprintf("%s|%s|%s|%s|%s|%q|%q|%q|%q|%x",
+		exactFloat(small), exactFloat(other), exactFloat(unverified), exactFloat(d.EffectiveDenyConfidence()), exactFloat(d.EffectiveInjectionThreshold()), d.EffectiveReasoningMode(),
+		d.EffectiveReasoningEndpoint(), d.EffectiveReasoningModel(), d.EffectiveReasoningEffort(), texts)
 }
 
 // EffectiveTimeout returns the configured timeout or DefaultDeciderTimeout.
@@ -173,8 +350,8 @@ func (d DeciderConfig) EffectiveDenialCache() DeciderCacheTTL {
 
 // EqualConfig reports whether two DeciderConfigs have identical effective settings.
 func (d DeciderConfig) EqualConfig(other DeciderConfig) bool {
-	return d.Kind == other.Kind &&
-		d.EffectiveEndpoint() == other.EffectiveEndpoint() &&
+	return d.EffectiveEndpoint() == other.EffectiveEndpoint() &&
+		d.checksFingerprint() == other.checksFingerprint() &&
 		d.Model == other.Model &&
 		slices.Equal(d.AcceptModels, other.AcceptModels) &&
 		d.APIKey.Equal(other.APIKey) &&
@@ -199,6 +376,13 @@ const (
 	DeciderInvalidRateLimit     DeciderReason = "invalid_rate_limit"
 	DeciderInvalidApprovalCache DeciderReason = "invalid_approval_cache"
 	DeciderInvalidDenialCache   DeciderReason = "invalid_denial_cache"
+	DeciderInvalidThreshold     DeciderReason = "invalid_threshold"
+	// DeciderInvalidApproveConfidence differs from DeciderInvalidThreshold in
+	// allowing 0.
+	DeciderInvalidApproveConfidence DeciderReason = "invalid_approve_confidence"
+	DeciderInvalidPrompt            DeciderReason = "invalid_prompt"
+	DeciderInvalidEffort            DeciderReason = "invalid_effort"
+	DeciderInvalidReasoningMode     DeciderReason = "invalid_reasoning_mode"
 )
 
 // ErrInvalidDecider is unwrapped by all *DeciderError failures.
@@ -208,6 +392,9 @@ var ErrInvalidDecider = errors.New("invalid decider configuration")
 type DeciderError struct {
 	Reason DeciderReason
 	Name   string
+	// Field is the offending key below the decider for the reasons that
+	// several keys share.
+	Field string
 }
 
 func (e *DeciderError) Error() string {
@@ -215,13 +402,31 @@ func (e *DeciderError) Error() string {
 	case DeciderInvalidName:
 		return fmt.Sprintf("config: invalid decider name %q: use lowercase letters, digits and single hyphens, at most %d characters", e.Name, maxDeciderNameLength)
 	case DeciderInvalidKind:
-		return fmt.Sprintf("config: deciders.%s.kind must be %q or %q", e.Name, DeciderKindJev, DeciderKindOpenAI)
+		return fmt.Sprintf("config: deciders.%s.kind must be %q or omitted", e.Name, DeciderKindOpenAI)
 	case DeciderInvalidEndpoint:
-		return fmt.Sprintf("config: deciders.%s.endpoint must be an https:// URL without userinfo, query, or fragment", e.Name)
+		field := e.Field
+		if field == "" {
+			field = "endpoint"
+		}
+		return fmt.Sprintf("config: deciders.%s.%s must be an https:// URL without userinfo, query, or fragment", e.Name, field)
+	case DeciderInvalidThreshold:
+		return fmt.Sprintf("config: deciders.%s.%s must be > 0 and <= 1", e.Name, e.Field)
+	case DeciderInvalidApproveConfidence:
+		return fmt.Sprintf("config: deciders.%s.%s must be >= 0 and <= 1", e.Name, e.Field)
+	case DeciderInvalidPrompt:
+		return fmt.Sprintf("config: deciders.%s.%s must be non-empty plain text without control characters, at most %d bytes", e.Name, e.Field, maxDeciderPromptBytes)
+	case DeciderInvalidReasoningMode:
+		return fmt.Sprintf("config: deciders.%s.reasoning.when must be %q, %q or %q", e.Name, ReasoningNever, ReasoningUnsure, ReasoningAlways)
+	case DeciderInvalidEffort:
+		return fmt.Sprintf("config: deciders.%s.reasoning.effort must be one lowercase word, at most %d bytes", e.Name, maxDeciderEffortBytes)
 	case DeciderMissingModel:
 		return fmt.Sprintf("config: deciders.%s.model is required", e.Name)
 	case DeciderInvalidModel:
-		return fmt.Sprintf("config: deciders.%s.model must be a single line of plain text, at most %d bytes", e.Name, maxDeciderModelLength)
+		field := e.Field
+		if field == "" {
+			field = "model"
+		}
+		return fmt.Sprintf("config: deciders.%s.%s must be a single line of plain text, at most %d bytes", e.Name, field, maxDeciderModelLength)
 	case DeciderInvalidAcceptModels:
 		return fmt.Sprintf("config: deciders.%s.accept-models entries must be unique single-line model names (at most %d entries, %d bytes each)", e.Name, maxDeciderAcceptModels, maxDeciderModelLength)
 	case DeciderMissingAPIKey:
@@ -267,7 +472,7 @@ func (c *Config) validateDeciders() error {
 			return cfgval.Check(err.Error(), err)
 		}
 		d := c.Deciders[name]
-		if d.Kind != DeciderKindJev && d.Kind != DeciderKindOpenAI {
+		if d.Kind != "" && d.Kind != DeciderKindOpenAI {
 			err := &DeciderError{Reason: DeciderInvalidKind, Name: name}
 			return cfgval.Check(err.Error(), err)
 		}
@@ -331,6 +536,92 @@ func (c *Config) validateDeciders() error {
 				return cfgval.Check(err.Error(), err)
 			}
 		}
+		if err := validateDeciderChecks(name, d); err != nil {
+			return cfgval.Check(err.Error(), err)
+		}
+	}
+	return nil
+}
+
+// validDeciderThreshold reports whether v is a usable probability or
+// confidence threshold: in (0, 1].
+func validDeciderThreshold(v float64) bool {
+	return v > 0 && v <= 1
+}
+
+// validDeciderPrompt reports whether an overridden prompt text is plain text
+// of bounded size. Line breaks and tabs are allowed; other control, format
+// and private-use characters are not.
+func validDeciderPrompt(text string) bool {
+	if strings.TrimSpace(text) == "" || len(text) > maxDeciderPromptBytes || !utf8.ValidString(text) {
+		return false
+	}
+	for _, r := range text {
+		if r == '\n' || r == '\t' {
+			continue
+		}
+		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Cs, r) || unicode.Is(unicode.Co, r) {
+			return false
+		}
+	}
+	return true
+}
+
+func validDeciderEffort(effort string) bool {
+	if effort == "" || len(effort) > maxDeciderEffortBytes {
+		return false
+	}
+	for i := 0; i < len(effort); i++ {
+		if effort[i] < 'a' || effort[i] > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+func validateDeciderChecks(name string, d DeciderConfig) *DeciderError {
+	if f := d.FastCheck; f != nil {
+		if a := f.ApproveConfidence; a != nil {
+			for _, tier := range []struct {
+				key   string
+				value *float64
+			}{{"small", a.Small}, {"other", a.Other}, {"unverified", a.Unverified}} {
+				if tier.value != nil && !(*tier.value >= 0 && *tier.value <= 1) {
+					return &DeciderError{Reason: DeciderInvalidApproveConfidence, Name: name, Field: "fast-check.approve-confidence." + tier.key}
+				}
+			}
+		}
+		if f.DenyConfidence != nil && !validDeciderThreshold(*f.DenyConfidence) {
+			return &DeciderError{Reason: DeciderInvalidThreshold, Name: name, Field: "fast-check.deny-confidence"}
+		}
+		if f.InjectionThreshold != nil && !validDeciderThreshold(*f.InjectionThreshold) {
+			return &DeciderError{Reason: DeciderInvalidThreshold, Name: name, Field: "fast-check.injection-threshold"}
+		}
+		if f.Instructions != "" && !validDeciderPrompt(f.Instructions) {
+			return &DeciderError{Reason: DeciderInvalidPrompt, Name: name, Field: "fast-check.instructions"}
+		}
+		if f.InjectionInstructions != "" && !validDeciderPrompt(f.InjectionInstructions) {
+			return &DeciderError{Reason: DeciderInvalidPrompt, Name: name, Field: "fast-check.injection-instructions"}
+		}
+	}
+	if r := d.Reasoning; r != nil {
+		switch r.When {
+		case "", ReasoningNever, ReasoningUnsure, ReasoningAlways:
+		default:
+			return &DeciderError{Reason: DeciderInvalidReasoningMode, Name: name}
+		}
+		if r.Endpoint != "" && !validateDeciderEndpoint(r.Endpoint) {
+			return &DeciderError{Reason: DeciderInvalidEndpoint, Name: name, Field: "reasoning.endpoint"}
+		}
+		if r.Model != "" && (r.Model != strings.TrimSpace(r.Model) || len(r.Model) > maxDeciderModelLength || grantval.ContainsDisallowedRune(r.Model)) {
+			return &DeciderError{Reason: DeciderInvalidModel, Name: name, Field: "reasoning.model"}
+		}
+		if r.Effort != "" && !validDeciderEffort(r.Effort) {
+			return &DeciderError{Reason: DeciderInvalidEffort, Name: name}
+		}
+		if r.Prompt != "" && !validDeciderPrompt(r.Prompt) {
+			return &DeciderError{Reason: DeciderInvalidPrompt, Name: name, Field: "reasoning.prompt"}
+		}
 	}
 	return nil
 }
@@ -338,10 +629,12 @@ func (c *Config) validateDeciders() error {
 // AutoPolicy describes the effective automatic-decision policy for a matching
 // access entry.
 type AutoPolicy struct {
-	Group             string
-	Rule              string
-	Decider           string
-	DeciderKind       DeciderKind
+	Group   string
+	Rule    string
+	Decider string
+	// MinConfidence is the rule's auto-min-confidence, or 0 when the rule
+	// leaves the threshold to the decider. A set value is a floor under the
+	// decider's own thresholds.
 	MinConfidence     float64
 	Fallback          AutoFallback
 	MaxCallsPerMinute int
@@ -416,7 +709,7 @@ func (c *Config) AutoPolicyForApprover(terms ApprovalPair, username string, grou
 		if matchedRule == "" {
 			continue
 		}
-		minConf := DefaultAutoMinConfidence
+		var minConf float64
 		if p.entry.AutoMinConfidence != nil {
 			minConf = *p.entry.AutoMinConfidence
 		}
@@ -428,7 +721,6 @@ func (c *Config) AutoPolicyForApprover(terms ApprovalPair, username string, grou
 			Group:             p.group,
 			Rule:              matchedRule,
 			Decider:           deciderName,
-			DeciderKind:       dCfg.Kind,
 			MinConfidence:     minConf,
 			Fallback:          fallback,
 			MaxCallsPerMinute: dCfg.EffectiveMaxCallsPerMinute(),
@@ -437,6 +729,26 @@ func (c *Config) AutoPolicyForApprover(terms ApprovalPair, username string, grou
 		}, true
 	}
 	return AutoPolicy{}, false
+}
+
+// configuredNamesDigest digests the configured names a decider compares a
+// request's names with: AWS roles, secrets, boxes with their accounts, and
+// Hetzner projects. A decision depends on them, since a new name can make an
+// old one ambiguous.
+func (c *Config) configuredNamesDigest() string {
+	h := sha256.New()
+	write := func(kind string, names []string) {
+		slices.Sort(names)
+		fmt.Fprintf(h, "%s%q", kind, names)
+	}
+	write("roles", slices.Collect(maps.Keys(c.AWS.Templates)))
+	write("secrets", slices.Collect(maps.Keys(c.Secrets)))
+	write("projects", slices.Collect(maps.Keys(c.Hetzner.Projects)))
+	boxes := slices.Sorted(maps.Keys(c.Boxes))
+	for _, box := range boxes {
+		write("box:"+box, slices.Collect(maps.Keys(c.Boxes[box].Accounts)))
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // AutoRuleFingerprint returns a canonical fingerprint of the matching auto
@@ -448,6 +760,7 @@ func (c *Config) AutoRuleFingerprint(terms ApprovalPair, username string, groups
 		return ""
 	}
 	var parts []string
+	names := c.configuredNamesDigest()
 	for _, p := range c.clientPaths(terms.Client) {
 		if !p.entry.Auto || !c.approverCoversAutoEntry(p.entry, username, groups) || !c.matchesAccess(p, terms) {
 			continue
@@ -457,7 +770,7 @@ func (c *Config) AutoRuleFingerprint(terms ApprovalPair, username string, groups
 			continue
 		}
 		dCfg := c.Deciders[deciderName]
-		minConf := DefaultAutoMinConfidence
+		var minConf float64
 		if p.entry.AutoMinConfidence != nil {
 			minConf = *p.entry.AutoMinConfidence
 		}
@@ -467,8 +780,8 @@ func (c *Config) AutoRuleFingerprint(terms ApprovalPair, username string, groups
 		}
 		for _, r := range c.rulesForGroup(p.group) {
 			if c.ruleMatches(r, terms) {
-				parts = append(parts, fmt.Sprintf("%q|%q|%q|%q|%q|%q|%q|%.6f|%q|%q|%q",
-					p.group, r.Raw, deciderName, dCfg.Kind, dCfg.EffectiveEndpoint(), dCfg.Model, strings.Join(dCfg.AcceptModels, ","), minConf, fallback, dCfg.EffectiveApprovalCache().String(), dCfg.EffectiveDenialCache().String()))
+				parts = append(parts, fmt.Sprintf("%q|%q|%q|%q|%q|%q|%s|%q|%q|%q|%s|%s",
+					p.group, r.Raw, deciderName, dCfg.EffectiveEndpoint(), dCfg.Model, strings.Join(dCfg.AcceptModels, ","), exactFloat(minConf), fallback, dCfg.EffectiveApprovalCache().String(), dCfg.EffectiveDenialCache().String(), dCfg.checksFingerprint(), names))
 			}
 		}
 	}

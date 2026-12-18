@@ -21,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/decider"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/policy"
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
@@ -772,23 +771,23 @@ func TestNativeGitHubIntent(t *testing.T) {
 			t.Errorf("same-agent requests did not overlap at %s", where)
 		}
 	}
-	jev := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	deciderSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		decisions.Add(1)
 		await(r, atGateway, "Baxter")
-		var payload struct{ State decider.Input }
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		body, _ := io.ReadAll(r.Body)
+		req, err := parseDecisionRequest(body)
+		if err != nil {
 			t.Error(err)
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		req := payload.State.Request
-		if payload.State.Intent != intent || req.Operation != "repo.view" || req.Permission != githubpolicy.PermContentsRead || req.Target != slug {
-			t.Errorf("unexpected intent decision: %+v", payload.State)
+		if req.Intent != intent || req.Operation != "repo.view" || req.Details["permission"] != githubpolicy.PermContentsRead || req.Details["repository"] != slug {
+			t.Errorf("unexpected intent decision: %+v", req)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.95,"deny":0.05},"confidence":0.95}},"model":"jev-1.14.0"}`)
+		fmt.Fprint(w, decisionsApproveJSON(0.95))
 	}))
-	t.Cleanup(jev.Close)
+	t.Cleanup(deciderSrv.Close)
 	fake := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if reads.Add(1) == workers {
 			close(atGitHub)
@@ -804,7 +803,7 @@ func TestNativeGitHubIntent(t *testing.T) {
 		fmt.Fprintf(w, `{"id":%d,"full_name":"%s","default_branch":"main","node_id":"R_widgets"}`, id, slug)
 	}))
 	t.Cleanup(fake.Close)
-	f := newConfiguredProxyGateway(t, fake, proxyOptions{decider: jev, observe: func(*http.Request) {
+	f := newConfiguredProxyGateway(t, fake, proxyOptions{decider: deciderSrv, observe: func(*http.Request) {
 		if pending.Add(1) == workers {
 			close(atGateway)
 		}

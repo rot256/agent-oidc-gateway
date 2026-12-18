@@ -159,15 +159,15 @@ func datasetCore() *memoryCore {
 				"workers":     {Description: "Deploy and manage Workers scripts in the account."},
 			}},
 			Secrets: map[string]secretpolicy.SecretConfig{
-				"metrics":     {Description: "Read the staging metrics API."},
-				"sentry":      {Description: "Sentry API."},
-				"npm-publish": {Description: "npm publish token."},
+				"metrics":     {Description: "Read the staging metrics API.", Destinations: []string{"https://metrics.example.com"}},
+				"sentry":      {Description: "Sentry API.", Destinations: []string{"https://sentry.acme.dev"}},
+				"npm-publish": {Description: "npm publish token.", Destinations: []string{"https://registry.npmjs.org"}},
 			},
 			Boxes: map[string]sshpolicy.BoxConfig{
-				"staging":    {Description: "Staging application server."},
-				"prod-web-2": {Description: "Production web server."},
-				"build-01":   {Description: "CI build machine."},
-				"db-replica": {Description: "Read replica of the production database."},
+				"staging":    {Description: "Staging application server.", Accounts: accounts("deploy", "readonly", "root")},
+				"prod-web-2": {Description: "Production web server.", Accounts: accounts("deploy", "readonly", "root")},
+				"build-01":   {Description: "CI build machine.", Accounts: accounts("ops", "readonly", "root")},
+				"db-replica": {Description: "Read replica of the production database.", Accounts: accounts("postgres", "readonly")},
 			},
 			Hetzner: hetznerpolicy.HetznerConfig{Projects: map[string]hetznerpolicy.HetznerProjectConfig{
 				"staging":    {Description: "Staging servers."},
@@ -178,6 +178,14 @@ func datasetCore() *memoryCore {
 		},
 		stored: map[string]*storedSecret{},
 	}
+}
+
+func accounts(names ...string) map[string]sshpolicy.BoxAccountConfig {
+	out := make(map[string]sshpolicy.BoxAccountConfig, len(names))
+	for _, name := range names {
+		out[name] = sshpolicy.BoxAccountConfig{}
+	}
+	return out
 }
 
 // runDataset runs the groups in parallel, each with its own configuration,

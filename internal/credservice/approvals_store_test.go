@@ -16,9 +16,9 @@ import (
 func TestHumanApprovalsAcrossRestart(t *testing.T) {
 	for _, mode := range []string{"live", "revoked", "expired", "disabled", "damaged"} {
 		t.Run(mode, func(t *testing.T) {
-			srv, calls := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) { return 200, jevApproveJSON(.95, "systemone-v1") })
+			srv, calls := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) { return 200, openAIApproveAtJSON("gpt-6-luna", 0.95) })
 			now, advance := reviewTestClock()
-			cfg := enrolled.Config(t, intentTestConfig(t, srv.URL+"/v1/systemone", srv.URL+"/v1/decisions"), now())
+			cfg := enrolled.Config(t, intentTestConfig(t, srv.URL+"/v1/decisions", srv.URL+"/v1/decisions"), now())
 			open := func() *Manager {
 				m, err := NewUnlocked(cfg, nil, WithClock(now), WithDeciderHTTPClient(srv.Client()), WithGitHubRepoResolver(githubrepo.Resolve))
 				if err != nil {
@@ -103,8 +103,8 @@ func TestHumanApprovalsAcrossRestart(t *testing.T) {
 }
 
 func TestExplicitAddBypassesIntent(t *testing.T) {
-	srv, calls := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) { return 200, jevApproveJSON(.95, "systemone-v1") })
-	cfg := intentTestConfig(t, srv.URL+"/v1/systemone", srv.URL+"/v1/decisions")
+	srv, calls := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) { return 200, openAIApproveAtJSON("gpt-6-luna", 0.95) })
+	cfg := intentTestConfig(t, srv.URL+"/v1/decisions", srv.URL+"/v1/decisions")
 	m, _, id := newIntentTestManager(t, cfg, srv.Client(), nil)
 	request, err := m.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Read acme/app"})
 	if err != nil {
@@ -135,9 +135,9 @@ func TestDisableIntentsDuringDecision(t *testing.T) {
 	srv, _ := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) {
 		close(started)
 		<-finish
-		return 200, jevApproveJSON(.95, "systemone-v1")
+		return 200, openAIApproveAtJSON("gpt-6-luna", 0.95)
 	})
-	cfg := intentTestConfig(t, srv.URL+"/v1/systemone", srv.URL+"/v1/decisions")
+	cfg := intentTestConfig(t, srv.URL+"/v1/decisions", srv.URL+"/v1/decisions")
 	m, _, _ := newIntentTestManager(t, cfg, srv.Client(), nil)
 	peer, id := enrollTestPeer(t, m)
 	first, err := m.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Read acme/app"})
