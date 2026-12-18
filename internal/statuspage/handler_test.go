@@ -380,6 +380,9 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(doneHTML, `<h1>Access Approved</h1>`) {
 		t.Fatalf("continue failed: status=%d body=%s", resp.StatusCode, doneHTML)
 	}
+	if strings.Contains(doneHTML, "These grants are active.") || strings.Contains(doneHTML, "Grants were created for the permissions below.") {
+		t.Error("approval confirmation repeats the grant status")
+	}
 
 	// 5. Old /callback route is gone (404 when authenticated).
 	respCB, _ := doGet("/callback?state=any&code=any")
