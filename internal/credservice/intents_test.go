@@ -260,7 +260,6 @@ func intentTestConfig(t *testing.T, mainEndpoint, openaiEndpoint string) *config
 			APIKey:   secret.New("luna-key"),
 		},
 		"openai-main": {
-			Kind:     config.DeciderKindOpenAI,
 			Endpoint: openaiEndpoint,
 			Model:    "gpt-6-luna",
 			APIKey:   secret.New("openai-key"),

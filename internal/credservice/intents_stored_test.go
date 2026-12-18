@@ -79,7 +79,7 @@ func TestIntentStoredSecretAutoRedeemAndDelete(t *testing.T) {
 	cfg.Agent.HTTPSOrigin = enrolled.Origin
 	cfg.Cloudflare = nil
 	cfg.Deciders = map[string]config.DeciderConfig{
-		"dec-main": {Kind: config.DeciderKindOpenAI, Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna", APIKey: secret.New("k")},
+		"dec-main": {Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna", APIKey: secret.New("k")},
 	}
 	cfg.Tokenize.EncryptionKey = enrolled.TokenizeKey
 	e := cfg.Access["stored-secrets"]
@@ -221,7 +221,7 @@ func TestIntentOperatorCredentialDescriptionsInDeciderInput(t *testing.T) {
 		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(5 * time.Minute))}},
 		Agent:     config.AgentConfig{HTTPSOrigin: enrolled.Origin},
 		Deciders: map[string]config.DeciderConfig{
-			"dec": {Kind: config.DeciderKindOpenAI, Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna", APIKey: secret.New("k")},
+			"dec": {Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna", APIKey: secret.New("k")},
 		},
 		Secrets: map[string]secretpolicy.SecretConfig{
 			"api-tok": {
@@ -468,7 +468,7 @@ func TestIntentDecisionCacheKeyIncludesDescription(t *testing.T) {
 			Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(5 * time.Minute))}},
 			Agent:     config.AgentConfig{HTTPSOrigin: enrolled.Origin},
 			Deciders: map[string]config.DeciderConfig{
-				"dec": {Kind: config.DeciderKindOpenAI, Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna", APIKey: secret.New("k")},
+				"dec": {Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna", APIKey: secret.New("k")},
 			},
 			Secrets: map[string]secretpolicy.SecretConfig{
 				"api-tok": {
@@ -602,7 +602,7 @@ func TestIntentImplicitStoredRedeemConcurrentDelete(t *testing.T) {
 	cfg.Agent.HTTPSOrigin = enrolled.Origin
 	cfg.Cloudflare = nil
 	cfg.Deciders = map[string]config.DeciderConfig{
-		"luna-main": {Kind: config.DeciderKindOpenAI, Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna", APIKey: secret.New("k")},
+		"luna-main": {Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna", APIKey: secret.New("k")},
 	}
 	cfg.Tokenize.EncryptionKey = enrolled.TokenizeKey
 	e := cfg.Access["stored-secrets"]
@@ -664,7 +664,7 @@ func TestIntentMinimalPayloadAndQualifierCacheKeys(t *testing.T) {
 		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(5 * time.Minute))}},
 		Agent:     config.AgentConfig{HTTPSOrigin: enrolled.Origin},
 		Deciders: map[string]config.DeciderConfig{
-			"dec": {Kind: config.DeciderKindOpenAI, Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna", APIKey: secret.New("k")},
+			"dec": {Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna", APIKey: secret.New("k")},
 		},
 		AWS: aws.Config{
 			Region:          "us-east-1",

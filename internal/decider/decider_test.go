@@ -284,7 +284,7 @@ func TestOpenAIDecisionsChoiceAndRefusal(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	d := newTestDecider(t, srv, config.DeciderConfig{Kind: config.DeciderKindOpenAI})
+	d := newTestDecider(t, srv, config.DeciderConfig{})
 
 	responseBody = decisionApproval
 	res, err := d.Decide(t.Context(), sampleInput(), decider.Options{})

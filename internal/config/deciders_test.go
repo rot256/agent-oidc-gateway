@@ -48,12 +48,10 @@ func TestDecidersAndAutoAccessConfig(t *testing.T) {
 	raw := deciderBaseYAML(t) + `
 deciders:
   luna-main:
-    kind: openai
     model: gpt-6-luna
     api-key: sk-main-key
     timeout: 15s
   openai-backup:
-    kind: openai
     endpoint: https://api.openai.example.internal/v1/decisions
     model: gpt-6-luna
     api-key: sk-test-key
@@ -226,7 +224,6 @@ credential-groups:
 			tail: `
 deciders:
   d1:
-    kind: openai
     model: m1
     api_key: secret
 access:
@@ -239,7 +236,6 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: openai
     model: m1
     api-key: secret
 access:
@@ -255,7 +251,6 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: openai
     model: m1
     api-key: secret
 access:
@@ -271,7 +266,6 @@ access:
 			tail: `
 deciders:
   Bad_Name:
-    kind: openai
     model: m1
     api-key: secret
 access:
@@ -280,39 +274,10 @@ access:
 			wantErr: ErrInvalidDecider,
 		},
 		{
-			name: "invalid decider kind",
-			tail: `
-deciders:
-  d1:
-    kind: anthropic
-    model: m1
-    api-key: secret
-access:
-  "gateway:sessions": ["user:alice"]
-`,
-			wantErr:    ErrInvalidDecider,
-			wantReason: DeciderInvalidKind,
-		},
-		{
-			name: "removed decider kind jev rejected",
-			tail: `
-deciders:
-  d1:
-    kind: jev
-    model: m1
-    api-key: secret
-access:
-  "gateway:sessions": ["user:alice"]
-`,
-			wantErr:    ErrInvalidDecider,
-			wantReason: DeciderInvalidKind,
-		},
-		{
 			name: "http decider endpoint rejected",
 			tail: `
 deciders:
   d1:
-    kind: openai
     endpoint: http://localhost:8080/v1/decisions
     model: m1
     api-key: secret
@@ -326,7 +291,6 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: openai
     api-key: secret
 access:
   "gateway:sessions": ["user:alice"]
@@ -338,7 +302,6 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: openai
     model: m1
 access:
   "gateway:sessions": ["user:alice"]
@@ -350,7 +313,6 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: openai
     model: m1
     api-key: secret
     timeout: 5m
@@ -364,7 +326,6 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: openai
     model: m1
     api-key: secret
 access:
@@ -377,7 +338,6 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: openai
     model: m1
     api-key: secret
 access:
@@ -390,7 +350,6 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: openai
     model: m1
     api-key: secret
 access:
@@ -403,7 +362,6 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: openai
     model: m1
     api-key: secret
 access:
@@ -418,11 +376,9 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: openai
     model: m1
     api-key: secret
   d2:
-    kind: openai
     model: m2
     api-key: secret
 access:
@@ -435,7 +391,6 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: openai
     model: m1
     api-key: secret
 access:
@@ -450,7 +405,6 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: openai
     model: m1
     api-key: secret
 access:
@@ -465,7 +419,6 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: openai
     model: m1
     api-key: secret
 access:
@@ -480,7 +433,6 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: openai
     model: m1
     api-key: secret
 access:
@@ -495,7 +447,6 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: openai
     model: m1
     api-key: secret
     max-calls-per-minute: 0
@@ -509,7 +460,6 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: openai
     model: m1
     api-key: secret
     max-calls-per-minute: 1001
@@ -523,7 +473,6 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: openai
     model: m1
     api-key: secret
     max_calls_per_minute: 10
@@ -537,7 +486,6 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: openai
     model: luna-latest
     accept-models: [""]
     api-key: secret
@@ -551,7 +499,6 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: openai
     model: luna-latest
     accept-models: ["luna-1.14.0", "luna-1.14.0"]
     api-key: secret
@@ -565,7 +512,6 @@ access:
 			tail: `
 deciders:
   d1:
-    kind: openai
     model: luna-latest
     accept_models: ["luna-1.14.0"]
     api-key: secret
@@ -629,7 +575,6 @@ credential-groups:
 	cfgDefault, err := ParseStrict([]byte(base + `
 deciders:
   d1:
-    kind: openai
     model: gpt-6-luna
     api-key: secret
 access:
@@ -648,13 +593,11 @@ access:
 	cfgExplicit, err := ParseStrict([]byte(base + `
 deciders:
   d1:
-    kind: openai
     model: gpt-6-luna
     api-key: secret
     approval-cache: intent
     denial-cache: 30s
   d2:
-    kind: openai
     model: gpt-5
     api-key: secret
     approval-cache: 10m
@@ -700,7 +643,7 @@ access:
 	}
 	for _, tc := range invalidCases {
 		t.Run(tc.name, func(t *testing.T) {
-			raw := base + "\ndeciders:\n  d1:\n    kind: openai\n    model: gpt-6-luna\n    api-key: secret\n" + tc.extra + "access:\n  \"gateway:sessions\": [\"user:alice\"]\n"
+			raw := base + "\ndeciders:\n  d1:\n    model: gpt-6-luna\n    api-key: secret\n" + tc.extra + "access:\n  \"gateway:sessions\": [\"user:alice\"]\n"
 			_, err := ParseStrict([]byte(raw))
 			if err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
@@ -723,7 +666,6 @@ func TestHasApproverForIntentAndPairs(t *testing.T) {
 	cfg, err := ParseStrict([]byte(deciderBaseYAML(t) + `
 deciders:
   d1:
-    kind: openai
     model: gpt-6-luna
     api-key: secret
 credential-groups:
@@ -788,13 +730,22 @@ access:
 `
 }
 
+// There is one kind of decider, so the key that used to select it is gone.
+func TestDeciderKindIsNoLongerAKey(t *testing.T) {
+	for _, kind := range []string{"openai", "jev"} {
+		if _, err := ParseStrict([]byte(deciderChecksYAML(t, "    kind: "+kind+"\n"))); err == nil {
+			t.Errorf("kind: %s was accepted", kind)
+		}
+	}
+}
+
 func TestDeciderChecksDefaultsWhenOmitted(t *testing.T) {
 	cfg, err := ParseStrict([]byte(deciderChecksYAML(t, "")))
 	if err != nil {
-		t.Fatalf("ParseStrict decider without kind: %v", err)
+		t.Fatalf("ParseStrict decider: %v", err)
 	}
 	d := cfg.Deciders["d1"]
-	if d.Kind != "" || d.FastCheck != nil || d.Reasoning != nil {
+	if d.FastCheck != nil || d.Reasoning != nil {
 		t.Fatalf("decider = %+v, want no kind, fast-check or reasoning", d)
 	}
 	if got := d.EffectiveEndpoint(); got != DefaultOpenAIEndpoint {
@@ -915,7 +866,6 @@ func TestDeciderChecksAcceptedValues(t *testing.T) {
 		extra string
 		check func(DeciderConfig) bool
 	}{
-		{"kind openai", "    kind: openai\n", func(d DeciderConfig) bool { return d.Kind == DeciderKindOpenAI }},
 		{"approve-confidence small 0", "    fast-check:\n      approve-confidence:\n        small: 0\n", func(d DeciderConfig) bool {
 			small, _, _ := d.EffectiveApproveConfidence()
 			return small == 0
@@ -1093,7 +1043,6 @@ func TestDeciderChecksChangeAutoRuleFingerprint(t *testing.T) {
 	// shorter config stay valid.
 	number := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 	for name, extra := range map[string]string{
-		"kind":     "    kind: openai\n",
 		"endpoint": "    endpoint: " + DefaultOpenAIEndpoint + "\n",
 		"fast-check": "    fast-check:\n      approve-confidence:\n" +
 			"        small: " + number(DefaultDeciderSmallConfidence) + "\n" +

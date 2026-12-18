@@ -262,7 +262,7 @@ expired, `13` pending request gone, `4` no matching provider grant. Details: `bx
 
 To enable intents and automatic permission decisions, add top-level `deciders:` entries and opt specific `access:` entries in by adding `auto` to `approvers:`. Each `access:` key must name a credential group that exists under `credential-groups:` (built-in `gateway:*` permissions cannot use `auto`). Merge these entries into your existing `credential-groups:` and `access:` maps; do not add second copies of those keys.
 
-A decider needs a `model` and an `api-key`. Baxter asks the model through the OpenAI [Decisions API](https://developers.openai.com/api/docs/guides/decisions); `gpt-6-luna` is the model the defaults were tuned for. `kind: openai` is the only kind and may be omitted. When upgrading, remove `kind: jev` deciders and any old Chat Completions endpoint override.
+A decider needs a `model` and an `api-key`. Baxter asks the model through the OpenAI [Decisions API](https://developers.openai.com/api/docs/guides/decisions); `gpt-6-luna` is the model the defaults were tuned for. There is one kind of decider, so the `kind:` key is gone: when upgrading, delete the `kind:` line from every decider, remove deciders that used `kind: jev`, and remove any old Chat Completions endpoint override.
 
 ```yaml
 deciders:

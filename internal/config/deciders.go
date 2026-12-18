@@ -23,10 +23,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
-// DeciderKind identifies the automatic decider backend configured under
-// top-level `deciders:`.
-type DeciderKind string
-
 // AutoFallback identifies what happens when an automatic decider does not
 // approve a request.
 type AutoFallback string
@@ -35,11 +31,6 @@ type AutoFallback string
 type ReasoningMode string
 
 const (
-	// DeciderKindOpenAI selects the OpenAI Decisions API for the fast check
-	// and the OpenAI Responses API for the reasoning check. It is the only
-	// kind and the default when kind: is omitted.
-	DeciderKindOpenAI DeciderKind = "openai"
-
 	// DefaultOpenAIEndpoint is the fast check's endpoint when endpoint: is omitted.
 	DefaultOpenAIEndpoint = "https://api.openai.com/v1/decisions"
 	// DefaultOpenAIReasoningEndpoint is the reasoning check's endpoint when
@@ -145,13 +136,12 @@ func (c *DeciderCacheTTL) UnmarshalYAML(value *yaml.Node) error {
 }
 
 // DeciderConfig configures one named automatic decider under top-level
-// `deciders:`. The fast check asks a small model two questions in one call:
+// `deciders:`. It asks an OpenAI model. The fast check asks a small model two questions in one call:
 // whether the approved intent covers the request, and whether the request
 // tries to steer the decision. By default it decides alone. The reasoning
 // check is an optional second opinion from the model with reasoning, for the
 // requests the fast check is unsure about or for all of them.
 type DeciderConfig struct {
-	Kind              DeciderKind       `yaml:"kind,omitempty"`
 	Endpoint          string            `yaml:"endpoint,omitempty"`
 	Model             string            `yaml:"model"`
 	AcceptModels      []string          `yaml:"accept-models,omitempty"`
@@ -366,7 +356,6 @@ type DeciderReason string
 
 const (
 	DeciderInvalidName          DeciderReason = "invalid_name"
-	DeciderInvalidKind          DeciderReason = "invalid_kind"
 	DeciderInvalidEndpoint      DeciderReason = "invalid_endpoint"
 	DeciderMissingModel         DeciderReason = "missing_model"
 	DeciderInvalidModel         DeciderReason = "invalid_model"
@@ -401,8 +390,6 @@ func (e *DeciderError) Error() string {
 	switch e.Reason {
 	case DeciderInvalidName:
 		return fmt.Sprintf("config: invalid decider name %q: use lowercase letters, digits and single hyphens, at most %d characters", e.Name, maxDeciderNameLength)
-	case DeciderInvalidKind:
-		return fmt.Sprintf("config: deciders.%s.kind must be %q or omitted", e.Name, DeciderKindOpenAI)
 	case DeciderInvalidEndpoint:
 		field := e.Field
 		if field == "" {
@@ -472,10 +459,6 @@ func (c *Config) validateDeciders() error {
 			return cfgval.Check(err.Error(), err)
 		}
 		d := c.Deciders[name]
-		if d.Kind != "" && d.Kind != DeciderKindOpenAI {
-			err := &DeciderError{Reason: DeciderInvalidKind, Name: name}
-			return cfgval.Check(err.Error(), err)
-		}
 		if d.Endpoint != "" && !validateDeciderEndpoint(d.Endpoint) {
 			err := &DeciderError{Reason: DeciderInvalidEndpoint, Name: name}
 			return cfgval.Check(err.Error(), err)

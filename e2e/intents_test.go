@@ -129,7 +129,6 @@ func TestIntegrationIntentAutoDecisionWorkflow(t *testing.T) {
 	plain := f.yaml(issuer, "gateway-enrollment", "groups", "idp:ops", "", ca, enrolled.Token, "")
 	deciderYAML := fmt.Sprintf(`deciders:
   luna-e2e:
-    kind: openai
     endpoint: %q
     model: gpt-6-luna
     api-key: e2e-luna-secret
@@ -368,7 +367,6 @@ idp:
   username-claim-unique: true
 deciders:
   luna-e2e:
-    kind: openai
     endpoint: %q
     model: gpt-6-luna
     api-key: e2e-luna-secret
@@ -571,7 +569,6 @@ idp:
   username-claim-unique: true
 deciders:
   luna-e2e:
-    kind: openai
     endpoint: %q
     model: gpt-6-luna
     api-key: e2e-luna-secret

@@ -76,7 +76,6 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 		},
 		Deciders: map[string]config.DeciderConfig{
 			"luna": {
-				Kind:     config.DeciderKindOpenAI,
 				Endpoint: decSrv.URL + "/v1/decisions",
 				Model:    "gpt-6-luna",
 				APIKey:   secret.New("luna-key"),

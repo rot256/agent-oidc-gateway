@@ -134,7 +134,6 @@ func newScopedIntentProxy(t *testing.T, slug string) (*Service, *credservice.Man
 		Instance: "gw1",
 		Deciders: map[string]config.DeciderConfig{
 			"luna-main": {
-				Kind:     config.DeciderKindOpenAI,
 				Endpoint: decSrv.URL + "/v1/decisions",
 				Model:    "gpt-6-luna",
 				APIKey:   secret.New("luna-key"),
@@ -458,7 +457,6 @@ func TestScopedProxyCompanionRedactionNeverCallsDecider(t *testing.T) {
 			Instance: "gw1",
 			Deciders: map[string]config.DeciderConfig{
 				"luna-main": {
-					Kind:              config.DeciderKindOpenAI,
 					Endpoint:          decSrv.URL + "/v1/decisions",
 					Model:             "gpt-6-luna",
 					APIKey:            secret.New("luna-key"),

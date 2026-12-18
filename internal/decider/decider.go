@@ -222,9 +222,6 @@ type Decider interface {
 // default HTTP client is used. Redirects are always refused so API keys are
 // never forwarded to a redirected host.
 func New(cfg config.DeciderConfig, baseClient *http.Client) (Decider, error) {
-	if cfg.Kind != "" && cfg.Kind != config.DeciderKindOpenAI {
-		return nil, fmt.Errorf("unsupported decider kind %q", cfg.Kind)
-	}
 	small, other, unverified := cfg.EffectiveApproveConfidence()
 	d := &OpenAIDecider{
 		endpoint:           cfg.EffectiveEndpoint(),
