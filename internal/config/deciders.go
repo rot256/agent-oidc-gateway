@@ -31,6 +31,11 @@ type AutoFallback string
 type SlowCheckMode string
 
 const (
+	// DefaultDeciderFastCheckModel and DefaultDeciderSlowCheckModel are the
+	// models the default thresholds and prompts were tuned for.
+	DefaultDeciderFastCheckModel = "gpt-6-luna"
+	DefaultDeciderSlowCheckModel = "gpt-6-luna"
+
 	// DefaultOpenAIEndpoint is the fast check's endpoint when endpoint: is omitted.
 	DefaultOpenAIEndpoint = "https://api.openai.com/v1/decisions"
 	// DefaultOpenAISlowCheckEndpoint is the slow check's endpoint when
@@ -152,11 +157,10 @@ type DeciderConfig struct {
 	SlowCheck         *DeciderSlowCheck `yaml:"slow-check,omitempty"`
 }
 
-// DeciderFastCheck configures a decider's fast check. Everything but the
-// model has a default.
+// DeciderFastCheck overrides the defaults of a decider's fast check.
 type DeciderFastCheck struct {
-	// Model is the model asked through the Decisions API. It is required.
-	Model string `yaml:"model"`
+	// Model is the model asked through the Decisions API.
+	Model string `yaml:"model,omitempty"`
 	// Endpoint is the Decisions API endpoint.
 	Endpoint string `yaml:"endpoint,omitempty"`
 	// ApproveConfidence is the confidence the fast check needs to approve
@@ -189,17 +193,16 @@ type DeciderApproveConfidence struct {
 	Unverified *float64 `yaml:"unverified,omitempty"`
 }
 
-// DeciderSlowCheck configures a decider's slow check. It is off unless When
-// says otherwise, and needs a model of its own when it is on.
+// DeciderSlowCheck overrides the defaults of a decider's slow check, which is
+// off unless When says otherwise.
 type DeciderSlowCheck struct {
 	// When selects the requests the slow check decides: never (the
 	// default), unsure or always.
 	When SlowCheckMode `yaml:"when,omitempty"`
 	// Endpoint is the Responses API endpoint.
 	Endpoint string `yaml:"endpoint,omitempty"`
-	// Model is the model asked through the Responses API. It is required
-	// when the slow check is on. Answers are matched against it and the
-	// decider's accept-models.
+	// Model is the model asked through the Responses API. Answers are
+	// matched against it and the decider's accept-models.
 	Model string `yaml:"model,omitempty"`
 	// Effort is the reasoning effort passed to the model.
 	Effort string `yaml:"effort,omitempty"`
@@ -208,12 +211,12 @@ type DeciderSlowCheck struct {
 	Prompt string `yaml:"prompt,omitempty"`
 }
 
-// FastCheckModel returns fast-check.model.
-func (d DeciderConfig) FastCheckModel() string {
-	if d.FastCheck == nil {
-		return ""
+// EffectiveFastCheckModel returns fast-check.model or its default.
+func (d DeciderConfig) EffectiveFastCheckModel() string {
+	if d.FastCheck != nil && d.FastCheck.Model != "" {
+		return d.FastCheck.Model
 	}
-	return d.FastCheck.Model
+	return DefaultDeciderFastCheckModel
 }
 
 // EffectiveFastCheckEndpoint returns fast-check.endpoint or its default.
@@ -276,12 +279,13 @@ func (d DeciderConfig) EffectiveSlowCheckEndpoint() string {
 	return DefaultOpenAISlowCheckEndpoint
 }
 
-// SlowCheckModel returns slow-check.model.
-func (d DeciderConfig) SlowCheckModel() string {
-	if d.SlowCheck == nil {
-		return ""
+// EffectiveSlowCheckModel returns slow-check.model or its default. The slow
+// check has a default of its own: it does not follow fast-check.model.
+func (d DeciderConfig) EffectiveSlowCheckModel() string {
+	if d.SlowCheck != nil && d.SlowCheck.Model != "" {
+		return d.SlowCheck.Model
 	}
-	return d.SlowCheck.Model
+	return DefaultDeciderSlowCheckModel
 }
 
 // EffectiveSlowCheckEffort returns slow-check.effort or its default.
@@ -313,7 +317,7 @@ func (d DeciderConfig) checksFingerprint() string {
 	small, other, unverified := d.EffectiveApproveConfidence()
 	return fmt.Sprintf("%s|%s|%s|%s|%s|%q|%q|%q|%q|%x",
 		exactFloat(small), exactFloat(other), exactFloat(unverified), exactFloat(d.EffectiveDenyConfidence()), exactFloat(d.EffectiveInjectionThreshold()), d.EffectiveSlowCheckMode(),
-		d.EffectiveSlowCheckEndpoint(), d.SlowCheckModel(), d.EffectiveSlowCheckEffort(), texts)
+		d.EffectiveSlowCheckEndpoint(), d.EffectiveSlowCheckModel(), d.EffectiveSlowCheckEffort(), texts)
 }
 
 // EffectiveTimeout returns the configured timeout or DefaultDeciderTimeout.
@@ -355,7 +359,7 @@ func (d DeciderConfig) EffectiveDenialCache() DeciderCacheTTL {
 func (d DeciderConfig) EqualConfig(other DeciderConfig) bool {
 	return d.EffectiveFastCheckEndpoint() == other.EffectiveFastCheckEndpoint() &&
 		d.checksFingerprint() == other.checksFingerprint() &&
-		d.FastCheckModel() == other.FastCheckModel() &&
+		d.EffectiveFastCheckModel() == other.EffectiveFastCheckModel() &&
 		slices.Equal(d.AcceptModels, other.AcceptModels) &&
 		d.APIKey.Equal(other.APIKey) &&
 		d.EffectiveTimeout() == other.EffectiveTimeout() &&
@@ -370,7 +374,6 @@ type DeciderReason string
 const (
 	DeciderInvalidName          DeciderReason = "invalid_name"
 	DeciderInvalidEndpoint      DeciderReason = "invalid_endpoint"
-	DeciderMissingModel         DeciderReason = "missing_model"
 	DeciderInvalidModel         DeciderReason = "invalid_model"
 	DeciderInvalidAcceptModels  DeciderReason = "invalid_accept_models"
 	DeciderMissingAPIKey        DeciderReason = "missing_api_key"
@@ -415,8 +418,6 @@ func (e *DeciderError) Error() string {
 		return fmt.Sprintf("config: deciders.%s.slow-check.when must be %q, %q or %q", e.Name, SlowCheckNever, SlowCheckUnsure, SlowCheckAlways)
 	case DeciderInvalidEffort:
 		return fmt.Sprintf("config: deciders.%s.slow-check.effort must be one lowercase word, at most %d bytes", e.Name, maxDeciderEffortBytes)
-	case DeciderMissingModel:
-		return fmt.Sprintf("config: deciders.%s.%s is required", e.Name, e.Field)
 	case DeciderInvalidModel:
 		return fmt.Sprintf("config: deciders.%s.%s must be a single line of plain text, at most %d bytes", e.Name, e.Field, maxDeciderModelLength)
 	case DeciderInvalidAcceptModels:
@@ -464,10 +465,6 @@ func (c *Config) validateDeciders() error {
 			return cfgval.Check(err.Error(), err)
 		}
 		d := c.Deciders[name]
-		if d.FastCheckModel() == "" {
-			err := &DeciderError{Reason: DeciderMissingModel, Name: name, Field: "fast-check.model"}
-			return cfgval.Check(err.Error(), err)
-		}
 		if len(d.AcceptModels) > maxDeciderAcceptModels {
 			err := &DeciderError{Reason: DeciderInvalidAcceptModels, Name: name}
 			return cfgval.Check(err.Error(), err)
@@ -569,7 +566,7 @@ func validateDeciderChecks(name string, d DeciderConfig) *DeciderError {
 		if f.Endpoint != "" && !validateDeciderEndpoint(f.Endpoint) {
 			return &DeciderError{Reason: DeciderInvalidEndpoint, Name: name, Field: "fast-check.endpoint"}
 		}
-		if !validDeciderModel(f.Model) {
+		if f.Model != "" && !validDeciderModel(f.Model) {
 			return &DeciderError{Reason: DeciderInvalidModel, Name: name, Field: "fast-check.model"}
 		}
 		if a := f.ApproveConfidence; a != nil {
@@ -600,9 +597,6 @@ func validateDeciderChecks(name string, d DeciderConfig) *DeciderError {
 		case "", SlowCheckNever, SlowCheckUnsure, SlowCheckAlways:
 		default:
 			return &DeciderError{Reason: DeciderInvalidSlowCheckMode, Name: name}
-		}
-		if r.When != "" && r.When != SlowCheckNever && r.Model == "" {
-			return &DeciderError{Reason: DeciderMissingModel, Name: name, Field: "slow-check.model"}
 		}
 		if r.Endpoint != "" && !validateDeciderEndpoint(r.Endpoint) {
 			return &DeciderError{Reason: DeciderInvalidEndpoint, Name: name, Field: "slow-check.endpoint"}
@@ -775,7 +769,7 @@ func (c *Config) AutoRuleFingerprint(terms ApprovalPair, username string, groups
 		for _, r := range c.rulesForGroup(p.group) {
 			if c.ruleMatches(r, terms) {
 				parts = append(parts, fmt.Sprintf("%q|%q|%q|%q|%q|%q|%s|%q|%q|%q|%s|%s",
-					p.group, r.Raw, deciderName, dCfg.EffectiveFastCheckEndpoint(), dCfg.FastCheckModel(), strings.Join(dCfg.AcceptModels, ","), exactFloat(minConf), fallback, dCfg.EffectiveApprovalCache().String(), dCfg.EffectiveDenialCache().String(), dCfg.checksFingerprint(), names))
+					p.group, r.Raw, deciderName, dCfg.EffectiveFastCheckEndpoint(), dCfg.EffectiveFastCheckModel(), strings.Join(dCfg.AcceptModels, ","), exactFloat(minConf), fallback, dCfg.EffectiveApprovalCache().String(), dCfg.EffectiveDenialCache().String(), dCfg.checksFingerprint(), names))
 			}
 		}
 	}

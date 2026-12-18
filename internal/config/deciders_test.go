@@ -295,17 +295,6 @@ access:
 			wantErr: ErrInvalidDecider,
 		},
 		{
-			name: "missing model rejected",
-			tail: `
-deciders:
-  d1:
-    api-key: secret
-access:
-  "gateway:sessions": ["user:alice"]
-`,
-			wantErr: ErrInvalidDecider,
-		},
-		{
 			name: "missing api-key rejected",
 			tail: `
 deciders:
@@ -766,6 +755,30 @@ access:
 `
 }
 
+// An API key is all a decider needs: both checks have a default model.
+func TestDeciderNeedsOnlyAnAPIKey(t *testing.T) {
+	cfg, err := ParseStrict([]byte(deciderBaseYAML(t) + `
+deciders:
+  d1:
+    api-key: secret
+    slow-check:
+      when: unsure
+credential-groups:
+  repo-read:
+    - "github:contents:read acme/*"
+access:
+  "gateway:sessions": ["user:alice"]
+  repo-read: ["user:alice", "auto"]
+`))
+	if err != nil {
+		t.Fatalf("ParseStrict: %v", err)
+	}
+	d := cfg.Deciders["d1"]
+	if d.EffectiveFastCheckModel() != DefaultDeciderFastCheckModel || d.EffectiveSlowCheckModel() != DefaultDeciderSlowCheckModel {
+		t.Errorf("models = %q / %q, want the defaults", d.EffectiveFastCheckModel(), d.EffectiveSlowCheckModel())
+	}
+}
+
 // There is one kind of decider, so the key that used to select it is gone.
 func TestDeciderKindIsNoLongerAKey(t *testing.T) {
 	for _, kind := range []string{"openai", "jev"} {
@@ -781,7 +794,7 @@ func TestDeciderChecksDefaultsWhenOmitted(t *testing.T) {
 		t.Fatalf("ParseStrict decider: %v", err)
 	}
 	d := cfg.Deciders["d1"]
-	if d.SlowCheck != nil || d.FastCheckModel() != "gpt-6-luna" {
+	if d.SlowCheck != nil || d.EffectiveFastCheckModel() != "gpt-6-luna" {
 		t.Fatalf("decider = %+v, want a fast-check with only a model and no slow-check", d)
 	}
 	if got := d.EffectiveFastCheckEndpoint(); got != DefaultOpenAIEndpoint {
@@ -808,8 +821,8 @@ func TestDeciderChecksDefaultsWhenOmitted(t *testing.T) {
 	if got := d.EffectiveSlowCheckEndpoint(); got != DefaultOpenAISlowCheckEndpoint {
 		t.Errorf("EffectiveSlowCheckEndpoint = %q, want %q", got, DefaultOpenAISlowCheckEndpoint)
 	}
-	if got := d.SlowCheckModel(); got != "" {
-		t.Errorf("SlowCheckModel = %q, want none: each check names its own model", got)
+	if got := d.EffectiveSlowCheckModel(); got != DefaultDeciderSlowCheckModel {
+		t.Errorf("EffectiveSlowCheckModel = %q, want %q", got, DefaultDeciderSlowCheckModel)
 	}
 	if got := d.EffectiveSlowCheckEffort(); got != DefaultDeciderSlowCheckEffort {
 		t.Errorf("EffectiveSlowCheckEffort = %q, want %q", got, DefaultDeciderSlowCheckEffort)
@@ -871,7 +884,7 @@ func TestDeciderChecksOverrides(t *testing.T) {
 	if got := d.EffectiveSlowCheckEndpoint(); got != "https://api.openai.example.internal/v1/responses" {
 		t.Errorf("EffectiveSlowCheckEndpoint = %q", got)
 	}
-	if got := d.SlowCheckModel(); got != "gpt-6-terra" {
+	if got := d.EffectiveSlowCheckModel(); got != "gpt-6-terra" {
 		t.Errorf("SlowCheckModel = %q, want gpt-6-terra", got)
 	}
 	if got := d.EffectiveSlowCheckEffort(); got != "high" {
@@ -881,8 +894,8 @@ func TestDeciderChecksOverrides(t *testing.T) {
 		t.Errorf("slow-check.prompt = %q", got)
 	}
 	// The fast check keeps its own endpoint and model.
-	if d.EffectiveFastCheckEndpoint() != DefaultOpenAIEndpoint || d.FastCheckModel() != "gpt-6-luna" {
-		t.Errorf("fast check endpoint/model = %q/%q, want the defaults", d.EffectiveFastCheckEndpoint(), d.FastCheckModel())
+	if d.EffectiveFastCheckEndpoint() != DefaultOpenAIEndpoint || d.EffectiveFastCheckModel() != "gpt-6-luna" {
+		t.Errorf("fast check endpoint/model = %q/%q, want the defaults", d.EffectiveFastCheckEndpoint(), d.EffectiveFastCheckModel())
 	}
 
 	// A tier that is not overridden keeps its default.
@@ -936,7 +949,7 @@ func TestDeciderChecksAcceptedValues(t *testing.T) {
 			return len(d.EffectiveSlowCheckEffort()) == maxDeciderEffortBytes
 		}},
 		{"slow-check model at the size limit", "    slow-check:\n      model: " + strings.Repeat("m", maxDeciderModelLength) + "\n", func(d DeciderConfig) bool {
-			return len(d.SlowCheckModel()) == maxDeciderModelLength
+			return len(d.EffectiveSlowCheckModel()) == maxDeciderModelLength
 		}},
 	}
 	for _, tc := range cases {
@@ -997,7 +1010,6 @@ func TestDeciderChecksValidationErrors(t *testing.T) {
 		{"injection-instructions blank", fast("injection-instructions", `" "`), DeciderInvalidPrompt, injectionText},
 		{"injection-instructions with control character", fast("injection-instructions", `"steer\u0000"`), DeciderInvalidPrompt, injectionText},
 		{"injection-instructions too long", fast("injection-instructions", tooLong), DeciderInvalidPrompt, injectionText},
-		{"slow-check on without a model", slowCheck("when", "unsure"), DeciderMissingModel, "slow-check.model"},
 		{"fast-check endpoint http", "    fast-check:\n      endpoint: http://api.openai.com/v1/decisions\n", DeciderInvalidEndpoint, "fast-check.endpoint"},
 		{"slow-check when unknown", slowCheck("when", "sometimes"), DeciderInvalidSlowCheckMode, ""},
 		{"slow-check when wrong case", slowCheck("when", "Always"), DeciderInvalidSlowCheckMode, ""},

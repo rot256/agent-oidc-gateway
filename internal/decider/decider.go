@@ -225,7 +225,7 @@ func New(cfg config.DeciderConfig, baseClient *http.Client) (Decider, error) {
 	small, other, unverified := cfg.EffectiveApproveConfidence()
 	d := &OpenAIDecider{
 		endpoint:           cfg.EffectiveFastCheckEndpoint(),
-		model:              cfg.FastCheckModel(),
+		model:              cfg.EffectiveFastCheckModel(),
 		acceptModels:       slices.Clone(cfg.AcceptModels),
 		apiKey:             cfg.APIKey,
 		timeout:            cfg.EffectiveTimeout(),
@@ -237,7 +237,7 @@ func New(cfg config.DeciderConfig, baseClient *http.Client) (Decider, error) {
 		injectionQuestion:  DefaultInjectionInstructions,
 		mode:               cfg.EffectiveSlowCheckMode(),
 		slowCheckEndpoint:  cfg.EffectiveSlowCheckEndpoint(),
-		slowCheckModel:     cfg.SlowCheckModel(),
+		slowCheckModel:     cfg.EffectiveSlowCheckModel(),
 		effort:             cfg.EffectiveSlowCheckEffort(),
 		prompt:             DefaultSlowCheckPrompt,
 	}

@@ -262,7 +262,7 @@ expired, `13` pending request gone, `4` no matching provider grant. Details: `bx
 
 To enable intents and automatic permission decisions, add top-level `deciders:` entries and opt specific `access:` entries in by adding `auto` to `approvers:`. Each `access:` key must name a credential group that exists under `credential-groups:` (built-in `gateway:*` permissions cannot use `auto`). Merge these entries into your existing `credential-groups:` and `access:` maps; do not add second copies of those keys.
 
-A decider needs an `api-key` and a `fast-check.model`. Baxter asks that model through the OpenAI [Decisions API](https://developers.openai.com/api/docs/guides/decisions); `gpt-6-luna` is the model the defaults were tuned for and, at the time of writing, the only one the Decisions API serves. Each check names its own model and endpoint. When upgrading: move `model:` and `endpoint:` from the decider into its `fast-check:` section, delete the `kind:` line (there is one kind of decider), remove deciders that used `kind: jev`, and remove any old Chat Completions endpoint override.
+A decider needs only an `api-key`. Baxter asks a model through the OpenAI [Decisions API](https://developers.openai.com/api/docs/guides/decisions); the default, `gpt-6-luna`, is the model the thresholds and prompts were tuned for and, at the time of writing, the only one the Decisions API serves. Each check has its own `model` and `endpoint`. When upgrading: move a decider's `model:` and `endpoint:` into its `fast-check:` section (or drop them to use the defaults), delete the `kind:` line (there is one kind of decider), remove deciders that used `kind: jev`, and remove any old Chat Completions endpoint override.
 
 ```yaml
 deciders:
@@ -273,20 +273,20 @@ deciders:
     # max-calls-per-minute: 20  # optional per-intent rate limit; default 20, max 1000
     # approval-cache: intent    # optional; "intent" (default) or duration (e.g. 10m, max 365d)
     # denial-cache: intent      # optional; "intent" (default) or duration (e.g. 30s, max 365d)
-    fast-check:
-      model: gpt-6-luna         # required
-      # endpoint: https://api.openai.com/v1/decisions
-      # approve-confidence:     # the values shown are the defaults
-      #   small: 0.0            # reads and small writes on targets the intent names
-      #   other: 0.4            # every other operation on targets the intent names
-      #   unverified: 0.8       # a request one of Baxter's checks raised a doubt about
-      # deny-confidence: 0.6    # only used when slow-check.when is unsure or always
-      # injection-threshold: 0.5
-      # instructions: |         # replaces the decision question
-      # injection-instructions: |  # replaces the injection question
+    # fast-check:               # every key is optional; the values shown are the defaults
+    #   model: gpt-6-luna
+    #   endpoint: https://api.openai.com/v1/decisions
+    #   approve-confidence:
+    #     small: 0.0            # reads and small writes on targets the intent names
+    #     other: 0.4            # every other operation on targets the intent names
+    #     unverified: 0.8       # a request one of Baxter's checks raised a doubt about
+    #   deny-confidence: 0.6    # only used when slow-check.when is unsure or always
+    #   injection-threshold: 0.5
+    #   instructions: |         # replaces the decision question
+    #   injection-instructions: |  # replaces the injection question
     # slow-check:
     #   when: never             # never (default), unsure or always
-    #   model: gpt-6-luna       # required unless when is never
+    #   model: gpt-6-luna
     #   endpoint: https://api.openai.com/v1/responses
     #   effort: medium
     #   prompt: |               # replaces the rules; Baxter appends the request and the answer format
