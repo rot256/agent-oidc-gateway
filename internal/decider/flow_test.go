@@ -73,11 +73,7 @@ func newFlowDecider(t *testing.T, api *fakeAPI, mode config.SlowCheckMode, edit 
 	if edit != nil {
 		edit(&cfg)
 	}
-	d, err := New(cfg, srv.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return d
+	return New(cfg, srv.Client())
 }
 
 // A push to a named branch of a named repository: tier "other".

@@ -20,11 +20,11 @@ import (
 )
 
 // TestAutoOnlyPairsAreRequestableAndInventoried verifies that access mappings
-// with `approvers: auto` alone are treated as requestable by advice and
+// with `approvers: decider` alone are treated as requestable by advice and
 // capabilities inventory (rule 119), including boxes, signing, raw budgets,
 // and the no-live-intent hint wording.
 func TestAutoOnlyPairsAreRequestableAndInventoried(t *testing.T) {
-	cfg := intentTestConfig(t, "https://luna.invalid/v1/decisions", "https://openai.invalid/v1/decisions")
+	cfg := intentTestConfig(t, "https://luna.invalid/v1/decisions")
 	minConf := 0.85
 	rawCap := int32(3)
 	cfg.Secrets = map[string]secretpolicy.SecretConfig{
@@ -34,13 +34,12 @@ func TestAutoOnlyPairsAreRequestableAndInventoried(t *testing.T) {
 		},
 	}
 	cfg.CredentialGroups["auto-box"] = []string{"ssh:box1:agent"}
-	cfg.Access["auto-box"] = &config.AccessEntry{Auto: true, Decider: "luna-main", AutoMinConfidence: &minConf}
+	cfg.Access["auto-box"] = &config.AccessEntry{Auto: true, AutoMinConfidence: &minConf}
 	cfg.CredentialGroups["auto-sign-tag"] = []string{"sign:tag"}
-	cfg.Access["auto-sign-tag"] = &config.AccessEntry{Auto: true, Decider: "luna-main", AutoMinConfidence: &minConf}
+	cfg.Access["auto-sign-tag"] = &config.AccessEntry{Auto: true, AutoMinConfidence: &minConf}
 	cfg.CredentialGroups["auto-raw"] = []string{"token:raw auto-raw-secret"}
 	cfg.Access["auto-raw"] = &config.AccessEntry{
 		Auto:              true,
-		Decider:           "luna-main",
 		AutoMinConfidence: &minConf,
 		MaxRedemptions:    &rawCap,
 	}
@@ -109,7 +108,7 @@ func TestAutoOnlyPairsAreRequestableAndInventoried(t *testing.T) {
 }
 
 // TestAutoOnlyGrantableMatchesDiscoveryAndAdvice verifies end-to-end that with
-// an approved intent, an approvers: auto-only box and sign:tag are visible in
+// an approved intent, an approvers: decider-only box and sign:tag are visible in
 // capabilities, advised as requestable (without RequiresIntent), and granted
 // immediately by RequestAccess.
 func TestAutoOnlyGrantableMatchesDiscoveryAndAdvice(t *testing.T) {
@@ -117,12 +116,12 @@ func TestAutoOnlyGrantableMatchesDiscoveryAndAdvice(t *testing.T) {
 		return http.StatusOK, openAIApproveAtJSON("gpt-6-luna-2026-12-14", 0.95)
 	})
 	client := combinedTLSClient(decSrv)
-	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", "https://openai.invalid/v1/decisions")
+	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions")
 	minConf := 0.85
 	cfg.CredentialGroups["auto-box"] = []string{"ssh:box1:agent"}
-	cfg.Access["auto-box"] = &config.AccessEntry{Auto: true, Decider: "luna-main", AutoMinConfidence: &minConf}
+	cfg.Access["auto-box"] = &config.AccessEntry{Auto: true, AutoMinConfidence: &minConf}
 	cfg.CredentialGroups["auto-sign-tag"] = []string{"sign:tag"}
-	cfg.Access["auto-sign-tag"] = &config.AccessEntry{Auto: true, Decider: "luna-main", AutoMinConfidence: &minConf}
+	cfg.Access["auto-sign-tag"] = &config.AccessEntry{Auto: true, AutoMinConfidence: &minConf}
 	mgr, _, id := newIntentTestManager(t, cfg, client, nil)
 
 	created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Debug box1 and tag release", Lifetime: "2h"})
@@ -176,7 +175,7 @@ func TestOwnerRevokeAutoGrantInvalidatesIntentCache(t *testing.T) {
 		}
 		return http.StatusOK, openAIDenyAtJSON("gpt-6-luna-2026-12-14", 0.9)
 	})
-	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", "https://openai.invalid/v1/decisions")
+	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions")
 	mgr, _, id := newIntentTestManager(t, cfg, decSrv.Client(), nil)
 
 	created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Read acme/app"})
@@ -292,7 +291,7 @@ func TestIntentCacheAndDenyCacheBoundedAndPruned(t *testing.T) {
 
 // TestDeciderCacheTTLIntentAndDuration verifies rule 142:
 //   - denial-cache: intent (default) caches denials for the intent's lifetime on
-//     both explicit and implicit paths, applying auto-fallback and auditing with
+//     both explicit and implicit paths, applying decider-fallback and auditing with
 //     decided_by="cache" without calling the decider again.
 //   - denial-cache: <duration> expires after the configured duration.
 //   - approval-cache: <duration> expires after the configured duration.
@@ -309,7 +308,7 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 			}
 			return http.StatusOK, openAIDenyAtJSON("gpt-6-luna-2026-12-14", 0.9)
 		})
-		cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", "https://openai.invalid/v1/decisions")
+		cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions")
 		mgr, abuf, id := newIntentTestManager(t, cfg, decSrv.Client(), nowFn)
 
 		created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Read acme/app", Lifetime: "4h"})
@@ -359,10 +358,8 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 		decSrv, decState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
 			return http.StatusOK, openAIDenyAtJSON("gpt-6-luna-2026-12-14", 0.9)
 		})
-		cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", "https://openai.invalid/v1/decisions")
-		d := cfg.Deciders["luna-main"]
-		d.DenialCache = &config.DeciderCacheTTL{Duration: 30 * time.Second}
-		cfg.Deciders["luna-main"] = d
+		cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions")
+		cfg.Decider.DenialCache = &config.DeciderCacheTTL{Duration: 30 * time.Second}
 		cfg.Access["auto-read"].AutoFallback = config.AutoFallbackRefuse
 		mgr, _, id := newIntentTestManager(t, cfg, decSrv.Client(), nowFn)
 
@@ -403,10 +400,8 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 		decSrv, decState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
 			return http.StatusOK, openAIApproveAtJSON("gpt-6-luna-2026-12-14", 0.95)
 		})
-		cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", "https://openai.invalid/v1/decisions")
-		d := cfg.Deciders["luna-main"]
-		d.ApprovalCache = &config.DeciderCacheTTL{Duration: 10 * time.Minute}
-		cfg.Deciders["luna-main"] = d
+		cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions")
+		cfg.Decider.ApprovalCache = &config.DeciderCacheTTL{Duration: 10 * time.Minute}
 		mgr, _, id := newIntentTestManager(t, cfg, decSrv.Client(), nowFn)
 
 		created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Read acme/app", Lifetime: "4h"})

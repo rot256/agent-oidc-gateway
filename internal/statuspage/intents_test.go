@@ -39,18 +39,15 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 	defer decSrv.Close()
 
 	cfg := testStatusConfig()
-	cfg.Deciders = map[string]config.DeciderConfig{
-		"luna-main": {
-			FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
-			APIKey:    secret.New("luna-key"),
-		},
+	cfg.Decider = &config.DeciderConfig{
+		FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
+		APIKey:    secret.New("luna-key"),
 	}
 	minConf := 0.85
 	cfg.CredentialGroups["auto-gh"] = []string{"github:contents:read acme/*"}
 	cfg.Access["auto-gh"] = &config.AccessEntry{
 		Principals:        []string{"user:approver-1"},
 		Auto:              true,
-		Decider:           "luna-main",
 		AutoMinConfidence: &minConf,
 	}
 
@@ -136,7 +133,7 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 	}
 
 	// 4. GET / (Active Agents) shows active intent, cache count, Clear Cache, Revoke Intent,
-	//    and marks the auto-issued grant with auto:<intent_id>, decider, model, and confidence.
+	//    and leaves out the auto-issued grant's auto:<intent_id>, model and confidence.
 	getAgents := func() string {
 		t.Helper()
 		r, _ := http.NewRequest(http.MethodGet, ts.URL+"/", nil)
@@ -167,7 +164,7 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 			t.Errorf("agents page missing %q\nbody:\n%s", want, agentsBody)
 		}
 	}
-	for _, unwanted := range []string{"auto:" + created.IntentID, "luna-main", "gpt-6-luna", "confidence 0.93"} {
+	for _, unwanted := range []string{"auto:" + created.IntentID, "gpt-6-luna", "confidence 0.93"} {
 		if strings.Contains(agentsBody, unwanted) {
 			t.Errorf("unexpected grant metadata %q", unwanted)
 		}
@@ -230,11 +227,9 @@ func TestIntentApprovalHidesCeilingAndChecksAuthz(t *testing.T) {
 
 	cfg := testStatusConfig()
 	cfg.Access[config.BuiltinPermSessions] = &config.AccessEntry{Principals: []string{"user:approver-1", "user:viewer-2"}}
-	cfg.Deciders = map[string]config.DeciderConfig{
-		"luna-main": {FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("luna-key")},
-	}
+	cfg.Decider = &config.DeciderConfig{FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("luna-key")}
 	cfg.CredentialGroups["auto-gh"] = []string{"github:contents:read acme/*", "github:pull-requests:write acme/*", "github:full"}
-	cfg.Access["auto-gh"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true, Decider: "luna-main"}
+	cfg.Access["auto-gh"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true}
 
 	var logBuf bytes.Buffer
 	log := auditlog.New(&logBuf, 100)
@@ -291,7 +286,7 @@ func TestIntentApprovalHidesCeilingAndChecksAuthz(t *testing.T) {
 		return resp.StatusCode, string(b)
 	}
 
-	// Approval page omits the automatic rule ceiling section (the ceiling stays enforced and sent to deciders).
+	// Approval page omits the automatic rule ceiling section (the ceiling stays enforced and sent to the decider).
 	st, body := get("/approve/"+created.RequestID, cookie)
 	if st != http.StatusOK {
 		t.Fatalf("GET approve = %d", st)
@@ -372,11 +367,9 @@ func TestIntentR2PaddingRejectedAndFullTextRendered(t *testing.T) {
 	defer decSrv.Close()
 
 	cfg := testStatusConfig()
-	cfg.Deciders = map[string]config.DeciderConfig{
-		"luna-main": {FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")},
-	}
+	cfg.Decider = &config.DeciderConfig{FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")}
 	cfg.CredentialGroups["auto-gh"] = []string{"github:contents:read acme/*"}
-	cfg.Access["auto-gh"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true, Decider: "luna-main"}
+	cfg.Access["auto-gh"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true}
 
 	log := auditlog.New(&bytes.Buffer{}, 100)
 	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log,
@@ -474,11 +467,9 @@ func TestIntentApprovalAndAgentsPageRenderFixedAndIdleWithMax(t *testing.T) {
 	cfg := testStatusConfig()
 	cfg.Lifetimes.Idle = new(config.Lifetime(8 * time.Hour))
 	cfg.Lifetimes.Max = new(config.Lifetime(24 * time.Hour))
-	cfg.Deciders = map[string]config.DeciderConfig{
-		"luna-main": {FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")},
-	}
+	cfg.Decider = &config.DeciderConfig{FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")}
 	cfg.CredentialGroups["auto-read"] = []string{"github:contents:read acme/*"}
-	cfg.Access["auto-read"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true, Decider: "luna-main"}
+	cfg.Access["auto-read"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true}
 
 	log := auditlog.New(&bytes.Buffer{}, 100)
 	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log,
@@ -570,15 +561,13 @@ func TestMixedIntentAndPairsApprovalPageUI(t *testing.T) {
 			Max:  new(config.Lifetime(24 * time.Hour)),
 		},
 	}
-	cfg.Deciders = map[string]config.DeciderConfig{
-		"luna-main": {
-			FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
-			APIKey:    secret.New("luna-key"),
-		},
+	cfg.Decider = &config.DeciderConfig{
+		FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
+		APIKey:    secret.New("luna-key"),
 	}
 	cfg.CredentialGroups["auto-read"] = []string{"github:contents:read acme/*"}
 	cfg.CredentialGroups["manual-issues"] = []string{"github:issues:write acme/*"}
-	cfg.Access["auto-read"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true, Decider: "luna-main"}
+	cfg.Access["auto-read"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true}
 	cfg.Access["manual-issues"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}
 
 	log := auditlog.New(&bytes.Buffer{}, 100)
@@ -686,14 +675,12 @@ func TestIntentReplacementApprovalPageUI(t *testing.T) {
 	defer decSrv.Close()
 
 	cfg := testStatusConfig()
-	cfg.Deciders = map[string]config.DeciderConfig{
-		"luna-main": {
-			FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
-			APIKey:    secret.New("luna-key"),
-		},
+	cfg.Decider = &config.DeciderConfig{
+		FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
+		APIKey:    secret.New("luna-key"),
 	}
 	cfg.CredentialGroups["auto-read"] = []string{"github:contents:read acme/*"}
-	cfg.Access["auto-read"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true, Decider: "luna-main"}
+	cfg.Access["auto-read"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true}
 
 	log := auditlog.New(&bytes.Buffer{}, 200)
 	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log,

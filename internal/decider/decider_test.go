@@ -80,11 +80,7 @@ func newTestDecider(t *testing.T, srv *httptest.Server, cfg config.DeciderConfig
 	}
 	cfg.FastCheck = &fast
 	cfg.APIKey = secret.New("sk-test-secret")
-	d, err := decider.New(cfg, srv.Client())
-	if err != nil {
-		t.Fatalf("decider.New: %v", err)
-	}
-	return d
+	return decider.New(cfg, srv.Client())
 }
 
 func TestDeciderApproveDenyLowConfidenceAndPayloadIsolation(t *testing.T) {

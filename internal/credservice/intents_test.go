@@ -233,11 +233,10 @@ func clearPendingForTest(t *testing.T, mgr *Manager, id Identity) {
 	}
 }
 
-// intentTestConfig returns a config with two deciders. luna-main decides most
-// groups, under rules that set auto-min-confidence to 0.85. openai-main
-// decides the auto-openai group, whose rule leaves the threshold to the
-// decider.
-func intentTestConfig(t *testing.T, mainEndpoint, openaiEndpoint string) *config.Config {
+// intentTestConfig returns a config whose decider asks endpoint. Most rules
+// set decider-min-confidence to 0.85; the rule of the auto-no-floor group
+// leaves the threshold to the decider.
+func intentTestConfig(t *testing.T, endpoint string) *config.Config {
 	t.Helper()
 	cfg := testConfig()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -252,27 +251,20 @@ func intentTestConfig(t *testing.T, mainEndpoint, openaiEndpoint string) *config
 	cfg.Clients = map[string]config.ClientConfig{
 		"default": {TokenHash: config.HashClientToken(enrolled.Token)},
 	}
-	cfg.Deciders = map[string]config.DeciderConfig{
-		// The kind is left out: openai is the only one and the default.
-		"luna-main": {
-			FastCheck: &config.DeciderFastCheck{Endpoint: mainEndpoint, Model: "gpt-6-luna"},
-			APIKey:    secret.New("luna-key"),
-		},
-		"openai-main": {
-			FastCheck: &config.DeciderFastCheck{Endpoint: openaiEndpoint, Model: "gpt-6-luna"},
-			APIKey:    secret.New("openai-key"),
-		},
+	cfg.Decider = &config.DeciderConfig{
+		FastCheck: &config.DeciderFastCheck{Endpoint: endpoint, Model: "gpt-6-luna"},
+		APIKey:    secret.New("luna-key"),
 	}
 	minConf := 0.85
 	cfg.CredentialGroups = map[string][]string{
-		"auto-read":   {"github:contents:read acme/*"},
-		"auto-write":  {"github:contents:write acme/*@agent/{agent}/*"},
-		"auto-refuse": {"github:issues:write acme/*"},
-		"auto-only":   {"github:pull-requests:read acme/*"},
-		"auto-openai": {"github:actions:read acme/*"},
-		"human-only":  {"github:contents:write other/*"},
-		"bob-auto":    {"github:issues:read acme/*"},
-		"sign-auto":   {"sign:commit"},
+		"auto-read":     {"github:contents:read acme/*"},
+		"auto-write":    {"github:contents:write acme/*@agent/{agent}/*"},
+		"auto-refuse":   {"github:issues:write acme/*"},
+		"auto-only":     {"github:pull-requests:read acme/*"},
+		"auto-no-floor": {"github:actions:read acme/*"},
+		"human-only":    {"github:contents:write other/*"},
+		"bob-auto":      {"github:issues:read acme/*"},
+		"sign-auto":     {"sign:commit"},
 	}
 	cfg.Access = map[string]*config.AccessEntry{
 		config.BuiltinPermSessions: {Principals: []string{"user:alice", "user:bob"}},
@@ -280,34 +272,29 @@ func intentTestConfig(t *testing.T, mainEndpoint, openaiEndpoint string) *config
 		"auto-read": {
 			Principals:        []string{"user:alice"},
 			Auto:              true,
-			Decider:           "luna-main",
 			AutoMinConfidence: &minConf,
 			AutoFallback:      config.AutoFallbackEscalate,
 		},
 		"auto-write": {
 			Principals:        []string{"user:alice"},
 			Auto:              true,
-			Decider:           "luna-main",
 			AutoMinConfidence: &minConf,
 			AutoFallback:      config.AutoFallbackEscalate,
 		},
 		"auto-refuse": {
 			Principals:        []string{"user:alice"},
 			Auto:              true,
-			Decider:           "luna-main",
 			AutoMinConfidence: &minConf,
 			AutoFallback:      config.AutoFallbackRefuse,
 		},
 		"auto-only": {
 			Auto:              true,
-			Decider:           "luna-main",
 			AutoMinConfidence: &minConf,
 			AutoFallback:      config.AutoFallbackEscalate,
 		},
-		"auto-openai": {
+		"auto-no-floor": {
 			Principals:   []string{"user:alice"},
 			Auto:         true,
-			Decider:      "openai-main",
 			AutoFallback: config.AutoFallbackEscalate,
 		},
 		"human-only": {
@@ -316,13 +303,11 @@ func intentTestConfig(t *testing.T, mainEndpoint, openaiEndpoint string) *config
 		"bob-auto": {
 			Principals:        []string{"user:bob"},
 			Auto:              true,
-			Decider:           "luna-main",
 			AutoMinConfidence: &minConf,
 		},
 		"sign-auto": {
 			Principals:        []string{"user:alice"},
 			Auto:              true,
-			Decider:           "luna-main",
 			AutoMinConfidence: &minConf,
 		},
 	}
@@ -394,7 +379,7 @@ func TestAutoDecisionConfidence(t *testing.T) {
 			srv, calls := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) {
 				return http.StatusOK, tc.response
 			})
-			cfg := intentTestConfig(t, srv.URL+"/v1/decisions", srv.URL+"/v1/decisions")
+			cfg := intentTestConfig(t, srv.URL+"/v1/decisions")
 			mgr, audit, id := newIntentTestManager(t, cfg, srv.Client(), nil)
 			created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Check CI for acme/app."})
 			if err != nil {
@@ -459,12 +444,7 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 	decSrv, decState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
 		return http.StatusOK, openAIApproveAtJSON("gpt-6-luna-2026-12-14", 0.95)
 	})
-	openAISrv, openAIState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
-		return http.StatusOK, openAIApproveJSON("gpt-6-luna-2026-12-14")
-	})
-
-	// Both TLS servers use httptest's generated CA; build a combined transport.
-	client := combinedTLSClient(decSrv, openAISrv)
+	client := decSrv.Client()
 
 	baseTime := time.Date(2026, 12, 14, 20, 0, 0, 0, time.UTC)
 	var clockMu sync.Mutex
@@ -480,7 +460,7 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 		clockMu.Unlock()
 	}
 
-	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", openAISrv.URL+"/v1/decisions")
+	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions")
 	mgr, auditBuf, id := newIntentTestManager(t, cfg, client, nowFn)
 
 	// Validation checks.
@@ -539,13 +519,19 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 		t.Fatalf("ListIntents = %+v, err = %v", listed, err)
 	}
 
-	// 1. Auto-approve by the luna-main decider on a pair within alice's auto ceiling.
+	// 1. Auto-approve by the decider on a pair within alice's auto ceiling.
 	reqRes, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
 	if err != nil {
 		t.Fatalf("RequestAccess auto-read: %v", err)
 	}
 	if reqRes == nil || decState.callCount() != 1 {
 		t.Fatalf("expected immediate auto-approval (calls=%d): %+v", decState.callCount(), reqRes)
+	}
+
+	// The call counts as a use of the decider's API key, under the name the
+	// credentials list gives that key.
+	if used := mgr.core.usage.snapshot()[config.DeciderCredentialName]; !used.Equal(nowFn()) {
+		t.Fatalf("decider API key last used at %v, want %v", used, nowFn())
 	}
 
 	// Verify payload isolation: the decider is sent the model, the two
@@ -573,7 +559,7 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 	if decReq.Details["agent_id"] != id.principal().Name() {
 		t.Fatalf("decider request agent_id = %v, want %q", decReq.Details["agent_id"], id.principal().Name())
 	}
-	for _, internal := range []string{id.principal().Client(), id.ID(), created.IntentID, "luna-main", "rule_ceiling", "auto-read"} {
+	for _, internal := range []string{id.principal().Client(), id.ID(), created.IntentID, "rule_ceiling", "auto-read"} {
 		if strings.Contains(string(decState.body()), internal) {
 			t.Fatalf("decider request leaked internal identifier %q: %s", internal, decState.body())
 		}
@@ -586,7 +572,7 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 	}
 	gv := snap.Sessions[0].Grants[0]
 	if gv.ApprovedBy != "auto:"+created.IntentID || gv.AutoIntentID != created.IntentID ||
-		gv.AutoDecider != "luna-main" || gv.AutoModel != "gpt-6-luna-2026-12-14" ||
+		gv.AutoModel != "gpt-6-luna-2026-12-14" ||
 		gv.AutoConfidence == nil || *gv.AutoConfidence != 0.95 {
 		t.Fatalf("unexpected auto grant metadata: %+v", gv)
 	}
@@ -631,14 +617,14 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 		t.Fatalf("expected decider call after ClearIntentCache (callCount=2), got %d", decState.callCount())
 	}
 
-	// 4. The auto-openai rule is decided by its own decider, openai-main.
-	oaRes, err := authorizeTool(t, mgr, id, "github:actions:read", "acme/app")
-	if err != nil || oaRes == nil || openAIState.callCount() != 1 || decState.callCount() != 2 {
-		t.Fatalf("openai-main auto-approval failed: res=%+v err=%v calls=%d (luna-main calls=%d)", oaRes, err, openAIState.callCount(), decState.callCount())
+	// 4. A rule that sets no decider-min-confidence is decided by the decider too.
+	noFloorRes, err := authorizeTool(t, mgr, id, "github:actions:read", "acme/app")
+	if err != nil || noFloorRes == nil || decState.callCount() != 3 {
+		t.Fatalf("auto-approval under the rule without a floor failed: res=%+v err=%v calls=%d", noFloorRes, err, decState.callCount())
 	}
 
 	// 5. Rule ceiling enforcement:
-	//    a) human-only rule (lacks `auto`) MUST NOT auto-approve (escalates to pending).
+	//    a) human-only rule (lacks `decider`) MUST NOT auto-approve (escalates to pending).
 	humanRes, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
 		Identity: id,
 		Pairs:    []PairInput{{Permission: "github:contents:write", Target: "other/repo@agent/" + id.principal().Name() + "/x"}},
@@ -673,8 +659,8 @@ func TestIntentLifecycleCeilingCacheAndAudit(t *testing.T) {
 	if err != nil || authRes == nil || authRes.GrantID == "" {
 		t.Fatalf("implicit wrapper Authorize with active intent failed: res=%+v err=%v", authRes, err)
 	}
-	if decState.callCount() != 4 {
-		t.Fatalf("expected implicit wrapper to invoke the decider (calls=4), got %d", decState.callCount())
+	if decState.callCount() != 5 {
+		t.Fatalf("expected implicit wrapper to invoke the decider (calls=5), got %d", decState.callCount())
 	}
 
 	// 8. Intent revocation stops further auto-decisions (and clears cache),
@@ -722,7 +708,7 @@ func TestAutoDecisionFailClosedEscalationAndRefuse(t *testing.T) {
 		answer func(r *http.Request) (int, string)
 	}{
 		{"low_confidence", AutoDecisionLowConfidence, func(*http.Request) (int, string) {
-			// An approval below the rules' auto-min-confidence of 0.85.
+			// An approval below the rules' decider-min-confidence of 0.85.
 			return http.StatusOK, openAIApproveAtJSON("gpt-6-luna", 0.84)
 		}},
 		{"deny", AutoDecisionDeny, func(*http.Request) (int, string) {
@@ -746,11 +732,9 @@ func TestAutoDecisionFailClosedEscalationAndRefuse(t *testing.T) {
 			decSrv, decState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
 				return tc.answer(r)
 			})
-			cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", decSrv.URL+"/v1/decisions")
+			cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions")
 			short := config.Duration(80 * time.Millisecond)
-			d := cfg.Deciders["luna-main"]
-			d.Timeout = &short
-			cfg.Deciders["luna-main"] = d
+			cfg.Decider.Timeout = &short
 
 			mgr, auditBuf, id := newIntentTestManager(t, cfg, decSrv.Client(), nil)
 			created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Run checks on acme/app"})
@@ -759,14 +743,14 @@ func TestAutoDecisionFailClosedEscalationAndRefuse(t *testing.T) {
 			}
 			approveIntentForTest(t, mgr, created.RequestID, "alice")
 
-			// Escalate rule ([user:alice, auto]) -> falls back to pending human approval!
+			// Escalate rule ([user:alice, decider]) -> falls back to pending human approval!
 			res, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
 			if err == nil || res != nil {
 				t.Fatal("denied tool call succeeded")
 			}
 			clearPendingForTest(t, mgr, id)
 
-			// Refuse rule (auto-fallback: refuse) -> refused immediately!
+			// Refuse rule (decider-fallback: refuse) -> refused immediately!
 			if _, err := authorizeTool(t, mgr, id, "github:issues:write", "acme/app"); err == nil {
 				t.Fatalf("%s on refuse rule: expected error, got nil", tc.name)
 			}
@@ -811,7 +795,7 @@ func TestConfigReloadInvalidatesIntentCacheOnCeilingChange(t *testing.T) {
 		return http.StatusOK, openAIApproveAtJSON("gpt-6-luna", 0.95)
 	})
 
-	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", decSrv.URL+"/v1/decisions")
+	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions")
 	mgr, _, id := newIntentTestManager(t, cfg, decSrv.Client(), nil)
 
 	created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Work on acme/app"})
@@ -826,8 +810,8 @@ func TestConfigReloadInvalidatesIntentCacheOnCeilingChange(t *testing.T) {
 		t.Fatalf("first auto-approve failed: res=%+v err=%v calls=%d", res1, err, decState.callCount())
 	}
 
-	// Simulate config reload raising auto-min-confidence from 0.85 -> 0.90.
-	nextCfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", decSrv.URL+"/v1/decisions")
+	// Simulate config reload raising decider-min-confidence from 0.85 -> 0.90.
+	nextCfg := intentTestConfig(t, decSrv.URL+"/v1/decisions")
 	higher := 0.90
 	nextCfg.Access["auto-read"].AutoMinConfidence = &higher
 	core, err := mgr.getCore()
@@ -860,7 +844,7 @@ func TestServeCreateIntentRejectsScopeField(t *testing.T) {
 	decSrv, _ := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
 		return http.StatusOK, openAIApproveAtJSON("gpt-6-luna-2026-12-14", 0.95)
 	})
-	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", decSrv.URL+"/v1/decisions")
+	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions")
 	mgr, _, id := newIntentTestManager(t, cfg, decSrv.Client(), nil)
 	core, err := mgr.getCore()
 	if err != nil {
@@ -898,7 +882,7 @@ func TestIntentIdleExtensionHardMaxAndClamping(t *testing.T) {
 		clockMu.Unlock()
 	}
 
-	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", decSrv.URL+"/v1/decisions")
+	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions")
 	cfg.Lifetimes.Idle = new(config.Lifetime(time.Hour))
 	cfg.Lifetimes.Max = new(config.Lifetime(3 * time.Hour))
 	mgr, auditBuf, id := newIntentTestManager(t, cfg, decSrv.Client(), nowFn)
@@ -1105,7 +1089,7 @@ func TestUnifiedPendingIntentAndPairs(t *testing.T) {
 		nowMu.Unlock()
 	}
 
-	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", "")
+	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions")
 	cfg.CredentialGroups["manual-actions"] = []string{"github:actions:write acme/*"}
 	cfg.Access["manual-actions"] = &config.AccessEntry{Principals: []string{"user:alice"}}
 
@@ -1308,7 +1292,7 @@ func TestIntentReplacementLifecycle(t *testing.T) {
 		nowMu.Unlock()
 	}
 
-	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", "")
+	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions")
 	cfg.Lifetimes = config.LifetimesConfig{
 		LifetimeBounds: config.LifetimeBounds{
 			Idle: new(config.Lifetime(1 * time.Hour)),
@@ -1460,7 +1444,7 @@ func TestSubmittedIntentTextIsLoggedOnOneLine(t *testing.T) {
 	decSrv, _ := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
 		return http.StatusOK, openAIApproveAtJSON("gpt-6-luna", 0.95)
 	})
-	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", decSrv.URL+"/v1/decisions")
+	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions")
 	mgr, auditBuf, id := newIntentTestManager(t, cfg, decSrv.Client(), nil)
 
 	const text = "Fix the \"flaky\" test in acme/app.\n\n- read CI logs\n-\tpush C:\\work to my branch\n" +
@@ -1516,7 +1500,7 @@ func TestDecisionDetailLoggedOnlyAtDebugLevel(t *testing.T) {
 			decSrv, _ := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
 				return http.StatusOK, openAIApproveAtJSON("gpt-6-luna", 0.95)
 			})
-			cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions", decSrv.URL+"/v1/decisions")
+			cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions")
 			auditBuf := &lockedAuditBuffer{}
 			mgr, err := newTestManager(t, cfg, auditlog.New(auditBuf, 200, auditlog.WithLevel(tc.level)),
 				WithGitHubRepoResolver(githubrepo.Resolve), WithDeciderHTTPClient(decSrv.Client()))
@@ -1544,7 +1528,7 @@ func TestDecisionDetailLoggedOnlyAtDebugLevel(t *testing.T) {
 					Msg        string   `json:"msg"`
 					Level      string   `json:"level"`
 					Intent     string   `json:"intent"`
-					Decider    string   `json:"decider"`
+					Decider    *string  `json:"decider"`
 					Approved   *bool    `json:"approved"`
 					Gate       *float64 `json:"min_confidence"`
 					Stage      string   `json:"stage"`
@@ -1568,11 +1552,15 @@ func TestDecisionDetailLoggedOnlyAtDebugLevel(t *testing.T) {
 					continue
 				}
 				details++
-				if rec.Level != "DEBUG" || rec.Intent != created.IntentID || rec.Decider != "luna-main" || rec.Approved == nil || !*rec.Approved {
+				if rec.Level != "DEBUG" || rec.Intent != created.IntentID || rec.Approved == nil || !*rec.Approved {
 					t.Fatalf("unexpected detail entry: %s", line)
 				}
+				// The decider has no name to record.
+				if rec.Decider != nil {
+					t.Fatalf("detail entry names a decider: %s", line)
+				}
 				// The gate is the threshold that applied: the rule's
-				// auto-min-confidence, which is above that of the small tier
+				// decider-min-confidence, which is above that of the small tier
 				// a read of a repository the intent names is in.
 				if rec.Gate == nil || *rec.Gate != 0.85 || rec.Stage != string(decider.StageFastCheck) || rec.Tier != string(decider.TierSmall) {
 					t.Fatalf("stage, tier or threshold missing from detail entry: %s", line)

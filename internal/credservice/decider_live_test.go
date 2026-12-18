@@ -98,11 +98,7 @@ func liveDecider(t *testing.T) decider.Decider {
 		cfg.FastCheck.Endpoint = strings.TrimRight(base, "/") + "/decisions"
 		cfg.SlowCheck.Endpoint = strings.TrimRight(base, "/") + "/responses"
 	}
-	d, err := decider.New(cfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return d
+	return decider.New(cfg, nil)
 }
 
 func liveCore() *memoryCore {

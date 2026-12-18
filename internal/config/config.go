@@ -46,7 +46,7 @@ type Config struct {
 	CredentialGroups map[string][]string                  `yaml:"credential-groups,omitempty"`
 	Capabilities     map[string]CapabilityConfig          `yaml:"capabilities,omitempty"`
 	Intents          *bool                                `yaml:"intents,omitempty"`
-	Deciders         map[string]DeciderConfig             `yaml:"deciders,omitempty"`
+	Decider          *DeciderConfig                       `yaml:"decider,omitempty"`
 	Access           map[string]*AccessEntry              `yaml:"access,omitempty"`
 	Lifetimes        LifetimesConfig                      `yaml:"lifetimes"`
 	Requests         RequestsConfig                       `yaml:"requests,omitempty"`
@@ -372,7 +372,7 @@ func (c *Config) Validate() error {
 		return cfgval.Check("invalid hetzner configuration", err)
 	}
 
-	if err := c.validateDeciders(); err != nil {
+	if err := c.validateDecider(); err != nil {
 		return err
 	}
 
@@ -419,14 +419,12 @@ func aclDiagnostic(err error) string {
 			return "unknown client in access configuration"
 		case ACLOverlappingMappings:
 			return "overlapping client mappings in access configuration"
-		case ACLUnknownDecider:
-			return "unknown decider in access configuration"
 		case ACLMissingDecider:
 			return "missing decider in access configuration"
 		case ACLAutoOptionWithoutAuto:
-			return "auto decider option set on access entry without auto approver"
+			return "decider option set on access entry without decider approver"
 		case ACLInvalidAutoFallback:
-			return "invalid auto-fallback in access configuration"
+			return "invalid decider-fallback in access configuration"
 		}
 	}
 	return "invalid access, unlock, capabilities, or credential-groups configuration"
@@ -466,9 +464,9 @@ func (c *Config) CredentialSummaries() []cfgval.CredentialSummary {
 	out = append(out, cloudflare.CredentialSummaries(c.Cloudflare, c.LoadedAt)...)
 	out = append(out, secretpolicy.CredentialSummaries(c.Secrets, c.LoadedAt)...)
 	out = append(out, hetznerpolicy.CredentialSummaries(c.Hetzner, c.LoadedAt)...)
-	for name := range c.Deciders {
+	if c.Decider != nil {
 		out = append(out, cfgval.CredentialSummary{
-			Name:     "decider:" + name,
+			Name:     DeciderCredentialName,
 			Type:     "decider-api-key",
 			LoadedAt: c.LoadedAt,
 		})

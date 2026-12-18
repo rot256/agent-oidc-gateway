@@ -221,7 +221,7 @@ type Decider interface {
 // New constructs a Decider from validated config. If baseClient is nil, a
 // default HTTP client is used. Redirects are always refused so API keys are
 // never forwarded to a redirected host.
-func New(cfg config.DeciderConfig, baseClient *http.Client) (Decider, error) {
+func New(cfg config.DeciderConfig, baseClient *http.Client) Decider {
 	small, other, unverified := cfg.EffectiveApproveConfidence()
 	d := &OpenAIDecider{
 		endpoint:           cfg.EffectiveFastCheckEndpoint(),
@@ -252,7 +252,7 @@ func New(cfg config.DeciderConfig, baseClient *http.Client) (Decider, error) {
 	if r := cfg.SlowCheck; r != nil && r.Prompt != "" {
 		d.prompt = strings.TrimSpace(r.Prompt)
 	}
-	return d, nil
+	return d
 }
 
 func cloneNoRedirectClient(base *http.Client) *http.Client {

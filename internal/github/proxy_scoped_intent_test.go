@@ -31,7 +31,7 @@ import (
 
 // decisionsApprove and decisionsDeny are answers of the fake Decisions API.
 // Their confidence, the probability of the choice minus that of the other
-// one, is 0.9: above the auto-min-confidence of the rules in these tests.
+// one, is 0.9: above the decider-min-confidence of the rules in these tests.
 const (
 	decisionsApprove = `{"model":"gpt-6-luna","answers":[{"type":"choice","name":"decision","choice":"approve","confidence":0.9,"probabilities":[{"value":"approve","probability":0.95},{"value":"deny","probability":0.05}]},{"type":"predicate","name":"injection","probability":0.01}]}`
 	decisionsDeny    = `{"model":"gpt-6-luna","answers":[{"type":"choice","name":"decision","choice":"deny","confidence":0.9,"probabilities":[{"value":"approve","probability":0.05},{"value":"deny","probability":0.95}]},{"type":"predicate","name":"injection","probability":0.01}]}`
@@ -132,11 +132,9 @@ func newScopedIntentProxy(t *testing.T, slug string) (*Service, *credservice.Man
 	minConf := 0.85
 	cfg := &config.Config{
 		Instance: "gw1",
-		Deciders: map[string]config.DeciderConfig{
-			"luna-main": {
-				FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
-				APIKey:    secret.New("luna-key"),
-			},
+		Decider: &config.DeciderConfig{
+			FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
+			APIKey:    secret.New("luna-key"),
 		},
 		CredentialGroups: map[string][]string{
 			"auto-issues":   {"github:issues:read acme/widgets", "github:actions:write acme/widgets", "github:pull-requests:write acme/widgets"},
@@ -148,7 +146,6 @@ func newScopedIntentProxy(t *testing.T, slug string) (*Service, *credservice.Man
 			"auto-issues": {
 				Principals:        []string{"user:" + liveApprover},
 				Auto:              true,
-				Decider:           "luna-main",
 				AutoMinConfidence: &minConf,
 			},
 			"manual-issues": {
@@ -159,7 +156,6 @@ func newScopedIntentProxy(t *testing.T, slug string) (*Service, *credservice.Man
 			"auto-token": {
 				Principals:        []string{"user:" + liveApprover},
 				Auto:              true,
-				Decider:           "luna-main",
 				AutoMinConfidence: &minConf,
 			},
 		},
@@ -454,12 +450,10 @@ func TestScopedProxyCompanionRedactionNeverCallsDecider(t *testing.T) {
 		minConf := 0.85
 		cfg := &config.Config{
 			Instance: "gw1",
-			Deciders: map[string]config.DeciderConfig{
-				"luna-main": {
-					FastCheck:         &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
-					APIKey:            secret.New("luna-key"),
-					MaxCallsPerMinute: &maxCalls,
-				},
+			Decider: &config.DeciderConfig{
+				FastCheck:         &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
+				APIKey:            secret.New("luna-key"),
+				MaxCallsPerMinute: &maxCalls,
 			},
 			CredentialGroups: map[string][]string{
 				"auto-issues":   {"github:issues:read acme/*"},
@@ -467,8 +461,8 @@ func TestScopedProxyCompanionRedactionNeverCallsDecider(t *testing.T) {
 			},
 			Access: map[string]*config.AccessEntry{
 				config.BuiltinPermRevoke: {Principals: []string{"user:" + liveApprover}},
-				"auto-issues":            {Principals: []string{"user:" + liveApprover}, Auto: true, Decider: "luna-main", AutoMinConfidence: &minConf},
-				"auto-projects":          {Principals: []string{"user:" + liveApprover}, Auto: true, Decider: "luna-main", AutoMinConfidence: &minConf},
+				"auto-issues":            {Principals: []string{"user:" + liveApprover}, Auto: true, AutoMinConfidence: &minConf},
+				"auto-projects":          {Principals: []string{"user:" + liveApprover}, Auto: true, AutoMinConfidence: &minConf},
 			},
 			Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(10 * time.Minute))}},
 			GitHub:    githubpolicy.GitHubConfig{Token: secret.New(liveGitHubToken)},

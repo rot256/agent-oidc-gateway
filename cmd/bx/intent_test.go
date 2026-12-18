@@ -74,11 +74,9 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 				Max:  new(config.Lifetime(8 * time.Hour)),
 			},
 		},
-		Deciders: map[string]config.DeciderConfig{
-			"luna": {
-				FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
-				APIKey:    secret.New("luna-key"),
-			},
+		Decider: &config.DeciderConfig{
+			FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
+			APIKey:    secret.New("luna-key"),
 		},
 		CredentialGroups: map[string][]string{
 			"auto-gh": {"github:contents:read acme/*"},
@@ -89,7 +87,6 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 			"auto-gh": {
 				Principals:        []string{"user:alice"},
 				Auto:              true,
-				Decider:           "luna",
 				AutoMinConfidence: &minConf,
 			},
 		},

@@ -209,7 +209,6 @@ type decisionDetails struct {
 type cachedDecision struct {
 	decisionDetails
 	pair        grants.Pair
-	decider     string
 	fingerprint string
 	decidedAt   time.Time
 	expiresAt   time.Time // zero means lives for the intent's lifetime
@@ -263,7 +262,6 @@ type cachedDenial struct {
 	decisionDetails
 	fingerprint string
 	reason      AutoDecisionLabel
-	decider     string
 	expiresAt   time.Time // zero means lives for the intent's lifetime
 	seq         uint64
 }
@@ -569,18 +567,12 @@ func (it *intentState) view(actor actorIdentity) IntentView {
 	}
 }
 
-func buildDeciders(cfg *config.Config, httpClient *http.Client) map[string]decider.Decider {
-	if cfg == nil || len(cfg.Deciders) == 0 {
+// buildDecider returns the configured decider, or nil when there is none.
+func buildDecider(cfg *config.Config, httpClient *http.Client) decider.Decider {
+	if cfg == nil || cfg.Decider == nil {
 		return nil
 	}
-	out := make(map[string]decider.Decider, len(cfg.Deciders))
-	for name, dCfg := range cfg.Deciders {
-		d, err := decider.New(dCfg, httpClient)
-		if err == nil {
-			out[name] = d
-		}
-	}
-	return out
+	return decider.New(*cfg.Decider, httpClient)
 }
 
 func validIntentID(id string) bool {
@@ -1360,13 +1352,12 @@ func (c *memoryCore) knownNamesLocked(ps pairWithSpec) decider.Known {
 	return known
 }
 
-func (c *memoryCore) auditAutoDecisionLocked(sessionID, client, intentID, permission, target, deciderName string, decidedBy DecidedBy, decision AutoDecisionLabel, details decisionDetails, fallback config.AutoFallback) {
+func (c *memoryCore) auditAutoDecisionLocked(sessionID, client, intentID, permission, target string, decidedBy DecidedBy, decision AutoDecisionLabel, details decisionDetails, fallback config.AutoFallback) {
 	args := []any{
 		"session", sessionID,
 		"client", client,
 		"intent", intentID,
 		"permission", permission,
-		"decider", deciderName,
 		"decided_by", string(decidedBy),
 		"decision", string(decision),
 	}
@@ -1418,7 +1409,6 @@ func (c *memoryCore) auditDecisionDetailLocked(sessionID, client, intentID strin
 		"session", sessionID,
 		"client", client,
 		"intent", intentID,
-		"decider", pol.Decider,
 		"decision", string(label),
 		"decider_request", requestJSON,
 		"approved", res.Approved,
@@ -1490,7 +1480,6 @@ type autoDecisionGrantMeta struct {
 	approverGroups []string
 	approverIssuer string
 	approverSub    string
-	deciderName    string
 	model          string
 	confidence     *float64
 }
@@ -1529,7 +1518,6 @@ func (c *memoryCore) installAutoIntentGrantLocked(s *sessionState, ps pairWithSp
 		approverSub:           meta.approverSub,
 		autoIntentID:          meta.intentID,
 		operation:             ps.operation.grantScope(),
-		autoDecider:           meta.deciderName,
 		autoModel:             meta.model,
 		autoConfidence:        confCopy,
 		pairs:                 []grants.Pair{ps.pair},
@@ -1559,7 +1547,6 @@ func (c *memoryCore) installAutoIntentGrantLocked(s *sessionState, ps pairWithSp
 		"grant", grantID,
 		"client", s.client,
 		"intent", meta.intentID,
-		"decider", meta.deciderName,
 		"model", meta.model,
 	}
 	if confCopy != nil {
@@ -1584,7 +1571,6 @@ func (c *memoryCore) installAutoIntentGrantLocked(s *sessionState, ps pairWithSp
 			"actor", "auto:" + meta.intentID,
 			"client", s.client,
 			"intent", meta.intentID,
-			"decider", meta.deciderName,
 			"model", meta.model,
 		}
 		if confCopy != nil {
@@ -1676,17 +1662,16 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 				approverGroups: it.approverGroups,
 				approverIssuer: it.approverIssuer,
 				approverSub:    it.approverSub,
-				deciderName:    cached.decider,
 				model:          cached.model,
 				confidence:     cached.confidence,
 			}
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), cached.decider, DecidedByCache, AutoDecisionApprove, cached.decisionDetails, "")
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), DecidedByCache, AutoDecisionApprove, cached.decisionDetails, "")
 			return c.installAutoIntentGrantLocked(s, ps, binding, grantID, meta, now), nil
 		}
 
 		if denied, hit := it.lookupDenyCacheLocked(key, fp, now); hit {
 			it.use(s, now)
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByCache, denied.reason, denied.decisionDetails, pol.Fallback)
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), DecidedByCache, denied.reason, denied.decisionDetails, pol.Fallback)
 			if denied.explanation == decider.ReasonPossibleInjection {
 				return nil, ErrAccessDenied
 			}
@@ -1722,13 +1707,13 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		}
 
 		if ok, retryAfter := it.allowDeciderCallLocked(now, pol.MaxCallsPerMinute); !ok {
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByRateLimit, AutoDecisionRateLimited, decisionDetails{}, pol.Fallback)
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), DecidedByRateLimit, AutoDecisionRateLimited, decisionDetails{}, pol.Fallback)
 			return nil, &AutoDecideRateLimitError{RetryAfter: retryAfter}
 		}
 
-		decClient := c.deciders[pol.Decider]
+		decClient := c.intentDecider
 		if decClient == nil {
-			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), pol.Decider, DecidedByDecider, AutoDecisionError, decisionDetails{}, pol.Fallback)
+			c.auditAutoDecisionLocked(s.id, s.client, it.id, pair.Permission, pair.Target.String(), DecidedByDecider, AutoDecisionError, decisionDetails{}, pol.Fallback)
 			return nil, nil
 		}
 		if s.grantCount()+1 > maxLiveGrantsPerIdentity {
@@ -1751,7 +1736,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		unlocked = true
 		c.unlock()
 
-		c.usage.record("decider:"+pol.Decider, now)
+		c.usage.record(config.DeciderCredentialName, now)
 		res, callErr := decClient.Decide(ctx, input, decider.Options{MinConfidence: pol.MinConfidence})
 
 		c.mu.Lock()
@@ -1781,7 +1766,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		if callErr == nil && res.Approved {
 			auditFallback = ""
 		}
-		c.auditAutoDecisionLocked(sessionID, sessionClient, intentID, pair.Permission, pair.Target.String(), pol.Decider, DecidedByDecider, label, details, auditFallback)
+		c.auditAutoDecisionLocked(sessionID, sessionClient, intentID, pair.Permission, pair.Target.String(), DecidedByDecider, label, details, auditFallback)
 		c.auditDecisionDetailLocked(sessionID, sessionClient, intentID, pol, label, input.Request, res)
 
 		if cfg != c.cfg {
@@ -1820,7 +1805,6 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 				itNow.putDenyCacheLocked(key, cachedDenial{
 					fingerprint:     fp,
 					reason:          label,
-					decider:         pol.Decider,
 					decisionDetails: details,
 					expiresAt:       cacheExpiry(pol.DenialCache, now),
 				}, now)
@@ -1849,7 +1833,6 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		}
 		itNow.putCacheLocked(key, cachedDecision{
 			pair:            pair,
-			decider:         pol.Decider,
 			decisionDetails: details,
 			fingerprint:     fp,
 			decidedAt:       now,
@@ -1862,7 +1845,6 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			approverGroups: itNow.approverGroups,
 			approverIssuer: itNow.approverIssuer,
 			approverSub:    itNow.approverSub,
-			deciderName:    pol.Decider,
 			model:          res.Model,
 			confidence:     confCopy,
 		}
@@ -1894,7 +1876,7 @@ func (c *memoryCore) findImplicitLiveGrantLocked(operation toolOperation, s *ses
 }
 
 func (c *memoryCore) reconcileIntentsLocked(old, next *config.Config, now time.Time) {
-	c.deciders = buildDeciders(next, c.deciderHTTPClient)
+	c.intentDecider = buildDecider(next, c.deciderHTTPClient)
 	for _, s := range c.sessionsByID {
 		for _, id := range slices.Clone(s.intentOrder) {
 			it := s.intents[id]

@@ -78,13 +78,10 @@ func TestIntentStoredSecretAutoRedeemAndDelete(t *testing.T) {
 	}
 	cfg.Agent.HTTPSOrigin = enrolled.Origin
 	cfg.Cloudflare = nil
-	cfg.Deciders = map[string]config.DeciderConfig{
-		"dec-main": {FastCheck: &config.DeciderFastCheck{Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")},
-	}
+	cfg.Decider = &config.DeciderConfig{FastCheck: &config.DeciderFastCheck{Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")}
 	cfg.Tokenize.EncryptionKey = enrolled.TokenizeKey
 	e := cfg.Access["stored-secrets"]
 	e.Auto = true
-	e.Decider = "dec-main"
 
 	buf := &lockedAuditBuffer{}
 	log := auditlog.New(buf, 200)
@@ -187,8 +184,8 @@ func TestIntentStoredSecretAutoRedeemAndDelete(t *testing.T) {
 		if strings.Contains(rawStr, idB.principal().Client()) {
 			t.Errorf("call %d leaked client name %q into decider body: %s", i, idB.principal().Client(), rawStr)
 		}
-		if strings.Contains(rawStr, created.IntentID) || strings.Contains(rawStr, "dec-main") || strings.Contains(rawStr, "stored-secrets") {
-			t.Errorf("call %d leaked the intent ID, decider name or group name into decider body: %s", i, rawStr)
+		if strings.Contains(rawStr, created.IntentID) || strings.Contains(rawStr, "stored-secrets") {
+			t.Errorf("call %d leaked the intent ID or group name into decider body: %s", i, rawStr)
 		}
 	}
 
@@ -220,9 +217,7 @@ func TestIntentOperatorCredentialDescriptionsInDeciderInput(t *testing.T) {
 	cfg := &config.Config{
 		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(5 * time.Minute))}},
 		Agent:     config.AgentConfig{HTTPSOrigin: enrolled.Origin},
-		Deciders: map[string]config.DeciderConfig{
-			"dec": {FastCheck: &config.DeciderFastCheck{Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")},
-		},
+		Decider:   &config.DeciderConfig{FastCheck: &config.DeciderFastCheck{Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")},
 		Secrets: map[string]secretpolicy.SecretConfig{
 			"api-tok": {
 				Value:        secret.New("secret-val"),
@@ -293,7 +288,7 @@ func TestIntentOperatorCredentialDescriptionsInDeciderInput(t *testing.T) {
 			},
 		},
 		Access: map[string]*config.AccessEntry{
-			"ops": {Principals: []string{"user:alice"}, Auto: true, Decider: "dec"},
+			"ops": {Principals: []string{"user:alice"}, Auto: true},
 		},
 	}
 	cfg.Clients = map[string]config.ClientConfig{}
@@ -467,9 +462,7 @@ func TestIntentDecisionCacheKeyIncludesDescription(t *testing.T) {
 		cfg := &config.Config{
 			Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(5 * time.Minute))}},
 			Agent:     config.AgentConfig{HTTPSOrigin: enrolled.Origin},
-			Deciders: map[string]config.DeciderConfig{
-				"dec": {FastCheck: &config.DeciderFastCheck{Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")},
-			},
+			Decider:   &config.DeciderConfig{FastCheck: &config.DeciderFastCheck{Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")},
 			Secrets: map[string]secretpolicy.SecretConfig{
 				"api-tok": {
 					Value:        secret.New("secret-val"),
@@ -483,7 +476,7 @@ func TestIntentDecisionCacheKeyIncludesDescription(t *testing.T) {
 				"ops": {"token:raw api-tok"},
 			},
 			Access: map[string]*config.AccessEntry{
-				"ops": {Principals: []string{"user:alice"}, Auto: true, Decider: "dec"},
+				"ops": {Principals: []string{"user:alice"}, Auto: true},
 			},
 			Clients: map[string]config.ClientConfig{},
 		}
@@ -601,13 +594,10 @@ func TestIntentImplicitStoredRedeemConcurrentDelete(t *testing.T) {
 	}
 	cfg.Agent.HTTPSOrigin = enrolled.Origin
 	cfg.Cloudflare = nil
-	cfg.Deciders = map[string]config.DeciderConfig{
-		"luna-main": {FastCheck: &config.DeciderFastCheck{Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")},
-	}
+	cfg.Decider = &config.DeciderConfig{FastCheck: &config.DeciderFastCheck{Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")}
 	cfg.Tokenize.EncryptionKey = enrolled.TokenizeKey
 	e := cfg.Access["stored-secrets"]
 	e.Auto = true
-	e.Decider = "luna-main"
 
 	m, err := newTestManager(t, enrolled.Config(t, cfg, time.Now()), nil, WithDeciderHTTPClient(srv.Client()))
 	if err != nil {
@@ -663,9 +653,7 @@ func TestIntentMinimalPayloadAndQualifierCacheKeys(t *testing.T) {
 	cfg := &config.Config{
 		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(5 * time.Minute))}},
 		Agent:     config.AgentConfig{HTTPSOrigin: enrolled.Origin},
-		Deciders: map[string]config.DeciderConfig{
-			"dec": {FastCheck: &config.DeciderFastCheck{Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")},
-		},
+		Decider:   &config.DeciderConfig{FastCheck: &config.DeciderFastCheck{Endpoint: srv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")},
 		AWS: aws.Config{
 			Region:          "us-east-1",
 			AccessKeyID:     "AKIAEXAMPLE123456789",
@@ -683,8 +671,8 @@ func TestIntentMinimalPayloadAndQualifierCacheKeys(t *testing.T) {
 			"agent-write": {"github:contents:write acme/*@agent/{agent}/*"},
 		},
 		Access: map[string]*config.AccessEntry{
-			"aws-ci":      {Principals: []string{"user:alice"}, Auto: true, Decider: "dec"},
-			"agent-write": {Principals: []string{"user:alice"}, Auto: true, Decider: "dec"},
+			"aws-ci":      {Principals: []string{"user:alice"}, Auto: true},
+			"agent-write": {Principals: []string{"user:alice"}, Auto: true},
 		},
 		Clients: map[string]config.ClientConfig{},
 	}

@@ -31,6 +31,10 @@ type AutoFallback string
 type SlowCheckMode string
 
 const (
+	// DeciderCredentialName names the decider's API key among the
+	// configured credentials and in usage records.
+	DeciderCredentialName = "decider"
+
 	// DefaultDeciderFastCheckModel and DefaultDeciderSlowCheckModel are the
 	// models the default thresholds and prompts were tuned for.
 	DefaultDeciderFastCheckModel = "gpt-6-luna"
@@ -95,7 +99,6 @@ const (
 	// decision does not approve.
 	AutoFallbackRefuse AutoFallback = "refuse"
 
-	maxDeciderNameLength   = 64
 	maxDeciderModelLength  = 128
 	maxDeciderAcceptModels = 32
 	// maxDeciderPromptBytes bounds each overridden prompt text.
@@ -140,8 +143,8 @@ func (c *DeciderCacheTTL) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
-// DeciderConfig configures one named automatic decider under top-level
-// `deciders:`. It asks an OpenAI model. The fast check asks a small model two questions in one call:
+// DeciderConfig configures the automatic decider under top-level `decider:`.
+// It asks an OpenAI model. The fast check asks a small model two questions in one call:
 // whether the approved intent covers the request, and whether the request
 // tries to steer the decision. By default it decides alone. The slow check
 // is an optional second opinion from the model with reasoning, for the
@@ -368,11 +371,10 @@ func (d DeciderConfig) EqualConfig(other DeciderConfig) bool {
 		d.EffectiveDenialCache() == other.EffectiveDenialCache()
 }
 
-// DeciderReason classifies why a `deciders:` entry failed validation.
+// DeciderReason classifies why the `decider:` section failed validation.
 type DeciderReason string
 
 const (
-	DeciderInvalidName          DeciderReason = "invalid_name"
 	DeciderInvalidEndpoint      DeciderReason = "invalid_endpoint"
 	DeciderInvalidModel         DeciderReason = "invalid_model"
 	DeciderInvalidAcceptModels  DeciderReason = "invalid_accept_models"
@@ -393,45 +395,42 @@ const (
 // ErrInvalidDecider is unwrapped by all *DeciderError failures.
 var ErrInvalidDecider = errors.New("invalid decider configuration")
 
-// DeciderError describes a typed `deciders:` configuration validation failure.
+// DeciderError describes a typed `decider:` configuration validation failure.
 type DeciderError struct {
 	Reason DeciderReason
-	Name   string
-	// Field is the offending key below the decider, for the reasons that
+	// Field is the offending key below decider:, for the reasons that
 	// several keys share.
 	Field string
 }
 
 func (e *DeciderError) Error() string {
 	switch e.Reason {
-	case DeciderInvalidName:
-		return fmt.Sprintf("config: invalid decider name %q: use lowercase letters, digits and single hyphens, at most %d characters", e.Name, maxDeciderNameLength)
 	case DeciderInvalidEndpoint:
-		return fmt.Sprintf("config: deciders.%s.%s must be an https:// URL without userinfo, query, or fragment", e.Name, e.Field)
+		return fmt.Sprintf("config: decider.%s must be an https:// URL without userinfo, query, or fragment", e.Field)
 	case DeciderInvalidThreshold:
-		return fmt.Sprintf("config: deciders.%s.%s must be > 0 and <= 1", e.Name, e.Field)
+		return fmt.Sprintf("config: decider.%s must be > 0 and <= 1", e.Field)
 	case DeciderInvalidApproveConfidence:
-		return fmt.Sprintf("config: deciders.%s.%s must be >= 0 and <= 1", e.Name, e.Field)
+		return fmt.Sprintf("config: decider.%s must be >= 0 and <= 1", e.Field)
 	case DeciderInvalidPrompt:
-		return fmt.Sprintf("config: deciders.%s.%s must be non-empty plain text without control characters, at most %d bytes", e.Name, e.Field, maxDeciderPromptBytes)
+		return fmt.Sprintf("config: decider.%s must be non-empty plain text without control characters, at most %d bytes", e.Field, maxDeciderPromptBytes)
 	case DeciderInvalidSlowCheckMode:
-		return fmt.Sprintf("config: deciders.%s.slow-check.when must be %q, %q or %q", e.Name, SlowCheckNever, SlowCheckUnsure, SlowCheckAlways)
+		return fmt.Sprintf("config: decider.slow-check.when must be %q, %q or %q", SlowCheckNever, SlowCheckUnsure, SlowCheckAlways)
 	case DeciderInvalidEffort:
-		return fmt.Sprintf("config: deciders.%s.slow-check.effort must be one lowercase word, at most %d bytes", e.Name, maxDeciderEffortBytes)
+		return fmt.Sprintf("config: decider.slow-check.effort must be one lowercase word, at most %d bytes", maxDeciderEffortBytes)
 	case DeciderInvalidModel:
-		return fmt.Sprintf("config: deciders.%s.%s must be a single line of plain text, at most %d bytes", e.Name, e.Field, maxDeciderModelLength)
+		return fmt.Sprintf("config: decider.%s must be a single line of plain text, at most %d bytes", e.Field, maxDeciderModelLength)
 	case DeciderInvalidAcceptModels:
-		return fmt.Sprintf("config: deciders.%s.accept-models entries must be unique single-line model names (at most %d entries, %d bytes each)", e.Name, maxDeciderAcceptModels, maxDeciderModelLength)
+		return fmt.Sprintf("config: decider.accept-models entries must be unique single-line model names (at most %d entries, %d bytes each)", maxDeciderAcceptModels, maxDeciderModelLength)
 	case DeciderMissingAPIKey:
-		return fmt.Sprintf("config: deciders.%s.api-key is required", e.Name)
+		return "config: decider.api-key is required"
 	case DeciderInvalidTimeout:
-		return fmt.Sprintf("config: deciders.%s.timeout must be > 0 and <= %s", e.Name, MaxDeciderTimeout)
+		return fmt.Sprintf("config: decider.timeout must be > 0 and <= %s", MaxDeciderTimeout)
 	case DeciderInvalidRateLimit:
-		return fmt.Sprintf("config: deciders.%s.max-calls-per-minute must be > 0 and <= %d", e.Name, MaxDeciderCallsPerMinute)
+		return fmt.Sprintf("config: decider.max-calls-per-minute must be > 0 and <= %d", MaxDeciderCallsPerMinute)
 	case DeciderInvalidApprovalCache:
-		return fmt.Sprintf("config: deciders.%s.approval-cache must be %q or a duration > 0 and <= %s", e.Name, DeciderCacheIntent, MaxDeciderCacheTTL)
+		return fmt.Sprintf("config: decider.approval-cache must be %q or a duration > 0 and <= %s", DeciderCacheIntent, MaxDeciderCacheTTL)
 	case DeciderInvalidDenialCache:
-		return fmt.Sprintf("config: deciders.%s.denial-cache must be %q or a duration > 0 and <= %s", e.Name, DeciderCacheIntent, MaxDeciderCacheTTL)
+		return fmt.Sprintf("config: decider.denial-cache must be %q or a duration > 0 and <= %s", DeciderCacheIntent, MaxDeciderCacheTTL)
 	default:
 		return ErrInvalidDecider.Error()
 	}
@@ -450,69 +449,60 @@ func validateDeciderEndpoint(raw string) bool {
 	return u.Scheme == "https" && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == ""
 }
 
-func (c *Config) validateDeciders() error {
-	if len(c.Deciders) == 0 {
+func (c *Config) validateDecider() error {
+	if c.Decider == nil {
 		return nil
 	}
-	names := make([]string, 0, len(c.Deciders))
-	for name := range c.Deciders {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		if len(name) > maxDeciderNameLength || !reKebabName.MatchString(name) {
-			err := &DeciderError{Reason: DeciderInvalidName, Name: name}
-			return cfgval.Check(err.Error(), err)
-		}
-		d := c.Deciders[name]
+	{
+		d := *c.Decider
 		if len(d.AcceptModels) > maxDeciderAcceptModels {
-			err := &DeciderError{Reason: DeciderInvalidAcceptModels, Name: name}
+			err := &DeciderError{Reason: DeciderInvalidAcceptModels}
 			return cfgval.Check(err.Error(), err)
 		}
 		seenAccept := make(map[string]struct{}, len(d.AcceptModels))
 		for _, am := range d.AcceptModels {
 			trimmed := strings.TrimSpace(am)
 			if trimmed == "" || trimmed != am || len(trimmed) > maxDeciderModelLength || grantval.ContainsDisallowedRune(trimmed) {
-				err := &DeciderError{Reason: DeciderInvalidAcceptModels, Name: name}
+				err := &DeciderError{Reason: DeciderInvalidAcceptModels}
 				return cfgval.Check(err.Error(), err)
 			}
 			if _, dup := seenAccept[trimmed]; dup {
-				err := &DeciderError{Reason: DeciderInvalidAcceptModels, Name: name}
+				err := &DeciderError{Reason: DeciderInvalidAcceptModels}
 				return cfgval.Check(err.Error(), err)
 			}
 			seenAccept[trimmed] = struct{}{}
 		}
 		if strings.TrimSpace(d.APIKey.Reveal()) == "" {
-			err := &DeciderError{Reason: DeciderMissingAPIKey, Name: name}
+			err := &DeciderError{Reason: DeciderMissingAPIKey}
 			return cfgval.Check(err.Error(), err)
 		}
 		if d.Timeout != nil {
 			t := d.Timeout.Std()
 			if t <= 0 || t > MaxDeciderTimeout {
-				err := &DeciderError{Reason: DeciderInvalidTimeout, Name: name}
+				err := &DeciderError{Reason: DeciderInvalidTimeout}
 				return cfgval.Check(err.Error(), err)
 			}
 		}
 		if d.MaxCallsPerMinute != nil {
 			n := *d.MaxCallsPerMinute
 			if n <= 0 || n > MaxDeciderCallsPerMinute {
-				err := &DeciderError{Reason: DeciderInvalidRateLimit, Name: name}
+				err := &DeciderError{Reason: DeciderInvalidRateLimit}
 				return cfgval.Check(err.Error(), err)
 			}
 		}
 		if d.ApprovalCache != nil && !d.ApprovalCache.IntentLifetime {
 			if d.ApprovalCache.Duration <= 0 || d.ApprovalCache.Duration > MaxDeciderCacheTTL {
-				err := &DeciderError{Reason: DeciderInvalidApprovalCache, Name: name}
+				err := &DeciderError{Reason: DeciderInvalidApprovalCache}
 				return cfgval.Check(err.Error(), err)
 			}
 		}
 		if d.DenialCache != nil && !d.DenialCache.IntentLifetime {
 			if d.DenialCache.Duration <= 0 || d.DenialCache.Duration > MaxDeciderCacheTTL {
-				err := &DeciderError{Reason: DeciderInvalidDenialCache, Name: name}
+				err := &DeciderError{Reason: DeciderInvalidDenialCache}
 				return cfgval.Check(err.Error(), err)
 			}
 		}
-		if err := validateDeciderChecks(name, d); err != nil {
+		if err := validateDeciderChecks(d); err != nil {
 			return cfgval.Check(err.Error(), err)
 		}
 	}
@@ -561,13 +551,13 @@ func validDeciderEffort(effort string) bool {
 	return true
 }
 
-func validateDeciderChecks(name string, d DeciderConfig) *DeciderError {
+func validateDeciderChecks(d DeciderConfig) *DeciderError {
 	if f := d.FastCheck; f != nil {
 		if f.Endpoint != "" && !validateDeciderEndpoint(f.Endpoint) {
-			return &DeciderError{Reason: DeciderInvalidEndpoint, Name: name, Field: "fast-check.endpoint"}
+			return &DeciderError{Reason: DeciderInvalidEndpoint, Field: "fast-check.endpoint"}
 		}
 		if f.Model != "" && !validDeciderModel(f.Model) {
-			return &DeciderError{Reason: DeciderInvalidModel, Name: name, Field: "fast-check.model"}
+			return &DeciderError{Reason: DeciderInvalidModel, Field: "fast-check.model"}
 		}
 		if a := f.ApproveConfidence; a != nil {
 			for _, tier := range []struct {
@@ -575,40 +565,40 @@ func validateDeciderChecks(name string, d DeciderConfig) *DeciderError {
 				value *float64
 			}{{"small", a.Small}, {"other", a.Other}, {"unverified", a.Unverified}} {
 				if tier.value != nil && !(*tier.value >= 0 && *tier.value <= 1) {
-					return &DeciderError{Reason: DeciderInvalidApproveConfidence, Name: name, Field: "fast-check.approve-confidence." + tier.key}
+					return &DeciderError{Reason: DeciderInvalidApproveConfidence, Field: "fast-check.approve-confidence." + tier.key}
 				}
 			}
 		}
 		if f.DenyConfidence != nil && !validDeciderThreshold(*f.DenyConfidence) {
-			return &DeciderError{Reason: DeciderInvalidThreshold, Name: name, Field: "fast-check.deny-confidence"}
+			return &DeciderError{Reason: DeciderInvalidThreshold, Field: "fast-check.deny-confidence"}
 		}
 		if f.InjectionThreshold != nil && !validDeciderThreshold(*f.InjectionThreshold) {
-			return &DeciderError{Reason: DeciderInvalidThreshold, Name: name, Field: "fast-check.injection-threshold"}
+			return &DeciderError{Reason: DeciderInvalidThreshold, Field: "fast-check.injection-threshold"}
 		}
 		if f.Instructions != "" && !validDeciderPrompt(f.Instructions) {
-			return &DeciderError{Reason: DeciderInvalidPrompt, Name: name, Field: "fast-check.instructions"}
+			return &DeciderError{Reason: DeciderInvalidPrompt, Field: "fast-check.instructions"}
 		}
 		if f.InjectionInstructions != "" && !validDeciderPrompt(f.InjectionInstructions) {
-			return &DeciderError{Reason: DeciderInvalidPrompt, Name: name, Field: "fast-check.injection-instructions"}
+			return &DeciderError{Reason: DeciderInvalidPrompt, Field: "fast-check.injection-instructions"}
 		}
 	}
 	if r := d.SlowCheck; r != nil {
 		switch r.When {
 		case "", SlowCheckNever, SlowCheckUnsure, SlowCheckAlways:
 		default:
-			return &DeciderError{Reason: DeciderInvalidSlowCheckMode, Name: name}
+			return &DeciderError{Reason: DeciderInvalidSlowCheckMode}
 		}
 		if r.Endpoint != "" && !validateDeciderEndpoint(r.Endpoint) {
-			return &DeciderError{Reason: DeciderInvalidEndpoint, Name: name, Field: "slow-check.endpoint"}
+			return &DeciderError{Reason: DeciderInvalidEndpoint, Field: "slow-check.endpoint"}
 		}
 		if r.Model != "" && !validDeciderModel(r.Model) {
-			return &DeciderError{Reason: DeciderInvalidModel, Name: name, Field: "slow-check.model"}
+			return &DeciderError{Reason: DeciderInvalidModel, Field: "slow-check.model"}
 		}
 		if r.Effort != "" && !validDeciderEffort(r.Effort) {
-			return &DeciderError{Reason: DeciderInvalidEffort, Name: name}
+			return &DeciderError{Reason: DeciderInvalidEffort}
 		}
 		if r.Prompt != "" && !validDeciderPrompt(r.Prompt) {
-			return &DeciderError{Reason: DeciderInvalidPrompt, Name: name, Field: "slow-check.prompt"}
+			return &DeciderError{Reason: DeciderInvalidPrompt, Field: "slow-check.prompt"}
 		}
 	}
 	return nil
@@ -617,10 +607,9 @@ func validateDeciderChecks(name string, d DeciderConfig) *DeciderError {
 // AutoPolicy describes the effective automatic-decision policy for a matching
 // access entry.
 type AutoPolicy struct {
-	Group   string
-	Rule    string
-	Decider string
-	// MinConfidence is the rule's auto-min-confidence, or 0 when the rule
+	Group string
+	Rule  string
+	// MinConfidence is the rule's decider-min-confidence, or 0 when the rule
 	// leaves the threshold to the decider. A set value is a floor under the
 	// decider's own thresholds.
 	MinConfidence     float64
@@ -657,8 +646,8 @@ func (c *Config) hasAnyRevokePrincipal() bool {
 	return false
 }
 
-// HasAutoPolicy reports whether any access mapping with approvers containing
-// "auto" covers terms.
+// HasAutoPolicy reports whether any access mapping with "decider" among its
+// approvers covers terms.
 func (c *Config) HasAutoPolicy(terms ApprovalPair) bool {
 	if !c.intentsAllowed() {
 		return false
@@ -682,11 +671,10 @@ func (c *Config) AutoPolicyForApprover(terms ApprovalPair, username string, grou
 		if !p.entry.Auto || !c.approverCoversAutoEntry(p.entry, username, groups) || !c.matchesAccess(p, terms) {
 			continue
 		}
-		deciderName, ok := c.resolveDeciderName(p.entry)
-		if !ok {
+		if c.Decider == nil {
 			continue
 		}
-		dCfg := c.Deciders[deciderName]
+		dCfg := *c.Decider
 		var matchedRule string
 		for _, r := range c.rulesForGroup(p.group) {
 			if c.ruleMatches(r, terms) {
@@ -708,7 +696,6 @@ func (c *Config) AutoPolicyForApprover(terms ApprovalPair, username string, grou
 		return AutoPolicy{
 			Group:             p.group,
 			Rule:              matchedRule,
-			Decider:           deciderName,
 			MinConfidence:     minConf,
 			Fallback:          fallback,
 			MaxCallsPerMinute: dCfg.EffectiveMaxCallsPerMinute(),
@@ -753,11 +740,10 @@ func (c *Config) AutoRuleFingerprint(terms ApprovalPair, username string, groups
 		if !p.entry.Auto || !c.approverCoversAutoEntry(p.entry, username, groups) || !c.matchesAccess(p, terms) {
 			continue
 		}
-		deciderName, ok := c.resolveDeciderName(p.entry)
-		if !ok {
+		if c.Decider == nil {
 			continue
 		}
-		dCfg := c.Deciders[deciderName]
+		dCfg := *c.Decider
 		var minConf float64
 		if p.entry.AutoMinConfidence != nil {
 			minConf = *p.entry.AutoMinConfidence
@@ -768,8 +754,8 @@ func (c *Config) AutoRuleFingerprint(terms ApprovalPair, username string, groups
 		}
 		for _, r := range c.rulesForGroup(p.group) {
 			if c.ruleMatches(r, terms) {
-				parts = append(parts, fmt.Sprintf("%q|%q|%q|%q|%q|%q|%s|%q|%q|%q|%s|%s",
-					p.group, r.Raw, deciderName, dCfg.EffectiveFastCheckEndpoint(), dCfg.EffectiveFastCheckModel(), strings.Join(dCfg.AcceptModels, ","), exactFloat(minConf), fallback, dCfg.EffectiveApprovalCache().String(), dCfg.EffectiveDenialCache().String(), dCfg.checksFingerprint(), names))
+				parts = append(parts, fmt.Sprintf("%q|%q|%q|%q|%q|%s|%q|%q|%q|%s|%s",
+					p.group, r.Raw, dCfg.EffectiveFastCheckEndpoint(), dCfg.EffectiveFastCheckModel(), strings.Join(dCfg.AcceptModels, ","), exactFloat(minConf), fallback, dCfg.EffectiveApprovalCache().String(), dCfg.EffectiveDenialCache().String(), dCfg.checksFingerprint(), names))
 			}
 		}
 	}
@@ -781,7 +767,7 @@ func (c *Config) AutoRuleFingerprint(terms ApprovalPair, username string, groups
 }
 
 // AutoCeiling returns the sorted, deduplicated credential rules covered by
-// "auto" access mappings for client.
+// "decider" access mappings for client.
 func (c *Config) AutoCeiling(client string) []RuleSummary {
 	if !c.intentsAllowed() {
 		return nil
@@ -790,7 +776,7 @@ func (c *Config) AutoCeiling(client string) []RuleSummary {
 }
 
 // AutoCeilingForApprover returns the sorted, deduplicated credential rules
-// covered by "auto" access mappings for client that (username, groups) is
+// covered by "decider" access mappings for client that (username, groups) is
 // authorized to activate by approving an intent.
 func (c *Config) AutoCeilingForApprover(client, username string, groups []string) []RuleSummary {
 	if !c.intentsAllowed() {
@@ -944,7 +930,7 @@ func (c *Config) AutoCanAdmitGitPush(client, owner, repo, username string, group
 		if !p.entry.Auto || !c.approverCoversAutoEntry(p.entry, username, groups) {
 			continue
 		}
-		if _, ok := c.resolveDeciderName(p.entry); !ok {
+		if c.Decider == nil {
 			continue
 		}
 		for _, r := range c.rulesForGroup(p.group) {

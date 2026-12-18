@@ -988,10 +988,8 @@ func newConfiguredProxyGateway(t *testing.T, fake *httptest.Server, opts proxyOp
 		return githubpolicy.RepoIdentity{ID: id, DefaultBranch: "main"}, err
 	})}
 	if d := opts.decider; d != nil {
-		cfg.Deciders = map[string]config.DeciderConfig{
-			"fixture": {FastCheck: &config.DeciderFastCheck{Endpoint: d.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("fixture")},
-		}
-		cfg.Access["github-scoped"] = &config.AccessEntry{Auto: true, Decider: "fixture"}
+		cfg.Decider = &config.DeciderConfig{FastCheck: &config.DeciderFastCheck{Endpoint: d.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("fixture")}
+		cfg.Access["github-scoped"] = &config.AccessEntry{Auto: true}
 		options = append(options, credservice.WithDeciderHTTPClient(d.Client()))
 	}
 	svc, err := credservice.NewUnlocked(cfg, logger, options...)

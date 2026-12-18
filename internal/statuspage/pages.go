@@ -206,7 +206,6 @@ type grantAction struct {
 	ApproverName   string
 	AutoApproved   bool
 	AutoIntentID   string
-	AutoDecider    string
 	AutoModel      string
 	AutoConfidence string
 	LastUsedAt     string
@@ -680,7 +679,6 @@ func sameGrantApprover(a, b *grantAction) bool {
 	}
 	return a.AutoApproved == b.AutoApproved &&
 		a.AutoIntentID == b.AutoIntentID &&
-		a.AutoDecider == b.AutoDecider &&
 		a.AutoModel == b.AutoModel &&
 		a.AutoConfidence == b.AutoConfidence &&
 		a.Approver == b.Approver &&
@@ -1316,7 +1314,6 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 				ApproverName:   sess.displayNameFor(grant.ApprovedBy),
 				AutoApproved:   grant.AutoApproved,
 				AutoIntentID:   grant.AutoIntentID,
-				AutoDecider:    grant.AutoDecider,
 				AutoModel:      grant.AutoModel,
 				AutoConfidence: autoConf,
 			}

@@ -1142,7 +1142,6 @@ func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 
 		"deadline":         {},
 		"decided_by":       {},
-		"decider":          {},
 		"decision":         {},
 		"direction":        {},
 		"exit_status":      {},

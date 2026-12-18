@@ -167,7 +167,7 @@ type MissingSignCommitGrantError struct {
 	// the message says to ask the human instead of naming bx add.
 	Refused bool
 	// RequiresIntent is set when sign:commit is reachable only through an
-	// approvers: auto rule and the session has no live approved intent.
+	// approvers: decider rule and the session has no live approved intent.
 	RequiresIntent bool
 }
 
@@ -198,7 +198,7 @@ type MissingSignTagGrantError struct {
 	// the message says to ask the human instead of naming bx add.
 	Refused bool
 	// RequiresIntent is set when sign:tag is reachable only through an
-	// approvers: auto rule and the session has no live approved intent.
+	// approvers: decider rule and the session has no live approved intent.
 	RequiresIntent bool
 }
 

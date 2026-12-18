@@ -85,7 +85,7 @@ type memoryCore struct {
 	cfHandoff         cloudflare.Handoff
 	awsVendor         *aws.Vendor
 	deciderHTTPClient *http.Client
-	deciders          map[string]decider.Decider
+	intentDecider     decider.Decider
 
 	baseCtx    context.Context
 	cancelBase context.CancelFunc
@@ -283,7 +283,6 @@ type grantState struct {
 	approverIssuer        string
 	approverSub           string
 	autoIntentID          string
-	autoDecider           string
 	autoModel             string
 	autoConfidence        *float64
 	pairs                 []grants.Pair
@@ -441,7 +440,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter
 		cf:                cf,
 		awsVendor:         aws.NewVendor(cfg.AWS, providerLog, nowFn),
 		deciderHTTPClient: deciderHTTPClient,
-		deciders:          buildDeciders(cfg, deciderHTTPClient),
+		intentDecider:     buildDecider(cfg, deciderHTTPClient),
 		baseCtx:           baseCtx,
 		cancelBase:        cancel,
 
@@ -1939,7 +1938,6 @@ func grantToView(g *grantState) GrantView {
 		Refreshable:           g.refreshable,
 		AutoApproved:          g.autoApproved,
 		AutoIntentID:          g.autoIntentID,
-		AutoDecider:           g.autoDecider,
 		AutoModel:             g.autoModel,
 		AutoConfidence:        confCopy,
 		SourceIP:              g.awsSourceIP(),

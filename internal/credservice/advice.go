@@ -22,7 +22,7 @@ type PairAdvice struct {
 	// pair: no rule approves it automatically and no approver may approve it.
 	Refused bool
 	// RequiresIntent is set when the pair is reachable only through an
-	// approvers: auto rule (no standing access, no approval-free rule, no
+	// approvers: decider rule (no standing access, no approval-free rule, no
 	// human approver) and the session has no live approved intent covering it.
 	RequiresIntent bool
 	// MaxRedemptions is the redemption budget to request a raw secret

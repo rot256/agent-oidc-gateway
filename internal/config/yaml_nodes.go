@@ -134,13 +134,13 @@ func (e *YAMLKeyStyleError) Error() string {
 }
 
 // renamedFieldKeys is derived from the current YAML schema. AccessEntry
-// decodes max-redemptions, auto-min-confidence, and auto-fallback itself, so
+// decodes max-redemptions, decider-min-confidence, and decider-fallback itself, so
 // it has no struct tags for those fields.
 var renamedFieldKeys = func() map[string]struct{} {
 	keys := map[string]struct{}{
-		"max-redemptions":     {},
-		"auto-min-confidence": {},
-		"auto-fallback":       {},
+		"max-redemptions":      {},
+		accessKeyMinConfidence: {},
+		accessKeyFallback:      {},
 	}
 	collectHyphenatedFields(reflect.TypeFor[Config](), keys)
 	return keys
@@ -179,7 +179,7 @@ func configFieldMap(path []yamlPathSegment) bool {
 	switch len(path) {
 	case 1:
 		switch root {
-		case "access", "boxes", "capabilities", "clients", "credential-groups", "deciders", "secrets":
+		case "access", "boxes", "capabilities", "clients", "credential-groups", "secrets":
 			return false
 		}
 	case 2:

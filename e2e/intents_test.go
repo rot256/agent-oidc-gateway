@@ -127,18 +127,17 @@ func TestIntegrationIntentAutoDecisionWorkflow(t *testing.T) {
 	recipient := identity.Recipient().String()
 
 	plain := f.yaml(issuer, "gateway-enrollment", "groups", "idp:ops", "", ca, enrolled.Token, "")
-	deciderYAML := fmt.Sprintf(`deciders:
-  luna-e2e:
-    fast-check:
-      endpoint: %q
-      model: gpt-6-luna
-    api-key: e2e-luna-secret
+	deciderYAML := fmt.Sprintf(`decider:
+  fast-check:
+    endpoint: %q
+    model: gpt-6-luna
+  api-key: e2e-luna-secret
 access:
 `, deciderEndpoint)
 	plain = strings.Replace(plain, "access:\n", deciderYAML, 1)
 	plain = strings.Replace(plain,
 		`  review-access: ["idp:ops"]`,
-		`  review-access: {approvers: ["idp:ops", "auto"], decider: luna-e2e, auto-min-confidence: 0.85}`,
+		`  review-access: {approvers: ["idp:ops", "decider"], decider-min-confidence: 0.85}`,
 		1,
 	)
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
@@ -294,7 +293,7 @@ access:
 }
 
 // TestIntegrationIntentAutoDecisionSigning verifies end-to-end that `bx git commit -S`
-// and `bx git tag -s` with `user.signingKey = bx:baxter` and `approvers: auto`-only
+// and `bx git tag -s` with `user.signingKey = bx:baxter` and `approvers: decider`-only
 // sign:commit / sign:tag rules fail closed with an intent hint before an intent is
 // approved, and automatically decide and sign without a prior `bx add` once an
 // intent is approved.
@@ -366,12 +365,11 @@ idp:
   groups-scope: groups
   username-claim: preferred_username
   username-claim-unique: true
-deciders:
-  luna-e2e:
-    fast-check:
-      endpoint: %q
-      model: gpt-6-luna
-    api-key: e2e-luna-secret
+decider:
+  fast-check:
+    endpoint: %q
+    model: gpt-6-luna
+  api-key: e2e-luna-secret
 credential-groups:
   auto-sign:
     - "sign:commit"
@@ -380,9 +378,8 @@ access:
   "gateway:sessions": ["idp:ops"]
   "gateway:revoke": ["idp:ops"]
   auto-sign:
-    approvers: auto
-    decider: luna-e2e
-    auto-min-confidence: 0.85
+    approvers: decider
+    decider-min-confidence: 0.85
 # baxter-bootstrap
 unlock: ["idp:ops"]
 clients:
@@ -451,7 +448,7 @@ clients:
 		t.Fatalf("deciderCalls before intent = %d, want 0", deciderCalls.Load())
 	}
 
-	// 2. Submit and approve an intent (idp:ops holds gateway:revoke, activating approvers: auto-only).
+	// 2. Submit and approve an intent (idp:ops holds gateway:revoke, activating approvers: decider-only).
 	intentRes := runGW(wsDir, nil, "intent", "--lifetime", "2h", "Sign release commit and tag")
 	if intentRes.code != 10 {
 		t.Fatalf("bx intent: %+v", intentRes)
@@ -569,12 +566,11 @@ idp:
   groups-scope: groups
   username-claim: preferred_username
   username-claim-unique: true
-deciders:
-  luna-e2e:
-    fast-check:
-      endpoint: %q
-      model: gpt-6-luna
-    api-key: e2e-luna-secret
+decider:
+  fast-check:
+    endpoint: %q
+    model: gpt-6-luna
+  api-key: e2e-luna-secret
 credential-groups:
   auto-stored:
     - "token:redeem"
@@ -583,9 +579,8 @@ access:
   "gateway:sessions": ["idp:ops"]
   "gateway:revoke": ["idp:ops"]
   auto-stored:
-    approvers: ["idp:ops", "auto"]
-    decider: luna-e2e
-    auto-min-confidence: 0.85
+    approvers: ["idp:ops", "decider"]
+    decider-min-confidence: 0.85
 # baxter-bootstrap
 unlock: ["idp:ops"]
 clients:
