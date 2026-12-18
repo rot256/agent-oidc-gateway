@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
@@ -253,13 +252,13 @@ func (m *Manager) initEnrollment(bootstrapCACert *x509.Certificate) {
 			m.audit.drain,
 		),
 		enroll.WithClock(m.opts.now),
-		enroll.WithRenewalGate(func(p agentpki.SealedPrincipal, leaf *x509.Certificate, commit func() (time.Time, *enroll.APIError)) (*enroll.APIError, func()) {
+		enroll.WithRenewalGate(func(peer enroll.Peer, commit func() (time.Time, *enroll.APIError)) (*enroll.APIError, func()) {
 			// Activation publishes the core under the same enrollment lock.
 			c := m.core
 			c.mu.Lock()
 			now, err := commit()
 			if err == nil {
-				c.observeLeafLocked(p, leaf.NotBefore, leaf.NotAfter, now)
+				c.observeRotationLocked(peer, now)
 			}
 			hasAudit := c.enqueuePendingAuditLocked()
 			c.mu.Unlock()

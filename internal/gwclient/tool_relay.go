@@ -33,7 +33,7 @@ type toolRoute struct {
 	local, remote secret.String
 }
 
-func (p *ToolRelay) Active() bool { return p.endpoint != nil }
+func (p *ToolRelay) Active() bool { return p != nil && p.endpoint != nil }
 
 func (p *ToolRelay) ChildFiles() []*os.File {
 	if !p.Active() {

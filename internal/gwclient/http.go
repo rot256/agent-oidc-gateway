@@ -39,9 +39,9 @@ func postEnrollCheck(ctx context.Context, client *http.Client, origin, bearerTok
 	return resp, nil
 }
 
-func postRenew(ctx context.Context, client *http.Client, origin string) (enrollproto.RenewResponse, error) {
+func postRenew(ctx context.Context, client *http.Client, origin string, csr []byte) (enrollproto.RenewResponse, error) {
 	var resp enrollproto.RenewResponse
-	if err := doJSONPost(ctx, client, origin+enrollproto.RouteRenew, "", enrollproto.RenewRequest{}, &resp); err != nil {
+	if err := doJSONPost(ctx, client, origin+enrollproto.RouteRenew, "", enrollproto.RenewRequest{CSR: string(csr)}, &resp); err != nil {
 		return enrollproto.RenewResponse{}, err
 	}
 	return resp, nil

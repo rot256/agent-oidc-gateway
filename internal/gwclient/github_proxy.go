@@ -81,9 +81,13 @@ func StartNativeGitHubProxy(ctx context.Context, opts SessionOptions, scopedRead
 			return nil, err
 		}
 		relay := session.githubRelay(scopedReads)
-		timer := time.AfterFunc(time.Until(session.generation().NotAfter), cancel)
+		// An active command follows rotations up to the local proxy's
+		// own deadline. A standalone session has only its initial leaf.
+		if session.rotation == nil {
+			timer := time.AfterFunc(time.Until(session.generation().NotAfter), cancel)
+			context.AfterFunc(ctx, func() { timer.Stop() })
+		}
 		context.AfterFunc(ctx, func() {
-			timer.Stop()
 			_ = session.Close()
 		})
 		return relay, nil

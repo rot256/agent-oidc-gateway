@@ -37,9 +37,12 @@ holds none. `bx` does not write `.gitignore` files or check Git tracking, so sta
 committed, and it shows up as untracked in `git status`. Sandboxed or shared
 setups should set `BX_DIR` to a private directory outside the workspace.
 
-On subsequent commands, `bx` authenticates with mutual TLS and renews the leaf
-certificate automatically on demand up to `enrollment_expires_at` (shown by
-`bx caps --full` and `bx status`). Renewal keeps the same name, key, and active grants.
+On subsequent commands, `bx` authenticates with mutual TLS. After 15 minutes,
+a running command or the next command that uses the identity rotates the key
+and renews the certificate. The agent keeps its name, grants and intent.
+Certificates last six hours by default. Between commands no timer runs.
+Renewal cannot extend the enrollment past `enrollment_expires_at`, shown
+by `bx caps --full` and `bx status`.
 
 `bx` never replaces an identity Baxter still accepts. Running `bx init`
 again then reports the existing name (`status: unchanged`) and changes
@@ -49,7 +52,7 @@ When Baxter rejects the identity (its enrollment expired, its client was
 cut off or removed, its certificate expired, or the client CA was rotated),
 `bx init` replaces it with a new identity and a new name, and prints
 `bx: Baxter no longer accepts <old> (<reason>); enrolled as <new>`. A
-command that finds its certificate expired, or whose daily renewal is refused,
+command that finds its certificate expired, or whose renewal is refused,
 does the same on its own when a bootstrap token is set. A rejection the
 Baxter reports in answer to a later request ends that command with an error
 that says to run `bx init`. `bx git`, `bx aws`, and `bx run aws` enroll before git or the AWS CLI starts,
@@ -91,7 +94,10 @@ certificate:
    name.)
 3. Save the returned `certificate` with its private key and present them via
    client TLS on subsequent `/gw/v1/*` requests without the bootstrap token.
-4. Send `POST /gw/v1/renew` with the current client certificate and `{}` before
-   `not_after`. If `renewed` is true, replace the leaf certificate.
-   `GET /gw/v1/capabilities` reports `not_before`, `not_after`, and
-   `enrollment_expires_at`; renewal cannot extend `enrollment_expires_at`.
+4. Before `not_after`, generate a fresh ML-DSA-65 key and sign a new CSR.
+   Send `POST /gw/v1/renew` with the current client certificate and
+   `{"csr":"<PEM CSR>"}`. If `renewed` is true, save the replacement key
+   and certificate together before using them. The first authenticated
+   request with the new pair retires the old key.
+5. Use `GET /gw/v1/capabilities` with the new pair to confirm the rotation
+   and read `not_before`, `not_after` and `enrollment_expires_at`.

@@ -219,6 +219,8 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) exitCod
 			fmt.Fprintln(opts.stderr, "bx: unknown command; run \"bx --help\" for usage")
 			return exitUsage
 		}
+		ctx, stop := gwclient.WithCommandRotation(ctx)
+		defer stop()
 		return cmd.run(ctx, args[1:], opts)
 	}
 }

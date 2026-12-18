@@ -1050,6 +1050,9 @@ func TestEnrollmentEntryBytesAccuracy(t *testing.T) {
 		IssuerSPKI:         "sha256:" + strings.Repeat("c", 64),
 	}
 	withEnr.Enrollments["app-2"] = EnrollmentRecord{
+		Parent:             "app",
+		PrincipalID:        "sha256:" + strings.Repeat("a", 64),
+		PendingSPKI:        "sha256:" + strings.Repeat("c", 64),
 		Client:             "client-a",
 		EnrolledAtUnixNano: -123456789,
 		NonceHex:           strings.Repeat("d", 32),
