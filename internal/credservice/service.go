@@ -480,6 +480,8 @@ const (
 	auditInfo auditLevel = iota
 	auditWarn
 	auditError
+	// auditDebug entries are written only when the log level is debug.
+	auditDebug
 
 	defaultAuditQueueCap     = 65536
 	defaultAuditDrainBatch   = 64
@@ -492,6 +494,8 @@ func auditLevelFromSlog(level slog.Level) auditLevel {
 		return auditError
 	case level >= slog.LevelWarn:
 		return auditWarn
+	case level < slog.LevelInfo:
+		return auditDebug
 	default:
 		return auditInfo
 	}
@@ -503,6 +507,8 @@ func (l auditLevel) slogLevel() slog.Level {
 		return slog.LevelError
 	case auditWarn:
 		return slog.LevelWarn
+	case auditDebug:
+		return slog.LevelDebug
 	default:
 		return slog.LevelInfo
 	}
@@ -647,6 +653,12 @@ func (e *auditEmitter) setCap(cap int) {
 		e.head = 0
 	}
 	e.mu.Unlock()
+}
+
+// debugEnabled reports whether debug entries are written, so callers can skip
+// building them otherwise.
+func (e *auditEmitter) debugEnabled() bool {
+	return e.log.Enabled(slog.LevelDebug)
 }
 
 func (e *auditEmitter) asyncLogger() *auditlog.Logger {
@@ -891,6 +903,10 @@ func (e *auditEmitter) close(ctx context.Context, deadline time.Time, unfinished
 
 func (c *memoryCore) queueInfoLocked(event string, args ...any) {
 	c.pendingAudit = append(c.pendingAudit, deferredAudit{level: auditInfo, event: event, args: args})
+}
+
+func (c *memoryCore) queueDebugLocked(event string, args ...any) {
+	c.pendingAudit = append(c.pendingAudit, deferredAudit{level: auditDebug, event: event, args: args})
 }
 
 func (c *memoryCore) queueWarnLocked(event string, args ...any) {

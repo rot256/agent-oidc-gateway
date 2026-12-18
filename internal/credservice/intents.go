@@ -19,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
+	"github.com/rot256/agent-oidc-gateway/internal/logtext"
 )
 
 const (
@@ -26,6 +27,10 @@ const (
 
 	// MaxIntentBytes bounds the UTF-8 byte length of an agent intent document.
 	MaxIntentBytes = 16 << 10
+	// maxLoggedIntentBytes bounds the logged form of an intent text. Escaping
+	// expands a byte at most fivefold (a newline is logged as \x0a, itself
+	// escaped in JSON), so every accepted intent is logged whole.
+	maxLoggedIntentBytes = 5 * MaxIntentBytes
 	// DefaultIntentLifetime is the lifetime of an approved intent when omitted.
 	DefaultIntentLifetime = 4 * time.Hour
 	// MaxActiveIntentsPerIdentity is the maximum number of live approved
@@ -281,6 +286,14 @@ type pendingIntent struct {
 	replacesText     string
 	spec             pairGrantSpec
 	ceiling          []config.RuleSummary
+}
+
+// submittedIntentLogArgs returns the audit fields recording a newly submitted
+// intent: its ID and the agent's own text. The text is logged once, when it
+// is submitted, so declined and expired intents are recorded too. Escaping
+// keeps it on one line: a newline is logged as \x0a and a backslash doubled.
+func submittedIntentLogArgs(it *pendingIntent) []any {
+	return []any{"intent", it.intentID, "intent_text", logtext.EscapeHashed(it.text, maxLoggedIntentBytes)}
 }
 
 type intentState struct {
@@ -1326,6 +1339,55 @@ func (c *memoryCore) auditAutoDecisionLocked(sessionID, client, intentID, permis
 	c.queueInfoLocked("auto_decision", args...)
 }
 
+// auditDecisionDetailLocked records, at debug level, everything a decider call
+// was asked and answered: the request as the decider saw it, its choice,
+// confidence, probabilities and injection score, and the gate in force. With
+// the intent text logged when the intent was submitted, these entries are
+// enough to replay real decisions against another decider or prompt. The
+// intent is referenced by ID and not repeated.
+func (c *memoryCore) auditDecisionDetailLocked(sessionID, client, intentID string, pol config.AutoPolicy, label AutoDecisionLabel, request decider.RequestInfo, res decider.Result) {
+	if !c.audit.debugEnabled() {
+		return
+	}
+	requestJSON, err := logtext.JSON(request)
+	if err != nil {
+		return
+	}
+	minConfidence := pol.MinConfidence
+	if minConfidence <= 0 || minConfidence > 1 {
+		minConfidence = config.DefaultAutoMinConfidence
+	}
+	args := []any{
+		"session", sessionID,
+		"client", client,
+		"intent", intentID,
+		"decider", pol.Decider,
+		"decision", string(label),
+		"decider_request", requestJSON,
+		"approved", res.Approved,
+		"min_confidence", minConfidence,
+		"injection_probability", res.InjectionProbability,
+	}
+	if res.Choice != "" {
+		args = append(args, "choice", string(res.Choice))
+	}
+	if res.Confidence != nil {
+		args = append(args, "confidence", *res.Confidence)
+	}
+	if len(res.Probabilities) > 0 {
+		if probabilities, err := logtext.JSON(res.Probabilities); err == nil {
+			args = append(args, "probabilities", probabilities)
+		}
+	}
+	if res.Model != "" {
+		args = append(args, "model", res.Model)
+	}
+	if res.Reason != "" {
+		args = append(args, "reason", string(res.Reason))
+	}
+	c.queueDebugLocked("auto_decision_detail", args...)
+}
+
 func classifyDecisionAuditLabel(res decider.Result, err error) AutoDecisionLabel {
 	if err != nil {
 		var ce *decider.CallError
@@ -1655,6 +1717,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 			auditFallback = ""
 		}
 		c.auditAutoDecisionLocked(sessionID, sessionClient, intentID, pair.Permission, pair.Target.String(), pol.Decider, DecidedByDecider, label, details, auditFallback)
+		c.auditDecisionDetailLocked(sessionID, sessionClient, intentID, pol, label, input.Request, res)
 
 		if cfg != c.cfg {
 			releaseFlight()

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	stdlog "log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -255,6 +256,7 @@ func main() {
 
 	var (
 		showVersion    = flag.Bool("version", false, "print Baxter version and exit")
+		verbose        = flag.Bool("verbose", false, "also log debug entries: the full request and answers of every automatic decision")
 		configPath     = flag.String("config", "", "path to SOPS-encrypted Baxter YAML config (required)")
 		allowedTypes   = flag.String("allowed-key-types", "age", "comma-separated allowed SOPS key types")
 		allowedRecips  = flag.String("allowed-recipients", "", "comma-separated allowed SOPS recipients (required)")
@@ -300,7 +302,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	log := auditlog.New(os.Stderr, 200)
+	logLevel := slog.LevelInfo
+	if *verbose {
+		logLevel = slog.LevelDebug
+	}
+	log := auditlog.New(os.Stderr, 200, auditlog.WithLevel(logLevel))
 
 	gw, err := startGateway(gatewayOptions{
 		rawYAML:                  rawYAML,

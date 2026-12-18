@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"reflect"
 	"strings"
@@ -313,4 +314,19 @@ func TestClassifyAndLogTLSHandshakeError(t *testing.T) {
 
 	var nilLogger *Logger
 	nilLogger.LogTLSHandshakeError("agent", io.EOF)
+}
+
+func TestAuditLog_LevelDropsDebugUnlessEnabled(t *testing.T) {
+	var quiet, verbose bytes.Buffer
+	if l := New(&quiet, 10); l.Enabled(slog.LevelDebug) {
+		t.Fatal("debug enabled by default")
+	} else if err := l.Emit(slog.LevelDebug, "detail", "k", "v"); err != nil || quiet.Len() != 0 {
+		t.Fatalf("default logger wrote a debug entry: %q err=%v", quiet.String(), err)
+	} else if err := l.Emit(slog.LevelInfo, "event"); err != nil || !strings.Contains(quiet.String(), `"msg":"event"`) {
+		t.Fatalf("default logger dropped an info entry: %q err=%v", quiet.String(), err)
+	}
+	l := New(&verbose, 10, WithLevel(slog.LevelDebug))
+	if err := l.Emit(slog.LevelDebug, "detail", "k", "v"); err != nil || !strings.Contains(verbose.String(), `"msg":"detail"`) {
+		t.Fatalf("debug logger did not write the debug entry: %q err=%v", verbose.String(), err)
+	}
 }
