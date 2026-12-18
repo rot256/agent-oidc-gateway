@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/zksecurity/baxter/internal/config"
 )
 
 func TestScopeLabelsIndependentOfGrants(t *testing.T) {

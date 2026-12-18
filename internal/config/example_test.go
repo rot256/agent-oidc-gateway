@@ -15,14 +15,14 @@ import (
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/examplegateway"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/auditlog/logpolicy"
+	"github.com/zksecurity/baxter/internal/aws"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/sshgw/sshpolicy"
+	"github.com/zksecurity/baxter/internal/testfixture/agekey"
+	"github.com/zksecurity/baxter/internal/testfixture/examplegateway"
+	"github.com/zksecurity/baxter/internal/tokenproxy/secretpolicy"
 )
 
 func loadFilledExampleGatewayYAML(t *testing.T) []byte {

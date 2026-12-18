@@ -29,7 +29,7 @@ import (
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/zksecurity/baxter/internal/secret"
 )
 
 type fakeOIDC struct {

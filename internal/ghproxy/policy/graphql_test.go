@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
 )
 
 func TestGraphQLReadRegistration(t *testing.T) {

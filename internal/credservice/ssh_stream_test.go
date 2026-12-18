@@ -8,7 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
+	"github.com/zksecurity/baxter/internal/gwcompat"
 )
 
 func openTestStream(t *testing.T, id Identity) (*SSHSession, error) {

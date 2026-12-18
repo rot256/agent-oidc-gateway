@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/zksecurity/baxter/internal/credservice"
 )
 
 // TestSkillRefusalFields checks that every field Baxter sends in a

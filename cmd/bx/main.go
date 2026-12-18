@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/buildinfo"
+	"github.com/zksecurity/baxter/internal/gwclient"
 	"golang.org/x/term"
 )
 

@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"github.com/zksecurity/baxter/internal/config/cfgval"
 )
 
 var (

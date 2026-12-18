@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
-	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
+	"github.com/zksecurity/baxter/internal/sshgw"
+	"github.com/zksecurity/baxter/internal/sshwire"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/testfixture/quictest"
 )
 
 type echoGit struct{ starts chan sshgw.GitExecRequest }

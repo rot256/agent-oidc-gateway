@@ -16,17 +16,17 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/cloudflare"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/hcloudproxy/hetznerpolicy"
+	"github.com/zksecurity/baxter/internal/secret"
+	cffake "github.com/zksecurity/baxter/internal/testfixture/cloudflare"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
 )
 
 const autoRequestBody = `{"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}],"defaults":{"lifetime":"default"}}`

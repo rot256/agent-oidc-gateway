@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/grants/grantval"
 )
 
 func TestScopedProjectionPinsRootAndFiltersRelatedIssues(t *testing.T) {

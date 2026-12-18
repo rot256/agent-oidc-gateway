@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/zksecurity/baxter/internal/secret"
 )
 
 func makeMapGetenv(m map[string]string) GetenvFunc {

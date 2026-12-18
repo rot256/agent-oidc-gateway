@@ -21,8 +21,8 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/tlsutil"
 )
 
 const (

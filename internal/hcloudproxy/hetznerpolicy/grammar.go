@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/zksecurity/baxter/internal/grants/grantval"
 )
 
 // Hetzner Cloud (hcloud:*) and Hetzner Storage Box (hetzner:storage:*)

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/policy"
+	"github.com/zksecurity/baxter/internal/ghproxy/policy"
 )
 
 // Both the native oracle and the live canary run this scenario with the same

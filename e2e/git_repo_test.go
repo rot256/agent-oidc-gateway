@@ -19,10 +19,10 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/testfixture/agekey"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
 )
 
 // repoGateway is a real Baxter process in front of a fake GitHub that

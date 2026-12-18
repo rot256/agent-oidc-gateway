@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/agentpki"
 )
 
 // AgentTLSOptions configures the agent-facing QUIC listener.

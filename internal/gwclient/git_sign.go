@@ -19,10 +19,10 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
 
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/gitident"
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/gitident"
+	"github.com/zksecurity/baxter/internal/grants/grantval"
+	"github.com/zksecurity/baxter/internal/sshgw/sshpolicy"
 )
 
 const (

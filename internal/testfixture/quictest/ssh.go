@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"github.com/quic-go/quic-go"
-	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/sshwire"
+	"github.com/zksecurity/baxter/internal/tlsutil"
 )
 
 // SSH runs an SSH relay on the production QUIC endpoint. Each call opens

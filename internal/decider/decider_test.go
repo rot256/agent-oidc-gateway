@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/decider"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/decider"
+	"github.com/zksecurity/baxter/internal/secret"
 )
 
 // sampleInput is a push to the agent's own branch of a repository the intent

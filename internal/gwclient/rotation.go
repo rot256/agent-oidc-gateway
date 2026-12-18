@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/tlsutil"
 )
 
 // A command owns at most one renewal timer. It stays bound to the workspace,

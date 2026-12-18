@@ -14,21 +14,21 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
-	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
+	"github.com/zksecurity/baxter/internal/aws"
+	"github.com/zksecurity/baxter/internal/cloudflare"
+	"github.com/zksecurity/baxter/internal/grants"
+	cffake "github.com/zksecurity/baxter/internal/testfixture/cloudflare"
 
 	"filippo.io/age"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/config/cfgval"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/testfixture/agekey"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
+	"github.com/zksecurity/baxter/internal/tokenproxy/secretpolicy"
 )
 
 type observedIdentity struct {

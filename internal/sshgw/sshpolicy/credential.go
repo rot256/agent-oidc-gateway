@@ -5,7 +5,7 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/zksecurity/baxter/internal/secret"
 )
 
 // ErrBoxNotFound indicates the requested SSH box or account is not configured.

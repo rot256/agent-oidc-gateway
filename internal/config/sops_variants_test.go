@@ -16,7 +16,7 @@ import (
 	"github.com/getsops/sops/v3/keyservice"
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
 
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
+	"github.com/zksecurity/baxter/internal/testfixture/agekey"
 )
 
 func encryptWithMetadata(t *testing.T, plainYAML []byte, recipient string, meta sops.Metadata) []byte {

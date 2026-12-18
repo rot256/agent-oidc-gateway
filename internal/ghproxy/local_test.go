@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/ghproxy/wire"
 )
 
 func TestInvocationConnectBoundaries(t *testing.T) {

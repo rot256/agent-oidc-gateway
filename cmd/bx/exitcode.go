@@ -3,7 +3,7 @@ package main
 import (
 	"syscall"
 
-	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
+	"github.com/zksecurity/baxter/internal/sshwire"
 )
 
 // exitCode is a process exit status produced by bx or propagated from a

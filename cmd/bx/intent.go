@@ -10,8 +10,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
-	"github.com/rot256/agent-oidc-gateway/internal/termtext"
+	"github.com/zksecurity/baxter/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/termtext"
 )
 
 func isInteractiveTerminal(r io.Reader) bool {

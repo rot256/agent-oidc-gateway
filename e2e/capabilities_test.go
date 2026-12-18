@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/testfixture/agekey"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
 )
 
 func TestIntegrationCapabilitiesAndPerClientPolicy(t *testing.T) {

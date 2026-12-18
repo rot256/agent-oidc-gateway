@@ -11,14 +11,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/credservice"
+	api "github.com/zksecurity/baxter/internal/github/githubapi"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
 )
 
 // A GitHub operation without its grant names the missing pair as the agent

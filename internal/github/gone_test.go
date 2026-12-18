@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"testing"
 
-	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	api "github.com/zksecurity/baxter/internal/github/githubapi"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
 )
 
 // upstream_gone is for logs past their retention period (a log download

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/agentpki"
 )
 
 func stripSampleClients(base string) string {

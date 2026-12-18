@@ -15,15 +15,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/decider"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/policy"
-	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
-	"github.com/rot256/agent-oidc-gateway/internal/logtext"
-	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
+	"github.com/zksecurity/baxter/internal/credservice"
+	"github.com/zksecurity/baxter/internal/decider"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/ghproxy/policy"
+	"github.com/zksecurity/baxter/internal/ghproxy/wire"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/gwcompat"
+	"github.com/zksecurity/baxter/internal/logtext"
+	"github.com/zksecurity/baxter/internal/strictjson"
 )
 
 const (

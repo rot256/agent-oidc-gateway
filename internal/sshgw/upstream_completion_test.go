@@ -9,8 +9,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/relaygrid"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
+	"github.com/zksecurity/baxter/internal/testfixture/relaygrid"
+	"github.com/zksecurity/baxter/internal/testfixture/sshtest"
 )
 
 // TestConfirmUpstreamAlive covers the keepalive barrier's outcomes on a

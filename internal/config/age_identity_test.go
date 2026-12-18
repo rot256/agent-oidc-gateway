@@ -9,8 +9,8 @@ import (
 
 	"filippo.io/age/armor"
 
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/testfixture/agekey"
 )
 
 func TestEncryptedAgeIdentity(t *testing.T) {

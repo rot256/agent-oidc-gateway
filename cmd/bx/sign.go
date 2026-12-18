@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/gwclient"
 )
 
 func runSignHelper(ctx context.Context, args []string, stderr io.Writer) exitCode {

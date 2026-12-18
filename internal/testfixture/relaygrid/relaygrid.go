@@ -48,7 +48,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
+	"github.com/zksecurity/baxter/internal/testfixture/sshtest"
 )
 
 // Event is one thing the scripted upstream sends.

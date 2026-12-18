@@ -101,7 +101,7 @@ mkdir -p "$out_dir"
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 
-ldflags="-s -w -X github.com/rot256/agent-oidc-gateway/internal/buildinfo.releaseVersion=${tag}"
+ldflags="-s -w -X github.com/zksecurity/baxter/internal/buildinfo.releaseVersion=${tag}"
 cli_bin="${stage}/bx"
 cli_tgz="${out_dir}/bx_${tag}_linux_${arch}.tar.gz"
 

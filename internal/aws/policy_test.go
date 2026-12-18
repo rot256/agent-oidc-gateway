@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/auditlog"
 )
 
 // grant-controlled target strings cannot carry IAM wildcards, policy

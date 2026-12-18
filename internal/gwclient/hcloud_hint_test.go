@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/zksecurity/baxter/internal/hcloudproxy/hetznerpolicy"
 )
 
 // The hint for a missing Hetzner grant is the same quoted command as every

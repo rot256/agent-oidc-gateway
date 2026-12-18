@@ -11,7 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/zksecurity/baxter/internal/aws"
 )
 
 const (

@@ -13,8 +13,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/sshgw/sshpolicy"
 )
 
 func makeTestSSHKeyPEM(t *testing.T) (string, ssh.Signer, string) {

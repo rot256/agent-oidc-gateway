@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/tlsutil"
 )
 
 func TestFormatClientErrorSentinelDoesNotLeakWrappedChain(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"github.com/zksecurity/baxter/internal/config/cfgval"
 )
 
 // credentialUsage is observational only. Backend work can finish outside the

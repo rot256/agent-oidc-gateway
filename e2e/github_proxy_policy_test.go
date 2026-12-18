@@ -15,12 +15,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/ghproxy"
-	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/policy"
-	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/vektah/gqlparser/v2/ast"
 	"github.com/vektah/gqlparser/v2/parser"
+	"github.com/zksecurity/baxter/internal/ghproxy"
+	"github.com/zksecurity/baxter/internal/ghproxy/policy"
+	"github.com/zksecurity/baxter/internal/ghproxy/wire"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
 )
 
 func TestNativeGitHubReadPolicyParity(t *testing.T) {

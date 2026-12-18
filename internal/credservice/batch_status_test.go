@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
+	"github.com/zksecurity/baxter/internal/errcode"
 )
 
 // A rejected bx add answers with its most actionable refusal: invalid

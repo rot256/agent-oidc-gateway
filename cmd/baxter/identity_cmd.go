@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/namestore"
 )
 
 func runIdentitySubcommand(subcmd string, args []string, stdout, stderr io.Writer) int {

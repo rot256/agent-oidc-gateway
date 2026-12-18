@@ -1,4 +1,4 @@
-module github.com/rot256/agent-oidc-gateway
+module github.com/zksecurity/baxter
 
 go 1.27.5
 

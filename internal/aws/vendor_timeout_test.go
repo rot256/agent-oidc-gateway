@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	stsfake "github.com/rot256/agent-oidc-gateway/internal/testfixture/sts"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/secret"
+	stsfake "github.com/zksecurity/baxter/internal/testfixture/sts"
 )
 
 func TestAWSVendTimeoutBackoffAndCancellation(t *testing.T) {

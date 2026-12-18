@@ -12,7 +12,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
+	"github.com/zksecurity/baxter/internal/buildinfo"
 	"golang.org/x/mod/semver"
 )
 

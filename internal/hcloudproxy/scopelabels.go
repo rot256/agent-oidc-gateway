@@ -3,14 +3,14 @@ package hcloudproxy
 import (
 	"context"
 	"fmt"
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/auditlog"
 	"net/http"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/zksecurity/baxter/internal/grants"
 )
 
 type bodyLabels struct {

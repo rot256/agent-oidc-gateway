@@ -8,7 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+	"github.com/zksecurity/baxter/internal/github/githubapi"
 )
 
 // MaxListPageSize is the per-request maximum limit supported by Baxter list routes.

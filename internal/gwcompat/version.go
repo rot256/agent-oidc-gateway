@@ -9,8 +9,8 @@ import (
 
 	"golang.org/x/mod/semver"
 
-	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
+	"github.com/zksecurity/baxter/internal/buildinfo"
+	"github.com/zksecurity/baxter/internal/errcode"
 )
 
 // v0.6.0 is the first release with the QUIC agent transport.

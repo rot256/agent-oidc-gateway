@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/gitgw"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
 )
 
 // newGitHandler builds the stateless git-over-SSH relay handler that startSSH

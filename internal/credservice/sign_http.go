@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/sshgw/sshpolicy"
 )
 
 // GuardDelivery can interrupt this response without taking down unrelated

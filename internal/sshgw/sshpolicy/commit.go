@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/rot256/agent-oidc-gateway/internal/gitident"
+	"github.com/zksecurity/baxter/internal/gitident"
 )
 
 // ValidateCommitStructure verifies that payload is within MaxSignPayloadBytes

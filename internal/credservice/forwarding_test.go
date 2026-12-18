@@ -6,7 +6,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/zksecurity/baxter/internal/config"
 )
 
 func TestTimingForwardingUsePinsGrantAndActivity(t *testing.T) {

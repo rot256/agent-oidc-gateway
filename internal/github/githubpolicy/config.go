@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
-	"github.com/rot256/agent-oidc-gateway/internal/gitident"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/zksecurity/baxter/internal/config/cfgval"
+	"github.com/zksecurity/baxter/internal/gitident"
+	"github.com/zksecurity/baxter/internal/secret"
 )
 
 // DefaultGitHubAPIBaseURL is the default GitHub REST API origin (§6).

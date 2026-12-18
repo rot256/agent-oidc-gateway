@@ -3,7 +3,7 @@ package credservice
 import (
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
 )
 
 func TestAgentOriginReloadPreservesActiveStream(t *testing.T) {

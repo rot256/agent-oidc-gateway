@@ -10,7 +10,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
+	"github.com/zksecurity/baxter/internal/sshwire"
 )
 
 // UpstreamKeepaliveTimeout bounds the wait for the reply to the keepalive
