@@ -85,7 +85,7 @@ bx rm --all                   # release every grant
   a bearer from `bx run` or `bx hcloud` uses it; `limit_reached` only when all 512 are in
   use).
 - **Intents (optional):** when the operator configures automatic decision rules
-  (`approvers` containing `auto`), include a task intent in `bx add` via
+  (`approvers` containing `decider`), include a task intent in `bx add` via
   `--intent "<text>"` or `--intent-file <file|->` (alone or alongside concrete
   pairs), or use `bx intent "<text>"` (shorthand for an intent-only request, or
   a UTF-8 document on stdin up to 16 KiB, plain text without hidden/control
@@ -180,7 +180,7 @@ Retry the operation once the grant is available. The command carries the
 terms the pair needs, including `--source-ip '<ip>'` for AWS and
 `--max-redemptions <n>` for a raw secret whose access rule sets a
 redemption cap (`<n>` is that cap). When a pair is reachable only through an
-`approvers: auto` rule and no approved intent covers it (`requires_intent` in
+`approvers: decider` rule and no approved intent covers it (`requires_intent` in
 `need`), the message says
 `submit an intent with bx intent "...", wait for approval with bx wait, then retry the operation`. When policy would refuse that pair
 (`refused` in `need`), there is no `bx add` command: the message says

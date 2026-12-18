@@ -385,7 +385,7 @@ journalctl -u baxter.service -f
 | Baxter | AWS STS | TCP `443` (HTTPS) | `AssumeRole` and `GetScopedCredentials` vending |
 | Baxter | Cloudflare API | TCP `443` (HTTPS) | Per-grant token minting and cleanup |
 | Baxter | Hetzner API | TCP `443` (HTTPS) | Proxied Hetzner Cloud/Storage operations |
-| Baxter | Configured `deciders.*.endpoint` (defaults: `api.typesafe.ai`, `api.openai.com`) | TCP `443` (HTTPS) | Automatic decisions for rules whose `approvers` include `auto` |
+| Baxter | Configured `decider.fast-check.endpoint` and `decider.slow-check.endpoint` (default: `api.openai.com`) | TCP `443` (HTTPS) | Automatic decisions for rules whose `approvers` include `decider` |
 | Baxter | Configured `secrets.*.destinations` | TCP `443` (HTTPS) | Forwarded secret requests (`/fwd/`) |
 | Baxter | Configured `boxes.*.host` | TCP `22` (or configured `port`, SSH) | SSH commands, shells and SFTP |
 
@@ -485,7 +485,7 @@ published release.
    if overriding discovery. A renamed `.gw` directory cannot be reused.
    Use `bx caps` to check standing access and request fresh grants.
 6. Install the selected skill as described above. Use `--intent-first` if
-   agents should start with a task description. See [setting up intents](setup.md#operator-configuration-for-automatic-deciders-deciders)
+   agents should start with a task description. See [setting up intents](setup.md#operator-configuration-for-the-automatic-decider-decider)
    for the operator configuration.
 
 Baxter stores human-approved intents and manual grants in an encrypted

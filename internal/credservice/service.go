@@ -85,7 +85,7 @@ type memoryCore struct {
 	cfHandoff         cloudflare.Handoff
 	awsVendor         *aws.Vendor
 	deciderHTTPClient *http.Client
-	deciders          map[string]decider.Decider
+	intentDecider     decider.Decider
 
 	baseCtx    context.Context
 	cancelBase context.CancelFunc
@@ -283,7 +283,6 @@ type grantState struct {
 	approverIssuer        string
 	approverSub           string
 	autoIntentID          string
-	autoDecider           string
 	autoModel             string
 	autoConfidence        *float64
 	pairs                 []grants.Pair
@@ -441,7 +440,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter
 		cf:                cf,
 		awsVendor:         aws.NewVendor(cfg.AWS, providerLog, nowFn),
 		deciderHTTPClient: deciderHTTPClient,
-		deciders:          buildDeciders(cfg, deciderHTTPClient),
+		intentDecider:     buildDecider(cfg, deciderHTTPClient),
 		baseCtx:           baseCtx,
 		cancelBase:        cancel,
 
@@ -480,6 +479,8 @@ const (
 	auditInfo auditLevel = iota
 	auditWarn
 	auditError
+	// auditDebug entries are written only when the log level is debug.
+	auditDebug
 
 	defaultAuditQueueCap     = 65536
 	defaultAuditDrainBatch   = 64
@@ -492,6 +493,8 @@ func auditLevelFromSlog(level slog.Level) auditLevel {
 		return auditError
 	case level >= slog.LevelWarn:
 		return auditWarn
+	case level < slog.LevelInfo:
+		return auditDebug
 	default:
 		return auditInfo
 	}
@@ -503,6 +506,8 @@ func (l auditLevel) slogLevel() slog.Level {
 		return slog.LevelError
 	case auditWarn:
 		return slog.LevelWarn
+	case auditDebug:
+		return slog.LevelDebug
 	default:
 		return slog.LevelInfo
 	}
@@ -647,6 +652,12 @@ func (e *auditEmitter) setCap(cap int) {
 		e.head = 0
 	}
 	e.mu.Unlock()
+}
+
+// debugEnabled reports whether debug entries are written, so callers can skip
+// building them otherwise.
+func (e *auditEmitter) debugEnabled() bool {
+	return e.log.Enabled(slog.LevelDebug)
 }
 
 func (e *auditEmitter) asyncLogger() *auditlog.Logger {
@@ -891,6 +902,10 @@ func (e *auditEmitter) close(ctx context.Context, deadline time.Time, unfinished
 
 func (c *memoryCore) queueInfoLocked(event string, args ...any) {
 	c.pendingAudit = append(c.pendingAudit, deferredAudit{level: auditInfo, event: event, args: args})
+}
+
+func (c *memoryCore) queueDebugLocked(event string, args ...any) {
+	c.pendingAudit = append(c.pendingAudit, deferredAudit{level: auditDebug, event: event, args: args})
 }
 
 func (c *memoryCore) queueWarnLocked(event string, args ...any) {
@@ -1923,7 +1938,6 @@ func grantToView(g *grantState) GrantView {
 		Refreshable:           g.refreshable,
 		AutoApproved:          g.autoApproved,
 		AutoIntentID:          g.autoIntentID,
-		AutoDecider:           g.autoDecider,
 		AutoModel:             g.autoModel,
 		AutoConfidence:        confCopy,
 		SourceIP:              g.awsSourceIP(),

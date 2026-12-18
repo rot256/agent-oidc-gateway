@@ -5,8 +5,10 @@ package logtext
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -172,4 +174,50 @@ func truncateEscaped(s string, maxLen int, withHash bool) string {
 		return out + ellipsis + "#" + HashPrefix(s)
 	}
 	return out + ellipsis
+}
+
+// JSON marshals v for logging as a nested JSON value. Caller- or
+// upstream-supplied strings inside v stay parseable: every non-ASCII rune that
+// is not printable (C1 controls, U+2028/U+2029, format and BiDi controls) is
+// written as a \uXXXX escape, so a log viewer never renders it. ASCII control
+// bytes, quotes and backslashes are already escaped by encoding/json.
+func JSON(v any) (json.RawMessage, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	clean := true
+	for _, r := range string(raw) {
+		if r >= utf8.RuneSelf && !unicode.IsPrint(r) {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return raw, nil
+	}
+	var b strings.Builder
+	b.Grow(len(raw) + 16)
+	for _, r := range string(raw) {
+		if r < utf8.RuneSelf || unicode.IsPrint(r) {
+			b.WriteRune(r)
+			continue
+		}
+		// Non-ASCII runes occur only inside JSON strings, where \uXXXX is valid.
+		if r > 0xffff {
+			r1, r2 := utf16.EncodeRune(r)
+			writeU16(&b, r1)
+			writeU16(&b, r2)
+			continue
+		}
+		writeU16(&b, r)
+	}
+	return json.RawMessage(b.String()), nil
+}
+
+func writeU16(b *strings.Builder, r rune) {
+	b.WriteString(`\u`)
+	for shift := 12; shift >= 0; shift -= 4 {
+		b.WriteByte(hexDigits[(r>>shift)&0xf])
+	}
 }

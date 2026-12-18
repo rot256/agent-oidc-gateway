@@ -247,9 +247,9 @@ Details: `bx docs git`, `bx docs ssh`.
 | Command | Purpose |
 | --- | --- |
 | `bx caps [--full] [--json]` | Capabilities, live grants and standing access (`--full` adds the permission catalog, `standing` and `instant` rules, and each pair of every capability and grant). |
-| `bx add [--intent <text>\|--intent-file <file\|->] [<perm>[=<target>]...]` | Request human approval for the selected permissions and any intent together. Standing access, approval-free rules and sufficient existing manual grants still apply immediately. Explicit requests skip automatic decisions and their caches. For an auto-only rule, use the tool under an approved intent. A pending request exits with code 10. Options: `--intent`, `--intent-file`, `--lifetime`, `--refresh`, `--source-ip`, `--max-redemptions` (`--lifetime` and `--refresh` apply to every entry including any intent; use `--json` for per-entry terms). |
+| `bx add [--intent <text>\|--intent-file <file\|->] [<perm>[=<target>]...]` | Request human approval for the selected permissions and any intent together. Standing access, approval-free rules and sufficient existing manual grants still apply immediately. Explicit requests skip automatic decisions and their caches. For a decider-only rule, use the tool under an approved intent. A pending request exits with code 10. Options: `--intent`, `--intent-file`, `--lifetime`, `--refresh`, `--source-ip`, `--max-redemptions` (`--lifetime` and `--refresh` apply to every entry including any intent; use `--json` for per-entry terms). |
 | `bx add --json <file\|->` | Submit a raw JSON request from a file or stdin (supports per-entry terms on pairs and any `intent` entry). Separate form: rejects positional pairs, intent flags, and term flags (`--intent`, `--intent-file`, `--lifetime`, `--refresh`, `--source-ip`, `--max-redemptions`). |
-| `bx intent "<text>" \| list \| rm <id>` | Shorthand for an intent-only request (`bx add --intent`), reading the argument or UTF-8 stdin up to 16 KiB with optional `--lifetime <duration>` and `--refresh[=<bool>]` for rules whose `approvers:` include `auto`, or list/revoke intents. `bx add` still works without an intent. |
+| `bx intent "<text>" \| list \| rm <id>` | Shorthand for an intent-only request (`bx add --intent`), reading the argument or UTF-8 stdin up to 16 KiB with optional `--lifetime <duration>` and `--refresh[=<bool>]` for rules whose `approvers:` include `decider`, or list/revoke intents. `bx add` still works without an intent. |
 | `bx wait` | Wait for the most recent request to be decided. |
 | `bx status [--full] \| <request_id>` | List live grants and requests (`--full` expands capability groups into their pairs), or inspect one request. |
 | `bx clear` | Cancel the pending request without touching active grants. |
@@ -258,24 +258,37 @@ Details: `bx docs git`, `bx docs ssh`.
 Exit codes: `0` approved/done (including pairs approved automatically under an intent), `1` refused, `10` pending approval, `11` declined, `12`
 expired, `13` pending request gone, `4` no matching provider grant. Details: `bx docs requests`.
 
-### Operator configuration for automatic deciders (`deciders:`)
+### Operator configuration for the automatic decider (`decider:`)
 
-To enable intents and automatic permission decisions, add top-level `deciders:` entries and opt specific `access:` entries in by adding `auto` to `approvers:`. Each `access:` key must name a credential group that exists under `credential-groups:` (built-in `gateway:*` permissions cannot use `auto`). Merge these entries into your existing `credential-groups:` and `access:` maps; do not add second copies of those keys.
+To enable intents and automatic permission decisions, add a top-level `decider:` section and opt specific `access:` entries in by adding `decider` to `approvers:`. Each `access:` key must name a credential group that exists under `credential-groups:` (built-in `gateway:*` permissions cannot use `decider`). Merge these entries into your existing `credential-groups:` and `access:` maps; do not add second copies of those keys.
 
-For OpenAI, set `kind: openai` and `model: gpt-6-luna`. Baxter uses the [Decisions API](https://developers.openai.com/api/docs/guides/decisions). When upgrading, remove any old Chat Completions endpoint override. The default is `https://api.openai.com/v1/decisions`.
+A decider needs only an `api-key`. Baxter asks a model through the OpenAI [Decisions API](https://developers.openai.com/api/docs/guides/decisions); the default, `gpt-6-luna`, is the model the thresholds and prompts were tuned for and, at the time of writing, the only one the Decisions API serves. Each check has its own `model` and `endpoint`. When upgrading from named deciders: replace `deciders: {<name>: {...}}` with a single `decider: {...}` section and remove Jev deciders; move `model:` and `endpoint:` into `fast-check:` (or drop them to use the defaults); delete the `kind:` line and any old Chat Completions endpoint override; in `access:`, write `decider` instead of `auto` in `approvers:`, delete the `decider: <name>` key, and rename `auto-min-confidence` and `auto-fallback` to `decider-min-confidence` and `decider-fallback`.
 
 ```yaml
-deciders:
-  jev-main:
-    kind: jev
-    model: jev-latest           # pin e.g. jev-1.14.0 or jev-1 once chosen
-    # accept-models: []         # optional extra answering models/families to accept
-    api-key: "<secret>"         # cleartext or SOPS-encrypted
-    # endpoint: https://...     # optional; defaults to the provider's HTTPS endpoint
-    # timeout: 30s              # optional; default 30s, max 120s (effective cap ~22s on bx add: 25s budget minus 3s reserve)
-    # max-calls-per-minute: 20  # optional per-intent rate limit; default 20, max 1000
-    # approval-cache: intent    # optional; "intent" (default) or duration (e.g. 10m, max 365d)
-    # denial-cache: intent      # optional; "intent" (default) or duration (e.g. 30s, max 365d)
+decider:
+  api-key: "<secret>"           # cleartext or SOPS-encrypted
+  # accept-models: []           # optional extra answering models/families to accept
+  # timeout: 30s              # per call; default 30s, max 120s (effective cap ~22s on bx add: 25s budget minus 3s reserve)
+  # max-calls-per-minute: 20  # optional per-intent rate limit; default 20, max 1000
+  # approval-cache: intent    # optional; "intent" (default) or duration (e.g. 10m, max 365d)
+  # denial-cache: intent      # optional; "intent" (default) or duration (e.g. 30s, max 365d)
+  # fast-check:               # every key is optional; the values shown are the defaults
+  #   model: gpt-6-luna
+  #   endpoint: https://api.openai.com/v1/decisions
+  #   approve-confidence:
+  #     small: 0.0            # reads and small writes on targets the intent names
+  #     other: 0.4            # every other operation on targets the intent names
+  #     unverified: 0.8       # a request one of Baxter's checks raised a doubt about
+  #   deny-confidence: 0.6    # only used when slow-check.when is unsure or always
+  #   injection-threshold: 0.5
+  #   instructions: |         # replaces the decision question
+  #   injection-instructions: |  # replaces the injection question
+  # slow-check:
+  #   when: never             # never (default), unsure or always
+  #   model: gpt-6-luna
+  #   endpoint: https://api.openai.com/v1/responses
+  #   effort: medium
+  #   prompt: |               # replaces the rules; Baxter appends the request and the answer format
 
 credential-groups:
   auto-read:                  # the pairs automatic decisions may grant; must exist
@@ -286,23 +299,29 @@ credential-groups:
 
 access:
   auto-read:
-    approvers: ["user:alice", "auto"]
-    decider: jev-main           # required when 2+ deciders exist; optional when 1 exists
-    auto-min-confidence: 0.85   # in (0, 1]; default 0.8
-    auto-fallback: escalate     # escalate (default) or refuse
+    approvers: ["user:alice", "decider"]
+    # decider-min-confidence: 0.9  # optional floor in (0, 1] under the decider's thresholds
+    decider-fallback: escalate     # escalate (default) or refuse
   auto-stored-secrets:
-    approvers: ["user:alice", "auto"]
-    decider: jev-main
-    auto-min-confidence: 0.85
+    approvers: ["user:alice", "decider"]
 ```
 
-- **Answering model matching (`model:` and `accept-models:`):** Baxter accepts an answering `model` only when it matches `model:` (or an entry in `accept-models:`) by exact match, dated snapshot suffix (`-YYYY-MM-DD` or `-YYYYMMDD`, e.g., `gpt-5` matches `gpt-5-2025-08-07`), dotted version under a versioned family (`jev-1` matches `jev-1.14.0`, never `jev-10.0`), or a `-latest` family alias (`jev-latest` matches `jev-1.14.0` and `jev-2026-12-01`). Sibling models (such as `gpt-5-mini` when `gpt-5` is configured) are rejected with `model_mismatch`.
-- Baxter enables intents per client when an applicable rule uses `auto` and a human can approve the intent. Set top-level `intents: false` to disable them globally. Removing the last applicable rule or disabling intents cancels affected intents, including pending requests.
-- With `approvers: [user:alice, auto]`, Alice can approve a task intent or individual permissions. With `approvers: auto` alone, a `gateway:revoke` principal must approve the intent. Use the actual tool to request automatic access.
+- **Audit logs.** Baxter logs the full intent text when submitted, including intents later declined or expired. Keep secrets out of intents. The server flag `-verbose` adds the request details and check results to the log. It omits workflow inputs and agent-supplied stored secret descriptions.
+- **How a request is decided.** Baxter selects the narrowest supported permission for the operation within the approved rules. The model can only approve or deny that scope. Baxter compares the names in the request with the intent text and with the names you configured. It then asks the model one **fast check** with two questions: does the intent cover this request, and does the request try to steer the decision.
+  - *Checks in code.* A doubt is raised when a repository, branch, tag, box, project, zone, bucket, object, workflow, ref or workflow input name in the request is not in the intent text; when a branch or tag pattern is not written out in it; when the requested role, login account or secret is not named in it (the model is then also told whether the intent names a different configured one); and when the name is configured in two systems (a box and a Hetzner project both called `staging`) and the intent does not make clear which is meant. The model is told about each doubt in a line it is instructed to rely on, and the request moves to the `unverified` tier. One case is refused without asking the model: a name configured in two systems, when the intent mentions only the other system (an `hcloud` request on `staging` under an intent that talks about SSH and never about Hetzner).
+  - *Tiers.* The fast check approves when it answers approve and its confidence (probability of approve minus probability of deny) reaches the threshold of the request's tier. `small` covers GitHub reads, `hcloud:read`, issue and pull request comments, opening an issue or pull request, and rerunning CI. `other` covers everything else: pushes, tags, deletions, workflow dispatch, SSH, AWS, Cloudflare, other Hetzner access and secrets. `unverified` applies whenever a check raised a doubt. An access rule's `decider-min-confidence`, when set, is a floor under all three. It does not bind the slow check, so leave `slow-check.when` at `never` when rules rely on the floor.
+  - *Injection.* A probability at or above `injection-threshold` refuses the request whatever else was answered, logs a warning and keeps the target out of that event.
+  - *Slow check.* `slow-check.when: unsure` asks `slow-check.model` with reasoning (Responses API) about requests the fast check neither approved nor refused with `deny-confidence`; its one-character answer decides. `always` asks it about every request the fast check did not refuse, and the fast check no longer approves on its own. It is slower (about two seconds) and costs about twice the fast check per request it sees.
+  - *What to expect.* On Baxter's data sets of agent-written intents, the defaults refuse about one valid request in eight; `unsure` brings that to about one in forty for one extra call on roughly a tenth of requests; `always` refuses about one in twenty and approves the fewest requests it should not. Raise `approve-confidence.other` to trade valid refusals for fewer unrequested writes.
+  - *Turning it off.* `slow-check.when: never` is the default. Remove `decider` from a rule's `approvers:` to stop automatic decisions for that rule, or set top-level `intents: false` to disable intents and automatic decisions altogether.
+  - Any failure (timeout, HTTP error, an answer that is not exactly as expected, a refusal by the model, another model answering) refuses the request and follows `decider-fallback`.
+- **Answering model matching (`fast-check.model`, `slow-check.model` and `accept-models:`):** Baxter accepts an answering `model` only when it matches the check's `model:` (or an entry in `accept-models:`) by exact match, dated snapshot suffix (`-YYYY-MM-DD` or `-YYYYMMDD`, e.g., `gpt-5` matches `gpt-5-2025-08-07`), dotted version under a versioned family (`luna-1` matches `luna-1.14.0`, never `luna-10.0`), or a `-latest` family alias (`luna-latest` matches `luna-1.14.0` and `luna-2026-12-01`). Each check matches against its own `model` and the decider's `accept-models:` this way. Sibling models (such as `gpt-5-mini` when `gpt-5` is configured) are rejected with `model_mismatch`.
+- Baxter enables intents per client when an applicable rule uses `decider` and a human can approve the intent. Set top-level `intents: false` to disable them globally. Removing the last applicable rule or disabling intents cancels affected intents, including pending requests.
+- With `approvers: [user:alice, decider]`, Alice can approve a task intent or individual permissions. With `approvers: decider` alone, a `gateway:revoke` principal must approve the intent. Use the actual tool to request automatic access.
 - On restart Baxter restores valid human approvals from the encrypted `approvals.v1` file in the namespace directory. A changed configuration at startup invalidates the snapshot. Automatic grants and decision caches start empty. A restored intent can support a new decision.
-- **Intent lifetimes:** Intents use the same lifetime model as grants (fixed lifetime, or an idle lifetime extended on each use — automatic decisions, cache hits, or grants issued under the intent — up to a hard maximum; `never` is not allowed). Effective intent lifetime bounds come from the tightest `lifetimes:` among the `auto` access rules available to the client (smallest `max`, and shortest `idle` among equal maximums), falling back to Baxter-wide `lifetimes:`. Agents can override with `--lifetime` / `--refresh` on `bx intent` or `bx add` (or per-entry in `bx add --json`) within those bounds. An intent is submitted as part of the agent's single pending access request (alone or alongside concrete pairs), shown at the top of the approval page and approved or declined together with any requested pairs. Each agent holds at most one active intent at a time: submitting a new intent while one is active creates a replacement request showing the proposal above a collapsed **Current Intent** section. Approving ends the old intent (`intent_replaced`), starts the new intent with a fresh lifetime and empty decision cache, and lets already-issued grants finish within the old intent's hard maximum, while declining leaves the old intent unchanged.
-- Auto-issued grants are clamped to the intent's current remaining lifetime (never `never`, never refreshing past the intent's current expiry or hard maximum). Config reloads can only narrow an already-approved intent's ceiling and never widen it. Deciders receive the approved intent text, operation, permission, authority, canonical target (omitted for stored secrets), requesting `agent_id`, resource qualifiers (including the workflow ID, ref and exact inputs for a dispatch), and any credential `description`; Baxter enforces the rule ceiling and all lifetime, refresh, redemption-budget, and AWS source-IP constraints itself.
-- Stored secrets (`token:redeem` and `token:delete` on `bxref:stored/<id>`) can be auto-granted under an approved intent when an `auto` access rule covers them, through `bx run` or `bx tokenize --delete`. For any credential or resource with a description (operator-configured `description:` on secrets, SSH boxes, AWS templates, Hetzner projects, Cloudflare scopes, and named capabilities, or a stored secret's `--description`), Baxter sends the description in the decider request and includes it in the decision cache key (omitted when empty); operator-written descriptions are shown to the decider, so operators should describe what each resource is for. For stored secrets, the opaque `bxref:stored/<id>` reference is omitted from the decider input and kept internal. Every auto-shared stored secret emits `stored_secret_auto_shared` in the audit log (without the value or description).
+- **Intent lifetimes:** Intents use the same lifetime model as grants (fixed lifetime, or an idle lifetime extended on each use — automatic decisions, cache hits, or grants issued under the intent — up to a hard maximum; `never` is not allowed). Effective intent lifetime bounds come from the tightest `lifetimes:` among the `decider` access rules available to the client (smallest `max`, and shortest `idle` among equal maximums), falling back to Baxter-wide `lifetimes:`. Agents can override with `--lifetime` / `--refresh` on `bx intent` or `bx add` (or per-entry in `bx add --json`) within those bounds. An intent is submitted as part of the agent's single pending access request (alone or alongside concrete pairs), shown at the top of the approval page and approved or declined together with any requested pairs. Each agent holds at most one active intent at a time: submitting a new intent while one is active creates a replacement request showing the proposal above a collapsed **Current Intent** section. Approving ends the old intent (`intent_replaced`), starts the new intent with a fresh lifetime and empty decision cache, and lets already-issued grants finish within the old intent's hard maximum, while declining leaves the old intent unchanged.
+- Auto-issued grants are clamped to the intent's current remaining lifetime (never `never`, never refreshing past the intent's current expiry or hard maximum). Config reloads can only narrow an already-approved intent's ceiling and never widen it. Deciders receive the approved intent text, the operation, the permission and what it reaches, the target named by its kind (`repository`, `host` and `login_account`, `project`, `zone`, `role`, `stored_secret` and `destination`; omitted for stored secrets), the requesting `agent_id`, the result of Baxter's own checks, resource qualifiers (including the workflow ID, ref and exact inputs for a dispatch), and any credential `description`; Baxter enforces the rule ceiling and all lifetime, refresh, redemption-budget, and AWS source-IP constraints itself.
+- Stored secrets (`token:redeem` and `token:delete` on `bxref:stored/<id>`) can be auto-granted under an approved intent when a `decider` access rule covers them, through `bx run` or `bx tokenize --delete`. For any credential or resource with a description (operator-configured `description:` on secrets, SSH boxes, AWS templates, Hetzner projects, Cloudflare scopes, and named capabilities, or a stored secret's `--description`), Baxter sends the description in the decider request and includes it in the decision cache key (omitted when empty); operator-written descriptions are shown to the decider, so operators should describe what each resource is for. For stored secrets, the opaque `bxref:stored/<id>` reference is omitted from the decider input and kept internal. Every auto-shared stored secret emits `stored_secret_auto_shared` in the audit log (without the value or description).
 
 ## 7. Other tools
 

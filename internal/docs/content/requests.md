@@ -171,7 +171,7 @@ the bounded add-history FIFO, so later history eviction never loses it). If
 that add sent pairs for approval and its linked pending unit is still pending
 (including a mixed add, whose instant pairs are already live), `bx wait`
 blocks on the pending unit until it is decided.
-Otherwise—if the newest add was auto-only or held-only (even when an older
+Otherwise—if the newest add was decider-only or held-only (even when an older
 manual request is still pending), or its linked pending unit was already
 decided—`bx wait` reports that newest record immediately. It exits 0 when
 approved, 11 when declined, 12 when expired, 13 when the selected request is
@@ -186,8 +186,8 @@ a single configured secret.
 
 ## Intents and automatic decisions
 
-When Baxter is configured with `deciders:` and access rules whose `approvers:`
-include `auto`, you can submit an intent describing your task either alongside
+When Baxter is configured with `decider:` and access rules whose `approvers:`
+include `decider`, you can submit an intent describing your task either alongside
 concrete pairs with `bx add --intent` / `--intent-file` or as an intent-only
 shorthand with `bx intent`:
 
@@ -217,7 +217,7 @@ intent (`intent_replaced`), while grants already issued under the old intent
 keep running until their own expiry (bounded by the old intent's hard maximum);
 declining leaves the current intent unchanged.
 
-Baxter enables intents for clients with an applicable `auto` rule and a human
+Baxter enables intents for clients with an applicable `decider` rule and a human
 who can approve the intent. Operators can disable them with `intents: false`.
 If `has_auto_rules` is false in capabilities, Baxter rejects intent submissions.
 Use `bx add` for individual permissions instead.
@@ -272,7 +272,7 @@ history record with its own 8-character lowercase base32 `request_id`
 (`[a-z2-7]`) and a monotonic sequence number assigned once (never changed),
 storing exactly that submission's pairs and add-time outcomes. Automatic grants
 appear immediately in `live_grants` from `GET /gw/v1/capabilities` and are never
-added to any pending request; an auto-only or held-only submission records its
+added to any pending request; a decider-only or held-only submission records its
 own approved history entry and returns `status: "approved"` with its own
 `request_id` even when an older manual request is still pending. Pairs needing
 human review create the identity's single pending request—or append atomically

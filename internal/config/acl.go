@@ -32,8 +32,18 @@ const (
 	BuiltinPermRevoke = "gateway:revoke"
 )
 
+const (
+	// ApproverDecider is the approver that stands for the automatic decider:
+	// a rule that lists it may be granted under an approved intent.
+	ApproverDecider = "decider"
+
+	// The access entry keys that tune the decider for one rule.
+	accessKeyMinConfidence = "decider-min-confidence"
+	accessKeyFallback      = "decider-fallback"
+)
+
 // AccessEntry is one entry under the top-level `access:` map (§5.7).
-// In YAML it is "none", a principal list, a mapping with approvers, a raw
+// In YAML it is "none", "decider", a principal list, a mapping with approvers, a raw
 // cap, lifetimes and clients, or a list of such mappings. "none" and a
 // principal list are a mapping with only approvers; a single mapping is a
 // list of one.
@@ -41,7 +51,6 @@ type AccessEntry struct {
 	None              bool
 	Auto              bool
 	Principals        []string
-	Decider           string
 	AutoMinConfidence *float64
 	AutoFallback      AutoFallback
 	MaxRedemptions    *int32
@@ -100,8 +109,6 @@ const (
 	AccessEntryInvalidClients             AccessEntryReason = "invalid_clients"
 	AccessEntryMixedList                  AccessEntryReason = "mixed_list"
 	AccessEntryDuplicateAuto              AccessEntryReason = "duplicate_auto"
-	AccessEntryDuplicateDecider           AccessEntryReason = "duplicate_decider"
-	AccessEntryInvalidDecider             AccessEntryReason = "invalid_decider"
 	AccessEntryDuplicateAutoMinConfidence AccessEntryReason = "duplicate_auto_min_confidence"
 	AccessEntryInvalidAutoMinConfidence   AccessEntryReason = "invalid_auto_min_confidence"
 	AccessEntryDuplicateAutoFallback      AccessEntryReason = "duplicate_auto_fallback"
@@ -123,7 +130,7 @@ func (e *AccessEntryError) Error() string {
 	case AccessEntryDuplicateApprovers:
 		return "duplicate access approvers"
 	case AccessEntryInvalidApprovers:
-		return `access approvers must be "none", "auto", or a list of principals (and optionally "auto")`
+		return `access approvers must be "none", "decider", or a list of principals (and optionally "decider")`
 	case AccessEntryDuplicateMaxRedemptions:
 		return "duplicate access max-redemptions"
 	case AccessEntryInvalidMaxRedemptions:
@@ -133,7 +140,7 @@ func (e *AccessEntryError) Error() string {
 	case AccessEntryMissingApprovers:
 		return "access entry requires approvers"
 	case AccessEntryInvalidScalar:
-		return fmt.Sprintf("access entry scalar must be \"none\" or \"auto\" (got %q)", e.Value)
+		return fmt.Sprintf("access entry scalar must be \"none\" or \"decider\" (got %q)", e.Value)
 	case AccessEntryEmptyPrincipals:
 		return "access principal list must not be empty"
 	case AccessEntryDuplicateClients:
@@ -143,21 +150,17 @@ func (e *AccessEntryError) Error() string {
 	case AccessEntryMixedList:
 		return "an access list holds either principals or mappings, not both"
 	case AccessEntryDuplicateAuto:
-		return `duplicate "auto" in access approvers`
-	case AccessEntryDuplicateDecider:
-		return "duplicate access decider"
-	case AccessEntryInvalidDecider:
-		return "access decider must be a non-empty decider name"
+		return `duplicate "decider" in access approvers`
 	case AccessEntryDuplicateAutoMinConfidence:
-		return "duplicate access auto-min-confidence"
+		return "duplicate access decider-min-confidence"
 	case AccessEntryInvalidAutoMinConfidence:
-		return "access auto-min-confidence must be a number in (0, 1]"
+		return "access decider-min-confidence must be a number in (0, 1]"
 	case AccessEntryDuplicateAutoFallback:
-		return "duplicate access auto-fallback"
+		return "duplicate access decider-fallback"
 	case AccessEntryInvalidAutoFallback:
-		return `access auto-fallback must be "escalate" or "refuse"`
+		return `access decider-fallback must be "escalate" or "refuse"`
 	default:
-		return `access entry must be "none", "auto", or a list of principals (user:<name> or idp:<group>)`
+		return `access entry must be "none", "decider", or a list of principals (user:<name> or idp:<group>)`
 	}
 }
 
@@ -253,7 +256,6 @@ const (
 	ACLUnknownClient         ACLReason = "unknown_client"
 	ACLClientsOnBuiltin      ACLReason = "clients_on_builtin"
 	ACLOverlappingMappings   ACLReason = "overlapping_mappings"
-	ACLUnknownDecider        ACLReason = "unknown_decider"
 	ACLMissingDecider        ACLReason = "missing_decider"
 	ACLAutoOptionWithoutAuto ACLReason = "auto_option_without_auto"
 	ACLInvalidAutoFallback   ACLReason = "invalid_auto_fallback"
@@ -264,10 +266,9 @@ var ErrInvalidACL = errors.New("invalid ACL configuration")
 
 // ACLError describes a typed ACL configuration validation failure.
 type ACLError struct {
-	Reason  ACLReason
-	Group   string
-	Client  string
-	Decider string
+	Reason ACLReason
+	Group  string
+	Client string
 }
 
 func (e *ACLError) Error() string {
@@ -285,23 +286,21 @@ func (e *ACLError) Error() string {
 	case ACLInvalidMaxRedemptions:
 		return fmt.Sprintf("config: access.%s.max-redemptions requires an exact raw rule and no built-in permission", e.Group)
 	case ACLAutoBuiltinDisallowed:
-		return fmt.Sprintf("config: access.%s cannot be \"none\" or \"auto\" for built-in Baxter permissions", e.Group)
+		return fmt.Sprintf("config: access.%s cannot be \"none\" or \"decider\" for built-in Baxter permissions", e.Group)
 	case ACLEmptyPrincipals:
-		return fmt.Sprintf("config: access.%s must be \"none\", \"auto\", or a non-empty principal list", e.Group)
+		return fmt.Sprintf("config: access.%s must be \"none\", \"decider\", or a non-empty principal list", e.Group)
 	case ACLUnknownClient:
 		return fmt.Sprintf("config: access.%s names unknown client %q; clients must be configured under clients:", e.Group, e.Client)
 	case ACLClientsOnBuiltin:
 		return fmt.Sprintf("config: access.%s covers a built-in Baxter permission and takes one mapping without clients", e.Group)
 	case ACLOverlappingMappings:
 		return fmt.Sprintf("config: access.%s has two mappings for the same clients; merge them into one mapping", e.Group)
-	case ACLUnknownDecider:
-		return fmt.Sprintf("config: access.%s names unknown decider %q; deciders must be configured under deciders:", e.Group, e.Decider)
 	case ACLMissingDecider:
-		return fmt.Sprintf("config: access.%s uses \"auto\" approver and requires decider: naming a configured decider", e.Group)
+		return fmt.Sprintf("config: access.%s has \"decider\" among its approvers and requires a top-level decider: section", e.Group)
 	case ACLAutoOptionWithoutAuto:
-		return fmt.Sprintf("config: access.%s sets decider/auto-* options without \"auto\" in approvers", e.Group)
+		return fmt.Sprintf("config: access.%s sets decider-* options without \"decider\" in approvers", e.Group)
 	case ACLInvalidAutoFallback:
-		return fmt.Sprintf("config: access.%s.auto-fallback must be %q or %q", e.Group, AutoFallbackEscalate, AutoFallbackRefuse)
+		return fmt.Sprintf("config: access.%s.decider-fallback must be %q or %q", e.Group, AutoFallbackEscalate, AutoFallbackRefuse)
 	default:
 		return ErrInvalidACL.Error()
 	}
@@ -313,7 +312,7 @@ func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 	switch value.Kind {
 	case yaml.MappingNode:
 		var entry AccessEntry
-		var haveApprovers, haveLifetimes, haveClients, haveDecider, haveAutoMinConf, haveAutoFallback bool
+		var haveApprovers, haveLifetimes, haveClients, haveAutoMinConf, haveAutoFallback bool
 		for i := 0; i < len(value.Content); i += 2 {
 			field, node := value.Content[i].Value, value.Content[i+1]
 			switch field {
@@ -330,15 +329,7 @@ func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 				}
 				entry.None, entry.Auto, entry.Principals = approvers.None, approvers.Auto, approvers.Principals
 				haveApprovers = true
-			case "decider":
-				if haveDecider {
-					return &AccessEntryError{Reason: AccessEntryDuplicateDecider}
-				}
-				if node.Kind != yaml.ScalarNode || node.Tag != "!!str" || strings.TrimSpace(node.Value) == "" || node.Value != strings.TrimSpace(node.Value) {
-					return &AccessEntryError{Reason: AccessEntryInvalidDecider}
-				}
-				entry.Decider, haveDecider = node.Value, true
-			case "auto-min-confidence":
+			case accessKeyMinConfidence:
 				if haveAutoMinConf {
 					return &AccessEntryError{Reason: AccessEntryDuplicateAutoMinConfidence}
 				}
@@ -348,7 +339,7 @@ func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 					return &AccessEntryError{Reason: AccessEntryInvalidAutoMinConfidence}
 				}
 				entry.AutoMinConfidence, haveAutoMinConf = &conf, true
-			case "auto-fallback":
+			case accessKeyFallback:
 				if haveAutoFallback {
 					return &AccessEntryError{Reason: AccessEntryDuplicateAutoFallback}
 				}
@@ -400,7 +391,7 @@ func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 		case "none":
 			*a = AccessEntry{None: true}
 			return nil
-		case "auto":
+		case ApproverDecider:
 			*a = AccessEntry{Auto: true}
 			return nil
 		}
@@ -435,7 +426,7 @@ func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 		var hasAuto bool
 		for _, p := range principals {
 			p = strings.TrimSpace(p)
-			if p == "auto" {
+			if p == ApproverDecider {
 				if hasAuto {
 					return &AccessEntryError{Reason: AccessEntryDuplicateAuto}
 				}
@@ -885,7 +876,7 @@ func (c *Config) validateAccessMapping(groupName string, entry *AccessEntry, isB
 		if isBuiltin || hasBuiltin {
 			return &ACLError{Reason: ACLAutoBuiltinDisallowed, Group: groupName}
 		}
-		if entry.Auto || entry.Decider != "" || entry.AutoMinConfidence != nil || entry.AutoFallback != "" {
+		if entry.Auto || entry.AutoMinConfidence != nil || entry.AutoFallback != "" {
 			return &ACLError{Reason: ACLAutoOptionWithoutAuto, Group: groupName}
 		}
 		return nil
@@ -894,11 +885,7 @@ func (c *Config) validateAccessMapping(groupName string, entry *AccessEntry, isB
 		if isBuiltin || hasBuiltin {
 			return &ACLError{Reason: ACLAutoBuiltinDisallowed, Group: groupName}
 		}
-		_, ok := c.resolveDeciderName(entry)
-		if !ok {
-			if entry.Decider != "" {
-				return &ACLError{Reason: ACLUnknownDecider, Group: groupName, Decider: entry.Decider}
-			}
+		if c.Decider == nil {
 			return &ACLError{Reason: ACLMissingDecider, Group: groupName}
 		}
 		if entry.AutoMinConfidence != nil {
@@ -911,7 +898,7 @@ func (c *Config) validateAccessMapping(groupName string, entry *AccessEntry, isB
 			return &ACLError{Reason: ACLInvalidAutoFallback, Group: groupName}
 		}
 	} else {
-		if entry.Decider != "" || entry.AutoMinConfidence != nil || entry.AutoFallback != "" {
+		if entry.AutoMinConfidence != nil || entry.AutoFallback != "" {
 			return &ACLError{Reason: ACLAutoOptionWithoutAuto, Group: groupName}
 		}
 		if len(entry.Principals) == 0 {
@@ -924,22 +911,6 @@ func (c *Config) validateAccessMapping(groupName string, entry *AccessEntry, isB
 		}
 	}
 	return nil
-}
-
-func (c *Config) resolveDeciderName(entry *AccessEntry) (string, bool) {
-	if entry == nil {
-		return "", false
-	}
-	if entry.Decider != "" {
-		_, ok := c.Deciders[entry.Decider]
-		return entry.Decider, ok
-	}
-	if len(c.Deciders) == 1 {
-		for name := range c.Deciders {
-			return name, true
-		}
-	}
-	return "", false
 }
 
 // parseGroupRule parses one credential group rule: a rule naming a

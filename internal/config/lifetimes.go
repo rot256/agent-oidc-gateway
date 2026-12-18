@@ -292,7 +292,7 @@ func (c *Config) RuleLifetimes(client string) []RuleLifetime {
 func (c *Config) GatewayLifetime() GrantLifetime { return c.entryLifetime(nil) }
 
 // IntentLifetime returns the effective idle timeout and maximum lifetime for
-// intents created by client. Every auto-enabled access entry available to
+// intents created by client. Every decider-enabled access entry available to
 // client counts: of their effective lifetimes (each entry's own lifetimes, or
 // Baxter-wide values where unset) the tightest applies — smallest maximum
 // lifetime, and among equal maximums the shortest idle timeout. When no auto
