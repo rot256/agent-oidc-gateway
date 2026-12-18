@@ -200,7 +200,7 @@ type decisionDetails struct {
 	injectionProbability float64
 	model                string
 	// confidence is the fast check's confidence when the fast check settled
-	// the decision, and nil when the reasoning check did.
+	// the decision, and nil when the slow check did.
 	confidence  *float64
 	explanation decider.Reason
 	stage       decider.Stage
@@ -1402,7 +1402,7 @@ func (c *memoryCore) auditAutoDecisionLocked(sessionID, client, intentID, permis
 // was asked and answered: the request as the decider saw it, the facts
 // Baxter's checks added, the tier and the threshold in force, the fast
 // check's choice, confidence, probabilities and injection score, and the
-// reasoning check's answer when it ran. With
+// slow check's answer when it ran. With
 // the intent text logged when the intent was submitted, these entries are
 // enough to replay real decisions against another decider or prompt. The
 // intent is referenced by ID and not repeated.
@@ -1430,8 +1430,8 @@ func (c *memoryCore) auditDecisionDetailLocked(sessionID, client, intentID strin
 	if res.Checks != "" {
 		args = append(args, "checks", res.Checks)
 	}
-	if res.ReasoningChoice != "" {
-		args = append(args, "reasoning_choice", string(res.ReasoningChoice))
+	if res.SlowCheckChoice != "" {
+		args = append(args, "slow_check_choice", string(res.SlowCheckChoice))
 	}
 	if res.Choice != "" {
 		args = append(args, "choice", string(res.Choice))
@@ -1772,7 +1772,7 @@ func (c *memoryCore) tryAutoDecideImplicitLocked(ctx context.Context, s *session
 		}
 		label := classifyDecisionAuditLabel(res, callErr)
 		var confCopy *float64
-		if res.Confidence != nil && res.Stage != decider.StageReasoning {
+		if res.Confidence != nil && res.Stage != decider.StageSlowCheck {
 			v := *res.Confidence
 			confCopy = &v
 		}

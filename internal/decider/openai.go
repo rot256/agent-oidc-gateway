@@ -16,7 +16,7 @@ import (
 )
 
 // OpenAIDecider runs the fast check through the OpenAI Decisions API and the
-// reasoning check through the OpenAI Responses API.
+// slow check through the OpenAI Responses API.
 type OpenAIDecider struct {
 	apiKey       secret.String
 	timeout      time.Duration
@@ -32,10 +32,10 @@ type OpenAIDecider struct {
 	denyConfidence     float64
 	injectionThreshold float64
 
-	// Reasoning check.
-	mode              config.ReasoningMode
-	reasoningEndpoint string
-	reasoningModel    string
+	// Slow check.
+	mode              config.SlowCheckMode
+	slowCheckEndpoint string
+	slowCheckModel    string
 	effort            string
 	prompt            string
 }
@@ -54,7 +54,7 @@ const (
 )
 
 // Decide runs the fast check and, depending on the mode and on what the fast
-// check answered, the reasoning check.
+// check answered, the slow check.
 func (d *OpenAIDecider) Decide(ctx context.Context, in Input, opts Options) (Result, error) {
 	request, facts, tier := requestText(in)
 	if tier == TierRefused {
@@ -81,11 +81,11 @@ func (d *OpenAIDecider) Decide(ctx context.Context, in Input, opts Options) (Res
 	}
 	// lean is positive when the fast check leans to approve, in [-1, 1].
 	lean := fast.probabilities[string(ChoiceApprove)] - fast.probabilities[string(ChoiceDeny)]
-	if d.mode != config.ReasoningAlways && fast.choice == ChoiceApprove && lean >= res.Threshold-thresholdSlack {
+	if d.mode != config.SlowCheckAlways && fast.choice == ChoiceApprove && lean >= res.Threshold-thresholdSlack {
 		res.Approved = true
 		return res, nil
 	}
-	if d.mode == config.ReasoningNever || lean < -d.denyConfidence {
+	if d.mode == config.SlowCheckNever || lean < -d.denyConfidence {
 		res.Reason = ReasonLowConfidence
 		if fast.choice == ChoiceDeny {
 			res.Reason = ReasonDenied
@@ -93,11 +93,11 @@ func (d *OpenAIDecider) Decide(ctx context.Context, in Input, opts Options) (Res
 		return res, nil
 	}
 
-	choice, model, err := d.reasoningCheck(ctx, request)
+	choice, model, err := d.slowCheck(ctx, request)
 	if err != nil {
-		return Result{Stage: StageReasoning, Tier: tier, Checks: facts, Model: model}, err
+		return Result{Stage: StageSlowCheck, Tier: tier, Checks: facts, Model: model}, err
 	}
-	res.Stage, res.Model, res.ReasoningChoice = StageReasoning, model, choice
+	res.Stage, res.Model, res.SlowCheckChoice = StageSlowCheck, model, choice
 	if choice == ChoiceApprove {
 		res.Approved = true
 	} else {
@@ -305,22 +305,22 @@ const (
 	contentText       = "output_text"
 	contentRefusal    = "refusal"
 
-	// The reasoning check answers with one of these two characters.
+	// The slow check answers with one of these two characters.
 	answerApprove = "A"
 	answerDeny    = "D"
 )
 
-// reasoningCheck asks the model, with reasoning, whether the approved task
+// slowCheck asks the model, with reasoning, whether the approved task
 // covers request. The answer is one character, in either case and with
 // surrounding white space allowed. Anything else is an error, and an error
 // refuses.
-func (d *OpenAIDecider) reasoningCheck(ctx context.Context, request string) (Choice, string, error) {
+func (d *OpenAIDecider) slowCheck(ctx context.Context, request string) (Choice, string, error) {
 	payload := responsesRequest{
-		Model:     d.reasoningModel,
+		Model:     d.slowCheckModel,
 		Reasoning: responsesReasoning{Effort: d.effort},
-		Input:     []responsesMessage{{Role: roleUser, Content: d.prompt + reasoningRequestHeading + request + reasoningAnswerFormat}},
+		Input:     []responsesMessage{{Role: roleUser, Content: d.prompt + slowCheckRequestHeading + request + slowCheckAnswerFormat}},
 	}
-	respBody, err := d.post(ctx, d.reasoningEndpoint, payload)
+	respBody, err := d.post(ctx, d.slowCheckEndpoint, payload)
 	if err != nil {
 		return "", "", err
 	}
@@ -328,7 +328,7 @@ func (d *OpenAIDecider) reasoningCheck(ctx context.Context, request string) (Cho
 	if err := strictjson.Unmarshal(respBody, &parsed); err != nil {
 		return "", "", &CallError{Kind: ErrKindInvalidResponse, Err: err}
 	}
-	model, err := validateAndMatchModel(parsed.Model, d.reasoningModel, d.acceptModels)
+	model, err := validateAndMatchModel(parsed.Model, d.slowCheckModel, d.acceptModels)
 	if err != nil {
 		return "", model, err
 	}

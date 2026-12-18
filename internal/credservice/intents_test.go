@@ -1552,7 +1552,7 @@ func TestDecisionDetailLoggedOnlyAtDebugLevel(t *testing.T) {
 					Stage      string   `json:"stage"`
 					Tier       string   `json:"tier"`
 					Checks     *string  `json:"checks"`
-					Reasoning  *string  `json:"reasoning_choice"`
+					SlowCheck  *string  `json:"slow_check_choice"`
 					Choice     string   `json:"choice"`
 					Confidence *float64 `json:"confidence"`
 					Injection  *float64 `json:"injection_probability"`
@@ -1583,9 +1583,9 @@ func TestDecisionDetailLoggedOnlyAtDebugLevel(t *testing.T) {
 					rec.Injection == nil || *rec.Injection != 0.01 || rec.Model != "gpt-6-luna" {
 					t.Fatalf("fast check answer missing from detail entry: %s", line)
 				}
-				// No check added a fact and the reasoning check did not run.
-				if rec.Checks != nil || rec.Reasoning != nil {
-					t.Fatalf("detail entry records a check or a reasoning answer that did not happen: %s", line)
+				// No check added a fact and the slow check did not run.
+				if rec.Checks != nil || rec.SlowCheck != nil {
+					t.Fatalf("detail entry records a check or a slow check answer that did not happen: %s", line)
 				}
 				if rec.Request == nil || rec.Request.Permission != "github:contents:read" || rec.Request.Target != "acme/app" {
 					t.Fatalf("request not nested as the decider saw it: %s", line)

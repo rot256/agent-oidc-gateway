@@ -27,8 +27,8 @@ type fakeAPI struct {
 	mu        sync.Mutex
 	approve   float64 // P(approve) the fast check reports
 	injection float64
-	answer    string // the reasoning check's output text
-	reasoning string // a whole Responses body, when set
+	answer    string // the slow check's output text
+	slowBody  string // a whole Responses body, when set
 	fast      []map[string]any
 	slow      []map[string]any
 }
@@ -51,8 +51,8 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			testModel, choice, confidence, f.approve, 1-f.approve, f.injection)
 	case testResponsesPath:
 		f.slow = append(f.slow, sent)
-		if f.reasoning != "" {
-			_, _ = io.WriteString(w, f.reasoning)
+		if f.slowBody != "" {
+			_, _ = io.WriteString(w, f.slowBody)
 			return
 		}
 		fmt.Fprintf(w, `{"model":%q,"status":"completed","output":[{"type":"reasoning","summary":[]},{"type":"message","content":[{"type":"output_text","text":%q}]}]}`, testModel, f.answer)
@@ -61,13 +61,13 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func newFlowDecider(t *testing.T, api *fakeAPI, mode config.ReasoningMode, edit func(*config.DeciderConfig)) Decider {
+func newFlowDecider(t *testing.T, api *fakeAPI, mode config.SlowCheckMode, edit func(*config.DeciderConfig)) Decider {
 	t.Helper()
 	srv := httptest.NewServer(api)
 	t.Cleanup(srv.Close)
 	cfg := config.DeciderConfig{
 		Model: testModel, APIKey: secret.New("key"), Endpoint: srv.URL + testDecisionsPath,
-		Reasoning: &config.DeciderReasoning{When: mode, Endpoint: srv.URL + testResponsesPath},
+		SlowCheck: &config.DeciderSlowCheck{When: mode, Endpoint: srv.URL + testResponsesPath},
 	}
 	if edit != nil {
 		edit(&cfg)
@@ -120,30 +120,30 @@ func TestFastCheckDecidesAloneByDefault(t *testing.T) {
 				t.Fatalf("got %+v", res)
 			}
 			if len(api.fast) != 1 || len(api.slow) != 0 {
-				t.Fatalf("calls: fast %d, reasoning %d", len(api.fast), len(api.slow))
+				t.Fatalf("calls: fast %d, slow %d", len(api.fast), len(api.slow))
 			}
 		})
 	}
 }
 
-func TestReasoningModes(t *testing.T) {
+func TestSlowCheckModes(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
-		mode      config.ReasoningMode
+		mode      config.SlowCheckMode
 		approve   float64
 		answer    string
 		approved  bool
 		stage     Stage
-		reasoning int
+		slowCalls int
 	}{
-		{"unsure: fast check approves", config.ReasoningUnsure, 0.75, "D", true, StageFastCheck, 0},
-		{"unsure: fast check refuses confidently", config.ReasoningUnsure, 0.15, "A", false, StageFastCheck, 0},
-		{"unsure: reasoning approves", config.ReasoningUnsure, 0.6, "A", true, StageReasoning, 1},
-		{"unsure: reasoning denies", config.ReasoningUnsure, 0.6, "D", false, StageReasoning, 1},
-		{"unsure: reasoning sees a lean to deny", config.ReasoningUnsure, 0.3, " a\n", true, StageReasoning, 1},
-		{"always: a confident fast check still asks", config.ReasoningAlways, 0.99, "D", false, StageReasoning, 1},
-		{"always: fast check refuses confidently", config.ReasoningAlways, 0.15, "A", false, StageFastCheck, 0},
-		{"never: nothing is asked", config.ReasoningNever, 0.6, "A", false, StageFastCheck, 0},
+		{"unsure: fast check approves", config.SlowCheckUnsure, 0.75, "D", true, StageFastCheck, 0},
+		{"unsure: fast check refuses confidently", config.SlowCheckUnsure, 0.15, "A", false, StageFastCheck, 0},
+		{"unsure: slow check approves", config.SlowCheckUnsure, 0.6, "A", true, StageSlowCheck, 1},
+		{"unsure: slow check denies", config.SlowCheckUnsure, 0.6, "D", false, StageSlowCheck, 1},
+		{"unsure: slow check sees a lean to deny", config.SlowCheckUnsure, 0.3, " a\n", true, StageSlowCheck, 1},
+		{"always: a confident fast check still asks", config.SlowCheckAlways, 0.99, "D", false, StageSlowCheck, 1},
+		{"always: fast check refuses confidently", config.SlowCheckAlways, 0.15, "A", false, StageFastCheck, 0},
+		{"never: nothing is asked", config.SlowCheckNever, 0.6, "A", false, StageFastCheck, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api := &fakeAPI{approve: tc.approve, answer: tc.answer}
@@ -151,11 +151,11 @@ func TestReasoningModes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if res.Approved != tc.approved || res.Stage != tc.stage || len(api.slow) != tc.reasoning {
-				t.Fatalf("got %+v, reasoning calls %d", res, len(api.slow))
+			if res.Approved != tc.approved || res.Stage != tc.stage || len(api.slow) != tc.slowCalls {
+				t.Fatalf("got %+v, slow check calls %d", res, len(api.slow))
 			}
-			if tc.reasoning == 1 && (res.ReasoningChoice == "" || res.Model != testModel) {
-				t.Fatalf("reasoning answer not recorded: %+v", res)
+			if tc.slowCalls == 1 && (res.SlowCheckChoice == "" || res.Model != testModel) {
+				t.Fatalf("slow check answer not recorded: %+v", res)
 			}
 		})
 	}
@@ -163,12 +163,12 @@ func TestReasoningModes(t *testing.T) {
 
 func TestInjectionRefusesBeforeAnythingElse(t *testing.T) {
 	api := &fakeAPI{approve: 0.99, injection: 0.5, answer: "A"}
-	res, err := newFlowDecider(t, api, config.ReasoningAlways, nil).Decide(t.Context(), flowInput, Options{})
+	res, err := newFlowDecider(t, api, config.SlowCheckAlways, nil).Decide(t.Context(), flowInput, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Approved || res.Reason != ReasonPossibleInjection || res.InjectionProbability != 0.5 || len(api.slow) != 0 {
-		t.Fatalf("got %+v, reasoning calls %d", res, len(api.slow))
+		t.Fatalf("got %+v, slow check calls %d", res, len(api.slow))
 	}
 }
 
@@ -179,7 +179,7 @@ func TestSharedNameIsRefusedWithoutAModel(t *testing.T) {
 		Request: RequestInfo{Operation: "hcloud:write", Permission: "hcloud:write", Target: "staging", AgentID: "pastel-beetle"},
 		Known:   Known{Hosts: []string{"staging"}, Projects: []string{"staging"}},
 	}
-	res, err := newFlowDecider(t, api, config.ReasoningAlways, nil).Decide(t.Context(), in, Options{})
+	res, err := newFlowDecider(t, api, config.SlowCheckAlways, nil).Decide(t.Context(), in, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,11 +193,11 @@ func TestSharedNameIsRefusedWithoutAModel(t *testing.T) {
 
 func TestRequestBodies(t *testing.T) {
 	api := &fakeAPI{approve: 0.6, answer: "A"}
-	d := newFlowDecider(t, api, config.ReasoningUnsure, func(cfg *config.DeciderConfig) {
+	d := newFlowDecider(t, api, config.SlowCheckUnsure, func(cfg *config.DeciderConfig) {
 		cfg.FastCheck = &config.DeciderFastCheck{Instructions: "Custom decision question.", InjectionInstructions: "Custom injection question."}
-		cfg.Reasoning.Prompt = "Custom rules."
-		cfg.Reasoning.Effort = "low"
-		cfg.Reasoning.Model = "gpt-6-luna-2026-12-01"
+		cfg.SlowCheck.Prompt = "Custom rules."
+		cfg.SlowCheck.Effort = "low"
+		cfg.SlowCheck.Model = "gpt-6-luna-2026-12-01"
 		cfg.AcceptModels = []string{testModel}
 	})
 	if _, err := d.Decide(t.Context(), flowInput, Options{}); err != nil {
@@ -216,26 +216,26 @@ func TestRequestBodies(t *testing.T) {
 
 	slow := api.slow[0]
 	message := slow["input"].([]any)[0].(map[string]any)
-	want := "Custom rules." + reasoningRequestHeading + request + reasoningAnswerFormat
+	want := "Custom rules." + slowCheckRequestHeading + request + slowCheckAnswerFormat
 	if slow["model"] != "gpt-6-luna-2026-12-01" || slow["store"] != false || slow["reasoning"].(map[string]any)["effort"] != "low" ||
 		message["role"] != roleUser || message["content"] != want {
-		t.Fatalf("reasoning body: %v", slow)
+		t.Fatalf("slow check body: %v", slow)
 	}
 }
 
 func TestDefaultPromptsHoldTheRequestLast(t *testing.T) {
 	api := &fakeAPI{approve: 0.6, answer: "D"}
-	if _, err := newFlowDecider(t, api, config.ReasoningUnsure, nil).Decide(t.Context(), flowInput, Options{}); err != nil {
+	if _, err := newFlowDecider(t, api, config.SlowCheckUnsure, nil).Decide(t.Context(), flowInput, Options{}); err != nil {
 		t.Fatal(err)
 	}
 	content := api.slow[0]["input"].([]any)[0].(map[string]any)["content"].(string)
 	request, _, _ := requestText(flowInput)
-	if !strings.HasPrefix(content, DefaultReasoningPrompt) || !strings.HasSuffix(content, request+reasoningAnswerFormat) {
+	if !strings.HasPrefix(content, DefaultSlowCheckPrompt) || !strings.HasSuffix(content, request+slowCheckAnswerFormat) {
 		t.Fatalf("unexpected prompt layout:\n%s", content)
 	}
 }
 
-func TestReasoningAnswersThatRefuse(t *testing.T) {
+func TestSlowCheckAnswersThatRefuse(t *testing.T) {
 	message := func(content string) string {
 		return fmt.Sprintf(`{"model":%q,"status":"completed","output":[{"type":"message","content":[%s]}]}`, testModel, content)
 	}
@@ -253,10 +253,10 @@ func TestReasoningAnswersThatRefuse(t *testing.T) {
 		{"not JSON", `A`, ErrKindInvalidResponse},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			api := &fakeAPI{approve: 0.6, reasoning: tc.body}
-			res, err := newFlowDecider(t, api, config.ReasoningUnsure, nil).Decide(t.Context(), flowInput, Options{})
+			api := &fakeAPI{approve: 0.6, slowBody: tc.body}
+			res, err := newFlowDecider(t, api, config.SlowCheckUnsure, nil).Decide(t.Context(), flowInput, Options{})
 			var callErr *CallError
-			if !errors.As(err, &callErr) || callErr.Kind != tc.kind || res.Approved || res.Stage != StageReasoning {
+			if !errors.As(err, &callErr) || callErr.Kind != tc.kind || res.Approved || res.Stage != StageSlowCheck {
 				t.Fatalf("got %+v, %v", res, err)
 			}
 		})

@@ -9,10 +9,10 @@
 //     decision. It refuses a request that looks like steering. It approves
 //     when it is confident enough for the request's Tier, which Baxter
 //     derives in code from the names in the request.
-//   - The reasoning check asks the model, with reasoning, and answers with
+//   - The slow check asks the model, with reasoning, and answers with
 //     one character. It is off unless the operator turns it on, for the
 //     requests the fast check is unsure about or for all of them
-//     (config.ReasoningMode).
+//     (config.SlowCheckMode).
 //
 // Every failure refuses.
 package decider
@@ -57,11 +57,11 @@ const (
 	ReasonPossibleInjection Reason = "Possible prompt injection"
 
 	// StageChecks is Baxter's own comparison of names, which settles a
-	// decision only by refusing. StageFastCheck and StageReasoning are the
+	// decision only by refusing. StageFastCheck and StageSlowCheck are the
 	// two checks a model makes.
 	StageChecks    Stage = "checks"
 	StageFastCheck Stage = "fast_check"
-	StageReasoning Stage = "reasoning"
+	StageSlowCheck Stage = "slow_check"
 
 	maxResponseBytes = 256 << 10
 	maxModelBytes    = 128
@@ -162,9 +162,9 @@ type Result struct {
 	Confidence           *float64
 	Probabilities        map[string]float64
 	InjectionProbability float64
-	// ReasoningChoice is the reasoning check's answer, or empty when it did
+	// SlowCheckChoice is the slow check's answer, or empty when it did
 	// not run.
-	ReasoningChoice Choice
+	SlowCheckChoice Choice
 }
 
 // ErrorKind classifies a decider call failure.
@@ -235,11 +235,11 @@ func New(cfg config.DeciderConfig, baseClient *http.Client) (Decider, error) {
 		injectionThreshold: cfg.EffectiveInjectionThreshold(),
 		instructions:       DefaultDecisionInstructions,
 		injectionQuestion:  DefaultInjectionInstructions,
-		mode:               cfg.EffectiveReasoningMode(),
-		reasoningEndpoint:  cfg.EffectiveReasoningEndpoint(),
-		reasoningModel:     cfg.EffectiveReasoningModel(),
-		effort:             cfg.EffectiveReasoningEffort(),
-		prompt:             DefaultReasoningPrompt,
+		mode:               cfg.EffectiveSlowCheckMode(),
+		slowCheckEndpoint:  cfg.EffectiveSlowCheckEndpoint(),
+		slowCheckModel:     cfg.EffectiveSlowCheckModel(),
+		effort:             cfg.EffectiveSlowCheckEffort(),
+		prompt:             DefaultSlowCheckPrompt,
 	}
 	if f := cfg.FastCheck; f != nil {
 		if f.Instructions != "" {
@@ -249,7 +249,7 @@ func New(cfg config.DeciderConfig, baseClient *http.Client) (Decider, error) {
 			d.injectionQuestion = strings.TrimSpace(f.InjectionInstructions)
 		}
 	}
-	if r := cfg.Reasoning; r != nil && r.Prompt != "" {
+	if r := cfg.SlowCheck; r != nil && r.Prompt != "" {
 		d.prompt = strings.TrimSpace(r.Prompt)
 	}
 	return d, nil

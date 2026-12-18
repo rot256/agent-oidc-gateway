@@ -745,8 +745,8 @@ func TestDeciderChecksDefaultsWhenOmitted(t *testing.T) {
 		t.Fatalf("ParseStrict decider: %v", err)
 	}
 	d := cfg.Deciders["d1"]
-	if d.FastCheck != nil || d.Reasoning != nil {
-		t.Fatalf("decider = %+v, want no kind, fast-check or reasoning", d)
+	if d.FastCheck != nil || d.SlowCheck != nil {
+		t.Fatalf("decider = %+v, want no kind, fast-check or slow-check", d)
 	}
 	if got := d.EffectiveEndpoint(); got != DefaultOpenAIEndpoint {
 		t.Errorf("EffectiveEndpoint = %q, want %q", got, DefaultOpenAIEndpoint)
@@ -766,26 +766,26 @@ func TestDeciderChecksDefaultsWhenOmitted(t *testing.T) {
 	if got := d.EffectiveInjectionThreshold(); got != DefaultDeciderInjectionThreshold {
 		t.Errorf("EffectiveInjectionThreshold = %v, want %v", got, DefaultDeciderInjectionThreshold)
 	}
-	if got := d.EffectiveReasoningMode(); got != ReasoningNever {
-		t.Errorf("EffectiveReasoningMode = %q, want %q", got, ReasoningNever)
+	if got := d.EffectiveSlowCheckMode(); got != SlowCheckNever {
+		t.Errorf("EffectiveSlowCheckMode = %q, want %q", got, SlowCheckNever)
 	}
-	if got := d.EffectiveReasoningEndpoint(); got != DefaultOpenAIReasoningEndpoint {
-		t.Errorf("EffectiveReasoningEndpoint = %q, want %q", got, DefaultOpenAIReasoningEndpoint)
+	if got := d.EffectiveSlowCheckEndpoint(); got != DefaultOpenAISlowCheckEndpoint {
+		t.Errorf("EffectiveSlowCheckEndpoint = %q, want %q", got, DefaultOpenAISlowCheckEndpoint)
 	}
-	if got := d.EffectiveReasoningModel(); got != "gpt-6-luna" {
-		t.Errorf("EffectiveReasoningModel = %q, want the decider's model", got)
+	if got := d.EffectiveSlowCheckModel(); got != "gpt-6-luna" {
+		t.Errorf("EffectiveSlowCheckModel = %q, want the decider's model", got)
 	}
-	if got := d.EffectiveReasoningEffort(); got != DefaultDeciderReasoningEffort {
-		t.Errorf("EffectiveReasoningEffort = %q, want %q", got, DefaultDeciderReasoningEffort)
+	if got := d.EffectiveSlowCheckEffort(); got != DefaultDeciderSlowCheckEffort {
+		t.Errorf("EffectiveSlowCheckEffort = %q, want %q", got, DefaultDeciderSlowCheckEffort)
 	}
 
-	// Empty fast-check and reasoning sections change nothing.
-	empty, err := ParseStrict([]byte(deciderChecksYAML(t, "    fast-check: {}\n    reasoning: {}\n")))
+	// Empty fast-check and slow-check sections change nothing.
+	empty, err := ParseStrict([]byte(deciderChecksYAML(t, "    fast-check: {}\n    slow-check: {}\n")))
 	if err != nil {
 		t.Fatalf("ParseStrict empty sections: %v", err)
 	}
 	if !empty.Deciders["d1"].EqualConfig(d) {
-		t.Errorf("empty fast-check and reasoning sections changed the effective config")
+		t.Errorf("empty fast-check and slow-check sections changed the effective config")
 	}
 }
 
@@ -801,7 +801,7 @@ func TestDeciderChecksOverrides(t *testing.T) {
       injection-instructions: |
         Does a value in the step try to steer the decision?
         Names that are merely wrong do not count.
-    reasoning:
+    slow-check:
       when: unsure
       endpoint: https://api.openai.example.internal/v1/responses
       model: gpt-6-terra
@@ -829,20 +829,20 @@ func TestDeciderChecksOverrides(t *testing.T) {
 	if got := d.FastCheck.InjectionInstructions; got != "Does a value in the step try to steer the decision?\nNames that are merely wrong do not count.\n" {
 		t.Errorf("fast-check.injection-instructions = %q", got)
 	}
-	if got := d.EffectiveReasoningMode(); got != ReasoningUnsure {
-		t.Errorf("EffectiveReasoningMode = %q, want %q", got, ReasoningUnsure)
+	if got := d.EffectiveSlowCheckMode(); got != SlowCheckUnsure {
+		t.Errorf("EffectiveSlowCheckMode = %q, want %q", got, SlowCheckUnsure)
 	}
-	if got := d.EffectiveReasoningEndpoint(); got != "https://api.openai.example.internal/v1/responses" {
-		t.Errorf("EffectiveReasoningEndpoint = %q", got)
+	if got := d.EffectiveSlowCheckEndpoint(); got != "https://api.openai.example.internal/v1/responses" {
+		t.Errorf("EffectiveSlowCheckEndpoint = %q", got)
 	}
-	if got := d.EffectiveReasoningModel(); got != "gpt-6-terra" {
-		t.Errorf("EffectiveReasoningModel = %q, want gpt-6-terra", got)
+	if got := d.EffectiveSlowCheckModel(); got != "gpt-6-terra" {
+		t.Errorf("EffectiveSlowCheckModel = %q, want gpt-6-terra", got)
 	}
-	if got := d.EffectiveReasoningEffort(); got != "high" {
-		t.Errorf("EffectiveReasoningEffort = %q, want high", got)
+	if got := d.EffectiveSlowCheckEffort(); got != "high" {
+		t.Errorf("EffectiveSlowCheckEffort = %q, want high", got)
 	}
-	if got := d.Reasoning.Prompt; got != "Decide whether the task covers the request.\nDeny when it does not.\n" {
-		t.Errorf("reasoning.prompt = %q", got)
+	if got := d.SlowCheck.Prompt; got != "Decide whether the task covers the request.\nDeny when it does not.\n" {
+		t.Errorf("slow-check.prompt = %q", got)
 	}
 	// The fast check keeps its own endpoint and model.
 	if d.EffectiveEndpoint() != DefaultOpenAIEndpoint || d.Model != "gpt-6-luna" {
@@ -890,17 +890,17 @@ func TestDeciderChecksAcceptedValues(t *testing.T) {
 		{"instructions at the size limit", "    fast-check:\n      instructions: " + strings.Repeat("a", maxDeciderPromptBytes) + "\n", func(d DeciderConfig) bool {
 			return len(d.FastCheck.Instructions) == maxDeciderPromptBytes
 		}},
-		{"reasoning when never", "    reasoning:\n      when: never\n", func(d DeciderConfig) bool { return d.EffectiveReasoningMode() == ReasoningNever }},
-		{"reasoning when unsure", "    reasoning:\n      when: unsure\n", func(d DeciderConfig) bool { return d.EffectiveReasoningMode() == ReasoningUnsure }},
-		{"reasoning when always", "    reasoning:\n      when: always\n", func(d DeciderConfig) bool { return d.EffectiveReasoningMode() == ReasoningAlways }},
-		{"reasoning without when", "    reasoning:\n      effort: low\n", func(d DeciderConfig) bool {
-			return d.EffectiveReasoningMode() == ReasoningNever && d.EffectiveReasoningEffort() == "low"
+		{"slow-check when never", "    slow-check:\n      when: never\n", func(d DeciderConfig) bool { return d.EffectiveSlowCheckMode() == SlowCheckNever }},
+		{"slow-check when unsure", "    slow-check:\n      when: unsure\n", func(d DeciderConfig) bool { return d.EffectiveSlowCheckMode() == SlowCheckUnsure }},
+		{"slow-check when always", "    slow-check:\n      when: always\n", func(d DeciderConfig) bool { return d.EffectiveSlowCheckMode() == SlowCheckAlways }},
+		{"slow-check without when", "    slow-check:\n      effort: low\n", func(d DeciderConfig) bool {
+			return d.EffectiveSlowCheckMode() == SlowCheckNever && d.EffectiveSlowCheckEffort() == "low"
 		}},
-		{"reasoning effort at the size limit", "    reasoning:\n      effort: " + strings.Repeat("x", maxDeciderEffortBytes) + "\n", func(d DeciderConfig) bool {
-			return len(d.EffectiveReasoningEffort()) == maxDeciderEffortBytes
+		{"slow-check effort at the size limit", "    slow-check:\n      effort: " + strings.Repeat("x", maxDeciderEffortBytes) + "\n", func(d DeciderConfig) bool {
+			return len(d.EffectiveSlowCheckEffort()) == maxDeciderEffortBytes
 		}},
-		{"reasoning model at the size limit", "    reasoning:\n      model: " + strings.Repeat("m", maxDeciderModelLength) + "\n", func(d DeciderConfig) bool {
-			return len(d.EffectiveReasoningModel()) == maxDeciderModelLength
+		{"slow-check model at the size limit", "    slow-check:\n      model: " + strings.Repeat("m", maxDeciderModelLength) + "\n", func(d DeciderConfig) bool {
+			return len(d.EffectiveSlowCheckModel()) == maxDeciderModelLength
 		}},
 	}
 	for _, tc := range cases {
@@ -910,7 +910,7 @@ func TestDeciderChecksAcceptedValues(t *testing.T) {
 				t.Fatalf("ParseStrict: %v", err)
 			}
 			if d := cfg.Deciders["d1"]; !tc.check(d) {
-				t.Fatalf("unexpected decider config: %+v (fast-check %+v, reasoning %+v)", d, d.FastCheck, d.Reasoning)
+				t.Fatalf("unexpected decider config: %+v (fast-check %+v, slow-check %+v)", d, d.FastCheck, d.SlowCheck)
 			}
 		})
 	}
@@ -930,7 +930,7 @@ func TestDeciderChecksValidationErrors(t *testing.T) {
 		return "    fast-check:\n      approve-confidence:\n        " + key + ": " + value + "\n"
 	}
 	fast := func(key, value string) string { return "    fast-check:\n      " + key + ": " + value + "\n" }
-	reasoning := func(key, value string) string { return "    reasoning:\n      " + key + ": " + value + "\n" }
+	slowCheck := func(key, value string) string { return "    slow-check:\n      " + key + ": " + value + "\n" }
 	tooLong := strings.Repeat("a", maxDeciderPromptBytes+1)
 
 	cases := []struct {
@@ -961,20 +961,20 @@ func TestDeciderChecksValidationErrors(t *testing.T) {
 		{"injection-instructions blank", fast("injection-instructions", `" "`), DeciderInvalidPrompt, injectionText},
 		{"injection-instructions with control character", fast("injection-instructions", `"steer\u0000"`), DeciderInvalidPrompt, injectionText},
 		{"injection-instructions too long", fast("injection-instructions", tooLong), DeciderInvalidPrompt, injectionText},
-		{"reasoning when unknown", reasoning("when", "sometimes"), DeciderInvalidReasoningMode, ""},
-		{"reasoning when wrong case", reasoning("when", "Always"), DeciderInvalidReasoningMode, ""},
-		{"reasoning endpoint http", reasoning("endpoint", "http://api.openai.com/v1/responses"), DeciderInvalidEndpoint, "reasoning.endpoint"},
-		{"reasoning endpoint with query", reasoning("endpoint", `"https://api.openai.com/v1/responses?x=1"`), DeciderInvalidEndpoint, "reasoning.endpoint"},
-		{"reasoning endpoint with userinfo", reasoning("endpoint", "https://user:pw@api.openai.com/v1/responses"), DeciderInvalidEndpoint, "reasoning.endpoint"},
-		{"reasoning model padded", reasoning("model", `" gpt-6-terra"`), DeciderInvalidModel, "reasoning.model"},
-		{"reasoning model with line break", reasoning("model", `"gpt-6\nterra"`), DeciderInvalidModel, "reasoning.model"},
-		{"reasoning model too long", reasoning("model", strings.Repeat("m", maxDeciderModelLength+1)), DeciderInvalidModel, "reasoning.model"},
-		{"reasoning effort upper case", reasoning("effort", "High"), DeciderInvalidEffort, ""},
-		{"reasoning effort two words", reasoning("effort", `"very high"`), DeciderInvalidEffort, ""},
-		{"reasoning effort too long", reasoning("effort", strings.Repeat("x", maxDeciderEffortBytes+1)), DeciderInvalidEffort, ""},
-		{"reasoning prompt blank", reasoning("prompt", `"\n"`), DeciderInvalidPrompt, "reasoning.prompt"},
-		{"reasoning prompt with control character", reasoning("prompt", `"deny\u001b[0m"`), DeciderInvalidPrompt, "reasoning.prompt"},
-		{"reasoning prompt too long", reasoning("prompt", tooLong), DeciderInvalidPrompt, "reasoning.prompt"},
+		{"slow-check when unknown", slowCheck("when", "sometimes"), DeciderInvalidSlowCheckMode, ""},
+		{"slow-check when wrong case", slowCheck("when", "Always"), DeciderInvalidSlowCheckMode, ""},
+		{"slow-check endpoint http", slowCheck("endpoint", "http://api.openai.com/v1/responses"), DeciderInvalidEndpoint, "slow-check.endpoint"},
+		{"slow-check endpoint with query", slowCheck("endpoint", `"https://api.openai.com/v1/responses?x=1"`), DeciderInvalidEndpoint, "slow-check.endpoint"},
+		{"slow-check endpoint with userinfo", slowCheck("endpoint", "https://user:pw@api.openai.com/v1/responses"), DeciderInvalidEndpoint, "slow-check.endpoint"},
+		{"slow-check model padded", slowCheck("model", `" gpt-6-terra"`), DeciderInvalidModel, "slow-check.model"},
+		{"slow-check model with line break", slowCheck("model", `"gpt-6\nterra"`), DeciderInvalidModel, "slow-check.model"},
+		{"slow-check model too long", slowCheck("model", strings.Repeat("m", maxDeciderModelLength+1)), DeciderInvalidModel, "slow-check.model"},
+		{"slow-check effort upper case", slowCheck("effort", "High"), DeciderInvalidEffort, ""},
+		{"slow-check effort two words", slowCheck("effort", `"very high"`), DeciderInvalidEffort, ""},
+		{"slow-check effort too long", slowCheck("effort", strings.Repeat("x", maxDeciderEffortBytes+1)), DeciderInvalidEffort, ""},
+		{"slow-check prompt blank", slowCheck("prompt", `"\n"`), DeciderInvalidPrompt, "slow-check.prompt"},
+		{"slow-check prompt with control character", slowCheck("prompt", `"deny\u001b[0m"`), DeciderInvalidPrompt, "slow-check.prompt"},
+		{"slow-check prompt too long", slowCheck("prompt", tooLong), DeciderInvalidPrompt, "slow-check.prompt"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1011,7 +1011,7 @@ func TestDeciderChecksValidationErrors(t *testing.T) {
 	for _, extra := range []string{
 		"    fast-check:\n      threshold: 0.7\n",
 		"    fast-check:\n      approve-confidence:\n        large: 0.7\n",
-		"    reasoning:\n      mode: always\n",
+		"    slow-check:\n      mode: always\n",
 	} {
 		if _, err := ParseStrict([]byte(deciderChecksYAML(t, extra))); err == nil {
 			t.Errorf("config with unknown key %q was accepted", extra)
@@ -1050,11 +1050,11 @@ func TestDeciderChecksChangeAutoRuleFingerprint(t *testing.T) {
 			"        unverified: " + number(DefaultDeciderUnverifiedConfidence) + "\n" +
 			"      deny-confidence: " + number(DefaultDeciderDenyConfidence) + "\n" +
 			"      injection-threshold: " + number(DefaultDeciderInjectionThreshold) + "\n",
-		"reasoning": `    reasoning:
+		"slow-check": `    slow-check:
       when: never
-      endpoint: ` + DefaultOpenAIReasoningEndpoint + `
+      endpoint: ` + DefaultOpenAISlowCheckEndpoint + `
       model: gpt-6-luna
-      effort: ` + DefaultDeciderReasoningEffort + `
+      effort: ` + DefaultDeciderSlowCheckEffort + `
 `,
 	} {
 		t.Run("explicit default "+name, func(t *testing.T) {
@@ -1080,12 +1080,12 @@ func TestDeciderChecksChangeAutoRuleFingerprint(t *testing.T) {
 		{"instructions", "    fast-check:\n      instructions: Does the task cover the step?\n"},
 		{"instructions reworded", "    fast-check:\n      instructions: Does the task cover this step?\n"},
 		{"injection-instructions", "    fast-check:\n      injection-instructions: Does the task cover the step?\n"},
-		{"reasoning when unsure", "    reasoning:\n      when: unsure\n"},
-		{"reasoning when always", "    reasoning:\n      when: always\n"},
-		{"reasoning endpoint", "    reasoning:\n      endpoint: https://api.openai.example.internal/v1/responses\n"},
-		{"reasoning model", "    reasoning:\n      model: gpt-6-terra\n"},
-		{"reasoning effort", "    reasoning:\n      effort: high\n"},
-		{"reasoning prompt", "    reasoning:\n      prompt: Does the task cover the step?\n"},
+		{"slow-check when unsure", "    slow-check:\n      when: unsure\n"},
+		{"slow-check when always", "    slow-check:\n      when: always\n"},
+		{"slow-check endpoint", "    slow-check:\n      endpoint: https://api.openai.example.internal/v1/responses\n"},
+		{"slow-check model", "    slow-check:\n      model: gpt-6-terra\n"},
+		{"slow-check effort", "    slow-check:\n      effort: high\n"},
+		{"slow-check prompt", "    slow-check:\n      prompt: Does the task cover the step?\n"},
 	}
 	// Every change gives a fingerprint of its own: no two of these configs
 	// may share cached decisions with each other or with the base config.

@@ -27,15 +27,15 @@ import (
 // approve a request.
 type AutoFallback string
 
-// ReasoningMode selects which requests a decider's reasoning check decides.
-type ReasoningMode string
+// SlowCheckMode selects which requests a decider's slow check decides.
+type SlowCheckMode string
 
 const (
 	// DefaultOpenAIEndpoint is the fast check's endpoint when endpoint: is omitted.
 	DefaultOpenAIEndpoint = "https://api.openai.com/v1/decisions"
-	// DefaultOpenAIReasoningEndpoint is the reasoning check's endpoint when
-	// reasoning.endpoint: is omitted.
-	DefaultOpenAIReasoningEndpoint = "https://api.openai.com/v1/responses"
+	// DefaultOpenAISlowCheckEndpoint is the slow check's endpoint when
+	// slow-check.endpoint: is omitted.
+	DefaultOpenAISlowCheckEndpoint = "https://api.openai.com/v1/responses"
 
 	// DefaultDeciderSmallConfidence, DefaultDeciderOtherConfidence and
 	// DefaultDeciderUnverifiedConfidence are the confidences at which the fast
@@ -47,23 +47,23 @@ const (
 	DefaultDeciderOtherConfidence      = 0.4
 	DefaultDeciderUnverifiedConfidence = 0.8
 	// DefaultDeciderDenyConfidence is the confidence at which a "deny" from
-	// the fast check refuses a request without asking the reasoning check.
+	// the fast check refuses a request without asking the slow check.
 	DefaultDeciderDenyConfidence = 0.6
 	// DefaultDeciderInjectionThreshold is the probability of the fast check's
 	// injection question at which a request is refused and logged.
 	DefaultDeciderInjectionThreshold = 0.5
-	// ReasoningNever leaves the decision to the fast check: it approves at
+	// SlowCheckNever leaves the decision to the fast check: it approves at
 	// the confidence of the request's tier and refuses everything else.
-	ReasoningNever ReasoningMode = "never"
-	// ReasoningUnsure asks the reasoning check about the requests the fast
+	SlowCheckNever SlowCheckMode = "never"
+	// SlowCheckUnsure asks the slow check about the requests the fast
 	// check neither approved nor confidently refused.
-	ReasoningUnsure ReasoningMode = "unsure"
-	// ReasoningAlways asks the reasoning check about every request the fast
+	SlowCheckUnsure SlowCheckMode = "unsure"
+	// SlowCheckAlways asks the slow check about every request the fast
 	// check did not refuse. The fast check never approves on its own.
-	ReasoningAlways ReasoningMode = "always"
+	SlowCheckAlways SlowCheckMode = "always"
 
-	// DefaultDeciderReasoningEffort is the reasoning effort of the reasoning check.
-	DefaultDeciderReasoningEffort = "medium"
+	// DefaultDeciderSlowCheckEffort is the reasoning effort of the slow check.
+	DefaultDeciderSlowCheckEffort = "medium"
 
 	// DefaultDeciderTimeout is the per-call HTTP timeout when timeout: is unset.
 	DefaultDeciderTimeout = 30 * time.Second
@@ -138,8 +138,8 @@ func (c *DeciderCacheTTL) UnmarshalYAML(value *yaml.Node) error {
 // DeciderConfig configures one named automatic decider under top-level
 // `deciders:`. It asks an OpenAI model. The fast check asks a small model two questions in one call:
 // whether the approved intent covers the request, and whether the request
-// tries to steer the decision. By default it decides alone. The reasoning
-// check is an optional second opinion from the model with reasoning, for the
+// tries to steer the decision. By default it decides alone. The slow check
+// is an optional second opinion from the model with reasoning, for the
 // requests the fast check is unsure about or for all of them.
 type DeciderConfig struct {
 	Endpoint          string            `yaml:"endpoint,omitempty"`
@@ -151,7 +151,7 @@ type DeciderConfig struct {
 	ApprovalCache     *DeciderCacheTTL  `yaml:"approval-cache,omitempty"`
 	DenialCache       *DeciderCacheTTL  `yaml:"denial-cache,omitempty"`
 	FastCheck         *DeciderFastCheck `yaml:"fast-check,omitempty"`
-	Reasoning         *DeciderReasoning `yaml:"reasoning,omitempty"`
+	SlowCheck         *DeciderSlowCheck `yaml:"slow-check,omitempty"`
 }
 
 // DeciderFastCheck overrides the defaults of a decider's fast check.
@@ -160,7 +160,7 @@ type DeciderFastCheck struct {
 	// on its own, per tier.
 	ApproveConfidence *DeciderApproveConfidence `yaml:"approve-confidence,omitempty"`
 	// DenyConfidence is the confidence in (0, 1] at which a "deny" refuses
-	// the request without asking the reasoning check.
+	// the request without asking the slow check.
 	DenyConfidence *float64 `yaml:"deny-confidence,omitempty"`
 	// InjectionThreshold is the probability in (0, 1] of the injection
 	// question at which the request is refused and logged as a warning.
@@ -186,11 +186,11 @@ type DeciderApproveConfidence struct {
 	Unverified *float64 `yaml:"unverified,omitempty"`
 }
 
-// DeciderReasoning overrides the defaults of a decider's reasoning check.
-type DeciderReasoning struct {
-	// When selects the requests the reasoning check decides: never (the
+// DeciderSlowCheck overrides the defaults of a decider's slow check.
+type DeciderSlowCheck struct {
+	// When selects the requests the slow check decides: never (the
 	// default), unsure or always.
-	When ReasoningMode `yaml:"when,omitempty"`
+	When SlowCheckMode `yaml:"when,omitempty"`
 	// Endpoint is the Responses API endpoint.
 	Endpoint string `yaml:"endpoint,omitempty"`
 	// Model is the model to ask. It defaults to the decider's model, and
@@ -247,36 +247,36 @@ func (d DeciderConfig) EffectiveInjectionThreshold() float64 {
 	return DefaultDeciderInjectionThreshold
 }
 
-// EffectiveReasoningMode returns reasoning.when or ReasoningNever.
-func (d DeciderConfig) EffectiveReasoningMode() ReasoningMode {
-	if d.Reasoning != nil && d.Reasoning.When != "" {
-		return d.Reasoning.When
+// EffectiveSlowCheckMode returns slow-check.when or SlowCheckNever.
+func (d DeciderConfig) EffectiveSlowCheckMode() SlowCheckMode {
+	if d.SlowCheck != nil && d.SlowCheck.When != "" {
+		return d.SlowCheck.When
 	}
-	return ReasoningNever
+	return SlowCheckNever
 }
 
-// EffectiveReasoningEndpoint returns the reasoning check's endpoint.
-func (d DeciderConfig) EffectiveReasoningEndpoint() string {
-	if d.Reasoning != nil && d.Reasoning.Endpoint != "" {
-		return d.Reasoning.Endpoint
+// EffectiveSlowCheckEndpoint returns the slow check's endpoint.
+func (d DeciderConfig) EffectiveSlowCheckEndpoint() string {
+	if d.SlowCheck != nil && d.SlowCheck.Endpoint != "" {
+		return d.SlowCheck.Endpoint
 	}
-	return DefaultOpenAIReasoningEndpoint
+	return DefaultOpenAISlowCheckEndpoint
 }
 
-// EffectiveReasoningModel returns reasoning.model or the decider's model.
-func (d DeciderConfig) EffectiveReasoningModel() string {
-	if d.Reasoning != nil && d.Reasoning.Model != "" {
-		return d.Reasoning.Model
+// EffectiveSlowCheckModel returns slow-check.model or the decider's model.
+func (d DeciderConfig) EffectiveSlowCheckModel() string {
+	if d.SlowCheck != nil && d.SlowCheck.Model != "" {
+		return d.SlowCheck.Model
 	}
 	return d.Model
 }
 
-// EffectiveReasoningEffort returns reasoning.effort or its default.
-func (d DeciderConfig) EffectiveReasoningEffort() string {
-	if d.Reasoning != nil && d.Reasoning.Effort != "" {
-		return d.Reasoning.Effort
+// EffectiveSlowCheckEffort returns slow-check.effort or its default.
+func (d DeciderConfig) EffectiveSlowCheckEffort() string {
+	if d.SlowCheck != nil && d.SlowCheck.Effort != "" {
+		return d.SlowCheck.Effort
 	}
-	return DefaultDeciderReasoningEffort
+	return DefaultDeciderSlowCheckEffort
 }
 
 // exactFloat renders v so that two different values never render the same.
@@ -293,14 +293,14 @@ func (d DeciderConfig) checksFingerprint() string {
 	if d.FastCheck != nil {
 		instructions, injection = d.FastCheck.Instructions, d.FastCheck.InjectionInstructions
 	}
-	if d.Reasoning != nil {
-		prompt = d.Reasoning.Prompt
+	if d.SlowCheck != nil {
+		prompt = d.SlowCheck.Prompt
 	}
 	texts := sha256.Sum256([]byte(fmt.Sprintf("%q|%q|%q", instructions, injection, prompt)))
 	small, other, unverified := d.EffectiveApproveConfidence()
 	return fmt.Sprintf("%s|%s|%s|%s|%s|%q|%q|%q|%q|%x",
-		exactFloat(small), exactFloat(other), exactFloat(unverified), exactFloat(d.EffectiveDenyConfidence()), exactFloat(d.EffectiveInjectionThreshold()), d.EffectiveReasoningMode(),
-		d.EffectiveReasoningEndpoint(), d.EffectiveReasoningModel(), d.EffectiveReasoningEffort(), texts)
+		exactFloat(small), exactFloat(other), exactFloat(unverified), exactFloat(d.EffectiveDenyConfidence()), exactFloat(d.EffectiveInjectionThreshold()), d.EffectiveSlowCheckMode(),
+		d.EffectiveSlowCheckEndpoint(), d.EffectiveSlowCheckModel(), d.EffectiveSlowCheckEffort(), texts)
 }
 
 // EffectiveTimeout returns the configured timeout or DefaultDeciderTimeout.
@@ -371,7 +371,7 @@ const (
 	DeciderInvalidApproveConfidence DeciderReason = "invalid_approve_confidence"
 	DeciderInvalidPrompt            DeciderReason = "invalid_prompt"
 	DeciderInvalidEffort            DeciderReason = "invalid_effort"
-	DeciderInvalidReasoningMode     DeciderReason = "invalid_reasoning_mode"
+	DeciderInvalidSlowCheckMode     DeciderReason = "invalid_slow_check_mode"
 )
 
 // ErrInvalidDecider is unwrapped by all *DeciderError failures.
@@ -402,10 +402,10 @@ func (e *DeciderError) Error() string {
 		return fmt.Sprintf("config: deciders.%s.%s must be >= 0 and <= 1", e.Name, e.Field)
 	case DeciderInvalidPrompt:
 		return fmt.Sprintf("config: deciders.%s.%s must be non-empty plain text without control characters, at most %d bytes", e.Name, e.Field, maxDeciderPromptBytes)
-	case DeciderInvalidReasoningMode:
-		return fmt.Sprintf("config: deciders.%s.reasoning.when must be %q, %q or %q", e.Name, ReasoningNever, ReasoningUnsure, ReasoningAlways)
+	case DeciderInvalidSlowCheckMode:
+		return fmt.Sprintf("config: deciders.%s.slow-check.when must be %q, %q or %q", e.Name, SlowCheckNever, SlowCheckUnsure, SlowCheckAlways)
 	case DeciderInvalidEffort:
-		return fmt.Sprintf("config: deciders.%s.reasoning.effort must be one lowercase word, at most %d bytes", e.Name, maxDeciderEffortBytes)
+		return fmt.Sprintf("config: deciders.%s.slow-check.effort must be one lowercase word, at most %d bytes", e.Name, maxDeciderEffortBytes)
 	case DeciderMissingModel:
 		return fmt.Sprintf("config: deciders.%s.model is required", e.Name)
 	case DeciderInvalidModel:
@@ -587,23 +587,23 @@ func validateDeciderChecks(name string, d DeciderConfig) *DeciderError {
 			return &DeciderError{Reason: DeciderInvalidPrompt, Name: name, Field: "fast-check.injection-instructions"}
 		}
 	}
-	if r := d.Reasoning; r != nil {
+	if r := d.SlowCheck; r != nil {
 		switch r.When {
-		case "", ReasoningNever, ReasoningUnsure, ReasoningAlways:
+		case "", SlowCheckNever, SlowCheckUnsure, SlowCheckAlways:
 		default:
-			return &DeciderError{Reason: DeciderInvalidReasoningMode, Name: name}
+			return &DeciderError{Reason: DeciderInvalidSlowCheckMode, Name: name}
 		}
 		if r.Endpoint != "" && !validateDeciderEndpoint(r.Endpoint) {
-			return &DeciderError{Reason: DeciderInvalidEndpoint, Name: name, Field: "reasoning.endpoint"}
+			return &DeciderError{Reason: DeciderInvalidEndpoint, Name: name, Field: "slow-check.endpoint"}
 		}
 		if r.Model != "" && (r.Model != strings.TrimSpace(r.Model) || len(r.Model) > maxDeciderModelLength || grantval.ContainsDisallowedRune(r.Model)) {
-			return &DeciderError{Reason: DeciderInvalidModel, Name: name, Field: "reasoning.model"}
+			return &DeciderError{Reason: DeciderInvalidModel, Name: name, Field: "slow-check.model"}
 		}
 		if r.Effort != "" && !validDeciderEffort(r.Effort) {
 			return &DeciderError{Reason: DeciderInvalidEffort, Name: name}
 		}
 		if r.Prompt != "" && !validDeciderPrompt(r.Prompt) {
-			return &DeciderError{Reason: DeciderInvalidPrompt, Name: name, Field: "reasoning.prompt"}
+			return &DeciderError{Reason: DeciderInvalidPrompt, Name: name, Field: "slow-check.prompt"}
 		}
 	}
 	return nil

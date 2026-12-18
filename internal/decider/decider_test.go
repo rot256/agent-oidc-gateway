@@ -118,8 +118,8 @@ func TestDeciderApproveDenyLowConfidenceAndPayloadIsolation(t *testing.T) {
 	if !res.Approved || res.Reason != "" || res.Choice != decider.ChoiceApprove || res.Confidence == nil || *res.Confidence != 0.94 || res.Model != testModel+"-2026-12-14" {
 		t.Fatalf("unexpected approve result: %+v", res)
 	}
-	if res.Stage != decider.StageFastCheck || res.Tier != decider.TierOther || res.Threshold != 0.9 || res.Checks != "" || res.ReasoningChoice != "" {
-		t.Fatalf("approve result stage/tier/threshold/checks = %q/%q/%v/%q, reasoning %q", res.Stage, res.Tier, res.Threshold, res.Checks, res.ReasoningChoice)
+	if res.Stage != decider.StageFastCheck || res.Tier != decider.TierOther || res.Threshold != 0.9 || res.Checks != "" || res.SlowCheckChoice != "" {
+		t.Fatalf("approve result stage/tier/threshold/checks = %q/%q/%v/%q, slow check %q", res.Stage, res.Tier, res.Threshold, res.Checks, res.SlowCheckChoice)
 	}
 	if res.Probabilities[string(decider.ChoiceApprove)] != 0.97 || res.Probabilities[string(decider.ChoiceDeny)] != 0.03 || res.InjectionProbability != 0.01 {
 		t.Fatalf("approve result probabilities = %v, injection %v", res.Probabilities, res.InjectionProbability)
