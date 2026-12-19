@@ -63,21 +63,27 @@ type supervisedAWS struct {
 	base []string
 }
 
-// env returns the environment for bx aws to run aws in place (exec) or
-// supervised: with BX_AWS_SOURCE_IP set the agent chose the address and gw
-// has nothing to recheck, so it runs aws in place.
+// Enrolled commands keep bx alive for key rotation even when the caller
+// supplies the source IP. Run the exec baseline outside the enrollment.
+func (s *supervisedAWS) dir(supervised bool) string {
+	if supervised {
+		return s.work
+	}
+	return filepath.Dir(s.work)
+}
+
 func (s *supervisedAWS) env(supervised bool, path string) []string {
 	env := slices.Clone(s.base)
 	env = append(env, "PATH="+path+":/usr/bin:/bin")
-	if !supervised {
-		env = append(env, "BX_AWS_SOURCE_IP=93.184.216.34")
+	if supervised {
+		env = append(env, "BX_AWS_TARGET=bound")
 	}
 	return env
 }
 
 func (s *supervisedAWS) command(supervised bool, path string, args ...string) *exec.Cmd {
 	cmd := exec.Command(s.gw, args...)
-	cmd.Dir, cmd.Env = s.work, s.env(supervised, path)
+	cmd.Dir, cmd.Env = s.dir(supervised), s.env(supervised, path)
 	return cmd
 }
 
@@ -379,7 +385,7 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 	base = slices.DeleteFunc(base, func(kv string) bool { return strings.HasPrefix(kv, "PATH=") })
 	// A recheck's public IP lookup fails at once instead of leaving the
 	// machine; Baxter is reached directly.
-	base = append(base, "BX_AWS_TARGET=bound", "HTTPS_PROXY=http://127.0.0.1:1", "NO_PROXY=127.0.0.1,localhost")
+	base = append(base, "HTTPS_PROXY=http://127.0.0.1:1", "NO_PROXY=127.0.0.1,localhost")
 	s := &supervisedAWS{gw: gw, work: work, base: base}
 	run := func(env []string, args ...string) commandResult {
 		t.Helper()
@@ -391,25 +397,33 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 	// Report an address through the credential helper, as the AWS CLI
 	// would run it; gw records it for the selection.
 	helper := []string{"run", "/bin/sh", "-c", `exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"`}
-	if got := run(s.env(false, short), helper...); got.code != 0 || !strings.Contains(got.out, `"AccessKeyId"`) {
+	const explicitIP = "BX_AWS_SOURCE_IP=93.184.216.34"
+	if got := run(append(s.env(true, short), explicitIP), helper...); got.code != 0 || !strings.Contains(got.out, `"AccessKeyId"`) {
 		t.Fatalf("credential helper: %+v", got)
 	}
 
 	// The program: in place, aws has gw's pid; supervised, gw is its parent.
 	for _, args := range [][]string{{"aws", "where"}, {"run", "aws", "where"}} {
-		for _, supervised := range []bool{false, true} {
-			cmd := s.command(supervised, short+":"+long, args...)
+		for _, tc := range []struct {
+			name       string
+			supervised bool
+			ip         bool
+		}{{"exec", false, false}, {"recheck", true, false}, {"rotation only", true, true}} {
+			cmd := s.command(tc.supervised, short+":"+long, args...)
+			if tc.ip {
+				cmd.Env = append(cmd.Env, explicitIP)
+			}
 			out, err := cmd.Output()
 			if err != nil {
-				t.Fatalf("%s %v: %v", mode(supervised), args, err)
+				t.Fatalf("%s %v: %v", tc.name, args, err)
 			}
 			pid := strconv.Itoa(cmd.Process.Pid)
 			want := filepath.Join(short, "aws") + " self=" + pid
-			if supervised {
+			if tc.supervised {
 				want = filepath.Join(short, "aws") + " self="
 			}
-			if !strings.HasPrefix(string(out), want) || supervised != strings.HasSuffix(strings.TrimSpace(string(out)), "parent="+pid) {
-				t.Fatalf("%s %v ran %q, want the first aws on PATH (gw pid %s)", mode(supervised), args, out, pid)
+			if !strings.HasPrefix(string(out), want) || tc.supervised != strings.HasSuffix(strings.TrimSpace(string(out)), "parent="+pid) {
+				t.Fatalf("%s %v ran %q, want the first aws on PATH (gw pid %s)", tc.name, args, out, pid)
 			}
 		}
 	}
@@ -428,7 +442,7 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 		{broken + ":" + long, []string{"aws", "name"}},
 		{broken + ":" + long, []string{"run", "aws", "name"}},
 	} {
-		want := run(s.env(false, tc.path), tc.args...)
+		want := runCommand(t, s.dir(false), s.env(false, tc.path), gw, tc.args...)
 		start := time.Now()
 		got := run(s.env(true, tc.path), tc.args...)
 		if elapsed := time.Since(start); elapsed > 5*time.Second {
@@ -561,7 +575,7 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 				// child under test so this death case does not depend on the
 				// parent shell's signal mask.
 				cmd = exec.Command("env", "--default-signal=HUP", gw, "aws", "wait", pidFile)
-				cmd.Dir, cmd.Env = work, s.env(supervised, short)
+				cmd.Dir, cmd.Env = s.dir(supervised), s.env(supervised, short)
 			}
 			cmd.Stderr = &stderr
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -706,7 +720,7 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 	var sigIgn []string
 	for _, supervised := range []bool{false, true} {
 		cmd := exec.Command("/bin/sh", "-c", `trap "" HUP; exec "$0" aws sigign`, gw)
-		cmd.Dir, cmd.Env = work, s.env(supervised, short)
+		cmd.Dir, cmd.Env = s.dir(supervised), s.env(supervised, short)
 		out, err := cmd.Output()
 		if err != nil {
 			t.Fatalf("%s sigign: %v", mode(supervised), err)
@@ -715,7 +729,7 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 
 		pidFile := filepath.Join(root, "pid-nohup-"+mode(supervised))
 		cmd = exec.Command("/bin/sh", "-c", `trap "" HUP; exec "$0" aws wait "$1"`, gw, pidFile)
-		cmd.Dir, cmd.Env = work, s.env(supervised, short)
+		cmd.Dir, cmd.Env = s.dir(supervised), s.env(supervised, short)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
